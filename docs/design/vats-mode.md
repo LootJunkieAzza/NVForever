@@ -1279,3 +1279,53 @@ ends it where it is, its explosion going off there as the player's (`Combat::sho
 With Mines Too, an armed mine lying in the world is marked as a placed object (§20) and
 the shot sets it off as any destructible. The classic style's target list still holds
 actors only.
+
+## 22. Real time (2026-12-10; the owner's answers 2026-12-11)
+
+A third V.A.T.S. style, "Real Time" on the settings page (`vats-style = Real Time`, test aid
+`NVF_PLAY_TEST_VATS_STYLE=realtime`), and the default [design: the fork owner 2026-12-10:
+the classic limb highlight, aiming with the mouse or right stick, no marking, a percentage
+based auto aim, movement enabled; 2026-12-11: a settings row to pick Real-time or Classic,
+Real-time by default]. `nvf_play::vats_mode::realtime` holds it.
+
+- V with a gun or a melee weapon in hand turns it on (V with the weapon away draws it
+  first); V again or B on a controller turns it off, and the controls bound to B are held
+  back while it is on, so B does nothing else (`ControlHold::pad_back`). Putting the weapon
+  away, another weapon, a menu, a script's lock on fighting, death, or the AP falling below
+  one round's turn it off too. Nothing is queued: it is real time [design: 2026-12-11,
+  "there are NO queued shots at all. B just leaves VATS"]. The mode itself stays off
+  meanwhile: the world runs at its own speed and the player moves and aims as always.
+  Thrown weapons are refused ("Real-time V.A.T.S. needs a gun or a melee weapon."), and
+  so is entering with less than one round's AP ("Not enough action points.").
+- The actor under the crosshair, else the nearest within `PREVIEW_CONE` (§17.5's preview),
+  has one part lit: the one under the crosshair, else the one nearest the crosshair's line.
+  It is lit with the classic style's highlight (nvforever `vats_highlight`) and its name and
+  chance (§17) are drawn on it as the one label. Other co-op players are never lit.
+- Guns: with a part lit and the trigger held, every round the weapon fires on its own
+  firing cycle goes at the part (`VatsMode::take_rt_aim`, read by `crate::combat::fire`):
+  a semi-automatic's each pull, an automatic's whole stream while held [design: 2026-12-11,
+  "hold to fire"]. Nothing about the cycle changes (no forced shot, spin-up kept). Each
+  round is rolled on the chance shown at that moment (§17.4; the roll is drawn when the
+  part is lit and kept until a round leaves with it): a hit goes straight at the part with
+  no spread but crippled arms', a miss wide of it. The wide point is §9.1's `miss_point`,
+  drawn again (`MISS_DRAWS`) and then two and three times as far while its line from the eye
+  still meets the target, so a miss is seen to go wide and never lands on the target
+  [design: 2026-12-11, "show the bullet actually going wide"; the first version could hit
+  with a miss].
+- Melee: a swing's blow with a part lit within the weapon's reach plus `CLOSE_SLACK`
+  across the ground lands straight on the part on a hit, as Mark and Fire's blow does
+  (§16.2), and on no one on a miss (`VatsMode::melee_mark`); a part out of reach leaves an
+  ordinary swing [design: 2026-12-11, "real-time VATS works for melee too"].
+- AP: each round or blow takes the attack's cost (`Combat::vats_weapon`, after the Action
+  Point Cost perks) shared over its rounds, a burst's (§16.1) or an automatic blade's blows
+  in a burst's time (`Combat::player_vats_blows`) [design: 2026-12-11, "a 3-shot burst
+  costing 9 AP means 3 AP per shot"]. They do not come back while the style is on, and
+  drain at `realtime::DRAIN` (2 a second) besides [design: 2026-12-11, "a slow drain the
+  whole time you're in VATS"]. Below one round's AP the style ends with "Not enough action
+  points." and the insufficient-AP sound; the player keeps shooting and swinging as always.
+- Co-op: the host's lobby setting "Lock V.A.T.S. style" (`vats-style-lock`) makes one style what
+  every player's V.A.T.S. key starts, and greys each player's own row (`vats_classic::in_use`,
+  docs/design/coop-social.md) [design: the fork owner 2026-12-11].
+- Log: `vats realtime: on (<weapon>, <n> AP a round|blow (<n> an attack), <n> AP)`,
+  `vats realtime: shot|blow at <name> <part>: <c>% to hit: hit|missed (rolled <r>)[, <n>
+  rounds], <n> AP`, `vats realtime: off (<why>)`.

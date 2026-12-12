@@ -2221,6 +2221,16 @@ impl Combat {
         })
     }
 
+    /// The blows of one V.A.T.S. attack with the melee weapon in hand: an automatic one's
+    /// (the Ripper's) as many as a burst of its blow rate has rounds
+    /// (`fnv_combat::vats::burst_shots`), else one (vats-mode.md §22) [design].
+    pub fn player_vats_blows(&self) -> u32 {
+        match self.weapon.filter(|_| self.melee).and_then(|id| self.player_stats(id)) {
+            Some(w) if w.automatic => fnv_combat::vats::burst_shots(1.0 / automatic_blow_interval(&w)),
+            _ => 1,
+        }
+    }
+
     /// GetAnimAction's code for what the player's weapon does now
     /// (`fnv_game::anim_state`): drawing (0) and putting away (1) as the body says, a
     /// gun's shot by its firing cycle (2 from the pull to the shot and while an automatic
@@ -4363,6 +4373,9 @@ pub(crate) fn fire(
         Some(v) => (v.take_shot(), v.take_shot_crit_roll(), v.take_dismember_roll()),
         None => (None, None, None),
     };
+    // Real-time V.A.T.S.'s point for the rounds the weapon fires this frame on its own
+    // cycle (vats-mode.md §22): it bends no timing, it only aims what leaves.
+    let rt_aim = vats.as_deref_mut().and_then(|v| v.take_rt_aim());
     // The projectiles VATS mode's marked shots landed on end now (the player's tweak).
     for (id, weapon) in vats.as_deref_mut().map(|v| v.take_shot_down()).unwrap_or_default() {
         match c.shoot_down(id, (FormId::PLAYER_REF, weapon)) {
@@ -4607,6 +4620,18 @@ pub(crate) fn fire(
         }
     } else {
         (vats_shot, vats_crit, vats_dismember)
+    };
+    // Real-time V.A.T.S.: the rounds that left on the trigger go at its point (a hit
+    // straight at the lit part, a miss wide of it); the mode spends their AP.
+    let vats_shot = match rt_aim.filter(|_| fired_now && vats_shot.is_none() && !c.self_ammo) {
+        Some(point) => {
+            let rounds = events.iter().filter(|e| matches!(e, Event::Fired { .. })).count() as u32;
+            if let Some(v) = vats.as_deref_mut() {
+                v.rt_fired(rounds);
+            }
+            Some(point)
+        }
+        None => vats_shot,
     };
     // A pull whose shot waits for the clip's `Hit` key: the clip starts now (`wind_ups`).
     if !was_winding && cycle.timing.fire_delay > 0.0 && matches!(cycle.phase, fnv_combat::attack::Phase::WindUp { .. }) {
@@ -6299,6 +6324,12 @@ fn melee(
                 );
                 hit.map(|h| vec![(target as ActorId, h)])
             });
+            // A real-time V.A.T.S. blow, landed or missed, spends its AP (vats-mode.md §22).
+            if straight.is_some() {
+                if let Some(v) = vats.as_deref_mut() {
+                    v.rt_blow_out();
+                }
+            }
             if let Some(hits) = straight {
                 hits
             } else {
