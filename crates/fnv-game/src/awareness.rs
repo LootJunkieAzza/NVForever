@@ -494,7 +494,7 @@ impl Awareness {
         }
     }
 
-    fn hunts(&self, who: FormId) -> bool {
+    pub(crate) fn hunts(&self, who: FormId) -> bool {
         self.state.in_combat() && (self.targets.contains_key(&who) || self.alarms.iter().any(|x| x.owner == who))
     }
 
@@ -671,6 +671,11 @@ pub struct DetectionEvent {
     pub kind: EventType,
 }
 
+/// Seconds after the player hits a living actor during which `player.GetCombatTarget`
+/// still names that actor when nothing is under the reticle [hypothesis: matches
+/// `nvf_play::hud_target::HIT_SECONDS`; no source gives the original's exact window].
+pub const PLAYER_HIT_TARGET_SECONDS: f64 = 5.0;
+
 /// Every actor's [`Awareness`], the events not yet heard and the changes not yet told.
 /// Saves keep the actors in a fight and `forced` (#971); the rest the engine measures again.
 #[derive(Debug, Clone, Default)]
@@ -715,6 +720,11 @@ pub struct Awarenesses {
     /// indefinitely; `Band::Detected` clears the entry immediately so real sight enters
     /// `State::Combat` with no delay].
     pub unreachable_noticed: BTreeMap<(FormId, FormId), f64>,
+    /// Last living actor struck by the player and the `Game::time` of that hit, for
+    /// `player.GetCombatTarget` [documented: `schemas/script/notes.json` GetCombatTarget;
+    /// window [`PLAYER_HIT_TARGET_SECONDS`] is hypothesis]. Kept separate from
+    /// `jip.pc_target` so hits never fire spurious `pctargetchange` events [design].
+    pub(crate) player_hit_target: Option<(FormId, f64)>,
     rng: u64,
 }
 
@@ -851,8 +861,9 @@ impl Game<'_> {
         crate::functions::base_of(self, r).is_some_and(|b| self.base_is_ghost(b, r))
     }
 
-    /// Whether `base` (of the reference `r`) is flagged Is Ghost, through the definition
-    /// supplying its base data. For callers that know the base while the game's world
+    /// Whether `base` (of the reference `r`) is flagged Is Ghost on its own record, or
+    /// its leveled list's pick's, not an actor template's Base Data
+    /// (`GameData::own_flags_source_at_with`, actor-flags.md §3, #6518). For callers that know the base while the game's world
     /// does not hold the reference (the engine, outside `with_world`).
     pub fn base_is_ghost(&self, base: FormId, r: FormId) -> bool {
         // Only creatures carry the flag: an NPC base skips the template walk (detection
@@ -860,7 +871,7 @@ impl Game<'_> {
         if self.data.actors.get(&base).is_some_and(|d| &d.sig == b"NPC_") {
             return false;
         }
-        self.template_source(base, r, |d| d.template_base)
+        self.own_flags_source(base, r)
             .is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, crate::actor_values::acbs::IS_GHOST, |d| d.is_ghost))
     }
 
@@ -973,6 +984,27 @@ impl Game<'_> {
         })
     }
 
+    /// Why `actor` fights `other`, for the `hostility:` log line: [`Game::hostility_text`],
+    /// and when no rule of [`Game::hostility`] makes it hostile (so something else put it
+    /// in the fight: an ally's alarm, an order it kept, a rule that has since lapsed) a
+    /// line that says so, with its Aggression and the alarms it holds, so a fight nobody
+    /// can explain is still in the log [design, #6205].
+    pub fn combat_reason(&mut self, actor: FormId, other: FormId) -> String {
+        if let Some(text) = self.hostility_text(actor, other) {
+            return text;
+        }
+        let aggression = self.aggression_kept(actor);
+        let name = |g: &Game, r: FormId| if r == FormId::PLAYER_REF { "the player".to_string() } else { g.data.name(r) };
+        let mut held: Vec<String> = self
+            .awareness
+            .get(actor)
+            .map(|a| a.alarms.iter().map(|x| format!("{} ({})", name(self, x.owner), x.cause.describe())).collect())
+            .unwrap_or_default();
+        held.sort();
+        let held = if held.is_empty() { "none".to_string() } else { held.join(", ") };
+        format!("no rule makes it hostile to {} (Aggression {aggression}; no grudge, no StartCombat, no crime): it took the fight up some other way; alarms it holds: {held}", name(self, other))
+    }
+
     /// Whether `r` is a fixture that never fights: a creature flagged Immobile whose AI
     /// data (Aggression Unaggressive, Assistance Helps Nobody) never starts or joins a
     /// fight and that carries no weapon. It cannot move, turn to a foe or hurt one, so
@@ -991,11 +1023,7 @@ impl Game<'_> {
     /// ghost while sealed (its script's SetGhost 1) and House's body killable once the
     /// terminal unseals it (owner ruling 2026-11-13).
     pub fn is_fixture(&self, r: FormId) -> bool {
-        if r == FormId::PLAYER_REF
-            || !self
-                .base_data_source(r)
-                .is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, crate::actor_values::acbs::IMMOBILE, |d| d.immobile))
-        {
+        if !self.is_immobile(r) {
             return false;
         }
         let calm = self.def_following(r, |d| d.template_ai).is_some_and(|d| d.aggression == Some(0) && d.assistance == Some(0));
@@ -1024,6 +1052,12 @@ impl Game<'_> {
     /// Aggression; `None` when it gives none for an actor the rule asks about. Another
     /// player's actor (co-op) is never hostile by this rule.
     fn hostility(&self, actor: FormId, other: FormId, aggression: &dyn Fn(FormId) -> Option<i64>) -> Option<Hostile> {
+        self.hostility_as(actor, other, aggression, true)
+    }
+
+    /// [`Game::hostility`], with `forced` false leaving StartCombat's orders out: what the
+    /// records, grudges and crimes alone say.
+    fn hostility_as(&self, actor: FormId, other: FormId, aggression: &dyn Fn(FormId) -> Option<i64>, forced: bool) -> Option<Hostile> {
         if actor == other || actor == FormId::PLAYER_REF || self.is_coop_actor(actor) || !self.world.is_enabled(actor).unwrap_or(false) {
             return Some(Hostile::No);
         }
@@ -1038,7 +1072,7 @@ impl Game<'_> {
         if out(self, actor) || restrained(actor) || (out(self, other) && !player_down) || self.is_dead(other) {
             return Some(Hostile::No);
         }
-        if self.awareness.forced.contains(&(actor, other)) {
+        if forced && self.awareness.forced.contains(&(actor, other)) {
             return Some(Hostile::Forced);
         }
         if restrained(other) {
@@ -1063,8 +1097,14 @@ impl Game<'_> {
         if mate && (other_mate || other == FormId::PLAYER_REF) {
             return Some(Hostile::No);
         }
+        // A coward a script set on a player it would leave alone is no teammate's foe, and
+        // its fight is the player's alone ([`Game::harmless_scripted_foe`], #6091).
         if other_mate {
-            return Some(Hostile::of(self.hostility(actor, FormId::PLAYER_REF, aggression)?.is(), Hostile::AsAgainstThePlayer));
+            let against = self.hostility(actor, FormId::PLAYER_REF, aggression)?.is() && !self.harmless_scripted(actor, aggression)?;
+            return Some(Hostile::of(against, Hostile::AsAgainstThePlayer));
+        }
+        if mate && self.harmless_scripted(other, aggression)? {
+            return Some(Hostile::No);
         }
         // A companion set passive on the wheel (`FollowerSwitchAggressive` 0) leaves alone
         // whoever does not fight the player's side, its own enmities too; a grudge (a hit)
@@ -1077,7 +1117,7 @@ impl Game<'_> {
             return Some(Hostile::DefendsThePlayer);
         }
         if other == FormId::PLAYER_REF {
-            if self.extra.get(&actor).is_some_and(|e| e.teammate) {
+            if self.has_teammate_flag(actor) {
                 return Some(Hostile::No);
             }
             // The player's crimes (`crate::crime`): its own crime enmity, else a flag on
@@ -1089,7 +1129,9 @@ impl Game<'_> {
             if !self.world.is_enabled(other).unwrap_or(false) {
                 return Some(Hostile::No);
             }
-            if self.kin_in_round(actor, other) {
+            // A Frenzied actor (Aggression >= 3) attacks members of its own faction too
+            // [observed: npc-behaviour-compare.md §16.7; documented: GECK wiki AI Data Tab].
+            if self.kin_in_round(actor, other) && aggression(actor)? < 3 {
                 return Some(Hostile::No);
             }
             // "Defensive Combat": "The actor will not attack an NPC or creature, unless he
@@ -1099,7 +1141,13 @@ impl Game<'_> {
                 return Some(Hostile::No);
             }
         }
-        let relation = self.relation_in_round(actor, other);
+        let mut relation = self.relation_in_round(actor, other);
+        // "Cannot be set to be Friend or Ally to anyone" [documented: GECK wiki AI Data
+        // Tab]: a Frenzied target loses Ally/Friend protection here as well as in
+        // `Game::reaction_to`.
+        if matches!(relation, 2 | 3) && other != FormId::PLAYER_REF && aggression(other).is_some_and(|a| a >= 3) {
+            relation = 0;
+        }
         let aggression = aggression(actor)?;
         let hostile = match aggression {
             a if a >= 3 => true,
@@ -1108,6 +1156,61 @@ impl Game<'_> {
             _ => false,
         };
         Some(Hostile::of(hostile, Hostile::Aggression { aggression, relation }))
+    }
+
+    /// Whether `foe` is a harmless scripted foe of the player's: it fights the player only
+    /// because a script told it to (StartCombat), the player has neither hit it nor given
+    /// it a grudge, its records and the player's crimes leave the player alone, and it
+    /// flees from every fight (its own Confidence Cowardly, not frenzied; a cornered
+    /// coward that turns to fight stays one, [`Game::flees_every_fight`]). The
+    /// player's teammates leave such an actor alone, and its fight is not set on them
+    /// either (`Game::hostility`), so its allies have no fight against a teammate to take
+    /// up [design, #6091: the StartCombat on the player that the Silver Rush intro gives
+    /// its Cowardly customer (INFO 0x0012423E), which only makes him run out (#2520),
+    /// drew Boone and ED-E on him and the Van Graffs on them, and failed Birds of a
+    /// Feather (observed:
+    /// smoke companion-silver-rush-intro-calm before the fix); whether the original's
+    /// companions shoot him is observer check
+    /// 6091-companions-scripted-fights-and-console-reputation]. A brave actor a script
+    /// sets on the player is fought as before (General Oliver, observer-checks.md 217).
+    pub fn harmless_scripted_foe(&mut self, foe: FormId) -> bool {
+        let of_foe = self.aggression_kept(foe);
+        self.harmless_scripted(foe, &|r| (r == foe).then_some(of_foe)).unwrap_or(false)
+    }
+
+    /// [`Game::harmless_scripted_foe`], read-only: `aggression` as for [`Game::hostility`].
+    fn harmless_scripted(&self, foe: FormId, aggression: &dyn Fn(FormId) -> Option<i64>) -> Option<bool> {
+        let player = FormId::PLAYER_REF;
+        if foe == player || self.is_teammate(foe) || !self.awareness.forced.contains(&(foe, player)) || self.provocations.holds(foe, player) {
+            return Some(false);
+        }
+        if self.awareness.get(foe).is_some_and(|a| a.alarms.iter().any(|x| x.cause == Cause::Hurt && x.owner == player)) {
+            return Some(false);
+        }
+        if !self.flees_every_fight(foe) {
+            return Some(false);
+        }
+        Some(!self.hostility_as(foe, player, aggression, false)?.is())
+    }
+
+    /// Whether `actor`'s own Confidence is Cowardly (read as [`Game::aggression_of`] reads
+    /// Aggression) and it is not frenzied: [`Game::always_flees`] without `&mut` and
+    /// without this fight's boosts. A coward cornered at its flee spot turns to fight
+    /// (its rating raised), but it stays a coward a script set on the player: with the
+    /// boost, the Silver Rush customer, cornered by the companions crowding the door,
+    /// drew them on him again in a loaded smoke run [observed: smoke
+    /// companion-silver-rush-intro-calm, #6091].
+    fn flees_every_fight(&self, actor: FormId) -> bool {
+        let code = crate::actor_values::CONFIDENCE;
+        let e = self.extra.get(&actor);
+        let base = e
+            .and_then(|e| e.actor_values.get(&code))
+            .copied()
+            .unwrap_or_else(|| self.def_following(actor, |d| d.template_ai).and_then(|d| d.confidence).unwrap_or(2) as f64);
+        let perm = e.and_then(|e| e.av_permanent.get(&code)).copied().unwrap_or(0.0);
+        let temp = e.and_then(|e| e.av_temporary.get(&code)).copied().unwrap_or(0.0);
+        let dmg = e.and_then(|e| e.av_damage.get(&code)).copied().unwrap_or(0.0);
+        (base + perm + temp - dmg).round() as i64 <= 0 && !self.is_frenzied(actor)
     }
 
     /// Whether `actor`'s current package keeps it out of Alert: the package flag "No
@@ -1412,7 +1515,7 @@ impl Game<'_> {
     /// [design] A pursuit counts for the player while its actor is present in the
     /// player's loaded space or shares its cell-less headless world. Offscreen
     /// awareness can time out normally.
-    pub(crate) fn player_in_combat(&self) -> bool {
+    pub fn player_in_combat(&self) -> bool {
         let player = FormId::PLAYER_REF;
         let space = self.space_of(player);
         self.awareness.actors.iter().any(|(&id, a)| a.hunts(player) && self.present_in_loaded_space(id, space))
@@ -1428,8 +1531,11 @@ impl Game<'_> {
         // Knockout and other temporary attack restrictions can empty the target list.
         // A script's order lives separately so a later detection can resume the fight.
         let mut forced = std::mem::take(&mut self.awareness.forced);
+        // A restrained actor's own orders go (#7362); one against a restrained target stays
+        // (StartCombat may target it, #4990).
+        let restrained = |g: &Self, r: FormId| g.extra.get(&r).is_some_and(|e| e.restrained);
         forced.retain(|&(actor, target)| {
-            self.present(actor) && !self.is_dead(actor) && !self.is_fixture(actor) && !self.combat_disabled(actor)
+            self.present(actor) && !self.is_dead(actor) && !self.is_fixture(actor) && !self.combat_disabled(actor) && !restrained(self, actor)
                 && (target == FormId::PLAYER_REF || self.present(target)) && !self.is_dead(target)
         });
         self.awareness.forced = forced;
@@ -1446,8 +1552,11 @@ impl Game<'_> {
             }
             // A fixture or combat-disabled actor keeps no targets or alarms, from whatever
             // gave them (an ally's call, a hit, a crime): it stays Normal
-            // (`Game::is_fixture`, `Game::combat_disabled`, issue #2431).
-            if self.is_fixture(id) || self.combat_disabled(id) {
+            // (`Game::is_fixture`, `Game::combat_disabled`, issue #2431). So does a
+            // restrained one: SetRestrained 1 on a combatant ended its combat, IsInCombat 0
+            // from the next sample [observed: captures run15b_t1 and run15b_t2,
+            // actor-behaviour.md] (#7362).
+            if self.is_fixture(id) || self.combat_disabled(id) || restrained(self, id) {
                 if let Some(a) = self.awareness.actors.remove(&id).filter(|a| a.state != State::Normal) {
                     self.awareness.changes.push(Change { actor: id, from: a.state, to: State::Normal, time: now, about: None, cause: None, at: None, value: None });
                 }
@@ -1530,7 +1639,7 @@ impl Game<'_> {
     pub fn detection_bark(&mut self, actor: FormId, about: Option<FormId>, topic: &'static str) {
         let warning = topic == "GuardTrespass";
         let hello_only = self.speech.iter().filter(|s| s.speaker == actor).all(|s| s.hello) && !self.dialogue.as_ref().is_some_and(|c| c.actor == actor);
-        if self.menu.is_some() || self.dialogue.is_some() || (self.is_talking(actor) && !(warning && hello_only)) {
+        if self.time_held() || self.talks_with_player(actor) || (self.is_talking(actor) && !(warning && hello_only)) {
             return;
         }
         let data = self.data;
@@ -1555,12 +1664,40 @@ impl Game<'_> {
         self.awareness.barks.push((topic, actor, line));
     }
 
+    /// `actor`'s current Aggression (0 Unaggressive … 3 Frenzied), read-only. Reuses
+    /// the detection round's cached value while one is active so round hostility and
+    /// reaction/group checks stay consistent without re-walking template chains.
+    pub fn aggression_of(&self, actor: FormId) -> f64 {
+        if let Some(&a) = self.detection_round.as_ref().and_then(|r| r.aggression.get(&actor)) {
+            return a as f64;
+        }
+        let code = AGGRESSION;
+        let base = self
+            .extra
+            .get(&actor)
+            .and_then(|e| e.actor_values.get(&code))
+            .copied()
+            .unwrap_or_else(|| self.def_following(actor, |d| d.template_ai).and_then(|d| d.aggression).unwrap_or(0) as f64);
+        let perm = self.extra.get(&actor).and_then(|e| e.av_permanent.get(&code)).copied().unwrap_or(0.0);
+        let temp = self.extra.get(&actor).and_then(|e| e.av_temporary.get(&code)).copied().unwrap_or(0.0)
+            + self.codemod_av_temporary.get(&(actor, code)).copied().unwrap_or(0.0);
+        let dmg = self.extra.get(&actor).and_then(|e| e.av_damage.get(&code)).copied().unwrap_or(0.0);
+        self.fold_codemod_av_layers(actor, code, base + perm + temp - dmg)
+    }
+
+    /// Whether `actor` is Frenzied (`Aggression >= 3`): attacks anyone else, cannot be
+    /// Friend or Ally to anyone, and never forms combat groups with other actors
+    /// [documented: GECK wiki AI Data Tab; observed: npc-behaviour-compare.md §16.7].
+    pub fn is_frenzied(&self, actor: FormId) -> bool {
+        actor != FormId::PLAYER_REF && self.aggression_of(actor) >= 3.0
+    }
+
     /// Whether two actors are of one group for the Detection lines' cooldown: the same
     /// actor, the same base form, or a faction in common [design: the rule by which
     /// [`Game::would_attack`] keeps them from fighting each other; the game's combat
-    /// groups are not built].
+    /// groups are not built]. Frenzied actors never share a group.
     pub fn bark_mates(&self, a: FormId, b: FormId) -> bool {
-        a == b || self.kin(a, b)
+        a == b || (!self.is_frenzied(a) && !self.is_frenzied(b) && self.kin(a, b))
     }
 
     /// Whether two actors are of one kind, so that they never fight each other: placed
@@ -1832,6 +1969,25 @@ impl Game<'_> {
             }
         }
     }
+
+    /// Clear `actor`'s active combat state and scripted `StartCombat` orders on an
+    /// essential knockout [observed: npc-behaviour-compare.md §16.5, `essential_getup`].
+    /// Unlike [`Game::stop_combat`], crime hostility is left intact so an essential actor
+    /// made hostile by a crime or its own factions can re-engage after waking [design].
+    /// Pushing the `State -> Normal` change (and thus firing `OnCombatEnd` on the next
+    /// tick) is a [hypothesis: §16.5 observed `IsInCombat 0` at knockout; `OnCombatEnd`
+    /// was not recorded].
+    pub(crate) fn clear_essential_knockout_combat(&mut self, actor: FormId) {
+        self.awareness.forced.retain(|(a, _)| *a != actor);
+        self.awareness.unreachable_noticed.retain(|&(a, _), _| a != actor);
+        self.provocations.calm(actor);
+        self.awareness.tactics.calm(actor);
+        if let Some(a) = self.awareness.actors.remove(&actor) {
+            if a.state != State::Normal {
+                self.awareness.changes.push(Change { actor, from: a.state, to: State::Normal, time: self.time, about: None, cause: None, at: None, value: None });
+            }
+        }
+    }
 }
 
 impl Game<'_> {
@@ -1863,11 +2019,13 @@ impl Game<'_> {
             self.fighting.remove(&r);
             if !self.is_dead(r) && self.world.is_enabled(r).unwrap_or(false) {
                 self.ref_event(r, event::ON_COMBAT_END, None, None);
+                self.queue_code_mod_event(crate::code_mod::Event::Combat { actor: r, target: None, started: false });
             }
         }
         for (r, target) in started {
             self.fighting.insert(r);
             self.ref_event(r, event::ON_START_COMBAT, target.map(|t| Value::Ref(t.0)), target);
+            self.queue_code_mod_event(crate::code_mod::Event::Combat { actor: r, target, started: true });
         }
     }
 }
@@ -1875,6 +2033,15 @@ impl Game<'_> {
 /// `actor.StartCombat target` ([`Game::start_combat`]).
 /// A co-op random encounter's `StartCombat player` is with the player nearest the
 /// attacker (`crate::coop`, the encounter notes).
+/// Ignored when neither actor is Frenzied and the caller is in a faction that makes it
+/// an Ally or Friend of the target [documented: GECK wiki StartCombat; observed:
+/// npc-behaviour-compare.md §16.4, two allied GoodspringsFaction settlers stayed at
+/// IsInCombat 0]. Kept in the script wrapper so non-script callers (`ForceCombatTarget`,
+/// Find/Ambush packages) are not blocked.
+///
+/// Also ignored when the caller and the target are in different spaces (one indoors and
+/// the other outdoors, or in two different interiors): an order that cannot reach its
+/// target through a load door does nothing (#6937, [`crosses_spaces`]).
 pub fn start_combat(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let mut target = a.form(0)?;
@@ -1883,8 +2050,33 @@ pub fn start_combat(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
             target = p;
         }
     }
+    if !g.is_frenzied(r) && !g.is_frenzied(target) && matches!(faction_relation(g, r, g.as_player(target)), 2 | 3) {
+        return none();
+    }
+    if crosses_spaces(g, r, target) {
+        return none();
+    }
     g.start_combat(r, target);
     none()
+}
+
+/// Whether a script's StartCombat from `actor` on `target` crosses spaces
+/// ([`Game::space_of`]: the worldspace outdoors, the cell indoors), so that it does nothing.
+/// Both must have a cell; a cell-less headless actor shares every space.
+///
+/// [documented: GECK wiki StartCombat, local export: a target the caller cannot see
+/// is searched for, and the search "will abort … if the target is too far away", the
+/// caller going back to non-hostile]. [hypothesis] A target behind a load door is past
+/// that reach at once, so the order has no lasting effect. The original was not watched
+/// doing this: observer check 6937-tabitha-booth-startcombat-across-spaces.
+/// BMDJBoothEntryScript (FalloutNV.esm SCPT 0x000EC069) has Tabitha start
+/// combat with the player, with no check of the quest. After the peaceful ending Tabitha walks off
+/// outdoors behind Rhonda. A player entering the booth upstairs in the broadcast
+/// building made her hostile from outside, and she came back to attack [observed: player
+/// report R-7H8PVR5G]. While she is still in the building, the order starts the fight as
+/// before.
+pub(crate) fn crosses_spaces(g: &Game, actor: FormId, target: FormId) -> bool {
+    matches!((g.space_of(actor), g.space_of(target)), (Some(a), Some(b)) if a != b)
 }
 
 /// `actor.StopCombat` ([`Game::stop_combat`]).
@@ -1920,10 +2112,12 @@ pub fn is_in_combat(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String>
     yes(g.awareness.state(r).in_combat())
 }
 
-/// `actor.GetCombatTarget`: the actor it fights ([`Game::combat_target_of`]): the
-/// detected target with the highest value [engineering choice: no source says how the
-/// original picks among several], kept while it is out of sight; 0 outside Combat and
-/// Lost.
+/// `actor.GetCombatTarget`: the actor it fights ([`Game::combat_target_of`]): for NPCs,
+/// the detected target with the highest value [engineering choice: no source says how the
+/// original picks among several], kept while it is out of sight, 0 outside Combat and
+/// Lost; for the player, the living actor under the reticle within `fAutoAimMaxDistance`
+/// or recently struck by the player [documented: `schemas/script/notes.json`
+/// GetCombatTarget].
 pub fn get_combat_target(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     Ok(g.combat_target_of(r).map(|t| Value::Ref(t.0)).unwrap_or(Value::NONE))
@@ -1974,13 +2168,44 @@ impl Game<'_> {
     /// or is forgotten (dead, gone, no longer hostile, `Awareness::forget`, or off both
     /// lists by their timers), when it turns to another, at StopCombat and on going back
     /// to Normal; no timer of its own (how long the original keeps it: #2010).
+    /// For `FormId::PLAYER_REF`: ITR's `ForceCombatTarget` if set, else the living actor
+    /// under the player's reticle within `fAutoAimMaxDistance` (`current_pc_target`), else
+    /// the last living actor struck by the player within [`PLAYER_HIT_TARGET_SECONDS`]
+    /// [documented: `schemas/script/notes.json` GetCombatTarget; living/present-in-space
+    /// filtering and hit-target decay window are design/hypothesis matching the HUD target
+    /// health bar].
     pub fn combat_target_of(&self, r: FormId) -> Option<FormId> {
+        if r == FormId::PLAYER_REF {
+            if let Some(t) = self.itr_forced_target(r) {
+                return Some(t);
+            }
+            if let Some(t) = self.current_pc_target().filter(|&t| self.is_valid_player_combat_target(t)) {
+                return Some(t);
+            }
+            return self
+                .awareness
+                .player_hit_target
+                .filter(|&(t, at)| {
+                    self.time >= at
+                        && self.time - at <= PLAYER_HIT_TARGET_SECONDS
+                        && self.is_valid_player_combat_target(t)
+                })
+                .map(|(t, _)| t);
+        }
         let a = self.awareness.get(r).filter(|a| matches!(a.state, State::Combat | State::Lost))?;
         // ITR's ForceCombatTarget over the actor's own choice (`crate::nvse_itr2`).
         if let Some(t) = self.itr_forced_target(r) {
             return Some(t);
         }
         a.combat_target().map(|(t, _)| t).or_else(|| a.fighting.filter(|&f| !self.is_dead(f) && (a.targets.contains_key(&f) || a.alarms.iter().any(|x| x.owner == f))))
+    }
+
+    /// Whether `t` is a living non-player actor (`NPC_`/`CREA`) currently present in the
+    /// player's loaded space, eligible for `player.GetCombatTarget` [design].
+    pub(crate) fn is_valid_player_combat_target(&self, t: FormId) -> bool {
+        self.is_pc_target_actor(t)
+            && !self.is_dead(t)
+            && self.present_in_loaded_space(t, self.space_of(FormId::PLAYER_REF))
     }
 
     /// The actor `r` fights now, as its combat AI sees it: in Combat, ITR's

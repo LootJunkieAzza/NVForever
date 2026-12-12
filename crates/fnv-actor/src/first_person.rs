@@ -81,6 +81,34 @@ pub fn is_arm_body_part(bp: u16) -> bool {
     matches!(bp, 3..=6 | 3000 | 4000 | 5000 | 6000)
 }
 
+/// Whether a skeleton bone is one of an arm's, from the upper arm down: `Bip01 L UpperArm`,
+/// `Bip01 LUpArmTwistBone`, `Bip01 L Forearm`, `Bip01 L ForeTwist`, `Bip01 L Hand` and its
+/// fingers, and the right ones [observed: the bones the Riot Gear's `Arms2:0` is skinned
+/// to]. Clavicles are not.
+pub fn is_arm_bone(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    ["upperarm", "uparmtwist", "forearm", "foretwist", "hand", "finger"].iter().any(|k| n.contains(k))
+}
+
+/// Whether a body partition of a mixed `Arms…` shape ([`mixed_arms_shape`]) is an arm all
+/// the same: more than half its vertices weigh most on an arm bone ([`is_arm_bone`];
+/// `top_bones`: each vertex's heaviest bone). Lonesome Road's Riot Gear labels the arms of
+/// its `Arms2:0` as the torso (body part 0, beside its shoulders 5000 and 3000): 261 of that
+/// partition's 307 vertices hang on arm bones, and drawn by its label the first-person arms
+/// had no forearms or upper arms (#6044). Of the base game's and its DLC's worn models'
+/// mixed `Arms…` shapes, the body partitions that are body (#4977's kind: torso, legs) have
+/// at most 24 % of their vertices on arm bones, the mislabelled arms 85 % or more (the Riot
+/// Gear, the Enclave officer's right forearm, `1950stylecasual02`'s right arm) [observed
+/// 2026-12-05: every BSA of the base game and its DLC].
+pub fn arm_weighted<'a>(top_bones: impl IntoIterator<Item = &'a str>) -> bool {
+    let (mut arm, mut all) = (0usize, 0usize);
+    for b in top_bones {
+        all += 1;
+        arm += usize::from(is_arm_bone(b));
+    }
+    all > 0 && arm * 2 > all
+}
+
 /// Whether a named arm shape has both arm and body partitions among the parts it draws.
 pub fn mixed_arms_shape(name: &str, parts: impl IntoIterator<Item = u16>) -> bool {
     if !is_arms_shape(name) {
@@ -115,6 +143,59 @@ pub fn arm_only_shape(name: &str, parts: impl IntoIterator<Item = u16>) -> bool 
         any = true;
     }
     any
+}
+
+/// Whether body part `bp` is an arm itself (BP_LEFTARM … BP_RIGHTARM2, 3–6), not one of
+/// the arms' torso sections (3000–6000), where outfits keep their shoulder pads.
+pub fn is_arm_limb_part(bp: u16) -> bool {
+    matches!(bp, 3..=6)
+}
+
+/// Whether a shape of a model that has `Arms…` shapes keeps a sleeve beside other pieces
+/// under a name for something else: its name is no `Arms…` or forearm-sleeve name, not every
+/// partition it draws is an arm's ([`arm_only_shape`] draws those whole), and one is an arm
+/// itself ([`is_arm_limb_part`]). Of such a shape the first-person rig draws those arm
+/// partitions alone, for each arm the model's first-person shapes leave without a sleeve
+/// ([`sleeve_weighted`]). Leather Armor, Reinforced (`mark2leather.nif`) keeps its right
+/// sleeve in `Armor:0` as partition 5 (skinned from the right upper arm to the wrist),
+/// beside both shoulder pads (5000 and 3000) and a few torso vertices (0), while its
+/// `Arms01:0` has only a wrist cuff of that arm; Leather Armor's `outfitm.nif` names the
+/// same sleeve `Arms` and keeps the pads in `Upperbody` [observed: both models' partitions,
+/// bones and extents, #5839]. Drawn by name, the reinforced armour's right sleeve was
+/// missing from the arms and, with the body in first person on, stayed on the third-person
+/// body in front of the eye with the pads.
+///
+/// Of the base game's and its DLC's upper-body models with `Arms…` shapes, 18 shapes have
+/// such a partition. In 11 of them it doubles an arm a named shape already sleeves (the
+/// radiation suit's and the Enclave scientist's `UpperBody`, the Vault suit's `Upperbody`,
+/// Boone's, the Powder Gangers'), which is why an arm already sleeved takes nothing more;
+/// the arms take the right sleeve of this armour and of the centurion armour, and both
+/// sleeves of the four NCR civilian shirts (`NCR_Shirt:0`, beside an `Arms01:0` that is only
+/// a collar) and of Dead Money's hologram outfit [observed 2026-12-10: `fnvtool actor
+/// meshes`, `upper_body_limb_in_other_shapes`, and each partition's heaviest bones].
+pub fn limb_in_other_shape(name: &str, parts: impl IntoIterator<Item = u16>) -> bool {
+    if is_first_person_shape(name) {
+        return false;
+    }
+    let (mut limb, mut other) = (false, false);
+    for bp in parts {
+        limb |= is_arm_limb_part(bp);
+        other |= !is_arm_body_part(bp);
+    }
+    limb && other
+}
+
+/// Whether an arm partition of a shape the first-person rig draws by its name sleeves the
+/// arm, rather than being a cuff at the wrist: some of its vertices hang most on the upper
+/// arm or the forearm (`Bip01 R UpperArm`, `Bip01 RUpArmTwistBone`, `Bip01 R Forearm` and
+/// the left ones), not all on the forearm's twist bone or the hand (`top_bones`: each
+/// vertex's heaviest bone). `mark2leather.nif`'s `Arms01:0` partition 5 is all on `Bip01 R
+/// ForeTwist` (29 vertices, x 39…45): a cuff [observed, #5839].
+pub fn sleeve_weighted<'a>(top_bones: impl IntoIterator<Item = &'a str>) -> bool {
+    top_bones.into_iter().any(|b| {
+        let n = b.to_ascii_lowercase();
+        ["upperarm", "uparmtwist", "forearm"].iter().any(|k| n.contains(k))
+    })
 }
 
 /// Whether an upper-body model whose shapes are named `names` is drawn in first person
@@ -178,9 +259,45 @@ pub fn shape_shows(show: Option<Show>, name: Option<&str>) -> bool {
 /// them]. [hypothesis: the original draws the addon on the first-person arms, as it does
 /// on the third-person body.] A weapon with a model of its
 /// own (the power fist's `PowerFistRigid.NIF`, the boxing gloves, the Shishkebab) keeps
-/// the bare hand under that model in first person, as before [hypothesis].
+/// the bare hand under that model in first person, as before [hypothesis], unless that
+/// model is one of its own addons ([`model_is_own_addon`], [`wears_weapon_addons_of`]).
 pub fn wears_weapon_addons(w: &Weapon) -> bool {
     !w.addons.is_empty() && w.model_for(true, 0).is_none()
+}
+
+/// Whether held weapon `w`'s first-person model ([`Weapon::model_for`], no mods) is the
+/// biped model of one of its own addons (WEAP BIPL members, male or female model): the
+/// boxing gloves' MODL `boxingglovelt.NIF` is their Left Hand addon `ARMABoxingGloves`'s
+/// model, the right glove `ARMABoxingGlovesRT` the other [documented: record decode,
+/// #5859]. Paths are compared without case, slashes or a leading `meshes\`.
+pub fn model_is_own_addon(actors: &ActorForms, w: &Weapon) -> bool {
+    w.model_for(true, 0).is_some_and(|m| is_own_addon_model(actors, w, m))
+}
+
+/// Whether `model`, a model held weapon `w` would draw in the hand (a view's
+/// [`Weapon::model_for`] with its mods), is the biped model of one of its own addons, as
+/// [`model_is_own_addon`]. The body (and the first-person arms) already wear that addon,
+/// so the model is not drawn in the hand in either view, nor on an NPC: hung from the
+/// `Weapon` node, the boxing gloves' left glove showed as a third glove about a metre
+/// from the hands in third person (#6595, [observed: a player's report and log]).
+pub fn is_own_addon_model(actors: &ActorForms, w: &Weapon, model: &str) -> bool {
+    let norm = |s: &str| {
+        let s = s.replace('/', "\\").to_ascii_lowercase();
+        s.strip_prefix("meshes\\").map(str::to_owned).unwrap_or(s)
+    };
+    let model = norm(model);
+    w.addons.iter().filter_map(|a| actors.armors.get(a)).flat_map(|a| a.worn.iter().flatten()).any(|p| norm(p) == model)
+}
+
+/// Whether the first-person arms wear held weapon `w`'s own addons: as
+/// [`wears_weapon_addons`], and also when its first-person model is one of those addons
+/// ([`model_is_own_addon`]). A player saw the boxing gloves on the third-person body
+/// and not in first person, where the arms had bare hands and the left glove's model hung
+/// from the right forearm (#5859, [observed: a player's report and log]); the original
+/// shows the gloves in first person [observed: the same report]. The weapon model is then
+/// not drawn in first person over the worn gloves (nvforever `player_body`).
+pub fn wears_weapon_addons_of(actors: &ActorForms, w: &Weapon) -> bool {
+    wears_weapon_addons(w) || (!w.addons.is_empty() && model_is_own_addon(actors, w))
 }
 
 /// The items the first-person rig is dressed in, of those `worn` (armour and the held
@@ -189,7 +306,7 @@ pub fn wears_weapon_addons(w: &Weapon) -> bool {
 /// the third-person body: the race's hand and a worn addon on the same slot (an outfit's
 /// glove) give way to them, one hand model per hand.
 pub fn first_person_worn(actors: &ActorForms, worn: &[FormId]) -> Vec<FormId> {
-    worn.iter().copied().filter(|id| actors.weapons.get(id).is_none_or(|w| w.addons.is_empty() || wears_weapon_addons(w))).collect()
+    worn.iter().copied().filter(|id| actors.weapons.get(id).is_none_or(|w| w.addons.is_empty() || wears_weapon_addons_of(actors, w))).collect()
 }
 
 /// The addons (members of an ARMO's or a WEAP's BIPL) of the items `worn` that
@@ -291,6 +408,41 @@ mod tests {
         assert!(![0, 1, 2, 7, 10, 103, 203, 1000, 7000, 65535].into_iter().any(is_arm_body_part));
     }
 
+    /// #6044: a torso-labelled partition weighted to the arms is an arm; one of torso or
+    /// legs is not.
+    #[test]
+    fn a_body_partition_weighted_to_the_arms_is_an_arm() {
+        for b in ["Bip01 R UpperArm", "Bip01 LUpArmTwistBone", "Bip01 R Forearm", "Bip01 L ForeTwist", "Bip01 R Hand", "Bip01 L Finger11"] {
+            assert!(is_arm_bone(b), "{b}");
+        }
+        for b in ["Bip01 L Clavicle", "Bip01 Spine2", "Bip01 Pelvis", "Bip01 R Thigh", "Bip01 Head"] {
+            assert!(!is_arm_bone(b), "{b}");
+        }
+        // The Riot Gear's `Arms2:0` partition 0 (its heaviest bones, counted).
+        let riot: Vec<&str> = [
+            ("Bip01 R ForeTwist", 66),
+            ("Bip01 R Forearm", 66),
+            ("Bip01 L UpperArm", 27),
+            ("Bip01 L Forearm", 27),
+            ("Bip01 R UpperArm", 27),
+            ("Bip01 RUpArmTwistBone", 25),
+            ("Bip01 Spine2", 24),
+            ("Bip01 LUpArmTwistBone", 23),
+            ("Bip01 R Clavicle", 12),
+            ("Bip01 L Clavicle", 10),
+        ]
+        .iter()
+        .flat_map(|&(b, n)| std::iter::repeat_n(b, n))
+        .collect();
+        assert!(arm_weighted(riot));
+        // A torso (the Marked Men NCR's, 23 % on arm bones at most of the body ones).
+        let torso: Vec<&str> = [("Bip01 Spine2", 54), ("Bip01 Pelvis", 44), ("Bip01 LUpArmTwistBone", 27), ("Bip01 L Calf", 29)].iter().flat_map(|&(b, n)| std::iter::repeat_n(b, n)).collect();
+        assert!(!arm_weighted(torso));
+        // Half is not more than half; nothing is no arm.
+        assert!(!arm_weighted(["Bip01 R Hand", "Bip01 Spine2"]));
+        assert!(!arm_weighted([]));
+    }
+
     #[test]
     fn shapes_of_a_part() {
         assert!(shape_shows(Some(Show::Whole), None));
@@ -344,5 +496,29 @@ mod tests {
         assert!(!arm_only_shape("Arms02", [3, 3000]));
         assert!(!arm_only_shape("PipBoyOff:0", [3]));
         assert!(!arm_only_shape("body:0", []));
+    }
+
+    /// #5839: Leather Armor, Reinforced's right sleeve is partition 5 of `Armor:0`, beside
+    /// the shoulder pads (5000, 3000) and torso (0); only the sleeve is the arms'.
+    #[test]
+    fn a_sleeve_inside_a_shape_of_pads_gives_its_arm_partitions() {
+        assert!(limb_in_other_shape("Armor:0", [0, 5, 5000, 3000]));
+        assert!(is_arm_limb_part(5) && !is_arm_limb_part(5000) && !is_arm_limb_part(3000) && !is_arm_limb_part(0));
+        // The model's other shapes: the left sleeve goes whole, the torso and named arms
+        // shapes by their own rules.
+        assert!(!limb_in_other_shape("body:0", [3000, 3]), "all arm: drawn whole");
+        assert!(!limb_in_other_shape("upperbody:0", [0, 7, 10, 10000, 7000]));
+        assert!(!limb_in_other_shape("Arms01:0", [0, 5]), "a named arms shape splits as #4977");
+        // Leather Armor's `Upperbody` holds only the pads (sections), no sleeve.
+        assert!(!limb_in_other_shape("Upperbody", [0, 10000, 10, 5000, 7000, 7, 3000]));
+        assert!(!limb_in_other_shape("PipBoyOff:0", [3, 0]));
+        assert!(!limb_in_other_shape("Armor:0", []));
+        // `Arms01:0`'s partition 5 is a cuff, so the right arm has no sleeve by name;
+        // the radiation suit's `Arms:0` partition 5 is one.
+        assert!(!sleeve_weighted(["Bip01 R ForeTwist"; 29]));
+        assert!(sleeve_weighted(["Bip01 R ForeTwist", "Bip01 R Forearm", "Bip01 R UpperArm"]));
+        assert!(sleeve_weighted(["Bip01 LUpArmTwistBone"]));
+        assert!(!sleeve_weighted(["Bip01 L Hand", "Bip01 L Finger1"]));
+        assert!(!sleeve_weighted([]));
     }
 }

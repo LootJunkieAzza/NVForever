@@ -162,6 +162,9 @@ impl WeaponWheel {
     pub(crate) fn cancel_input_hold(&mut self) {
         self.press = None;
         self.closed_now = self.open.take().is_some();
+        if self.closed_now {
+            info!("weapon wheel: closed: the input holds were cancelled (a device or binding change)");
+        }
     }
 
     /// Feed one frame; returns what happened.
@@ -376,10 +379,11 @@ fn run_aid(time: AidTime, mut aid: ResMut<WheelAid>, mut hotkeys: ResMut<Hotkeys
                     continue;
                 };
                 let kind = sim.forms.item(id).map(|i| i.kind);
-                let mods = sim.world.inventory_mut(FormId::PLAYER_REF).ok().and_then(|inv| inv.groups().find(|g| g.0 == id).map(|g| g.1.mods)).unwrap_or(0);
-                let name = sim.name(id).unwrap_or("?").to_string();
-                match hotkeys.assign(n, Slot { item: id.0, mods }, kind) {
-                    Ok(_) => info!("hotkeys: slot {} holds {name} ({id})", n + 1),
+                let (mods, condition) = sim.world.inventory_mut(FormId::PLAYER_REF).ok().and_then(|inv| inv.groups().find(|g| g.0 == id).map(|g| (g.1.mods, g.1.condition))).unwrap_or((0, None));
+                let name = sim.name(id).as_deref().unwrap_or("?").to_string();
+                let slot = Slot { item: id.0, mods, condition };
+                match hotkeys.assign(n, slot, kind) {
+                    Ok(_) => info!("hotkeys: slot {} holds {name} ({id}){}", n + 1, slot.condition_note()),
                     Err(e) => warn!("test aid NVF_PLAY_TEST_HOTKEYS: {name} not assigned: {e:?}"),
                 }
             }
@@ -414,12 +418,36 @@ type Extras<'w> = (Option<Res<'w, bevy::input::mouse::AccumulatedMouseScroll>>, 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct WheelRead;
 
+/// Hotkeys held down while play was not running (a menu open): no press, and no hold,
+/// until let go, so a D-pad held in the container menu does not fire its hotkey or open
+/// the wheel the frame the menu closes (#5904).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct StaleHolds([bool; SLOTS]);
+
+impl StaleHolds {
+    /// Whether slot `i`'s control, `down` now, counts this frame: not while play is not
+    /// running (it is marked held from then), nor until a hold carried out of it is let go.
+    pub fn keep(&mut self, i: usize, down: bool, playing: bool) -> bool {
+        if !playing {
+            self.0[i] = down;
+            return false;
+        }
+        if self.0[i] {
+            if down {
+                return false;
+            }
+            self.0[i] = false;
+        }
+        true
+    }
+}
+
 /// The frame's keys, mouse and stick into the wheel; its outcomes carried out.
 #[allow(clippy::too_many_arguments)]
 fn read(
     input: ControlInput,
-    (motion, mut touch_requests, touch_switch): (
-        Res<AccumulatedMouseMotion>, MessageReader<TouchHotkey>, Option<Res<crate::pad::TouchDeviceSwitch>>,
+    (motion, mut touch_requests, touch_switch, mut stale): (
+        Res<AccumulatedMouseMotion>, MessageReader<TouchHotkey>, Option<Res<crate::pad::TouchDeviceSwitch>>, Local<StaleHolds>,
     ),
     (real, clock, state): Clocks,
     windows: Query<&Window, With<PrimaryWindow>>,
@@ -483,13 +511,20 @@ fn read(
     } else {
         None
     };
+    let playing = *state.get() == PlayState::Playing;
+    let controller = input.bindings.device == InputDevice::Controller;
     for (i, &c) in CONTROLS.iter().enumerate() {
-        // The D-pad's own presses are the stepping's, not these controls'.
-        let taken = (c == crate::bindings::Control::AmmoSwap && dpad(GamepadButton::DPadRight, false)) || (c == crate::bindings::Control::Hotkey4 && dpad(GamepadButton::DPadLeft, false));
-        if taken {
+        // The D-pad's own presses are the stepping's, not these controls'; with the
+        // Quick Loot list showing, its up and down are the list's (#5904).
+        let taken = (c == crate::bindings::Control::AmmoSwap && dpad(GamepadButton::DPadRight, false))
+            || (c == crate::bindings::Control::Hotkey4 && dpad(GamepadButton::DPadLeft, false))
+            || crate::quick_loot::holds_hotkey(c, controller);
+        let down = input.pressed(c);
+        // A hotkey held through a menu is no press when play comes back (#5904).
+        if !stale.keep(i, down, playing) || taken {
             continue;
         }
-        f.down[i] = input.pressed(c);
+        f.down[i] = down;
         if f.pressed.is_none() && input.just_pressed(c) {
             f.pressed = Some(i);
         }
@@ -625,7 +660,7 @@ fn sound_of(slot: Option<Slot>, outcome: &Used) -> Option<UiEvent> {
 /// Use slot `n` (a tap, or the wheel let go on it); returns what happened. `put_away`:
 /// a waiting swap whose weapon in hand has just gone away (`SwapWait`).
 #[allow(clippy::too_many_arguments)]
-fn act(n: usize, hotkeys: &Hotkeys, sim: &mut SimState, control: &mut PlayerControl, used: &mut MessageWriter<ItemUsed>, sounds: &mut MessageWriter<UiSound>, wait: &mut SwapWait, script: Option<&mut crate::script::ScriptState>, put_away: bool, animation_away: bool, toggle_in_hand: bool, quiet: bool) -> String {
+fn act(n: usize, hotkeys: &Hotkeys, sim: &mut SimState, control: &mut PlayerControl, used: &mut MessageWriter<ItemUsed>, sounds: &mut MessageWriter<UiSound>, wait: &mut SwapWait, mut script: Option<&mut crate::script::ScriptState>, put_away: bool, animation_away: bool, toggle_in_hand: bool, quiet: bool) -> String {
     // `quiet`: the player's No Hotkey Sounds tweak [design: docs/design/tweaks.md].
     if n == AMMO_SWAP {
         control.ammo_swap = true;
@@ -638,7 +673,7 @@ fn act(n: usize, hotkeys: &Hotkeys, sim: &mut SimState, control: &mut PlayerCont
         if let Some(s) = slot {
             let item = FormId(s.item);
             if hotkeys::carried(&mut sim.world, s).0 > 0 {
-                if let Some(rt) = script.and_then(|st| st.rt.as_mut()).filter(|rt| rt.game.has_pre_activate_inventory_handlers()) {
+                if let Some(rt) = script.as_deref_mut().and_then(|st| st.rt.as_mut()).filter(|rt| rt.game.has_pre_activate_inventory_handlers()) {
                     let worn = sim.world.inventory_mut(FormId::PLAYER_REF).is_ok_and(|i| i.is_equipped(item));
                     let allowed = crate::script::with_world(rt, sim, |rt| rt.game.pre_activate_inventory_item(FormId::PLAYER_REF, item, (n + 1) as i32, !worn));
                     if !allowed {
@@ -660,7 +695,7 @@ fn act(n: usize, hotkeys: &Hotkeys, sim: &mut SimState, control: &mut PlayerCont
         info!("hotkeys: slot {}: putting the weapon in hand away for {name}", n + 1);
         return format!("putting the weapon in hand away for {name}");
     }
-    let outcome = hotkeys::use_slot(&mut sim.world, slot);
+    let outcome = hotkeys::use_live_slot(sim, script, slot);
     if let Some(event) = sound_of(slot, &outcome).filter(|_| !quiet) {
         sounds.write(UiSound { menu: UiMenu::Inventory, event });
     }
@@ -749,6 +784,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_hotkey_held_through_a_menu_waits_for_its_release() {
+        let mut s = StaleHolds::default();
+        // Held in the menu: nothing, then still nothing once play is back.
+        assert!(!s.keep(0, true, false));
+        assert!(!s.keep(0, true, true), "the hold carried out of the menu");
+        // Let go: it counts again, and a fresh press is a press.
+        assert!(s.keep(0, false, true));
+        assert!(s.keep(0, true, true));
+        // Another slot, never held in a menu, is not held back.
+        assert!(s.keep(1, true, true));
+        // Not held while the menu was open: counts the frame play is back.
+        assert!(!s.keep(2, false, false));
+        assert!(s.keep(2, true, true));
+    }
+
+    #[test]
     fn switching_cancels_pending_and_open_hotkeys_without_using_a_slot() {
         use bevy::input::{gamepad::{RawGamepadButtonChangedEvent, RawGamepadEvent}, keyboard::{Key, KeyboardInput}, ButtonState};
         for open in [false, true] {
@@ -835,7 +886,7 @@ mod tests {
 
     #[test]
     fn a_used_slot_sounds_as_the_items_page() {
-        let slot = Some(Slot { item: 0x1234, mods: 0 });
+        let slot = Some(Slot::new(0x1234, 0));
         let item = FormId(0x1234);
         assert_eq!(sound_of(slot, &Used::Equipped), Some(UiEvent::Equipped { item, on: true }));
         assert_eq!(sound_of(slot, &Used::TookOff), Some(UiEvent::Equipped { item, on: false }));

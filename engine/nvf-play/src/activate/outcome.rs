@@ -67,6 +67,8 @@ pub enum Action {
     /// A knocked-out companion a Stimpak gets up (the player's Revive Unconscious
     /// Companions tweak, docs/design/tweaks.md).
     ReviveCompanion,
+    /// Custom `[E]` activator verb registered by Code Mods 0.2 (`dialogue-audio.register-activator-prompt`).
+    Custom(String),
 }
 
 /// A lock level by the name the game gives it: the levels the editor offers, 0 Very Easy,
@@ -133,6 +135,7 @@ impl Action {
             Action::HostOnly { host } => trf("Wait for {host}", &[("host", host)]),
             // Our word for the tweak's prompt.
             Action::ReviveCompanion => "Revive".into(),
+            Action::Custom(verb) => verb.clone(),
         }
     }
 }
@@ -241,9 +244,24 @@ pub fn effects(a: &Activation, target: u32, name: &str, index: &WorldIndex, name
     out
 }
 
+/// The effects of a drink from a water source: the drink is what the activation did
+/// (`fnv_game::Game::drink_from`), so no "nothing happens" line follows it (#5896).
+pub fn drank(effects: &mut Vec<Effect>) {
+    effects.retain(|e| !matches!(e, Effect::Message(m) if m.ends_with(": nothing happens")));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drink_says_nothing_happens_no_more() {
+        let a = Activation { outcome: Outcome::Activated, unlocked_with: None, script: None };
+        let mut e = effects(&a, 1, "Water Fountain", &index(), |_| String::new());
+        assert_eq!(e.len(), 1, "an activator with no script: {e:?}");
+        drank(&mut e);
+        assert!(e.is_empty(), "{e:?}");
+    }
     use fnv_world::Cell;
 
     const WORLD: u32 = 0xDA726; // any FormID: the synthetic worldspace

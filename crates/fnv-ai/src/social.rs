@@ -79,8 +79,14 @@
 //!   in a combat state", "places a mine near an actor"): when the player's body starts a
 //!   gun's shot, a throw or a mine (`Game::anim_state`), the nearest actor within
 //!   [`REACT_DISTANCE`] with a line says it, at most once per `fCommentOnPlayerActionsTimer`
-//!   (60) for the area [hypothesis: the setting's meaning]. The masters have lines only
-//!   for PLAYERFIREWEAPON, PLAYERTHROWGRENADE and PLAYERLAYMINE [observed].
+//!   (60) for the area [hypothesis: the setting's meaning]. PLAYERINIRONSITES is "used
+//!   when the player has an actor in their iron sights" [documented: Topics Tab, which
+//!   spells it PLAYERIRONSITES]: when the player aims down a gun's sights at an actor
+//!   (the crosshair's first reference at any range, GetCrosshairRefEx), or the sights
+//!   move onto another one, that actor says it if it is within [`REACT_DISTANCE`] and
+//!   has a line, on the same timer [hypothesis: who speaks and the timer; #6981]. The
+//!   masters have lines for PLAYERFIREWEAPON, PLAYERTHROWGRENADE, PLAYERLAYMINE and
+//!   PLAYERINIRONSITES [observed].
 //! - **Observe combat** ("ObserveCombat: actors in "spectator" mode -- watching a combat
 //!   but not joining in" [documented: Misc Tab]): an actor within [`OBSERVE_DISTANCE`]
 //!   of an actor in Combat, and within [`REACT_DISTANCE`] of the player, says its line,
@@ -202,6 +208,8 @@ pub(crate) struct Social {
     fleeing: BTreeMap<FormId, f64>,
     /// The player's body last frame: a gun's shot going, a throw going.
     player_was: (bool, bool),
+    /// The reference in the player's iron sights last frame (`None` when not aiming).
+    sighted: Option<FormId>,
     /// The Looks turning bodies, by actor: the target, how far the turn is, and the body's
     /// heading (radians; a walker's own heading stays its route's).
     looks: BTreeMap<FormId, (FormId, LookTurn, f32)>,
@@ -252,6 +260,7 @@ impl Default for Social {
             observed: BTreeMap::new(),
             fleeing: BTreeMap::new(),
             player_was: (false, false),
+            sighted: None,
             looks: BTreeMap::new(),
         }
     }
@@ -343,7 +352,7 @@ impl Ai {
     /// update that moved the actors; nothing happens while a menu, a loading screen or a
     /// conversation with the player holds the game.
     pub fn social(&mut self, game: &mut Game, nav: &NavGraph, dt: f32) {
-        if game.menu.is_some() || game.loading || game.dialogue.is_some() {
+        if game.time_held() || game.loading {
             return;
         }
         self.chats_on(game, nav);
@@ -356,7 +365,7 @@ impl Ai {
             let Some(def) = a.package.and_then(|p| game.package_def(&p)) else { continue };
             let busy = a.activity == Activity::Travelling || a.talk.is_some() || a.chat.is_some() || a.search.is_some() || def.ty == PackageType::Sleep || asleep(game, actor, a);
             // Only actors in the loaded area talk (`crate::process`).
-            if busy || !self.is_high(actor) || !here(game, actor) || game.is_talking(actor) || game.in_actor_conversation(actor) {
+            if busy || !self.is_high(actor) || !here(game, actor) || game.is_talking(actor) || game.talks_with_player(actor) || game.in_actor_conversation(actor) {
                 continue;
             }
             free.push(Free { actor, at: Place { space: a.walker.space, pos: a.walker.feet }, def, seated: a.using.is_some() });
@@ -374,7 +383,7 @@ impl Ai {
                 if away > HELLO_DISTANCE * HELLO_REARM {
                     self.social.greeted.remove(&f.actor);
                 }
-                if away > HELLO_DISTANCE || self.social.greeted.contains(&f.actor) || !allows(f.def, fallout::HELLOS_TO_PLAYER) || game.is_talking(f.actor) {
+                if game.in_menu() || away > HELLO_DISTANCE || self.social.greeted.contains(&f.actor) || !allows(f.def, fallout::HELLOS_TO_PLAYER) || game.is_talking(f.actor) {
                     continue;
                 }
                 // Behind a wall or a closed door: it greets once the player is in the open.
@@ -510,7 +519,8 @@ impl Ai {
     }
 
     /// Reactions to what the player does (module notes): a gun's shot, a grenade's throw
-    /// or a mine laid, seen as it starts on the player's body.
+    /// or a mine laid, seen as it starts on the player's body; an actor coming into the
+    /// player's iron sights.
     fn player_actions(&mut self, game: &mut Game, player: Place, events: &mut Vec<(FormId, AiEvent)>) {
         let body = game.anim_state(FormId::PLAYER_REF).cloned().unwrap_or_default();
         let gun = game.weapon_equipped(FormId::PLAYER_REF).and_then(|w| game.data.weapon_anim_types.get(&w)).is_some_and(|t| GUN_ANIM_TYPES.contains(t));
@@ -518,6 +528,10 @@ impl Ai {
         // alone could fall between two looks.
         let firing = gun && matches!(body.action, Some(AnimAction::Attack | AnimAction::FollowThrough | AnimAction::AttackReturn));
         let (was_firing, was_throwing) = std::mem::replace(&mut self.social.player_was, (firing, body.throwing));
+        // In the sights (a gun's, `AnimState::iron_sights`): what the crosshair meets first
+        // at any range.
+        let sighted = body.iron_sights.then(|| game.senses.crosshair_far.or(game.senses.crosshair_ref)).flatten();
+        let was_sighted = std::mem::replace(&mut self.social.sighted, sighted);
         let topic = if body.throwing && !was_throwing {
             if body.mine {
                 "PLAYERLAYMINE"
@@ -526,6 +540,8 @@ impl Ai {
             }
         } else if firing && !was_firing {
             "PLAYERFIREWEAPON"
+        } else if sighted.is_some() && sighted != was_sighted {
+            "PLAYERINIRONSITES"
         } else {
             return;
         };
@@ -535,6 +551,10 @@ impl Ai {
         }
         let Some(t) = game.data.by_edid(topic).filter(|t| game.data.topic_defs.contains_key(t)) else { return };
         let mut near: Vec<(FormId, Place, f32)> = self.onlookers(game, player, fallout::REACTION_TO_PLAYER_ACTIONS);
+        // Only the actor in the sights answers being aimed at.
+        if topic == "PLAYERINIRONSITES" {
+            near.retain(|(a, _, _)| Some(*a) == sighted);
+        }
         near.sort_by(|a, b| a.2.total_cmp(&b.2));
         for (actor, _, away) in near {
             if let Some(line) = game.say(actor, None, t, false) {
