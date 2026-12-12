@@ -257,6 +257,7 @@ mod reflection;
 mod reflection_sky;
 mod rtgi_collect;
 mod rtgi_volume;
+mod rtgi_window;
 mod rt_settings;
 mod rt_shadows;
 mod minimap_render;
@@ -732,13 +733,15 @@ struct Args {
     /// Instead of --graphics: exactly these improvements on, by the settings page's keys
     /// (ambient-occlusion, fine-shadows, bloom, sharpen, anisotropic, light-shafts,
     /// water-reflections, water-effects, terrain-height-blend, terrain-anti-tiling, terrain-parallax, cloud-shadows, terrain-shadows, heat-haze, desert-haze, volumetric-clouds, volumetric-light, aerial-perspective, night-sky-detail, distant-lights, physical-pbr,
-    /// subsurface-scattering, ssgi, rt-bounce-light, rt-lamp-shadows, and mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
+    /// subsurface-scattering, ssgi, rt-bounce-light, rt-bounce-light-outdoors, rt-lamp-shadows, and mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
     /// shadow-filter-hardware or shadow-filter-temporal; full-detail-7x7 or full-detail-9x9;
     /// distant-objects-8 or distant-objects-12; volumetric-clouds-performance or
     /// volumetric-clouds-high instead of volumetric-clouds, which is Normal; rt-bounce-look-softer or
     /// rt-bounce-look-pronounced instead of the bounce light's Faithful look), for comparing them one at a time.
     /// The switches on in vanilla are left on unless named off: no-glow, no-eye-adaptation,
-    /// no-neon-glow, no-water-mirror, no-authored-materials, no-authored-reflections.
+    /// no-neon-glow, no-water-mirror, no-authored-materials, no-authored-reflections. The bounce
+    /// light's outdoor part is off unless named (rt-bounce-light-outdoors, with rt-bounce-light);
+    /// no-rt-bounce-light-outdoors is still taken and changes nothing.
     #[arg(long, value_delimiter = ',', conflicts_with = "graphics")]
     graphics_only: Option<Vec<String>>,
     /// Ambient occlusion on at this level whatever the look (--graphics, --graphics-only)
@@ -2920,6 +2923,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         rtgi_collect::add(&mut app, rtgi_collect::wanted());
         // The bounce light solved on the GPU under the loading screen: only with its row or developer aid (rtgi_volume/entry.rs).
         rtgi_volume::entry::add(&mut app);
+        // The exterior bounce light's window, solved a frame at a time: only with its row or developer aid (rtgi_window.rs).
+        rtgi_window::add(&mut app);
         // The bounce light's budget: the driver's structure sizes and the ceiling's aid (rtgi_volume/budget.rs).
         rtgi_volume::budget::configure();
         // Ray-traced lamp shadows, slice S1a's plumbing: only with its developer aid (rt_shadows.rs).
