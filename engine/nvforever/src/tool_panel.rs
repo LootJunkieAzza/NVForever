@@ -275,11 +275,13 @@ mod tests {
 
     #[test]
     fn the_panel_font_is_the_bundled_one_only() {
+        use bevy_egui::egui::FontFamily;
+
         let f = nvf_play::tool_kit::fonts();
         assert_eq!(f.font_data.len(), 2);
         assert!(f.font_data.contains_key("nvf-bold"));
-        assert_eq!(f.families[&egui::FontFamily::Proportional], vec!["nvf".to_string()]);
-        assert_eq!(f.families[&egui::FontFamily::Monospace], vec!["nvf".to_string()]);
+        assert_eq!(f.families[&FontFamily::Proportional], vec!["nvf".to_string()]);
+        assert_eq!(f.families[&FontFamily::Monospace], vec!["nvf".to_string()]);
     }
 
     #[test]
