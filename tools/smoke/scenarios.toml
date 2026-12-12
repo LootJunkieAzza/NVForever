@@ -45049,9 +45049,11 @@ expect = [
   { re = 'knockout: [0-9A-F]{8} fell (?P<n>\d+) units while it lay: it gets up at z', range = [48, 2000], label = "his body went down the cliff, and he gets up at the ground under it" },
   { re = 'knockout: Easy Pete \S+ gets up \(pushed knockout over\)', label = "he gets up after his time down" },
   { re = 'knockout: [0-9A-F]{8} is up: it may move again', label = "his get-up clip ends" },
+  { text = "knockout: 00104C80 takes up its package afresh where it gets up", label = "on the ground below he takes up his package afresh (#7421)" },
 ]
 forbid = [
   { text = "panicked", label = "no panic" },
+  { re = 'actor 00104C80 stuck at .*: moved on along its path', label = "he is not moved back along the walk he was on before he fell (#7421)" },
 ]
 
 [[scenario]]
