@@ -859,7 +859,9 @@ mod tests {
     #[test]
     fn preview_hour_scrubs_outdoors_and_always_restores_on_close_or_interrupt() {
         let mut app = app();
-        let mut sky = SkyState { hour: 12.5, clock_running: true, ..Default::default() };
+        let mut sky = SkyState::default();
+        sky.hour = 12.5;
+        sky.clock_running = true;
         sky.days_passed = 4.0;
         app.insert_resource(sky);
 
