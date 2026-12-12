@@ -6014,12 +6014,25 @@ reflection pass (a later slice); none reads the buffer yet. The plan and its mil
   location 1. A later slice adds a target there and a member in `FragmentOutput`; the test
   `the_targets_match_forward_io` holds the two together.
 - **Attached** by the main opaque pass, cleared to 0 ("no data") each frame, on a view with
-  `NvfSurfaceBuffer`: the world camera's view, single-sample, HDR and perspective, inserted at
-  extraction while the developer aid `NVF_PLAY_DEBUG_SURFACE_BUFFER=1` is set (builds with
-  `dev-aids`, §3.23). Multisampled views never get it, so with multisampling (the default)
-  nothing changes even with the aid; anti-aliasing after the picture (TAA, FXAA, SMAA) and the
-  upscalers draw with one sample, so these are the views that get it. Under an upscaler the
-  buffer is the main texture's size and written inside the main pass's rectangle alone.
+  `NvfSurfaceBuffer`: the world camera's view, HDR and perspective, inserted at extraction
+  while the developer aid `NVF_PLAY_DEBUG_SURFACE_BUFFER=1` is set (builds with `dev-aids`,
+  §3.23). Under an upscaler the buffer is the main texture's size and written inside the main
+  pass's rectangle alone.
+- **Single-sample and multisampled views alike** (owner's decision, 2026-12-12: both presets
+  ship with multisampling, so an effect on single-sample views alone would be hidden from most
+  players). Every colour attachment of a pass shares its sample count, so on a view with N
+  samples each target is drawn with N samples and resolved at the end of the opaque pass into a
+  single-sample texture; on a single-sample view the target is that texture. A reader binds
+  `NvfSurfaceBuffer::reader_view` and does not see which case it is in. A view whose sample
+  count a target's format cannot take on the adapter (8x is not guaranteed for every format),
+  or cannot resolve, stays off and says so.
+- **The resolve** is chosen in one place, the target's `NvfSurfaceResolve` in the list. In S1
+  every target uses `Average`, the pass's own attachment resolve (the samples are averaged and
+  then discarded), which is right for a colour and costs no pass of its own. It is wrong for an
+  encoded value: an octahedral normal or packed fields averaged across an edge give a value no
+  surface had. Such a target needs another variant, with its samples stored and a small pass
+  after the opaque pass that keeps one of them (sample 0), added by the slice whose writers
+  encode them.
 - **One key bit**, `MeshPipelineKey::NVF_SURFACE_BUFFER` (35), whatever the number of targets:
   with it a mesh pipeline gets the targets after the main one and the def
   `NVF_SURFACE_BUFFER`, under which `FragmentOutput` gains its `nvf_surface_<n>` members. The
@@ -6032,14 +6045,29 @@ reflection pass (a later slice); none reads the buffer yet. The plan and its mil
   pipelines keep the targets with their writes off (`nvf_surface_buffer_writes_off`): the
   pixels under the arms and weapon keep what the world wrote there, which the first writing
   slice has to settle.
+- **Memory** [design: arithmetic; 1 MB = 10^6 bytes; allocations, before any compression a
+  driver does]: an `Rgb10a2Unorm` and an `Rgba8Unorm` target both take 4 bytes a sample. A
+  multisampled target holds N samples a pixel plus its single-sample resolve texture.
+
+  | One 4-byte target (`Rgb10a2Unorm` or `Rgba8Unorm`) | 1920 x 1080 | 3840 x 2160 |
+  |---|---|---|
+  | 1x (the target is what readers bind) | 8.3 MB | 33.2 MB |
+  | 4x: samples + resolve | 33.2 + 8.3 = 41.5 MB | 132.7 + 33.2 = 165.9 MB |
+  | 8x: samples + resolve | 66.4 + 8.3 = 74.6 MB | 265.4 + 33.2 = 298.6 MB |
+
+  S1 has one target. Two (an `Rgb10a2Unorm` and an `Rgba8Unorm`, as the reflection slice
+  plans) double each figure: 82.9 MB at 1080p with 4x, 597.2 MB at 2160p with 8x. The start
+  line gives the figure for the running view.
 - **Off is main**: without the aid (every release build) one start line,
   `surface buffer: off: no reader`, and nothing else: no system, component, key bit, def, target
   or texture; every world material composes to the text it had before (nvf-shader-tests
-  `no_def_composes_as_main`). With the aid, one line says on (targets, size) or off and why
-  (`off: 4x multisampling`, `off: the view is not HDR`, `off: the view is not perspective`),
-  again only when that changes, as when multisampling is switched while playing.
+  `no_def_composes_as_main`). With the aid, one line says on and which case
+  (`on (single-sample; ...` or `on (MSAA 4x with resolve; ...`, with the targets and their
+  memory) or off and why (`off: its formats cannot take 8x multisampling on this adapter`,
+  `off: the view is not HDR`, `off: the view is not perspective`), again when that or the sample
+  count changes, as when multisampling is switched while playing.
 - **Cost**: it sits inside the `main_opaque_pass_3d` span; not measured yet. Smoke:
-  `surface-buffer-off`, `surface-buffer-on-single-sample`, `surface-buffer-off-msaa`.
+  `surface-buffer-off`, `surface-buffer-on-single-sample`, `surface-buffer-on-msaa`.
 
 ## 4. Tried and dropped
 

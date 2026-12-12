@@ -200,13 +200,20 @@ the line.
 
 The thin surface buffer, slice S1 (#6151; docs/design/graphics-enhanced.md §3.28), marked
 `NVForever surface buffer`, in `src/core_3d/main_opaque_pass_3d_node.rs` [design]:
-`NVF_SURFACE_BUFFER_TARGETS` (the one list of the buffer's extra colour targets, a label and a
-format each, at fragment locations 1, 2, ...; today one, `Rgb10a2Unorm`) and the render-world
-view component `NvfSurfaceBuffer` (one single-sample texture a target). The main opaque pass
-attaches them after the main target, cleared to 0 and stored, when the view has the
-component; when they do not fit this frame (multisampled view, textures missing or of another
-size or format) it draws no opaque or alpha-mask phase that frame and says so once, rather
-than run pipelines that name the targets in a pass without them. A Bevy skybox (one target)
+`NVF_SURFACE_BUFFER_TARGETS` (the one list of the buffer's extra colour targets, a label, a
+format and a resolve method `NvfSurfaceResolve` each, at fragment locations 1, 2, ...; today
+one, `Rgb10a2Unorm`, resolved by `Average`) and the render-world view component
+`NvfSurfaceBuffer` (a target's `NvfSurfaceTexture`: on a multisampled view an attachment with
+the view's sample count, and on any view the single-sample texture readers bind,
+`reader_view`). The main opaque pass attaches them after the main target, cleared to 0, when
+the view has the component: on a single-sample view the texture itself, stored; on a
+multisampled one the multisampled texture with the single-sample one as its `resolve_target`,
+its samples discarded (`Average`, the one method today: the hardware's average, right for a
+colour, not for encoded values, for which a later slice adds a method that stores the samples
+and keeps one in a pass of its own). When they do not fit this frame (another sample count,
+textures missing or of another size or format) it draws no opaque or alpha-mask phase that
+frame and says so once, rather than run pipelines that name the targets in a pass without
+them. The main target's resolve (NVForever's one resolve, `bevy_render`) is not touched. A Bevy skybox (one target)
 is left out while they are attached, said once; NVForever draws none. Without the component
 the pass is upstream's. nvforever `surface_buffer.rs` inserts it, only behind its developer
 aid. Why vendored: the pass's attachments are fixed inside this node and have no extension
@@ -882,7 +889,8 @@ budget:
 
 - `src/render/mesh.rs`: `MeshPipelineKey::NVF_SURFACE_BUFFER` (bit 35; the packed fields move
   up to 36-56), set by `check_views_need_specialization` when the view has bevy_core_pipeline's
-  `NvfSurfaceBuffer` and one sample. `MeshPipeline::specialize` calls the public
+  `NvfSurfaceBuffer`, whatever its sample count (the pipeline's multisample state is every
+  attachment's). `MeshPipeline::specialize` calls the public
   `nvf_surface_buffer_fragment`: with the bit, the fragment stage alone gets the def
   `NVF_SURFACE_BUFFER` (`NVF_SURFACE_BUFFER_DEF`) and one colour target an entry of
   `NVF_SURFACE_BUFFER_TARGETS` after the main one (no blend, all channels written); without it,
@@ -1205,7 +1213,7 @@ nvforever `sun_visibility.wesl` (39 to 42, 45, 46), `ssao_lighting.wesl` (43, 44
 | 31 | `NVF_SKIN_ALBEDO` | `NvfSkinAlbedoBindings` | `NVF_SKIN_ALBEDO` | 21 |
 | 32 | `NVF_AERIAL_LUT` | `NvfAerialLutBindings` | `NVF_AERIAL_LUT` | 22 |
 | 34 | `NVF_RT_EFFECTS` | `NvfRtEffectsBindings` | none: the NIF material pushes its own | 24 |
-| 35 | `NVF_SURFACE_BUFFER` | `NvfSurfaceBuffer` (bevy_core_pipeline), one sample only; taken off again for draws outside the main opaque pass (material.rs) | `NVF_SURFACE_BUFFER`, fragment stage only, with the buffer's colour targets | none: no view binding |
+| 35 | `NVF_SURFACE_BUFFER` | `NvfSurfaceBuffer` (bevy_core_pipeline), any sample count; taken off again for draws outside the main opaque pass (material.rs) | `NVF_SURFACE_BUFFER`, fragment stage only, with the buffer's colour targets | none: no view binding |
 
 Bit 33 is held for #5963 (below).
 

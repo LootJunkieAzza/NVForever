@@ -527,9 +527,10 @@ pub fn check_views_need_specialization(
         }
 
         // NVForever surface buffer: the main opaque pass attaches its targets from the same
-        // component (bevy_core_pipeline `NvfSurfaceBuffer`), and only on a single-sample view.
-        // material.rs takes the bit off again for what another pass draws.
-        if nvf_surface_buffer && msaa.samples() == 1 {
+        // component (bevy_core_pipeline `NvfSurfaceBuffer`), with the view's sample count, which
+        // the pipeline's multisample state already has. material.rs takes the bit off again for
+        // what another pass draws.
+        if nvf_surface_buffer {
             view_key |= MeshPipelineKey::NVF_SURFACE_BUFFER;
         }
 
@@ -3238,8 +3239,8 @@ bitflags::bitflags! {
         // traces pushes its own. Bit 34 by the slot table (#6214); 33 is held for #5963.
         const NVF_RT_EFFECTS                    = 1 << 34;
         // NVForever surface buffer (engine/vendor/README.md, #6151): a pipeline drawn in the
-        // main opaque pass of a view with `NvfSurfaceBuffer` (bevy_core_pipeline), one sample:
-        // the buffer's colour targets after the main one and the def `NVF_SURFACE_BUFFER`
+        // main opaque pass of a view with `NvfSurfaceBuffer` (bevy_core_pipeline), any sample
+        // count: the buffer's colour targets after the main one and the def `NVF_SURFACE_BUFFER`
         // ([`nvf_surface_buffer_fragment`]). One bit for every target the buffer has.
         const NVF_SURFACE_BUFFER                = 1 << 35;
         const LAST_FLAG                         = Self::NVF_SURFACE_BUFFER.bits();
@@ -3963,7 +3964,9 @@ pub const NVF_SURFACE_BUFFER_DEF: &str = "NVF_SURFACE_BUFFER";
 
 /// What [`MeshPipelineKey::NVF_SURFACE_BUFFER`] adds to a mesh pipeline's fragment stage: the
 /// def [`NVF_SURFACE_BUFFER_DEF`] and, after the main target, one colour target an entry of
-/// bevy_core_pipeline's `NVF_SURFACE_BUFFER_TARGETS` (its format, not blended, written whole).
+/// bevy_core_pipeline's `NVF_SURFACE_BUFFER_TARGETS` (its format, not blended, written whole;
+/// a colour target has no sample count of its own: the pipeline's multisample state, the
+/// view's, is every attachment's).
 /// A shader that returns `FragmentOutput` and sets no `nvf_surface_<n>` writes zero there
 /// (WGSL zero-initialises `var out: FragmentOutput`): "no surface data". Without the bit it
 /// adds nothing, so such a pipeline is the one Bevy made.
