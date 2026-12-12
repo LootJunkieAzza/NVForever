@@ -434,7 +434,8 @@ impl<'a> Game<'a> {
     /// Asked while the actor chooses (a condition of one of its packages), it is the one
     /// the actor had, none on its first choice [hypothesis: choosing again from inside
     /// the choice would never end]; that case is traced as skipped, so that the sweep
-    /// lists the packages whose conditions do it.
+    /// lists the packages whose conditions do it. An unloaded actor flagged No Low Level
+    /// Processing chooses none ([`Game::unloaded_without_low_level`]).
     pub fn current_package(&mut self, actor: FormId) -> Option<FormId> {
         match self.extra.get(&actor).and_then(|e| e.current_package) {
             Some(p) => Some(p),
@@ -443,8 +444,23 @@ impl<'a> Game<'a> {
                 self.emit(EventKind::Skipped { unit: "packages".into(), what });
                 None
             }
+            // An unloaded actor flagged No Low Level Processing does not choose (#7417).
+            None if self.unloaded_without_low_level(actor) => None,
             None => self.evaluate_package(actor),
         }
+    }
+
+    /// Whether `actor` stands in a cell that is not loaded and its base is flagged No Low
+    /// Level Processing (`ACBS` bit 9, [`Game::no_low_level_processing`]): such an actor
+    /// neither chooses nor runs a scheduled package until its cell loads [documented: GECK
+    /// wiki Category:NPC, "No Low Level Processing"; observed: 2026-12-11, Fallout: New
+    /// Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, player in GSDocMitchellHouse at 07:00,
+    /// the target cells never visited: NCRCFCarterREF (0x000CEF3C) and
+    /// RSCharlieStepanicREF (0x001271D7), both flagged, read GetIsCurrentPackage 0 for their
+    /// scheduled packages; the unflagged CliffBriscoeREF (0x0008CD28) read 1 for his,
+    /// #7417]. An actor in no cell is not judged here [design].
+    pub fn unloaded_without_low_level(&self, actor: FormId) -> bool {
+        self.cell_of(actor).is_some_and(|c| !self.loaded_cells.contains(&c)) && self.no_low_level_processing(actor)
     }
 
     /// Whether `actor` (or the actor that speaks for it) is held by a conversation with a
@@ -802,7 +818,8 @@ impl<'a> Game<'a> {
     }
 
     /// Placed actors whose packages the periodic choice covers: those in loaded cells
-    /// and those that already run a package [hypothesis: the game goes on choosing for
+    /// and those that already run a package, but for unloaded ones flagged No Low Level
+    /// Processing [hypothesis: the game goes on choosing for
     /// actors it has started; observed: actors in unloaded interiors changed package at
     /// their schedule, together, ai-observer.md §7].
     pub(crate) fn package_actors(&self) -> BTreeSet<FormId> {
@@ -825,7 +842,9 @@ impl<'a> Game<'a> {
             r >= FormId::FIRST_DYNAMIC && self.world.peek(r).is_some_and(|s| !s.deleted() && is_actor_base(forms, s.base))
         }));
         out.retain(|r| self.cell_of(*r).is_some_and(|c| self.loaded_cells.contains(&c)));
-        out.extend(self.running_package_actors(is_actor));
+        // Unloaded actors flagged No Low Level Processing are left out until their cell
+        // loads (`Game::unloaded_without_low_level`, #7417).
+        out.extend(self.running_package_actors(is_actor).into_iter().filter(|r| !self.unloaded_without_low_level(*r)));
         out
     }
 

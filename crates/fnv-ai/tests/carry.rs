@@ -627,6 +627,14 @@ impl Sim<'_> {
     }
 }
 
+/// Counts the cell `actor` stands in as loaded (the sim loads none by itself), and
+/// returns it.
+fn load_cell_of(s: &mut Sim, actor: u32) -> FormId {
+    let cell = s.game.cell_of(FormId(actor)).expect("the actor stands in a cell");
+    s.game.loaded_cells.insert(cell);
+    cell
+}
+
 fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
@@ -3337,6 +3345,9 @@ fn an_actor_without_packages_goes_back_to_where_it_was_placed() {
 fn continue_during_combat_keeps_the_package_going() {
     let f = fixture();
     let mut s = sim(&f, &[R_STEADY, R_TRAVEL]);
+    // The courier has No Low Level Processing: it chooses its package only in a loaded
+    // cell (`Game::unloaded_without_low_level`, #7417).
+    load_cell_of(&mut s, R_STEADY);
     s.run(1.0);
     for a in [R_STEADY, R_TRAVEL] {
         assert_eq!(s.ai.agents[&FormId(a)].activity, Activity::Travelling);
@@ -4318,10 +4329,13 @@ fn a_random_conversation_ends_when_one_of_the_two_leaves_the_loaded_area() {
 fn an_actor_with_no_low_level_processing_stands_still_out_of_the_loaded_area() {
     let f = fixture();
     let mut s = sim(&f, &[R_STEADY]);
+    // It chooses its package only in a loaded cell (#7417).
+    let cell = load_cell_of(&mut s, R_STEADY);
     s.run(1.0);
     let actor = FormId(R_STEADY);
     assert!(s.game.no_low_level_processing(actor));
     assert_eq!(s.ai.agents[&actor].activity, Activity::Travelling);
+    s.game.loaded_cells.remove(&cell);
     s.ai.set_high(&s.game, actor, false);
     let at = s.feet(R_STEADY);
     s.run(60.0);
@@ -4333,6 +4347,7 @@ fn an_actor_with_no_low_level_processing_stands_still_out_of_the_loaded_area() {
     assert_eq!((s.ai.process_stats.frozen, s.ai.process_stats.low_updates), (1, 0));
     // Back in the loaded area it walks on.
     s.game.close_menu();
+    s.game.loaded_cells.insert(cell);
     s.ai.set_high(&s.game, actor, true);
     s.run(30.0);
     assert!(dist(s.feet(R_STEADY), [5250.0, 5250.0, 50.0]) < 5.0);

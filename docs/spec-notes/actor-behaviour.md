@@ -140,7 +140,8 @@ Paraphrased [all documented: Category:Packages]:
   new package's location when the package changed [observed: ai-observer.md §7].
 - Door flags, door-locking packages and height (Z) checks for destinations and marker
   distances are unreliable.
-- An actor with "No Low Level Processing" travels only while the player is near.
+- An actor with "No Low Level Processing" travels only while the player is near. Unloaded, it
+  chooses no package either (packages.md §3, #7417).
 - Many "Fallout behaviour" switches cost performance with many actors around.
 - Paths through doors depend on how each cell is turned, so cells need north markers.
 
