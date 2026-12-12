@@ -236,6 +236,12 @@ script), and whether that base's model has a sequence named like the group.
 - `IsAnimPlaying [AnimGroup]` is 1 while the calling object plays an animation; with a
   group, only an animation of that group's "sequence type"; the page's example is an
   activator, `myActivator.isAnimPlaying forward` [documented: GECK wiki IsAnimPlaying].
+  On an actor, an idle (IDLE record) it plays counts as the SpecialIdle group: the idle
+  clips' sequences are named `SpecialIdle_…` [observed: `DLCAnchJumpDown.kf` holds
+  `SpecialIdle_DLCAnchJumpDown`; animation.md §1]. Operation Anchorage's Montgomery
+  script waits for `IsAnimPlaying SpecialIdle` to read 1 then 0 after his vent
+  `PlayIdle` (#7636) [hypothesis: the original reads 1 during the idle; observer check
+  300 (d)].
 - `LoopGroup <group> [flags]` loops a group a number of times on an actor, with the same
   flags [documented: GECK wiki LoopGroup]; no opcode is known for it and no shipped
   script calls it [observed: script-functions-catalogue.md has no opcode for it].
