@@ -2470,8 +2470,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let scene_row = reflection_choice == graphics::Reflections::Scene;
     let scene_aid = dev_aids::var(scene_cube::ENV);
     let scene_mode = scene_cube::run_mode(scene_row, reflections, authored, physical_pbr, scene_aid.as_deref());
-    // Only with the capture installed is the eye's room left without a room probe (the
-    // capture serves it, reflection_sky.rs `wanted_probes`); otherwise every near room keeps one.
+    // Only with the capture installed is the bound capture's room left without a room probe
+    // (the capture serves it, reflection_sky.rs `wanted_probes`); otherwise every near room keeps one.
     app.add_plugins(reflection_sky::ReflectionSkyPlugin { row: reflections, authored, scene: scene_mode.is_some() });
     // The start's line names the choice in effect: the row's Scene, or the row's choice the
     // developer aid overrides.
@@ -2843,6 +2843,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_systems(Update, (locomotion::walk_test, locomotion::script_turns, locomotion::turn_to, locomotion::drive, weapons::reparent).chain())
     // Clips that drive actors' part materials (the Securitron screens), once posed.
     .add_systems(Update, actor_materials::pose.after(locomotion::drive).run_if(nvf_play::photo_mode::view_live))
+    .add_systems(Update, actor_materials::pose_own.run_if(nvf_play::photo_mode::view_live))
     .init_resource::<actor_materials::PlayerRigMaterials>()
     .add_systems(Update, actor_materials::pose_player.after(nvf_play::player::BodySet))
     .add_systems(Update, timelapse.after(sky::update_sky))
@@ -3918,7 +3919,7 @@ fn report_script_weather(g: &mut fnv_game::Game<'_>, sky: &sky::SkyState) {
     g.set_shown_weather_sample(sky.fade, sky.weather.classification, sky.prev.is_none());
 }
 
-fn sky_follows_game(mut sim: ResMut<nvf_play::sim::SimState>, mut sky: ResMut<sky::SkyState>, args: Res<Args>, mut shown: Local<Option<f32>>, hold: Option<ResMut<nvf_play::pipboy::data::travel::WeatherHold>>) {
+pub(crate) fn sky_follows_game(mut sim: ResMut<nvf_play::sim::SimState>, mut sky: ResMut<sky::SkyState>, args: Res<Args>, mut shown: Local<Option<f32>>, hold: Option<ResMut<nvf_play::pipboy::data::travel::WeatherHold>>) {
     // A short fast travel under the player's Improved Weather tweak keeps the weather.
     if let Some(mut h) = hold.filter(|h| h.0) {
         h.0 = false;
@@ -3930,7 +3931,7 @@ fn sky_follows_game(mut sim: ResMut<nvf_play::sim::SimState>, mut sky: ResMut<sk
             sky.set_live_global(id, v);
         }
     }
-    if sky.time_scale > 0.0 || args.still_sky {
+    if sky.time_scale > 0.0 || args.still_sky || sky.is_previewing_hour() {
         return;
     }
     // The New Game sky follows the calendar. Script startup applies any
@@ -3980,7 +3981,7 @@ fn timelapse(
     args: Res<Args>,
     mut commands: Commands,
 ) {
-    if sky.time_scale <= 0.0 || sky.interior.is_some() {
+    if sky.time_scale <= 0.0 || sky.interior.is_some() || sky.is_previewing_hour() {
         return;
     }
     if !sky.clock_running {
