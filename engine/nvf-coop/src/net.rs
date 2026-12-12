@@ -111,7 +111,11 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// lobby settings, carried by [`crate::repl::Effect::Lobby`] (tag 11), not an effect of its own.
 /// 201: the voice lane, an unreliable kind 32 packet ([`crate::voice`]) beside the reliable
 /// stream; an older host drops it as an unknown kind.
-pub const VERSION: u8 = 201;
+/// 239: a guest's perks and traits for the host (`repl::pack_perks`, item kind 0x15), and the
+/// messages and sounds the host's scripts show or play for one player alone
+/// ([`crate::repl::Effect::Shown`], [`crate::repl::Effect::Heard`]), which an older build
+/// cannot unpack.
+pub const VERSION: u8 = 239;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
