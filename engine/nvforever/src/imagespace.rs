@@ -107,6 +107,14 @@ pub struct ImageSpaceGrade {
     /// Code Mods 0.2 post-process overrides: x chromatic aberration (0..1),
     /// y night-vision grade intensity (0..1), z/w reserved (all 0 when inactive).
     pub codemod: Vec4,
+    /// Visual preset split-toning shadows (`[split_tone]`): RGB tint colour (0..1) and
+    /// strength (0..1; 0 off) [design, #7524].
+    pub split_shadows: Vec4,
+    /// Visual preset split-toning highlights (`[split_tone]`): RGB tint colour (0..1) and
+    /// strength (0..1; 0 off) [design, #7524].
+    pub split_highlights: Vec4,
+    /// Visual preset split-toning parameters: x balance (-1..=1), y/z/w reserved [design, #7524].
+    pub split_params: Vec4,
 }
 
 /// VATS mode's grade for the interface's colour `rgb` (the settings page's HUD colour):
@@ -148,6 +156,9 @@ impl Default for ImageSpaceGrade {
             photo: Vec4::ZERO,
             bokeh: Vec4::ZERO,
             codemod: Vec4::ZERO,
+            split_shadows: Vec4::ZERO,
+            split_highlights: Vec4::ZERO,
+            split_params: Vec4::ZERO,
         }
     }
 }
@@ -688,6 +699,30 @@ fn effective_grade_base(base: fnv_world::imagespace::Cinematic, physical: bool, 
     }
 }
 
+/// Scales the base `IMGS` image-space colour tint amount by a visual preset's
+/// `[post] imagespace_tint` (`0..=1`, `1` unchanged) before gameplay `IMAD` modifiers
+/// compose on top [design, #7524]. Exact no-op at `1.0` so Default is bit-identical.
+fn apply_preset_tint(base: fnv_world::imagespace::Cinematic, imagespace_tint: f32) -> fnv_world::imagespace::Cinematic {
+    if imagespace_tint == 1.0 {
+        return base;
+    }
+    fnv_world::imagespace::Cinematic { tint_amount: base.tint_amount * imagespace_tint.clamp(0.0, 1.0), ..base }
+}
+
+/// Packs a visual preset's `[split_tone]` into `(split_shadows, split_highlights,
+/// split_params)` shader uniforms [design, #7524]. Exact zeros when inactive so Default
+/// skips the split-tone branch on the GPU.
+fn split_tone_uniforms(split: crate::tone_presets::SplitTonePreset) -> (Vec4, Vec4, Vec4) {
+    if !split.is_active() {
+        return (Vec4::ZERO, Vec4::ZERO, Vec4::ZERO);
+    }
+    (
+        Vec4::new(split.shadows[0], split.shadows[1], split.shadows[2], split.shadows_strength),
+        Vec4::new(split.highlights[0], split.highlights[1], split.highlights[2], split.highlights_strength),
+        Vec4::new(split.balance, 0.0, 0.0, 0.0),
+    )
+}
+
 /// Combine a visual preset's `[post]` finish (`[warmth, vignette, film_grain]`) with Photo
 /// Mode's finish (`[warmth, vignette, film_grain, letterbox]`) for `ImageSpaceGrade.photo`.
 /// Zero inputs stay exact zero so Default is bit-identical.
@@ -818,10 +853,15 @@ pub(crate) fn update_grade(
         Some(n) if pipboy > 0.0 => (PIPBOY_BLUR * pipboy, n / PIPBOY_SHARP),
         _ => (0.0, 0.0),
     };
+    let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+    let preset_vals = tone_presets.as_deref().map_or_else(crate::tone_presets::SceneVisualValues::default, |t| t.effective_values(in_studio));
     let base = sky.cinematic();
     let c_hdr = graded(&base, &effect);
     mods.hdr = Some((base.hdr, c_hdr.hdr));
-    let grade_base = effective_grade_base(base, nvf_assets::authored::physical_pbr(), sky.interior.is_some());
+    let grade_base = apply_preset_tint(
+        effective_grade_base(base, nvf_assets::authored::physical_pbr(), sky.interior.is_some()),
+        preset_vals.post.imagespace_tint,
+    );
     let c = graded(&grade_base, &effect);
     if let Some(w) = &world {
         modifier_sounds(&mut mods, w, &forms, sounds);
@@ -857,14 +897,12 @@ pub(crate) fn update_grade(
         dof_mode: Vec4::new(if dof.use_target { 1.0 } else { 0.0 }, f32::from(dof.flags), near.unwrap_or(1.0), 0.0),
         motion: Vec4::new(motion, near.map_or(0.0, |n| n / MOTION_SHARP), MOTION_MAX_REACH, 0.0),
         reproject: Mat4::IDENTITY,
-        photo: combine_post_look(
-            tone_presets.as_deref().map_or([0.0; 3], |t| {
-                t.effective_values(creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio)).post.finish()
-            }),
-            photo.as_deref().map_or([0.0; 4], |p| p.finish()),
-        ),
+        photo: combine_post_look(preset_vals.post.finish(), photo.as_deref().map_or([0.0; 4], |p| p.finish())),
         bokeh,
         codemod: Vec4::ZERO,
+        split_shadows: split_tone_uniforms(preset_vals.split_tone).0,
+        split_highlights: split_tone_uniforms(preset_vals.split_tone).1,
+        split_params: split_tone_uniforms(preset_vals.split_tone).2,
     };
     let g = if let Some(p) = codemod_vfx.as_deref().and_then(|v| v.resolved_post) {
         let mut g = g;
@@ -1441,6 +1479,41 @@ mod tests {
         assert_eq!(out.w, 1.85);
         // Clamps to valid shader bounds.
         assert_eq!(combine_post_look([0.8, 0.8, 0.8], [0.8, 0.8, 0.8, 0.0]), Vec4::new(1.0, 1.0, 1.0, 0.0));
+    }
+
+    #[test]
+    fn apply_preset_tint_scales_base_imgs_only_and_keeps_default_exact() {
+        let base = fnv_world::imagespace::Cinematic {
+            tint: [0.9, 0.6, 0.25],
+            tint_amount: 0.4,
+            saturation: 0.85,
+            contrast: 1.05,
+            contrast_avg_lum: 0.5,
+            brightness: 1.1,
+            hdr: Hdr::default(),
+        };
+        assert_eq!(apply_preset_tint(base, 1.0).tint_amount, 0.4);
+        assert_eq!(apply_preset_tint(base, 0.0).tint_amount, 0.0);
+        assert!((apply_preset_tint(base, 0.25).tint_amount - 0.1).abs() < 1e-6);
+        // An active IMAD tint modifier composed after apply_preset_tint still applies cleanly.
+        let imad = ScreenEffect { tint: [0.8, 0.1, 0.1, 0.5], ..ScreenEffect::default() };
+        let stripped = graded(&apply_preset_tint(base, 0.0), &imad);
+        assert!((stripped.tint_amount - 0.5).abs() < 1e-6);
+        assert_eq!(stripped.tint, [0.8, 0.1, 0.1]);
+    }
+
+    #[test]
+    fn split_tone_uniforms_are_zero_when_inactive_and_pack_when_active() {
+        use crate::tone_presets::SplitTonePreset;
+        assert_eq!(split_tone_uniforms(SplitTonePreset::default()), (Vec4::ZERO, Vec4::ZERO, Vec4::ZERO));
+        // Custom colour with zero strength still emits exact zeros for the GPU skip.
+        let dormant = SplitTonePreset { shadows: [0.2, 0.4, 0.9], ..SplitTonePreset::default() };
+        assert_eq!(split_tone_uniforms(dormant), (Vec4::ZERO, Vec4::ZERO, Vec4::ZERO));
+        let active = SplitTonePreset { shadows: [0.15, 0.35, 0.85], shadows_strength: 0.4, highlights: [1.0, 0.8, 0.4], highlights_strength: 0.3, balance: -0.25 };
+        assert_eq!(
+            split_tone_uniforms(active),
+            (Vec4::new(0.15, 0.35, 0.85, 0.4), Vec4::new(1.0, 0.8, 0.4, 0.3), Vec4::new(-0.25, 0.0, 0.0, 0.0))
+        );
     }
 }
 
