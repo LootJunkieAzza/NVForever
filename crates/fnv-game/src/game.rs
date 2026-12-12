@@ -1608,13 +1608,15 @@ impl SaidLines {
 
 /// Lazy secondary indices over sparse flags in `Game::extra` so per-frame ticks
 /// (`end_timed_packages`, `tick_knockouts`, `tick_concussions`, `companions_sneak`,
-/// `destruction_tick`, `burning_explosives`, `marked_for_delete_refs`) stay `O(matching)`
+/// `destruction_tick`, `burning_explosives`, `marked_for_delete_refs`, `package_actors`) stay `O(matching)`
 /// instead of full-scanning thousands of `RefExtra` entries every frame on long
 /// playthrough saves [design]. Never serialized.
 #[derive(Default)]
 pub(crate) struct ExtraIndex {
     pub(crate) initialized: bool,
     pub(crate) package_ends: BTreeSet<FormId>,
+    /// References running a package (`RefExtra::current_package`), loaded or not.
+    pub(crate) packaged: BTreeSet<FormId>,
     pub(crate) knocked_out: BTreeSet<FormId>,
     pub(crate) fatigue_damaged: BTreeSet<FormId>,
     pub(crate) head_crippled: BTreeSet<FormId>,
@@ -1718,6 +1720,7 @@ impl ExtraIndex {
         }
 
         set(&mut self.package_ends, r, e.is_some_and(|e| e.package_ends.is_some()));
+        set(&mut self.packaged, r, e.is_some_and(|e| e.current_package.is_some()));
         set(&mut self.knocked_out, r, e.is_some_and(|e| e.knocked_out.is_some()));
         set(&mut self.fatigue_damaged, r, e.is_some_and(|e| e.av_damage.contains_key(&crate::actor_values::FATIGUE)));
         set(&mut self.head_crippled, r, e.is_some_and(|e| e.head_crippled));
@@ -8392,16 +8395,39 @@ impl<'a> Game<'a> {
         self.data.actors.get(&base).is_some_and(|a| a.template_script && a.template.is_some()) || self.data.leveled_actors.contains_key(&base)
     }
 
+    /// The references of [`Game::moved`] now in one of `cells` (unsorted, each once).
+    /// `moved` only grows in a playthrough, so a long one does not walk it each frame:
+    /// when it is larger than the cells' placed references, the world's index of
+    /// references by their current cell answers instead, together with the moved ones
+    /// that have no runtime state (they stand where they were placed). Both ways give
+    /// the same references (#1992) [design].
+    pub(crate) fn moved_in(&self, cells: &BTreeSet<FormId>) -> Vec<FormId> {
+        let placed = self.world.placed;
+        let placed_there: usize = cells.iter().filter_map(|c| placed.by_cell.get(c)).map(Vec::len).sum();
+        if self.moved.len() <= placed_there {
+            return self.moved.iter().copied().filter(|&r| self.cell_of(r).is_some_and(|c| cells.contains(&c))).collect();
+        }
+        let mut out = Vec::new();
+        for &c in cells {
+            self.world.changed_in_cell(c, &mut out);
+            out.extend(placed.by_cell.get(&c).into_iter().flatten().copied().filter(|&r| self.world.peek(r).is_none()));
+        }
+        out.retain(|r| self.moved.contains(r));
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// Scripted references now in `cells` and not deleted, disabled ones included, in
     /// FormID order: those placed there that stayed, and those moved or created there.
-    fn scripted_refs_in(&self, cells: &BTreeSet<FormId>) -> Vec<FormId> {
+    pub(crate) fn scripted_refs_in(&self, cells: &BTreeSet<FormId>) -> Vec<FormId> {
         let mut out: BTreeSet<FormId> = BTreeSet::new();
         for c in cells {
             if let Some(v) = self.data.scripted_by_cell.get(c) {
                 out.extend(v.iter().copied());
             }
         }
-        out.extend(self.moved.iter().copied());
+        out.extend(self.moved_in(cells));
         out.into_iter()
             .filter(|&r| self.cell_of(r).is_some_and(|c| cells.contains(&c)) && self.world.peek(r).is_none_or(|s| !s.deleted()))
             .collect()
@@ -10377,6 +10403,10 @@ impl<'a> Game<'a> {
 #[cfg(test)]
 #[path = "extra_and_package_index_tests.rs"]
 mod extra_and_package_index_tests;
+
+#[cfg(test)]
+#[path = "loaded_walks_tests.rs"]
+mod loaded_walks_tests;
 
 /// Seconds of a line per response without its voice file: a base plus a time per
 /// character of the response text. The game takes the length from the voice file; these
