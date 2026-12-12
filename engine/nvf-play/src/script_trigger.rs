@@ -307,6 +307,17 @@ fn actors(rt: &mut Runtime, phys: &PhysState, player: Capsule) -> Vec<(FormId, C
         let k = (fnv_game::functions::scale_of(g, r) as f32).max(0.0);
         out.push((r, Capsule { feet, radius: npc.radius * k, height: npc.height * k }));
     }
+    // The other players' actors in this world (a co-op host's stand-ins, placed as dynamic
+    // references, so in no cell's list above), where their games put them: a guest alone
+    // in a cell set off nothing there, and the cell's setup waited for the host
+    // [design: docs/spec-notes/coop-guest-first-setup.md]. No physics body: their feet.
+    for &r in g.coop_actors.keys() {
+        if !g.present(r) || !g.cell_of(r).is_some_and(|c| g.loaded_cells.contains(&c)) {
+            continue;
+        }
+        let Some(s) = g.world.peek(r) else { continue };
+        out.push((r, Capsule { feet: s.pos, radius: npc.radius, height: npc.height }));
+    }
     out
 }
 
@@ -504,6 +515,10 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Opti
         let who = if guest { vec![(FormId::PLAYER_REF, player)] } else { actors(rt, phys, player) };
         for (a, cap) in who {
             for (t, s) in &shapes {
+                // Another player's actor sets off only the world's setup triggers.
+                if !rt.game.trigger_admits(*t, a, rt.triggers.from_model.contains(t)) {
+                    continue;
+                }
                 if s.touches(&cap) {
                     now.insert((*t, a));
                 }
@@ -514,7 +529,16 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Opti
     let g = &mut rt.game;
     let who = |g: &fnv_game::Game, a: FormId| if a == FormId::PLAYER_REF { "player".to_string() } else { g.data.name(a) };
     rt.triggers.entered += ch.entered.len() as u64;
+    // The players are one side in a setup trigger: it runs for the first one in
+    // (`Game::another_player_in`), whether the guest or the host.
+    let mut held_in = rt.triggers.inside.clone();
     for &(t, a) in &ch.entered {
+        let again = g.another_player_in(t, a, &held_in);
+        held_in.insert((t, a));
+        if again {
+            bevy::log::info!("script: {} entered trigger {} where another player already is: not run again", who(g, a), g.data.name(t));
+            continue;
+        }
         bevy::log::info!("script: {} entered trigger {}", who(g, a), g.data.name(t));
         g.ref_event(t, event::ON_TRIGGER_ENTER, Some(Value::Ref(a.0)), Some(a));
     }
@@ -535,7 +559,7 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Opti
     }
     for &(t, a) in &ch.left {
         let loaded = g.cell_of(t).is_some_and(|c| g.loaded_cells.contains(&c));
-        if leave_reported(a, g.present(t), loaded) {
+        if leave_reported(a, g.present(t), loaded) && !g.another_player_in(t, a, &now) {
             bevy::log::info!("script: {} left trigger {}", who(g, a), g.data.name(t));
             g.ref_event(t, event::ON_TRIGGER_LEAVE, Some(Value::Ref(a.0)), Some(a));
         }
@@ -623,6 +647,10 @@ mod tests {
         const PLAIN_REFR: FormId = FormId(0xA32);
         const NPC_REF: FormId = FormId(0xA33);
         const CREA_REF: FormId = FormId(0xA34);
+        const SCPT_ENTER: FormId = FormId(0xA12);
+        const TRIGGER_BASE: FormId = FormId(0xA23);
+        /// A setup trigger's volume, far from every other thing in the cell.
+        const TRIGGER_REF: FormId = FormId(0xA35);
 
         fn sub(sig: &[u8; 4], data: Vec<u8>) -> Subrecord {
             Subrecord { sig: *sig, data, extended: false }
@@ -689,14 +717,24 @@ mod tests {
                 &[sub(b"EDID", z("ScriptedNpc")), sub(b"SCRI", SCPT_HIT.0.to_le_bytes().to_vec()), sub(b"DATA", [100i32.to_le_bytes().to_vec(), vec![5; 7]].concat())],
             );
             let crea = record(b"CREA", 0, CREA_BASE.0, &[sub(b"EDID", z("ScriptedCrea")), sub(b"SCRI", SCPT_HIT_WITH.0.to_le_bytes().to_vec())]);
-            let acti = record(b"ACTI", 0, ACTI_BASE.0, &[sub(b"EDID", z("ScriptedActi")), sub(b"SCRI", SCPT_HIT.0.to_le_bytes().to_vec())]);
-            let scpts = [scpt_event(SCPT_HIT, "HitScript", event::ON_HIT), scpt_event(SCPT_HIT_WITH, "HitWithScript", event::ON_HIT_WITH)].concat();
+            let acti = [
+                record(b"ACTI", 0, ACTI_BASE.0, &[sub(b"EDID", z("ScriptedActi")), sub(b"SCRI", SCPT_HIT.0.to_le_bytes().to_vec())]),
+                record(b"ACTI", 0, TRIGGER_BASE.0, &[sub(b"EDID", z("SetupTrigger")), sub(b"SCRI", SCPT_ENTER.0.to_le_bytes().to_vec())]),
+            ]
+            .concat();
+            let scpts = [
+                scpt_event(SCPT_HIT, "HitScript", event::ON_HIT),
+                scpt_event(SCPT_HIT_WITH, "HitWithScript", event::ON_HIT_WITH),
+                scpt_event(SCPT_ENTER, "EnterScript", event::ON_TRIGGER_ENTER),
+            ]
+            .concat();
             let cell_a_refs = [
                 placed_rec(b"REFR", ZONE_REF, "ZoneRef", ACTI_BASE, [0.0, 200.0, 64.0], Some([50.0, 50.0, 50.0]), Some(23)),
                 placed_rec(b"REFR", OTHER_LAYER_REF, "OtherLayerRef", ACTI_BASE, [100.0, 200.0, 64.0], Some([50.0, 50.0, 50.0]), Some(22)),
                 placed_rec(b"REFR", PLAIN_REFR, "PlainRefr", ACTI_BASE, [200.0, 200.0, 64.0], None, None),
                 placed_rec(b"ACHR", NPC_REF, "NpcRef", NPC_BASE, [300.0, 200.0, 64.0], None, None),
                 placed_rec(b"ACRE", CREA_REF, "CreaRef", CREA_BASE, [400.0, 200.0, 64.0], None, None),
+                placed_rec(b"REFR", TRIGGER_REF, "TriggerRef", TRIGGER_BASE, [5000.0, 5000.0, 64.0], Some([100.0, 100.0, 100.0]), None),
             ]
             .concat();
             let cells_inner = [cell_entry(CELL_A, "CacheCellA", &cell_a_refs), cell_entry(CELL_B, "CacheCellB", &[])].concat();
@@ -828,6 +866,31 @@ mod tests {
                 update(rt, &play, &phys, None, false);
             });
             assert!(rt.triggers.projectile_zones.is_empty(), "update() prunes unloaded cell entries");
+        }
+
+        /// A co-op host's world: another player's stand-in (a dynamic reference, in no
+        /// cell's placed list) standing in a setup trigger's volume sets it off; the host's
+        /// player is elsewhere. Before, no stand-in was ever an actor of a trigger.
+        #[test]
+        fn another_players_stand_in_sets_off_a_setup_trigger_volume() {
+            let (mut state, mut sim, play, phys) = build_harness();
+            let rt = state.rt.as_mut().unwrap();
+            let far = Capsule { feet: [-9000.0, 0.0, 0.0], radius: 15.0, height: 64.0 };
+            let stand_in = with_world(rt, &mut sim, |rt| {
+                let g = &mut rt.game;
+                let stand_in = g.world.place(FormId::PLAYER_BASE, Some(CELL_A), [5000.0, 5000.0, 0.0], [0.0; 3], 1).unwrap();
+                g.coop_actors.insert(stand_in, "P2".into());
+                update(rt, &play, &phys, Some(far), false);
+                stand_in
+            });
+            assert!(rt.game.coop_setup_trigger(TRIGGER_REF), "an empty block names no story");
+            assert!(rt.triggers.inside.contains(&(TRIGGER_REF, stand_in)), "the stand-in is inside: {:?}", rt.triggers.inside);
+            assert_eq!(rt.triggers.entered, 1);
+            // Alone in the game, nothing of the kind: no stand-in, no entry.
+            let (mut state, mut sim, play, phys) = build_harness();
+            let rt = state.rt.as_mut().unwrap();
+            with_world(rt, &mut sim, |rt| update(rt, &play, &phys, Some(far), false));
+            assert!(rt.triggers.inside.is_empty());
         }
     }
 }
