@@ -10,7 +10,7 @@
 //!   the glows `StatsGlow:0`, `ItemsGlow:0` and `DataGlow:0` (the same places, a little
 //!   above them): STATS, ITEMS, DATA from the elbow out.
 //! - The screen's texture coordinates run from 0 to about 0.75 both ways (u −0.010 to
-//!   0.753, v 0.002 to 0.762) over a 4:3 shape [observed: Blade17 staged Fallout -
+//!   0.753, v 0.002 to 0.762) over a 4:3 shape [observed: staged Fallout -
 //!   Meshes.bsa, read-only extraction and fnvtool NIF decode of pipboyarm.nif and
 //!   pipboyarmfemale.nif, 56 screen UVs each; common bounds]. The canvas fills 0.8 of the
 //!   texture each way, as a 1024 × 768 canvas in the top left of a 1280 × 960 image
@@ -1475,13 +1475,13 @@ pub(crate) mod tests {
 
     #[test]
     fn screen_fit_uses_each_axis_and_rejects_bad_bounds() {
-        // Both stock arms have these measured bounds; exercise the mesh entry point too.
-        let stock = [[-0.010453255, 0.0019693971], [0.75292575, 0.7624793]];
-        { // The source measurement is common to both stock arms.
+        // Both decoded screens have the same extrema. Keep a case for each arm.
+        let stock = [[-0.010453255, 0.001_969_397], [0.75292575, 0.7624793]];
+        for (arm, bounds) in [("pipboyarm.nif", stock), ("pipboyarmfemale.nif", stock)] {
             let mut mesh = Mesh::new(bevy::render::render_resource::PrimitiveTopology::TriangleList, default());
-            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, stock.to_vec());
-            assert_eq!(ScreenFit::from_mesh(&mesh), ScreenFit::STOCK);
-            assert_eq!(menus_material(&NifMaterial::default(), Handle::default(), ScreenFit::from_mesh(&mesh)).base.uv_transform, ScreenFit::STOCK.uv_transform());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, bounds.to_vec());
+            assert_eq!(ScreenFit::from_mesh(&mesh), ScreenFit::STOCK, "{arm}");
+            assert_eq!(menus_material(&NifMaterial::default(), Handle::default(), ScreenFit::from_mesh(&mesh)).base.uv_transform, ScreenFit::STOCK.uv_transform(), "{arm}");
         }
         for (lo, hi) in [(Vec2::new(-0.3, 0.2), Vec2::new(1.7, 0.7)), (Vec2::new(0.2, -0.6), Vec2::new(0.7, 1.4))] {
             let fit = ScreenFit::from_uvs(&[lo, hi]);
