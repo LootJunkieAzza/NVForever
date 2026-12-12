@@ -119,6 +119,15 @@ impl From<owned_handles::HandleKind> for modifier_types::HandleKind {
             H::Terminal => Self::Terminal,
             H::StatusEffect => Self::StatusEffect,
             H::VehicleJoint => Self::VehicleJoint,
+            H::InteriorCell
+            | H::DoorPortal
+            | H::NavmeshRegion
+            | H::PostShader
+            | H::RenderCamera
+            | H::HudRtt
+            | H::SkinnedRig => {
+                unreachable!("API 0.3 handle is not part of API 0.2 modifier-types")
+            }
         }
     }
 }

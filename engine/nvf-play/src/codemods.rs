@@ -108,6 +108,23 @@ pub(crate) fn dispatch_event_v02(
     });
 }
 
+/// Dispatch an API 0.3 Pillar 1 (`events-v03`) event to loaded API 0.3 mods.
+pub fn dispatch_event_v03(
+    rt: &mut crate::script::Runtime,
+    sim: &mut crate::sim::SimState,
+    event: fnv_codemod::phase3a::EventV03,
+) {
+    let Some(host) = rt.codemods.as_deref().and_then(|s| s.host.as_ref()).cloned() else {
+        return;
+    };
+    let Ok(mut guard) = host.try_lock() else {
+        return;
+    };
+    crate::script::with_world(rt, sim, |rt| {
+        guard.dispatch_event_v03(Some(&mut rt.game), event);
+    });
+}
+
 mod preferences;
 mod ui_xml;
 pub(crate) use preferences::display as config_value_text;
@@ -144,6 +161,9 @@ pub struct Launch {
     phase2c: Option<crate::codemod_p2c::Phase2cBridge>,
     phase2c1: Option<crate::codemod_p2c1::Phase2c1Bridge>,
     phase2d: Option<crate::codemod_p2d::Phase2dBridge>,
+    phase3b: Option<crate::codemod_p3b::Phase3bBridge>,
+    phase3c: Option<crate::codemod_p3c::Phase3cBridge>,
+    phase3e: Option<crate::codemod_p3e::Phase3eBridge>,
 }
 
 impl Launch {
@@ -245,6 +265,9 @@ impl Launch {
             phase2c: None,
             phase2c1: None,
             phase2d: None,
+            phase3b: None,
+            phase3c: None,
+            phase3e: None,
         };
         launch.resolve();
         Some(launch)
@@ -304,6 +327,30 @@ impl Launch {
 
     pub fn set_phase2d_bridge(&mut self, bridge: crate::codemod_p2d::Phase2dBridge) {
         self.phase2d = Some(bridge);
+    }
+
+    pub fn set_phase3b_bridge(&mut self, bridge: crate::codemod_p3b::Phase3bBridge) {
+        self.phase3b = Some(bridge);
+    }
+
+    pub fn phase3b_bridge(&self) -> Option<&crate::codemod_p3b::Phase3bBridge> {
+        self.phase3b.as_ref()
+    }
+
+    pub fn set_phase3c_bridge(&mut self, bridge: crate::codemod_p3c::Phase3cBridge) {
+        self.phase3c = Some(bridge);
+    }
+
+    pub fn phase3c_bridge(&self) -> Option<&crate::codemod_p3c::Phase3cBridge> {
+        self.phase3c.as_ref()
+    }
+
+    pub fn set_phase3e_bridge(&mut self, bridge: crate::codemod_p3e::Phase3eBridge) {
+        self.phase3e = Some(bridge);
+    }
+
+    pub fn phase3e_bridge(&self) -> Option<&crate::codemod_p3e::Phase3eBridge> {
+        self.phase3e.as_ref()
     }
 
     pub(crate) fn phase2d_bridge(&self) -> Option<&crate::codemod_p2d::Phase2dBridge> {
@@ -656,6 +703,18 @@ impl Session {
                         }
                         if let Some(bridge) = &launch.phase2d {
                             host.set_phase2d_host(Arc::new(bridge.clone()))
+                                .expect("fresh code-mod host has no guests");
+                        }
+                        if let Some(bridge) = &launch.phase3b {
+                            host.set_phase3b_host(Arc::new(bridge.clone()))
+                                .expect("fresh code-mod host has no guests");
+                        }
+                        if let Some(bridge) = &launch.phase3c {
+                            host.set_phase3c_host(Arc::new(bridge.clone()))
+                                .expect("fresh code-mod host has no guests");
+                        }
+                        if let Some(bridge) = &launch.phase3e {
+                            host.set_phase3e_host(Arc::new(bridge.clone()))
                                 .expect("fresh code-mod host has no guests");
                         }
                         host.begin_frame(game_time(game, &game.world));

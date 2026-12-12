@@ -1,0 +1,123 @@
+# NVForever Code Mods 0.3 — Architecture
+
+## 1. Overview & Versioning Policy
+
+Code Mods `0.3` (`api = "0.3"`) extends NVForever's sandboxed WebAssembly Component Model platform (`0.1` + `0.2`) into custom rendering, worldbuilding, and developer tooling while keeping **100% binary and behavioral backward compatibility** with `0.1` and `0.2` mods.
+
+- **Versioning & Stability:**
+  - `schemas/codemod/wit/world.wit` (`nvforever:api@0.1.0`) is **frozen** (0 bytes changed).
+  - `schemas/codemod/wit-v02/world.wit` (`nvforever:api@0.2.0`) and `schemas/codemod/wit-v03/world.wit` (`nvforever:api@0.3.0`) remain **unstable** until a release the maintainer names and may grow without a version bump until then.
+  - `schemas/codemod/wit-v03/world.wit` (`nvforever:api@0.3.0`) includes `nvforever:api/code-mod-host-v02@0.2.0` / `code-mod-v02@0.2.0` and adds `0.3` interfaces cleanly. Its SDK mirror `crates/nvforever-codemod/wit-v03/world.wit` stays byte-identical.
+- **Strict API Gating (Defense in Depth):**
+  - Compiled `.wasm` components targeting `api = "0.1"` or `api = "0.2"` link against their dedicated linkers (`linker` / `linker_v02`) and cannot import `0.3` interfaces.
+  - The bundled Luau script host (`luau_host.wasm`) targets `code-mod-v03` and exposes `0.2` modules only when `api >= "0.2"` and `0.3` modules (`events_v03` / `world_builder` / `render_fx` / `mod_interop` / `anim_ik`) strictly when `api == "0.3"`.
+  - Every `0.3` host function re-checks `self.api >= ApiVersion::V03`, manifest capability approval, gameplay tier, and `!in_hook && !in_shutdown`.
+
+## 2. Reserved multiplayer sync
+
+`net.sync` and `coop-net` are reserved for #6661. The host rejects grants, requirements and callable component imports for multiplayer sync. The WIT retains reserved entries for ABI compatibility. Local `events-v03` remains available through the `events` capability.
+
+## 3. Pillar 2 (`3B`): World Builder (`world-builder`)
+
+### Capability & Synthetic FormID Ranges
+- **Permission token:** `world.build` (requires `api = "0.3"`).
+  - Approval label: `"Build interior cells, door portals, navmesh regions, and terrain sculpts"`.
+  - Unlocks `nvforever:api/world-builder@0.3.0`.
+- **Events:** extends `nvforever:api/events-v03@0.3.0` with `portal-traversed(portal-handle, actor, dst-cell)` (gated by `events` + `api = "0.3"`).
+- **Collision-free synthetic FormID windows** (all strictly below `LAMBDA_BASE = 0xFE80_0000`, disjoint from Phase 2C `CODEMOD_RUNTIME_FORM` `0xFE7F_8000..0xFE7F_B000` with compile-time assertions):
+  - Zero-ESP interior cells: `0xFE7F_B000..0xFE7F_C000`
+  - Zero-ESP door portals: `0xFE7F_C000..0xFE7F_D000`
+  - Runtime navmesh regions: `0xFE7F_D000..0xFE7F_E000`
+  - Terrain sculpt static ground colliders: `0xFE7F_E000..0xFE7F_F000`
+
+### WIT `0.3.0` Surface (`world-builder`)
+- **Zero-ESP Interior Cells (`HandleKind::InteriorCell`, `<= 16`/mod):**
+  - `define-interior-cell(spec) -> result<owned-handle, error>`: defines a synthetic interior cell with bounds, ambient color/intensity, fog color/near/far, optional ambient audio (`&[".wav", ".ogg"]`), default spawn, optional `.glb`/`.gltf` shell (`&[".glb", ".gltf"]`), and fast-travel flag.
+  - Entering a Zero-ESP interior loads its `.glb` shell via the sandboxed `codemod_gltf` loader, installs a static Rapier floor collider before `arrive_player`, and applies its custom `CellLighting` + fog to `SkyState`.
+  - **Safe player return:** if a mod unloads or reloads (`OwnerRetired`) while the player is inside one of its Zero-ESP interior cells, `Phase3bBridge` immediately emits a `Travel` returning the player to their saved exterior position on valid ground.
+- **`[E]` Door Portals (`HandleKind::DoorPortal`, `<= 64`/mod):**
+  - `register-door-portal(spec) -> result<owned-handle, error>`: wires into `activate.rs` so targeting or approaching the portal (or its `src-ref`) shows `[E] <prompt-text>`, transitions cleanly between exterior and Zero-ESP interiors (or between interior cells), and emits `events-v03::portal-traversed`.
+  - `teleport-to-interior(cell-key, pos, yaw)` and `exit-interior()` provide scripted/test transitions.
+- **Runtime Local Navmesh Baking (`HandleKind::NavmeshRegion`, `<= 16`/mod, `<= 4096` tris/region):**
+  - `bake-navmesh-region(spec) -> result<owned-handle, error>` & `clear-navmesh-region(handle)`: combines explicit walkable `navmesh-quad` surfaces with automatic upward-facing walkable triangle extraction (`normal.z >= 0.65`) from `.glb` interior shells in bounds, builds shared-edge adjacency + same-space seam portals via `NavGraph::upsert_runtime_region`, and removes cleanly via `NavGraph::remove_runtime_region` without shifting vanilla triangle indices.
+- **Scoped Layered Terrain Sculpting (`<= 32` layers/mod):**
+  - `set-terrain-sculpt-layer(layer, spec)` (`raise | lower | flatten | smooth`, radius clamped `16..=2048`, delta clamped `-512..=512`, falloff `0..=1`, optional `splat-color`) & `clear-terrain-sculpt-layer(layer)`.
+  - Folds deterministically in ascending `(mod_id, layer)` order into `spatial.sample-terrain-height`, renders a conforming sculpted ground pad + static Rapier trimesh collider patch in exterior cells, and 100% auto-reverts on clear or `OwnerRetired` with zero permanent terrain/save corruption.
+
+## 4. Pillar 3 (`3C`): Render FX (`render-fx`)
+
+### Capability & Handle Isolation
+- **Permission tokens [design]:** `render.rtt` for RTT cameras and bindings;
+  `render.material` for material overrides (both require `api = "0.3"`).
+- **Reserved token:** `render.shader` is refused at load, per the owner decision
+  of 2026-12-11. Shader imports are refused even if RTT/material permissions are granted.
+- **Owned handle kinds (`OwnedHandleRegistry`, `CleanupDomain::Render`):**
+  - `HandleKind::RenderCamera` (`<= 4`/mod, `<= 6` global)
+  - `HandleKind::HudRtt` (`<= 4`/mod; registered with a dependency on its parent `RenderCamera` so `destroy-render-camera` cascades HUD cleanup automatically)
+  - Cross-subkind and cross-owner handle misuse is rejected deterministically; engine-side failures reclaim handles via `report_finished_handle` -> `drain_finished_handles()`.
+
+### WIT `0.3.0` Surface (`render-fx`)
+- **Mod WGSL is unavailable.** The legacy post-shader WIT members return `denied`
+  and raw components importing them fail preflight. No mod source is passed to
+  `Shader::from_wgsl`. RTT and material grants do not enable shaders.
+- A separate, issue-first shader PR needs re-emitted WGSL from validated Naga IR,
+  focused validator review and hostile-input fuzz/property tests. Relaxing limits
+  requires a new maintainer decision each time (owner decision 2026-12-11).
+- **Secondary Render-to-Texture (RTT) Cameras:**
+  - `create-render-camera(spec)` (`camera-key`, `pos`, `rot`, `fov-deg` `15..=120`, `width`/`height` `64..=512`, `update-hz` `1..=60`), `update-render-camera(...)`, `bind-render-camera-to-hud(cam, rect)`, `bind-render-camera-to-mesh(cam, mesh-handle, part-name)`, `destroy-render-camera(handle)`.
+  - Spawns a real Bevy `Camera3d` targeting an `Rgba8UnormSrgb` `Image` (`RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC`), throttled at `update-hz`, wired live to both 2D PiP HUD frames (`CodemodHudRttRoot`) and `.glb`/`procedural:*` mesh materials (restoring original materials on unbind/destroy/retire).
+- **Layered PBR Material Overrides (`<= 32` layers/mod):**
+  - `set-material-override-layer(layer, spec)` (`target: world-ref | mesh-handle | form | global-wetness`, `roughness-scale`, `metallic-override`, `wetness`, `snow-amount`, `emissive-color`, `emissive-pulse-hz`, `hologram-dissolve`) & `clear-material-override-layer(layer)`.
+  - Prefix-scoped under `"render_fx.material"` in `ScopeState` so clearing never touches same-named layers in other subsystems.
+  - Snapshots original `StandardMaterial` fields on first override and folds active sorted layers from the unpatched baseline (never compounding across frames/re-folds), restoring exact original materials on clear or `OwnerRetired`.
+
+## 5. Pillar 4 (`3D`): Mod-to-Mod Public Interop & Framework Ecosystem (`mod-interop`)
+
+### Capabilities & Semantic-Versioned Dependencies
+- **Permission tokens (strictly `api = "0.3"`):**
+  - `interop.export` — `"Export functions and publish interop topics for other code mods"` (`export-function`, `unexport-function`, `publish-topic`).
+  - `interop.call` — `"Call exported functions and subscribe to topics from other code mods"` (`subscribe-topic`, `unsubscribe-topic`, `call-mod`, `list-mod-exports`, `list-loaded-mods`).
+- **Manifest `[dependencies]`:**
+  - Supports string shorthand (`economy-core = "^1.0"`) and detailed tables (`economy-core = { version = "^1.0", optional = true }`), validated for valid mod IDs, no self-dependencies, and semver requirements (`^`, `~`, `>=`, `<=`, `>`, `<`, `=`, `*`, comma-separated AND bounds).
+  - Resolved via Kahn's algorithm with deterministic lexicographical `mod_id` tie-breaking: required and satisfied optional dependencies load and run `on-init` strictly before dependents.
+  - Missing/mismatched required dependencies cleanly disable the dependent (and transitively its dependents); cycles (including cycles through satisfied optional deps) are cleanly rejected without panicking or blocking unrelated healthy mods.
+  - Offline graph validation is exposed via `fnvtool codemod check-graph`.
+
+### WIT `0.3.0` Surface (`mod-interop`, `events-v03`, `on-interop-call`)
+- **Public Function Registry & Synchronous RPC:**
+  - `export-function(fn-name, schema-hint)` (`<= 64` B ASCII key, `<= 256` B hint, `<= 32` exports/mod; idempotent update does not double-count quota), `unexport-function(fn-name)`, `list-mod-exports(target-mod-id)`, `list-loaded-mods()`.
+  - `call-mod(target-mod-id, fn-name, payload)` (`<= 8192` B request & return; `<= 128` calls/s & `<= 262_144` B/s per caller) invokes the callee's `on-interop-call` export synchronously across language boundaries (`Rust <-> Luau`) through `Bridge::request` with zero `unsafe`.
+- **Pub-Sub Topic Bus:**
+  - `publish-topic(topic, payload)` (`<= 64` B key, `<= 8192` B payload, `<= 64` msgs/s & `<= 65_536` B/s per publisher; bounded pending queue `<= 1024`), `subscribe-topic(publisher-mod-id, topic)` (`<= 64` subscriptions/mod, idempotent), `unsubscribe-topic(publisher-mod-id, topic)`.
+  - Delivered via `events-v03::interop-topic` strictly to subscribed API `0.3` mods holding `events` + `interop.call` (never leaked to unsubscribed mods).
+
+### Re-Entrancy, Fuel Carving & Isolation Guarantees
+- **Call-stack cycle & depth enforcement:** rejects self-calls (`A -> A`), mutual recursion (`A -> B -> A`), and chains exceeding `MAX_INTEROP_CALL_DEPTH = 8`, as well as calls during `in_hook` or `in_shutdown`.
+- **Fuel carving:** `call-mod` carves remaining fuel from the caller's `Store` into the callee's `Store` (capped at `CALL_FUEL`) and returns unused fuel after the callee finishes, preventing turn-fuel amplification across nested chains.
+- **Transactional rollback & trap containment:** callee `Err` or oversized return rolls back only the callee's staged `ScopeState` mutations while keeping the callee alive; callee traps/OOFs retire only the callee and return `Err` to the caller without crashing the caller or engine.
+- **Full `OwnerRetired` cleanup:** unloading, reloading, or trapping a mod removes all its exported functions, topic subscriptions, queued deliveries, and rate-limiter buckets.
+
+## 6. Pillar 5 (`3E`): Skinned glTF Rigs, Procedural IK & Active Ragdolls (`anim-ik`)
+
+### Capability & Handle Isolation
+- **Permission token:** `anim.rig` (requires `api = "0.3"`).
+  - Approval label: `"Load skinned glTF rigs, procedural IK targets, and active physics ragdoll blends"`.
+  - Unlocks `nvforever:api/anim-ik@0.3.0`.
+- **Owned handle kind (`OwnedHandleRegistry`, `CleanupDomain::Animation`):**
+  - `HandleKind::SkinnedRig` (`<= 16`/mod, `<= 64` global).
+  - Engine-side `.glb`/`.gltf` load failures reclaim handles via `Phase3eBridge::report_finished_handle` -> `drain_finished_handles()`.
+  - `0.1` and `0.2` WIT contracts remain untouched; `anim_ik` never leaks to `api = "0.1"` or `api = "0.2"` guests.
+
+### Skinned & Animated `.glb`/`.gltf` Rigs (`codemod_gltf.rs` + `codemod_anim_ik.rs`)
+- Extends the sandboxed glTF 2.0 loader with strict budgets (`MAX_GLTF_SKINS = 16`, `MAX_GLTF_JOINTS = 128`/skin, `MAX_GLTF_ANIMATIONS = 32`, `MAX_GLTF_ANIM_CHANNELS = 256`, `MAX_GLTF_KEYFRAMES = 16_384`), parsing `skins` (`joints`, `inverseBindMatrices` `MAT4`/`f32`, `skeleton`), bounds-checked `JOINTS_0` (`u8`/`u16`), re-normalized `WEIGHTS_0`, and `animations` (`STEP`, `LINEAR`, `CUBICSPLINE` with monotonic non-decreasing timestamps).
+- Spawns real Bevy `SkinnedMesh` + `SkinnedMeshInverseBindposes` + `DynamicSkinnedMeshBounds` hierarchies upright in NVForever's `+Z`-up world space via conjugated root transforms.
+- **WIT surface:** `spawn-skinned-rig`, `set-rig-transform`, `play-rig-clip` (multi-clip blend trees up to `4` simultaneous active layers per rig with smooth weight ramps and shortest-arc quaternion slerp), `stop-rig-clip`, `set-rig-joint-override`, `clear-rig-joint-override`, `destroy-skinned-rig`.
+
+### Procedural 2-Bone & FABRIK IK + Active Physics-Blended Ragdolls
+- **Procedural IK (`<= 32` layers/mod, prefix-scoped `"anim_ik.ik"` in `ScopeState`):**
+  - `set-ik-target`, `clear-ik-target`, `clear-all-ik-targets` supporting both `ik-subject::actor(world-ref)` (resolved via `Phase2cBridge::resolve_world_ref` so vanilla & Zero-ESP actors work) and `ik-subject::rig(owned-handle)`.
+  - Analytical law-of-cosines `solve_two_bone_ik` and iterative segment-length-preserving `solve_fabrik_ik` (zero-NaN guards on degenerate/unreachable targets), layered cleanly through `BoneOverrides` (`BoneOverrideSystems::BeforeRecord` / `Visual`) on living actor `Bip01` skeletons and applied in-frame after clip evaluation on `.glb` rigs.
+- **Active Physics-Blended Ragdolls (`<= 32` layers/mod, prefix-scoped `"anim_ik.ragdoll"` in `ScopeState`):**
+  - `set-active-ragdoll`, `impulse-active-ragdoll`, `clear-active-ragdoll` driving per-actor, per-bone-group (`upper-body`, `head`, `left-arm`, `right-arm`, `torso`, `full-body`) substepped semi-implicit Euler spring-damper deflections excited by both explicit impulses and combat `ActorPush` hits, blended via `BoneOverrides` without disturbing vanilla death `ragdoll.rs` (`Without<Corpse>`).
+  - Full `OwnerRetired` / `RetireReason::Restore` cleanup reverts all rigs, IK layers, and active ragdoll overrides with zero residual drift.
+- **Showcase:** `examples/codemods/automaton-rig-showcase/` (`assets/automaton.glb`, 9-joint skinned & animated robot blending `idle_sway` + `arm_wave`, live 2-bone IK right arm reaching toward a glowing beacon, active ragdoll spring-damper, and 2D HUD telemetry).

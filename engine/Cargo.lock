@@ -5990,6 +5990,7 @@ dependencies = [
  "libc",
  "libloading",
  "mimalloc",
+ "naga",
  "nvf-assets",
  "nvf-coop",
  "nvf-dlss-files",
