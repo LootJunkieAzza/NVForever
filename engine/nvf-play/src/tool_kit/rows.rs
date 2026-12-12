@@ -398,7 +398,7 @@ impl Rows<'_> {
         }
         if popup {
             if right.is_enabled() {
-                let rgb = self.rgb;
+                let (rgb, surface) = (self.rgb, self.surface);
                 egui::Popup::from_toggle_button_response(&value).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
                     // Room for the whole list, not egui's guess from the popup's last size.
                     ui.set_max_height(CHOICE_LIST_ITEMS * list_h);
@@ -407,7 +407,7 @@ impl Rows<'_> {
                     egui::ScrollArea::vertical().max_height(CHOICE_LIST_ITEMS * list_h).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         for (k, o) in options.iter().enumerate() {
-                            let item = list_item(ui, rgb, o, k == chosen, widest + marker_w + GAP, list_h, font_em, marker_w);
+                            let item = list_item(ui, rgb, surface, o, k == chosen, widest + marker_w + GAP);
                             parts.push(if in_view(ui, item.rect) { item.rect } else { Rect::NOTHING });
                             if item.clicked() {
                                 out = Some(k);
@@ -654,14 +654,14 @@ impl Rows<'_> {
     /// one does).
     pub fn list<S: AsRef<str>>(&mut self, salt: &str, items: &[S], chosen: Option<usize>, shown: usize) -> Option<usize> {
         let (i, focused) = self.nav.begin(RowKind::List, salt, self.ui.is_enabled());
-        let (rgb, list_h, font_em, marker_w) = (self.rgb, self.list_h(), self.font_em(), self.marker_w());
+        let (rgb, surface, list_h) = (self.rgb, self.surface, self.list_h());
         let mut out = None;
         let mut parts = Vec::with_capacity(items.len());
         let area = egui::ScrollArea::vertical().id_salt(("nvf-list", salt)).max_height(shown.max(1) as f32 * list_h).auto_shrink([false, true]).show(self.ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let w = ui.available_width();
             for (k, item) in items.iter().enumerate() {
-                let r = list_item(ui, rgb, item.as_ref(), chosen == Some(k), w, list_h, font_em, marker_w);
+                let r = list_item(ui, rgb, surface, item.as_ref(), chosen == Some(k), w);
                 parts.push(if in_view(ui, r.rect) { r.rect } else { Rect::NOTHING });
                 if r.clicked() {
                     out = Some(k);
@@ -739,7 +739,11 @@ fn in_view(ui: &Ui, rect: Rect) -> bool {
 
 /// A list item `w` wide: bright with the `>` marker when chosen, a faint bar under the
 /// pointer.
-fn list_item(ui: &mut Ui, rgb: [u8; 3], text: &str, chosen: bool, w: f32, h: f32, font_em: f32, marker_w: f32) -> Response {
+fn list_item(ui: &mut Ui, rgb: [u8; 3], surface: Surface, text: &str, chosen: bool, w: f32) -> Response {
+    let (h, font_em, marker_w) = match surface {
+        Surface::Soft => (LIST_STEP, ENTRY_EM, MARKER_W),
+        Surface::Framed => (LIST_FRAMED, FRAMED_ENTRY_EM, FRAMED_MARKER_W),
+    };
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), Sense::click());
     let lit = resp.hovered();
     if lit {
