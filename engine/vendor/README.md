@@ -1083,6 +1083,16 @@ partial chain faults off Metal is [hypothesis]. The checks take the cache lookup
 closure (`nvf_chain_loaded`, replacing upstream's per-pipeline `is_loaded` helpers) so the
 `nvf_chain_gate_tests` unit tests can build `PreprocessPipelines` without creating pipelines.
 
+Shared directional shadow cascades ([design, #5885 / #5966]): `src/render/light.rs`
+adds the extracted resource `NvfReuseDirectionalShadowMaps` (`donor_view` and
+`skip_views`). In `prepare_lights`, a skip view reuses the donor view's directional
+shadow map layers when the light does not use occlusion culling and matches the donor's
+cascade count and starting layer, despawning duplicate shadow view entities while still
+writing its `GpuDirectionalCascade` uniforms. `extract_lights` keeps CPU caster lists
+for every view so `prepare_lights` can fall back cleanly to drawing if the donor or its
+layer layout is unavailable. Without the resource (or with no donor/skip views),
+upstream's per-view directional shadow preparation runs unchanged.
+
 EON diffuse lighting ([design, #4932]): `src/render/pbr_lighting.wesl` adds
 `LightingInput::nvf_eon_o_over_avg`. The engine's display shader fills this
 view-dependent factor once per fragment and reuses it across its direct lights.
@@ -1407,6 +1417,20 @@ nvforever grass.rs `GrassChunk`, #6075), marked `NVForever directional shadow on
 Bevy inserts no such component; without it nothing changes. Upstream can keep a mesh out of
 every light's shadows (`NotShadowCaster`) but not out of only the point and spot lights';
 drop this if it gains a per-light-kind caster filter.
+
+Directional shadow cascade sharing and CPU culling ([design, #5885 / #5966]): in
+`src/lib.rs`, `check_dir_light_mesh_visibility` and helpers (`ActiveOrthoEnvelope`,
+`enclosing_radius_sq`, `build_active_ortho_envelope`) add the resources
+`NvfSkipDirLightShadowView` (`views`, `held_mask`) and `NvfDirLightSliceHulls`
+(`NvfDirLightSliceHull`). Views listed in `NvfSkipDirLightShadowView` and cascades masked
+by `held_mask` skip redundant CPU caster culling, while active orthographic cascades
+pre-filter casters using the view-wide light-space sphere envelope
+(`ActiveOrthoEnvelope::intersects_sphere`) and the per-cascade orthographic X/Y
+check. The full per-cascade OBB/frustum test runs next, followed by the
+optional injected slice hull check. Without `NvfSkipDirLightShadowView` no view or held
+skip runs and without `NvfDirLightSliceHulls` no injected slice hulls are applied, but
+active orthographic cascades still pre-filter casters with the light-space sphere
+envelope (`build_active_ortho_envelope`) when they support it.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
@@ -1822,6 +1846,15 @@ MeshAllocator in-place reuse and dense index cache (`#4792`, `[design]`), marked
   covers allocation, re-extraction with dropped index/metadata buffers, generation mismatch,
   and deallocation. Drop this patch if upstream adopts in-place slab reuse and dense
   allocator lookups.
+
+Double-buffered CPU visibility list collection ([design, #5885 / #5966]): in
+`src/view/visibility/mod.rs`, `RenderVisibleEntitiesClass` adds a reusable
+`scratch_cpu_culling` buffer swapped with `entities_cpu_culling` in
+`update_cpu_culled_entities` so steady-state frames diff visible entities without
+allocating or freeing a `Vec` per view, and
+`collect_visible_cpu_culled_entities_for_subview` skips `sort_unstable_by_key` when the
+entity list is already sorted by `MainEntity` (covered by unit test
+`update_cpu_culled_entities_diffs_and_reuses_double_buffer`).
 
 GPU diagnostics ([design, #4934]): `src/diagnostic/{internal,mod}.rs` and
 `src/renderer/render_context.rs` close spans by `SpanId`, keep encoder spans
