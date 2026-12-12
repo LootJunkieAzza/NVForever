@@ -111,7 +111,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// lobby settings, carried by [`crate::repl::Effect::Lobby`] (tag 11), not an effect of its own.
 /// 201: the voice lane, an unreliable kind 32 packet ([`crate::voice`]) beside the reliable
 /// stream; an older host drops it as an unknown kind.
-pub const VERSION: u8 = 201;
+/// 240: the shot item (`repl::Shot`, item kind 0x16, host to guest): a guest draws the flame,
+/// spray, beam or flying round of a shot that left in the host's game; an older guest would
+/// meet an item kind it does not know.
+pub const VERSION: u8 = 240;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
