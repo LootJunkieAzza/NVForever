@@ -89,7 +89,9 @@ mod tests {
     }
 
     fn pip(phase: Phase) -> PipBoy {
-        PipBoy { phase, ..default() }
+        let mut pip = PipBoy::default();
+        pip.phase = phase;
+        pip
     }
 
     #[test]
@@ -105,23 +107,21 @@ mod tests {
         // The screen menu and third person draw the image flat: not on the model.
         assert!(!wanted(true, Some(&pip(Phase::Up)), Some(&screen(false))));
         // The live glance: the game runs on behind it.
-        let live = PipBoy { phase: Phase::Up, live: true, ..default() };
+        let mut live = pip(Phase::Up);
+        live.live = true;
         assert!(!wanted(true, Some(&live), Some(&on)));
         // The hidden warm-up raise.
-        let warming = PipBoy {
-            phase: Phase::Up,
-            warming: Some(nvf_play::pipboy::Warming {
-                since: std::time::Instant::now(),
-                frames: 0,
-                asked_at: 0,
-                covered: false,
-                device: true,
-                saved_frame: default(),
-                saved_page: None,
-                drawn: false,
-            }),
-            ..default()
-        };
+        let mut warming = pip(Phase::Up);
+        warming.warming = Some(nvf_play::pipboy::Warming {
+            since: std::time::Instant::now(),
+            frames: 0,
+            asked_at: 0,
+            covered: false,
+            device: true,
+            saved_frame: default(),
+            saved_page: None,
+            drawn: false,
+        });
         assert!(!wanted(true, Some(&warming), Some(&on)));
         assert!(!wanted(true, None, Some(&on)));
         assert!(!wanted(true, Some(&pip(Phase::Up)), None));
