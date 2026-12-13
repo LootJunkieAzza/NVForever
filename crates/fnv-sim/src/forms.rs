@@ -1296,8 +1296,8 @@ pub fn weapon_choice_damage(base: f32, explosion: f32, anim_type: Option<&str>, 
 /// choice damage of [`weapon_choice_damage`], which only adds to it) or a projectile (WEAP
 /// DNAM "Projectile"). No actor's own weapon choice takes one that cannot, so an actor
 /// carrying nothing else fights unarmed (issue #7803; docs/spec-notes/actors.md §9.3).
-/// The binoculars are such a weapon: base damage 0, no projectile [documented:
-/// FalloutNV.esm WEAP 0x000E6346 `WeapNVBinoculars`, as issue #7803 decodes it]. A weapon
+/// The binoculars are such a weapon: base damage 0, no projectile [observed:
+/// fnvtool esm decode, FalloutNV.esm WEAP 0x000E6346 `WeapNVBinoculars`]. A weapon
 /// whose damage is all in what it fires (base 0, a projectile that explodes) is kept
 /// [hypothesis: the projectile is the only other way the record gives a weapon damage
 /// that the choice reads; that the original passes over a weapon that does no damage

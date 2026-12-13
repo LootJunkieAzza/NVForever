@@ -2530,7 +2530,7 @@ No NPC's own choice takes a weapon flagged Player Only or Not Used In Normal Com
 (2026-10-21, [weapon-data-fields](weapon-data-fields.md) §1).
 Nor does it take one that can hurt nothing: base damage 0 and no projectile
 (`fnv_sim::forms::weapon_can_hurt`, issue #7803). The binoculars are one
-[documented: FalloutNV.esm WEAP 0x000E6346 `WeapNVBinoculars`: equip type Melee Weapons,
+[observed: fnvtool esm decode, FalloutNV.esm WEAP 0x000E6346 `WeapNVBinoculars`: equip type Melee Weapons,
 base damage 0, no projectile, animation type Pistol - Ballistic (1 Hand)]; Arcade held
 them and struck for 0 [observed: player report R-EVKFDCCR, 0.9.2 run log]. An actor
 carrying only such weapons draws none and fights unarmed [hypothesis: the original never
