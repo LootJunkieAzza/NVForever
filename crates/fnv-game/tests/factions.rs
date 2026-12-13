@@ -1510,7 +1510,11 @@ fn a_cowardly_ally_stays_out_of_fights() {
 /// radius, as the engine's combat AI runs it (nvforever `npc_combat`), and then cornered
 /// again where it stands (`fnv_ai` `flee_from`, no way out): whether it was boosted.
 fn cornered_update(g: &mut Game, actor: FormId, hurt: bool) -> bool {
-    let boosted = g.cornered_anew(actor, true, hurt);
+    cornered_step(g, actor, true, true, hurt)
+}
+
+fn cornered_step(g: &mut Game, actor: FormId, in_radius: bool, seen: bool, hurt: bool) -> bool {
+    let boosted = g.cornered_anew(actor, in_radius, seen, hurt);
     if boosted {
         g.boost_confidence(actor);
         if g.flee_check(actor, 0.0).flees {
@@ -1542,7 +1546,7 @@ fn a_cornered_coward_is_boosted_once_until_the_wait_or_a_hit() {
     g.awareness.tactics.strengths.insert(FormId::PLAYER_REF, Strength { health: 1000.0, dps: 100.0 });
     assert!(g.always_flees(coward));
     g.start_flight(coward, FormId::PLAYER_REF, [0.0; 3]);
-    assert!(!g.cornered_anew(coward, true, false), "running to its spot it is not cornered");
+    assert!(!g.cornered_anew(coward, true, true, false), "running to its spot it is not cornered");
     let now = g.time;
     g.awareness.tactics.flights.get_mut(&coward).expect("fleeing").arrived = Some(now);
     let boosts = |g: &Game| g.awareness.tactics.boosts.get(&coward).copied().unwrap_or(0);
@@ -1569,9 +1573,54 @@ fn a_cornered_coward_is_boosted_once_until_the_wait_or_a_hit() {
     assert!(g.awareness.tactics.flights.contains_key(&coward), "Brave, outmatched: still fleeing");
     // The foe leaves the radius and comes back: a new cornering.
     g.time += 0.5;
-    assert!(!g.cornered_anew(coward, false, false));
+    assert!(!g.cornered_anew(coward, false, false, false));
     g.time += 0.5;
-    assert!(g.cornered_anew(coward, true, false));
+    assert!(g.cornered_anew(coward, true, true, false));
+}
+
+#[test]
+fn brief_los_loss_in_radius_preserves_cornered_cooldown() {
+    use fnv_game::combat_group::Strength;
+    let f = fixture();
+    let mut g = game(&f);
+    let coward = FormId(COWARD_REF);
+    fighting(&mut g, COWARD_REF, PLAYER);
+    g.awareness.tactics.strengths.insert(coward, Strength { health: 10.0, dps: 1.0 });
+    g.awareness.tactics.strengths.insert(FormId::PLAYER_REF, Strength { health: 1000.0, dps: 100.0 });
+    g.start_flight(coward, FormId::PLAYER_REF, [0.0; 3]);
+    let now = g.time;
+    g.awareness.tactics.flights.get_mut(&coward).expect("fleeing").arrived = Some(now);
+    let boosts = |g: &Game| g.awareness.tactics.boosts.get(&coward).copied().unwrap_or(0);
+
+    // 1. Constant-distance LOS flicker (`seen`: true -> false -> true before wait) must only boost once.
+    g.time += 0.5;
+    assert!(cornered_step(&mut g, coward, true, true, false));
+    g.time += 0.5;
+    assert!(!cornered_step(&mut g, coward, true, false, false));
+    g.time += 0.5;
+    assert!(!cornered_step(&mut g, coward, true, true, false), "LOS flicker in radius must not bypass fCombatFleeWaitTime");
+    assert_eq!(boosts(&g), 1);
+
+    // 2. True physical radius exit (`in_radius = false`) clears cooldown; re-entry boosts anew.
+    g.time += 0.5;
+    assert!(!cornered_step(&mut g, coward, false, false, false));
+    assert_eq!(g.awareness.tactics.flights[&coward].cornered, None);
+    g.time += 0.5;
+    assert!(cornered_step(&mut g, coward, true, true, false));
+    assert_eq!(boosts(&g), 2);
+
+    // 3. Fresh hit restarts wait without double-boosting on sight return.
+    g.time += 0.5;
+    assert!(cornered_step(&mut g, coward, true, false, true));
+    g.time += 0.5;
+    assert!(!cornered_step(&mut g, coward, true, true, false));
+    assert_eq!(boosts(&g), 3);
+
+    // 4. Wait expiry still triggers once seen in radius.
+    let wait = g.group_settings().flee_wait;
+    g.time += wait;
+    assert!(cornered_step(&mut g, coward, true, true, false));
+    assert_eq!(boosts(&g), 4);
 }
 
 #[test]

@@ -1780,6 +1780,31 @@ fn keep_fighter_while_target_absent(fighter: &mut Fighter, state: State, target_
     }
 }
 
+/// Whether `foe` (`Flight::from`) is tracked in `aw.targets`, present, alive, in the
+/// same space, and at valid coordinates within `radius` of `me_feet` [design, #7053].
+fn flee_foe_in_radius(g: &fnv_game::game::Game, me: FormId, foe: FormId, me_feet: V3, places: &HashMap<u32, (V3, V3, f32)>, radius: f32) -> bool {
+    let tracked = g.awareness.get(me).is_some_and(|aw| aw.targets.contains_key(&foe));
+    let present = (foe == FormId::PLAYER_REF && g.world.peek(foe).is_none()) || g.present(foe);
+    let alive = !g.is_dead(foe);
+    let same_space = match (g.cell_of(me), g.cell_of(foe)) {
+        (Some(a), Some(b)) if a != b => g.world.placed.world_of(a).is_some_and(|w| g.world.placed.world_of(b) == Some(w)),
+        _ => true,
+    };
+    let in_coords = me_feet.iter().all(|c| c.is_finite())
+        && places.get(&foe.0).is_some_and(|&(tfeet, ..)| tfeet.iter().all(|c| c.is_finite()) && (me_feet[0] - tfeet[0]).hypot(me_feet[1] - tfeet[1]) <= radius);
+    tracked && present && alive && same_space && in_coords
+}
+
+/// Evaluates `Game::cornered_anew` against the flight's foe (`Flight::from`) uniformly
+/// across both visible-target and absent-target branches of `fight` [design, #7053].
+fn update_flight_cornered(g: &mut fnv_game::game::Game, me: FormId, me_feet: V3, places: &HashMap<u32, (V3, V3, f32)>, can_see: bool, hurt: bool) -> bool {
+    let Some(foe) = g.awareness.tactics.flights.get(&me).map(|fl| fl.from) else { return false };
+    let radius = g.group_settings().flee_boost_radius;
+    let in_radius = flee_foe_in_radius(g, me, foe, me_feet, places, radius);
+    let seen = can_see && in_radius && g.detection.get(me, foe).is_some_and(|d| d.band == Band::Detected && d.seen);
+    g.cornered_anew(me, in_radius, seen, hurt)
+}
+
 fn hold_for_use(x: &mut Fighter) {
     x.blows.clear();
     x.swing = None;
@@ -1997,6 +2022,7 @@ pub(crate) fn fight(
                         still.push(id);
                     }
                 }
+                update_flight_cornered(g, me, feet, &places, false, false);
                 continue;
             };
             if let Some(x) = f.fighters.get_mut(&id) {
@@ -2227,14 +2253,14 @@ pub(crate) fn fight(
             let me_name = tactics::who(g, me);
             match g.awareness.tactics.flights.get(&me).copied() {
                 Some(fl) => {
-                    // Its foe, seen, within the boost radius corners it once, not on every
-                    // update it stays there: again after the flee wait, a fresh hit or the
-                    // foe leaving the radius (`Game::cornered_anew`, #7053).
-                    let near = sees_now && away <= gs.flee_boost_radius;
+                    // Evaluate radius and sight uniformly against `fl.from` across both
+                    // visible-target and absent-target branches (`update_flight_cornered`,
+                    // #7053): brief LOS loss or switching `target` to another foe does not
+                    // clear `Flight::cornered` while `fl.from` stays in radius.
                     if let Some(arrived) = fl.arrived {
                         let at_spot = *fighter.tactic.fled_health.get_or_insert(health);
                         let hurt = health < at_spot - 0.5;
-                        let cornered = g.cornered_anew(me, near, hurt);
+                        let cornered = update_flight_cornered(g, me, feet, &places, true, hurt);
                         let waited = g.time - arrived >= gs.flee_wait;
                         // Hurt, cornered, healed (a stimpak, #5542) or done waiting, it
                         // checks again; only hurt or cornered raise its confidence first
@@ -2261,7 +2287,7 @@ pub(crate) fn fight(
                     } else {
                         // On its way: never cornered, but the foe out of the radius ends
                         // the last cornering.
-                        g.cornered_anew(me, near, false);
+                        update_flight_cornered(g, me, feet, &places, true, false);
                     }
                 }
                 // A coward or a child checks at once, hurt or not (`Game::always_flees`,
@@ -5150,5 +5176,144 @@ mod tests {
         let to = vec::sub(aim_at, eyes);
         let line = vec::scale(to, 1.0 / vec::len(to).max(1.0));
         assert_eq!(gun_shot(eyes, aim_at, None), (vec::add(eyes, vec::scale(line, MUZZLE_AHEAD)), line));
+    }
+
+    fn flight_test_game() -> (fnv_game::Game<'static>, FormId) {
+        use fnv_sim::forms::{ActorBase, BaseData, BaseForm};
+        let base = FormId(0x200);
+        let mut forms = fnv_sim::FormStore::default();
+        forms.sigs.insert(base, *b"NPC_");
+        forms.bases.insert(base, BaseForm { id: base, sig: *b"NPC_", edid: None, name: None, script: None, prompt: None, voice_filter: false, data: BaseData::Actor(ActorBase { entries: vec![], attributes: None }) });
+        let forms: &'static fnv_sim::FormStore = Box::leak(Box::new(forms));
+        let refs: &'static fnv_sim::RefTable = Box::leak(Box::default());
+        let world = fnv_sim::World::new(forms, refs, Default::default());
+        (crate::outfits::tests::game(world), base)
+    }
+
+    #[test]
+    fn absent_target_clears_cornered_while_in_radius_los_loss_preserves_it() {
+        use fnv_game::awareness::{Awareness, Target};
+        use fnv_game::detection::Band;
+
+        let (mut g, base) = flight_test_game();
+        let me = g.world.place(base, None, [0.0; 3], [0.0; 3], 1).unwrap();
+        let foe = g.world.place(base, None, [200.0, 0.0, 0.0], [0.0; 3], 1).unwrap();
+        let me_feet = [0.0, 0.0, 0.0];
+        let near_feet = [200.0, 0.0, 0.0];
+        let far_feet = [900.0, 0.0, 0.0];
+
+        g.time = 10.0;
+        g.start_flight(me, foe, near_feet);
+        g.awareness.tactics.flights.get_mut(&me).unwrap().arrived = Some(10.0);
+        assert!(g.cornered_anew(me, true, true, false));
+        assert_eq!(g.awareness.tactics.flights[&me].cornered, Some(10.0));
+
+        // Seed awareness tracking `foe` (as in `State::Lost`).
+        let mut aw = Awareness::default();
+        aw.state = State::Lost;
+        aw.targets.insert(foe, Target { band: Band::Hidden, value: 1.0, at: near_feet, detected: Some(5.0), hidden_since: Some(6.0) });
+        g.awareness.actors.insert(me, aw);
+
+        // 1. Tracked, present, alive in `places` within radius (`State::Lost`): keeps `cornered`.
+        let mut places: HashMap<u32, (V3, V3, f32)> = HashMap::from([(foe.0, (near_feet, near_feet, 1.0))]);
+        assert!(!update_flight_cornered(&mut g, me, me_feet, &places, false, false));
+        assert_eq!(g.awareness.tactics.flights[&me].cornered, Some(10.0));
+
+        // 2. Tracked in `places` outside radius: clears `cornered`.
+        places.insert(foe.0, (far_feet, far_feet, 1.0));
+        update_flight_cornered(&mut g, me, me_feet, &places, false, false);
+        assert_eq!(g.awareness.tactics.flights[&me].cornered, None);
+
+        // 3. Target leaving cell (absent from `places`): clears `cornered`.
+        g.time = 20.0;
+        assert!(g.cornered_anew(me, true, true, false));
+        places.remove(&foe.0);
+        update_flight_cornered(&mut g, me, me_feet, &places, false, false);
+        assert_eq!(g.awareness.tactics.flights[&me].cornered, None);
+
+        // 4. Dead foe whose coordinates remain in `places`: clears `cornered`.
+        g.time = 30.0;
+        assert!(g.cornered_anew(me, true, true, false));
+        places.insert(foe.0, (near_feet, near_feet, 1.0));
+        g.extra.entry(foe).or_default().dead = true;
+        update_flight_cornered(&mut g, me, me_feet, &places, false, false);
+        assert_eq!(g.awareness.tactics.flights[&me].cornered, None);
+        g.extra.get_mut(&foe).unwrap().dead = false;
+
+        // 5. Disabled / non-present foe whose coordinates remain in `places`: clears `cornered`.
+        g.time = 40.0;
+        assert!(g.cornered_anew(me, true, true, false));
+        g.world.set_enabled(foe, false).unwrap();
+        update_flight_cornered(&mut g, me, me_feet, &places, false, false);
+        assert_eq!(g.awareness.tactics.flights[&me].cornered, None);
+        g.world.set_enabled(foe, true).unwrap();
+
+        // 6. Invalid (non-finite) coordinates in `places`: clears `cornered`.
+        g.time = 50.0;
+        assert!(g.cornered_anew(me, true, true, false));
+        places.insert(foe.0, ([f32::NAN, 0.0, 0.0], near_feet, 1.0));
+        update_flight_cornered(&mut g, me, me_feet, &places, false, false);
+        assert_eq!(g.awareness.tactics.flights[&me].cornered, None);
+
+        // 7. Untracked target (removed from `aw.targets` even if in `places`): clears `cornered`.
+        g.time = 60.0;
+        assert!(g.cornered_anew(me, true, true, false));
+        places.insert(foe.0, (near_feet, near_feet, 1.0));
+        g.awareness.actors.get_mut(&me).unwrap().targets.remove(&foe);
+        update_flight_cornered(&mut g, me, me_feet, &places, false, false);
+        assert_eq!(g.awareness.tactics.flights[&me].cornered, None);
+    }
+
+    #[test]
+    fn two_foe_target_switch_uses_flight_foe_consistently() {
+        use fnv_game::awareness::{Awareness, Target};
+        use fnv_game::detection::{Band, Detection};
+
+        let (mut g, base) = flight_test_game();
+        let me = g.world.place(base, None, [0.0; 3], [0.0; 3], 1).unwrap();
+        let foe_a = g.world.place(base, None, [200.0, 0.0, 0.0], [0.0; 3], 1).unwrap();
+        let foe_b = g.world.place(base, None, [900.0, 0.0, 0.0], [0.0; 3], 1).unwrap();
+        let me_feet = [0.0, 0.0, 0.0];
+        let near_feet = [200.0, 0.0, 0.0];
+        let far_feet = [900.0, 0.0, 0.0];
+
+        g.time = 10.0;
+        g.start_flight(me, foe_a, near_feet);
+        g.awareness.tactics.flights.get_mut(&me).unwrap().arrived = Some(10.0);
+
+        let mut aw = Awareness::default();
+        aw.state = State::Combat;
+        aw.targets.insert(foe_a, Target { band: Band::Detected, value: 1.0, at: near_feet, detected: Some(10.0), hidden_since: None });
+        aw.targets.insert(foe_b, Target { band: Band::Detected, value: 5.0, at: far_feet, detected: Some(10.0), hidden_since: None });
+        g.awareness.actors.insert(me, aw);
+        let seen_det = Detection { value: 5.0, band: Band::Detected, seen: true, ..Default::default() };
+        g.detection.pairs.insert((me, foe_a), (seen_det, g.time));
+        g.detection.pairs.insert((me, foe_b), (seen_det, g.time));
+
+        let mut places: HashMap<u32, (V3, V3, f32)> = HashMap::from([
+            (foe_a.0, (near_feet, near_feet, 1.0)),
+            (foe_b.0, (far_feet, far_feet, 1.0)),
+        ]);
+
+        // Initial cornering by `foe_a` at t = 10.0.
+        assert!(update_flight_cornered(&mut g, me, me_feet, &places, true, false));
+        assert_eq!(g.awareness.tactics.flights[&me].cornered, Some(10.0));
+
+        // 1. Target switches to distant `foe_b` (900u away) while `foe_a` (`fl.from`) stays at 200u:
+        //    `Flight::cornered` stays intact (both with sight and across brief LOS loss on `foe_a`).
+        g.time = 11.0;
+        assert!(!update_flight_cornered(&mut g, me, me_feet, &places, true, false));
+        assert_eq!(g.awareness.tactics.flights[&me].cornered, Some(10.0));
+        g.detection.pairs.insert((me, foe_a), (Detection { seen: false, ..seen_det }, g.time));
+        assert!(!update_flight_cornered(&mut g, me, me_feet, &places, true, false));
+        assert_eq!(g.awareness.tactics.flights[&me].cornered, Some(10.0));
+
+        // 2. Vice versa: `foe_a` (`fl.from`) moves outside radius (900u) while `foe_b` moves
+        //    inside radius (200u, seen): `fl.from` left radius, so `Flight::cornered` is cleared.
+        g.time = 12.0;
+        places.insert(foe_a.0, (far_feet, far_feet, 1.0));
+        places.insert(foe_b.0, (near_feet, near_feet, 1.0));
+        assert!(!update_flight_cornered(&mut g, me, me_feet, &places, true, false));
+        assert_eq!(g.awareness.tactics.flights[&me].cornered, None);
     }
 }

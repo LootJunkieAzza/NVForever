@@ -177,8 +177,9 @@ pub struct Flight {
     /// When it reached its flee spot.
     pub arrived: Option<f64>,
     /// When it was last cornered at its spot and its confidence went up for that
-    /// ([`Game::cornered_anew`], #7053): kept when it flees on from the same foe, forgotten
-    /// when that foe leaves the boost radius.
+    /// ([`Game::cornered_anew`], #7053): kept when it flees on from the same foe and
+    /// across brief LOS loss while that foe stays in the boost radius, forgotten when
+    /// that foe leaves the boost radius (or is absent/untracked).
     pub cornered: Option<f64>,
     /// Whether a function started it (`ForceFlee`) rather than the combat AI's own morale
     /// check; only such a flight ends with `RemoveScriptPackage` [documented:
@@ -596,28 +597,33 @@ impl Game<'_> {
 
     /// Whether fleeing `actor`, at its flee spot (or cornered where it stands), is cornered
     /// anew there, so its confidence goes up and it checks again ([`Game::boost_confidence`]).
-    /// `near`: the foe it flees, seen, is within fCombatFleeBoostConfidenceTargetRadius of
-    /// it; `hurt`: it took a fresh hit there. Being cornered is an event, the foe coming
+    /// `in_radius`: the foe it flees is present, tracked, and within
+    /// fCombatFleeBoostConfidenceTargetRadius of it; `seen`: it currently sees that foe;
+    /// `hurt`: it took a fresh hit there. Being cornered is an event, the foe coming
     /// near [documented: GECK wiki Confidence, Flee Behavior: "An enemy comes within
     /// (gamesetting) distance"], not a state checked again every update: an actor that
     /// stays cornered (no way out, `fnv_ai` `flee_from`) is cornered again only once
-    /// fCombatFleeWaitTime has passed since the last time, after a fresh hit, or after the
-    /// foe left the radius and came back [design, #7053: boosted every update, a coward
-    /// turned to fight within four updates and a child (#2438) searched for a way out every
-    /// update]. A hit while near counts as this cornering (true) and restarts the wait, so
-    /// one hit is one boost. Running to its spot (not arrived) it is not cornered.
-    pub fn cornered_anew(&mut self, actor: FormId, near: bool, hurt: bool) -> bool {
+    /// fCombatFleeWaitTime has passed since the last time (with the foe seen in radius),
+    /// after a fresh hit while the foe is in radius, or after the foe left the radius
+    /// (or became absent/untracked) and came back [design, #7053: boosted every update, a
+    /// coward turned to fight within four updates and a child (#2438) searched for a way
+    /// out every update]. Brief LOS loss while the foe stays within the radius does not
+    /// clear `Flight::cornered`. A hit while in radius counts as this cornering (true) and
+    /// restarts the wait, so one hit is one boost even across brief LOS loss. Running to
+    /// its spot (not arrived) it is not cornered, while keeping `Flight::cornered` intact
+    /// as long as the foe stays in radius.
+    pub fn cornered_anew(&mut self, actor: FormId, in_radius: bool, seen: bool, hurt: bool) -> bool {
         let now = self.time;
         let wait = self.group_settings().flee_wait;
         let Some(f) = self.awareness.tactics.flights.get_mut(&actor) else { return false };
-        if !near {
+        if !in_radius {
             f.cornered = None;
             return false;
         }
         if f.arrived.is_none() {
             return false;
         }
-        let anew = hurt || f.cornered.is_none_or(|t| now - t >= wait);
+        let anew = hurt || (seen && f.cornered.is_none_or(|t| now - t >= wait));
         if anew {
             f.cornered = Some(now);
         }
@@ -1062,5 +1068,70 @@ mod tests {
         t.flights.insert(a, Flight { from: b, from_at: [0.0; 3], since: 0.0, spot: None, arrived: None, cornered: None, forced: false });
         t.calm(a);
         assert!(t.strengths.is_empty() && t.boosts.is_empty() && t.searched.is_empty() && t.posts.is_empty() && t.flights.is_empty());
+    }
+
+    #[test]
+    fn cornered_anew_preserves_cooldown_across_brief_los_loss() {
+        use crate::common::*;
+        use crate::{game::GameConfig, GameData};
+        use fnv_esm::{LoadOrder, Plugin, Schema};
+        use fnv_script::FunctionTable;
+        use fnv_sim::{FormStore, RefTable, SimConfig, World};
+
+        let bytes = [tes4()].concat();
+        let plugins = [Plugin::parse(&bytes, "CorneredTest.esm".into()).unwrap()];
+        let lo = LoadOrder::new(&plugins).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = Schema::load_dir(root.join("fnv")).unwrap();
+        let path = root.join("script/functions.json");
+        let catalogue = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let forms = FormStore::build(&lo, &schema);
+        let refs = RefTable::build(&lo, &schema);
+        let data = GameData::build(&lo, &schema, FunctionTable::load(&path).unwrap(), &catalogue, &refs);
+        let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+
+        let actor = FormId(0x1000);
+        let foe = FormId::PLAYER_REF;
+        let wait = g.group_settings().flee_wait;
+        g.time = 10.0;
+        g.start_flight(actor, foe, [0.0; 3]);
+        g.awareness.tactics.flights.get_mut(&actor).unwrap().arrived = Some(10.0);
+
+        // Initial cornering in sight and radius.
+        assert!(g.cornered_anew(actor, true, true, false));
+        assert_eq!(g.awareness.tactics.flights[&actor].cornered, Some(10.0));
+
+        // Brief LOS loss while remaining in radius does NOT clear cornered or re-trigger on return.
+        g.time += 0.5;
+        assert!(!g.cornered_anew(actor, true, false, false));
+        assert_eq!(g.awareness.tactics.flights[&actor].cornered, Some(10.0));
+        g.time += 0.5;
+        assert!(!g.cornered_anew(actor, true, true, false));
+
+        // While running to a new spot (not arrived) inside radius, unseen preserves cornered.
+        g.awareness.tactics.flights.get_mut(&actor).unwrap().arrived = None;
+        g.time += 0.5;
+        assert!(!g.cornered_anew(actor, true, false, false));
+        assert_eq!(g.awareness.tactics.flights[&actor].cornered, Some(10.0));
+        g.awareness.tactics.flights.get_mut(&actor).unwrap().arrived = Some(11.5);
+
+        // Fresh hit while in radius (even if briefly unseen) triggers once and restarts wait.
+        g.time = 12.0;
+        assert!(g.cornered_anew(actor, true, false, true));
+        assert_eq!(g.awareness.tactics.flights[&actor].cornered, Some(12.0));
+        g.time = 12.5;
+        assert!(!g.cornered_anew(actor, true, true, false), "one hit must not double-boost when sight returns");
+
+        // Wait expiry triggers again once seen in radius.
+        g.time = 12.0 + wait;
+        assert!(g.cornered_anew(actor, true, true, false));
+        assert_eq!(g.awareness.tactics.flights[&actor].cornered, Some(12.0 + wait));
+
+        // Physical radius exit clears cornered so re-entry corners anew immediately.
+        g.time += 0.5;
+        assert!(!g.cornered_anew(actor, false, false, false));
+        assert_eq!(g.awareness.tactics.flights[&actor].cornered, None);
+        g.time += 0.5;
+        assert!(g.cornered_anew(actor, true, true, false));
     }
 }
