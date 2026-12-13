@@ -19,7 +19,7 @@ use fnv_script::{FunctionTable, VarDecl};
 use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
 
 const CASH: u32 = 0x700;
-/// The doctors' quest: no objectives, stage 10 heals the player, stage 30 removes rads.
+/// The doctors' quest: no objectives, stage 40 heals the player, stage 70 removes rads (the test's own numbers).
 const DOC_QUEST: u32 = 0x910;
 /// A story quest a doctor's line also moves.
 const STORY_QUEST: u32 = 0x911;
@@ -81,16 +81,16 @@ const IMPLANT_PERK: u32 = 0x940;
 /// script sets the quest's stage that heals. Every script here is written for the test.
 /// The procedure is its GameMode block; its OnDeath block moves a story quest, as the script of a
 /// doctor with a story of his own does (the first town's): he is still a doctor.
-const DOCTOR_SRC: &str = "scn TDoctorScript\nbegin GameMode\n  if GetActorValue Variable01 == 1\n    SetStage TDocQ 10\n    SetActorValue Variable01 3\n  endif\nend\nbegin OnDeath\n  SetStage TStoryQ 10\nend\n";
+const DOCTOR_SRC: &str = "scn TDoctorScript\nbegin GameMode\n  if GetActorValue Variable01 == 1\n    SetStage TDocQ 40\n    SetActorValue Variable01 3\n  endif\nend\nbegin OnDeath\n  SetStage TStoryQ 10\nend\n";
 const MIXED_SRC: &str = "scn TMixedScript
 begin GameMode
-  SetStage TDocQ 10
+  SetStage TDocQ 40
   SetStage TStoryQ 10
 end
 ";
 const VARSET_SRC: &str = "scn TVarSetScript
 begin GameMode
-  SetStage TDocQ 10
+  SetStage TDocQ 40
   set TStoryQ.seen to 1
 end
 ";
@@ -98,7 +98,7 @@ const HEAL_SRC: &str = "player.RemoveItem TCash 60
 SetActorValue Variable01 1
 ";
 const RADS_SRC: &str = "player.RemoveItem TCash 90
-SetStage TDocQ 30
+SetStage TDocQ 70
 ";
 const STORE_SRC: &str = "ShowBarterMenu
 ";
@@ -284,7 +284,7 @@ fn plugin(table: &FunctionTable) -> Vec<u8> {
         // The talking quest of the lines, a doctors' quest and a story quest.
         scripted_quest(TALK_QUEST, "TClinicTalk", TALK_SCRIPT, true),
         scripted_quest(TIMER_QUEST, "TTimerQ", TIMER_SCRIPT, false),
-        quest(table, DOC_QUEST, "TDocQ", &[(10, HEAL_STAGE_SRC), (30, RADS_STAGE_SRC)]),
+        quest(table, DOC_QUEST, "TDocQ", &[(40, HEAL_STAGE_SRC), (70, RADS_STAGE_SRC)]),
         quest(table, STORY_QUEST, "TStoryQ", &[(10, "")]),
     ]
     .concat();
