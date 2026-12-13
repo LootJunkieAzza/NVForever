@@ -869,6 +869,10 @@ fn save_now(world: &mut World, r: &SaveRequest) -> Result<(), String> {
         }
         None => (game, engine),
     };
+    // What extender state the save holds, as it is written (a co-op guest's is its own
+    // game's), so a load can tell none from lost (#7912).
+    let mut game = game;
+    game.mark_extender_saved();
     let refs = game.sim.refs.len();
     header.codemods = codemods.iter().map(|(id, state)| (id.clone(), state.version.clone())).collect();
     let mut body = SaveBody::new(game, engine);
@@ -1604,6 +1608,15 @@ pub fn missing_content_text(missing: &[String]) -> String {
     trf("This save relies on content that is no longer present: {missing}. What came from it was removed.", &[("missing", &missing.join(", "))])
 }
 
+/// Say which extender sections the save holds that did not load (#7912): not loaded as
+/// empty without a word, as a lost section would be. The load goes on (the rest of the save
+/// is good); the log names them.
+fn extender_gaps_said(path: &std::path::Path, gaps: &[String]) {
+    if !gaps.is_empty() {
+        eprintln!("load: {}: extender state was saved but did not load, so it starts empty: {}", path.display(), gaps.join(", "));
+    }
+}
+
 /// Read a save for `--load`: its header (to start the world at its place) and its body,
 /// refused here when the runtime could not restore it ([`check_body`]), before anything
 /// starts from it. A save made with another load order is remapped by plugin name (design §4.1): every
@@ -1635,11 +1648,15 @@ pub fn read_for_load(path: &std::path::Path, current: &[PluginEntry]) -> Result<
         if let fnv_save::PluginCheck::Appended { added } = fnv_save::check_plugins(&f.header.plugins, current) {
             eprintln!("load: plugins added since the save, after its own: {}", added.join(", "));
         }
-        let body = null_floats::from_slice(&mut f.body, &mut repaired).map_err(with_path)?;
+        let body: SaveBody = null_floats::from_slice(&mut f.body, &mut repaired).map_err(with_path)?;
         said(&repaired);
+        extender_gaps_said(path, &body.game.extender_gaps());
         return Ok((f.header, checked(body)?, None));
     }
     let mut split: fnv_save::RemappableSaveBody = null_floats::from_slice(&mut f.body, &mut repaired).map_err(with_path)?;
+    // The extender sections, read before the remap, which can drop a section's entries of a
+    // missing plugin and leave it empty on purpose.
+    extender_gaps_said(path, &fnv_game::game::GameSnapshot::extender_gaps_in(&split.game));
     // Retired aliases are reserved identities, not plugin-indexed records. This
     // first persistence format supports identical/appended load orders only;
     // refuse before the generic walker can remap or discard their provenance.
