@@ -112,6 +112,9 @@ class CheckLists(unittest.TestCase):
         self.assertNotEqual(windows[2], unfiltered(windows[2]), "the Windows tests run only the Windows-only paths")
         for cmd in windows:
             self.assertIn(unfiltered(cmd), self.ci)
+            # A plain YAML value with ": " in it (a test path ending in `::`) is read as
+            # a mapping, and GitHub refuses the whole workflow.
+            self.assertNotIn(": ", cmd)
 
     def test_the_docs_list_what_ci_runs_in_its_order(self):
         for doc in DOCS:
