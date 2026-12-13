@@ -16,8 +16,12 @@ name: ci
 #   reads the script-function audit) and their tests catch a rename (#2000). A *.md
 #   under tools/ is a tool's input (release notes, probe READMEs) and counts as code.
 #   Docs-only pushes to main do not run at all (a *.md under tools/ does).
-# - a newer push to the same pull request cancels its run still in progress; on main every
-#   push's run completes, so a red main can be traced to the merge that caused it (#2000).
+# - a newer push to the same pull request cancels its run still in progress. On main a run
+#   in progress is never cancelled, but GitHub keeps only one run waiting behind it, so a
+#   newer push replaces the waiting one: most pushes to main get no verdict of their own
+#   (832 of 1000 runs cancelled, 2026-12-02 to 12-13, #7890), and a run that completes
+#   judges every merge since the last one that did. main-red.yml names those merges when
+#   it fails (#7891).
 # - one Windows job, `windows-clippy`, lints both workspaces (#3143): about 35 source
 #   files carry `cfg(windows)` code (DLSS, the crash handler, the exit watch, CPU
 #   placement, the launcher) that the Linux jobs never compile, and a Windows-only clippy
@@ -339,9 +343,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The scenario file's merge check needs both parents of the merge commit and
+          # their merge base (#7908).
+          fetch-depth: 0
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
+      # GitHub's merges never run scenarios.toml's merge driver (tools/smoke/merge_driver.py),
+      # so `smoke verify` judges the file here (#7908): the rules every healthy file keeps
+      # and, when HEAD is a merge commit (a pull request's merge with its base, or a merge
+      # pushed to main), that each scenario equals the side that changed it.
+      - name: Scenario file after the merge (smoke verify)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = pull_request ] && ! git merge-base HEAD^1 HEAD^2 > /dev/null; then
+            echo "no merge base of the pull request and its base in this checkout" >&2; exit 1
+          fi
+          python tools/smoke verify
       - name: Licences and advisories
         if: needs.changes.outputs.code == 'true'
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
