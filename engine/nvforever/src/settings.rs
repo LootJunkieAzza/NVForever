@@ -222,19 +222,6 @@ pub fn register(app: &mut App) {
                 slider: None,
             },
         );
-        add_setting(
-            app,
-            Setting {
-                key: "scope-3d",
-                group: GROUP_MENUS,
-                label: "3D scopes (test)",
-                note: "On: a scoped gun stays on screen and shows the zoomed view in its lens. Off: the full-screen scope picture, as in the original.",
-                switches: "--scope-3d",
-                get: |w| w.resource::<nvf_play::aim_zoom::Scope3d>().on,
-                set: |w, on| w.resource_mut::<nvf_play::aim_zoom::Scope3d>().on = on,
-                slider: None,
-            },
-        );
     }
     register_picture_rows(app);
     register_display(app);
@@ -1127,6 +1114,7 @@ pub(crate) const BENCHMARK_ABSENT: &[(&str, &str)] = &[
     (FRAMES_KEY, "every benchmark draws without generated frames"),
     ("language", "the game's interface, which a benchmark does not draw"),
     ("menu-font", "the game's interface, which a benchmark does not draw"),
+    ("settings-view", "the pause menu's settings page, which a benchmark does not draw"),
     ("sneak-gauges", "the game's interface, which a benchmark does not draw"),
     ("caravan-tips", "the game's interface, which a benchmark does not draw"),
     ("dynamic-crosshair", "the game's interface, which a benchmark does not draw"),
