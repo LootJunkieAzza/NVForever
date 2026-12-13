@@ -2562,7 +2562,7 @@ fn start_menu_frames(rt: &mut Runtime) {
     }
     let progress = std::sync::Arc::new(fnv_game::start_frames::StartFramesProgress::default());
     let watchdog = start_menu_watchdog(progress.clone());
-    let report = rt.game.came_through_start_menu_within(START_MENU_FRAMES, 1.0 / 60.0, START_MENU_LIMIT, Some(progress));
+    let report = rt.game.came_through_start_menu_within(START_MENU_FRAMES, 1.0 / 60.0, start_menu_limit(), Some(progress));
     // Ends the watchdog: its channel closes.
     drop(watchdog);
     let slowest = slowest_line(&report.slowest);
@@ -2585,10 +2585,10 @@ fn start_menu_lines(report: &fnv_game::start_frames::StartFramesReport) -> Vec<S
     let mut lines = Vec::new();
     if report.over_limit {
         lines.push(format!(
-            "scripts: start menu watchdog: the start menu's MenuMode frames before the game took longer than the watchdog's limit; every frame still ran, so MCM's list is whole (issue #7900): {} frames in {:.1} s, limit {} s",
+            "scripts: start menu watchdog: the start menu's MenuMode frames before the game took longer than the watchdog's limit; every frame still ran, so MCM's list is whole (issue #7900): {} frames in {:.1} s, limit {:.1} s",
             report.ran,
             report.elapsed.as_secs_f64(),
-            START_MENU_LIMIT.as_secs()
+            start_menu_limit().as_secs_f64()
         ));
     }
     if !report.unfinished.is_empty() {
@@ -2646,6 +2646,26 @@ fn run_start_hooks(rt: &mut Runtime) {
 /// watchdog only: the frames end on the game's state, never on this time, so a slow
 /// machine registers the same MCM mods as a fast one.
 const START_MENU_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Test aid `NVF_PLAY_TEST_START_MENU_LIMIT_MS=<ms>`: the start menu watchdog's limit in
+/// milliseconds instead of [`START_MENU_LIMIT`]; 0 stands in for a machine slower than any
+/// (smoke scenario pause-mods-load-jam-slow, #7900).
+fn start_menu_limit() -> std::time::Duration {
+    const VAR: &str = "NVF_PLAY_TEST_START_MENU_LIMIT_MS";
+    match std::env::var(VAR) {
+        Ok(v) => match v.trim().parse::<u64>() {
+            Ok(ms) => {
+                info!("test aid {VAR}: the start menu's watchdog limit is {ms} ms");
+                std::time::Duration::from_millis(ms)
+            }
+            Err(e) => {
+                warn!("{VAR}: {v:?}: {e}");
+                START_MENU_LIMIT
+            }
+        },
+        Err(_) => START_MENU_LIMIT,
+    }
+}
 
 /// How long one script of the start menu's frames runs before the watchdog names it, and
 /// how often it names it again while it still runs [design].
