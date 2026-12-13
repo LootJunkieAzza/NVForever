@@ -41,7 +41,7 @@ use crate::player::Player;
 use crate::sfx::{Panned, SecondListener, SoundAt};
 use jitter::{JitterBuffer, Playout};
 use stream::{distance_gain, VoiceLine, VoiceStream};
-use talk::{Gate, Meter, TalkMode};
+use talk::{Gate, GateEdges, Meter, TalkMode};
 
 /// The most bytes an encoded frame may take on the lane (`nvf_coop::voice::VOICE_FRAME_MAX`).
 pub const VOICE_FRAME_MAX: usize = codec::MAX_PACKET;
@@ -243,6 +243,7 @@ struct Sender {
     opened_for: String,
     encoder: Option<codec::Encoder>,
     gate: Gate,
+    edges: GateEdges,
     meter: Meter,
     retry_at: f32,
     sent: u64,
@@ -267,6 +268,7 @@ fn send(
         if s.capture.is_some() || status.sending || status.meter > 0.0 {
             s.capture = None;
             s.gate = Gate::default();
+            s.edges = GateEdges::default();
             *status = VoiceStatus { speaking: std::mem::take(&mut status.speaking), ..default() };
             info!("co-op voice: microphone closed");
         }
@@ -340,31 +342,30 @@ fn send(
     }
     let held = test.is_some() || input.held(Control::VoicePushToTalk);
     let gain = chat.mic_gain();
+    let s = &mut *s;
     for frame in frames {
-        let mut pcm: Vec<i16> = Vec::with_capacity(frame.len());
-        let mut loud = Vec::with_capacity(frame.len());
-        for x in &frame {
-            let v = (x * gain).clamp(-1.0, 1.0);
-            loud.push(v);
-            pcm.push(talk::to_i16(v));
-        }
+        let loud: Vec<f32> = frame.iter().map(|x| talk::soft_clip(x * gain)).collect();
         let level = talk::rms(&loud).sqrt();
         s.meter.feed(talk::rms(&loud));
         let open = s.gate.open(chat.mode, level, chat.threshold, held);
-        status.sending = open;
-        if open {
-            let Some(enc) = s.encoder.as_mut() else { continue };
+        // The gate's edges are faded (and a frame of lead-in sent), so the far end never
+        // hears the voice start or stop on a step (#7470).
+        let (encoder, sent) = (&mut s.encoder, &mut s.sent);
+        s.edges.feed(loud, open, |f| {
+            let Some(enc) = encoder.as_mut() else { return };
+            let pcm: Vec<i16> = f.iter().map(|&v| talk::to_i16(v)).collect();
             match enc.encode(&pcm) {
                 Ok(data) => {
                     out.write(VoiceOut { data });
-                    s.sent += 1;
-                    if s.sent == 1 || s.sent.is_multiple_of(500) {
-                        info!("co-op voice: sent {} frames", s.sent);
+                    *sent += 1;
+                    if *sent == 1 || sent.is_multiple_of(500) {
+                        info!("co-op voice: sent {} frames", *sent);
                     }
                 }
                 Err(e) => warn!("co-op voice: {e}"),
             }
-        }
+        });
+        status.sending = s.edges.sending();
     }
     status.meter = s.meter.value;
 }
@@ -456,11 +457,26 @@ fn hear(
             }
             _ => 0.0,
         };
-        // Play out in 20 ms ticks.
-        r.owed += dt;
+        // Play out in 20 ms ticks. While the sound plays, its own clock sets the pace: the
+        // ring is kept a preroll full, so it neither runs dry between game frames nor drifts
+        // from the audio device (#7470). Otherwise the game's clock does, and the frames are
+        // decoded and let go, so the decoder stays in step.
         let mut ticks = 0;
-        while r.owed >= 0.02 && ticks < MAX_TICKS {
-            r.owed -= 0.02;
+        if r.entity.is_some() {
+            r.owed = 0.0;
+        } else {
+            r.owed += dt;
+        }
+        while ticks < MAX_TICKS {
+            if r.entity.is_some() {
+                if r.line.queued() >= stream::PREROLL {
+                    break;
+                }
+            } else if r.owed >= 0.02 {
+                r.owed -= 0.02;
+            } else {
+                break;
+            }
             ticks += 1;
             let frame = match r.jitter.pop() {
                 Playout::Frame(p) => r.decoder.decode(&p),
@@ -524,6 +540,7 @@ fn hear(
                     r.entity = None;
                     r.line.set_gain(0.0);
                     if gone {
+                        info!("co-op voice: player {id}: voice stopped ({} frames heard in all); its sound ran dry {} times since it started", r.frames, r.line.dry_runs());
                         r.line = VoiceLine::default();
                     }
                 }
@@ -535,7 +552,8 @@ fn hear(
     remotes.by_player.retain(|id, r| {
         let there = mates.mates.iter().any(|m| m.id == *id);
         if !there {
-            if let Some(e) = r.entity {
+            if let Some(e) = r.entity.take() {
+                info!("co-op voice: player {id} left ({} frames heard in all); its sound ran dry {} times since it started", r.frames, r.line.dry_runs());
                 stop_sound(&mut commands, e, StopReason::Voice);
             }
         }
