@@ -360,12 +360,6 @@ pub(crate) struct Coop {
     clock_heard: Option<f32>,
     /// A guest's: the host's place, and since when it has been there (seconds of `Time`).
     host_place: Option<(Place, f32)>,
-    /// A guest's: the place the host's own travel last took this player to (a script moved
-    /// the host's player and this one went along, `leash`), and when (seconds of `Time`).
-    /// The host's state says its old place until its loading screen is down, so on arriving
-    /// this says where the host is going (`checkpoint::entry`); taken at this game's next
-    /// change of interior.
-    came_with_host: Option<(Place, f32)>,
     /// A guest's: welcomed by this host and not yet taken beside it (`rejoin`); the
     /// syncing screen holds its ask meanwhile (`syncing`).
     join_trip: bool,
@@ -512,7 +506,6 @@ impl Coop {
             joining_held: false,
             clock_heard: None,
             host_place: None,
-            came_with_host: None,
             join_trip: false,
             downed_at: None,
             told_respawn: false,
@@ -625,7 +618,7 @@ impl Plugin for CoopPlugin {
                     replication::replicate,
                     follow_looks,
                     follow_npcs,
-                    (leash, rejoin::rejoin_host, syncing::syncing, games::sync_extra_games, games::sync_lobby_settings, checkpoint::guest_checkout, checkpoint::guest_casino).chain(),
+                    (leash, rejoin::rejoin_host, syncing::syncing, games::sync_extra_games, games::sync_lobby_settings, checkpoint::guest_checkout, checkpoint::guest_door).chain(),
                     scene::share_scene,
                     downed,
                     revive::bodies,
@@ -2565,11 +2558,6 @@ fn leash(
             info!("co-op: summoned: to the host at {there:?} {at:?} (guest place {slot}): put there, same place");
             return;
         }
-    }
-    // This trip follows the host to another place: the host is on its way there too, though
-    // its state says its old place until its own loading screen is down (`checkpoint::entry`).
-    if loc.as_deref().map(place_of) != Some(there) {
-        coop.came_with_host = Some((there, now));
     }
     let (world, interior) = if interior != 0 { (None, Some(interior)) } else { (Some(w), None) };
     info!("co-op: summoned: to the host at {:?} {:?} {feet:?} (guest place {slot})", world, interior);
