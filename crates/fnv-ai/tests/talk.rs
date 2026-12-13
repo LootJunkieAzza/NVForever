@@ -1126,7 +1126,8 @@ fn a_speaker_does_not_turn_to_a_listener_in_another_space() {
     const OTHER_ROOM: u32 = 0x861;
     let f = fixture();
     let mut s = sim(&f, R_SAY, [300.0, 100.0, 0.0]);
-    s.run(1.0);
+    // Its line (about 2 s, `fnv_game::game::fitted_seconds`) is said through the test.
+    s.run(0.5);
     assert!(s.game.is_talking(FormId(R_SAY)));
     assert!(s.game.facings().iter().any(|x| x.who == FormId(R_SAY) && x.to == FormId(PLAYER) && x.body));
     let before = s.agent(R_SAY).walker.heading;
@@ -1135,16 +1136,16 @@ fn a_speaker_does_not_turn_to_a_listener_in_another_space() {
     let back = fnv_nav::follow::dir_of(before);
     let behind = [feet[0] - 300.0 * back[0], feet[1] - 300.0 * back[1], feet[2]];
     s.game.set_actor_place(FormId(PLAYER), Some(FormId(OTHER_ROOM)), behind, 0.0).unwrap();
-    for _ in 0..8 {
-        s.ai.social(&mut s.game, &s.nav, 0.25);
-    }
+    // Its Say To package turns it while it says the line (`talk_step`, issue #7416), so
+    // the package update runs with the social one.
+    s.run_social(0.5);
+    assert_eq!(s.agent(R_SAY).talk, Some(Talking::Speaking));
     assert_eq!(s.agent(R_SAY).walker.heading, before, "not turned to another space's coordinates");
 
-    // The same coordinates in its own room: it turns to them.
+    // The same coordinates in its own room: it turns to them, still saying the line.
     s.player_to(behind);
-    for _ in 0..8 {
-        s.ai.social(&mut s.game, &s.nav, 0.25);
-    }
+    s.run_social(0.5);
+    assert_eq!(s.agent(R_SAY).talk, Some(Talking::Speaking), "the turn is the Say To package's");
     let heading = s.agent(R_SAY).walker.heading;
     assert!(fnv_nav::follow::heading_delta(before, heading).abs() > 0.1, "{heading} against {before}");
 }
