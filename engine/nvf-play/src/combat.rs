@@ -163,6 +163,8 @@ mod showoff_combat_tests;
 mod destruction_blast_tests;
 #[cfg(test)]
 mod idle_no_attacking_tests;
+#[cfg(test)]
+mod steady_sights_tests;
 
 /// The shooter's id for projectiles (the player has no hit volume).
 const PLAYER: ActorId = u64::MAX;
@@ -416,6 +418,8 @@ fn sync_condition_penalty(c: &mut Combat, script: Option<&ScriptState>) {
         c.rules.condition_damage_penalty = if t.no_condition_damage_penalty { 0.0 } else { rt.game.condition_damage_penalty() };
         c.rules.condition_damage_threshold = if t.no_condition_damage_buffer { 1.0 } else { fnv_combat::damage::CONDITION_DAMAGE_THRESHOLD };
         apply_critical_tweaks(&mut c.rules, t);
+        // JIP's SetDamageToArmorMaxPercent: each piece's most wear from one hit (§17).
+        c.rules.damage_to_armor_max = rt.game.other.jip7.damage_to_armor_max.unwrap_or(1.0) as f32;
         // The Explosion Radius Buff: the inner 30% at full damage, 20% at the edge (the
         // tweak's own numbers as its description gives them).
         c.tuning.explosion_inner = if t.explosion_radius_buff { 0.3 } else { 0.0 };
@@ -3262,8 +3266,9 @@ fn arm_sway(
     }
     let want = if on {
         *t += time.delta_secs();
-        let a = *t / c.tuning.arm_sway_period.max(0.1) * std::f32::consts::TAU;
-        [amp * a.sin(), 0.5 * amp * (2.0 * a).sin()]
+        // The player's held breath down a gun's sights steadies it (#6527, the Hold
+        // Breath tweak's option, `crate::tweaks::sights_steady`).
+        arm_sway_turn(amp * crate::tweaks::sights_steady(), *t, c.tuning.arm_sway_period)
     } else {
         *t = 0.0;
         [0.0, 0.0]
@@ -3274,6 +3279,13 @@ fn arm_sway(
     player.heading += (want[0] - last[0]).to_radians();
     player.pitch = (player.pitch + (want[1] - last[1]).to_radians()).clamp(-MAX_PITCH, MAX_PITCH);
     *last = want;
+}
+
+/// A crippled arm's sway (degrees: across, up and down) `t` seconds into the aim: a
+/// figure of eight of `amp` over `period` seconds.
+fn arm_sway_turn(amp: f32, t: f32, period: f32) -> [f32; 2] {
+    let a = t / period.max(0.1) * std::f32::consts::TAU;
+    [amp * a.sin(), 0.5 * amp * (2.0 * a).sin()]
 }
 
 /// Tell the script runtime whether the player's weapon is out (`IsWeaponOut`): drawn and
@@ -5385,6 +5397,7 @@ fn wear_armor(c: &Combat, sim: &mut SimState, stats: &mut CombatStats, target: F
     let points = condition::armor_wear(&c.rules, damage) / struck.len() as f32;
     for item in struck {
         let health = c.forms.item_health(item);
+        let points = condition::armor_wear_capped(&c.rules, points, health);
         let Some(w) = sim.world.inventory_mut(target).ok().and_then(|inv| condition::wear_item(inv, item, points, health)) else { continue };
         stats.armor_wear += (w.before - w.after) * health as f32;
         info!("combat: {target}'s {} ({zone:?} hit) loses {points:.1}: condition {:.1}% -> {:.1}%", item_name(sim, item), w.before * 100.0, w.after * 100.0);
