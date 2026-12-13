@@ -973,6 +973,7 @@ pub fn register(app: &mut App, group: &'static str) {
     }
     let offered: Vec<&str> = presets.iter().map(|p| p.label).collect();
     info!("quality presets: {} from {}; {} key(s) set rows, {} not used", offered.join(", "), dir.display(), MAPPED.len(), UNUSED.len());
+    info!("quality presets: the Look by Quality table gives {} Graphics row(s) a value or a most per tier; {} left out", TABLE.len(), LEFT_OUT.len());
     app.insert_resource(QualityPresets { dir, presets });
     add_choice_list(
         app,
