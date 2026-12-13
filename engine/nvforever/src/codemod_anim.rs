@@ -680,20 +680,23 @@ fn spawn_prop(
     }
     let root = commands.spawn((local, Visibility::Inherited, ChildOf(bone))).id();
     let to_t = |a: &bevy::math::Affine3A| Transform::from_matrix(Mat4::from(*a));
+    // The file's root node (not among `nodes`, which are below it), at its transform.
+    let file_root = commands.spawn((to_t(&prepared.root), Visibility::Inherited, ChildOf(root))).id();
     let nodes: Vec<Entity> = prepared
         .nodes
         .iter()
         .map(|n| commands.spawn((to_t(&n.local), Visibility::Inherited)).id())
         .collect();
     for (n, &e) in prepared.nodes.iter().zip(&nodes) {
-        commands.entity(n.parent.map_or(root, |p| nodes[p])).add_child(e);
+        commands.entity(n.parent.map_or(file_root, |p| nodes[p])).add_child(e);
     }
-    let mut all = nodes.clone();
+    let mut all = vec![root, file_root];
+    all.extend(&nodes);
     for shape in &prepared.shapes {
         let e = commands
             .spawn((Mesh3d(shape.mesh.clone()), MeshMaterial3d(shape.material.clone()), to_t(&shape.own), Visibility::Inherited))
             .id();
-        commands.entity(shape.node.map_or(root, |n| nodes[n])).add_child(e);
+        commands.entity(shape.node.map_or(file_root, |n| nodes[n])).add_child(e);
         all.push(e);
     }
     (root, all)
@@ -1154,7 +1157,7 @@ mod tests {
             sync_codemod_props(&mut commands, &mut state, Some(&mut models), Some(&bridge), None, &rigs, &mut prop_transforms);
         }
 
-        let schema = fnv_nif::Schema::load_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif")).unwrap();
+        let schema = fnv_nif::Schema::load_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif")).unwrap();
         let vfs = fnv_vfs::Vfs::open(game, &[]).unwrap();
         let bridge = Phase2aBridge::default();
         bridge.register_package_root("prop_mod", package.to_path_buf());
@@ -1224,11 +1227,11 @@ mod tests {
         let st = app.world().resource::<CodemodAnimState>();
         let model = st.prop_meshes.get(&("prop_mod#1".to_string(), "assets/x.nif".to_string()));
         let model = model.expect("read once").as_ref().expect("prepared from the package");
-        assert_eq!(model.nodes.len(), 1, "the file's one NiNode");
+        assert!(model.rig.is_none() && model.nodes.is_empty(), "one root NiNode, nothing below it");
         let root = st.props[&handle].spawned_root.expect("prop root spawned");
         assert_eq!(app.world().get::<ChildOf>(root).map(|c| c.parent()), Some(hand));
         let children = app.world().get::<Children>(root).map(|c| c.len()).unwrap_or(0);
-        assert_eq!(children, 1, "the model's node tree hangs under the prop root");
+        assert_eq!(children, 1, "the file's root node hangs under the prop root");
     }
 
     /// #7980: a missing mesh is warned about once and not read again (a later rebind
