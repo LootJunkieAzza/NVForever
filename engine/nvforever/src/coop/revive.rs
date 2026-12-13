@@ -87,6 +87,7 @@ impl Reviving {
     }
 
     /// The downed player waited on, if any.
+    #[cfg(test)]
     pub(crate) fn waiting_on(&self) -> Option<u8> {
         self.pending.as_ref().map(|p| p.target)
     }
@@ -277,7 +278,7 @@ mod tests {
         use fnv_sim::forms::{ActorBase, BaseData, BaseForm, Item, ItemKind};
         use fnv_sim::{FormStore, RefTable, SimConfig};
 
-        const STIMPAK: FormId = FormId(0x0001_5169);
+        const STIMPAK: FormId = FormId(0x00F0_0A11);
         const WICK: u8 = 0;
 
         fn base(id: FormId, sig: [u8; 4], data: BaseData) -> BaseForm {
@@ -285,10 +286,10 @@ mod tests {
         }
 
         /// A world whose player carries `n` Stimpaks.
-        fn world(n: i32) -> fnv_sim::World {
+        fn world(n: i32) -> fnv_sim::World<'static> {
             let mut forms = FormStore::default();
             let item = BaseData::Item(Item {
-                kind: ItemKind::Ingestible, value: Some(75), money: None, weight: Some(0.0), slots: None, projectile: None,
+                kind: ItemKind::Aid, value: Some(75), money: None, weight: Some(0.0), slots: None, projectile: None,
                 health: None, non_playable: false, cant_drop: false, armor_class: default(), power_armor: false,
                 armor_dr: None, armor_dt: None, weapon_damage: None, weight_mods: [0.0; 3], drawable: true,
                 not_for_npcs: false, thrown: false, quest_item: false, icon: None, placed_count: None,
@@ -370,7 +371,7 @@ mod tests {
             assert_eq!(carried(&w, STIMPAK), 1);
             assert_eq!(r.answered(&mut w, WICK, revive_answer::UP), None, "an answer after it was given up");
             assert_eq!(r.ask(&w, WICK, "Wick", kit(), 16.0), Ok(()));
-            assert_eq!(r.answered(&mut w, WICK, revive_answer::REACH).is_some(), true);
+            assert!(r.answered(&mut w, WICK, revive_answer::REACH).is_some());
             assert_eq!(r.ask(&w, WICK, "Wick", kit(), 16.0 + AGAIN_AFTER - 0.1), Err(None), "within the copy window");
             assert_eq!(r.ask(&w, WICK, "Wick", kit(), 16.0 + AGAIN_AFTER), Ok(()));
         }
