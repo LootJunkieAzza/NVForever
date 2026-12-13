@@ -488,6 +488,9 @@ fn parse_aid(v: &str) -> Result<Vec<(f32, AidStep)>, String> {
         .collect()
 }
 
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct TerminalDrawSet;
+
 pub struct TerminalPlugin;
 
 impl Plugin for TerminalPlugin {
@@ -517,7 +520,7 @@ impl Plugin for TerminalPlugin {
             .add_systems(Startup, (read_words, setup_image, touch::load))
             .add_systems(
                 Update,
-                (run_aid, follow_open, open, backdrop, touch::input, (keys, mouse, apply, timers).chain().run_if(in_state(PlayState::Menu)), draw)
+                (run_aid, follow_open, open, backdrop, touch::input, (keys, mouse, apply, timers).chain().run_if(in_state(PlayState::Menu)), draw.in_set(TerminalDrawSet))
                     .chain()
                     .after(crate::menu::open_menus)
                     .in_set(PlaySet::Ui),
@@ -948,6 +951,14 @@ fn leave(next: &mut NextState<PlayState>, why: &str) {
     next.set(PlayState::Playing);
 }
 
+type TerminalApplyOut<'w> = (
+    MessageWriter<'w, UiSound>,
+    MessageWriter<'w, crate::lockpick::LockOpened>,
+    ResMut<'w, ReadEntries>,
+    Res<'w, MenuRows>,
+    Option<ResMut<'w, crate::codemod_p2b::Phase2bEventQueue>>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn apply(
     mut input: MessageReader<TerminalInput>,
@@ -960,7 +971,7 @@ fn apply(
     mut stats: ResMut<TerminalStats>,
     mut rng: Local<Option<ChaCha8Rng>>,
     touch: Option<Res<touch::TouchState>>,
-    (mut sounds, mut opened, mut read, drawn): (MessageWriter<UiSound>, MessageWriter<crate::lockpick::LockOpened>, ResMut<ReadEntries>, Res<MenuRows>),
+    (mut sounds, mut opened, mut read, drawn, mut p2b_hooks): TerminalApplyOut,
 ) {
     let now = time.elapsed_secs();
     // The hover sound's gap is real time: the menu's pause and the game's speed do not
@@ -1044,6 +1055,9 @@ fn apply(
                         // karma, and the owner's side that sees it turns hostile
                         // (`crate::crime`; the owner, 2026-10-22).
                         opened.write(crate::lockpick::LockOpened { reference: reference.0, owner: None, how: crate::lockpick::OpenedBy::Hacked });
+                        if let Some(q) = p2b_hooks.as_deref_mut().filter(|q| q.wants(crate::codemod_p2b::Phase2bHook::Hack)) {
+                            q.push(crate::codemod_p2b::Phase2bEvent::Hack { reference, granted: true, locked_out: false, guesses: stats.guesses });
+                        }
                         h.ended = Some(now);
                     }
                     Outcome::LockedOut => {
@@ -1052,6 +1066,9 @@ fn apply(
                         stats.locked_out += 1;
                         info!("terminal: >{entered}: wrong word, no attempts left: the terminal is locked for good");
                         rules::hacked(&mut rt.game, reference, false);
+                        if let Some(q) = p2b_hooks.as_deref_mut().filter(|q| q.wants(crate::codemod_p2b::Phase2bHook::Hack)) {
+                            q.push(crate::codemod_p2b::Phase2bEvent::Hack { reference, granted: false, locked_out: true, guesses: stats.guesses });
+                        }
                         h.ended = Some(now);
                     }
                     Outcome::DudRemoved => {
@@ -1276,6 +1293,9 @@ fn view_key(s: &Session) -> String {
     }
 }
 
+/// The page last drawn and when it came up ([`page_key`], seconds).
+type PageShown = (String, f32);
+
 #[allow(clippy::too_many_arguments)]
 fn draw(
     mut commands: Commands,
@@ -1293,7 +1313,7 @@ fn draw(
     (mut rows, read): (ResMut<MenuRows>, Res<ReadEntries>),
     mut faces: Local<Option<screen::Faces>>,
     mut shown: Local<Option<(String, u32)>>,
-    mut page: Local<Option<(String, f32)>>,
+    (mut page, mut logged): (Local<Option<PageShown>>, Local<Option<String>>),
 ) {
     // The screen is laid out in its own texture, at its size whatever the UI scale; the
     // picture of it on the window scales (`screen::spawn_backdrop`, #1631).
@@ -1338,7 +1358,25 @@ fn draw(
     rows.0 = screen::Drawn::default();
     let (Some(s), Some(rt), Some(image)) = (screen.0.as_ref(), script.as_ref().and_then(|s| s.rt.as_ref()), image) else { return };
     let faces = faces.get_or_insert_with(|| screen::load_faces(data.as_deref(), &mut images, bc_supported(formats.as_deref())));
-    rows.0 = screen::spawn(&mut commands, image.camera, faces, s, &rt.game, on, grey.then_some(&*read), typed_for);
+    // An open image note's picture (#6147): read when the page is drawn.
+    let bc = bc_supported(formats.as_deref());
+    let picture = match &s.page {
+        Page::Menu(m) => m.note.and_then(|n| screen::note_picture(rt.game.data.notes.get(&n)).map(|p| (n, p))),
+        _ => None,
+    };
+    let picture = picture.and_then(|(n, path)| {
+        let loaded = data.as_deref().and_then(|d| crate::interface::texture(&path, d, &mut images, bc));
+        let key = Some(page_key(s));
+        if *logged != key {
+            *logged = key;
+            match &loaded {
+                Some(_) => info!("terminal: note {} shows its picture {path}", rt.game.data.name(n)),
+                None => warn!("terminal: note {}: its picture {path} could not be read; its name is shown", rt.game.data.name(n)),
+            }
+        }
+        loaded
+    });
+    rows.0 = screen::spawn(&mut commands, image.camera, faces, s, &rt.game, on, grey.then_some(&*read), typed_for, picture.as_ref());
 }
 
 /// How long the screen fades out as it closes, seconds [documented:

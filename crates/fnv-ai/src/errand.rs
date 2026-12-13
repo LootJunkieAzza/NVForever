@@ -435,11 +435,13 @@ impl Ai {
             for r in cells_around(game, centre, area.radius) {
                 consider(game, r, &mut found);
             }
-            // The player, when the package looks for actors.
-            if matches!(wanted, Wanted::Type(14 | 28)) {
-                consider(game, FormId::PLAYER_REF, &mut found);
-                found.retain(|(_, r)| *r != FormId::PLAYER_REF);
-            }
+            // The player is found only by a package that names them (`Wanted::Reference`,
+            // Cachino's, #2473), not by one looking for NPCs or "Actors: Any" (object types
+            // 14 / 28) or any other kind (#7076) [hypothesis: whether the masters' four NPC
+            // and one Actors: Any Find packages mean the player too is open, packages.md
+            // §3.1]. The area's references hold no player (no plugin places one,
+            // `World::initial`): this line only says so.
+            found.retain(|(_, r)| *r != FormId::PLAYER_REF);
         }
         found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         found.dedup_by_key(|x| x.1);
@@ -637,7 +639,8 @@ impl Ai {
         let items: Vec<FormId> = carried(game, stock).into_iter().filter(|i| *i != CAPS && game.sells(vendor, *i) && item_wanted(game, stock, *i, wanted)).collect();
         let mut best: Option<(u32, FormId)> = None;
         for item in items {
-            let price = buying_price(game, buyer, item);
+            let base = buying_price(game, buyer, item);
+            let price = game.barter_quote(vendor, item, true, f64::from(base)).round() as u32;
             if price <= caps && best.is_none_or(|(p, i)| (price, item) < (p, i)) {
                 best = Some((price, item));
             }
@@ -676,7 +679,13 @@ impl Ai {
             Wanted::Nothing => None,
             w => {
                 let area = Area { centre: Some(centre), radius: u.area.radius };
-                let found = self.objects(game, actor, w, &area, centre, false, true, false, feet);
+                // Nearest to the package's location, not to the actor: The King, coming up
+                // from his throne, took a floor mattress a floor below the suite chair his
+                // package names (#6936) [hypothesis: the original's pick is not observed].
+                // An "in cell" location (no radius) has no point to measure from: nearest
+                // to the actor there.
+                let from = if u.area.radius.is_finite() { centre } else { feet };
+                let found = self.objects(game, actor, w, &area, centre, false, true, false, from);
                 found.into_iter().map(|x| x.1).filter(|r| free(game, *r)).filter(|r| !u.sit_down || sit(game, *r)).find(|r| self.furniture.fits_assigned(game, actor, *r))
             }
         };
@@ -768,17 +777,21 @@ impl Ai {
     // ---- Flee Not Combat -------------------------------------------------------------
 
     /// What threatens a fleeing actor now: the package's target within the flee
-    /// distance, else the nearest actor within it, either of them only when it is an
-    /// enemy: one of the two would attack the other [observed: a Goodsprings settler given
-    /// VTerrifyingPresencePackage (flee the player, 768) 200 units from the player, who
-    /// was no enemy, stood for 0.4 game hours in procedure FLEE, packages.md §4;
-    /// hypothesis: that an enemy makes it run].
+    /// distance, whoever it is, else the nearest enemy within it (one of the two would
+    /// attack the other). A named target is fled from even when neither would attack the
+    /// other [observed: issue #7392's capture, 2026-12-11: VMS49StaceyREF on
+    /// VMS49ChaseePackage ran across Freeside from VMS49MaxREF, GetFactionRelation 0 both
+    /// ways and IsInCombat 0; a Goodsprings settler given VTerrifyingPresencePackage (flee
+    /// the player, 768) read FLEE 10 / 16 with the player no enemy, standing at its "near
+    /// current location" destination, packages.md §4]. With no target named only an
+    /// enemy counts [observed: EasyPeteRef stood in DONE with the player about,
+    /// packages.md §4; hypothesis: that an enemy makes it run].
     fn threat(&self, game: &mut Game, actor: FormId, f: &Flee) -> Option<(FormId, Place)> {
         let feet = self.feet(actor);
         let near = |game: &Game, r: FormId| goal::place_of_ref(game, r).filter(|p| p.space == feet.space && hdist(p.pos, feet.pos) <= f.distance && Self::alive(game, r));
         let enemy = |game: &mut Game, r: FormId| game.would_attack(r, actor) || game.would_attack(actor, r);
         if let Some(t) = f.from {
-            return near(game, t).filter(|_| enemy(game, t)).map(|p| (t, p));
+            return near(game, t).map(|p| (t, p));
         }
         let mut best: Option<(f32, FormId, Place)> = None;
         for c in std::iter::once(FormId::PLAYER_REF).chain(self.agents.keys().copied()).filter(|r| *r != actor) {

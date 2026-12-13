@@ -1,7 +1,8 @@
 //! The machine's memory budgets and the asset caches' keep limits that follow them (#1170).
 //!
 //! At the start the game reads the machine's RAM (`GlobalMemoryStatusEx` on Windows,
-//! `/proc/meminfo`'s `MemTotal` and `MemAvailable` elsewhere) and the GPU's memory budget, and
+//! `hw.memsize` and `kern.memorystatus_level` on macOS ([`read_ram`]), `/proc/meminfo`'s
+//! `MemTotal` and `MemAvailable` elsewhere) and the GPU's memory budget, and
 //! logs both (`memory budget: RAM … MB, GPU budget … MB (…)`, or that the GPU budget could not
 //! be read). The GPU budget is `VK_EXT_memory_budget`'s, read through
 //! wgpu's Vulkan device (`Device::as_hal`): wgpu-hal 30 enables that extension whenever the
@@ -72,13 +73,14 @@
 //! `gpu-sheds-over-budget`, 2026-11-25: 4096 to 2048 maps took the use from 1,444 to
 //! 1,204 MB]; smaller ones go back into blocks the allocator keeps (#898) and return
 //! nothing. At 1920x1080 the steps gave back 240 MB (maps), 128 MB (8x to 4x) and 0 MB
-//! (4x to 2x); at 1280x720 the multisampling steps gave back 0-1 MB. The last step is kept
+//! (4x to 2x — measured before the step went to off in #7298; 4x to off gives back more,
+//! unmeasured); at 1280x720 the multisampling steps gave back 0-1 MB. The step is kept
 //! for larger windows (a 4x target at 2560x1440 is past the largest block) [hypothesis]. When this process holds over
 //! [`SHED_SHARE`] of the GPU budget at [`SHED_AFTER_CHECKS`] checks in a row, one step of
 //! [`next_shed`] is taken (shadow maps 4096 to 2048, then multisampling 8x to 4x, then 4x
-//! to 2x), at most one every [`SHED_WAIT_SECS`]; each is logged with the use before, the
-//! next check logs the use after, and the player is told in a corner message what was
-//! lowered. The change is made as the settings page's own rows make it, so the page shows
+//! to off — 2x is not a sample count every device guarantees, #7298), at most one every
+//! [`SHED_WAIT_SECS`]; each is logged with the use before, the next check logs the use
+//! after, and the player is told in a corner message what was lowered. The change is made as the settings page's own rows make it, so the page shows
 //! the lower value; it is kept in `NVForever.ini` only if the player saves the settings
 //! page afterwards [design: on that card the lower value is the one that fits]. Nothing
 //! is raised again in the run.
@@ -141,7 +143,7 @@ pub enum Shed {
     Shadows,
     /// Multisampling from 8x to 4x.
     Msaa8,
-    /// Multisampling from 4x to 2x.
+    /// Multisampling from 4x to off (2x is not a guaranteed sample count, #7298).
     Msaa4,
 }
 
@@ -151,7 +153,7 @@ impl Shed {
         match self {
             Shed::Shadows => "shadow resolution lowered to 2048",
             Shed::Msaa8 => "anti-aliasing lowered to 4x",
-            Shed::Msaa4 => "anti-aliasing lowered to 2x",
+            Shed::Msaa4 => "anti-aliasing lowered to off",
         }
     }
 }
@@ -182,8 +184,13 @@ fn shed_one(world: &mut World) -> Option<Shed> {
     let step = next_shed(side, drawn)?;
     match step {
         Shed::Shadows => graphics::set_shadow_resolution_choice(world, 0),
+        // 8x to 4x, then 4x to off: a half-count step lands on 2x, which is not among the
+        // sample counts every device guarantees (the WebGPU spec guarantees {1, 4}), so
+        // memory_budget's own step must not ask for it — the last multisampling step is off
+        // (#7298). The engine never takes the ladder past 4x; a player who chooses the 2x row
+        // still gets it, as its own graphics.rs concern.
         Shed::Msaa8 | Shed::Msaa4 => {
-            let to = if step == Shed::Msaa8 { Msaa::Sample4 } else { Msaa::Sample2 };
+            let to = if step == Shed::Msaa8 { Msaa::Sample4 } else { Msaa::Off };
             let i = graphics::AA_CHOICES.iter().position(|&(_, a, m)| a == ScreenAa::Off && m == to)?;
             graphics::set_aa_choice(world, i);
         }
@@ -382,13 +389,40 @@ fn read_ram() -> Option<(u64, u64)> {
     (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then_some((m.ullTotalPhys / MB, m.ullAvailPhys / MB))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn read_ram() -> Option<(u64, u64)> {
     meminfo_ram(&std::fs::read_to_string("/proc/meminfo").ok()?)
 }
 
+/// macOS: the total is `hw.memsize` (bytes) [documented: sysctl(3), `HW_MEMSIZE`]; free now
+/// is `kern.memorystatus_level`, the kernel's percentage of memory available, the figure
+/// `memory_pressure` prints as "System-wide memory free percentage" [observed: macOS 27.2,
+/// M5 Pro, 48 GB]. Free pages alone are not it: macOS keeps the RAM full of file cache and
+/// compressed pages, so `vm_stat`'s free pages were 4.8 % while 66 % was available
+/// [observed, same machine], which would hold the sweep in [`PRESSED`] for good. Like Linux's
+/// `MemAvailable`, it counts what can be had back without swapping.
+#[cfg(target_os = "macos")]
+fn read_ram() -> Option<(u64, u64)> {
+    let total = sysctl_number::<u64>(c"hw.memsize")? / MB;
+    let level = sysctl_number::<u32>(c"kern.memorystatus_level")?.min(100);
+    Some((total, total * u64::from(level) / 100))
+}
+
+/// A sysctl whose value is a plain number of `T`'s size; None if the name is missing or
+/// the size differs.
+#[cfg(target_os = "macos")]
+fn sysctl_number<T: Default + Copy>(name: &std::ffi::CStr) -> Option<T> {
+    let mut value = T::default();
+    let mut size = std::mem::size_of::<T>();
+    // SAFETY: `value` is a live T and `size` its size; sysctlbyname writes at most `size`
+    // bytes and sets `size` to what it wrote; no new value is set.
+    let r = unsafe { libc::sysctlbyname(name.as_ptr(), (&raw mut value).cast(), &mut size, std::ptr::null_mut(), 0) };
+    (r == 0 && size == std::mem::size_of::<T>()).then_some(value)
+}
+
 /// `MemTotal` and `MemAvailable` from `/proc/meminfo`, kB, as MB: (total, free now).
 #[cfg(not(windows))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn meminfo_ram(text: &str) -> Option<(u64, u64)> {
     fn kb(text: &str, key: &str) -> Option<u64> {
         let line = text.lines().find(|l| l.starts_with(key))?;
@@ -663,6 +697,7 @@ fn watch_use(
         if share > TELL_SHARE && !budget.told {
             budget.told = true;
             warn!("memory budget: the GPU memory is almost full (this process holds {used} of {b} MB); the player is told once");
+            commands.queue(|world: &mut World| say_held(world, "almost full"));
             if let Some(c) = corner.as_mut() {
                 c.push(TELL_TEXT.to_string().into());
             }
@@ -704,6 +739,29 @@ fn watch_use(
         limits.secs,
         limits.max
     );
+    if now_pressed {
+        commands.queue(|world: &mut World| say_held(world, "caches pressed"));
+    }
+}
+
+/// `memory budget: held when <why>: ...`: what is resident as a budget is neared, so a
+/// crash report tells what a travel left behind (#5439): the main world's images and their
+/// GPU bytes, its meshes, the cells drawn (and dying or still spawning) and the distant
+/// land.
+fn say_held(world: &mut World, why: &str) {
+    let (images, image_bytes) = world.get_resource::<Assets<Image>>().map_or((0, 0), |a| (a.len(), a.iter().map(|(_, i)| nvf_assets::release::image_bytes(i)).sum::<u64>()));
+    let meshes = world.get_resource::<Assets<Mesh>>().map_or(0, |a| a.len());
+    let cells = world.get_resource::<crate::world::Streamer>().map_or("no cells".to_string(), |s| {
+        format!(
+            "{} cells drawn ({} dying, {} spawning, {})",
+            s.loaded.len(),
+            s.dying.len(),
+            s.spawning.len(),
+            s.interior.map_or("outdoors".to_string(), |c| format!("interior 0x{c:08X}"))
+        )
+    });
+    let land = world.get_resource::<crate::lod::LodState>().map_or("no distant land".to_string(), crate::lod::LodState::held_text);
+    info!("memory budget: held when {why}: {images} images ({:.0} MB), {meshes} meshes; {cells}; {land}", image_bytes as f64 / (1024.0 * 1024.0));
 }
 
 /// At the exit: the most of the GPU budget the run held.
@@ -787,14 +845,18 @@ mod tests {
     }
 
     #[test]
-    fn memory_is_given_back_shadows_first_then_samples_down_to_2x() {
+    fn memory_is_given_back_shadows_first_then_samples_to_off() {
         use bevy::render::view::Msaa;
         assert_eq!(next_shed(4096, Some(Msaa::Sample8)), Some(Shed::Shadows));
         assert_eq!(next_shed(2048, Some(Msaa::Sample8)), Some(Shed::Msaa8));
         assert_eq!(next_shed(2048, Some(Msaa::Sample4)), Some(Shed::Msaa4));
+        // The last multisampling step is off, not 2x: a device need not support a 2x count
+        // (#7298), so the ladder's step lands on Msaa::Off in shed_one and stops here.
         assert_eq!(next_shed(2048, Some(Msaa::Sample2)), None);
         assert_eq!(next_shed(2048, None), None, "samples not drawn: nothing to give back");
         assert_eq!(next_shed(4096, None), Some(Shed::Shadows));
+        // Shed::Msaa4 describes dropping 4x to off (what() reads "lowered to off").
+        assert_eq!(Shed::Msaa4.what(), "anti-aliasing lowered to off");
     }
 
     #[test]
@@ -843,5 +905,16 @@ mod tests {
         assert_eq!(capped(Some(1000), Some(2048)), Some(1000));
         assert_eq!(capped(None, Some(2048)), Some(2048));
         assert_eq!(capped(Some(12000), None), Some(12000));
+    }
+
+    /// macOS: the machine's RAM reads, and what is free is part of the total.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_reads_the_machines_ram() {
+        let (total, free) = read_ram().expect("hw.memsize and kern.memorystatus_level");
+        assert!(total >= 1024, "at least 1 GB: {total} MB");
+        assert!(free <= total, "{free} of {total} MB");
+        assert_eq!(sysctl_number::<u32>(c"no.such.sysctl"), None);
+        assert_eq!(sysctl_number::<u32>(c"hw.memsize"), None, "an 8-byte value is not read as 4");
     }
 }
