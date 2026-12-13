@@ -117,18 +117,22 @@ A key that is in neither list is logged as not known and left unused.
 
 [design: #6473, step 2 of #5197] One table of NVForever's own (`quality::TABLE`) says, for
 each tier (Low, Medium, High, Very High, Steam Deck) and each look (Vanilla, Enhanced), what
-every Graphics row is set to. Each row is one of:
+every Graphics row is set to. **This first slice lowers no row** (owner decision
+2026-12-13 on #7813): every tier's most is "no limit" in the Enhanced look, so taking a tier
+does what it did before the table (the files' rows and Smooth terrain). The table, the test
+that every Graphics row is in it and the lowering below are in place so that the second
+slice changes only values. Each row is one of:
 
 - **The files' rows**: the nine mapped rows above and Smooth terrain (`OWN`), set to their
   value as before, the same in both looks.
-- **At most** (`Entry::AtMost`): the most each tier allows, the same in both looks (Shadow
-  resolution, Reflections on authored materials, World decal limit; and, limiting nothing,
-  rows of the original's picture such as Distant terrain and objects, Grass, Eye adaptation).
+- **At most** (`Entry::AtMost`): the most each tier allows, the same in both looks; no limit
+  at any tier in this slice.
 - **An effect** (`Entry::Effect`), an addition of NVForever's: the most each tier allows in
   each look. In the Vanilla look it is Off at every tier, so taking a tier in that look turns
-  no effect on and the vanilla picture does not change.
+  no effect on and the vanilla picture does not change; the look is Vanilla only while every
+  effect is Off, so that lowers nothing. In the Enhanced look, no limit in this slice.
 
-Taking a tier lowers each row above its most to it, as a pick on the page would (rows that
+Once a tier has a most (the second slice), taking it lowers each row above its most to it, as a pick on the page would (rows that
 need another first, so each still takes the edit), and never turns a row up. The look is
 read from the rows before anything changes: Enhanced while any effect row is above Off, else
 Vanilla (no row holds the look since the Look row went, #5814). The Quality row reads a tier
@@ -139,7 +143,8 @@ set, <m> lowered`. A benchmark's `--benchmark-quality` sets the same rows (a row
 line gives is kept), and so does a Steam Deck's first start (a capped row the INI or the
 command line already sets keeps its value).
 
-How the values were chosen, conservatively [design]:
+The caps proposed for the second slice, beside each line of the table ("Slice 2: …"), chosen
+conservatively [design]:
 
 - High and Very High limit nothing: they do what they did before the table, so a fresh
   install still reads Very High.
@@ -154,6 +159,9 @@ How the values were chosen, conservatively [design]:
   +5.1 and Performance +4.0 ms on the GTX 1050). Medium keeps the ring at 7 x 7 at most.
 - Steam Deck takes Low's caps: its GPU is of the 780M's class.
 - Each row's line in the table cites its measured cost, or says it is unmeasured.
+
+A unit test lays these caps for three rows on a table of its own, so the lowering is tested
+while `TABLE` lowers nothing.
 
 Left out (`quality::LEFT_OUT`), each with its reason: the bounce light's look, the
 tonemapping preset and the colour grade (looks, not costs), Authored materials (content),

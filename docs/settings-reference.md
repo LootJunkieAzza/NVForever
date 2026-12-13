@@ -1611,8 +1611,8 @@ below cover them all.
 
 ### `quality`: Quality preset
 
-- On the page: The game folder's low.ini to VeryHigh.ini; Low, Medium and Deck also cap
-  costly rows (Smooth terrain Off). Deck: High, no sun shadows. Custom: none match.
+- On the page: Uses the game folder's low.ini to VeryHigh.ini, plus Smooth terrain (Off at
+  Low, Medium, Deck). Steam Deck: High, no sun shadows. Custom: none match.
 - In full: Sets the rows the original's quality presets cover to the values of the game
   folder's low.ini, medium.ini, high.ini or VeryHigh.ini: Sun shadows, Shadow filtering,
   Light glow, Mirrored reflections and the object, actor, item, shadow and grass
@@ -1629,11 +1629,10 @@ below cover them all.
   sets. Custom: those rows match none of
   them. A preset whose file is missing is not offered. Elsewhere a fresh install's default
   stays 4 x 4 whatever the Quality row reads. Every other Graphics row is in the Look by
-  Quality table (`quality::TABLE`, #6473) or left out with its reason: Low, Medium and
-  Steam Deck lower a row above the most they allow (a fresh install's value where the cost
-  is not measured, and in the Vanilla look Off for every effect; the full-detail ring and
-  ambient occlusion lower still at Low and Steam Deck in the Enhanced look), never turn one
-  up, and read only while each row is at or under it; High and Very High limit nothing.
+  Quality table (`quality::TABLE`, #6473) or left out with its reason. In this first slice
+  no tier lowers any of them (owner decision 2026-12-13): no tier sets a most in the
+  Enhanced look, and in the Vanilla look every effect's most is Off, where the effects
+  already are. The table's second slice sets the caps for Low, Medium and Steam Deck.
   Anti-aliasing and the upscaler keep their own rows (Display); the Enhanced effects row is
   gone since the menu overhaul.
 - More: docs/spec-notes/quality-presets.md

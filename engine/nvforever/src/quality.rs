@@ -15,7 +15,8 @@
 //!   row the most a tier allows, in each look (Vanilla, Enhanced): taking a tier lowers a row
 //!   above it and never turns one up, and the row reads a tier only while each is at or
 //!   under it. In the Vanilla look every effect's most is Off, so the vanilla picture does
-//!   not change; High and Very High limit nothing.
+//!   not change. **Slice 1 lowers no row** (owner decision 2026-12-13): every most is `Free`
+//!   until slice 2 sets the caps written beside each line.
 //! - The **Enhanced effects** row that set every effect switch at once (#1966) is gone [design:
 //!   owner 2026-11-15, the menu overhaul: "no need to have it twice"]; the effects keep
 //!   their own rows. The files' rows and the effects never overlap (a files' row is the
@@ -53,7 +54,7 @@ pub const QUALITY_KEY: &str = "quality";
 /// What the row reads when the rows match no preset.
 pub const CUSTOM: &str = "Custom";
 /// The Quality row's note.
-const QUALITY_NOTE: &str = "The game folder's low.ini to VeryHigh.ini; Low, Medium and Deck also cap costly rows (Smooth terrain Off). Deck: High, no sun shadows. Custom: none match.";
+const QUALITY_NOTE: &str = "Uses the game folder's low.ini to VeryHigh.ini, plus Smooth terrain (Off at Low, Medium, Deck). Steam Deck: High, no sun shadows. Custom: none match.";
 
 /// Test aid: the folder the preset files are read from instead of the game folder (smoke
 /// scenarios use made-up files; a folder without them shows the row missing).
@@ -218,11 +219,6 @@ const FREE: [Cap; 5] = [Free; 5];
 /// The Vanilla look of every effect: off at every tier.
 const VANILLA: [Cap; 5] = [OFF; 5];
 
-/// `cap` at Low, Medium and Steam Deck, no limit at High and Very High.
-const fn below_high(cap: Cap) -> [Cap; 5] {
-    [cap, cap, Free, Free, cap]
-}
-
 /// An effect off in the Vanilla look whose Enhanced look each tier caps at `enhanced`.
 const fn effect(enhanced: [Cap; 5]) -> Entry {
     Entry::Effect { vanilla: VANILLA, enhanced }
@@ -233,14 +229,16 @@ const fn effect(enhanced: [Cap; 5]) -> Entry {
 /// is here or in [`LEFT_OUT`] with its reason, and a test fails while one is in neither, so a
 /// new row has to say what the tiers do with it. The page's order.
 ///
-/// How the values were chosen (conservatively, [design]):
-/// - **High and Very High limit nothing**: they do what they did before the table (the
-///   files' rows and Smooth terrain), so a fresh install still reads Very High and a pick of
-///   either turns nothing down.
+/// **Slice 1 lowers no row** (owner decision 2026-12-13 on #7813): every tier's most is
+/// `Free` in the Enhanced look, so taking a tier sets the files' rows and NVForever's own
+/// rows ([`Entry::Files`]) as before the table and leaves every other row as it is. The
+/// table, the every-row test and the lowering ([`apply_preset`]) are in place so that slice 2
+/// changes only values; the caps slice 2 is to weigh are beside each line ("Slice 2: …"),
+/// chosen thus [design]:
+/// - **High and Very High limit nothing**: they do what they did before the table.
 /// - **Low, Medium and Steam Deck** cap a row at the value a fresh install has in that look
-///   (today's default), where its cost is not measured: what it draws by default stays,
-///   anything turned up beyond it comes down. Rows off in both looks (the experimental
-///   additions) are therefore off at those tiers.
+///   (today's default) where its cost is not measured; rows off in both looks (the
+///   experimental additions) are therefore off at those tiers.
 /// - **Below the default** only where the cost is measured on more than one machine class:
 ///   the GTX 1050 at 1920x1080 (docs/design/frame-rate-audit.md §14, #4949) and the Radeon
 ///   780M at 1280x800 (#5229's sweep, posted on #5197 2026-12-10, whose RTX 4080 runs
@@ -248,8 +246,9 @@ const fn effect(enhanced: [Cap; 5]) -> Entry {
 ///   occlusion at Low and Steam Deck.
 /// - **Steam Deck** takes Low's caps: its GPU is of the 780M's class, and its rows are
 ///   High's file values ([`steam_deck_from`]).
-/// - **The Vanilla look** caps every effect at Off; a look is Enhanced while any effect row
-///   is above Off ([`current_look`]).
+///
+/// **The Vanilla look** caps every effect at Off, in slice 1 too: a look is Vanilla only
+/// while every effect row is Off ([`current_look`]), so that lowers nothing either.
 ///
 /// A row whose cost was measured cites it beside its line; the others say "unmeasured". The
 /// costs are each row against a fresh install's value, the rest of the picture unchanged.
@@ -258,47 +257,59 @@ pub const TABLE: [(&str, Entry); 53] = [
     ("sun-shadows", Entry::Files),
     ("shadow-filter", Entry::Files),
     // 4096: +4.3 ms frame (GTX 1050), +3.9 ms GPU (780M) [observed]; 2048 is the default.
-    ("shadow-resolution", Entry::AtMost(below_high(At("2048")))),
+    // Slice 2: 2048 at most at Low, Medium and Steam Deck.
+    ("shadow-resolution", Entry::AtMost(FREE)),
     ("shadow-distance", Entry::Files),
     // On in Enhanced, unmeasured: kept.
     ("fine-shadows", effect(FREE)),
     // Off in both looks; with terrain shadows +1.8 ms (GTX 1050) [observed].
-    ("cloud-shadows", effect(below_high(OFF))),
-    ("terrain-shadows", effect(below_high(OFF))),
+    // Slice 2, each: Off at Low, Medium and Steam Deck.
+    ("cloud-shadows", effect(FREE)),
+    ("terrain-shadows", effect(FREE)),
     // Off in both looks; Quality +1.7 ms (GTX 1050) [observed].
-    ("light-shadows", effect(below_high(OFF))),
+    // Slice 2: Off at Low, Medium and Steam Deck.
+    ("light-shadows", effect(FREE)),
     // Lighting and Effects.
     // Quality in Enhanced; Quality +5.1 ms and Performance +4.0 ms (GTX 1050), Performance
-    // +2.4 ms GPU (780M) [observed]: Performance at most at Low and Steam Deck.
-    ("ambient-occlusion", effect([At("Performance"), Free, Free, Free, At("Performance")])),
+    // +2.4 ms GPU (780M) [observed].
+    // Slice 2: Performance at most at Low and Steam Deck in Enhanced.
+    ("ambient-occlusion", effect(FREE)),
     // Off in both looks; High +21.6 ms, Performance +7.3 ms (GTX 1050), High +2.8 ms GPU
     // (780M) [observed].
-    ("volumetric-clouds", effect(below_high(OFF))),
+    // Slice 2: Off at Low, Medium and Steam Deck.
+    ("volumetric-clouds", effect(FREE)),
     // On in Enhanced, unmeasured: kept.
     ("light-shafts", effect(FREE)),
     // Off in both looks; heat haze, desert haze and aerial perspective together +3.5 ms
     // (GTX 1050) [observed].
-    ("heat-haze", effect(below_high(OFF))),
-    ("desert-haze", effect(below_high(OFF))),
+    // Slice 2, each: Off at Low, Medium and Steam Deck.
+    ("heat-haze", effect(FREE)),
+    ("desert-haze", effect(FREE)),
     // Off in both looks; +4.9 ms (GTX 1050), +2.3 ms GPU (780M) [observed].
-    ("volumetric-light", effect(below_high(OFF))),
+    // Slice 2: Off at Low, Medium and Steam Deck.
+    ("volumetric-light", effect(FREE)),
     // A strength of Volumetric light (greyed while it is off): its cost is that row's.
     ("volumetric-light-strength", Entry::AtMost(FREE)),
-    ("aerial-perspective", effect(below_high(OFF))),
-    // Off in both looks, unmeasured: kept off.
-    ("night-sky-detail", effect(below_high(OFF))),
+    // Slice 2: Off at Low, Medium and Steam Deck.
+    ("aerial-perspective", effect(FREE)),
+    // Off in both looks, unmeasured.
+    // Slice 2: Off at Low, Medium and Steam Deck.
+    ("night-sky-detail", effect(FREE)),
     // A lighting model more than a cost: Max with it ran 9.7, 11.1 and 8.4 fps against
     // Max's 10, 13 and 9 (GTX 1050) [observed], within two launches' spread; no tier
     // changes it. Off in both looks, so off in the Vanilla look as every effect.
     ("physical-pbr", effect(FREE)),
-    // Off in both looks, unmeasured: kept off.
-    ("subsurface-scattering", effect(below_high(OFF))),
+    // Off in both looks, unmeasured.
+    // Slice 2: Off at Low, Medium and Steam Deck.
+    ("subsurface-scattering", effect(FREE)),
     // Off in both looks; +3.4 ms GPU (780M) [observed].
-    ("ssgi", effect(below_high(OFF))),
-    // Off in both looks, need ray tracing, unmeasured: kept off.
-    ("rt-bounce-light", effect(below_high(OFF))),
-    ("rt-bounce-light-outdoors", effect(below_high(OFF))),
-    ("rt-lamp-shadows", effect(below_high(OFF))),
+    // Slice 2: Off at Low, Medium and Steam Deck.
+    ("ssgi", effect(FREE)),
+    // Off in both looks, need ray tracing, unmeasured.
+    // Slice 2, each: Off at Low, Medium and Steam Deck.
+    ("rt-bounce-light", effect(FREE)),
+    ("rt-bounce-light-outdoors", effect(FREE)),
+    ("rt-lamp-shadows", effect(FREE)),
     // On in Enhanced, unmeasured: kept.
     ("bloom", effect(FREE)),
     ("glow", Entry::Files),
@@ -314,10 +325,12 @@ pub const TABLE: [(&str, Entry); 53] = [
     // the world then ends at the loaded cells; no tier turns it off.
     ("distant-lod", Entry::AtMost(FREE)),
     // 7 x 7 in Enhanced; 9 x 9 +9.1 ms (GTX 1050), +5.4 ms GPU (780M), +0.26 ms GPU (RTX 4080);
-    // 7 x 7 +2.0 ms GPU (780M) [observed]: off at Low and Steam Deck, 7 x 7 at most at Medium.
-    ("full-detail", effect([OFF, At("7 x 7"), Free, Free, OFF])),
+    // 7 x 7 +2.0 ms GPU (780M) [observed].
+    // Slice 2: Off at Low and Steam Deck, 7 x 7 at most at Medium, in Enhanced.
+    ("full-detail", effect(FREE)),
     // Off in both looks; 12 cells +2.1 ms (GTX 1050), +0.5 ms frame (RTX 4080) [observed].
-    ("distant-objects", effect(below_high(OFF))),
+    // Slice 2: Off at Low, Medium and Steam Deck.
+    ("distant-objects", effect(FREE)),
     // On in both looks (the original's picture), unmeasured: kept.
     ("grass", Entry::AtMost(FREE)),
     // Full by default; video memory rather than frame time, and it applies at the next start,
@@ -326,38 +339,57 @@ pub const TABLE: [(&str, Entry); 53] = [
     ("texture-size", Entry::AtMost(FREE)),
     // On in Enhanced, not measured by the short sweep: kept.
     ("anisotropic", effect(FREE)),
-    // Sky and room in both looks; Scene draws the scene again, unmeasured: Sky and room at
-    // most below High.
-    ("authored-reflections", Entry::AtMost(below_high(At("Sky and room")))),
+    // Sky and room in both looks; Scene draws the scene again, unmeasured.
+    // Slice 2: Sky and room at most at Low, Medium and Steam Deck.
+    ("authored-reflections", Entry::AtMost(FREE)),
     // Off in both looks; parallax +0.7 ms (GTX 1050, within noise) [observed], the others
-    // unmeasured: kept off.
-    ("terrain-height-blend", effect(below_high(OFF))),
-    ("terrain-anti-tiling", effect(below_high(OFF))),
-    ("terrain-parallax", effect(below_high(OFF))),
+    // unmeasured.
+    // Slice 2, each: Off at Low, Medium and Steam Deck.
+    ("terrain-height-blend", effect(FREE)),
+    ("terrain-anti-tiling", effect(FREE)),
+    ("terrain-parallax", effect(FREE)),
     // Strengths of Terrain parallax (no cost while it is off): unmeasured, kept.
     ("terrain-parallax-depth", Entry::AtMost(FREE)),
     ("terrain-parallax-contrast", Entry::AtMost(FREE)),
     // Off in both looks; +8.6 ms (GTX 1050), +2.2 ms GPU (780M) [observed].
-    ("mesh-terrain-blend", effect(below_high(OFF))),
+    // Slice 2: Off at Low, Medium and Steam Deck.
+    ("mesh-terrain-blend", effect(FREE)),
     // Saves GPU time where the GPU holds the frame and costs the processor some: no tier
     // changes it.
     ("occlusion-culling", Entry::AtMost(FREE)),
     ("smooth-terrain", Entry::Files),
-    // 100 by default; higher limits cost GPU time, unmeasured: 100 at most below High.
-    ("decal-limit", Entry::AtMost(below_high(At("100")))),
+    // 100 by default; higher limits cost GPU time, unmeasured.
+    // Slice 2: 100 at most at Low, Medium and Steam Deck.
+    ("decal-limit", Entry::AtMost(FREE)),
     ("object-distance", Entry::Files),
     ("actor-distance", Entry::Files),
     ("item-distance", Entry::Files),
     ("grass-distance", Entry::Files),
     // A slider, unmeasured: kept (the table names choices, not parts).
     ("tree-distance", Entry::AtMost(FREE)),
-    // Off in both looks, unmeasured: kept off.
-    ("distant-lights", effect(below_high(OFF))),
+    // Off in both looks, unmeasured.
+    // Slice 2: Off at Low, Medium and Steam Deck.
+    ("distant-lights", effect(FREE)),
     // World and Animation.
     // Off by default (owner decision 2026-12-08, #6536); the legs of NPCs, not a cost of the
     // picture: kept.
     ("npc-diagonal-movement", Entry::AtMost(FREE)),
 ];
+
+/// The table the tiers read: [`TABLE`]. A unit test may lay its own on its thread
+/// (the unit tests): slice 1's table lowers nothing, and the lowering is still tested.
+fn table() -> &'static [(&'static str, Entry)] {
+    #[cfg(test)]
+    if let Some(t) = TEST_TABLE.with(std::cell::Cell::get) {
+        return t;
+    }
+    &TABLE
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_TABLE: std::cell::Cell<Option<&'static [(&'static str, Entry)]>> = const { std::cell::Cell::new(None) };
+}
 
 /// The Graphics rows no tier sets, each with its reason [design: #6473]. The Quality row
 /// itself is not a row it sets.
@@ -393,7 +425,7 @@ fn places(world: &World, settings: &Settings, key: &str, name: &str) -> Option<(
 /// went (#5814); `--graphics` and each effect's row set it.
 pub fn current_look(world: &World) -> graphics::Preset {
     let Some(settings) = world.get_resource::<Settings>() else { return graphics::Preset::Vanilla };
-    let on = TABLE.iter().any(|(key, e)| matches!(e, Entry::Effect { .. }) && places(world, settings, key, "Off").is_some_and(|(now, off)| now > off));
+    let on = table().iter().any(|(key, e)| matches!(e, Entry::Effect { .. }) && places(world, settings, key, "Off").is_some_and(|(now, off)| now > off));
     if on {
         graphics::Preset::Enhanced
     } else {
@@ -405,7 +437,7 @@ pub fn current_look(world: &World) -> graphics::Preset {
 /// does not limit left out; none for a name not in [`TIERS`].
 pub fn caps(label: &str, look: graphics::Preset) -> Vec<(&'static str, &'static str)> {
     let Some(t) = TIERS.iter().position(|n| n.eq_ignore_ascii_case(label.trim())) else { return Vec::new() };
-    TABLE
+    table()
         .iter()
         .filter_map(|(key, e)| {
             let cap = match e {
@@ -1517,11 +1549,14 @@ mod tests {
             }
             // High and Very High limit nothing in the Enhanced look (they do what they did).
             assert_eq!((tiers.last().unwrap()[high], tiers.last().unwrap()[very_high]), (Free, Free), "{key}");
+            // Slice 1 lowers no row (owner decision 2026-12-13, #7813): no tier sets a most
+            // in the Enhanced look.
+            assert_eq!(*tiers.last().unwrap(), &FREE, "{key}: slice 1 sets no most in the Enhanced look");
         }
-        assert_eq!(caps("Very High", Look::Enhanced), [], "Very High turns nothing down");
-        assert_eq!(caps("High", Look::Enhanced), []);
+        for tier in TIERS {
+            assert_eq!(caps(tier, Look::Enhanced), [], "{tier}: slice 1 turns nothing down");
+        }
         assert_eq!(caps("Ultra", Look::Enhanced), [], "not a tier");
-        assert_eq!(caps(STEAM_DECK, Look::Enhanced), caps("Low", Look::Enhanced), "the Deck takes Low's caps");
     }
 
     /// The game's own Graphics rows (`settings::register_graphics`, the decal limit's) over
@@ -1560,8 +1595,7 @@ mod tests {
             }
         }
         assert!(asked > 20, "the game's rows were registered ({asked} caps asked)");
-        // A fresh install is within every tier's caps but where a measured cost lowers one
-        // below today's default (the full-detail ring and ambient occlusion at Low and Deck).
+        // A fresh install is within every tier's caps: slice 1 lowers no row.
         for look in [Look::Vanilla, Look::Enhanced] {
             let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
             let app = real_rows(look);
@@ -1570,11 +1604,7 @@ mod tests {
             assert_eq!(current_look(w), look, "a fresh install's look is read back");
             for tier in TIERS {
                 let over: Vec<&str> = caps(tier, look).into_iter().filter(|(k, n)| places(w, settings, k, n).is_some_and(|(now, cap)| now > cap)).map(|(k, _)| k).collect();
-                let want: &[&str] = match (look, tier) {
-                    (Look::Enhanced, "Low" | STEAM_DECK) => &["ambient-occlusion", "full-detail"],
-                    _ => &[],
-                };
-                assert_eq!(over, want, "{look:?} {tier}");
+                assert_eq!(over, Vec::<&str>::new(), "{look:?} {tier}");
             }
         }
     }
@@ -1621,8 +1651,58 @@ mod tests {
         app
     }
 
+    /// Slice 2's caps for [`app_with_table_rows`]' three rows ([`TABLE`]'s "Slice 2" lines):
+    /// slice 1's table lowers nothing, so the lowering is tested on this one.
+    const SLICE_2_ROWS: [(&str, Entry); 3] = [
+        ("full-detail", Entry::Effect { vanilla: VANILLA, enhanced: [OFF, At("7 x 7"), Free, Free, OFF] }),
+        ("shadow-resolution", Entry::AtMost([At("2048"), At("2048"), Free, Free, At("2048")])),
+        ("bloom", Entry::Effect { vanilla: VANILLA, enhanced: FREE }),
+    ];
+
+    /// Lays `rows` as the table the tiers read on this thread ([`table`]) until dropped.
+    struct LaidTable;
+
+    impl LaidTable {
+        fn new(rows: &'static [(&'static str, Entry)]) -> Self {
+            TEST_TABLE.with(|t| t.set(Some(rows)));
+            LaidTable
+        }
+    }
+
+    impl Drop for LaidTable {
+        fn drop(&mut self) {
+            TEST_TABLE.with(|t| t.set(None));
+        }
+    }
+
+    #[test]
+    fn slice_one_lowers_no_row_at_any_tier() {
+        let mut app = app_with_table_rows(&[("Low", LOW), ("Medium", HIGH), ("Very High", HIGH)]);
+        let w = app.world_mut();
+        let row = w.resource::<Settings>().index(QUALITY_KEY).unwrap();
+        let maps = w.resource::<Settings>().index("shadow-resolution").unwrap();
+        let ring = w.resource::<Settings>().index("full-detail").unwrap();
+        let bloom = w.resource::<Settings>().index("bloom").unwrap();
+        let state = |w: &World| {
+            let e = w.resource::<Extra>();
+            (e.ring, e.maps, e.bloom, w.resource::<Smooth>().0)
+        };
+        // Everything turned up, in the Enhanced look: Low sets its files' rows only.
+        assert!(settings::pick(w, maps, "4096"));
+        assert!(settings::pick(w, ring, "9 x 9"));
+        assert!(settings::flip(w, bloom).is_some());
+        assert_eq!(current_look(w), Look::Enhanced);
+        for tier in ["Low", "Medium", "Very High"] {
+            assert!(settings::pick(w, row, tier));
+            let smooth = if tier == "Very High" { "4 x 4" } else { "Off" };
+            assert_eq!(state(w), ("9 x 9", "4096", true, smooth), "{tier} lowers no row");
+            assert_eq!(quality_reading(w), tier);
+        }
+    }
+
     #[test]
     fn a_tier_lowers_what_is_above_its_most_and_never_turns_a_row_up() {
+        let _table = LaidTable::new(&SLICE_2_ROWS);
         // The made-up Medium is the high file (only Smooth terrain sets it apart: Off).
         let mut app = app_with_table_rows(&[("Low", LOW), ("Medium", HIGH), ("Very High", HIGH)]);
         let w = app.world_mut();

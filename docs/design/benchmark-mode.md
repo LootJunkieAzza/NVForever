@@ -416,10 +416,9 @@ rows: Shadow distance, Sun shadows, Shadow filtering, the actor, object, item an
 distances, Mirrored reflections and Light glow from the file's keys, and Smooth terrain
 (Off at Low, Medium and Steam Deck, 4 x 4 at High and Very High), each through the row's own
 setter. Then the rows of the Look by Quality table (#6473, docs/spec-notes/quality-presets.md)
-above the tier's most in the look each scene process starts in are lowered to it (none at
-High and Very High; at Low, Medium and Steam Deck a fresh install's value where the cost is
-unmeasured, and in the Enhanced look the full-detail ring and ambient occlusion lower still
-at Low and Steam Deck), a row the command line gives kept. Nothing else: the files' other keys stay unused as in the game (multisampling among
+above the tier's most in the look each scene process starts in are lowered to it, a row the
+command line gives kept. The table's first slice sets no most (owner decision 2026-12-13),
+so none is lowered yet; its second slice sets Low's, Medium's and Steam Deck's. Nothing else: the files' other keys stay unused as in the game (multisampling among
 them: a preset keeps the look's anti-aliasing, 4x by default, until the maintainer decides
 #1966's question), and so do the upscaler, an effect's turning on and the rows the table leaves out. A
 Steam Deck's first start also turns on SMAA (`take_deck_settings`); `--benchmark-quality
