@@ -864,7 +864,7 @@ mod tests {
     /// from 17, at this Luck.
     fn net_at_luck(luck: f64, rounds: u32, seed: u64) -> i64 {
         let mut t = Table::new(Rules { min_bet: 1, max_bet: 200, payout: 1.5, stay_soft17: false }, 4, 0.35, ChaCha8Rng::seed_from_u64(seed));
-        t.luck_tilt = crate::casino::luck_tilt(luck);
+        t.luck_tilt = crate::casino::luck_tilt_by(luck, crate::casino::TEST_STEP);
         let mut net = 0;
         for _ in 0..rounds {
             let mut ev = t.deal(1, 1000).unwrap();
@@ -887,7 +887,7 @@ mod tests {
         assert!(per(high) - per(mid) < 0.06 && per(mid) - per(low) < 0.06, "{low} {mid} {high}");
         // Neutral Luck deals exactly as a table that never heard of it.
         let mut a = table(false);
-        a.luck_tilt = crate::casino::luck_tilt(5.0);
+        a.luck_tilt = crate::casino::luck_tilt_by(5.0, crate::casino::TEST_STEP);
         let mut b = table(false);
         for _ in 0..200 {
             assert_eq!(a.deal(1, 1000).unwrap(), b.deal(1, 1000).unwrap());

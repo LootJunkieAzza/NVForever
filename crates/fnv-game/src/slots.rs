@@ -276,7 +276,7 @@ mod tests {
         let rate = |luck: f64| {
             let mut rng = ChaCha8Rng::seed_from_u64(21);
             let n = 200_000;
-            let tilt = crate::casino::luck_tilt(luck);
+            let tilt = crate::casino::luck_tilt_by(luck, crate::casino::TEST_STEP);
             (0..n).filter(|_| multiple(line_at(&r, spin_with_luck(&mut rng, &r, tilt))) > 0).count() as f64 / n as f64
         };
         // A paying line, straight: a cherry on the left (1/7) or three of a symbol 1-6

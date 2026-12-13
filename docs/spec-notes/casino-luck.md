@@ -58,10 +58,14 @@ code on main at b80afca31]. Luck had no effect, against §1.
 
 ## 3. The tilt
 
-- One number per Luck, the **tilt**: (Luck − 5) × 0.02, Luck held to 1-10 (the range the
-  game calculates S.P.E.C.I.A.L. with [documented: GECK wiki GetThresholdedActorValue]).
-  Luck 10: +0.10, Luck 5: 0, Luck 1: −0.08 [design: we read the loading screen's small
-  effect as at most about a tenth; a hypothesis about the original until §7 measures it].
+- One number per Luck, the **tilt**: (Luck − 5) × the step, Luck held to 1-10 (the range
+  the game calculates S.P.E.C.I.A.L. with [documented: GECK wiki GetThresholdedActorValue]).
+- **The step is 0 until the observer check answers** (§7): Luck is read and logged as each
+  menu opens, and nothing is tilted. The owner's ruling (2026-12-11, PR #7089): how much
+  Luck tilts the games is a value for the original to answer, so none is shipped until
+  observer check 6600 measures it (`fnv_game::casino::LUCK_TILT_PER_POINT`). The figures in
+  §4-§6 are the mechanism's tests, with a step of 0.02 made up for them (Luck 10: +0.10,
+  Luck 1: −0.08), not the game's.
 - A positive tilt is the chance that an outcome **against** the player is drawn once more;
   a negative tilt the chance that one **for** the player is. The second draw stands, good
   or bad [design].
@@ -78,14 +82,14 @@ A pocket that loses the player chips over all the bets on the table (net below 0
 once more with a positive tilt's chance; one that wins chips (net above 0) with a negative
 tilt's. A spin that breaks even is kept. Red alone (18 in 38, 47.4% straight) wins about
 49.9% at Luck 10 and 45.4% at Luck 1 (`fnv_game::roulette` test
-`luck_tilts_the_wheel_slightly`) [design].
+`luck_tilts_the_wheel_slightly`, the tests' made-up step) [design].
 
 ## 5. Slots
 
 A line that pays nothing is spun once more with a positive tilt's chance, a paying one with
 a negative tilt's. With the shipped reels (each symbol 1 in 7) a paying line comes 16.0% of
 spins straight, 17.4% at Luck 10, 15.0% at Luck 1 (`fnv_game::slots` test
-`luck_tilts_the_reels_slightly`) [design].
+`luck_tilts_the_reels_slightly`, the tests' made-up step) [design].
 
 ## 6. Blackjack
 
@@ -107,6 +111,7 @@ taken in its stead (`Shoe::draw_again`) [design].
 
 - How the original applies Luck, and how much: observer check
   [6600-luck-at-the-casino-games](../handoff/observer-checks/6600-luck-at-the-casino-games.md)
-  measures win rates at Luck 1 and Luck 10 for each game. When it answers, replace §3-§6
+  measures win rates at Luck 1 and Luck 10 for each game. Until then the step is 0 (§3).
+  When it answers, set the step from it and replace §3-§6
   with what it measured, or, if Luck shows no effect there, keep §3-§6 as a design choice
   following the loading screen's words and say so here.

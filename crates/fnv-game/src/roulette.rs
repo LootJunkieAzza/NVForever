@@ -638,7 +638,7 @@ mod tests {
         let rate = |luck: f64| {
             let mut rng = ChaCha8Rng::seed_from_u64(11);
             let n = 200_000;
-            let tilt = crate::casino::luck_tilt(luck);
+            let tilt = crate::casino::luck_tilt_by(luck, crate::casino::TEST_STEP);
             (0..n).filter(|_| red.net(spin_with_luck(&mut rng, &red, tilt)) > 0).count() as f64 / n as f64
         };
         let (low, mid, high) = (rate(1.0), rate(5.0), rate(10.0));

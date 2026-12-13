@@ -997,15 +997,6 @@ the bullet and note the ruling in the spec it links to.
   seen. Ruling otherwise: such corpses are shown dead without a ragdoll (no physics, no
   fall-through warnings from them) ([physics §4.3](spec-notes/physics.md),
   [dead-on-spawn §3](spec-notes/dead-on-spawn.md))
-- **How strongly Luck tilts the casino games (#6600).** The data says only that Luck
-  has a small effect on how gambling games turn out (loading screen `LuckLoadScreen09`,
-  LSCR 0x0002B39D).
-  Ours [design]: (Luck − 5) × 2% chance that an outcome against the player (high Luck) or
-  for them (low Luck) is drawn once more: roulette red 47.4% becomes 49.9% at Luck 10 and
-  45.4% at Luck 1; at blackjack only bust cards are drawn again. Luck 5 plays as before.
-  Ruling otherwise: a stronger or weaker step, or Luck only helping (no penalty under 5).
-  Observer check 6600-luck-at-the-casino-games measures the original
-  ([casino-luck](spec-notes/casino-luck.md))
 - **Trudy and Joe Cobb appear only once Sunny's tutorial is over (#7257).** [observed:
   FalloutNV.esm] Both start disabled; only Sunny's last line (0x0015F8B6, reached from every
   way out of Back in the Saddle and the campfire) or Sunny's death enables them. A player who
