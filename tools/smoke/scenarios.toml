@@ -9141,6 +9141,27 @@ order = [[
 manual = "pete_dof.png: hat, hair, beard and brows as sharp as the face; what lies behind him blurred by its distance (the near wall only a little)"
 
 [[scenario]]
+name = "menu-pace"
+source = "#7873: with the game's logic held behind a menu the frames came faster than in play and the GPU drew more of them (engine/nvforever/src/menu_pace.rs): a menu is held to play's frame rate just before it, at least 60 fps, at most the refresh rate"
+note = "Goodsprings at noon, vsync off and no page cap (--log-frame-times): the Pip-Boy is up from 12 to 20 s, the pause menu from 24 to 30 s. Each menu says its cap as it opens and, as it closes, the rate it ran at as a share of the cap"
+areas = ["renderer", "pipboy", "menus"]
+paths = ["engine/nvforever/src/menu_pace.rs", "engine/nvforever/src/frame_pace.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_PIPBOY = "12:open,20:close", NVF_PLAY_TEST_PAUSE = "24:30" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--log-frame-times", "5"]
+run_seconds = 34
+order = [[
+  "pipboy: up, page ITEMS tab Weapons",
+  { re = 'menu pace: at most \d+ fps in the menu \(play ran at \d+ fps\)', label = "the Pip-Boy's frames are capped as it opens" },
+  "pipboy: down",
+  { re = 'menu pace: off after', label = "and freed as it closes" },
+  "pause menu: open",
+  { re = 'menu pace: at most \d+ fps in the menu', label = "the pause menu's too" },
+]]
+expect = [
+  { re = 'menu pace: off after [\d.]+ s in the menu at \d+ fps, (\d+)% of its cap', range = [0, 103], all = true, min = 2, label = "no menu ran faster than its cap" },
+]
+
+[[scenario]]
 name = "pipboy-blur-fsr"
 source = "#7346: under an upscaler the main passes draw at the render size into the top left of the display-size depth, and the image space blur runs after the upscaler at the display size. Since #6598 it reads the main passes' depth, which is now expanded to the display size first (engine/nvforever/src/upscaler/prep.rs expand_main_depth), as the depth prepass's already was. Without it only the top-left render_size/output_size of the Pip-Boy stayed sharp"
 note = "Goodsprings at noon at 1280x720 with FSR Performance (640x360 -> 1280x720): the Pip-Boy is up from 12 to 17 s. Shot pipboy_blur_fsr.png at 15 s. No WGPU_BACKEND: the default backend, Metal on macOS, where the bug was seen"
