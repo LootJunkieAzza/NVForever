@@ -176,7 +176,7 @@ async fn find_adapter_by_choice(
     };
     let mut adapters: Vec<Adapter> = instance.enumerate_adapters(backends).await;
     adapters.retain(|adapter| compatible_surface.is_none_or(|s| adapter.is_surface_supported(s)));
-    let infos: Vec<wgpu::AdapterInfo> = adapters.iter().map(Adapter::get_info).collect();
+    let infos: Vec<AdapterInfo> = adapters.iter().map(Adapter::get_info).collect();
     let index = choose(&infos)?;
     (index < adapters.len()).then(|| adapters.swap_remove(index))
 }
