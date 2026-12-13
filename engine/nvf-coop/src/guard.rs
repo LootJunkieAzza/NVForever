@@ -822,7 +822,7 @@ mod tests {
             PlayerState { emote: EmoteState { t: -1.0, ..EmoteState::default() }, ..at(0.0, 0.0) },
             PlayerState { emote: EmoteState { t: EMOTE_T_MAX + 1.0, ..EmoteState::default() }, ..at(0.0, 0.0) },
             PlayerState { more: 0x20, ..at(0.0, 0.0) },
-            PlayerState { more: 0x80, ..at(0.0, 0.0) },
+            PlayerState { more: 0x40, ..at(0.0, 0.0) },
         ];
         for s in bad {
             assert_eq!(check(&mut g, &mut state(s), now), refused(Reason::Bounds), "{s:?}");
@@ -903,7 +903,7 @@ mod tests {
         assert!(state_bounds(&mut s).is_ok());
         s.more = more_flag::JOINING;
         assert!(state_bounds(&mut s).is_ok(), "a joining guest's state is heard");
-        s.more = 0x80;
+        s.more = 0x40;
         assert_eq!(state_bounds(&mut s), Err(Reason::Bounds));
     }
 
