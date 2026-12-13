@@ -152,8 +152,9 @@ pub(super) struct Repl {
     parties: super::checkpoint::Parties,
     /// A guest's: the containers of the casinos' weapon checks that hold its own weapons
     /// (a typed hand-over), each with whether this game has been indoors since: they come
-    /// back with the host's give-back, or when this game is outdoors again after being in
-    /// ([`super::checkpoint::guest_checkout`]).
+    /// back when this game is outdoors again after being in
+    /// ([`super::checkpoint::guest_checkout`]), or with the host's give-back when it has not
+    /// been in since ([`super::checkpoint::host_back_returns`]).
     pub(super) held_typed: std::collections::BTreeMap<u32, super::checkpoint::Held>,
     /// A guest's: the containers whose hand-over came from the host's check (so a later part
     /// of the same check, another type, applies too).
@@ -1220,10 +1221,16 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                         for (container, code, except, back) in checkpoints {
                             let c = FormId(container);
                             if back {
-                                r.held_typed.remove(&container);
+                                // The host's party is over; what this player still has inside is its
+                                // own to fetch at its own door out (`checkpoint::guest_checkout`).
                                 r.host_held.remove(&container);
-                                let n = nvf_play::script::with_world(rt, sim, |rt| rt.game.coop_check_out(c));
-                                info!("co-op: the checkpoint {c} gives this player's own back: {n} item(s)");
+                                if super::checkpoint::host_back_returns(r.held_typed.get(&container).copied()) {
+                                    r.held_typed.remove(&container);
+                                    let n = nvf_play::script::with_world(rt, sim, |rt| rt.game.coop_check_out(c));
+                                    info!("co-op: the checkpoint {c} gives this player's own back: {n} item(s)");
+                                } else {
+                                    info!("co-op: the checkpoint {c} gave the host's back: this player is still inside, its own come back at its own door out");
+                                }
                             } else {
                                 // Already handed over by this game's own entry (`checkpoint::guest_casino`): its
                                 // own Sneak list stands, not the host's.
