@@ -117,7 +117,8 @@ enum Doing {
     /// A spectator of a fight nearby, out of a combat state ([`AiPhase::ObservingCombat`]):
     /// procedure 9 OBSERVE_COMBAT [observed: `hv_knights`, `geckos`, 606 samples,
     /// npc-behaviour-compare.md]; its package reads as the one underneath [hypothesis:
-    /// whether the original reads 9 SPECTATOR there is observer check 60's to settle].
+    /// whether the original reads 9 SPECTATOR there is observer check
+    /// 7376-observe-combat-onlookers's to settle].
     ObservingCombat(Option<PackageType>),
     Package(Option<PackageType>),
 }

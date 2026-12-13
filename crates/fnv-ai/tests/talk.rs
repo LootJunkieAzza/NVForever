@@ -1457,7 +1457,8 @@ fn a_spectator_runs_from_a_fight_that_comes_too_close() {
     assert!(s.agent(R_IDLE).search.is_none());
     assert_ne!(s.game.extra[&FormId(R_IDLE)].ai_phase, Some(fnv_game::ai::AiPhase::ObservingCombat));
     assert_ne!(script_reads(&mut s, "IdlerRef", "GetCurrentAIProcedure"), 9.0);
-    // Its package reads the same throughout (observer check 60 has not settled 9 SPECTATOR).
+    // Its package reads the same throughout (9 SPECTATOR is not settled: observer check
+    // 7376-observe-combat-onlookers).
     assert_eq!(script_reads(&mut s, "IdlerRef", "GetCurrentAIPackage"), package_before);
 }
 

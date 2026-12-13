@@ -1363,7 +1363,8 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
   in procedure OBSERVE_COMBAT read IsInCombat 0, `hv_knights` and `geckos`, 606 samples,
   npc-behaviour-compare.md; documented: GECK wiki GetCurrentAIProcedure]; its
   GetCurrentAIPackage stays its own package's [hypothesis: 9 SPECTATOR there, and whether
-  onlookers that do not run read 9 too, are observer check 60's].
+  onlookers that do not run read 9 too, are observer check
+  7376-observe-combat-onlookers's].
 - **Avoid Radiation** ("Allow actors to avoid entering radiated areas" [documented:
   Category:Packages]): for an actor whose Rad Resistance is below
   `fRadiationResistanceAvoidLevel` (50) [hypothesis: the setting's name], the radiation
