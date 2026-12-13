@@ -492,8 +492,8 @@ Rules (`crates/fnv-game/src/needs.rs`):
 
   The needs tick is gated on GameMode, so the old build would reconcile the stage on
   the first eligible needs tick after Goodbye when play resumed. That timing is
-  inferred from the gate. The original game's timing for a drink used in a menu remains
-  an observer check.
+  inferred from the gate. The original game's timing, in play and for a drink used in a
+  menu or a conversation, is observer check 5305-dehydration-stage-removal-timing.
 - Turning Hardcore off (SetHardcore 0, or the settings page's Gameplay switch "Hardcore
   mode", `hardcore` in `NVForever.ini`) also sets the three needs back to 0 at once, so
   their stages' effects go with them and the needs start from nothing if it is turned
