@@ -18,6 +18,11 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
 - A guest coming into a place with a weapon check on its own hands over at the door on the
   host's verdict: the host hears the guest's place change and decides from where its own player
   is or is travelling to [design].
+- The host's choice carries to its party: the guests in the place when the host answers the
+  guard hand over with it, and so does one that comes in while the greeting plays; one that
+  comes in later, the host's player still inside and disarmed, hands over at the door on the
+  host's verdict. With the host's player inside and not checked (not asked yet, or it has its
+  own back), a guest coming in keeps its own until the host answers [design].
 - A guest that really leaves a host's game (it leaves the lobby, goes to the main menu, quits,
   loads another save, the host ends the lobby or the link is gone) inside Dead Money's checkpoint
   gets its items back with the rest, before its leaving autosave is written: the strip's own
