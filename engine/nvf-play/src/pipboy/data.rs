@@ -1410,6 +1410,22 @@ impl DataState {
         &self.discovered
     }
 
+    /// The map markers this game found by walking near them since this run started (not a
+    /// save's, never another game's): what a co-op guest's own save keeps of what it found
+    /// while visiting (`crate::save::guest_engine`; #7744).
+    pub fn found_this_run(&self) -> &BTreeSet<u32> {
+        &self.found_this_run
+    }
+
+    /// Test aid: `form` found by walking near it, as [`track`] finds it.
+    #[cfg(test)]
+    pub(crate) fn find_for_test(&mut self, form: u32) {
+        if self.discovered.insert(form) {
+            self.newly_found.push(form);
+            self.found_this_run.insert(form);
+        }
+    }
+
     /// The active quest's targets marked now (shown objectives, not done, whose target
     /// conditions pass; `refresh_quest_targets`), for the compass (`crate::compass`).
     pub(crate) fn marked_targets(&self) -> Vec<fnv_game::quest_targets::TargetCheck> {

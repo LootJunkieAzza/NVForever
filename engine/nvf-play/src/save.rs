@@ -859,7 +859,9 @@ fn save_now(world: &mut World, r: &SaveRequest) -> Result<(), String> {
             if !undone.is_empty() {
                 info!("save: the host's story taken off the guest's save: {}", undone.join(", "));
             }
-            let e = guest_engine(&solo.engine, &engine, &mut now.player);
+            // The markers this game found by walking near them this run (#7744).
+            let found_here = world.get_resource::<crate::pipboy::data::DataState>().map(|d| d.found_this_run().clone()).unwrap_or_default();
+            let e = guest_engine(&solo.engine, &engine, &mut now.player, &found_here);
             (solo.game.clone().with_character_of(&now), e)
         }
         None => (game, engine),
@@ -1426,11 +1428,20 @@ fn engine_snapshot(world: &World) -> EngineSnapshot {
 }
 
 /// A co-op guest's save's engine part: its own game's (`solo`), with the view and the
-/// weapon as they are now (`live`) and the map markers the character found while visiting
-/// (`now`'s claims: taken out, so its next load does not add them again).
-fn guest_engine(solo: &EngineSnapshot, live: &EngineSnapshot, now: &mut fnv_game::game::PlayerState) -> EngineSnapshot {
+/// weapon as they are now (`live`) and the map markers the character found while visiting:
+/// `now`'s claims (taken out, so its next load does not add them again) and every marker
+/// this game found by walking near it this run (`found_here`,
+/// `DataState::found_this_run`). The second covers a marker found without a claim: the
+/// claim is taken only while the game is flagged a guest, which it is not between its own
+/// game being kept and the host's world reaching it (the trip beside the host comes then,
+/// and the markers around the host were found there), nor in a run whose kept game is
+/// older than this run's own finds (#7744). Neither holds a marker only the host found:
+/// `found_here` is this game's own walking, never a save's set nor the host's (#6221).
+fn guest_engine(solo: &EngineSnapshot, live: &EngineSnapshot, now: &mut fnv_game::game::PlayerState, found_here: &std::collections::BTreeSet<u32>) -> EngineSnapshot {
     let mut e = solo.clone();
-    carry_found_markers(&mut e, std::mem::take(&mut now.claims.markers));
+    let mut found = std::mem::take(&mut now.claims.markers);
+    found.extend(found_here.iter().map(|&f| fnv_sim::FormId(f)));
+    carry_found_markers(&mut e, found);
     (e.third_person, e.distance, e.sneak, e.always_run, e.flashlight, e.magazine) = (live.third_person, live.distance, live.sneak, live.always_run, live.flashlight, live.magazine);
     e
 }
@@ -1786,7 +1797,7 @@ mod tests {
         let live = engine_with_found(&[0x20, 0x30]);
         let mut now = fnv_game::game::PlayerState::default();
         now.claims.markers.insert(fnv_sim::FormId(0x30));
-        let e = guest_engine(&solo, &live, &mut now);
+        let e = guest_engine(&solo, &live, &mut now, &Default::default());
         assert_eq!(found_of(&e), vec![0x10, 0x30], "the host's 0x20 is not the guest's");
         // Carried once: not left in the character for the next load to replay too.
         assert!(now.claims.markers.is_empty());
@@ -1870,6 +1881,88 @@ mod tests {
         drop(world);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(path.parent().unwrap());
+    }
+
+    /// The guest's save of a world made by `csty_save_world` with the found markers' save
+    /// part: its engine part's found markers and its character's waiting marker claims.
+    fn guest_save_markers(world: &mut World) -> (Vec<u32>, usize) {
+        let n = world.resource::<SaveWrites>().waiting.len();
+        save_now(world, &SaveRequest { name: String::new(), kind: SaveKind::Auto }).unwrap();
+        let writes = world.resource::<SaveWrites>();
+        let body: SaveBody = serde_json::from_slice(&writes.waiting[n].body.to_bytes()).unwrap();
+        (found_of(&body.engine), body.game.player.claims.markers.len())
+    }
+
+    /// Join a host: this game kept as the guest's own (`keep_solo`), then flagged a guest.
+    fn join(world: &mut World) {
+        world.insert_resource(KeepSolo);
+        keep_solo(world);
+        assert!(world.get_resource::<SoloBase>().is_some_and(|s| s.0.is_some()), "the guest's own game is kept");
+        world.resource_mut::<ScriptState>().rt.as_mut().unwrap().game.coop_guest = true;
+    }
+
+    /// A co-op guest keeps its own map markers across joining a host, finding places beside
+    /// it, leaving, loading its own save and joining again (#7744): the markers its own game
+    /// had, those it found while visiting with a claim and those it found before it was
+    /// flagged a guest (the trip beside the host, no claim taken), but never a marker only
+    /// the host's world knew (#6221).
+    #[test]
+    fn a_guests_map_markers_survive_joining_leaving_and_joining_again() {
+        use crate::pipboy::data::DataState;
+        use std::collections::BTreeSet;
+        const OWN: [u32; 2] = [0x10, 0x20];
+        const FOUND_UNFLAGGED: u32 = 0x30;
+        const FOUND_CLAIMED: u32 = 0x40;
+        const HOSTS_ONLY: u32 = 0x50;
+        let setup = || {
+            let (mut world, path, _) = csty_save_world(fnv_save::AUTO_NAME, "");
+            world.resource_mut::<SaveHooks>().0.push(crate::compass::SAVE_HOOK);
+            world.init_resource::<crate::loading::Loading>();
+            (world, path)
+        };
+        let (mut world, first) = setup();
+        // Its own game as its save put it back.
+        DataState::restore_discovered(&mut world, BTreeSet::from(OWN));
+        world.insert_resource(KeepSolo);
+        keep_solo(&mut world);
+        assert!(world.resource::<SoloBase>().0.is_some());
+        // Taken beside the host before it is flagged a guest: found, no claim.
+        world.resource_mut::<DataState>().find_for_test(FOUND_UNFLAGGED);
+        world.resource_mut::<ScriptState>().rt.as_mut().unwrap().game.coop_guest = true;
+        // Found as a guest: found and claimed (`compass::discover`).
+        world.resource_mut::<DataState>().find_for_test(FOUND_CLAIMED);
+        world.resource_mut::<ScriptState>().rt.as_mut().unwrap().game.player.claims.markers.insert(fnv_sim::FormId(FOUND_CLAIMED));
+        // A marker the live set holds that this game did not find by walking.
+        let mut live = world.resource::<DataState>().discovered().clone();
+        live.insert(HOSTS_ONLY);
+        DataState::restore_discovered(&mut world, live);
+        let want = vec![OWN[0], OWN[1], FOUND_UNFLAGGED, FOUND_CLAIMED];
+        let (found, claims) = guest_save_markers(&mut world);
+        assert_eq!(found, want, "its own markers and those it found while visiting, not the host's");
+        assert_eq!(claims, 0, "the claims are in the found set, not left for a later load");
+        // A second save in the same visit (a followed save) keeps the same set.
+        assert_eq!(guest_save_markers(&mut world).0, want);
+        // Leave: the autosave loads in a new run, whose found set is that save's.
+        let saved = {
+            let writes = world.resource::<SaveWrites>();
+            let body: SaveBody = serde_json::from_slice(&writes.waiting.last().unwrap().body.to_bytes()).unwrap();
+            body.engine.extra["map_markers_found"].clone()
+        };
+        drop(world);
+        let (mut world, second) = setup();
+        (crate::compass::SAVE_HOOK.load)(&mut world, &saved);
+        assert_eq!(world.resource::<DataState>().discovered().iter().copied().collect::<Vec<_>>(), want, "back in its own game with every marker");
+        // Join again: nothing new found, and a host's marker in the live set again.
+        join(&mut world);
+        let mut live = world.resource::<DataState>().discovered().clone();
+        live.insert(HOSTS_ONLY);
+        DataState::restore_discovered(&mut world, live);
+        assert_eq!(guest_save_markers(&mut world).0, want, "a rejoin loses none and takes none of the host's");
+        drop(world);
+        for path in [first, second] {
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_dir(path.parent().unwrap());
+        }
     }
 
     fn csty_save_world(name: &str, callback_body: &str) -> (World, PathBuf, Vec<u8>) {
