@@ -219,13 +219,14 @@ mod tests {
 
     #[test]
     fn a_frag_explosion_still_shakes() {
-        let frag = ExplosionStats { edid: Some("FragGrenadeExplosion".into()), model: Some(r"Effects\FXExplosionFrag.NIF".into()), damage: 100.0, force: 200.0, radius: 300.0, ..Default::default() };
+        // Made-up record (CONTRIBUTING: tests use invented names and values).
+        let frag = ExplosionStats { edid: Some("TestBoomExplosion".into()), model: Some(r"Effects\TestBoom.NIF".into()), damage: 70.0, force: 150.0, radius: 260.0, ..Default::default() };
         let fx = fnv_combat::fx::ExplosionFx { model: frag.model.clone(), sound_1: Some(fnv_sim::FormId(9)), ..Default::default() };
         assert!(!push_only(&frag, Some(&fx)));
         let mut combat = fnv_combat::CombatForms::default();
         combat.explosions.insert(fnv_sim::FormId(0x0001_0001), frag);
         let radius = felt_radius(&boom(0x0001_0001), Some(&combat), None);
-        assert_eq!(radius, Some(300.0));
+        assert_eq!(radius, Some(260.0));
         assert_eq!(crate::rumble::explosion(100.0, radius.unwrap()).map(|p| p.strong), Some(1.0));
         assert_eq!(felt_radius(&boom(0x0002_0002), Some(&combat), None), Some(0.0), "an EXPL not loaded shakes as before");
     }
