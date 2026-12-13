@@ -646,10 +646,9 @@ mod tests {
     /// #6525: a suit covering the upper body and head slots hides its hood alone.
     #[test]
     fn a_suit_with_a_hood_hides_the_hood_alone() {
-        // The Advanced Radiation Suit and Radiation Suit: BMDT 19972 = Upper Body, Headband,
-        // Hat, Eye Glasses, Mask.
-        assert_eq!(19972, slot::UPPER_BODY | 1 << 9 | 1 << 10 | 1 << 11 | 1 << 14);
-        assert!(head_by_shape(19972));
+        // A suit with a hood: Upper Body, Headband, Hat, Eye Glasses, Mask (bits 2, 9, 10, 11, 14).
+        let suit = slot::UPPER_BODY | 1 << 9 | 1 << 10 | 1 << 11 | 1 << 14;
+        assert!(head_by_shape(suit));
         // Headgear alone, a hat or a helmet, is hidden whole; an outfit without one, not at all.
         assert!(!head_by_shape(slot::HAT | slot::HAIR));
         assert!(!head_by_shape(slot::UPPER_BODY | slot::LEFT_HAND | slot::RIGHT_HAND));
