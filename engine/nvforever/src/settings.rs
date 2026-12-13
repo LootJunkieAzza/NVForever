@@ -1712,8 +1712,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
     // Deferred present (deferred_present.rs, Neon plan item 5), off by default [design: the
     // owner, 2026-12-06: an experimental row, so the frame of input delay is the player's
     // choice]; greyed while frame generation or latency reduction owns the present
-    // (nvf-settings-layout `NEEDS_CHOICE`/`NEEDS`), and off for those whatever the row says;
-    // also bypassed while the window presents without vsync (`deferred_present::decide`, #6865).
+    // (nvf-settings-layout `NEEDS_CHOICE`/`NEEDS`), and off for those whatever the row says.
     #[cfg(not(target_os = "android"))]
     add_setting(
         app,
