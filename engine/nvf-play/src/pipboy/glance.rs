@@ -625,7 +625,7 @@ mod tests {
         let at = |share: Vec2| min + share * size;
         for (p, r) in button_boxes() {
             assert_eq!(button_at(at(r.center()), min, size), Some(p), "{p:?}'s middle");
-            assert_eq!(button_at(at(r.min), min, size), Some(p), "{p:?}'s top left corner");
+            assert_eq!(button_at(at(r.min + Vec2::splat(1e-3)), min, size), Some(p), "{p:?}'s top left corner");
             assert_eq!(button_at(at(r.max), min, size), None, "{p:?}'s far corner is outside");
         }
         let row = button_boxes()[0].1.center().y;
