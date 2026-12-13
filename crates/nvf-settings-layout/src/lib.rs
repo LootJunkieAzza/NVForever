@@ -1322,7 +1322,11 @@ pub const SETTINGS_VIEW_CHOICES: [&str; 3] = ["Simple and Advanced", "Advanced f
 /// while it is Custom, as in Advanced. [`check_simple`] holds every key to the table.
 pub const SIMPLE: &[&str] = &[
     // Gameplay.
-    "difficulty", "hardcore", "kill-camera", "true-iron-sights", "first-person-body", "field-of-view",
+    "difficulty",
+    "difficulty-player-damage",
+    "difficulty-npc-damage",
+    "difficulty-kill-xp",
+    "hardcore", "kill-camera", "true-iron-sights", "first-person-body", "field-of-view",
     "dialogue-zoom", "autosave-travel", "autosave-fast-travel", "send-reports", "coop",
     // Display.
     "monitor", "resolution", "borderless", "display-sync", "frame-cap", "upscaler", "upscaler-quality",

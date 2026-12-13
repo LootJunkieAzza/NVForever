@@ -2600,7 +2600,10 @@ fn spawn_page(commands: &mut Commands, d: &Drawn, look: &PauseLook, settings: &[
                         });
                     }
                 }
-                Page::Settings { selected } => settings_page(root, d, look, settings, selected, lb, glyphs),
+                Page::Settings { selected } => {
+                    settings_page(root, d, look, settings, selected, lb, glyphs);
+                    slim_column(root, f, d, glyphs);
+                }
                 Page::Save { selected } => save_page(root, d, look, list, selected, glyphs),
                 Page::Load { selected } => load_page(root, d, look, list, selected, glyphs),
                 Page::Mods => {}
@@ -3141,13 +3144,44 @@ fn list_row(r: &mut ChildSpawnerCommands, look: &PauseLook, parts: &RowParts, i:
     crate::menu_shapes::shape(r, look.shapes.as_ref(), Kind::Triangle, Dir::Down, centre, LIST_ARROW, bright);
 }
 
+/// One entry of the slim column and the room over it (#7674).
+const SLIM_STEP: f32 = 34.0;
+const SLIM_GAP: f32 = 24.0;
+
+/// The height the slim column takes over Defaults (0 without it).
+fn slim_height(d: &Drawn) -> f32 {
+    if d.folded && !d.pause_overlay {
+        d.column.len() as f32 * SLIM_STEP + SLIM_GAP
+    } else {
+        0.0
+    }
+}
+
+/// The pause column kept, slim, while the settings page folds it away (#7674): its entries
+/// in the small face over Defaults and Back, Settings lit; a click does what one on the
+/// column does from a page (Save and Load open theirs, the others go back to the column on
+/// that entry), so Save, Load and Quit stay in sight [design: owner 2026-12-13, "can we
+/// try the slim columns"].
+fn slim_column(root: &mut ChildSpawnerCommands, f: &Faces, d: &Drawn, glyphs: &crate::pad::PadGlyphs) {
+    if slim_height(d) == 0.0 {
+        return;
+    }
+    let lit = d.page_entry();
+    let top = back_top() - ITEM - slim_height(d);
+    for (i, (label, _)) in d.column.iter().enumerate() {
+        let shade = if i == lit { Shade::Bright } else { Shade::Dim };
+        let w = SUB_WIDTH.max(f.small.font.width(tr_str(label)) + 20.0);
+        right_entry(root, &f.small, tr_str(label), from_right(RIGHT, top + i as f32 * SLIM_STEP, w, SLIM_STEP), w, shade, false, PauseButton::Column(i), glyphs);
+    }
+}
+
 /// The rail left of the column, from the rows' top: Search, Changed and the tabs, what the
 /// page lists bright, the others dim, the box round the line the keys are on (F6)
 /// [design: #1953]. Defaults and Back keep their place at the bottom right.
 fn rail_column(root: &mut ChildSpawnerCommands, f: &Faces, d: &Drawn, glyphs: &crate::pad::PadGlyphs) {
     let lines: Vec<RailItem> = d.rail.iter().copied().filter(|r| !matches!(r, RailItem::Defaults | RailItem::Back)).collect();
     let count = lines.len().max(1) as f32;
-    let avail_bottom = back_top() - ITEM - 10.0;
+    let avail_bottom = back_top() - ITEM - 10.0 - slim_height(d);
     let (rail_top, rail_step) = if OPTIONS_TOP + count * ITEM <= avail_bottom {
         (OPTIONS_TOP, ITEM)
     } else {
