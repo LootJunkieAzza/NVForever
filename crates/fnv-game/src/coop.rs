@@ -1617,7 +1617,37 @@ pub fn weapon_checks_of(data: &GameData) -> Vec<WeaponCheck> {
     out
 }
 
+/// Whether the host's player counts as checked at a weapon check's container: `recorded`,
+/// this run saw the check put its items there and not give them back
+/// ([`Game::coop_checkpoint_holds`]); `held`, what the container holds now, each stack's form
+/// type code ([`crate::functions::items::form_type_code`]) and count. A run started by loading
+/// a save has no record: the save's world says it, a container that holds weapons holds the
+/// host's (the check's container takes nothing else, and the door out empties it).
+pub fn host_checked_at(recorded: bool, held: impl IntoIterator<Item = (Option<i32>, i32)>) -> bool {
+    recorded || held.into_iter().any(|(code, n)| n > 0 && code == Some(WEAPON_TYPE))
+}
+
 impl Game<'_> {
+    /// The host's: whether its player handed over its weapons at checkpoint `container` and
+    /// has not got them back ([`host_checked_at`]). A hold read from the container alone (a
+    /// loaded save's) is recorded, so the door out tells the guests of its give-back as after
+    /// a check this run saw.
+    pub fn coop_host_checked(&mut self, container: FormId) -> bool {
+        let recorded = self.coop_checkpoint_holds.contains(&container);
+        let forms = self.world.forms;
+        let held: Vec<(Option<i32>, i32)> = self
+            .world
+            .peek(container)
+            .and_then(|s| s.inventory.as_ref())
+            .map(|i| i.iter().map(|(item, n)| (forms.sig(item).as_ref().and_then(crate::functions::items::form_type_code), n)).collect())
+            .unwrap_or_default();
+        let checked = host_checked_at(recorded, held);
+        if checked && !recorded {
+            self.coop_checkpoint_holds.insert(container);
+        }
+        checked
+    }
+
     /// This player's own hand-over for `check` (its Sneak picks the exception list): how many
     /// items it handed over.
     pub fn coop_weapon_check_in(&mut self, check: &WeaponCheck) -> i32 {
@@ -1732,6 +1762,21 @@ mod tests {
         };
         assert!(super::says_nothing(&compiled(Vec::new())));
         assert!(!super::says_nothing(&compiled(vec![Stmt::Return])));
+    }
+
+    /// A host that loads a save starts a new run with no record of its checks: the save's
+    /// world says whether its player is disarmed at a container.
+    #[test]
+    fn the_host_counts_as_checked_by_this_runs_record_or_by_the_weapons_the_container_holds() {
+        use super::{host_checked_at, WEAPON_TYPE};
+        // This run saw the check: checked, even with nothing to hand over.
+        assert!(host_checked_at(true, []));
+        // A save loaded with the host inside and disarmed: its weapons are in the container.
+        assert!(host_checked_at(false, [(Some(47), 30), (Some(WEAPON_TYPE), 1)]));
+        // A save loaded with the host outside, or inside and never checked: the container
+        // holds no weapon (nothing, other things, or a stack taken out again).
+        assert!(!host_checked_at(false, []));
+        assert!(!host_checked_at(false, [(Some(47), 30), (None, 1), (Some(WEAPON_TYPE), 0)]));
     }
 
     #[test]

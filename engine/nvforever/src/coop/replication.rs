@@ -706,7 +706,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             super::checkpoint::keep_backs(&mut g.coop_checkpoints);
         }
         let known: Vec<u8> = coop.peers.keys().copied().collect();
-        r.parties.prune(&known);
+        r.parties.prune(now, &known);
         return moved;
     }
     sim.world.set_tracking(true);
@@ -814,7 +814,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         }
         checkpoint.extend(r.parties.late(now, &at));
         let known: Vec<u8> = coop.peers.keys().copied().collect();
-        r.parties.prune(&known);
+        r.parties.prune(now, &known);
         // A guest heard coming into a place with a weapon check: the host says whether it hands
         // over at the door. With the host's player elsewhere it does; where the host's player
         // is, the host's choice carries: its greeting still playing takes the guest with the
@@ -838,7 +838,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             for container in containers {
                 // Taken by the party this frame (the check itself, or its greeting's window).
                 let party_took = checkpoint.iter().any(|(to, e)| *to == id && matches!(e, Effect::Checkpoint { container: c, back: false, .. } if *c == container));
-                let call = super::checkpoint::door_call(how, r.parties.host_checked(container), party_took);
+                let call = super::checkpoint::door_call(how, how == super::checkpoint::Door::HostThere && g.coop_host_checked(FormId(container)), party_took);
                 info!("co-op: player {} enters {} with a weapon check ({}): {}", id + 1, FormId(cell), FormId(container), call.says());
                 if call.sends() {
                     r.effects_sent += 1;
