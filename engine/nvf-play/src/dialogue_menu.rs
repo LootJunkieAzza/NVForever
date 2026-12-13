@@ -983,6 +983,10 @@ fn draw(
 }
 
 #[cfg(test)]
+#[path = "dialogue_menu_selection_tests.rs"]
+mod selection_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
