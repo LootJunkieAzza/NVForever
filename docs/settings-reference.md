@@ -840,7 +840,8 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
   the sharpest upscaled look, for 1440p and 4K. Balanced: more speed with little visible
   loss. Performance: the highest frame rate, for 4K or heavy scenes. Ultra Performance: for
   very high resolutions only. Takes effect at once. With Upscaler Off there is nothing to
-  set.
+  set. With Bilinear the steps are FSR's sizes, stretched rather than rebuilt, and Native AA
+  draws at full size.
 - Command-line switches: `--upscaler-quality`, `--upscaler`, `--fsr`
 - More: docs/design/fsr-upscaling.md, docs/design/dlss-upscaling.md, docs/design/sgsr2-upscaling.md
 - Registered in `engine/nvforever/src/settings.rs`

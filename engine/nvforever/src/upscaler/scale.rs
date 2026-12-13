@@ -10,17 +10,18 @@
 //!   (`fsr::FsrQuality::render_size`: Quality 1.5, Balanced 1.7, Performance 2, Ultra
 //!   Performance 3 on each side; Native AA draws at the window's size, nothing to stretch).
 //!   [design: the issue asks for the FSR steps, so the mode row means the same for every choice]
-//! - **macOS full screen below the display's size** (`window_mode.rs`): on macOS a full-screen resolution
-//! below the display's own used to switch the display's video mode (exclusive full screen),
-//! which drops the whole desktop to that mode and, when the mode's aspect is not the
-//! display's (1920x1080 on a 3440x1440 ultrawide), shows the game as a box in the middle.
-//! There, the window stays borderless at the display's size and the chosen resolution
-//! becomes this render scale instead ([`RenderScaleWanted`]).
+//! - **macOS full screen below the display's size** (`window_mode.rs`): on macOS a
+//!   full-screen resolution below the display's own used to switch the display's video mode
+//!   (exclusive full screen), which drops the whole desktop to that mode and, when the mode's
+//!   aspect is not the display's (1920x1080 on a 3440x1440 ultrawide), shows the game as a box
+//!   in the middle. There, the window stays borderless at the display's size and the chosen
+//!   resolution becomes this render scale instead ([`RenderScaleWanted`]).
 //!
 //! It runs on the temporal upscalers' common preparation (`prep.rs`: the render-size
-//! override, the resolution uniform, the expanded depth) as [`UpscaleSettings::Scale`], and
-//! its pass is the common spatial fallback (`prep::Pipelines::fallback`). A temporal
-//! upscaler, when one is on, wins: it already draws below the window's size.
+//! override, the resolution uniform, the expanded depth) as [`UpscaleSettings::Bilinear`] or
+//! [`UpscaleSettings::Scale`], and its pass is the common spatial fallback
+//! (`prep::Pipelines::fallback`). A temporal upscaler, or Bilinear, when one is on, wins over
+//! the macOS scale: it already draws below the window's size.
 
 use bevy::camera::Hdr;
 use bevy::core_pipeline::{prepass::ViewPrepassTextures, Core3d, Core3dSystems};
