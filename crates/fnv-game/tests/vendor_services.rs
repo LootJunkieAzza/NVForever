@@ -143,11 +143,14 @@ fn plugin_bytes() -> Vec<u8> {
     let ammo = record(b"AMMO", BULLETS, &[sub(b"EDID", z("Bullets"))]);
     let misc = record(b"MISC", JUNK, &[sub(b"EDID", z("Junk"))]);
     let key = record(b"KEYM", DOOR_KEY, &[sub(b"EDID", z("DoorKey")), sub(b"DATA", [25i32.to_le_bytes(), 0f32.to_le_bytes()].concat())]);
+    // fDyingTimer at 0, no dying time; the dying test sets FalloutNV.esm's 2.
+    let gmst = record(b"GMST", 0x880, &[sub(b"EDID", z("fDyingTimer")), sub(b"DATA", 0f32.to_le_bytes().to_vec())]);
     let refs = [placed(R_BARKEEP, "BarkeepRef", N_BARKEEP), placed(R_TRADER, "TraderRef", N_TRADER), placed(R_SPAWN, "SpawnRef", N_SPAWN)].concat();
     let cell = [record(b"CELL", CELL, &[sub(b"EDID", z("Bar"))]), group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 9, &refs))].concat();
     [
         tes4(),
         top(b"GLOB", &globs),
+        top(b"GMST", &gmst),
         top(b"CLAS", &clas),
         top(b"NPC_", &npcs),
         top(b"PACK", &packs),
