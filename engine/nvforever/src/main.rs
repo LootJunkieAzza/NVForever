@@ -62,6 +62,7 @@ mod codemod_world_sim;
 mod codemod_gltf;
 mod codemod_content;
 mod codemod_hud;
+mod codemod_probe;
 mod codemod_projectiles;
 mod codemod_vfx;
 mod codemod_vehicles;
