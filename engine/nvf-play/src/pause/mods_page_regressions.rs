@@ -287,15 +287,21 @@ fn files(mcm: bool) -> MemSource {
     }
 }
 
+/// The menu files loaded into `g`, as `crate::tiles::MenuFiles::load` does at the start
+/// and again after a load.
+fn load_files(g: &mut fnv_game::Game<'_>, mcm_files: bool) {
+    let src = files(mcm_files);
+    let paths = src.files.keys().cloned().collect::<Vec<_>>();
+    ui_loading::load(g, Box::new(src), paths);
+}
+
 /// A new game over the stand-in load order, its menu files loaded.
 fn new_game(mcm_files: bool) -> ScriptState {
     let mut state = ScriptState::over_plugins(&plugins());
     let g = &mut state.rt.as_mut().unwrap().game;
     g.cfg.frame_seconds = 1.0 / 60.0;
     g.new_game();
-    let src = files(mcm_files);
-    let paths = src.files.keys().cloned().collect::<Vec<_>>();
-    ui_loading::load(g, Box::new(src), paths);
+    load_files(g, mcm_files);
     state
 }
 
@@ -318,13 +324,16 @@ fn played(mcm_files: bool) -> ScriptState {
 }
 
 /// A run that begins in `save`: a fresh game, the start menu's frames, then the save read
-/// over it with its repairs (`Runtime::restore_save`), the order `crate::script` keeps.
+/// over it with its repairs (`Runtime::restore_save`) and the menu files loaded again, the
+/// order `crate::script` keeps.
 fn loaded(save: GameSnapshot) -> ScriptState {
     let mut state = new_game(true);
     let mut sim = sim(&state);
     let rt = state.rt.as_mut().unwrap();
     with_world(rt, &mut sim, crate::script::start_menu_frames);
     rt.restore_save(&mut sim, save).unwrap();
+    rt.game.cfg.frame_seconds = 1.0 / 60.0;
+    load_files(&mut rt.game, true);
     state
 }
 
