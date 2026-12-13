@@ -592,7 +592,9 @@ pub mod more_flag {
     /// A guest not yet in its place in the session: welcomed, its trip beside the host not
     /// over. Its place is still its own save's (or where it stood before it joined again);
     /// the host does not take it for a coming in (a casino's door check) until this is off.
-    pub const JOINING: u8 = 0x40;
+    /// 0x80: 0x20 is left to the loading state of the map heads change (#5393) and 0x40 to
+    /// the held block of the block and stagger change (#6409).
+    pub const JOINING: u8 = 0x80;
 }
 
 impl PlayerState {
