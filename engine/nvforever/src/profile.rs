@@ -349,6 +349,9 @@ impl Plugin for ProfilePlugin {
         );
         // The particle builds count into it when it is there (`profile particles:`).
         app.insert_resource(ParticleCull { every, ..default() }).add_systems(Last, report_particles);
+        // #7558: the lamp, room probe and ray-traced shadow setup counters.
+        crate::lamp_probe::enable();
+        app.insert_resource(LampWindow { every, ..default() }).add_systems(Last, report_lamps);
         if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
             render.add_systems(bevy::render::Render, pipeline_counts.in_set(bevy::render::RenderSystems::Render));
             render.add_systems(bevy::render::Render, (move |mut last: Local<Option<Instant>>, shadow: Res<ViewBinnedRenderPhases<bevy::pbr::Shadow>>, opaque: Res<ViewBinnedRenderPhases<Opaque3d>>, mask: Res<ViewBinnedRenderPhases<AlphaMask3d>>, prepass: Res<ViewBinnedRenderPhases<Opaque3dPrepass>>, mask_prepass: Res<ViewBinnedRenderPhases<AlphaMask3dPrepass>>, transparent: Res<bevy::render::render_phase::ViewSortedRenderPhases<bevy::core_pipeline::core_3d::Transparent3d>>| {
@@ -520,6 +523,55 @@ fn report_particles(time: Res<Time<Real>>, mut c: ResMut<ParticleCull>) {
     }
     info!("{}", particles_line(c.frames, c.published, c.culled));
     *c = ParticleCull { every: c.every, ..default() };
+}
+
+/// The window of `profile lamps:` (#7558).
+#[derive(Resource, Default)]
+struct LampWindow {
+    every: f32,
+    since: f32,
+    frames: u32,
+}
+
+/// `profile lamps:` every `NVF_PLAY_TEST_PROFILE` real seconds, per frame: the fixture
+/// search (`soften` runs on Quality, runs after new fixtures, lamps, searches, fixtures
+/// visited, matches, fixtures present, ms), the room probes (input passes, refills, discards,
+/// lamps looked at, reach ms, inputs ms), the room split (classifications, runs in and out,
+/// merge ms) and the shadow slot list (rebuilds, changes, slots).
+fn report_lamps(time: Res<Time<Real>>, mut w: ResMut<LampWindow>) {
+    w.since += time.delta_secs();
+    w.frames += 1;
+    if w.since < w.every {
+        return;
+    }
+    let c = crate::lamp_probe::take();
+    let per = |n: u64| n as f64 / f64::from(w.frames.max(1));
+    info!(
+        "profile lamps: {} frames; per frame: fixtures {:.3} runs ({:.3} after new fixtures), {:.2} lamps, {:.3} searches, {:.1} visits, {:.3} matched, {:.1} present, {:.4} ms; room probes {:.3} passes, {:.3} refills, {:.3} discarded, {:.1} lamps, reach {:.5} ms, inputs {:.5} ms; split {:.4} classes, {:.1} runs in, {:.1} out, {:.5} ms; slots {:.2} rebuilds, {:.4} changes, {:.2} lamps",
+        w.frames,
+        per(c[0]),
+        per(c[1]),
+        per(c[2]),
+        per(c[3]),
+        per(c[4]),
+        per(c[5]),
+        per(c[6]),
+        per(c[7]) / 1e6,
+        per(c[8]),
+        per(c[9]),
+        per(c[10]),
+        per(c[11]),
+        per(c[12]) / 1e6,
+        per(c[13]) / 1e6,
+        per(c[14]),
+        per(c[15]),
+        per(c[16]),
+        per(c[17]) / 1e6,
+        per(c[18]),
+        per(c[19]),
+        per(c[20])
+    );
+    *w = LampWindow { every: w.every, ..default() };
 }
 
 /// The changed (modified) meshes and game materials of a window, by the source holding
