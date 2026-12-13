@@ -568,14 +568,3 @@ fn heal_rate_derives_from_endurance_tiers_and_gmsts() {
         assert_eq!(get(&mut g_base, PLAYER, av::HEAL_RATE), expected, "current HealRate with fAVDHealRateBase at END {end}");
     }
 }
-
-#[test]
-fn melee_damage_is_rounded_down_to_whole_points() {
-    // #4363: GetAV MeleeDamage at Strength 3 reads 1.0, not 0.5 × 3 = 1.5.
-    let f = fixture();
-    let mut g = game(&f);
-    for (strength, want) in (1..=10).zip([0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 5.0]) {
-        call(&mut g, SET, CREA_REF, &[code(av::STRENGTH), n(f64::from(strength))]);
-        assert_eq!(get(&mut g, CREA_REF, av::MELEE_DAMAGE), want, "Strength {strength}");
-    }
-}

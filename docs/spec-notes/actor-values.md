@@ -165,18 +165,19 @@ Settings]. A tagged skill gains `fAVDTagSkillBonus` (15) [documented].
 - CREA DATA "Combat Skill" is the creature's Guns, Big Guns, Energy Weapons, Explosives
   and Melee Weapons [documented: Stats Tab - Creatures, "used for the matching skill"
   of a creature with a weapon], and its Unarmed as well: `CrRadroach` (Combat Skill 25,
-  Stealth Skill 0) reads Guns, Melee Weapons and Unarmed 25 [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy, read-only `PrintToConsole` probes `w6d7_04_npc_and_creature_skills_offsets_and_ai_avs` and `w6d7p2_05b_healrate_all_end_and_melee_dmg_odd_str`; zero DLL, PDB, or third-party source consulted; reported in #4365]:
+  Stealth Skill 0) reads Guns, Melee Weapons and Unarmed 25 [hypothesis: reported in #4365 from probes no catalog in the repository holds yet; as reported: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy, read-only `PrintToConsole` probes `w6d7_04_npc_and_creature_skills_offsets_and_ai_avs` and `w6d7p2_05b_healrate_all_end_and_melee_dmg_odd_str`; zero DLL, PDB, or third-party source consulted; reported in #4365]:
 
   ```text
   PROBE|w6d7_04_npc_and_creature_skills_offsets_and_ai_avs|npc(gun=31.0->31.0/31.0,bg=12.0,srv=12.0,ai=1/2/1)|cre(gun=25.0,mel=25.0,una=25.0->25.0/30.0,ai=0/1)
   PROBE|w6d7p2_05b_healrate_all_end_and_melee_dmg_odd_str|hr(5..10=5.0,10.0,10.0,10.0,10.0,10.0)|md(1,3,5,6,7,9,10=2.00,3.00,4.00,4.00,5.00,5.00,5.00)|cre(e=3,l=1,g=25.0,u=25.0,snk=0.0,sci=0.0)
   ```
   The second line's `md(…)` part (2 to 5 for Strength 1 to 10) is not the base value
-  of §4 and is not explained here [hypothesis: a value with modifiers].
-- "Stealth Skill" is its Sneak [observed: the radroach's 0 reads Sneak 0, above; every
-  creature of FalloutNV.esm has 50, observed]. "Magic Skill" (50 everywhere) is not used.
-- The other skills are 0, not the formula: the radroach reads Science 0 [observed,
-  above; hypothesis: the other non-combat skills alike]. Before #4365 they came from
+  of §4 and is not explained here [hypothesis: a value with modifiers]; observer check
+  4363-melee-damage-rounding asks for it again.
+- "Stealth Skill" is its Sneak [hypothesis from the field name and the radroach's
+  reported Sneak 0 above; every creature of FalloutNV.esm has 50, observed]. "Magic Skill" (50 everywhere) is not used.
+- The other skills are 0, not the formula: the radroach reads Science 0 [hypothesis:
+  the report above; the other non-combat skills alike]. Before #4365 they came from
   the formula and the creature's attributes.
 
 ### 3.4 The player
@@ -195,7 +196,7 @@ Settings]. A tagged skill gains `fAVDTagSkillBonus` (15) [documented].
 | 14 | Critical Chance | `fAVDCritLuckBase` (0) + `fAVDCritLuckMult` (1) × Luck | [documented: Critical Hit Chance Formula] |
 | 15 | Heal Rate | `fAVDHealRateBase` (0) + `fAVDHealRateEndurance<6..10>Bonus` (0 for END 1–5; 5 for END 6–8; 10 for END 9–10) | values [observed: `FalloutNV.esm` holds `fAVDHealRateEndurance6Bonus` to `…10Bonus` (5, 5, 5, 10, 10)]; `fAVDHealRateBase` [documented: Complete_List_of_GameSettings]; the form [hypothesis] |
 | 16 | Health | the maximum health of combat-rules.md §9 | as there |
-| 17 | Melee Damage | `fAVDMeleeDamageStrengthMult` (0.5) × (`fAVDMeleeDamageStrengthOffset` (0) + Strength), rounded down | the form [documented: Weapon Damage Formula]; rounded down: Strength 3 reads 1.0 (`md(3.0->d=1.0,…)`, `w6d7_05_derived_stats_damaged_special_and_heal_rate`, #4363) [observed: same session and setup as the GetArmorRating note at the end]; down at every other Strength [hypothesis] |
+| 17 | Melee Damage | `fAVDMeleeDamageStrengthMult` (0.5) × (`fAVDMeleeDamageStrengthOffset` (0) + Strength) | [documented: Weapon Damage Formula]; not rounded: #4363 reports Strength 3 reading 1.0, but its probe line reads two ways and a second probe fits neither, so whether the original rounds is observer check 4363-melee-damage-rounding [hypothesis] |
 | 56 | Unarmed Damage | `fAVDUnarmedDamageBase` (0.5) + `fAVDUnarmedDamageMult` (0.05) × Unarmed | [documented: Weapon Damage Formula] |
 | 19 | Poison Resistance | (Endurance − 1) × 5 | "derived from Endurance" [documented: Stats Tab - NPC]; the figures [documented: the Fallout Wiki's derived statistics table, END × 5 − 5; no setting in the masters] |
 | 20 | Rad Resistance | (Endurance − 1) × 2 | as Poison Resistance (the table: END × 2 − 2) |
@@ -328,7 +329,7 @@ PROBE|w6d6p2_10_armor_rating_condition_and_nerve|cl(dt=20.0,ar=10)|100(ar=0.00,d
 
 With one worn piece set to DR 10 (`SetArmorAR 1000`), `GetArmorRating` reads the same as
 `GetAV DamageResist`: 10.00 at full condition, 25.00 after `ModAV DamageResist 15`, and
-8.00 at 25 % condition [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy, read-only `PrintToConsole` probe `w6d6p3_10b_armor_rating_dr1000`; zero DLL, PDB, or third-party source consulted; reported in #4331]:
+8.00 at 25 % condition [hypothesis: reported in #4331 from a probe no catalog in the repository holds yet; as reported: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy, read-only `PrintToConsole` probe `w6d6p3_10b_armor_rating_dr1000`; zero DLL, PDB, or third-party source consulted; reported in #4331]:
 
 ```text
 PROBE|w6d6p3_10b_armor_rating_dr1000|getAR=1000.0|100(ar=10.00,dr=10.00)|+mod15(ar=25.00,dr=25.00)|25(ar=8.00,dr=8.00)
@@ -336,9 +337,12 @@ PROBE|w6d6p3_10b_armor_rating_dr1000|getAR=1000.0|100(ar=10.00,dr=10.00)|+mod15(
 
 NVForever (`functions::fighting::get_armor_rating`): each worn piece's DR times its
 condition's share (`Game::armor_condition_mult`; 25 % gives 10 × 0.75 = 7.5), plus the
-Damage Resistance actor value, rounded to the nearest whole number [observed for the 7.5
-→ 8 case; hypothesis: nearest at other conditions]. The combat AI's armour rating
+Damage Resistance actor value, rounded to the nearest whole number [hypothesis: the
+reported 7.5 → 8 case; rounding up fits it too]. The combat AI's armour rating
 (`Game::armour_rating`) reads the same condition-scaled sum [design]. In the same session
 #4363's probe `w6d7_05_derived_stats_damaged_special_and_heal_rate` printed
-`md(3.0->d=1.0,m=4.0,t=4.0,rT=16.0)` (Melee Damage, §4). Not yet followed: that
+`md(3.0->d=1.0,m=4.0,t=4.0,rT=16.0)` (Melee Damage, §4): read either as Strength 3
+giving 1.0 or as Melee Damage 3.0 becoming 1.0 after Strength is damaged, the line's
+other parts using the same `before->after` form (observer check
+4363-melee-damage-rounding). Not yet followed: that
 `GetAV DamageResist` itself counts worn armour (the table in §4 still says the armour stays outside the actor value).

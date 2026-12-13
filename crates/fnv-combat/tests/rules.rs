@@ -1991,11 +1991,3 @@ fn split_beam_applies_30_percent_damage_bonus_after_additive_damage_mods() {
     // (22 + 3) * 1.3 / 3 = 10.8333 per beam (32.50 total across 3 beams).
     assert!((d_both.dealt * 3.0 - 32.5).abs() < 1e-3);
 }
-
-#[test]
-fn melee_damage_av_is_rounded_down_to_whole_points() {
-    // #4363: GetAV MeleeDamage at Strength 3 reads 1, not 0.5 × 3 = 1.5.
-    let r = Rules::defaults();
-    let got: Vec<f32> = (1..=10).map(|s| damage::melee_damage_av(&r, s as f32)).collect();
-    assert_eq!(got, [0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 5.0]);
-}

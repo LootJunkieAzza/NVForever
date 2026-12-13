@@ -505,8 +505,9 @@ fn worn_armour_counts_in_combat_strength() {
 
 #[test]
 fn get_armor_rating_counts_armour_condition_and_the_damage_resist_actor_value() {
-    // #4331 (`w6d6p3_10b_armor_rating_dr1000`): a DR 10 piece reads 10 at full condition,
-    // 25 after `ModAV DamageResist 15`, and 8 at 25 % condition (10 × 0.75 = 7.5, rounded).
+    // #4331 (reported from the uncommitted probe `w6d6p3_10b_armor_rating_dr1000`): a DR
+    // 10 piece reads 10 at full condition, 25 after `ModAV DamageResist 15`, and 8 at
+    // 25 % condition (10 × 0.75 = 7.5, rounded).
     let f = fixture();
     let mut g = game(&f);
     q(&mut g, "SetArmorArmorRating 1000 TestArmorA\nplayer.AddItemHealthPercent TestArmorA 1 1.0\nplayer.EquipItem TestArmorA");

@@ -162,8 +162,8 @@ pub fn capped(code: u16, v: f64) -> f64 {
 /// The skills a creature's Combat Skill stands for [documented: GECK wiki Stats Tab -
 /// Creatures, "Small Guns, Big Guns, Energy Weapons, Explosives, Melee Weapons"], and
 /// Unarmed too: `CrRadroach` (Combat Skill 25) reads Unarmed 25 beside Guns and Melee
-/// Weapons [observed: #4365, `w6d7_04_npc_and_creature_skills_offsets_and_ai_avs`,
-/// docs/spec-notes/actor-values.md].
+/// Weapons [hypothesis: reported in #4365 from an uncommitted probe,
+/// `w6d7_04_npc_and_creature_skills_offsets_and_ai_avs`; docs/spec-notes/actor-values.md].
 const CREATURE_COMBAT_SKILLS: [u16; 6] = [BIG_GUNS, ENERGY_WEAPONS, EXPLOSIVES, MELEE_WEAPONS, GUNS, UNARMED];
 
 /// Actor base configuration flags (`ACBS/flags`, `u32` bitmask)
@@ -496,9 +496,9 @@ impl<'a> Game<'a> {
             return v as f64;
         }
         // A creature's other skills are 0, not the attribute formula: `CrRadroach`
-        // (Stealth Skill 0) reads Sneak 0 and Science 0 [observed: #4365,
-        // `w6d7p2_05b_healrate_all_end_and_melee_dmg_odd_str`; hypothesis: the other
-        // non-combat skills alike].
+        // (Stealth Skill 0) reads Sneak 0 and Science 0 [hypothesis: reported in #4365
+        // from an uncommitted probe, `w6d7p2_05b_healrate_all_end_and_melee_dmg_odd_str`;
+        // the other non-combat skills alike].
         if creature.is_some() {
             return 0.0;
         }
@@ -561,12 +561,10 @@ impl<'a> Game<'a> {
                 };
                 setting(self, "fAVDHealRateBase", 0.0) + bonus
             }
-            // [documented: GECK wiki Weapon Damage Formula], rounded down to a whole point:
-            // Strength 3 reads 1.0, not 1.5 [observed: #4363,
-            // `w6d7_05_derived_stats_damaged_special_and_heal_rate`; hypothesis: down at
-            // every Strength, docs/spec-notes/actor-values.md].
+            // [documented: GECK wiki Weapon Damage Formula.] Not rounded: whether the
+            // original rounds it down is observer check 4363-melee-damage-rounding.
             MELEE_DAMAGE => {
-                (setting(self, "fAVDMeleeDamageStrengthMult", 0.5) * (setting(self, "fAVDMeleeDamageStrengthOffset", 0.0) + self.formula_input(r, STRENGTH))).floor()
+                setting(self, "fAVDMeleeDamageStrengthMult", 0.5) * (setting(self, "fAVDMeleeDamageStrengthOffset", 0.0) + self.formula_input(r, STRENGTH))
             }
             UNARMED_DAMAGE => setting(self, "fAVDUnarmedDamageBase", 0.5) + setting(self, "fAVDUnarmedDamageMult", 0.05) * self.formula_input(r, UNARMED),
             // [documented: GECK wiki Stats Tab - NPC, both derive from Endurance;

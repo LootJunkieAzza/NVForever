@@ -249,11 +249,12 @@ pub fn get_killing_blow_limb(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value
 /// equipped [documented: catalogue summary]: the sum of the equipped ARMO's DNAM DR
 /// (stored × 100, [documented: xEdit wbDiv(100)]), each piece scaled by its condition
 /// (`Game::armour_rating`), plus the actor's Damage Resistance actor value, so a
-/// `ModAV DamageResist` counts [observed: #4331, `w6d6p3_10b_armor_rating_dr1000`:
-/// a DR 10 piece reads 10.00 at full condition, 25.00 after `ModAV DamageResist 15`,
-/// 8.00 at 25 % condition; docs/spec-notes/actor-values.md]. The result is a whole
-/// number, rounded to the nearest (the 25 % case's 7.5 reads 8) [observed for that
-/// case; hypothesis: nearest elsewhere too]. New Vegas armour protects by its DT, and
+/// `ModAV DamageResist` counts [hypothesis: reported in #4331 from an uncommitted
+/// probe, `w6d6p3_10b_armor_rating_dr1000`: a DR 10 piece reads 10.00 at full
+/// condition, 25.00 after `ModAV DamageResist 15`, 8.00 at 25 % condition;
+/// docs/spec-notes/actor-values.md]. The result is a whole number, rounded to the
+/// nearest (the 25 % case's 7.5 reads 8) [hypothesis: the same report; rounding up
+/// fits it too]. New Vegas armour protects by its DT, and
 /// most armour has DR 0 [observed: `fnvtool esm decode`]; the one shipped use scales
 /// the target's rating by 0.15 (FalloutNV.esm `SCPT 0x0011D9EF`) [observed]. Equipped
 /// is the world's equipped flags.
