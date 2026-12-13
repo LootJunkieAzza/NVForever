@@ -72,6 +72,8 @@ mod common;
 #[cfg(test)]
 mod faction_modifier_tests;
 #[cfg(test)]
+mod settings_change_tests;
+#[cfg(test)]
 mod extender_ctda_tests;
 #[cfg(test)]
 mod base_functions_tests;
@@ -94,6 +96,7 @@ pub mod drivables;
 pub mod coverage;
 pub mod connections;
 pub mod crafting;
+pub mod creature_weapons;
 pub mod crime;
 pub mod data;
 pub mod yui_ini;

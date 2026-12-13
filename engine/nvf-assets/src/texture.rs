@@ -74,6 +74,9 @@ struct DecodedTexture {
     /// The file's own format, before any decode on the CPU (`None`: not decoded from a DDS
     /// file here). An authored `_p` is judged by it (`crate::authored::note_source`).
     source: Option<Format>,
+    /// The file's own top level (width, height), before the texture size setting left levels
+    /// out ([`mip_skip`]): what an authored `_p` is judged by (`crate::authored::note_source`).
+    file_size: (u32, u32),
     /// Levels in the file, and the file's index of the image's largest level (the levels
     /// above it left out); 0 and 0 for an image not decoded from a flat DDS file here.
     file_levels: u32,
@@ -86,7 +89,8 @@ struct DecodedTexture {
 impl From<Image> for DecodedTexture {
     fn from(image: Image) -> Self {
         let lacks_alpha = crate::nif_spawn::format_lacks_alpha(image.texture_descriptor.format);
-        Self { image, lacks_alpha, srgb_code: false, source: None, file_levels: 0, top_level: 0, residency: None }
+        let size = image.texture_descriptor.size;
+        Self { image, lacks_alpha, srgb_code: false, source: None, file_size: (size.width, size.height), file_levels: 0, top_level: 0, residency: None }
     }
 }
 
@@ -222,8 +226,59 @@ struct WorkerTexture {
 /// Seconds a worker texture's entry stays after its image went into the store.
 const WORKER_KEEP_SECS: f64 = 30.0;
 
-/// The textures the cache holds, with their formats, as a worker thread sees them.
-pub type TextureSnapshot = HashMap<(String, TextureUsage), CachedTexture>;
+/// The worker entries' copies of each handle, by image.
+fn worker_copies(entries: &HashMap<(String, TextureUsage), WorkerTexture>) -> HashMap<AssetId<Image>, usize> {
+    let mut n = HashMap::new();
+    for w in entries.values() {
+        *n.entry(w.handle.id()).or_insert(0) += 1;
+    }
+    n
+}
+
+/// The textures the cache holds, with their formats, as a worker thread sees them. It
+/// holds no strong handle: a running read-ahead or warm task keeps its snapshot for as
+/// long as it runs, and strong copies there made every cached texture look in use to the
+/// release sweep, the GPU ledger and a travel trim (release.rs, #5439). A worker takes a
+/// strong handle ([`Self::get`]) only while the cache (or a material) still holds the
+/// texture; one let go of since is not in the snapshot any more, and the worker decodes it
+/// again as it would a texture never cached.
+#[derive(Default)]
+pub struct TextureSnapshot(HashMap<(String, TextureUsage), SnapshotTexture>);
+
+/// One texture of a [`TextureSnapshot`]: its handle's weak side, its format and whether it
+/// lacks a specular alpha.
+struct SnapshotTexture {
+    handle: std::sync::Weak<bevy::asset::StrongHandle>,
+    format: TextureFormat,
+    lacks_alpha: bool,
+}
+
+impl TextureSnapshot {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The texture under `key` with a strong handle, its format and whether it lacks a
+    /// specular alpha, while something still holds it.
+    pub fn get(&self, key: &(String, TextureUsage)) -> Option<(Handle<Image>, TextureFormat, bool)> {
+        let t = self.0.get(key)?;
+        Some((Handle::Strong(t.handle.upgrade()?), t.format, t.lacks_alpha))
+    }
+
+    /// Whether the texture under `key` is in the snapshot and still held.
+    pub fn contains_key(&self, key: &(String, TextureUsage)) -> bool {
+        self.0.get(key).is_some_and(|t| t.handle.strong_count() > 0)
+    }
+
+    /// The textures in the snapshot (held or not).
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
 
 /// A texture for a worker thread: from the cache's list, from another worker, or read and
 /// decoded here under a handle reserved from `images` (the image store's handle provider).
@@ -266,7 +321,7 @@ fn worker_texture_key(
     // Before the list is looked in: a request outside a world model pins the texture.
     let stream = workers.stream_request(&key.0, key.1);
     if let Some(found) = cached.get(&key) {
-        return Some(found.clone());
+        return Some(found);
     }
     let usage = key.1;
     workers.load_once(key, images, |key_path| {
@@ -274,8 +329,8 @@ fn worker_texture_key(
         let mut decoded = load_file_as(data, path, cube, usage, bc_supported, None, mip_skip(), stream)?;
         decoded.image.texture_descriptor.label = Some(folder_label(path));
         crate::authored::srgb_warning(&workers.authored, path, usage, decoded.srgb_code);
-        let size = decoded.image.texture_descriptor.size;
-        crate::authored::note_source(&workers.authored, path, decoded.source, (size.width, size.height));
+        // The file's own size, not the one left after the texture size setting.
+        crate::authored::note_source(&workers.authored, path, decoded.source, decoded.file_size);
         Ok(decoded)
     })
 }
@@ -356,7 +411,8 @@ impl TextureWarmer {
             match crate::guard::guarded(|| alpha_height_image(&bytes)) {
                 Ok(Some(mut image)) => {
                     image.texture_descriptor.label = Some(folder_label(path));
-                    Ok(DecodedTexture { image, lacks_alpha: true, srgb_code: false, source: None, file_levels: 0, top_level: 0, residency: None })
+                    let size = image.texture_descriptor.size;
+                    Ok(DecodedTexture { image, lacks_alpha: true, srgb_code: false, source: None, file_size: (size.width, size.height), file_levels: 0, top_level: 0, residency: None })
                 }
                 Ok(None) => Err(String::new()),
                 Err(e) => Err(e),
@@ -605,10 +661,20 @@ const MIP_SKIP_MIN_LEVELS: u32 = 3;
 
 /// How many of its largest levels a texture of `levels` levels leaves out when `requested`
 /// are asked for: as many as leave [`MIP_SKIP_MIN_LEVELS`] levels and a largest level of at
-/// least [`MIP_SKIP_MIN_SIDE`] on its longer side.
-fn skip_levels(width: u32, height: u32, levels: u32, requested: u8) -> usize {
+/// least [`MIP_SKIP_MIN_SIDE`] on its longer side. With `blocks` (a block-compressed file the
+/// GPU takes as blocks at full size), also only as many as leave the new largest level on the
+/// 4-texel block grid (at least 4 and a multiple of 4 on both sides). [design: a level off the
+/// grid would go up decoded on the CPU, larger than the full-size blocks, or for BC7 not at
+/// all (#3780)]
+fn skip_levels(width: u32, height: u32, levels: u32, requested: u8, blocks: bool) -> usize {
+    let off_grid = |skip: u32| {
+        let (w, h) = (width >> skip, height >> skip);
+        w < 4 || h < 4 || !w.is_multiple_of(4) || !h.is_multiple_of(4)
+    };
     let mut skip = u32::from(requested.min(2));
-    while skip > 0 && (levels.saturating_sub(skip) < MIP_SKIP_MIN_LEVELS || (width.max(height) >> skip) < MIP_SKIP_MIN_SIDE) {
+    while skip > 0
+        && (levels.saturating_sub(skip) < MIP_SKIP_MIN_LEVELS || (width.max(height) >> skip) < MIP_SKIP_MIN_SIDE || (blocks && off_grid(skip)))
+    {
         skip -= 1;
     }
     skip as usize
@@ -631,10 +697,11 @@ enum LevelsOut {
 }
 
 impl LevelsOut {
-    /// The count for a texture of `width` × `height` with `levels` levels.
-    fn count(self, width: u32, height: u32, levels: u32) -> usize {
+    /// The count for a texture of `width` × `height` with `levels` levels; `blocks`: it stays
+    /// on the block grid ([`on_block_grid`], [`skip_levels`]).
+    fn count(self, width: u32, height: u32, levels: u32, blocks: bool) -> usize {
         match self {
-            LevelsOut::Setting(requested) => skip_levels(width, height, levels, requested),
+            LevelsOut::Setting(requested) => skip_levels(width, height, levels, requested, blocks),
             LevelsOut::Exact(n) => n as usize,
             LevelsOut::Start(floor) => stream_start_level(u32::from(floor), levels).map_or_else(|| skip_levels(width, height, levels, floor), |l| l as usize),
         }
@@ -717,6 +784,14 @@ fn dds_image_levels(bytes: &[u8], usage: TextureUsage, bc_supported: bool, top_o
     decode_levels(&dds.tail(0), usage, bc_supported, top_only, out)
 }
 
+/// Whether a flat texture stays on the block grid when levels are left out
+/// ([`skip_levels`]): a block file the GPU takes as blocks at full size (its top level's
+/// sides multiples of 4). The whole read and the read in part ([`read_kept_levels`]) ask the
+/// same, so both keep the same levels.
+fn on_block_grid(header: &DdsHeader, format: Format, bc_supported: bool) -> bool {
+    let (w, h) = (header.width, header.height);
+    bc_supported && format.block_bytes().is_some() && w >= 4 && h >= 4 && w.is_multiple_of(4) && h.is_multiple_of(4)
+}
 /// The image of a flat texture's levels in role `usage`: `t` holds the file's levels from
 /// `t.first` down, all of them for a whole read ([`Dds::tail`] of 0) and the ones the Texture
 /// size setting keeps for a read in part ([`read_kept_levels`]); the same levels give the
@@ -739,9 +814,13 @@ fn decode_levels(t: &DdsLevels, usage: TextureUsage, bc_supported: bool, top_onl
     if let Some(why) = fnv_dds::loader_refusal(&t.header, t.format, usage.loader_usage(), bc_supported) {
         return Err(why);
     }
+    // A block file the GPU takes as blocks at full size stays on the block grid when levels
+    // are left out (`skip_levels`): the same path, and never more memory than full size.
+    let (top_w, top_h) = (t.header.width, t.header.height);
+    let blocks = on_block_grid(&t.header, t.format, bc_supported);
     // A sheet of the largest level only never drops levels (#1439): the text layout needs
     // the file's own top level.
-    let skip = if top_only { 0 } else { out.count(t.header.width, t.header.height, file_levels) };
+    let skip = if top_only { 0 } else { out.count(top_w, top_h, file_levels, blocks) };
     if skip > 0 && skip >= file_levels as usize {
         return Err(format!("{skip} levels left out of a file of {file_levels}"));
     }
@@ -779,8 +858,12 @@ fn decode_levels(t: &DdsLevels, usage: TextureUsage, bc_supported: bool, top_onl
             }
         }
         // BC7 has no CPU decoder in the tree: it goes to the GPU as it is or not at all (off
-        // the grid or without BC support it was refused above).
+        // the grid or without BC support it was refused above; the guard holds the level
+        // uploaded, should one left out ever come off the grid).
         Format::Bc7 => {
+            if !aligned {
+                return Err(format!("BC7 needs sides that are multiples of 4 ({w}x{h}); it is not decoded on the CPU"));
+            }
             (if srgb { TextureFormat::Bc7RgbaUnormSrgb } else { TextureFormat::Bc7RgbaUnorm }, levels.concat())
         }
         // One channel: linear data only (a height or a mask), never a colour or a normal.
@@ -878,6 +961,7 @@ fn decode_levels(t: &DdsLevels, usage: TextureUsage, bc_supported: bool, top_onl
         lacks_alpha,
         srgb_code: t.header.srgb_hint() == Some(true),
         source: Some(t.format),
+        file_size: (top_w, top_h),
         file_levels,
         top_level: skip as u32,
         residency: None,
@@ -951,7 +1035,8 @@ fn decode(bytes: &[u8], cube: bool, usage: TextureUsage, bc_supported: bool, out
     if cube {
         dds_cube_image(bytes, usage == TextureUsage::Color, bc_supported).map(DecodedTexture::from)
     } else {
-        // The cache's flat textures are the ones the texture size setting shrinks (#3780).
+        // The cache's flat textures are the ones the texture size setting shrinks (#3780),
+        // but for the menus' pictures ([`load_file`]).
         crate::guard::guarded(|| dds_image_levels(bytes, usage, bc_supported, false, out))
     }
 }
@@ -974,6 +1059,8 @@ fn load_file(data: &GameData, file: &str, cube: bool, usage: TextureUsage, bc_su
 #[allow(clippy::too_many_arguments)]
 fn load_file_as(data: &GameData, file: &str, cube: bool, usage: TextureUsage, bc_supported: bool, ahead: Option<Vec<u8>>, skip: u8, stream: bool) -> Result<DecodedTexture, String> {
     let stream = stream && !cube;
+    // The menus' pictures keep their full size ([`keeps_full_size`]).
+    let skip = if keeps_full_size(file) { 0 } else { skip };
     let out = if stream { LevelsOut::Start(skip) } else { LevelsOut::Setting(skip) };
     let mut decoded = load_levels(data, file, cube, usage, bc_supported, ahead, out, &mut ReadTimes::default())?;
     if !cube {
@@ -1090,7 +1177,7 @@ fn read_levels(data: &GameData, file: &str, usage: TextureUsage, bc_supported: b
         return fall_back(format!("{} faces", layout.levels.len()));
     };
     let header = &layout.header;
-    let kept = out.count(header.width, header.height, header.levels()) as u32;
+    let kept = out.count(header.width, header.height, header.levels(), on_block_grid(header, layout.format, bc_supported)) as u32;
     // A normal map's alpha is measured on a small level, which may lie above the levels kept
     // when one side is short (`alpha_unpainted`): it is read too, and not uploaded.
     let first = match usage {
@@ -1129,6 +1216,16 @@ fn read_levels(data: &GameData, file: &str, usage: TextureUsage, bc_supported: b
         }
         Err(e) => fall_back(e),
     }
+}
+
+/// Whether a texture the cache loads keeps every level whatever the texture size setting
+/// ([`mip_skip`]): a picture in an `interface` folder (`textures\interface\`, or a DLC's
+/// `textures\dlc04\interface\`), as the main menu, the loading screens and the credits draw
+/// them through the cache. [design: the row says menus keep full size (#3780); the base
+/// game's loading-screen pictures lie in such folders, docs/spec-notes/loading-screens.md;
+/// a mod's loading screen named elsewhere is cut like a world texture]
+fn keeps_full_size(path: &str) -> bool {
+    path.contains("\\interface\\")
 }
 
 /// Build a cube-map GPU image from DDS bytes: the six faces in the file's order (+X, -X,
@@ -1299,29 +1396,45 @@ impl TextureCache {
         self.map.values().chain(self.clamped.values()).flatten().map(|(h, ..)| h)
     }
 
+    /// The copies of each image's handle the worker list holds ([`WorkerTextures`], kept
+    /// `WORKER_KEEP_SECS` after the image went in): the cache's own beside its map's, so
+    /// neither the sweep nor the GPU ledger takes them for a holder.
+    pub fn worker_copies(&self) -> HashMap<AssetId<Image>, usize> {
+        worker_copies(&self.workers.entries.lock().expect("worker textures"))
+    }
+
     /// Drop the textures nothing has used for `keep.secs` ([`KeepLimits`](crate::release::KeepLimits)):
     /// counted from when the model or part that last held one went unused, where `hints`
     /// says (release.rs [`ImageHints`](crate::release::ImageHints)).
+    /// A travel trim's sweep (`keep` is [`TRIM`](crate::release::TRIM)) drops the worker
+    /// entries whose image went into the store whatever their age, and every sweep counts
+    /// the worker list's copies of a handle as the cache's own ([`Self::worker_copies`]).
     pub fn release(&mut self, idle: &mut crate::release::Unused<(String, TextureUsage, bool)>, hints: &crate::release::ImageHints, now: f64, keep: crate::release::KeepLimits) -> usize {
         use crate::release::held_beyond;
         let mut ids = HashMap::new();
-        let entries: Vec<_> = [(false, &self.map), (true, &self.clamped)]
+        let handles: Vec<_> = [(false, &self.map), (true, &self.clamped)]
             .into_iter()
             .flat_map(|(clamp, map)| map.iter().filter_map(move |((p, usage), h)| h.as_ref().map(|(h, _, _)| ((p.clone(), *usage, clamp), h))))
-            .map(|(k, h)| {
+            .inspect(|(k, h)| {
                 ids.insert(k.clone(), h.id());
-                (k, held_beyond(h, 1))
             })
             .collect();
         self.ahead.retain(|_, (_, at)| now - *at < AHEAD_KEEP_SECS);
         // A worker may lose the canonical-key race while its distinct handle is
         // still sampled by a material. Keep that handle discoverable only while
-        // an external owner holds it; canonical copies retain their usual grace.
+        // an external owner holds it; canonical copies retain their usual grace
+        // (none at a travel trim: the place left is gone, #5439).
         let canonical: std::collections::HashSet<_> = ids.values().copied().collect();
-        self.workers.entries.lock().expect("worker textures").retain(|_, w| {
-            w.stored_at.is_none_or(|t| now - t < WORKER_KEEP_SECS)
-                || (!canonical.contains(&w.handle.id()) && held_beyond(&w.handle, 1))
-        });
+        let worker_keep = if keep == crate::release::TRIM { 0.0 } else { WORKER_KEEP_SECS };
+        let copies = {
+            let mut workers = self.workers.entries.lock().expect("worker textures");
+            workers.retain(|_, w| {
+                w.stored_at.is_none_or(|t| now - t < worker_keep)
+                    || (!canonical.contains(&w.handle.id()) && held_beyond(&w.handle, 1))
+            });
+            worker_copies(&workers)
+        };
+        let entries: Vec<_> = handles.into_iter().map(|(k, h)| (k, held_beyond(h, 1 + copies.get(&h.id()).copied().unwrap_or(0)))).collect();
         let drop = idle.sweep_timed(now, entries, keep.secs, keep.max, |k| ids.get(k).and_then(|&id| hints.since(id)));
         for ((p, usage, clamp), _) in &drop {
             (if *clamp { &mut self.clamped } else { &mut self.map }).remove(&(p.clone(), *usage));
@@ -1354,7 +1467,6 @@ impl TextureCache {
         self.generation += u64::from(!drop.is_empty());
         (drop.len(), drop.iter().map(|(_, b)| b).sum())
     }
-
     /// Put the images worker threads decoded into the image store and the cache (a texture
     /// the main thread loaded meanwhile keeps its own; the worker's copy stays for the
     /// materials made with it); the number put in. `now`: real seconds.
@@ -1391,15 +1503,20 @@ impl TextureCache {
     }
 
     /// The textures held now with their formats, for worker threads (`ModelCtx`
-    /// keeps the copy while it is unchanged and in use).
+    /// keeps the copy while it is unchanged and in use). Weak: the copy holds none of them
+    /// ([`TextureSnapshot`]); the cache's handles are all strong (made by the image store).
     pub fn snapshot(&self, images: &Assets<Image>) -> TextureSnapshot {
-        self.map
-            .iter()
-            .filter_map(|(k, h)| {
-                let (h, _, lacks_alpha) = h.as_ref()?;
-                Some((k.clone(), (h.clone(), images.get(h)?.texture_descriptor.format, *lacks_alpha)))
-            })
-            .collect()
+        TextureSnapshot(
+            self.map
+                .iter()
+                .filter_map(|(k, h)| {
+                    let (h, _, lacks_alpha) = h.as_ref()?;
+                    let Handle::Strong(strong) = h else { return None };
+                    let format = images.get(h)?.texture_descriptor.format;
+                    Some((k.clone(), SnapshotTexture { handle: Arc::downgrade(strong), format, lacks_alpha: *lacks_alpha }))
+                })
+                .collect(),
+        )
     }
 
     /// Changes to the cache so far ([`Self::snapshot`]).
@@ -1693,7 +1810,7 @@ impl TextureCache {
         let ahead = self.ahead.remove(file).map(|(bytes, _)| bytes);
         let result = load_file_as(data, file, cube, usage, bc, ahead, mip_skip(), stream);
         let handle = match result {
-            Ok(DecodedTexture { mut image, lacks_alpha, srgb_code, source, residency, .. }) => {
+            Ok(DecodedTexture { mut image, lacks_alpha, srgb_code, source, file_size, residency, .. }) => {
                 if let Some(r) = residency {
                     if clamp && streaming() {
                         // The record stays the plain image's, which streaming may have loaded
@@ -1705,8 +1822,8 @@ impl TextureCache {
                 }
                 image.texture_descriptor.label = Some(folder_label(file));
                 crate::authored::srgb_warning(&self.workers.authored, file, usage, srgb_code);
-                let size = image.texture_descriptor.size;
-                crate::authored::note_source(&self.workers.authored, file, source, (size.width, size.height));
+                // The file's own size, not the one left after the texture size setting.
+                crate::authored::note_source(&self.workers.authored, file, source, file_size);
                 if clamp {
                     if let ImageSampler::Descriptor(d) = &mut image.sampler {
                         d.address_mode_u = ImageAddressMode::ClampToEdge;
@@ -2397,7 +2514,7 @@ mod tests {
         assert!(handles.iter().all(|h| *h == handles[0]));
         assert_eq!(cache.take_workers(&mut images, 1.0), 1);
         assert!(images.get(&handles[0].0).is_some());
-        assert_eq!(cache.snapshot(&images)[&key], handles[0]);
+        assert_eq!(cache.snapshot(&images).get(&key), Some(handles[0].clone()));
         assert_eq!(cache.take_workers(&mut images, 2.0), 0);
     }
 
@@ -3166,7 +3283,7 @@ pub(crate) mod bc5_tests {
         assert_eq!(normal, (handles[0].0.clone(), true));
         assert_eq!(cache.take_workers(&mut images, 1.0), 0);
         let snapshot = cache.snapshot(&images);
-        assert_eq!(snapshot[&("textures\\signed.dds".into(), TextureUsage::Normal)], handles[0]);
+        assert_eq!(snapshot.get(&("textures\\signed.dds".into(), TextureUsage::Normal)), Some(handles[0].clone()));
         let isolated = WorkerTextures::default();
         assert_eq!(worker_texture("signed.dds", TextureUsage::Normal, &owned.data, &snapshot, &isolated, &provider, true), Some(handles[0].clone()));
         assert!(isolated.entries.lock().unwrap().is_empty(), "snapshot hit must not decode again");
@@ -3365,6 +3482,31 @@ pub(crate) mod bc5_tests {
         assert!(cache.snapshot(&images).is_empty());
     }
 
+    /// A snapshot a running worker task keeps holds none of the cache's textures (#5439):
+    /// the ledger sees an unused texture idle and the sweep (a trim's limits here) drops it
+    /// with the snapshot alive; the snapshot then no longer gives it, so a worker decodes it
+    /// again. A texture something else holds stays given.
+    #[test]
+    fn a_live_snapshot_does_not_keep_the_cache_textures_in_use() {
+        use crate::release::{GpuLedger, ImageHints, Unused, TRIM};
+        let owned = OwnedData::new();
+        let mut cache = TextureCache::default();
+        let mut images = Assets::default();
+        let drawn = cache.get("old.dds", true, &owned.data, &mut images, None).unwrap();
+        let left = cache.get("old.dds", false, &owned.data, &mut images, None).unwrap();
+        drop(left);
+        let snapshot = Arc::new(cache.snapshot(&images));
+        let (color, linear) = (("textures\\old.dds".to_string(), TextureUsage::Color), ("textures\\old.dds".to_string(), TextureUsage::Linear));
+        assert_eq!(snapshot.len(), 2);
+        assert!(snapshot.contains_key(&linear));
+        let mut l = GpuLedger::default();
+        l.count_textures(cache.handles(), &cache.worker_copies(), &images);
+        assert!(l.textures_idle > 0, "the snapshot's copy is no holder");
+        assert_eq!(cache.release(&mut Unused::default(), &ImageHints::default(), 1.0, TRIM), 1, "the unused one goes");
+        assert!(snapshot.get(&linear).is_none() && !snapshot.contains_key(&linear));
+        assert_eq!(snapshot.get(&color).map(|(h, ..)| h), Some(drawn));
+    }
+
     /// The GPU ledger counts every image the cache holds, the clamped copy too, by its
     /// descriptor, and splits them by whether a material still holds them.
     #[test]
@@ -3381,12 +3523,39 @@ pub(crate) mod bc5_tests {
         assert!(all > 0);
         drop(normal);
         let mut l = GpuLedger::default();
-        l.count_textures(cache.handles(), &images);
+        l.count_textures(cache.handles(), &cache.worker_copies(), &images);
         assert_eq!((l.texture_count, l.textures_unsized), (3, 0));
         assert_eq!((l.textures_in_use, l.textures_idle), (held, all - held));
         drop((color, clamped));
-        l.count_textures(cache.handles(), &images);
+        l.count_textures(cache.handles(), &cache.worker_copies(), &images);
         assert_eq!((l.textures_in_use, l.textures_idle), (0, all));
+    }
+
+    /// The worker list's copy of a texture taken into the cache is the cache's own (#5439):
+    /// the ledger counts the texture idle and the sweep sees it unused; the entry stays its
+    /// keep time in a regular sweep and goes at a travel trim's.
+    #[test]
+    fn worker_entries_are_the_cache_own_copies_and_go_at_a_trim() {
+        use crate::release::{GpuLedger, ImageHints, KeepLimits, Unused, TRIM};
+        let owned = OwnedData::new();
+        let mut cache = TextureCache::default();
+        let mut images = Assets::default();
+        let provider = images.get_handle_provider();
+        let warmed = worker_texture("old.dds", TextureUsage::Color, &owned.data, &TextureSnapshot::new(), &cache.workers, &provider, true).unwrap();
+        drop(warmed);
+        assert_eq!(cache.take_workers(&mut images, 1.0), 1);
+        assert_eq!(cache.worker_copies().values().sum::<usize>(), 1);
+        let mut l = GpuLedger::default();
+        l.count_textures(cache.handles(), &cache.worker_copies(), &images);
+        assert!(l.textures_in_use == 0 && l.textures_idle > 0, "the worker copy holds nothing");
+        // A regular sweep without a grace time sees it unused and drops it; the worker entry
+        // waits out its keep time.
+        let (mut idle, hints) = (Unused::default(), ImageHints::default());
+        assert_eq!(cache.release(&mut idle, &hints, 2.0, KeepLimits { secs: 0.0, max: 100 }), 1);
+        assert_eq!(cache.workers.entries_len(), 1);
+        // A trim drops it whatever its age.
+        cache.release(&mut idle, &hints, 3.0, TRIM);
+        assert_eq!(cache.workers.entries_len(), 0);
     }
 }
 
@@ -3397,7 +3566,7 @@ mod dx10_tests {
 
     /// A DX10 DDS file: the header with FourCC `DX10`, the extension (DXGI code, 2D, an
     /// array of one, `misc` and `flags2` as given), then `payload`.
-    fn dx10(dxgi: u32, misc: u32, flags2: u32, w: u32, h: u32, mips: u32, payload: &[u8]) -> Vec<u8> {
+    pub(super) fn dx10(dxgi: u32, misc: u32, flags2: u32, w: u32, h: u32, mips: u32, payload: &[u8]) -> Vec<u8> {
         let mut bytes = vec![0; 128];
         bytes[..4].copy_from_slice(b"DDS ");
         for (offset, value) in [(4, 124), (8, 0x21007), (12, h), (16, w), (28, mips), (76, 32), (80, 4), (108, 0x1000)] {
@@ -3747,6 +3916,7 @@ mod dx10_tests {
 #[cfg(test)]
 mod mip_skip_tests {
     use super::bc5_tests::dds;
+    use super::dx10_tests::dx10;
     use super::*;
 
     /// A DXT1 file of `side` x `side` with a full chain, each level's bytes its own index + 1.
@@ -3765,18 +3935,92 @@ mod mip_skip_tests {
         dds_image_unguarded(bytes, TextureUsage::Color, true, top_only, skip).unwrap().image
     }
 
+    /// The levels of a block file of `w` x `h` (`block`: bytes per 4 x 4 block) with a full
+    /// chain, each level's bytes its own index + 1.
+    fn block_chain(w: u32, h: u32, block: usize) -> Vec<Vec<u8>> {
+        let count = 32 - w.max(h).leading_zeros();
+        (0..count)
+            .map(|m| {
+                let blocks = ((w >> m).max(1)).div_ceil(4) as usize * ((h >> m).max(1)).div_ceil(4) as usize;
+                vec![m as u8 + 1; blocks * block]
+            })
+            .collect()
+    }
+
     #[test]
     fn levels_left_out_keep_three_levels_and_sixty_four_texels() {
-        assert_eq!(skip_levels(1024, 1024, 11, 0), 0);
-        assert_eq!(skip_levels(1024, 1024, 11, 1), 1);
-        assert_eq!(skip_levels(1024, 1024, 11, 2), 2);
-        assert_eq!(skip_levels(1024, 1024, 11, 9), 2, "never more than a quarter");
-        assert_eq!(skip_levels(128, 128, 8, 2), 1, "64 is the smallest new side");
-        assert_eq!(skip_levels(64, 64, 7, 2), 0);
-        assert_eq!(skip_levels(1024, 16, 11, 2), 2, "the longer side counts");
-        assert_eq!(skip_levels(1024, 1024, 4, 2), 1, "three levels stay");
-        assert_eq!(skip_levels(1024, 1024, 3, 2), 0);
-        assert_eq!(skip_levels(1024, 1024, 1, 1), 0);
+        assert_eq!(skip_levels(1024, 1024, 11, 0, false), 0);
+        assert_eq!(skip_levels(1024, 1024, 11, 1, false), 1);
+        assert_eq!(skip_levels(1024, 1024, 11, 2, false), 2);
+        assert_eq!(skip_levels(1024, 1024, 11, 9, false), 2, "never more than a quarter");
+        assert_eq!(skip_levels(128, 128, 8, 2, false), 1, "64 is the smallest new side");
+        assert_eq!(skip_levels(64, 64, 7, 2, false), 0);
+        assert_eq!(skip_levels(1024, 16, 11, 2, false), 2, "the longer side counts");
+        assert_eq!(skip_levels(1024, 1024, 4, 2, false), 1, "three levels stay");
+        assert_eq!(skip_levels(1024, 1024, 3, 2, false), 0);
+        assert_eq!(skip_levels(1024, 1024, 1, 1, false), 0);
+    }
+
+    #[test]
+    fn levels_left_out_of_a_block_file_stay_on_the_block_grid() {
+        assert_eq!(skip_levels(1024, 1024, 11, 2, true), 2);
+        assert_eq!(skip_levels(500, 500, 9, 1, true), 0, "250 is off the grid");
+        assert_eq!(skip_levels(500, 500, 9, 1, false), 1, "a file decoded anyway may leave it out");
+        assert_eq!(skip_levels(296, 296, 9, 2, true), 1, "148 is on the grid, 74 is not");
+        assert_eq!(skip_levels(1024, 4, 11, 1, true), 0, "a strip's 2 texels are under a block");
+        assert_eq!(skip_levels(1024, 16, 11, 2, true), 2, "1024 x 16 becomes 256 x 4");
+    }
+
+    #[test]
+    fn a_block_file_whose_lower_level_is_off_the_grid_keeps_its_blocks() {
+        // 500 x 500 at Half: 250 is not a multiple of 4, so the file goes up whole as blocks,
+        // not decoded to RGBA (more memory than the full-size blocks).
+        let levels = block_chain(500, 500, 8);
+        let img = load(&dds(b"DXT1", 500, 500, levels.len() as u32, &levels.concat()), false, 1);
+        assert_eq!((img.width(), img.height(), img.texture_descriptor.mip_level_count), (500, 500, levels.len() as u32));
+        assert_eq!(img.texture_descriptor.format, TextureFormat::Bc1RgbaUnormSrgb);
+        assert_eq!(img.data.as_deref(), Some(levels.concat().as_slice()));
+        // 296 x 296 at Quarter: one level left out (148), not two (74).
+        let levels = block_chain(296, 296, 8);
+        let img = load(&dds(b"DXT1", 296, 296, levels.len() as u32, &levels.concat()), false, 2);
+        assert_eq!((img.width(), img.texture_descriptor.mip_level_count), (148, levels.len() as u32 - 1));
+        assert_eq!(img.texture_descriptor.format, TextureFormat::Bc1RgbaUnormSrgb);
+        assert_eq!(img.data.as_deref(), Some(levels[1..].concat().as_slice()));
+        // A 1024 x 4 strip at Half: its 512 x 2 level is under a block, so nothing is left out.
+        let levels = block_chain(1024, 4, 8);
+        let img = load(&dds(b"DXT1", 1024, 4, levels.len() as u32, &levels.concat()), false, 1);
+        assert_eq!((img.width(), img.height(), img.texture_descriptor.format), (1024, 4, TextureFormat::Bc1RgbaUnormSrgb));
+        assert_eq!(img.texture_descriptor.mip_level_count, levels.len() as u32);
+    }
+
+    #[test]
+    fn a_bc7_file_left_smaller_stays_on_the_grid() {
+        // BC7 has no CPU path: a level off the grid would not go up at all.
+        let levels = block_chain(500, 500, 16);
+        let img = load(&dx10(98, 0, 0, 500, 500, levels.len() as u32, &levels.concat()), false, 1);
+        assert_eq!((img.width(), img.texture_descriptor.mip_level_count), (500, levels.len() as u32));
+        assert_eq!(img.texture_descriptor.format, TextureFormat::Bc7RgbaUnormSrgb);
+        let levels = block_chain(296, 296, 16);
+        let img = load(&dx10(98, 0, 0, 296, 296, levels.len() as u32, &levels.concat()), false, 2);
+        assert_eq!((img.width(), img.texture_descriptor.mip_level_count), (148, levels.len() as u32 - 1));
+        assert_eq!(img.data.as_deref(), Some(levels[1..].concat().as_slice()));
+    }
+
+    #[test]
+    fn the_file_size_is_the_files_own_after_levels_are_left_out() {
+        // What an authored `_p` is judged by (`crate::authored::note_source`).
+        let (bytes, _) = dxt1_chain(256);
+        let t = dds_image_unguarded(&bytes, TextureUsage::Linear, true, false, 2).unwrap();
+        assert_eq!((t.image.width(), t.file_size), (64, (256, 256)));
+    }
+
+    #[test]
+    fn menu_pictures_keep_their_full_size() {
+        assert!(keeps_full_size("textures\\interface\\main\\main_title.dds"));
+        assert!(keeps_full_size("textures\\interface\\loading\\loading_a01.dds"));
+        assert!(keeps_full_size("textures\\dlc04\\interface\\loading\\loading_a01.dds"));
+        assert!(!keeps_full_size("textures\\architecture\\walls\\wall01.dds"));
+        assert!(!keeps_full_size("textures\\landscape\\lod\\a.dds"));
     }
 
     #[test]
@@ -4005,7 +4249,7 @@ mod kept_level_tests {
         assert_eq!((r.path.as_str(), r.source, r.file_levels), ("textures\\wall.dds", Some(fnv_vfs::SourceKind::Loose), 9));
         // The run's setting (Full unless something set it).
         let skip = mip_skip();
-        assert_eq!((r.top_level, r.floor), (skip_levels(256, 256, 9, skip) as u32, u32::from(skip)));
+        assert_eq!((r.top_level, r.floor), (skip_levels(256, 256, 9, skip, true) as u32, u32::from(skip)));
         assert!(cache.residency("textures\\wall.dds", TextureUsage::Linear).is_none(), "not loaded in that role");
     }
 

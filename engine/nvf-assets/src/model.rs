@@ -1000,8 +1000,9 @@ pub struct ModelCache {
     /// work under way, and the work done that waits for [`ModelCtx::take_fetched`].
     fetching: HashMap<String, Task<Fetched>>,
     /// The read pool's tickets of the work in `fetching` asked for here ([`ModelCtx::fetch`]),
-    /// to move it up or give it up while it waits for a thread.
-    tickets: HashMap<String, crate::read_pool::ReadTicket>,
+    /// to move it up or give it up while it waits for a thread, each with the priority it
+    /// was last asked or raised with, so asking again with the same one locks no queue.
+    tickets: HashMap<String, (crate::read_pool::ReadTicket, ReadPriority)>,
     fetched: HashMap<String, Fetched>,
     /// Worker completions and main-thread take-ins counted so far ([`Self::pool_completions`]).
     pool_done: u64,
@@ -1049,7 +1050,7 @@ impl ModelCache {
             if kept.contains(k.key.as_str()) {
                 continue;
             }
-            let Some(ticket) = self.tickets.get(&k.key).copied() else { continue };
+            let Some((ticket, _)) = self.tickets.get(&k.key).copied() else { continue };
             if ticket.cancel() {
                 // Dropping the task with its ticket given up: the job never begins.
                 self.fetching.remove(&k.key);
@@ -1816,6 +1817,14 @@ impl ModelCtx<'_> {
         if let Some(f) = self.cache.fetched.remove(&key) {
             return self.take_in(key, f);
         }
+        // One still waiting for a read-pool thread is given up: a worker would only build it
+        // again (begun, it runs to its end and is dropped when it comes in).
+        if let Some(&(ticket, _)) = self.cache.tickets.get(&key) {
+            if ticket.cancel() {
+                self.cache.fetching.remove(&key);
+                self.cache.tickets.remove(&key);
+            }
+        }
         let mut share = self.cache.shared_geometry(&path);
         let m = match self.prepare(&path, keep_cpu, first_person, swaps, &mut share) {
             Ok(m) => Some(Arc::new(m)),
@@ -1874,8 +1883,13 @@ impl ModelCtx<'_> {
             }
             ready = false;
             if self.cache.fetching.contains_key(&k.key) {
-                if let Some((p, ticket)) = priority.zip(self.cache.tickets.get(&k.key)) {
-                    ticket.raise(p);
+                // Only a priority before the last one asked goes to the queue: a cell waited
+                // on asks every frame.
+                if let Some((p, (ticket, last))) = priority.zip(self.cache.tickets.get_mut(&k.key)) {
+                    if p.before(*last) {
+                        ticket.raise(p);
+                        *last = p;
+                    }
                 }
                 continue;
             }
@@ -1912,7 +1926,7 @@ impl ModelCtx<'_> {
             crate::read_pool::record_ready(asked);
             (m, sink.out, share.drawn)
         });
-        self.cache.tickets.insert(key.clone(), ticket);
+        self.cache.tickets.insert(key.clone(), (ticket, priority));
         self.cache.fetching.insert(key, task);
     }
 
@@ -2940,7 +2954,7 @@ mod bc5_model_tests {
         assert_eq!(main_material.base.normal_map_texture.as_ref(), Some(&worker_normal));
         assert_eq!(main_material.base.base_color_texture, worker_material.base.base_color_texture);
         let snapshot = cache.snapshot(&images);
-        assert!(snapshot[&("textures\\signed.dds".into(), TextureUsage::Normal)].2);
+        assert!(snapshot.get(&("textures\\signed.dds".into(), TextureUsage::Normal)).unwrap().2);
         deferred.cached = Arc::new(snapshot);
         deferred.workers = Arc::new(WorkerTextures::default());
         assert_eq!(deferred.normal("signed.dds"), Some((worker_normal, true)));
@@ -3022,8 +3036,8 @@ mod bc5_model_tests {
         assert_eq!(cache.take_workers(&mut images, 1.0), 1);
 
         let snapshot = cache.snapshot(&images);
-        let (_, format, _) = &snapshot[&(r"textures\pbr\walls\stone_p.dds".to_string(), TextureUsage::Linear)];
-        assert_eq!(*format, TextureFormat::R8Unorm, "the aligned file takes the CPU fallback");
+        let (_, format, _) = snapshot.get(&(r"textures\pbr\walls\stone_p.dds".to_string(), TextureUsage::Linear)).unwrap();
+        assert_eq!(format, TextureFormat::R8Unorm, "the aligned file takes the CPU fallback");
         assert!(!snapshot.contains_key(&(r"textures\pbr\walls\oddbc4_p.dds".to_string(), TextureUsage::Linear)), "the refused file was never decoded");
         deferred.cached = Arc::new(snapshot);
 
