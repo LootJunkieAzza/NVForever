@@ -283,7 +283,8 @@ impl Game<'_> {
         for f in hs {
             let args = if gained { vec![XVal::Ref(perk.0), XVal::Num(f64::from(before)), XVal::Num(f64::from(after))] } else { vec![XVal::Ref(perk.0)] };
             if let Err(error) = self.run_function(&f, None, args, None, RunCtx::default()) {
-                self.handler_failed("JohnnyGuitar perk handler".into(), error);
+                let kind = if gained { "JohnnyGuitar perk added handler" } else { "JohnnyGuitar perk removed handler" };
+                self.handler_failed(self.handler_unit(kind, &f), error);
             }
         }
     }
@@ -303,7 +304,7 @@ impl Game<'_> {
             }
             let args = vec![XVal::Num(f64::from(code)), XVal::Num(o), XVal::Num(n)];
             if let Err(error) = self.run_function(&f, None, args, None, RunCtx::default()) {
-                self.handler_failed("JohnnyGuitar actor value handler".into(), error);
+                self.handler_failed(self.handler_unit("JohnnyGuitar actor value handler", &f), error);
             }
         }
         self.gaps.av_telling = was;
@@ -321,7 +322,8 @@ impl Game<'_> {
             .collect();
         for f in hs {
             if let Err(error) = self.run_function(&f, None, vec![XVal::Ref(quest.0)], None, RunCtx::default()) {
-                self.handler_failed("JohnnyGuitar quest handler".into(), error);
+                let kind = if started { "JohnnyGuitar start quest handler" } else { "JohnnyGuitar stop quest handler" };
+                self.handler_failed(self.handler_unit(kind, &f), error);
             }
         }
     }
@@ -862,10 +864,20 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         // ---- base forms ----
         // CREA DATA type; not a creature -1 [observed: gaps2, the street brahmin 1
-        // (Mutated Animal), Doc -1].
+        // (Mutated Animal), Doc -1]. Read from the Traits source as GetIsCreatureType
+        // reads it (#7380): a reference's, its leveled list's pick included
+        // (`Game::creature_type`); a base form's along its "Use Traits" templates. A
+        // leveled list named as a base form has no pick: -1 [hypothesis].
         "getcreaturetype" => {
-            let b = form(args, 0).or(subject).map(|f| base(g, f)).unwrap_or(FormId(0));
-            if g.data.sig(b) == Some(*b"CREA") { XVal::Num(json_num(g.data.record_field(b, "DATA", "type"))) } else { XVal::Num(-1.0) }
+            let t = form(args, 0).or(subject).and_then(|f| {
+                if g.world.placed.get(f).is_some() || g.world.peek(f).is_some() {
+                    g.creature_type(f)
+                } else {
+                    let src = g.data.base_template_source(f, |d| d.template_traits);
+                    g.data.actors.get(&src).filter(|d| &d.sig == b"CREA").and_then(|d| d.creature_type)
+                }
+            });
+            XVal::Num(t.map_or(-1.0, |t| t as f64))
         }
         // [observed: gaps4, the street brahmin's PNAM 00015833]
         "getbodypartdata" => {
@@ -1161,7 +1173,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         "setfullnamealt" => {
             let b = form(args, 1).or(subject).map(|f| base(g, f));
             if let Some(b) = b {
-                g.name_overrides.insert(b, text(args, 0));
+                g.set_name_override(b, text(args, 0));
             }
             zero
         }
