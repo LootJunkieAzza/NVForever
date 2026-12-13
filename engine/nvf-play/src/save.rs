@@ -1613,6 +1613,11 @@ pub fn missing_content_text(missing: &[String]) -> String {
 /// is set up: its lines go straight to the output, as nvforever's first `load:` line.
 pub fn read_for_load(path: &std::path::Path, current: &[PluginEntry]) -> Result<(SaveHeader, SaveBody, Option<OrderChange>), String> {
     let mut f = fnv_save::read(path).map_err(|e| e.to_string())?;
+    // A newer build's save: the Load page asked first; `--load` and the console's load
+    // only say so here. Its state this build does not know is dropped (#7912).
+    if let Some(w) = f.header.load_warning(nvf_build::this()) {
+        eprintln!("load: {}: {w} Loading it anyway: what this build does not know of it is dropped, and the next save leaves it out", path.display());
+    }
     let remap = fnv_save::PluginRemap::new(&f.header.plugins, current);
     let with_path = |e: String| format!("{}: {e}", path.display());
     // Number fields a NaN or an infinity was written into as `null` (#7649): read as 0.
