@@ -1000,7 +1000,8 @@ mod tests {
         // Pressed again.
         let mut s = Sprint::default();
         tap(&mut s, ap, 1.0);
-        let steps = tap(&mut s, ap, 1.0);
+        // Eased out to none within two seconds, as the other stops are.
+        let steps = tap(&mut s, ap, 2.0);
         assert_eq!(steps[0].ended, Some(Blocked::PressedAgain));
         assert!(!s.sprinting && s.share() == 0.0 && steps.iter().all(|st| !st.started), "off, and it stays off");
         // Every stop ends it; with the stop gone it does not come back without a new press.
