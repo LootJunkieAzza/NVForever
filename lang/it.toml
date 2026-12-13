@@ -1585,3 +1585,8 @@ name = "Italiano"
 "Code mod selection applies on the next game load or new game." = "La selezione si applica al prossimo caricamento o all’avvio di una nuova partita."
 "Code mod setting saved." = "Impostazione della mod salvata."
 "Could not save the code mod change. Check the setting's type and bounds." = "Impossibile salvare la modifica. Controlla il tipo e i limiti dell’impostazione."
+# [design, #6009; engine/nvf-play/src/coop_skip.rs] Co-op: the line under a scene or film the party can skip. Jump is the jump key. {votes} and {needed} are filled in.
+"Jump: skip for everyone" = "Salta: salta per tutti"
+"Only the host can skip" = "Solo l'host può saltare"
+"Skip: {votes} of {needed}" = "Salta: {votes} su {needed}"
+"(Jump to vote)" = "(Salta per votare)"

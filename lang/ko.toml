@@ -3170,3 +3170,8 @@ name = "한국어"
 "Preview Hour" = "미리보기 시간"
 "Previewing {time} (resets on close)" = "{time} 미리보기 중 (닫으면 복원)"
 "Reset Time" = "시간 복원"
+# [design, #6009; engine/nvf-play/src/coop_skip.rs] Co-op: the line under a scene or film the party can skip. Jump is the jump key. {votes} and {needed} are filled in.
+"Jump: skip for everyone" = "점프: 모두 건너뛰기"
+"Only the host can skip" = "호스트만 건너뛸 수 있음"
+"Skip: {votes} of {needed}" = "건너뛰기: {votes}/{needed}"
+"(Jump to vote)" = "(점프로 투표)"
