@@ -228,12 +228,15 @@ pub const WATER_PHYSICAL_DEF: &str = "NVF_WATER_PHYSICAL";
 /// The water's shallow tint on what is seen through it: the length of path over which it
 /// comes in, and the share of brightness it keeps at most [design, by eye] (water.wesl
 /// `SHALLOW_TINT_LENGTH`, `SHALLOW_TINT_FLOOR`).
+#[cfg_attr(not(test), allow(dead_code))]
 pub const SHALLOW_TINT_LENGTH: f32 = 90.0;
+#[cfg_attr(not(test), allow(dead_code))]
 pub const SHALLOW_TINT_FLOOR: f32 = 0.62;
 
 /// The part under the surface (at `surface_y`) of a lamp's straight path down to a
 /// receiver, Bevy space (y up); 0 for a receiver not under the surface or a lamp not above
 /// it (CPU mirror of water.wesl `lamp_path_in_water`, #4829).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn lamp_path_in_water(receiver: Vec3, surface_y: f32, lamp: Vec3) -> f32 {
     let depth = surface_y - receiver.y;
     let to_lamp = lamp - receiver;
@@ -247,6 +250,7 @@ pub fn lamp_path_in_water(receiver: Vec3, surface_y: f32, lamp: Vec3) -> f32 {
 /// `cell` whether it is cell water (its opacity ramp gathers, and it tints), `placed`
 /// whether placed water (opacity capped at the amount), `hue` the shallow colour over its
 /// largest channel.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug)]
 pub struct LampWater {
     pub near: f32,
@@ -260,6 +264,7 @@ pub struct LampWater {
 /// What the water lets through over `length` of path to a receiver `depth` under the
 /// surface: the opacity the view ray takes over the same length, and for cell water the
 /// shallow tint (CPU mirror of water.wesl `water_transmission`).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn lamp_transmission(w: &LampWater, length: f32, depth: f32) -> Vec3 {
     let ray01 = ((length - w.near) / (w.far - w.near).max(1.0)).clamp(0.0, 1.0);
     let mut opacity = ray01;
@@ -282,6 +287,7 @@ pub fn lamp_transmission(w: &LampWater, length: f32, depth: f32) -> Vec3 {
 /// the surface lose in the water on the way down. The display value goes by
 /// `(sum - lost) / sum`; the copy's light by that to the 2.2 (CPU mirror of the end of
 /// water.wesl `lamps_through_water`).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn lamps_kept(sum: Vec3, lost: Vec3) -> Vec3 {
     if lost.cmple(Vec3::ZERO).all() {
         return Vec3::ONE;
