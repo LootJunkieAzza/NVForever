@@ -12,6 +12,7 @@
 //! Presentation only: a row keeps its key, note, default and registry group in the game
 //! (`crate::settings` there); this table only says where the page draws it.
 
+pub mod gpu;
 pub mod menu;
 
 /// Where a row is shown: its tab, the Tweaks tab's group, the category (heading) over it.
@@ -194,7 +195,7 @@ pub const SECTIONS: &[Section] = &[
     // a co-op game uses: the name tags (their switch first, its two distances right after),
     // (the host's lobby choices are rows of the Lobby menu, not here).
     section("Gameplay", Some("Co-op"), &["coop", "coop-connection", "coop-router-port", "coop-relay", "name-tags", "name-tag-near", "name-tag-far", "coop-voice", "coop-voice-input", "coop-voice-mode", "coop-voice-threshold", "coop-voice-mic", "coop-voice-volume"]),
-    section("Display", Some("Screen"), &["monitor", "resolution", "hdr-output", "borderless", "split-layout"]),
+    section("Display", Some("Screen"), &["monitor", "gpu", "resolution", "hdr-output", "borderless", "split-layout"]),
     section("Display", Some("Frame Rate"), &["display-sync", "frame-cap", "physics-rate", "adaptive-quality"]),
     section("Display", Some("Upscaling and Anti-Aliasing"), &["upscaler", "upscaler-quality", "dlss-model", "fsr-library", "anti-aliasing", "sharpen"]),
     section("Display", Some("Frame Generation and Latency"), &["frame-generation", "frame-generation-frames", "latency-reduction", "deferred-present"]),
