@@ -480,9 +480,11 @@ fn a_save_from_before_mcm_loads_with_mcm_running() {
 
 /// #3916 (fixed by #3936 and #4403): MCM opened on the first visit only. The start menu's
 /// tree outlived the page, so UIO's include was applied to it again at each pause
-/// (`applied (2 applications)`) and the window never showed again. Here three visits, the
-/// second and third after leaving the page and the second after unpausing, each find one
-/// MCM in a start menu built anew and open it with the mod listed.
+/// (`applied (2 applications)`) and the window never showed again; leaving the page for the
+/// pause menu's main page kept the start menu loaded with MCM's `_Menu` still 1 (#3936
+/// made the page's close unload it before the close event). Here three visits, the first
+/// two left for the pause menu's main page and the second also unpaused, each find one MCM
+/// in a start menu built anew and open it with the mod listed.
 #[test]
 fn uio_injects_mcm_once_and_it_opens_on_every_visit() {
     let mut state = played(true);
@@ -496,8 +498,12 @@ fn uio_injects_mcm_once_and_it_opens_on_every_visit() {
         let mut page = ModsPage::default();
         assert!(open_page(g, &mut page), "visit {visit}");
         assert_lists(g, &page, 1, &format!("visit {visit}"));
-        leave(g, &mut page);
+        // Back to the pause menu's main page: the game stays paused, as in the engine.
+        mods::close(g, &mut page);
+        assert!(g.ui_tree.menu(mods::START_MENU).is_none(), "visit {visit}: the page's close unloads the start menu");
+        ui_loading::sync(g, true, false);
         if visit == 2 {
+            ui_loading::sync(g, false, false);
             g.frames(5);
         }
     }
