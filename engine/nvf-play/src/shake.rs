@@ -65,7 +65,7 @@ pub fn turn(amount: f32, t: f32) -> (f32, f32) {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn shake(
+fn shake(
     time: Res<Time>,
     state: Res<State<crate::PlayState>>,
     scale: Res<ShakeScale>,
@@ -112,7 +112,7 @@ impl Plugin for ShakePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ShakeScale>().init_resource::<GoreShake>().init_resource::<Shakes>().add_message::<ExplosionFx>().add_systems(
             Update,
-            shake.in_set(PlaySet::Physics).after(crate::control::place_camera).after(crate::script_camera::script_camera).after(crate::free_cam::fly),
+            shake.in_set(PlaySet::Physics).after(crate::control::place_camera).after(crate::script_camera::script_camera).after(crate::free_cam::fly).after(crate::dialogue_orbit::orbit),
         );
         crate::settings::add_setting(
             app,

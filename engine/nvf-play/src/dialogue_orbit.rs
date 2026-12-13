@@ -225,6 +225,9 @@ impl DialogueOrbit {
     /// camera standing at `reach` from the face, by [`Self::blend`].
     pub fn place(&self, close_up: Transform, reach: f32) -> Transform {
         let b = self.blend();
+        if b <= 0.0 {
+            return close_up;
+        }
         let at = self.spot_at(reach);
         let mut t = close_up;
         t.translation = close_up.translation.lerp(space::to_bevy(at), b);
@@ -347,8 +350,7 @@ impl Plugin for DialogueOrbitPlugin {
                 .in_set(PlaySet::Physics)
                 .after(crate::control::place_camera)
                 .after(crate::free_cam::fly)
-                .after(crate::script_camera::script_camera)
-                .before(crate::shake::shake),
+                .after(crate::script_camera::script_camera),
         );
         if app.world().resource::<OrbitSettings>().enabled {
             info!("dialogue orbit: the camera may be moved in conversations (--dialogue-free-camera)");
@@ -468,7 +470,7 @@ mod tests {
         // Back: the picture is the close-up's, exactly.
         let t = o.place(close_up, o.distance());
         assert_eq!(t.translation, close_up.translation);
-        assert!(t.rotation.angle_between(close_up.rotation) < 1e-5);
+        assert_eq!(t.rotation, close_up.rotation);
         // Nothing more is said, and nothing more moves.
         assert!(!o.step(1.0, false, None));
     }
