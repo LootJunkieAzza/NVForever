@@ -61,6 +61,7 @@ pub fn pci_ids(hardware_id: &str) -> Option<(u32, u32)> {
 }
 
 /// A maker's name by its PCI vendor ID, for a card sysfs gives no name for.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn vendor_name(vendor: u32) -> Option<&'static str> {
     match vendor {
         0x10de => Some("NVIDIA"),
@@ -71,6 +72,7 @@ pub fn vendor_name(vendor: u32) -> Option<&'static str> {
 }
 
 /// A card named by its IDs alone (Linux).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn named_by_ids(vendor: u32, device: u32) -> Gpu {
     let maker = vendor_name(vendor).map_or_else(|| "GPU".to_string(), |v| format!("{v} GPU"));
     Gpu::new(format!("{maker} ({vendor:04x}:{device:04x})"), vendor, device)
@@ -78,6 +80,7 @@ pub fn named_by_ids(vendor: u32, device: u32) -> Gpu {
 
 /// The display-class PCI devices under `root` (`/sys/bus/pci/devices`), in the folder's name
 /// order (their PCI addresses).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn sysfs_gpus(root: &std::path::Path) -> Vec<Gpu> {
     let hex = |p: std::path::PathBuf| -> Option<u32> {
         let t = std::fs::read_to_string(p).ok()?;
