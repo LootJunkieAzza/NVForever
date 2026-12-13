@@ -130,6 +130,40 @@ schtasks /Create /TN "NVForever main smoke" /SC DAILY /ST 02:00 /TR "python C:\p
 
 A stable release is cut only from a commit this run passed on (releasing.md).
 
+### Tests that need game data (#7913)
+
+About two dozen Rust test files check the engine against the game's own data (dialogue,
+caravan, radio, crippled limbs, quest markers, hit effects, the `coop_*_data` tests, the
+voice and head files). They are listed, with the command for each, in
+[game-data-tests.md](game-data-tests.md). Without game data each prints
+`game-data test skipped: <test>: <reason>` and passes, so the push checks and CI run them
+as skips. On a machine with the game, run them all and let a skip fail:
+
+```bash
+NVF_REQUIRE_GAME_DATA=1 FNVLAB_DATA_DIR="$D" cargo test --release --locked -p fnv-game -p fnv-actor -p fnv-voice
+```
+
+```powershell
+$env:NVF_REQUIRE_GAME_DATA = "1"; $env:FNVLAB_DATA_DIR = "C:\path\to\Data"
+cargo test --release --locked -p fnv-game -p fnv-actor -p fnv-voice
+```
+
+`NVFOREVER_DATA` or `NVF_DATA` work in place of `FNVLAB_DATA_DIR`. One file alone: the
+command in the list, with the same variables. Without `NVF_REQUIRE_GAME_DATA`, count what
+was skipped:
+
+```bash
+cargo test --release --locked -p fnv-game -p fnv-actor -p fnv-voice 2>&1 | grep -c 'game-data test skipped:'
+```
+
+**Nothing runs them on a schedule yet.** A scheduled GitHub Actions job cannot: the hosted
+runners have no game data, and the data may not be uploaded to them (the charter). The
+route proposed is the owner's machine: the nightly run on main above (`main_run.py`)
+gets a step that runs the command above, with `NVF_REQUIRE_GAME_DATA=1`, in its worktree
+and reports a failure the way it reports a new smoke failure. A self-hosted runner on a
+machine with the game installed would do the same from a workflow; either is the owner's
+decision.
+
 ## Running
 
 From `engine/`, with `$D` your game's `Data` folder (Windows PowerShell shown):
