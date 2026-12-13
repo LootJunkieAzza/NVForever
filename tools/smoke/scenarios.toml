@@ -46015,3 +46015,50 @@ forbid = [
   { text = "DeviceLost", label = "the GPU device was lost with multisampled targets" },
   { text = "panicked", label = "no panic with multisampled targets" },
 ]
+
+[[scenario]]
+name = "texture-size-kept-levels-read"
+source = "PR #7502 (with Texture size below Full, the levels left out are not read from disk; engine/nvf-assets/src/texture.rs read_kept_levels, ranged_summary): at Half, with streaming off, Goodsprings' loose and uncompressed-archive textures load from their kept levels and the larger levels stay unread; nothing fails to draw"
+note = "compressed archive entries are read whole by design (one inflate either way), so the count is a share of the textures, not all of them"
+areas = ["graphics", "streaming"]
+paths = ["engine/nvf-assets/src/texture.rs", "engine/nvf-assets/src/data.rs", "crates/fnv-bsa/src/lib.rs", "crates/fnv-vfs/src/lib.rs", "crates/fnv-dds/src/lib.rs", "engine/nvforever/src/world.rs"]
+env = { NVF_TEXTURE_SIZE = "1", NVF_TEXTURE_STREAMING = "0" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice", "--no-messages"]
+run_seconds = 20
+expect = [
+  { text = "texture size: Half (largest mip level left out)", count = 1, label = "the aid's size" },
+  { text = "texture streaming: off (test aid NVF_TEXTURE_STREAMING=0)", count = 1, label = "streaming off, so the setting alone decides the levels" },
+  { re = 'textures read in part: [1-9]\d* loaded from their kept levels, \d+\.\d MiB left unread', label = "textures load from their kept levels" },
+]
+forbid = [{ text = "Caught rendering error", label = "a rendering (validation) error" }]
+
+[[scenario]]
+name = "texture-streaming-on"
+source = "PR #7502 (texture streaming, first version; engine/nvforever/src/texture_streaming.rs): turned on by its test aid, world textures first load a few levels down and reload sharper where they are seen big, with none failing [observed: 137 promoted, 0 failed in Goodsprings]"
+areas = ["graphics", "streaming"]
+paths = ["engine/nvforever/src/texture_streaming.rs", "engine/nvf-assets/src/texture.rs", "engine/nvf-assets/src/model.rs", "engine/nvforever/src/main.rs"]
+env = { NVF_TEXTURE_STREAMING = "1", NVF_PLAY_TEST_LOOK = "12:0:0,16:90:0,20:180:0,24:270:0" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice", "--no-messages"]
+run_seconds = 30
+expect = [
+  { re = 'texture streaming: on \(test aid NVF_TEXTURE_STREAMING=1\)', count = 1, label = "the aid turns it on" },
+  { re = 'texture streaming: [1-9]\d* promoted, \d+ demoted, 0 failed', label = "textures seen big reload sharper, and none fails" },
+]
+forbid = [{ text = "Caught rendering error", label = "a rendering (validation) error" }]
+
+[[scenario]]
+name = "texture-swap-in-place"
+source = "PR #7502 (a loaded texture can be reloaded at another level in place; engine/nvforever/src/texture_swap_aid.rs, TextureCache::reload_at, the vendored bevy_render view swap): the test aid reloads 20 textures in use one level smaller and back; the materials take the new view each time and none fails [observed: 145.4 MB -> 123.4 MB -> 145.4 MB in the ledger]"
+areas = ["graphics", "streaming"]
+paths = ["engine/nvforever/src/texture_swap_aid.rs", "engine/nvf-assets/src/texture.rs", "engine/nvf-assets/src/texture/view_swap.rs", "engine/vendor/bevy_render/src/material_bind_groups.rs", "engine/vendor/bevy_render/src/render_asset.rs", "engine/vendor/bevy_render/src/texture/gpu_image.rs"]
+env = { NVF_PLAY_TEST_TEXTURE_SWAP = "20,2", NVF_TEXTURE_STREAMING = "0" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice", "--no-messages"]
+run_seconds = 40
+expect = [
+  { re = 'texture swap: 20 textures down, \d+\.\d MB before -> \d+\.\d MB after \(ledger\)', count = 1, label = "twenty textures one level smaller" },
+  { re = 'texture swap: 20 textures up, \d+\.\d MB before -> \d+\.\d MB after \(ledger\)', count = 1, label = "and back" },
+  { re = 'texture swap: [1-9]\d* material slots took the new view', count = 2, label = "the materials draw the new view each time" },
+  { text = "texture swap: done", count = 1, label = "the aid finishes" },
+]
+order = [["textures down", "textures up", "texture swap: done"]]
+forbid = [{ re = 'texture swap: .* not reloaded', label = "a reload refused or failed" }, { text = "Caught rendering error", label = "a rendering (validation) error" }]
