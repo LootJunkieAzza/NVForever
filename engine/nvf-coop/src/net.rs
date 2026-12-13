@@ -114,7 +114,7 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 210: a casino's weapon check reaches the guests ([`crate::repl::Effect::Checkpoint`]: hand
 /// over their own weapons, or take them back), and the host's verdict at a casino's door for a
 /// guest that comes in without it ([`crate::repl::Effect::DoorCheck`], tag 13), which an older
-/// guest cannot unpack.
+/// guest cannot unpack; and [`more_flag::JOINING`], a state bit an older host drops as unknown.
 pub const VERSION: u8 = 210;
 
 pub const MAX_GUESTS: usize = 5;
@@ -589,6 +589,10 @@ pub mod more_flag {
     /// The player has the Meltdown perk: the host gives off the Meltdown explosion for this
     /// player's Energy Weapons kills (its stand-in actor holds no perks of its own).
     pub const MELTDOWN: u8 = 0x10;
+    /// A guest not yet in its place in the session: welcomed, its trip beside the host not
+    /// over. Its place is still its own save's (or where it stood before it joined again);
+    /// the host does not take it for a coming in (a casino's door check) until this is off.
+    pub const JOINING: u8 = 0x40;
 }
 
 impl PlayerState {
