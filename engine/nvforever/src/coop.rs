@@ -4809,6 +4809,7 @@ mod tests {
         app.world_mut().resource_mut::<Coop>().peers.insert(2, drawn(new));
         app.update();
         assert_eq!(bodies_of(&mut app, reference), vec![new]);
+        assert!(app.world().get_entity(old).is_err());
     }
 
     /// Equipment rebuild: the puppet dressed again (`PuppetEquipment` on the same body)
@@ -4839,7 +4840,9 @@ mod tests {
     #[test]
     fn at_the_main_menu_no_body_is_taken_away() {
         let mut app = one_body_app(Coop::new("Host".into()));
-        app.insert_resource(nvf_play::main_menu::MainMenu { open: true, ..Default::default() });
+        let mut menu = nvf_play::main_menu::MainMenu::default();
+        menu.open = true;
+        app.insert_resource(menu);
         let e = app.world_mut().spawn(rig(PUPPET_REF + 1)).id();
         app.world_mut().resource_mut::<Coop>().peers.insert(1, Peer::default());
         app.update();
