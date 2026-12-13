@@ -208,7 +208,7 @@ pub struct PlacedRef {
     /// XIBS "Ignored By Sandbox": sandboxing actors do not use this reference
     /// [documented: xEdit wbDefinitionsFNV.pas REFR; GECK wiki Reference, which adds that
     /// it "appears not to work" in New Vegas; design: honoured here, #7351, observer
-    /// check 300] (not written to JSON).
+    /// check 7351-ignored-by-sandbox] (not written to JSON).
     #[serde(skip)]
     pub ignored_by_sandbox: bool,
     /// XATO Activation Prompt: the text under the crosshair in place of the action
