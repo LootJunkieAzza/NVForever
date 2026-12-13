@@ -619,7 +619,7 @@ fn read(
         let in_hand = sim.world.equipment(FormId::PLAYER_REF).unwrap_or_default().into_iter().find(|&e| sim.forms.item(e).is_some_and(|i| i.kind == fnv_sim::forms::ItemKind::Weapon));
         let from = in_hand.and_then(|w| hotkeys.0.iter().position(|s| s.is_some_and(|s| FormId(s.item) == w))).unwrap_or(0);
         let step = if notches > 0.0 { 1 } else { hotkeys::SLOTS - 1 };
-        let next = (1..hotkeys::SLOTS).map(|k| (from + step * k) % hotkeys::SLOTS).find(|&n| n != hotkeys::AMMO_SWAP && hotkeys::takes_hand(&mut sim.world, hotkeys.0[n]));
+        let next = (1..hotkeys::SLOTS).map(|k| (from + step * k) % hotkeys::SLOTS).find(|&n| !hotkeys.is_ammo_swap(n) && hotkeys::takes_hand(&mut sim.world, hotkeys.0[n]));
         if let Some(n) = next {
             let line = match slot_unmet(&hotkeys, n, &mut sim, script.as_deref_mut()) {
                 Some(why) => why,
@@ -662,7 +662,7 @@ fn sound_of(slot: Option<Slot>, outcome: &Used) -> Option<UiEvent> {
 #[allow(clippy::too_many_arguments)]
 fn act(n: usize, hotkeys: &Hotkeys, sim: &mut SimState, control: &mut PlayerControl, used: &mut MessageWriter<ItemUsed>, sounds: &mut MessageWriter<UiSound>, wait: &mut SwapWait, mut script: Option<&mut crate::script::ScriptState>, put_away: bool, animation_away: bool, toggle_in_hand: bool, quiet: bool) -> String {
     // `quiet`: the player's No Hotkey Sounds tweak [design: docs/design/tweaks.md].
-    if n == AMMO_SWAP {
+    if hotkeys.is_ammo_swap(n) {
         control.ammo_swap = true;
         info!("hotkeys: slot 2: Ammo Swap");
         return "Ammo Swap".into();
