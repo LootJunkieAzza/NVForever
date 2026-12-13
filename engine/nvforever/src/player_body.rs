@@ -6743,7 +6743,7 @@ mod tests {
 
     /// A rig of four nodes for the holster tests: the root, `Bip01 Pelvis` (raised and
     /// turned as a biped's pelvis is, its x up the spine), `Bip01 R Hand` and `Weapon`
-    /// under the hand at its bind place (6.17, 1.99, 0.76) [observed: animation.md §9.3].
+    /// (made-up places).
     fn holster_rig(weapon_parent: usize, weapon_local: Transform, weapon_root: Transform) -> Rig {
         let skel = Arc::new(PreparedSkeleton { parents: vec![None, Some(0), Some(0), Some(2)], ..Default::default() });
         let actor = crate::limbs::ActorRig {
@@ -6767,11 +6767,10 @@ mod tests {
     /// #4721: holstered, the weapon model hangs at holster bone ∘ the holster clip's
     /// `Weapon` place ∘ the model's root ∘ the node's place in the model, the placement
     /// NPCs' weapons get (`weapons::spawn_model`: `part.root ∘ shape` under `Weapon`).
-    /// The holster place is `1hpholster.kf`'s (1.7, −2.2, −15.6) under `Bip01 Pelvis`
-    /// [observed: #4721, measured from Fallout - Meshes.bsa].
+    /// Made-up places, a holster place out to the side of the pelvis as the pistols'.
     #[test]
     fn a_holstered_weapon_hangs_from_the_holster_bone_at_the_clip_place_and_model_root() {
-        let holster = Transform::from_xyz(1.7, -2.2, -15.6).with_rotation(Quat::from_rotation_z(0.3));
+        let holster = Transform::from_xyz(2.0, -3.0, -14.0).with_rotation(Quat::from_rotation_z(0.3));
         let root = Transform::from_xyz(0.0, 1.0, -0.5).with_rotation(Quat::from_rotation_x(0.2));
         let rig = holster_rig(1, holster, root);
         // A node of the model one level down (a muzzle or sighting node), and a shape below it.
@@ -6784,8 +6783,8 @@ mod tests {
         // The NPC form of the same shape (`part.root * s.transform` under `Weapon`).
         let npc = pelvis * affine(holster) * (affine(root) * (affine(node) * shape_own));
         assert!((got * shape_own).abs_diff_eq(npc, 1e-4));
-        // With an identity root the model's origin is the holster place itself: 15.9 units
-        // from the pelvis, nowhere near the hand.
+        // With an identity root the model's origin is the holster place itself, its
+        // distance from the pelvis, nowhere near the hand.
         let plain = holster_rig(1, holster, Transform::IDENTITY);
         let origin = Vec3::from(plain.weapon_node_at(Transform::IDENTITY, &[]).unwrap().translation);
         let pelvis_at = Vec3::from(pelvis.translation);
@@ -6796,7 +6795,7 @@ mod tests {
     /// In the hand the same composition holds with the hand as the bone.
     #[test]
     fn a_drawn_weapon_hangs_from_the_hand_with_the_model_root() {
-        let place = Transform::from_xyz(6.17, 1.99, 0.76);
+        let place = Transform::from_xyz(6.0, 2.0, 1.0);
         let root = Transform::from_xyz(0.0, 0.0, 2.0);
         let rig = holster_rig(2, place, root);
         let got = rig.weapon_node_at(Transform::IDENTITY, &[]).unwrap();
