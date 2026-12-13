@@ -30,7 +30,7 @@
 //! marker lists (the actor goes there and faces its way).
 
 use crate::furniture::Eligibility;
-use crate::goal::Goal;
+use crate::goal::{self, Goal};
 use fnv_game::ai::SandboxPhase;
 use fnv_game::game::Game;
 use fnv_game::package::{furniture, type_flags, PackageDef};
