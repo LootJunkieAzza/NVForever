@@ -452,6 +452,10 @@ pub struct DataState {
     /// Markers found since this run started, not saved (the Color Recently Added Map
     /// Markers tweak) [design: docs/design/tweaks.md].
     found_this_run: BTreeSet<u32>,
+    /// Markers found since this game was last kept as a co-op guest's own
+    /// (`crate::save::keep_solo` clears it; `found_this_run` stays whole for the tweak), not
+    /// saved: what a guest's save adds of what it found while visiting (#7744) [design].
+    found_since_kept: BTreeSet<u32>,
     /// Where the player was last outdoors: worldspace, feet, heading.
     outdoors: Option<(u32, [f32; 3], f32)>,
     // The plugins' records, read when first wanted.
@@ -1410,11 +1414,24 @@ impl DataState {
         &self.discovered
     }
 
-    /// The map markers this game found by walking near them since this run started (not a
-    /// save's, never another game's): what a co-op guest's own save keeps of what it found
-    /// while visiting (`crate::save::guest_engine`; #7744).
-    pub fn found_this_run(&self) -> &BTreeSet<u32> {
+    /// The map markers this game found by walking near them since it was last kept as a
+    /// co-op guest's own (never a save's set, never one found before another save was
+    /// loaded in this run): what a guest's own save keeps of what it found while visiting
+    /// (`crate::save::guest_engine`; #7744).
+    pub fn found_since_kept(&self) -> &BTreeSet<u32> {
+        &self.found_since_kept
+    }
+
+    /// Every marker found by walking this run (the Color Recently Added Map Markers tweak's).
+    #[cfg(test)]
+    pub(crate) fn found_this_run(&self) -> &BTreeSet<u32> {
         &self.found_this_run
+    }
+
+    /// This game was kept as a co-op guest's own (`crate::save::keep_solo`): what it finds
+    /// from now on is what its guest saves add (#7744).
+    pub(crate) fn mark_kept(&mut self) {
+        self.found_since_kept.clear();
     }
 
     /// Test aid: `form` found by walking near it, as [`track`] finds it.
@@ -1423,6 +1440,7 @@ impl DataState {
         if self.discovered.insert(form) {
             self.newly_found.push(form);
             self.found_this_run.insert(form);
+            self.found_since_kept.insert(form);
         }
     }
 
@@ -1666,6 +1684,7 @@ fn track(st: &mut DataState, game: &Game) {
                 info!("pipboy data: map marker {} found", FormId(f));
                 st.newly_found.push(f);
                 st.found_this_run.insert(f);
+                st.found_since_kept.insert(f);
             }
         }
     }

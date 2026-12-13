@@ -859,8 +859,8 @@ fn save_now(world: &mut World, r: &SaveRequest) -> Result<(), String> {
             if !undone.is_empty() {
                 info!("save: the host's story taken off the guest's save: {}", undone.join(", "));
             }
-            // The markers this game found by walking near them this run (#7744).
-            let found_here = world.get_resource::<crate::pipboy::data::DataState>().map(|d| d.found_this_run().clone()).unwrap_or_default();
+            // The markers this game found by walking near them since it was kept (#7744).
+            let found_here = world.get_resource::<crate::pipboy::data::DataState>().map(|d| d.found_since_kept().clone()).unwrap_or_default();
             let e = guest_engine(&solo.engine, &engine, &mut now.player, &found_here);
             (solo.game.clone().with_character_of(&now), e)
         }
@@ -1430,13 +1430,14 @@ fn engine_snapshot(world: &World) -> EngineSnapshot {
 /// A co-op guest's save's engine part: its own game's (`solo`), with the view and the
 /// weapon as they are now (`live`) and the map markers the character found while visiting:
 /// `now`'s claims (taken out, so its next load does not add them again) and every marker
-/// this game found by walking near it this run (`found_here`,
-/// `DataState::found_this_run`). The second covers a marker found without a claim: the
-/// claim is taken only while the game is flagged a guest, which it is not between its own
-/// game being kept and the host's world reaching it (the trip beside the host comes then,
-/// and the markers around the host were found there), nor in a run whose kept game is
-/// older than this run's own finds (#7744). Neither holds a marker only the host found:
-/// `found_here` is this game's own walking, never a save's set nor the host's (#6221).
+/// this game found by walking near it since its own game was kept (`found_here`,
+/// `DataState::found_since_kept`, cleared by `keep_solo`). The second covers a marker found
+/// without a claim: the claim is taken only while the game is flagged a guest, which it is
+/// not between its own game being kept and the host's world reaching it (the trip beside
+/// the host comes then, and the markers around the host were found there) (#7744). Neither
+/// holds a marker only the host found, nor one found in this run before the kept game was
+/// loaded (another save's or character's): `found_here` is this game's own walking since it
+/// was kept, never a save's set nor the host's (#6221).
 fn guest_engine(solo: &EngineSnapshot, live: &EngineSnapshot, now: &mut fnv_game::game::PlayerState, found_here: &std::collections::BTreeSet<u32>) -> EngineSnapshot {
     let mut e = solo.clone();
     let mut found = std::mem::take(&mut now.claims.markers);
@@ -1521,6 +1522,11 @@ fn keep_solo(world: &mut World) {
     let header = header(world, SaveKind::Auto, &game, &engine);
     info!("save: this game kept as the co-op guest's own: {} at {:?}; its saves come back here", header.location, header.place.feet);
     world.insert_resource(SoloBase(Some(Box::new(Solo { game, engine, header }))));
+    // Its guest saves add only what it finds from here on, never what an earlier save of
+    // this run found (#7744).
+    if let Some(mut data) = world.get_resource_mut::<crate::pipboy::data::DataState>() {
+        data.mark_kept();
+    }
 }
 
 /// Put back the engine's part once the runtime holds the restored game.
@@ -1963,6 +1969,35 @@ mod tests {
             let _ = std::fs::remove_file(&path);
             let _ = std::fs::remove_dir(path.parent().unwrap());
         }
+    }
+
+    /// A marker found in this run before another save was loaded (another character, or an
+    /// older save of the same one) never reaches the guest's save made after that load
+    /// (#7744 review): only what was found since the game was kept as the guest's own.
+    #[test]
+    fn a_guests_save_takes_no_markers_found_before_another_save_was_loaded() {
+        use crate::pipboy::data::DataState;
+        use std::collections::BTreeSet;
+        const FIRST_SAVES_OWN: u32 = 0x60;
+        const FIRST_SAVE_WALKED: u32 = 0x61;
+        const SECOND_SAVES_OWN: u32 = 0x70;
+        const FOUND_VISITING: u32 = 0x71;
+        let (mut world, path, _) = csty_save_world(fnv_save::AUTO_NAME, "");
+        world.resource_mut::<SaveHooks>().0.push(crate::compass::SAVE_HOOK);
+        world.init_resource::<crate::loading::Loading>();
+        // The first save loaded, and a place found walking in it.
+        DataState::restore_discovered(&mut world, BTreeSet::from([FIRST_SAVES_OWN]));
+        world.resource_mut::<DataState>().find_for_test(FIRST_SAVE_WALKED);
+        // The second save loaded in the same run, then a host joined.
+        DataState::restore_discovered(&mut world, BTreeSet::from([SECOND_SAVES_OWN]));
+        assert!(world.resource::<DataState>().found_this_run().contains(&FIRST_SAVE_WALKED), "the run's own set stays whole (the tweak reads it)");
+        join(&mut world);
+        world.resource_mut::<DataState>().find_for_test(FOUND_VISITING);
+        let (found, _) = guest_save_markers(&mut world);
+        assert_eq!(found, vec![SECOND_SAVES_OWN, FOUND_VISITING], "the first save's finds are not the guest's");
+        drop(world);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(path.parent().unwrap());
     }
 
     fn csty_save_world(name: &str, callback_body: &str) -> (World, PathBuf, Vec<u8>) {
