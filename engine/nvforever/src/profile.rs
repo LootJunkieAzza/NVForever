@@ -389,6 +389,9 @@ impl Plugin for ProfilePlugin {
         );
         // The particle builds count into it when it is there (`profile particles:`).
         app.insert_resource(ParticleCull { every, ..default() }).add_systems(Last, report_particles);
+        // #7559: the actor pose, material and animation-request counters.
+        crate::anim_probe::enable();
+        app.insert_resource(AnimWindow { every, ..default() }).add_systems(Last, report_anims);
         if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
             render.add_systems(bevy::render::Render, pipeline_counts.in_set(bevy::render::RenderSystems::Render));
             render.add_systems(bevy::render::Render, (move |mut last: Local<Option<Instant>>, shadow: Res<ViewBinnedRenderPhases<bevy::pbr::Shadow>>, opaque: Res<ViewBinnedRenderPhases<Opaque3d>>, mask: Res<ViewBinnedRenderPhases<AlphaMask3d>>, prepass: Res<ViewBinnedRenderPhases<Opaque3dPrepass>>, mask_prepass: Res<ViewBinnedRenderPhases<AlphaMask3dPrepass>>, transparent: Res<bevy::render::render_phase::ViewSortedRenderPhases<bevy::core_pipeline::core_3d::Transparent3d>>| {
@@ -560,6 +563,37 @@ fn report_particles(time: Res<Time<Real>>, mut c: ResMut<ParticleCull>) {
     }
     info!("{}", particles_line(c.frames, c.published, c.culled));
     *c = ParticleCull { every: c.every, ..default() };
+}
+
+/// The window of `profile anims:` (#7559).
+#[derive(Resource, Default)]
+struct AnimWindow {
+    every: f32,
+    since: f32,
+    frames: u32,
+}
+
+/// `profile anims:` every `NVF_PLAY_TEST_PROFILE` real seconds, per frame (the counters of
+/// `anim_probe::K`, in its order).
+fn report_anims(time: Res<Time<Real>>, mut w: ResMut<AnimWindow>) {
+    w.since += time.delta_secs();
+    w.frames += 1;
+    if w.since < w.every {
+        return;
+    }
+    let c = crate::anim_probe::take();
+    let p = |i: usize| c[i] as f64 / f64::from(w.frames.max(1));
+    info!(
+        "profile anims: {} frames; per frame: materials {:.2} poses, {:.2} names ({:.1} bytes), {:.2} searches, {:.1} nodes, {:.2} misses, {:.3} look-again; jumps {:.2} updates, {:.1} tracked, {:.4} events; paths {:.3} runs, {:.1} actors, {:.2} overridden, {:.1} bytes copied, {:.4} changed; state {:.1} paths ({:.0} bytes), {:.1} hits; poses {:.2} publishes, {:.1} rigs, {:.0} bytes, {:.5} ms; groups {:.3} asked, {:.3} named ({:.1} bytes), {:.3} repeats, {:.3} keys ({:.1} bytes), {:.3} hits, {:.3} already",
+        w.frames,
+        p(0), p(1), p(2), p(3), p(4), p(5), p(6),
+        p(7), p(8), p(9),
+        p(10), p(11), p(12), p(13), p(14),
+        p(15), p(16), p(17),
+        p(18), p(19), p(20), p(21) / 1e6,
+        p(22), p(23), p(24), p(25), p(26), p(27), p(28), p(29)
+    );
+    *w = AnimWindow { every: w.every, ..default() };
 }
 
 /// The changed (modified) meshes and game materials of a window, by the source holding

@@ -176,6 +176,7 @@ mod head_look;
 mod rigid_head_probe;
 mod idles;
 mod light_shadow_casters;
+mod anim_probe;
 mod light_shadow_detail;
 mod light_shadows;
 mod lights;
