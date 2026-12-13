@@ -13,7 +13,8 @@
 //! when the check happens answer with it, and so do those who come in while the greeting
 //! is still playing ([`PARTY_WINDOW`] seconds from the check), with no second dialogue. The
 //! host's choice carries after that too: while the host's player is in the place and the
-//! container holds its own (the check was made and has not given back, [`Parties::host_checked`]),
+//! container holds its own (the check was made and has not given back, or a loaded save has its
+//! weapons there: `fnv_game::Game::coop_host_checked`),
 //! a guest that comes in later hands over at the door on the host's verdict ([`door_call`]),
 //! so nobody is in armed beside a disarmed host. With the host's player in and not checked
 //! (not asked yet, or it has its own back), a guest that comes in keeps its own until the
@@ -121,18 +122,12 @@ impl Parties {
     }
 
     /// Drop the members that are not in the game any more (`known`: the ids of every player
-    /// the host has). A party stays, with or without members, until its container gives back:
-    /// it says the host's player handed over there ([`Parties::host_checked`]).
-    pub fn prune(&mut self, known: &[u8]) {
+    /// the host has), and the parties nobody is in and whose greeting is over.
+    pub fn prune(&mut self, now: f32, known: &[u8]) {
         for p in &mut self.0 {
             p.members.retain(|id| known.contains(id));
         }
-    }
-
-    /// Whether the host's player handed over its own at `container` and has not got them back:
-    /// its check there was made and the container has not given back since.
-    pub fn host_checked(&self, container: u32) -> bool {
-        self.0.iter().any(|p| p.container == container)
+        self.0.retain(|p| !p.members.is_empty() || now - p.at <= PARTY_WINDOW);
     }
 
     /// The container gave the host's player's things back: the party is over and each member is
@@ -315,7 +310,8 @@ impl DoorCall {
 
 /// What the host says to a guest heard coming in, for one container of the place: `door`,
 /// where the host's player is ([`door`]); `host_checked`, whether the host's player handed
-/// over at that container and has not got its own back ([`Parties::host_checked`]);
+/// over at that container and has not got its own back (`fnv_game::Game::coop_host_checked`:
+/// the game's own record, or a loaded save's container);
 /// `party_took`, whether the party's check reaches this guest for it this frame
 /// ([`Parties::check`], [`Parties::late`]).
 pub(super) fn door_call(door: Door, host_checked: bool, party_took: bool) -> DoorCall {
@@ -500,22 +496,20 @@ mod tests {
     }
 
     #[test]
-    fn a_party_stays_until_its_container_gives_back_its_gone_members_do_not() {
+    fn a_party_whose_members_are_gone_goes_after_its_greeting() {
         let mut p = Parties::default();
         p.check(100.0, CASINO, BOX, 40, 0, &[(1, CASINO), (3, CASINO)]);
         assert!(p.check(100.0, CASINO, BOX + 1, 47, 0, &[(1, CASINO)]).is_empty(), "ammo is no weapon check");
-        p.prune(&[1]);
+        p.prune(105.0, &[1]);
         assert_eq!(p.0[0].members.iter().copied().collect::<Vec<_>>(), vec![1]);
-        p.prune(&[]);
-        assert_eq!(p.0.len(), 1, "with nobody in it, it still says the host handed over there");
-        assert!(p.host_checked(BOX));
-        assert!(!p.host_checked(BOX + 1), "no weapon check was made at the other container");
-        // The same check again takes the empty one's place; the give-back ends it.
+        p.prune(106.0, &[]);
+        assert_eq!(p.0.len(), 1, "an empty party stays while a late guest may still come");
+        p.prune(100.0 + PARTY_WINDOW + 1.0, &[]);
+        assert!(p.0.is_empty());
+        // A member whose give-back was dropped is cleaned up with it.
         p.check(200.0, CASINO, BOX, 40, 0, &[(1, CASINO)]);
-        assert_eq!(p.0.len(), 1);
         p.give_back(BOX);
         assert!(p.0.is_empty());
-        assert!(!p.host_checked(BOX), "the host has its own back");
     }
 
     #[test]
@@ -525,10 +519,12 @@ mod tests {
         // The host was checked alone, long ago, and is still in.
         p.check(100.0, CASINO, BOX, 40, 0, &[]);
         let now = 100.0 + PARTY_WINDOW + 60.0;
-        p.prune(&[1]);
+        p.prune(now, &[1]);
         let late = p.late(now, &[(1, CASINO)]);
         assert!(late.is_empty(), "the greeting is over: no party for it");
-        let call = door_call(door(Some(CASINO), None, cell), p.host_checked(BOX), !late.is_empty());
+        // The host's game says its player's weapons are at the container (its record of the
+        // check, or a loaded save's container holding them).
+        let call = door_call(door(Some(CASINO), None, cell), true, !late.is_empty());
         assert_eq!(call, DoorCall::HostDisarmed);
         assert!(call.sends());
         // The guest's game: handed over once, back at its own door out; the host's later
@@ -547,13 +543,13 @@ mod tests {
         p.check(100.0, CASINO, BOX, 40, 0, &[]);
         let late = p.late(105.0, &[(1, CASINO)]);
         assert_eq!(ids(&late), vec![1]);
-        let call = door_call(door(Some(CASINO), None, cell), p.host_checked(BOX), !late.is_empty());
+        let call = door_call(door(Some(CASINO), None, cell), true, !late.is_empty());
         assert_eq!(call, DoorCall::Party);
         assert!(!call.sends(), "one message, the party's");
         // A member that went out (its own back at its door out) and comes in again while the
         // greeting still plays is not taken by the party twice: the door takes it.
         assert!(p.late(110.0, &[(1, CASINO)]).is_empty());
-        assert_eq!(door_call(door(Some(CASINO), None, cell), p.host_checked(BOX), false), DoorCall::HostDisarmed);
+        assert_eq!(door_call(door(Some(CASINO), None, cell), true, false), DoorCall::HostDisarmed);
     }
 
     #[test]
@@ -561,7 +557,7 @@ mod tests {
         let cell = 0x10;
         let mut p = Parties::default();
         // The host is in, the greeter not answered: no check made yet.
-        let call = door_call(door(Some(CASINO), None, cell), p.host_checked(BOX), false);
+        let call = door_call(door(Some(CASINO), None, cell), false, false);
         assert_eq!(call, DoorCall::HostArmed);
         assert!(!call.sends());
         // The answer, minutes later: everyone in the place, however long it has been there.
@@ -571,13 +567,16 @@ mod tests {
     #[test]
     fn a_guest_coming_in_to_a_host_that_is_not_disarmed_gets_no_door_check() {
         let cell = 0x10;
-        let mut p = Parties::default();
-        // Checked, then its own given back while still in (the door's script ran, the host stayed).
-        p.check(100.0, CASINO, BOX, 40, 0, &[]);
-        p.give_back(BOX);
-        let call = door_call(door(Some(CASINO), None, cell), p.host_checked(BOX), false);
+        // Never checked, its own given back while still in, or a save loaded with the host
+        // inside and its weapons on it: the host's game says not checked.
+        let call = door_call(door(Some(CASINO), None, cell), false, false);
         assert_eq!(call, DoorCall::HostArmed);
         assert!(!call.sends());
+        // A save loaded with the host outside: the alone case by where the host is, whatever
+        // a container holds.
+        assert_eq!(door_call(door(Some(STREET), None, cell), false, false), DoorCall::Alone);
+        // A save loaded with the host inside and disarmed: checked, read from the container.
+        assert!(door_call(door(Some(CASINO), None, cell), true, false).sends());
         // The host elsewhere is the alone case whatever its checks; on its way, its check decides.
         assert!(door_call(Door::HandOver, false, false).sends());
         assert!(!door_call(Door::HostComing, true, false).sends());
