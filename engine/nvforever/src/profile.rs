@@ -206,8 +206,12 @@ fn solver_span_directives(profile_build: bool, keep: Option<&str>) -> Option<&'s
 /// The log filter with the profile build's directives added (`filter`: the one it starts from).
 pub fn log_filter(filter: String) -> String {
     let keep = std::env::var("NVF_PLAY_TEST_PROFILE_SOLVER_SPANS").ok();
-    match solver_span_directives(cfg!(feature = "profile"), keep.as_deref()) {
-        Some(d) => format!("{filter},{d}"),
+    log_filter_from(filter, cfg!(feature = "profile"), keep.as_deref())
+}
+
+fn log_filter_from(filter: String, profile_build: bool, keep: Option<&str>) -> String {
+    match solver_span_directives(profile_build, keep) {
+        Some(d) => format!("{},{d}", filter.trim_end_matches(',')),
         None => filter,
     }
 }
@@ -1424,7 +1428,8 @@ mod tests {
     fn solver_span_filter_drops_rapier_spans_and_keeps_the_rest() {
         use bevy::log::tracing::{self, Level};
         use bevy::log::tracing_subscriber::{layer::SubscriberExt, EnvFilter, Registry};
-        let filter = format!("{},{SOLVER_SPAN_DIRECTIVES}", bevy::log::DEFAULT_FILTER);
+        // As the LogPlugin builds it: its level (INFO), then the filter.
+        let filter = format!("info,{}", log_filter_from(bevy::log::DEFAULT_FILTER.to_string(), true, None));
         let subscriber = Registry::default().with(EnvFilter::try_new(&filter).expect("the directives parse"));
         tracing::subscriber::with_default(subscriber, || {
             // rapier's `#[profiling::function]` spans: INFO, under the rapier3d target.
