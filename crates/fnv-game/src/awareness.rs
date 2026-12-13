@@ -1645,14 +1645,16 @@ impl Game<'_> {
 
     /// Whether `actor` takes part in the player's danger as the HUD and the level-up gate
     /// count it ([`Game::fights_player`], [`Game::searches_for_player`], #3139): alive,
-    /// present (enabled and not deleted: a disabled reference is out of the game, as
-    /// `Game::hostility_as` and [`Game::settle_awareness`] already treat it [design]),
+    /// neither disabled nor deleted (a disabled reference is out of the game, as
+    /// `Game::hostility_as` and [`Game::settle_awareness`] already treat it [design]; one
+    /// the world does not hold is left to the settle, which drops it),
     /// its AI running (not SetActorsAI 0 or `tai`: the actor's AI does not run [documented:
     /// GECK wiki SetActorsAI]; such an actor searches for nobody, [`Game::lose_unmeasured`]),
     /// and neither a fixture nor combat-disabled ([`Game::is_fixture`],
     /// [`Game::combat_disabled`]: they never fight).
     fn takes_part_against_player(&self, actor: FormId) -> bool {
-        !self.is_dead(actor) && self.present(actor) && !self.ai_off(actor) && !self.is_fixture(actor) && !self.combat_disabled(actor)
+        let out = self.world.is_enabled(actor).is_ok_and(|on| !on) || self.world.peek(actor).is_some_and(|r| r.deleted());
+        !self.is_dead(actor) && !out && !self.ai_off(actor) && !self.is_fixture(actor) && !self.combat_disabled(actor)
     }
 
     /// Whether `actor` fights the player: in Combat with the player as its combat target,
