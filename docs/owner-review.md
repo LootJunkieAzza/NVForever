@@ -24,14 +24,6 @@ the bullet and note the ruling in the spec it links to.
 
 ## Tier 1: felt in every fight or every session
 
-- **Your armour may wear much faster than the original's (#6157).** Ours takes 35 %
-  (`fDamageToArmorPercentage`) of each hit's damage *before* armour off the piece struck,
-  however much the armour stopped [hypothesis: the setting's role]; players report full
-  armour gone in one fight. Observer check 6157-armour-wear-rate asks the original for the
-  rate. Until it answers, nothing was changed: you may choose, as a `[design]` stopgap,
-  the wear on the damage *after* DT and DR (armour that blocks a hit wears less), a
-  per-hit ceiling of a few percent of base health, or both, optionally as a tweak switch
-  (combat-rules.md §17).
 - **A melee creature barely faster than you cannot keep hitting you when you back away
   (#3256).** [observed: runs on the Searchlight Airport runway, main 069ef9bde,
   2026-11-21, the player backing away at a run for 12 s, 20,000 health, no god mode]

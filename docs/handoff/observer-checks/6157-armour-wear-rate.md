@@ -1,6 +1,6 @@
 # How much condition does the player's armour lose to a hit, and from which damage?
 
-Priority: P1
+Priority: P3 (steps 1-5 answered; the frag mine and armour with DR are open)
 Needs: any save outside a fight, with the player wearing body armour and a helmet; a
 person at the keyboard; the console. No add-on (JIP LN must not set
 SetDamageToArmorMaxPercent: check `GetDamageToArmorMaxPercent` reads 1 if JIP is loaded).
@@ -48,3 +48,30 @@ In the original, with god mode off and the player healed between hits
 6. Report, for each hit: weapon damage, Health lost, condition before and after, the
    armour's DT and DR. That says whether the loss follows the damage before or after
    armour, what share of it, and whether a default ceiling shows.
+
+## Answered for steps 1-5 (2026-12-13, batch o41, #7739, campaign o41_armor_wear)
+
+[observed: save `nvfairport`, xNVSE 6.4.0 + JIP LN; an NCR trooper with a 10mm Pistol
+shooting the mortal player on the airport runway, Health, `GetEquippedCurrentHealth` of
+the body (slot 2) and the helmet (slot 10, a Combat Helmet) and `GetAV DamageThreshold`
+read every game loop; per-hit table on #7731]
+
+- Each hit takes `fDamageToArmorPercentage` (0.35) × min(D, DT) off the piece it lands on,
+  where D is the hit's damage after DT and DR and before the body part multiplier, and DT
+  is the player's total DT (every worn piece). A 10mm hit (16.06 before armour) took 1.75
+  off a settler's outfit (total DT 5) in 51 hits out of 51, and 1.12 off combat armour
+  (total DT 18, D 3.21) in 46. Larger hits on combat armour (5 criticals, one C4 blast)
+  took 6.30 = 0.35 × 18.
+- Step 5: only the piece hit wears. Head hits took the helmet's condition, the same
+  amount as body hits, although their Health damage was doubled, so the head multiplier
+  is not in D.
+- No ceiling as a share of base health shows; the ceiling is 0.35 × the total DT.
+  JIP's `GetDamageToArmorMaxPercent` did not compile in this game, so its value was not
+  read; nothing in the run sets it.
+- Ours, against this: 0.35 × the damage before armour (16.06 gives 5.62 a hit), 3 times
+  the original's wear in the settler's outfit and 5 times in combat armour. Building the
+  rule into `condition::armor_wear` is still to do (#6157).
+
+Still open: a frag mine's blast took 0.37 off the body (0.35 × 1.06), which the rule
+does not explain; and no armour with DR was tried. A run that answers these closes the
+check ([combat-rules.md](../../spec-notes/combat-rules.md) §17).
