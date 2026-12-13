@@ -31,12 +31,17 @@ use std::sync::Arc;
 /// lens `-4`, so projected textures are up to date before the main pass draws them) [design].
 const EXTRA_CAMERA_BASE_ORDER: isize = -10;
 
-/// NIF camera/anchor nodes look along local `+Y` with `+Z` up; Bevy `Camera3d` looks
-/// along local `-Z` with `+Y` up (`WorldRoot`'s `game_to_bevy` is `-FRAC_PI_2` around X,
-/// so `+FRAC_PI_2` around X recovers Bevy camera axes from a NIF node's world rotation)
-/// [hypothesis].
+/// Align an anchor node's world rotation to Bevy `Camera3d`'s local `(-Z, +Y, +X)`
+/// (forward, up, right) basis by rotating `-FRAC_PI_2` around local `+Y`, mapping
+/// Bevy's camera basis onto the anchor's `(+X, +Y, +Z)` axes [design].
+///
+/// Assumes an extra camera attached under `parentNode` by JIP LN `AttachExtraCamera`
+/// sits at an identity local transform and looks along local `+X` with `+Y` up and
+/// `+Z` right [hypothesis: `docs/spec-notes/jip-last-14.md` documents only that
+/// `AttachExtraCamera` anchors the camera to `parentNode`, and JIP LN's DLL/source
+/// was not consulted].
 fn nif_node_to_camera_rotation(anchor_rotation: Quat) -> Quat {
-    anchor_rotation * Quat::from_rotation_x(FRAC_PI_2)
+    anchor_rotation * Quat::from_rotation_y(-FRAC_PI_2)
 }
 
 /// Safely derive a unit-scale world camera transform from an anchor node's
@@ -1355,18 +1360,40 @@ mod tests {
     }
 
     #[test]
+    fn nif_node_to_camera_rotation_aligns_bevy_camera_to_gamebryo_nicamera_basis() {
+        // Identity anchor: hypothesized (+X forward, +Y up, +Z right) camera basis.
+        let cam_rot = nif_node_to_camera_rotation(Quat::IDENTITY);
+        assert!((cam_rot * Vec3::NEG_Z - Vec3::X).length() < 1e-5, "forward (-Z) must map to +X");
+        assert!((cam_rot * Vec3::Y - Vec3::Y).length() < 1e-5, "up (+Y) must map to +Y");
+        assert!((cam_rot * Vec3::X - Vec3::Z).length() < 1e-5, "right (+X) must map to +Z");
+
+        // Arbitrary rotated anchor: Bevy camera basis tracks anchor's (+X, +Y, +Z) axes.
+        let anchor_rot = Quat::from_euler(EulerRot::YXZ, 0.7, -0.35, 0.2);
+        let tf = safe_camera_transform(&GlobalTransform::from(Transform::from_rotation(anchor_rot)))
+            .expect("valid anchor transform");
+        assert!((tf.rotation * Vec3::NEG_Z - anchor_rot * Vec3::X).length() < 1e-5);
+        assert!((tf.rotation * Vec3::Y - anchor_rot * Vec3::Y).length() < 1e-5);
+        assert!((tf.rotation * Vec3::X - anchor_rot * Vec3::Z).length() < 1e-5);
+    }
+
+    #[test]
     fn hidden_target_lens_deactivates_camera_and_reactivates_immediately_on_reveal() {
         let tw = TestWorld::build();
         let mut game = tw.game();
         let (mut app, _, lens, orig_mat) = base_app();
 
+        let parent = app.world().get::<ChildOf>(lens).unwrap().parent();
         app.world_mut().entity_mut(lens).insert(Visibility::Inherited);
+        app.world_mut().entity_mut(parent).insert(Visibility::Hidden);
         assert_eq!(run_script(&mut game, "OpticRef.AttachExtraCamera \"Optic\" 1 \"ScopeAnchor\""), 1.0);
         assert_eq!(run_script(&mut game, "OpticRef.ProjectExtraCamera \"Optic\" \"ScopeLens\" 12 256"), 1.0);
         run_sync(&mut app, &game);
 
         let mut cam_q = app.world_mut().query_filtered::<Entity, With<ExtraCameraTag>>();
-        let cam_e = cam_q.single(app.world()).expect("spawned camera");
+        assert_eq!(cam_q.iter(app.world()).count(), 0);
+        *app.world_mut().get_mut::<Visibility>(parent).unwrap() = Visibility::Inherited;
+        run_sync(&mut app, &game);
+        let cam_e = cam_q.single(app.world()).expect("spawned camera on first reveal");
         assert!(app.world().get::<Camera>(cam_e).unwrap().is_active);
         let bound_mat = app.world().get::<MeshMaterial3d<NifMaterial>>(lens).unwrap().0.clone();
         assert_ne!(bound_mat.id(), orig_mat.id());

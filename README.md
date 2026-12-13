@@ -16,10 +16,16 @@ Microsoft or Obsidian Entertainment. See [LEGAL.md](LEGAL.md).
    when asked.
 
 NVForever never writes into the game folder. Its settings, saves and logs live in
-`Documents\My Games\NVForever`.
+`Documents\My Games\NVForever`. To keep them elsewhere (another drive, or out of a
+OneDrive-synced Documents), use **Home folder → Change…** on the launcher's Game folder
+page: it copies your settings, load order, saves and mods to the new folder (or starts
+empty there) and leaves the old folder as it was.
 
 Optional: NVIDIA DLSS upscaling on an RTX graphics card (Windows), with files downloaded
 from NVIDIA: see [docs/dlss.md](docs/dlss.md).
+
+Optional: the launcher's look, from its built-in themes to your own colours: see
+[docs/launcher-themes.md](docs/launcher-themes.md).
 
 ## Mods
 
