@@ -1491,7 +1491,10 @@ impl Game<'_> {
         let Some(quest) = self.data.by_edid("VMS55") else { return false };
         let claims = &self.player.claims;
         let shared = claims.done.contains_key(&quest) || claims.stages.contains_key(&quest);
-        let done = |stage: i32| self.quests.get(&quest).is_some_and(|st| st.stages_done.contains(&stage));
+        // A stage claimed in the host's world counts as reached here: the claims replay with
+        // the load (`replay_claims`), so this world's own stage may not be set yet.
+        let claimed = |stage: i32| claims.done.get(&quest).is_some_and(|d| d.contains(&stage)) || claims.stages.get(&quest).is_some_and(|v| v.iter().any(|c| c.stage == stage));
+        let done = |stage: i32| claimed(stage) || self.quests.get(&quest).is_some_and(|st| st.stages_done.contains(&stage));
         let open = self.data.by_edid("HVStripContainer").and_then(|c| self.world.peek(c)).is_some_and(|s| s.enabled());
         hidden_valley_strip_kept_on_solo_load(shared, done(1) || done(2), done(10), open)
     }

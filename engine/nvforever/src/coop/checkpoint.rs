@@ -261,6 +261,7 @@ pub(super) fn guest_checkout(
     mut script: Option<ResMut<ScriptState>>,
     sim: Option<ResMut<nvf_play::sim::SimState>>,
     solo: Option<Res<nvf_play::save::SoloBase>>,
+    loading: Option<Res<nvf_play::save::PendingEngine>>,
 ) {
     let (Some(loc), Some(rt), Some(mut sim)) = (loc, script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim) else { return };
     if !coop.is_guest() {
@@ -270,6 +271,11 @@ pub(super) fn guest_checkout(
             NotGuestBack::Nothing => {}
             NotGuestBack::All => check_out_on_leave(&mut coop, rt, &mut sim),
             NotGuestBack::Weapons => {
+                // A save still being put back: its claimed stages replay with the engine's
+                // part (`nvf_play::save`), and whether a strip is kept reads them.
+                if loading.is_some() {
+                    return;
+                }
                 coop.repl.held_typed.clear();
                 coop.repl.host_held.clear();
                 if rt.game.coop_checked.is_empty() {

@@ -601,8 +601,14 @@ fn hidden_valleys_strip_holds_a_guests_gear_and_a_solo_load_keeps_it_only_at_tha
 
     // A solo load of that save: no shared progression, given back.
     assert!(!guest.coop_strip_held_on_solo_load(footlocker), "no shared progression: given back");
-    guest.player.claims.done.entry(quest).or_default().insert(1);
-    assert!(!guest.coop_strip_held_on_solo_load(footlocker), "shared, but its own world is not past the strip: given back");
+    guest.player.claims.done.entry(quest).or_default().insert(0);
+    assert!(!guest.coop_strip_held_on_solo_load(footlocker), "shared, but not at the strip in either world: given back");
+    // As the load finds it (run n217b2): the strip's stage claimed in the host's world, not
+    // yet replayed into this one (`replay_claims` runs with the engine's part of the load).
+    guest.player.claims.stages.entry(quest).or_default().push(fnv_game::coop_joint::ClaimedStage { stage: 1, line: None });
+    assert!(guest.coop_strip_held_on_solo_load(footlocker), "the strip's stage claimed, its replay still ahead: kept for the footlocker");
+    guest.player.claims.stages.clear();
+    assert!(!guest.coop_strip_held_on_solo_load(footlocker));
     guest.quest(quest).stages_done.insert(1);
     assert!(guest.coop_strip_held_on_solo_load(footlocker), "shared, past the strip, the deal ahead: kept for the footlocker");
     // Past the deal: kept only while its own world's footlocker can be opened.
