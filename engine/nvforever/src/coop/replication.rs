@@ -150,10 +150,20 @@ pub(super) struct Repl {
     /// The host's: the casinos' weapon checks the host's player went through, and the guests
     /// that answered with it ([`super::checkpoint`]).
     parties: super::checkpoint::Parties,
+    /// The host's: where each guest was last heard, for the door's verdict when one comes into
+    /// a place with a weapon check ([`super::checkpoint::Doors`]).
+    doors: super::checkpoint::Doors,
+    /// The host's: the load order's weapon checks made in interiors, each container with its
+    /// interior (read from the data once).
+    door_checks: Option<Vec<(u32, u32)>>,
+    /// A guest's: the host's door verdicts heard (container, interior), for
+    /// [`super::checkpoint::guest_door`] to apply where this game is.
+    pub(super) door_verdicts: Vec<(u32, u32)>,
     /// A guest's: the containers of the casinos' weapon checks that hold its own weapons
     /// (a typed hand-over), each with whether this game has been indoors since: they come
-    /// back with the host's give-back, or when this game is outdoors again after being in
-    /// ([`super::checkpoint::guest_checkout`]).
+    /// back when this game is outdoors again after being in
+    /// ([`super::checkpoint::guest_checkout`]), or with the host's give-back when it has not
+    /// been in since ([`super::checkpoint::host_back_returns`]).
     pub(super) held_typed: std::collections::BTreeMap<u32, super::checkpoint::Held>,
     /// A guest's: the containers whose hand-over came from the host's check (so a later part
     /// of the same check, another type, applies too).
@@ -540,7 +550,7 @@ pub(super) fn replicate(
     loc: Option<Res<Location>>,
     player: Option<Res<Player>>,
     (grab, mut phys, mut repose, mut changed): (Option<Res<nvf_play::grab::GrabState>>, Option<ResMut<nvf_play::phys::PhysState>>, MessageWriter<nvf_play::RefRepose>, MessageWriter<nvf_play::RefChanged>),
-    (solo, nav): (Option<Res<nvf_play::save::SoloBase>>, Option<Res<crate::nav::NavState>>),
+    (solo, nav, loading): (Option<Res<nvf_play::save::SoloBase>>, Option<Res<crate::nav::NavState>>, Option<Res<nvf_play::loading::Loading>>),
 ) {
     let started = Instant::now();
     let now = time.elapsed_secs();
@@ -569,7 +579,11 @@ pub(super) fn replicate(
     // the host's to every guest.
     send_carry(coop, grab.as_deref(), phys.as_deref(), now);
     let moved = if host {
-        host_side(coop, sim, script.as_deref_mut(), (actor_world.as_deref(), nav.as_deref().map(|n| n.graph.as_ref())), phys.as_deref(), now)
+        // Where the host's own player is, and where its travel takes it while its loading
+        // screen is up (its state says the place it left meanwhile): for the doors' verdicts.
+        let host_at = loc.as_deref().map(super::place_of);
+        let going = loading.as_deref().and_then(|l| l.going()).zip(loc.as_deref()).map(|(t, at)| super::place_of(&t.destination(*at)));
+        host_side(coop, sim, script.as_deref_mut(), (actor_world.as_deref(), nav.as_deref().map(|n| n.graph.as_ref())), phys.as_deref(), (host_at, going), now)
     } else if solo.is_none() {
         // Not before this game is kept as the guest's own (`nvf_play::save::SoloBase`,
         // coop.rs module notes): what the host's stream changes here (an NPC dressed as the
@@ -666,7 +680,7 @@ fn send_carry(coop: &mut Coop, grab: Option<&nvf_play::grab::GrabState>, phys: O
 }
 
 /// The host's side; the references a guest's carry moved (their collision follows).
-fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, (aw, nav): (Option<&ActorWorld>, Option<&fnv_nav::NavGraph>), phys: Option<&nvf_play::phys::PhysState>, now: f32) -> Vec<u32> {
+fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, (aw, nav): (Option<&ActorWorld>, Option<&fnv_nav::NavGraph>), phys: Option<&nvf_play::phys::PhysState>, (host_at, going): (Option<Place>, Option<Place>), now: f32) -> Vec<u32> {
     let mut moved = Vec::new();
     let Some(link) = coop.link.as_ref() else { return moved };
     let r = &mut coop.repl;
@@ -801,6 +815,41 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         checkpoint.extend(r.parties.late(now, &at));
         let known: Vec<u8> = coop.peers.keys().copied().collect();
         r.parties.prune(now, &known);
+        // A guest heard coming into a place with a weapon check: the host says whether it hands
+        // over at the door. Not where the host's player is or is going: its own check decides
+        // there (the party). A script's move has the world's player there before the travel.
+        for (id, cell) in r.doors.entered(&at, &known) {
+            let checks = r.door_checks.get_or_insert_with(|| {
+                let found: Vec<(u32, u32)> = fnv_game::coop::weapon_checks_of(g.data)
+                    .into_iter()
+                    .filter_map(|c| {
+                        let cell = sim.refs.get(c.container)?.cell?;
+                        (!sim.refs.cell_world.contains_key(&cell)).then_some((c.container.0, cell.0))
+                    })
+                    .collect();
+                info!("co-op: {} weapon check(s) in interiors found in the data", found.len());
+                found
+            });
+            let containers: Vec<u32> = checks.iter().filter(|(_, c)| *c == cell).map(|(container, _)| *container).collect();
+            if containers.is_empty() {
+                continue;
+            }
+            match super::checkpoint::door(host_at.or(host_place), going.or(host_place), cell) {
+                super::checkpoint::Door::HandOver => {
+                    info!("co-op: player {} enters {} with a weapon check, the host elsewhere: it hands over at the door", id + 1, FormId(cell));
+                    for container in containers {
+                        r.effects_sent += 1;
+                        for item in repl::pack_effects(&[Effect::DoorCheck { container, cell }], ITEM) {
+                            // A full stream refuses it; the stream starts again and resends the whole state.
+                            let _ = link.send_reliable(Some(id), item);
+                        }
+                    }
+                }
+                super::checkpoint::Door::HostThere => info!("co-op: player {} enters {} with a weapon check: the host is there: the host's check decides", id + 1, FormId(cell)),
+                super::checkpoint::Door::HostComing => info!("co-op: player {} enters {} with a weapon check: the host is on its way there: the host's check decides", id + 1, FormId(cell)),
+                super::checkpoint::Door::HostUnknown => info!("co-op: player {} enters {} with a weapon check: the host's own place is not known: no check at the door", id + 1, FormId(cell)),
+            }
+        }
         for (id, e) in checkpoint {
             info!("replication: the host's weapon check reaches player {}: {}", id + 1, if matches!(e, Effect::Checkpoint { back: true, .. }) { "its own come back" } else { "it hands over its own" });
             r.effects_sent += 1;
@@ -1189,6 +1238,9 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                                 // The host's player went through a casino's weapon check, and
                                 // this player is in the party: its own weapons go the same way.
                                 Effect::Checkpoint { container, code, except, back } => checkpoints.push((container, code, except, back)),
+                                // The host's verdict at a door: applied where this game is
+                                // (`checkpoint::guest_door`).
+                                Effect::DoorCheck { container, cell } => r.door_verdicts.push((container, cell)),
                                 Effect::Dismember { .. } => r.dismembered.push(e),
                                 Effect::Sync { serial, done } => {
                                     if done {
@@ -1220,12 +1272,18 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                         for (container, code, except, back) in checkpoints {
                             let c = FormId(container);
                             if back {
-                                r.held_typed.remove(&container);
+                                // The host's party is over; what this player still has inside is its
+                                // own to fetch at its own door out (`checkpoint::guest_checkout`).
                                 r.host_held.remove(&container);
-                                let n = nvf_play::script::with_world(rt, sim, |rt| rt.game.coop_check_out(c));
-                                info!("co-op: the checkpoint {c} gives this player's own back: {n} item(s)");
+                                if super::checkpoint::host_back_returns(r.held_typed.get(&container).copied()) {
+                                    r.held_typed.remove(&container);
+                                    let n = nvf_play::script::with_world(rt, sim, |rt| rt.game.coop_check_out(c));
+                                    info!("co-op: the checkpoint {c} gives this player's own back: {n} item(s)");
+                                } else {
+                                    info!("co-op: the checkpoint {c} gave the host's back: this player is still inside, its own come back at its own door out");
+                                }
                             } else {
-                                // Already handed over by this game's own entry (`checkpoint::guest_casino`): its
+                                // Already handed over at the door on the host's verdict (`checkpoint::guest_door`): its
                                 // own Sneak list stands, not the host's.
                                 let had = super::checkpoint::skip_host_part(rt.game.coop_checked.contains_key(&c), r.host_held.contains(&container));
                                 if code > 0 && !had {

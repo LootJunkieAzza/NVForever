@@ -112,7 +112,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 201: the voice lane, an unreliable kind 32 packet ([`crate::voice`]) beside the reliable
 /// stream; an older host drops it as an unknown kind.
 /// 210: a casino's weapon check reaches the guests ([`crate::repl::Effect::Checkpoint`]: hand
-/// over their own weapons, or take them back), which an older guest cannot unpack.
+/// over their own weapons, or take them back), and the host's verdict at a casino's door for a
+/// guest that comes in without it ([`crate::repl::Effect::DoorCheck`], tag 13), which an older
+/// guest cannot unpack.
 pub const VERSION: u8 = 210;
 
 pub const MAX_GUESTS: usize = 5;

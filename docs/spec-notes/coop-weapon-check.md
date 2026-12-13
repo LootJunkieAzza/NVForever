@@ -12,8 +12,12 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
 - Dead Money's bunker trap strips the whole gear with `RemoveAllItems`; that is not a weapon
   check: it makes no party and no hand-over for guests [hypothesis: the same reading of the
   scripts; the strip filter has no test against the data yet].
-- A guest's own weapons are kept in the checkpoint container and given back when the guest
-  leaves the place or the host's story gives them back [design].
+- A guest's own weapons are kept in the checkpoint container and given back when that guest
+  itself is outdoors again, as the original game does for its player; the host leaving does not
+  arm a guest still inside. A player that is no guest any more gets everything back [design].
+- A guest coming into a place with a weapon check on its own hands over at the door on the
+  host's verdict: the host hears the guest's place change and decides from where its own player
+  is or is travelling to [design].
 - A guest that really leaves a host's game (it leaves the lobby, goes to the main menu, quits,
   loads another save, the host ends the lobby or the link is gone) inside Dead Money's checkpoint
   gets its items back with the rest, before its leaving autosave is written: the strip's own

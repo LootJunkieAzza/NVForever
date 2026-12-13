@@ -618,7 +618,7 @@ impl Plugin for CoopPlugin {
                     replication::replicate,
                     follow_looks,
                     follow_npcs,
-                    (leash, rejoin::rejoin_host, syncing::syncing, games::sync_extra_games, games::sync_lobby_settings, checkpoint::guest_checkout, checkpoint::guest_casino).chain(),
+                    (leash, rejoin::rejoin_host, syncing::syncing, games::sync_extra_games, games::sync_lobby_settings, checkpoint::guest_checkout, checkpoint::guest_door).chain(),
                     scene::share_scene,
                     downed,
                     revive::bodies,
