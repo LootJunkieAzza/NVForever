@@ -706,7 +706,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             super::checkpoint::keep_backs(&mut g.coop_checkpoints);
         }
         let known: Vec<u8> = coop.peers.keys().copied().collect();
-        r.parties.prune(now, &known);
+        r.parties.prune(&known);
         return moved;
     }
     sim.world.set_tracking(true);
@@ -814,10 +814,13 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         }
         checkpoint.extend(r.parties.late(now, &at));
         let known: Vec<u8> = coop.peers.keys().copied().collect();
-        r.parties.prune(now, &known);
+        r.parties.prune(&known);
         // A guest heard coming into a place with a weapon check: the host says whether it hands
-        // over at the door. Not where the host's player is or is going: its own check decides
-        // there (the party). A script's move has the world's player there before the travel.
+        // over at the door. With the host's player elsewhere it does; where the host's player
+        // is, the host's choice carries: its greeting still playing takes the guest with the
+        // party (above), after it the guest hands over at the door if the host did, and not if
+        // the host was not checked (its check decides when it comes). A script's move has the
+        // world's player there before the travel.
         for (id, cell) in r.doors.entered(&at, &known) {
             let checks = r.door_checks.get_or_insert_with(|| {
                 let found: Vec<(u32, u32)> = fnv_game::coop::weapon_checks_of(g.data)
@@ -831,23 +834,19 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                 found
             });
             let containers: Vec<u32> = checks.iter().filter(|(_, c)| *c == cell).map(|(container, _)| *container).collect();
-            if containers.is_empty() {
-                continue;
-            }
-            match super::checkpoint::door(host_at.or(host_place), going.or(host_place), cell) {
-                super::checkpoint::Door::HandOver => {
-                    info!("co-op: player {} enters {} with a weapon check, the host elsewhere: it hands over at the door", id + 1, FormId(cell));
-                    for container in containers {
-                        r.effects_sent += 1;
-                        for item in repl::pack_effects(&[Effect::DoorCheck { container, cell }], ITEM) {
-                            // A full stream refuses it; the stream starts again and resends the whole state.
-                            let _ = link.send_reliable(Some(id), item);
-                        }
+            let how = super::checkpoint::door(host_at.or(host_place), going.or(host_place), cell);
+            for container in containers {
+                // Taken by the party this frame (the check itself, or its greeting's window).
+                let party_took = checkpoint.iter().any(|(to, e)| *to == id && matches!(e, Effect::Checkpoint { container: c, back: false, .. } if *c == container));
+                let call = super::checkpoint::door_call(how, r.parties.host_checked(container), party_took);
+                info!("co-op: player {} enters {} with a weapon check ({}): {}", id + 1, FormId(cell), FormId(container), call.says());
+                if call.sends() {
+                    r.effects_sent += 1;
+                    for item in repl::pack_effects(&[Effect::DoorCheck { container, cell }], ITEM) {
+                        // A full stream refuses it; the stream starts again and resends the whole state.
+                        let _ = link.send_reliable(Some(id), item);
                     }
                 }
-                super::checkpoint::Door::HostThere => info!("co-op: player {} enters {} with a weapon check: the host is there: the host's check decides", id + 1, FormId(cell)),
-                super::checkpoint::Door::HostComing => info!("co-op: player {} enters {} with a weapon check: the host is on its way there: the host's check decides", id + 1, FormId(cell)),
-                super::checkpoint::Door::HostUnknown => info!("co-op: player {} enters {} with a weapon check: the host's own place is not known: no check at the door", id + 1, FormId(cell)),
             }
         }
         for (id, e) in checkpoint {
