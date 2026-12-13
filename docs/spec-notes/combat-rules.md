@@ -1942,7 +1942,7 @@ Owner's request, 2026-10-11. Code: `fnv_combat::condition`, `fnv_sim::inventory`
   | Setting | Value | Used |
   |---|---|---|
   | `fDamageToWeaponValue` | 0.2 | health a weapon loses per attack |
-  | `fDamageToArmorPercentage` | 0.35 | share of a hit's damage the armour loses |
+  | `fDamageToArmorPercentage` | 0.35 | share of a hit's damage through armour (up to the total DT) the armour loses |
   | `fDamageToWeaponGunMult`, `…EnergyMult`, `…LauncherMult`, `…MeleeMult` | 0.03, 0.04, 0.06, 0.05 | no |
   | `fVATSDamageToWeaponMult` | 1.0 | no |
   | `fDamageGunWeapCondBase`, `fDamageGunWeapCondMult` | 0.66, 0.34 | no |
@@ -1982,9 +1982,12 @@ Owner's request, 2026-10-11. Code: `fnv_combat::condition`, `fnv_sim::inventory`
     spent, not worn. The Fists are not an item and do not wear.
   - The per-class multipliers (gun, energy, launcher, melee) and the weapon's damage
     play no part [hypothesis: with them the 10mm Pistol would not come out near 395].
-- **Armour wear.** Ours: a hit takes `fDamageToArmorPercentage` of its damage before
-  armour from the armour it lands on, as health points (`condition::armor_wear`)
-  [hypothesis: the setting's role, from its name]. Players report a full-condition
+- **Armour wear.** A hit takes `fDamageToArmorPercentage` × min(D, DT) from the armour
+  it lands on, as health points (`condition::armor_wear`, since #6157): D is the hit's
+  damage after DT and DR and before the body part's multiplier
+  (`damage::Damage::through_armour`; a blast's damage dealt), DT the player's total DT
+  over every worn piece, at their condition (`nvf_play::combat::target_armor`). Until
+  then ours took 0.35 of the damage before armour, and players saw a full-condition
   armour worn to nothing within one fight (#6157).
   - **The original** loses `fDamageToArmorPercentage` (0.35) × min(D, DT) per hit,
     where D is the hit's damage after DT and DR and before the body part multiplier,
@@ -1995,10 +1998,18 @@ Owner's request, 2026-10-11. Code: `fnv_combat::condition`, `fnv_sim::inventory`
     armour (total DT 18, D 3.21); larger hits on combat armour, a critical and a C4
     blast, took 6.30 (0.35 × 18). Head hits took what body hits took, although their
     Health damage was doubled. So ours wears about 3 times (settler's outfit) to 5
-    times (combat armour) faster. Building the rule into `condition::armor_wear` is
-    still to do (#6157).
+    times (combat armour) faster. Built 2026-12-13 (#6157): ours now takes the same
+    1.75, 1.12 and 6.30 (`tests/condition.rs`,
+    `armour_wears_by_the_damage_through_it_up_to_the_total_dt`).
+  - [hypothesis, not observed] Which DT: the player's DT as `GetAV DamageThreshold`
+    reads it (the worn armour at its condition plus the DamageThreshold actor value),
+    not the DT the hit met, so ammunition that lowers DT (armour piercing) and the
+    attacker's perks do not change the wear. The run used plain 10mm rounds, where both
+    are the same. With JIP's localized DT and DR on, the total is still every piece's.
   - Open: a frag mine's blast took 0.37 off the body (0.35 × 1.06), which the rule
-    does not explain [observed: the same run]. Armour with DR was not tried.
+    does not explain [observed: the same run]; ours takes 0.35 × min(the blast's damage
+    dealt, DT) from it like any blast, 6.30 in combat armour. Armour with DR was not
+    tried: ours takes D after DR, as the rule reads.
   - **The JIP cap** [documented: GECK wiki SetDamageToArmorMaxPercent, "the maximum
     condition damage a single attack hit can inflict to any worn armor item, as a
     percentage of the armor base health"]. Each piece struck loses at most that share of
@@ -2013,7 +2024,8 @@ Owner's request, 2026-10-11. Code: `fnv_combat::condition`, `fnv_sim::inventory`
     Mask; "on the upper body" is the Upper Body slot [documented: xEdit's slot names;
     observed: a power armour helmet sets exactly those six, body armour sets Upper
     Body].
-  - Pieces struck together share the loss evenly. A head hit on a bare head, or a body
+  - Pieces struck together share the loss evenly [design; the original's run read
+    only the piece a shot hit, and the C4 blast's loss only on the body]. A head hit on a bare head, or a body
     hit on an actor with no body armour, wears nothing.
   - A target that takes no damage (dead, a child, invulnerable) does not wear.
   - **Only the player's armour wears.** In the original an NPC's armour kept its
@@ -2090,7 +2102,8 @@ Owner's request, 2026-10-11. Code: `fnv_combat::condition`, `fnv_sim::inventory`
     The settler's health did not change. Seen in the log only: the settler was too far
     off in the screenshot to see the empty hand.
   - Torso hits on a settler: its Field Hand Outfit lost 4.4 points per hit (0.35 of
-    12.5), 100 → 95.6 → 91.3 → 86.9 → 82.6 %.
+    12.5), 100 → 95.6 → 91.3 → 86.9 → 82.6 % (the rule of 2026-10-11, before #6157;
+    NPCs' armour no longer wears).
 - **Not built:** repair (the owner: later); NPCs' own shots wearing their weapons and
   hits on the player's armour and weapon (NPCs do not attack yet; the code paths take
   any actor); jamming, slower fire and wider spread of a worn weapon; a worn item's

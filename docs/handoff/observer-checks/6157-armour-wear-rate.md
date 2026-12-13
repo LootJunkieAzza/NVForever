@@ -6,7 +6,8 @@ person at the keyboard; the console. No add-on (JIP LN must not set
 SetDamageToArmorMaxPercent: check `GetDamageToArmorMaxPercent` reads 1 if JIP is loaded).
 Spec: #6157; `docs/spec-notes/combat-rules.md` §17 (Armour wear).
 
-What NVForever does (`fnv_combat::condition::armor_wear`):
+What NVForever did when this check was written (`fnv_combat::condition::armor_wear`;
+since 2026-12-13 it follows the answer below):
 
 - A hit that deals damage takes `fDamageToArmorPercentage` (0.35 in FalloutNV.esm
   [observed: `fnvtool esm decode`]) of its damage **before armour** (with the critical
@@ -69,8 +70,8 @@ read every game loop; per-hit table on #7731]
   JIP's `GetDamageToArmorMaxPercent` did not compile in this game, so its value was not
   read; nothing in the run sets it.
 - Ours, against this: 0.35 × the damage before armour (16.06 gives 5.62 a hit), 3 times
-  the original's wear in the settler's outfit and 5 times in combat armour. Building the
-  rule into `condition::armor_wear` is still to do (#6157).
+  the original's wear in the settler's outfit and 5 times in combat armour. The rule is
+  built into `condition::armor_wear` since 2026-12-13 (#6157).
 
 Still open: a frag mine's blast took 0.37 off the body (0.35 × 1.06), which the rule
 does not explain; and no armour with DR was tried. A run that answers these closes the
