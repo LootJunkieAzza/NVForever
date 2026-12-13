@@ -195,9 +195,11 @@ pub fn decide(part: &BodyPart, b: &Blow, s: &Settings, roll: f32) -> Option<Fate
 /// its actor value), each with its own fate: an exploded part takes the others with it, and
 /// only the Explodable ones among them explode [documented: GECK wiki KillActor notes].
 ///
-/// An exploded torso takes the whole body ([`takes_whole_body`]): every other severable or
-/// explodable part, one per location, explodes with it, so IsLimbGone agrees with a body
-/// drawn as gone (dismemberment.md §5, #7231).
+/// An exploded torso takes the whole body ([`takes_whole_body`]): for every other actor
+/// value, the severable or explodable part with the lowest location explodes with it
+/// (Head 1, Left/Right Arm 1, Left/Right Leg 1 for people; never the brain or a second or
+/// third segment, which share those actor values), so IsLimbGone agrees with a body drawn
+/// as gone (dismemberment.md §4.2 step 6, #7231).
 pub fn parts_gone(data: &BodyPartData, index: usize, fate: Fate) -> Vec<(usize, Fate)> {
     let Some(hit) = data.parts.get(index) else { return Vec::new() };
     let mut out = vec![(index, fate)];
@@ -210,24 +212,34 @@ pub fn parts_gone(data: &BodyPartData, index: usize, fate: Fate) -> Vec<(usize, 
         }
     }
     if takes_whole_body(data, index, fate) {
+        // One part per actor value, the one with the lowest location: the original records
+        // torso, Head 1 and the first segment of each arm and leg, nothing else [observed:
+        // batch o41, #7739, `dismember_tally.py --rows` over the dismember_odds campaign,
+        // people; hypothesis: creatures alike].
+        let mut whole: Vec<usize> = Vec::new();
         for (i, p) in data.parts.iter().enumerate() {
             let location = p.location();
-            if location < 0 || !(p.severable() || p.explodable()) {
+            if location < 0 || p.actor_value.is_none() || !(p.severable() || p.explodable()) {
                 continue;
             }
-            if out.iter().any(|&(j, _)| j == i || data.parts[j].location() == location) {
+            if out.iter().any(|&(j, _)| data.parts[j].actor_value == p.actor_value) {
                 continue;
             }
-            out.push((i, Fate::Explode));
+            match whole.iter_mut().find(|j| data.parts[**j].actor_value == p.actor_value) {
+                Some(j) if data.parts[*j].location() > location => *j = i,
+                Some(_) => {}
+                None => whole.push(i),
+            }
         }
+        out.extend(whole.into_iter().map(|i| (i, Fate::Explode)));
     }
     out
 }
 
 /// Whether part `index` going by `fate` takes the whole body: an exploded torso (location
 /// 0). NVForever draws none of an actor whose torso exploded (dismemberment.md §6) [design],
-/// so its other parts are recorded gone with it. Whether the original's IsLimbGone also
-/// reads its head and limbs as gone then is not checked [hypothesis: observer check 7231].
+/// so its other parts are recorded gone with it, as the original's IsLimbGone reads them
+/// [observed: batch o41, #7739, observer check 7231-torso-explosion-head-gone step 1].
 pub fn takes_whole_body(data: &BodyPartData, index: usize, fate: Fate) -> bool {
     fate == Fate::Explode && data.parts.get(index).is_some_and(|p| p.location() == 0)
 }
@@ -335,7 +347,8 @@ mod tests {
     }
 
     /// A human's parts: the torso, the head (and its brain, sharing its actor value), both
-    /// arms and both legs, and a weapon part that can go no way.
+    /// arms (the left with a second segment, sharing its actor value) and both legs, and a
+    /// weapon part that can go no way.
     fn human() -> BodyPartData {
         let brain = part("Brain", &["Severable"], 20, 0, "Perception Condition");
         let limb = |kind: &str, av: &str| part(kind, &["Severable", "Explodable"], 15, 30, av);
@@ -347,6 +360,7 @@ mod tests {
                 torso(),
                 head(),
                 brain,
+                limb("Left Arm 2", "Left Attack Condition"),
                 limb("Left Arm 1", "Left Attack Condition"),
                 limb("Right Arm 1", "Right Attack Condition"),
                 limb("Left Leg 1", "Left Mobility Condition"),
@@ -361,9 +375,10 @@ mod tests {
         gone.iter().map(|&(i, f)| (data.parts[i].location(), f)).collect()
     }
 
-    /// #7231: an exploded torso takes the whole body (NVForever draws none of it), so the
-    /// head, the brain and every limb are gone with it, exploded; the weapon part, which
-    /// can go no way, stays.
+    /// #7231: an exploded torso takes the whole body (NVForever draws none of it): torso,
+    /// Head 1 and the first segment of each arm and leg, exploded, as the original records
+    /// [observed: batch o41, #7739]; the brain, the second arm segment (listed before the
+    /// first) and the weapon part stay.
     #[test]
     fn an_exploded_torso_takes_every_part_that_can_go() {
         let data = human();
@@ -372,7 +387,7 @@ mod tests {
         assert_eq!(gone[0], (0, Fate::Explode), "the torso first: its explosion is the one thrown");
         assert_eq!(
             locations(&data, &gone),
-            vec![(0, Fate::Explode), (1, Fate::Explode), (13, Fate::Explode), (3, Fate::Explode), (5, Fate::Explode), (7, Fate::Explode), (10, Fate::Explode)]
+            vec![(0, Fate::Explode), (1, Fate::Explode), (3, Fate::Explode), (5, Fate::Explode), (7, Fate::Explode), (10, Fate::Explode)]
         );
     }
 
@@ -385,13 +400,15 @@ mod tests {
         assert!(!takes_whole_body(&data, 0, Fate::Sever));
         assert!(!takes_whole_body(&data, 99, Fate::Explode));
         assert_eq!(locations(&data, &parts_gone(&data, 1, Fate::Explode)), vec![(1, Fate::Explode), (13, Fate::Sever)]);
-        assert_eq!(locations(&data, &parts_gone(&data, 3, Fate::Sever)), vec![(3, Fate::Sever)]);
+        // Left Arm 1 severed takes Left Arm 2, which shares its actor value (§2.2).
+        assert_eq!(locations(&data, &parts_gone(&data, 4, Fate::Sever)), vec![(3, Fate::Sever), (4, Fate::Sever)]);
         assert_eq!(locations(&data, &parts_gone(&data, 0, Fate::Sever)), vec![(0, Fate::Sever)]);
     }
 
-    /// One part per location: two parts at one location (a creature's) are one gone limb.
+    /// One part per actor value: two parts on one actor value (a creature's) are one gone
+    /// limb.
     #[test]
-    fn a_whole_body_explosion_takes_each_location_once() {
+    fn a_whole_body_explosion_takes_each_actor_value_once() {
         let mut data = human();
         data.parts.push(part("Left Arm 1", &["Severable"], 10, 0, "Left Attack Condition"));
         let gone = parts_gone(&data, 0, Fate::Explode);
@@ -404,7 +421,7 @@ mod tests {
     fn a_scripted_torso_explosion_takes_the_whole_body() {
         let data = human();
         let (i, fate) = scripted(&data, 0).unwrap();
-        assert_eq!(parts_gone(&data, i, fate).len(), 7);
+        assert_eq!(parts_gone(&data, i, fate).len(), 6);
     }
 
     /// #3435: a single-part non-severable torso flagged `Explodable` + `To Hit Chance -

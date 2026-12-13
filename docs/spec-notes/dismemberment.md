@@ -419,12 +419,24 @@ one roll decides, with these odds [observed, §4.1, unless tagged]:
    Dismember/Explode, the torso).
 5. The part and every severable or explodable part sharing its actor value are gone (§2.2).
    Only the Explodable ones among them explode; the others are severed.
-6. **An exploded torso takes the whole body** (#7231) [design]: NVForever draws none of an
-   actor whose torso exploded (§6), so every other severable or explodable part, one per
-   location, is recorded exploded with it, and IsLimbGone agrees with the picture. The
-   others throw no gore of their own: the torso's explosion is the one seen. Whether the
-   original's IsLimbGone also reads the head and limbs as gone, and whether it draws them,
-   is not measured [hypothesis: observer check 7231-torso-explosion-head-gone]. The report
+6. **An exploded torso takes the whole body** (#7231): with the torso, the original
+   records Head 1 and the first segment of each arm and leg gone (locations 0, 1, 3, 5,
+   7, 10), and never the brain, a second or third segment or the weapon (2, 4, 6, 8, 9,
+   11 to 14). All 267 kills with the torso gone showed exactly that set: 261 exploded,
+   and 6 with the Dismembered flag set [observed: batch o41, #7739,
+   `dismember_tally.py --rows` over the dismember_odds campaign, 2,573 kills of
+   Wastelanders, 2026-10-25; observer check 7231-torso-explosion-head-gone step 1]. Ours
+   records, for every other actor value, the severable or explodable part with the
+   lowest location, exploded (the brain and the later segments share an actor value with
+   Head 1 and the first segment) [observed for people, as above; hypothesis: creatures
+   alike, the samples are of people]. NVForever draws none of the body (§6) [design], so
+   IsLimbGone agrees with the picture. The others throw no gore of their own: the torso's
+   explosion is the one seen. Whether the original draws the head and limbs, as pieces or
+   not at all, is not measured [hypothesis: observer check
+   7231-torso-explosion-head-gone, step 3]. A torso recorded severed (`takes_whole_body`
+   needs an explosion; people's torso is Explodable only, §2.2) takes nothing with it in
+   ours, although the original's 6 flagged kills show the whole set [hypothesis: those may
+   be explosions the flag marks, not severed torsos]. The report
    behind it: Cook-Cook killed by a torso explosion with Bloody Mess showed no head, but
    `IsLimbGone 1` read 0, so his OnDeath gave the intact head, and taking it ran
    `HeadCookCookScript`'s `KillActor player 1`, which exploded the undrawn head a second
