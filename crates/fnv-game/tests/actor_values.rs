@@ -261,12 +261,15 @@ fn a_creature_has_attributes_and_its_combat_skill() {
     for (i, want) in [8.0, 7.0, 6.0, 2.0, 3.0, 4.0, 5.0].into_iter().enumerate() {
         assert_eq!(get(&mut g, CREA_REF, av::STRENGTH + i as u16), want);
     }
-    for c in [av::BIG_GUNS, av::ENERGY_WEAPONS, av::EXPLOSIVES, av::MELEE_WEAPONS, av::GUNS] {
+    // Combat Skill stands for Unarmed too (#4365: CrRadroach's Unarmed 25 with Combat 25).
+    for c in [av::BIG_GUNS, av::ENERGY_WEAPONS, av::EXPLOSIVES, av::MELEE_WEAPONS, av::GUNS, av::UNARMED] {
         assert_eq!(get(&mut g, CREA_REF, c), 65.0);
     }
     assert_eq!(get(&mut g, CREA_REF, av::SNEAK), 40.0);
-    // No field: the formula. Barter from Charisma 2 and Luck 5: 2 + 4 + ⌈2.5⌉.
-    assert_eq!(get(&mut g, CREA_REF, av::BARTER), 9.0);
+    // A creature's other skills are 0, not the attribute formula (#4365: Science 0).
+    for c in [av::BARTER, av::LOCKPICK, av::MEDICINE, av::REPAIR, av::SCIENCE, av::SPEECH, av::SURVIVAL] {
+        assert_eq!(get(&mut g, CREA_REF, c), 0.0, "code {c}");
+    }
     assert_eq!(get(&mut g, CREA_REF, av::HEALTH), 120.0);
     assert_eq!(get(&mut g, CREA_REF, av::FATIGUE), 80.0);
     assert_eq!(get(&mut g, CREA_REF, av::SPEED_MULTIPLIER), 150.0);
@@ -563,5 +566,16 @@ fn heal_rate_derives_from_endurance_tiers_and_gmsts() {
         call(&mut g_base, SET, PLAYER, &[code(av::ENDURANCE), n(end)]);
         assert_eq!(call(&mut g_base, GET_BASE, PLAYER, &[code(av::HEAL_RATE)]), expected, "base HealRate with fAVDHealRateBase at END {end}");
         assert_eq!(get(&mut g_base, PLAYER, av::HEAL_RATE), expected, "current HealRate with fAVDHealRateBase at END {end}");
+    }
+}
+
+#[test]
+fn melee_damage_is_rounded_down_to_whole_points() {
+    // #4363: GetAV MeleeDamage at Strength 3 reads 1.0, not 0.5 × 3 = 1.5.
+    let f = fixture();
+    let mut g = game(&f);
+    for (strength, want) in (1..=10).zip([0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 5.0]) {
+        call(&mut g, SET, CREA_REF, &[code(av::STRENGTH), n(f64::from(strength))]);
+        assert_eq!(get(&mut g, CREA_REF, av::MELEE_DAMAGE), want, "Strength {strength}");
     }
 }
