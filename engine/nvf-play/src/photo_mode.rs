@@ -167,8 +167,8 @@ pub enum Tab {
     Frame,
     /// Photo lights (`crate::photo_lights`): its rows are [`crate::photo_lights::Row`].
     Lights,
-    /// Camera paths (`crate::photo_path_tab`, #6182): its rows are [`PathRow`]. Last, so
-    /// the test aid's tab numbers keep their meaning.
+    /// Camera paths (`crate::photo_path_tab`, #6182): its rows are [`PathRow`]. New tabs
+    /// come after it, so the test aid's tab numbers keep their meaning.
     Path,
     /// The photo folder (`crate::photo_folder`, #6639): its rows are [`FolderRow`].
     Save,
@@ -3411,10 +3411,13 @@ mod tests {
     }
 
     #[test]
-    fn the_path_tab_comes_last_so_the_tab_numbers_stay() {
-        assert_eq!(Tab::ALL[2..], [Tab::Frame, Tab::Lights, Tab::Path]);
+    fn new_tabs_come_last_so_the_tab_numbers_stay() {
+        // The test aid's `tab=<n>` keeps its meaning: Path is 4, Save (#6639) after it.
+        assert_eq!(Tab::ALL, [Tab::Camera, Tab::Look, Tab::Frame, Tab::Lights, Tab::Path, Tab::Save]);
         assert!(Tab::Path.settings().is_empty());
+        assert!(Tab::Save.settings().is_empty());
         assert_eq!(Tab::Path.label(), "PATH");
+        assert_eq!(Tab::Save.label(), "SAVE");
     }
 
     const HERE: Here = Here { world: Some("WastelandNV"), cell: None, player: [0.0; 3] };
