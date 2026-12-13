@@ -229,6 +229,7 @@ pub(crate) fn extract(
     // Sharp Pip-Boy screen (#6619, `pipboy_native.rs`): the view at the window's size while
     // the Pip-Boy is up on the arm.
     let native = super::pipboy_native::wanted(native_row.as_ref().is_some_and(|row| row.on), pipboy.as_deref(), pipboy_screen.as_deref());
+    super::pipboy_native::say(native);
     for (entity, camera, projection, transform, fsr, dlss, sgsr2, scale) in &cameras {
         // A temporal upscaler wins over a render scale: it already draws below the window's size.
         let settings = camera_settings(fsr, dlss, sgsr2, support.0).or(scale.map(|s| UpscaleSettings::Scale(s.0)));

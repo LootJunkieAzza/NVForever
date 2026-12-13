@@ -51,6 +51,19 @@ pub(crate) fn wanted(row_on: bool, pip: Option<&PipBoy>, screen: Option<&PipBoyS
         && pip.is_some_and(|pip| !pip.live && pip.warming.is_none() && matches!(pip.phase, Phase::Raising | Phase::Up))
 }
 
+/// Says when the view goes to the window's size and back, once per change (for a check on a
+/// GPU and the smoke logs).
+pub(crate) fn say(native: bool) {
+    static NATIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if NATIVE.swap(native, std::sync::atomic::Ordering::Relaxed) != native {
+        if native {
+            info!("sharp pip-boy screen: the view drawn at the window's size while the Pip-Boy is up");
+        } else {
+            info!("sharp pip-boy screen: the chosen upscaling back");
+        }
+    }
+}
+
 /// The settings the world camera is drawn with: `settings` as chosen, or, while `native`, the
 /// same upscaler at Native AA (render size = the window's) and no plain render scale (`None`:
 /// the view is drawn at the window's size with no preparation).
