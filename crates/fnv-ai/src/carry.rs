@@ -2114,10 +2114,11 @@ impl Ai {
         // Out of the high process an actor is stepped only now and then (`crate::process`),
         // with No Low Level Processing not at all: one dead or disabled there lets go of
         // what it kept now, not at its next update, so no other actor is refused the seat
-        // or marker meanwhile [design, #7043].
+        // or marker meanwhile [design, #7043]. `taken` is keyed by the actor, `markers`
+        // by the marker (#5544).
         let fallen: std::collections::BTreeSet<FormId> = self
             .taken
-            .values()
+            .keys()
             .chain(self.markers.values())
             .copied()
             .filter(|a| self.low.contains_key(a) && self.agents.contains_key(a) && game.lets_go_of_furniture(*a))
