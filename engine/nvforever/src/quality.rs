@@ -253,7 +253,7 @@ const fn effect(enhanced: [Cap; 5]) -> Entry {
 ///
 /// A row whose cost was measured cites it beside its line; the others say "unmeasured". The
 /// costs are each row against a fresh install's value, the rest of the picture unchanged.
-pub const TABLE: [(&str, Entry); 52] = [
+pub const TABLE: [(&str, Entry); 53] = [
     // Shadows.
     ("sun-shadows", Entry::Files),
     ("shadow-filter", Entry::Files),
@@ -320,6 +320,10 @@ pub const TABLE: [(&str, Entry); 52] = [
     ("distant-objects", effect(below_high(OFF))),
     // On in both looks (the original's picture), unmeasured: kept.
     ("grass", Entry::AtMost(FREE)),
+    // Full by default; video memory rather than frame time, and it applies at the next start,
+    // unmeasured: kept. Its choices run largest first (Full, Half, Quarter), so a most here
+    // would hold it smaller, not larger.
+    ("texture-size", Entry::AtMost(FREE)),
     // On in Enhanced, not measured by the short sweep: kept.
     ("anisotropic", effect(FREE)),
     // Sky and room in both looks; Scene draws the scene again, unmeasured: Sky and room at
