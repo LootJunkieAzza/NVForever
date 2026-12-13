@@ -112,7 +112,7 @@ struct Swap {
 /// The texture cache's bytes by the GPU ledger.
 fn ledger_bytes(cache: &TextureCache, images: &Assets<Image>) -> u64 {
     let mut l = GpuLedger::default();
-    l.count_textures(cache.handles(), images);
+    l.count_textures(cache.handles(), &cache.worker_copies(), images);
     l.texture_bytes()
 }
 
