@@ -402,6 +402,28 @@ mod tests {
         assert_eq!(index_of(Control::Hotkey8), Some(7));
     }
 
+    /// #6527: with the Hotkey 2 tweak slot 2 takes an item like the others; the switch
+    /// is the player's setting and outlives a load, which keeps the slot's item.
+    #[test]
+    fn with_hotkey_two_slot_two_is_a_hotkey() {
+        let mut h = Hotkeys::default();
+        assert!(h.is_ammo_swap(AMMO_SWAP) && !h.is_ammo_swap(0), "off by default");
+        h.1 = true;
+        assert!(!h.is_ammo_swap(AMMO_SWAP));
+        assert_eq!(h.assign(AMMO_SWAP, slot(10), Some(ItemKind::Weapon)), Ok(None));
+        assert_eq!(h.0[AMMO_SWAP], Some(slot(10)));
+        let mut w = bevy::ecs::world::World::new();
+        w.insert_resource(h.clone());
+        let v = (SAVE_HOOK.save)(&w).expect("slots saved");
+        (SAVE_HOOK.load)(&mut w, &v);
+        assert_eq!(w.resource::<Hotkeys>(), &h);
+        // Switched off again: the item stays, but slot 2 is Ammo Swap and takes nothing.
+        h.1 = false;
+        assert!(h.is_ammo_swap(AMMO_SWAP));
+        assert_eq!(h.assign(AMMO_SWAP, slot(11), Some(ItemKind::Weapon)), Err(Refused::AmmoSwap));
+        assert_eq!(h.0[AMMO_SWAP], Some(slot(10)));
+    }
+
     #[test]
     fn the_save_keeps_the_slots_and_drops_gone_plugins() {
         let mut w = bevy::ecs::world::World::new();

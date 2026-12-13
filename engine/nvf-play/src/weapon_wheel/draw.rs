@@ -19,7 +19,7 @@
 //!   interface colour.
 
 use super::{WeaponWheel, DARKEN};
-use crate::hotkeys::{Hotkeys, AMMO_SWAP};
+use crate::hotkeys::Hotkeys;
 use crate::interface::{amber, at, face, plain_font, set_line, Face, Pictures};
 use crate::sim::SimState;
 use crate::PlaySet;
@@ -216,7 +216,7 @@ fn shown(hotkeys: &Hotkeys, sim: &mut SimState, combat: Option<&crate::combat::C
             (Some(ItemKind::Aid | ItemKind::Book), _, _) => Some(carried.max(0).to_string()),
             _ => None,
         };
-        slices.push(SliceView { icon, count: n, empty: false, gone: carried <= 0 });
+        slices.push(SliceView { icon, count: n, empty: false, gone: carried <= 0, swap: false });
     }
     let hub = hub(hotkeys, sim, combat, keep_chosen, picked);
     Shown { picked, slices, hub, width }
@@ -588,6 +588,7 @@ fn hub_text(m: &mut ChildSpawnerCommands, kit: &Kit, h: &HubView, c: f32, bright
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hotkeys::AMMO_SWAP;
 
     #[test]
     fn the_slices_sit_inside_the_square() {

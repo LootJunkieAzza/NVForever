@@ -28,7 +28,7 @@
 
 use super::frame::{Align, Ctx, Kit, LINE, MAIN, THICK};
 use crate::bindings::Bindings;
-use crate::hotkeys::{Hotkeys, Refused, Slot, AMMO_SWAP};
+use crate::hotkeys::{Hotkeys, Refused, Slot};
 use crate::interface::{amber, at};
 use crate::menu::model::Row;
 use crate::sim::SimState;
@@ -386,6 +386,7 @@ pub fn panel_line(hotkeys: &Hotkeys, hold: &HotkeyHold, sim: &SimState) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hotkeys::AMMO_SWAP;
 
     fn row(kind: ItemKind) -> Row {
         Row { item: FormId(1), at: None, name: "Test tool".into(), count: 1, weight: None, value: None, kind: Some(kind), equipped: false, quest: false, condition: None, icon: None, price: None, bartered: false, loaded: false, dim: false, mods: 3, mods_value: 0, folder: None, reference: None, live: false, source: None, ysi: None }

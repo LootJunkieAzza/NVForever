@@ -35,7 +35,7 @@ pub mod draw;
 
 use crate::bindings::{ControlInput, InputDevice};
 use crate::control::PlayerControl;
-use crate::hotkeys::{self, Hotkeys, Slot, Used, AMMO_SWAP, CONTROLS, SLOTS};
+use crate::hotkeys::{self, Hotkeys, Slot, Used, CONTROLS, SLOTS};
 use crate::pause::AidTime;
 use crate::sim::SimState;
 use crate::ui_sounds::{UiEvent, UiMenu, UiSound};
@@ -782,6 +782,7 @@ mod swap_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hotkeys::AMMO_SWAP;
 
     #[test]
     fn a_hotkey_held_through_a_menu_waits_for_its_release() {
