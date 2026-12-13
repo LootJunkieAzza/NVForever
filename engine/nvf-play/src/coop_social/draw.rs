@@ -7,7 +7,7 @@ use fnv_util::words::{tr, trf};
 use super::duel::{Phase, Stance};
 use super::wire::Kind;
 use super::{Social, SocialMates};
-use crate::interface::{amber, at, plain_font, screen_face, set_line, Face, Pictures};
+use crate::interface::{amber, at, in_menu_frame, plain_font, screen_face, set_line, Face, Pictures, MIDDLE};
 use super::wheel::{SLICES, SPAN};
 use crate::weapon_wheel::draw::{slice_uniform, text, SliceMaterial, FONT_1, FONT_3, HUB, INNER, LINE, MATTE, OUTER, RAISE, RIM, SIZE};
 use crate::PlaySet;
@@ -109,7 +109,9 @@ fn draw_wheel(
     let c = SIZE / 2.0;
     let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
     let matte = kit.pictures.picture(MATTE, data, &mut images, bc);
-    commands.spawn((SocialWheelRoot, full, BackgroundColor(Color::BLACK.with_alpha(crate::weapon_wheel::DARKEN)), GlobalZIndex(105))).with_children(|r| {
+    // The darkening covers the view; the wheel and its key keep to the view's middle at the
+    // UI scale, as the weapon wheel's do (#1631).
+    commands.spawn((SocialWheelRoot, full, BackgroundColor(Color::BLACK.with_alpha(crate::weapon_wheel::DARKEN)), GlobalZIndex(105))).with_children(|r| in_menu_frame(r, MIDDLE, |r| {
         r.spawn(at(left, top, SIZE, SIZE)).with_children(|m| {
             if let Some((image, rect)) = matte {
                 m.spawn((at(0.0, 0.0, SIZE, SIZE), ImageNode { rect, color: Color::BLACK.with_alpha(0.88), image_mode: NodeImageMode::Stretch, ..ImageNode::new(image) }));
@@ -155,7 +157,7 @@ fn draw_wheel(
             text(m, &kit.large, &s.name, c, c - 10.0, 0, bright);
         });
         text(r, &kit.medium, &s.key, width / 2.0, top + SIZE - 10.0, 0, bright.with_alpha(0.8));
-    });
+    }));
 }
 
 /// The line under the wheel for the device in use: on a controller the right stick picks,
@@ -328,7 +330,8 @@ fn draw_banner(
     let backing = (!sharp).then(|| images.add(crate::interface::soft_backing_image(bw, bh, FEATHER, BACKING)));
     let bright = amber(255.0);
     let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
-    commands.spawn((BannerRoot, full, GlobalZIndex(40))).with_children(|r| {
+    // Under the view's middle at the UI scale too (#1631).
+    commands.spawn((BannerRoot, crate::interface::framed_root(full, MIDDLE), GlobalZIndex(40))).with_children(|r| {
         match backing {
             Some(backing) => {
                 r.spawn((crate::interface::soft_backing_node(cx - bw / 2.0, cy + BOX_TOP, bw, bh, FEATHER), ImageNode { image_mode: NodeImageMode::Stretch, ..ImageNode::new(backing) }));

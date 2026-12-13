@@ -176,6 +176,7 @@ pub mod vector_font;
 pub mod vector_hud;
 pub mod vector_menu;
 pub mod graphics_resume;
+pub mod perf_probe;
 pub mod phys;
 pub mod phys_load;
 pub mod phys_rate;
