@@ -582,7 +582,7 @@ fn state_bounds(s: &mut PlayerState) -> Result<(), Reason> {
         return Err(Reason::Bounds);
     }
     // The small enumerations and bit sets stay within what the protocol defines.
-    let known_more = more_flag::SWIMMING | more_flag::COMBAT | more_flag::NO_TRAVEL | more_flag::IN_MENU | more_flag::MELTDOWN;
+    let known_more = more_flag::SWIMMING | more_flag::COMBAT | more_flag::NO_TRAVEL | more_flag::IN_MENU | more_flag::MELTDOWN | more_flag::JOINING;
     if s.pipboy > 2 || s.attack_kind > attack::POWER_RIGHT || s.emote.phase > emote::ONCE || !(0.0..=EMOTE_T_MAX).contains(&s.emote.t) || s.more & !known_more != 0 {
         return Err(Reason::Bounds);
     }
@@ -901,6 +901,8 @@ mod tests {
         let mut s = PlayerState::at(Place::Exterior(0xA001), [0.0, 0.0, 100.0], 0.5);
         s.more = more_flag::MELTDOWN | more_flag::SWIMMING;
         assert!(state_bounds(&mut s).is_ok());
+        s.more = more_flag::JOINING;
+        assert!(state_bounds(&mut s).is_ok(), "a joining guest's state is heard");
         s.more = 0x80;
         assert_eq!(state_bounds(&mut s), Err(Reason::Bounds));
     }

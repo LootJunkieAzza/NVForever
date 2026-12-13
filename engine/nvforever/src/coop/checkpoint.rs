@@ -46,7 +46,11 @@
 //! ([`nvf_coop::repl::Effect::DoorCheck`]), whose game hands over with its own Sneak's list
 //! if it is still in that place ([`door_verdict`], [`guest_door`]); a verdict that finds it
 //! gone again, or already disarmed there, does nothing. A guest is in a moment before it is
-//! disarmed (its place is heard once its loading screen is down). When the host's player
+//! disarmed (its place is heard once its loading screen is down). The first place a guest is
+//! heard in once it has joined and been taken beside the host (its states say it is joining
+//! until then, `nvf_coop::net::more_flag::JOINING`) is a coming in like any other, so one
+//! that joins, or drops and joins again, inside a place with a check is checked by the same
+//! rule; so is every guest when a host's load starts its game anew. When the host's player
 //! comes in later and is checked, a guest disarmed at the door keeps its own hand-over
 //! ([`skip_host_part`]).
 
@@ -213,24 +217,26 @@ pub(super) fn back_due(held: &mut BTreeMap<u32, Held>, guest: bool, checked: &[u
     Back::Doors(settle(held, indoors))
 }
 
-/// The host's: where each guest was last heard, to tell when one comes into another place.
+/// The host's: where each guest in its place in the session was last heard, to tell when one
+/// comes into a place.
 #[derive(Debug, Default)]
 pub(super) struct Doors {
     seen: BTreeMap<u8, Place>,
 }
 
 impl Doors {
-    /// The guests heard in another place than before that is an interior, each with that
-    /// interior (`guests`: where each is heard now; `known`: the ids of every player the host
-    /// has, the others are forgotten). The first place a guest is heard in is where it was
-    /// when it joined, no coming in.
+    /// The guests heard in an interior they were not heard in before, each with that interior
+    /// (`guests`: where each is heard now; `known`: the ids of the players the host has that
+    /// are in their place in the session; the others, gone or joining, are forgotten). The
+    /// first place a guest is heard in is a coming in too: a guest that joins, or drops and
+    /// joins again, standing in a place with a check is checked as one walking in.
     pub fn entered(&mut self, guests: &[(u8, Place)], known: &[u8]) -> Vec<(u8, u32)> {
         self.seen.retain(|id, _| known.contains(id));
         let mut out = Vec::new();
         for &(id, place) in guests {
             let was = self.seen.insert(id, place);
             let Place::Interior(cell) = place else { continue };
-            if was.is_some_and(|w| w != place) {
+            if was != Some(place) {
                 out.push((id, cell));
             }
         }
@@ -663,18 +669,38 @@ mod tests {
     }
 
     #[test]
-    fn the_host_hears_a_guest_come_into_another_interior_once() {
+    fn the_host_hears_a_guest_come_into_an_interior_once() {
         let mut d = Doors::default();
-        assert!(d.entered(&[(1, CASINO)], &[1]).is_empty(), "where it was when it joined: no coming in");
-        assert!(d.entered(&[(1, STREET)], &[1]).is_empty(), "out: no door check outdoors");
+        assert!(d.entered(&[(1, STREET)], &[1]).is_empty(), "first heard outdoors: no door");
         assert_eq!(d.entered(&[(1, CASINO), (2, STREET)], &[1, 2]), vec![(1, 0x10)]);
         assert!(d.entered(&[(1, CASINO), (2, STREET)], &[1, 2]).is_empty(), "once");
-        // Out and in again is a coming in again; a player that left is forgotten.
-        d.entered(&[(1, STREET)], &[1, 2]);
+        // Out and in again is a coming in again.
+        assert!(d.entered(&[(1, STREET)], &[1, 2]).is_empty(), "out: no door check outdoors");
         assert_eq!(d.entered(&[(1, CASINO)], &[1, 2]), vec![(1, 0x10)]);
-        d.entered(&[(1, STREET)], &[1, 2]);
-        assert!(d.entered(&[], &[2]).is_empty());
-        assert!(d.entered(&[(1, CASINO)], &[1, 2]).is_empty(), "joined anew: its first place");
+    }
+
+    #[test]
+    fn the_first_place_a_guest_is_heard_in_is_a_coming_in() {
+        let cell = 0x10;
+        // Joined (or dropped and joined again) standing in the casino: an entry, by the same rule.
+        let mut d = Doors::default();
+        assert_eq!(d.entered(&[(1, CASINO)], &[1]), vec![(1, cell)]);
+        assert!(door_call(door(Some(STREET), None, cell), false, false).sends(), "the host elsewhere: it hands over");
+        assert!(door_call(door(Some(CASINO), None, cell), true, false).sends(), "the host there and disarmed: it hands over");
+        assert!(!door_call(door(Some(CASINO), None, cell), false, false).sends(), "the host there, not checked: nothing");
+        // While it is joining it is not heard (its place is its own save's); gone or joining
+        // again it is forgotten, and its first place after that is a coming in again.
+        assert!(d.entered(&[], &[]).is_empty());
+        assert_eq!(d.entered(&[(1, CASINO)], &[1]), vec![(1, cell)]);
+        // First heard outdoors: nothing; in an interior, the caller finds whether it has a check
+        // (one without has no container, and nothing is sent).
+        let mut d = Doors::default();
+        assert!(d.entered(&[(2, STREET)], &[2]).is_empty());
+        assert_eq!(d.entered(&[(3, Place::Interior(0x11))], &[2, 3]), vec![(3, 0x11)]);
+        // A guest whose own are held there already (its save holds them, or it kept its link
+        // through the host's load) takes nothing more.
+        assert_eq!(door_verdict(Some(cell), cell, true), Verdict::Held);
+        assert_eq!(door_verdict(Some(cell), cell, false), Verdict::HandOver);
     }
 
     #[test]

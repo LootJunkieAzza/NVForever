@@ -821,7 +821,12 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         // party (above), after it the guest hands over at the door if the host did, and not if
         // the host was not checked (its check decides when it comes). A script's move has the
         // world's player there before the travel.
-        for (id, cell) in r.doors.entered(&at, &known) {
+        // Not a guest still joining (its states say so): its place is its own save's until its
+        // trip beside the host is over; the place it is first heard in after that is a coming in.
+        let joining: Vec<u8> = coop.peers.iter().filter(|(_, p)| p.samples.back().is_some_and(|(_, s)| s.more & nvf_coop::net::more_flag::JOINING != 0)).map(|(&id, _)| id).collect();
+        let placed: Vec<(u8, Place)> = at.iter().copied().filter(|(id, _)| !joining.contains(id)).collect();
+        let placed_known: Vec<u8> = known.iter().copied().filter(|id| !joining.contains(id)).collect();
+        for (id, cell) in r.doors.entered(&placed, &placed_known) {
             let checks = r.door_checks.get_or_insert_with(|| {
                 let found: Vec<(u32, u32)> = fnv_game::coop::weapon_checks_of(g.data)
                     .into_iter()

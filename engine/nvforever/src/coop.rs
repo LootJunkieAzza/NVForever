@@ -363,6 +363,10 @@ pub(crate) struct Coop {
     /// A guest's: welcomed by this host and not yet taken beside it (`rejoin`); the
     /// syncing screen holds its ask meanwhile (`syncing`).
     join_trip: bool,
+    /// A guest's: this link's trip beside the host is over (`rejoin`): it stands in its place
+    /// in the session. Until then its states say so ([`net::more_flag::JOINING`]): its place
+    /// is its own save's, not where it plays.
+    placed: bool,
     /// This player is down: since when (seconds of `Time`), and whether it was told it
     /// can respawn.
     downed_at: Option<f32>,
@@ -507,6 +511,7 @@ impl Coop {
             clock_heard: None,
             host_place: None,
             join_trip: false,
+            placed: false,
             downed_at: None,
             told_respawn: false,
             alone_down: false,
@@ -1861,6 +1866,10 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
     }
     if local_in_menu(&doing, state.as_deref().map(|s| *s.get())) {
         s.more |= net::more_flag::IN_MENU;
+    }
+    // A guest not yet beside the host (`rejoin`): this place is not where it plays.
+    if coop.is_guest() && !coop.placed {
+        s.more |= net::more_flag::JOINING;
     }
     // Whether this player has Meltdown: the host's stand-in for it holds no perks, so the host asks the state.
     if doing.script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.holds_entry_point(FormId::PLAYER_REF, fnv_game::perks::HAS_MELTDOWN)) {
