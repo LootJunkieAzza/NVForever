@@ -492,8 +492,8 @@ location, in cell (radius ignored), near reference; the radius is editable.
     update the line ends its goal is met, Must Complete lets go and its end (POEA) runs
     [observed: issue #7416, Fallout: New Vegas 1.4.0.525 with xNVSE 6.4.9 and JIP LN
     57.30, 2EOVault21GiftShop sampled about 14 times a second: SarahWeintraubREF
-    0x00116598 running VVault21SarahStartTour 0x0011B63D (Say To, its POEA
-    `AddScriptPackage VVault21SarahTourTo00` 0x0011B63E) kept that package (procedure
+    0x00116598 running VVault21SarahStartTour 0x0011B63D (Say To, whose end (POEA)
+    gives her the package VVault21SarahTourTo00 0x0011B63E) kept that package (procedure
     43) for the 61 samples, about 4.4 s, that IsTalking was 1, and changed to
     0x0011B63E on the very sample IsTalking fell to 0]. The line's length is its voice
     file's, or for a line with none its timed length, as for any said line
