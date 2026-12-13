@@ -610,7 +610,7 @@ fn draw(
     target: Res<Target>,
     sim: Res<SimState>,
     (combat, hostile, bar, camera, time, dynamic, control): (Option<Res<crate::combat::Combat>>, Option<Res<crate::hud_target::AimHostile>>, Option<Res<crate::hud_target::HudTarget>>, Query<&Projection, With<crate::PlayerCamera>>, Res<Time>, Option<Res<DynamicCrosshair>>, Option<Res<crate::control::PlayerControl>>),
-    mut spread: Local<f32>,
+    (mut spread, mut tile_logged): (Local<f32>, Local<Option<bool>>),
     mut logged: Local<(bool, i32, bool, Option<String>, Option<bool>, Option<String>, Option<CrosshairStyle>, Option<bool>)>,
     (locks, bindings, creator, sights, scope, driven, kill_cam, tweaks, vats): (
         Option<Res<ControlLocks>>,
@@ -780,6 +780,14 @@ fn draw(
     let info_hidden = hud_ui.is_some_and(hud_info_suppressed);
     let engine_zero = situation.aiming || situation.sights || scoped;
     let reticle_hidden = hud_ui.is_some_and(|ui| hud_reticle_suppressed(ui, engine_zero));
+    // One line when the HUD's ReticleCenter starts or stops hiding the crosshair: the
+    // only hide that said nothing before (#7741).
+    if *tile_logged != Some(reticle_hidden) {
+        if reticle_hidden || tile_logged.is_some() {
+            info!("crosshair: {}", if reticle_hidden { "hidden: the HUD's ReticleCenter is hidden or off the screen (a script or menu mod)" } else { "the HUD's ReticleCenter shows again" });
+        }
+        *tile_logged = Some(reticle_hidden);
+    }
     // The player's tweaks: no crosshair in first or in third person (the prompt stays)
     // [design: docs/design/tweaks.md].
     let view_hidden = reticle_hidden || tweaks.as_ref().is_some_and(|t| if third { t.hide_crosshair_third } else { t.hide_crosshair_first });
