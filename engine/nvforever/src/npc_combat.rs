@@ -5209,8 +5209,7 @@ mod tests {
         assert_eq!(g.awareness.tactics.flights[&me].cornered, Some(10.0));
 
         // Seed awareness tracking `foe` (as in `State::Lost`).
-        let mut aw = Awareness::default();
-        aw.state = State::Lost;
+        let mut aw = Awareness { state: State::Lost, ..Default::default() };
         aw.targets.insert(foe, Target { band: Band::Hidden, value: 1.0, at: near_feet, detected: Some(5.0), hidden_since: Some(6.0) });
         g.awareness.actors.insert(me, aw);
 
@@ -5281,8 +5280,7 @@ mod tests {
         g.start_flight(me, foe_a, near_feet);
         g.awareness.tactics.flights.get_mut(&me).unwrap().arrived = Some(10.0);
 
-        let mut aw = Awareness::default();
-        aw.state = State::Combat;
+        let mut aw = Awareness { state: State::Combat, ..Default::default() };
         aw.targets.insert(foe_a, Target { band: Band::Detected, value: 1.0, at: near_feet, detected: Some(10.0), hidden_since: None });
         aw.targets.insert(foe_b, Target { band: Band::Detected, value: 5.0, at: far_feet, detected: Some(10.0), hidden_since: None });
         g.awareness.actors.insert(me, aw);
