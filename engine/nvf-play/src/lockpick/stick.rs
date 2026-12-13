@@ -103,17 +103,17 @@ mod tests {
 
     #[test]
     fn a_full_push_turns_at_the_arrow_keys_rate() {
-        assert!((pin_turn(1.0, 0.5) - KEY_DEGREES * 0.5).abs() < 1e-4);
-        assert!((pin_turn(-1.0, 0.5) + KEY_DEGREES * 0.5).abs() < 1e-4);
-        assert_eq!(pin_turn(0.0, 0.5), 0.0);
+        assert!((pin_turn(1.0, 0.05) - KEY_DEGREES * 0.05).abs() < 1e-4);
+        assert!((pin_turn(-1.0, 0.05) + KEY_DEGREES * 0.05).abs() < 1e-4);
+        assert_eq!(pin_turn(0.0, 0.05), 0.0);
     }
 
     #[test]
     fn a_small_push_turns_slowly_and_keeps_its_side() {
-        let half = pin_turn(0.5, 1.0);
-        assert!((half - KEY_DEGREES * 0.25).abs() < 1e-4);
-        assert!(pin_turn(-0.5, 1.0) < 0.0);
-        assert!(pin_turn(0.2, 1.0) < pin_turn(0.5, 1.0));
+        let half = pin_turn(0.5, 0.1);
+        assert!((half - KEY_DEGREES * 0.25 * 0.1).abs() < 1e-4);
+        assert!(pin_turn(-0.5, 0.1) < 0.0);
+        assert!(pin_turn(0.2, 0.1) < pin_turn(0.5, 0.1));
     }
 
     #[test]
