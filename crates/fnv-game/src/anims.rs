@@ -370,7 +370,8 @@ pub(crate) fn call_ext(g: &mut Game, name: &str, subject: Option<FormId>, args: 
 /// An idle (IDLE record) an actor plays, by PlayIdle or otherwise, as the animating
 /// layer reports it ([`Game::idle_playing`]), counts as the SpecialIdle group: the idle
 /// clips' sequences are named `SpecialIdle_…` [observed: animation.md §1, 1,525 of them;
-/// `DLCAnchJumpDown.kf`'s one sequence is `SpecialIdle_DLCAnchJumpDown`]. Operation
+/// `DLCAnchJumpDown.kf`'s one sequence is `SpecialIdle_DLCAnchJumpDown`, listed by
+/// `fnvtool nif anim` from TTW's `Fallout - Meshes.bsa`]. Operation
 /// Anchorage waits on it: the vent trigger has Sergeant Montgomery `PlayIdle
 /// LooseDLCAnchJumpDown`, and his script (SCPT 0x000015F4 of Anchorage.esm) sends him on
 /// to his greeting only once `IsAnimPlaying SpecialIdle` has read 1 and then 0 (#7636).
