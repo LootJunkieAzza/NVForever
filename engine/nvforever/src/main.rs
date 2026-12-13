@@ -37,7 +37,9 @@ mod android_render_diagnostics;
 #[cfg(any(target_os = "android", test))]
 mod android_render_admission;
 mod mobile_performance;
+mod quality_governor;
 mod gpu_occlusion;
+mod texture_size;
 // Physical keyboard and mouse on iPad (UIKit through ios_input.m, built by build.rs).
 #[cfg(target_os = "ios")]
 mod ios_input;
@@ -53,6 +55,10 @@ mod native_crash_unix;
 mod camera_overlay;
 mod nif_mirror;
 mod codemod_anim;
+mod codemod_anim_ik;
+mod codemod_ui_menus;
+mod codemod_devtools;
+mod codemod_world_sim;
 mod codemod_gltf;
 mod codemod_content;
 mod codemod_hud;
@@ -61,6 +67,8 @@ mod codemod_vfx;
 mod codemod_vehicles;
 mod codemod_visual;
 mod codemod_weather;
+mod codemod_world_builder;
+mod codemod_render_fx;
 mod view_hold;
 mod nif_attachments;
 mod extra_camera;
@@ -303,6 +311,8 @@ mod ssao;
 mod ssao_lighting;
 mod sss;
 mod ssgi;
+// The thin surface buffer (#6151), slice S1: plumbing behind a developer aid.
+mod surface_buffer;
 mod taa;
 mod fg_presenter;
 mod ffx_api;
@@ -321,6 +331,8 @@ mod place_layers;
 mod occlusion;
 #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
 mod room_beam_census;
+#[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+mod env_light_log;
 mod rooms;
 mod terrain;
 mod terrain_surface;
@@ -421,6 +433,12 @@ struct Args {
     /// Load an extra code-mod folder and allow reloading that folder from the console.
     #[arg(long, value_name = "FOLDER")]
     codemod: Option<PathBuf>,
+    /// Enable Code Mods 0.3 live dev mode (file-watcher hot-reload & sandboxed REPL).
+    #[arg(long)]
+    codemod_dev: bool,
+    /// Open Code Mod DevTools on boot when developer mode is enabled (test aid).
+    #[arg(long)]
+    codemod_dev_open: bool,
     /// Record schema directory.
     #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv"))]
     esm_schema: PathBuf,
@@ -716,8 +734,9 @@ struct Args {
     /// --upscaler, both must say the same. Off when neither is given.
     #[arg(long, value_enum)]
     fsr: Option<graphics::FsrMode>,
-    /// The temporal upscaler: off, fsr (FSR 3.1), sgsr2 (SGSR 2) or dlss (NVIDIA DLSS through Streamline, with
-    /// NVIDIA's files in the dlss folder beside the program; upscaler.rs, dlss/), at
+    /// The upscaler: off, fsr (FSR 3.1), sgsr2 (SGSR 2), dlss (NVIDIA DLSS through Streamline, with
+    /// NVIDIA's files in the dlss folder beside the program; upscaler.rs, dlss/), bilinear (the
+    /// scene drawn smaller and stretched, any GPU; upscaler/scale.rs) or metalfx, at
     /// --upscaler-quality. Saved Graphics settings take precedence in normal play, as for other
     /// switches. Streamline is loaded when the start chooses DLSS or the files are in the dlss
     /// folder; then every switch takes effect at once.
@@ -1266,6 +1285,12 @@ struct Args {
     /// what is behind them (docs/design/dialogue-play.md §8.8).
     #[arg(long)]
     no_dialogue_zoom: bool,
+    /// With --play: in a conversation's close-up the player may circle the speaker and pull
+    /// back (the right mouse button with the mouse and the wheel, the right stick, Page Up /
+    /// Page Down); the camera comes back onto the close-up when it ends. Off by default
+    /// (#6623, docs/design/dialogue-play.md §8.9).
+    #[arg(long)]
+    dialogue_free_camera: bool,
 }
 
 impl Args {
@@ -1524,6 +1549,19 @@ pub fn run_android() {
             android::stopped(if exit == AppExit::Success { "" } else { "The engine stopped. Check the NVForever log for details." });
         }
         Err(e) => { eprintln!("Android startup failed: {e}"); android::stopped(&e); }
+    }
+}
+
+fn register_codemod_devtools(app: &mut App, dev_cfg: codemod_devtools::CodemodDevToolsConfig) {
+    let bridge3g = app
+        .world()
+        .get_resource::<nvf_play::codemod_p3g::Phase3gBridge>()
+        .cloned()
+        .unwrap_or_default();
+    bridge3g.set_dev_mode(dev_cfg.dev_mode);
+    app.insert_resource(bridge3g);
+    if dev_cfg.dev_mode {
+        app.add_plugins(codemod_devtools::CodemodDevToolsPlugin { config: dev_cfg });
     }
 }
 
@@ -2411,14 +2449,22 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     nvf_assets::authored::set_enabled(authored);
     // Physical PBR lighting (graphics-enhanced.md §3.25): the run's state by the same rule,
     // fixed before the first shader hook and material; the page's row changes the next start's.
-    let physical_pbr = settings::physical_pbr_after_ini(graphics.physical_pbr, start_given.as_ref());
+    // The row's stored choice is held off while the mount has no material pack (#7711,
+    // settings.rs `physical_pbr_start`), and the game's page greys the row for it.
+    let material_pack = game.has_material_pack();
+    app.insert_resource(settings::MaterialPack(material_pack));
+    let (physical_pbr, physical_words) = settings::physical_pbr_start(settings::physical_pbr_asked(graphics.physical_pbr, start_given.as_ref()), || material_pack);
     nvf_assets::authored::set_physical_pbr(physical_pbr);
     let sss = settings::sss_after_ini(graphics.subsurface_scattering, start_given.as_ref());
     nvf_assets::authored::set_sss_enabled(sss);
+    // The Texture size row (#3780), before any texture is loaded: read once at the start.
+    let mip_skip = texture_size::wanted(start_given.is_some());
+    nvf_assets::texture::set_mip_skip(mip_skip);
+    app.add_systems(Startup, move || info!("texture size: {}", texture_size::describe(mip_skip)));
     // The screen-space skin pass's developer aid (`NVF_SSSS=0`, only in a build with the aids).
     nvf_assets::authored::set_screen_sss_off(nvf_assets::authored::screen_sss_env_off(dev_aids::var(nvf_assets::authored::SCREEN_SSS_ENV).as_deref()));
     app.add_systems(Startup, move || info!("subsurface scattering: {}", if !sss { "off" } else if nvf_assets::authored::sss_enabled() { "on" } else { "off (needs Physical lighting)" }));
-    app.add_systems(Startup, move || info!("physical PBR: {}", if physical_pbr { "on" } else { "off" }));
+    app.add_systems(Startup, move || info!("physical PBR: {physical_words}"));
     // The ray-traced lighting rows (rt_settings.rs, #3009): the run's choice by the same rule,
     // fixed before the bounce light and the RT effects are added (in play only) and
     // before the lighting hooks are installed; the page's rows change the next start's.
@@ -2484,6 +2530,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_systems(Startup, move || info!("scene cube: off ({why})"));
     }
     scene_cube::install(&mut app, scene_mode, &scene_source);
+    // The developer aid NVF_PLAY_DEBUG_ENV_LIGHT_LOG=1 (env_light_log.rs, #6467): one line per
+    // change of the world camera's environment sources, each source's light up, toward the
+    // horizon and down in one unit; only in a build with the aids, and nothing is added without it.
+    #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+    env_light_log::install(&mut app, scene_mode.is_some());
     let start_upscaler = {
         let ini = start_given.as_ref().and_then(|_| settings::settings_text_at_start()).map(|text| settings::UpscalerIni::read(&text));
         settings::upscaler_after_ini(graphics.upscaler, ini.as_ref(), start_given.as_ref())
@@ -2549,7 +2600,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         .add_before::<bevy::pbr::PbrPlugin>(mesh_asset_sync::MeshAssetSyncPlugin)
         .disable::<bevy::input_focus::pointer_focus::PointerFocusPlugin>()
         // The console's lines go to the run log too (crash.rs).
-        .set(bevy::log::LogPlugin { custom_layer: crash::file_layer, fmt_layer: crash::console_layer, filter: reports::log_filter(), ..default() })
+        .set(bevy::log::LogPlugin { custom_layer: crash::file_layer, fmt_layer: crash::console_layer, filter: profile::log_filter(reports::log_filter()), ..default() })
         // A handoff's wait before the GPU device, logged before the renderer opens it.
         .add_after::<bevy::log::LogPlugin>(handoff::BeforeGpuLogPlugin)
         .set(WindowPlugin {
@@ -2615,6 +2666,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(ssao_lighting::SsaoLightingPlugin)
     // Subsurface scattering (the row, part 6 of #3828's split): skin, eyes, hair, outfits.
     .add_plugins(sss::SssPlugin)
+    // The thin surface buffer (#6151): one start line unless its developer aid asks for it.
+    .add_plugins(surface_buffer::SurfaceBufferPlugin)
     // The bounce light volume: its shader for the lighting (imported only under its def), its bindings (only on request).
     .add_plugins(rtgi_volume::RtgiVolumePlugin)
     // Shadows of placed lights, the ALC shadows row (off by default).
@@ -2759,7 +2812,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         Update,
         (
             codemod_hud::drive_codemod_hud,
-            codemod_projectiles::drive_codemod_projectiles,
+            (codemod_projectiles::drive_codemod_projectiles, codemod_projectiles::attach_form_models.run_if(resource_exists::<GameData>)).chain(),
             codemod_content::drive_codemod_content,
             codemod_vehicles::drive_vehicles,
         )
@@ -2893,6 +2946,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     app.insert_resource(if args.menu_pause == "original" { nvf_play::pause::MenuPause::Original } else { nvf_play::pause::MenuPause::Living });
     app.insert_resource(args.dialogue_look_settings());
     app.insert_resource(nvf_play::dialogue_zoom::ZoomSettings { enabled: !args.no_dialogue_zoom });
+    app.insert_resource(nvf_play::dialogue_orbit::OrbitSettings { enabled: args.dialogue_free_camera });
     if let Some(hz) = args.physics_hz {
         app.insert_resource(nvf_play::phys_rate::ForcedRate(hz));
     }
@@ -2938,7 +2992,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             .add_plugins(backend_note::BackendNotePlugin)
             // Meshes drawn unculled under the loading screen (pipeline_prewarm.rs).
             .add_plugins(pipeline_prewarm::PipelinePrewarmPlugin)
-            .add_systems(Update, world::loading_gate.after(world::stream))
+            .add_systems(Update, world::loading_gate.after(world::draw_waiting_actors))
             .configure_sets(Update, nvf_play::PlaySet::Physics.before(world::stream));
         // Animation groups scripts play on objects (object_anims.rs).
         app.add_plugins(object_anims::ObjectAnimsPlugin);
@@ -3200,21 +3254,30 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             if has_residents {
                 app.add_systems(
                     Update,
-                    nav::clear_phase2b_nav_graph
+                    (
+                        nav::clear_phase2b_nav_graph,
+                        codemod_world_builder::sync_runtime_navmesh_regions,
+                    )
+                        .chain()
                         .after(nvf_play::PlaySet::Scripts)
                         .before(residents::drive),
                 );
             } else {
                 app.add_systems(
                     Update,
-                    nav::clear_phase2b_nav_graph.after(nvf_play::PlaySet::Scripts),
+                    (
+                        nav::clear_phase2b_nav_graph,
+                        codemod_world_builder::sync_runtime_navmesh_regions,
+                    )
+                        .chain()
+                        .after(nvf_play::PlaySet::Scripts),
                 );
             }
         }
         if let Some(r) = residents {
             app.insert_resource(r)
                 .add_systems(Startup, residents::log_startup)
-                .add_systems(Update, residents::drive.after(world::stream).after(readahead::read_ahead).after(nvf_play::PlaySet::Scripts).before(nav::drive))
+                .add_systems(Update, residents::drive.after(cell_buffer::remember).after(readahead::read_ahead).after(nvf_play::PlaySet::Scripts).before(nav::drive))
                 .add_systems(Update, residents::melee_knockback::arrange.after(residents::drive).run_if(resource_exists::<nvf_play::MeleeKnockbackAid>))
                 .add_systems(Last, residents::report.after(bevy::window::ExitSystems));
             // Patrols and sandboxes go on after a load where the save had them.
@@ -3362,6 +3425,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_plugins(tool_panel::ToolPanelPlugin);
         // The visual preset editor (#5831) on that panel; closed until its binding.
         app.add_plugins(preset_editor::PresetEditorPlugin);
+        let dev_cfg = codemod_devtools::CodemodDevToolsConfig::from_args_and_env(
+            args.codemod_dev,
+            args.codemod_dev_open,
+        );
+        register_codemod_devtools(&mut app, dev_cfg);
     }
     if play_settings {
         settings::register(&mut app);
@@ -3645,6 +3713,64 @@ fn install_code_mods(
             .unwrap_or_default();
         launch.set_phase2d_bridge(bridge2d.clone());
         app.insert_resource(bridge2d);
+        let bridge3b = app
+            .world()
+            .get_resource::<nvf_play::codemod_p3b::Phase3bBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase3b_bridge(bridge3b.clone());
+        {
+            let b3 = bridge3b.clone();
+            if let Some(b2b) = app.world().get_resource::<nvf_play::codemod_p2b::Phase2bBridge>() {
+                b2b.set_terrain_sculpt_provider(Some(std::sync::Arc::new(move |x, y, base_z| {
+                    b3.evaluate_terrain_sculpt(x, y, base_z)
+                })));
+            }
+        }
+        app.insert_resource(bridge3b);
+        app.add_plugins(codemod_world_builder::WorldBuilderPlugin);
+        let bridge3c = app
+            .world()
+            .get_resource::<nvf_play::codemod_p3c::Phase3cBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase3c_bridge(bridge3c.clone());
+        app.insert_resource(bridge3c);
+        app.add_plugins(codemod_render_fx::CodemodRenderFxPlugin);
+        let bridge3e = app
+            .world()
+            .get_resource::<nvf_play::codemod_p3e::Phase3eBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase3e_bridge(bridge3e.clone());
+        app.insert_resource(bridge3e);
+        app.add_plugins(codemod_anim_ik::CodemodAnimIkPlugin);
+        let bridge3f = app
+            .world()
+            .get_resource::<nvf_play::codemod_p3f::Phase3fBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase3f_bridge(bridge3f.clone());
+        app.insert_resource(bridge3f);
+        app.add_plugins(codemod_ui_menus::CodemodUiMenusPlugin);
+        let bridge3g = app
+            .world()
+            .get_resource::<nvf_play::codemod_p3g::Phase3gBridge>()
+            .cloned()
+            .unwrap_or_default();
+        if let Some(b2b) = app.world().get_resource::<nvf_play::codemod_p2b::Phase2bBridge>() {
+            b2b.set_phase3g_bridge(bridge3g.clone());
+        }
+        launch.set_phase3g_bridge(bridge3g.clone());
+        app.insert_resource(bridge3g);
+        let bridge3h = app
+            .world()
+            .get_resource::<nvf_play::codemod_p3h::Phase3hBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase3h_bridge(bridge3h.clone());
+        app.insert_resource(bridge3h);
+        app.add_plugins(codemod_world_sim::CodemodWorldSimPlugin);
         codemod_visual::install(app, &mut launch);
         app.insert_resource(launch);
     }
@@ -3776,6 +3902,7 @@ fn overlay(
     mut buf: Local<String>,
     play_state: Option<Res<State<nvf_play::PlayState>>>,
     args: Res<Args>,
+    counter: Option<Res<perf_overlay::FpsCounter>>,
 ) {
     if args.no_overlay {
         return;
@@ -3785,6 +3912,7 @@ fn overlay(
     let c = fnv_world::cell_of(g.x, g.y);
     let s = &streamer.stats;
     buf.clear();
+    buf.push_str(overlay_build_line(counter.is_none_or(|c| c.rows.version)));
     let _ = std::fmt::Write::write_fmt(
         &mut *buf,
         format_args!(
@@ -3800,6 +3928,19 @@ fn overlay(
     if t.0 != *buf {
         t.0.clear();
         t.0.push_str(&buf);
+    }
+}
+
+/// The text overlay's first line: the build's tag (`NVForever 0.9.2 (local build)`,
+/// `nvf_build::tag`, the version and provenance the frame rate counter's version row shows)
+/// while the settings page's Counter: version row is on, nothing while it is off [design:
+/// #5092].
+fn overlay_build_line(shown: bool) -> &'static str {
+    static LINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if shown {
+        LINE.get_or_init(|| format!("{}\n", nvf_build::tag()))
+    } else {
+        ""
     }
 }
 
@@ -3948,6 +4089,12 @@ pub(crate) fn sky_follows_game(mut sim: ResMut<nvf_play::sim::SimState>, mut sky
         }
     } else if let Ok(c) = sim.world.calendar() {
         sky.follow_game_clock(c.hour, c.days_passed);
+    }
+    // The clouds' time jumps read the date, which turns at midnight (#7797): noted on the
+    // frames the sky follows or sets the game clock (not while the time-lapse, a still sky or
+    // an hour preview holds the sky), the hand-set first frame of a run included.
+    if let Ok(c) = sim.world.calendar() {
+        sky.note_calendar(&c, sim.world.instance_id());
     }
     *shown = Some(sky.hour);
 }
@@ -4121,6 +4268,14 @@ mod tests {
     fn parse(a: &[&str]) -> Args {
         let line: Vec<String> = std::iter::once("nvforever").chain(a.iter().copied()).map(String::from).collect();
         Args::try_parse_from(with_default_mode(line)).unwrap()
+    }
+
+    /// #5092: the text overlay starts with the build's tag while the version row is on.
+    #[test]
+    fn the_text_overlay_names_the_build_while_the_version_row_is_on() {
+        assert_eq!(super::overlay_build_line(true), format!("{}\n", nvf_build::tag()));
+        assert!(super::overlay_build_line(true).starts_with(&format!("NVForever {} (", nvf_build::describe())));
+        assert_eq!(super::overlay_build_line(false), "");
     }
 
     /// #5135: `--graphics-only`'s help names every key it takes (graphics.rs `KEYS`).
