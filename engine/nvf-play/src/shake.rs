@@ -65,7 +65,7 @@ pub fn turn(amount: f32, t: f32) -> (f32, f32) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn shake(
+pub(crate) fn shake(
     time: Res<Time>,
     state: Res<State<crate::PlayState>>,
     scale: Res<ShakeScale>,
