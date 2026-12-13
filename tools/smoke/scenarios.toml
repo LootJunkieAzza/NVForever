@@ -10146,6 +10146,7 @@ order = [[
   { re = 'VFSSimonREF: walks to \(-2349, 15\d\d, ', label = "Simon walks over to the player" },
   { text = "VMS29a stage 20 set", label = "his talk brings stage 20" },
   { text = "VMS29a objective 15 completed true", label = "objective 15 is done, so his 'getting your stuff ready' line stops" },
+]]
 
 [[scenario]]
 name = "honest-hearts-intro-ambush"
