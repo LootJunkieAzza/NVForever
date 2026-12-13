@@ -9,9 +9,25 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
   alternatives (a list picked by the player's Sneak) and calls of different types all apply
   [hypothesis: read from the scripts' calls in the load order; no play check of a multi-type
   gate has been made].
-- Dead Money's bunker trap strips the whole gear with `RemoveAllItems`; that is not a weapon
-  check: it makes no party and no hand-over for guests [hypothesis: the same reading of the
-  scripts; the strip filter has no test against the data yet].
+- A whole-gear strip (`player.RemoveAllItems <container>`: the Hidden Valley bunker's, as the
+  escort's box or the capture line takes the player's gear, and Dead Money's bunker trap) is no
+  weapon check. Its party is only the guests in the host's place that share quest progress with
+  the host, counted where the host's player stood before the frame, since the bunker's box takes
+  the gear and moves the player to the floor below in one script run [observed: the load
+  order's script records; design, owner 2026-12-11: with shared progression a guest is stripped
+  with the host]. A guest playing its own story keeps its gear [design].
+- Each member gets its own back with the host's: when the strip's container gives the host's
+  back (Dead Money's way out), or when the host's player opens the container. Hidden Valley has
+  no give-back script: the deal with the Elder enables the footlocker and the player loots it
+  [observed: FalloutNV.esm script records]. A player opening a strip container that holds its
+  own gets it back there too, so a guest whose host reloaded or never opened it is not stuck
+  [design].
+- A solo load of a guest's save made after Hidden Valley's strip keeps it (it comes back at the
+  footlocker) only when the character shared quest progress in Still in the Dark, its own world
+  is past the strip (VMS55 stage 1 or 2 done) and can open the footlocker (it is enabled, or
+  stage 10, whose line enables it, is still ahead). Otherwise the load gives the gear back
+  [design, owner 2026-12-09: strip kept on a solo load only with shared progression at that
+  quest state, so nobody is soft-locked].
 - A guest's own weapons are kept in the checkpoint container and given back when the guest
   leaves the place or the host's story gives them back [design].
 - A guest that really leaves a host's game (it leaves the lobby, goes to the main menu, quits,

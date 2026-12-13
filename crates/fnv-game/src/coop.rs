@@ -1465,8 +1465,47 @@ impl Game<'_> {
         strip_kept_on_solo_load(shared, done(bunker, 5), done(way_out, 100))
     }
 
-    /// The checkpoints that hold this player's weapons: not Dead Money's whole-gear strip
-    /// containers ([`strip_containers_of`]), whose story gives its own back.
+    /// Whether a solo load of a guest's save keeps what strip container `container` holds
+    /// of this player: Hidden Valley's by [`Game::coop_hidden_valley_kept_on_solo_load`],
+    /// an add-on's (Dead Money's) by [`Game::coop_strip_kept_on_solo_load`], any other
+    /// strip never, so nobody is soft-locked [design, owner 2026-12-09: strip kept on a solo
+    /// load only with shared progression at that quest state, so nobody is soft-locked].
+    pub fn coop_strip_held_on_solo_load(&self, container: FormId) -> bool {
+        if self.data.by_edid("HVStripContainer") == Some(container) {
+            return self.coop_hidden_valley_kept_on_solo_load();
+        }
+        let addon = self.data.by_edid("NVDLC01MQ01").map(|q| q.0 >> 24);
+        container.0 >> 24 != 0 && addon == Some(container.0 >> 24) && self.coop_strip_kept_on_solo_load()
+    }
+
+    /// Whether a solo load of a guest's save made in the Hidden Valley bunker after the
+    /// Brotherhood took its gear keeps it held (it comes back when the player opens the
+    /// bunker's strip container, as the base game's footlocker): only when the character
+    /// shared quest progress there (its claim ledger has Still in the Dark, VMS55), its own
+    /// world is at that state (VMS55 stage 1 or 2 done, set where the escort's box takes
+    /// the gear) and that world can still open the container (HVStripContainer enabled,
+    /// or VMS55 stage 10 not done yet: the deal's line enables it) [observed: FalloutNV.esm
+    /// SCPT 0x0015E57A, INFO 0x000E2849, INFO 0x0016329B, SCPT 0x00176982, script records].
+    /// Otherwise it gives the gear back ([`hidden_valley_strip_kept_on_solo_load`]).
+    pub fn coop_hidden_valley_kept_on_solo_load(&self) -> bool {
+        let Some(quest) = self.data.by_edid("VMS55") else { return false };
+        let claims = &self.player.claims;
+        let shared = claims.done.contains_key(&quest) || claims.stages.contains_key(&quest);
+        let done = |stage: i32| self.quests.get(&quest).is_some_and(|st| st.stages_done.contains(&stage));
+        let open = self.data.by_edid("HVStripContainer").and_then(|c| self.world.peek(c)).is_some_and(|s| s.enabled());
+        hidden_valley_strip_kept_on_solo_load(shared, done(1) || done(2), done(10), open)
+    }
+
+    /// Whether `container` is one of the load order's whole-gear strip containers
+    /// ([`strip_containers_of`]).
+    pub fn is_strip_container(&mut self, container: FormId) -> bool {
+        let data = self.data;
+        self.strip_containers.get_or_insert_with(|| strip_containers_of(data)).contains(&container)
+    }
+
+    /// The checkpoints that hold this player's weapons: not the whole-gear strip
+    /// containers ([`strip_containers_of`]), which give theirs back with the host's
+    /// (or, in a game of its own, when the player opens the container or its story does).
     pub fn coop_weapon_holds(&mut self) -> Vec<FormId> {
         let data = self.data;
         let strip = self.strip_containers.get_or_insert_with(|| strip_containers_of(data));
@@ -1516,6 +1555,18 @@ pub enum CheckpointGear {
 /// in the add-on and the own world between the bunker and the way out.
 pub fn strip_kept_on_solo_load(shared: bool, bunker_done: bool, way_out_done: bool) -> bool {
     shared && bunker_done && !way_out_done
+}
+
+/// [`Game::coop_hidden_valley_kept_on_solo_load`] (pure): the strip stays only with shared
+/// progression in Still in the Dark, the own world past the strip, and the strip container
+/// open to it now or later (the deal still ahead).
+pub fn hidden_valley_strip_kept_on_solo_load(shared: bool, stripped: bool, deal_done: bool, container_enabled: bool) -> bool {
+    shared && stripped && (container_enabled || !deal_done)
+}
+
+/// Whether a checkpoint's type code is a whole-gear strip (`RemoveAllItems`: -1, everything).
+pub fn is_whole_gear_strip(code: i32) -> bool {
+    code == -1
 }
 
 /// The containers the load order's scripts put the player's whole inventory in: a
@@ -1664,6 +1715,23 @@ mod tests {
     #[test]
     fn a_solo_load_with_shared_progression_at_the_add_ons_state_keeps_the_strip() {
         assert!(super::strip_kept_on_solo_load(true, true, false));
+    }
+
+    #[test]
+    fn a_solo_load_in_hidden_valley_keeps_the_strip_only_with_shared_progression_and_a_way_to_the_gear() {
+        use super::hidden_valley_strip_kept_on_solo_load as kept;
+        assert!(kept(true, true, false, false), "shared, stripped, the deal (which opens the container) still ahead");
+        assert!(kept(true, true, true, true), "shared, past the deal, the container open");
+        assert!(!kept(false, true, false, true), "no shared progression: its own world never stripped it");
+        assert!(!kept(true, false, false, true), "shared, but its own world is not past the strip");
+        assert!(!kept(true, true, true, false), "past the deal with the container shut: no way to the gear");
+    }
+
+    #[test]
+    fn only_remove_all_items_is_a_whole_gear_strip() {
+        assert!(super::is_whole_gear_strip(-1));
+        assert!(!super::is_whole_gear_strip(40));
+        assert!(!super::is_whole_gear_strip(0));
     }
 
     #[test]

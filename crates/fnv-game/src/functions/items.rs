@@ -199,9 +199,16 @@ fn remove_all_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Stri
             if to == FormId::PLAYER_REF && !g.coop_guest && g.coop_checkpoint_holds.remove(&from) {
                 g.coop_checkpoints.push((from, -1, None, true));
             }
-            // Dead Money's whole-gear strip (the bunker trap's script, `player.RemoveAllItems`
-            // into a container found by scanning the data) is not a weapon check: it makes no party and no
-            // guest hand-over (`fnv_game::coop::is_typed_weapon_check`); the guests' gear is their own story's.
+            // Co-op: the player's whole gear put away (`player.RemoveAllItems <container>`: the
+            // Hidden Valley bunker's and Dead Money's strips, found by scanning the data,
+            // `fnv_game::coop::strip_containers_of`). It is no weapon check: only the guests
+            // that share quest progress with the host hand over theirs with it, and get them
+            // back with the host's (the engine's party, `coop::checkpoint`) [design, owner
+            // 2026-12-11: with shared progression a guest is stripped with the host].
+            if from == FormId::PLAYER_REF && to != FormId::PLAYER_REF && !g.coop_guest && g.coop_effects.is_some() {
+                g.coop_checkpoints.push((to, -1, None, false));
+                g.coop_checkpoint_holds.insert(to);
+            }
             let moved = g.world.transfer_all_owned(from, to, keep_owner).map_err(|e| e.to_string())?;
             for &(item, count) in &moved {
                 g.emit(EventKind::ItemAdded { to, item, count, silent });

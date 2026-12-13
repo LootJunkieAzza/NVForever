@@ -578,6 +578,44 @@ fn dead_moneys_gear_stays_in_the_sierra_madre() {
     assert!(leaver.coop_checked.is_empty(), "left: nothing is held any more");
 }
 
+/// The Hidden Valley bunker's strip (bug 217): its container is found from the scripts, a
+/// guest's gear goes in and comes back, and a solo load keeps it only with shared progression
+/// in Still in the Dark, the own world past the strip and the footlocker open to it now or
+/// after the deal (`Game::coop_hidden_valley_kept_on_solo_load`).
+#[test]
+fn hidden_valleys_strip_holds_a_guests_gear_and_a_solo_load_keeps_it_only_at_that_state() {
+    let Some(dir) = data_dir() else { return };
+    let l = load(&dir);
+    let footlocker = l.data.by_edid("HVStripContainer").expect("the bunker's strip container");
+    let quest = l.data.by_edid("VMS55").expect("Still in the Dark");
+    assert!(fnv_game::coop::strip_containers_of(&l.data).contains(&footlocker), "the bunker's container is found from the scripts");
+
+    // A sharing guest stripped with the host: its own gear goes in, and comes back.
+    let mut guest = game(&l);
+    let pistol = FormId(0x000E_3778);
+    guest.world.add_item(FormId::PLAYER_REF, pistol, 1).unwrap();
+    assert!(guest.coop_check_in(footlocker, -1, None) > 0, "the guest hands over its own");
+    assert_eq!(held(&mut guest, pistol), 0);
+    assert!(guest.coop_weapon_holds().is_empty(), "the strip is no weapon hold: no door out gives it back");
+    assert!(guest.is_strip_container(footlocker));
+
+    // A solo load of that save: no shared progression, given back.
+    assert!(!guest.coop_strip_held_on_solo_load(footlocker), "no shared progression: given back");
+    guest.player.claims.done.entry(quest).or_default().insert(1);
+    assert!(!guest.coop_strip_held_on_solo_load(footlocker), "shared, but its own world is not past the strip: given back");
+    guest.quest(quest).stages_done.insert(1);
+    assert!(guest.coop_strip_held_on_solo_load(footlocker), "shared, past the strip, the deal ahead: kept for the footlocker");
+    // Past the deal: kept only while its own world's footlocker can be opened.
+    guest.quest(quest).stages_done.insert(10);
+    let open = guest.world.peek(footlocker).is_some_and(|s| s.enabled());
+    assert_eq!(guest.coop_strip_held_on_solo_load(footlocker), open, "past the deal: kept only with the footlocker open");
+    // Dead Money's rule is not asked for the base game's container, nor Hidden Valley's for Dead Money's.
+    assert!(!guest.coop_strip_held_on_solo_load(DM_CHECKPOINT), "not in Dead Money: given back");
+
+    assert_eq!(guest.coop_check_out(footlocker), 1, "the footlocker gives its own back");
+    assert_eq!(held(&mut guest, pistol), 1);
+}
+
 /// A quest the host fails (a Fail Quest stage) is kept for its guests, as a completion
 /// is (the host showed 10 "Quest failed" [observed: buckallobill, in game, FNV 1.4.0.525]; the guest none [design: a found bug]). The
 /// guest lists it once as failed, and a completed quest that fails after is told again.

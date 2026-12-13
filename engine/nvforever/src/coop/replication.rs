@@ -536,7 +536,7 @@ pub(super) fn replicate(
     loc: Option<Res<Location>>,
     player: Option<Res<Player>>,
     (grab, mut phys, mut repose, mut changed): (Option<Res<nvf_play::grab::GrabState>>, Option<ResMut<nvf_play::phys::PhysState>>, MessageWriter<nvf_play::RefRepose>, MessageWriter<nvf_play::RefChanged>),
-    (solo, nav): (Option<Res<nvf_play::save::SoloBase>>, Option<Res<crate::nav::NavState>>),
+    (solo, nav, progress): (Option<Res<nvf_play::save::SoloBase>>, Option<Res<crate::nav::NavState>>, Option<Res<nvf_play::coop_progress::CoopProgress>>),
 ) {
     let started = Instant::now();
     let now = time.elapsed_secs();
@@ -565,7 +565,9 @@ pub(super) fn replicate(
     // the host's to every guest.
     send_carry(coop, grab.as_deref(), phys.as_deref(), now);
     let moved = if host {
-        host_side(coop, sim, script.as_deref_mut(), (actor_world.as_deref(), nav.as_deref().map(|n| &n.graph)), phys.as_deref(), now)
+        // The guests that share quest progress with the host (a whole-gear strip takes only them).
+        let sharing: Vec<u8> = progress.as_deref().map(|p| p.joint_peers.iter().filter(|(_, (_, on))| *on).map(|(&id, _)| id).collect()).unwrap_or_default();
+        host_side(coop, sim, script.as_deref_mut(), (actor_world.as_deref(), nav.as_deref().map(|n| &n.graph)), (phys.as_deref(), &sharing), now)
     } else if solo.is_none() {
         // Not before this game is kept as the guest's own (`nvf_play::save::SoloBase`,
         // coop.rs module notes): what the host's stream changes here (an NPC dressed as the
@@ -662,7 +664,7 @@ fn send_carry(coop: &mut Coop, grab: Option<&nvf_play::grab::GrabState>, phys: O
 }
 
 /// The host's side; the references a guest's carry moved (their collision follows).
-fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, (aw, nav): (Option<&ActorWorld>, Option<&fnv_nav::NavGraph>), phys: Option<&nvf_play::phys::PhysState>, now: f32) -> Vec<u32> {
+fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, (aw, nav): (Option<&ActorWorld>, Option<&fnv_nav::NavGraph>), (phys, sharing): (Option<&nvf_play::phys::PhysState>, &[u8]), now: f32) -> Vec<u32> {
     let mut moved = Vec::new();
     let Some(link) = coop.link.as_ref() else { return moved };
     let r = &mut coop.repl;
@@ -790,15 +792,20 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         for (container, code, except, back) in std::mem::take(&mut g.coop_checkpoints) {
             if back {
                 checkpoint.extend(r.parties.give_back(container.0));
-            } else if let Some(place) = host_place {
-                checkpoint.extend(r.parties.check(now, place, container.0, code, except.map_or(0, |e| e.0), &at));
+            } else if let Some(place) = super::checkpoint::party_place(code, host_place, r.host_was.map(|(p, _)| p)) {
+                checkpoint.extend(r.parties.check(now, place, container.0, code, except.map_or(0, |e| e.0), (&at, sharing)));
             }
         }
-        checkpoint.extend(r.parties.late(now, &at));
+        checkpoint.extend(r.parties.late(now, &at, sharing));
         let known: Vec<u8> = coop.peers.keys().copied().collect();
         r.parties.prune(now, &known);
         for (id, e) in checkpoint {
-            info!("replication: the host's weapon check reaches player {}: {}", id + 1, if matches!(e, Effect::Checkpoint { back: true, .. }) { "its own come back" } else { "it hands over its own" });
+            let what = match e {
+                Effect::Checkpoint { code: -1, back: false, .. } => "strip",
+                Effect::Checkpoint { back: true, .. } => "checkpoint",
+                _ => "weapon check",
+            };
+            info!("replication: the host's {what} reaches player {}: {}", id + 1, if matches!(e, Effect::Checkpoint { back: true, .. }) { "its own come back" } else { "it hands over its own" });
             r.effects_sent += 1;
             for item in repl::pack_effects(std::slice::from_ref(&e), ITEM) {
                 let _ = link.send_reliable(Some(id), item);
