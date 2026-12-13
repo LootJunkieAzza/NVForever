@@ -666,7 +666,7 @@ mod tests {
 
         // 3. Stale snapshot (seq 2 complete, request is seq 3): still Busy.
         tables.actions_in.push((1, 0, game::PARTY, Msg::Items { seq: 2, last: true, entries: vec![] }.encode()));
-        tables.actions_in.push((1, 0, game::PARTY, Msg::Open { seq: 3, actor: 100 }.encode()));
+        tables.actions_in.push((1, 0, game::PARTY, Msg::Open { seq: 3, actor: 100, topic: 0 }.encode()));
         host_talks(&mut g, &mut tables, true, &mut held);
         assert_eq!(tables.actions_out.len(), 1);
         let (_, _, blob) = tables.actions_out.remove(0);
