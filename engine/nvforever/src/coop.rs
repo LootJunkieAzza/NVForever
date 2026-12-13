@@ -5295,7 +5295,7 @@ mod tests {
     #[test]
     fn a_hovering_npcs_height_reaches_the_guest_as_the_host_draws_it() {
         // Bobbing over ground at z 13916, moving along x at 200 units/s.
-        let hover = |k: u32| 13980.0 + if k % 2 == 0 { 0.0 } else { 6.0 };
+        let hover = |k: u32| 13980.0 + if k.is_multiple_of(2) { 0.0 } else { 6.0 };
         let mut t = NpcTrack::default();
         for k in 0..4 {
             t.heard(k as f32 * 0.1, ede_state([5954.0 + k as f32 * 20.0, 6523.0, hover(k)], npc_flag::MOVING));
