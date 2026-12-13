@@ -9142,7 +9142,7 @@ manual = "pete_dof.png: hat, hair, beard and brows as sharp as the face; what li
 
 [[scenario]]
 name = "menu-pace"
-source = "#7873: with the game's logic held behind a menu the frames came faster than in play and the GPU drew more of them (engine/nvforever/src/menu_pace.rs): a menu is held to play's frame rate just before it, at least 60 fps, at most the refresh rate"
+source = "#7873: with the game's logic held behind a menu the frames came faster than in play and the GPU drew more of them (engine/nvforever/src/menu_pace.rs): a menu is held to play's frame rate just before it, at least 30 fps, at most the refresh rate"
 note = "Goodsprings at noon, vsync off and no page cap (--log-frame-times): the Pip-Boy is up from 12 to 20 s, the pause menu from 24 to 30 s. Each menu says its cap as it opens and, as it closes, the rate it ran at as a share of the cap"
 areas = ["renderer", "pipboy", "menus"]
 paths = ["engine/nvforever/src/menu_pace.rs", "engine/nvforever/src/frame_pace.rs"]

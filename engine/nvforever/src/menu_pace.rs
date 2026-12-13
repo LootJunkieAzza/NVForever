@@ -1,41 +1,51 @@
 //! Menu pacing (#7873): while a menu holds the game, frames come no faster than play's did
 //! just before it opened, at least [`FLOOR_FPS`], and never faster than the screen refreshes.
 //!
-//! **Why** [observed 2026-12-13, #7873, `--log-frame-times` with the menus' test aids,
-//! Goodsprings and the General Store at 1920 x 1080]: a menu's frame costs the GPU about what a
-//! frame of play does (the world is still drawn behind it; behind the Pip-Boy its blur adds a
-//! tenth to a fifth of the frame, and the arm hides part of the world), but with the game's
-//! logic held the processor's share of a frame shrinks, so frames came faster: 96 fps in play
-//! and 286 behind the screen-menu Pip-Boy, 704 and 766 behind the one on the arm (vsync off, no
-//! cap). The GPU drew that many more frames of a world that was standing still, and its use
-//! went up where it should go down (the owner's report).
+//! **Why** [observed 2026-12-13, #7873: `--log-frame-times` with the menus' test aids in
+//! Goodsprings and the General Store, this pacing off (`NVF_MENU_PACE=0`) and on in one batch,
+//! and `nvidia-smi` once a second]: a menu's frame costs the GPU about what a frame of play
+//! does. The world is still drawn behind it; behind the Pip-Boy its blur adds 0.3 ms a frame at
+//! 4x MSAA, 0.5-0.7 ms at 8x, and the arm hides part of the world (2.51 ms a frame in play,
+//! 2.55 behind the Pip-Boy). With the game's logic held, though, the processor's part of a
+//! frame shrinks and frames came faster than in play: 139 -> 194 fps behind barter, 123 -> 145
+//! in a conversation, 111 -> 122 behind the Pip-Boy with its sharp screen, 32 -> 64 behind the
+//! screen-menu Pip-Boy (vsync off, no cap). Under vsync the same happens wherever play runs
+//! under the refresh rate. The GPU drew more frames of a world standing still: with the
+//! owner's settings and vsync off it drew 108 W behind the Pip-Boy against 103 W in play;
+//! held, 93 W against play's 150 W.
 //!
 //! **What it holds** [design]: the frame limiter (`frame_pace::wait_for_cap`) keeps the lower
 //! of its own cap and this one while a menu is open: the frame rate of play over about the last
-//! second before the menu opened ([`PlayRate`]), rounded up, at least [`FLOOR_FPS`] so a menu
-//! opened during a slow fight stays smooth, and at most the screen's refresh rate when it is
-//! known (a frame beyond it is never shown whole). So nothing on the screen moves at a lower
-//! rate than it did in play just before, and the GPU draws no more frames than it did then.
+//! second before the menu opened ([`PlayRate`]), rounded up, at least [`FLOOR_FPS`], and at
+//! most the screen's refresh rate when it is known (a frame beyond it is never shown whole). So
+//! nothing on the screen moves at a lower rate than it did in play just before, and the GPU
+//! draws no more frames than it did then (unless play ran under the floor).
 //! With vertical sync a cap at or above the refresh rate is left to vsync, as the page's cap is
 //! (`frame_pace::own_cap`): two limiters at about one rate only queue frames.
 //!
 //! **Which menus**: every state but play and the loading screen (the Pip-Boy, the screen
 //! menu, barter, containers and the other tile menus, conversations), the pause menu, and the
-//! main menu (no play before it: the refresh rate, or [`FLOOR_FPS`] when it is not known). The
+//! main menu (no play before it: the refresh rate, or [`NO_PLAY_FPS`] when it is not known). The
 //! live Pip-Boy (the glance) keeps the game going and is play.
 //!
 //! Log: `menu pace: at most <n> fps in the menu (play ran at <m> fps)` as a menu opens with a
 //! cap, `menu pace: off after <s> s in the menu at <f> fps, <p>% of its cap` as play takes
-//! over again (the frames counted from the frame after the cap was set). Test aid `NVF_MENU_PACE=0`: no menu pacing,
-//! for comparisons.
+//! over again (the frames counted from the frame after the cap was set). Test aid
+//! `NVF_MENU_PACE=0`: no menu pacing, for comparisons.
 
-use crate::frame_pace::{DisplaySync, FramePace, Refresh};
+use crate::frame_pace::{FramePace, Refresh};
 use bevy::prelude::*;
 use nvf_play::PlayState;
 
-/// The fewest frames a second a menu is held to, whatever play ran at [design: menus stay
-/// smooth after a slow stretch of play; the usual display rate].
-pub const FLOOR_FPS: u32 = 60;
+/// The fewest frames a second a menu is held to, whatever play ran at [design: the lowest cap
+/// the settings page offers, `frame_pace::CAPS`; a menu after a slow stretch of play is no
+/// slower than that play was, and a higher floor would draw more frames than play did, which
+/// is what #7873 is about].
+pub const FLOOR_FPS: u32 = 30;
+
+/// A menu's cap with no play before it (the main menu at the start) and no refresh rate known
+/// [design: the usual display rate].
+pub const NO_PLAY_FPS: u32 = 60;
 
 /// How quickly the play rate follows the frames, seconds [design: about the last second of
 /// play counts most, so a menu opened after a hitch is not held to it].
@@ -99,7 +109,8 @@ pub(crate) fn in_menu(state: Option<PlayState>, paused: bool, main_menu: bool) -
 }
 
 /// The menu's cap (module notes): play's rate rounded up, at least [`FLOOR_FPS`], at most the
-/// refresh rate (`refresh_hz`) when known; without a play rate, the refresh rate or the floor.
+/// refresh rate (`refresh_hz`) when known; without a play rate, the refresh rate or
+/// [`NO_PLAY_FPS`].
 /// Under vertical sync (`vsync`) a cap at or above the refresh rate is vsync's, and 0 here.
 pub(crate) fn menu_cap(play_fps: Option<f64>, refresh_hz: Option<u32>, vsync: bool) -> u32 {
     let refresh = refresh_hz.filter(|&hz| hz >= 30);
@@ -107,7 +118,7 @@ pub(crate) fn menu_cap(play_fps: Option<f64>, refresh_hz: Option<u32>, vsync: bo
     let cap = match play_fps.filter(|f| f.is_finite() && *f > 0.0) {
         // A hair under, so a rate a float's error over a whole number is not raised by one.
         Some(fps) => ((fps - 1e-6).ceil() as u32).max(floor),
-        None => refresh.unwrap_or(floor),
+        None => refresh.unwrap_or(NO_PLAY_FPS),
     };
     match refresh {
         Some(hz) if vsync && cap >= hz => 0,
@@ -173,6 +184,7 @@ impl Plugin for MenuPacePlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frame_pace::DisplaySync;
 
     #[test]
     fn a_menu_is_held_to_plays_rate_rounded_up() {
@@ -182,17 +194,17 @@ mod tests {
 
     #[test]
     fn never_under_the_floor_nor_over_the_refresh_rate() {
-        assert_eq!(menu_cap(Some(35.0), Some(144), false), FLOOR_FPS);
+        assert_eq!(menu_cap(Some(35.0), Some(144), false), 35);
+        assert_eq!(menu_cap(Some(20.0), Some(144), false), FLOOR_FPS);
         assert_eq!(menu_cap(Some(700.0), Some(144), false), 144);
         assert_eq!(menu_cap(Some(700.0), None, false), 700);
-        // A 50 Hz screen: the floor is its rate.
-        assert_eq!(menu_cap(Some(30.0), Some(50), false), 50);
+        assert_eq!(menu_cap(Some(30.0), Some(50), false), 30);
     }
 
     #[test]
     fn without_play_the_refresh_rate_or_the_floor() {
         assert_eq!(menu_cap(None, Some(144), false), 144);
-        assert_eq!(menu_cap(None, None, false), FLOOR_FPS);
+        assert_eq!(menu_cap(None, None, false), NO_PLAY_FPS);
     }
 
     #[test]

@@ -29,6 +29,10 @@
 //! `maxFPS` 0). Variable refresh keeps vsync as a backstop only: the cap stays under the refresh
 //! rate, so vsync never holds a frame that came on time.
 //!
+//! **In menus** (#7873, `menu_pace.rs`) the limiter also keeps the menu's cap, the lower of the
+//! two: while a menu holds the game, frames come no faster than play's did just before it (at
+//! least 30 fps, at most the refresh rate; left to vsync at or above it).
+//!
 //! The cap waits once a frame until a frame's time (1/cap s) has passed since the last one,
 //! sleeping and then spinning the last millisecond (a sleep alone can wake a millisecond
 //! late). Bevy's renderer runs a frame behind the main world, so it is held to the same rate.
