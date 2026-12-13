@@ -49,6 +49,7 @@ pub fn missing_label(value: &str) -> String {
 }
 
 /// The vendor and device ID in a PCI hardware ID (`PCI\VEN_10DE&DEV_2786&SUBSYS_…`), any case.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn pci_ids(hardware_id: &str) -> Option<(u32, u32)> {
     let upper = hardware_id.trim().to_ascii_uppercase();
     let rest = upper.strip_prefix("PCI\\")?;
