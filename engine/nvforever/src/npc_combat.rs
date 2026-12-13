@@ -1101,7 +1101,8 @@ fn pick_power(style: Option<&fnv_game::data::CombatStyleDef>, opp: Opponent, hav
 /// A creature's power attack chance: its style's, as a person's
 /// (`combat_style::power_attack_chance`: the recoil/stagger and unconscious bonuses for
 /// `opp`, the Power Attack Fatigue Modifier at `fatigue`, docs/design/combat-ai.md §17.3;
-/// #7371). A style's 0 % stays 0 %: only a creature with no style takes
+/// #7371). A style's 0 % stays 0 %, its bonuses and modifier left out (§17.3
+/// [hypothesis]): only a creature with no style takes
 /// [`FALLBACK_POWER_CHANCE`].
 fn creature_power_chance(s: &fnv_game::data::CombatStyleDef, opp: Opponent, fatigue: f32) -> f32 {
     fnv_game::combat_style::power_attack_chance(s, opp, fatigue)
@@ -4349,12 +4350,17 @@ mod tests {
         assert_eq!(pick_power(Some(&s), Opponent::default(), &both, 0.0, 0.55, 0.1).0, None);
         assert_eq!(pick_power(Some(&s), Opponent::default(), &both[..1], 0.0, 0.1, 0.9).0, Some((Power::Normal, 0.4)));
         // #7371: a style's 0 % is never, not the fallback (fire ants, Protectrons, turrets),
-        // and the opponent's bonuses count as for people.
+        // even with a fatigue modifier and bonuses (made-up values; §17.3 [hypothesis]).
         let never = fnv_game::data::CombatStyleDef { power_attack_chance: 0.0, ..Default::default() };
         assert_eq!(pick_power(Some(&never), Opponent::default(), &both, 0.0, 0.0, 0.1), (None, false));
-        let bonus = fnv_game::data::CombatStyleDef { power_attack_chance: 0.0, recoil_stagger_power_bonus: 40.0, unconscious_power_bonus: 60.0, ..Default::default() };
         let recoiling = Opponent { recoiling: true, ..Opponent::default() };
         let out = Opponent { unconscious: true, ..Opponent::default() };
+        let modded = fnv_game::data::CombatStyleDef { power_attack_chance: 0.0, power_attack_fatigue_mod: (7.0, -12.0), recoil_stagger_power_bonus: 40.0, unconscious_power_bonus: 60.0, ..Default::default() };
+        for opp in [Opponent::default(), recoiling, out] {
+            assert_eq!(pick_power(Some(&modded), opp, &both, 0.0, 0.0, 0.1), (None, false), "{opp:?}");
+        }
+        // A style above 0 takes the opponent's bonuses as people do.
+        let bonus = fnv_game::data::CombatStyleDef { power_attack_chance: 1.0, recoil_stagger_power_bonus: 40.0, unconscious_power_bonus: 60.0, ..Default::default() };
         assert_eq!(pick_power(Some(&bonus), Opponent::default(), &both, 0.0, 0.1, 0.1).0, None);
         assert!(pick_power(Some(&bonus), recoiling, &both, 0.0, 0.35, 0.1).0.is_some());
         assert_eq!(pick_power(Some(&bonus), recoiling, &both, 0.0, 0.45, 0.1).0, None);

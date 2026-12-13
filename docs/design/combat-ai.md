@@ -1783,7 +1783,13 @@ creatures, with the same bonuses (#7371). The masters' 5 and −10 make a rested
 chance 5 points higher than before. A style's Power Attack % Chance of 0 is never, for
 creatures as for people (#7371): FalloutNV.esm's fire ants, raven, street securitron,
 Protectrons, Mister Gutsies, turrets, Liberty Prime and `VCSUnaggressive` set 0
-[observed: `fnvtool esm decode`, 11 of the 84 CSTY records]. Before, a creature read a
+[observed: `fnvtool esm decode`, 11 of the 84 CSTY records]. All of them but
+`VCSUnaggressive` carry a non-zero Power Attack Fatigue Modifier, and most the recoil and
+unconscious bonuses too [observed: `fnvtool esm decode --edid`, the same 11 records,
+2026-12-13], so a 0 that only started the sum would still make them power attack about one
+blow in twenty. We read the 0 as never instead: neither the modifier nor the bonuses are
+added to it (`combat_style::power_attack_chance`) [hypothesis: those are fighters with no
+power attack of their own; an observer check could settle it]. Before, a creature read a
 style's 0 as no style and took the 25 % fallback, which is now only for a creature with
 no style record at all.
 
