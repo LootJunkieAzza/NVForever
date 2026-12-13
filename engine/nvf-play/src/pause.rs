@@ -1306,7 +1306,7 @@ const LEFT_MARGIN: f32 = 60.0;
 const OPTIONS_MAX: f32 = 1300.0;
 /// While the Settings View row has its views (#7674) the page is drawn this much smaller, so
 /// two columns of rows fit a 16:9 view beside the rail with the pause column folded away.
-const COLUMNS_SCALE: f32 = 0.9;
+const COLUMNS_SCALE: f32 = 0.8;
 /// A column of rows is at least this wide (room for a label beside a list's box) and at most
 /// as wide as a row of the single list, the columns this far apart (#7674).
 const COLUMN_MIN: f32 = 640.0;
@@ -1667,13 +1667,15 @@ struct SettingsUnits {
 /// elsewhere), smaller still in a view narrower than [`NARROW_VIEW_W`] (then over the
 /// whole view, [`crate::interface::whole_view`], #3334). At 100% in a wide enough view,
 /// no scope, so desktop and default Android use the untouched `menu_scale()` units.
-fn settings_units(scale: f32) -> SettingsUnits {
+/// `whole`: the page with the views' columns (#7674), over the whole view too, so the room
+/// its smaller scale frees is the columns' (a spread frame would keep part of it).
+fn settings_units(scale: f32, whole: bool) -> SettingsUnits {
     let aspect = f32::from_bits(WINDOW_ASPECT.load(std::sync::atomic::Ordering::Relaxed));
     let fit = narrow_fit(aspect, crate::interface::menu_scale(), scale);
     let scale = scale * fit;
     SettingsUnits {
         _units: (scale != 1.0).then(|| crate::interface::units_at(crate::interface::menu_scale() * scale)),
-        _whole: (fit < 1.0).then(crate::interface::whole_view),
+        _whole: (fit < 1.0 || whole).then(crate::interface::whole_view),
     }
 }
 
@@ -1762,9 +1764,12 @@ pub struct PauseView {
     /// The Settings View row's choice (#7674): its index in
     /// `settings_layout::SETTINGS_VIEW_CHOICES` (0, the default: Simple and Advanced).
     view_mode: usize,
-    /// This visit shows the Simple view (#7674): set as the page opens, by the row's choice;
-    /// the rail's View line and F2 switch it.
+    /// The Simple view is shown (#7674): set by the row's choice as the page first opens
+    /// (and when the row changes), then kept as the player leaves it, as the tab is; the
+    /// rail's View line and F2 switch it.
     simple_view: bool,
+    /// The row's choice has set [`PauseView::simple_view`] this run.
+    view_seeded: bool,
     /// The settings list's columns as last laid out (0 until then: one) (#7674).
     cols: usize,
     /// The first line shown as last settled on a column's start (#7674).
@@ -1821,7 +1826,7 @@ impl PauseView {
     /// count is logged, and the first line shown is brought into the new window by
     /// `settings_now` (`settings_view::follow`) [design: #2377].
     fn set_lines(&mut self, settings_scale: f32) {
-        let _units = settings_units(settings_scale);
+        let _units = settings_units(settings_scale, self.switch_shown());
         let cols = self.columns();
         let lines = window_lines() * cols;
         if lines != self.lines {
@@ -2174,6 +2179,10 @@ fn settings_view_chosen(w: &World) -> String {
 fn take_settings_view(w: &mut World, text: &str) -> bool {
     let Some(k) = crate::settings_layout::SETTINGS_VIEW_CHOICES.iter().position(|n| n.eq_ignore_ascii_case(text.trim())) else { return false };
     let mut v = w.get_resource_or_insert_with(PauseView::default);
+    if v.view_mode != k {
+        // A new choice: the next visit opens in the view it says.
+        v.view_seeded = false;
+    }
     v.view_mode = k;
     if !v.switch_shown() {
         v.simple_view = false;
@@ -2498,7 +2507,7 @@ fn spawn_page(commands: &mut Commands, d: &Drawn, look: &PauseLook, settings: &[
         return;
     }
     let f = &look.faces;
-    let _units = matches!(d.page, Page::Settings { .. }).then(|| settings_units(d.scale()));
+    let _units = matches!(d.page, Page::Settings { .. }).then(|| settings_units(d.scale(), d.folded));
     // The settings list's place, clear of the categories.
     let (lb, _) = list_box(d, f);
     commands.spawn((PauseRoot, full(), GlobalZIndex(110))).with_children(|root| {
@@ -4041,6 +4050,22 @@ fn act_on_row(id: RowId, action: RowAction, settings: &Settings, launch: Option<
 /// Show what `scope` lists on its first row (the scope's window from its top when it is
 /// another than the one shown).
 fn show_scope(page: &mut Page, view: &mut PauseView, scope: SettingsScope) {
+    enter_view(page, view);
+    show_scope_in(page, view, scope);
+}
+
+/// Coming to the settings page the first time (whichever way: the column's entry, a search
+/// jump, a test aid): in the view the Settings View row says (#7674); later visits keep the
+/// view it was left in.
+fn enter_view(page: &Page, view: &mut PauseView) {
+    if !matches!(*page, Page::Settings { .. }) && !view.view_seeded {
+        view.simple_view = view.view_mode == 0;
+        view.view_seeded = true;
+    }
+}
+
+/// [`show_scope`] in the view shown now.
+fn show_scope_in(page: &mut Page, view: &mut PauseView, scope: SettingsScope) {
     if view.scope != scope || !matches!(*page, Page::Settings { .. }) {
         view.scroll = 0;
     }
@@ -4055,11 +4080,12 @@ fn show_scope(page: &mut Page, view: &mut PauseView, scope: SettingsScope) {
 /// Show row `id` chosen, on its tab: in the Advanced view where the Simple view does not list
 /// it (#7674).
 fn show_row(page: &mut Page, view: &mut PauseView, layout: &ResolvedLayout, list: &[Setting], id: RowId) {
+    enter_view(page, view);
     if view.simple() && !crate::settings_view::in_simple(list, id) {
         view.simple_view = false;
         info!("pause menu: Advanced view, for {}", id.name(list));
     }
-    show_scope(page, view, SettingsScope::Tab(crate::settings_view::home_tab(layout, id)));
+    show_scope_in(page, view, SettingsScope::Tab(crate::settings_view::home_tab(layout, id)));
     *page = Page::Settings { selected: Some(id) };
 }
 
@@ -4158,8 +4184,6 @@ fn open_search(view: &mut PauseView, selected: Option<RowId>) {
 /// owner's request 2026-11-09]. A remembered row no longer listed gives way to the tab's
 /// first row (`crate::settings_view::normalize`).
 fn open_settings(page: &mut Page, view: &mut PauseView, kept: Option<&'static str>) {
-    // Each visit opens in the view the Settings View row says (#7674).
-    view.simple_view = view.view_mode == 0;
     let (scope, selected, scroll) = view.last.unwrap_or((kept.map_or_else(SettingsScope::default, SettingsScope::Tab), None, 0));
     show_scope(page, view, scope);
     view.scroll = scroll;
@@ -4645,6 +4669,9 @@ fn choose(
             view.overwrite_ask = None;
         }
         info!("pause menu: {p:?} page for another menu");
+        if matches!(p, Page::Settings { .. }) {
+            enter_view(&page, &mut view);
+        }
         *page = p;
         if let Page::Settings { selected } = p {
             open_settings(&mut page, &mut view, kept_tab);
@@ -4826,11 +4853,12 @@ fn choose(
             match layout.tab_names().into_iter().find(|n| n.eq_ignore_ascii_case(t.trim())) {
                 Some(name) => {
                     // A tab the Simple view leaves off the rail: in the Advanced view (#7674).
-                    if view.simple() && !sv::rail_shown(layout, list, &vis, true).contains(&RailItem::Tab(name)) {
+                    enter_view(&page, &mut view);
+                    if view.simple() && !sv::rail_shown(layout, list, &Visibility { simple: true, ..vis.clone() }, true).contains(&RailItem::Tab(name)) {
                         view.simple_view = false;
                         info!("pause menu: Advanced view, for the {name} tab");
                     }
-                    show_scope(&mut page, &mut view, SettingsScope::Tab(name));
+                    show_scope_in(&mut page, &mut view, SettingsScope::Tab(name));
                     log_tab = true;
                 }
                 None => warn!("NVF_PLAY_TEST_SETTINGS: {item:?}: no such tab; there are {:?}", layout.tab_names()),
@@ -5102,6 +5130,7 @@ fn choose(
         if view.scope == SettingsScope::Search {
             refresh_search(&mut view, layout, list);
         }
+        vis.simple = view.simple();
         let (scope, sel, e) = sv::normalize(layout, list, view.scope, selected, &vis, &view.found, &view.folding);
         view.scope = scope;
         page.set_if_neq(Page::Settings { selected: sel });
@@ -5731,6 +5760,7 @@ fn choose(
                 _ => match view.focus {
                     SettingsFocus::Rail(item) => {
                         // A controller's keys pass over Search: it is typed [design: #1953].
+                        vis.simple = view.simple();
                         let items: Vec<RailItem> = settings_rail(layout, list, &vis, view.switch_shown(), view.scope).into_iter().filter(|r| !(controller && *r == RailItem::Search)).collect();
                         let at = items.iter().position(|r| *r == item).unwrap_or(0);
                         let step = if pressed.any(up.iter().copied()) || act("up") {
@@ -5809,6 +5839,7 @@ fn choose(
                     }
                     view.scope = scope;
                     sel = None;
+                    vis.simple = view.simple();
                     rows = sv::project(layout, list, scope, &vis, &view.found, &view.folding);
                     // On the rail the keys stay there, on the tab's line; a tab taken with
                     // rows to choose gives them to the rows (a click, Enter on the rail).
@@ -6014,6 +6045,7 @@ fn choose(
         if view.scope == SettingsScope::Search {
             refresh_search(&mut view, layout, list);
         }
+        vis.simple = view.simple();
         let (scope, sel, e) = sv::normalize(layout, list, view.scope, selected, &vis, &view.found, &view.folding);
         view.scope = scope;
         page.set_if_neq(Page::Settings { selected: sel });
@@ -6050,7 +6082,13 @@ fn choose(
         if let Some(PauseButton::ScrollStep(s)) = clicked {
             by += i64::from(s);
         }
-        let last = n.saturating_sub(w.shown);
+        // In columns a notch or an arrow moves the window a column (#7674).
+        let cols = if matches!(*page, Page::Settings { .. }) { view.columns() } else { 1 };
+        let per = (w.shown / cols).max(1);
+        if cols > 1 {
+            by *= per as i64;
+        }
+        let last = if cols > 1 { n.saturating_sub(w.shown).div_ceil(per) * per } else { n.saturating_sub(w.shown) };
         let mut first = view.scroll.min(last);
         let mut scrolled = by != 0;
         if let Some(next) = touch_action.first {
@@ -6088,6 +6126,9 @@ fn choose(
             Page::Save { selected } | Page::Load { selected } if scrolled => *selected = (*selected).clamp(first, (first + w.shown).min(n) - 1),
             Page::Save { selected } | Page::Load { selected } => first = crate::menu::model::keep_in_view(first, *selected, n, w.shown),
             Page::Main | Page::Mods => {}
+        }
+        if cols > 1 && scrolled {
+            first = settle_columns(first, view.scroll, None, per, w.shown, n);
         }
         if first != view.scroll {
             info!("pause menu: rows {}-{} of {} shown", first + 1, (first + w.shown).min(n), n);
@@ -6132,7 +6173,7 @@ fn choose(
             view.search.logged = Some(q);
         }
         if inspect {
-            log_inspect(list, &view, selected, &rows, &sv::rail(layout), device == InputDevice::Controller);
+            log_inspect(list, &view, selected, &rows, &settings_rail(layout, list, &vis, view.switch_shown(), view.scope), device == InputDevice::Controller);
         }
     }
     if let Page::Save { selected } = *page {
@@ -6402,7 +6443,7 @@ fn drawn_now(world: &mut World) -> Drawn {
     let aspect = world.query_filtered::<&bevy::window::Window, With<bevy::window::PrimaryWindow>>().iter(world).next().filter(|w| w.height() > 0.0).map_or(VIEW_W / 960.0, |w| w.width() / w.height());
     // Kept for the settings page's scope ([`settings_units`]): a narrow view draws it smaller.
     WINDOW_ASPECT.store(aspect.to_bits(), std::sync::atomic::Ordering::Relaxed);
-    let _units = on_settings.then(|| settings_units(settings_scale));
+    let _units = on_settings.then(|| settings_units(settings_scale, world.resource::<PauseView>().switch_shown()));
     let view_w = 960.0 * aspect * crate::interface::menu_room();
     // In the page's units: wider where a smaller menu scale leaves room (`page_h`).
     let view_w = view_w.round() as u32;
@@ -8024,6 +8065,8 @@ mod tests {
             let mut view = app.world_mut().resource_mut::<PauseView>();
             view.scope = SettingsScope::Tab("Debug");
             view.search = SearchState::default();
+            // Left in the Advanced view (#7674), which Debug's tab is on.
+            view.view_seeded = true;
         }
         *app.world_mut().resource_mut::<Page>() = Page::Settings { selected: Some(god) };
         app.update();

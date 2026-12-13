@@ -104,7 +104,7 @@ impl Input<'_, '_> {
             {
                 return false;
             }
-            let _units = settings_units(settings_scale);
+            let _units = settings_units(settings_scale, view.switch_shown());
             let expected_w = (960.0 * frame.size.x / frame.size.y * crate::interface::menu_room()).round() as u32;
             d.view_w == expected_w
         }) else {

@@ -324,7 +324,7 @@ pub enum RailItem {
     Search,
     Changed,
     Tab(&'static str),
-    /// The Simple and Advanced views' switch (#7674): under the tabs while the Settings
+    /// The Simple and Advanced views' switch (#7674): first on the rail while the Settings
     /// View row has it; true while the Simple view is shown (its words name the other).
     View(bool),
     Defaults,
@@ -373,7 +373,7 @@ pub fn rail(layout: &ResolvedLayout) -> Vec<RailItem> {
 }
 
 /// The rail as the page shows it (#7674): with the views' switch (`switch`), the View line
-/// after the tabs; in the Simple view (`vis.simple`) only the tabs that list a row, so the
+/// first, over Search; in the Simple view (`vis.simple`) only the tabs that list a row, so the
 /// Tweaks, Debug and Code Mods tabs are left off it.
 pub fn rail_shown(layout: &ResolvedLayout, list: &[Setting], vis: &Visibility, switch: bool) -> Vec<RailItem> {
     let mut out = rail(layout);
@@ -381,13 +381,15 @@ pub fn rail_shown(layout: &ResolvedLayout, list: &[Setting], vis: &Visibility, s
         let folding = Folding::default();
         let found = Found::default();
         out.retain(|r| match r {
-            RailItem::Tab(t) => project(layout, list, SettingsScope::Tab(t), vis, &found, &folding).iter().any(|e| matches!(e, ViewEntry::Row(_))),
+            // A setting or a control: the Tweaks tab's Category row and the Code Mods
+            // tab's packages do not keep a tab on the rail.
+            RailItem::Tab(t) => project(layout, list, SettingsScope::Tab(t), vis, &found, &folding).iter().any(|e| matches!(e, ViewEntry::Row(RowId::Setting(_) | RowId::Control(_)))),
             _ => true,
         });
     }
     if switch {
-        let at = out.iter().position(|r| matches!(r, RailItem::Defaults)).unwrap_or(out.len());
-        out.insert(at, RailItem::View(vis.simple));
+        // First, over Search: the tabs, Defaults and Back keep their places.
+        out.insert(0, RailItem::View(vis.simple));
     }
     out
 }
@@ -1156,10 +1158,10 @@ mod tests {
         assert!(all.contains(&"menu-pause".to_string()) && all.contains(&"autosave-wait".to_string()), "{all:?}");
         assert!(few.contains(&"difficulty".to_string()) && few.contains(&"autosave-travel".to_string()), "{few:?}");
         assert!(!few.contains(&"menu-pause".to_string()) && !few.contains(&"autosave-wait".to_string()), "{few:?}");
-        // A tab with no Simple row leaves the rail; the View line comes after the tabs.
+        // A tab with no Simple row leaves the rail; the View line comes first.
         let rail = rail_shown(&l, &list, &simple, true);
         assert!(!rail.contains(&RailItem::Tab("Debug")) && rail.contains(&RailItem::Tab("Gameplay")), "{rail:?}");
-        assert_eq!(rail.iter().position(|r| *r == RailItem::View(true)), rail.iter().position(|r| *r == RailItem::Defaults).map(|d| d - 1));
+        assert_eq!(rail.first(), Some(&RailItem::View(true)));
         assert!(rail_shown(&l, &list, &Visibility::default(), true).contains(&RailItem::Tab("Debug")), "Advanced keeps every tab");
         assert!(!rail_shown(&l, &list, &Visibility::default(), false).iter().any(|r| matches!(r, RailItem::View(_))), "no switch: no View line");
         // The search and the Changed list are not narrowed.
