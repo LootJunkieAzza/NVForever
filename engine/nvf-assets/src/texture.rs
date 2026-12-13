@@ -703,7 +703,7 @@ impl LevelsOut {
         match self {
             LevelsOut::Setting(requested) => skip_levels(width, height, levels, requested, blocks),
             LevelsOut::Exact(n) => n as usize,
-            LevelsOut::Start(floor) => stream_start_level(u32::from(floor), levels).map_or_else(|| skip_levels(width, height, levels, floor), |l| l as usize),
+            LevelsOut::Start(floor) => stream_start_level(u32::from(floor), levels).map_or_else(|| skip_levels(width, height, levels, floor, blocks), |l| l as usize),
         }
     }
 
@@ -4341,7 +4341,7 @@ mod kept_level_tests {
         let (mut cache, mut images) = (TextureCache::default(), Assets::<Image>::default());
         let handle = cache.get("wall.dds", true, &data, &mut images, None).unwrap();
         let mut ledger = GpuLedger::default();
-        ledger.count_textures(cache.handles(), &images);
+        ledger.count_textures(cache.handles(), &cache.worker_copies(), &images);
         let before = ledger.texture_bytes();
         assert_eq!(before, image_bytes(images.get(&handle).unwrap()));
         assert_eq!(ledger.textures_in_use, before, "the test holds the handle");
@@ -4355,7 +4355,7 @@ mod kept_level_tests {
         assert_eq!((done[0].path.as_str(), done[0].usage, done[0].level, done[0].id), (path, TextureUsage::Color, 2, handle.id()));
         // Two levels down: about a sixteenth.
         assert!(after * 15 < before && after * 17 > before, "{before} -> {after}");
-        ledger.count_textures(cache.handles(), &images);
+        ledger.count_textures(cache.handles(), &cache.worker_copies(), &images);
         assert_eq!(ledger.texture_bytes(), after);
         let r = cache.residency(path, TextureUsage::Color).unwrap();
         assert_eq!((r.top_level, r.floor), (2, 0));
