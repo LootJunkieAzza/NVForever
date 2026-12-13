@@ -2344,7 +2344,10 @@ impl Plugin for PausePlugin {
 pub fn use_touch_fixture(app: &mut App, tab: &'static str) {
     app.insert_resource(PauseLook::plain());
     app.insert_resource(SettingsTouch::enabled_fixture());
-    app.world_mut().resource_mut::<PauseView>().scope = SettingsScope::Tab(tab);
+    let mut view = app.world_mut().resource_mut::<PauseView>();
+    view.scope = SettingsScope::Tab(tab);
+    // The fixture's geometry is the single list's: the "Off" choice of the Settings view row.
+    view.view_mode = 2;
 }
 
 #[cfg(feature = "test-fixtures")]
