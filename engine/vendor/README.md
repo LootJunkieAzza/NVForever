@@ -2008,9 +2008,18 @@ every material at once:
   the same view for a while: `MaterialBindlessBindingArray::remove` now deletes an id's map
   entry only when it points at the slot removed. GPU-free unit tests
   (`tests::slab_accounting::texture_view_swap`, the noop backend), run like the slab
-  accounting ones. Nothing calls it unless the game reloads a texture in place (only the
-  test aid `NVF_PLAY_TEST_TEXTURE_SWAP` does so far). Drop both when upstream follows a
+  accounting ones. Nothing calls it unless the game reloads a texture in place: the texture
+  streaming system (nvforever `texture_streaming.rs`, off by default) and the test aid
+  `NVF_PLAY_TEST_TEXTURE_SWAP`. Drop both when upstream follows a
   changed image's view in material bind groups.
+
+Present mode choice (marked `NVForever (2026-12-13, #7875)`, `src/view/window/mod.rs`): when
+a window's present mode changes, `create_surfaces` logs the mode asked, the one taken and the
+ones the surface offers (`window surface present mode: ...`), so a report shows what a Display
+sync change did. `present_mode` gives FIFO with a warning when the surface offers none of the
+fallbacks (an empty list, e.g. capabilities not read); upstream panics there (`unreachable!`).
+FIFO is the one present mode every Vulkan surface must offer [documented: Vulkan spec,
+`VkPresentModeKHR`]. Nothing else changes.
 
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
