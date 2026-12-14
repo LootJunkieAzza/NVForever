@@ -406,10 +406,8 @@ pub(super) enum NotGuestBack {
     /// Nothing: this run handed its lobby to the run a load starts, or a join is on its way.
     Nothing,
     /// A run that was never in a host's game, as a solo load of a guest's save: the weapon
-    /// holds (a casino's) come back. Dead Money's strip stays, collar and all, for the way out
-    /// only with shared progression at that quest state
-    /// (`fnv_game::Game::coop_strip_kept_on_solo_load`); otherwise everything comes back, so
-    /// nobody is soft-locked [design, owner 2026-12-09: strip kept on a solo load only with shared progression at that quest state, so nobody is soft-locked].
+    /// holds (a casino's) come back. Each strip is checked against its solo-load retention rule
+    /// (`fnv_game::Game::coop_strip_held_on_solo_load`).
     Weapons,
     /// Everything ([`fnv_game::Game::coop_check_out_all`]): a real leave from a host's game.
     All,
@@ -450,6 +448,12 @@ pub(super) fn check_out_on_leave(coop: &mut Coop, rt: &mut nvf_play::script::Run
     }
 }
 
+fn solo_load_returns(lost: &[FormId]) -> (bool, Vec<FormId>) {
+    let addons = lost.iter().any(|c| c.0 >> 24 != 0);
+    let base_game = lost.iter().copied().filter(|c| c.0 >> 24 == 0).collect();
+    (addons, base_game)
+}
+
 /// A guest: the weapons its game handed over at a casino's container come back at the door
 /// out, when its game is outdoors again after being in (a member who leaves before the host
 /// does); all of them when this player left a host's game ([`not_guest_back`]).
@@ -488,12 +492,12 @@ pub(super) fn guest_checkout(
                 // The strips this world cannot play the way out of (no shared progression at
                 // that quest state): given back now, so nobody is soft-locked.
                 let lost: Vec<FormId> = rt.game.coop_checked.keys().copied().filter(|c| !weapons.contains(c) && !rt.game.coop_strip_held_on_solo_load(*c)).collect();
-                if lost.iter().any(|c| c.0 >> 24 != 0) {
-                    let n = nvf_play::script::with_world(rt, &mut sim, |rt| rt.game.coop_check_out_all());
-                    info!("co-op: a guest's save from inside an add-on's strip, loaded with no shared progression at that quest state: every checkpoint gives its own back: {n} item(s)");
-                    return;
+                let (addons, base_game) = solo_load_returns(&lost);
+                if addons {
+                    let n = nvf_play::script::with_world(rt, &mut sim, |rt| rt.game.coop_check_out_addons());
+                    info!("co-op: a guest's save from inside an add-on's strip, loaded with no shared progression at that quest state: add-on strips give their own back ({n} item(s)); base-game strips are decided separately");
                 }
-                for container in lost {
+                for container in base_game {
                     let n = nvf_play::script::with_world(rt, &mut sim, |rt| rt.game.coop_check_out(container));
                     info!("co-op: a guest's save from after a strip ({container}), loaded with no shared progression at that quest state: it gives its own back: {n} item(s)");
                 }
@@ -625,8 +629,16 @@ mod tests {
     fn a_solo_load_of_a_save_made_inside_the_sierra_madre_keeps_the_strip_and_the_collar() {
         // No lobby, no join: a casino's weapons come back; Dead Money's strip and the add-on's
         // gear stay for the way out only with shared progression at that quest state
-        // (`Game::coop_strip_kept_on_solo_load`, tested in fnv-game), else all comes back.
+        // (`Game::coop_strip_kept_on_solo_load`, tested in fnv-game).
         assert_eq!(not_guest_back(false, false, false), NotGuestBack::Weapons);
+    }
+
+    #[test]
+    fn a_solo_load_returns_only_the_base_game_strips_it_loses() {
+        let addon = FormId(0x0100_EFCC);
+        let footlocker = FormId(0x000E_3669);
+        assert_eq!(solo_load_returns(&[addon, footlocker]), (true, vec![footlocker]));
+        assert_eq!(solo_load_returns(&[addon]), (true, vec![]));
     }
 
     #[test]

@@ -533,7 +533,7 @@ fn dead_moneys_gear_stays_in_the_sierra_madre() {
     // The same save loaded solo (no host, no join): the strip is no weapon hold, and the
     // load keeps it only with shared progression at that quest state. This save shared
     // nothing (no claim of NVDLC01MQ01) and its own world never reached the bunker, so the
-    // engine gives everything back (`coop_check_out_all`, below); before that, nothing else
+    // engine gives the add-on's held items back; before that, nothing else
     // moved [design, owner 2026-12-09].
     let mut solo = Game::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
     assert!(!solo.coop_checked.is_empty(), "solo: the save holds the strip");
@@ -656,6 +656,38 @@ fn dead_moneys_gear_stays_in_the_sierra_madre() {
     assert!(live.player.claims.owed.is_empty(), "given live: nothing owed");
     // Kept through the leave (above): the arrival cleared what the replay noted.
     assert!(arrives.player.claims.owed.is_empty(), "arrives: strip and gear kept, nothing owed");
+}
+
+#[test]
+fn checking_out_addons_leaves_the_base_game_strip_held() {
+    let Some(dir) = data_dir() else { return };
+    let l = load(&dir);
+    let footlocker = FormId(0x000E_3669);
+    let pistol = FormId(0x000E_3778);
+    let collar = FormId(0x0100_6E8F);
+    let mut guest = game(&l);
+
+    guest.world.add_item(FormId::PLAYER_REF, pistol, 1).unwrap();
+    assert!(guest.coop_check_in(footlocker, -1, None) > 0);
+    assert_eq!(held(&mut guest, pistol), 0);
+    guest.world.add_item(FormId::PLAYER_REF, pistol, 2).unwrap();
+    assert!(guest.coop_check_in(DM_CHECKPOINT, -1, None) > 0);
+    assert_eq!(held(&mut guest, pistol), 0);
+
+    let mut host = game(&l);
+    host.set_stage(FormId(0x0100_0FBF), 5);
+    guest.follow_story_gear(&host.story_gear());
+    assert!(held(&mut guest, collar) > 0);
+
+    assert!(guest.coop_check_out_addons() > 0);
+    assert_eq!(held(&mut guest, pistol), 2);
+    assert_eq!(held(&mut guest, collar), 0);
+    assert!(!guest.coop_checked.contains_key(&DM_CHECKPOINT));
+    assert!(guest.coop_checked[&footlocker].iter().any(|(item, count, _)| *item == pistol && *count == 1));
+
+    assert!(guest.coop_check_out_all() > 0);
+    assert_eq!(held(&mut guest, pistol), 3);
+    assert!(guest.coop_checked.is_empty());
 }
 
 /// The Hidden Valley bunker's strip (bug 217): its container is found from the scripts, a

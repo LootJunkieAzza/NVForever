@@ -1422,13 +1422,28 @@ impl Game<'_> {
 
     /// Give this player back everything every checkpoint holds of its; how many. Only for a
     /// real leave from a host's game (it left the lobby, or the link to the host is gone:
-    /// nobody else will), and on a solo load of a guest's save made inside the Sierra Madre
-    /// unless [`Game::coop_strip_kept_on_solo_load`] [design, owner 2026-12-09: strip kept on a solo load only with shared progression at that quest state, so nobody is soft-locked]. Dead Money's whole-gear strip container
-    /// is one of them: its own return is the host's story (SCPT 0x01013FB4), which a player
-    /// that is no guest any more never plays, so what it holds comes back with the rest
-    /// [design: a guest keeps its items when it leaves a host; they are missing only while
-    /// it is in the add-on].
+    /// nobody else will). Dead Money's whole-gear strip container is one of them: its own
+    /// return is the host's story (SCPT 0x01013FB4), which a player that is no guest any more
+    /// never plays, so what it holds comes back with the rest [design: a guest keeps its items
+    /// when it leaves a host; they are missing only while it is in the add-on]. A solo load
+    /// decides each strip by its own rule instead ([`Game::coop_check_out_addons`]).
     pub fn coop_check_out_all(&mut self) -> i32 {
+        self.coop_take_off_addon_gear();
+        let all: Vec<FormId> = self.coop_checked.keys().copied().collect();
+        all.into_iter().map(|c| self.coop_check_out(c)).sum()
+    }
+
+    /// Take off the add-on's story gear and give back what the add-on's strip containers hold of
+    /// this player (a load whose world cannot play the add-on's way out); the base game's strips
+    /// (Hidden Valley's HVStripContainer 0x000E3669) stay held, each decided by its own rule
+    /// ([`Game::coop_strip_held_on_solo_load`]); how many.
+    pub fn coop_check_out_addons(&mut self) -> i32 {
+        self.coop_take_off_addon_gear();
+        let addons: Vec<FormId> = self.coop_checked.keys().copied().filter(|c| c.0 >> 24 != 0).collect();
+        addons.into_iter().map(|c| self.coop_check_out(c)).sum()
+    }
+
+    fn coop_take_off_addon_gear(&mut self) {
         // The add-on's gear the host's story handed this player stays in the add-on: with the
         // host gone, nothing takes it off, so it goes before the items come back
         // (what the way out's NVDLC01MQ03 stage 100 and the story gear do for a guest that
@@ -1447,8 +1462,6 @@ impl Game<'_> {
         if !taken_off.is_empty() {
             tracing::info!("co-op: the add-on's gear taken off this player as it leaves: {} item(s): {}", taken_off.len(), taken_off.join(", "));
         }
-        let all: Vec<FormId> = self.coop_checked.keys().copied().collect();
-        all.into_iter().map(|c| self.coop_check_out(c)).sum()
     }
 
     /// Whether a solo load of a guest's save made inside the Sierra Madre keeps Dead Money's
@@ -1457,8 +1470,8 @@ impl Game<'_> {
     /// has the bunker quest NVDLC01MQ01) and its own world is at that state now (NVDLC01MQ01
     /// stage 5 done, where the bunker takes the items and hands the collar; NVDLC01MQ03 stage
     /// 100, the way out, not done) [observed: DeadMoney.esm QUST and SCPT records]. Otherwise
-    /// its own world has no way out to play, so the load gives everything back
-    /// ([`Game::coop_check_out_all`]) and nobody is soft-locked [design, owner 2026-12-09: strip kept on a solo load only with shared progression at that quest state, so nobody is soft-locked].
+    /// its own world has no way out to play, so the load returns the add-on's held items
+    /// ([`Game::coop_check_out_addons`]) and nobody is soft-locked [design, owner 2026-12-09: strip kept on a solo load only with shared progression at that quest state, so nobody is soft-locked].
     pub fn coop_strip_kept_on_solo_load(&self) -> bool {
         let (Some(bunker), Some(way_out)) = (self.data.by_edid("NVDLC01MQ01"), self.data.by_edid("NVDLC01MQ03")) else { return false };
         let claims = &self.player.claims;
