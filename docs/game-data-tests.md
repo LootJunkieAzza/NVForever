@@ -15,7 +15,29 @@ tests have to run without it too. They find the `Data` folder through one helper
   (the game's development variable) and `NVF_DATA` (the smoke runner's) that is set. The
   game's own folder works too: its `Data` is used.
 
-How to run them: [development.md](development.md#tests-that-need-game-data-7913).
+How to run them: [below](#running-them); why nothing runs them on a schedule yet:
+[development.md](development.md#tests-that-need-game-data-7913).
+
+## Running them
+
+On a machine with the game, all of them, a skip failing:
+
+```bash
+NVF_REQUIRE_GAME_DATA=1 FNVLAB_DATA_DIR="$D" cargo test --release --locked -p fnv-game -p fnv-actor -p fnv-voice
+```
+
+```powershell
+$env:NVF_REQUIRE_GAME_DATA = "1"; $env:FNVLAB_DATA_DIR = "C:\path\to\Data"
+cargo test --release --locked -p fnv-game -p fnv-actor -p fnv-voice
+```
+
+`NVFOREVER_DATA` or `NVF_DATA` work in place of `FNVLAB_DATA_DIR`. One file alone: the
+command in the list, with the same variables. Without `NVF_REQUIRE_GAME_DATA`, count what
+was skipped:
+
+```bash
+cargo test --release --locked -p fnv-game -p fnv-actor -p fnv-voice 2>&1 | grep -c 'game-data test skipped:'
+```
 
 ## The list
 
