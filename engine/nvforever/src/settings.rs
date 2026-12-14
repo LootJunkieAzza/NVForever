@@ -1678,15 +1678,32 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             app,
             Setting { key: FRAME_GENERATION_KEY, group: GROUP_GRAPHICS, label: "Frame generation", note: FRAME_GENERATION_NOTE, switches: FRAME_GENERATION_SWITCHES, get: |_| false, set: |_, _| {}, slider: None },
             ChoiceList {
-                names: |_| crate::frame_gen::FrameGenKind::ALL.iter().map(|k| k.name().to_string()).collect(),
+                names: |world| {
+                    let mut choices: Vec<_> = crate::frame_gen::FrameGenKind::ALL.iter().map(|kind| kind.name().to_string()).collect();
+                    if crate::anr_download::offered(world) {
+                        choices.push(crate::anr_download::CHOICE.to_string());
+                    }
+                    choices
+                },
                 chosen: frame_generation_chosen,
-                pick: pick_frame_generation,
+                pick: |world, name| {
+                    if crate::anr_download::is_choice(name) {
+                        return crate::anr_download::ask(world);
+                    }
+                    pick_frame_generation_ui(world, name)
+                },
                 save: frame_generation_saved,
                 load: pick_frame_generation,
                 ask_keep: false,
             },
         );
-        nvf_play::settings::set_choice_labels(app, FRAME_GENERATION_KEY, |_, name| fnv_util::words::tr_str(name).to_string());
+        nvf_play::settings::set_choice_action(app, FRAME_GENERATION_KEY, crate::anr_download::is_choice);
+        nvf_play::settings::set_choice_labels(app, FRAME_GENERATION_KEY, |world, name| {
+            if crate::anr_download::is_choice(name) {
+                return crate::anr_download::label(world);
+            }
+            fnv_util::words::tr_str(name).to_string()
+        });
         nvf_play::settings::set_choice_unavailable(app, FRAME_GENERATION_KEY, frame_generation_unavailable);
         add_choice_list(
             app,
@@ -3156,17 +3173,38 @@ fn pick_smoothing(_: &mut World, name: &str) -> bool {
 /// A Frame generation choice by its name or INI text (also the row's old on/off).
 fn pick_frame_generation(world: &mut World, name: &str) -> bool {
     let Some(kind) = crate::frame_gen::FrameGenKind::parse(name) else { return false };
+    if kind != crate::frame_gen::FrameGenKind::Anr {
+        crate::anr_download::cancel_auto_select(world);
+    }
     world.resource_mut::<crate::frame_gen::FrameGeneration>().kind = kind;
     true
 }
 
-/// Why a Frame generation choice cannot run now: FSR 3.1's reasons (`frame_gen::unavailable_reason`)
-/// or DLSS's (`frame_gen::dlss_unavailable_reason`). Off is always in reach.
+/// Interactive UI selection for the Frame generation row: choosing `ANR (Experimental)` while
+/// its verified files are absent opens the in-game consent dialog and leaves the active mode
+/// untouched until download verification succeeds.
+pub(crate) fn pick_frame_generation_ui(world: &mut World, name: &str) -> bool {
+    let Some(kind) = crate::frame_gen::FrameGenKind::parse(name) else { return false };
+    if kind == crate::frame_gen::FrameGenKind::Anr && !crate::anr_download::installed_on_disk() {
+        let _ = crate::anr_download::ask_and_select(world);
+        return false;
+    }
+    if kind != crate::frame_gen::FrameGenKind::Anr {
+        crate::anr_download::cancel_auto_select(world);
+    }
+    world.resource_mut::<crate::frame_gen::FrameGeneration>().kind = kind;
+    true
+}
+
+/// Why a Frame generation choice cannot run now: FSR 3.1's reasons (`frame_gen::unavailable_reason`),
+/// DLSS's (`frame_gen::dlss_unavailable_reason`), or ANR's (`frame_gen::anr_unavailable_reason`).
+/// Off is always in reach.
 fn frame_generation_unavailable(world: &World, name: &str) -> Option<String> {
     match crate::frame_gen::FrameGenKind::parse(name)? {
         crate::frame_gen::FrameGenKind::Off => None,
         crate::frame_gen::FrameGenKind::Fsr => crate::frame_gen::unavailable_reason(world).map(str::to_string),
         crate::frame_gen::FrameGenKind::Dlss => crate::frame_gen::dlss_unavailable_reason(world).map(str::to_string),
+        crate::frame_gen::FrameGenKind::Anr => crate::frame_gen::anr_unavailable_reason(world).map(str::to_string),
     }
 }
 
@@ -4953,11 +4991,23 @@ scene-reflections=1
     fn frame_generation_choices_read_names_texts_and_the_old_switch() {
         let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
         use crate::frame_gen::FrameGenKind as K;
-        for (text, kind) in [("Off", K::Off), ("FSR 3.1", K::Fsr), ("DLSS", K::Dlss), ("dlss", K::Dlss), ("fsr", K::Fsr), ("true", K::Fsr), ("false", K::Off), ("on", K::Fsr), ("off", K::Off)] {
+        for (text, kind) in [
+            ("Off", K::Off),
+            ("FSR 3.1", K::Fsr),
+            ("DLSS", K::Dlss),
+            ("ANR (Experimental)", K::Anr),
+            ("anr", K::Anr),
+            ("dlss", K::Dlss),
+            ("fsr", K::Fsr),
+            ("true", K::Fsr),
+            ("false", K::Off),
+            ("on", K::Fsr),
+            ("off", K::Off),
+        ] {
             assert_eq!(K::parse(text), Some(kind), "{text}");
         }
         assert_eq!(K::parse("maybe"), None);
-        assert_eq!(K::ALL.map(K::stored), ["off", "fsr", "dlss"]);
+        assert_eq!(K::ALL.map(K::stored), ["off", "fsr", "dlss", "anr"]);
         assert_eq!((frames_named("2x"), frames_named("4X"), frames_named("5x")), (Some(1), Some(3), None));
         // The GPU's limit is not known in the tests: no choice is held back.
         assert_eq!(frames_unavailable(&World::new(), "4x"), None);
@@ -4965,6 +5015,55 @@ scene-reflections=1
         let given = nvf_play::settings::GivenSwitches { given: Default::default(), win: false };
         assert_eq!(frame_generation_after_ini(K::Off, Some(ini), Some(&given)), K::Dlss, "the INI wins without the switch");
         assert_eq!(frame_generation_after_ini(K::Fsr, Some(ini), None), K::Fsr, "without a settings page the command line decides");
+        let anr_ini = "[Settings]\nframe-generation=anr\n";
+        assert_eq!(frame_generation_after_ini(K::Off, Some(anr_ini), Some(&given)), K::Anr, "INI anr wins without CLI switch");
+    }
+
+    #[test]
+    fn anr_unavailable_and_consent_gating_follow_platform_and_install_state() {
+        use crate::frame_gen::{anr_unavailable_reason, AnrSupport, FrameGenKind as K, FrameGeneration};
+
+        let mut world = World::new();
+        world.insert_resource(FrameGeneration { kind: K::Off });
+        world.insert_resource(crate::graphics::Graphics::preset(crate::graphics::Preset::Vanilla));
+        world.insert_resource(crate::fsr::FsrSupport(true));
+        world.insert_resource(crate::frame_pace::FramePace { sync: crate::frame_pace::DisplaySync::Vsync, cap: 0 });
+
+        // Without Vulkan support on Windows -> Needs Vulkan; non-Windows -> Windows only.
+        assert_eq!(
+            anr_unavailable_reason(&world),
+            Some(if cfg!(windows) { "Needs Vulkan" } else { "Windows only" })
+        );
+
+        world.insert_resource(AnrSupport(true));
+        if cfg!(windows) {
+            {
+                let _absent = crate::anr_download::TestInstalledOverride::new(Some(false));
+                // Offline with files missing -> dimmed.
+                world.insert_resource(crate::anr_download::Policy { network_allowed: false });
+                assert_eq!(anr_unavailable_reason(&world), Some("ANR files missing"));
+                // Online with files missing -> clickable to open consent dialog, and pick_frame_generation_ui
+                // leaves FrameGeneration at Off until download + verification succeed.
+                world.insert_resource(crate::anr_download::Policy { network_allowed: true });
+                assert_eq!(anr_unavailable_reason(&world), None);
+                assert!(!pick_frame_generation_ui(&mut world, "ANR (Experimental)"));
+                assert_eq!(world.resource::<FrameGeneration>().kind, K::Off);
+            }
+            {
+                let _present = crate::anr_download::TestInstalledOverride::new(Some(true));
+                // Installed, no upscaler -> Needs an upscaler.
+                assert_eq!(anr_unavailable_reason(&world), Some("Needs an upscaler"));
+                // With FSR 3.1 upscaler and vsync off -> Needs vsync.
+                world.resource_mut::<crate::graphics::Graphics>().upscaler = crate::upscaler::UpscalerChoice::Fsr(crate::upscaler::UpscaleQuality::Quality);
+                world.resource_mut::<crate::frame_pace::FramePace>().sync = crate::frame_pace::DisplaySync::Off;
+                assert_eq!(anr_unavailable_reason(&world), Some("Needs vsync"));
+                // With vsync on -> ready (None).
+                world.resource_mut::<crate::frame_pace::FramePace>().sync = crate::frame_pace::DisplaySync::Vsync;
+                assert_eq!(anr_unavailable_reason(&world), None);
+                assert!(pick_frame_generation_ui(&mut world, "ANR (Experimental)"));
+                assert_eq!(world.resource::<FrameGeneration>().kind, K::Anr);
+            }
+        }
     }
 
     /// The start's choice (before the renderer, `main`) and `apply_stored`'s at `PostStartup`

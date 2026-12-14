@@ -160,6 +160,8 @@ mod foreign_modules;
 mod anti_lag;
 mod dlss;
 mod dlss_download;
+mod anr_download;
+mod anr_fg;
 mod nv_low_latency;
 mod frame_pace;
 mod frame_telemetry;
@@ -397,6 +399,9 @@ const MASTERS: [&str; 10] = [
 // What --benchmark-out goes with: a benchmark or a settings sweep.
 #[command(group(clap::ArgGroup::new("benchmark_runs").args(["benchmark", "benchmark_sweep"]).multiple(true)))]
 struct Args {
+    /// Disable the optional ANR FG-V.B20 release download.
+    #[arg(long)]
+    no_anr_download: bool,
     /// On Windows, use the parent terminal or open a console for this game run.
     #[cfg(windows)]
     #[arg(long)]
@@ -708,10 +713,11 @@ struct Args {
     latency_reduction: bool,
     /// Frame generation: `fsr` (the default with no value) for FSR 3.1's, a frame made between
     /// each two real frames from optical flow and the motion FSR gets (frame_gen.rs; needs --fsr,
-    /// any mode, and vsync), or `dlss` for NVIDIA's DLSS Frame Generation through Streamline
-    /// (dlss/frame_gen.rs; needs DLSS's frame generation files, an upscaler and vsync off), or
-    /// `off`. Turns latency reduction on with it. Once any setting is saved, NVForever.ini's Frame
-    /// generation row wins over this flag, as for every row.
+    /// any mode, and vsync), `dlss` for NVIDIA's DLSS Frame Generation through Streamline
+    /// (dlss/frame_gen.rs; needs DLSS's frame generation files, an upscaler and vsync off),
+    /// `anr` for experimental Apex Neural Rendering (`FG-V.B20`, Windows Vulkan, opt-in files),
+    /// or `off`. Turns latency reduction on with it. Once any setting is saved, NVForever.ini's
+    /// Frame generation row wins over this flag, as for every row.
     #[arg(long, num_args = 0..=1, default_missing_value = "fsr", value_parser = parse_frame_generation)]
     frame_generation: Option<frame_gen::FrameGenKind>,
     /// With --play: draw the text overlay (the developer's position, loading counts and
@@ -1538,7 +1544,7 @@ fn task_pools(placed: Option<usize>) -> TaskPoolPlugin {
 
 /// `--frame-generation`'s value (`frame_gen::FrameGenKind::parse`).
 fn parse_frame_generation(value: &str) -> Result<frame_gen::FrameGenKind, String> {
-    frame_gen::FrameGenKind::parse(value).ok_or_else(|| format!("{value:?} is none of fsr, dlss, off"))
+    frame_gen::FrameGenKind::parse(value).ok_or_else(|| format!("{value:?} is none of fsr, dlss, anr, off"))
 }
 
 fn parse_smoothing(value: &str) -> Result<nvf_play::smooth_terrain::Smoothing, String> {
@@ -3488,6 +3494,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if play_settings {
         settings::register(&mut app);
         dlss_download::add(&mut app);
+        app.insert_resource(anr_download::Policy { network_allowed: !args.no_anr_download });
+        anr_download::add(&mut app);
         quality_probe::register(&mut app);
         if !reuse_pilot {
             app.init_resource::<handoff::Handoff>().add_systems(Update, (handoff::leave, handoff::reveal.after(world::loading_gate), handoff::hold_restore.after(handoff::reveal)));
@@ -3563,6 +3571,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // on Linux a thread still polling while `main` returns faults inside the GPU driver's
     // destructors, and Streamline's shutdown below wants no Vulkan call in parallel.
     gpu_poll::stop();
+    // Shut down experimental ANR NGX session before Streamline/Vulkan teardown.
+    anr_fg::shutdown();
     // The app and its renderer are gone; Streamline shut down before the device and instance it
     // used (dlss/, "Shutdown"). Nothing when Streamline was not loaded.
     dlss::shutdown();

@@ -995,8 +995,16 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
   Latency reduction turns on with either. The HUD and menus are not generated; menus and
   loading screens show real frames only. Best from 60 real frames a second. Not in the
   original.
-- Command-line switches: `--frame-generation`
-- More: docs/design/frame-generation.md, docs/design/dlss-frame-generation.md
+- Windows choice & action: **ANR (Experimental)** (stored as `anr`) uses the optional
+  community Apex Neural Rendering `FG-V.B20` Vulkan frame generation provider installed
+  in the program's `anr` folder. **Download Apex Neural Rendering…** (or selecting
+  **ANR (Experimental)** when files are missing) opens an in-game consent dialog before
+  downloading and SHA-256-verifying the `FG-V.B20` provider and model files (~4 MB).
+  None of these files are bundled with NVForever; when absent or incompatible, NVForever
+  logs the reason and falls back cleanly.
+- Command-line switches: `--frame-generation`. `--no-anr-download` hides and blocks the
+  in-game ANR download action.
+- More: docs/design/frame-generation.md, docs/design/dlss-frame-generation.md, docs/spec-notes/anr-frame-generation.md
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `frame-generation-frames`: Generated frames

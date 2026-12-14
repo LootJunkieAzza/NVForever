@@ -19,6 +19,7 @@ use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
 pub mod download;
+pub use download::anr;
 pub mod ffx;
 #[cfg(windows)]
 pub mod security;

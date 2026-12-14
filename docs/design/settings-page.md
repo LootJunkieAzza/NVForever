@@ -33,6 +33,10 @@ one is broken. Read §1–§4 for how the page works.
    Display holds the screen, the frame rate, upscaling, anti-aliasing, frame generation and
    latency; Graphics holds what the picture shows (shadows, lighting and effects, water,
    detail and distance). No Graphics row or preset touches a Display row.
+   The Windows ANR downloader is an action on Display › Frame Generation and Latency ›
+   Frame generation (and selecting `ANR (Experimental)` when files are absent opens the
+   in-game consent dialog). It follows the row's placement, keeps its saved value until
+   verified, and is hidden with `--no-anr-download`. The number of registered rows stays the same.
 3. **NVF Features** holds only what the owner named (`NVF_FEATURES_KEYS`: Advanced Movement,
    Grass Fires, Quick Loot, Light Campfires: owner 2026-11-28, #4885; Poker tables and Pip-Boy glance:
    owner 2026-11-27; Third-person body motion: owner 2026-12-07, #6536). A bigger gameplay

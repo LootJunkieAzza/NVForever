@@ -222,6 +222,17 @@ The launcher shows AMD's applicable text verbatim from
 `crates/nvf-dlss-files/src/ffx/amd-fidelityfx.license.txt`. The files come from AMD's
 own release repository on the player's request. NVForever ships no AMD DLLs.
 
+On Windows, the launcher and in-game settings also offer an optional opt-in download of
+the pinned community **Apex Neural Rendering (`apex-compute/ANR`, `FG-V.B20`)** Vulkan
+frame generation addon (`anr-fg-V.B20-addon.zip`) into the `anr` folder beside
+`nvforever.exe` (#5015). Apex Compute has published no standard open-source repository
+licence for `FG-V.B20`, and its binaries carry no Authenticode signature. NVForever ships
+no ANR binaries or weights, leaves ANR off by default, requires explicit affirmative player
+consent before any network access, discards all bundled installer/uninstaller scripts
+without executing them, and pins the archive and all 30 extracted provider files (within a
+38-entry manifest) by byte size and SHA-256
+([docs/spec-notes/anr-frame-generation.md](docs/spec-notes/anr-frame-generation.md)).
+
 The capture plugin `nvf_capture` is a separate program that runs inside the original
 game. It is under the same licence with an additional permission under GPLv3 section 7
 to be combined with the game and the xNVSE script extender
