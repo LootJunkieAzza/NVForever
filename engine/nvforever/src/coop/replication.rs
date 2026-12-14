@@ -7,7 +7,9 @@
 //!   guest, so a reference coming into a guest's area goes too), and sends each guest
 //!   what differs from what it last sent that guest ([`nvf_coop::repl::Shadow`]), on the
 //!   reliable stream. A value still as the plugins place it is not sent: both games
-//!   have it.
+//!   have it. A guest's area takes in the enable parents of what is in it, wherever
+//!   they stand (`in_area_or_enabling`, issue #7743: the host's Wild Wasteland
+//!   enabler is far from the items it enables).
 //! - **Desync detector.** Every [`DIGEST_EVERY`] a guest hashes what it holds of the
 //!   references it has made in its area; the host compares with its own, logs each one
 //!   that differs (`replication desync:`) and sends it whole again. That also takes
@@ -56,7 +58,7 @@
 //! Solo: every system returns at once without a lobby (R1).
 
 use super::*;
-use nvf_coop::repl::{self, comp, ActorPose, Blast, Change, Digest, Effect, Loose, PoseBone, Shadow, Value};
+use nvf_coop::repl::{self, comp, ActorPose, Blast, Change, Digest, Effect, Loose, PoseBone, Shadow, Shot, ShotGate, Value};
 use std::collections::BTreeSet;
 use std::time::Instant;
 use bevy::text::FontSize;
@@ -155,6 +157,13 @@ pub(super) struct Repl {
     blasts: Vec<(Option<u8>, Option<u8>, Blast)>,
     /// Explosions the other players' games sent, to show and sound here ([`blasts_in`]).
     blasts_in: Vec<Blast>,
+    /// The host's: shots of this game that left, to send to the guests in sight of them
+    /// ([`shots_out`]); a guest's: none.
+    shots: Vec<Shot>,
+    /// What lets a shooter's shots through no faster than [`repl::SHOT_GAP`].
+    shot_gate: ShotGate,
+    /// Shots the host sent, to draw here for show only ([`shots_in`]).
+    shots_in: Vec<Shot>,
     /// The host's: guests that asked for the syncing screen's answer (`Effect::Sync`),
     /// with their serial: their whole area goes again at the next sweep, then the answer.
     sync_asked: Vec<(u8, u32)>,
@@ -396,6 +405,18 @@ fn in_area(world: &fnv_sim::World, r: FormId, place: Place, feet: [f32; 3]) -> b
         Place::Interior(c) => cell.is_some_and(|x| x.0 == c),
         Place::Exterior(w) => cell.and_then(|c| world.placed.world_of(c)).is_some_and(|x| x.0 == w) && (pos[0] - feet[0]).hypot(pos[1] - feet[1]) <= REACH,
     }
+}
+
+/// Whether reference `r` belongs to the area of a player at `place`, `feet`: it is in it,
+/// or it is the enable parent (or a parent's parent) of a reference that is
+/// (`children`: `coop::enable_children`). Whether a reference is there follows its
+/// parent, and a parent can stand anywhere: Wild Wasteland's items follow one enabler,
+/// `WildWastelandEnabler` 0x000ED563, Initially Disabled and enabled by the trait's quest
+/// script [documented: docs/spec-notes/dead-on-spawn.md §5.3]. Without this the host's
+/// enabler, far from the guest, never reached it, and a guest without the trait had the
+/// host's Wild Wasteland items disabled (issue #7743).
+fn in_area_or_enabling(world: &fnv_sim::World, children: &HashMap<FormId, Vec<FormId>>, r: FormId, place: Place, feet: [f32; 3]) -> bool {
+    in_area(world, r, place, feet) || super::enables_near(children, r, |c| in_area(world, c, place, feet))
 }
 
 /// One guest's changes this tick: each reference of `area` (on a sweep, the host's
@@ -674,6 +695,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         r.dirty.clear();
         r.blasts.clear();
         r.blasts_in.clear();
+        r.shots.clear();
         if let Some(g) = game {
             g.coop_effects = None;
         }
@@ -911,6 +933,21 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             let _ = link.send_reliable(Some(id), item.clone());
         }
     }
+    // The shots of this game that left, to the guests in sight of them (their flights are
+    // drawn there for show; the damage is this world's).
+    let shot_at = r.host_was.map(|(p, _)| p);
+    for shot in std::mem::take(&mut r.shots) {
+        let to = shot_audience(&shot, shot_at, &guests);
+        if to.is_empty() {
+            continue;
+        }
+        let item = repl::pack_shot(&shot);
+        r.effects_sent += to.len() as u64;
+        for id in to {
+            // A full stream refuses it; the guest misses a stretch of flame, not the world.
+            let _ = link.send_reliable(Some(id), item.clone());
+        }
+    }
     if now - r.last_tick < TICK {
         return moved;
     }
@@ -922,15 +959,16 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
     }
     let dead = |x: FormId| script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_dead(x));
     let rolls = aw.and_then(|w| w.rolls.lock().ok().map(|m| m.clone())).unwrap_or_default();
+    let children = super::enable_children(sim.world.placed);
     for &(id, place, feet, yaw) in &guests {
         let shadow = r.shadows.entry(id).or_default();
         let forced = r.forced.remove(&id).unwrap_or_default();
         let area: Vec<FormId> = if sweep {
-            let refs: Vec<FormId> = sim.world.changed().map(|(k, _)| k).filter(|&k| k != FormId::PLAYER_REF && in_area(&sim.world, k, place, feet)).collect();
+            let refs: Vec<FormId> = sim.world.changed().map(|(k, _)| k).filter(|&k| k != FormId::PLAYER_REF && in_area_or_enabling(&sim.world, &children, k, place, feet)).collect();
             r.interest.insert(id, refs.len());
             refs
         } else {
-            r.dirty.iter().copied().filter(|&k| k != FormId::PLAYER_REF && in_area(&sim.world, k, place, feet)).collect()
+            r.dirty.iter().copied().filter(|&k| k != FormId::PLAYER_REF && in_area_or_enabling(&sim.world, &children, k, place, feet)).collect()
         };
         let mut changes = guest_changes(shadow, &area, &forced, |rf| world_values(&sim.world, rf), |rf, v| is_authored(&sim.world, rf, v));
         // The actors the host draws: Life and Anim each tick, Look on a sweep.
@@ -1116,6 +1154,10 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                     guest_loose(link, r, sim, l, &mut moved);
                 } else if let Some(b) = repl::unpack_blast(&item) {
                     r.blasts_in.push(b);
+                } else if let Some(shot) = repl::unpack_shot(&item) {
+                    if r.shots_in.len() < SHOTS_IN_MAX {
+                        r.shots_in.push(shot);
+                    }
                 } else if let Some(effects) = repl::unpack_effects(&item) {
                     // Played as this game's own scripts' would be (the sound at the
                     // reference, which this game has too).
@@ -1221,8 +1263,12 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
         let hidden = &coop.hidden;
         let refs: Vec<FormId> = sim.world.changed().map(|(k, _)| k).filter(|&k| k != FormId::PLAYER_REF && k.0 < GUEST_CREATED && !hidden.contains(&k)).collect();
         let mut d = Digest { refs: Vec::new() };
+        // With the enable parents of what is here, wherever they stand: a parent this
+        // game alone enabled (its own player's Wild Wasteland enabler) is the host's again
+        // (issue #7743).
+        let children = super::enable_children(sim.world.placed);
         for rf in refs {
-            if in_area(&sim.world, rf, place, feet) {
+            if in_area_or_enabling(&sim.world, &children, rf, place, feet) {
                 if let Some(v) = world_values(&sim.world, rf) {
                     d.refs.push((rf.0, repl::digest_of(&v)));
                 }
@@ -1799,6 +1845,62 @@ pub(super) fn blasts_in(
     }
 }
 
+/// Shots waiting to be drawn here at most (a guest's); the rest are not kept [design].
+const SHOTS_IN_MAX: usize = 64;
+
+/// The host's: the shots that left in this game ([`nvf_play::combat::Combat::take_launched`]:
+/// flames, sprays, beams and flying rounds) to send on to the guests, no more often than
+/// [`repl::SHOT_GAP`] for one shooter and projectile ([`shots_for`]). A projectile exists only in its
+/// shooter's game, so a guest saw the muzzle flash alone. A guest's own: nothing goes (its
+/// shots reach the host as hits, and the other guests see them as a flash).
+pub(super) fn shots_out(mut coop: ResMut<Coop>, combat: Option<ResMut<nvf_play::combat::Combat>>, time: Res<Time>) {
+    let Some(mut combat) = combat else { return };
+    let launched = combat.take_launched();
+    let Some(link) = coop.link.as_ref() else { return };
+    if launched.is_empty() || !link.is_host() || !coop.peers.values().any(|p| !p.lost) {
+        return;
+    }
+    // A guest's stand-in fires in this world too: that guest has its shot already.
+    let theirs: Vec<u32> = coop.peers.values().filter_map(|p| p.actor.map(|a| a.0)).collect();
+    let coop = &mut *coop;
+    let sent = shots_for(&launched, &theirs, &mut coop.repl.shot_gate, time.elapsed_secs(), std::time::Instant::now());
+    coop.repl.shots.extend(sent);
+}
+
+/// The wire shots for the `launched` ones of this game: not a guest's stand-in's (`theirs`:
+/// their references) and no faster than [`repl::SHOT_GAP`] a shooter and projectile.
+fn shots_for(launched: &[nvf_play::combat::Launch], theirs: &[u32], gate: &mut ShotGate, now: f32, sampled: std::time::Instant) -> Vec<Shot> {
+    launched
+        .iter()
+        .filter(|l| !theirs.contains(&l.shooter.0))
+        .filter(|l| gate.allow(l.shooter.0, l.projectile.0, now))
+        .map(|l| Shot { projectile: l.projectile.0, weapon: l.weapon.0, shooter: l.shooter.0, origin: l.at, dir: l.dir, age_ms: sampled.saturating_duration_since(l.started).as_millis().min(u128::from(Shot::AGE_MAX_MS)) as u16 })
+        .collect()
+}
+
+/// A guest's: the shots the host sent, drawn here as this game's own flights would be
+/// but for show only, with no hit and no damage ([`nvf_play::remote_shot`]); they land as
+/// the weapon's impact where they meet the guest's world.
+pub(super) fn shots_in(mut coop: ResMut<Coop>, combat: Option<ResMut<nvf_play::combat::Combat>>) {
+    let shots = std::mem::take(&mut coop.repl.shots_in);
+    let Some(mut combat) = combat else { return };
+    for s in shots {
+        combat.show_remote_shot(shot_remote(&s));
+    }
+}
+
+/// The flight to start for a shot that came.
+fn shot_remote(s: &Shot) -> nvf_play::remote_shot::Remote {
+    nvf_play::remote_shot::Remote {
+        projectile: FormId(s.projectile),
+        weapon: FormId(s.weapon),
+        shooter: FormId(s.shooter),
+        origin: s.origin,
+        dir: s.dir,
+        lead: f32::from(s.age_ms.min(Shot::AGE_MAX_MS)) / 1000.0,
+    }
+}
+
 /// The host's: each body at rest here (`crate::ragdoll::Ragdolls::rest`, not one still
 /// falling) as a [`Value::Pose`], for the guests ([`corpses_in`]). Sent with the actors the
 /// host draws or simulates (`host_side`), so a guest that comes by later gets it too.
@@ -1941,6 +2043,13 @@ fn blast_audience(b: &Blast, from: Option<u8>, at: Option<Place>, guests: &[Gues
     guests.iter().filter(|g| Some(g.0) != from && g.1 == at && near_blast(b, g.2)).map(|g| g.0).collect()
 }
 
+/// The guests a shot that left the host's game in `at` (None: not known, so to nobody) is
+/// sent to: those in that place and within sight of where it left [design: as a blast's].
+fn shot_audience(s: &Shot, at: Option<Place>, guests: &[GuestAt]) -> Vec<u8> {
+    let Some(at) = at else { return Vec::new() };
+    guests.iter().filter(|g| g.1 == at && (0..3).map(|i| (s.origin[i] - g.2[i]).powi(2)).sum::<f32>() <= BLAST_SIGHT * BLAST_SIGHT).map(|g| g.0).collect()
+}
+
 /// A guest, where it is: its id, place, feet and yaw.
 type GuestAt = (u8, Place, [f32; 3], f32);
 
@@ -2024,6 +2133,127 @@ fn no_way(graph: &fnv_nav::NavGraph, world: &fnv_sim::World, from: fnv_nav::Plac
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn placed_in(id: u32, cell: u32, disabled: bool, parent: Option<u32>) -> fnv_sim::refs::PlacedRef {
+        fnv_sim::refs::PlacedRef {
+            id: FormId(id), sig: *b"REFR", edid: None, base: FormId(0x1F), cell: Some(FormId(cell)), stored_in: None, plugin: 0,
+            flags: if disabled { fnv_sim::refs::FLAG_INITIALLY_DISABLED } else { 0 },
+            in_persistent_group: false, pos: [0.0; 3], rot: [0.0; 3], scale: None, count: None, ammo: None,
+            health: None, owner: None, lock: None, teleport: None,
+            enable_parent: parent.map(|p| fnv_sim::refs::EnableParent { reference: FormId(p), opposite: false, pop_in: false }), linked: None,
+            patrol_idle: None, patrol_topic: None, merchant_container: None, marker_reputation: None,
+            open_by_default: false, primitive: None, activate_parents: Vec::new(), parent_activate_only: false, ignored_by_sandbox: false,
+            prompt: None, radiation: None, radius: None, encounter_zone: None, level_modifier: None, map_marker: None, radio: None,
+        }
+    }
+
+    /// The host's sweep for a guest at `place`, as `host_side` makes it, applied to the
+    /// guest's world as `guest_side` applies the enabled flags.
+    fn sweep_to_guest(host: &fnv_sim::World, guest: &mut fnv_sim::World, shadow: &mut Shadow, forced: &BTreeSet<u32>, place: Place) {
+        let children = crate::coop::enable_children(host.placed);
+        let area: Vec<FormId> = host.changed().map(|(k, _)| k).filter(|&k| k != FormId::PLAYER_REF && in_area_or_enabling(host, &children, k, place, [0.0; 3])).collect();
+        for c in guest_changes(shadow, &area, forced, |rf| world_values(host, rf), |rf, v| is_authored(host, rf, v)) {
+            if let Value::Enabled { enabled, .. } = c.value {
+                guest.set_enabled(FormId(c.reference), enabled).unwrap();
+            }
+        }
+    }
+
+    /// Issue #7743: Wild Wasteland's items follow one enabler, Initially Disabled and placed
+    /// far from them, that the trait's quest script enables [documented:
+    /// docs/spec-notes/dead-on-spawn.md §5.3]. The host has the trait, the guest has not:
+    /// the guest, in the item's cell, is sent the host's enabled enabler, so the item is
+    /// there for it too (before, only what stood in the guest's area went, and the item
+    /// stayed disabled). The other way round, a guest whose own game enabled its enabler
+    /// while the host's has not names it in its digest, and is sent the host's flag.
+    #[test]
+    fn the_hosts_wild_wasteland_enabler_reaches_a_guest_in_the_items_cell() {
+        const ITEM_CELL: u32 = 0x0010_0100;
+        const ENABLER_CELL: u32 = 0x0010_0200;
+        const ENABLER: u32 = 0x000E_D563;
+        const SKELETON: u32 = 0x000E_D565;
+        const UNDER_SKELETON: u32 = 0x0010_0003;
+        let mut table = fnv_sim::RefTable::default();
+        for p in [placed_in(ENABLER, ENABLER_CELL, true, None), placed_in(SKELETON, ITEM_CELL, false, Some(ENABLER)), placed_in(UNDER_SKELETON, ITEM_CELL, false, Some(SKELETON))] {
+            table.refs.insert(p.id, p);
+        }
+        // Leaked: `enable_children` keeps the first table it reads by its address.
+        let table: &'static fnv_sim::RefTable = Box::leak(Box::new(table));
+        let forms = fnv_sim::FormStore::default();
+        let here = Place::Interior(ITEM_CELL);
+        let children = crate::coop::enable_children(table);
+
+        // The host has the trait: its quest script enabled the enabler.
+        let mut host = fnv_sim::World::new(&forms, table, Default::default());
+        host.set_enabled(FormId(ENABLER), true).unwrap();
+        assert!(host.is_enabled(FormId(SKELETON)).unwrap() && host.is_enabled(FormId(UNDER_SKELETON)).unwrap());
+        assert!(!in_area(&host, FormId(ENABLER), here, [0.0; 3]), "the enabler stands elsewhere");
+        assert!(in_area_or_enabling(&host, &children, FormId(ENABLER), here, [0.0; 3]), "it enables what is here");
+        assert!(!in_area_or_enabling(&host, &children, FormId(ENABLER), Place::Interior(0x0010_0300), [0.0; 3]), "nothing it enables is there");
+
+        // The guest has not.
+        let mut guest = fnv_sim::World::new(&forms, table, Default::default());
+        assert!(!guest.is_enabled(FormId(SKELETON)).unwrap());
+        let mut shadow = Shadow::default();
+        sweep_to_guest(&host, &mut guest, &mut shadow, &BTreeSet::new(), here);
+        assert!(guest.is_enabled(FormId(SKELETON)).unwrap(), "the host's Wild Wasteland item is there for the guest");
+        assert!(guest.is_enabled(FormId(UNDER_SKELETON)).unwrap(), "and what follows it");
+
+        // The other way round: the guest has the trait, the host has not.
+        let host = fnv_sim::World::new(&forms, table, Default::default());
+        let mut guest = fnv_sim::World::new(&forms, table, Default::default());
+        guest.set_enabled(FormId(ENABLER), true).unwrap();
+        let digest: Vec<(u32, u32)> = guest
+            .changed()
+            .map(|(k, _)| k)
+            .filter(|&k| in_area_or_enabling(&guest, &children, k, here, [0.0; 3]))
+            .filter_map(|k| world_values(&guest, k).map(|v| (k.0, repl::digest_of(&v))))
+            .collect();
+        assert_eq!(digest.iter().map(|d| d.0).collect::<Vec<_>>(), vec![ENABLER], "the guest's digest names its enabler");
+        let forced: BTreeSet<u32> = out_of_step(&digest, &HashMap::new(), 0.0, |rf| world_values(&host, rf)).into_iter().map(|(r, _)| r).collect();
+        assert_eq!(forced, BTreeSet::from([ENABLER]));
+        let mut shadow = Shadow::default();
+        sweep_to_guest(&host, &mut guest, &mut shadow, &forced, here);
+        assert!(!guest.is_enabled(FormId(SKELETON)).unwrap(), "the host's world has no Wild Wasteland item here");
+    }
+
+    fn launch(shooter: u32, projectile: u32) -> nvf_play::combat::Launch {
+        nvf_play::combat::Launch { started: std::time::Instant::now(), projectile: FormId(projectile), weapon: FormId(0x77), shooter: FormId(shooter), at: [10.0, 20.0, 30.0], dir: [0.0, 1.0, 0.0] }
+    }
+
+    #[test]
+    fn the_host_sends_a_flame_as_a_shot_and_not_faster_than_the_gap_or_a_guests_own() {
+        let mut gate = ShotGate::default();
+        let flame = launch(0x100, 0x55);
+        let sampled = flame.started + std::time::Duration::from_millis(40);
+        let sent = shots_for(&[flame], &[], &mut gate, 1.0, sampled);
+        assert_eq!(sent, vec![Shot { projectile: 0x55, weapon: 0x77, shooter: 0x100, origin: [10.0, 20.0, 30.0], dir: [0.0, 1.0, 0.0], age_ms: 40 }]);
+        // The same shooter's next flame a frame later is not sent; one a gap later is.
+        assert!(shots_for(&[flame], &[], &mut gate, 1.0 + 1.0 / 60.0, sampled).is_empty());
+        assert_eq!(shots_for(&[flame], &[], &mut gate, 1.0 + repl::SHOT_GAP + 0.01, sampled + std::time::Duration::from_secs(1))[0].age_ms, Shot::AGE_MAX_MS);
+        // A guest's stand-in's shot goes nowhere: that guest has it already.
+        assert!(shots_for(&[launch(0x200, 0x55)], &[0x200], &mut ShotGate::default(), 5.0, sampled).is_empty());
+        // What went is what the guest unpacks.
+        assert_eq!(repl::unpack_shot(&repl::pack_shot(&sent[0])), Some(sent[0]));
+    }
+
+    #[test]
+    fn a_shot_goes_to_the_guests_in_the_hosts_place_and_in_sight() {
+        let here = Place::Exterior(0xDA726);
+        let s = Shot { projectile: 0x55, weapon: 0x77, shooter: 0x100, origin: [0.0; 3], dir: [1.0, 0.0, 0.0], age_ms: 0 };
+        let guests: Vec<GuestAt> = vec![(0, here, [100.0, 0.0, 0.0], 0.0), (1, here, [BLAST_SIGHT * 2.0, 0.0, 0.0], 0.0), (2, Place::Interior(5), [0.0; 3], 0.0)];
+        assert_eq!(shot_audience(&s, Some(here), &guests), vec![0]);
+        assert!(shot_audience(&s, None, &guests).is_empty());
+    }
+
+    #[test]
+    fn the_guest_starts_the_flight_late_by_the_age_it_was_told_and_no_more_than_the_cap() {
+        let s = Shot { projectile: 0x55, weapon: 0x77, shooter: 0x100, origin: [1.0, 2.0, 3.0], dir: [0.0, 0.0, 1.0], age_ms: 100 };
+        let r = shot_remote(&s);
+        assert_eq!((r.projectile, r.weapon, r.shooter, r.origin, r.dir), (FormId(0x55), FormId(0x77), FormId(0x100), [1.0, 2.0, 3.0], [0.0, 0.0, 1.0]));
+        assert!((r.lead - 0.1).abs() < 1e-6);
+        assert!((shot_remote(&Shot { age_ms: 60_000, ..s }).lead - 0.25).abs() < 1e-6);
+    }
 
     #[test]
     fn a_blast_goes_to_the_guests_in_its_place_and_in_sight_not_back_to_its_sender() {
