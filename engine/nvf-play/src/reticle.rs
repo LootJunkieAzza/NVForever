@@ -1084,9 +1084,11 @@ mod tests {
             let item = prompt("Take", name, Some(["123.5", "1234"]));
             for p in [empty, item] {
                 let l = layout(&p, &f);
-                let name_box = boxed(l.texts.iter().find(|s| s.line.text() == name).expect("the name"));
-                for other in l.texts.iter().filter(|s| s.line.text() != name) {
-                    assert!(!meet(name_box, boxed(other)), "{name:?} meets {:?}", other.line.text());
+                // The key, the action, then the name.
+                let name_box = boxed(&l.texts[2]);
+                assert_eq!(l.texts[2].base, ACTION_BASE + LINE_PITCH, "{name:?}: the name's line");
+                for (i, other) in l.texts.iter().enumerate().filter(|(i, _)| *i != 2) {
+                    assert!(!meet(name_box, boxed(other)), "{name:?} meets text {i} {:?}", other.line.text());
                 }
                 if let Some(corner) = l.divider {
                     assert!(corner.y >= name_box.3, "the divider starts under the name's line");
