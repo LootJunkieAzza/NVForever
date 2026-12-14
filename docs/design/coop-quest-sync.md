@@ -210,8 +210,10 @@ Off, everything above and the guest's limits are as they were.
    brings the same choices back.
    A script's force greet of the guest's player (StartConversation, the way a story opens a
    talk: Old World Blues' Think Tank, #7518) is asked of the host the same way, with the topic
-   the script named (`Request::Open`'s `topic`, wire message `T_GREET`); the host runs that
-   topic, not the greeting (`Game::party_open_topic`). The host's refusal of it (busy: the host
+   the script named (`Request::Open`'s `topic`, wire message `T_GREET`, declared as the
+   required wire feature 7518 in `engine/nvf-coop/features/party-force-greet.wire`, so builds
+   that differ on it do not join); the host runs that topic, not the greeting
+   (`Game::party_open_topic`). The host's refusal of it (busy: the host
    or another player already talks to that NPC) is logged and not put on the guest's screen,
    since the player asked for nothing; the script asks again as it would alone [design].
 2. **Items are the guest's.** For one request the host's game seats the guest's items in the
