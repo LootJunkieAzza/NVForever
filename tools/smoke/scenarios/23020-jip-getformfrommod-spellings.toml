@@ -1,0 +1,13 @@
+[[scenario]]
+name = "jip-getformfrommod-spellings"
+source = "PR 7593 (docs/spec-notes/ext-forms.md, GetFormFromMod): a bare-number ID and a plugin named without its extension resolve to the same form as the quoted, extended spelling; a plugin that is not loaded gives no form. 00029383 is a FalloutNV.esm ammo form, the missiles the missile-shot-one-model scenario gives"
+note = "The item's name is game data and is checked as a shape. If the form did not resolve, 'same' would still read 1 (0 == 0); 'valid 1' and the name rule that out"
+areas = ["scripts", "extender"]
+paths = ["crates/fnv-script/src/vm/jip.rs", "crates/fnv-game/src/jip_events.rs", "crates/fnv-game/src/jip_provenance.rs", "crates/fnv-game/src/game.rs"]
+env = { NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_CONSOLE = "9:PrintC \"nvf gffm same %g valid %g name %n\", ((GetFormFromMod \"FalloutNV\" 29383) == (GetFormFromMod \"FalloutNV.esm\" \"029383\")), (IsFormValid (GetFormFromMod \"FalloutNV\" 29383)), (GetFormFromMod \"FalloutNV\" 29383);9.2:PrintC \"nvf gffm none %g\", (IsFormValid (GetFormFromMod \"NVFNoSuchPlugin\" 29383));9.4:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
+run_seconds = 12
+expect = [
+  { re = 'script: print "nvf gffm same 1 valid 1 name [A-Za-z0-9]', label = "\"FalloutNV\" 29383 is the same valid, named form as \"FalloutNV.esm\" \"029383\"" },
+  { re = 'script: print "nvf gffm none 0"', label = "a plugin that is not loaded gives no form" },
+]
