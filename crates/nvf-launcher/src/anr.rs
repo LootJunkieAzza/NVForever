@@ -2,6 +2,8 @@
 //! status display, explicit consent text, and safe install/uninstall folder resolution.
 //! Nothing goes online until the player clicks Accept and download.
 
+#![cfg_attr(not(windows), allow(dead_code))]
+
 use nvf_dlss_files::anr::{self, InstallStatus};
 use std::path::{Path, PathBuf};
 

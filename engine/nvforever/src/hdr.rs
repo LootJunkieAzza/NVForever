@@ -368,6 +368,7 @@ impl Plugin for HdrPlugin {
                     .after(Core3dSystems::PostProcess)
                     .after(nvf_play::save::SaveShotSystems)
                     .before(crate::frame_gen::capture_hudless)
+                    .before(crate::anr_fg::capture_hudless)
                     .before(bevy::ui_render::render_pass::ui_pass),
             );
     }

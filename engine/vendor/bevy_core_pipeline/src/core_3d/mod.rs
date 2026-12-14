@@ -942,8 +942,11 @@ pub fn prepare_prepass_textures(
                                 TextureUsages::RENDER_ATTACHMENT
                                     | TextureUsages::TEXTURE_BINDING
                                     | TextureUsages::STORAGE_BINDING
+                                    | TextureUsages::COPY_DST
                             } else {
-                                TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING
+                                TextureUsages::RENDER_ATTACHMENT
+                                    | TextureUsages::TEXTURE_BINDING
+                                    | TextureUsages::COPY_DST
                             },
                             view_formats: &[],
                         },

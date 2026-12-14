@@ -229,6 +229,11 @@ each frame) instead of reallocating per frame. `src/mip_generation/experimental/
 adds `DownsampleDepthBindGroupCache` and `ViewDepthPyramid::from_cached_texture` to reuse
 cached depth-pyramid views and bind groups across steady-state frames.
 
+Vulkan NGX ANR frame generation (`#5015`): `src/core_3d/mod.rs` adds
+`TextureUsages::COPY_DST` to `prepass_motion_vectors_textures` so raw Vulkan NGX hosts can
+legally transition the motion-vector image to `VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL`
+(`VUID-VkImageMemoryBarrier-oldLayout-01213`).
+
 ## bevy_post_process 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 Bevy's post-processing, for its auto exposure, which meters the view for the game's eye

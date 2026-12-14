@@ -18,13 +18,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use bevy::camera::{CameraMainTextureUsages, NormalizedRenderTarget};
-use bevy::core_pipeline::{prepass::ViewPrepassTextures, upscaling::upscaling, Core3d, Core3dSystems};
+use bevy::core_pipeline::{
+    prepass::{PreviousViewData, ViewPrepassTextures},
+    upscaling::upscaling,
+    Core3d, Core3dSystems,
+};
 use bevy::prelude::*;
 use bevy::render::{
     camera::{ExtractedCamera, TemporalJitter},
     renderer::{RenderAdapter, RenderContext, RenderDevice, RenderInstance, RenderQueue, ViewQuery},
     sync_world::MainEntity,
-    view::{prepare_view_targets, DeferredSwapchain, ExtractedWindow, ViewTarget, STAND_INS},
+    view::{prepare_view_targets, DeferredSwapchain, ExtractedView, ExtractedWindow, ViewTarget, STAND_INS},
     Render, RenderSystems,
 };
 use bevy::ui_render::{ui_pass, UiCameraView};
@@ -131,7 +135,162 @@ pub(crate) fn add_systems(render: &mut SubApp) {
         .add_systems(Core3d, generate.after(ui_pass).before(upscaling));
 }
 
+/// Scale converting Bevy's normalized screen-space motion vectors
+/// (`current - previous` in `[0, 1]` of the `render_size` viewport) to the raw
+/// pixel deltas expected by Vulkan NGX (`-(render_size.x as f32)`, `-(render_size.y as f32)`).
+/// Note: Bevy's `prepass_motion_vectors_textures` is allocated at `physical_target_size`
+/// (`output_size`), while the upscaled camera renders motion vectors into the top-left
+/// `render_size` subrect (`fsr.rs:786`, `frame_gen.rs:851`). Unlike Streamline (which
+/// multiplies `[-1.0, -1.0]` by render dimensions before calling NGX), direct NGX
+/// `NVSDK_NGX_VULKAN_EvaluateFeature` takes negative `render_size` pixel dimensions
+/// directly (`apex-compute/ANR` `record/FORMAT.md`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn raw_ngx_mvec_scale(render_size: UVec2) -> [f32; 2] {
+    [-(render_size.x as f32), -(render_size.y as f32)]
+}
+
+/// Ensures depth and motion textures include `COPY_DST` (`VK_IMAGE_USAGE_TRANSFER_DST_BIT`)
+/// before transitioning them into `VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL`
+/// (`VUID-VkImageMemoryBarrier-oldLayout-01213`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn validate_transfer_dst_usages(depth_usage: wgpu::TextureUsages, motion_usage: wgpu::TextureUsages) -> Result<(), &'static str> {
+    if !depth_usage.contains(wgpu::TextureUsages::COPY_DST) {
+        return Err("ANR depth texture lacks COPY_DST usage required for TRANSFER_DST_OPTIMAL barrier");
+    }
+    if !motion_usage.contains(wgpu::TextureUsages::COPY_DST) {
+        return Err("ANR motion vector texture lacks COPY_DST usage required for TRANSFER_DST_OPTIMAL barrier");
+    }
+    Ok(())
+}
+
+/// Unjittered camera matrices (stored in row-major row-vector layout, identical in
+/// memory to `glam::Mat4::to_cols_array()`, matching `dlss/evaluate.rs`) and world
+/// basis vectors for Vulkan NGX `EvaluateFeature`.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NgxCameraData {
+    pub(crate) camera_view_to_clip: [f32; 16],
+    pub(crate) clip_to_camera_view: [f32; 16],
+    pub(crate) clip_to_prev_clip: [f32; 16],
+    pub(crate) prev_clip_to_clip: [f32; 16],
+    pub(crate) camera_pos: [f32; 3],
+    pub(crate) camera_up: [f32; 3],
+    pub(crate) camera_right: [f32; 3],
+    pub(crate) camera_fwd: [f32; 3],
+    pub(crate) camera_far: f32,
+    pub(crate) camera_aspect_ratio: f32,
+}
+
+/// Computes unjittered camera matrices and world basis vectors from `ExtractedView`
+/// and optional `PreviousViewData` (double-precision camera-centered `prev_view_from_view`,
+/// matching `dlss/evaluate.rs`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn camera_data(view: &ExtractedView, previous: Option<&PreviousViewData>, render_size: UVec2) -> NgxCameraData {
+    let clip_from_view = view.clip_from_view;
+    let view_from_clip = clip_from_view.inverse();
+    let world = view.world_from_view;
+    let prev_clip_from_clip = match previous {
+        Some(prev) => {
+            let prev_view_from_view = prev.view_from_world.as_dmat4() * world.to_matrix().as_dmat4();
+            prev.clip_from_view.as_dmat4() * prev_view_from_view * view_from_clip.as_dmat4()
+        }
+        None => bevy::math::DMat4::IDENTITY,
+    };
+    NgxCameraData {
+        camera_view_to_clip: clip_from_view.to_cols_array(),
+        clip_to_camera_view: view_from_clip.to_cols_array(),
+        clip_to_prev_clip: prev_clip_from_clip.as_mat4().to_cols_array(),
+        prev_clip_to_clip: prev_clip_from_clip.inverse().as_mat4().to_cols_array(),
+        camera_pos: world.translation().to_array(),
+        camera_up: world.up().to_array(),
+        camera_right: world.right().to_array(),
+        camera_fwd: world.forward().to_array(),
+        camera_far: crate::sky::OUTDOOR_FAR,
+        camera_aspect_ratio: render_size.x as f32 / render_size.y.max(1) as f32,
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+const DISABLE_IDLE: u8 = 0;
+#[cfg_attr(not(windows), allow(dead_code))]
+const DISABLE_SUBMITTED: u8 = 1;
+#[cfg_attr(not(windows), allow(dead_code))]
+const DISABLE_MAPPING: u8 = 2;
+#[cfg_attr(not(windows), allow(dead_code))]
+const DISABLE_MAPPED: u8 = 3;
+#[cfg_attr(not(windows), allow(dead_code))]
+const DISABLE_FAILED: u8 = 4;
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn disable_map_result_state(is_ok: bool) -> u8 {
+    if is_ok {
+        DISABLE_MAPPED
+    } else {
+        DISABLE_FAILED
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn recover_or_finish_disable_slot(
+    state: &AtomicU8,
+    was_reset: bool,
+    read_nonzero: impl FnOnce() -> bool,
+    unmap: impl FnOnce(),
+    replace_buffer: impl FnOnce(),
+    bypass_latch: &AtomicBool,
+    bypass_logged: &AtomicBool,
+) -> bool {
+    match state.load(Ordering::Acquire) {
+        DISABLE_MAPPED => {
+            // `DLSSG.OutputDisableInterpolation` is an output signal for the frame just
+            // evaluated (always non-zero on `reset = true` frames and on provider scene cuts).
+            // Never feed it back into `DLSSG.Reset`, which would create a permanent reset loop.
+            if !was_reset && read_nonzero() {
+                bypass_latch.store(true, Ordering::Relaxed);
+                if !bypass_logged.swap(true, Ordering::Relaxed) {
+                    info!("anr: provider signaled OutputDisableInterpolation on a non-reset frame (said once)");
+                }
+            }
+            unmap();
+            state.store(DISABLE_IDLE, Ordering::Release);
+            true
+        }
+        DISABLE_FAILED => {
+            // In wgpu-core 30.0.1, a failed `map_async` leaves the backend `Idle`, so calling
+            // `unmap()` would emit `BufferAccessError::NotMapped`. Replace the tiny 16-byte
+            // staging buffer before returning the slot to `DISABLE_IDLE`.
+            replace_buffer();
+            state.store(DISABLE_IDLE, Ordering::Release);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn create_disable_readback_buffer(device: &wgpu::Device) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("anr_disable_interpolation_readback"),
+        size: 16,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn consume_bypass_for_presentation(reset: bool, bypass_latch: &AtomicBool) -> (bool, bool) {
+    let bypass = bypass_latch.swap(false, Ordering::Relaxed);
+    (reset, reset || bypass)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+struct DisableSlot {
+    buf: wgpu::Buffer,
+    state: std::sync::Arc<AtomicU8>,
+    was_reset: bool,
+}
+
 #[derive(Component)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct PreparedAnrFrameGen {
     render_size: UVec2,
     output_size: UVec2,
@@ -144,8 +303,13 @@ pub(crate) struct PreparedAnrFrameGen {
     /// Fallback real-frame ring when presenting on the render thread (`NVF_FG_PRESENTER=0`).
     reals: std::sync::OnceLock<[wgpu::Texture; STAND_INS]>,
     real_next: AtomicU64,
-    /// 4-byte storage buffer for `DLSSG.OutputDisableInterpolation`.
+    /// 16-byte storage buffer for `DLSSG.OutputDisableInterpolation`.
     disable_buf: wgpu::Buffer,
+    /// Non-blocking staging ring for asynchronous `OutputDisableInterpolation` readback.
+    disable_readback: Mutex<[DisableSlot; STAND_INS]>,
+    disable_next: AtomicUsize,
+    bypass_reset: AtomicBool,
+    bypass_logged: AtomicBool,
     frame_id: AtomicU64,
     captured: AtomicBool,
     history: AtomicBool,
@@ -166,6 +330,11 @@ impl PreparedAnrFrameGen {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
+        let disable_readback = Mutex::new(std::array::from_fn(|_| DisableSlot {
+            buf: create_disable_readback_buffer(device),
+            state: std::sync::Arc::new(AtomicU8::new(DISABLE_IDLE)),
+            was_reset: false,
+        }));
         Self {
             render_size,
             output_size,
@@ -176,6 +345,10 @@ impl PreparedAnrFrameGen {
             reals: std::sync::OnceLock::new(),
             real_next: AtomicU64::new(0),
             disable_buf,
+            disable_readback,
+            disable_next: AtomicUsize::new(0),
+            bypass_reset: AtomicBool::new(false),
+            bypass_logged: AtomicBool::new(false),
             frame_id: AtomicU64::new(0),
             captured: AtomicBool::new(false),
             history: AtomicBool::new(false),
@@ -224,7 +397,7 @@ fn prepare(
     }
 }
 
-fn capture_hudless(view: ViewQuery<(&ViewTarget, &PreparedAnrFrameGen, &PreparedUpscale)>, mut ctx: RenderContext) {
+pub(crate) fn capture_hudless(view: ViewQuery<(&ViewTarget, &PreparedAnrFrameGen, &PreparedUpscale)>, mut ctx: RenderContext) {
     let (target, fg, upscale) = view.into_inner();
     if !fg.playing || !upscale.history_valid.load(Ordering::Relaxed) || session_failed().is_some() {
         fg.captured.store(false, Ordering::Relaxed);
@@ -235,10 +408,78 @@ fn capture_hudless(view: ViewQuery<(&ViewTarget, &PreparedAnrFrameGen, &Prepared
     fg.captured.store(true, Ordering::Relaxed);
 }
 
+#[cfg(windows)]
+fn poll_disable_readback(fg: &PreparedAnrFrameGen, device: &wgpu::Device) {
+    let mut need_poll = false;
+    {
+        let slots = fg.disable_readback.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for slot in slots.iter() {
+            if slot.state.compare_exchange(DISABLE_SUBMITTED, DISABLE_MAPPING, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                let state = slot.state.clone();
+                slot.buf.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+                    state.store(disable_map_result_state(res.is_ok()), Ordering::Release);
+                });
+                need_poll = true;
+            }
+        }
+    }
+    if need_poll {
+        let _ = device.poll(wgpu::PollType::Poll);
+    }
+    let mut slots = fg.disable_readback.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    for slot in slots.iter_mut() {
+        let was_reset = slot.was_reset;
+        let state = &slot.state;
+        let buf = &mut slot.buf;
+        let mut replacement = None;
+        recover_or_finish_disable_slot(
+            state,
+            was_reset,
+            || {
+                buf.slice(..)
+                    .get_mapped_range()
+                    .is_ok_and(|bytes| bytes.len() >= 4 && u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) != 0)
+            },
+            || buf.unmap(),
+            || replacement = Some(create_disable_readback_buffer(device)),
+            &fg.bypass_reset,
+            &fg.bypass_logged,
+        );
+        if let Some(fresh) = replacement {
+            *buf = fresh;
+        }
+    }
+}
+
+#[cfg(windows)]
+fn schedule_disable_readback(fg: &PreparedAnrFrameGen, encoder: &mut wgpu::CommandEncoder, was_reset: bool) {
+    let mut slots = fg.disable_readback.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let start = fg.disable_next.fetch_add(1, Ordering::Relaxed) % STAND_INS;
+    for offset in 0..STAND_INS {
+        let slot = &mut slots[(start + offset) % STAND_INS];
+        if slot.state.load(Ordering::Acquire) == DISABLE_IDLE {
+            slot.was_reset = was_reset;
+            encoder.copy_buffer_to_buffer(&fg.disable_buf, 0, &slot.buf, 0, 16);
+            slot.state.store(DISABLE_SUBMITTED, Ordering::Release);
+            break;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn generate(
     world: &World,
-    view: ViewQuery<(&ViewTarget, &PreparedUpscale, &PreparedAnrFrameGen, &ExtractedCamera, Option<&ViewPrepassTextures>, &TemporalJitter, Option<&UiCameraView>)>,
+    view: ViewQuery<(
+        &ViewTarget,
+        &PreparedUpscale,
+        &PreparedAnrFrameGen,
+        &ExtractedCamera,
+        &ExtractedView,
+        Option<&PreviousViewData>,
+        Option<&ViewPrepassTextures>,
+        &TemporalJitter,
+        Option<&UiCameraView>,
+    )>,
     pending: Res<PendingReal>,
     pending_generated: Res<PendingGenerated>,
     stats: Res<Stats>,
@@ -249,9 +490,9 @@ fn generate(
     adapter: Res<RenderAdapter>,
     instance: Res<RenderInstance>,
     windows: Query<(MainEntity, &ExtractedWindow, Option<&DeferredSwapchain>)>,
-    mut ctx: RenderContext,
+    #[cfg_attr(not(windows), allow(unused_mut))] mut ctx: RenderContext,
 ) {
-    let (target, upscale, fg, camera, prepass, jitter, ui) = view.into_inner();
+    let (target, upscale, fg, camera, extracted_view, previous, prepass, jitter, ui) = view.into_inner();
     if !fg.captured.swap(false, Ordering::Relaxed) || !fg.playing || session_failed().is_some() {
         fg.history.store(false, Ordering::Relaxed);
         return;
@@ -267,19 +508,20 @@ fn generate(
 
     #[cfg(not(windows))]
     {
-        let _ = (world, target, upscale, jitter, ui, pending, pending_generated, stats, generated, capture, device, queue, adapter, instance, windows, ctx, window, motion);
+        let _ = (world, target, upscale, extracted_view, previous, jitter, ui, pending, pending_generated, stats, generated, capture, device, queue, adapter, instance, windows, ctx, window, motion);
         mark_failed(FAIL_LOAD, "ANR FG-V.B20 is only available on Windows");
-        return;
     }
 
     #[cfg(windows)]
     {
-        let reset = upscale.reset || !fg.history.load(Ordering::Relaxed);
+        poll_disable_readback(fg, device.wgpu_device());
+        let reset = upscale.reset || !fg.history.load(Ordering::Relaxed) || previous.is_none();
+        let (ngx_reset, suppress_presentation) = consume_bypass_for_presentation(reset, &fg.bypass_reset);
         let main: &wgpu::Texture = target.main_texture();
         let ui_layer = fg
             .ui_layer
             .as_ref()
-            .filter(|(layer, _)| !reset && layer.format() == main.format() && layer.size() == main.size())
+            .filter(|(layer, _)| !suppress_presentation && layer.format() == main.format() && layer.size() == main.size())
             .and_then(|(_, view)| match crate::fg_ui_layer::draw(world, ui, camera, &mut ctx, view) {
                 Ok(()) => Some(view),
                 Err(why) => {
@@ -295,7 +537,9 @@ fn generate(
         fg.hudless_at.store(1 - at, Ordering::Relaxed);
         let output = &fg.outputs[(fg.output_next.fetch_add(1, Ordering::Relaxed) % STAND_INS as u64) as usize];
         let frame_id = fg.frame_id.fetch_add(1, Ordering::Relaxed);
+        let camera_inputs = camera_data(extracted_view, previous, upscale.render_size);
 
+        ctx.command_encoder().clear_buffer(&fg.disable_buf, 0, None);
         let eval_result = ngx::evaluate_frame(
             device.wgpu_device(),
             &queue,
@@ -313,7 +557,8 @@ fn generate(
                 jitter_offset: -jitter.offset,
                 camera_near: upscale.camera.near,
                 camera_fov_y: upscale.camera.fov,
-                reset,
+                camera: camera_inputs,
+                reset: ngx_reset,
                 frame_id,
             },
         );
@@ -322,6 +567,7 @@ fn generate(
             mark_failed(err.code, err.message);
             return;
         }
+        schedule_disable_readback(fg, ctx.command_encoder(), ngx_reset);
 
         if let Some(layer) = ui_layer {
             let mut composite = fg.composite.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -351,8 +597,9 @@ fn generate(
             }
         };
 
-        if reset {
-            // First frame after reset seeds ANR history without presenting a generated frame.
+        if suppress_presentation {
+            // First frame after reset (history seed) or provider-requested bypass:
+            // present the real frame alone without setting `DLSSG.Reset`.
         } else if to_presenter {
             pending_generated.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((window.entity(), output.clone()));
             capture.record(device.wgpu_device(), ctx.command_encoder(), &[("0-hudless", hudless), ("1-generated", output), ("2-real", main)]);
@@ -1043,6 +1290,7 @@ mod ngx {
         pub(super) jitter_offset: Vec2,
         pub(super) camera_near: f32,
         pub(super) camera_fov_y: f32,
+        pub(super) camera: super::NgxCameraData,
         pub(super) reset: bool,
         pub(super) frame_id: u64,
     }
@@ -1188,6 +1436,8 @@ mod ngx {
         ctx: &mut RenderContext,
         inputs: EvalInputs<'_>,
     ) -> Result<(), Fail> {
+        super::validate_transfer_dst_usages(inputs.depth.usage(), inputs.motion.usage()).map_err(|why| Fail::new(FAIL_EVALUATE, why))?;
+
         let mut guard = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
         let session = ensure_session(&mut guard, device, queue, adapter, instance)?;
 
@@ -1195,6 +1445,7 @@ mod ngx {
         let hudless_fmt = vk_format_of(inputs.hudless.format()).ok_or_else(|| Fail::new(FAIL_EVALUATE, "unsupported ANR hudless format"))?;
         let depth_fmt = vk_format_of(inputs.depth.format()).ok_or_else(|| Fail::new(FAIL_EVALUATE, "unsupported ANR depth format"))?;
         let motion_fmt = vk_format_of(inputs.motion.format()).ok_or_else(|| Fail::new(FAIL_EVALUATE, "unsupported ANR motion format"))?;
+        let mvec_scale = super::raw_ngx_mvec_scale(inputs.render_size);
 
         let hudless_view = inputs.hudless.create_view(&wgpu::TextureViewDescriptor::default());
         let depth_view = inputs.depth.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1337,6 +1588,12 @@ mod ngx {
                     );
 
                     // 3. Populate per-frame NGX parameters and evaluate 1 generated frame (2x).
+                    // Keep matrix arrays alive on the stack across `eval_fn`.
+                    let mut view_to_clip = inputs.camera.camera_view_to_clip;
+                    let mut clip_to_view = inputs.camera.clip_to_camera_view;
+                    let mut clip_to_prev = inputs.camera.clip_to_prev_clip;
+                    let mut prev_to_clip = inputs.camera.prev_clip_to_clip;
+
                     params.clear();
                     params.set_u32("Width", inputs.output_size.x);
                     params.set_u32("Height", inputs.output_size.y);
@@ -1349,18 +1606,53 @@ mod ngx {
                     params.set_u32("DLSSG.ColorBuffersHDR", u32::from(out_fmt == vk::Format::R16G16B16A16_SFLOAT));
                     params.set_u32("DLSSG.DepthInverted", 1);
                     params.set_u32("DLSSG.CameraMotionIncluded", 1);
+                    params.set_u32("DLSSG.MvecDilated", 0);
+                    params.set_u32("DLSSG.MvecJittered", 0);
+                    params.set_u32("DLSSG.InvertXAxis", 0);
+                    params.set_u32("DLSSG.InvertYAxis", 0);
+                    params.set_u32("DLSSG.OrthoProjection", 0);
                     params.set_u32("DLSSG.Reset", u32::from(inputs.reset));
                     params.set_u32("DLSSG.MultiFrameCount", 1);
                     params.set_u32("DLSSG.MultiFrameIndex", 1);
                     params.set_u64("DLSSG.BackbufferFrameID", inputs.frame_id);
                     params.set_f32("DLSSG.JitterOffsetX", inputs.jitter_offset.x);
                     params.set_f32("DLSSG.JitterOffsetY", inputs.jitter_offset.y);
-                    params.set_f32("DLSSG.MvecScaleX", -1.0);
-                    params.set_f32("DLSSG.MvecScaleY", -1.0);
+                    params.set_f32("DLSSG.MvecScaleX", mvec_scale[0]);
+                    params.set_f32("DLSSG.MvecScaleY", mvec_scale[1]);
                     params.set_f32("DLSSG.CameraNear", inputs.camera_near);
-                    params.set_f32("DLSSG.CameraFar", 10_000.0);
+                    params.set_f32("DLSSG.CameraFar", inputs.camera.camera_far);
                     params.set_f32("DLSSG.CameraFOV", inputs.camera_fov_y);
-                    params.set_f32("DLSSG.CameraAspectRatio", inputs.output_size.x as f32 / inputs.output_size.y.max(1) as f32);
+                    params.set_f32("DLSSG.CameraAspectRatio", inputs.camera.camera_aspect_ratio);
+                    params.set_ptr("DLSSG.CameraViewToClip", view_to_clip.as_mut_ptr().cast());
+                    params.set_ptr("DLSSG.ClipToCameraView", clip_to_view.as_mut_ptr().cast());
+                    params.set_ptr("DLSSG.ClipToPrevClip", clip_to_prev.as_mut_ptr().cast());
+                    params.set_ptr("DLSSG.PrevClipToClip", prev_to_clip.as_mut_ptr().cast());
+                    params.set_f32("DLSSG.CameraPosX", inputs.camera.camera_pos[0]);
+                    params.set_f32("DLSSG.CameraPosY", inputs.camera.camera_pos[1]);
+                    params.set_f32("DLSSG.CameraPosZ", inputs.camera.camera_pos[2]);
+                    params.set_f32("DLSSG.CameraUpX", inputs.camera.camera_up[0]);
+                    params.set_f32("DLSSG.CameraUpY", inputs.camera.camera_up[1]);
+                    params.set_f32("DLSSG.CameraUpZ", inputs.camera.camera_up[2]);
+                    params.set_f32("DLSSG.CameraRightX", inputs.camera.camera_right[0]);
+                    params.set_f32("DLSSG.CameraRightY", inputs.camera.camera_right[1]);
+                    params.set_f32("DLSSG.CameraRightZ", inputs.camera.camera_right[2]);
+                    params.set_f32("DLSSG.CameraFwdX", inputs.camera.camera_fwd[0]);
+                    params.set_f32("DLSSG.CameraFwdY", inputs.camera.camera_fwd[1]);
+                    params.set_f32("DLSSG.CameraFwdZ", inputs.camera.camera_fwd[2]);
+                    params.set_u32("DLSSG.BackbufferSubrectBaseX", 0);
+                    params.set_u32("DLSSG.BackbufferSubrectBaseY", 0);
+                    params.set_u32("DLSSG.BackbufferSubrectWidth", inputs.output_size.x);
+                    params.set_u32("DLSSG.BackbufferSubrectHeight", inputs.output_size.y);
+                    params.set_u32("DLSSG.DepthSubrectBaseX", 0);
+                    params.set_u32("DLSSG.DepthSubrectBaseY", 0);
+                    params.set_u32("DLSSG.DepthSubrectWidth", inputs.render_size.x);
+                    params.set_u32("DLSSG.DepthSubrectHeight", inputs.render_size.y);
+                    params.set_u32("DLSSG.MVecsSubrectBaseX", 0);
+                    params.set_u32("DLSSG.MVecsSubrectBaseY", 0);
+                    params.set_u32("DLSSG.MVecsSubrectWidth", inputs.render_size.x);
+                    params.set_u32("DLSSG.MVecsSubrectHeight", inputs.render_size.y);
+                    params.set_u32("DLSSG.OutputInterpolatedSubrectBaseX", 0);
+                    params.set_u32("DLSSG.OutputInterpolatedSubrectBaseY", 0);
                     params.set_ptr("DLSSG.Backbuffer", std::ptr::from_mut(&mut backbuffer_res).cast());
                     params.set_ptr("DLSSG.HUDLess", std::ptr::null_mut());
                     params.set_ptr("DLSSG.UI", std::ptr::null_mut());
@@ -1547,5 +1839,160 @@ mod ngx {
 
             let _ = fs::remove_dir_all(&root);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::render::render_resource::TextureFormat;
+    use bevy::render::view::RetainedViewEntity;
+
+    #[test]
+    fn raw_ngx_mvec_scale_uses_negative_pixel_dimensions() {
+        assert_eq!(raw_ngx_mvec_scale(UVec2::new(1280, 720)), [-1280.0, -720.0]);
+        assert_eq!(raw_ngx_mvec_scale(UVec2::new(1920, 1080)), [-1920.0, -1080.0]);
+        assert_ne!(raw_ngx_mvec_scale(UVec2::new(1280, 720)), [-1.0, -1.0]);
+    }
+
+    #[test]
+    fn transfer_dst_usage_validation_requires_copy_dst_on_depth_and_motion() {
+        let valid = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        let missing = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT;
+        assert!(validate_transfer_dst_usages(valid, valid).is_ok());
+        assert!(validate_transfer_dst_usages(missing, valid).is_err());
+        assert!(validate_transfer_dst_usages(valid, missing).is_err());
+
+        let [depth_alloc, _] = crate::upscaler::prep::common_textures(UVec2::new(1280, 720), UVec2::new(1920, 1080));
+        assert!(depth_alloc.usage.contains(wgpu::TextureUsages::COPY_DST));
+    }
+
+    #[test]
+    fn camera_data_computes_unjittered_matrices_basis_and_outdoor_far() {
+        let (f, aspect, near) = (1.0 / 0.5f32.tan(), 16.0 / 9.0, 5.0);
+        let proj = Mat4::from_cols(
+            Vec4::new(f / aspect, 0.0, 0.0, 0.0),
+            Vec4::new(0.0, f, 0.0, 0.0),
+            Vec4::new(0.0, 0.0, 0.0, -1.0),
+            Vec4::new(0.0, 0.0, near, 0.0),
+        );
+        let world = GlobalTransform::from_translation(Vec3::new(100.0, 200.0, 300.0))
+            * GlobalTransform::from_rotation(Quat::from_rotation_y(0.25));
+        let view = ExtractedView {
+            retained_view_entity: RetainedViewEntity::new(MainEntity::from(Entity::PLACEHOLDER), None, 0),
+            clip_from_view: proj,
+            world_from_view: world,
+            clip_from_world: None,
+            target_format: TextureFormat::Rgba16Float,
+            viewport: UVec4::new(0, 0, 1280, 720),
+            color_grading: default(),
+            invert_culling: false,
+        };
+        let prev_world = GlobalTransform::from_translation(Vec3::new(98.0, 200.0, 300.0));
+        let prev_view_from_world = prev_world.to_matrix().inverse();
+        let previous = PreviousViewData {
+            view_from_world: prev_view_from_world,
+            clip_from_view: proj,
+            clip_from_world: proj * prev_view_from_world,
+            unjittered_clip_from_world: proj * prev_view_from_world,
+            view_from_clip: proj.inverse(),
+            world_from_clip: prev_world.to_matrix() * proj.inverse(),
+        };
+        let data = camera_data(&view, Some(&previous), UVec2::new(1280, 720));
+        assert_eq!(data.camera_view_to_clip, proj.to_cols_array());
+        assert_eq!(data.clip_to_camera_view, proj.inverse().to_cols_array());
+        assert_ne!(data.clip_to_prev_clip, Mat4::IDENTITY.to_cols_array());
+        let roundtrip = Mat4::from_cols_array(&data.clip_to_prev_clip) * Mat4::from_cols_array(&data.prev_clip_to_clip);
+        for i in 0..4 {
+            for j in 0..4 {
+                let expected = if i == j { 1.0 } else { 0.0 };
+                assert!((roundtrip.col(j)[i] - expected).abs() < 1e-4);
+            }
+        }
+        assert_eq!(data.camera_pos, world.translation().to_array());
+        assert_eq!(data.camera_up, world.up().to_array());
+        assert_eq!(data.camera_right, world.right().to_array());
+        assert_eq!(data.camera_fwd, world.forward().to_array());
+        assert_eq!(data.camera_far, crate::sky::OUTDOOR_FAR);
+        assert!((data.camera_aspect_ratio - (1280.0 / 720.0)).abs() < 1e-6);
+
+        let no_prev = camera_data(&view, None, UVec2::new(1280, 720));
+        assert_eq!(no_prev.clip_to_prev_clip, Mat4::IDENTITY.to_cols_array());
+        assert_eq!(no_prev.prev_clip_to_clip, Mat4::IDENTITY.to_cols_array());
+    }
+
+    #[test]
+    fn disable_slot_failed_map_replaces_buffer_without_unmap_and_allows_retry() {
+        let state = AtomicU8::new(DISABLE_MAPPING);
+        let bypass_latch = AtomicBool::new(false);
+        let bypass_logged = AtomicBool::new(false);
+
+        // Failed map_async transitions to DISABLE_FAILED rather than directly to DISABLE_IDLE.
+        state.store(disable_map_result_state(false), Ordering::Release);
+        assert_eq!(state.load(Ordering::Acquire), DISABLE_FAILED);
+
+        // Render-thread poll replaces the staging buffer (without calling unmap()) before restoring DISABLE_IDLE.
+        let mut unmap_calls = 0usize;
+        let mut replace_calls = 0usize;
+        let mut read_called = false;
+        let handled = recover_or_finish_disable_slot(
+            &state,
+            false,
+            || {
+                read_called = true;
+                true
+            },
+            || unmap_calls += 1,
+            || replace_calls += 1,
+            &bypass_latch,
+            &bypass_logged,
+        );
+        assert!(handled);
+        assert!(!read_called);
+        assert_eq!(unmap_calls, 0, "DISABLE_FAILED must not call unmap() on an unmapped buffer");
+        assert_eq!(replace_calls, 1);
+        assert_eq!(state.load(Ordering::Acquire), DISABLE_IDLE);
+        assert!(!bypass_latch.load(Ordering::Relaxed));
+
+        // Slot can be re-submitted immediately after replacement and succeed (calling unmap()) on retry.
+        state.store(DISABLE_SUBMITTED, Ordering::Release);
+        state.store(DISABLE_MAPPING, Ordering::Release);
+        state.store(disable_map_result_state(true), Ordering::Release);
+        assert_eq!(state.load(Ordering::Acquire), DISABLE_MAPPED);
+
+        let handled_retry =
+            recover_or_finish_disable_slot(&state, false, || true, || unmap_calls += 1, || replace_calls += 1, &bypass_latch, &bypass_logged);
+        assert!(handled_retry);
+        assert_eq!(unmap_calls, 1);
+        assert_eq!(replace_calls, 1);
+        assert_eq!(state.load(Ordering::Acquire), DISABLE_IDLE);
+        assert!(bypass_latch.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn bypass_reset_suppresses_presentation_once_without_setting_dlssg_reset() {
+        let bypass_latch = AtomicBool::new(false);
+        let bypass_logged = AtomicBool::new(false);
+
+        // Non-zero OutputDisableInterpolation on a reset frame never arms bypass_reset.
+        let reset_slot = AtomicU8::new(DISABLE_MAPPED);
+        assert!(recover_or_finish_disable_slot(&reset_slot, true, || true, || {}, || {}, &bypass_latch, &bypass_logged));
+        assert!(!bypass_latch.load(Ordering::Relaxed));
+
+        // Non-zero OutputDisableInterpolation on a non-reset frame arms bypass_reset.
+        let non_reset_slot = AtomicU8::new(DISABLE_MAPPED);
+        assert!(recover_or_finish_disable_slot(&non_reset_slot, false, || true, || {}, || {}, &bypass_latch, &bypass_logged));
+        assert!(bypass_latch.load(Ordering::Relaxed));
+
+        // Consuming the latch suppresses presentation for one frame without setting DLSSG.Reset.
+        let (ngx_reset, suppress_presentation) = consume_bypass_for_presentation(false, &bypass_latch);
+        assert!(!ngx_reset, "bypass_reset must never feed back into DLSSG.Reset");
+        assert!(suppress_presentation, "bypass_reset must suppress generated-frame presentation");
+        assert!(!bypass_latch.load(Ordering::Relaxed), "bypass_reset must be consumed in one frame");
+
+        // Subsequent frame resumes normal presentation cleanly.
+        let (next_reset, next_suppress) = consume_bypass_for_presentation(false, &bypass_latch);
+        assert!(!next_reset);
+        assert!(!next_suppress);
     }
 }

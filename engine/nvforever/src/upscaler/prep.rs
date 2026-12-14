@@ -302,7 +302,7 @@ impl Allocation {
 pub(crate) fn common_textures(render_size: UVec2, output_size: UVec2) -> [Allocation; 2] {
     let attachment = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT;
     [
-        Allocation { label: "fsr_linear_camera_depth", size: render_size, format: wgpu::TextureFormat::Depth32Float, usage: attachment },
+        Allocation { label: "fsr_linear_camera_depth", size: render_size, format: wgpu::TextureFormat::Depth32Float, usage: attachment | wgpu::TextureUsages::COPY_DST },
         Allocation { label: "fsr_full_resolution_depth", size: output_size, format: wgpu::TextureFormat::Depth32Float, usage: attachment | wgpu::TextureUsages::COPY_SRC },
     ]
 }
@@ -688,7 +688,7 @@ mod tests {
     fn the_common_textures_are_the_depths_fsr_always_made() {
         let attachment = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT;
         let [depth, expanded] = common_textures(UVec2::new(853, 480), UVec2::new(1280, 720));
-        assert_eq!(depth, Allocation { label: "fsr_linear_camera_depth", size: UVec2::new(853, 480), format: wgpu::TextureFormat::Depth32Float, usage: attachment });
+        assert_eq!(depth, Allocation { label: "fsr_linear_camera_depth", size: UVec2::new(853, 480), format: wgpu::TextureFormat::Depth32Float, usage: attachment | wgpu::TextureUsages::COPY_DST });
         assert_eq!(expanded, Allocation { label: "fsr_full_resolution_depth", size: UVec2::new(1280, 720), format: wgpu::TextureFormat::Depth32Float, usage: attachment | wgpu::TextureUsages::COPY_SRC });
     }
 
