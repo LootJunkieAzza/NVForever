@@ -826,8 +826,7 @@ mod tests {
     fn haze_noise_input_is_the_same_just_before_and_after_a_drift_wrap() {
         let period = HAZE_LATTICE_PERIOD;
         let speed = haze_drift_velocity(Vec4::new(1.0, 0.0, 0.0, 130.0 / 255.0)).x;
-        for layer in 0..HAZE_LAYERS.len() {
-            let (cell, rate) = HAZE_LAYERS[layer];
+        for (layer, &(cell, rate)) in HAZE_LAYERS.iter().enumerate() {
             // Within a hundredth of a second of the wrap on both axes, both directions.
             for sign in [1.0_f32, -1.0] {
                 let edge = if sign > 0.0 { period - 1e-3 } else { 1e-3 };
@@ -892,9 +891,9 @@ mod tests {
             let mut d = HazeDrift::default();
             let before = d.uniform();
             d.advance(v, 1.0);
-            for layer in 0..HAZE_LAYERS.len() {
+            for (layer, &(_, rate)) in HAZE_LAYERS.iter().enumerate() {
                 let here = layer_input(Vec2::new(500.0, -300.0), layer, before);
-                let downwind = layer_input(Vec2::new(500.0, -300.0) + v * HAZE_LAYERS[layer].1 as f32, layer, d.uniform());
+                let downwind = layer_input(Vec2::new(500.0, -300.0) + v * rate as f32, layer, d.uniform());
                 assert_eq!(here.0, downwind.0, "{script:?} layer {layer}");
                 assert!((here.1 - downwind.1).abs().max_element() < 1e-4, "{script:?} layer {layer}");
             }
