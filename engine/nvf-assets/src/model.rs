@@ -2278,7 +2278,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         .filter(|(b, _)| matches!(b.type_name.as_str(), "NiParticleSystem" | "BSStripParticleSystem"))
         .filter_map(|(_, d)| d.as_ref().ok().and_then(|s| s.text("name")).map(str::to_string))
         .collect();
-    let particle_groups = particle_only_groups(&seqs, &systems, &moves);
+    let particle_groups = particle_only_groups(&seqs, &systems, moves);
     if !particle_groups.is_empty() {
         info!("{path}: sequence(s) [{}] drive only its particle systems: rigged so scripts play them", particle_groups.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", "));
         if idle.is_none() {
