@@ -113,7 +113,7 @@ impl Case {
             // No calendar in this world: the hour reads as 12, inside this window.
             s.sleep = (11.0, 2.0);
             let nav = NavGraph::default();
-            match s.next(game, &nav, &BTreeMap::new(), ACTOR, AT, &mut Eligibility::default()).doing {
+            match s.next(game, &nav, &crate::furniture::Held::default(), ACTOR, AT, &mut Eligibility::default()).doing {
                 Doing::Sleeping(bed) => Some(bed),
                 _ => None,
             }
@@ -124,7 +124,7 @@ impl Case {
     fn sleep_package_bed(&self) -> Option<FormId> {
         self.run(|game| {
             let def = PackageDef { ty: PackageType::Sleep, location: Some(Location { kind: LocationKind::InCell(Some(CELL)), radius: 0 }), ..Default::default() };
-            goal::package_furniture(game, &BTreeMap::new(), ACTOR, &def, AT, &mut Eligibility::default())
+            goal::package_furniture(game, &crate::furniture::Held::default(), ACTOR, &def, AT, &mut Eligibility::default())
         })
     }
 
@@ -187,7 +187,7 @@ fn a_bed_with_no_owner_of_its_own_takes_its_cells() {
 fn a_bed_the_package_names_is_used_whoever_owns_it() {
     let bed = Case::new(Owner::Npc(OTHER_NPC)).run(|game| {
         let def = PackageDef { ty: PackageType::Sleep, location: Some(Location { kind: LocationKind::NearReference(Some(NEAR_BED)), radius: 0 }), ..Default::default() };
-        goal::package_furniture(game, &BTreeMap::new(), ACTOR, &def, AT, &mut Eligibility::default())
+        goal::package_furniture(game, &crate::furniture::Held::default(), ACTOR, &def, AT, &mut Eligibility::default())
     });
     assert_eq!(bed, Some(NEAR_BED));
 }
@@ -197,7 +197,7 @@ fn an_eat_packages_seat_is_not_held_to_its_owner() {
     // The rule is for beds: in run A the settler sat in the chairs of Doc Mitchell's house.
     let seat = Case { chair: Some(OTHER_NPC), ..Case::new(Owner::Nobody) }.run(|game| {
         let def = PackageDef { ty: PackageType::Eat, location: Some(Location { kind: LocationKind::NearCurrent, radius: 0 }), ..Default::default() };
-        goal::package_furniture(game, &BTreeMap::new(), ACTOR, &def, AT, &mut Eligibility::default())
+        goal::package_furniture(game, &crate::furniture::Held::default(), ACTOR, &def, AT, &mut Eligibility::default())
     });
     assert_eq!(seat, Some(SEAT));
 }
