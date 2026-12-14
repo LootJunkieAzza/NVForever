@@ -32,7 +32,8 @@
 //! - promote, straight to the target, once the target has been sharper than the level loaded
 //!   for [`PROMOTE_AFTER_SECS`];
 //! - demote one level only while memory is tight (the memory budget says the caches are
-//!   pressed, or the texture cache's bytes on the GPU ledger are over the texture byte bound)
+//!   pressed, or the texture cache's unused bytes on the GPU ledger are over the texture byte
+//!   bound, which is a bound on unused textures: [`memory_tight`])
 //!   and the target has been blurrier than the level loaded for [`DEMOTE_AFTER_SECS`].
 //!   Otherwise a texture stays as sharp as it got: unused memory is not a goal;
 //! - at most [`MAX_IN_FLIGHT`] reloads at once, [`MAX_STARTS_PER_FRAME`] started a frame, none
@@ -50,7 +51,10 @@
 //! aid `NVF_TEXTURE_STREAMING` (`1` on, `0` off) when set, else the row's saved value in
 //! `NVForever.ini` (only for a `--play` run), else off. Textures start low as they load and
 //! the cache keeps them, so the row keeps the next start's choice ([`TextureStreamingRow`]).
-//! The start's info line says which decided. It stays off while `NVF_PLAY_TEST_TEXTURE_SWAP`
+//! The start's info line says which decided. It stays off, with a warning, on a GPU that
+//! draws the world's materials without bindless resources: a reloaded texture reaches the
+//! materials only through the bindless slabs, so there it would never be seen while both
+//! copies are held; the row is greyed there ([`NO_BINDLESS`]). It stays off while `NVF_PLAY_TEST_TEXTURE_SWAP`
 //! is set: both take the cache's finished reloads. [design: a benchmark never reads the row
 //! (settings.rs `BENCHMARK_ABSENT`): it measures fixed settings, and streaming changes what
 //! is loaded while it measures; the test aid still works there]
@@ -104,6 +108,10 @@ pub const DEMOTE_AFTER_SECS: f64 = 10.0;
 /// 8 largest textures cost 6-17 ms over about five frames when measured, so 4 keeps a landing
 /// under that]
 pub const MAX_IN_FLIGHT: usize = 4;
+
+/// Seconds between two sweeps while a sweep finds no shapes. [design: nothing is drawn then,
+/// so nothing is wanted; a quarter second notices the world's first shapes soon enough]
+pub const EMPTY_SWEEP_SECS: f64 = 0.25;
 
 /// Reloads started per frame at most. [design: spreads the read pool's work and the frame's
 /// cost of asking]
@@ -514,6 +522,8 @@ pub struct Streaming {
     /// The shapes of the sweep under way, and the next to look at.
     list: Vec<Entity>,
     cursor: usize,
+    /// When the sweep under way began (real seconds).
+    swept_at: f64,
     /// When the last debug line was written (real seconds).
     last_debug: f64,
 }
@@ -523,6 +533,15 @@ pub struct TextureStreamingPlugin {
     pub read_ini: bool,
 }
 
+/// Why the Texture streaming row is greyed on this machine: its GPU draws the world's
+/// materials without bindless resources ([`NoBindless`]).
+pub const NO_BINDLESS: &str = "Needs a GPU with bindless textures.";
+
+/// Present when the world's materials are drawn without bindless resources: a reloaded
+/// texture would never reach them (module notes), so streaming stays off and the row is greyed.
+#[derive(Resource)]
+pub struct NoBindless;
+
 impl Plugin for TextureStreamingPlugin {
     fn build(&self, app: &mut App) {
         if let Ok(v) = std::env::var(ENV) {
@@ -530,17 +549,35 @@ impl Plugin for TextureStreamingPlugin {
                 warn!("{ENV}={v}: expected 1 (on) or 0 (off); the Texture streaming setting decides");
             }
         }
+        nvf_play::settings::set_disabled_status(app, KEY, |w| w.contains_resource::<NoBindless>().then_some(NO_BINDLESS));
+    }
+
+    /// Streaming is decided here, once the render plugin has made the device (plugins finish
+    /// after every plugin is built) and before any texture loads (startup systems come after).
+    fn finish(&self, app: &mut App) {
         let (on, source) = wanted(self.read_ini);
         let from = source.describe(on);
+        // A reloaded texture reaches the materials only through the bindless slabs
+        // (nvf-assets texture/view_swap.rs): without bindless they would keep the low level
+        // they first loaded at, while both copies are held.
+        let bindless = app.world().get_resource::<bevy::render::renderer::RenderDevice>().map(bevy::render::material_bind_groups::material_uses_bindless_resources::<NifMaterial>);
+        if bindless == Some(false) {
+            app.insert_resource(NoBindless);
+        }
         if !on {
             app.add_systems(Startup, move || info!("texture streaming: off ({from})"));
+            return;
+        }
+        if bindless != Some(true) {
+            let why = if bindless.is_none() { "no render device" } else { "this GPU draws the world's materials without bindless textures, which a reloaded texture needs to reach them" };
+            app.add_systems(Startup, move || warn!("texture streaming: off: asked on ({from}), but {why}"));
             return;
         }
         if std::env::var(SWAP_AID_ENV).is_ok() {
             warn!("texture streaming on ({from}) with {SWAP_AID_ENV} set: both take the cache's finished reloads; texture streaming stays off");
             return;
         }
-        // Before any texture loads (systems run after the plugins are built).
+        // Before any texture loads (startup systems run after the plugins finish).
         nvf_assets::texture::set_streaming(true);
         app.init_resource::<Streaming>()
             .add_systems(Startup, move || {
@@ -560,18 +597,35 @@ type SweptShapes = Or<(With<MeshMaterial3d<NifMaterial>>, With<BlendShape>)>;
 /// What [`stream`] reads of a shape.
 type ShapeItem = (&'static ViewVisibility, &'static GlobalTransform, &'static Aabb, Option<&'static MeshMaterial3d<NifMaterial>>, Option<&'static BlendShape>);
 
-/// The play camera, as [`play_camera`] reads it.
-type PlayCameras<'w, 's> = Query<'w, 's, (&'static Camera, &'static GlobalTransform, &'static Projection), With<nvf_play::PlayerCamera>>;
+/// The world cameras, as [`play_camera`] reads them: the player's, or in a run without one
+/// (explorer mode) the free camera.
+type PlayCameras<'w, 's> = Query<'w, 's, (&'static Camera, &'static GlobalTransform, &'static Projection, Has<nvf_play::PlayerCamera>), With<Camera3d>>;
 
 /// What tells whether memory is tight (module notes).
 type MemoryState<'w> = (Option<Res<'w, MemoryBudget>>, Option<Res<'w, GpuLedger>>, Option<Res<'w, TextureByteBound>>);
 
-/// The play camera: its position, vertical field of view and viewport height in pixels.
+/// The camera textures are judged from: its position, vertical field of view and viewport
+/// height in pixels. The active player camera; without one (explorer mode has none), the
+/// active 3D camera drawn last (the window's view, drawn after any view into a texture).
 fn play_camera(cameras: &PlayCameras) -> Option<(Vec3, f32, f32)> {
-    let (camera, at, projection) = cameras.iter().find(|(c, ..)| c.is_active)?;
+    let active = || cameras.iter().filter(|(c, ..)| c.is_active);
+    let (camera, at, projection, _) = active().find(|(.., player)| *player).or_else(|| active().max_by_key(|(c, ..)| c.order))?;
     let Projection::Perspective(p) = projection else { return None };
     let height = camera.physical_viewport_size()?.y as f32;
     (height > 0.0).then_some((at.translation(), p.fov, height))
+}
+
+/// Whether memory is tight (module notes): the memory budget says the caches are pressed, or
+/// the texture cache's unused bytes on the GPU ledger are over the texture byte bound. The
+/// bound is the one on unused textures (memory_budget.rs `TEXTURE_IDLE_SHARE` of the budget),
+/// so it is compared with the idle bytes, not with all the cache holds: textures in use
+/// within the budget are not memory to give back.
+fn memory_tight(pressed: bool, ledger: Option<&GpuLedger>, bound: Option<&TextureByteBound>) -> bool {
+    let over = match (ledger, bound) {
+        (Some(l), Some(TextureByteBound(Some(b)))) => l.textures_idle > *b,
+        _ => false,
+    };
+    pressed || over
 }
 
 /// A bounding box's centre and bounding-sphere radius in the world.
@@ -601,8 +655,12 @@ fn stream(
     let now = real.elapsed_secs_f64();
     let state = &mut *state;
 
-    // The sweep: its end, then this frame's shapes.
-    if state.cursor >= state.list.len() {
+    // The sweep: its end, then this frame's shapes. A sweep that found no shapes (a loading
+    // screen, the main menu) waits [`EMPTY_SWEEP_SECS`] before the next looks again, rather
+    // than ending a sweep and taking the cache's census every frame.
+    let empty_wait = state.list.is_empty() && now - state.swept_at < EMPTY_SWEEP_SECS;
+    if state.cursor >= state.list.len() && !empty_wait {
+        state.swept_at = now;
         state.tracker.end_sweep(now);
         let census = cache.stream_census(&images);
         let pairs = |list: &[StreamedTexture]| list.iter().map(|t| (t.id, Info::from(t))).collect::<Vec<_>>();
@@ -641,12 +699,8 @@ fn stream(
 
     // The reloads to start.
     let pressed = budget.as_deref().is_some_and(|b| b.pressed);
-    let over = match (ledger.as_deref(), bound.as_deref()) {
-        (Some(l), Some(TextureByteBound(Some(b)))) => l.texture_bytes() > *b,
-        _ => false,
-    };
     let open = streamer.as_deref().is_some_and(|s| s.settled) && !loading.as_deref().is_some_and(nvf_play::loading::Loading::active);
-    let gate = Gate { open, tight: pressed || over };
+    let gate = Gate { open, tight: memory_tight(pressed, ledger.as_deref(), bound.as_deref()) };
     for pick in state.tracker.choose(now, gate) {
         let Some((path, usage)) = state.tracker.key_of(pick.key).map(|(p, u)| (p.to_string(), u)) else { continue };
         match cache.reload_at(&path, usage, pick.level, &data, &images, formats.as_deref()) {
@@ -699,6 +753,23 @@ mod tests {
     /// A texture of a 2048-texel file with 12 levels, floor 0, loaded at `loaded`.
     fn info(loaded: u32) -> Info {
         Info { path: format!("textures\\t{loaded}.dds"), usage: TextureUsage::Color, top_level: loaded, floor: 0, file_levels: 12, file_side: 2048 }
+    }
+
+    /// Memory is tight when the budget is pressed or the unused texture bytes pass the bound;
+    /// textures in use, however many, do not make it tight.
+    #[test]
+    fn memory_is_tight_on_pressure_or_unused_bytes_over_the_bound() {
+        const GB: u64 = 1 << 30;
+        let bound = TextureByteBound(Some(4 * GB));
+        // A busy place within budget: 4.3 GB in use, 0.5 GB idle, bound 4 GB.
+        let busy = GpuLedger { textures_in_use: 4 * GB + GB / 4, textures_idle: GB / 2, ..Default::default() };
+        assert!(!memory_tight(false, Some(&busy), Some(&bound)), "in-use bytes are not idle bytes");
+        assert!(memory_tight(true, Some(&busy), Some(&bound)), "the budget's pressure decides alone");
+        let idle = GpuLedger { textures_in_use: GB, textures_idle: 5 * GB, ..Default::default() };
+        assert!(memory_tight(false, Some(&idle), Some(&bound)));
+        // No bound (no budget known) or no ledger: only the pressure.
+        assert!(!memory_tight(false, Some(&idle), Some(&TextureByteBound(None))));
+        assert!(!memory_tight(false, None, Some(&bound)));
     }
 
     /// No textures, for a census list.
