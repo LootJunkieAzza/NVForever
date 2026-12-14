@@ -34,7 +34,7 @@
 //!   braces (`crate::dialogue::shown_text`). A line said where the player does not hear
 //!   it (another cell, or too faint to be heard: `crate::voice::SUBTITLE_MIN_GAIN`) has no
 //!   subtitle.
-//!   With Overheard subtitles off (the default) a line outside the conversation is
+//!   With Overheard subtitles off (on by default, #7527) a line outside the conversation is
 //!   logged, not drawn, unless a script forces it; with Talk subtitles off the dialogue
 //!   menu leaves its response out (`crate::voice`, the two switches, #7519).
 //!   While the player is in a conversation no other line is drawn: the actors' lines to

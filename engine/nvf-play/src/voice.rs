@@ -53,11 +53,12 @@
 //!
 //! - **The two subtitle switches** (issue #7519, a player's report "No subtitles
 //!   options??"): Talk subtitles ([`dialogue_subtitles`], on by default) and Overheard
-//!   subtitles ([`general_subtitles`], off by default), the settings page's rows
-//!   `dialogue-subtitles` and `general-subtitles` [documented: docs/handoff/observer-checks.md,
-//!   the original keeps `bDialogueSubtitles` and `bGeneralSubtitles` under [Interface];
-//!   observed: the owner's INI has the first on, the second off; hypothesis: that these are
-//!   the original's defaults]. Off, the dialogue menu's response text
+//!   subtitles ([`general_subtitles`], on by default too, until observer check
+//!   7519-subtitle-defaults is answered whole [design: owner decision 2026-12-13, #7527]), the settings page's
+//!   rows `dialogue-subtitles` and `general-subtitles`. The original keeps them as
+//!   `bDialogueSubtitles` and `bGeneralSubtitles` under [Interface], its shipped default
+//!   file with the first on and the second off
+//!   [observed: Fallout_default.ini in the Steam install, [Interface] bGeneralSubtitles=0 / bDialogueSubtitles=1, batch o41, #7739]. Off, the dialogue menu's response text
 //!   (`crate::dialogue::view_named`) or an overheard line's subtitle (`crate::script_hud`)
 //!   is not drawn; the voice plays as before and the log's `subtitle:` line still names it,
 //!   marked `(not drawn: … subtitles off)`. A line a script forces (Say's ForceSubtitles,
@@ -138,8 +139,8 @@ static DIALOGUE_SUBTITLES: AtomicBool = AtomicBool::new(DIALOGUE_SUBTITLES_DEFAU
 static GENERAL_SUBTITLES: AtomicBool = AtomicBool::new(GENERAL_SUBTITLES_DEFAULT);
 /// Talk subtitles before the INI is read: on (module notes).
 pub const DIALOGUE_SUBTITLES_DEFAULT: bool = true;
-/// Overheard subtitles before the INI is read: off (module notes).
-pub const GENERAL_SUBTITLES_DEFAULT: bool = false;
+/// Overheard subtitles before the INI is read: on (module notes) [design: owner decision 2026-12-13, #7527].
+pub const GENERAL_SUBTITLES_DEFAULT: bool = true;
 
 /// Whether talk subtitles are on (the `dialogue-subtitles` row).
 pub fn dialogue_subtitles() -> bool {
@@ -156,7 +157,7 @@ pub fn set_dialogue_subtitles(on: bool) {
     DIALOGUE_SUBTITLES.store(on, Ordering::Relaxed);
 }
 
-/// Turn overheard subtitles on or off (the settings row, `--general-subtitles`).
+/// Turn overheard subtitles on or off (the settings row, `--no-general-subtitles`).
 pub fn set_general_subtitles(on: bool) {
     GENERAL_SUBTITLES.store(on, Ordering::Relaxed);
 }
@@ -986,7 +987,7 @@ impl Plugin for VoicePlugin {
                 group: crate::pause::GROUP_MENUS,
                 label: "Overheard subtitles",
                 note: "On: lines said near you outside your conversation show at the bottom of the screen. Off: they are only heard.",
-                switches: "--general-subtitles",
+                switches: "--no-general-subtitles",
                 get: |_| general_subtitles(),
                 set: |_, on| set_general_subtitles(on),
                 slider: None,
@@ -1087,13 +1088,14 @@ mod tests {
         assert_eq!(talk_line(None, true), None);
     }
 
-    /// The defaults: talk subtitles on, overheard subtitles off (#7519). The constants, not
-    /// the process's switches, which another test may have set.
+    /// The defaults: talk subtitles and overheard subtitles both on (#7519; overheard on by
+    /// the owner's decision of 2026-12-13, #7527). The constants, not the process's
+    /// switches, which another test may have set.
     #[test]
     #[allow(clippy::assertions_on_constants)]
-    fn talk_subtitles_start_on_and_overheard_ones_off() {
+    fn talk_and_overheard_subtitles_start_on() {
         assert!(DIALOGUE_SUBTITLES_DEFAULT);
-        assert!(!GENERAL_SUBTITLES_DEFAULT);
+        assert!(GENERAL_SUBTITLES_DEFAULT);
     }
 
     #[test]
