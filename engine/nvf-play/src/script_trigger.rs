@@ -898,7 +898,7 @@ mod tests {
         /// One update with the player still: the frame's (entered, left) counts.
         fn frame(rt: &mut Runtime, sim: &mut SimState, play: &PlayWorld, phys: &PhysState) -> (u64, u64) {
             let (e, l) = (rt.triggers.entered, rt.triggers.left);
-            with_world(rt, sim, |rt| update(rt, play, phys, Some(still_player()), false));
+            with_world(rt, sim, |rt| update(rt, play, phys, None, Some(still_player()), false));
             (rt.triggers.entered - e, rt.triggers.left - l)
         }
 
