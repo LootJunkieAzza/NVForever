@@ -146,6 +146,9 @@ pub struct TextureCache {
     reloads: Vec<PendingReload>,
     /// Reloads applied or given up, for whoever asked ([`Self::take_reloaded`]).
     reloaded: Vec<TextureReloaded>,
+    /// Land the pending reloads together, once every one is read
+    /// ([`Self::land_reloads_together`]; the texture swap aid, which measures them as one).
+    reload_batch: bool,
     /// The render world's follower of reloaded images ([`view_swap`]), told of each image
     /// as its reload is asked for.
     pub(crate) view_swaps: view_swap::TextureViewSwaps,
@@ -1982,7 +1985,10 @@ impl TextureCache {
         }
         let bc = formats.is_none_or(|f| f.0.contains(CompressedImageFormats::BC));
         let (data, file) = (data.clone(), r.path.clone());
-        let priority = crate::read_pool::ReadPriority::new(crate::read_pool::ReadClass::Far, 0);
+        // A promotion (a larger level, a texture in view getting sharper) reads in the near
+        // class, ahead of far reads; a demotion (memory given back) can wait.
+        let class = if level < r.top_level { crate::read_pool::ReadClass::Near } else { crate::read_pool::ReadClass::Far };
+        let priority = crate::read_pool::ReadPriority::new(class, 0);
         let (task, _) = crate::read_pool::spawn_at(priority, async move {
             let mut times = ReadTimes::default();
             let decoded = load_levels(&data, &file, false, usage, bc, None, LevelsOut::Exact(level), &mut times);
@@ -1998,19 +2004,28 @@ impl TextureCache {
         !self.reloads.is_empty()
     }
 
-    /// Put in the images of the pending reloads once every one of them is read, all in this
-    /// frame [design: the reloads asked together land together, so what they cost shows in
-    /// one frame]; the number put in. Each keeps its handle, its GPU label and its sampler
+    /// Land the pending reloads together, once every one of them is read, instead of each as
+    /// soon as its own read is done ([`Self::finish_reloads`]): for a caller that measures
+    /// the reloads it asked as one (nvforever's texture swap aid). Off by default.
+    pub fn land_reloads_together(&mut self, on: bool) {
+        self.reload_batch = on;
+    }
+
+    /// Put in the image of each pending reload whose read is done, in this frame; the number
+    /// put in. The others stay pending (all of them while [`Self::land_reloads_together`] is
+    /// on and one is still reading). Each keeps its handle, its GPU label and its sampler
     /// (addressing and filtering, as [`filtering::publish`] sets for an image published now),
     /// and its record's level follows. A reload that failed, or whose texture the cache let go
     /// or gave another image meanwhile, changes nothing. Each outcome goes to
     /// [`Self::take_reloaded`].
     pub fn finish_reloads(&mut self, images: &mut Assets<Image>) -> usize {
-        if self.reloads.is_empty() || !self.reloads.iter().all(|p| p.task.is_finished()) {
+        if self.reloads.is_empty() || (self.reload_batch && !self.reloads.iter().all(|p| p.task.is_finished())) {
             return 0;
         }
+        let (done, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.reloads).into_iter().partition(|p| p.task.is_finished());
+        self.reloads = waiting;
         let mut applied = 0;
-        for mut pending in std::mem::take(&mut self.reloads) {
+        for mut pending in done {
             let Some((decoded, times)) = bevy::tasks::futures::check_ready(&mut pending.task) else {
                 self.view_swaps.unwatch(pending.id);
                 continue;

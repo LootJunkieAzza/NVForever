@@ -175,6 +175,8 @@ fn run(
                 swap.stage = Stage::Done;
                 return;
             }
+            // The aid measures each way's reloads as one: they land together.
+            cache.land_reloads_together(true);
             swap.stage = start(Way::Down, picks, &mut cache, &images, &data, formats, device, adapter);
         }
         Stage::Asked { way, picks, before } => {
