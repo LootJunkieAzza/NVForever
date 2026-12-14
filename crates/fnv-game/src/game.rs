@@ -4185,8 +4185,15 @@ impl<'a> Game<'a> {
             return false;
         };
         if self.quest(q).stages_done.contains(&stage) && !def.repeated_stages() {
+            // Co-op: what a replay of this stage muted is handed out here, at the
+            // original's own hand-out point (`Game::coop_pay_owed`).
+            self.coop_pay_owed(q, stage);
             self.emit(EventKind::StageIgnored { quest: q, stage, reason: "already_done" });
             return false;
+        }
+        // The stage's script runs (again): its own lines give what a replay owed.
+        if !self.coop_replaying {
+            self.coop_forget_owed(q, stage);
         }
         if !self.quest(q).completed {
             self.start_quest(q);

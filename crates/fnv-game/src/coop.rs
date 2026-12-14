@@ -704,7 +704,7 @@ impl crate::game::GameSnapshot {
         // a guest saved inside the Sierra Madre has its items back at the way out
         // (a solo load of that save keeps them held only with shared progression at that
         // quest state, `Game::coop_strip_kept_on_solo_load`, else gives them back; a real
-        // leave from a host's game gives them back before its save: `Game::coop_check_out_all`).
+        // leave from a host's game asks the same rule before its save: `Game::coop_check_out_on_leave`).
         self.coop_checked = now.coop_checked.clone();
         self.coop_checkpoint_gear = now.coop_checkpoint_gear.clone();
         // The player's effects as they are now, numbered after this game's own.
@@ -1465,6 +1465,41 @@ impl Game<'_> {
         let shared = claims.done.contains_key(&bunker) || claims.stages.contains_key(&bunker);
         let done = |q: FormId, stage: i32| self.quests.get(&q).is_some_and(|st| st.stages_done.contains(&stage));
         strip_kept_on_solo_load(shared, done(bunker, 5), done(way_out, 100))
+    }
+
+    /// Whether a real leave from a host's game keeps Dead Money's strip and the add-on's gear:
+    /// the same rule as a solo load ([`Game::coop_strip_kept_on_solo_load`]), asked of the
+    /// world the leaving save loads into. That is the character's own world with its claimed
+    /// stages replayed ([`Game::replay_claims`]), so the claim ledger answers: it shared the
+    /// bunker quest and claimed NVDLC01MQ01 stage 5 (where the bunker takes the items and
+    /// hands the collar), and did not claim the way out (NVDLC01MQ03 stage 100). Its own
+    /// world then stands at that quest state, and its story gives the items back at the way
+    /// out, as in the base game. With no such claim its own world has no way out to play, so
+    /// the leave gives everything back [design, owner 2026-12-09: strip kept on a solo load only with shared progression at that quest state, so nobody is soft-locked].
+    /// The load asks again with the world it really has
+    /// ([`Game::coop_strip_kept_on_solo_load`]): an own world already past the way out
+    /// gives everything back there.
+    pub fn coop_strip_kept_on_leave(&self) -> bool {
+        let (Some(bunker), Some(way_out)) = (self.data.by_edid("NVDLC01MQ01"), self.data.by_edid("NVDLC01MQ03")) else { return false };
+        let claims = &self.player.claims;
+        let claimed = |q: FormId, stage: i32| {
+            claims.done.get(&q).is_some_and(|done| done.contains(&stage)) || claims.stages.get(&q).is_some_and(|waiting| waiting.iter().any(|c| c.stage == stage))
+        };
+        let shared = claims.done.contains_key(&bunker) || claims.stages.contains_key(&bunker);
+        strip_kept_on_solo_load(shared, claimed(bunker, 5), claimed(way_out, 100))
+    }
+
+    /// A real leave from a host's game (it left the lobby, or the link to the host is gone):
+    /// what the checkpoints give this player back, and whether the strip stays. The weapon
+    /// checks always give their own back. Dead Money's strip and the add-on's gear stay only
+    /// under [`Game::coop_strip_kept_on_leave`]; otherwise everything comes back
+    /// ([`Game::coop_check_out_all`]).
+    pub fn coop_check_out_on_leave(&mut self) -> (i32, bool) {
+        if !self.coop_strip_kept_on_leave() {
+            return (self.coop_check_out_all(), false);
+        }
+        let weapons = self.coop_weapon_holds();
+        (weapons.into_iter().map(|c| self.coop_check_out(c)).sum(), true)
     }
 
     /// The checkpoints that hold this player's weapons: not Dead Money's whole-gear strip
