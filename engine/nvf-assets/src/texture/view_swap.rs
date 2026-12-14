@@ -14,10 +14,13 @@
 //! moment its reload is asked for, and the render world's extraction notes the view the
 //! image's `GpuImage` has then, before the new image can be extracted (a reload is read on
 //! another thread and put in at the earliest in the next frame's `PreUpdate`, whose
-//! extraction comes after this one). A watched image whose view changed is followed once and
-//! dropped; one with no `GpuImage` when it is noted has no view a material could hold, and is
-//! not watched. Non-bindless materials are not followed (their bind groups are made whole
-//! when they are prepared): they keep the old view until prepared again.
+//! extraction comes after this one). Each watch counts one reload whose view is still to be
+//! seen; a watched image is followed at every view change and dropped once every reload asked
+//! for it has been seen (or failed), or when it leaves the render world. An image whose first
+//! upload still waits (no `GpuImage` yet) stays watched: its first view is noted without a
+//! swap, and the reload's view after it is followed. Non-bindless materials are not followed
+//! (their bind groups are made whole when they are prepared), so streaming stays off without
+//! bindless (nvforever `texture_streaming.rs`).
 //!
 //! Nothing happens unless a reload is asked for: the two render-world systems return at once
 //! while nothing is watched.
@@ -80,41 +83,63 @@ impl TextureViewSwaps {
     }
 }
 
-/// The render world's watched images and the view each had when last seen.
+/// One watched image: the view its `GpuImage` had when last seen (none while its first upload
+/// waits), and the reloads asked for it whose new view has not been seen yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Watch {
+    seen: Option<TextureViewId>,
+    pending: u32,
+}
+
+/// The render world's watched images.
 #[derive(Resource, Default, Debug)]
-struct Watched(HashMap<AssetId<Image>, TextureViewId>);
+struct Watched(HashMap<AssetId<Image>, Watch>);
 
 impl Watched {
-    /// Take the main world's asks: a watched image's view is noted from `view_of` (its
-    /// `GpuImage` now); one without a view is not watched.
+    /// Take the main world's asks. A first watch notes the image's view from `view_of` (its
+    /// `GpuImage` now), or none while its first upload waits (the byte limiter may defer it):
+    /// the image stays watched either way. Each watch counts one reload to see; an unwatch
+    /// (a failed reload) takes one back, and the image is dropped when none is left.
     fn take(&mut self, asks: Vec<Ask>, view_of: impl Fn(AssetId<Image>) -> Option<TextureViewId>) {
         for ask in asks {
             match ask {
-                Ask::Watch(id) => match view_of(id) {
-                    Some(view) => {
-                        self.0.insert(id, view);
-                    }
-                    None => {
-                        self.0.remove(&id);
-                    }
-                },
+                Ask::Watch(id) => {
+                    let watch = self.0.entry(id).or_insert_with(|| Watch { seen: view_of(id), pending: 0 });
+                    watch.pending += 1;
+                }
                 Ask::Unwatch(id) => {
-                    self.0.remove(&id);
+                    if let Some(watch) = self.0.get_mut(&id) {
+                        watch.pending = watch.pending.saturating_sub(1);
+                        if watch.pending == 0 {
+                            self.0.remove(&id);
+                        }
+                    }
                 }
             }
         }
     }
 
-    /// The watched images whose view changed, with the old view, dropped from the watch;
-    /// images gone from the render world are dropped too.
+    /// The watched images whose view changed, each with the view materials may still hold.
+    /// A change counts one asked reload as seen, and the image is dropped once every asked
+    /// reload has been seen; a second reload asked while the first one's upload waits keeps
+    /// it watched for the second view. An image's first view (none before) is noted without
+    /// a swap: no material could hold a view of it before. An image that had a view and has
+    /// none now is gone from the render world and is dropped.
     fn changed(&mut self, view_of: impl Fn(AssetId<Image>) -> Option<TextureViewId>) -> Vec<(AssetId<Image>, TextureViewId)> {
         let mut changed = Vec::new();
-        self.0.retain(|&id, &mut old| match view_of(id) {
-            None => false,
-            Some(view) if view == old => true,
-            Some(_) => {
+        self.0.retain(|&id, watch| match (view_of(id), watch.seen) {
+            (None, None) => true,
+            (None, Some(_)) => false,
+            (Some(view), Some(old)) if view == old => true,
+            (Some(view), None) => {
+                watch.seen = Some(view);
+                true
+            }
+            (Some(view), Some(old)) => {
                 changed.push((id, old));
-                false
+                watch.seen = Some(view);
+                watch.pending = watch.pending.saturating_sub(1);
+                watch.pending > 0
             }
         });
         changed
@@ -190,18 +215,16 @@ mod tests {
         (images.reserve_handle().id(), images.reserve_handle().id())
     }
 
-    /// A watched image is noted with its view then, followed once when the view changes,
-    /// and dropped; one without a view, unwatched or gone is not followed.
+    /// A watched image is noted with its view then, followed when the view changes, and
+    /// dropped once its one asked reload is seen; unwatched or gone is not followed.
     #[test]
     fn a_watched_image_is_followed_once_when_its_view_changes() {
-        let (a, b) = ids();
+        let a = ids().0;
         let (old, new, other) = (TextureViewId::new(), TextureViewId::new(), TextureViewId::new());
         let link = TextureViewSwaps::default();
         link.watch(a);
-        link.watch(b);
         let mut watched = Watched::default();
-        // `b` has no GpuImage yet: no material can hold a view of it.
-        watched.take(link.take_asks(), |id| (id == a).then_some(old));
+        watched.take(link.take_asks(), |_| Some(old));
         assert_eq!(watched.0.len(), 1);
         assert!(link.take_asks().is_empty(), "the asks are taken once");
 
@@ -222,6 +245,69 @@ mod tests {
         link.watch(a);
         watched.take(link.take_asks(), |_| Some(new));
         assert!(watched.changed(|_| None).is_empty());
+        assert!(watched.0.is_empty());
+    }
+
+    /// A reload asked while the image's first upload still waits (no `GpuImage`): the image
+    /// stays watched, its first view is noted without a swap, and the reload's view after it
+    /// is followed.
+    #[test]
+    fn a_reload_asked_before_the_first_upload_is_followed() {
+        let (a, b) = ids();
+        let (first, reloaded) = (TextureViewId::new(), TextureViewId::new());
+        let link = TextureViewSwaps::default();
+        link.watch(a);
+        let mut watched = Watched::default();
+        watched.take(link.take_asks(), |_| None);
+        assert_eq!(watched.0.len(), 1, "kept while the first upload waits");
+
+        // Still waiting, then the first upload: noted, nothing to swap.
+        assert!(watched.changed(|_| None).is_empty());
+        assert!(watched.changed(|id| (id == a).then_some(first)).is_empty());
+        assert_eq!(watched.0.len(), 1);
+        // The reload's upload: followed from the first view, then dropped.
+        assert_eq!(watched.changed(|id| (id == a).then_some(reloaded)), vec![(a, first)]);
+        assert!(watched.0.is_empty());
+
+        // An image never watched is never followed.
+        assert!(watched.changed(|id| (id == b).then_some(first)).is_empty());
+    }
+
+    /// A second reload asked while the first one's upload still waits: the image is followed
+    /// at the first reload's view and kept for the second's.
+    #[test]
+    fn a_second_reload_while_the_first_upload_waits_is_followed() {
+        let a = ids().0;
+        let (v2, v1, v0) = (TextureViewId::new(), TextureViewId::new(), TextureViewId::new());
+        let link = TextureViewSwaps::default();
+        let mut watched = Watched::default();
+        link.watch(a);
+        watched.take(link.take_asks(), |_| Some(v2));
+        // The first upload waits; the second reload is asked.
+        assert!(watched.changed(|_| Some(v2)).is_empty());
+        link.watch(a);
+        watched.take(link.take_asks(), |_| Some(v2));
+        assert_eq!(watched.0[&a], Watch { seen: Some(v2), pending: 2 });
+
+        assert_eq!(watched.changed(|_| Some(v1)), vec![(a, v2)]);
+        assert_eq!(watched.0.len(), 1, "kept for the second reload");
+        assert_eq!(watched.changed(|_| Some(v0)), vec![(a, v1)]);
+        assert!(watched.0.is_empty());
+    }
+
+    /// A failed reload takes its watch back; another still asked keeps the image watched.
+    #[test]
+    fn a_failed_reload_takes_back_only_its_own_watch() {
+        let a = ids().0;
+        let (old, new) = (TextureViewId::new(), TextureViewId::new());
+        let link = TextureViewSwaps::default();
+        let mut watched = Watched::default();
+        link.watch(a);
+        link.watch(a);
+        link.unwatch(a);
+        watched.take(link.take_asks(), |_| Some(old));
+        assert_eq!(watched.0[&a].pending, 1);
+        assert_eq!(watched.changed(|_| Some(new)), vec![(a, old)]);
         assert!(watched.0.is_empty());
     }
 
