@@ -338,6 +338,9 @@ pub(crate) struct Coop {
     place: String,
     place_at: f32,
     listing_sent: Option<(bool, String, String, bool)>,
+    /// The lobby password the host's session checks joins against, as last given it
+    /// (None: give it again).
+    password_sent: Option<String>,
     joining: Joining,
     /// A failed join's reason not yet shown in the world ([`Coop::fail`],
     /// [`tell_failed_join`]).
@@ -501,6 +504,7 @@ impl Coop {
             place: String::new(),
             place_at: f32::NEG_INFINITY,
             listing_sent: None,
+            password_sent: None,
             joining: Joining::Idle,
             untold_failure: None,
             finding_since: None,
@@ -918,6 +922,7 @@ impl Coop {
                 self.link = Some(link);
                 self.port = port;
                 self.listing_sent = None;
+                self.password_sent = Some(self.host_options.password.clone());
                 let online = test_service::service().is_some();
                 // The address code a load's restart carried (the router's port is still open).
                 let kept = std::env::var(connect::CODE_ENV).ok().and_then(|c| Some((nvf_coop::code::Lobby::decode(&c)?, c))).filter(|(l, _)| l.port == port && !online);
@@ -986,6 +991,10 @@ impl Coop {
             return;
         };
         self.host_options = o;
+        if let Some(l) = &self.link {
+            l.set_password(&self.host_options.password);
+            self.password_sent = Some(self.host_options.password.clone());
+        }
         match connect::network_side(&service, connect::online_port(), &self.name, &self.host_options, &self.place, self.friendly_fire) {
             Ok((transport, admission, control)) => {
                 if self.link.as_ref().is_some_and(|l| l.open_network(transport, admission)) {
@@ -1057,6 +1066,7 @@ impl Coop {
         self.note = None;
         self.secret = None;
         self.listing_sent = None;
+        self.password_sent = None;
         connect::forget_lobby();
         self.forget_peers();
         self.progress.reset();
@@ -1384,6 +1394,13 @@ fn lobby(
                 c.set_listing(now_listing.0, &now_listing.1, &now_listing.2, now_listing.3);
             }
             coop.listing_sent = Some(now_listing);
+        }
+    }
+    // The host's lobby password follows its choices: a changed one asks every join from now on.
+    if coop.is_host() && coop.password_sent.as_deref() != Some(coop.host_options.password.as_str()) {
+        if let Some(l) = &coop.link {
+            l.set_password(&coop.host_options.password);
+            coop.password_sent = Some(coop.host_options.password.clone());
         }
     }
     // A guest's search: answered (`take_events`), or given up.
@@ -2203,6 +2220,9 @@ fn take_events(
             Event::Refused => {
                 notes.push(tr("The host's game is full").into());
                 refusal = Some(tr("The host's game is full.").to_string());
+            }
+            Event::WrongPassword => {
+                refusal = Some(tr("Wrong password for this lobby.").to_string());
             }
             Event::Incompatible(reason) => {
                 use nvf_coop::net::Mismatch;
@@ -6127,5 +6147,99 @@ mod tests {
     fn an_item_is_one_of_the_carried_records() {
         assert!(ITEM_SIGS.contains(b"WEAP") && ITEM_SIGS.contains(b"CMNY") && ITEM_SIGS.contains(b"IMOD"));
         assert!(!ITEM_SIGS.contains(b"STAT") && !ITEM_SIGS.contains(b"NPC_"));
+    }
+
+    #[test]
+    fn wrong_password_stops_joining_and_lets_retry_with_right_password() {
+        use bevy::ecs::system::RunSystemOnce;
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+
+        struct Pipe {
+            me: std::net::SocketAddr,
+            peer: std::net::SocketAddr,
+            rx: Arc<Mutex<VecDeque<(std::net::SocketAddr, Vec<u8>)>>>,
+            tx: Arc<Mutex<VecDeque<(std::net::SocketAddr, Vec<u8>)>>>,
+        }
+        impl nvf_coop::seam::Transport for Pipe {
+            fn send_to(&self, bytes: &[u8], _to: std::net::SocketAddr) -> std::io::Result<usize> {
+                self.tx.lock().unwrap().push_back((self.me, bytes.to_vec()));
+                Ok(bytes.len())
+            }
+            fn recv_from(&mut self, buf: &mut [u8]) -> std::io::Result<Option<(usize, std::net::SocketAddr)>> {
+                let Some((from, pkt)) = self.rx.lock().unwrap().pop_front() else { return Ok(None) };
+                let n = pkt.len().min(buf.len());
+                buf[..n].copy_from_slice(&pkt[..n]);
+                Ok(Some((n, from)))
+            }
+            fn local_addr(&self) -> std::io::Result<std::net::SocketAddr> {
+                Ok(self.me)
+            }
+        }
+        fn make_pipe(a: &str, b: &str) -> (Pipe, Pipe) {
+            let (qa, qb) = (Arc::new(Mutex::new(VecDeque::new())), Arc::new(Mutex::new(VecDeque::new())));
+            let (sa, sb): (std::net::SocketAddr, std::net::SocketAddr) = (a.parse().unwrap(), b.parse().unwrap());
+            (
+                Pipe { me: sa, peer: sb, rx: qa.clone(), tx: qb.clone() },
+                Pipe { me: sb, peer: sa, rx: qb, tx: qa },
+            )
+        }
+
+        let secret = nvf_coop::seam::SharedSecret::new(0x1234_5678_9ABC_DEF0).unwrap();
+        let (hp, gp) = make_pipe("10.0.0.1:47960", "10.0.0.2:47961");
+        let (h_addr, _) = (hp.me, gp.peer);
+        let mut host_sess = net::Session::host_on(Box::new(hp), Box::new(secret.clone()));
+        host_sess.set_password("sunset sarsaparilla");
+        let _host_link = Link::new(host_sess).unwrap();
+
+        let mut wrong_sess = net::Session::join_on(Box::new(gp), Box::new(secret.clone()), &[h_addr], 0, "Guest", 101);
+        wrong_sess.set_password("wrong");
+        let wrong_link = Link::new(wrong_sess).unwrap();
+
+        let mut app = App::new();
+        app.init_resource::<Time>();
+        app.init_resource::<Fighters>();
+        app.add_message::<RemoteHit>();
+        app.add_message::<LockOpened>();
+        app.insert_resource(Coop::new("Guest".into()));
+        {
+            let mut coop = app.world_mut().resource_mut::<Coop>();
+            coop.joining = Joining::Finding;
+            coop.link = Some(wrong_link);
+        }
+
+        for _ in 0..40 {
+            let _ = app.world_mut().run_system_once(take_events);
+            if matches!(app.world().resource::<Coop>().joining, Joining::Failed(_)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let coop = app.world().resource::<Coop>();
+        assert!(coop.link.is_none());
+        assert_eq!(coop.joining, Joining::Failed("Wrong password for this lobby.".into()));
+
+        // Retry with the right password on a fresh link.
+        let (hp2, gp2) = make_pipe("10.0.0.1:47960", "10.0.0.3:47961");
+        let mut host_sess2 = net::Session::host_on(Box::new(hp2), Box::new(secret.clone()));
+        host_sess2.set_password("sunset sarsaparilla");
+        let _host_link2 = Link::new(host_sess2).unwrap();
+        let mut right_sess = net::Session::join_on(Box::new(gp2), Box::new(secret), &[h_addr], 0, "Guest", 102);
+        right_sess.set_password("sunset sarsaparilla");
+        let right_link = Link::new(right_sess).unwrap();
+        {
+            let mut coop = app.world_mut().resource_mut::<Coop>();
+            coop.joining = Joining::Finding;
+            coop.link = Some(right_link);
+        }
+        for _ in 0..40 {
+            let _ = app.world_mut().run_system_once(take_events);
+            if app.world().resource::<Coop>().joining == Joining::Found {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(app.world().resource::<Coop>().joining, Joining::Found);
+        assert!(app.world().resource::<Coop>().link.is_some());
     }
 }

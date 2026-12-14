@@ -66,8 +66,11 @@ use crate::repl::kind as repl_kind;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     Hello,
+    Password,
     Welcome,
     Full,
+    PasswordChallenge,
+    WrongPassword,
     Who,
     Kicked,
     State,
@@ -136,9 +139,9 @@ pub fn default_rate(kind: Kind) -> Option<Rate> {
         Kind::Npcs | Kind::Lines | Kind::Presence | Kind::Wear | Kind::Clock | Kind::Scene | Kind::Actors => r(10.0, 10.0),
         Kind::State | Kind::Ping => r(2.0 * SEND_HZ as f32, 3.0 * SEND_HZ as f32),
         Kind::Rel => r(300.0, 1.5 * REL_PACKETS as f32 * TICKS),
-        Kind::Hello => r(10.0, 5.0),
+        Kind::Hello | Kind::Password => r(10.0, 5.0),
         Kind::Look => r(10.0, 5.0),
-        Kind::Bye | Kind::Welcome | Kind::Full | Kind::Who | Kind::Kicked | Kind::Names => r(10.0, 10.0),
+        Kind::Bye | Kind::Welcome | Kind::Full | Kind::PasswordChallenge | Kind::WrongPassword | Kind::Who | Kind::Kicked | Kind::Names => r(10.0, 10.0),
         Kind::Item(repl_kind::CARRY) => r(60.0, 30.0),
         Kind::Item(repl_kind::LOOSE) => r(20.0, 10.0),
         Kind::Item(repl_kind::DIGEST) => r(16.0, 4.0),
@@ -239,6 +242,8 @@ pub enum Reason {
     Moved,
     /// A Hello without the lobby's proof.
     Secret,
+    /// A Password with a wrong lobby password (answered [`crate::net::Msg::WrongPassword`]).
+    Password,
     /// A registered [`Rule`], by its own name.
     Rule(&'static str),
     /// A reference or form the host has no record of, made at run time say: refused, but
@@ -465,7 +470,7 @@ impl Guard {
             return Err(Reason::Rate);
         }
         match msg {
-            Msg::Welcome { .. } | Msg::Full { .. } | Msg::Incompatible { .. } | Msg::Who | Msg::Kicked { .. } | Msg::Names { .. } => Err(Reason::HostOnly),
+            Msg::Welcome { .. } | Msg::Full { .. } | Msg::PasswordChallenge { .. } | Msg::WrongPassword { .. } | Msg::Incompatible { .. } | Msg::Who | Msg::Kicked { .. } | Msg::Names { .. } => Err(Reason::HostOnly),
             Msg::Npcs { .. } | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Clock(_) | Msg::Scene(_) | Msg::Actors { .. } => Err(Reason::HostOnly),
             Msg::Revive { perks, .. } => {
                 *perks &= revive_perk::KNOWN;
@@ -474,7 +479,7 @@ impl Guard {
             Msg::ReviveAnswer { answer, .. } => bounded(*answer <= revive_answer::MAX),
             // Their checks are the world's rules (`crate::world`).
             Msg::Hit { .. } | Msg::Unlock { .. } | Msg::Door { .. } => Ok(None),
-            Msg::Hello { name, .. } => {
+            Msg::Hello { name, .. } | Msg::Password { name, .. } => {
                 *name = clean_name(name);
                 Ok(None)
             }

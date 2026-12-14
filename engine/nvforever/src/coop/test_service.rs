@@ -129,6 +129,7 @@ pub(super) fn join_as_test_guest(code: &str, password: &str, load_order: &str) {
         };
         let admission = st.admission();
         let mut guest = Session::join_on(Box::new(st), Box::new(admission), &[stack::ONLINE_HOST], 0, &name, token);
+        guest.set_password(&password);
         let emote = std::env::var(GUEST_EMOTE_ENV).ok().and_then(|t| GuestEmote::parse(&t));
         let start = Instant::now();
         let mut welcomed: Option<Instant> = None;

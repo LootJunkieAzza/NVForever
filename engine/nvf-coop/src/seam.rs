@@ -36,6 +36,12 @@ pub trait Transport: Send {
         let _ = addr;
         false
     }
+    /// Whether `addr` is split screen's player 2 on this PC ([`Together`]'s loopback side),
+    /// which the lobby password does not ask ([`crate::net::Session::set_password`]).
+    fn local_player(&self, addr: SocketAddr) -> bool {
+        let _ = addr;
+        false
+    }
     /// Go without a goodbye when dropped: the game starts again (a load) and its new run
     /// takes the lobby back, so nothing that ends the lobby is said, to the guests or to the
     /// matchmaking service ([`crate::stack::Stack`]), and the router's port stays open for
@@ -151,6 +157,10 @@ impl Transport for Together {
 
     fn via_network(&self, addr: SocketAddr) -> bool {
         self.net.is_some() && !self.local_seen.contains(&addr)
+    }
+
+    fn local_player(&self, addr: SocketAddr) -> bool {
+        self.local_seen.contains(&addr)
     }
 
     fn part_quietly(&mut self) {
@@ -269,7 +279,7 @@ impl SharedSecret {
 
 /// A 64-bit mixer (the splitmix64 finaliser): every bit of the input moves about half of
 /// the output's.
-fn mix(mut z: u64) -> u64 {
+pub(crate) fn mix(mut z: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)

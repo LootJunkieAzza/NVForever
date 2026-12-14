@@ -176,6 +176,14 @@ Visibility and the password are two separate choices:
     the lobby code and the password. The guest's game sends the same hash in `join`. The service compares the two and
     never sees the password itself.
   - The code is in the salt, so the same password hashes differently in each lobby [design].
+  - The host's game checks it too, on every join (LAN, address code and online code alike;
+    required feature 8121, kinds 42–44): `Hello` keeps the common wire layout so mismatched
+    builds still receive `Incompatible`; after `#7719` negotiation passes, a host with a
+    password answers `PasswordChallenge` before allocating a slot, the guest's `Password`
+    carries a proof of the password keyed by its session token (`nvf_coop::net::password_proof`),
+    and a wrong one or none is answered `WrongPassword`. The guest's game stops asking and its
+    Join screen says "Wrong password for this lobby.", with the password box to type it again,
+    or Back. Split screen's player 2 is never asked.
   - A password is a gate against strangers, not secrecy: the content of the game is already
     protected by Noise between the games.
 
