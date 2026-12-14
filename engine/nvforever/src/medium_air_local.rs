@@ -783,18 +783,23 @@ mod tests {
         assert!(!light_on_world_layer(Some(&RenderLayers::layer(5))));
     }
 
+    /// WGSL's `fract`: `x - floor(x)` (Rust's `fract` truncates toward zero instead).
+    fn wfract(v: Vec2) -> Vec2 {
+        v - v.floor()
+    }
     /// The shader's `haze_lattice`, `hash21` and `value_noise_2d_periodic`, in f32 as there.
     fn lattice(i: Vec2) -> Vec2 {
         let p = HAZE_LATTICE_PERIOD as f32;
         i - p * (i / p).floor()
     }
     fn hash21(p: Vec2) -> f32 {
-        let mut q = (p * Vec2::new(0.1031, 0.1030)).fract();
+        let mut q = wfract(p * Vec2::new(0.1031, 0.1030));
         q += q.dot(Vec2::new(q.y, q.x) + 33.33);
-        ((q.x + q.y) * q.x).fract()
+        let r = (q.x + q.y) * q.x;
+        r - r.floor()
     }
     fn noise(p: Vec2) -> f32 {
-        let (i, f) = (p.floor(), p.fract());
+        let (i, f) = (p.floor(), wfract(p));
         let u = f * f * (3.0 - 2.0 * f);
         let h = |o: Vec2| hash21(lattice(i + o));
         let (a, b, c, d) = (h(Vec2::ZERO), h(Vec2::X), h(Vec2::Y), h(Vec2::ONE));
@@ -806,7 +811,7 @@ mod tests {
         let (cell, _) = HAZE_LAYERS[layer];
         let phase = if layer == 0 { Vec2::new(drift.x, drift.y) } else { Vec2::new(drift.z, drift.w) };
         let p = world_xz * (1.0 / cell as f32) - phase;
-        (lattice(p.floor()), p.fract(), noise(p))
+        (lattice(p.floor()), wfract(p), noise(p))
     }
 
     #[test]
@@ -840,7 +845,7 @@ mod tests {
                 for world in [Vec2::ZERO, Vec2::new(12_345.0, -67_890.0), Vec2::new(-150_000.0, 90_000.0)] {
                     let (ci, cf, cn) = {
                         let p = world * (1.0 / cell as f32) - Vec2::splat(want);
-                        (lattice(p.floor()), p.fract(), noise(p))
+                        (lattice(p.floor()), wfract(p), noise(p))
                     };
                     let (wi, wf, wn) = layer_input(world, layer, after.uniform());
                     assert_eq!(ci, wi, "layer {layer} at {world}");
