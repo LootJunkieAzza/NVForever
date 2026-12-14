@@ -586,6 +586,7 @@ impl Archive {
         }
         let embedded = self.embeds_names();
         let start = entry_offset(r, self.file_len)?;
+        empty_named_block(r, embedded)?;
         let mut file = self.file.0.as_ref();
         file.seek(SeekFrom::Start(start))?;
         let name_len = if embedded {
@@ -744,6 +745,16 @@ fn stored_body(r: &FileRecord, name_len: Option<u8>) -> Result<(u64, u64), BsaEr
     Ok((1 + n, size - 1 - n))
 }
 
+/// Refuse an empty block in an archive that embeds names before its name's length byte is
+/// read: that byte would be the next block's, or past the end of the archive, and the
+/// refusal is the one [`stored_body`] gives.
+fn empty_named_block(r: &FileRecord, embedded: bool) -> Result<(), BsaError> {
+    if embedded && r.stored_size() == 0 {
+        stored_body(r, Some(0))?;
+    }
+    Ok(())
+}
+
 /// Refuse a range that does not lie inside contents of `size` bytes.
 fn check_range(r: &FileRecord, offset: u64, len: usize, size: u64) -> Result<(), BsaError> {
     match offset.checked_add(len as u64) {
@@ -882,6 +893,7 @@ impl ArchiveFile {
         }
         let embedded = embeds_names_in(header);
         let start = entry_offset(r, file_len)?;
+        empty_named_block(r, embedded)?;
         let name_len = if embedded {
             let mut b = [0];
             ReadAt { file: self.0.as_ref(), pos: start }.read_exact(&mut b)?;
@@ -1454,6 +1466,30 @@ mod tests {
                     assert!(matches!(file.read_range_at(&header, len, &record, offset, n), Err(BsaError::Io(e)) if e.kind() == io::ErrorKind::InvalidInput), "{offset}+{n}");
                 }
             }
+        }
+    }
+
+    /// An empty block in an archive that embeds names is refused as an empty block by a range
+    /// read, before any byte is read (the name's length byte would be the next block's, or lie
+    /// past the archive's end).
+    #[test]
+    fn an_empty_named_block_is_refused_before_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty.bsa");
+        let files = vec![
+            WriteFile { name: b"full.dds".to_vec(), size_flag_bits: 0, data: encode_block(b"abc", false, Some(&b"textures\\full.dds"[..])) },
+            WriteFile { name: b"empty.dds".to_vec(), size_flag_bits: 0, data: Vec::new() },
+        ];
+        let folders = [WriteFolder { name: b"textures".to_vec(), files }];
+        write_archive(&mut File::create(&path).unwrap(), flags::DIR_NAMES | flags::FILE_NAMES | flags::EMBED_FILE_NAMES, 2, 0, &folders).unwrap();
+        let mut archive = Archive::open(&path).unwrap();
+        let record = archive.folders[0].files.iter().find(|r| r.stored_size() == 0).expect("the empty block").clone();
+        let empty = |e: &BsaError| matches!(e, BsaError::Truncated(why) if why.ends_with("empty block"));
+        assert!(archive.read_range(&record, 0, 0).is_err_and(|e| empty(&e)));
+        #[cfg(any(windows, unix))]
+        {
+            let (file, header, len) = (archive.file(), archive.header.clone(), archive.file_len());
+            assert!(file.read_range_at(&header, len, &record, 0, 0).is_err_and(|e| empty(&e)));
         }
     }
 
