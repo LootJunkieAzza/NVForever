@@ -421,15 +421,26 @@ pub(super) fn check_out_on_leave(coop: &mut Coop, rt: &mut nvf_play::script::Run
 /// A guest: the weapons its game handed over at a casino's container come back at the door
 /// out, when its game is outdoors again after being in (a member who leaves before the host
 /// does); all of them when this player left a host's game ([`not_guest_back`]).
+/// A game that is no guest waits while a load is being put back
+/// ([`nvf_play::save::PendingEngine`]): the strip rule reads the claimed stages that load
+/// replays.
 pub(super) fn guest_checkout(
     mut coop: ResMut<Coop>,
     loc: Option<Res<Location>>,
     mut script: Option<ResMut<ScriptState>>,
     sim: Option<ResMut<nvf_play::sim::SimState>>,
     solo: Option<Res<nvf_play::save::SoloBase>>,
+    loading: Option<Res<nvf_play::save::PendingEngine>>,
 ) {
     let (Some(loc), Some(rt), Some(mut sim)) = (loc, script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim) else { return };
     if !coop.is_guest() {
+        // A load still being put back: its claimed stages are not replayed into this world
+        // yet (`nvf_play::save::replay_claims`, run as the engine part lands), so a guest's
+        // save from inside Dead Money's strip would read as one with no shared progression
+        // and give the strip back. Asked again once the load has landed.
+        if loading.is_some() {
+            return;
+        }
         let join_pending = matches!(coop.joining, nvf_play::lobby::Joining::Finding | nvf_play::lobby::Joining::Found);
         let was_in_hosts_game = solo.as_deref().is_some_and(|s| s.0.is_some());
         match not_guest_back(coop.handed_off, join_pending, was_in_hosts_game) {
