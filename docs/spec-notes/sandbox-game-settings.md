@@ -55,15 +55,17 @@
   or as well, the actor's energy drifts as activities run, by these amounts, is
   not known; no observation isolates it.
 - [hypothesis] `fAIEnergyLevelBase` is added to every actor's energy level, in
-  the same 0–100 units. Its default of 0 keeps the AIDT level.
+  the same 0–100 units. Its default of 0 keeps the actor's Energy as it is.
 - [design] Each kind's selection weight is multiplied by
   `max(0, 1 + s * (e - 0.5) * (fSandboxEnergyMult / 0.05) * (kind mult / kind default))`,
   `s` being -1 for furniture and +1 for idle markers and wandering, and
-  `e = clamp((AIDT energy + fAIEnergyLevelBase) / 100, 0, 1)`. At the defaults
+  `e = clamp((Energy + fAIEnergyLevelBase) / 100, 0, 1)`, Energy being the
+  actor's as GetAV reads it (`Game::energy_level`, #7378: AI data, templates,
+  spawns, SetAV/ModAV; 50 when nothing gives one). At the defaults
   this is the lean NVForever had before (`1.5 - e`, `0.5 + e`, `0.5 + e`); a
   setting of the other sign turns the lean round, and 0 removes it. Both are read
   live at each choice, so script and console changes apply at the next one; the
-  save keeps the AIDT level, not the sum.
+  save keeps that Energy, not the sum.
 - [design] `fSandboxEnergyMultEating` is read by nothing yet: meals are timed
   windows, and casual eating (the activity it would weigh) is not built, like
   `fSandboxDurationMultEating`.

@@ -427,9 +427,11 @@ impl Sandbox {
         self.seatless_meals
     }
 
-    /// The energy the sandbox chooses by, 0 to 1: the actor's AIDT level plus the live
-    /// `fAIEnergyLevelBase`, taken in the same 0–100 units [hypothesis: its default is 0,
-    /// so with it unchanged this is the AIDT level, as before #5552].
+    /// The energy the sandbox chooses by, 0 to 1: the actor's Energy as GetAV reads it
+    /// (`Game::energy_level`, #7378: AI data, templates, spawns, SetAV/ModAV; 50 when
+    /// nothing gives one) plus the live `fAIEnergyLevelBase`, taken in the same 0–100
+    /// units [hypothesis: its default is 0, so with it unchanged this is that Energy, as
+    /// before #5552].
     fn energy(&self, game: &Game) -> f32 {
         (self.energy + (live_setting(game, "fAIEnergyLevelBase") / 100.0) as f32).clamp(0.0, 1.0)
     }

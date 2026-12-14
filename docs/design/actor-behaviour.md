@@ -564,8 +564,8 @@ packages.md §2). Wander packages are treated as sandboxes with their own flags
    original's sandbox eats on a seat at all is observer check 113].
 3. Otherwise one of: a seat, an idle marker, a wander. Each kind has a weight that drops
    to zero when the kind was just chosen and grows back by half each time another is;
-   the object just used is not chosen again at once [documented]. Low energy (AIDT
-   energy level, plus `fAIEnergyLevelBase`) leans towards sitting, high towards idle
+   the object just used is not chosen again at once [documented]. Low energy (the
+   actor's Energy, read as below, plus `fAIEnergyLevelBase`) leans towards sitting, high towards idle
    markers and wandering [documented idea]; how strongly, by the live
    `fSandboxEnergyMult*` settings [hypothesis, #5552:
    docs/spec-notes/sandbox-game-settings.md]. The energy is read when the sandbox starts as GetAV Energy reads
