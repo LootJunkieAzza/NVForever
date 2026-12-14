@@ -912,7 +912,7 @@ mod tests {
         if unknown == 0 {
             return;
         }
-        s.more = unknown & unknown.wrapping_neg();
+        s.more = unknown.isolate_lowest_one();
         assert_eq!(state_bounds(&mut s), Err(Reason::Bounds));
     }
 
