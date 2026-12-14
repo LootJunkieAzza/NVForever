@@ -344,6 +344,22 @@ the bullet and note the ruling in the spec it links to.
     share of the distance, or the old stop at the distance?
     ([actor-behaviour §5.1](design/actor-behaviour.md), `FOLLOW_STOP_INSET`)
 
+- **A weapon out now slows the walk too, and the No Weapon Movement Penalty tweak covers
+  every weapon (#5027).** [observed fit: physics.md §6.3] With anything out, the player
+  moves forward at 1 / `fMoveNoWeaponMult` (0.91 of the speed), and with a two-handed
+  weapon at 0.9 of that, walking as well as running. Playtest list 5 item 61 slowed only a
+  two-handed weapon's run. The rifle's walk fits the original better slowed: 69.5 against
+  its 72.4, and 77.3 unslowed. The tweak now keeps every weapon from slowing the player, not
+  only a two-handed weapon's run, as its Stewie's Tweaks name
+  (`bNoEquippedWeaponMovementPenalty`) suggests. A limping walk with a weapon out keeps
+  the speed with nothing out, times the crippled leg's 0.85 (73.8) [design]: the original
+  walked faster crippled with the pistol out (86.6) than uncrippled (76.8), which the fit
+  does not cover. Under Ignore Crippled Limbs (#7691) crippled legs leave the movement as
+  it is, so the weapon's walk applies. To rule otherwise: leave the walk out of the two-handed penalty,
+  narrow the tweak back, or give the limping walk the weapon's slowdown too, in `combat.rs`
+  `weapon_out_pace`.
+  ([physics §6.3](spec-notes/physics.md), [tweaks](design/tweaks.md))
+
 ## Tier 3: rules where we chose to differ, or that the original has no answer for
 
 - **A save made inside a trigger does not enter the trigger again on load (#7353).**

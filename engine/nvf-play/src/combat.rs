@@ -2584,7 +2584,7 @@ impl Plugin for CombatPlugin {
             .add_systems(Update, sync_localized_dt_dr.before(PlaySet::Activation).run_if(resource_exists::<Combat>))
             .add_systems(
                 Update,
-                (track_limbs, (perk_speed, stat_speed), player_flinch, player_idle_holds_attacks, arm_sway, weapon_state, equip_sync_with_scripts, run_pace, reload_pace, weapon_sounds, fire, melee).chain().in_set(PlaySet::Activation).run_if(in_state(PlayState::Playing)).run_if(resource_exists::<Combat>),
+                (track_limbs, (perk_speed, stat_speed), player_flinch, player_idle_holds_attacks, arm_sway, weapon_state, equip_sync_with_scripts, weapon_pace, reload_pace, weapon_sounds, fire, melee).chain().in_set(PlaySet::Activation).run_if(in_state(PlayState::Playing)).run_if(resource_exists::<Combat>),
             )
             // The fights, shots in flight and their results are the world's: they go on behind
             // this player's menu while another co-op player is in play (`crate::coop_hold`), and
@@ -2611,18 +2611,59 @@ impl Plugin for CombatPlugin {
     }
 }
 
-/// The player runs slower with a two-handed weapon drawn, by `fMove2HBigPenalty`
-/// (`crate::player::RunPace`; the owner's playtest list 5 item 61) [design: every
-/// two-handed weapon; hypothesis: the setting's role, from its name].
-fn run_pace(c: Res<Combat>, control: Res<PlayerControl>, pace: Option<ResMut<crate::player::RunPace>>, tweaks: Option<Res<crate::tweaks::TweakSettings>>) {
+/// What the weapon out does to the player's speed (`crate::player::WeaponPace`), #5027
+/// [observed fit, physics.md §6.3: capture `mv_weapon_speeds`]. Anything out, the fists
+/// too, moves forward at 1 / `fMoveNoWeaponMult`, and a two-handed weapon `fMove2HBigPenalty`
+/// slower still, walking and running (the owner's playtest list 5 item 61 slowed only the
+/// run; the walk too since #5027, docs/owner-review.md). Straight back is the stance's own
+/// share of that (`crate::player::weapon_back_share`, `WEAPON_BACK_RUN_SHARE`). A limping
+/// walk keeps the speed with nothing out ([`weapon_out_pace`]). The No Weapon Movement
+/// Penalty tweak keeps the forward speed with nothing out [design: docs/design/tweaks.md].
+fn weapon_pace(c: Res<Combat>, control: Res<PlayerControl>, limbs: Option<Res<PlayerLimbs>>, pace: Option<ResMut<crate::player::WeaponPace>>, tweaks: Option<Res<crate::tweaks::TweakSettings>>) {
     let Some(mut pace) = pace else { return };
-    // The player's tweak: no slower run with a weapon drawn [design: docs/design/tweaks.md].
-    let free = tweaks.is_some_and(|t| t.no_weapon_move_penalty);
-    let two = !free && control.weapon_out && c.weapon.and_then(|w| c.forms.weapons.get(&w)).is_some_and(WeaponStats::two_handed);
-    let want = if two { (1.0 - c.rules.move_2h_penalty).clamp(0.1, 1.0) } else { 1.0 };
-    if pace.0 != want {
-        pace.0 = want;
-        info!("movement: running at {:.0}% of the speed ({})", want * 100.0, if two { "a two-handed weapon drawn" } else { "no two-handed weapon drawn" });
+    // The player's tweak: a weapon out never slows the player [design: docs/design/tweaks.md].
+    let free = tweaks.as_deref().is_some_and(|t| t.no_weapon_move_penalty);
+    let weapon = c.weapon.and_then(|w| c.forms.weapons.get(&w));
+    let prefix = weapon
+        .and_then(|w| w.anim_type.as_deref())
+        .and_then(fnv_actor::weapon::AnimType::from_name)
+        .map_or(fnv_actor::player_clips::UNARMED, fnv_actor::weapon::AnimType::prefix);
+    let want = if control.weapon_out {
+        let limp = limbs.as_deref().is_some_and(PlayerLimbs::limp_animation);
+        weapon_out_pace(&c.rules, weapon.is_some_and(WeaponStats::two_handed), prefix, free, limp)
+    } else {
+        crate::player::WeaponPace::HOLSTERED
+    };
+    if *pace != want {
+        *pace = want;
+        let what = if !control.weapon_out {
+            "nothing out".to_string()
+        } else if free {
+            format!("weapon out ({prefix}), No Weapon Movement Penalty")
+        } else {
+            format!("weapon out ({prefix})")
+        };
+        info!("movement: {what}: forward {:.0}% walking and {:.0}% running, back {:.0}% and {:.0}% of forward", want.walk * 100.0, want.run * 100.0, want.back_walk * 100.0, want.back_run * 100.0);
+    }
+}
+
+/// What a weapon out keeps of the player's speed ([`weapon_pace`]): forward at
+/// 1 / `fMoveNoWeaponMult`, a two-handed weapon `fMove2HBigPenalty` slower still, or at the
+/// speed with nothing out under the No Weapon Movement Penalty tweak (`free`); straight back
+/// at the stance's own share (`prefix`). With a leg crippled (`limp`,
+/// [`PlayerLimbs::limp_animation`]) the walk keeps the speed with nothing out [observed: 86.6
+/// with the 9mm Pistol out and the left leg crippled, against the pistol's own 76.8;
+/// physics.md §6.3. design: the fit does not cover it; under Ignore Crippled Limbs crippled
+/// legs leave the movement as it is, so the weapon's walk applies, docs/owner-review.md].
+fn weapon_out_pace(rules: &Rules, two_handed: bool, prefix: &str, free: bool, limp: bool) -> crate::player::WeaponPace {
+    let out = if rules.move_no_weapon_mult > 0.0 { 1.0 / rules.move_no_weapon_mult } else { 1.0 };
+    let two = if two_handed { (1.0 - rules.move_2h_penalty).clamp(0.1, 1.0) } else { 1.0 };
+    let forward = if free { 1.0 } else { out * two };
+    crate::player::WeaponPace {
+        walk: if limp { 1.0 } else { forward },
+        run: forward,
+        back_walk: crate::player::weapon_back_share(prefix),
+        back_run: crate::player::WEAPON_BACK_RUN_SHARE,
     }
 }
 
@@ -8852,6 +8893,27 @@ mod tests {
         assert!(!limbs.limp_animation());
         assert_eq!(limbs.spread_limbs(), [false; 3]);
         assert!(limbs.limping() && limbs.crippled(27), "the limbs stay crippled (fast travel, HUD)");
+    }
+
+    #[test]
+    fn a_weapon_out_slows_the_walk_unless_the_body_limps() {
+        use super::*;
+        // #5027: the 9mm Pistol out walks at 1 / fMoveNoWeaponMult (1.1 by default), with a
+        // leg crippled at the speed with nothing out, and under Ignore Crippled Limbs at the
+        // pistol's own walk again.
+        let rules = Rules::defaults();
+        let mut limbs = PlayerLimbs { condition: [100.0, 100.0, 100.0, 100.0, 0.0, 100.0, 100.0], ..PlayerLimbs::default() };
+        let pace = |limbs: &PlayerLimbs| weapon_out_pace(&rules, false, "1hp", false, limbs.limp_animation());
+        assert!((pace(&PlayerLimbs::default()).walk - 1.0 / 1.1).abs() < 1e-6);
+        assert_eq!(pace(&limbs).walk, 1.0);
+        limbs.ignore_crippled = true;
+        assert!((pace(&limbs).walk - 1.0 / 1.1).abs() < 1e-6);
+        // The run is slowed either way, and a two-handed weapon 0.9 of that.
+        assert!((pace(&limbs).run - 1.0 / 1.1).abs() < 1e-6);
+        assert!((weapon_out_pace(&rules, true, "2hr", false, false).run - 0.9 / 1.1).abs() < 1e-6);
+        // No Weapon Movement Penalty: forward at the speed with nothing out.
+        let free = weapon_out_pace(&rules, true, "2hr", true, false);
+        assert_eq!((free.walk, free.run), (1.0, 1.0));
     }
 
     #[test]

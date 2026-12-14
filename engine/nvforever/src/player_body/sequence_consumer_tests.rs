@@ -252,6 +252,7 @@ fn neutral_frame(dt: f32) -> Frame {
         upright: false,
         aiming: false,
         speed: 0.0,
+        weapon_pace: nvf_play::player::WeaponPace::HOLSTERED,
         attack: None,
         reload: None,
         jam: None,

@@ -1,0 +1,13 @@
+[[scenario]]
+name = "weapon-out-pace"
+source = "#5027 (engine/nvf-play/src/combat.rs weapon_pace, engine/nvf-play/src/player.rs WeaponPace; docs/spec-notes/physics.md §6.3): with the 9mm Pistol out the player moves forward at 1 / fMoveNoWeaponMult (the original 76.8 walking and 309.1 running, against 85.0 and 340.1 with nothing out) and back at the pistol's own share (83.1); with a leg crippled the walk keeps the speed with nothing out (the original 86.6)"
+note = "The movement line is logged when the pace changes: the pistol is drawn at 4 s and the left leg crippled at 8 s"
+areas = ["controls", "combat"]
+paths = ["engine/nvf-play/src/player.rs", "engine/nvf-play/src/combat.rs"]
+env = { NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_CONTROL = "4:weapon", NVF_PLAY_TEST_CONSOLE = "8:player.damageav LeftMobilityCondition 100;8.3:close" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 12
+expect = [
+  { text = "movement: weapon out (1hp): forward 91% walking and 91% running, back 108% and 91% of forward", label = "the 9mm Pistol out: forward at 1 / fMoveNoWeaponMult, back at the pistol's own share" },
+  { text = "movement: weapon out (1hp): forward 100% walking and 91% running, back 108% and 91% of forward", label = "a crippled leg: the limping walk keeps the speed with nothing out" },
+]
