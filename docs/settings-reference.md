@@ -2326,7 +2326,10 @@ graphics preset leaves the switch off. Enhanced turns it on.
   preset sets it and a benchmark does not read it. Read once at the start, so a change
   applies at the next start. Kept in the INI as `1` or `0`. The test aid
   `NVF_TEXTURE_STREAMING` (`1` on, `0` off) overrides the saved row for a run; it stays
-  off while `NVF_PLAY_TEST_TEXTURE_SWAP` is set. Not in the original.
+  off while `NVF_PLAY_TEST_TEXTURE_SWAP` is set. On a GPU that draws the world's materials
+  without bindless textures, streaming stays off whatever the row or the test aid asks, the
+  log says why, and the row is greyed ("Needs a GPU with bindless textures."); with no
+  render device it also stays off, with a warning. Not in the original.
 - More: docs/design/streaming-hitches.md
 - Registered in `engine/nvforever/src/texture_streaming.rs`
 
