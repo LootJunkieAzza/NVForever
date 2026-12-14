@@ -28,13 +28,28 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
   stage 10, whose line enables it, is still ahead). Otherwise the load gives the gear back
   [design, owner 2026-12-09: strip kept on a solo load only with shared progression at that
   quest state, so nobody is soft-locked].
-- A guest's own weapons are kept in the checkpoint container and given back when the guest
-  leaves the place or the host's story gives them back [design].
+- A guest's own weapons are kept in the checkpoint container and given back when that guest
+  is outdoors again after being inside. The host leaving does not arm a guest still inside.
+  If the guest handed over outdoors and has not been inside since, the host's give-back
+  returns its weapons [design].
+- A guest coming into a place with a weapon check on its own hands over at the door on the
+  host's verdict: the host hears the guest's place change and decides from where its own player
+  is or is travelling to [design].
+- A guest that joins, or drops and joins again, is checked by the same rule for the place it
+  stands in once it has been taken beside the host; the place of its own save before that is
+  not counted [design].
+- The host's choice carries to its party: the guests in the place when the host answers the
+  guard hand over with it, and so does one that comes in while the greeting plays; one that
+  comes in later, the host's player still inside and disarmed, hands over at the door on the
+  host's verdict. With the host's player inside and not checked (not asked yet, or it has its
+  own back), a guest coming in keeps its own until the host answers [design].
 - A guest that really leaves a host's game (it leaves the lobby, goes to the main menu, quits,
-  loads another save, the host ends the lobby or the link is gone) inside Dead Money's checkpoint
-  gets its items back with the rest, before its leaving autosave is written: the strip's own
-  give-back is the host's story, which a game that is no guest never plays. The add-on's gear the
-  host's story handed it (the collar, the jumpsuit) goes first [design].
+  loads another save, the host ends the lobby or the link is gone) gets its checked weapons
+  and Hidden Valley gear back before its leaving autosave. Dead Money's strip and add-on gear
+  stay only if shared progress claimed NVDLC01MQ01 stage 5 and did not claim NVDLC01MQ03
+  stage 100. The guest's own story can then return its items at the way out. Otherwise, the
+  add-on's gear (the collar and jumpsuit) comes off before the items come back
+  [design, owner 2026-12-09].
 - A solo load of a guest's save made inside the Sierra Madre keeps the strip and the collar
   (the items come back at the way out, as in the base game) only when the character shared quest
   progress there and its own world is at that state: NVDLC01MQ01 stage 5 done, NVDLC01MQ03

@@ -11,21 +11,32 @@
 //!
 //! **The party rule.** The host's answer is the party's: the guests in the host's place
 //! when the check happens answer with it, and so do those who come in while the greeting
-//! is still playing ([`PARTY_WINDOW`] seconds from the check), with no second dialogue; one
-//! who comes in after it has ended is not part of this party (a check of its own is a
-//! guest-side greeting, not built: it walks in as it did).
+//! is still playing ([`PARTY_WINDOW`] seconds from the check), with no second dialogue. The
+//! host's choice carries after that too: while the host's player is in the place and the
+//! container holds its own (the check was made and has not given back, or a loaded save has its
+//! weapons there: `fnv_game::Game::coop_host_checked`),
+//! a guest that comes in later hands over at the door on the host's verdict ([`door_call`]),
+//! so nobody is in armed beside a disarmed host. With the host's player in and not checked
+//! (not asked yet, or it has its own back), a guest that comes in keeps its own until the
+//! host answers: that check takes everyone in the place.
 //!
-//! **Back.** The container giving the host's weapons back at the door gives each member
-//! its own too (kept until delivered: a give-back made while no guest is in is sent with
-//! the next frame that has one); a member that leaves on its own gets them at the door out: its
-//! game's place is outdoors again after being in (`fnv_game::Game::coop_checked` held
-//! something), also when the hand-over came while it was still outdoors. A player that
-//! really leaves a host's game (it left the lobby, or the link is gone) gets everything back
-//! at once, Dead Money's strip too, before its leaving save ([`check_out_on_leave`]); a run
-//! that was never in a host's game (a solo load of a guest's save) gets back its weapons, and
-//! Dead Money's strip too unless shared progression left its own world at that quest state,
-//! and one whose join is not answered yet nothing ([`not_guest_back`]). What a save holds is
-//! held again after loading ([`settle`], [`adopt`]).
+//! **Back.** As in the original, the casino keeps a player's weapons until that player walks
+//! out of its door: each player gets its own back at its own door out, when its game's place
+//! is outdoors again after being in (`fnv_game::Game::coop_checked` held something), with
+//! the host, before it or after it. The container giving the host's weapons back at the door
+//! ends the party and tells each member (kept until delivered: a give-back made while no
+//! guest is in is sent with the next frame that has one); a member still inside stays
+//! disarmed until it leaves itself, and only one whose hand-over came while it was outdoors
+//! and that has not been in since gets its own back from that ([`host_back_returns`]: it has
+//! no door out to pass). Nothing is lost: a player that really leaves a host's game (it left the lobby, or the link
+//! is gone) gets its weapons back at once, and Dead Money's strip too unless shared progression
+//! carries that quest state into its own world (then its own way out gives it back), before its leaving save
+//! ([`check_out_on_leave`]); a run that was never in a host's game (a solo load of a guest's
+//! save) gets back its weapons, and Dead Money's strip too unless shared progression left its
+//! own world at that quest state. Hidden Valley's strip stays only when shared progression
+//! leaves the footlocker available now or later. A run whose join is not answered yet gets nothing
+//! ([`not_guest_back`]). What a save holds is held again after loading ([`back_due`],
+//! [`settle`], [`adopt`]).
 //!
 //! **Weapon checks and strips.** A typed hand-over (`RemoveAllTypedItems` with a weapon type
 //! code) makes a party of every guest in the host's place. A whole-gear strip
@@ -36,9 +47,25 @@
 //! Hidden Valley footlocker the player loots, when the host's player opens it
 //! ([`strip_opened`]). A player opening a strip container that holds its own gets it back
 //! there too [design, owner 2026-12-11: with shared progression the guest is stripped with
-//! the host and gets the gear back with the host's]. A guest entering a place with a check on its own game is disarmed only while the
-//! host's player is not in that place ([`entry_check_applies`]): with the host there, the
-//! host's check (or none: it was not asked) decides.
+//! the host and gets the gear back with the host's].
+//!
+//! **At the door, the host's verdict.** A guest that comes into a place with a weapon check
+//! without the host is disarmed at the door, as the guard would have it; one that comes in
+//! where the host's player is going is not (the host's check decides there), and where the
+//! host's player is, the host's choice carries (the party rule). The host decides this, not the guest: the host hears each guest's
+//! place change ([`Doors`]) and knows where its own player is and where its own travel is
+//! taking it ([`door`]), which a guest cannot know: a travelling host's state says the place
+//! it left until its loading screen is down. Its verdict goes to that guest alone
+//! ([`nvf_coop::repl::Effect::DoorCheck`]), whose game hands over with its own Sneak's list
+//! if it is still in that place ([`door_verdict`], [`guest_door`]); a verdict that finds it
+//! gone again, or already disarmed there, does nothing. A guest is in a moment before it is
+//! disarmed (its place is heard once its loading screen is down). The first place a guest is
+//! heard in once it has joined and been taken beside the host (its states say it is joining
+//! until then, `nvf_coop::net::more_flag::JOINING`) is a coming in like any other, so one
+//! that joins, or drops and joins again, inside a place with a check is checked by the same
+//! rule; so is every guest when a host's load starts its game anew. When the host's player
+//! comes in later and is checked, a guest disarmed at the door keeps its own hand-over
+//! ([`skip_host_part`]).
 
 use super::{Coop, Place};
 use bevy::prelude::*;
@@ -63,16 +90,16 @@ pub(super) struct Party {
     pub members: BTreeSet<u8>,
 }
 
-/// A guest's held container: whether the hand-over was made indoors and the game has been
-/// indoors since (the door out then returns it), or was made outdoors (the host's give-back
-/// returns it).
+/// A guest's held container: whether the hand-over was made indoors or the game has been
+/// indoors since (only its own door out then returns it), or was made outdoors (the host's
+/// give-back returns it while it has not been in).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Held {
     /// Just handed over: the next frame says where.
     Fresh,
     /// Handed over indoors.
     Indoors,
-    /// Handed over outdoors: only the host's give-back returns it.
+    /// Handed over outdoors, not in since: the host's give-back returns it.
     Outdoors,
 }
 
@@ -122,7 +149,8 @@ impl Parties {
         self.0.retain(|p| !p.members.is_empty() || now - p.at <= PARTY_WINDOW);
     }
 
-    /// The container gave the host's player's things back: each member gets its own back.
+    /// The container gave the host's player's things back: the party is over and each member is
+    /// told (its own game returns its own at its door out, [`host_back_returns`]).
     pub fn give_back(&mut self, container: u32) -> Vec<(u8, Effect)> {
         let mut out = Vec::new();
         self.0.retain(|p| {
@@ -196,15 +224,177 @@ pub(super) fn adopt(held: &mut BTreeMap<u32, Held>, checked: &[u32]) {
     }
 }
 
-/// Whether a guest entering a place with a weapon check hands over its own: only while the
-/// host's player is known to be elsewhere (not in that place, `cell`; not unknown, just
-/// joined); with the host there, its check decides.
-pub(super) fn entry_check_applies(host: Option<Place>, cell: u32) -> bool {
-    host.is_some_and(|h| h != Place::Interior(cell))
+/// Whether the host's give-back returns what a guest's game holds in that container (`held`,
+/// None: no weapon hold of this game's, as Dead Money's strip) at once: not while this game is
+/// in the place with it ([`Held::Indoors`]), where the casino keeps a player's weapons until
+/// that player walks out itself ([`back_due`] returns them then); a hand-over that came
+/// outdoors, or with this very frame, has no door out to wait for.
+pub(super) fn host_back_returns(held: Option<Held>) -> bool {
+    held != Some(Held::Indoors)
+}
+
+/// What comes back to this player this frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Back {
+    /// Not a guest any more (it left co-op, or the link is gone): everything, nothing stays held.
+    All,
+    /// A guest: the containers whose door out this is.
+    Doors(Vec<u32>),
+}
+
+/// What a frame returns of the held containers: everything once this player is no guest (`guest`);
+/// for a guest, those in line with what its game holds (`checked`, [`adopt`]) whose door out
+/// this is ([`settle`]; `indoors`: its game is in an interior).
+pub(super) fn back_due(held: &mut BTreeMap<u32, Held>, guest: bool, checked: &[u32], indoors: bool) -> Back {
+    if !guest {
+        held.clear();
+        return Back::All;
+    }
+    adopt(held, checked);
+    Back::Doors(settle(held, indoors))
+}
+
+/// The host's: where each guest in its place in the session was last heard, to tell when one
+/// comes into a place.
+#[derive(Debug, Default)]
+pub(super) struct Doors {
+    seen: BTreeMap<u8, Place>,
+}
+
+impl Doors {
+    /// The guests heard in an interior they were not heard in before, each with that interior
+    /// (`guests`: where each is heard now; `known`: the ids of the players the host has that
+    /// are in their place in the session; the others, gone or joining, are forgotten). The
+    /// first place a guest is heard in is a coming in too: a guest that joins, or drops and
+    /// joins again, standing in a place with a check is checked as one walking in.
+    pub fn entered(&mut self, guests: &[(u8, Place)], known: &[u8]) -> Vec<(u8, u32)> {
+        self.seen.retain(|id, _| known.contains(id));
+        let mut out = Vec::new();
+        for &(id, place) in guests {
+            let was = self.seen.insert(id, place);
+            let Place::Interior(cell) = place else { continue };
+            if was != Some(place) {
+                out.push((id, cell));
+            }
+        }
+        out
+    }
+}
+
+/// The host's verdict for a guest heard coming into a place with a weapon check ([`door`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Door {
+    /// The host's player is elsewhere: the guest hands over at the door.
+    HandOver,
+    /// The host's player is in that place: its check decides.
+    HostThere,
+    /// The host's player is on its way there (its travel is under way, or a script has put it
+    /// there and its game follows): its check decides.
+    HostComing,
+    /// The host's own place is not known (no player in its world yet): no check.
+    HostUnknown,
+}
+
+/// The host's verdict for a guest heard coming into the interior `cell`, which has a weapon
+/// check. `host`: where the host's own player is; `going`: where its travel is taking it
+/// (its loading screen is up), or where a script has just put it.
+pub(super) fn door(host: Option<Place>, going: Option<Place>, cell: u32) -> Door {
+    let there = Some(Place::Interior(cell));
+    if host == there {
+        Door::HostThere
+    } else if going == there {
+        Door::HostComing
+    } else if host.is_none() {
+        Door::HostUnknown
+    } else {
+        Door::HandOver
+    }
+}
+
+/// What the host says to a guest heard coming into a place with a weapon check, for one of
+/// the place's containers ([`door_call`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DoorCall {
+    /// The host's player is elsewhere: the guest hands over at the door.
+    Alone,
+    /// The host's player is there and its check took this guest with the party this frame
+    /// (the check itself, or its greeting still playing): nothing more is sent.
+    Party,
+    /// The host's player is there and handed over its own, its greeting over: the guest hands
+    /// over at the door too.
+    HostDisarmed,
+    /// The host's player is there and has not handed over (not asked yet, or it has its own
+    /// back): the guest keeps its own; the host's check, when it comes, takes everyone there.
+    HostArmed,
+    /// The host's player is on its way there: its check decides.
+    HostComing,
+    /// The host's own place is not known: no check.
+    HostUnknown,
+}
+
+impl DoorCall {
+    /// Whether the guest is sent the door's hand-over ([`nvf_coop::repl::Effect::DoorCheck`]).
+    pub fn sends(self) -> bool {
+        matches!(self, DoorCall::Alone | DoorCall::HostDisarmed)
+    }
+
+    /// The host's log line for it.
+    pub fn says(self) -> &'static str {
+        match self {
+            DoorCall::Alone => "the host elsewhere: it hands over at the door",
+            DoorCall::Party => "the host's greeting still plays: it answers with the party",
+            DoorCall::HostDisarmed => "the host is there and handed over its own: it hands over at the door too",
+            DoorCall::HostArmed => "the host is there and has not handed over: the host's check decides",
+            DoorCall::HostComing => "the host is on its way there: the host's check decides",
+            DoorCall::HostUnknown => "the host's own place is not known: no check at the door",
+        }
+    }
+}
+
+/// What the host says to a guest heard coming in, for one container of the place: `door`,
+/// where the host's player is ([`door`]); `host_checked`, whether the host's player handed
+/// over at that container and has not got its own back (`fnv_game::Game::coop_host_checked`:
+/// the game's own record, or a loaded save's container);
+/// `party_took`, whether the party's check reaches this guest for it this frame
+/// ([`Parties::check`], [`Parties::late`]).
+pub(super) fn door_call(door: Door, host_checked: bool, party_took: bool) -> DoorCall {
+    match door {
+        Door::HandOver => DoorCall::Alone,
+        Door::HostComing => DoorCall::HostComing,
+        Door::HostUnknown => DoorCall::HostUnknown,
+        Door::HostThere if party_took => DoorCall::Party,
+        Door::HostThere if host_checked => DoorCall::HostDisarmed,
+        Door::HostThere => DoorCall::HostArmed,
+    }
+}
+
+/// What a guest's game does with the host's door verdict ([`door_verdict`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Verdict {
+    /// Still in that place, nothing handed over there yet: its own weapons go to the container.
+    HandOver,
+    /// Not in that place any more (it went out again, or on): nothing is taken, so nothing
+    /// is held with no door out to pass.
+    Left,
+    /// That container holds its own already (the host's check reached it first, or the
+    /// verdict came twice): not taken twice.
+    Held,
+}
+
+/// What a guest's game does with the host's door verdict for the interior `cell`: `here`,
+/// the interior its game is in now; `held`, whether the check's container holds its own already.
+pub(super) fn door_verdict(here: Option<u32>, cell: u32, held: bool) -> Verdict {
+    if here != Some(cell) {
+        Verdict::Left
+    } else if held {
+        Verdict::Held
+    } else {
+        Verdict::HandOver
+    }
 }
 
 /// Whether the host's hand-over for a container the game holds from its own entry
-/// (`guest_casino`) is skipped: its own Sneak list stands. A container held from the host's
+/// (`guest_door`) is skipped: its own Sneak list stands. A container held from the host's
 /// earlier part (another type) is not: each part of a check applies.
 pub(super) fn skip_host_part(held: bool, from_host: bool) -> bool {
     held && !from_host
@@ -241,20 +431,31 @@ pub(super) fn not_guest_back(handed_off: bool, join_pending: bool, was_in_hosts_
 
 /// A real leave from a host's game: every checkpoint gives this player its own back (the
 /// add-on's gear the host's story handed it goes first), before anything saves the character
-/// ([`super::leave::guest_leaves`]) or the game plays on without the host.
-pub(super) fn check_out_on_leave(coop: &mut Coop, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState) {
+/// ([`super::leave::guest_leaves`]) or the game plays on without the host. Dead Money's strip
+/// and the add-on's gear stay when shared progression carries that quest state into the
+/// player's own world (`fnv_game::Game::coop_strip_kept_on_leave`): its own story gives them
+/// back at the way out. `first`: the leave itself, which says so once; the frames after it
+/// ask again and say only what they give back.
+pub(super) fn check_out_on_leave(coop: &mut Coop, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, first: bool) {
     coop.repl.held_typed.clear();
     coop.repl.host_held.clear();
     if rt.game.coop_checked.is_empty() && rt.game.coop_checkpoint_gear.is_empty() {
         return;
     }
-    let n = nvf_play::script::with_world(rt, sim, |rt| rt.game.coop_check_out_all());
-    info!("co-op: this player leaves the host's game: every checkpoint gives its own back: {n} item(s)");
+    let (n, kept) = nvf_play::script::with_world(rt, sim, |rt| rt.game.coop_check_out_on_leave());
+    if !kept {
+        info!("co-op: this player leaves the host's game: every checkpoint gives its own back: {n} item(s)");
+    } else if first || n > 0 {
+        info!("co-op: this player leaves the host's game with Dead Money's quest state shared: the strip and the add-on's gear stay for its own way out; the weapon checks give their own back: {n} item(s)");
+    }
 }
 
 /// A guest: the weapons its game handed over at a casino's container come back at the door
 /// out, when its game is outdoors again after being in (a member who leaves before the host
 /// does); all of them when this player left a host's game ([`not_guest_back`]).
+/// A game that is no guest waits while a load is being put back
+/// ([`nvf_play::save::PendingEngine`]): the strip rule reads the claimed stages that load
+/// replays.
 pub(super) fn guest_checkout(
     mut coop: ResMut<Coop>,
     loc: Option<Res<Location>>,
@@ -265,17 +466,19 @@ pub(super) fn guest_checkout(
 ) {
     let (Some(loc), Some(rt), Some(mut sim)) = (loc, script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim) else { return };
     if !coop.is_guest() {
+        // A load still being put back: its claimed stages are not replayed into this world
+        // yet (`nvf_play::save::replay_claims`, run as the engine part lands), so a guest's
+        // save from inside Dead Money's strip would read as one with no shared progression
+        // and give the strip back. Asked again once the load has landed.
+        if loading.is_some() {
+            return;
+        }
         let join_pending = matches!(coop.joining, nvf_play::lobby::Joining::Finding | nvf_play::lobby::Joining::Found);
         let was_in_hosts_game = solo.as_deref().is_some_and(|s| s.0.is_some());
         match not_guest_back(coop.handed_off, join_pending, was_in_hosts_game) {
             NotGuestBack::Nothing => {}
-            NotGuestBack::All => check_out_on_leave(&mut coop, rt, &mut sim),
+            NotGuestBack::All => check_out_on_leave(&mut coop, rt, &mut sim, false),
             NotGuestBack::Weapons => {
-                // A save still being put back: its claimed stages replay with the engine's
-                // part (`nvf_play::save`), and whether a strip is kept reads them.
-                if loading.is_some() {
-                    return;
-                }
                 coop.repl.held_typed.clear();
                 coop.repl.host_held.clear();
                 if rt.game.coop_checked.is_empty() {
@@ -302,17 +505,22 @@ pub(super) fn guest_checkout(
         }
         return;
     }
-    // Only weapon holds: Dead Money's strip containers give their own back (their story's).
+    // Only weapon holds: whole-gear strip containers give their own back.
     let checked: Vec<u32> = rt.game.coop_weapon_holds().into_iter().map(|c| c.0).collect();
     if checked.is_empty() && coop.repl.held_typed.is_empty() {
         return;
     }
-    adopt(&mut coop.repl.held_typed, &checked);
-    // Outdoors again after a hand-over made indoors: the door out.
-    for container in settle(&mut coop.repl.held_typed, loc.interior.is_some()) {
-        coop.repl.host_held.remove(&container);
-        let n = nvf_play::script::with_world(rt, &mut sim, |rt| rt.game.coop_check_out(FormId(container)));
-        info!("co-op: this player is outdoors again: the checkpoint {} gives its own back: {n} item(s)", FormId(container));
+    match back_due(&mut coop.repl.held_typed, true, &checked, loc.interior.is_some()) {
+        // A game that is no guest was answered above ([`not_guest_back`]).
+        Back::All => check_out_on_leave(&mut coop, rt, &mut sim, false),
+        // Outdoors again after being in with a hand-over: the door out.
+        Back::Doors(out) => {
+            for container in out {
+                coop.repl.host_held.remove(&container);
+                let n = nvf_play::script::with_world(rt, &mut sim, |rt| rt.game.coop_check_out(FormId(container)));
+                info!("co-op: this player is outdoors again: the checkpoint {} gives its own back: {n} item(s)", FormId(container));
+            }
+        }
     }
 }
 
@@ -340,22 +548,18 @@ pub(super) fn strip_opened(coop: Res<Coop>, mut opened: MessageReader<nvf_play::
     }
 }
 
-/// What [`guest_casino`] keeps between frames: the load order's weapon checks with the interior
-/// each applies in, and the interior this game was in last frame.
+/// What [`guest_door`] keeps between frames: the load order's weapon checks.
 #[derive(Default)]
 pub(super) struct Casinos {
-    checks: Option<Vec<(fnv_game::coop::WeaponCheck, u32)>>,
-    was: Option<u32>,
+    checks: Option<Vec<fnv_game::coop::WeaponCheck>>,
 }
 
-/// A guest entering a place with a weapon check on its own (the host's player elsewhere:
-/// [`entry_check_applies`]): its own game runs the check's hand-over on its own inventory, as the guard's
-/// result does for the host's player, and it gets them back at the door out ([`guest_checkout`]).
-/// The place is the interior the check's container stands in (the guard's, in the data). Each
-/// player that enters is checked, the first through or not; a hand-over already made (the host's
-/// check reached it first) is not made twice. With the host's player in the place, the guest is
-/// not disarmed for entering: the host's check, if it comes, hands over its own (the party).
-pub(super) fn guest_casino(
+/// A guest the host's verdict disarms at a door ([`nvf_coop::repl::Effect::DoorCheck`]: it came
+/// into a place with a weapon check, the host's player elsewhere or in and disarmed): its own game runs the check's
+/// hand-over on its own inventory, as the guard's result does for the host's player (its own
+/// Sneak picks the list), and it gets them back at its door out ([`guest_checkout`]). Only
+/// while this game is still in that place, and once ([`door_verdict`]).
+pub(super) fn guest_door(
     mut coop: ResMut<Coop>,
     loc: Option<Res<Location>>,
     mut script: Option<ResMut<ScriptState>>,
@@ -363,38 +567,36 @@ pub(super) fn guest_casino(
     mut st: Local<Casinos>,
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
 ) {
+    if coop.repl.door_verdicts.is_empty() {
+        return;
+    }
     if !coop.is_guest() {
+        coop.repl.door_verdicts.clear();
         return;
     }
     let (Some(loc), Some(rt), Some(mut sim)) = (loc, script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim) else { return };
-    if st.was == loc.interior {
-        return;
-    }
-    st.was = loc.interior;
-    let Some(cell) = loc.interior else { return };
-    if !entry_check_applies(coop.host_place.map(|(p, _)| p), cell) {
-        return;
-    }
     let checks = st.checks.get_or_insert_with(|| {
-        let found: Vec<(fnv_game::coop::WeaponCheck, u32)> = fnv_game::coop::weapon_checks_of(rt.game.data)
-            .into_iter()
-            .filter_map(|c| {
-                let cell = sim.refs.get(c.container)?.cell?;
-                (!sim.refs.cell_world.contains_key(&cell)).then_some((c, cell.0))
-            })
-            .collect();
-        info!("co-op: {} weapon check(s) in interiors found in the data", found.len());
+        let found = fnv_game::coop::weapon_checks_of(rt.game.data);
+        info!("co-op: {} weapon check(s) found in the data", found.len());
         found
     });
-    for (check, _) in checks.iter().filter(|(_, c)| *c == cell) {
-        if rt.game.coop_checked.contains_key(&check.container) {
-            continue;
-        }
-        let n = nvf_play::script::with_world(rt, &mut sim, |rt| rt.game.coop_weapon_check_in(check));
-        info!("co-op: this player enters a place with a weapon check ({}): {n} item(s) handed over, kept for it", check.container);
-        coop.repl.held_typed.insert(check.container.0, Held::Indoors);
-        if let Some(c) = corner.as_mut() {
-            c.push(fnv_util::words::tr("Your weapons are held until you leave.").into());
+    for (container, cell) in std::mem::take(&mut coop.repl.door_verdicts) {
+        let c = FormId(container);
+        match door_verdict(loc.interior, cell, rt.game.coop_checked.contains_key(&c)) {
+            Verdict::Left => info!("co-op: the host's door check for {c} in {} finds this player gone from there: nothing handed over", FormId(cell)),
+            Verdict::Held => info!("co-op: the host's door check for {c}: this player's own are held there already, nothing more"),
+            Verdict::HandOver => {
+                let Some(check) = checks.iter().find(|k| k.container == c) else {
+                    info!("co-op: the host's door check for {c}: no such weapon check in this game's data, nothing handed over");
+                    continue;
+                };
+                let n = nvf_play::script::with_world(rt, &mut sim, |rt| rt.game.coop_weapon_check_in(check));
+                info!("co-op: this player enters a place with a weapon check ({c}), on the host's verdict: {n} item(s) handed over, kept for it");
+                coop.repl.held_typed.insert(container, Held::Indoors);
+                if let Some(m) = corner.as_mut() {
+                    m.push(fnv_util::words::tr("Your weapons are held until you leave.").into());
+                }
+            }
         }
     }
 }
@@ -493,6 +695,77 @@ mod tests {
     }
 
     #[test]
+    fn a_late_guest_hands_over_at_the_door_when_the_host_inside_handed_over() {
+        let cell = 0x10;
+        let mut p = Parties::default();
+        // The host was checked alone, long ago, and is still in.
+        p.check(100.0, CASINO, BOX, 40, 0, (&[], &[]));
+        let now = 100.0 + PARTY_WINDOW + 60.0;
+        p.prune(now, &[1]);
+        let late = p.late(now, &[(1, CASINO)], &[]);
+        assert!(late.is_empty(), "the greeting is over: no party for it");
+        // The host's game says its player's weapons are at the container (its record of the
+        // check, or a loaded save's container holding them).
+        let call = door_call(door(Some(CASINO), None, cell), true, !late.is_empty());
+        assert_eq!(call, DoorCall::HostDisarmed);
+        assert!(call.sends());
+        // The guest's game: handed over once, back at its own door out; the host's later
+        // give-back names no member, and one that did reach it would not arm it inside.
+        assert_eq!(door_verdict(Some(cell), cell, false), Verdict::HandOver);
+        assert!(p.give_back(BOX).is_empty(), "no member: no give-back message");
+        assert!(!host_back_returns(Some(Held::Indoors)));
+        let mut held = BTreeMap::from([(BOX, Held::Indoors)]);
+        assert_eq!(back_due(&mut held, true, &[BOX], false), Back::Doors(vec![BOX]));
+    }
+
+    #[test]
+    fn a_guest_coming_in_while_the_greeting_plays_answers_with_the_party_and_gets_no_door_check() {
+        let cell = 0x10;
+        let mut p = Parties::default();
+        p.check(100.0, CASINO, BOX, 40, 0, (&[], &[]));
+        let late = p.late(105.0, &[(1, CASINO)], &[]);
+        assert_eq!(ids(&late), vec![1]);
+        let call = door_call(door(Some(CASINO), None, cell), true, !late.is_empty());
+        assert_eq!(call, DoorCall::Party);
+        assert!(!call.sends(), "one message, the party's");
+        // A member that went out (its own back at its door out) and comes in again while the
+        // greeting still plays is not taken by the party twice: the door takes it.
+        assert!(p.late(110.0, &[(1, CASINO)], &[]).is_empty());
+        assert_eq!(door_call(door(Some(CASINO), None, cell), true, false), DoorCall::HostDisarmed);
+    }
+
+    #[test]
+    fn a_guest_in_before_the_host_answers_keeps_its_own_until_the_answer_takes_it() {
+        let cell = 0x10;
+        let mut p = Parties::default();
+        // The host is in, the greeter not answered: no check made yet.
+        let call = door_call(door(Some(CASINO), None, cell), false, false);
+        assert_eq!(call, DoorCall::HostArmed);
+        assert!(!call.sends());
+        // The answer, minutes later: everyone in the place, however long it has been there.
+        assert_eq!(ids(&p.check(500.0, CASINO, BOX, 40, 0, (&[(1, CASINO), (2, STREET)], &[]))), vec![1]);
+    }
+
+    #[test]
+    fn a_guest_coming_in_to_a_host_that_is_not_disarmed_gets_no_door_check() {
+        let cell = 0x10;
+        // Never checked, its own given back while still in, or a save loaded with the host
+        // inside and its weapons on it: the host's game says not checked.
+        let call = door_call(door(Some(CASINO), None, cell), false, false);
+        assert_eq!(call, DoorCall::HostArmed);
+        assert!(!call.sends());
+        // A save loaded with the host outside: the alone case by where the host is, whatever
+        // a container holds.
+        assert_eq!(door_call(door(Some(STREET), None, cell), false, false), DoorCall::Alone);
+        // A save loaded with the host inside and disarmed: checked, read from the container.
+        assert!(door_call(door(Some(CASINO), None, cell), true, false).sends());
+        // The host elsewhere is the alone case whatever its checks; on its way, its check decides.
+        assert!(door_call(Door::HandOver, false, false).sends());
+        assert!(!door_call(Door::HostComing, true, false).sends());
+        assert!(!door_call(Door::HostUnknown, true, false).sends());
+    }
+
+    #[test]
     fn the_whole_gear_strip_takes_only_the_guests_sharing_progress_with_the_host() {
         let mut p = Parties::default();
         // Players 1 and 3 with the host in the bunker, 1 sharing quest progress; 2 elsewhere.
@@ -551,11 +824,171 @@ mod tests {
     }
 
     #[test]
-    fn the_guest_is_not_disarmed_for_entering_with_the_host_there() {
+    fn the_host_leaving_does_not_arm_a_guest_still_inside_its_own_door_out_does() {
+        // Handed over with the party, in the casino.
+        let mut held = BTreeMap::from([(BOX, Held::Fresh)]);
+        assert_eq!(back_due(&mut held, true, &[BOX], true), Back::Doors(vec![]));
+        assert_eq!(held[&BOX], Held::Indoors);
+        // The host walks out: its give-back reaches this game, still inside.
+        assert!(!host_back_returns(held.get(&BOX).copied()), "the casino keeps them until this player leaves");
+        assert_eq!(back_due(&mut held, true, &[BOX], true), Back::Doors(vec![]), "still inside: still held");
+        assert_eq!(held[&BOX], Held::Indoors);
+        // This player walks out: back, once.
+        assert_eq!(back_due(&mut held, true, &[BOX], false), Back::Doors(vec![BOX]));
+        assert!(held.is_empty());
+        assert_eq!(back_due(&mut held, true, &[], false), Back::Doors(vec![]), "once");
+    }
+
+    #[test]
+    fn a_guest_leaving_with_the_host_gets_its_own_at_the_door_out_once() {
+        // The host's give-back comes while this game still travels out (its place still the
+        // casino): not returned by it, then by the door out.
+        let mut held = BTreeMap::from([(BOX, Held::Indoors)]);
+        assert!(!host_back_returns(held.get(&BOX).copied()));
+        assert_eq!(back_due(&mut held, true, &[BOX], false), Back::Doors(vec![BOX]));
+        assert_eq!(back_due(&mut held, true, &[], false), Back::Doors(vec![]), "not twice");
+        // The other order: out first (the door out returned them), the give-back after it finds
+        // no hold of this game's and returns what the game still holds there: nothing.
+        let mut held = BTreeMap::from([(BOX, Held::Indoors)]);
+        assert_eq!(back_due(&mut held, true, &[BOX], false), Back::Doors(vec![BOX]));
+        assert!(host_back_returns(held.get(&BOX).copied()));
+        assert!(held.is_empty());
+    }
+
+    #[test]
+    fn a_hand_over_that_came_outdoors_comes_back_with_the_hosts_give_back() {
+        let mut held = BTreeMap::from([(BOX, Held::Fresh)]);
+        assert!(host_back_returns(held.get(&BOX).copied()), "check and give-back in one frame");
+        assert_eq!(back_due(&mut held, true, &[BOX], false), Back::Doors(vec![]));
+        assert!(host_back_returns(held.get(&BOX).copied()), "never in: no door out to pass");
+        assert!(host_back_returns(None), "no weapon hold of this game's (Dead Money's strip): its story's give-back");
+    }
+
+    #[test]
+    fn a_player_that_is_no_guest_any_more_gets_everything_back_at_once() {
+        // Inside, the host gone or the link lost: nothing waits for a door.
+        let mut held = BTreeMap::from([(BOX, Held::Indoors), (BOX + 1, Held::Outdoors), (BOX + 2, Held::Fresh)]);
+        assert_eq!(back_due(&mut held, false, &[], true), Back::All);
+        assert!(held.is_empty(), "nothing stays held");
+        assert_eq!(back_due(&mut held, false, &[], false), Back::All);
+    }
+
+    #[test]
+    fn the_host_hears_a_guest_come_into_an_interior_once() {
+        let mut d = Doors::default();
+        assert!(d.entered(&[(1, STREET)], &[1]).is_empty(), "first heard outdoors: no door");
+        assert_eq!(d.entered(&[(1, CASINO), (2, STREET)], &[1, 2]), vec![(1, 0x10)]);
+        assert!(d.entered(&[(1, CASINO), (2, STREET)], &[1, 2]).is_empty(), "once");
+        // Out and in again is a coming in again.
+        assert!(d.entered(&[(1, STREET)], &[1, 2]).is_empty(), "out: no door check outdoors");
+        assert_eq!(d.entered(&[(1, CASINO)], &[1, 2]), vec![(1, 0x10)]);
+    }
+
+    #[test]
+    fn the_first_place_a_guest_is_heard_in_is_a_coming_in() {
         let cell = 0x10;
-        assert!(entry_check_applies(Some(STREET), cell));
-        assert!(!entry_check_applies(None, cell), "just joined: the host's place is not known yet");
-        assert!(!entry_check_applies(Some(CASINO), cell));
+        // Joined (or dropped and joined again) standing in the casino: an entry, by the same rule.
+        let mut d = Doors::default();
+        assert_eq!(d.entered(&[(1, CASINO)], &[1]), vec![(1, cell)]);
+        assert!(door_call(door(Some(STREET), None, cell), false, false).sends(), "the host elsewhere: it hands over");
+        assert!(door_call(door(Some(CASINO), None, cell), true, false).sends(), "the host there and disarmed: it hands over");
+        assert!(!door_call(door(Some(CASINO), None, cell), false, false).sends(), "the host there, not checked: nothing");
+        // While it is joining it is not heard (its place is its own save's); gone or joining
+        // again it is forgotten, and its first place after that is a coming in again.
+        assert!(d.entered(&[], &[]).is_empty());
+        assert_eq!(d.entered(&[(1, CASINO)], &[1]), vec![(1, cell)]);
+        // First heard outdoors: nothing; in an interior, the caller finds whether it has a check
+        // (one without has no container, and nothing is sent).
+        let mut d = Doors::default();
+        assert!(d.entered(&[(2, STREET)], &[2]).is_empty());
+        assert_eq!(d.entered(&[(3, Place::Interior(0x11))], &[2, 3]), vec![(3, 0x11)]);
+        // A guest whose own are held there already (its save holds them, or it kept its link
+        // through the host's load) takes nothing more.
+        assert_eq!(door_verdict(Some(cell), cell, true), Verdict::Held);
+        assert_eq!(door_verdict(Some(cell), cell, false), Verdict::HandOver);
+    }
+
+    #[test]
+    fn a_guest_the_hosts_travel_brings_in_is_not_checked_at_the_door_and_answers_with_the_host() {
+        let cell = 0x10;
+        // A script moved the host into the casino and the guest went along. The guest is heard
+        // there once its loading screen is down; the host's own game is there.
+        let mut d = Doors::default();
+        d.entered(&[(1, STREET)], &[1]);
+        assert_eq!(d.entered(&[(1, CASINO)], &[1]), vec![(1, cell)]);
+        assert_eq!(door(Some(CASINO), Some(CASINO), cell), Door::HostThere);
+        // The script has put the host's player there, its game's travel not yet gone out.
+        assert_eq!(door(Some(STREET), Some(CASINO), cell), Door::HostComing);
+        // Nothing was taken at the door: the host's check takes the guest's own.
+        let mut p = Parties::default();
+        assert_eq!(ids(&p.check(100.0, CASINO, BOX, 40, 0, (&[(1, CASINO)], &[]))), vec![1]);
+        assert!(!skip_host_part(false, false), "not held from the door: the host's check applies");
+    }
+
+    #[test]
+    fn a_guest_walking_in_behind_a_host_still_behind_its_loading_screen_is_not_checked_at_the_door() {
+        let cell = 0x10;
+        // The host went through the door first; its loading screen is up and its state still
+        // says the street to the guests. Its own game knows better: its travel has gone out
+        // (its place is the casino), or waits for the screen (it is going there).
+        assert_eq!(door(Some(CASINO), Some(CASINO), cell), Door::HostThere);
+        assert_eq!(door(Some(STREET), Some(CASINO), cell), Door::HostComing);
+        // The screen down: there, no travel.
+        assert_eq!(door(Some(CASINO), None, cell), Door::HostThere);
+    }
+
+    #[test]
+    fn a_guest_coming_in_alone_hands_over_at_the_door_on_the_hosts_verdict() {
+        let cell = 0x10;
+        assert_eq!(door(Some(STREET), None, cell), Door::HandOver, "the host elsewhere, standing still");
+        assert_eq!(door(Some(STREET), Some(Place::Interior(0x11)), cell), Door::HandOver, "the host on its way to another place");
+        assert_eq!(door(Some(Place::Interior(0x11)), Some(STREET), cell), Door::HandOver);
+        assert_eq!(door(None, None, cell), Door::HostUnknown, "no player in the host's world yet");
+        // The guest, still in the place: its own go to the container, once.
+        assert_eq!(door_verdict(Some(cell), cell, false), Verdict::HandOver);
+        assert_eq!(door_verdict(Some(cell), cell, true), Verdict::Held, "the verdict again: not taken twice");
+        // The host comes in later and is checked: the guest's own hand-over stands.
+        assert!(skip_host_part(true, false));
+    }
+
+    #[test]
+    fn a_guest_coming_in_where_the_host_is_is_not_checked_at_the_door() {
+        let cell = 0x10;
+        assert_eq!(door(Some(CASINO), None, cell), Door::HostThere);
+        assert_eq!(door(Some(CASINO), Some(STREET), cell), Door::HostThere, "the host about to leave is still there");
+        // Not checked itself: no door check for the guest.
+        assert_eq!(door_call(door(Some(CASINO), None, cell), false, false), DoorCall::HostArmed);
+    }
+
+    #[test]
+    fn a_verdict_that_comes_after_the_guest_left_takes_nothing_and_leaves_nothing_stuck() {
+        let cell = 0x10;
+        // Out again before the verdict came, or on into another interior: nothing is taken.
+        assert_eq!(door_verdict(None, cell, false), Verdict::Left);
+        assert_eq!(door_verdict(Some(0x11), cell, false), Verdict::Left);
+        assert_eq!(door_verdict(None, cell, true), Verdict::Left);
+        // On its way out, its game still in the place: handed over, and the door out returns it, once.
+        assert_eq!(door_verdict(Some(cell), cell, false), Verdict::HandOver);
+        let mut held = BTreeMap::from([(BOX, Held::Indoors)]);
+        assert_eq!(back_due(&mut held, true, &[BOX], false), Back::Doors(vec![BOX]));
+        assert_eq!(back_due(&mut held, true, &[], false), Back::Doors(vec![]), "not twice");
+        // A verdict heard again after that finds it gone: nothing taken outdoors.
+        assert_eq!(door_verdict(None, cell, false), Verdict::Left);
+    }
+
+    #[test]
+    fn a_guest_disarmed_at_the_door_stays_so_when_the_host_leaves_and_gets_its_own_at_its_door_out() {
+        // Disarmed at the door on the host's verdict; the host came in after it, was checked and left.
+        let mut held = BTreeMap::from([(BOX, Held::Indoors)]);
+        assert!(skip_host_part(true, false), "the host's check does not take again");
+        assert!(!host_back_returns(held.get(&BOX).copied()), "the host's give-back does not arm it inside");
+        assert_eq!(back_due(&mut held, true, &[BOX], true), Back::Doors(vec![]));
+        assert_eq!(back_due(&mut held, true, &[BOX], false), Back::Doors(vec![BOX]), "its own door out");
+        assert!(held.is_empty());
+        // Or it stops being a guest while disarmed: everything back at once.
+        let mut held = BTreeMap::from([(BOX, Held::Indoors)]);
+        assert_eq!(back_due(&mut held, false, &[], true), Back::All);
+        assert!(held.is_empty());
     }
 
     #[test]

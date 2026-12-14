@@ -576,6 +576,86 @@ fn dead_moneys_gear_stays_in_the_sierra_madre() {
     assert_eq!(held(&mut leaver, collar), 0, "left: the add-on's collar stays in the add-on");
     assert_eq!(held(&mut leaver, pistol), 1, "left: the guest's own pistol is back");
     assert!(leaver.coop_checked.is_empty(), "left: nothing is held any more");
+
+    // The leave itself asks the same rule as the solo load. No claim of the bunker quest:
+    // everything comes back, as above.
+    let mut plain = Game::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
+    assert!(!plain.coop_strip_kept_on_leave(), "leave, nothing shared: not kept");
+    let (n, kept) = plain.coop_check_out_on_leave();
+    assert!(n > 0 && !kept, "leave, nothing shared: everything back");
+    assert_eq!(held(&mut plain, pistol), 1, "leave, nothing shared: the pistol is back");
+    assert_eq!(held(&mut plain, collar), 0, "leave, nothing shared: the collar stays in the add-on");
+    // Shared progression that claimed the bunker stage (replayed in its own world after the
+    // leave): the strip and the collar stay for its own way out [design, owner 2026-12-09].
+    let mut sharer = Game::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
+    sharer.player.claims.stages.entry(mq01).or_default().push(fnv_game::coop_joint::ClaimedStage { stage: 5, line: None });
+    assert!(sharer.coop_strip_kept_on_leave(), "leave, bunker stage claimed: kept");
+    let (n, kept) = sharer.coop_check_out_on_leave();
+    assert!(n == 0 && kept, "leave, bunker stage claimed: nothing comes back (no weapon check held anything)");
+    assert_eq!(held(&mut sharer, pistol), 0, "leave, bunker stage claimed: the pistol stays in the checkpoint");
+    assert!(held(&mut sharer, collar) > 0, "leave, bunker stage claimed: the collar stays on");
+    assert!(sharer.coop_checked.contains_key(&DM_CHECKPOINT), "leave, bunker stage claimed: the checkpoint still holds its items");
+    // A claim of the way out too: its own world is past it after the replay, so everything comes back.
+    sharer.player.claims.done.entry(way_out).or_default().insert(100);
+    assert!(!sharer.coop_strip_kept_on_leave(), "leave, way out claimed too: not kept");
+
+    // The leaving save of a sharer, loaded in its own world: the claimed bunker stage is
+    // replayed with where the original has the player at that stage, the Villa's start
+    // marker (REFR 0x0100527B, `player.MoveTo DLC01StartMarker` in SCPT 0x01010AF0), collared.
+    let mut arrives = Game::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
+    arrives.player.claims.stages.entry(mq01).or_default().push(fnv_game::coop_joint::ClaimedStage { stage: 5, line: None });
+    arrives.player.claims.order.push(mq01);
+    let (_, kept) = arrives.coop_check_out_on_leave();
+    assert!(kept, "arrives: the leave keeps the strip");
+    arrives.quests.remove(&mq01);
+    let start = l.data.by_edid("DLC01StartMarker").expect("Dead Money's arrival marker");
+    assert_eq!(start, FormId(0x0100_527B));
+    let (marker_cell, marker_pos) = arrives.world.get(start).map(|m| (m.cell, m.pos)).expect("the marker is placed");
+    arrives.replay_claims();
+    assert!(arrives.quests.get(&mq01).is_some_and(|q| q.stages_done.contains(&5)), "arrives: the bunker stage is replayed");
+    let at = arrives.world.peek(FormId::PLAYER_REF).map(|p| (p.cell, p.pos)).expect("the player");
+    assert_eq!(at.1, marker_pos, "arrives: the player stands at the add-on's start marker");
+    assert!(at.0.is_some() && marker_cell.is_some(), "arrives: in the Villa's cell");
+    assert!(held(&mut arrives, collar) > 0, "arrives: collared");
+    assert_eq!(held(&mut arrives, pistol), 0, "arrives: its own pistol is still held for the way out");
+    // Nothing shared: the replay moves nobody.
+    let mut stays = Game::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
+    let before = stays.world.get(FormId::PLAYER_REF).map(|p| (p.cell, p.pos)).ok();
+    stays.replay_claims();
+    assert_eq!(stays.world.get(FormId::PLAYER_REF).map(|p| (p.cell, p.pos)).ok(), before, "nothing shared: the player stays where its own game was");
+
+    // A sharer that was elsewhere while its host set the bunker stage: its own world gets
+    // the stage replayed with the item lines muted, and they are owed. Its own trip to the
+    // fountain (SCPT 0x010118E3: `SetStage NVDLC01MQ01 5`) hands them out there, once.
+    let holorifle = l.data.by_edid("NVDLC01WeapHolorifle").expect("the holorifle");
+    let cells = l.data.by_edid("AmmoMicroFusionCellBulk").expect("its cells");
+    let drained = l.data.by_edid("DrainedMicrofusionCell").expect("the drained cells");
+    let mut away = game(&l);
+    away.player.claims.stages.entry(mq01).or_default().push(fnv_game::coop_joint::ClaimedStage { stage: 5, line: None });
+    away.player.claims.order.push(mq01);
+    let before = away.world.get(FormId::PLAYER_REF).map(|p| (p.cell, p.pos)).ok();
+    away.replay_claims();
+    assert_eq!(away.world.get(FormId::PLAYER_REF).map(|p| (p.cell, p.pos)).ok(), before, "away: no strip held, so nobody is moved");
+    assert_eq!(held(&mut away, collar), 0, "away: the replay gives no collar");
+    let owed = away.player.claims.owed.get(&mq01).and_then(|o| o.get(&5)).cloned().unwrap_or_default();
+    assert_eq!(owed.iter().filter(|o| !matches!(o, fnv_game::coop_joint::OwedLine::Equip { .. })).count(), 5, "away: five item lines owed: {owed:?}");
+    assert_eq!(owed.iter().filter(|o| matches!(o, fnv_game::coop_joint::OwedLine::Equip { .. })).count(), 3, "away: three equips owed: {owed:?}");
+    assert!(!away.set_stage(mq01, 5), "away: the stage is already done");
+    for (item, n, what) in [(collar, 1, "collar"), (jumpsuit, 1, "jumpsuit"), (holorifle, 1, "holorifle"), (cells, 25, "cells"), (drained, 50, "drained cells")] {
+        assert_eq!(held(&mut away, item), n, "away: the fountain's SetStage hands out the {what}");
+    }
+    assert!(away.player.claims.owed.is_empty(), "away: paid and cleared");
+    assert!(!away.set_stage(mq01, 5), "away: set again");
+    assert_eq!(held(&mut away, collar), 1, "away: never given twice");
+    assert_eq!(held(&mut away, cells), 25, "away: never given twice (cells)");
+    // Given live in the host's game: the replay owes nothing.
+    let mut live = game(&l);
+    live.player.claims.stages.entry(mq01).or_default().push(fnv_game::coop_joint::ClaimedStage { stage: 5, line: None });
+    live.player.claims.given.entry(mq01).or_default().insert(5);
+    live.replay_claims();
+    assert!(live.player.claims.owed.is_empty(), "given live: nothing owed");
+    // Kept through the leave (above): the arrival cleared what the replay noted.
+    assert!(arrives.player.claims.owed.is_empty(), "arrives: strip and gear kept, nothing owed");
 }
 
 /// The Hidden Valley bunker's strip (bug 217): its container is found from the scripts, a

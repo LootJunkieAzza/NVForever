@@ -572,6 +572,9 @@ fn bounded(ok: bool) -> Result<Option<LastState>, Reason> {
     }
 }
 
+/// The [`PlayerState::more`] bits this protocol has; a state with any other is refused.
+const KNOWN_MORE: u8 = more_flag::SWIMMING | more_flag::COMBAT | more_flag::NO_TRAVEL | more_flag::IN_MENU | more_flag::MELTDOWN | more_flag::JOINING;
+
 /// Finite, within the world, the angles wrapped, the worn list within its bound.
 fn state_bounds(s: &mut PlayerState) -> Result<(), Reason> {
     if !s.feet.iter().chain([&s.yaw, &s.pitch, &s.emote.t]).all(|v| v.is_finite()) {
@@ -582,8 +585,7 @@ fn state_bounds(s: &mut PlayerState) -> Result<(), Reason> {
         return Err(Reason::Bounds);
     }
     // The small enumerations and bit sets stay within what the protocol defines.
-    let known_more = more_flag::SWIMMING | more_flag::COMBAT | more_flag::NO_TRAVEL | more_flag::IN_MENU | more_flag::MELTDOWN;
-    if s.pipboy > 2 || s.attack_kind > attack::POWER_RIGHT || s.emote.phase > emote::ONCE || !(0.0..=EMOTE_T_MAX).contains(&s.emote.t) || s.more & !known_more != 0 {
+    if s.pipboy > 2 || s.attack_kind > attack::POWER_RIGHT || s.emote.phase > emote::ONCE || !(0.0..=EMOTE_T_MAX).contains(&s.emote.t) || s.more & !KNOWN_MORE != 0 {
         return Err(Reason::Bounds);
     }
     if s.has(flag::LIGHT) {
@@ -821,11 +823,13 @@ mod tests {
             PlayerState { emote: EmoteState { phase: emote::ONCE + 1, ..EmoteState::default() }, ..at(0.0, 0.0) },
             PlayerState { emote: EmoteState { t: -1.0, ..EmoteState::default() }, ..at(0.0, 0.0) },
             PlayerState { emote: EmoteState { t: EMOTE_T_MAX + 1.0, ..EmoteState::default() }, ..at(0.0, 0.0) },
-            PlayerState { more: 0x20, ..at(0.0, 0.0) },
-            PlayerState { more: 0x80, ..at(0.0, 0.0) },
         ];
         for s in bad {
             assert_eq!(check(&mut g, &mut state(s), now), refused(Reason::Bounds), "{s:?}");
+        }
+        // Every state bit the protocol does not have (none, once all eight are in use).
+        for bit in (0..8).map(|i| 1u8 << i).filter(|bit| KNOWN_MORE & bit == 0) {
+            assert_eq!(check(&mut g, &mut state(PlayerState { more: bit, ..at(0.0, 0.0) }), now), refused(Reason::Bounds), "more bit {bit:#04x}");
         }
         let good = PlayerState { pipboy: 2, attack_kind: attack::POWER_RIGHT, emote: EmoteState { phase: emote::ONCE, t: EMOTE_T_MAX, ..EmoteState::default() }, more: 31, ..at(0.0, 0.0) };
         assert_eq!(check(&mut g, &mut state(good), now), Verdict::Accept);
@@ -901,7 +905,14 @@ mod tests {
         let mut s = PlayerState::at(Place::Exterior(0xA001), [0.0, 0.0, 100.0], 0.5);
         s.more = more_flag::MELTDOWN | more_flag::SWIMMING;
         assert!(state_bounds(&mut s).is_ok());
-        s.more = 0x80;
+        s.more = more_flag::JOINING;
+        assert!(state_bounds(&mut s).is_ok(), "a joining guest's state is heard");
+        // The lowest bit the protocol does not have; with all eight in use there is none to refuse.
+        let unknown = !KNOWN_MORE;
+        if unknown == 0 {
+            return;
+        }
+        s.more = unknown.isolate_lowest_one();
         assert_eq!(state_bounds(&mut s), Err(Reason::Bounds));
     }
 

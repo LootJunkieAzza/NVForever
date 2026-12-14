@@ -2342,7 +2342,8 @@ pub struct Game<'a> {
     /// given back). Taken by the engine each frame.
     pub coop_checkpoints: Vec<(FormId, i32, Option<FormId>, bool)>,
     /// The host's: the containers a checkpoint put the player's items in, until they are
-    /// given back.
+    /// given back. Not kept in a save: a loaded one's is read from the container
+    /// (`Game::coop_host_checked`).
     pub coop_checkpoint_holds: BTreeSet<FormId>,
     /// A guest's: what each checkpoint holds of this player's, by container, until the
     /// host gets its own back (design: guests kept their guns in the
@@ -4184,8 +4185,15 @@ impl<'a> Game<'a> {
             return false;
         };
         if self.quest(q).stages_done.contains(&stage) && !def.repeated_stages() {
+            // Co-op: what a replay of this stage muted is handed out here, at the
+            // original's own hand-out point (`Game::coop_pay_owed`).
+            self.coop_pay_owed(q, stage);
             self.emit(EventKind::StageIgnored { quest: q, stage, reason: "already_done" });
             return false;
+        }
+        // The stage's script runs (again): its own lines give what a replay owed.
+        if !self.coop_replaying {
+            self.coop_forget_owed(q, stage);
         }
         if !self.quest(q).completed {
             self.start_quest(q);
