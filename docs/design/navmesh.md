@@ -48,6 +48,17 @@ Depends on `fnv-esm` and `fnv-world` only.
    3, others 1 (engine choice). Edges between two outline vertices narrower than the
    clearance are closed. Options close ledges (default), "No Large Creatures" triangles
    (for large creatures) and triangles steeper than a mover can climb (`max_slope_deg`).
+   Once a search has expanded 512 triangles, a small backwards search (at most 64
+   triangles) decides a goal on a small island before A* spends more; after 10,000
+   triangles a second one (at most 4,096) covers larger enclosed pockets. Both walk the
+   graph backwards from the goal: reciprocal edges, one-way links (`links_into`), and open
+   doors, and stop at once when the goal's whole region cannot reach the start (#2870).
+   Before the safe-drop retry (#2532) searches anything, the walkable areas joined by
+   every downward ledge link and every door (any height, lock or state: more than any
+   search may take) are walked from the start's area; a goal whose area they do not reach
+   is unreachable with nothing searched [design, #3273: `crate::reach`]. The links are
+   built on first use and dropped whenever the areas are labelled again. It stood in for
+   400,000-triangle searches of about 95 ms [observed 2026-11-21, issue #3273, soak lap].
 3. **Across areas** (other spaces, or islands of the same space): the **door route**
    first, a Dijkstra over doors between walkable areas, costed by straight lines between
    doors plus a door cost (256 units). This is the "can it get there?" answer

@@ -126,12 +126,47 @@ is not covered: the frames show no weapon.
   gripping hand came to the eye's depth (Trail Carbine 0.35 units ahead, Cowboy
   Repeater −1.6; Varmint Rifle 14.8) [observed: the motion trace, 2026-11-17] and the
   right forearm, reaching back past the camera, filled the bottom of the view (the
-  owner's video). The node goes on along the line of sight until the right hand is 12
+  owner's video). The node goes on along the line of sight until the right hand is 3
   units ahead of the eye (`iron_sights::eye_relief`, measured while the gun is only
   held, not while a lever is worked); the sights stay on the eye's line [design].
+  (12 units until 2026-11-30.) Down the sights the arms rig zooms with the view: drawn
+  as at the unzoomed view, the share of the way the sights are up, so the gun is
+  magnified as the world is and the hand and forearm leave the frame [design: the owner,
+  2026-11-30, a screenshot of the original's Cowboy Repeater down its sights, the rear
+  sight ring about two fifths of the view's height with the front post inside, no hand;
+  this section's "both points of view zoom" hypothesis]. Not with a 3D scope.
   Only weapons whose model has the node; the others keep the original aim
   [design: the owner, 2026-10-20, "check its nif for the sight node"]. The crosshair is
   hidden while the sights come up [design: the owner, 2026-10-20]. The switch is on the
   settings page's Gameplay tab.
 - Built in `engine/nvforever/src/iron_sights.rs`; smoke scenarios `true-iron-sights`,
   `true-iron-sights-laser`.
+
+## 5. VATS camera shots (CAMS)
+
+**Flags.** The CAMS DATA flags are, by bit [documented: xEdit wbDefinitionsFNV.pas CAMS;
+`fnv_game::camera_paths`]: 0x01 Position Follows Location, 0x02 Rotation Follows Target,
+0x04 Don't Follow Bone, 0x08 First Person Camera, 0x10 No Tracer, 0x20 Start At Time Zero.
+The CameraShot dialog describes each one [documented: GECK wiki CameraShot]:
+
+- **Don't Follow Bone**: the camera stops following the attacker's weapon bone and uses
+  the actor's centre (Bip01) instead. NVForever keeps the shot on the actor's centre and
+  drops the rise to the hit part's bone, while Position Follows Location and Rotation
+  Follows Target still apply [design: #6909; which point the original follows when the
+  flag is clear is not observed].
+- **First Person Camera**: the shot ignores the path's NIF and uses the first-person
+  view.
+- **No Tracer**: bullets seen through the shot have no tracers. NVForever hides the
+  ballistic tracer while such a shot plays [design: #6909].
+- **Start At Time Zero**: the camera animation starts at the beginning of its sequence.
+  Without the flag, NVForever starts at the controller's start time [hypothesis: the
+  page says only what the flag forces].
+
+**Field of view of a shot's model.** A shot's model (`meshes\vatscameras\…`) carries an
+`NiCamera` whose frustum gives a horizontal angle of 2·atan(right / near) [documented:
+nif.xml NiCamera, its frustum fields (`schemas/nif/scene.json` NiCamera); observed:
+`simplefronthitl03.nif` and `snipercamhit01.nif`, right 0.767 at near 1, 75°]
+(`nvf_assets::camera_shot`). NVForever reads that angle like the FOV setting: the
+horizontal angle of a 4:3 view, the vertical angle kept at other aspects ("Hor+", §3)
+[hypothesis: the observed 75° equals the default FOV setting, which §3 measured as 4:3
+horizontal]. It holds the angle to 15–120° [design: #6909].

@@ -1,7 +1,7 @@
-//! Clean-room offline `.fos` -> `.nvfsave` save converter (docs/design/save-load.md,
+//! Clean-room `.fos` -> `.nvfsave` save converter (docs/design/save-load.md,
 //! docs/spec-notes/save-files.md).
 //!
-//! The NVForever runtime never reads or writes `.fos` files directly. This module builds a
+//! Used by the in-game import actions and the offline CLI. This module builds a
 //! real Layer 4 [`fnv_sim::World`] + Layer 5 [`Game`] from the loaded plugin order and the
 //! documented/observed state decoded by [`fnv_save::fos`], validates the resulting
 //! [`GameSnapshot`], and emits a standard `NVFSAVE\0` v1 header, optional PNG thumbnail,
@@ -12,6 +12,7 @@ use crate::actor_values::{CARRY_WEIGHT, HEALTH, LIMB_CONDITIONS, SPECIALS};
 use crate::aid::{grows as av_grows, ChangeKind, RAD_LEVEL, USAGE_MONITOR};
 use crate::chargen::Look;
 use crate::game::{ActiveEffect, Game, GameConfig, GameSnapshot, InstKey};
+use crate::nvse_jip10::ADDED_VAR_BASE;
 use crate::GameData;
 use fnv_save::fos::{
     Fos, FosCreatedActor, FosItem, FosItemEntry, FosScriptVars, VarValue, FORM_DEAD, FORM_DELETED,
@@ -20,8 +21,11 @@ use fnv_save::fos::{
     TYPE_CHAL, TYPE_CLAS, TYPE_CREA, TYPE_ECZN, TYPE_FACT, TYPE_FLST, TYPE_INFO, TYPE_LVLI,
     TYPE_MISC, TYPE_NOTE, TYPE_NPC, TYPE_PGRE, TYPE_QUST, TYPE_REFR, TYPE_REPU, TYPE_TACT,
 };
+use fnv_save::nvse::{
+    format_tag, JipAddedVarVal, JipVal, NvseArrayKey, NvseArrayKind, NvseArrayVal, NvseCosave,
+};
 use fnv_save::{EngineSnapshot, Place, PluginEntry, PluginRemap, SaveBody, SaveHeader, SaveKind};
-use fnv_script::vm::Value;
+use fnv_script::vm::{ArrayKind, Value, XArray, XKey, XVal};
 use fnv_sim::forms::{ItemKind, LeveledEntry, SPECIAL};
 use fnv_sim::inventory::{Extra, Pick};
 use fnv_sim::world::LockState;
@@ -103,12 +107,28 @@ impl FosSummary {
     }
 }
 
+/// Structured summary of an adjacent `.nvse` co-save when inspected alongside a `.fos`
+/// (`docs/spec-notes/nvse-cosaves.md`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CosaveInspectSummary {
+    pub format_version: u32,
+    pub nvse_version: String,
+    pub runtime_version: String,
+    pub plugin_count: u32,
+    pub mods: Vec<String>,
+    pub decoded_counts: BTreeMap<String, usize>,
+    pub parse_errors: BTreeMap<String, usize>,
+    pub unknown_chunks: Vec<String>,
+}
+
 /// Structured offline inspection report for `fnvtool save inspect-fos`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FosInspectReport {
     pub schema: String,
     pub source: FosSummary,
     pub cosave_present: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cosave: Option<CosaveInspectSummary>,
     pub global_tables: Vec<(u32, usize)>,
     pub changed_by_kind: BTreeMap<String, usize>,
     pub decoded_counts: BTreeMap<String, usize>,
@@ -120,6 +140,10 @@ pub struct FosInspectReport {
     pub player_tag_skill_count: usize,
     pub player_av_parsed: bool,
     pub player_inventory_items: Option<usize>,
+    /// Why the player's inventory (and the perks after it) was not read, when it was not
+    /// (#6235).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_inventory_error: Option<String>,
 }
 
 /// Structured conversion summary emitted alongside the `.nvfsave`.
@@ -129,6 +153,8 @@ pub struct ConversionReport {
     pub source: FosSummary,
     pub missing_plugins: Vec<String>,
     pub cosave_ignored: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cosave_imported: bool,
     pub converted: BTreeMap<String, usize>,
     /// Counts of converted fields whose `.fos` decoding or `.nvfsave` mapping relies on
     /// `[hypothesis]` readings in `docs/spec-notes/save-files.md` (§§3–6.6).
@@ -167,6 +193,15 @@ pub fn encode_rgb_png(rgb: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
 
 /// Inspect a parsed `.fos` file without needing game plugins.
 pub fn inspect_fos(fos: &Fos, cosave_present: bool) -> FosInspectReport {
+    inspect_fos_with_cosave(fos, cosave_present, None)
+}
+
+/// Inspect a parsed `.fos` file together with an optional parsed sibling `.nvse` co-save.
+pub fn inspect_fos_with_cosave(
+    fos: &Fos,
+    cosave_present: bool,
+    cosave: Option<&NvseCosave>,
+) -> FosInspectReport {
     let mut changed_by_kind: BTreeMap<String, usize> = BTreeMap::new();
     for c in &fos.changed {
         let label = format!("{}({})", fnv_save::fos::kind_name(c.kind), c.kind);
@@ -264,7 +299,7 @@ pub fn inspect_fos(fos: &Fos, cosave_present: bool) -> FosInspectReport {
     };
     let active_quest = fos.active_quest().map(|id| format!("0x{id:08X}"));
 
-    let (player_has_place, player_has_special, player_tag_skill_count, player_av_parsed, player_inventory_items) =
+    let (player_has_place, player_has_special, player_tag_skill_count, player_av_parsed, player_inventory_items, player_inventory_error) =
         match fos.player() {
             Ok(p) => {
                 decoded_counts.insert("player_base_av_overrides".into(), p.base_av_overrides.len());
@@ -277,6 +312,9 @@ pub fn inspect_fos(fos: &Fos, cosave_present: bool) -> FosInspectReport {
                 if let Some(rounds) = p.active_weapon_magazine {
                     decoded_counts.insert("player_active_weapon_magazine".into(), rounds as usize);
                 }
+                if let Some(on) = p.power_armor_training {
+                    decoded_counts.insert("player_power_armor_training".into(), usize::from(on));
+                }
                 decoded_counts.insert("player_active_effects".into(), p.active_effects.len());
                 (
                     p.place.is_some(),
@@ -284,18 +322,22 @@ pub fn inspect_fos(fos: &Fos, cosave_present: bool) -> FosInspectReport {
                     p.tag_skills.len(),
                     p.av_parsed,
                     p.inventory.as_ref().map(Vec::len),
+                    p.inventory_error.clone(),
                 )
             }
             Err(_) => {
                 *parse_errors.entry("player".into()).or_default() += 1;
-                (false, false, 0, false, None)
+                (false, false, 0, false, None, None)
             }
         };
+
+    let cosave_summary = cosave.map(inspect_nvse_cosave);
 
     FosInspectReport {
         schema: INSPECT_FORMAT.into(),
         source: FosSummary::from_fos(fos),
-        cosave_present,
+        cosave_present: cosave_present || cosave.is_some(),
+        cosave: cosave_summary,
         global_tables: fos.globals_data.iter().map(|(t, d)| (*t, d.len())).collect(),
         changed_by_kind,
         decoded_counts,
@@ -307,6 +349,97 @@ pub fn inspect_fos(fos: &Fos, cosave_present: bool) -> FosInspectReport {
         player_tag_skill_count,
         player_av_parsed,
         player_inventory_items,
+        player_inventory_error,
+    }
+}
+
+fn inspect_nvse_cosave(nvse: &NvseCosave) -> CosaveInspectSummary {
+    let mut decoded_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut parse_errors: BTreeMap<String, usize> = BTreeMap::new();
+    let mods = match nvse.mod_list() {
+        Ok(Some(m)) => m,
+        Ok(None) => Vec::new(),
+        Err(_) => {
+            *parse_errors.entry("mod_list".into()).or_default() += 1;
+            Vec::new()
+        }
+    };
+    let (arr_ok, arr_err) = partition_results(nvse.arrays());
+    decoded_counts.insert("arrays".into(), arr_ok);
+    if arr_err > 0 {
+        parse_errors.insert("arrays".into(), arr_err);
+    }
+    match nvse.jip_aux_vars() {
+        Ok(v) => {
+            decoded_counts.insert("jip_aux_vars".into(), v.len());
+        }
+        Err(_) => {
+            *parse_errors.entry("jip_aux_vars".into()).or_default() += 1;
+        }
+    }
+    match nvse.jip_refmaps() {
+        Ok(v) => {
+            decoded_counts.insert("jip_refmaps".into(), v.len());
+        }
+        Err(_) => {
+            *parse_errors.entry("jip_refmaps".into()).or_default() += 1;
+        }
+    }
+    match nvse.jip_linked_refs() {
+        Ok(v) => {
+            decoded_counts.insert("jip_linked_refs".into(), v.len());
+        }
+        Err(_) => {
+            *parse_errors.entry("jip_linked_refs".into()).or_default() += 1;
+        }
+    }
+    match nvse.jip_added_script_vars() {
+        Ok(v) => {
+            decoded_counts.insert("jip_added_script_vars".into(), v.len());
+        }
+        Err(_) => {
+            *parse_errors.entry("jip_added_script_vars".into()).or_default() += 1;
+        }
+    }
+    match nvse.jg_extra_misc_stats() {
+        Ok(v) => {
+            decoded_counts.insert("jg_extra_misc_stats".into(), v.len());
+        }
+        Err(_) => {
+            *parse_errors.entry("jg_extra_misc_stats".into()).or_default() += 1;
+        }
+    }
+    match nvse.showoff_strmaps() {
+        Ok(v) => {
+            decoded_counts.insert("showoff_strmaps".into(), v.len());
+        }
+        Err(_) => {
+            *parse_errors.entry("showoff_strmaps".into()).or_default() += 1;
+        }
+    }
+    match nvse.showoff_aux_timers() {
+        Ok(v) => {
+            decoded_counts.insert("showoff_aux_timers".into(), v.len());
+        }
+        Err(_) => {
+            *parse_errors.entry("showoff_aux_timers".into()).or_default() += 1;
+        }
+    }
+    let unknown_chunks = nvse
+        .unknown_chunks()
+        .into_iter()
+        .map(|u| format!("0x{:08X}/{} v{} ({}B)", u.opcode, format_tag(u.tag), u.version, u.length))
+        .collect();
+
+    CosaveInspectSummary {
+        format_version: nvse.header.format_version,
+        nvse_version: format!("0x{:08X}", nvse.header.nvse_version),
+        runtime_version: format!("0x{:08X}", nvse.header.runtime_version),
+        plugin_count: nvse.header.plugin_count,
+        mods,
+        decoded_counts,
+        parse_errors,
+        unknown_chunks,
     }
 }
 
@@ -326,6 +459,19 @@ fn partition_results<T, E>(v: Vec<Result<T, E>>) -> (usize, usize) {
 /// Convert a parsed `.fos` save into an NVForever `.nvfsave` payload over a loaded plugin order.
 pub fn convert_fos(
     fos: &Fos,
+    data: &GameData,
+    forms: &FormStore,
+    refs: &RefTable,
+    opts: &ConvertOptions,
+) -> Result<ConvertedSave, String> {
+    convert_fos_with_cosave(fos, None, data, forms, refs, opts)
+}
+
+/// Convert a parsed `.fos` save and an optional sibling `.nvse` co-save into an NVForever
+/// `.nvfsave` payload over a loaded plugin order (`docs/spec-notes/nvse-cosaves.md`).
+pub fn convert_fos_with_cosave(
+    fos: &Fos,
+    cosave: Option<&NvseCosave>,
     data: &GameData,
     forms: &FormStore,
     refs: &RefTable,
@@ -364,8 +510,8 @@ pub fn convert_fos(
         *skipped.entry(format!("{what}: {why}")).or_default() += 1;
     };
 
-    if opts.cosave_present {
-        warnings.push("adjacent .nvse co-save detected and ignored (NVForever does not import xNVSE co-saves)".into());
+    if opts.cosave_present && cosave.is_none() {
+        warnings.push("adjacent .nvse co-save detected and ignored (not provided or failed to parse)".into());
     }
     if !missing_plugins.is_empty() {
         warnings.push(format!(
@@ -428,7 +574,7 @@ pub fn convert_fos(
                 if count == 0 {
                     continue;
                 }
-                match raw_form.ok_or("not in save form ID array").and_then(&map_id) {
+                match raw_form.ok_or("not in save form ID array").and_then(map_id) {
                     Ok(id) if matches!(data.sig(id).as_ref(), Some(b"NPC_") | Some(b"CREA")) => {
                         g.player.dead_count.insert(id, u32::from(count));
                         inc_ok("dead_counts");
@@ -516,7 +662,7 @@ pub fn convert_fos(
             inc_skip("created_ref", "32-byte header not understood");
             continue;
         };
-        let base_id = match cr.base.ok_or("not in save form ID array").and_then(&map_id) {
+        let base_id = match cr.base.ok_or("not in save form ID array").and_then(map_id) {
             Ok(id) => id,
             Err(why) => {
                 inc_skip("created_ref", why);
@@ -559,7 +705,7 @@ pub fn convert_fos(
             inc_skip("created_actor", "32-byte header not understood");
             continue;
         };
-        let base_id = match ca.base.ok_or("not in save form ID array").and_then(&map_id) {
+        let base_id = match ca.base.ok_or("not in save form ID array").and_then(map_id) {
             Ok(id) => id,
             Err(why) => {
                 inc_skip("created_actor", why);
@@ -604,6 +750,17 @@ pub fn convert_fos(
         }
         map_id(id)
     };
+
+    // 4a. The quests a new game starts ("Start game enabled") run unless the save says
+    // otherwise: a quest record carries its flags only when they changed, and 446 of the
+    // 467 quest records of a vanilla save on the Strip carry none, its dialogue quests
+    // among them, which the original was running [observed: the owner's nvfstrip.fos,
+    // issue #5686: converted without this, Isaac, Simon and Veronica offered only
+    // Goodbye]. A quest the player's game stopped has its flags, running bit clear.
+    let start: Vec<FormId> = data.quests.values().filter(|q| q.start_enabled()).map(|q| q.form).collect();
+    for q in start {
+        g.quest(q).running = true;
+    }
 
     // 4. Quests (flags, delay, stages, objectives, script variables).
     for qres in fos.quests() {
@@ -711,7 +868,7 @@ pub fn convert_fos(
     // 6. Player identity, level, SPECIAL, tag skills, XP/Karma, inventory, and place.
     if !fos.header.player_name.is_empty() {
         g.player.name = Some(fos.header.player_name.clone());
-        g.name_overrides.insert(FormId(PLAYER_BASE), fos.header.player_name.clone());
+        g.set_name_override(FormId(PLAYER_BASE), fos.header.player_name.clone());
     }
     if fos.header.level >= 1 {
         g.player.level = Some(fos.header.level as i32);
@@ -725,7 +882,7 @@ pub fn convert_fos(
                 inc_ok("player_sex");
             }
             for raw_sp in &p.spells {
-                match raw_sp.ok_or("not in save form ID array").and_then(&map_id) {
+                match raw_sp.ok_or("not in save form ID array").and_then(map_id) {
                     Ok(sid) if data.sig(sid).as_ref() == Some(b"SPEL") => {
                         let list = &mut g.extra.entry(FormId::PLAYER_REF).or_default().spells;
                         if !list.contains(&sid) {
@@ -869,7 +1026,7 @@ pub fn convert_fos(
                             *g.extra
                                 .entry(FormId::PLAYER_REF)
                                 .or_default()
-                                .actor_values
+                                .av_damage
                                 .entry(code_u16)
                                 .or_insert(0.0) += f64::from(val);
                             if code_u16 == RAD_LEVEL {
@@ -919,7 +1076,7 @@ pub fn convert_fos(
             }
 
             for &(raw_fac, rank) in &p.factions {
-                match raw_fac.ok_or("not in save form ID array").and_then(&map_id) {
+                match raw_fac.ok_or("not in save form ID array").and_then(map_id) {
                     Ok(fid) if data.sig(fid).as_ref() == Some(b"FACT") => {
                         g.extra.entry(FormId::PLAYER_REF).or_default().factions.insert(fid, rank);
                         inc_ok("player_factions");
@@ -930,7 +1087,7 @@ pub fn convert_fos(
             }
 
             for &raw_tm in &p.teammates {
-                match raw_tm.ok_or("not in save form ID array").and_then(&map_id) {
+                match raw_tm.ok_or("not in save form ID array").and_then(map_id) {
                     Ok(tid) if refs.get(tid).is_some() => {
                         g.extra.entry(tid).or_default().teammate = true;
                         inc_ok("player_teammates");
@@ -982,7 +1139,7 @@ pub fn convert_fos(
                 if rank == 0 {
                     continue;
                 }
-                match raw_perk.ok_or("not in save form ID array").and_then(&map_id) {
+                match raw_perk.ok_or("not in save form ID array").and_then(map_id) {
                     Ok(pid) if data.perks.contains_key(&pid) || data.sig(pid).as_ref() == Some(b"PERK") => {
                         g.player.perks.insert(pid, rank);
                         inc_ok("player_perks");
@@ -996,7 +1153,7 @@ pub fn convert_fos(
                 if rank == 0 {
                     continue;
                 }
-                match raw_perk.ok_or("not in save form ID array").and_then(&map_id) {
+                match raw_perk.ok_or("not in save form ID array").and_then(map_id) {
                     Ok(pid) if data.perks.contains_key(&pid) || data.sig(pid).as_ref() == Some(b"PERK") => {
                         g.player.teammate_perks.insert(pid);
                         inc_ok("player_teammate_perks");
@@ -1004,6 +1161,16 @@ pub fn convert_fos(
                     Ok(_) => inc_skip("player_teammate_perk", "not a PERK record"),
                     Err(why) => inc_skip("player_teammate_perk", why),
                 }
+            }
+
+            // Player Power Armor Training flag (`SetPCCanUsePowerArmor`) [observed: save-files §6.4].
+            // Must be applied before `apply_player_inventory` so worn Power Armor pieces
+            // (item extra `0x16`) pass `World::equip_check` rather than being refused with
+            // `SimError::NoPowerArmorTraining`.
+            if p.power_armor_training == Some(true) {
+                g.player.power_armor = true;
+                g.world.set_power_armor_training(true);
+                inc_ok("player_power_armor_training");
             }
 
             match &p.inventory {
@@ -1020,9 +1187,12 @@ pub fn convert_fos(
                         &mut inc_skip,
                     );
                 }
-                None => {
-                    inc_skip("player_inventory", "not read (missing player record or unmapped layout)");
-                }
+                None => match &p.inventory_error {
+                    // The reason reaches the import log line, so a player's report names the
+                    // byte layout that stopped the read (#6235).
+                    Some(why) => inc_skip("player_inventory", &format!("not read, inventory and perks not carried over: {why}")),
+                    None => inc_skip("player_inventory", "not read (missing player record or unmapped layout)"),
+                },
             }
 
             // Player timed active magic effects (ACHR tail; [observed: vanilla 1.4.0.525 A/B
@@ -1038,7 +1208,7 @@ pub fn convert_fos(
                 if ae.duration <= 0.0 || ae.worn_item.is_some() || ae.elapsed >= ae.duration {
                     continue;
                 }
-                let source = match ae.source.ok_or("not in save form ID array").and_then(&map_id) {
+                let source = match ae.source.ok_or("not in save form ID array").and_then(map_id) {
                     Ok(id) => id,
                     Err(why) => {
                         inc_skip("player_active_effect", why);
@@ -1067,7 +1237,7 @@ pub fn convert_fos(
                 if !inactive {
                     if let Some(ref mut c) = change {
                         if c.kind == ChangeKind::Modifier {
-                            g.hold_modifier(FormId::PLAYER_REF, c);
+                            g.hold_modifier(FormId::PLAYER_REF, c, None);
                         }
                     }
                 }
@@ -1246,7 +1416,7 @@ pub fn convert_fos(
             }
         }
         for &(raw_fac, rank) in &ac.factions {
-            match raw_fac.ok_or("not in save form ID array").and_then(&map_id) {
+            match raw_fac.ok_or("not in save form ID array").and_then(map_id) {
                 Ok(fid) if data.sig(fid).as_ref() == Some(b"FACT") => {
                     g.extra.entry(rid).or_default().factions.insert(fid, rank);
                     inc_ok("actor_factions");
@@ -1481,7 +1651,7 @@ pub fn convert_fos(
             }
         }
         if let Some(raw_owner) = re.owner {
-            match raw_owner.ok_or("not in save form ID array").and_then(&map_id) {
+            match raw_owner.ok_or("not in save form ID array").and_then(map_id) {
                 Ok(oid) if matches!(data.sig(oid).as_ref(), Some(b"NPC_" | b"FACT")) => {
                     if let Ok(st) = g.world.get(rid) {
                         st.extra.owner = Some(oid);
@@ -1594,7 +1764,7 @@ pub fn convert_fos(
             }
         }
         for &(raw_fac, rank) in &ca.factions {
-            if let Ok(fid) = raw_fac.ok_or("not in save form ID array").and_then(&map_id) {
+            if let Ok(fid) = raw_fac.ok_or("not in save form ID array").and_then(map_id) {
                 if data.sig(fid).as_ref() == Some(b"FACT") {
                     g.extra.entry(placed_id).or_default().factions.insert(fid, rank);
                     inc_ok("actor_factions");
@@ -1741,7 +1911,7 @@ pub fn convert_fos(
             handled_factions.insert(f.form);
         }
         for (other, modifier, reaction) in f.relations {
-            match other.ok_or("not in save form ID array").and_then(&map_id) {
+            match other.ok_or("not in save form ID array").and_then(map_id) {
                 Ok(oid) => {
                     if reaction <= 3 {
                         g.forms.faction_reactions.entry(fid).or_default().insert(oid, i64::from(reaction));
@@ -1783,7 +1953,7 @@ pub fn convert_fos(
         };
         let mut members = Vec::new();
         for entry in fl.forms {
-            match entry.ok_or("not in save form ID array").and_then(&map_id) {
+            match entry.ok_or("not in save form ID array").and_then(map_id) {
                 Ok(id) => members.push(id),
                 Err(why) => inc_skip("form_list_entry", why),
             }
@@ -1813,7 +1983,7 @@ pub fn convert_fos(
         };
         let mut added_any = false;
         for entry in lv.entries {
-            match entry.item.ok_or("not in save form ID array").and_then(&map_id) {
+            match entry.item.ok_or("not in save form ID array").and_then(map_id) {
                 Ok(item_id) => {
                     if !entry.condition.is_finite() {
                         inc_skip("leveled_list_condition", "non-finite value");
@@ -1996,7 +2166,7 @@ pub fn convert_fos(
             applied_any = true;
         }
         if let Some(raw_owner) = cell.owner {
-            match raw_owner.ok_or("not in save form ID array").and_then(&map_id) {
+            match raw_owner.ok_or("not in save form ID array").and_then(map_id) {
                 Ok(oid) if matches!(data.sig(oid).as_ref(), Some(b"NPC_" | b"FACT")) => {
                     g.forms.cell_owners.insert(cid, oid);
                     inc_ok("cell_owners");
@@ -2034,6 +2204,7 @@ pub fn convert_fos(
             if !name.is_empty() {
                 g.forms.names.remove(&bid);
                 g.forms.saved_names.insert(bid, name.clone());
+                g.names_changed();
                 inc_ok("actor_base_names");
                 applied_any = true;
             }
@@ -2087,6 +2258,7 @@ pub fn convert_fos(
             if !name.is_empty() {
                 g.forms.names.remove(&tid);
                 g.forms.saved_names.insert(tid, name.clone());
+                g.names_changed();
                 inc_ok("tact_names");
                 applied_any = true;
             }
@@ -2204,6 +2376,19 @@ pub fn convert_fos(
         }
     }
 
+    // Apply optional sibling `.nvse` co-save chunks onto `g` (`docs/spec-notes/nvse-cosaves.md`).
+    if let Some(nvse) = cosave {
+        apply_nvse_cosave(
+            &mut g,
+            nvse,
+            &fos.plugins,
+            &current_names,
+            &created_map,
+            &mut inc_ok,
+            &mut inc_skip,
+        );
+    }
+
     // Build validated GameSnapshot, SaveBody, SaveHeader, and optional PNG thumbnail.
     let snapshot = g.checked_snapshot()?;
     let mut header = SaveHeader::new(opts.kind);
@@ -2261,7 +2446,8 @@ pub fn convert_fos(
         schema: REPORT_FORMAT.into(),
         source: FosSummary::from_fos(fos),
         missing_plugins,
-        cosave_ignored: opts.cosave_present,
+        cosave_ignored: opts.cosave_present && cosave.is_none(),
+        cosave_imported: cosave.is_some(),
         converted,
         hypothesis_fields,
         skipped,
@@ -2269,6 +2455,379 @@ pub fn convert_fos(
     };
 
     Ok(ConvertedSave { header, shot, body, report })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_nvse_cosave(
+    g: &mut Game<'_>,
+    nvse: &NvseCosave,
+    fos_plugins: &[String],
+    current_names: &[String],
+    created_map: &BTreeMap<u32, FormId>,
+    inc_ok: &mut impl FnMut(&str),
+    inc_skip: &mut impl FnMut(&str, &str),
+) {
+    const JIP_PRIVATE_SEP: char = '\u{1}';
+
+    let cosave_mod_names: Vec<String> = match nvse.mod_list() {
+        Ok(Some(mods)) if !mods.is_empty() => mods,
+        Ok(_) => fos_plugins.to_vec(),
+        Err(_) => {
+            inc_skip("cosave_mod_list", "SDOM chunk malformed; falling back to .fos plugin list");
+            fos_plugins.to_vec()
+        }
+    };
+    let saved_entries: Vec<PluginEntry> = cosave_mod_names
+        .iter()
+        .map(|name| PluginEntry { name: name.clone(), size: 0 })
+        .collect();
+    let cosave_remap = PluginRemap::from_names(&saved_entries, current_names);
+
+    let map_cosave_form = |raw: u32| -> Result<FormId, &'static str> {
+        if raw == 0 {
+            return Ok(FormId(0));
+        }
+        if raw >> 24 == 0xFF {
+            return created_map
+                .get(&raw)
+                .copied()
+                .ok_or("created form (0xFF) not in .fos");
+        }
+        cosave_remap
+            .map(raw)
+            .map(FormId)
+            .ok_or("form of a plugin not loaded")
+    };
+
+    let owning_plugin_lower = |mod_index: u8| -> Result<Option<String>, &'static str> {
+        if mod_index == 0xFF {
+            return Ok(None);
+        }
+        let Some(saved_name) = cosave_mod_names.get(usize::from(mod_index)) else {
+            return Err("owning mod index out of range");
+        };
+        if let Some(cur) = current_names.iter().find(|c| c.eq_ignore_ascii_case(saved_name)) {
+            Ok(Some(cur.to_ascii_lowercase()))
+        } else {
+            Err("owning plugin not loaded")
+        }
+    };
+
+    let resolve_jip_key = |raw_name: &str, mod_index: u8| -> Result<String, &'static str> {
+        if raw_name.starts_with('*') {
+            return Err("temporary (*) variable not persisted");
+        }
+        let lower: String = raw_name.chars().take(79).collect::<String>().to_lowercase();
+        if lower.is_empty() {
+            return Err("empty variable name");
+        }
+        if lower.starts_with('_') {
+            return Ok(lower);
+        }
+        match owning_plugin_lower(mod_index)? {
+            Some(plugin) => Ok(format!("{lower}{JIP_PRIVATE_SEP}{plugin}")),
+            None => Ok(lower),
+        }
+    };
+
+    let map_jip_val = |v: &JipVal| -> Result<XVal, &'static str> {
+        match v {
+            JipVal::Num(x) => {
+                if x.is_finite() {
+                    Ok(XVal::Num(*x))
+                } else {
+                    Err("non-finite value")
+                }
+            }
+            JipVal::Form(raw) => map_cosave_form(*raw).map(|f| XVal::Ref(f.0)),
+            JipVal::Str(s) => Ok(XVal::Str(s.clone())),
+        }
+    };
+
+    // 1. xNVSE RVRA (`ARVR` v2) array variables -> `g.ext.arrays`.
+    let mut arrays = Vec::new();
+    let mut imported_ids = BTreeSet::new();
+    for arr_res in nvse.arrays() {
+        let Ok(arr) = arr_res else {
+            inc_skip("cosave_array", "RVRA chunk malformed");
+            continue;
+        };
+        if arr.id == 0 {
+            inc_skip("cosave_array", "zero array ID");
+            continue;
+        }
+        if arr.id == u32::MAX {
+            inc_skip("cosave_array", "array ID leaves no room for the next allocation");
+            continue;
+        }
+        if let Err(why) = owning_plugin_lower(arr.owning_mod) {
+            inc_skip("cosave_array", why);
+            continue;
+        }
+        imported_ids.insert(arr.id);
+        arrays.push(arr);
+    }
+    // Resolve links only against accepted arrays, including forward and cyclic references.
+    for arr in arrays {
+        let kind = match arr.kind {
+            NvseArrayKind::List => ArrayKind::List,
+            NvseArrayKind::Map => ArrayKind::Map,
+            NvseArrayKind::StringMap => ArrayKind::StringMap,
+        };
+        let mut entries = Vec::with_capacity(arr.entries.len());
+        for (k, v) in &arr.entries {
+            let xk = match k {
+                NvseArrayKey::Num(x) => {
+                    if !x.is_finite() {
+                        inc_skip("cosave_array_element", "non-finite key");
+                        continue;
+                    }
+                    XKey::Num(*x)
+                }
+                NvseArrayKey::Str(s) => XKey::Str(s.clone()),
+            };
+            let value = match v {
+                NvseArrayVal::Num(x) if x.is_finite() => Ok(XVal::Num(*x)),
+                NvseArrayVal::Num(_) => Err("non-finite value"),
+                NvseArrayVal::Form(raw) => map_cosave_form(*raw).map(|f| XVal::Ref(f.0)),
+                NvseArrayVal::Str(s) => Ok(XVal::Str(s.clone())),
+                NvseArrayVal::Array(id) if imported_ids.contains(id) => Ok(XVal::Array(*id)),
+                NvseArrayVal::Array(_) => Err("child array not imported"),
+            };
+            match value {
+                Ok(value) => {
+                    entries.push((xk, value));
+                    inc_ok("cosave_array_elements");
+                }
+                Err(why) => {
+                    inc_skip("cosave_array_element", why);
+                    if kind == ArrayKind::List {
+                        entries.push((xk, XVal::Ref(0)));
+                    }
+                }
+            }
+        }
+        let refs_count = u32::try_from(arr.ref_mods.len()).unwrap_or(u32::MAX).max(1);
+        g.ext.insert_imported_array(arr.id, XArray { kind, entries, refs: refs_count });
+        inc_ok("cosave_arrays");
+    }
+
+    // 2. JIP LN JPAV v10 permanent Auxiliary Variables -> `g.ext.jip.aux`.
+    match nvse.jip_aux_vars() {
+        Ok(aux_vars) => {
+            for av in aux_vars {
+                let owner = match map_cosave_form(av.owner) {
+                    Ok(f) if f.0 != 0 => f.0,
+                    Ok(_) => {
+                        inc_skip("cosave_jip_aux", "zero owner form ID");
+                        continue;
+                    }
+                    Err(why) => {
+                        inc_skip("cosave_jip_aux", why);
+                        continue;
+                    }
+                };
+                let key = match resolve_jip_key(&av.name, av.mod_index) {
+                    Ok(k) => k,
+                    Err(why) => {
+                        inc_skip("cosave_jip_aux", why);
+                        continue;
+                    }
+                };
+                let mut elems = Vec::with_capacity(av.elements.len());
+                for elem in &av.elements {
+                    match map_jip_val(elem) {
+                        Ok(v) => {
+                            elems.push(v);
+                            inc_ok("cosave_jip_aux_elements");
+                        }
+                        Err(why) => inc_skip("cosave_jip_aux_element", why),
+                    }
+                }
+                if !elems.is_empty() {
+                    g.ext.jip.aux.entry(owner).or_default().insert(key, elems);
+                    inc_ok("cosave_jip_aux_vars");
+                }
+            }
+        }
+        Err(_) => inc_skip("cosave_jip_aux", "JPAV chunk malformed"),
+    }
+
+    // 3. JIP LN JPRM v10 permanent RefMap arrays -> `g.ext.jip.refmaps`.
+    match nvse.jip_refmaps() {
+        Ok(refmaps) => {
+            for rm in refmaps {
+                let key = match resolve_jip_key(&rm.name, rm.mod_index) {
+                    Ok(k) => k,
+                    Err(why) => {
+                        inc_skip("cosave_jip_refmap", why);
+                        continue;
+                    }
+                };
+                let mut pairs: Vec<(u32, XVal)> = Vec::with_capacity(rm.entries.len());
+                for (raw_k, raw_v) in &rm.entries {
+                    let mapped_k = match map_cosave_form(*raw_k) {
+                        Ok(f) if f.0 != 0 => f.0,
+                        Ok(_) => {
+                            inc_skip("cosave_jip_refmap_entry", "zero key form ID");
+                            continue;
+                        }
+                        Err(why) => {
+                            inc_skip("cosave_jip_refmap_entry", why);
+                            continue;
+                        }
+                    };
+                    match map_jip_val(raw_v) {
+                        Ok(v) => {
+                            match pairs.binary_search_by_key(&mapped_k, |(k, _)| *k) {
+                                Ok(i) => pairs[i].1 = v,
+                                Err(i) => pairs.insert(i, (mapped_k, v)),
+                            }
+                            inc_ok("cosave_jip_refmap_entries");
+                        }
+                        Err(why) => inc_skip("cosave_jip_refmap_entry", why),
+                    }
+                }
+                if !pairs.is_empty() {
+                    g.ext.jip.refmaps.insert(key, pairs);
+                    inc_ok("cosave_jip_refmaps");
+                }
+            }
+        }
+        Err(_) => inc_skip("cosave_jip_refmap", "JPRM chunk malformed"),
+    }
+
+    // 4. ShowOff OSMS v10 permanent AuxStringMapArray -> `g.ext.jip.strmaps`.
+    match nvse.showoff_strmaps() {
+        Ok(smaps) => {
+            for sm in smaps {
+                if sm.name.starts_with('*') {
+                    inc_skip("cosave_showoff_strmap", "temporary (*) map not persisted");
+                    continue;
+                }
+                if !sm.name.starts_with('_') {
+                    if let Err(why) = owning_plugin_lower(sm.mod_index) {
+                        inc_skip("cosave_showoff_strmap", why);
+                        continue;
+                    }
+                }
+                let map_key = sm.name.to_lowercase();
+                let mut inner: BTreeMap<String, (String, XVal)> = BTreeMap::new();
+                for (k, raw_v) in &sm.entries {
+                    match map_jip_val(raw_v) {
+                        Ok(v) => {
+                            inner.insert(k.to_lowercase(), (k.clone(), v));
+                            inc_ok("cosave_showoff_strmap_entries");
+                        }
+                        Err(why) => inc_skip("cosave_showoff_strmap_entry", why),
+                    }
+                }
+                if !inner.is_empty() {
+                    g.ext.jip.strmaps.insert(map_key, inner);
+                    inc_ok("cosave_showoff_strmaps");
+                }
+            }
+        }
+        Err(_) => inc_skip("cosave_showoff_strmap", "OSMS chunk malformed"),
+    }
+
+    // 5. JohnnyGuitar SMGJ v1 ExtraMiscStats -> `g.jip2.misc_stats` (`GameSnapshot::extra_misc_stats`).
+    match nvse.jg_extra_misc_stats() {
+        Ok(stats) => {
+            for st in stats {
+                if !st.name.is_empty() {
+                    g.jip2.misc_stats.insert(st.name.to_ascii_lowercase(), f64::from(st.value));
+                    inc_ok("cosave_jg_extra_misc_stats");
+                }
+            }
+        }
+        Err(_) => inc_skip("cosave_jg_extra_misc_stat", "SMGJ chunk malformed"),
+    }
+
+    // 6. JIP LN JPSV v9 runtime-added script variables -> `g.other.jip10.added_vars` + `g.instances`.
+    match nvse.jip_added_script_vars() {
+        Ok(added_vars) => {
+            for var in added_vars {
+                if let Err(why) = owning_plugin_lower(var.mod_index) {
+                    inc_skip("cosave_jip_added_script_var", why);
+                    continue;
+                }
+                let owner = match map_cosave_form(var.owner) {
+                    Ok(f) if f.0 != 0 => f,
+                    Ok(_) => {
+                        inc_skip("cosave_jip_added_script_var", "zero owner form ID");
+                        continue;
+                    }
+                    Err(why) => {
+                        inc_skip("cosave_jip_added_script_var", why);
+                        continue;
+                    }
+                };
+                let Some((inst_key, script_id)) = g.instance_of(owner) else {
+                    inc_skip("cosave_jip_added_script_var", "owner has no script in load order");
+                    continue;
+                };
+                let val = match var.value {
+                    JipAddedVarVal::Num(x) => {
+                        if !x.is_finite() {
+                            inc_skip("cosave_jip_added_script_var", "non-finite value");
+                            continue;
+                        }
+                        Value::Num(x)
+                    }
+                    JipAddedVarVal::Form(raw) => match map_cosave_form(raw) {
+                        Ok(f) => Value::Ref(f.0),
+                        Err(why) => {
+                            inc_skip("cosave_jip_added_script_var", why);
+                            continue;
+                        }
+                    },
+                };
+                let idx = if let Some(existing) = g.added_var_index(script_id, &var.name) {
+                    existing
+                } else {
+                    let list = g.other.jip10.added_vars.entry(script_id).or_default();
+                    let Some(slot) = u16::try_from(list.len()).ok().and_then(|n| ADDED_VAR_BASE.checked_add(n)) else {
+                        inc_skip("cosave_jip_added_script_var", "added variable table full");
+                        continue;
+                    };
+                    list.push(var.name.clone());
+                    slot
+                };
+                g.store(inst_key, Some(script_id), idx, val, "nvse_cosave", false);
+                inc_ok("cosave_jip_added_script_vars");
+            }
+        }
+        Err(_) => inc_skip("cosave_jip_added_script_var", "JPSV chunk malformed"),
+    }
+
+    // 7. Decoded chunks not yet imported from `.nvse` co-saves (JPLR has no `GameSnapshot`
+    //    field; SOAT's `time_a`/`time_b` initial-vs-remaining field order is still unobserved
+    //    per `docs/spec-notes/nvse-cosaves.md` §5.2).
+    match nvse.jip_linked_refs() {
+        Ok(links) => {
+            for _ in links {
+                inc_skip("cosave_jip_linked_ref", "GameSnapshot does not persist linked references");
+            }
+        }
+        Err(_) => inc_skip("cosave_jip_linked_ref", "JPLR chunk malformed"),
+    }
+    match nvse.showoff_aux_timers() {
+        Ok(timers) => {
+            for _ in timers {
+                inc_skip("cosave_showoff_aux_timer", "SOAT time_a/time_b field order unobserved");
+            }
+        }
+        Err(_) => inc_skip("cosave_showoff_aux_timer", "SOAT chunk malformed"),
+    }
+
+    // 8. Unknown / unmapped plugin chunks (including JIP `JPGF` and any unobserved string chunks).
+    for unk in nvse.unknown_chunks() {
+        inc_skip(
+            "cosave_chunk",
+            &format!("0x{:08X}/{} v{} unmapped", unk.opcode, format_tag(unk.tag), unk.version),
+        );
+    }
 }
 
 fn finite_transform(pos: [f32; 3], rot: [f32; 3]) -> bool {
@@ -2874,7 +3433,7 @@ fn apply_actor_avs(
         }
         if av_grows(code_u16) {
             if val > 0.0 {
-                g.extra.entry(rid).or_default().actor_values.insert(code_u16, f64::from(val));
+                g.extra.entry(rid).or_default().av_damage.insert(code_u16, f64::from(val));
                 inc_ok("actor_av_damage");
                 applied_any = true;
             }

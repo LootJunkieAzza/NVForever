@@ -13,7 +13,7 @@ use bevy::camera::visibility::{RenderLayers, VisibilitySystems};
 use bevy::camera::{CameraUpdateSystems, Hdr, ImageRenderTarget, RenderTarget};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::SimulationLightSystems;
-use bevy::pbr::DistanceFog;
+use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use fnv_game::nif_blocks::ModelView;
@@ -31,12 +31,17 @@ use std::sync::Arc;
 /// lens `-4`, so projected textures are up to date before the main pass draws them) [design].
 const EXTRA_CAMERA_BASE_ORDER: isize = -10;
 
-/// NIF camera/anchor nodes look along local `+Y` with `+Z` up; Bevy `Camera3d` looks
-/// along local `-Z` with `+Y` up (`WorldRoot`'s `game_to_bevy` is `-FRAC_PI_2` around X,
-/// so `+FRAC_PI_2` around X recovers Bevy camera axes from a NIF node's world rotation)
-/// [hypothesis].
+/// Align an anchor node's world rotation to Bevy `Camera3d`'s local `(-Z, +Y, +X)`
+/// (forward, up, right) basis by rotating `-FRAC_PI_2` around local `+Y`, mapping
+/// Bevy's camera basis onto the anchor's `(+X, +Y, +Z)` axes [design].
+///
+/// Assumes an extra camera attached under `parentNode` by JIP LN `AttachExtraCamera`
+/// sits at an identity local transform and looks along local `+X` with `+Y` up and
+/// `+Z` right [hypothesis: `docs/spec-notes/jip-last-14.md` documents only that
+/// `AttachExtraCamera` anchors the camera to `parentNode`, and JIP LN's DLL/source
+/// was not consulted].
 fn nif_node_to_camera_rotation(anchor_rotation: Quat) -> Quat {
-    anchor_rotation * Quat::from_rotation_x(FRAC_PI_2)
+    anchor_rotation * Quat::from_rotation_y(-FRAC_PI_2)
 }
 
 /// Safely derive a unit-scale world camera transform from an anchor node's
@@ -92,10 +97,27 @@ struct LiveExtraCamera {
     pixel_size: u32,
 }
 
+#[derive(Default, Clone)]
+struct CachedNode {
+    reference: u32,
+    node_name: Option<String>,
+    first_drawn: bool,
+    primary_root: Option<Entity>,
+    entity: Option<Entity>,
+}
+
+#[derive(Default)]
+struct CachedExtraNodes {
+    anchor: CachedNode,
+    target: CachedNode,
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct ExtraCameraState {
     session: Option<Arc<()>>,
     active: HashMap<String, LiveExtraCamera>,
+    /// Cached anchor/target entity resolution per camera key to avoid walking NIF trees every frame [design].
+    cached_nodes: HashMap<String, CachedExtraNodes>,
     /// True original vs projected material handles keyed by target geometry entity.
     bound_targets: HashMap<Entity, TargetMaterialOwner>,
     /// Number of non-idle sync passes executed (remains `0` when no extra cameras are
@@ -130,6 +152,9 @@ type NodesRead<'w, 's> = Query<
         Option<&'static Children>,
         Option<&'static ShapeName>,
         Has<RenamedNifNode>,
+        Option<&'static Visibility>,
+        Option<&'static ChildOf>,
+        Option<&'static InheritedVisibility>,
     ),
 >;
 
@@ -140,6 +165,8 @@ type DrawnMaterials<'w, 's> = Query<
         Option<&'static MeshMaterial3d<NifMaterial>>,
         Option<&'static crate::mesh_terrain_blend::BlendShape>,
         Option<&'static nvf_assets::nif_material::MaterialOverride>,
+        Option<&'static nvf_assets::nif_material::HoledCopy>,
+        Option<&'static nvf_assets::nif_material::ProjectedCopy>,
     ),
 >;
 
@@ -192,12 +219,12 @@ fn walk_read(root: Entity, nodes: &NodesRead, rig: &RigNames) -> Vec<Entity> {
     if rig.is_root(root) {
         out.push(root);
     }
-    if let Ok((_, Some(ch), _, _)) = nodes.get(root) {
+    if let Ok((_, Some(ch), ..)) = nodes.get(root) {
         stack.extend(ch.iter().rev());
     }
     while let Some(e) = stack.pop() {
         out.push(e);
-        if let Ok((_, Some(ch), _, _)) = nodes.get(e) {
+        if let Ok((_, Some(ch), ..)) = nodes.get(e) {
             stack.extend(ch.iter().rev());
         }
     }
@@ -207,8 +234,9 @@ fn walk_read(root: Entity, nodes: &NodesRead, rig: &RigNames) -> Vec<Entity> {
     out
 }
 
-fn find_node_read(root: Entity, target: &str, nodes: &NodesRead, rig: &RigNames) -> Option<Entity> {
-    let all = walk_read(root, nodes, rig);
+fn find_node_read(root: Entity, target: &str, nodes: &NodesRead, rig: &RigNames, eligible: impl Fn(Entity) -> bool) -> Option<Entity> {
+    let mut all = walk_read(root, nodes, rig);
+    all.retain(|&entity| eligible(entity));
     let exact = all.iter().copied().find(|&e| node_label(e, nodes, rig) == target);
     if exact.is_some() {
         return exact;
@@ -237,22 +265,24 @@ fn view_order(r: u32, rigs: &Rigs) -> &'static [ModelView] {
     }
 }
 
-fn resolve_node(
+fn resolve_node_with_view(
     r: u32,
     node: Option<&str>,
     rigs: &Rigs,
     visuals: &Visuals,
     cache: Option<&VisualRootCache>,
     nodes: &NodesRead,
-) -> Option<Entity> {
+    eligible: impl Fn(Entity) -> bool,
+) -> Option<(ModelView, Entity)> {
     for &view in view_order(r, rigs) {
         let Some(root) = root_of_cached(r, view, rigs, visuals, cache) else { continue };
         match node {
-            None => return Some(root),
+            None if eligible(root) => return Some((view, root)),
+            None => {}
             Some(name) => {
                 let rig = rig_names(r, view, rigs);
-                if let Some(found) = find_node_read(root, name, nodes, &rig) {
-                    return Some(found);
+                if let Some(found) = find_node_read(root, name, nodes, &rig, &eligible) {
+                    return Some((view, found));
                 }
             }
         }
@@ -260,10 +290,173 @@ fn resolve_node(
     None
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+fn resolve_node(
+    r: u32,
+    node: Option<&str>,
+    rigs: &Rigs,
+    visuals: &Visuals,
+    cache: Option<&VisualRootCache>,
+    nodes: &NodesRead,
+    eligible: impl Fn(Entity) -> bool,
+) -> Option<Entity> {
+    resolve_node_with_view(r, node, rigs, visuals, cache, nodes, eligible).map(|(_, entity)| entity)
+}
+
+fn entity_matches_node(
+    entity: Entity,
+    r: u32,
+    node: Option<&str>,
+    rigs: &Rigs,
+    visuals: &Visuals,
+    cache: Option<&VisualRootCache>,
+    nodes: &NodesRead,
+) -> bool {
+    let Ok(entry) = nodes.get(entity) else {
+        return false;
+    };
+    let Some(target) = node else {
+        return view_order(r, rigs)
+            .iter()
+            .find_map(|&view| root_of_cached(r, view, rigs, visuals, cache))
+            == Some(entity);
+    };
+    let trimmed = target.trim_start_matches('#');
+    if entry.2.is_some_and(|shape| shape.0.trim_start_matches('#').eq_ignore_ascii_case(trimmed)) {
+        return true;
+    }
+    for &view in view_order(r, rigs) {
+        let rig = rig_names(r, view, rigs);
+        if node_label(entity, nodes, &rig).eq_ignore_ascii_case(target) {
+            return true;
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_node_cached(
+    slot: &mut CachedNode,
+    r: u32,
+    node: Option<&str>,
+    rigs: &Rigs,
+    visuals: &Visuals,
+    cache: Option<&VisualRootCache>,
+    nodes: &NodesRead,
+    eligible: impl Fn(Entity) -> bool,
+) -> Option<Entity> {
+    let primary_view = view_order(r, rigs)[0];
+    let first_drawn = r == FormId::PLAYER_REF.0 && rigs.1.as_deref().is_some_and(|pb| pb.first_person_drawn());
+    let primary_root = root_of_cached(r, primary_view, rigs, visuals, cache);
+    if slot.reference == r
+        && slot.node_name.as_deref() == node
+        && slot.first_drawn == first_drawn
+        && slot.primary_root == primary_root
+    {
+        if let Some(entity) = slot.entity {
+            if eligible(entity) && entity_matches_node(entity, r, node, rigs, visuals, cache, nodes) {
+                return Some(entity);
+            }
+        }
+    }
+    let resolved = resolve_node_with_view(r, node, rigs, visuals, cache, nodes, eligible);
+    slot.reference = r;
+    if slot.node_name.as_deref() != node {
+        slot.node_name = node.map(str::to_string);
+    }
+    slot.first_drawn = first_drawn;
+    match resolved {
+        // Only cache hits from the primary view (and keyed to primary_root) so secondary-view
+        // fallbacks (e.g. 3P while 1P attachment is still spawning) re-check primary_view on
+        // the next frame, and primary root rebuilds invalidate immediately [design].
+        Some((view, entity)) if view == primary_view => {
+            slot.primary_root = primary_root;
+            slot.entity = Some(entity);
+            Some(entity)
+        }
+        Some((_, entity)) => {
+            slot.primary_root = None;
+            slot.entity = None;
+            Some(entity)
+        }
+        None => {
+            slot.primary_root = None;
+            slot.entity = None;
+            None
+        }
+    }
+}
+
+/// Checks whether the projected lens target (or any of its ancestors) is currently hidden.
+/// Evaluates `Visibility` up the `ChildOf` chain directly because `extra_camera::sync` runs
+/// after `MirrorSystems` (which applies `SetNifBlockFlag` visibility edits) and before
+/// `VisibilityPropagate`, ensuring zero-frame ADS reveal lag while gating hipfire off [design].
+fn is_target_hidden(target: Entity, nodes: &NodesRead) -> bool {
+    let mut cur = target;
+    for _ in 0..32 {
+        let Ok((_, _, _, _, vis, parent, inherited)) = nodes.get(cur) else {
+            return false;
+        };
+        match vis {
+            Some(Visibility::Hidden) => return true,
+            Some(Visibility::Visible) => return false,
+            Some(Visibility::Inherited) => {
+                if let Some(p) = parent {
+                    cur = p.parent();
+                    continue;
+                }
+                return false;
+            }
+            None => {
+                return inherited.is_some_and(|iv| !iv.get());
+            }
+        }
+    }
+    false
+}
+
+fn same_fog(a: &DistanceFog, b: &DistanceFog) -> bool {
+    a.color == b.color
+        && a.directional_light_color == b.directional_light_color
+        && a.directional_light_exponent == b.directional_light_exponent
+        && a.nvf_params == b.nvf_params
+        && match (&a.falloff, &b.falloff) {
+            (FogFalloff::Linear { start: s0, end: e0 }, FogFalloff::Linear { start: s1, end: e1 }) => {
+                s0 == s1 && e0 == e1
+            }
+            (FogFalloff::Exponential { density: d0 }, FogFalloff::Exponential { density: d1 }) => d0 == d1,
+            (FogFalloff::ExponentialSquared { density: d0 }, FogFalloff::ExponentialSquared { density: d1 }) => d0 == d1,
+            (
+                FogFalloff::Atmospheric { extinction: x0, inscattering: i0 },
+                FogFalloff::Atmospheric { extinction: x1, inscattering: i1 },
+            ) => x0 == x1 && i0 == i1,
+            _ => false,
+        }
+}
+
+/// Put `material` on the screen in place of what it wears (`worn`, beneath a cloak): beneath
+/// an effect shader's holed copy as its source when one is worn, which the play copies again,
+/// so no frame shows it bare (#5134); else worn.
+fn wear(commands: &mut Commands, e: Entity, material: Handle<NifMaterial>, worn: &Handle<NifMaterial>, holed: Option<&nvf_assets::nif_material::HoledCopy>) {
+    match holed.filter(|h| h.copy == *worn) {
+        Some(h) => commands.entity(e).try_insert(nvf_assets::nif_material::HoledCopy { source: material, copy: h.copy.clone() }),
+        None => commands.entity(e).try_insert(MeshMaterial3d(material)),
+    };
+}
+
 fn restore_target_material(entity: Entity, owner: TargetMaterialOwner, commands: &mut Commands, drawn: &DrawnMaterials) {
-    if let Ok((Some(current), _, _)) = drawn.get(entity) {
-        if current.0.id() == owner.projected_material.id() {
-            commands.entity(entity).try_insert(MeshMaterial3d(owner.original_material));
+    if let Ok((handle, blend, drawing, holed, projected)) = drawn.get(entity) {
+        // Blend-aware as the bind is: a mesh-terrain blend shape's own material.
+        let Some(current) = nvf_assets::nif_surface_blend::source_material(handle, blend) else { return };
+        let worn = nvf_assets::nif_material::plain_material(current, drawing);
+        let mark = projected.filter(|p| p.copy == owner.projected_material);
+        if nvf_assets::nif_material::unholed(worn, holed).id() == owner.projected_material.id() {
+            // A swap or an edit since the last bind left its material as the mark's source.
+            let original = mark.map_or(owner.original_material, |p| p.source.clone());
+            wear(commands, entity, original, worn, holed);
+        }
+        if mark.is_some() {
+            commands.entity(entity).try_remove::<nvf_assets::nif_material::ProjectedCopy>();
         }
     }
 }
@@ -282,6 +475,19 @@ fn teardown_all(
     }
 }
 
+/// The projected screen's material: a copy of the shape's own showing the camera's picture,
+/// unlit and out of the fog, with every authored map cleared as other unlit copies are
+/// (`authored::clear_for_unlit_copy`): Bevy runs the depth-map parallax before its unlit
+/// test, so a height-mapped screen would otherwise shift the feed.
+fn projected_copy(source: &NifMaterial, image: &Handle<Image>) -> NifMaterial {
+    let mut copy = source.clone();
+    copy.base.base_color_texture = Some(image.clone());
+    copy.base.unlit = true;
+    copy.base.fog_enabled = false;
+    nvf_assets::authored::clear_for_unlit_copy(&mut copy);
+    copy
+}
+
 fn bind_target_material(
     target_entity: Entity,
     image: &Handle<Image>,
@@ -290,38 +496,37 @@ fn bind_target_material(
     drawn: &DrawnMaterials,
     materials: &mut Assets<NifMaterial>,
 ) {
-    let Ok((handle, blend, drawing)) = drawn.get(target_entity) else { return };
+    let Ok((handle, blend, drawing, holed, projected)) = drawn.get(target_entity) else { return };
     let Some(handle) = nvf_assets::nif_surface_blend::source_material(handle, blend) else { return };
-    let current_plain = nvf_assets::nif_material::plain_material(handle, drawing).clone();
+    // The screen's material as worn, beneath a cloak and an effect shader's holed copy (#5134).
+    let worn = nvf_assets::nif_material::plain_material(handle, drawing);
+    let current_plain = nvf_assets::nif_material::unholed(worn, holed).clone();
 
-    if let Some(entry) = bound_targets.get_mut(&target_entity) {
-        if current_plain.id() == entry.projected_material.id() {
-            if let Some(mut mat) = materials.get_mut(&entry.projected_material) {
-                if mat.base.base_color_texture.as_ref().map(Handle::id) != Some(image.id()) {
-                    mat.base.base_color_texture = Some(image.clone());
+    let source = match bound_targets.get(&target_entity) {
+        Some(entry) if current_plain.id() == entry.projected_material.id() => {
+            // A swap or a script's edit put a new own material beneath the projection (the
+            // mark's source, #5134): project that one.
+            match projected.filter(|p| p.copy == entry.projected_material && p.source != entry.original_material) {
+                Some(p) => p.source.clone(),
+                None => {
+                    if let Some(mut mat) = materials.get_mut(&entry.projected_material) {
+                        if mat.base.base_color_texture.as_ref().map(Handle::id) != Some(image.id()) {
+                            mat.base.base_color_texture = Some(image.clone());
+                        }
+                    }
+                    return;
                 }
             }
-            return;
         }
-        // An external system replaced the entity's material while projected: adopt the
-        // new external handle as the true original and rebuild the projected clone.
-        let Some(mut cloned) = materials.get(&current_plain).cloned() else { return };
-        cloned.base.base_color_texture = Some(image.clone());
-        cloned.base.unlit = true;
-        cloned.base.fog_enabled = false;
-        let projected_material = materials.add(cloned);
-        commands.entity(target_entity).try_insert(MeshMaterial3d(projected_material.clone()));
-        entry.original_material = current_plain;
-        entry.projected_material = projected_material;
-        return;
-    }
-
-    let Some(mut cloned) = materials.get(&current_plain).cloned() else { return };
-    cloned.base.base_color_texture = Some(image.clone());
-    cloned.base.unlit = true;
-    cloned.base.fog_enabled = false;
-    let projected_material = materials.add(cloned);
-    commands.entity(target_entity).try_insert(MeshMaterial3d(projected_material.clone()));
+        // First bound, or an external system replaced the entity's material while projected:
+        // adopt the new external handle as the true original and rebuild the projected clone.
+        _ => current_plain,
+    };
+    let Some(copy) = materials.get(&source).map(|m| projected_copy(m, image)) else { return };
+    let projected_material = materials.add(copy);
+    wear(commands, target_entity, projected_material.clone(), worn, holed);
+    commands.entity(target_entity).try_insert(nvf_assets::nif_material::ProjectedCopy { source: source.clone(), copy: projected_material.clone() });
+    let current_plain = source;
     bound_targets.insert(
         target_entity,
         TargetMaterialOwner {
@@ -348,10 +553,11 @@ fn sync(
     materials: Option<ResMut<Assets<NifMaterial>>>,
 ) {
     let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) else {
-        if !state.active.is_empty() || !state.bound_targets.is_empty() {
+        if !state.active.is_empty() || !state.bound_targets.is_empty() || !state.cached_nodes.is_empty() {
             let mut commands = commands;
             let state = &mut *state;
             teardown_all(&mut state.active, &mut state.bound_targets, &mut commands, &drawn);
+            state.cached_nodes.clear();
             state.session = None;
         }
         return;
@@ -412,7 +618,11 @@ fn sync_game_with_cache(
     mut materials: ResMut<Assets<NifMaterial>>,
 ) {
     // Fast path: zero work when no extra cameras are registered and none are live.
-    if game.extra_cameras().is_empty() && state.active.is_empty() && state.bound_targets.is_empty() {
+    if game.extra_cameras().is_empty()
+        && state.active.is_empty()
+        && state.bound_targets.is_empty()
+        && state.cached_nodes.is_empty()
+    {
         return;
     }
     #[cfg(test)]
@@ -423,6 +633,7 @@ fn sync_game_with_cache(
     let cur_session = game.extra_camera_session();
     if state.session.as_ref().is_none_or(|prev| !Arc::ptr_eq(prev, &cur_session)) {
         teardown_all(&mut state.active, &mut state.bound_targets, &mut commands, drawn);
+        state.cached_nodes.clear();
         state.session = Some(cur_session);
     }
 
@@ -444,6 +655,7 @@ fn sync_game_with_cache(
             commands.entity(live.camera_entity).try_despawn();
         }
     }
+    state.cached_nodes.retain(|k, _| wanted_keys.contains(k.as_str()));
 
     let (main_far, main_fog) = match main_cam.single() {
         Ok((Projection::Perspective(p), fog)) => (p.far, fog.clone()),
@@ -462,18 +674,45 @@ fn sync_game_with_cache(
             continue;
         };
         let order = EXTRA_CAMERA_BASE_ORDER - idx as isize;
-        let anchor_entity = resolve_node(cam.reference.0, cam.parent_node.as_deref(), rigs, visuals, visual_cache, nodes);
-        let target_entity = resolve_node(target_ref.0, Some(target_node.as_str()), rigs, visuals, visual_cache, nodes);
+        let cached = state.cached_nodes.entry(key.clone()).or_default();
+        let anchor_entity = resolve_node_cached(&mut cached.anchor, cam.reference.0, cam.parent_node.as_deref(), rigs, visuals, visual_cache, nodes, |_| true);
+        // A named transform can anchor a camera. Geometry projection needs the same
+        // material source used by binding, including terrain-blended surfaces.
+        let target_entity = resolve_node_cached(&mut cached.target, target_ref.0, Some(target_node.as_str()), rigs, visuals, visual_cache, nodes, |e| {
+            drawn.get(e).is_ok_and(|(handle, blend, ..)| nvf_assets::nif_surface_blend::source_material(handle, blend).is_some())
+        });
         let cam_tf = anchor_entity.and_then(|e| globals.get(e).ok()).and_then(safe_camera_transform);
 
         let (Some(cam_tf), Some(target_entity)) = (cam_tf, target_entity) else {
             if let Some(live) = state.active.get_mut(key) {
                 if let Ok((mut camera, ..)) = live_cams.get_mut(live.camera_entity) {
-                    camera.is_active = false;
+                    if camera.is_active {
+                        camera.is_active = false;
+                    }
                 }
             }
             continue;
         };
+
+        // Gate dormant PiP cameras off when the target lens mesh is hidden (e.g. hipfire or
+        // holstering), preserving any already-bound material so first-frame ADS reveal has zero
+        // material-clone churn [design].
+        if is_target_hidden(target_entity, nodes) {
+            if let Some(live) = state.active.get(key) {
+                if let Ok((mut camera, ..)) = live_cams.get_mut(live.camera_entity) {
+                    if camera.is_active {
+                        camera.is_active = false;
+                    }
+                }
+                let replace = target_winners
+                    .get(&target_entity)
+                    .is_none_or(|(seq, prev_key, _)| proj.sequence > *seq || (proj.sequence == *seq && key.as_str() > prev_key.as_str()));
+                if replace {
+                    target_winners.insert(target_entity, (proj.sequence, key.clone(), live.image.clone()));
+                }
+            }
+            continue;
+        }
 
         let cam_global = GlobalTransform::from(cam_tf);
         let fov_rad = proj.fov_deg.to_radians();
@@ -488,16 +727,32 @@ fn sync_game_with_cache(
                 }
             }
             if let Ok((mut camera, _, mut projection, mut fog, mut tf, mut gtf)) = live_cams.get_mut(live.camera_entity) {
-                camera.is_active = true;
-                camera.order = order;
-                if let Projection::Perspective(p) = &mut *projection {
-                    p.fov = fov_rad;
-                    p.far = main_far;
-                    p.aspect_ratio = 1.0;
+                if !camera.is_active {
+                    camera.is_active = true;
                 }
-                *fog = main_fog.clone();
-                *tf = cam_tf;
-                *gtf = cam_global;
+                if camera.order != order {
+                    camera.order = order;
+                }
+                let proj_differs = matches!(
+                    &*projection,
+                    Projection::Perspective(p) if p.fov != fov_rad || p.far != main_far || p.aspect_ratio != 1.0
+                );
+                if proj_differs {
+                    if let Projection::Perspective(p_mut) = &mut *projection {
+                        p_mut.fov = fov_rad;
+                        p_mut.far = main_far;
+                        p_mut.aspect_ratio = 1.0;
+                    }
+                }
+                if !same_fog(&fog, &main_fog) {
+                    *fog = main_fog.clone();
+                }
+                if *tf != cam_tf {
+                    *tf = cam_tf;
+                }
+                if *gtf != cam_global {
+                    *gtf = cam_global;
+                }
             }
             live.image.clone()
         } else {
@@ -525,6 +780,8 @@ fn sync_game_with_cache(
                     // The weather's flat clouds too while the volumetric clouds take their place in
                     // the main view, as the mirror and the scope's lens (the layer is empty otherwise).
                     RenderLayers::from_layers(&[0, crate::reflection::WATER_LAYER, crate::volumetric_clouds::FLAT_CLOUD_LAYER]),
+                    // On the current seamless doors place's slot (place_layers.rs).
+                    crate::place_layers::SlotAware,
                     cam_tf,
                     cam_global,
                 ))
@@ -733,7 +990,7 @@ mod tests {
             let kept = shapes.map(|e| (w.entity(e).archetype().id(), w.get::<Children>(e).map(|c| c.to_vec())));
             let found = w
                 .run_system_once(|rigs: Rigs, visuals: Visuals, nodes: NodesRead| {
-                    [None, Some("Tank"), Some("Lens")].map(|n| resolve_node(STAT_REF, n, &rigs, &visuals, None, &nodes))
+                    [None, Some("Tank"), Some("Lens")].map(|n| resolve_node(STAT_REF, n, &rigs, &visuals, None, &nodes, |_| true))
                 })
                 .unwrap();
             (kept, found)
@@ -766,6 +1023,41 @@ mod tests {
                 },
             )
             .expect("run sync_game");
+    }
+
+    #[test]
+    fn projection_binds_a_mesh_below_a_same_named_transform_anchor() {
+        let tw = TestWorld::build();
+        for (mesh_name, shape_name) in [
+            ("ScopeLens", "ScopeLens"),
+            ("scopelens", "scopelens"),
+            ("Drawn shape", "##scopelens"),
+        ] {
+            let mut game = tw.game();
+            let (mut app, anchor, lens, orig_mat) = base_app();
+            app.world_mut().entity_mut(anchor).insert(Name::new("ScopeLens"));
+            app.world_mut().entity_mut(lens).insert((
+                Name::new(mesh_name),
+                ShapeName(shape_name.into()),
+                ChildOf(anchor),
+            ));
+
+            assert_eq!(run_script(&mut game, "OpticRef.AttachExtraCamera \"Optic\" 1 \"ScopeLens\""), 1.0);
+            assert_eq!(run_script(&mut game, "OpticRef.ProjectExtraCamera \"Optic\" \"ScopeLens\" 12 256"), 1.0);
+            run_sync(&mut app, &game);
+
+            let world = app.world();
+            let camera = world.resource::<ExtraCameraState>().active.values().next().unwrap();
+            let RenderTarget::Image(target) = world.get::<RenderTarget>(camera.camera_entity).unwrap() else {
+                panic!("expected an image target");
+            };
+            assert_eq!(world.get::<Transform>(camera.camera_entity).unwrap().translation, Vec3::new(11.0, 22.0, 33.0));
+            assert!(world.get::<MeshMaterial3d<NifMaterial>>(anchor).is_none());
+            let projected = &world.get::<MeshMaterial3d<NifMaterial>>(lens).unwrap().0;
+            assert_ne!(projected.id(), orig_mat.id(), "{mesh_name} / {shape_name}");
+            let material = world.resource::<Assets<NifMaterial>>().get(projected).unwrap();
+            assert_eq!(material.base.base_color_texture.as_ref().map(Handle::id), Some(target.handle.id()));
+        }
     }
 
     #[test]
@@ -840,6 +1132,117 @@ mod tests {
         run_sync(&mut app, &game);
         assert!(app.world().get_entity(cam_e).is_err());
         assert_eq!(app.world().get::<MeshMaterial3d<NifMaterial>>(lens).unwrap().0.id(), orig_mat.id());
+    }
+
+    #[test]
+    fn projected_copy_clears_every_authored_map() {
+        use nvf_assets::authored::{is_authored, LegacyLook, Parallax, AUTHORED_MARK};
+        let mut images = Assets::<Image>::default();
+        let feed = images.add(Image::default());
+        let orm = images.add(Image::default());
+        let height = images.add(Image::default());
+        let mut source = NifMaterial::default();
+        source.base.depth_map = Some(height.clone());
+        source.base.metallic_roughness_texture = Some(orm.clone());
+        source.base.occlusion_texture = Some(orm);
+        source.extension.emissive_rule.w = AUTHORED_MARK;
+        source.extension.metal_gain = 12.0;
+        source.extension.height_overlay = true;
+        source.extension.legacy = Some(LegacyLook {
+            normal: None,
+            specular: None,
+            roughness: 0.5,
+            reflectance: 0.5,
+            metallic: 0.0,
+            tangents: true,
+            specular_tint: Color::WHITE,
+            parallax: Parallax::default(),
+            scripted_tint: None,
+        });
+        let copy = projected_copy(&source, &feed);
+        assert_eq!(copy.base.base_color_texture.as_ref().map(Handle::id), Some(feed.id()));
+        assert!(copy.base.unlit && !copy.base.fog_enabled);
+        assert!(copy.base.depth_map.is_none(), "no parallax shift of the feed");
+        assert!(copy.base.metallic_roughness_texture.is_none() && copy.base.occlusion_texture.is_none());
+        assert!(!is_authored(&copy));
+        assert_eq!(copy.extension.metal_gain, 0.0);
+        assert!(copy.extension.legacy.is_none(), "no later swap puts a set on the screen");
+        // The source (put back on detach) keeps its own maps.
+        assert_eq!(source.base.depth_map.as_ref().map(Handle::id), Some(height.id()));
+    }
+
+    /// #5134: `SwapTexture` on a projected screen goes to the screen's own material beneath
+    /// the projection (the projected copy's mark), the projected copy staying worn; the next
+    /// bind projects the swapped material, and the detach gives it back lit.
+    #[test]
+    fn a_swap_on_a_projected_screen_is_projected_and_given_back_after_detach() {
+        use nvf_assets::nif_material::{HoledCopy, ProjectedCopy};
+        fn bind(world: &mut bevy::ecs::world::World, screen: Entity, feed: Handle<Image>, bound: HashMap<Entity, TargetMaterialOwner>) -> HashMap<Entity, TargetMaterialOwner> {
+            let mut bound_in = bound;
+            world
+                .run_system_once(move |drawn: DrawnMaterials, mut materials: ResMut<Assets<NifMaterial>>, mut commands: Commands| {
+                    let mut b = std::mem::take(&mut bound_in);
+                    bind_target_material(screen, &feed, &mut b, &mut commands, &drawn, &mut materials);
+                    b
+                })
+                .unwrap()
+        }
+        let mut world = bevy::ecs::world::World::new();
+        world.init_resource::<Assets<NifMaterial>>();
+        world.init_resource::<Assets<Image>>();
+        let (feed, tex_a, tex_b) = {
+            let mut images = world.resource_mut::<Assets<Image>>();
+            (images.add(Image::default()), images.add(Image::default()), images.add(Image::default()))
+        };
+        let (own, swapped) = {
+            let mut materials = world.resource_mut::<Assets<NifMaterial>>();
+            let lit = |t: &Handle<Image>| nvf_assets::nif_material(StandardMaterial { base_color_texture: Some(t.clone()), ..default() });
+            (materials.add(lit(&tex_a)), materials.add(lit(&tex_b)))
+        };
+        let screen = world.spawn(MeshMaterial3d(own.clone())).id();
+        let worn = |world: &bevy::ecs::world::World| world.get::<MeshMaterial3d<NifMaterial>>(screen).unwrap().0.clone();
+        let mark = |world: &bevy::ecs::world::World| world.get::<ProjectedCopy>(screen).map(|p| (p.source.clone(), p.copy.clone()));
+
+        let bound = bind(&mut world, screen, feed.clone(), HashMap::new());
+        let projected = worn(&world);
+        assert_ne!(projected, own);
+        assert_eq!(mark(&world), Some((own.clone(), projected.clone())));
+
+        // The swap, as texture_swap.rs applies it.
+        let (own_in, swapped_in) = (own.clone(), swapped.clone());
+        world
+            .run_system_once(move |q: Query<(&MeshMaterial3d<NifMaterial>, Option<&HoledCopy>, Option<&ProjectedCopy>)>, mut commands: Commands| {
+                let (m, h, p) = q.get(screen).unwrap();
+                assert_eq!(nvf_play::fade::persistent_material(&m.0, None, None, h, p), &own_in, "the swap reads the screen's own material");
+                nvf_play::fade::put_own_material(&mut commands, screen, swapped_in.clone(), &m.0, None, None, h, p);
+            })
+            .unwrap();
+        assert_eq!(worn(&world), projected, "no frame shows the swapped material bare");
+        assert_eq!(mark(&world), Some((swapped.clone(), projected.clone())));
+
+        let bound = bind(&mut world, screen, feed.clone(), bound);
+        let reprojected = worn(&world);
+        assert_ne!(reprojected, projected);
+        assert_eq!(bound[&screen].original_material, swapped);
+        assert_eq!(mark(&world), Some((swapped.clone(), reprojected.clone())));
+        {
+            let m = world.resource::<Assets<NifMaterial>>().get(&reprojected).unwrap();
+            assert!(m.base.unlit && !m.base.fog_enabled);
+            assert_eq!(m.base.base_color_texture.as_ref().map(Handle::id), Some(feed.id()));
+        }
+
+        // Detach: the swapped material, lit, and no mark.
+        let mut bound_in = bound;
+        world
+            .run_system_once(move |drawn: DrawnMaterials, mut commands: Commands| {
+                for (e, owner) in std::mem::take(&mut bound_in) {
+                    restore_target_material(e, owner, &mut commands, &drawn);
+                }
+            })
+            .unwrap();
+        assert_eq!(worn(&world), swapped);
+        assert!(mark(&world).is_none());
+        assert!(!world.resource::<Assets<NifMaterial>>().get(&swapped).unwrap().base.unlit);
     }
 
     #[test]
@@ -954,5 +1357,107 @@ mod tests {
         assert_eq!(run_script(&mut game, "OpticRef.AttachExtraCamera \"CamB\" 0"), 1.0);
         run_sync(&mut app, &game);
         assert_eq!(app.world().get::<MeshMaterial3d<NifMaterial>>(lens).unwrap().0.id(), external_mat.id());
+    }
+
+    #[test]
+    fn nif_node_to_camera_rotation_aligns_bevy_camera_to_gamebryo_nicamera_basis() {
+        // Identity anchor: hypothesized (+X forward, +Y up, +Z right) camera basis.
+        let cam_rot = nif_node_to_camera_rotation(Quat::IDENTITY);
+        assert!((cam_rot * Vec3::NEG_Z - Vec3::X).length() < 1e-5, "forward (-Z) must map to +X");
+        assert!((cam_rot * Vec3::Y - Vec3::Y).length() < 1e-5, "up (+Y) must map to +Y");
+        assert!((cam_rot * Vec3::X - Vec3::Z).length() < 1e-5, "right (+X) must map to +Z");
+
+        // Arbitrary rotated anchor: Bevy camera basis tracks anchor's (+X, +Y, +Z) axes.
+        let anchor_rot = Quat::from_euler(EulerRot::YXZ, 0.7, -0.35, 0.2);
+        let tf = safe_camera_transform(&GlobalTransform::from(Transform::from_rotation(anchor_rot)))
+            .expect("valid anchor transform");
+        assert!((tf.rotation * Vec3::NEG_Z - anchor_rot * Vec3::X).length() < 1e-5);
+        assert!((tf.rotation * Vec3::Y - anchor_rot * Vec3::Y).length() < 1e-5);
+        assert!((tf.rotation * Vec3::X - anchor_rot * Vec3::Z).length() < 1e-5);
+    }
+
+    #[test]
+    fn hidden_target_lens_deactivates_camera_and_reactivates_immediately_on_reveal() {
+        let tw = TestWorld::build();
+        let mut game = tw.game();
+        let (mut app, _, lens, orig_mat) = base_app();
+
+        let parent = app.world().get::<ChildOf>(lens).unwrap().parent();
+        app.world_mut().entity_mut(lens).insert(Visibility::Inherited);
+        app.world_mut().entity_mut(parent).insert(Visibility::Hidden);
+        assert_eq!(run_script(&mut game, "OpticRef.AttachExtraCamera \"Optic\" 1 \"ScopeAnchor\""), 1.0);
+        assert_eq!(run_script(&mut game, "OpticRef.ProjectExtraCamera \"Optic\" \"ScopeLens\" 12 256"), 1.0);
+        run_sync(&mut app, &game);
+
+        let mut cam_q = app.world_mut().query_filtered::<Entity, With<ExtraCameraTag>>();
+        assert_eq!(cam_q.iter(app.world()).count(), 0);
+        *app.world_mut().get_mut::<Visibility>(parent).unwrap() = Visibility::Inherited;
+        run_sync(&mut app, &game);
+        let cam_e = cam_q.single(app.world()).expect("spawned camera on first reveal");
+        assert!(app.world().get::<Camera>(cam_e).unwrap().is_active);
+        let bound_mat = app.world().get::<MeshMaterial3d<NifMaterial>>(lens).unwrap().0.clone();
+        assert_ne!(bound_mat.id(), orig_mat.id());
+
+        // Hide the lens (hipfire): camera switches off while keeping the projected material ready.
+        *app.world_mut().get_mut::<Visibility>(lens).unwrap() = Visibility::Hidden;
+        run_sync(&mut app, &game);
+        assert!(!app.world().get::<Camera>(cam_e).unwrap().is_active);
+        assert_eq!(app.world().get::<MeshMaterial3d<NifMaterial>>(lens).unwrap().0.id(), bound_mat.id());
+
+        // Reveal the lens (ADS first frame): camera activates immediately on the same sync.
+        *app.world_mut().get_mut::<Visibility>(lens).unwrap() = Visibility::Inherited;
+        run_sync(&mut app, &game);
+        assert!(app.world().get::<Camera>(cam_e).unwrap().is_active);
+    }
+
+    #[test]
+    fn resolve_node_cached_promotes_from_third_person_fallback_when_first_person_node_spawns() {
+        let mut app = App::new();
+        let third_root = app.world_mut().spawn((Name::new("3P Root"), Visibility::Hidden)).id();
+        let lens_3p = app.world_mut().spawn((Name::new("ScopeLens"), ChildOf(third_root))).id();
+        let first_root = app.world_mut().spawn((Name::new("1P Root"), Visibility::Inherited)).id();
+        app.insert_resource(crate::player_body::PlayerBody::for_extra_camera_test(third_root, first_root, true));
+
+        let mut slot = CachedNode::default();
+        let resolve = |app: &mut App, slot: &mut CachedNode| {
+            let mut slot_val = std::mem::take(slot);
+            let hit = app
+                .world_mut()
+                .run_system_once(move |rigs: Rigs, visuals: Visuals, nodes: NodesRead| {
+                    let res = resolve_node_cached(
+                        &mut slot_val,
+                        FormId::PLAYER_REF.0,
+                        Some("ScopeLens"),
+                        &rigs,
+                        &visuals,
+                        None,
+                        &nodes,
+                        |_| true,
+                    );
+                    (res, slot_val.clone())
+                })
+                .unwrap();
+            *slot = hit.1;
+            hit.0
+        };
+
+        // Frame 1: in 1P (first_drawn == true), 1P lacks ScopeLens so fallback resolves 3P,
+        // without pinning the 3P fallback entity in the cache slot.
+        assert_eq!(resolve(&mut app, &mut slot), Some(lens_3p));
+        assert_eq!(slot.entity, None);
+
+        // Frame 2: 1P attachment spawns ScopeLens under first_root -> immediately promotes to 1P
+        // and caches it under the current primary_root.
+        let lens_1p = app.world_mut().spawn((Name::new("ScopeLens"), ChildOf(first_root))).id();
+        assert_eq!(resolve(&mut app, &mut slot), Some(lens_1p));
+        assert_eq!(slot.entity, Some(lens_1p));
+        assert_eq!(slot.primary_root, Some(first_root));
+
+        // Frame 3: replacing the 1P rig root invalidates the cached entity even while first_drawn stays true.
+        let first_root_rebuilt = app.world_mut().spawn((Name::new("1P Root Rebuilt"), Visibility::Inherited)).id();
+        let lens_1p_rebuilt = app.world_mut().spawn((Name::new("ScopeLens"), ChildOf(first_root_rebuilt))).id();
+        app.insert_resource(crate::player_body::PlayerBody::for_extra_camera_test(third_root, first_root_rebuilt, true));
+        assert_eq!(resolve(&mut app, &mut slot), Some(lens_1p_rebuilt));
+        assert_eq!(slot.primary_root, Some(first_root_rebuilt));
     }
 }

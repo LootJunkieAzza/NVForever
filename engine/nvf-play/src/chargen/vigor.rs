@@ -161,6 +161,14 @@ impl VigorMenu {
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }
+
+    /// [design, #6085] The menu is open in the game and the machine could not be drawn:
+    /// `crate::chargen` draws its attributes page as a list in its place, so the menu can
+    /// still be answered and the opening's script goes on instead of waiting on a menu
+    /// nothing draws.
+    pub fn fell_back(&self) -> bool {
+        self.open_failed
+    }
 }
 
 struct OpenMenu {
@@ -236,6 +244,7 @@ fn open_close(
     }
     let warmed = menu.ready.is_some();
     let Some(Machine { roots: [ra, rc], nodes }) = menu.ready.take().or_else(|| spawn_machine(&mut ctx)) else {
+        warn!("vigor tester: the machine could not be drawn; the S.P.E.C.I.A.L. list page takes its place (#6085)");
         menu.open_failed = true;
         return;
     };
@@ -597,11 +606,7 @@ fn draw(
                 let Ok(m) = meshes.get(e) else { continue };
                 let Some(mut mat) = ctx.materials.get(&m.0).cloned() else { continue };
                 let name = names.get(e).map(|n| n.as_str()).unwrap_or("");
-                mat.base.unlit |= model::is_glow(name);
-                if mat.base.unlit {
-                    // An unlit copy takes no authored set (#2981).
-                    nvf_assets::authored::make_legacy(&mut mat);
-                }
+                light_shape_copy(&mut mat, model::is_glow(name));
                 let [r, g, b] = model::shade(name, r == o.roots[1]);
                 let c = mat.base.base_color.to_srgba();
                 mat.base.base_color = Color::srgba(c.red * r, c.green * g, c.blue * b, c.alpha);
@@ -698,9 +703,56 @@ fn report(mut exit: MessageReader<AppExit>, stats: Res<VigorStats>) {
     );
 }
 
+/// A machine shape's own copy: unlit when the model says so or it is a glow (`glow`). An
+/// unlit copy takes no authored set and no height map, the game's own included
+/// (`authored::clear_for_unlit_copy`: Bevy runs parallax before its unlit test; #2981,
+/// #5134).
+fn light_shape_copy(mat: &mut NifMaterial, glow: bool) {
+    mat.base.unlit |= glow;
+    if mat.base.unlit {
+        nvf_assets::authored::clear_for_unlit_copy(mat);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #5134: a glow shape's copy drops a game height map, whether it is kept in the legacy
+    /// look (setting on) or only on the material (setting off, no legacy look).
+    #[test]
+    fn a_glow_copy_drops_every_height_map() {
+        use nvf_assets::authored::{LegacyLook, Parallax};
+        let mut images = Assets::<Image>::default();
+        let game_height = Parallax::game(images.add(Image::default()));
+        let legacy = LegacyLook {
+            normal: None,
+            specular: None,
+            roughness: 0.5,
+            reflectance: 0.5,
+            metallic: 0.0,
+            tangents: true,
+            specular_tint: Color::WHITE,
+            parallax: game_height.clone(),
+            scripted_tint: None,
+        };
+        let mut on = NifMaterial::default();
+        game_height.put(&mut on.base);
+        on.extension.legacy = Some(legacy);
+        light_shape_copy(&mut on, true);
+        assert!(on.base.unlit);
+        assert!(on.base.depth_map.is_none());
+        assert!(on.extension.legacy.is_none());
+        let mut off = NifMaterial::default();
+        game_height.put(&mut off.base);
+        light_shape_copy(&mut off, true);
+        assert!(off.base.depth_map.is_none());
+        // A lit, non-glow shape keeps its height map.
+        let mut lit = NifMaterial::default();
+        game_height.put(&mut lit.base);
+        light_shape_copy(&mut lit, false);
+        assert!(!lit.base.unlit && lit.base.depth_map.is_some());
+    }
     use crate::loading::{Loading, LoadingPlugin, StartCover};
     use crate::script::NewGame;
     use crate::{Location, PlayState, Travel};
@@ -902,6 +954,7 @@ mod tests {
             let menu = app.world().resource::<VigorMenu>();
             assert!(!menu.is_open());
             assert!(menu.open_failed, "failure latched so later frames do not retry");
+            assert!(menu.fell_back(), "the list page takes the machine's place (#6085)");
         }
         assert_eq!(app.world().resource::<VigorStats>().opened, 0);
         assert_eq!(app.world_mut().query_filtered::<Entity, With<NifRoot>>().iter(app.world()).count(), 0);
@@ -911,6 +964,54 @@ mod tests {
         set_open_menu(&mut app, None);
         app.update();
         assert!(!app.world().resource::<VigorMenu>().open_failed);
+        assert!(!app.world().resource::<VigorMenu>().fell_back());
+    }
+
+    /// #6085: with the machine's models missing (or broken) the Vigor Tester's menu still
+    /// opens, as the attributes list page, and its Done answers the menu, so the opening's
+    /// script goes on instead of waiting on a menu nothing draws.
+    #[test]
+    fn missing_machine_falls_back_to_the_list_page_and_done_answers_the_menu() {
+        use crate::chargen::{apply, lists, ChargenMenus, Op, OpenMenu};
+        let (mut app, _dir, _cam) = vigor_test_app("fallback", &[], false);
+        app.init_resource::<ChargenMenus>().add_systems(Update, crate::chargen::sync.after(open_close));
+
+        app.update();
+        assert!(app.world().resource::<ChargenMenus>().open.is_none(), "nothing open before the script opens the menu");
+
+        set_open_menu(&mut app, Some(menus::LOVE_TESTER));
+        app.update();
+        assert!(app.world().resource::<VigorMenu>().fell_back());
+        {
+            let st = app.world().resource::<ChargenMenus>();
+            let Some(OpenMenu::List(m)) = &st.open else { panic!("the list page opens in the machine's place") };
+            assert_eq!(m.code, menus::LOVE_TESTER);
+            assert!(m.attributes(), "the S.P.E.C.I.A.L. sheet, not tags or traits");
+        }
+        // Later frames keep the same page open (no reopening each frame).
+        let generation = app.world().resource::<ChargenMenus>().generation;
+        app.update();
+        assert_eq!(app.world().resource::<ChargenMenus>().generation, generation);
+
+        // Give out every point, then Done: the sheet is written and the menu answered.
+        let accepted = app.world_mut().resource_scope(|world, mut st: Mut<ChargenMenus>| {
+            world.resource_scope(|world, mut script: Mut<ScriptState>| {
+                let mut sim = world.resource_mut::<SimState>();
+                if let Some(OpenMenu::List(m)) = st.open.as_mut() {
+                    let lists::Sheet::Special { now, .. } = &mut m.sheet else { unreachable!() };
+                    for i in 0..7 {
+                        while now.raise(i) {}
+                    }
+                    for i in 0..7 {
+                        while now.remaining() < 0 && now.lower(i) {}
+                    }
+                    assert!(now.complete(), "every point given out");
+                }
+                apply(&mut st, &mut script, &mut sim, Op::Done, "test")
+            })
+        });
+        assert_eq!(accepted, Some(UiEvent::Accepted));
+        assert!(app.world().resource::<ChargenMenus>().answered, "the menu is answered, so the scripts go on");
     }
 
     #[test]

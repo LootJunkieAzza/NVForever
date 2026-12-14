@@ -365,8 +365,14 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             } else {
                 let before = g.player.perks.get(&p).copied().unwrap_or(0);
                 if rank > before {
-                    while g.player.perks.get(&p).copied().unwrap_or(0) < rank {
+                    let mut held = before;
+                    while held < rank {
                         crate::perks::gain_rank(g, p);
+                        let next = g.player.perks.get(&p).copied().unwrap_or(0);
+                        if next <= held {
+                            break;
+                        }
+                        held = next;
                     }
                 } else if rank < before {
                     g.player.perks.insert(p, rank);
@@ -482,6 +488,7 @@ fn equip(g: &mut Game, a: FormId, item: FormId, health: f64, mods: Option<u8>, l
         }
     };
     let pick = fnv_sim::Pick { condition, mods };
+    g.itr_before_weapon_equip(a, item, pick, false);
     let Ok(e) = g.world.equip_at(a, item, pick) else { return };
     if !e.consumed && lock {
         let _ = g.world.lock_equip(a, item, Some(fnv_sim::world::EquipLock::NoUnequip));

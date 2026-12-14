@@ -250,6 +250,26 @@ fn perk_ranks_and_entries() {
 }
 
 #[test]
+fn set_perk_rank_stops_at_the_lower_session_cap() {
+    let f = fixture();
+    let mut g = game(&f);
+    let perk = FormId(PERK);
+    q(&mut g, "PlayerREF.SetPerkRank TestPerk 2");
+    assert_eq!(n(&mut g, "PlayerREF.GetPerkRank TestPerk"), 2.0);
+
+    // The request admits authored rank 3, but gain_rank uses the session cap of 2.
+    let mut session_perk = g.data.perks[&perk].clone();
+    assert_eq!(session_perk.ranks, 3);
+    session_perk.ranks = 2;
+    g.lu3.perk_edits.insert(perk, session_perk);
+
+    assert_eq!(
+        q(&mut g, "PlayerREF.SetPerkRank TestPerk 3\nSetFunctionValue (PlayerREF.GetPerkRank TestPerk)"),
+        XVal::Num(2.0),
+    );
+}
+
+#[test]
 fn world_and_deprecated() {
     let f = fixture();
     let mut g = game(&f);
@@ -364,7 +384,8 @@ fn perk_level_and_flag_overrides_reach_consumers_and_session() {
     q(&mut g, "SetPerkFlag TestPerk 2 0");
     assert_eq!(n(&mut g, "let aR := PlayerREF.GetAllPerks 0 0\nSetFunctionValue (Ar_Size aR)"), 1.0);
 
-    // 5. Trait flag (SetPerkFlag 0) reaches IsTrait, TraitSheet, PerkSheet, and revision::keeps_perk.
+    // 5. Trait flag (SetPerkFlag 0) reaches IsTrait, TraitSheet, PerkSheet, and revision::keeps_perk (which keeps traits
+    // too, #6551).
     let rev_ctx = fnv_game::functions::Ctx {
         unit: fnv_game::revision::REVISION_UNIT.into(),
         opcode: 0x11C5,
@@ -378,7 +399,7 @@ fn perk_level_and_flag_overrides_reach_consumers_and_session() {
     assert!(fnv_game::revision::keeps_perk(&g, &rev_ctx, FormId::PLAYER_REF, FormId(PERK)), "non-trait perk is kept by revision");
     q(&mut g, "SetPerkFlag TestPerk 0 1");
     assert_eq!(n(&mut g, "IsTrait TestPerk"), 1.0);
-    assert!(!fnv_game::revision::keeps_perk(&g, &rev_ctx, FormId::PLAYER_REF, FormId(PERK)), "trait perk is not kept by revision");
+    assert!(fnv_game::revision::keeps_perk(&g, &rev_ctx, FormId::PLAYER_REF, FormId(PERK)), "trait perk is kept by revision too (#6551)");
     assert!(fnv_game::chargen::TraitSheet::of_player(&g).traits.contains(&FormId(PERK)));
     g.player.perks.remove(&FormId(PERK));
     assert!(!fnv_game::levelup::PerkSheet::of_player(&mut g, 6).perks.contains(&FormId(PERK)));

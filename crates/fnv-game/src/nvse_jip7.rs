@@ -16,6 +16,7 @@ use std::collections::HashMap;
 pub struct ProjectileLaunchTraits {
     pub original: FormId,
     pub speed: Option<f32>,
+    pub range: Option<f32>,
     pub impact_force: Option<f32>,
     pub flags: Option<u16>,
 }
@@ -730,7 +731,7 @@ impl Game<'_> {
                     }
                 }
                 if let Some(name) = self.name_overrides.get(&source).cloned() {
-                    self.name_overrides.insert(clone, name);
+                    self.set_name_override(clone, name);
                 }
                 self.set_item_playable(clone, t.is_playable());
                 if let Some(w) = self.world.effective_weight(source) {
@@ -901,12 +902,12 @@ impl Game<'_> {
             return flags & (1 << 5) != 0;
         }
         matches!(
-            self.world.forms.get(self.unclone(projectile)).map(|b| &b.data),
+            self.world.forms.get(self.unclone(projectile)).as_deref().map(|b| &b.data),
             Some(fnv_sim::forms::BaseData::Projectile { can_be_disabled: true, .. })
         )
     }
 
-    /// Speed, impact-force, and `DATA/flags` overrides directly on `projectile` (including
+    /// Speed, range, impact-force, and `DATA/flags` overrides directly on `projectile` (including
     /// overrides snapshotted at `TempCloneForm` creation time). Absent edits leave the
     /// typed consumer's values alone. The finite conversion guard is an engineering boundary
     /// for physical values.
@@ -919,6 +920,7 @@ impl Game<'_> {
         Some(ProjectileLaunchTraits {
             original,
             speed: number("speed"),
+            range: number("range"),
             impact_force: number("impact_force"),
             flags: self.projectile_flags_override(projectile),
         })

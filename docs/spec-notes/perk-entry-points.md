@@ -53,7 +53,7 @@ tabs, below]. Tab 0 is always the perk owner. "Perks" are FalloutNV.esm's entrie
 | 2 | Calculate My Critical Hit Damage | Weapon, Target | Better Criticals × 1.5, Hunter × 1.75, Ninja × 1.25 and Stealth Girl × 1.1 and The Professional × 1.2 (GetDetected on tab 0: unseen), Heavy Handed × 0.4 | the weapon's critical damage |
 | 34 | Calculate Gun Spread | Weapon | Fast Shot × 1.2, Trigger Discipline × 0.8, Steady Chem Set 0, Gun Strength Fail + 1 | the player's actor spread, not the weapon's minimum spread [documented: GECK wiki Entry Point, "Has no effect on a Weapon's Min Spread in New Vegas"]; the crosshair's cone too |
 | 36 | Modify Enemy Critical Hit Chance | Weapon, Target | Dream Crusher × 0.5 | the attacker's chance when the player is hit; tab 2 taken as the attacker [hypothesis: the page says "Target"; no entry has conditions] |
-| 40 | Action Point Cost | Weapon | Fast Shot × 0.8, Loose Cannon × 0.7, Math Wrath × 0.9, Plasma Spaz × 0.8, Trigger Discipline × 1.2, Beautiful Beatdown × 0.9 | VATS mode's AP a mark, set on entering it (logged `vats mode: perks change the AP cost`) |
+| 40 | Action Point Cost | Weapon | Fast Shot × 0.8, Loose Cannon × 0.7, Math Wrath × 0.9, Plasma Spaz × 0.8, Trigger Discipline × 1.2, Beautiful Beatdown × 0.9 | VATS mode's AP a mark, set on entering it (logged `vats mode: perks change the AP cost`); ShowOff's GetCalculatedAPCost, unrounded (`PROBE\|w6d6_20_calc_ap_cost_with_perks\|10(0,mw,mwfs,mwtd)=17.00,15.30,12.24,18.36\|pl(0,ps)=30.00,24.00\|gr(0,lc)=24.00,16.80` [observed: #4329, provenance in ext-showoff.md]) |
 | 56 | Modify Damage Threshold (defender) | Attacker, Attacker's weapon | Toughness + 3/+ 6, Sub-Dermal Armor + 4, Kamikaze − 2, Hit the Deck + 25 (Explosives on tab 2), Stonewall + 5 (melee/unarmed on tab 2), Bonds of Steel + 4 | the player's own DT when hit, by a blast too (below) |
 | 58 | Modify Damage Threshold (attacker) | Weapon, Target | Shotgun Surgeon Set 10, Piercing Strike Set 15, Companion Suite Set 10 | the DT the player's hit ignores: from 0, taken off the target's DT, never below 0 [documented: GECK wiki Entry Point, "read as 'How much DT to subtract from the targeted actor'"]; a blast's too (below) |
 | 57 | Modify Chance for Ammo Item | Weapon | Hand Loader × 2 (IsWeaponSkillType Guns on tab 1), Vigilant Recycler × 2 (Energy Weapons) | the chance of a shot's spent item, the ammo's DAT2 percentage (claude/e13-spent-casings, [spent-ammo-items](spent-ammo-items.md)) |
@@ -120,16 +120,51 @@ IsWeaponSkillType take a WEAP as its own base (`fnv_game::functions::base_of`)
 
 Center of Mass and Sniper test GetVATSValue on tab 0, query 5 with the condition actor
 values 26 (torso) and 25 / 31 (head, brain) [observed], so query 5 is Targeted Part, not
-the page's sixth entry. The query codes are therefore the GECK wiki page's order with
-Weapon Type Is moved last [hypothesis; observed: across FalloutNV.esm's 248 GetVATSValue
-conditions codes 0, 2 and 3 take a form, 4, 7, 12–14, 16 and 17 none, 5 a condition
-actor value, 6 the numbers 15 or 18, 15 a small number 1–13 like an animation type]: 0
+the page's sixth entry. The GECK wiki page names sixteen queries and gives no numbers
+[documented: GECK wiki GetVATSValue, "GetVATSValue Queries"]. The codes 0–15 are therefore
+the page's order with Weapon Type Is moved last [hypothesis; observed: across
+FalloutNV.esm's 248 GetVATSValue conditions codes 0, 2 and 3 take a form, 4, 7, 12–14, 16
+and 17 none, 5 a condition actor value, 6 the numbers 15 or 18, 15 a small number 1–13
+like an animation type; of the add-ons only Dead Money has any, two on query 5]: 0
 WeaponIs, 1 Weapon In List, 2 Target Is, 3 Target In List, 4 Target Distance, 5 Targeted
 Part, 6 VATS Action, 7 Is Success, 8 Is Critical, 9 Crit Effect Is, 10 Crit Effect In
 List, 11 Is Fatal, 12 Explode Part, 13 Dismember Part, 14 Cripple Part, 15 Weapon Type
 Is. (`fnv_game::vats`; vats-mode.md §12.) GetVATSValue answers only while VATS mode's
 shot is leaving, so Center of Mass applies to VATS mode's shots that land while it fires
 [hypothesis].
+
+The masters use two codes past the page's list. Neither is named anywhere in the GECK
+wiki snapshot:
+
+- **16, read as Is Stranger** [hypothesis; observed: FalloutNV.esm's only condition on
+  16 is on the top-level camera path MysteriousStrangerCameras (00065741), with no
+  parameter, `== 1`; no other record of the masters uses it]. NVForever answers 1 while
+  the shot belongs to a Mysterious Stranger visit, so that path is chosen for the visit
+  (vats-mode.md §19).
+- **17, not read** [observed: one condition, on the IDLE VATSPralizingPalm (000C3A12),
+  with no parameter, `== 1`]. NVForever answers 0.
+
+**Crit Effect Is / In List (9, 10).** No record of the masters uses them [observed]. Per
+the page, they are 1 when the action is a critical and its critical effect, a
+self-targeted spell, is the parameter or is in the parameter's list [documented: GECK
+wiki GetVATSValue]. NVForever takes the critical effect to be the weapon's WEAP CRDT
+Effect [documented: xEdit wbDefinitionsFNV.pas WEAP CRDT, "Effect", a SPEL;
+hypothesis: that this is the spell the page means].
+
+**VATS Action (6) values.** The page's parameter is "a VATS action, such as Attack,
+Reload, Throw Grenade" [documented: GECK wiki GetVATSValue], with no numbers.
+
+- **18, read as a kill camera outside VATS** [hypothesis; observed: FalloutNV.esm tests 6
+  with 18 on 13 camera paths. Every path whose editor ID ends in KC tests `== 1`
+  (MrHouseKC, MeleeWeaponAttackKC, DefaultHitsKC, RightIsOpenCloseKC, LeftIsOpenCloseKC,
+  CloseSlowMoCamsRifleKC02, DocuCamKillRightRifleKC02). Its twin without KC tests `== 0`
+  (DefaultHits, RightIsOpenClose, LeftIsOpenClose, CloseSlowMoCamsRifle,
+  DocuCamKillRightRifle), as does ThrownCams]. A kill camera for a kill outside VATS
+  asks with action 18, so the KC paths are chosen there and their twins in VATS.
+- **15** [observed: CPTH PlayerDeath `== 1`, IDLE VATSMeleeAttacks `!= 1`]. NVForever
+  never asks with 15; vats-mode.md §19 reads it as the player's death [hypothesis].
+- A VATS mode attack asks with action 0 [design: #6909; no record tests 0, so any value
+  other than 15 and 18 picks the same paths].
 
 ## 5. Checks
 
@@ -511,6 +546,30 @@ captured figures); smoke `perk-better-healing`.
 ```text
 PROBE|w6d6p3_30_get_weapon_anim_type_all_14|un=1|0..6=0:1,1:2,2:3,3:4,4:4,5:5,3:4|7..13=7:5,8:7,9:8,10:9,11:10,12:11,13:9
 ```
+
+### Player `AddPerk` rank cap at `DATA.ranks` [observed]
+
+- [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probe; zero DLL, PDB, or third-party source consulted), `w6d6p2_14_multirank_and_addperk_cap` (`tools/capture/nvse/catalogs/wave6d6_addperk_rank_cap.json`)]: Repeated `Player.AddPerk` calls cap at `PERK.DATA.ranks` (`DemolitionExpert` capped at `3` after 4 calls, `Toughness` capped at `2` after 4 calls, `BloodyMess` capped at `1` after 3 calls):
+
+```text
+PROBE|w6d6p2_14_multirank_and_addperk_cap|dem=100.0,100.0,100.0(rk=3)|tgh=0.0,0.0(rk=2)|sl=10.0,10.0|bmRk=1|npc(has=0,rk=0)
+```
+
+### Equal-priority perk entry LIFO execution order [observed]
+
+- [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probe; zero DLL, PDB, or third-party source consulted), `w6d6_13_perk_mod_ep34_set_add_mul_order` (`tools/capture/nvse/catalogs/wave6d6_perk_entry_lifo.json`)]: Equal-priority perks execute in **LIFO (reverse `AddPerk`) order** — most recently added perk runs first, oldest added perk runs last (`penStd`: Steady Set 0 -> Penalty +1 = `1.000`; `stdPen`: Penalty +1 -> Steady Set 0 = `0.000`; `penFs+td`: TD `*0.8` -> FS `*1.2` -> Penalty `+1` = `10.600`):
+
+```text
+PROBE|w6d6_13_perk_mod_ep34_set_add_mul_order|penStd=1.000(+fs=1.000)|stdPen=0.000(+fs=0.000)|penFs=13.000(+td=10.600)
+```
+
+[design] `perk_order` records known player acquisition order across snapshots
+and co-op character transfer. Perks with no recorded order follow tracked ones in
+FormID order (including old saves, FOS imports and direct aid grants). Story rollback
+keeps a perk's existing position when available and appends it when restoring a
+removed perk. A rank increase keeps the acquisition position, and requests at or
+above the rank cap retain the saved rank without rerunning the perk's quest stage.
+
 ### `GetPerkModifier` tab-0 target actor forwarding (`EP 56/58/1/2`) [observed]
 
 - [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (strictly read-only `PrintToConsole` probe; zero DLL, PDB, or third-party source consulted), `w6d6p2_15_ep56_ep58_and_other_actor` (`tools/capture/nvse/catalogs/wave6d6_getperkmodifier_other.json`)]: `GetPerkModifier` passes the supplied actor reference as `other` for tab-0 conditions (`GetDetected` on `TheProfessional` -> `120.0`, `Ninja` EP 1 -> `11.50` and EP 2 -> `125.0`), and stacks EP 56 (`Toughness +3`, `Stonewall +5`, `HitTheDeck +25`) and EP 58 (`ShotgunSurgeon 10`, `PiercingStrike 15`):

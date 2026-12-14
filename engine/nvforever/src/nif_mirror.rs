@@ -17,7 +17,7 @@ use bevy::prelude::*;
 use bevy::camera::primitives::Aabb;
 use fnv_game::nif_blocks::{ModelView, NodeInfo, SceneEdit, SceneIdentity, SceneNode, SceneTarget};
 use fnv_sim::FormId;
-use nvf_assets::{GameData, NifHidden, NifMaterial};
+use nvf_assets::{bone_overrides::BoneOverrideSystems, GameData, NifHidden, NifMaterial};
 use nvf_play::script::ScriptState;
 use nvf_play::RefVisual;
 pub(crate) use nvf_play::visual_root_cache::VisualRootCache;
@@ -34,11 +34,13 @@ impl Plugin for NifMirrorPlugin {
         crate::camera_overlay::install(app);
         crate::nif_attachments::install(app);
         nvf_play::visual_root_cache::install(app);
+        app.configure_sets(PostUpdate, MirrorSystems.before(BoneOverrideSystems::Record));
         app.add_systems(
             PostUpdate,
             (
                 crate::camera_overlay::sync,
                 crate::nif_attachments::produce,
+                attach_model_nodes,
                 mirror,
             )
                 .chain()
@@ -52,6 +54,12 @@ impl Plugin for NifMirrorPlugin {
 /// changes applied (mesh_terrain_blend.rs converts after them).
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct MirrorSystems;
+
+/// Monotonic counter bumped whenever `nif_mirror` writes bit 0 (`NifHidden`) on a node,
+/// so temporary overrides like Pip-Boy glow unhiding can detect a script's later flag write
+/// even when `NifHidden` was already absent on the entity [design, #6697].
+#[derive(Component, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NifHiddenRevision(pub u64);
 
 /// Cache key for the last published drawn-tree snapshot of `(ref, view)` [design].
 #[derive(Clone, Copy, PartialEq)]
@@ -81,6 +89,10 @@ struct Memory {
     alpha_props: HashMap<(u32, ModelView, String), [f32; 2]>,
     stencil_props: HashMap<(u32, ModelView, String), [f32; 3]>,
     owned: HashMap<Entity, Handle<NifMaterial>>,
+    /// Shapes whose `AlphaMode::Opaque` was promoted to `AlphaMode::Blend` by a runtime
+    /// `SetMaterialPropertyValue` alpha edit (`id == 7`, `< 1.0`) so raising alpha back to
+    /// `>= 1.0` restores `AlphaMode::Opaque` [hypothesis, #6760].
+    alpha_promoted_opaque: HashSet<Entity>,
     attachment_materials: HashMap<Entity, [f32; 9]>,
     attachment_alpha: HashMap<Entity, [f32; 2]>,
     attachment_stencil: HashMap<Entity, [f32; 3]>,
@@ -100,6 +112,70 @@ struct Memory {
     /// transforms/hierarchy/visibility did not change skip `compute_node_bounds` and
     /// `Vec<SceneNode>` rebuilding [design].
     published_models: HashMap<(u32, ModelView), PublishedModelKey>,
+    /// The nodes marked [`ScriptHeldNode`] as of the last frame, and those found holding a
+    /// turn or a place this frame (gathered, then swapped in).
+    held_nodes: HashSet<Entity>,
+    held_nodes_now: HashSet<Entity>,
+    /// Which of the watched references are looked at each frame.
+    watch: WatchedDrawn,
+}
+
+/// The watched references worth a look in a frame. A load order's scripts may watch
+/// thousands of references of which a handful are drawn [observed: 9,104 watched, 3 drawn,
+/// 300+ plugins, standing in Goodsprings], and the walk over all of them each frame was
+/// most of this system's time there. A reference that is not drawn and was not told last
+/// frame has nothing to tell or to forget, so only these are walked: the ones newly
+/// watched (once, as before), the ones told last frame (so a model that went is
+/// forgotten), and the ones with something drawn now [design].
+#[derive(Default)]
+struct WatchedDrawn {
+    /// SceneMirror::watched_stamp when seen was taken.
+    stamp: Option<u64>,
+    /// The watched references.
+    seen: HashSet<u32>,
+    /// VisualRootCache::refs_revision when isual was taken.
+    cache_revision: Option<u64>,
+    /// The watched references with a marked entity.
+    visual: Vec<u32>,
+    /// The watched references with a model last frame.
+    told: Vec<u32>,
+}
+
+impl WatchedDrawn {
+    /// This frame's references, each once: watched is read only when stamp differs
+    /// from the last call's, marked (the references with a marked entity) only then or
+    /// when marked_revision differs; others are the references drawn some other way
+    /// (rigs, dropped items, the player).
+    fn candidates(
+        &mut self,
+        stamp: u64,
+        watched: impl Iterator<Item = FormId>,
+        marked_revision: u64,
+        marked: impl Iterator<Item = u32>,
+        others: impl Iterator<Item = u32>,
+    ) -> Vec<FormId> {
+        let mut out: Vec<u32> = Vec::new();
+        let same = self.stamp == Some(stamp);
+        if !same {
+            let before = std::mem::replace(&mut self.seen, watched.map(|r| r.0).collect());
+            out.extend(self.seen.iter().filter(|r| !before.contains(r)));
+            self.stamp = Some(stamp);
+        }
+        if !same || self.cache_revision != Some(marked_revision) {
+            self.visual.clear();
+            self.visual.extend(marked.filter(|r| self.seen.contains(r)));
+            self.cache_revision = Some(marked_revision);
+        }
+        let mut have: HashSet<u32> = out.iter().copied().collect();
+        // Watched ones only: what another mirror was told (a loaded game) is not this one's.
+        let drawn = self.told.iter().chain(&self.visual).copied().chain(others).filter(|r| self.seen.contains(r));
+        for r in drawn {
+            if have.insert(r) {
+                out.push(r);
+            }
+        }
+        out.into_iter().map(FormId).collect()
+    }
 }
 
 /// A node of a model file: its name, its parent's index, its local transform.
@@ -171,6 +247,33 @@ fn file_tree(data: &GameData, model: &str) -> Vec<FileNode> {
         stack.extend(o.children.iter().rev().map(|&c| (c, Some(at))));
     }
     out
+}
+
+/// The node trees of the model files AttachModel attaches, read for the scene mirror
+/// (`SceneMirror::wanted_models`), so a script reads an attached model's nodes in the
+/// statement after its AttachModel (#5922): names, parents and local transforms as the
+/// file holds them, a few files a frame [design].
+fn attach_model_nodes(mut script: Option<ResMut<ScriptState>>, data: Option<Res<GameData>>) {
+    let (Some(rt), Some(data)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), data) else { return };
+    for model in rt.game.scene.wanted_models().into_iter().take(4) {
+        let nodes = file_tree(&data, &model)
+            .into_iter()
+            .map(|f| {
+                let (z, y, x) = f.rotation.to_euler(EulerRot::ZYX);
+                SceneNode {
+                    name: f.name,
+                    parent: f.parent,
+                    translation: f.translation.to_array(),
+                    rotation: [x.to_degrees(), y.to_degrees(), z.to_degrees()],
+                    scale: f.scale,
+                    flags: 0,
+                    material: None,
+                    info: None,
+                }
+            })
+            .collect();
+        rt.game.scene.set_model_nodes(&model, nodes);
+    }
 }
 
 /// A shape's alpha (flags, threshold) and stencil (flags, reference, mask) properties.
@@ -321,27 +424,86 @@ fn material_table(data: &GameData, model: &str) -> HashMap<String, [f32; 9]> {
 /// its legacy look, so an edit of another value leaves the set's roughness and highlight as
 /// they are, and the scripted values apply if the set comes off
 /// (`nvf_assets::authored::set_legacy_roughness`, `set_legacy_specular_tint`); a specular
-/// colour the script itself set is drawn at once.
-fn set_material(m: &mut NifMaterial, v: &[f32; 9], changed: usize) {
+/// colour the script itself set is drawn at once. When a script writes material alpha
+/// (`changed == 7`) below `1.0` onto an `AlphaMode::Opaque` shape, promote it to
+/// `AlphaMode::Blend` and record `promoted_opaque` so resetting alpha to `>= 1.0` restores
+/// `AlphaMode::Opaque` without altering pre-existing `Mask`/`Blend` modes [hypothesis, #6760].
+fn set_material(m: &mut NifMaterial, v: &[f32; 9], changed: usize, promoted_opaque: &mut bool) {
     nvf_assets::authored::set_legacy_specular_tint(m, Color::linear_rgb(v[0], v[1], v[2]), changed < 3);
     m.base.emissive = LinearRgba::rgb(v[3] * v[8], v[4] * v[8], v[5] * v[8]);
     nvf_assets::authored::set_legacy_roughness(m, nvf_assets::nif_spawn::gloss_roughness(v[6]));
-    m.base.base_color.set_alpha(v[7].clamp(0.0, 1.0));
+    let alpha = v[7].clamp(0.0, 1.0);
+    m.base.base_color.set_alpha(alpha);
+    if changed == 7 {
+        if alpha < 1.0 {
+            if m.base.alpha_mode == AlphaMode::Opaque {
+                m.base.alpha_mode = AlphaMode::Blend;
+                *promoted_opaque = true;
+                nvf_assets::authored::recheck_height(m);
+            }
+        } else if *promoted_opaque {
+            m.base.alpha_mode = AlphaMode::Opaque;
+            *promoted_opaque = false;
+        }
+    }
+}
+
+/// Exact inverse of `nvf_assets::nif_spawn::gloss_roughness` (`r = (2 / (gloss + 2))^(1/4)`),
+/// recovering the Blinn-Phong glossiness from a perceptual roughness made by
+/// `gloss_roughness` (clamped sensibly for degenerate inputs).
+fn roughness_gloss(roughness: f32) -> f32 {
+    if !roughness.is_finite() || roughness >= 1.0 {
+        return 0.0;
+    }
+    let r = roughness.max(0.05);
+    (2.0 / r.powi(4) - 2.0).clamp(0.0, 1000.0)
+}
+
+/// Read fallback `NiMaterialProperty` values `[spec r,g,b, emis r,g,b, gloss, alpha, mult]`
+/// from a drawn shape entity's persistent `NifMaterial` when the shape is an equipped
+/// biped/first-person mesh not present in the actor's base `MODL` file or `AttachModel`
+/// table [design, #6760]. Prefers the legacy look (`extension.legacy`) so PBR-set shapes
+/// (#2981) keep their legacy specular tint and glossiness rather than reading the set's
+/// `base` values, inverting roughness via [`roughness_gloss`]. Returns `None` for non-mesh
+/// bone/transform nodes.
+fn live_material_values(
+    e: Entity,
+    drawn: &DrawnMaterials,
+    assets: Option<&Assets<NifMaterial>>,
+) -> Option<[f32; 9]> {
+    let assets = assets?;
+    let (handle, blend, drawing, fading, holed, projected) = drawn.get(e).ok()?;
+    let handle = nvf_assets::nif_surface_blend::source_material(handle, blend)?;
+    let persistent = nvf_play::fade::persistent_material(handle, drawing, fading, holed, projected);
+    let m = assets.get(persistent)?;
+    let (spec_color, roughness) = match m.extension.legacy.as_ref() {
+        Some(legacy) => (legacy.scripted_tint.unwrap_or(legacy.specular_tint), legacy.roughness),
+        None => (m.base.specular_tint, m.base.perceptual_roughness),
+    };
+    let spec = spec_color.to_linear();
+    let em = m.base.emissive;
+    let gloss = roughness_gloss(roughness);
+    Some([spec.red, spec.green, spec.blue, em.red, em.green, em.blue, gloss, m.base.base_color.alpha(), 1.0])
 }
 
 /// Apply live `NiAlphaProperty` values (`[flags, threshold]`) to a shape's private
-/// `NifMaterial` via the engine's canonical `nif_spawn::alpha_mode` mapping [design].
+/// `NifMaterial` via the engine's canonical `nif_spawn::alpha_mode` mapping [design]. A
+/// height map the new mode no longer allows comes off (`authored::recheck_height`); going
+/// back to opaque does not put it on again [design].
 fn set_alpha_property(m: &mut NifMaterial, v: &[f32; 2]) {
     m.base.alpha_mode = nvf_assets::nif_spawn::alpha_mode(v[0].round() as i64, v[1].round() as i64);
+    nvf_assets::authored::recheck_height(m);
 }
 
 /// Apply live `NiStencilProperty` draw-mode bits (`flags` bits 10-11) to a shape's
 /// private `NifMaterial` [documented: nif.xml StencilDrawMode; design: Bevy's
-/// `StandardMaterial` does not expose per-material hardware stencil ref/mask].
+/// `StandardMaterial` does not expose per-material hardware stencil ref/mask]. A double-sided
+/// shape takes no height map (`authored::recheck_height`).
 fn set_stencil_property(m: &mut NifMaterial, v: &[f32; 3]) {
     let (double_sided, cull_mode) = nvf_assets::nif_spawn::stencil_cull(v[0].round() as i64);
     m.base.double_sided = double_sided;
     m.base.cull_mode = cull_mode;
+    nvf_assets::authored::recheck_height(m);
 }
 
 /// Shape material components queried by [`mirror`] and [`mutate_shape_material`].
@@ -353,6 +515,8 @@ type DrawnMaterials<'w, 's> = Query<
         Option<&'static crate::mesh_terrain_blend::BlendShape>,
         Option<&'static nvf_assets::nif_material::MaterialOverride>,
         Option<&'static nvf_play::fade::Fading>,
+        Option<&'static nvf_assets::nif_material::HoledCopy>,
+        Option<&'static nvf_assets::nif_material::ProjectedCopy>,
     ),
 >;
 
@@ -363,7 +527,9 @@ type EmitterSummary = (String, Option<String>, [f32; 21]);
 /// multiple edits in the same frame via `made_now` / `owned`) and run `mutate`.
 /// While a fade or `SetActorAlpha` owns a see-through copy (`nvf_play::fade::Fading`),
 /// edits target the mesh's own persistent material and refresh the see-through copy in
-/// place so the edit survives when the fade ends [design, #3105].
+/// place so the edit survives when the fade ends [design, #3105]. While an effect shader's
+/// holes play (`HoledCopy`) or an extra camera projects onto the shape (`ProjectedCopy`),
+/// edits target the material beneath, which they then copy again [design, #5134].
 #[allow(clippy::too_many_arguments)]
 fn mutate_shape_material(
     e: Entity,
@@ -375,16 +541,20 @@ fn mutate_shape_material(
     mutate: impl FnOnce(&mut NifMaterial),
 ) {
     let Some(assets) = assets else { return };
-    let Ok((handle, blend, drawing, fading)) = drawn.get(e) else { return };
+    let Ok((handle, blend, drawing, fading, holed, projected)) = drawn.get(e) else { return };
     let Some(handle) = nvf_assets::nif_surface_blend::source_material(handle, blend) else { return };
     // A private copy made earlier in this drain is not drawn yet (deferred
     // insert): a later edit of the same shape goes to that copy, or a second
     // copy of the old material would win with the first edit lost (#2981).
     let source = match made_now.get(&e) {
         Some(h) => h.clone(),
-        None => nvf_play::fade::persistent_material(handle, drawing, fading).clone(),
+        None => nvf_play::fade::persistent_material(handle, drawing, fading, holed, projected).clone(),
     };
-    let h = match owned.get(&e).filter(|h| **h == source).cloned() {
+    // Beneath a holed or projected copy an edit in place would not be seen (their owners copy
+    // the material again when the mark's source changes): a fresh copy then (#5134). Only a
+    // mark naming the copy worn counts (the material resolved through it differs).
+    let marked = !made_now.contains_key(&e) && *nvf_play::fade::persistent_material(handle, drawing, fading, None, None) != source;
+    let h = match owned.get(&e).filter(|h| **h == source && !marked).cloned() {
         Some(h) => {
             if let Some(mut m) = assets.get_mut(&h) {
                 mutate(&mut m);
@@ -400,11 +570,21 @@ fn mutate_shape_material(
             h
         }
     };
-    if fading.is_some() {
-        nvf_play::fade::queue_retarget(commands, e, h);
-    } else {
-        commands.entity(e).insert(MeshMaterial3d(h));
-    }
+    nvf_play::fade::put_own_material(commands, e, h, handle, drawing, fading, holed, projected);
+}
+
+/// Drop the private material copies (`Memory::owned`) that `keep` no longer wants: their
+/// shape despawned, or something else's material is on it now.
+fn prune_owned(owned: &mut HashMap<Entity, Handle<NifMaterial>>, keep: impl Fn(Entity, &Handle<NifMaterial>) -> bool) {
+    owned.retain(|e, h| keep(*e, h));
+}
+
+/// Whether shape `e` lives and wears `h` as its own material (seen through a mesh-terrain
+/// blend, a fade's see-through copy and an effect shader's holed copy).
+fn wears(drawn: &DrawnMaterials, e: Entity, h: &Handle<NifMaterial>) -> bool {
+    drawn.get(e).is_ok_and(|(m, blend, drawing, fading, holed, projected)| {
+        nvf_assets::nif_surface_blend::source_material(m, blend).is_some_and(|m| nvf_play::fade::persistent_material(m, drawing, fading, holed, projected) == h)
+    })
 }
 
 /// A node transform a script set, held over the animation.
@@ -443,6 +623,20 @@ pub(crate) struct RenamedNifNode;
 /// without clobbering script-posed nodes that no clip drives [design].
 #[derive(Component)]
 pub(crate) struct InsertedNode;
+
+/// Marks a node entity whose transform has been written by `nif_mirror` from a script
+/// (`SetNifBlockTranslation`, `SetNifBlockRotation`, `SetNifBlockScale`) so `PlayerBody`
+/// only walks live ECS transforms on sighting chains that scripts actually edited [design].
+#[derive(Component)]
+pub(crate) struct ScriptTransformedNode;
+
+/// Marks a node a script holds a turn or a place on (SetNifBlockRotation,
+/// SetNifBlockTranslation: the mirror's bound holds) for as long as the hold lives, so other
+/// systems can ask it of a node: the third-person body motion stands down while a script
+/// turns or moves the player's spine, neck or head, or a node above them
+/// (`player_body::script_moves_body`) [design].
+#[derive(Component)]
+pub(crate) struct ScriptHeldNode;
 
 pub(crate) type NodeQuery<'w, 's> = Query<'w, 's, (Option<&'static Name>, &'static mut Transform, Option<&'static Children>, Has<NifHidden>, Has<RenamedNifNode>, Option<&'static crate::nif_attachments::AttachedNode>)>;
 
@@ -687,19 +881,24 @@ fn merge_held(target: &mut OrderedHeld, source: OrderedHeld) {
 
 /// A held rotation is in the scripts' angles, whose rotation is the transpose (the
 /// inverse) of the one a node is drawn with (`fnv_game::nif_blocks::SceneNode::rotation`).
-fn apply_value(entity: Entity, held: Held, nodes: &mut NodeQuery) {
+fn apply_value(entity: Entity, held: Held, nodes: &mut NodeQuery, commands: &mut Commands) {
+    if held.translation.is_none() && held.rotation.is_none() && held.scale.is_none() {
+        return;
+    }
     if let Ok(mut t) = nodes.get_mut(entity) {
         if let Some(v) = held.translation { t.1.translation = v; }
         if let Some(q) = held.rotation { t.1.rotation = q.inverse(); }
         if let Some(s) = held.scale { t.1.scale = Vec3::splat(s); }
+        commands.entity(entity).insert_if_new(ScriptTransformedNode);
     }
 }
 
-fn apply_held(root: Entity, node: &str, held: Held, nodes: &mut NodeQuery, rig: &RigNames) {
-    if let Some(mut t) = find(root, node, nodes, rig).and_then(|e| nodes.get_mut(e).ok()) {
-        if let Some(v) = held.translation { t.1.translation = v; }
-        if let Some(q) = held.rotation { t.1.rotation = q.inverse(); }
-        if let Some(s) = held.scale { t.1.scale = Vec3::splat(s); }
+fn apply_held(root: Entity, node: &str, held: Held, nodes: &mut NodeQuery, rig: &RigNames, commands: &mut Commands) {
+    if held.translation.is_none() && held.rotation.is_none() && held.scale.is_none() {
+        return;
+    }
+    if let Some(entity) = find(root, node, nodes, rig) {
+        apply_value(entity, held, nodes, commands);
     }
 }
 
@@ -709,6 +908,13 @@ type Materials<'w, 's> = (Option<Res<'w, GameData>>, DrawnMaterials<'w, 's>, Opt
 /// The roots of created items (`nvf_play::dropped`) and the entities with children: an
 /// item whose shapes hang straight from its root is drawn flat.
 type Dropped<'w, 's> = (Query<'w, 's, (&'static nvf_play::dropped::DroppedRoot, Option<&'static nvf_play::dropped::DroppedModel>, Option<&'static Children>)>, Query<'w, 's, (), With<Children>>);
+
+/// On the node of a light a script attached (JIP's AttachLight) to the player's or an actor's
+/// model: it goes with them, so the bounce light's capture leaves it out of the room
+/// (rtgi_collect/capture.rs) [design]. Said when it is attached, as the player's rigs hang under
+/// the world's root and not under its reference.
+#[derive(Component)]
+pub(crate) struct OnActor;
 
 /// Per-frame O(1) lookup index for [`mirror_game`], built with a single scan over
 /// `rigs`, `dropped`, and `visuals` instead of rescanning every `RefVisual` for each
@@ -1046,6 +1252,7 @@ fn mirror_game_impl(
         alpha_props,
         stencil_props,
         owned,
+        alpha_promoted_opaque,
         attachment_materials,
         attachment_alpha,
         attachment_stencil,
@@ -1055,6 +1262,9 @@ fn mirror_game_impl(
         flat_published,
         bounds_scratch,
         published_models,
+        held_nodes,
+        held_nodes_now,
+        watch,
     } = mem;
     game.scene.use_separate_player_models();
     let edits = game.scene.take_targeted_edits();
@@ -1073,8 +1283,23 @@ fn mirror_game_impl(
     }
     // Collect watched refs and wanted vertices upfront so a single per-frame pass
     // indexes rigs, flat drops, and RefVisual roots for every ref touched this frame.
-    let mut watched: Vec<FormId> = game.scene.watched().collect();
-    if !watched.is_empty() {
+    // With the marked entities' index, only the watched references that can have a model
+    // ([WatchedDrawn]); without it (tests) all of them.
+    let mut watched: Vec<FormId> = match visual_cache {
+        Some(cache) => watch.candidates(
+            game.scene.watched_stamp(),
+            game.scene.watched(),
+            cache.refs_revision(),
+            cache.references(),
+            rigs.0.iter().map(|(_, a)| a.reference).chain(dropped.0.iter().map(|(d, _, _)| d.0)).chain([FormId::PLAYER_REF.0]),
+        ),
+        None => game.scene.watched().collect(),
+    };
+    let mut told_now: Vec<u32> = Vec::new();
+    // The player's and created references' trees, every frame from the first, when the
+    // load order's scripts use NIF block functions; a load order without them walks
+    // only the watched trees (docs/design/nif-blocks.md, #2133, #5247).
+    if game.scene.tells_created_trees() {
         let mut seen_watched: HashSet<u32> = watched.iter().map(|r| r.0).collect();
         let created = rigs.0.iter().map(|(_, a)| a.reference).filter(|r| r >> 24 == 0xFF).chain(dropped.0.iter().map(|(d, _, _)| d.0));
         for r in std::iter::once(FormId::PLAYER_REF.0).chain(created) {
@@ -1194,11 +1419,21 @@ fn mirror_game_impl(
             // compatibility branch resolves its name/index once above.
             SceneEdit::Flags { flags, .. } | SceneEdit::ChildFlags { flags, .. } => {
                 if let Some(entity) = entity {
-                    if flags & 1 != 0 {
-                        commands.entity(entity).insert((NifHidden, Visibility::Hidden));
-                    } else {
-                        commands.entity(entity).remove::<NifHidden>().insert(Visibility::Inherited);
-                    }
+                    commands.queue(move |world: &mut World| {
+                        let Ok(mut node) = world.get_entity_mut(entity) else { return };
+                        let visibility = if flags & 1 != 0 {
+                            node.insert(NifHidden);
+                            Visibility::Hidden
+                        } else {
+                            node.remove::<NifHidden>();
+                            Visibility::Inherited
+                        };
+                        let next_rev = node.get::<NifHiddenRevision>().map_or(1, |r| r.0.wrapping_add(1));
+                        node.insert(NifHiddenRevision(next_rev));
+                        if !node.get_mut::<crate::player_body::BipedShape>().is_some_and(|mut shape| shape.remember_visibility(visibility)) {
+                            node.insert(visibility);
+                        }
+                    });
                 }
             }
             SceneEdit::Rename { node, to, .. } => {
@@ -1240,6 +1475,10 @@ fn mirror_game_impl(
                 let Some(t) = entity else { continue };
                 let data = world.as_deref().and_then(|w| fnv_world::lighting::light_data(w.lo, w.schema, light.0));
                 let new = commands.spawn((Name::new(name), Transform::from_translation(Vec3::from(offset)), Visibility::Inherited)).id();
+                // Under the player's or an actor's node, said here: their rigs need not be above it.
+                if r.0 == FormId::PLAYER_REF.0 || index.rig_of(r.0, view).is_some() {
+                    commands.entity(new).insert(OnActor);
+                }
                 if let Some(l) = data.filter(|l| l.radius > 0.0) {
                     let color = crate::lights::display_color(l.color.map(|b| b as f32 / 255.0));
                     let intensity = crate::lights::lumens(l.fade.max(0.0), crate::sky::light_unit());
@@ -1290,21 +1529,33 @@ fn mirror_game_impl(
                     values[id] = v;
                     *values
                 } else {
-                    if view == ModelView::FirstPerson { continue; }
-                    let Some(d) = data.as_deref() else { continue };
-                    let model = fnv_game::nif_blocks::model_of(game, r).unwrap_or_default();
-                    let table = tables.entry(model.clone()).or_insert_with(|| material_table(d, &model));
-                    let base = node.split(':').next().unwrap_or(&node).to_string();
-                    let Some(&start) = table.get(&node).or_else(|| table.get(&base)) else { continue };
+                    let start = if view != ModelView::FirstPerson {
+                        data.as_deref().and_then(|d| {
+                            let model = fnv_game::nif_blocks::model_of(game, r).unwrap_or_default();
+                            let table = tables.entry(model.clone()).or_insert_with(|| material_table(d, &model));
+                            let base = node.split(':').next().unwrap_or(&node);
+                            table.get(&node).or_else(|| table.get(base)).copied()
+                        })
+                    } else {
+                        None
+                    }
+                    .or_else(|| entity.and_then(|e| live_material_values(e, &drawn, assets.as_deref())));
+                    let Some(start) = start else { continue };
                     let vals = materials.entry((r.0, view, node.clone())).or_insert(start);
                     vals[id] = v;
                     *flat_revision = flat_revision.wrapping_add(1);
                     *vals
                 };
                 let Some(e) = entity else { continue };
+                let mut promoted = alpha_promoted_opaque.contains(&e);
                 mutate_shape_material(e, &drawn, assets.as_deref_mut(), owned, &mut made_now, &mut commands, |m| {
-                    set_material(m, &vals, id);
+                    set_material(m, &vals, id, &mut promoted);
                 });
+                if promoted {
+                    alpha_promoted_opaque.insert(e);
+                } else {
+                    alpha_promoted_opaque.remove(&e);
+                }
             }
             // Live NiAlphaProperty override (JohnnyGuitar's SetAlphaPropertyValue):
             // updates the drawn shape's private NifMaterial `alpha_mode` across items 0..=5.
@@ -1328,6 +1579,7 @@ fn mirror_game_impl(
                     *vals
                 };
                 let Some(e) = entity else { continue };
+                alpha_promoted_opaque.remove(&e);
                 mutate_shape_material(e, &drawn, assets.as_deref_mut(), owned, &mut made_now, &mut commands, |m| {
                     set_alpha_property(m, &vals);
                 });
@@ -1370,7 +1622,7 @@ fn mirror_game_impl(
         let Some(root) = index.root_of(r, view) else { continue };
         let rig = index.rig_names(r, view);
         let h = held[&(r, view, node.clone())];
-        apply_held(root, &node, h, &mut nodes, &rig);
+        apply_held(root, &node, h, &mut nodes, &rig, &mut commands);
     }
     // Name-based startup holds acquire a model as soon as it exists. They may
     // wait for a late child only in that model, then become concrete node holds.
@@ -1394,9 +1646,21 @@ fn mirror_game_impl(
         let Some(root) = index.root_of(r, view) else { return false };
         let rig = index.rig_names(r, view);
         let Some(entity) = bound_entity(root, identity, &nodes, &rig) else { return false };
-        apply_value(entity, value.value, &mut nodes);
+        apply_value(entity, value.value, &mut nodes, &mut commands);
+        if value.value.translation.is_some() || value.value.rotation.is_some() {
+            held_nodes_now.insert(entity);
+        }
         true
     });
+    // Mark the nodes a turn or a place is held on, writing only the changes.
+    for &e in held_nodes_now.difference(held_nodes) {
+        commands.entity(e).try_insert(ScriptHeldNode);
+    }
+    for &e in held_nodes.difference(held_nodes_now) {
+        commands.entity(e).try_remove::<ScriptHeldNode>();
+    }
+    std::mem::swap(held_nodes, held_nodes_now);
+    held_nodes_now.clear();
     attachment_materials.retain(|e, _| {
         let alive = nodes.get(*e).is_ok_and(|n| n.5.is_some());
         if !alive { owned.remove(e); }
@@ -1412,6 +1676,11 @@ fn mirror_game_impl(
         if !alive { owned.remove(e); }
         alive
     });
+    // A private copy is kept only while its shape lives and still wears it (or took it in
+    // this drain, the insert being deferred): a despawned shape's entry is never read again
+    // and would hold the copy and its images for the session (#5134).
+    prune_owned(owned, |e, h| made_now.contains_key(&e) || wears(&drawn, e, h));
+    alpha_promoted_opaque.retain(|e| owned.contains_key(e));
     // The trees of the references scripts asked about.
     // Once scripts use the NIF functions (a reference was asked about; the set never
     // shrinks), the player's tree and those of references scripts created (actors placed
@@ -1421,7 +1690,15 @@ fn mirror_game_impl(
     // reference is told from the frame after a script first asks about it. A game whose
     // scripts never use them walks no tree here.
     let placed_particle_refs: HashSet<u32> = particles.as_deref().map(crate::particles::placed_ref_set).unwrap_or_default();
+    let mut undrawn_new = 0usize;
+    let mut undrawn_first: Option<u32> = None;
     for r in watched {
+        let views: &[ModelView] = if r == FormId::PLAYER_REF {
+            &[ModelView::ThirdPerson, ModelView::FirstPerson]
+        } else { &[ModelView::Reference] };
+        if watch.seen.contains(&r.0) && (index.drawn_flat(r.0).is_some() || views.iter().any(|v| index.root_of(r.0, *v).is_some())) {
+            told_now.push(r.0);
+        }
         if let Some(model) = index.drawn_flat(r.0) {
             if flat_published.get(&r.0).is_some_and(|(m, rev)| m == model && *rev == *flat_revision)
                 && game.scene.has_tree(r, ModelView::Reference)
@@ -1440,13 +1717,14 @@ fn mirror_game_impl(
             continue;
         }
         flat_published.remove(&r.0);
-        let views: &[ModelView] = if r == FormId::PLAYER_REF {
-            &[ModelView::ThirdPerson, ModelView::FirstPerson]
-        } else { &[ModelView::Reference] };
         for &view in views {
             let Some(root) = index.root_of(r.0, view) else {
+                // Each such reference is counted once per run and told in one line per
+                // frame below: a load order whose scripts give runtime nodes to thousands
+                // of forms watches them all, and a line each flooded the log [design].
                 if logged.insert(r.0) {
-                    info!("nif mirror: {:08X} watched, not drawn", r.0);
+                    undrawn_new += 1;
+                    undrawn_first.get_or_insert(r.0);
                 }
                 published_models.remove(&(r.0, view));
                 game.scene.forget_model(r, view);
@@ -1545,15 +1823,22 @@ fn mirror_game_impl(
                     *n += 1;
                     // Told in the scripts' angles: the drawn rotation's inverse (`apply_value`).
                     let (z, y, x) = t.rotation.inverse().to_euler(EulerRot::ZYX);
-                    let material = if let Some(attached) = attached { attachment_materials.get(&e).copied().or(attached.material) }
-                        else if view == ModelView::FirstPerson { None }
-                        else {
+                    let material = if let Some(attached) = attached {
+                        attachment_materials.get(&e).copied().or(attached.material)
+                    } else if view == ModelView::FirstPerson {
+                        live_material_values(e, &drawn, assets.as_deref()).map(|live| {
                             (!materials.is_empty())
-                                .then(|| materials.get(&(r.0, view, shown.clone())))
+                                .then(|| materials.get(&(r.0, view, shown.clone())).copied())
                                 .flatten()
-                                .or_else(|| table.and_then(|t| t.get(base)))
-                                .copied()
-                        };
+                                .unwrap_or(live)
+                        })
+                    } else {
+                        (!materials.is_empty())
+                            .then(|| materials.get(&(r.0, view, shown.clone())).copied())
+                            .flatten()
+                            .or_else(|| table.and_then(|t| t.get(base)).copied())
+                            .or_else(|| live_material_values(e, &drawn, assets.as_deref()))
+                    };
                     let (alpha, stencil) = if let Some(attached) = attached {
                         (
                             attachment_alpha.get(&e).copied().or(attached.source.alpha),
@@ -1614,6 +1899,10 @@ fn mirror_game_impl(
             }
         }
     }
+    watch.told = told_now;
+    if let Some(first) = undrawn_first {
+        info!("nif mirror: {undrawn_new} more watched reference(s) not drawn, first {first:08X}");
+    }
     // The vertices of the shapes scripts asked about (SUP's NifBlockGetVerticles), in the
     // shape's own space as its mesh holds them; none for a mesh kept on the GPU only
     // [hypothesis: a skinned shape's are its bind pose].
@@ -1633,6 +1922,11 @@ fn mirror_game_impl(
     }
 }
 
+
+#[cfg(test)]
+pub(crate) fn install_test_mirror(app: &mut App) {
+    app.add_systems(PostUpdate, mirror.in_set(MirrorSystems));
+}
 
 #[cfg(test)]
 #[path = "nif_mirror/player_models_tests.rs"]
@@ -1658,6 +1952,149 @@ mod visual_index_tests;
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+
+    /// An opaque, single-sided material wearing a height map, as a set's `_p` puts it on.
+    fn height_mapped(images: &mut Assets<Image>) -> NifMaterial {
+        let mut m = NifMaterial::default();
+        let legacy = nvf_assets::authored::LegacyLook {
+            normal: None,
+            specular: None,
+            roughness: 0.5,
+            reflectance: 0.5,
+            metallic: 0.0,
+            tangents: true,
+            specular_tint: Color::WHITE,
+            parallax: nvf_assets::authored::Parallax::default(),
+            scripted_tint: None,
+        };
+        nvf_assets::authored::Parallax::height(images.add(Image::default()), 0.03).put(&mut m.base);
+        m.extension.height_overlay = true;
+        m.extension.legacy = Some(legacy);
+        m
+    }
+
+    /// #5134: a despawned shape's private copy is dropped, so its last strong handle goes; a
+    /// live shape wearing it keeps it.
+    #[test]
+    fn owned_copies_of_despawned_shapes_are_dropped() {
+        let mut world = World::new();
+        world.init_resource::<Assets<NifMaterial>>();
+        let (kept, gone) = {
+            let mut assets = world.resource_mut::<Assets<NifMaterial>>();
+            (assets.add(NifMaterial::default()), assets.add(NifMaterial::default()))
+        };
+        let live = world.spawn(MeshMaterial3d(kept.clone())).id();
+        let dead = world.spawn(MeshMaterial3d(gone.clone())).id();
+        let gone_id = gone.id();
+        let owned = HashMap::from([(live, kept.clone()), (dead, gone)]);
+        world.despawn(dead);
+        let owned_out = world
+            .run_system_once(move |drawn: DrawnMaterials| {
+                let mut out = owned.clone();
+                prune_owned(&mut out, |e, h| wears(&drawn, e, h));
+                out
+            })
+            .unwrap();
+        assert_eq!(owned_out.keys().copied().collect::<Vec<_>>(), vec![live]);
+        assert!(!owned_out.values().any(|h| h.id() == gone_id));
+    }
+
+    /// #5134 (d): a script's material edit while an effect shader's holes play goes to the
+    /// material beneath the holed copy, as the mark's source, the holed copy staying worn (no
+    /// frame without holes); the play copies the edited material (the old holed copy goes), a
+    /// second edit makes a fresh private copy the play copies again, and the play's end gives
+    /// the last edited material back, unholed.
+    #[test]
+    fn a_script_material_edit_during_holes_is_kept_when_the_play_ends() {
+        fn edit(app: &mut App, e: Entity, owned: HashMap<Entity, Handle<NifMaterial>>, vals: [f32; 9], changed: usize) -> HashMap<Entity, Handle<NifMaterial>> {
+            let mut owned_in = owned;
+            app.world_mut()
+                .run_system_once(move |drawn: DrawnMaterials, mut assets: ResMut<Assets<NifMaterial>>, mut commands: Commands| {
+                    let mut owned = std::mem::take(&mut owned_in);
+                    let mut made_now = HashMap::new();
+                    mutate_shape_material(e, &drawn, Some(&mut assets), &mut owned, &mut made_now, &mut commands, |m| {
+                        let mut promoted = false;
+                        set_material(m, &vals, changed, &mut promoted);
+                    });
+                    owned
+                })
+                .unwrap()
+        }
+        let worn = |app: &App, e: Entity| app.world().get::<MeshMaterial3d<NifMaterial>>(e).unwrap().0.clone();
+        let mat = |app: &App, h: &Handle<NifMaterial>| app.world().resource::<Assets<NifMaterial>>().get(h).cloned();
+        let mark = |app: &App, e: Entity| app.world().get::<nvf_assets::nif_material::HoledCopy>(e).map(|h| (h.source.clone(), h.copy.clone()));
+        let (mut app, _files, mesh, own, _) = crate::effect_shaders::holes_fixture(0xFF00_0013);
+        app.update();
+        let first_holed = worn(&app, mesh);
+        assert_eq!(mark(&app, mesh), Some((own.clone(), first_holed.clone())));
+
+        let owned = edit(&mut app, mesh, HashMap::new(), [0.2, 0.3, 0.4, 0.9, 0.1, 0.2, 20.0, 1.0, 1.0], 3);
+        let private = owned[&mesh].clone();
+        assert_ne!(private, own);
+        assert_ne!(private, first_holed, "the edit copies the material beneath the holed copy");
+        assert_eq!(worn(&app, mesh), first_holed, "the holed copy stays worn until the play copies the edit");
+        assert_eq!(mark(&app, mesh), Some((private.clone(), first_holed.clone())));
+        app.update();
+        let (source, holed) = mark(&app, mesh).expect("still holed");
+        assert_eq!(source, private);
+        assert_eq!(worn(&app, mesh), holed);
+        assert!(mat(&app, &first_holed).is_none(), "the old holed copy is gone");
+        let m = mat(&app, &holed).unwrap();
+        assert_eq!(m.base.emissive, LinearRgba::rgb(0.9, 0.1, 0.2));
+        assert!(m.extension.holes_texture.is_some());
+
+        // A second edit makes a fresh private copy (one changed in place would not be seen
+        // beneath the holed copy), and the play copies it again.
+        let owned = edit(&mut app, mesh, owned, [0.2, 0.3, 0.4, 0.1, 0.8, 0.1, 20.0, 1.0, 1.0], 4);
+        let second = owned[&mesh].clone();
+        assert_ne!(second, private);
+        assert_eq!(worn(&app, mesh), holed);
+        app.update();
+        let (source, holed) = mark(&app, mesh).expect("still holed");
+        assert_eq!(source, second);
+        assert_eq!(worn(&app, mesh), holed);
+        assert_eq!(mat(&app, &holed).unwrap().base.emissive, LinearRgba::rgb(0.1, 0.8, 0.1));
+        let private = second;
+
+        app.world_mut().resource_mut::<crate::effect_shaders::PlaybackTestGame>().0.script_looks.shaders.clear();
+        app.update();
+        assert_eq!(worn(&app, mesh), private);
+        let m = mat(&app, &private).expect("the edited material exists");
+        assert!(m.extension.holes_texture.is_none());
+        assert_eq!(m.base.emissive, LinearRgba::rgb(0.1, 0.8, 0.1));
+        assert_eq!(m.base.alpha_mode, AlphaMode::Opaque);
+        assert!(mark(&app, mesh).is_none());
+    }
+
+    /// A live alpha or stencil edit that makes the shape blended or double-sided takes its
+    /// height map off (#5134); back to opaque, it stays off.
+    #[test]
+    fn alpha_and_stencil_edits_recheck_the_height_map() {
+        let mut images = Assets::<Image>::default();
+        let baseline = nvf_assets::authored::Parallax::default();
+        // Blend on (flags bit 0, source 6 / destination 7): blended.
+        let mut m = height_mapped(&mut images);
+        set_alpha_property(&mut m, &[(1 | (6 << 1) | (7 << 5)) as f32, 0.0]);
+        assert!(matches!(m.base.alpha_mode, AlphaMode::Blend));
+        assert!(m.base.depth_map.is_none());
+        assert!(!m.extension.height_overlay);
+        assert_eq!(nvf_assets::authored::Parallax::of(&m.base), baseline, "the legacy look's parallax fields");
+        // Back to opaque: one way, the height map is not put on again.
+        set_alpha_property(&mut m, &[0.0, 0.0]);
+        assert!(matches!(m.base.alpha_mode, AlphaMode::Opaque));
+        assert!(m.base.depth_map.is_none());
+        // Stencil draw mode 3 (both sides, flags bits 10-11).
+        let mut m = height_mapped(&mut images);
+        set_stencil_property(&mut m, &[(3 << 10) as f32, 0.0, 0.0]);
+        assert!(m.base.double_sided);
+        assert!(m.base.depth_map.is_none());
+        assert!(!m.extension.height_overlay);
+        // An edit that keeps it opaque and single-sided leaves it on.
+        let mut m = height_mapped(&mut images);
+        set_alpha_property(&mut m, &[0.0, 0.0]);
+        set_stencil_property(&mut m, &[0.0, 0.0, 0.0]);
+        assert!(m.base.depth_map.is_some());
+    }
 
     /// The light in the air draws solid cores of some shapes (solid_cores.rs, #3032), loose
     /// entities of their own: switching it on and off leaves the shapes' components (their
@@ -1716,7 +2153,8 @@ mod tests {
         m.extension.legacy = Some(look.clone());
         // Specular, emissive, glossiness 50, alpha 0.5 (the edit), emissive mult.
         let v = [1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 50.0, 0.5, 1.0];
-        set_material(&mut m, &v, 7);
+        let mut promoted = false;
+        set_material(&mut m, &v, 7, &mut promoted);
         assert_eq!((m.base.perceptual_roughness, m.base.reflectance, m.base.base_color.alpha()), (0.8, 0.5, 0.5));
         let scripted = nvf_assets::nif_spawn::gloss_roughness(50.0);
         let kept = m.extension.legacy.clone().unwrap();
@@ -1726,11 +2164,13 @@ mod tests {
         // A legacy material: drawn and kept alike.
         let mut l = nvf_assets::nif_material(StandardMaterial::default());
         l.extension.legacy = Some(look);
-        set_material(&mut l, &v, 7);
+        let mut promoted_l = false;
+        set_material(&mut l, &v, 7, &mut promoted_l);
         assert_eq!((l.base.perceptual_roughness, l.extension.legacy.unwrap().roughness), (scripted, scripted));
         // No legacy look (no set possible): as before.
         let mut plain = nvf_assets::nif_material(StandardMaterial::default());
-        set_material(&mut plain, &v, 7);
+        let mut promoted_p = false;
+        set_material(&mut plain, &v, 7, &mut promoted_p);
         assert_eq!(plain.base.perceptual_roughness, scripted);
     }
 
@@ -1747,7 +2187,8 @@ mod tests {
         let mut m = nvf_assets::nif_material(StandardMaterial { reflectance: 0.5, ..default() });
         m.extension.emissive_rule.w = AUTHORED_MARK;
         m.extension.legacy = Some(look.clone());
-        set_material(&mut m, &black, 7);
+        let mut promoted = false;
+        set_material(&mut m, &black, 7, &mut promoted);
         assert_eq!((m.base.specular_tint, m.base.reflectance), (Color::WHITE, 0.5), "the set's highlight stays");
         assert_eq!(m.base.base_color.alpha(), 0.5);
         let kept = m.extension.legacy.clone().unwrap();
@@ -1757,17 +2198,251 @@ mod tests {
         assert_eq!(restored.base.specular_tint, Color::linear_rgb(0.0, 0.0, 0.0), "the scripted colour applies once the set is off");
         // The script sets the colour itself: drawn at once, set or not.
         let red = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 10.0, 0.5, 1.0];
-        set_material(&mut m, &red, 0);
+        set_material(&mut m, &red, 0, &mut promoted);
         assert_eq!(m.base.specular_tint, Color::linear_rgb(1.0, 0.0, 0.0));
         // A legacy shape, and one with no legacy look: the stored colour, as before.
         let mut l = nvf_assets::nif_material(StandardMaterial::default());
         l.extension.legacy = Some(look);
-        set_material(&mut l, &black, 7);
+        let mut promoted_l = false;
+        set_material(&mut l, &black, 7, &mut promoted_l);
         let mut plain = nvf_assets::nif_material(StandardMaterial::default());
-        set_material(&mut plain, &black, 7);
+        let mut promoted_p = false;
+        set_material(&mut plain, &black, 7, &mut promoted_p);
         for x in [&l, &plain] {
             assert_eq!(x.base.specular_tint, Color::linear_rgb(0.0, 0.0, 0.0));
         }
+    }
+
+    /// Runtime `SetMaterialPropertyValue` trait 7 (material alpha) below `1.0` promotes an
+    /// `AlphaMode::Opaque` shape to `AlphaMode::Blend`, restores `AlphaMode::Opaque` when
+    /// raised back to `>= 1.0`, and preserves pre-existing `Mask`/`Blend`/`Add` modes.
+    #[test]
+    fn runtime_material_alpha_promotes_opaque_to_blend_and_restores() {
+        let mut opaque = nvf_assets::nif_material(StandardMaterial::default());
+        assert_eq!(opaque.base.alpha_mode, AlphaMode::Opaque);
+        let mut promoted = false;
+
+        // Non-alpha edit (trait 3) leaves Opaque untouched even if v[7] < 1.0.
+        let emissive_only = [0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 10.0, 0.4, 1.0];
+        set_material(&mut opaque, &emissive_only, 3, &mut promoted);
+        assert_eq!(opaque.base.alpha_mode, AlphaMode::Opaque);
+        assert!(!promoted);
+
+        // Trait 7 alpha < 1.0 (e.g. 0.0) promotes Opaque -> Blend.
+        let fade_out = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 10.0, 0.0, 1.0];
+        set_material(&mut opaque, &fade_out, 7, &mut promoted);
+        assert_eq!(opaque.base.alpha_mode, AlphaMode::Blend);
+        assert_eq!(opaque.base.base_color.alpha(), 0.0);
+        assert!(promoted);
+
+        // Trait 7 alpha >= 1.0 restores Opaque.
+        let full_opaque = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 10.0, 1.0, 1.0];
+        set_material(&mut opaque, &full_opaque, 7, &mut promoted);
+        assert_eq!(opaque.base.alpha_mode, AlphaMode::Opaque);
+        assert_eq!(opaque.base.base_color.alpha(), 1.0);
+        assert!(!promoted);
+
+        // Pre-existing Mask, Blend, and Add modes are preserved across < 1.0 and >= 1.0 edits.
+        for initial_mode in [AlphaMode::Mask(0.5), AlphaMode::Blend, AlphaMode::Add] {
+            let mut mat = nvf_assets::nif_material(StandardMaterial {
+                alpha_mode: initial_mode,
+                ..default()
+            });
+            let mut mat_promoted = false;
+            set_material(&mut mat, &fade_out, 7, &mut mat_promoted);
+            assert_eq!(mat.base.alpha_mode, initial_mode);
+            assert!(!mat_promoted);
+            set_material(&mut mat, &full_opaque, 7, &mut mat_promoted);
+            assert_eq!(mat.base.alpha_mode, initial_mode);
+            assert!(!mat_promoted);
+        }
+    }
+
+    #[test]
+    fn first_person_equipped_shape_mirrors_live_material_and_promotes_opaque_only_when_edited() {
+        let mut world = World::new();
+        let mut assets = Assets::<NifMaterial>::default();
+        let shared = assets.add(nvf_assets::nif_material(StandardMaterial {
+            base_color: Color::srgba(1.0, 1.0, 1.0, 1.0),
+            alpha_mode: AlphaMode::Opaque,
+            ..default()
+        }));
+        let bone = world.spawn(Transform::IDENTITY).id();
+        let edited_shape = world.spawn((Transform::IDENTITY, MeshMaterial3d(shared.clone()))).id();
+        let untouched_shape = world.spawn((Transform::IDENTITY, MeshMaterial3d(shared.clone()))).id();
+        world.insert_resource(assets);
+
+        // Equipped/1P shapes absent from the actor's base MODL table read back their live
+        // material values, while bone-only nodes return None.
+        let mut vals = world
+            .run_system_once(move |drawn: DrawnMaterials, assets: Res<Assets<NifMaterial>>| {
+                assert_eq!(live_material_values(bone, &drawn, Some(&assets)), None);
+                let live = live_material_values(edited_shape, &drawn, Some(&assets)).expect("drawn shape material");
+                assert!((live[7] - 1.0).abs() < 1e-6);
+                live
+            })
+            .unwrap();
+
+        // Mutating trait 7 alpha < 1.0 on the edited shape clones its material, promotes
+        // Opaque -> Blend, and leaves the untouched sibling opaque.
+        vals[7] = 0.25;
+        let mut owned = HashMap::new();
+        let mut made_now = HashMap::new();
+        let mut promoted = false;
+        (owned, promoted) = world
+            .run_system_once(move |drawn: DrawnMaterials, mut assets: ResMut<Assets<NifMaterial>>, mut commands: Commands| {
+                mutate_shape_material(edited_shape, &drawn, Some(&mut assets), &mut owned, &mut made_now, &mut commands, |m| {
+                    set_material(m, &vals, 7, &mut promoted);
+                });
+                (std::mem::take(&mut owned), promoted)
+            })
+            .unwrap();
+        assert!(promoted);
+        let edited_handle = owned.get(&edited_shape).expect("private copy").clone();
+        {
+            let assets = world.resource::<Assets<NifMaterial>>();
+            let edited_mat = assets.get(&edited_handle).unwrap();
+            assert_eq!(edited_mat.base.alpha_mode, AlphaMode::Blend);
+            assert!((edited_mat.base.base_color.alpha() - 0.25).abs() < 1e-6);
+            let untouched_mat = assets.get(&shared).unwrap();
+            assert_eq!(untouched_mat.base.alpha_mode, AlphaMode::Opaque);
+            assert!((untouched_mat.base.base_color.alpha() - 1.0).abs() < 1e-6);
+        }
+        world
+            .run_system_once(move |drawn: DrawnMaterials, assets: Res<Assets<NifMaterial>>| {
+                let untouched = live_material_values(untouched_shape, &drawn, Some(&assets)).expect("untouched shape material");
+                assert!((untouched[7] - 1.0).abs() < 1e-6);
+            })
+            .unwrap();
+
+        // Raising alpha back to 1.0 restores Opaque on the promoted shape.
+        vals[7] = 1.0;
+        let mut made_now = HashMap::new();
+        promoted = world
+            .run_system_once(move |drawn: DrawnMaterials, mut assets: ResMut<Assets<NifMaterial>>, mut commands: Commands| {
+                mutate_shape_material(edited_shape, &drawn, Some(&mut assets), &mut owned, &mut made_now, &mut commands, |m| {
+                    set_material(m, &vals, 7, &mut promoted);
+                });
+                promoted
+            })
+            .unwrap();
+        assert!(!promoted);
+        let assets = world.resource::<Assets<NifMaterial>>();
+        let restored = assets.get(&edited_handle).unwrap();
+        assert_eq!(restored.base.alpha_mode, AlphaMode::Opaque);
+        assert!((restored.base.base_color.alpha() - 1.0).abs() < 1e-6);
+        assert_eq!(assets.get(&shared).unwrap().base.alpha_mode, AlphaMode::Opaque);
+    }
+
+    /// #6760 review: `live_material_values` reads glossiness and specular tint from
+    /// `extension.legacy` when present (preserving PBR-set materials) and inverts
+    /// `gloss_roughness` via the exact inverse `2 / r^4 - 2`, so an alpha-only round trip
+    /// leaves authored glossiness and specular unchanged.
+    #[test]
+    fn live_material_values_round_trip_preserves_glossiness_and_specular_on_legacy_and_pbr_materials() {
+        use nvf_assets::authored::{LegacyLook, AUTHORED_MARK};
+
+        // Exact inverse sanity across representative glossiness values and degenerate bounds.
+        for g in [0.0_f32, 10.0, 25.0, 50.0, 100.0] {
+            let r = nvf_assets::nif_spawn::gloss_roughness(g);
+            assert!((roughness_gloss(r) - g).abs() < 1e-4, "gloss {g} -> r {r}");
+        }
+        assert_eq!(roughness_gloss(1.0), 0.0);
+        assert_eq!(roughness_gloss(f32::NAN), 0.0);
+        assert!(roughness_gloss(0.0).is_finite() && roughness_gloss(0.0) <= 1000.0);
+
+        let vanilla_gloss = 10.0_f32;
+        let vanilla_rough = nvf_assets::nif_spawn::gloss_roughness(vanilla_gloss);
+        let legacy_spec = Color::linear_rgb(0.35, 0.55, 0.75);
+
+        let mut world = World::new();
+        let mut assets = Assets::<NifMaterial>::default();
+
+        // 1. Plain legacy shape (no LegacyLook): roughness from gloss_roughness(10.0).
+        let legacy_handle = assets.add(nvf_assets::nif_material(StandardMaterial {
+            base_color: Color::srgba(1.0, 1.0, 1.0, 1.0),
+            perceptual_roughness: vanilla_rough,
+            specular_tint: legacy_spec,
+            alpha_mode: AlphaMode::Opaque,
+            ..default()
+        }));
+        let legacy_shape = world.spawn((Transform::IDENTITY, MeshMaterial3d(legacy_handle))).id();
+
+        // 2. PBR-set shape: base holds the set's ORM roughness (0.9) and white specular tint,
+        //    while extension.legacy holds the shape's legacy roughness and specular tint.
+        let mut pbr_mat = nvf_assets::nif_material(StandardMaterial {
+            base_color: Color::srgba(1.0, 1.0, 1.0, 1.0),
+            perceptual_roughness: 0.9,
+            specular_tint: Color::WHITE,
+            alpha_mode: AlphaMode::Opaque,
+            ..default()
+        });
+        pbr_mat.extension.emissive_rule.w = AUTHORED_MARK;
+        pbr_mat.extension.legacy = Some(LegacyLook {
+            normal: None,
+            specular: None,
+            roughness: vanilla_rough,
+            reflectance: 2.0,
+            metallic: 0.0,
+            tangents: true,
+            specular_tint: legacy_spec,
+            parallax: Default::default(),
+            scripted_tint: None,
+        });
+        let pbr_handle = assets.add(pbr_mat);
+        let pbr_shape = world.spawn((Transform::IDENTITY, MeshMaterial3d(pbr_handle))).id();
+        world.insert_resource(assets);
+
+        // Both shapes report the exact authored glossiness (10.0) and legacy specular tint.
+        let (mut legacy_vals, mut pbr_vals) = world
+            .run_system_once(move |drawn: DrawnMaterials, assets: Res<Assets<NifMaterial>>| {
+                let lv = live_material_values(legacy_shape, &drawn, Some(&assets)).expect("legacy live");
+                let pv = live_material_values(pbr_shape, &drawn, Some(&assets)).expect("pbr live");
+                (lv, pv)
+            })
+            .unwrap();
+        for vals in [legacy_vals, pbr_vals] {
+            assert!((vals[0] - 0.35).abs() < 1e-6);
+            assert!((vals[1] - 0.55).abs() < 1e-6);
+            assert!((vals[2] - 0.75).abs() < 1e-6);
+            assert!((vals[6] - vanilla_gloss).abs() < 1e-4, "expected gloss {vanilla_gloss}, got {}", vals[6]);
+            assert!((vals[7] - 1.0).abs() < 1e-6);
+        }
+
+        // Alpha-only round trip (trait 7 -> 0.4) leaves glossiness and specular tint unchanged
+        // on both the legacy shape and the PBR-set shape.
+        legacy_vals[7] = 0.4;
+        pbr_vals[7] = 0.4;
+        let mut owned = HashMap::new();
+        let mut made_now = HashMap::new();
+        owned = world
+            .run_system_once(move |drawn: DrawnMaterials, mut assets: ResMut<Assets<NifMaterial>>, mut commands: Commands| {
+                let mut promoted_l = false;
+                mutate_shape_material(legacy_shape, &drawn, Some(&mut assets), &mut owned, &mut made_now, &mut commands, |m| {
+                    set_material(m, &legacy_vals, 7, &mut promoted_l);
+                });
+                let mut promoted_p = false;
+                mutate_shape_material(pbr_shape, &drawn, Some(&mut assets), &mut owned, &mut made_now, &mut commands, |m| {
+                    set_material(m, &pbr_vals, 7, &mut promoted_p);
+                });
+                std::mem::take(&mut owned)
+            })
+            .unwrap();
+
+        let assets = world.resource::<Assets<NifMaterial>>();
+        let edited_legacy = assets.get(owned.get(&legacy_shape).expect("legacy copy")).unwrap();
+        assert!((edited_legacy.base.perceptual_roughness - vanilla_rough).abs() < 1e-6);
+        assert_eq!(edited_legacy.base.specular_tint, legacy_spec);
+        assert!((edited_legacy.base.base_color.alpha() - 0.4).abs() < 1e-6);
+
+        let edited_pbr = assets.get(owned.get(&pbr_shape).expect("pbr copy")).unwrap();
+        assert!((edited_pbr.base.perceptual_roughness - 0.9).abs() < 1e-6, "PBR base roughness stays untouched");
+        assert_eq!(edited_pbr.base.specular_tint, Color::WHITE, "PBR base specular tint stays untouched");
+        let kept = edited_pbr.extension.legacy.as_ref().expect("legacy look kept");
+        assert!((kept.roughness - vanilla_rough).abs() < 1e-6, "legacy roughness stays unchanged");
+        assert_eq!(kept.specular_tint, legacy_spec, "legacy specular tint stays unchanged");
+        assert_eq!(kept.scripted_tint, None);
+        assert!((edited_pbr.base.base_color.alpha() - 0.4).abs() < 1e-6);
     }
 
     #[test]
@@ -1841,11 +2516,11 @@ mod tests {
             assert!(remember_transform(view, &edit, &mut held));
         }
         assert_eq!(held.len(), 2, "one held entry per concrete player model");
-        world.run_system_once(move |mut nodes: NodeQuery| {
+        world.run_system_once(move |mut nodes: NodeQuery, mut commands: Commands| {
             for view in [ModelView::ThirdPerson, ModelView::FirstPerson] {
                 let (root, names) = selected_player_rig(view, || Some((third, &third_names)), || Some((first, &first_names))).unwrap();
                 assert_eq!(find(root, "SharedBone", &nodes, names), Some(if view == ModelView::FirstPerson { first_bone } else { third_bone }));
-                apply_held(root, "SharedBone", held[&(FormId::PLAYER_REF.0, view, "SharedBone".into())], &mut nodes, names);
+                apply_held(root, "SharedBone", held[&(FormId::PLAYER_REF.0, view, "SharedBone".into())], &mut nodes, names, &mut commands);
             }
         }).unwrap();
         assert_eq!(world.get::<Transform>(first_bone).unwrap().translation, Vec3::new(1.0, 2.0, 3.0));
@@ -1878,12 +2553,14 @@ mod tests {
         let mut made_out = std::mem::take(&mut made_now);
         world.run_system_once(move |drawn: DrawnMaterials, mut assets: ResMut<Assets<NifMaterial>>, mut commands: Commands| {
             mutate_shape_material(e, &drawn, Some(&mut assets), &mut owned_out, &mut made_out, &mut commands, |m| {
-                set_material(m, &vals, 3);
+                let mut promoted = false;
+                set_material(m, &vals, 3, &mut promoted);
             });
             // A second edit in the same frame updates the same private persistent copy.
             let vals2 = [0.2, 0.3, 0.4, 0.9, 0.5, 0.2, 20.0, 0.8, 1.0];
             mutate_shape_material(e, &drawn, Some(&mut assets), &mut owned_out, &mut made_out, &mut commands, |m| {
-                set_material(m, &vals2, 4);
+                let mut promoted = false;
+                set_material(m, &vals2, 4, &mut promoted);
             });
             assert_eq!(owned_out.len(), 1);
         }).unwrap();

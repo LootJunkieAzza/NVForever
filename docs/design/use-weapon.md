@@ -28,7 +28,10 @@ no damage off.
   stand reference (at walking pace), or puts it in place at once when it is there, has
   no stand, or has no way there. While a script's use lasts it holds the actor: its
   package's doings, its search and its fight wait (`alert_step` is skipped). When the
-  use is gone, the actor takes up its package again (`AiEvent::WeaponUseOver`).
+  use is gone, the actor takes up its package again (`AiEvent::WeaponUseOver`). Put
+  elsewhere by a script (`Ai::relocate`), or its package changed or taken up afresh, the
+  actor sees its use afresh and walks to its stand again, holding its shots meanwhile
+  (#7057) [design].
 - **In place** the actor turns to its target at the standing turn rate (a package's use
   only out of combat, unless the package has Continue During Combat).
 - **A rooted actor** (`Ai::root`: an Immobile turret, a creature without movement
@@ -57,6 +60,14 @@ During Combat, read from the use's own package as `Game::package_def` gives it):
   when no weapon of class 22 is carried [documented: GECK wiki Use Weapon Package,
   Notes]), else the gun drawn on it (including object type 23 until confirmed in the
   original); a melee or unarmed weapon, or none, swings instead (§3.1).
+- **Takes it up**: when a package's weapon type picks a weapon (or the fists) other than
+  the one equipped, the actor equips it, or puts the held weapon away for its fists
+  (`Game::arm_for_weapon_use`), and swings once `outfits.rs` has redressed it and it is
+  drawn; the weapon put away (`WeaponUse::set_aside`) is held again when the use ends
+  (the package changes, a new use, a script's use spent, ResetAI) if the actor still
+  carries it and holds what the use gave it [design, #3668 follow-up: the TTW Citadel
+  initiates, given a frag grenade by their script, stood holding it in their boxing ring,
+  their fist blows played with a grenade in hand].
 - **Holds fire** while restrained, while the target is more than 256 units from the
   "target should be here" reference, and, with Hold Fire When Blocked, while anyone else
   stands in the line of fire (`combat_tactics::in_line_of_fire`); also until its weapon
@@ -215,7 +226,7 @@ melee fighters (docs/design/combat-ai.md §14.4, §15; `npc_combat`):
 - Unit tests: `fnv_game::use_weapon` (volleys and pauses), `crates/fnv-ai/tests/carry.rs`
   (a package walks to its place, faces its target, meets its goal when spent; the function
   walks the actor to its stand reference and back to its package after).
-- Smoke scenario `use-weapon` (tools/smoke/scenarios.toml): Violet fires three always-hit,
+- Smoke scenario `use-weapon` (tools/smoke/scenarios/): Violet fires three always-hit,
   harmless shots at the player from her own place; all three land, the player is not hurt,
   she goes back to her package.
 - Unit test `a_melee_use_closes_in_on_its_target_within_its_reach` (`crates/fnv-ai/tests/carry.rs`):
