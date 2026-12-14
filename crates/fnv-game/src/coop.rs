@@ -103,6 +103,7 @@ fn guest_lines(data: &GameData, services: &BTreeSet<FormId>) -> BTreeSet<FormId>
         choices: &d.choices,
         adds: &d.add_topics,
         quiet: d.begin.into_iter().chain(d.end).all(|u| says_nothing(data.unit(u))) || follows_topics(data, d),
+        story: d.begin.into_iter().chain(d.end).any(|u| !crate::coop_services::quests_named(data, u).is_empty()),
     });
     lines_leading_to(seeds, links.collect())
 }
@@ -120,6 +121,9 @@ struct GuestLink<'a> {
     /// A script that names a quest is not quiet: a quest's variable can move its story as a
     /// stage does.
     quiet: bool,
+    /// Its scripts name a quest (a stage set, a quest variable read or set): saying it can
+    /// move a story, so it is the host's even when it offers a trade as a choice.
+    story: bool,
 }
 
 /// A compiled result script with no statement in it (an empty begin or end script).
@@ -129,7 +133,12 @@ fn says_nothing(c: &crate::data::Compiled) -> bool {
 
 /// The `seeds` (a guest's trade, game and chip lines) and, until nothing more is added,
 /// the lines that lead to a topic with one of them:
-/// - by their choices (TCLT): a vendor whose greeting offers its trade;
+/// - by their choices (TCLT), when their scripts name no quest: a vendor whose greeting
+///   offers its trade. A greeting whose script moves a story stays the host's: Old Lady Gibson's
+///   greeting offers her store and repairs but sets vDialogueEDE stage 10 and shows the
+///   HELIOS One marker [observed: FalloutNV.esm INFO 0x000841E7 (TCLT to INFO 0x001424BC
+///   ShowBarterMenu and 0x001424C2 ShowRepairMenu)]; the guest still reaches her trade
+///   through its own lines;
 /// - by the topics they add (AddTopic), when they run no script: a vendor whose
 ///   trade topic is no top-level topic and is learned only by asking first. Cliff Briscoe's
 ///   store opens on CliffBriscoeOpenStore, which only his top-level question about what he
@@ -144,7 +153,7 @@ fn lines_leading_to(seeds: BTreeSet<FormId>, links: Vec<GuestLink>) -> BTreeSet<
     let mut out = seeds;
     loop {
         let topics: BTreeSet<FormId> = links.iter().filter(|l| out.contains(&l.info)).filter_map(|l| l.topic).collect();
-        let leads = |l: &GuestLink| l.choices.iter().any(|t| topics.contains(t)) || (l.quiet && l.adds.iter().any(|t| topics.contains(t)));
+        let leads = |l: &GuestLink| (!l.story && l.choices.iter().any(|t| topics.contains(t))) || (l.quiet && l.adds.iter().any(|t| topics.contains(t)));
         let more: Vec<FormId> = links.iter().filter(|l| !out.contains(&l.info) && leads(l)).map(|l| l.info).collect();
         if more.is_empty() {
             return out;
@@ -1535,7 +1544,7 @@ mod tests {
         use fnv_sim::FormId;
         let (ask, guns, store, other) = (FormId(0x10), FormId(0x11), FormId(0x12), FormId(0x13));
         let (ask_line, guns_line, store_line, scripted, idle, picked) = (FormId(0x20), FormId(0x21), FormId(0x22), FormId(0x23), FormId(0x24), FormId(0x25));
-        let link = |info, topic, choices: &'static [FormId], adds: &'static [FormId], quiet| GuestLink { info, topic: Some(topic), choices, adds, quiet };
+        let link = |info, topic, choices: &'static [FormId], adds: &'static [FormId], quiet| GuestLink { info, topic: Some(topic), choices, adds, quiet, story: false };
         const STORE: &[FormId] = &[FormId(0x12)];
         const GUNS: &[FormId] = &[FormId(0x11)];
         let links = vec![
@@ -1548,6 +1557,9 @@ mod tests {
             link(idle, other, &[], &[], true),
             // Offers the trade as a choice: a guest's, script or not (as before).
             link(picked, other, STORE, &[], false),
+            // Offers the trade as a choice, but its script names a quest (Old Lady Gibson's
+            // greeting sets vDialogueEDE stage 10): the host's.
+            GuestLink { story: true, ..link(FormId(0x26), other, STORE, &[], false) },
         ];
         let out = lines_leading_to([store_line].into_iter().collect(), links);
         assert_eq!(out, [ask_line, guns_line, store_line, picked].into_iter().collect());
