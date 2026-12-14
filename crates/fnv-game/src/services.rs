@@ -42,14 +42,17 @@
 //!   moving"; hypothesis: "on its way" is the AI layer's Travelling phase before the
 //!   goal is met, so an actor the AI does not move counts as there]. Combat does not
 //!   stop it: the package under the combat reads on; a killed actor keeps it while it
-//!   is dying (fDyingTimer, `Game::is_dying`) and then has none, so 0 [observed:
-//!   2026-12-11, Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30,
-//!   CliffBriscoeREF (0x0008CD28) running CliffBriscoeDefaultShopSandbox (0x000CD214,
-//!   Offers Services): 1 on every sample of about 8 s of combat after StartCombat
-//!   player, 1 just after KillActor while the package was still current, 0 about 2.2 s
-//!   after it once the package read 00000000, #7414; hypothesis: the package clears when
-//!   fDyingTimer (2 s) runs out, the 0.2 s being the sampling]. A dead actor's package is
-//!   never chosen anew [hypothesis]. A conversation with the player does not stop it
+//!   is dying (fDyingTimer, `Game::is_dying`) and then has none, so 0, and a dead actor's
+//!   package is never chosen anew [observed: observer check 7414 answered, batch o43,
+//!   2026-12-13, #7739, nvf_capture sampled every game loop, CliffBriscoeREF (0x0008CD28)
+//!   running CliffBriscoeDefaultShopSandbox (0x000CD214, Offers Services) in
+//!   NovacGiftShop: GetDead 1 on the KillActor loop with the package still current and
+//!   GetOffersServicesNow 1; exactly 120 loops (2.00 s) later the package read 00000000
+//!   and the function 0, at once; with `setgs fDyingTimer 5` the same turn came 5.01 s
+//!   after the kill; three game hours later still no package and 0. In combat 1
+//!   [observed: probe `w6d9_37_offers_services_now_packages_combat_and_death`,
+//!   `cmb(in=1,svc=1)`, vendor-services.md §3; #7414 reported it 1 through about 8 s
+//!   of combat]. A conversation with the player does not stop it
 //!   [hypothesis: the function is meant for vendor dialogue conditions].
 //! - **Not gated by it**: `ShowBarterMenu` opens whatever the package [observed: Chet's
 //!   two packages and Mick's three have no "Offers Services" flag, yet both are the

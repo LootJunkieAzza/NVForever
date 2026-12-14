@@ -280,7 +280,8 @@ fn get_offers_services_now_stays_on_in_combat() {
 #[test]
 fn get_offers_services_now_lasts_while_dying_then_ends_with_the_package() {
     // In the original it read 1 just after KillActor, while the package was still
-    // current, and 0 once the package cleared about 2.2 s later (#7414).
+    // current, and 0 once the package cleared exactly fDyingTimer (2.00 s) later
+    // (#7414; observer check 7414 answered, batch o43, #7739).
     let f = fixture();
     let mut g = dying_game(&f);
     let bar = FormId(R_BARKEEP);
