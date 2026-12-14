@@ -516,7 +516,7 @@ pub fn effects_with_corner_clear(events: &[Event], skip: &BTreeSet<usize>, clear
     let line = |text: String| ScriptEffect::Notify(Note { text, seconds, ..Note::default() });
     if added.len() >= MANY {
         let total: i32 = added.iter().map(|(_, n)| n).sum();
-        out.push(line(format!("{} items added ({total} in all)", added.len())));
+        out.push(line(fnv_util::words::trf("{count} items added ({total} in all)", &[("count", &added.len()), ("total", &total)])));
     } else {
         for (item, n) in added {
             let name = ctx.name(item);
