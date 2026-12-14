@@ -1511,7 +1511,7 @@ it adds:
 | Caps Lock toggles Always Run (then Shift runs), Ctrl toggles sneaking, Q toggles Auto Move | since 2026-10-09 | [observed: the owner's control map binds Always Run, Crouch/Sneak and Auto Move to these keys; sneaking toggles (mv_values); that Shift runs with Always Run off and that Forward/Back end Auto Move is hypothesis] (docs/design/layer4-play.md §6, input audit) |
 | sneaking speed | 197.7/344 of the speed otherwise | [observed running forward, mv_values §6.3; walking and other directions hypothesis]; the capsule and the eye stay as standing (see capsule height) |
 | backwards at 0.79 of the forward speed with nothing out (`BACK_SPEED_FRACTION`); sideways at 0.72 of the forward speed with nothing out, whatever is out (`SIDE_SPEED_FRACTION`); a diagonal between the two by how much of each it is (`direction_speed_share`), never faster | since #5027 | [observed: backwards 272.8 against 344, sideways walking 61.2 against 85.0, §6.3; running sideways and diagonals hypothesis] |
-| a weapon out, the fists too: forward at 1 / `fMoveNoWeaponMult` (1.1), and × (1 − `fMove2HBigPenalty`) more for a two-handed weapon, walking and running; back at the stance's own share of that (`weapon_back_share`; running back 0.91, `WEAPON_BACK_RUN_SHARE`); a limping walk at the speed with nothing out (`WeaponPace`, `combat.rs` `weapon_pace`) | since #5027 | [observed fit: §6.3, the 9mm Pistol, the Varmint Rifle and the fists; hypothesis: the other weapon types, running back, sneaking with a weapon out; design: the two-handed walk penalty and the limping walk, docs/owner-review.md] |
+| a weapon out, the fists too: forward at 1 / `fMoveNoWeaponMult` (1.1), and × (1 − `fMove2HBigPenalty`) more for a two-handed weapon, walking and running; back at the stance's own share of that (`weapon_back_share`; running back 0.91, `WEAPON_BACK_RUN_SHARE`); a limping walk at the speed with nothing out, except under Ignore Crippled Limbs (`WeaponPace`, `combat.rs` `weapon_out_pace`) | since #5027 | [observed fit: §6.3, the 9mm Pistol, the Varmint Rifle and the fists; hypothesis: the other weapon types, running back, sneaking with a weapon out; design: the two-handed walk penalty and the limping walk, docs/owner-review.md] |
 | eye height above the feet | 112 units | [hypothesis: placeholder for a standing human at about 70 units per metre] |
 | the player reference's z rotation is its compass heading in radians | written to the simulation each frame | [hypothesis: door teleport markers' rotations are read the same way] |
 | physics (and the game clock) stop in menus | | [hypothesis: not captured for the container menu] |
@@ -1773,13 +1773,20 @@ walks of 77.3 (the pistol's 76.8, the fists' 79.5, blocking 78.2) and 69.5 (the 
 87.3 / 81.2 = 1.075, the fists 1.147 against 87.4 / 77.5 = 1.128, nothing out 0.792
 against 67.5 / 85.3 = 0.791; the rifle, with no walking-back clip of its own, 1.077.
 Sideways stays near 62 whatever is out, 0.72 of the walk with nothing out. The crippled
-walk (86.6) fits none of these.
+walk (86.6) fits none of these. The fit also lines up with `fMoveBaseSpeed` (77): 77 × 1.1
+= 84.7 against the 85.0 with nothing out, and 77 against the pistol's 76.8 [hypothesis: that
+the walk with a weapon out is `fMoveBaseSpeed` and the walk with nothing out is that times
+`fMoveNoWeaponMult`, the setting's documented role read the other way]. NPCs walking with a
+pistol drawn fit the same division (85.3 / 1.1 = 77.5 against 77.5–78.3, actors.md §8.10,
+#2124).
 
 `nvf-play` moves by this fit since #5027 (`player.rs` `WeaponPace`, `weapon_back_share`,
 `direction_speed_share`; `combat.rs` `weapon_pace`), on its own speeds with nothing out
 (86.8 and 344): with the pistol out 78.9 walking, 312.7 running, 84.9 walking back and 62.5
 walking sideways. A limping walk keeps the speed with nothing out (73.8, with the leg's
-0.85) [design: the fit does not cover it]. Running back with a weapon out takes the running
+0.85; `combat.rs` `weapon_out_pace`) [design: the fit does not cover it]; under Ignore
+Crippled Limbs crippled legs leave the movement as it is (`PlayerLimbs::limp_animation`,
+#7691), so the weapon's walk applies. Running back with a weapon out takes the running
 clips' ratio, 321.9 / 353.8 = 0.91 [hypothesis]. Not measured, and open in observer check
 5027-weapon-out-speeds: running back or sideways with a weapon out, diagonals, the other
 weapon types, sneaking with a weapon out, and a crippled leg with nothing out.
