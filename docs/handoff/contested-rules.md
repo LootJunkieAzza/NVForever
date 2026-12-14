@@ -93,7 +93,7 @@ non-empty list; with it the negative indices of GenericDeleteForm and GenericRep
 
 | Date | Commit | Rule | Evidence it had |
 |---|---|---|---|
-| 2026-10-26 | dc19c50e2 | `-2` appends; other indices insert where they fall | [documented: GenericAddForm "-2 will add to the end"] |
+| 2026-10-26 | dc19c50e2 | `-2`, and any index outside `0..=len`, appends; returns 0 | [documented: GenericAddForm "-2 will add to the end"]; the rest [hypothesis] |
 | 2026-11-23 | 08822bf0b | past-end indices (`> len`) and negatives other than `-2` return -1; target types checked | [observed: core_13_generic_add_form_split] |
 | 2026-11-24 | d6d76f4e1 | `-2` on an **empty** list returns -1 and adds nothing | w4d_04_generic_form_neg_idx as first written [observed]; the probe was then expanded (#3802, PR #3803) and its new output said otherwise |
 | 2026-11-24 | 56eb8a5c0 | `-2` on an empty list appends and returns 0 | the expanded w4d_04_generic_form_neg_idx (#3802, PR #3803): `emp(…a=-1/0:1/…)` [observed] |
