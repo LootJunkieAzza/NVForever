@@ -21,7 +21,7 @@ fn locked_door_at(x: f32, back: f32, front: f32) -> (Fixture, fnv_nav::InPlaceDo
     (f, door)
 }
 
-fn sim_with(f: &Fixture, door: &fnv_nav::InPlaceDoor) -> Sim<'_> {
+fn sim_with<'a>(f: &'a Fixture, door: &fnv_nav::InPlaceDoor) -> Sim<'a> {
     let mut s = sim(f, &[R_RUN]);
     s.nav.set_in_place_doors(vec![door.clone()], |_| Some(DoorLock { level: 255, key: None }));
     s.ai.apply_door_locks(&mut s.game, &mut s.nav);
