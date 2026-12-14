@@ -41,6 +41,9 @@
 //! number it was offered ([`Msg::Press`], table 0, checked by the host's guard: nvforever
 //! `coop/social.rs`); the host says when it skipped ([`Msg::Skip`]) and when the scene is over
 //! ([`Msg::Over`]). A guest that has not heard an offer for [`OFFER_LOST`] seconds drops it.
+//! The game is the required co-op feature 6009 (nvf-coop `features/coop-skip.wire`, #7719):
+//! a host and a guest join only when both declare it, so every guest in a lobby can be
+//! offered the skip and counted in a vote; a build without it is told it is incompatible.
 //!
 //! Log: `co-op skip: scene <n> (<film|script scene>) offered, <rule>`, `co-op skip: player
 //! <p> pressed (<votes> of <needed>)`, `co-op skip: scene <n> skipped (<rule>)`, `co-op skip:
