@@ -2006,10 +2006,43 @@ Owner's request, 2026-10-11. Code: `fnv_combat::condition`, `fnv_sim::inventory`
     not the DT the hit met, so ammunition that lowers DT (armour piercing) and the
     attacker's perks do not change the wear. The run used plain 10mm rounds, where both
     are the same. With JIP's localized DT and DR on, the total is still every piece's.
-  - Open: a frag mine's blast took 0.37 off the body (0.35 × 1.06), which the rule
-    does not explain [observed: the same run]; ours takes 0.35 × min(the blast's damage
-    dealt, DT) from it like any blast, 6.30 in combat armour. Armour with DR was not
-    tried: ours takes D after DR, as the rule reads.
+  - **What is built** is the gunshot rule for armour without DR, as o41 measured it.
+    Two cases wear otherwise in the original (batch o44 below) and are **open, not
+    built**: ours still takes 0.35 × min(D, DT) for them.
+  - **Open: armour with DR** [observed: batch o44, 2026-12-13, #7739, observer check
+    6157-armour-wear-rate rerun, posted on #7947]. Settler outfit and combat helmet
+    (total DT 5) with `player.ModAV DamageResist 40`, the same NCR trooper's 10mm
+    Pistol, 38 hits: body hits took 6.64 Health (= (16.06 − 5) × 0.6) and **1.50** body
+    condition in 29 of 29 plain hits; head hits took 13.27 Health and 1.50 off the
+    helmet; a larger hit (19.84 Health) took 2.116. So DR lowers the wear, and with DR
+    the larger hit was not held to a ceiling of 0.35 × DT as in o41. The rule is not
+    found. Ruled out against these figures: 0.35 × min(D, DT) (1.75), 0.35 × D (2.32),
+    0.35 × min(D before DR, DT) (1.75), 0.35 × min(D, DT) × (1 − DR) (1.05); and any
+    rule capped at 0.35 × DT, which the 2.116 exceeds. Ours takes 1.75.
+  - **Open: blasts** [observed: batch o44, same run; `player.PlaceAtMe` of an explosion
+    on the player, Health raised by 3000 and healed between]. Body condition lost; the
+    helmet lost nothing in any blast (ours shares a blast's wear between head and body,
+    `Zone::All`):
+
+    | explosion | settler outfit (DT 5): Health / body | combat armour (DT 18): Health / body |
+    |---|---|---|
+    | MineFragExplosion | 57.0 / 3.85 | 59.92 / 2.83 |
+    | MineFragExplosion | 57.0 / 3.85 | 49.2 / 6.58 |
+    | GrenadeFragExplosion | 74.99 / 3.51 | 74.93 / 3.53 |
+    | GrenadeFragExplosion | 72.0 / 4.55 | 74.85 / 3.55 |
+    | 25mmGrenadeExplosion | 29.96 / 1.41 | 19.2 / 5.18 |
+    | C4Explosion | (session ended first) | 139.2 / 10.78 |
+
+    Blasts wear more than the gunshot ceiling of 0.35 × DT: 3.85 off the settler
+    outfit against 1.75, 10.78 off combat armour against 6.30. In o41 a C4 blast took
+    6.30 and a frag mine 0.37 (0.35 × 1.06). Ruled out against these figures: 0.35 ×
+    min(Health lost, DT) (every settler-outfit blast is over 1.75, and three
+    combat-armour ones over 6.30); a fixed share of the Health lost (about 4.7 % in
+    five blasts, 3.51/74.99 to 3.55/74.85 and 1.41/29.96, 2.83/59.92, but 6.8 % for
+    3.85/57.0, 6.3 % for 4.55/72.0, 13.4 % for 6.58/49.2, 27 % for 5.18/19.2 and 7.7 %
+    for 10.78/139.2). [hypothesis] The blast's damage reaches several body parts and
+    only the upper body's piece was read; the run does not settle it. Both open cases
+    need a new observer check (#6157).
   - **The JIP cap** [documented: GECK wiki SetDamageToArmorMaxPercent, "the maximum
     condition damage a single attack hit can inflict to any worn armor item, as a
     percentage of the armor base health"]. Each piece struck loses at most that share of
@@ -2024,8 +2057,8 @@ Owner's request, 2026-10-11. Code: `fnv_combat::condition`, `fnv_sim::inventory`
     Mask; "on the upper body" is the Upper Body slot [documented: xEdit's slot names;
     observed: a power armour helmet sets exactly those six, body armour sets Upper
     Body].
-  - Pieces struck together share the loss evenly [design; the original's run read
-    only the piece a shot hit, and the C4 blast's loss only on the body]. A head hit on a bare head, or a body
+  - Pieces struck together share the loss evenly [design; the original's runs read
+    only the piece a shot hit, and its blasts wore only the body, batch o44 above]. A head hit on a bare head, or a body
     hit on an actor with no body armour, wears nothing.
   - A target that takes no damage (dead, a child, invulnerable) does not wear.
   - **Only the player's armour wears.** In the original an NPC's armour kept its

@@ -50,7 +50,10 @@ pub fn weapon_wear(r: &Rules, w: &WeaponStats, ammo_effects: &[&AmmoEffect]) -> 
 /// min(`through`, `total_dt`) [observed: batch o41, #7739, campaign o41_armor_wear: a 10mm
 /// hit of 16.06 took 0.35 × 5 = 1.75 off a settler's outfit (total DT 5, 11.06 through),
 /// 0.35 × 3.21 = 1.12 off combat armour (total DT 18, 3.21 through), and larger hits on
-/// combat armour 0.35 × 18 = 6.30]. Armour with DR was not tried.
+/// combat armour 0.35 × 18 = 6.30]. It is the gunshot rule for armour without DR: with
+/// DR, and from blasts, the original wears otherwise by rules not yet found [observed:
+/// batch o44, #7739; combat-rules.md §17, open and not built], and this rule is used for
+/// them too.
 pub fn armor_wear(r: &Rules, through: f32, total_dt: f32) -> f32 {
     (through.max(0.0).min(total_dt.max(0.0)) * r.damage_to_armor_percentage).max(0.0)
 }
