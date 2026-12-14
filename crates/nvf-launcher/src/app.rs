@@ -9606,17 +9606,12 @@ impl App {
             return;
         }
         let mut open = true;
-        let width = (ctx.content_rect().width() - 160.0).clamp(320.0, 640.0);
-        egui::Window::new("Nightly build")
-            .collapsible(false)
-            .resizable(false)
-            .min_width(width)
-            .max_width(width)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .frame(Frame::window(&ctx.global_style()).inner_margin(Margin::symmetric(24, 20)))
-            .open(&mut open)
-            .show(ctx, |ui| {
+        let width = (ctx.content_rect().width() - 160.0).clamp(320.0, 560.0);
+        let modal = egui::Modal::new(egui::Id::unique("nightly-switch")).frame(Frame::window(&ctx.global_style()).inner_margin(Margin::symmetric(24, 20))).show(ctx, |ui| {
                 ui.set_width(width);
+                ui.label(RichText::new("Nightly build").size(20.0).strong().color(theme::p().accent_text));
+                ui.label(RichText::new("Experimental: built every day from the newest code.").small().color(theme::p().weak));
+                ui.add_space(8.0);
                 ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
                 ui.label("Nightly builds are made every day from the newest code. They are checked only by the automatic tests, not played through, so they may crash or break saves.");
                 ui.label("The nightly is installed beside this one, in its own folder; Stable stays as it is, and you can switch back on this page at any time. Its saves are kept apart from Stable's. Settings and mods are shared.");
@@ -9637,7 +9632,8 @@ impl App {
                     Upd::Idle => {
                         ui.checkbox(&mut self.switch_copy_saves, "Copy my saves to Nightly (the originals stay where they are)");
                         ui.horizontal(|ui| {
-                            if ui.add_enabled(latest.is_some() && size.is_some(), egui::Button::new(RichText::new("Install").strong())).clicked() {
+                            let ready = latest.is_some() && size.is_some();
+                            if ui.add_enabled(ready, gold_button("Install", ready)).clicked() {
                                 self.upd_new_nightly = true;
                                 self.start_update(ui.ctx());
                             }
@@ -9672,6 +9668,9 @@ impl App {
                     }
                 }
             });
+        if modal.should_close() {
+            open = false;
+        }
         if !open {
             self.switch_open = false;
         }
@@ -9692,15 +9691,15 @@ impl App {
             return;
         }
         let mut answer = None;
-        egui::Window::new("Remove Nightly")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .frame(Frame::window(&ctx.global_style()).inner_margin(Margin::symmetric(24, 20)))
-            .show(ctx, |ui| {
-                ui.label("Delete the nightly build and its cache? Its saves stay in the saves folder's Nightly folder.");
+        let modal = egui::Modal::new(egui::Id::unique("nightly-remove")).frame(Frame::window(&ctx.global_style()).inner_margin(Margin::symmetric(24, 20))).show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.label(RichText::new("Remove Nightly").size(20.0).strong().color(theme::p().accent_text));
+                ui.label(RichText::new("Its saves stay in the saves folder's Nightly folder.").small().color(theme::p().weak));
+                ui.add_space(8.0);
+                ui.label("Delete the nightly build and its cache?");
+                ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if ui.button(RichText::new("Remove").strong()).clicked() {
+                    if ui.add(gold_button("Remove", true)).clicked() {
                         answer = Some(true);
                     }
                     if ui.button("Cancel").clicked() {
@@ -9708,6 +9707,9 @@ impl App {
                     }
                 });
             });
+        if modal.should_close() && answer.is_none() {
+            answer = Some(false);
+        }
         match answer {
             Some(true) => {
                 self.remove_nightly_ask = false;
@@ -9748,14 +9750,12 @@ impl App {
         let mut open = true;
         let mut chosen: Option<news::Latest> = None;
         let mut back = false;
-        egui::Window::new("Choose a nightly")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .frame(Frame::window(&ctx.global_style()).inner_margin(Margin::symmetric(24, 20)))
-            .show(ctx, |ui| {
-                ui.label("Nightlies still published, newest first. Your saves, settings and mods are not touched; the one you run now is kept, to roll back to.");
+        let modal = egui::Modal::new(egui::Id::unique("nightly-pick")).frame(Frame::window(&ctx.global_style()).inner_margin(Margin::symmetric(24, 20))).show(ctx, |ui| {
+                ui.set_width(440.0);
+                ui.label(RichText::new("Choose a nightly").size(20.0).strong().color(theme::p().accent_text));
+                ui.label(RichText::new("The nightlies still published, newest first.").small().color(theme::p().weak));
+                ui.add_space(8.0);
+                ui.label("Your saves, settings and mods are not touched, and the one you run now is kept, to roll back to.");
                 ui.add_space(8.0);
                 match &self.pick_list {
                     None => {
@@ -9787,7 +9787,14 @@ impl App {
                         });
                     }
                 }
+                ui.add_space(12.0);
+                if ui.button("Close").clicked() {
+                    open = false;
+                }
             });
+        if modal.should_close() {
+            open = false;
+        }
         if back {
             open = false;
             if let Ok(dir) = install.clone() {
