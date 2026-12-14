@@ -1,0 +1,19 @@
+[[scenario]]
+name = "script-profile-report"
+source = "[design] crates/fnv-game/src/script_profile.rs (#7575): NVF_SCRIPT_PROFILE=1 turns the script profiler on; every NVF_SCRIPT_PROFILE_SECONDS it logs a report of the window, with frames counted from nvf-play's per-frame mark (script.rs run_scripts), script runs counted by unit and engine functions counted by name"
+note = "The console PrintC at 8 s is one profiled run and calls at least one function, so the 5-10 s window always has a unit and a command. Goodsprings' own GameMode scripts add more [hypothesis: their counts depend on the data, so only the shape is checked]"
+areas = ["scripts", "profiling"]
+paths = ["crates/fnv-game/src/script_profile.rs", "crates/fnv-game/src/game.rs", "crates/fnv-game/src/lib.rs", "engine/nvf-play/src/script.rs", "tools/profile/script_profile.py"]
+env = { RUST_LOG = "info", NVF_SCRIPT_PROFILE = "1", NVF_SCRIPT_PROFILE_SECONDS = "5", NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_CONSOLE = "8:PrintC \"nvf profiled %g\", (GetModIndex \"FalloutNV.esm\");8.5:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
+run_seconds = 16
+expect = [
+  { re = 'script profile: on, a report every 5 s', label = "the environment turns the profiler on (script_profile.rs:180)" },
+  { re = 'script: print "nvf profiled 0"', label = "the profiled console run still runs: FalloutNV.esm is mod index 0" },
+  { re = 'script profile: \d+\.\d s, [1-9]\d* frames: scripts \d+\.\d\d ms a frame on average', label = "a report with frames counted by nvf-play's frame mark (script_profile.rs:369)" },
+  { re = 'script profile: scripts by their own time \([1-9]\d* ran\):', label = "script runs are counted (script_profile.rs:394)" },
+  { re = "script profile: engine functions by their own time, the engine's hotpaths \\([1-9]\\d* called\\):", label = "engine function calls are counted (script_profile.rs:398)" },
+]
+forbid = [
+  { re = 'script profile: (cannot write|no JSON)', label = "no JSON was asked for, so nothing is written" },
+]

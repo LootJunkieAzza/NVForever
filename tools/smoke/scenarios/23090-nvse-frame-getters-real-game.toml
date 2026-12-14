@@ -1,0 +1,19 @@
+[[scenario]]
+name = "nvse-frame-getters-real-game"
+source = "[design] nvse::call OWN_NAMES and field_override (#7581): GetEquippedObject, GetVariable/SetVariable and GetModelPath answer from their own arms without asking the dispatchers; their field reads go through the setters' overrides first (SetEquipmentSlotsMask, SetModelPath) and then the record"
+note = "0010EA7F is the gambler hat (abilities-worn). Its slots are moved to slot 12 only, so GetEquippedObject 12 names it from the override, and slot 40 (outside 0-31) names nothing [hypothesis: no other worn item carries slot 12]. VMS18.bTedFollowing is 0 until Ted's topic sets it [hypothesis, from beyond-the-beef-ted-follows]. Caps001's model is read as a shape and then set"
+areas = ["scripts", "extender", "items"]
+paths = ["crates/fnv-game/src/nvse.rs", "crates/fnv-game/src/game.rs", "crates/fnv-game/src/ui_functions.rs"]
+env = { NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_CONSOLE = "8:player.additem 0010EA7F 1;8.2:player.equipitem 0010EA7F;8.6:SetEquipmentSlotsMask 4096 0010EA7F;9:PrintC \"nvf eq %i %i %i\", (player.GetEquippedObject 12), (player.GetEquippedObject 40), (player.GetEquippedObject 12);9.5:PrintC \"nvf model %z\", (GetModelPath Caps001);10:SetModelPath \"nvf_smoke_m1.nif\" Caps001;10.5:PrintC \"nvf model set %z %z\", (GetModelPath Caps001), (GetModelPath Caps001);11:PrintC \"nvf var %g\", (GetVariable \"bTedFollowing\" VMS18);11.3:SetVariable \"bTedFollowing\" 1 VMS18;11.6:PrintC \"nvf var set %g %g\", (GetVariable \"bTedFollowing\" VMS18), (HasVariable \"bTedFollowing\" VMS18);12:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
+run_seconds = 15
+expect = [
+  { re = 'script: print "nvf eq 0010EA7F 00000000 0010EA7F"', label = "the slot setter's mask is read through field_override; a slot outside 0-31 matches nothing; a repeat call gives the same answer" },
+  { re = '(?i)script: print "nvf model \S+\.nif"', label = "GetModelPath reads the record's model [hypothesis: the shape only]" },
+  { re = 'script: print "nvf model set nvf_smoke_m1\.nif nvf_smoke_m1\.nif"', label = "SetModelPath's path is read back, twice" },
+  { re = 'script: print "nvf var 0"', label = "GetVariable reads the quest variable" },
+  { re = 'script: print "nvf var set 1 1"', label = "SetVariable writes it, and HasVariable finds it" },
+]
+forbid = [
+  { re = 'script error in ', label = "no script error" },
+]

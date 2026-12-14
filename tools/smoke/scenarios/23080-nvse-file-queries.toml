@@ -1,0 +1,16 @@
+[[scenario]]
+name = "nvse-file-queries"
+source = "PR 7589: FileExists, GetFilesInFolder and the LU INI readers through the folder memo (mod_files.rs DiskIndex) and the kept INI texts (ModFiles::read_ini), in a real game. A loose plugin at Data's top is 1 [observed: mod_files.rs fileexists, 'a loose plugin 1'], a missing file 0. A file SetINIFloat writes under Data\\Config shows up in the next listing, in the reads and in FileExists, because the memo forgets the write root [design: forget_write_root; the unit analogue is tests/get_files_data_roots.rs]"
+note = "A fresh NVFOREVER_HOME, so Config\\NVFSmokeFiles.ini does not exist before the write (runner.fresh_home). That the listing of the write root's Config shows the new file in game is a [hypothesis] taken from the unit test"
+areas = ["scripts", "extender"]
+paths = ["crates/fnv-game/src/mod_files.rs", "engine/nvf-play/src/editor.rs"]
+env = { NVFOREVER_HOME = "nvse-file-queries-home", NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_CONSOLE = "9:PrintC \"nvf files esm %g again %g\", (FileExists \"FalloutNV.esm\"), (FileExists \"FalloutNV.esm\");9.2:PrintC \"nvf files none %g\", (FileExists \"NVFNoSuchFile.esp\");9.4:PrintC \"nvf files before %g ini %g\", (ar_Size (GetFilesInFolder \"Config\" \"nvfsmoke*\")), (GetINIFloat \"NVFSmoke:fValue\" \"NVFSmokeFiles\");9.6:SetINIFloat \"NVFSmoke:fValue\" 2.5 \"NVFSmokeFiles\";9.8:PrintC \"nvf files after %g ini %g exists %g\", (ar_Size (GetFilesInFolder \"Config\" \"nvfsmoke*\")), (GetINIFloat \"NVFSmoke:fValue\" \"NVFSmokeFiles\"), (FileExists \"Config/NVFSmokeFiles.ini\");10:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
+run_seconds = 12
+expect = [
+  { re = 'script: print "nvf files esm 1 again 1"', label = "the loose master, asked twice (the second from the memo)" },
+  { re = 'script: print "nvf files none 0"', label = "a missing file" },
+  { re = 'script: print "nvf files before 0 ini 0"', label = "before the write: no such INI listed or read" },
+  { re = 'script: print "nvf files after 1 ini 2\.5 exists 1"', label = "after SetINIFloat: listed (the memo forgot the write root), read back, found" },
+]
+order = [['nvf files before 0', 'nvf files after 1']]

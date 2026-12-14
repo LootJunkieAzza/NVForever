@@ -1,0 +1,16 @@
+[[scenario]]
+name = "getformrefs-real-cell"
+source = "[design] nvse_gaps getformrefs, Game::persistent_placed_of_base / refs_of_base_in_cell (#7579): GetFormRefs gives the base's references in the loaded cells plus its persistent ones; the second call, served from the persistent index built by the first, gives the same count"
+note = "Easy Pete is a unique named NPC, so his base has one placed reference, EasyPeteRef [hypothesis: unique NPC, and his name prints as 'Easy Pete' as in teammate-knockout-not-hardcore]. 0010636F is the Prospector Saloon's exterior door in Goodsprings (scripted-npc-door-relocation), so its base has at least that one reference, in a loaded cell or persistent"
+areas = ["scripts", "extender"]
+paths = ["crates/fnv-game/src/nvse_gaps.rs", "crates/fnv-game/src/nvse_refs.rs", "crates/fnv-game/src/game.rs"]
+env = { NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_CONSOLE = "9:PrintC \"nvf formrefs %g %g %n\", (ar_Size (GetFormRefs (EasyPeteRef.GetBaseObject))), (ar_Size (GetFormRefs (EasyPeteRef.GetBaseObject))), ((GetFormRefs (EasyPeteRef.GetBaseObject))[0]);9.5:PrintC \"nvf formrefs door %g\", (ar_Size (GetFormRefs (0010636F.GetBaseObject)));10:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
+run_seconds = 13
+expect = [
+  { re = 'script: print "nvf formrefs ([1-9]\d*) \1 Easy Pete"', label = "Easy Pete's base: his reference is found, and the second (indexed) call gives the same count" },
+  { re = 'script: print "nvf formrefs door [1-9]\d*"', label = "the saloon door's base: at least the door itself" },
+]
+forbid = [
+  { re = 'script error in ', label = "no script error" },
+]
