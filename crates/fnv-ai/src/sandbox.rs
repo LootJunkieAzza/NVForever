@@ -875,7 +875,7 @@ mod game_settings_tests {
         with_game(|game, sandbox| {
             let elsewhere = Place { space: Space::Interior(0x900), pos: [0.0; 3] };
             for _ in 0..8 {
-                let next = sandbox.next(game, &NavGraph::default(), &BTreeMap::new(), ACTOR, elsewhere, &mut Eligibility::default());
+                let next = sandbox.next(game, &NavGraph::default(), &Held::default(), ACTOR, elsewhere, &mut Eligibility::default());
                 assert_eq!((next.doing, next.target), (Doing::Standing, None));
             }
         });
