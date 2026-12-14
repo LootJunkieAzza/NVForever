@@ -187,7 +187,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("nvf-launcher-gpu-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for (addr, class, vendor, device) in [("0000:00:02.0", "0x030000", "0x8086", "0x9a60"), ("0000:00:1f.3", "0x040300", "0x8086", "0x51c8"), ("0000:01:00.0", "0x030200", "0x10de", "0x2820")] {
-            let d = root.join(addr);
+            // Windows forbids ':' in a file name; the order of the names is the same.
+            let d = root.join(if cfg!(windows) { addr.replace(':', "-") } else { addr.to_string() });
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(d.join("class"), format!("{class}\n")).unwrap();
             std::fs::write(d.join("vendor"), format!("{vendor}\n")).unwrap();
