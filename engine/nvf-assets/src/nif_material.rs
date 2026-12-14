@@ -2956,8 +2956,9 @@ mod tests {
             assert!(added.is_finite(), "{bad}: {added}");
             assert_eq!(added.x, 0.0, "{bad}: a channel the copy does not hold gets nothing");
             assert_eq!(added.yz(), add_display(white, 0.25, wall).yz(), "{bad}: the others as before");
-            assert_eq!(add_display(Vec3::new(1.0, bad, 1.0), 0.25, wall).y, 0.0, "{bad}: a colour channel counts as 0");
-            assert_eq!(add_display(white, bad, wall), Vec3::ZERO, "{bad}: an alpha counts as 0");
+            // As a colour or alpha of 0 adds: nothing, to the rounding of the 2.2 power's round trip.
+            assert!(add_display(Vec3::new(1.0, bad, 1.0), 0.25, wall).y.abs() < 1e-6, "{bad}: a colour channel counts as 0");
+            assert!(add_display(white, bad, wall).abs().max_element() < 1e-6, "{bad}: an alpha counts as 0");
         }
         // Finite inputs: the same numbers as the rule without the guard.
         let unguarded = |colour: Vec3, alpha: f32, behind: Vec3| {
