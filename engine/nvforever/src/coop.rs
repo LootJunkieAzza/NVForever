@@ -990,7 +990,7 @@ impl Coop {
         self.host_options = o;
         match connect::network_side(&service, connect::online_port(), &self.name, &self.host_options, &self.place, self.friendly_fire) {
             Ok((transport, admission, control)) => {
-                if self.link.as_ref().is_some_and(|l| l.open_network(transport, admission)) {
+                if self.link.as_ref().is_some_and(|l| l.open_network(transport, admission, &self.host_options.password)) {
                     self.control = Some(control);
                     self.online_pending = true;
                     self.code = None;
@@ -2269,6 +2269,10 @@ fn take_events(
             Event::Refused => {
                 notes.push(tr("The host's game is full").into());
                 refusal = Some(tr("The host's game is full.").to_string());
+            }
+            Event::WrongPassword => {
+                notes.push(tr("Wrong password for this lobby").into());
+                refusal = Some(tr("Wrong password for this lobby.").to_string());
             }
             Event::Incompatible(reason) => {
                 use nvf_coop::net::Mismatch;
