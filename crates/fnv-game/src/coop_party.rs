@@ -1054,3 +1054,7 @@ impl Game<'_> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "coop_party_perk_tests.rs"]
+mod coop_party_perk_tests;
