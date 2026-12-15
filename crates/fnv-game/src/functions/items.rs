@@ -456,6 +456,20 @@ pub fn remove_all_typed_items(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value
     no_hand_out(g, to_player, |g| story_items(g, ctx, |g| remove_all_typed_items_now(g, ctx, a)))
 }
 
+/// Co-op: a guest's own line that runs a casino's weapon check (the Tops greeter's end
+/// scripts activate a frisking trigger, SCPT 0x001287E2: `player.RemoveAllTypedItems
+/// TopsWeaponLockerREF 1 0 40`, and the same of the host's companions into their lockers)
+/// moves nothing in the guest's game when no co-op checkpoint has held the guest's weapons
+/// for it before this point: the locker is the host's, and so are the companions
+/// [observed: FalloutNV.esm SCPT 0x001287E2; design: a guest's line never takes a guest's or
+/// a host companion's items into the host's containers]. Where the casino checkpoint is
+/// present it has answered first (a guest's hand-over held by `Game::coop_check_in`) and
+/// nothing reaches here; alone, the guest keeps its weapons and the companions theirs.
+/// A container giving things to the player is not refused.
+fn guest_hand_over_refused(g: &Game, from: FormId, to: Option<FormId>) -> bool {
+    g.coop_guest && to != Some(FormId::PLAYER_REF) && (from == FormId::PLAYER_REF || to.is_some())
+}
+
 fn remove_all_typed_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let from = ctx.subject()?;
     let to = a.opt_form(0);
@@ -474,6 +488,9 @@ fn remove_all_typed_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value
         if to == Some(FormId::PLAYER_REF) && !g.coop_guest && g.coop_checkpoint_holds.remove(&from) {
             g.coop_checkpoints.push((from, -1, None, true));
         }
+    }
+    if guest_hand_over_refused(g, from, to) {
+        return none();
     }
     let except = except_list.map(|l| super::refs::list_members(g, l)).unwrap_or_default();
     let how = RemoveAll { to, retain: a.num_or(1, 0.0) != 0.0, silent: hide_flag(a, 2), code, except, quest_items: false, unplayable: false };

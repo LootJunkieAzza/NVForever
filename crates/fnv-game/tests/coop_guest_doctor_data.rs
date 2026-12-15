@@ -12,7 +12,7 @@
 
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::functions::console::call_words;
-use fnv_game::game::{Game, GameConfig};
+use fnv_game::game::{ActMode, Game, GameConfig};
 use fnv_game::GameData;
 use fnv_script::vm::Value;
 use fnv_script::FunctionTable;
@@ -319,4 +319,33 @@ fn a_guest_is_offered_a_casino_greeters_weapon_check() {
     for i in [0x0012_8585, 0x0012_857F, 0x0016_230D, 0x0012_8580, 0x0012_8582] {
         assert!(g.guest_lines().contains(&FormId(i)), "0x{i:08X} is a guest's");
     }
+}
+
+/// The Tops greeter's check in a guest's game where no co-op checkpoint holds the guest's
+/// weapons (this change alone): her frisking trigger (REFR 0x001287E8, SCPT 0x001287E2)
+/// puts the player's weapons into the casino's locker (TopsWeaponLockerREF, 0x00127D84) and
+/// a companion's into its own (TopsCompanionLocker1REF, 0x00128595, Boone's
+/// CraigBooneREF 0x00096BCE among them) [observed: FalloutNV.esm SCPT 0x001287E2]. Those
+/// lockers are the host's: the guest's weapons stay its own (or are held for it by a
+/// checkpoint, where one is present) and the companion keeps its own.
+#[test]
+fn a_guests_casino_check_takes_nothing_into_the_hosts_lockers() {
+    let Some(dir) = data_dir() else { return };
+    let l = load(&dir);
+    let mut g = guest(&l);
+    let (greeter, frisk, locker) = (FormId(0x0012_8594), FormId(0x0012_87E8), FormId(0x0012_7D84));
+    let (boone, companion_locker) = (FormId(0x0009_6BCE), FormId(0x0012_8595));
+    let pistol = l.data.edids["weapnv9mmpistol"];
+    let count = |g: &Game, who: FormId| g.world.item_count(who, pistol).unwrap_or(0);
+    g.world.add_item(FormId::PLAYER_REF, pistol, 1).unwrap();
+    g.world.add_item(boone, pistol, 1).unwrap();
+    let (in_locker, in_companion_locker, boones) = (count(&g, locker), count(&g, companion_locker), count(&g, boone));
+    g.activate(greeter, frisk, ActMode::Block).unwrap();
+    let held = g.coop_checked.get(&locker).is_some_and(|h| h.iter().any(|(i, ..)| *i == pistol));
+    assert!(count(&g, FormId::PLAYER_REF) == 1 || held, "the guest's pistol stays its own or is held for it");
+    assert_eq!(count(&g, locker), in_locker, "nothing of the guest's goes into the host's locker");
+    let args: Vec<String> = ["TopsCompanionLocker1REF", "1", "0", "40"].iter().map(|s| s.to_string()).collect();
+    call_words(&mut g, Some(boone), "RemoveAllTypedItems", &args, "test").unwrap();
+    assert_eq!(count(&g, boone), boones, "the host's companion keeps its own");
+    assert_eq!(count(&g, companion_locker), in_companion_locker, "and its locker gets nothing in the guest's game");
 }
