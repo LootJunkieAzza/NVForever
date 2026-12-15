@@ -553,3 +553,30 @@ exercise newly added assertions for this pass. Existing suites cover
 [text input and crafting menus](../../crates/fnv-game/tests/jip12.rs),
 [fall time and combat queries](../../crates/fnv-game/tests/jip11.rs) and
 [input and VM parity](../../crates/fnv-script/tests/w6d_vm_parity.rs).
+
+## Full-registry audit (remaining 2,352 spellings)
+
+After completing 100% of the modlist scan, the remaining 2,352 unscanned
+`unreviewed` spellings in `crates/fnv-game/data/extender_registry.tsv` were
+grouped by owner into 63 batches and audited directly against their Rust
+handlers, engine consumers, tests and spec notes:
+
+- **1,169** `implemented`
+- **753** `partial`
+- **365** `review`
+- **43** `stub`
+- **22** `intentional`
+
+All **3,628** spellings in `crates/fnv-game/data/extender_registry.tsv` are now
+classified with zero `unreviewed` rows remaining:
+
+| Status | Registry spellings |
+| --- | ---: |
+| `implemented` | 1,932 |
+| `partial` | 1,023 |
+| `review` | 383 |
+| `stub` | 190 |
+| `intentional` | 98 |
+| `source-text` | 2 |
+| `unreviewed` | 0 |
+| **Total** | **3,628** |
