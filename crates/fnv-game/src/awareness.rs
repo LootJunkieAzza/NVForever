@@ -871,6 +871,23 @@ impl Game<'_> {
         !self.is_ghost(other) && self.hostile_to(actor, other)
     }
 
+    /// Whether `actor` is hostile to this game's player as the player sees it (the
+    /// compass's and the crosshair's red, Talk or not): [`Game::would_attack`] the player.
+    /// On a co-op guest an actor of the host's world is as the host's world has it
+    /// ([`Game::coop_verdicts`]), hostile or not: the guest's game runs none of the
+    /// host's scripts, so its own faction reactions still stand as they began (the
+    /// Brotherhood of Steel, enemy of the player until the Hidden Valley bunker's entry
+    /// makes it neutral with SetEnemy 1 1, stayed red on a guest after the host had made
+    /// peace with it) [design: a guest plays the host's world].
+    pub fn hostile_in_view(&mut self, actor: FormId) -> bool {
+        if self.coop_guest {
+            if let Some(&hostile) = self.coop_verdicts.get(&actor) {
+                return hostile && !self.is_ghost(FormId::PLAYER_REF);
+            }
+        }
+        self.would_attack(actor, FormId::PLAYER_REF)
+    }
+
     /// Whether `r` is a ghost now: SetGhost 1, or its base is flagged Is Ghost (CREA ACBS
     /// bit 29, from the definition supplying its base data) and no SetGhost 0 cleared it
     /// (docs/spec-notes/actor-flags.md §3).

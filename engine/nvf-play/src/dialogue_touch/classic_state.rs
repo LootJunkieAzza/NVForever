@@ -73,7 +73,7 @@ fn merchant(game: &mut Game) -> Option<FormId> {
         return None;
     }
     if !game.world.get(actor).ok()?.enabled() || game.is_dead(actor) || game.fighting_target_of(actor) == Some(FormId::PLAYER_REF)
-        || game.would_attack(actor, FormId::PLAYER_REF) {
+        || game.hostile_in_view(actor) {
         return None;
     }
     Some(actor)
