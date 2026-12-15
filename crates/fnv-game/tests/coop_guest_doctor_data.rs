@@ -336,16 +336,16 @@ fn a_guests_casino_check_takes_nothing_into_the_hosts_lockers() {
     let (greeter, frisk, locker) = (FormId(0x0012_8594), FormId(0x0012_87E8), FormId(0x0012_7D84));
     let (boone, companion_locker) = (FormId(0x0009_6BCE), FormId(0x0012_8595));
     let pistol = l.data.edids["weapnv9mmpistol"];
-    let count = |g: &Game, who: FormId| g.world.item_count(who, pistol).unwrap_or(0);
+    let count = |g: &mut Game, who: FormId| g.world.item_count(who, pistol).unwrap_or(0);
     g.world.add_item(FormId::PLAYER_REF, pistol, 1).unwrap();
     g.world.add_item(boone, pistol, 1).unwrap();
-    let (in_locker, in_companion_locker, boones) = (count(&g, locker), count(&g, companion_locker), count(&g, boone));
+    let (in_locker, in_companion_locker, boones) = (count(&mut g, locker), count(&mut g, companion_locker), count(&mut g, boone));
     g.activate(greeter, frisk, ActMode::Block).unwrap();
     let held = g.coop_checked.get(&locker).is_some_and(|h| h.iter().any(|(i, ..)| *i == pistol));
-    assert!(count(&g, FormId::PLAYER_REF) == 1 || held, "the guest's pistol stays its own or is held for it");
-    assert_eq!(count(&g, locker), in_locker, "nothing of the guest's goes into the host's locker");
+    assert!(count(&mut g, FormId::PLAYER_REF) == 1 || held, "the guest's pistol stays its own or is held for it");
+    assert_eq!(count(&mut g, locker), in_locker, "nothing of the guest's goes into the host's locker");
     let args: Vec<String> = ["TopsCompanionLocker1REF", "1", "0", "40"].iter().map(|s| s.to_string()).collect();
     call_words(&mut g, Some(boone), "RemoveAllTypedItems", &args, "test").unwrap();
-    assert_eq!(count(&g, boone), boones, "the host's companion keeps its own");
-    assert_eq!(count(&g, companion_locker), in_companion_locker, "and its locker gets nothing in the guest's game");
+    assert_eq!(count(&mut g, boone), boones, "the host's companion keeps its own");
+    assert_eq!(count(&mut g, companion_locker), in_companion_locker, "and its locker gets nothing in the guest's game");
 }
