@@ -91,8 +91,8 @@ Each claimed stage goes at once into the character's claim ledger
 loads (solo or hosting), `Game::replay_claims` applies the ledger before the first frame: each
 stage in order, through the dialogue line that set it on the host when one did (its result
 script carries choices no stage records), else `SetStage`, so the stages' own scripts make the
-world match. Rewards given live are muted while it runs (`Game::coop_replaying`): RewardXP,
-items and caps to the player, AddAchievement, ShowMessage, StartConversation. A SayTo says
+world match (the engine runs it on the played world, `script::with_world`). Rewards given live are muted while it runs (`Game::coop_replaying`): RewardXP,
+items and caps to the player (AddItem, AddItemHealthPercent), AddAchievement, ShowMessage, StartConversation. A SayTo says
 nothing, but the line the speaker would say (chosen as a SayTo chooses it, its conditions read
 in the guest's world) has its result scripts run at once, and so on through the SayTos they make,
 at most `coop_joint::REPLAY_SAY_DEPTH` deep. That is how a companion a stage hands over is hired
@@ -138,7 +138,7 @@ own hits [design; the share and the window are numbers to tune in play].
 
 | Case | What happens |
 |---|---|
-| A guest leaves, or the host ends the lobby | The guest's own game is saved with its character as it is now; the host's story grants are taken back except the uniques of claimed stages. The ledger and found markers are in that save. |
+| A guest leaves (the lobby screen's Leave, or the main menu), or the host ends the lobby | The guest's own game is saved with its character as it is now (experience, level, perks and what it carries; the autosave is not held up by an open menu or conversation); Leave then loads that save, so the guest is back in its own game; the host's story grants are taken back except the uniques of claimed stages. The ledger and found markers are in that save. |
 | The same guest rejoins | It is asked again; the host's presence record says which stages it was there for. |
 | A guest joins another host | Only the character carries over; the ledger waits. |
 | A guest plays solo later | Its own world loads and the ledger replays (§3.5). |
@@ -174,7 +174,7 @@ A guest's save never makes the host write a save of its own (`Progress::Save`, h
 ## A script's own death of the player (`[design]`, #6601)
 
 - In the original, a player's death is a reload, so a script that kills the player and then tears down its own state (stops its quest, zeroes its counters) never lives on in that state. In co-op the player comes back in the same game, by a revive or a respawn, and the script's work after the kill would stay done: the quest stopped for good.
-- **Rule [design]:** when a script of a quest, reference or item runs `KillActor` on the player in a co-op game, the game keeps what that script owns as it stood just before the kill: its quest's state (running, stages, objectives, delay) and its script's variables. When the player is brought back, by a revive or a respawn alike, that is put back (`fnv_game::resurrect`, `Game::restore_scripted_death`, called by `nvforever`'s `coop.rs` in both places), which is where a reload would leave the script. The restore comes before the resurrection and is given once; a death no script caused keeps nothing. Only the killing script's own quest and variables are put back: other quests, the world and the other players are not rolled back.
+- **Rule [design]:** when a script of a quest, reference or item runs `KillActor` on the player in a co-op game, the game keeps what that script owns as it stood just before the kill: its quest's state (running, stages, objectives, delay) and its script's variables. When the player is brought back, by a revive or a respawn alike, that is put back (`fnv_game::resurrect`, `Game::restore_scripted_death`, called by `Game::raise` for a player revive), which is where a reload would leave the script. The restore comes before the resurrection and is given once; a death no script caused keeps nothing. Only the killing script's own quest and variables are put back: other quests, the world and the other players are not rolled back.
 - General: no quest or add-on is named. It covers any quest, object or item script of any plugin that ends the player and then clears up after itself.
 - **Why not "a scripted death is not revivable" [design]:** the respawn path would need the same restore to bring the quest back, so doing the restore once covers both ways back, and a down stays a down for every cause (no change to who may revive whom, no wire change).
 - **The kill condition comes back with the state.** The state just before the kill is the state in which the script decided to kill. When that condition lives in the script's own variables (a countdown that ran out, a flag), giving the state back gives the condition back, and a player revived where it fell would be killed again in the script's next run: a death loop. In the original a reload never does that, because the save it loads is from before the condition held, so the player has the time the save had left to get away from what kills it.

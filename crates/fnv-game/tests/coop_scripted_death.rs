@@ -157,9 +157,8 @@ fn beeps_again(g: &mut Game<'_>) -> bool {
     glob(g, BEEPS) > before
 }
 
-/// The co-op layer's revive: restore, then resurrect.
+/// The engine restores the script as part of the co-op revive.
 fn revive(g: &mut Game<'_>) {
-    assert!(g.restore_scripted_death());
     g.resurrect(FormId::PLAYER_REF, false);
     assert!(g.quest_state(QUEST).running, "the quest runs again");
     assert_eq!(left(g), 3.0, "its counter is as before the kill");
@@ -233,23 +232,24 @@ fn a_respawn_does_the_same_and_it_is_given_back_once() {
     let f = fixture();
     let mut g = game(&f, true);
     play_to_the_blast(&mut g);
-    assert!(g.restore_scripted_death());
-    g.resurrect(FormId::PLAYER_REF, false);
+    revive(&mut g);
     // Nothing is kept for a second return.
     assert!(!g.restore_scripted_death());
     assert!(g.scripted_death.is_none());
 }
 
 #[test]
-fn without_the_restore_the_quest_stays_off() {
-    // The bug itself: the old revive (resurrect alone).
+fn resurrect_actor_does_not_restore_the_killing_script() {
     let f = fixture();
-    let mut g = game(&f, true);
-    play_to_the_blast(&mut g);
-    g.resurrect(FormId::PLAYER_REF, false);
-    assert!(!beeps_again(&mut g), "a stopped quest never beeps");
-    assert!(g.scripted_death.is_none(), "a stale record is not kept for a later death");
-    assert!(g.scripted_hold.is_none());
+    for animate in [false, true] {
+        let mut g = game(&f, true);
+        play_to_the_blast(&mut g);
+        g.resurrect_actor(FormId::PLAYER_REF, animate);
+        assert!(!g.is_dead(FormId::PLAYER_REF));
+        assert!(!g.quest_state(QUEST).running);
+        assert!(g.scripted_death.is_none(), "a stale record is not kept for a later death");
+        assert!(g.scripted_hold.is_none());
+    }
 }
 
 #[test]
