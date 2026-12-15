@@ -79,6 +79,8 @@ enum Message {
     Line { station: u32, line: HostLine },
     Heard(Vec<u32>),
     PipBoy(Option<u32>),
+    /// The placed stations the host's world has enabled, by reference.
+    Stations(Vec<u32>),
 }
 
 impl Message {
@@ -99,6 +101,12 @@ impl Message {
             }
             Message::PipBoy(s) => {
                 w.u8(3).u32(s.unwrap_or(0));
+            }
+            Message::Stations(list) => {
+                w.u8(4).u16(list.len() as u16);
+                for s in list {
+                    w.u32(*s);
+                }
             }
         }
         w.0
@@ -127,6 +135,14 @@ impl Message {
                 Message::Heard((0..n).map(|_| r.u32()).collect::<Option<Vec<_>>>()?)
             }
             3 => Message::PipBoy(Some(r.u32()?).filter(|&s| s != 0)),
+            4 => {
+                let n = r.u16()?;
+                // The count is the host's to keep short: more than a layout holds is refused.
+                if usize::from(n) > STATIONS_MAX {
+                    return None;
+                }
+                Message::Stations((0..n).map(|_| r.u32()).collect::<Option<Vec<_>>>()?)
+            }
             _ => return None,
         })
     }
@@ -134,6 +150,9 @@ impl Message {
 
 /// The most stations a guest says it hears at once [design: a radio each in view, with room].
 pub const HEARD_MAX: usize = 32;
+
+/// The most placed stations the host lists as enabled [design: the game has about forty].
+pub const STATIONS_MAX: usize = 128;
 
 /// Whether the host's guard takes `blob` from a guest: a Pip-Boy station, or the stations
 /// it hears (at most [`HEARD_MAX`], no longer than the layout says). The clock and the
@@ -171,6 +190,11 @@ pub struct SharedAudio {
     /// Written by `crate::radio`: the stations this game hears and its Pip-Boy station.
     pub heard: BTreeSet<u32>,
     pub pipboy: Option<u32>,
+    /// The placed stations (by reference) the host's world has enabled (guests; `None` until
+    /// the host has said).
+    pub host_stations: Option<BTreeSet<u32>>,
+    /// Written by `crate::radio` on the host: the placed stations enabled in its world.
+    pub stations_out: Option<Vec<u32>>,
 }
 
 impl HostLine {
@@ -247,6 +271,8 @@ struct Sent {
     lines: HashMap<u32, (HostLine, f64)>,
     last_heard: Option<BTreeSet<u32>>,
     last_pipboy: Option<Option<u32>>,
+    stations: f64,
+    last_stations: Option<Vec<u32>>,
     /// Clock messages in a row far below the offset kept.
     lower: u32,
 }
@@ -285,8 +311,16 @@ fn exchange(time: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut share
             }
         }
         shared.asked.retain(|_, until| *until > local);
+        if let Some(list) = shared.stations_out.take() {
+            if sent.last_stations.as_ref() != Some(&list) || local - sent.stations >= LINE_EVERY {
+                sent.stations = local;
+                tables.send(0, game::AUDIO, Message::Stations(list.clone()).encode());
+                sent.last_stations = Some(list);
+            }
+        }
     } else {
         shared.lines_out.clear();
+        shared.stations_out = None;
     }
     // The two go on their own timers, so a flapping heard set cannot cost the Pip-Boy
     // change its place in the host's rate limit.
@@ -354,6 +388,13 @@ fn exchange(time: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut share
                 }
                 shared.lines.insert(station, line);
             }
+            Message::Stations(list) if !shared.host && from == 0 => {
+                let set: BTreeSet<u32> = list.into_iter().collect();
+                if shared.host_stations.as_ref() != Some(&set) {
+                    info!("co-op radio: the host's world has {} stations enabled", set.len());
+                    shared.host_stations = Some(set);
+                }
+            }
             Message::Heard(list) if shared.host => {
                 for s in list {
                     shared.asked.insert(s, local + 2.0 * HEARD_EVERY);
@@ -375,6 +416,17 @@ fn exchange(time: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut share
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hosts_enabled_stations_go_and_come_back_and_a_guest_cannot_say_them() {
+        let m = Message::Stations(vec![0x1000, 0x2000]);
+        assert_eq!(Message::decode(&m.encode()), Some(m.clone()));
+        assert!(!guest_may_send(&m.encode()), "the host's world is the host's to say");
+        let mut long = vec![4];
+        long.extend((STATIONS_MAX as u16 + 1).to_le_bytes());
+        long.extend(std::iter::repeat_n(1u8, 4 * (STATIONS_MAX + 1)));
+        assert_eq!(Message::decode(&long), None, "a list longer than the layout holds");
+    }
 
     #[test]
     fn messages_go_and_come_back() {
