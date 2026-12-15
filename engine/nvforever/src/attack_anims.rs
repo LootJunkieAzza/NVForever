@@ -755,6 +755,12 @@ impl AttackTimes {
         let timed = fnv_combat::attack::npc_clip_timing(clips, ws.automatic);
         Some((timed, fnv_combat::attack::Timing::of(ws, &timed, tuning).with_attack_rate(rate())))
     }
+
+    /// Seconds into actor `id`'s attack clip with `weapon` that its `Hit` key comes: a
+    /// thrown weapon's release. `None` until its clips are looked up, or without the key.
+    pub fn release(&self, id: u32, weapon: FormId) -> Option<f32> {
+        self.reloads.get(&id).filter(|r| r.0 == weapon)?.1.hit_time.filter(|t| *t > 0.0)
+    }
 }
 
 /// The `Hit` text key's time into a clip, if it has one.
@@ -878,6 +884,8 @@ fn start(
                 let stem = attack_stem(ws.attack_anim.as_deref());
                 if let Some((_, c)) = clips.first(&mut ctx, id, &rig.skeleton, &skel, &folder, &attack_clips(Stance::Stand, prefix, &stem, false)) {
                     (timing.attack_len, timing.next_attack) = attack_keys(c.clip.length(), c.clip.start, &c.clip.text_keys);
+                    // When a thrown weapon leaves the hand (`AttackTimes::release`).
+                    timing.hit_time = hit_time(&c);
                 }
             }
             times.reloads.insert(id, (w, timing));
