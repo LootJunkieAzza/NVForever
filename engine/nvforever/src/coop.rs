@@ -990,12 +990,7 @@ impl Coop {
         self.host_options = o;
         match connect::network_side(&service, connect::online_port(), &self.name, &self.host_options, &self.place, self.friendly_fire) {
             Ok((transport, admission, control)) => {
-                if self.link.as_ref().is_some_and(|l| l.open_network(transport, admission)) {
-                    // The lobby's password from now on: network guests prove it in
-                    // their Hello (player 2 does not, #7452).
-                    if let Some(l) = &self.link {
-                        l.set_password(&self.host_options.password);
-                    }
+                if self.link.as_ref().is_some_and(|l| l.open_network(transport, admission, &self.host_options.password)) {
                     self.control = Some(control);
                     self.online_pending = true;
                     self.code = None;
@@ -1021,7 +1016,6 @@ impl Coop {
         }
         if let Some(l) = &self.link {
             l.close_network();
-            l.set_password("");
         }
         self.control = None;
         self.online_pending = false;

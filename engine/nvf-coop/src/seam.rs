@@ -202,7 +202,10 @@ impl Admission for TogetherAdmission {
                 return Admit::No;
             }
         }
-        self.local.admits_from(proof, token, from)
+        match self.local.admits_from(proof, token, from) {
+            Admit::Yes if from.ip().is_loopback() => Admit::SplitScreen,
+            other => other,
+        }
     }
 
     fn ban(&mut self, at: SocketAddr) -> bool {
@@ -225,6 +228,8 @@ impl Admission for TogetherAdmission {
 /// What the host does with a Hello ([`Admission::admits_from`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Admit {
+    /// The local player authenticated by TogetherAdmission's private secret.
+    SplitScreen,
     Yes,
     /// Dropped without a word (a stranger, a forged token).
     No,
@@ -282,7 +287,7 @@ pub(crate) fn password_key(password: &str) -> u64 {
     password.bytes().fold(0x9E37_79B9_7F4A_7C15, |k, b| mix(k ^ u64::from(b)))
 }
 
-/// A guest's proof of `password`, keyed by its session `token`: what its Hello carries
+/// A guest's proof of `password`, keyed by its session `token`: what its PasswordReply carries
 /// instead of the password itself, so the wire proves the password to the lobby's host
 /// without handing it over (#7452). Never 0.
 pub(crate) fn password_proof(password: &str, token: u64) -> u64 {

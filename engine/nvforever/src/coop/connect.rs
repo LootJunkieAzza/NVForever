@@ -256,7 +256,7 @@ pub(super) fn network_side(service: &str, port: u16, name: &str, o: &HostOptions
 
 /// A guest's link to the host `at` names (an online code, an address code, or an address),
 /// with the lobby's password (empty: none; the service checks it for an online code, and
-/// the Hello's proof carries it to the host on every path, #7452).
+/// a protected host requests a proof on every network path, #7452).
 pub(super) fn guest_link(at: &str, name: &str, password: &str) -> Result<(Link, Control), String> {
     if let Some(nvf_signal::code::JoinForm::Online(code)) = nvf_signal::code::JoinForm::parse(at) {
         let Some(service) = super::test_service::service() else {

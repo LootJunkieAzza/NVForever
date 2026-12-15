@@ -30,11 +30,8 @@
 //! **Who may join.** A guest's Hello carries the lobby's proof ([`Admission`]; the
 //! lobby's secret, [`crate::seam::SharedSecret`]); the host drops a Hello without it
 //! before anything else, a returning guest's token included. The host's answer proves the
-//! secret back, and a guest takes as its host only an address whose answer does. A lobby
-//! password rides on the Hello as a proof keyed by the guest's token
-//! ([`Session::set_password`]); a host that has one refuses a wrong proof with
-//! [`Msg::WrongPassword`] (proven like Full's answer) on every transport but this PC's
-//! loopback, split screen's player 2 (#7452).
+//! secret back, and a guest takes as its host only an address whose answer does. A protected
+//! host asks for a password proof after negotiation, before assigning a slot (#7452).
 //!
 //! **The host checks every guest's message** ([`crate::guard`]) before acting on it or
 //! passing it on: a rate per sender and kind, bounds, movement, forms, and the rules a
@@ -83,7 +80,7 @@ pub use features::{Mismatch, Offer};
 /// Stable negotiated family, disjoint from every NVCO + byte header [design].
 pub const MAGIC: [u8; 5] = *b"NVFCO";
 /// Directory discriminator outside the entire legacy byte space [design].
-pub const FAMILY: u32 = 257;
+pub const FAMILY: u32 = 256;
 
 // Legacy NVCO history (never reassign a distributed layout).
 // Legacy versions dropped packets of another version. 138 is the core protocol on
@@ -124,9 +121,6 @@ pub const FAMILY: u32 = 257;
 // lobby settings, carried by [`crate::repl::Effect::Lobby`] (tag 11), not an effect of its own.
 // 201: the voice lane, an unreliable kind 32 packet ([`crate::voice`]) beside the reliable
 // stream; an older host drops it as an unknown kind.
-// 257: a Hello carries the lobby password's proof (its last field) and a wrong one is
-// refused with [`Msg::WrongPassword`], kind 42 (#7452); a 256 Hello does not parse here
-// (the proof is missing) and this Hello does not parse there (bytes would trail).
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
@@ -647,10 +641,12 @@ impl PlayerState {
 pub enum Msg {
     /// `lobby` names the lobby the guest asks for (0 for none): a host that was given a
     /// lobby number ([`Session::set_lobby`]) answers only Hellos naming it, or none. `proof`
-    /// is the guest's [`Admission::hello`]. `pw_proof` is the guest's proof of the lobby
-    /// password, keyed by its token ([`Session::set_password`]); a host that has a password
-    /// refuses a wrong one with [`Msg::WrongPassword`].
-    Hello { token: u64, lobby: u32, proof: u64, name: String, offer: Offer, pw_proof: u64 },
+    /// is the guest's [`Admission::hello`].
+    Hello { token: u64, lobby: u32, proof: u64, name: String, offer: Offer },
+    /// A protected host proves its identity before asking for the password proof.
+    PasswordRequest { proof: u64 },
+    /// Repeat the join fields so the host need not store unauthenticated joins.
+    PasswordReply { token: u64, lobby: u32, proof: u64, name: String, offer: Offer, pw_proof: u64 },
     /// The host lets the guest in as `id`; `proof` is the host's [`Admission::answer`].
     Welcome { id: u8, proof: u64, agreed: Offer },
     /// An admitted peer cannot play under this lobby's rules.
@@ -727,10 +723,10 @@ impl Msg {
     /// Its kind, as the guard counts and limits it.
     pub fn kind(&self) -> Kind {
         match self {
-            Msg::Hello { .. } => Kind::Hello,
+            Msg::Hello { .. } | Msg::PasswordReply { .. } => Kind::Hello,
             Msg::Welcome { .. } => Kind::Welcome,
-            // Full, Incompatible and WrongPassword are the host's refusal answers.
-            Msg::Full { .. } | Msg::Incompatible { .. } | Msg::WrongPassword { .. } => Kind::Full,
+            // Host answers before Welcome share the Full budget.
+            Msg::PasswordRequest { .. } | Msg::Full { .. } | Msg::Incompatible { .. } | Msg::WrongPassword { .. } => Kind::Full,
             Msg::Who => Kind::Who,
             Msg::Kicked { .. } => Kind::Kicked,
             Msg::State { .. } => Kind::State,
@@ -924,7 +920,7 @@ enum Role {
         host: Option<SocketAddr>,
         token: u64,
         lobby: u32,
-        /// The proof this guest's Hello carries of the lobby password typed (of none,
+        /// The proof this guest returns of the lobby password typed (of none,
         /// until [`Session::set_password`] says otherwise).
         pw_proof: u64,
         name: String,
@@ -1015,7 +1011,7 @@ pub struct Session {
     last_look: Option<Instant>,
     /// A host's lobby number, once it has one: Hellos for another lobby are not answered.
     lobby: Option<u32>,
-    /// A host's lobby password key, once set ([`Session::set_password`]): Hellos proving
+    /// A host's lobby password key, once set ([`Session::set_password`]): guests proving
     /// anything else are refused. None: no password.
     pw_key: Option<u64>,
     /// The host's own name, and when every player's names last went.
@@ -1183,10 +1179,7 @@ impl Session {
         self.lobby = Some(key);
     }
 
-    /// The lobby's password (empty: none). A host keeps its key and checks every
-    /// Hello's proof against it ([`Msg::Hello`]'s `pw_proof`); a guest keeps only
-    /// the proof its Hello carries, made with its token. Split screen's loopback
-    /// guests are never asked (see the check in `host_take`).
+    /// Empty disables the host check. Guests retain only the token-bound response.
     pub fn set_password(&mut self, password: &str) {
         match &mut self.role {
             Role::Host => self.pw_key = (!password.is_empty()).then(|| crate::seam::password_key(password)),
@@ -1592,7 +1585,7 @@ impl Session {
         self.receive(now);
         self.check_peers(now);
         self.send_due_hit_copies(now);
-        if let Role::Guest { candidates, host, token, lobby, pw_proof, name, id, last_heard, last_hello, host_lost, asked, gone } = &mut self.role {
+        if let Role::Guest { candidates, host, token, lobby, name, id, last_heard, last_hello, host_lost, asked, gone, .. } = &mut self.role {
             if *gone {
                 self.world.hit_copies.clear();
                 return;
@@ -1615,7 +1608,7 @@ impl Session {
             // the host may have dropped this address, or restarted and forgotten everyone.
             if (self.host_agreement.is_none() || *host_lost || *asked) && last_hello.is_none_or(|t| now.saturating_duration_since(t) >= HELLO_EVERY) {
                 *asked = false;
-                let hello = encode(&Msg::Hello { token: *token, lobby: *lobby, proof: self.admission.hello(), name: name.clone(), offer: self.offer.clone(), pw_proof: *pw_proof });
+                let hello = encode(&Msg::Hello { token: *token, lobby: *lobby, proof: self.admission.hello(), name: name.clone(), offer: self.offer.clone() });
                 // Until one answers, every address the lobby gave; then that one.
                 for to in host.iter().chain(candidates.iter().filter(|_| host.is_none())) {
                     let _ = self.transport.send_to(&hello, *to);
@@ -1886,15 +1879,21 @@ impl Session {
 
     /// A guest's message the guard accepted.
     fn host_take(&mut self, msg: Msg, peer: Option<u8>, from: SocketAddr, now: Instant) {
+        let response = match &msg {
+            Msg::PasswordReply { pw_proof, .. } => Some(*pw_proof),
+            _ => None,
+        };
         match msg {
-            Msg::Hello { token, lobby, proof, name, offer, pw_proof } => {
+            Msg::Hello { token, lobby, proof, name, offer }
+            | Msg::PasswordReply { token, lobby, proof, name, offer, .. } => {
                 // Another lobby's guest asking around its network.
                 if lobby != 0 && self.lobby.is_some_and(|k| k != lobby) {
                     return;
                 }
                 // The lobby's proof before anything else, a known token's too.
-                match self.admission.admits_from(proof, token, from) {
-                    Admit::Yes => {}
+                let local = match self.admission.admits_from(proof, token, from) {
+                    Admit::Yes => false,
+                    Admit::SplitScreen => true,
                     Admit::No => {
                         self.guard.note(Kind::Hello, Reason::Secret, peer);
                         return;
@@ -1904,19 +1903,7 @@ impl Session {
                         self.sock_send(&Msg::Kicked { banned: true }, from);
                         return;
                     }
-                }
-                // The lobby password, on every transport (#7452): a Hello whose proof
-                // is wrong is refused by name, so the guest's game can say why and
-                // ask again. A guest from this PC's loopback (split screen's player 2)
-                // is never asked, as its lobby secret alone lets it in
-                // ([`crate::seam::TogetherAdmission`]).
-                if let Some(key) = self.pw_key {
-                    if !from.ip().is_loopback() && crate::seam::proof_from_key(key, token) != pw_proof {
-                        self.guard.note(Kind::Hello, Reason::Secret, peer);
-                        self.sock_send(&Msg::WrongPassword { proof: self.admission.answer(token, None) }, from);
-                        return;
-                    }
-                }
+                };
                 let agreed = match self.offer.select(&offer) {
                     Ok(agreed) => agreed,
                     Err(reason) => {
@@ -1924,6 +1911,19 @@ impl Session {
                         return;
                     }
                 };
+                // Negotiate first so an older guest gets Incompatible. No slot or
+                // pending state is needed until the response passes the same checks.
+                if let Some(key) = self.pw_key.filter(|_| !local) {
+                    let Some(answer) = response else {
+                        self.sock_send(&Msg::PasswordRequest { proof: self.admission.answer(token, None) }, from);
+                        return;
+                    };
+                    if crate::seam::proof_from_key(key, token) != answer {
+                        self.guard.note(Kind::Hello, Reason::Secret, peer);
+                        self.sock_send(&Msg::WrongPassword { proof: self.admission.answer(token, None) }, from);
+                        return;
+                    }
+                }
                 // A known token is a guest coming back, from wherever it now is; a guest
                 // already at this address with a new token is the same guest started again
                 // (it keeps its slot: one address never holds two).
@@ -2116,7 +2116,7 @@ impl Session {
                 }
             }
             // Dropped by the guard: only the host sends these.
-            Msg::Welcome { .. } | Msg::Full { .. } | Msg::WrongPassword { .. } | Msg::Incompatible { .. } | Msg::Who | Msg::Kicked { .. } | Msg::Names { .. } => {}
+            Msg::Welcome { .. } | Msg::PasswordRequest { .. } | Msg::Full { .. } | Msg::WrongPassword { .. } | Msg::Incompatible { .. } | Msg::Who | Msg::Kicked { .. } | Msg::Names { .. } => {}
             Msg::Npcs { .. } | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Clock(_) | Msg::Scene(_) | Msg::Actors { .. } => {}
             // Checked by the guard (size, the sender's own id, rate); late and repeated
             // frames end here, the rest wait for [`Session::relay_voice`].
@@ -2183,7 +2183,7 @@ impl Session {
     }
 
     fn guest_handle(&mut self, msg: Msg, from: SocketAddr, now: Instant) {
-        let Role::Guest { host, token, id, last_heard, host_lost, gone, .. } = &mut self.role else { return };
+        let Role::Guest { host, token, id, last_heard, host_lost, gone, lobby, name, pw_proof, .. } = &mut self.role else { return };
         if *gone {
             return;
         }
@@ -2194,7 +2194,7 @@ impl Session {
                     && (1..=MAX_GUESTS as u8).contains(given)
                     && agreed.select(&self.offer).as_ref() == Ok(agreed)
             }
-            Msg::Full { proof } | Msg::WrongPassword { proof } | Msg::Incompatible { proof, .. } => self.admission.answered(*token, None, *proof),
+            Msg::PasswordRequest { proof } | Msg::Full { proof } | Msg::WrongPassword { proof } | Msg::Incompatible { proof, .. } => self.admission.answered(*token, None, *proof),
             _ => true,
         };
         if !proven {
@@ -2205,10 +2205,21 @@ impl Session {
         match *host {
             Some(h) if h != from => return,
             Some(_) => {}
-            None if matches!(msg, Msg::Welcome { .. } | Msg::Full { .. } | Msg::WrongPassword { .. } | Msg::Incompatible { .. } | Msg::Kicked { banned: true }) => *host = Some(from),
+            None if matches!(msg, Msg::Welcome { .. } | Msg::PasswordRequest { .. } | Msg::Full { .. } | Msg::WrongPassword { .. } | Msg::Incompatible { .. } | Msg::Kicked { banned: true }) => *host = Some(from),
             None => return,
         }
         match &msg {
+            Msg::PasswordRequest { .. } => {
+                if self.host_agreement.is_none() {
+                    let reply = Msg::PasswordReply {
+                        token: *token, lobby: *lobby, proof: self.admission.hello(),
+                        name: name.clone(), offer: self.offer.clone(), pw_proof: *pw_proof,
+                    };
+                    // Like Hello, this precedes the gameplay send gate.
+                    let _ = self.transport.send_to(&encode(&reply), from);
+                }
+                return;
+            }
             Msg::Incompatible { reason, .. } => {
                 *gone = true;
                 *id = None;
@@ -2446,7 +2457,7 @@ impl Session {
                 }
             }
             // A guest's messages, for the host only.
-            Msg::Incompatible { .. } | Msg::Hello { .. } | Msg::Ping => {}
+            Msg::Incompatible { .. } | Msg::Hello { .. } | Msg::PasswordRequest { .. } | Msg::PasswordReply { .. } | Msg::Ping => {}
         }
     }
 
@@ -2600,19 +2611,27 @@ impl Link {
         self.with(|s| s.set_lobby(key));
     }
 
-    /// [`Session::set_password`].
-    pub fn set_password(&self, password: &str) {
-        self.with(|s| s.set_password(password));
-    }
-
-    /// [`Session::open_network`].
-    pub fn open_network(&self, transport: Box<dyn Transport>, admission: Box<dyn Admission>) -> bool {
-        self.with(|s| s.open_network(transport, admission))
+    /// Attach and set the password under one lock, before the network thread
+    /// can accept a guest on the new transport.
+    pub fn open_network(&self, transport: Box<dyn Transport>, admission: Box<dyn Admission>, password: &str) -> bool {
+        self.with(|s| {
+            if !s.open_network(transport, admission) {
+                return false;
+            }
+            s.set_password(password);
+            true
+        })
     }
 
     /// [`Session::close_network`].
     pub fn close_network(&self) -> bool {
-        self.with(|s| s.close_network())
+        self.with(|s| {
+            let closed = s.close_network();
+            if closed {
+                s.set_password("");
+            }
+            closed
+        })
     }
 
     pub fn set_name(&self, name: &str) {
@@ -2842,14 +2861,21 @@ pub(crate) fn encode(msg: &Msg) -> Vec<u8> {
     let mut b = Vec::with_capacity(64);
     b.extend_from_slice(&MAGIC);
     match msg {
-        Msg::Hello { token, lobby, proof, name, offer, pw_proof } => {
-            b.push(1);
+        Msg::Hello { token, lobby, proof, name, offer }
+        | Msg::PasswordReply { token, lobby, proof, name, offer, .. } => {
+            b.push(if matches!(msg, Msg::Hello { .. }) { 1 } else { 44 });
             b.extend_from_slice(&token.to_le_bytes());
             b.extend_from_slice(&lobby.to_le_bytes());
             b.extend_from_slice(&proof.to_le_bytes());
             put_name(&mut b, name);
             offer.write(&mut b);
-            b.extend_from_slice(&pw_proof.to_le_bytes());
+            if let Msg::PasswordReply { pw_proof, .. } = msg {
+                b.extend_from_slice(&pw_proof.to_le_bytes());
+            }
+        }
+        Msg::PasswordRequest { proof } => {
+            b.push(43);
+            b.extend_from_slice(&proof.to_le_bytes());
         }
         Msg::Welcome { id, proof, agreed } => {
             b.extend_from_slice(&[2, *id]);
@@ -3103,9 +3129,16 @@ pub(crate) fn decode(b: &[u8]) -> Option<Msg> {
     let (&kind, rest) = rest.split_first()?;
     let mut r = Reader(rest);
     let msg = match kind {
-        1 => {
+        43 => Msg::PasswordRequest { proof: r.u64()? },
+        1 | 44 => {
             let (token, lobby, proof) = (r.u64()?, r.u32()?, r.u64()?);
-            Msg::Hello { token, lobby, proof, name: r.name()?, offer: Offer::read(&mut r)?, pw_proof: r.u64()? }
+            let name = r.name()?;
+            let offer = Offer::read(&mut r)?;
+            if kind == 1 {
+                Msg::Hello { token, lobby, proof, name, offer }
+            } else {
+                Msg::PasswordReply { token, lobby, proof, name, offer, pw_proof: r.u64()? }
+            }
         }
         2 => Msg::Welcome { id: r.u8()?, proof: r.u64()?, agreed: Offer::read(&mut r)? },
         41 => {
@@ -3442,9 +3475,11 @@ mod tests {
     #[test]
     fn messages_round_trip() {
         for msg in [
-            Msg::Hello { token: 0xDEAD_BEEF_0123, lobby: 0x1234_5678, proof: 0x0123_4567_89AB_CDEF, name: "Courier".into(), offer: Default::default(), pw_proof: 0xFEED_FACE_0123_4567 },
+            Msg::Hello { token: 0xDEAD_BEEF_0123, lobby: 0x1234_5678, proof: 0x0123_4567_89AB_CDEF, name: "Courier".into(), offer: Default::default() },
             Msg::Welcome { id: 2, proof: u64::MAX, agreed: Default::default() },
             Msg::Full { proof: 7 },
+            Msg::PasswordRequest { proof: 7 },
+            Msg::PasswordReply { token: 1, lobby: 2, proof: 3, name: "A".into(), offer: Default::default(), pw_proof: 4 },
             Msg::WrongPassword { proof: 9 },
             Msg::Names { names: vec![(0, "Alpha".into()), (2, "Bravo".into()), (3, String::new())] },
             Msg::Who,
@@ -3809,7 +3844,7 @@ mod tests {
         host.tick(clock);
         assert_eq!(host.take_events().iter().filter(|e| matches!(e, Event::Hit { .. })).count(), 1);
         let Role::Guest { token, .. } = &a.role else { panic!("a guest") };
-        raw.send_to(&encode(&Msg::Hello { token: *token, lobby: 0, proof: a.admission.hello(), name: "A".into(), offer: Default::default(), pw_proof: 0 }), addr(1)).unwrap();
+        raw.send_to(&encode(&Msg::Hello { token: *token, lobby: 0, proof: a.admission.hello(), name: "A".into(), offer: Default::default() }), addr(1)).unwrap();
         clock += Duration::from_millis(10);
         host.tick(clock);
         assert!(host.take_events().contains(&Event::RelReset { id: 1 }));
@@ -4436,7 +4471,7 @@ mod tests {
         assert!(host.guard_stats().dropped.iter().any(|&(k, r, n)| k == Kind::Hello && r == Reason::Secret && n > 0));
     }
 
-    /// A lobby password is checked on every transport: a guest whose Hello's proof is
+    /// A lobby password is checked on every transport: a guest whose password proof is
     /// wrong, or made with none, is refused with [`Msg::WrongPassword`] and stops
     /// asking; the right password is welcomed. The admission here lets everyone in
     /// (as a proven Noise key does on the network), so only the password decides:
@@ -4505,6 +4540,33 @@ mod tests {
         assert!(guest.take_events().is_empty(), "it asks no more");
     }
 
+    #[test]
+    fn password_revision_mismatch_precedes_the_password_request() {
+        let hub = Hub::new();
+        let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(AnyKey));
+        host.set_password("secret");
+        let mut guest = Session::join_on(Box::new(hub.endpoint(addr(2))), Box::new(AnyKey), &[addr(1)], 0, "Guest", 11);
+        guest.offer.bump_revision(7452);
+        let refusal = Event::Incompatible(Mismatch::Required(7452));
+        let seen = run(&mut [&mut host, &mut guest], &mut Instant::now(), Duration::from_millis(10),
+            |seen| seen[1].contains(&refusal));
+        assert!(seen[1].contains(&refusal));
+        assert!(host.peers.is_empty());
+    }
+
+    #[test]
+    fn a_network_guest_on_loopback_still_needs_the_password() {
+        let hub = Hub::new();
+        let local = SocketAddr::from(([127, 0, 0, 1], 47961));
+        let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(AnyKey));
+        host.set_password("secret");
+        let mut guest = Session::join_on(Box::new(hub.endpoint(local)), Box::new(AnyKey), &[addr(1)], 0, "Local", 11);
+        let seen = run(&mut [&mut host, &mut guest], &mut Instant::now(), Duration::from_millis(10),
+            |seen| seen[1].contains(&Event::WrongPassword));
+        assert!(seen[1].contains(&Event::WrongPassword));
+        assert!(host.peers.is_empty());
+    }
+
     /// Split screen's player 2 (this PC's loopback) is not asked for the lobby
     /// password; a network guest with none is refused (#7452).
     #[test]
@@ -4517,7 +4579,7 @@ mod tests {
         let (lan, net) = (Hub::new(), Hub::new());
         let mut host = Session::host_on(Box::new(Together::new(Box::new(lan.endpoint(local_host)))), Box::new(TogetherAdmission::new(Box::new(secret()))));
         host.set_password("s3cret");
-        assert!(host.open_network(Box::new(net.endpoint(net_host)), Box::new(AnyKey)));
+        assert!(host.open_network(Box::new(net.endpoint(net_host)), Box::new(SharedSecret::new(1).unwrap())));
         let mut p2s = Session::join_on(Box::new(lan.endpoint(p2)), Box::new(secret()), &[local_host], 0, "Bruiser", 11);
         p2s.set_password("wrong");
         let mut online_guest = Session::join_on(Box::new(net.endpoint(online)), Box::new(AnyKey), &[net_host], 0, "Online", 22);
@@ -4565,14 +4627,14 @@ mod tests {
         let raw = hub.endpoint(addr(2));
         let mut clock = Instant::now();
         for token in 1..=(MAX_GUESTS as u64 + 3) {
-            raw.send_to(&encode(&Msg::Hello { token, lobby: 0, proof: secret().hello(), name: "A".into(), offer: Default::default(), pw_proof: 0 }), addr(1)).unwrap();
+            raw.send_to(&encode(&Msg::Hello { token, lobby: 0, proof: secret().hello(), name: "A".into(), offer: Default::default() }), addr(1)).unwrap();
             clock += Duration::from_millis(10);
             host.tick(clock);
         }
         assert_eq!(host.peers.len(), 1);
         // Another address is another guest.
         let other = hub.endpoint(addr(3));
-        other.send_to(&encode(&Msg::Hello { token: 99, lobby: 0, proof: secret().hello(), name: "B".into(), offer: Default::default(), pw_proof: 0 }), addr(1)).unwrap();
+        other.send_to(&encode(&Msg::Hello { token: 99, lobby: 0, proof: secret().hello(), name: "B".into(), offer: Default::default() }), addr(1)).unwrap();
         host.tick(clock + Duration::from_millis(10));
         assert_eq!(host.peers.len(), 2);
     }
