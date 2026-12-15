@@ -93,6 +93,8 @@ pub enum Kind {
     Actors,
     /// Proximity voice (`crate::voice`): unreliable frames, guest to host.
     Voice,
+    /// Unreliable code-mod channel datagram (`crate::codemod_net`).
+    CodemodUnreliable,
     /// Optional item-use animations (`crate::item_use`): unreliable kind-32 lane in both directions.
     ItemUse,
     /// An item of the reliable stream, by its first byte (its `crate::repl` kind).
@@ -146,7 +148,11 @@ pub fn default_rate(kind: Kind) -> Option<Rate> {
         Kind::Item(repl_kind::DIGEST) => r(16.0, 4.0),
         Kind::Item(repl_kind::EFFECTS) => r(1.0, 0.2),
         Kind::Item(repl_kind::BLAST) => r(24.0, 12.0),
+        // A perk list is small and changes seldom: a burst of 4, one a second [design].
+        Kind::Item(repl_kind::PERKS) => r(4.0, 1.0),
         Kind::Item(repl_kind::TRAP) => r(16.0, 8.0),
+        Kind::Item(crate::codemod_net::CODEMOD_REL) => r(128.0, 96.0),
+        Kind::CodemodUnreliable => r(96.0, 64.0),
         Kind::Item(_) => None,
     }
 }
@@ -160,7 +166,7 @@ pub const WORLD_XY: f32 = 1_000_000.0;
 pub const WORLD_Z: f32 = 100_000.0;
 /// The highest reliable item kind (an item's first byte, the `crate::repl` kind): any other
 /// is refused, as is any between that no part here uses ([`item_kind_known`]).
-pub const ITEM_KIND_MAX: u8 = crate::action::ACTION;
+pub const ITEM_KIND_MAX: u8 = crate::codemod_net::CODEMOD_REL;
 
 /// A reliable item kind this build uses [design: piece 1's 0x00-0x0F, the world's 0x10-0x2F,
 /// shared progress's 0x30-0x3F (`crate::progress::kind`) and the social layer's actions,
@@ -169,7 +175,7 @@ pub const ITEM_KIND_MAX: u8 = crate::action::ACTION;
 /// through to the game side, whose `crate::repl` and `crate::progress` unpackers read only
 /// their own kinds and ignore the rest].
 pub fn item_kind_known(kind: u8) -> bool {
-    kind <= 0x3F || kind == crate::action::ACTION
+    kind <= 0x3F || kind == crate::action::ACTION || kind == crate::codemod_net::CODEMOD_REL
 }
 /// The longest an emote's clip time can be, seconds [design].
 pub const EMOTE_T_MAX: f32 = 3600.0;
@@ -501,6 +507,9 @@ impl Guard {
                 Some(Err(_)) => Err(Reason::Bounds),
             },
             Msg::Look { look, .. } => bounded(look.len() <= LOOK_MAX),
+            Msg::CodemodUnreliable { payload } => {
+                bounded(payload.len() <= crate::codemod_net::CODEMOD_UNREL_MAX)
+            }
             Msg::Rel { frame, .. } => bounded(frame_fits(frame)),
             Msg::State { state, .. } => {
                 state_bounds(state)?;
@@ -601,7 +610,7 @@ fn bounded(ok: bool) -> Result<Option<LastState>, Reason> {
 }
 
 /// The [`PlayerState::more`] bits this protocol has; a state with any other is refused.
-const KNOWN_MORE: u8 = more_flag::SWIMMING | more_flag::COMBAT | more_flag::NO_TRAVEL | more_flag::IN_MENU | more_flag::MELTDOWN | more_flag::JOINING;
+const KNOWN_MORE: u8 = more_flag::SWIMMING | more_flag::COMBAT | more_flag::NO_TRAVEL | more_flag::IN_MENU | more_flag::MELTDOWN | more_flag::BLOCKING | more_flag::JOINING;
 
 /// Finite, within the world, the angles wrapped, the worn list within its bound.
 fn state_bounds(s: &mut PlayerState) -> Result<(), Reason> {
@@ -855,11 +864,13 @@ mod tests {
         for s in bad {
             assert_eq!(check(&mut g, &mut state(s), now), refused(Reason::Bounds), "{s:?}");
         }
-        // Every state bit the protocol does not have (none, once all eight are in use).
+        // Every state bit the protocol does not have (none once 0x20 is taken).
         for bit in (0..8).map(|i| 1u8 << i).filter(|bit| KNOWN_MORE & bit == 0) {
             assert_eq!(check(&mut g, &mut state(PlayerState { more: bit, ..at(0.0, 0.0) }), now), refused(Reason::Bounds), "more bit {bit:#04x}");
         }
         let good = PlayerState { pipboy: 2, attack_kind: attack::POWER_RIGHT, emote: EmoteState { phase: emote::ONCE, t: EMOTE_T_MAX, ..EmoteState::default() }, more: 31, ..at(0.0, 0.0) };
+        assert_ne!(KNOWN_MORE & more_flag::BLOCKING, 0);
+        assert_ne!(KNOWN_MORE & more_flag::JOINING, 0);
         assert_eq!(check(&mut g, &mut state(good), now), Verdict::Accept);
     }
 
