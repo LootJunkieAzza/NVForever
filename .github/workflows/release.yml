@@ -64,8 +64,9 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: archive-x86_64-unknown-linux-gnu
+          pattern: archive-x86_64-unknown-linux-gnu
           path: dist
+          merge-multiple: true
       # `file` for appimagetool, appstreamcli for the metadata check the script runs.
       - name: Tools
         run: |
