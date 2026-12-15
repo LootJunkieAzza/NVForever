@@ -2,7 +2,9 @@
 //! `patch_display_sum`), frozen with the vendored file it was made against, so `pbr_hooks.rs`
 //! can show that the vendored `@if(NVF_PBR_*)` hooks give the same shader in every variant.
 //! The patchers are copies of nvforever's at the commit before the hooks were vendored; nothing
-//! here is used by the game.
+//! here is used by the game. `display_shader.rs` is main's as it was when the branch last took
+//! main in (after #5647, the flashlight's near ramp, 27b6ccf80), its unit tests left out: what
+//! the patchers would make today, so a change main made to a retired patch must reach the hooks.
 
 #![allow(dead_code)]
 

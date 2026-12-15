@@ -18,7 +18,7 @@
 // bindings 45-46 (without it, the weather-only layout of a small adapter, K is the weather's).
 @if(NVF_CLOUD_VOLUME) import nvforever::light_volume_reader::{LightVolumeWindow, lvr_optical_depth};
 // The lookups the light in the air shares (sun_visibility_lookup.wesl; #6219).
-import nvforever::sun_visibility_lookup::{nvf_cloud_image_transmittance, nvf_cloud_volume_transmittance, nvf_terrain_map_visibility};
+import nvforever::sun_visibility_lookup::{nvf_cloud_image_transmittance, nvf_cloud_volume_transmittance, nvf_terrain_map_far, nvf_terrain_map_near};
 
 // Bevy world axes throughout (y up); positions and heights in game units.
 struct NvfSunVisibility {
@@ -30,12 +30,13 @@ struct NvfSunVisibility {
     cloud: vec4<f32>,
     // World xz to terrain map uv: xy scale, zw offset (uv 0..1 inside the map).
     terrain_uv: vec4<f32>,
-    // x, y: unused (0); z: the map's texel size (world units); w: its side (texels).
+    // x, y: the far map's uv offset (mask bit 64; 0 without it); z: the map's texel size
+    // (world units); w: its side (texels).
     terrain: vec4<f32>,
     // x: feature mask (1 cloud, 2 terrain, 4 cloud from the light volume, 8 the volume alone:
     // no weather layers where it has no data, 16 / 32 the debug views of the reader's covered share
-    // / depth over 8 in place of K); y: debug view (0 off, 1 cloud K, 2 terrain T,
-    // 3 combined V).
+    // / depth over 8 in place of K, 64 the far terrain map); y: debug view (0 off, 1 cloud K,
+    // 2 terrain T, 3 combined V).
     mode: vec4<u32>,
     // The cloud from the light volume (mask bit 4): x its strength (the weather's, the same
     // setting), y, z the sine of the light's elevation from which its shadow starts and at which
@@ -51,7 +52,9 @@ struct NvfSunVisibility {
 @group(0) @binding(40) var nvf_cloud_texture: texture_2d<f32>;
 // Terrain shadow-height map (#2671, terrain_shadows.rs): Rgba32Float, R the shadow height
 // S, G the caster's horizontal distance, B the ground's relief around the texel (world
-// units). Unfilterable: read with textureLoad only, never with the sampler.
+// units). Unfilterable: read with textureLoad only, never with the sampler. With the far map
+// (mask bit 64, docs/design/far-shadows.md) rows side..2*side hold it: R S_out, G its caster's
+// distance, B the relief, A S_all.
 @group(0) @binding(41) var nvf_terrain_texture: texture_2d<f32>;
 @group(0) @binding(42) var nvf_sun_visibility_sampler: sampler;
 // The light volume's near and far front sets (R16Float arrays: the optical depth toward the
@@ -128,16 +131,27 @@ fn nvf_cloud_transmittance(P: vec3<f32>, L: vec3<f32>) -> f32 {
 }
 
 // T: the terrain's visibility of the sun at P, the light from L (unit, towards the light),
-// from the terrain shadow map (sun_visibility_lookup.wesl `nvf_terrain_map_visibility`: the
-// four texels around P, the receiver's bias, the edge fade, and the receiver constants
-// `NVF_TERRAIN_*`). With no map published (mask bit 2 clear: switched on, nothing yet) T = 1
-// before any read.
+// from the terrain shadow map (sun_visibility_lookup.wesl `nvf_terrain_map_near` and
+// `nvf_terrain_map_far`: the four texels around P, the receiver's bias, the edge fades, and
+// the receiver constants `NVF_TERRAIN_*`). With no map published (mask bit 2 clear: switched
+// on, nothing yet) T = 1 before any read. Without the far map (mask bit 64) the near map's
+// filtered comparisons faded to 1 by its edge weight w, as before the far map (the light in
+// the air's `nvf_terrain_map_visibility`). With it (docs/design/far-shadows.md §4)
+// T = mix(T_all, min(T_near, T_out), w): inside the near window the darker of the near map
+// and the far map's casters beyond it; past it the far map's every-caster term; across the
+// edge band the near term fades toward the far map's every-caster term, never toward 1, so a
+// shadow both maps know stays dark through the band (no lit stripe).
 @if(NVF_TERRAIN_VISIBILITY)
 fn nvf_terrain_visibility(P: vec3<f32>, L: vec3<f32>) -> f32 {
     if (nvf_sun.mode.x & 2u) == 0u {
         return 1.0;
     }
-    return nvf_terrain_map_visibility(nvf_terrain_texture, nvf_sun.terrain_uv, nvf_sun.terrain.z, nvf_sun.terrain.w, P, L);
+    let near_t = nvf_terrain_map_near(nvf_terrain_texture, nvf_sun.terrain_uv, nvf_sun.terrain.z, nvf_sun.terrain.w, P, L);
+    if (nvf_sun.mode.x & 64u) == 0u {
+        return mix(1.0, near_t.x, near_t.y);
+    }
+    let far_t = nvf_terrain_map_far(nvf_terrain_texture, nvf_sun.terrain_uv, nvf_sun.terrain.xy, nvf_sun.terrain.z, nvf_sun.terrain.w, P, L, near_t.y);
+    return mix(far_t.x, min(near_t.x, far_t.y), near_t.y);
 }
 
 @if(!NVF_TERRAIN_VISIBILITY)

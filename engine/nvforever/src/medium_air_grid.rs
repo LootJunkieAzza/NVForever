@@ -1256,7 +1256,9 @@ fn terrain_publication(t: Option<&crate::terrain_shadows::TerrainShadows>, image
     let Some(t) = t else { return (None, None) };
     let image = t.image.as_ref().and_then(|h| images.get(h.id())).filter(|g| {
         let d = &g.texture_descriptor;
-        d.format == TERRAIN_FORMAT && d.size.width == t.side && d.size.height == t.side
+        // The far map (docs/design/far-shadows.md) stacks under the near one: the air reads
+        // rows 0..side either way.
+        d.format == TERRAIN_FORMAT && d.size.width == t.side && (d.size.height == t.side || d.size.height == 2 * t.side)
     });
     let publication = AirTerrainPublication { uv_scale: t.uv_scale, uv_offset: t.uv_offset, texel: t.texel, side: t.side, light_dir: t.light_dir, on_gpu: image.is_some() };
     (Some(publication), image.map(|g| g.texture_view.clone()))
@@ -1993,13 +1995,18 @@ pub(crate) mod tests {
         out
     }
 
+    /// The import of the lookups the air shares with the surfaces (#6219), as
+    /// medium_air_grid.wesl writes it: the near map's faded T, where the surfaces read the
+    /// near and the far map's parts (sun_visibility.rs tests `LOOKUP_IMPORT`).
+    const AIR_LOOKUP_IMPORT: &str = "import nvforever::sun_visibility_lookup::{nvf_cloud_image_transmittance, nvf_cloud_volume_transmittance, nvf_terrain_map_visibility};";
+
     /// The grid shader of one variant as plain WGSL text: [`AIR_VOLUME_DEF`]'s and the walk's
     /// conditions resolved, the lookups shared with the surfaces (sun_visibility_lookup.wesl)
     /// and, in the light volume's variant, the shared reader, each module's text in its
     /// import's place.
     fn grid_variant(volume: bool, walk: GridWalk) -> String {
         const IMPORT: &str = "import nvforever::light_volume_reader::{LightVolumeWindow, lvr_optical_depth};";
-        use crate::sun_visibility::tests::LOOKUP_IMPORT;
+        const LOOKUP_IMPORT: &str = AIR_LOOKUP_IMPORT;
         let source = GRID.replace("\r\n", "\n");
         let has = |def: &str| walk.defs().contains(&def);
         let known = [(AIR_VOLUME_DEF, volume), ("AIR_CHUNKED", has("AIR_CHUNKED")), ("AIR_LONG_CHUNKS", has("AIR_LONG_CHUNKS"))];
@@ -2749,7 +2756,13 @@ pub(crate) mod tests {
         assert!(!grid.contains("AIR_TERRAIN_") && !grid.contains("textureLoad(terrain_map"), "no copy of the receiver");
         assert!(block(&grid, "fn air_terrain(").contains("return nvf_terrain_map_visibility(terrain_map, air.terrain_uv, air.terrain.z, air.terrain.w, P, L);"));
         let surfaces = include_str!("sun_visibility.wesl").replace("\r\n", "\n");
-        assert!(surfaces.contains("return nvf_terrain_map_visibility(nvf_terrain_texture, nvf_sun.terrain_uv, nvf_sun.terrain.z, nvf_sun.terrain.w, P, L);"), "the surfaces' call, the same fields");
+        // The surfaces read the near map's part with the same fields (and meet the far map
+        // under it, docs/design/far-shadows.md, where one is published; the air reads rows
+        // 0..side only), and the air's T is that part faded by its edge weight.
+        assert!(surfaces.contains("let near_t = nvf_terrain_map_near(nvf_terrain_texture, nvf_sun.terrain_uv, nvf_sun.terrain.z, nvf_sun.terrain.w, P, L);"), "the surfaces' call, the same fields");
+        assert!(surfaces.contains("if (nvf_sun.mode.x & 64u) == 0u {\n        return mix(1.0, near_t.x, near_t.y);\n    }"), "without the far map, the near map's faded T");
+        let lookup = include_str!("sun_visibility_lookup.wesl").replace("\r\n", "\n");
+        assert!(block(&lookup, "fn nvf_terrain_map_visibility(").contains("let near_t = nvf_terrain_map_near(map, uv, texel, side, P, L);\n    return mix(1.0, near_t.x, near_t.y);"), "the air's T: the same faded near part");
         const TEXEL: f32 = 256.0;
         let side = 32usize;
         let heights: Vec<f32> = (0..side * side).map(|i| if i / side == 12 { 3_000.0 } else { 0.0 }).collect();

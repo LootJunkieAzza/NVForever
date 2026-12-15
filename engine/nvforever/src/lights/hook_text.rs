@@ -39,4 +39,23 @@ mod tests {
             }
         }
     }
+
+    /// The player's flashlight's near ramp (#5647) on the display sum's diffuse: its own copy
+    /// of the ramp in `nvf_flashlight_near_diffuse`, the constants display_shader.rs's
+    /// `flashlight_near_factor` mirrors, on the attenuation of `nvf_point_display` (which
+    /// `nvf_spot_display` goes through); not in Physical lighting.
+    #[test]
+    fn the_display_sum_carries_the_flashlights_near_ramp() {
+        let ramp = crate::lights::display_shader::tests::ramp_text();
+        let sum = display();
+        assert_eq!(sum.matches("fn nvf_flashlight_near_diffuse(").count(), 1);
+        assert_eq!(sum.matches("* nvf_flashlight_near_diffuse(light_id, d2);").count(), 1);
+        assert_eq!(sum.matches(&ramp).count(), 1, "the sum's own copy of the ramp: {ramp}");
+        assert!(!sum.contains("lighting::nvf_flashlight_near("), "the sum composes with an unpatched lighting module");
+        // Physical lighting is left as it was: neither the function nor its call (its comment,
+        // outside the `@if`, stays in the text).
+        let physical = physical();
+        assert!(!physical.contains("fn nvf_flashlight_near_diffuse(") && !physical.contains("nvf_flashlight_near_diffuse(light_id"), "Physical lighting is left as it was");
+        assert!(!physical.contains("nvf_flashlight_near("), "nor the highlight's ramp");
+    }
 }
