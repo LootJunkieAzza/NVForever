@@ -67,7 +67,7 @@ fn guest(l: &Loaded) -> Game<'_> {
 }
 
 
-fn count(g: &Game, who: FormId, item: FormId) -> i32 {
+fn count(g: &mut Game, who: FormId, item: FormId) -> i32 {
     g.world.item_count(who, item).unwrap_or(0)
 }
 
@@ -78,19 +78,19 @@ fn a_guest_checked_by_its_own_line_gets_its_weapons_back_once_at_the_way_out() {
     let mut g = guest(&l);
     let pistol = l.data.edids["weapnv9mmpistol"];
     g.world.add_item(FormId::PLAYER_REF, pistol, 1).unwrap();
-    let in_locker = count(&g, LOCKER, pistol);
+    let in_locker = count(&mut g, LOCKER, pistol);
     g.activate(GREETER, FRISK, ActMode::Block).unwrap();
-    assert_eq!(count(&g, FormId::PLAYER_REF, pistol), 0, "the guest hands its pistol over");
+    assert_eq!(count(&mut g, FormId::PLAYER_REF, pistol), 0, "the guest hands its pistol over");
     assert!(g.coop_checked.get(&LOCKER).is_some_and(|h| h.iter().any(|(i, ..)| *i == pistol)), "held for it: {:X?}", g.coop_checked.keys());
-    assert_eq!(count(&g, LOCKER, pistol), in_locker, "not put into its copy of the host's locker");
+    assert_eq!(count(&mut g, LOCKER, pistol), in_locker, "not put into its copy of the host's locker");
     g.activate(FormId::PLAYER_REF, FRISK, ActMode::Block).unwrap();
-    assert_eq!(count(&g, FormId::PLAYER_REF, pistol), 1, "the way out gives it back");
+    assert_eq!(count(&mut g, FormId::PLAYER_REF, pistol), 1, "the way out gives it back");
     assert!(!g.coop_checked.contains_key(&LOCKER), "and holds nothing more of it");
     assert_eq!(g.coop_check_out(LOCKER), 0, "its door out finds nothing more to give");
     g.activate(FormId::PLAYER_REF, FRISK, ActMode::Block).unwrap();
-    assert_eq!(count(&g, FormId::PLAYER_REF, pistol), 1, "leaving again gives nothing more");
+    assert_eq!(count(&mut g, FormId::PLAYER_REF, pistol), 1, "leaving again gives nothing more");
     g.activate(GREETER, FRISK, ActMode::Block).unwrap();
-    assert_eq!(count(&g, FormId::PLAYER_REF, pistol), 0, "checked again on the way back in");
+    assert_eq!(count(&mut g, FormId::PLAYER_REF, pistol), 0, "checked again on the way back in");
     g.activate(FormId::PLAYER_REF, FRISK, ActMode::Block).unwrap();
-    assert_eq!(count(&g, FormId::PLAYER_REF, pistol), 1, "and back again, never two");
+    assert_eq!(count(&mut g, FormId::PLAYER_REF, pistol), 1, "and back again, never two");
 }
