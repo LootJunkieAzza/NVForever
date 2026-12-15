@@ -13,7 +13,7 @@
 //!   it is dropped. The reliable stream's items have one per guest and item kind, for
 //!   the kinds that have a rate ([`Guard::admit_item`]; kept until the guest says Hello
 //!   again or leaves).
-//! - **Host-only messages** (Welcome, Full, Who, Names, and the world's: Npcs, Lines,
+//! - **Host-only messages** (Welcome, Full, WrongPassword, Who, Names, and the world's: Npcs, Lines,
 //!   Presence, Wear, Clock, Scene, Actors) from a guest are dropped.
 //! - **Hello**: the name keeps its printable characters only, cut to
 //!   [`crate::net::NAME_MAX`] bytes. (The lobby's proof is the session's
@@ -465,7 +465,7 @@ impl Guard {
             return Err(Reason::Rate);
         }
         match msg {
-            Msg::Welcome { .. } | Msg::Full { .. } | Msg::Incompatible { .. } | Msg::Who | Msg::Kicked { .. } | Msg::Names { .. } => Err(Reason::HostOnly),
+            Msg::Welcome { .. } | Msg::Full { .. } | Msg::WrongPassword { .. } | Msg::Incompatible { .. } | Msg::Who | Msg::Kicked { .. } | Msg::Names { .. } => Err(Reason::HostOnly),
             Msg::Npcs { .. } | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Clock(_) | Msg::Scene(_) | Msg::Actors { .. } => Err(Reason::HostOnly),
             Msg::Revive { perks, .. } => {
                 *perks &= revive_perk::KNOWN;
@@ -732,7 +732,7 @@ mod tests {
                 assert_eq!(check(&mut g, &mut state(at(x, 0.0)), now), Verdict::Accept, "state at tick {tick}");
             }
             if tick % 50 == 0 {
-                assert_eq!(check(&mut g, &mut Msg::Hello { token: 1, lobby: 0, proof: 1, name: "A".into(), offer: Default::default() }, now), Verdict::Accept);
+                assert_eq!(check(&mut g, &mut Msg::Hello { token: 1, lobby: 0, proof: 1, name: "A".into(), offer: Default::default(), pw_proof: 1 }, now), Verdict::Accept);
             }
             if tick % 200 == 0 {
                 assert_eq!(check(&mut g, &mut Msg::Look { id: 1, look: vec![1] }, now), Verdict::Accept);
@@ -1036,9 +1036,9 @@ mod tests {
     #[test]
     fn a_hellos_name_keeps_its_printable_characters() {
         let mut g = Guard::default();
-        let mut msg = Msg::Hello { token: 1, lobby: 0, proof: 1, name: "Co\u{7}u\nri\u{1b}[31mer".into(), offer: Default::default() };
+        let mut msg = Msg::Hello { token: 1, lobby: 0, proof: 1, name: "Co\u{7}u\nri\u{1b}[31mer".into(), offer: Default::default(), pw_proof: 1 };
         assert_eq!(check(&mut g, &mut msg, Instant::now()), Verdict::Accept);
-        assert_eq!(msg, Msg::Hello { token: 1, lobby: 0, proof: 1, name: "Couri[31mer".into(), offer: Default::default() });
+        assert_eq!(msg, Msg::Hello { token: 1, lobby: 0, proof: 1, name: "Couri[31mer".into(), offer: Default::default(), pw_proof: 1 });
         assert_eq!(clean_name(&"é".repeat(40)).len(), NAME_MAX);
         assert!(clean_name(&"é".repeat(40)).chars().all(|c| c == 'é'));
     }
@@ -1062,11 +1062,11 @@ mod tests {
     fn messages_only_the_host_sends_are_dropped() {
         let mut g = Guard::default();
         let now = Instant::now();
-        for mut msg in [Msg::Welcome { id: 1, proof: 0, agreed: Default::default() }, Msg::Full { proof: 0 }, Msg::Who, Msg::Names { names: vec![(0, "Host".into())] }] {
+        for mut msg in [Msg::Welcome { id: 1, proof: 0, agreed: Default::default() }, Msg::Full { proof: 0 }, Msg::WrongPassword { proof: 0 }, Msg::Who, Msg::Names { names: vec![(0, "Host".into())] }] {
             assert_eq!(check(&mut g, &mut msg, now), refused(Reason::HostOnly), "{msg:?}");
         }
-        assert_eq!(g.bad(1), 4);
-        assert_eq!(g.stats().dropped.iter().map(|d| d.2).sum::<u64>(), 4);
+        assert_eq!(g.bad(1), 5);
+        assert_eq!(g.stats().dropped.iter().map(|d| d.2).sum::<u64>(), 5);
         for mut msg in [Msg::Ping, Msg::Bye { id: 1 }] {
             assert_eq!(check(&mut g, &mut msg, now), Verdict::Accept);
         }
