@@ -252,7 +252,7 @@ const fn effect(enhanced: [Cap; 5]) -> Entry {
 ///
 /// A row whose cost was measured cites it beside its line; the others say "unmeasured". The
 /// costs are each row against a fresh install's value, the rest of the picture unchanged.
-pub const TABLE: [(&str, Entry); 53] = [
+pub const TABLE: [(&str, Entry); 55] = [
     // Shadows.
     ("sun-shadows", Entry::Files),
     ("shadow-filter", Entry::Files),
@@ -342,6 +342,12 @@ pub const TABLE: [(&str, Entry); 53] = [
     // Sky and room in both looks; Scene draws the scene again, unmeasured.
     // Slice 2: Sky and room at most at Low, Medium and Steam Deck.
     ("authored-reflections", Entry::AtMost(FREE)),
+    // Off in both looks; an addition, so an effect. Its cost is unmeasured on the machine
+    // classes the caps are weighed on.
+    // Slice 2: Off at Low, Medium and Steam Deck.
+    ("screen-space-reflections", effect(FREE)),
+    // A strength of Screen-space reflections (no cost while it is off): unmeasured, kept.
+    ("screen-space-reflections-reach", Entry::AtMost(FREE)),
     // Off in both looks; parallax +0.7 ms (GTX 1050, within noise) [observed], the others
     // unmeasured.
     // Slice 2, each: Off at Low, Medium and Steam Deck.
@@ -393,7 +399,7 @@ thread_local! {
 
 /// The Graphics rows no tier sets, each with its reason [design: #6473]. The Quality row
 /// itself is not a row it sets.
-pub const LEFT_OUT: [(&str, &str); 7] = [
+pub const LEFT_OUT: [(&str, &str); 8] = [
     ("rt-bounce-look", "a look of the bounce light, not a cost"),
     ("tonemap-preset", "a look (tonemapping and grading), not a cost"),
     ("grade", "a look (the image space's grade, Off for comparisons), not a cost"),
@@ -401,6 +407,7 @@ pub const LEFT_OUT: [(&str, &str); 7] = [
     ("head-tracking", "how actors move, not a cost of the picture"),
     ("foot-ik", "how actors move, not a cost of the picture"),
     ("sky-clock", "whether the sky follows the clock, not a cost"),
+    ("texture-streaming", "opt-in, read once at the start: it moves video memory to what is on screen, not a cost"),
 ];
 
 /// Row `key`'s place now and the place of choice `name` in the row's order (a list's

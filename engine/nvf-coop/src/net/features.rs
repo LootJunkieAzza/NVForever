@@ -3,8 +3,8 @@
 use super::Reader;
 
 pub(super) const VOICE: u32 = 32;
-pub(super) const ITEM_USE: u32 = 7758;
 pub(super) const LAN_LOBBY_PASSWORD: u32 = 8121;
+pub(super) const ITEM_USE: u32 = 7758;
 const LIMIT: usize = 128;
 const LOCAL: &[Feature] = include!(concat!(env!("OUT_DIR"), "/features.rs"));
 const _: () = assert!(LOCAL.len() <= LIMIT);
@@ -120,6 +120,15 @@ impl Offer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codemod_sync_requires_both_peers() {
+        let current = Offer::default();
+        let mut older = current.clone();
+        older.features.retain(|f| f.id != 6661);
+        assert_eq!(current.select(&older), Err(Mismatch::Required(6661)));
+        assert_eq!(older.select(&current), Err(Mismatch::Required(6661)));
+    }
 
     #[test]
     fn independent_rules_compose_in_either_order() {
