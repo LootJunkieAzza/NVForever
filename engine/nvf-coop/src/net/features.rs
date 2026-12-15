@@ -3,6 +3,7 @@
 use super::Reader;
 
 pub(super) const VOICE: u32 = 32;
+pub(super) const STORY_WAIT: u32 = 6240;
 pub(super) const ITEM_USE: u32 = 7758;
 const LIMIT: usize = 128;
 const LOCAL: &[Feature] = include!(concat!(env!("OUT_DIR"), "/features.rs"));
@@ -90,6 +91,10 @@ impl Offer {
 impl Offer {
     pub(crate) fn without_voice(&mut self) {
         self.features.retain(|f| f.id != VOICE);
+    }
+
+    pub(crate) fn without_story_wait(&mut self) {
+        self.features.retain(|f| f.id != STORY_WAIT);
     }
 
     pub(crate) fn without_item_use(&mut self) {

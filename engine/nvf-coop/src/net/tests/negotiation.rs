@@ -43,6 +43,47 @@ fn mixed_builds_share_state_and_only_send_negotiated_voice() {
 }
 
 #[test]
+fn story_waits_need_both_peers_but_the_scene_does_not() {
+    for (host_wait, guest_wait) in [(true, true), (false, true), (true, false)] {
+        let hub = Hub::new();
+        let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+        let mut guest = guest(&hub, 2);
+        if !host_wait {
+            host.offer.without_story_wait();
+        }
+        if !guest_wait {
+            guest.offer.without_story_wait();
+        }
+        let now = Instant::now();
+        guest.tick(now);
+        host.tick(now);
+        guest.tick(now);
+        assert_eq!(guest.id(), Some(1));
+        guest.take_events();
+        let both = host_wait && guest_wait;
+        let waiting = Some((7, vec![1]));
+        host.set_scene(SceneView { waiting: waiting.clone(), ..scene() });
+        host.send_world(now);
+        guest.tick(now);
+        let events = guest.take_events();
+        assert!(events.contains(&Event::Scene(scene())));
+        assert_eq!(events.contains(&Event::StoryWait(waiting.clone())), both);
+        if !both {
+            let before = host.sent.borrow().clone();
+            let msg = Msg::StoryWait(waiting);
+            host.to_all(&msg);
+            assert_eq!(*host.sent.borrow(), before);
+            guest.handle(&encode(&msg), addr(1), now);
+            assert!(guest.take_events().is_empty());
+        }
+        host.set_scene(scene());
+        host.send_world(now);
+        guest.tick(now);
+        assert_eq!(guest.take_events().contains(&Event::StoryWait(None)), both);
+    }
+}
+
+#[test]
 fn incompatible_rules_and_cores_never_allocate_a_slot() {
     for (side, reason) in [(0, Mismatch::Required(100001)), (1, Mismatch::Required(100001)), (1, Mismatch::Core)] {
         let hub = Hub::new();
