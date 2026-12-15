@@ -6155,11 +6155,13 @@ mod tests {
         use std::collections::VecDeque;
         use std::sync::{Arc, Mutex};
 
+        type PacketQueue = Arc<Mutex<VecDeque<(std::net::SocketAddr, Vec<u8>)>>>;
+
         struct Pipe {
             me: std::net::SocketAddr,
             peer: std::net::SocketAddr,
-            rx: Arc<Mutex<VecDeque<(std::net::SocketAddr, Vec<u8>)>>>,
-            tx: Arc<Mutex<VecDeque<(std::net::SocketAddr, Vec<u8>)>>>,
+            rx: PacketQueue,
+            tx: PacketQueue,
         }
         impl nvf_coop::seam::Transport for Pipe {
             fn send_to(&self, bytes: &[u8], _to: std::net::SocketAddr) -> std::io::Result<usize> {
@@ -6188,11 +6190,11 @@ mod tests {
         let secret = nvf_coop::seam::SharedSecret::new(0x1234_5678_9ABC_DEF0).unwrap();
         let (hp, gp) = make_pipe("10.0.0.1:47960", "10.0.0.2:47961");
         let (h_addr, _) = (hp.me, gp.peer);
-        let mut host_sess = net::Session::host_on(Box::new(hp), Box::new(secret.clone()));
+        let mut host_sess = net::Session::host_on(Box::new(hp), Box::new(secret));
         host_sess.set_password("sunset sarsaparilla");
         let _host_link = Link::new(host_sess).unwrap();
 
-        let mut wrong_sess = net::Session::join_on(Box::new(gp), Box::new(secret.clone()), &[h_addr], 0, "Guest", 101);
+        let mut wrong_sess = net::Session::join_on(Box::new(gp), Box::new(secret), &[h_addr], 0, "Guest", 101);
         wrong_sess.set_password("wrong");
         let wrong_link = Link::new(wrong_sess).unwrap();
 
@@ -6221,7 +6223,7 @@ mod tests {
 
         // Retry with the right password on a fresh link.
         let (hp2, gp2) = make_pipe("10.0.0.1:47960", "10.0.0.3:47961");
-        let mut host_sess2 = net::Session::host_on(Box::new(hp2), Box::new(secret.clone()));
+        let mut host_sess2 = net::Session::host_on(Box::new(hp2), Box::new(secret));
         host_sess2.set_password("sunset sarsaparilla");
         let _host_link2 = Link::new(host_sess2).unwrap();
         let mut right_sess = net::Session::join_on(Box::new(gp2), Box::new(secret), &[h_addr], 0, "Guest", 102);
