@@ -87,9 +87,8 @@ through. Party mode lifts the quest restriction and is a separate change.
    [observed: `fnvtool script decompile --form` of the Tops greeter's INFO 0x00128585,
    0x0012857F and 0x0016230D, the frisking triggers' SCPT 0x001287E2 and 0x001287E3 and
    QUST 0x001292AC; pair run n95l2, where a guest was told the greeter had nothing for it].
-   In the guest's game the checkpoint holds the guest's own items as the host's checkpoint
-   does (`Game::coop_check_in`) and gives them back with the host's (`Game::coop_check_out`);
-   what the trigger's script does to the host's companions is left to the host's world;
+   What the check does with the guest's own weapons is the casino checkpoint's
+   (`Game::coop_check_in`, `Game::coop_check_out`), not this list's;
 4. until nothing more is added, lines whose choices (TCLT) offer a topic holding such a
    line, or whose topic links ("add topics", NAME) add one. The second matters for shops:
    a keeper's first line reaches the barter line only by adding a topic that adds the

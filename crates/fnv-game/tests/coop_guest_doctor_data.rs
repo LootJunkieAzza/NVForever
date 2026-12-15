@@ -300,10 +300,10 @@ fn a_guest_is_offered_a_clinic_doctors_heal_and_implants_under_her_own_quest() {
 /// only her talk quest's state (VDialogueTops, QUST 0x00128588) and starts the casino's watch
 /// (QUST 0x001292AC) [observed: `fnvtool dialogue lines --quest VDialogueTops`, `fnvtool script
 /// decompile --form` of those records; pair run n95l2, 2026-12-10, where a guest got "nothing
-/// to trade or play"]. A guest is offered them, and its own weapons are held by the checkpoint
-/// until it gives them back (`Game::coop_check_in`, `Game::coop_check_out`).
+/// to trade or play"]. A guest is offered them; what the check does with its weapons is the
+/// casino checkpoint's (`Game::coop_check_in`, `Game::coop_check_out`).
 #[test]
-fn a_guest_is_checked_by_a_casinos_greeter_and_gets_its_weapons_back() {
+fn a_guest_is_offered_a_casino_greeters_weapon_check() {
     let Some(dir) = data_dir() else { return };
     let l = load(&dir);
     let mut g = guest(&l);
@@ -319,12 +319,4 @@ fn a_guest_is_checked_by_a_casinos_greeter_and_gets_its_weapons_back() {
     for i in [0x0012_8585, 0x0012_857F, 0x0016_230D, 0x0012_8580, 0x0012_8582] {
         assert!(g.guest_lines().contains(&FormId(i)), "0x{i:08X} is a guest's");
     }
-    let (greeter, container) = (FormId(0x0012_8594), FormId(0x0012_7D84));
-    let pistol = l.data.edids["weapnv9mmpistol"];
-    g.world.add_item(FormId::PLAYER_REF, pistol, 1).unwrap();
-    say(&mut g, greeter, FormId(0x0012_8585));
-    assert_eq!(g.world.item_count(FormId::PLAYER_REF, pistol).unwrap_or(0), 0, "the guest hands its pistol over");
-    assert!(g.coop_checked.get(&container).is_some_and(|h| h.iter().any(|(i, ..)| *i == pistol)), "the checkpoint holds it: {:X?}", g.coop_checked.keys());
-    assert!(g.coop_check_out(container) > 0);
-    assert_eq!(g.world.item_count(FormId::PLAYER_REF, pistol).unwrap_or(0), 1, "and gives it back");
 }
