@@ -176,6 +176,7 @@ const GUARD: u32 = 0x181; // NPC_ carrying PISTOL, RIFLE, HELMET, HAT, SUIT, MIN
 const LONG_GUN: u32 = 0x182; // WEAP with a model and an animation type (drawable), damage 10
 const PLAYER_GUN: u32 = 0x183; // drawable WEAP, damage 30, DNAM flags 2 Player Only (the Van Graff rifles)
 const THROWN_SPEAR: u32 = 0x184; // drawable WEAP, damage 40, Thrown (1 Hand): never held while a hand weapon is carried
+const BINOCULARS: u32 = 0x185; // drawable WEAP, damage 0, no projectile: hurts nothing, never an NPC's choice (#7803)
 const COMPANION_GUN: u32 = 0x17E; // WEAP, DNAM flags 1 Can't Drop | Non-Playable (Boone's rifle)
 const COMPANION_AMMO: u32 = 0x17F; // AMMO, DATA flags Non-Playable (AmmoCompanion)
 
@@ -285,7 +286,13 @@ fn plugin_bytes() -> Vec<u8> {
         m.extend(extra);
         m
     };
-    let weaps = cat(&[&weap(PISTOL, "TestPistol", 100, 3.0), &weap(RIFLE, "TestRifle", 300, 8.0), &mine, &long_gun, &player_gun, &thrown_spear, &companion_gun]);
+    let binoculars = {
+        let data = cat(&[&20i32.to_le_bytes(), &100i32.to_le_bytes(), &1f32.to_le_bytes(), &0i16.to_le_bytes(), &[1u8]]);
+        let mut dnam = vec![0u8; 120];
+        dnam[0..4].copy_from_slice(&3u32.to_le_bytes()); // Pistol - Ballistic (1 Hand)
+        record(b"WEAP", 0, BINOCULARS, &[sub(b"EDID", z("TestBinoculars")), sub(b"DATA", data), sub(b"MODL", z("weapons/1handpistol/binoculars.nif")), sub(b"DNAM", dnam)])
+    };
+    let weaps = cat(&[&weap(PISTOL, "TestPistol", 100, 3.0), &weap(RIFLE, "TestRifle", 300, 8.0), &mine, &long_gun, &player_gun, &thrown_spear, &companion_gun, &binoculars]);
     let guard = record(
         b"NPC_",
         0,
@@ -2329,6 +2336,89 @@ fn an_npc_whose_armour_is_taken_puts_on_the_next_best_it_carries() {
     assert_eq!(changed, vec![(id(HELMET), vec![id(HAT)])]);
     let inv = w.inventory_mut(g).unwrap();
     assert!(inv.is_equipped(id(HELMET)) && !inv.is_equipped(id(HAT)) && inv.is_equipped(id(SUIT)));
+}
+
+#[test]
+fn an_npc_reviewing_its_inventory_passes_over_a_broken_weapon() {
+    // #7054: the review takes the best sound weapon, not a broken one that ranks higher
+    // (the long gun, held in the hands, before the throwing spears), which `World::equip`
+    // refuses, leaving the hands empty.
+    use fnv_sim::inventory::Extra;
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let g = w.place(id(GUARD), None, [0.0; 3], [0.0; 3], 1).unwrap();
+    w.unequip(g, id(LONG_GUN)).unwrap();
+    assert_eq!(w.remove_item(g, id(LONG_GUN), 1).unwrap(), 1);
+    w.add_item_extra(g, id(LONG_GUN), 1, Extra { condition: Some(0.0), ..Extra::default() }).unwrap();
+    w.add_item(g, id(CAPS), 5).unwrap();
+    assert_eq!(w.review_equipment(g), vec![(id(THROWN_SPEAR), vec![])]);
+    let inv = w.inventory_mut(g).unwrap();
+    assert!(inv.is_equipped(id(THROWN_SPEAR)) && !inv.is_equipped(id(LONG_GUN)));
+    // One that broke in the hands is put away for a sound one.
+    let g2 = w.place(id(GUARD), None, [0.0; 3], [0.0; 3], 1).unwrap();
+    assert!(w.inventory_mut(g2).unwrap().map_equipped(id(LONG_GUN), |e| Extra { condition: Some(0.0), ..e }));
+    assert_eq!(w.review_equipment(g2), vec![(id(THROWN_SPEAR), vec![id(LONG_GUN)])]);
+}
+
+#[test]
+fn an_npc_carrying_only_binoculars_holds_no_weapon() {
+    // #7803: a weapon with base damage 0 and no projectile (the binoculars) can hurt
+    // nothing; an actor carrying nothing else to draw takes up none and fights unarmed.
+    let f = fixture();
+    let it = f.forms.item(id(BINOCULARS)).unwrap();
+    assert!(it.drawable && !it.not_for_npcs && !it.can_hurt(), "{it:?}");
+    assert!(f.forms.item(id(LONG_GUN)).unwrap().can_hurt());
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let g = w.place(id(GUARD), None, [0.0; 3], [0.0; 3], 1).unwrap();
+    w.add_item(g, id(BINOCULARS), 1).unwrap();
+    w.get(g).unwrap().outfitted = false;
+    // Beside the long gun, the long gun.
+    let before = w.equipment(g).unwrap();
+    assert!(before.contains(&id(LONG_GUN)) && !before.contains(&id(BINOCULARS)), "{before:?}");
+    // With every other weapon gone, none.
+    for (item, n) in [(LONG_GUN, 1), (THROWN_SPEAR, 3)] {
+        w.unequip(g, id(item)).ok();
+        assert_eq!(w.remove_item(g, id(item), n).unwrap(), n);
+    }
+    w.get(g).unwrap().outfitted = false;
+    assert!(!w.equipment(g).unwrap().contains(&id(BINOCULARS)));
+    assert!(w.outfit(g).unwrap());
+    assert!(!w.inventory_mut(g).unwrap().is_equipped(id(BINOCULARS)));
+    assert_eq!(w.review_equipment(g), vec![]);
+    assert!(!w.inventory_mut(g).unwrap().is_equipped(id(BINOCULARS)));
+}
+
+#[test]
+fn an_npc_is_not_outfitted_with_a_broken_weapon() {
+    // #7054: the outfitting sets its choice equipped without `World::equip`'s broken
+    // check, so the choice itself skips a 0%-condition weapon, as it skips broken armour.
+    use fnv_sim::inventory::Extra;
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let g = w.place(id(GUARD), None, [0.0; 3], [0.0; 3], 1).unwrap();
+    w.unequip(g, id(LONG_GUN)).unwrap();
+    assert_eq!(w.remove_item(g, id(LONG_GUN), 1).unwrap(), 1);
+    w.add_item_extra(g, id(LONG_GUN), 1, Extra { condition: Some(0.0), ..Extra::default() }).unwrap();
+    w.get(g).unwrap().outfitted = false;
+    let before = w.equipment(g).unwrap();
+    assert!(before.contains(&id(THROWN_SPEAR)) && !before.contains(&id(LONG_GUN)), "{before:?}");
+    assert!(w.outfit(g).unwrap());
+    let inv = w.inventory_mut(g).unwrap();
+    assert!(inv.is_equipped(id(THROWN_SPEAR)) && !inv.is_equipped(id(LONG_GUN)));
+    // With only the broken weapon left to draw, none is taken up.
+    w.unequip(g, id(THROWN_SPEAR)).unwrap();
+    assert_eq!(w.remove_item(g, id(THROWN_SPEAR), 3).unwrap(), 3);
+    w.get(g).unwrap().outfitted = false;
+    assert!(!w.equipment(g).unwrap().contains(&id(LONG_GUN)));
+    assert!(w.outfit(g).unwrap());
+    assert!(!w.inventory_mut(g).unwrap().is_equipped(id(LONG_GUN)));
+    // A sound unit beside the broken one makes it a choice again, the sound unit drawn.
+    w.add_item(g, id(LONG_GUN), 1).unwrap();
+    w.get(g).unwrap().outfitted = false;
+    assert!(w.outfit(g).unwrap());
+    let inv = w.inventory_mut(g).unwrap();
+    assert!(inv.is_equipped(id(LONG_GUN)));
+    assert_eq!(inv.condition_in_use(id(LONG_GUN)), Some(1.0));
 }
 
 #[test]
