@@ -874,17 +874,17 @@ impl Game<'_> {
     /// Whether `actor` is hostile to this game's player as the player sees it (the
     /// compass's and the crosshair's red, Talk or not): [`Game::would_attack`] the player.
     /// On a co-op guest an actor of the host's world is as the host's world has it
-    /// ([`Game::coop_verdicts`]), hostile or not: the guest's game runs none of the
+    /// ([`Game::coop_hostile`]), hostile or not: the guest's game runs none of the
     /// host's scripts, so its own faction reactions still stand as they began (the
     /// Brotherhood of Steel, enemy of the player until the Hidden Valley bunker's entry
     /// makes it neutral with SetEnemy 1 1, stayed red on a guest after the host had made
-    /// peace with it) [design: a guest plays the host's world]. One the host has sent no
-    /// verdict for yet is not hostile there: the guest's own reactions are no word on it
-    /// (the paladins flashed red on the guest's compass for a moment on arrival, before
-    /// the host's verdict came).
+    /// peace with it) [design: a guest plays the host's world]. One the host has not
+    /// called hostile, or sent no word on yet, is not hostile there: the guest's own
+    /// reactions are no word on it (the paladins flashed red on the guest's compass for a
+    /// moment on arrival, before the host's word came).
     pub fn hostile_in_view(&mut self, actor: FormId) -> bool {
         if self.coop_guest {
-            return self.coop_verdicts.get(&actor).copied().unwrap_or(false) && !self.is_ghost(FormId::PLAYER_REF);
+            return self.coop_hostile.contains(&actor) && !self.is_ghost(FormId::PLAYER_REF);
         }
         self.would_attack(actor, FormId::PLAYER_REF)
     }

@@ -3601,7 +3601,7 @@ fn follow_npcs(
                 g.toggles.actors_ai_off = was;
                 g.coop_guest = false;
                 g.coop_disarms.clear();
-                g.coop_verdicts.clear();
+                g.coop_hostile.clear();
                 g.world_logic_off = false;
                 g.set_remote_speech(Vec::new(), |_| false);
             }

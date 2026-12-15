@@ -1253,9 +1253,14 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                             }
                         }
                         // The host's verdict on whether it is hostile to the players,
-                        // for this player's view of it (`Game::hostile_in_view`).
+                        // for this game's compass.
                         if let (Value::Anim { hostile, .. }, Some(g)) = (&c.value, script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game)) {
-                            g.coop_verdicts.insert(FormId(c.reference), *hostile);
+                            let rf = FormId(c.reference);
+                            if *hostile {
+                                g.coop_hostile.insert(rf);
+                            } else {
+                                g.coop_hostile.remove(&rf);
+                            }
                         }
                         match c.value {
                             Value::Item { base, count, .. } => {
@@ -1543,7 +1548,7 @@ fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &C
             let s = slow.entry(c.reference).or_default();
             let changed = (s.furniture, s.weapon, s.space) != (*furniture, *weapon, *space);
             (s.furniture, s.weapon, s.space) = (*furniture, *weapon, *space);
-            // The player's view of its hostility (`Game::coop_verdicts`, set by `guest_side`).
+            // The compass's hostile mark (`Game::coop_hostile`, set by `guest_side`).
             s.hostile = *hostile;
             changed
         }
