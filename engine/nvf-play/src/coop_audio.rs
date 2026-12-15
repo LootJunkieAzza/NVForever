@@ -2,7 +2,7 @@
 //! "the radio and the music are not in sync between host and guest").
 //!
 //! - **The host's clock.** The host sends its real-time clock and a seed for the
-//!   session every [`CLOCK_EVERY`] seconds ([`game::AUDIO`], table 0, to everyone); a
+//!   session every [`CLOCK_EVERY`] seconds ([`game::AUDIO`], table 0, feature 5744); a
 //!   guest keeps the difference to its own ([`SharedAudio::now`]): the largest heard, as a
 //!   message that came late (a long frame, a queue) can only make it smaller [design;
 //!   observed 2026-11-07: while loading, the guest's offsets varied by 3 s].
@@ -280,7 +280,7 @@ struct Sent {
 /// Send this game's side and take the others'.
 fn exchange(time: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut shared: ResMut<SharedAudio>, mut sent: Local<Sent>) {
     let local = time.elapsed_secs_f64();
-    let Some(tables) = tables.as_deref_mut().filter(|t| t.on) else {
+    let Some(tables) = tables.as_deref_mut().filter(|t| t.on && t.radio_sync) else {
         if shared.on {
             *shared = SharedAudio::default();
             *sent = Sent::default();

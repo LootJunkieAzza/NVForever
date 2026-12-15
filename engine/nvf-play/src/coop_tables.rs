@@ -35,6 +35,12 @@ pub mod game {
     pub const AUDIO: u8 = 13;
     /// A ping (`crate::world_marks`; table [`EVERYONE`]).
     pub const PING: u8 = 10;
+    /// An arm wrestling match's messages (`crate::armwrestle_coop::ArmAction`; their table
+    /// the saloon's cell, `crate::armwrestle_coop::ArmBodies::table`).
+    pub const ARMWRESTLE: u8 = 15;
+    /// A drinking contest's messages (`crate::drink_coop::Msg`; table the player they are
+    /// for, or [`EVERYONE`]).
+    pub const DRINK: u8 = 16;
     /// A pool table (`crate::pool::PoolView`; the table the placed table).
     pub const POOL: u8 = 21;
     /// A table's view (`matches::Tables::send_view`): its table the table, its blob the
@@ -46,6 +52,9 @@ pub mod game {
     /// A guest's conversation run by the host, in party mode (`crate::coop_party`): the
     /// guest's requests (table 0) and the host's answers (table the guest's id).
     pub const PARTY: u8 = 41;
+    /// Skipping the host's scenes and films together (`crate::coop_skip`): the host's
+    /// offers to everyone ([`EVERYONE`]), a guest's presses to the host (table 0).
+    pub const SKIP: u8 = 42;
     /// A co-op companion's lines and commands to the host and the host's party, offers and
     /// answers back (`crate::coop_companions`; table 0 to the host, a guest's id or
     /// [`EVERYONE`] from it).
@@ -70,6 +79,8 @@ pub mod game {
 pub struct Tables {
     /// A co-op session is on.
     pub on: bool,
+    /// Follow the host's programme only on a negotiated radio link.
+    pub radio_sync: bool,
     /// This player's id in it.
     pub me: Option<u8>,
     /// This game hosts the session.
