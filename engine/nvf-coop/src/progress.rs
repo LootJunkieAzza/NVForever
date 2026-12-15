@@ -119,6 +119,13 @@ pub enum Progress {
     Spawn { found: bool, interior: bool, cell: u32, feet: [f32; 3], yaw: f32 },
 }
 
+const FOR_TAG: u8 = 10;
+const SPAWN_TAG: u8 = 11;
+
+pub(crate) fn is_spawn(item: &[u8]) -> bool {
+    matches!(item, [kind::PROGRESS, SPAWN_TAG, ..] | [kind::PROGRESS, FOR_TAG, _, SPAWN_TAG, ..])
+}
+
 impl Progress {
     pub const MANUAL: u8 = 0;
     pub const QUICK: u8 = 1;
@@ -341,7 +348,7 @@ fn put_progress(b: &mut Vec<u8>, what: &Progress) {
             b.push(u8::from(*crippled));
         }
         Progress::Spawn { found, interior, cell, feet, yaw } => {
-            b.push(11);
+            b.push(SPAWN_TAG);
             b.push(u8::from(*found));
             b.push(u8::from(*interior));
             b.extend_from_slice(&cell.to_le_bytes());
@@ -350,7 +357,7 @@ fn put_progress(b: &mut Vec<u8>, what: &Progress) {
             }
         }
         Progress::For { to, what } => {
-            b.push(10);
+            b.push(FOR_TAG);
             b.push(*to);
             // One level only: a For inside a For is sent as its own inside.
             match &**what {
@@ -400,7 +407,7 @@ fn get_progress(r: &mut Reader) -> Option<Progress> {
             Progress::KillCredit { to, target, target_base, npc, xp, karma, killer, infamy }
         }
         9 => Progress::HitCredit { to: r.u8()?, target: r.u32()?, weapon: r.u32()?, part: r.u32()?, dealt: r.u32()?, critical: flag(r)?, crippled: flag(r)? },
-        11 => {
+        SPAWN_TAG => {
             let (found, interior, cell) = (flag(r)?, flag(r)?, r.u32()?);
             let mut v = [0f32; 4];
             for x in &mut v {
@@ -412,7 +419,7 @@ fn get_progress(r: &mut Reader) -> Option<Progress> {
             }
             Progress::Spawn { found, interior, cell, feet: [v[0], v[1], v[2]], yaw: v[3] }
         }
-        10 => {
+        FOR_TAG => {
             let to = r.u8()?;
             match get_progress(r)? {
                 Progress::For { .. } => return None,

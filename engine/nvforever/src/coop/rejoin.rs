@@ -105,7 +105,8 @@ pub(super) fn rejoin_host(
     let Some(host) = coop.host else { return };
     // A guest that shares quest progress asks the host where its character was: the host's
     // answer comes with the join choice, so it is waited for a moment (`super::places`).
-    if !rejoin && progress.as_deref().is_some_and(|p| p.joint_on == Some(true)) && !coop.progress.places.answered {
+    let use_place = !rejoin && coop.link.as_ref().is_some_and(|link| link.guest_place_selected());
+    if use_place && progress.as_deref().is_some_and(|p| p.joint_on == Some(true)) && !coop.progress.places.answered {
         let since = *trip.waiting_since.get_or_insert(now);
         if now - since < super::places::SPAWN_WAIT {
             return;
@@ -119,7 +120,7 @@ pub(super) fn rejoin_host(
     // place (`scene::beside_slot`).
     let slot = coop.link.as_ref().and_then(|l| l.id()).unwrap_or(1);
     // (After everyone was down, the whole party goes back beside the host.)
-    let reply = coop.progress.places.reply.filter(|_| !rejoin);
+    let reply = coop.progress.places.reply.filter(|_| use_place);
     let (place, feet, yaw, saved) = super::places::target(reply, host.place, host.feet, host.yaw, slot);
     if !rejoin && already_near(mine, place, if saved { feet } else { host.feet }) {
         if saved {

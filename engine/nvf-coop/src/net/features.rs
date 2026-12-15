@@ -3,6 +3,7 @@
 use super::Reader;
 
 pub(super) const VOICE: u32 = 32;
+pub(super) const GUEST_PLACE: u32 = 5942;
 pub(super) const ITEM_USE: u32 = 7758;
 const LIMIT: usize = 128;
 const LOCAL: &[Feature] = include!(concat!(env!("OUT_DIR"), "/features.rs"));
@@ -88,6 +89,10 @@ impl Offer {
 
 #[cfg(test)]
 impl Offer {
+    pub(crate) fn without_guest_place(&mut self) {
+        self.features.retain(|f| f.id != GUEST_PLACE);
+    }
+
     pub(crate) fn without_voice(&mut self) {
         self.features.retain(|f| f.id != VOICE);
     }
