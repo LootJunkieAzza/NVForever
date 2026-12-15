@@ -835,8 +835,7 @@ fn play(
     // The sinks held with the radios: not those fading out after a stop (audio_out).
     (sinks, mut placed): (Query<&AudioSink, (With<RadioEntity>, Without<Retiring>)>, Query<&mut SoundAt, With<RadioEntity>>),
     (tweaks, second): (Option<Res<crate::tweaks::TweakSettings>>, Option<Res<SecondListener>>),
-    (mut shared, mates): (Option<ResMut<crate::coop_audio::SharedAudio>>, Option<Res<crate::coop_mates::SocialMates>>),
-    mut pipeline: Option<ResMut<crate::audio_decide::AudioPipeline>>,
+    (mut shared, mates, mut pipeline): (Option<ResMut<crate::coop_audio::SharedAudio>>, Option<Res<crate::coop_mates::SocialMates>>, Option<ResMut<crate::audio_decide::AudioPipeline>>),
 ) {
     let second = second.as_deref();
     // The player's tweak turns the radio down in a conversation [design: docs/design/tweaks.md].
