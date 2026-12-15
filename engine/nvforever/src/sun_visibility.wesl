@@ -18,7 +18,7 @@
 // bindings 45-46 (without it, the weather-only layout of a small adapter, K is the weather's).
 @if(NVF_CLOUD_VOLUME) import nvforever::light_volume_reader::{LightVolumeWindow, lvr_optical_depth};
 // The lookups the light in the air shares (sun_visibility_lookup.wesl; #6219).
-import nvforever::sun_visibility_lookup::{nvf_cloud_image_transmittance, nvf_cloud_volume_transmittance, nvf_terrain_map_far, nvf_terrain_map_near};
+import nvforever::sun_visibility_lookup::{nvf_cloud_image_transmittance, nvf_cloud_volume_transmittance, nvf_terrain_map_far, nvf_terrain_map_near, nvf_terrain_tan};
 
 // Bevy world axes throughout (y up); positions and heights in game units.
 struct NvfSunVisibility {
@@ -140,17 +140,23 @@ fn nvf_cloud_transmittance(P: vec3<f32>, L: vec3<f32>) -> f32 {
 // T = mix(T_all, min(T_near, T_out), w): inside the near window the darker of the near map
 // and the far map's casters beyond it; past it the far map's every-caster term; across the
 // edge band the near term fades toward the far map's every-caster term, never toward 1, so a
-// shadow both maps know stays dark through the band (no lit stripe).
+// shadow both maps know stays dark through the band (no lit stripe). Inside the near window
+// where the near map already gives full shadow, T = 0 before the far map's reads; the light's
+// tangent is worked out once for both reads (#8226).
 @if(NVF_TERRAIN_VISIBILITY)
 fn nvf_terrain_visibility(P: vec3<f32>, L: vec3<f32>) -> f32 {
     if (nvf_sun.mode.x & 2u) == 0u {
         return 1.0;
     }
-    let near_t = nvf_terrain_map_near(nvf_terrain_texture, nvf_sun.terrain_uv, nvf_sun.terrain.z, nvf_sun.terrain.w, P, L);
+    let tan_e = nvf_terrain_tan(L);
+    let near_t = nvf_terrain_map_near(nvf_terrain_texture, nvf_sun.terrain_uv, nvf_sun.terrain.z, nvf_sun.terrain.w, P, tan_e);
     if (nvf_sun.mode.x & 64u) == 0u {
         return mix(1.0, near_t.x, near_t.y);
     }
-    let far_t = nvf_terrain_map_far(nvf_terrain_texture, nvf_sun.terrain_uv, nvf_sun.terrain.xy, nvf_sun.terrain.z, nvf_sun.terrain.w, P, L, near_t.y);
+    if near_t.y >= 1.0 && near_t.x <= 0.0 {
+        return 0.0;
+    }
+    let far_t = nvf_terrain_map_far(nvf_terrain_texture, nvf_sun.terrain_uv, nvf_sun.terrain.xy, nvf_sun.terrain.z, nvf_sun.terrain.w, P, near_t.y, tan_e);
     return mix(far_t.x, min(near_t.x, far_t.y), near_t.y);
 }
 
@@ -183,7 +189,10 @@ fn nvf_solid_visibility(cascade: f32, terrain: f32) -> f32 {
 // signature): x K, y T, z Vsolid, w V = K * Vsolid.
 fn nvf_sun_visibility_parts(P: vec3<f32>, L: vec3<f32>, cascade_shadow: f32, view_z: f32) -> vec4<f32> {
     let k = nvf_cloud_transmittance(P, L);
-    let t = nvf_terrain_visibility(P, L);
+    var t = 1.0;
+    if cascade_shadow > 0.0 || nvf_sun.mode.y == 2u {
+        t = nvf_terrain_visibility(P, L);
+    }
     let solid = nvf_solid_visibility(cascade_shadow, t);
     return vec4<f32>(k, t, solid, k * solid);
 }

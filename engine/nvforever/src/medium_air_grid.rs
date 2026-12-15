@@ -2759,10 +2759,10 @@ pub(crate) mod tests {
         // The surfaces read the near map's part with the same fields (and meet the far map
         // under it, docs/design/far-shadows.md, where one is published; the air reads rows
         // 0..side only), and the air's T is that part faded by its edge weight.
-        assert!(surfaces.contains("let near_t = nvf_terrain_map_near(nvf_terrain_texture, nvf_sun.terrain_uv, nvf_sun.terrain.z, nvf_sun.terrain.w, P, L);"), "the surfaces' call, the same fields");
+        assert!(surfaces.contains("let near_t = nvf_terrain_map_near(nvf_terrain_texture, nvf_sun.terrain_uv, nvf_sun.terrain.z, nvf_sun.terrain.w, P, tan_e);"), "the surfaces' call, the same fields");
         assert!(surfaces.contains("if (nvf_sun.mode.x & 64u) == 0u {\n        return mix(1.0, near_t.x, near_t.y);\n    }"), "without the far map, the near map's faded T");
         let lookup = include_str!("sun_visibility_lookup.wesl").replace("\r\n", "\n");
-        assert!(block(&lookup, "fn nvf_terrain_map_visibility(").contains("let near_t = nvf_terrain_map_near(map, uv, texel, side, P, L);\n    return mix(1.0, near_t.x, near_t.y);"), "the air's T: the same faded near part");
+        assert!(block(&lookup, "fn nvf_terrain_map_visibility(").contains("let near_t = nvf_terrain_map_near(map, uv, texel, side, P, nvf_terrain_tan(L));\n    return mix(1.0, near_t.x, near_t.y);"), "the air's T: the same faded near part");
         const TEXEL: f32 = 256.0;
         let side = 32usize;
         let heights: Vec<f32> = (0..side * side).map(|i| if i / side == 12 { 3_000.0 } else { 0.0 }).collect();
