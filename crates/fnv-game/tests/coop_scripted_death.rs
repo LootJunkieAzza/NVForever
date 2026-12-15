@@ -58,21 +58,25 @@ impl fnv_script::compile::Env for Env {
     }
 }
 
-fn script_record(table: &FunctionTable) -> Vec<u8> {
-    let c = fnv_script::compile::compile(SOURCE, table, &Env, None);
+fn script_unit(table: &FunctionTable, kind: u16, source: &str) -> Vec<fnv_esm::raw::Subrecord> {
+    let c = fnv_script::compile::compile(source, table, &Env, None);
     assert!(c.errors().next().is_none(), "{:?}", c.diags);
     let vars: Vec<_> = c.variables.iter().map(|v| (v.index, v.name.as_str(), u8::from(matches!(v.ty, VarType::Int)))).collect();
-    let mut u = unit(1, &c.bytes, &vars, &[]);
-    u[0].data[4..8].copy_from_slice(&(c.refs.len() as u32).to_le_bytes());
-    let mut sr = vec![sub(b"EDID", z("SynthFuseScript"))];
-    sr.extend(u);
+    let mut sr = unit(kind, &c.bytes, &vars, &[]);
+    sr[0].data[4..8].copy_from_slice(&(c.refs.len() as u32).to_le_bytes());
     for r in &c.refs {
         sr.push(match r {
             fnv_script::unit::RefSlot::Form(f) | fnv_script::unit::RefSlot::Unmapped(f) => sub(b"SCRO", f.to_le_bytes().to_vec()),
             fnv_script::unit::RefSlot::Local(v) => sub(b"SCRV", v.to_le_bytes().to_vec()),
         });
     }
-    sr.push(sub(b"SCTX", SOURCE.as_bytes().to_vec()));
+    sr.push(sub(b"SCTX", source.as_bytes().to_vec()));
+    sr
+}
+
+fn script_record(table: &FunctionTable) -> Vec<u8> {
+    let mut sr = vec![sub(b"EDID", z("SynthFuseScript"))];
+    sr.extend(script_unit(table, 1, SOURCE));
     record(b"SCPT", 0, SCRIPT.0, &sr)
 }
 
@@ -94,7 +98,11 @@ fn fixture() -> Fixture {
     let player = record(b"NPC_", 0, FormId::PLAYER_BASE.0, &[sub(b"EDID", z("Player")), sub(b"DATA", [500i32.to_le_bytes().to_vec(), vec![5; 7]].concat())]);
     // Flags 1 (start game enabled), priority 50, quest delay 0.5 s.
     let data8 = [vec![1u8, 50, 0, 0], 0.5f32.to_le_bytes().to_vec()].concat();
-    let quest = record(b"QUST", 0, QUEST.0, &[sub(b"EDID", z("SynthFuseQuest")), sub(b"SCRI", SCRIPT.0.to_le_bytes().to_vec()), sub(b"DATA", data8)]);
+    let mut q = vec![sub(b"EDID", z("SynthFuseQuest")), sub(b"SCRI", SCRIPT.0.to_le_bytes().to_vec()), sub(b"DATA", data8)];
+    q.push(sub(b"INDX", 10i16.to_le_bytes().to_vec()));
+    q.push(sub(b"QSDT", vec![fnv_game::quest::STAGE_FAIL]));
+    q.extend(script_unit(&table, 0, "player.KillActor\n"));
+    let quest = record(b"QUST", 0, QUEST.0, &q);
     let bytes = [tes4(), top(b"GLOB", &globals), top(b"NPC_", &player), top(b"SCPT", &script_record(&table)), top(b"QUST", &quest)].concat();
     let plugins = vec![Plugin::parse(&bytes, "SyntheticScriptedDeath.esm".into()).unwrap()];
     let lo = LoadOrder::new(&plugins).unwrap();
@@ -214,6 +222,61 @@ fn without_the_hold_the_state_given_back_kills_in_the_scripts_next_run() {
     assert!(g.is_dead(FormId::PLAYER_REF), "a death loop");
 }
 
+/// Waiting past the hold never revives the player or applies the saved quest and variables.
+#[test]
+fn without_a_revive_the_player_stays_dead_and_the_quest_stays_stopped() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    play_to_the_blast(&mut g);
+    let end = g.time + 3.0 * SCRIPTED_DEATH_HOLD;
+    while g.time < end {
+        g.frames(1);
+        assert!(g.is_dead(FormId::PLAYER_REF));
+        assert!(!g.quest_state(QUEST).running);
+        assert_eq!(left(&g), 0.0);
+        assert!(g.scripted_death.is_some());
+        assert!(g.scripted_hold.is_none());
+    }
+}
+
+/// A failure stage kills once. Reviving restores the quest with the stage already done,
+/// so its result never kills again even though there is no script instance to hold.
+#[test]
+fn a_failure_stage_kills_once_and_stays_done_after_revive() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    assert!(g.set_stage(QUEST, 10));
+    assert!(g.is_dead(FormId::PLAYER_REF));
+    assert!(g.scripted_death.as_ref().unwrap().instance.is_none());
+    let end = g.time + SCRIPTED_DEATH_HOLD;
+    while g.time < end {
+        g.frames(1);
+        assert!(g.is_dead(FormId::PLAYER_REF));
+        assert!(g.quest_state(QUEST).failed);
+    }
+
+    g.resurrect(FormId::PLAYER_REF, false);
+    assert!(!g.is_dead(FormId::PLAYER_REF));
+    assert!(!g.quest_state(QUEST).failed);
+    assert!(g.quest_state(QUEST).stages_done.contains(&10));
+    assert!(g.scripted_death.is_none());
+    assert!(g.scripted_hold.is_none());
+    let mut deaths = 0;
+    let mut was_dead = false;
+    let end = g.time + 30.0;
+    while g.time < end {
+        g.frames(1);
+        let dead = g.is_dead(FormId::PLAYER_REF);
+        if dead && !was_dead {
+            deaths += 1;
+        }
+        was_dead = dead;
+    }
+    assert_eq!(deaths, 0, "the stage result killed the revived player again");
+}
+
+/// Only the killing script is held. An ordinary death and revive during that hold
+/// cannot replay the consumed record and restart a quest stopped since the first revive.
 #[test]
 fn the_hold_stops_only_the_script_that_killed() {
     let f = fixture();
@@ -222,8 +285,15 @@ fn the_hold_stops_only_the_script_that_killed() {
     revive(&mut g);
     let held = g.scripted_hold.map(|(k, _)| k);
     assert_eq!(held, Some(InstKey::Quest { quest: QUEST }));
-    // A death no script caused during the hold changes nothing about it.
+    assert!(g.scripted_death.is_none());
+    g.stop_quest(QUEST);
+    assert!(!g.quest_state(QUEST).running);
     g.kill(FormId::PLAYER_REF, None);
+    assert!(g.is_dead(FormId::PLAYER_REF));
+    assert!(g.scripted_death.is_none());
+    g.resurrect(FormId::PLAYER_REF, false);
+    assert!(!g.is_dead(FormId::PLAYER_REF));
+    assert!(!g.quest_state(QUEST).running);
     assert!(g.scripted_death.is_none());
 }
 
@@ -252,14 +322,26 @@ fn resurrect_actor_does_not_restore_the_killing_script() {
     }
 }
 
+/// In single player neither form of ResurrectActor nor an engine revive rewinds the script.
 #[test]
 fn single_player_keeps_nothing() {
     let f = fixture();
-    let mut g = game(&f, false);
-    play_to_the_blast(&mut g);
-    assert!(g.scripted_death.is_none());
-    assert!(!g.restore_scripted_death());
-    assert!(g.scripted_hold.is_none());
+    for animate in [Some(false), Some(true), None] {
+        let mut g = game(&f, false);
+        play_to_the_blast(&mut g);
+        assert!(g.scripted_death.is_none());
+        assert!(g.scripted_hold.is_none());
+        match animate {
+            Some(animate) => g.resurrect_actor(FormId::PLAYER_REF, animate),
+            None => g.resurrect(FormId::PLAYER_REF, false),
+        }
+        assert!(!g.is_dead(FormId::PLAYER_REF));
+        assert!(!g.quest_state(QUEST).running);
+        assert_eq!(left(&g), 0.0);
+        assert!(g.scripted_death.is_none());
+        assert!(!g.restore_scripted_death());
+        assert!(g.scripted_hold.is_none());
+    }
 }
 
 #[test]
