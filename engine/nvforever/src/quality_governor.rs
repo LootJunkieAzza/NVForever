@@ -62,7 +62,7 @@ use nvf_play::settings::{self, ChoiceList, Setting};
 /// settings-page.md §0 rule 7).
 pub const KEY: &str = "adaptive-quality";
 pub const LABEL: &str = "Adaptive quality";
-pub const NOTE: &str = "While the frame rate stays under target, lowers sun shadows, cloud quality and upscaling mode, then raises them when there is room. Aggressive lowers further. Saved choices stay.";
+pub const NOTE: &str = "Under the target frame rate, lowers sun shadows, clouds and upscaling, raising them when there is room. Aggressive lowers more. Saved choices stay.";
 
 /// The test aid that forces a mode (module notes).
 pub const TEST_ENV: &str = "NVF_PLAY_TEST_ADAPTIVE_QUALITY";

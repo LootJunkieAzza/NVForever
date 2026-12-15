@@ -168,7 +168,8 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 
 ### `child-world-door-handoff`: Actors behind world doors
 
-- On the page: Let persistent actors beyond a load door into a child worldspace start their routines before you enter. This door trigger is unconfirmed in the original game.
+- On the page: Persistent actors behind a load door into a child worldspace start their
+  routines before you enter. Not confirmed in the original game.
 - In full: [design] A loaded exterior or interior cell with a load door into a
   child worldspace lets the AI take its persistent actors early. Offscreen actors
   start in Low, with their first updates spread over 18 seconds. The destination
@@ -496,9 +497,8 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 
 ### `dialogue-free-camera`: Free camera in conversations
 
-- On the page: On: in the close-up, hold the right mouse button and move the mouse (or use
-  the right stick) to circle the speaker; the wheel, held so, zooms out. Off: the close-up
-  stays put.
+- On the page: On: hold the right mouse button and move the mouse (or the right stick) to
+  circle the speaker; the wheel then zooms out. Off: the view stays put.
 - In full: On: while "Close In on the Speaker" holds the view in a conversation, the mouse
   moved with the right button held (or the right stick) circles the camera round the
   speaker, and the wheel with the right button held (or Page Up / Page Down, a
@@ -895,9 +895,8 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 
 ### `adaptive-quality`: Adaptive quality
 
-- On the page: While the frame rate stays under target, lowers sun shadows, cloud quality and
-  upscaling mode, then raises them when there is room. Aggressive lowers further. Saved
-  choices stay.
+- On the page: Under the target frame rate, lowers sun shadows, clouds and upscaling,
+  raising them when there is room. Aggressive lowers more. Saved choices stay.
 - In full: [design] A list: Off (the default), Balanced,
   Aggressive. On, a governor watches the mean frame time over 2 s of play (less what the
   frame limiter waited) against a target: the frame cap, else the display's refresh rate
@@ -925,8 +924,8 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 
 ### `upscaler`: Upscaler
 
-- On the page: SGSR 2, FSR 3.1 and NVIDIA DLSS rebuild the world at display resolution;
-  Bilinear only stretches it, for weak GPUs. DLSS needs an RTX card and the dlss folder.
+- On the page: SGSR 2, FSR 3.1 and DLSS rebuild the world at display resolution; Bilinear
+  only stretches it, for weak GPUs. DLSS needs an RTX card.
 - In full: Reconstruct the world at display resolution with SGSR 2, FSR 3.1 or NVIDIA DLSS.
   Off is the default. Upscaling replaces MSAA, FXAA, SMAA and TAA. Menus draw at display
   resolution. SGSR 2 uses built-in WGSL compute shaders. FSR and DLSS require Vulkan.
@@ -990,8 +989,8 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 
 ### `anti-aliasing`: Anti-aliasing
 
-- On the page: How edges are smoothed: multisampling 2x, 4x or 8x (dearer at each step) or
-  FXAA, SMAA or TAA afterwards. Shown with Upscaler Off or Bilinear (FXAA and SMAA).
+- On the page: Edge smoothing: multisampling 2x, 4x or 8x (dearer each step), or FXAA, SMAA
+  or TAA after. Shown with Upscaler Off or Bilinear (FXAA, SMAA).
 - In full: How edges are smoothed: multisampling Off, 2x, 4x or 8x (--msaa; the cut-out
   edges of plants too), or the picture smoothed afterwards: FXAA (cheapest, softest), SMAA
   (sharper, a little dearer) or TAA (over the frames; plants too, soft while moving;
@@ -1018,8 +1017,8 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 
 ### `pipboy-native-res`: Sharp Pip-Boy screen
 
-- On the page: On: while the Pip-Boy is up, the world is drawn at display resolution so the
-  screen's text stays sharp. Costs frame rate in the Pip-Boy only. Not in the original.
+- On the page: On: with the Pip-Boy up, the world draws at display resolution so its text
+  stays sharp; costs frame rate there only. Not in the original.
 - In full: While the full Pip-Boy is raised or up on the arm, the world is drawn at display
   resolution instead of the upscaler's lower one: SGSR 2, FSR 3.1, MetalFX and DLSS run at
   their Native AA mode (DLAA for DLSS), and the macOS render scale stands aside. The menus'
