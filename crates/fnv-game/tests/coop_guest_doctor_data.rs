@@ -306,7 +306,7 @@ fn a_guest_is_offered_a_clinic_doctors_heal_and_implants_under_her_own_quest() {
 fn a_guest_is_offered_a_casino_greeters_weapon_check() {
     let Some(dir) = data_dir() else { return };
     let l = load(&dir);
-    let mut g = guest(&l);
+    let g = guest(&l);
     let s = g.coop_services();
     for c in [0x0012_87E2, 0x0012_87E3] {
         assert!(s.checkpoints.contains(&FormId(c)), "0x{c:08X} is a checkpoint: {:X?}", s.checkpoints);
