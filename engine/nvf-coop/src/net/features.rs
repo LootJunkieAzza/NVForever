@@ -102,6 +102,10 @@ impl Offer {
         }
     }
 
+    pub(crate) fn without(&mut self, id: u32) {
+        self.features.retain(|f| f.id != id);
+    }
+
     pub(crate) fn require(&mut self, id: u32) {
         self.features.push(Feature { id, revision: 1, required: true });
         self.features.sort_by_key(|f| f.id);
@@ -115,6 +119,15 @@ impl Offer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codemod_sync_requires_both_peers() {
+        let current = Offer::default();
+        let mut older = current.clone();
+        older.features.retain(|f| f.id != 6661);
+        assert_eq!(current.select(&older), Err(Mismatch::Required(6661)));
+        assert_eq!(older.select(&current), Err(Mismatch::Required(6661)));
+    }
 
     #[test]
     fn independent_rules_compose_in_either_order() {
