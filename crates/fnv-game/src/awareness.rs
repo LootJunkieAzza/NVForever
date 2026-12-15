@@ -878,12 +878,13 @@ impl Game<'_> {
     /// host's scripts, so its own faction reactions still stand as they began (the
     /// Brotherhood of Steel, enemy of the player until the Hidden Valley bunker's entry
     /// makes it neutral with SetEnemy 1 1, stayed red on a guest after the host had made
-    /// peace with it) [design: a guest plays the host's world].
+    /// peace with it) [design: a guest plays the host's world]. One the host has sent no
+    /// verdict for yet is not hostile there: the guest's own reactions are no word on it
+    /// (the paladins flashed red on the guest's compass for a moment on arrival, before
+    /// the host's verdict came).
     pub fn hostile_in_view(&mut self, actor: FormId) -> bool {
         if self.coop_guest {
-            if let Some(&hostile) = self.coop_verdicts.get(&actor) {
-                return hostile && !self.is_ghost(FormId::PLAYER_REF);
-            }
+            return self.coop_verdicts.get(&actor).copied().unwrap_or(false) && !self.is_ghost(FormId::PLAYER_REF);
         }
         self.would_attack(actor, FormId::PLAYER_REF)
     }

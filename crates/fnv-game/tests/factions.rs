@@ -587,8 +587,8 @@ fn fighting(g: &mut Game, actor: u32, target: u32) {
 /// A co-op guest sees the host's world's actors as the host's world has them, hostile or
 /// not: its own game runs none of the host's scripts (the Brotherhood of Steel stayed
 /// red on a guest after the host's SetEnemy 1 1 at the Hidden Valley bunker made them
-/// neutral). An actor the host sent no verdict for, or a game that is no guest, judges
-/// for itself.
+/// neutral). An actor the host has sent no verdict for yet is not hostile on a guest;
+/// a game that is no guest judges for itself.
 #[test]
 fn a_co_op_guest_sees_hostility_as_the_hosts_world_has_it() {
     let f = fixture();
@@ -606,8 +606,11 @@ fn a_co_op_guest_sees_hostility_as_the_hosts_world_has_it() {
     assert!(g.would_attack(own, player));
     g.coop_verdicts.insert(own, false);
     assert!(!g.hostile_in_view(own));
-    // No verdict from the host: its own judgement again.
+    // No verdict from the host yet: not hostile, whatever its own game says.
     g.coop_verdicts.clear();
+    assert!(!g.hostile_in_view(own));
+    // No guest any more: its own judgement again.
+    g.coop_guest = false;
     assert!(g.hostile_in_view(own));
 }
 
