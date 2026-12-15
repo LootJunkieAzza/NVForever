@@ -675,8 +675,14 @@ fn checking_out_addons_leaves_the_base_game_strip_held() {
     assert_eq!(held(&mut guest, pistol), 0);
 
     let mut host = game(&l);
+    host.coop_rewards.on = true;
     host.set_stage(FormId(0x0100_0FBF), 5);
     guest.follow_story_gear(&host.story_gear());
+    // The stage hand-out registers the already-worn collar with the checkpoint.
+    let mut last = None;
+    for gift in &host.coop_rewards.gifts {
+        guest.take_coop_gift(gift, &mut last).unwrap();
+    }
     assert!(held(&mut guest, collar) > 0);
 
     assert!(guest.coop_check_out_addons() > 0);
