@@ -59,3 +59,7 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
   that handed its lobby to it neither; a run whose join failed is treated as a solo load
   [design].
 - Single player is unchanged: this runs only with the co-op effects set (the host in a session).
+- The wire part (the door verdict, `Effect::DoorCheck` tag 13, and the state bit `more_flag::JOINING`)
+  is the required negotiated feature 5467 revision 1 (`engine/nvf-coop/features/casino-weapon-check.wire`),
+  so a game without it cannot join a lobby that has it, and the net version is not touched
+  (see coop-net-core.md) [design].
