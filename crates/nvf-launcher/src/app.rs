@@ -76,6 +76,12 @@ fn in_tree(path: &Path, tree: &Path) -> bool {
     path.starts_with(tree) || std::fs::canonicalize(path).is_ok_and(|p| std::fs::canonicalize(tree).is_ok_and(|t| p.starts_with(t)))
 }
 
+/// Why the game program `exe` cannot be stored, when it lies in the running AppImage's mounted
+/// tree `mount` (#6630): for every way of setting `[Launcher] Exe`.
+fn mounted_exe_refusal(exe: &Path, mount: Option<&Path>) -> Option<String> {
+    mount.filter(|m| in_tree(exe, m)).map(|_| format!("{} is inside the running AppImage, which goes away when it closes", exe.display()))
+}
+
 impl IniForm {
     /// The form as the INI `text` has it, with the launcher's defaults for keys it lacks.
     fn read(text: &str) -> IniForm {
@@ -103,8 +109,10 @@ impl IniForm {
         if now.exe != was.exe && !now.exe.is_empty() && !is_file(&now.exe) {
             return Err(format!("{} is not a file.", now.exe));
         }
-        if now.exe != was.exe && mount.is_some_and(|m| in_tree(Path::new(&now.exe), m)) {
-            return Err(format!("{} is inside the running AppImage, which goes away when it closes: leave the box empty to start the AppImage's own game.", now.exe));
+        if now.exe != was.exe {
+            if let Some(why) = mounted_exe_refusal(Path::new(&now.exe), mount) {
+                return Err(format!("{why}: leave the box empty to start the AppImage's own game."));
+            }
         }
         Ok(())
     }
@@ -6273,7 +6281,10 @@ impl App {
             PathFor::IniExe => self.ini.exe = path.display().to_string(),
             PathFor::GameFolder => self.game_edit = path.display().to_string(),
             PathFor::HomeFolder => self.home_pending = Some(home_folder::Pending { to: path, copy: true }),
-            PathFor::LauncherExe => self.set_launcher_key("Exe", &path.display().to_string()),
+            PathFor::LauncherExe => match mounted_exe_refusal(&path, self.appimage_mount.as_deref()) {
+                Some(why) => self.message = Some((format!("{why}: the game program was not changed."), true)),
+                None => self.set_launcher_key("Exe", &path.display().to_string()),
+            },
         }
     }
 
@@ -9372,7 +9383,9 @@ impl App {
                         self.set_launcher_key("Exe", &f.display().to_string());
                     }
                 } else {
-                    let shown = self.exe.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+                    // The AppImage's own game is not offered: its mount path cannot be stored.
+                    let stored = self.exe.as_ref().filter(|p| mounted_exe_refusal(p, self.appimage_mount.as_deref()).is_none());
+                    let shown = stored.map(|p| p.display().to_string()).unwrap_or_default();
                     self.ask_path(PathBox::new("Game program", PathKind::File, PathFor::LauncherExe).with_text(&shown));
                 }
             }
@@ -10483,6 +10496,10 @@ mod tests {
         assert!(mounted.check(&was, yes, Some(mount)).unwrap_err().contains("inside the running AppImage"));
         assert!(mounted.check(&was, yes, None).is_ok());
         assert!(exe.check(&was, yes, Some(mount)).is_ok());
+        // The "Choose the game program…" box asks the same question before it stores a path.
+        assert!(mounted_exe_refusal(Path::new(&mounted.exe), Some(mount)).is_some());
+        assert!(mounted_exe_refusal(Path::new(&mounted.exe), None).is_none());
+        assert!(mounted_exe_refusal(Path::new("/opt/nvf/nvforever"), Some(mount)).is_none());
         // A file without a [Launcher] section gets one at the end.
         let bare = "[Game]\nPath=F:\\FNV\n";
         let was = IniForm::read(bare);
