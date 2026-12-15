@@ -198,6 +198,11 @@ pub fn lines(src: &str, long: &mut Vec<usize>) -> Vec<Line> {
     let src = src.trim_end_matches('\0');
     let mut out = Vec::new();
     let mut in_block = false;
+    // A quoted argument may span two physical lines: the line that closes a quote left
+    // open on the line above is kept even when it has no other content, so the pair is
+    // one statement [observed: Animated Ingestibles.esp SCPT 0x0100E328 ships
+    // `SetUIString "…" "…\r\n"` with the closing quote on the next line, #8236].
+    let mut open_quote = false;
     for (n, raw) in src.split('\n').enumerate() {
         let raw = raw.strip_suffix('\r').unwrap_or(raw);
         let owned = block_comments(raw, &mut in_block);
@@ -206,13 +211,15 @@ pub fn lines(src: &str, long: &mut Vec<usize>) -> Vec<Line> {
             long.push(n + 1);
         }
         let text = strip_comment(raw).trim();
-        if !text.chars().any(|c| c.is_alphanumeric()) {
+        let quotes = text.matches('"').count();
+        if !text.chars().any(|c| c.is_alphanumeric()) && !(open_quote && quotes > 0) {
             continue;
         }
         let toks = tokens(text);
         if !toks.is_empty() {
             out.push(Line { no: n + 1, toks, text: text.to_string() });
         }
+        open_quote = (open_quote as usize + quotes) % 2 == 1;
     }
     out
 }
@@ -245,6 +252,34 @@ pub fn join_open_conditions(lines: Vec<Line>) -> Vec<Line> {
         out.push(l);
     }
     out
+}
+
+/// A line that closes a quoted string left open on the line above joins that line, so a
+/// quoted argument may span two physical lines and the pair is one statement [observed:
+/// Animated Ingestibles.esp SCPT 0x0100E328 ships `SetUIString "…" "…\r\n"` with the
+/// closing quote on the next line, #8236]. A line that still has its quote open at its end
+/// takes the next lines until one closes it.
+pub fn join_open_quotes(lines: Vec<Line>) -> Vec<Line> {
+    let mut out: Vec<Line> = Vec::new();
+    let mut open = false;
+    for l in lines {
+        if open {
+            if let Some(prev) = out.last_mut() {
+                prev.text = format!("{} {}", prev.text, l.text);
+                prev.toks = tokens(&prev.text);
+                open = quote_open(&prev.text);
+                continue;
+            }
+        }
+        open = quote_open(&l.text);
+        out.push(l);
+    }
+    out
+}
+
+/// Whether `text` has a quoted string still open at its end (an odd number of quotes).
+fn quote_open(text: &str) -> bool {
+    text.matches('"').count() % 2 == 1
 }
 
 /// What a token of the extender's expressions is ([`xtokens`]).
@@ -447,5 +482,28 @@ mod tests {
                 assert_eq!(originals, ["\"Name\".Fn", "x"]);
             }
         }
+    }
+
+    /// #8236: a quoted argument may span two physical lines — `lines` keeps the line
+    /// that closes an open quote even with no other content, and `join_open_quotes`
+    /// merges the pair into one statement, while a genuinely missing closing quote
+    /// stays open and is still diagnosed.
+    #[test]
+    fn a_quoted_argument_may_span_two_lines() {
+        // The closing quote sits on the line below the open one (Animated Ingestibles'
+        // MCM tooltip shape): `lines` keeps both, the join merges them into one.
+        let mut long = Vec::new();
+        let src = "SetUIString \"StartMenu/MCM/*:9/string\" \"Example tooltip\n\"\n";
+        let raw = lines(src, &mut long);
+        assert_eq!(raw.len(), 2, "the closing-quote line is kept");
+        let joined = join_open_quotes(join_open_conditions(raw));
+        assert_eq!(joined.len(), 1, "the two-line call is one statement");
+        assert_eq!(joined[0].no, 1);
+        assert!(!quote_open(&joined[0].text), "the joined line closes its quote");
+        // A genuinely missing closing quote stays open and is not joined.
+        let mut long = Vec::new();
+        let src = "SetUIString \"a\" \"b\nset x to 1\n";
+        let joined = join_open_quotes(join_open_conditions(lines(src, &mut long)));
+        assert!(quote_open(&joined[0].text), "the unclosed quote stays open");
     }
 }

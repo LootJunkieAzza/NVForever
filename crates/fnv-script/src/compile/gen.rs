@@ -275,7 +275,7 @@ impl<'a> Gen<'a> {
 
     pub(super) fn unit_with_ref_vars(mut self, src: &str) -> (Compiled, std::collections::HashSet<String>) {
         let mut long = Vec::new();
-        let lines = self.take_lambdas(lex::join_open_conditions(lex::lines(src, &mut long)));
+        let lines = self.take_lambdas(lex::join_open_quotes(lex::join_open_conditions(lex::lines(src, &mut long))));
         for n in long {
             self.diags.push(Diag { line: n, kind: "line_too_long", error: false, detail: format!("over {} characters", lex::MAX_LINE) });
         }
