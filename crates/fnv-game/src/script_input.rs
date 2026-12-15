@@ -312,6 +312,15 @@ mod tests {
     }
 
     #[test]
+    fn mouse_button_queries_skip_keyboard_keys_and_count_from_zero() {
+        let mut input = ScriptInput::default();
+        input.held.extend([258, 18, 256]);
+        for (index, code) in [(0.0, 256.0), (1.0, 258.0), (2.0, -1.0)] {
+            assert_eq!(call(&mut input, "getmousebuttonpress", &[XVal::Num(index)]), Some(XVal::Num(code)));
+        }
+    }
+
+    #[test]
     fn held_and_released_controls_change_from_the_next_frame() {
         let mut input = ScriptInput::default();
         call(&mut input, "holdcontrol", &[XVal::Num(0.0)]);
@@ -347,6 +356,16 @@ mod tests {
         input.disabled_controls.clear();input.virtual_controls.clear();assert!(!pressed(&mut input,0.0));
         input.held.insert(66);assert!(pressed(&mut input,0.0),"ordinary physical query stays unchanged");
         input.virtual_controls.insert(255);assert!(!pressed(&mut input,255.0));
+    }
+
+    #[test]
+    fn tap_control_queues_the_current_binding() {
+        let mut input = ScriptInput::default();
+        call(&mut input, "tapcontrol", &[XVal::Num(5.0)]);
+        call(&mut input, "setcontrol", &[XVal::Num(5.0), XVal::Num(66.0)]);
+        call(&mut input, "tapcontrol", &[XVal::Num(5.0)]);
+        call(&mut input, "tapcontrol", &[XVal::Num(255.0)]);
+        assert_eq!(input.taps, [18, 66]);
     }
 
     #[test]

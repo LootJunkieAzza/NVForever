@@ -1648,3 +1648,27 @@ fn an_unloaded_actor_with_no_low_level_processing_runs_no_package() {
     assert_eq!(g.extra[&plain_far].current_package, Some(id(P_DEFAULT)));
     assert_eq!(g.extra[&here].current_package, Some(id(P_DEFAULT)));
 }
+
+#[test]
+fn script_global_write_reaches_package_conditions() {
+    let f = fixture();
+    let mut g = game(&f, None);
+    assert_eq!(g.check_package(id(REF_A), id(P_COND)), PackageCheck::ConditionsFail);
+    g.run_query("Begin Function { }\nSetGlobalValue GSwitch 1\nEnd\n", Default::default()).unwrap();
+    g.run_query("Begin Function { }\nSetGlobalVariable GSwitch 0\nEnd\n", Default::default()).unwrap();
+    assert_eq!(g.check_package(id(REF_A), id(P_COND)), PackageCheck::ConditionsFail);
+    g.run_query("Begin Function { }\nSetGlobalVariable GSwitch 1\nEnd\n", Default::default()).unwrap();
+    assert_eq!(g.check_package(id(REF_A), id(P_COND)), PackageCheck::Valid);
+}
+
+#[test]
+fn script_target_and_navmesh_overrides_reach_simulation() {
+    let f = fixture();
+    let mut g = game(&f, None);
+    g.run_query("Begin Function { }\nPlayerREF.SetPackageTargetReference Conditional\nDisableNavMeshAlt 42323\nEnd\n", Default::default()).unwrap();
+    let package = g.package_def(&id(P_COND)).unwrap();
+    assert_eq!(g.package_target(id(REF_A), package), Some(FormId::PLAYER_REF));
+    assert_eq!(g.nav_switches.navmeshes.get(&id(0xA553)), Some(&false));
+    g.run_query("Begin Function { }\nEnableNavMeshAlt 42323\nEnd\n", Default::default()).unwrap();
+    assert_eq!(g.nav_switches.navmeshes.get(&id(0xA553)), Some(&true));
+}

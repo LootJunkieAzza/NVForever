@@ -676,28 +676,96 @@ pub fn dispatcher_names() -> impl Iterator<Item = &'static str> {
     NVSE_DISPATCHERS.iter().map(|(label, _)| *label)
 }
 
-/// The registry of the implemented extender functions (#7895), checked in as
-/// `crates/fnv-game/data/extender_registry.tsv`: every extender name and alias of the
-/// function catalogue that reaches a handler, lower case, with its owner (a dispatcher of
-/// [`NVSE_DISPATCHERS`] by name, [`OWNER_CALL`] or [`OWNER_SCRIPT`]). [`call`] reads it to
-/// go straight to a function's dispatcher. The test `extender_registry` probes every
-/// catalogue name ([`probe_handler`]) and fails when a listed name no longer reaches its
-/// owner, an unlisted one does, or two dispatchers answer one name: removing an
-/// implementation needs the list edited in the same change, in view of review.
+/// The checked-in extender registry (#7895). The registry test verifies reachability
+/// and owner. The status and note come from manual review (extender-compat.md §5.1).
 pub const EXTENDER_REGISTRY_TSV: &str = include_str!("../data/extender_registry.tsv");
 
-/// [`EXTENDER_REGISTRY_TSV`]'s rows: (name, owner), in the file's (name) order. Lines
-/// starting with `#` and blank lines are comments.
-pub fn extender_registry() -> &'static [(&'static str, &'static str)] {
-    static ROWS: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
+/// How much of a command's behavior has been established for this spelling.
+/// Discovery alone only establishes that a handler exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtenderStatus {
+    Unreviewed,
+    Implemented,
+    Partial,
+    Stub,
+    Intentional,
+    Review,
+    SourceText,
+}
+
+impl ExtenderStatus {
+    /// Stable spelling used in the TSV and by tools.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unreviewed => "unreviewed",
+            Self::Implemented => "implemented",
+            Self::Partial => "partial",
+            Self::Stub => "stub",
+            Self::Intentional => "intentional",
+            Self::Review => "review",
+            Self::SourceText => "source-text",
+        }
+    }
+}
+
+/// One registered name or alias. Only the owner participates in dispatch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtenderEntry {
+    pub name: &'static str,
+    pub owner: &'static str,
+    pub status: ExtenderStatus,
+    /// The reviewed behavior or limitation. Absent for unreviewed names.
+    pub note: Option<&'static str>,
+}
+
+impl ExtenderEntry {
+    fn parse(line: &'static str) -> Result<Self, &'static str> {
+        use ExtenderStatus::*;
+        let mut fields = line.split('\t');
+        let (Some(name), Some(owner), Some(status), Some(note), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return Err("expected name, owner, status and note separated by tabs");
+        };
+        if name.is_empty() || name.trim() != name || name.bytes().any(|b| b.is_ascii_uppercase()) || owner.is_empty() {
+            return Err("expected a lowercase name and an owner");
+        }
+        let status = [Unreviewed, Implemented, Partial, Stub, Intentional, Review, SourceText]
+            .into_iter()
+            .find(|s| s.as_str() == status)
+            .ok_or("unknown implementation status")?;
+        if note.is_empty() || note.trim() != note || (note == "-") != (status == Unreviewed) {
+            return Err("use '-' for unreviewed names and a note for every other status");
+        }
+        Ok(Self { name, owner, status, note: (note != "-").then_some(note) })
+    }
+}
+
+/// All registered spellings, in name order, with their implementation reviews.
+pub fn extender_entries() -> &'static [ExtenderEntry] {
+    static ROWS: std::sync::OnceLock<Vec<ExtenderEntry>> = std::sync::OnceLock::new();
     ROWS.get_or_init(|| {
         EXTENDER_REGISTRY_TSV
             .lines()
-            .map(str::trim_end)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .filter_map(|l| l.split_once('\t'))
+            .enumerate()
+            .filter(|(_, line)| !line.trim().is_empty() && !line.starts_with('#'))
+            .map(|(i, line)| ExtenderEntry::parse(line).unwrap_or_else(|e| panic!("extender_registry.tsv line {}: {e}: {line:?}", i + 1)))
             .collect()
     })
+}
+
+/// Look up a command or alias without regard to ASCII case. An unregistered name
+/// returns `None`, distinct from a registered but unreviewed command.
+pub fn extender_entry(name: &str) -> Option<&'static ExtenderEntry> {
+    let name = name.to_ascii_lowercase();
+    let entries = extender_entries();
+    entries.binary_search_by_key(&name.as_str(), |entry| entry.name).ok().map(|i| &entries[i])
+}
+
+/// The original (name, owner) view of [`extender_entries`].
+pub fn extender_registry() -> &'static [(&'static str, &'static str)] {
+    static ROWS: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
+    ROWS.get_or_init(|| extender_entries().iter().map(|e| (e.name, e.owner)).collect())
 }
 
 /// The dispatcher [`extender_registry`] names for `name` (lower case), as an index into
@@ -706,7 +774,7 @@ fn registered_dispatcher(name: &str) -> Option<usize> {
     static IX: std::sync::OnceLock<std::collections::HashMap<&'static str, usize>> = std::sync::OnceLock::new();
     IX.get_or_init(|| {
         let slot: std::collections::HashMap<&str, usize> = dispatcher_names().enumerate().map(|(i, n)| (n, i)).collect();
-        extender_registry().iter().filter_map(|(name, owner)| Some((*name, *slot.get(owner)?))).collect()
+        extender_entries().iter().filter_map(|e| Some((e.name, *slot.get(e.owner)?))).collect()
     })
     .get(name)
     .copied()

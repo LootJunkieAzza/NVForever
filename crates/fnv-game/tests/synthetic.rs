@@ -3608,6 +3608,8 @@ fn udf_fixture() -> Fixture {
         // Functions that return a lambda (#1088): two in one unit, one in another.
         (0x0000_0906u32, "TestMaker", "scn TestMaker\nint k\nint w\nBegin Function {w}\n  if w\n    SetFunctionValue ({k} => k + 100)\n  else\n    SetFunctionValue ({k} => k * 2)\n  endif\nEnd\n".to_string()),
         (0x0000_0907u32, "TestMaker2", "scn TestMaker2\nint k\nBegin Function {}\n  SetFunctionValue ({k} => k - 1)\nEnd\n".to_string()),
+        (0x0000_0908u32, "TestFlagsA", "scn TestFlagsA\nBegin Function {}\n  SetFunctionValue (GetGameRestarted) * 10 + (GetGameLoaded)\nEnd\n".to_string()),
+        (0x0000_0909u32, "TestFlagsB", "scn TestFlagsB\nBegin Function {}\n  SetFunctionValue (GetGameRestarted) * 10 + (GetGameLoaded)\nEnd\n".to_string()),
     ] {
         // TestFact calls itself: its own name resolves through a seed reference list.
         let c = if edid != "TestAdd" {
@@ -3865,6 +3867,12 @@ fn lambdas_and_the_array_functions_that_take_them() {
     let src = "array_var a\narray_var b\narray_var it\nlet a := Ar_List 1, 2, 3, 4\nlet b := Ar_Filter a, ({it} => *it > 2)\nlet TestGlobal := Ar_Size b";
     assert_eq!(global_after(&f, src), 2.0);
     let src = "array_var a\narray_var b\narray_var it\nlet a := Ar_List 1, 2, 3\nlet b := Ar_MapTo a, ({it} => *it * 10)\nlet TestGlobal := b[2]";
+    for (reverse, expected) in [(0, 123.0), (1, 321.0)] {
+        let sort = format!("array_var a\narray_var b\narray_var x\narray_var y\nlet a := Ar_List 3, 1, 2\nlet b := Ar_CustomSort a, ({{x, y}} => x[0] < y[0]), {reverse}\nlet TestGlobal := b[0] * 100 + b[1] * 10 + b[2]");
+        assert_eq!(global_after(&f, &sort), expected);
+    }
+    let visit = "array_var a\narray_var it\nlet a := Ar_List 1, 2, 3\nlet TestGlobal := 0\nAr_ForEach a, (Begin Function {it}\nlet TestGlobal := TestGlobal + *it\nEnd)";
+    assert_eq!(global_after(&f, visit), 6.0);
     assert_eq!(global_after(&f, src), 30.0);
 }
 
@@ -4374,15 +4382,39 @@ fn set_event_handler_and_alt_deduplicate_identical_registrations() {
 }
 
 #[test]
+fn plugin_queries_match_filenames_without_regard_to_case() {
+    use fnv_script::vm::XVal;
+    let f = udf_fixture();
+    let mut g = game(&f);
+    let mut query = |expr: &str| g.run_query(&format!("Begin Function {{}}\nSetFunctionValue ({expr})\nEnd\n"), Default::default()).unwrap();
+    assert_eq!(query("IsModLoaded \"uDF.ESM\""), XVal::Num(1.0));
+    assert_eq!(query("GetModIndex \"uDF.ESM\""), XVal::Num(0.0));
+    assert_eq!(query("IsModLoaded \"Missing.esp\""), XVal::Num(0.0));
+    assert_eq!(query("GetModIndex \"Missing.esp\""), XVal::Num(255.0));
+}
+
+#[test]
 fn get_game_loaded_and_restarted_are_true_once_per_script() {
     // [documented: GetGameLoaded; GetGameRestarted] once per script after a load / per
     // session; a session's SetEventHandler registrations carry over a load.
     let f = udf_fixture();
     let mut g = game(&f);
+    use fnv_script::vm::XVal;
+    let flags = |g: &mut fnv_game::Game, script: &str| {
+        g.run_query(&format!("Begin Function {{}}\nSetFunctionValue (Call {script})\nEnd\n"), Default::default()).unwrap()
+    };
+    for script in ["TestFlagsA", "TestFlagsB"] {
+        assert_eq!(flags(&mut g, script), XVal::Num(11.0));
+        assert_eq!(flags(&mut g, script), XVal::Num(0.0));
+    }
     g.run_source("SetEventHandler \"NVFTestEvent\" TestSet", Default::default()).unwrap();
     let session = g.take_session();
     let mut g2 = game(&f);
     g2.put_session(session);
+    for script in ["TestFlagsA", "TestFlagsB"] {
+        assert_eq!(flags(&mut g2, script), XVal::Num(1.0), "only GetGameLoaded resets on load");
+        assert_eq!(flags(&mut g2, script), XVal::Num(0.0));
+    }
     g2.run_source("DispatchEventAlt \"NVFTestEvent\" 3", Default::default()).unwrap();
     assert_eq!(g2.world.global(FormId(0x0000_0800)).unwrap(), 3.0, "the handler lasted for the session");
 }
@@ -4704,7 +4736,7 @@ fn message_ex_box_ex_and_debug_print() {
     // Task D4 [documented: MessageEx; MessageBoxEx; DebugPrint; SetDebugMode].
     let f = udf_fixture();
     let mut g = game(&f);
-    g.run_source("MessageEx \"n %g\", 3\nMessageBoxEx \"Pick|Ok|Cancel\"\nDebugPrint \"hidden\"\nSetDebugMode 1\nDebugPrint \"shown\"", Default::default()).expect("compiles");
+    g.run_source("MessageEx \"n %g\", 3\nMessageBoxEx \"Pick|Ok|Cancel\"\nDebugPrint \"hidden\"\nPrintDebug \"off\"\nSetDebugMode 1\nDebugPrint \"shown\"\nPrintDebug \"on\"\nPrintD \"alias\"", Default::default()).expect("compiles");
     let shown: Vec<(Option<String>, Vec<String>)> = g.events.iter().filter_map(|e| match &e.kind {
         EventKind::MessageShown { text, buttons, .. } => Some((text.clone(), buttons.clone())),
         _ => None,
@@ -4715,7 +4747,7 @@ fn message_ex_box_ex_and_debug_print() {
         EventKind::ScriptPrint { text, .. } => Some(text.as_str()),
         _ => None,
     }).collect();
-    assert_eq!(printed, ["shown"]);
+    assert_eq!(printed, ["shown", "on", "alias"]);
 }
 
 #[test]
@@ -6033,6 +6065,7 @@ fn jip_batch_four_reads_the_game_state() {
     q(&mut g, "SetGlobalRef TestRefGlobal TestClass");
     assert_eq!(n(&mut g, "GetGlobalRef TestRefGlobal"), XVal::Ref(0x0000_0A01));
     // The form is the global's own value: its float's bits are the form ID [observed: jip4].
+    assert_eq!(n(&mut g, "GetGlobalVariable TestRefGlobal"), XVal::Num(f64::from(f32::from_bits(0x0000_0A01))));
     assert_eq!(n(&mut g, "GetGlobalValue TestRefGlobal"), XVal::Num(f64::from(f32::from_bits(0x0000_0A01))));
     q(&mut g, "PlayerREF.SetGlobalRef TestRefGlobal");
     assert_eq!(n(&mut g, "GetGlobalRef TestRefGlobal"), XVal::Ref(FormId::PLAYER_REF.0), "the calling reference");
