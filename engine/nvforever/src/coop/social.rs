@@ -359,6 +359,9 @@ pub(super) fn host_rules(open: Open) -> Actions {
     a.register(game::PARTY, Rate { burst: 16.0, per_sec: 8.0 }, Box::new(Party));
     // The co-op matches' asks (`super::matches`).
     super::matches::register(&mut a);
+    // [design: the guest's own Pip-Boy station on a change and every few seconds, its heard
+    // stations every few seconds; the clock and the lines are the host's only.]
+    a.register(game::AUDIO, Rate { burst: 8.0, per_sec: 2.0 }, Box::new(Audio));
     a
 }
 
@@ -564,6 +567,17 @@ mod tests {
             assert_eq!(ok(make(nonce, 0x100, 21_476, PRICE_MAX)), refused, "just over it");
             assert_eq!(ok(make(nonce, 0x9999, 3, 40)), refused, "not an item");
         }
+    }
+
+    #[test]
+    fn the_host_has_a_rule_for_a_guests_audio_messages() {
+        let acts = host_rules(Open::default());
+        let now = Instant::now();
+        let no = Verdict::Drop(Reason::Rule("audio: not a guest's station message"));
+        // The game byte is registered (an unregistered one is dropped as of no known game), and
+        // the rule refuses a blob that is not one of a guest's own messages.
+        assert_eq!(check(&acts, 1, game::AUDIO, 0, vec![0xEE; 3], now), no);
+        assert_eq!(check(&acts, 1, game::AUDIO, 5, vec![], now), no, "only table 0");
     }
 
     #[test]
