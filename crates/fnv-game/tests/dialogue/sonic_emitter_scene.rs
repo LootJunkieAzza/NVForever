@@ -12,7 +12,7 @@
 //!   hand-over chain, the other two borrow that same line through INFC;
 //! - the hand-over chain is a run of follow-ups whose speakers alternate (ANAM), every
 //!   line said through Dr. Klein (GetIsID on him), and the item comes in the end script of
-//!   its last line (here: TestOut 15 stands in for the AddItemHealthPercent call).
+//!   its last line (here: TestOut 15 stands in for the item call).
 //!
 //! What the original does with each step is observer check 8178-think-tank-emitter.
 
@@ -52,18 +52,18 @@ fn said(id: u32, speaker: u32, text: &'static str) -> L {
 /// The plugin with the hand-over path; `scene` changes the scene's opening line for the
 /// variants, and with `lead_in` another line (`X_LEAD_IN`) names it as its follow-up.
 fn emitter_fixture(lead_in: bool, scene: impl FnOnce(&mut L)) -> Fixture {
-    let help = topic(T_HELP, "EmitterHelp", "I'll help.", topic_type::TOPIC, 0, 50.0, vec![L {
+    let help = topic(T_HELP, "EmitterHelp", "Agree.", topic_type::TOPIC, 0, 50.0, vec![L {
         choices: vec![T_CLOSE],
         end: None,
         end_raw: Some(unit(0, &set(var(b'G', 1), ex(&[a("10")])), &[], &[G_GATE])),
         ..said(H_HELP, KLEIN, "Splendid.")
     }]);
     let close = topic_sharing(
-        T_CLOSE, "EmitterClose", "Guess I better get walking, then.", topic_type::TOPIC, 0, 50.0,
+        T_CLOSE, "EmitterClose", "Close.", topic_type::TOPIC, 0, 50.0,
         &[(QA, X_EARLY, 0), (QA, X_SCENE, 1), (QA, X_FALLBACK, 2)],
         vec![],
     );
-    let mut opener = L { flags: info_flag::SAY_ONCE, follow: vec![X_SCENE_LAST], ..said(X_SCENE, OTHER, "Wait! The emitter!") };
+    let mut opener = L { flags: info_flag::SAY_ONCE, follow: vec![X_SCENE_LAST], ..said(X_SCENE, OTHER, "Scene opens.") };
     scene(&mut opener);
     let scene_topic = topic(T_SCENE, "EmitterScene", "", topic_type::TOPIC, 0, 50.0, vec![
         opener,
@@ -71,7 +71,7 @@ fn emitter_fixture(lead_in: bool, scene: impl FnOnce(&mut L)) -> Fixture {
     ]);
     let hub = topic(T_HUB, "EmitterHub", "", topic_type::TOPIC, 0, 50.0, vec![
         L { conds: [through_klein(), vec![gate(LT, 10.0)]].concat(), ..said(X_EARLY, KLEIN, "Not yet.") },
-        said(X_FALLBACK, KLEIN, "FINE. SO... YES."),
+        said(X_FALLBACK, KLEIN, "Fallback."),
     ]
     .into_iter()
     .chain(lead_in.then(|| L { follow: vec![X_SCENE], ..said(X_LEAD_IN, KLEIN, "Elsewhere.") }))

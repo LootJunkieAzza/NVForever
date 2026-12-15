@@ -10,13 +10,12 @@ Spec: #8178 (player report R-7Z7TEHEQ); [dialogue.md](../../spec-notes/dialogue.
 
 The path, from the issue's decode of OldWorldBlues.esm [documented: #8178, fnvtool script
 decompile / esm decode]: agreeing to help (Topic031, INFO 0x0101355E) → its follow-up
-0x0101131D (Topic000/001/008) → through 0x01014330 the closing choices ("Guess I better get
-walking, then.", 0x01014328; "Can you please hurry?", 0x01014323), which have no line of
+0x0101131D (Topic000/001/008) → through 0x01014330 the closing choices (0x01014328 and
+0x01014323), which have no line of
 their own and share [0x0101356E, 0x010153F9, 0x01013559] → 0x010153F9 (Say Once, another
 member through ANAM) opens the scene → its last line 0x010153FC offers 0x010153E8,
-0x010153E6, 0x010153E7 → the 15-line follow-up chain 0x010153FD … 0x0101540B, whose end
-script gives NVDLC03WeapSonicGunRevelation (AddItemHealthPercent 1 0.80) and 150
-AmmoSmallEnergyCell.
+0x010153E6, 0x010153E7 → the 15-line follow-up chain 0x010153FD … 0x0101540B, whose last
+line's (0x0101540B) end script gives the player the Sonic Emitter and its ammunition.
 
 What NVForever does with that shape [observed: the synthetic copy in
 `crates/fnv-game/tests/dialogue/sonic_emitter_scene.rs`, #8178]: the closing choice says
@@ -42,8 +41,8 @@ line); check them against the data first (no game run needed):
    and no GetIsID / group condition of its own or of its quest is refused for Klein,
    `Game::fixed_speaker_refuses`), choices next to follow-ups (§3.4). `fnvtool dialogue
    talk` with Dr. Klein after Topic031 shows which line each step takes.
-4. **In the original**: after "I'll help", pick Topic000 (or 001/008) until the closing
-   choices; pick "Guess I better get walking, then."; note each speaker; when the talk
+4. **In the original**: after agreeing to help (Topic031), pick Topic000 (or 001/008) until the closing
+   choices; pick the first of them (topic 0x01014328); note each speaker; when the talk
    ends, `player.GetItemCount NVDLC03WeapSonicGunRevelation` (expect 1) and
    `GetStage NVDLC03SonicEmitterQuest` once 0x010153E3/0x010153E4 have been asked (expect
    10). Then, in a second run, leave the talk with Tab where it allows (at 0x0101131D's
