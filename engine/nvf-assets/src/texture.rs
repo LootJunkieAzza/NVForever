@@ -1108,7 +1108,10 @@ fn load_levels(
             times.read += read_from.elapsed();
             drop(read_span);
             let _decode_span = bevy::log::info_span!("texture::decode").entered();
-            let bytes = read.ok_or_else(|| "not in any archive".to_string())?;
+            let bytes = read.ok_or_else(|| {
+                crate::data::note_absent(data, file);
+                "not in any archive".to_string()
+            })?;
             let decode_from = std::time::Instant::now();
             let decoded = decode(&bytes, cube, usage, bc_supported, out);
             times.decode += decode_from.elapsed();
