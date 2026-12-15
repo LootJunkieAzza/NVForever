@@ -212,6 +212,13 @@ pub(crate) fn sync_quantity_select_short_keys(setting: Option<Res<QuantitySelect
 
 pub struct MenuPlugin;
 
+/// Ordering points in the menu chain for systems that handle container opens.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ContainerOpenSet {
+    Requests,
+    Build,
+}
+
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
         barter_touch::install(app);
@@ -237,8 +244,8 @@ impl Plugin for MenuPlugin {
                     test_aid::run_drops,
                     test_aid::run_barter,
                     scripts_open_barter,
-                    scripts_open_teammate_containers,
-                    open_menus,
+                    scripts_open_teammate_containers.in_set(ContainerOpenSet::Requests),
+                    open_menus.in_set(ContainerOpenSet::Build),
                     sync_quantity_select_short_keys,
                     keep_menu_state,
                     sync_cards,

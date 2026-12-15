@@ -528,6 +528,8 @@ pub(super) fn guest_checkout(
     }
 }
 
+/// Runs before the container menu is built so the player list shows the returned gear.
+///
 /// A strip container opened in this game (the Hidden Valley footlocker, as the player loots
 /// its gear from it in the base game): what it holds of this player's own comes back (a guest
 /// stripped with the host, or a solo load that kept the strip, `NotGuestBack::Weapons`); on

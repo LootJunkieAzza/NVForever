@@ -623,7 +623,7 @@ impl Plugin for CoopPlugin {
                     replication::replicate,
                     follow_looks,
                     follow_npcs,
-                    (leash, rejoin::rejoin_host, syncing::syncing, games::sync_extra_games, games::sync_lobby_settings, checkpoint::guest_checkout, checkpoint::guest_door, checkpoint::strip_opened).chain(),
+                    (leash, rejoin::rejoin_host, syncing::syncing, games::sync_extra_games, games::sync_lobby_settings, checkpoint::guest_checkout, checkpoint::guest_door).chain(),
                     scene::share_scene,
                     downed,
                     revive::bodies,
@@ -631,6 +631,13 @@ impl Plugin for CoopPlugin {
                 )
                     .chain()
                     .after(nvf_play::PlaySet::Physics),
+            )
+            .add_systems(
+                Update,
+                checkpoint::strip_opened
+                    .in_set(nvf_play::PlaySet::Ui)
+                    .after(nvf_play::menu::ContainerOpenSet::Requests)
+                    .before(nvf_play::menu::ContainerOpenSet::Build),
             )
             .add_systems(Update, hold_joining_world.before(nvf_play::PlaySet::Scripts))
             .add_systems(Update, hold_from_peers.before(nvf_play::PlaySet::Input))
