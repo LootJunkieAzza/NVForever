@@ -1677,11 +1677,23 @@ impl Game<'_> {
         !self.is_dead(actor) && !out && !self.ai_off(actor) && !self.is_fixture(actor) && !self.combat_disabled(actor)
     }
 
+    /// Whether `actor`'s fight can reach the player: it stands in the loaded area of the
+    /// player's space, as [`Game::player_in_combat`] counts a pursuit. A persistent actor
+    /// left in Combat with the player across the map, or one in no cell (a StartCombat
+    /// order not measured since, which [`Awareness::lose_unmeasured`] keeps), fights
+    /// nobody the player can meet [design: #8268, a Powder Ganger 50,000 units off "in no
+    /// cell" held the sneak word on `[COMBAT]` at Black Mountain].
+    fn fight_reaches_player(&self, actor: FormId) -> bool {
+        self.present_in_loaded_space(actor, self.space_of(FormId::PLAYER_REF))
+    }
+
     /// Whether `actor` fights the player: in Combat with the player as its combat target,
-    /// and taking part (`Game::takes_part_against_player`). The sneak word's `[DANGER]`.
+    /// taking part (`Game::takes_part_against_player`), and where its fight can reach the
+    /// player (`Game::fight_reaches_player`). The sneak word's `[DANGER]`.
     pub fn fights_player(&self, actor: FormId) -> bool {
         self.awareness.get(actor).is_some_and(|a| a.state == State::Combat && a.combat_target().is_some_and(|(t, _)| t == FormId::PLAYER_REF))
             && self.takes_part_against_player(actor)
+            && self.fight_reaches_player(actor)
     }
 
     /// Whether `actor` searches for the player: Alert or Lost with the player on its
@@ -1702,11 +1714,13 @@ impl Game<'_> {
 
     /// Whether `actor` hunts the player as the level-up gate counts it
     /// (`crate::experience::hunters`): in Combat with the player on its target or alert
-    /// list and taking part, or searching for the player ([`Game::searches_for_player`]).
+    /// list, taking part and where its fight can reach the player (as
+    /// [`Game::fights_player`], #8268), or searching for the player
+    /// ([`Game::searches_for_player`]).
     pub fn hunts_player(&self, actor: FormId) -> bool {
         let Some(a) = self.awareness.get(actor) else { return false };
         match a.state {
-            State::Combat => a.hunts(FormId::PLAYER_REF) && self.takes_part_against_player(actor),
+            State::Combat => a.hunts(FormId::PLAYER_REF) && self.takes_part_against_player(actor) && self.fight_reaches_player(actor),
             State::Alert | State::Lost => self.searches_for_player(actor),
             State::Normal => false,
         }
