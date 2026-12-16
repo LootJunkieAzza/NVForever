@@ -836,6 +836,18 @@ pub fn step_cursor(p: &Puzzle, cursor: usize, dx: i32, dy: i32) -> usize {
 /// How long the granted screen stays with the Faster Hacking tweak [design: docs/design/tweaks.md].
 const FAST_GRANTED_SECONDS: f32 = 0.5;
 
+/// What Escape (the controller's B, mapped to Escape by `crate::pad::IN_MENUS`) does on a
+/// page: back to the previous page from an open terminal entry, out of the terminal from its
+/// home page or the hacking game. The keyboard's Tab and Backspace already send Back; this
+/// makes Escape follow the same step-back rule [hypothesis: the player's report in #8304,
+/// the original's B not yet checked; as the dialogue menu's B leaves as Tab does, #1657].
+fn escape_action(page: &Page) -> TerminalInput {
+    match page {
+        Page::Menu(m) if m.note.is_some() => TerminalInput::Back,
+        _ => TerminalInput::Exit,
+    }
+}
+
 fn keys(keys: crate::pad::ActionButtons<KeyCode>, screen: Res<TerminalScreen>, mut out: MessageWriter<TerminalInput>, mut touch: Option<ResMut<touch::TouchState>>, tweaks: Option<Res<crate::tweaks::TweakSettings>>) {
     let keys = keys.snapshot();
     use KeyCode::*;
@@ -850,7 +862,11 @@ fn keys(keys: crate::pad::ActionButtons<KeyCode>, screen: Res<TerminalScreen>, m
     // The player's tweak: Tab closes the terminal from any page (Backspace still goes
     // back) [design: docs/design/tweaks.md].
     let tab_closes = tweaks.as_ref().is_some_and(|t| t.tab_closes_terminals);
-    if keys.just_pressed(Escape) || (tab_closes && keys.just_pressed(Tab)) {
+    if keys.just_pressed(Escape) {
+        send(escape_action(&s.page));
+        return;
+    }
+    if tab_closes && keys.just_pressed(Tab) {
         send(TerminalInput::Exit);
         return;
     }
@@ -1713,5 +1729,20 @@ mod tests {
         assert_eq!(stats.hover_sounds, sounds);
         assert_eq!(stats.hover_points, stats.hover_sounds + stats.hover_suppressed);
         assert!(stats.hover_sounds >= 1 && stats.hover_suppressed >= 1);
+    }
+
+    /// #8304: Escape (the controller's B) steps back from an open terminal entry and leaves
+    /// the terminal from its home page; the hacking game and the lockout screen leave.
+    #[test]
+    fn escape_steps_back_from_an_entry_and_leaves_from_the_home_page() {
+        let menu = |note| Page::Menu(MenuView {
+            terminal: FormId(1), parents: vec![], items: vec![], labels: vec![],
+            selected: 0, hidden: true, result: String::new(), note, scroll: 0,
+            server: 0, welcome: String::new(),
+        });
+        assert_eq!(escape_action(&menu(Some(FormId(2)))), TerminalInput::Back, "an open entry steps back");
+        assert_eq!(escape_action(&menu(None)), TerminalInput::Exit, "the home page leaves");
+        assert_eq!(escape_action(&Page::Hacking(Hacking::new(puzzle(), 0))), TerminalInput::Exit, "the hacking game leaves");
+        assert_eq!(escape_action(&Page::LockedOut([const { String::new() }; 2])), TerminalInput::Exit, "the lockout screen leaves");
     }
 }
