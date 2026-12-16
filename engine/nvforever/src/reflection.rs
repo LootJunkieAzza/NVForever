@@ -475,6 +475,13 @@ type PlacedWater<'w, 's> = Query<
     (With<MeshMaterial3d<WaterMaterial>>, Without<ReflectionCamera>),
 >;
 
+/// Whether the camera is under water, and the other cameras (a 3D scope's lens, a picture
+/// in picture) with their render layers: whether one draws water.
+type SubmergedViewers<'w, 's> = (
+    Option<Res<'w, crate::underwater::CameraSubmerged>>,
+    Query<'w, 's, (&'static Camera, Option<&'static RenderLayers>), (Without<ReflectionCamera>, Without<crate::fly::FlyCam>)>,
+);
+
 /// What put water on screen (module notes, "Only when water is seen").
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum SeenWater {
@@ -706,10 +713,7 @@ fn update_reflection(
     pixels: ResMut<WaterPixels>,
     gate: ResMut<ReflectionGate>,
     // The other cameras (a 3D scope's lens, a picture in picture): whether one draws water.
-    submerged_viewers: (
-        Option<Res<crate::underwater::CameraSubmerged>>,
-        Query<(&Camera, Option<&RenderLayers>), (Without<ReflectionCamera>, Without<crate::fly::FlyCam>)>,
-    ),
+    submerged_viewers: SubmergedViewers,
 ) {
     update_reflection_with_readback(
         world,
@@ -753,10 +757,7 @@ fn update_reflection_with_readback(
     mut pixels: ResMut<WaterPixels>,
     mut gate: ResMut<ReflectionGate>,
     // The other cameras (a 3D scope's lens, a picture in picture): whether one draws water.
-    (submerged, viewers): (
-        Option<Res<crate::underwater::CameraSubmerged>>,
-        Query<(&Camera, Option<&RenderLayers>), (Without<ReflectionCamera>, Without<crate::fly::FlyCam>)>,
-    ),
+    (submerged, viewers): SubmergedViewers,
     readback_written_by_shader: bool,
 ) {
     let Ok((mut camera, mut t, mut gt, mut proj, mut fog)) = refl.single_mut() else { return };
@@ -1673,10 +1674,7 @@ mod tests {
                  probe: ResMut<WaterProbe>,
                  pixels: ResMut<WaterPixels>,
                  gate: ResMut<ReflectionGate>,
-                 submerged_viewers: (
-                    Option<Res<crate::underwater::CameraSubmerged>>,
-                    Query<(&Camera, Option<&RenderLayers>), (Without<ReflectionCamera>, Without<crate::fly::FlyCam>)>,
-                )| {
+                 submerged_viewers: SubmergedViewers| {
                     update_reflection_with_readback(
                         world,
                         streamer,
