@@ -3,6 +3,7 @@
 use super::Reader;
 
 pub(super) const VOICE: u32 = 32;
+pub(super) const RADIO_SYNC: u32 = 5744;
 /// The host's restart for a load (#5908): an empty [`super::Msg::Restarting`] on the lane.
 /// A guest without it is never told, and finds the host lost as before.
 pub(super) const RESTART: u32 = 5908;
@@ -97,6 +98,10 @@ impl Offer {
 
     pub(crate) fn without(&mut self, id: u32) {
         self.features.retain(|f| f.id != id);
+    }
+
+    pub(crate) fn without_radio_sync(&mut self) {
+        self.features.retain(|f| f.id != RADIO_SYNC);
     }
 
     pub(crate) fn without_item_use(&mut self) {
