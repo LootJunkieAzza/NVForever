@@ -86,11 +86,10 @@ pub(super) fn rejoin_host(
         trip.done = false;
         trip.waiting_since = None;
         coop.join_trip = false;
-        coop.progress.places.reply = None;
-        coop.progress.places.answered = false;
+        coop.progress.places.reset_guest();
         return;
     }
-    if trip.done {
+    if trip.done && !coop.progress.places.first_trip() {
         return;
     }
     coop.join_trip = true;
@@ -105,7 +104,8 @@ pub(super) fn rejoin_host(
     let Some(host) = coop.host else { return };
     // A guest that shares quest progress asks the host where its character was: the host's
     // answer comes with the join choice, so it is waited for a moment (`super::places`).
-    let use_place = !rejoin && coop.link.as_ref().is_some_and(|link| link.guest_place_selected());
+    let eligible = !rejoin && coop.link.as_ref().is_some_and(|link| link.guest_place_selected());
+    let use_place = coop.progress.places.first_trip() && eligible;
     if use_place && progress.as_deref().is_some_and(|p| p.joint_on == Some(true)) && !coop.progress.places.answered {
         let since = *trip.waiting_since.get_or_insert(now);
         if now - since < super::places::SPAWN_WAIT {
@@ -114,13 +114,13 @@ pub(super) fn rejoin_host(
         info!("co-op: place: no answer from the host in {} s: beside the host", super::places::SPAWN_WAIT);
     }
     trip.done = true;
+    trip.waiting_since = None;
+    let reply = coop.progress.places.finish_trip(eligible);
     coop.join_trip = false;
     let mine = loc.as_deref().map(place_of).zip(player.as_deref().map(|p| p.feet));
     // Where the host's save kept this character, else beside the host, each guest its own
     // place (`scene::beside_slot`).
     let slot = coop.link.as_ref().and_then(|l| l.id()).unwrap_or(1);
-    // (After everyone was down, the whole party goes back beside the host.)
-    let reply = coop.progress.places.reply.filter(|_| use_place);
     let (place, feet, yaw, saved) = super::places::target(reply, host.place, host.feet, host.yaw, slot);
     if !rejoin && already_near(mine, place, if saved { feet } else { host.feet }) {
         if saved {

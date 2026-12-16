@@ -60,6 +60,8 @@ pub(super) struct Places {
     /// one came at all.
     pub(super) reply: Option<Reply>,
     pub(super) answered: bool,
+    /// [design] Loading a save on the host keeps the guest in the same lobby.
+    joined: bool,
 }
 
 struct Follow {
@@ -75,6 +77,23 @@ struct Follow {
 }
 
 impl Places {
+    pub(super) fn reset_guest(&mut self) {
+        self.joined = false;
+        self.reply = None;
+        self.answered = false;
+    }
+
+    pub(super) fn first_trip(&self) -> bool {
+        !self.joined
+    }
+
+    /// [design] Only the first trip can use a saved place, even if another answer comes.
+    pub(super) fn finish_trip(&mut self, eligible: bool) -> Option<Reply> {
+        let use_place = self.first_trip() && eligible;
+        self.joined = true;
+        self.reply.take().filter(|_| use_place)
+    }
+
     /// The host: guest `id`'s connection started again (a new Hello in its slot: its game
     /// was started again, or it lost what was on the way). Its place is not recorded again
     /// until it stands where it is kept, or its join choice is answered.
@@ -531,6 +550,24 @@ mod tests {
         let out = host_step(&mut pl, &mut saved, &[seen(3, STRIP, 0.0)], None, &ok, 41.0);
         assert_eq!(out, vec![(3, spawn_of(None))]);
         assert!(saved.get(0).is_none());
+    }
+
+    #[test]
+    fn only_the_first_trip_in_each_lobby_uses_the_saved_place() {
+        let mut places = Places::default();
+        let reply = Reply { place: HOUSE, feet: [1.0, 2.0, 3.0], yaw: 0.5 };
+        let trip = |places: &mut Places| {
+            places.reply = Some(reply);
+            places.answered = true;
+            let answer = places.finish_trip(true);
+            assert_eq!(places.reply, None);
+            target(answer, STRIP, [0.0; 3], 0.0, 1)
+        };
+        assert_eq!(trip(&mut places), (HOUSE, reply.feet, reply.yaw, true));
+        assert_eq!(trip(&mut places), target(None, STRIP, [0.0; 3], 0.0, 1));
+        places.reset_guest();
+        assert!(!places.answered);
+        assert_eq!(trip(&mut places), (HOUSE, reply.feet, reply.yaw, true));
     }
 
     #[test]

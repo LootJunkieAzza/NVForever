@@ -1085,6 +1085,7 @@ impl Coop {
             match Link::new(Session::join_on(Box::new(transport), Box::new(secret), &[addr], 0, &self.name, net::new_token())) {
                 Ok(link) => {
                     info!("co-op: joining the lobby on this PC at {addr} (split screen)");
+                    self.progress.places.reset_guest();
                     self.link = Some(link);
                     self.control = None;
                     self.joining = Joining::Finding;
@@ -1098,6 +1099,7 @@ impl Coop {
         match connect::guest_link(at, &self.name, &self.join_password) {
             Ok((link, control)) => {
                 self.joined_code = Some(at.to_string());
+                self.progress.places.reset_guest();
                 self.link = Some(link);
                 self.control = Some(control);
                 self.joining = Joining::Finding;

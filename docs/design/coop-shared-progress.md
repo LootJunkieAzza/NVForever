@@ -172,6 +172,8 @@ cell, the feet and the heading, by the character's ID (§3.2).
   shares progress, then goes to the saved place; with no place, no answer, sharing off, or
   after everyone was down (the party goes back beside the host), it goes beside the host as
   before. A guest already within 1000 units of its saved place stays.
+  Only the first trip into a lobby can use the saved place, and later trips in the same
+  session go beside the host, including after the host loads a save.
 - **Edge cases.**
 
 | Case | Result |
