@@ -70,7 +70,8 @@ struct AirUniform {
     // x: 1 when the map is valid for the current light (else T is 1); y: the dot of its light
     // with the current one; z: its texel size (world units); w: its side (texels).
     terrain: vec4<f32>,
-    // xyz: the light the map was computed for (towards the light); w unused.
+    // xyz: the light the map was computed for (towards the light); w: the map's height
+    // baseline base_y, subtracted from P.y (#8249).
     terrain_light: vec4<f32>,
     // The Cloud shadows image: world xz to uv, xy scale, zw offset (uv = hit.xz x scale +
     // offset, the sampler repeats).
@@ -218,7 +219,7 @@ fn air_terrain(P: vec3<f32>, L: vec3<f32>) -> f32 {
     if air.terrain.x < 0.5 {
         return 1.0;
     }
-    return nvf_terrain_map_visibility(terrain_map, air.terrain_uv, air.terrain.z, air.terrain.w, P, L);
+    return nvf_terrain_map_visibility(terrain_map, air.terrain_uv, air.terrain.z, air.terrain.w, air.terrain_light.w, P, L);
 }
 
 // K from the Cloud shadows image: the share of the light the flat layers let through to P, the

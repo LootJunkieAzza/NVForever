@@ -33,6 +33,8 @@ struct NvfSunVisibility {
     // x, y: the far map's uv offset (mask bit 64; 0 without it); z: the map's texel size
     // (world units); w: its side (texels).
     terrain: vec4<f32>,
+    // x: near map's height baseline base_y (world units); y: far map's base_y; zw unused.
+    terrain_base: vec4<f32>,
     // x: feature mask (1 cloud, 2 terrain, 4 cloud from the light volume, 8 the volume alone:
     // no weather layers where it has no data, 16 / 32 the debug views of the reader's covered share
     // / depth over 8 in place of K, 64 the far terrain map); y: debug view (0 off, 1 cloud K,
@@ -50,11 +52,10 @@ struct NvfSunVisibility {
 @group(0) @binding(39) var<uniform> nvf_sun: NvfSunVisibility;
 // Cloud transmittance (R: 1 clear, 0 opaque), repeat-wrapped by the sampler.
 @group(0) @binding(40) var nvf_cloud_texture: texture_2d<f32>;
-// Terrain shadow-height map (#2671, terrain_shadows.rs): Rgba32Float, R the shadow height
-// S, G the caster's horizontal distance, B the ground's relief around the texel (world
-// units). Unfilterable: read with textureLoad only, never with the sampler. With the far map
-// (mask bit 64, docs/design/far-shadows.md) rows side..2*side hold it: R S_out, G its caster's
-// distance, B the relief, A S_all.
+// Terrain shadow-height map (#2671, terrain_shadows.rs): Rgba16Float, R the relative shadow
+// height (S - base_y), G the caster's horizontal distance / 32, B the ground's relief around
+// the texel (world units), A near ground height (H - base_y) or far S_all - base_y. Read with
+// textureLoad only (filter comparisons, never S).
 @group(0) @binding(41) var nvf_terrain_texture: texture_2d<f32>;
 @group(0) @binding(42) var nvf_sun_visibility_sampler: sampler;
 // The light volume's near and far front sets (R16Float arrays: the optical depth toward the
@@ -149,14 +150,14 @@ fn nvf_terrain_visibility(P: vec3<f32>, L: vec3<f32>) -> f32 {
         return 1.0;
     }
     let tan_e = nvf_terrain_tan(L);
-    let near_t = nvf_terrain_map_near(nvf_terrain_texture, nvf_sun.terrain_uv, nvf_sun.terrain.z, nvf_sun.terrain.w, P, tan_e);
+    let near_t = nvf_terrain_map_near(nvf_terrain_texture, nvf_sun.terrain_uv, nvf_sun.terrain.z, nvf_sun.terrain.w, nvf_sun.terrain_base.x, P, tan_e);
     if (nvf_sun.mode.x & 64u) == 0u {
         return mix(1.0, near_t.x, near_t.y);
     }
     if near_t.y >= 1.0 && near_t.x <= 0.0 {
         return 0.0;
     }
-    let far_t = nvf_terrain_map_far(nvf_terrain_texture, nvf_sun.terrain_uv, nvf_sun.terrain.xy, nvf_sun.terrain.z, nvf_sun.terrain.w, P, near_t.y, tan_e);
+    let far_t = nvf_terrain_map_far(nvf_terrain_texture, nvf_sun.terrain_uv, nvf_sun.terrain.xy, nvf_sun.terrain.z, nvf_sun.terrain.w, nvf_sun.terrain_base.y, P, near_t.y, tan_e);
     return mix(far_t.x, min(near_t.x, far_t.y), near_t.y);
 }
 
