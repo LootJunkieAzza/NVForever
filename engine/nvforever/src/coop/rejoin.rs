@@ -120,6 +120,8 @@ pub(super) fn rejoin_host(
     if again_after_load(&mut coop.trip_again) {
         info!("co-op: the host loaded a save: going beside the host again once it has settled");
         trip.done = false;
+        trip.going = None;
+        coop.placed = false;
     }
     if trip.done {
         // The trip under way: in its place once its loading screen is down (its states say
