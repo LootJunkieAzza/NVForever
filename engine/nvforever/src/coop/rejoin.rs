@@ -19,8 +19,14 @@
 //! as this game is kept as the guest's own, the host is heard, and the host has stood in
 //! its place for [`HOST_SETTLED`] seconds (its own reload's loading screen is over).
 //!
+//! **After the host loads a save** (#5908): the host's game starts again, says so to its
+//! guests and hosts the same lobby in its new run (`super::connect::hand_over`); a guest
+//! the new run welcomes back is taken beside the host once more, under the syncing screen,
+//! wherever the save put the host (`Coop::host_event` sets it).
+//!
 //! Log: `co-op: joined: beside the host at …`, `co-op: joined: already beside the host`,
-//! `co-op: back after everyone was down: beside the host at …`.
+//! `co-op: back after everyone was down: beside the host at …`, `co-op: the host loaded a
+//! save: going beside the host again once it has settled`.
 
 use super::{at_main_menu, place_of, scene, Coop};
 use bevy::prelude::*;
@@ -51,6 +57,12 @@ const PLACED_BY: f32 = 60.0;
 /// show none); at the latest [`PLACED_BY`] after it was asked for (`waited`).
 fn placed(loading: bool, seen_loading: bool, there: bool, waited: f32) -> bool {
     (!loading && (seen_loading || there)) || waited >= PLACED_BY
+}
+
+/// Whether the trip beside the host goes again: the host's new run welcomed this guest back
+/// after a load (taken, so once).
+fn again_after_load(flag: &mut bool) -> bool {
+    std::mem::take(flag)
 }
 
 /// Whether a guest at `mine` (its place and feet) is beside the host already (pure).
@@ -102,6 +114,12 @@ pub(super) fn rejoin_host(
             coop.placed = false;
         }
         return;
+    }
+    // Welcomed back by the host's new run after it loaded a save (`Coop::host_event`): the
+    // save may have put the host anywhere, so the trip goes again (#5908).
+    if again_after_load(&mut coop.trip_again) {
+        info!("co-op: the host loaded a save: going beside the host again once it has settled");
+        trip.done = false;
     }
     if trip.done {
         // The trip under way: in its place once its loading screen is down (its states say
@@ -184,6 +202,15 @@ mod tests {
         assert!(!ready(true, true, false, true, Some(0.0), 10.0));
         assert!(!ready(true, true, true, false, Some(0.0), 10.0));
         assert!(!ready(false, true, false, false, Some(0.0), 10.0));
+    }
+
+    /// A host's load (#5908): the trip goes once more when the new run welcomed the guest
+    /// back, and only once.
+    #[test]
+    fn a_hosts_load_sends_the_guest_beside_it_again_once() {
+        let mut flag = true;
+        assert!(again_after_load(&mut flag));
+        assert!(!flag && !again_after_load(&mut flag));
     }
 
     #[test]
