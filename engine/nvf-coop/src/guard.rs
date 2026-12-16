@@ -628,6 +628,8 @@ fn bounded(ok: bool) -> Result<Option<LastState>, Reason> {
 const KNOWN_MORE: u8 = more_flag::SWIMMING | more_flag::COMBAT | more_flag::NO_TRAVEL | more_flag::IN_MENU | more_flag::MELTDOWN | more_flag::LOADING | more_flag::BLOCKING | more_flag::JOINING;
 
 /// Finite, within the world, the angles wrapped, the worn list within its bound.
+// All eight `more` bits are assigned now. Keep the unknown-bit check in case a bit is freed.
+#[allow(clippy::bad_bit_mask)]
 fn state_bounds(s: &mut PlayerState) -> Result<(), Reason> {
     if !s.feet.iter().chain([&s.yaw, &s.pitch, &s.emote.t]).all(|v| v.is_finite()) {
         return Err(Reason::Bounds);
