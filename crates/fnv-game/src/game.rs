@@ -1176,6 +1176,11 @@ pub struct PlayerState {
     /// (`crate::crime::TakeBack`, #5551). Absent in older saves: none going on.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub take_backs: BTreeMap<FormId, crate::crime::TakeBack>,
+    /// Live physics collision capsule `[radius, height]` supplied by `nvf-play` when
+    /// physics is active (`None` in standalone/headless tests, which fall back to standing
+    /// `22.0 × 128.9` × `SetScale`). Not kept in saves.
+    #[serde(skip)]
+    pub live_capsule: Option<[f32; 2]>,
 }
 
 /// A jump of the clock a script made ([`Game::hour_jump`]): GameHour before the first
@@ -2315,6 +2320,9 @@ pub struct Game<'a> {
     pub arm_opponent: std::sync::OnceLock<FormId>,
     /// Party mode's state (`crate::coop_party`): empty unless the lobby has it on.
     pub party: crate::coop_party::PartyState,
+    /// Shared faction standing (`crate::coop_standing`): off unless the host's lobby has it
+    /// on. Not saved.
+    pub coop_standing: crate::coop_standing::SharedStanding,
     /// A co-op replication guest's: the host's actors hostile to the players in the
     /// host's world (fighting one or ready to attack one), which this game's compass marks
     /// hostile as its own would be; this game runs none of the scripts that turned them.
@@ -3982,6 +3990,7 @@ impl<'a> Game<'a> {
             extra_games: false,
             arm_opponent: std::sync::OnceLock::new(),
             party: Default::default(),
+            coop_standing: Default::default(),
             coop_hostile: BTreeSet::new(),
             coop_verdicts: BTreeSet::new(),
             coop_deaths_taken_back: BTreeMap::new(),
@@ -7700,6 +7709,10 @@ impl<'a> Game<'a> {
             return;
         };
         let serials = state.purge_instance(instance_id);
+        self.remove_queued_boxes(&serials);
+    }
+
+    pub(crate) fn remove_queued_boxes(&mut self, serials: &[u64]) {
         let mut removed_front = false;
         for index in (0..self.queued.len()).rev() {
             if serials.contains(&self.queued[index].serial) {
@@ -8435,6 +8448,15 @@ impl<'a> Game<'a> {
     /// its end script: the host's world is the one heard. A Goodbye greeting or a hello
     /// at this player is left alone.
     pub fn set_remote_speech(&mut self, lines: Vec<Speech>, hosts: impl Fn(FormId) -> bool) {
+        // This guest's own Party mode talk: its game says the NPC's lines itself
+        // (`Game::party_reply`); the host's world says them too for the other players
+        // (`Game::party_echo_tick`), and that copy is not heard here a second time.
+        let own_talk = match (&self.party.guest, &self.dialogue, self.party.opening) {
+            (Some(_), Some(c), _) => Some(self.talker(c.actor).0),
+            (_, _, Some((actor, _))) => Some(self.talker(actor).0),
+            _ => None,
+        };
+        let lines: Vec<Speech> = lines.into_iter().filter(|l| !(own_talk == Some(l.speaker) && l.target == Some(FormId::PLAYER_REF))).collect();
         let speaking: std::collections::HashSet<FormId> = lines.iter().map(|l| l.speaker).collect();
         let own: Vec<FormId> = self
             .speech
@@ -8522,7 +8544,7 @@ impl<'a> Game<'a> {
     }
 
     /// [`Game::cut_line`] for the first line that `which` picks.
-    fn cut_line_where(&mut self, which: impl Fn(&Speech) -> bool) {
+    pub(crate) fn cut_line_where(&mut self, which: impl Fn(&Speech) -> bool) {
         if let Some(k) = self.speech.iter().position(which) {
             if self.speech[k].goodbye_at_player() {
                 self.end_line(k);
@@ -9164,6 +9186,19 @@ impl<'a> Game<'a> {
         matches!(sig.as_ref(), Some(b"DOOR") | Some(b"ACTI") | Some(b"TACT") | Some(b"TERM"))
     }
 
+    /// A co-op guest takes the host's word that `target` is destroyed (or not): the
+    /// host's world decides it (`SetDestroyed` in a guest's quest scripts does nothing
+    /// here), and the guest's own copy of a door the host destroyed must refuse
+    /// activation as the host's does ([`Game::activation_refused`]). Returns whether
+    /// this game's state changed.
+    pub fn follow_host_destroyed(&mut self, target: FormId, destroyed: bool) -> bool {
+        if self.extra.get(&target).is_some_and(|e| e.destroyed) == destroyed {
+            return false;
+        }
+        self.extra.entry(target).or_default().destroyed = destroyed;
+        true
+    }
+
     /// `actor` activates `target`. A destroyed door or activator
     /// ([`Game::activation_refused`]) does nothing: no default action, no OnActivate.
     pub fn activate(&mut self, actor: FormId, target: FormId, mode: ActMode) -> Result<serde_json::Value, String> {
@@ -9213,6 +9248,11 @@ impl<'a> Game<'a> {
         }
         if npc_door && self.npc_door_activated(actor, target) {
             return Ok(serde_json::json!({"result": "npc door"}));
+        }
+        // Party mode: a guest's use of a story object whose box the host's world reads runs
+        // there (`crate::coop_party_menu`).
+        if mode == ActMode::Hand && actor == FormId::PLAYER_REF && self.party_routes_activation(target) {
+            return Ok(self.party_ask_activate(target));
         }
         let has_block = self.ref_script(target).and_then(|s| self.data.script(s)).is_some_and(|u| u.has_block(event::ON_ACTIVATE));
         match mode {
