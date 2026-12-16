@@ -5074,7 +5074,17 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     forward lobe (`afterglow` 0.75); with the sun high (a sine from 0.574, full from 0.906) the
     first octave's forward peak, on rays steeply up near the sun and less as the deck takes the
     sky, eases toward a shoulder above 0.75 (`overhead` 1.5). The four keys were 0 before, and 0
-    switches each off again in the developer lab below (`light=2` the fill). The sky's share grows from about 24 degrees of sun elevation
+    switches each off again in the developer lab below (`light=2` the fill). *The deck's warmth*
+    [design: chosen by eye from stills and time-lapses, 16 December 2026, #8429;
+    cloud_archetypes.rs `deck_warmth`, `deck_light`]: by day (from a sun sine of 0.18, full from
+    0.65) the cool diffuse fill through the overcast and storm deck (the march's `sky_top`) is
+    moved toward neutral at the same luminance, before the weather's grade, so the deck's
+    underside no longer reads blue under a grey weather; the sunlight, the horizon and the column's
+    shade are left alone. Its strength (1 neutral, above it a little warmer) follows the live weather
+    weights: 0.4 times the deck's share
+    eased in up to 0.60 (a broken sky, rain) plus 0.9 more as the overcast share closes from 0.64 to
+    0.97 (1.3 at most), so a weather fade eases between them. The lab's `deckwarm` fixes it (0 the cool fill as
+    before), `decklift` (0, off) lifts the same fill's brightness for comparison. The sky's share grows from about 24 degrees of sun elevation
     down [design: tuned by eye, lab g2, g4]; the light left under the thickest cloud is 0.22 with a high
     sun, 0.50 low, 0.42 at night, 0.20 in the deck [design: tuned by eye, lab c1, k3, d2, n1]. The light's
     colours come from the sky model (`physical_cloud_light`, the sun's transmittance taken at cloud height

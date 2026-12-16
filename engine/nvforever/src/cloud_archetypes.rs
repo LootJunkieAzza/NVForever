@@ -962,7 +962,8 @@ pub struct CloudArchetypeUniform {
     pub lab20: Vec4,
     /// LAB: x the high layer's form centre for the day ([`high_day_terms`]: 0 cirrocumulus cells
     /// .. 0.5 mixed cells dissolving downwind into fibres .. 1 cirrus fibres; 0 with the layer
-    /// off); y `underlight` by the storm weight ([`EdgeLab::uniform_under_light`]); zw unused (0).
+    /// off); y `underlight` by the storm weight ([`EdgeLab::uniform_under_light`]).
+    /// zw the daylight deck warmth and optional lab lift ([`deck_light`]).
     pub lab21: Vec4,
 }
 
@@ -1029,6 +1030,10 @@ pub struct CloudLab {
     /// The primary forward lobe eased toward a shoulder under a high sun ([`overhead_strength`];
     /// 0..4, shipped 1.5; 0 off).
     pub overhead: f32,
+    /// The weather sets the diffuse deck warmth unless the lab fixes it (0 restores the cool fill).
+    pub deckwarm: Option<f32>,
+    /// Optional lab brightness lift on the same fill. Off for every weather.
+    pub decklift: f32,
     /// Night moonlit cloud illumination gain (default 1.0).
     pub night: f32,
     /// Overcast/storm deck billow relief & sun-break contrast gain (default 1.0).
@@ -2318,6 +2323,8 @@ impl CloudLab {
             afterglow: 0.75,
             moonrim: 1.65,
             overhead: 1.5,
+            deckwarm: None,
+            decklift: 0.0,
             night: 1.0,
             overcast: 1.0,
             flash: 0.0,
@@ -2383,6 +2390,8 @@ impl CloudLab {
                 "afterglow" => lab.afterglow = v,
                 "moonrim" => lab.moonrim = v,
                 "overhead" => lab.overhead = v,
+                "deckwarm" => lab.deckwarm = Some(v),
+                "decklift" => lab.decklift = v,
                 "night" => lab.night = v,
                 "overcast" => lab.overcast = v,
                 "flash" => lab.flash = v.clamp(0.0, 4.0),
@@ -3372,6 +3381,28 @@ fn overhead_strength(value: f32, sun_y: f32) -> f32 {
     value.min(4.0) * smoothstep(0.574, 0.906, sun_y)
 }
 
+/// [design] A gentle correction for a broken or rainy sky, stronger only for a closed
+/// overcast deck. The live, slewed weights put the broken reference at 0.61 overcast,
+/// the closed one at 0.98 and rain at 1.0 storm. Ease between them, including when a
+/// weather change reverses. A thin new deck gets almost none of the correction.
+fn deck_warmth(weights: Vec4) -> f32 {
+    let deck = weights.z + weights.w;
+    0.4 * smoothstep(0.0, 0.60, deck) + 0.9 * smoothstep(0.64, 0.97, weights.z)
+}
+
+/// Only the cool diffuse fill through the deck changes. At 1 it is neutral before the
+/// weather grade. Use the actual sun elevation to keep the separate low-sun and lunar
+/// treatments. A fixed lab value still follows this daylight envelope.
+fn deck_light(lab: &CloudLab, sun_y: f32, weights: Vec4) -> (f32, f32) {
+    if !sun_y.is_finite() || sun_y <= 0.18 {
+        return (0.0, 0.0);
+    }
+    let day = smoothstep(0.18, 0.65, sun_y);
+    let scale = |v: f32, cap| if v.is_finite() { day * v.clamp(0.0, cap) } else { 0.0 };
+    let warmth = lab.deckwarm.unwrap_or_else(|| deck_warmth(weights));
+    (scale(warmth, 2.5), scale(lab.decklift, 0.65))
+}
+
 /// The cloud slab's height (world units) for the fair weight: 28,000 less 2,000 at all fair.
 pub fn slab_height(fair_share: f32) -> f32 {
     28_000.0 - 2_000.0 * fair_share.clamp(0.0, 1.0)
@@ -4203,6 +4234,7 @@ fn update_cloud_archetype_uniform(
     // ones, 30 to 50 a stretched fade, are at debug level, and only while that fade runs
     // ([`fine_terms_logging`]).
     let fade = if sky.look.prev.is_some() { sky.look.fade } else { 1.0 };
+    let (deckwarm, decklift) = deck_light(cloud_lab(), sun_dir.y, weights);
     let now_terms = LoggedTerms { amount, weights: weights.to_array(), step: (fade.clamp(0.0, 1.0) * 20.0).floor() as i32 };
     let coarse = logged_amount.0.is_none_or(|last| last.due(&now_terms, false));
     let fine = fine_terms_logging(&sky) && logged_amount.1.is_none_or(|last| last.due(&now_terms, true));
@@ -4213,7 +4245,7 @@ fn update_cloud_archetype_uniform(
         }
         let (target, from_mean) = atmo.as_deref().and_then(|s| s.last_target).unwrap_or((amount, false));
         let line = format!(
-            "cloud archetypes: cloud amount {:.3} (fade {:.2}, curve {:.2}), weights fair {:.2} broken {:.2} overcast {:.2} storm {:.2}, threshold t {:.3} (map share above it {:.3}), window {:.3}; target {:.3}{}, {:?}, stretched {}",
+            "cloud archetypes: cloud amount {:.3} (fade {:.2}, curve {:.2}), weights fair {:.2} broken {:.2} overcast {:.2} storm {:.2}, threshold t {:.3} (map share above it {:.3}), window {:.3}; target {:.3}{}, {:?}, stretched {}, deck warmth {deckwarm:.3}, lift {decklift:.3}",
             amount,
             fade,
             fade_curve_for(&sky),
@@ -4284,7 +4316,7 @@ fn update_cloud_archetype_uniform(
     // LAB high: the day's form (0 with the layer off); underlight in y by the storm weight
     // ([`EdgeLab::uniform_under_light`], 0 with the key at 0).
     let high_form = if high_terms.x > 0.0 { high_day_terms(lab15)[1] } else { 0.0 };
-    let lab21 = Vec4::new(high_form, day_edges.uniform_under_light(weights.w), 0.0, 0.0);
+    let lab21 = Vec4::new(high_form, day_edges.uniform_under_light(weights.w), deckwarm, decklift);
     let trials = twilight_trials(cloud_lab(), sun_dir.y);
 
     out.active = true;
@@ -5142,6 +5174,9 @@ mod tests {
             afterglow: 0.0,
             moonrim: 1.65,
             overhead: 0.0,
+            // No deck warmth before: 0 is the cool fill as it was.
+            deckwarm: Some(0.0),
+            decklift: 0.0,
             night: 1.0,
             overcast: 1.0,
             flash: 0.0,
@@ -5149,16 +5184,77 @@ mod tests {
             edges: edges_before,
         };
         // The developer build's lab (`NVF_CLOUD_LAB` read through `cloud_lab_from`) on the look
-        // before is the build without the aids now.
+        // before, with the weather's own deck warmth that ships with it, is the build without the
+        // aids now.
         before.apply(APPROVED);
-        assert_eq!(before, CloudLab::shipped());
-        assert_eq!(cloud_lab_from(None), before);
+        let approved = CloudLab { deckwarm: None, ..before };
+        assert_eq!(approved, CloudLab::shipped());
+        assert_eq!(cloud_lab_from(None), approved);
         // The seven keys write these fields and nothing else.
         let now = CloudLab::shipped();
         assert_eq!((now.lab0, now.graze, now.shade, now.afterglow, now.overhead), ([18.0, 0.0, 1.0, 0.30], 3.0, 0.4, 0.75, 1.5));
         assert_eq!((now.edges.highscale, now.edges.highwisp), (1.0, 0.58));
-        // Unchanged: the sunset gain, the lunar rim.
-        assert_eq!((now.sunset, now.moonrim), (1.0, 1.65));
+        // Unchanged: the sunset gain, the lunar rim. The weather's own deck warmth, no deck lift
+        // ship with it.
+        assert_eq!((now.sunset, now.moonrim, now.deckwarm, now.decklift), (1.0, 1.65, None, 0.0));
+    }
+
+    #[test]
+    fn deck_light_tracks_the_visible_weather_without_a_brightness_lift() {
+        let mut lab = CloudLab::shipped();
+        assert_eq!(lab.deckwarm, None);
+        for (weights, warmth) in [
+            (Vec4::X, 0.0),
+            (Vec4::new(0.0, 0.39, 0.61, 0.0), 0.4),
+            (Vec4::new(0.0, 0.02, 0.98, 0.0), 1.3),
+            (Vec4::W, 0.4),
+        ] {
+            assert_eq!(deck_light(&lab, 1.0, weights), (warmth, 0.0));
+            assert_eq!(deck_light(&lab, 0.18, weights), (0.0, 0.0));
+            assert_eq!(deck_light(&lab, -0.8, weights), (0.0, 0.0));
+        }
+        lab.apply("deckwarm=0");
+        assert_eq!(deck_light(&lab, 1.0, Vec4::Z), (0.0, 0.0));
+    }
+
+    #[test]
+    fn deck_warmth_blends_continuously_with_cover_and_storm_share() {
+        let mut last = 0.0;
+        for i in 0..=1000 {
+            let t = i as f32 / 1000.0;
+            let warmth = deck_warmth(Vec4::Y.lerp(Vec4::Z, t));
+            assert!((0.0..=1.3).contains(&warmth));
+            assert!((0.0..0.005).contains(&(warmth - last)));
+            last = warmth;
+        }
+        for i in 0..=1000 {
+            let t = i as f32 / 1000.0;
+            let warmth = deck_warmth(Vec4::Z.lerp(Vec4::W, t));
+            assert!((0.4..=1.3).contains(&warmth));
+            assert!((0.0..0.005).contains(&(last - warmth)));
+            assert!((warmth - deck_warmth(Vec4::W.lerp(Vec4::Z, 1.0 - t))).abs() < 1e-6);
+            last = warmth;
+        }
+    }
+
+    #[test]
+    fn fixed_deck_light_keeps_twilight_and_moon() {
+        let mut lab = CloudLab::shipped();
+        lab.apply("deckwarm=1,decklift=0.25");
+        for y in [f32::NAN, -1.0, 0.0, 0.18] {
+            assert_eq!(deck_light(&lab, y, Vec4::Z), (0.0, 0.0));
+        }
+        let (warmth, lift) = deck_light(&lab, 0.4, Vec4::Z);
+        assert!(warmth > 0.0 && warmth < 1.0);
+        assert_eq!(lift, 0.25 * warmth);
+        assert_eq!(deck_light(&lab, 0.8, Vec4::Z), (1.0, 0.25));
+        lab.apply("deckwarm=6,decklift=4");
+        assert_eq!(deck_light(&lab, 1.0, Vec4::Z), (2.5, 0.65));
+        lab.apply("deckwarm=NaN,decklift=-1");
+        assert_eq!(deck_light(&lab, 1.0, Vec4::Z), (0.0, 0.0));
+        for other in [include_str!("cloud_shadow_field.wesl"), include_str!("cloud_ibl.wesl")] {
+            assert!(!other.contains("lab21.z") && !other.contains("lab21.w"));
+        }
     }
 
     #[test]
@@ -5285,6 +5381,8 @@ mod tests {
             ("afterglow", |l| Some(l.afterglow)),
             ("moonrim", |l| Some(l.moonrim)),
             ("overhead", |l| Some(l.overhead)),
+            ("deckwarm", |l| l.deckwarm),
+            ("decklift", |l| Some(l.decklift)),
             ("night", |l| Some(l.night)),
             ("overcast", |l| Some(l.overcast)),
             ("flash", |l| Some(l.flash)),
@@ -5591,11 +5689,11 @@ mod tests {
         // highbreak at 0: the high layer's cells by the old function, behind its switch.
         assert_eq!(s.uniform_high_break(), 0.0);
         // The rain shafts, the horizon band and the in-cloud glow are not shipped: gone from the
-        // march, the uniform's lab21.zw unused and no lab22. The six edge keys left out of the look
+        // march, with no lab22. The daylight deck fill uses lab21.zw. The six omitted keys
         // are gone too, and the lattice's cells are a constant.
         let (march, field, ibl) =
             (include_str!("cloud_archetype_march.wesl"), include_str!("cloud_shadow_field.wesl"), include_str!("cloud_ibl.wesl"));
-        for gone in ["arch_rain_shafts", "arch_horizon_light", "arch_flash_glow", "lab21.z", "lab21.w", "lab22", "lab13", "lab9.w", "lab10.x", "lab10.y", "lab12.y", "lab12.z", "lab12.w", "edge.wisp", "edge.ero", "edge.wmix", "edge.mean_w"] {
+        for gone in ["arch_rain_shafts", "arch_horizon_light", "arch_flash_glow", "lab22", "lab13", "lab9.w", "lab10.x", "lab10.y", "lab12.y", "lab12.z", "lab12.w", "edge.wisp", "edge.ero", "edge.wmix", "edge.mean_w"] {
             for (name, src) in [("march", march), ("field", field), ("ibl", ibl)] {
                 assert!(!src.contains(gone), "{name}: {gone}");
             }

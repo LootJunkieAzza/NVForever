@@ -119,7 +119,7 @@ struct CloudArchetypeUniform {
     lab20: vec4<f32>,
     // LAB: x the high layer's form centre for the day (0 cirrocumulus cells .. 0.5 mixed cells
     // dissolving downwind into fibres .. 1 cirrus fibres; 0 with the layer off); y underlight
-    // (0 off: `arch_under_light`); zw unused (0).
+    // (0 off: `arch_under_light`); zw weather-driven daylight warmth and optional lab lift.
     lab21: vec4<f32>,
 }
 
@@ -1353,6 +1353,22 @@ fn arch_prepare_ray_light(cos_t: f32, ray_y: f32) -> ArchRayLight {
     rl.overcast_w = overcast_w;
     rl.fair_w = clamp(vc_arch.weights.x, 0.0, 1.0);
     rl.sky_top = mix(arch_sky_horizon, arch_sky_upper, 0.56);
+    // [design] Only the thick deck's diffuse fill in the two-octave model.
+    // Neutralise cool skylight at constant linear luminance before the weather grade.
+    // Leave the sunlight, horizon, air and actual column shading alone. Do this once
+    // per ray, with a floor on extrapolated channels for strongly coloured skies.
+    if vc_arch.lab0.x >= 1.5 && w_deck > ARCH_DECK_CUT && (vc_arch.lab21.z > 0.0 || vc_arch.lab21.w > 0.0) {
+        let weights = vec3<f32>(0.2126, 0.7152, 0.0722);
+        let y = dot(rl.sky_top, weights);
+        // Known limit [hypothesis, not seen on screen]: the colour gate is a hard switch, so a
+        // fade that carries the sky's top colour across blue = red by day under a deck turns the
+        // neutralisation on or off in one frame; small while that colour is near grey.
+        if rl.sky_top.b > rl.sky_top.r && y > 1e-6 && vc_arch.lab21.z > 0.0 {
+            let fill = max(mix(rl.sky_top, vec3<f32>(y), vc_arch.lab21.z), vec3<f32>(0.12 * y));
+            rl.sky_top = fill * (y / dot(fill, weights));
+        }
+        rl.sky_top *= 1.0 + vc_arch.lab21.w;
+    }
     rl.low_sun = low_sun;
     rl.sun_veil = c2 * c_pos * low_sun * (1.0 - overcast_w * 0.60);
     rl.sunset_graze = sunset_graze;
