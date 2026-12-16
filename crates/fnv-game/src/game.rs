@@ -915,7 +915,231 @@ pub struct ControlsCaller {
     pub reference: Option<FormId>,
 }
 
+/// One caller's active `DisablePlayerControls` hold across the seven control groups
+/// (`PlayerState::controls_holds`) [design].
+///
+/// `caller` is `None` only for unattributed locks migrated from legacy state where
+/// `controls_disabled_by` was `None`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ControlHold {
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub caller: Option<ControlsCaller>,
+    pub groups: [bool; 7],
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub story: bool,
+}
+
 impl PlayerState {
+    pub(crate) fn same_hold_owner(a: &ControlsCaller, b: &ControlsCaller) -> bool {
+        if a.quest.is_some() || a.reference.is_some() || b.quest.is_some() || b.reference.is_some() {
+            a.quest == b.quest && a.reference == b.reference
+        } else {
+            a.unit == b.unit
+        }
+    }
+
+    pub(crate) fn same_hold_caller(a: &Option<ControlsCaller>, b: &Option<ControlsCaller>) -> bool {
+        match (a, b) {
+            (Some(a), Some(b)) => Self::same_hold_owner(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// Migrate any pre-existing untracked `controls_disabled` / `story_locked` bits into
+    /// `controls_holds` before further tracked mutations so legacy holds are preserved and
+    /// never misattributed to a later caller [design].
+    pub(crate) fn migrate_legacy_controls(&mut self, story_locked: &[bool; 7]) {
+        let mut untracked_story = [false; 7];
+        let mut untracked_non_story = [false; 7];
+        for i in 0..7 {
+            if !self.controls_disabled[i] {
+                continue;
+            }
+            let tracked = self.controls_holds.iter().any(|h| h.groups[i]);
+            let tracked_story = self.controls_holds.iter().any(|h| h.groups[i] && h.story);
+            if story_locked[i] {
+                if !tracked_story {
+                    untracked_story[i] = true;
+                }
+            } else if !tracked {
+                untracked_non_story[i] = true;
+            }
+        }
+        let has_story = untracked_story.iter().any(|g| *g);
+        let has_non_story = untracked_non_story.iter().any(|g| *g);
+        if !has_story && !has_non_story {
+            return;
+        }
+        let legacy_caller = if self.controls_holds.is_empty() {
+            self.controls_disabled_by.clone()
+        } else {
+            None
+        };
+        if has_story {
+            self.controls_holds.push(ControlHold {
+                caller: legacy_caller.clone(),
+                groups: untracked_story,
+                story: true,
+            });
+        }
+        if has_non_story {
+            // A quest script is always a story caller (`Game::is_story_caller`), so when both
+            // story and non-story bits exist alongside a quest `legacy_caller`, keep the
+            // non-story bits unattributed rather than attributing them to that quest.
+            let non_story_caller = if has_story && legacy_caller.as_ref().is_some_and(|c| c.quest.is_some()) {
+                None
+            } else {
+                legacy_caller
+            };
+            self.controls_holds.push(ControlHold {
+                caller: non_story_caller,
+                groups: untracked_non_story,
+                story: false,
+            });
+        }
+    }
+
+    pub(crate) fn refresh_controls_disabled_by(&mut self, cleared_quest: Option<FormId>) {
+        if !self.controls_disabled.iter().any(|d| *d) {
+            self.controls_disabled_by = None;
+        } else if !self.controls_holds.is_empty() {
+            self.controls_disabled_by = self.controls_holds.iter().rev().find_map(|h| h.caller.clone());
+        } else if let Some(q) = cleared_quest {
+            if self.controls_disabled_by.as_ref().and_then(|c| c.quest) == Some(q) {
+                self.controls_disabled_by = None;
+            }
+        }
+    }
+
+    /// Recompute `controls_disabled`, `story_locked`, and `controls_disabled_by` strictly from
+    /// `controls_holds` so aggregate flags and tracked holds never diverge [design].
+    pub(crate) fn sync_controls_from_holds(&mut self, story_locked: &mut [bool; 7]) {
+        self.controls_holds.retain(|h| h.groups.iter().any(|g| *g));
+        for i in 0..7 {
+            self.controls_disabled[i] = self.controls_holds.iter().any(|h| h.groups[i]);
+            story_locked[i] = self.controls_holds.iter().any(|h| h.groups[i] && h.story);
+        }
+        self.refresh_controls_disabled_by(None);
+    }
+
+    /// Disable `which` control groups for `caller`, migrating any pre-existing untracked
+    /// `controls_disabled` / `story_locked` state first and merging into any existing hold
+    /// with the same owner and `story` flag [design].
+    pub(crate) fn disable_control_groups(
+        &mut self,
+        story_locked: &mut [bool; 7],
+        caller: ControlsCaller,
+        which: [bool; 7],
+        story: bool,
+    ) {
+        if !which.iter().any(|w| *w) {
+            return;
+        }
+        self.migrate_legacy_controls(story_locked);
+        let mut groups = which;
+        if let Some(pos) = self
+            .controls_holds
+            .iter()
+            .position(|h| h.story == story && h.caller.as_ref().is_some_and(|c| Self::same_hold_owner(c, &caller)))
+        {
+            let existing = self.controls_holds.remove(pos);
+            for (g, old) in groups.iter_mut().zip(existing.groups) {
+                *g |= old;
+            }
+        }
+        self.controls_holds.push(ControlHold { caller: Some(caller), groups, story });
+        self.sync_controls_from_holds(story_locked);
+    }
+
+    /// Clear `which` groups across `controls_disabled`, `story_locked`, and all tracked holds
+    /// (preserving `EnablePlayerControls`'s flat non-ref-counted semantics) [design].
+    pub(crate) fn enable_control_groups(&mut self, story_locked: &mut [bool; 7], which: &[bool; 7]) {
+        if !which.iter().any(|w| *w) {
+            return;
+        }
+        if self.controls_holds.is_empty() && self.controls_disabled_by.is_none() {
+            for ((d, s), w) in self.controls_disabled.iter_mut().zip(story_locked.iter_mut()).zip(which) {
+                if *w {
+                    *d = false;
+                    *s = false;
+                }
+            }
+            return;
+        }
+        self.migrate_legacy_controls(story_locked);
+        for h in &mut self.controls_holds {
+            for (g, w) in h.groups.iter_mut().zip(which) {
+                if *w {
+                    *g = false;
+                }
+            }
+        }
+        self.sync_controls_from_holds(story_locked);
+    }
+
+    /// Release only the control groups and `story_locked` flags owned by `quest`, leaving
+    /// holds owned by other quests or object scripts intact and updating `controls_disabled_by`
+    /// to any remaining owner [design].
+    pub(crate) fn release_quest_holds(&mut self, story_locked: &mut [bool; 7], quest: FormId) {
+        if self.controls_holds.is_empty() {
+            if self.controls_disabled_by.as_ref().and_then(|c| c.quest) == Some(quest) {
+                self.migrate_legacy_controls(story_locked);
+            } else {
+                return;
+            }
+        } else {
+            self.migrate_legacy_controls(story_locked);
+        }
+        let had_quest = self.controls_holds.iter().any(|h| h.caller.as_ref().and_then(|c| c.quest) == Some(quest));
+        if !had_quest {
+            return;
+        }
+        self.controls_holds.retain(|h| h.caller.as_ref().and_then(|c| c.quest) != Some(quest));
+        self.sync_controls_from_holds(story_locked);
+    }
+
+    /// Clear all `DisablePlayerControls` flags and ownership metadata (`controls_disabled`,
+    /// `controls_disabled_by`, and `controls_holds`) [design].
+    pub fn clear_all_control_locks(&mut self) {
+        self.controls_disabled = [false; 7];
+        self.controls_disabled_by = None;
+        self.controls_holds.clear();
+    }
+
+    /// Reconcile restored `controls_disabled`, `controls_disabled_by`, and `controls_holds`
+    /// after loading a snapshot and reconstruct `Game::story_locked` from tracked holds [design].
+    pub(crate) fn reconcile_restored_controls(&mut self) -> [bool; 7] {
+        let had_holds = !self.controls_holds.is_empty();
+        if had_holds {
+            for h in &mut self.controls_holds {
+                for (g, d) in h.groups.iter_mut().zip(self.controls_disabled) {
+                    *g &= d;
+                }
+            }
+            self.controls_holds.retain(|h| h.groups.iter().any(|g| *g));
+            let mut untracked = [false; 7];
+            for (i, slot) in untracked.iter_mut().enumerate() {
+                if self.controls_disabled[i] && !self.controls_holds.iter().any(|h| h.groups[i]) {
+                    *slot = true;
+                }
+            }
+            if untracked.iter().any(|g| *g) {
+                self.controls_holds.push(ControlHold {
+                    caller: None,
+                    groups: untracked,
+                    story: false,
+                });
+            }
+        }
+        let mut story_locked = [false; 7];
+        for (i, slot) in story_locked.iter_mut().enumerate() {
+            *slot = self.controls_holds.iter().any(|h| h.groups[i] && h.story);
+        }
+        self.refresh_controls_disabled_by(None);
+        story_locked
+    }
+
     /// Gives back the controls a script on `reference` took with DisablePlayerControls and
     /// nothing ended: a table's activator whose screen never opened, or closed by a way its
     /// own script does not see (a lobby called off, a decline, a lost connection). Only when
@@ -925,16 +1149,17 @@ impl PlayerState {
         if self.controls_disabled_by.as_ref().and_then(|c| c.reference) != Some(reference) {
             return false;
         }
+        self.migrate_legacy_controls(story_locked);
+        self.controls_holds.retain(|h| !(h.caller.as_ref().and_then(|c| c.reference) == Some(reference) && !h.story));
         let mut freed = false;
-        for (d, s) in self.controls_disabled.iter_mut().zip(story_locked) {
-            if *d && !*s {
-                *d = false;
+        for i in 0..7 {
+            let still_disabled = self.controls_holds.iter().any(|h| h.groups[i]);
+            if self.controls_disabled[i] && !still_disabled {
                 freed = true;
             }
+            self.controls_disabled[i] = still_disabled;
         }
-        if !self.controls_disabled.iter().any(|d| *d) {
-            self.controls_disabled_by = None;
-        }
+        self.refresh_controls_disabled_by(None);
         freed
     }
 }
@@ -965,6 +1190,60 @@ mod table_release_tests {
         assert!(p.release_controls_of(FormId(0x10), &story));
         assert_eq!(p.controls_disabled, [true, false, false, false, false, false, false]);
         assert!(p.controls_disabled_by.is_some(), "a group is still held");
+    }
+
+    #[test]
+    fn releasing_latest_object_keeps_earlier_object_hold_and_syncs_holds() {
+        let mut p = PlayerState::default();
+        let mut story = [false; 7];
+        let obj1 = ControlsCaller { unit: "obj1".into(), quest: None, reference: Some(FormId(0x11)) };
+        let obj2 = ControlsCaller { unit: "obj2".into(), quest: None, reference: Some(FormId(0x10)) };
+        let obj3 = ControlsCaller { unit: "obj3".into(), quest: None, reference: Some(FormId(0x12)) };
+
+        p.disable_control_groups(&mut story, obj1.clone(), [true, false, false, false, false, false, false], false);
+        p.disable_control_groups(&mut story, obj2, [true, true, true, false, false, false, false], false);
+        assert!(p.release_controls_of(FormId(0x10), &story));
+        assert_eq!(p.controls_disabled, [true, false, false, false, false, false, false]);
+        assert_eq!(p.controls_disabled_by.as_ref(), Some(&obj1));
+        assert_eq!(p.controls_holds.len(), 1);
+        assert_eq!(p.controls_holds[0].groups, [true, false, false, false, false, false, false]);
+
+        // Fully overlapping third caller: releasing it shifts attribution back without freeing movement.
+        p.disable_control_groups(&mut story, obj3, [true, false, false, false, false, false, false], false);
+        assert!(!p.release_controls_of(FormId(0x12), &story));
+        assert_eq!(p.controls_disabled, [true, false, false, false, false, false, false]);
+        assert_eq!(p.controls_disabled_by.as_ref(), Some(&obj1));
+        assert_eq!(p.controls_holds.len(), 1);
+
+        // Releasing the remaining first caller frees everything cleanly.
+        assert!(p.release_controls_of(FormId(0x11), &story));
+        assert_eq!(p.controls_disabled, [false; 7]);
+        assert!(p.controls_disabled_by.is_none());
+        assert!(p.controls_holds.is_empty());
+    }
+
+    #[test]
+    fn releasing_object_with_overlapping_story_hold_drops_objects_hold_and_restores_story_owner() {
+        let mut p = PlayerState::default();
+        let mut story = [false; 7];
+        let quest = ControlsCaller { unit: "quest".into(), quest: Some(FormId(0x2000)), reference: None };
+        let table = ControlsCaller { unit: "table".into(), quest: None, reference: Some(FormId(0x10)) };
+
+        p.disable_control_groups(&mut story, quest.clone(), [true, false, false, false, false, false, false], true);
+        p.disable_control_groups(&mut story, table, [true, true, true, false, false, false, false], false);
+
+        assert!(p.release_controls_of(FormId(0x10), &story));
+        assert_eq!(p.controls_disabled, [true, false, false, false, false, false, false]);
+        assert_eq!(story, [true, false, false, false, false, false, false]);
+        assert_eq!(p.controls_disabled_by.as_ref(), Some(&quest));
+        assert_eq!(p.controls_holds.len(), 1);
+
+        // Once the quest releases its hold, no stale object hold remains on movement.
+        p.release_quest_holds(&mut story, FormId(0x2000));
+        assert_eq!(p.controls_disabled, [false; 7]);
+        assert_eq!(story, [false; 7]);
+        assert!(p.controls_disabled_by.is_none());
+        assert!(p.controls_holds.is_empty());
     }
 }
 
@@ -1033,6 +1312,10 @@ pub struct PlayerState {
     /// (#3044) [design]. Cleared once EnablePlayerControls leaves no group disabled.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub controls_disabled_by: Option<ControlsCaller>,
+    /// Per-caller `DisablePlayerControls` holds in call order, so releasing one quest's
+    /// lock preserves locks and attribution held by other callers [design].
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub controls_holds: Vec<ControlHold>,
     /// SetHardcore (otherwise the configuration's).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub hardcore: Option<bool>,
@@ -1176,6 +1459,11 @@ pub struct PlayerState {
     /// (`crate::crime::TakeBack`, #5551). Absent in older saves: none going on.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub take_backs: BTreeMap<FormId, crate::crime::TakeBack>,
+    /// Live physics collision capsule `[radius, height]` supplied by `nvf-play` when
+    /// physics is active (`None` in standalone/headless tests, which fall back to standing
+    /// `22.0 × 128.9` × `SetScale`). Not kept in saves.
+    #[serde(skip)]
+    pub live_capsule: Option<[f32; 2]>,
 }
 
 /// A jump of the clock a script made ([`Game::hour_jump`]): GameHour before the first
@@ -2315,6 +2603,9 @@ pub struct Game<'a> {
     pub arm_opponent: std::sync::OnceLock<FormId>,
     /// Party mode's state (`crate::coop_party`): empty unless the lobby has it on.
     pub party: crate::coop_party::PartyState,
+    /// Shared faction standing (`crate::coop_standing`): off unless the host's lobby has it
+    /// on. Not saved.
+    pub coop_standing: crate::coop_standing::SharedStanding,
     /// A co-op replication guest's: the host's actors hostile to the players in the
     /// host's world (fighting one or ready to attack one), which this game's compass marks
     /// hostile as its own would be; this game runs none of the scripts that turned them.
@@ -2400,6 +2691,8 @@ pub struct Game<'a> {
     pub coop_replay_depth: u8,
     /// Which characters were there for each stage the host set (`crate::coop_joint`).
     pub coop_presence: crate::coop_joint::SessionPresence,
+    /// Where each guest character last was in this host's world (`crate::coop_joint::SavedPlaces`).
+    pub coop_places: crate::coop_joint::SavedPlaces,
     /// The companions co-op guests lead, with each leader's own copy of the party's limit
     /// variables (`crate::coop_companions`): the host's; saved with its game.
     pub coop_party: crate::coop_companions::Roster,
@@ -2461,7 +2754,8 @@ pub struct Game<'a> {
     pub(crate) coop_services: std::sync::OnceLock<crate::coop_services::Services>,
     /// The control groups whose lock a story script set (a quest's script or stage, a
     /// dialogue result, a trigger volume's script): what a co-op host's scene holds its
-    /// guests with ([`Game::story_locks`]). Not saved.
+    /// guests with ([`Game::story_locks`]). Not saved directly; reconstructed from
+    /// [`PlayerState::controls_holds`] on snapshot restore.
     pub story_locked: [bool; 7],
     /// What scripts put on the player (EquipItem on the player, until UnequipItem), with
     /// whether locked on (NoUnequipFlag): a co-op host sends those still worn to the
@@ -3199,6 +3493,10 @@ pub struct GameSnapshot {
     /// a solo save and older saves.
     #[serde(default, skip_serializing_if = "crate::coop_joint::SessionPresence::is_empty")]
     pub coop_presence: crate::coop_joint::SessionPresence,
+    /// A co-op host's record of where each guest character last was
+    /// (`crate::coop_joint::SavedPlaces`); absent in a solo save and older saves.
+    #[serde(default, skip_serializing_if = "crate::coop_joint::SavedPlaces::is_empty")]
+    pub coop_places: crate::coop_joint::SavedPlaces,
     /// The companions co-op guests lead (`crate::coop_companions::Roster`); absent in a solo
     /// save and older saves.
     #[serde(
@@ -3982,6 +4280,7 @@ impl<'a> Game<'a> {
             extra_games: false,
             arm_opponent: std::sync::OnceLock::new(),
             party: Default::default(),
+            coop_standing: Default::default(),
             coop_hostile: BTreeSet::new(),
             coop_verdicts: BTreeSet::new(),
             coop_deaths_taken_back: BTreeMap::new(),
@@ -4012,6 +4311,7 @@ impl<'a> Game<'a> {
             coop_replaying: false,
             coop_replay_depth: 0,
             coop_presence: Default::default(),
+            coop_places: Default::default(),
             coop_party: Default::default(),
             coop_view: Default::default(),
             coop_companion_cache: std::sync::OnceLock::new(),
@@ -7136,12 +7436,15 @@ impl<'a> Game<'a> {
                 continue;
             }
             let Some(script) = self.ref_script(r) else { continue };
-            if self.data.script(script).is_some_and(|u| u.has_block(ev)) && !self.host_runs_script_of(r, ev) {
+            // A guest's own doctor runs its GameMode block here though its world scripts
+            // are the host's (`Game::host_runs_script_of`): the procedure that sees to the
+            // guest. Its other blocks (OnHit, OnDeath, MenuMode) stay the host's story's.
+            let own_ref = own.contains(&r) && ev == event::GAME_MODE;
+            if self.data.script(script).is_some_and(|u| u.has_block(ev)) && (own_ref || !self.host_runs_script_of(r, ev)) {
                 let key = InstKey::Ref { reference: r };
                 if !in_menu {
                     self.mark_run(key, Some(script));
                 }
-                let own_ref = own.contains(&r);
                 self.guest_service += u32::from(own_ref);
                 self.run_event(key, script, ev, subject, RunCtx { self_ref: Some(r), ..Default::default() });
                 self.guest_service -= u32::from(own_ref);
@@ -7700,6 +8003,10 @@ impl<'a> Game<'a> {
             return;
         };
         let serials = state.purge_instance(instance_id);
+        self.remove_queued_boxes(&serials);
+    }
+
+    pub(crate) fn remove_queued_boxes(&mut self, serials: &[u64]) {
         let mut removed_front = false;
         for index in (0..self.queued.len()).rev() {
             if serials.contains(&self.queued[index].serial) {
@@ -8435,6 +8742,15 @@ impl<'a> Game<'a> {
     /// its end script: the host's world is the one heard. A Goodbye greeting or a hello
     /// at this player is left alone.
     pub fn set_remote_speech(&mut self, lines: Vec<Speech>, hosts: impl Fn(FormId) -> bool) {
+        // This guest's own Party mode talk: its game says the NPC's lines itself
+        // (`Game::party_reply`); the host's world says them too for the other players
+        // (`Game::party_echo_tick`), and that copy is not heard here a second time.
+        let own_talk = match (&self.party.guest, &self.dialogue, self.party.opening) {
+            (Some(_), Some(c), _) => Some(self.talker(c.actor).0),
+            (_, _, Some((actor, _))) => Some(self.talker(actor).0),
+            _ => None,
+        };
+        let lines: Vec<Speech> = lines.into_iter().filter(|l| !(own_talk == Some(l.speaker) && l.target == Some(FormId::PLAYER_REF))).collect();
         let speaking: std::collections::HashSet<FormId> = lines.iter().map(|l| l.speaker).collect();
         let own: Vec<FormId> = self
             .speech
@@ -8522,7 +8838,7 @@ impl<'a> Game<'a> {
     }
 
     /// [`Game::cut_line`] for the first line that `which` picks.
-    fn cut_line_where(&mut self, which: impl Fn(&Speech) -> bool) {
+    pub(crate) fn cut_line_where(&mut self, which: impl Fn(&Speech) -> bool) {
         if let Some(k) = self.speech.iter().position(which) {
             if self.speech[k].goodbye_at_player() {
                 self.end_line(k);
@@ -9164,6 +9480,19 @@ impl<'a> Game<'a> {
         matches!(sig.as_ref(), Some(b"DOOR") | Some(b"ACTI") | Some(b"TACT") | Some(b"TERM"))
     }
 
+    /// A co-op guest takes the host's word that `target` is destroyed (or not): the
+    /// host's world decides it (`SetDestroyed` in a guest's quest scripts does nothing
+    /// here), and the guest's own copy of a door the host destroyed must refuse
+    /// activation as the host's does ([`Game::activation_refused`]). Returns whether
+    /// this game's state changed.
+    pub fn follow_host_destroyed(&mut self, target: FormId, destroyed: bool) -> bool {
+        if self.extra.get(&target).is_some_and(|e| e.destroyed) == destroyed {
+            return false;
+        }
+        self.extra.entry(target).or_default().destroyed = destroyed;
+        true
+    }
+
     /// `actor` activates `target`. A destroyed door or activator
     /// ([`Game::activation_refused`]) does nothing: no default action, no OnActivate.
     pub fn activate(&mut self, actor: FormId, target: FormId, mode: ActMode) -> Result<serde_json::Value, String> {
@@ -9213,6 +9542,11 @@ impl<'a> Game<'a> {
         }
         if npc_door && self.npc_door_activated(actor, target) {
             return Ok(serde_json::json!({"result": "npc door"}));
+        }
+        // Party mode: a guest's use of a story object whose box the host's world reads runs
+        // there (`crate::coop_party_menu`).
+        if mode == ActMode::Hand && actor == FormId::PLAYER_REF && self.party_routes_activation(target) {
+            return Ok(self.party_ask_activate(target));
         }
         let has_block = self.ref_script(target).and_then(|s| self.data.script(s)).is_some_and(|u| u.has_block(event::ON_ACTIVATE));
         match mode {
@@ -10667,6 +11001,7 @@ impl<'a> Game<'a> {
             script_worn: self.script_worn.clone(),
             coop_checked: self.coop_checked.clone(),
             coop_presence: self.coop_presence.clone(),
+            coop_places: self.coop_places.clone(),
             coop_party: self.coop_party.clone(),
             coop_checkpoint_gear: self.coop_checkpoint_gear.clone(),
             corpses_laid_out: self.corpses_laid_out.clone(),
@@ -10728,6 +11063,7 @@ impl<'a> Game<'a> {
         }
         g.stand_everyone_up();
         g.player = s.player.clone();
+        g.story_locked = g.player.reconcile_restored_controls();
         // The world does not save the level it rolls at.
         g.sync_player_level();
         g.form_lists = s.form_lists.clone();
@@ -10758,6 +11094,7 @@ impl<'a> Game<'a> {
         g.script_worn = s.script_worn.clone();
         g.coop_checked = s.coop_checked.clone();
         g.coop_presence = s.coop_presence.clone();
+        g.coop_places = s.coop_places.clone();
         g.coop_party = s.coop_party.clone();
         g.coop_party.session_ended();
         g.coop_checkpoint_gear = s.coop_checkpoint_gear.clone();

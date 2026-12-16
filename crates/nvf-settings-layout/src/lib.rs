@@ -13,6 +13,7 @@
 //! (`crate::settings` there); this table only says where the page draws it.
 
 pub mod gpu;
+pub mod known_crash;
 pub mod menu;
 
 /// Where a row is shown: its tab, the Tweaks tab's group, the category (heading) over it.
@@ -354,6 +355,7 @@ pub const SECTIONS: &[Section] = &[
             "controls:bind:Ping",
             "controls:bind:Emote",
             "controls:bind:Voice: Push to Talk",
+            "controls:bind:Chat",
             "controls:bind:Accept",
             "controls:bind:Decline",
             "controls:bind:Toggle Visual Preset",

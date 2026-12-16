@@ -198,6 +198,22 @@ the vendored crate is upgraded to a release that has it. The test
 `sectional_color_grading_blends_shadows_into_midtones` (nvforever `tone_presets.rs`) guards
 the line.
 
+[design] Android's main camera opts into `DiscardUnusedMainPassAttachments`. The
+transparent pass still loads opaque depth and resolves into single-sample color.
+At the end of the pass it may discard the private main depth and multisampled
+color source. Shared attachments, order-independent transparency, and views with
+per-frame `PreserveMainPassAttachments` flags (set before
+`Core3dSystems::MainPass` by downstream attachment loaders or depth readers such
+as `imagespace::blur_pass`, `fsr::particle_layer`, `bevy_pbr`'s `wireframe_3d`,
+and `mip_generation::late_downsample_depth`, and reset in
+`RenderSystems::Specialize`) keep their stores; `TextureUsages::TEXTURE_BINDING`
+keeps main depth shader-bindable for frames that preserve it without forcing
+`StoreOp::Store` on idle frames. Earlier passes still preserve attachment
+contents for subsequent passes. wgpu 30.0.1 documents
+[`StoreOp::Discard`](https://docs.rs/wgpu/30.0.1/wgpu/enum.StoreOp.html#variant.Discard)
+and the single-pass restrictions on
+[`TRANSIENT_ATTACHMENT`](https://docs.rs/wgpu/30.0.1/wgpu/struct.TextureUsages.html#associatedconstant.TRANSIENT_ATTACHMENT).
+
 The thin surface buffer, slices S1 and S2 (#6151; docs/design/graphics-enhanced.md §3.28),
 marked `NVForever surface buffer`, in `src/core_3d/main_opaque_pass_3d_node.rs` [design]:
 `NVF_SURFACE_BUFFER_TARGETS` (the one list of the buffer's extra colour targets, a label, a
@@ -1471,8 +1487,26 @@ Jacobian derivatives`:
   `sqrt(c^2 + PARALLAX_GRAZING_K * (1 - c^2)^2)` (`PARALLAX_GRAZING_K = 0.40`, plateau
   `1 / sqrt(k) ~ 1.58x`, `df/dtheta -> 0` at 90 deg) and adds `parallax_full_shift` +
   `parallaxed_uv_from_shift`.
-- `pbr_fragment.wesl` captures `dpdx`/`dpdy` of `in.world_position.xyz` and transformed `uv` in
-  uniform control flow before the `DEPTH_MAP_BIT` branch, and `parallax_full_shift` projects the
+- `pbr_fragment.wesl` captures `dpdx`/`dpdy` of the fragment's camera-relative position and of
+  the transformed `uv` in uniform control flow before the `DEPTH_MAP_BIT` branch. The position
+  (#8261, `parallax_camera_relative_position`, marked `NVForever parallax Jacobian precision`) is
+  rebuilt from the frag coord (against `main_pass_viewport`) and its depth through
+  `view_from_clip`, then turned to world axes by the linear part of `world_from_view` (w = 0, no
+  translation: a rotation for an ordinary camera, a reflection for the mirrored water reflection
+  camera, either way the map from view-space to world-space offsets the derivatives need; an
+  added import of
+  `view_transformations::{uv_to_ndc, position_ndc_to_view, direction_view_to_world}`), because
+  the absolute f32 `in.world_position` steps 0.0078 units at x ~ 70,000, so its per-pixel
+  differences close up can be off by tens of percent (nvf-assets
+  `absolute_f32_positions_cannot_hold_a_close_up_pixel_step`). [observed 2026-12-15, RTX 5070 Ti,
+  Vulkan, 1920x1080, Goodsprings roofs with a pack's height maps at x ~ -71,680: upstream main
+  cfaa095bcb drew the close roof tiles' relief edges serrated in blocks of a pixel or two, this
+  change draws them smooth as main with #8233 reverted does, and on the far roof it matches main
+  (mean difference 0.2 of 255 against 8.8 between main and the revert).] nvf-shader-tests
+  `parallax_jacobian.rs` checks the rebuild's numbers against ray-plane hits on the CPU. A forward decal
+  (`FORWARD_DECAL`, whose `world_position` pbr.wesl moves onto the surface behind it) and a
+  depth-clamping pass (`UNCLIPPED_DEPTH_ORTHO_EMULATION`) keep `in.world_position.xyz`.
+  `parallax_full_shift` projects the
   tangent-plane ray displacement through the smooth-normal (`normalize(pbr_input.world_normal)`)
   screen-space UV Jacobian (`grad_u`, `grad_v`) with a world-space depth cap
   (`PARALLAX_MAX_WORLD_DEPTH = 8.0` game units, ~11.4 cm) and a Gram-Schmidt orthonormalized
@@ -1576,7 +1610,7 @@ envelope (`build_active_ortho_envelope`) when they support it.
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 [documented: `Cargo.toml`, `src/settings.rs`, `src/view/window/mod.rs`]
-macOS defaults to Metal; `WGPU_BACKEND` still overrides it. Only Apple targets enable
+macOS and iPadOS default to Metal; `WGPU_BACKEND` still overrides it. Only Apple targets enable
 wgpu's `vulkan-portability` so the shared `raw_vulkan_init` code compiles there. On Apple, the
 frame pacing diagnostic asks the existing window surface for its present modes rather
 than constructing another surface from an AppKit view on the render thread.
@@ -2251,6 +2285,16 @@ Windows swapchain acquire-fence timeout and diagnostics (marked `NVForever (2026
 - `vulkan::get_unexpected_err`: logs the raw `vk::Result` (`log::error!`) before returning
   `DeviceError::Unexpected` so any remaining unexpected driver error code is preserved in run
   logs.
+
+[documented: `src/metal/device.rs`, Apple SDK `MTLLibrary.h`] On macOS and iPadOS,
+Naga-generated shader code goes straight to the native Metal compiler, with Apple's
+performance optimization level (`Default`, not `Size`) on macOS 13 and iPadOS 16 or
+newer. Shader math and position invariance are unchanged. Pipeline variants reuse
+the Metal library only when the entire generated MSL matches. Each shader module
+retains at most 16 variants and coordinates concurrent requests for the same
+source without serializing different variants. Pipeline state is still built
+separately, and native MSL/metallib passthrough is unchanged. Trace target:
+`wgpu_hal::metal::shader_cache`.
 
 Budget-eligible heap filtering for Vulkan `CpuToGpu` staging ([design,
 #5866 / #5940]): `src/vulkan/device.rs` (`budgeted_resource_memory_type_bits`,
