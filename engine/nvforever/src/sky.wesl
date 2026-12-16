@@ -17,6 +17,7 @@ import bevy_pbr::{
 };
 import nvf_assets::tone_input::to_tonemap_input;
 import nvf_assets::tone_input::is_tone_clipped;
+import nvforever::sun_disc::{sun_uv, sun_at_uv, sun_peak};
 
 // sky.rs SkyLight: daylight on the sky's colours, and the sun.
 struct SkyLight {
@@ -46,7 +47,8 @@ struct SkyLight {
     twilight: vec4<f32>,
     twilight_upper: vec4<f32>,
     // Visual preset sky overrides (tone_presets.rs): x sky brightness scale (1 unchanged),
-    // y sky saturation multiplier (1 unchanged).
+    // y sky saturation multiplier (1 unchanged). Lab z: 1 omit core, 2 omit sun texture,
+    // 8 retain only the halo and glare from the direct solar terms.
     preset: vec4<f32>,
 }
 
@@ -65,38 +67,8 @@ fn live_sun_dir() -> vec3<f32> {
     return normalize(select(sky.sun_dir.xyz, smooth_sun.xyz, smooth_sun.w > 0.5));
 }
 
-// A texture spread over the angular square of half-size atan(half_tan) around the sun
-// (as on a billboard facing the camera), added as colour × alpha.
 fn sun_texel(t: texture_2d<f32>, s: sampler, dir: vec3<f32>, half_tan: f32, disc: vec3<f32>) -> vec3<f32> {
-    let sd = live_sun_dir();
-    let c = dot(dir, sd);
-    if c <= 0.0 {
-        return vec3(0.0);
-    }
-    // Point on the plane through the sun's direction, perpendicular to it.
-    let p = dir / c - sd;
-    var up = vec3(0.0, 1.0, 0.0);
-    if abs(sd.y) > 0.999 {
-        up = vec3(0.0, 0.0, 1.0);
-    }
-    let u = normalize(cross(up, sd));
-    let v = cross(sd, u);
-    let uv = vec2(dot(p, u), -dot(p, v)) / (2.0 * half_tan) + 0.5;
-    if any(uv < vec2(0.0)) || any(uv > vec2(1.0)) {
-        return vec3(0.0);
-    }
-    if disc.x > 1.0 {
-        // The middle (radius disc.y) drawn disc.x times as large, easing back to the texture's
-        // own scale further out; the radius read never falls as the radius drawn grows.
-        let q = uv - 0.5;
-        let r = length(q);
-        let edge = disc.x * disc.y;
-        let scale = mix(1.0 / disc.x, 1.0, smoothstep(edge * 1.2, min(edge * 4.0, 0.48), r));
-        let w = textureSampleLevel(t, s, q * scale + 0.5, 0.0);
-        return w.rgb * w.a * mix(1.0, disc.z, smoothstep(edge * 0.85, edge * 1.15, r));
-    }
-    let texel = textureSampleLevel(t, s, uv, 0.0);
-    return texel.rgb * texel.a;
+    return sun_at_uv(t, s, sun_uv(dir, live_sun_dir(), half_tan), disc);
 }
 
 
@@ -452,9 +424,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let scaled_base = select(base_rgb, base_rgb * sky.params.x, sky.params.z > 0.5);
             let weather_sky = scaled_base * mix(0.45, 1.35, day_vis);
             var sky_rad = mix(weather_sky, phys_sky, phys_weight) + sky.glow.rgb;
-            let sun_tex = sun_texel(sun_texture, sun_sampler, dir, sky.sun.w, sky.disc.xyz);
+            let uv_sun = sun_uv(dir, sd, sky.sun.w);
+            var sun_tex = select(sun_at_uv(sun_texture, sun_sampler, uv_sun, sky.disc.xyz), vec3<f32>(0.0), sky.preset.z == 2.0);
+            // Lab 8 gives a source-side reference with only the halo and glare.
+            if sky.preset.z == 8.0 {
+                sun_tex -= sun_peak(sun_texture, sun_sampler, uv_sun, sky.disc.xyz);
+            }
             let glare_tex = sun_texel(glare_texture, sun_sampler, dir, sky.glare.w, vec3(0.0));
-            let disc_core = smoothstep(0.99978, 0.99993, dot(dir, sd)) * 18.0;
+            let disc_core = select(smoothstep(0.99978, 0.99993, dot(dir, sd)) * 18.0, 0.0, sky.preset.z == 1.0 || sky.preset.z == 8.0);
             sky_rad += sky.sun.rgb * (sun_tex * 2.4 + vec3<f32>(disc_core)) + sky.glare.rgb * glare_tex * 1.1;
             // Night sky detail: the moon's glow, drawn with the sun's disc and glare as in the
             // display-value path. Linear light added to linear light: there the same term goes

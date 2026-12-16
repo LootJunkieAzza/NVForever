@@ -5062,7 +5062,19 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     brighter than the clouds drawn, the smaller bounce (at most a twentieth of the bounce colour)
     a little darker [hypothesis: read from the shaders, not measured]; left as it is, since
     matching it would change the scene's lighting, which nobody has looked at under these values
-    [design]. The sky's share grows from about 24 degrees of sun elevation
+    [design]. *The deck's fill, the low and the high sun* [design: chosen by eye from stills and
+    time-lapses, 16 December 2026, cloud_archetypes.rs `CloudLab::shipped`, test
+    `approved_lighting_ships_without_the_lab`]: the overcast and storm deck's underside light
+    (`underlight`) takes up to 45 % more or less of its sky fill by the deck's coarse shape at the
+    sample, faded in over a column optical depth of 2 to 8, so its rolls read (light model 18; 2,
+    the model without it, until 16 Dec 2026). With the sun low (from a sine of 0.18 down to just
+    below the horizon) the fair and broken cells' thin sun-facing margins take more direct light
+    (`graze` 3) and their deep shade takes more of its fill from the upper sky than from the warm
+    horizon (`shade` 0.4); about sunset the high layer takes the lit horizon's colour in its
+    forward lobe (`afterglow` 0.75); with the sun high (a sine from 0.574, full from 0.906) the
+    first octave's forward peak, on rays steeply up near the sun and less as the deck takes the
+    sky, eases toward a shoulder above 0.75 (`overhead` 1.5). The four keys were 0 before, and 0
+    switches each off again in the developer lab below (`light=2` the fill). The sky's share grows from about 24 degrees of sun elevation
     down [design: tuned by eye, lab g2, g4]; the light left under the thickest cloud is 0.22 with a high
     sun, 0.50 low, 0.42 at night, 0.20 in the deck [design: tuned by eye, lab c1, k3, d2, n1]. The light's
     colours come from the sky model (`physical_cloud_light`, the sun's transmittance taken at cloud height
@@ -5475,7 +5487,7 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     | `softshade` | 0 | kept as a lab key; shipped 0: no visible difference in from-below sweeps [observed: stills of 13 Dec 2026, softshade 0 against 0.45]. At 1 the medium-scale sun-ward light tap (1,400 units) reads the clouds at a footprint as wide as its distance instead of a point, so the light inside a cloud turns from lit to shaded over about that distance (cloud_archetype_march.wesl `arch_light_tap_dist`; by the fair and broken share, so a full overcast or storm deck keeps the point tap) |
     | `overhaze` | 0 | kept as a lab key, not shipped: overhead clouds take the weather's distance fog of only the stretch of their ray in `deckfog`'s low layer (below), faded in from a ray's rise of 0.22 (sine, about 12.7 degrees) to full from 0.55 (about 33.4 degrees), so high fair clouds keep their contrast; rays at or under 0.22 are as without it. It takes the larger of its relief and `deckfog`'s, never both: a deck whose own relief (`deckfog` times the deck's share of the sky) is at least the overhaze's is unchanged, a partial deck's sky above 0.22 takes the overhaze's where that is the larger (medium_trace.wesl `medium_apply_aerial`) |
     | `highbreak` | 1 | makes the high layer's cell patches airy, which seen from below were overlapping round discs of one size on a continuous pale haze. At a patch's margin the erosion takes 0.6 of the coarser cells (tufts of mixed sizes that join) over a wider window (0.06..0.94, so a tuft thins out instead of ending at a rim) and the squaring drops toward 0.15. In its interior the fine term moves 0.8 of the way to the overlap of the two fine cell layers (`min`: smaller irregular flakes where both are high, a disc of one layer alone fades), the fill threshold's lower edge rises by 0.08 (sky between the flakes) and the haze under them keeps 0.45 of its density. All of it scales with how well the cells are resolved, so cells too far to resolve (the horizon) are as without it; no extra read (cloud_archetype_march.wesl `arch_high_cell_density_soft`) |
-    | `high`, `highscale`, `highwisp` | 1, 1, 0.5 | a thin high layer well above the slab, drawn by the march's own pass: cirrocumulus cells, cirrus fibres or both (the cells round dapples kept at constant 1.10 and 1.05 stretch along the wind under a 600 by 150-unit warp at every form so mixed days never divide large drifted coordinates by a spatially varying stretch [design]; the fibres under a purely along-strand 1,500-unit shear and 1,200-unit per-strand stagger applied after fanning with zero across-strand warp, their three scales 3.75, 5.5 and 4.25 times as long along the wind as across — half the original 7.5, 11 and 8.5, after 5.0, 7.3 and 5.7 still read slightly stretched — and their single-octave 12-cell Worley fine scales un-squared and gated by incommensurate broad scales so no regular comb shows [design]; a day between the two blending them; a day's own form is spread evenly over 0..1, so about one shown day in seven has a form of 0.85 or more, and patches reach the fibre end on other days too by the sky's variation), its amount from the weather's upper cloud layer and cloud amount times the day's cover, its form from the day; capped at 0.35 opacity, no ground shadow; the shipped cirrus veil fades out as it comes in. It drifts on its own (`high_drift`), from half of a 2^23-unit wrap; it reads its noise along turned axes, so no wrap length is whole in all its periods and the pattern moves at a wrap: the first comes after about 60,000 seconds of the cloud clock (some 17 hours of play at real time, sooner after long waits), a known limit |
+    | `high`, `highscale`, `highwisp` | 1, 1, 0.58 | a thin high layer well above the slab, drawn by the march's own pass: cirrocumulus cells, cirrus fibres or both (`highwisp` 0.58 moves each day's form a little toward the fibres, 0.5 the day's own, its value until 16 Dec 2026 [design: chosen by eye from stills and time-lapses, 16 December 2026]; the cells round dapples kept at constant 1.10 and 1.05 stretch along the wind under a 600 by 150-unit warp at every form so mixed days never divide large drifted coordinates by a spatially varying stretch [design]; the fibres under a purely along-strand 1,500-unit shear and 1,200-unit per-strand stagger applied after fanning with zero across-strand warp, their three scales 3.75, 5.5 and 4.25 times as long along the wind as across — half the original 7.5, 11 and 8.5, after 5.0, 7.3 and 5.7 still read slightly stretched — and their single-octave 12-cell Worley fine scales un-squared and gated by incommensurate broad scales so no regular comb shows [design]; a day between the two blending them; a day's own form is spread evenly over 0..1, so about one shown day in seven has a form of 0.85 or more, and patches reach the fibre end on other days too by the sky's variation), its amount from the weather's upper cloud layer and cloud amount times the day's cover, its form from the day; capped at 0.35 opacity, no ground shadow; the shipped cirrus veil fades out as it comes in. It drifts on its own (`high_drift`), from half of a 2^23-unit wrap; it reads its noise along turned axes, so no wrap length is whole in all its periods and the pattern moves at a wrap: the first comes after about 60,000 seconds of the cloud clock (some 17 hours of play at real time, sooner after long waits), a known limit |
 
     The lattice's cells are a constant (13). Known limits: the skies for a given save and
     day differ from those before the update (the per-cloud values, the day's deal and the layout all
@@ -5610,7 +5622,23 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     through `dev_aids::var`, so like the aids above it exists in tests, debug builds and a build with the
     `dev-aids` feature; a release build never reads it and draws with the values given here (test
     `shipped_build_ignores_the_cloud_lab_variable`). `NVF_PLAY_DEBUG_CLOUD_DAY=<n>` (the same gate) puts
-    the day keys on day `n`, counting on from there, for stills.
+    the day keys on day `n`, counting on from there, for stills. `NVF_CLOUD_SUN=<n>` (the same
+    gate) picks another sun mode than the shipped 11 (below) for comparison, 0 the sun through the
+    clouds as before (volumetric_clouds.rs `sun_lab` lists them).
+  - *The sun through the clouds* [design: chosen by eye from stills and time-lapses, 16 December
+    2026; volumetric_clouds.rs `sun_lab`, mode 11, test
+    `the_sun_mode_ships_as_11_with_and_without_the_developer_aids`]: under Physical lighting the
+    volume is laid over the dome by its transmittance T, so T times the sun's core and the bright
+    peak of the climate's sun texture came through clouds that hide most of the sky. The proxy's
+    fragment (volumetric_clouds.wesl) takes both back out where T is under 0.45, wholly under 0.10
+    and smoothly between, from the dome's own sun direction, colour and disc; the texture's halo
+    and the glare stay. The water's reflected clouds do not take it. Known cost [design]: whenever
+    the proxy is shown under Physical lighting and the dome's clearness is above 0, which holds at
+    night too (it stays at about 0.06 or more), `sync_sun_lab` rewrites the proxy's material (the
+    mode in `flags.w`, `disc_dir`, `disc_rgb`, `disc_warp` and the sun texture's handle) on every
+    frame the smooth sun moves: the per-frame material rewrite the sky dome avoids with its
+    smooth-sun storage buffer (sky.rs `SmoothSkySun`, #897). Binding that buffer to the proxy's
+    material would remove it; not done here.
   - Log: `cloud archetypes: cloud amount <a> (fade <f>, curve <k>), weights fair .. broken .. overcast ..
     storm .., threshold t .. (map share above it ..), window ..` (the weather fade's own fraction, 1 with
     none under way, and the shaped path's curve in force, `fade_curve_for`, #5492) when the clouds first draw and whenever the amount moves by more

@@ -57,7 +57,9 @@ struct CloudArchetypeUniform {
     // between the thinnest density and the core.
     carve: vec4<f32>,
     // LAB (NVF_CLOUD_LAB): x light model (0 slab, 1 octave sum, 2 two octaves with a
-    // back-scatter floor), y the edge ramp when > 0, z the sun march's reach, w the second
+    // back-scatter floor, 16..18 that model with the deck's fill by its coarse shape, 18 shipped,
+    // 10..13 and 19 diagnostics), y the edge ramp when > 0,
+    // z the sun march's reach, w the second
     // octave's share of the optical depth.
     lab0: vec4<f32>,
     // LAB: x detail carve gain, y ambient gain, z direct gain, w the height bend's gain.
@@ -89,7 +91,7 @@ struct CloudArchetypeUniform {
     // LAB: xy unused (0), z the carve's swing with the regime (carvevar), w the bulge's move of the
     // shape lookup (shapewarp).
     lab10: vec4<f32>,
-    // LAB: x the coarser shape lookup's share (shapemix; 0 no read), y its scale (shapescale); zw 0.
+    // LAB: xy coarser shape share and scale, z grazing sunlight, w lunar rim delta.
     lab11: vec4<f32>,
     // LAB per-cloud range (0 every cloud alike): x varsoft; yzw unused (0).
     lab12: vec4<f32>,
@@ -101,13 +103,14 @@ struct CloudArchetypeUniform {
     // LAB per-cloud body (0 every cloud alike, no second lattice): x the depth of the thinning
     // (vardens), y the carve's own share (varcarve), z varwarp, w varmix.
     lab14: vec4<f32>,
-    // LAB day deal (dayvar; all 0 off): x the day's deal, y the next day's, z the turn toward it.
+    // LAB: xy day deals, z the turn toward tomorrow, w high-sun highlight strength (0 off).
     lab15: vec4<f32>,
-    // LAB thickness (0 off): x the thin parts' fade (thinfade), y where it ends (thinstart); zw 0.
+    // LAB: xy thin fade and start, z twilight shade, w upper layer afterglow.
     lab16: vec4<f32>,
     // LAB form (0 off): x varsize, y tufts, z varflat, w fragments.
     lab17: vec4<f32>,
-    // LAB deck (0 off): x relief, y deckshade, z storm, w lidcap.
+    // LAB deck (0 off): x packed relief and deckscale, y packed deckshade (or deckcontrast above
+    // 1) and deckreach, z storm, w lidcap.
     lab18: vec4<f32>,
     // LAB: x varheight (0 off); the high layer: y its amount (0 off), z its scale, w its wispiness.
     lab19: vec4<f32>,
@@ -252,7 +255,8 @@ fn arch_sample_map(world_xz: vec2<f32>, mip: f32) -> vec4<f32> {
 // deck's own extinction `sigma`, the height `h` and the ambient lift `amb` moved toward the scud's
 // by its share of the extinction: the floor of the profile (0, where the storm's floor darkening
 // is whole) and ARCH_SCUD_AMB, so the torn pieces under the deck, lit only by what comes through
-// it, read darker than the underside behind them. With no scud exactly (sigma, h, amb).
+// it, read darker than the underside behind them. The fourth component carries the signed
+// coarse shape for the deck's fill (light model 16..19). Scud contributes none of the deck's shape.
 const ARCH_SCUD_AMB: f32 = 0.15;
 // The deck's billow and detail lookups' domain warp: the field's repeat in world units and its
 // reach in world units across the ground [design].
@@ -263,12 +267,12 @@ const ARCH_DECK_WARP_AMP: f32 = 6000.0;
 const ARCH_SCUD_WARP: f32 = 91500.0;
 const ARCH_SCUD_WARP_AMP: f32 = 0.35;
 
-fn arch_scud_out(sigma: f32, scud: f32, h: f32, amb: f32) -> vec3<f32> {
+fn arch_scud_out(sigma: f32, scud: f32, h: f32, amb: f32, fold: f32) -> vec4<f32> {
     if scud <= 0.0 {
-        return vec3<f32>(sigma, h, amb);
+        return vec4<f32>(sigma, h, amb, fold);
     }
     let share = scud / (sigma + scud);
-    return vec3<f32>(sigma + scud, h * (1.0 - share), mix(amb, ARCH_SCUD_AMB, share));
+    return vec4<f32>(sigma + scud, h * (1.0 - share), mix(amb, ARCH_SCUD_AMB, share), fold * (1.0 - share));
 }
 
 // Thin-medium overcast and storm deck density (`weights.z` overcast + `weights.w` storm),
@@ -281,11 +285,11 @@ fn arch_density_deck(
     dist: f32,
     detailed: bool,
     noise_sampler: sampler,
-) -> vec3<f32> {
+) -> vec4<f32> {
     let domain_h = max(vc_arch.domain.y, 1.0);
     let above = arch_above(pos, cam_xz);
     if above <= 0.0 || above >= domain_h {
-        return vec3<f32>(0.0, 0.0, 1.0);
+        return vec4<f32>(0.0, 0.0, 1.0, 0.0);
     }
     let h_norm = above / domain_h;
     let w = vc_arch.weights;
@@ -326,7 +330,7 @@ fn arch_density_deck(
         cov = cov * deck.z;
     }
     if cov <= 0.02 {
-        return vec3<f32>(0.0, h_norm, 1.0);
+        return vec4<f32>(0.0, h_norm, 1.0, 0.0);
     }
     // LAB storm (lab18.z; 0 off, no read): torn low pieces (scud) in the slab's lowest 2,700 units
     // under thick storm deck: the shape volume read finer (2.3 times across, 3 times up) and
@@ -355,7 +359,7 @@ fn arch_density_deck(
     let h_top = min(1.0, (domain_h + (above_d - above)) / domain_h);
     let local_top = min(max(mix(0.24, 1.0, m.y) * top_k, 0.16), h_top);
     if h_d >= local_top {
-        return arch_scud_out(0.0, scud, 1.0, 1.0);
+        return arch_scud_out(0.0, scud, 1.0, 1.0, 0.0);
     }
     let h_local = clamp(h_d / local_top, 0.0, 1.0);
 
@@ -365,7 +369,7 @@ fn arch_density_deck(
     let amb_h = lut.a;
     let d_prof = clamp(cov * lut.r * 1.12, 0.0, 1.0);
     if d_prof <= 0.015 {
-        return arch_scud_out(0.0, scud, h_local, amb_h);
+        return arch_scud_out(0.0, scud, h_local, amb_h, 0.0);
     }
 
     // Broad undulating storm/overcast billows from the 128^3 shape volume.
@@ -392,7 +396,7 @@ fn arch_density_deck(
     let c_s = mix(0.48, 0.54, w_storm) * clamp(0.65 + 0.35 * ov_k, 0.5, 1.4) * n_s;
     let s1 = clamp((d_prof - c_s) / max(1.0 - 0.65 * c_s, 0.25), 0.0, 1.0);
     if s1 <= 0.0 {
-        return arch_scud_out(0.0, scud, h_local, amb_h);
+        return arch_scud_out(0.0, scud, h_local, amb_h, 0.0);
     }
 
     // Turbulent 64^3 billow & wisp underside carving (footprint-matched mip, zero 32^3 erosion).
@@ -430,7 +434,15 @@ fn arch_density_deck(
     let base_lo = max(base_undulate - (above_d - above), 0.0);
     let sigma = vc_arch.ground_bounce.w * 1.15 * exp2(-deck_stops * (1.0 - s3))
         * smoothstep(0.0, 0.08, s3) * smoothstep(base_lo, base_lo + 1500.0, above);
-    return arch_scud_out(sigma, scud, h_local, amb_h);
+    // LAB [design]: the same coarse field that carves the base, before the edge ramp
+    // saturates. More removed material admits more diffuse sky light. Centre on the
+    // baked shape mean, not on fine noise: that mean is 0.527 [observed: the cloud archetypes'
+    // start-up log line of a run with the shipped values].
+    var fold = 0.0;
+    if vc_arch.lab0.x >= 16.0 {
+        fold = clamp(3.2 * (n_s - 0.527), -1.0, 1.0);
+    }
+    return arch_scud_out(sigma, scud, h_local, amb_h, fold);
 }
 
 // The fair and broken layers' percentile P, vigour V, and spatial regime R at world XZ, as
@@ -692,14 +704,24 @@ fn arch_value2(uv: vec2<f32>, n: vec2<f32>, salt: u32) -> f32 {
 // The overcast and storm deck's relief field at map coordinates `uv` (the deck's own lean, no
 // bulge, so it moves with the deck), about -1..1: two octaves of `arch_value2` whose lattices of 6
 // by 15 and 14 by 33 cells are laid on coordinates turned by integer matrices (so the field wraps
-// with the maps): rolls about 47,000 by 19,000 and 20,000 by 8,500 units, a few kilometres.
+// with the maps). LAB `deckscale` packs 1.5 and 2 above the relief's ordinary 0..1 range, changing
+// only the second lattice to 21 by 50 or 28 by 66 cells; the shipped field stays exact.
+fn arch_deck_relief_lab() -> vec2<f32> {
+    let packed = vc_arch.lab18.x;
+    let mode = floor(packed / 10.0);
+    let relief = select(clamp(packed, 0.0, 1.0), clamp(packed - 10.0 * mode, 0.0, 1.0), mode >= 1.0);
+    return vec2<f32>(relief, mode);
+}
+
 fn arch_deck_relief(uv: vec2<f32>) -> f32 {
     if vc_arch.lab18.x <= 0.0 && vc_arch.lab18.w <= 0.0 {
         return 0.0;
     }
     let r = vec2<f32>(uv.x + uv.y, uv.y);
     let r2 = vec2<f32>(uv.x - uv.y, uv.x + 2.0 * uv.y) + vec2<f32>(0.31, 0.17);
-    return 0.65 * arch_value2(r, vec2<f32>(6.0, 15.0), 5u) + 0.35 * arch_value2(r2, vec2<f32>(14.0, 33.0), 6u);
+    let mode = arch_deck_relief_lab().y;
+    let fine = select(vec2<f32>(14.0, 33.0), select(vec2<f32>(21.0, 50.0), vec2<f32>(28.0, 66.0), mode >= 2.0), mode >= 1.0);
+    return 0.65 * arch_value2(r, vec2<f32>(6.0, 15.0), 5u) + 0.35 * arch_value2(r2, fine, 6u);
 }
 
 // LAB deck terms at the relief `rel` (lab18; relief and lidcap 0: 0, 1, 1) [design]: x how far the
@@ -710,7 +732,7 @@ fn arch_deck_relief(uv: vec2<f32>) -> f32 {
 // thinner, lighter places between the rolls). lidcap: above cloud amount 0.85 the thinnest few
 // percent (rel under about -0.55) keep 1 - 0.4 lidcap of their cover: brighter patches, not gaps.
 fn arch_deck_terms(rel: f32) -> vec3<f32> {
-    let k = vc_arch.lab18.x * rel;
+    let k = arch_deck_relief_lab().x * rel;
     var cov_k = 1.0 + select(0.50, 0.25, k > 0.0) * k;
     if vc_arch.lab18.w > 0.0 {
         let lid = vc_arch.lab18.w * smoothstep(0.85, 0.95, vc_arch.map_xform.w) * (1.0 - smoothstep(-0.65, -0.45, rel));
@@ -1123,19 +1145,18 @@ fn arch_cells_gain(w_deck: f32) -> f32 {
     return (1.0 - w_deck) * (1.0 - smoothstep(ARCH_CELLS_FULL, ARCH_CELLS_CUT, w_deck));
 }
 
-// Returns vec3(extinction_density, local_h_norm, ambient_height_lift): the cell path and the
-// deck path mixed by the deck's share of the weights; the height and the lift are those of
-// whichever path gave the density.
+// Returns extinction, local height, ambient lift and the deck's signed coarse shape.
+// Mix by the contribution to extinction. Cells have no deck shape.
 fn arch_sample_density(
     pos: vec3<f32>,
     cam_xz: vec2<f32>,
     dist: f32,
     detailed: bool,
     noise_sampler: sampler,
-) -> vec3<f32> {
+) -> vec4<f32> {
     let w_deck = arch_deck_share();
     if w_deck <= ARCH_DECK_CUT {
-        return arch_density_cells(pos, cam_xz, dist, detailed, noise_sampler);
+        return vec4<f32>(arch_density_cells(pos, cam_xz, dist, detailed, noise_sampler), 0.0);
     }
     if w_deck >= ARCH_CELLS_CUT {
         let deck = arch_density_deck(pos, cam_xz, dist, detailed, noise_sampler);
@@ -1143,7 +1164,7 @@ fn arch_sample_density(
             return deck;
         }
         let scale = mix(w_deck, 1.0, smoothstep(ARCH_CELLS_CUT, 0.995, w_deck));
-        return vec3<f32>(scale * deck.x, deck.y, deck.z);
+        return vec4<f32>(scale * deck.x, deck.yzw);
     }
     let above_mix = arch_above(pos, cam_xz);
     let cell_base_blend = mix(1.0, smoothstep(0.0, 2200.0, above_mix), smoothstep(0.20, 0.55, w_deck));
@@ -1157,26 +1178,40 @@ fn arch_sample_density(
     let part_deck = arch_deck_gain(w_deck) * deck.x;
     let total = part_cells + part_deck;
     if total <= 1e-9 {
-        return vec3<f32>(0.0, mix(cells.y, deck.y, w_deck), mix(cells.z, deck.z, w_deck));
+        return vec4<f32>(0.0, mix(cells.y, deck.y, w_deck), mix(cells.z, deck.z, w_deck), 0.0);
     }
-    return vec3<f32>(total, (part_cells * cells.yz + part_deck * deck.yz) / total);
+    return vec4<f32>(total, (part_cells * cells.yz + part_deck * deck.yz) / total, part_deck * deck.w / total);
 }
 
-// LAB deckshade (lab18.y; 0 off: 1, nothing read) [design]: the deck's light factor at map
+// LAB deckshade (lab18.y; 0 off: 1, nothing read; `deckcontrast` 1..1.15 raises the full-strength
+// slope; packed `deckreach` 13,500 or 9,000 changes only its four neighbour offsets) [design]:
+// the deck's light factor at map
 // coordinates `uv` from the column above the point against its neighbourhood. A thick deck's
 // underside is lit by the diffuse light coming through it, which falls with the column's depth
 // and never runs out (the light model's own terms saturate there: every exp(-tau) is ~0, so the
 // shipped deck reads one value whatever its thickness). `here` the column's optical depth (the
 // shadow field's A), `around` the mean of four columns ARCH_SHADE_REACH away; `rel` the column's
 // excess over them, and the light times 1 - rel held to 0.4..1.6 at deckshade 1: a column 40 %
-// thicker than around it reads at 0.6, one 40 % thinner at 1.4. Relative, so the mean light stays
+// thicker than around it reads at 0.6, one 40 % thinner at 1.4. Above 1 the full-strength slope
+// is multiplied by at most 1.15. Relative, so the mean light stays
 // about as before whatever the deck's own thickness. Four more reads of the field, and a fifth for
 // `here` unless the caller has it (`here_a`, the field's A at `uv`; under 0 when not read).
 // cloud_ibl.wesl has the same function and gives it the tap its light read at the same place.
 const ARCH_SHADE_REACH: f32 = 18000.0;
 
+fn arch_deck_shade_lab() -> vec2<f32> {
+    let packed = vc_arch.lab18.y;
+    let mode = floor(packed);
+    if mode >= 10.0 {
+        let reach = select(13500.0, 9000.0, mode >= 11.0);
+        return vec2<f32>(clamp(2.0 * (packed - mode), 0.0, 1.15), reach);
+    }
+    return vec2<f32>(clamp(packed, 0.0, 1.15), ARCH_SHADE_REACH);
+}
+
 fn arch_deck_shade(uv: vec2<f32>, here_a: f32) -> f32 {
-    let r = ARCH_SHADE_REACH * vc_arch.map_xform.z;
+    let lab = arch_deck_shade_lab();
+    let r = lab.y * vc_arch.map_xform.z;
     var here = here_a;
     if here < 0.0 {
         here = textureSampleLevel(vc_shadow_field, vc_repeat_sampler, uv, 0.0).a;
@@ -1186,7 +1221,9 @@ fn arch_deck_shade(uv: vec2<f32>, here_a: f32) -> f32 {
         + textureSampleLevel(vc_shadow_field, vc_repeat_sampler, uv + vec2<f32>(-r, -0.4 * r), 0.0).a
         + textureSampleLevel(vc_shadow_field, vc_repeat_sampler, uv + vec2<f32>(0.4 * r, -r), 0.0).a);
     let rel = (here - around) / max(around, 2.0);
-    return mix(1.0, clamp(1.0 - rel, 0.4, 1.6), clamp(vc_arch.lab18.y, 0.0, 1.0));
+    let deckshade = lab.x;
+    let slope = max(deckshade, 1.0);
+    return mix(1.0, clamp(1.0 - slope * rel, 0.4, 1.6), min(deckshade, 1.0));
 }
 
 // LAB underlight (lab21.y; 0 off, not called) [design]: the overcast and storm deck's underside
@@ -1271,7 +1308,7 @@ struct ArchRayLight {
     flash_peak: f32,
 }
 
-fn arch_prepare_ray_light(cos_t: f32) -> ArchRayLight {
+fn arch_prepare_ray_light(cos_t: f32, ray_y: f32) -> ArchRayLight {
     var rl: ArchRayLight;
     let day = smoothstep(0.25, 0.85, vc_arch.light_dir.w);
     let night_w = (1.0 - day) * (1.0 - smoothstep(0.02, 0.25, vc_arch.light_dir.w));
@@ -1294,6 +1331,16 @@ fn arch_prepare_ray_light(cos_t: f32) -> ArchRayLight {
     } else {
         p0 = min(arch_hg(cos_t, vc_arch.lab3.x), vc_arch.lab3.w);
         p1 = min(arch_hg(cos_t, vc_arch.lab3.y), vc_arch.lab3.w);
+    }
+    // [design] Near a high sun the primary peak can flatten all detail in a thin
+    // sunlit margin. Ease that peak toward a shoulder before integrating the light.
+    // World ray elevation keeps the same cloud lit the same way through a camera tilt.
+    // The broader second lobe, interior fill and light reaching the ground stay intact.
+    if vc_arch.lab15.w > 0.0 {
+        let weight = smoothstep(0.76, 0.93, ray_y) * smoothstep(0.72, 0.93, cos_t) * (1.0 - w_deck);
+        let excess = max(p0 - 0.75, 0.0);
+        let soft = min(p0, 0.75) + excess / (1.0 + vc_arch.lab15.w * excess);
+        p0 = mix(p0, soft, weight);
     }
     let b2 = vc_arch.lab0.w;
     let sunup_amb = max(sunup, clamp(sunset_graze * 0.78, 0.0, 1.0));
@@ -1340,6 +1387,7 @@ fn arch_eval_light(
     sigma: f32,
     h_local: f32,
     amb_h: f32,
+    deck_shape: f32,
     cos_t: f32,
     jitter: f32,
     rl: ArchRayLight,
@@ -1373,8 +1421,8 @@ fn arch_eval_light(
                 // Medium-scale puff-on-puff shadow uses `detailed = false` (128^3 shape volume only),
                 // skipping 2x curl + 64^3 detail fetches while keeping crisp sculpted billow contrast.
                 let sd1 = 1400.0;
-                let s1 = arch_sample_density(pos + ldir * sd1, cam_xz, arch_light_tap_dist(dist, sd1), false, noise_sampler).x;
-                tau_local += s1 * 1250.0;
+                let s1 = arch_sample_density(pos + ldir * sd1, cam_xz, arch_light_tap_dist(dist, sd1), false, noise_sampler);
+                tau_local += s1.x * 1250.0;
                 handoff = 2200.0;
             }
         }
@@ -1447,7 +1495,7 @@ fn arch_eval_light(
         if rl.night_w > 0.0 {
             let moon_rim = rl.c4 * exp(-0.38 * tau_eff);
             let moon_corona = rl.c16 * exp(-0.20 * tau_eff);
-            lunar_glow = rl.night_w * (moon_rim * 1.65 + moon_corona * 3.10);
+            lunar_glow = rl.night_w * (moon_rim * (1.65 + vc_arch.lab11.w) + moon_corona * 3.10);
             night_veil = rl.c5 * exp(-0.32 * tau_eff) * rl.night_w * 0.55;
         }
         let veil = vc_arch.sun_color.rgb * ((rl.day_veil_term + night_veil) * vc_arch.lab4.w);
@@ -1460,6 +1508,15 @@ fn arch_eval_light(
             let ring_cells = arch_sky_horizon * (1.0 - 0.55 * amb_h) * mix(0.35, 1.0, exp(-0.35 * tau_eff)) * rl.ring_sun_w;
             let cell_amb = (zenith_amb * rl.zen_k + ring_cells * vc_arch.lab4.y + ground_amb * rl.gnd_k) * exp(-vc_arch.lab5.y * tau_eff);
             cells_out = vc_arch.sun_color.rgb * (0.2875 * two * vc_arch.lab1.z) + cell_amb * rl.amb_gain + veil;
+            // [design] Keep the direct light on the sun-facing thin margin. In deep
+            // shade, let more of the fill come from the upper sky than the warm horizon.
+            if vc_arch.lab11.z > 0.0 || vc_arch.lab16.z > 0.0 {
+                let rim = thin_sun * smoothstep(0.10, 0.95, cos_t) * vc_arch.lab11.z;
+                let shade = vc_arch.lab16.z * smoothstep(0.4, 3.0, tau_eff);
+                let ring = ring_cells * vc_arch.lab4.y * exp(-vc_arch.lab5.y * tau_eff) * rl.amb_gain;
+                let upper = arch_sky_upper * sky_ao * rl.amb_gain * 0.35;
+                cells_out += (upper - ring) * shade + vc_arch.sun_color.rgb * rim;
+            }
         }
         if rl.overcast_w > 1e-4 {
             // Overcast & storm deck lighting unified on the same blurred Cloud Shadow Field + 3-octave
@@ -1485,7 +1542,20 @@ fn arch_eval_light(
         // the column above the point only. Gated at ARCH_DECK_CUT (not > 0.0) because exponential
         // weight slewing never reaches exact zero after a deck clears.
         if vc_arch.lab21.y > 0.0 && rl.w_deck > ARCH_DECK_CUT {
-            let under = arch_under_light(tau_up - tau_local_ao, rl.sky_top);
+            let column = tau_up - tau_local_ao;
+            var under = arch_under_light(column, rl.sky_top);
+            // [design] Let the existing minimum diffuse light vary on the underside by the
+            // deck's coarse shape at the view sample (its raw carve, `deck_shape`): light
+            // model 18 ships at +/-45%, 16 and 17 compare +/-15 and 30%. Keep the horizon
+            // fill, the unoccluded breaks and the direct light intact.
+            let mode = vc_arch.lab0.x;
+            let shape_trial = mode >= 16.0 && mode <= 18.0;
+            if shape_trial {
+                let gain = 0.15 * (mode - 15.0);
+                let fold = deck_shape;
+                let sky_fill = under - clamp(vc_arch.lab21.y, 0.0, 2.0) * arch_sky_horizon * 0.10;
+                under += sky_fill * (gain * fold * smoothstep(2.0, 8.0, column));
+            }
             cells_out = mix(cells_out, max(cells_out, under), rl.w_deck);
         }
         // LAB deckshade (lab18.y; 0 off) [design]: `arch_deck_shade`. LAB storm (lab18.z): the
@@ -1502,13 +1572,15 @@ fn arch_eval_light(
             }
             cells_out = cells_out * mix(1.0, shade * floor_k * storm_k, arch_deck_share());
         }
-        if vc_arch.lab0.x > 9.5 {
-            // LAB debug views: 10 second octave sun, 11 sky_ao, 12 sigma share, 13 macro shadow field.
+        if (vc_arch.lab0.x > 9.5 && vc_arch.lab0.x < 13.5) || vc_arch.lab0.x == 19.0 {
+            // LAB debug views: 10 second octave sun, 11 sky_ao, 12 sigma share, 13 macro shadow
+            // field, 19 the deck's coarse shape the shipped fill reads (neutral at 0.5).
             let b2 = vc_arch.lab0.w;
             var dbg = exp(-b2 * tau_sun);
             if vc_arch.lab0.x > 10.5 { dbg = sky_ao; }
             if vc_arch.lab0.x > 11.5 { dbg = clamp(sigma / max(vc_arch.ground_bounce.w, 1e-7), 0.0, 1.0); }
             if vc_arch.lab0.x > 12.5 { dbg = exp(-b2 * tau_macro_dbg); }
+            if vc_arch.lab0.x == 19.0 { dbg = 0.5 + 0.5 * deck_shape; }
             cells_out = vec3<f32>(dot(vc_arch.sun_color.rgb, vec3<f32>(0.3333)) * 0.30 * dbg);
         }
         final_lit = cells_out;
@@ -2107,6 +2179,11 @@ fn arch_eval_high(origin: vec3<f32>, dir: vec3<f32>, t: f32, cos_t: f32, noise_s
     var col = vc_arch.sun_color.rgb * sun_tint * (0.50 * mix(ph_day, moon_ph, night_c))
             + sky_behind * 0.48;
     col = max(col, sky_behind * 1.04);
+    // [design] The thin high layer still sees the lit horizon as the lower
+    // bank falls into shade. Use the existing weather colours and solar angle.
+    if vc_arch.lab16.w > 0.0 {
+        col += arch_sky_horizon * (vc_arch.lab16.w * broad_fwd);
+    }
     let flash_peak = max(vc_arch.flash.r, max(vc_arch.flash.g, vc_arch.flash.b));
     if flash_peak > 1e-4 {
         col += vc_arch.flash.rgb * 0.12;
@@ -2174,7 +2251,7 @@ fn nvf_trace_archetype_clouds(
         let fine_dt = base_dt * mix(vc_arch.lab5.x, 0.34, arch_deck_share());
         let skip_dt = base_dt * 1.15;
         let near_skip = select(2200.0, 1800.0, vc_arch.lab17.x > 0.0 || vc_arch.lab17.y > 0.0 || vc_arch.lab17.w > 0.0 || vc_arch.lab18.z > 0.0);
-        let rl = arch_prepare_ray_light(cos_t);
+        let rl = arch_prepare_ray_light(cos_t, dir.y);
         var t = t_start + fine_dt * dither;
         var empty_streak: u32 = 0u;
         var in_cloud = false;
@@ -2220,7 +2297,7 @@ fn nvf_trace_archetype_clouds(
                     // Faint veil steps contributing <0.3% opacity use the blurred macro shadow
                     // field directly instead of paying 2 extra 3D density taps per step.
                     let lit = arch_eval_light(
-                        pos, dir, origin.xz, t, eff_sigma, samp.y, samp.z, cos_t, dither,
+                        pos, dir, origin.xz, t, eff_sigma, samp.y, samp.z, samp.w, cos_t, dither,
                         rl, taken >= 0.003, noise_sampler,
                     );
                     accum += taken * lit;

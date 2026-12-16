@@ -931,7 +931,7 @@ pub struct CloudArchetypeUniform {
     pub lab9: Vec4,
     /// LAB variety: xy unused (0), z `carvevar`, w `shapewarp`.
     pub lab10: Vec4,
-    /// LAB variety: x `shapemix`, y `shapescale`; zw unused (0).
+    /// LAB variety: x `shapemix`, y `shapescale`; zw sunset rim and lunar rim delta.
     pub lab11: Vec4,
     /// LAB per-cloud range ([`EdgeLab`]): x `varsoft`; yzw unused (0).
     pub lab12: Vec4,
@@ -943,13 +943,15 @@ pub struct CloudArchetypeUniform {
     /// LAB per-cloud body ([`EdgeLab::uniform_cloud`]): x the depth of the thinning (`vardens`),
     /// y `varcarve`, z `varwarp`, w `varmix`.
     pub lab14: Vec4,
-    /// LAB day deal ([`day_deal_terms`]): x the day's deal, y the next day's, z the turn toward it.
+    /// LAB day deal ([`day_deal_terms`]): xy today's and tomorrow's deals, z the turn toward
+    /// tomorrow. The visible march alone uses w for the high-sun highlight trial.
     pub lab15: Vec4,
-    /// LAB thickness ([`EdgeLab::uniform_thin`]): x `thinfade`, y `thinstart`; zw 0.
+    /// LAB thickness ([`EdgeLab::uniform_thin`]): x `thinfade`, y `thinstart`; zw shade and afterglow.
     pub lab16: Vec4,
     /// LAB form ([`EdgeLab::uniform_form`]): x `varsize`, y `tufts`, z `varflat`, w `fragments`.
     pub lab17: Vec4,
-    /// LAB deck ([`EdgeLab::uniform_deck`]): x `relief`, y `deckshade`, z `storm`, w `lidcap`.
+    /// LAB deck ([`EdgeLab::uniform_deck`]): x the packed `relief` / `deckscale`, y the packed `deckshade` /
+    /// `deckcontrast` and `deckreach` controls, z `storm`, w `lidcap`.
     pub lab18: Vec4,
     /// LAB: x `varheight` ([`EdgeLab::uniform_height`]); the high layer ([`high_layer_terms`]):
     /// y its amount (0 off), z its scale, w its wispiness.
@@ -972,8 +974,9 @@ pub struct CloudArchetypeUniform {
 /// The edge and variety keys of [`EdgeLab`] (`feather`, `vapour`, `toe`, `carvevar`, `shapewarp`,
 /// `shapemix`, `shapescale`, and the per-cloud keys `varsoft`, `vardens`, `varcarve`, `varwarp`,
 /// `varmix`, the day keys `dayvar`, `daylayout`, `thinfade`, `thinstart`, `varsize`, `tufts`,
-/// `varflat`, `fragments`, and the deck's `relief`, `deckshade`, `storm`, `rainstorm` and
-/// `lidcap`, `varheight`, the high layer's `high`, `highscale`, `highwisp` and `highbreak`,
+/// `varflat`, `fragments`, and the deck's `relief`, `deckscale`, `deckshade` or `deckcontrast`,
+/// `deckreach`, `storm`, `rainstorm` and `lidcap`, `varheight`, the high layer's `high`, `highscale`,
+/// `highwisp` and `highbreak`,
 /// `softshade`, `deckfog`, `underlight` (the gain on [`under_light_rule`]), `fringe` and
 /// `overhaze`) replace a value; at their off values
 /// ([`EdgeLab::OFF`]) the clouds are drawn as without them, at the shipped ones
@@ -989,6 +992,13 @@ pub struct CloudLab {
     pub stops: Option<f32>,
     pub window: Option<f32>,
     pub carve: Option<f32>,
+    /// x selects the light model. 18 ships: the two-octave model (2) with the deck's diffuse sky
+    /// fill varied by the deck's coarse shape at the view sample by up to 45 % either way
+    /// (cloud_archetype_march.wesl `arch_eval_light`). From 16 on the deck's density sample also
+    /// carries that coarse shape (`arch_density_deck`, its fourth component, 0 below 16); only the
+    /// fill (and the debug view 19) reads it, so density, opacity and shadows are those of 2. For comparison 2 is the same
+    /// model without that fill, 16 and 17 the fill at 15 % and 30 %; 10..13 and 19 are debug views
+    /// (19 the deck's coarse shape the fill reads).
     pub lab0: [f32; 4],
     pub lab1: [f32; 4],
     pub lab2: [f32; 4],
@@ -1006,6 +1016,19 @@ pub struct CloudLab {
     pub detmip: f32,
     /// Low-sun sunset/twilight underside grazing gain (default 1.0).
     pub sunset: f32,
+    /// The low sun's light on the fair and broken cells ([`twilight_trials`], cloud_archetype_march.wesl
+    /// `arch_eval_light`), each 0 off: `graze` (0..3, shipped 3) the direct light on the sun-facing
+    /// thin margin, `shade` (0..1, shipped 0.4) the deep shade's fill taken more from the upper sky
+    /// than the warm horizon; `afterglow` (0..2, shipped 0.75) the high layer's light from the lit
+    /// horizon just after sunset (`arch_eval_high`).
+    pub graze: f32,
+    pub shade: f32,
+    pub afterglow: f32,
+    /// Coefficient of the lunar rim alone (1.65 ships, the value before the key).
+    pub moonrim: f32,
+    /// The primary forward lobe eased toward a shoulder under a high sun ([`overhead_strength`];
+    /// 0..4, shipped 1.5; 0 off).
+    pub overhead: f32,
     /// Night moonlit cloud illumination gain (default 1.0).
     pub night: f32,
     /// Overcast/storm deck billow relief & sun-break contrast gain (default 1.0).
@@ -1118,14 +1141,28 @@ pub struct EdgeLab {
     /// (thin, lighter parts). The shadow field, the cloud IBL and the ground shadows take it. With
     /// `deckshade` the thick parts read dark. 0 off.
     pub relief: f32,
-    /// `deckshade`, 0..1: the deck's light follows the cloud above the point against its
+    /// `deckscale`, 1, 1.5 or 2: the second, finer octave of [`deck_relief`] at its shipped 14 by
+    /// 33-cell lattice, or the lab's 21 by 50 and 28 by 66-cell comparisons. The broad 6 by 15
+    /// octave, amplitudes, drift, tiling and lighting stay unchanged. 1 is shipped; this lab-only
+    /// key is packed with `relief` and changes no samples, bindings or coverage.
+    pub deckscale: f32,
+    /// `deckshade`, 0..1 (or `deckcontrast`, 1..1.15 for a full-strength contrast slope): the
+    /// deck's light follows the cloud above the point against its
     /// neighbourhood: the column's optical depth (the shadow field's A) over the mean of four
     /// columns 18,000 units around, `rel = here / around - 1`, and the light times
     /// `clamp(1 - rel, 0.4, 1.6)` at 1, so a column 40 % thicker than around it reads at 0.6 and one
-    /// 40 % thinner at 1.4: dark rolls and lighter thin places, the mean light about as before
-    /// whatever the deck's own thickness (cloud_archetype_march.wesl `arch_deck_shade`). On the whole
+    /// 40 % thinner at 1.4. Above 1 the full-strength slope is multiplied by the value, held to
+    /// 1.15, for an opt-in comparison of darker rolls and lighter thin places. The mean light
+    /// stays about as before whatever the deck's own thickness (cloud_archetype_march.wesl
+    /// `arch_deck_shade`). On the whole
     /// light of the deck's share of the sky. The cloud IBL takes it. 0 off.
     pub deckshade: f32,
+    /// `deckreach`, 9,000, 13,500 or 18,000 world units: the four deck-shade neighbours'
+    /// distance. 18,000 is the shipped reach. The lab rounds a finite value to the nearest of
+    /// the three comparison reaches, only when `deckshade` is on, and packs it into the existing
+    /// deck-shade uniform lane. It changes no samples, bindings, coverage or density. A smaller
+    /// reach asks whether the existing shadow field contains useful middle-scale deck detail.
+    pub deckreach: f32,
     /// `storm`, 0..1: the storm share of the sky (its weight) brings the cloud slab down by up to
     /// [`STORM_DROP`] units (the ground shadows' plane with it), darkens the storm deck's light by up
     /// to 30 % and its floor by up to 40 % more (on the whole light of the deck's share), and hangs
@@ -1172,8 +1209,8 @@ pub struct EdgeLab {
     /// designed. Read only with `high`.
     pub highscale: f32,
     /// `highwisp`, 0..1: moves the high layer's form from the day's toward cirrocumulus cells (0)
-    /// or anisotropic cirrus fibres along the upper wind (1). 0.5 the day's own. Read only with
-    /// `high`.
+    /// or anisotropic cirrus fibres along the upper wind (1). 0.5 the day's own (the off value),
+    /// 0.58 ships. Read only with `high`.
     pub highwisp: f32,
     /// `softshade`, 0..1: how wide a footprint the medium-scale sun-ward light tap (1,400 units)
     /// reads the clouds at: 0 a point at the view's level of detail, as before, whose crossing of a
@@ -1257,7 +1294,9 @@ impl EdgeLab {
         varflat: 0.0,
         fragments: 0.0,
         relief: 0.0,
+        deckscale: 1.0,
         deckshade: 0.0,
+        deckreach: 18_000.0,
         storm: 0.0,
         rainstorm: 0.0,
         lidcap: 0.0,
@@ -1301,7 +1340,9 @@ impl EdgeLab {
         varheight: 1.0,
         high: 1.0,
         relief: 1.0,
+        deckscale: 1.0,
         deckshade: 1.0,
+        deckreach: 18_000.0,
         storm: 1.0,
         rainstorm: 1.0,
         lidcap: 1.0,
@@ -1309,6 +1350,10 @@ impl EdgeLab {
         underlight: 1.0,
         fringe: 1.0,
         highbreak: 1.0,
+        // [design: chosen by eye from stills and time-lapses, 16 December 2026; 0.5, the day's
+        // own form, before]: the high layer's form a little toward cirrus fibres.
+        highscale: 1.0,
+        highwisp: 0.58,
         ..EdgeLab::OFF
     };
 
@@ -1353,12 +1398,52 @@ impl EdgeLab {
         )
     }
 
-    /// `lab18` of the uniform: x `relief`, y `deckshade`, z `storm`, w `lidcap`, each held to 0..1.
-    /// All 0 at the off values (the deck as it was, no relief hash, no scud read).
+    /// `lab18` of the uniform: x the packed `relief` and `deckscale`, y the packed `deckshade` or
+    /// `deckcontrast` and `deckreach`, z `storm`, w `lidcap`. A `deckscale` of 1 keeps x as its
+    /// shipped 0..1 relief; 1.5 and 2 encode above 10 and 20 with that relief preserved. With the
+    /// shipped 18,000 reach, y is held to 0..1.15,
+    /// with 1 the shipped full-strength response and higher values opt-in contrast slopes. The
+    /// 13,500 and 9,000 reaches are encoded above 10 with their shade preserved. Non-finite lab
+    /// values keep the shipped response. The other lanes are held to 0..1. All 0 at the off values
+    /// (the deck as it was, no relief hash, no scud read).
     pub fn uniform_deck(&self) -> Vec4 {
+        let relief = if self.relief.is_finite() {
+            self.relief.clamp(0.0, 1.0)
+        } else {
+            Self::SHIPPED.relief
+        };
+        let deckscale = if self.deckscale.is_finite() {
+            self.deckscale.clamp(1.0, 2.0)
+        } else {
+            Self::SHIPPED.deckscale
+        };
+        let relief = if relief <= 0.0 || deckscale < 1.25 {
+            relief
+        } else if deckscale < 1.75 {
+            10.0 + relief
+        } else {
+            20.0 + relief
+        };
+        let deckshade = if self.deckshade.is_finite() {
+            self.deckshade.clamp(0.0, 1.15)
+        } else {
+            Self::SHIPPED.deckshade
+        };
+        let deckreach = if self.deckreach.is_finite() {
+            self.deckreach.clamp(9_000.0, 18_000.0)
+        } else {
+            Self::SHIPPED.deckreach
+        };
+        let deckshade = if deckshade <= 0.0 || deckreach >= 15_750.0 {
+            deckshade
+        } else if deckreach >= 11_250.0 {
+            10.0 + 0.5 * deckshade
+        } else {
+            11.0 + 0.5 * deckshade
+        };
         Vec4::new(
-            self.relief.clamp(0.0, 1.0),
-            self.deckshade.clamp(0.0, 1.0),
+            relief,
+            deckshade,
             self.storm.clamp(0.0, 1.0),
             self.lidcap.clamp(0.0, 1.0),
         )
@@ -1834,7 +1919,15 @@ pub fn deck_relief(l18: Vec4, uv: Vec2) -> f32 {
     }
     let r = Vec2::new(uv.x + uv.y, uv.y);
     let r2 = Vec2::new(uv.x - uv.y, uv.x + 2.0 * uv.y) + Vec2::new(0.31, 0.17);
-    0.65 * value2(r, Vec2::new(6.0, 15.0), 5) + 0.35 * value2(r2, Vec2::new(14.0, 33.0), 6)
+    let mode = (l18.x / 10.0).floor();
+    let fine = if mode >= 2.0 {
+        Vec2::new(28.0, 66.0)
+    } else if mode >= 1.0 {
+        Vec2::new(21.0, 50.0)
+    } else {
+        Vec2::new(14.0, 33.0)
+    };
+    0.65 * value2(r, Vec2::new(6.0, 15.0), 5) + 0.35 * value2(r2, fine, 6)
 }
 
 /// The overcast and storm deck's cut and full weights and its layers' cut (the shaders'
@@ -1890,7 +1983,9 @@ fn ground_deck_weights(weights: [f32; 4]) -> [f32; 2] {
 /// `arch_deck_terms`): how far the deck's profile is read higher (world units), its top's factor,
 /// its cover's factor. 0, 1 and 1 with `relief` and `lidcap` at 0.
 pub fn deck_terms(l18: Vec4, amount: f32, rel: f32) -> [f32; 3] {
-    let k = l18.x * rel;
+    let mode = (l18.x / 10.0).floor();
+    let relief = if mode >= 1.0 { (l18.x - 10.0 * mode).clamp(0.0, 1.0) } else { l18.x.clamp(0.0, 1.0) };
+    let k = relief * rel;
     let mut cov_k = 1.0 + if k > 0.0 { 0.25 } else { 0.50 } * k;
     if l18.w > 0.0 {
         let lid = l18.w * smoothstep(0.85, 0.95, amount) * (1.0 - smoothstep(-0.65, -0.45, rel));
@@ -2189,13 +2284,23 @@ impl CloudLab {
     /// unchanged. `att` and `w1` also light the overcast and storm deck and the cloud image-based
     /// light; `ambk` and `ground` the storm deck's share that takes the cells' light (0.65 of it);
     /// `edgebot` the fair and broken cells only (the march and the shadow field).
+    ///
+    /// The deck's fill, the low and the high sun [design: chosen by eye from stills and
+    /// time-lapses, 16 December 2026, run as
+    /// `light=18,graze=3,shade=0.4,afterglow=0.75,highscale=1,highwisp=0.58,overhead=1.5` on the
+    /// look before; the values before in brackets]: the deck's diffuse sky fill follows its coarse
+    /// shape (light model 18 [2]); the low sun's direct light on the thin sun-facing margins
+    /// (`graze` 3 [0]) and a cooler deep shade (`shade` 0.4 [0]); the high layer's afterglow just
+    /// after sunset (`afterglow` 0.75 [0]); the high sun's forward peak eased (`overhead` 1.5 [0]);
+    /// the high layer's form a little toward fibres (`highwisp` 0.58 [0.5]; `highscale` 1, as
+    /// before). The test `approved_lighting_ships_without_the_lab` holds the equivalence.
     pub fn shipped() -> CloudLab {
         CloudLab {
             dens: 1.0,
             stops: None,
             window: None,
             carve: None,
-            lab0: [2.0, 0.0, 1.0, 0.30],
+            lab0: [18.0, 0.0, 1.0, 0.30],
             lab1: [1.0, 0.80, 1.25, 0.30],
             lab2: [0.55, 1.0, 0.45, -1.0],
             lab3: [0.80, 0.22, 0.385, 12.0],
@@ -2208,6 +2313,11 @@ impl CloudLab {
             bodywarp: 0.06,
             detmip: -1.0,
             sunset: 1.0,
+            graze: 3.0,
+            shade: 0.4,
+            afterglow: 0.75,
+            moonrim: 1.65,
+            overhead: 1.5,
             night: 1.0,
             overcast: 1.0,
             flash: 0.0,
@@ -2268,6 +2378,11 @@ impl CloudLab {
                 "bodywarp" => lab.bodywarp = v,
                 "detmip" => lab.detmip = v,
                 "sunset" => lab.sunset = v,
+                "graze" => lab.graze = v,
+                "shade" => lab.shade = v,
+                "afterglow" => lab.afterglow = v,
+                "moonrim" => lab.moonrim = v,
+                "overhead" => lab.overhead = v,
                 "night" => lab.night = v,
                 "overcast" => lab.overcast = v,
                 "flash" => lab.flash = v.clamp(0.0, 4.0),
@@ -2293,7 +2408,10 @@ impl CloudLab {
                 "varflat" => lab.edges.varflat = v,
                 "fragments" => lab.edges.fragments = v,
                 "relief" => lab.edges.relief = v,
+                "deckscale" => lab.edges.deckscale = v,
                 "deckshade" => lab.edges.deckshade = v,
+                "deckcontrast" => lab.edges.deckshade = v,
+                "deckreach" => lab.edges.deckreach = v,
                 "storm" => lab.edges.storm = v,
                 "rainstorm" => lab.edges.rainstorm = v,
                 "lidcap" => lab.edges.lidcap = v,
@@ -3228,6 +3346,32 @@ pub fn cloud_light_dir(sun_dir: Vec3) -> Vec3 {
     }
 }
 
+/// [design] Gate by the actual solar elevation, before the march substitutes the moon.
+/// A separate twilight window lets the upper layer retain light longer than the base.
+/// Each trial fades out before the light changes direction. All four outputs are deltas.
+fn twilight_trials(lab: &CloudLab, sun_y: f32) -> Vec4 {
+    let bounded = |v: f32, hi: f32| if v.is_finite() { v.clamp(0.0, hi) } else { 0.0 };
+    let low = 1.0 - smoothstep(0.0, 0.18, sun_y);
+    let graze = low * smoothstep(-0.066, -0.015, sun_y);
+    let upper = (1.0 - smoothstep(-0.015, 0.06, sun_y)) * smoothstep(-0.085, -0.036, sun_y);
+    let moon = 1.0 - smoothstep(-0.14, -0.085, sun_y);
+    Vec4::new(
+        graze * bounded(lab.graze, 3.0),
+        moon * bounded(lab.moonrim - 1.65, 0.30),
+        graze * bounded(lab.shade, 1.0),
+        upper * bounded(lab.afterglow, 2.0),
+    )
+}
+
+/// [design] Only direct daylight above ~35 degrees, at full strength above ~65.
+/// Use the actual sun rather than the light direction, which can point at the moon.
+fn overhead_strength(value: f32, sun_y: f32) -> f32 {
+    if !value.is_finite() || value <= 0.0 || !sun_y.is_finite() {
+        return 0.0;
+    }
+    value.min(4.0) * smoothstep(0.574, 0.906, sun_y)
+}
+
 /// The cloud slab's height (world units) for the fair weight: 28,000 less 2,000 at all fair.
 pub fn slab_height(fair_share: f32) -> f32 {
     28_000.0 - 2_000.0 * fair_share.clamp(0.0, 1.0)
@@ -4141,6 +4285,7 @@ fn update_cloud_archetype_uniform(
     // ([`EdgeLab::uniform_under_light`], 0 with the key at 0).
     let high_form = if high_terms.x > 0.0 { high_day_terms(lab15)[1] } else { 0.0 };
     let lab21 = Vec4::new(high_form, day_edges.uniform_under_light(weights.w), 0.0, 0.0);
+    let trials = twilight_trials(cloud_lab(), sun_dir.y);
 
     out.active = true;
     out.archetype_array = Some(assets.archetype_array.clone());
@@ -4185,7 +4330,7 @@ fn update_cloud_archetype_uniform(
         lab8: Vec4::from_array(lab8),
         lab9: edges[0],
         lab10: edges[1],
-        lab11: edges[2],
+        lab11: edges[2] + Vec4::new(0.0, 0.0, trials.x, trials.y),
         lab12: edges[3],
         pad13: Vec4::new(
             day_edges.uniform_soft_shade(),
@@ -4194,8 +4339,8 @@ fn update_cloud_archetype_uniform(
             day_edges.uniform_high_break(),
         ),
         lab14: day_edges.uniform_cloud(day_dens),
-        lab15,
-        lab16: day_edges.uniform_thin(),
+        lab15: lab15.with_w(overhead_strength(cloud_lab().overhead, sun_dir.y)),
+        lab16: day_edges.uniform_thin() + Vec4::new(0.0, 0.0, trials.z, trials.w),
         lab17: day_edges.uniform_form(),
         lab18: day_edges.uniform_deck(),
         lab19,
@@ -4756,12 +4901,15 @@ mod tests {
             varheight: 1.0,
             high: 1.0,
             highscale: 1.0,
-            highwisp: 0.5,
+            // A little toward fibres (16 Dec 2026; 0.5, the day's own, before).
+            highwisp: 0.58,
             // A lab key only: no visible difference in from-below sweeps, 13 Dec 2026.
             softshade: 0.0,
             // The rain and overcast deck.
             relief: 1.0,
+            deckscale: 1.0,
             deckshade: 1.0,
+            deckreach: 18_000.0,
             storm: 1.0,
             rainstorm: 1.0,
             lidcap: 1.0,
@@ -4776,7 +4924,8 @@ mod tests {
         };
         assert_eq!(EdgeLab::SHIPPED, approved);
         let o = EdgeLab::OFF;
-        assert_eq!((o.highscale, o.highwisp, o.thinstart), (approved.highscale, approved.highwisp, approved.thinstart));
+        assert_eq!((o.highscale, o.thinstart), (approved.highscale, approved.thinstart));
+        assert_eq!((o.highwisp, approved.highwisp), (0.5, 0.58), "off is the day's own form");
         assert_eq!(CloudLab::shipped().edges, approved);
         assert_eq!(CloudLab::shipped().dens, 1.0);
     }
@@ -4894,7 +5043,7 @@ mod tests {
         assert_eq!((lab.dens, lab.stops, lab.window, lab.carve, lab.thr), (1.0, None, None, None, 0.0));
         assert_eq!((lab.bodywarp, lab.detmip, lab.sunset, lab.night, lab.overcast, lab.flash), (0.06, -1.0, 1.0, 1.0, 1.0, 0.0));
         assert_eq!(lab.fadecurve, 1.0, "the shaped weather fade (#5492)");
-        assert_eq!(lab.lab0, [2.0, 0.0, 1.0, 0.30]);
+        assert_eq!(lab.lab0, [18.0, 0.0, 1.0, 0.30]);
         assert_eq!(lab.lab1, [1.0, 0.80, 1.25, 0.30]);
         assert_eq!(lab.lab2, [0.55, 1.0, 0.45, -1.0]);
         assert_eq!(lab.lab3, [0.80, 0.22, 0.385, 12.0]);
@@ -4920,6 +5069,163 @@ mod tests {
         assert_eq!(lab.edges.uniform_thin().x, 0.0);
         assert_eq!(lab.edges.uniform_form(), Vec4::ZERO);
         assert_eq!(lab.edges.uniform_deck(), Vec4::ZERO);
+    }
+
+    /// The lighting chosen on 16 Dec 2026 ships (#8429): the shipped values before it, written
+    /// out field for field, with the lab string the look was chosen as, are the shipped values
+    /// now, field for field. So a build without the developer aids (no lab: [`cloud_lab_from`]
+    /// with none) draws what a developer build drew with that string.
+    #[test]
+    fn approved_lighting_ships_without_the_lab() {
+        const APPROVED: &str = "light=18,graze=3,shade=0.4,afterglow=0.75,highscale=1,highwisp=0.58,overhead=1.5";
+        // The edge and variety table before, every field (`deckscale` and `deckreach`, lab keys
+        // added with the look, at their values that change nothing).
+        let edges_before = EdgeLab {
+            feather: 0.5,
+            vapour: 0.3,
+            toe: 0.28,
+            carvevar: -0.45,
+            shapewarp: 6000.0,
+            shapemix: 0.6,
+            shapescale: 0.45,
+            varsoft: 0.6,
+            vardens: 1.0,
+            varcarve: 1.0,
+            varwarp: 0.8,
+            varmix: 0.8,
+            dayvar: 1.0,
+            daylayout: 1.0,
+            thinfade: 0.6,
+            thinstart: 0.5,
+            varsize: 0.7,
+            tufts: 0.35,
+            varflat: 0.6,
+            fragments: 0.5,
+            relief: 1.0,
+            deckscale: 1.0,
+            deckshade: 1.0,
+            deckreach: 18_000.0,
+            storm: 1.0,
+            rainstorm: 1.0,
+            lidcap: 1.0,
+            varheight: 1.0,
+            high: 1.0,
+            highscale: 1.0,
+            highwisp: 0.5,
+            softshade: 0.0,
+            deckfog: 1.0,
+            underlight: 1.0,
+            fringe: 1.0,
+            overhaze: 0.0,
+            highbreak: 1.0,
+        };
+        let mut before = CloudLab {
+            dens: 1.0,
+            stops: None,
+            window: None,
+            carve: None,
+            lab0: [2.0, 0.0, 1.0, 0.30],
+            lab1: [1.0, 0.80, 1.25, 0.30],
+            lab2: [0.55, 1.0, 0.45, -1.0],
+            lab3: [0.80, 0.22, 0.385, 12.0],
+            lab4: [1.0, 0.90, 1.4, 1.0],
+            lab5: [0.6, 0.18, 0.70, 1.0],
+            lab6: [0.0, 1.0, 1.0, 2.4],
+            lab7: [0.08, 0.06, 0.24, 0.62],
+            lab8: [1.4, 0.85, 1.0, 0.25],
+            thr: 0.0,
+            bodywarp: 0.06,
+            detmip: -1.0,
+            sunset: 1.0,
+            graze: 0.0,
+            shade: 0.0,
+            afterglow: 0.0,
+            moonrim: 1.65,
+            overhead: 0.0,
+            night: 1.0,
+            overcast: 1.0,
+            flash: 0.0,
+            fadecurve: 1.0,
+            edges: edges_before,
+        };
+        // The developer build's lab (`NVF_CLOUD_LAB` read through `cloud_lab_from`) on the look
+        // before is the build without the aids now.
+        before.apply(APPROVED);
+        assert_eq!(before, CloudLab::shipped());
+        assert_eq!(cloud_lab_from(None), before);
+        // The seven keys write these fields and nothing else.
+        let now = CloudLab::shipped();
+        assert_eq!((now.lab0, now.graze, now.shade, now.afterglow, now.overhead), ([18.0, 0.0, 1.0, 0.30], 3.0, 0.4, 0.75, 1.5));
+        assert_eq!((now.edges.highscale, now.edges.highwisp), (1.0, 0.58));
+        // Unchanged: the sunset gain, the lunar rim.
+        assert_eq!((now.sunset, now.moonrim), (1.0, 1.65));
+    }
+
+    #[test]
+    fn overhead_light_preserves_low_rays_and_never_uses_the_moon() {
+        assert_eq!(CloudLab::shipped().overhead, 1.5);
+        assert_eq!(overhead_strength(CloudLab::shipped().overhead, 1.0), 1.5);
+        for value in [f32::NAN, f32::INFINITY, -1.0, 0.0] {
+            assert_eq!(overhead_strength(value, 1.0), 0.0);
+        }
+        for y in [-1.0, 0.0, 0.574, f32::NAN] {
+            assert_eq!(overhead_strength(2.0, y), 0.0);
+        }
+        assert_eq!(overhead_strength(12.0, 1.0), 4.0);
+        let response = |p: f32, rise: f32, cosine: f32, deck: f32| {
+            let weight = smoothstep(0.76, 0.93, rise) * smoothstep(0.72, 0.93, cosine) * (1.0 - deck);
+            let excess = (p - 0.75).max(0.0);
+            let soft = p.min(0.75) + excess / (1.0 + 1.5 * excess);
+            p + weight * (soft - p)
+        };
+        assert_eq!(response(12.0, 0.76, 1.0, 0.0), 12.0);
+        assert_eq!(response(12.0, 1.0, 0.72, 0.0), 12.0);
+        assert_eq!(response(12.0, 1.0, 1.0, 1.0), 12.0);
+        assert_eq!(response(0.5, 1.0, 1.0, 0.0), 0.5);
+        let mut last = 0.0;
+        for i in 1..=120 {
+            let p = i as f32 * 0.1;
+            let soft = response(p, 1.0, 1.0, 0.0);
+            assert!(soft > last && soft <= p);
+            last = soft;
+        }
+        let src: String = include_str!("cloud_archetype_march.wesl").split_whitespace().collect();
+        assert!(src.contains("smoothstep(0.76,0.93,ray_y)*smoothstep(0.72,0.93,cos_t)*(1.0-w_deck)"));
+        assert!(src.contains("min(p0,0.75)+excess/(1.0+vc_arch.lab15.w*excess)"));
+        assert!(src.contains("arch_prepare_ray_light(cos_t,dir.y)"));
+    }
+
+    #[test]
+    fn twilight_trials_keep_day_and_moon_light_separate() {
+        // The shipped low-sun light: the margin and the shade at sunset, the afterglow just after,
+        // nothing at night, by day or from the lunar rim (1.65, the value before the key).
+        let shipped = CloudLab::shipped();
+        let sunset = twilight_trials(&shipped, 0.0);
+        assert_eq!((sunset.x, sunset.y, sunset.z), (3.0, 0.0, 0.4));
+        assert!(sunset.w > 0.0 && twilight_trials(&shipped, -0.05).w > 0.0);
+        for y in [-1.0, -0.10, -0.085, 0.18, 0.9] {
+            assert_eq!(twilight_trials(&shipped, y), Vec4::ZERO, "{y}");
+        }
+        // Each key off: nothing anywhere.
+        let mut lab = shipped;
+        lab.apply("graze=0,shade=0,afterglow=0");
+        for y in [-1.0, -0.10, -0.085, -0.04, 0.0, 0.15, 0.9] {
+            assert_eq!(twilight_trials(&lab, y), Vec4::ZERO);
+        }
+        lab.apply("graze=0.8,shade=0.4,afterglow=0.5,moonrim=1.95");
+        assert_eq!(twilight_trials(&lab, 0.18), Vec4::ZERO);
+        assert_eq!(twilight_trials(&lab, -0.085), Vec4::ZERO);
+        let sunset = twilight_trials(&lab, 0.0);
+        assert_eq!((sunset.x, sunset.y, sunset.z), (0.8, 0.0, 0.4));
+        let late = twilight_trials(&lab, -0.07);
+        assert_eq!((late.x, late.y, late.z), (0.0, 0.0, 0.0));
+        assert!(late.w > 0.0);
+        let night = twilight_trials(&lab, -0.5);
+        assert_eq!((night.x, night.z, night.w), (0.0, 0.0, 0.0));
+        assert!((night.y - 0.30).abs() < 1e-6);
+        lab.apply("graze=NaN,shade=-1,afterglow=inf,moonrim=NaN");
+        assert_eq!(twilight_trials(&lab, 0.0), Vec4::ZERO);
+        assert_eq!(twilight_trials(&lab, -0.5), Vec4::ZERO);
     }
 
     /// `CloudLab::apply` reads every key it names into its own value (each key set alone to a
@@ -4974,6 +5280,11 @@ mod tests {
             ("bodywarp", |l| Some(l.bodywarp)),
             ("detmip", |l| Some(l.detmip)),
             ("sunset", |l| Some(l.sunset)),
+            ("graze", |l| Some(l.graze)),
+            ("shade", |l| Some(l.shade)),
+            ("afterglow", |l| Some(l.afterglow)),
+            ("moonrim", |l| Some(l.moonrim)),
+            ("overhead", |l| Some(l.overhead)),
             ("night", |l| Some(l.night)),
             ("overcast", |l| Some(l.overcast)),
             ("flash", |l| Some(l.flash)),
@@ -4999,7 +5310,10 @@ mod tests {
             ("varflat", |l| Some(l.edges.varflat)),
             ("fragments", |l| Some(l.edges.fragments)),
             ("relief", |l| Some(l.edges.relief)),
+            ("deckscale", |l| Some(l.edges.deckscale)),
             ("deckshade", |l| Some(l.edges.deckshade)),
+            ("deckcontrast", |l| Some(l.edges.deckshade)),
+            ("deckreach", |l| Some(l.edges.deckreach)),
             ("storm", |l| Some(l.edges.storm)),
             ("rainstorm", |l| Some(l.edges.rainstorm)),
             ("lidcap", |l| Some(l.edges.lidcap)),
@@ -5036,6 +5350,54 @@ mod tests {
         let [l9, l10, l11, l12] = wild.edges.uniform();
         assert_eq!((l9.z, l9.y, l10.z, l11.y, l12.x), (0.02, 1.5, -0.8, 0.9, 1.0));
         assert_eq!((l9.w, l10.x, l10.y, l12.y, l12.z, l12.w), (0.0, 0.0, 0.0, 0.0, 0.0, 0.0), "the unused components stay 0");
+        // deckcontrast reuses deckshade's lane only above its shipped full-strength response.
+        // The base 0..1 mix is unchanged, 1.10 and 1.15 are the two bounded comparison values.
+        let mut contrast = CloudLab::shipped();
+        contrast.apply("deckcontrast=1.10");
+        assert!((contrast.edges.uniform_deck().y - 1.10).abs() < 1e-6);
+        contrast.apply("deckcontrast=1.15");
+        assert!((contrast.edges.uniform_deck().y - 1.15).abs() < 1e-6);
+        contrast.apply("deckcontrast=3");
+        assert!((contrast.edges.uniform_deck().y - 1.15).abs() < 1e-6);
+        contrast.apply("deckcontrast=-1");
+        assert_eq!(contrast.edges.uniform_deck().y, 0.0);
+        contrast.edges.deckshade = f32::NAN;
+        assert_eq!(
+            contrast.edges.uniform_deck().y,
+            EdgeLab::SHIPPED.deckshade,
+            "a malformed lab value keeps the shipped deck contrast"
+        );
+        // deckreach packs the alternate four-tap spacings into the same lane. The shipped reach
+        // stays bit-for-bit on its ordinary encoding and the two compact reaches preserve the
+        // current contrast slope.
+        let mut reach = CloudLab::shipped();
+        reach.apply("deckreach=13500");
+        assert!((reach.edges.uniform_deck().y - 10.5).abs() < 1e-6);
+        reach.apply("deckcontrast=1.10");
+        assert!((reach.edges.uniform_deck().y - 10.55).abs() < 1e-6);
+        reach.apply("deckreach=9000");
+        assert!((reach.edges.uniform_deck().y - 11.55).abs() < 1e-6);
+        reach.apply("deckreach=18000");
+        assert!((reach.edges.uniform_deck().y - 1.10).abs() < 1e-6);
+        reach.apply("deckreach=12000");
+        assert!((reach.edges.uniform_deck().y - 10.55).abs() < 1e-6);
+        reach.edges.deckreach = f32::NAN;
+        assert!((reach.edges.uniform_deck().y - 1.10).abs() < 1e-6);
+        // deckscale packs the two finer-lattice comparisons in relief's lane, leaving the shipped
+        // relief and its terms exact. The thresholds round finite values to the nearest trial.
+        let mut scale = CloudLab::shipped();
+        scale.apply("deckscale=1.5");
+        assert_eq!(scale.edges.uniform_deck().x, 11.0);
+        scale.apply("deckscale=2");
+        assert_eq!(scale.edges.uniform_deck().x, 21.0);
+        scale.apply("deckscale=1");
+        assert_eq!(scale.edges.uniform_deck().x, 1.0);
+        scale.apply("deckscale=1.24");
+        assert_eq!(scale.edges.uniform_deck().x, 1.0);
+        scale.apply("deckscale=1.25");
+        assert_eq!(scale.edges.uniform_deck().x, 11.0);
+        scale.edges.deckscale = f32::NAN;
+        assert_eq!(scale.edges.uniform_deck().x, 1.0, "a malformed scale keeps shipped relief");
         // deckfog: read, held to 0..1 in the uniform.
         let mut fog = CloudLab::shipped();
         fog.apply("deckfog=0.6");
@@ -6273,6 +6635,18 @@ mod tests {
         }
         let mean = sum / (n * n) as f32;
         assert!(mean.abs() < 0.15 && lo < -0.3 && hi > 0.3, "{mean} {lo} {hi}");
+        // The spatial trials leave relief's amplitude and terms alone while replacing only its
+        // second lattice. All render paths consume the same source body.
+        let scale_a = EdgeLab { relief: 1.0, deckscale: 1.5, ..EdgeLab::OFF }.uniform_deck();
+        let scale_b = EdgeLab { relief: 1.0, deckscale: 2.0, ..EdgeLab::OFF }.uniform_deck();
+        assert_eq!((scale_a.x, scale_b.x), (11.0, 21.0));
+        assert_eq!(deck_terms(on, 0.5, 0.8), deck_terms(scale_a, 0.5, 0.8));
+        assert_eq!(deck_terms(on, 0.5, 0.8), deck_terms(scale_b, 0.5, 0.8));
+        let differs = |l18: Vec4| (1..16).any(|i| {
+            let uv = Vec2::new(i as f32 * 0.071, i as f32 * 0.113);
+            (deck_relief(on, uv) - deck_relief(l18, uv)).abs() > 1e-4
+        });
+        assert!(differs(scale_a) && differs(scale_b));
         // Thick parts lower, higher topped and denser; thin parts the reverse.
         let [d_hi, top_hi, cov_hi] = deck_terms(on, 0.5, 0.8);
         let [d_lo, top_lo, cov_lo] = deck_terms(on, 0.5, -0.8);
@@ -6289,6 +6663,14 @@ mod tests {
         };
         let march_src = include_str!("cloud_archetype_march.wesl");
         assert_eq!(shade_fn(march_src), shade_fn(include_str!("cloud_ibl.wesl")));
+        let relief_fn = |src: &'static str| -> String {
+            let src = src.replace('\r', "");
+            let start = src.find("fn arch_deck_relief_lab()").expect("arch_deck_relief_lab");
+            src[start..start + src[start..].find("// LAB storm").expect("its end")].to_string()
+        };
+        let field_src = include_str!("cloud_shadow_field.wesl");
+        assert_eq!(relief_fn(march_src), relief_fn(include_str!("cloud_ibl.wesl")));
+        assert_eq!(relief_fn(march_src), relief_fn(field_src));
         assert!(march_src.contains("cells_out = cells_out * mix(1.0, shade * floor_k * storm_k, arch_deck_share());"));
         // The lid: at high cover a few percent of the deck keep less cover; none at middling cover.
         let lid = EdgeLab { lidcap: 1.0, ..EdgeLab::OFF }.uniform_deck();
@@ -7972,6 +8354,49 @@ mod tests {
         let mut moved_rel = base;
         moved_rel.lab18.x = 0.0;
         assert_ne!(ShadowFieldKey::from_uniform(&moved_rel, arr, lut), k0);
+    }
+
+    /// The deck's fill by its coarse shape (light model 18 ships; 16 and 17 compare weaker fills)
+    /// reuses the shape the deck's density sample already read, in the visible march alone: no
+    /// texture read and no density sample of its own, its arithmetic as chosen.
+    #[test]
+    fn deck_fill_reuses_the_deck_shape_only_in_the_visible_march() {
+        let shipped = CloudLab::shipped();
+        assert_eq!(shipped.lab0[0], 18.0);
+        for mode in [2, 16, 17, 18, 19] {
+            let mut lab = CloudLab::shipped();
+            lab.apply(&format!("light={mode}"));
+            assert_eq!(lab.lab0, [mode as f32, 0.0, 1.0, 0.30]);
+            assert_eq!(lab.edges.uniform_deck(), shipped.edges.uniform_deck());
+            assert_eq!(lab.edges.uniform_under_light(0.0), UNDER_LIGHT_OVERCAST);
+        }
+        let march = include_str!("cloud_archetype_march.wesl");
+        let light = march.split_once("fn arch_eval_light(").unwrap().1;
+        let taps = light.split_once("if local_taps {").unwrap().1.split_once("let far_p =").unwrap().0;
+        assert_eq!(taps.matches("arch_sample_density(").count(), 2);
+        let fill = light.split_once("if vc_arch.lab21.y > 0.0 && rl.w_deck > ARCH_DECK_CUT {").unwrap().1;
+        let fill = fill.split_once("cells_out = mix(cells_out, max(cells_out, under), rl.w_deck);").unwrap().0.replace('\r', "");
+        // The fill, its arithmetic as chosen, and the guard it sits under: light model 16..18.
+        assert!(fill.contains("let mode = vc_arch.lab0.x;\n            let shape_trial = mode >= 16.0 && mode <= 18.0;\n"));
+        assert!(fill.contains(concat!(
+            "            if shape_trial {\n",
+            "                let gain = 0.15 * (mode - 15.0);\n",
+            "                let fold = deck_shape;\n",
+            "                let sky_fill = under - clamp(vc_arch.lab21.y, 0.0, 2.0) * arch_sky_horizon * 0.10;\n",
+            "                under += sky_fill * (gain * fold * smoothstep(2.0, 8.0, column));\n",
+            "            }\n",
+        )));
+        assert_eq!(fill.matches("under +=").count(), 1, "no other change of the fill");
+        assert!(march.contains("fold = clamp(3.2 * (n_s - 0.527), -1.0, 1.0);") && march.contains("part_deck * deck.w / total"));
+        assert!(march.contains("fold * (1.0 - share)") && march.contains("samp.y, samp.z, samp.w, cos_t"));
+        let deck = march.split_once("fn arch_density_deck(").unwrap().1.split_once("return arch_scud_out(sigma,").unwrap().0;
+        // The scud tap and the deck shape tap. The fill reuses the second one.
+        assert_eq!(deck.matches("vc_shape_volume,").count(), 2);
+        assert!(!fill.contains("textureSample") && !fill.contains("arch_sample_density("));
+        // The light model is the visible march's alone.
+        for other in [include_str!("cloud_ibl.wesl"), include_str!("cloud_shadow_field.wesl")] {
+            assert!(!other.contains("lab0.x"));
+        }
     }
 
     #[test]

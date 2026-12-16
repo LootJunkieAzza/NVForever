@@ -46,7 +46,7 @@ use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::pbr::{DistanceFog, ExtendedMaterial, FogFalloff, MaterialExtension};
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::render::storage::ShaderBuffer;
-use bevy::shader::ShaderRef;
+use bevy::shader::{Shader, ShaderRef};
 use bevy::prelude::*;
 use fnv_nif::scene::{mesh_data, scene_objects, Decoded};
 use fnv_nif::NifFile;
@@ -665,6 +665,8 @@ pub struct SkyPlugin;
 
 impl Plugin for SkyPlugin {
     fn build(&self, app: &mut App) {
+        const SUN_DISC: Handle<Shader> = bevy::asset::uuid_handle!("67e3e3c0-60e6-4fb0-b20a-31388ac218cc");
+        bevy::asset::load_internal_asset!(app, SUN_DISC, "sun_disc.wesl", |s, _| Shader::from_wesl(s, "embedded://nvforever/sun_disc.wesl"));
         bevy::asset::embedded_asset!(app, "sky.wesl");
         app.add_plugins(MaterialPlugin::<SkyMaterial>::default());
         app.add_systems(Update, sync_smooth_sun.after(update_sky));
@@ -4399,7 +4401,12 @@ pub fn update_sky(
         0.0
     };
     light.twilight.w = phys_moon;
-    light.preset = Vec4::new(preset_light.sky, preset_atmo.sky_saturation, 0.0, 0.0);
+    // The sun lab's source-isolation views affect only the Physical dome.
+    let isolate = match crate::volumetric_clouds::sun_lab() {
+        mode @ (1 | 2 | 8) => f32::from(mode),
+        _ => 0.0,
+    };
+    light.preset = Vec4::new(preset_light.sky, preset_atmo.sky_saturation, isolate, 0.0);
     // Written only when the light moved noticeably: each write remakes the material's
     // uniform buffer on the GPU, and writing every frame (the sun creeps a little each
     // frame) made and freed GPU memory every frame, part of the night stalls (#897). A
@@ -4681,7 +4688,7 @@ mod tests {
             let l = d.disc_light(size, 1.0);
             let drawn = 2.0 * (l.x * 2.0 * SUN_MIDDLE_UV * (size / 2.0).to_radians().tan()).atan().to_degrees();
             assert!((drawn - FAIR_DISC_DEG).abs() < 1e-4 && (l.z - FAIR_HALO).abs() < 1e-6, "{size} {l}");
-            // What the shader draws is inside the texture, before its warp ends (sky.wesl).
+            // What the shader draws is inside the texture, before its warp ends (sun_disc.wesl).
             assert!(l.x > 1.0 && l.x * l.y * 1.2 < (l.x * l.y * 4.0).min(0.48), "{size} {l}");
         }
         let f = FairSun::parse("size=11,gain=1,lowsize=20,from=20,to=8,glare=NaN,junk,disc=0");
@@ -4692,7 +4699,7 @@ mod tests {
         assert_eq!(f.disc_light(11.0, 1.0), Vec4::ZERO);
     }
 
-    /// The disc's warp (sky.wesl `sun_texel`, the same numbers): the radius read rises with the
+    /// The disc's warp (sun_disc.wesl `sun_at_uv`, the same numbers): the radius read rises with the
     /// radius drawn, so no part of the texture is drawn twice, and is the texture's own outside.
     #[test]
     fn the_sun_discs_warp_never_folds() {
@@ -4708,7 +4715,7 @@ mod tests {
             }
             assert!((read(edge) - l.y).abs() < 1e-5 && (read(0.5) - 0.5).abs() < 1e-5);
         }
-        let wesl = include_str!("sky.wesl");
+        let wesl = include_str!("sun_disc.wesl");
         assert!(wesl.contains("smoothstep(edge * 1.2, min(edge * 4.0, 0.48), r)"));
     }
 

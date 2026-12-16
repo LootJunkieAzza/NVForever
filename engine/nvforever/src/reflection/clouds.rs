@@ -104,6 +104,7 @@ fn follow(
             let material = materials.add(CloudVolumeMaterial {
                 params: compose_uniform(crate::lights::tone_curve(), nvf_assets::authored::physical_pbr(), true),
                 far: Some(image.clone()),
+                sun_texture: None,
             });
             // Share the main proxy's exact dome depth. Transform propagation has already
             // run this frame, so seed the new child's world transform from its parent.
