@@ -2098,7 +2098,7 @@ every material at once:
   entry only when it points at the slot removed. GPU-free unit tests
   (`tests::slab_accounting::texture_view_swap`, the noop backend), run like the slab
   accounting ones. Nothing calls it unless the game reloads a texture in place: the texture
-  streaming system (nvforever `texture_streaming.rs`, off by default) and the test aid
+  streaming system (nvforever `texture_streaming.rs`, on by default since #8266) and the test aid
   `NVF_PLAY_TEST_TEXTURE_SWAP`. Drop both when upstream follows a
   changed image's view in material bind groups.
 
