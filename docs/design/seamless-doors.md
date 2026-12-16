@@ -154,8 +154,9 @@ teleport leads to a third door: REPCONMainDoor 0x00087A6B and 0x000CAEB5. [obser
 
 Set `NVF_DOOR_PREWARM=0` before launch to keep the original door pipeline behaviour
 [design, #8317]. This leaves the Seamless doors setting alone. The game makes this
-choice once when building the schedules. Restart after changing it. macOS always uses
-the original path because pipeline creation can block the render thread on Metal.
+choice once when building the schedules. Restart after changing it.
+On macOS, iOS and iPadOS (`apple_metal`), the game keeps the original path even with
+`NVF_DOOR_PREWARM=1` because Metal can block the render thread while creating pipelines.
 Other platforms enable the optimization by default in play mode.
 
 E on a load door, with the row on and no co-op session, goes one of three ways [design,
