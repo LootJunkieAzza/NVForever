@@ -10,8 +10,7 @@ run_seconds = 90
 expect = [
   { re = 'LieutenantBoydREF says 0x000F9B60', label = "Boyd starts the exchange with Silus" },
   { re = 'LieutenantBoydREF says 0x000F9B6B', label = "Boyd reaches her last line, 'Carry on.'" },
+  { re = 'LieutenantBoydREF line 0x000F9B6A response 1 at (?P<n>\d+) units', range = [0, 200], label = "she says her second-last line where she stood, about 100 units from the player in the room (by the window, 332, 1322, she would be about 370 away); her planned walk is logged while she is held" },
+  { re = 'LieutenantBoydREF line 0x000F9B6B response 1 at (?P<n>\d+) units', range = [0, 200], label = "and 'Carry on.' there too" },
   { re = 'LieutenantBoydREF: walks to \(325, 719, \d+\)', after = 'LieutenantBoydREF says 0x000F9B6B', label = "after it she walks out to BoydExitREF" },
-]
-forbid = [
-  { re = 'LieutenantBoydREF: walks to \(332, 1322, \d+\)', after = 'LieutenantBoydREF says 0x000F9B60', label = "Boyd walks out to the window while talking to Silus" },
 ]
