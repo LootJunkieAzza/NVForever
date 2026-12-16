@@ -88,7 +88,7 @@ struct CloudArchetypeUniform {
     // LAB edges (cloud_archetypes.rs `EdgeLab`; each 0 is off, the toe 0.10 the off one): x the
     // feather (feather), y the vapour (vapour), z the toe (toe); w unused (0).
     lab9: vec4<f32>,
-    // LAB: xy unused (0), z the carve's swing with the regime (carvevar), w the bulge's move of the
+    // x fade guard, y unused, z the carve's swing (carvevar), w the bulge's move of the
     // shape lookup (shapewarp).
     lab10: vec4<f32>,
     // LAB: xy coarser shape share and scale, z grazing sunlight, w lunar rim delta.
@@ -1145,26 +1145,31 @@ fn arch_cells_gain(w_deck: f32) -> f32 {
     return (1.0 - w_deck) * (1.0 - smoothstep(ARCH_CELLS_FULL, ARCH_CELLS_CUT, w_deck));
 }
 
-// Returns extinction, local height, ambient lift and the deck's signed coarse shape.
-// Mix by the contribution to extinction. Cells have no deck shape.
-fn arch_sample_density(
+// Keep the deck's part of extinction for the view sample. The lighting taps
+// and the shade maps still see exactly the combined density.
+struct ArchMixture {
+    terms: vec4<f32>,
+    deck_sigma: f32,
+}
+
+fn arch_sample_mixture(
     pos: vec3<f32>,
     cam_xz: vec2<f32>,
     dist: f32,
     detailed: bool,
     noise_sampler: sampler,
-) -> vec4<f32> {
+) -> ArchMixture {
     let w_deck = arch_deck_share();
     if w_deck <= ARCH_DECK_CUT {
-        return vec4<f32>(arch_density_cells(pos, cam_xz, dist, detailed, noise_sampler), 0.0);
+        return ArchMixture(vec4<f32>(arch_density_cells(pos, cam_xz, dist, detailed, noise_sampler), 0.0), 0.0);
     }
     if w_deck >= ARCH_CELLS_CUT {
         let deck = arch_density_deck(pos, cam_xz, dist, detailed, noise_sampler);
         if w_deck >= 0.995 {
-            return deck;
+            return ArchMixture(deck, deck.x);
         }
         let scale = mix(w_deck, 1.0, smoothstep(ARCH_CELLS_CUT, 0.995, w_deck));
-        return vec4<f32>(scale * deck.x, deck.yzw);
+        return ArchMixture(vec4<f32>(scale * deck.x, deck.yzw), scale * deck.x);
     }
     let above_mix = arch_above(pos, cam_xz);
     let cell_base_blend = mix(1.0, smoothstep(0.0, 2200.0, above_mix), smoothstep(0.20, 0.55, w_deck));
@@ -1178,9 +1183,20 @@ fn arch_sample_density(
     let part_deck = arch_deck_gain(w_deck) * deck.x;
     let total = part_cells + part_deck;
     if total <= 1e-9 {
-        return vec4<f32>(0.0, mix(cells.y, deck.y, w_deck), mix(cells.z, deck.z, w_deck), 0.0);
+        return ArchMixture(vec4<f32>(0.0, mix(cells.y, deck.y, w_deck), mix(cells.z, deck.z, w_deck), 0.0), 0.0);
     }
-    return vec4<f32>(total, (part_cells * cells.yz + part_deck * deck.yz) / total, part_deck * deck.w / total);
+    let terms = vec4<f32>(total, (part_cells * cells.yz + part_deck * deck.yz) / total, part_deck * deck.w / total);
+    return ArchMixture(terms, part_deck);
+}
+
+fn arch_sample_density(
+    pos: vec3<f32>,
+    cam_xz: vec2<f32>,
+    dist: f32,
+    detailed: bool,
+    noise_sampler: sampler,
+) -> vec4<f32> {
+    return arch_sample_mixture(pos, cam_xz, dist, detailed, noise_sampler).terms;
 }
 
 // LAB deckshade (lab18.y; 0 off: 1, nothing read; `deckcontrast` 1..1.15 raises the full-strength
@@ -1408,6 +1424,7 @@ fn arch_eval_light(
     jitter: f32,
     rl: ArchRayLight,
     local_taps: bool,
+    veil_mix: f32,
     noise_sampler: sampler,
 ) -> vec3<f32> {
     let ldir = vc_arch.light_dir.xyz;
@@ -1653,6 +1670,15 @@ fn arch_eval_light(
             cells_out = direct * (0.85 * vc_arch.lab1.z) + fair_ambient * (mix(1.0, 0.52, rl.day) * vc_arch.lab1.y);
         }
         final_lit = mix(cells_out, deck_lit, rl.overcast_w);
+    }
+    // [design, #8430] A fading deck can intercept most view rays before it casts
+    // much shade towards the sun. Roll its scattered light off against the local
+    // sky luminance, keeping the cell fraction, extinction and lightning intact.
+    if veil_mix > 0.0 {
+        let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+        let source = max(dot(final_lit, luma), 0.0);
+        let limit = max(dot(rl.sky_top, luma) * 0.95, 1e-6);
+        final_lit *= 1.0 - veil_mix * (source / (source + limit));
     }
     if rl.flash_peak > 1e-4 {
         // Bauer 2019 slide 40: localized 3D point-light illumination inside the storm cloud volume
@@ -2285,7 +2311,8 @@ fn nvf_trace_archetype_clouds(
             let skip_len = min(skip_dt * far_stretch, mix(near_skip, 9000.0, smoothstep(300000.0, 420000.0, t)));
             let dt = min(select(select(base_dt, fine_dt, in_cloud) * far_stretch, skip_len, skipping), t_end - t);
             let pos = origin + dir * t;
-            let samp = arch_sample_density(pos, origin.xz, t, true, noise_sampler);
+            let mixture = arch_sample_mixture(pos, origin.xz, t, true, noise_sampler);
+            let samp = mixture.terms;
             let sigma = samp.x;
 
             if sigma > 1e-6 {
@@ -2312,9 +2339,13 @@ fn nvf_trace_archetype_clouds(
                     let taken = trans * (1.0 - step_t);
                     // Faint veil steps contributing <0.3% opacity use the blurred macro shadow
                     // field directly instead of paying 2 extra 3D density taps per step.
+                    var veil_mix = 0.0;
+                    if vc_arch.lab10.x > 0.0 {
+                        veil_mix = vc_arch.lab10.x * (mixture.deck_sigma / sigma);
+                    }
                     let lit = arch_eval_light(
                         pos, dir, origin.xz, t, eff_sigma, samp.y, samp.z, samp.w, cos_t, dither,
-                        rl, taken >= 0.003, noise_sampler,
+                        rl, taken >= 0.003, veil_mix, noise_sampler,
                     );
                     accum += taken * lit;
                     hit_w_sum += taken;

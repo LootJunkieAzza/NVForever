@@ -5084,7 +5084,18 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     weights: 0.4 times the deck's share
     eased in up to 0.60 (a broken sky, rain) plus 0.9 more as the overcast share closes from 0.64 to
     0.97 (1.3 at most), so a weather fade eases between them. The lab's `deckwarm` fixes it (0 the cool fill as
-    before), `decklift` (0, off) lifts the same fill's brightness for comparison. The sky's share grows from about 24 degrees of sun elevation
+    before), `decklift` (0, off) lifts the same fill's brightness for comparison. *The thin deck in a
+    weather fade* [design, #8430; cloud_archetypes.rs `thin_deck_guard`, `fade_deck_change`]: while
+    one weather fades into another with a different deck share, a thin first share of deck can
+    already cover most view rays while its column toward the sun is still thin, and it flared
+    bright. During such a fade by day the deck's share of a sample's scattered light is rolled off
+    against the sky's luminance (`source / (source + 0.95 sky)`), by the deck's share of that
+    sample's extinction; opacity, lightning and the ground shadows are unchanged. Its strength is
+    full inside the fade (eased over its first and last 0.15), for a deck share from just above
+    the cut, easing out by 0.58, with the sun from a sine of 0.03 (full from 0.25), and for a
+    difference of the two weathers' own deck shares eased in up to 0.40; a settled sky, and a
+    weather with a thin deck of its own, keep their light. The lab's `fadeguard=0` turns it off for
+    comparison. The sky's share grows from about 24 degrees of sun elevation
     down [design: tuned by eye, lab g2, g4]; the light left under the thickest cloud is 0.22 with a high
     sun, 0.50 low, 0.42 at night, 0.20 in the deck [design: tuned by eye, lab c1, k3, d2, n1]. The light's
     colours come from the sky model (`physical_cloud_light`, the sun's transmittance taken at cloud height

@@ -929,7 +929,7 @@ pub struct CloudArchetypeUniform {
     pub lab8: Vec4,
     /// LAB edges ([`EdgeLab`]): x `feather`, y `vapour`, z `toe`; w unused (0).
     pub lab9: Vec4,
-    /// LAB variety: xy unused (0), z `carvevar`, w `shapewarp`.
+    /// x the thin deck light correction during a fade, y unused, z `carvevar`, w `shapewarp`.
     pub lab10: Vec4,
     /// LAB variety: x `shapemix`, y `shapescale`; zw sunset rim and lunar rim delta.
     pub lab11: Vec4,
@@ -1034,6 +1034,8 @@ pub struct CloudLab {
     pub deckwarm: Option<f32>,
     /// Optional lab brightness lift on the same fill. Off for every weather.
     pub decklift: f32,
+    /// LAB `fadeguard`, 0..1: strength of the thin deck scattering correction. 0 for comparison.
+    pub fadeguard: f32,
     /// Night moonlit cloud illumination gain (default 1.0).
     pub night: f32,
     /// Overcast/storm deck billow relief & sun-break contrast gain (default 1.0).
@@ -2325,6 +2327,7 @@ impl CloudLab {
             overhead: 1.5,
             deckwarm: None,
             decklift: 0.0,
+            fadeguard: 1.0,
             night: 1.0,
             overcast: 1.0,
             flash: 0.0,
@@ -2392,6 +2395,7 @@ impl CloudLab {
                 "overhead" => lab.overhead = v,
                 "deckwarm" => lab.deckwarm = Some(v),
                 "decklift" => lab.decklift = v,
+                "fadeguard" => lab.fadeguard = v,
                 "night" => lab.night = v,
                 "overcast" => lab.overcast = v,
                 "flash" => lab.flash = v.clamp(0.0, 4.0),
@@ -3403,6 +3407,45 @@ fn deck_light(lab: &CloudLab, sun_y: f32, weights: Vec4) -> (f32, f32) {
     (scale(warmth, 2.5), scale(lab.decklift, 0.65))
 }
 
+/// [design, #8430] A small share of the deck can already cover the sky while its
+/// column towards the sun is still thin. Keep the deck's scattered light in range
+/// only as the two different covers blend. Gate on the actual drawn fade (including
+/// both ends) so even a weather with a permanently thin deck keeps its own light.
+fn thin_deck_guard(lab: &CloudLab, fade: f32, sun_y: f32, deck: f32, change: f32) -> f32 {
+    if !fade.is_finite() || !sun_y.is_finite() || !deck.is_finite() || !change.is_finite() || !lab.fadeguard.is_finite() {
+        return 0.0;
+    }
+    if deck <= DECK_CUT || deck >= 0.58 || sun_y <= 0.03 {
+        return 0.0;
+    }
+    let interior = smoothstep(0.0, 0.15, fade.min(1.0 - fade));
+    // [observed] The glare peaked at a 0.06 share. A quick release at 0.40
+    // caused a second rise. Ease out by 0.58, before the broken reference at 0.61.
+    let thin = 1.0 - smoothstep(0.055, 0.58, deck);
+    lab.fadeguard.clamp(0.0, 1.0) * interior * thin * smoothstep(0.03, 0.25, sun_y) * smoothstep(0.0, 0.40, change.abs())
+}
+
+/// Compare each weather at its own full cover. Match by ID as for the amount
+/// because a fade can reverse before the two published cover slots swap places.
+///
+/// Known limit [hypothesis, not seen on screen]: while the incoming weather's cover is still
+/// unknown (the settling wait) the change reads 0, so the guard ([`thin_deck_guard`]) can rise
+/// in one frame when the cover arrives, for an outgoing weather with its own thin deck fading by
+/// day to one whose deck share differs. Holding the guard through the settling wait, or easing
+/// the change, would remove it.
+fn fade_deck_change(sky: &crate::sky::SkyState, cover: &crate::cloud_shadows::CloudCoverOutput) -> f32 {
+    let Some(prev) = sky.look.prev.as_ref() else { return 0.0 };
+    let share = |weather: &fnv_world::sky::Weather| {
+        let own = cover.weathers.iter().flatten().find(|c| c.id == weather.form_id)?;
+        let w = lab_archetype_weights(own.mean, weather.classification);
+        Some(w[2] + w[3])
+    };
+    match (share(prev), share(&sky.weather)) {
+        (Some(a), Some(b)) => (b - a).abs(),
+        _ => 0.0,
+    }
+}
+
 /// The cloud slab's height (world units) for the fair weight: 28,000 less 2,000 at all fair.
 pub fn slab_height(fair_share: f32) -> f32 {
     28_000.0 - 2_000.0 * fair_share.clamp(0.0, 1.0)
@@ -4235,6 +4278,11 @@ fn update_cloud_archetype_uniform(
     // ([`fine_terms_logging`]).
     let fade = if sky.look.prev.is_some() { sky.look.fade } else { 1.0 };
     let (deckwarm, decklift) = deck_light(cloud_lab(), sun_dir.y, weights);
+    let guard = if fade > 0.0 && fade < 1.0 {
+        thin_deck_guard(cloud_lab(), fade, sun_dir.y, weights.z + weights.w, fade_deck_change(&sky, c))
+    } else {
+        0.0
+    };
     let now_terms = LoggedTerms { amount, weights: weights.to_array(), step: (fade.clamp(0.0, 1.0) * 20.0).floor() as i32 };
     let coarse = logged_amount.0.is_none_or(|last| last.due(&now_terms, false));
     let fine = fine_terms_logging(&sky) && logged_amount.1.is_none_or(|last| last.due(&now_terms, true));
@@ -4245,7 +4293,7 @@ fn update_cloud_archetype_uniform(
         }
         let (target, from_mean) = atmo.as_deref().and_then(|s| s.last_target).unwrap_or((amount, false));
         let line = format!(
-            "cloud archetypes: cloud amount {:.3} (fade {:.2}, curve {:.2}), weights fair {:.2} broken {:.2} overcast {:.2} storm {:.2}, threshold t {:.3} (map share above it {:.3}), window {:.3}; target {:.3}{}, {:?}, stretched {}, deck warmth {deckwarm:.3}, lift {decklift:.3}",
+            "cloud archetypes: cloud amount {:.3} (fade {:.2}, curve {:.2}), weights fair {:.2} broken {:.2} overcast {:.2} storm {:.2}, threshold t {:.3} (map share above it {:.3}), window {:.3}; target {:.3}{}, {:?}, stretched {}, deck warmth {deckwarm:.3}, lift {decklift:.3}, fade guard {guard:.4}",
             amount,
             fade,
             fade_curve_for(&sky),
@@ -4361,7 +4409,7 @@ fn update_cloud_archetype_uniform(
         lab7: Vec4::from_array(lab7),
         lab8: Vec4::from_array(lab8),
         lab9: edges[0],
-        lab10: edges[1],
+        lab10: edges[1].with_x(guard),
         lab11: edges[2] + Vec4::new(0.0, 0.0, trials.x, trials.y),
         lab12: edges[3],
         pad13: Vec4::new(
@@ -5177,6 +5225,8 @@ mod tests {
             // No deck warmth before: 0 is the cool fill as it was.
             deckwarm: Some(0.0),
             decklift: 0.0,
+            // No fade guard before (#8430).
+            fadeguard: 0.0,
             night: 1.0,
             overcast: 1.0,
             flash: 0.0,
@@ -5184,10 +5234,10 @@ mod tests {
             edges: edges_before,
         };
         // The developer build's lab (`NVF_CLOUD_LAB` read through `cloud_lab_from`) on the look
-        // before, with the weather's own deck warmth that ships with it, is the build without the
-        // aids now.
+        // before, with the weather's own deck warmth and the fade guard that ship with it, is the
+        // build without the aids now.
         before.apply(APPROVED);
-        let approved = CloudLab { deckwarm: None, ..before };
+        let approved = CloudLab { deckwarm: None, fadeguard: 1.0, ..before };
         assert_eq!(approved, CloudLab::shipped());
         assert_eq!(cloud_lab_from(None), approved);
         // The seven keys write these fields and nothing else.
@@ -5195,8 +5245,67 @@ mod tests {
         assert_eq!((now.lab0, now.graze, now.shade, now.afterglow, now.overhead), ([18.0, 0.0, 1.0, 0.30], 3.0, 0.4, 0.75, 1.5));
         assert_eq!((now.edges.highscale, now.edges.highwisp), (1.0, 0.58));
         // Unchanged: the sunset gain, the lunar rim. The weather's own deck warmth, no deck lift
-        // ship with it.
-        assert_eq!((now.sunset, now.moonrim, now.deckwarm, now.decklift), (1.0, 1.65, None, 0.0));
+        // and the fade guard on ship with it.
+        assert_eq!((now.sunset, now.moonrim, now.deckwarm, now.decklift, now.fadeguard), (1.0, 1.65, None, 0.0, 1.0));
+    }
+
+    #[test]
+    fn deck_change_reads_the_matching_full_covers_in_either_order() {
+        use crate::cloud_shadows::{CloudCoverOutput, WeatherCover};
+        use fnv_world::sky::Weather;
+        let mut sky = crate::sky::SkyState::default();
+        sky.weather = Weather { form_id: 20, classification: 1, ..Default::default() };
+        sky.look.prev = Some(Weather { form_id: 10, classification: 1, ..Default::default() });
+        let own = |id, mean| Some(WeatherCover { id, mean, shares: [0.0; 4] });
+        let mut cover = CloudCoverOutput {
+            settling: None,
+            uv_scale: Vec2::ONE,
+            drift: [0.0; 2],
+            plane_height: 20_000.0,
+            mean_cover: 0.61,
+            layer_cover: [[0.0; 4]; 2],
+            layer_weathers: [Some(20), Some(10)],
+            weathers: [own(20, 0.82), own(10, 0.29)],
+            left_out: Vec::new(),
+        };
+        let change = fade_deck_change(&sky, &cover);
+        assert!(change > 0.9);
+        cover.weathers.swap(0, 1);
+        assert_eq!(fade_deck_change(&sky, &cover), change);
+        cover.weathers[0] = own(10, 0.82);
+        assert_eq!(fade_deck_change(&sky, &cover), 0.0);
+        cover.weathers[0] = own(30, 0.29);
+        assert_eq!(fade_deck_change(&sky, &cover), 0.0);
+        cover.weathers[0] = None;
+        assert_eq!(fade_deck_change(&sky, &cover), 0.0);
+        cover.weathers[0] = own(10, 0.29);
+        sky.look.prev = None;
+        assert_eq!(fade_deck_change(&sky, &cover), 0.0);
+    }
+
+    #[test]
+    fn thin_deck_guard_is_symmetric_and_leaves_every_settled_weight_alone() {
+        let mut lab = CloudLab::shipped();
+        for i in 0..=1000 {
+            let t = i as f32 / 1000.0;
+            for f in [0.0, 1.0, -0.5, 1.1, f32::NAN] {
+                assert_eq!(thin_deck_guard(&lab, f, 1.0, t, 0.6), 0.0);
+            }
+            let a = thin_deck_guard(&lab, t, 0.8, 0.06, 0.6);
+            let b = thin_deck_guard(&lab, 1.0 - t, 0.8, 0.06, -0.6);
+            assert!((0.0..=1.0).contains(&a) && (a - b).abs() < 1e-6);
+            assert_eq!(thin_deck_guard(&lab, t, 0.8, 0.06, 0.0), 0.0);
+            assert_eq!(thin_deck_guard(&lab, t, -0.1, 0.06, 0.6), 0.0);
+        }
+        assert!(thin_deck_guard(&lab, 0.67, 0.8, 0.06, 0.6) > 0.95);
+        for weight in [0.0, DECK_CUT, 0.61, 0.98, 1.0] {
+            assert_eq!(thin_deck_guard(&lab, 0.5, 1.0, weight, 0.6), 0.0);
+        }
+        lab.apply("fadeguard=0");
+        assert_eq!(thin_deck_guard(&lab, 0.67, 0.8, 0.06, 0.6), 0.0);
+        for shader in [include_str!("cloud_shadow_field.wesl"), include_str!("cloud_ibl.wesl")] {
+            assert!(!shader.contains("lab10.x"));
+        }
     }
 
     #[test]
@@ -5383,6 +5492,7 @@ mod tests {
             ("overhead", |l| Some(l.overhead)),
             ("deckwarm", |l| l.deckwarm),
             ("decklift", |l| Some(l.decklift)),
+            ("fadeguard", |l| Some(l.fadeguard)),
             ("night", |l| Some(l.night)),
             ("overcast", |l| Some(l.overcast)),
             ("flash", |l| Some(l.flash)),
@@ -5693,7 +5803,7 @@ mod tests {
         // are gone too, and the lattice's cells are a constant.
         let (march, field, ibl) =
             (include_str!("cloud_archetype_march.wesl"), include_str!("cloud_shadow_field.wesl"), include_str!("cloud_ibl.wesl"));
-        for gone in ["arch_rain_shafts", "arch_horizon_light", "arch_flash_glow", "lab22", "lab13", "lab9.w", "lab10.x", "lab10.y", "lab12.y", "lab12.z", "lab12.w", "edge.wisp", "edge.ero", "edge.wmix", "edge.mean_w"] {
+        for gone in ["arch_rain_shafts", "arch_horizon_light", "arch_flash_glow", "lab22", "lab13", "lab9.w", "lab10.y", "lab12.y", "lab12.z", "lab12.w", "edge.wisp", "edge.ero", "edge.wmix", "edge.mean_w"] {
             for (name, src) in [("march", march), ("field", field), ("ibl", ibl)] {
                 assert!(!src.contains(gone), "{name}: {gone}");
             }
