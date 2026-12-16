@@ -3353,6 +3353,13 @@ impl App {
                 // while the INI holds it.
                 let rows: Vec<Row> = self.rows.iter().filter(|r| r.tab == tab && (!r.unlisted || self.stored.contains_key(&r.key))).cloned().collect();
                 let mut heading: Option<Option<String>> = None;
+                // A ray-traced row the game may keep off on this PC by its known-crash rule gets
+                // a hint, not greying (src/gpu.rs `known_crash_hint`): for the card the GPU row
+                // picks (Auto when none or gone), on Windows not under Wine. The override has no
+                // row: it is read from the saved file, as the game reads it.
+                let key_on = ini_get(&self.ini_text, "Settings", nvf_settings_layout::RT_KNOWN_CRASH_KEY).as_deref().and_then(nvf_settings_layout::parse_switch) == Some(true);
+                let card = crate::gpu::chosen_card(&self.gpus, &self.current(nvf_settings_layout::gpu::KEY).unwrap_or_default());
+                let windows = cfg!(windows) && !crate::gpu::under_wine();
                 for r in rows {
                     // The game's rules: hidden while the row it goes with is not on its
                     // choice, greyed (with the game's reason) while a row it needs is off.
@@ -3379,16 +3386,8 @@ impl App {
                         }
                         heading = Some(r.heading.clone());
                     }
-                    // #8069: a ray-traced row the game may keep off on this PC by its known-crash
-                    // rule gets a hint, not greying (src/gpu.rs `known_crash_hint`). The override
-                    // has no row: it is read from the saved file, as the game reads it.
-                    let key_on = ini_get(&self.ini_text, "Settings", nvf_settings_layout::RT_KNOWN_CRASH_KEY).as_deref().and_then(nvf_settings_layout::parse_switch) == Some(true);
-                    let note = match crate::gpu::known_crash_hint(&r.key, &self.gpus, cfg!(windows), key_on) {
-                        Some(hint) if r.note.is_empty() => hint.to_string(),
-                        Some(hint) => format!("{} {hint}", r.note),
-                        None => r.note.clone(),
-                    };
-                    self.setting_row(ui, &r.key, &r.label, &note, r.kind.as_ref(), greyed.as_deref());
+                    let hint = crate::gpu::known_crash_hint(&r.key, &self.gpus, card.as_ref(), windows, key_on);
+                    self.setting_row(ui, &r.key, &r.label, &r.note, r.kind.as_ref(), greyed.as_deref(), hint);
                 }
             }
         });
@@ -3546,7 +3545,10 @@ impl App {
         }
     }
 
-    fn setting_row(&mut self, ui: &mut egui::Ui, key: &str, label: &str, note: &str, kind: Option<&menu::Kind>, greyed: Option<&str>) {
+    // `hint`: a line of the launcher's own under the note (gpu.rs `known_crash_hint`), drawn apart
+    // so a translated note never runs into it.
+    #[allow(clippy::too_many_arguments)]
+    fn setting_row(&mut self, ui: &mut egui::Ui, key: &str, label: &str, note: &str, kind: Option<&menu::Kind>, greyed: Option<&str>, hint: Option<&str>) {
         let stored = self.stored.get(key).cloned();
         let value = self.edits.get(key).cloned().or_else(|| stored.clone());
         Frame::new().fill(theme::p().card).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
@@ -3565,6 +3567,9 @@ impl App {
                     ui.label(RichText::new(if changed { format!("{label}  •") } else { label.to_string() }).strong().color(if changed { theme::p().gold } else { theme::p().text }));
                     if !note.is_empty() {
                         ui.label(RichText::new(note).small().color(theme::p().weak));
+                    }
+                    if let Some(hint) = hint {
+                        ui.label(RichText::new(hint).small().color(theme::p().weak));
                     }
                     if let Some(why) = greyed {
                         ui.label(RichText::new(format!("Greyed out: {why}")).small().color(theme::p().weak));
