@@ -407,6 +407,7 @@ fn init_physical_aerial_gpu(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn extract_physical_aerial(
     mut commands: Commands,
     main: Extract<Option<Res<MainPhysicalAerial>>>,
@@ -414,6 +415,9 @@ fn extract_physical_aerial(
     bound: Query<Entity, With<NvfAerialLutBindings>>,
     gpu: Option<Res<PhysicalAerialGpu>>,
     mut extracted: ResMut<ExtractedPhysicalAerial>,
+    stage: Extract<Option<Res<nvf_play::seamless::Staged>>>,
+    images: Res<RenderAssets<GpuImage>>,
+    pipelines: Res<PipelineCache>,
 ) {
     let Some(main) = main.as_deref() else {
         extracted.active = false;
@@ -425,7 +429,20 @@ fn extract_physical_aerial(
 
     let Some(gpu) = gpu else { return };
     let buffer = gpu.uniform.buffer().cloned();
-    if main.active && gpu.ready {
+    // Indoors prepare_physical_aerial clears ready, but the uniform, LUT and compute
+    // pipeline stay resident. On a seamless return, using the indoor layout for one
+    // frame would specialize every outdoor material twice. Only bind early when
+    // the compute pass has its inputs. It refreshes this same texture with this
+    // frame's camera after the prepass and before the first main-pass sample.
+    // Keep the standard startup and missing-resource paths, including cloud readiness.
+    let resume = main.active && !gpu.ready && buffer.is_some()
+        && crate::door_prewarm::returning_outdoors(stage.as_deref())
+        && main.atmo_lut.as_ref().is_some_and(|h| images.get(h.id()).is_some())
+        && pipelines.get_compute_pipeline(gpu.compute_pipeline).is_some();
+    if resume {
+        info!(target: "nvforever::door_prewarm", "door prewarm: outdoor aerial resources resident on return");
+    }
+    if main.active && (gpu.ready || resume) {
         if let Some(buf) = buffer {
             let bindings = NvfAerialLutBindings {
                 uniform: buf,

@@ -188,7 +188,7 @@ hold, the staging) is real time, as the loading screen's, so it goes on. [owner
 
 After the swap the place entered must be drawn before it is seen [design, #5771; the owner,
 2026-12-05: "sometimes when loading inside a building or walking out, everything is still
-grey"]. A place never drawn in this run has its meshes' pipelines made as it first shows,
+grey"]. A place never drawn in this run can still need pipelines as it first shows,
 and until then the view keeps the clear colour [observed 2026-12-05: 47 pipelines asked as
 the Prospector Saloon first showed after a cut, the view a flat grey for over a second; 86
 out of the General Store, the ground missing for 2.5 s]. Drawn means what a loading screen
@@ -205,6 +205,15 @@ meshes' variants and the cut ends with them [observed 2026-12-05: a cut back int
 drawn before, asked for 2 blended variants while its frames were drawn whole]. A cut drawn
 at once ends there; outdoors the cells beyond those drawn ahead stream in at once after it,
 budgeted and fading in, as around the player walking.
+
+While an unseen interior is staged, `door_prewarm.rs` requests the material, depth and
+shadow pipelines its meshes will need [design, #8317]. It uses the player's view with
+the indoor layout and gives late uploads up to eight more frames once the place is
+ready. It draws nothing and leaves `seen` and the wait above alone. On a swap back
+outside, the sky reads the new place that frame. If the aerial lookup table and its
+inputs are still resident, the first frame can use the outdoor layout straight away.
+`NVF_DOOR_PREWARM=0` disables both speculative requests and early binding. They are
+off on macOS, where making a pipeline can block the render thread.
 
 A door a script activates (its own OnActivate block's `Activate`, a script's `Activate`
 on a door with the player as the actor) has already moved the player in the simulation and
