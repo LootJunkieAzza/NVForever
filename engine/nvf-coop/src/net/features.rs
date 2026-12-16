@@ -119,10 +119,6 @@ impl Offer {
         }
     }
 
-    pub(crate) fn without(&mut self, id: u32) {
-        self.features.retain(|f| f.id != id);
-    }
-
     pub(crate) fn require(&mut self, id: u32) {
         self.features.push(Feature { id, revision: 1, required: true });
         self.features.sort_by_key(|f| f.id);
