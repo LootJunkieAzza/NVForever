@@ -32,7 +32,7 @@ pub fn sync_choices() -> Vec<Choice> {
 }
 
 /// The frame rate limits (frame_pace.rs `CAPS`; 0 is Off).
-pub const CAPS: [u32; 6] = [0, 30, 60, 90, 120, 144];
+pub const CAPS: [u32; 7] = [0, 30, 40, 60, 90, 120, 144];
 
 /// Frame rate limit: a slider of [`CAPS`] steps in the game, kept as the step's part of 0..1
 /// (`choice_part`: 0.00, 0.20, … 1.00).
@@ -41,9 +41,20 @@ pub fn cap_choices() -> Vec<Choice> {
     CAPS.iter().enumerate().map(|(i, c)| choice(if *c == 0 { "Off".to_string() } else { format!("{c} a second") }, format!("{:.2}", i as f32 / n as f32))).collect()
 }
 
-/// The cap a stored part stands for (`choice_index`).
+/// The cap a stored part stands for (`choice_index`). The old six-choice slider's exact
+/// `0.40` was 60; keep that meaning now that 40 sits at `0.33` in the seven-choice list.
 pub fn cap_index(stored: &str) -> Option<usize> {
-    let v: f32 = stored.trim().parse().ok()?;
+    let t = stored.trim();
+    if let Some(i) = CAPS.iter().position(|&c| {
+        let name = if c == 0 { "Off".to_string() } else { c.to_string() };
+        name.eq_ignore_ascii_case(t)
+    }) {
+        return Some(i);
+    }
+    let v: f32 = t.parse().ok()?;
+    if (v - 0.40).abs() < 0.005 {
+        return CAPS.iter().position(|&c| c == 60);
+    }
     let n = CAPS.len() - 1;
     Some(((v.clamp(0.0, 1.0) * n as f32).round() as usize).min(n))
 }
@@ -518,11 +529,13 @@ mod tests {
     #[test]
     fn frame_rate_limit_steps() {
         let c = cap_choices();
-        assert_eq!(c.iter().map(|c| c.stored.as_str()).collect::<Vec<_>>(), ["0.00", "0.20", "0.40", "0.60", "0.80", "1.00"]);
-        assert_eq!((c[0].label.as_str(), c[2].label.as_str()), ("Off", "60 a second"));
+        assert_eq!(c.iter().map(|c| c.stored.as_str()).collect::<Vec<_>>(), ["0.00", "0.17", "0.33", "0.50", "0.67", "0.83", "1.00"]);
+        assert_eq!((c[0].label.as_str(), c[2].label.as_str(), c[3].label.as_str()), ("Off", "40 a second", "60 a second"));
         assert_eq!(chosen("frame-cap", &c, "0.00"), Some(0));
-        assert_eq!(chosen("frame-cap", &c, "0.4"), Some(2));
-        assert_eq!(chosen("frame-cap", &c, "1"), Some(5));
+        assert_eq!(chosen("frame-cap", &c, "0.4"), Some(3), "legacy 0.40 = 60");
+        assert_eq!(chosen("frame-cap", &c, "0.33"), Some(2));
+        assert_eq!(chosen("frame-cap", &c, "60"), Some(3), "engine stores the name");
+        assert_eq!(chosen("frame-cap", &c, "1"), Some(6));
         assert_eq!(chosen("frame-cap", &c, "x"), None);
     }
 
