@@ -226,7 +226,7 @@ mod tests {
         let apu = Gpu::new("AMD Radeon(TM) 780M Graphics", 0x1002, 0x15bf);
         let hint = |key: &str, gpus: &[Gpu], value: &str, windows: bool, key_on: bool| known_crash_hint(key, gpus, chosen_card(gpus, value).as_ref(), windows, key_on);
         for row in nvf_settings_layout::RT_KNOWN_CRASH_ROWS {
-            let words = hint(row, &[apu.clone()], "Auto", true, false).expect(row);
+            let words = hint(row, std::slice::from_ref(&apu), "Auto", true, false).expect(row);
             assert!(words.contains(&format!("{}=1", nvf_settings_layout::RT_KNOWN_CRASH_KEY)), "{words}");
             assert!(words.contains("[Settings]") && words.contains("NVForever.ini") && words.contains("own risk") && words.contains("ray tracing"), "{words}");
             assert!(words.chars().count() <= 200, "{} characters", words.chars().count());
@@ -238,12 +238,12 @@ mod tests {
         // Auto, or a chosen card that is gone: every card must be AMD's.
         assert_eq!(hint("rt-bounce-light", &both, "Auto", true, false), None, "Auto with the APU and an NVIDIA card");
         assert_eq!(hint("rt-bounce-light", &both, "10de:2786:NVIDIA GeForce RTX 4070", true, false), None, "a card that is gone is Auto");
-        assert!(hint("rt-bounce-light", &[apu.clone()], "Auto", true, false).is_some(), "Auto with only AMD");
-        assert!(hint("rt-bounce-light", &[apu.clone()], &rtx().stored(), true, false).is_some(), "the chosen NVIDIA card is gone: Auto, only AMD");
+        assert!(hint("rt-bounce-light", std::slice::from_ref(&apu), "Auto", true, false).is_some(), "Auto with only AMD");
+        assert!(hint("rt-bounce-light", std::slice::from_ref(&apu), &rtx().stored(), true, false).is_some(), "the chosen NVIDIA card is gone: Auto, only AMD");
         assert_eq!(hint("rt-bounce-light", &[rtx(), igpu()], "Auto", true, false), None, "NVIDIA and Intel only");
         assert_eq!(hint("rt-bounce-light", &[], "Auto", true, false), None, "no cards known");
-        assert_eq!(hint("rt-bounce-light", &[apu.clone()], "Auto", false, false), None, "not Windows, or under Wine");
-        assert_eq!(hint("rt-bounce-light", &[apu.clone()], "Auto", true, true), None, "the player's override is on");
+        assert_eq!(hint("rt-bounce-light", std::slice::from_ref(&apu), "Auto", false, false), None, "not Windows, or under Wine");
+        assert_eq!(hint("rt-bounce-light", std::slice::from_ref(&apu), "Auto", true, true), None, "the player's override is on");
         assert_eq!(hint("ssgi", &[apu], "Auto", true, false), None, "a row the rule does not keep off");
     }
 
