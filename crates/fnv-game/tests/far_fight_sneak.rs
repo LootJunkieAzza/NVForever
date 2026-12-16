@@ -117,3 +117,33 @@ fn a_fight_out_of_the_loaded_area_is_not_the_players_danger() {
     assert!(g.loaded_cells.contains(&FormId(AWAY)));
     assert!(g.fights_player(FAR));
 }
+
+/// A foe PlaceAtMe put beside a player outdoors has the player's cell, which can be none
+/// (smoke `hud-sneak-left-behind`): it fights the player when it stands within the loaded
+/// reach; one in no cell 50,000 units off (the report's Powder Ganger) still does not.
+#[test]
+fn a_cellless_foe_beside_a_cellless_player_is_a_fight() {
+    let f = fixture();
+    let mut g = game(&f);
+    {
+        let p = g.world.get(FormId::PLAYER_REF).unwrap();
+        (p.cell, p.pos) = (None, [0.0; 3]);
+    }
+    {
+        let n = g.world.get(NOWHERE).unwrap();
+        (n.cell, n.pos) = (None, [600.0, 0.0, 0.0]);
+    }
+    fights(&mut g, NOWHERE);
+    assert!(g.fights_player(NOWHERE) && g.hunts_player(NOWHERE));
+    {
+        let r = g.world.get(FAR).unwrap();
+        (r.cell, r.pos) = (None, [50_000.0, 0.0, 0.0]);
+    }
+    fights(&mut g, FAR);
+    assert!(!g.fights_player(FAR));
+    // A created actor the world in hand does not hold (the engine has lent the live
+    // world out): where it stands is unknown, so its fight counts.
+    let created = FormId(0xFF00_0000);
+    fights(&mut g, created);
+    assert!(g.fights_player(created));
+}
