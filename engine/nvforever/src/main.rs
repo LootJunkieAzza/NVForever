@@ -1638,6 +1638,11 @@ fn register_codemod_devtools(app: &mut App, dev_cfg: codemod_devtools::CodemodDe
     }
 }
 
+// [design, #8317] Metal can create pipelines synchronously on the render thread.
+fn door_prewarm_enabled(macos: bool, value: Option<&str>) -> bool {
+    !macos && value != Some("0")
+}
+
 fn run_with_args(line: Vec<String>) -> AppExit {
     let launched = std::time::Instant::now();
     let mut line = with_default_mode(line);
@@ -2749,8 +2754,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Android handles controllers natively via ControllerDevices.java; gilrs does not support Android.
     #[cfg(target_os = "android")]
     let default_plugins = default_plugins.disable::<bevy::gilrs::GilrsPlugin>();
-    // Choose the entire door path once, before either world's schedules are built.
-    let door_prewarm = play.is_some() && door_prewarm::enabled_at_startup();
+    // Select the door pipeline path once, before registering systems in either world.
+    let door_prewarm = play.is_some()
+        && door_prewarm_enabled(cfg!(target_os = "macos"), std::env::var("NVF_DOOR_PREWARM").ok().as_deref());
     pre_window.total = pre_window_start.elapsed().as_secs_f64();
     eprintln!("{}", pre_window.line());
     app.add_plugins(default_plugins)
@@ -2759,7 +2765,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(nvf_play::audio_out::AudioOutPlugin)
     .add_plugins((ArchivePlugin(game), lights::LightsPlugin, fog::FogPlugin, haze::HazePlugin, aerial::AerialPlugin, eye_adapt::EyeAdaptPlugin, emittance::EmittancePlugin, water::WaterPlugin, underwater_caustics::UnderwaterCausticsPlugin, tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, ripples::RipplesPlugin))
     .add_plugins(night_sky::NightSkyPlugin)
-    .add_plugins((imagespace::ImageSpacePlugin, sky::SkyPlugin, atmo_luts::AtmoLutsPlugin, cloud_archetypes::CloudArchetypesPlugin, physical_aerial::PhysicalAerialPlugin { door_prewarm }, cloud_shadows::CloudShadowsPlugin, volumetric_clouds::VolumetricCloudsPlugin, graphics::GraphicsPlugin(graphics, msaa, frame_times), minimap_render::MinimapRenderPlugin))
+    .add_plugins((imagespace::ImageSpacePlugin, sky::SkyPlugin, atmo_luts::AtmoLutsPlugin, cloud_archetypes::CloudArchetypesPlugin, physical_aerial::PhysicalAerialPlugin, cloud_shadows::CloudShadowsPlugin, volumetric_clouds::VolumetricCloudsPlugin, graphics::GraphicsPlugin(graphics, msaa, frame_times), minimap_render::MinimapRenderPlugin))
     // The volumetric medium's light in the air (#3032 stage 3; off unless its row or its debug aid asks).
     .add_plugins((medium_air_grid::MediumAirPlugin, medium_air_light::AirLightPlugin))
     // Its solid cores of blended shapes (most only while the light is drawn).
@@ -3103,7 +3109,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             .init_resource::<world::ZeroEspClimateBackup>()
             .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
             // Seamless doors' render side: the staged place, its swap (#5771).
-            .add_plugins(world::SeamlessWorldPlugin { door_prewarm })
+            .add_plugins(world::SeamlessWorldPlugin)
             .add_plugins(pipeline_gate::PipelineGatePlugin)
             .add_plugins(backend_note::BackendNotePlugin)
             // Meshes drawn unculled under the loading screen (pipeline_prewarm.rs).
@@ -4442,6 +4448,16 @@ mod codemod_args_tests;
 mod tests {
     use super::{restart_args, start_days, vertical_fov, with_default_mode, with_schemas_beside, Args};
     use clap::Parser;
+
+    #[test]
+    fn door_prewarm_is_disabled_on_macos_and_for_an_explicit_zero() {
+        for value in [None, Some("0"), Some("1")] {
+            assert!(!super::door_prewarm_enabled(true, value));
+        }
+        assert!(!super::door_prewarm_enabled(false, Some("0")));
+        assert!(super::door_prewarm_enabled(false, None));
+        assert!(super::door_prewarm_enabled(false, Some("1")));
+    }
 
     fn parse(a: &[&str]) -> Args {
         let line: Vec<String> = std::iter::once("nvforever").chain(a.iter().copied()).map(String::from).collect();

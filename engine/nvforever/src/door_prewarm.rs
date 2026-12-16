@@ -42,22 +42,6 @@ pub struct DoorPrewarmPlugin;
 // Normal drawing will request any remaining variants on first use.
 const READY_ATTEMPTS: u8 = 8;
 
-/// [design] A single startup decision covers the requests, sky ordering and LUT binding.
-/// Metal creates pipelines synchronously on the render thread, so keep the original path.
-pub(super) fn enabled_at_startup() -> bool {
-    enabled(cfg!(target_os = "macos"), std::env::var("NVF_DOOR_PREWARM").ok().as_deref())
-}
-
-fn enabled(macos: bool, value: Option<&str>) -> bool {
-    !macos && value != Some("0")
-}
-
-/// A first frame back outside, before the normal aerial perspective pass has run.
-/// Merely aiming at a door or fading out does not change the current view.
-pub(super) fn returning_outdoors(stage: Option<&Staged>) -> bool {
-    stage.is_some_and(|stage| stage.on && stage.crossing.is_some_and(|c| c.swapped.is_some() && c.link.dest.interior.is_none()))
-}
-
 impl Plugin for DoorPrewarmPlugin {
     fn build(&self, app: &mut App) {
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
@@ -346,33 +330,6 @@ mod tests {
         assert_eq!(target(&stage, &slots), None);
         stage.place = None;
         assert_eq!(target(&stage, &slots), None);
-    }
-
-    #[test]
-    fn startup_switch_keeps_the_original_path_on_macos_and_when_disabled() {
-        for value in [None, Some("0"), Some("1")] {
-            assert!(!enabled(true, value));
-        }
-        assert!(!enabled(false, Some("0")));
-        assert!(enabled(false, None));
-        assert!(enabled(false, Some("1")));
-    }
-
-    #[test]
-    fn only_a_swapped_exterior_crossing_can_resume_the_outdoor_view() {
-        let (mut stage, _, mut link) = fixture();
-        stage.cross(link, 1.);
-        assert!(!returning_outdoors(Some(&stage)));
-        stage.crossing.as_mut().unwrap().swapped = Some(1.2);
-        assert!(!returning_outdoors(Some(&stage)));
-        link.dest.interior = None;
-        stage.cross(link, 2.);
-        assert!(!returning_outdoors(Some(&stage)));
-        stage.crossing.as_mut().unwrap().swapped = Some(2.2);
-        assert!(returning_outdoors(Some(&stage)));
-        stage.on = false;
-        assert!(!returning_outdoors(Some(&stage)));
-        assert!(!returning_outdoors(None));
     }
 
     #[test]

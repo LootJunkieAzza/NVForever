@@ -2509,20 +2509,16 @@ pub fn cell_image_space(
 /// nvf-play's): the staged place drawn under [`StagedRoot`] ([`stream_staged`]), its life
 /// followed ([`stage_events`], [`release_on_travel`]), what it reports
 /// ([`staged_render`]) and a crossing's swap ([`apply_place_swap`]).
-pub struct SeamlessWorldPlugin {
-    pub door_prewarm: bool,
-}
+pub struct SeamlessWorldPlugin;
 
 impl Plugin for SeamlessWorldPlugin {
     fn build(&self, app: &mut App) {
-        // Same frame as nvf-play's swap, before streaming. Only the early outdoor
-        // LUT binding needs the new place before the sky chooses its fog layout.
-        let swap = (apply_place_swap, stage_events).chain().after(nvf_play::PlaySet::Physics).before(stream);
-        let swap = if self.door_prewarm { swap.before(crate::sky::weather_region) } else { swap };
         app.init_resource::<PlaceSlots>()
             .init_resource::<nvf_play::seamless::RenderWait>()
             .add_systems(Startup, init_staged_streamer)
-            .add_systems(Update, swap)
+            // The same frame as nvf-play's swap (`seamless::swap`, at the end of
+            // PlaySet::Physics) and its staging, before this frame's streaming.
+            .add_systems(Update, (apply_place_swap, stage_events).chain().after(nvf_play::PlaySet::Physics).before(stream))
             // The frame `nvf_play::loading` sends the travel (PlaySet::Input), before `travel`.
             .add_systems(Update, release_on_travel.after(nvf_play::PlaySet::Input).before(travel))
             .add_systems(Update, (stream_staged.run_if(world_not_held), staged_render).chain().after(stream).after(stage_events))
@@ -3880,31 +3876,6 @@ pub(crate) mod tests {
     }
 
     use super::*;
-
-    #[test]
-    fn only_door_prewarm_orders_the_swap_before_the_sky() {
-        use bevy::ecs::schedule::{IntoSystemSet, NodeId};
-
-        for door_prewarm in [false, true] {
-            // Isolate the plugin: other systems (e.g. fast travel) always order the sky.
-            let mut app = App::new();
-            app.add_plugins(SeamlessWorldPlugin { door_prewarm });
-            let graph = app.get_schedule(Update).unwrap().graph();
-            let set = |id| graph.system_sets.get_key(id).map(NodeId::Set);
-            let system = |id| graph.hierarchy().graph().neighbors(set(id).unwrap()).next().unwrap();
-            let swap = system(apply_place_swap.into_system_set().intern());
-            let stage = system(stage_events.into_system_set().intern());
-            let edges = graph.dependency().graph();
-            assert!(edges.contains_edge(set(nvf_play::PlaySet::Physics.intern()).unwrap(), swap));
-            assert!(edges.contains_edge(swap, stage));
-            assert!(edges.contains_edge(stage, set(stream.into_system_set().intern()).unwrap()));
-            let sky = set(crate::sky::weather_region.into_system_set().intern());
-            assert_eq!(sky.is_some(), door_prewarm);
-            if let Some(sky) = sky {
-                assert!(edges.contains_edge(stage, sky));
-            }
-        }
-    }
 
     /// #7331: a screen still compiling restarts its pipeline cap whenever a pipeline is made
     /// (fewer busy than the frame before), on every platform; more asked, or none made, does not.

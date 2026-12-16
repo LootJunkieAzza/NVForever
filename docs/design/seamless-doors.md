@@ -152,6 +152,12 @@ teleport leads to a third door: REPCONMainDoor 0x00087A6B and 0x000CAEB5. [obser
 
 ## 5. Activation
 
+Set `NVF_DOOR_PREWARM=0` before launch to keep the original door pipeline behaviour
+[design, #8317]. This leaves the Seamless doors setting alone. The game makes this
+choice once when building the schedules. Restart after changing it. macOS always uses
+the original path because pipeline creation can block the render thread on Metal.
+Other platforms enable the optimization by default in play mode.
+
 E on a load door, with the row on and no co-op session, goes one of three ways [design,
 #5771]:
 
@@ -186,6 +192,12 @@ conversation or greeting starts and nobody fights (`seamless::world_runs`, nvfor
 hold, the staging) is real time, as the loading screen's, so it goes on. [owner
 2026-12-06, #5771: hostiles shot the player during the fade]
 
+While an unseen interior is staged, `door_prewarm.rs` requests the material, depth and
+shadow pipelines its meshes will need [design, #8317]. It uses the player's view with
+the indoor layout and gives late uploads up to eight attempts once the place is ready.
+It draws nothing and leaves `seen` and the wait below alone. With prewarming disabled
+the game installs no request system.
+
 After the swap the place entered must be drawn before it is seen [design, #5771; the owner,
 2026-12-05: "sometimes when loading inside a building or walking out, everything is still
 grey"]. A place never drawn in this run can still need pipelines as it first shows,
@@ -205,21 +217,6 @@ meshes' variants and the cut ends with them [observed 2026-12-05: a cut back int
 drawn before, asked for 2 blended variants while its frames were drawn whole]. A cut drawn
 at once ends there; outdoors the cells beyond those drawn ahead stream in at once after it,
 budgeted and fading in, as around the player walking.
-
-While an unseen interior is staged, `door_prewarm.rs` requests the material, depth and
-shadow pipelines its meshes will need [design, #8317]. It uses the player's view with
-the indoor layout and gives late uploads up to eight more frames once the place is
-ready. It draws nothing and leaves `seen` and the wait above alone. On a swap back
-outside, the sky reads the new place that frame. If the aerial lookup table and its
-inputs are still resident, the first frame can use the outdoor layout straight away.
-
-Set `NVF_DOOR_PREWARM=0` before starting the game to keep the original seamless path
-in both directions [design, #8317]. There is no request system, the swap still runs
-after physics and before streaming without an added dependency on the sky, and the
-original aerial extractor waits for GPU readiness. This leaves the Seamless doors
-setting itself alone. The choice is made once while building the schedules. Restart
-after changing it. macOS always uses this original path because pipeline creation
-can block the render thread on Metal. Elsewhere the optimization is on by default.
 
 A door a script activates (its own OnActivate block's `Activate`, a script's `Activate`
 on a door with the player as the actor) has already moved the player in the simulation and
