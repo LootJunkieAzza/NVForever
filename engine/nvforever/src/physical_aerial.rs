@@ -108,7 +108,19 @@ struct PhysicalAerialShader {
     patched: bool,
 }
 
-pub struct PhysicalAerialPlugin;
+pub struct PhysicalAerialPlugin {
+    pub early_outdoor_lut: bool,
+}
+
+impl PhysicalAerialPlugin {
+    fn add_extraction(&self, render_app: &mut SubApp) {
+        if self.early_outdoor_lut {
+            render_app.add_systems(ExtractSchedule, extract_returning_aerial);
+        } else {
+            render_app.add_systems(ExtractSchedule, extract_physical_aerial);
+        }
+    }
+}
 
 impl Plugin for PhysicalAerialPlugin {
     fn build(&self, app: &mut App) {
@@ -127,10 +139,9 @@ impl Plugin for PhysicalAerialPlugin {
         );
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
+        render_app.init_resource::<ExtractedPhysicalAerial>().add_systems(RenderStartup, init_physical_aerial_gpu);
+        self.add_extraction(render_app);
         render_app
-            .init_resource::<ExtractedPhysicalAerial>()
-            .add_systems(RenderStartup, init_physical_aerial_gpu)
-            .add_systems(ExtractSchedule, extract_physical_aerial)
             .add_systems(Render, prepare_physical_aerial.in_set(RenderSystems::PrepareResources))
             .add_systems(
                 Core3d,
@@ -407,14 +418,54 @@ fn init_physical_aerial_gpu(
     });
 }
 
-fn extract_physical_aerial(
-    mut commands: Commands,
-    main: Extract<Option<Res<MainPhysicalAerial>>>,
-    cams: Extract<Query<RenderEntity, With<FlyCam>>>,
-    bound: Query<Entity, With<NvfAerialLutBindings>>,
-    gpu: Option<Res<PhysicalAerialGpu>>,
-    mut extracted: ResMut<ExtractedPhysicalAerial>,
+// Keep the same six system parameters on the original path. Only the return
+// extractor takes access to the staged place, GPU images and pipeline cache.
+#[derive(bevy::ecs::system::SystemParam)]
+struct AerialExtract<'w, 's> {
+    commands: Commands<'w, 's>,
+    main: Extract<'w, 's, Option<Res<'static, MainPhysicalAerial>>>,
+    cams: Extract<'w, 's, Query<'static, 'static, RenderEntity, With<FlyCam>>>,
+    bound: Query<'w, 's, Entity, With<NvfAerialLutBindings>>,
+    gpu: Option<Res<'w, PhysicalAerialGpu>>,
+    extracted: ResMut<'w, ExtractedPhysicalAerial>,
+}
+
+fn extract_physical_aerial(input: AerialExtract) {
+    extract_bindings(input, |_, gpu| gpu.ready);
+}
+
+/// A first frame back outside, before the normal aerial perspective pass has run.
+/// Merely aiming at a door or fading out does not change the current view.
+fn returning_outdoors(stage: Option<&nvf_play::seamless::Staged>) -> bool {
+    stage.is_some_and(|stage| stage.on && stage.crossing.is_some_and(|c| c.swapped.is_some() && c.link.dest.interior.is_none()))
+}
+
+fn extract_returning_aerial(
+    input: AerialExtract,
+    stage: Extract<Option<Res<nvf_play::seamless::Staged>>>,
+    images: Res<RenderAssets<GpuImage>>,
+    pipelines: Res<PipelineCache>,
 ) {
+    extract_bindings(input, |main, gpu| {
+        if gpu.ready {
+            return true;
+        }
+        // Indoors the ready flag clears, but the LUT can stay resident. On return
+        // the compute pass refreshes it before the first main-pass sample. Using
+        // the indoor layout even for one frame would specialize outdoor draws twice.
+        let resume = gpu.uniform.buffer().is_some()
+            && returning_outdoors(stage.as_deref())
+            && main.atmo_lut.as_ref().is_some_and(|h| images.get(h.id()).is_some())
+            && pipelines.get_compute_pipeline(gpu.compute_pipeline).is_some();
+        if resume {
+            info!(target: "nvforever::door_prewarm", "door prewarm: outdoor aerial resources resident on return");
+        }
+        resume
+    });
+}
+
+fn extract_bindings(input: AerialExtract, ready: impl FnOnce(&MainPhysicalAerial, &PhysicalAerialGpu) -> bool) {
+    let AerialExtract { mut commands, main, cams, bound, gpu, mut extracted } = input;
     let Some(main) = main.as_deref() else {
         extracted.active = false;
         return;
@@ -425,7 +476,7 @@ fn extract_physical_aerial(
 
     let Some(gpu) = gpu else { return };
     let buffer = gpu.uniform.buffer().cloned();
-    if main.active && gpu.ready {
+    if main.active && ready(main, &gpu) {
         if let Some(buf) = buffer {
             let bindings = NvfAerialLutBindings {
                 uniform: buf,
@@ -520,6 +571,54 @@ fn compute_physical_aerial_lut(
 mod tests {
     use super::*;
     use bevy::render::render_resource::ShaderSize;
+
+    #[test]
+    fn early_outdoor_lut_selects_exactly_one_aerial_extractor_at_startup() {
+        use bevy::ecs::schedule::IntoSystemSet;
+
+        for early_outdoor_lut in [false, true] {
+            let mut render = SubApp::new();
+            PhysicalAerialPlugin { early_outdoor_lut }.add_extraction(&mut render);
+            let schedule = render.get_schedule(ExtractSchedule).unwrap();
+            assert_eq!(schedule.systems_len(), 1);
+            let sets = &schedule.graph().system_sets;
+            assert_eq!(sets.contains(extract_physical_aerial.into_system_set()), !early_outdoor_lut);
+            assert_eq!(sets.contains(extract_returning_aerial.into_system_set()), early_outdoor_lut);
+        }
+    }
+
+    #[test]
+    fn only_a_swapped_exterior_crossing_can_resume_the_outdoor_view() {
+        use fnv_world::doorway::DoorFrame;
+        use nvf_play::{seamless::{DoorLink, Staged}, Location};
+
+        let frame = DoorFrame { origin: [0.0; 3], n: [0.0, 1.0], half_width: 48.0, height: 150.0 };
+        let dest = Location { world: 1, interior: Some(2) };
+        let mut link = DoorLink {
+            door: 3,
+            partner: 4,
+            kind: fnv_sim::refs::LinkKind::ExteriorInterior,
+            near: frame,
+            far: frame,
+            dest,
+            cell: 2,
+            arrival: ([0.0; 3], 0.0),
+        };
+        let mut stage = Staged { on: true, ..default() };
+        assert!(!returning_outdoors(Some(&stage)));
+        stage.cross(link, 1.);
+        assert!(!returning_outdoors(Some(&stage)));
+        stage.crossing.as_mut().unwrap().swapped = Some(1.2);
+        assert!(!returning_outdoors(Some(&stage)));
+        link.dest.interior = None;
+        stage.cross(link, 2.);
+        assert!(!returning_outdoors(Some(&stage)));
+        stage.crossing.as_mut().unwrap().swapped = Some(2.2);
+        assert!(returning_outdoors(Some(&stage)));
+        stage.on = false;
+        assert!(!returning_outdoors(Some(&stage)));
+        assert!(!returning_outdoors(None));
+    }
 
     #[test]
     fn uniform_layout_is_224_bytes() {

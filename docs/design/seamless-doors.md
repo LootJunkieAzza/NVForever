@@ -152,6 +152,12 @@ teleport leads to a third door: REPCONMainDoor 0x00087A6B and 0x000CAEB5. [obser
 
 ## 5. Activation
 
+Set `NVF_DOOR_PREWARM=0` before launch to keep the original door pipeline behaviour
+[design, #8317]. This leaves the Seamless doors setting alone. The game makes this
+choice once when building the schedules. Restart after changing it. macOS always uses
+the original path because pipeline creation can block the render thread on Metal.
+Other platforms enable the optimization by default in play mode.
+
 E on a load door, with the row on and no co-op session, goes one of three ways [design,
 #5771]:
 
@@ -205,6 +211,15 @@ meshes' variants and the cut ends with them [observed 2026-12-05: a cut back int
 drawn before, asked for 2 blended variants while its frames were drawn whole]. A cut drawn
 at once ends there; outdoors the cells beyond those drawn ahead stream in at once after it,
 budgeted and fading in, as around the player walking.
+
+On a seamless return outdoors the swap and staging run before the sky selects the
+weather region [design, #8317]. This lets the first outdoor frame use the outdoor
+pipeline layout. The aerial lookup table can stay resident while indoors. After the
+swap, the render world can bind it early if the uniform buffer, atmosphere texture
+and compute pipeline are available. The compute pass refreshes the table before the
+main pass samples it. Late pipelines can still hold the crossing as described above.
+With prewarming disabled the swap has no extra ordering constraint on the sky and
+the original aerial extractor waits for GPU readiness.
 
 A door a script activates (its own OnActivate block's `Activate`, a script's `Activate`
 on a door with the player as the actor) has already moved the player in the simulation and
