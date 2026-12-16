@@ -624,8 +624,8 @@ fn bounded(ok: bool) -> Result<Option<LastState>, Reason> {
     }
 }
 
-/// The [`PlayerState::more`] bits this protocol has; a state with any other is refused.
-const KNOWN_MORE: u8 = more_flag::SWIMMING | more_flag::COMBAT | more_flag::NO_TRAVEL | more_flag::IN_MENU | more_flag::MELTDOWN | more_flag::BLOCKING | more_flag::JOINING;
+/// All [`PlayerState::more`] bits defined by this protocol revision.
+const KNOWN_MORE: u8 = more_flag::SWIMMING | more_flag::COMBAT | more_flag::NO_TRAVEL | more_flag::IN_MENU | more_flag::MELTDOWN | more_flag::LOADING | more_flag::BLOCKING | more_flag::JOINING;
 
 /// Finite, within the world, the angles wrapped, the worn list within its bound.
 fn state_bounds(s: &mut PlayerState) -> Result<(), Reason> {
@@ -879,14 +879,29 @@ mod tests {
         for s in bad {
             assert_eq!(check(&mut g, &mut state(s), now), refused(Reason::Bounds), "{s:?}");
         }
-        // Every state bit the protocol does not have (none once 0x20 is taken).
-        for bit in (0..8).map(|i| 1u8 << i).filter(|bit| KNOWN_MORE & bit == 0) {
-            assert_eq!(check(&mut g, &mut state(PlayerState { more: bit, ..at(0.0, 0.0) }), now), refused(Reason::Bounds), "more bit {bit:#04x}");
+        // Reject every unassigned `more` bit dynamically (LOADING 0x20, BLOCKING 0x40 and JOINING 0x80
+        // are assigned).
+        assert_ne!(KNOWN_MORE & more_flag::BLOCKING, 0);
+        assert_ne!(KNOWN_MORE & more_flag::LOADING, 0);
+        assert_ne!(KNOWN_MORE & more_flag::JOINING, 0);
+        for bit in (0u8..8).map(|i| 1u8 << i).filter(|&b| b & KNOWN_MORE == 0) {
+            let s = PlayerState { more: bit, ..at(0.0, 0.0) };
+            assert_eq!(check(&mut g, &mut state(s), now), refused(Reason::Bounds), "unknown more bit {bit:#04x}");
         }
         let good = PlayerState { pipboy: 2, attack_kind: attack::POWER_RIGHT, emote: EmoteState { phase: emote::ONCE, t: EMOTE_T_MAX, ..EmoteState::default() }, more: 31, ..at(0.0, 0.0) };
         assert_ne!(KNOWN_MORE & more_flag::BLOCKING, 0);
         assert_ne!(KNOWN_MORE & more_flag::JOINING, 0);
         assert_eq!(check(&mut g, &mut state(good), now), Verdict::Accept);
+    }
+
+    #[test]
+    fn loading_more_flag_is_accepted_and_unknown_high_bit_is_dropped() {
+        let now = Instant::now();
+        let mut g = Guard::default();
+        let all_known = more_flag::SWIMMING | more_flag::COMBAT | more_flag::NO_TRAVEL | more_flag::IN_MENU | more_flag::MELTDOWN | more_flag::LOADING;
+        assert_eq!(check(&mut g, &mut state(PlayerState { more: more_flag::LOADING, ..at(0.0, 0.0) }), now), Verdict::Accept);
+        assert_eq!(check(&mut g, &mut state(PlayerState { more: all_known, ..at(0.0, 0.0) }), now), Verdict::Accept);
+        assert_eq!(check(&mut g, &mut state(PlayerState { more: 0x80, ..at(0.0, 0.0) }), now), refused(Reason::Bounds));
     }
 
     #[test]
