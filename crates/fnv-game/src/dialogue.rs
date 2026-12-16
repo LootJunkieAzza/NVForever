@@ -788,7 +788,19 @@ impl<'a> Game<'a> {
         // choices, which trade, play and change chips only (`crate::coop`).
         if self.coop_guest {
             if forced {
-                return Err(format!("{} does not start conversations with a co-op guest", data.name(actor)));
+                // Party mode: a script's force greet (StartConversation) is asked of the
+                // host, with its topic, as the player's own talk is: the host's world runs
+                // it for this player, so a story that opens with a forced talk (Old World
+                // Blues' Think Tank, #7518) goes on from a guest's seat too [design].
+                if self.party.remote {
+                    tracing::info!("party mode: {}'s force greet is asked of the host", data.name(actor));
+                    return self.party_ask_open_topic(actor, Some(topic).filter(|t| Some(*t) != data.greeting));
+                }
+                // Without it the talk is the host's: the host's game runs the same script
+                // with the host's player. E on the actor says to wait for the host
+                // (`Game::host_holds_talk`), not nothing (#7518).
+                self.coop_host_talks.insert(self.talker(actor).0, self.time);
+                return Err(format!("{} does not start conversations with a co-op guest: the host's game holds this talk", data.name(actor)));
             }
             // Party mode: the host's world runs the conversation (`crate::coop_party`).
             if self.party.remote {
@@ -2237,6 +2249,29 @@ impl<'a> Game<'a> {
     /// actors.
     pub fn in_actor_conversation(&self, actor: FormId) -> bool {
         self.speech.iter().any(|s| s.conversation.is_some() && (s.speaker == actor || s.target == Some(actor)))
+    }
+
+    /// Whether `actor` says a SayTo line to another actor, or another actor says one to
+    /// it: not a line to the player, nor one said to the speaker itself, nor a line said
+    /// through a talking activator, and not while `actor` fights. The engine keeps both
+    /// where they stand until the line is over, as it does the two of a conversation
+    /// between actors (`nvforever`'s residents) [design, issue #8281; hypothesis: a SayTo
+    /// line between two actors is a conversation of one line. A scripted exchange is a
+    /// chain of such lines, each one's end script calling the next SayTo, so the two stay
+    /// for the whole exchange: Camp McCarran's Lt. Boyd, called back by Silus, has her AI
+    /// reset by VFreeformMcCarran2BoydInterrogationTriggerSCRIPT (SCPT 0x000FA740) as she
+    /// starts her lines to him, and without the hold walked back out under her exit
+    /// patrol while they talked. A SayTo line to the player does not hold: Ringo walking
+    /// on his package went on walking through one, observer check 218].
+    pub fn in_say_to_between_actors(&self, actor: FormId) -> bool {
+        self.awareness.state(actor) != crate::awareness::State::Combat
+            && self.speech.iter().any(|s| {
+                s.say_to
+                    && s.conversation.is_none()
+                    && s.through.is_none()
+                    && s.target.is_some_and(|t| t != s.speaker && t != FormId::PLAYER_REF && s.speaker != FormId::PLAYER_REF)
+                    && (s.speaker == actor || s.target == Some(actor))
+            })
     }
 
     /// Whether `actor` talks to another actor in a conversation a script started with

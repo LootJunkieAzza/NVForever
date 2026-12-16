@@ -18,10 +18,14 @@ mod fomod;
 #[cfg(feature = "desktop")]
 mod fonts;
 #[cfg(feature = "desktop")]
+mod gpu;
+#[cfg(feature = "desktop")]
 mod home_folder;
 #[cfg(feature = "desktop")]
 mod intro;
 pub mod launch;
+#[cfg(feature = "desktop")]
+mod mod_select;
 #[cfg(feature = "desktop")]
 mod modlist;
 #[cfg(any(feature = "mobile", test))]

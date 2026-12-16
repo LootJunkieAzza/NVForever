@@ -394,6 +394,8 @@ mod shared_table_tests {
         ("caravan-tips", "Gameplay"),
         ("npc-weapon-mods", "Gameplay"),
         ("quantity-select-short-keys", "Gameplay"),
+        // #5091's restart question.
+        ("restart-prompt", "Gameplay"),
         ("sneak-bounding-box", "Gameplay"),
         ("light-campfires", "Gameplay"),
         ("seamless-doors", "Gameplay"),
@@ -477,6 +479,8 @@ mod shared_table_tests {
         ("pipboy-blue", "Interface"),
         ("language", "Interface"),
         ("menu-font", "Interface"),
+        ("box-background", "Interface"),
+        ("subtitle-position", "Interface"),
         ("settings-view", "Interface"),
         ("location-load-screens", "Interface"),
         ("head-tracking", "World"),
@@ -489,6 +493,8 @@ mod shared_table_tests {
         ("split-layout", "Display"),
         ("hdr-output", "Display"),
         ("monitor", "Display"),
+        // The GPU (#6636, nvforever gpu_choice.rs).
+        ("gpu", "Display"),
         ("first-person-body", "Display"),
         ("weapon-inertia", "Display"),
         ("camera-motion", "Display"),
@@ -555,6 +561,8 @@ mod shared_table_tests {
         ("anisotropic", "Graphics"),
         ("authored-materials", "Graphics"),
         ("authored-reflections", "Graphics"),
+        ("screen-space-reflections", "Graphics"),
+        ("screen-space-reflections-reach", "Graphics"),
         ("terrain-height-blend", "Graphics"),
         ("terrain-anti-tiling", "Graphics"),
         ("terrain-parallax", "Graphics"),
@@ -563,6 +571,7 @@ mod shared_table_tests {
         ("mesh-terrain-blend", "Graphics"),
         ("occlusion-culling", "Graphics"),
         ("texture-size", "Graphics"),
+        ("texture-streaming", "Graphics"),
         ("full-detail", "Graphics"),
         ("distant-objects", "Graphics"),
         ("smooth-terrain", "Graphics"),
@@ -606,6 +615,7 @@ mod shared_table_tests {
         ("terrain-wireframe", "Debug"),
         ("phys-step-off-chain", "Debug"),
         ("codemod-asset-budget", "Code Mods"),
+        ("codemod-legacy-gltf-import", "Code Mods"),
         ("codemod-gltf-max-texture-dim", "Code Mods"),
         ("codemod-gltf-max-file-mb", "Code Mods"),
         ("codemod-gltf-max-texture-mb", "Code Mods"),
@@ -617,6 +627,9 @@ mod shared_table_tests {
         ("codemod-shader-max-textures", "Code Mods"),
         ("codemod-shader-max-statements", "Code Mods"),
         ("codemod-shader-max-expressions", "Code Mods"),
+        ("codemod-motion-frame-ms", "Code Mods"),
+        ("codemod-motion-instances", "Code Mods"),
+        ("codemod-motion-cache-mb", "Code Mods"),
         ("send-reports", "Reports"),
         ("reports-delete", "Reports"),
         ("coop", "Gameplay"),
@@ -973,8 +986,15 @@ mod shared_table_tests {
         assert_eq!(at("terrain-anti-tiling"), "Graphics > Detail and Distance", "beside terrain height blending (#2551)");
         assert_eq!(at("authored-materials"), "Graphics > Detail and Distance", "beside anisotropic filtering, the other texture row (#2981)");
         assert_eq!(at("authored-reflections"), "Graphics > Detail and Distance", "right after Authored materials (#2981 reflections)");
+        assert_eq!(at("screen-space-reflections"), "Graphics > Detail and Distance", "right after Reflections on authored materials (#6151)");
+        assert_eq!(nvf_settings_layout::needs("screen-space-reflections").iter().map(|r| r.parent).collect::<Vec<_>>(), ["authored-materials", "authored-reflections"], "it reads what the cube's reflection wrote (#6151)");
+        assert_eq!(at("screen-space-reflections-reach"), "Graphics > Detail and Distance", "right after Screen-space reflections (#6151)");
+        assert_eq!(nvf_settings_layout::needs("screen-space-reflections-reach").iter().map(|r| r.parent).collect::<Vec<_>>(), ["authored-materials", "authored-reflections", "screen-space-reflections"], "the reach greys with its row");
         assert_eq!(at("mesh-terrain-blend"), "Graphics > Detail and Distance", "beside the terrain rows (#2661)");
         assert_eq!(at("terrain-parallax"), "Graphics > Detail and Distance", "after terrain anti-tiling (#3322)");
+        assert_eq!(at("texture-streaming"), "Graphics > Detail and Distance", "beside Texture size");
+        let after = |k: &str| list[l.ordered_settings().skip_while(|&i| list[i].key != k).nth(1).unwrap()].key;
+        assert_eq!(after("texture-size"), "texture-streaming", "right after Texture size");
         assert_eq!(nvf_settings_layout::needs("terrain-parallax").iter().map(|r| r.parent).collect::<Vec<_>>(), ["authored-materials"], "it draws the authored height maps (#3322)");
         for key in ["terrain-parallax", "terrain-parallax-depth", "terrain-parallax-contrast"] {
             assert!(!needs(key).iter().any(|r| r.parent == "terrain-anti-tiling"), "{key}: not greyed under anti-tiling: the march runs over its taps (#7343; #5135 greyed it)");
@@ -1004,6 +1024,7 @@ mod shared_table_tests {
         assert_eq!(at("location-load-screens"), "Display > Interface", "#3844");
         assert_eq!(at("npc-weapon-mods"), "Gameplay > Game", "#3876");
         assert_eq!(at("quantity-select-short-keys"), "Gameplay > Menus", "#3799");
+        assert_eq!(at("restart-prompt"), "Gameplay > Menus", "#5091");
         assert_eq!(at("sneak-bounding-box"), "Gameplay > Game", "#3845");
         assert_eq!(at("volumetric-light"), "Graphics > Lighting and Effects", "with the other experimental effects (#3032)");
         assert_eq!(at("volumetric-light-strength"), "Graphics > Lighting and Effects", "right after its switch");

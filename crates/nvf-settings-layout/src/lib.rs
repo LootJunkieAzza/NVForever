@@ -12,6 +12,7 @@
 //! Presentation only: a row keeps its key, note, default and registry group in the game
 //! (`crate::settings` there); this table only says where the page draws it.
 
+pub mod gpu;
 pub mod menu;
 
 /// Where a row is shown: its tab, the Tweaks tab's group, the category (heading) over it.
@@ -190,18 +191,18 @@ pub const SECTIONS: &[Section] = &[
     section("Gameplay", Some("Dialogue"), &["dialogue-zoom", "dialogue-free-camera", "dialogue-look", "dialogue-recentre", "menu-pause", "dialogue-goodbye-hint", "lip-sync", "dialogue-subtitles", "general-subtitles"]),
     section("Gameplay", Some("Saving"), &["autosave-travel", "autosave-fast-travel", "autosave-wait", "autosave-sleep", "autosave-scripts"]),
     section("Gameplay", Some("Combat"), &["localized-dt-dr"]),
-    section("Gameplay", Some("Menus"), &["quantity-select-short-keys"]),
+    section("Gameplay", Some("Menus"), &["quantity-select-short-keys", "restart-prompt"]),
     section("Gameplay", Some("Bug Reports"), &["send-reports", "reports-delete"]),
     // Co-op: its switch, its networking (docs/design/coop-networking.md §10), then what only
     // a co-op game uses: the name tags (their switch first, its two distances right after),
     // the voice rows, then who can skip scenes (#6009: the host's choice applies to its
     // session) (the host's other lobby choices are rows of the Lobby menu, not here).
     section("Gameplay", Some("Co-op"), &["coop", "coop-connection", "coop-router-port", "coop-relay", "name-tags", "name-tag-near", "name-tag-far", "coop-voice", "coop-voice-input", "coop-voice-mode", "coop-voice-threshold", "coop-voice-mic", "coop-voice-volume", "coop-skip-scenes"]),
-    section("Display", Some("Screen"), &["monitor", "resolution", "hdr-output", "borderless", "split-layout"]),
+    section("Display", Some("Screen"), &["monitor", "gpu", "resolution", "hdr-output", "borderless", "split-layout"]),
     section("Display", Some("Frame Rate"), &["display-sync", "frame-cap", "physics-rate", "adaptive-quality"]),
     section("Display", Some("Upscaling and Anti-Aliasing"), &["upscaler", "upscaler-quality", "dlss-model", "fsr-library", "anti-aliasing", "sharpen", "pipboy-native-res"]),
     section("Display", Some("Frame Generation and Latency"), &["frame-generation", "frame-generation-frames", "latency-reduction", "deferred-present"]),
-    section("Display", Some("Interface"), &["language", "menu-font", SETTINGS_VIEW_KEY, "sneak-gauges", "caravan-tips", "location-load-screens", "ui-scale", "menu-scale"]),
+    section("Display", Some("Interface"), &["language", "menu-font", "box-background", "subtitle-position", SETTINGS_VIEW_KEY, "sneak-gauges", "caravan-tips", "location-load-screens", "ui-scale", "menu-scale"]),
     // The crosshair's own category (#6663): the switch first, the style right after it;
     // the look's lists, Own opacity with its Opacity right after it; what shows in each
     // situation; how the spread moves it; then the switches.
@@ -367,7 +368,7 @@ pub const SECTIONS: &[Section] = &[
     section("Graphics", Some("Shadows"), &["sun-shadows", "shadow-filter", "shadow-resolution", "shadow-distance", "fine-shadows", "cloud-shadows", "terrain-shadows", "light-shadows"]),
     section("Graphics", Some("Lighting and Effects"), &["ambient-occlusion", "volumetric-clouds", "light-shafts", "heat-haze", "desert-haze", "volumetric-light", "volumetric-light-strength", "aerial-perspective", "night-sky-detail", "physical-pbr", "subsurface-scattering", "ssgi", "rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows", "tonemap-preset", "bloom", "grade", "glow", "eye-adaptation", "neon-glow"]),
     section("Graphics", Some("Water"), &["water-reflections", "water-mirror", "water-effects"]),
-    section("Graphics", Some("Detail and Distance"), &["distant-lod", "full-detail", "distant-objects", "grass", "texture-size", "anisotropic", "authored-materials", "authored-reflections", "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "terrain-parallax-depth", "terrain-parallax-contrast", "mesh-terrain-blend", "occlusion-culling", "smooth-terrain", "decal-limit", "object-distance", "actor-distance", "item-distance", "grass-distance", "tree-distance", "distant-lights"]),
+    section("Graphics", Some("Detail and Distance"), &["distant-lod", "full-detail", "distant-objects", "grass", "texture-size", "texture-streaming", "anisotropic", "authored-materials", "authored-reflections", "screen-space-reflections", "screen-space-reflections-reach", "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "terrain-parallax-depth", "terrain-parallax-contrast", "mesh-terrain-blend", "occlusion-culling", "smooth-terrain", "decal-limit", "object-distance", "actor-distance", "item-distance", "grass-distance", "tree-distance", "distant-lights"]),
     // NPC diagonal movement beside the other actors' animation rows (#6536).
     section("Graphics", Some("World and Animation"), &["head-tracking", "foot-ik", "npc-diagonal-movement", "sky-clock"]),
     // The owner's own layout of the movement work (tech/movement-inertia, 2026-11-15).
@@ -1136,6 +1137,7 @@ pub const SECTIONS: &[Section] = &[
     section("Debug", None, &["overlay", "hit-markers", "god-mode", "navmesh", "terrain-wireframe", "phys-step-off-chain"]),
     section("Code Mods", Some("Asset budget"), &[
         "codemod-asset-budget",
+        "codemod-legacy-gltf-import",
         "codemod-gltf-max-texture-dim",
         "codemod-gltf-max-file-mb",
         "codemod-gltf-max-texture-mb",
@@ -1149,6 +1151,11 @@ pub const SECTIONS: &[Section] = &[
         "codemod-shader-max-textures",
         "codemod-shader-max-statements",
         "codemod-shader-max-expressions",
+    ]),
+    section("Code Mods", Some("Motion budget"), &[
+        "codemod-motion-frame-ms",
+        "codemod-motion-instances",
+        "codemod-motion-cache-mb",
     ]),
 ];
 
@@ -1235,6 +1242,14 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("tree-distance", "distant-lod", "Needs Distant terrain and objects."),
     // #2981: the reflections act only on authored materials, so the row greys while they are off.
     ("authored-reflections", "authored-materials", "Needs Authored materials."),
+    // #6151: the screen-space reflections replace the cube's reflection on authored materials, so
+    // they need both rows (the run's cube, surface_buffer/reflect.rs `running`).
+    ("screen-space-reflections", "authored-materials", "Needs Authored materials."),
+    ("screen-space-reflections", "authored-reflections", "Needs Reflections on authored materials."),
+    // Its reach applies only where it draws, so it greys as the row does, then while the row is off.
+    ("screen-space-reflections-reach", "authored-materials", "Needs Authored materials."),
+    ("screen-space-reflections-reach", "authored-reflections", "Needs Reflections on authored materials."),
+    ("screen-space-reflections-reach", "screen-space-reflections", "Needs Screen-space reflections."),
     // #3009: the ray-traced rows act only with the bounce light (the lamp shadows trace the room
     // its live updates keep).
     ("rt-bounce-light-outdoors", "rt-bounce-light", "Needs Ray-traced bounce light."),
@@ -1334,79 +1349,14 @@ pub fn controller_only(key: &str) -> bool {
 /// `[Controls] Input Device`, not in `[Settings]`.
 pub const DEVICE_ROW: &str = "controls:device";
 
-/// The Settings View row (#7674): whether the settings page has its Simple and Advanced
-/// views and which it opens in. The launcher shows every row whatever it says (owner
-/// 2026-12-12); only the game's page reads it.
+/// The Settings View row (#7674): which of the settings page's views it opens in, Simple
+/// (the single list beside the pause column) or Advanced (the rows in columns, the pause
+/// column slimmed); both list every row. The launcher's page is not changed by it; only
+/// the game's page reads it.
 pub const SETTINGS_VIEW_KEY: &str = "settings-view";
 
-/// The Settings View row's choices, the default first: the switch shown, opening in Simple;
-/// the switch shown, opening in Advanced; no switch, every row (the page before #7674).
-pub const SETTINGS_VIEW_CHOICES: [&str; 3] = ["Simple and Advanced", "Advanced first", "Off"];
-
-/// The rows the settings page's Simple view lists (#7674) [design proposal: the rows most
-/// players change, picked by the session on the owner's word, 2026-12-12]. A tab with none
-/// (Tweaks, Debug, Code Mods) is left off the rail in Simple. Search and the Changed list
-/// always reach every row. A colour's channels are here with their colour: they show only
-/// while it is Custom, as in Advanced. [`check_simple`] holds every key to the table.
-pub const SIMPLE: &[&str] = &[
-    // Gameplay.
-    "difficulty",
-    "difficulty-player-damage",
-    "difficulty-npc-damage",
-    "difficulty-kill-xp",
-    "hardcore", "kill-camera", "true-iron-sights", "first-person-body", "field-of-view",
-    "dialogue-zoom", "autosave-travel", "autosave-fast-travel", "send-reports", "coop",
-    // Display.
-    "monitor", "resolution", "borderless", "display-sync", "frame-cap", "upscaler", "upscaler-quality",
-    "frame-generation", "language", SETTINGS_VIEW_KEY, "ui-scale", "menu-scale", "dynamic-crosshair",
-    "crosshair-style", "hud-colour", "hud-red", "hud-green", "hud-blue", "pipboy-colour", "pipboy-red",
-    "pipboy-green", "pipboy-blue", "fps-counter",
-    // Audio.
-    "volume-master", "volume-music", "volume-footstep", "volume-voice", "volume-effects", "volume-radio", "music",
-    // Controls: the device, the look, aim assist and every binding of the game's own controls.
-    "controls:device", "controls:invert", "controls:sensitivity", "controls:aim-sensitivity", "controls:rumble",
-    "aim-assist",
-    "controls:bind:Forward", "controls:bind:Back", "controls:bind:Slide Left", "controls:bind:Slide Right",
-    "controls:bind:Jump", "controls:bind:Crouch/Sneak", "controls:bind:Run", "controls:bind:Always Run",
-    "controls:bind:Auto Move", "controls:bind:Sprint",
-    "controls:bind:Use", "controls:bind:Block", "controls:bind:Ready Item", "controls:padbind:Holster Weapon",
-    "controls:bind:Vats", "controls:bind:Ammo Swap", "controls:bind:Lower Weapon",
-    "controls:bind:Activate", "controls:padbind:Activate Grab", "controls:bind:Grab", "controls:bind:Menu Mode",
-    "controls:padbind:Toggle Light", "controls:bind:Rest", "controls:bind:Toggle POV", "controls:padbind:Orbit Camera",
-    "controls:bind:Vanity Camera", "controls:bind:QuickSave", "controls:bind:QuickLoad", "controls:bind:Photo Mode",
-    "controls:bind:Hotkey1", "controls:bind:Hotkey3", "controls:bind:Hotkey4", "controls:bind:Hotkey5",
-    "controls:bind:Hotkey6", "controls:bind:Hotkey7", "controls:bind:Hotkey8", "controls:padbind:Weapon Wheel",
-    // Graphics: the preset and the rows with the most effect on the picture and the frame
-    // time (#5521's open headings, shorter).
-    "quality", "sun-shadows", "shadow-resolution", "shadow-distance", "ambient-occlusion", "light-shafts",
-    "bloom", "water-reflections", "distant-lod", "grass", "anisotropic", "object-distance", "actor-distance",
-    "grass-distance",
-    // NVF Features: each feature's own switch.
-    "advanced-movement", "movement-inertia", "weapon-handling", "advanced-recoil", "sprint", "PipBoyGlance",
-    "weapon-inertia", "camera-motion", "third-person-motion", "grass-fire", "light-campfires", "seamless-doors",
-    "quick-loot",
-];
-
-/// Whether row `key` (a registered row's key, or a Controls row's table name with its
-/// [`CONTROL_PREFIX`]) is in the Simple view ([`SIMPLE`]).
-pub fn simple(key: &str) -> bool {
-    SIMPLE.contains(&key)
-}
-
-/// [`SIMPLE`]'s faults: a key named twice or one the table does not place.
-pub fn check_simple(sections: &[Section]) -> Result<(), String> {
-    let mut seen: Vec<&str> = Vec::new();
-    for k in SIMPLE {
-        if seen.contains(k) {
-            return Err(format!("{k}: named twice in SIMPLE"));
-        }
-        if !sections.iter().any(|s| s.keys.contains(k)) {
-            return Err(format!("{k}: in SIMPLE but not placed in SECTIONS"));
-        }
-        seen.push(k);
-    }
-    Ok(())
-}
+/// The Settings View row's choices, the default first.
+pub const SETTINGS_VIEW_CHOICES: [&str; 2] = ["Simple", "Advanced"];
 
 /// The input device [`CONTROLLER_KEYS`] need, by the name `[Controls] Input Device` keeps.
 pub const CONTROLLER_DEVICE: &str = "Controller";
@@ -1477,6 +1427,10 @@ pub const NEEDS_CHOICE: &[(&str, &str, &[&str], &str)] = &[
     ("dialogue-hints-v1", "dialogue-theme-v1", &["Field Notes"], "Available with the Field Notes theme."),
     ("coop-router-port", "coop-connection", &["Automatic", "Direct only"], "Not with LAN only."),
     ("coop-relay", "coop-connection", &["Automatic", "Direct only"], "Not with LAN only."),
+    // The game's font keeps upstream's boxes and places: these two apply to the sharp
+    // letters' screens only [design: Menu Font Original draws as upstream].
+    ("box-background", "menu-font", &["Sharp"], "Menu Font Sharp only."),
+    ("subtitle-position", "menu-font", &["Sharp"], "Menu Font Sharp only."),
     // (#7343: the terrain parallax rows are no longer greyed under Terrain anti-tiling; the
     // march runs over its taps, engine terrain.wesl `parallax_shift_taps`. #5135 greyed them
     // while no march ran there.)
@@ -1625,13 +1579,6 @@ pub fn check(sections: &[Section]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_simple_view_names_placed_rows_once() {
-        super::check_simple(super::SECTIONS).unwrap();
-        assert!(super::simple(super::SETTINGS_VIEW_KEY), "the row that turns the views off is in Simple");
-        assert!(!super::SIMPLE.iter().any(|k| k.starts_with("tweak-")), "the Tweaks tab stays out of Simple");
-    }
-
     #[test]
     fn a_switch_reads_as_the_ini_may_hold_it() {
         for v in ["1", "true", "On", " YES "] {

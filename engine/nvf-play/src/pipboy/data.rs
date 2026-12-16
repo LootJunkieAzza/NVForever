@@ -3228,13 +3228,13 @@ fn world_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>, aiming: boo
         let custom_icon = marker_custom_icon(rt, mk);
         let label_name = marker_name(rt, mk);
         let marker_rep = marker_reputation(rt, mk);
-        let detail = marker_rep.as_ref().map(|(rep, name)| model::reputation_line(name, standing(game, *rep)));
+        let detail = marker_rep.as_ref().map(|(rep, name)| model::reputation_line(name, standing(game, *rep).as_deref()));
         let (name, tile_detail) = if st.tile_rows { (label_name.clone(), detail.clone()) } else { (String::new(), None) };
         marks.push(MapMark { icon: Some((kind, found)), custom_icon, highlighted: false, at: on_map(uv), form: mk.form, uv: Some(uv), name, detail: tile_detail, recent, outside: None });
         names.push(label_name);
         forms.push(mk.form);
         // The player's tweak leaves the reputation line out [design: docs/design/tweaks.md].
-        let rep = marker_rep.as_ref().filter(|_| !rep_off).map(|(rep, name)| model::reputation_line(name, standing(game, *rep)));
+        let rep = marker_rep.as_ref().filter(|_| !rep_off).map(|(rep, name)| model::reputation_line(name, standing(game, *rep).as_deref()));
         // The player's tweak: how far the marker is, on the same line [design: docs/design/tweaks.md].
         let far = player.filter(|_| show_distance && mk.world == world).map(|(p, _)| model::distance_text(((mk.pos[0] - p[0]).powi(2) + (mk.pos[1] - p[1]).powi(2)).sqrt()));
         details.push(match (rep, far) {
@@ -3391,11 +3391,12 @@ pub(crate) fn arrow_turn(heading: f32) -> f32 {
 }
 
 /// The player's standing with reputation `rep` (its title), when the scripts' game runs.
-fn standing(game: &Game, rep: u32) -> Option<&'static str> {
+fn standing(game: &Game, rep: u32) -> Option<String> {
     let rt = game.script.as_ref().and_then(|s| s.rt.as_ref())?;
     let [infamy, fame] = rt.game.player.reputation.get(&FormId(rep)).copied().unwrap_or_default();
     let scale = rt.game.data.reputations.get(&FormId(rep)).copied().unwrap_or(0.0) as f64;
-    Some(crate::reputation::title(fnv_game::functions::reputation_level(fame, scale), fnv_game::functions::reputation_level(infamy, scale)))
+    let setting = |n: &str| game.sim.as_ref().and_then(|s| crate::reputation::string_setting(&s.forms.settings, n));
+    Some(crate::reputation::title_shown(fnv_game::functions::reputation_level(fame, scale), fnv_game::functions::reputation_level(infamy, scale), setting))
 }
 
 /// A map that cannot be drawn (no place, or a worldspace without map data): nothing under its
@@ -3554,7 +3555,7 @@ fn advance_outline(st: &mut DataState, game: &mut Game, images: &mut Assets<Imag
 
 pub(crate) fn outline_filter(player_key: Option<fnv_phys::Key>) -> fnv_phys::Filter {
     let mut filter = fnv_phys::Filter {
-        exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()),
+        exclude_layers: fnv_phys::layers::object_ignores().union(fnv_phys::layers::actor_volumes()),
         no_dynamic: true,
         ..Default::default()
     };
@@ -5724,16 +5725,16 @@ mod tests {
         for tab in [LOCAL, WORLD] {
             assert_eq!(shown(tab, &all), [hint("Place Marker", false)], "tab {tab}");
         }
-        assert_eq!(shown(QUESTS, &all), [hint("Show Location [X]", false)]);
-        assert_eq!(shown(NOTES, &all), [hint("Active Notes [X]", false), hint("Challenges [R]", false)]);
-        assert_eq!(shown(NOTES, &HintFacts { notes_of_active: true, ..all }), [hint("All Notes [X]", false), hint("Challenges [R]", false)]);
-        assert_eq!(shown(NOTES, &HintFacts { challenges: true, ..all }), [hint("Next Challenge [X]", true), hint("Challenges [R]", false)]);
+        assert_eq!(shown(QUESTS, &all), [hint("Show Location X)", false)]);
+        assert_eq!(shown(NOTES, &all), [hint("Active Notes X)", false), hint("Challenges R)", false)]);
+        assert_eq!(shown(NOTES, &HintFacts { notes_of_active: true, ..all }), [hint("All Notes X)", false), hint("Challenges R)", false)]);
+        assert_eq!(shown(NOTES, &HintFacts { challenges: true, ..all }), [hint("Next Challenge X)", true), hint("Challenges R)", false)]);
         // An audio note's Play is the controller's only.
         assert_eq!(shown(NOTES, &HintFacts { audio: Some(false), ..all }), shown(NOTES, &all));
         // No quest: nothing on Quests; no note: only the challenges toggle.
         assert!(shown(QUESTS, &none).is_empty());
-        assert_eq!(shown(NOTES, &none), [hint("Challenges [R]", false)]);
-        assert_eq!(shown(NOTES, &HintFacts { challenges: true, ..none }), [hint("Challenges [R]", false)]);
+        assert_eq!(shown(NOTES, &none), [hint("Challenges R)", false)]);
+        assert_eq!(shown(NOTES, &HintFacts { challenges: true, ..none }), [hint("Challenges R)", false)]);
     }
 
     /// With a controller the original's column (#1897, the issue's screenshots): Local
@@ -5763,18 +5764,18 @@ mod tests {
         ];
         crate::pad::set_labels(crate::pad::Labels::Keys);
         let want: [Vec<(String, bool)>; 13] = [
-            vec![hint("Place Marker [X]", false)],
-            vec![hint("Travel [A]", false), hint("Place Marker [X]", false)],
-            vec![hint("Travel [A]", true), hint("Place Marker [X]", false)],
-            vec![hint("Set Active [A]", false), hint("Show Location [X]", false)],
-            vec![hint("Set Active [A]", true), hint("Show Location [X]", false)],
+            vec![hint("Place Marker X)", false)],
+            vec![hint("Travel A)", false), hint("Place Marker X)", false)],
+            vec![hint("Travel A)", true), hint("Place Marker X)", false)],
+            vec![hint("Set Active A)", false), hint("Show Location X)", false)],
+            vec![hint("Set Active A)", true), hint("Show Location X)", false)],
             vec![],
-            vec![hint("Active Notes [X]", false), hint("Challenges [Y]", false)],
-            vec![hint("Play [A]", false), hint("Active Notes [X]", false), hint("Challenges [Y]", false)],
-            vec![hint("Stop [A]", false), hint("All Notes [X]", false), hint("Challenges [Y]", false)],
-            vec![hint("Next Challenge [X]", true), hint("Challenges [Y]", false)],
-            vec![hint("Challenges [Y]", false)],
-            vec![hint("Tune In [A]", false)],
+            vec![hint("Active Notes X)", false), hint("Challenges Y)", false)],
+            vec![hint("Play A)", false), hint("Active Notes X)", false), hint("Challenges Y)", false)],
+            vec![hint("Stop A)", false), hint("All Notes X)", false), hint("Challenges Y)", false)],
+            vec![hint("Next Challenge X)", true), hint("Challenges Y)", false)],
+            vec![hint("Challenges Y)", false)],
+            vec![hint("Tune In A)", false)],
             vec![],
         ];
         for (k, (g, w)) in got.iter().zip(&want).enumerate() {
@@ -6360,15 +6361,10 @@ mod tests {
                         assert!(r.max.x < super::super::SCREEN_CROP.x, "{labels:?} {:?} ends at {}", b.hint, r.max.x);
                         assert!(r.min.x > MAIN.min.x + LIST.max.x, "{labels:?} {:?} starts at {}", b.hint, r.min.x);
                     }
-                    // The keyboard's keys and the Xbox names: the words end at the heading's
-                    // right end, or as far left of it as the widest key needs to stay in its
-                    // room (a bracketed "[Enter]", #4495; the rule of #1896).
+                    // The keyboard's keys and the Xbox names fit: the words end at the
+                    // heading's right end.
                     if labels != crate::pad::Labels::PlayStation {
-                        let face = c.kit.face(2);
-                        let keys = list.iter().map(|b| crate::pad::hint_width(face, &b.hint.text(), c.glyphs) - crate::pad::hint_width(face, b.hint.word, c.glyphs));
-                        let right = super::super::frame::hint_words_right(MAIN.max.x, MAIN.max.x + super::super::frame::HINT_KEY_ROOM, keys);
-                        assert!(right > MAIN.max.x - 10.0, "{labels:?} tab {tab}: a key moves the column {} left", MAIN.max.x - right);
-                        assert!(ends.iter().all(|e| (e - right).abs() < 1e-3), "{labels:?} tab {tab}: {ends:?}");
+                        assert!(ends.iter().all(|e| (e - MAIN.max.x).abs() < 1e-3), "{labels:?} tab {tab}: {ends:?}");
                     }
                     let boxes = button_boxes(&c, &list);
                     for w in boxes.windows(2) {

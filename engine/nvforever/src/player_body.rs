@@ -1198,6 +1198,13 @@ struct Rig {
     carry: Option<Vec2>,
 }
 
+/// Whether `path` (under the data folder, `meshes\…`, as `Rig::clip_for` names a clip)
+/// is one of kNVSE's replacement files in `overrides` (their paths under meshes).
+fn is_replacement(overrides: &HashMap<String, Vec<String>>, path: &str) -> bool {
+    let Some(rest) = path.get(7..).filter(|_| path.get(..7).is_some_and(|h| h.eq_ignore_ascii_case("meshes\\"))) else { return false };
+    overrides.values().flatten().any(|p| p.eq_ignore_ascii_case(rest))
+}
+
 /// The node of a weapon model that shots are drawn from, by either of its names
 /// (animation.md §9.9).
 const MUZZLE_NODES: [&str; 2] = ["ProjectileNode", "##ProjectileNode"];
@@ -1226,6 +1233,10 @@ struct SightsLine {
     /// than they are held, and the gun was kept out instead (`keep_sights_ahead`); logged
     /// as the clip ends.
     kept_out: Option<f32>,
+    /// This frame: a kNVSE replacement of the down-the-sights clip is in. Only then may a
+    /// clip's own pose keep its distance from the eye (`iron_sights::kept_relief`, #6373):
+    /// the stock clips are lined up as they always were.
+    replaced_aim: bool,
 }
 
 type ScriptEditedQuery<'w, 's> = Query<'w, 's, (), Or<(With<crate::nif_mirror::InsertedNode>, With<crate::nif_mirror::ScriptTransformedNode>)>>;
@@ -1531,6 +1542,17 @@ impl Rig {
         }
     }
 
+    /// Whether a kNVSE replacement file (`overrides`) is the level down-the-sights clip of
+    /// this frame's stance and weapon type, and it is in (fading in, held or fading out)
+    /// (#6373).
+    fn replaced_aim_in(&mut self, ctx: &mut ActorCtx, f: &Frame) -> bool {
+        if self.overrides.is_empty() || !self.sights_clips(true) {
+            return false;
+        }
+        let Some(c) = self.clip(ctx, ClipKey::Aim(f.stance, f.prefix, Aim::Level, true)) else { return false };
+        is_replacement(&self.overrides, &c.path) && self.animator.layers.iter().any(|l| Arc::ptr_eq(&l.clip, &c.clip) && l.ease > 0.0)
+    }
+
     /// Whether an attack's, a reload's or a jam's clip is in.
     fn clip_moves_gun(&self) -> bool {
         self.animator.layers.iter().any(|l| ((TAG_ATTACK..TAG_ATTACK + 3).contains(&l.tag) || l.tag == TAG_RELOAD) && l.ease > 0.0)
@@ -1589,14 +1611,23 @@ impl Rig {
         let Some((sight, barrel, iron)) = self.sight_point((parents, transforms, script_edited)) else { return };
         let a = &self.animator;
         let eye: Vec3 = a.model_space(camera).translation.into();
+        // (The clip's own pose: the sights' change is not yet in `t`'s local this frame.)
         // Iron sights: the gun pushed on along the line of sight so the gripping hand is
-        // not at the eye (`iron_sights::eye_relief`); a 3D scope keeps its own eye point.
+        // not at the eye (`iron_sights::eye_relief`), and never pulled nearer the eye than
+        // a clip whose own pose is already down the sights holds it (a kNVSE pack's,
+        // `iron_sights::kept_relief`, #6373); a 3D scope keeps its own eye point.
         let busy = self.clip_moves_gun();
         if iron && (!busy || self.sight_relief.is_none()) {
             let grip = a.skel.by_name.get("Bip01 R Hand").map(|&h| Vec3::from(a.model_space(h).translation));
-            let relief = grip.map_or(0.0, |g| crate::iron_sights::eye_relief(sight, barrel, g));
+            let replaced = self.sights_line.replaced_aim;
+            let relief = if replaced { crate::iron_sights::kept_relief(eye, view, sight, barrel, grip) } else { grip.map_or(0.0, |g| crate::iron_sights::eye_relief(sight, barrel, g)) };
             if self.sight_relief.is_none_or(|r| (r - relief).abs() > 0.5) {
-                debug!("true iron sights: eye relief {relief:.1} units");
+                let authored = if replaced { crate::iron_sights::authored_share(eye, view, sight, barrel) } else { 0.0 };
+                if authored > 0.0 {
+                    info!("true iron sights: the clip holds the sights on the eye's line ({authored:.2}); kept {relief:.1} units out");
+                } else {
+                    debug!("true iron sights: eye relief {relief:.1} units");
+                }
             }
             self.sight_relief = Some(relief);
         }
@@ -1904,6 +1935,8 @@ struct Motion {
     lower: WeaponLower,
     /// The first-person sprint pose's fade (`sprint_view.rs`).
     sprint: crate::sprint_view::SprintView,
+    /// A code mod's dip of the first-person view was last reported on (a smoke check).
+    mod_view_told: bool,
     /// The true iron sights were last reported on the eye (a smoke check).
     sights_told: bool,
     /// The weapon was last reported lowered (a smoke check).
@@ -2005,6 +2038,7 @@ impl Default for Motion {
             moved_at: [None; 2],
             lower: WeaponLower::default(),
             sprint: crate::sprint_view::SprintView::default(),
+            mod_view_told: false,
             sights_told: false,
             lower_told: false,
             sights_share: 0.0,
@@ -2583,6 +2617,13 @@ impl Plugin for PlayerBodyPlugin {
             .add_systems(Update, toggle_iron_sights)
             .add_systems(PostUpdate, sync_dialogue_rig_visibility.before(VisibilitySystems::VisibilityPropagate))
             .add_systems(PostUpdate, sync_hidden_biped_slots.after(crate::nif_mirror::MirrorSystems).before(VisibilitySystems::VisibilityPropagate))
+            .add_systems(
+                PostUpdate,
+                sync_codemod_body_visibility_mask
+                    .after(sync_dialogue_rig_visibility)
+                    .after(sync_hidden_biped_slots)
+                    .before(VisibilitySystems::VisibilityPropagate),
+            )
             .add_systems(PostUpdate, follow_script_nodes.after(crate::nif_mirror::MirrorSystems).before(bevy::transform::TransformSystems::Propagate))
             .add_systems(PostUpdate, near_shade_casters.after(bevy::light::SimulationLightSystems::CheckLightVisibility))
             .add_systems(PostUpdate, sequence_pose_aid::observe.after(bevy::transform::TransformSystems::Propagate))
@@ -2767,8 +2808,8 @@ fn report(mut exit: MessageReader<AppExit>, body: Res<PlayerBody>) {
         let p = m.third.peaks();
         if p.frames > 0 {
             info!(
-                "third-person motion summary: {} frames, most lean {:.1} degrees, most diagonal {:.1} degrees, most turn sway {:.1} degrees, most lag {:.1} units, most camera offset {:.1} units, most head pitch {:.1} degrees, {} bobs",
-                p.frames, p.lean_deg, p.diagonal_deg, p.turn_sway_deg, p.lag_units, p.camera_units, p.head_pitch_deg, p.bobs
+                "third-person motion summary: {} frames, most lean {:.1} degrees, most diagonal {:.1} degrees, most turn sway {:.1} degrees, most lag {:.1} units, most camera offset {:.1} units, most head pitch {:.1} degrees, {} bobs, most head turn {:.1} degrees",
+                p.frames, p.lean_deg, p.diagonal_deg, p.turn_sway_deg, p.lag_units, p.camera_units, p.head_pitch_deg, p.bobs, p.head_yaw_deg
             );
         }
         if p.accel_frames > 0 {
@@ -3955,6 +3996,29 @@ struct Posed<'a> {
     motion: Option<(ThirdMotionPose, f32)>,
 }
 
+/// The hand grip clip (`<prefix>handgrip<n>[_<name>].kf`) a rig plays over the aim of a
+/// weapon whose WEAP DNAM Hand Grip is `grip` (1 to 6, `None` for DEFAULT): the weapon's
+/// own grip, in the first-person arms rig as in the third-person body; `None` plays none.
+///
+/// - The GECK wiki calls the field "a hand pose animation for 3rd person" [documented:
+///   GECK wiki Weapons], but the arms rig's folder ships the same grip clips as the body's
+///   (`_1stperson\` beside `_male\`) [observed: Fallout - Meshes.bsa,
+///   weapon-data-fields.md §7], and the one first-person grip compared with the original
+///   is played there: the frag mine's frames show the left hand out of view and the right
+///   thumb over the rim as `_1stperson\1lmhandgrip1.kf` poses them [observed: the game's
+///   frames, owner 2026-10-23, animation.md §9.11]. [hypothesis: the original plays the
+///   weapon's grip clip in first person too; until #5443 only the body did, so a weapon
+///   with its own grip held its type's default left hand in first person: the pre-order
+///   Grenade Rifle's left forearm across the gun at the hip. Observer check
+///   `5443-first-person-hand-grip`.]
+/// - A Land Mine weapon with the default grip is held with its type's grip clip: it puts
+///   the left hand out of view and the right thumb over the mine's rim [observed: as
+///   above; `1lmhandgrip1.kf` is the type's only grip clip; hypothesis: the game plays it
+///   for the weapon's default grip].
+fn grip_clip(grip: Option<u8>, prefix: &str) -> Option<u8> {
+    grip.or_else(|| (prefix == "1lm").then_some(1))
+}
+
 /// The turn and offset (in the hand's frame, game units) a Land Mine weapon is given in
 /// the first-person hand over what its clips say [observed: fitted to the game's frames of
 /// the frag mine, docs/spec-notes/animation.md §9.11].
@@ -4219,21 +4283,8 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
             if let Some(c) = rig.clip(ctx, ClipKey::WeaponParts(f.stance, f.prefix)) {
                 want.push((c, TAG_WEAPON_PARTS, 1.0, Mode::Loop));
             }
-            // The weapon's hand grip clip over the aim: WEAP DNAM Hand Grip, "a hand pose
-            // animation for 3rd person" [documented: GECK wiki Weapons], so the body rig
-            // only (the arms rig's folder has the same files: whether the game plays them
-            // in first person is not known). A Land Mine weapon with the default grip is
-            // held with its type's grip clip in both views: it puts the left hand out of
-            // view and the right thumb over the mine's rim [observed: the game's
-            // first-person frames of the frag mine (owner 2026-10-23), which show no left
-            // hand; `1lmhandgrip1.kf` is the type's only grip clip; hypothesis: the game
-            // plays it for the weapon's default grip].
-            let grip = match (f.grip, rig.view) {
-                (Some(n), View::Third) => Some(n),
-                _ if f.prefix == "1lm" => Some(1),
-                _ => None,
-            };
-            if let Some(c) = grip.and_then(|n| rig.clip(ctx, ClipKey::Grip(f.prefix, n))) {
+            // The weapon's hand grip clip over the aim, in both rigs ([`grip_clip`], #5443).
+            if let Some(c) = grip_clip(f.grip, f.prefix).and_then(|n| rig.clip(ctx, ClipKey::Grip(f.prefix, n))) {
                 want.push((c, TAG_GRIP, 1.0, Mode::Loop));
             }
         }
@@ -4692,7 +4743,8 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         a.locals[l].rotation = Quat::from_rotation_x(look_pitch) * bind.rotation;
     }
     // This frame's measures start at nothing; the hold lasts while the sights are up.
-    rig.sights_line = SightsLine { held: rig.sights_line.held, held_turn: rig.sights_line.held_turn, kept_out: rig.sights_line.kept_out, ..default() };
+    let replaced_aim = sights.is_some() && rig.replaced_aim_in(ctx, f);
+    rig.sights_line = SightsLine { held: rig.sights_line.held, held_turn: rig.sights_line.held_turn, kept_out: rig.sights_line.kept_out, replaced_aim, ..default() };
     match (sights.filter(|(s, _)| *s > 0.0), rig.translate) {
         (Some((share, view)), Some(t)) => rig.line_up_sights(t, share, view, (parents, &*transforms, script_edited)),
         _ => rig.sights_line.held = None,
@@ -4778,7 +4830,9 @@ fn keep_sights_facing(a: &mut Animator, spine: usize) -> f32 {
 ///   [`ThirdMotionPose::root_rotation`]), so they take back exactly as much of it.
 /// - The pitches (`Bip01 Spine2`'s lead, `Bip01 Neck1`'s following the view) tip about the
 ///   body frame's right, the view's, after the neck's yaw: the head nods where the camera
-///   looks without rolling.
+///   looks without rolling. The neck's nods about its right as turned toward the view
+///   ([`ThirdMotionPose::neck_look_yaw`]), so a head turned aside after the Detached
+///   camera still nods without rolling (#7805).
 ///
 /// Down the sights (`square` 1, eased between) the spine takes back the whole of the root's
 /// turn instead and the chest and the neck are left to the clips: the upper body is the
@@ -4792,7 +4846,10 @@ fn turn_upper_body(a: &mut Animator, m: &ThirdMotionPose, square: f32) {
     let turns = [
         ("Bip01 Spine", Quat::from_rotation_z(m.spine_yaw).slerp(root.inverse(), square)),
         ("Bip01 Spine2", in_rig(Quat::from_rotation_x(m.spine2_pitch * keep))),
-        ("Bip01 Neck1", in_rig(Quat::from_rotation_x(m.neck_pitch * keep)) * Quat::from_rotation_z(m.neck_yaw * keep)),
+        ("Bip01 Neck1", {
+            let aside = Quat::from_rotation_z(m.neck_look_yaw * keep);
+            in_rig(aside * Quat::from_rotation_x(m.neck_pitch * keep) * aside.inverse()) * Quat::from_rotation_z(m.neck_yaw * keep)
+        }),
     ];
     for (name, turn) in turns {
         let Some(&b) = a.skel.by_name.get(name) else { continue };
@@ -4853,6 +4910,19 @@ mod upper_body_tests {
         let head = turn(&a, HEAD);
         turn_upper_body(&mut a, &pose, 0.0);
         assert!(same(pose.root_rotation * turn(&a, HEAD), Quat::from_rotation_x(0.4) * lean * head));
+    }
+
+    #[test]
+    fn a_head_turned_toward_the_view_nods_about_its_own_right() {
+        // #7805: the hips swayed 0.2 rad left, the view 0.7 rad right of the body's heading
+        // and 0.4 rad up. In the body frame the head turns 0.7 rad right, then nods up about
+        // its own right: no roll.
+        let (sway, aside, up) = (0.2, -0.7, 0.4);
+        let pose = ThirdMotionPose { root_rotation: Quat::from_rotation_z(sway), neck_yaw: aside - sway, neck_look_yaw: aside, neck_pitch: up, ..ThirdMotionPose::NONE };
+        let mut a = animator();
+        let head = turn(&a, HEAD);
+        turn_upper_body(&mut a, &pose, 0.0);
+        assert!(same(pose.root_rotation * turn(&a, HEAD), Quat::from_rotation_z(aside) * Quat::from_rotation_x(up) * head));
     }
 
     #[test]
@@ -5188,7 +5258,7 @@ fn bed_clip_eye_guarded(lying: bool, looped: bool, third_view: bool) -> bool {
 /// their hit volumes or loose clutter (as the death camera's, `death_cam::clear`).
 fn bed_eye_filter() -> fnv_phys::Filter {
     fnv_phys::Filter {
-        exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()),
+        exclude_layers: fnv_phys::layers::object_ignores().union(fnv_phys::layers::actor_volumes()),
         no_dynamic: true,
         ..Default::default()
     }
@@ -5330,6 +5400,90 @@ fn sync_dialogue_rig_visibility(body: Res<PlayerBody>, script: Option<Res<Script
     if visible.set_if_neq(if talking { Visibility::Hidden } else { Visibility::Inherited }) {
         debug!("player body: dialogue {} first-person rig (weapon {:?})", if talking { "hides" } else { "releases" }, body.motion.hands.phase);
     }
+}
+
+#[derive(Default)]
+struct CodemodBodyMaskBackup {
+    third_root: Option<(Entity, Visibility)>,
+    first_root: Option<(Entity, Visibility)>,
+}
+
+fn apply_root_hide_mask(
+    target: Option<Entity>,
+    hide: bool,
+    fallback_restore: Option<Visibility>,
+    saved: &mut Option<(Entity, Visibility)>,
+    visibility: &mut Query<&mut Visibility>,
+) {
+    if let Some((old_e, old_vis)) = *saved {
+        if !hide || target != Some(old_e) {
+            if let Ok(mut v) = visibility.get_mut(old_e) {
+                if *v == Visibility::Hidden {
+                    let want = if target == Some(old_e) {
+                        fallback_restore.unwrap_or(old_vis)
+                    } else {
+                        old_vis
+                    };
+                    *v = want;
+                }
+            }
+            *saved = None;
+        }
+    }
+    if hide {
+        if let Some(ent) = target {
+            if let Ok(mut v) = visibility.get_mut(ent) {
+                if *v != Visibility::Hidden {
+                    *saved = Some((ent, *v));
+                    *v = Visibility::Hidden;
+                } else if saved.is_none() {
+                    *saved = Some((ent, Visibility::Hidden));
+                }
+            }
+        }
+    }
+}
+
+/// Apply opt-in Code Mod camera-layer player visibility mask (`BodyVisibility`, A2 v0.3.1)
+/// right before `VisibilityPropagate`, auto-restoring the prior visibility when cleared.
+fn sync_codemod_body_visibility_mask(
+    body: Res<PlayerBody>,
+    cam_layers: Option<Res<nvf_play::codemod_p2b::CameraLayerState>>,
+    mut visibility: Query<&mut Visibility>,
+    mut backup: Local<CodemodBodyMaskBackup>,
+) {
+    let policy = cam_layers
+        .as_deref()
+        .map_or(nvf_play::codemod_p2b::BodyVisibility::Inherit, |c| {
+            c.resolved_body_visibility()
+        });
+    let third_target = body.body.as_ref().map(|b| b.third.root);
+    let first_target = body
+        .body
+        .as_ref()
+        .and_then(|b| b.first.as_ref().map(|f| f.root));
+    let first_vanilla_vis = body
+        .body
+        .as_ref()
+        .and_then(|b| b.first.as_ref())
+        .and_then(|f| f.shown)
+        .map(|s| if s { Visibility::Inherited } else { Visibility::Hidden });
+
+    let hide_third = matches!(
+        policy,
+        nvf_play::codemod_p2b::BodyVisibility::HideThirdPerson
+            | nvf_play::codemod_p2b::BodyVisibility::HideAll
+    );
+    let hide_first = matches!(policy, nvf_play::codemod_p2b::BodyVisibility::HideAll);
+
+    apply_root_hide_mask(third_target, hide_third, None, &mut backup.third_root, &mut visibility);
+    apply_root_hide_mask(
+        first_target,
+        hide_first,
+        first_vanilla_vis,
+        &mut backup.first_root,
+        &mut visibility,
+    );
 }
 
 /// What a conversation's close-up (`nvf_play::dialogue_zoom::DialogueZoom`,
@@ -5669,7 +5823,7 @@ fn drive_body(
         (Option<Res<nvf_play::aim_zoom::AimZoom>>, Option<Res<nvf_play::combat::Combat>>, Option<Res<ScriptState>>, Option<ResMut<nvf_play::aim_zoom::TrueSights>>, Option<Res<nvf_play::aim_zoom::Scope>>, Option<Res<crate::scope_view::ScopeCompositeTargets>>, Option<ResMut<nvf_play::aim_zoom::Scope3d>>, Option<Res<nvf_play::aim_zoom::LensSway>>),
         (Res<crate::weapon_lower::Ahead>, ResMut<nvf_play::player::Lunge>, Option<Res<nvf_play::console::ShowFirstPerson>>, Option<Res<nvf_play::vats_mode::VatsMode>>, Option<Res<nvf_play::inertia::MovementInertia>>, Option<ResMut<PlayerBlows>>, Option<Res<nvf_play::photo_mode::PhotoMode>>),
     ),
-    (mut driven, parents, sighting_nodes, sighting_changed, mut toddler, script_nodes, script_edited, location, free_turn): (ResMut<nvf_play::player::ViewDriven>, Query<&ChildOf>, Query<(Option<&Name>, Option<&Children>)>, SightingChangedQuery, Option<ResMut<nvf_play::player::PlayerToddler>>, ScriptNodes, ScriptEditedQuery, Option<Res<nvf_play::Location>>, Option<Res<nvf_play::control::FreeTurn>>),
+    (mut driven, parents, sighting_nodes, sighting_changed, mut toddler, script_nodes, script_edited, location, free_turn, (posed_by_mod, root_by_mod)): (ResMut<nvf_play::player::ViewDriven>, Query<&ChildOf>, Query<(Option<&Name>, Option<&Children>)>, SightingChangedQuery, Option<ResMut<nvf_play::player::PlayerToddler>>, ScriptNodes, ScriptEditedQuery, Option<Res<nvf_play::Location>>, Option<Res<nvf_play::control::FreeTurn>>, (Option<Res<nvf_play::codemod_p4a::PlayerPosedByMod>>, Option<Res<nvf_play::codemod_p4a::RootMotionOverride>>)),
 ) {
     let state = &mut *state;
     // Third-person body motion's main switch, said at the start and when it changes.
@@ -6190,7 +6344,10 @@ fn drive_body(
     // under it. Furniture, lying down, death and a knockdown leave before this. The Detached
     // camera's lean into starts, stops and turns stands aside the same way but for the main
     // switch and the Global Toggle (`ThirdMotionInput::body_own`).
-    let settings = state.third_motion;
+    // A code mod that poses the player's body (`pose-control`) leans it itself: the lean
+    // into starts, stops and turns stands aside (`nvf_play::codemod_p4a::PlayerPosedByMod`).
+    let mut settings = state.third_motion;
+    settings.accel_lean &= !posed_by_mod.as_deref().is_some_and(|m| m.0);
     let scripted = (settings.on || settings.accel_lean) && script_moves_body(&body.third.animator, &parents, &script_nodes);
     let stood_down = settings.on && scripted;
     if stood_down != m.third_stood_down {
@@ -6211,6 +6368,9 @@ fn drive_body(
             airborne: m.falling,
             heading: player.heading,
             pitch: player.pitch,
+            // Where the camera looks off the body's heading (the Detached camera, Toggle POV
+            // circling): the head turns toward it (#7805).
+            look_yaw: control.view_heading(player.heading) - player.heading,
             aiming: control.aiming,
             weapon_out: m.hands.phase == WeaponPhase::Drawn,
             moving: (d.auto_walk > 0.0 || intent.forward != 0.0 || intent.right != 0.0) && m.speed > THIRD_MOVING,
@@ -6235,8 +6395,8 @@ fn drive_body(
             let r = m.third.readout();
             if motion_gain > 0.0 {
                 debug!(
-                    "third-person motion: lean {:.1} {:.1} deg, diagonal {:.1} deg, sway {:.1} deg, lag {:.1} units, camera {:.1} units, head {:.1} deg",
-                    r.lean_forward_deg, r.lean_side_deg, r.diagonal_deg, r.turn_sway_deg, r.lag_units, r.camera_units, r.head_deg
+                    "third-person motion: lean {:.1} {:.1} deg, diagonal {:.1} deg, sway {:.1} deg, lag {:.1} units, camera {:.1} units, head {:.1} deg, head turn {:.1} deg",
+                    r.lean_forward_deg, r.lean_side_deg, r.diagonal_deg, r.turn_sway_deg, r.lag_units, r.camera_units, r.head_deg, r.head_yaw_deg
                 );
             }
             if lean_gain > 0.0 {
@@ -6381,6 +6541,16 @@ fn drive_body(
         });
         at = [at[0] + o.x, at[1] + o.y, at[2] + o.z];
         moved[1] = o != Vec3::ZERO;
+    }
+    // A code mod's dip of the first-person view (a slide's, `motion-out.view`): the whole
+    // arms rig lower, as the head bob moves it, and rolled below with the sprint's roll.
+    let mod_view = root_by_mod.as_deref().and_then(|r| r.player_view).filter(|_| !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none());
+    if let Some([drop, _]) = mod_view {
+        at[2] -= drop;
+    }
+    if mod_view.is_some() != m.mod_view_told {
+        m.mod_view_told = mod_view.is_some();
+        info!("player view: {}", if m.mod_view_told { "a code mod dips the first-person view" } else { "the code mod's dip is over" });
     }
     // Under the full Pip-Boy the sway and the bob fade out on its clock: say once when
     // they are out, and how far into the raise (#6141; smoke `pipboy-raise-rig-out`).
@@ -6598,7 +6768,7 @@ fn drive_body(
     let stride = stride_phase.unwrap_or(0.0);
     // None started in a conversation's close-up, whose view is upright ([`TalkZoom::view`]).
     let roll_on = advanced && state.head_bob && !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none() && !talk.aim;
-    let roll = m.sprint.roll(stride, sprint_share, roll_on, dt);
+    let roll = m.sprint.roll(stride, sprint_share, roll_on, dt) + mod_view.map_or(0.0, |[_, r]| r);
     if roll != 0.0 && player.body_view.is_none() && !third_view {
         player.body_view = Some(crate::sprint_view::rolled_view(player.heading, player.pitch, roll));
     }
@@ -6810,6 +6980,45 @@ fn should_suppress_first_person(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #5443: a weapon's own hand grip is played in the first-person arms rig as on the
+    /// body (the old rule kept it to the body, so the pre-order Grenade Rifle's left arm
+    /// held its type's default pose in first person); the default grip plays none, save
+    /// the Land Mine type's `1lmhandgrip1.kf`.
+    #[test]
+    fn the_weapons_hand_grip_is_played_in_both_rigs() {
+        // A rig asks for the same grip whichever view it is: the choice takes no view.
+        assert_eq!(grip_clip(Some(3), "2hr"), Some(3));
+        assert_eq!(grip_clip(Some(1), "2ha"), Some(1));
+        assert_eq!(grip_clip(Some(2), "1gt"), Some(2));
+        // The default grip: none, save the Land Mine's.
+        assert_eq!(grip_clip(None, "2hr"), None);
+        assert_eq!(grip_clip(None, "2hl"), None);
+        assert_eq!(grip_clip(None, "1hp"), None);
+        assert_eq!(grip_clip(None, "1lm"), Some(1));
+        // A Land Mine weapon with a grip of its own keeps it.
+        assert_eq!(grip_clip(Some(2), "1lm"), Some(2));
+    }
+
+    /// #5443: the grip clip for a weapon's number is the folder's `<prefix>handgrip<n>.kf`
+    /// (one with the weapon's name after the number is looked for when that is missing).
+    #[test]
+    fn the_grip_clip_is_named_by_prefix_and_number() {
+        assert_eq!(ClipKey::Grip("2hr", 3).candidates(), vec!["2hrhandgrip3.kf".to_string()]);
+        assert_eq!(ClipKey::Grip("1lm", 1).candidates(), vec!["1lmhandgrip1.kf".to_string()]);
+    }
+
+    /// A kNVSE pack's `2hraimis.kf` is told from the stock clip of the same name (#6373).
+    #[test]
+    fn a_knvse_replacement_is_told_from_the_stock_clip() {
+        let overrides: HashMap<String, Vec<String>> =
+            [("2hraimis.kf".to_string(), vec!["AnimGroupOverride\\Rock_SingleShotgun\\_1stPerson\\2hrAimIS.kf".to_string()])].into_iter().collect();
+        assert!(is_replacement(&overrides, "meshes\\animgroupoverride\\rock_singleshotgun\\_1stperson\\2hraimis.kf"));
+        assert!(is_replacement(&overrides, "Meshes\\AnimGroupOverride\\Rock_SingleShotgun\\_1stPerson\\2hrAimIS.kf"));
+        assert!(!is_replacement(&overrides, "meshes\\characters\\_1stperson\\2hraimis.kf"));
+        assert!(!is_replacement(&overrides, "2hraimis.kf"));
+        assert!(!is_replacement(&HashMap::new(), "meshes\\animgroupoverride\\rock_singleshotgun\\_1stperson\\2hraimis.kf"));
+    }
 
     /// #6620: the player's third-person rig keeps the Pip-Boy light's glow shape that
     /// `part_uses` leaves out (spawned hidden, shown with the light), and leaves every
@@ -8655,6 +8864,79 @@ mod tests {
         assert!(should_suppress_first_person(Some(&on_2d), None));
         assert!(!should_suppress_first_person(Some(&on_3d), None));
         assert!(!should_suppress_first_person(Some(&on_2d), Some(&empty)));
+    }
+
+    #[test]
+    fn codemod_body_visibility_mask_hides_and_restores_rigs() {
+        let mut world = World::new();
+        let third_root = world.spawn(Visibility::Inherited).id();
+        let first_root = world.spawn(Visibility::Inherited).id();
+        let skel = Arc::new(PreparedSkeleton::default());
+        let make_rig = |root: Entity, view: View, shown: Option<bool>| Rig {
+            view, root, lens: None, folder: String::new(), skeleton: String::new(),
+            animator: Animator::new(skel.clone(), vec![root], None),
+            clips: HashMap::new(), clip_info_by_path: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, pipboy_clip: None, head: None,
+            eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None,
+            script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, idle_weapon_logged: None, attached: None,
+            weapon_model: None, weapon_root: Transform::IDENTITY, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
+            sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
+            sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
+            spawned_forms: Vec::new(), shown, seen: None, furniture: None, furniture_over: None,
+            since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None,
+            sighting2: None, sighting2_entity: None, attack_eject: None, ejected: false, carry: None,
+        };
+        let pb = PlayerBody {
+            body: Some(Body {
+                worn: Vec::new(), biped_models: Default::default(), look: None, change: fnv_actor::Change::default(),
+                female: false, scale: 1.0,
+                third: make_rig(third_root, View::Third, None),
+                first: Some(make_rig(first_root, View::First, Some(true))),
+                first_addons: Vec::new(),
+            }),
+            ..Default::default()
+        };
+        world.insert_resource(pb);
+        let mut cam = nvf_play::codemod_p2b::CameraLayerState::default();
+        cam.set_layer(
+            "mod_a",
+            "cutscene",
+            nvf_play::codemod_p2b::CameraLayerSpec {
+                priority: 10,
+                weight: 1.0,
+                body_visibility: nvf_play::codemod_p2b::BodyVisibility::HideThirdPerson,
+                ..default()
+            },
+        );
+        world.insert_resource(cam);
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(sync_codemod_body_visibility_mask);
+        schedule.run(&mut world);
+        assert_eq!(*world.get::<Visibility>(third_root).unwrap(), Visibility::Hidden);
+        assert_eq!(*world.get::<Visibility>(first_root).unwrap(), Visibility::Inherited);
+
+        // Escalate to HideAll -> both roots hidden.
+        world.resource_mut::<nvf_play::codemod_p2b::CameraLayerState>().set_layer(
+            "mod_a",
+            "cutscene",
+            nvf_play::codemod_p2b::CameraLayerSpec {
+                priority: 10,
+                weight: 1.0,
+                body_visibility: nvf_play::codemod_p2b::BodyVisibility::HideAll,
+                ..default()
+            },
+        );
+        schedule.run(&mut world);
+        assert_eq!(*world.get::<Visibility>(third_root).unwrap(), Visibility::Hidden);
+        assert_eq!(*world.get::<Visibility>(first_root).unwrap(), Visibility::Hidden);
+
+        // Clear layer -> both restore cleanly.
+        world
+            .resource_mut::<nvf_play::codemod_p2b::CameraLayerState>()
+            .clear_layer("mod_a", "cutscene");
+        schedule.run(&mut world);
+        assert_eq!(*world.get::<Visibility>(third_root).unwrap(), Visibility::Inherited);
+        assert_eq!(*world.get::<Visibility>(first_root).unwrap(), Visibility::Inherited);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use fnv_esm::raw::Subrecord;
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::coop_party::{Notice, Refusal, Reply, Request, Then, Told, GOODBYE_WAIT, MIN_GAP, WAIT};
 use fnv_game::data::{info_flag, topic_type};
-use fnv_game::game::{Game, GameConfig};
+use fnv_game::game::{menus, Game, GameConfig};
 use fnv_game::trace::EventKind;
 use fnv_game::GameData;
 use fnv_script::FunctionTable;
@@ -410,6 +410,84 @@ fn nobody_else_may_be_in_a_conversation_with_the_npc() {
 }
 
 #[test]
+fn the_hosts_pip_boy_after_its_own_talk_does_not_hold_a_guests_talk() {
+    // #8167: the host talked to the NPC, left, and opened the Pip-Boy; the guest was
+    // refused as Busy ("someone else is talking") until the Pip-Boy closed.
+    let f = fixture();
+    let (mut host, guest) = host_with_guest(&f, 100.0);
+    host.start_dialogue(clerk(), None).unwrap();
+    assert!(host.end_dialogue());
+    assert!(host.dialogue.is_none(), "the host's talk is over");
+    for page in [menus::INVENTORY, menus::STATS, menus::MAP] {
+        host.open_menu(page);
+        assert!(!host.party_held(), "the Pip-Boy ({page}) holds no guest request");
+        let mark = host.events.len();
+        let r = open(&mut host, guest, &[]);
+        assert_eq!(r.lines, vec![(FormId(GREETING), FormId(I_HELLO))], "the greeting is said through under the host's Pip-Boy");
+        let at = choices(&r).iter().position(|i| *i == FormId(I_CHAT)).unwrap();
+        let r = host.party_pick(1, Some(guest), &items(&[]), at, FormId(I_CHAT));
+        assert_eq!(r.lines, vec![(FormId(T_CHAT), FormId(I_CHAT))], "a pick runs too");
+        assert!(matches!(r.then, Then::Choices { .. }));
+        assert_eq!(host.menu, Some(page), "the host's Pip-Boy is still open on the same page");
+        assert!(host.dialogue.is_none(), "the host's screen is not in a conversation");
+        assert!(
+            !host.events[mark..].iter().any(|e| matches!(e.kind, EventKind::MenuOpened { .. } | EventKind::MenuClosed { .. })),
+            "setting the Pip-Boy aside opens and closes nothing for the host"
+        );
+        assert!(host.party_leave(1));
+        host.close_menu();
+    }
+}
+
+#[test]
+fn a_host_in_another_menu_or_loading_is_busy_and_nobody_is_said_to_talk() {
+    let f = fixture();
+    let (mut host, guest) = host_with_guest(&f, 100.0);
+    // A talk is open before the host's menu opens.
+    let r = open(&mut host, guest, &[]);
+    let at = choices(&r).iter().position(|i| *i == FormId(I_CHAT)).unwrap();
+    host.open_menu(menus::SLEEP_WAIT);
+    assert!(host.party_held());
+    assert_eq!(open(&mut host, guest, &[]).then, Then::Refused(Refusal::HostBusy), "not Busy: nobody talks to the NPC");
+    assert_eq!(host.party_pick(1, Some(guest), &items(&[]), at, FormId(I_CHAT)).then, Then::Refused(Refusal::HostBusy));
+    assert!(host.party.talks.contains_key(&1), "a held pick keeps the guest's talk");
+    assert_eq!(host.menu, Some(menus::SLEEP_WAIT));
+    host.close_menu();
+    // Once it closes, the same pick runs.
+    assert!(!host.party_held());
+    let r = host.party_pick(1, Some(guest), &items(&[]), at, FormId(I_CHAT));
+    assert_eq!(r.lines, vec![(FormId(T_CHAT), FormId(I_CHAT))]);
+    // A loading screen holds as a menu does.
+    host.loading = true;
+    assert_eq!(open(&mut host, guest, &[]).then, Then::Refused(Refusal::HostBusy));
+    host.loading = false;
+    // The refusal crosses the wire by its own code.
+    assert_eq!(Refusal::from_code(Refusal::HostBusy.code()), Some(Refusal::HostBusy));
+    assert_ne!(Refusal::HostBusy.code(), Refusal::Busy.code());
+}
+
+#[test]
+fn a_guest_told_the_host_is_busy_keeps_its_talk_and_may_ask_again() {
+    let f = fixture();
+    let (mut host, stand_in) = host_with_guest(&f, 100.0);
+    let mut guest = talking(&f, &mut host, stand_in);
+    let before = shown(&guest);
+    let at = before.iter().position(|i| *i == FormId(I_CHAT)).unwrap();
+    guest.choose(at).unwrap();
+    guest.party_reply(Reply::refused(Refusal::HostBusy));
+    assert_eq!(shown(&guest), before, "the choices are back, none left out");
+    assert!(guest.party.guest.is_some(), "the talk is still open");
+    assert_eq!(guest.party.notice, Some(Notice::PickRefused(Refusal::HostBusy)));
+    // An opening the host is too busy for leaves the guest free, told why.
+    let mut guest = game(&f, true);
+    guest.party.remote = true;
+    guest.start_dialogue(clerk(), None).unwrap();
+    guest.party_reply(Reply::refused(Refusal::HostBusy));
+    assert!(guest.dialogue.is_none() && guest.party.guest.is_none());
+    assert_eq!(guest.party.refused, Some(Refusal::HostBusy));
+}
+
+#[test]
 fn the_guests_game_says_the_hosts_lines_asks_for_its_picks_and_takes_the_items() {
     let f = fixture();
     let (mut host, stand_in) = host_with_guest(&f, 100.0);
@@ -419,7 +497,7 @@ fn the_guests_game_says_the_hosts_lines_asks_for_its_picks_and_takes_the_items()
     // E on the clerk: a request goes out and nothing opens yet.
     assert_eq!(guest.start_dialogue(clerk(), None), Ok(FormId(0)));
     assert!(guest.dialogue.is_none());
-    assert_eq!(guest.party.out, vec![Request::Open { actor: clerk() }]);
+    assert_eq!(guest.party.out, vec![Request::Open { actor: clerk(), topic: None }]);
     guest.party.out.clear();
     // The host's answer opens it; the greeting is said here, and run by no script here.
     let r = open(&mut host, stand_in, &[(KEY, 1)]);
@@ -493,7 +571,7 @@ fn with_party_mode_on_a_guest_is_offered_the_hosts_talk_with_nothing_of_its_own(
     let mut party_guest = game(&f, true);
     party_guest.party.remote = true;
     assert_eq!(party_guest.start_dialogue(clerk(), None), Ok(FormId(0)));
-    assert_eq!(party_guest.party.out, vec![Request::Open { actor: clerk() }]);
+    assert_eq!(party_guest.party.out, vec![Request::Open { actor: clerk(), topic: None }]);
 }
 
 #[test]
@@ -556,6 +634,71 @@ fn a_refused_opening_leaves_the_guest_free_and_says_why() {
     assert!(guest.start_dialogue(clerk(), None).is_err(), "asked again at once");
     later(&mut guest);
     assert!(guest.start_dialogue(clerk(), None).is_ok());
+}
+
+/// #7518: a script's force greet of a Party mode guest (StartConversation, a story's
+/// opening talk such as Old World Blues' Think Tank) is asked of the host with its topic, and
+/// the host's world says that topic's line to the guest.
+#[test]
+fn a_party_guests_script_force_greet_is_asked_of_the_host_with_its_topic() {
+    let f = fixture();
+    let (mut host, stand_in) = host_with_guest(&f, 100.0);
+    let mut guest = game(&f, true);
+    guest.party.remote = true;
+    assert_eq!(guest.force_greet(clerk(), Some(FormId(T_CHAT))), Ok(FormId(0)));
+    assert!(guest.dialogue.is_none(), "nothing opens before the host answers");
+    assert_eq!(guest.party.out, vec![Request::Open { actor: clerk(), topic: Some(FormId(T_CHAT)) }]);
+    assert!(guest.force_greet(clerk(), Some(FormId(T_CHAT))).is_err(), "one request at a time: a script that asks again waits");
+    // The host runs the script's topic, not the greeting.
+    let r = host.party_open_topic(1, Some(stand_in), &items(&[]), clerk(), Some(FormId(T_CHAT)));
+    assert_eq!(r.lines, vec![(FormId(T_CHAT), FormId(I_CHAT))]);
+    guest.events.clear();
+    guest.party_reply(r);
+    assert!(guest.dialogue.as_ref().is_some_and(|c| c.line.as_ref().is_some_and(|l| l.info == FormId(I_CHAT))));
+    assert!(guest.events.iter().any(|e| matches!(e.kind, EventKind::DialogueStarted { actor, topic } if actor == clerk() && topic == FormId(T_CHAT))));
+    // A force greet with no topic (the greeting) goes as the player's own open does.
+    let mut guest = game(&f, true);
+    guest.party.remote = true;
+    guest.force_greet(clerk(), None).unwrap();
+    assert_eq!(guest.party.out, vec![Request::Open { actor: clerk(), topic: None }]);
+}
+
+/// #7518: the host's refusal of a script's force greet is not put on the guest's screen (the
+/// player asked for nothing; the script asks again), and the guest is free to ask again.
+#[test]
+fn a_refused_force_greet_is_not_told_on_the_guests_screen() {
+    let f = fixture();
+    let mut guest = game(&f, true);
+    guest.party.remote = true;
+    guest.force_greet(clerk(), None).unwrap();
+    guest.party_reply(Reply::refused(Refusal::Busy));
+    assert!(guest.dialogue.is_none() && guest.party.opening.is_none());
+    assert_eq!(guest.party.refused, None, "not the player's own ask");
+    // The player's own ask after it (a moment later: one request each MIN_GAP) is told as ever.
+    later(&mut guest);
+    guest.start_dialogue(clerk(), None).unwrap();
+    guest.party_reply(Reply::refused(Refusal::Busy));
+    assert_eq!(guest.party.refused, Some(Refusal::Busy));
+}
+
+/// #7518: without Party mode a guest's script force greet is refused (the host's game holds
+/// that talk), and for a while E on the actor says to wait for the host instead of nothing.
+#[test]
+fn without_party_mode_a_guests_refused_force_greet_marks_the_talk_as_the_hosts() {
+    let f = fixture();
+    let mut guest = game(&f, true);
+    assert!(!guest.host_holds_talk(clerk()));
+    let why = guest.force_greet(clerk(), None).unwrap_err();
+    assert!(why.contains("the host's game holds this talk"), "{why}");
+    assert!(guest.dialogue.is_none() && guest.party.out.is_empty(), "nothing opens, nothing is sent");
+    assert!(guest.host_holds_talk(clerk()));
+    // Forgotten a while after the script's last ask.
+    guest.time += fnv_game::coop::HOST_TALK_HOLD + 1.0;
+    assert!(!guest.host_holds_talk(clerk()));
+    // The host's own game is not a guest's: its force greet opens as ever and marks nothing.
+    let mut host = game(&f, false);
+    assert!(host.force_greet(clerk(), None).is_ok() && host.dialogue.is_some());
+    assert!(!host.host_holds_talk(clerk()));
 }
 
 #[test]

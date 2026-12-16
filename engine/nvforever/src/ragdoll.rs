@@ -393,7 +393,7 @@ pub struct Corpse {
     /// Per ragdoll body, its bone's index in the skeleton.
     bones: Vec<usize>,
     /// Per skeleton node, the ragdoll body on it.
-    body_of: Vec<Option<usize>>,
+    pub(crate) body_of: Vec<Option<usize>>,
     /// The ragdoll is in the physics world.
     pub live: bool,
     /// It died in sight here and its ragdoll took the pose as it was (`deaths.rs`): a co-op
@@ -598,7 +598,7 @@ fn iso_of(b: &BodyState) -> Iso {
 
 /// The body part each ragdoll body reports when hit: the part whose bone chain holds the
 /// body's bone or the nearest bone above it, else the torso's, else none.
-fn body_parts(rig: &ActorRig, corpse: &Corpse, limbs: Option<&LimbRig>) -> Vec<u8> {
+pub(crate) fn body_parts(rig: &ActorRig, corpse: &Corpse, limbs: Option<&LimbRig>) -> Vec<u8> {
     let Some(limbs) = limbs else { return Vec::new() };
     let part_of = |node: usize| limbs.chains.iter().find(|(_, _, chain, _)| chain.contains(&rig.nodes[node])).map(|c| c.0);
     let torso = limbs.chains.iter().find(|c| c.1 == Limb::Torso).map(|c| c.0);
@@ -833,14 +833,26 @@ fn drop_onto(nodes: &[Iso], top: f32) -> Option<f32> {
 /// saved pose (`stored`: one a designer left, `XRGD`, or where it lay before) is lifted only
 /// when a centre is more than `SANK_NOTE` under: authored against the stored ground, a
 /// joint a few units under the smoothed terrain (#2149) is not a body under the ground.
+/// A pose not under the terrain whose lowest body stands on nothing under a fixed surface
+/// just over it (a road deck the navmesh runs under: Grub n' Gulp's HighwayEndCap01, #6651)
+/// is lifted the same way onto that surface (`PhysState::lift_onto_deck`), with the same
+/// depth for a saved pose.
 /// Returns the pose and whether it was lifted.
 fn out_of_terrain(phys: &mut PhysState, id: u32, c: &Corpse, nodes: Vec<Iso>, stored: bool) -> (Vec<Iso>, bool) {
     use nvf_play::phys::sinking::SANK_NOTE;
     let points: Vec<(usize, [f32; 3])> = nodes.iter().enumerate().map(|(i, n)| (i, n.translation)).collect();
-    let Some(lift) = phys.lift_from_under(&points, if stored { SANK_NOTE } else { 0.0 }) else { return (nodes, false) };
+    let min_depth = if stored { SANK_NOTE } else { 0.0 };
+    let (lift, under) = match phys.lift_from_under(&points, min_depth) {
+        Some(lift) => (lift, "the terrain"),
+        // Or straddling a road deck the navmesh runs under (#6651, `nvf_play::phys::deck`).
+        None => match phys.lift_onto_deck(&points, min_depth) {
+            Some(lift) => (lift, "a deck over it"),
+            None => return (nodes, false),
+        },
+    };
     let i = lift.index;
     let name = c.data.bodies.get(i).and_then(|b| b.object.node.clone()).unwrap_or_else(|| format!("body {i}"));
-    info!("ragdoll: actor {id:08X} starts with bone {name} {:.0} under the terrain: lifted {:.0} units onto {}", lift.under, lift.up, lift.onto);
+    info!("ragdoll: actor {id:08X} starts with bone {name} {:.0} under {under}: lifted {:.0} units onto {}", lift.under, lift.up, lift.onto);
     (nodes.into_iter().map(|mut n| { n.translation[2] += lift.up; n }).collect(), true)
 }
 
@@ -899,7 +911,7 @@ pub(crate) fn pose(
     mut ragdolls: ResMut<Ragdolls>,
     mut corpses: Query<(AnyRig, &mut Corpse, &InheritedVisibility)>,
     globals: Query<&GlobalTransform>,
-    mut transforms: Query<&mut Transform>,
+    (mut transforms, living): (Query<&mut Transform>, Option<Res<crate::codemod_rig::PoweredRigs>>),
 ) {
     // The physics time stepped since the last frame: none while a menu or a message box
     // holds the world. Counting the frame's time instead, a body killed just before a
@@ -970,7 +982,9 @@ pub(crate) fn pose(
             let from = ragdolls.rest.remove(&id).filter(|r| r.len() == nodes.len()).unwrap_or_else(rest);
             let low = from.iter().flatten().map(|i| i.translation[2]).fold(f32::INFINITY, f32::min);
             let at = from.iter().flatten().next().map_or(first, |i| i.translation);
-            let up = phys.terrain_z(at[0], at[1]).unwrap_or(t) + LIFT_ABOVE - low;
+            // Onto what stands on the terrain there (a rock, a road deck: #6651), not into it.
+            let ground = phys.terrain_z(at[0], at[1]).unwrap_or(t);
+            let up = phys.surface_over(at[0], at[1], ground, None).0 + LIFT_ABOVE - low;
             let lifted: Vec<Option<Iso>> = from.into_iter().map(|i| i.map(|mut i| { i.translation[2] += up; i })).collect();
             phys.world.set_ragdoll_aside(id);
             ragdolls.lifted += 1;
@@ -1189,8 +1203,10 @@ pub(crate) fn pose(
         }
         c.settled = asleep;
     }
-    // Ragdolls whose actor is no longer drawn: remember where they lie.
-    let gone: Vec<u32> = phys.world.ragdolls().filter(|&id| !seen.contains(&id) && !phys.world.is_object_ragdoll(id)).collect();
+    // Ragdolls whose actor is no longer drawn: remember where they lie. A living actor's
+    // rig (a code mod's, `codemod_rig`) is no corpse's and is left to its own system.
+    let living = |id: u32| living.as_deref().is_some_and(|r| r.holds(id));
+    let gone: Vec<u32> = phys.world.ragdolls().filter(|&id| !seen.contains(&id) && !phys.world.is_object_ragdoll(id) && !living(id)).collect();
     for id in gone {
         if let Some(nodes) = phys.world.ragdoll_nodes(id) {
             ragdolls.rest.insert(id, nodes.iter().map(|b| b.as_ref().map(iso_of)).collect());
@@ -1271,7 +1287,7 @@ fn probe(phys: &PhysState, ragdolls: &mut Ragdolls, c: &Corpse, id: u32, how: &'
 /// Set the local transforms of the bones that have a body so that they stand where their
 /// bodies are. Nodes are in parent-first order; a node without a body keeps its local
 /// transform under its parent.
-fn write_bones(rig: &ActorRig, c: &Corpse, bodies: &[Option<BodyState>], globals: &Query<&GlobalTransform>, transforms: &mut Query<&mut Transform>) {
+pub(crate) fn write_bones(rig: &ActorRig, c: &Corpse, bodies: &[Option<BodyState>], globals: &Query<&GlobalTransform>, transforms: &mut Query<&mut Transform>) {
     let Ok(root) = globals.get(rig.nodes[0]).map(|g| g.affine()) else { return };
     let scale = root.matrix3.x_axis.length();
     let n = rig.nodes.len().min(rig.skel.parents.len());

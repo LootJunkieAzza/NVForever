@@ -236,6 +236,22 @@ below 30).
   whatever happens to the package [hypothesis from §2: the stand-up is 11.1 s and
   `RemoveScriptPackage` comes about 9.4 s into it; the stand-up plainly finishes in the
   game].
+- **`RemoveScriptPackage` stops the package's endless idle** (#6148): an idle that loops
+  until replaced (Loop Forever, 255 / 255, §3) and was asked for by the script package
+  that `RemoveScriptPackage` takes off stops at once and fades out from where it is
+  [hypothesis: the original ends it with the package; observer check
+  `docs/handoff/observer-checks/6148-birth-scene-idle-fade-mask.md`, question 1]; the
+  view it turned is the player's again once it has faded (§4). Leaving its loop as above
+  would not do: Tale of Two Wastelands' birth scene (CG00, `TaleOfTwoWastelands.esm`)
+  gives the player `LooseCG00PlayerSection05` (20.03 s, Loop Forever, loop 19.37 to
+  20.00 s) at stage 80 and removes the package at stage 100, together with CG01's move
+  to the playroom and the "One Year Later" film; the rest of the clip held the view up
+  to 13 s past the film [observed: player report R-Z8HNMN3X's log; `fnvtool script
+  decompile` of the stages]. An idle that plays once or a number of times still plays to
+  its end (the stand-up above, 9.4 s into its 11.1 s). A move in the same frame changes
+  nothing: the view's hold goes to the new place (§4) and ends with the idle. The engine
+  hears of the removal through `Game::package_idle_stops` and stops the idle before the
+  same step's owner check, which would otherwise have made the loop a last pass first.
 - With these rules the opening needs no special case: Section 0's begin idle loops until
   Section 1's begin idle (the sit-up) replaces it; after the sit-up the collection plays
   Bedsit, which loops until Section 2's begin idle (the stand-up); the package is
@@ -1172,3 +1188,36 @@ own clock when Inspect is interrupted during the blend.
 
 [hypothesis] Original-game Inspect cancellation timing and blending remain
 unprobed and may differ for these three interruptions.
+
+## 17. Other players' item use on their stand-ins (co-op)
+
+The original has no other players, so what a stand-in shows when its player uses an item
+is ours [design]; the clips are the data's.
+
+- **Which kind** [observed: `fnvtool esm decode --schema schemas/fnv` on FalloutNV.esm,
+  ALCH records (e.g. `--edid Stimpak`, FormID 0x00015169): the `ENIT` field `sound_consume`
+  names a SOUN record in 186 of the 189 ALCH records]: `NPCHumanDrinking…` (Soda, NukaCola,
+  BottleGulp, GlassGulp: the drinks), `NPCHumanEating…` (FoodChewy, FoodCrunchy, the
+  Mentats), `NPCHumanUsing…` (Stimpak, Jet, Psycho, Morphine, RadX, Radaway), and
+  `NPCHumanUsingComic` (magazines). Grouping [design]: food means eating, a drink
+  means drinking, chems and stimpaks mean injecting; so drinking drinks, eating eats, the
+  other `NPCHumanUsing…` inject, a comic and an item with no consume sound show nothing.
+- **Which clip** [observed: `fnvtool esm decode --schema schemas/fnv --formid 5C394` and
+  `--formid 9070F` on FalloutNV.esm: IDLE records, EDID as named below, the clip in `MODL`]: `SodaDrinkingStanding`
+  0x0005C394 plays `DrinkingStandingA.kf`; `3rdPSpecialIdleStimpak` 0x0009070F plays
+  `3rdP_SpecialIdle_Stempak.kf` (the NPCs' stimpak idle, `npc_stimpaks.rs`). No IDLE
+  record names a standing eating clip; `Characters\_Male\IdleAnims\EatIdle.kf` is in the
+  meshes archive, so it is the eating [hypothesis: the clip's name; nothing in the data
+  plays it].
+- **Layering** [design]: upper body only, over the stand-in's own locomotion, as its raised
+  Pip-Boy arm is (`pipboy_check::upper_clip`).
+- **Wire** [design]: optional negotiated kind-32 lane (`engine/nvf-coop/features/item-use.wire`:
+  `7758 1 optional`, `nvf_coop::item_use::ItemUse`: `player: u8`, wrapping `seq: u16`,
+  `kind: u8` where 1 = eat, 2 = drink, 3 = inject; 4-byte bounded payload), with no core
+  `PlayerState` wire changes. Omitted on links that did not negotiate feature `7758` rev `1`
+  (default: no animation; inventory effects stay local). Duplicate UDP copies and older
+  sequence numbers are ignored, per-peer sequence runs reset on leave/reconnect, and events
+  for peers without a state, in another place, down or lost are dropped rather than replayed.
+- **Mods** [hypothesis: not done here]: an item whose consume sound is named otherwise gets
+  no use animation on the stand-in, and nothing breaks. Reading the kind from the item's own
+  equipment type, and the clip from the IDLE record at run time, would cover such items.
