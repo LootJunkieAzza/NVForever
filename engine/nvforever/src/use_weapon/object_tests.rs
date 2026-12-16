@@ -576,3 +576,29 @@ fn a_named_weapon_without_a_model_or_not_carried_still_fires() {
         assert_eq!(world.resource::<Messages<ActorFire>>().len(), 1);
     }
 }
+
+/// #2544, #8274: a script that asks a turret with no weapon model for a shot again and
+/// again (ARCHIMEDES, every second) gets its shot at once: there is no model to wait for.
+#[test]
+fn a_scripts_use_by_an_actor_with_no_model_does_not_wait_for_one() {
+    const CANNON: FormId = FormId(0x843);
+    let mut world = fixture(b"STAT", None);
+    world.resource_mut::<Combat>().forms.weapons.insert(CANNON, WeaponStats {
+        anim_type: Some("Rifle - Ballistic (2 Hand)".into()), projectile: Some(FormId(0x850)), clip_size: 200, ammo_use: 1,
+        attack_shots_per_sec: 1.0, attack_mult: 1.0, anim_mult: 1.0, ..Default::default()
+    });
+    {
+        let mut sim = world.resource_mut::<SimState>();
+        sim.world.add_item(SHOOTER, CANNON, 1).unwrap();
+        sim.world.equip(SHOOTER, CANNON).unwrap();
+    }
+    for _ in 0..3 {
+        let mut use_ = WeaponUse::of_script(Some(CANNON), None, TARGET, 1, false, false, true, true, None);
+        use_.in_place = true;
+        world.resource_mut::<ScriptState>().rt.as_mut().unwrap().game.give_weapon_use(SHOOTER, use_);
+        for _ in 0..10 {
+            world.run_system_once(shoot).unwrap();
+        }
+        assert_eq!(world.resource_mut::<Messages<ActorFire>>().drain().count(), 1, "one shot within its second");
+    }
+}

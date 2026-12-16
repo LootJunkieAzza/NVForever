@@ -185,7 +185,10 @@ impl Shooter {
         self.held = None;
         self.told = false;
         self.idle = 0.0;
-        self.rearming = 0.0;
+        // A model that never came is not waited for again at each new use.
+        if self.rearming < REARM_WAIT {
+            self.rearming = 0.0;
+        }
     }
 
     /// A frame without a use: the cycle and the wait run on. Whether it is kept.
@@ -665,8 +668,12 @@ pub(crate) fn shoot(
             let on_it = weapons.get(&id).copied();
             shooter.sights = !thrown(ws) && aims_down_sights(shooter.sights, vec::len(vec::sub(tchest, eyes)), ws.sight_fov);
             aims.push((id, UserPose { pitch: aim_pitch(eyes, tchest), weapon: on_it, sights: shooter.sights, distance: away_flat, contact: None }));
-            // The weapon it has equipped for the use is not on its body yet.
-            let rearming = on_it != Some(gun) && g.weapon_equipped(me) == Some(gun) && shooter.rearming < REARM_WAIT;
+            // The weapon it has equipped for the use is not on its body yet. An actor with
+            // no model in hand is waited for only when its package had it take the weapon
+            // up: the ARCHIMEDES turret has none, and its script asks again every second
+            // (#2544).
+            let comes = on_it.is_some() || matches!(w.source, Source::Package(_));
+            let rearming = comes && on_it != Some(gun) && g.weapon_equipped(me) == Some(gun) && shooter.rearming < REARM_WAIT;
             if rearming {
                 shooter.rearming += dt;
                 if shooter.rearming >= REARM_WAIT {
