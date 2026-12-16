@@ -1474,6 +1474,20 @@ pub fn parse_switch(v: &str) -> Option<bool> {
     }
 }
 
+/// The player's override of the game's known-crash rule (#8069): `rt-ignore-known-crash=1` under
+/// `[Settings]` of NVForever.ini, a key of the file alone (no row). The game reads it at the start
+/// (engine `rtgi_volume/admit.rs` `KNOWN_CRASH_KEY`, which is this constant, and `driver_rule`);
+/// the launcher reads it to leave out its hint on [`RT_KNOWN_CRASH_ROWS`]. Not a table of the
+/// page: [`layout_stamp`] does not hash it.
+pub const RT_KNOWN_CRASH_KEY: &str = "rt-ignore-known-crash";
+
+/// The rows the game's known-crash rule keeps off where it names the adapter (AMD integrated
+/// graphics under Windows, not under Wine: engine `rtgi_volume/admit.rs` `driver_rule`, heard for
+/// the four rows by `rt_settings.rs` `hear_known_crash`). The game's own keys
+/// (`rt_settings.rs` `BOUNCE_KEY`, `OUTDOORS_KEY`, `LOOK_KEY`, `LAMP_SHADOWS_KEY`) are checked
+/// against this list by a test there. Not hashed by [`layout_stamp`].
+pub const RT_KNOWN_CRASH_ROWS: [&str; 4] = ["rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows"];
+
 /// The rules that grey row `key` while one does not hold, in the page's order ([`NEEDS`],
 /// then [`NEEDS_CHOICE`]); the page names the first that does not.
 pub fn needs(key: &str) -> Vec<Rule> {
@@ -1590,5 +1604,15 @@ mod tests {
         for v in ["", "2", "Quality", "onn"] {
             assert_eq!(super::parse_switch(v), None, "{v:?}");
         }
+    }
+
+    /// The known-crash rule's rows are rows of the page (the Graphics tab), and its key is none.
+    #[test]
+    fn the_known_crash_rows_are_rows_of_the_page() {
+        let placed = |key: &str| super::SECTIONS.iter().find(|s| s.keys.contains(&key)).map(|s| s.placement.tab);
+        for key in super::RT_KNOWN_CRASH_ROWS {
+            assert_eq!(placed(key), Some("Graphics"), "{key}");
+        }
+        assert_eq!(placed(super::RT_KNOWN_CRASH_KEY), None, "a key of the file alone");
     }
 }

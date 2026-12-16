@@ -48,6 +48,27 @@ pub fn missing_label(value: &str) -> String {
     }
 }
 
+/// AMD's PCI vendor ID [documented: the PCI ID Repository, pci-ids.ucw.cz: 1002 AMD (ATI)].
+const AMD: u32 = 0x1002;
+
+/// The hint [`known_crash_hint`] adds to a row's note (our words) [design].
+pub const KNOWN_CRASH_HINT: &str =
+    "With AMD integrated graphics on Windows the game keeps this off for a known crash; at your own risk, rt-ignore-known-crash=1 under [Settings] in NVForever.ini allows it.";
+
+/// The hint on a ray-traced row (`nvf_settings_layout::RT_KNOWN_CRASH_ROWS`) that the game may
+/// keep off by its known-crash rule (#8069: AMD integrated graphics under Windows, not under Wine;
+/// engine `rtgi_volume/admit.rs` `driver_rule`), with the player's override
+/// (`RT_KNOWN_CRASH_KEY`). Not greying: the launcher knows a card only by its name and PCI IDs
+/// ([`adapters`]), so it cannot tell an integrated AMD GPU from a discrete one, nor a run under
+/// Wine from Windows; the hint shows for any AMD card on a Windows build and is worded as a
+/// condition, and the game's own page greys the rows exactly once it has started [design]. `key`:
+/// the row; `windows`: a Windows build; `key_on`: the player's override is on in the INI (then
+/// the rule does not apply, and no hint).
+pub fn known_crash_hint(key: &str, gpus: &[Gpu], windows: bool, key_on: bool) -> Option<&'static str> {
+    let applies = nvf_settings_layout::RT_KNOWN_CRASH_ROWS.contains(&key) && windows && !key_on && gpus.iter().any(|g| g.vendor == AMD);
+    applies.then_some(KNOWN_CRASH_HINT)
+}
+
 /// The vendor and device ID in a PCI hardware ID (`PCI\VEN_10DE&DEV_2786&SUBSYS_…`), any case.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn pci_ids(hardware_id: &str) -> Option<(u32, u32)> {
@@ -151,6 +172,26 @@ mod tests {
     }
     fn igpu() -> Gpu {
         Gpu::new("Intel(R) UHD Graphics", 0x8086, 0x9a60)
+    }
+
+    /// #8069: the hint on the ray-traced rows only where the game's known-crash rule may keep them
+    /// off: a Windows build, an AMD card, the player's override not on, and a row of the rule.
+    #[test]
+    fn known_crash_hint_only_where_the_rule_may_apply() {
+        let apu = Gpu::new("AMD Radeon(TM) 780M Graphics", 0x1002, 0x15bf);
+        for row in nvf_settings_layout::RT_KNOWN_CRASH_ROWS {
+            let hint = known_crash_hint(row, &[apu.clone()], true, false).expect(row);
+            assert!(hint.contains(&format!("{}=1", nvf_settings_layout::RT_KNOWN_CRASH_KEY)), "{hint}");
+            assert!(hint.contains("[Settings]") && hint.contains("NVForever.ini") && hint.contains("own risk"), "{hint}");
+            assert!(hint.chars().count() <= 200, "{} characters", hint.chars().count());
+        }
+        // Beside another card: the launcher cannot tell which one the game runs on.
+        assert!(known_crash_hint("rt-bounce-light", &[rtx(), apu.clone()], true, false).is_some());
+        assert_eq!(known_crash_hint("rt-bounce-light", &[rtx(), igpu()], true, false), None, "NVIDIA and Intel only");
+        assert_eq!(known_crash_hint("rt-bounce-light", &[], true, false), None, "no cards known");
+        assert_eq!(known_crash_hint("rt-bounce-light", &[apu.clone()], false, false), None, "not a Windows build");
+        assert_eq!(known_crash_hint("rt-bounce-light", &[apu.clone()], true, true), None, "the player's override is on");
+        assert_eq!(known_crash_hint("ssgi", &[apu], true, false), None, "a row the rule does not keep off");
     }
 
     #[test]

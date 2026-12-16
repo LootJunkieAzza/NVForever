@@ -122,8 +122,10 @@ pub(crate) const KNOWN_CRASH_AID: &str = "NVF_PLAY_DEBUG_RTGI_ADMIT_KNOWN_CRASH"
 /// (a `--play` run, or a benchmark with stored settings: rtgi_volume.rs
 /// `known_crash_key_at_start`); never written, off when absent, a value that is no switch word
 /// warned of and off. In every build, unlike [`KNOWN_CRASH_AID`]. The rule's rows name it in their
-/// notes, greyed (rt_settings.rs `KNOWN_CRASH_NOTE`) and stored on (`KNOWN_CRASH_ON_NOTE`).
-pub(crate) const KNOWN_CRASH_KEY: &str = "rt-ignore-known-crash";
+/// notes, greyed (rt_settings.rs `KNOWN_CRASH_NOTE`) and stored on (`KNOWN_CRASH_ON_NOTE`). The
+/// value is the settings layout's (`nvf_settings_layout::RT_KNOWN_CRASH_KEY`), which the launcher
+/// reads too, for its hint on the four rows (`nvf-launcher` gpu.rs `known_crash_hint`).
+pub(crate) const KNOWN_CRASH_KEY: &str = nvf_play::settings_layout::RT_KNOWN_CRASH_KEY;
 
 /// Why the known-crash rule refuses, for the log lines (the entry's, the window's and the RT
 /// effects') [design]:

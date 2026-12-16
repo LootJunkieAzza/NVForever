@@ -2204,7 +2204,9 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
   under Windows the four rows say `Off on this graphics driver (known crash)` from the first
   start (#8069); their note, in place of the row's own, names `rt-ignore-known-crash=1`, a
   `[Settings]` key of the file alone (no row), which admits that adapter anyway at the
-  player's own risk (the game may crash). Under Physical lighting it acts with Reflections on
+  player's own risk (the game may crash). The launcher cannot tell an integrated AMD GPU from
+  a discrete one, so on Windows with any AMD card (and the key not on) it adds the condition
+  and the key to the four rows' notes rather than greying them. Under Physical lighting it acts with Reflections on
   authored materials on or off, and leaves a pack's reflections as they are; with them on, in
   a view with the reflection cube a NIF surface that is not an authored material gets no
   indirect light under Physical lighting, hence no bounce either. Read at the start. Off by

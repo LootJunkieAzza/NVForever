@@ -1168,6 +1168,15 @@ mod tests {
         assert!(!known_crash_at_start(DriverRule::Clear, true));
     }
 
+    /// #8069: the rows the start's answer refuses and the player's key are the settings layout's
+    /// (`nvf_settings_layout::RT_KNOWN_CRASH_ROWS`, `RT_KNOWN_CRASH_KEY`), which the launcher's
+    /// hint on the rows goes by.
+    #[test]
+    fn the_known_crash_rows_are_the_layouts() {
+        assert_eq!([BOUNCE_KEY, OUTDOORS_KEY, LOOK_KEY, LAMP_SHADOWS_KEY], nvf_play::settings_layout::RT_KNOWN_CRASH_ROWS);
+        assert_eq!(crate::rtgi_volume::KNOWN_CRASH_KEY, nvf_play::settings_layout::RT_KNOWN_CRASH_KEY);
+    }
+
     /// #8069, the player's override (15 Dec 2026): a row the known-crash rule greys names the file
     /// key that admits the adapter anyway from the next start, at the player's own risk, within
     /// the notes' budget (no command-line switch in it); while on, the row gets its own note

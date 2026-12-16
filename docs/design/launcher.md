@@ -55,7 +55,13 @@ Graphics, the launcher on High performance [design].
   the game may not. No tab the launcher shows can have every row hidden (only the game's
   Controls tab can). Greying the game decides from the machine (the
   GPU, DLSS's files, a run's command line) is the game's alone; a choice that is an action, not a value (Download DLSS… on
-  the Upscaler row), is not in it. A row whose INI value the game's row takes is drawn from the
+  the Upscaler row), is not in it. The game's known-crash rule (#8069: the four ray-traced
+  rows, `nvf_settings_layout::RT_KNOWN_CRASH_ROWS`, kept off on AMD integrated graphics under
+  Windows) gets a hint on those rows' notes instead of greying [design]: the launcher knows a
+  card only by its name and PCI IDs (`src/gpu.rs`) and cannot tell integrated from discrete, so
+  the hint (`gpu::known_crash_hint`) shows on a Windows build with any AMD card, while
+  `rt-ignore-known-crash` is not on in `[Settings]`, worded as a condition and naming the key.
+  A row whose INI value the game's row takes is drawn from the
   game's row before the launcher's own lists (`src/display.rs`), which stay for the rows the INI
   keeps by another word than the choice's name (Display sync `variable`, Language `en`, …). Before the game has written one (a first start, a game
   older than the file, an update not started yet) it shows its built-in copy: the tabs,

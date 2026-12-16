@@ -3379,7 +3379,16 @@ impl App {
                         }
                         heading = Some(r.heading.clone());
                     }
-                    self.setting_row(ui, &r.key, &r.label, &r.note, r.kind.as_ref(), greyed.as_deref());
+                    // #8069: a ray-traced row the game may keep off on this PC by its known-crash
+                    // rule gets a hint, not greying (src/gpu.rs `known_crash_hint`). The override
+                    // has no row: it is read from the saved file, as the game reads it.
+                    let key_on = ini_get(&self.ini_text, "Settings", nvf_settings_layout::RT_KNOWN_CRASH_KEY).as_deref().and_then(nvf_settings_layout::parse_switch) == Some(true);
+                    let note = match crate::gpu::known_crash_hint(&r.key, &self.gpus, cfg!(windows), key_on) {
+                        Some(hint) if r.note.is_empty() => hint.to_string(),
+                        Some(hint) => format!("{} {hint}", r.note),
+                        None => r.note.clone(),
+                    };
+                    self.setting_row(ui, &r.key, &r.label, &note, r.kind.as_ref(), greyed.as_deref());
                 }
             }
         });
