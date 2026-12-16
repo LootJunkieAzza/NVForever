@@ -71,14 +71,24 @@ pub fn chosen_card(gpus: &[Gpu], value: &str) -> Option<Gpu> {
 ///
 /// It follows the card the game will use: a card chosen on the GPU row and found here
 /// (`chosen`, [`chosen_card`]) is AMD's; with Auto (or the chosen card gone, so Auto) every card
-/// listed is AMD's, since beside another maker's card an AMD one is either an integrated GPU Auto
-/// does not pick or a discrete one the rule does not name [design]. `key`: the row; `windows`: a
-/// Windows build not under Wine ([`under_wine`]); `key_on`: the player's override is on in the INI
-/// (then the rule does not apply, and no hint).
+/// listed is AMD's, since beside another maker's card that can draw, an AMD one is usually either
+/// an integrated GPU Auto does not pick or a discrete one the rule does not name [design: the hint
+/// errs toward silence]. `key`: the row; `windows`: a Windows build not under Wine
+/// ([`under_wine`]); `key_on`: the player's override is on in the INI (then the rule does not
+/// apply, and no hint).
 ///
-/// Known limits [design]: the launcher matches the stored value against this list's names, the
-/// game against its drawable adapters' names, so a name-only value written by hand can pick a
-/// card in one and not the other; `WGPU_ADAPTER_NAME` and `WGPU_POWER_PREF` are not followed.
+/// Known limits [design: the hint errs toward silence]:
+/// - the launcher matches the stored value against this list's names, the game against its
+///   drawable adapters' names, so a name-only value written by hand can pick a card in one and
+///   not the other; `WGPU_ADAPTER_NAME` and `WGPU_POWER_PREF` are not followed;
+/// - the list is every present PCI display device ([`adapters`]), with no test that it is enabled
+///   or can draw: on a board with an AMD APU beside a display adapter that cannot draw 3D or is
+///   disabled, the game runs on the APU and the launcher shows no hint;
+/// - Windows' per-app graphics preference (power saving) can send Auto to the integrated card on a
+///   hybrid laptop: the game then runs on an AMD APU beside another maker's GPU, with no hint;
+/// - the launcher reads `gpu` from its own map of `[Settings]` (exact case, the last line wins),
+///   the game with `ini_get` (any case, the first line wins), so a hand-edited `GPU=` or a
+///   repeated line can pick differently.
 pub fn known_crash_hint(key: &str, gpus: &[Gpu], card: Option<&Gpu>, windows: bool, key_on: bool) -> Option<&'static str> {
     let amd = match card {
         Some(card) => card.vendor == AMD,

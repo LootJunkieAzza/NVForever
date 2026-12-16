@@ -1168,13 +1168,33 @@ mod tests {
         assert!(!known_crash_at_start(DriverRule::Clear, true));
     }
 
-    /// #8069: the rows the start's answer refuses and the player's key are the settings layout's
-    /// (`nvf_settings_layout::RT_KNOWN_CRASH_ROWS`, `RT_KNOWN_CRASH_KEY`), which the launcher's
-    /// hint on the rows goes by.
+    /// #8069: the rows the start's known-crash answer greys are the settings layout's list
+    /// (`nvf_settings_layout::RT_KNOWN_CRASH_ROWS`), which the launcher's hint on the rows goes by.
+    /// Enumerated, not written out: every row this module registers ([`add_rows`]), the start's
+    /// answer heard for the 780M under Windows ([`hear_at_start`]), and every row whose own status
+    /// is then the known-crash one is collected. It catches a row of this module added to or
+    /// dropped from the rule and not from the list; a ray-traced row another module registers is
+    /// outside it.
     #[test]
     fn the_known_crash_rows_are_the_layouts() {
-        assert_eq!([BOUNCE_KEY, OUTDOORS_KEY, LOOK_KEY, LAMP_SHADOWS_KEY], nvf_play::settings_layout::RT_KNOWN_CRASH_ROWS);
-        assert_eq!(crate::rtgi_volume::KNOWN_CRASH_KEY, nvf_play::settings_layout::RT_KNOWN_CRASH_KEY);
+        use crate::rtgi_volume::{rule_of, AMD};
+        let _held = ANSWERS_HELD.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = App::new();
+        app.insert_resource(Graphics::preset(Preset::Vanilla));
+        add_rows(&mut app, "Graphics");
+        for f in [Feature::Bounce, Feature::Outdoors, Feature::Effects] {
+            heard(f, Answer::Unknown);
+        }
+        assert!(hear_at_start(rule_of(AMD, wgpu::DeviceType::IntegratedGpu, true, false, false, false), true).is_some());
+        let world = app.world_mut();
+        let settings = world.resource::<nvf_play::settings::Settings>();
+        let refused: std::collections::BTreeSet<&str> =
+            (0..settings.list().len()).filter(|&i| settings.own_status(world, i) == status_of(Answer::KnownCrash)).map(|i| settings.list()[i].key).collect();
+        let listed: std::collections::BTreeSet<&str> = nvf_play::settings_layout::RT_KNOWN_CRASH_ROWS.into_iter().collect();
+        assert_eq!(refused, listed);
+        for f in [Feature::Bounce, Feature::Outdoors, Feature::Effects] {
+            heard(f, Answer::Unknown);
+        }
     }
 
     /// #8069, the player's override (15 Dec 2026): a row the known-crash rule greys names the file

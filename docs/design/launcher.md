@@ -63,6 +63,8 @@ Graphics, the launcher on High performance [design].
   GPU row's card when chosen and found, else under Auto only when every card is AMD's), shows
   on Windows not under Wine (`gpu::under_wine`, the game's `wine_get_version` test) while
   `rt-ignore-known-crash` is not on in `[Settings]`, and is worded as a condition naming the key.
+  It errs toward silence: an AMD APU beside a display adapter that cannot draw or is disabled,
+  or sent to by a per-app power-saving preference under Auto, gets no hint (gpu.rs, known limits).
   A row whose INI value the game's row takes is drawn from the
   game's row before the launcher's own lists (`src/display.rs`), which stay for the rows the INI
   keeps by another word than the choice's name (Display sync `variable`, Language `en`, …). Before the game has written one (a first start, a game
