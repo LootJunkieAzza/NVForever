@@ -1697,8 +1697,8 @@ fn register_codemod_devtools(app: &mut App, dev_cfg: codemod_devtools::CodemodDe
 }
 
 // [design, #8317] Metal can create pipelines synchronously on the render thread.
-fn door_prewarm_enabled(macos: bool, value: Option<&str>) -> bool {
-    !macos && value != Some("0")
+fn door_prewarm_enabled(apple_metal: bool, value: Option<&str>) -> bool {
+    !apple_metal && value != Some("0")
 }
 
 fn run_with_args(line: Vec<String>) -> AppExit {
@@ -2813,7 +2813,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let default_plugins = default_plugins.disable::<bevy::gilrs::GilrsPlugin>();
     // Select the door pipeline path once, before registering systems in either world.
     let door_prewarm = play.is_some()
-        && door_prewarm_enabled(cfg!(target_os = "macos"), std::env::var("NVF_DOOR_PREWARM").ok().as_deref());
+        && door_prewarm_enabled(cfg!(apple_metal), std::env::var("NVF_DOOR_PREWARM").ok().as_deref());
     pre_window.total = pre_window_start.elapsed().as_secs_f64();
     eprintln!("{}", pre_window.line());
     app.add_plugins(default_plugins)
@@ -4511,7 +4511,7 @@ mod tests {
     use clap::Parser;
 
     #[test]
-    fn door_prewarm_is_disabled_on_macos_and_for_an_explicit_zero() {
+    fn door_prewarm_is_disabled_on_apple_metal_and_for_an_explicit_zero() {
         for value in [None, Some("0"), Some("1")] {
             assert!(!super::door_prewarm_enabled(true, value));
         }
