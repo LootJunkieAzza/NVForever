@@ -75,8 +75,12 @@ pub fn chosen_card(gpus: &[Gpu], value: &str) -> Option<Gpu> {
 /// does not pick or a discrete one the rule does not name [design]. `key`: the row; `windows`: a
 /// Windows build not under Wine ([`under_wine`]); `key_on`: the player's override is on in the INI
 /// (then the rule does not apply, and no hint).
-pub fn known_crash_hint(key: &str, gpus: &[Gpu], chosen: Option<&Gpu>, windows: bool, key_on: bool) -> Option<&'static str> {
-    let amd = match chosen {
+///
+/// Known limits [design]: the launcher matches the stored value against this list's names, the
+/// game against its drawable adapters' names, so a name-only value written by hand can pick a
+/// card in one and not the other; `WGPU_ADAPTER_NAME` and `WGPU_POWER_PREF` are not followed.
+pub fn known_crash_hint(key: &str, gpus: &[Gpu], card: Option<&Gpu>, windows: bool, key_on: bool) -> Option<&'static str> {
+    let amd = match card {
         Some(card) => card.vendor == AMD,
         None => !gpus.is_empty() && gpus.iter().all(|g| g.vendor == AMD),
     };

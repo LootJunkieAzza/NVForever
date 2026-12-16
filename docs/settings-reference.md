@@ -2207,9 +2207,10 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
   player's own risk (the game may crash). The launcher cannot tell an integrated AMD GPU from
   a discrete one, so rather than greying the four rows it adds a line naming the condition and
   the key under their notes, on Windows not under Wine, while the key is not on and the GPU
-  the game will use is AMD's (the GPU row's card; under Auto, only when every card is AMD's).
-  Under Physical lighting it acts with Reflections on authored materials on or off, and
-  leaves a pack's reflections as they are; with them on, in a view with the reflection cube
+  the game will use is AMD's (the GPU row's card; under Auto, or a saved card that is gone,
+  only when every card is AMD's). Under Physical lighting the bounce light acts with
+  Reflections on authored materials on or off, and leaves a pack's reflections as they
+  are; with them on, in a view with the reflection cube
   a NIF surface that is not an authored material gets no indirect light under Physical
   lighting, hence no bounce either. Read at the start. Off by
   default and in every preset; the original has no bounce light.
