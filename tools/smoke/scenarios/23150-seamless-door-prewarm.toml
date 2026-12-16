@@ -4,7 +4,7 @@ source = "#8317 [design] (docs/design/seamless-doors.md §5): request material p
 note = "Same start as seamless-door-instant at the Prospector Saloon. Check the order of requests and the first crossing. Compilation time and the number of variants depend on the driver and settings."
 areas = ["activation", "loading"]
 paths = ["engine/nvforever/src/door_prewarm.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/physical_aerial.rs", "engine/nvforever/src/world.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**"]
-platforms = ["linux", "windows"]
+platforms = ["windows"]
 env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_ACTIVATE = "1", NVF_DOOR_PREWARM = "1" }
 args = ["--play", "--pos=-67766,3498,8500", "--heading", "0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 6

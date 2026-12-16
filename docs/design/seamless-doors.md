@@ -212,8 +212,14 @@ the indoor layout and gives late uploads up to eight more frames once the place 
 ready. It draws nothing and leaves `seen` and the wait above alone. On a swap back
 outside, the sky reads the new place that frame. If the aerial lookup table and its
 inputs are still resident, the first frame can use the outdoor layout straight away.
-`NVF_DOOR_PREWARM=0` disables both speculative requests and early binding. They are
-off on macOS, where making a pipeline can block the render thread.
+
+Set `NVF_DOOR_PREWARM=0` before starting the game to keep the original seamless path
+in both directions [design, #8317]. There is no request system, the swap still runs
+after physics and before streaming without an added dependency on the sky, and the
+original aerial extractor waits for GPU readiness. This leaves the Seamless doors
+setting itself alone. The choice is made once while building the schedules. Restart
+after changing it. macOS always uses this original path because pipeline creation
+can block the render thread on Metal. Elsewhere the optimization is on by default.
 
 A door a script activates (its own OnActivate block's `Activate`, a script's `Activate`
 on a door with the player as the actor) has already moved the player in the simulation and
