@@ -40,6 +40,40 @@ static PORT_MAPPING: AtomicBool = AtomicBool::new(true);
 static RELAY_FOR_OTHERS: AtomicBool = AtomicBool::new(true);
 static ASK_BEFORE_JOIN: AtomicBool = AtomicBool::new(true);
 static HOSTED_RELAY: Mutex<Option<SocketAddr>> = Mutex::new(None);
+static USERNAME: Mutex<String> = Mutex::new(String::new());
+
+/// What this player is called in co-op (the Lobby menu's Username row): the name the host
+/// sees in a join request, the lobby's player list and the name over this player's head,
+/// whatever the character is called (a guest joins before its save loads, so it has no
+/// character name yet). Empty: the computer's user name (`USERNAME`, `USER`), else "Player".
+/// At most [`crate::net::NAME_MAX`] bytes, cut on a character boundary.
+pub fn username() -> String {
+    let set = USERNAME.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    username_or(&set, || std::env::var("USERNAME").or_else(|_| std::env::var("USER")).ok())
+}
+
+pub fn set_username(name: &str) {
+    *USERNAME.lock().unwrap_or_else(|e| e.into_inner()) = name.to_string();
+}
+
+/// `set` cleaned and cut (module notes), else the OS user name from `os`, else "Player".
+fn username_or(set: &str, os: impl FnOnce() -> Option<String>) -> String {
+    let clean = |s: &str| fit_name(s.chars().filter(|c| !c.is_control()).collect::<String>().trim());
+    let set = clean(set);
+    if !set.is_empty() {
+        return set;
+    }
+    os().map(|n| clean(&n)).filter(|n| !n.is_empty()).unwrap_or_else(|| "Player".to_string())
+}
+
+/// `name` cut to [`crate::net::NAME_MAX`] bytes on a character boundary.
+fn fit_name(name: &str) -> String {
+    let mut end = name.len().min(crate::net::NAME_MAX);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    name[..end].trim_end().to_string()
+}
 
 /// The relay this player hosts or uses (`[Coop] Relay=host:port` in NVForever.ini,
 /// docs/coop-self-hosting.md): offered to the other side as a last-resort path.
@@ -109,5 +143,26 @@ mod tests {
         }
         assert_eq!(Connection::by_name("lan ONLY"), Some(Connection::LanOnly));
         assert_eq!(Connection::by_name("Relay"), None);
+    }
+
+    #[test]
+    fn username_falls_back_to_the_os_name_then_player() {
+        assert_eq!(username_or("  Six  ", || Some("os".into())), "Six");
+        assert_eq!(username_or("", || Some("cody".into())), "cody");
+        assert_eq!(username_or(" \t", || Some("cody".into())), "cody");
+        assert_eq!(username_or("", || None), "Player");
+        assert_eq!(username_or("", || Some(" ".into())), "Player");
+    }
+
+    #[test]
+    fn username_is_cut_to_the_wire_limit_on_a_char_boundary() {
+        let long = "\u{e9}".repeat(40);
+        let cut = username_or(&long, || None);
+        assert_eq!(cut.len(), crate::net::NAME_MAX);
+        assert!(cut.chars().all(|c| c == '\u{e9}'));
+        let odd = format!("a{}", "\u{e9}".repeat(40));
+        let cut = username_or(&odd, || None);
+        assert_eq!(cut.len(), crate::net::NAME_MAX - 1, "a two-byte char is not split");
+        assert_eq!(username_or(&"x".repeat(50), || None).len(), crate::net::NAME_MAX);
     }
 }

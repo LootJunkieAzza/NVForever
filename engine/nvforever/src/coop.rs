@@ -1932,6 +1932,7 @@ fn social_mates(coop: Res<Coop>, loc: Option<Res<Location>>, mates: Option<ResMu
 /// What [`send`] reads of this player besides its place.
 #[derive(bevy::ecs::system::SystemParam)]
 struct Doing<'w> {
+    p2: Option<Res<'w, nvf_play::split_screen::PlayerTwo>>,
     control: Option<Res<'w, nvf_play::control::PlayerControl>>,
     anim: Option<Res<'w, nvf_play::combat::WeaponAnim>>,
     combat: Option<Res<'w, nvf_play::combat::Combat>>,
@@ -2072,8 +2073,10 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
     // The link sends it again only when it changes (and now and then).
     let rt = doing.script.as_deref().and_then(|s| s.rt.as_ref());
     let look = rt.and_then(|rt| rt.game.player.look.as_ref());
-    // The character's own name (the name menu's), for the others to call this player by.
-    let name = rt.and_then(|rt| rt.game.player.name.as_deref()).unwrap_or_default();
+    // The co-op username (the Lobby menu's Username row), for the others to call this player
+    // by and show over its head; split screen's player 2 sends its character's name.
+    let character = rt.and_then(|rt| rt.game.player.name.as_deref()).unwrap_or_default();
+    let name = if doing.p2.is_some() { character } else { coop.name.as_str() };
     link.set_look(encode_look(look, name));
 }
 
