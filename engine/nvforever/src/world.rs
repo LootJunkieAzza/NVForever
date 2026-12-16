@@ -535,18 +535,38 @@ pub fn stream(
     let paced = streamer.settled && !behind_screen;
     despawn_dying_up_to(&mut commands, &mut streamer.dying, &children, if paced { pace.count(DESPAWN_PER_FRAME) } else { DESPAWN_PER_FRAME });
     if let Some(id) = streamer.interior {
-        if streamer.loaded.is_empty() {
-            let t0 = std::time::Instant::now();
-            let s = &mut *streamer;
-            let e = load_cell(&mut commands, &world, CellKey::Interior(id), &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors, s);
-            commands.entity(root).add_child(e);
-            streamer.loaded.insert(INTERIOR_KEY, e);
-            streamer.stats.cells_loaded += 1;
-            streamer.stats.load_ms += t0.elapsed().as_secs_f64() * 1000.0;
-            // The interior is its one cell: in once it is loaded (travellers in it wait
-            // for this, nav.rs).
-            streamer.settled = true;
+        let s = &mut *streamer;
+        let deadline = frame_start + INTERIOR_LOAD_SLICE;
+        s.ahead.interior_deadline = Some(deadline);
+        if s.loaded.is_empty() {
+            let mut spawn = if let Some(mut spawn) = s.spawning.remove(&INTERIOR_KEY) {
+                spawn.frames += 1;
+                spawn
+            } else {
+                if !interior_ready(&world, &mut s.ahead, id, &s.hide, &mut models) {
+                    return;
+                }
+                let tile = terrain.settings.tile;
+                let (entity, refs, origin, start) = begin_cell(
+                    &mut commands, &world, CellKey::Interior(id), None, tile,
+                    &mut models, &mut terrain, &mut water, true, s,
+                );
+                commands.entity(root).add_child(entity);
+                CellSpawn { entity, refs, origin, start, next: 0, ms: 0.0, frames: 1, grass: None }
+            };
+            let (entity, origin) = (spawn.entity, spawn.origin);
+            spawn_until(&spawn.refs, &mut spawn.next, Some(deadline), |r| {
+                spawn_ref(&mut commands, &world, entity, origin, r, &mut models, &mut water, &mut trees, &mut emittance, &mut actors, s);
+            });
+            spawn.ms += frame_start.elapsed().as_secs_f64() * 1000.0;
+            if spawn.next == spawn.refs.len() {
+                finish_cell(&mut commands, s, INTERIOR_KEY, spawn, false);
+                s.ahead.interior = None;
+            } else {
+                s.spawning.insert(INTERIOR_KEY, spawn);
+            }
         }
+        s.settled = interior_settled(s.loaded.get(&INTERIOR_KEY).copied(), s.waiting.iter().map(|actor| actor.cell));
         crate::profile::actor_spawns(streamer.stats.actors.equipment_spawns - before.0, streamer.stats.actors.record_spawns - before.1);
         return;
     }
@@ -1214,6 +1234,19 @@ pub struct ReadAhead {
     /// The last travel's cells, waiting for the read pool behind its screen
     /// ([`travel_pool_cells`]); made anew by each travel.
     travel: StartPrep,
+    interior: Option<InteriorAhead>,
+    /// Shared by reference spawning and waiting actor admission in one interior frame.
+    interior_deadline: Option<std::time::Instant>,
+}
+
+/// [design] Main-thread target for one slice of a covered interior's spawn.
+const INTERIOR_LOAD_SLICE: std::time::Duration = std::time::Duration::from_millis(33);
+
+struct InteriorAhead {
+    started: std::time::Instant,
+    listing: Option<Task<Vec<ReadyKey>>>,
+    pending: Vec<ReadyKey>,
+    reserved: Vec<std::sync::Arc<PreparedModel>>,
 }
 
 /// How the start's cells came in ([`start_pool_prep`]), for the line logged when they are
@@ -1295,6 +1328,12 @@ impl StartPrep {
 }
 
 impl ReadAhead {
+    fn switch_world(&mut self, world: u32) {
+        if self.world != world {
+            *self = Self { world, ..default() };
+        }
+    }
+
     /// The count of the start's cells (`start`) or the last travel's.
     fn screen(&mut self, start: bool) -> &mut StartPrep {
         if start { &mut self.start } else { &mut self.travel }
@@ -1324,6 +1363,36 @@ pub(crate) type ModelFilter = fn(&LoadOrder, &Placement, &BaseObject) -> bool;
 /// The models the loaded cells draw as static models ([`spawn_model`]).
 fn loaded_models(_: &LoadOrder, _: &Placement, base: &BaseObject) -> bool {
     DRAWN.contains(&&base.sig) && !base.is_speedtree()
+}
+
+fn interior_settled(cell: Option<Entity>, mut waiting_cells: impl Iterator<Item = Entity>) -> bool {
+    cell.is_some_and(|loaded| !waiting_cells.any(|cell| cell == loaded))
+}
+
+/// Prepare the interior's models on the same workers as exterior read-ahead.
+fn interior_ready(world: &WorldData, ahead: &mut ReadAhead, id: u32, hide: &[String], models: &mut ModelCtx) -> bool {
+    let Some(cell) = world.index.cells.get(&id) else { return true };
+    let ahead = ahead.interior.get_or_insert_with(|| {
+        let (lo, schema, index, hide, refs) = (world.lo, world.schema, world.index, hide.to_vec(), cell.refs.clone());
+        InteriorAhead {
+            started: std::time::Instant::now(),
+            listing: Some(nvf_assets::read_pool::spawn_at(ReadPriority::NOW, async move {
+                ahead_keys(cell_plan(lo, schema, index, &refs, &hide, None, loaded_models).0)
+            }).0),
+            pending: Vec::new(),
+            reserved: Vec::new(),
+        }
+    });
+    // Use the exterior's existing fallback if the read pool cannot prepare a model in time.
+    if ahead.started.elapsed().as_secs_f64() >= MAX_WAIT_SECS {
+        return true;
+    }
+    if let Some(task) = &mut ahead.listing {
+        let Some(paths) = check_ready(task) else { return false };
+        ahead.listing = None;
+        ahead.pending = paths;
+    }
+    models.reserve_models(&mut ahead.pending, &mut ahead.reserved)
 }
 
 /// Start reading ahead the cells within `ring` steps of `centre` that are not drawn or
@@ -1437,13 +1506,11 @@ fn read_ahead_cells_with(
 ) {
     let AheadArea { centre, inner, ring, near, give_up, start, deadline } = area;
     let late = || deadline.is_some_and(|d| std::time::Instant::now() >= d);
-    if ahead.world != world.world {
-        if give_up {
-            // Another worldspace: no cell read for the last one is wanted any more.
-            models.cache.give_up_keyed(ahead.listed.values().flat_map(|a| &a.models), std::iter::empty::<&ReadyKey>());
-        }
-        *ahead = ReadAhead { world: world.world, ..default() };
+    if ahead.world != world.world && give_up {
+        // Another worldspace: no cell read for the last one is wanted any more.
+        models.cache.give_up_keyed(ahead.listed.values().flat_map(|a| &a.models), std::iter::empty::<&ReadyKey>());
     }
+    ahead.switch_world(world.world);
     let steps = |c: &(i32, i32)| (c.0 - centre.0).abs().max((c.1 - centre.1).abs());
     // A listing dropped before it began never runs (its task's drop gives it up on the read
     // pool, `nvf_assets::read_pool::spawn_at`).
@@ -1688,7 +1755,9 @@ pub fn take_cell_work(
     let unseen = loading.is_some_and(|l| l.unseen_frames());
     let free = !streamer.settled || unseen;
     let started = std::time::Instant::now();
-    let budget = if !free {
+    let budget = if streamer.interior.is_some() && !streamer.settled {
+        Some(INTERIOR_LOAD_SLICE / 4)
+    } else if !free {
         Some(pace.time(TAKE_IN_BUDGET))
     } else if stream_pool_wait() && unseen {
         // Behind a loading screen: bound per-frame asset insertions so draining a large
@@ -1720,6 +1789,30 @@ pub struct LateMeshes {
     waiting: Vec<(Entity, u32)>,
     /// Marks made, for the exit summary.
     marked: u64,
+    /// The upload limit was on at this frame's start ([`respecialize_late_meshes`]).
+    limited: bool,
+    /// Entities given a new mesh in place of their own ([`Self::replaced`]) and watched.
+    replaced: u64,
+}
+
+impl LateMeshes {
+    /// Entity `e` had its `Mesh3d` replaced by a mesh just added (its own entity, not a new
+    /// one: `Added<Mesh3d>` does not see it): while the upload limit is on, it is marked
+    /// changed again over the next frames as a new entity is. Bevy chose its pipeline again
+    /// for the new mesh and skipped it for good if that mesh was not on the GPU yet, so it
+    /// was not drawn at all until something else changed its mesh or material (#8177: the
+    /// shapes of a body cut apart at death, redrawn while the gore's models and textures
+    /// took the frame's upload, vanished with the whole corpse). Whether it is watched.
+    pub fn replaced(&mut self, e: Entity) -> bool {
+        if !self.limited {
+            return false;
+        }
+        if !self.waiting.iter().any(|&(w, at)| w == e && at == self.frame) {
+            self.waiting.push((e, self.frame));
+            self.replaced += 1;
+        }
+        true
+    }
 }
 
 /// Mark the meshes of new entities changed again over the next frames while the upload
@@ -1738,7 +1831,8 @@ pub fn respecialize_late_meshes(
 ) {
     let late = &mut *late;
     late.frame = late.frame.wrapping_add(1);
-    if bytes.is_some_and(|b| b.max_bytes.is_some()) {
+    late.limited = bytes.is_some_and(|b| b.max_bytes.is_some());
+    if late.limited {
         let frame = late.frame;
         late.waiting.extend(meshes.p0().iter().map(|e| (e, frame)));
     }
@@ -1764,8 +1858,8 @@ pub fn report(mut exit: MessageReader<AppExit>, streamer: Res<Streamer>, models:
     }
     let s = &streamer.stats;
     info!(
-        "streaming summary: {} cells loaded ({:.0} ms on the main thread), spread over {} frames; {} waited for their read-ahead, {} drawn before it was done; {} models cached, {} in flight; {} late-mesh marks",
-        s.cells_loaded, s.load_ms, s.spawn_frames, s.cells_waited, s.cells_forced, models.held(), models.in_flight(), late.marked
+        "streaming summary: {} cells loaded ({:.0} ms on the main thread), spread over {} frames; {} waited for their read-ahead, {} drawn before it was done; {} models cached, {} in flight; {} late-mesh marks ({} meshes replaced under the upload limit watched)",
+        s.cells_loaded, s.load_ms, s.spawn_frames, s.cells_waited, s.cells_forced, models.held(), models.in_flight(), late.marked, late.replaced
     );
     // How long the streaming reads waited for a read-pool thread since the last such line
     // (the cell listings, read-ahead and model reads: `read_pool::spawn_at`).
@@ -1779,6 +1873,9 @@ pub fn report(mut exit: MessageReader<AppExit>, streamer: Res<Streamer>, models:
         pool.class_summary()
     );
     info!("{}", nvf_assets::tangents::summary());
+    // The textures whose larger levels the Texture size setting left unread on disk.
+    info!("{}", nvf_assets::texture::ranged_summary());
+    info!("{}", nvf_assets::tangents::actor_summary());
     // Shapes that asked to be blended and are drawn opaque (#3230).
     info!("{}", nvf_assets::nif_spawn::blend_opaque_summary());
     // Unlit shapes without a NiAlphaProperty that are blended all the same (#3443).
@@ -1831,8 +1928,8 @@ pub fn start_pool_prep() -> bool {
 /// read ahead the cells around the camera as [`stream`] would in its first frame: their
 /// lists, landscape and models are prepared on the read pool while the screen's picture
 /// comes up, and [`take_cell_work`] takes the models in, so the cells find them ready
-/// once the hold is let go [design] ([`start_pool_prep`]; not for an interior, which is
-/// one cell drawn whole).
+/// once the hold is let go [design] ([`start_pool_prep`]). Interiors prepare their one
+/// cell's models through the same read pool.
 pub fn read_ahead_under_hold(
     world: Res<WorldData>,
     mut streamer: ResMut<Streamer>,
@@ -1842,15 +1939,20 @@ pub fn read_ahead_under_hold(
     loading: Option<Res<nvf_play::loading::Loading>>,
 ) {
     let held = loading.is_some_and(|l| l.starting() && l.world_held());
-    let (Some(terrain), Ok(cam)) = (terrain, camera.single()) else { return };
-    if !held || streamer.interior.is_some() || !start_pool_prep() {
+    if !held || !start_pool_prep() {
         return;
     }
+    let streamer = &mut *streamer;
+    if let Some(id) = streamer.interior {
+        interior_ready(&world, &mut streamer.ahead, id, &streamer.hide, &mut models);
+        return;
+    }
+    let (Some(terrain), Ok(cam)) = (terrain, camera.single()) else { return };
     let g = bevy_to_game(cam.translation());
     let centre = streamer.arrival.unwrap_or_else(|| cell_of(g.x, g.y));
     let ring = if streamer.settled { streamer.radius + 1 } else { streamer.radius };
     let near = streamer.radius;
-    read_ahead(&world, &mut streamer, centre, (near, ring), terrain.tile, &mut models);
+    read_ahead(&world, streamer, centre, (near, ring), terrain.tile, &mut models);
     let ahead = &mut streamer.ahead;
     let cells = ahead.listing.len() + ahead.listed.len();
     if ahead.start.held == 0 && cells > 0 {
@@ -2075,6 +2177,10 @@ type TravelSlots<'w, 's> = (
     Query<'w, 's, (), Layered>,
 );
 
+/// [`travel`]'s part in the GPU memory budget (#5439, #7877): the budget, the release
+/// sweep's travel trim and the caches' keep limits.
+type TravelMemory<'w> = (Option<ResMut<'w, crate::memory_budget::MemoryBudget>>, Option<ResMut<'w, nvf_assets::release::TravelTrim>>, Option<ResMut<'w, nvf_assets::KeepLimits>>);
+
 /// `nvf_play::Travel` (door teleports): drop the loaded cells, switch between the
 /// worldspace and an interior; streaming reloads around the camera, which the player
 /// systems have moved to the destination. With `--play` this happens behind a loading
@@ -2092,11 +2198,16 @@ pub fn travel(
     args: Res<crate::Args>,
     script: Option<Res<nvf_play::script::ScriptState>>,
     (seamless, slots, current, children, layered): TravelSlots,
-    (budget, mut trim): (Option<Res<crate::memory_budget::MemoryBudget>>, Option<ResMut<nvf_assets::release::TravelTrim>>),
+    (mut budget, mut trim, mut limits): TravelMemory,
     p3b: Option<Res<nvf_play::codemod_p3b::Phase3bBridge>>,
+    mut saved_climate_res: Option<ResMut<ZeroEspClimateBackup>>,
+    mut saved_climate_local: Local<Option<SavedZeroEspClimate>>,
 ) {
     let Some(t) = msgs.read().last().copied() else { return };
     streamer.travels += 1;
+    streamer.ahead.interior = None;
+    streamer.ahead.interior_deadline = None;
+    streamer.waiting.clear();
     streamer.ahead.travelled();
     // [design, #5771] What stays under the root (the player's body) is retagged for its new
     // slot; the cells despawned below are left out of the walk.
@@ -2115,10 +2226,11 @@ pub fn travel(
         commands.entity(sp.entity).despawn();
     }
     despawn_all_dying(&mut commands, &mut streamer.dying);
-    // [design, #5439] With the GPU budget tight, the release sweep (`Last`, this frame:
-    // the despawns above are applied at the end of `Update`) drops what the place left
-    // alone used, behind the loading screen.
-    crate::memory_budget::ask_travel_trim(budget.as_deref(), trim.as_deref_mut());
+    // [design, #5439, #7877] When the load's peak would come near the GPU budget, the
+    // caches are pressed and the release sweep (`Last`, this frame: the despawns above are
+    // applied at the end of `Update`) drops what the place left alone used, behind the
+    // loading screen, before the place entered loads; the load is then watched.
+    crate::memory_budget::at_travel(budget.as_deref_mut(), trim.as_deref_mut(), limits.as_deref_mut());
     // The destination appears at once, as after a loading screen.
     streamer.fades.clear();
     streamer.settled = false;
@@ -2129,8 +2241,54 @@ pub fn travel(
         effective_cell_lighting(&world, game, id)
             .or_else(|| p3b.as_deref().and_then(|b| crate::codemod_world_builder::zero_esp_cell_lighting(b, id)))
     }));
+    let backup = saved_climate_res
+        .as_deref_mut()
+        .map_or(&mut *saved_climate_local, |r| &mut r.0);
+    sync_zero_esp_cell_climate(&world, &mut sky, p3b.as_deref(), t.interior, backup);
     sky.interior_grade = t.interior.and_then(|id| crate::sky::SkyState::cell_grade(world.lo, world.schema, id));
     lod.set_enabled(&mut commands, t.interior.is_none() && !args.no_lod);
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SavedZeroEspClimate {
+    pub(crate) world: u32,
+    pub(crate) climate: fnv_world::sky::Climate,
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct ZeroEspClimateBackup(pub(crate) Option<SavedZeroEspClimate>);
+
+fn sync_zero_esp_cell_climate(
+    world: &WorldData,
+    sky: &mut crate::sky::SkyState,
+    p3b: Option<&nvf_play::codemod_p3b::Phase3bBridge>,
+    interior: Option<u32>,
+    saved_climate: &mut Option<SavedZeroEspClimate>,
+) {
+    let target_climate_id = interior.and_then(|id| p3b.and_then(|b| b.environment_of(id).climate));
+    if let Some(clim_id) = target_climate_id {
+        if let Some(clim) = fnv_world::sky::climate(world.lo, world.schema, clim_id) {
+            if saved_climate.is_none() {
+                *saved_climate = Some(SavedZeroEspClimate {
+                    world: world.world,
+                    climate: sky.climate.clone(),
+                });
+            }
+            if sky.climate != clim {
+                sky.climate = clim;
+                sky.refresh();
+            }
+            return;
+        }
+    }
+    if let Some(orig) = saved_climate.take() {
+        // Only restore the entry climate when returning to the same worldspace;
+        // leaving a Code Mod interior for another exterior worldspace drops the old backup.
+        if orig.world == world.world {
+            sky.climate = orig.climate;
+            sky.refresh();
+        }
+    }
 }
 
 /// The actual cell-lighting reader shared by startup/travel and authored
@@ -2142,7 +2300,7 @@ pub(crate) fn effective_cell_lighting(world: &WorldData, game: Option<&fnv_game:
     }
 }
 
-type CellLightingKey = (Option<u32>, Option<(u64, u64)>);
+type CellLightingKey = (Option<u32>, Option<(u64, u64)>, Option<u64>);
 
 /// Reapply interior cell lighting on travel or a seamless crossing (#5771), runtime
 /// availability/replacement changes, or live session lighting edits (`Game::lighting_token`
@@ -2159,10 +2317,13 @@ pub fn cell_lighting(
     script: Option<Res<nvf_play::script::ScriptState>>,
     p3b: Option<Res<nvf_play::codemod_p3b::Phase3bBridge>>,
     mut sky: ResMut<crate::sky::SkyState>,
+    mut saved_climate_res: Option<ResMut<ZeroEspClimateBackup>>,
+    mut saved_climate_local: Local<Option<SavedZeroEspClimate>>,
     mut seen: Local<Option<CellLightingKey>>,
 ) {
     let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
-    let key = (streamer.interior, game.map(fnv_game::Game::lighting_token));
+    let p3b_gen = p3b.as_deref().map(|b| b.snapshot_interiors().0);
+    let key = (streamer.interior, game.map(fnv_game::Game::lighting_token), p3b_gen);
     let swapped = swaps.is_some_and(|mut s| s.read().count() > 0);
     let travelled = travels.read().count() > 0 || swapped;
     if *seen == Some(key) && !travelled {
@@ -2176,6 +2337,10 @@ pub fn cell_lighting(
     if sky.interior != light {
         sky.set_interior(light);
     }
+    let backup = saved_climate_res
+        .as_deref_mut()
+        .map_or(&mut *saved_climate_local, |r| &mut r.0);
+    sync_zero_esp_cell_climate(&world, &mut sky, p3b.as_deref(), streamer.interior, backup);
 }
 
 /// Resolve the active exterior worldspace's base image-space FormID (`WRLD INAM`):
@@ -2573,31 +2738,6 @@ pub fn ref_affine(p: &Placement) -> Affine3A {
 /// Resources shared by a cell's actor spawns, including readiness refreshes.
 type ActorDraw<'a, 'w> = (&'a crate::actors::ActorWorld, &'a mut ActorParts, Option<&'a fnv_sim::World<'w>>, &'a mut crate::readahead::ReadAhead);
 
-/// Load a cell whole in one go: [`begin_cell`], then every reference ([`spawn_ref`]).
-#[allow(clippy::too_many_arguments)]
-fn load_cell(
-    commands: &mut Commands,
-    world: &WorldData,
-    key: CellKey,
-    models: &mut ModelCtx,
-    terrain: &mut TerrainMaterials,
-    water: &mut WaterCtx,
-    trees: &mut crate::tree::TreeCtx,
-    grass: &mut crate::grass::GrassCtx,
-    emittance: &mut crate::emittance::EmittanceState,
-    actors: &mut Option<ActorDraw<'_, '_>>,
-    streamer: &mut Streamer,
-) -> Entity {
-    let tile = terrain.settings.tile;
-    let (cell_e, refs, origin, start) = begin_cell(commands, world, key, None, tile, models, terrain, water, false, streamer);
-    let mut sp = CellSpawn { entity: cell_e, refs, next: 0, origin, ms: 0.0, frames: 1, start, grass: None };
-    sp.start(commands, world, models, terrain, grass, false, || false);
-    for r in sp.refs {
-        spawn_ref(commands, world, cell_e, origin, r, models, water, trees, emittance, actors, streamer);
-    }
-    cell_e
-}
-
 /// Spawn a cell's entity with its water and begin its landscape (from `prep`, read ahead,
 /// or read here); returns it with the references to spawn into it, its origin (game space)
 /// and what is left of its start: the terrain's quadrants and the grass ([`CellStart`]).
@@ -2761,9 +2901,9 @@ fn spawn_ref(
     streamer: &mut Streamer,
 ) {
     // Once the start's cells are in, an actor whose parts are not read yet is drawn when
-    // they are (`draw_waiting_actors`); before, behind the loading screen, at once.
+    // they are (`draw_waiting_actors`). Covered interiors also queue unfinished actors.
     streamer.stats.reference_attempts += 1;
-    let waits = streamer.settled;
+    let waits = streamer.settled || streamer.ahead.interior_deadline.is_some();
     let override_model = streamer.model_overrides.get(&r).cloned();
     let (hide, light_scale, managed, stats, waiting) = (&streamer.hide, streamer.light_scale, &streamer.managed, &mut streamer.stats, &mut streamer.waiting);
     let manage_actors = streamer.manage_actors;
@@ -3075,7 +3215,7 @@ pub fn spawn_model(
             commands.entity(root).insert(crate::swing_traps::TrapRig { form_id: r, path: path.clone(), nodes: nodes.clone() });
         }
         if wreck {
-            commands.entity(root).insert(crate::wrecks::WreckRig { form_id: r, path: path.clone(), nodes: nodes.clone() });
+            commands.entity(root).insert(crate::wrecks::WreckRig { form_id: r, path: path.clone(), nodes: nodes.clone(), kind: crate::wrecks::LooseKind::Destroyed });
         }
         if !rig.groups.is_empty() {
             commands.entity(root).insert(crate::object_anims::GroupRig::new(r, model.clone(), &path, nodes.clone()));
@@ -3424,17 +3564,37 @@ pub fn draw_waiting_actors(
     }
     let Some(aw) = actor_world.as_deref() else { return };
     let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
-    for s in std::iter::once(&mut *streamer).chain(staged.as_deref_mut().map(|s| &mut s.0)) {
+    for (is_primary, s) in std::iter::once((true, &mut *streamer)).chain(staged.as_deref_mut().map(|s| (false, &mut s.0))) {
         let before = (s.stats.actors.equipment_spawns, s.stats.actors.record_spawns);
-        for w in std::mem::take(&mut s.waiting) {
+        let deadline = if is_primary && s.interior.is_some() {
+            let Some(deadline) = s.ahead.interior_deadline.take() else { continue };
+            Some(deadline)
+        } else {
+            None
+        };
+        let mut candidates = std::mem::take(&mut s.waiting).into_iter();
+        let mut admitted = false;
+        while let Some(w) = candidates.next() {
+            // Even an exhausted reference slice must admit the first ready actor.
+            if admitted && deadline.is_some_and(|until| std::time::Instant::now() >= until) {
+                s.waiting.push(w);
+                s.waiting.extend(candidates);
+                break;
+            }
             if !s.loaded.values().any(|&e| e == w.cell) {
+                if s.interior.is_some() && s.spawning.get(&INTERIOR_KEY).is_some_and(|spawn| spawn.entity == w.cell) {
+                    s.waiting.push(w);
+                }
                 continue;
             }
             if !crate::readahead::ready_to_draw(aw, sim.as_deref().map(|s| &s.world), &mut ctx, &mut ahead, w.reference, w.base, w.creature) {
                 s.waiting.push(w);
                 continue;
             }
-            spawn_or_wait(&mut commands, w, aw, sim.as_deref().map(|s| &s.world), &mut ahead, &mut ctx, None, &mut s.stats.actors);
+            admitted |= spawn_or_wait(&mut commands, w, aw, sim.as_deref().map(|s| &s.world), &mut ahead, &mut ctx, None, &mut s.stats.actors);
+        }
+        if is_primary && s.interior.is_some() {
+            s.settled = interior_settled(s.loaded.get(&INTERIOR_KEY).copied(), s.waiting.iter().map(|actor| actor.cell));
         }
         crate::profile::actor_spawns(s.stats.actors.equipment_spawns - before.0, s.stats.actors.record_spawns - before.1);
     }
@@ -3588,6 +3748,133 @@ fn is_marker(path: &str) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn covered_interior_admits_one_ready_actor_even_when_its_reference_slice_is_spent() {
+        use bevy::ecs::system::RunSystemOnce;
+        use crate::outfits::tests::{asset_fixture, empty_world_data, OTHER};
+        use nvf_play::loading::Loading;
+
+        let (mut app, _files) = asset_fixture();
+        app.world_mut().resource_mut::<crate::actors::ActorWorld>().pose = crate::actors::ActorPose::Bind;
+        app.insert_resource(empty_world_data())
+            .insert_resource(crate::terrain::TerrainSettings { tile: 256.0 })
+            .insert_resource(crate::grass::GrassConfig {
+                enabled: false, fade_start: 0.0, fade_range: 0.0, light: (1.0, 1.0), generate: default(),
+            })
+            .insert_resource(Loading::starting_for_test(false))
+            .init_resource::<crate::terrain::TerrainCache>()
+            .init_resource::<Assets<crate::terrain::TerrainMaterial>>()
+            .init_resource::<crate::water::WaterCache>()
+            .init_resource::<Assets<crate::water::WaterMaterial>>()
+            .init_resource::<Assets<bevy::render::storage::ShaderBuffer>>()
+            .init_resource::<crate::tree::TreeCache>()
+            .init_resource::<Assets<crate::tree::LeafMaterial>>()
+            .init_resource::<Assets<crate::tree::BarkMaterial>>()
+            .init_resource::<crate::grass::GrassCache>()
+            .init_resource::<Assets<crate::grass::GrassMaterial>>()
+            .init_resource::<Assets<crate::grass::GrassInstancedMaterial>>()
+            .init_resource::<crate::grass::GrassBuffers>()
+            .init_resource::<crate::grass::GrassPath>()
+            .init_resource::<crate::grass::GrassBurn>()
+            .init_resource::<crate::emittance::EmittanceState>()
+            .init_resource::<crate::readahead::ReadAhead>()
+            .init_resource::<crate::stream_pace::StreamPace>()
+            .init_resource::<crate::pipeline_gate::PipelineGate>()
+            .init_resource::<nvf_play::seamless::RenderWait>()
+            .init_resource::<Time>();
+
+        let w = app.world_mut();
+        w.spawn(WorldRoot);
+        w.spawn((Camera3d::default(), crate::fly::FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }));
+        let cell = w.spawn_empty().id();
+        let mut streamer = crate::sky::cartographer_live_tests::test_streamer(Some(1));
+        streamer.settled = false;
+        streamer.spawning.insert(INTERIOR_KEY, CellSpawn {
+            entity: cell, refs: Vec::new(), next: 0, origin: Vec3::ZERO,
+            ms: 0.0, frames: 1, start: None, grass: None,
+        });
+        let references = [0x101, 0x102, 0x103];
+        streamer.waiting = references.into_iter().map(|reference| WaitingActor {
+            cell, rt: Affine3A::IDENTITY, at: Vec3::ZERO, reference,
+            base: OTHER.0, creature: false, hidden: false,
+        }).collect();
+        w.insert_resource(streamer);
+
+        // Set the read-ahead system's covered-frame policy, as on a preceding update.
+        w.run_system_once(crate::readahead::read_ahead).unwrap();
+        // Prepare the actual readiness plan, including parts that a bind-pose draw
+        // would skip. Verify that these actors could all be admitted this frame.
+        w.run_system_once(move |aw: Res<crate::actors::ActorWorld>, mut ahead: ResMut<crate::readahead::ReadAhead>, mut parts: ResMut<ActorParts>, mut models: ModelCtx| {
+            let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
+            for reference in references {
+                let plan = crate::readahead::actor_plan(&aw, None, reference, OTHER.0, false).unwrap();
+                assert!(ctx.skeleton(&plan.skeleton).is_some());
+                for part in &plan.parts {
+                    let _ = ctx.part(part);
+                }
+                assert!(crate::readahead::ready_to_draw(&aw, None, &mut ctx, &mut ahead, reference, OTHER.0, false));
+            }
+        }).unwrap();
+        w.run_system_once(stream).unwrap();
+        assert_eq!(w.resource::<Streamer>().loaded[&INTERIOR_KEY], cell);
+        // Deterministically consume the rest of the shared slice before actor work.
+        w.resource_mut::<Streamer>().ahead.interior_deadline = Some(std::time::Instant::now());
+        w.run_system_once(draw_waiting_actors).unwrap();
+        w.run_system_once(loading_gate).unwrap();
+        assert_eq!(w.resource::<Streamer>().waiting.iter().map(|a| a.reference).collect::<Vec<_>>(), references[1..]);
+        assert_eq!(w.resource::<Streamer>().stats.actors.record_spawns, 1);
+        assert!(w.resource::<Loading>().starting() && w.resource::<Loading>().render_busy);
+
+        for admitted in 2..=references.len() {
+            w.run_system_once(stream).unwrap();
+            w.resource_mut::<Streamer>().ahead.interior_deadline = Some(std::time::Instant::now());
+            w.run_system_once(draw_waiting_actors).unwrap();
+            w.run_system_once(loading_gate).unwrap();
+            assert_eq!(w.resource::<Streamer>().stats.actors.record_spawns, admitted);
+        }
+        let streamer = w.resource::<Streamer>();
+        assert!(streamer.waiting.is_empty() && streamer.settled);
+        assert_eq!(streamer.stats.actors.record_spawns, references.len());
+        assert!(!w.resource::<Loading>().render_busy);
+    }
+
+    #[test]
+    fn interior_cover_waits_for_the_loaded_cell_and_its_actors() {
+        let mut world = World::new();
+        let current = world.spawn_empty().id();
+        let previous = world.spawn_empty().id();
+        assert!(!interior_settled(None, std::iter::empty()));
+        assert!(!interior_settled(Some(current), [previous, current].into_iter()));
+        assert!(interior_settled(Some(current), std::iter::once(previous)));
+    }
+
+    #[test]
+    fn same_grid_read_ahead_is_invalidated_on_world_switch() {
+        let grid = (-1, -6);
+        let mut ahead = ReadAhead { world: 1, ..Default::default() };
+        ahead.listed.insert(grid, CellAhead { models: Vec::new(), terrain: None, ready: true, warm: None });
+        ahead.waiting.insert(grid, 1.0);
+        ahead.switch_world(1);
+        assert!(ahead.listed.contains_key(&grid));
+        ahead.switch_world(2);
+        assert_eq!(ahead.world, 2);
+        assert!(ahead.listed.is_empty());
+        assert!(ahead.waiting.is_empty());
+    }
+
+    #[test]
+    fn an_expired_spawn_slice_leaves_references_for_the_next_frame() {
+        let mut next = 1;
+        let refs = [7, 8, 9];
+        let mut drawn = Vec::new();
+        spawn_until(&refs, &mut next, Some(std::time::Instant::now()), |r| drawn.push(r));
+        assert_eq!(next, 1);
+        assert!(drawn.is_empty());
+        spawn_until(&refs, &mut next, None, |r| drawn.push(r));
+        assert_eq!(next, refs.len());
+        assert_eq!(drawn, [8, 9]);
+    }
+
     use super::*;
 
     /// #7331: a screen still compiling restarts its pipeline cap whenever a pipeline is made
@@ -4502,5 +4789,195 @@ mod late_mesh_tests {
         let late = app.world().resource::<LateMeshes>();
         assert!(late.waiting.iter().any(|&(waiting, _)| waiting == entity));
         assert_eq!(late.marked, 1);
+    }
+
+    /// Frames after which `e`'s `Mesh3d` was last marked changed, by a system that runs
+    /// after `respecialize_late_meshes` and reads `Changed<Mesh3d>`.
+    #[derive(Resource, Default)]
+    struct Seen(Vec<u32>);
+
+    fn seen(mut seen: ResMut<Seen>, late: Res<LateMeshes>, changed: Query<(), Changed<Mesh3d>>) {
+        if !changed.is_empty() {
+            seen.0.push(late.frame);
+        }
+    }
+
+    fn app(limit: Option<usize>) -> App {
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_resource::<LateMeshes>()
+            .init_resource::<Seen>()
+            .insert_resource(bevy::render::render_asset::RenderAssetBytesPerFrame { max_bytes: limit })
+            .add_systems(PreUpdate, respecialize_late_meshes)
+            .add_systems(Update, seen);
+        app
+    }
+
+    /// #8177: an entity whose mesh another system replaced (a body cut apart at death,
+    /// `dismember::apply_skins`) is not new, so `Added<Mesh3d>` misses it; watched with
+    /// `LateMeshes::replaced`, it is marked changed again as a new one is, so Bevy chooses
+    /// its pipeline again once the new mesh is on the GPU.
+    #[test]
+    fn a_mesh_replaced_under_the_upload_limit_is_marked_again() {
+        let mut app = app(Some(24 << 20));
+        let first = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
+        let e = app.world_mut().spawn(Mesh3d(first)).id();
+        // Past the new entity's own marks.
+        for _ in 0..(2 * LATE_MESH_FRAMES[LATE_MESH_FRAMES.len() - 1]) {
+            app.update();
+        }
+        assert!(app.world().resource::<LateMeshes>().waiting.is_empty());
+        app.world_mut().resource_mut::<Seen>().0.clear();
+
+        // The mesh replaced in Update, as dismember does it, and watched.
+        let cut = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::new(2.0, 1.0, 1.0)));
+        app.world_mut().get_mut::<Mesh3d>(e).unwrap().0 = cut;
+        let at = app.world().resource::<LateMeshes>().frame;
+        assert!(app.world_mut().resource_mut::<LateMeshes>().replaced(e));
+        assert!(app.world_mut().resource_mut::<LateMeshes>().replaced(e), "twice in a frame: watched once");
+        for _ in 0..LATE_MESH_FRAMES[2] {
+            app.update();
+        }
+        let late = app.world().resource::<LateMeshes>();
+        assert_eq!(late.replaced, 1);
+        let marks: Vec<u32> = app.world().resource::<Seen>().0.iter().map(|f| f - at).collect();
+        // The replacement itself (seen the next frame), then the marks at the ages a new
+        // entity gets them.
+        let want: Vec<u32> = std::iter::once(1).chain(LATE_MESH_FRAMES[..3].iter().copied()).collect();
+        assert_eq!(marks, want, "marked again at the same ages as a new entity");
+    }
+
+    /// Without the upload limit (behind a loading screen) every mesh is sent the frame it
+    /// is added: nothing is watched.
+    #[test]
+    fn without_the_upload_limit_a_replaced_mesh_is_not_watched() {
+        let mut app = app(None);
+        let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
+        let e = app.world_mut().spawn(Mesh3d(mesh)).id();
+        app.update();
+        assert!(!app.world_mut().resource_mut::<LateMeshes>().replaced(e));
+        assert!(app.world().resource::<LateMeshes>().waiting.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod zero_esp_climate_tests {
+    use super::*;
+    use crate::authored_test_records::{record, sub, tes4, top, z};
+    use nvf_play::codemod_p3b::{EnvironmentKind, EnvironmentSpec, Phase3bBridge};
+    use nvf_play::codemods::host_api::owned_handles::HandleToken;
+    use nvf_play::codemods::host_api::phase2b1::Rgba;
+    use nvf_play::codemods::host_api::phase3b::{
+        InteriorCellSpec, Phase3bAction, Phase3bCommand, Phase3bHost, SpawnPoint,
+    };
+    use nvf_play::codemods::host_api::modifiers::{
+        InstanceGeneration, OwnerScope, SessionEpoch, TierKind,
+    };
+
+    #[test]
+    fn zero_esp_climate_backup_restores_same_worldspace_and_clears_on_different_worldspace() {
+        const WRLD_A: u32 = 0x0010_0001;
+        const WRLD_B: u32 = 0x0010_0002;
+        const CLMT_MOD: u32 = 0x0010_0010;
+        const CLMT_A: u32 = 0x0010_0011;
+        const CLMT_B: u32 = 0x0010_0012;
+
+        let tnam = |sr_b: u8, sr_e: u8, ss_b: u8, ss_e: u8| vec![sr_b, sr_e, ss_b, ss_e, 24, 5];
+        let clmts = [
+            record(b"CLMT", 0, CLMT_MOD, &[sub(b"EDID", z("ModClmt")), sub(b"TNAM", tnam(30, 36, 108, 114))]),
+            record(b"CLMT", 0, CLMT_A, &[sub(b"EDID", z("WorldAClmt")), sub(b"TNAM", tnam(36, 42, 114, 120))]),
+            record(b"CLMT", 0, CLMT_B, &[sub(b"EDID", z("WorldBClmt")), sub(b"TNAM", tnam(42, 48, 120, 126))]),
+        ]
+        .concat();
+        let bytes = [tes4(), top(b"CLMT", &clmts)].concat();
+        let plugins = Box::leak(
+            vec![fnv_esm::Plugin::parse(&bytes, "ZeroEspClimate.esm".into()).unwrap()]
+                .into_boxed_slice(),
+        );
+        let lo = Box::leak(Box::new(fnv_esm::LoadOrder::new(plugins).unwrap()));
+        let schema = Box::leak(Box::new(
+            fnv_esm::Schema::load_dir(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/fnv"),
+            )
+            .unwrap(),
+        ));
+        let mut world = WorldData {
+            world: WRLD_A,
+            lo,
+            schema,
+            ..crate::outfits::tests::empty_world_data()
+        };
+
+        let clmt_mod = fnv_world::sky::climate(lo, schema, CLMT_MOD).unwrap();
+        let clmt_a = fnv_world::sky::climate(lo, schema, CLMT_A).unwrap();
+        let clmt_b = fnv_world::sky::climate(lo, schema, CLMT_B).unwrap();
+
+        let bridge = Phase3bBridge::new();
+        let owner = OwnerScope::new(
+            SessionEpoch(1),
+            "mod.climate",
+            InstanceGeneration(1),
+            TierKind::Gameplay,
+        );
+        let tok = HandleToken::new(1).unwrap();
+        bridge.apply_actions(&[Phase3bAction::Command {
+            owner: owner.clone(),
+            command: Phase3bCommand::DefineInteriorCell {
+                token: tok,
+                spec: InteriorCellSpec {
+                    cell_key: "clmt_int".into(),
+                    name: "clmt_int".into(),
+                    bounds_min: [-512.0, -512.0, -64.0],
+                    bounds_max: [512.0, 512.0, 512.0],
+                    ambient_color: Rgba { r: 0.2, g: 0.2, b: 0.2, a: 1.0 },
+                    ambient_intensity: 0.5,
+                    fog_color: Rgba { r: 0.1, g: 0.1, b: 0.1, a: 1.0 },
+                    fog_near: 10.0,
+                    fog_far: 200.0,
+                    ambient_audio: None,
+                    default_spawn: SpawnPoint { pos: [0.0, 0.0, 10.0], yaw: 0.0 },
+                    shell_asset: None,
+                    allow_fast_travel: false,
+                },
+            },
+        }]);
+        bridge
+            .set_cell_environment(
+                &owner,
+                tok,
+                EnvironmentSpec {
+                    kind: EnvironmentKind::Exterior,
+                    climate: Some(CLMT_MOD),
+                },
+            )
+            .unwrap();
+        let cell_id = bridge.snapshot_interiors().1[0].form_id;
+
+        let mut sky = crate::sky::authored_session_sky();
+        sky.climate = clmt_a.clone();
+        let mut backup = ZeroEspClimateBackup::default();
+
+        // Enter Code Mod interior from WRLD_A: saves (WRLD_A, CLMT_A) and applies CLMT_MOD.
+        sync_zero_esp_cell_climate(&world, &mut sky, Some(&bridge), Some(cell_id), &mut backup.0);
+        assert_eq!(sky.climate, clmt_mod);
+        assert_eq!(backup.0.as_ref().map(|b| b.world), Some(WRLD_A));
+
+        // Return to the same exterior worldspace (WRLD_A): restores CLMT_A and clears backup.
+        sync_zero_esp_cell_climate(&world, &mut sky, Some(&bridge), None, &mut backup.0);
+        assert_eq!(sky.climate, clmt_a);
+        assert!(backup.0.is_none());
+
+        // Re-enter from WRLD_A, then switch worldspace to WRLD_B (simulating worldspace::switch
+        // before world::travel) and leave to WRLD_B exterior: backup clears without restoring CLMT_A.
+        sync_zero_esp_cell_climate(&world, &mut sky, Some(&bridge), Some(cell_id), &mut backup.0);
+        assert_eq!(sky.climate, clmt_mod);
+        assert_eq!(backup.0.as_ref().map(|b| b.world), Some(WRLD_A));
+
+        world.set_world(WRLD_B);
+        sky.climate = clmt_b.clone();
+        sync_zero_esp_cell_climate(&world, &mut sky, Some(&bridge), None, &mut backup.0);
+        assert_eq!(sky.climate, clmt_b);
+        assert!(backup.0.is_none());
     }
 }
