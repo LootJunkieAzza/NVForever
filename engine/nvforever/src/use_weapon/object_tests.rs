@@ -522,7 +522,7 @@ fn a_packages_named_grenade_is_taken_up_before_it_is_thrown() {
     let mut use_ = WeaponUse::of_script(Some(GRENADE), None, TARGET, 1, false, false, true, true, None);
     (use_.source, use_.in_place) = (Source::Package(FormId(0x809)), true);
     world.resource_mut::<ScriptState>().rt.as_mut().unwrap().game.give_weapon_use(SHOOTER, use_);
-    let equipped = |world: &mut bevy::prelude::World| world.resource_mut::<SimState>().world.equipment(SHOOTER).unwrap();
+    let equipped = |world: &mut bevy::prelude::World| world.resource_mut::<SimState>().world.get(SHOOTER).unwrap().inventory.as_ref().unwrap().equipped();
 
     // Its equipment changes at once; the rifle is still on its body for ten frames.
     for _ in 0..10 {

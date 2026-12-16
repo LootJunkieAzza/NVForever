@@ -483,7 +483,8 @@ pub(crate) fn shoot(
     muzzles: Query<(&Muzzle, &GlobalTransform)>,
     (mut fire, mut strike, mut anims): (MessageWriter<ActorFire>, MessageWriter<ActorStrike>, MessageWriter<PlayAttack>),
     mut times: ResMut<AttackTimes>,
-    (blocks, phys, mut fighters): (Option<Res<ActorBlocks>>, Option<Res<PhysState>>, Option<ResMut<Fighters>>),
+    (blocks, phys): (Option<Res<ActorBlocks>>, Option<Res<PhysState>>),
+    mut fighters: Option<ResMut<Fighters>>,
     (bones, staged, door): (Query<&GlobalTransform>, crate::world::StagedHold, Option<Res<nvf_play::seamless::Staged>>),
 ) {
     let dt = time.delta_secs();
