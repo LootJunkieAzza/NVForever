@@ -13,7 +13,7 @@ use fnv_game::GameData;
 use fnv_script::FunctionTable;
 use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
 use serde_json::Value as Json;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The Tops greeter (VTopsGreeter1REF), her frisking trigger (REFR 0x001287E8, SCPT
 /// 0x001287E2: activated by her, `player.RemoveAllTypedItems TopsWeaponLockerREF 1 0 40`;
@@ -23,18 +23,6 @@ use std::path::{Path, PathBuf};
 const GREETER: FormId = FormId(0x0012_8594);
 const FRISK: FormId = FormId(0x0012_87E8);
 const LOCKER: FormId = FormId(0x0012_7D84);
-
-fn data_dir() -> Option<PathBuf> {
-    let Some(dir) = std::env::var_os("FNVLAB_DATA_DIR").map(PathBuf::from) else {
-        eprintln!("skipped: FNVLAB_DATA_DIR is not set (no game data)");
-        return None;
-    };
-    if !dir.join("FalloutNV.esm").is_file() {
-        eprintln!("skipped: FalloutNV.esm is not in {}", dir.display());
-        return None;
-    }
-    Some(dir)
-}
 
 struct Loaded {
     data: GameData,
@@ -73,7 +61,7 @@ fn count(g: &mut Game, who: FormId, item: FormId) -> i32 {
 
 #[test]
 fn a_guest_checked_by_its_own_line_gets_its_weapons_back_once_at_the_way_out() {
-    let Some(dir) = data_dir() else { return };
+    let Some(dir) = nvf_test_data::data_dir() else { return };
     let l = load(&dir);
     let mut g = guest(&l);
     let pistol = l.data.edids["weapnv9mmpistol"];
