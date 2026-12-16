@@ -406,7 +406,11 @@ pub struct MessageMenuPlugin;
 
 impl Plugin for MessageMenuPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<MessagePanel>().add_systems(Update, (point, draw).chain().in_set(crate::PlaySet::Ui).in_set(DrawBox));
+        // The wheel scrolls a long list (`point`); the input plugin adds the same messages
+        // (adding them twice is a no-op), an app without it (a test) gets none.
+        app.init_resource::<MessagePanel>()
+            .add_message::<bevy::input::mouse::MouseWheel>()
+            .add_systems(Update, (point, draw).chain().in_set(crate::PlaySet::Ui).in_set(DrawBox));
     }
 }
 
