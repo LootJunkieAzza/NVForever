@@ -7,9 +7,9 @@ struct Globals {
     /// Frame count since the start of the app.
     /// It wraps to zero when it reaches the maximum value of a u32.
     frame_count: u32,
-    @if(NVF_RTGI_VOLUME && !NVF_RTGI_SURFACE_WEATHER && SIXTEEN_BYTE_ALIGNMENT)
+    @if(!NVF_SURFACE_WEATHER && SIXTEEN_BYTE_ALIGNMENT)
     _webgl2_padding: f32,
-    @if(!NVF_RTGI_VOLUME || NVF_RTGI_SURFACE_WEATHER)
+    @if(NVF_SURFACE_WEATHER)
     // NVForever surface wetness and rain, packed as two UNORM16 values.
     surface_weather: u32
 };

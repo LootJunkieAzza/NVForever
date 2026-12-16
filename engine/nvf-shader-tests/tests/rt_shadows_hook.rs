@@ -78,9 +78,10 @@ fn wet_ground_is_available_outside_faithful_bounce() {
     let mut compiler = Compiler::with_rt_shadows_hook();
     for shader in [NIF, "nvforever/terrain.wesl"] {
         for (defs, wet) in [
-            (&[][..], true),
+            (&[][..], false),
+            (&["NVF_SURFACE_WEATHER"][..], true),
             (&["NVF_RTGI_VOLUME"][..], false),
-            (&["NVF_RTGI_VOLUME", "NVF_RTGI_SURFACE_WEATHER"][..], true),
+            (&["NVF_RTGI_VOLUME", "NVF_SURFACE_WEATHER"][..], true),
         ] {
             let compiled = compiler.compile(shader, defs);
             assert_eq!(compiled.wgsl.contains("surface_weather"), wet, "{shader} {defs:?}");

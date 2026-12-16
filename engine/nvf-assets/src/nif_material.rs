@@ -614,7 +614,7 @@ pub const RTGI_VOLUME_DEF: &str = "NVF_RTGI_VOLUME";
 
 // [design] Faithful keeps the original global layout and composed shader.
 // The other looks can use wet ground even without the contact-ray pass.
-const RTGI_WEATHER_DEF: &str = "NVF_RTGI_SURFACE_WEATHER";
+const SURFACE_WEATHER_DEF: &str = "NVF_SURFACE_WEATHER";
 static RTGI_WEATHER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 /// Fix the bounce look before specializing NIF or landscape pipelines.
@@ -622,10 +622,18 @@ pub fn set_rtgi_surface_weather(enabled: bool) {
     let _ = RTGI_WEATHER.set(enabled);
 }
 
-fn push_rtgi_defs(defs: &mut Vec<ShaderDefVal>) {
-    defs.push(RTGI_VOLUME_DEF.into());
-    if RTGI_WEATHER.get() == Some(&true) {
-        defs.push(RTGI_WEATHER_DEF.into());
+/// Select wet ground independently after the material has chosen its bounce path.
+pub fn surface_weather_opt_in(descriptor: &mut RenderPipelineDescriptor) {
+    if descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
+        return;
+    }
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        let defs = &mut fragment.shader_defs;
+        if (!defs.contains(&RTGI_VOLUME_DEF.into()) || RTGI_WEATHER.get() == Some(&true))
+            && !defs.contains(&SURFACE_WEATHER_DEF.into())
+        {
+            defs.push(SURFACE_WEATHER_DEF.into());
+        }
     }
 }
 
@@ -650,7 +658,7 @@ fn rtgi_volume_opt_in(descriptor: &mut RenderPipelineDescriptor, surface: &NifSu
         return;
     }
     if let Some(fragment) = descriptor.fragment.as_mut() {
-        push_rtgi_defs(&mut fragment.shader_defs);
+        fragment.shader_defs.push(RTGI_VOLUME_DEF.into());
     }
 }
 
@@ -685,7 +693,7 @@ pub fn rtgi_ground_opt_in(descriptor: &mut RenderPipelineDescriptor, mesh_key: M
         return;
     }
     if let Some(fragment) = descriptor.fragment.as_mut() {
-        push_rtgi_defs(&mut fragment.shader_defs);
+        fragment.shader_defs.push(RTGI_VOLUME_DEF.into());
     }
 }
 
@@ -882,7 +890,7 @@ fn blended_discard(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipe
 /// partly the landscape's: nif_surface_blend.rs).
 pub(crate) fn rtgi_volume_opt_out(descriptor: &mut RenderPipelineDescriptor) {
     if let Some(fragment) = descriptor.fragment.as_mut() {
-        fragment.shader_defs.retain(|d| *d != ShaderDefVal::from(RTGI_VOLUME_DEF) && *d != ShaderDefVal::from(RTGI_WEATHER_DEF));
+        fragment.shader_defs.retain(|d| *d != ShaderDefVal::from(RTGI_VOLUME_DEF));
     }
 }
 
@@ -1389,6 +1397,7 @@ impl MaterialExtension for NifSurface {
         // draws out of the depth prepass.
         apply_ambient_occlusion_policy(descriptor, &key.bind_group_data, key.mesh_key);
         rtgi_volume_opt_in(descriptor, &key.bind_group_data, key.mesh_key);
+        surface_weather_opt_in(descriptor);
         rt_effects_opt_in(descriptor, &key.bind_group_data, key.mesh_key);
         if key.bind_group_data.refract {
             refraction_pipeline(descriptor);
@@ -2218,6 +2227,23 @@ mod tests {
 
     /// #3009: the bounce light's def goes to the fragment of a main-pass pipeline that reads the
     /// volume, once, and to nothing else; the blend's opt-out leaves the descriptor as it was.
+    #[test]
+    fn wet_ground_tracks_the_final_bounce_path() {
+        let mut d = main_pipeline(1, None);
+        d.fragment.as_mut().unwrap().shader_defs.push(RTGI_VOLUME_DEF.into());
+        surface_weather_opt_in(&mut d);
+        assert_eq!(d.fragment.as_ref().unwrap().shader_defs, vec![ShaderDefVal::from(RTGI_VOLUME_DEF)]);
+        rtgi_volume_opt_out(&mut d);
+        surface_weather_opt_in(&mut d);
+        surface_weather_opt_in(&mut d);
+        assert_eq!(d.fragment.unwrap().shader_defs, vec![ShaderDefVal::from(SURFACE_WEATHER_DEF)]);
+        let mut prepass = prepass_pipeline(1);
+        prepass.fragment = main_pipeline(1, None).fragment;
+        let before = prepass.clone();
+        surface_weather_opt_in(&mut prepass);
+        assert_eq!(prepass, before);
+    }
+
     #[test]
     fn the_rtgi_def_is_the_main_pass_fragments_alone() {
         let key = NifSurfaceKey::with_hdr(&NifSurface::default(), false);
