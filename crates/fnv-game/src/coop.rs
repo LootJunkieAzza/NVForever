@@ -1420,9 +1420,9 @@ fn story_speakers(data: &GameData) -> std::collections::HashMap<FormId, Vec<Form
 /// `RemoveAllItems player`) [observed: FalloutNV.esm INFO 0x0012793B / 0x0012793F and
 /// the Gomorrah door script SCPT 0x00127959, script records]. The Fort's gate takes
 /// them by several such calls (types 40 and 47, each with its own list) and gives them
-/// back by the container's `RemoveAllTypedItems player` [observed: SCPT 0x00164763]
-///. A guest's own game runs
-/// neither, so it hands over and takes back its own as the host's player does.
+/// back with RemoveAllTypedItems [observed: SCPT 0x00164763].
+/// Guests follow the host's checkpoints and can also run a local weapon check
+/// (the Tops, SCPT 0x001287E2), using the same per-container store.
 impl Game<'_> {
     /// Hand over this player's items of form type `code` (-1: all), but those in
     /// `except` (a form list), to checkpoint `container`; what it took, counted.

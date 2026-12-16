@@ -88,9 +88,12 @@ through. Party mode lifts the quest restriction and is a separate change.
    0x0012857F and 0x0016230D, the frisking triggers' SCPT 0x001287E2 and 0x001287E3 and
    QUST 0x001292AC; pair run n95l2, where a guest was told the greeter had nothing for it].
    Even when the host is elsewhere, the guest's typed hand-over stores its weapons
-   locally under the locker reference (`Game::coop_check_in`). The locker's typed
-   return restores them (`Game::coop_check_out`). The host's lockers and companions
-   keep their inventories [pair run n95o2, SCPT 0x001287E2].
+   locally under the locker reference (`Game::coop_check_in`). At the Tops, exit door
+   0x0012858F (SCPT 0x001287E4) activates trigger 0x001287E8 as the player on the
+   normal route. Its SCPT 0x001287E2 uses RemoveAllItems to return locker 0x00127D84.
+   This restores only the guest's recorded items once (`Game::coop_check_out`).
+   The host's lockers and companions keep their inventories [`fnvtool script decompile
+   --form`, FalloutNV.esm, pair run n95o2].
 4. until nothing more is added, lines whose choices (TCLT) offer a topic holding such a
    line, or whose topic links ("add topics", NAME) add one. The second matters for shops:
    a keeper's first line reaches the barter line only by adding a topic that adds the

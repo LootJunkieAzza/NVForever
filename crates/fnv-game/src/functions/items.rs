@@ -189,6 +189,21 @@ fn no_hand_out(g: &mut Game, to_player: bool, f: impl FnOnce(&mut Game) -> Resul
     r
 }
 
+/// The Tops trigger (SCPT 0x001287E2) returns the player's locker 0x00127D84
+/// with RemoveAllItems. Its typed companion returns can also target the player.
+/// On a guest, consume only a local check and leave every checkpoint locker alone,
+/// even on a repeat activation after the check is gone.
+fn guest_checkpoint_return(g: &mut Game, ctx: &Ctx, from: FormId) -> bool {
+    if !g.coop_guest {
+        return false;
+    }
+    if g.coop_checked.contains_key(&from) {
+        g.coop_check_out(from);
+        return true;
+    }
+    ctx.self_ref.and_then(|r| g.ref_script(r)).is_some_and(|s| g.coop_services().checkpoints.contains(&s))
+}
+
 fn remove_all_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let from = ctx.subject()?;
     let silent = hide_flag(a, 2);
@@ -196,6 +211,9 @@ fn remove_all_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Stri
     let mut added = Vec::new();
     let stacks = match a.opt_form(0) {
         Some(to) => {
+            if to == FormId::PLAYER_REF && guest_checkpoint_return(g, ctx, from) {
+                return none();
+            }
             if to == FormId::PLAYER_REF && !g.coop_guest && g.coop_checkpoint_holds.remove(&from) {
                 g.coop_checkpoints.push((from, -1, None, true));
             }
@@ -462,17 +480,15 @@ pub fn remove_all_typed_items(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value
 /// puts them into their own lockers, SCPT 0x001287E2), stays where it is: the containers
 /// and the companions are the host's [design: a guest's line never takes a guest's or a
 /// host companion's items into the host's containers]. A container giving things to the
-/// player is not refused.
+/// player outside a checkpoint is not refused.
 fn guest_hand_over_refused(g: &Game, from: FormId, to: Option<FormId>) -> bool {
     g.coop_guest && to != Some(FormId::PLAYER_REF) && (from == FormId::PLAYER_REF || to.is_some())
 }
 
 /// Co-op: a guest's own line can run a casino's weapon check with the host elsewhere (the
-/// Tops greeter's end scripts activate a frisking trigger, SCPT 0x001287E2:
-/// `player.RemoveAllTypedItems TopsWeaponLockerREF 1 0 40`). On a guest the typed hand-over
-/// is held for it under that container (`Game::coop_check_in`), the host's locker is left
-/// as it is, and the container's typed give-back to the player returns what it holds
-/// (`Game::coop_check_out`) [observed: pair run n95o2, where the guest kept its pistol].
+/// Tops greeter activates SCPT 0x001287E2). The guest holds its own weapons under
+/// the locker reference (`Game::coop_check_in`). Both typed and untyped returns
+/// use [`guest_checkpoint_return`] [observed: pair run n95o2, FalloutNV.esm].
 /// Only the host records checkpoints for the guests (`Game::coop_checkpoints`).
 fn remove_all_typed_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let from = ctx.subject()?;
@@ -484,8 +500,7 @@ fn remove_all_typed_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value
             g.coop_check_in(container, code, except_list);
             return none();
         }
-        if to == Some(FormId::PLAYER_REF) && g.coop_checked.contains_key(&from) {
-            g.coop_check_out(from);
+        if to == Some(FormId::PLAYER_REF) && guest_checkpoint_return(g, ctx, from) {
             return none();
         }
     } else if code != 0 {

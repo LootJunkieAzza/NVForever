@@ -319,7 +319,7 @@ fn a_guest_is_offered_a_casino_greeters_weapon_check() {
 /// a companion's into its own (TopsCompanionLocker1REF, 0x00128595, Boone's
 /// CraigBooneREF 0x00096BCE among them) [observed: FalloutNV.esm SCPT 0x001287E2]. Those
 /// lockers are the host's. The guest's checkpoint holds its weapons locally until
-/// the locker gives them back, and the companion keeps its own.
+/// the exit door (REFR 0x0012858F, SCPT 0x001287E4) activates the trigger as the player.
 #[test]
 fn a_guests_casino_check_takes_nothing_into_the_hosts_lockers() {
     let Some(dir) = data_dir() else { return };
@@ -329,7 +329,9 @@ fn a_guests_casino_check_takes_nothing_into_the_hosts_lockers() {
     let (boone, companion_locker) = (FormId(0x0009_6BCE), FormId(0x0012_8595));
     let pistol = l.data.edids["weapnv9mmpistol"];
     let count = |g: &mut Game, who: FormId| g.world.item_count(who, pistol).unwrap_or(0);
-    g.world.add_item(FormId::PLAYER_REF, pistol, 1).unwrap();
+    g.world.add_item(FormId::PLAYER_REF, pistol, 2).unwrap();
+    g.world.add_item(locker, pistol, 1).unwrap();
+    g.world.add_item(companion_locker, pistol, 1).unwrap();
     g.world.add_item(boone, pistol, 1).unwrap();
     let (in_locker, in_companion_locker, boones) = (count(&mut g, locker), count(&mut g, companion_locker), count(&mut g, boone));
     g.activate(greeter, frisk, ActMode::Block).unwrap();
@@ -338,12 +340,11 @@ fn a_guests_casino_check_takes_nothing_into_the_hosts_lockers() {
     assert!(held, "the guest's checkpoint holds the pistol");
     assert_eq!(count(&mut g, locker), in_locker, "nothing of the guest's goes into the host's locker");
     assert_eq!(g.coop_check_in(locker, 40, None), 0, "a repeated check takes nothing twice");
-    // Drive the locker's give-back directly, without a door transition.
-    let player = format!("{:08X}", FormId::PLAYER_REF.0);
-    call_words(&mut g, Some(locker), "RemoveAllTypedItems", &[player], "test").unwrap();
+    g.activate(FormId::PLAYER_REF, FormId(0x0012_858F), ActMode::Hand).unwrap();
     assert!(!g.coop_checked.contains_key(&locker));
-    assert_eq!(g.coop_check_out(locker), 0, "a repeated return gives nothing twice");
-    assert_eq!(count(&mut g, FormId::PLAYER_REF), 1, "the guest gets its pistol back once");
+    assert_eq!(count(&mut g, FormId::PLAYER_REF), 2, "the door returns both pistols");
+    g.activate(FormId::PLAYER_REF, frisk, ActMode::Block).unwrap();
+    assert_eq!(count(&mut g, FormId::PLAYER_REF), 2, "a repeated return gives nothing twice");
     assert_eq!(count(&mut g, locker), in_locker, "the host's locker stays untouched");
     assert!(g.coop_checkpoints.is_empty());
     let args: Vec<String> = ["TopsCompanionLocker1REF", "1", "0", "40"].iter().map(|s| s.to_string()).collect();
