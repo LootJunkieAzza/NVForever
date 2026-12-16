@@ -27,7 +27,7 @@ one is broken. Read §1–§4 for how the page works.
    row there is (`KNOWN`), so a new row fails them until it is placed.
 2. **Tabs**: Gameplay, Display, Audio, Controls, Graphics, NVF Features, Tweaks, Debug.
    [design, #7445] When Code Mod packages are discovered, Code Mods appears after Debug.
-   It lists player-wide asset and shader limits before the package rows.
+   It lists player-wide asset limits, Legacy glTF import and shader limits before the package rows.
    Its package-driven rows use `config.toml` and `codemods.ini` (§5 and §8.9 of
    [code-mods.md](code-mods.md)), outside the game-wide settings registry and export.
    Display holds the screen, the frame rate, upscaling, anti-aliasing, frame generation and
@@ -72,11 +72,13 @@ one is broken. Read §1–§4 for how the page works.
    On/Off. Under a category, leave out what the heading already says ("Mirrored reflections"
    under Water). The note: what the row does in one or two sentences, at most 200
    characters (§10).
-8. **The Simple view** (#7674): a new row is in the Advanced view only. Add its key to
-   `nvf_settings_layout::SIMPLE` when most players would look for it (a main switch, a
-   volume, a key); a feature's detail rows stay out. The launcher lists every row either
-   way. The Settings View row (Display › Interface) decides whether the page has the two
-   views and columns (Simple and Advanced, Advanced first) or the single list (Off).
+8. **The Simple and Advanced views** (#7674, owner 2026-12-13): both list every row, so a
+   new row needs nothing for them. Simple is the single list beside the pause column;
+   Advanced lays the rows in columns beside the pause column (in its place) with the rail in
+   a row of framed buttons across the top, the rows spaced a little apart, their list boxes and
+   meters narrower so the names keep their room (two smaller lines before a name is cut). The Settings View row (Display › Interface) picks the view the page opens in; the View button,
+   at the top right apart from the tabs in the same place in both views (owner 2026-12-14),
+   or F2 switches. The launcher's page is not changed by it.
 9. **Categories** are open by default and stay as the player leaves them (`[UI]
    SettingsCategories`); the Tweaks tab's are closed by default and it shows one group at a
    time by its Category row.
@@ -218,7 +220,9 @@ rows (Tweaks › Quality of Life › Flashlight), #3348's `hdr-output` (Display 
 after `resolution`: a list, so before the switch `borderless`), #3783's `occlusion-culling`
 (Detail and Distance, after `mesh-terrain-blend`; read at the next start), #3776's
 `decal-limit` (Graphics › Detail and Distance, after `smooth-terrain`), #3780's
-`texture-size` (Detail and Distance, before `anisotropic`; read at the next start), #3843's
+`texture-size` (Detail and Distance, before `anisotropic`; read at the next start),
+`texture-streaming` (right after `texture-size`; a switch, read at the next start; not a
+benchmark's), #3843's
 `localized-dt-dr` (Gameplay › Combat), `physical-pbr` (Lighting and Effects, after
 `night-sky-detail`; read at the next start), `subsurface-scattering` (after
 `physical-pbr`; read at the next start), `ssgi` (after `subsurface-scattering`), #3009's ray-traced rows
@@ -229,8 +233,14 @@ Outdoors is opt-in: turning the bounce light on leaves it off until the player t
 decision 2026-12-11 on #4992).
 The last three rows are greyed while the bounce light is off. The outdoors row and lamp shadows
 also require Physical lighting to be `Off`. Under Physical lighting the look sets the bounce gain.
-If the device refuses a feature, its row explains why for the rest of the run. A switch that is
-on can still be turned off. Once off, it is greyed. See `engine/nvforever/src/rt_settings.rs`.
+If the device refuses a feature, its row explains why for the rest of the run. A switch that is on
+can still be turned off. Once off, it is greyed. On AMD integrated graphics under Windows all four
+ray-traced rows say `Off on this graphics driver (known crash)` from the first start, on or off
+(#8069, docs/design/rtgi-entry.md "The device"), and their note names the file key
+`rt-ignore-known-crash` (`[Settings]`, no row of the page) that admits the adapter anyway at the
+player's own risk. Under this refusal that note replaces the row's own description, on or off.
+Turning the bounce light off while it is refused also turns off the rows that need it, so none is
+left on behind its greying. See `engine/nvforever/src/rt_settings.rs`.
 Other additions include #4690's `tonemap-preset` (after `rt-lamp-shadows`, a list of the presets found at the start), split screen's `split-layout`
 (Display › Screen, after `borderless`; greyed while Co-op is off), and the Pip-Boy glance's
 `PipBoyGlance` (NVF Features › Gameplay, after `sprint`: the owner's word, 2026-11-27). The
