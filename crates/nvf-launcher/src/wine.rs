@@ -8,6 +8,7 @@
 /// Whether this Windows build runs under Wine or Proton; `false` on Windows itself and on
 /// every other build.
 #[cfg(windows)]
+#[allow(unsafe_code)] // Win32 calls; the lint denies it elsewhere (Cargo.toml).
 pub fn under_wine() -> bool {
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     let name: Vec<u16> = "ntdll.dll".encode_utf16().chain(Some(0)).collect();
