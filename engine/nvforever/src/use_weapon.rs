@@ -32,7 +32,7 @@
 //!
 //! **Aim** (#8274): while it carries out its use the actor has a combat gunman's pose
 //! (`Fighters::set_users`), which `attack_anims` bends its aim by and plays its shots on.
-//! A thrown weapon leaves the hand at its clip's `Hit` key.
+//! A thrown weapon leaves the hand at its clip's `Release` key.
 //!
 //! **Melee** (docs/design/use-weapon.md §3.1): a use naming a melee or unarmed weapon,
 //! or naming none on an actor with no gun drawn (its melee weapon drawn, else its fists,
@@ -161,7 +161,7 @@ const REARM_WAIT: f32 = 3.0;
 const THROWN_STANCE: &str = "1gt";
 
 /// Whether `ws` is thrown by hand (a grenade, a spear): its projectile leaves at its
-/// clip's `Hit` key, not as the arm goes back.
+/// clip's `Release` key, not as the arm goes back.
 fn thrown(ws: &WeaponStats) -> bool {
     ws.anim_type.as_deref().and_then(fnv_actor::weapon::AnimType::from_name).is_some_and(|t| t.prefix() == THROWN_STANCE)
 }
@@ -387,7 +387,7 @@ fn pick_arm(
 /// names, when the actor carries it (`carries`) [design, #8274: the Misfits' grenades
 /// flew while they held their rifles; the UseWeapon function equips its own]. `None` for
 /// any other use, and for a creature's own attack, which needs nothing in hand.
-fn takes_up(w: &fnv_game::use_weapon::WeaponUse, arm: Arm, carries: impl FnOnce(FormId) -> bool) -> Option<Option<FormId>> {
+fn takes_up(w: &fnv_game::use_weapon::WeaponUse, arm: Arm, carries: impl Fn(FormId) -> bool) -> Option<Option<FormId>> {
     match (w.weapon, w.weapon_type, arm) {
         (None, Some(_), Arm::Melee(wp)) => Some(wp),
         (Some(named), _, Arm::Gun(f) | Arm::Melee(Some(f))) if f == named && matches!(w.source, Source::Package(_)) && carries(f) => Some(Some(f)),

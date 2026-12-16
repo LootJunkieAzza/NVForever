@@ -493,7 +493,7 @@ fn a_uses_shooter_aims_down_its_sights_at_a_far_target() {
 
 /// #8274: a package naming a grenade its actor carries, while it holds its rifle (the
 /// Misfits' grenade drill): the grenade is equipped, nothing is thrown before its model
-/// is in the hand, each throw leaves at the clip's `Hit` key, and the rifle is equipped
+/// is in the hand, each throw leaves at the clip's release, and the rifle is equipped
 /// again when the use is over.
 #[test]
 fn a_packages_named_grenade_is_taken_up_before_it_is_thrown() {

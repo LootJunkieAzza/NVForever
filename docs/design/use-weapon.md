@@ -81,7 +81,7 @@ During Combat, read from the use's own package as `Game::package_def` gives it):
   fighter anywhere else. Before, `attack_anims` dropped the clips of anyone without a
   fighter's pose, so Orris and the Misfits fired without moving.
 - **Throws** [design, #8274]: a thrown weapon's projectile leaves the hand at its attack
-  clip's `Hit` key (`AttackTimes::release`), as the player's does, even when the use is
+  clip's `Release` key (`AttackTimes::release`), as the player's does, even when the use is
   over by then; not if the thrower has fallen.
 - **Holds fire** while restrained, while the target is more than 256 units from the
   "target should be here" reference, and, with Hold Fire When Blocked, while anyone else
