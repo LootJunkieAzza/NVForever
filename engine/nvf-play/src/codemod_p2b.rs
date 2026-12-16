@@ -2046,6 +2046,7 @@ pub struct CodemodPhase2bPlugin;
 
 impl Plugin for CodemodPhase2bPlugin {
     fn build(&self, app: &mut App) {
+        crate::ScriptStep::CodeModHooks.configure(app);
         app.insert_resource(DynamicInputRegistry::new())
             .init_resource::<HeldFacing>()
             .add_systems(
@@ -2088,7 +2089,7 @@ impl Plugin for CodemodPhase2bPlugin {
                 Update,
                 (drain_reload_hooks, drive_phase2b_play)
                     .chain()
-                    .in_set(PlaySet::Scripts)
+                    .in_set(crate::ScriptStep::CodeModHooks)
                     .after(crate::script::run_scripts)
                     .run_if(crate::codemods::host_active_or_standalone),
             )
@@ -2473,6 +2474,12 @@ pub fn with_live_phase2b_queries<R>(
     };
     let _restore = Restore(LIVE_P2B_QUERIES.with(|c| c.replace(Some(ptr))));
     f()
+}
+
+/// Whether spatial queries are lent on this thread now (#7915's tests).
+#[cfg(test)]
+pub(crate) fn live_phase2b_queries_lent() -> bool {
+    LIVE_P2B_QUERIES.with(|c| c.get().is_some())
 }
 
 fn with_lent_queries<R>(f: impl FnOnce(&dyn LivePhase2bQueries) -> R) -> Option<R> {
