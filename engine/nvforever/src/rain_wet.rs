@@ -490,7 +490,7 @@ impl Plugin for RainWetPlugin {
 
 /// What [`integrate`] keeps between frames.
 #[derive(Default)]
-struct Track {
+pub(crate) struct Track {
     place: PlaceTrack,
     /// The stores last logged, in tenths.
     told: Option<(i32, i32)>,

@@ -217,7 +217,7 @@ fn precip_air(wind: Option<Res<crate::wind_field::WindState>>, cam: Query<&Trans
 
 /// The holder of the precipitation model.
 #[derive(Component)]
-struct PrecipHolder;
+pub(crate) struct PrecipHolder;
 
 pub struct WeatherFxPlugin;
 
