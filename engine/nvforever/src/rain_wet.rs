@@ -12,6 +12,10 @@
 //!   rates ([`relax`]), so the result does not depend on the frame rate.
 //! - **Kept, reset, off**: indoors (an interior, or the sky's interior lighting) the stores
 //!   hold, neither wetting nor drying, and nothing is drawn; back out through a door they go on.
+//!   Game time skipped in one frame (a wait, a sleep: `SkyState::clock_hours` moving on by
+//!   [`JUMP_FROM_HOURS`] or more, from the same clock source) is taken in one exact step at
+//!   the game's time scale ([`skipped_secs`]), with the rain at its end; skipped indoors, it is
+//!   kept and taken at the first step outdoors. A load's clock is another source: no jump.
 //!   A travel that stays outdoors (fast travel, a load), or another worldspace, starts dry
 //!   ([`PlaceTrack`]; the physics world's travel count and worldspace, as rain_cover.rs keys its
 //!   squares, but a trip through an interior is not a new world). Advanced weather off: both are
@@ -27,13 +31,28 @@
 //!   alone, already dark ones darken less.
 //! - **The look** (rain_wet.wesl) [design; concepts from Lagarde, "Water drop 2b" (puddles that
 //!   fill, ripples) and "3a/3b" (wet surfaces: porous albedo darkens, a water film's Fresnel
-//!   sheen, roughness), and Weick and Zhou, Far Cry 6 (exposure, puddle masks filled from their
-//!   middle); no code or numbers taken]: the surface's slope from the depth of its neighbours
-//!   (silhouettes left alone); darker by the film times its exposure to the rain (the cover
-//!   grid, `nvforever::rain_cover`) times how much a face of that slope holds; a capped Fresnel
-//!   sheen of the sky's colour, rougher on steep faces; puddles on nearly flat ground that is the
-//!   topmost surface, from world-anchored noise filled from its peaks as the water stands, with
-//!   rain rings while it rains. The fog the world shaders drew is taken off and put back.
+//!   sheen, roughness), and Weick and Zhou, Far Cry 6 (exposure, darkening by porosity apart from
+//!   the gloss, porosity from the existing gloss, slides 36-37; wet spots, slide 56; puddle masks
+//!   filled from their middle, slide 57); no code or numbers taken]: the surface's slope from
+//!   the depth of its neighbours (silhouettes left alone); how wet: the ground's own history on
+//!   the topmost surface near the camera (rain_ground.rs), else the film times its exposure to
+//!   the rain (the cover grid, `nvforever::rain_cover`), shown first as irregular spots, times how
+//!   much a face of that slope holds; darker by that times the material's porosity; a capped
+//!   Fresnel sheen of the sky's colour, rougher on steep faces, stronger on sealed surfaces,
+//!   weaker on metal; puddles on nearly flat ground that is the topmost surface, from
+//!   world-anchored noise filled from its peaks as the water stands (`nvforever::rain_puddle`),
+//!   with rain rings while it rains. The fog the world shaders drew is taken off and put back.
+//! - **Materials** [design]: a full-screen pass at this point of the frame can read the depth
+//!   prepass, the picture's copy and, only where the Screen-space reflections row (or its
+//!   developer aid) has put it on, the thin surface buffer (surface_buffer.rs: the perceptual
+//!   roughness and the specular weight an authored material shaded with; 0 under the landscape
+//!   and everything else). No normal or deferred prepass and no stencil exist on the world
+//!   camera. Where the buffer has data: porosity from the roughness (sealed below
+//!   `SEALED_ROUGH`, porous from `POROUS_ROUGH`), metal from the specular weight above a
+//!   dielectric's; metal never darkens. Elsewhere (every preset's default): a guess from the
+//!   picture, bounded to `GUESS_LEAST`..1 of the full darkening: a saturated pixel (over the sky
+//!   light's tint) is porous, a neutral one partly, a neutral highlight less. It is a guess: a
+//!   grey soil darkens less than it should, a bare metal more.
 //! - **Beyond the cover grid** (some 1,500 units out, or a square not sampled yet): the
 //!   exposure is not known. A face there is taken as [`UNKNOWN_OPEN`] open, so the wet land does
 //!   not end at a ring about the camera; a distant porch roof's underside is upright or facing
@@ -44,13 +63,20 @@
 //!   the sheen and the fog are mixed in the fog's blend space (display values where the game's
 //!   fog blends in them), as rain_haze.rs mixes.
 //!
-//! Test aids `NVF_RAIN_WET`: `0` off (no draw, both stores 0), `full` starts fully wet (and
-//! again after each reset). Log lines: `rain wet: film F, water W` when either changes by a tenth,
-//! `rain wet: reset (...)`, `rain wet: off (...)`, `rain wet: first draw (...)` once.
+//! Test aids `NVF_RAIN_WET` (words joined by commas): `0` off (no draw, both stores 0), `full`
+//! starts fully wet (and again after each reset); the views `class` (the material: known metal
+//! magenta, known sealed cyan to porous orange, a guess grey-green to yellow, left alone white),
+//! `film` (r the film shown, g the ground map's share, b the weather-wide share times its
+//! exposure) and `water` (r the level, g the puddle, b the map's share). Log lines: `rain wet:
+//! film F, water W` when either changes by a tenth, `rain wet: reset (...)`, `rain wet: off
+//! (...)`, `rain wet: N s of skipped time in one step`, `rain wet: first draw (...)` once.
 //!
-//! Cost [design, not measured]: on the pixels drawn, five depth reads, the copy's, six or eight of
-//! the cover grid's and some arithmetic; the puddles' noise within [`PUDDLE_FAR`]; the ripples
-//! within 600 units. The sky, the fog's far land and the dry stay at one depth read.
+//! Cost [design, not measured]: on the pixels drawn, five depth reads, the copy's, one of the
+//! cover grid's top and one filtered read of the ground map; where the map does not stand for the
+//! place, six or eight more of the cover grid's (the four exposure paths); the spots' noise
+//! (eight hashes); with the surface buffer bound, one or two of its reads; the puddles' noise
+//! within [`PUDDLE_FAR`], with the receiver's two paths only off the map; the ripples within
+//! 600 units. The sky, the fog's far land and the dry stay at one depth read.
 
 use crate::fly::FlyCam;
 use crate::sky::SkyState;
@@ -66,12 +92,15 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::extract_component::{ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin};
 use bevy::render::render_phase::{AddRenderCommand, DrawFunctions, PhaseItemExtraIndex, RenderCommand, RenderCommandResult, SetItemPipeline, TrackedRenderPass, ViewSortedRenderPhases};
-use bevy::render::render_resource::binding_types::{texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer};
+use bevy::asset::{load_internal_asset, uuid_handle};
+use bevy::core_pipeline::core_3d::NvfSurfaceBuffer;
+use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer};
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedRenderPipelineId, ColorTargetState, ColorWrites, CompareFunction, DepthBiasState,
-    DepthStencilState, FragmentState, PipelineCache, RenderPipelineDescriptor, ShaderStages, ShaderType, StencilState, TextureFormat, TextureSampleType,
+    DepthStencilState, Extent3d, FragmentState, PipelineCache, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, ShaderType, StencilState, TextureDataOrder,
+    TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
 };
-use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::sync_world::MainEntity;
 use bevy::render::view::ExtractedView;
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
@@ -90,14 +119,23 @@ pub const WATER_DRAIN_SECS: f32 = 420.0;
 pub const STORM_GAIN: f32 = 1.0;
 /// Below this in both stores nothing is drawn [design].
 pub const SHOWN: f32 = 0.005;
-/// Beyond the cover grid (rain_wet.wesl `UNKNOWN_OPEN`) [design].
-#[cfg(test)]
+/// The exposure taken where the cover grid knows nothing (rain_wet.wesl `UNKNOWN_OPEN`, and the
+/// ground's map, rain_ground.rs) [design].
 pub const UNKNOWN_OPEN: f32 = 0.8;
+/// Game time skipped in one frame counts from this many game hours (a wait or a sleep; as the
+/// clouds count one, cloud_archetypes.rs), and at most this many are taken [design: a month dries
+/// or soaks anything].
+pub const JUMP_FROM_HOURS: f64 = 0.05;
+pub const JUMP_MOST_HOURS: f64 = 24.0 * 30.0;
+/// The film's and the water's share of the full darkening a guessed material never falls below
+/// (rain_wet.wesl `GUESS_GREY` times one less `GUESS_SHINE_CUT`) [design].
+#[cfg(test)]
+pub const GUESS_LEAST: f32 = 0.7 * (1.0 - 0.6);
 /// No puddle beyond this many units from the camera (rain_wet.wesl `PUDDLE_FAR`) [design: within
 /// the cover grid's reach].
 #[cfg(test)]
 pub const PUDDLE_FAR: f32 = 1300.0;
-/// The puddles' noise level filled to when dry and at full water (rain_wet.wesl) [design].
+/// The puddles' noise level filled to when dry and at full water (rain_puddle.wesl) [design].
 #[cfg(test)]
 pub const PUDDLE_EMPTY: f32 = 1.02;
 #[cfg(test)]
@@ -118,6 +156,13 @@ pub const CLOCK_WRAP: f64 = 1024.0;
 /// The draw's place among the transmissive phase's readers: first, before the water (sorted
 /// ascending by view distance plus bias; as if this far behind the camera) [design].
 pub(crate) const SORT_BIAS: f32 = -1.0e9;
+/// The spots' share of the threshold (rain_wet.wesl `SPOT`) [design].
+#[cfg(test)]
+pub const SPOT: f32 = 0.45;
+
+/// rain_puddle.wesl, imported as `nvforever::rain_puddle` (by the wet ground; bindingless, so the
+/// impacts may ask where puddles stand).
+const PUDDLE_SHADER: Handle<Shader> = uuid_handle!("3d7e9b12-6a4c-4f8e-9c21-5b0a7d4e8f63");
 
 /// How wet the world about the player is (module notes).
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
@@ -210,15 +255,84 @@ pub enum Aid {
     Full,
 }
 
+/// The words of the aid's value, lower case.
+fn aid_words(value: Option<&str>) -> Vec<String> {
+    value.map_or_else(Vec::new, |v| v.split([',', '+']).map(|w| w.trim().to_ascii_lowercase()).filter(|w| !w.is_empty()).collect())
+}
+
 pub fn parse_aid(value: Option<&str>) -> Aid {
-    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("0" | "off") => Aid::Off,
-        Some("full") => Aid::Full,
-        _ => Aid::None,
+    let words = aid_words(value);
+    if words.iter().any(|w| w == "0" || w == "off") {
+        Aid::Off
+    } else if words.iter().any(|w| w == "full") {
+        Aid::Full
+    } else {
+        Aid::None
     }
 }
 
+/// The aid's test view: what the draw shows instead of the wet picture (module notes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Class,
+    Film,
+    Water,
+}
+
+impl View {
+    /// rain_wet.wesl `look.x`.
+    pub fn code(self) -> f32 {
+        match self {
+            View::Class => 1.0,
+            View::Film => 2.0,
+            View::Water => 3.0,
+        }
+    }
+}
+
+pub fn parse_view(value: Option<&str>) -> Option<View> {
+    aid_words(value).iter().find_map(|w| match w.as_str() {
+        "class" => Some(View::Class),
+        "film" => Some(View::Film),
+        "water" => Some(View::Water),
+        _ => None,
+    })
+}
+
 static AID: std::sync::LazyLock<Aid> = std::sync::LazyLock::new(|| parse_aid(std::env::var("NVF_RAIN_WET").ok().as_deref()));
+static VIEW: std::sync::LazyLock<Option<View>> = std::sync::LazyLock::new(|| parse_view(std::env::var("NVF_RAIN_WET").ok().as_deref()));
+
+/// Real seconds of game time skipped between two readings of the game clock (`SkyState`
+/// `clock_source`, `clock_hours`) a frame of `dt` seconds apart: none from another source (a
+/// load, the first reading), for less than [`JUMP_FROM_HOURS`], or a clock set back; else the
+/// hours (at most [`JUMP_MOST_HOURS`]) at the game's time scale less the frame's own seconds.
+pub fn skipped_secs(prev: Option<(Option<u64>, f64)>, now: (Option<u64>, f64), dt: f32) -> f32 {
+    let Some((source, hours)) = prev else { return 0.0 };
+    let ahead = now.1 - hours;
+    if source != now.0 || !ahead.is_finite() || ahead < JUMP_FROM_HOURS {
+        return 0.0;
+    }
+    let dt = if dt.is_finite() { f64::from(dt.max(0.0)) } else { 0.0 };
+    (ahead.min(JUMP_MOST_HOURS) * crate::cloud_archetypes::GAME_HOUR_TO_CLOUD_SECS - dt).max(0.0) as f32
+}
+
+/// What [`integrate`] did to the stores this frame, for the ground's map (rain_ground.rs), which
+/// follows the same turns: the same reset, hold, off, and the same seconds.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct WetTurn(pub Turn);
+
+impl Default for WetTurn {
+    fn default() -> Self {
+        WetTurn(Turn::Off)
+    }
+}
+
+/// The rain's slant (units across, Bevy x, z, per unit of fall) in the wind: the one the shader
+/// and the ground's map test shelter with.
+pub(crate) fn rain_slant(wind: Option<&crate::wind_field::WindState>) -> Vec2 {
+    let velocity = wind.map_or(Vec2::ZERO, crate::wind_field::WindState::velocity);
+    crate::rain_haze::slant(velocity * crate::weather_fx::DROP_AIR_SHARE, crate::rain_haze::RAIN_FALL_SPEED)
+}
 
 /// What the stores do this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -272,6 +386,12 @@ pub struct RainWet {
     /// xy: the projection's shift off the view's middle, the temporal jitter in it (render world,
     /// [`fit_view`]).
     pub shift: Vec4,
+    /// The ground's map (rain_ground.rs `RainGround::uniform`): xy its ring's middle (world x,
+    /// z), z 1 when it holds anything.
+    pub ground: Vec4,
+    /// x: the test view ([`View::code`], 0 none); y: 1 when the thin surface buffer is bound
+    /// (render world, [`fit_view`]).
+    pub look: Vec4,
 }
 
 impl RainWet {
@@ -286,7 +406,9 @@ pub struct RainWetPlugin;
 impl Plugin for RainWetPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "rain_wet.wesl");
+        load_internal_asset!(app, PUDDLE_SHADER, "rain_puddle.wesl", |s, _| Shader::from_wesl(s, "embedded://nvforever/rain_puddle.wesl"));
         app.init_resource::<RainWetness>()
+            .init_resource::<WetTurn>()
             .add_plugins((ExtractComponentPlugin::<RainWet>::default(), UniformComponentPlugin::<RainWet>::default()))
             .add_systems(Update, integrate)
             .add_systems(PostUpdate, follow_camera.after(bevy::camera::CameraUpdateSystems).after(bevy::transform::TransformSystems::Propagate));
@@ -310,22 +432,27 @@ struct Track {
     told: Option<(i32, i32)>,
     off_told: Option<&'static str>,
     started: bool,
+    /// The game clock's last reading: its source and hours.
+    clock: Option<(Option<u64>, f64)>,
+    /// Seconds skipped while indoors, taken at the first step outdoors.
+    skipped: f32,
 }
 
-/// Each frame: the stores on by the rain, the storm and the virtual time (a pause holds them);
-/// reset on another world; held indoors; 0 with Advanced weather off.
+/// Each frame: the stores on by the rain, the storm and the virtual time (a pause holds them)
+/// plus any game time skipped; reset on another world; held indoors; 0 with Advanced weather
+/// off. The turn taken into [`WetTurn`].
 #[allow(clippy::type_complexity)]
-fn integrate(
+pub(crate) fn integrate(
     (sky, wind, phys): (Option<Res<SkyState>>, Option<Res<crate::wind_field::WindState>>, Option<Res<PhysState>>),
     time: Res<Time<Virtual>>,
-    mut wetness: ResMut<RainWetness>,
+    (mut wetness, mut taken): (ResMut<RainWetness>, ResMut<WetTurn>),
     mut track: Local<Track>,
 ) {
     let aid = *AID;
     if !track.started {
         track.started = true;
-        if aid != Aid::None {
-            info!("test aid NVF_RAIN_WET: wet ground {aid:?}");
+        if aid != Aid::None || VIEW.is_some() {
+            info!("test aid NVF_RAIN_WET: wet ground {aid:?}, view {:?}", *VIEW);
         }
         if aid == Aid::Full {
             *wetness = RainWetness::FULL;
@@ -348,22 +475,41 @@ fn integrate(
         if *wetness != next {
             *wetness = next;
         }
+        taken.set_if_neq(WetTurn(Turn::Off));
+        track.clock = None;
+        track.skipped = 0.0;
         return;
     }
     track.off_told = None;
-    let Some(sky) = sky else { return };
+    let Some(sky) = sky else {
+        taken.set_if_neq(WetTurn(Turn::Hold));
+        return;
+    };
+    let now = (sky.clock_source(), sky.clock_hours());
+    let jump = skipped_secs(track.clock, now, time.delta_secs());
+    track.clock = Some(now);
+    let most = (JUMP_MOST_HOURS * crate::cloud_archetypes::GAME_HOUR_TO_CLOUD_SECS) as f32;
     let place = phys.as_deref().map(|p| Place { outdoors: matches!(p.space, Space::Exterior), worldspace: p.worldspace, travel: p.travel_serial });
     let indoors = sky.interior.is_some() || place.is_some_and(|p| !p.outdoors);
     let turn = if place.is_some_and(|p| track.place.moved(p)) {
         info!("rain wet: reset (another world or a travel)");
+        track.skipped = 0.0;
         Turn::Reset
     } else if indoors {
+        track.skipped = (track.skipped + jump).min(most);
         Turn::Hold
     } else {
         let rain = crate::rain_streaks::rain_intensity(&sky);
         let storm = wind.as_deref().map_or(0.0, crate::wind_field::WindState::storm);
-        Turn::Step(rain, storm, time.delta_secs())
+        let skipped = (track.skipped + jump).min(most);
+        track.skipped = 0.0;
+        if skipped > 0.0 {
+            info!("rain wet: {skipped:.0} s of skipped time in one step");
+        }
+        Turn::Step(rain, storm, time.delta_secs() + skipped)
     };
+    // Every frame: a step's seconds differ from frame to frame.
+    taken.0 = turn;
     let next = apply(*wetness, turn, aid);
     if *wetness != next {
         *wetness = next;
@@ -381,7 +527,13 @@ fn integrate(
 #[allow(clippy::type_complexity)]
 fn follow_camera(
     mut commands: Commands,
-    (sky, wind, submerged, wetness): (Option<Res<SkyState>>, Option<Res<crate::wind_field::WindState>>, Option<Res<crate::underwater::CameraSubmerged>>, Res<RainWetness>),
+    (sky, wind, submerged, wetness, ground): (
+        Option<Res<SkyState>>,
+        Option<Res<crate::wind_field::WindState>>,
+        Option<Res<crate::underwater::CameraSubmerged>>,
+        Res<RainWetness>,
+        Option<Res<crate::rain_ground::RainGround>>,
+    ),
     time: Res<Time<Virtual>>,
     mut cams: Query<(Entity, &GlobalTransform, &Projection, Option<&DistanceFog>, Option<&mut RainWet>), With<FlyCam>>,
 ) {
@@ -399,7 +551,8 @@ fn follow_camera(
         return;
     };
     let under = submerged.is_some_and(|s| s.0);
-    let draws = crate::wind_field::advanced() && *AID != Aid::Off && sky.interior.is_none() && !under && wetness.shows();
+    let wet_anywhere = wetness.shows() || ground.as_deref().is_some_and(crate::rain_ground::RainGround::shows);
+    let draws = crate::wind_field::advanced() && *AID != Aid::Off && sky.interior.is_none() && !under && wet_anywhere;
     if !draws {
         if wet.air.w != 0.0 {
             wet.air.w = 0.0;
@@ -408,8 +561,7 @@ fn follow_camera(
     }
     let rain = crate::rain_streaks::rain_intensity(&sky);
     let storm = wind.as_deref().map_or(0.0, crate::wind_field::WindState::storm);
-    let velocity = wind.as_deref().map_or(Vec2::ZERO, crate::wind_field::WindState::velocity);
-    let slant = crate::rain_haze::slant(velocity * crate::weather_fx::DROP_AIR_SHARE, crate::rain_haze::RAIN_FALL_SPEED);
+    let slant = rain_slant(wind.as_deref());
     let rotation = gt.compute_transform().rotation;
     let cam = gt.translation();
     let py = 1.0 / (p.fov * 0.5).tan().max(1e-4);
@@ -429,13 +581,18 @@ fn follow_camera(
         fog_colour: colour.extend(if display { 1.0 } else { 0.0 }),
         flash: Vec3::from_array(sky.flash).extend(0.0),
         shift: Vec4::ZERO,
+        ground: ground.as_deref().map_or(Vec4::ZERO, crate::rain_ground::RainGround::uniform),
+        // y: the render world's ([`fit_view`]).
+        look: Vec4::new(VIEW.map_or(0.0, View::code), 0.0, 0.0, 0.0),
     };
 }
 
 /// The main pass's rectangle (the render size under an upscaler) and the projection's shift with
-/// its temporal jitter into the uniform before it is written: only the render world knows them.
-fn fit_view(mut views: Query<(&mut RainWet, &ExtractedView, Option<&TemporalJitter>, Option<&MainPassResolutionOverride>)>) {
-    for (mut wet, view, jitter, resolution) in &mut views {
+/// its temporal jitter, and whether the view has the thin surface buffer, into the uniform before
+/// it is written: only the render world knows them.
+fn fit_view(mut views: Query<(&mut RainWet, &ExtractedView, Option<&TemporalJitter>, Option<&MainPassResolutionOverride>, Has<NvfSurfaceBuffer>)>) {
+    for (mut wet, view, jitter, resolution, surface) in &mut views {
+        wet.look.y = if surface { 1.0 } else { 0.0 };
         wet.viewport = view.main_pass_viewport(resolution).as_vec4().max(Vec4::new(0.0, 0.0, 1.0, 1.0));
         let mut clip_from_view = view.clip_from_view;
         if let Some(jitter) = jitter {
@@ -452,6 +609,8 @@ pub(crate) struct WetPipelines {
     base: RenderPipelineDescriptor,
     /// By the target's format and its samples.
     ids: HashMap<(TextureFormat, u32), CachedRenderPipelineId>,
+    /// One texel of 0 ("no data"), bound for the surface buffer's targets where the view has none.
+    blank: TextureView,
 }
 
 /// The draw's bindings for a view this frame; absent while it draws nothing.
@@ -460,9 +619,10 @@ pub(crate) struct WetBind {
     group: BindGroup,
 }
 
-fn init_pipelines(mut commands: Commands, assets: Res<AssetServer>, fullscreen: Res<FullscreenShader>) {
-    // rain_wet.wesl's bindings 0-3, in order: uniform, depth, the picture's copy, the cover grid
-    // (both read with textureLoad: no sampler).
+fn init_pipelines(mut commands: Commands, assets: Res<AssetServer>, fullscreen: Res<FullscreenShader>, (device, queue): (Res<RenderDevice>, Res<RenderQueue>)) {
+    // rain_wet.wesl's bindings 0-7, in order: uniform, depth, the picture's copy, the cover grid
+    // (both read with textureLoad), the ground's map and its filtering sampler, the surface
+    // buffer's two targets (textureLoad).
     let layout = |multi: bool| {
         let depth = if multi { texture_depth_2d_multisampled() } else { texture_depth_2d() };
         BindGroupLayoutDescriptor::new(
@@ -474,10 +634,31 @@ fn init_pipelines(mut commands: Commands, assets: Res<AssetServer>, fullscreen: 
                     depth,
                     texture_2d(TextureSampleType::Float { filterable: false }),
                     texture_2d(TextureSampleType::Float { filterable: false }),
+                    texture_2d(TextureSampleType::Float { filterable: true }),
+                    sampler(SamplerBindingType::Filtering),
+                    texture_2d(TextureSampleType::Float { filterable: false }),
+                    texture_2d(TextureSampleType::Float { filterable: false }),
                 ),
             ),
         )
     };
+    let blank = device
+        .create_texture_with_data(
+            &queue,
+            &TextureDescriptor {
+                label: Some("rain_wet_blank"),
+                size: Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba8Unorm,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            TextureDataOrder::LayerMajor,
+            &[0u8; 4],
+        )
+        .create_view(&TextureViewDescriptor::default());
     let layouts = [layout(false), layout(true)];
     let base = RenderPipelineDescriptor {
         label: Some("rain_wet_pipeline".into()),
@@ -494,7 +675,7 @@ fn init_pipelines(mut commands: Commands, assets: Res<AssetServer>, fullscreen: 
         }),
         ..default()
     };
-    commands.insert_resource(WetPipelines { layouts, base, ids: HashMap::default() });
+    commands.insert_resource(WetPipelines { layouts, base, ids: HashMap::default(), blank });
 }
 
 /// One draw for each view with something wet to draw, first among the readers of the picture's
@@ -550,23 +731,29 @@ fn queue_wet(
 #[allow(clippy::type_complexity)]
 fn prepare_bind_groups(
     mut commands: Commands,
-    (pipelines, cover): (Res<WetPipelines>, Option<Res<crate::rain_cover_gpu::CoverGpu>>),
+    (pipelines, cover, ground): (Res<WetPipelines>, Option<Res<crate::rain_cover_gpu::CoverGpu>>, Option<Res<crate::rain_ground::GroundGpu>>),
     (cache, device, uniforms): (Res<PipelineCache>, Res<RenderDevice>, Res<ComponentUniforms<RainWet>>),
-    views: Query<(Entity, &RainWet, &Msaa, &ViewPrepassTextures, Option<&ViewTransmissionTexture>, Has<WetBind>)>,
+    views: Query<(Entity, &RainWet, &Msaa, &ViewPrepassTextures, Option<&ViewTransmissionTexture>, Option<&NvfSurfaceBuffer>, Has<WetBind>)>,
 ) {
-    for (entity, wet, msaa, prepass, copy, bound) in &views {
+    for (entity, wet, msaa, prepass, copy, surface, bound) in &views {
         let multi = msaa.samples() > 1;
         // In the frame the multisampling switches, the depth and the view can disagree.
         let depth = prepass.depth_only_view().filter(|_| wet.draws() && crate::ssao::depth_multisampled(prepass) == Some(multi));
         // Without the cover grid's texture there is no telling a roof's shade: nothing drawn.
-        let (Some(depth), Some(copy), Some(cover), Some(uniform)) = (depth, copy, cover.as_deref(), uniforms.uniforms().binding()) else {
+        let (Some(depth), Some(copy), Some(cover), Some(ground), Some(uniform)) = (depth, copy, cover.as_deref(), ground.as_deref(), uniforms.uniforms().binding()) else {
             if bound {
                 commands.entity(entity).remove::<WetBind>();
             }
             continue;
         };
+        // The surface buffer's targets where its textures are made this frame, else no data.
+        let target = |i: usize| surface.and_then(|s| s.reader_view(i)).unwrap_or(&pipelines.blank);
         let layout = cache.get_bind_group_layout(&pipelines.layouts[usize::from(multi)]);
-        let group = device.create_bind_group("rain_wet_bind_group", &layout, &BindGroupEntries::sequential((uniform, depth, &copy.view, &cover.view)));
+        let group = device.create_bind_group(
+            "rain_wet_bind_group",
+            &layout,
+            &BindGroupEntries::sequential((uniform, depth, &copy.view, &cover.view, &ground.view, &ground.sampler, target(0), target(1))),
+        );
         commands.entity(entity).insert(WetBind { group });
     }
 }
@@ -610,6 +797,75 @@ static DRAWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 pub fn puddle_level(w: f32) -> f32 {
     let w = if w.is_finite() { w.clamp(0.0, 1.0) } else { 0.0 };
     PUDDLE_EMPTY + (PUDDLE_FULL - PUDDLE_EMPTY) * w
+}
+
+// rain_wet.wesl's material and spot arithmetic, line for line (for the tests). ------------------
+
+#[cfg(test)]
+mod twin {
+    pub const SEALED_ROUGH: f32 = 0.25;
+    pub const POROUS_ROUGH: f32 = 0.7;
+    pub const SEALED_POROSITY: f32 = 0.15;
+    pub const METAL_FROM: f32 = 0.15;
+    pub const METAL_TO: f32 = 0.4;
+    pub const F0_DIELECTRIC: f32 = 0.04;
+    pub const GUESS_GREY: f32 = 0.7;
+    pub const GUESS_SAT_FROM: f32 = 0.08;
+    pub const GUESS_SAT_TO: f32 = 0.35;
+    pub const GUESS_SHINE_FROM: f32 = 1.2;
+    pub const GUESS_SHINE_TO: f32 = 2.5;
+    pub const GUESS_SHINE_CUT: f32 = 0.6;
+    pub const SEALED_SHEEN: f32 = 1.4;
+    pub const METAL_SHEEN: f32 = 0.3;
+
+    pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+        let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    fn luma(c: [f32; 3]) -> f32 {
+        0.2126 * c[0].max(0.0) + 0.7152 * c[1].max(0.0) + 0.0722 * c[2].max(0.0)
+    }
+
+    /// `wet_schlick`.
+    pub fn schlick(f0: f32, cos_v: f32, rough: f32) -> f32 {
+        let top = (1.0 - rough).max(f0);
+        f0 + (top - f0) * (1.0 - cos_v.clamp(0.0, 1.0)).powi(5)
+    }
+
+    /// `wet_guess`'s porosity: `surf` linear, `rel` over the sky light, `fog` its colour.
+    pub fn guess(surf: [f32; 3], rel: f32, fog: [f32; 3]) -> f32 {
+        let l = luma(fog).max(1.0e-4);
+        let c: Vec<f32> = (0..3).map(|i| surf[i].max(0.0) / (fog[i] / l).max(0.05)).collect();
+        let hi = c[0].max(c[1]).max(c[2]);
+        let lo = c[0].min(c[1]).min(c[2]);
+        let chroma = smoothstep(GUESS_SAT_FROM, GUESS_SAT_TO, (hi - lo) / hi.max(1.0e-5));
+        let shine = smoothstep(GUESS_SHINE_FROM, GUESS_SHINE_TO, rel) * (1.0 - chroma);
+        (GUESS_GREY + (1.0 - GUESS_GREY) * chroma) * (1.0 - GUESS_SHINE_CUT * shine)
+    }
+
+    /// `wet_material`'s (porosity, metal) from the surface buffer: roughness, the specular
+    /// weight's luma, the face's cosine to the eye.
+    pub fn known(rough: f32, weight: f32, cos_v: f32) -> (f32, f32) {
+        let dielectric = schlick(F0_DIELECTRIC, cos_v, rough);
+        let metal = smoothstep(METAL_FROM, METAL_TO, (weight - dielectric) / (1.0 - dielectric).max(0.05));
+        let porosity = (SEALED_POROSITY + (1.0 - SEALED_POROSITY) * smoothstep(SEALED_ROUGH, POROUS_ROUGH, rough)) * (1.0 - metal);
+        (porosity, metal)
+    }
+
+    /// The film's sheen share for a material.
+    pub fn film_share(porosity: f32, metal: f32) -> f32 {
+        (SEALED_SHEEN + (1.0 - SEALED_SHEEN) * porosity) * (1.0 + (METAL_SHEEN - 1.0) * metal)
+    }
+
+    /// `wet_spots` near the camera for a noise value `n` 0..1.
+    pub fn spots(f: f32, n: f32) -> f32 {
+        let w = f.clamp(0.0, 1.0);
+        if w <= 0.0 || w >= 1.0 {
+            return w;
+        }
+        ((w - super::SPOT * n) / (1.0 - super::SPOT)).clamp(0.0, 1.0)
+    }
 }
 
 #[cfg(test)]
@@ -752,6 +1008,110 @@ mod tests {
         assert_eq!(parse_aid(Some("0")), Aid::Off);
         assert_eq!(parse_aid(Some(" Full ")), Aid::Full);
         assert_eq!(parse_aid(Some("x")), Aid::None);
+        assert_eq!(parse_aid(Some("full,film")), Aid::Full);
+        assert_eq!(parse_aid(Some("class+0")), Aid::Off);
+        assert_eq!(parse_view(Some("full, Film")), Some(View::Film));
+        assert_eq!(parse_view(Some("class")), Some(View::Class));
+        assert_eq!(parse_view(Some("water")), Some(View::Water));
+        assert_eq!(parse_view(Some("full")), None);
+        assert_eq!(parse_view(None), None);
+        // The shader's codes.
+        let source = include_str!("rain_wet.wesl");
+        assert!(source.contains("if wet.look.x < 1.5 {") && source.contains("} else if wet.look.x < 2.5 {"));
+        assert_eq!((View::Class.code(), View::Film.code(), View::Water.code()), (1.0, 2.0, 3.0));
+    }
+
+    /// A wait or a sleep is one step of its game time at the game's time scale; ordinary frames,
+    /// a load (another clock source), the first reading and a clock set back are none.
+    #[test]
+    fn skipped_game_time_is_taken_in_one_step() {
+        let hour = crate::cloud_archetypes::GAME_HOUR_TO_CLOUD_SECS as f32;
+        let at = |h: f64| (Some(7u64), h);
+        assert_eq!(skipped_secs(None, at(12.0), 0.016), 0.0, "the first reading");
+        // A frame of ordinary play: 1/60 s at 30 game seconds a second.
+        assert_eq!(skipped_secs(Some(at(12.0)), at(12.0 + 0.5 / 3600.0), 1.0 / 60.0), 0.0);
+        // A long hitch is no wait.
+        assert_eq!(skipped_secs(Some(at(12.0)), at(12.0 + 0.03), 3.6), 0.0);
+        let eight = skipped_secs(Some(at(12.0)), at(20.0), 0.016);
+        assert!((eight - 8.0 * hour).abs() < 0.1, "{eight}");
+        assert_eq!(skipped_secs(Some((Some(7), 12.0)), (Some(8), 20.0), 0.016), 0.0, "a load is another clock");
+        assert_eq!(skipped_secs(Some(at(20.0)), at(12.0), 0.016), 0.0, "set back");
+        assert_eq!(skipped_secs(Some(at(0.0)), at(f64::NAN), 0.016), 0.0);
+        let most = skipped_secs(Some(at(0.0)), at(1.0e9), 0.0);
+        assert!((most - (JUMP_MOST_HOURS as f32) * hour).abs() < 1.0, "{most}");
+        // Eight hours dry a soaked film and drain most standing water; in one step or many.
+        let soaked = RainWetness::FULL;
+        let after = soaked.step(0.0, 0.0, eight);
+        assert!(after.film < 1e-3 && after.water < 0.15, "{after:?}");
+        let parts = (0..8).fold(soaked, |w, _| w.step(0.0, 0.0, eight / 8.0));
+        assert!((parts.film - after.film).abs() < 1e-4 && (parts.water - after.water).abs() < 1e-4);
+    }
+
+    /// The guess from the picture: bounded to `GUESS_LEAST`..1; a saturated brown darkens more
+    /// than a neutral grey, and a neutral highlight less again; a sunset tint does not make a
+    /// grey road look saturated.
+    #[test]
+    fn the_guessed_material_is_bounded_and_ranks_as_it_should() {
+        let white = [1.0, 1.0, 1.0];
+        let brown = twin::guess([0.30, 0.18, 0.08], 0.5, white);
+        let grey = twin::guess([0.25, 0.25, 0.25], 0.5, white);
+        let highlight = twin::guess([0.9, 0.9, 0.9], 2.4, white);
+        assert!((brown - 1.0).abs() < 1e-3, "{brown}");
+        assert!(grey < brown && highlight < grey, "{brown} {grey} {highlight}");
+        let sunset = [1.0, 0.6, 0.35];
+        let road = twin::guess([0.30 * 1.0, 0.30 * 0.6, 0.30 * 0.35], 0.5, sunset);
+        assert!((road - grey).abs() < 1e-3, "the road lit by a sunset: {road} {grey}");
+        for r in [0.0, 0.01, 0.2, 1.0, 1.7, 3.0, 50.0] {
+            for c in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 0.5, 0.5], [0.2, 0.3, 0.9], [9.0, 9.0, 9.0]] {
+                for fog in [white, sunset, [0.02, 0.03, 0.08], [0.0, 0.0, 0.0]] {
+                    let p = twin::guess(c, r, fog);
+                    assert!(p >= GUESS_LEAST - 1e-5 && p <= 1.0 + 1e-5, "{c:?} {r} {fog:?}: {p}");
+                }
+            }
+        }
+        assert!((GUESS_LEAST - twin::GUESS_GREY * (1.0 - twin::GUESS_SHINE_CUT)).abs() < 1e-6);
+    }
+
+    /// With the surface buffer: rough dielectrics are porous, glossy ones sealed, metal neither
+    /// darkens nor gains the full film; a dielectric at a grazing angle is not taken for metal.
+    #[test]
+    fn porosity_follows_the_gloss_and_metal_never_darkens() {
+        let (soil, _) = twin::known(0.9, 0.04, 0.8);
+        let (tile, _) = twin::known(0.15, 0.05, 0.8);
+        let (chrome, metal) = twin::known(0.15, 0.85, 0.8);
+        assert!(soil > 0.99 && (tile - twin::SEALED_POROSITY).abs() < 1e-3, "{soil} {tile}");
+        assert!(metal > 0.99 && chrome < 1e-3, "{metal} {chrome}");
+        let mut last = 0.0;
+        for k in 0..=20 {
+            let (p, m) = twin::known(k as f32 / 20.0, 0.04, 0.9);
+            assert!(p >= last - 1e-6 && m < 1e-3, "{k}: {p} {m}");
+            last = p;
+        }
+        // A smooth dielectric seen at a grazing angle reflects much; still not metal.
+        let grazing = twin::schlick(twin::F0_DIELECTRIC, 0.05, 0.1);
+        assert!(twin::known(0.1, grazing, 0.05).1 < 1e-3);
+        // The film: stronger on sealed surfaces, as before on porous ones, weaker on metal.
+        assert!((twin::film_share(1.0, 0.0) - 1.0).abs() < 1e-6);
+        assert!(twin::film_share(twin::SEALED_POROSITY, 0.0) > 1.0);
+        assert!(twin::film_share(0.0, 1.0) < 1.0);
+    }
+
+    /// The spots: none and full stay; between, the film shows where the noise is low first, more
+    /// as it rises, and never where it would not show without them at full.
+    #[test]
+    fn the_film_wets_and_dries_as_spots() {
+        for n in [0.0, 0.3, 0.7, 1.0] {
+            assert_eq!(twin::spots(0.0, n), 0.0);
+            assert_eq!(twin::spots(1.0, n), 1.0);
+            let mut last = 0.0;
+            for k in 0..=20 {
+                let s = twin::spots(k as f32 / 20.0, n);
+                assert!(s >= last - 1e-6 && (0.0..=1.0).contains(&s), "{n} {k}: {s}");
+                last = s;
+            }
+        }
+        // A light film: the low places wet, the high ones dry.
+        assert!(twin::spots(0.3, 0.1) > 0.3 && twin::spots(0.3, 0.9) == 0.0);
     }
 
     #[test]
@@ -788,7 +1148,7 @@ mod tests {
         let start = source.find("struct Wet {").expect("struct Wet");
         let end = start + source[start..].find("\n}").expect("the struct's end");
         let fields: Vec<&str> = source[start..end].lines().skip(1).map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
-        let names = ["view_x", "view_y", "view_z", "origin", "viewport", "wet", "air", "fog", "fog_colour", "flash", "shift"];
+        let names = ["view_x", "view_y", "view_z", "origin", "viewport", "wet", "air", "fog", "fog_colour", "flash", "shift", "ground", "look"];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}: vec4<f32>,")).collect();
         assert_eq!(fields, expected);
         assert_eq!(RainWet::min_size().get(), names.len() as u64 * 16);
@@ -797,16 +1157,31 @@ mod tests {
         assert!(source.contains("@if(!MULTISAMPLED) @group(0) @binding(1) var depth: texture_depth_2d;"));
         assert!(source.contains("@group(0) @binding(2) var scene: texture_2d<f32>;"));
         assert!(source.contains("@group(0) @binding(3) var cover: texture_2d<f32>;"));
+        assert!(source.contains("@group(0) @binding(4) var ground: texture_2d<f32>;"));
+        assert!(source.contains("@group(0) @binding(5) var ground_sampler: sampler;"));
+        assert!(source.contains("@group(0) @binding(6) var surface_0: texture_2d<f32>;"));
+        assert!(source.contains("@group(0) @binding(7) var surface_1: texture_2d<f32>;"));
         assert!(source.contains("fn rain_wet(in: FullscreenVertexOutput)"), "the entry point the pipeline names");
         // Shelter: the film's exposure and the puddles' ground both ask the cover grid, and an
-        // unknown square never holds a puddle.
-        assert!(source.contains("import nvforever::rain_cover::{nvf_rain_known, nvf_rain_open, nvf_rain_open_coarse};"));
-        assert!(source.contains("let exposure = wet_exposure(world, n);"));
-        assert!(source.contains("let w_film = clamp(film * exposure * wet_face(n), 0.0, 1.0);"));
-        assert!(source.contains("puddle = wet_puddle(world.xz, water) * ground * wet_receiver(world);"));
+        // unknown square never holds a puddle; the ground's map stands in for both where it holds
+        // the place, never multiplied with them (no shading twice).
+        assert!(source.contains("import nvforever::rain_cover::{nvf_rain_known, nvf_rain_open, nvf_rain_open_coarse, nvf_rain_top};"));
+        assert!(source.contains("import nvforever::rain_puddle::{wet_hash, wet_cell_hash, wet_unit, wet_noise, wet_puddle};"));
+        assert!(source.contains("exposure = wet_exposure(world, n);"));
+        assert!(source.contains("let film_here = mix(film * exposure, held.x, mapped);"));
+        assert!(source.contains("let w_film = clamp(wet_spots(film_here, world.xz, dist) * wet_face(n), 0.0, 1.0);"));
+        assert!(source.contains("receiver = mix(wet_receiver(world), 1.0, mapped);"));
+        assert!(source.contains("puddle = wet_puddle(world.xz, water_here) * ground_flat * receiver;"));
         assert!(source.contains("return known * open * (1.0 - below);"));
+        // The material: darkening by porosity, the film apart from it.
+        assert!(source.contains("let k = wet_factor_in_space(1.0 - DARKEN * soak * kind.porosity * dark_keep);"));
+        assert!(source.contains("let film_share = mix(SEALED_SHEEN, 1.0, kind.porosity) * mix(1.0, METAL_SHEEN, kind.metal);"));
+        // One call site each for the water's pattern and its reflection (nvforever::rain_optics).
+        assert_eq!(source.matches("wet_water_slope(world, dist)").count(), 1);
+        assert_eq!(source.matches("wet_water_reflection(world, np, to_eye, sky)").count(), 1);
+        assert_eq!(source.matches("wet_ripples(world.xz, wet.wet.z)").count(), 1);
         // The caps: no mirror, no store past 1, the first person and the sky left alone.
-        assert!(source.contains("min(wet_fresnel(dot(n, to_eye), rough), SHEEN_MOST)"));
+        assert!(source.contains("min(wet_fresnel(cos_v, rough) * film_share, SHEEN_MOST)"));
         assert!(source.contains("min(wet_fresnel(dot(np, to_eye), 0.0), PUDDLE_REFLECT_MOST)"));
         assert!(source.contains("let film = clamp(wet.wet.x, 0.0, 1.0);"));
         assert!(source.contains("let water = clamp(wet.wet.y, 0.0, 1.0);"));
@@ -815,22 +1190,53 @@ mod tests {
         for (name, value) in [
             ("UNKNOWN_OPEN", UNKNOWN_OPEN),
             ("PUDDLE_FAR", PUDDLE_FAR),
-            ("PUDDLE_EMPTY", PUDDLE_EMPTY),
-            ("PUDDLE_FULL", PUDDLE_FULL),
             ("SHEEN_MOST", SHEEN_MOST),
             ("PUDDLE_REFLECT_MOST", PUDDLE_REFLECT_MOST),
             ("DARKEN", DARKEN),
             ("RIPPLE_PERIOD", RIPPLE_PERIOD as f32),
+            ("SPOT", SPOT),
+            ("SEALED_ROUGH", twin::SEALED_ROUGH),
+            ("POROUS_ROUGH", twin::POROUS_ROUGH),
+            ("SEALED_POROSITY", twin::SEALED_POROSITY),
+            ("METAL_FROM", twin::METAL_FROM),
+            ("METAL_TO", twin::METAL_TO),
+            ("F0_DIELECTRIC", twin::F0_DIELECTRIC),
+            ("GUESS_GREY", twin::GUESS_GREY),
+            ("GUESS_SAT_FROM", twin::GUESS_SAT_FROM),
+            ("GUESS_SAT_TO", twin::GUESS_SAT_TO),
+            ("GUESS_SHINE_FROM", twin::GUESS_SHINE_FROM),
+            ("GUESS_SHINE_TO", twin::GUESS_SHINE_TO),
+            ("GUESS_SHINE_CUT", twin::GUESS_SHINE_CUT),
+            ("SEALED_SHEEN", twin::SEALED_SHEEN),
+            ("METAL_SHEEN", twin::METAL_SHEEN),
+            ("GROUND_CELL", crate::rain_ground::CELL),
+            ("GROUND_SIDE", crate::rain_ground::SIDE as f32),
+            ("GROUND_RIM_FROM", crate::rain_ground::RIM_FROM),
+            ("GROUND_RIM_TO", crate::rain_ground::RIM_TO),
+            ("LAYER_NEAR", crate::rain_ground::LAYER_NEAR),
+            ("LAYER_FAR", crate::rain_ground::LAYER_FAR),
+            ("GROUND_LEAST", crate::rain_ground::LEAST),
+            ("COVER_LIFT_UP", crate::rain_ground::LIFT),
         ] {
             assert!(source.contains(&format!("const {name}: f32 = {value:?};")), "{name}");
         }
+        // The puddles' place, in its own module.
+        let puddle = include_str!("rain_puddle.wesl");
+        for (name, value) in [("PUDDLE_EMPTY", PUDDLE_EMPTY), ("PUDDLE_FULL", PUDDLE_FULL)] {
+            assert!(puddle.contains(&format!("const {name}: f32 = {value:?};")), "{name}");
+        }
+        assert!(puddle.contains("fn wet_puddle(xz: vec2<f32>, w: f32) -> vec2<f32>"));
+        assert!(puddle.contains("fn wet_puddle_level(w: f32) -> f32"));
+        assert!(!puddle.contains("@group") && !puddle.contains("@binding"), "no bindings of its own");
+        assert!(!source.contains("fn wet_puddle(") && !source.contains("const PUDDLE_EMPTY"), "defined once");
         const { assert!(SHEEN_MOST < 0.5 && PUDDLE_REFLECT_MOST <= 0.5 && DARKEN < 0.6, "never a mirror, never black") };
         const { assert!(PUDDLE_FAR < crate::rain_cover::SQUARE * crate::rain_cover::SIDE as f32 / 2.0, "puddles inside the cover grid") };
     }
 
-    /// rain_wet.wesl composed as Bevy composes it (the cover grid's and the first-person depth's
-    /// modules resolved, either depth) validates with naga and binds what the layout has. The
-    /// cover module is read from disk, so a checkout without it fails here, not at build time.
+    /// rain_wet.wesl composed as Bevy composes it (the cover grid's, the puddles', the surface
+    /// buffer's and the first-person depth's modules resolved, either depth) parses and validates
+    /// with naga and binds what the layout has. The cover module is read from disk, so a checkout
+    /// without it fails here, not at build time.
     #[test]
     fn the_shader_composes_and_validates_with_either_depth() {
         use crate::mesh_blend_shader_tests::{compose, vendored_modules};
@@ -840,6 +1246,8 @@ mod tests {
         for (name, source) in [
             ("nvforever/rain_wet", include_str!("rain_wet.wesl").to_string()),
             ("nvforever/rain_cover", cover),
+            ("nvforever/rain_puddle", include_str!("rain_puddle.wesl").to_string()),
+            ("nvf_assets/surface_buffer", include_str!("../../nvf-assets/src/surface_buffer.wesl").to_string()),
             ("nvf_assets/first_person_depth", include_str!("../../nvf-assets/src/first_person_depth.wesl").to_string()),
         ] {
             modules.push((format!("embedded://{name}.wesl"), source));
@@ -849,8 +1257,11 @@ mod tests {
             let source = compose(&modules, "embedded://nvforever/rain_wet.wesl", &defs);
             let module = wgpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("multi={multi}: {}", e.emit_to_string(&source)));
             assert!(module.entry_points.iter().any(|e| e.name == "rain_wet"), "multi={multi}");
+            wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::empty())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("multi={multi}: {e:?}"));
             let bound: std::collections::BTreeSet<_> = module.global_variables.iter().filter_map(|(_, v)| v.binding.as_ref().map(|b| (b.group, b.binding))).collect();
-            assert_eq!(bound, [(0, 0), (0, 1), (0, 2), (0, 3)].into(), "multi={multi}");
+            assert_eq!(bound, (0..8).map(|b| (0, b)).collect(), "multi={multi}");
         }
     }
 }
