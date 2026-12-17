@@ -16,11 +16,17 @@
 //!   the cell it strikes, whether, its size and its spray. So every impact has a stable place, birth
 //!   and seed: a camera turn never reseeds one, the frame rate never changes one, a hitch leaves
 //!   no backlog.
-//! - **How many** ([`impact_rate`]): the share of slots that strike in a period, by the rain
-//!   (rain_streaks.rs `rain_intensity`, rain only) and the storm (`WindState::storm`), from
-//!   [`SHOWER_RATE`] to [`STORM_RATE`], moved by the gust at the place ([`GUST_SHARE`]) so gusts
-//!   sweep harder strikes across the ground. Opacity rises with them ([`impact_opacity`]): a rain
-//!   coming on fades in and going off fades out.
+//! - **How many** ([`impact_rate`], [`local_rate`]): the share of slots that strike in a period,
+//!   by the rain (rain_streaks.rs `rain_intensity`, rain only) and the storm
+//!   (`WindState::storm`), from [`SHOWER_RATE`] to [`STORM_RATE`], times the rain's local share at
+//!   the camera (rain_haze.rs `RainField::rate_at` over its intensity, eased as the near rain's is),
+//!   moved by the gust at the place ([`GUST_SHARE`]) so gusts sweep harder strikes across the
+//!   ground. Opacity rises with them ([`impact_opacity`]): a rain coming on fades in and going off
+//!   fades out. The bounded lattice stays [design: a per-drop event buffer (Far Cry 6's collision
+//!   events, slide 119) would follow each drop of the GPU streaks to the ground and needs storage
+//!   buffers and a readback-free compaction NVForever's weak devices lack in the vertex stage; the
+//!   lattice gives the same density and a fixed cost, at the price of strikes not tied to a drawn
+//!   streak].
 //! - **Where it lands** (rain_impacts.wesl): from the scene's depth (the depth prepass) where the
 //!   place shows on the screen, with the view's jittered projection, the main pass's rectangle (the
 //!   render size under an upscaler) and reverse z. The first guess is the cover's known top
@@ -29,7 +35,17 @@
 //!   Rejected: the sky, a silhouette, a place off the screen or hidden, a visible surface more than
 //!   48 units from the known top (the floor seen under a roof, a ceiling), a face steeper than
 //!   about 63°, a square not known (no guessed splash; the falling rain draws there as before) and
-//!   a place out of the rain (`nvf_rain_open` along the drop's slanted path; soft across a rim).
+//!   a place out of the rain (`nvf_rain_open` along the drop's slanted path; soft across a rim),
+//!   and a splash whose spray would hang past a rim (the depth a splash's size away along the
+//!   surface, four ways, shows the sky or something behind it).
+//! - **The receiver's kind** [design, after Far Cry 6's surface-specific impacts (Weick and Zhou,
+//!   GDC 2022, slide 119): the splash told by what it lands on]: what the cover's ray hit there
+//!   (rain_cover.wesl `nvf_rain_surface`, from the Havok material: soil and sand absorbent, stone,
+//!   metal and wood hard) or a puddle where the wet pass draws one (its own noise, flatness and
+//!   reach, by the standing water, `RainWetness::water` in [`RainImpacts::wet`]). Absorbent: a weak
+//!   crown, a small dark puff, one droplet. Hard: a clear crown, three faster droplets. Puddle: a
+//!   small crown, one droplet and a ring, the ring only where the wet pass's own rings fade (from
+//!   300 to 600 units out), so none is doubled near the camera. Not told: the splash as before.
 //! - **Water** [after Valve's precipitation, Source SDK 2013 `c_effects.cpp`: water rings are
 //!   their own decision on a known water surface]: the water surface of the cells about the camera
 //!   (water.rs `DistantWater::near_surface`, as a loaded cell draws its plane), [`WATER_READS`]
@@ -42,7 +58,8 @@
 //!   down and pushed by the wind, all fading within [`LIFE_SPLASH`] and varied in size and
 //!   direction; on water two thin rings growing out over [`LIFE_RING`], the second smaller and
 //!   later. Lit as the streaks: the fog colour lifted in its blend space, back to it by the fog's
-//!   share, a lightning flash on top, premultiplied, at the covered samples under MSAA with every
+//!   share, a lightning flash on top (and one marked place for the lamps' light,
+//!   `local_light`), premultiplied, at the covered samples under MSAA with every
 //!   share clamped at 0 (no black fringes at 8x). A part under [`MIN_PIXELS`] is widened and made
 //!   fainter alike.
 //! - **In the frame**: one non-indexed draw of [`VERTS_PER_SLOT`] × slots vertices in the main
@@ -56,13 +73,19 @@
 //!   aid `NVF_RAIN_IMPACTS=0`, no depth prepass, no cover texture (rain_cover_gpu.rs).
 //!
 //! Log lines: `rain impacts: N slots, storm S` when they turn on and when the share that strikes
-//! changes by a tenth; `rain impacts: off (reason)`; `rain impacts: first draw (...)` once.
+//! changes by a tenth; `rain impacts: off (reason)`; `rain impacts: first draw (...)` once. With
+//! the test aid `NVF_RAIN_IMPACTS=count`, every [`COUNT_SECS`] the strikes of the cycle then
+//! ([`tally`]): candidates in reach, and of them not known, out of the rain, rings and by kind:
+//! an estimate on the CPU, before the shader's depth checks (what shows, the slope, a rim).
 //!
 //! Cost [design, not measured]: [`MAX_SLOTS`] × 30 = 87,480 vertices; a slot that does not strike
 //! this cycle (most of them) stops after a few hashes; one that does reads the depth six times
-//! and the cover texture a few to some dozens of times (a slanted path), in each of its thirty
-//! vertices. At most about [`MAX_SLOTS`] × [`STORM_RATE`] × [`LIFE_SPLASH`] / [`PERIOD`] ≈ 900
-//! splashes live at once, each a few dozen pixels: overdraw is small.
+//! (ten on the ground: the rim's four) and the cover texture a few to some dozens of times (a
+//! slanted path; a few where the cover's wind-aligned layer holds), and on wet ground the puddle
+//! noise (eight hashes), in each of its thirty vertices. At most about [`MAX_SLOTS`] ×
+//! [`STORM_RATE`] × [`LIFE_SPLASH`] / [`PERIOD`] ≈ 900 splashes live at once, each a few dozen
+//! pixels: overdraw is small. The count aid's tally: one pass over the slots every
+//! [`COUNT_SECS`], only with the aid set.
 
 use crate::fly::FlyCam;
 use crate::sky::SkyState;
@@ -138,17 +161,66 @@ pub const NO_WATER: f32 = -1.0e8;
 pub const WATER_READS: usize = 1;
 /// The cover's known top may stand this far above the water and still be its bottom (units;
 /// rain_impacts.wesl `WATER_TOL`).
-#[cfg(test)]
 pub const WATER_TOL: f32 = 0.5;
+/// The puddles' noise as the wet pass has it (rain_wet.wesl; the tests tie both shaders to these):
+/// its two scales and the larger's weight, the level filled to when dry and at full water, the
+/// shore's width; how far out puddles fade and end (units).
+pub const PUDDLE_LARGE: f32 = 700.0;
+pub const PUDDLE_SMALL: f32 = 170.0;
+pub const PUDDLE_LARGE_SHARE: f32 = 0.7;
+pub const PUDDLE_EMPTY: f32 = 1.02;
+pub const PUDDLE_FULL: f32 = 0.56;
+pub const PUDDLE_SHORE: f32 = 0.03;
+pub const PUDDLE_FADE: f32 = 900.0;
+pub const PUDDLE_FAR: f32 = 1300.0;
+/// How often the count aid logs its tally (seconds) [design].
+pub const COUNT_SECS: f32 = 2.0;
+/// The receiver's kinds the tally counts, as rain_impacts.wesl tells them: rain_cover.rs
+/// `Surface::code` (not told, absorbent, hard), then a puddle.
+pub const KIND_NAMES: [&str; 4] = ["not told", "absorbent", "hard", "puddle"];
 
-/// The test aid `NVF_RAIN_IMPACTS=0`.
-static AID_OFF: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("NVF_RAIN_IMPACTS").is_ok_and(|v| matches!(v.trim(), "0" | "off")));
+/// The test aid `NVF_RAIN_IMPACTS`: `0` or `off` draws none, `count` logs [`tally`] every
+/// [`COUNT_SECS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aid {
+    Plain,
+    Off,
+    Count,
+}
+
+pub fn parse_aid(value: Option<&str>) -> Aid {
+    match value.map(str::trim) {
+        Some("0" | "off") => Aid::Off,
+        Some("count") => Aid::Count,
+        _ => Aid::Plain,
+    }
+}
+
+static AID: std::sync::LazyLock<Aid> = std::sync::LazyLock::new(|| parse_aid(std::env::var("NVF_RAIN_IMPACTS").ok().as_deref()));
 
 /// The share of slots that strike in a period: by the intensity (0-1) and the storm (0-1).
 pub fn impact_rate(intensity: f32, storm: f32) -> f32 {
     let i = if intensity.is_finite() { intensity.clamp(0.0, 1.0) } else { 0.0 };
     let s = if storm.is_finite() { storm.clamp(0.0, 1.0) } else { 0.0 };
     (i * (SHOWER_RATE + (STORM_RATE - SHOWER_RATE) * s)).clamp(0.0, STORM_RATE)
+}
+
+/// [`impact_rate`]'s `rate` where the rain falls `share` times the weather's own (rain_haze.rs
+/// `LOCAL_RANGE`), never past [`STORM_RATE`]; a share not finite counts as 1.
+pub fn local_rate(rate: f32, share: f32) -> f32 {
+    let share = if share.is_finite() { share.max(0.0) } else { 1.0 };
+    let rate = if rate.is_finite() { rate.max(0.0) } else { 0.0 };
+    (rate * share).min(STORM_RATE)
+}
+
+/// The rain's local share at Bevy place `cam`: the field's rate there over its intensity; 1 where
+/// the field has no rain.
+pub fn local_share(field: &crate::rain_haze::RainField, cam: Vec3) -> f32 {
+    if field.intensity > 0.0 && field.intensity.is_finite() {
+        field.rate_at(cam) / field.intensity
+    } else {
+        1.0
+    }
 }
 
 /// The impacts' opacity: a shower's, less at a trace of rain, rising with the storm.
@@ -195,9 +267,8 @@ pub fn off_reason(aid_off: bool, advanced: bool, sky: &SkyState, under_water: bo
     crate::rain_streaks::off_reason(false, sky, under_water)
 }
 
-// rain_impacts.wesl's lattice and cycle, line for line (for the tests). --------------------------
+// rain_impacts.wesl's lattice, cycle and puddles, line for line (the count aid and the tests). ----
 
-#[cfg(test)]
 fn hash(n: u32) -> u32 {
     let state = n.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
     let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277_803_737);
@@ -205,19 +276,16 @@ fn hash(n: u32) -> u32 {
 }
 
 /// rain_impacts.wesl `imp_seed`.
-#[cfg(test)]
 pub fn seed(cell: IVec2, n: i32, salt: u32) -> u32 {
     hash(cell.x as u32 ^ hash(cell.y as u32 ^ hash(n as u32 ^ salt.wrapping_mul(2_654_435_769))))
 }
 
 /// rain_impacts.wesl `imp_unit`.
-#[cfg(test)]
 pub fn unit(seed: u32, k: u32) -> f32 {
     (hash(seed.wrapping_add(k.wrapping_mul(1_663_821_227))) >> 8) as f32 / 16_777_216.0
 }
 
 /// Slot `i`'s home cell in the region whose low corner is `base`.
-#[cfg(test)]
 pub fn slot_cell(i: u32, base: IVec2) -> IVec2 {
     let side = IVec2::splat(SIDE as i32);
     let k = IVec2::new((i % SIDE) as i32, (i / SIDE) as i32);
@@ -225,7 +293,6 @@ pub fn slot_cell(i: u32, base: IVec2) -> IVec2 {
 }
 
 /// A cell's cycle and the age in it at `clock` (the shader's f32 arithmetic).
-#[cfg(test)]
 pub fn cycle(cell: IVec2, clock: f32) -> (i32, f32) {
     let t = clock + unit(seed(cell, 0, 1), 0) * PERIOD;
     let c = (t / PERIOD).floor();
@@ -233,16 +300,14 @@ pub fn cycle(cell: IVec2, clock: f32) -> (i32, f32) {
 }
 
 /// Where in the world (Bevy x, z) a cell strikes in cycle `n`.
-#[cfg(test)]
 pub fn strike_place(cell: IVec2, n: i32) -> Vec2 {
     let s = seed(cell, n, 2);
     (cell.as_vec2() + Vec2::new(unit(s, 2), unit(s, 3))) * SPACING
 }
 
 /// The water's height over Bevy (x, z) `at` from the table (rain_impacts.wesl `imp_water`).
-#[cfg(test)]
 pub fn water_at(cells: Vec4, table: &[Vec4; 3], at: Vec2) -> f32 {
-    let cell = (Vec2::new(at.x, -at.y) / cells.z.max(1.0)).floor() - cells.xy();
+    let cell = (Vec2::new(at.x, -at.y) / cells.z.max(1.0)).floor() - Vec2::new(cells.x, cells.y);
     if !(0.0..=2.0).contains(&cell.x) || !(0.0..=2.0).contains(&cell.y) {
         return NO_WATER * 2.0;
     }
@@ -252,9 +317,105 @@ pub fn water_at(cells: Vec4, table: &[Vec4; 3], at: Vec2) -> f32 {
 
 /// Whether a place rings on water (else it may splash): its cell's water stands above the known
 /// top there (rain_impacts.wesl, `on_water`).
-#[cfg(test)]
 pub fn on_water(top: f32, water: f32) -> bool {
     water > NO_WATER && top < water + WATER_TOL
+}
+
+/// rain_impacts.wesl `pool_cell_hash` (rain_wet.wesl `wet_cell_hash`).
+fn pool_cell_hash(c: IVec2, seed: u32) -> u32 {
+    hash(c.x as u32 ^ hash(c.y as u32 ^ hash(seed)))
+}
+
+/// rain_impacts.wesl `pool_unit`.
+fn pool_unit(h: u32) -> f32 {
+    (h >> 8) as f32 / 16_777_216.0
+}
+
+/// rain_impacts.wesl `pool_noise`: value noise 0..1 on a unit lattice.
+fn pool_noise(p: Vec2, seed: u32) -> f32 {
+    let i = p.floor();
+    let f = p - i;
+    let u = f * f * (Vec2::splat(3.0) - 2.0 * f);
+    let c = i.as_ivec2();
+    let at = |d: IVec2| pool_unit(pool_cell_hash(c + d, seed));
+    let (a, b, d, e) = (at(IVec2::ZERO), at(IVec2::X), at(IVec2::Y), at(IVec2::ONE));
+    let mix = |x: f32, y: f32, t: f32| x * (1.0 - t) + y * t;
+    mix(mix(a, b, u.x), mix(d, e, u.x), u.y)
+}
+
+/// How much of the ground at Bevy (x, z) `xz` lies under a puddle for standing water `w`
+/// (rain_impacts.wesl `pool_puddle`'s x, rain_wet.wesl `wet_puddle`'s).
+pub fn puddle(xz: Vec2, w: f32) -> f32 {
+    let w = if w.is_finite() { w.clamp(0.0, 1.0) } else { 0.0 };
+    let n = PUDDLE_LARGE_SHARE * pool_noise(xz / PUDDLE_LARGE, 61) + (1.0 - PUDDLE_LARGE_SHARE) * pool_noise(xz / PUDDLE_SMALL, 62);
+    let level = PUDDLE_EMPTY + (PUDDLE_FULL - PUDDLE_EMPTY) * w;
+    let t = ((n - level) / PUDDLE_SHORE).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The strikes of the cycle at the uniform's clock, as the count aid tallies them ([`tally`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    /// Slots striking within the reach (the gust's push on the share left out).
+    pub candidates: u32,
+    /// Of them: on a square not known (no impact), out of the rain, ringing on water.
+    pub unknown: u32,
+    pub sheltered: u32,
+    pub rings: u32,
+    /// The rest, splashing, by [`KIND_NAMES`].
+    pub kinds: [u32; 4],
+}
+
+impl Tally {
+    /// The strikes that would be drawn, before the shader's depth checks.
+    pub fn accepted(&self) -> u32 {
+        self.rings + self.kinds.iter().sum::<u32>()
+    }
+}
+
+/// The count aid's estimate of what the shader does with this cycle's strikes, from `imp` and
+/// the CPU's cover: the lattice, the strike, the reach, the known top, the water, the shelter
+/// (`RainCover::exposure` along the slant) and the kind; not the depth's checks (what shows, the
+/// slope, a rim), and every ground taken level for its puddles.
+pub fn tally(imp: &RainImpacts, cover: &crate::rain_cover::RainCover) -> Tally {
+    let mut t = Tally::default();
+    let base = IVec2::new(imp.lattice.x as i32, imp.lattice.y as i32);
+    let cam = Vec2::new(imp.origin.x, imp.origin.z);
+    let slant = Vec2::new(imp.air.x, imp.air.y);
+    for i in 0..imp.count() {
+        let cell = slot_cell(i, base);
+        let (n, _) = cycle(cell, imp.clock.x);
+        let s = seed(cell, n, 2);
+        if unit(s, 1) >= imp.clock.z {
+            continue;
+        }
+        let home = strike_place(cell, n);
+        if home.distance(cam) > REACH {
+            continue;
+        }
+        t.candidates += 1;
+        let (gx, gy) = (home.x, -home.y);
+        let Some(top) = cover.height(gx, gy) else {
+            t.unknown += 1;
+            continue;
+        };
+        let water = water_at(imp.water_cells, &imp.water, home);
+        let wet = on_water(top, water);
+        if wet && unit(s, 6) >= imp.clock.w {
+            continue;
+        }
+        let y = if wet { water } else { top };
+        if cover.exposure(Vec3::new(home.x, y + 1.0, home.y), slant).open <= 0.02 {
+            t.sheltered += 1;
+        } else if wet {
+            t.rings += 1;
+        } else if unit(s, 7) < puddle(home, imp.wet.x) {
+            t.kinds[3] += 1;
+        } else {
+            t.kinds[(cover.surface(gx, gy).code() as usize).min(2)] += 1;
+        }
+    }
+    t
 }
 
 /// Close-by impacts on a camera, kept up to date by [`follow_weather`] (rain_impacts.wesl
@@ -291,6 +452,8 @@ pub struct RainImpacts {
     pub gust: Vec4,
     /// xy: the game cell at the low corner of the water table; z: a cell's side.
     pub water_cells: Vec4,
+    /// x: the standing water 0..1 (rain_wet.rs `RainWetness::water`: the puddles); yzw: unused.
+    pub wet: Vec4,
     /// The water surface's height (Bevy y) of the table's 3 x 3 cells, x fastest, or
     /// 10 × [`NO_WATER`].
     pub water: [Vec4; 3],
@@ -345,12 +508,21 @@ fn attach(
 }
 
 /// What [`follow_weather`] keeps between frames.
-#[derive(Default)]
 struct Follow {
     /// [`advance_clock`]'s.
     clock: f64,
     /// What was last logged: the share that strikes in tenths, the reason it is off.
     told: Option<(i32, &'static str)>,
+    /// The rain's local share at the camera, eased ([`local_share`]).
+    share: f32,
+    /// Seconds since the count aid last logged.
+    counted: f32,
+}
+
+impl Default for Follow {
+    fn default() -> Self {
+        Follow { clock: 0.0, told: None, share: 1.0, counted: 0.0 }
+    }
 }
 
 /// The water table about game place `eye`: the corner cell and the 3 x 3 heights (Bevy y, or
@@ -379,13 +551,15 @@ fn water_table(world: Option<&crate::world::WorldData>, water: Option<&mut crate
     (cells, table)
 }
 
-/// Each frame: the clock, the rain, the storm, the wind, the water about the camera and the camera
-/// into the camera's [`RainImpacts`]; a log line when they turn on or off and when the share that
-/// strikes changes by a tenth.
+/// Each frame: the clock, the rain (and its local share at the camera), the storm, the wind, the
+/// standing water, the water about the camera and the camera into the camera's [`RainImpacts`];
+/// a log line when they turn on or off and when the share that strikes changes by a tenth, and
+/// the count aid's tally.
 #[allow(clippy::type_complexity)]
 fn follow_weather(
     (sky, wind, submerged): (Option<Res<SkyState>>, Option<Res<crate::wind_field::WindState>>, Option<Res<crate::underwater::CameraSubmerged>>),
     (world, mut water): (Option<Res<crate::world::WorldData>>, Option<ResMut<crate::water::DistantWater>>),
+    (field, wetness, cover): (Option<Res<crate::rain_haze::RainField>>, Option<Res<crate::rain_wet::RainWetness>>, Option<Res<crate::rain_cover::RainCover>>),
     time: Res<Time<Virtual>>,
     mut cams: Query<(&GlobalTransform, Option<&DistanceFog>, &mut RainImpacts), With<FlyCam>>,
     mut state: Local<Follow>,
@@ -397,10 +571,13 @@ fn follow_weather(
         return;
     };
     let under = submerged.is_some_and(|s| s.0);
-    let off = off_reason(*AID_OFF, crate::wind_field::advanced(), &sky, under);
+    let off = off_reason(*AID == Aid::Off, crate::wind_field::advanced(), &sky, under);
     let intensity = if off.is_empty() { crate::rain_streaks::rain_intensity(&sky) } else { 0.0 };
     let storm = wind.as_deref().map_or(0.0, crate::wind_field::WindState::storm);
-    let rate = impact_rate(intensity, storm);
+    let cam = gt.translation();
+    let target = field.as_deref().map_or(1.0, |f| local_share(f, cam));
+    state.share = crate::rain_haze::ease_local_rain(state.share, target, time.delta_secs());
+    let rate = local_rate(impact_rate(intensity, storm), state.share);
     let off = if off.is_empty() && rate <= 0.0 { "nothing falls" } else { off };
     let now = (if off.is_empty() { (rate * 10.0).round() as i32 } else { 0 }, off);
     if state.told != Some(now) {
@@ -418,11 +595,9 @@ fn follow_weather(
         return;
     }
 
-    let cam = gt.translation();
-    let fall = crate::rain_streaks::storm_fall_speed(crate::rain_haze::sky_fall(&sky).speed.max(crate::rain_haze::RAIN_FALL_SPEED), storm);
     let air = wind.as_deref().map_or(Vec2::ZERO, crate::wind_field::WindState::velocity);
-    let v = crate::rain_streaks::streak_velocity(air, fall);
-    let slant = if v.y < -1.0 { Vec2::new(v.x, v.z) / -v.y } else { Vec2::ZERO };
+    // The cover's own slant, so its wind-aligned layer holds for the shelter test.
+    let slant = crate::rain_cover::rain_slant(&sky, wind.as_deref());
     let base = lattice_base(cam);
     let eye = crate::world::bevy_to_game(cam).truncate();
     let (water_cells, water) = water_table(world.as_deref(), water.as_deref_mut(), eye);
@@ -446,8 +621,28 @@ fn follow_weather(
         fog: Vec4::new(air_fog.near, air_fog.far, air_fog.power, air_fog.strength),
         gust: Vec4::new(carried.x, carried.y, strength, GUST_SHARE),
         water_cells,
+        wet: Vec4::new(wetness.as_deref().map_or(0.0, |w| w.water.clamp(0.0, 1.0)), 0.0, 0.0, 0.0),
         water,
     };
+    if *AID == Aid::Count {
+        state.counted += time.delta_secs();
+        if let (true, Some(cover)) = (state.counted >= COUNT_SECS, cover.as_deref()) {
+            state.counted = 0.0;
+            let t = tally(&imp, cover);
+            let kinds: Vec<String> = KIND_NAMES.iter().zip(t.kinds).map(|(name, n)| format!("{name} {n}")).collect();
+            info!(
+                "rain impacts (count, CPU estimate before the depth checks): {} candidates, {} accepted; not known {}, sheltered {}, rings {}, {}; share {:.2}, layer lines {}",
+                t.candidates,
+                t.accepted(),
+                t.unknown,
+                t.sheltered,
+                t.rings,
+                kinds.join(", "),
+                state.share,
+                cover.layer.known()
+            );
+        }
+    }
 }
 
 /// The view's jittered projection and rotation and their inverse, its main pass's rectangle (the
@@ -897,7 +1092,7 @@ mod tests {
         let start = source.find("struct Impacts {").expect("struct Impacts");
         let end = start + source[start..].find("\n}").expect("the struct's end");
         let fields: Vec<&str> = source[start..end].lines().skip(1).map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
-        let names = ["origin", "lattice", "clock", "air", "look", "near", "viewport", "colour", "flash", "fog", "gust", "water_cells"];
+        let names = ["origin", "lattice", "clock", "air", "look", "near", "viewport", "colour", "flash", "fog", "gust", "water_cells", "wet"];
         let mut expected = vec!["clip_from_local: mat4x4<f32>,".to_string(), "local_from_clip: mat4x4<f32>,".to_string()];
         expected.extend(names.iter().map(|n| format!("{n}: vec4<f32>,")));
         expected.push("water: array<vec4<f32>, 3>,".into());
@@ -922,7 +1117,7 @@ mod tests {
         assert!(source.contains("fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut"));
         assert!(source.contains("fn rain_impacts_fragment(in: ImpactOut) -> @location(0) vec4<f32>"));
         // The cover's interface, the shelter test and the receiver checks.
-        for f in ["nvf_rain_open", "nvf_rain_known", "nvf_rain_top"] {
+        for f in ["nvf_rain_open", "nvf_rain_known", "nvf_rain_top", "nvf_rain_surface"] {
             assert!(source.contains(&format!("import nvforever::rain_cover::{f};")), "{f}");
         }
         assert!(source.contains("nvf_rain_open(cover_image, at + imp.origin.xyz, imp.air.xy)"));
@@ -935,6 +1130,123 @@ mod tests {
         assert!(source.contains("return in.colour * clamp(v, 0.0, 1.0);"));
         assert!(!source.contains("var<storage"), "no storage buffers: weak devices lack them in the vertex stage");
         assert!(!source.contains("textureSample"), "textureLoad only in the vertex stage");
+        // The kinds: the class from the cover, the puddle as the wet pass has it, no splash past a
+        // rim, the puddle's ring only where the wet pass's rings fade, the lamps' one place.
+        assert!(source.contains("kind = u32(clamp(round(nvf_rain_surface(cover_image, probe)), 0.0, 2.0));"));
+        assert!(source.contains("let pool = pool_puddle(home, w).x * smoothstep(FLAT_FROM, FLAT_TO, n.y) * (1.0 - smoothstep(PUDDLE_FADE, PUDDLE_FAR, dist));"));
+        assert!(source.contains("if imp_unit(seed, 7u) < pool {"));
+        assert!(source.contains("if imp_at_rim(p, n, tu0, cross(tu0, n), imp.look.y) {"));
+        assert!(source.contains("share *= smoothstep(RIPPLE_FAR * 0.5, RIPPLE_FAR, dist);"));
+        assert!(source.contains("let local_light = vec3<f32>(0.0);") && source.contains("// LOCAL LIGHT:"));
+        assert!(source.contains("+ local_light) * over, over);"));
+        let wet = include_str!("rain_wet.wesl").replace("\r\n", "\n");
+        assert!(wet.contains("let near = 1.0 - smoothstep(RIPPLE_FAR * 0.5, RIPPLE_FAR, dist);"), "the wet pass's rings fade where the impacts' take over");
+        assert!(wet.contains("puddle = wet_puddle(world.xz, water) * ground * wet_receiver(world);"), "the puddles at the world's (x, z), as the impacts ask");
+    }
+
+    /// The puddle noise the impacts ask is the wet pass's: the same constants (here, in both
+    /// shaders) and the same lines.
+    #[test]
+    fn the_puddles_are_the_wet_passs() {
+        let imp = include_str!("rain_impacts.wesl").replace("\r\n", "\n");
+        let wet = include_str!("rain_wet.wesl").replace("\r\n", "\n");
+        let rust = [
+            ("PUDDLE_LARGE", PUDDLE_LARGE),
+            ("PUDDLE_SMALL", PUDDLE_SMALL),
+            ("PUDDLE_LARGE_SHARE", PUDDLE_LARGE_SHARE),
+            ("PUDDLE_EMPTY", PUDDLE_EMPTY),
+            ("PUDDLE_FULL", PUDDLE_FULL),
+            ("PUDDLE_SHORE", PUDDLE_SHORE),
+            ("PUDDLE_FADE", PUDDLE_FADE),
+            ("PUDDLE_FAR", PUDDLE_FAR),
+        ];
+        for (name, value) in rust {
+            let line = format!("const {name}: f32 = {value:?};");
+            assert!(imp.contains(&line) && wet.contains(&line), "{line}");
+        }
+        for name in ["FLAT_FROM", "FLAT_TO", "PUDDLE_DAMP", "RIPPLE_FAR"] {
+            let start = wet.find(&format!("const {name}: f32 = ")).unwrap_or_else(|| panic!("{name} in rain_wet.wesl"));
+            let line = &wet[start..start + wet[start..].find('\n').unwrap()];
+            assert!(imp.contains(line), "{line}");
+        }
+        assert_eq!(crate::rain_wet::PUDDLE_EMPTY, PUDDLE_EMPTY);
+        assert_eq!(crate::rain_wet::PUDDLE_FULL, PUDDLE_FULL);
+        assert_eq!(crate::rain_wet::PUDDLE_FAR, PUDDLE_FAR);
+        for f in ["hash(n: u32)", "cell_hash(", "unit(h: u32)", "noise(", "puddle_level(", "puddle(xz"] {
+            let start = wet.find(&format!("fn wet_{f}")).unwrap_or_else(|| panic!("wet_{f}"));
+            let body = &wet[start..start + wet[start..].find("\n}\n").unwrap() + 2];
+            assert!(imp.contains(&body.replace("wet_", "pool_")), "wet_{f}");
+        }
+        // The CPU twin: dry, none; filled, some of the ground and not all, more with more water.
+        let places: Vec<Vec2> = (0..40).flat_map(|i| (0..40).map(move |j| Vec2::new(i as f32 * 97.0 - 1900.0, j as f32 * 89.0 - 1700.0))).collect();
+        let share = |w: f32| places.iter().map(|&p| puddle(p, w)).sum::<f32>() / places.len() as f32;
+        assert_eq!(share(0.0), 0.0);
+        let (half, full) = (share(0.5), share(1.0));
+        assert!(full > 0.05 && full < 0.9 && half <= full, "{half} {full}");
+        assert_eq!(puddle(Vec2::ZERO, f32::NAN), 0.0);
+    }
+
+    /// The aid's values, and the rate by the rain's local share.
+    #[test]
+    fn the_aid_and_the_local_rate() {
+        assert_eq!(parse_aid(None), Aid::Plain);
+        assert_eq!(parse_aid(Some(" 0 ")), Aid::Off);
+        assert_eq!(parse_aid(Some("off")), Aid::Off);
+        assert_eq!(parse_aid(Some("count")), Aid::Count);
+        assert_eq!(parse_aid(Some("1")), Aid::Plain);
+        let rate = impact_rate(0.6, 0.2);
+        assert_eq!(local_rate(rate, 1.0), rate);
+        assert!(local_rate(rate, 0.7) < rate && local_rate(rate, 1.3) > rate);
+        assert_eq!(local_rate(STORM_RATE, 1.6), STORM_RATE, "never past the storm's");
+        assert_eq!(local_rate(rate, f32::NAN), rate);
+        assert_eq!(local_rate(f32::NAN, 1.0), 0.0);
+        let field = crate::rain_haze::RainField::default();
+        assert_eq!(local_share(&field, Vec3::ZERO), 1.0, "no rain in the field: the weather's own");
+    }
+
+    /// The count aid's tally on a yard with a roof (game x in [0, 256), z 280-300) and the wind
+    /// blowing west: hard splashes on the roof, soil in the yard, the roof's lee out of the rain;
+    /// water standing over the yard rings there; with standing water, puddles.
+    #[test]
+    fn the_tally_counts_each_kind() {
+        use crate::rain_cover::slant::scene::Scene;
+        use crate::rain_cover::{RainCover, Surface};
+        let scene = Scene::new(0.0).with(Vec3::new(0.0, -256.0, 280.0), Vec3::new(256.0, 256.0, 300.0));
+        let eye = Vec3::new(0.0, 0.0, 150.0);
+        let west = Vec2::new(-0.5, 0.0);
+        let mut cover = RainCover::default();
+        for _ in 0..3000 {
+            if cover.sample(eye, west, |a, b| scene.cast(a, b).map(|h| (h, if h > 1.0 { Surface::Hard } else { Surface::Absorbent }))) == 0 {
+                break;
+            }
+        }
+        let cam = Vec3::new(eye.x, eye.z, -eye.y);
+        let base = lattice_base(cam);
+        let (water_cells, dry) = water_table(None, None, eye.truncate());
+        let imp = |water: [Vec4; 3], wet: f32| RainImpacts {
+            origin: cam.extend(MAX_SLOTS as f32),
+            lattice: Vec4::new(base.x as f32, base.y as f32, SPACING, SIDE as f32),
+            clock: Vec4::new(0.3, PERIOD, STORM_RATE, 1.0),
+            air: Vec4::new(west.x, west.y, 0.0, 0.0),
+            water_cells,
+            wet: Vec4::new(wet, 0.0, 0.0, 0.0),
+            water,
+            ..default()
+        };
+        let t = tally(&imp(dry, 0.0), &cover);
+        assert!(t.candidates > 1000, "{t:?}");
+        assert_eq!(t.unknown, 0, "the reach lies inside the cover's ring: {t:?}");
+        assert_eq!(t.candidates, t.unknown + t.sheltered + t.accepted(), "{t:?}");
+        assert!(t.kinds[2] > 0 && t.kinds[1] > t.kinds[2] && t.sheltered > 0, "{t:?}");
+        assert_eq!((t.kinds[0], t.kinds[3], t.rings), (0, 0, 0), "{t:?}");
+        // Water standing over the yard: rings there, the roof still splashes.
+        let flooded = tally(&imp([Vec4::splat(10.0); 3], 0.0), &cover);
+        assert!(flooded.rings > 0 && flooded.kinds[1] == 0 && flooded.kinds[2] == t.kinds[2], "{flooded:?}");
+        // Standing water on the ground: some strikes fall in puddles.
+        let wet = tally(&imp(dry, 1.0), &cover);
+        assert!(wet.kinds[3] > 0 && wet.accepted() == t.accepted(), "{wet:?}");
+        // Nothing drawn: nothing counted.
+        assert_eq!(tally(&RainImpacts::default(), &cover), Tally::default());
     }
 
     /// rain_impacts.wesl composed as Bevy composes it (its wind_field.wesl and rain_cover.wesl

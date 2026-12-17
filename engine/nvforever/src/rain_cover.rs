@@ -36,11 +36,21 @@
 //!   falls or the ground is wet from it (rain_wet.rs).
 //! - **On the GPU** (rain_cover_gpu.rs, rain_cover.wesl): one texel a sub-square
 //!   ([`CoverGrid::fine_texels`]), the true surface height (no margin), the square's place
-//!   (the shaders check the slot holds the place's own square) and 1, or all 0 where not known;
-//!   an extra row holds the highest known top. Written only when the grid changed
-//!   ([`CoverGrid::generation`]). Wind-slanted rain is tested along the drop's path upwind
-//!   there (`nvf_rain_open`): a drop under an eave is wetted from the side, one whose path
-//!   crosses a roof's slab ([`SLAB`] under its top) is not.
+//!   (the shaders check the slot holds the place's own square) and its mark ([`mark`]: known,
+//!   stale, the surface's class), or all 0 where not known; an extra row holds the highest known
+//!   top. Written only when the grid changed ([`CoverGrid::generation`]). Wind-slanted rain is
+//!   tested along the drop's path upwind there (`nvf_rain_open`): a drop under an eave is wetted
+//!   from the side, one whose path crosses a roof's slab ([`SLAB`] under its top) is not.
+//! - **The wind-aligned layer** (rain_cover/slant.rs): near the camera the rain's slanted path is
+//!   measured by rays cast along it, out of the same budget; where it holds, the shaders take
+//!   its answer and skip the grid's path ([`RainCover::exposure`], `nvf_rain_shelter`).
+//! - **Confidence** ([`Exposure::confidence`], `nvf_rain_shelter`'s y): [`CONFIDENCE_SLANT`]
+//!   measured along this slant (the layer, or the grid for straight rain); [`CONFIDENCE_DOWN`]
+//!   measured straight down and the slanted path inferred; [`CONFIDENCE_STALE`] a square not
+//!   sampled for [`STALE_SECS`] (dry spells, a stalled sampler); 0 nothing known (open).
+//! - **The surface** ([`Surface`]): each sample keeps what its ray hit is made of: the Havok
+//!   material of the triangle (the names footsteps and knocks use, nvf_play::world_sounds), the
+//!   landscape taken as soil. rain_impacts.wesl picks a splash's kind by it.
 //! - **A world change** (a travel, another worldspace or interior) forgets every square;
 //!   collision streamed in (`PhysState::refs_built` grew) makes every known square due
 //!   again but keeps its height until the new sample.
@@ -49,19 +59,23 @@
 //! - **Limits** [design]: one height a place, so the space between a bridge's deck and the
 //!   road is only known to be under something; a slab of [`SLAB`] stands for every roof's
 //!   thickness, so a path that passes more than that below a roof's top (under a deep deck, or
-//!   low through a wall thinner than a sub-square) counts as open. A camera on a bridge sees
-//!   the rain fall past the deck where the deck's squares end; under it the deck's squares
-//!   are dry. Squares beyond [`REFINE_REACH`] keep one sample.
+//!   low through a wall thinner than a sub-square) counts as open, unless the wind-aligned layer
+//!   measured it. A camera on a bridge sees the rain fall past the deck where the deck's squares
+//!   end; under it the deck's squares are dry. Squares beyond [`REFINE_REACH`] keep one sample.
+//!   The landscape's own material (by its texture, as footsteps find it) is not read: it is soil.
 //!
 //! Cost a frame: a pass over the [`SQUARES`] slots and their sub-squares to pick the rays
-//! (with the edge test, eight neighbours a square), and at most [`RAYS_PER_FRAME`] vertical
-//! rays; each weather drop looks up its sub-square (a division and a compare). Nothing
-//! measured yet.
+//! (with the edge test, eight neighbours a square), one over the layer's lines, and at most
+//! [`RAYS_PER_FRAME`] rays in all; each weather drop looks up its sub-square (a division and a
+//! compare). Nothing measured yet.
+
+pub mod slant;
 
 use crate::world::bevy_to_game;
 use bevy::prelude::*;
 use nvf_play::phys::cells::Space;
 use nvf_play::phys::PhysState;
+pub use slant::{SlantLayer, SLANT_RAYS, SLANT_SIDE};
 
 /// A square's side, units [design: about two metres, under most roofs' width].
 pub const SQUARE: f32 = 128.0;
@@ -76,10 +90,13 @@ pub const SUB: i32 = 4;
 pub const SUBS: usize = (SUB * SUB) as usize;
 pub const FINE: f32 = SQUARE / SUB as f32;
 /// Texels along each side of the GPU texture's grid ([`CoverGrid::fine_texels`]); one more row
-/// holds the summary.
+/// holds the summary, and the wind-aligned layer's rows follow from [`SLANT_ROW`]
+/// ([`SlantLayer::texels`], [`SLANT_SIDE`] + 1 wide).
 pub const FINE_SIDE: i32 = SIDE * SUB;
 pub const TEXTURE_WIDTH: u32 = FINE_SIDE as u32;
-pub const TEXTURE_HEIGHT: u32 = FINE_SIDE as u32 + 1;
+pub const GRID_ROWS: u32 = FINE_SIDE as u32 + 1;
+pub const SLANT_ROW: u32 = GRID_ROWS;
+pub const TEXTURE_HEIGHT: u32 = GRID_ROWS + SLANT_SIDE as u32;
 /// Rays cast a frame at most [design: the whole grid's squares in about 0.4 s at 60 frames,
 /// then its edges].
 pub const RAYS_PER_FRAME: usize = 24;
@@ -98,6 +115,16 @@ const INSIDE: f32 = 1.0;
 /// Seconds before a known square is sampled again, and one not known [design].
 pub const REFRESH_SECS: f32 = 10.0;
 pub const RETRY_SECS: f32 = 1.0;
+/// A known square not sampled for this long is stale: still used, trusted less [design: two
+/// refreshes missed].
+pub const STALE_SECS: f32 = 2.0 * REFRESH_SECS;
+/// The confidence levels ([`Exposure::confidence`]; rain_cover.wesl `NVF_RAIN_SURE`, `_DOWN`,
+/// `_STALE`) [design].
+pub const CONFIDENCE_SLANT: f32 = 1.0;
+pub const CONFIDENCE_DOWN: f32 = 0.75;
+pub const CONFIDENCE_STALE: f32 = 0.4;
+/// Larger than any place or height the cover holds (rain_cover.wesl `NVF_RAIN_FAR`).
+pub(crate) const FAR: f32 = 1.0e8;
 /// How far below a known surface a drop may go before it is hidden, units [design: a drop
 /// meets the ground, not a hair above it].
 pub const MARGIN: f32 = 8.0;
@@ -114,26 +141,79 @@ const PROBES: [usize; 4] = [2, 4, 11, 13];
 /// A sub-square's index meaning the square's own centre.
 const CENTRE: u8 = u8::MAX;
 
+/// What a surface the rain reaches is made of, as far as a ray's hit tells (rain_impacts.wesl's
+/// splash kinds) [design].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Surface {
+    /// Not told: no material on the body hit, skin, or a material of no clear kind.
+    #[default]
+    Unknown,
+    /// Soil, sand, grass, cloth, plants: a drop soaks in.
+    Absorbent,
+    /// Stone, concrete, metal, glass, wood: a drop splashes back.
+    Hard,
+}
+
+impl Surface {
+    /// Its number in a texel's mark and in rain_cover.wesl `nvf_rain_surface`.
+    pub fn code(self) -> u32 {
+        match self {
+            Surface::Unknown => 0,
+            Surface::Absorbent => 1,
+            Surface::Hard => 2,
+        }
+    }
+
+    /// A Havok material code's kind [documented: the material names, nif.xml
+    /// `Fallout3HavokMaterial` (nvf_play::world_sounds); which soak in is our reading].
+    pub fn of_havok(code: u32) -> Surface {
+        match nvf_play::world_sounds::havok_name(code) {
+            "DIRT" | "GRASS" | "SAND" | "CLOTH" | "ORGANIC" => Surface::Absorbent,
+            "SKIN" | "WATER" => Surface::Unknown,
+            _ => Surface::Hard,
+        }
+    }
+
+    /// What a ray's hit says: the triangle's material; the landscape is soil [hypothesis: the
+    /// Mojave's ground is mostly soil and sand; footsteps read the landscape texture's material
+    /// (anim_sounds.rs `terrain_material`), which a ray does not carry].
+    pub fn of_hit(hit: &fnv_phys::RayHit) -> Surface {
+        match hit.owner {
+            fnv_phys::Owner::Terrain { .. } => Surface::Absorbent,
+            _ => hit.material.map_or(Surface::Unknown, Surface::of_havok),
+        }
+    }
+}
+
+/// A known texel's w: 1 + the surface's code, 4 more when stale (rain_cover.wesl `nvf_rain_mark`);
+/// above a half either way, which is all older readers ask.
+pub fn mark(surface: Surface, stale: bool) -> f32 {
+    (1 + surface.code() + if stale { 4 } else { 0 }) as f32
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Square {
     /// Its place on the world's lattice of squares.
     at: (i32, i32),
     /// Its surface's height at its centre; `None`: not known.
     height: Option<f32>,
+    /// What its centre's ray hit.
+    surface: Surface,
     /// Seconds since it was sampled; infinite: never.
     since: f32,
     /// Its height differs from a known neighbour's, or from one of its own sub-squares', by more
     /// than [`EDGE_STEP`].
     edge: bool,
-    /// Its sub-squares' heights (x fastest), and the seconds since each was sampled (infinite:
-    /// never).
+    /// Its sub-squares' heights (x fastest), what each hit, and the seconds since each was
+    /// sampled (infinite: never).
     subs: [Option<f32>; SUBS],
+    sub_surface: [Surface; SUBS],
     sub_since: [f32; SUBS],
 }
 
 impl Square {
     fn new(at: (i32, i32)) -> Self {
-        Square { at, height: None, since: f32::INFINITY, edge: false, subs: [None; SUBS], sub_since: [f32::INFINITY; SUBS] }
+        Square { at, height: None, surface: Surface::Unknown, since: f32::INFINITY, edge: false, subs: [None; SUBS], sub_surface: [Surface::Unknown; SUBS], sub_since: [f32::INFINITY; SUBS] }
     }
 
     /// The height sub-square `k` stands at: its own where the square is an edge and it is
@@ -141,6 +221,19 @@ impl Square {
     fn top(&self, k: usize) -> Option<f32> {
         let h = self.height?;
         Some(if self.edge { self.subs[k].unwrap_or(h) } else { h })
+    }
+
+    /// What sub-square `k`'s top is made of, as [`Square::top`] picks it.
+    fn surface(&self, k: usize) -> Surface {
+        if self.edge && self.subs[k].is_some() {
+            self.sub_surface[k]
+        } else {
+            self.surface
+        }
+    }
+
+    fn stale(&self) -> bool {
+        self.height.is_some() && self.since > STALE_SECS
     }
 }
 
@@ -209,11 +302,36 @@ impl CoverGrid {
         self.square(at)?.top(sub_of(at, x, y))
     }
 
-    /// The grid as rain_cover.wesl reads it ([`TEXTURE_WIDTH`] x [`TEXTURE_HEIGHT`], row by
-    /// row): texel (column, row) = the sub-square's game (x, y) in [`FINE`] steps modulo
+    /// What the known surface over (x, y) is made of, as [`CoverGrid::top`] picks it.
+    pub fn surface(&self, x: f32, y: f32) -> Surface {
+        let Some(at) = square_of(x, y) else { return Surface::Unknown };
+        self.square(at).filter(|s| s.height.is_some()).map_or(Surface::Unknown, |s| s.surface(sub_of(at, x, y)))
+    }
+
+    /// How far the grid's answer over (x, y) holds for rain of `slant` (rain_cover.wesl
+    /// `nvf_rain_grid_sure`): measured along it when straight, inferred when slanted, less when
+    /// stale, 0 not known.
+    pub fn confidence(&self, x: f32, y: f32, slant: Vec2) -> f32 {
+        let Some(s) = square_of(x, y).and_then(|at| self.square(at)).filter(|s| s.height.is_some()) else { return 0.0 };
+        if s.stale() {
+            return CONFIDENCE_STALE;
+        }
+        let lean = if slant.is_finite() { slant.length() } else { 1.0 };
+        let t = (lean / slant::SLANT_MIN).clamp(0.0, 1.0);
+        CONFIDENCE_SLANT + (CONFIDENCE_DOWN - CONFIDENCE_SLANT) * t * t * (3.0 - 2.0 * t)
+    }
+
+    /// The highest known top (as [`CoverGrid::fine_texels`]' summary has it).
+    pub fn highest(&self) -> Option<f32> {
+        self.squares.iter().flatten().flat_map(|s| (0..SUBS).filter_map(move |k| s.top(k))).reduce(f32::max)
+    }
+
+    /// The grid as rain_cover.wesl reads it ([`TEXTURE_WIDTH`] x [`GRID_ROWS`], row by row):
+    /// texel (column, row) = the sub-square's game (x, y) in [`FINE`] steps modulo
     /// [`FINE_SIDE`], each the surface's true height there ([`CoverGrid::top`]), the square's x
-    /// and y, and 1, or all 0 where not known. The last row's first texel: the highest known
-    /// top, the known squares, 0, and 1 when any is known (else [`NO_TOP`], 0, 0, 0).
+    /// and y, and its [`mark`], or all 0 where not known. The last row's first texel: the
+    /// highest known top, the known squares, 0, and 1 when any is known (else [`NO_TOP`], 0, 0,
+    /// 0).
     pub fn fine_texels(&self) -> Vec<[f32; 4]> {
         let side = FINE_SIDE as usize;
         let mut out = vec![[0.0; 4]; side * (side + 1)];
@@ -225,7 +343,7 @@ impl CoverGrid {
                 highest = highest.max(h);
                 let fx = (s.at.0 * SUB + (k % SUB as usize) as i32).rem_euclid(FINE_SIDE) as usize;
                 let fy = (s.at.1 * SUB + (k / SUB as usize) as i32).rem_euclid(FINE_SIDE) as usize;
-                out[fy * side + fx] = [h, s.at.0 as f32, s.at.1 as f32, 1.0];
+                out[fy * side + fx] = [h, s.at.0 as f32, s.at.1 as f32, mark(s.surface(k), s.stale())];
             }
         }
         out[side * side] = if known > 0 { [highest, known as f32, 0.0, 1.0] } else { [NO_TOP, 0.0, 0.0, 0.0] };
@@ -291,14 +409,20 @@ impl CoverGrid {
         }
     }
 
-    /// `dt` seconds on.
+    /// `dt` seconds on; a known square turning stale changes its texels.
     pub fn age(&mut self, dt: f32) {
         if dt.is_finite() && dt > 0.0 {
+            let mut turned = false;
             for s in self.squares.iter_mut().flatten() {
+                let was = s.stale();
                 s.since += dt;
+                turned |= s.stale() != was;
                 for t in &mut s.sub_since {
                     *t += dt;
                 }
+            }
+            if turned {
+                self.generation += 1;
             }
         }
     }
@@ -367,52 +491,65 @@ impl CoverGrid {
         })
     }
 
-    /// What the ray through slot `i`'s centre found: the surface's height, or `None`. A
+    /// What the ray through slot `i`'s centre found: the surface's height and kind, or `None`. A
     /// change of more than [`MARGIN`] forgets the square's sub-squares.
-    pub fn put(&mut self, i: usize, height: Option<f32>) {
+    pub fn put(&mut self, i: usize, found: Option<(f32, Surface)>) {
         if let Some(Some(s)) = self.squares.get_mut(i) {
-            let height = height.filter(|h| h.is_finite());
+            let found = found.filter(|f| f.0.is_finite());
+            let height = found.map(|f| f.0);
+            let surface = found.map_or(Surface::Unknown, |f| f.1);
             let moved = match (s.height, height) {
                 (Some(a), Some(b)) => (a - b).abs() > MARGIN,
                 (a, b) => a.is_some() != b.is_some(),
             };
             if moved {
                 s.subs = [None; SUBS];
+                s.sub_surface = [Surface::Unknown; SUBS];
                 s.sub_since = [f32::INFINITY; SUBS];
             }
-            if s.height != height {
+            if s.height != height || s.surface != surface || s.stale() {
                 self.generation += 1;
             }
             s.height = height;
+            s.surface = surface;
             s.since = 0.0;
         }
     }
 
     /// What the ray through sub-square `k` of slot `i` found.
-    pub fn put_sub(&mut self, i: usize, k: usize, height: Option<f32>) {
+    pub fn put_sub(&mut self, i: usize, k: usize, found: Option<(f32, Surface)>) {
         if let Some(Some(s)) = self.squares.get_mut(i) {
             if k < SUBS {
-                let height = height.filter(|h| h.is_finite());
+                let found = found.filter(|f| f.0.is_finite());
+                let height = found.map(|f| f.0);
+                let surface = found.map_or(Surface::Unknown, |f| f.1);
                 // Only an edge shows its sub-squares ([`Square::top`]).
-                if s.edge && s.subs[k] != height {
+                if s.edge && (s.subs[k] != height || s.sub_surface[k] != surface) {
                     self.generation += 1;
                 }
                 s.subs[k] = height;
+                s.sub_surface[k] = surface;
                 s.sub_since[k] = 0.0;
             }
         }
     }
 
     /// Sample at most `budget` places about `eye` (game space) with `sample` (a place to the
-    /// height found there); the samples taken.
+    /// height found there, its kind not told); the samples taken.
+    #[cfg(test)]
     pub fn sample(&mut self, eye: Vec2, budget: usize, mut sample: impl FnMut(Vec2) -> Option<f32>) -> usize {
+        self.sample_classed(eye, budget, |at| sample(at).map(|h| (h, Surface::Unknown)))
+    }
+
+    /// As [`CoverGrid::sample`], `sample` telling the surface's kind too.
+    pub fn sample_classed(&mut self, eye: Vec2, budget: usize, mut sample: impl FnMut(Vec2) -> Option<(f32, Surface)>) -> usize {
         self.follow(eye);
         let picked: Vec<(usize, Option<usize>, Vec2)> = self.plan(eye, budget).collect();
         for &(i, k, at) in &picked {
-            let h = sample(at);
+            let found = sample(at);
             match k {
-                None => self.put(i, h),
-                Some(k) => self.put_sub(i, k, h),
+                None => self.put(i, found),
+                Some(k) => self.put_sub(i, k, found),
             }
         }
         picked.len()
@@ -424,7 +561,10 @@ impl CoverGrid {
 pub struct Exposure {
     /// 1 open to the rain, 0 sheltered.
     pub open: f32,
-    /// How far `open` can be trusted: 1 measured there, 0 nothing known.
+    /// How far `open` can be trusted: [`CONFIDENCE_SLANT`] measured along this slant,
+    /// [`CONFIDENCE_DOWN`] measured straight down with the slanted path inferred,
+    /// [`CONFIDENCE_STALE`] from a stale square, 0 nothing known (then `open` is 1); between them
+    /// where the layer's answer fades into the grid's.
     pub confidence: f32,
 }
 
@@ -440,6 +580,8 @@ pub struct WorldKey {
 #[derive(Resource, Default, Debug, Clone)]
 pub struct RainCover {
     pub grid: CoverGrid,
+    /// The wind-aligned layer (rain_cover/slant.rs).
+    pub layer: SlantLayer,
     world: Option<WorldKey>,
     /// `PhysState::refs_built` when last seen.
     built: u64,
@@ -454,6 +596,11 @@ impl RainCover {
         self.grid.top(x, y)
     }
 
+    /// What the known surface over (x, y), game space, is made of.
+    pub fn surface(&self, x: f32, y: f32) -> Surface {
+        self.grid.surface(x, y)
+    }
+
     /// Whether a drop at `pos` (game space) is under known cover by more than [`MARGIN`].
     pub fn covers(&self, pos: Vec3) -> bool {
         if !crate::wind_field::advanced() {
@@ -463,18 +610,30 @@ impl RainCover {
     }
 
     /// Whether rain falling with `slant` (units across, Bevy x, z, per unit of fall) reaches
-    /// `world` (Bevy): the slab test of rain_cover.wesl's coarse path, without its soft edges.
-    /// Where nothing is known: open, with no confidence.
+    /// `world` (Bevy), as rain_cover.wesl's `nvf_rain_shelter_coarse` has it without its soft
+    /// edges: the wind-aligned layer's measured line where it holds, else the grid's slab test
+    /// along the coarse path, faded between them. Where nothing is known: open, no confidence.
     pub fn exposure(&self, world: Vec3, slant: Vec2) -> Exposure {
-        let at = Vec2::new(world.x, -world.z);
-        let confidence = if self.grid.top(at.x, at.y).is_some() { 1.0 } else { 0.0 };
-        let blocks = |g: Vec2, lo: f32, hi: f32| self.grid.top(g.x, g.y).is_some_and(|top| hi.min(top - MARGIN) > lo.max(top - SLAB));
-        let s = slant.length();
-        if !world.is_finite() || !s.is_finite() {
+        if !world.is_finite() || !slant.is_finite() {
             return Exposure { open: 1.0, confidence: 0.0 };
         }
+        let (line, hold) = self.layer.answer(world, slant, self.grid.highest());
+        if hold >= 1.0 {
+            return Exposure { open: line, confidence: CONFIDENCE_SLANT };
+        }
+        let at = Vec2::new(world.x, -world.z);
+        let open = self.grid_open(world, slant);
+        let sure = self.grid.confidence(at.x, at.y, slant);
+        Exposure { open: open + (line - open) * hold, confidence: sure + (CONFIDENCE_SLANT - sure) * hold }
+    }
+
+    /// The grid's slab test along the coarse path (1 open, 0 shut).
+    fn grid_open(&self, world: Vec3, slant: Vec2) -> f32 {
+        let at = Vec2::new(world.x, -world.z);
+        let blocks = |g: Vec2, lo: f32, hi: f32| self.grid.top(g.x, g.y).is_some_and(|top| hi.min(top - MARGIN) > lo.max(top - SLAB));
+        let s = slant.length();
         if s <= 1.0e-4 {
-            return Exposure { open: if blocks(at, world.y, f32::INFINITY) { 0.0 } else { 1.0 }, confidence };
+            return if blocks(at, world.y, f32::INFINITY) { 0.0 } else { 1.0 };
         }
         let way = Vec2::new(-slant.x, slant.y) / s;
         let (mut gone, mut stride) = (0.5 * FINE, FINE);
@@ -490,65 +649,114 @@ impl RainCover {
             gone += stride;
             stride *= 1.5;
         }
-        Exposure { open: if shut { 0.0 } else { 1.0 }, confidence }
+        if shut {
+            0.0
+        } else {
+            1.0
+        }
     }
 
-    /// Take this frame's world: another one forgets the squares, streamed collision makes
-    /// them due again.
+    /// Take this frame's world: another one forgets the squares and the lines, streamed
+    /// collision makes them due again.
     pub fn observe(&mut self, world: WorldKey, built: u64) {
         if self.world != Some(world) {
             if self.world.is_some() {
                 info!("rain cover: the world changed: every square forgotten");
             }
             self.grid.forget();
+            self.layer.forget();
             self.world = Some(world);
             self.built = built;
         } else if built != self.built {
             self.built = built;
             self.grid.stale();
+            self.layer.stale();
         }
     }
 
-    /// Forget everything (no physics).
+    /// Forget everything (no physics, Advanced weather off); nothing changes when nothing is
+    /// held.
     pub fn clear(&mut self) {
         if self.world.is_some() || self.grid.known() > 0 {
             self.grid.forget();
         }
+        self.layer.forget();
         self.world = None;
+    }
+
+    /// `dt` seconds on.
+    pub fn age(&mut self, dt: f32) {
+        self.grid.age(dt);
+        self.layer.age(dt);
+    }
+
+    /// One frame's rays about game `eye` for rain of `slant` (Bevy x, z per unit of fall): the
+    /// layer's share first ([`SLANT_RAYS`]), the grid's, then the layer takes what is left;
+    /// [`RAYS_PER_FRAME`] in all at most. `cast` is a segment's start and end (game space) to its
+    /// first hit's height and kind. The rays cast.
+    pub fn sample(&mut self, eye: Vec3, slant: Vec2, mut cast: impl FnMut(Vec3, Vec3) -> Option<(f32, Surface)>) -> usize {
+        self.layer.steer(slant, eye);
+        let mut rays = self.layer.sample(eye, SLANT_RAYS.min(RAYS_PER_FRAME), |a, b| cast(a, b).map(|f| f.0));
+        rays += self.grid.sample_classed(eye.truncate(), RAYS_PER_FRAME - rays, |at| cast(at.extend(eye.z + RAY_RISE), at.extend(eye.z - RAY_DROP)));
+        rays += self.layer.sample(eye, RAYS_PER_FRAME - rays, |a, b| cast(a, b).map(|f| f.0));
+        rays
+    }
+
+    /// The whole cover texture as rain_cover_gpu.rs writes it: the grid's rows, then the layer's
+    /// ([`TEXTURE_WIDTH`] x [`TEXTURE_HEIGHT`]).
+    #[cfg(test)]
+    pub fn texels(&self) -> Vec<[f32; 4]> {
+        let mut out = self.grid.fine_texels();
+        out.resize((TEXTURE_WIDTH * TEXTURE_HEIGHT) as usize, [0.0; 4]);
+        let wide = (SLANT_SIDE + 1) as usize;
+        for (k, t) in self.layer.texels().into_iter().enumerate() {
+            out[(SLANT_ROW as usize + k / wide) * TEXTURE_WIDTH as usize + k % wide] = t;
+        }
+        out
     }
 }
 
-/// The surface a downward ray's hit gives: none when the ray began inside something.
-fn surface(hit: Option<fnv_phys::RayHit>) -> Option<f32> {
-    hit.filter(|h| h.distance > INSIDE).map(|h| h.point[2]).filter(|z| z.is_finite())
+/// The surface a ray's hit gives: its height and kind; none when the ray began inside something.
+fn surface(hit: Option<fnv_phys::RayHit>) -> Option<(f32, Surface)> {
+    hit.filter(|h| h.distance > INSIDE && h.point[2].is_finite()).map(|h| (h.point[2], Surface::of_hit(&h)))
 }
 
-/// Sample the squares about the camera while the weather's precipitation falls outdoors or the
-/// ground is wet from it.
+/// The rain's slant now (Bevy x, z across per unit of fall), as the streaks and the impacts lean
+/// (rain_streaks.rs `streak_velocity`).
+pub fn rain_slant(sky: &crate::sky::SkyState, wind: Option<&crate::wind_field::WindState>) -> Vec2 {
+    let storm = wind.map_or(0.0, crate::wind_field::WindState::storm);
+    let fall = crate::rain_streaks::storm_fall_speed(crate::rain_haze::sky_fall(sky).speed.max(crate::rain_haze::RAIN_FALL_SPEED), storm);
+    let air = wind.map_or(Vec2::ZERO, crate::wind_field::WindState::velocity);
+    let v = crate::rain_streaks::streak_velocity(air, fall);
+    if v.y < -1.0 {
+        Vec2::new(v.x, v.z) / -v.y
+    } else {
+        Vec2::ZERO
+    }
+}
+
+/// Sample the squares and the lines about the camera while the weather's precipitation falls
+/// outdoors or the ground is wet from it; with Advanced weather off, nothing is held.
+#[allow(clippy::type_complexity)]
 pub fn update_cover(
     mut cover: ResMut<RainCover>,
     phys: Option<ResMut<PhysState>>,
-    fx: Option<Res<crate::weather_fx::WeatherFx>>,
-    sky: Option<Res<crate::sky::SkyState>>,
-    wetness: Option<Res<crate::rain_wet::RainWetness>>,
+    (fx, sky, wetness, wind): (Option<Res<crate::weather_fx::WeatherFx>>, Option<Res<crate::sky::SkyState>>, Option<Res<crate::rain_wet::RainWetness>>, Option<Res<crate::wind_field::WindState>>),
     camera: Query<&Transform, crate::fly::WorldCamera>,
     time: Res<Time>,
 ) {
     let cover = &mut *cover;
-    let Some(mut phys) = phys else {
+    // Nothing asks for the roofs then: nothing kept, nothing aged, no texture written again.
+    let (Some(mut phys), true) = (phys, crate::wind_field::advanced()) else {
         cover.clear();
         return;
     };
     cover.observe(WorldKey { space: phys.space, worldspace: phys.worldspace, travel: phys.travel_serial }, phys.refs_built);
-    cover.grid.age(time.delta_secs());
-    if !crate::wind_field::advanced() {
-        // Nothing asks for the roofs then.
-        return;
-    }
-    // The weather's own drops, or with Advanced weather any rain or snow (a Rainy weather without
-    // a model, its rain drawn as streaks: rain_streaks.rs).
+    cover.age(time.delta_secs());
+    // The weather's own drops, or any rain or snow (a Rainy weather without a model, its rain
+    // drawn as streaks: rain_streaks.rs).
     let sky = sky.as_deref();
-    let streaks = crate::wind_field::advanced() && sky.is_some_and(|s| crate::rain_haze::sky_fall(s).intensity > 0.0);
+    let streaks = sky.is_some_and(|s| crate::rain_haze::sky_fall(s).intensity > 0.0);
     // And while the ground is still wet after it (rain_wet.rs): what lies under a roof stays dry.
     let wet = wetness.is_some_and(|w| w.shows());
     let falling = (fx.is_some_and(|f| f.precipitation_falls()) || streaks || wet) && sky.is_some_and(|s| s.interior.is_none());
@@ -558,13 +766,15 @@ pub fn update_cover(
         return;
     }
     let eye = bevy_to_game(cam.translation);
+    let slant = sky.map_or(Vec2::ZERO, |s| rain_slant(s, wind.as_deref()));
     let filter = fnv_phys::Filter { no_actors: true, no_dynamic: true, exclude_layers: fnv_phys::layers::melee_ignores(), ..Default::default() };
-    let rays = cover.grid.sample(eye.truncate(), RAYS_PER_FRAME, |at| {
+    let rays = cover.sample(eye, slant, |from, to| {
         // A cell not loaded yet has no collision to find: not known, tried again later.
-        if !phys.ready_at([at.x, at.y, eye.z]) {
+        if !phys.ready_at(from.to_array()) || !phys.ready_at(to.to_array()) {
             return None;
         }
-        surface(phys.ray([at.x, at.y, eye.z + RAY_RISE], [0.0, 0.0, -1.0], RAY_RISE + RAY_DROP, filter.clone()))
+        let d = to - from;
+        surface(phys.ray(from.to_array(), d.normalize_or_zero().to_array(), d.length(), filter.clone()))
     });
     cover.rays += rays as u64;
     cover.most_known = cover.most_known.max(cover.grid.known());
@@ -688,8 +898,9 @@ mod tests {
         g.age(RETRY_SECS);
         assert_eq!(g.sample(eye, RAYS_PER_FRAME, |_| Some(5.0)), RAYS_PER_FRAME);
         let hit = |distance: f32, z: f32| fnv_phys::RayHit { owner: fnv_phys::Owner::Terrain { x: 0, y: 0 }, distance, point: [0.0, 0.0, z], normal: [0.0, 0.0, 1.0], material: None, shell: 0.0 };
-        assert_eq!(surface(Some(hit(400.0, 120.0))), Some(120.0));
+        assert_eq!(surface(Some(hit(400.0, 120.0))), Some((120.0, Surface::Absorbent)), "the landscape is soil");
         assert_eq!(surface(Some(hit(0.0, 6000.0))), None, "began inside");
+        assert_eq!(surface(Some(hit(400.0, f32::NAN))), None);
         assert_eq!(surface(None), None);
     }
 
@@ -722,7 +933,7 @@ mod tests {
         let eye = Vec2::new(-700.0, 1300.0);
         fill(&mut g, eye, 50.0, (300.0, -900.0..-500.0));
         let texels = g.fine_texels();
-        assert_eq!(texels.len(), (TEXTURE_WIDTH * TEXTURE_HEIGHT) as usize);
+        assert_eq!(texels.len(), (TEXTURE_WIDTH * GRID_ROWS) as usize);
         for (x, y) in [(-700.0, 1300.0), (-2000.0, 100.0), (-899.0, 1300.0), (-501.0, 1290.0), (-490.0, 1290.0), (-905.0, 1310.0)] {
             let at = square_of(x, y).unwrap();
             let (fx, fy) = (((x / FINE).floor() as i32).rem_euclid(FINE_SIDE), ((y / FINE).floor() as i32).rem_euclid(FINE_SIDE));
@@ -811,7 +1022,7 @@ mod tests {
         fill(&mut g, eye, 0.0, (300.0, 0.0..200.0));
         let i = slot(square_of(192.0, 10.0).unwrap());
         assert!(g.squares[i].unwrap().subs.iter().all(Option::is_some));
-        g.put(i, Some(0.0));
+        g.put(i, Some((0.0, Surface::Unknown)));
         assert!(g.squares[i].unwrap().subs.iter().all(Option::is_none));
     }
 
@@ -828,5 +1039,128 @@ mod tests {
         assert!(!c.covers(Vec3::new(-100.0, 40.0, -MARGIN + 1.0)), "at the ground");
         assert!(c.covers(Vec3::new(-100.0, 40.0, -MARGIN - 1.0)), "below the ground");
         assert!(!c.covers(Vec3::new(5000.0, 40.0, -900.0)), "not known: drawn");
+    }
+
+    #[test]
+    fn surfaces_follow_the_havok_material() {
+        for (code, kind) in [(0, Surface::Hard), (2, Surface::Absorbent), (4, Surface::Absorbent), (5, Surface::Hard), (7, Surface::Unknown), (8, Surface::Unknown), (9, Surface::Hard), (17, Surface::Hard), (18, Surface::Absorbent), (19, Surface::Hard), (34, Surface::Absorbent)] {
+            assert_eq!(Surface::of_havok(code), kind, "{code}");
+        }
+        let hit = |owner, material| fnv_phys::RayHit { owner, distance: 50.0, point: [0.0, 0.0, 1.0], normal: [0.0, 0.0, 1.0], material, shell: 0.0 };
+        let placed = fnv_phys::Owner::Ref { form_id: 0x1234, object: 0, layer: 1 };
+        assert_eq!(Surface::of_hit(&hit(placed, None)), Surface::Unknown, "no material: today's look");
+        assert_eq!(Surface::of_hit(&hit(placed, Some(5))), Surface::Hard);
+        assert_eq!(Surface::of_hit(&hit(fnv_phys::Owner::Terrain { x: 1, y: 2 }, Some(5))), Surface::Absorbent);
+        // The mark: known above a half however it is set.
+        for s in [Surface::Unknown, Surface::Absorbent, Surface::Hard] {
+            for stale in [false, true] {
+                assert!(mark(s, stale) > 0.5);
+            }
+        }
+        assert_eq!((mark(Surface::Unknown, false), mark(Surface::Hard, true)), (1.0, 7.0));
+    }
+
+    /// The grid's texels and its answers carry each sample's kind, a sub-square's at an edge.
+    #[test]
+    fn the_grid_keeps_what_each_ray_hit() {
+        let mut g = CoverGrid::default();
+        let eye = Vec2::new(10.0, 10.0);
+        // A metal roof at 300 over x in [0, 200), soil elsewhere.
+        for _ in 0..SQUARES * 3 {
+            if g.sample_classed(eye, RAYS_PER_FRAME, |p| Some(if (0.0..200.0).contains(&p.x) && (-300.0..300.0).contains(&p.y) { (300.0, Surface::Hard) } else { (0.0, Surface::Absorbent) })) == 0 {
+                break;
+            }
+        }
+        assert_eq!((g.top(180.0, 10.0), g.surface(180.0, 10.0)), (Some(300.0), Surface::Hard));
+        assert_eq!((g.top(220.0, 10.0), g.surface(220.0, 10.0)), (Some(0.0), Surface::Absorbent), "past the rim, by the sub-square");
+        assert_eq!(g.surface(9000.0, 0.0), Surface::Unknown);
+        let texels = g.fine_texels();
+        let at = |x: f32, y: f32| texels[(((y / FINE).floor() as i32).rem_euclid(FINE_SIDE) * FINE_SIDE + ((x / FINE).floor() as i32).rem_euclid(FINE_SIDE)) as usize];
+        assert_eq!(at(180.0, 10.0)[3], mark(Surface::Hard, false));
+        assert_eq!(at(-500.0, 10.0)[3], mark(Surface::Absorbent, false));
+        assert_eq!(g.highest(), Some(300.0));
+    }
+
+    /// A known square not sampled for STALE_SECS is stale: its texels say so (written again
+    /// once), the confidence drops, and a fresh sample restores both.
+    #[test]
+    fn a_stale_square_is_marked_and_trusted_less() {
+        let mut c = RainCover::default();
+        c.observe(key(1), 0);
+        fill(&mut c.grid, Vec2::ZERO, 0.0, (0.0, 0.0..0.0));
+        let here = Vec3::new(10.0, 50.0, -10.0);
+        assert_eq!(c.exposure(here, Vec2::ZERO), Exposure { open: 1.0, confidence: CONFIDENCE_SLANT }, "straight rain, measured along it");
+        assert_eq!(c.exposure(here, Vec2::new(0.5, 0.0)).confidence, CONFIDENCE_DOWN, "slanted: inferred");
+        assert_eq!(c.exposure(Vec3::new(9000.0, 0.0, 0.0), Vec2::ZERO), Exposure { open: 1.0, confidence: 0.0 });
+        let before = c.grid.generation();
+        c.age(STALE_SECS * 0.5);
+        assert_eq!(c.grid.generation(), before, "not yet");
+        c.age(STALE_SECS * 0.6);
+        assert_eq!(c.grid.generation(), before + 1, "turned stale: written once");
+        c.age(1.0);
+        assert_eq!(c.grid.generation(), before + 1);
+        assert_eq!(c.exposure(here, Vec2::ZERO).confidence, CONFIDENCE_STALE);
+        assert!(c.grid.fine_texels().iter().take((FINE_SIDE * FINE_SIDE) as usize).all(|t| t[3] == mark(Surface::Unknown, true)));
+        c.grid.sample(Vec2::ZERO, SQUARES, |_| Some(0.0));
+        assert_eq!(c.exposure(Vec3::new(10.0, 50.0, -10.0), Vec2::ZERO).confidence, CONFIDENCE_SLANT);
+    }
+
+    /// The layer and the grid share one budget a frame: the layer's share first, the grid's, and
+    /// what the grid leaves to the layer; the layer idles for straight rain.
+    #[test]
+    fn the_layer_and_the_grid_share_the_budget() {
+        let scene = slant::scene::Scene::new(0.0).with(Vec3::new(0.0, -300.0, 0.0), Vec3::new(256.0, 300.0, 300.0));
+        let mut c = RainCover::default();
+        let eye = Vec3::new(-100.0, 0.0, 120.0);
+        let (mut down, mut along) = (0, 0);
+        let n = c.sample(eye, Vec2::new(0.5, 0.0), |a, b| {
+            if a.truncate() == b.truncate() {
+                down += 1;
+            } else {
+                along += 1;
+            }
+            scene.cast(a, b).map(|h| (h, Surface::Hard))
+        });
+        assert_eq!((n, along, down), (RAYS_PER_FRAME, SLANT_RAYS, RAYS_PER_FRAME - SLANT_RAYS));
+        let mut frames = 1;
+        while c.layer.known() < slant::SLANT_LINES || c.grid.known() < SQUARES {
+            assert!(c.sample(eye, Vec2::new(0.5, 0.0), |a, b| scene.cast(a, b).map(|h| (h, Surface::Hard))) <= RAYS_PER_FRAME);
+            frames += 1;
+            assert!(frames < 1000);
+        }
+        // Straight rain: the layer idles and the grid has every ray.
+        let mut straight = RainCover::default();
+        let mut along = 0;
+        assert_eq!(straight.sample(eye, Vec2::ZERO, |a, b| {
+            along += usize::from(a.truncate() != b.truncate());
+            scene.top(a.truncate()).map(|h| (h, Surface::Hard))
+        }), RAYS_PER_FRAME);
+        assert_eq!((along, straight.layer.anchor()), (0, None));
+        assert_eq!(straight.grid.known(), RAYS_PER_FRAME);
+    }
+
+    /// A travel forgets the lines with the squares; streamed collision makes them due again.
+    #[test]
+    fn a_travel_forgets_the_layer() {
+        let scene = slant::scene::Scene::new(0.0);
+        let mut c = RainCover::default();
+        c.observe(key(1), 0);
+        let eye = Vec3::new(0.0, 0.0, 100.0);
+        for _ in 0..400 {
+            c.sample(eye, Vec2::new(0.0, 0.6), |a, b| scene.cast(a, b).map(|h| (h, Surface::Absorbent)));
+        }
+        assert_eq!(c.layer.known(), slant::SLANT_LINES);
+        c.observe(key(1), 3);
+        assert_eq!(c.layer.known(), slant::SLANT_LINES, "streamed in: kept until cast again");
+        assert_eq!(c.sample(eye, Vec2::new(0.0, 0.6), |a, b| scene.cast(a, b).map(|h| (h, Surface::Absorbent))), RAYS_PER_FRAME);
+        let before = c.layer.generation();
+        c.observe(key(2), 3);
+        assert_eq!((c.layer.known(), c.layer.anchor(), c.grid.known()), (0, None, 0));
+        assert!(c.layer.generation() > before);
+        assert!(c.layer.texels().iter().all(|t| t[3] == 0.0));
+        c.clear();
+        let quiet = (c.grid.generation(), c.layer.generation());
+        c.clear();
+        assert_eq!((c.grid.generation(), c.layer.generation()), quiet, "clearing nothing writes nothing");
     }
 }
