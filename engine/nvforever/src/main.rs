@@ -284,6 +284,7 @@ mod shot_fx;
 mod ragdoll;
 mod rain_cover;
 mod rain_cover_gpu;
+mod cloud_flash;
 mod rain_haze;
 mod rain_impacts;
 mod rain_light;
@@ -2824,7 +2825,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .insert_resource(pre_window)
     .add_plugins((window_icon::WindowIconPlugin, window_mode::WindowModePlugin, keep_awake::KeepAwakePlugin, hdr::HdrPlugin, photo_lights::PhotoLightsPlugin))
     .add_plugins(nvf_play::audio_out::AudioOutPlugin)
-    .add_plugins((wind_field::WindFieldPlugin, rain_cover_gpu::RainCoverGpuPlugin, rain_haze::RainHazePlugin, rain_streaks::RainStreaksPlugin, rain_light::RainLightPlugin, rain_impacts::RainImpactsPlugin, rain_wet::RainWetPlugin))
+        .add_plugins((wind_field::WindFieldPlugin, rain_cover_gpu::RainCoverGpuPlugin, rain_haze::RainHazePlugin, rain_streaks::RainStreaksPlugin, rain_light::RainLightPlugin, rain_impacts::RainImpactsPlugin, rain_wet::RainWetPlugin, cloud_flash::CloudFlashPlugin))
     // Placed plants lean in the wind and lose triangles with distance (plant_lod.rs).
     .add_plugins(plant_lod::PlantLodPlugin)
     .add_plugins((ArchivePlugin(game), lights::LightsPlugin, fog::FogPlugin, haze::HazePlugin, aerial::AerialPlugin, eye_adapt::EyeAdaptPlugin, emittance::EmittancePlugin, water::WaterPlugin, underwater_caustics::UnderwaterCausticsPlugin, tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, ripples::RipplesPlugin))

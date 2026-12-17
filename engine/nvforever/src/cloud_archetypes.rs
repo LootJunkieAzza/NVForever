@@ -3105,6 +3105,21 @@ fn archetype_travel(drift: [f64; 2], phase: [f64; 2]) -> [f64; 2] {
     [drift[0] * 60_000.0 - phase[0] * s, drift[1] * 60_000.0 - phase[1] * s]
 }
 
+/// How far the pattern of the archetype maps has moved over the world (Bevy x, z), unwrapped:
+/// the maps are read at `world / span + offset` ([`archetype_drift_uv_at`]), so a pattern fixed in
+/// them stands at `-offset x span`. The rain's cells ride on it (rain_haze.rs), waits and fast
+/// travel (`CloudAtmosphereState::cloud_phase`) included.
+pub(crate) fn archetype_shift(drift: [f64; 2], phase: [f64; 2], day_uv: [f64; 2]) -> bevy::math::DVec2 {
+    let [u, v] = archetype_travel(drift, phase);
+    let span = shift_span();
+    -bevy::math::DVec2::new(u + day_uv[0] * span, v + day_uv[1] * span)
+}
+
+/// The span the maps are read at: the inverse of the `f32` scale [`archetype_drift_uv_at`] uses.
+fn shift_span() -> f64 {
+    1.0 / f64::from(1.0 / ARCHETYPE_WORLD_SPAN)
+}
+
 /// Where [`archetype_wind`] wraps: 2^22 world units (about six and a half hours of the fixed
 /// drift).
 pub const WIND_WRAP: f64 = 4_194_304.0;
@@ -3842,7 +3857,10 @@ fn update_cloud_archetype_uniform(
     // LAB high: the day's form (0 with the layer off); underlight in y by the storm weight
     // ([`EdgeLab::uniform_under_light`], 0 with the key at 0).
     let high_form = if high_terms.x > 0.0 { high_day_terms(lab15)[1] } else { 0.0 };
-    let lab21 = Vec4::new(high_form, day_edges.uniform_under_light(weights.w), 0.0, 0.0);
+    // w: with Advanced weather the flash is lit after the history (cloud_flash.rs), not in the
+    // march; the lab's forced flash stays in the march.
+    let after_history = crate::cloud_flash::lit_after_history(lab_flash > 1e-4);
+    let lab21 = Vec4::new(high_form, day_edges.uniform_under_light(weights.w), 0.0, if after_history { 1.0 } else { 0.0 });
 
     out.active = true;
     out.archetype_array = Some(assets.archetype_array.clone());
@@ -4928,15 +4946,18 @@ mod tests {
         // highbreak at 0: the high layer's cells by the old function, behind its switch.
         assert_eq!(s.uniform_high_break(), 0.0);
         // The rain shafts, the horizon band and the in-cloud glow are not shipped: gone from the
-        // march, the uniform's lab21.zw unused and no lab22. The six edge keys left out of the look
-        // are gone too, and the lattice's cells are a constant.
+        // march, the uniform's lab21.z unused and no lab22. The six edge keys left out of the look
+        // are gone too, and the lattice's cells are a constant. lab21.w only gates the march's own
+        // flash (cloud_flash.rs), in its three places.
         let (march, field, ibl) =
             (include_str!("cloud_archetype_march.wesl"), include_str!("cloud_shadow_field.wesl"), include_str!("cloud_ibl.wesl"));
-        for gone in ["arch_rain_shafts", "arch_horizon_light", "arch_flash_glow", "lab21.z", "lab21.w", "lab22", "lab13", "lab9.w", "lab10.x", "lab10.y", "lab12.y", "lab12.z", "lab12.w", "edge.wisp", "edge.ero", "edge.wmix", "edge.mean_w"] {
+        for gone in ["arch_rain_shafts", "arch_horizon_light", "arch_flash_glow", "lab21.z", "lab22", "lab13", "lab9.w", "lab10.x", "lab10.y", "lab12.y", "lab12.z", "lab12.w", "edge.wisp", "edge.ero", "edge.wmix", "edge.mean_w"] {
             for (name, src) in [("march", march), ("field", field), ("ibl", ibl)] {
                 assert!(!src.contains(gone), "{name}: {gone}");
             }
         }
+        assert!(!field.contains("lab21.w") && !ibl.contains("lab21.w"));
+        assert_eq!(march.matches("vc_arch.lab21.w").count(), 3, "the flash's three gates");
         // The march and the shadow field cut the same ramp (what naga cannot tell).
         for form in [
             "let carve_k = max(1.0 + vc_arch.lab10.z * mix(2.0 * regime - 1.0, edge.carve, vc_arch.lab14.y), 0.2);",
@@ -7210,5 +7231,28 @@ mod tests {
         assert!(march.contains("empty_streak = 0u;\n                in_cloud = dense_hit;")
             || march.contains("empty_streak = 0u;\r\n                in_cloud = dense_hit;"));
         assert!(march.contains("taken >= 0.003"));
+    }
+
+    /// The archetype maps' pattern stands where [`archetype_shift`] says: the drift's uv times the
+    /// span plus the shift is a whole number of spans, for drifts, paths and day moves of any
+    /// size; and the shift moves on with the path the way the clouds go.
+    #[test]
+    fn the_archetype_shift_is_where_the_maps_pattern_stands() {
+        let span = shift_span();
+        for (drift, phase, day) in [
+            ([0.0, 0.0], [0.0, 0.0], [0.0, 0.0]),
+            ([3.25, -1.5], [120.0, -40.0], [0.0, 0.0]),
+            ([-12.0, 7.75], [-9_000.0, 33_000.0], [0.37, 0.11]),
+            ([1.0e3, 2.0e3], [1.0e6, -2.0e6], [0.0, 0.5]),
+        ] {
+            let uv = archetype_drift_uv_at(drift, phase, day).as_dvec2();
+            let at = uv * span + archetype_shift(drift, phase, day);
+            let off = at - (at / span).round() * span;
+            assert!(off.abs().max_element() < 1.0, "{drift:?} {phase:?} {day:?}: {off}");
+        }
+        // The path along +x moves the pattern along +x (downwind), at the maps' speed.
+        let a = archetype_shift([0.0; 2], [0.0; 2], [0.0; 2]);
+        let b = archetype_shift([0.0; 2], [10.0, 0.0], [0.0; 2]);
+        assert!(((b - a).x - 10.0 * archetype_speed()).abs() < 1e-6 && (b - a).y.abs() < 1e-9);
     }
 }

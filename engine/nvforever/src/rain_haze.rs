@@ -29,9 +29,13 @@
 //!   gust field's noise (wind_field.wesl `nvf_wind_band`). Broad storm cells ([`CELL_LARGE`],
 //!   about a third of the land under one) whose leading edge is sharp and behind which a lighter
 //!   rain trails ([`FRONT_LEAD`], [`TRAIL`]), curtains within them ([`CELL_SMALL`]) and fine
-//!   streaks close by ([`CELL_FINE`]), all carried by the clouds' drift (the wind's
-//!   `cloud_phase` times the weather's fastest cloud layer, as `cloud_shadows.rs` moves its
-//!   image, [`advance_cells`]). Most of the land between cells gets only the [`FLOOR`]: a ray
+//!   streaks close by ([`CELL_FINE`]), all carried by the clouds that are drawn ([`Carrier`]):
+//!   the archetype maps' own shift under the archetype march (waits and fast travel included,
+//!   `cloud_archetypes.rs` `archetype_shift`), the cover's drift under the refined march (as
+//!   volumetric_clouds.rs places its masses), else the wind's `cloud_phase` times the weather's
+//!   fastest cloud layer ([`advance_cells`]). Each frame the cells move by the carrier's step
+//!   since the last frame ([`cells_step`]), so a change of carrier never moves them and a wait
+//!   moves them with the clouds. Most of the land between cells gets only the [`FLOOR`]: a ray
 //!   crosses a few distinct shafts rather than averaging many into one grey. The image is
 //!   relative (a uniform overcast is all clear in it), so the field stays beside it at
 //!   [`CELL_SHARE_WITH_IMAGE`]; where the image is dense the curtains still shape it
@@ -45,10 +49,14 @@
 //!   what the game's fog hides at the ray's end ([`capped`], eased below that cap rather than
 //!   clipped flat, [`soft_cap`], so a shaft and its gap stay apart): far rain stays inside the
 //!   weather's own visibility.
-//! - **The rain here** ([`LocalRain`], [`local_rain`]): the same field at the camera's own
-//!   source, against its mean over the world, eased over [`LOCAL_EASE_SECS`]: when a dark shaft
-//!   seen coming reaches the camera, the local rain grows heavier. Without the image, which only
-//!   the GPU has: the field alone.
+//! - **The rain anywhere** ([`RainField::rate_at`]) and **here** ([`LocalRain`]): the same cover
+//!   the shader takes ([`coverage`]) at a place's own source, against its mean over the world.
+//!   The Cloud shadows image's bytes are on the CPU too (its asset keeps them): a patch of its own
+//!   texels about the camera's source ([`CoverPatch`]) is read as the shader reads it, and the
+//!   world's mean is worked out again whenever the image changes ([`ImageNorms`]), so no read back
+//!   from the GPU and no second march. `rate_at` answers at once; [`LocalRain`] eases it over
+//!   [`LOCAL_EASE_SECS`] (a deliberate delay: a shaft takes some seconds to pass), and snaps after a
+//!   jump of the cells or the camera ([`JUMP_UNITS`]: a wait, fast travel).
 //! - **The colour**: the camera's fog colour (`DistanceFog`, as `sky.rs` sets it for either
 //!   lighting mode), darker under dense cover ([`DARKEN`]), going back to the fog colour with
 //!   distance by the game's fog share (the fog the world shaders drew is not drawn twice), mixed
@@ -63,14 +71,18 @@
 //!   ([`STORM_HORIZON`]) and may hide a little more of the fog's share ([`STORM_MOST`], never
 //!   more than [`MOST_EVER`]); beyond some hundreds of metres the rain closes the view of itself
 //!   ([`STORM_REACH`], [`STORM_VEIL`]).
-//! - **The cloud base**: the Cloud shadows image's plane when it exists; otherwise
+//! - **The cloud base** ([`cloud_base`]): the base the clouds drawn stand on, so the rain's top
+//!   follows it: the archetype slab's (its lift and the Cloud height row's raise included), the
+//!   refined march's (the cover's plane); else the Cloud shadows image's plane; otherwise
 //!   [`PLANE_ABOVE_GROUND`] above the camera's height eased over [`GROUND_EASE_SECS`] (cheap: no
 //!   terrain read; a camera on a hill lifts the base with it, slowly).
 //! - **Off**: indoors, under water, with the row off (the component is taken off the camera),
 //!   while nothing falls; no draw is queued then.
 //!
 //! Test aid `NVF_RAIN_HAZE`: `0` off, `cover` the cover in false colour (red the image's,
-//! green the cells', blue the haze's opacity), `only` the haze alone on black.
+//! green the cells', blue the haze's opacity), `only` the haze alone on black, `log` drawn as
+//! usual with a line a second of the rain at each stage (the weather's, the field's at the
+//! camera, the eased share, the carrier, the base).
 
 use crate::cloud_shadows::{PLANE_ABOVE_GROUND, REPEAT_UNITS};
 use crate::fly::FlyCam;
@@ -144,8 +156,17 @@ pub const FLASH_GAIN: f32 = 0.5;
 /// clear under a uniform overcast, where the field alone has to carry the rain].
 pub const CELL_SHARE_WITH_IMAGE: f32 = 0.85;
 /// Where the image is dense, how much the curtains still shape it ([`coverage`]) [design].
-#[cfg(test)]
 pub const IMAGE_CELLS: f32 = 0.75;
+/// Side of the Cloud shadows image's patch the CPU keeps about the camera's source, texels
+/// ([`CoverPatch`]) [design: some 1,900 units each way at the weather layers' repeat, 8,700 at the
+/// archetype map's span; the impacts, the wet ground and the gear in hand are all nearer].
+pub const PATCH: usize = 33;
+/// A frame's step of the cells or of the camera longer than this (game units) is a jump (a wait,
+/// fast travel, a teleport): the rain here is not eased across it [design: the fastest clouds
+/// move some tens of units a frame].
+pub const JUMP_UNITS: f32 = 4_096.0;
+/// The test aid's `log`: a line every this many real seconds.
+const LOG_SECS: f32 = 1.0;
 /// 1 − T of the Cloud shadows image where its cover starts and where it is full [design].
 pub const COVER_FROM: f32 = 0.15;
 pub const COVER_TO: f32 = 0.6;
@@ -352,6 +373,67 @@ pub fn advance_cells(drift: DVec2, last: Option<DVec2>, now: DVec2, speed: f64) 
     (drift + step).rem_euclid(DVec2::splat(NOISE_PERIOD))
 }
 
+/// What carries the rain's cells this frame: the clouds that are drawn, and where their pattern
+/// stands (world units, Bevy x, z, unwrapped) [design].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Carrier {
+    /// The archetype march (Physical lighting): its maps' shift (cloud_archetypes.rs
+    /// `archetype_shift`), which waits and fast travel move on too.
+    Archetype(DVec2),
+    /// The refined march: the cover's drift times its repeat, where volumetric_clouds.rs reads
+    /// its placement (`xz + drift x repeat`), so its masses stand at minus that.
+    Refined(DVec2),
+    /// The weather's dome layers (or no clouds traced): the wind's cloud path and the fastest
+    /// textured layer's speed ([`advance_cells`]).
+    Layers { phase: DVec2, speed: f64 },
+}
+
+impl Carrier {
+    /// The log line's word.
+    fn name(self) -> &'static str {
+        match self {
+            Carrier::Archetype(_) => "archetype march",
+            Carrier::Refined(_) => "refined march",
+            Carrier::Layers { .. } => "cloud layers",
+        }
+    }
+}
+
+/// The cells' drift moved on from `last` frame's carrier to `now`'s, and the step's length
+/// (world units). The step is the carrier's own move, so the cells keep their place under the
+/// clouds drawn; a change of carrier (a march turning on or off, the display mode) moves them
+/// not at all, so no shower jumps across the land then.
+pub fn move_cells(drift: DVec2, last: Option<Carrier>, now: Carrier) -> (DVec2, f64) {
+    match (last, now) {
+        (Some(Carrier::Layers { phase: a, .. }), Carrier::Layers { phase: b, speed }) => {
+            let step = ((b - a) * speed).length();
+            (advance_cells(drift, Some(a), b, speed), if step.is_finite() { step } else { 0.0 })
+        }
+        (Some(Carrier::Archetype(a)), Carrier::Archetype(b)) | (Some(Carrier::Refined(a)), Carrier::Refined(b)) => {
+            let step = b - a;
+            if step.is_finite() {
+                ((drift + step).rem_euclid(DVec2::splat(NOISE_PERIOD)), step.length())
+            } else {
+                (drift, 0.0)
+            }
+        }
+        _ => (drift, 0.0),
+    }
+}
+
+/// The rain's top: the base of the clouds drawn (`drawn`: the archetype slab's, lifted and
+/// raised as the march stands it, or the refined march's), else the Cloud shadows image's plane,
+/// else [`PLANE_ABOVE_GROUND`] over the eased `ground`.
+pub fn cloud_base(drawn: Option<f32>, image: Option<f32>, ground: f32) -> f32 {
+    drawn.filter(|b| b.is_finite()).or(image.filter(|b| b.is_finite())).unwrap_or(ground + PLANE_ABOVE_GROUND)
+}
+
+/// Whether a frame's step of the cells (`cells`, units) or of the camera (`cam`) is a jump
+/// ([`JUMP_UNITS`]): the rain here then takes its new value at once.
+pub fn jumped(cells: f64, cam: f32) -> bool {
+    cells > f64::from(JUMP_UNITS) || cam > JUMP_UNITS
+}
+
 /// The clouds' speed in world units per second of their clock: the fastest layer with a cloud
 /// texture other than the transparent placeholder (any layer when all are), times
 /// `cloud_shadows.rs`'s repeat.
@@ -418,7 +500,6 @@ pub fn storm_density(s: f32, y: f32, base: f32, intensity: f32, cover: f32, stor
 /// The cover the density takes (rain_haze.wesl `rain_coverage`): the rain field alone without
 /// an image; with one, the larger of the image's, still shaped by the curtains, and the field's
 /// share.
-#[cfg(test)]
 pub fn coverage(image: Option<f32>, cells: f32) -> f32 {
     match image {
         None => cells,
@@ -476,32 +557,82 @@ impl Cells {
     }
 }
 
-/// The storm levels the rain field's mean is kept at ([`local_rain`]), 0 to 1 evenly.
+/// The storm levels the rain field's mean is kept at ([`norms`]), 0 to 1 evenly.
 const MEAN_LEVELS: usize = 6;
 
-/// At each of [`MEAN_LEVELS`]: the mean [`rain_rate`] over the world (the field repeats every
-/// noise period, so a grid over one period is the world's), and what scales the softened share
-/// so it too averages 1. Worked out once, some 4,000 places.
-static FIELD_MEAN: std::sync::LazyLock<[(f32, f32); MEAN_LEVELS]> = std::sync::LazyLock::new(|| {
+/// The rain field's values over the world (it repeats every noise period, so a grid over one
+/// period is the world's): some 4,000 places, off the lattices so they are not all at the
+/// noise's knots. Worked out once.
+static CELL_SAMPLES: std::sync::LazyLock<Vec<f32>> = std::sync::LazyLock::new(|| {
     let cells = Cells::default();
     let side = 64;
     let step = NOISE_PERIOD as f32 / side as f32;
-    // Off the lattices, so the samples are not all at the noise's knots.
-    let values: Vec<f32> = (0..side * side)
-        .map(|k| cells.field(Vec2::new((k % side) as f32 * step + 123.4, (k / side) as f32 * (step - 3.1) + 567.8), 1.0))
-        .collect();
+    (0..side * side).map(|k| cells.field(Vec2::new((k % side) as f32 * step + 123.4, (k / side) as f32 * (step - 3.1) + 567.8), 1.0)).collect()
+});
+
+/// At each of [`MEAN_LEVELS`] of the storm: the mean [`rain_rate`] over the world, and what
+/// scales the softened share so it too averages 1. The cover is the field's at each of
+/// [`CELL_SAMPLES`] joined with `image(k)` ([`coverage`]; `None` without an image).
+fn norms(image: impl Fn(usize) -> Option<f32>) -> [(f32, f32); MEAN_LEVELS] {
+    let values = &*CELL_SAMPLES;
     let n = values.len() as f32;
     std::array::from_fn(|i| {
         let storm = i as f32 / (MEAN_LEVELS - 1) as f32;
-        let mean = values.iter().map(|&v| rain_rate(storm_cover(v, storm), storm)).sum::<f32>() / n;
-        let soft = values.iter().map(|&v| soften(rain_rate(storm_cover(v, storm), storm) / mean)).sum::<f32>() / n;
+        let rate = |k: usize, v: f32| rain_rate(storm_cover(coverage(image(k), v), storm), storm);
+        let mean = values.iter().enumerate().map(|(k, &v)| rate(k, v)).sum::<f32>() / n;
+        let soft = values.iter().enumerate().map(|(k, &v)| soften(rate(k, v) / mean)).sum::<f32>() / n;
         (mean, if soft > 0.0 { 1.0 / soft } else { 1.0 })
     })
-});
+}
+
+/// [`norms`] of the field alone.
+static FIELD_MEAN: std::sync::LazyLock<[(f32, f32); MEAN_LEVELS]> = std::sync::LazyLock::new(|| norms(|_| None));
+
+/// Side of the grid of the image's texels its norms take ([`ImageNorms`]).
+const NORM_GRID: usize = 32;
+
+/// The world's mean with a Cloud shadows image ([`norms`]): the image's cover at a grid of its
+/// texels paired with the field's samples, worked out again only when those texels change (the
+/// image is composed anew for a weather, the archetype map for new weights). The pairing treats
+/// the image and the cells as unrelated, as they are [design].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImageNorms {
+    key: u64,
+    table: [(f32, f32); MEAN_LEVELS],
+}
+
+impl ImageNorms {
+    /// The norms of an R8 image `data` of `size` texels (one byte a texel, rows of `size.x`);
+    /// `prev` kept when its grid's texels are the same. `None` without such data.
+    pub fn of(data: &[u8], size: UVec2, prev: Option<ImageNorms>) -> Option<ImageNorms> {
+        let (w, h) = (size.x as usize, size.y as usize);
+        if w == 0 || h == 0 || data.len() < w * h {
+            return None;
+        }
+        let grid: Vec<u8> = (0..NORM_GRID * NORM_GRID).map(|k| data[(k / NORM_GRID) * h / NORM_GRID * w + (k % NORM_GRID) * w / NORM_GRID]).collect();
+        // FNV-1a over the grid's bytes and the size.
+        let key = grid.iter().chain(&size.x.to_le_bytes()).chain(&size.y.to_le_bytes()).fold(0xcbf2_9ce4_8422_2325_u64, |k, &b| (k ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+        if let Some(p) = prev.filter(|p| p.key == key) {
+            return Some(p);
+        }
+        let covers: Vec<f32> = grid.iter().map(|&b| smoothstep(COVER_FROM, COVER_TO, 1.0 - f32::from(b) / 255.0)).collect();
+        // A scrambled pairing, so the image's rows do not follow the samples' rows.
+        Some(ImageNorms { key, table: norms(|k| Some(covers[(k * 389) % covers.len()])) })
+    }
+
+    /// The norms at a storm of `storm`, between their levels.
+    pub fn at(&self, storm: f32) -> (f32, f32) {
+        level_lerp(&self.table, storm)
+    }
+}
 
 /// [`FIELD_MEAN`] at a storm of `storm`, between its levels.
 fn field_mean(storm: f32) -> (f32, f32) {
-    let table = &*FIELD_MEAN;
+    level_lerp(&FIELD_MEAN, storm)
+}
+
+/// A table of [`MEAN_LEVELS`] at a storm of `storm`, between its levels.
+fn level_lerp(table: &[(f32, f32); MEAN_LEVELS], storm: f32) -> (f32, f32) {
     let storm = if storm.is_finite() { storm.clamp(0.0, 1.0) } else { 0.0 };
     let x = storm * (MEAN_LEVELS - 1) as f32;
     let i = (x.floor() as usize).min(MEAN_LEVELS - 2);
@@ -524,18 +655,91 @@ fn soften(r: f32) -> f32 {
 /// before easing): the rain field at the camera's own source (the drops reaching it left the
 /// cloud upwind, as the shader's steps do), its [`rain_rate`] over the world's mean, softened
 /// into [`LOCAL_RANGE`] and scaled so it averages about 1. Exactly 1 while nothing falls.
-/// The Cloud shadows image is the GPU's alone: the field only.
+/// The field alone ([`RainField::share_at`] takes the Cloud shadows image too, and is what runs).
+#[cfg(test)]
 pub fn local_rain(cam: Vec3, base: f32, slant: Vec2, cells: &Cells, intensity: f32) -> f32 {
     if !intensity.is_finite() || intensity <= 0.0 || !cam.is_finite() || !base.is_finite() || !slant.is_finite() {
         return 1.0;
     }
-    let v = cells.field(source(cam, base, slant), 1.0);
-    let (mean, scale) = field_mean(cells.storm);
-    if !mean.is_finite() || mean <= 0.0 || !v.is_finite() {
+    share_of(cells.field(source(cam, base, slant), 1.0), cells.storm, field_mean(cells.storm))
+}
+
+/// The share of a cover `cover` (the field's, or [`coverage`]'s) in a storm of `storm` against
+/// the world's `(mean, scale)`: its [`rain_rate`] over the mean, softened into [`LOCAL_RANGE`]
+/// and scaled. 1 for a cover or a mean that is no number.
+fn share_of(cover: f32, storm: f32, (mean, scale): (f32, f32)) -> f32 {
+    if !mean.is_finite() || mean <= 0.0 || !cover.is_finite() || !scale.is_finite() {
         return 1.0;
     }
-    let r = rain_rate(storm_cover(v, cells.storm), cells.storm) / mean;
+    let r = rain_rate(storm_cover(cover, storm), storm) / mean;
     (soften(r) * scale).clamp(LOCAL_RANGE.0, LOCAL_RANGE.1)
+}
+
+/// The Cloud shadows image about the camera's source, as the shader reads it
+/// (rain_haze.wesl `rain_cover`: bilinear between its own texels, repeating): the image's own
+/// bytes, which its asset keeps on the CPU, so no read back from the GPU. Beyond the patch its
+/// nearest edge is taken ([`PATCH`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoverPatch {
+    texels: [u8; PATCH * PATCH],
+    /// The image texel of `texels[0]`, unwrapped.
+    origin: IVec2,
+    /// The image's size in texels.
+    size: UVec2,
+    /// World x, z to uv: scale xy, offset zw (the uniform's `cloud_uv`).
+    uv: Vec4,
+}
+
+impl CoverPatch {
+    /// The patch of an R8 image `data` of `size` texels (rows of `size.x`) read at `uv` about the
+    /// source `at`; `None` without such data.
+    pub fn new(data: &[u8], size: UVec2, uv: Vec4, at: Vec2) -> Option<CoverPatch> {
+        let (w, h) = (size.x as usize, size.y as usize);
+        if w == 0 || h == 0 || data.len() < w * h || !uv.is_finite() || !at.is_finite() {
+            return None;
+        }
+        let centre = texel_at(size, uv, at);
+        if !centre.is_finite() || centre.abs().max_element() > 1.0e9 {
+            return None;
+        }
+        let origin = centre.floor().as_ivec2() - IVec2::splat(PATCH as i32 / 2);
+        let mut texels = [0_u8; PATCH * PATCH];
+        for (k, t) in texels.iter_mut().enumerate() {
+            let x = (origin.x + (k % PATCH) as i32).rem_euclid(size.x as i32) as usize;
+            let y = (origin.y + (k / PATCH) as i32).rem_euclid(size.y as i32) as usize;
+            *t = data[y * w + x];
+        }
+        Some(CoverPatch { texels, origin, size, uv })
+    }
+
+    /// The image's transmittance at a source, bilinear between its texels.
+    pub fn transmittance(&self, src: Vec2) -> f32 {
+        let size = self.size.as_vec2();
+        let mut local = texel_at(self.size, self.uv, src) - self.origin.as_vec2();
+        // The repeat of the image nearest the patch.
+        local -= ((local - Vec2::splat(PATCH as f32 * 0.5)) / size).round() * size;
+        if !local.is_finite() {
+            return 1.0;
+        }
+        let local = local.clamp(Vec2::ZERO, Vec2::splat((PATCH - 1) as f32));
+        let low = local.floor();
+        let f = local - low;
+        let (x0, y0) = (low.x as usize, low.y as usize);
+        let (x1, y1) = ((x0 + 1).min(PATCH - 1), (y0 + 1).min(PATCH - 1));
+        let at = |x: usize, y: usize| f32::from(self.texels[y * PATCH + x]) / 255.0;
+        mix(mix(at(x0, y0), at(x1, y0), f.x), mix(at(x0, y1), at(x1, y1), f.x), f.y)
+    }
+
+    /// The image's cover at a source (rain_haze.wesl `rain_cover`'s x).
+    pub fn cover(&self, src: Vec2) -> f32 {
+        smoothstep(COVER_FROM, COVER_TO, 1.0 - self.transmittance(src))
+    }
+}
+
+/// A source's place among an image's texels (centres at whole numbers): `uv x size - 0.5`, the
+/// sampler's linear filter's.
+fn texel_at(size: UVec2, uv: Vec4, src: Vec2) -> Vec2 {
+    (src * Vec2::new(uv.x, uv.y) + Vec2::new(uv.z, uv.w)) * size.as_vec2() - Vec2::splat(0.5)
 }
 
 /// [`LocalRain::share`] moved from `prev` towards `target` over `dt` seconds with the time
@@ -550,7 +754,8 @@ pub fn ease_local_rain(prev: f32, target: f32, dt: f32) -> f32 {
 
 /// How heavy the rain is at the camera, for the rain about it (the streaks, the drops, the
 /// sound) [design]: `share` against the weather's mean, in [`LOCAL_RANGE`], eased over
-/// [`LOCAL_EASE_SECS`] ([`local_rain`]); 1 exactly with `known` false when there is no data,
+/// [`LOCAL_EASE_SECS`] ([`RainField::share_at`] at the camera; at once after a jump,
+/// [`JUMP_UNITS`]); 1 exactly with `known` false when there is no data,
 /// Advanced weather is off, the camera is indoors or under water, or nothing falls. Kept by
 /// [`follow_weather`] each frame; inserted as [`LocalRain::NEUTRAL`] (the derived default has a
 /// share of 0: read `known` or take the resource as inserted).
@@ -572,17 +777,45 @@ pub struct RainField {
     /// The cloud base's height (Bevy y).
     pub base: f32,
     pub cells: Cells,
+    /// The Cloud shadows image about the camera's source, while the shader reads one and its
+    /// bytes are on the CPU.
+    pub image: Option<CoverPatch>,
+    /// The world's mean and the softened share's scale at this storm ([`ImageNorms`] with the
+    /// image); `None`: the field's alone.
+    pub norm: Option<(f32, f32)>,
 }
 
 impl RainField {
-    /// How hard it rains at `world` (Bevy): the intensity times the field's share there
-    /// ([`local_rain`], in [`LOCAL_RANGE`]), not eased. 0 where nothing falls.
+    /// How hard it rains at `world` (Bevy): the intensity times [`Self::share_at`], not eased. 0
+    /// where nothing falls.
     pub fn rate_at(&self, world: Vec3) -> f32 {
         if self.intensity > 0.0 {
-            self.intensity * local_rain(world, self.base, self.slant, &self.cells, self.intensity)
+            self.intensity * self.share_at(world)
         } else {
             0.0
         }
+    }
+
+    /// The rain at `world` against the weather's mean (in [`LOCAL_RANGE`], about 1 on average):
+    /// the cover the shader takes at the place's own source ([`coverage`] of the image and the
+    /// field), against the world's mean. 1 while nothing falls or at a place that is no number.
+    pub fn share_at(&self, world: Vec3) -> f32 {
+        let (cover, _) = self.cover_at(world);
+        match cover {
+            Some(c) => share_of(c, self.cells.storm, self.norm.unwrap_or_else(|| field_mean(self.cells.storm))),
+            None => 1.0,
+        }
+    }
+
+    /// The cover at `world`'s source ([`coverage`]) and the image's share of it alone; `None`
+    /// while nothing falls or for a place that is no number.
+    pub fn cover_at(&self, world: Vec3) -> (Option<f32>, Option<f32>) {
+        if self.intensity.is_nan() || self.intensity <= 0.0 || !world.is_finite() || !self.base.is_finite() || !self.slant.is_finite() {
+            return (None, None);
+        }
+        let src = source(world, self.base, self.slant);
+        let image = self.image.map(|p| p.cover(src));
+        (Some(coverage(image, self.cells.field(src, 1.0))), image)
     }
 }
 
@@ -629,6 +862,8 @@ pub enum Aid {
     Off,
     Cover,
     Only,
+    /// Drawn as usual, with a line a second of the rain at each stage.
+    Log,
 }
 
 pub fn parse_aid(value: Option<&str>) -> Aid {
@@ -636,6 +871,7 @@ pub fn parse_aid(value: Option<&str>) -> Aid {
         Some("0" | "off") => Aid::Off,
         Some("cover") => Aid::Cover,
         Some("only") => Aid::Only,
+        Some("log") => Aid::Log,
         _ => Aid::None,
     }
 }
@@ -721,15 +957,66 @@ impl Plugin for RainHazePlugin {
 pub(crate) struct Follow {
     /// The storm cells' drift (world x, z), within the noise's period.
     drift: DVec2,
-    /// The clouds' phase last frame.
-    phase: Option<DVec2>,
+    /// What carried the cells last frame ([`move_cells`]).
+    carrier: Option<Carrier>,
+    /// The camera's place last frame (a jump: [`jumped`]).
+    cam: Option<Vec3>,
     /// The camera's height the base stands on without an image, eased.
     ground: Option<f32>,
     /// The rain at the camera ([`LocalRain::share`]), eased; `None` while it is not known.
     local: Option<f32>,
+    /// The Cloud shadows image's mean over the world ([`ImageNorms`]).
+    norms: Option<ImageNorms>,
     /// What was last logged: the intensity in tenths, the reason it is off.
     told: Option<(i32, &'static str)>,
     aid_told: bool,
+    /// Seconds since the test aid's last `log` line.
+    log_secs: f32,
+}
+
+/// The clouds that are drawn, for the rain's cells and base: the march chosen, the cover, the
+/// archetypes' eased state and the Cloud height row.
+type DrawnClouds<'w> = (
+    Option<Res<'w, crate::cloud_archetypes::CloudMarch>>,
+    Option<Res<'w, crate::cloud_shadows::CloudCoverPublished>>,
+    Option<Res<'w, crate::cloud_archetypes::CloudAtmosphereState>>,
+    Option<Res<'w, crate::cloud_height::CloudHeight>>,
+);
+
+/// What carries the cells this frame ([`Carrier`]) and the base of the clouds drawn, if a march
+/// draws them; `None` without the wind (the cells then stay).
+fn drawn_carrier(sky: &SkyState, wind: Option<&crate::wind_field::WindState>, clouds: &DrawnClouds<'_>, time: &Time) -> (Option<Carrier>, Option<f32>) {
+    let (march, cover, atmo, height) = clouds;
+    let cover = cover.as_deref().and_then(|p| p.0.as_ref());
+    let march = march.as_deref().copied().unwrap_or_default();
+    match (march, cover) {
+        // As cloud_archetypes.rs `update_cloud_archetype_uniform` places the maps and stands the slab.
+        (crate::cloud_archetypes::CloudMarch::Archetype, Some(c)) if nvf_assets::authored::physical_pbr() && !crate::lights::display_clip() => {
+            let atmo = atmo.as_deref().filter(|s| s.initialized);
+            let phase = atmo.map_or_else(|| crate::cloud_archetypes::live_phase(time, wind), |s| s.cloud_phase);
+            let lift = atmo.map_or(0.0, |s| s.total_lift);
+            let day_t = crate::cloud_archetypes::sky_cloud_day(sky);
+            let (day_uv, _) = crate::cloud_archetypes::day_layout(day_t, crate::cloud_archetypes::cloud_lab().edges.daylayout);
+            let shift = crate::cloud_archetypes::archetype_shift(c.drift, phase, day_uv);
+            let raise = height.as_deref().map_or(0.0, crate::cloud_height::CloudHeight::raise);
+            let base = crate::cloud_archetypes::archetype_plane(c.plane_height, crate::cloud_shadows::plane_above_ground(), lift, raise).plane_height;
+            (Some(Carrier::Archetype(shift)), Some(base))
+        }
+        (crate::cloud_archetypes::CloudMarch::Refined, Some(c)) => {
+            let shift = -DVec2::from_array(c.drift) * f64::from(crate::cloud_shadows::REPEAT_UNITS);
+            (Some(Carrier::Refined(shift)), Some(c.plane_height))
+        }
+        _ => (wind.and_then(crate::wind_field::WindState::cloud_phase).map(|phase| Carrier::Layers { phase, speed: cloud_speed(sky) }), None),
+    }
+}
+
+/// The Cloud shadows image's bytes and size, while it is an R8 image kept on the CPU.
+fn image_bytes<'a>(images: Option<&'a Assets<Image>>, cloud: Option<&crate::sun_visibility::CloudVisibility>) -> Option<(&'a [u8], UVec2)> {
+    let image = images?.get(&cloud?.image)?;
+    if image.texture_descriptor.format != TextureFormat::R8Unorm {
+        return None;
+    }
+    Some((image.data.as_deref()?, image.size()))
 }
 
 /// `next` into the resource only when it differs, so its readers see a change only on one.
@@ -746,9 +1033,10 @@ fn put_local(local: &mut ResMut<LocalRain>, next: LocalRain) {
 pub(crate) fn follow_weather(
     (sky, wind, visibility, submerged): (Option<Res<SkyState>>, Option<Res<crate::wind_field::WindState>>, Option<Res<crate::sun_visibility::SunVisibility>>, Option<Res<crate::underwater::CameraSubmerged>>),
     frame: Option<Res<bevy::diagnostic::FrameCount>>,
-    time: Res<Time<Virtual>>,
+    (time, clock, images): (Res<Time<Virtual>>, Res<Time>, Option<Res<Assets<Image>>>),
     mut cams: Query<(&GlobalTransform, &Projection, Option<&DistanceFog>, &mut RainHaze), With<FlyCam>>,
     (mut local, mut field): (ResMut<LocalRain>, ResMut<RainField>),
+    clouds: DrawnClouds,
     mut state: Local<Follow>,
 ) {
     // Advanced weather off takes the component off the camera: no camera here, no data.
@@ -794,30 +1082,28 @@ pub(crate) fn follow_weather(
         }
         state.told = Some(told);
     }
-    // The clouds' drift moves the cells whether or not it rains, so a shower comes in moving.
-    if let Some(wind) = wind.as_deref() {
-        let now = wind.cloud_phase();
-        if let Some(now) = now {
-            state.drift = advance_cells(state.drift, state.phase, now, cloud_speed(&sky));
-        }
-        state.phase = now;
+    // The clouds drawn move the cells whether or not it rains, so a shower comes in moving.
+    let (carrier, drawn_base) = drawn_carrier(&sky, wind.as_deref(), &clouds, &clock);
+    let mut cells_moved = 0.0;
+    if let Some(now) = carrier {
+        (state.drift, cells_moved) = move_cells(state.drift, state.carrier, now);
     }
+    state.carrier = carrier;
     let rotation = gt.compute_transform().rotation;
     let cam = gt.translation();
+    let cam_moved = state.cam.map_or(0.0, |c| c.distance(cam));
+    state.cam = Some(cam);
+    // A wait, fast travel or a teleport: the eased values start again from where they are now.
+    let jump = jumped(cells_moved, cam_moved);
     let cloud = visibility.as_deref().and_then(|v| v.cloud.as_ref());
-    let base = match cloud {
-        Some(c) => c.plane_height,
-        None => {
-            let dt = time.delta_secs();
-            let k = if dt.is_finite() && dt > 0.0 { 1.0 - (-dt / GROUND_EASE_SECS).exp() } else { 0.0 };
-            let ground = match state.ground {
-                Some(g) if g.is_finite() => g + (cam.y - g) * k,
-                _ => cam.y,
-            };
-            state.ground = Some(ground);
-            ground + PLANE_ABOVE_GROUND
-        }
+    let dt = time.delta_secs();
+    let k = if dt.is_finite() && dt > 0.0 { 1.0 - (-dt / GROUND_EASE_SECS).exp() } else { 0.0 };
+    let ground = match state.ground {
+        Some(g) if g.is_finite() && !jump => g + (cam.y - g) * k,
+        _ => cam.y,
     };
+    state.ground = Some(ground);
+    let base = cloud_base(drawn_base, cloud.map(|c| c.plane_height), ground);
     let velocity = wind.as_deref().map_or(Vec2::ZERO, crate::wind_field::WindState::velocity);
     let s = slant(velocity, fall.speed);
     // The thunderstorm (0 off Advanced weather or with NVF_WIND_FIELD=0: `WindState::storm`).
@@ -837,17 +1123,47 @@ pub(crate) fn follow_weather(
     let (uv, has_image) = cloud.map_or((Vec4::ZERO, 0.0), |c| (Vec4::new(c.uv_scale.x, c.uv_scale.y, c.uv_offset.x, c.uv_offset.y), 1.0));
     let heading = wind.as_deref().map_or(Vec2::X, |w| w.cloud_direction().try_normalize().unwrap_or(Vec2::X));
     let cells = Cells { drift: state.drift.as_vec2(), carried, heading, storm };
-    // The rain here: the same field the shader draws, at the camera's own source. Not with the
+    // The rain here: the same cover the shader draws, at the camera's own source. Not with the
     // test aid's off either: it hides the haze, not the weather.
     let raining = !fall.indoors && !under && fall.intensity > 0.0;
     if raining && wind.is_some() && crate::wind_field::advanced() {
-        let target = local_rain(cam, base, s, &cells, fall.intensity);
-        let share = ease_local_rain(state.local.unwrap_or(1.0), target, time.delta_secs());
+        let bytes = image_bytes(images.as_deref(), cloud);
+        let prev = state.norms;
+        state.norms = bytes.and_then(|(data, size)| ImageNorms::of(data, size, prev));
+        // `uv` is the image's (zero without one, and then no bytes either).
+        let image = bytes.and_then(|(data, size)| CoverPatch::new(data, size, uv, source(cam, base, s)));
+        let norm = image.and(state.norms).map(|n| n.at(storm));
+        let next = RainField { intensity: fall.intensity, slant: s, base, cells, image, norm };
+        let target = next.share_at(cam);
+        // Eased over LOCAL_EASE_SECS (a shaft takes some seconds to pass); at once after a jump.
+        let share = match state.local {
+            Some(prev) if !jump => ease_local_rain(prev, target, dt),
+            Some(_) => target.clamp(LOCAL_RANGE.0, LOCAL_RANGE.1),
+            None => ease_local_rain(1.0, target, dt),
+        };
         state.local = Some(share);
         put_local(&mut local, LocalRain { share, known: true });
-        field.set_if_neq(RainField { intensity: fall.intensity, slant: s, base, cells });
+        if *AID == Aid::Log {
+            state.log_secs += dt.max(0.0);
+            if state.log_secs >= LOG_SECS {
+                state.log_secs = 0.0;
+                let (cover, image_cover) = next.cover_at(cam);
+                info!(
+                    "rain at each stage: weather {:.2}, field at the camera {:.2} (share {target:.2}, cover {:.2}, image {}), eased share {share:.2} -> {:.2}; cells carried by the {}, base {base:.0}{}",
+                    fall.intensity,
+                    next.rate_at(cam),
+                    cover.unwrap_or(0.0),
+                    image_cover.map_or_else(|| "none".to_string(), |c| format!("{c:.2}")),
+                    fall.intensity * share,
+                    carrier.map_or("nothing (no wind)", Carrier::name),
+                    if jump { ", a jump" } else { "" },
+                );
+            }
+        }
+        field.set_if_neq(next);
     } else {
         state.local = None;
+        state.log_secs = 0.0;
         put_local(&mut local, LocalRain::NEUTRAL);
         field.set_if_neq(RainField::default());
     }
@@ -1389,6 +1705,180 @@ mod tests {
         }
     }
 
+    /// The cells ride on the carrier's own step: by it while the carrier stays, not at all when it
+    /// changes, the layers' way exactly as [`advance_cells`]; a step that is no number moves
+    /// nothing. Long steps and long camera moves are jumps.
+    #[test]
+    fn the_cells_ride_on_the_clouds_drawn() {
+        let d0 = DVec2::new(1_000.0, 2_000.0);
+        let a = Carrier::Archetype(DVec2::new(5.0, -7.0));
+        let b = Carrier::Archetype(DVec2::new(65.0, -27.0));
+        assert_eq!(move_cells(d0, Some(a), b), (DVec2::new(1_060.0, 1_980.0), DVec2::new(60.0, -20.0).length()));
+        let r = |x: f64| Carrier::Refined(DVec2::new(x, 0.0));
+        assert_eq!(move_cells(d0, Some(r(10.0)), r(-30.0)).0, DVec2::new(960.0, 2_000.0));
+        // Wrapped into the noise's period.
+        let wrapped = move_cells(d0, Some(r(0.0)), r(-2_000.0)).0;
+        assert!((wrapped.x - (NOISE_PERIOD - 1_000.0)).abs() < 1e-9);
+        // A change of carrier, a first frame, a step of no number: no move.
+        assert_eq!(move_cells(d0, Some(a), r(9_999.0)), (d0, 0.0));
+        assert_eq!(move_cells(d0, None, b), (d0, 0.0));
+        assert_eq!(move_cells(d0, Some(a), Carrier::Archetype(DVec2::NAN)), (d0, 0.0));
+        let layers = |p: f64| Carrier::Layers { phase: DVec2::new(p, 0.5 * p), speed: 120.0 };
+        assert_eq!(move_cells(d0, Some(layers(3.0)), layers(4.5)).0, advance_cells(d0, Some(DVec2::new(3.0, 1.5)), DVec2::new(4.5, 2.25), 120.0));
+        assert_eq!(move_cells(d0, Some(layers(1.0)), r(0.0)), (d0, 0.0));
+        // Jumps.
+        assert!(!jumped(60.0, 30.0) && !jumped(0.0, f32::NAN));
+        assert!(jumped(f64::from(JUMP_UNITS) + 1.0, 0.0) && jumped(0.0, JUMP_UNITS + 1.0));
+    }
+
+    /// Under the archetype march the cells keep their place under the maps' pattern through
+    /// steady drift, a turn of the wind and a wait: what they moved adds up to the maps' shift
+    /// (within the noise's period).
+    #[test]
+    fn the_cells_follow_the_archetype_maps_through_a_wait() {
+        let drift = [0.25, -0.5];
+        let frames: Vec<[f64; 2]> = (0..200)
+            .map(|k| {
+                let t = f64::from(k) / 60.0;
+                // A turn halfway, then a wait (a jump of the path) at frame 150.
+                let p = if k < 100 { [t, 0.2 * t] } else { [100.0 / 60.0, 20.0 / 60.0 + (t - 100.0 / 60.0)] };
+                if k >= 150 { [p[0] + 900.0, p[1] - 300.0] } else { p }
+            })
+            .collect();
+        let day = [0.1, 0.3];
+        let shift = |p: [f64; 2]| crate::cloud_archetypes::archetype_shift(drift, p, day);
+        let mut cells = DVec2::new(17.0, 23.0);
+        let mut last = None;
+        let mut moved = Vec::new();
+        for &p in &frames {
+            let now = Carrier::Archetype(shift(p));
+            let (next, step) = move_cells(cells, last, now);
+            cells = next;
+            moved.push(step);
+            last = Some(now);
+        }
+        let want = (DVec2::new(17.0, 23.0) + shift(frames[199]) - shift(frames[0])).rem_euclid(DVec2::splat(NOISE_PERIOD));
+        let off = (cells - want).abs();
+        let off = off.min(DVec2::splat(NOISE_PERIOD) - off);
+        assert!(off.max_element() < 1e-3, "{cells} against {want}");
+        assert!(jumped(moved[150], 0.0), "the wait is a jump: {}", moved[150]);
+        assert!(moved.iter().enumerate().filter(|&(k, _)| k != 150).all(|(_, &m)| !jumped(m, 0.0)));
+    }
+
+    /// The rain's top is the base of the clouds drawn, else the image's plane, else the eased
+    /// ground's.
+    #[test]
+    fn the_rain_top_follows_the_cloud_base() {
+        assert_eq!(cloud_base(Some(31_000.0), Some(20_000.0), 500.0), 31_000.0);
+        assert_eq!(cloud_base(None, Some(20_000.0), 500.0), 20_000.0);
+        assert_eq!(cloud_base(None, None, 500.0), 500.0 + PLANE_ABOVE_GROUND);
+        assert_eq!(cloud_base(Some(f32::NAN), None, 0.0), PLANE_ABOVE_GROUND);
+        // The Cloud height row's raise lifts the archetype slab's base and with it the rain's top.
+        let plane = |raise| crate::cloud_archetypes::archetype_plane(18_000.0, crate::cloud_shadows::plane_above_ground(), 1_500.0, raise).plane_height;
+        assert_eq!(cloud_base(Some(plane(6_000.0)), Some(18_000.0), 0.0) - cloud_base(Some(plane(0.0)), Some(18_000.0), 0.0), 6_000.0);
+    }
+
+    /// An R8 test image of `w` x `h` texels: a smooth pattern with some hard edges.
+    fn test_image(w: u32, h: u32) -> Vec<u8> {
+        (0..w * h)
+            .map(|k| {
+                let (x, y) = ((k % w) as f32, (k / w) as f32);
+                let v = 0.5 + 0.35 * (x * 0.21).sin() * (y * 0.13 + 1.0).cos() + if (x as u32 / 7 + y as u32 / 5) % 4 == 0 { 0.15 } else { -0.1 };
+                (v.clamp(0.0, 1.0) * 255.0).round() as u8
+            })
+            .collect()
+    }
+
+    /// The image as a repeating, linear sampler reads it (texel centres at half texels).
+    fn sample_image(data: &[u8], size: UVec2, uv: Vec4, src: Vec2) -> f32 {
+        let p = (src * Vec2::new(uv.x, uv.y) + Vec2::new(uv.z, uv.w)) * size.as_vec2() - Vec2::splat(0.5);
+        let low = p.floor();
+        let f = p - low;
+        let at = |x: f32, y: f32| {
+            let xi = (x as i64).rem_euclid(i64::from(size.x)) as usize;
+            let yi = (y as i64).rem_euclid(i64::from(size.y)) as usize;
+            f32::from(data[yi * size.x as usize + xi]) / 255.0
+        };
+        mix(mix(at(low.x, low.y), at(low.x + 1.0, low.y), f.x), mix(at(low.x, low.y + 1.0), at(low.x + 1.0, low.y + 1.0), f.x), f.y)
+    }
+
+    /// The CPU's patch reads the image as the shader's sampler does, across its repeat's edge too;
+    /// beyond the patch it holds its edge; no data, no patch.
+    #[test]
+    fn the_cover_patch_reads_the_image_as_the_shader_does() {
+        let size = UVec2::new(64, 48);
+        let data = test_image(size.x, size.y);
+        let uv = Vec4::new(1.0 / 60_000.0, 1.0 / 60_000.0, 0.93, 0.02);
+        for at in [Vec2::new(250.0, -400.0), Vec2::new(-4_000.0, 120_000.0), Vec2::new(3_900.0, -1_150.0)] {
+            let patch = CoverPatch::new(&data, size, uv, at).expect("a patch");
+            // Within some 15 texels of the centre (a texel is some 940 x 1,250 units here).
+            for k in 0..300 {
+                let o = Vec2::new((k % 20) as f32 * 1_400.0 - 13_000.0, (k / 20) as f32 * 2_400.0 - 17_000.0);
+                let want = sample_image(&data, size, uv, at + o);
+                let got = patch.transmittance(at + o);
+                assert!((got - want).abs() < 1e-4, "{at} {o}: {got} against {want}");
+                assert_eq!(patch.cover(at + o), smoothstep(COVER_FROM, COVER_TO, 1.0 - got));
+            }
+            // Far beyond: within the image's range and finite.
+            let far = patch.transmittance(at + Vec2::splat(5.0e6));
+            assert!((0.0..=1.0).contains(&far));
+        }
+        assert!(CoverPatch::new(&data[..10], size, uv, Vec2::ZERO).is_none());
+        assert!(CoverPatch::new(&data, UVec2::ZERO, uv, Vec2::ZERO).is_none());
+        assert!(CoverPatch::new(&data, size, Vec4::NAN, Vec2::ZERO).is_none());
+    }
+
+    /// With the image the rain anywhere is the shader's cover against the world's mean: within its
+    /// range, about 1 on average over the land, heavier under the image's dense cloud; its norms are
+    /// kept while the image stays and worked out again when it changes. Without an image it is the
+    /// field's alone, as before; dry, it is nothing.
+    #[test]
+    fn the_rain_field_takes_the_image_and_keeps_its_mean() {
+        let size = UVec2::new(64, 64);
+        let data = test_image(size.x, size.y);
+        let uv = Vec4::new(1.0 / 60_000.0, 1.0 / 60_000.0, 0.25, 0.5);
+        let norms = ImageNorms::of(&data, size, None).expect("norms");
+        assert_eq!(ImageNorms::of(&data, size, Some(norms)), Some(norms), "kept");
+        let mut other = data.clone();
+        other.iter_mut().for_each(|b| *b = b.saturating_sub(40));
+        assert_ne!(ImageNorms::of(&other, size, Some(norms)).map(|n| n.key), Some(norms.key), "worked out again");
+        assert!(ImageNorms::of(&data[..7], size, None).is_none());
+        let base = 20_000.0;
+        let s = slant(Vec2::new(300.0, 100.0), RAIN_FALL_SPEED);
+        for storm in [0.0, 0.5, 1.0] {
+            let cells = Cells { drift: Vec2::new(1_000.0, 50_000.0), carried: Vec2::ZERO, heading: Vec2::X, storm };
+            let plain = RainField { intensity: 0.8, slant: s, base, cells, image: None, norm: None };
+            let cam = Vec3::new(2_500.0, 300.0, -7_000.0);
+            assert_eq!(plain.share_at(cam), local_rain(cam, base, s, &cells, 0.8), "the field alone, as before");
+            assert_eq!(plain.rate_at(cam), 0.8 * plain.share_at(cam));
+            // Shares over a stretch of land, each place with its own patch as the camera there would.
+            let mut sum = 0.0;
+            let mut by_cover = Vec::new();
+            let n = 40 * 40;
+            for k in 0..n {
+                // Over more than the noise's period each way, so the mean is the world's.
+                let cam = Vec3::new((k % 40) as f32 * 7_919.0 - 150_000.0, 200.0, (k / 40) as f32 * 6_983.0 - 140_000.0);
+                let image = CoverPatch::new(&data, size, uv, source(cam, base, s));
+                let field = RainField { image, norm: Some(norms.at(storm)), ..plain };
+                let share = field.share_at(cam);
+                assert!((LOCAL_RANGE.0..=LOCAL_RANGE.1).contains(&share), "{cam} {storm}: {share}");
+                sum += share;
+                let (cover, img) = field.cover_at(cam);
+                let (cover, img) = (cover.expect("raining"), img.expect("an image"));
+                assert_eq!(cover, coverage(Some(img), cells.field(source(cam, base, s), 1.0)));
+                by_cover.push((cover, share));
+            }
+            let mean = sum / n as f32;
+            assert!((mean - 1.0).abs() < 0.2, "{storm}: the mean share {mean}");
+            by_cover.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert!(by_cover.windows(2).all(|w| w[1].1 >= w[0].1 - 1e-5), "heavier under denser cover");
+        }
+        let dry = RainField::default();
+        assert_eq!(dry.rate_at(Vec3::ZERO), 0.0);
+        assert_eq!(dry.share_at(Vec3::ZERO), 1.0);
+        assert_eq!(dry.cover_at(Vec3::ZERO), (None, None));
+    }
+
     /// rain_haze.wesl's rain field (its `cells:` part, compiled alone beside wind_field.wesl) run
     /// on this machine's GPU against [`Cells::field`], at fixed places, storms and streak shares.
     /// Passes with a note where there is no adapter (CI).
@@ -1479,6 +1969,7 @@ mod tests {
         assert_eq!(parse_aid(Some("0")), Aid::Off);
         assert_eq!(parse_aid(Some(" Cover ")), Aid::Cover);
         assert_eq!(parse_aid(Some("only")), Aid::Only);
+        assert_eq!(parse_aid(Some(" LOG")), Aid::Log);
         assert_eq!(parse_aid(Some("x")), Aid::None);
     }
 

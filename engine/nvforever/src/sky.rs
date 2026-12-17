@@ -4076,6 +4076,7 @@ pub fn update_sky(
         Option<Res<crate::tone_presets::TonePresets>>,
         Option<Res<nvf_play::creator::CreatorMenu>>,
         Option<Res<nvf_play::photo_mode::PhotoMode>>,
+        Option<Res<crate::cloud_flash::CloudFlash>>,
     ),
     mut last_fair_sun: Local<([f32; 2], Option<[f32; 6]>)>,
 ) {
@@ -4243,7 +4244,10 @@ pub fn update_sky(
         0.0
     };
     light.twilight.w = phys_moon;
-    light.preset = Vec4::new(preset_light.sky, preset_atmo.sky_saturation, 0.0, 0.0);
+    // zw: where a lightning flash lights the cloud layers from (cloud_flash.rs `dome_code`; 0 off,
+    // and always with Advanced weather off).
+    let (flash_x, flash_z) = crate::cloud_flash::dome_code(volume.5.as_deref(), cam_pos);
+    light.preset = Vec4::new(preset_light.sky, preset_atmo.sky_saturation, flash_x, flash_z);
     // Written only when the light moved noticeably: each write remakes the material's
     // uniform buffer on the GPU, and writing every frame (the sun creeps a little each
     // frame) made and freed GPU memory every frame, part of the night stalls (#897). A

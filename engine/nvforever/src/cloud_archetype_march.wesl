@@ -116,7 +116,8 @@ struct CloudArchetypeUniform {
     lab20: vec4<f32>,
     // LAB: x the high layer's form centre for the day (0 cirrocumulus cells .. 0.5 mixed cells
     // dissolving downwind into fibres .. 1 cirrus fibres; 0 with the layer off); y underlight
-    // (0 off: `arch_under_light`); zw unused (0).
+    // (0 off: `arch_under_light`); z unused (0); w 1 while the lightning flash is lit after the
+    // history (cloud_flash.rs, medium_resolve.wesl), so the march adds none of it.
     lab21: vec4<f32>,
 }
 
@@ -1325,7 +1326,8 @@ fn arch_prepare_ray_light(cos_t: f32) -> ArchRayLight {
     rl.ov_k = clamp(vc_arch.flash.w, 0.25, 2.5);
     rl.w_storm_l = w_storm_l;
     rl.storm_k = 1.0 - 0.30 * vc_arch.lab18.z * w_storm_l;
-    rl.flash_peak = max(vc_arch.flash.r, max(vc_arch.flash.g, vc_arch.flash.b));
+    // lab21.w 1: the flash is lit after the history instead (cloud_flash.rs), none here.
+    rl.flash_peak = select(max(vc_arch.flash.r, max(vc_arch.flash.g, vc_arch.flash.b)), 0.0, vc_arch.lab21.w > 0.5);
     return rl;
 }
 
@@ -1625,7 +1627,7 @@ fn arch_eval_cirrus(
     let ph_c = mix(min(ph_cirrus, 2.8), moon_cirrus, night_c);
     var col = vc_arch.sun_color.rgb * (0.58 * ph_c) + mix(arch_sky_horizon, arch_sky_upper, 0.45) * 0.42;
     let flash_peak = max(vc_arch.flash.r, max(vc_arch.flash.g, vc_arch.flash.b));
-    if flash_peak > 1e-4 {
+    if flash_peak > 1e-4 && vc_arch.lab21.w < 0.5 {
         let d_f = length(vc_arch.flash_pos.xyz - hit_pos);
         col += vc_arch.flash.rgb * (0.12 + 0.35 * exp(-d_f * max(vc_arch.flash_pos.w, 1e-6)));
     }
@@ -2107,7 +2109,7 @@ fn arch_eval_high(origin: vec3<f32>, dir: vec3<f32>, t: f32, cos_t: f32, noise_s
             + sky_behind * 0.48;
     col = max(col, sky_behind * 1.04);
     let flash_peak = max(vc_arch.flash.r, max(vc_arch.flash.g, vc_arch.flash.b));
-    if flash_peak > 1e-4 {
+    if flash_peak > 1e-4 && vc_arch.lab21.w < 0.5 {
         col += vc_arch.flash.rgb * 0.12;
     }
     return vec4<f32>(col * alpha, alpha);
