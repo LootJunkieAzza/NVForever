@@ -92,6 +92,8 @@ const HORIZON_BAND: f32 = 0.12;
 const STORM_MOST: f32 = 0.07;
 const MOST_EVER: f32 = 0.95;
 const STORM_SWEEP: f32 = 0.7;
+const STORM_REACH: f32 = 16000.0;
+const STORM_VEIL: f32 = 0.8;
 
 // A fixed value in [0, 1) per pixel: interleaved gradient noise [documented: Jimenez 2014,
 // "Next Generation Post Processing in Call of Duty: Advanced Warfare", SIGGRAPH 2014
@@ -273,8 +275,9 @@ fn rain_haze(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if alpha <= 1.0e-4 {
         return nothing;
     }
-    // Never more hidden than the weather's own fog hides at the ray's end.
-    let cap = min(rain.air.y + STORM_MOST * storm, MOST_EVER) * rain_fog_share(end);
+    // Never more hidden than the weather's own fog hides at the ray's end, or a storm's veil.
+    let veil = STORM_VEIL * storm * smoothstep(rain.shape.x, STORM_REACH, end);
+    let cap = max(min(rain.air.y + STORM_MOST * storm, MOST_EVER) * rain_fog_share(end), veil);
     if alpha > cap {
         let k = cap / alpha;
         gathered *= k;

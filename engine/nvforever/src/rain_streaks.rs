@@ -94,15 +94,15 @@ pub const MAX_STREAKS: u32 = 12_000;
 pub const AUTHORED_SHARE: f32 = 0.4;
 /// Opacity of a streak's core in a shower and in a full storm, before the fades [design: thin
 /// and half transparent, never white lines].
-pub const OPACITY_SHOWER: f32 = 0.24;
-pub const OPACITY_STORM: f32 = 0.40;
+pub const OPACITY_SHOWER: f32 = 0.45;
+pub const OPACITY_STORM: f32 = 0.85;
 /// A streak's width (units) and the fewest pixels it is drawn wide; a narrower one is widened
 /// and made fainter alike [design: about 1.5 pixels at 100 units at 1080 lines].
-pub const WIDTH: f32 = 0.18;
-pub const MIN_PIXELS: f32 = 0.8;
+pub const WIDTH: f32 = 0.45;
+pub const MIN_PIXELS: f32 = 1.1;
 /// How long a streak is: the way its drop falls in this many seconds [design: a camera's
 /// exposure, some 50 units at a storm's speed].
-pub const EXPOSURE: f32 = 0.045;
+pub const EXPOSURE: f32 = 0.06;
 /// The fall speed's rise in a full storm [design: heavier drops and downdrafts].
 pub const STORM_FALL_GAIN: f32 = 0.3;
 /// The three layers' speeds (times the fall) [design: no single sheet of drops].
@@ -121,7 +121,7 @@ pub const CURTAIN_FLOOR: f32 = 0.12;
 /// The streaks' lift over the fog colour, in the fog's blend space (rain_streaks.wesl `TINT`)
 /// [design: drops catch the sky's light].
 #[cfg(test)]
-pub const TINT: f32 = 1.35;
+pub const TINT: f32 = 1.9;
 /// A lightning flash's light on the streaks, times their opacity [design].
 pub const FLASH_GAIN: f32 = 2.0;
 /// The sort distance: as if the streaks were this far away [design].
@@ -688,7 +688,7 @@ mod tests {
             assert!(now.0 >= last.0 && now.1 >= last.1, "{x}");
             last = now;
         }
-        assert!(streak_opacity(1.0, 1.0) <= 0.5, "never white lines");
+        assert!(streak_opacity(1.0, 1.0) <= 0.9, "seen through");
         assert!(streak_opacity(0.0, 0.0) > 0.0 && streak_opacity(1.0, 0.0) == OPACITY_SHOWER);
     }
 

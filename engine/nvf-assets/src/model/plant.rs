@@ -68,7 +68,7 @@ const SHORT: &[&str] = &["tree", "plant", "bush", "brush", "sage", "corn", "fern
 const NOT: &[&str] = &[
     "stump", "trunk", "planter", "flowerpot", "potted", "cactus", "pricklypear", "litter", "powerplant", "plantation", "implant", "ambush", "bushing", "toothbrush", "paintbrush", "hairbrush", "brushed",
     "message", "passage", "sausage", "usage", "dosage", "massage", "corner", "cornice", "unicorn", "popcorn", "acorn", "tweed", "breed", "freed", "greed", "agreed", "ravine", "divine", "bovine", "vinegar",
-    "treehouse", "leaflet", "fernando", "entree", "bushulk", "mushroom", "fungus", "branchpile", "bonetree", "seaplant",
+    "treehouse", "leaflet", "fernando", "entree", "bushulk", "mushroom", "fungus", "branchpile", "bonetree", "seaplant", "tumbleweed",
 ];
 /// [design] Short words that are not plants at the start or end of a word ("logs",
 /// "treelog", "pots").
@@ -195,7 +195,6 @@ mod tests {
             r"meshes\landscape\plants\bananayucca01.nif",
             r"meshes\landscape\plants\honeymesquite01.nif",
             r"meshes\landscape\plants\sagebrush03.nif",
-            r"meshes\landscape\plants\tumbleweed01.nif",
             r"meshes\trees\deadtree01.nif",
             r"meshes\clutter\junk\nv\xanderrootplantdead.nif",
             r"textures\landscape\plants\creosote.dds",
@@ -221,6 +220,8 @@ mod tests {
             r"meshes\vehicles\wreckage\bushulkfrontstatic01.nif",
             r"meshes\landscape\plants\vault22\vault22mushrooms02.nif",
             r"meshes\landscape\trees\treewastelandbranchpile01.nif",
+            // Rolls about: it has no foot.
+            r"meshes\clutter\tumbleweednv.nif",
             r"meshes\clutter\litter\streetlitter01.nif",
         ] {
             assert!(!is_plant_path(p), "{p}");

@@ -47,7 +47,8 @@
 //!   gusts as well as the clouds ([`STORM_SWEEP`], a cross-fade of the two, so a rising storm
 //!   never makes them jump); near the horizon ([`HORIZON_BAND`]) the haze thickens
 //!   ([`STORM_HORIZON`]) and may hide a little more of the fog's share ([`STORM_MOST`], never
-//!   more than [`MOST_EVER`]), so the player still sees the weather's own visibility.
+//!   more than [`MOST_EVER`]); beyond some hundreds of metres the rain closes the view of itself
+//!   ([`STORM_REACH`], [`STORM_VEIL`]).
 //! - **The cloud base**: the Cloud shadows image's plane when it exists; otherwise
 //!   [`PLANE_ABOVE_GROUND`] above the camera's height eased over [`GROUND_EASE_SECS`] (cheap: no
 //!   terrain read; a camera on a hill lifts the base with it, slowly).
@@ -165,6 +166,11 @@ pub const STORM_MOST: f32 = 0.07;
 pub const MOST_EVER: f32 = 0.95;
 #[cfg(test)]
 pub const STORM_SWEEP: f32 = 0.7;
+/// In a full storm the rain itself closes the view, whatever the weather's own fog leaves open:
+/// by [`STORM_REACH`] units it may hide [`STORM_VEIL`] of what lies there, and is as dense as in a
+/// fog of that range [design: some hundreds of metres stay in sight].
+pub const STORM_REACH: f32 = 16_000.0;
+pub const STORM_VEIL: f32 = 0.8;
 /// WTHR DATA classification bits [documented: xEdit; fnv_world::sky::Weather].
 const RAINY: u8 = 4;
 const SNOW: u8 = 8;
@@ -320,6 +326,13 @@ pub fn density(s: f32, y: f32, base: f32, intensity: f32, cover: f32) -> f32 {
     let near = smoothstep(NEAR_START, NEAR_FULL, s);
     let below = 1.0 - smoothstep(base - BASE_FADE, base, y);
     intensity * near * below * (FLOOR + (1.0 - FLOOR) * cover.clamp(0.0, 1.0))
+}
+
+/// The extinction in a storm of `storm`: as of a fog reaching no farther than [`STORM_REACH`];
+/// [`extinction`] itself at 0.
+pub fn storm_extinction(fog_far: f32, storm: f32) -> f32 {
+    let own = extinction(fog_far);
+    own + (extinction(STORM_REACH).max(own) - own) * if storm.is_finite() { storm.clamp(0.0, 1.0) } else { 0.0 }
 }
 
 /// The cover in a storm of `storm` (rain_haze.wesl `rain_storm_cover`): its contrast raised.
@@ -557,7 +570,7 @@ fn follow_weather(
         viewport: Vec4::new(0.0, 0.0, 1.0, 1.0),
         fall: Vec4::new(intensity, s.x, s.y, base),
         shape: Vec4::new(NEAR_START, NEAR_FULL, BASE_FADE, FAR_LIMIT),
-        air: Vec4::new(extinction(air_fog.far), MOST, FLOOR, DARKEN),
+        air: Vec4::new(storm_extinction(air_fog.far, storm), MOST, FLOOR, DARKEN),
         fog: Vec4::new(air_fog.near, air_fog.far, air_fog.power, air_fog.strength),
         fog_colour: colour.extend(if display { 1.0 } else { 0.0 }),
         flash: flash.extend(turn),
@@ -966,6 +979,8 @@ mod tests {
             ("STORM_MOST", STORM_MOST),
             ("MOST_EVER", MOST_EVER),
             ("STORM_SWEEP", STORM_SWEEP),
+            ("STORM_REACH", STORM_REACH),
+            ("STORM_VEIL", STORM_VEIL),
         ] {
             assert!(source.contains(&format!("const {name}: f32 = {value:?};")), "{name}");
         }
@@ -992,6 +1007,11 @@ mod tests {
         assert!((0.0..=1.0).contains(&storm_cover(0.5, 0.72)));
         // The cap: some of the weather's own visibility is always left.
         assert!(MOST + STORM_MOST <= MOST_EVER && MOST_EVER < 1.0);
+        assert!(STORM_VEIL < MOST_EVER && STORM_REACH > 3.0 * NEAR_FULL, "the near land stays in sight");
+        for far in [9_000.0, 30_000.0, 80_000.0] {
+            assert_eq!(storm_extinction(far, 0.0), extinction(far));
+            assert!(storm_extinction(far, 1.0) >= extinction(far));
+        }
         assert!(DARKEN + STORM_DARKEN < 1.0, "never black");
     }
 

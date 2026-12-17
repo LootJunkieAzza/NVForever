@@ -54,7 +54,7 @@ const CURTAIN_FROM: f32 = 0.3;
 const CURTAIN_TO: f32 = 0.7;
 const CURTAIN_FLOOR: f32 = 0.12;
 // The streaks' lift over the fog colour in its blend space [design].
-const TINT: f32 = 1.35;
+const TINT: f32 = 1.9;
 // The tail's brightness against the drop's end [design].
 const TAIL: f32 = 0.25;
 // How much a streak's length and opacity vary between drops [design].

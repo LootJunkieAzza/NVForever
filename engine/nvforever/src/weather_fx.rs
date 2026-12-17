@@ -48,11 +48,11 @@ pub const FLASH_PEAK: f32 = 1.0;
 /// some hundreds of metres to over a kilometre away].
 pub const THUNDER_DELAY: (f32, f32) = (1.0, 4.0);
 /// With Advanced weather, in a thunderstorm (`WindState::storm` s, 0-1): the waits between
-/// flashes are cut by this share times s (x0.45 at a full storm), and a flash is followed by a
+/// flashes are cut by this share times s (x0.25 at a full storm), and a flash is followed by a
 /// second strike with a chance of [`RESTRIKE_CHANCE`] times s, after a delay drawn evenly from
 /// [`RESTRIKE_DELAY`] seconds, in the same colour. At s = 0 the timing and the random draws are
 /// exactly as without it [design, a look; not the original's].
-pub const STORM_WAIT_CUT: f32 = 0.55;
+pub const STORM_WAIT_CUT: f32 = 0.75;
 pub const RESTRIKE_CHANCE: f32 = 0.4;
 pub const RESTRIKE_DELAY: (f32, f32) = (0.25, 0.9);
 
@@ -491,7 +491,7 @@ mod tests {
         assert!((lightning_wait(138, 0.0) * 3.0 - lightning_wait(138, 1.0)).abs() < 1e-3);
     }
 
-    /// No storm: the wait as before. A full storm: about 0.45 of it; the frequencies' order kept.
+    /// No storm: the wait as before. A full storm: about 0.25 of it; the frequencies' order kept.
     #[test]
     fn a_storm_shortens_the_waits_and_keeps_their_order() {
         for freq in [1u8, 64, 138, 255] {
@@ -499,7 +499,7 @@ mod tests {
                 let w = lightning_wait(freq, u);
                 assert_eq!(storm_wait(w, 0.0), w);
                 assert_eq!(storm_wait(w, f32::NAN), w);
-                assert!((storm_wait(w, 1.0) - 0.45 * w).abs() < 1e-4, "{freq} {u}");
+                assert!((storm_wait(w, 1.0) - 0.25 * w).abs() < 1e-4, "{freq} {u}");
                 assert!(storm_wait(w, 0.72) < w && storm_wait(w, 0.72) > storm_wait(w, 1.0));
             }
         }

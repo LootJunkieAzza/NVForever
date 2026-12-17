@@ -58,7 +58,7 @@ import bevy_pbr::{
     render::view_transformations::position_world_to_clip,
 };
 import bevy_render::globals::Globals;
-import nvforever::wind_field::{nvf_wind_drift, nvf_wind_gust};
+import nvforever::wind_field::{nvf_wind_drift, nvf_wind_gust, nvf_wind_push};
 // The instanced entry has its own vertex input (`GrassVertex`): Bevy's `Vertex` declares a
 // position at location 0, which its bucket meshes do not have.
 @if(PREPASS_PIPELINE && !GRASS_INSTANCED) import bevy_pbr::prepass::io::Vertex;
@@ -205,8 +205,15 @@ fn gust_at(foot: vec3<f32>, drift: vec4<f32>, field: vec4<f32>, time: f32, far: 
     return nvf_wind_gust(foot.xz, nvf_wind_drift(drift, field.y, time), field.x, far);
 }
 
-// How far along the wind a vertex moves, and down with the bend.
-fn sway(world: vec3<f32>, foot: vec3<f32>, uv_b: vec2<f32>, wind: vec4<f32>, motion: vec4<f32>, shared_field: bool, gust: f32, time: f32) -> vec2<f32> {
+// The least a plant's tip leans for a push of 1, as a share of its height: about a shrub's
+// (tree.wesl `LEAN_SHRUB`) [design: the game's models give their tips from 0.12 to 0.75 of the
+// wind's magnitude [observed], so the stiff ones, which stand for shrubs, hardly stirred beside
+// the rest]. Vertices of a sway weight under STIFF_FULL take less of it; those of 0 stand still.
+const LEAST_LEAN: f32 = 0.5;
+const STIFF_FULL: f32 = 0.08;
+
+// How far along the wind a vertex moves, and down with the bend. `strength` is the wind's, 0-1.
+fn sway(world: vec3<f32>, foot: vec3<f32>, uv_b: vec2<f32>, wind: vec4<f32>, motion: vec4<f32>, shared_field: bool, strength: f32, gust: f32, time: f32) -> vec2<f32> {
     let t = time * motion.x;
     if !shared_field {
         let along = wind.xyz;
@@ -217,7 +224,8 @@ fn sway(world: vec3<f32>, foot: vec3<f32>, uv_b: vec2<f32>, wind: vec4<f32>, mot
     // The plant's own flutter: a phase from where it stands, later towards the tips.
     let phase = 6.2831853 * fract(dot(foot.xz, vec2<f32>(0.0731, 0.0517))) - uv_b.y * 0.05;
     let flutter = (0.4 + 1.2 * gust) * (0.07 * sin(t + phase) + 0.03 * sin(2.31 * t + 1.7 * phase));
-    let push = wind.w * uv_b.x * (0.10 + 0.80 * gust + flutter);
+    let least = LEAST_LEAN * uv_b.y * saturate(uv_b.x / STIFF_FULL) * nvf_wind_push(strength, gust) * (1.0 + flutter);
+    let push = max(wind.w * uv_b.x * (0.10 + 0.80 * gust + flutter), least);
     let lever = max(uv_b.y, 4.0);
     let most = LEAN * lever;
     let across_by = push / sqrt(1.0 + (push / most) * (push / most));
@@ -229,9 +237,9 @@ fn sway(world: vec3<f32>, foot: vec3<f32>, uv_b: vec2<f32>, wind: vec4<f32>, mot
 // `distance_sink` is disabled in orthographic shadow prepasses where `view.world_position`
 // is the shadow cascade camera origin rather than the player camera.
 @if(VERTEX_UVS_B)
-fn deform(base: vec3<f32>, foot: vec3<f32>, uv_b: vec2<f32>, wind: vec4<f32>, motion: vec4<f32>, shared_field: bool, gust: f32, time: f32, camera: vec3<f32>, burn: f32, thin: f32, distance_sink: bool) -> vec3<f32> {
+fn deform(base: vec3<f32>, foot: vec3<f32>, uv_b: vec2<f32>, wind: vec4<f32>, motion: vec4<f32>, shared_field: bool, strength: f32, gust: f32, time: f32, camera: vec3<f32>, burn: f32, thin: f32, distance_sink: bool) -> vec3<f32> {
     var world = base;
-    let moved = sway(world, foot, uv_b, wind, motion, shared_field, gust, time);
+    let moved = sway(world, foot, uv_b, wind, motion, shared_field, strength, gust, time);
     world += wind.xyz * moved.x;
     world.y -= moved.y;
     let far = select(0.0, clamp((distance(camera, world) - motion.y) / motion.z, 0.0, 1.0), distance_sink);
@@ -266,7 +274,7 @@ fn grass_vertex(
     @if(VERTEX_UVS_B) if uv_b.x > 0.0 {
         gust = gust_at(foot, grass.drift, grass.field, globals.time, select(0.0, distance(view.world_position.xyz, foot), distance_sink));
     }
-    @if(VERTEX_UVS_B) world = deform(world, foot, uv_b, grass.wind, grass.motion, grass.field.z > 0.5, gust, globals.time, view.world_position.xyz, burn, thinned(rank, distance(view.world_position.xyz, foot)), distance_sink);
+    @if(VERTEX_UVS_B) world = deform(world, foot, uv_b, grass.wind, grass.motion, grass.field.z > 0.5, grass.field.x, gust, globals.time, view.world_position.xyz, burn, thinned(rank, distance(view.world_position.xyz, foot)), distance_sink);
     @if(VERTEX_UVS_B) out.uv_b = uv_b;
 
     out.world_position = vec4<f32>(world, 1.0);
@@ -297,7 +305,7 @@ fn grass_vertex(
             if uv_b.x > 0.0 {
                 previous_gust = gust_at(foot, drift, field, previous_time, select(0.0, distance(camera, foot), distance_sink));
             }
-            previous_world = deform(previous_world, foot, uv_b, wind, motion, field.z > 0.5, previous_gust, previous_time, camera, burn, thinned(rank, distance(camera, foot)), distance_sink);
+            previous_world = deform(previous_world, foot, uv_b, wind, motion, field.z > 0.5, field.x, previous_gust, previous_time, camera, burn, thinned(rank, distance(camera, foot)), distance_sink);
         }
         out.previous_world_position = vec4(previous_world, 1.0);
     }
