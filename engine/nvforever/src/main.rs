@@ -200,6 +200,7 @@ mod lights;
 mod photo_lights;
 mod atmo_luts;
 mod cloud_archetypes;
+mod cloud_height;
 mod physical_aerial;
 mod physical_aerial_hook;
 mod physical_ibl;
