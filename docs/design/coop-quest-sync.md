@@ -221,7 +221,10 @@ Off, everything above and the guest's limits are as they were.
    runs on the host the same way: the guest sends `Activate` (`T_ACTIVATE = 6`), receives
    `MenuReply` (`T_MENU_REPLY = 17`), displays the relayed box (`HOST_BOX`), and sends the
    chosen button (`Button`, `T_BUTTON = 7`), which the host passes straight to the object's
-   `GameMode` block under `party_swap`. Declared as required wire feature `8122` revision `1`
+   `GameMode` block under `party_swap`. A box whose text the script filled with numbers (a
+   trap's `(Repair %.0f or higher required)`) goes out as `MENU_SHOWN_VARS` with those numbers
+   (at most 8 finite values), so the guest's text reads as the host's; a box without numbers is
+   encoded as before [design]. Declared as required wire feature `8122` revision `2`
    in `engine/nvf-coop/features/party-guest-menu.wire`, so builds that differ on it do not
    join [design].
 2. **Items are the guest's.** For one request the host's game seats the guest's items in the

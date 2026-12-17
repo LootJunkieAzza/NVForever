@@ -29,6 +29,10 @@ const B_RADIO: u32 = 0xA00;
 const B_SIGN: u32 = 0xA01;
 const R_RADIO: u32 = 0xB00;
 const R_SIGN: u32 = 0xB01;
+const TRAP_MSG: u32 = 0x303;
+const S_TRAP: u32 = 0x902;
+const B_TRAP: u32 = 0xA02;
+const R_TRAP: u32 = 0xB02;
 
 /// A script compiled from its source at load, its record listing its variables (index, name,
 /// type: 1 integer) so a test reads them by name.
@@ -61,6 +65,14 @@ fn plugin_bytes() -> Vec<u8> {
         ),
         // An object that reads no button: its use stays the guest's own.
         source_script(S_SIGN, "TestSignScript", "short iRead\nbegin OnActivate\nset iRead to 1\nend\n", &[(1, "sSource", 0), (2, "iRead", 1)]),
+        // A trap too hard for the player, as the game's traps refuse (`TrapLowSkillRepairMsg`,
+        // its requirement a format number): user report trap-repair-format-1217.
+        source_script(
+            S_TRAP,
+            "TestTrapScript",
+            "short iReq\nshort iBox\nbegin OnActivate\nset iReq to 28\nShowMessage TestTrapMsg iReq\nset iBox to 1\nend\nbegin GameMode\nif iBox == 1\nif GetButtonPressed == 0\nset iBox to 0\nendif\nendif\nend\n",
+            &[(1, "sSource", 0), (2, "iReq", 1), (3, "iBox", 1)],
+        ),
     ]
     .concat();
     let mesg = record(
@@ -74,13 +86,13 @@ fn plugin_bytes() -> Vec<u8> {
     let misc = record(b"MISC", 0, SCRAP, &[sub(b"EDID", z("TestScrap"))]);
     // The player's base: the player's inventory (`World::inventory`).
     let npc = record(b"NPC_", 0, 0x7, &[sub(b"EDID", z("Player"))]);
-    let actis = [acti(B_RADIO, "TestRadio", S_RADIO), acti(B_SIGN, "TestSign", S_SIGN)].concat();
-    let refs = [placed(R_RADIO, "TestRadioRef", B_RADIO, 0.0), placed(R_SIGN, "TestSignRef", B_SIGN, 100.0)].concat();
+    let actis = [acti(B_RADIO, "TestRadio", S_RADIO), acti(B_SIGN, "TestSign", S_SIGN), acti(B_TRAP, "TestTrap", S_TRAP)].concat();
+    let refs = [placed(R_RADIO, "TestRadioRef", B_RADIO, 0.0), placed(R_SIGN, "TestSignRef", B_SIGN, 100.0), placed(R_TRAP, "TestTrapRef", B_TRAP, 50.0)].concat();
     let cell = record(b"CELL", 0, CELL, &[sub(b"EDID", z("TestCell"))]);
     let cells = [cell, group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 9, &refs))].concat();
     [
         tes4(),
-        top(b"MESG", &[mesg, done].concat()),
+        top(b"MESG", &[mesg, done, trap_msg].concat()),
         top(b"MISC", &misc),
         top(b"ACTI", &actis),
         top(b"NPC_", &npc),
@@ -141,7 +153,7 @@ fn the_host_runs_a_guests_use_of_the_radio_sends_the_box_and_runs_its_button() {
     let none = BTreeMap::new();
     let mark = g.events.len();
     let r = g.party_activate(1, None, &none, FormId(R_RADIO));
-    assert_eq!(r, MenuReply { then: MenuThen::Shown { message: FormId(MSG), buttons: 3, hidden: vec![] }, items: vec![] });
+    assert_eq!(r, MenuReply { then: MenuThen::Shown { message: FormId(MSG), buttons: 3, hidden: vec![], vars: vec![] }, items: vec![] });
     assert_eq!(var(&g, R_RADIO, "iBox"), 1.0, "the radio's OnActivate ran on the host's world, for the player");
     // Not on the host's screen.
     assert!(g.message_box.is_none() && g.boxes.is_empty() && g.menu.is_none(), "{:?} {:?} {:?}", g.message_box, g.boxes, g.menu);
@@ -149,7 +161,7 @@ fn the_host_runs_a_guests_use_of_the_radio_sends_the_box_and_runs_its_button() {
     // Button 2: the radio's GameMode reads the button now; the scrap is the guest's, not the host's.
     let r = g.party_button(1, None, &none, 2);
     // The box with only OK shown after button 2 goes to the guest too.
-    assert_eq!(r, MenuReply { then: MenuThen::Shown { message: FormId(DONE_MSG), buttons: 0, hidden: vec![] }, items: vec![(FormId(SCRAP), 1)] });
+    assert_eq!(r, MenuReply { then: MenuThen::Shown { message: FormId(DONE_MSG), buttons: 0, hidden: vec![], vars: vec![] }, items: vec![(FormId(SCRAP), 1)] });
     assert_eq!(var(&g, R_RADIO, "iSmashed"), 1.0);
     assert_eq!(count(&mut g, SCRAP), 0, "the host's own items are untouched");
     assert!(g.message_box.is_none() && g.boxes.is_empty(), "not on the host's screen: {:?} {:?}", g.message_box, g.boxes);
@@ -206,7 +218,7 @@ fn the_guests_game_asks_the_host_shows_its_box_and_sends_the_button() {
     // Asked once until the host answers.
     g.activate(FormId::PLAYER_REF, FormId(R_RADIO), ActMode::Hand).unwrap();
     assert!(g.party.out.is_empty());
-    g.party_menu_reply(MenuReply { then: MenuThen::Shown { message: FormId(MSG), buttons: 3, hidden: vec![1] }, items: vec![] });
+    g.party_menu_reply(MenuReply { then: MenuThen::Shown { message: FormId(MSG), buttons: 3, hidden: vec![1], vars: vec![] }, items: vec![] });
     assert_eq!(g.message_box.as_ref().and_then(|b| b.owner.as_deref()), Some(HOST_BOX));
     assert_eq!(g.boxes, vec![FormId(MSG)], "the box is on the guest's screen");
     assert!(g.press_button(1).is_err(), "a button hidden for the guest");
@@ -214,7 +226,7 @@ fn the_guests_game_asks_the_host_shows_its_box_and_sends_the_button() {
     g.party_menu_tick();
     assert_eq!(std::mem::take(&mut g.party.out), vec![Request::Button { index: 2 }]);
     assert!(g.message_box.is_none() && g.boxes.is_empty());
-    g.party_menu_reply(MenuReply { then: MenuThen::Shown { message: FormId(DONE_MSG), buttons: 0, hidden: vec![] }, items: vec![(FormId(SCRAP), 1)] });
+    g.party_menu_reply(MenuReply { then: MenuThen::Shown { message: FormId(DONE_MSG), buttons: 0, hidden: vec![], vars: vec![] }, items: vec![(FormId(SCRAP), 1)] });
     assert_eq!(count(&mut g, SCRAP), 1, "the scrap the host's script gave the guest");
     assert_eq!(g.boxes, vec![FormId(DONE_MSG)], "the box with only OK is on the guest's screen");
     g.press_button(0).unwrap();
@@ -260,7 +272,7 @@ fn menu_wait_uses_real_clock_timeout_and_late_reply_only_applies_items() {
     assert_eq!(g.party.notice, Some(Notice::NoAnswer));
     // A late reply arriving after timeout applies item changes without opening an old box.
     g.party_menu_reply_late(&MenuReply {
-        then: MenuThen::Shown { message: FormId(MSG), buttons: 3, hidden: vec![] },
+        then: MenuThen::Shown { message: FormId(MSG), buttons: 3, hidden: vec![], vars: vec![] },
         items: vec![(FormId(SCRAP), 1)],
     });
     assert!(g.message_box.is_none() && g.boxes.is_empty());
@@ -279,7 +291,7 @@ fn party_off_clears_host_box_and_waiting_without_button_relays_preserving_unrela
     g.show_box_buttons(FormId(DONE_MSG), 1);
     g.party.menu.waiting = Some(4.0);
     g.party_menu_reply(MenuReply {
-        then: MenuThen::Shown { message: FormId(MSG), buttons: 3, hidden: vec![] },
+        then: MenuThen::Shown { message: FormId(MSG), buttons: 3, hidden: vec![], vars: vec![] },
         items: vec![],
     });
     assert_eq!(g.boxes, vec![FormId(DONE_MSG), FormId(MSG)]);
@@ -307,10 +319,36 @@ fn party_off_clears_host_box_and_waiting_without_button_relays_preserving_unrela
 
     // 3. A MenuReply arriving while party is off applies item deltas without reopening the box.
     g.party_menu_reply(MenuReply {
-        then: MenuThen::Shown { message: FormId(MSG), buttons: 3, hidden: vec![] },
+        then: MenuThen::Shown { message: FormId(MSG), buttons: 3, hidden: vec![], vars: vec![] },
         items: vec![(FormId(SCRAP), 2)],
     });
     assert_eq!(g.message_box.as_ref().and_then(|b| b.owner.as_deref()), Some("local"));
     assert_eq!(g.boxes, vec![FormId(DONE_MSG)]);
     assert_eq!(count(&mut g, SCRAP), 2);
+}
+
+#[test]
+fn a_box_with_a_number_reads_on_the_guests_screen_as_on_the_hosts() {
+    // User report trap-repair-format-1217: a guest's trap showed "(Repair %.0f or higher
+    // required)"; the host filled the number and sent only the message.
+    let f = fixture();
+    let mut h = host(&f, 50.0);
+    let none = BTreeMap::new();
+    let r = h.party_activate(1, None, &none, FormId(R_TRAP));
+    assert_eq!(r.then, MenuThen::Shown { message: FormId(TRAP_MSG), buttons: 0, hidden: vec![], vars: vec![28.0] });
+    assert!(h.message_box_vars.is_empty(), "the host's own box numbers are put back");
+    let mut g = game(&f);
+    g.coop_guest = true;
+    g.party.remote = true;
+    let mark = g.events.len();
+    g.party_menu_reply(r);
+    let shown: Vec<_> = g.events[mark..].iter().filter_map(|e| match &e.kind {
+        EventKind::MessageShown { message, text, .. } if *message == FormId(TRAP_MSG) => text.clone(),
+        _ => None,
+    }).collect();
+    assert_eq!(shown, ["(Repair 28 or higher required)"]);
+    // A box from a host that sends no numbers keeps the record's words, as before.
+    let mark = g.events.len();
+    g.party_menu_reply(MenuReply { then: MenuThen::Shown { message: FormId(TRAP_MSG), buttons: 0, hidden: vec![], vars: vec![] }, items: vec![] });
+    assert!(g.events[mark..].iter().any(|e| matches!(&e.kind, EventKind::MessageShown { text: Some(t), .. } if t == "(Repair %.0f or higher required)")));
 }

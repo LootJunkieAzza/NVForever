@@ -22,7 +22,7 @@ use crate::script::ScriptState;
 use crate::PlaySet;
 use bevy::prelude::*;
 use fnv_game::coop_party::{Notice, Refusal, Reply, Request, Then};
-use fnv_game::coop_party_menu::{MenuReply, MenuThen, BUTTONS_MAX};
+use fnv_game::coop_party_menu::{MenuReply, MenuThen, BUTTONS_MAX, VARS_MAX};
 use fnv_game::dialogue::{Challenge, Choice};
 use fnv_sim::FormId;
 use fnv_util::words::tr;
@@ -101,6 +101,10 @@ const T_MENU_REPLY: u8 = 17;
 const MENU_SHOWN: u8 = 0;
 const MENU_DONE: u8 = 1;
 const MENU_REFUSED: u8 = 2;
+/// A box with its format numbers (`MenuThen::Shown::vars` not empty): the shown box's
+/// fields, then a count and that many f32. A box without numbers stays [`MENU_SHOWN`],
+/// as before them.
+const MENU_SHOWN_VARS: u8 = 3;
 
 const THEN_CHOICES: u8 = 0;
 const THEN_ENDED: u8 = 1;
@@ -198,11 +202,18 @@ impl Msg {
             Msg::MenuReply { seq, reply } => {
                 w.u8(T_MENU_REPLY).u32(*seq);
                 match &reply.then {
-                    MenuThen::Shown { message, buttons, hidden } => {
+                    MenuThen::Shown { message, buttons, hidden, vars } => {
                         let hidden = &hidden[..hidden.len().min(BUTTONS_MAX)];
-                        w.u8(MENU_SHOWN).u32(message.0).u8((*buttons).min(BUTTONS_MAX as u8)).u8(hidden.len() as u8);
+                        let vars = &vars[..vars.len().min(VARS_MAX)];
+                        w.u8(if vars.is_empty() { MENU_SHOWN } else { MENU_SHOWN_VARS }).u32(message.0).u8((*buttons).min(BUTTONS_MAX as u8)).u8(hidden.len() as u8);
                         for h in hidden {
                             w.u8(*h);
+                        }
+                        if !vars.is_empty() {
+                            w.u8(vars.len() as u8);
+                            for v in vars {
+                                w.f32(*v);
+                            }
                         }
                     }
                     MenuThen::Done => {
@@ -301,7 +312,7 @@ impl Msg {
             T_MENU_REPLY => {
                 let seq = r.u32()?;
                 let then = match r.u8()? {
-                    MENU_SHOWN => {
+                    tag @ (MENU_SHOWN | MENU_SHOWN_VARS) => {
                         let (message, buttons, n) = (FormId(r.u32()?), r.u8()?, r.u8()? as usize);
                         if usize::from(buttons) > BUTTONS_MAX || n > BUTTONS_MAX {
                             return None;
@@ -310,7 +321,17 @@ impl Msg {
                         for _ in 0..n {
                             hidden.push(r.u8()?);
                         }
-                        MenuThen::Shown { message, buttons, hidden }
+                        let mut vars = Vec::new();
+                        if tag == MENU_SHOWN_VARS {
+                            let n = r.u8()? as usize;
+                            if n == 0 || n > VARS_MAX {
+                                return None;
+                            }
+                            for _ in 0..n {
+                                vars.push(Some(r.f32()?).filter(|v| v.is_finite())?);
+                            }
+                        }
+                        MenuThen::Shown { message, buttons, hidden, vars }
                     }
                     MENU_DONE => MenuThen::Done,
                     MENU_REFUSED => MenuThen::Refused(Refusal::from_code(r.u8()?)?),
@@ -685,7 +706,8 @@ mod tests {
             Msg::Leave { seq: 10 },
             Msg::Activate { seq: 11, reference: 0x000A_CDA3 },
             Msg::Button { seq: 12, index: 2 },
-            Msg::MenuReply { seq: 11, reply: MenuReply { then: MenuThen::Shown { message: FormId(0x000A_F687), buttons: 3, hidden: vec![1] }, items: vec![] } },
+            Msg::MenuReply { seq: 11, reply: MenuReply { then: MenuThen::Shown { message: FormId(0x000A_F687), buttons: 3, hidden: vec![1], vars: vec![] }, items: vec![] } },
+            Msg::MenuReply { seq: 13, reply: MenuReply { then: MenuThen::Shown { message: FormId(0x0003_8889), buttons: 0, hidden: vec![], vars: vec![28.0, -1.5] }, items: vec![] } },
             Msg::MenuReply { seq: 12, reply: MenuReply { then: MenuThen::Done, items: vec![(FormId(0x0F), -5)] } },
             Msg::MenuReply { seq: 12, reply: MenuReply::refused(Refusal::OutOfReach) },
             Msg::Reply { seq: 8, reply: Reply { lines: vec![(FormId(1), FormId(2)), (FormId(3), FormId(4))], then: Then::Choices { choices: vec![choice(5, 6), challenge], topic_list: true }, items: vec![(FormId(0x0F), -30), (FormId(0x22), 1)] } },
@@ -699,6 +721,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_box_without_numbers_is_sent_as_before_them_and_bad_numbers_are_refused() {
+        let plain = Msg::MenuReply { seq: 1, reply: MenuReply { then: MenuThen::Shown { message: FormId(10), buttons: 2, hidden: vec![], vars: vec![] }, items: vec![] } }.encode();
+        assert_eq!(plain[5], MENU_SHOWN);
+        let with = Msg::MenuReply { seq: 1, reply: MenuReply { then: MenuThen::Shown { message: FormId(10), buttons: 0, hidden: vec![], vars: vec![f32::NAN] }, items: vec![] } }.encode();
+        assert_eq!(with[5], MENU_SHOWN_VARS);
+        assert_eq!(Msg::decode(&with), None, "a number that is not finite");
+        let many = Msg::MenuReply { seq: 1, reply: MenuReply { then: MenuThen::Shown { message: FormId(10), buttons: 0, hidden: vec![], vars: vec![1.0; 20] }, items: vec![] } };
+        match Msg::decode(&many.encode()) {
+            Some(Msg::MenuReply { reply: MenuReply { then: MenuThen::Shown { vars, .. }, .. }, .. }) => assert_eq!(vars.len(), VARS_MAX),
+            other => panic!("{other:?}"),
+        }
+    }
     #[test]
     fn a_list_cut_to_the_messages_size_keeps_the_way_out() {
         let mut list: Vec<Choice> = (0..20).map(|i| choice(i, 100 + i)).collect();
@@ -841,7 +876,7 @@ mod tests {
         assert_eq!(Msg::Button { seq: 1, index: 2 }.encode()[0], T_BUTTON);
 
         // Over-limit MenuReply bounds and unknown MenuThen tags are rejected.
-        let shown = Msg::MenuReply { seq: 1, reply: MenuReply { then: MenuThen::Shown { message: FormId(10), buttons: 3, hidden: vec![1] }, items: vec![] } }.encode();
+        let shown = Msg::MenuReply { seq: 1, reply: MenuReply { then: MenuThen::Shown { message: FormId(10), buttons: 3, hidden: vec![1], vars: vec![] }, items: vec![] } }.encode();
         assert!(Msg::decode(&shown[..shown.len() - 1]).is_none());
         let mut bad_btns = shown.clone();
         bad_btns[10] = BUTTONS_MAX as u8 + 1;
@@ -887,7 +922,7 @@ mod tests {
         let seq = guest_held.menu_pending.expect("waiting for Activate reply");
         assert!(guest_tables.actions_out.iter().any(|(_, game_id, blob)| *game_id == game::PARTY && matches!(Msg::decode(blob), Some(Msg::Activate { seq: s, reference: 0xB00 }) if s == seq)));
         // Late/mismatched sequence does not clear menu_pending or open a box.
-        let stale = MenuReply { then: MenuThen::Shown { message: FormId(0x300), buttons: 3, hidden: vec![] }, items: vec![] };
+        let stale = MenuReply { then: MenuThen::Shown { message: FormId(0x300), buttons: 3, hidden: vec![], vars: vec![] }, items: vec![] };
         guest_tables.actions_in.push((0, 1, game::PARTY, Msg::MenuReply { seq: seq.wrapping_add(1), reply: stale }.encode()));
         guest_talks(&mut g, &mut guest_tables, true, &mut guest_held, &mut corner);
         assert_eq!(guest_held.menu_pending, Some(seq));
@@ -927,7 +962,7 @@ mod tests {
         g2.party.remote = true;
         g2.cfg.modal_message_boxes = true;
         g2.show_box_buttons(FormId(0x302), 1);
-        g2.party_menu_reply(MenuReply { then: MenuThen::Shown { message: FormId(0x300), buttons: 3, hidden: vec![] }, items: vec![] });
+        g2.party_menu_reply(MenuReply { then: MenuThen::Shown { message: FormId(0x300), buttons: 3, hidden: vec![], vars: vec![] }, items: vec![] });
         if let Some(b) = &mut g2.message_box {
             b.pressed = Some(1);
         }
@@ -949,7 +984,7 @@ mod tests {
             0,
             1,
             game::PARTY,
-            Msg::MenuReply { seq, reply: MenuReply { then: MenuThen::Shown { message: FormId(0x300), buttons: 3, hidden: vec![] }, items: vec![] } }.encode(),
+            Msg::MenuReply { seq, reply: MenuReply { then: MenuThen::Shown { message: FormId(0x300), buttons: 3, hidden: vec![], vars: vec![] }, items: vec![] } }.encode(),
         ));
         guest_talks(&mut g2, &mut guest_tables, true, &mut guest_held, &mut corner);
         assert_eq!(g2.message_box.as_ref().and_then(|b| b.owner.as_deref()), Some("local"));

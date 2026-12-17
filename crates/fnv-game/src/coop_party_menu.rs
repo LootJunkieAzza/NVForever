@@ -43,13 +43,18 @@ const GET_BUTTON_PRESSED: u16 = 0x101F;
 pub const HOST_BOX: &str = "party:host";
 /// Buttons a message box has at most [design: more than any message of the game has].
 pub const BUTTONS_MAX: usize = 16;
+/// Format numbers a box sent to a guest carries at most [design: the game's messages use
+/// one or two].
+pub const VARS_MAX: usize = 8;
 
 /// What follows a guest's use of an object or its button.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MenuThen {
     /// The script showed a message box: the guest picks one of its `buttons`; `hidden` are the
     /// ones whose conditions failed for the guest.
-    Shown { message: FormId, buttons: u8, hidden: Vec<u8> },
+    /// `vars`: the numbers the script's ShowMessage filled the text with (at most
+    /// [`VARS_MAX`]), so the guest's text reads as the host's did.
+    Shown { message: FormId, buttons: u8, hidden: Vec<u8>, vars: Vec<f32> },
     /// Nothing more to pick.
     Done,
     /// The request was not run.
@@ -151,11 +156,14 @@ impl Game<'_> {
             self.party_apply_items(&reply.items);
         }
         match reply.then {
-            MenuThen::Shown { message, buttons, hidden } => {
+            MenuThen::Shown { message, buttons, hidden, vars } => {
                 self.party_menu_clear();
                 let (buttons, hidden): (usize, Vec<usize>) = (usize::from(buttons), hidden.into_iter().map(usize::from).collect());
                 let def = self.data.messages.get(&message);
-                let text = def.and_then(|d| d.text.clone()).map(|t| self.expand_codes(&t));
+                // Filled as the host's ShowMessage filled it; the record's own words if the
+                // numbers do not fit (a box from an older host sends none).
+                let vars: Vec<f64> = vars.into_iter().map(f64::from).collect();
+                let text = def.and_then(|d| d.text.clone()).map(|t| crate::functions::misc::format_message(&t, &vars).unwrap_or(t)).map(|t| self.expand_codes(&t));
                 let names = def.map(|d| d.buttons.clone()).unwrap_or_default();
                 self.message_box = Some(MessageBox { message, buttons, pressed: None, owner: Some(HOST_BOX.into()), hidden: hidden.clone() });
                 self.emit(EventKind::MessageShown { message, text, buttons: names, hidden });
@@ -206,13 +214,16 @@ impl Game<'_> {
     /// (`Game::party_swap`), the host's own message box put aside and no box shown on the
     /// host's screen. Returns `f`'s result, the box the script left waiting for the player (one
     /// shown in `f`: a choice, or a box with only OK), and the change to the guest's items.
-    fn party_box_swap<R>(&mut self, guest: u8, items: &BTreeMap<FormId, i32>, mine: Option<MessageBox>, f: impl FnOnce(&mut Self) -> R) -> (R, Option<MessageBox>, Vec<(FormId, i32)>) {
+    fn party_box_swap<R>(&mut self, guest: u8, items: &BTreeMap<FormId, i32>, mine: Option<MessageBox>, f: impl FnOnce(&mut Self) -> R) -> (R, Option<(MessageBox, Vec<f64>)>, Vec<(FormId, i32)>) {
         let host_box = std::mem::replace(&mut self.message_box, mine);
+        let host_vars = std::mem::take(&mut self.message_box_vars);
         let modal = std::mem::replace(&mut self.cfg.modal_message_boxes, false);
         let mark = self.events.len();
         let (r, _, changed) = self.party_swap(guest, items, None, f);
         self.cfg.modal_message_boxes = modal;
         let left = std::mem::replace(&mut self.message_box, host_box).filter(|b| b.owner.is_some() && b.waiting());
+        let vars = std::mem::replace(&mut self.message_box_vars, host_vars);
+        let left = left.map(|b| (b, vars));
         // The box is the guest's to see.
         let mut at = 0;
         self.events.retain(|e| {
@@ -224,13 +235,14 @@ impl Game<'_> {
 
     /// What goes back to guest `guest` after its use or pick: the box left waiting, kept for
     /// the guest's button, or nothing more.
-    fn party_box_then(&mut self, guest: u8, reference: FormId, left: Option<MessageBox>) -> MenuThen {
+    fn party_box_then(&mut self, guest: u8, reference: FormId, left: Option<(MessageBox, Vec<f64>)>) -> MenuThen {
         match left {
-            Some(state) => {
+            Some((state, vars)) => {
                 let then = MenuThen::Shown {
                     message: state.message,
                     buttons: state.buttons.min(BUTTONS_MAX) as u8,
                     hidden: state.hidden.iter().filter(|&&h| h < BUTTONS_MAX).map(|&h| h as u8).collect(),
+                    vars: vars.iter().take(VARS_MAX).map(|&v| v as f32).collect(),
                 };
                 self.party.menu.boxes.insert(guest, HostBox { reference, state });
                 then
@@ -257,7 +269,7 @@ impl Game<'_> {
         }
         self.party.menu.boxes.remove(&guest);
         let (r, left, changed) = self.party_box_swap(guest, items, None, |g| g.activate(FormId::PLAYER_REF, reference, ActMode::Hand));
-        tracing::info!("party mode: guest {guest} used {}: {r:?}, box {:?}", self.data.name(reference), left.as_ref().map(|b| b.message));
+        tracing::info!("party mode: guest {guest} used {}: {r:?}, box {:?}", self.data.name(reference), left.as_ref().map(|(b, _)| b.message));
         let then = self.party_box_then(guest, reference, left);
         MenuReply { then, items: changed }
     }
@@ -282,7 +294,7 @@ impl Game<'_> {
         self.party.menu.boxes.remove(&guest);
         let pressed = MessageBox { pressed: Some(button), ..hb.state.clone() };
         let (ran, left, changed) = self.party_box_swap(guest, items, Some(pressed), |g| g.ref_blocks(hb.reference, event::GAME_MODE, None, None));
-        tracing::info!("party mode: guest {guest} picked button {index} of {} on {}: GameMode ran {ran}, next box {:?}", self.data.name(hb.state.message), self.data.name(hb.reference), left.as_ref().map(|b| b.message));
+        tracing::info!("party mode: guest {guest} picked button {index} of {} on {}: GameMode ran {ran}, next box {:?}", self.data.name(hb.state.message), self.data.name(hb.reference), left.as_ref().map(|(b, _)| b.message));
         let then = self.party_box_then(guest, hb.reference, left);
         MenuReply { then, items: changed }
     }
