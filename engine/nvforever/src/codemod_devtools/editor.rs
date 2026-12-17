@@ -496,7 +496,7 @@ impl Scene<'_, '_> {
         let sim = self.sim.as_deref()?;
         let place = self.place_filter.get(sim);
         let reach = 20000.;
-        let hit = nvf_play::console::pick_under(
+        let hit = nvf_play::console::pick_under_with_chassis(
             ray.origin,
             *ray.direction,
             reach,
@@ -504,6 +504,7 @@ impl Scene<'_, '_> {
             &self.visuals,
             |id| id != FormId::PLAYER_REF.0,
             place,
+            |id| self.rendered.as_ref().is_some_and(|r| r.editor_collider(id).is_some()),
         );
         let mut limit = hit.pick_limit(reach);
         let mut best = hit.picked.map(|id| {
