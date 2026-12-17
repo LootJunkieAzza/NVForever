@@ -31,12 +31,11 @@
 //! place of the weather's wind for what this module drives; `NVF_WIND_FIELD=0` draws the plants'
 //! waves and the clouds' clock as they were before it, to compare.
 
-// What only the rain reads comes into use with it (the next stage).
-#![cfg_attr(not(test), allow(dead_code))]
-
 use bevy::asset::{load_internal_asset, uuid_handle};
 use bevy::math::DVec2;
 use bevy::prelude::*;
+use bevy::render::globals::NvfWind;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 const SHADER: Handle<Shader> = uuid_handle!("5b0e6f7c-2c1d-4f0a-9d36-7e1b8a94c2f1");
@@ -78,6 +77,42 @@ pub fn cloud_rate(strength: f32) -> f64 {
         return 1.0;
     }
     f64::from((strength.max(0.0) / USUAL_STRENGTH).sqrt().clamp(0.5, 2.0))
+}
+
+/// DATA classification bit: Rainy.
+const RAINY: u8 = 4;
+
+/// How much of a thunderstorm a weather is (0-1), from its own record: rain with lightning, more
+/// the more often it strikes [design]. A dry storm, a shower without lightning: 0.
+pub fn storminess(w: &fnv_world::sky::Weather) -> f32 {
+    let rains = w.rainy || (w.classification & RAINY != 0 && w.precipitation_model.is_some());
+    if !rains || w.lightning_frequency == 0 {
+        return 0.0;
+    }
+    0.4 + 0.6 * f32::from(w.lightning_frequency) / 255.0
+}
+
+/// The thunderstorm now: the two weathers of a change weighted by it; none indoors.
+fn sky_storm(sky: &crate::sky::SkyState) -> f32 {
+    if sky.interior.is_some() {
+        return 0.0;
+    }
+    let now = storminess(&sky.weather);
+    let fade = if sky.fade.is_finite() { sky.fade.clamp(0.0, 1.0) } else { 1.0 };
+    let storm = sky.prev.as_ref().map_or(now, |p| mix(storminess(p), now, fade));
+    // Steps, so a change touches the materials a few hundred times at most (as tree.rs rounds).
+    (storm * STEPS).round() / STEPS
+}
+
+/// The wind a thunderstorm blows with (strength 0-1): its record's own where that is harder.
+/// The game's two thunderstorms store 64 of 255, hardly more than a clear day's 50 [observed:
+/// Honest Hearts], which no one would take for a storm [design].
+pub fn storm_wind(strength: f32, storm: f32) -> f32 {
+    if storm <= 0.0 {
+        return strength;
+    }
+    let blows = 0.35 + 0.5 * storm;
+    ((strength + (blows - strength).max(0.0) * (storm / 0.4).min(1.0)) * STEPS).round() / STEPS
 }
 
 /// A stretch of steady wind as the shaders take it (wind_field.wesl `nvf_wind_drift`).
@@ -124,11 +159,13 @@ pub struct WindState {
     /// `cloud_shadows::WindPhase` does.
     cloud_phase: DVec2,
     interior: bool,
+    /// [`storminess`] of the sky now.
+    storm: f32,
 }
 
 impl Default for WindState {
     fn default() -> Self {
-        Self { flow: Vec2::ZERO, cloud_dir: Vec2::X, segment: Segment { wind: Vec4::X, ..Segment::default() }, age: 0.0, drift: DVec2::ZERO, cloud_secs: None, cloud_phase: DVec2::ZERO, interior: false }
+        Self { flow: Vec2::ZERO, cloud_dir: Vec2::X, segment: Segment { wind: Vec4::X, ..Segment::default() }, age: 0.0, drift: DVec2::ZERO, cloud_secs: None, cloud_phase: DVec2::ZERO, interior: false, storm: 0.0 }
     }
 }
 
@@ -162,6 +199,11 @@ impl WindState {
 
     pub fn strength(&self) -> f32 {
         self.segment.wind.w
+    }
+
+    /// How much of a thunderstorm it is (0-1, [`storminess`]).
+    pub fn storm(&self) -> f32 {
+        self.storm
     }
 
     /// How far the wind has carried the gusts since the start (units, Bevy x and z), unwrapped.
@@ -301,8 +343,26 @@ pub fn gust(world: Vec2, carried: Vec2, strength: f32, distance: f32) -> f32 {
 
 // The test aids ------------------------------------------------------------------------------
 
-/// Whether the shared field is drawn (`NVF_WIND_FIELD=0`: as before it, to compare).
+/// The settings page's Advanced weather (graphics.rs `advanced_weather`).
+static ADVANCED: AtomicBool = AtomicBool::new(true);
+
+pub fn set_advanced(on: bool) {
+    ADVANCED.store(on, Ordering::Relaxed);
+}
+
+/// Whether Advanced weather is on: the shared wind, the plants' levels of detail, storms, the
+/// rain's lean, its roofs and its distance. Off draws all of them as before there was any.
+pub fn advanced() -> bool {
+    ADVANCED.load(Ordering::Relaxed)
+}
+
+/// Whether the shared field is drawn (Advanced weather; `NVF_WIND_FIELD=0`: as before it, to
+/// compare).
 pub fn enabled() -> bool {
+    advanced() && not_switched_off()
+}
+
+fn not_switched_off() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = std::env::var("NVF_WIND_FIELD").map_or(true, |v| v.trim() != "0");
@@ -382,6 +442,12 @@ pub fn advance_wind(
     let dt = time.delta_secs_f64();
     let mut wind = crate::tree::wind_vector(&sky);
     let interior = sky.interior.is_some();
+    // A code mod's wind is what it says; a storm's is at least a storm's.
+    let code_mod = sky.codemod_override.as_deref().is_some_and(|o| o.wind_vector_game.is_some());
+    let storm = if enabled() { sky_storm(&sky) } else { 0.0 };
+    if !code_mod {
+        wind.w = storm_wind(wind.w, storm);
+    }
     if let (Some(a), false) = (aid(), interior) {
         wind = a.apply(wind, time.elapsed_secs_f64());
     }
@@ -389,6 +455,7 @@ pub fn advance_wind(
     let explicit = sky.cloud_upgrade.is_some() || sky.codemod_override.as_deref().is_some_and(|o| o.cloud_speed.is_some());
     let clouds_follow = enabled() && !explicit;
     let turned = state.bypass_change_detection();
+    turned.storm = storm;
     turned.advance(dt, time.elapsed_secs_f64(), time.elapsed_secs_wrapped(), Asked { wind, interior, clouds_follow, clouds_held, field: enabled() });
     // Once a weather has settled, or when something else takes the wind over.
     let now = (sky.weather.form_id, source(&sky), interior);
@@ -409,12 +476,29 @@ pub fn advance_wind(
     }
 }
 
+/// What the plants and the rain are drawn with this frame and the one before (globals.wesl).
+fn publish(state: Res<WindState>, mut out: ResMut<NvfWind>) {
+    let p = DVec2::splat(f64::from(PERIOD));
+    let now = state.drift.rem_euclid(p).as_vec2();
+    let before = out.drift.xy();
+    let on = enabled();
+    let next = NvfWind {
+        wind: state.segment.wind,
+        previous_wind: if out.weather.x > 0.5 { out.wind } else { state.segment.wind },
+        drift: Vec4::new(now.x, now.y, before.x, before.y),
+        weather: Vec4::new(if on { 1.0 } else { 0.0 }, if on { state.storm } else { 0.0 }, 0.0, 0.0),
+    };
+    out.set_if_neq(next);
+}
+
 pub struct WindFieldPlugin;
 
 impl Plugin for WindFieldPlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(app, SHADER, "wind_field.wesl", |s, _| Shader::from_wesl(s, "embedded://nvforever/wind_field.wesl"));
         app.init_resource::<WindState>()
+            .init_resource::<NvfWind>()
+            .add_systems(Update, publish.after(advance_wind))
             .add_systems(Update, advance_wind.after(crate::sky::update_sky).before(crate::sky::update_clouds));
     }
 }
@@ -471,6 +555,22 @@ mod tests {
         let before = s.segment();
         run(&mut s, t, REANCHOR_SECS * 2.0, 10.0, off(Vec2::NEG_X));
         assert_eq!(s.segment(), before);
+    }
+
+    /// The game's thunderstorms blow like one, a clear day and a harder record keep their own.
+    #[test]
+    fn a_thunderstorm_blows_hard_and_nothing_else_changes() {
+        assert_eq!(storm_wind(0.196, 0.0), 0.196);
+        let zion = storm_wind(64.0 / 255.0, 0.4 + 0.6 * 138.0 / 255.0);
+        assert!((0.65..0.8).contains(&zion), "{zion}");
+        assert_eq!(storm_wind(0.95, 1.0), 0.95);
+        // Coming in with the weather, without a step.
+        let mut last = storm_wind(0.2, 0.0);
+        for i in 1..=100 {
+            let s = storm_wind(0.2, i as f32 / 100.0);
+            assert!(s >= last && s - last < 0.03, "{i}: {last} {s}");
+            last = s;
+        }
     }
 
     #[test]

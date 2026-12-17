@@ -1,0 +1,897 @@
+//! Driving rain close by (`graphics.rs` switch `advanced-weather`; docs/design/weather-wind.md
+//! §4 "Close by"). An engineering choice of NVForever's own, not a fact about the original game,
+//! and never used to explain a difference from it [design].
+//!
+//! The game's thunderstorms have no precipitation model: their rain is a script's
+//! [observed: NVDLC02ZVRainWeather has none], so without this a storm shows no drop near the
+//! camera. This draws thin falling streaks in a box about the camera wherever rain falls.
+//!
+//! - **Where** [design]: one non-indexed draw of `6 × N` vertices in the main pass of the main
+//!   camera (only the camera that carries [`RainStreaks`]: not the water mirror, the scope or the
+//!   map), among the blended draws, sorted as if [`SORT_DISTANCE`] away: after the distant rain
+//!   (rain_haze.rs, at the front of the band), before what is nearer. Depth tested against the
+//!   scene (reverse z, `GreaterEqual`), never written, so walls, the ground and the first-person
+//!   weapon (its depth squeezed nearest, `first_person_depth.wesl`) hide the streaks behind them.
+//!   No prepass and no motion vectors: a temporal resolve takes them as it takes the authored
+//!   drops. The projection is jittered as the view's is (`TemporalJitter`), and the main pass's
+//!   rectangle is the render size under an upscaler.
+//! - **The drops** (rain_streaks.wesl): drop `i` has a hashed place in [`BOX`], fixed in the
+//!   world and wrapped into the box about the camera, so walking does not drag them; it is carried
+//!   by a displacement summed on the CPU in f64 and kept within the box ([`advance_drops`]),
+//!   never velocity × elapsed, so a change of wind or speed never makes a drop jump. Three layers
+//!   fall at [`LAYER_SPEEDS`] times the speed, each with its own displacement.
+//! - **The fall**: [`crate::rain_haze::RAIN_FALL_SPEED`] (the sky's fall speed) times
+//!   1 + [`STORM_FALL_GAIN`] × storm, and the wind's velocity times
+//!   [`crate::weather_fx::DROP_AIR_SHARE`] across, at most [`crate::rain_haze::MAX_SLANT`] units
+//!   across per unit of fall. A streak lies along that velocity (relative to the world), as long
+//!   as the drop falls in [`EXPOSURE`] seconds.
+//! - **How many** ([`streak_count`], [`streak_opacity`]): by the intensity (rain_haze.rs
+//!   `sky_fall`, rain only) and the storm (`WindState::storm`), from [`SHOWER_STREAKS`] to
+//!   [`STORM_STREAKS`]; [`AUTHORED_SHARE`] of that where the weather's own precipitation model
+//!   falls (weather_fx.rs), so the streaks add to its drops. Curtains: each drop is kept by the
+//!   gust field at its column (wind_field.wesl, carried by the wind), deeper in a storm
+//!   ([`curtain_depth`], `curtain_keep`), so sheets of rain sweep by with the gusts.
+//! - **Roofs** (rain_cover.rs): the cover grid as a [`crate::rain_cover::SIDE`]² Rgba32Float
+//!   texture written only when it changes; a drop below its square's known surface is not
+//!   drawn, a square not known draws (`covered`). [`BOX`] fits inside the grid's ring.
+//! - **The colour**: the camera's fog colour (`DistanceFog`) lifted by `TINT` in the fog's
+//!   blend space (display values where the game's fog blends in them), going to the fog colour
+//!   by the fog's share at the drop's distance; a lightning flash (`SkyState::flash`) lights them
+//!   ([`FLASH_GAIN`]). Thin, half transparent, fading at the box's faces ([`EDGE_SHARE`]) and
+//!   near the camera ([`NEAR`]).
+//! - **Off** (no draw queued): indoors, under water, snow, dry, dust or ash weathers, Advanced
+//!   weather off (the component is taken off the camera), `NVF_RAIN_STREAKS=0`.
+//!
+//! Log lines: `rain streaks: N drawn, storm S` when they turn on and when the count changes by a
+//! fifth; `rain streaks: off (reason)`; `rain streaks: first draw (...)` once.
+//!
+//! Cost [design, not measured]: at most [`MAX_STREAKS`] × 6 = 72,000 vertices, each a few
+//! dozen hashes and the gust field's two bands; drops not kept collapse to one point. The
+//! streaks are under a pixel to two wide and some dozens long: overdraw is a few percent of the
+//! screen even in a full storm.
+
+use crate::fly::FlyCam;
+use crate::sky::SkyState;
+use bevy::camera::MainPassResolutionOverride;
+use bevy::core_pipeline::core_3d::{Transparent3d, TransparentSortingInfo3d, CORE_3D_DEPTH_FORMAT};
+use bevy::ecs::query::ROQueryItem;
+use bevy::ecs::system::SystemParamItem;
+use bevy::math::{DVec2, DVec3};
+use bevy::pbr::DistanceFog;
+use bevy::platform::collections::HashMap;
+use bevy::prelude::*;
+use bevy::render::camera::TemporalJitter;
+use bevy::render::extract_component::{ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin};
+use bevy::render::render_phase::{AddRenderCommand, DrawFunctions, PhaseItemExtraIndex, RenderCommand, RenderCommandResult, SetItemPipeline, TrackedRenderPass, ViewSortedRenderPhases};
+use bevy::render::render_resource::binding_types::{texture_2d, uniform_buffer};
+use bevy::render::render_resource::{
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendState, CachedRenderPipelineId, ColorTargetState, ColorWrites, CompareFunction,
+    DepthBiasState, DepthStencilState, Extent3d, FragmentState, PipelineCache, RenderPipelineDescriptor, ShaderStages, ShaderType, StencilState, TexelCopyBufferLayout, Texture,
+    TextureDataOrder, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, VertexState,
+};
+use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::sync_world::MainEntity;
+use bevy::render::view::ExtractedView;
+use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
+use nvf_play::codemod_p2a::fnv_codemod::phase2a::PrecipitationKind;
+
+/// The box about the camera the drops are wrapped in (Bevy x, y up, z; units) [design: about
+/// 29 m across and 23 m high; its half width within the cover grid's ring, see the test].
+pub const BOX_SIDE: f32 = 2048.0;
+pub const BOX_HEIGHT: f32 = 1600.0;
+pub const BOX: Vec3 = Vec3::new(BOX_SIDE, BOX_HEIGHT, BOX_SIDE);
+/// The share of each side over which drops fade out at the box's faces [design].
+pub const EDGE_SHARE: f32 = 0.12;
+/// Distance from the camera (units) where streaks start to show and where they are full
+/// [design: none in the player's face; the near plane is 5].
+pub const NEAR: (f32, f32) = (25.0, 140.0);
+/// Streaks drawn with a light shower in full and in a full thunderstorm, and the most ever
+/// [design].
+pub const SHOWER_STREAKS: f32 = 1_500.0;
+pub const STORM_STREAKS: f32 = 12_000.0;
+pub const MAX_STREAKS: u32 = 12_000;
+/// The share drawn where the weather's own precipitation model falls too [design].
+pub const AUTHORED_SHARE: f32 = 0.4;
+/// Opacity of a streak's core in a shower and in a full storm, before the fades [design: thin
+/// and half transparent, never white lines].
+pub const OPACITY_SHOWER: f32 = 0.24;
+pub const OPACITY_STORM: f32 = 0.40;
+/// A streak's width (units) and the fewest pixels it is drawn wide; a narrower one is widened
+/// and made fainter alike [design: about 1.5 pixels at 100 units at 1080 lines].
+pub const WIDTH: f32 = 0.18;
+pub const MIN_PIXELS: f32 = 0.8;
+/// How long a streak is: the way its drop falls in this many seconds [design: a camera's
+/// exposure, some 50 units at a storm's speed].
+pub const EXPOSURE: f32 = 0.045;
+/// The fall speed's rise in a full storm [design: heavier drops and downdrafts].
+pub const STORM_FALL_GAIN: f32 = 0.3;
+/// The three layers' speeds (times the fall) [design: no single sheet of drops].
+pub const LAYER_SPEEDS: [f32; 3] = [0.85, 1.0, 1.15];
+/// How deep the curtains cut: in a shower and in a full storm [design].
+pub const CURTAIN_SHOWER: f32 = 0.25;
+pub const CURTAIN_STORM: f32 = 0.85;
+/// The gust (0-1) where the curtains start and are full, and what is kept in a lull
+/// (rain_streaks.wesl, the same) [design].
+#[cfg(test)]
+pub const CURTAIN_FROM: f32 = 0.3;
+#[cfg(test)]
+pub const CURTAIN_TO: f32 = 0.7;
+#[cfg(test)]
+pub const CURTAIN_FLOOR: f32 = 0.12;
+/// The streaks' lift over the fog colour, in the fog's blend space (rain_streaks.wesl `TINT`)
+/// [design: drops catch the sky's light].
+#[cfg(test)]
+pub const TINT: f32 = 1.35;
+/// A lightning flash's light on the streaks, times their opacity [design].
+pub const FLASH_GAIN: f32 = 2.0;
+/// The sort distance: as if the streaks were this far away [design].
+pub const SORT_DISTANCE: f32 = 600.0;
+/// A change of the count worth a log line: a fifth, and at least this many [design].
+const TELL_STEP: u32 = 100;
+
+/// The test aid `NVF_RAIN_STREAKS=0`.
+static AID_OFF: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("NVF_RAIN_STREAKS").is_ok_and(|v| matches!(v.trim(), "0" | "off")));
+
+/// Streaks drawn: by the intensity (0-1) and the storm (0-1); a share of it where the weather's
+/// own drops fall; at most [`MAX_STREAKS`].
+pub fn streak_count(intensity: f32, storm: f32, authored: bool) -> u32 {
+    let i = if intensity.is_finite() { intensity.clamp(0.0, 1.0) } else { 0.0 };
+    let s = if storm.is_finite() { storm.clamp(0.0, 1.0) } else { 0.0 };
+    let n = i * (SHOWER_STREAKS + (STORM_STREAKS - SHOWER_STREAKS) * s) * if authored { AUTHORED_SHARE } else { 1.0 };
+    (n.round() as u32).min(MAX_STREAKS)
+}
+
+/// A streak's core opacity: a shower's, half of it at a trace of rain, rising with the storm.
+pub fn streak_opacity(intensity: f32, storm: f32) -> f32 {
+    let i = if intensity.is_finite() { intensity.clamp(0.0, 1.0) } else { 0.0 };
+    let s = if storm.is_finite() { storm.clamp(0.0, 1.0) } else { 0.0 };
+    OPACITY_SHOWER * (0.5 + 0.5 * i) + (OPACITY_STORM - OPACITY_SHOWER) * s
+}
+
+/// How deep the curtains cut (0-1) in a storm of `storm`.
+pub fn curtain_depth(storm: f32) -> f32 {
+    let s = if storm.is_finite() { storm.clamp(0.0, 1.0) } else { 0.0 };
+    CURTAIN_SHOWER + (CURTAIN_STORM - CURTAIN_SHOWER) * s
+}
+
+/// The share of drops kept where the gust is `gust` (rain_streaks.wesl, the same arithmetic).
+#[cfg(test)]
+pub fn curtain_keep(gust: f32, depth: f32) -> f32 {
+    let t = ((gust - CURTAIN_FROM) / (CURTAIN_TO - CURTAIN_FROM)).clamp(0.0, 1.0);
+    let crest = t * t * (3.0 - 2.0 * t);
+    1.0 - (1.0 - CURTAIN_FLOOR) * (1.0 - crest) * depth.clamp(0.0, 1.0)
+}
+
+/// The fall speed in a storm.
+pub fn storm_fall_speed(speed: f32, storm: f32) -> f32 {
+    let s = if storm.is_finite() { storm.clamp(0.0, 1.0) } else { 0.0 };
+    speed * (1.0 + STORM_FALL_GAIN * s)
+}
+
+/// The streaks' velocity at layer speed 1 (Bevy world x, y up, z; units a second): down at the
+/// fall speed, across with the wind's share, leaning at most `MAX_SLANT`.
+pub fn streak_velocity(wind: Vec2, fall: f32) -> Vec3 {
+    if !fall.is_finite() || fall <= 0.0 {
+        return Vec3::ZERO;
+    }
+    let across = crate::rain_haze::slant(wind * crate::weather_fx::DROP_AIR_SHARE, fall) * fall;
+    Vec3::new(across.x, -fall, across.y)
+}
+
+/// A layer's displacement moved on by `velocity` for `dt` seconds, kept within [`BOX`]: summed,
+/// so a change of wind changes the way it goes from now on, never where it is.
+pub fn advance_drops(disp: DVec3, velocity: DVec3, dt: f64) -> DVec3 {
+    let step = velocity * dt;
+    if !step.is_finite() || !dt.is_finite() || dt <= 0.0 {
+        return disp;
+    }
+    within_box(disp + step)
+}
+
+/// What the shader adds to a drop's hashed place (0..1 of the box) to wrap it into the box
+/// about `cam`: the displacement less the box's low corner, within the box.
+pub fn box_shift(disp: DVec3, cam: DVec3) -> DVec3 {
+    within_box(disp - cam + BOX.as_dvec3() * 0.5)
+}
+
+/// `v` within [0, BOX) each way (a remainder that rounds up to the side is 0).
+fn within_box(v: DVec3) -> DVec3 {
+    let size = BOX.as_dvec3();
+    let r = v.rem_euclid(size);
+    DVec3::select(r.cmpge(size), DVec3::ZERO, r)
+}
+
+/// A drop's place relative to the camera from its hashed place `r` (0..1 each way) and the
+/// layer's shift (rain_streaks.wesl, the same arithmetic).
+#[cfg(test)]
+pub fn drop_offset(r: Vec3, shift: Vec3) -> Vec3 {
+    let q = r + shift / BOX;
+    (q - q.floor()) * BOX - BOX * 0.5
+}
+
+/// Whether a drop at `world` (Bevy) is under a known surface of the cover texture's texels
+/// ([`crate::rain_cover::CoverGrid::texels`]; rain_streaks.wesl `streak_covered`).
+#[cfg(test)]
+pub fn covered(texels: &[[f32; 4]], world: Vec3) -> bool {
+    use crate::rain_cover::{SIDE, SQUARE};
+    let (gx, gy) = (world.x, -world.z);
+    let (sx, sy) = ((gx / SQUARE).floor(), (gy / SQUARE).floor());
+    if !sx.is_finite() || !sy.is_finite() || sx.abs() > 1.0e9 || sy.abs() > 1.0e9 {
+        return false;
+    }
+    let (sx, sy) = (sx as i32, sy as i32);
+    let i = (sy.rem_euclid(SIDE) * SIDE + sx.rem_euclid(SIDE)) as usize;
+    texels.get(i).is_some_and(|t| t[3] > 0.5 && t[1] as i32 == sx && t[2] as i32 == sy && world.y < t[0])
+}
+
+/// How much rain (not snow) falls (0-1): a code mod's layer in place of the weather's, else
+/// the two weathers of a change, their rain shares joined as rain_haze.rs `sky_fall` joins them.
+pub fn rain_intensity(sky: &SkyState) -> f32 {
+    use crate::rain_haze::{fall_kind, fall_share, Kind};
+    use crate::weather_fx::Role;
+    if sky.interior.is_some() {
+        return 0.0;
+    }
+    if let Some(spec) = sky.codemod_override.as_deref().and_then(|o| o.precipitation) {
+        return if matches!(spec.kind, PrecipitationKind::Rain) && spec.density > 0.0 { 1.0 } else { 0.0 };
+    }
+    let progress = if sky.fade.is_finite() { sky.fade.clamp(0.0, 1.0) } else { 1.0 };
+    let rain = |w: &fnv_world::sky::Weather, role: Role| if fall_kind(w) == Some(Kind::Rain) { fall_share(w, role) } else { 0.0 };
+    let clear = match &sky.prev {
+        Some(prev) => (1.0 - rain(&sky.weather, Role::Incoming(progress))) * (1.0 - rain(prev, Role::Outgoing(progress))),
+        None => 1.0 - rain(&sky.weather, Role::Steady),
+    };
+    (1.0 - clear).clamp(0.0, 1.0)
+}
+
+/// Why no streaks are drawn ("" when they are).
+pub fn off_reason(aid_off: bool, sky: &SkyState, under_water: bool) -> &'static str {
+    if aid_off {
+        return "NVF_RAIN_STREAKS=0";
+    }
+    if sky.interior.is_some() {
+        return "indoors";
+    }
+    if under_water {
+        return "under water";
+    }
+    if rain_intensity(sky) > 0.0 {
+        ""
+    } else if crate::rain_haze::sky_fall(sky).intensity > 0.0 {
+        "snow"
+    } else {
+        "nothing falls"
+    }
+}
+
+/// Whether a change from `last` to `now` (count, reason) is worth a log line.
+fn worth_telling(last: Option<(u32, &'static str)>, now: (u32, &'static str)) -> bool {
+    let Some(last) = last else { return true };
+    if last.1 != now.1 {
+        return true;
+    }
+    now.1.is_empty() && last.0.abs_diff(now.0) > (last.0 / 5).max(TELL_STEP)
+}
+
+/// Close-by rain on a camera, kept up to date by [`follow_weather`] (rain_streaks.wesl
+/// `Streaks`, the same fields in the same order).
+#[derive(Component, ExtractComponent, Clone, Copy, Default, ShaderType)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct RainStreaks {
+    /// Clip space from world offsets about the camera: the view's (jittered) projection and its
+    /// rotation, no translation (the render world's, [`fit_view`]).
+    pub clip_from_local: Mat4,
+    /// xyz: the camera's place; w: the streaks drawn.
+    pub origin: Vec4,
+    /// xyz: [`BOX`]; w: [`EDGE_SHARE`].
+    pub size: Vec4,
+    /// The layers: xyz the shift ([`box_shift`]), w the layer's speed.
+    pub layer0: Vec4,
+    pub layer1: Vec4,
+    pub layer2: Vec4,
+    /// xyz: the velocity at layer speed 1 (units a second); w: [`EXPOSURE`].
+    pub velocity: Vec4,
+    /// x: the opacity; y: [`WIDTH`]; z: [`MIN_PIXELS`]; w: unused.
+    pub look: Vec4,
+    /// xy: [`NEAR`]; z: the projection's y scale (render world); w: 1 to read the cover.
+    pub near: Vec4,
+    /// xy: the main pass's origin in the target (pixels); zw: its size (render world).
+    pub viewport: Vec4,
+    /// rgb: the fog colour (linear); w: 1 to blend in display values.
+    pub colour: Vec4,
+    /// rgb: the flash times [`FLASH_GAIN`] (linear); w: unused.
+    pub flash: Vec4,
+    /// The game's fog: near, far, power, strength.
+    pub fog: Vec4,
+    /// xy: the gusts' carried displacement (within their period); z: the wind's strength; w:
+    /// [`curtain_depth`].
+    pub gust: Vec4,
+}
+
+impl RainStreaks {
+    /// The streaks drawn.
+    pub fn count(&self) -> u32 {
+        if self.origin.w.is_finite() && self.origin.w >= 1.0 {
+            (self.origin.w as u32).min(MAX_STREAKS)
+        } else {
+            0
+        }
+    }
+}
+
+/// The cover grid's texels (main world) and their generation, bumped when they change.
+#[derive(Resource, Default)]
+struct StreakCover {
+    texels: Vec<[f32; 4]>,
+    generation: u64,
+}
+
+pub struct RainStreaksPlugin;
+
+impl Plugin for RainStreaksPlugin {
+    fn build(&self, app: &mut App) {
+        bevy::asset::embedded_asset!(app, "rain_streaks.wesl");
+        app.init_resource::<StreakCover>()
+            .add_plugins((ExtractComponentPlugin::<RainStreaks>::default(), UniformComponentPlugin::<RainStreaks>::default()))
+            .add_systems(PostUpdate, follow_weather.after(bevy::camera::CameraUpdateSystems).after(bevy::transform::TransformSystems::Propagate));
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
+        render_app
+            .init_resource::<CoverUpload>()
+            .add_render_command::<Transparent3d, DrawStreaks>()
+            .add_systems(ExtractSchedule, extract_cover)
+            .add_systems(RenderStartup, init_pipelines)
+            .add_systems(
+                Render,
+                (
+                    fit_view.in_set(RenderSystems::PrepareViews).after(crate::upscaler::prep::prepare),
+                    write_cover.in_set(RenderSystems::PrepareResources),
+                    queue_streaks.in_set(RenderSystems::Queue),
+                    prepare_bind_groups.in_set(RenderSystems::PrepareBindGroups),
+                ),
+            );
+    }
+}
+
+/// What [`follow_weather`] keeps between frames.
+#[derive(Default)]
+struct Follow {
+    /// The layers' displacements, within [`BOX`].
+    disp: [DVec3; 3],
+    /// What was last logged: the count, the reason it is off.
+    told: Option<(u32, &'static str)>,
+}
+
+/// Each frame: the rain, the storm, the wind and the camera into the camera's [`RainStreaks`];
+/// the cover grid's texels when they changed; a log line when the streaks turn on or off and when
+/// their count changes by a fifth.
+#[allow(clippy::type_complexity)]
+fn follow_weather(
+    (sky, wind, submerged, fx, cover): (
+        Option<Res<SkyState>>,
+        Option<Res<crate::wind_field::WindState>>,
+        Option<Res<crate::underwater::CameraSubmerged>>,
+        Option<Res<crate::weather_fx::WeatherFx>>,
+        Option<Res<crate::rain_cover::RainCover>>,
+    ),
+    time: Res<Time<Virtual>>,
+    mut cams: Query<(&GlobalTransform, Option<&DistanceFog>, &mut RainStreaks), With<FlyCam>>,
+    mut grid: ResMut<StreakCover>,
+    mut state: Local<Follow>,
+) {
+    let (Some(sky), Ok((gt, fog, mut streaks))) = (sky, cams.single_mut()) else {
+        state.told = None;
+        return;
+    };
+    let under = submerged.is_some_and(|s| s.0);
+    let off = off_reason(*AID_OFF, &sky, under);
+    let intensity = if off.is_empty() { rain_intensity(&sky) } else { 0.0 };
+    let storm = wind.as_deref().map_or(0.0, crate::wind_field::WindState::storm);
+    let authored = fx.as_deref().is_some_and(crate::weather_fx::WeatherFx::precipitation_falls);
+    let count = streak_count(intensity, storm, authored);
+    let off = if off.is_empty() && count == 0 { "nothing falls" } else { off };
+    let now = (if off.is_empty() { count } else { 0 }, off);
+    if worth_telling(state.told, now) {
+        if off.is_empty() {
+            info!("rain streaks: {count} drawn, storm {storm:.2}");
+        } else {
+            info!("rain streaks: off ({off})");
+        }
+        state.told = Some(now);
+    }
+
+    // The drops fall on whether or not they are drawn, so a shower comes in falling.
+    let fall = storm_fall_speed(crate::rain_haze::sky_fall(&sky).speed.max(crate::rain_haze::RAIN_FALL_SPEED), storm);
+    let air = wind.as_deref().map_or(Vec2::ZERO, crate::wind_field::WindState::velocity);
+    let velocity = streak_velocity(air, fall);
+    let dt = time.delta_secs_f64();
+    for (d, speed) in state.disp.iter_mut().zip(LAYER_SPEEDS) {
+        *d = advance_drops(*d, (velocity * speed).as_dvec3(), dt);
+    }
+    if !off.is_empty() {
+        if streaks.origin.w != 0.0 {
+            streaks.origin.w = 0.0;
+        }
+        return;
+    }
+
+    // The roofs: the texels written again only when they changed.
+    if let Some(c) = cover.as_deref() {
+        let texels = c.grid.texels();
+        if texels != grid.texels {
+            grid.texels = texels;
+            grid.generation += 1;
+        }
+    }
+    let cam = gt.translation();
+    let shift = |k: usize| box_shift(state.disp[k], cam.as_dvec3()).as_vec3().extend(LAYER_SPEEDS[k]);
+    let (air_fog, colour, display) = crate::medium_air_grid::camera_air_fog(fog);
+    let flash = Vec3::from_array(sky.flash) * FLASH_GAIN;
+    let (carried, strength) = wind.as_deref().map_or((Vec2::ZERO, 0.0), |w| (w.drift().rem_euclid(DVec2::splat(crate::rain_haze::NOISE_PERIOD)).as_vec2(), w.strength()));
+    // The render world's ([`fit_view`]).
+    let clip_from_local = streaks.clip_from_local;
+    *streaks = RainStreaks {
+        clip_from_local,
+        origin: cam.extend(count as f32),
+        size: BOX.extend(EDGE_SHARE),
+        layer0: shift(0),
+        layer1: shift(1),
+        layer2: shift(2),
+        velocity: velocity.extend(EXPOSURE),
+        look: Vec4::new(streak_opacity(intensity, storm), WIDTH, MIN_PIXELS, 0.0),
+        near: Vec4::new(NEAR.0, NEAR.1, 1.0, if cover.is_some() { 1.0 } else { 0.0 }),
+        viewport: Vec4::new(0.0, 0.0, 1.0, 1.0),
+        colour: colour.extend(if display { 1.0 } else { 0.0 }),
+        flash: flash.extend(0.0),
+        fog: Vec4::new(air_fog.near, air_fog.far, air_fog.power, air_fog.strength),
+        gust: Vec4::new(carried.x, carried.y, strength, curtain_depth(storm)),
+    };
+}
+
+/// The cover texels to write, in the render world.
+#[derive(Resource, Default)]
+struct CoverUpload {
+    generation: u64,
+    pending: Option<Vec<[f32; 4]>>,
+}
+
+fn extract_cover(mut upload: ResMut<CoverUpload>, cover: Extract<Option<Res<StreakCover>>>) {
+    let Some(cover) = cover.as_deref() else { return };
+    if cover.generation != upload.generation && cover.texels.len() == crate::rain_cover::SQUARES {
+        upload.generation = cover.generation;
+        upload.pending = Some(cover.texels.clone());
+    }
+}
+
+/// The cover texels into the texture, before the frame is drawn (the queue's writes go ahead of
+/// the frame's command buffers).
+fn write_cover(mut upload: ResMut<CoverUpload>, pipelines: Option<Res<StreakPipelines>>, queue: Res<RenderQueue>) {
+    let Some(pipelines) = pipelines else { return };
+    let Some(texels) = upload.pending.take() else { return };
+    let side = crate::rain_cover::SIDE as u32;
+    let bytes: Vec<u8> = texels.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+    queue.write_texture(
+        pipelines.cover.as_image_copy(),
+        &bytes,
+        TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 16), rows_per_image: Some(side) },
+        Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+    );
+}
+
+/// The view's jittered projection and rotation, its main pass's rectangle (the render size
+/// under an upscaler) and its y scale, before the uniform is written (`PrepareResources`).
+fn fit_view(mut views: Query<(&mut RainStreaks, &ExtractedView, Option<&TemporalJitter>, Option<&MainPassResolutionOverride>)>) {
+    for (mut streaks, view, jitter, resolution) in &mut views {
+        let viewport = view.main_pass_viewport(resolution).as_vec4().max(Vec4::new(0.0, 0.0, 1.0, 1.0));
+        let mut clip_from_view = view.clip_from_view;
+        if let Some(jitter) = jitter {
+            jitter.jitter_projection(&mut clip_from_view, viewport.zw());
+        }
+        let mut view_from_world = Mat4::from(view.world_from_view.affine().inverse());
+        // Offsets about the camera: the rotation alone.
+        view_from_world.w_axis = Vec4::W;
+        streaks.clip_from_local = clip_from_view * view_from_world;
+        streaks.viewport = viewport;
+        streaks.near.z = clip_from_view.y_axis.y.abs().max(1e-4);
+    }
+}
+
+#[derive(Resource)]
+pub(crate) struct StreakPipelines {
+    layout: BindGroupLayoutDescriptor,
+    /// The cover grid's texture (Rgba32Float, [`crate::rain_cover::SIDE`]²) and its view.
+    cover: Texture,
+    cover_view: TextureView,
+    base: RenderPipelineDescriptor,
+    /// By the target's format and its samples.
+    ids: HashMap<(TextureFormat, u32), CachedRenderPipelineId>,
+}
+
+/// The draw's bindings for a view this frame; absent while it draws nothing.
+#[derive(Component)]
+pub(crate) struct StreakBind {
+    group: BindGroup,
+}
+
+fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, queue: Res<RenderQueue>, assets: Res<AssetServer>) {
+    // rain_streaks.wesl's bindings 0-1, in order: the uniform, the cover texture (read with
+    // textureLoad in the vertex stage: no sampler, no storage buffer).
+    let layout = BindGroupLayoutDescriptor::new(
+        "rain_streaks_layout",
+        &BindGroupLayoutEntries::sequential(ShaderStages::VERTEX_FRAGMENT, (uniform_buffer::<RainStreaks>(true), texture_2d(TextureSampleType::Float { filterable: false }))),
+    );
+    let side = crate::rain_cover::SIDE as u32;
+    let cover = device.create_texture_with_data(
+        &queue,
+        &TextureDescriptor {
+            label: Some("rain_streaks_cover"),
+            size: Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba32Float,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        },
+        TextureDataOrder::LayerMajor,
+        // Nothing known: every drop draws.
+        &vec![0u8; crate::rain_cover::SQUARES * 16],
+    );
+    let cover_view = cover.create_view(&TextureViewDescriptor::default());
+    let shader = assets.load("embedded://nvforever/rain_streaks.wesl");
+    let base = RenderPipelineDescriptor {
+        label: Some("rain_streaks_pipeline".into()),
+        layout: vec![layout.clone()],
+        vertex: VertexState { shader: shader.clone(), entry_point: Some("rain_streaks_vertex".into()), ..default() },
+        fragment: Some(FragmentState { shader, entry_point: Some("rain_streaks_fragment".into()), ..default() }),
+        // Tested against the scene's depth (reverse z), never written.
+        depth_stencil: Some(DepthStencilState {
+            format: CORE_3D_DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(CompareFunction::GreaterEqual),
+            stencil: StencilState::default(),
+            bias: DepthBiasState::default(),
+        }),
+        ..default()
+    };
+    commands.insert_resource(StreakPipelines { layout, cover, cover_view, base, ids: HashMap::default() });
+}
+
+/// One draw for each view the streaks fall in; none otherwise.
+fn queue_streaks(
+    draws: Res<DrawFunctions<Transparent3d>>,
+    cache: Res<PipelineCache>,
+    mut pipelines: ResMut<StreakPipelines>,
+    mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
+    views: Query<(Entity, &MainEntity, &ExtractedView, &Msaa, &RainStreaks)>,
+) {
+    for (entity, main, view, msaa, streaks) in &views {
+        if streaks.count() == 0 {
+            continue;
+        }
+        let Some(phase) = phases.get_mut(&view.retained_view_entity) else { continue };
+        let (format, samples) = (view.target_format, msaa.samples());
+        let pipeline = match pipelines.ids.get(&(format, samples)) {
+            Some(id) => *id,
+            None => {
+                let mut d = pipelines.base.clone();
+                d.multisample.count = samples;
+                if let Some(f) = d.fragment.as_mut() {
+                    f.targets = vec![Some(ColorTargetState { format, blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: ColorWrites::ALL })];
+                }
+                let id = cache.queue_render_pipeline(d);
+                pipelines.ids.insert((format, samples), id);
+                id
+            }
+        };
+        phase.add_transient(Transparent3d {
+            // At the camera, so its sort key is the bias alone: as if SORT_DISTANCE away.
+            sorting_info: TransparentSortingInfo3d::Sorted { mesh_center: view.world_from_view.translation(), depth_bias: -SORT_DISTANCE },
+            distance: -SORT_DISTANCE,
+            pipeline,
+            entity: (entity, *main),
+            draw_function: draws.read().id::<DrawStreaks>(),
+            batch_range: 0..1,
+            extra_index: PhaseItemExtraIndex::None,
+            indexed: false,
+        });
+    }
+}
+
+fn prepare_bind_groups(
+    mut commands: Commands,
+    (pipelines, cache, device, uniforms): (Res<StreakPipelines>, Res<PipelineCache>, Res<RenderDevice>, Res<ComponentUniforms<RainStreaks>>),
+    views: Query<(Entity, &RainStreaks, Has<StreakBind>)>,
+) {
+    for (entity, streaks, bound) in &views {
+        let Some(uniform) = uniforms.uniforms().binding().filter(|_| streaks.count() > 0) else {
+            if bound {
+                commands.entity(entity).remove::<StreakBind>();
+            }
+            continue;
+        };
+        let layout = cache.get_bind_group_layout(&pipelines.layout);
+        let group = device.create_bind_group("rain_streaks_bind_group", &layout, &BindGroupEntries::sequential((uniform, &pipelines.cover_view)));
+        commands.entity(entity).insert(StreakBind { group });
+    }
+}
+
+type DrawStreaks = (SetItemPipeline, DrawStreakQuads);
+
+/// Six vertices a streak, pulled by index.
+struct DrawStreakQuads;
+
+impl RenderCommand<Transparent3d> for DrawStreakQuads {
+    type Param = ();
+    type ViewQuery = (Option<&'static StreakBind>, Option<&'static DynamicUniformIndex<RainStreaks>>, Option<&'static RainStreaks>);
+    type ItemQuery = ();
+
+    fn render<'w>(
+        _: &Transparent3d,
+        (bind, index, streaks): ROQueryItem<'w, '_, Self::ViewQuery>,
+        _: Option<ROQueryItem<'w, '_, Self::ItemQuery>>,
+        _: SystemParamItem<'w, '_, Self::Param>,
+        pass: &mut TrackedRenderPass<'w>,
+    ) -> RenderCommandResult {
+        let (Some(bind), Some(index), Some(streaks)) = (bind, index, streaks) else { return RenderCommandResult::Skip };
+        let n = streaks.count();
+        if n == 0 {
+            return RenderCommandResult::Skip;
+        }
+        pass.set_bind_group(0, &bind.group, &[index.index()]);
+        pass.draw(0..n * 6, 0..1);
+        if !DRAWN.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            info!("rain streaks: first draw ({n} streaks, {}x{})", streaks.viewport.z, streaks.viewport.w);
+        }
+        RenderCommandResult::Success
+    }
+}
+
+/// It has drawn once in this run (its one-time log line).
+static DRAWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fnv_world::sky::Weather;
+
+    const RAINY: u8 = 4;
+    const SNOW: u8 = 8;
+
+    fn sky_with(w: Weather) -> SkyState {
+        let mut sky = SkyState::default();
+        sky.weather = w;
+        sky.fade = 1.0;
+        sky
+    }
+
+    /// Honest Hearts' thunderstorm: Rainy, no model, lightning 138.
+    fn storm_weather() -> Weather {
+        Weather { rainy: true, lightning_frequency: 138, ..default() }
+    }
+
+    #[test]
+    fn the_count_and_opacity_rise_with_the_rain_and_the_storm() {
+        assert_eq!(streak_count(0.0, 1.0, false), 0);
+        assert_eq!(streak_count(1.0, 0.0, false), SHOWER_STREAKS as u32);
+        assert_eq!(streak_count(1.0, 1.0, false), MAX_STREAKS);
+        let light = streak_count(0.2, 0.0, false);
+        assert!((200..=1500).contains(&light), "a light shower: some hundreds, {light}");
+        let hh = streak_count(1.0, crate::wind_field::storminess(&storm_weather()), false);
+        assert!(hh > 8_000 && hh < 10_000, "Honest Hearts' storm {hh}");
+        assert_eq!(streak_count(1.0, 1.0, true), (STORM_STREAKS * AUTHORED_SHARE).round() as u32, "beside the authored drops");
+        assert_eq!(streak_count(f32::NAN, 1.0, false), 0);
+        assert!(streak_count(5.0, 5.0, false) <= MAX_STREAKS);
+        let mut last = (0, 0.0);
+        for k in 0..=10 {
+            let x = k as f32 / 10.0;
+            let now = (streak_count(x, x, false), streak_opacity(x, x));
+            assert!(now.0 >= last.0 && now.1 >= last.1, "{x}");
+            last = now;
+        }
+        assert!(streak_opacity(1.0, 1.0) <= 0.5, "never white lines");
+        assert!(streak_opacity(0.0, 0.0) > 0.0 && streak_opacity(1.0, 0.0) == OPACITY_SHOWER);
+    }
+
+    #[test]
+    fn the_curtains_cut_deeper_in_a_storm() {
+        assert!(curtain_depth(1.0) > curtain_depth(0.0));
+        assert_eq!(curtain_keep(0.0, 0.0), 1.0, "no curtains, all kept");
+        assert_eq!(curtain_keep(1.0, 1.0), 1.0, "a gust's crest keeps all");
+        assert!((curtain_keep(0.0, 1.0) - CURTAIN_FLOOR).abs() < 1e-6, "a lull keeps the floor");
+        let mut last = 0.0;
+        for k in 0..=20 {
+            let g = k as f32 / 20.0;
+            let keep = curtain_keep(g, curtain_depth(0.72));
+            assert!(keep >= last && (0.0..=1.0).contains(&keep), "{g}");
+            last = keep;
+        }
+        // A storm's curtains: the lull keeps much less than the crest.
+        let d = curtain_depth(0.72);
+        assert!(curtain_keep(0.2, d) < 0.5 * curtain_keep(0.8, d));
+    }
+
+    /// A turn of the wind changes where the drops go from then on, never where they are; the
+    /// steps are the velocity's, the short way round the box.
+    #[test]
+    fn a_turn_of_the_wind_does_not_move_the_drops() {
+        let mut d = DVec3::ZERO;
+        let fall = storm_fall_speed(crate::rain_haze::RAIN_FALL_SPEED, 1.0);
+        for k in 0..2000 {
+            let a = (k as f32 / 500.0).min(1.0) * std::f32::consts::PI;
+            let v = streak_velocity(Vec2::new(a.cos(), a.sin()) * 1200.0, fall).as_dvec3();
+            let next = advance_drops(d, v, 1.0 / 60.0);
+            let mut step = next - d;
+            step -= (step / BOX.as_dvec3()).round() * BOX.as_dvec3();
+            assert!((step - v / 60.0).length() < 1e-6, "{k}: {step}");
+            assert!(next.cmpge(DVec3::ZERO).all() && next.cmplt(BOX.as_dvec3()).all());
+            d = next;
+        }
+        // The same frame, another wind: nothing moves until time passes.
+        assert_eq!(advance_drops(d, DVec3::new(5000.0, -900.0, 0.0), 0.0), d);
+        assert_eq!(advance_drops(d, DVec3::NAN, 1.0), d);
+    }
+
+    /// The drops are fixed in the world: a camera moving inside the box sees every drop that
+    /// stays in it where it was.
+    #[test]
+    fn walking_does_not_drag_the_drops() {
+        let disp = DVec3::new(123.0, 456.0, 789.0);
+        let cam = DVec3::new(10_000.0, 250.0, -40_000.0);
+        let moved = cam + DVec3::new(40.0, -10.0, 25.0);
+        for r in [Vec3::new(0.5, 0.5, 0.5), Vec3::new(0.3, 0.7, 0.45), Vec3::new(0.6, 0.4, 0.55)] {
+            let before = cam.as_vec3() + drop_offset(r, box_shift(disp, cam).as_vec3());
+            let after = moved.as_vec3() + drop_offset(r, box_shift(disp, moved).as_vec3());
+            assert!((before - after).length() < 0.05, "{r}: {before} {after}");
+            // Within the box about the camera.
+            assert!(drop_offset(r, box_shift(disp, cam).as_vec3()).abs().cmple(BOX * 0.5).all());
+        }
+        // The fall moves every drop down by what it fell.
+        let r = Vec3::splat(0.5);
+        let fell = DVec3::new(0.0, -30.0, 0.0);
+        let a = drop_offset(r, box_shift(disp, cam).as_vec3());
+        let b = drop_offset(r, box_shift(disp + fell, cam).as_vec3());
+        assert!((b - a - fell.as_vec3()).length() < 0.05, "{a} {b}");
+    }
+
+    #[test]
+    fn the_streaks_lean_with_the_wind_and_are_capped() {
+        let v = streak_velocity(Vec2::new(500.0, 0.0), 1000.0);
+        assert_eq!(v.y, -1000.0);
+        assert!((v.x - 500.0 * crate::weather_fx::DROP_AIR_SHARE).abs() < 1e-3);
+        let gale = streak_velocity(Vec2::new(0.0, 1.0e5), 1000.0);
+        assert!((Vec2::new(gale.x, gale.z).length() - crate::rain_haze::MAX_SLANT * 1000.0).abs() < 1e-2);
+        assert_eq!(streak_velocity(Vec2::X, 0.0), Vec3::ZERO);
+        assert!(storm_fall_speed(900.0, 1.0) > storm_fall_speed(900.0, 0.0));
+        assert_eq!(storm_fall_speed(900.0, 0.0), 900.0);
+    }
+
+    /// The box lies inside the cover grid's ring wherever the camera stands in its square:
+    /// the ring holds 12 squares behind the camera's square and 11 ahead.
+    #[test]
+    fn the_box_fits_the_cover_grid() {
+        use crate::rain_cover::{SIDE, SQUARE};
+        let reach = (SIDE / 2 - 1) as f32 * SQUARE;
+        assert!(BOX_SIDE * 0.5 <= reach, "{} > {reach}", BOX_SIDE * 0.5);
+    }
+
+    /// A drop looks up the square the grid holds it in, as rain_cover.rs indexes the ring:
+    /// under a roof it is covered, beside it and over squares not known it is not.
+    #[test]
+    fn the_cover_texture_maps_world_squares_to_the_grids_slots() {
+        use crate::rain_cover::{CoverGrid, MARGIN, SQUARE};
+        let mut g = CoverGrid::default();
+        // Game (x, y) of the eye; Bevy (x, -y).
+        let eye = Vec2::new(-1500.0, 2300.0);
+        for _ in 0..crate::rain_cover::SQUARES {
+            g.sample(eye, crate::rain_cover::RAYS_PER_FRAME, |at| Some(if at.x < -1500.0 { 400.0 } else { 0.0 }));
+        }
+        let texels = g.texels();
+        for dx in -9..9 {
+            for dy in -9..9 {
+                let game = eye + Vec2::new(dx as f32, dy as f32) * SQUARE * 0.9;
+                let h = g.height(game.x, game.y).expect("known");
+                for z in [h - MARGIN - 50.0, h - MARGIN + 1.0, h + 100.0] {
+                    let bevy = Vec3::new(game.x, z, -game.y);
+                    assert_eq!(covered(&texels, bevy), z < h - MARGIN, "{game} {z}");
+                }
+            }
+        }
+        // A place beyond the ring shares a slot with one in it: not covered.
+        let far = eye + Vec2::new(SQUARE * crate::rain_cover::SIDE as f32, 0.0);
+        assert!(!covered(&texels, Vec3::new(far.x, -10_000.0, -far.y)));
+        // Nothing known: nothing covered.
+        assert!(!covered(&CoverGrid::default().texels(), Vec3::new(eye.x, -10_000.0, -eye.y)));
+    }
+
+    #[test]
+    fn no_streaks_where_no_rain_falls() {
+        let storm = sky_with(storm_weather());
+        assert_eq!(off_reason(false, &storm, false), "");
+        assert_eq!(rain_intensity(&storm), 1.0);
+        assert_eq!(off_reason(true, &storm, false), "NVF_RAIN_STREAKS=0");
+        assert_eq!(off_reason(false, &storm, true), "under water");
+        let mut indoors = storm.clone();
+        indoors.interior = Some(fnv_world::lighting::CellLighting::default());
+        assert_eq!(off_reason(false, &indoors, false), "indoors");
+        assert_eq!(rain_intensity(&indoors), 0.0);
+        let dry = sky_with(Weather { classification: 2, ..default() });
+        assert_eq!(off_reason(false, &dry, false), "nothing falls");
+        let dust = sky_with(Weather { classification: 1, wind_speed: 255, ..default() });
+        assert_eq!(off_reason(false, &dust, false), "nothing falls");
+        let ash = sky_with(Weather { classification: 1, precipitation_model: Some("effects\\ash.nif".into()), ..default() });
+        assert_eq!(off_reason(false, &ash, false), "nothing falls");
+        let snow = sky_with(Weather { classification: SNOW, precipitation_model: Some("snow.nif".into()), ..default() });
+        assert_eq!(off_reason(false, &snow, false), "snow");
+        assert_eq!(rain_intensity(&snow), 0.0);
+        let shower = sky_with(Weather { classification: RAINY, precipitation_model: Some("effects\\rain.nif".into()), ..default() });
+        assert_eq!(off_reason(false, &shower, false), "");
+        // A change from dry to rain: the rain's share of it.
+        let mut change = sky_with(storm_weather());
+        change.prev = Some(Weather { classification: 2, ..default() });
+        change.fade = 0.3;
+        assert!((rain_intensity(&change) - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_log_tells_a_change_of_a_fifth() {
+        assert!(worth_telling(None, (0, "nothing falls")));
+        assert!(!worth_telling(Some((0, "nothing falls")), (0, "nothing falls")));
+        assert!(worth_telling(Some((0, "nothing falls")), (900, "")));
+        assert!(!worth_telling(Some((9000, "")), (9500, "")));
+        assert!(worth_telling(Some((9000, "")), (7000, "")));
+        assert!(!worth_telling(Some((200, "")), (280, "")), "at least TELL_STEP");
+        assert!(worth_telling(Some((9000, "")), (0, "indoors")));
+    }
+
+    /// After the distant rain, outside the sky's and the first band, before a drop nearer.
+    #[test]
+    fn the_streaks_sort_after_the_haze() {
+        use nvf_assets::nif_material::sorts_first;
+        assert!(-SORT_DISTANCE > crate::rain_haze::SORT_BIAS);
+        assert!(!sorts_first(-SORT_DISTANCE) && !crate::sky::sorts_with_sky(-SORT_DISTANCE));
+    }
+
+    /// The uniform's fields, in order, as rain_streaks.wesl declares `Streaks`, and the constants
+    /// the CPU side shares with the shader.
+    #[test]
+    fn the_shader_declares_the_uniform_and_the_constants_as_the_cpu_side_has_them() {
+        let source = include_str!("rain_streaks.wesl").replace("\r\n", "\n");
+        let start = source.find("struct Streaks {").expect("struct Streaks");
+        let end = start + source[start..].find("\n}").expect("the struct's end");
+        let fields: Vec<&str> = source[start..end].lines().skip(1).map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
+        let names = ["origin", "size", "layer0", "layer1", "layer2", "velocity", "look", "near", "viewport", "colour", "flash", "fog", "gust"];
+        let mut expected = vec!["clip_from_local: mat4x4<f32>,".to_string()];
+        expected.extend(names.iter().map(|n| format!("{n}: vec4<f32>,")));
+        assert_eq!(fields, expected);
+        assert_eq!(RainStreaks::min_size().get(), 64 + names.len() as u64 * 16);
+        assert!(source.contains(&format!("const COVER_SIDE: i32 = {};", crate::rain_cover::SIDE)));
+        assert!(source.contains(&format!("const COVER_SQUARE: f32 = {:.1};", crate::rain_cover::SQUARE)));
+        assert!(source.contains(&format!("const CURTAIN_FROM: f32 = {CURTAIN_FROM:?};")));
+        assert!(source.contains(&format!("const CURTAIN_TO: f32 = {CURTAIN_TO:?};")));
+        assert!(source.contains(&format!("const CURTAIN_FLOOR: f32 = {CURTAIN_FLOOR:?};")));
+        assert!(source.contains(&format!("const TINT: f32 = {TINT:?};")));
+        assert!(source.contains("@group(0) @binding(0) var<uniform> streaks: Streaks;"));
+        assert!(source.contains("@group(0) @binding(1) var cover_image: texture_2d<f32>;"));
+        assert!(source.contains("fn rain_streaks_vertex(@builtin(vertex_index) vertex: u32) -> StreakOut"));
+        assert!(source.contains("fn rain_streaks_fragment(in: StreakOut) -> @location(0) vec4<f32>"));
+        assert!(!source.contains("var<storage"), "no storage buffers: weak devices lack them in the vertex stage");
+    }
+
+    /// rain_streaks.wesl composed as Bevy composes it (its wind_field.wesl import resolved)
+    /// validates with naga and binds what the layout has.
+    #[test]
+    fn the_shader_composes_and_validates() {
+        use crate::mesh_blend_shader_tests::{compose, vendored_modules};
+        let mut modules = vendored_modules();
+        for (name, source) in [("nvforever/rain_streaks", include_str!("rain_streaks.wesl")), ("nvforever/wind_field", include_str!("wind_field.wesl"))] {
+            modules.push((format!("embedded://{name}.wesl"), source.into()));
+        }
+        let source = compose(&modules, "embedded://nvforever/rain_streaks.wesl", &[]);
+        let module = wgpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        for entry in ["rain_streaks_vertex", "rain_streaks_fragment"] {
+            assert!(module.entry_points.iter().any(|e| e.name == entry), "{entry}");
+        }
+        let bound: std::collections::BTreeSet<_> = module.global_variables.iter().filter_map(|(_, v)| v.binding.as_ref().map(|b| (b.group, b.binding))).collect();
+        assert_eq!(bound, [(0, 0), (0, 1)].into());
+    }
+}

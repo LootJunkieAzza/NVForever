@@ -1,4 +1,4 @@
-//! Rain in the distance (`graphics.rs` switch `distant-rain`, on in both looks;
+//! Rain in the distance (`graphics.rs` switch `advanced-weather`, on in both looks;
 //! docs/design/weather-wind.md §4 "In the distance"). An engineering choice of NVForever's own,
 //! not a fact about the original game, and never used to explain a difference from it [design].
 //!
@@ -40,6 +40,14 @@
 //!   distance by the game's fog share (the fog the world shaders drew is not drawn twice), mixed
 //!   along the ray in display values where the game's fog blends in them. A lightning flash (`SkyState::flash`)
 //!   lights it by the local density ([`FLASH_GAIN`]).
+//! - **A thunderstorm** (`WindState::storm`, 0-1; a shower or a dry weather is 0 and draws
+//!   exactly as before) [design]: dark moving curtains. The cover's contrast is raised
+//!   ([`STORM_EDGE`]), the gaps thin ([`STORM_FLOOR_CUT`]) and the dense cells thicken
+//!   ([`STORM_DENSE`]) and darken ([`STORM_DARKEN`]); the small cells are carried by the wind's
+//!   gusts as well as the clouds ([`STORM_SWEEP`], a cross-fade of the two, so a rising storm
+//!   never makes them jump); near the horizon ([`HORIZON_BAND`]) the haze thickens
+//!   ([`STORM_HORIZON`]) and may hide a little more of the fog's share ([`STORM_MOST`], never
+//!   more than [`MOST_EVER`]), so the player still sees the weather's own visibility.
 //! - **The cloud base**: the Cloud shadows image's plane when it exists; otherwise
 //!   [`PLANE_ABOVE_GROUND`] above the camera's height eased over [`GROUND_EASE_SECS`] (cheap: no
 //!   terrain read; a camera on a hill lifts the base with it, slowly).
@@ -131,7 +139,32 @@ pub const NOISE_PERIOD: f64 = 262_144.0;
 pub const GROUND_EASE_SECS: f32 = 30.0;
 /// The draw's place among the blended draws: in the `sort_first` band, after the terrain's
 /// layers (at `SORT_FIRST_BIAS` and their distance below it) and before every other.
-const SORT_BIAS: f32 = nvf_assets::nif_material::SORT_FIRST_BIAS * 0.6;
+pub(crate) const SORT_BIAS: f32 = nvf_assets::nif_material::SORT_FIRST_BIAS * 0.6;
+/// In a thunderstorm (`WindState::storm`, 0-1; 0 draws exactly as a shower) [design]: the cover's
+/// floor cut by this share (thinner gaps), dense cover this much denser, its contrast raised
+/// through a smoothstep between [`STORM_EDGE`], [`DARKEN`] raised by [`STORM_DARKEN`], the
+/// near-horizontal rays ([`HORIZON_BAND`] of the ray's direction up or down) thickened by
+/// [`STORM_HORIZON`], the cap [`MOST`] raised by [`STORM_MOST`] (never past [`MOST_EVER`]), and
+/// the small cells carried by the wind as well as the clouds ([`STORM_SWEEP`]). The shader's
+/// constants (rain_haze.wesl, checked by a test).
+#[cfg(test)]
+pub const STORM_FLOOR_CUT: f32 = 0.6;
+#[cfg(test)]
+pub const STORM_DENSE: f32 = 0.8;
+#[cfg(test)]
+pub const STORM_EDGE: (f32, f32) = (0.25, 0.75);
+#[cfg(test)]
+pub const STORM_DARKEN: f32 = 0.3;
+#[cfg(test)]
+pub const STORM_HORIZON: f32 = 0.8;
+#[cfg(test)]
+pub const HORIZON_BAND: f32 = 0.12;
+#[cfg(test)]
+pub const STORM_MOST: f32 = 0.07;
+#[cfg(test)]
+pub const MOST_EVER: f32 = 0.95;
+#[cfg(test)]
+pub const STORM_SWEEP: f32 = 0.7;
 /// WTHR DATA classification bits [documented: xEdit; fnv_world::sky::Weather].
 const RAINY: u8 = 4;
 const SNOW: u8 = 8;
@@ -289,6 +322,27 @@ pub fn density(s: f32, y: f32, base: f32, intensity: f32, cover: f32) -> f32 {
     intensity * near * below * (FLOOR + (1.0 - FLOOR) * cover.clamp(0.0, 1.0))
 }
 
+/// The cover in a storm of `storm` (rain_haze.wesl `rain_storm_cover`): its contrast raised.
+#[cfg(test)]
+pub fn storm_cover(cover: f32, storm: f32) -> f32 {
+    use fnv_world::sky::smoothstep;
+    if storm <= 0.0 {
+        return cover;
+    }
+    cover + (smoothstep(STORM_EDGE.0, STORM_EDGE.1, cover) - cover) * storm
+}
+
+/// [`density`] in a storm of `storm` (rain_haze.wesl `rain_density`): thinner gaps, denser cells.
+#[cfg(test)]
+pub fn storm_density(s: f32, y: f32, base: f32, intensity: f32, cover: f32, storm: f32) -> f32 {
+    use fnv_world::sky::smoothstep;
+    let near = smoothstep(NEAR_START, NEAR_FULL, s);
+    let below = 1.0 - smoothstep(base - BASE_FADE, base, y);
+    let low = FLOOR * (1.0 - STORM_FLOOR_CUT * storm);
+    let c = cover.clamp(0.0, 1.0);
+    intensity * near * below * (low + (1.0 - low) * c) * (1.0 + STORM_DENSE * storm * c)
+}
+
 /// The game's fog share at distance `d` (fog.rs `share`, times the strength) as the shader has it.
 #[cfg(test)]
 pub fn fog_share(near: f32, far: f32, power: f32, strength: f32, d: f32) -> f32 {
@@ -358,6 +412,9 @@ pub struct RainHaze {
     pub cloud: Vec4,
     /// xy: the storm cells' drift; z: the test aid's view (0, 1 cover, 2 only); w unused.
     pub cells: Vec4,
+    /// x: how much of a thunderstorm it is (`WindState::storm`; 0 draws as a shower); yz: the
+    /// wind's carried displacement (`WindState::drift`, within the noise's period); w unused.
+    pub storm: Vec4,
 }
 
 impl RainHaze {
@@ -476,6 +533,9 @@ fn follow_weather(
     };
     let velocity = wind.as_deref().map_or(Vec2::ZERO, crate::wind_field::WindState::velocity);
     let s = slant(velocity, fall.speed);
+    // The thunderstorm (0 off Advanced weather or with NVF_WIND_FIELD=0: `WindState::storm`).
+    let storm = wind.as_deref().map_or(0.0, crate::wind_field::WindState::storm);
+    let carried = wind.as_deref().map_or(Vec2::ZERO, |w| w.drift().rem_euclid(DVec2::splat(NOISE_PERIOD)).as_vec2());
     let py = 1.0 / (p.fov * 0.5).tan().max(1e-4);
     let px = py / p.aspect_ratio.max(1e-3);
     let (air_fog, colour, display) = crate::medium_air_grid::camera_air_fog(fog);
@@ -504,6 +564,7 @@ fn follow_weather(
         cloud_uv: uv,
         cloud: Vec4::new(has_image, CELL_SHARE_WITH_IMAGE, COVER_FROM, COVER_TO),
         cells: Vec4::new(state.drift.x as f32, state.drift.y as f32, view, 0.0),
+        storm: Vec4::new(storm, carried.x, carried.y, 0.0),
     };
 }
 
@@ -877,7 +938,7 @@ mod tests {
         let start = source.find("struct Rain {").expect("struct Rain");
         let end = start + source[start..].find("\n}").expect("the struct's end");
         let fields: Vec<&str> = source[start..end].lines().skip(1).map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
-        let names = ["view_x", "view_y", "view_z", "origin", "viewport", "fall", "shape", "air", "fog", "fog_colour", "flash", "cloud_uv", "cloud", "cells"];
+        let names = ["view_x", "view_y", "view_z", "origin", "viewport", "fall", "shape", "air", "fog", "fog_colour", "flash", "cloud_uv", "cloud", "cells", "storm"];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}: vec4<f32>,")).collect();
         assert_eq!(fields, expected);
         assert!(names.iter().all(|n| !n.contains("sun")), "the cover is never read along the sun");
@@ -894,6 +955,44 @@ mod tests {
         assert!(source.contains("@group(0) @binding(2) var cloud_image: texture_2d<f32>;"));
         assert!(source.contains("@group(0) @binding(3) var cloud_sampler: sampler;"));
         assert!(source.contains("fn rain_haze(in: FullscreenVertexOutput)"), "the entry point the pipeline names");
+        for (name, value) in [
+            ("STORM_FLOOR_CUT", STORM_FLOOR_CUT),
+            ("STORM_DENSE", STORM_DENSE),
+            ("STORM_EDGE_FROM", STORM_EDGE.0),
+            ("STORM_EDGE_TO", STORM_EDGE.1),
+            ("STORM_DARKEN", STORM_DARKEN),
+            ("STORM_HORIZON", STORM_HORIZON),
+            ("HORIZON_BAND", HORIZON_BAND),
+            ("STORM_MOST", STORM_MOST),
+            ("MOST_EVER", MOST_EVER),
+            ("STORM_SWEEP", STORM_SWEEP),
+        ] {
+            assert!(source.contains(&format!("const {name}: f32 = {value:?};")), "{name}");
+        }
+    }
+
+    /// A shower (storm 0) draws exactly as before; a storm raises the contrast between dense and
+    /// thin cover, and never lets the haze hide more than MOST_EVER of the fog's share.
+    #[test]
+    fn a_storm_darkens_and_sharpens_the_curtains_and_a_shower_is_unchanged() {
+        let base = 20_000.0;
+        for k in 0..=10 {
+            let c = k as f32 / 10.0;
+            assert_eq!(storm_cover(c, 0.0), c);
+            for s in [NEAR_START, 2_500.0, 10_000.0] {
+                assert_eq!(storm_density(s, 0.0, base, 0.8, c, 0.0), density(s, 0.0, base, 0.8, c), "{c} {s}");
+            }
+        }
+        // Thin cover thinner, dense cover denser: more contrast.
+        let (thin, dense) = (0.15, 0.85);
+        let shower = density(10_000.0, 0.0, base, 1.0, dense) / density(10_000.0, 0.0, base, 1.0, thin);
+        let storm = storm_density(10_000.0, 0.0, base, 1.0, storm_cover(dense, 1.0), 1.0) / storm_density(10_000.0, 0.0, base, 1.0, storm_cover(thin, 1.0), 1.0);
+        assert!(storm > 2.0 * shower, "{storm} {shower}");
+        assert!(storm_cover(thin, 1.0) < thin && storm_cover(dense, 1.0) > dense);
+        assert!((0.0..=1.0).contains(&storm_cover(0.5, 0.72)));
+        // The cap: some of the weather's own visibility is always left.
+        assert!(MOST + STORM_MOST <= MOST_EVER && MOST_EVER < 1.0);
+        assert!(DARKEN + STORM_DARKEN < 1.0, "never black");
     }
 
     /// rain_haze.wesl composed as Bevy composes it (its wind_field.wesl import resolved, either

@@ -10,13 +10,17 @@
 // Distant tree billboards (TREE_BILLBOARD, treelod.rs): every vertex of a card sits at
 // the tree's foot; UV_1 holds the corner's offset (x right, y up, game units). The card
 // stands upright and turns about the vertical towards the camera (the view position, so
-// each tree faces it on its own). The wind uniform is zero for them.
+// each tree faces it on its own). Their height in the uniform is zero: they stand still.
 //
-// Wind: the whole tree rocks along the wind, more the higher a point is, and leans into the
-// gust that stands at its trunk (wind_field.wesl, the one that bends the grass); leaf cards also
-// rustle (flutter and tilt), each with its own phase. Speeds come from the TREE record's
-// rock and rustle speeds and strength from the weather's wind speed; amplitudes and the
-// mapping to frequencies are chosen by eye (speedtree.md §6).
+// Wind: the frame's one wind (the view globals: direction, strength, how far the gusts have
+// been carried; wind_field.rs). With the shared gust field (Advanced weather) a tree leans
+// with the gust at its foot, read as the grass reads it (wind_field.wesl), by the push every
+// plant answers alike (`nvf_wind_push`), and bends rather than stretches; a shrub leans
+// further than a big tree. Its own swings are only a shiver within the lean, and its cards
+// flutter within the gust, quicker and wider in hard wind. Without the field (Advanced
+// weather off, NVF_WIND_FIELD=0) it rocks along the wind on its own timer as it did before:
+// speeds from the TREE record's rock and rustle speeds, strength from the weather's wind.
+// Amplitudes and the mapping to frequencies are chosen by eye (speedtree.md §6).
 //
 // The fragment shader (leaf cards and billboards, main pass) is Bevy's standard one with
 // the sun's shadow taken outside the crown on leaf cards (NVF_CROWN_SHADOW) and
@@ -29,7 +33,7 @@ import bevy_pbr::{
     render::view_transformations::position_world_to_clip,
 };
 import bevy_render::globals::Globals;
-import nvforever::wind_field::{nvf_wind_drift, nvf_wind_gust};
+import nvforever::wind_field::{nvf_wind_gust, nvf_wind_push};
 @if(PREPASS_PIPELINE) import bevy_pbr::prepass::io::{Vertex, VertexOutput};
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::forward_io::{Vertex, VertexOutput, FragmentOutput};
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::globals;
@@ -41,62 +45,102 @@ import nvforever::wind_field::{nvf_wind_drift, nvf_wind_gust};
 @if(PREPASS_PIPELINE) @group(0) @binding(1) var<uniform> globals: Globals;
 
 struct TreeWind {
-    // xyz: wind direction (world, horizontal, unit); w: strength 0-1.
-    wind: vec4<f32>,
-    // x: unused; y: rock angular speed; z: rustle angular speed (rad/s); w: tree
-    // height in local units.
+    // x: unused; y: rock angular speed; z: rustle angular speed (rad/s); w: tree height in
+    // local units (0: stands still, the billboards).
     motion: vec4<f32>,
-    previous_wind: vec4<f32>,
-    change_frame: vec4<u32>,
     // Leaf cards: the crown sphere (local units: centre xyz, radius w) for the sun's
     // shadow (NVF_CROWN_SHADOW); zero elsewhere.
     crown: vec4<f32>,
-    // The stretch of wind (wind_field.rs `Segment`): the gusts' displacement and velocity.
-    drift: vec4<f32>,
-    // x: the stretch's start (globals time); y: 1 with the shared gust field.
-    field: vec4<f32>,
-    previous_drift: vec4<f32>,
-    previous_field: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> tree_wind: TreeWind;
 
-// How far the top of the tree moves along the wind, as a fraction of its height, at
-// full strength [tuned by eye].
+// Without the shared field: how far the top of the tree moves along the wind, as a fraction of
+// its height, at full strength [tuned by eye].
 const ROCK: f32 = 0.25;
 // Leaf flutter along the wind (fraction of the card size) and tilt (radians) at full
 // strength [tuned by eye].
 const FLUTTER: f32 = 0.08;
 const TILT: f32 = 0.35;
 
-// The distance a tree reads the gusts as from: too far for the ripples, which are smaller than
-// its crown.
+// With the shared field: how far the top leans along the wind for a push of 1, as a share of the
+// height, for a shrub and a big tree [design: a shrub's top 10-15 % of its height in a gust of a
+// usual breeze (strength 0.2, push about 0.27), 35-45 % in a storm's (0.7, push about 0.7); a big
+// tree a third of that]. tree.rs `SWAY` holds the bounds' room for it.
+const LEAN_SHRUB: f32 = 0.55;
+const LEAN_TREE: f32 = 0.17;
+// The height (game units) up to which a plant counts as a shrub and from which as a big tree
+// [design].
+const SHRUB_HEIGHT: f32 = 150.0;
+const TREE_HEIGHT: f32 = 400.0;
+// The tree's own swings, as a share of its lean: a shiver [tuned by eye].
+const SHIVER: f32 = 0.3;
+// The distance a big tree reads the gusts as from: too far for the ripples, which are smaller
+// than its crown.
 const GUST_FROM: f32 = 5000.0;
 
-// The gust at the trunk of the tree placed by `world_from_local`: 0-1, 0.5 the mean.
-fn tree_gust(world_from_local: mat4x4<f32>, wind: vec4<f32>, drift: vec4<f32>, field: vec4<f32>, time: f32) -> f32 {
-    if field.y < 0.5 || wind.w <= 0.0 {
+// Whether the pass's camera is the player's: not in the shadow pass, whose view position is the
+// light's (as grass.wesl has it).
+@if(PREPASS_PIPELINE && VIEW_PROJECTION_ORTHOGRAPHIC) fn viewer_distance(camera: vec3<f32>, foot: vec3<f32>) -> f32 { return 0.0; }
+@if(!PREPASS_PIPELINE || !VIEW_PROJECTION_ORTHOGRAPHIC) fn viewer_distance(camera: vec3<f32>, foot: vec3<f32>) -> f32 { return distance(camera, foot); }
+
+// How much of a big tree a plant `height` game units tall is: 0 a shrub, 1 a big tree.
+fn bigness(height: f32) -> f32 {
+    return smoothstep(SHRUB_HEIGHT, TREE_HEIGHT, height);
+}
+
+// The gust at the foot of the tree placed by `world_from_local`, `far` units from the viewer:
+// 0-1, 0.5 the mean (always, without the shared field). A shrub reads it as the grass around it
+// does; a big tree as from GUST_FROM, without the ripples.
+fn tree_gust(world_from_local: mat4x4<f32>, wind: vec4<f32>, carried: vec2<f32>, far: f32) -> f32 {
+    if globals.nvf_weather.x < 0.5 || wind.w <= 0.0 || tree_wind.motion.w <= 0.0 {
         return 0.5;
     }
-    return nvf_wind_gust(world_from_local[3].xz, nvf_wind_drift(drift, field.x, time), wind.w, GUST_FROM);
+    let height = tree_wind.motion.w * length(world_from_local[0].xyz);
+    return nvf_wind_gust(world_from_local[3].xz, carried, wind.w, max(far, GUST_FROM * bigness(height)));
 }
 
 // World-space offset of a point `local` (game space, z up) of the tree placed by
 // `world_from_local`.
 fn rock(world_from_local: mat4x4<f32>, local: vec3<f32>, wind: vec4<f32>, shared_field: bool, gust: f32, time: f32) -> vec3<f32> {
+    let height = tree_wind.motion.w;
+    if height <= 0.0 {
+        return vec3<f32>(0.0);
+    }
     let origin = world_from_local[3].xyz;
     let scale = length(world_from_local[0].xyz);
-    let height = max(tree_wind.motion.w, 1e-4);
     let h = clamp(local.z / height, 0.0, 1.5);
     // Each tree has its own phase, from where it stands.
     let phase = dot(origin.xz, vec2<f32>(0.0131, 0.0173));
-    // Seconds since start-up (wraps after an hour: one jump in the motion per hour).
-    let t = time * tree_wind.motion.y;
-    // Leaning with the wind, plus two unrelated swings. With the shared field the gust does
-    // most of the leaning and the swings are the tree's own, wider the harder it blows.
-    let swings = 0.35 * sin(t + phase) + 0.15 * sin(2.31 * t + 1.7 * phase);
-    let swing = select(0.5 + swings, 0.12 + 0.70 * gust + swings * 0.4 * (0.35 + gust), shared_field);
-    return wind.xyz * (wind.w * ROCK * h * h * height * scale * swing);
+    if !shared_field {
+        // Seconds since start-up (wraps after an hour: one jump in the motion per hour).
+        let t = time * tree_wind.motion.y;
+        // Leaning with the wind, plus two unrelated swings.
+        let swings = 0.35 * sin(t + phase) + 0.15 * sin(2.31 * t + 1.7 * phase);
+        return wind.xyz * (wind.w * ROCK * h * h * height * scale * (0.5 + swings));
+    }
+    // One wind: the gust leans the tree, its own swings (at the quicker rustle speed) a shiver
+    // within the lean, so it calms in a lull with the grass around it.
+    let t = time * tree_wind.motion.z;
+    let shiver = 0.35 * sin(t + phase) + 0.15 * sin(2.31 * t + 1.7 * phase);
+    let lean = mix(LEAN_SHRUB, LEAN_TREE, bigness(height * scale)) * nvf_wind_push(wind.w, gust) * (1.0 + SHIVER * shiver);
+    let along = lean * h * h * height * scale;
+    // Bent, not stretched: the point keeps its distance from the foot (grass.wesl `sway`).
+    let z = max(local.z, 0.0) * scale;
+    let drop = z - sqrt(max(z * z - along * along, 0.0));
+    return wind.xyz * along - vec3<f32>(0.0, drop, 0.0);
+}
+
+// How far a leaf card rustles: it tilts by TILT times this (radians) and flutters along the
+// wind by FLUTTER times this of its size. `phase` is the card's own.
+fn rustle(time: f32, phase: f32, wind: vec4<f32>, shared_field: bool, gust: f32) -> f32 {
+    let t = time * tree_wind.motion.z;
+    if !shared_field {
+        return wind.w * sin(t + phase) * (0.6 + 0.8 * gust);
+    }
+    // Within the gust: wider the harder it pushes, and livelier with a quicker second flutter.
+    let push = nvf_wind_push(wind.w, gust);
+    return 1.4 * push * (sin(t + phase) + 0.6 * push * sin(2.7 * t + 1.3 * phase));
 }
 
 @vertex
@@ -104,9 +148,10 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
     let base = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0)).xyz;
-    let shared_field = tree_wind.field.y > 0.5;
-    let gust = tree_gust(world_from_local, tree_wind.wind, tree_wind.drift, tree_wind.field, globals.time);
-    var world = base + rock(world_from_local, vertex.position, tree_wind.wind, shared_field, gust, globals.time);
+    let shared_field = globals.nvf_weather.x > 0.5;
+    let wind = globals.nvf_wind;
+    let gust = tree_gust(world_from_local, wind, globals.nvf_drift.xy, viewer_distance(view.world_position.xyz, world_from_local[3].xyz));
+    var world = base + rock(world_from_local, vertex.position, wind, shared_field, gust, globals.time);
 
     // Bevy space: y is up. Right = up x (towards the camera, flattened).
     @if(TREE_BILLBOARD && VERTEX_UVS_B) let to_cam = view.world_position.xyz - base;
@@ -122,8 +167,8 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     // Rustle: each card (all four corners share its position) gets its own phase.
     @if(TREE_LEAVES && VERTEX_UVS_B) let s = length(world_from_local[0].xyz);
     @if(TREE_LEAVES && VERTEX_UVS_B) let phase = dot(vertex.position, vec3<f32>(311.7, 173.3, 237.1));
-    @if(TREE_LEAVES && VERTEX_UVS_B) let r = sin(globals.time * tree_wind.motion.z + phase) * (0.6 + 0.8 * gust);
-    @if(TREE_LEAVES && VERTEX_UVS_B) let a = tree_wind.wind.w * TILT * r;
+    @if(TREE_LEAVES && VERTEX_UVS_B) let r = rustle(globals.time, phase, wind, shared_field, gust);
+    @if(TREE_LEAVES && VERTEX_UVS_B) let a = TILT * r;
     @if(TREE_LEAVES && VERTEX_UVS_B) let c = cos(a);
     @if(TREE_LEAVES && VERTEX_UVS_B) let sn = sin(a);
     @if(TREE_LEAVES && VERTEX_UVS_B) let corner = vec2<f32>(c * vertex.uv_b.x - sn * vertex.uv_b.y, sn * vertex.uv_b.x + c * vertex.uv_b.y);
@@ -131,7 +176,7 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     @if(TREE_LEAVES && VERTEX_UVS_B) let right = view.world_from_view[0].xyz;
     @if(TREE_LEAVES && VERTEX_UVS_B) let up = view.world_from_view[1].xyz;
     @if(TREE_LEAVES && VERTEX_UVS_B) world += (right * corner.x + up * corner.y) * s;
-    @if(TREE_LEAVES && VERTEX_UVS_B) world += tree_wind.wind.xyz * (tree_wind.wind.w * FLUTTER * size * s * r);
+    @if(TREE_LEAVES && VERTEX_UVS_B) world += wind.xyz * (FLUTTER * size * s * r);
     @if(TREE_LEAVES && VERTEX_UVS_B) out.uv_b = vertex.uv_b;
 
     out.world_position = vec4<f32>(world, 1.0);
@@ -148,17 +193,17 @@ fn vertex(vertex: Vertex) -> VertexOutput {
         let previous_base = mesh_functions::mesh_position_local_to_world(previous_model, vec4(vertex.position, 1.0)).xyz;
         let previous_time_unwrapped = globals.time - globals.delta_time;
         let previous_time = select(previous_time_unwrapped, previous_time_unwrapped + 3600.0, previous_time_unwrapped < 0.0);
-        let changed = globals.frame_count == tree_wind.change_frame.x;
-        let wind = select(tree_wind.wind, tree_wind.previous_wind, changed);
-        let drift = select(tree_wind.drift, tree_wind.previous_drift, changed);
-        let field = select(tree_wind.field, tree_wind.previous_field, changed);
-        let previous_gust = tree_gust(previous_model, wind, drift, field, previous_time);
-        var previous_world = previous_base + rock(previous_model, vertex.position, wind, field.y > 0.5, previous_gust, previous_time);
+        // The view transform is rigid: its transposed rotation and translation recover the
+        // previous camera position without a matrix inverse.
+        let v = previous_view_uniforms.view_from_world;
+        let rotation = transpose(mat3x3(v[0].xyz, v[1].xyz, v[2].xyz));
+        let camera = -(rotation * v[3].xyz);
+        // The wind and the gusts' displacement as the frame before had them (globals.wesl).
+        let previous_wind = globals.nvf_previous_wind;
+        let previous_gust = tree_gust(previous_model, previous_wind, globals.nvf_drift.zw, viewer_distance(camera, previous_model[3].xyz));
+        var previous_world = previous_base + rock(previous_model, vertex.position, previous_wind, shared_field, previous_gust, previous_time);
         @if((TREE_BILLBOARD || TREE_LEAVES) && VERTEX_UVS_B) {
-            let v = previous_view_uniforms.view_from_world;
-            let rotation = transpose(mat3x3(v[0].xyz, v[1].xyz, v[2].xyz));
             @if(TREE_BILLBOARD) {
-                let camera = -(rotation * v[3].xyz);
                 let to_camera = camera - previous_base;
                 var previous_flat = vec2(to_camera.x, to_camera.z);
                 var previous_right = vec3(1.0, 0.0, 0.0);
@@ -171,13 +216,13 @@ fn vertex(vertex: Vertex) -> VertexOutput {
             @if(TREE_LEAVES) {
                 let scale = length(previous_model[0].xyz);
                 let previous_phase = dot(vertex.position, vec3(311.7, 173.3, 237.1));
-                let rustle = sin(previous_time * tree_wind.motion.z + previous_phase) * (0.6 + 0.8 * previous_gust);
-                let angle = wind.w * TILT * rustle;
+                let previous_rustle = rustle(previous_time, previous_phase, previous_wind, shared_field, previous_gust);
+                let angle = TILT * previous_rustle;
                 let previous_c = cos(angle);
                 let previous_sn = sin(angle);
                 let previous_corner = vec2(previous_c * vertex.uv_b.x - previous_sn * vertex.uv_b.y, previous_sn * vertex.uv_b.x + previous_c * vertex.uv_b.y);
                 previous_world += (rotation[0] * previous_corner.x + rotation[1] * previous_corner.y) * scale;
-                previous_world += wind.xyz * (wind.w * FLUTTER * length(vertex.uv_b) * scale * rustle);
+                previous_world += previous_wind.xyz * (FLUTTER * length(vertex.uv_b) * scale * previous_rustle);
             }
         }
         out.previous_world_position = vec4(previous_world, 1.0);
@@ -220,13 +265,14 @@ fn fragment(
     @if(!PREPASS_PIPELINE && !SOFT_EDGES && !PREPASS_COVERAGE) pbr_input.material.base_color = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color);
     // Leaf cards receive no shadows (tree.rs `spawn`); the sun's comes from where its ray
     // leaves the crown (vendored bevy_pbr pbr_functions.wesl, "crown shadow"), the crown
-    // rocking with the tree. The gust is the mean one: this is a fragment's work, and the crown
-    // is off by an eighth of its height at most, in a full gust of a full gale.
+    // leaning with the tree. The gust is the mean one: this is a fragment's work, and the crown
+    // is off by about a quarter of its height at most (a shrub in a full gust of a full gale;
+    // a big tree a third of that).
     @if(!PREPASS_PIPELINE && NVF_CROWN_SHADOW) {
         let world_from_local = mesh_functions::get_world_from_local(in.instance_index);
         let crown = tree_wind.crown.xyz;
         let centre = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(crown, 1.0)).xyz
-            + rock(world_from_local, crown, tree_wind.wind, tree_wind.field.y > 0.5, 0.5, globals.time);
+            + rock(world_from_local, crown, globals.nvf_wind, globals.nvf_weather.x > 0.5, 0.5, globals.time);
         pbr_input.nvf_crown = vec4<f32>(centre, tree_wind.crown.w * length(world_from_local[0].xyz));
     }
     var out: FragmentOutput;

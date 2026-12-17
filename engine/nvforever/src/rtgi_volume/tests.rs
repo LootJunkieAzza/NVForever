@@ -413,6 +413,7 @@ fn which_surfaces_read() {
             soft: on(11),
             hdr: on(12),
             shadow_both_sides: false,
+            plant_wind: false,
             skin: false,
             foliage: false,
             eye: false,

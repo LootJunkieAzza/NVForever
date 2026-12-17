@@ -17,7 +17,8 @@
 //! - **Rays a frame**: at most [`RAYS_PER_FRAME`], squares never sampled nearest the camera
 //!   first, then the oldest due again: known ones every [`REFRESH_SECS`] (doors, script
 //!   changes), the others every [`RETRY_SECS`]. Only while the weather's precipitation falls
-//!   outdoors.
+//!   outdoors, or with Advanced weather while any rain or snow falls (rain_streaks.rs reads
+//!   the grid as a texture, [`CoverGrid::texels`]).
 //! - **A world change** (a travel, another worldspace or interior) forgets every square;
 //!   collision streamed in (`PhysState::refs_built` grew) makes every known square due
 //!   again but keeps its height until the new sample.
@@ -105,6 +106,20 @@ impl CoverGrid {
     pub fn height(&self, x: f32, y: f32) -> Option<f32> {
         let at = square_of(x, y)?;
         self.squares.get(slot(at)).copied().flatten().filter(|s| s.at == at).and_then(|s| s.height)
+    }
+
+    /// The grid as the rain streaks' cover texture has it (rain_streaks.wesl `streak_covered`):
+    /// one texel a slot, the texel (column, row) = (x, y) of the square modulo [`SIDE`], so the
+    /// slot of [`slot`]; each the surface's height less [`MARGIN`], the square's x and y (the
+    /// shader checks that the slot holds the drop's own square) and 1, or all 0 where not known.
+    pub fn texels(&self) -> Vec<[f32; 4]> {
+        self.squares
+            .iter()
+            .map(|s| match s {
+                Some(Square { at, height: Some(h), .. }) => [h - MARGIN, at.0 as f32, at.1 as f32, 1.0],
+                _ => [0.0; 4],
+            })
+            .collect()
     }
 
     /// The squares known now.
@@ -226,6 +241,9 @@ impl RainCover {
 
     /// Whether a drop at `pos` (game space) is under known cover by more than [`MARGIN`].
     pub fn covers(&self, pos: Vec3) -> bool {
+        if !crate::wind_field::advanced() {
+            return false;
+        }
         self.height(pos.x, pos.y).is_some_and(|h| pos.z < h - MARGIN)
     }
 
@@ -273,7 +291,11 @@ pub fn update_cover(
     };
     cover.observe(WorldKey { space: phys.space, worldspace: phys.worldspace, travel: phys.travel_serial }, phys.refs_built);
     cover.grid.age(time.delta_secs());
-    let falling = fx.is_some_and(|f| f.precipitation_falls()) && sky.is_some_and(|s| s.interior.is_none());
+    // The weather's own drops, or with Advanced weather any rain or snow (a Rainy weather without
+    // a model, its rain drawn as streaks: rain_streaks.rs).
+    let sky = sky.as_deref();
+    let streaks = crate::wind_field::advanced() && sky.is_some_and(|s| crate::rain_haze::sky_fall(s).intensity > 0.0);
+    let falling = (fx.is_some_and(|f| f.precipitation_falls()) || streaks) && sky.is_some_and(|s| s.interior.is_none());
     let Ok(cam) = camera.single() else { return };
     // A step still running off the frame's chain: no wait, no ray this frame.
     if !falling || phys.world.pending() {
@@ -404,6 +426,28 @@ mod tests {
             assert_eq!(c.grid.known(), 0, "{k:?}");
             assert_eq!(c.height(0.0, 0.0), None);
         }
+    }
+
+    /// The texels hold each known square at its ring slot, with its own place for the
+    /// shader's check, and nothing where not known.
+    #[test]
+    fn the_texels_hold_each_square_at_its_slot() {
+        let mut g = CoverGrid::default();
+        let eye = Vec2::new(-700.0, 1300.0);
+        fill(&mut g, eye, 50.0, (300.0, -900.0..-500.0));
+        let texels = g.texels();
+        assert_eq!(texels.len(), SQUARES);
+        for (x, y) in [(-700.0, 1300.0), (-2000.0, 100.0), (600.0, 2400.0), (-640.0, 1300.0)] {
+            let at = square_of(x, y).unwrap();
+            let t = texels[slot(at)];
+            assert_eq!((t[1], t[2], t[3]), (at.0 as f32, at.1 as f32, 1.0), "{x} {y}");
+            assert_eq!(t[0], g.height(x, y).unwrap() - MARGIN);
+        }
+        // Texel (column, row) = the square's (x, y) modulo SIDE.
+        let at = square_of(-2000.0, 100.0).unwrap();
+        assert_eq!(slot(at), (at.1.rem_euclid(SIDE) * SIDE + at.0.rem_euclid(SIDE)) as usize);
+        g.forget();
+        assert!(g.texels().iter().all(|t| *t == [0.0; 4]));
     }
 
     /// A roof over x 0..256 at 400, ground at 0: a drop under it goes, one beside it and

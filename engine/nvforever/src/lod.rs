@@ -1961,6 +1961,7 @@ mod tests {
             look: nvf_assets::material_anim::Look::stored([0.0; 3], 1.0, 1.0),
             missing_diffuse: None,
             block: 0,
+            plant: None,
         };
         let white = mat(&mut materials, None);
         let textured = mat(&mut materials, Some(images.add(Image::default())));

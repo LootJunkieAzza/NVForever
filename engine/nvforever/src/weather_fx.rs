@@ -15,7 +15,10 @@
 //!   bytes as above: flashes at random intervals set by the frequency, each lighting the
 //!   scene and the sky in the lightning colour for a moment
 //!   ([`crate::sky::SkyState::set_flash`]), and one of the weather's Thunder sounds
-//!   follows after a delay.
+//!   follows after a delay. With Advanced weather a thunderstorm (`WindState::storm`)
+//!   strikes more often and sometimes twice within a second ([`STORM_WAIT_CUT`],
+//!   [`RESTRIKE_CHANCE`]); the flash lights the distant rain and the streaks close by
+//!   (rain_haze.rs, rain_streaks.rs). With no storm the timing is as before [design].
 //! - Test aid `NVF_PLAY_TEST_WEATHER_FX=precip=<model>;sound=<SOUN EDID>`: the weather
 //!   shown has that precipitation model and Precipitation sound as well (no weather in the
 //!   masters has either).
@@ -44,6 +47,14 @@ pub const FLASH_PEAK: f32 = 1.0;
 /// Thunder follows a flash after this many seconds, drawn evenly [hypothesis: a strike
 /// some hundreds of metres to over a kilometre away].
 pub const THUNDER_DELAY: (f32, f32) = (1.0, 4.0);
+/// With Advanced weather, in a thunderstorm (`WindState::storm` s, 0-1): the waits between
+/// flashes are cut by this share times s (x0.45 at a full storm), and a flash is followed by a
+/// second strike with a chance of [`RESTRIKE_CHANCE`] times s, after a delay drawn evenly from
+/// [`RESTRIKE_DELAY`] seconds, in the same colour. At s = 0 the timing and the random draws are
+/// exactly as without it [design, a look; not the original's].
+pub const STORM_WAIT_CUT: f32 = 0.55;
+pub const RESTRIKE_CHANCE: f32 = 0.4;
+pub const RESTRIKE_DELAY: (f32, f32) = (0.25, 0.9);
 
 /// Where a weather stands in a change.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -70,6 +81,15 @@ pub fn fade_share_on(fades: (u8, u8), role: Role) -> bool {
 pub fn lightning_wait(freq: u8, u: f32) -> f32 {
     let mean = LIGHTNING_MEAN_MIN + (LIGHTNING_MEAN_MAX - LIGHTNING_MEAN_MIN) * (1.0 - freq as f32 / 255.0);
     mean * (0.5 + u.clamp(0.0, 1.0))
+}
+
+/// The wait to the next flash in a storm of `storm` (0-1): shorter the more of a storm it is;
+/// `wait` itself at 0. The order of the frequencies is kept (one factor for all).
+pub fn storm_wait(wait: f32, storm: f32) -> f32 {
+    if storm.is_nan() || storm <= 0.0 {
+        return wait;
+    }
+    wait * (1.0 - STORM_WAIT_CUT * storm.min(1.0))
 }
 
 /// A flash's strength (0..1) `t` seconds after it began: a bright stroke falling off
@@ -120,6 +140,8 @@ pub struct WeatherFx {
     flash: Option<(f32, [f32; 3])>,
     /// Thunder to come: seconds left and the SOUN.
     thunder: Vec<(f32, u32)>,
+    /// A storm's second strike to come: seconds left and its colour (linear).
+    restrike: Option<(f32, [f32; 3])>,
     rng: SplitMix,
     aid: Aid,
     pub flashes: u32,
@@ -178,6 +200,7 @@ impl Plugin for WeatherFxPlugin {
             next_flash: None,
             flash: None,
             thunder: Vec::new(),
+            restrike: None,
             rng: SplitMix(0x7e47_4e3d_9b1f_0c25),
             aid: Aid::from_env(),
             flashes: 0,
@@ -228,6 +251,7 @@ fn weather_fx(
     mut plays: MessageWriter<PlaySound>,
     p3b: Option<Res<nvf_play::codemod_p3b::Phase3bBridge>>,
     location: Option<Res<nvf_play::Location>>,
+    wind: Option<Res<crate::wind_field::WindState>>,
 ) {
     let fx = &mut *fx;
     let sfx = sfx.as_deref();
@@ -353,13 +377,26 @@ fn weather_fx(
         }
     }
 
-    // Lightning and thunder.
+    // Lightning and thunder. A thunderstorm (Advanced weather; 0 otherwise, which changes nothing)
+    // strikes more often and sometimes twice.
+    let storm = if crate::wind_field::advanced() { wind.as_deref().map_or(0.0, crate::wind_field::WindState::storm) } else { 0.0 };
     match &lightning {
         Some((w, thunder)) => {
+            if let Some((left, colour)) = fx.restrike {
+                let left = left - dt;
+                if left <= 0.0 {
+                    fx.restrike = None;
+                    fx.flash = Some((0.0, colour));
+                    fx.flashes += 1;
+                    info!("weather fx: lightning strikes again in {} (storm {storm:.2})", name(w));
+                } else {
+                    fx.restrike = Some((left, colour));
+                }
+            }
             let left = match fx.next_flash {
                 Some(left) => left - dt,
                 None => {
-                    let wait = lightning_wait(w.lightning_frequency, fx.rng.next_f32());
+                    let wait = storm_wait(lightning_wait(w.lightning_frequency, fx.rng.next_f32()), storm);
                     info!("weather fx: lightning in {} (frequency {}), first flash in {wait:.1} s", name(w), w.lightning_frequency);
                     wait
                 }
@@ -368,12 +405,18 @@ fn weather_fx(
                 let colour = w.lightning_color.map(srgb_to_linear);
                 fx.flash = Some((0.0, colour));
                 fx.flashes += 1;
-                let next = lightning_wait(w.lightning_frequency, fx.rng.next_f32());
+                let next = storm_wait(lightning_wait(w.lightning_frequency, fx.rng.next_f32()), storm);
                 info!("weather fx: lightning flash in {} (colour {:?}), next in {next:.1} s", name(w), w.lightning_color);
                 if !thunder.is_empty() {
                     let pick = thunder[((fx.rng.next_f32() * thunder.len() as f32) as usize).min(thunder.len() - 1)];
                     let delay = THUNDER_DELAY.0 + (THUNDER_DELAY.1 - THUNDER_DELAY.0) * fx.rng.next_f32();
                     fx.thunder.push((delay, pick));
+                }
+                // A storm's second strike: drawn only in a storm, after the draws above, so
+                // without one the rolls are as before.
+                if storm > 0.0 && fx.rng.next_f32() < RESTRIKE_CHANCE * storm.min(1.0) {
+                    let delay = RESTRIKE_DELAY.0 + (RESTRIKE_DELAY.1 - RESTRIKE_DELAY.0) * fx.rng.next_f32();
+                    fx.restrike = Some((delay, colour));
                 }
                 fx.next_flash = Some(next);
             } else {
@@ -381,6 +424,7 @@ fn weather_fx(
             }
         }
         None => {
+            fx.restrike = None;
             if fx.next_flash.take().is_some() {
                 info!("weather fx: lightning over");
             }
@@ -445,6 +489,24 @@ mod tests {
         assert!(w138 > 20.0 && w138 < 23.0, "{w138}");
         assert!(lightning_wait(15, 0.5) > w138);
         assert!((lightning_wait(138, 0.0) * 3.0 - lightning_wait(138, 1.0)).abs() < 1e-3);
+    }
+
+    /// No storm: the wait as before. A full storm: about 0.45 of it; the frequencies' order kept.
+    #[test]
+    fn a_storm_shortens_the_waits_and_keeps_their_order() {
+        for freq in [1u8, 64, 138, 255] {
+            for u in [0.0, 0.3, 1.0] {
+                let w = lightning_wait(freq, u);
+                assert_eq!(storm_wait(w, 0.0), w);
+                assert_eq!(storm_wait(w, f32::NAN), w);
+                assert!((storm_wait(w, 1.0) - 0.45 * w).abs() < 1e-4, "{freq} {u}");
+                assert!(storm_wait(w, 0.72) < w && storm_wait(w, 0.72) > storm_wait(w, 1.0));
+            }
+        }
+        let s = crate::wind_field::storminess(&Weather { rainy: true, lightning_frequency: 138, ..Default::default() });
+        assert!(storm_wait(lightning_wait(138, 0.5), s) < storm_wait(lightning_wait(64, 0.5), s));
+        assert_eq!(storm_wait(lightning_wait(138, 0.5), 2.0), storm_wait(lightning_wait(138, 0.5), 1.0), "held to a full storm");
+        assert!(RESTRIKE_DELAY.1 <= 1.0 && RESTRIKE_CHANCE < 1.0, "a second strike within a second, sometimes");
     }
 
     #[test]

@@ -60,6 +60,13 @@ fn nvf_wind_drift(drift: vec4<f32>, anchor: f32, time: f32) -> vec2<f32> {
     return drift.xy + drift.zw * dt;
 }
 
+// How hard a plant is pushed, 0 to about 1: what trees, shrubs and placed plants lean by, so all
+// of them answer one gust alike. Stronger in the middle of the range than the strength itself, so
+// a usual breeze shows; a lull lets a plant nearly stand up, a gust's crest lays it over.
+fn nvf_wind_push(strength: f32, gust: f32) -> f32 {
+    return pow(max(strength, 0.0), 0.75) * (0.08 + 0.92 * gust);
+}
+
 // The gust at `world` (Bevy world x, z): 0 a lull, 1 a gust's crest, 0.5 the mean. `strength` is
 // the weather's (0-1), `distance` how far the viewer is (the ripples go with it).
 fn nvf_wind_gust(world: vec2<f32>, carried: vec2<f32>, strength: f32, distance: f32) -> f32 {

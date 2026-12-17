@@ -100,6 +100,11 @@ const THIN_FOCAL: f32 = 2.316;
 
 /// Whether grass gets cheaper with distance (test aid `NVF_GRASS_LOD=0`: every plant whole).
 fn lod_on() -> bool {
+    crate::wind_field::advanced() && lod_built()
+}
+
+/// Whether shapes get their levels when they are made: they outlive a change of the setting.
+fn lod_built() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var("NVF_GRASS_LOD").map_or(true, |v| v.trim() != "0"))
 }
@@ -768,9 +773,12 @@ fn wave_speed(wave_period: f32) -> f32 {
     std::f32::consts::TAU * wave_period.max(0.0) / 60.0
 }
 
-/// How far a vertex with sway weight 1 moves for a wind strength of 0-1.
-fn wind_magnitude(strength: f32) -> f32 {
-    WIND_MAGNITUDE.0 + (WIND_MAGNITUDE.1 - WIND_MAGNITUDE.0) * strength.clamp(0.0, 1.0)
+/// How far a vertex with sway weight 1 moves for a wind strength of 0-1. In the shared wind a
+/// usual breeze moves it about half as far again as the straight line between the game's two values
+/// would, so it shows; a still air and a full gale are the game's [design].
+fn wind_magnitude(strength: f32, shared: bool) -> f32 {
+    let s = strength.clamp(0.0, 1.0);
+    WIND_MAGNITUDE.0 + (WIND_MAGNITUDE.1 - WIND_MAGNITUDE.0) * if shared { s.powf(0.7) } else { s }
 }
 
 /// The wind as [`GrassParams`] holds it: `wind`, `drift` and `field`.
@@ -784,7 +792,7 @@ struct GrassWind {
 impl GrassWind {
     /// From the shared wind; `shared` false draws the waves from before it.
     fn new(s: crate::wind_field::Segment, shared: bool) -> Self {
-        let wind = s.wind.truncate().extend(wind_magnitude(s.wind.w));
+        let wind = s.wind.truncate().extend(wind_magnitude(s.wind.w, shared));
         Self { wind, drift: s.drift, field: Vec4::new(s.wind.w, s.anchor, if shared { 1.0 } else { 0.0 }, 0.0) }
     }
 }
@@ -1257,7 +1265,7 @@ impl GrassSeed {
                         grown.chunks.push(GrownChunk::Merged { mesh: Box::new(mesh), material: material.clone(), chunk });
                     }
                     ShapeDraw::Instanced(_) => {
-                        if lod_on() {
+                        if lod_built() {
                             shape.reduced();
                         }
                         let sways = shape.colors.iter().fold(0.0f32, |m, c| m.max(c[3]));
@@ -1660,9 +1668,13 @@ mod tests {
         // 60 waves a minute: one a second.
         assert!((wave_speed(60.0) - std::f32::consts::TAU).abs() < 1e-5);
         assert_eq!(wave_speed(-3.0), 0.0);
-        assert_eq!(wind_magnitude(0.0), 5.0);
-        assert_eq!(wind_magnitude(1.0), 125.0);
-        assert_eq!(wind_magnitude(7.0), 125.0);
+        assert_eq!(wind_magnitude(0.0, false), 5.0);
+        assert_eq!(wind_magnitude(1.0, false), 125.0);
+        assert_eq!(wind_magnitude(7.0, false), 125.0);
+        // The shared wind: the same ends, and a usual breeze that shows.
+        assert_eq!((wind_magnitude(0.0, true), wind_magnitude(1.0, true)), (5.0, 125.0));
+        let more = wind_magnitude(0.196, true) / wind_magnitude(0.196, false);
+        assert!((1.3..1.7).contains(&more), "{more}");
     }
 
     #[test]

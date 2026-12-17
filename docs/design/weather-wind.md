@@ -4,6 +4,9 @@ What this covers: the prevailing wind everything outdoors is drawn with, the gus
 how grass gets cheaper with distance, and how rain is tied to the clouds it falls from. The
 weather records drive all of it; nothing is keyed to a plugin or a weather's name.
 
+All of it is one settings row, **Advanced weather** (`advanced-weather`, under Volumetric clouds;
+`wind_field::advanced`). Off draws every part as before there was any of it.
+
 Tags as in the spec notes: `[documented]`, `[observed]`, `[hypothesis]`, and `[design]` for our
 own choices. Talks are cited by slide in presentation order; §7 lists what could be read.
 
@@ -40,12 +43,37 @@ over 1.5 s as a vector, so a reversal dies down and picks up again `[design]`.
   bands are the same for every plant, tree and level of detail; the ripples fade out by 4,000
   units, before they are too small to hold still. Uniform weather wind needs only the shared
   displacement, so Feeley's offset resets (69-82) are not used.
-- **Getting it to the shaders.** A changed material is prepared again with everything drawn with
+- **Getting it to the shaders.** Trees, shrubs, placed plants and rain streaks read it from the
+  frame's globals (vendored `globals.wesl`: the wind and the displacement, now and a frame ago),
+  so no material changes with the wind. Grass had its own way first and keeps it: a changed material is prepared again with everything drawn with
   it, which cost a third of the frame rate when done every frame `[observed: tree.rs]`. So a
-  material holds a *segment*: displacement and time at the last change of wind, and the velocity
+  grass material holds a *segment*: displacement and time at the last change of wind, and the velocity
   since. The shader extrapolates with the frame's own time. A steady wind writes nothing but a
   new anchor every five minutes; a weather fade writes as often as it did before.
 - The CPU has the same functions; a test runs the shader on the GPU and compares.
+
+### Storms
+
+The game's two thunderstorms (Honest Hearts) store a wind of 64, hardly over a clear day's 50
+`[observed]`; drawn as stored, nothing blows. `wind_field::storminess` reads a thunderstorm from
+the record: rain with lightning, more the more often it strikes. A thunderstorm's wind is at least
+0.35 + 0.5 x that (about 0.7 for those two) `[design]`; a harder record, a code mod's wind and
+every weather without rain or lightning keep their own. Scripts still read the record's value.
+Lightning comes up to about twice as often, at times with a second strike, and the distant rain
+darkens and breaks into curtains.
+
+### Trees, shrubs and placed plants
+
+Everything that grows answers the gust through one function (`nvf_wind_push`), so it leans and
+recovers together. What differs is how far: a shrub's top moves some 10-15 % of its height in a
+usual breeze and 35-45 % in a storm, a big tree about a third of that. Plants bend and do not
+stretch. A tree's own rock cycle is a small shiver within the lean.
+
+- **SpeedTree** trees and shrubs (tree.wesl): the round desert shrub is placed 18,332 times.
+- **Placed models** (plant_wind.wesl): creosote, yuccas, Joshua trees and the like are ordinary
+  static models with no motion of their own `[observed]`. They are known by what their model and
+  texture paths call them and by having cut-out foliage, so a mod's replacement at the same path
+  works. Cacti, stumps and logs stay rigid.
 
 ### Clouds
 
@@ -90,6 +118,16 @@ from it.
 `NVF_GRASS_MERGED=1` draws every plant whole, as before. `NVF_GRASS_LOD=0` does on the instanced
 path.
 
+### Shrubs, bushes and trees by distance
+
+- **SpeedTree** (`tree_lod.rs`): the desert shrub has 1,995 leaf cards and some 4,200 bark
+  triangles, and was drawn whole at any distance. Each farther level keeps a nested, evenly spread
+  part of the cards, widened to keep the crown's cover inside its outline, and drops the thinnest
+  twigs: about 60, 36, 22 and 13 % of the triangles.
+- **Placed plants** (`plant_lod.rs`): reduced copies made while the model loads.
+- Both switch where a level's error is about a pixel, by the view's focal length and height
+  (scopes too), with hysteresis. `NVF_PLANT_LOD=0` draws them whole.
+
 ## 4. Rain from its clouds
 
 - **Which weathers**: those whose own precipitation falls now and that are marked Rainy or Snow
@@ -102,6 +140,10 @@ path.
   density, joined to the cloud by height), never along the sun: at sunset a cloud's shadow lies
   far from the rain. Without an image, storm cells of the gust noise move with the clouds' own
   drift. Lower samples lie farther downwind by the fall time.
+- **Streaks around the camera** (`rain_streaks.rs`): wherever rain falls, up to 12,000 thin streaks
+  drawn from the vertex index alone in a box that wraps about the camera. The gust field thins and
+  thickens them, so sheets of rain sweep past. The wind's displacement is summed, never velocity x
+  time. Beside a weather's own rain model there are fewer. `NVF_RAIN_STREAKS=0`.
 - **Close by** (particles.rs): weather drops are drawn towards the air's horizontal velocity,
   frame-rate independent (Feeley 38-41); gravity and the authored launch stay. Only weather
   emitters take the wind; every other effect is as it was. Rain models fall faster than
@@ -118,7 +160,7 @@ Grass fire reads `tree::wind_vector` as before. Scripts read the same values as 
 ## 6. Test aids
 
 `NVF_PLAY_TEST_WIND=<0-1>[,<game degrees>]`, `NVF_PLAY_TEST_WIND=sweep[,<seconds>]`;
-`NVF_WIND_FIELD=0`; `NVF_GRASS_LOD=0`; `NVF_GRASS_MERGED=1`; `NVF_RAIN_HAZE=0|cover|only`. Five
+`NVF_WIND_FIELD=0`; `NVF_GRASS_LOD=0`; `NVF_PLANT_LOD=0`; `NVF_RAIN_STREAKS=0`; `NVF_GRASS_MERGED=1`; `NVF_RAIN_HAZE=0|cover|only`. Five
 strengths to compare at: 0, 0.1, 0.2, 0.5, 1.
 
 ## 7. Sources

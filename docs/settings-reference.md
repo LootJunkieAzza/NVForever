@@ -2076,6 +2076,20 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
 - More: docs/design/graphics-enhanced.md §3.23, docs/design/volumetric-medium.md
 - Registered in `engine/nvforever/src/settings.rs`
 
+### `advanced-weather`: Advanced weather
+
+- On the page: On: one wind moves clouds, rain, trees, bushes and grass; storms hit hard, rain
+  falls from its clouds and stops at roofs, far plants are drawn simpler. Not in the original.
+- In full: On: the weather's wind carries gusts over the land, and grass, shrubs, bushes, trees
+  and placed plants all lean to the same gust while the clouds go the same way, faster in a hard
+  wind. A rainy weather with lightning blows like a storm whatever its record's wind, with driving
+  rain. Rain leans with the wind, is not drawn under roofs, and hangs as grey shafts under dense
+  cloud in the distance. Grass, shrubs and bushes are drawn with fewer triangles the farther off
+  they are. Off: each of these as it was without it. On in both presets; not in the original.
+- Command-line switches: `--graphics-only` (`no-advanced-weather` turns it off)
+- More: docs/design/weather-wind.md
+- Registered in `engine/nvforever/src/settings.rs`
+
 ### `light-shafts`: Sun shafts
 
 - On the page: On: sunlight streams past what stands in front of the sun, stronger the
@@ -2095,19 +2109,6 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
   overcast is not told from clear yet. Near things, the weapon and the HUD stay sharp. Off
   in both presets; not in the original.
 - Command-line switches: `--graphics-only`
-
-### `distant-rain`: Distant rain
-
-- On the page: On: while rain or snow falls, grey shafts of rain hang under the clouds far
-  beyond the nearby drops, thicker under dense cover. Not in the original.
-- In full: On: from about 1,200 units out, below the cloud base, the weather's falling rain
-  or snow is drawn as a haze in its fog colour, darker where the cover above is dense, moving
-  with the clouds and leaning with the wind; never thicker than the weather's own fog at that
-  distance. It fades in and out with the weather's precipitation, lights up with lightning,
-  and draws nothing indoors, under water or while nothing falls. On in both presets; not in
-  the original.
-- Command-line switches: `--graphics-only` (`no-distant-rain` turns it off)
-- Registered in `engine/nvforever/src/settings.rs`
 
 ### `desert-haze`: Desert haze (experimental)
 

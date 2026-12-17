@@ -284,8 +284,8 @@ pub const TABLE: [(&str, Entry); 56] = [
     // (GTX 1050) [observed].
     // Slice 2, each: Off at Low, Medium and Steam Deck.
     ("heat-haze", effect(FREE)),
-    // On in both looks (the weather's own rain, carried to the distance), unmeasured: kept.
-    ("distant-rain", Entry::AtMost(FREE)),
+    // On in both looks (the wind, the rain, plants by distance), unmeasured: kept.
+    ("advanced-weather", Entry::AtMost(FREE)),
     ("desert-haze", effect(FREE)),
     // Off in both looks; +4.9 ms (GTX 1050), +2.3 ms GPU (780M) [observed].
     // Slice 2: Off at Low, Medium and Steam Deck.

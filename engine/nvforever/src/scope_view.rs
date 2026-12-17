@@ -1288,6 +1288,7 @@ mod tests {
                 refraction: 0.0,
             },
             missing_diffuse: None,
+            plant: None,
         }
     }
 

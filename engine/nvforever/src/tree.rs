@@ -1,7 +1,13 @@
 //! SpeedTree trees (TREE references): geometry generated from the `.spt` parameters by
 //! `fnv_spt` (docs/spec-notes/speedtree.md §5), scaled to the record's billboard size.
 //! Branches use [`BarkMaterial`] with the bark texture; leaf cards use [`LeafMaterial`],
-//! which turns every card towards the camera. Both move in the wind (tree.wesl).
+//! which turns every card towards the camera. Both move in the frame's one wind (the view
+//! globals, wind_field.rs; tree.wesl), so the materials never change with it.
+//!
+//! By distance (Advanced weather; test aid `NVF_PLANT_LOD=0`: full detail): coarser versions of
+//! each tree, fewer and wider leaf cards and fewer branches (tree_lod.rs), all made with the
+//! tree, and each part drawn with the one for its distance and, for leaf cards, the camera's
+//! heading ([`pick_meshes`]).
 
 use bevy::asset::embedded_asset;
 use bevy::camera::primitives::Aabb;
@@ -14,8 +20,10 @@ use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, Shade
 use bevy::shader::ShaderRef;
 use nvf_assets::model::ModelCtx;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
+use crate::tree_lod;
 use crate::world::WorldData;
 
 pub type LeafMaterial = ExtendedMaterial<StandardMaterial, LeafCards>;
@@ -32,32 +40,21 @@ const SHADER: &str = "embedded://nvforever/tree.wesl";
 /// docs/spec-notes/wind.md]. Was 30° [chosen] until then.
 const WIND_DIRECTION_DEG: f32 = 120.0;
 
-/// The `TreeWind` uniform of tree.wesl.
+/// The `TreeWind` uniform of tree.wesl: what the tree is, never the wind (that comes with the
+/// view globals: globals.wesl `nvf_wind`, `nvf_drift`, `nvf_weather`).
 #[derive(Clone, Copy, Debug, Default, ShaderType, Reflect)]
 pub struct WindParams {
-    /// xyz: wind direction (Bevy world space, horizontal, unit); w: strength 0-1.
-    pub wind: Vec4,
     /// x: unused (time comes from the view globals); y: rock angular speed; z: rustle
-    /// angular speed (rad/s); w: tree height in the mesh's own units.
+    /// angular speed (rad/s); w: tree height in the mesh's own units (0: stands still, the
+    /// billboards).
     pub motion: Vec4,
-    /// Wind before the most recent change, used only on that rendered frame.
-    pub previous_wind: Vec4,
-    /// x: rendered frame of the change (FrameCount increments in Last).
-    pub change_frame: UVec4,
     /// Leaf cards: the crown sphere in the mesh's own units (centre xyz, radius w), where
     /// the sun's shadow on the cards is taken (tree.wesl `NVF_CROWN_SHADOW`); zero on
     /// bark and billboards.
     pub crown: Vec4,
-    /// The stretch of wind (wind_field.rs `Segment::drift`).
-    pub drift: Vec4,
-    /// x: the stretch's start (globals time); y: 1 with the shared gust field, 0 without
-    /// (`NVF_WIND_FIELD=0`); zw unused.
-    pub field: Vec4,
-    pub previous_drift: Vec4,
-    pub previous_field: Vec4,
 }
 
-/// Leaf cards: camera-facing, rocking and rustling (vertex shaders of the main pass and
+/// Leaf cards: camera-facing, leaning and rustling (vertex shaders of the main pass and
 /// the prepass, so depth and shadows match).
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct LeafCards {
@@ -65,7 +62,7 @@ pub struct LeafCards {
     pub wind: WindParams,
 }
 
-/// Bark: rocking with the leaves.
+/// Bark: leaning with the leaves.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct BarkWind {
     #[uniform(100)]
@@ -74,7 +71,7 @@ pub struct BarkWind {
 
 /// Distant tree billboards (treelod.rs): upright cards turned about the vertical towards
 /// the camera by the vertex shader (tree.wesl `TREE_BILLBOARD`). They stand still: the
-/// wind uniform stays zero.
+/// uniform's height stays zero.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct TreeBillboards {
     #[uniform(100)]
@@ -178,8 +175,7 @@ impl Plugin for TreePlugin {
             MaterialPlugin::<BillboardMaterial>::default(),
         ))
             .init_resource::<TreeCache>()
-            .add_systems(Update, wind.after(crate::wind_field::advance_wind))
-            .add_systems(PostUpdate, order_leaves.after(bevy::transform::TransformSystems::Propagate));
+            .add_systems(PostUpdate, pick_meshes.after(bevy::transform::TransformSystems::Propagate));
     }
 }
 
@@ -224,54 +220,6 @@ pub fn wind_vector(sky: &crate::sky::SkyState) -> Vec4 {
     Vec3::new(a.cos(), 0.0, -a.sin()).extend((strength * 1000.0).round() / 1000.0)
 }
 
-/// Give every tree material the shared wind (wind_field.rs). Materials are only touched when the
-/// stretch of wind or the set of trees changes: a changed material is prepared again with every entity drawn with it,
-/// which every frame cost a third of the frame rate while cells streamed [observed].
-fn wind(
-    state: Res<crate::wind_field::WindState>,
-    cache: Res<TreeCache>,
-    frame: Res<bevy::diagnostic::FrameCount>,
-    mut leaves: ResMut<Assets<LeafMaterial>>,
-    mut bark: ResMut<Assets<BarkMaterial>>,
-    mut last: Local<(crate::wind_field::Segment, usize)>,
-) {
-    let segment = state.segment();
-    let field = Vec4::new(segment.anchor, if crate::wind_field::enabled() { 1.0 } else { 0.0 }, 0.0, 0.0);
-    let built = cache.0.len();
-    if *last == (segment, built) {
-        return;
-    }
-    *last = (segment, built);
-    let set = |w: &mut WindParams| {
-        (w.previous_wind, w.previous_drift, w.previous_field) = (w.wind, w.drift, w.field);
-        w.change_frame.x = frame.0.wrapping_add(1);
-        (w.wind, w.drift, w.field) = (segment.wind, segment.drift, field);
-    };
-    let stale = |w: &WindParams| (w.wind, w.drift, w.field) != (segment.wind, segment.drift, field);
-    for v in cache.0.values().flatten() {
-        for p in &v.parts {
-            match &p.material {
-                PartMaterial::Bark(h) => {
-                    // Read first: taking the asset mutably marks it changed.
-                    if bark.get(h).is_some_and(|m| stale(&m.extension.wind)) {
-                        if let Some(mut m) = bark.get_mut(h) {
-                            set(&mut m.extension.wind);
-                        }
-                    }
-                }
-                PartMaterial::Leaves(h) => {
-                    // Read first: taking the asset mutably marks it changed.
-                    if leaves.get(h).is_some_and(|m| stale(&m.extension.wind)) {
-                        if let Some(mut m) = leaves.get_mut(h) {
-                            set(&mut m.extension.wind);
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 #[derive(Clone)]
 pub enum PartMaterial {
     Bark(Handle<BarkMaterial>),
@@ -280,16 +228,63 @@ pub enum PartMaterial {
 
 #[derive(Clone)]
 pub struct TreePart {
+    /// Full detail (leaf cards: in the first draw order).
     pub mesh: Handle<Mesh>,
     pub material: PartMaterial,
-    /// Bounds in the tree's own space (leaf cards included).
+    /// Bounds in the tree's own space (leaf cards included), for every level and the lean.
     pub aabb: Aabb,
-    /// Leaf cards: the same cards in each draw order ([`LeafOrder`]); `mesh` is the first.
-    pub leaf_orders: Option<Arc<[Handle<Mesh>; LEAF_ORDERS]>>,
+    /// By level of detail (0 is `mesh`'s), the meshes in each draw order: [`LEAF_ORDERS`] for
+    /// the leaf cards of the nearest [`ORDERED_LEVELS`], one otherwise ([`TreeMeshes`]).
+    pub levels: Arc<[Vec<Handle<Mesh>>]>,
 }
 
 /// Headings around the trunk that leaf cards have a draw order for.
 pub const LEAF_ORDERS: usize = 8;
+
+/// Levels of detail whose leaf cards come in every draw order: farther out a tree is too small on
+/// the screen for its overdraw to count, and one order saves the meshes [design].
+const ORDERED_LEVELS: usize = 1;
+
+/// Room in the bounds for the lean, as a share of the tree's height: tree.wesl's lean of a
+/// shrub at a push of 1 with its shiver (`LEAN_SHRUB`, `SHIVER`: 0.633), and more than the
+/// rock without the shared field (`ROCK`: 0.25).
+const SWAY: f32 = 0.65;
+
+/// What a tree's parts share for choosing their level of detail ([`pick_meshes`]).
+pub struct TreeLod {
+    /// Levels 1..: how far each moves the picture at most, in the tree's own units
+    /// (tree_lod.rs `plan`).
+    errors: Vec<f32>,
+    /// The whole tree's triangles at each level, 0 first.
+    triangles: Vec<usize>,
+    /// The crown's centre and radius (the tree's own units): the distance is taken to it.
+    centre: Vec3,
+    radius: f32,
+    /// When the meshes were made: a level taken soon after may miss the frames' upload limit.
+    made: Instant,
+}
+
+/// How long after they were made a tree's meshes may still wait for the upload limit (as
+/// grass.rs `FRESH_MESH`).
+const FRESH_MESH: Duration = Duration::from_secs(5);
+
+/// Whether trees get cheaper with distance: Advanced weather, and the levels were made.
+fn lod_on() -> bool {
+    crate::wind_field::advanced() && lod_built()
+}
+
+/// Whether trees get their levels when they are made (test aid `NVF_PLANT_LOD=0`: full detail
+/// only; the same name as placed plants' levels): they outlive a change of the setting.
+fn lod_built() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("NVF_PLANT_LOD").map_or(true, |v| v.trim() != "0");
+        if !on {
+            info!("trees by distance: off (NVF_PLANT_LOD=0)");
+        }
+        on
+    })
+}
 
 /// Leaf cards are drawn nearest the camera first. They are alpha-tested, so the GPU tests
 /// their depth only after their fragment shader has run (it may discard), and what
@@ -298,11 +293,18 @@ pub const LEAF_ORDERS: usize = 8;
 /// view ran 160 million prepass fragments a frame in the cards' authored order, 86 million
 /// outermost first (docs/design/frame-rate-audit.md §10). Each leaf mesh comes in
 /// [`LEAF_ORDERS`] orders, the cards sorted from the side the camera is on for each
-/// heading around the trunk, and [`order_leaves`] picks the one for the camera's heading.
+/// heading around the trunk, and [`pick_meshes`] picks the one for the camera's heading.
+///
+/// The same system picks each part's level of detail: the coarsest whose error ([`TreeLod`])
+/// projects under about a pixel at the tree's distance (tree_lod.rs `level_for`).
 #[derive(Component)]
-pub struct LeafOrder {
-    pub meshes: Arc<[Handle<Mesh>; LEAF_ORDERS]>,
-    pub current: usize,
+pub struct TreeMeshes {
+    pub levels: Arc<[Vec<Handle<Mesh>>]>,
+    pub lod: Arc<TreeLod>,
+    /// Counted for the tree in the log (its first part).
+    pub first: bool,
+    pub level: usize,
+    pub order: usize,
 }
 
 /// The heading (of [`LEAF_ORDERS`]) the camera at `eye` lies in from a tree whose own
@@ -314,21 +316,88 @@ pub fn leaf_heading(local: &GlobalTransform, eye: Vec3) -> usize {
     ((a / step).round() as i64).rem_euclid(LEAF_ORDERS as i64) as usize
 }
 
-/// Each leaf mesh drawn in the order for the camera's heading.
-pub fn order_leaves(
-    camera: Query<&GlobalTransform, With<nvf_play::PlayerCamera>>,
-    mut leaves: Query<(&GlobalTransform, &mut LeafOrder, &mut Mesh3d)>,
+/// The cameras whose picture decides the trees' detail: the world's and the 3D scope's lens (as
+/// grass.rs `cull`).
+type TreeView = Or<(crate::fly::WorldCamera, With<crate::scope_view::LensCamera>)>;
+
+/// Pixels to a unit at a unit's distance without a camera to ask: 1080 lines at the usual
+/// focal length (grass.rs `THIN_FOCAL`).
+const USUAL_PIXELS: f32 = 2.316 * 540.0;
+
+/// Seconds at least between two "trees by distance" lines, unless the numbers change by more
+/// than a tenth [design].
+const LOG_EVERY: Duration = Duration::from_secs(10);
+
+/// What the last "trees by distance" line said and when.
+#[derive(Default)]
+pub struct Census {
+    logged: Option<(Instant, [usize; 3])>,
+}
+
+/// Each tree part drawn with the mesh for its level of detail and, for leaf cards, the camera's
+/// heading.
+pub fn pick_meshes(
+    player: Query<&GlobalTransform, With<nvf_play::PlayerCamera>>,
+    world_camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
+    views: Query<(&Camera, &Projection), TreeView>,
+    mut parts: Query<(Entity, &GlobalTransform, &mut TreeMeshes, &mut Mesh3d)>,
+    mut late: Option<ResMut<crate::world::LateMeshes>>,
+    mut census: Local<Census>,
 ) {
-    let Ok(eye) = camera.single().map(|c| c.translation()) else { return };
-    if !leaf_orders_on() {
-        return;
-    }
-    for (local, mut order, mut mesh) in &mut leaves {
-        let k = leaf_heading(local, eye);
-        if k != order.current {
-            order.current = k;
-            mesh.0 = order.meshes[k].clone();
+    let player_eye = player.single().ok().map(|c| c.translation());
+    // The draw orders follow the player's camera (test aid: they stay as they are).
+    let heading_eye = player_eye.filter(|_| leaf_orders_on());
+    // The distance from the world's camera (as the grass's), else the player's.
+    let eye = world_camera.single().ok().map(|c| c.translation()).or(player_eye).filter(|_| lod_on());
+    // The most pixels to a unit at a unit's distance: a 3D scope's lens draws the same meshes
+    // zoomed in, to an image of its own size.
+    let pixels = views
+        .iter()
+        .filter(|(c, p)| c.is_active && matches!(p, Projection::Perspective(_)))
+        .map(|(c, p)| p.get_clip_from_view().y_axis.y * c.physical_target_size().map_or(1080.0, |s| s.y as f32) / 2.0)
+        .filter(|f| f.is_finite())
+        .reduce(f32::max)
+        .unwrap_or(USUAL_PIXELS);
+    let (mut trees, mut drawn, mut whole) = (0usize, 0usize, 0usize);
+    for (entity, at, mut m, mut mesh) in &mut parts {
+        let count = m.levels.len();
+        let mut level = 0;
+        if let Some(eye) = eye.filter(|_| count > 1) {
+            let scale = at.affine().matrix3.x_axis.length();
+            let from = eye.distance(at.transform_point(m.lod.centre)) - m.lod.radius * scale;
+            let errors = &m.lod.errors[..(count - 1).min(m.lod.errors.len())];
+            level = tree_lod::level_for(errors, from, pixels * scale, m.level).min(count - 1);
         }
+        let orders = m.levels[level].len();
+        let order = match heading_eye {
+            Some(e) if orders > 1 => leaf_heading(at, e).min(orders - 1),
+            _ => m.order.min(orders - 1),
+        };
+        if m.first {
+            trees += 1;
+            drawn += m.lod.triangles.get(level).copied().unwrap_or(0);
+            whole += m.lod.triangles.first().copied().unwrap_or(0);
+        }
+        if (level, order) != (m.level, m.order) {
+            mesh.0 = m.levels[level][order].clone();
+            m.level = level;
+            m.order = order;
+            // A mesh made lately may miss the frame's upload limit, and Bevy would then not draw
+            // the part again until something else changed it.
+            if let Some(late) = late.as_deref_mut().filter(|_| m.lod.made.elapsed() < FRESH_MESH) {
+                late.replaced(entity);
+            }
+        }
+    }
+    let now = [trees, drawn, whole];
+    let apart = |a: usize, b: usize| a.abs_diff(b) * 10 > b.max(1);
+    let due = match census.logged {
+        None => trees > 0,
+        Some((at, was)) => (apart(now[0], was[0]) || apart(now[1], was[1])) && at.elapsed() >= LOG_EVERY,
+    };
+    if due && lod_built() {
+        census.logged = Some((Instant::now(), now));
+        info!("trees by distance: {trees} trees, {drawn} of {whole} triangles");
     }
 }
 
@@ -356,6 +425,7 @@ fn leaf_indices(cards: &[(u32, Vec3)], k: usize) -> Vec<u32> {
 pub struct TreeVisual {
     pub parts: Vec<TreePart>,
     pub scale: f32,
+    pub lod: Arc<TreeLod>,
 }
 
 /// Generated trees per TREE FormID; `None` remembers a failure (the caller falls back
@@ -426,18 +496,23 @@ fn build(
     let scale = rec.size? / g.width().max(g.top()).max(1e-6);
     let mut parts = Vec::new();
     let (rock, rustle) = angular_speeds(rec.rock_speed.unwrap_or(1.0), rec.rustle_speed.unwrap_or(1.0));
-    let wind = WindParams { wind: Vec4::ZERO, motion: Vec4::new(0.0, rock, rustle, g.top()), ..default() };
-    // Room for the swing (tree.wesl ROCK: a quarter of the height at the top).
-    let sway = 0.3 * g.top();
+    let wind = WindParams { motion: Vec4::new(0.0, rock, rustle, g.top()), crown: Vec4::ZERO };
+    // Room for the lean (`SWAY`).
+    let sway = SWAY * g.top();
+    // Full detail's bark, kept for its levels: its part and its vertices.
+    let mut bark_base: Option<(usize, BarkVertices)> = None;
+    // Full detail's leaf cards, kept for their levels: their part, vertices, crown sphere and
+    // reach.
+    let mut leaf_base: Option<(usize, CardVertices, Vec4, f32)> = None;
 
     if !g.indices.is_empty() {
         let bark = bark_texture(&spt.bark_texture);
         let image = bark.and_then(|b| models.textures.get(&b, true, &models.data, &mut models.images, models.formats.as_deref()));
         let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::RENDER_WORLD);
         let aabb = bounds(g.positions.iter().copied(), sway);
-        if let Some(d) = rec.branch_dimming {
-            let c: Vec<[f32; 4]> = g.positions.iter().map(|p| dim_colour(g.brightness(d, p[2]))).collect();
-            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, c);
+        let colour: Option<Vec<[f32; 4]>> = rec.branch_dimming.map(|d| g.positions.iter().map(|p| dim_colour(g.brightness(d, p[2]))).collect());
+        if let Some(c) = &colour {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, c.clone());
         }
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, g.positions.clone());
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, g.normals.clone());
@@ -453,7 +528,11 @@ fn build(
             },
             extension: BarkWind { wind },
         });
-        parts.push(TreePart { mesh: models.meshes.add(mesh), material: PartMaterial::Bark(mat), aabb, leaf_orders: None });
+        let h = models.meshes.add(mesh);
+        if lod_built() {
+            bark_base = Some((parts.len(), BarkVertices { pos: g.positions.clone(), nor: g.normals.clone(), uv: g.uvs.clone(), colour }));
+        }
+        parts.push(TreePart { mesh: h.clone(), material: PartMaterial::Bark(mat), aabb, levels: Arc::from(vec![vec![h]]) });
     }
 
     if !g.leaves.is_empty() {
@@ -487,7 +566,7 @@ fn build(
         } else {
             (Vec3::ZERO, 1.0)
         };
-        // Each card's first vertex and its place, for the draw orders (`LeafOrder`).
+        // Each card's first vertex and its place, for the draw orders (`TreeMeshes`).
         let mut cards: Vec<(u32, Vec3)> = Vec::with_capacity(n);
         for l in &g.leaves {
             let [w, h] = l.size;
@@ -537,21 +616,16 @@ fn build(
         }
         debug!("{}: leaf cards cut to {:.0} % of their area", rec.model, 100.0 * kept_area / whole_area.max(1e-6));
         LEAF_AREA.lock().unwrap_or_else(|e| e.into_inner()).add(whole_area, kept_area);
-        let aabb = bounds(pos.iter().copied(), reach + sway);
+        // A card faces the camera, so a corner reaches out its whole length (up to the square
+        // root of 2 times `reach`) along any axis, and it flutters along the wind by up to a
+        // fifth of that; the cards widened farther out stay in the box of `reach` (tree_lod.rs
+        // `fit`) and flutter by at most 0.6 `reach` past it.
+        let aabb = bounds(pos.iter().copied(), LEAF_REACH * reach + sway);
         let crown = crown_sphere(cards.iter().map(|c| c.1), reach);
-        let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::RENDER_WORLD);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nor);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, corner);
-        if rec.leaf_dimming.is_some() || canopy_depth {
-            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colour);
-        }
-        let orders: [Handle<Mesh>; LEAF_ORDERS] = std::array::from_fn(|k| {
-            let mut m = mesh.clone();
-            m.insert_indices(bevy::mesh::Indices::U32(leaf_indices(&cards, k)));
-            models.meshes.add(m)
-        });
+        let verts = CardVertices { pos, nor, uv, corner, colour: (rec.leaf_dimming.is_some() || canopy_depth).then_some(colour), cards };
+        let all: Vec<(usize, f32)> = (0..verts.cards.len()).map(|i| (i, 1.0)).collect();
+        let (mesh, cards) = verts.mesh(&all);
+        let orders = card_orders(&mut models.meshes, &mesh, &cards, LEAF_ORDERS);
         let mat = leaf_materials.add(LeafMaterial {
             base: StandardMaterial {
                 base_color_texture: Some(image),
@@ -564,9 +638,164 @@ fn build(
             },
             extension: LeafCards { wind: WindParams { crown, ..wind } },
         });
-        parts.push(TreePart { mesh: orders[0].clone(), material: PartMaterial::Leaves(mat), aabb, leaf_orders: Some(Arc::new(orders)) });
+        leaf_base = Some((parts.len(), verts, crown, reach));
+        parts.push(TreePart { mesh: orders[0].clone(), material: PartMaterial::Leaves(mat), aabb, levels: Arc::from(vec![orders]) });
     }
-    (!parts.is_empty()).then_some(TreeVisual { parts, scale })
+    if parts.is_empty() {
+        return None;
+    }
+
+    // The crown the distance is taken to: the leaf cards' sphere, else the bark's box.
+    let (centre, radius) = match &leaf_base {
+        Some((_, _, crown, _)) => (crown.truncate(), crown.w),
+        None => {
+            let b = bounds(g.positions.iter().copied(), 0.0);
+            (Vec3::from(b.center), Vec3::from(b.half_extents).length())
+        }
+    };
+    let leaf_cards = leaf_base.as_ref().map_or(0, |l| l.1.cards.len());
+    let mut lod = TreeLod { errors: Vec::new(), triangles: vec![2 * leaf_cards + g.indices.len() / 3], centre, radius, made: Instant::now() };
+    if lod_built() {
+        let cards: Vec<tree_lod::Card> = leaf_base.as_ref().map_or_else(Vec::new, |l| l.1.cards.iter().map(|&(first, place)| tree_lod::Card { place, reach: l.1.reach(first) }).collect());
+        let (crown, pad) = leaf_base.as_ref().map_or((Vec4::ZERO, 0.0), |l| (l.2, l.3));
+        let positions: Vec<Vec3> = if bark_base.is_some() { g.positions.iter().map(|p| Vec3::from_array(*p)).collect() } else { Vec::new() };
+        let indices: &[u32] = if bark_base.is_some() { g.indices.as_slice() } else { Default::default() };
+        let mut bark_levels: Vec<Vec<Handle<Mesh>>> = bark_base.as_ref().map(|(i, _)| parts[*i].levels.to_vec()).unwrap_or_default();
+        let mut leaf_levels: Vec<Vec<Handle<Mesh>>> = leaf_base.as_ref().map(|(i, ..)| parts[*i].levels.to_vec()).unwrap_or_default();
+        for (k, l) in tree_lod::plan(&cards, crown, pad, &positions, indices).into_iter().enumerate() {
+            if let Some((_, base)) = &bark_base {
+                let h = match l.bark {
+                    Some(kept) => models.meshes.add(base.mesh(&kept)),
+                    // The same branches as the level before: its mesh.
+                    None => bark_levels[k][0].clone(),
+                };
+                bark_levels.push(vec![h]);
+            }
+            if let Some((_, verts, ..)) = &leaf_base {
+                let (mesh, kept) = verts.mesh(&l.cards);
+                leaf_levels.push(card_orders(&mut models.meshes, &mesh, &kept, if k + 1 < ORDERED_LEVELS { LEAF_ORDERS } else { 1 }));
+            }
+            lod.errors.push(l.error);
+            lod.triangles.push(l.triangles);
+        }
+        if let Some((i, _)) = bark_base {
+            parts[i].levels = Arc::from(bark_levels);
+        }
+        if let Some((i, ..)) = leaf_base {
+            parts[i].levels = Arc::from(leaf_levels);
+        }
+        if !lod.errors.is_empty() {
+            debug!("{}: {:?} triangles by level of detail, moving the picture {:?} units", rec.model, lod.triangles, lod.errors.iter().map(|e| e * scale).collect::<Vec<_>>());
+        }
+    }
+    Some(TreeVisual { parts, scale, lod: Arc::new(lod) })
+}
+
+/// How far out a leaf card reaches, in its `reach` (the largest corner offset along one of its
+/// axes), with its flutter (the leaf bounds in `build`).
+const LEAF_REACH: f32 = 1.7;
+
+/// Leaf cards' vertices as built (four a card), for the meshes of every level of detail.
+struct CardVertices {
+    pos: Vec<[f32; 3]>,
+    nor: Vec<[f32; 3]>,
+    uv: Vec<[f32; 2]>,
+    /// The corner's offset in the card's plane (UV_1, tree.wesl).
+    corner: Vec<[f32; 2]>,
+    colour: Option<Vec<[f32; 4]>>,
+    /// Each card's first vertex and place.
+    cards: Vec<(u32, Vec3)>,
+}
+
+impl CardVertices {
+    /// How far the farthest corner of the card from vertex `first` is from its place.
+    fn reach(&self, first: u32) -> f32 {
+        let f = first as usize;
+        self.corner.get(f..f + 4).map_or(0.0, |c| c.iter().map(|&k| Vec2::from_array(k).length()).fold(0.0, f32::max))
+    }
+
+    /// A mesh of the cards `keep` (indices into `cards`, each drawn wider by its factor), without
+    /// indices, and each of its cards' first vertex and place.
+    fn mesh(&self, keep: &[(usize, f32)]) -> (Mesh, Vec<(u32, Vec3)>) {
+        let n = 4 * keep.len();
+        let (mut pos, mut nor, mut uv, mut corner) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
+        let mut colour = Vec::with_capacity(if self.colour.is_some() { n } else { 0 });
+        let mut cards = Vec::with_capacity(keep.len());
+        for &(c, w) in keep {
+            let (first, place) = self.cards[c];
+            cards.push((pos.len() as u32, place));
+            for v in first as usize..first as usize + 4 {
+                pos.push(self.pos[v]);
+                nor.push(self.nor[v]);
+                uv.push(self.uv[v]);
+                corner.push([self.corner[v][0] * w, self.corner[v][1] * w]);
+                if let Some(all) = &self.colour {
+                    colour.push(all[v]);
+                }
+            }
+        }
+        let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::RENDER_WORLD);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nor);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, corner);
+        if self.colour.is_some() {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colour);
+        }
+        (mesh, cards)
+    }
+}
+
+/// The bark's vertices as built, for the meshes of its levels of detail.
+struct BarkVertices {
+    pos: Vec<[f32; 3]>,
+    nor: Vec<[f32; 3]>,
+    uv: Vec<[f32; 2]>,
+    colour: Option<Vec<[f32; 4]>>,
+}
+
+impl BarkVertices {
+    /// A mesh of the triangles `indices` with only the vertices they use, so a level with fewer
+    /// branches holds no copy of the others'.
+    fn mesh(&self, indices: &[u32]) -> Mesh {
+        let mut new_index = vec![u32::MAX; self.pos.len()];
+        let (mut pos, mut nor, mut uv, mut colour) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut kept = Vec::with_capacity(indices.len());
+        for &v in indices {
+            let Some(at) = new_index.get_mut(v as usize) else { continue };
+            if *at == u32::MAX {
+                *at = pos.len() as u32;
+                let v = v as usize;
+                pos.push(self.pos[v]);
+                nor.push(self.nor[v]);
+                uv.push(self.uv[v]);
+                if let Some(c) = &self.colour {
+                    colour.push(c[v]);
+                }
+            }
+            kept.push(*at);
+        }
+        let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::RENDER_WORLD);
+        if self.colour.is_some() {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colour);
+        }
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nor);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+        mesh.insert_indices(bevy::mesh::Indices::U32(kept));
+        mesh
+    }
+}
+
+/// The leaf mesh `mesh` (no indices yet) in the draw orders of the first `orders` headings.
+fn card_orders(meshes: &mut Assets<Mesh>, mesh: &Mesh, cards: &[(u32, Vec3)], orders: usize) -> Vec<Handle<Mesh>> {
+    (0..orders)
+        .map(|k| {
+            let mut m = mesh.clone();
+            m.insert_indices(bevy::mesh::Indices::U32(leaf_indices(cards, k)));
+            meshes.add(m)
+        })
+        .collect()
 }
 
 /// The sphere (centre, radius; the mesh's own units) holding every leaf card as the shadow
@@ -647,8 +876,10 @@ fn bounds(points: impl Iterator<Item = [f32; 3]>, pad: f32) -> Aabb {
 /// relative to the parent). Returns the number of parts.
 pub fn spawn(commands: &mut Commands, parent: Entity, v: &TreeVisual, rt: Mat4, extra: impl Bundle + Clone) -> usize {
     let t = Transform::from_matrix(rt * Mat4::from_scale(Vec3::splat(v.scale)));
-    for p in &v.parts {
-        let common = (Mesh3d(p.mesh.clone()), t, p.aabb, NoAutoAabb, extra.clone(), crate::shadow_rate::TreePart);
+    for (i, p) in v.parts.iter().enumerate() {
+        // Full detail, in the first draw order, until `pick_meshes` sees it.
+        let meshes = TreeMeshes { levels: p.levels.clone(), lod: v.lod.clone(), first: i == 0, level: 0, order: 0 };
+        let common = (Mesh3d(p.mesh.clone()), t, p.aabb, NoAutoAabb, extra.clone(), crate::shadow_rate::TreePart, meshes);
         match &p.material {
             PartMaterial::Bark(m) => {
                 commands.entity(parent).with_child((common, MeshMaterial3d(m.clone())));
@@ -660,16 +891,7 @@ pub fn spawn(commands: &mut Commands, parent: Entity, v: &TreeVisual, rt: Mat4, 
             // and the sun's shadow from other objects is taken outside the crown
             // (`NVF_CROWN_SHADOW`, tree.wesl).
             PartMaterial::Leaves(m) => {
-                let mut leaves = commands.entity(parent);
-                match &p.leaf_orders {
-                    Some(orders) => leaves.with_child((
-                        common,
-                        MeshMaterial3d(m.clone()),
-                        bevy::light::NotShadowReceiver,
-                        LeafOrder { meshes: orders.clone(), current: 0 },
-                    )),
-                    None => leaves.with_child((common, MeshMaterial3d(m.clone()), bevy::light::NotShadowReceiver)),
-                };
+                commands.entity(parent).with_child((common, MeshMaterial3d(m.clone()), bevy::light::NotShadowReceiver));
             }
         }
     }
@@ -714,6 +936,29 @@ mod tests {
         assert_eq!(super::leaf_heading(&tree, Vec3::new(0.0, -5.0, 0.0)), 4);
         assert_eq!(super::leaf_heading(&GlobalTransform::IDENTITY, Vec3::new(-3.0, 0.1, 0.0)), 4);
         assert_eq!(super::leaf_heading(&GlobalTransform::IDENTITY, Vec3::new(1.0, 1.0, 0.0)), 1);
+    }
+
+    /// A level's mesh holds the cards kept, each widened about its place, in its own vertices.
+    #[test]
+    fn a_level_mesh_widens_the_cards_kept() {
+        use bevy::mesh::VertexAttributeValues;
+        use bevy::prelude::*;
+        let card = |x: f32| [[x, 0.0, 1.0]; 4];
+        let corners = [[-1.0, 0.0], [1.0, 0.0], [1.0, 2.0], [-1.0, 2.0]];
+        let verts = super::CardVertices {
+            pos: [card(0.0), card(5.0)].concat(),
+            nor: vec![[0.0, 0.0, 1.0]; 8],
+            uv: vec![[0.0, 0.0]; 8],
+            corner: [corners, corners].concat(),
+            colour: None,
+            cards: vec![(0, Vec3::new(0.0, 0.0, 1.0)), (4, Vec3::new(5.0, 0.0, 1.0))],
+        };
+        assert!((verts.reach(4) - 5.0f32.sqrt()).abs() < 1e-6);
+        let (mesh, cards) = verts.mesh(&[(1, 2.0)]);
+        assert_eq!(cards, vec![(0, Vec3::new(5.0, 0.0, 1.0))]);
+        let Some(VertexAttributeValues::Float32x2(c)) = mesh.attribute(Mesh::ATTRIBUTE_UV_1) else { panic!("corners") };
+        assert_eq!(c, &vec![[-2.0, 0.0], [2.0, 0.0], [2.0, 4.0], [-2.0, 4.0]]);
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_none());
     }
 
     #[test]
