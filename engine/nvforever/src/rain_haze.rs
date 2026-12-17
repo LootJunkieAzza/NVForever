@@ -114,7 +114,8 @@ pub const CELL_SHARE_WITH_IMAGE: f32 = 0.6;
 /// 1 − T of the Cloud shadows image where its cover starts and where it is full [design].
 pub const COVER_FROM: f32 = 0.15;
 pub const COVER_TO: f32 = 0.6;
-/// Steps along the ray (rain_haze.wesl `STEPS`) [design].
+/// Steps along the ray (rain_haze.wesl `STEPS`; twice as many with little dither where no
+/// temporal resolve averages it) [design].
 #[cfg(test)]
 pub const STEPS: u32 = 8;
 /// The storm cells' lattice spacings (rain_haze.wesl), both dividing the gust field's period.

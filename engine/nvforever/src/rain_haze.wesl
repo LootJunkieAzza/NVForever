@@ -58,6 +58,10 @@ struct Rain {
 
 // Steps along the ray (rain_haze.rs STEPS).
 const STEPS: u32 = 8u;
+// Without a temporal resolve nothing averages the dither and it shows as a crosshatch on the sky:
+// more steps then, shifted by only this share of one.
+const STEPS_STILL: u32 = 16u;
+const DITHER_STILL: f32 = 0.25;
 // The storm cells' lattice spacings (game units; both divide the gust field's period).
 const CELL_LARGE: f32 = 16384.0;
 const CELL_SMALL: f32 = 8192.0;
@@ -189,15 +193,18 @@ fn rain_haze(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // Steps spaced evenly in log distance, shifted by the dither: each step's length is the
     // span it stands for in expectation over the dither.
     let span = log(t1 / t0);
-    let j = rain_dither(in.position.xy);
+    let still = rain.flash.w < 0.0;
+    let steps = select(STEPS, STEPS_STILL, still);
+    let d = rain_dither(in.position.xy);
+    let j = select(d, 0.5 + (d - 0.5) * DITHER_STILL, still);
     let fog_d = rain_to_space(rain.fog_colour.rgb);
     var trans = 1.0;
     var gathered = vec3<f32>(0.0);
     var flash_weight = 0.0;
     var cover_sum = vec2<f32>(0.0);
-    for (var i = 0u; i < STEPS; i++) {
-        let s = t0 * exp((f32(i) + j) / f32(STEPS) * span);
-        let ds = s * span / f32(STEPS);
+    for (var i = 0u; i < steps; i++) {
+        let s = t0 * exp((f32(i) + j) / f32(steps) * span);
+        let ds = s * span / f32(steps);
         let p = cam + dir * s;
         if p.y >= base {
             continue;
@@ -220,7 +227,7 @@ fn rain_haze(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
     var alpha = 1.0 - trans;
     if cover_view {
-        return vec4<f32>(cover_sum / f32(STEPS), alpha, 1.0);
+        return vec4<f32>(cover_sum / f32(steps), alpha, 1.0);
     }
     if alpha <= 1.0e-4 {
         return nothing;
