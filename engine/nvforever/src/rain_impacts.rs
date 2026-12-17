@@ -117,17 +117,17 @@ pub const STORM_RATE: f32 = 0.9;
 /// How much the gust at a place moves that share, either way [design].
 pub const GUST_SHARE: f32 = 0.5;
 /// Rings started in a period at most, about [design].
-pub const RING_CAP: f32 = 500.0;
+pub const RING_CAP: f32 = 1_600.0;
 /// Opacity in a shower and in a full storm, before the fades [design].
 pub const OPACITY_SHOWER: f32 = 0.7;
 pub const OPACITY_STORM: f32 = 0.95;
 /// A splash's size and a ring's largest radius (units), and the fewest pixels a part is drawn
-/// wide [design: some 10 cm of spray, rings of some 13 cm].
+/// wide [design: some 10 cm of spray, rings of some 11 cm].
 pub const SPLASH_SIZE: f32 = 7.0;
-pub const RING_SIZE: f32 = 9.0;
+pub const RING_SIZE: f32 = 8.0;
 pub const MIN_PIXELS: f32 = 1.2;
 /// A lightning flash's light on the spray, times its opacity [design].
-pub const FLASH_GAIN: f32 = 1.5;
+pub const FLASH_GAIN: f32 = 0.4;
 /// The sort distance: as if the impacts were this far away, behind the near streaks
 /// (rain_streaks.rs `SORT_DISTANCE`) [design].
 pub const SORT_DISTANCE: f32 = 800.0;
@@ -745,7 +745,7 @@ mod tests {
         }
     }
 
-    /// The budget: about 3,000 slots, at most some 800 splashes and 500 rings live at once, the
+    /// The budget: about 3,000 slots, at most some 1,300 splashes or 1,600 rings live at once, the
     /// shares within 0..1 and rising with the rain and the storm.
     #[test]
     fn the_counts_are_capped() {

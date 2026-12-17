@@ -163,7 +163,8 @@ path.
   arrives as heavier rain. The field alone: the clouds' image is only on the GPU.
 - **Drops around the camera** (`rain_streaks.rs`): wherever rain falls, up to 20,000 drops
   drawn from the vertex index alone in a box that wraps about the camera. A drop's streak is as long
-  as it falls in 13 ms, about 14 units in a storm, so it reads as a drop and not a line. It has
+  as it falls in 6.5 ms, about 7 units in a storm, some ten times its width, so it reads as a drop
+  and not a line. Lightning lights the drops with the scene and not white against it. It has
   round ends (seen along its fall it is a spot), its own size, length, opacity and one of three
   brightnesses along the streak, and across it a dark side, a light side and a highlight, as a drop
   shows the scene small and upside down. Where a streak is too thin on the screen for that it takes
@@ -181,7 +182,8 @@ path.
   again in 4 x 4 parts, so a rim is right to about 16 units; a few probes in every other square find
   an awning that runs between the centres. The grid is kept up while the ground is wet, too. The rain shaders read it as one small
   texture and test along the drop's slanted path, so wind drives rain in under an eave and a camera
-  under a roof still sees the rain outside. Where a square is not known yet, drops are drawn and no
+  under a roof still sees the rain outside. The path goes in steps of 16 units for some 390 units
+  across, then in longer ones to some 1,280 for high roofs, where a narrow one can be missed. Where a square is not known yet, drops are drawn and no
   splash is. One height a place: what lies between a bridge and the road under it is only known to
   be covered.
 - **Impacts** (`rain_impacts.rs`): no drop is followed to the ground. 2,916 slots on a lattice fixed
@@ -195,6 +197,7 @@ path.
   and lays puddles with rain rings on nearly flat open ground. Bright pixels are left alone. First
   stage: it knows no materials, so metal and cloth darken as soil does, and puddles follow noise
   rather than hollows in the ground.
+
 ## 5. Coupling to be careful with
 
 Local disturbances (explosions, actors) are no part of this wind and cannot steer clouds.

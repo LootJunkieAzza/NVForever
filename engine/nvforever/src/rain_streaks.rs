@@ -103,13 +103,14 @@ pub const OPACITY_SHOWER: f32 = 0.65;
 pub const OPACITY_STORM: f32 = 0.88;
 /// A middling drop's width (units; the shader's drops run from about half to twice it) and the
 /// fewest pixels one is drawn wide; a narrower one is widened and made fainter alike [design:
-/// about 7 mm, twice a large real drop's, or none could be told from a line].
-pub const WIDTH: f32 = 0.6;
+/// about 11 mm, some three times a large real drop's, or none could be told from a line].
+pub const WIDTH: f32 = 0.8;
 pub const MIN_PIXELS: f32 = 1.1;
-/// How long a streak is: the way its drop falls in this many seconds [design: about a frame at
-/// 60 a second, some 14 units at a storm's speed, so a drop reads as a falling drop and one
-/// frame's streak nearly meets the next's; 0.06 before, whose streaks read as white lines].
-pub const EXPOSURE: f32 = 0.013;
+/// How long a streak is: the way its drop falls in this many seconds [design: half
+/// a frame at 60 a second, some 7 units at a storm's speed, so a drop is seen as a drop on its way
+/// and not as a line; 0.06 at first, whose streaks read as white lines, and 0.013 still did near
+/// by].
+pub const EXPOSURE: f32 = 0.0065;
 /// The fall speed's rise in a full storm [design: heavier drops and downdrafts].
 pub const STORM_FALL_GAIN: f32 = 0.3;
 /// The three layers' speeds (times the fall) [design: no single sheet of drops].
@@ -125,8 +126,9 @@ pub const CURTAIN_FROM: f32 = 0.3;
 pub const CURTAIN_TO: f32 = 0.7;
 #[cfg(test)]
 pub const CURTAIN_FLOOR: f32 = 0.35;
-/// A lightning flash's light on the streaks, times their opacity [design].
-pub const FLASH_GAIN: f32 = 2.0;
+/// A lightning flash's light on the streaks, times their opacity [design: lit with the scene, not
+/// white against it].
+pub const FLASH_GAIN: f32 = 0.4;
 /// The sort distance: as if the streaks were this far away [design].
 pub const SORT_DISTANCE: f32 = 600.0;
 /// A change of the count worth a log line: a fifth, and at least this many [design].
@@ -746,12 +748,12 @@ mod tests {
         assert_eq!(fall_turns(f64::NAN, 0.0), (0.0, 0.0));
     }
 
-    /// The streak is a drop's, not a line: in a full storm some tens of times as long as wide.
+    /// The streak is a drop's, not a line: in a full storm some ten times as long as wide.
     #[test]
     fn a_drop_is_short() {
         let length = EXPOSURE * storm_fall_speed(crate::rain_haze::RAIN_FALL_SPEED, 1.0);
-        assert!((8.0..30.0).contains(&length), "{length} units");
-        assert!(length / WIDTH < 50.0);
+        assert!((5.0..10.0).contains(&length), "{length} units");
+        assert!(length / WIDTH < 12.0);
     }
 
     #[test]

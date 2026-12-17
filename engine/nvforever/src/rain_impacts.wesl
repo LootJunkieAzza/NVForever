@@ -100,11 +100,11 @@ const DROPLET_SHARE: f32 = 0.8;
 const RING_SHARE: f32 = 0.7;
 const INNER_SHARE: f32 = 0.4;
 // A ring's line (units) [design].
-const RING_LINE: f32 = 0.7;
+const RING_LINE: f32 = 0.45;
 // The splashes' lift over the fog colour in its blend space, and the rings' [design: the streaks'
 // TINT is 1.9].
 const TINT: f32 = 2.3;
-const TINT_RING: f32 = 1.8;
+const TINT_RING: f32 = 2.6;
 // A distance past the gust field's ripples: the rate takes its bands alone.
 const NO_RIPPLES: f32 = 1.0e9;
 const DISPLAY_GAMMA: f32 = 2.2;

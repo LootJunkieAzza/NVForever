@@ -74,7 +74,7 @@ const NEAR_SHARE: f32 = 0.55;
 // The falls are counted within this (rain_streaks.rs TURNS), a half box's within twice it.
 const TURNS: f32 = 65536.0;
 // How wide the far end of a streak is against the drop's [design].
-const TAIL_WIDTH: f32 = 0.6;
+const TAIL_WIDTH: f32 = 0.4;
 // How much a streak's length and opacity vary between drops [design].
 const LENGTH_SPREAD: f32 = 0.4;
 const OPACITY_SPREAD: f32 = 0.5;
