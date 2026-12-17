@@ -31,6 +31,9 @@
 //! place of the weather's wind for what this module drives; `NVF_WIND_FIELD=0` draws the plants'
 //! waves and the clouds' clock as they were before it, to compare.
 
+// What only the rain reads comes into use with it (the next stage).
+#![cfg_attr(not(test), allow(dead_code))]
+
 use bevy::asset::{load_internal_asset, uuid_handle};
 use bevy::math::DVec2;
 use bevy::prelude::*;
@@ -679,7 +682,7 @@ mod tests {
         queue.submit([encoder.finish()]);
         read.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("mapped"));
         device.poll(wgpu::PollType::wait_indefinitely()).expect("the work finishes");
-        let data = read.slice(..).get_mapped_range();
+        let data = read.slice(..).get_mapped_range().expect("mapped");
         for (p, g) in places.iter().zip(data.chunks_exact(4)) {
             let gpu = f32::from_le_bytes([g[0], g[1], g[2], g[3]]);
             let cpu = gust(Vec2::new(p[0], p[1]), segment.drift_at(p[2]), segment.wind.w, p[3]);
