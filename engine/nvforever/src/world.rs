@@ -2388,7 +2388,8 @@ type OtherCameraQuery<'w, 's> = Query<
     'w,
     's,
     (&'static Camera, Option<&'static Name>),
-    (With<Camera3d>, Without<crate::fly::FlyCam>, Without<crate::reflection::ReflectionCamera>, Without<crate::scene_cube::SceneCubeCamera>),
+    (With<Camera3d>, Without<crate::fly::FlyCam>, Without<crate::reflection::ReflectionCamera>, Without<crate::scene_cube::SceneCubeCamera>,
+        Without<crate::pipeline_prewarm::WarmPrewarmView>),
 >;
 
 /// Log that streaming keeps running while a menu's or a scope's own 3D camera is active
@@ -5001,7 +5002,7 @@ mod blend_census_tests {
 }
 
 #[cfg(test)]
-mod late_mesh_tests {
+pub(crate) mod late_mesh_tests {
     use super::*;
 
     #[test]
@@ -5086,7 +5087,7 @@ mod late_mesh_tests {
         loading_gate_with(streamer, loading, gate, wait, time, late, prewarm, models, drain, fallback_drain, last_busy, true);
     }
 
-    fn test_streamer(settled: bool) -> Streamer {
+    pub(crate) fn test_streamer(settled: bool) -> Streamer {
         Streamer {
             radius: 1,
             loaded: HashMap::new(),

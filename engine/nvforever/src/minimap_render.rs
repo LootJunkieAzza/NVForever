@@ -46,7 +46,7 @@ const MAX_SIZE: u32 = 2048;
 const DEPTH: f32 = 20000.0;
 
 #[derive(Component)]
-struct MinimapCamera;
+pub(crate) struct MinimapCamera;
 
 #[derive(Resource)]
 struct MinimapImage {
@@ -176,6 +176,8 @@ fn camera_for(r: &Request) -> (Transform, OrthographicProjection) {
 
 pub struct MinimapRenderPlugin;
 
+pub(crate) const MAP_FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
+
 impl Plugin for MinimapRenderPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, setup).add_systems(
@@ -188,12 +190,12 @@ impl Plugin for MinimapRenderPlugin {
     }
 }
 
-fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, data: Option<Res<nvf_assets::GameData>>) {
+pub(crate) fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, data: Option<Res<nvf_assets::GameData>>) {
     let size = resolve_texture_size(data.as_deref());
     let mut image = Image::new_uninit(
         Extent3d { width: size, height: size, depth_or_array_layers: 1 },
         TextureDimension::D2,
-        TextureFormat::Rgba8UnormSrgb,
+        MAP_FORMAT,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     );
     image.texture_descriptor.usage |= TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST | TextureUsages::RENDER_ATTACHMENT;

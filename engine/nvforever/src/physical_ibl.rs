@@ -1508,7 +1508,7 @@ fn update_physical_ibl(
             Has<FlyCam>,
             Option<&nvf_assets::reflection_cube::ReflectionCube>,
         ),
-        (With<Camera3d>, Or<(With<FlyCam>, With<ReflectionCamera>, With<LensCamera>)>),
+        (With<Camera3d>, Or<(With<FlyCam>, With<ReflectionCamera>, With<crate::pipeline_prewarm::WarmMirror>, With<LensCamera>)>),
     >,
 ) {
     let daylight = emittance.as_deref().map_or(0.0, |e| e.weather_daylight_luma);
@@ -1858,6 +1858,7 @@ mod tests {
         world.insert_resource(Assets::<Image>::default());
         world.insert_resource(PhysicalIblState::default());
         let cam = world.spawn((Camera3d::default(), ReflectionCamera)).id();
+        let warm = world.spawn((Camera3d::default(), crate::pipeline_prewarm::WarmMirror)).id();
 
         let mut schedule = Schedule::default();
         schedule.add_systems(update_physical_ibl);
@@ -1867,6 +1868,9 @@ mod tests {
         let first_spec = world.resource::<PhysicalIblState>().specular.as_ref().unwrap().id();
         assert_eq!(world.resource::<PhysicalIblState>().sent, 0);
         assert_eq!(world.resource::<Assets<Image>>().len(), 2);
+        let late = world.get::<EnvironmentMapLight>(warm).expect("warm mirror receives the first sky upload");
+        assert_eq!(late.diffuse_map.id(), first_diff);
+        assert_eq!(late.specular_map.id(), first_spec);
         let env = world.entity(cam).get::<EnvironmentMapLight>().unwrap();
         assert_eq!(env.diffuse_map.id(), first_diff);
         assert_eq!(env.specular_map.id(), first_spec);

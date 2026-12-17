@@ -37,6 +37,81 @@
 
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::prelude::*;
+use bevy::camera::{Hdr, RenderTarget, visibility::RenderLayers};
+use bevy::core_pipeline::{prepass::DepthPrepass, tonemapping::Tonemapping};
+use bevy::render::render_resource::TextureFormat;
+
+// Water and projected materials sample linear RGB. The map goes straight to RuntimeImages:
+// moving its tone curve after transparent/additive blending changes the picture.
+pub(crate) const LINEAR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+use crate::minimap_render::MAP_FORMAT;
+
+pub(crate) fn linear_view() -> impl Bundle {
+    (Hdr, Tonemapping::Linear, Msaa::Off)
+}
+
+#[derive(Component)]
+pub(crate) struct WarmMirror;
+
+#[derive(Component)]
+pub(crate) struct WarmPrewarmView;
+
+// [design] Disposable views keep published images and the mirror visibility hysteresis
+// untouched. No water layer (or water feedback), shadow cascades or live camera tags.
+// Keep the mirror's reversed winding and depth pass. Giving its outdoor sun and cloud
+// bindings to a scope would also change the lighting of projected monitors.
+fn warm_views(world: &mut World) {
+    use crate::sun_visibility::SunVisibilityView;
+    // Range culling still runs for NoFrustumCulling meshes. These views spawn after
+    // propagation, so supply the player's global pose on their very first frame.
+    let Ok((&tf, &gtf)) = world.query_filtered::<(&Transform, &GlobalTransform), With<crate::fly::FlyCam>>().single(world) else {
+        return;
+    };
+    let mut ids = Vec::new();
+    for (map, mirror, order) in [(true, false, -103), (false, true, -102), (false, false, -101)] {
+        let source = if map {
+            world.query_filtered::<Entity, With<crate::minimap_render::MinimapCamera>>().iter(world).next()
+        } else {
+            world.query_filtered::<Entity, With<crate::reflection::ReflectionCamera>>().iter(world).next()
+        };
+        let Some(source) = source else { continue };
+        if (map || mirror) && world.get::<Camera>(source).is_some_and(|c| c.is_active) {
+            continue;
+        }
+        let sun = mirror && world.get::<SunVisibilityView>(source).is_some();
+        let environment = world.get::<bevy::light::EnvironmentMapLight>(source).filter(|_| mirror).cloned();
+        let layers = world.get::<RenderLayers>(source).cloned().unwrap_or_default();
+        let format = if map { MAP_FORMAT } else { LINEAR_FORMAT };
+        let image = world.resource_mut::<Assets<Image>>().add(Image::new_target_texture(8, 8, format, None));
+        let mut view = world.spawn((
+            Camera3d::default(),
+            WarmPrewarmView,
+            crate::place_layers::SlotAware,
+            tf,
+            gtf,
+            Camera { order, invert_culling: mirror, ..default() },
+            RenderTarget::Image(image.into()),
+            bevy::light::cascade::NoDirectionalLightCascades,
+            layers,
+        ));
+        if map {
+            view.insert((Msaa::Off, Projection::Orthographic(OrthographicProjection::default_3d())));
+        } else {
+            view.insert((linear_view(), crate::sky::initial_fog()));
+            if mirror {
+                view.insert((DepthPrepass, WarmMirror));
+                if let Some(environment) = environment {
+                    view.insert(environment);
+                }
+            }
+            if sun {
+                view.insert(SunVisibilityView);
+            }
+        }
+        ids.push(view.id());
+    }
+    world.resource_mut::<PrewarmState>().views = ids;
+}
 use nvf_play::loading::Loading;
 use std::collections::HashSet;
 
@@ -70,6 +145,12 @@ impl Plugin for PipelinePrewarmPlugin {
             PostUpdate,
             screen_up
                 .pipe(prewarm)
+                .after(crate::sun_visibility::mark_targets)
+                .after(crate::place_layers::follow)
+                .after(bevy::transform::TransformSystems::Propagate)
+                .before(bevy::camera::CameraUpdateSystems)
+                .before(bevy::camera::visibility::VisibilitySystems::UpdateFrusta)
+                .before(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades)
                 .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
         );
     }
@@ -77,6 +158,8 @@ impl Plugin for PipelinePrewarmPlugin {
 
 #[derive(Resource, Default)]
 struct PrewarmState {
+    views: Vec<Entity>,
+    frames: usize,
     /// Meshes marked under the screen now up.
     marked: usize,
     /// The screen now up settled once and its marks came off: none again until it is down.
@@ -104,6 +187,7 @@ fn screen_up(loading: Option<Res<Loading>>, staged: Option<Res<nvf_play::seamles
 /// draw everything unculled once more [observed 2026-11-20: without this, the marks came
 /// off and went back on one frame apart at the `GSDocMitchellHouse` start of smoke's
 /// pipeline-cache scenarios, two "pipeline prewarm" lines 12 ms apart].
+#[allow(clippy::too_many_arguments)]
 fn prewarm(
     In((screen, settling)): In<(bool, bool)>,
     commands: Commands,
@@ -112,6 +196,7 @@ fn prewarm(
     unmarked: Query<Entity, (With<Mesh3d>, Without<NoFrustumCulling>)>,
     marked: Query<Entity, With<Prewarmed>>,
     gate: Option<Res<crate::pipeline_gate::PipelineGate>>,
+    streamer: Option<Res<crate::world::Streamer>>,
 ) {
     prewarm_with_mode(
         (screen, settling),
@@ -121,6 +206,7 @@ fn prewarm(
         unmarked,
         marked,
         gate,
+        streamer,
         cfg!(target_os = "android"),
     );
 }
@@ -134,10 +220,12 @@ fn prewarm_with_mode(
     unmarked: Query<Entity, (With<Mesh3d>, Without<NoFrustumCulling>)>,
     marked: Query<Entity, With<Prewarmed>>,
     gate: Option<Res<crate::pipeline_gate::PipelineGate>>,
+    streamer: Option<Res<crate::world::Streamer>>,
     is_android: bool,
 ) {
     if !screen {
         state.released = false;
+        state.frames = 0;
         state.android_visited.clear();
         state.android_active = 0;
     }
@@ -200,7 +288,20 @@ fn prewarm_with_mode(
             commands.entity(e).try_insert((NoFrustumCulling, Prewarmed));
             state.marked += 1;
         }
-    } else if state.marked > 0 {
+    }
+    // [design] Allow image upload and extraction, then retire even on a long load.
+    let ready = streamer.as_deref().is_none_or(|s| s.settled);
+    if screen && !state.released && ready && state.marked > 0 && state.frames < 4 {
+        if state.views.is_empty() {
+            commands.queue(warm_views);
+        }
+        state.frames += 1;
+    } else if !state.views.is_empty() {
+        for view in state.views.drain(..) {
+            commands.entity(view).try_despawn();
+        }
+    }
+    if (!screen || state.released) && state.marked > 0 {
         for e in &marked {
             commands.entity(e).try_remove::<(NoFrustumCulling, Prewarmed)>();
         }
@@ -214,7 +315,7 @@ fn prewarm_with_mode(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -242,6 +343,117 @@ mod tests {
 
     #[derive(Resource)]
     struct Screen(bool, bool);
+
+    pub(crate) fn key(world: &World, entity: Entity) -> (TextureFormat, bevy::pbr::MeshPipelineViewLayoutKey, bevy::pbr::MeshPipelineKey) {
+        use bevy::pbr::{MeshPipelineKey as Key, MeshPipelineViewLayoutKey as Layout};
+        let view = world.entity(entity);
+        let RenderTarget::Image(target) = view.get::<RenderTarget>().unwrap() else { panic!() };
+        let format = world.resource::<Assets<Image>>().get(&target.handle).unwrap().texture_descriptor.format;
+        let mut key = Key::from_target_format(format) | Key::from_msaa_samples(view.get::<Msaa>().unwrap().samples());
+        if view.contains::<Hdr>() {
+            assert_eq!(view.get::<Tonemapping>(), Some(&Tonemapping::Linear));
+            assert_eq!(format, TextureFormat::Rgba16Float);
+        } else {
+            assert_eq!(format, TextureFormat::Rgba8UnormSrgb);
+            assert!(view.get::<Tonemapping>().unwrap().is_enabled());
+            key |= Key::TONEMAP_IN_SHADER;
+        }
+        if view.contains::<bevy::pbr::DistanceFog>() {
+            key |= Key::DISTANCE_FOG;
+        }
+        if view.contains::<DepthPrepass>() {
+            key |= Key::DEPTH_PREPASS;
+        }
+        if view.contains::<crate::sun_visibility::SunVisibilityView>() {
+            // Exercise the volume-enabled outdoor row.
+            key |= Key::NVF_SUN_VISIBILITY | Key::NVF_CLOUD_VOLUME_VISIBILITY;
+        }
+        if view.contains::<bevy::light::EnvironmentMapLight>() {
+            key |= Key::ENVIRONMENT_MAP;
+        }
+        let mut projection = match view.get::<Projection>().unwrap() {
+            Projection::Perspective(_) => Key::VIEW_PROJECTION_PERSPECTIVE,
+            Projection::Orthographic(_) => Key::VIEW_PROJECTION_ORTHOGRAPHIC,
+            Projection::Custom(_) => Key::VIEW_PROJECTION_NONSTANDARD,
+        };
+        if view.get::<Camera>().unwrap().invert_culling {
+            projection |= Key::INVERT_CULLING;
+        }
+        key |= projection;
+        (key.target_format(), Layout::from(key), projection)
+    }
+
+    #[test]
+    fn secondary_views_match_live_layouts_and_leave_cached_targets_alone() {
+        use bevy::pbr::{MeshPipelineKey as Key, MeshPipelineViewLayoutKey as Layout};
+        let mut app = test_app();
+        app.register_required_components::<Camera3d, Tonemapping>()
+            .init_resource::<Assets<Image>>()
+            .add_systems(Startup, (crate::minimap_render::setup, crate::reflection::setup_reflection));
+        app.world_mut().spawn(Mesh3d::default());
+        app.update();
+        let w = app.world_mut();
+        let map = w.query_filtered::<Entity, With<crate::minimap_render::MinimapCamera>>().single(w).unwrap();
+        let mirror = w.query_filtered::<Entity, With<crate::reflection::ReflectionCamera>>().single(w).unwrap();
+        let tf = Transform::from_xyz(5000.0, 30.0, -9000.0);
+        let gtf = GlobalTransform::from_xyz(5100.0, 40.0, -9100.0);
+        w.spawn((crate::fly::FlyCam { yaw: 0.0, pitch: 0.0, speed: 1.0 }, tf, gtf));
+        let env = bevy::light::EnvironmentMapLight { intensity: 42.0, ..default() };
+        w.entity_mut(mirror).insert((crate::sun_visibility::SunVisibilityView, env));
+        let handle = |w: &World, e| {
+            let RenderTarget::Image(t) = w.get::<RenderTarget>(e).unwrap() else { panic!() };
+            t.handle.clone()
+        };
+        let cached = [map, mirror].map(|e| handle(w, e));
+        assert!(w.resource::<PrewarmState>().views.is_empty());
+        app.insert_resource(Screen(true, false));
+        app.insert_resource(crate::world::late_mesh_tests::test_streamer(false));
+        for _ in 0..6 {
+            app.update();
+            let state = app.world().resource::<PrewarmState>();
+            assert!(state.marked > 0 && state.views.is_empty());
+            assert_eq!(state.frames, 0);
+        }
+        app.world_mut().resource_mut::<crate::world::Streamer>().settled = true;
+        app.update();
+        let w = app.world();
+        let views = w.resource::<PrewarmState>().views.clone();
+        assert_eq!(views.len(), 3);
+        let base = Layout::from(Key::from_msaa_samples(1));
+        assert_eq!(key(w, map), (MAP_FORMAT, base | Layout::TONEMAP_IN_SHADER, Key::VIEW_PROJECTION_ORTHOGRAPHIC));
+        assert_eq!(key(w, mirror), (LINEAR_FORMAT, base | Layout::DISTANCE_FOG | Layout::DEPTH_PREPASS
+            | Layout::NVF_SUN_VISIBILITY | Layout::NVF_CLOUD_VOLUME | Layout::ENVIRONMENT_MAP, Key::VIEW_PROJECTION_PERSPECTIVE | Key::INVERT_CULLING));
+        assert_eq!(w.get::<bevy::light::EnvironmentMapLight>(views[1]).unwrap().intensity, 42.0);
+        assert_eq!(key(w, views[0]), key(w, map));
+        assert_eq!(key(w, views[1]), key(w, mirror));
+        assert_eq!(key(w, views[2]), (LINEAR_FORMAT, base | Layout::DISTANCE_FOG, Key::VIEW_PROJECTION_PERSPECTIVE));
+        for &e in &views {
+            assert_eq!(w.get::<Transform>(e), Some(&tf));
+            assert_eq!(w.get::<GlobalTransform>(e), Some(&gtf));
+            assert!(w.entity(e).contains::<crate::place_layers::SlotAware>());
+            assert!(w.entity(e).contains::<WarmPrewarmView>());
+            assert!(!cached.contains(&handle(w, e)));
+            assert!(w.get::<Camera>(e).unwrap().is_active);
+        }
+        app.insert_resource(Screen(true, true));
+        app.update();
+        assert!(views.iter().all(|&e| app.world().get_entity(e).is_err()));
+        for duration in [1, 5] {
+            app.insert_resource(Screen(false, false));
+            app.update();
+            app.insert_resource(Screen(true, false));
+            for _ in 0..duration {
+                app.update();
+            }
+            assert_eq!(app.world().resource::<PrewarmState>().views.is_empty(), duration == 5);
+        }
+        app.insert_resource(Screen(false, false));
+        app.update();
+        assert_eq!([map, mirror].map(|e| handle(app.world(), e)), cached);
+        for e in [map, mirror] {
+            assert!(!app.world().get::<Camera>(e).unwrap().is_active);
+        }
+    }
 
     fn test_app() -> App {
         let mut app = App::new();
@@ -319,7 +531,7 @@ mod tests {
                  unmarked: Query<Entity, (With<Mesh3d>, Without<NoFrustumCulling>)>,
                  marked: Query<Entity, With<Prewarmed>>,
                  gate: Option<Res<crate::pipeline_gate::PipelineGate>>| {
-                    prewarm_with_mode((s.0, s.1), commands, state, pending, unmarked, marked, gate, true);
+                    prewarm_with_mode((s.0, s.1), commands, state, pending, unmarked, marked, gate, None, true);
                 },
             );
 

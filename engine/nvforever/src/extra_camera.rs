@@ -10,12 +10,11 @@
 use crate::nif_mirror::{rig_names, root_of_cached, MirrorSystems, RenamedNifNode, RigNames, Rigs, VisualRootCache, Visuals};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::{RenderLayers, VisibilitySystems};
-use bevy::camera::{CameraUpdateSystems, Hdr, ImageRenderTarget, RenderTarget};
-use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::camera::{CameraUpdateSystems, ImageRenderTarget, RenderTarget};
 use bevy::light::SimulationLightSystems;
 use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureUsages};
 use fnv_game::nif_blocks::ModelView;
 use fnv_game::nvse_jip14::{ExtraCameraTarget, EXTRA_CAMERA_MAX};
 use fnv_sim::FormId;
@@ -190,7 +189,7 @@ fn target_image(images: &mut Assets<Image>, px: u32) -> Handle<Image> {
     let mut image = Image::new_uninit(
         Extent3d { width: px, height: px, depth_or_array_layers: 1 },
         TextureDimension::D2,
-        TextureFormat::Rgba16Float,
+        crate::pipeline_prewarm::LINEAR_FORMAT,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     );
     image.texture_descriptor.usage |= TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST | TextureUsages::RENDER_ATTACHMENT;
@@ -764,9 +763,7 @@ fn sync_game_with_cache(
                     Camera3d::default(),
                     Camera { order, is_active: true, ..default() },
                     RenderTarget::Image(ImageRenderTarget::from(img.clone())),
-                    Hdr,
-                    Tonemapping::Linear,
-                    Msaa::Off,
+                    crate::pipeline_prewarm::linear_view(),
                     Projection::Perspective(PerspectiveProjection {
                         fov: fov_rad,
                         near: 5.0,
@@ -1100,7 +1097,12 @@ mod tests {
         let img_asset = app.world().resource::<Assets<Image>>().get(&img_256).expect("256 image");
         assert_eq!(img_asset.texture_descriptor.size.width, 256);
         assert_eq!(img_asset.texture_descriptor.size.height, 256);
-        assert_eq!(img_asset.texture_descriptor.format, TextureFormat::Rgba16Float);
+        assert_eq!(img_asset.texture_descriptor.format, bevy::render::render_resource::TextureFormat::Rgba16Float);
+
+        let (_, layout, projection) = crate::pipeline_prewarm::tests::key(app.world(), cam_e);
+        assert_eq!(projection, bevy::pbr::MeshPipelineKey::VIEW_PROJECTION_PERSPECTIVE);
+        let base = bevy::pbr::MeshPipelineKey::from_msaa_samples(1);
+        assert_eq!(layout, bevy::pbr::MeshPipelineViewLayoutKey::from(base | bevy::pbr::MeshPipelineKey::DISTANCE_FOG));
 
         // Target geometry material cloned and bound to the render target image.
         let lens_mat_handle = app.world().get::<MeshMaterial3d<NifMaterial>>(lens).unwrap().0.clone();

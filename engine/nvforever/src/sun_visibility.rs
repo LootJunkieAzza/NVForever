@@ -72,6 +72,7 @@ use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 use bevy::shader::Shader;
 
 use crate::fly::FlyCam;
+use crate::pipeline_prewarm::WarmMirror;
 use crate::reflection::ReflectionCamera;
 use crate::scope_view::LensCamera;
 use crate::sky::{SkyState, Sun};
@@ -762,9 +763,9 @@ pub(crate) fn marking_needed(vis: Res<SunVisibility>, air: Option<Res<crate::med
     vis.active() || air.is_some_and(|a| a.0) || !marked.is_empty()
 }
 
-type ViewCandidate = (Entity, Has<SunVisibilityView>, Has<FlyCam>, Has<ReflectionCamera>, Has<LensCamera>);
+type ViewCandidate = (Entity, Has<SunVisibilityView>, Has<FlyCam>, Has<ReflectionCamera>, Has<WarmMirror>, Has<LensCamera>);
 /// The world cameras and the views still marked.
-type ViewFilter = Or<(With<FlyCam>, With<ReflectionCamera>, With<LensCamera>, With<SunVisibilityView>)>;
+type ViewFilter = Or<(With<FlyCam>, With<ReflectionCamera>, With<WarmMirror>, With<LensCamera>, With<SunVisibilityView>)>;
 /// The sun light and the lights still marked.
 type LightCandidate = (Entity, Has<Sun>, Has<OutdoorSunLight>);
 type LightFilter = Or<(With<Sun>, With<OutdoorSunLight>)>;
@@ -791,8 +792,8 @@ pub(crate) fn mark_targets(
             commands.entity(e).try_remove::<OutdoorSunLight>();
         }
     }
-    for (e, marked, fly, reflection, lens) in &views {
-        let want = active && (fly || reflection || lens);
+    for (e, marked, fly, reflection, warm, lens) in &views {
+        let want = active && (fly || reflection || warm || lens);
         if want && !marked {
             commands.entity(e).try_insert(SunVisibilityView);
         } else if !want && marked {
@@ -1829,9 +1830,13 @@ pub(crate) mod tests {
         // counted with the others.
         assert!(fullest_view_key().contains(MeshPipelineViewLayoutKey::ENVIRONMENT_MAP) && !fullest_view_key().contains(MeshPipelineViewLayoutKey::TONEMAP_IN_SHADER));
         assert!(include_str!("graphics.rs").contains("if temporal || g.volumetric_clouds"), "the row keeps the main view HDR");
-        for (camera, source) in [("the mirror's", include_str!("reflection.rs")), ("the lens's", include_str!("scope_view.rs"))] {
-            assert!(source.contains("Hdr,"), "{camera} camera is HDR");
-        }
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>().add_systems(Startup, crate::reflection::setup_reflection);
+        app.update();
+        let world = app.world_mut();
+        let mirror = world.query_filtered::<Entity, With<ReflectionCamera>>().single(world).unwrap();
+        assert!(world.entity(mirror).contains::<bevy::camera::Hdr>(), "the mirror's camera is HDR");
+        assert!(include_str!("scope_view.rs").contains("Hdr,"), "the lens's camera is HDR");
         assert!(!CloudVolumeRoom::new(u32::MAX - 1, u32::MAX, 1, true).fits, "saturating, no overflow");
         let room = CloudVolumeRoom::new(23, 12, 12, false);
         assert_eq!(room.needed(), 24);

@@ -58,8 +58,7 @@ use crate::water::{DistantWater, WaterCache, WaterMaterial};
 use crate::world::{bevy_to_game, Streamer, WorldData};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::{RenderLayers, VisibilitySystems};
-use bevy::camera::{Hdr, RenderTarget};
-use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::camera::{RenderTarget};
 use bevy::light::SimulationLightSystems;
 use bevy::math::reflection_matrix;
 use bevy::pbr::DistanceFog;
@@ -70,7 +69,7 @@ use bevy::render::gpu_readback::Readback;
 #[cfg(any(target_os = "android", test))]
 use bevy::render::gpu_readback::ReadbackOnce;
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureUsages};
 use bevy::render::renderer::RenderQueue;
 use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
@@ -189,14 +188,14 @@ fn texture_size(window: &Window) -> Extent3d {
     }
 }
 
-fn setup_reflection(mut commands: Commands, mut images: ResMut<Assets<Image>>, window: Query<&Window, With<PrimaryWindow>>) {
+pub(crate) fn setup_reflection(mut commands: Commands, mut images: ResMut<Assets<Image>>, window: Query<&Window, With<PrimaryWindow>>) {
     let size = window.single().map(texture_size).unwrap_or(Extent3d { width: 640, height: 400, depth_or_array_layers: 1 });
     // Linear HDR, not tonemapped: the water shader mixes it with lit colours and
     // tonemaps the result.
     let mut image = Image::new_uninit(
         size,
         TextureDimension::D2,
-        TextureFormat::Rgba16Float,
+        crate::pipeline_prewarm::LINEAR_FORMAT,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     );
     image.texture_descriptor.usage |= TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST | TextureUsages::RENDER_ATTACHMENT;
@@ -207,9 +206,7 @@ fn setup_reflection(mut commands: Commands, mut images: ResMut<Assets<Image>>, w
         Camera3d::default(),
         Camera { order: -1, invert_culling: true, is_active: false, ..default() },
         RenderTarget::Image(image.clone().into()),
-        Hdr,
-        Tonemapping::Linear,
-        Msaa::Off,
+        crate::pipeline_prewarm::linear_view(),
         // Depth prepass eliminates PBR fragment overdraw behind terrain/buildings
         // in the planar water mirror [design].
         bevy::core_pipeline::prepass::DepthPrepass,
@@ -1597,7 +1594,7 @@ mod tests {
         let image = app.world_mut().resource_mut::<Assets<Image>>().add(Image::new_uninit(
             size,
             TextureDimension::D2,
-            TextureFormat::Rgba16Float,
+            bevy::render::render_resource::TextureFormat::Rgba16Float,
             RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
         ));
         let material = app.world_mut().resource_mut::<Assets<WaterMaterial>>().add(WaterMaterial {
