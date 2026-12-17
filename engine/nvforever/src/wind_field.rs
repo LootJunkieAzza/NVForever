@@ -129,6 +129,7 @@ pub struct Segment {
 
 impl Segment {
     /// How far the pattern has been carried at `time` (wind_field.wesl `nvf_wind_drift`).
+    #[cfg(test)]
     pub fn drift_at(&self, time: f32) -> Vec2 {
         let mut dt = time - self.anchor;
         if dt < -1800.0 {
@@ -193,6 +194,7 @@ impl WindState {
     }
 
     /// Direction (Bevy x, z, unit) and strength 0-1.
+    #[cfg(test)]
     pub fn direction(&self) -> Vec2 {
         self.segment.wind.xz()
     }

@@ -59,7 +59,7 @@ pub struct PlantShape {
 
 /// [design] Long names of plants, matched anywhere in a word of the path.
 const LONG: &[&str] = &[
-    "creosote", "yucca", "joshua", "treejosh", "mesquite", "agave", "juniper", "cypress", "spirea", "tobacco", "sagebrush", "shrub", "maize", "gourd", "ficus", "aspen", "nettle", "jalapeno", "pinyon", "flower", "foliage",
+    "creosote", "yucca", "joshua", "treejosh", "mesquite", "agave", "juniper", "cypress", "spirea", "tobacco", "sagebrush", "shrub", "maize", "gourd", "ficus", "aspen", "nettle", "jalapeno", "pinyon", "flower", "foliage", "xanderroot",
 ];
 /// [design] Short ones, matched only at the start or end of a word ("street" holds "tree").
 const SHORT: &[&str] = &["tree", "plant", "bush", "brush", "sage", "corn", "fern", "reed", "weed", "vine", "ivy", "leaf", "grass"];
@@ -68,7 +68,7 @@ const SHORT: &[&str] = &["tree", "plant", "bush", "brush", "sage", "corn", "fern
 const NOT: &[&str] = &[
     "stump", "trunk", "planter", "flowerpot", "potted", "cactus", "pricklypear", "litter", "powerplant", "plantation", "implant", "ambush", "bushing", "toothbrush", "paintbrush", "hairbrush", "brushed",
     "message", "passage", "sausage", "usage", "dosage", "massage", "corner", "cornice", "unicorn", "popcorn", "acorn", "tweed", "breed", "freed", "greed", "agreed", "ravine", "divine", "bovine", "vinegar",
-    "treehouse", "leaflet", "fernando", "entree",
+    "treehouse", "leaflet", "fernando", "entree", "bushulk", "mushroom", "fungus", "branchpile", "bonetree", "seaplant",
 ];
 /// [design] Short words that are not plants at the start or end of a word ("logs",
 /// "treelog", "pots").
@@ -197,6 +197,7 @@ mod tests {
             r"meshes\landscape\plants\sagebrush03.nif",
             r"meshes\landscape\plants\tumbleweed01.nif",
             r"meshes\trees\deadtree01.nif",
+            r"meshes\clutter\junk\nv\xanderrootplantdead.nif",
             r"textures\landscape\plants\creosote.dds",
         ] {
             assert!(is_plant_path(p), "{p}");
@@ -216,6 +217,10 @@ mod tests {
             r"meshes\clutter\toothbrush.nif",
             r"meshes\landscape\rocks\rock01.nif",
             r"meshes\landscape\ravine01.nif",
+            // The game's own traps [observed].
+            r"meshes\vehicles\wreckage\bushulkfrontstatic01.nif",
+            r"meshes\landscape\plants\vault22\vault22mushrooms02.nif",
+            r"meshes\landscape\trees\treewastelandbranchpile01.nif",
             r"meshes\clutter\litter\streetlitter01.nif",
         ] {
             assert!(!is_plant_path(p), "{p}");
