@@ -71,7 +71,8 @@ struct StreakOut {
     // rgb: the colour times the opacity (premultiplied); a: the opacity.
     @location(0) colour: vec4<f32>,
     // x: across the streak (-1..1); y: along it (0 the drop, 1 the tail).
-    @location(1) at: vec2<f32>,
+    // At the covered samples: under MSAA a pixel's centre can lie outside the streak.
+    @location(1) @interpolate(perspective, centroid) at: vec2<f32>,
 }
 
 // An integer hash: PCG [documented: Jarzynski and Olano 2020, "Hash Functions for GPU
@@ -200,7 +201,8 @@ fn rain_streaks_vertex(@builtin(vertex_index) vertex: u32) -> StreakOut {
 @fragment
 fn rain_streaks_fragment(in: StreakOut) -> @location(0) vec4<f32> {
     // Soft across, the drop's end brightest, the tail fading.
-    let across = 1.0 - in.at.x * in.at.x;
-    let along = mix(1.0, TAIL, in.at.y);
+    // Never below 0: past the edge the share would turn negative and draw black.
+    let across = clamp(1.0 - in.at.x * in.at.x, 0.0, 1.0);
+    let along = mix(1.0, TAIL, clamp(in.at.y, 0.0, 1.0));
     return in.colour * (across * along);
 }

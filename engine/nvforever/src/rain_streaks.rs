@@ -878,6 +878,8 @@ mod tests {
         assert!(source.contains("@group(0) @binding(1) var cover_image: texture_2d<f32>;"));
         assert!(source.contains("fn rain_streaks_vertex(@builtin(vertex_index) vertex: u32) -> StreakOut"));
         assert!(source.contains("fn rain_streaks_fragment(in: StreakOut) -> @location(0) vec4<f32>"));
+        // Under MSAA the edge would extrapolate to negative light: black streaks at 8x.
+        assert!(source.contains("@interpolate(perspective, centroid) at") && source.contains("let across = clamp(1.0 - in.at.x * in.at.x, 0.0, 1.0);"));
         assert!(!source.contains("var<storage"), "no storage buffers: weak devices lack them in the vertex stage");
     }
 
