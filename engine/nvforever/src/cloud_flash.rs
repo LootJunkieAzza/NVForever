@@ -308,7 +308,7 @@ mod tests {
         let peak = glow(1.0, toward, light, at);
         assert!((peak.z - light.z * (CORE_GAIN + RIM_GAIN)).abs() < 1e-4, "{peak}");
         assert!(glow(1.0, aside, light, at).z < peak.z && glow(1.0, behind, light, at).z < glow(1.0, aside, light, at).z + 1e-6);
-        assert!((glow(1.0, behind, light, at).z - light.z * (CORE_GAIN * (-1.0_f32 * at.truncate().length() * at.w).exp() + RIM_GAIN)).abs() < 1e-4);
+        assert!((glow(1.0, behind, light, at).z - light.z * (CORE_GAIN * (-at.truncate().length() * at.w).exp() + RIM_GAIN)).abs() < 1e-4);
         assert!(glow(0.3, toward, light, at).z < glow(0.9, toward, light, at).z);
         let (x, w) = dome_code(Some(&on), cam);
         assert!(w > DOME_ON - 1.0 && (x - toward.x).abs() < 1e-6 && (w - DOME_ON - toward.z).abs() < 1e-6);

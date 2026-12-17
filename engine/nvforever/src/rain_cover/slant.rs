@@ -362,7 +362,7 @@ pub mod scene {
                     best = t0;
                 }
             }
-            best.is_finite().then(|| from.z + d.z * best)
+            best.is_finite().then_some(from.z + d.z * best)
         }
 
         /// What a ray straight down through game (x, y) finds.

@@ -432,8 +432,10 @@ pub(crate) struct WetCube {
     rotation: Quat,
 }
 
+type CubeParts = (RenderEntity, Option<&'static EnvironmentMapLight>);
+
 /// Give the world camera's view its cube, or take it away.
-fn extract_cube(mut commands: Commands, cameras: Extract<Query<(RenderEntity, Option<&EnvironmentMapLight>), With<FlyCam>>>, with: Query<Entity, With<WetCube>>) {
+fn extract_cube(mut commands: Commands, cameras: Extract<Query<CubeParts, With<FlyCam>>>, with: Query<Entity, With<WetCube>>) {
     for (entity, light) in &cameras {
         match light {
             Some(light) => {
@@ -1173,7 +1175,7 @@ mod tests {
             for c in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 0.5, 0.5], [0.2, 0.3, 0.9], [9.0, 9.0, 9.0]] {
                 for fog in [white, sunset, [0.02, 0.03, 0.08], [0.0, 0.0, 0.0]] {
                     let p = twin::guess(c, r, fog);
-                    assert!(p >= GUESS_LEAST - 1e-5 && p <= 1.0 + 1e-5, "{c:?} {r} {fog:?}: {p}");
+                    assert!((GUESS_LEAST - 1e-5..=1.0 + 1e-5).contains(&p), "{c:?} {r} {fog:?}: {p}");
                 }
             }
         }

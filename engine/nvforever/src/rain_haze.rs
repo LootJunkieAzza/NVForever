@@ -1783,7 +1783,7 @@ mod tests {
         (0..w * h)
             .map(|k| {
                 let (x, y) = ((k % w) as f32, (k / w) as f32);
-                let v = 0.5 + 0.35 * (x * 0.21).sin() * (y * 0.13 + 1.0).cos() + if (x as u32 / 7 + y as u32 / 5) % 4 == 0 { 0.15 } else { -0.1 };
+                let v = 0.5 + 0.35 * (x * 0.21).sin() * (y * 0.13 + 1.0).cos() + if (x as u32 / 7 + y as u32 / 5).is_multiple_of(4) { 0.15 } else { -0.1 };
                 (v.clamp(0.0, 1.0) * 255.0).round() as u8
             })
             .collect()

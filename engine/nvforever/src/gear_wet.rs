@@ -280,8 +280,11 @@ impl GearWet {
             }
             self.pipboy = self.pipboy.step(w.rain * PIPBOY_SHARE, w.sheltered, dt);
         }
-        self.weapons.retain(|(_, s)| !s.gone());
-        if self.pipboy.gone() {
+        // What the rain is on now is kept from its first drop: one short frame wets it by less than
+        // [`GONE`], and dropping it then would keep it dry for good.
+        let raining = unit(w.rain) > 0.0;
+        self.weapons.retain(|(f, s)| !s.gone() || (raining && Some(*f) == held));
+        if self.pipboy.gone() && !raining {
             self.pipboy = Store::DRY;
         }
         while self.weapons.len() > KEPT {
@@ -653,6 +656,23 @@ mod tests {
         assert_eq!((dry.wet, dry.clock.z), (Vec4::ZERO, 0.0), "dry: the shader's test leaves every pixel as it was");
     }
 
+    /// The first frame's water is less than what counts as gone: it has to add up all the same, in
+    /// light rain and at high frame rates.
+    #[test]
+    fn the_first_drops_add_up_at_any_frame_rate() {
+        for fps in [60.0f32, 144.0, 500.0] {
+            for rain in [1.0f32, 0.1] {
+                let mut g = GearWet::default();
+                g.step(Some(A), Weather { rain, ..CLEAR }, 1.0 / fps);
+                assert!(g.weapon(A).gone() && g.kept() == 1, "{fps} {rain}");
+                for _ in 0..(30.0 * fps) as usize {
+                    g.step(Some(A), Weather { rain, ..CLEAR }, 1.0 / fps);
+                }
+                assert!(g.weapon(A).film > 0.05 && g.pipboy.film > 0.04, "{fps} {rain}: {:?} {:?}", g.weapon(A), g.pipboy);
+            }
+        }
+    }
+
     #[test]
     fn under_water_soaks_everything_and_it_comes_out_dripping() {
         let mut g = GearWet::default();
@@ -747,7 +767,7 @@ mod tests {
                 for w in [0.25, 0.5, 1.0] {
                     let (dark, r) = film(rough, metallic, w);
                     assert!(r <= rough && r >= rough.min(SEALED_ROUGH) - 1e-6, "never rougher, never a mirror: {rough} {metallic} {w}: {r}");
-                    assert!(dark >= 1.0 - DARKEN - 1e-6 && dark <= 1.0, "{dark}");
+                    assert!((1.0 - DARKEN - 1e-6..=1.0).contains(&dark), "{dark}");
                     assert!(dark <= last.0 + 1e-6 && r <= last.1 + 1e-6, "more water, never less wet");
                     last = (dark, r);
                 }

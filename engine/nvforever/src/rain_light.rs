@@ -334,6 +334,7 @@ type LampParts = (
     Option<&'static crate::lights::MovingLight>,
     Option<&'static RenderLayers>,
 );
+type Lamp = Or<(With<PointLight>, With<SpotLight>)>;
 type CamParts = (
     &'static GlobalTransform,
     Option<&'static DistanceFog>,
@@ -347,7 +348,7 @@ type CamParts = (
 fn choose_lights(
     cover: Option<Res<crate::rain_cover::RainCover>>,
     cams: Query<CamParts, With<FlyCam>>,
-    lamps: Query<LampParts, Or<(With<PointLight>, With<SpotLight>)>>,
+    lamps: Query<LampParts, Lamp>,
     mut table: ResMut<RainLightTable>,
     mut told: Local<Option<usize>>,
 ) {
