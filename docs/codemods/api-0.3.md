@@ -199,6 +199,10 @@ the player and leaves edits in place. Changing areas clears the selection and co
   For loose items, collision can remain at the original scale.
 - Search **Game assets** by name, editor ID, type or hexadecimal ID.
   **Code Mods** lists registered content and vehicles. Refresh after a reload.
+  Vehicle picking and VATS use the chassis collider, so the suspension
+  cannot mistake a separate targeting box for the road.
+  For runtime items, an explicit model wins. A clone without one can use
+  its source's world mesh. Choose a model when the source has none.
   Placement uses the owning Luau mod's permissions and quotas. Select the new
   model in the scene to adjust it.
 - Copy the selected placement or the latest edits for up to 1,024 objects

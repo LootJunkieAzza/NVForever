@@ -143,6 +143,36 @@ struct RuntimeFormRecord {
     spec: RuntimeFormSpec,
 }
 
+impl RuntimeFormRecord {
+    // [design] Resolve package paths against the defining mod, even when
+    // another mod places the reference. Actors keep their resident renderer.
+    fn spawn_visual(
+        &self,
+        spawn: &SpawnRefSpec,
+        original: impl FnOnce(u32) -> Option<String>,
+    ) -> Option<ModelVisualEntry> {
+        let model = match &self.spec {
+            RuntimeFormSpec::WorldObject(d) => &d.model,
+            RuntimeFormSpec::Misc(d) => &d.model,
+            RuntimeFormSpec::Consumable(d) => &d.model,
+            RuntimeFormSpec::Weapon(d) => &d.model,
+            RuntimeFormSpec::Armor(d) => &d.model,
+            RuntimeFormSpec::Ammo(_) => &None,
+            _ => return None,
+        };
+        let model_asset = model
+            .clone()
+            .or_else(|| self.spec.clone_from().and_then(original))?;
+        Some(ModelVisualEntry {
+            mod_id: self.owner.mod_id.to_string(),
+            model_asset,
+            position: spawn.position,
+            rotation: spawn.rotation,
+            scale: spawn.scale,
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 struct SpawnedRefRecord {
     owner: OwnerScope,
@@ -232,7 +262,7 @@ struct Phase2cState {
     form_layers: BTreeMap<u32, Vec<FormLayerEntry>>,
     /// Active model swaps derived from folded `form_layers` (`base_form_id -> FormModelSwap`).
     model_swaps: BTreeMap<u32, FormModelSwap>,
-    /// Active runtime world-object visuals (`ref_id -> ModelVisualEntry`).
+    /// Active runtime object and item visuals (`ref_id -> ModelVisualEntry`).
     runtime_visuals: BTreeMap<u32, ModelVisualEntry>,
     /// Dirty forms whose `FormStore` / `GameData` / `CombatForms` overlays need syncing.
     dirty_forms: BTreeSet<u32>,
@@ -738,7 +768,15 @@ impl Phase2cBridge {
         }
     }
 
-    /// Snapshot of active runtime world-object `.glb`/`procedural:*` visuals (`ref_id -> ModelVisualEntry`).
+    pub(crate) fn owns_visual(&self, id: u32) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .runtime_visuals
+            .contains_key(&id)
+    }
+
+    /// Active runtime object and item visuals, keyed by reference ID.
     pub fn runtime_visuals_snapshot(&self) -> BTreeMap<u32, ModelVisualEntry> {
         self.state
             .lock()
@@ -1169,26 +1207,11 @@ impl Phase2cHost for Phase2cBridge {
                         ref_id,
                         spec,
                     } => {
-                        // If the base is a runtime world object with a `.glb`/`procedural:*` model,
-                        // register its visual immediately for `codemod_content.rs`.
-                        let visual_model = st.runtime_forms.get(&spec.base).and_then(|rf| {
-                            if let RuntimeFormSpec::WorldObject(wo) = &rf.spec {
-                                wo.model.clone()
-                            } else {
-                                None
-                            }
-                        });
-                        if let Some(model_asset) = visual_model {
-                            st.runtime_visuals.insert(
-                                *ref_id,
-                                ModelVisualEntry {
-                                    mod_id: owner.mod_id.to_string(),
-                                    model_asset,
-                                    position: spec.position,
-                                    rotation: spec.rotation,
-                                    scale: spec.scale,
-                                },
-                            );
+                        // Authored clone models need the loaded game data at world sync.
+                        if let Some(visual) = st.runtime_forms.get(&spec.base)
+                            .and_then(|form| form.spawn_visual(spec, |_| None))
+                        {
+                            st.runtime_visuals.insert(*ref_id, visual);
                             st.visual_epoch = st.visual_epoch.wrapping_add(1);
                         }
                         st.spawned_refs.insert(
@@ -1651,6 +1674,7 @@ pub fn compute_pcm_envelope(samples: &[f32], sample_rate: u32, channels: u16) ->
 /// injections, companion registrations, and `say-line` voice playback into live engine state.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_phase2c_world(
+    play: Option<Res<crate::PlayWorld>>,
     mut commands: Commands,
     time: Res<Time>,
     bridge: Res<Phase2cBridge>,
@@ -1845,7 +1869,16 @@ pub(crate) fn sync_phase2c_world(
                     rec.world_ref_id = Some(actual.0);
                     st.bridge_to_world.insert(ref_id, actual.0);
                     st.world_to_bridge.insert(actual.0, ref_id);
-                    if let Some(vis) = st.runtime_visuals.remove(&ref_id) {
+                    // A runtime base ID has no record in the mounted files. For
+                    // a clone without a model, use its source's world mesh.
+                    let visual = st.runtime_visuals.remove(&ref_id).or_else(|| {
+                        let data = play.as_deref()?;
+                        st.runtime_forms.get(&spec.base)?.spawn_visual(&spec, |id| {
+                            crate::dropped::model_path(data, FormId(id), 0)
+                                .filter(|p| !crate::script_draw::is_marker(p))
+                        })
+                    });
+                    if let Some(vis) = visual {
                         st.runtime_visuals.insert(actual.0, vis);
                         st.visual_epoch = st.visual_epoch.wrapping_add(1);
                     }
@@ -2538,6 +2571,51 @@ mod tests {
         assert!(Phase2cBridge::editor_move_ref(&mut script, &mut sim, 200, [f32::NAN; 3], rot, 1.).is_err());
         assert_eq!(sim.moved_pose(200), Some((pos, rot)));
         assert_eq!(sim.ref_scale(200), 2.);
+    }
+
+    #[test]
+    fn editor_item_visual_prefers_definition_then_inherits_clone_mesh() {
+        let mut form = RuntimeFormRecord {
+            owner: test_owner("item-owner", 1),
+            token: HandleToken::new(7).unwrap(),
+            form_id: CODEMOD_RUNTIME_FORM_BASE,
+            spec: RuntimeFormSpec::Misc(fnv_codemod::phase2c::MiscDef {
+                key: "gear".into(),
+                clone_from: Some(73),
+                name: "Gears".into(),
+                model: Some("assets/gear.glb".into()),
+                value: None,
+                weight: None,
+            }),
+        };
+        let spawn = SpawnRefSpec {
+            base: form.form_id,
+            cell: None,
+            position: [1., 2., 3.],
+            rotation: [0., 0., 1.],
+            scale: 1.5,
+        };
+        let v = form
+            .spawn_visual(&spawn, |_| panic!("explicit model wins"))
+            .unwrap();
+        assert_eq!(v.mod_id, "item-owner");
+        assert_eq!(v.model_asset, "assets/gear.glb");
+        assert_eq!(
+            (v.position, v.rotation, v.scale),
+            (spawn.position, spawn.rotation, spawn.scale)
+        );
+        let RuntimeFormSpec::Misc(d) = &mut form.spec else {
+            unreachable!()
+        };
+        d.model = None;
+        assert!(form.spawn_visual(&spawn, |_| None).is_none());
+        let v = form
+            .spawn_visual(&spawn, |base| {
+                assert_eq!(base, 73);
+                Some("meshes/gear.nif".into())
+            })
+            .unwrap();
+        assert_eq!(v.model_asset, "meshes/gear.nif");
     }
 
     #[test]

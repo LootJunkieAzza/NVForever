@@ -430,8 +430,18 @@ mod tests {
         assert_eq!(entries.len(), 4);
         assert!(entries.values().all(|v| v.position == pose.pos));
         assert_eq!(content.editor_forms().len(), 2);
+        run(r#"
+            local item = assert(content.define_misc({key="gear", name="Gears", model="assets/gear.glb"}))
+            assert(content.spawn_world_ref({base=item.form_id, position={x=1,y=2,z=3}}))
+        "#);
+        assert!(content.runtime_visuals_snapshot().values().any(|v| {
+            v.mod_id == "live-layout"
+                && v.model_asset == "assets/gear.glb"
+                && v.position == [1., 2., 3.]
+        }));
         host.reload_in_game(&package, game).unwrap();
         assert!(content.editor_forms().is_empty());
+        assert!(content.runtime_visuals_snapshot().is_empty());
         let replay = files::source("assets/set/chair.glb", pose);
         let result = host.eval_layout("live-layout", &replay, game).unwrap();
         assert!(result.ok, "{}", result.output);

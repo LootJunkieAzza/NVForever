@@ -43,6 +43,8 @@ pub struct PartTransform {
 
 #[derive(Clone, Debug)]
 pub struct VehicleRenderItem {
+    /// Chassis collider owner, also used for editor picks and VATS.
+    pub phys_id: u32,
     pub token: HandleToken,
     pub mod_id: String,
     pub asset: String,
@@ -495,6 +497,7 @@ impl Phase2dBridge {
         st.vehicles
             .values()
             .map(|v| VehicleRenderItem {
+                phys_id: v.phys_id,
                 token: v.token,
                 mod_id: v.owner.mod_id.to_string(),
                 asset: v.spec.asset.clone(),
