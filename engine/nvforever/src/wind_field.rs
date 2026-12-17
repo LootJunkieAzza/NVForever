@@ -347,7 +347,7 @@ pub fn gust(world: Vec2, carried: Vec2, strength: f32, distance: f32) -> f32 {
 /// A tree's own sway, along the wind and across it (wind_field.wesl `nvf_tree_sway`).
 #[cfg(test)]
 fn tree_sway(place: Vec2, height: f32, time: f32) -> Vec2 {
-    let tau = 6.283_185_3_f32;
+    let tau = std::f32::consts::TAU;
     let d = place.dot(Vec2::new(0.00213, 0.00347));
     let phase = tau * (d - d.floor());
     let rate = tau * 6.0 / height.clamp(100.0, 2500.0).sqrt();

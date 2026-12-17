@@ -563,7 +563,11 @@ fn queue_streaks(
 
 fn prepare_bind_groups(
     mut commands: Commands,
-    (pipelines, cover, cache, device, uniforms): (Res<StreakPipelines>, Option<Res<crate::rain_cover_gpu::CoverGpu>>, Res<PipelineCache>, Res<RenderDevice>, Res<ComponentUniforms<RainStreaks>>),
+    pipelines: Res<StreakPipelines>,
+    cover: Option<Res<crate::rain_cover_gpu::CoverGpu>>,
+    cache: Res<PipelineCache>,
+    device: Res<RenderDevice>,
+    uniforms: Res<ComponentUniforms<RainStreaks>>,
     views: Query<(Entity, &RainStreaks, Has<StreakBind>)>,
 ) {
     for (entity, streaks, bound) in &views {

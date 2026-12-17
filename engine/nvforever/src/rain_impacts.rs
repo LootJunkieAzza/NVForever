@@ -808,7 +808,7 @@ mod tests {
         table[2][0] = -50.0;
         let bevy = |gx: f32, gy: f32| Vec2::new(gx, -gy);
         assert_eq!(water_at(cells, &table, bevy(-2.0 * size + 10.0, 5.0 * size + 10.0)), 1200.0);
-        assert_eq!(water_at(cells, &table, bevy(-1.0 * size + 10.0, 6.0 * size + 4000.0)), -50.0);
+        assert_eq!(water_at(cells, &table, bevy(-size + 10.0, 6.0 * size + 4000.0)), -50.0);
         assert!(water_at(cells, &table, bevy(-3.0 * size + 1.0, 4.0 * size + 1.0)) <= NO_WATER, "a cell without");
         assert!(water_at(cells, &table, bevy(5.0 * size, 5.0 * size)) <= NO_WATER, "outside the table");
         // The bottom under the water rings; a bank above it, a bridge's deck over it and a cell

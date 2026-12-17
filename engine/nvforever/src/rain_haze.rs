@@ -1288,7 +1288,7 @@ mod tests {
     #[test]
     fn the_local_rain_keeps_its_bounds_and_is_neutral_without_rain() {
         assert_eq!(LocalRain::NEUTRAL.share, 1.0);
-        assert!(!LocalRain::NEUTRAL.known);
+        const { assert!(!LocalRain::NEUTRAL.known) };
         let base = 20_000.0;
         let s = slant(Vec2::new(400.0, -200.0), RAIN_FALL_SPEED);
         for storm in [0.0, 0.3, 1.0] {
