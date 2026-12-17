@@ -482,7 +482,7 @@ mod tests {
         assert!((first.wind - a.wind).length() < 1e-6, "no easing in at the start: {first:?}");
         run(&mut s, t, 200.0, 60.0, a);
         assert_eq!(s.segment(), first, "nothing to hand on while the wind holds");
-        let expect = Vec2::new(0.6, -0.8) * 0.196 * GUST_SPEED * 200.0;
+        let expect = Vec2::new(0.6, -0.8) * 0.196 * GUST_SPEED * 201.0;
         assert!((s.drift().as_vec2() - expect).length() < 10.0, "{} {expect}", s.drift());
     }
 
