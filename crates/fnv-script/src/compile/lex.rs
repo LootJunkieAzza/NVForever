@@ -57,11 +57,6 @@ pub fn strip_comment(line: &str) -> &str {
     line.find(';').map_or(line, |i| &line[..i])
 }
 
-/// Whether a line's double quotes do not pair up (an unclosed string).
-pub fn unclosed_quote(line: &str) -> bool {
-    line.matches('"').count() % 2 == 1
-}
-
 /// A number as the compiler writes it: digits with at most one `.`, at least one digit
 /// [observed: scripts.md §2.3].
 pub fn is_number(s: &str) -> bool {
@@ -192,29 +187,72 @@ fn block_comments(line: &str, in_block: &mut bool) -> String {
     out
 }
 
+/// Whether a line's double quotes do not pair up (an unclosed string).
+pub fn unclosed_quote(line: &str) -> bool {
+    line.matches('"').count() % 2 == 1
+}
+
+/// Whether `line` ends inside a double-quoted string: its double quotes do not pair up,
+/// so the string runs to the next line (`SetUIString "k" "a\nb"`, #8236). A `;` inside
+/// the quotes is text, not a comment, so the count is over the whole line.
+fn in_string(line: &str) -> bool {
+    unclosed_quote(line)
+}
+
 /// Every line that can produce a statement, with its tokens; `long` collects the numbers
 /// of lines over [`MAX_LINE`] characters.
 pub fn lines(src: &str, long: &mut Vec<usize>) -> Vec<Line> {
     let src = src.trim_end_matches('\0');
     let mut out = Vec::new();
     let mut in_block = false;
+    // A quoted argument that spans lines (#8236): the opening line ends inside a string,
+    // so the next line is joined to it (the break kept as text) until the string closes.
+    let mut open: Option<(usize, String)> = None;
     for (n, raw) in src.split('\n').enumerate() {
         let raw = raw.strip_suffix('\r').unwrap_or(raw);
         let owned = block_comments(raw, &mut in_block);
         let raw = owned.as_str();
+        if let Some((start, mut text)) = open.take() {
+            // Continuation: join with the break the source held.
+            text.push('\n');
+            text.push_str(raw.trim());
+            if !in_string(&text) {
+                open = None;
+                let joined = strip_comment(&text).trim().to_string();
+                push_line(&mut out, start, &joined, long);
+            } else {
+                open = Some((start, text));
+            }
+            continue;
+        }
         if raw.chars().count() > MAX_LINE {
             long.push(n + 1);
+        }
+        // The join decision counts quotes on the block-comment-stripped line, before the
+        // `;` comment cut: a `;` inside quotes is text (the GECK rule), so `"a;b" ; c`
+        // has its quotes paired and never joins (#8236).
+        if in_string(raw) {
+            open = Some((n + 1, raw.trim().to_string()));
+            continue;
         }
         let text = strip_comment(raw).trim();
         if !text.chars().any(|c| c.is_alphanumeric()) {
             continue;
         }
-        let toks = tokens(text);
-        if !toks.is_empty() {
-            out.push(Line { no: n + 1, toks, text: text.to_string() });
-        }
+        push_line(&mut out, n + 1, text, long);
     }
     out
+}
+
+/// One statement line: tokens when they exist, `long` when the text is over [`MAX_LINE`].
+fn push_line(out: &mut Vec<Line>, no: usize, text: &str, long: &mut Vec<usize>) {
+    if text.chars().count() > MAX_LINE {
+        long.push(no);
+    }
+    let toks = tokens(text);
+    if !toks.is_empty() {
+        out.push(Line { no, toks, text: text.to_string() });
+    }
 }
 
 /// An `if`/`elseif` line whose parentheses are still open at its end takes the next lines
@@ -413,6 +451,29 @@ mod tests {
         // A `;` starts a comment even inside quotes (the GECK, probe strings/03); the
         // vanilla line's unclosed string then runs to the end.
         assert_eq!(l[1].toks[3].text, "a");
+        assert!(long.is_empty());
+    }
+
+    /// #8236: a quoted argument spanning two physical lines is one logical line. The
+    /// `\n` is held in the joined text (a line break inside a string, the way the
+    /// compiler already handles `\r\n`), so the parser sees one `SetUIString` with a
+    /// multi-line value instead of the lexer refusing "mismatched quotes" on line one.
+    #[test]
+    fn quoted_argument_spans_two_lines() {
+        let mut long = Vec::new();
+        let l = lines("SetUIString \"k\" \"a\nb\"\n", &mut long);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].no, 1);
+        let toks: Vec<&str> = l[0].toks.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(toks, ["SetUIString", "k", "a\nb"]);
+        // A line the source ended with a closing quote alone (Animated Ingestibles'
+        // line 101) joins as that quote, closing the string: the statement compiles with
+        // no mismatched_quotes diagnostic.
+        let l = lines("SetUIString \"k\" \"a\nb\"\n\"\n", &mut long);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].no, 1);
+        let toks: Vec<&str> = l[0].toks.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(toks, ["SetUIString", "k", "a\nb"]);
         assert!(long.is_empty());
     }
 
