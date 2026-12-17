@@ -44,8 +44,9 @@ pub const WESL_VERSION: &str = wesl_version!();
 const PRODUCER: &str = concat!("bevy_shader ", env!("CARGO_PKG_VERSION"), " wesl ", wesl_version!(), "\n");
 /// Entries not used for this many runs are dropped at the next save.
 pub const UNUSED_RUNS: u64 = 30;
+/// [design] Leave room for material variants across cells.
 /// The most bytes of WGSL kept; the entries used least recently go first.
-pub const MAX_BYTES: usize = 96 << 20;
+pub const MAX_BYTES: usize = 256 << 20;
 /// The most compositions kept under one key (module notes).
 pub const MAX_VARIANTS: usize = 4;
 
@@ -117,7 +118,7 @@ impl ComposedStore {
     /// [`ComposedStore::pending_new`].
     ///
     /// Snapshots cheap `Arc` handles under the mutex and releases the lock before sorting
-    /// and serializing up to ~96 MiB of WGSL so shader-compile threads never block on disk
+    /// and serializing up to MAX_BYTES of WGSL so shader-compile threads never block on disk
     /// serialization [design].
     pub fn to_bytes(&self) -> Vec<u8> {
         self.changed.store(false, Relaxed);
@@ -132,12 +133,12 @@ impl ComposedStore {
                 .collect()
         };
         kept.sort_unstable_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
-        let mut total = 0;
+        let mut total = 0usize;
         kept.retain(|(_, wgsl, _, _)| {
-            total += wgsl.len();
+            total = total.saturating_add(wgsl.len());
             total <= MAX_BYTES
         });
-        let mut out = Vec::with_capacity(total + 1024);
+        let mut out = Vec::with_capacity(total.min(MAX_BYTES) + 1024);
         out.extend_from_slice(MAGIC);
         put_str(&mut out, PRODUCER);
         out.extend_from_slice(&self.run.to_le_bytes());
@@ -263,11 +264,16 @@ fn decode(bytes: &[u8]) -> Option<(HashMap<String, Vec<Entry>>, u64)> {
         return None;
     }
     let run = r.u64()?;
+    if run == u64::MAX {
+        return None;
+    }
+    let mut remaining = MAX_BYTES;
     let count = r.u32()?;
     let mut entries = HashMap::default();
     for _ in 0..count {
         let key = r.str()?;
         let wgsl = r.str()?;
+        remaining = remaining.checked_sub(wgsl.len())?;
         let used = r.u64()?;
         let n = r.u32()?;
         let mut deps = Vec::new();
@@ -372,6 +378,47 @@ mod tests {
             "another producer"
         );
         assert!(ComposedStore::from_bytes(b"junk").is_empty());
+    }
+
+    #[test]
+    fn composed_budget_keeps_large_stores_and_breaks_ties_by_key() {
+        let store = ComposedStore::default();
+        for key in ["b", "a"] {
+            store.put(key.into(), "x".repeat(64 << 20), deps(1));
+        }
+        let loaded = ComposedStore::from_bytes(&store.to_bytes());
+        assert_eq!(loaded.len(), 2);
+        drop(loaded);
+        for key in ["d", "c"] {
+            store.put(key.into(), "x".repeat(64 << 20), deps(1));
+        }
+        store.put("e".into(), "x".into(), deps(1));
+        let bytes = store.to_bytes();
+        drop(store);
+        let loaded = ComposedStore::from_bytes(&bytes);
+        assert_eq!(loaded.len(), 4);
+        let current = |p: &str| (p != "missing::one").then_some(1);
+        for key in ["a", "b", "c", "d"] {
+            assert!(loaded.get(key, current).is_some(), "missing {key}");
+        }
+        assert!(loaded.get("e", current).is_none());
+    }
+
+    #[test]
+    fn decode_rejects_overflowing_run_and_excess_wgsl() {
+        let mut bytes = ComposedStore::default().to_bytes();
+        let run = bytes.len() - 12; // Empty store ends with the run and entry count.
+        bytes[run..run + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(decode(&bytes).is_none());
+
+        bytes[run..run + 8].copy_from_slice(&0u64.to_le_bytes());
+        bytes[run + 8..].copy_from_slice(&1u32.to_le_bytes());
+        put_str(&mut bytes, "key");
+        bytes.extend_from_slice(&((MAX_BYTES + 1) as u32).to_le_bytes());
+        bytes.resize(bytes.len() + MAX_BYTES + 1, b'x');
+        bytes.extend_from_slice(&0u64.to_le_bytes()); // last use
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // dependencies
+        assert!(decode(&bytes).is_none());
     }
 
     #[test]

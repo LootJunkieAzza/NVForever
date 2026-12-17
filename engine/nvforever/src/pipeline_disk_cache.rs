@@ -44,7 +44,8 @@
 //! hash, checked before the body reaches the driver: a damaged body is not used. Past
 //! [`MAX_DRIVER_BYTES`] the file is removed, and the next run starts a new cache, since a
 //! `VkPipelineCache` keeps all it was loaded with and would never fit again. The composed
-//! shaders' file carries the same trailer: a damaged composition would fail its pipeline for
+//! shaders' file carries the same trailer over its versioned gzip stream or legacy raw store.
+//! A damaged composition would fail its pipeline for
 //! the run, so a file whose body does not match is not used at all. (The pipeline list has
 //! none: a damaged line is skipped, and a damaged recipe only fails its own build, inside an
 //! error scope.) The key is wgpu's for the adapter (`util::pipeline_cache_key`); another
@@ -134,7 +135,7 @@ use std::time::Instant;
 pub const QUIET_SECS: f64 = 2.0;
 /// The least time between two saves.
 pub const MIN_GAP_SECS: f64 = 10.0;
-/// Minimum interval between mid-session rewrites of the ~96 MiB composed-shaders file
+/// Minimum interval between mid-session rewrites of the composed-shaders file
 /// unless at least [`COMPOSED_NEW_BATCH`] new shaders were composed [design: prevents
 /// rewriting the whole cache every 10 s on mere cache-hit touches].
 const COMPOSED_MIN_GAP_SECS: f64 = 60.0;
@@ -496,18 +497,67 @@ fn note_screen_end(loading: Option<Res<nvf_play::loading::Loading>>, mut disk: R
     disk.at_screen_end = Some(s);
 }
 
+// [design] Allow 64 MiB for keys and dependencies beyond the WGSL budget,
+// plus 1 MiB on disk for framing and worst-case fast gzip expansion.
+const COMPOSED_MAGIC: &[u8] = b"NVFCSZ01";
+const MAX_BODY: usize = bevy::shader::nvf_composed::MAX_BYTES + (64 << 20);
+const MAX_FILE: usize = MAX_BODY + (1 << 20);
+
+fn save_composed(file: &Path, body: &[u8]) -> std::io::Result<usize> {
+    use std::io::Write;
+    if body.len() > MAX_BODY {
+        return Err(std::io::Error::other("composed shaders exceed load limit"));
+    }
+    let mut encoder = flate2::write::GzEncoder::new(COMPOSED_MAGIC.to_vec(), flate2::Compression::fast());
+    encoder.write_all(body)?;
+    let mut bytes = encoder.finish()?;
+    let hash = bevy::shader::nvf_composed::source_hash(&bytes);
+    bytes.extend_from_slice(TRAILER_MAGIC);
+    bytes.extend_from_slice(&hash.to_le_bytes());
+    write_replacing(file, &bytes)?;
+    Ok(bytes.len())
+}
+
+fn bounded_read(reader: impl std::io::Read, limit: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    reader.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(std::io::Error::other("composed shaders exceed load limit"));
+    }
+    Ok(bytes)
+}
+
+fn load_composed(file: &Path, limit: usize) -> std::io::Result<ComposedStore> {
+    let input = std::fs::File::open(file)?;
+    if input.metadata()?.len() > MAX_FILE as u64 {
+        return Err(std::io::Error::other("oversized composed file"));
+    }
+    let bytes = bounded_read(input, MAX_FILE)?;
+    let body = trailed_body(&bytes).map_err(std::io::Error::other)?;
+    if let Some(payload) = body.strip_prefix(COMPOSED_MAGIC) {
+        let mut decoder = flate2::bufread::GzDecoder::new(payload);
+        let decoded = bounded_read(&mut decoder, limit)?;
+        if !decoder.into_inner().is_empty() {
+            return Err(std::io::Error::other("trailing compressed data"));
+        }
+        Ok(ComposedStore::from_bytes(&decoded))
+    } else if body.len() <= limit {
+        // Legacy files contain the raw store under the same checksum trailer.
+        Ok(ComposedStore::from_bytes(body))
+    } else {
+        Err(std::io::Error::other("oversized legacy store"))
+    }
+}
+
 fn read_composed(file: PathBuf) -> (Arc<ComposedStore>, PathBuf) {
     let began = Instant::now();
-    let bytes = std::fs::read(&file).unwrap_or_default();
-    let body = match trailed_body(&bytes) {
-        Ok(body) => body,
-        Err(why) if !bytes.is_empty() => {
-            info!("composed shaders: {} bytes at {}, {why}: starting anew", bytes.len(), file.display());
-            &[][..]
+    let store = Arc::new(load_composed(&file, MAX_BODY).unwrap_or_else(|why| {
+        if why.kind() != std::io::ErrorKind::NotFound {
+            info!("composed shaders at {}, {why}: starting anew", file.display());
         }
-        Err(_) => &[][..],
-    };
-    let store = Arc::new(ComposedStore::from_bytes(body));
+        ComposedStore::from_bytes(&[])
+    }));
     info!("composed shaders: {} kept at {} (read in {:.0} ms)", store.len(), file.display(), began.elapsed().as_secs_f64() * 1000.0);
     (store, file)
 }
@@ -716,7 +766,7 @@ fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>)
     }
     let (writing, driver_saved) = (disk.writing.clone(), disk.driver_saved.clone());
     writing.store(true, Relaxed);
-    // Run disk serialization & ~96 MiB writes on a dedicated background thread rather than
+    // Run disk serialization and writes on a dedicated background thread rather than
     // `IoTaskPool` so asset/texture/sound streaming never queues behind cache flushes [design].
     let spawned = std::thread::Builder::new().name("nvf-pipeline-cache-save".into()).spawn(move || {
         // Cleared however the task ends, a panic included: else no save would run again.
@@ -735,12 +785,11 @@ fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>)
         if let Some((store, file)) = composed {
             let began = Instant::now();
             let body = store.to_bytes();
-            let bytes = driver_file(&body, bevy::shader::nvf_composed::source_hash(&body));
-            match write_replacing(&file, &bytes) {
-                Ok(()) => info!(
+            match save_composed(&file, &body) {
+                Ok(size) => info!(
                     "composed shaders: saved {} ({} bytes; {} used again and {} composed this run) in {:.0} ms to {}",
                     store.len(),
-                    bytes.len(),
+                    size,
                     store.hits.load(Relaxed),
                     store.misses.load(Relaxed),
                     began.elapsed().as_secs_f64() * 1000.0,
@@ -1294,6 +1343,47 @@ mod tests {
         save_driver(b"more", &file, &saved, 3);
         assert_eq!(driver_body(&std::fs::read(&file).unwrap()), Ok(b"more".as_slice()), "written with its trailer");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn composed_rejects_trailing_bytes_after_gzip_member() {
+        let dir = std::env::temp_dir().join(format!("nvf-composed-trailing-{}", std::process::id()));
+        let file = dir.join(COMPOSED_FILE);
+        save_composed(&file, &ComposedStore::default().to_bytes()).unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        let mut body = trailed_body(&bytes).unwrap().to_vec();
+        body.push(1);
+        let hash = bevy::shader::nvf_composed::source_hash(&body);
+        write_replacing(&file, &driver_file(&body, hash)).unwrap();
+        assert!(load_composed(&file, MAX_BODY).is_err());
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn composed_disk_formats_and_limits() {
+        let dir = std::env::temp_dir().join(format!("nvf-composed-formats-{}", std::process::id()));
+        let file = dir.join(COMPOSED_FILE);
+        let store = ComposedStore::default();
+        let source = "shader ".repeat(4096);
+        store.put("fixture".into(), source.clone(), default());
+        let body = store.to_bytes();
+        let legacy = |data: &[u8]| driver_file(data, bevy::shader::nvf_composed::source_hash(data));
+        write_replacing(&file, &legacy(&body)).unwrap();
+        assert_eq!(read_composed(file.clone()).0.len(), 1);
+        assert!(load_composed(&file, body.len() - 1).is_err());
+        assert!(save_composed(&file, &body).unwrap() < body.len());
+        let bytes = std::fs::read(&file).unwrap();
+        assert!(bytes.starts_with(COMPOSED_MAGIC));
+        assert_eq!(load_composed(&file, body.len()).unwrap().get("fixture", |_| None).unwrap().0, source);
+        assert!(load_composed(&file, body.len() - 1).is_err());
+        let compressed = trailed_body(&bytes).unwrap();
+        write_replacing(&file, &legacy(&compressed[..compressed.len() - 1])).unwrap();
+        assert!(read_composed(file.clone()).0.is_empty());
+        std::fs::File::create(&file).unwrap().set_len(MAX_FILE as u64 + 1).unwrap();
+        assert!(load_composed(&file, MAX_BODY).is_err());
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
