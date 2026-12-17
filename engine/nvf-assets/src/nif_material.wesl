@@ -1003,11 +1003,12 @@ fn nif_fragment(
     @if((NVF_SKIN_SSS || NVF_OUTFIT) && VERTEX_UVS_A && !PREPASS_PIPELINE) let detail_duv_dy = dpdy(in.uv);
     @if((NVF_SKIN_SSS || NVF_OUTFIT) && VERTEX_UVS_A && !PREPASS_PIPELINE) let detail_uv_fw = length(fwidth(in.uv));
     // NVF_GEAR_WET: a skinned part's frame (nvforever gear_wet.wesl `nvf_gear_uv_frame`), taken
-    // here in uniform control flow.
-    @if(NVF_GEAR_WET && VERTEX_UVS_A && !PREPASS_PIPELINE) let gear_dp_dx = dpdx(in.world_position.xyz);
-    @if(NVF_GEAR_WET && VERTEX_UVS_A && !PREPASS_PIPELINE) let gear_dp_dy = dpdy(in.world_position.xyz);
-    @if(NVF_GEAR_WET && VERTEX_UVS_A && !PREPASS_PIPELINE) let gear_duv_dx = dpdx(in.uv);
-    @if(NVF_GEAR_WET && VERTEX_UVS_A && !PREPASS_PIPELINE) let gear_duv_dy = dpdy(in.uv);
+    // here in uniform control flow. Only the Pip-Boy's drops use it (`nvf_gear_apply`), so it is
+    // taken only while the globals give the Pip-Boy drops: a test of a uniform value, so the
+    // branch stays uniform control flow (WGSL's derivative rule) though the tag, read per
+    // instance, could not gate it. Dry, no derivative is taken; the zero frame left is never read.
+    @if(NVF_GEAR_WET && VERTEX_UVS_A && !PREPASS_PIPELINE) var gear_skinned_uv = NvfGearUv(vec2(0.0), vec3(0.0), vec3(0.0), vec2(0.0), vec2(0.0));
+    @if(NVF_GEAR_WET && VERTEX_UVS_A && !PREPASS_PIPELINE) if globals.nvf_gear.w > 0.0 { gear_skinned_uv = NvfGearUv(in.uv, dpdx(in.world_position.xyz), dpdy(in.world_position.xyz), dpdx(in.uv), dpdy(in.uv)); }
     @if(VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
     let surface = nif_surface(in.instance_index);
     // NifSurface::pipboy_screen: the picture's texture coordinates and their change across a
@@ -1562,8 +1563,10 @@ fn nif_fragment(
     // NVF_GEAR_WET (nvforever gear_wet.rs, gear_wet.wesl): the weapon in hand, the Pip-Boy and the
     // arms wet by the rain, in the colour, roughness and normal the lighting below takes, so every
     // light, flash and reflection sees it once. A shape without the gear's mesh tag, an unlit or
-    // blended one, and dry gear are left exactly as they are.
-    @if(NVF_GEAR_WET && !PREPASS_PIPELINE) {
+    // blended one, and dry gear are left exactly as they are. The first test reads only the
+    // globals (every wet amount, nvforever gear_wet.wesl `nvf_gear_amounts`): in dry weather not
+    // even the mesh tag is read. Then the tag and this kind's own amounts, then the flags.
+    @if(NVF_GEAR_WET && !PREPASS_PIPELINE) if max(max(max(globals.nvf_gear.x, globals.nvf_gear.y), max(globals.nvf_gear.z, globals.nvf_gear.w)), globals.nvf_gear_clock.z) > 0.0 {
         let gear_kind = nvf_gear_kind(get_tag(in.instance_index));
         let gear_amounts = nvf_gear_amounts(gear_kind, globals.nvf_gear, globals.nvf_gear_clock);
         let gear_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
@@ -1571,7 +1574,7 @@ fn nif_fragment(
         let gear_solid = gear_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND && gear_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD && gear_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED && gear_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MULTIPLY;
         if gear_kind != 0u && gear_lit_shape && gear_solid && max(gear_amounts.x, gear_amounts.y) > 0.0 {
             var gear_uv = NvfGearUv(vec2(0.0), vec3(0.0), vec3(0.0), vec2(0.0), vec2(0.0));
-            @if(VERTEX_UVS_A) gear_uv = NvfGearUv(in.uv, gear_dp_dx, gear_dp_dy, gear_duv_dx, gear_duv_dy);
+            @if(VERTEX_UVS_A) gear_uv = gear_skinned_uv;
             let gear_footprint = distance(view.world_position.xyz, in.world_position.xyz) * 2.0 / max(view.clip_from_view[1][1] * view.viewport.w, 1.0e-4);
             let gear_place = NvfGearPlace(in.world_position.xyz, pbr_input.world_normal, get_world_from_local(in.instance_index), get_local_from_world(in.instance_index), gear_uv, gear_footprint);
             let gear_in = NvfGearLit(pbr_input.material.base_color.rgb, pbr_input.material.perceptual_roughness, pbr_input.material.metallic, pbr_input.N, pbr_input.material.emissive.rgb);
@@ -1607,7 +1610,7 @@ fn nif_fragment(
         // roughness and cube weight that call used; the weight's fog share at the end.
         @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY) if pbr_input.specular_occlusion > 0.0 {
             out.nvf_surface_0 = nvf_surface_0(pbr_input.N, pbr_input.material.perceptual_roughness, nvf_surface_cube_mark());
-            out.nvf_surface_1 = vec4(nvf_surface_cube_weight(pbr_input.material.base_color.rgb, pbr_input.material.metallic, pbr_input.material.reflectance, pbr_input.material.perceptual_roughness, pbr_input.N, pbr_input.V, pbr_input.specular_occlusion), 0.0);
+            out.nvf_surface_1 = vec4(nvf_surface_cube_weight(pbr_input.material.base_color.rgb, pbr_input.material.metallic, pbr_input.material.reflectance, pbr_input.material.perceptual_roughness, pbr_input.N, pbr_input.V, pbr_input.specular_occlusion), saturate(pbr_input.material.metallic));
         }
         // Bevy's ambient specular, with the same inputs as in apply_pbr_lighting and
         // bevy_pbr::ambient::ambient_light (no lightmaps are used here). Not under Physical
@@ -1879,7 +1882,7 @@ fn nif_fragment(
     @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY) if out.nvf_surface_0.a > 0.0 {
         let nvf_fog_white = main_pass_post_lighting_processing(pbr_input, vec4(1.0)).rgb;
         let nvf_fog_black = main_pass_post_lighting_processing(pbr_input, vec4(0.0, 0.0, 0.0, 1.0)).rgb;
-        out.nvf_surface_1 = nvf_surface_1(out.nvf_surface_1.rgb * (1.0 - holes_band) * nvf_surface_fog_share(nvf_fog_white, nvf_fog_black));
+        out.nvf_surface_1 = nvf_surface_1(out.nvf_surface_1.rgb * (1.0 - holes_band) * nvf_surface_fog_share(nvf_fog_white, nvf_fog_black), out.nvf_surface_1.a);
     }
     return out;
 }

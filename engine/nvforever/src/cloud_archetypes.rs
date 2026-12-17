@@ -3858,7 +3858,8 @@ fn update_cloud_archetype_uniform(
     // ([`EdgeLab::uniform_under_light`], 0 with the key at 0).
     let high_form = if high_terms.x > 0.0 { high_day_terms(lab15)[1] } else { 0.0 };
     // w: with Advanced weather the flash is lit after the history (cloud_flash.rs), not in the
-    // march; the lab's forced flash stays in the march.
+    // march; the lab's forced flash stays in the march, and so does every flash in the far
+    // image's reference mode (no resolve there).
     let after_history = crate::cloud_flash::lit_after_history(lab_flash > 1e-4);
     let lab21 = Vec4::new(high_form, day_edges.uniform_under_light(weights.w), 0.0, if after_history { 1.0 } else { 0.0 });
 

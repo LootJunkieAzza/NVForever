@@ -21,6 +21,7 @@ import nvforever::rain_cover::nvf_rain_top;
 import nvforever::rain_cover::nvf_rain_surface;
 import nvforever::rain_light::nvf_rain_light;
 import nvforever::rain_puddle::wet_puddle;
+import nvforever::rain_puddle::wet_ground_map;
 
 struct Impacts {
     // Clip space from world offsets about the camera (the view's jittered projection and its
@@ -60,6 +61,9 @@ struct Impacts {
     water_cells: vec4<f32>,
     // x: the standing water 0..1 (rain_wet.rs `RainWetness::water`, the puddles'); yzw: unused.
     wet: vec4<f32>,
+    // The ground's map (rain_ground.rs `RainGround::uniform`): xy the middle of its ring (world
+    // x, z); z 1 when it holds anything; w unused.
+    ground: vec4<f32>,
     // The water surface's height (Bevy y) of the table's 3 x 3 cells, x fastest, or below
     // NO_WATER where a cell has none.
     water: array<vec4<f32>, 3>,
@@ -71,6 +75,10 @@ struct Impacts {
 @group(0) @binding(2) var cover_image: texture_2d<f32>;
 // The lights near the camera (rain_light.rs `RainLightGpu`), read only through nvforever::rain_light.
 @group(0) @binding(3) var light_table: texture_2d<f32>;
+// The ground's map (rain_ground.rs `GroundGpu`), filtered, repeating, read only through
+// nvforever::rain_puddle `wet_ground_map` (an explicit level: no derivatives in the vertex stage).
+@group(0) @binding(4) var ground_map: texture_2d<f32>;
+@group(0) @binding(5) var ground_sampler: sampler;
 
 // Vertices a slot: five quads (rain_impacts.rs VERTS_PER_SLOT).
 const VERTS: u32 = 30u;
@@ -457,12 +465,14 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
         return out;
     }
     // The receiver's kind: water rings; a puddle where the wet pass draws one (nvforever::
-    // rain_puddle, its flatness and reach, the standing water), as likely as the puddle covers the
-    // place; else what the cover's ray hit there (metal as hard).
+    // rain_puddle, its flatness and reach, the standing water there as the wet pass mixes it: the
+    // ground's map where it stands for the place, else the weather-wide stores), as likely as the
+    // puddle covers the place; else what the cover's ray hit there (metal as hard).
     var kind = KIND_WATER;
     if !on_water {
         kind = u32(clamp(round(nvf_rain_surface(cover_image, probe)), 0.0, 2.0));
-        let w = clamp(imp.wet.x, 0.0, 1.0);
+        let held = wet_ground_map(ground_map, ground_sampler, imp.ground, p + imp.origin.xyz, n, top);
+        let w = clamp(mix(clamp(imp.wet.x, 0.0, 1.0), held.y, held.z), 0.0, 1.0);
         if w > 0.0 {
             let pool = wet_puddle(home, w).x * smoothstep(FLAT_FROM, FLAT_TO, n.y) * (1.0 - smoothstep(PUDDLE_FADE, PUDDLE_FAR, dist));
             if imp_unit(seed, 7u) < pool {

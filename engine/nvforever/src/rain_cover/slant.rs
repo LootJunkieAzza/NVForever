@@ -175,8 +175,13 @@ impl SlantLayer {
         }
     }
 
-    /// Every line not known and the anchor gone (a world change, an idle layer).
+    /// Every line not known and the anchor gone (a world change, an idle layer). Nothing to do,
+    /// and no pass over the lines, when it holds nothing: lines are made only by [`Self::follow`],
+    /// which sets the centre, and both go with the anchor here.
     pub fn forget(&mut self) {
+        if self.anchor.is_none() && self.centre.is_none() {
+            return;
+        }
         if self.anchor.is_some() || self.lines.iter().any(Option::is_some) {
             self.generation += 1;
         }
@@ -280,8 +285,9 @@ impl SlantLayer {
 
     /// The line's hit for Bevy place `world`, the hard edge of rain_cover.wesl's
     /// `nvf_rain_slanted`: (open 1 or 0, how far that holds for rain of `slant` 0..1). `highest`:
-    /// the grid's highest known top (game z), what could stop a drop whose line is open here.
-    pub fn answer(&self, world: Vec3, slant: Vec2, highest: Option<f32>) -> (f32, f32) {
+    /// the grid's highest known top (game z), what could stop a drop whose line is open here;
+    /// asked only then (an idle layer, a line not known or a sheltered one never ask).
+    pub fn answer(&self, world: Vec3, slant: Vec2, highest: impl FnOnce() -> Option<f32>) -> (f32, f32) {
         let Some(a) = self.anchor else { return (1.0, 0.0) };
         if !world.is_finite() || !slant.is_finite() {
             return (1.0, 0.0);
@@ -289,7 +295,7 @@ impl SlantLayer {
         let game = Vec3::new(world.x, -world.z, world.y);
         let Some(top) = cell_of(a.place(game)).and_then(|c| self.line(c)).and_then(|l| l.hit) else { return (1.0, 0.0) };
         let open = if world.y < top - MARGIN { 0.0 } else { 1.0 };
-        let stops = if open < 0.5 { top } else { highest.unwrap_or(super::FAR) };
+        let stops = if open < 0.5 { top } else { highest().unwrap_or(super::FAR) };
         let stray = (slant - a.slant).length() * (stops - world.y).max(0.0);
         (open, 1.0 - smoothstep(0.5 * SLANT_TOL, SLANT_TOL, stray))
     }
@@ -298,10 +304,20 @@ impl SlantLayer {
     /// row): texel (column, row) = the line's lattice place modulo [`SLANT_SIDE`], each its hit's
     /// height, its place's x and y, and 1, or all 0 where not known. The first row's last texel:
     /// the anchor's slant (Bevy x, z), its height and 1, or all 0 while the layer idles.
+    #[cfg(test)]
     pub fn texels(&self) -> Vec<[f32; 4]> {
+        let mut out = Vec::new();
+        self.texels_into(&mut out);
+        out
+    }
+
+    /// [`Self::texels`] written into `out`, its storage kept (the upload's staging,
+    /// rain_cover_gpu.rs).
+    pub fn texels_into(&self, out: &mut Vec<[f32; 4]>) {
         let wide = (SLANT_SIDE + 1) as usize;
-        let mut out = vec![[0.0; 4]; wide * SLANT_SIDE as usize];
-        let Some(a) = self.anchor else { return out };
+        out.clear();
+        out.resize(wide * SLANT_SIDE as usize, [0.0; 4]);
+        let Some(a) = self.anchor else { return };
         for l in self.lines.iter().flatten() {
             if let Some(h) = l.hit {
                 let (x, y) = (l.at.0.rem_euclid(SLANT_SIDE) as usize, l.at.1.rem_euclid(SLANT_SIDE) as usize);
@@ -309,7 +325,6 @@ impl SlantLayer {
             }
         }
         out[SLANT_SIDE as usize] = [a.slant.x, a.slant.y, a.height, 1.0];
-        out
     }
 }
 
@@ -493,15 +508,15 @@ mod tests {
         fill(&mut l, &scene, eye);
         // 150 in from the rim, on the road: back up the path, the rim is reached at 300 high,
         // inside the deck's body.
-        assert_eq!(l.answer(bevy(362.0, 0.0, 1.0), -east(0.5), Some(400.0)), (0.0, 1.0));
+        assert_eq!(l.answer(bevy(362.0, 0.0, 1.0), -east(0.5), || Some(400.0)), (0.0, 1.0));
         // 50 in: the path clears the deck's underside (100 high at the rim).
-        assert_eq!(l.answer(bevy(462.0, 0.0, 1.0), -east(0.5), Some(400.0)), (1.0, 1.0));
+        assert_eq!(l.answer(bevy(462.0, 0.0, 1.0), -east(0.5), || Some(400.0)), (1.0, 1.0));
         // On the deck, beside it upwind, and in its lee (the wind carries the drops past it).
-        assert_eq!(l.answer(bevy(300.0, 0.0, 401.0), -east(0.5), Some(400.0)), (1.0, 1.0));
-        assert_eq!(l.answer(bevy(560.0, 0.0, 1.0), -east(0.5), Some(400.0)), (1.0, 1.0));
-        assert_eq!(l.answer(bevy(-100.0, 0.0, 1.0), -east(0.5), Some(400.0)), (0.0, 1.0));
+        assert_eq!(l.answer(bevy(300.0, 0.0, 401.0), -east(0.5), || Some(400.0)), (1.0, 1.0));
+        assert_eq!(l.answer(bevy(560.0, 0.0, 1.0), -east(0.5), || Some(400.0)), (1.0, 1.0));
+        assert_eq!(l.answer(bevy(-100.0, 0.0, 1.0), -east(0.5), || Some(400.0)), (0.0, 1.0));
         // A rain that strays from the measured line no longer holds there.
-        let (_, hold) = l.answer(bevy(362.0, 0.0, 1.0), -east(0.5 - SLANT_TURN), Some(400.0));
+        let (_, hold) = l.answer(bevy(362.0, 0.0, 1.0), -east(0.5 - SLANT_TURN), || Some(400.0));
         assert!(hold < 1.0, "{hold}");
     }
 
@@ -514,12 +529,48 @@ mod tests {
         l.steer(east(0.4), eye);
         fill(&mut l, &scene, eye);
         let span = SLANT_CELL * SLANT_SIDE as f32;
-        assert_eq!(l.answer(bevy(0.0, 0.0, 1.0), east(0.4), Some(300.0)), (0.0, 1.0));
-        assert_eq!(l.answer(bevy(span, 0.0, 1.0), east(0.4), Some(300.0)), (1.0, 0.0), "a ring away: not known");
+        assert_eq!(l.answer(bevy(0.0, 0.0, 1.0), east(0.4), || Some(300.0)), (0.0, 1.0));
+        assert_eq!(l.answer(bevy(span, 0.0, 1.0), east(0.4), || Some(300.0)), (1.0, 0.0), "a ring away: not known");
         // Moved on: the lines left behind are new and not known.
         let far = Vec3::new(span * 0.75, 0.0, 0.0);
         l.sample(far, 1, |a, b| scene.cast(a, b));
         assert!(l.known() < SLANT_LINES);
-        assert_eq!(l.answer(bevy(-span * 0.25 - 50.0, 0.0, 1.0), east(0.4), Some(300.0)).1, 0.0);
+        assert_eq!(l.answer(bevy(-span * 0.25 - 50.0, 0.0, 1.0), east(0.4), || Some(300.0)).1, 0.0);
+    }
+
+    /// The highest top is asked for only where an open line needs it; forgetting an empty layer
+    /// changes nothing and leaves it empty.
+    #[test]
+    fn the_highest_top_is_asked_only_when_needed_and_an_empty_forget_is_nothing() {
+        let mut asked = 0;
+        let idle = SlantLayer::default();
+        assert_eq!(idle.answer(bevy(0.0, 0.0, 1.0), east(0.4), || {
+            asked += 1;
+            Some(300.0)
+        }), (1.0, 0.0));
+        assert_eq!(asked, 0, "idle: never asked");
+        let scene = Scene::new(0.0).with(Vec3::new(-100.0, -100.0, 0.0), Vec3::new(100.0, 100.0, 300.0));
+        let mut l = SlantLayer::default();
+        l.steer(east(0.4), Vec3::ZERO);
+        fill(&mut l, &scene, Vec3::ZERO);
+        l.answer(bevy(0.0, 0.0, 1.0), east(0.4), || {
+            asked += 1;
+            None
+        });
+        assert_eq!(asked, 0, "a sheltered line: never asked");
+        l.answer(bevy(400.0, 0.0, 1.0), east(0.4), || {
+            asked += 1;
+            None
+        });
+        assert_eq!(asked, 1, "an open line: asked once");
+        let mut empty = SlantLayer::default();
+        let before = empty.generation();
+        empty.forget();
+        assert_eq!((empty.generation(), empty.known(), empty.anchor()), (before, 0, None));
+        l.forget();
+        assert_eq!(l.known(), 0);
+        let after = l.generation();
+        l.forget();
+        assert_eq!(l.generation(), after, "forgotten twice: written once");
     }
 }

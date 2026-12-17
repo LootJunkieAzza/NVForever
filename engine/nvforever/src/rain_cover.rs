@@ -66,8 +66,10 @@
 //!
 //! Cost a frame: a pass over the [`SQUARES`] slots and their sub-squares to pick the rays
 //! (with the edge test, eight neighbours a square), one over the layer's lines, and at most
-//! [`RAYS_PER_FRAME`] rays in all; each weather drop looks up its sub-square (a division and a
-//! compare). Nothing measured yet.
+//! [`RAYS_PER_FRAME`] rays in all; in a frame the grid changed, one more pass over the slots'
+//! sub-squares for the highest known top ([`RainCover::exposure`] reads it cached, never walks
+//! for it); each weather drop looks up its sub-square (a division and a compare). With Advanced
+//! weather off, after the frame that clears it: nothing. Nothing measured yet.
 
 pub mod slant;
 
@@ -341,9 +343,19 @@ impl CoverGrid {
     /// and y, and its [`mark`], or all 0 where not known. The last row's first texel: the
     /// highest known top, the known squares, 0, and 1 when any is known (else [`NO_TOP`], 0, 0,
     /// 0).
+    #[cfg(test)]
     pub fn fine_texels(&self) -> Vec<[f32; 4]> {
+        let mut out = Vec::new();
+        self.fine_texels_into(&mut out);
+        out
+    }
+
+    /// [`Self::fine_texels`] written into `out`, its storage kept (the upload's staging,
+    /// rain_cover_gpu.rs).
+    pub fn fine_texels_into(&self, out: &mut Vec<[f32; 4]>) {
         let side = FINE_SIDE as usize;
-        let mut out = vec![[0.0; 4]; side * (side + 1)];
+        out.clear();
+        out.resize(side * (side + 1), [0.0; 4]);
         let (mut highest, mut known) = (NO_TOP, 0usize);
         for s in self.squares.iter().flatten().filter(|s| s.height.is_some()) {
             known += 1;
@@ -356,7 +368,6 @@ impl CoverGrid {
             }
         }
         out[side * side] = if known > 0 { [highest, known as f32, 0.0, 1.0] } else { [NO_TOP, 0.0, 0.0, 0.0] };
-        out
     }
 
     /// Bumped whenever [`CoverGrid::fine_texels`] may differ.
@@ -577,6 +588,22 @@ pub struct Exposure {
     pub confidence: f32,
 }
 
+impl Exposure {
+    /// How far the place's shelter is known at all, 0..1: 1 for any measured or inferred answer
+    /// (from [`CONFIDENCE_STALE`] up, as the shaders' `nvf_rain_known` takes every known texel),
+    /// 0 for nothing known; between them only where the layer fades over a square not known. A
+    /// reader that has a value of its own for an unknown place (rain_ground.rs `open_share`,
+    /// gear_wet.rs `reaching`) blends towards it by `1 − known`, so a known blocked path stays
+    /// blocked [design].
+    pub fn known(&self) -> f32 {
+        if self.confidence.is_finite() {
+            (self.confidence / CONFIDENCE_STALE).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+}
+
 /// What the squares belong to: a change of any of these forgets them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorldKey {
@@ -597,6 +624,9 @@ pub struct RainCover {
     /// Rays cast so far, and the most squares known at once (the exit report).
     pub rays: u64,
     pub most_known: usize,
+    /// The grid's highest known top ([`CoverGrid::highest`]) and the grid generation it is of:
+    /// worked out once a change ([`Self::settle`]), not on every query.
+    highest: (u64, Option<f32>),
 }
 
 impl RainCover {
@@ -622,11 +652,15 @@ impl RainCover {
     /// `world` (Bevy), as rain_cover.wesl's `nvf_rain_shelter_coarse` has it without its soft
     /// edges: the wind-aligned layer's measured line where it holds, else the grid's slab test
     /// along the coarse path, faded between them. Where nothing is known: open, no confidence.
+    ///
+    /// The grid's highest top, which the layer's open lines need, comes from the cache
+    /// [`Self::settle`] keeps; only a grid changed by hand since (the tests) is walked again, and
+    /// only where an open line asks.
     pub fn exposure(&self, world: Vec3, slant: Vec2) -> Exposure {
         if !world.is_finite() || !slant.is_finite() {
             return Exposure { open: 1.0, confidence: 0.0 };
         }
-        let (line, hold) = self.layer.answer(world, slant, self.grid.highest());
+        let (line, hold) = self.layer.answer(world, slant, || self.highest());
         if hold >= 1.0 {
             return Exposure { open: line, confidence: CONFIDENCE_SLANT };
         }
@@ -634,6 +668,29 @@ impl RainCover {
         let open = self.grid_open(world, slant);
         let sure = self.grid.confidence(at.x, at.y, slant);
         Exposure { open: open + (line - open) * hold, confidence: sure + (CONFIDENCE_SLANT - sure) * hold }
+    }
+
+    /// The grid's highest known top: the cached one while the grid is as it was when cached.
+    pub fn highest(&self) -> Option<f32> {
+        if self.highest.0 == self.grid.generation() {
+            self.highest.1
+        } else {
+            self.grid.highest()
+        }
+    }
+
+    /// The cached highest top made current: one walk of the grid a change, none while it stays.
+    fn settle(&mut self) {
+        let generation = self.grid.generation();
+        if self.highest.0 != generation {
+            self.highest = (generation, self.grid.highest());
+        }
+    }
+
+    /// Whether the cache holds the grid's present highest top (for the tests).
+    #[cfg(test)]
+    fn settled(&self) -> bool {
+        self.highest.0 == self.grid.generation()
     }
 
     /// The grid's slab test along the coarse path (1 open, 0 shut).
@@ -681,22 +738,26 @@ impl RainCover {
             self.grid.stale();
             self.layer.stale();
         }
+        self.settle();
     }
 
-    /// Forget everything (no physics, Advanced weather off); nothing changes when nothing is
-    /// held.
+    /// Forget everything (no physics, Advanced weather off); nothing changes, and nothing is
+    /// walked, when nothing is held (squares are made only by [`CoverGrid::follow`], which sets
+    /// the grid's centre, and [`CoverGrid::forget`] clears it).
     pub fn clear(&mut self) {
-        if self.world.is_some() || self.grid.known() > 0 {
+        if self.world.is_some() || self.grid.centre.is_some() {
             self.grid.forget();
         }
         self.layer.forget();
         self.world = None;
+        self.settle();
     }
 
     /// `dt` seconds on.
     pub fn age(&mut self, dt: f32) {
         self.grid.age(dt);
         self.layer.age(dt);
+        self.settle();
     }
 
     /// One frame's rays about game `eye` for rain of `slant` (Bevy x, z per unit of fall): the
@@ -708,6 +769,7 @@ impl RainCover {
         let mut rays = self.layer.sample(eye, SLANT_RAYS.min(RAYS_PER_FRAME), |a, b| cast(a, b).map(|f| f.0));
         rays += self.grid.sample_classed(eye.truncate(), RAYS_PER_FRAME - rays, |at| cast(at.extend(eye.z + RAY_RISE), at.extend(eye.z - RAY_DROP)));
         rays += self.layer.sample(eye, RAYS_PER_FRAME - rays, |a, b| cast(a, b).map(|f| f.0));
+        self.settle();
         rays
     }
 
@@ -744,6 +806,15 @@ pub fn rain_slant(sky: &crate::sky::SkyState, wind: Option<&crate::wind_field::W
     }
 }
 
+/// The one slant every local shelter query takes [design]: this module's rays (the layer's
+/// lines), the wet ground (rain_ground.rs's map and rain_wet.wesl through `RainWet::air`), the gear
+/// (gear_wet.rs) and, through [`rain_slant`], the impacts, so a place the streaks pass by is a
+/// place none of them call wet. Without a sky: straight down. The distant shafts keep their own
+/// lean (rain_haze.rs `RainField::slant`, the full wind over the haze's fall).
+pub fn local_slant(sky: Option<&crate::sky::SkyState>, wind: Option<&crate::wind_field::WindState>) -> Vec2 {
+    sky.map_or(Vec2::ZERO, |s| rain_slant(s, wind))
+}
+
 /// Sample the squares and the lines about the camera while the weather's precipitation falls
 /// outdoors or the ground is wet from it; with Advanced weather off, nothing is held.
 #[allow(clippy::type_complexity)]
@@ -775,7 +846,7 @@ pub fn update_cover(
         return;
     }
     let eye = bevy_to_game(cam.translation);
-    let slant = sky.map_or(Vec2::ZERO, |s| rain_slant(s, wind.as_deref()));
+    let slant = local_slant(sky, wind.as_deref());
     let filter = fnv_phys::Filter { no_actors: true, no_dynamic: true, exclude_layers: fnv_phys::layers::melee_ignores(), ..Default::default() };
     let rays = cover.sample(eye, slant, |from, to| {
         // A cell not loaded yet has no collision to find: not known, tried again later.
@@ -1175,5 +1246,96 @@ mod tests {
         let quiet = (c.grid.generation(), c.layer.generation());
         c.clear();
         assert_eq!((c.grid.generation(), c.layer.generation()), quiet, "clearing nothing writes nothing");
+        assert!(c.grid.centre.is_none() && c.world.is_none(), "nothing held: the next clear has nothing to walk");
+    }
+
+    /// The highest known top is cached once a change: the frame's own calls leave it current, a
+    /// query reads it, and a grid changed by hand is still answered right.
+    #[test]
+    fn the_highest_top_is_cached_once_a_change() {
+        let scene = slant::scene::Scene::new(0.0).with(Vec3::new(0.0, -300.0, 0.0), Vec3::new(256.0, 300.0, 300.0));
+        let mut c = RainCover::default();
+        c.observe(key(1), 0);
+        assert!(c.settled() && c.highest().is_none());
+        let eye = Vec3::new(-100.0, 0.0, 120.0);
+        for _ in 0..200 {
+            c.sample(eye, Vec2::new(0.5, 0.0), |a, b| scene.cast(a, b).map(|h| (h, Surface::Hard)));
+            assert!(c.settled(), "every frame's change cached at once");
+        }
+        assert_eq!((c.highest(), c.grid.highest()), (Some(300.0), Some(300.0)));
+        c.age(STALE_SECS * 2.0);
+        assert!(c.settled());
+        // By hand, past the cache: the walk answers.
+        fill(&mut c.grid, eye.truncate(), 0.0, (900.0, 0.0..256.0));
+        assert!(!c.settled());
+        assert_eq!(c.highest(), Some(900.0));
+        c.age(0.0);
+        assert!(c.settled() && c.highest() == Some(900.0));
+        c.clear();
+        assert!(c.settled() && c.highest().is_none());
+    }
+
+    /// The upload's kept staging gets what a fresh vector would, whatever it held before.
+    #[test]
+    fn texels_into_kept_storage_match_fresh_ones() {
+        let scene = slant::scene::Scene::new(0.0).with(Vec3::new(0.0, -300.0, 0.0), Vec3::new(256.0, 300.0, 300.0));
+        let mut c = RainCover::default();
+        let mut grid = vec![[9.0; 4]; 7];
+        let mut layer = vec![[9.0; 4]; 70_000];
+        for _ in 0..3 {
+            for _ in 0..60 {
+                c.sample(Vec3::new(-100.0, 0.0, 120.0), Vec2::new(0.5, 0.0), |a, b| scene.cast(a, b).map(|h| (h, Surface::Hard)));
+            }
+            c.grid.fine_texels_into(&mut grid);
+            c.layer.texels_into(&mut layer);
+            assert_eq!((&grid, &layer), (&c.grid.fine_texels(), &c.layer.texels()));
+        }
+    }
+
+    /// A known answer is known whatever its confidence level; only nothing known is not.
+    #[test]
+    fn every_known_level_counts_as_known() {
+        let at = |confidence: f32| Exposure { open: 0.0, confidence }.known();
+        assert_eq!([at(CONFIDENCE_SLANT), at(CONFIDENCE_DOWN), at(CONFIDENCE_STALE), at(0.0)], [1.0, 1.0, 1.0, 0.0]);
+        assert!((at(CONFIDENCE_STALE * 0.5) - 0.5).abs() < 1e-6, "the layer fading over a square not known");
+        assert_eq!((at(f32::NAN), at(-1.0), at(7.0)), (0.0, 0.0, 1.0));
+    }
+
+    /// One wind gives the streaks, the layer's rays and every local shelter query the same slant:
+    /// the ground's map, rain_wet.wesl (through `RainWet::air`) and the gear all take
+    /// [`local_slant`], and under a deck the layer measured along it holds for their queries.
+    #[test]
+    fn one_wind_gives_every_shelter_query_the_same_slant() {
+        let sky = crate::sky::SkyState::default();
+        let mut wind = crate::wind_field::WindState::default();
+        let asked = crate::wind_field::Asked { wind: Vec4::new(1.0, 0.0, 0.0, 0.5), interior: false, clouds_follow: false, clouds_held: false, field: true };
+        wind.advance(1.0 / 60.0, 0.0, 0.0, asked);
+        let slant = local_slant(Some(&sky), Some(&wind));
+        // The streaks' own lean (rain_streaks.rs `follow_weather`'s velocity).
+        let fall = crate::rain_streaks::storm_fall_speed(crate::rain_haze::sky_fall(&sky).speed.max(crate::rain_haze::RAIN_FALL_SPEED), wind.storm());
+        let v = crate::rain_streaks::streak_velocity(wind.velocity(), fall);
+        assert!((slant - Vec2::new(v.x, v.z) / -v.y).length() < 1e-6, "{slant} {v}");
+        assert!(slant.length() > 2.0 * slant::SLANT_MIN, "a slant the layer measures: {slant}");
+        assert_eq!(local_slant(None, Some(&wind)), Vec2::ZERO);
+        // Every local consumer asks with this function, none with a lean of its own.
+        for (name, source) in [("rain_ground.rs", include_str!("rain_ground.rs")), ("rain_wet.rs", include_str!("rain_wet.rs")), ("gear_wet.rs", include_str!("gear_wet.rs"))] {
+            assert!(source.contains("crate::rain_cover::local_slant("), "{name}");
+        }
+        assert!(!include_str!("gear_wet.rs").contains("f.slant"), "the gear: not the haze's shafts");
+        // A deck 200 thick (top 400) over game x 0..512; the wind blows towards +x.
+        let scene = slant::scene::Scene::new(0.0).with(Vec3::new(0.0, -5000.0, 200.0), Vec3::new(512.0, 5000.0, 400.0));
+        let mut c = RainCover::default();
+        c.observe(key(1), 0);
+        let eye = Vec3::new(0.0, 0.0, 120.0);
+        for _ in 0..400 {
+            c.sample(eye, slant, |a, b| scene.cast(a, b).map(|h| (h, Surface::Hard)));
+        }
+        assert_eq!(c.layer.anchor().map(|a| a.slant), Some(slant), "the layer's refresh took the same slant");
+        // Under the deck (Bevy x 400, a unit up): the path back upwind meets the deck's top.
+        let under = Vec3::new(400.0, 1.0, 0.0);
+        let e = c.exposure(under, slant);
+        assert_eq!(e, Exposure { open: 0.0, confidence: CONFIDENCE_SLANT }, "measured along the drops' own path");
+        assert_eq!(crate::rain_ground::open_share(e), 0.0, "the ground's map: dry");
+        assert_eq!(crate::gear_wet::exposed(1.0, e), (0.0, true), "the gear: dry, and drying under cover");
     }
 }

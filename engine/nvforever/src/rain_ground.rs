@@ -17,7 +17,7 @@
 //!   over the whole time since its last visit (`RainWetness::step`, `relax`) with what holds
 //!   there now: the weather's rain times the rain field's share at the place (`RainField::rate_at`
 //!   over its intensity, read on a 5 x 5 lattice across the map) times its exposure
-//!   (`RainCover::exposure` just above the cover grid's top there, in the wind's slant; where the
+//!   (`RainCover::exposure` just above the cover grid's top there, in the streaks' slant; where the
 //!   grid knows nothing, [`crate::rain_wet::UNKNOWN_OPEN`]). Inputs held over the visit's span: the
 //!   result does not depend on the frame rate while they stay, and lags them by at most a sweep
 //!   when they change.
@@ -26,17 +26,22 @@
 //!   then the shader shows the weather-wide stores there, which is the same.
 //! - **One layer**: a cell stands for the cover grid's top there (a roof, a balcony's floor, the
 //!   open road). A receiver further than `LAYER_NEAR`..`LAYER_FAR` from that top (the road under
-//!   a bridge, a floor under a balcony, a wall's foot) is not on the map's layer and takes the
-//!   weather-wide stores by its own exposure, as before the map; so does a face not turned up.
+//!   a bridge or a low platform, a floor under a balcony, a wall's foot) is not on the map's layer
+//!   and takes the weather-wide stores by its own exposure, as before the map; so does a face not
+//!   turned up.
+//! - **The slant**: every exposure here is asked along the streaks' own slant
+//!   (`rain_cover::local_slant`), as the cover's rays, the wet pass and the gear ask.
 //! - **The rim**: from [`RIM_FROM`] to [`RIM_TO`] cells from the ring's middle the map gives way
 //!   to the weather-wide stores, so no square edge shows; a bilinear read never reaches a slot
 //!   the ring's wrap gave to the far side.
 //! - **Turns** (rain_wet.rs `WetTurn`, the weather-wide stores' own): indoors the map holds (its
 //!   clock stops); another world or a travel empties it (a save loaded is one); game time skipped
 //!   in a wait is in the step's seconds, and a step that long ([`ALL_AT_ONCE_SECS`]) visits every
-//!   cell; Advanced weather off empties it and stops every visit and upload. Dry outdoors (no
-//!   rain, neither the stores nor the map showing anything) it is emptied once and then costs
-//!   nothing.
+//!   cell; Advanced weather off empties it once and then stops every visit, walk and upload
+//!   (whether the map holds or shows anything is a count kept as texels change, never a walk).
+//!   Dry outdoors (no rain, neither the stores nor the map showing anything) it is emptied once
+//!   and then costs nothing. Stepped in PostUpdate, after the frame's turn and cover (Update) and
+//!   its rain field (rain_haze.rs `follow_weather`).
 //! - **On the GPU** ([`GroundGpu`]): one Rgba8Unorm texture of [`SIDE`]², repeating, read through
 //!   a filtering sampler (rain_wet.wesl `wet_ground`): r the film and g the water, each times b,
 //!   the shelter's confidence, so a filtered read divides it back out over the known cells only;
@@ -50,11 +55,16 @@
 //! the work bounded and the GPU only reads one texel group a pixel. Persistence: the map lives for
 //! the session's world only; it is not saved (a load starts from the weather-wide stores).
 //!
-//! Cost [design, not measured]: a frame visits a 1/15 of the cells at 60 frames (about 270),
-//! each an exposure path of at most nine cover lookups and two exact relaxations; 25 rain-field
-//! reads; 16 KB written when anything changed (in rain about every frame); on the GPU one
-//! filtered read and one cover-grid read a drawn pixel, and fewer exposure paths where the map
-//! holds the place.
+//! Cost [design, not measured; counted from the code]: a frame visits a 1/15 of the cells at 60
+//! frames (about 270; every one of the 4,096 in a frame after a wait), each one cover query and
+//! two exact relaxations. A cover query (`RainCover::exposure`) is the layer's line (one lookup)
+//! and, where the line does not hold, the grid's slanted path: at most nine lookups and a
+//! confidence lookup, each a slot's square and sub-square; the grid's highest known top it may
+//! need is cached once a grid change (rain_cover.rs), not walked a query. So about 270 x 11
+//! lookups a frame at most, 4,096 x 11 after a wait. 25 rain-field reads; 16 KB copied into the
+//! upload's kept staging and written when anything changed (in rain about every frame); on the
+//! GPU one filtered read and one cover-grid read a drawn pixel, and fewer exposure paths where
+//! the map holds the place.
 
 use crate::fly::FlyCam;
 use crate::rain_cover::{Exposure, RainCover};
@@ -81,12 +91,16 @@ const HALF: i32 = SIDE / 2;
 pub const RIM_FROM: f32 = 22.0;
 #[cfg_attr(not(test), allow(dead_code))]
 pub const RIM_TO: f32 = 30.0;
-/// How far (units) a receiver may lie from the cover grid's top and still be on the map's layer
-/// (rain_wet.wesl) [design: within a square's spread of heights on a slope, short of a storey].
+/// How far (units) a receiver may lie from the cover grid's top and still be on the map's layer:
+/// whole within the first, none past the second (rain_wet.wesl `LAYER_NEAR`, `LAYER_FAR`)
+/// [design: the map's water belongs to the surface the grid's ray hit; a road or a floor a low
+/// platform's or a deck's height under it (from about a step up) is another surface and takes
+/// its own shelter. On a steep slope within one coarse square the map gives way to the
+/// weather-wide stores by the place's own exposure, which never wets a sheltered place].
 #[cfg_attr(not(test), allow(dead_code))]
-pub const LAYER_NEAR: f32 = 64.0;
+pub const LAYER_NEAR: f32 = 16.0;
 #[cfg_attr(not(test), allow(dead_code))]
-pub const LAYER_FAR: f32 = 128.0;
+pub const LAYER_FAR: f32 = 48.0;
 /// How far above the top a cell's exposure is read (rain_wet.wesl `COVER_LIFT_UP`).
 pub const LIFT: f32 = 12.0;
 /// The least confidence a read counts as any (rain_wet.wesl `GROUND_LEAST`).
@@ -137,6 +151,10 @@ pub struct RainGround {
     texels: Vec<[u8; 4]>,
     /// Bumped whenever a texel changes.
     generation: u64,
+    /// The texels holding a value, and those with a film or water worth drawing: kept as each
+    /// texel changes, so [`Self::holds`] and [`Self::shows`] never walk the map.
+    holding: usize,
+    showing: usize,
 }
 
 impl Default for RainGround {
@@ -150,8 +168,21 @@ impl Default for RainGround {
             slant: Vec2::ZERO,
             texels: vec![[0; 4]; CELLS],
             generation: 0,
+            holding: 0,
+            showing: 0,
         }
     }
+}
+
+/// The least film or water byte a texel shows ([`crate::rain_wet::SHOWN`]).
+fn least_shown() -> u8 {
+    (crate::rain_wet::SHOWN * 255.0).ceil() as u8
+}
+
+/// Whether a texel holds a value, and whether it shows anything.
+fn tally(t: [u8; 4]) -> (bool, bool) {
+    let least = least_shown();
+    (t[3] > 0, t[0] > least || t[1] > least)
 }
 
 /// The cell holding Bevy (x, z); `None` for a value not finite or out of range.
@@ -187,11 +218,14 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The share of the rain a place gets by its exposure: measured where known, else
-/// [`UNKNOWN_OPEN`], between them by the confidence.
+/// The share of the rain a place gets by its exposure: as measured or inferred wherever the
+/// cover knows the place (at any confidence level, `Exposure::known`; so a known blocked path
+/// stays blocked), [`UNKNOWN_OPEN`] where it knows nothing, between them only where the layer
+/// fades over a square not known. rain_wet.wesl's `wet_exposure` takes the same rule: the grid's
+/// answer wherever `nvf_rain_known`, else `UNKNOWN_OPEN`.
 pub fn open_share(e: Exposure) -> f32 {
-    let (open, confidence) = (if e.open.is_finite() { e.open.clamp(0.0, 1.0) } else { 1.0 }, if e.confidence.is_finite() { e.confidence.clamp(0.0, 1.0) } else { 0.0 });
-    UNKNOWN_OPEN + (open - UNKNOWN_OPEN) * confidence
+    let open = if e.open.is_finite() { e.open.clamp(0.0, 1.0) } else { 1.0 };
+    UNKNOWN_OPEN + (open - UNKNOWN_OPEN) * e.known()
 }
 
 /// A cell as the texture holds it.
@@ -239,10 +273,16 @@ impl RainGround {
 
     /// Every cell empty (another world, a travel); the ring and the clock kept.
     pub fn reset(&mut self) {
-        if self.cells.iter().any(Option::is_some) {
-            self.cells.fill(None);
-            self.texels.fill([0; 4]);
-            self.generation += 1;
+        // Cells are made only by `step`, which sets the centre first, so an unmoored empty map
+        // is left without a walk.
+        if self.centre.is_some() || self.holding > 0 {
+            if self.cells.iter().any(Option::is_some) {
+                self.cells.fill(None);
+                self.texels.fill([0; 4]);
+                self.generation += 1;
+            }
+            self.holding = 0;
+            self.showing = 0;
         }
         self.cursor = 0;
     }
@@ -255,16 +295,15 @@ impl RainGround {
         self.global = RainWetness::DRY;
     }
 
-    /// Whether any cell holds a value.
+    /// Whether any cell holds a value (a count kept as texels change: no walk).
     pub fn holds(&self) -> bool {
-        self.texels.iter().any(|t| t[3] > 0)
+        self.holding > 0
     }
 
     /// Whether any cell holds a film or water worth drawing (a cell under a heavier share of the
-    /// rain can outlast the weather-wide stores).
+    /// rain can outlast the weather-wide stores; a count kept as texels change: no walk).
     pub fn shows(&self) -> bool {
-        let least = (crate::rain_wet::SHOWN * 255.0).ceil() as u8;
-        self.texels.iter().any(|t| t[0] > least || t[1] > least)
+        self.showing > 0
     }
 
     /// Bumped whenever the texture's texels change.
@@ -279,7 +318,11 @@ impl RainGround {
 
     fn put_texel(&mut self, i: usize) {
         let t = texel(self.cells[i].as_ref());
-        if self.texels[i] != t {
+        let old = self.texels[i];
+        if old != t {
+            let ((held, shown), (holds, shows)) = (tally(old), tally(t));
+            self.holding = self.holding + usize::from(holds) - usize::from(held);
+            self.showing = self.showing + usize::from(shows) - usize::from(shown);
             self.texels[i] = t;
             self.generation += 1;
         }
@@ -425,12 +468,15 @@ impl Shares {
 }
 
 /// Each frame: the map follows the weather-wide stores' turn ([`WetTurn`]): stepped outdoors,
-/// held indoors, emptied on a reset, cleared with Advanced weather off.
+/// held indoors, emptied on a reset, cleared with Advanced weather off (once; then nothing is
+/// walked). In PostUpdate, after this frame's turn (rain_wet.rs `integrate`, Update), cover
+/// (rain_cover.rs `update_cover`, Update) and rain field (rain_haze.rs `follow_weather`), and
+/// before the camera's uniform takes the map (rain_wet.rs `follow_camera`).
 #[allow(clippy::type_complexity)]
-fn update_ground(
+pub(crate) fn update_ground(
     mut ground: ResMut<RainGround>,
     (turn, wetness): (Res<WetTurn>, Res<RainWetness>),
-    (field, cover, wind): (Option<Res<crate::rain_haze::RainField>>, Option<Res<RainCover>>, Option<Res<crate::wind_field::WindState>>),
+    (field, cover, wind, sky): (Option<Res<crate::rain_haze::RainField>>, Option<Res<RainCover>>, Option<Res<crate::wind_field::WindState>>, Option<Res<crate::sky::SkyState>>),
     camera: Query<&GlobalTransform, With<FlyCam>>,
 ) {
     match turn.0 {
@@ -453,7 +499,8 @@ fn update_ground(
             }
             let Ok(cam) = camera.single() else { return };
             let eye = cam.translation();
-            let slant = crate::rain_wet::rain_slant(wind.as_deref());
+            // The streaks' slant, as every local shelter query takes it.
+            let slant = crate::rain_cover::local_slant(sky.as_deref(), wind.as_deref());
             let middle = cell_of(eye.x, eye.z).map_or(Vec2::new(eye.x, eye.z), |c| Vec2::new(c.0 as f32, c.1 as f32) * CELL);
             let shares = Shares::new(field.as_deref(), middle, eye.y);
             let cover = cover.as_deref();
@@ -474,18 +521,21 @@ pub struct GroundGpu {
     pub sampler: Sampler,
 }
 
-/// The texels to write, in the render world, and the map's generation they are of.
+/// The texels to write, in the render world, and the map's generation they are of; the staging
+/// vector is kept from write to write.
 #[derive(Resource, Default)]
 struct GroundUpload {
     generation: Option<u64>,
-    pending: Option<Vec<[u8; 4]>>,
+    pending: bool,
+    texels: Vec<[u8; 4]>,
 }
 
 pub struct RainGroundPlugin;
 
 impl Plugin for RainGroundPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<RainGround>().add_systems(Update, update_ground.after(crate::rain_wet::integrate));
+        app.init_resource::<RainGround>()
+            .add_systems(PostUpdate, update_ground.after(crate::rain_haze::follow_weather).before(crate::rain_wet::follow_camera));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<GroundUpload>()
@@ -529,20 +579,21 @@ fn extract_ground(mut upload: ResMut<GroundUpload>, ground: Extract<Option<Res<R
     let Some(ground) = ground.as_deref() else { return };
     if upload.generation != Some(ground.generation()) {
         upload.generation = Some(ground.generation());
-        upload.pending = Some(ground.texels().to_vec());
+        upload.texels.clear();
+        upload.texels.extend_from_slice(ground.texels());
+        upload.pending = true;
     }
 }
 
 /// The texels into the texture, before the frame is drawn.
 fn write_ground(mut upload: ResMut<GroundUpload>, gpu: Option<Res<GroundGpu>>, queue: Res<RenderQueue>) {
     let Some(gpu) = gpu else { return };
-    let Some(texels) = upload.pending.take() else { return };
-    if texels.len() != CELLS {
+    if !std::mem::take(&mut upload.pending) || upload.texels.len() != CELLS {
         return;
     }
     queue.write_texture(
         gpu.texture.as_image_copy(),
-        texels.as_flattened(),
+        upload.texels.as_flattened(),
         TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SIDE as u32 * 4), rows_per_image: Some(SIDE as u32) },
         Extent3d { width: SIDE as u32, height: SIDE as u32, depth_or_array_layers: 1 },
     );
@@ -698,10 +749,96 @@ mod tests {
         }
         assert!(share(RIM_FROM * CELL - 1.0) > 0.99 && share(RIM_TO * CELL) == 0.0);
         const { assert!(RIM_TO + 1.0 < HALF as f32, "the rim inside the ring's last cell") };
-        // Off the layer: a receiver 300 units under its top.
+        // Off the layer: a receiver 300 units under its top, or a low platform's height under it.
         assert_eq!(g.held_at(Vec3::new(0.0, -300.0, 0.0), Some(0.0)).1, 0.0);
+        assert_eq!(g.held_at(Vec3::new(0.0, -LAYER_FAR, 0.0), Some(0.0)).1, 0.0, "a platform's height under it");
         assert_eq!(g.held_at(Vec3::ZERO, None).1, 0.0, "no top known");
-        assert!(g.held_at(Vec3::new(0.0, -50.0, 0.0), Some(0.0)).1 > 0.99, "a slope's spread");
+        assert!(g.held_at(Vec3::new(0.0, -12.0, 0.0), Some(0.0)).1 > 0.99, "a gentle slope's spread");
+    }
+
+    /// A platform 60 units over the road (within the layer's old reach of 64), rained on:
+    /// with the cover grid's real squares, the platform's top takes the map's water and the
+    /// sheltered road under it none of it.
+    #[test]
+    fn the_ground_under_a_wet_platform_takes_none_of_its_water() {
+        use crate::rain_cover::{RAYS_PER_FRAME, SQUARES};
+        const PLATFORM: f32 = 60.0;
+        let mut cover = RainCover::default();
+        // Game (x, y): the platform over x in [0, 480), the road at 0 elsewhere (one height a
+        // place: the grid sees the platform, the road under it is only known to be under it).
+        let top = |p: Vec2| if (0.0..480.0).contains(&p.x) { PLATFORM } else { 0.0 };
+        for _ in 0..SQUARES * 2 {
+            cover.grid.sample(Vec2::new(10.0, 10.0), RAYS_PER_FRAME, |p| Some(top(p)));
+        }
+        let unknown = Exposure { open: 1.0, confidence: 0.0 };
+        let probe = |xz: Vec2| Probe { exposure: cover.height(xz.x, -xz.y).map_or(unknown, |t| cover.exposure(Vec3::new(xz.x, t + LIFT, xz.y), Vec2::ZERO)), share: 1.0 };
+        let mut g = RainGround::default();
+        run(&mut g, RainWetness::DRY, Vec2::new(10.0, -10.0), (60.0, 300.0, 1.0), probe);
+        let platform = g.wetness_at(Vec3::new(200.0, PLATFORM, 0.0), &cover);
+        assert!(platform.film > 0.9 && platform.water > 0.5, "{platform:?}");
+        // The road under it: off the map's layer, so by its own exposure (sheltered).
+        let road = Vec3::new(200.0, 0.0, 0.0);
+        assert_eq!(g.held_at(road, cover.height(road.x, -road.z)).1, 0.0, "not the platform's layer");
+        let under = g.wetness_at(road, &cover);
+        assert!(under.film < 0.01 && under.water < 0.01, "{under:?}");
+        // The open road beside it stays wet.
+        let beside = g.wetness_at(Vec3::new(-300.0, 0.0, 0.0), &cover);
+        assert!(beside.film > 0.9, "{beside:?}");
+    }
+
+    /// A known blocked place takes no rain at any confidence level the cover gives; only a place
+    /// nothing is known of takes the unknown share.
+    #[test]
+    fn a_known_blocked_place_stays_dry() {
+        use crate::rain_cover::{CONFIDENCE_DOWN, CONFIDENCE_SLANT, CONFIDENCE_STALE};
+        for confidence in [CONFIDENCE_SLANT, CONFIDENCE_DOWN, CONFIDENCE_STALE] {
+            assert_eq!(open_share(Exposure { open: 0.0, confidence }), 0.0, "{confidence}");
+            assert_eq!(open_share(Exposure { open: 1.0, confidence }), 1.0, "{confidence}");
+        }
+        let fading = open_share(Exposure { open: 0.0, confidence: CONFIDENCE_STALE * 0.5 });
+        assert!(fading > 0.0 && fading < UNKNOWN_OPEN, "{fading}");
+        // A cell sheltered by an inferred answer holds nothing after a minute of rain.
+        let mut g = RainGround::default();
+        run(&mut g, RainWetness::DRY, Vec2::ZERO, (60.0, 60.0, 1.0), |_| Probe { exposure: Exposure { open: 0.0, confidence: CONFIDENCE_DOWN }, share: 1.0 });
+        let dry = at(&g, 0.0, 0.0);
+        assert!(dry.film < 1e-4 && dry.water < 1e-4, "{dry:?}");
+    }
+
+    /// The counts behind `holds` and `shows` follow the texels through steps, a move, a reset
+    /// and a clear, as a walk of the texels finds them.
+    #[test]
+    fn the_counts_follow_the_texels() {
+        let walk = |g: &RainGround| {
+            let (held, shown): (Vec<bool>, Vec<bool>) = g.texels.iter().map(|t| tally(*t)).unzip();
+            (held.iter().filter(|b| **b).count(), shown.iter().filter(|b| **b).count())
+        };
+        let mut g = RainGround::default();
+        assert_eq!((g.holding, g.showing), walk(&g));
+        let half = |xz: Vec2| if xz.x < 0.0 { OPEN } else { SHELTERED };
+        run(&mut g, RainWetness::DRY, Vec2::ZERO, (60.0, 30.0, 1.0), half);
+        assert_eq!((g.holding, g.showing), walk(&g));
+        assert!(g.holds() && g.shows() && g.showing < g.holding, "only the open half shows");
+        g.follow(Vec2::new(SIDE as f32 * CELL * 0.5, 0.0));
+        assert_eq!((g.holding, g.showing), walk(&g));
+        run(&mut g, RainWetness::DRY, Vec2::new(SIDE as f32 * CELL * 0.5, 0.0), (60.0, 1.0, 0.0), half);
+        assert_eq!((g.holding, g.showing), walk(&g));
+        g.reset();
+        assert_eq!((g.holding, g.showing), (0, 0));
+        assert!(!g.holds() && !g.shows() && walk(&g) == (0, 0));
+        run(&mut g, RainWetness::DRY, Vec2::ZERO, (60.0, 1.0, 1.0), half);
+        g.clear();
+        assert_eq!((g.holding, g.showing, walk(&g)), (0, 0, (0, 0)));
+        // Cleared and unmoored: the next clear or reset has nothing to walk.
+        assert!(g.centre.is_none());
+    }
+
+    /// The map is stepped in PostUpdate after this frame's rain field and before the camera's
+    /// uniform takes it (the turn and the cover are Update's).
+    #[test]
+    fn the_map_steps_after_the_frames_rain_field() {
+        let source = include_str!("rain_ground.rs");
+        assert!(source.contains(concat!(".add_systems(PostUpdate, update_", "ground.after(crate::rain_haze::follow_weather).before(crate::rain_wet::follow_camera));")));
+        assert!(!source.contains(concat!("add_systems(Update, update_", "ground")), "not before the field is published");
     }
 
     /// Indoors holds (no clock, no visit), a reset empties, Advanced weather off clears; a wait

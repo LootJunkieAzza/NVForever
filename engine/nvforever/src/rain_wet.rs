@@ -82,9 +82,10 @@
 //! film F, water W` when either changes by a tenth, `rain wet: reset (...)`, `rain wet: off
 //! (...)`, `rain wet: N s of skipped time in one step`, `rain wet: first draw (...)` once.
 //!
-//! Cost [design, not measured]: on the pixels drawn, five depth reads, the copy's, one of the
-//! cover grid's top and one filtered read of the ground map; where the map does not stand for the
-//! place, six or eight more of the cover grid's (the four exposure paths); the spots' noise
+//! Cost [design, counted in rain_wet.wesl's notes, not measured]: on the pixels drawn, five depth
+//! reads, the copy's, one of the cover grid's top and one filtered read of the ground map; where
+//! the map does not stand for the place, the cover grid's exposure paths (a dozen reads straight
+//! down, up to 20 on a coarse slanted path and 46 on a fine one: 110 at the very worst); the spots' noise
 //! (eight hashes); with the surface buffer bound, one or two of its reads; the puddles' noise
 //! within [`PUDDLE_FAR`], with the receiver's two paths only off the map; on puddle pixels the
 //! water's slope (rain_optics.rs's cost; one more cover path on the map) and, where it is worth
@@ -348,13 +349,6 @@ impl Default for WetTurn {
     }
 }
 
-/// The rain's slant (units across, Bevy x, z, per unit of fall) in the wind: the one the shader
-/// and the ground's map test shelter with.
-pub(crate) fn rain_slant(wind: Option<&crate::wind_field::WindState>) -> Vec2 {
-    let velocity = wind.map_or(Vec2::ZERO, crate::wind_field::WindState::velocity);
-    crate::rain_haze::slant(velocity * crate::weather_fx::DROP_AIR_SHARE, crate::rain_haze::RAIN_FALL_SPEED)
-}
-
 /// What the stores do this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Turn {
@@ -432,19 +426,22 @@ pub(crate) struct WetCube {
     rotation: Quat,
 }
 
-type CubeParts = (RenderEntity, Option<&'static EnvironmentMapLight>);
+type CubeParts = (RenderEntity, Option<&'static EnvironmentMapLight>, Option<&'static RainWet>);
 
-/// Give the world camera's view its cube, or take it away.
+/// The cube a view's wet pass reads: the camera's `light` while the pass draws (the camera's
+/// [`RainWet::draws`], the same test the draw makes), none otherwise.
+fn wet_cube(light: Option<&EnvironmentMapLight>, draws: bool) -> Option<WetCube> {
+    let light = light.filter(|_| draws)?;
+    Some(WetCube { specular: light.specular_map.id(), diffuse: light.diffuse_map.id(), intensity: light.intensity, rotation: light.rotation })
+}
+
+/// Give the world camera's view its cube while the wet pass draws, or take it away (no cube is
+/// carried while the pass is off: dry weather, Advanced weather off).
 fn extract_cube(mut commands: Commands, cameras: Extract<Query<CubeParts, With<FlyCam>>>, with: Query<Entity, With<WetCube>>) {
-    for (entity, light) in &cameras {
-        match light {
-            Some(light) => {
-                commands.entity(entity).try_insert(WetCube {
-                    specular: light.specular_map.id(),
-                    diffuse: light.diffuse_map.id(),
-                    intensity: light.intensity,
-                    rotation: light.rotation,
-                });
+    for (entity, light, wet) in &cameras {
+        match wet_cube(light, wet.is_some_and(RainWet::draws)) {
+            Some(cube) => {
+                commands.entity(entity).try_insert(cube);
             }
             None if with.contains(entity) => {
                 commands.entity(entity).try_remove::<WetCube>();
@@ -588,11 +585,11 @@ pub(crate) fn integrate(
     }
 }
 
-/// Each frame: the stores, the rain now, the wind's slant and the camera into the camera's
+/// Each frame: the stores, the rain now, the streaks' slant and the camera into the camera's
 /// [`RainWet`] (added to the main camera here); drawn only outdoors, above water, with Advanced
 /// weather on and something wet.
 #[allow(clippy::type_complexity)]
-fn follow_camera(
+pub(crate) fn follow_camera(
     mut commands: Commands,
     (sky, wind, submerged, wetness, ground): (
         Option<Res<SkyState>>,
@@ -621,8 +618,12 @@ fn follow_camera(
         return;
     };
     let under = submerged.is_some_and(|s| s.0);
-    let wet_anywhere = wetness.shows() || ground.as_deref().is_some_and(crate::rain_ground::RainGround::shows);
-    let draws = crate::wind_field::advanced() && *AID != Aid::Off && sky.interior.is_none() && !under && wet_anywhere;
+    // The switch first: with Advanced weather off nothing else is asked.
+    let draws = crate::wind_field::advanced()
+        && *AID != Aid::Off
+        && sky.interior.is_none()
+        && !under
+        && (wetness.shows() || ground.as_deref().is_some_and(crate::rain_ground::RainGround::shows));
     if !draws {
         if wet.air.w != 0.0 {
             wet.air.w = 0.0;
@@ -633,7 +634,8 @@ fn follow_camera(
     }
     let rain = crate::rain_streaks::rain_intensity(&sky);
     let storm = wind.as_deref().map_or(0.0, crate::wind_field::WindState::storm);
-    let slant = rain_slant(wind.as_deref());
+    // The streaks' slant, as every local shelter query takes it (the ground's map too).
+    let slant = crate::rain_cover::local_slant(Some(&*sky), wind.as_deref());
     let rotation = gt.compute_transform().rotation;
     let cam = gt.translation();
     let py = 1.0 / (p.fov * 0.5).tan().max(1e-4);
@@ -953,10 +955,12 @@ mod twin {
     }
 
     /// `wet_material`'s (porosity, metal) from the surface buffer: roughness, the specular
-    /// weight's luma, the face's cosine to the eye.
-    pub fn known(rough: f32, weight: f32, cos_v: f32) -> (f32, f32) {
+    /// weight's luma, the material's own metallic (the buffer's second alpha), the face's cosine
+    /// to the eye. The weight can only add metal: occlusion and fog lower it.
+    pub fn known(rough: f32, weight: f32, metallic: f32, cos_v: f32) -> (f32, f32) {
         let dielectric = schlick(F0_DIELECTRIC, cos_v, rough);
-        let metal = smoothstep(METAL_FROM, METAL_TO, (weight - dielectric) / (1.0 - dielectric).max(0.05));
+        let guessed = smoothstep(METAL_FROM, METAL_TO, (weight - dielectric) / (1.0 - dielectric).max(0.05));
+        let metal = metallic.clamp(0.0, 1.0).max(guessed);
         let porosity = (SEALED_POROSITY + (1.0 - SEALED_POROSITY) * smoothstep(SEALED_ROUGH, POROUS_ROUGH, rough)) * (1.0 - metal);
         (porosity, metal)
     }
@@ -1186,20 +1190,23 @@ mod tests {
     /// darkens nor gains the full film; a dielectric at a grazing angle is not taken for metal.
     #[test]
     fn porosity_follows_the_gloss_and_metal_never_darkens() {
-        let (soil, _) = twin::known(0.9, 0.04, 0.8);
-        let (tile, _) = twin::known(0.15, 0.05, 0.8);
-        let (chrome, metal) = twin::known(0.15, 0.85, 0.8);
+        let (soil, _) = twin::known(0.9, 0.04, 0.0, 0.8);
+        let (tile, _) = twin::known(0.15, 0.05, 0.0, 0.8);
+        let (chrome, metal) = twin::known(0.15, 0.85, 0.0, 0.8);
+        // A rough metal in a dark corner: its weight is next to nothing, its own metallic says metal.
+        let (dark, dark_metal) = twin::known(0.6, 0.02, 1.0, 0.8);
+        assert!(dark_metal > 0.99 && dark < 1e-3, "{dark} {dark_metal}");
         assert!(soil > 0.99 && (tile - twin::SEALED_POROSITY).abs() < 1e-3, "{soil} {tile}");
         assert!(metal > 0.99 && chrome < 1e-3, "{metal} {chrome}");
         let mut last = 0.0;
         for k in 0..=20 {
-            let (p, m) = twin::known(k as f32 / 20.0, 0.04, 0.9);
+            let (p, m) = twin::known(k as f32 / 20.0, 0.04, 0.0, 0.9);
             assert!(p >= last - 1e-6 && m < 1e-3, "{k}: {p} {m}");
             last = p;
         }
         // A smooth dielectric seen at a grazing angle reflects much; still not metal.
         let grazing = twin::schlick(twin::F0_DIELECTRIC, 0.05, 0.1);
-        assert!(twin::known(0.1, grazing, 0.05).1 < 1e-3);
+        assert!(twin::known(0.1, grazing, 0.0, 0.05).1 < 1e-3);
         // The film: stronger on sealed surfaces, as before on porous ones, weaker on metal.
         assert!((twin::film_share(1.0, 0.0) - 1.0).abs() < 1e-6);
         assert!(twin::film_share(twin::SEALED_POROSITY, 0.0) > 1.0);
@@ -1237,6 +1244,21 @@ mod tests {
         assert_eq!(puddle_level(f32::NAN), puddle_level(0.0));
     }
 
+
+    /// The view carries the camera's cube only while the wet pass draws: off, dry or without a
+    /// cube, none (extract_cube then takes a stale one away).
+    #[test]
+    fn the_cube_is_carried_only_while_the_pass_draws() {
+        let light = EnvironmentMapLight { intensity: 900.0, rotation: Quat::from_rotation_y(0.5), ..Default::default() };
+        let cube = wet_cube(Some(&light), true).expect("drawing: the cube");
+        assert_eq!((cube.intensity, cube.rotation), (900.0, light.rotation));
+        assert!(wet_cube(Some(&light), false).is_none(), "not drawing: none, whatever the camera has");
+        assert!(wet_cube(None, true).is_none() && wet_cube(None, false).is_none());
+        let mut wet = RainWet::default();
+        assert!(!wet.draws(), "a camera's uniform starts not drawing");
+        wet.air.w = 1.0;
+        assert!(wet.draws());
+    }
 
     /// The draw is a reader of the copy, sorted before any mesh at any distance in the world.
     #[test]

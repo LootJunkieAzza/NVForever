@@ -24,7 +24,10 @@
 //   row is on (the lighting's own, nif_material.wesl `nvf_surface_cube_ao`) and the fog's share
 //   (`nvf_surface_fog_share`). The square root gives a
 //   dielectric's F0 = 0.04 about 51 steps instead of 10. Squared back, W.
-// - a: 0, kept.
+// - a: the metallic the forward shading lit with (0 to 1, 8 bits), as it is: no occlusion or
+//   fog in it, unlike W (read by nvforever rain_wet.wesl, which must tell metal from a dark or
+//   occluded dielectric; the reflection passes read r, g, b only). The target is written whole
+//   and never blended (bevy_pbr mesh.rs), so the value is the material's.
 
 const MARK_NONE: u32 = 0u;
 const MARK_VIEW_CUBE: u32 = 1u;
@@ -55,9 +58,9 @@ fn nvf_surface_0(n: vec3<f32>, perceptual_roughness: f32, mark: u32) -> vec4<f32
     return vec4(nvf_surface_encode_normal(n), saturate(perceptual_roughness), f32(min(mark, 3u)) / 3.0);
 }
 
-// Target 1's value for a weight W.
-fn nvf_surface_1(w: vec3<f32>) -> vec4<f32> {
-    return vec4(sqrt(saturate(w)), 0.0);
+// Target 1's value for a weight W and a metallic.
+fn nvf_surface_1(w: vec3<f32>, metallic: f32) -> vec4<f32> {
+    return vec4(sqrt(saturate(w)), saturate(metallic));
 }
 
 // The mark of target 0's value.
@@ -68,6 +71,11 @@ fn nvf_surface_mark(t0: vec4<f32>) -> u32 {
 // W of target 1's value.
 fn nvf_surface_weight(t1: vec4<f32>) -> vec3<f32> {
     return t1.rgb * t1.rgb;
+}
+
+// The metallic of target 1's value.
+fn nvf_surface_metallic(t1: vec4<f32>) -> f32 {
+    return saturate(t1.a);
 }
 
 // The fog's share of W (the writer, nif_material.wesl) [design: approximate]: the

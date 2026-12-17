@@ -1,16 +1,22 @@
 //! Local lights on the rain (docs/design/weather-wind.md §4 "Close by"): street lamps, signs, fires,
-//! the flashlight and muzzle flashes light the falling drops and the splashes near them. An
-//! engineering choice of NVForever's own, not a fact about the original game [design].
+//! the flashlight and muzzle flashes light the falling drops (rain_streaks.wesl) and the splashes
+//! (rain_impacts.wesl) near them, and nothing else: the distant rain haze (rain_haze.wesl) does
+//! not read this table; it takes the fog colour and the lightning, and local lights reach the air
+//! through the existing local-medium path. An engineering choice of NVForever's own, not a fact
+//! about the original game [design].
 //!
 //! - **Which lights** ([`choose_lights`], PostUpdate): every shown point and spot light on the
 //!   camera's layers whose range reaches the streaks' box about the camera
 //!   (`rain_streaks::BOX`), the engine's own `PointLight` and `SpotLight` as lights.rs,
 //!   flashlight.rs and the effects make them: colour, intensity (flicker and the visual preset
 //!   included), range and cone. Ranked by [`score`] (brightness at full, not flickering; how far
-//!   into the box it reaches; nearness to the camera); at most [`MAX_LIGHTS`]. No pop when the
-//!   order changes at the last place: a light fades out as its score comes down to the first
-//!   one left out ([`choose`], [`CUT_FADE`]), so the two trade places at no weight. Ties go by
-//!   entity, the same every frame.
+//!   into the box it reaches; nearness to the camera); at most [`MAX_LIGHTS`]. The best
+//!   [`KEEP`] are kept as the lights are visited ([`Choice`], storage bounded and reused), and a
+//!   light's shelter is asked only when it could still be among them. No pop when the order
+//!   changes at the last place: a light fades out as its score comes down to the first one left
+//!   out ([`Choice::chosen`], [`CUT_FADE`]), so the two trade places at no weight; equal scores
+//!   across the last place (no light between them) keep their light whole. Ties go by entity,
+//!   the same every frame.
 //! - **Units** ([`scene_colour`]): the light a white surface would show at full, in the scene's
 //!   own units: display values (colour × brightness, lights.rs `lumens` undone) in Classic
 //!   lighting, linear HDR (`medium_air_local::decode_local_light_radiance`, the clustered lights'
@@ -43,8 +49,9 @@
 //! Log line (opt-in, `NVF_RAIN_LIGHT_LOG=1`): `rain light: N lights chosen of M in reach` when N
 //! changes.
 //!
-//! Cost [design, not measured]: on the CPU a pass over the lights (a few hundred in a town) and
-//! nine cover lookups for each one that reaches the box; 784 bytes uploaded in a frame the
+//! Cost [design, not measured]: on the CPU a pass over the lights (a few hundred in a town), an
+//! insertion into a list of at most [`KEEP`] for a light that could make it, and nine cover
+//! exposure queries ([`shelter`]) only for those (their own cost: rain_cover.rs); 784 bytes uploaded in a frame the
 //! table changed (every frame while a flickering light is chosen). On the GPU one texel a vertex
 //! with no light near, else one a light and two more for each in range.
 
@@ -202,22 +209,92 @@ pub fn score(lamp: &Lamp, cam: Vec3, shelter: f32) -> f32 {
     (lamp.held.max(0.0) * fill_share(r) * shelter.clamp(0.0, 1.0) * reach * near).max(0.0)
 }
 
-/// The lights in the table and their weights (0-1, the shelter's share in it): the best
-/// [`MAX_LIGHTS`] by [`score`], each faded by how far its score stands above the first one left
-/// out, so the order changing at the last place moves nothing.
-pub fn choose(near: &[(Lamp, f32)], cam: Vec3) -> Vec<(Lamp, f32)> {
-    let mut scored: Vec<(f32, Lamp, f32)> = near.iter().map(|(l, s)| (score(l, cam, *s), *l, s.clamp(0.0, 1.0))).filter(|(s, ..)| s.is_finite() && *s > 0.0).collect();
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.key.cmp(&b.1.key)));
-    let cut = scored.get(MAX_LIGHTS).map_or(0.0, |s| s.0);
-    scored.truncate(MAX_LIGHTS);
-    scored
-        .into_iter()
-        .map(|(s, l, shelter)| {
+/// The lights a [`Choice`] holds: the table's and the first one left out.
+pub const KEEP: usize = MAX_LIGHTS + 1;
+
+/// Whether a light of score `a.0` and key `a.1` ranks before one of `b`: the higher score, then
+/// the lower key (the same every frame).
+fn ranks_before(a: (f32, u64), b: (f32, u64)) -> bool {
+    a.0 > b.0 || (a.0 == b.0 && a.1 < b.1)
+}
+
+/// The best lights offered so far by [`score`], at most [`KEEP`], best first: bounded whatever
+/// the number of lights in the world, and reused from frame to frame ([`choose_lights`]).
+#[derive(Debug, Default)]
+pub struct Choice {
+    /// (score, the light, its shelter).
+    best: Vec<(f32, Lamp, f32)>,
+}
+
+impl Choice {
+    /// Empty, keeping its storage.
+    pub fn clear(&mut self) {
+        self.best.clear();
+    }
+
+    /// Offers a light seen from `cam`. Its shelter (`shelter`, 0-1; the cover queries) is asked
+    /// only when the light could still make the [`KEEP`] with full shelter: the score with
+    /// shelter 1 bounds the score from above, so the result is the same as scoring every light.
+    pub fn offer(&mut self, lamp: Lamp, cam: Vec3, shelter: impl FnOnce() -> f32) {
+        let bound = score(&lamp, cam, 1.0);
+        if !bound.is_finite() || bound <= 0.0 || !self.could_keep((bound, lamp.key)) {
+            return;
+        }
+        let kept = shelter();
+        let kept = if kept.is_finite() { kept.clamp(0.0, 1.0) } else { 0.0 };
+        let s = score(&lamp, cam, kept);
+        if !s.is_finite() || s <= 0.0 || !self.could_keep((s, lamp.key)) {
+            return;
+        }
+        if self.best.capacity() < KEEP {
+            self.best.reserve_exact(KEEP - self.best.len());
+        }
+        if self.best.len() == KEEP {
+            self.best.pop();
+        }
+        let at = self.best.partition_point(|e| ranks_before((e.0, e.1.key), (s, lamp.key)));
+        self.best.insert(at, (s, lamp, kept));
+    }
+
+    /// Whether a light ranked `by` would be among the [`KEEP`] now.
+    fn could_keep(&self, by: (f32, u64)) -> bool {
+        self.best.len() < KEEP || self.best.last().is_some_and(|last| ranks_before(by, (last.0, last.1.key)))
+    }
+
+    /// The lights in the table and their weights (0-1, the shelter's share in it) into `out`: the
+    /// best [`MAX_LIGHTS`], each faded by how far its score stands above the first one left out
+    /// (the cut), so a light crossing the last place moves nothing. A group of equal scores across
+    /// the last place (the first left out ties the last kept, nothing ranking between them) has
+    /// no cut to fade to: its kept lights keep their whole light, not none.
+    pub fn chosen(&self, out: &mut Vec<(Lamp, f32)>) {
+        out.clear();
+        let kept = self.best.len().min(MAX_LIGHTS);
+        let last = kept.checked_sub(1).map(|i| self.best[i].0);
+        let cut = match (self.best.get(MAX_LIGHTS), last) {
+            (Some(left_out), Some(last)) if left_out.0 < last => left_out.0,
+            _ => 0.0,
+        };
+        for &(s, l, shelter) in &self.best[..kept] {
             let rank = if cut > 0.0 { ((s - cut) / (CUT_FADE * cut)).clamp(0.0, 1.0) } else { 1.0 };
-            (l, rank * shelter)
-        })
-        .filter(|(_, w)| *w > 0.0)
-        .collect()
+            let w = rank * shelter;
+            if w > 0.0 {
+                out.push((l, w));
+            }
+        }
+    }
+}
+
+/// [`Choice`] over `near` (each light with its shelter): the lights in the table and their
+/// weights (the tests' one-call form).
+#[cfg(test)]
+pub fn choose(near: &[(Lamp, f32)], cam: Vec3) -> Vec<(Lamp, f32)> {
+    let mut choice = Choice::default();
+    for &(l, s) in near {
+        choice.offer(l, cam, || s);
+    }
+    let mut out = Vec::new();
+    choice.chosen(&mut out);
+    out
 }
 
 /// The table's texels (module notes) for `chosen`, each light's colour times its weight, its
@@ -343,6 +420,14 @@ type CamParts = (
     Option<&'static crate::rain_impacts::RainImpacts>,
 );
 
+/// What [`choose_lights`] keeps between frames: the choice's bounded storage and the lights
+/// chosen, reused.
+#[derive(Default)]
+pub(crate) struct Choosing {
+    choice: Choice,
+    chosen: Vec<(Lamp, f32)>,
+}
+
 /// Each frame it rains near the camera: the lights that reach the box into the table; with no
 /// rain drawn, an empty table once and nothing more.
 fn choose_lights(
@@ -350,7 +435,7 @@ fn choose_lights(
     cams: Query<CamParts, With<FlyCam>>,
     lamps: Query<LampParts, AnyLight>,
     mut table: ResMut<RainLightTable>,
-    mut told: Local<Option<(usize, usize)>>,
+    (mut told, mut work): (Local<Option<(usize, usize)>>, Local<Choosing>),
 ) {
     let Ok((cam_at, fog, cam_layers, streaks, impacts)) = cams.single() else {
         table.clear();
@@ -369,7 +454,9 @@ fn choose_lights(
     let unit = crate::sky::light_unit();
     let world = RenderLayers::layer(0);
     let cam_layers = cam_layers.cloned().unwrap_or_default();
-    let mut near = Vec::new();
+    let Choosing { choice, chosen } = &mut *work;
+    choice.clear();
+    let mut reach = 0;
     for (entity, at, shown, point, spot, moving, layers) in &lamps {
         if !shown.get() || !layers.unwrap_or(&world).intersects(&cam_layers) {
             continue;
@@ -385,12 +472,13 @@ fn choose_lights(
         }
         let colour = scene_colour(color, intensity, physical, unit);
         let held = moving.map_or(colour, |m| scene_colour(color, m.full, physical, unit)).dot(LUMA);
-        let kept = cover.as_deref().map_or(1.0, |c| shelter(c, position, range));
-        near.push((Lamp { key: entity.to_bits(), position, range, colour, held, cone }, kept));
+        reach += 1;
+        // The shelter (cover queries) only for a light that could still make the table.
+        choice.offer(Lamp { key: entity.to_bits(), position, range, colour, held, cone }, cam, || cover.as_deref().map_or(1.0, |c| shelter(c, position, range)));
     }
-    let chosen = choose(&near, cam);
-    table.set(table_texels(&chosen, physical, day));
-    tell(&mut told, table.count(), near.len());
+    choice.chosen(chosen);
+    table.set(table_texels(chosen, physical, day));
+    tell(&mut told, table.count(), reach);
 }
 
 /// The opt-in log line when the number of lights chosen, or in reach, changes.
@@ -638,6 +726,110 @@ mod tests {
         assert!(changes > 10, "the walk must change the lights chosen: {changes}");
         // The same place twice: the same choice.
         assert_eq!(choose(&lamps, Vec3::new(10.0, 150.0, 20.0)), choose(&lamps, Vec3::new(10.0, 150.0, 20.0)));
+    }
+
+    /// Seventeen identical lights at one distance about the camera (exactly equal scores): the
+    /// table's sixteen keep their whole light, none is put out by the tie at the last place; one
+    /// weaker light below them gives the cut again, and they fade by how far they stand above it.
+    #[test]
+    fn a_tie_at_the_last_place_keeps_its_light() {
+        // Mirror images about the camera at the origin: every |x|, |y|, |z| the same set, so the
+        // distances and so the scores are equal to the bit. The 17th stands where the first does.
+        let (a, b, h) = (150.0, 90.0, 40.0);
+        let mut places = Vec::new();
+        for y in [h, -h] {
+            for (x, z) in [(a, b), (-a, b), (a, -b), (-a, -b), (b, a), (-b, a), (b, -a), (-b, -a)] {
+                places.push(Vec3::new(x, y, z));
+            }
+        }
+        places.push(places[0]);
+        assert_eq!(places.len(), MAX_LIGHTS + 1);
+        let ring: Vec<(Lamp, f32)> = places.iter().enumerate().map(|(k, &p)| (lamp(k as u64 + 1, p, RANGE, Vec3::ONE), 1.0)).collect();
+        let s = score(&ring[0].0, Vec3::ZERO, 1.0);
+        assert!(s > 0.0 && ring.iter().all(|(l, _)| score(l, Vec3::ZERO, 1.0) == s), "the scores tie exactly");
+        let chosen = choose(&ring, Vec3::ZERO);
+        assert_eq!(chosen.len(), MAX_LIGHTS);
+        assert!(chosen.iter().all(|(_, w)| *w == 1.0), "{chosen:?}");
+        // The tie goes by key: the last key is the one left out, every frame.
+        assert!(chosen.iter().all(|(l, _)| l.key <= MAX_LIGHTS as u64));
+        // With only sixteen, the same.
+        assert_eq!(choose(&ring[..MAX_LIGHTS], Vec3::ZERO), chosen);
+        // A weaker light below a tie that fits whole: the first left out is it, and the sixteen
+        // stand well above it.
+        let mut weak = lamp(99, Vec3::new(0.0, 0.0, 300.0), RANGE, Vec3::ONE);
+        weak.held *= 0.1;
+        let mut more = ring[..MAX_LIGHTS].to_vec();
+        more.push((weak, 1.0));
+        let with_weak = choose(&more, Vec3::ZERO);
+        assert_eq!(with_weak.len(), MAX_LIGHTS);
+        assert!(with_weak.iter().all(|(l, w)| l.key != 99 && *w == 1.0), "{with_weak:?}");
+        // A seventeenth light coming up to the sixteen from below: they fade towards it as it
+        // nears (the cut), and once it ties or passes them the tie keeps the table lit: at no
+        // step is everything put out.
+        let mut last = Vec::new();
+        for k in 0..=20 {
+            let mut rising = lamp(50, Vec3::new(0.0, 0.0, 120.0), RANGE, Vec3::ONE);
+            let full = score(&rising, Vec3::ZERO, 1.0);
+            rising.held *= (s / full) * k as f32 / 20.0;
+            let mut set = ring[..MAX_LIGHTS].to_vec();
+            set.push((rising, 1.0));
+            let now = choose(&set, Vec3::ZERO);
+            assert!(!now.is_empty() && now.iter().map(|(_, w)| w).sum::<f32>() > 0.0, "{k}: never dark");
+            last = now;
+        }
+        assert_eq!(last.len(), MAX_LIGHTS);
+    }
+
+    /// The choice keeps at most KEEP lights whatever is offered, asks the shelter only of lights
+    /// that could make it, and gives what scoring every light and sorting gives.
+    #[test]
+    fn the_choice_is_bounded_and_asks_the_shelter_lazily() {
+        let mut k = 0u32;
+        let mut lights = Vec::new();
+        for i in -10..=10 {
+            for j in -10..=10 {
+                k += 1;
+                let mut l = lamp(u64::from(k), Vec3::new(i as f32 * 90.0, 120.0, j as f32 * 90.0), 400.0 + unit(k) * 600.0, Vec3::ONE);
+                l.held = 0.2 + unit(k * 3 + 1) * 2.0;
+                lights.push((l, if unit(k * 7 + 2) < 0.3 { unit(k * 11 + 3) } else { 1.0 }));
+            }
+        }
+        let cam = Vec3::new(37.0, 150.0, -12.0);
+        // Every light scored with its shelter and sorted: the reference.
+        let mut all: Vec<(f32, Lamp, f32)> = lights.iter().map(|&(l, s)| (score(&l, cam, s), l, s)).filter(|(s, ..)| *s > 0.0).collect();
+        all.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.key.cmp(&b.1.key)));
+        assert!(all.len() > 2 * KEEP);
+        let mut choice = Choice::default();
+        let mut asked = 0;
+        for &(l, s) in &lights {
+            choice.offer(l, cam, || {
+                asked += 1;
+                s
+            });
+            assert!(choice.best.len() <= KEEP && choice.best.capacity() <= 2 * KEEP);
+        }
+        assert!(asked < lights.len(), "the shelter asked of every light: {asked}");
+        let kept: Vec<u64> = choice.best.iter().map(|e| e.1.key).collect();
+        let reference: Vec<u64> = all.iter().take(KEEP).map(|e| e.1.key).collect();
+        assert_eq!(kept, reference);
+        // Reused: cleared, the same storage, the same answer.
+        let cap = choice.best.capacity();
+        choice.clear();
+        for &(l, s) in &lights {
+            choice.offer(l, cam, || s);
+        }
+        assert_eq!(choice.best.capacity(), cap);
+        let mut out = Vec::new();
+        choice.chosen(&mut out);
+        assert_eq!(out, choose(&lights, cam));
+        // In whatever order the lights come.
+        let mut backwards = Choice::default();
+        for &(l, s) in lights.iter().rev() {
+            backwards.offer(l, cam, || s);
+        }
+        let mut out_back = Vec::new();
+        backwards.chosen(&mut out_back);
+        assert_eq!(out_back, out);
     }
 
     #[test]

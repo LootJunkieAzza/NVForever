@@ -56,7 +56,11 @@
 //!   world's mean is worked out again whenever the image changes ([`ImageNorms`]), so no read back
 //!   from the GPU and no second march. `rate_at` answers at once; [`LocalRain`] eases it over
 //!   [`LOCAL_EASE_SECS`] (a deliberate delay: a shaft takes some seconds to pass), and snaps after a
-//!   jump of the cells or the camera ([`JUMP_UNITS`]: a wait, fast travel).
+//!   jump of the cells or the camera ([`JUMP_UNITS`]: a wait, fast travel) and on another world or
+//!   a travel outdoors ([`starts_again`]: rain_wet.rs `PlaceTrack`, the wet stores' identity), so
+//!   no eased share survives a trip between worldspaces at like coordinates. The impacts read the
+//!   published [`LocalRain`] (rain_impacts.rs, ordered after [`follow_weather`]), never an eased
+//!   copy of their own.
 //! - **The colour**: the camera's fog colour (`DistanceFog`, as `sky.rs` sets it for either
 //!   lighting mode), darker under dense cover ([`DARKEN`]), going back to the fog colour with
 //!   distance by the game's fog share (the fog the world shaders drew is not drawn twice), mixed
@@ -432,6 +436,33 @@ pub fn cloud_base(drawn: Option<f32>, image: Option<f32>, ground: f32) -> f32 {
 /// ([`JUMP_UNITS`]): the rain here then takes its new value at once.
 pub fn jumped(cells: f64, cam: f32) -> bool {
     cells > f64::from(JUMP_UNITS) || cam > JUMP_UNITS
+}
+
+/// The player's place as the wet stores key it (rain_wet.rs `Place`: outdoors, the worldspace,
+/// the physics world's travel count).
+fn place_of(phys: &nvf_play::phys::PhysState) -> crate::rain_wet::Place {
+    crate::rain_wet::Place { outdoors: matches!(phys.space, nvf_play::phys::cells::Space::Exterior), worldspace: phys.worldspace, travel: phys.travel_serial }
+}
+
+/// Whether this frame starts the rain here again: a jump of the cells or the camera
+/// ([`jumped`]), or another world or a travel outdoors (`track`, rain_wet.rs `PlaceTrack`, the
+/// identity the wet stores and the cover reset on), so a travel between worldspaces at like
+/// coordinates never carries the old place's eased share over.
+pub fn starts_again(cells: f64, cam: f32, track: &mut crate::rain_wet::PlaceTrack, place: Option<crate::rain_wet::Place>) -> bool {
+    // The place is always fed to the track, so it sees every travel.
+    let travelled = place.is_some_and(|p| track.moved(p));
+    travelled || jumped(cells, cam)
+}
+
+/// The rain here ([`LocalRain::share`]) after this frame: eased from `prev` towards `target`
+/// over `dt`, at once after a jump or a travel (`again`), eased from neutral when nothing was
+/// known.
+pub fn next_local(prev: Option<f32>, target: f32, dt: f32, again: bool) -> f32 {
+    match prev {
+        Some(prev) if !again => ease_local_rain(prev, target, dt),
+        Some(_) => target.clamp(LOCAL_RANGE.0, LOCAL_RANGE.1),
+        None => ease_local_rain(1.0, target, dt),
+    }
 }
 
 /// The clouds' speed in world units per second of their clock: the fastest layer with a cloud
@@ -967,6 +998,8 @@ pub(crate) struct Follow {
     local: Option<f32>,
     /// The Cloud shadows image's mean over the world ([`ImageNorms`]).
     norms: Option<ImageNorms>,
+    /// Another world or a travel outdoors ([`starts_again`]).
+    place: crate::rain_wet::PlaceTrack,
     /// What was last logged: the intensity in tenths, the reason it is off.
     told: Option<(i32, &'static str)>,
     aid_told: bool,
@@ -1032,7 +1065,7 @@ fn put_local(local: &mut ResMut<LocalRain>, next: LocalRain) {
 #[allow(clippy::type_complexity)]
 pub(crate) fn follow_weather(
     (sky, wind, visibility, submerged): (Option<Res<SkyState>>, Option<Res<crate::wind_field::WindState>>, Option<Res<crate::sun_visibility::SunVisibility>>, Option<Res<crate::underwater::CameraSubmerged>>),
-    frame: Option<Res<bevy::diagnostic::FrameCount>>,
+    (frame, phys): (Option<Res<bevy::diagnostic::FrameCount>>, Option<Res<nvf_play::phys::PhysState>>),
     (time, clock, images): (Res<Time<Virtual>>, Res<Time>, Option<Res<Assets<Image>>>),
     mut cams: Query<(&GlobalTransform, &Projection, Option<&DistanceFog>, &mut RainHaze), With<FlyCam>>,
     (mut local, mut field): (ResMut<LocalRain>, ResMut<RainField>),
@@ -1093,8 +1126,9 @@ pub(crate) fn follow_weather(
     let cam = gt.translation();
     let cam_moved = state.cam.map_or(0.0, |c| c.distance(cam));
     state.cam = Some(cam);
-    // A wait, fast travel or a teleport: the eased values start again from where they are now.
-    let jump = jumped(cells_moved, cam_moved);
+    // A wait, fast travel, a teleport or another world: the eased values start again from where
+    // they are now.
+    let jump = starts_again(cells_moved, cam_moved, &mut state.place, phys.as_deref().map(place_of));
     let cloud = visibility.as_deref().and_then(|v| v.cloud.as_ref());
     let dt = time.delta_secs();
     let k = if dt.is_finite() && dt > 0.0 { 1.0 - (-dt / GROUND_EASE_SECS).exp() } else { 0.0 };
@@ -1136,11 +1170,7 @@ pub(crate) fn follow_weather(
         let next = RainField { intensity: fall.intensity, slant: s, base, cells, image, norm };
         let target = next.share_at(cam);
         // Eased over LOCAL_EASE_SECS (a shaft takes some seconds to pass); at once after a jump.
-        let share = match state.local {
-            Some(prev) if !jump => ease_local_rain(prev, target, dt),
-            Some(_) => target.clamp(LOCAL_RANGE.0, LOCAL_RANGE.1),
-            None => ease_local_rain(1.0, target, dt),
-        };
+        let share = next_local(state.local, target, dt, jump);
         state.local = Some(share);
         put_local(&mut local, LocalRain { share, known: true });
         if *AID == Aid::Log {
@@ -1670,6 +1700,35 @@ mod tests {
             short = ease_local_rain(short, 1.2, 0.1);
         }
         assert!((short - ease_local_rain(0.7, 1.2, 3.0)).abs() < 1e-4, "frame-rate independent");
+    }
+
+    /// The rain here starts again on another world or a travel outdoors (the wet stores'
+    /// identity, rain_wet.rs `PlaceTrack`), not only on a jump of the camera or the cells: a
+    /// travel between worldspaces at like coordinates takes the new place's share at once. A
+    /// trip indoors and back is no new start of its own (indoors the share is dropped anyway),
+    /// and nothing known about the place leaves the jump test alone.
+    #[test]
+    fn a_travel_starts_the_rain_here_again() {
+        use crate::rain_wet::{Place, PlaceTrack};
+        let outdoors = |worldspace: u32, travel: u64| Place { outdoors: true, worldspace, travel };
+        let mut t = PlaceTrack::default();
+        assert!(!starts_again(0.0, 0.0, &mut t, Some(outdoors(0xDA726, 1))), "the first place");
+        assert!(!starts_again(0.0, 300.0, &mut t, Some(outdoors(0xDA726, 1))), "walking on");
+        assert!(starts_again(0.0, 0.0, &mut t, Some(outdoors(0x0013_B308, 1))), "another worldspace, the camera where it was");
+        assert!(starts_again(0.0, 12.0, &mut t, Some(outdoors(0x0013_B308, 2))), "a travel outdoors");
+        assert!(!starts_again(0.0, 0.0, &mut t, Some(Place { outdoors: false, worldspace: 0, travel: 3 })), "indoors");
+        assert!(!starts_again(0.0, 0.0, &mut t, Some(outdoors(0x0013_B308, 4))), "out again by a door");
+        // The jump test stays, with or without the place.
+        assert!(starts_again(0.0, JUMP_UNITS + 1.0, &mut t, None));
+        assert!(starts_again(f64::from(JUMP_UNITS) + 1.0, 0.0, &mut t, Some(outdoors(0x0013_B308, 4))));
+        assert!(!starts_again(0.0, 1.0, &mut t, None));
+        // The share: eased from the old place without a new start, the new place's at once with
+        // one, eased from neutral when nothing was known.
+        let dt = 1.0 / 60.0;
+        assert!(next_local(Some(1.55), 0.75, dt, false) > 1.5);
+        assert_eq!(next_local(Some(1.55), 0.75, dt, true), 0.75);
+        assert_eq!(next_local(Some(1.55), 5.0, dt, true), LOCAL_RANGE.1);
+        assert_eq!(next_local(None, 0.75, dt, true), ease_local_rain(1.0, 0.75, dt));
     }
 
     /// The rain here is the field the shader draws, read where the camera's drops left the

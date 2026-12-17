@@ -43,13 +43,17 @@ pub struct CoverGpu {
 }
 
 /// The texels to write, in the render world, and the generations they are of: the grid's rows
-/// and the layer's.
+/// and the layer's. The staging vectors and the bytes are kept from write to write, so a
+/// change of the grid or the layer allocates nothing once they have grown.
 #[derive(Resource, Default)]
 struct CoverUpload {
     generation: Option<u64>,
-    pending: Option<Vec<[f32; 4]>>,
+    pending: bool,
+    texels: Vec<[f32; 4]>,
     layer_generation: Option<u64>,
-    layer_pending: Option<Vec<[f32; 4]>>,
+    layer_pending: bool,
+    layer_texels: Vec<[f32; 4]>,
+    bytes: Vec<u8>,
 }
 
 pub struct RainCoverGpuPlugin;
@@ -90,27 +94,32 @@ fn init_cover(mut commands: Commands, device: Res<RenderDevice>, queue: Res<Rend
 /// The grid's fine texels and the layer's when each changed since the last write.
 fn extract_cover(mut upload: ResMut<CoverUpload>, cover: Extract<Option<Res<crate::rain_cover::RainCover>>>) {
     let Some(cover) = cover.as_deref() else { return };
+    let upload = &mut *upload;
     let generation = cover.grid.generation();
     if upload.generation != Some(generation) {
         upload.generation = Some(generation);
-        upload.pending = Some(cover.grid.fine_texels());
+        cover.grid.fine_texels_into(&mut upload.texels);
+        upload.pending = true;
     }
     let generation = cover.layer.generation();
     if upload.layer_generation != Some(generation) {
         upload.layer_generation = Some(generation);
-        upload.layer_pending = Some(cover.layer.texels());
+        cover.layer.texels_into(&mut upload.layer_texels);
+        upload.layer_pending = true;
     }
 }
 
-/// A rectangle of texels (`wide` x `high`, row by row) into the texture at row `row`.
-fn write_rows(gpu: &CoverGpu, queue: &RenderQueue, texels: &[[f32; 4]], row: u32, (wide, high): (u32, u32)) {
+/// A rectangle of texels (`wide` x `high`, row by row) into the texture at row `row`, through
+/// `bytes` (kept by the caller).
+fn write_rows(gpu: &CoverGpu, queue: &RenderQueue, texels: &[[f32; 4]], bytes: &mut Vec<u8>, row: u32, (wide, high): (u32, u32)) {
     if texels.len() != (wide * high) as usize {
         return;
     }
-    let bytes: Vec<u8> = texels.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+    bytes.clear();
+    bytes.extend(texels.iter().flatten().flat_map(|v| v.to_le_bytes()));
     queue.write_texture(
         TexelCopyTextureInfo { origin: Origin3d { x: 0, y: row, z: 0 }, ..gpu.texture.as_image_copy() },
-        &bytes,
+        bytes.as_slice(),
         TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(wide * 16), rows_per_image: Some(high) },
         Extent3d { width: wide, height: high, depth_or_array_layers: 1 },
     );
@@ -119,11 +128,12 @@ fn write_rows(gpu: &CoverGpu, queue: &RenderQueue, texels: &[[f32; 4]], row: u32
 /// The texels into the texture, before the frame is drawn.
 fn write_cover(mut upload: ResMut<CoverUpload>, gpu: Option<Res<CoverGpu>>, queue: Res<RenderQueue>) {
     let Some(gpu) = gpu else { return };
-    if let Some(texels) = upload.pending.take() {
-        write_rows(&gpu, &queue, &texels, 0, (TEXTURE_WIDTH, GRID_ROWS));
+    let upload = &mut *upload;
+    if std::mem::take(&mut upload.pending) {
+        write_rows(&gpu, &queue, &upload.texels, &mut upload.bytes, 0, (TEXTURE_WIDTH, GRID_ROWS));
     }
-    if let Some(texels) = upload.layer_pending.take() {
-        write_rows(&gpu, &queue, &texels, SLANT_ROW, (SLANT_SIDE as u32 + 1, SLANT_SIDE as u32));
+    if std::mem::take(&mut upload.layer_pending) {
+        write_rows(&gpu, &queue, &upload.layer_texels, &mut upload.bytes, SLANT_ROW, (SLANT_SIDE as u32 + 1, SLANT_SIDE as u32));
     }
 }
 

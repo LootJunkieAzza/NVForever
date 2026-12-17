@@ -179,7 +179,9 @@ path.
   are fewer.
 - **Lamps on the rain** (`rain_light.rs`): up to sixteen lights whose range reaches the drops go into
   a small table, ranked by strength and nearness; a light fades to nothing before it loses its place, so
-  none pops. Each drop's corner adds up those in reach, with the engine's own falloff and cones,
+  none pops (lights that tie at the last place keep their light). They light the falling drops and the
+  splashes, not the distant haze: that takes the fog's colour and the lightning, and local lights reach
+  the air through the local medium's own path. Each drop's corner adds up those in reach, with the engine's own falloff and cones,
   brightest with the lamp behind the drop. By day they add next to nothing. A lamp inside a building is
   left out by the roofs' grid. The drops do not see the lights' shadows, so a lamp can light drops just
   behind a wall.
@@ -202,7 +204,9 @@ path.
   shelter what they do shelter. They share the 24 rays. A line is believed while the rain still falls
   within 8 units of it, hands over to the grid by 16, and is cast again when the slant has moved enough.
   Every answer carries how well it is known: measured along this slant, measured straight down, old,
-  unknown.
+  unknown. A measured answer that says sheltered stays sheltered; only a place nothing is known of counts
+  as a little open. The drops, the splashes, the wet ground and the gear in hand all ask along the same
+  slant, the streaks' own; the distant haze keeps its own, longer fall.
 - **Impacts** (`rain_impacts.rs`): no drop is followed to the ground. 2,916 slots on a lattice fixed
   in the world each strike by the rain's rate and the gust, at a place and time of their own. The
   place is found in the scene's depth and checked against the grid, so it sits on what is seen and
@@ -220,12 +224,15 @@ path.
   film and the water of the topmost surface there, each cell stepped exactly over its own elapsed time by
   the rain at the place and its shelter. Ground under a roof stays dry after the shower, a band of heavier
   rain leaves wetter ground, and world noise makes it wet and dry in patches. Past the map, and for what
-  lies under that top surface, the weather-wide stores and the pixel's own shelter answer as before. It is
+  lies more than 16 units off that top surface (none of it by 48: a road under a deck takes nothing from
+  the deck), the weather-wide stores and the pixel's own shelter answer as before. The splashes read the
+  same map, so a puddle's crown stands where the puddle is drawn. It is
   not saved.
 - **What it is made of**: darkening goes by how porous the surface is, the sheen apart from it. From the
   surface buffer where one is drawn (Screen-space reflections); else from what the cover's ray hit, on the
-  surfaces that grid knows; else a bounded guess from the picture. Metal does not darken. The guess can be
-  wrong: grey soil darkens too little.
+  surfaces that grid knows; else a bounded guess from the picture. Metal does not darken where the
+  material says it is metal (the surface buffer carries its metallic) or the ray's class does; the guess
+  from the picture alone can be wrong: grey soil darkens too little, a metal it cannot tell darkens.
 - **Puddles** (`rain_optics.rs`): the rain's rings where it reaches them, and ripples that run with the
   wind and come in the gusts, after the rain too. Eight fixed directions are weighed by the wind, so a turn
   of it slides nothing. Each part fades before it is finer than the picture. A puddle that shows enough of

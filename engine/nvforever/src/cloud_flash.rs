@@ -15,7 +15,9 @@
 //!   cloud_flash.wesl `nvf_cloud_flash_glow`), so a flash leaves no trace in the history. It
 //!   is brightest where the view ray passes nearest the place, weighted by how much cloud the ray
 //!   met; clear sky gets none of it. The archetype march then adds no flash of its own
-//!   ([`lit_after_history`], cloud_archetype_march.wesl `lab21.w`).
+//!   ([`lit_after_history`], cloud_archetype_march.wesl `lab21.w`), except in the far image's
+//!   reference mode (`NVF_PLAY_DEBUG_MEDIUM=reference`), which has no resolve: there the march
+//!   keeps its flash ([`leaves_flash_to_resolve`]).
 //! - **Dome layers** (no volumetric clouds): the layers' flash glow is shaped by a lobe about the
 //!   place's direction ([`dome_code`], cloud_flash.wesl `nvf_cloud_flash_dome`), between
 //!   [`DOME_FLOOR`] and [`DOME_PEAK`] times the flat glow.
@@ -64,10 +66,20 @@ pub const RESOLVE_WIRED: bool = true;
 static READY: AtomicBool = AtomicBool::new(false);
 
 /// Whether the archetype march leaves the flash to the resolve (cloud_archetypes.rs `lab21.w`):
-/// with Advanced weather, the plugin and the resolve wired, and not for the lab's forced flash
-/// (`lab_forced`), which stays the march's own.
+/// with Advanced weather, the plugin and the resolve wired, in the far image's mode that runs the
+/// resolve, and not for the lab's forced flash (`lab_forced`), which stays the march's own
+/// ([`leaves_flash_to_resolve`]).
 pub fn lit_after_history(lab_forced: bool) -> bool {
-    RESOLVE_WIRED && !lab_forced && crate::wind_field::advanced() && READY.load(Ordering::Relaxed)
+    leaves_flash_to_resolve(lab_forced, crate::medium::medium_mode(), crate::wind_field::advanced(), READY.load(Ordering::Relaxed))
+}
+
+/// [`lit_after_history`] for the given far-image mode (medium.rs `MediumMode`), Advanced
+/// weather (`advanced`) and plugin (`ready`): only the default mode resolves the far image
+/// through medium_resolve.wesl, where the glow is added; the reference mode
+/// (`NVF_PLAY_DEBUG_MEDIUM=reference`) draws the march straight into the far image with no
+/// resolve, so there the march keeps its own flash.
+pub fn leaves_flash_to_resolve(lab_forced: bool, mode: crate::medium::MediumMode, advanced: bool, ready: bool) -> bool {
+    RESOLVE_WIRED && !lab_forced && advanced && ready && mode == crate::medium::MediumMode::Default
 }
 
 /// The flash in the clouds this frame. Kept by [`follow_flash`]; the default is no flash.
@@ -330,5 +342,22 @@ mod tests {
         if !RESOLVE_WIRED || !crate::wind_field::advanced() {
             assert!(!lit_after_history(false));
         }
+    }
+
+    /// The far image's mode decides who lights the flash: the default mode's resolve adds the
+    /// glow, so the march leaves it; the reference mode has no resolve, so the march keeps its
+    /// own. Advanced weather off, the plugin not built or the lab's forced flash: the march's.
+    #[test]
+    fn the_reference_mode_keeps_the_marchs_flash() {
+        use crate::medium::MediumMode;
+        assert_eq!(leaves_flash_to_resolve(false, MediumMode::Default, true, true), RESOLVE_WIRED);
+        assert!(!leaves_flash_to_resolve(false, MediumMode::Reference, true, true), "no resolve in the reference mode");
+        for mode in [MediumMode::Default, MediumMode::Reference] {
+            assert!(!leaves_flash_to_resolve(true, mode, true, true), "{mode:?}: the lab's forced flash");
+            assert!(!leaves_flash_to_resolve(false, mode, false, true), "{mode:?}: Advanced weather off");
+            assert!(!leaves_flash_to_resolve(false, mode, true, false), "{mode:?}: no plugin");
+        }
+        // The resolve's shader is where the glow is added, as far as it is wired.
+        assert_eq!(include_str!("medium_resolve.wesl").contains("nvf_cloud_flash_glow("), RESOLVE_WIRED);
     }
 }

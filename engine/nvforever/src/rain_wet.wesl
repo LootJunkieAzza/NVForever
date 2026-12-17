@@ -20,10 +20,29 @@
 // silhouettes, emissive or very bright pixels, what lies under the water (the water is drawn
 // after and replaces it) and what the fog hides. Entry `rain_wet`. An engineering choice of
 // NVForever's own, not the original game's [design].
+//
+// Texture reads a pixel, worst case [counted from this code and nvforever rain_cover.wesl /
+// rain_optics.wesl, not measured]. One cover path (`nvf_rain_measure`) reads up to 6 texels of the
+// slanted layer (its head, the grid's summary, four lines across an edge), then, unless the layer
+// holds whole, the grid's walk (the summary, four for the soft first sample, one a further step)
+// and one for its trust: the coarse path with a slant up to 20, the fine path up to 46, either
+// straight down (no slant: the walk stops after its first sample) up to 12.
+// - the sky, the first person, the far fog: 1 depth read; a dry pixel: 5 depth, then the reads
+//   below that the early tests reach;
+// - cover grid: the map's layer 1; off the map (its share below 1) the exposure 1 + 4 coarse
+//   paths = 81, and on flat ground within PUDDLE_FAR the receiver 2 + 2 straight-down fine
+//   paths = 26; on the map in full instead one coarse path for the water's rain, 21; the
+//   material's class 2 where the surface buffer has no mark. Worst 110;
+// - ground map: 1 filtered read; surface buffer: 1 or 2; scene colour: 1;
+// - multisampled: up to 8 more depth reads for the samples' share;
+// - a puddle worth tracing: up to 16 march steps, each that turns behind with 5 more (4
+//   halvings and the end), so at most 56, and 5 more depth and 5 scene reads at a hit; one
+//   cube read where the trace does not hold. Worst about 75 depth reads, 6 scene, 1 cube.
+// The reflection test view traces a second time.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;
-import nvf_assets::surface_buffer::{nvf_surface_mark, nvf_surface_weight};
+import nvf_assets::surface_buffer::{nvf_surface_mark, nvf_surface_metallic, nvf_surface_weight};
 import nvforever::rain_cover::{nvf_rain_known, nvf_rain_open, nvf_rain_open_coarse, nvf_rain_surface, nvf_rain_top};
 import nvforever::rain_puddle::{wet_noise, wet_puddle};
 import nvforever::rain_optics::{NvfPuddleView, nvf_puddle_footprint, nvf_puddle_slope, nvf_puddle_reflect, NVF_PUDDLE_REFLECT_WORTH, NVF_PUDDLE_ROUGH};
@@ -150,13 +169,16 @@ const PUDDLE_REFLECT_MOST: f32 = 0.5;
 // The ground's map (rain_ground.rs): a cell's side (units) and the ring's side (cells); the rim,
 // in cells from the ring's middle, over which it gives way to the weather-wide stores (the last
 // cell a bilinear read may touch lies inside it); how far a receiver may lie from the cover
-// grid's top and still be on the map's layer; the least confidence read as any [design].
+// grid's top and still be on the map's layer (in full within LAYER_NEAR, none past LAYER_FAR:
+// tight, so ground under a wet platform never takes the platform's water; between them the map
+// takes only its share and the rest keeps the pixel's own exposure and receiver tests); the
+// least confidence read as any [design].
 const GROUND_CELL: f32 = 48.0;
 const GROUND_SIDE: f32 = 64.0;
 const GROUND_RIM_FROM: f32 = 22.0;
 const GROUND_RIM_TO: f32 = 30.0;
-const LAYER_NEAR: f32 = 64.0;
-const LAYER_FAR: f32 = 128.0;
+const LAYER_NEAR: f32 = 16.0;
+const LAYER_FAR: f32 = 48.0;
 const GROUND_LEAST: f32 = 0.02;
 // Splatter [design; the concept of wet spots before a whole wet surface: Weick and Zhou, Far Cry
 // 6, slide 56, concept only]: a film below full shows where world noise lies under it, so the
@@ -458,10 +480,14 @@ fn wet_material(pixel: vec2<i32>, world: vec3<f32>, n: vec3<f32>, surf: vec3<f32
         let t0 = textureLoad(surface_0, pixel, 0);
         if nvf_surface_mark(t0) != 0u {
             let rough = clamp(t0.b, 0.0, 1.0);
-            let w = wet_luma(nvf_surface_weight(textureLoad(surface_1, pixel, 0)));
+            let t1 = textureLoad(surface_1, pixel, 0);
+            let w = wet_luma(nvf_surface_weight(t1));
             // A dielectric's weight at this angle, which occlusion and fog only lower.
             let dielectric = wet_schlick(F0_DIELECTRIC, cos_v, rough);
-            let metal = smoothstep(METAL_FROM, METAL_TO, (w - dielectric) / max(1.0 - dielectric, 0.05));
+            // The metallic the forward shading lit with (surface_buffer.wesl, target 1's a), which
+            // occlusion and fog do not touch; the weight's guess only adds to it (a material lit
+            // as a dielectric whose reflection still passes a dielectric's), never takes away.
+            let metal = max(nvf_surface_metallic(t1), smoothstep(METAL_FROM, METAL_TO, (w - dielectric) / max(1.0 - dielectric, 0.05)));
             let porosity = mix(SEALED_POROSITY, 1.0, smoothstep(SEALED_ROUGH, POROUS_ROUGH, rough)) * (1.0 - metal);
             return WetMaterial(porosity, rough, metal, 1.0);
         }

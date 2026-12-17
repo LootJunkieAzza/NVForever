@@ -10,10 +10,12 @@
 //! - **How wet** ([`Store`]): a film and the drops, each following `dW/dt = a (1 − W) − b W` stepped
 //!   exactly ([`crate::rain_wet::relax`]), so frame rate does not change it. The rain that wets is
 //!   what reaches the player ([`reaching`]): [`crate::rain_haze::RainField::rate_at`] at the camera
-//!   times the cover's [`crate::rain_cover::RainCover::exposure`] there, a place the cover does not
-//!   know counting as [`UNKNOWN_OPEN`] open. The film wets in tens of seconds ([`FILM_WET_SECS`])
-//!   and dries over minutes ([`FILM_DRY_SECS`]); drops come within seconds and run off within a
-//!   minute; indoors or under known cover both dry [`SHELTER_DRY_GAIN`] times faster. Under water
+//!   times the cover's [`crate::rain_cover::RainCover::exposure`] there, asked along the streaks'
+//!   own slant ([`crate::rain_cover::local_slant`], as the ground and the cover's rays ask), a
+//!   place the cover does not know counting as [`UNKNOWN_OPEN`] open and a known blocked one as
+//!   blocked ([`exposed`]). The film wets in tens of seconds ([`FILM_WET_SECS`]) and dries over
+//!   minutes ([`FILM_DRY_SECS`]); drops come within seconds and run off within a minute; indoors
+//!   or under known cover, rain or none, both dry [`SHELTER_DRY_GAIN`] times faster. Under water
 //!   everything is soaked, and comes out dripping.
 //! - **Which weapon** ([`GearWet`]): each weapon keeps its own wetness by its form id, the one in
 //!   hand with its weapon out wetting, every other drying; a weapon never wet, or dry again, is not
@@ -35,7 +37,9 @@
 //! it (the weapon drawn and the Pip-Boy alike). Log lines: `gear wet: ...` on each change by a
 //! tenth, `gear wet: reset (...)`, `gear wet: off (...)`.
 //!
-//! Cost [design, not measured]: on the CPU one cover query and a few exponentials a frame. On the
+//! Cost [design, not measured]: on the CPU one cover query and a few exponentials a frame, and the
+//! gear's shapes looked at only in a frame one comes, changes material or waits for it to load
+//! (`tag_parts`); with Advanced weather off, one test and nothing written while dry. On the
 //! GPU, in the first-person main pass only: one tag read and a compare per pixel while dry; while
 //! wet, on the gear's pixels, five small integer hashes and some arithmetic; no texture reads.
 
@@ -208,11 +212,20 @@ fn unit(v: f32) -> f32 {
     }
 }
 
-/// The rain reaching the player: `rate` falling there, as open as the cover says with
-/// `confidence`, a place it does not know taken as [`UNKNOWN_OPEN`].
+/// The rain reaching the player: `rate` falling there, as open as the cover says wherever it
+/// knows the place at any `confidence` level (`Exposure::known`: a known blocked path stays
+/// blocked), a place it does not know taken as [`UNKNOWN_OPEN`]; the rule rain_ground.rs
+/// `open_share` takes with its own unknown share.
 pub fn reaching(rate: f32, open: f32, confidence: f32) -> f32 {
-    let c = unit(confidence);
-    unit(rate) * (c * unit(open) + (1.0 - c) * UNKNOWN_OPEN)
+    let k = Exposure { open, confidence }.known();
+    unit(rate) * (k * unit(open) + (1.0 - k) * UNKNOWN_OPEN)
+}
+
+/// What the player's place gives the gear, from the rain `rate` falling there and the cover's
+/// exposure `e`: the rain reaching it ([`reaching`]), and whether known cover is over it, which
+/// dries the gear faster whether or not rain falls now.
+pub fn exposed(rate: f32, e: Exposure) -> (f32, bool) {
+    (reaching(rate, e.open, e.confidence), e.known() >= 1.0 && e.open < 0.5)
 }
 
 /// What the gear is out in this frame.
@@ -364,29 +377,38 @@ impl Plugin for GearWetPlugin {
     }
 }
 
-/// The material a gear part was last tagged for.
+/// A gear part tagged for its present part and material.
 #[derive(Component)]
-struct Tagged(AssetId<NifMaterial>);
+struct Tagged;
 
-/// Each gear part's mesh tag from its part and material, again whenever its material is another
-/// (a Stealth Boy's copy, a texture swap).
+/// The gear parts to tag: a part new or changed, a material that is another (a Stealth Boy's
+/// copy, a texture swap), and one whose material had not loaded when last looked at. A frame
+/// with none of these looks at no part.
+type Retag = Or<(Changed<GearPart>, Changed<MeshMaterial3d<NifMaterial>>, Without<Tagged>)>;
+
+/// Each gear part's mesh tag from its part and material, set when the part comes and again
+/// whenever its material is another ([`Retag`]); nothing on an idle frame.
 #[allow(clippy::type_complexity)]
 fn tag_parts(
     mut commands: Commands,
     materials: Res<Assets<NifMaterial>>,
-    parts: Query<(Entity, &GearPart, &MeshMaterial3d<NifMaterial>, Option<&ShapeName>, Option<&PipBoyPart>, Option<&MeshTag>, Option<&Tagged>)>,
+    parts: Query<(Entity, &GearPart, &MeshMaterial3d<NifMaterial>, Option<&ShapeName>, Option<&PipBoyPart>, Option<&MeshTag>, Has<Tagged>), Retag>,
 ) {
     for (entity, part, material, name, pip, tag, tagged) in &parts {
-        let id = material.0.id();
-        if tagged.is_some_and(|t| t.0 == id) {
+        let Some(m) = materials.get(material.0.id()) else {
+            // Not loaded yet: left untagged, so it is looked at again until it is.
+            if tagged {
+                commands.entity(entity).remove::<Tagged>();
+            }
             continue;
-        }
-        let Some(m) = materials.get(id) else { continue };
+        };
         let want = kind_for(*part, name.map(|n| n.0.as_str()), pip.copied(), m).map_or(0, Kind::tag);
         if tag.map_or(0, |t| t.value) != want {
             commands.entity(entity).insert(MeshTag::new(want));
         }
-        commands.entity(entity).insert(Tagged(id));
+        if !tagged {
+            commands.entity(entity).insert(Tagged);
+        }
     }
 }
 
@@ -408,7 +430,7 @@ struct Track {
 #[allow(clippy::type_complexity)]
 fn integrate(
     (sky, field, cover, submerged): (Option<Res<SkyState>>, Option<Res<RainField>>, Option<Res<RainCover>>, Option<Res<crate::underwater::CameraSubmerged>>),
-    (phys, control, combat): (Option<Res<PhysState>>, Option<Res<PlayerControl>>, Option<Res<Combat>>),
+    (phys, control, combat, wind): (Option<Res<PhysState>>, Option<Res<PlayerControl>>, Option<Res<Combat>>, Option<Res<crate::wind_field::WindState>>),
     time: Res<Time<Virtual>>,
     (cams, parts): (Query<&GlobalTransform, With<FlyCam>>, Query<&GearPart>),
     (mut gear, mut out): (ResMut<GearWet>, ResMut<NvfGear>),
@@ -455,12 +477,14 @@ fn integrate(
     }
     let indoors = sky.as_deref().is_some_and(|s| s.interior.is_some()) || place.is_some_and(|p| !p.outdoors);
     let cam = cams.single().ok().map(GlobalTransform::translation);
-    let (rain, covered) = match (cam, field.as_deref()) {
-        (Some(at), Some(f)) if !indoors => {
+    let (rain, covered) = match cam {
+        Some(at) if !indoors => {
             // The rain alone: snow and ash leave the gear dry, as the ground (rain_wet.rs).
-            let rate = sky.as_deref().map_or(0.0, crate::rain_streaks::rain_intensity) * f.share_at(at);
-            let e = cover.as_deref().map_or(Exposure { open: 1.0, confidence: 0.0 }, |c| c.exposure(at, f.slant));
-            (reaching(rate, e.open, e.confidence), rate > 0.0 && e.confidence > 0.5 && e.open < 0.5)
+            let rate = field.as_deref().map_or(0.0, |f| sky.as_deref().map_or(0.0, crate::rain_streaks::rain_intensity) * f.share_at(at));
+            // Asked along the streaks' own slant, as the ground and the cover's rays are.
+            let slant = crate::rain_cover::local_slant(sky.as_deref(), wind.as_deref());
+            let e = cover.as_deref().map_or(Exposure { open: 1.0, confidence: 0.0 }, |c| c.exposure(at, slant));
+            exposed(rate, e)
         }
         _ => (0.0, false),
     };
@@ -589,13 +613,79 @@ mod tests {
         assert_eq!(reaching(1.0, 1.0, 1.0), 1.0);
         assert_eq!(reaching(0.8, 0.0, 0.0), 0.8 * UNKNOWN_OPEN, "unknown counts as a little");
         assert_eq!(reaching(f32::NAN, 1.0, 1.0), 0.0);
-        assert!(reaching(1.0, 1.0, 0.5) < 1.0 && reaching(1.0, 1.0, 0.5) > UNKNOWN_OPEN);
+        // Between known and not only where the layer fades over a square not known (a confidence
+        // under the stale level; every known level counts whole, rain_cover.rs `Exposure::known`).
+        let fading = crate::rain_cover::CONFIDENCE_STALE * 0.5;
+        assert!(reaching(1.0, 1.0, fading) < 1.0 && reaching(1.0, 1.0, fading) > UNKNOWN_OPEN);
         // Indoors: no rain, sheltered.
         let mut g = GearWet::default();
         run_gear(&mut g, Some(A), RAIN, 30.0);
         let wet = g.weapon(A);
         run_gear(&mut g, Some(A), COVER, 30.0);
         assert!(g.weapon(A).film < wet.film && g.weapon(A).film > 0.0, "drying, not dry at once");
+    }
+
+    /// A known blocked path stays blocked at every confidence level, inferred and stale included,
+    /// and known cover dries the gear faster whether or not rain falls; nothing known shelters
+    /// nothing.
+    #[test]
+    fn known_cover_keeps_the_rain_off_and_dries_without_rain() {
+        use crate::rain_cover::{CONFIDENCE_DOWN, CONFIDENCE_SLANT, CONFIDENCE_STALE};
+        for confidence in [CONFIDENCE_SLANT, CONFIDENCE_DOWN, CONFIDENCE_STALE] {
+            for rate in [1.0, 0.3, 0.0] {
+                assert_eq!(exposed(rate, Exposure { open: 0.0, confidence }), (0.0, true), "{confidence} {rate}");
+            }
+            assert_eq!(exposed(1.0, Exposure { open: 1.0, confidence }), (1.0, false));
+        }
+        assert_eq!(exposed(0.8, Exposure { open: 1.0, confidence: 0.0 }), (0.8 * UNKNOWN_OPEN, false), "unknown: a little, not cover");
+        // A minute under known cover after the rain: drier than out in the open for that minute.
+        let wet = run(Store::FULL, 60.0, 1.0, 0.0, false);
+        let (_, covered) = exposed(0.0, Exposure { open: 0.0, confidence: CONFIDENCE_DOWN });
+        let (under, open) = (run(wet, 60.0, 60.0, 0.0, covered), run(wet, 60.0, 60.0, 0.0, false));
+        assert!(under.film < open.film && under.drops < open.drops, "{under:?} {open:?}");
+    }
+
+    #[derive(Resource, Default)]
+    struct Visits(usize);
+
+    /// Counts the parts [`tag_parts`] looks at this frame (the same filter).
+    fn count_visits(mut visits: ResMut<Visits>, parts: Query<(), (With<GearPart>, With<MeshMaterial3d<NifMaterial>>, Retag)>) {
+        visits.0 += parts.iter().count();
+    }
+
+    /// A part is tagged when it comes and again when its material changes; a material not loaded
+    /// is waited for; an idle frame looks at no part.
+    #[test]
+    fn parts_are_tagged_when_they_change_and_an_idle_frame_looks_at_none() {
+        let mut app = App::new();
+        app.init_resource::<Assets<NifMaterial>>().init_resource::<Visits>().add_systems(Update, (tag_parts, count_visits));
+        let plain = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(material(|_| {}));
+        let unlit = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(material(|m| m.base.unlit = true));
+        let tag = |app: &App, e: Entity| app.world().get::<MeshTag>(e).map(|t| t.value);
+        let visits = |app: &App| app.world().resource::<Visits>().0;
+        let e = app.world_mut().spawn((GearPart::Weapon(A), MeshMaterial3d(plain))).id();
+        app.update();
+        assert_eq!((tag(&app, e), visits(&app)), (Some(Kind::Weapon.tag()), 1));
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(visits(&app), 1, "idle frames look at no part");
+        app.world_mut().entity_mut(e).insert(MeshMaterial3d(unlit));
+        app.update();
+        assert_eq!((tag(&app, e), visits(&app)), (Some(0), 2), "an unlit copy: dry");
+        // A material not loaded yet: looked at each frame until it is, then left alone.
+        let waiting = Handle::<NifMaterial>::default();
+        let f = app.world_mut().spawn((GearPart::PipBoy, MeshMaterial3d(waiting.clone()))).id();
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!((tag(&app, f), visits(&app)), (None, 5));
+        app.world_mut().resource_mut::<Assets<NifMaterial>>().insert(waiting.id(), material(|_| {})).expect("a uuid id");
+        app.update();
+        assert_eq!(tag(&app, f), Some(Kind::PipBoy.tag()));
+        let seen = visits(&app);
+        app.update();
+        assert_eq!(visits(&app), seen, "tagged: idle again");
     }
 
     #[test]

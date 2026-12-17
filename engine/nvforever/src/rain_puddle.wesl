@@ -1,7 +1,8 @@
 // Where puddles stand (rain_wet.rs; imported as `nvforever::rain_puddle`): world-anchored
 // low-frequency noise filled from its peaks outward as standing water builds up. No bindings, so
 // any rain shader can ask (the wet ground draws them, the impacts may ask where they land). Also
-// the small hash and value noise the wet ground shares. An engineering choice of NVForever's own
+// the small hash and value noise the wet ground shares, and the ground map's lookup
+// (`wet_ground_map`: the caller passes the map, its sampler and its uniform). An engineering choice of NVForever's own
 // [design; the concept of puddle masks filled from their middle: Weick and Zhou, Far Cry 6, slide
 // 57; no code or numbers taken].
 
@@ -50,6 +51,51 @@ fn wet_noise(p: vec2<f32>, seed: u32) -> f32 {
 // `puddle_level`): above every peak when dry, PUDDLE_FULL at full water.
 fn wet_puddle_level(w: f32) -> f32 {
     return mix(PUDDLE_EMPTY, PUDDLE_FULL, clamp(w, 0.0, 1.0));
+}
+
+// The ground's map (rain_ground.rs; the texture `GroundGpu`, filtered and repeating): a cell's
+// side (units) and the ring's side (cells); the rim, in cells from the ring's middle, over which
+// it gives way to the weather-wide stores; how far a receiver may lie from the cover grid's top
+// and still be on the map's layer (full within the first, none past the second); the least
+// confidence read as any (rain_ground.rs CELL, SIDE, RIM_FROM, RIM_TO, LAYER_NEAR, LAYER_FAR,
+// LEAST; a test ties them).
+const GROUND_MAP_CELL: f32 = 48.0;
+const GROUND_MAP_SIDE: f32 = 64.0;
+const GROUND_MAP_RIM_FROM: f32 = 22.0;
+const GROUND_MAP_RIM_TO: f32 = 30.0;
+const GROUND_MAP_LAYER_NEAR: f32 = 16.0;
+const GROUND_MAP_LAYER_FAR: f32 = 48.0;
+const GROUND_MAP_LEAST: f32 = 0.02;
+
+// The ground's own history at `world` (Bevy) for a face of normal `n`, from the map `map` read
+// through `map_sampler`, `centre` the map's uniform (rain_ground.rs `RainGround::uniform`: xy the
+// ring's middle, world x, z; z 1 while it holds anything) and `top` the cover grid's top there
+// (rain_cover.wesl `nvf_rain_top`): x the film, y the standing water, z the share they stand for
+// (0 with an empty map, off it, past its rim, off its layer, facing sideways or nothing known
+// there). The caller mixes the weather-wide stores towards x and y by z. Its film and water hold
+// the place's shelter already. rain_wet.wesl `wet_ground` is the same lookup.
+fn wet_ground_map(map: texture_2d<f32>, map_sampler: sampler, centre: vec4<f32>, world: vec3<f32>, n: vec3<f32>, top: f32) -> vec3<f32> {
+    if centre.z < 0.5 {
+        return vec3<f32>(0.0);
+    }
+    let up = smoothstep(0.5, 0.8, n.y);
+    let reach = max(abs(world.x - centre.x), abs(world.z - centre.y)) / GROUND_MAP_CELL;
+    let rim = 1.0 - smoothstep(GROUND_MAP_RIM_FROM, GROUND_MAP_RIM_TO, reach);
+    if up <= 0.0 || rim <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    // One layer: the cover grid's top there (a balcony's floor, not the road under it).
+    let layer = 1.0 - smoothstep(GROUND_MAP_LAYER_NEAR, GROUND_MAP_LAYER_FAR, abs(world.y - top));
+    if layer <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let s = textureSampleLevel(map, map_sampler, world.xz / (GROUND_MAP_CELL * GROUND_MAP_SIDE), 0.0);
+    let known = clamp(s.b, 0.0, 1.0);
+    if known < GROUND_MAP_LEAST {
+        return vec3<f32>(0.0);
+    }
+    let held = clamp(s.rg / known, vec2<f32>(0.0), vec2<f32>(1.0));
+    return vec3<f32>(held, up * rim * layer * known);
 }
 
 // At world (x, z) `xz` with standing water `w` 0..1: x, how much of the ground is under a puddle
