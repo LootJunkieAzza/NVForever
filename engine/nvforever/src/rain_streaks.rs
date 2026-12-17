@@ -667,9 +667,9 @@ mod tests {
         sky
     }
 
-    /// Honest Hearts' thunderstorm: Rainy, no model, lightning 138.
+    /// A thunderstorm without a rain model of its own.
     fn storm_weather() -> Weather {
-        Weather { rainy: true, lightning_frequency: 138, ..default() }
+        Weather { rainy: true, lightning_frequency: 140, ..default() }
     }
 
     #[test]
@@ -679,8 +679,8 @@ mod tests {
         assert_eq!(streak_count(1.0, 1.0, false), MAX_STREAKS);
         let light = streak_count(0.2, 0.0, false);
         assert!((200..=1500).contains(&light), "a light shower: some hundreds, {light}");
-        let hh = streak_count(1.0, crate::wind_field::storminess(&storm_weather()), false);
-        assert!(hh > 13_000 && hh < 17_000, "Honest Hearts' storm {hh}");
+        let middling = streak_count(1.0, crate::wind_field::storminess(&storm_weather()), false);
+        assert!(middling > 13_000 && middling < 17_000, "a middling storm {middling}");
         assert_eq!(streak_count(1.0, 0.0, true), (SHOWER_STREAKS * AUTHORED_SHARE).round() as u32, "a shower beside the authored drops");
         assert_eq!(streak_count(1.0, 1.0, true), MAX_STREAKS, "a full storm beside them");
         assert_eq!(streak_count(f32::NAN, 1.0, false), 0);

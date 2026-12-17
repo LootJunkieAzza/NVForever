@@ -57,7 +57,7 @@ over 1.5 s as a vector, so a reversal dies down and picks up again `[design]`.
 
 ### Storms
 
-The game's two thunderstorms (Honest Hearts) store a wind of 64, hardly over a clear day's 50
+The game's two thunderstorms (Honest Hearts) store hardly more wind than a clear day
 `[observed]`; drawn as stored, nothing blows. `wind_field::storminess` reads a thunderstorm from
 the record: rain with lightning, more the more often it strikes. A thunderstorm's wind is at least
 0.35 + 0.5 x that (about 0.7 for those two) `[design]`; a harder record, a code mod's wind and
@@ -81,9 +81,9 @@ stretch. A tree's own rock cycle is a small shiver within the lean.
 ### Clouds
 
 No second clock: `cloud_shadows::cloud_seconds` is still the only one, kept in `WindState` and
-run at `cloud_rate(strength)` seconds a second. That is 1 at wind speed 50, which most weathers
-store, so each layer's authored ONAM speed, its parallax and its stillness (0 stays 0) are
-unchanged there; 0.5 in still air, 1.6 at 127, at most 2 `[design: a square root, since stormy
+run at `cloud_rate(strength)` seconds a second. That is 1 in a light breeze, the common
+case (`USUAL_STRENGTH`), so each layer's authored ONAM speed, its parallax and its stillness (0 stays 0) are
+unchanged there; 0.5 in still air, 1.6 at half strength, at most 2 `[design: a square root, since stormy
 weathers' own layer speeds already carry part of the hurry]`. CloudUpgrade.ini and a code mod's
 cloud speed set the rate themselves and keep the plain clock.
 
@@ -150,7 +150,7 @@ path.
 - **Close by** (particles.rs): weather drops are drawn towards the air's horizontal velocity,
   frame-rate independent (Feeley 38-41); gravity and the authored launch stay. Only weather
   emitters take the wind; every other effect is as it was. Rain models fall faster than
-  rain (Honest Hearts' reaches some 2,700 units/s, rain is about 900 `[observed: its NIF]`), so
+  rain (Honest Hearts' by some three times `[observed: its NIF]`), so
   a fast drop takes as much more air: near drops and far shafts lean alike, at most 45 degrees.
 - **Roofs**: a small world-anchored grid of the highest solid thing around the camera, a few
   rays a frame; drops below it are not drawn. Where a square is not known yet, they are.

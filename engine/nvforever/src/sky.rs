@@ -2858,8 +2858,7 @@ fn sky_transform(at: Vec3) -> Transform {
 /// How a cloud shape's texture lies over the ground near the zenith, as an orthonormal 2x2 from
 /// Bevy (x, z) to (u, v) (a reflection allowed); `None` where it is not one flat projection.
 /// The overhead layers of `clouds.nif` are a rotated plane projection there and the others bands
-/// round the horizon [observed: clouds.nif, layer 0 about u = 0.0019 (x - y), v = -0.0019 (x + y)
-/// in game space]. Fitted from whatever mesh is installed [design]: each triangle in the upper
+/// round the horizon [observed: clouds.nif]. Fitted from whatever mesh is installed [design]: each triangle in the upper
 /// half that faces up or down gives its own gradient (a shape may hold several sheets, and a seam
 /// gives nonsense); those within a fifth of the median are averaged by their area over the
 /// ground, the least-squares gradient of a piecewise linear map. Accepted only when they hold
@@ -7029,8 +7028,8 @@ mod tests {
             }
             sum.length()
         };
-        let (calm, storm) = (travel(50.0 / 255.0, 0.004), travel(127.0 / 255.0, 0.004));
+        let (calm, storm) = (travel(50.0 / 255.0, 0.004), travel(128.0 / 255.0, 0.004));
         assert!(storm > calm * 1.5, "{calm} {storm}");
-        assert_eq!((travel(50.0 / 255.0, 0.0), travel(127.0 / 255.0, 0.0)), (0.0, 0.0));
+        assert_eq!((travel(50.0 / 255.0, 0.0), travel(128.0 / 255.0, 0.0)), (0.0, 0.0));
     }
 }

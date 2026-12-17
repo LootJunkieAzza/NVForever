@@ -308,9 +308,9 @@ mod tests {
         }
     }
 
-    /// A shrub like WastelandShrub01: 1,995 cards in a round crown, bark of a trunk and stems.
+    /// A dense shrub: 2,000 cards in a round crown, bark of a trunk and stems.
     fn shrub() -> (Vec<Card>, Vec4, f32, Vec<Vec3>, Vec<u32>) {
-        let cards: Vec<Card> = crown(1995, 0.4, 0.5).into_iter().map(|p| Card { place: p, reach: 0.05 }).collect();
+        let cards: Vec<Card> = crown(2000, 0.4, 0.5).into_iter().map(|p| Card { place: p, reach: 0.05 }).collect();
         let (mut positions, mut indices) = (Vec::new(), Vec::new());
         tube(&mut positions, &mut indices, Vec3::ZERO, 0.3, 0.03, 6, 4);
         for k in 0..43 {

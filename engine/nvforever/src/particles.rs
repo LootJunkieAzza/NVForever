@@ -126,8 +126,8 @@ pub const DRAG_STEPS_PER_SECOND: f32 = 30.0;
 
 /// Seconds a weather drop takes to mostly follow the air: its horizontal velocity relaxes
 /// towards the air's with this time constant [design: rain models start their drops almost
-/// still and let them live half a second (Honest Hearts' Zion rain: speed 3, life 0.5, gravity
-/// 5,400 [observed: fnvtool nif decode]), so it must be well inside that].
+/// still and let them live well under a second [observed: Honest Hearts' rain model], so it must
+/// be well inside that].
 pub const AIR_TAU: f32 = 0.1;
 
 /// The steepest slant the air gives a weather drop: its horizontal speed from the air is at
@@ -2534,9 +2534,9 @@ mod tests {
         let capped = slant_capped(Vec2::new(3000.0, 4000.0), -1000.0);
         assert!((capped.length() - 1000.0 * MAX_SLANT).abs() < 1e-2 && (capped.normalize() - Vec2::new(0.6, 0.8)).length() < 1e-5, "{capped}");
         assert_eq!(slant_capped(Vec2::new(300.0, 0.0), -800.0), Vec2::new(300.0, 0.0));
-        // Drops three times as fast as rain slant as rain does.
-        let fast = slant_capped(Vec2::new(300.0, 0.0), -2700.0);
-        assert!((fast.x / 2700.0 - 300.0 / 900.0).abs() < 1e-5, "{fast}");
+        // Drops much faster than rain slant as rain does.
+        let fast = slant_capped(Vec2::new(300.0, 0.0), -3000.0);
+        assert!((fast.x / 3000.0 - 300.0 / 900.0).abs() < 1e-5, "{fast}");
         let mut v = Vec3::new(0.0, 0.0, -900.0);
         for _ in 0..600 {
             v = relax(v, Vec2::new(5000.0, 0.0), 1.0 / 60.0);

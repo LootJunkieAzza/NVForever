@@ -41,7 +41,7 @@ use std::sync::OnceLock;
 const SHADER: Handle<Shader> = uuid_handle!("5b0e6f7c-2c1d-4f0a-9d36-7e1b8a94c2f1");
 
 /// How fast the gust pattern travels at strength 1 (units a second) [design: about 24 m/s at 70
-/// units a metre, a gale; the usual weather's 50 of 255 then gives about 5 m/s, a light breeze].
+/// units a metre, a gale; `USUAL_STRENGTH` then gives about 5 m/s, a light breeze].
 pub const GUST_SPEED: f32 = 1700.0;
 /// Seconds a change of wind takes to be mostly followed [design].
 const EASE_SECS: f32 = 1.5;
@@ -61,8 +61,8 @@ const FINE: f32 = 256.0;
 const FINE_NEAR: f32 = 1500.0;
 const FINE_FAR: f32 = 4000.0;
 
-/// The wind speed byte the clouds' authored layer speeds are taken to belong to: most weathers
-/// store it [observed: `fnv_world::sky::Weather::wind_speed`].
+/// The wind the clouds' authored layer speeds are taken to belong to: a light breeze, the
+/// common case [design].
 const USUAL_STRENGTH: f32 = 50.0 / 255.0;
 
 /// Seconds the clouds' scroll clock runs a second at `strength` [design]: the square root of the
@@ -105,8 +105,8 @@ fn sky_storm(sky: &crate::sky::SkyState) -> f32 {
 }
 
 /// The wind a thunderstorm blows with (strength 0-1): its record's own where that is harder.
-/// The game's two thunderstorms store 64 of 255, hardly more than a clear day's 50 [observed:
-/// Honest Hearts], which no one would take for a storm [design].
+/// Honest Hearts' two thunderstorms store hardly more wind than a clear day [observed: their
+/// WTHR DATA], which no one would take for a storm [design].
 pub fn storm_wind(strength: f32, storm: f32) -> f32 {
     if storm <= 0.0 {
         return strength;
@@ -592,8 +592,8 @@ mod tests {
     #[test]
     fn a_thunderstorm_blows_hard_and_nothing_else_changes() {
         assert_eq!(storm_wind(0.196, 0.0), 0.196);
-        let zion = storm_wind(64.0 / 255.0, 0.4 + 0.6 * 138.0 / 255.0);
-        assert!((0.65..0.8).contains(&zion), "{zion}");
+        let blows = storm_wind(0.25, 0.4 + 0.6 * 140.0 / 255.0);
+        assert!((0.65..0.8).contains(&blows), "{blows}");
         assert_eq!(storm_wind(0.95, 1.0), 0.95);
         // Coming in with the weather, without a step.
         let mut last = storm_wind(0.2, 0.0);
@@ -717,13 +717,13 @@ mod tests {
     fn the_cloud_clock_follows_the_wind_once() {
         assert_eq!((cloud_rate(50.0 / 255.0), cloud_rate(0.196)), (1.0, 1.0), "also as tree.rs rounds it");
         assert_eq!(cloud_rate(0.0), 0.5);
-        assert!(cloud_rate(127.0 / 255.0) > 1.5 && cloud_rate(1.0) <= 2.0);
+        assert!(cloud_rate(128.0 / 255.0) > 1.5 && cloud_rate(1.0) <= 2.0);
         assert_eq!(cloud_rate(f32::NAN), 1.0);
         let mut s = WindState::default();
         let t = run(&mut s, 100.0, 60.0, 60.0, asked(Vec2::X, 50.0 / 255.0));
         assert!((s.cloud_secs().unwrap() - t).abs() < 1e-3, "{:?} {t}", s.cloud_secs());
         let before = s.cloud_secs().unwrap();
-        run(&mut s, t, 60.0, 60.0, asked(Vec2::X, 127.0 / 255.0));
+        run(&mut s, t, 60.0, 60.0, asked(Vec2::X, 128.0 / 255.0));
         let storm = s.cloud_secs().unwrap() - before;
         assert!((90.0..100.0).contains(&storm), "{storm}");
         let mut plain = WindState::default();

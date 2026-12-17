@@ -497,16 +497,16 @@ mod tests {
     #[test]
     fn lightning_waits_shorten_with_frequency() {
         assert!((lightning_wait(255, 0.5) - LIGHTNING_MEAN_MIN).abs() < 1e-4);
-        let w138 = lightning_wait(138, 0.5);
+        let w138 = lightning_wait(140, 0.5);
         assert!(w138 > 20.0 && w138 < 23.0, "{w138}");
         assert!(lightning_wait(15, 0.5) > w138);
-        assert!((lightning_wait(138, 0.0) * 3.0 - lightning_wait(138, 1.0)).abs() < 1e-3);
+        assert!((lightning_wait(140, 0.0) * 3.0 - lightning_wait(140, 1.0)).abs() < 1e-3);
     }
 
     /// No storm: the wait as before. A full storm: about 0.25 of it; the frequencies' order kept.
     #[test]
     fn a_storm_shortens_the_waits_and_keeps_their_order() {
-        for freq in [1u8, 64, 138, 255] {
+        for freq in [1u8, 60, 140, 255] {
             for u in [0.0, 0.3, 1.0] {
                 let w = lightning_wait(freq, u);
                 assert_eq!(storm_wait(w, 0.0), w);
@@ -515,9 +515,9 @@ mod tests {
                 assert!(storm_wait(w, 0.72) < w && storm_wait(w, 0.72) > storm_wait(w, 1.0));
             }
         }
-        let s = crate::wind_field::storminess(&Weather { rainy: true, lightning_frequency: 138, ..Default::default() });
-        assert!(storm_wait(lightning_wait(138, 0.5), s) < storm_wait(lightning_wait(64, 0.5), s));
-        assert_eq!(storm_wait(lightning_wait(138, 0.5), 2.0), storm_wait(lightning_wait(138, 0.5), 1.0), "held to a full storm");
+        let s = crate::wind_field::storminess(&Weather { rainy: true, lightning_frequency: 140, ..Default::default() });
+        assert!(storm_wait(lightning_wait(140, 0.5), s) < storm_wait(lightning_wait(60, 0.5), s));
+        assert_eq!(storm_wait(lightning_wait(140, 0.5), 2.0), storm_wait(lightning_wait(140, 0.5), 1.0), "held to a full storm");
         assert!(RESTRIKE_DELAY.1 <= 1.0 && RESTRIKE_CHANCE < 1.0, "a second strike within a second, sometimes");
     }
 
