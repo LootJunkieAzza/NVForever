@@ -68,6 +68,7 @@ use nvf_play::grass_fire::GrassFires;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::grass_lod::{bucket_at, keep_share, level_for, levels, Level};
 
@@ -544,13 +545,17 @@ impl RecordPool {
     }
 }
 
+/// How long a new bucket mesh may wait for its upload ([`ShapeGpu::fresh`]): far longer than the
+/// few frames the limit holds an asset back.
+const FRESH_MESH: Duration = Duration::from_secs(5);
+
 /// The GPU side of an instanced shape that has plants: its records' pool and the bucket
 /// meshes made so far.
 struct ShapeGpu {
     instances: Handle<ShaderBuffer>,
     pool: RecordPool,
-    /// By version (0: the shape itself), then bucket.
-    buckets: Vec<[Option<Handle<Mesh>>; BUCKETS.len()]>,
+    /// By version (0: the shape itself), then bucket, with when each was made.
+    buckets: Vec<[Option<(Handle<Mesh>, Instant)>; BUCKETS.len()]>,
     /// Bytes of the bucket meshes made and of the model's vertex records.
     mesh_bytes: usize,
 }
@@ -565,7 +570,7 @@ impl ShapeGpu {
         if self.buckets.len() <= level {
             self.buckets.resize(level + 1, Default::default());
         }
-        if let Some(h) = &self.buckets[level][bucket] {
+        if let Some((h, _)) = &self.buckets[level][bucket] {
             return h.clone();
         }
         let plants = BUCKETS[bucket];
@@ -579,8 +584,13 @@ impl ShapeGpu {
         };
         let h = meshes.add(mesh);
         self.mesh_bytes += plants * size * 4;
-        self.buckets[level][bucket] = Some(h.clone());
+        self.buckets[level][bucket] = Some((h.clone(), Instant::now()));
         h
+    }
+
+    /// Whether that mesh was made so lately that the frames' upload limit may still hold it back.
+    fn fresh(&self, level: usize, bucket: usize) -> bool {
+        self.buckets.get(level).and_then(|b| b[bucket].as_ref()).is_some_and(|(_, made)| made.elapsed() < FRESH_MESH)
     }
 }
 
@@ -923,24 +933,25 @@ fn grow_owed(
 fn cull(
     config: Res<GrassConfig>,
     mut cache: ResMut<GrassCache>,
-    camera: Query<(&GlobalTransform, Option<&Camera>), crate::fly::WorldCamera>,
-    views: Query<(&Camera, &Projection)>,
+    camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
+    views: Query<(&Camera, &Projection), Or<(crate::fly::WorldCamera, With<crate::scope_view::LensCamera>)>>,
     mut chunks: Query<(Entity, &mut GrassChunk, &mut Visibility, &mut Mesh3d)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut late: Option<ResMut<crate::world::LateMeshes>>,
 ) {
-    let Ok((cam, view)) = camera.single() else { return };
+    let Ok(cam) = camera.single() else { return };
     let eye = bevy_to_game(cam.translation());
     let reach = config.fade_start + config.fade_range;
-    // The longest focal length in use: a 3D scope's lens draws the same meshes zoomed in.
-    let focal = views
+    // The longest focal length, and the most pixels to a unit at a unit's distance: a 3D scope's
+    // lens draws the same meshes zoomed in, to an image of its own size.
+    let (focal, pixels) = views
         .iter()
         .filter(|(c, p)| c.is_active && matches!(p, Projection::Perspective(_)))
-        .map(|(_, p)| p.get_clip_from_view().y_axis.y)
-        .filter(|f| f.is_finite())
-        .reduce(f32::max)
-        .unwrap_or(THIN_FOCAL);
-    let pixels = focal * view.and_then(Camera::physical_target_size).map_or(1080.0, |s| s.y as f32) / 2.0;
+        .map(|(c, p)| (p.get_clip_from_view().y_axis.y, c.physical_target_size().map_or(1080.0, |s| s.y as f32)))
+        .filter(|(f, _)| f.is_finite())
+        .map(|(f, height)| (f, f * height / 2.0))
+        .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
+        .unwrap_or((THIN_FOCAL, THIN_FOCAL * 540.0));
     // A little more zoom than the shader's, for rounding.
     let (thin, zoom) = (thinning(config.fade_start, lod_on()), thin_zoom(focal) * 1.02);
     let (mut plants, mut near, mut drawn) = (0, 0, Drawn::default());
@@ -966,9 +977,9 @@ fn cull(
             if (level, bucket) != (b.level, b.drawn) {
                 let Some(gpu) = instanced.get_mut(&(b.kind, b.shape)) else { continue };
                 mesh.0 = gpu.bucket(level, bucket, shape, &mut meshes);
-                // A mesh made just now may miss the frame's upload limit, and Bevy would then not
-                // draw the chunk again until something else changed it.
-                if let Some(late) = late.as_deref_mut() {
+                // A new mesh may miss the frame's upload limit, and Bevy would then not draw the
+                // chunk again until something else changed it.
+                if let Some(late) = late.as_deref_mut().filter(|_| gpu.fresh(level, bucket)) {
                     late.replaced(entity);
                 }
                 c.block = Some(Block { level, drawn: bucket, ..b });

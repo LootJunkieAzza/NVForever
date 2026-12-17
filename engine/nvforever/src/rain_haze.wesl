@@ -65,6 +65,8 @@ const CELL_SMALL: f32 = 8192.0;
 const CELL_FROM: f32 = -0.2;
 const CELL_TO: f32 = 0.5;
 const DISPLAY_GAMMA: f32 = 2.2;
+// The power of the opacity that stands in for a mix in display values [design].
+const DISPLAY_OPACITY: f32 = 1.5;
 // What a pixel with nothing drawn (depth 0) counts as: the sky.
 const NOTHING: f32 = 1.0e9;
 
@@ -233,7 +235,11 @@ fn rain_haze(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
     let lit = rain.flash.rgb * flash_weight;
     // The haze's own colour, then over the picture by its opacity. The blend itself is of linear
-    // light, so where the picture is the haze's colour already (the fogged horizon) nothing changes.
+    // light. Where the game's fog blends in display values, the same opacity there would whiten
+    // dark ground several times too much: over black that mix is `alpha` to the display gamma,
+    // over ground near the haze's colour it is `alpha`. The power between the two is closest over
+    // the half-fogged land this covers.
     let colour = rain_from_space(gathered / max(alpha, 1.0e-4));
-    return vec4<f32>(colour * alpha + lit, select(alpha, 1.0, only_view));
+    let over = select(alpha, pow(alpha, DISPLAY_OPACITY), rain.fog_colour.w > 0.5);
+    return vec4<f32>(colour * over + lit, select(over, 1.0, only_view));
 }
