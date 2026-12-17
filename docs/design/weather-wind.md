@@ -160,7 +160,12 @@ path.
   of what the weather's fog hides, and goes to the fog's colour with distance, so no fog is drawn twice.
 - **The rain here follows the field** (`LocalRain`): the same field at the camera makes the drops
   about it more or fewer (0.7 to 1.6 times, eased over seconds), so a dark shaft seen coming
-  arrives as heavier rain. The field alone: the clouds' image is only on the GPU.
+  arrives as heavier rain. It reads the clouds' image beside the field, from the image's own bytes in
+  memory, so nothing is read back from the GPU. After a wait, a travel or a jump of the camera it takes
+  the new value at once.
+- **The clouds that are drawn carry it**: the cells move with the archetype maps, the refined
+  march's cover or the dome layers, whichever the settings draw, a wait's hours included, and the rain
+  starts at those clouds' base with the Cloud height row in it. A change of what is drawn moves no cell.
 - **Drops around the camera** (`rain_streaks.rs`): wherever rain falls, up to 20,000 drops
   drawn from the vertex index alone in a box that wraps about the camera. A drop's streak is as long
   as it falls in 6.5 ms, about 7 units in a storm, some ten times its width, so it reads as a drop
@@ -172,6 +177,12 @@ path.
   box comes back as another. The gust field thins and thickens them, so sheets of rain sweep past.
   The wind's displacement is summed, never velocity x time. Beside a weather's own rain model there
   are fewer.
+- **Lamps on the rain** (`rain_light.rs`): up to sixteen lights whose range reaches the drops go into
+  a small table, ranked by strength and nearness; a light fades to nothing before it loses its place, so
+  none pops. Each drop's corner adds up those in reach, with the engine's own falloff and cones,
+  brightest with the lamp behind the drop. By day they add next to nothing. A lamp inside a building is
+  left out by the roofs' grid. The drops do not see the lights' shadows, so a lamp can light drops just
+  behind a wall.
 - **The weather's own drops** (particles.rs): drawn towards the air's horizontal velocity,
   frame-rate independent (Feeley 38-41); gravity and the authored launch stay. Only weather
   emitters take the wind; every other effect is as it was. Rain models fall faster than
@@ -185,20 +196,55 @@ path.
   under a roof still sees the rain outside. The path goes in steps of 16 units for some 390 units
   across, then in longer ones to some 1,280 for high roofs, where a narrow one can be missed. The wet ground, which asks at every pixel, takes
   a coarser path. Where a square is not known yet, drops are drawn and no
-  splash is. One height a place: what lies between a bridge and the road under it is only known to
-  be covered.
+  splash is.
+- **Shelter along the wind** (`rain_cover/slant.rs`): beside the grid, 32 x 32 lines about the camera are
+  each cast once along the rain's own slant, so a thick deck, a balcony, a lintel or an open doorway
+  shelter what they do shelter. They share the 24 rays. A line is believed while the rain still falls
+  within 8 units of it, hands over to the grid by 16, and is cast again when the slant has moved enough.
+  Every answer carries how well it is known: measured along this slant, measured straight down, old,
+  unknown.
 - **Impacts** (`rain_impacts.rs`): no drop is followed to the ground. 2,916 slots on a lattice fixed
   in the world each strike by the rain's rate and the gust, at a place and time of their own. The
   place is found in the scene's depth and checked against the grid, so it sits on what is seen and
-  not under roofs. On the ground: a small crown along the surface's normal, a faint foot and three
-  droplets; on water: two thin rings on the water's own height, never a splash. Within about 11 m.
+  not under roofs; one whose foot would hang over an edge is left out. What the ray that found the
+  surface hit says what it is: soil and cloth soak the drop up (a small dark puff), hard ground throws a
+  crown and three quick droplets, a puddle (the wet ground's own noise) gives a small crown and leaves
+  the rings to the wet ground; open water gets two thin rings on its own height, never a splash. Their
+  number goes by the rain at the place. Within about 11 m.
 - **Wet ground** (`rain_wet.rs`): a film that wets in tens of seconds and dries over minutes, and
   standing water that fills and drains more slowly; both are kept apart from the rain falling now,
-  hold indoors and start dry after a travel. One full-screen draw darkens what the rain reaches, by slope and shelter, adds a capped sheen,
-  and lays puddles with rain rings on nearly flat open ground. Bright pixels are left alone. First
-  stage: it knows no materials, so metal and cloth darken as soil does, and puddles follow noise
-  rather than hollows in the ground.
+  hold indoors and start dry after a travel; a wait dries or soaks them in one exact step. One
+  full-screen draw darkens what the rain reaches, by slope and shelter, adds a capped sheen, and lays
+  puddles on nearly flat open ground. Bright pixels are left alone.
+- **Where it rained** (`rain_ground.rs`): a map of 64 x 64 cells of 48 units about the camera holds the
+  film and the water of the topmost surface there, each cell stepped exactly over its own elapsed time by
+  the rain at the place and its shelter. Ground under a roof stays dry after the shower, a band of heavier
+  rain leaves wetter ground, and world noise makes it wet and dry in patches. Past the map, and for what
+  lies under that top surface, the weather-wide stores and the pixel's own shelter answer as before. It is
+  not saved.
+- **What it is made of**: darkening goes by how porous the surface is, the sheen apart from it. From the
+  surface buffer where one is drawn (Screen-space reflections); else from what the cover's ray hit, on the
+  surfaces that grid knows; else a bounded guess from the picture. Metal does not darken. The guess can be
+  wrong: grey soil darkens too little.
+- **Puddles** (`rain_optics.rs`): the rain's rings where it reaches them, and ripples that run with the
+  wind and come in the gusts, after the rain too. Eight fixed directions are weighed by the wind, so a turn
+  of it slides nothing. Each part fades before it is finer than the picture. A puddle that shows enough of
+  itself traces a short way in the picture (16 steps), then takes the camera's environment cube where
+  there is one, then the sky's colour. After a cut the cube is not believed for a moment. There is no
+  history, so nothing trails. Puddles still follow noise and not hollows in the ground.
+- **Gear in hand** (`gear_wet.rs`): the weapon held in first person and the Pip-Boy take a film, drops on
+  what faces up and streaks down what is steep, and lose them over a minute or so, twice as fast indoors or
+  under a roof. Each weapon keeps its own water; a holstered one goes on drying. It goes into the colour,
+  roughness and normal before lighting, so every light sees it once. The Pip-Boy's screen, lamps and needle,
+  lenses and glowing texels stay as they are. Snow leaves it dry. The other characters' gear and the
+  third-person body are not wet.
 
+### Lightning in the clouds (`cloud_flash.rs`)
+
+When, how often and how brightly lightning flashes, its colour and the thunder after it are the weather's
+own and draw the same random numbers as before. With Advanced weather a flash also has a place in the
+clouds, from a hash of its number, and lights them strongest about it. On volumetric clouds the light is
+added after the clouds' history is written, so it leaves no trail; on the dome layers it shapes the glow.
 ## 5. Coupling to be careful with
 
 Local disturbances (explosions, actors) are no part of this wind and cannot steer clouds.
@@ -207,8 +253,10 @@ Grass fire reads `tree::wind_vector` as before. Scripts read the same values as 
 ## 6. Test aids
 
 `NVF_PLAY_TEST_WIND=<0-1>[,<game degrees>]`, `NVF_PLAY_TEST_WIND=sweep[,<seconds>]`;
-`NVF_WIND_FIELD=0`; `NVF_GRASS_LOD=0`; `NVF_PLANT_LOD=0`; `NVF_RAIN_STREAKS=0`; `NVF_GRASS_MERGED=1`; `NVF_RAIN_HAZE=0|cover|only`;
-`NVF_RAIN_IMPACTS=0`; `NVF_RAIN_WET=0|full` (full starts soaked). Five
+`NVF_WIND_FIELD=0`; `NVF_GRASS_LOD=0`; `NVF_PLANT_LOD=0`; `NVF_RAIN_STREAKS=0`; `NVF_GRASS_MERGED=1`; `NVF_RAIN_HAZE=0|cover|only|log`;
+`NVF_RAIN_IMPACTS=0|count`; `NVF_RAIN_WET=0|full` (full starts soaked), and a view of its parts
+`class`, `film`, `water`, `reflect` (joined by commas); `NVF_RAIN_LIGHT=0`, `NVF_RAIN_LIGHT_LOG=1`;
+`NVF_GEAR_WET=0|full|<0-1>`. Five
 strengths to compare at: 0, 0.1, 0.2, 0.5, 1.
 
 ## 7. Sources
