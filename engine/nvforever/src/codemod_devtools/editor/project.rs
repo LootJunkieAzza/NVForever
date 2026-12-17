@@ -126,6 +126,7 @@ pub(super) struct Project {
     pub prefabs: BTreeMap<String, Vec<Object>>,
     pub properties: properties::Tool,
     pub construction: construction::Tool,
+    pub environment: environment::Tool,
     pub next: u64,
 }
 pub(super) fn area(scene: &Scene) -> String {
@@ -184,6 +185,7 @@ impl Project {
     }
     fn validate(&self) -> Result<(), String> {
         self.properties.validate()?;
+        self.environment.validate()?;
         if self.place_count() > 4096
             || self.rooms.len() > 128
             || self.prefabs.len() > 128
@@ -409,9 +411,13 @@ impl Project {
             }
         }
         jobs.extend(self.construction.jobs(owner)?);
-        let properties = self.properties.source(owner)?;
-        if !properties.trim().is_empty() {
-            jobs.push(properties);
+        for code in [
+            self.environment.source(owner)?,
+            self.properties.source(owner)?,
+        ] {
+            if !code.trim().is_empty() {
+                jobs.push(code)
+            }
         }
         if jobs.len() > 256 {
             return Err("Split the project to fit the mod's 256-reference quota".into());
@@ -444,6 +450,28 @@ mod tests {
         });
         std::fs::write(path, serde_json::to_vec(&save).unwrap()).unwrap();
         Project::read(dir.path(), "legacy", false).map(|(project, _)| project)
+    }
+
+    #[test]
+    fn v1_without_environment_opens_with_existing_inspector_edits() {
+        let mut project = serde_json::to_value(Project::default()).unwrap();
+        project.as_object_mut().unwrap().remove("environment").unwrap();
+        project["properties"]["edits"] = serde_json::json!([["demo", 42, {"Aggression": 2}]]);
+        let loaded = read_v1(project).unwrap();
+        assert!(loaded.environment.source("demo").unwrap().is_empty());
+        assert!(loaded.properties.source("demo").unwrap().contains("Aggression"));
+    }
+
+    #[test]
+    fn load_validates_weather_for_every_owner() {
+        let mut project = serde_json::to_value(Project::default()).unwrap();
+        project["environment"]["owners"] = serde_json::json!({
+            "demo": {"zones": {}, "sky": null, "speed": 1.0},
+            "other": {"zones": {}, "sky": null, "speed": 4.0}
+        });
+        assert!(read_v1(project.clone()).is_ok());
+        project["environment"]["owners"]["other"]["speed"] = serde_json::json!(4.1);
+        assert!(read_v1(project).is_err());
     }
 
     #[test]
