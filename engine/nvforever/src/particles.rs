@@ -83,6 +83,19 @@
 //!   culled and shown again, while a scope is up [design: an intended change, issue
 //!   #1417 review]. Without the world camera (none spawned) nothing is built, shown or
 //!   hidden.
+//! - **The weather's drops** (docs/design/weather-wind.md §4): only the systems of the
+//!   weather's own precipitation model ([`ModelEmitter::precipitation`], weather_fx.rs) are
+//!   touched; every other system is simulated and drawn as before, bit for bit.
+//!   - *Wind*: with an air velocity ([`WeatherDrops::air`]) a drop's horizontal velocity
+//!     relaxes towards it, `v += (air - v) * (1 - exp(-dt / AIR_TAU))`, the same for one
+//!     long frame as for many short ones (Feeley 38-41). Gravity, drag, the launch and
+//!     vertical motion stay; the air is capped at [`MAX_SLANT`] times the drop's fall
+//!     speed. Births move upwind by the mean drift the air will add over the drop's life
+//!     ([`upwind_shift`]), so the drops stay centred on the camera. A drop's square is
+//!     turned along its velocity on screen, so upright streaks lean with the wind.
+//!   - *Cover*: a drop below the known surface of its square ([`crate::rain_cover`]) by
+//!     more than [`crate::rain_cover::MARGIN`] goes: dry ground under roofs and bridges,
+//!     no streaks through the terrain. Where the surface is not known, drops draw as before.
 //! - Not built: turbulence, spawn-on-death; a mesh emitter's meshes stay where the file
 //!   puts them; gravity strength keys from the first sequence only.
 
@@ -110,6 +123,102 @@ use crate::world::WorldRoot;
 /// the flamer's flame, thrown at 2,700 units a second, ends near its projectile's range
 /// of 640 units; docs/spec-notes/particles.md].
 pub const DRAG_STEPS_PER_SECOND: f32 = 30.0;
+
+/// Seconds a weather drop takes to mostly follow the air: its horizontal velocity relaxes
+/// towards the air's with this time constant [design: rain models start their drops almost
+/// still and let them live half a second (Honest Hearts' Zion rain: speed 3, life 0.5, gravity
+/// 5,400 [observed: fnvtool nif decode]), so it must be well inside that].
+pub const AIR_TAU: f32 = 0.1;
+
+/// The steepest slant the air gives a weather drop: its horizontal speed from the air is at
+/// most this times its fall speed (1: 45 degrees) [design: a gale slants the rain, never
+/// lays it flat].
+pub const MAX_SLANT: f32 = 1.0;
+
+/// A weather's own precipitation (weather_fx.rs): its drops are hidden under known cover
+/// (rain_cover.rs) and, with an air velocity, carried by the wind (module notes).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WeatherDrops {
+    /// The air's horizontal velocity (game x, y; units a second) the drops are drawn
+    /// towards; `None`: no wind response (`NVF_WIND_FIELD=0`).
+    pub air: Option<Vec2>,
+}
+
+/// `air` as a drop falling at `fall` units a second takes it: no more than [`MAX_SLANT`]
+/// times its fall speed.
+///
+/// A drop falling faster than real rain ([`crate::rain_haze::RAIN_FALL_SPEED`]; the Zion rain
+/// reaches three times that) takes as much more air, so it slants as real rain in that air
+/// does and as the distant shafts do.
+pub fn slant_capped(air: Vec2, fall: f32) -> Vec2 {
+    let air = air * (fall.abs() / crate::rain_haze::RAIN_FALL_SPEED).max(1.0);
+    let most = fall.abs() * MAX_SLANT;
+    let len = air.length();
+    if len > most && len > 0.0 && most.is_finite() {
+        air * (most / len)
+    } else {
+        air
+    }
+}
+
+/// A weather drop's velocity after `dt` seconds in `air`: the horizontal part relaxed
+/// towards the air (capped by the fall, [`slant_capped`]), the vertical part untouched.
+/// An effect with its own baked drift (a launch with a sideways part) is not given the
+/// wind on top of it: the relaxation replaces that drift by the air's over [`AIR_TAU`]. A
+/// sideways gravity modifier keeps adding its pull, so only its pull times [`AIR_TAU`]
+/// stays beyond the air's speed.
+pub fn relax(vel: Vec3, air: Vec2, dt: f32) -> Vec3 {
+    if dt.is_nan() || dt <= 0.0 || !air.is_finite() {
+        return vel;
+    }
+    let target = slant_capped(air, vel.z);
+    let k = 1.0 - (-dt / AIR_TAU).exp();
+    Vec3::new(vel.x + (target.x - vel.x) * k, vel.y + (target.y - vel.y) * k, vel.z)
+}
+
+/// How far on average, over a life of `life` seconds, a drop relaxing towards a new
+/// horizontal velocity lags behind one that had it from birth, in units of that velocity
+/// change (seconds): `life / 2 - tau + tau^2 / life * (1 - exp(-life / tau))`.
+fn mean_drift_secs(life: f32) -> f32 {
+    if life.is_nan() || life <= 0.0 {
+        return 0.0;
+    }
+    let tau = AIR_TAU;
+    (life / 2.0 - tau + tau * tau / life * (1.0 - (-life / tau).exp())).max(0.0)
+}
+
+/// Where a weather drop born with velocity `vel`, living `life` seconds, is moved at birth
+/// (game x, y): upwind by the mean drift the air adds over its life against its own launch,
+/// so the drops alive stay centred where the emitter puts them; no farther than `reach`
+/// (the emitter's own half extent). The camera's motion takes no part in it.
+pub fn upwind_shift(air: Vec2, vel: Vec3, life: f32, reach: f32) -> Vec2 {
+    let shift = -(air - vel.truncate()) * mean_drift_secs(life);
+    if !shift.is_finite() || reach.is_nan() || reach <= 0.0 {
+        return Vec2::ZERO;
+    }
+    shift.clamp_length_max(reach)
+}
+
+/// The turn (radians) that sets a square's upright along a drop's velocity on screen
+/// (`right`, `up`: the camera's): 0 for a drop falling straight down the screen. Faded out
+/// as the velocity turns towards or away from the eye, where its direction on screen
+/// means little; never more than a quarter turn (a streak has no top or bottom).
+fn streak_turn(vel: Vec3, right: Vec3, up: Vec3) -> f32 {
+    let speed = vel.length();
+    if speed.is_nan() || speed <= 1e-3 {
+        return 0.0;
+    }
+    let (mut x, mut y) = (vel.dot(right), -vel.dot(up));
+    if y < 0.0 {
+        (x, y) = (-x, -y);
+    }
+    let on_screen = (x * x + y * y).sqrt() / speed;
+    let weight = ((on_screen - 0.1) / 0.2).clamp(0.0, 1.0);
+    if weight <= 0.0 {
+        return 0.0;
+    }
+    x.atan2(y) * weight
+}
 
 /// An add-on node in the world: it emits the particles of ADDN `index` while it exists.
 #[derive(Component)]
@@ -210,16 +319,25 @@ pub struct ModelEmitter {
     /// Optional game-space root entity (e.g. a camera overlay holder) instead of
     /// `WorldRoot`: particles simulate and draw in this root's local game space [design].
     space_root: Option<Entity>,
+    /// The weather's own precipitation ([`ModelEmitter::precipitation`]); `None` for every other
+    /// emitter, whose systems are left as they are.
+    pub weather: Option<WeatherDrops>,
 }
 
 impl ModelEmitter {
     pub fn new(path: impl Into<String>) -> ModelEmitter {
-        ModelEmitter { path: path.into(), age: 0.0, placed: None, clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None }
+        ModelEmitter { path: path.into(), age: 0.0, placed: None, clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None, weather: None }
+    }
+
+    /// The weather's precipitation model (weather_fx.rs, only there): its drops take the
+    /// air weather_fx gives it and are hidden under known cover (module notes).
+    pub fn precipitation(path: impl Into<String>) -> ModelEmitter {
+        ModelEmitter { weather: Some(WeatherDrops::default()), ..ModelEmitter::new(path) }
     }
 
     /// The model of placed reference `r` (a dust cloud, a sconce's flame, a smoke column).
     pub fn placed(path: impl Into<String>, r: u32) -> ModelEmitter {
-        ModelEmitter { path: path.into(), age: 0.0, placed: Some(r), clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None }
+        ModelEmitter { path: path.into(), age: 0.0, placed: Some(r), clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None, weather: None }
     }
 
     /// The model of placed reference `r` whose drawn rig starts its Idle `start` seconds
@@ -228,14 +346,14 @@ impl ModelEmitter {
     /// the rest, and the mover of those that are not driven (particles.md §6.8), in step
     /// with the rig and its sounds.
     pub fn placed_from(path: impl Into<String>, r: u32, start: f32) -> ModelEmitter {
-        ModelEmitter { path: path.into(), age: start.max(0.0), placed: Some(r), clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None }
+        ModelEmitter { path: path.into(), age: start.max(0.0), placed: Some(r), clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None, weather: None }
     }
 
     /// The model of a weapon in an actor's hand: its systems stay off until the actor's
     /// clips switch them on (the dynamite's fuse sparks while the throw clip lights it,
     /// particles.md §7.6); `driven` is set each frame by whoever plays the clips.
     pub fn held(path: impl Into<String>) -> ModelEmitter {
-        ModelEmitter { path: path.into(), age: 0.0, placed: None, clock: None, driven: Some(HashMap::new()), size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None }
+        ModelEmitter { path: path.into(), age: 0.0, placed: None, clock: None, driven: Some(HashMap::new()), size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None, weather: None }
     }
 
     /// An attached NIF model's own particle emitter (`AttachModel` or a camera overlay):
@@ -243,7 +361,7 @@ impl ModelEmitter {
     /// reference's placed particle systems, optionally drawn on `layer` and simulated
     /// under `space_root` instead of `WorldRoot` [design].
     pub fn attached(path: impl Into<String>, r: u32, layer: Option<RenderLayers>, space_root: Option<Entity>) -> ModelEmitter {
-        ModelEmitter { path: path.into(), age: 0.0, placed: Some(r), clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: true, layer, space_root }
+        ModelEmitter { path: path.into(), age: 0.0, placed: Some(r), clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: true, layer, space_root, weather: None }
     }
 }
 
@@ -351,6 +469,12 @@ struct Live {
     /// the point its blended draw is sorted by ([`sort_bounds`]). `None` for shared
     /// systems, sorted by their particles' box.
     sort_at: Option<Vec3>,
+    /// A weather emitter served it ([`WeatherDrops`]): its drops are hidden under known
+    /// cover. Kept once set, so the drops still falling after the weather ends are too.
+    weather: bool,
+    /// The air its drops follow this frame ([`WeatherDrops::air`]), from the weather emitter
+    /// that served it; `None` for every other system and frame.
+    air: Option<Vec2>,
 }
 
 /// The bounds a system's mesh gives the renderer's sort. Bevy orders blended meshes by the
@@ -411,7 +535,17 @@ impl ParticleGeometry {
         trim(&mut self.indices);
     }
 
+    /// The geometry of `particles` facing the camera (`right`, `up`, `back`), as `draw`
+    /// builds a system the air does not carry.
+    #[cfg(test)]
     fn rebuild(&mut self, d: &ParticleSystemDef, particles: &[Particle], right: Vec3, up: Vec3, back: Vec3) {
+        self.rebuild_leaning(d, particles, right, up, back, false);
+    }
+
+    /// [`Self::rebuild`]; with `lean` (a system the air carries) each square is turned along
+    /// its particle's velocity on screen ([`streak_turn`]), so upright streaks lean with the
+    /// wind. Without it the geometry is the same, bit for bit.
+    fn rebuild_leaning(&mut self, d: &ParticleSystemDef, particles: &[Particle], right: Vec3, up: Vec3, back: Vec3, lean: bool) {
         self.clear();
         let n = particles.len();
         self.positions.reserve(n * 4);
@@ -454,7 +588,8 @@ impl ParticleGeometry {
         for (k, q) in particles.iter().enumerate().filter(|_| d.strip.is_none()) {
             let t = (q.age / q.life).clamp(0.0, 1.0);
             let half = q.radius * d.scale(q.age, q.life);
-            let (s, c) = q.angle.sin_cos();
+            let angle = if lean { q.angle + streak_turn(q.vel, right, up) } else { q.angle };
+            let (s, c) = angle.sin_cos();
             let (x, y) = ((right * c + up * s) * half, (up * c - right * s) * half);
             for corner in [-x - y, x - y, x + y, -x + y] {
                 self.positions.push((q.pos + corner).to_array());
@@ -540,6 +675,10 @@ pub struct Particles {
     rng: SplitMix,
     pub born: u64,
     pub most_alive: usize,
+    /// The weather's drops: most alive at once, and those that went under known cover
+    /// (the exit report).
+    pub rain_most_alive: usize,
+    pub rain_covered: u64,
     /// The main camera's right, up and backward in game space taken this frame by
     /// [`take_basis`] for [`draw`] (module notes, "When"); `None`: nothing is drawn.
     basis: Option<[Vec3; 3]>,
@@ -584,6 +723,8 @@ impl Default for Particles {
             rng: SplitMix(0x2545_f491),
             born: 0,
             most_alive: 0,
+            rain_most_alive: 0,
+            rain_covered: 0,
             basis: None,
         }
     }
@@ -658,6 +799,8 @@ pub(crate) fn seed_test_system(
             owed: 0.0,
             camera_local: false,
             sort_at: None,
+            weather: false,
+            air: None,
         }]),
     );
 }
@@ -888,7 +1031,7 @@ fn systems_of<'a>(
                     if let Some(idle) = idle {
                         def.bind_idle(&idle.clip);
                     }
-                    Live { def, particles: Vec::new(), geometry: ParticleGeometry::default(), mesh, entity, served: 0, owed: 0.0, camera_local, sort_at: None }
+                    Live { def, particles: Vec::new(), geometry: ParticleGeometry::default(), mesh, entity, served: 0, owed: 0.0, camera_local, sort_at: None, weather: false, air: None }
                 })
                 .collect()
         });
@@ -936,13 +1079,14 @@ type ModelEmitterItem = (
 /// model, and the clips' word on a held model's systems ([`ModelEmitter::driven`]).
 /// The emitter, its systems' key, its age, its placed reference, its drive, its held
 /// clips' word, the factor on its particles' size ([`ModelEmitter::size`]), optional
-/// render layer, and optional local space root (e.g. a camera overlay holder).
-type EmitSource = (Entity, Key, f32, Option<u32>, Option<Drive>, Option<HashMap<String, Option<f32>>>, (f32, bool), Option<RenderLayers>, Option<Entity>);
+/// render layer, the weather's word on its drops ([`ModelEmitter::weather`]), and optional
+/// local space root (e.g. a camera overlay holder).
+type EmitSource = (Entity, Key, f32, Option<u32>, Option<Drive>, Option<HashMap<String, Option<f32>>>, (f32, bool), Option<RenderLayers>, Option<WeatherDrops>, Option<Entity>);
 
 /// [`emit`]'s per-frame lists, kept across frames so their memory is reused.
 /// Each is cleared before it is filled; none carries anything between frames.
 #[derive(Default)]
-struct EmitScratch {
+pub(crate) struct EmitScratch {
     sources: Vec<EmitSource>,
     present: HashSet<Entity>,
     hidden_now: HashSet<Entity>,
@@ -953,7 +1097,7 @@ struct EmitScratch {
 /// Births: each add-on node in the world emits into the systems of its ADDN, each
 /// model emitter into its file's own.
 #[allow(clippy::too_many_arguments)]
-fn emit(
+pub(crate) fn emit(
     mut commands: Commands,
     time: Res<Time>,
     mut p: ResMut<Particles>,
@@ -980,6 +1124,8 @@ fn emit(
     let p = &mut *p;
     for live in p.systems.values_mut().flatten().flatten() {
         live.served = 0;
+        // Given again below by the weather emitter that serves it, if one does.
+        live.air = None;
     }
     let EmitScratch { sources, present, hidden_now, places, order } = &mut *scratch;
     sources.clear();
@@ -1004,7 +1150,7 @@ fn emit(
                 p.placed_seen.insert(r);
             }
             if part_seen(part) && !hidden(em.age, v) && !staged(e) {
-                sources.push((e, Key { source: Source::Addon(em.index), instance: None }, em.age, em.placed, None, None, (1.0, false), None, None));
+                sources.push((e, Key { source: Source::Addon(em.index), instance: None }, em.age, em.placed, None, None, (1.0, false), None, None, None));
             }
             em.age += dt;
         }
@@ -1050,7 +1196,7 @@ fn emit(
         // A held model whose clips switch nothing on costs nothing.
         let idle = em.driven.as_ref().is_some_and(HashMap::is_empty);
         if part_seen(part) && !hidden(em.age, v) && !idle && !(em.space_root.is_none() && staged(e)) {
-            sources.push((e, Key { source: Source::Model(em.path.clone()), instance }, em.age, em.placed, drive, em.driven.clone(), (em.size.max(0.0), em.scale_radius_with_holder), em.layer.clone(), em.space_root));
+            sources.push((e, Key { source: Source::Model(em.path.clone()), instance }, em.age, em.placed, drive, em.driven.clone(), (em.size.max(0.0), em.scale_radius_with_holder), em.layer.clone(), em.weather, em.space_root));
         }
         em.age += dt;
     }
@@ -1068,7 +1214,7 @@ fn emit(
         order.sort_by(|&a, &b| places[a].translation.distance_squared(eye).total_cmp(&places[b].translation.distance_squared(eye)));
     }
     for &i in order.iter() {
-        let (_, key, age, placed, drive, driven, (size, scale_radius_with_holder), layer, space_root) = &sources[i];
+        let (_, key, age, placed, drive, driven, (size, scale_radius_with_holder), layer, weather, space_root) = &sources[i];
         let (age, placed) = (*age, *placed);
         let sr = space_root.or_else(|| world_root.map(|(r, _)| r)).expect("source root");
         let rig = drive.as_ref().and_then(|d| rigs.get(d.rig).ok());
@@ -1090,6 +1236,11 @@ fn emit(
             }
         }
         for (k, live) in systems.iter_mut().enumerate() {
+            if let Some(w) = weather {
+                live.weather = true;
+                live.air = w.air;
+            }
+            let air = live.air;
             let owed = &mut live.owed;
             let d = &live.def;
             // A drawn model's sequences drive it: by the one playing, on its time, else
@@ -1180,15 +1331,32 @@ fn emit(
                 if rot.random_sign && rng.next_f32() < 0.5 {
                     spin = -spin;
                 }
+                // Drawn in the order the fields below drew it before, so the random draws
+                // of every system are unchanged.
+                let life = (vals.life + vals.life_variation * spread(&mut rng) * 0.5).max(0.02);
+                let vel = axis * dir * speed;
+                // A weather drop is born upwind of its place by the drift the air will add
+                // over its life, no farther than the emitter's own half extent (module notes).
+                let start = match air {
+                    Some(air) => {
+                        let reach = match &m.mesh {
+                            Some(_) => 0.0,
+                            None if m.round => m.size.x * volume,
+                            None => 0.5 * m.size.x.max(m.size.y) * volume,
+                        };
+                        start + upwind_shift(air, vel, life, reach).extend(0.0)
+                    }
+                    None => start,
+                };
                 live.particles.push(Particle {
                     frame: node,
                     pos: start,
-                    vel: axis * dir * speed,
+                    vel,
                     scale: spray,
                     born_at: t,
                     sequence: sequence.map(|s| s.index),
                     age: 0.0,
-                    life: (vals.life + vals.life_variation * spread(&mut rng) * 0.5).max(0.02),
+                    life,
                     // The system node sizes the drops. Placed reference scale affects
                     // the spray but leaves that radius alone (particles.md §3, §7.7).
                     radius: (vals.radius + vals.radius_variation * spread(&mut rng)).max(0.0) * d.system_scale * size,
@@ -1243,11 +1411,14 @@ fn emit(
     p.most_instances = p.most_instances.max(instances);
 }
 
-/// Ageing and movement of every live particle.
-fn simulate(time: Res<Time>, mut p: ResMut<Particles>) {
+/// Ageing and movement of every live particle; the weather's drops also follow the air
+/// and go under known cover (module notes, "The weather's drops").
+pub(crate) fn simulate(time: Res<Time>, mut p: ResMut<Particles>, cover: Option<Res<crate::rain_cover::RainCover>>) {
     let dt = time.delta_secs();
-    let mut alive = 0;
+    let cover = cover.as_deref();
+    let (mut alive, mut rain_alive, mut covered) = (0, 0, 0u64);
     for live in p.systems.values_mut().flatten().flatten() {
+        let (air, weather) = (live.air, live.weather);
         let d = &live.def;
         for q in &mut live.particles {
             q.age += dt;
@@ -1281,6 +1452,9 @@ fn simulate(time: Res<Time>, mut p: ResMut<Particles>) {
                 let along = q.vel.dot(drag.axis);
                 q.vel -= drag.axis * along * (1.0 - keep);
             }
+            if let Some(air) = air {
+                q.vel = relax(q.vel, air, dt);
+            }
             let to = q.pos + q.vel * dt;
             match d.colliders.iter().find_map(|c| c.hit(&q.frame, q.pos, to, q.vel)) {
                 None => q.pos = to,
@@ -1289,6 +1463,11 @@ fn simulate(time: Res<Time>, mut p: ResMut<Particles>) {
                     q.pos = at;
                     q.vel = vel;
                 }
+            }
+            // Under a roof, a bridge or the ground: the drop goes (module notes).
+            if weather && q.age < q.life && cover.is_some_and(|c| c.covers(q.pos)) {
+                q.life = q.age;
+                covered += 1;
             }
             q.angle += q.spin * dt;
             if let Some(st) = d.strip {
@@ -1306,8 +1485,13 @@ fn simulate(time: Res<Time>, mut p: ResMut<Particles>) {
         }
         live.particles.retain(|q| q.age < q.life);
         alive += live.particles.len();
+        if weather {
+            rain_alive += live.particles.len();
+        }
     }
     p.most_alive = p.most_alive.max(alive);
+    p.rain_most_alive = p.rain_most_alive.max(rain_alive);
+    p.rain_covered += covered;
 }
 
 /// The world camera the particle draws face: the main view's (`fly::WorldCamera`), never
@@ -1379,7 +1563,7 @@ fn draw(
             continue;
         }
         let Some(mut mesh) = meshes.get_mut(&live.mesh) else { continue };
-        live.geometry.rebuild(&live.def, &live.particles, right, up, back);
+        live.geometry.rebuild_leaning(&live.def, &live.particles, right, up, back, live.air.is_some());
         let matched = live.geometry.swap_into_mesh(&mut mesh);
         mesh.final_aabb = sort_bounds(live.sort_at);
         debug_assert!(matched, "particles: {}: mesh layout differs from particle_mesh's; geometry inserted", live.def.name);
@@ -1508,8 +1692,12 @@ fn display_colour(c: [f32; 4]) -> [f32; 4] {
     [l(c[0]), l(c[1]), l(c[2]), c[3]]
 }
 
-fn report(mut exit: MessageReader<AppExit>, p: Res<Particles>) {
+fn report(mut exit: MessageReader<AppExit>, p: Res<Particles>, cover: Option<Res<crate::rain_cover::RainCover>>) {
     if exit.read().last().is_some() && p.born > 0 {
+        if p.rain_most_alive > 0 || p.rain_covered > 0 {
+            let (known, rays) = cover.as_deref().map_or((0, 0), |c| (c.most_known, c.rays));
+            info!("particles: weather drops: at most {} alive at once, {} went under cover; cover squares known at most {known} of {}, {rays} rays", p.rain_most_alive, p.rain_covered, crate::rain_cover::SQUARES);
+        }
         info!("particles: {} born in {} add-on systems, at most {} alive at once", p.born, p.systems.values().flatten().count(), p.most_alive);
         // Each system that emitted, by its file (all instances of a placed model together).
         for (source, systems) in &p.tally {
@@ -2053,7 +2241,7 @@ mod tests {
             let mesh = world.resource_mut::<Assets<Mesh>>().add(particle_mesh());
             let system = world.spawn((Visibility::Hidden, Transform::IDENTITY, GlobalTransform::from(root_t))).id();
             let mut p = Particles::default();
-            let live = Live { def: test_def(strip), particles, geometry: ParticleGeometry::default(), mesh: mesh.clone(), entity: system, served: 0, owed: 0.0, camera_local: false, sort_at: None };
+            let live = Live { def: test_def(strip), particles, geometry: ParticleGeometry::default(), mesh: mesh.clone(), entity: system, served: 0, owed: 0.0, camera_local: false, sort_at: None, weather: false, air: None };
             p.systems.insert(Key { source: Source::Model("test.nif".into()), instance: None }, Some(vec![live]));
             world.insert_resource(p);
             Scene { world, system, mesh, main, emits: false }
@@ -2316,6 +2504,143 @@ mod tests {
         }
     }
 
+    // --- The weather's drops (docs/design/weather-wind.md §4) ---
+
+    /// A drop's horizontal velocity after a second in the air is the same at 30, 144 and one
+    /// frame a second; its fall is untouched.
+    #[test]
+    fn the_air_takes_drops_the_same_at_any_frame_rate() {
+        let air = Vec2::new(400.0, -150.0);
+        let run = |frames: usize| {
+            let mut v = Vec3::new(20.0, 0.0, -900.0);
+            for _ in 0..frames {
+                v = relax(v, air, 1.0 / frames as f32);
+            }
+            v
+        };
+        let (one, slow, fast) = (run(1), run(30), run(144));
+        assert!(slow.distance(fast) < 1e-2 && one.distance(fast) < 1e-2, "{one} {slow} {fast}");
+        let k = 1.0 - (-1.0 / AIR_TAU).exp();
+        let expect = Vec2::new(20.0, 0.0) + (air - Vec2::new(20.0, 0.0)) * k;
+        assert!((fast.truncate() - expect).length() < 1e-2, "{fast} {expect}");
+        assert_eq!(fast.z, -900.0, "the fall is the drop's own");
+        assert_eq!(relax(Vec3::new(1.0, 2.0, 3.0), air, 0.0), Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(relax(Vec3::new(1.0, 2.0, 3.0), Vec2::NAN, 0.1), Vec3::new(1.0, 2.0, 3.0));
+    }
+
+    /// A gale slants the rain by at most 45 degrees, whatever its speed.
+    #[test]
+    fn a_gale_slants_drops_no_more_than_the_cap() {
+        let capped = slant_capped(Vec2::new(3000.0, 4000.0), -1000.0);
+        assert!((capped.length() - 1000.0 * MAX_SLANT).abs() < 1e-2 && (capped.normalize() - Vec2::new(0.6, 0.8)).length() < 1e-5, "{capped}");
+        assert_eq!(slant_capped(Vec2::new(300.0, 0.0), -800.0), Vec2::new(300.0, 0.0));
+        // Drops three times as fast as rain slant as rain does.
+        let fast = slant_capped(Vec2::new(300.0, 0.0), -2700.0);
+        assert!((fast.x / 2700.0 - 300.0 / 900.0).abs() < 1e-5, "{fast}");
+        let mut v = Vec3::new(0.0, 0.0, -900.0);
+        for _ in 0..600 {
+            v = relax(v, Vec2::new(5000.0, 0.0), 1.0 / 60.0);
+        }
+        assert!(v.x <= 900.0 * MAX_SLANT + 1e-2 && v.x > 899.0 && v.z == -900.0, "{v}");
+    }
+
+    /// An emitting scene's system as a weather drop's, falling straight down at 800 units a
+    /// second from a 400-unit square box, living a second.
+    fn rain_scene(weather: Option<WeatherDrops>) -> Scene {
+        let mut s = Scene::emitting(None, Quat::IDENTITY);
+        let emitter = s.world.query_filtered::<Entity, With<ModelEmitter>>().single(&s.world).unwrap();
+        s.world.get_mut::<ModelEmitter>(emitter).unwrap().weather = weather;
+        for live in s.world.resource_mut::<Particles>().systems.values_mut().flatten().flatten() {
+            let d = &mut live.def;
+            d.max = 600;
+            d.rate = 200.0;
+            d.emitter.life = 1.0;
+            d.emitter.life_variation = 0.0;
+            d.emitter.speed = 800.0;
+            d.emitter.speed_variation = 0.0;
+            d.emitter.declination = std::f32::consts::PI;
+            d.emitter.declination_variation = 0.0;
+            d.emitter.size = Vec3::new(400.0, 400.0, 0.0);
+        }
+        s
+    }
+
+    /// Births upwind keep the drops alive centred on the emitter while they drift downwind
+    /// at the air's speed.
+    #[test]
+    fn births_upwind_keep_the_drops_centred() {
+        let air = Vec2::new(400.0, 0.0);
+        let mut s = rain_scene(Some(WeatherDrops { air: Some(air) }));
+        for _ in 0..240 {
+            s.frame(1.0 / 60.0);
+        }
+        let q = &s.live().particles;
+        assert!(q.len() > 150, "{}", q.len());
+        let n = q.len() as f32;
+        let mean = q.iter().map(|q| q.pos.truncate()).sum::<Vec2>() / n;
+        let drift = q.iter().map(|q| q.vel.x).sum::<f32>() / n;
+        assert!(mean.distance(AHEAD.truncate()) < 30.0, "mean {mean}, emitter {AHEAD}");
+        assert!(drift > 200.0, "the drops do drift: {drift}");
+        // Without the shift they would sit downwind by the mean drift.
+        assert!(air.x * mean_drift_secs(1.0) > 90.0);
+        assert!(upwind_shift(air, Vec3::new(0.0, 0.0, -800.0), 1.0, 50.0).length() <= 50.0, "no farther than the box");
+        assert_eq!(upwind_shift(air, Vec3::ZERO, 1.0, 0.0), Vec2::ZERO);
+    }
+
+    /// A covered drop goes, one beside the roof stays; a system that is not the weather's
+    /// is simulated the same, bit for bit, under the same cover.
+    #[test]
+    fn drops_under_known_cover_go_and_other_systems_are_untouched() {
+        // A roof over every square west of the emitter, open ground far below elsewhere.
+        let mut cover = crate::rain_cover::RainCover::default();
+        for _ in 0..crate::rain_cover::SQUARES {
+            cover.grid.sample(AHEAD.truncate(), crate::rain_cover::RAYS_PER_FRAME, |at| Some(if at.x < AHEAD.x { 1.0e5 } else { -1.0e5 }));
+        }
+        let state = |s: &Scene| s.live().particles.iter().map(|q| (q.pos.to_array().map(f32::to_bits), q.vel.to_array().map(f32::to_bits), q.life.to_bits())).collect::<Vec<_>>();
+        let mut rain = rain_scene(Some(WeatherDrops { air: None }));
+        rain.world.insert_resource(cover.clone());
+        let mut plain = rain_scene(None);
+        let mut plain_covered = rain_scene(None);
+        plain_covered.world.insert_resource(cover);
+        for _ in 0..120 {
+            for s in [&mut rain, &mut plain, &mut plain_covered] {
+                s.frame(1.0 / 60.0);
+            }
+        }
+        let left = rain.live().particles.iter().filter(|q| q.pos.x < AHEAD.x).count();
+        let right = rain.live().particles.iter().filter(|q| q.pos.x >= AHEAD.x).count();
+        assert_eq!(left, 0, "under the roof: gone");
+        assert!(right > 50, "beside it: drawn ({right})");
+        assert!(rain.world.resource::<Particles>().rain_covered > 50);
+        assert_eq!(state(&plain), state(&plain_covered), "not the weather's: untouched");
+        assert_eq!(plain_covered.world.resource::<Particles>().rain_covered, 0);
+        assert!(plain.live().particles.iter().any(|q| q.pos.x < AHEAD.x));
+    }
+
+    /// An air-driven square turns along its drop's velocity on screen; a drop falling
+    /// straight down and every other system draw as before.
+    #[test]
+    fn air_driven_squares_lean_with_their_drops() {
+        let d = test_def(None);
+        let (right, up, back) = (Vec3::X, Vec3::Z, Vec3::Y);
+        let mut q = test_particle(Vec3::new(1.0, 2.0, 3.0), Vec::new());
+        q.angle = 0.0;
+        q.vel = Vec3::new(300.0, 0.0, -900.0);
+        let mut leaning = ParticleGeometry::default();
+        leaning.rebuild_leaning(&d, std::slice::from_ref(&q), right, up, back, true);
+        let mut turned = test_particle(q.pos, Vec::new());
+        turned.angle = 300f32.atan2(900.0);
+        assert_eq!(leaning.positions, reference_geometry(&d, &[turned], right, up, back).positions);
+        // The top of the streak leans back the way the drop came from.
+        let top = (Vec3::from(leaning.positions[2]) + Vec3::from(leaning.positions[3])) * 0.5;
+        assert!(top.x < q.pos.x, "{top}");
+        q.vel = Vec3::new(0.0, 0.0, -900.0);
+        leaning.rebuild_leaning(&d, std::slice::from_ref(&q), right, up, back, true);
+        assert_eq!(leaning.positions, reference_geometry(&d, std::slice::from_ref(&q), right, up, back).positions);
+        // Looking along the fall: no turn.
+        assert_eq!(streak_turn(Vec3::new(1.0, -900.0, 0.0), right, up), 0.0);
+    }
+
     /// With the profile aid's counts present, the draw counts each live system once a
     /// frame: rebuilt or culled.
     #[test]
@@ -2405,7 +2730,7 @@ mod tests {
             let mesh = world.resource_mut::<Assets<Mesh>>().add(particle_mesh());
             let system = world.spawn((Mesh3d(mesh.clone()), Transform::IDENTITY, Visibility::Hidden, NotShadowCaster, NoFrustumCulling, ChildOf(root))).id();
             let mut p = Particles::default();
-            let live = Live { def: test_def(None), particles: moving_particles(), geometry: ParticleGeometry::default(), mesh: mesh.clone(), entity: system, served: 0, owed: 0.0, camera_local: false, sort_at: None };
+            let live = Live { def: test_def(None), particles: moving_particles(), geometry: ParticleGeometry::default(), mesh: mesh.clone(), entity: system, served: 0, owed: 0.0, camera_local: false, sort_at: None, weather: false, air: None };
             p.systems.insert(Key { source: Source::Model("test.nif".into()), instance: None }, Some(vec![live]));
             world.insert_resource(p);
             let mut s = Sched { app, system, mesh, main, reflection };

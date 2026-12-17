@@ -2096,6 +2096,19 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
   in both presets; not in the original.
 - Command-line switches: `--graphics-only`
 
+### `distant-rain`: Distant rain
+
+- On the page: On: while rain or snow falls, grey shafts of rain hang under the clouds far
+  beyond the nearby drops, thicker under dense cover. Not in the original.
+- In full: On: from about 1,200 units out, below the cloud base, the weather's falling rain
+  or snow is drawn as a haze in its fog colour, darker where the cover above is dense, moving
+  with the clouds and leaning with the wind; never thicker than the weather's own fog at that
+  distance. It fades in and out with the weather's precipitation, lights up with lightning,
+  and draws nothing indoors, under water or while nothing falls. On in both presets; not in
+  the original.
+- Command-line switches: `--graphics-only` (`no-distant-rain` turns it off)
+- Registered in `engine/nvforever/src/settings.rs`
+
 ### `desert-haze`: Desert haze (experimental)
 
 - On the page: On: a thin dust haze thickens with distance and toward the ground, warmer

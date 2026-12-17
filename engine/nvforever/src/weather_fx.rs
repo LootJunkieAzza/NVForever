@@ -125,6 +125,45 @@ pub struct WeatherFx {
     pub flashes: u32,
 }
 
+impl WeatherFx {
+    /// Whether the weather's precipitation model is drawn now (outdoors, falling).
+    pub fn precipitation_falls(&self) -> bool {
+        self.precip.as_ref().is_some_and(|(_, e)| *e != Entity::PLACEHOLDER)
+    }
+}
+
+/// The share of the wind's speed the weather's drops are carried at [design: with
+/// `wind_field::GUST_SPEED` a usual weather's breeze slants the rain by some 20-30 degrees
+/// at the fall speeds rain models give; the drops' own cap, `particles::MAX_SLANT`, keeps a
+/// gale's rain from lying flat].
+pub const DROP_AIR_SHARE: f32 = 0.8;
+
+/// The air the weather's drops follow (game x, y; units a second): the wind's velocity
+/// (`wind_field::WindState::velocity`, Bevy x, z) times [`DROP_AIR_SHARE`] and a gentle gust
+/// factor, 0.7 to 1.3 from the gust at the camera (0-1), so calm, a rising wind and a storm
+/// look apart.
+pub fn drop_air(velocity: Vec2, gust: f32) -> Vec2 {
+    let g = if gust.is_finite() { gust.clamp(0.0, 1.0) } else { 0.5 };
+    let v = velocity * DROP_AIR_SHARE * (0.7 + 0.6 * g);
+    if v.is_finite() { Vec2::new(v.x, -v.y) } else { Vec2::ZERO }
+}
+
+/// Give the weather's precipitation the air (docs/design/weather-wind.md §4, "Close by"):
+/// only its own model's emitter, and only while the shared wind is on
+/// (`NVF_WIND_FIELD=0`: no wind, as before). Code mod quads move themselves
+/// (codemod_weather.rs) and every other emitter takes no wind.
+fn precip_air(wind: Option<Res<crate::wind_field::WindState>>, cam: Query<&Transform, With<FlyCam>>, mut drops: Query<&mut crate::particles::ModelEmitter, With<PrecipHolder>>) {
+    let air = match (wind.as_deref(), cam.single()) {
+        (Some(w), Ok(c)) if crate::wind_field::enabled() => Some(drop_air(w.velocity(), w.gust(Vec2::new(c.translation.x, c.translation.z)))),
+        _ => None,
+    };
+    for mut em in &mut drops {
+        if em.weather.is_some_and(|w| w.air != air) {
+            em.weather = Some(crate::particles::WeatherDrops { air });
+        }
+    }
+}
+
 /// The holder of the precipitation model.
 #[derive(Component)]
 struct PrecipHolder;
@@ -150,7 +189,8 @@ impl Plugin for WeatherFxPlugin {
                 .before(crate::sky::update_sky)
                 .before(nvf_play::sfx::SfxSet)
                 .run_if(nvf_play::photo_mode::view_live),
-        );
+        )
+        .add_systems(Update, precip_air.after(weather_fx).after(crate::wind_field::advance_wind).before(crate::particles::emit).run_if(nvf_play::photo_mode::view_live));
     }
 }
 
@@ -280,7 +320,7 @@ fn weather_fx(
                     let holder = commands.spawn((Transform::IDENTITY, Visibility::Inherited, PrecipHolder, ChildOf(r))).id();
                     crate::shot_fx::spawn_attached(&mut commands, holder, &pm, Transform::IDENTITY, m);
                     if pm.particles {
-                        commands.entity(holder).insert(crate::particles::ModelEmitter::new(m.clone()));
+                        commands.entity(holder).insert(crate::particles::ModelEmitter::precipitation(m.clone()));
                     }
                     info!("weather fx: precipitation {m} on for {w}{}", if pm.particles { "" } else { " (no particle systems)" });
                     fx.precip = Some((m.clone(), holder));
@@ -414,5 +454,19 @@ mod tests {
         assert!((flash_strength(0.22) - 0.6).abs() < 1e-5);
         assert_eq!(flash_strength(FLASH_SECONDS), 0.0);
         assert_eq!(flash_strength(-0.1), 0.0);
+    }
+
+    /// The air is the wind's, turned into game axes (Bevy -z is game +y), scaled by the
+    /// share and a gust factor of 0.7-1.3; calm is still.
+    #[test]
+    fn the_drops_air_is_the_winds_in_game_axes() {
+        let north = drop_air(Vec2::new(0.0, -100.0), 0.5);
+        assert!((north - Vec2::new(0.0, 100.0 * DROP_AIR_SHARE)).length() < 1e-4, "{north}");
+        let east = Vec2::new(100.0, 0.0);
+        assert!((drop_air(east, 0.0).x - 70.0 * DROP_AIR_SHARE).abs() < 1e-3);
+        assert!((drop_air(east, 1.0).x - 130.0 * DROP_AIR_SHARE).abs() < 1e-3);
+        assert_eq!(drop_air(east, f32::NAN), drop_air(east, 0.5));
+        assert_eq!(drop_air(Vec2::ZERO, 1.0), Vec2::ZERO);
+        assert_eq!(drop_air(Vec2::new(f32::INFINITY, 0.0), 0.5), Vec2::ZERO);
     }
 }

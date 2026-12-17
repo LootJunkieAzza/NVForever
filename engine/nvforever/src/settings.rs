@@ -1929,6 +1929,15 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             |w| w.resource::<Graphics>().heat_haze,
             |w, on| w.resource_mut::<Graphics>().heat_haze = on,
         ),
+        // On in both looks (rain_haze.rs); nothing draws while nothing falls.
+        (
+            "distant-rain",
+            "Distant rain",
+            "On: while rain or snow falls, grey shafts of rain hang under the clouds far beyond the nearby drops, thicker under dense cover. Not in the original.",
+            "--graphics-only",
+            |w| w.resource::<Graphics>().distant_rain,
+            |w, on| w.resource_mut::<Graphics>().distant_rain = on,
+        ),
         (
             "desert-haze",
             "Desert haze (experimental)",
@@ -2543,7 +2552,7 @@ fn register_pipeline_waits(app: &mut App) {
         "anti-aliasing", "shadow-filter", "upscaler", "upscaler-quality", "ambient-occlusion",
         "fine-shadows", "bloom", "glow", "eye-adaptation", "neon-glow", "sharpen",
         "light-shafts", "water-reflections", "water-effects", "water-mirror", "sun-shadows", "grade",
-        "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "cloud-shadows", "terrain-shadows", "heat-haze", CLOUDS_KEY, VOLUMETRIC_LIGHT_KEY, MESH_BLEND_KEY, "distant-lights",
+        "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "cloud-shadows", "terrain-shadows", "heat-haze", "distant-rain", CLOUDS_KEY, VOLUMETRIC_LIGHT_KEY, MESH_BLEND_KEY, "distant-lights",
         // ALC shadows' first point and spot light shadow views specialize their passes.
         "light-shadows",
     ] {
@@ -4313,6 +4322,7 @@ dlss-model=Preset K
             (TERRAIN_PARALLAX_CONTRAST_KEY, &[]),
             ("light-shafts", &["--graphics", "--graphics-only"]),
             ("heat-haze", &["--graphics-only"]),
+            ("distant-rain", &["--graphics-only"]),
             ("desert-haze", &["--graphics", "--graphics-only"]),
             ("volumetric-clouds", &["--graphics-only"]),
             ("aerial-perspective", &["--graphics", "--graphics-only"]),

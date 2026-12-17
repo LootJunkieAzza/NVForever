@@ -578,6 +578,7 @@ mod shared_table_tests {
         ("decal-limit", "Graphics"),
         ("light-shafts", "Graphics"),
         ("heat-haze", "Graphics"),
+        ("distant-rain", "Graphics"),
         ("desert-haze", "Graphics"),
         ("volumetric-clouds", "Graphics"),
         ("aerial-perspective", "Graphics"),
