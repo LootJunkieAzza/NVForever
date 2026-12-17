@@ -244,7 +244,7 @@ fn glob(g: &Game<'_>, id: u32) -> f32 {
 #[test]
 fn menumode_1013_page_tick_completes_80_entry_nested_label_sort_without_budget_error() {
     assert_eq!(GameConfig::default().max_steps, 100_000, "default GameMode step budget stays 100_000");
-    assert_eq!(MENU_MODE_MAX_STEPS, 2_000_000, "menu-mode step budget floor stays 2_000_000");
+    assert_eq!(MENU_MODE_MAX_STEPS, 500_000, "menu-mode step budget floor stays 500_000");
 
     let f = fixture();
     let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
@@ -326,7 +326,7 @@ End
 
 #[test]
 fn menumode_1013_infinite_label_goto_loop_still_terminates_at_safety_cap() {
-    assert_eq!(MENU_MODE_MAX_STEPS, 2_000_000, "menu-mode step budget floor stays 2_000_000");
+    assert_eq!(MENU_MODE_MAX_STEPS, 500_000, "menu-mode step budget floor stays 500_000");
 
     let f = fixture();
     let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
@@ -554,7 +554,7 @@ fn console_and_queries_stay_isolated_inside_active_menu_budget_scope() {
 
 #[test]
 fn lowered_config_max_steps_is_honored_in_ordinary_runs_while_menu_applies_floor() {
-    assert_eq!(MENU_MODE_MAX_STEPS, 2_000_000);
+    assert_eq!(MENU_MODE_MAX_STEPS, 500_000);
 
     let f = fixture();
     let mut g = Game::new(
@@ -767,4 +767,107 @@ fn panic_inside_page_tick_or_page_menu_event_restores_page_menu_and_gamemode_bud
     let post_errors = script_errors(&g);
     assert_eq!(post_errors.len(), 1, "expected GameMode to hit 100,000-step cap after caught menu panics: {post_errors:?}");
     assert!(post_errors[0].1.contains("step budget of 100000 statements exceeded"), "{post_errors:?}");
+}
+
+#[test]
+fn tick_callbacks_during_time_held_keep_ordinary_budget_while_menu_handlers_get_menu_budget() {
+    assert_eq!(GameConfig::default().max_steps, 100_000);
+    assert_eq!(MENU_MODE_MAX_STEPS, 500_000);
+
+    let f = fixture();
+    let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+    g.new_game();
+    g.menu = Some(menus::START);
+    assert!(g.time_held(), "StartMenu holds game time");
+
+    // 1. SetGameMainLoopCallback (flag 2 = menu mode) inside Game::tick() while time_held() is true
+    //    must keep ordinary cfg.max_steps (100,000), NOT MENU_MODE_MAX_STEPS (500,000).
+    g.world.set_global(FormId(G_UDF_COMPLETED), 0.0).unwrap();
+    g.run_source("SetGameMainLoopCallback McmHeavyUdf 1 1 2", RunCtx::default()).unwrap();
+    g.events.clear();
+    g.tick();
+    let ml_errors = script_errors(&g);
+    assert_eq!(ml_errors.len(), 1, "SetGameMainLoopCallback during time_held() must hit 100k cap: {ml_errors:?}");
+    assert!(ml_errors[0].1.contains("step budget of 100000 statements exceeded"), "{ml_errors:?}");
+    assert_eq!(glob(&g, G_UDF_COMPLETED), 0.0, "McmHeavyUdf in run_main_loop must abort before completion");
+    g.run_source("SetGameMainLoopCallback McmHeavyUdf 0", RunCtx::default()).unwrap();
+
+    // 2. CallAfterFrames (runWhen = 1 = runs in paused menu) inside Game::tick() while time_held() is true
+    //    must also keep ordinary cfg.max_steps (100,000), NOT MENU_MODE_MAX_STEPS (500,000).
+    g.events.clear();
+    g.world.set_global(FormId(G_UDF_COMPLETED), 0.0).unwrap();
+    g.run_source("CallAfterFrames 0 McmHeavyUdf 1", RunCtx::default()).unwrap();
+    g.tick();
+    let delayed_errors = script_errors(&g);
+    assert_eq!(delayed_errors.len(), 1, "CallAfter during time_held() must hit 100k cap: {delayed_errors:?}");
+    assert!(delayed_errors[0].1.contains("step budget of 100000 statements exceeded"), "{delayed_errors:?}");
+    assert_eq!(glob(&g, G_UDF_COMPLETED), 0.0, "McmHeavyUdf in run_delayed must abort before completion");
+
+    // 3. MenuMode blocks, page_tick, page_menu_event, and JIP OnMenuOpen/OnMenuClose handlers
+    //    still receive MENU_MODE_MAX_STEPS (500,000).
+    g.menu = None;
+    g.run_query(
+        r#"Begin Function { }
+SetOnMenuOpenEventHandler (begin function {int iCode}
+  int n
+  let n := Call McmHeavyUdf
+  set gOpenEventDone to iCode
+end) 1 1013
+SetOnMenuCloseEventHandler (begin function {int iCode}
+  int n
+  let n := Call McmHeavyUdf
+  set gOpenEventDone to iCode + 1000
+end) 1 1013
+End
+"#,
+        RunCtx::default(),
+    )
+    .unwrap();
+
+    // JIP OnMenuOpen via open_menu(1013)
+    g.events.clear();
+    g.world.set_global(FormId(G_UDF_COMPLETED), 0.0).unwrap();
+    g.open_menu(menus::START);
+    assert!(script_errors(&g).is_empty(), "open_menu(1013) OnMenuOpen handler must get MENU_MODE_MAX_STEPS: {:?}", script_errors(&g));
+    assert_eq!(glob(&g, G_UDF_COMPLETED), 1.0);
+    assert_eq!(glob(&g, G_OPEN_EVENT_DONE), 1013.0);
+
+    // JIP OnMenuClose via close_menu()
+    g.events.clear();
+    g.world.set_global(FormId(G_UDF_COMPLETED), 0.0).unwrap();
+    g.close_menu();
+    assert!(script_errors(&g).is_empty(), "close_menu() OnMenuClose handler must get MENU_MODE_MAX_STEPS: {:?}", script_errors(&g));
+    assert_eq!(glob(&g, G_UDF_COMPLETED), 1.0);
+    assert_eq!(glob(&g, G_OPEN_EVENT_DONE), 2013.0);
+
+    // page_menu_event(1013, true / false)
+    g.events.clear();
+    g.world.set_global(FormId(G_UDF_COMPLETED), 0.0).unwrap();
+    g.page_menu_event(menus::START, true);
+    assert!(script_errors(&g).is_empty(), "page_menu_event open must get MENU_MODE_MAX_STEPS: {:?}", script_errors(&g));
+    assert_eq!(glob(&g, G_UDF_COMPLETED), 1.0);
+
+    g.events.clear();
+    g.world.set_global(FormId(G_UDF_COMPLETED), 0.0).unwrap();
+    g.page_menu_event(menus::START, false);
+    assert!(script_errors(&g).is_empty(), "page_menu_event close must get MENU_MODE_MAX_STEPS: {:?}", script_errors(&g));
+    assert_eq!(glob(&g, G_UDF_COMPLETED), 1.0);
+
+    // MenuMode 1013 block via Game::tick() and page_tick(1013)
+    g.start_quest(FormId(QUEST_SORT_MENU));
+    g.events.clear();
+    g.world.set_global(FormId(G_MENU_DONE), 0.0).unwrap();
+    g.world.set_global(FormId(G_RUN_SORT), 1.0).unwrap();
+    g.menu = Some(menus::START);
+    g.tick();
+    assert!(script_errors(&g).is_empty(), "MenuMode 1013 tick must get MENU_MODE_MAX_STEPS: {:?}", script_errors(&g));
+    assert_eq!(glob(&g, G_MENU_DONE), 1.0);
+    g.menu = None;
+
+    g.events.clear();
+    g.world.set_global(FormId(G_MENU_DONE), 0.0).unwrap();
+    g.world.set_global(FormId(G_RUN_SORT), 1.0).unwrap();
+    g.page_tick(menus::START);
+    assert!(script_errors(&g).is_empty(), "page_tick(1013) must get MENU_MODE_MAX_STEPS: {:?}", script_errors(&g));
+    assert_eq!(glob(&g, G_MENU_DONE), 1.0);
 }

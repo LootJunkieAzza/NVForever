@@ -140,7 +140,7 @@ pub const STACK_SEGMENT: usize = 1024 * 1024;
 /// `The Mod Configuration Menu.esp` `SCPT 0xE0000AE8` in `MenuMode 1013`) executes an
 /// O(N^2) nested `Label` loop that exceeds the 100,000-step default per-frame guard,
 /// while genuine infinite loops still terminate cleanly at this cap without hanging].
-pub const MENU_MODE_MAX_STEPS: u64 = 2_000_000;
+pub const MENU_MODE_MAX_STEPS: u64 = 500_000;
 
 /// Restores [`Game::page_menu`] and [`Game::menu_budget_depth`] on scope exit or panic unwind.
 struct PageMenuGuard<'a, 'g> {
@@ -362,7 +362,7 @@ pub struct GameConfig {
     pub seed: u64,
     /// Step budget per script run (`100_000` by default) for ordinary `GameMode`
     /// frames, queries, and console runs; menu-mode / held-page UI runs apply a floor
-    /// of [`MENU_MODE_MAX_STEPS`] (`2_000_000`), and Script Runner / `init_run` setup
+    /// of [`MENU_MODE_MAX_STEPS`] (`500_000`), and Script Runner / `init_run` setup
     /// applies [`crate::script_runner::SCRIPT_RUNNER_MAX_STEPS`] (`5_000_000`) [design].
     pub max_steps: u64,
     /// A message box is a menu that holds GameMode until the player closes it
@@ -5226,10 +5226,10 @@ impl<'a> Game<'a> {
     }
 
     /// VM run options for menu-mode / held-page UI scripts (`Game::page_tick`,
-    /// `Game::page_menu_event`, `MenuMode` blocks, menu open/close handlers, and
-    /// `Game::tick` callbacks under `Game::time_held`): applies a floor of
-    /// [`MENU_MODE_MAX_STEPS`] (`2_000_000`) so large finite O(N^2) UI list sorts
-    /// complete cleanly while genuine infinite loops still terminate safely [design].
+    /// `Game::page_menu_event`, `MenuMode` blocks, and menu open/close handlers):
+    /// applies a floor of [`MENU_MODE_MAX_STEPS`] (`500_000`) so large finite O(N^2)
+    /// UI list sorts complete cleanly while genuine infinite loops still terminate
+    /// safely [design].
     fn menu_opts(&self) -> RunOpts {
         let mut opts = self.opts();
         opts.max_steps = opts.max_steps.max(MENU_MODE_MAX_STEPS);
@@ -7383,15 +7383,12 @@ impl<'a> Game<'a> {
         self.sync_knvse_ini();
         self.expire_temp_refs();
         self.sync_player_level();
-        let time_held = self.time_held();
-        let mut guard = MenuBudgetDepthGuard::enter(self, time_held);
         // JIP's SetGameMainLoopCallback functions due this frame (task J6), then xNVSE's
-        // delayed calls.
-        guard.run_main_loop();
+        // delayed calls (ordinary step budget even while time_held() is true).
+        self.run_main_loop();
         // JIP's key-down and key-up events of the keys the engine says are held.
-        guard.jip_keys();
-        guard.run_delayed();
-        drop(guard);
+        self.jip_keys();
+        self.run_delayed();
         self.dispatch_weather_changes();
         // CacheUI's loops, tile scripts and typewriters; vheyes-nvse's moon fade, deferred
         // 3D refreshes and queued console command; kNVSE's SetAnimCurrentTime calls.
