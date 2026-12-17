@@ -43,6 +43,9 @@
 //!   going to the fog colour by the fog's share at the drop's distance; a lightning flash (`SkyState::flash`) lights them
 //!   ([`FLASH_GAIN`]). Thin, half transparent, fading at the box's faces ([`EDGE_SHARE`]) and
 //!   near the camera ([`NEAR`]).
+//! - **Lamps** (rain_light.rs, rain_light.wesl `nvf_rain_light`): the lights near the camera add
+//!   to a drop's colour, the most with the lamp behind the drop as seen, and turn its highlight
+//!   to their side as far as their light outweighs the fog's; nothing with none near.
 //! - **Off** (no draw queued): indoors, under water, snow, dry, dust or ash weathers, Advanced
 //!   weather off (the component is taken off the camera), `NVF_RAIN_STREAKS=0`.
 //!
@@ -361,7 +364,7 @@ impl Plugin for RainStreaksPlugin {
 
 /// What [`follow_weather`] keeps between frames.
 #[derive(Default)]
-struct Follow {
+pub(crate) struct Follow {
     /// The layers' displacements, within [`BOX`].
     disp: [DVec3; 3],
     /// How far each layer has fallen in all (units, downwards negative; an f64 keeps it to well
@@ -375,7 +378,7 @@ struct Follow {
 /// the cover grid's texels when they changed; a log line when the streaks turn on or off and when
 /// their count changes by a fifth.
 #[allow(clippy::type_complexity)]
-fn follow_weather(
+pub(crate) fn follow_weather(
     (sky, wind, submerged, fx, cover, local): (
         Option<Res<SkyState>>,
         Option<Res<crate::wind_field::WindState>>,
@@ -496,11 +499,14 @@ pub(crate) struct StreakBind {
 }
 
 fn init_pipelines(mut commands: Commands, assets: Res<AssetServer>) {
-    // rain_streaks.wesl's bindings 0-1, in order: the uniform, the cover texture (read with
-    // textureLoad in the vertex stage: no sampler, no storage buffer).
+    // rain_streaks.wesl's bindings 0-2, in order: the uniform, the cover texture, the light table
+    // (both read with textureLoad in the vertex stage: no sampler, no storage buffer).
     let layout = BindGroupLayoutDescriptor::new(
         "rain_streaks_layout",
-        &BindGroupLayoutEntries::sequential(ShaderStages::VERTEX_FRAGMENT, (uniform_buffer::<RainStreaks>(true), texture_2d(TextureSampleType::Float { filterable: false }))),
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::VERTEX_FRAGMENT,
+            (uniform_buffer::<RainStreaks>(true), texture_2d(TextureSampleType::Float { filterable: false }), texture_2d(TextureSampleType::Float { filterable: false })),
+        ),
     );
     let shader = assets.load("embedded://nvforever/rain_streaks.wesl");
     let base = RenderPipelineDescriptor {
@@ -566,21 +572,21 @@ fn queue_streaks(
 fn prepare_bind_groups(
     mut commands: Commands,
     pipelines: Res<StreakPipelines>,
-    cover: Option<Res<crate::rain_cover_gpu::CoverGpu>>,
+    (cover, light): (Option<Res<crate::rain_cover_gpu::CoverGpu>>, Option<Res<crate::rain_light::RainLightGpu>>),
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     uniforms: Res<ComponentUniforms<RainStreaks>>,
     views: Query<(Entity, &RainStreaks, Has<StreakBind>)>,
 ) {
     for (entity, streaks, bound) in &views {
-        let (Some(uniform), Some(cover)) = (uniforms.uniforms().binding().filter(|_| streaks.count() > 0), cover.as_deref()) else {
+        let (Some(uniform), Some(cover), Some(light)) = (uniforms.uniforms().binding().filter(|_| streaks.count() > 0), cover.as_deref(), light.as_deref()) else {
             if bound {
                 commands.entity(entity).remove::<StreakBind>();
             }
             continue;
         };
         let layout = cache.get_bind_group_layout(&pipelines.layout);
-        let group = device.create_bind_group("rain_streaks_bind_group", &layout, &BindGroupEntries::sequential((uniform, &cover.view)));
+        let group = device.create_bind_group("rain_streaks_bind_group", &layout, &BindGroupEntries::sequential((uniform, &cover.view, &light.view)));
         commands.entity(entity).insert(StreakBind { group });
     }
 }
@@ -848,6 +854,11 @@ mod tests {
         // Under MSAA the edge would extrapolate to negative light: black streaks at 8x.
         assert!(source.contains("@interpolate(perspective, centroid) at") && source.contains("let body = clamp(1.0 - x * x - past * past, 0.0, 1.0);") && source.contains("return max(light, vec3<f32>(0.0)) *"));
         assert!(source.contains("alpha *= nvf_rain_open(cover_image, world,"), "no drop under a roof");
+        assert!(source.contains("@group(0) @binding(2) var light_table: texture_2d<f32>;"));
+        assert!(source.contains("let lamp = nvf_rain_light(light_table, world, -view);"), "the lamps near by, seen from the eye");
+        assert!(source.contains("out.light = vec4<f32>(streaks.colour.rgb + lamp_light, glint);"));
+        // The flash keeps its share: added in the fragment as before.
+        assert!(source.contains("max(streaks.flash.rgb, vec3<f32>(0.0)) * (0.4 + 0.6 * along)"));
         assert!(!source.contains("var<storage"), "no storage buffers: weak devices lack them in the vertex stage");
     }
 
@@ -857,7 +868,12 @@ mod tests {
     fn the_shader_composes_and_validates() {
         use crate::mesh_blend_shader_tests::{compose, vendored_modules};
         let mut modules = vendored_modules();
-        for (name, source) in [("nvforever/rain_streaks", include_str!("rain_streaks.wesl")), ("nvforever/wind_field", include_str!("wind_field.wesl")), ("nvforever/rain_cover", include_str!("rain_cover.wesl"))] {
+        for (name, source) in [
+            ("nvforever/rain_streaks", include_str!("rain_streaks.wesl")),
+            ("nvforever/wind_field", include_str!("wind_field.wesl")),
+            ("nvforever/rain_cover", include_str!("rain_cover.wesl")),
+            ("nvforever/rain_light", include_str!("rain_light.wesl")),
+        ] {
             modules.push((format!("embedded://{name}.wesl"), source.into()));
         }
         let source = compose(&modules, "embedded://nvforever/rain_streaks.wesl", &[]);
@@ -866,6 +882,6 @@ mod tests {
             assert!(module.entry_points.iter().any(|e| e.name == entry), "{entry}");
         }
         let bound: std::collections::BTreeSet<_> = module.global_variables.iter().filter_map(|(_, v)| v.binding.as_ref().map(|b| (b.group, b.binding))).collect();
-        assert_eq!(bound, [(0, 0), (0, 1)].into());
+        assert_eq!(bound, [(0, 0), (0, 1), (0, 2)].into());
     }
 }

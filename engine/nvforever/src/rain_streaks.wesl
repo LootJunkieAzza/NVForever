@@ -6,10 +6,12 @@
 // drawn where a known roof is in its way (rain_cover.wesl), and lies along its velocity relative
 // to the world, as long as it falls in the exposure. It is lit by the weather's fog colour: dark
 // on one side, light on the other, with a highlight, and its own brightness along the streak;
-// it goes to the fog colour with the fog's share at its distance; a lightning flash lights it. Entries `rain_streaks_vertex`, `rain_streaks_fragment`. An
+// it goes to the fog colour with the fog's share at its distance; a lightning flash lights it;
+// lamps near by add their light (rain_light.wesl). Entries `rain_streaks_vertex`, `rain_streaks_fragment`. An
 // engineering choice of NVForever's own, not the original game's [design].
 
 import nvforever::rain_cover::nvf_rain_open;
+import nvforever::rain_light::nvf_rain_light;
 import nvforever::wind_field::nvf_wind_gust;
 
 struct Streaks {
@@ -49,6 +51,7 @@ struct Streaks {
 
 @group(0) @binding(0) var<uniform> streaks: Streaks;
 @group(0) @binding(1) var cover_image: texture_2d<f32>;
+@group(0) @binding(2) var light_table: texture_2d<f32>;
 
 // The gust where the curtains start and are full, and what a lull keeps (rain_streaks.rs).
 const CURTAIN_FROM: f32 = 0.3;
@@ -83,6 +86,9 @@ const NO_RIPPLES: f32 = 1.0e9;
 const DISPLAY_GAMMA: f32 = 2.2;
 // The power of the opacity that stands in for a mix in display values (rain_haze.wesl).
 const DISPLAY_OPACITY: f32 = 1.5;
+// A lamp's light on a drop against its light on a white surface, before the phase [design: a
+// drop beside a lamp a little lit, one between the eye and the lamp bright].
+const LAMP_GAIN: f32 = 0.35;
 
 struct StreakOut {
     @builtin(position) position: vec4<f32>,
@@ -211,15 +217,20 @@ fn rain_streaks_vertex(@builtin(vertex_index) vertex: u32) -> StreakOut {
     out.position = streaks.clip_from_local * vec4<f32>(p, 1.0);
     let half_widths = seen_length / radius;
     out.at = vec2<f32>(s, t * half_widths + (2.0 * t - 1.0));
-    // The light: the fog's colour, which a drop gathers from all around it, and a flash. Its
-    // highlight is on the sun's side, stronger looking towards the sun; with no sun through, by
-    // the drop.
+    // The light: the fog's colour, which a drop gathers from all around it, the lamps near by and a
+    // flash. Its highlight is on the sun's side, stronger looking towards the sun; with no sun
+    // through, by the drop; on the lamps' side as far as their light outweighs the fog's.
+    let lamp = nvf_rain_light(light_table, world, -view);
+    let lamp_light = lamp.colour * LAMP_GAIN;
+    let lamp_luma = dot(lamp_light, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let lamp_share = lamp_luma / max(lamp_luma + dot(max(streaks.colour.rgb, vec3<f32>(0.0)), vec3<f32>(0.2126, 0.7152, 0.0722)), 1.0e-5);
     let sun = clamp(streaks.sun.w, 0.0, 1.0);
     let toward = max(dot(view, streaks.sun.xyz), 0.0);
-    let side = clamp(4.0 * (dot(across, streaks.sun.xyz) * sun + 0.6 * (streak_unit(life + 6u) - 0.5)), -1.0, 1.0);
+    let lean = mix(dot(across, streaks.sun.xyz) * sun, dot(across, lamp.toward), lamp_share);
+    let side = clamp(4.0 * (lean + 0.6 * (streak_unit(life + 6u) - 0.5)), -1.0, 1.0);
     let glint = mix(0.45, 1.0, streak_unit(life + 7u)) * (1.0 + sun * toward * toward * toward);
     out.shape = vec4<f32>(half_widths, clamp(alpha, 0.0, 1.0), side, clamp((width / pixel - 1.5) / 2.5, 0.0, 1.0));
-    out.light = vec4<f32>(streaks.colour.rgb, glint);
+    out.light = vec4<f32>(streaks.colour.rgb + lamp_light, glint);
     out.own = vec4<f32>(3.0 * streak_unit(life + 8u), streak_unit(life + 9u), fog, 0.0);
     return out;
 }
