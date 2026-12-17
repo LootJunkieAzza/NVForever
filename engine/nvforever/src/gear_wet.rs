@@ -395,6 +395,9 @@ struct Track {
     told: Option<(Option<u32>, [i32; 4])>,
     off_told: Option<&'static str>,
     started: bool,
+    /// The game clock last frame (its source, hours): a wait or a sleep dries or soaks the gear in
+    /// one step, as the ground (rain_wet.rs `skipped_secs`).
+    clock: Option<(Option<u64>, f64)>,
 }
 
 /// Each frame: the rain reaching the player into every store, on the virtual clock (a pause holds
@@ -432,9 +435,16 @@ fn integrate(
             gear.clear();
         }
         out.set_if_neq(NvfGear::default());
+        track.clock = None;
         return;
     }
     track.off_told = None;
+    let skipped = sky.as_deref().map_or(0.0, |s| {
+        let now = (s.clock_source(), s.clock_hours());
+        let secs = crate::rain_wet::skipped_secs(track.clock, now, time.delta_secs());
+        track.clock = Some(now);
+        secs
+    });
     let place = phys.as_deref().map(|p| Place { outdoors: matches!(p.space, Space::Exterior), worldspace: p.worldspace, travel: p.travel_serial });
     if place.is_some_and(|p| track.place.moved(p)) {
         info!("gear wet: reset (another world or a travel)");
@@ -456,7 +466,7 @@ fn integrate(
         _ => None,
     });
     let held = if control.as_deref().is_some_and(|c| c.weapon_out) { combat.as_deref().and_then(Combat::player_weapon).map(|f| f.0).or(shown) } else { None };
-    gear.step(held, weather, time.delta_secs());
+    gear.step(held, weather, time.delta_secs() + skipped);
     let next = gear.published(shown, aid);
     out.set_if_neq(next);
     let tenths = next.wet.to_array().map(|v| (v * 10.0).round() as i32);
