@@ -2810,6 +2810,16 @@ pub struct Under {
     bounds: Vec<(u32, f32)>,
 }
 
+impl Under {
+    /// [design] A second picker (e.g. for owned mod models) may only select
+    /// geometry in front of this choice or the first blocking collision.
+    pub fn pick_limit(&self, reach: f32) -> f32 {
+        self.choice.as_ref().map(|p| p.distance)
+            .or_else(|| self.hits.first().map(|h| h.1))
+            .unwrap_or(reach)
+    }
+}
+
 /// The reference a ray from `o` along `d` (Bevy space) picks within `reach` game units:
 /// the first collision hit, else the render bounds it enters, as the console's click and
 /// the crosshair pick. With `place` (a seamless door holds a second place live,

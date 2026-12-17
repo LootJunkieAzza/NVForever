@@ -64,6 +64,11 @@ pub fn to_ai_directive(
 #[derive(Component)]
 pub struct CodemodContentVisual;
 
+/// [design] Link a replacement back to its reference without adding a
+/// second RefVisual to the gameplay registries.
+#[derive(Component)]
+pub(crate) struct SwappedModel(pub u32);
+
 #[derive(Resource, Default)]
 pub struct CodemodContentState {
     last_epoch: u64,
@@ -173,6 +178,7 @@ pub fn drive_codemod_content(
     sim: Option<Res<SimState>>,
     mut residents: Option<ResMut<crate::residents::Residents>>,
     mut state: ResMut<CodemodContentState>,
+    mut roots: Query<&mut Transform, With<CodemodContentVisual>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
@@ -206,7 +212,10 @@ pub fn drive_codemod_content(
             .runtime_entities
             .keys()
             .copied()
-            .filter(|id| wanted.get(id) != state.runtime_entities.get(id).map(|(v, _)| v))
+            .filter(|id| {
+                let old = &state.runtime_entities[id].0;
+                wanted.get(id).is_none_or(|v| v.mod_id != old.mod_id || v.model_asset != old.model_asset)
+            })
             .collect();
         for ref_id in retired {
             if let Some((_, entity)) = state.runtime_entities.remove(&ref_id) {
@@ -215,9 +224,6 @@ pub fn drive_codemod_content(
         }
         // Spawn new runtime visuals upright (`space::view_rotation`).
         for (ref_id, entry) in wanted {
-            if state.runtime_entities.contains_key(&ref_id) {
-                continue;
-            }
             let pos = space::to_bevy(entry.position);
             let game_rot = Quat::from_euler(
                 EulerRot::ZYX,
@@ -231,6 +237,16 @@ pub fn drive_codemod_content(
                 rotation: rot,
                 scale: Vec3::splat(entry.scale),
             };
+            // A transform-only change must not reload a model on every drag frame.
+            if let Some((old, root)) = state.runtime_entities.get_mut(&ref_id) {
+                if *old != entry {
+                    if let Ok(mut current) = roots.get_mut(*root) {
+                        *current = transform;
+                    }
+                    *old = entry;
+                }
+                continue;
+            }
             let entity = spawn_model_entity(
                 &mut commands,
                 &mut meshes,
@@ -261,13 +277,22 @@ pub fn drive_codemod_content(
     // Restore any refs whose base form no longer has an active model swap, whose swap changed,
     // or whose original `RefVisual` entities have all been despawned (e.g. cell unload).
     let mut to_restore = Vec::new();
-    for (&ref_id, (active_swap, _, originals)) in &state.swapped_refs {
+    for (&ref_id, (active_swap, root, originals)) in &state.swapped_refs {
         let all_unloaded = originals.iter().all(|e| ref_visuals.get(*e).is_err());
         let current_swap = sim
             .base_of(ref_id)
             .and_then(|b| swaps.get(&b.0));
         if all_unloaded || current_swap != Some(active_swap) {
             to_restore.push(ref_id);
+        } else if let Some(gt) = originals.iter().find_map(|e| ref_visuals.get(*e).ok().map(|(_, _, gt, _)| *gt)) {
+            if let Ok(mut t) = roots.get_mut(*root) {
+                let (scale, rot, translation) = safe_decompose_transform(&gt);
+                let rotation = rot * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+                let next = Transform { translation, rotation, scale };
+                if *t != next {
+                    *t = next;
+                }
+            }
         }
     }
     for ref_id in to_restore {
@@ -333,6 +358,7 @@ pub fn drive_codemod_content(
             transform,
             None,
         );
+        commands.entity(glb_entity).insert(SwappedModel(ref_id));
         state.swapped_refs.insert(ref_id, (swap, glb_entity, originals));
     }
 }

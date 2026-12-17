@@ -53,6 +53,16 @@ pub struct CodemodVehiclesRenderState {
     next_ref_seq: u32,
 }
 
+impl CodemodVehiclesRenderState {
+    pub(crate) fn editor_collider(&self, id: u32) -> Option<HandleToken> {
+        self.vehicles.iter().find_map(|(&token, v)| (v.ref_id == id).then_some(token))
+    }
+
+    pub(crate) fn editor_token(&self, root: Entity) -> Option<HandleToken> {
+        self.vehicles.iter().find_map(|(&token, v)| (v.root == root).then_some(token))
+    }
+}
+
 fn view_rotation(q: [f32; 4]) -> Quat {
     let raw = Quat::from_xyzw(q[0], q[1], q[2], q[3]);
     let game_q = if raw.length_squared() > 1e-8 {

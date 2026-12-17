@@ -671,6 +671,64 @@ impl Phase2cBridge {
             .clone()
     }
 
+    /// [design] Use the same world swap, resident teleport notification and
+    /// transform invalidation as scripted moves. The caller emits RefRepose.
+    pub fn editor_move_ref(
+        script: &mut crate::script::ScriptState, sim: &mut crate::sim::SimState,
+        id: u32, pos: [f32; 3], rot: [f32; 3], scale: f32,
+    ) -> Result<(), String> {
+        let fid = FormId(id);
+        if fid == FormId::PLAYER_REF || !sim.present(id) || sim.base_of(id).is_none()
+            || !pos.iter().chain(&rot).all(|v| v.is_finite()) || !(0.05..=50.).contains(&scale)
+        {
+            return Err("Invalid editor target or pose".into());
+        }
+        let old_scale = sim.ref_scale(id);
+        let rt = script.rt.as_mut().ok_or("Script runtime unavailable")?;
+        crate::script::with_world(rt, sim, |rt| {
+            let state = rt.game.world.get(fid).map_err(|e| e.to_string())?;
+            state.rot = rot;
+            if scale != old_scale {
+                state.scale = Some(scale);
+            }
+            rt.game.set_ref_position_by_script(fid, pos)
+        })
+    }
+
+    /// [design] Save bindings may outlive a mod. Only list active definitions.
+    pub fn editor_form(&self, id: u32) -> Option<(String, String)> {
+        let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let f = st.runtime_forms.get(&id)?;
+        Some((f.owner.mod_id.to_string(), f.spec.key().to_owned()))
+    }
+
+    pub fn editor_forms(&self) -> Vec<(u32, String, String, String)> {
+        let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.runtime_forms.iter().filter_map(|(&id, f)| {
+            if matches!(f.spec, RuntimeFormSpec::Perk(_) | RuntimeFormSpec::Faction(_)) {
+                return None;
+            }
+            Some((id, f.owner.mod_id.to_string(), f.spec.key().to_owned(), f.spec.name().to_owned()))
+        }).collect()
+    }
+
+    /// [design] Keep an owned model and its spawn record in step with a moved world ref.
+    pub fn editor_repose(&self, id: u32, pos: [f32; 3], rot: [f32; 3], scale: f32) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(alias) = st.world_to_bridge.get(&id).copied() else { return };
+        if let Some(rec) = st.spawned_refs.get_mut(&alias) {
+            rec.spec.position = pos;
+            rec.spec.rotation = rot;
+            rec.spec.scale = scale;
+        }
+        if let Some(v) = st.runtime_visuals.get_mut(&id) {
+            v.position = pos;
+            v.rotation = rot;
+            v.scale = scale;
+            st.visual_epoch = st.visual_epoch.wrapping_add(1);
+        }
+    }
+
     /// Snapshot of active runtime world-object `.glb`/`procedural:*` visuals (`ref_id -> ModelVisualEntry`).
     pub fn runtime_visuals_snapshot(&self) -> BTreeMap<u32, ModelVisualEntry> {
         self.state
@@ -2451,6 +2509,46 @@ mod tests {
             InstanceGeneration(generation),
             TierKind::Gameplay,
         )
+    }
+
+    #[test]
+    fn editor_moves_live_reference_and_preserves_player_and_invalid_inputs() {
+        use crate::sim::test_world::{item_base, placed, sim};
+        let mut sim = sim(vec![item_base(100)], vec![placed(200, 100)]);
+        let mut script = crate::script::ScriptState::over_no_plugins();
+        let pos = [8., -4., 50.];
+        let rot = [0., 1., 0.5];
+        Phase2cBridge::editor_move_ref(&mut script, &mut sim, 200, pos, rot, 2.).unwrap();
+        assert_eq!(sim.moved_pose(200), Some((pos, rot)));
+        assert_eq!(sim.ref_scale(200), 2.);
+        assert!(script.rt.as_ref().unwrap().game.turned.contains(&FormId(200)));
+        for id in [FormId::PLAYER_REF.0, 201] {
+            assert!(Phase2cBridge::editor_move_ref(&mut script, &mut sim, id, pos, rot, 1.).is_err());
+        }
+        assert!(Phase2cBridge::editor_move_ref(&mut script, &mut sim, 200, [f32::NAN; 3], rot, 1.).is_err());
+        assert_eq!(sim.moved_pose(200), Some((pos, rot)));
+        assert_eq!(sim.ref_scale(200), 2.);
+    }
+
+    #[test]
+    fn editor_updates_only_mapped_runtime_visual_and_invalidates_snapshot() {
+        let bridge = Phase2cBridge::default();
+        let id = 0xff00_0001;
+        {
+            let mut st = bridge.state.lock().unwrap();
+            st.world_to_bridge.insert(id, 0xff80_0001);
+            st.runtime_visuals.insert(id, ModelVisualEntry {
+                mod_id: "test".into(), model_asset: "procedural:sphere".into(),
+                position: [0.; 3], rotation: [0.; 3], scale: 1.,
+            });
+        }
+        let epoch = bridge.visual_epoch();
+        bridge.editor_repose(id + 1, [2.; 3], [1.; 3], 3.);
+        assert_eq!(bridge.visual_epoch(), epoch);
+        bridge.editor_repose(id, [2.; 3], [1.; 3], 3.);
+        assert_ne!(bridge.visual_epoch(), epoch);
+        let visual = bridge.runtime_visuals_snapshot().remove(&id).unwrap();
+        assert_eq!((visual.position, visual.rotation, visual.scale), ([2.; 3], [1.; 3], 3.));
     }
 
     #[test]

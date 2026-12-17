@@ -173,10 +173,39 @@ and the [Render FX design](../design/code-mods-0.3.md) for the budgets and
   topological hot-reload, and the sandboxed Luau REPL.
 - With developer mode enabled, use `--codemod-dev-open`
   (`NVF_CODEMOD_DEV_OPEN=1`) and `NVF_CODEMOD_DEV_GIZMOS=all` for automated captures.
-- Press **`F8`** in-game to toggle the 5-tab `Code Mod DevTools` panel
-  (`Profiler`, `Registries`, `REPL`, `Gizmos`, `Logs`). Any control
+- Press **`F8`** in-game to toggle the `Code Mod DevTools` panel
+  (`Profiler`, `Registries`, `REPL`, `Gizmos`, `Edit Mode`, `Logs`). Any control
   bound to `F8` in Controls takes precedence.
 - Pressing `Escape` closes DevTools before opening the Pause menu.
+
+#### Live world editor [design]
+
+Start in the interior or exterior you want to edit. Use a disposable single-player
+test save with the console plugin editor closed.
+Select **Edit Mode → Live world editor**. Moving a reference changes the
+running world and can affect saves. Closing the panel returns the camera to
+the player and leaves edits in place. Travel and loading end the editing session.
+
+- Move the pointer off the panel. Fly with WASD, look by dragging the right
+  mouse button, descend or climb with Q/E, and hold Shift for fast travel.
+  On a single controller use the two sticks and LB/RB.
+- Click a visible model to select it. Hold the left mouse button to carry
+  it and scroll to move it nearer or farther. On a controller hold A to
+  grab at screen center and use the vertical D-pad to change reach.
+- Nudge along game X, Y or Z, enter positions or angles in degrees, or
+  change reference scale. **Restore pose** returns to the pose at selection.
+  The simulation keeps running. AI, scripts and gravity can move things again.
+  Occupied and jointed vehicles cannot be repositioned independently.
+  For loose items, collision can remain at the original scale.
+- Search **Game assets** by name, editor ID, type or hexadecimal ID.
+  **Code Mods** lists registered content and vehicles. Refresh after a reload.
+  Placement uses the owning Luau mod's permissions and quotas. Select the new
+  model in the scene to adjust it. Raw files without definitions are not listed.
+- Copy the selected placement or the latest edits for up to 1,024 objects
+  as Luau before leaving the area. These calls spawn copies in the active
+  scene. They use this load order's form IDs and the defining mods' vehicle
+  keys. Adapt IDs and split calls by owner before using them in another mod.
+  This tool does not write plugins, create cells or modify source files.
 
 ### 8. Off-screen world simulation & spatial reverb (`world-sim`, `world.sim`)
 - Step off-screen A-Life agents along waypoint routes with `register-sim-agent`
