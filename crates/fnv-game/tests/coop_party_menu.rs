@@ -83,6 +83,7 @@ fn plugin_bytes() -> Vec<u8> {
     );
     // A box with no choices (OK only), shown after button 2.
     let done = record(b"MESG", 0, DONE_MSG, &[sub(b"EDID", z("TestRadioDoneMsg")), sub(b"DESC", z("Smashed.")), sub(b"DNAM", u32s(&[1]))]);
+    let trap_msg = record(b"MESG", 0, TRAP_MSG, &[sub(b"EDID", z("TestTrapMsg")), sub(b"DESC", z("(Repair %.0f or higher required)")), sub(b"DNAM", u32s(&[1]))]);
     let misc = record(b"MISC", 0, SCRAP, &[sub(b"EDID", z("TestScrap"))]);
     // The player's base: the player's inventory (`World::inventory`).
     let npc = record(b"NPC_", 0, 0x7, &[sub(b"EDID", z("Player"))]);
