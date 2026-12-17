@@ -13,7 +13,9 @@
 //   reflects). The material is the thin surface buffer's roughness and specular weight where the
 //   view has it, else a bounded guess from the picture;
 // - shallow puddles on nearly flat ground that is the topmost surface under open sky
-//   (nvforever::rain_puddle), with rings struck by the falling rain.
+//   (nvforever::rain_puddle); their water moves with the rain falling there and the wind, and
+//   reflects what a short trace of the picture finds, else the view's cube, else the sky's
+//   colour (nvforever::rain_optics).
 // Left alone: the sky (no depth), the first-person arms and weapon (their squeezed depth),
 // silhouettes, emissive or very bright pixels, what lies under the water (the water is drawn
 // after and replaces it) and what the fog hides. Entry `rain_wet`. An engineering choice of
@@ -23,7 +25,8 @@ import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;
 import nvf_assets::surface_buffer::{nvf_surface_mark, nvf_surface_weight};
 import nvforever::rain_cover::{nvf_rain_known, nvf_rain_open, nvf_rain_open_coarse, nvf_rain_top};
-import nvforever::rain_puddle::{wet_hash, wet_cell_hash, wet_unit, wet_noise, wet_puddle};
+import nvforever::rain_puddle::{wet_noise, wet_puddle};
+import nvforever::rain_optics::{NvfPuddleView, nvf_puddle_footprint, nvf_puddle_slope, nvf_puddle_reflect, NVF_PUDDLE_REFLECT_WORTH, NVF_PUDDLE_ROUGH};
 
 struct Wet {
     // xyz: the camera's right in the world; w: the projection's x scale.
@@ -41,8 +44,8 @@ struct Wet {
     // x: the surface film 0..1; y: the standing water 0..1; z: the rain falling now 0..1; w: the
     // storm 0..1.
     wet: vec4<f32>,
-    // xy: the rain's slant (world x, z units across per unit of fall); z: seconds, wrapped at a
-    // whole number of ripple periods; w: 1 to draw.
+    // xy: the rain's slant (world x, z units across per unit of fall); z: seconds within
+    // rain_wet.rs CLOCK_WRAP; w: 1 to draw.
     air: vec4<f32>,
     // The game's fog: near, far, power, strength.
     fog: vec4<f32>,
@@ -55,9 +58,16 @@ struct Wet {
     // The ground's map (rain_ground.rs): xy the middle of its ring (world x, z); z 1 when it
     // holds anything; w unused.
     ground: vec4<f32>,
-    // x: the test view (0 none, 1 material class, 2 film, 3 water); y: 1 when the thin surface
-    // buffer is bound; zw: unused.
+    // x: the test view (0 none, 1 material class, 2 film, 3 water, 4 reflection); y: 1 when the
+    // thin surface buffer is bound; zw: unused.
     look: vec4<f32>,
+    // The wind for the water's ripples (rain_optics.rs `puddle_wind`).
+    wind: vec4<f32>,
+    // The view's reflection cube (nvforever::rain_optics `NvfPuddleView`): x what a texel is in
+    // the picture (0 without a valid cube), y its smallest mip, z the trust in it; and its
+    // rotation.
+    env: vec4<f32>,
+    env_rotation: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> wet: Wet;
@@ -75,6 +85,10 @@ struct Wet {
 // data) where the view has none; read only while `look.y` says it is bound.
 @group(0) @binding(6) var surface_0: texture_2d<f32>;
 @group(0) @binding(7) var surface_1: texture_2d<f32>;
+// The view's reflection cube with the sampler the forward shading reads it with, or a fallback
+// cube; read only while `env.x` says it is valid.
+@group(0) @binding(8) var cube: texture_cube<f32>;
+@group(0) @binding(9) var cube_sampler: sampler;
 
 const DISPLAY_GAMMA: f32 = 2.2;
 // The power of a mix's weight that stands in for it in display values (rain_haze.wesl).
@@ -133,19 +147,6 @@ const RECEIVER_SINK: f32 = 40.0;
 // A puddle's floor's albedo factor (soaked) and its reflection's cap: never a mirror [design].
 const PUDDLE_FLOOR: f32 = 0.55;
 const PUDDLE_REFLECT_MOST: f32 = 0.5;
-// Rain rings: two offset lattices of cells (units), one drop a cell and period (seconds) where
-// the rain falls (RIPPLE_SHARE of the cells at full rain), a ring growing to RIPPLE_RADIUS (within
-// its cell), its width and height, near the camera only [design].
-const RIPPLE_LAYERS: u32 = 2u;
-const RIPPLE_CELL: f32 = 40.0;
-const RIPPLE_PERIOD: f32 = 0.8;
-// The clock's wrap in periods (rain_wet.rs CLOCK_WRAP): the strikes are numbered within it.
-const RIPPLE_WRAP: i32 = 1280;
-const RIPPLE_SHARE: f32 = 0.7;
-const RIPPLE_RADIUS: f32 = 9.0;
-const RIPPLE_WIDTH: f32 = 1.6;
-const RIPPLE_HEIGHT: f32 = 0.6;
-const RIPPLE_FAR: f32 = 600.0;
 // The ground's map (rain_ground.rs): a cell's side (units) and the ring's side (cells); the rim,
 // in cells from the ring's middle, over which it gives way to the weather-wide stores (the last
 // cell a bilinear read may touch lies inside it); how far a receiver may lie from the cover
@@ -194,6 +195,14 @@ const GUESS_SAT_TO: f32 = 0.35;
 const GUESS_SHINE_FROM: f32 = 1.2;
 const GUESS_SHINE_TO: f32 = 2.5;
 const GUESS_SHINE_CUT: f32 = 0.6;
+// Surface classes the cover grid may hold for its top surface (from what its paths hit). Where
+// the surface buffer has no material, a class stands for it [design]: soil fully porous, a hard
+// surface (stone, concrete, asphalt) CLASS_HARD_POROSITY, metal none.
+const WET_CLASS_UNKNOWN: u32 = 0u;
+const WET_CLASS_SOIL: u32 = 1u;
+const WET_CLASS_HARD: u32 = 2u;
+const WET_CLASS_METAL: u32 = 3u;
+const CLASS_HARD_POROSITY: f32 = 0.6;
 
 // What the pass knows of a surface's material.
 struct WetMaterial {
@@ -203,7 +212,7 @@ struct WetMaterial {
     rough: f32,
     // 0..1: metal.
     metal: f32,
-    // 1 from the surface buffer, 0 a guess from the picture.
+    // 1 from the surface buffer, 0.5 from the cover grid's class, 0 a guess from the picture.
     known: f32,
 }
 
@@ -409,10 +418,31 @@ fn wet_guess(surf: vec3<f32>, rel: f32) -> WetMaterial {
     return WetMaterial(porosity, -1.0, 0.0, 0.0);
 }
 
-// The surface's material at `pixel`: the thin surface buffer's roughness and specular weight
-// where it holds data there (an authored material, while the view has the buffer), else the
-// guess. `cos_v`: the face's cosine to the eye.
-fn wet_material(pixel: vec2<i32>, surf: vec3<f32>, rel: f32, cos_v: f32) -> WetMaterial {
+// The surface class the cover grid holds at `world`, for a place on the grid's top surface there
+// (within LAYER_NEAR of `nvf_rain_top`); WET_CLASS_UNKNOWN elsewhere. The grid's texel carries
+// no class yet: this is the one place to read it once it does.
+fn wet_cover_class(world: vec3<f32>) -> u32 {
+    return WET_CLASS_UNKNOWN;
+}
+
+// The material the surface class `surface_class` stands for; `otherwise` for an unknown class.
+fn wet_class_material(surface_class: u32, otherwise: WetMaterial) -> WetMaterial {
+    if surface_class == WET_CLASS_SOIL {
+        return WetMaterial(1.0, -1.0, 0.0, 0.5);
+    }
+    if surface_class == WET_CLASS_HARD {
+        return WetMaterial(CLASS_HARD_POROSITY, -1.0, 0.0, 0.5);
+    }
+    if surface_class == WET_CLASS_METAL {
+        return WetMaterial(0.0, -1.0, 1.0, 0.5);
+    }
+    return otherwise;
+}
+
+// The surface's material at `pixel` (`world`): the thin surface buffer's roughness and specular
+// weight where it holds data there (an authored material, while the view has the buffer), else
+// the cover grid's class, else the guess. `cos_v`: the face's cosine to the eye.
+fn wet_material(pixel: vec2<i32>, world: vec3<f32>, surf: vec3<f32>, rel: f32, cos_v: f32) -> WetMaterial {
     if wet.look.y > 0.5 {
         let t0 = textureLoad(surface_0, pixel, 0);
         if nvf_surface_mark(t0) != 0u {
@@ -425,72 +455,102 @@ fn wet_material(pixel: vec2<i32>, surf: vec3<f32>, rel: f32, cos_v: f32) -> WetM
             return WetMaterial(porosity, rough, metal, 1.0);
         }
     }
-    return wet_guess(surf, rel);
+    return wet_class_material(wet_cover_class(world), wet_guess(surf, rel));
 }
 
-// The slope (d height / d x, d height / d z) of the rain's rings on standing water at `xz`.
-fn wet_ripples(xz: vec2<f32>, rain: f32) -> vec2<f32> {
-    var slope = vec2<f32>(0.0);
-    for (var layer = 0u; layer < RIPPLE_LAYERS; layer++) {
-        let q = xz / RIPPLE_CELL + vec2<f32>(0.5, 0.35) * f32(layer);
-        let cell = vec2<i32>(floor(q));
-        // Each cell strikes once a period, at a phase of its own; each strike lands elsewhere.
-        let clock = max(wet.air.z, 0.0) / RIPPLE_PERIOD + wet_unit(wet_cell_hash(cell, 70u + layer));
-        let strike = floor(clock);
-        let age = clock - strike;
-        let h = wet_cell_hash(cell, bitcast<u32>(i32(strike) % RIPPLE_WRAP) * 4u + layer);
-        if wet_unit(h) >= clamp(rain, 0.0, 1.0) * RIPPLE_SHARE {
-            continue;
-        }
-        let at = vec2<f32>(cell) + 0.25 + 0.5 * vec2<f32>(wet_unit(wet_hash(h)), wet_unit(wet_hash(h ^ 2654435769u)));
-        let d = (q - at) * RIPPLE_CELL;
-        let r = length(d);
-        if r < 1.0e-3 {
-            continue;
-        }
-        let x = (r - age * RIPPLE_RADIUS) / RIPPLE_WIDTH;
-        let fade = (1.0 - age) * (1.0 - age);
-        // The ring is a crest exp(-x^2) moving out; its slope along the radius.
-        slope += d / r * (-2.0 * x * exp(-x * x) / RIPPLE_WIDTH) * fade;
+// The pass's camera and reflection cube as nvforever::rain_optics takes them.
+fn wet_puddle_view() -> NvfPuddleView {
+    return NvfPuddleView(wet.view_x, wet.view_y, wet.view_z, wet.viewport, wet.shift, wet.env, wet.env_rotation);
+}
+
+// The rain reaching standing water at `world` 0..1: the falling rain times the exposure already
+// read where the weather-wide stores stand for the place; where the ground's map stands for it
+// (no exposure read), one path up the rain's slant, none where the grid does not know. So the
+// water never rings under a roof.
+fn wet_rain_here(world: vec3<f32>, exposure: f32, mapped: f32) -> f32 {
+    let rain = clamp(wet.wet.z, 0.0, 1.0);
+    if rain <= 0.0 {
+        return 0.0;
     }
-    return slope * RIPPLE_HEIGHT;
-}
-
-// World units one pixel spans `dist` from the camera (for a filtered water pattern).
-fn wet_footprint(dist: f32) -> f32 {
-    return 2.0 * dist / max(wet.viewport.w * wet.view_y.w, 1.0);
-}
-
-// The puddle water's slope along world x and z at `world`, `dist` from the camera. The one place
-// the water's pattern is chosen: nvforever::rain_optics `nvf_puddle_slope(world.xz,
-// wet_footprint(dist), rain, wet.air.z, wind)` replaces the rings here.
-fn wet_water_slope(world: vec3<f32>, dist: f32) -> vec2<f32> {
-    let near = 1.0 - smoothstep(RIPPLE_FAR * 0.5, RIPPLE_FAR, dist);
-    if near <= 0.0 || wet.wet.z <= 0.0 {
-        return vec2<f32>(0.0);
+    var open = exposure;
+    if mapped >= 0.999 {
+        let at = world + vec3<f32>(0.0, COVER_LIFT_UP, 0.0);
+        open = 0.0;
+        if nvf_rain_known(cover, at) >= 0.5 {
+            open = nvf_rain_open_coarse(cover, at, wet.air.xy);
+        }
     }
-    return wet_ripples(world.xz, wet.wet.z) * near;
+    return rain * clamp(open, 0.0, 1.0);
 }
 
-// What a puddle's water reflects at `world` with the water's normal `np`, towards the eye
-// `to_eye` (linear radiance): `sky`, the sky's colour. The one place the reflection is chosen:
-// nvforever::rain_optics `nvf_puddle_reflect(...)` gives a reflection and its confidence a, and
-// this returns mix(sky, r.rgb, r.a).
-fn wet_water_reflection(world: vec3<f32>, np: vec3<f32>, to_eye: vec3<f32>, sky: vec3<f32>) -> vec3<f32> {
-    return sky;
+// The puddle water's slope along world x and z at `world`, `dist` from the camera seen at cosine
+// `cos_v`, `rain` falling there (`wet_rain_here`): the rain's rings and the wind's ripples, each
+// fading where a pixel covers too much of it. The one place the water's pattern is chosen.
+fn wet_water_slope(world: vec3<f32>, dist: f32, cos_v: f32, rain: f32) -> vec2<f32> {
+    let footprint = nvf_puddle_footprint(dist, cos_v, wet.view_y.w, wet.viewport.w);
+    return nvf_puddle_slope(world.xz, footprint, rain, wet.air.z, wet.wind);
 }
 
-// The test views' colours (rain_wet.rs `NVF_RAIN_WET`), over a grey of the picture.
-fn wet_view(colour: vec3<f32>, kind: WetMaterial, keep: f32, film: vec3<f32>, water: vec3<f32>) -> vec3<f32> {
-    var v = vec3<f32>(0.0);
+// The water's normal (its ground nearly level).
+fn wet_water_normal(world: vec3<f32>, dist: f32, cos_v: f32, rain: f32) -> vec3<f32> {
+    let slope = wet_water_slope(world, dist, cos_v, rain);
+    return normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
+}
+
+// The trace of the water's reflection (nvforever::rain_optics `nvf_puddle_reflect`) at `at` (an
+// offset from the camera), the water's normal `np`, the ground's `n`, as `view` has the cube:
+// rgb linear, in the picture's units; a the confidence.
+fn wet_trace(at: vec3<f32>, np: vec3<f32>, n: vec3<f32>, view: NvfPuddleView) -> vec4<f32> {
+    return nvf_puddle_reflect(depth, scene, cube, cube_sampler, view, at, np, n, NVF_PUDDLE_ROUGH);
+}
+
+// What a puddle's water reflects (linear, the picture's units, as `sky` is): what the trace finds,
+// else the view's cube, by their confidence over `sky`, the sky's colour. Traced only where
+// `worth` (the puddle's weight times its reflect share) reaches NVF_PUDDLE_REFLECT_WORTH. The
+// lightning flash is in `sky`, so it shows by 1 - a; the traced picture holds it as lit; the cube
+// lacks it. Mixed in linear light, before the caller turns it into the fog's blend space.
+fn wet_water_reflection(at: vec3<f32>, np: vec3<f32>, n: vec3<f32>, sky: vec3<f32>, worth: f32) -> vec3<f32> {
+    if worth < NVF_PUDDLE_REFLECT_WORTH {
+        return sky;
+    }
+    let r = wet_trace(at, np, n, wet_puddle_view());
+    return mix(sky, r.rgb, clamp(r.a, 0.0, 1.0));
+}
+
+// The reflection view: r the sky colour's share, g the trace's, b the cube's (as
+// `wet_water_reflection` mixes them).
+fn wet_reflect_view(at: vec3<f32>, np: vec3<f32>, n: vec3<f32>, worth: f32) -> vec3<f32> {
+    if worth < NVF_PUDDLE_REFLECT_WORTH {
+        return vec3<f32>(1.0, 0.0, 0.0);
+    }
+    // The trace alone (no cube), then the cube's share of what it leaves.
+    var bare = wet_puddle_view();
+    bare.env.x = 0.0;
+    let traced = clamp(wet_trace(at, np, n, bare).a, 0.0, 1.0);
+    let env = select(0.0, clamp(wet.env.z, 0.0, 1.0), wet.env.x > 0.0) * (1.0 - traced);
+    return vec3<f32>(1.0 - traced - env, traced, env);
+}
+
+// The test views' colours (rain_wet.rs `NVF_RAIN_WET`), over a grey of the picture. `reflected`:
+// the reflection view's colour, w 1 where a puddle stands.
+fn wet_view(colour: vec3<f32>, kind: WetMaterial, keep: f32, film: vec3<f32>, water: vec3<f32>, reflected: vec4<f32>) -> vec3<f32> {
+    let grey = vec3<f32>(wet_luma(colour));
+    var v = grey;
     if wet.look.x < 1.5 {
-        // Material class: known metal magenta, known sealed cyan, known porous orange; a guess
-        // from grey-green (sealed) to yellow (porous); left alone (bright) white.
-        if kind.known > 0.5 {
+        // Material class: known metal magenta, known sealed cyan, known porous orange; the cover
+        // grid's class metal violet, hard grey-blue to soil brown; a guess from grey-green
+        // (sealed) to yellow (porous); left alone (bright) white.
+        if kind.known > 0.75 {
             if kind.metal > 0.5 {
                 v = vec3<f32>(1.0, 0.1, 0.9);
             } else {
                 v = mix(vec3<f32>(0.1, 0.7, 1.0), vec3<f32>(1.0, 0.45, 0.1), kind.porosity);
+            }
+        } else if kind.known > 0.25 {
+            if kind.metal > 0.5 {
+                v = vec3<f32>(0.6, 0.2, 1.0);
+            } else {
+                v = mix(vec3<f32>(0.5, 0.55, 0.7), vec3<f32>(0.6, 0.35, 0.15), kind.porosity);
             }
         } else {
             v = mix(vec3<f32>(0.35, 0.6, 0.35), vec3<f32>(1.0, 0.85, 0.2), kind.porosity);
@@ -498,10 +558,12 @@ fn wet_view(colour: vec3<f32>, kind: WetMaterial, keep: f32, film: vec3<f32>, wa
         v = mix(vec3<f32>(1.0), v, keep);
     } else if wet.look.x < 2.5 {
         v = film;
-    } else {
+    } else if wet.look.x < 3.5 {
         v = water;
+    } else if reflected.w > 0.5 {
+        v = reflected.rgb;
     }
-    return mix(vec3<f32>(wet_luma(colour)), v, 0.85);
+    return mix(grey, v, 0.85);
 }
 
 @fragment
@@ -580,13 +642,22 @@ fn rain_wet(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
     let to_eye = -c.xyz / max(dist, 1.0e-3);
     let cos_v = dot(n, to_eye);
-    let kind = wet_material(pixel, surf, rel, cos_v);
+    let kind = wet_material(pixel, world, surf, rel, cos_v);
+    // The puddle's weight on the picture.
+    let pool = clamp(puddle.x * keep, 0.0, 1.0);
     if viewing {
         // Film: r the film shown, g the map's share, b the weather-wide stores' share times their
-        // exposure. Water: r the level, g the puddle, b the map's share.
+        // exposure. Water: r the level, g the puddle, b the map's share. Reflection: where a
+        // puddle stands, the shares of the sky colour, the trace and the cube.
         let film_view = vec3<f32>(w_film, mapped, (1.0 - mapped) * exposure);
         let water_view = vec3<f32>(water_here, puddle.x, mapped);
-        return vec4<f32>(wet_view(colour, kind, keep, film_view, water_view), 1.0);
+        var reflect_view = vec4<f32>(0.0);
+        if wet.look.x > 3.5 && puddle.x > 0.0 {
+            let np = wet_water_normal(world, dist, cos_v, wet_rain_here(world, exposure, mapped));
+            let reflect_share = min(wet_fresnel(dot(np, to_eye), 0.0), PUDDLE_REFLECT_MOST);
+            reflect_view = vec4<f32>(wet_reflect_view(c.xyz, np, n, pool * reflect_share), 1.0);
+        }
+        return vec4<f32>(wet_view(colour, kind, keep, film_view, water_view, reflect_view), 1.0);
     }
     // Absorbent darkening: the pores fill by the film (and soaked about a puddle), by the
     // material's porosity; less on already dark pixels.
@@ -605,15 +676,15 @@ fn rain_wet(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let film_share = mix(SEALED_SHEEN, 1.0, kind.porosity) * mix(1.0, METAL_SHEEN, kind.metal);
     let sheen = min(wet_fresnel(cos_v, rough) * film_share, SHEEN_MOST) * w_film * keep;
     var out_w = mix(surf_w * k, sky_w, wet_weight_in_space(sheen));
-    if puddle.x > 0.0 {
-        let slope = wet_water_slope(world, dist);
-        let np = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
+    if pool > 0.0 {
+        let np = wet_water_normal(world, dist, cos_v, wet_rain_here(world, exposure, mapped));
         let reflect_share = min(wet_fresnel(dot(np, to_eye), 0.0), PUDDLE_REFLECT_MOST);
         let floor_w = surf_w * wet_factor_in_space(PUDDLE_FLOOR);
-        let mirror_w = wet_to_space(wet_water_reflection(world, np, to_eye, sky));
+        // Mixed in linear light, then into the fog's blend space.
+        let mirror_w = wet_to_space(wet_water_reflection(c.xyz, np, n, sky, pool * reflect_share));
         // The plain weight: still water is its reflection, not a veil over the ground.
         let pool_w = mix(floor_w, mirror_w, clamp(reflect_share, 0.0, 1.0));
-        out_w = mix(out_w, pool_w, clamp(puddle.x * keep, 0.0, 1.0));
+        out_w = mix(out_w, pool_w, pool);
     }
     // The fog back over it.
     let result = wet_from_space(mix(out_w, fog_w, fog));
