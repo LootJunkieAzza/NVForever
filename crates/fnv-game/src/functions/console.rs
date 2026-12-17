@@ -307,9 +307,9 @@ fn quest_targets(g: &mut Game, ctx: &ConsoleCtx) -> Vec<QuestTarget> {
 /// else the first door outdoors of the way through other interiors, #2458).
 fn door_into(g: &mut Game, cell: FormId, ignores_locks: bool) -> Option<(FormId, [f32; 3])> {
     let direct = g.doors_into(cell);
-    let refs = g.world.placed;
+    g.extra.refresh_index();
     let destroyed = g.destroyed_refs();
-    let graph = g.other.objective_doors.get_or_insert_with(|| crate::quest_targets::DoorGraph::build(refs));
+    let graph = g.other.objective_doors_for(&g.world);
     let door = crate::quest_targets::outdoor_marker_door(&g.world, &destroyed, graph, &direct, cell, ignores_locks)?;
     let d = g.world.placed.get(door)?;
     Some((d.cell?, d.pos))

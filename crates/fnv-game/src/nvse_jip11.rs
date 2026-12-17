@@ -32,7 +32,7 @@ pub struct Jip11State {
     /// SetActorUnarmedEffect's effects, by the actor base that supplies its effects.
     pub unarmed: BTreeMap<FormId, FormId>,
     /// RemoveNthEffect's removed entries, by magic item: record indices.
-    pub removed_effects: BTreeMap<FormId, BTreeSet<usize>>,
+    pub removed_effects: crate::ysi_filename::Tracked<BTreeMap<FormId, BTreeSet<usize>>>,
     /// Whether the last hit on each actor got through its DT (GetArmourPenetrated).
     pub penetrated: BTreeMap<FormId, bool>,
     /// SetBaseFactionRank's ranks, by (the base that supplies the factions, faction).

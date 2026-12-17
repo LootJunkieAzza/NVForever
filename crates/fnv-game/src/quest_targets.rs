@@ -51,16 +51,24 @@ impl Game<'_> {
                 let record = def.objectives.get(&objective).map(|d| d.targets.clone()).unwrap_or_default();
                 for (index, target) in self.objective_targets(quest, objective).into_iter().enumerate() {
                     let t = record.iter().find(|t| t.target == Some(target));
-                    let label = format!("QUST {quest} objective {objective} target {index}");
-                    let shown = t.is_none_or(|t| self.conditions_pass(&t.conditions, Some(target), None, &label));
+                    let shown = t.is_none_or(|t| {
+                        t.conditions.is_empty() || {
+                            let label = format!("QUST {quest} objective {objective} target {index}");
+                            self.conditions_pass(&t.conditions, Some(target), None, &label)
+                        }
+                    });
                     out.push(TargetCheck { quest, objective, index, target, ignores_locks: t.is_some_and(|t| t.ignores_locks), shown });
                 }
                 continue;
             }
             for (index, t) in def.objectives.get(&objective).into_iter().flat_map(|d| d.targets.iter().enumerate()) {
                 let Some(target) = t.target else { continue };
-                let label = format!("QUST {quest} objective {objective} target {index}");
-                let shown = self.conditions_pass(&t.conditions, Some(target), None, &label);
+                let shown = if t.conditions.is_empty() {
+                    true
+                } else {
+                    let label = format!("QUST {quest} objective {objective} target {index}");
+                    self.conditions_pass(&t.conditions, Some(target), None, &label)
+                };
                 out.push(TargetCheck { quest, objective, index, target, ignores_locks: t.ignores_locks, shown });
             }
         }
@@ -70,7 +78,21 @@ impl Game<'_> {
     /// The references marked destroyed (`SetDestroyed 1`, a destruction stage with the
     /// Destroy flag, a save's destroyed form): the doors among them are left out of a
     /// marker's way ([`door_there`]).
+    ///
+    /// Reads the lazy `ExtraIndex::destroyed` set (plus any dirty writes not yet refreshed)
+    /// instead of scanning `self.extra` linearly on every call [design].
     pub fn destroyed_refs(&self) -> HashSet<FormId> {
+        if self.extra.index.initialized {
+            let mut out: HashSet<FormId> = self.extra.index.destroyed.iter().copied().collect();
+            for &r in self.extra.dirty_refs() {
+                if self.extra.get(&r).is_some_and(|e| e.destroyed) {
+                    out.insert(r);
+                } else {
+                    out.remove(&r);
+                }
+            }
+            return out;
+        }
         self.extra.iter().filter(|(_, e)| e.destroyed).map(|(&r, _)| r).collect()
     }
 

@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use crate::extract::{self, first, global, has_flag, int, local_fid, num, text, Decoded, Issues};
-use crate::form::FormId;
+use crate::form::{FormId, FormMap, FormSet};
 use crate::inventory::Extra;
 use crate::settings::{unhex, Setting};
 
@@ -540,32 +540,58 @@ struct RuntimeFormOverlay {
     /// Reference-counted active runtime or layered-patched `BaseForm`s.
     /// Replacing or removing an entry drops only the overlay's `Arc`, so any
     /// caller holding a `FormRef`/`ItemRef`/`EntriesRef` stays memory-safe.
-    bases: HashMap<FormId, Arc<BaseForm>>,
-    sigs: HashMap<FormId, [u8; 4]>,
+    bases: FormMap<Arc<BaseForm>>,
+    sigs: FormMap<[u8; 4]>,
     edids: HashMap<String, FormId>,
     /// Additive leveled-item injections keyed by `(list_id -> [(handle_token, entry)])`.
-    leveled_injections: HashMap<FormId, Vec<(u64, LeveledEntry)>>,
+    leveled_injections: FormMap<Vec<(u64, LeveledEntry)>>,
 }
 
-#[derive(Default)]
+fn next_form_store_instance_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 pub struct FormStore {
     pub bases: BTreeMap<FormId, BaseForm>,
     /// Signature of the winning record of every global FormID.
-    pub sigs: HashMap<FormId, [u8; 4]>,
+    pub sigs: FormMap<[u8; 4]>,
     /// Lower-case Editor ID -> FormID, for the base forms and globals.
     pub edids: HashMap<String, FormId>,
     /// GLOB values as authored.
-    pub globals: HashMap<FormId, f32>,
+    pub globals: FormMap<f32>,
     /// GMST values by lower-case Editor ID.
     pub settings: HashMap<String, Setting>,
     /// The GMSTs' Editor IDs as the records spell them, by lower-case Editor ID.
     pub setting_names: HashMap<String, String>,
     /// Encounter zones (ECZN) by FormID.
-    pub zones: HashMap<FormId, ZoneDef>,
+    pub zones: FormMap<ZoneDef>,
     pub issues: Issues,
+    /// Process-unique monotonic ID of this `FormStore` instance [design].
+    instance_id: u64,
     /// Fast-path guard: `false` when no Code Mods 0.2 runtime forms/patches/injections exist.
     has_runtime_overlay: AtomicBool,
+    runtime_overlay_serial: std::sync::atomic::AtomicU64,
     runtime_overlay: RwLock<RuntimeFormOverlay>,
+}
+
+impl Default for FormStore {
+    fn default() -> Self {
+        Self {
+            bases: BTreeMap::new(),
+            sigs: FormMap::default(),
+            edids: HashMap::new(),
+            globals: FormMap::default(),
+            settings: HashMap::new(),
+            setting_names: HashMap::new(),
+            zones: FormMap::default(),
+            issues: Issues::default(),
+            instance_id: next_form_store_instance_id(),
+            has_runtime_overlay: AtomicBool::new(false),
+            runtime_overlay_serial: std::sync::atomic::AtomicU64::new(0),
+            runtime_overlay: RwLock::new(RuntimeFormOverlay::default()),
+        }
+    }
 }
 
 impl FormStore {
@@ -782,6 +808,18 @@ impl FormStore {
         self.sigs.get(&id).copied()
     }
 
+    /// Process-unique monotonic ID of this `FormStore` instance, so replacing
+    /// `World::forms` always invalidates caches even when overlay serials match [design].
+    #[inline]
+    pub fn instance_id(&self) -> u64 {
+        self.instance_id
+    }
+
+    /// Monotonic serial bumped whenever the runtime base/leveled overlay mutates.
+    pub fn runtime_overlay_serial(&self) -> u64 {
+        self.runtime_overlay_serial.load(Ordering::Acquire)
+    }
+
     /// Register or update a runtime-defined or layered-patched `BaseForm` in the overlay.
     pub fn upsert_runtime_base(&self, form: BaseForm) {
         let id = form.id;
@@ -796,6 +834,7 @@ impl FormStore {
             if let Some(e) = edid {
                 ov.edids.insert(e, id);
             }
+            self.runtime_overlay_serial.fetch_add(1, Ordering::Release);
             self.has_runtime_overlay.store(true, Ordering::Release);
         }
     }
@@ -810,6 +849,7 @@ impl FormStore {
             let active = !ov.bases.is_empty()
                 || !ov.sigs.is_empty()
                 || !ov.leveled_injections.is_empty();
+            self.runtime_overlay_serial.fetch_add(1, Ordering::Release);
             self.has_runtime_overlay.store(active, Ordering::Release);
         }
     }
@@ -821,6 +861,7 @@ impl FormStore {
                 .entry(list_id)
                 .or_default()
                 .push((token, entry));
+            self.runtime_overlay_serial.fetch_add(1, Ordering::Release);
             self.has_runtime_overlay.store(true, Ordering::Release);
         }
     }
@@ -835,6 +876,7 @@ impl FormStore {
             let active = !ov.bases.is_empty()
                 || !ov.sigs.is_empty()
                 || !ov.leveled_injections.is_empty();
+            self.runtime_overlay_serial.fetch_add(1, Ordering::Release);
             self.has_runtime_overlay.store(active, Ordering::Release);
         }
     }
@@ -876,8 +918,8 @@ pub fn disarmed_weapon(proj: FormId, weapons: &[FormId]) -> Option<FormId> {
 /// names 0x0000433C on MineFragProjectile and the C-4 weapon on the Hoover Dam charges
 /// [observed]), else [`disarmed_weapon`] of the weapons that fire it.
 fn link_projectiles(mut loaded: Vec<(FormId, Loaded, Issues)>) -> Vec<(FormId, Loaded, Issues)> {
-    let mut firing: HashMap<FormId, Vec<FormId>> = HashMap::new();
-    let mut weapons: std::collections::HashSet<FormId> = std::collections::HashSet::new();
+    let mut firing: FormMap<Vec<FormId>> = FormMap::default();
+    let mut weapons: FormSet = FormSet::default();
     for (id, l, _) in &loaded {
         if let Loaded::Base(b) = l {
             if let BaseData::Item(Item { kind: ItemKind::Weapon, projectile, .. }) = &b.data {

@@ -1932,6 +1932,7 @@ pub(crate) struct ExtraIndex {
     pub(crate) head_crippled: BTreeSet<FormId>,
     pub(crate) teammates: BTreeSet<FormId>,
     pub(crate) marked_for_delete: BTreeSet<FormId>,
+    pub(crate) destroyed: BTreeSet<FormId>,
     pub(crate) burning: BTreeSet<FormId>,
     /// The references whose `RefExtra::current_package` is set, by that package, so
     /// `Game::followers_of` (GetFollowers) visits only the actors on a Follow or Accompany
@@ -1942,14 +1943,32 @@ pub(crate) struct ExtraIndex {
     pub(crate) package_of: BTreeMap<FormId, FormId>,
 }
 
+fn next_extra_instance_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Runtime reference state. The map can be read directly, but every mutable
 /// access records the affected reference for the next indexed query. Snapshots
 /// store the underlying map and rebuild the transient indices after restore.
-#[derive(Default)]
 pub struct ExtraState {
     refs: BTreeMap<FormId, RefExtra>,
     pub(crate) index: ExtraIndex,
     dirty: BTreeSet<FormId>,
+    instance_id: u64,
+    destroyed_serial: u64,
+}
+
+impl Default for ExtraState {
+    fn default() -> Self {
+        Self {
+            refs: BTreeMap::new(),
+            index: ExtraIndex::default(),
+            dirty: BTreeSet::new(),
+            instance_id: next_extra_instance_id(),
+            destroyed_serial: 0,
+        }
+    }
 }
 
 impl std::ops::Deref for ExtraState {
@@ -1998,11 +2017,13 @@ impl ExtraState {
 
     pub(crate) fn iter_mut(&mut self) -> std::collections::btree_map::IterMut<'_, FormId, RefExtra> {
         self.index.initialized = false;
+        self.destroyed_serial += 1;
         self.refs.iter_mut()
     }
 
     pub(crate) fn values_mut(&mut self) -> std::collections::btree_map::ValuesMut<'_, FormId, RefExtra> {
         self.index.initialized = false;
+        self.destroyed_serial += 1;
         self.refs.values_mut()
     }
 
@@ -2011,23 +2032,42 @@ impl ExtraState {
         &self.dirty
     }
 
+    /// Unique monotonic ID of this `ExtraState` instance, so replacing `Game::extra`
+    /// always invalidates dependent caches even when `destroyed_serial` matches [design].
+    #[inline]
+    pub fn instance_id(&self) -> u64 {
+        self.instance_id
+    }
+
+    /// Refresh the secondary index and return the monotonic destroyed-set serial.
+    pub(crate) fn destroyed_serial_refreshed(&mut self) -> u64 {
+        self.refresh_index();
+        self.destroyed_serial
+    }
+
     pub(crate) fn refresh_index(&mut self) {
         if !self.index.initialized {
+            let prev_destroyed = std::mem::take(&mut self.index.destroyed);
             self.index = ExtraIndex { initialized: true, ..ExtraIndex::default() };
             for (&r, e) in &self.refs {
                 self.index.update(r, Some(e));
             }
+            if self.index.destroyed != prev_destroyed {
+                self.destroyed_serial += 1;
+            }
             self.dirty.clear();
         } else {
             for r in std::mem::take(&mut self.dirty) {
-                self.index.update(r, self.refs.get(&r));
+                if self.index.update(r, self.refs.get(&r)) {
+                    self.destroyed_serial += 1;
+                }
             }
         }
     }
 }
 
 impl ExtraIndex {
-    fn update(&mut self, r: FormId, e: Option<&RefExtra>) {
+    fn update(&mut self, r: FormId, e: Option<&RefExtra>) -> bool {
         fn set(index: &mut BTreeSet<FormId>, r: FormId, active: bool) {
             if active {
                 index.insert(r);
@@ -2036,6 +2076,8 @@ impl ExtraIndex {
             }
         }
 
+        let is_destroyed = e.is_some_and(|e| e.destroyed);
+        let destroyed_changed = self.destroyed.contains(&r) != is_destroyed;
         set(&mut self.package_ends, r, e.is_some_and(|e| e.package_ends.is_some()));
         set(&mut self.packaged, r, e.is_some_and(|e| e.current_package.is_some()));
         set(&mut self.knocked_out, r, e.is_some_and(|e| e.knocked_out.is_some()));
@@ -2043,6 +2085,7 @@ impl ExtraIndex {
         set(&mut self.head_crippled, r, e.is_some_and(|e| e.head_crippled));
         set(&mut self.teammates, r, r != FormId::PLAYER_REF && e.is_some_and(|e| e.teammate));
         set(&mut self.marked_for_delete, r, e.is_some_and(|e| e.marked_for_delete));
+        set(&mut self.destroyed, r, is_destroyed);
         set(&mut self.burning, r, e.is_some_and(|e| e.burning.is_some()));
         let package = e.and_then(|e| e.current_package);
         let filed = self.package_of.get(&r).copied();
@@ -2061,6 +2104,7 @@ impl ExtraIndex {
                 self.package_of.insert(r, new);
             }
         }
+        destroyed_changed
     }
 }
 
@@ -2146,7 +2190,7 @@ pub struct Game<'a> {
     /// them ([`Game::take_session`]), as the original keeps the edited form in memory
     /// until it quits [hypothesis: an MCM mod's item added under the main menu was in
     /// MCM's list on the first pause after a load, job mcm976e, menu-xml.md §10.1].
-    pub(crate) list_edits: std::collections::HashMap<FormId, Vec<FormId>>,
+    pub(crate) list_edits: crate::ysi_filename::Tracked<std::collections::HashMap<FormId, Vec<FormId>>>,
     /// xNVSE's queued delayed calls (`crate::delayed`); not saved [documented].
     pub(crate) delayed: Vec<crate::delayed::Delayed>,
     /// The input the extender's input functions read (task D6); the engine fills it.
@@ -2179,7 +2223,7 @@ pub struct Game<'a> {
     /// NX NVSE's variables on references (`crate::nvse_nx`), saved.
     pub(crate) nx: crate::nvse_nx::NxVars,
     /// TempCloneForm's clones and their originals (`crate::nvse_data`).
-    pub(crate) clones: std::collections::HashMap<FormId, FormId>,
+    pub(crate) clones: crate::ysi_filename::Tracked<std::collections::HashMap<FormId, FormId>>,
     /// Effective CSTY edits and copy-time raw clone values; session only.
     pub(crate) combat_style_edits: crate::combat_style_session::CombatStyleEdits,
     pub(crate) clone_seq: u32,
@@ -2819,8 +2863,9 @@ pub struct Game<'a> {
     /// Co-op kill credit: each player's hits on each target, and the guests' shares of
     /// kills waiting for the engine (`crate::coop_kills`). Not saved.
     pub coop_kills: crate::coop_kills::CoopKills,
-    /// Forms added to form lists at run time.
-    pub form_lists: BTreeMap<FormId, Vec<FormId>>,
+    /// Forms added to form lists at run time, wrapped in [`crate::ysi_filename::Tracked`]
+    /// for O(1) mutation-generation tracking.
+    pub form_lists: crate::ysi_filename::Tracked<BTreeMap<FormId, Vec<FormId>>>,
     pub loaded_cells: BTreeSet<FormId>,
     pub(crate) placed_effect_actors: Option<crate::abilities::PlacedEffectActors<'a>>,
     /// Scripted references a script moved (they may have left their authored cell).
@@ -4102,7 +4147,7 @@ impl<'a> Game<'a> {
             jip: Default::default(),
             debug_plugins: BTreeSet::new(),
             temp_refs: Vec::new(),
-            list_edits: std::collections::HashMap::new(),
+            list_edits: crate::ysi_filename::Tracked::default(),
             delayed: Vec::new(),
             ref_walk: Vec::new(),
             field_overrides: crate::nvse::FieldOverrides::new(),
@@ -4120,7 +4165,7 @@ impl<'a> Game<'a> {
             note_read_session: BTreeMap::new(),
             menu_picks: BTreeMap::new(),
             nx: Default::default(),
-            clones: std::collections::HashMap::new(),
+            clones: crate::ysi_filename::Tracked::default(),
             clone_seq: 0,
             retired_scene_bases: BTreeMap::new(),
             corpses_laid_out: BTreeSet::new(),
@@ -4340,7 +4385,7 @@ impl<'a> Game<'a> {
             dead_through: None,
             force_greeter: None,
             coop_kills: crate::coop_kills::CoopKills::default(),
-            form_lists: BTreeMap::new(),
+            form_lists: crate::ysi_filename::Tracked::default(),
             loaded_cells: BTreeSet::new(),
             placed_effect_actors: None,
             moved: BTreeSet::new(),
@@ -4886,6 +4931,10 @@ impl<'a> Game<'a> {
         }
         self.refresh_current_objective();
         true
+    }
+
+    pub(crate) fn ysi_tag_stamp(&self) -> crate::ysi_filename::TagStamp {
+        crate::ysi_filename::TagStamp::of(self)
     }
 
     /// Update `other.last_current_objective` from the active quest's open displayed
@@ -6571,7 +6620,7 @@ impl<'a> Game<'a> {
             .into_iter()
             .filter(|(id, _)| self.data.sigs.contains_key(id))
             .collect();
-        let power_armor: std::collections::HashMap<FormId, bool> = std::mem::take(&mut self.other.power_armor)
+        let power_armor: std::collections::HashMap<FormId, bool> = self.other.power_armor.take()
             .into_iter()
             .filter(|(id, _)| self.data.sigs.contains_key(id))
             .collect();
@@ -6583,7 +6632,7 @@ impl<'a> Game<'a> {
             .into_iter()
             .filter(|(id, _)| (id.0 >> 24) != 0xFF)
             .collect();
-        Session { handlers, jip_handlers, main_loop, jip_registrars, jip_seq, restarted_seen: std::mem::take(&mut self.restarted_seen), handler_seq: self.handler_seq, pp, itr_kept: std::mem::take(&mut self.other.itr.kept), temp_particles: self.take_temp_particle_requests(), sr_registered, jip_kept: std::mem::take(&mut self.jip.kept), dialogue_edits: self.dialogue_edits.for_session(), save_files: std::mem::take(&mut self.save_files), kept_calls: self.take_kept_calls(), list_edits: std::mem::take(&mut self.list_edits), owner_ranks: std::mem::take(&mut self.other.owner_ranks), destruction: std::mem::take(&mut self.other.jip6.destruction), perk_edits: std::mem::take(&mut self.lu3.perk_edits), ref_radius: std::mem::take(&mut self.other.lutana.ref_radius), radiation: std::mem::take(&mut self.showoff.radiation), terminal_password_notes: std::mem::take(&mut self.terminals.password_notes), package_overrides, zone_changes: std::mem::take(&mut self.other.zone_changes), base_field_overrides, acbs_flags, power_armor, playable_overrides, drivables_encounters: std::mem::take(&mut self.other.drivables.encounters), drivables_references: std::mem::take(&mut self.other.drivables.references), drivables_specs: std::mem::take(&mut self.other.drivables.lifecycle_specs), jippp_nodes, ..session }
+        Session { handlers, jip_handlers, main_loop, jip_registrars, jip_seq, restarted_seen: std::mem::take(&mut self.restarted_seen), handler_seq: self.handler_seq, pp, itr_kept: std::mem::take(&mut self.other.itr.kept), temp_particles: self.take_temp_particle_requests(), sr_registered, jip_kept: std::mem::take(&mut self.jip.kept), dialogue_edits: self.dialogue_edits.for_session(), save_files: std::mem::take(&mut self.save_files), kept_calls: self.take_kept_calls(), list_edits: self.list_edits.take(), owner_ranks: std::mem::take(&mut self.other.owner_ranks), destruction: std::mem::take(&mut self.other.jip6.destruction), perk_edits: std::mem::take(&mut self.lu3.perk_edits), ref_radius: std::mem::take(&mut self.other.lutana.ref_radius), radiation: std::mem::take(&mut self.showoff.radiation), terminal_password_notes: std::mem::take(&mut self.terminals.password_notes), package_overrides, zone_changes: std::mem::take(&mut self.other.zone_changes), base_field_overrides, acbs_flags, power_armor, playable_overrides, drivables_encounters: std::mem::take(&mut self.other.drivables.encounters), drivables_references: std::mem::take(&mut self.other.drivables.references), drivables_specs: std::mem::take(&mut self.other.drivables.lifecycle_specs), jippp_nodes, ..session }
     }
 
     /// Take over what lasts for the session ([`Game::take_session`]).
@@ -6602,7 +6651,7 @@ impl<'a> Game<'a> {
         self.save_files = s.save_files;
         self.other.drivables.rides = s.drivables_rides.for_world(&self.world);
         self.put_kept_calls(s.kept_calls);
-        self.list_edits = s.list_edits;
+        self.list_edits.replace(s.list_edits);
         self.other.owner_ranks = s.owner_ranks;
         self.other.jip6.destruction = s.destruction;
         self.lu3.perk_edits = s.perk_edits;
@@ -6617,7 +6666,7 @@ impl<'a> Game<'a> {
         self.other.drivables.restore_session(s.drivables_specs, s.drivables_references, &self.world);
         self.other.acbs_flags = s.acbs_flags;
         self.actor_flags_gen += 1;
-        self.other.power_armor = s.power_armor;
+        self.other.power_armor.replace(s.power_armor);
         for ((form, key), val) in s.base_field_overrides {
             match (key.as_str(), &val) {
                 ("ACBS/flags", fnv_script::vm::XVal::Num(x)) if x.is_finite() => {
@@ -10928,7 +10977,7 @@ impl<'a> Game<'a> {
                 }).map(|(k, v)| (*k, v.clone())).collect(),
             extra: self.extra.refs.iter().filter(|(id, _)| !omitted_misc.contains(*id) && !self.world.is_transient_reference(**id)).map(|(&id, e)| (id, e.clone())).collect(),
             player: self.player.clone(),
-            form_lists: self.form_lists.clone(),
+            form_lists: (*self.form_lists).clone(),
             loaded_cells: self.loaded_cells.clone(),
             moved: self.moved.difference(&omitted_misc).copied().filter(|&id| !self.world.is_transient_reference(id)).collect(),
             menu,
@@ -11058,7 +11107,7 @@ impl<'a> Game<'a> {
         g.story_locked = g.player.reconcile_restored_controls();
         // The world does not save the level it rolls at.
         g.sync_player_level();
-        g.form_lists = s.form_lists.clone();
+        g.form_lists.replace(s.form_lists.clone());
         g.loaded_cells = s.loaded_cells.clone();
         g.moved = s.moved.clone();
         g.menu = s.menu;

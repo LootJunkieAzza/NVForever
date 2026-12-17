@@ -7,6 +7,17 @@ use fnv_sim::FormId;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 
+/// Per-player-place route cache for [`objective_teleport_links`], invalidated whenever
+/// the world / placed reference table, player `Place`, door locks, door enable/delete
+/// presence, `ExtraState` instance, or destroyed-reference set changes. Target selection
+/// (`check_quest_targets`) and target `cell_of` still run live so condition/movement
+/// changes are never stale [design].
+#[derive(Debug, Default)]
+pub(crate) struct TeleportLinkCache {
+    key: Option<(usize, u64, crate::quest_targets::Place, u64, u64, u64, u64)>,
+    routes: HashMap<(crate::quest_targets::Place, bool), Option<Vec<FormId>>>,
+}
+
 /// xNVSE's outer list contains one path array per current objective target; each
 /// path ends with the target (GECK wiki GetCurrentQuestObjectiveTeleportLinks).
 /// SUP's Alt interface instead returns the first visible marker of each path.
@@ -18,7 +29,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// 31 ms; hypothesis: the 31 ms is the first call, which builds the door graph from
 /// every placed reference once].
 pub(crate) fn objective_teleport_links(g: &mut Game, flat: bool) -> XVal {
-    use crate::quest_targets::{DoorGraph, DoorWays, Place};
+    use crate::quest_targets::{DoorWays, Place};
     let mut paths = Vec::new();
     if let Some(quest) = g.ui.active_quest {
         let current = g.quests.get(&quest).and_then(|s| s.objectives.iter()
@@ -26,13 +37,45 @@ pub(crate) fn objective_teleport_links(g: &mut Game, flat: bool) -> XVal {
         let here = g.cell_of(FormId::PLAYER_REF).map(|c| Place::of_cell(g.world.placed, c));
         if let (Some(current), Some(here)) = (current, here) {
             let targets = g.check_quest_targets(quest);
-            let destroyed = g.destroyed_refs();
-            g.other.objective_doors.get_or_insert_with(|| DoorGraph::build(g.world.placed));
-            let graph = g.other.objective_doors.as_ref().expect("initialized above");
-            let mut ways = DoorWays::new(graph, here);
+            let world_key = OtherState::world_doors_key(&g.world);
+            if g.other.objective_doors_world != Some(world_key) {
+                g.other.objective_doors = None;
+                g.other.objective_doors_world = None;
+            }
+            let cache_key = (
+                world_key.0,
+                world_key.1,
+                here,
+                g.world.lock_serial(),
+                g.world.presence_serial(),
+                g.extra.instance_id(),
+                g.extra.destroyed_serial_refreshed(),
+            );
+            if g.other.teleport_links.key != Some(cache_key) {
+                g.other.teleport_links.key = Some(cache_key);
+                g.other.teleport_links.routes.clear();
+            }
+            let mut destroyed: Option<HashSet<FormId>> = None;
+            let mut ways: Option<DoorWays<'_>> = None;
             for target in targets.into_iter().filter(|t| t.objective == current && t.shown) {
                 let Some(there) = g.cell_of(target.target).map(|c| Place::of_cell(g.world.placed, c)) else { continue; };
-                let Some(mut path) = ways.path(&g.world, &destroyed, there, target.ignores_locks) else { continue; };
+                let route = if let Some(cached) = g.other.teleport_links.routes.get(&(there, target.ignores_locks)) {
+                    cached.clone()
+                } else {
+                    let destroyed_set = destroyed.get_or_insert_with(|| g.destroyed_refs());
+                    if ways.is_none() {
+                        g.other.ensure_objective_doors(&g.world);
+                        let graph = g.other.objective_doors.as_ref().expect("initialized above");
+                        ways = Some(DoorWays::new(graph, here));
+                    }
+                    let computed = ways
+                        .as_mut()
+                        .expect("initialized above")
+                        .path(&g.world, destroyed_set, there, target.ignores_locks);
+                    g.other.teleport_links.routes.insert((there, target.ignores_locks), computed.clone());
+                    computed
+                };
+                let Some(mut path) = route else { continue; };
                 path.push(target.target);
                 paths.push(path);
             }
@@ -64,6 +107,11 @@ pub struct OtherState {
     /// The immutable placed-door graph, built lazily; run-time lock state is read
     /// for every route. Not persisted or rebuilt on each minimap callback.
     pub objective_doors: Option<crate::quest_targets::DoorGraph>,
+    /// `(placed RefTable ptr, World::instance_id)` that `objective_doors` was built from,
+    /// so replacing `Game::world` always rebuilds the graph [design].
+    pub(crate) objective_doors_world: Option<(usize, u64)>,
+    /// Cached `DoorWays` route lookups for `objective_teleport_links` (not persisted).
+    pub(crate) teleport_links: TeleportLinkCache,
     /// Last objective index returned by GetCurrentObjective (0 initially, retained after
     /// completion or ClearActiveQuest until another active quest has an open objective)
     /// [observed: 2026-11-25, FNV 1.4.0.525 + JIP LN 57.30, w6d9p2_05_getcurrentobjective_details].
@@ -94,7 +142,7 @@ pub struct OtherState {
     /// SetNthFactionRankNameEx's titles: (faction, rank, female).
     pub ranks: HashMap<(FormId, usize, bool), String>,
     /// SetIsPowerArmor's changes.
-    pub power_armor: HashMap<FormId, bool>,
+    pub power_armor: crate::ysi_filename::Tracked<HashMap<FormId, bool>>,
     /// SetConsoleEcho's state; off at the start [observed: nvse-fifth, GetConsoleEcho 0].
     pub echo: bool,
     /// SetPlayerCurrentAmmoRounds, for the engine's combat to take.
@@ -191,6 +239,32 @@ pub struct OtherState {
     pub jg9: crate::nvse_jg9::Jg9State,
     /// JohnnyGuitar batch 10's requests and switches for the engine (`nvse_jg10`).
     pub jg10: crate::nvse_jg10::Jg10State,
+}
+
+impl OtherState {
+    #[inline]
+    pub(crate) fn world_doors_key(world: &fnv_sim::World) -> (usize, u64) {
+        (world.placed as *const fnv_sim::RefTable as usize, world.instance_id())
+    }
+
+    /// Ensure `objective_doors` matches `world`'s placed reference table and world instance,
+    /// rebuilding it and clearing stale cached routes whenever `Game::world` was replaced.
+    pub(crate) fn ensure_objective_doors(&mut self, world: &fnv_sim::World) {
+        let key = Self::world_doors_key(world);
+        if self.objective_doors_world != Some(key) || self.objective_doors.is_none() {
+            self.objective_doors = Some(crate::quest_targets::DoorGraph::build(world.placed));
+            self.objective_doors_world = Some(key);
+            if self.teleport_links.key.is_some_and(|k| (k.0, k.1) != key) {
+                self.teleport_links.key = None;
+                self.teleport_links.routes.clear();
+            }
+        }
+    }
+
+    pub(crate) fn objective_doors_for(&mut self, world: &fnv_sim::World) -> &crate::quest_targets::DoorGraph {
+        self.ensure_objective_doors(world);
+        self.objective_doors.as_ref().expect("initialized above")
+    }
 }
 
 /// The bit of DisablePlayerControlsAltEx's flags for each control group, in the order of
@@ -1149,5 +1223,427 @@ mod alt_lock_tests {
                 .unwrap(),
             XVal::Num(1.0)
         );
+    }
+
+    struct DoorTestFixture {
+        data: crate::GameData,
+        forms: fnv_sim::FormStore,
+        refs: fnv_sim::RefTable,
+        wrld: fnv_sim::FormId,
+        ext1: fnv_sim::FormId,
+        int1: fnv_sim::FormId,
+        int2: fnv_sim::FormId,
+        door_a: fnv_sim::FormId,
+        door_b: fnv_sim::FormId,
+        door_c: fnv_sim::FormId,
+        door_c_back: fnv_sim::FormId,
+        door_d: fnv_sim::FormId,
+        npc1: fnv_sim::FormId,
+        npc2: fnv_sim::FormId,
+        npc3: fnv_sim::FormId,
+        npc_base: fnv_sim::FormId,
+        door_base: fnv_sim::FormId,
+        quest1: fnv_sim::FormId,
+        quest2: fnv_sim::FormId,
+    }
+
+    fn mk_placed_ref(
+        id: fnv_sim::FormId,
+        sig: [u8; 4],
+        base: fnv_sim::FormId,
+        cell: fnv_sim::FormId,
+        tp: Option<fnv_sim::FormId>,
+        lock: Option<fnv_sim::refs::Lock>,
+    ) -> fnv_sim::refs::PlacedRef {
+        fnv_sim::refs::PlacedRef {
+            id,
+            sig,
+            edid: None,
+            base,
+            cell: Some(cell),
+            stored_in: Some(cell),
+            plugin: 0,
+            flags: 0,
+            in_persistent_group: false,
+            pos: [0.0; 3],
+            rot: [0.0; 3],
+            scale: None,
+            count: None,
+            ammo: None,
+            health: None,
+            owner: None,
+            lock,
+            teleport: tp.map(|door| fnv_sim::refs::Teleport { door, pos: [0.0; 3], rot: [0.0; 3], no_alarm: false }),
+            enable_parent: None,
+            linked: None,
+            patrol_idle: None,
+            patrol_topic: None,
+            merchant_container: None,
+            marker_reputation: None,
+            open_by_default: false,
+            primitive: None,
+            activate_parents: Vec::new(),
+            parent_activate_only: false,
+            ignored_by_sandbox: false,
+            prompt: None,
+            radiation: None,
+            radius: None,
+            encounter_zone: None,
+            level_modifier: None,
+            map_marker: None,
+            radio: None,
+        }
+    }
+
+    impl DoorTestFixture {
+        fn new() -> Self {
+            use crate::quest::{Objective, QuestDef, Target};
+            use fnv_sim::refs::Lock;
+            use fnv_sim::FormId;
+
+            let (mut data, mut forms, mut refs) = minimal_fixture();
+            let wrld = FormId(0x1000);
+            let ext1 = FormId(0x1001);
+            let int1 = FormId(0x1002);
+            let int2 = FormId(0x1003);
+            let int3 = FormId(0x1004);
+            let door_a = FormId(0x2001);
+            let door_a_back = FormId(0x2002);
+            let door_b = FormId(0x2003);
+            let door_b_back = FormId(0x2004);
+            let door_c = FormId(0x2005);
+            let door_c_back = FormId(0x2006);
+            let door_d = FormId(0x2007);
+            let door_d_back = FormId(0x2008);
+            let npc1 = FormId(0x3001);
+            let npc2 = FormId(0x3002);
+            let npc3 = FormId(0x3003);
+            let npc_base = FormId(0x7);
+            let door_base = FormId(0x4001);
+            let quest1 = FormId(0x5001);
+            let quest2 = FormId(0x5002);
+
+            refs.cell_world.insert(ext1, wrld);
+            refs.refs.insert(FormId::PLAYER_REF, mk_placed_ref(FormId::PLAYER_REF, *b"ACHR", npc_base, ext1, None, None));
+            refs.refs.insert(door_a, mk_placed_ref(door_a, *b"REFR", door_base, ext1, Some(door_a_back), Some(Lock { level: 25, key: None, leveled: false })));
+            refs.refs.insert(door_a_back, mk_placed_ref(door_a_back, *b"REFR", door_base, int1, Some(door_a), None));
+            refs.refs.insert(door_b, mk_placed_ref(door_b, *b"REFR", door_base, ext1, Some(door_b_back), None));
+            refs.refs.insert(door_b_back, mk_placed_ref(door_b_back, *b"REFR", door_base, int1, Some(door_b), None));
+            refs.refs.insert(door_c, mk_placed_ref(door_c, *b"REFR", door_base, int1, Some(door_c_back), None));
+            refs.refs.insert(door_c_back, mk_placed_ref(door_c_back, *b"REFR", door_base, int2, Some(door_c), None));
+            refs.refs.insert(door_d, mk_placed_ref(door_d, *b"REFR", door_base, ext1, Some(door_d_back), None));
+            refs.refs.insert(door_d_back, mk_placed_ref(door_d_back, *b"REFR", door_base, int3, Some(door_d), None));
+            refs.refs.insert(npc1, mk_placed_ref(npc1, *b"ACHR", npc_base, int1, None, None));
+            refs.refs.insert(npc2, mk_placed_ref(npc2, *b"ACHR", npc_base, int2, None, None));
+            refs.refs.insert(npc3, mk_placed_ref(npc3, *b"ACHR", npc_base, int3, None, None));
+            forms.sigs.insert(door_base, *b"DOOR");
+            data.sigs.insert(door_base, *b"DOOR");
+
+            let mut q1 = QuestDef { form: quest1, ..Default::default() };
+            q1.objectives.insert(10, Objective { index: 10, text: None, targets: vec![Target { target: Some(npc1), ignores_locks: false, conditions: Vec::new() }] });
+            q1.objectives.insert(20, Objective { index: 20, text: None, targets: vec![Target { target: Some(npc2), ignores_locks: false, conditions: Vec::new() }] });
+            data.quests.insert(quest1, q1);
+
+            let mut q2 = QuestDef { form: quest2, ..Default::default() };
+            q2.objectives.insert(10, Objective { index: 10, text: None, targets: vec![Target { target: Some(npc3), ignores_locks: false, conditions: Vec::new() }] });
+            data.quests.insert(quest2, q2);
+
+            Self {
+                data,
+                forms,
+                refs,
+                wrld,
+                ext1,
+                int1,
+                int2,
+                door_a,
+                door_b,
+                door_c,
+                door_c_back,
+                door_d,
+                npc1,
+                npc2,
+                npc3,
+                npc_base,
+                door_base,
+                quest1,
+                quest2,
+            }
+        }
+
+        fn start_game(&self) -> Game<'_> {
+            let mut world = World::new(&self.forms, &self.refs, SimConfig::default());
+            // Start with door_a unlocked so lowest FormID door_a wins over door_b.
+            world.unlock(self.door_a).unwrap();
+            let mut g = Game::new(&self.data, world, GameConfig::default());
+            g.ui.active_quest = Some(self.quest1);
+            g.set_objective(self.quest1, 10, Some(true), None);
+            g
+        }
+    }
+
+    fn read_teleport_links(g: &mut Game, flat: bool) -> Vec<Vec<fnv_sim::FormId>> {
+        let XVal::Array(outer) = super::objective_teleport_links(g, flat) else { panic!("expected outer array") };
+        let outer_entries = g.ext.array(outer).unwrap().entries.clone();
+        outer_entries
+            .into_iter()
+            .map(|(_, v)| match v {
+                XVal::Ref(r) => vec![fnv_sim::FormId(r)],
+                XVal::Array(inner) => g.ext.array(inner).unwrap().entries.iter().map(|(_, e)| match e {
+                    XVal::Ref(r) => fnv_sim::FormId(*r),
+                    other => panic!("expected ref, got {other:?}"),
+                }).collect(),
+                other => panic!("expected ref or array, got {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn objective_teleport_links_cache_invalidates_on_quest_cell_and_objective_changes() {
+        let fx = DoorTestFixture::new();
+        let mut g = fx.start_game();
+
+        // Cold and repeated cached call match.
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.npc1]]);
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.npc1]]);
+        assert_eq!(read_teleport_links(&mut g, true), vec![vec![fx.door_a]]);
+
+        // Objective change updates route to int2.
+        g.set_objective(fx.quest1, 10, None, Some(true));
+        g.set_objective(fx.quest1, 20, Some(true), None);
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.door_c, fx.npc2]]);
+
+        // Active quest change switches to a genuinely distinct destination (`door_d -> int3`).
+        g.set_objective(fx.quest2, 10, Some(true), None);
+        g.ui.active_quest = Some(fx.quest2);
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_d, fx.npc3]]);
+
+        // Switch back to quest1 (targeting npc2 in int2) and verify player cell change drops door_a.
+        g.ui.active_quest = Some(fx.quest1);
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.door_c, fx.npc2]]);
+        g.world.get(fnv_sim::FormId::PLAYER_REF).unwrap().cell = Some(fx.int1);
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_c, fx.npc2]]);
+        assert_eq!(read_teleport_links(&mut g, true), vec![vec![fx.door_c]]);
+
+        // Clearing active quest returns empty.
+        g.ui.active_quest = None;
+        assert!(read_teleport_links(&mut g, false).is_empty());
+    }
+
+    #[test]
+    fn objective_teleport_links_cache_invalidates_on_direct_world_get_lock_mutations() {
+        use fnv_sim::world::LockState;
+
+        let fx = DoorTestFixture::new();
+        let mut g = fx.start_game();
+
+        // Warm cache on unlocked door_a.
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.npc1]]);
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.npc1]]);
+
+        // Direct lock mutation via public `world.get(door)?.lock` switches route to unlocked door_b.
+        g.world.get(fx.door_a).unwrap().lock.as_mut().unwrap().locked = true;
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_b, fx.npc1]]);
+
+        // Direct unlock via `world.get(door)?.lock` switches route back to door_a.
+        g.world.get(fx.door_a).unwrap().lock.as_mut().unwrap().locked = false;
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.npc1]]);
+
+        // Removing lock then adding a new lock where `lock` was `None` also invalidates.
+        g.world.get(fx.door_a).unwrap().lock = None;
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.npc1]]);
+        g.world.get(fx.door_a).unwrap().lock = Some(LockState { level: 50, key: None, locked: true });
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_b, fx.npc1]]);
+
+        // Removing the lock directly restores door_a.
+        g.world.get(fx.door_a).unwrap().lock = None;
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.npc1]]);
+    }
+
+    #[test]
+    fn objective_teleport_links_cache_invalidates_on_destroyed_set_and_clear_independently() {
+        let fx = DoorTestFixture::new();
+        let mut g = fx.start_game();
+
+        // Warm cache: door_a wins.
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.npc1]]);
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.npc1]]);
+
+        // Setting `destroyed = true` alone switches route from door_a to door_b.
+        g.extra.entry(fx.door_a).or_default().destroyed = true;
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_b, fx.npc1]]);
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_b, fx.npc1]]);
+
+        // Clearing `destroyed = false` alone switches route back from door_b to door_a.
+        g.extra.get_mut(&fx.door_a).unwrap().destroyed = false;
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.npc1]]);
+    }
+
+    #[test]
+    fn objective_teleport_links_cache_invalidates_on_enable_and_disable() {
+        let fx = DoorTestFixture::new();
+        let mut g = fx.start_game();
+
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.npc1]]);
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.npc1]]);
+
+        // Disabling door_a reroutes through door_b.
+        g.world.set_enabled(fx.door_a, false).unwrap();
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_b, fx.npc1]]);
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_b, fx.npc1]]);
+
+        // Re-enabling door_a restores route through door_a.
+        g.world.set_enabled(fx.door_a, true).unwrap();
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.npc1]]);
+    }
+
+    #[test]
+    fn objective_teleport_links_cache_invalidates_on_delete_and_restore() {
+        let fx = DoorTestFixture::new();
+        let mut g = fx.start_game();
+
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.npc1]]);
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.npc1]]);
+
+        // Marking door_a deleted reroutes through door_b.
+        g.world.set_deleted(fx.door_a, true).unwrap();
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_b, fx.npc1]]);
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_b, fx.npc1]]);
+
+        // Restoring door_a (un-deleting) switches route back to door_a.
+        g.world.set_deleted(fx.door_a, false).unwrap();
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.npc1]]);
+    }
+
+    #[test]
+    fn objective_teleport_links_cache_invalidates_on_reset() {
+        let fx = DoorTestFixture::new();
+        let mut g = fx.start_game();
+
+        // Warm cache with door_a destroyed so route uses door_b.
+        g.extra.entry(fx.door_a).or_default().destroyed = true;
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_b, fx.npc1]]);
+
+        // Bulk ExtraState reset via `values_mut` invalidates destroyed_serial and restores door_a.
+        g.extra.values_mut().for_each(|e| e.destroyed = false);
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.npc1]]);
+
+        // Resetting the active quest clears displayed objectives -> empty routes until re-shown.
+        let ctx = crate::functions::Ctx {
+            unit: std::sync::Arc::from("test"),
+            opcode: 0x11DB,
+            on: None,
+            self_ref: None,
+            action_ref: None,
+            quest: None,
+            inst: None,
+            in_condition: false,
+        };
+        let arg_vals = [fnv_script::vm::ArgValue::Value(fnv_script::vm::Value::Ref(fx.quest1.0))];
+        let args = crate::functions::Args(&arg_vals);
+        let crate::functions::Kind::Impl(reset_quest_fn) = crate::functions::lookup(0x11DB).unwrap() else {
+            panic!("ResetQuest not registered");
+        };
+        reset_quest_fn(&mut g, &ctx, &args).unwrap();
+        assert!(read_teleport_links(&mut g, false).is_empty());
+
+        g.set_objective(fx.quest1, 10, Some(true), None);
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.npc1]]);
+
+        // Snapshot/restore starts with clean caches and honors saved lock state.
+        g.world.lock(fx.door_a, None).unwrap();
+        let snap = g.snapshot();
+        let world_snap = g.world.snapshot();
+        let restored_world = World::restore(&fx.forms, &fx.refs, &world_snap).unwrap();
+        let mut restored = Game::restore(&fx.data, restored_world, GameConfig::default(), &snap).unwrap();
+        restored.ui.active_quest = Some(fx.quest1);
+        assert_eq!(read_teleport_links(&mut restored, false), vec![vec![fx.door_b, fx.npc1]]);
+    }
+
+    #[test]
+    fn objective_teleport_links_cache_handles_negative_routes_none_to_some_and_some_to_none() {
+        let fx = DoorTestFixture::new();
+        let mut g = fx.start_game();
+
+        // Disable both doors into int1 -> negative route (`None`) is cached.
+        g.world.set_enabled(fx.door_a, false).unwrap();
+        g.world.set_enabled(fx.door_b, false).unwrap();
+        assert!(read_teleport_links(&mut g, false).is_empty());
+        assert!(read_teleport_links(&mut g, false).is_empty());
+        assert_eq!(
+            g.other.teleport_links.routes.get(&(crate::quest_targets::Place::Interior(fx.int1), false)),
+            Some(&None)
+        );
+
+        // Re-enabling door_b transitions cached `None` -> `Some([door_b])`.
+        g.world.set_enabled(fx.door_b, true).unwrap();
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_b, fx.npc1]]);
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_b, fx.npc1]]);
+
+        // Disabling door_b again transitions cached `Some([door_b])` -> `None`.
+        g.world.set_enabled(fx.door_b, false).unwrap();
+        assert!(read_teleport_links(&mut g, false).is_empty());
+        assert_eq!(
+            g.other.teleport_links.routes.get(&(crate::quest_targets::Place::Interior(fx.int1), false)),
+            Some(&None)
+        );
+    }
+
+    #[test]
+    fn objective_teleport_links_rebuilds_door_graph_on_world_replacement() {
+        use fnv_sim::FormId;
+
+        let fx = DoorTestFixture::new();
+        let mut g = fx.start_game();
+
+        // Warm both `objective_doors` and `teleport_links` against `fx.refs`.
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.npc1]]);
+        assert!(g.other.objective_doors.is_some());
+
+        // Build a second placement table where `door_a` now teleports to `int2` and
+        // a brand-new `door_alt` is the sole door from `ext1` into `int1`.
+        let mut refs2 = fnv_sim::RefTable::default();
+        let door_alt = FormId(0x2099);
+        let door_alt_back = FormId(0x209A);
+        refs2.cell_world.insert(fx.ext1, fx.wrld);
+        refs2.refs.insert(FormId::PLAYER_REF, mk_placed_ref(FormId::PLAYER_REF, *b"ACHR", fx.npc_base, fx.ext1, None, None));
+        refs2.refs.insert(fx.door_a, mk_placed_ref(fx.door_a, *b"REFR", fx.door_base, fx.ext1, Some(fx.door_c_back), None));
+        refs2.refs.insert(fx.door_c_back, mk_placed_ref(fx.door_c_back, *b"REFR", fx.door_base, fx.int2, Some(fx.door_a), None));
+        refs2.refs.insert(door_alt, mk_placed_ref(door_alt, *b"REFR", fx.door_base, fx.ext1, Some(door_alt_back), None));
+        refs2.refs.insert(door_alt_back, mk_placed_ref(door_alt_back, *b"REFR", fx.door_base, fx.int1, Some(door_alt), None));
+        refs2.refs.insert(fx.npc1, mk_placed_ref(fx.npc1, *b"ACHR", fx.npc_base, fx.int1, None, None));
+        refs2.refs.insert(fx.npc2, mk_placed_ref(fx.npc2, *b"ACHR", fx.npc_base, fx.int2, None, None));
+
+        // Replace `Game::world` in-place; both `objective_doors` and `teleport_links` must rebuild.
+        g.world = World::new(&fx.forms, &refs2, SimConfig::default());
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![door_alt, fx.npc1]]);
+
+        // Switching objective to npc2 in int2 must follow the rebuilt XTEL edge (`door_a -> int2`).
+        g.set_objective(fx.quest1, 10, None, Some(true));
+        g.set_objective(fx.quest1, 20, Some(true), None);
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.npc2]]);
+    }
+
+    #[test]
+    fn objective_teleport_links_cache_invalidates_on_extra_state_replacement_with_equal_serial() {
+        let fx = DoorTestFixture::new();
+        let mut g = fx.start_game();
+
+        // Destroy door_a and warm the cache so route uses door_b.
+        g.extra.entry(fx.door_a).or_default().destroyed = true;
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_b, fx.npc1]]);
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_b, fx.npc1]]);
+        let serial_before = g.extra.destroyed_serial_refreshed();
+
+        // Construct a fresh ExtraState with door_b destroyed (door_a intact) and the exact
+        // same `destroyed_serial`, then swap it into `g.extra`.
+        let mut swapped = crate::game::ExtraState::default();
+        swapped.entry(fx.door_b).or_default().destroyed = true;
+        assert_eq!(swapped.destroyed_serial_refreshed(), serial_before);
+        assert_ne!(swapped.instance_id(), g.extra.instance_id());
+        g.extra = swapped;
+
+        // Route must invalidate immediately via `ExtraState::instance_id()` and switch to door_a.
+        assert_eq!(read_teleport_links(&mut g, false), vec![vec![fx.door_a, fx.npc1]]);
     }
 }

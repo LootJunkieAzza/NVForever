@@ -1044,6 +1044,11 @@ struct GameDataRuntimeOverlay {
     recipes: HashMap<FormId, crate::crafting::RecipeDef>,
 }
 
+fn next_game_data_instance_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct GameData {
     pub table: FunctionTable,
     pub param_types: ParamTypes,
@@ -1148,8 +1153,11 @@ pub struct GameData {
     /// first asked for, with the size of `sigs` it was built from (a fixture that edits
     /// `sigs` gets it built again) [design].
     forms_by_type_cache: std::sync::RwLock<Option<(usize, FormsByType)>>,
+    /// Process-unique monotonic ID of this `GameData` instance [design].
+    instance_id: u64,
     /// Fast-path guard for Code Mods 0.2 runtime forms/patches/leveled-actor injections.
     has_runtime_overlay: std::sync::atomic::AtomicBool,
+    runtime_overlay_serial: std::sync::atomic::AtomicU64,
     runtime_overlay: std::sync::RwLock<GameDataRuntimeOverlay>,
     /// The decoded subrecords of the record types JIP's trait getters read
     /// ([`FIELD_SIGS`]; jip-records.md), enums as their numbers, decoded on first use.
@@ -2248,7 +2256,9 @@ impl GameData {
             full_names: HashMap::new(),
             sigs: HashMap::new(),
             forms_by_type_cache: std::sync::RwLock::new(None),
+            instance_id: next_game_data_instance_id(),
             has_runtime_overlay: std::sync::atomic::AtomicBool::new(false),
+            runtime_overlay_serial: std::sync::atomic::AtomicU64::new(0),
             runtime_overlay: std::sync::RwLock::new(GameDataRuntimeOverlay::default()),
             ini_texts: Vec::new(),
             record_fields,
@@ -2975,6 +2985,18 @@ impl GameData {
         self.runtime_overlay_actor(id).or_else(|| self.actors.get(&id).cloned())
     }
 
+    /// Process-unique monotonic ID of this `GameData` instance, so replacing
+    /// `Game::data` always invalidates caches even when overlay serials match [design].
+    #[inline]
+    pub fn instance_id(&self) -> u64 {
+        self.instance_id
+    }
+
+    /// Monotonic serial bumped whenever the runtime metadata/recipe overlay mutates.
+    pub fn runtime_overlay_serial(&self) -> u64 {
+        self.runtime_overlay_serial.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// Upsert a runtime-defined form's signature, Editor ID, display name, and optional
     /// actor / faction-reaction metadata in `GameData`'s runtime overlay.
     pub fn upsert_runtime_form_meta(
@@ -2997,6 +3019,7 @@ impl GameData {
             if let Some(a) = actor {
                 ov.actors.insert(id, a);
             }
+            self.runtime_overlay_serial.fetch_add(1, std::sync::atomic::Ordering::Release);
             self.has_runtime_overlay.store(true, std::sync::atomic::Ordering::Release);
         }
     }
@@ -3006,6 +3029,7 @@ impl GameData {
     pub fn set_runtime_template_base(&self, id: FormId, template_base: u32) {
         if let Ok(mut ov) = self.runtime_overlay.write() {
             ov.template_base.insert(id, template_base);
+            self.runtime_overlay_serial.fetch_add(1, std::sync::atomic::Ordering::Release);
             self.has_runtime_overlay.store(true, std::sync::atomic::Ordering::Release);
         }
     }
@@ -3034,6 +3058,7 @@ impl GameData {
                 || !ov.actors.is_empty()
                 || !ov.leveled_actor_injections.is_empty()
                 || !ov.recipes.is_empty();
+            self.runtime_overlay_serial.fetch_add(1, std::sync::atomic::Ordering::Release);
             self.has_runtime_overlay.store(active, std::sync::atomic::Ordering::Release);
         }
     }
@@ -3045,6 +3070,7 @@ impl GameData {
                 .entry(list_id)
                 .or_default()
                 .push((token, actor_base, level, count));
+            self.runtime_overlay_serial.fetch_add(1, std::sync::atomic::Ordering::Release);
             self.has_runtime_overlay.store(true, std::sync::atomic::Ordering::Release);
         }
     }
@@ -3060,6 +3086,7 @@ impl GameData {
                 || !ov.actors.is_empty()
                 || !ov.leveled_actor_injections.is_empty()
                 || !ov.recipes.is_empty();
+            self.runtime_overlay_serial.fetch_add(1, std::sync::atomic::Ordering::Release);
             self.has_runtime_overlay.store(active, std::sync::atomic::Ordering::Release);
         }
     }
@@ -3068,6 +3095,7 @@ impl GameData {
     pub fn upsert_runtime_recipe(&self, id: FormId, recipe: crate::crafting::RecipeDef) {
         if let Ok(mut ov) = self.runtime_overlay.write() {
             ov.recipes.insert(id, recipe);
+            self.runtime_overlay_serial.fetch_add(1, std::sync::atomic::Ordering::Release);
             self.has_runtime_overlay.store(true, std::sync::atomic::Ordering::Release);
         }
     }
@@ -3080,6 +3108,7 @@ impl GameData {
                 || !ov.actors.is_empty()
                 || !ov.leveled_actor_injections.is_empty()
                 || !ov.recipes.is_empty();
+            self.runtime_overlay_serial.fetch_add(1, std::sync::atomic::Ordering::Release);
             self.has_runtime_overlay.store(active, std::sync::atomic::Ordering::Release);
         }
     }

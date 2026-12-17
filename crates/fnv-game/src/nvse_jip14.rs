@@ -78,11 +78,14 @@ pub struct ScriptPrimitive {
     pub bounds: [f32; 3],
 }
 
+/// Per-magic-item `AddNewEffect` front/back queues.
+pub type AddedEffectsMap = BTreeMap<FormId, (Vec<EffectItem>, Vec<EffectItem>)>;
+
 #[derive(Debug, Default)]
 pub struct Jip14State {
     /// AddNewEffect's entries, by magic item: those put at the top (newest first) and
     /// those appended.
-    pub added_effects: BTreeMap<FormId, (Vec<EffectItem>, Vec<EffectItem>)>,
+    pub added_effects: crate::ysi_filename::Tracked<AddedEffectsMap>,
     /// Signed script-level `[magnitude, area, duration]` trait overrides for `AddNewEffect`
     /// slots, keyed by `(item, back, at)` so `SetNthEffectTraitNumeric` preserves negative
     /// values while `EffectItem` keeps unsigned fields [observed:

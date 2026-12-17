@@ -822,6 +822,8 @@ pub struct World<'a> {
     /// currently present in `self.refs`, so `dropped::sync_drawn` iterates O(non-actor drops)
     /// instead of scanning thousands of dynamic actors [design].
     non_actor_created: std::collections::BTreeSet<FormId>,
+    /// Monotonic serial bumped on changes to `quest_objects`, `item_overrides`, or `clone_items`.
+    item_state_serial: u64,
     next_dynamic: u32,
     rng: ChaCha8Rng,
     /// Co-op replication: the references whose state was reached for writing
@@ -886,6 +888,7 @@ impl<'a> World<'a> {
             created_epoch: serial,
             non_actor_created_gen: 1,
             non_actor_created: std::collections::BTreeSet::new(),
+            item_state_serial: serial,
             next_dynamic: FormId::FIRST_DYNAMIC.0,
             rng: ChaCha8Rng::seed_from_u64(cfg.seed),
             touched: None,
@@ -1146,8 +1149,7 @@ impl<'a> World<'a> {
         }
     }
 
-    /// The current state of `id`, creating it from the placement data on first use.
-    pub fn get(&mut self, id: FormId) -> Result<&mut RefState, SimError> {
+    fn get_raw(&mut self, id: FormId) -> Result<&mut RefState, SimError> {
         if let Some(t) = self.touched.as_mut() {
             t.insert(id);
         }
@@ -1175,6 +1177,25 @@ impl<'a> World<'a> {
         }
         self.touched_refs.insert(id);
         self.cell_index.get_mut().unwrap_or_else(|e| e.into_inner()).mark_dirty(id);
+        Ok(self.refs.get_mut(&id).expect("inserted above"))
+    }
+
+    /// The current state of `id`, creating it from the placement data on first use.
+    ///
+    /// Because [`RefState::lock`] is public, mutably borrowing a door, container,
+    /// teleporting reference, or already-locked reference conservatively advances
+    /// [`World::lock_serial`] so lock-dependent caches never go stale on direct writes.
+    pub fn get(&mut self, id: FormId) -> Result<&mut RefState, SimError> {
+        self.get_raw(id)?;
+        let may_affect_lock = {
+            let state = self.refs.get(&id).expect("inserted above");
+            state.lock.is_some()
+                || self.placed.get(id).is_some_and(|p| p.lock.is_some() || p.teleport.is_some())
+                || self.forms.sig(state.base).is_some_and(|sig| sig == *b"DOOR" || sig == *b"CONT")
+        };
+        if may_affect_lock {
+            self.lock_serial += 1;
+        }
         Ok(self.refs.get_mut(&id).expect("inserted above"))
     }
 
@@ -1575,8 +1596,14 @@ impl<'a> World<'a> {
         let ok = self.forms.item(item).is_some();
         if ok {
             self.clone_items.insert(clone, item);
+            self.item_state_serial += 1;
         }
         ok
+    }
+
+    /// Monotonic serial bumped on changes to `quest_objects`, `item_overrides`, or `clone_items`.
+    pub fn item_state_serial(&self) -> u64 {
+        self.item_state_serial
     }
 
     /// Resolve `item` to its authored [`crate::forms::Item`] record, following
@@ -1599,11 +1626,13 @@ impl<'a> World<'a> {
     /// Replace `item`'s session-only [`ItemOverride`].
     pub fn set_item_override(&mut self, item: FormId, ov: ItemOverride) {
         self.item_overrides.insert(item, ov);
+        self.item_state_serial += 1;
     }
 
     /// Mutate `item`'s session-only [`ItemOverride`], creating a default entry if needed.
     pub fn mutate_item_override(&mut self, item: FormId, f: impl FnOnce(&mut ItemOverride)) {
         f(self.item_overrides.entry(item).or_default());
+        self.item_state_serial += 1;
     }
 
     /// Effective biped slot mask (`BMDT/biped_flags`) for `item`, honoring session overrides.
@@ -1874,6 +1903,7 @@ impl<'a> World<'a> {
     /// kept in snapshots.
     pub fn set_quest_object(&mut self, item: FormId, quest: bool) {
         self.quest_objects.insert(item, quest);
+        self.item_state_serial += 1;
     }
 
     /// `AddItemToLeveledList list form level count`: from now on `form` (an item or
@@ -2810,6 +2840,9 @@ impl<'a> World<'a> {
             self.ref_levels.remove(id);
             self.note_dynamic_touch(*id, None);
         }
+        if !reset.is_empty() {
+            self.lock_serial += 1;
+        }
         reset
     }
 
@@ -2861,8 +2894,15 @@ impl<'a> World<'a> {
         Ok(())
     }
 
+    /// Set `id`'s open state (`RefState::open`) and return its previous value without
+    /// bumping [`World::lock_serial`] (opening/closing does not change locks).
+    pub fn set_open(&mut self, id: FormId, open: bool) -> Result<bool, SimError> {
+        let s = self.get_raw(id)?;
+        Ok(std::mem::replace(&mut s.open, open))
+    }
+
     pub fn set_enabled(&mut self, id: FormId, enabled: bool) -> Result<(), SimError> {
-        let s = self.get(id)?;
+        let s = self.get_raw(id)?;
         if s.enabled != enabled {
             s.enabled = enabled;
             self.note_presence(Some(id));
@@ -2876,7 +2916,7 @@ impl<'a> World<'a> {
     /// Replacing a whole state through [`World::get`] is not stopped
     /// ([`World::presence_serial`] says what that leaves open).
     pub fn set_deleted(&mut self, id: FormId, deleted: bool) -> Result<(), SimError> {
-        let s = self.get(id)?;
+        let s = self.get_raw(id)?;
         if s.deleted != deleted {
             s.deleted = deleted;
             self.note_presence(Some(id));
@@ -2885,8 +2925,7 @@ impl<'a> World<'a> {
     }
 
     pub fn lock(&mut self, id: FormId, level: Option<u8>) -> Result<(), SimError> {
-        self.lock_serial += 1;
-        let s = self.get(id)?;
+        let s = self.get_raw(id)?;
         match &mut s.lock {
             Some(l) => {
                 l.locked = true;
@@ -2896,6 +2935,7 @@ impl<'a> World<'a> {
             }
             None => s.lock = Some(LockState { level: level.unwrap_or(0), key: None, locked: true }),
         }
+        self.lock_serial += 1;
         Ok(())
     }
 
@@ -2903,7 +2943,7 @@ impl<'a> World<'a> {
         // Unlocking through either side changes the one source lock [hypothesis,
         // #2538: capture run15b_a checked refusal and reads, not unlocking].
         let id = self.lock_source(id);
-        if let Some(l) = &mut self.get(id)?.lock {
+        if let Some(l) = &mut self.get_raw(id)?.lock {
             l.locked = false;
             self.lock_serial += 1;
         }
@@ -2915,15 +2955,16 @@ impl<'a> World<'a> {
     /// applicable lock gets an open level-zero lock [hypothesis: existing fallback].
     pub fn set_open_key(&mut self, id: FormId, key: FormId) -> Result<(), SimError> {
         let id = self.lock_source(id);
-        let s = self.get(id)?;
+        let s = self.get_raw(id)?;
         s.lock.get_or_insert(LockState { level: 0, key: None, locked: false }).key = Some(key);
         self.lock_serial += 1;
         Ok(())
     }
 
     /// [design] Goes up with every lock change ([`World::lock`], [`World::unlock`],
-    /// [`World::set_open_key`]): a reader that
-    /// saw the same number has nothing new to learn about locks.
+    /// [`World::set_open_key`], container resets, and direct mutable [`World::get`] access
+    /// to lockable/door references): a reader that saw the same number has nothing new to
+    /// learn about locks.
     pub fn lock_serial(&self) -> u64 {
         self.lock_serial
     }
@@ -3381,7 +3422,7 @@ impl<'a> World<'a> {
                     Outcome::Teleported { to_door: tp.door, cell, pos: tp.pos, rot: tp.rot }
                 }
                 None => {
-                    let s = self.get(target)?;
+                    let s = self.get_raw(target)?;
                     s.open = !s.open;
                     Outcome::DoorToggled { open: s.open }
                 }

@@ -21,9 +21,9 @@ pub struct Jip8State {
     /// SetExcludedCombatActions' masks, by actor reference.
     pub excluded_combat: HashMap<FormId, u32>,
     /// SetBaseEffectFlag's flags, by base effect (`Game::base_effect_flags`).
-    pub base_effect_flags: HashMap<FormId, u32>,
+    pub base_effect_flags: crate::ysi_filename::Tracked<HashMap<FormId, u32>>,
     /// SetBaseEffectScript's scripts, by base effect.
-    pub base_effect_scripts: HashMap<FormId, FormId>,
+    pub base_effect_scripts: crate::ysi_filename::Tracked<HashMap<FormId, FormId>>,
     /// AddBaseEffectListEffect's and RemoveBaseEffectListEffect's lists, by base actor
     /// (`Game::actor_effects`).
     pub actor_effects: HashMap<FormId, Vec<FormId>>,

@@ -24,7 +24,7 @@ pub struct LutanaState {
     /// [`challenge`], [`casino`], [`recipe`]).
     pub challenges: HashMap<FormId, ChallengeDef>,
     pub casinos: HashMap<FormId, CasinoDef>,
-    pub recipes: HashMap<FormId, RecipeDef>,
+    pub recipes: crate::ysi_filename::Tracked<HashMap<FormId, RecipeDef>>,
     /// SetServiceFlag's flags and LNSetAggroRadius's radius, by the actor record changed
     /// (`Game::services`, `Game::aggro_radius`).
     pub services: HashMap<FormId, u32>,

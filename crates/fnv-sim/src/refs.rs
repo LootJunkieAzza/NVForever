@@ -16,10 +16,10 @@ use fnv_esm::{LoadOrder, Record, Schema};
 use fnv_world::{RefEntry, WorldIndex};
 use rayon::prelude::*;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use crate::extract::{self, all, first, global, has_flag, int, local_fid, num, text, Issues};
-use crate::form::{FormId, FormMap};
+use crate::form::{FormId, FormMap, FormSet};
 use crate::forms::ser_sig;
 
 /// Record flag 0x400 on references: "Persistent" [documented: GECK wiki GetReferenceFlag,
@@ -475,14 +475,14 @@ pub struct RefTable {
     /// Lower-case cell Editor ID -> cell.
     pub cell_edids: HashMap<String, FormId>,
     /// Cells that belong to a worldspace (exterior cells and the persistent cell).
-    pub cell_world: HashMap<FormId, FormId>,
+    pub cell_world: FormMap<FormId>,
     /// Each worldspace's exterior cells by grid coordinate.
-    pub world_grid: HashMap<FormId, BTreeMap<(i32, i32), FormId>>,
+    pub world_grid: FormMap<BTreeMap<(i32, i32), FormId>>,
     /// Each worldspace's persistent cell (the WRLD group's cell of persistent references).
-    pub world_persistent: HashMap<FormId, FormId>,
+    pub world_persistent: FormMap<FormId>,
     /// [design: fnv-world::Worldspace::parent] Immediate worldspace parents, already
     /// resolved across the load order by WorldIndex.
-    pub world_parents: HashMap<FormId, FormId>,
+    pub world_parents: FormMap<FormId>,
     /// Merchant containers (XMRC targets) -> the actor references whose stock they hold.
     pub merchant_containers: BTreeMap<FormId, Vec<FormId>>,
     /// Activate parents -> their activate children with each child's delay (XAPR read
@@ -490,14 +490,14 @@ pub struct RefTable {
     pub activate_children: BTreeMap<FormId, Vec<(FormId, f32)>>,
     /// Cells and worldspaces with an encounter zone (CELL and WRLD XEZN,
     /// docs/spec-notes/encounter-zones.md §1).
-    pub cell_zones: HashMap<FormId, FormId>,
-    pub world_zones: HashMap<FormId, FormId>,
+    pub cell_zones: FormMap<FormId>,
+    pub world_zones: FormMap<FormId>,
     /// References whose winning definition carries the Deleted flag (left out).
     pub deleted: u64,
     pub issues: Issues,
     /// [design] Each base form's first reference (lowest FormID), built on first use
     /// ([`RefTable::first_of_base`]) and again when the table's size changed.
-    first_by_base: std::sync::RwLock<Option<(usize, HashMap<FormId, FormId>)>>,
+    first_by_base: std::sync::RwLock<Option<(usize, FormMap<FormId>)>>,
 }
 
 /// What a load door joins [design, #5771].
@@ -538,13 +538,13 @@ impl RefTable {
     /// thousands of bases in one go (`GetBaseAVAlt` on every creature base), and a walk
     /// per call over every placed reference took minutes.
     pub fn first_of_base(&self, base: FormId) -> Option<FormId> {
-        let fresh = |m: &Option<(usize, HashMap<FormId, FormId>)>| m.as_ref().filter(|(n, _)| *n == self.refs.len()).map(|(_, m)| m.get(&base).copied());
+        let fresh = |m: &Option<(usize, FormMap<FormId>)>| m.as_ref().filter(|(n, _)| *n == self.refs.len()).map(|(_, m)| m.get(&base).copied());
         if let Ok(m) = self.first_by_base.read() {
             if let Some(hit) = fresh(&m) {
                 return hit;
             }
         }
-        let mut index: HashMap<FormId, FormId> = HashMap::new();
+        let mut index: FormMap<FormId> = FormMap::default();
         for (&r, p) in &self.refs {
             index.entry(p.base).or_insert(r);
         }
@@ -609,7 +609,7 @@ impl RefTable {
                 t.cell_zones.insert(FormId(c.form_id), FormId(z));
             }
         }
-        let mut persistent_cells = HashSet::new();
+        let mut persistent_cells = FormSet::default();
         for (w, ws) in &ix.worldspaces {
             if let Some(parent) = ws.parent {
                 t.world_parents.insert(FormId(*w), FormId(parent));

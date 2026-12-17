@@ -17,6 +17,7 @@ pub(crate) struct FieldOverrides {
     weapon_model_keys: std::collections::HashSet<(FormId, String)>,
     weapon_model_stamp_dirty: std::sync::atomic::AtomicBool,
     weapon_model_stamp_cache: std::sync::atomic::AtomicU64,
+    mutation_serial: u64,
 }
 
 impl Default for FieldOverrides {
@@ -26,6 +27,7 @@ impl Default for FieldOverrides {
             weapon_model_keys: std::collections::HashSet::new(),
             weapon_model_stamp_dirty: std::sync::atomic::AtomicBool::new(false),
             weapon_model_stamp_cache: std::sync::atomic::AtomicU64::new(0),
+            mutation_serial: 0,
         }
     }
 }
@@ -52,6 +54,7 @@ impl FieldOverrides {
             self.weapon_model_keys.insert(k.clone());
         }
         let prev = self.map.insert(k, v);
+        self.mutation_serial += 1;
         if is_wm {
             self.weapon_model_stamp_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -60,11 +63,19 @@ impl FieldOverrides {
 
     pub(crate) fn remove(&mut self, k: &(FormId, String)) -> Option<XVal> {
         let prev = self.map.remove(k);
-        if prev.is_some() && Self::is_weapon_model_key(&k.1) {
-            self.weapon_model_keys.remove(k);
-            self.weapon_model_stamp_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        if prev.is_some() {
+            self.mutation_serial += 1;
+            if Self::is_weapon_model_key(&k.1) {
+                self.weapon_model_keys.remove(k);
+                self.weapon_model_stamp_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
         }
         prev
+    }
+
+    #[inline]
+    pub(crate) fn mutation_serial(&self) -> u64 {
+        self.mutation_serial
     }
 
     pub(crate) fn weapon_model_keys(&self) -> impl Iterator<Item = (&(FormId, String), &XVal)> {

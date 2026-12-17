@@ -3,10 +3,11 @@
 //! `"filename"`) and `ui_ysi` display lookups.
 use crate::{game::Game, mod_files};
 use fnv_script::vm::{form_type_code, XVal};
-use fnv_sim::FormId;
+use fnv_sim::{form::FormMap, FormId};
 use serde_json::{Map, Value as Json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Maximum ancestor traversal depth when resolving nested ySI subfolder chains [design].
 const MAX_CATEGORY_DEPTH: usize = 16;
@@ -53,22 +54,201 @@ const MAX_FILES: usize = 128;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RULES: usize = 20_000;
 
+type CachedCategories = ((u64, u64), Option<YsiCategoryIndex>);
+
 #[derive(Default)]
 pub(crate) struct State {
     // Original configuration documentation describes launch-time classification.
     // This session's first query freezes its input snapshot, including a load error.
     // Game restore creates a fresh cache; no result is attached to an item or save.
     book: OnceLock<Result<Book, String>>,
-    // Pre-indexed tag rule lookup tables built once per session from `book` and
-    // `g.data.load_order` so Pip-Boy / inventory refreshes avoid scanning thousands of
-    // JSON rules and 255 plugin names per item [design].
-    compiled: OnceLock<CompiledTags>,
-    // Cached Pip-Boy category/subfolder index built once per session [design].
-    categories: OnceLock<Option<YsiCategoryIndex>>,
+    // Pre-indexed tag rule lookup tables keyed by `GameData::instance_id()` so Pip-Boy /
+    // inventory refreshes avoid scanning thousands of JSON rules and 255 plugin names per
+    // item while rebuilding cleanly if `Game::data` is replaced [design].
+    compiled: Mutex<Option<(u64, Arc<CompiledTags>)>>,
+    // Cached Pip-Boy category/subfolder index keyed by `(GameData::instance_id, FormStore::instance_id)` [design].
+    categories: Mutex<Option<CachedCategories>>,
     // Cached `Data\NVSE\Plugins\yUI.ini` (with `Data\menus\ySI\ySI.ini` overlay) snapshot.
     yui_ini: OnceLock<Option<crate::yui_ini::YuiConfig>>,
     // Cached `Data\menus\ySI\ySI.xml` existence check for `yui_installed` [design].
     yui_xml: OnceLock<bool>,
+}
+
+#[inline]
+fn next_tracked_generation() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Collection wrapper with O(1) mutation-generation tracking [design].
+///
+/// Every instance starts with a process-unique monotonic generation, and every mutable
+/// borrow (`DerefMut`) advances it to a fresh process-unique generation. Both in-place
+/// mutations (including equal-length element replacements) and wholesale field
+/// replacements are detected in O(1) without scanning collection contents.
+#[derive(Debug)]
+pub struct Tracked<T> {
+    value: T,
+    generation: u64,
+}
+
+impl<T: Default> Default for Tracked<T> {
+    fn default() -> Self {
+        Self::new(T::default())
+    }
+}
+
+impl<T: Clone> Clone for Tracked<T> {
+    fn clone(&self) -> Self {
+        Self::new(self.value.clone())
+    }
+}
+
+impl<T> Tracked<T> {
+    #[inline]
+    pub fn new(value: T) -> Self {
+        Self {
+            value,
+            generation: next_tracked_generation(),
+        }
+    }
+
+    #[inline]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    #[inline]
+    pub fn into_inner(self) -> T {
+        self.value
+    }
+
+    #[inline]
+    pub fn replace(&mut self, value: T) -> T {
+        self.generation = next_tracked_generation();
+        std::mem::replace(&mut self.value, value)
+    }
+
+    #[inline]
+    pub fn take(&mut self) -> T
+    where
+        T: Default,
+    {
+        self.replace(T::default())
+    }
+}
+
+impl<T> From<T> for Tracked<T> {
+    #[inline]
+    fn from(value: T) -> Self {
+        Self::new(value)
+    }
+}
+
+impl<T> std::ops::Deref for Tracked<T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.value
+    }
+}
+
+impl<T> std::ops::DerefMut for Tracked<T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.generation = next_tracked_generation();
+        &mut self.value
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Tracked<T>
+where
+    &'a T: IntoIterator,
+{
+    type Item = <&'a T as IntoIterator>::Item;
+    type IntoIter = <&'a T as IntoIterator>::IntoIter;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        (&self.value).into_iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a mut Tracked<T>
+where
+    &'a mut T: IntoIterator,
+{
+    type Item = <&'a mut T as IntoIterator>::Item;
+    type IntoIter = <&'a mut T as IntoIterator>::IntoIter;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.generation = next_tracked_generation();
+        (&mut self.value).into_iter()
+    }
+}
+
+impl<T: PartialEq> PartialEq for Tracked<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value
+    }
+}
+
+impl<T: Eq> Eq for Tracked<T> {}
+
+impl<T: PartialEq> PartialEq<T> for Tracked<T> {
+    fn eq(&self, other: &T) -> bool {
+        self.value == *other
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct TagStamp {
+    pub data_instance_id: u64,
+    pub forms_instance_id: u64,
+    pub world_item_serial: u64,
+    pub forms_overlay_serial: u64,
+    pub data_overlay_serial: u64,
+    pub field_overrides_serial: u64,
+    pub form_lists_gen: u64,
+    pub list_edits_gen: u64,
+    pub clones_gen: u64,
+    pub power_armor_gen: u64,
+    pub recipes_gen: u64,
+    pub mgef_flags_gen: u64,
+    pub mgef_scripts_gen: u64,
+    pub removed_effects_gen: u64,
+    pub added_effects_gen: u64,
+}
+
+impl TagStamp {
+    #[inline]
+    pub(crate) fn of(g: &Game<'_>) -> Self {
+        Self {
+            data_instance_id: g.data.instance_id(),
+            forms_instance_id: g.world.forms.instance_id(),
+            world_item_serial: g.world.item_state_serial(),
+            forms_overlay_serial: g.world.forms.runtime_overlay_serial(),
+            data_overlay_serial: g.data.runtime_overlay_serial(),
+            field_overrides_serial: g.field_overrides.mutation_serial(),
+            form_lists_gen: g.form_lists.generation(),
+            list_edits_gen: g.list_edits.generation(),
+            clones_gen: g.clones.generation(),
+            power_armor_gen: g.other.power_armor.generation(),
+            recipes_gen: g.other.lutana.recipes.generation(),
+            mgef_flags_gen: g.other.jip8.base_effect_flags.generation(),
+            mgef_scripts_gen: g.other.jip8.base_effect_scripts.generation(),
+            removed_effects_gen: g.other.jip11.removed_effects.generation(),
+            added_effects_gen: g.other.jip14.added_effects.generation(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct TagCache {
+    stamp: Option<TagStamp>,
+    by_form: FormMap<Result<String, String>>,
 }
 struct Rule {
     priority: i64,
@@ -83,13 +263,15 @@ struct Book {
 }
 struct CompiledTags {
     /// Rules with `formlist == 0` and valid loaded `mod` + hex `form`(s), keyed by resolved FormId.
-    by_explicit_form: HashMap<FormId, Vec<usize>>,
+    by_explicit_form: FormMap<Vec<usize>>,
     /// Non-explicit rules constrained to concrete `formType` integer code(s).
     by_form_type: HashMap<u16, Vec<usize>>,
     /// Remaining generic rules (no `formType`, non-integer `formType`, or malformed explicit `form`).
     any_type: Vec<usize>,
     /// Lowercased plugin name -> load order index for O(1) mod lookup inside rules.
     mod_index: HashMap<String, usize>,
+    /// Per-`FormId` resolution cache invalidated on any dynamic state change [design].
+    cache: Mutex<TagCache>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Match {
@@ -122,15 +304,30 @@ pub(crate) fn set_yui_config(g: &mut Game<'_>, cfg: Option<crate::yui_ini::YuiCo
     g.ysi_filename.yui_ini = OnceLock::from(cfg);
     g.ysi_filename.yui_xml = OnceLock::new();
 }
+impl State {
+    fn compiled_for(&self, book: &Book, g: &Game<'_>) -> Arc<CompiledTags> {
+        let data_id = g.data.instance_id();
+        {
+            let guard = self.compiled.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((id, compiled)) = guard.as_ref() {
+                if *id == data_id {
+                    return Arc::clone(compiled);
+                }
+            }
+        }
+        let built = Arc::new(CompiledTags::build(book, &g.data.load_order));
+        let mut guard = self.compiled.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some((data_id, Arc::clone(&built)));
+        built
+    }
+}
+
 /// Resolves a form's certain JSON-configured ySI tag using the session's cached
 /// configuration snapshot (returns `None` when configuration is unavailable,
 /// unmatched, ambiguous, or blocked by an unsupported predicate).
 pub(crate) fn json_tag(g: &Game<'_>, form: FormId) -> Option<String> {
     let book = g.ysi_filename.book.get_or_init(Book::load).as_ref().ok()?;
-    let compiled = g
-        .ysi_filename
-        .compiled
-        .get_or_init(|| CompiledTags::build(book, &g.data.load_order));
+    let compiled = g.ysi_filename.compiled_for(book, g);
     compiled.resolve_tag(book, g, form).ok()
 }
 
@@ -156,14 +353,28 @@ pub(crate) fn has_loaded_book(g: &Game<'_>) -> bool {
 /// the session's cached `menus/ySI/*.json` book (`None` when no valid book or no categories
 /// are defined).
 pub(crate) fn json_categories(g: &Game<'_>) -> Option<YsiCategoryIndex> {
-    g.ysi_filename
-        .categories
-        .get_or_init(|| {
-            let book = g.ysi_filename.book.get_or_init(Book::load).as_ref().ok()?;
+    let key = (g.data.instance_id(), g.world.forms.instance_id());
+    {
+        let guard = g.ysi_filename.categories.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_key, cached)) = guard.as_ref() {
+            if *cached_key == key {
+                return cached.clone();
+            }
+        }
+    }
+    let built = g
+        .ysi_filename
+        .book
+        .get_or_init(Book::load)
+        .as_ref()
+        .ok()
+        .and_then(|book| {
             let index = book.build_categories(|raw| resolve_category_name(g, raw));
             (!index.categories.is_empty()).then_some(index)
-        })
-        .clone()
+        });
+    let mut guard = g.ysi_filename.categories.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some((key, built.clone()));
+    built
 }
 
 /// Expands game-string entities like `"&-sKeyring;"` on category names through
@@ -571,7 +782,7 @@ impl CompiledTags {
         for (i, plugin) in load_order.iter().enumerate() {
             mod_index.entry(plugin.to_ascii_lowercase()).or_insert(i);
         }
-        let mut by_explicit_form: HashMap<FormId, Vec<usize>> = HashMap::new();
+        let mut by_explicit_form: FormMap<Vec<usize>> = FormMap::default();
         let mut by_form_type: HashMap<u16, Vec<usize>> = HashMap::new();
         let mut any_type: Vec<usize> = Vec::new();
 
@@ -652,10 +863,32 @@ impl CompiledTags {
             by_form_type,
             any_type,
             mod_index,
+            cache: Mutex::new(TagCache::default()),
         }
     }
 
     fn resolve_tag(&self, book: &Book, g: &Game<'_>, form: FormId) -> Result<String, String> {
+        let stamp = g.ysi_tag_stamp();
+        {
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.stamp == Some(stamp) {
+                if let Some(hit) = cache.by_form.get(&form) {
+                    return hit.clone();
+                }
+            } else {
+                cache.by_form.clear();
+                cache.stamp = Some(stamp);
+            }
+        }
+        let resolved = self.resolve_tag_uncached(book, g, form);
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.stamp == Some(stamp) {
+            cache.by_form.insert(form, resolved.clone());
+        }
+        resolved
+    }
+
+    fn resolve_tag_uncached(&self, book: &Book, g: &Game<'_>, form: FormId) -> Result<String, String> {
         let Some(code) = g.data.sig(form).and_then(|s| form_type_code(&s)) else {
             return book.resolve_tag(g, form);
         };
@@ -1256,5 +1489,362 @@ mod tests {
         assert_eq!(compiled.mod_index.get("deadmoney.esm"), Some(&1));
         assert_eq!(book.icon_spec("(weap)"), Ok(("high.dds".into(), Some("ySIDefault".into()))));
         assert!(book.icon_spec("(unknown)").is_err());
+    }
+
+    struct YsiTestFixture {
+        data: crate::GameData,
+        forms: fnv_sim::FormStore,
+        refs: fnv_sim::RefTable,
+        weap_a: FormId,
+        weap_b: FormId,
+        list: FormId,
+        missing: FormId,
+    }
+
+    fn make_test_rule(priority: i64, tag: &str, obj: Json) -> Rule {
+        let mut fields = obj.as_object().cloned().unwrap();
+        fields.insert("priority".into(), Json::from(priority));
+        fields.insert("tag".into(), Json::from(tag));
+        Rule { priority, tag: tag.to_string(), fields }
+    }
+
+    impl YsiTestFixture {
+        fn new() -> Self {
+            use crate::GameData;
+            use fnv_esm::{LoadOrder, Schema};
+            use fnv_script::FunctionTable;
+            use fnv_sim::{
+                forms::{BaseData, BaseForm, Item, ItemKind},
+                FormStore, RefTable,
+            };
+
+            let plugins: &[fnv_esm::Plugin] = &[];
+            let lo = LoadOrder::new(plugins).unwrap();
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+            let schema = Schema::load_dir(root.join("fnv")).unwrap();
+            let fn_path = root.join("script/functions.json");
+            let catalog: Json = serde_json::from_str(&std::fs::read_to_string(&fn_path).unwrap()).unwrap();
+            let mut forms = FormStore::build(&lo, &schema);
+            let refs = RefTable::build(&lo, &schema);
+            let mut data = GameData::build(&lo, &schema, FunctionTable::load(&fn_path).unwrap(), &catalog, &refs);
+            data.load_order = vec!["Test.esm".into()];
+
+            let weap_a = FormId(0x0000_1001);
+            let weap_b = FormId(0x0000_100A);
+            let list = FormId(0x0000_2001);
+            let missing = FormId(0x0000_3001);
+            for (id, name) in [(weap_a, "TestWeapA"), (weap_b, "TestWeapB")] {
+                data.sigs.insert(id, *b"WEAP");
+                forms.sigs.insert(id, *b"WEAP");
+                forms.bases.insert(
+                    id,
+                    BaseForm {
+                        id,
+                        sig: *b"WEAP",
+                        edid: Some(name.into()),
+                        name: Some(name.into()),
+                        script: None,
+                        prompt: None,
+                        voice_filter: false,
+                        data: BaseData::Item(Item::minimal(ItemKind::Weapon, Some(10), Some(1.0))),
+                    },
+                );
+            }
+            data.sigs.insert(list, *b"FLST");
+            forms.sigs.insert(list, *b"FLST");
+            data.form_lists.insert(list, Vec::new());
+
+            Self { data, forms, refs, weap_a, weap_b, list, missing }
+        }
+
+        fn default_book(&self) -> Book {
+            let mut book = Book {
+                tags: vec![
+                    make_test_rule(500, "(list)", serde_json::json!({ "mod": "Test.esm", "formlist": 1, "form": "00002001" })),
+                    make_test_rule(400, "(auto)", serde_json::json!({ "formType": 40, "weaponIsAutomatic": 1 })),
+                    make_test_rule(300, "(qweap)", serde_json::json!({ "formType": 40, "questItem": 1 })),
+                    make_test_rule(200, "(weap)", serde_json::json!({ "formType": 40 })),
+                ],
+                icons: Vec::new(),
+                icons_by_tag: HashMap::new(),
+            };
+            book.tags.sort_by_key(|a| std::cmp::Reverse(a.priority));
+            book
+        }
+
+        fn start_game(&self) -> Game<'_> {
+            use crate::game::GameConfig;
+            use fnv_sim::{SimConfig, World};
+            Game::new(&self.data, World::new(&self.forms, &self.refs, SimConfig::default()), GameConfig::default())
+        }
+    }
+
+    #[test]
+    fn compiled_tags_resolve_tag_cache_returns_identical_results_and_invalidates_on_mutation() {
+        let fx = YsiTestFixture::new();
+        let book = fx.default_book();
+        let compiled = CompiledTags::build(&book, &fx.data.load_order);
+        let mut g = fx.start_game();
+
+        // Cold and cached hit match uncached resolution.
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), compiled.resolve_tag_uncached(&book, &g, fx.weap_a));
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), Ok("(weap)".to_string()));
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), Ok("(weap)".to_string()));
+        assert!(compiled.resolve_tag(&book, &g, fx.missing).is_err());
+        assert!(compiled.resolve_tag(&book, &g, fx.missing).is_err());
+
+        // Quest-item mutation invalidates cache.
+        g.world.set_quest_object(fx.weap_a, true);
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), compiled.resolve_tag_uncached(&book, &g, fx.weap_a));
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), Ok("(qweap)".to_string()));
+
+        // Field override mutation invalidates cache.
+        g.field_overrides.insert((fx.weap_a, "DNAM/flags1".into()), XVal::Num(2.0));
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), compiled.resolve_tag_uncached(&book, &g, fx.weap_a));
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), Ok("(auto)".to_string()));
+
+        // Form-list push mutation invalidates cache.
+        g.form_lists.entry(fx.list).or_default().push(fx.weap_a);
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), compiled.resolve_tag_uncached(&book, &g, fx.weap_a));
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), Ok("(list)".to_string()));
+    }
+
+    #[test]
+    fn compiled_tags_resolve_tag_invalidates_on_same_length_form_list_replacement() {
+        let fx = YsiTestFixture::new();
+        let book = fx.default_book();
+        let compiled = CompiledTags::build(&book, &fx.data.load_order);
+        let mut g = fx.start_game();
+
+        // Populate `form_lists` with weapon A and warm the cache for both A and B.
+        g.form_lists.insert(fx.list, vec![fx.weap_a]);
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), Ok("(list)".to_string()));
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_b), Ok("(weap)".to_string()));
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), Ok("(list)".to_string()));
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_b), Ok("(weap)".to_string()));
+
+        // Direct equal-length replacement (A -> B) without changing map/vec lengths
+        // must invalidate cached tags immediately in O(1) via Tracked::DerefMut.
+        g.form_lists.get_mut(&fx.list).unwrap()[0] = fx.weap_b;
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), compiled.resolve_tag_uncached(&book, &g, fx.weap_a));
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_b), compiled.resolve_tag_uncached(&book, &g, fx.weap_b));
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), Ok("(weap)".to_string()));
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_b), Ok("(list)".to_string()));
+
+        // Wholesale replacement of `g.form_lists` with a fresh `Tracked` map also
+        // assigns a unique generation and invalidates immediately.
+        let mut fresh_lists = BTreeMap::new();
+        fresh_lists.insert(fx.list, vec![fx.weap_a]);
+        g.form_lists = Tracked::new(fresh_lists);
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), Ok("(list)".to_string()));
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_b), Ok("(weap)".to_string()));
+    }
+
+    #[test]
+    fn compiled_tags_resolve_tag_handles_dynamic_0xff_forms() {
+        let fx = YsiTestFixture::new();
+        let book = fx.default_book();
+        let compiled = CompiledTags::build(&book, &fx.data.load_order);
+        let mut g = fx.start_game();
+
+        let dyn_weap = FormId(0xFF00_0042);
+        let dyn_clone = FormId(0xFF00_0043);
+        assert!(dyn_weap.is_dynamic());
+        assert!(dyn_clone.is_dynamic());
+
+        // Initially unknown dynamic form caches an error, matching uncached resolution.
+        assert!(compiled.resolve_tag(&book, &g, dyn_weap).is_err());
+        assert!(compiled.resolve_tag(&book, &g, dyn_weap).is_err());
+
+        // Registering dynamic form metadata in GameData's runtime overlay invalidates cache.
+        fx.data.upsert_runtime_form_meta(dyn_weap, *b"WEAP", Some("DynWeap".into()), Some("DynWeap".into()), None);
+        assert_eq!(compiled.resolve_tag(&book, &g, dyn_weap), compiled.resolve_tag_uncached(&book, &g, dyn_weap));
+        assert_eq!(compiled.resolve_tag(&book, &g, dyn_weap), Ok("(weap)".to_string()));
+
+        // Adding dynamic form to a form list invalidates cache.
+        g.form_lists.insert(fx.list, vec![dyn_weap]);
+        assert_eq!(compiled.resolve_tag(&book, &g, dyn_weap), compiled.resolve_tag_uncached(&book, &g, dyn_weap));
+        assert_eq!(compiled.resolve_tag(&book, &g, dyn_weap), Ok("(list)".to_string()));
+
+        // Cloned 0xFF form inherits original's form-list membership when registered in `clones`.
+        fx.data.upsert_runtime_form_meta(dyn_clone, *b"WEAP", Some("DynClone".into()), Some("DynClone".into()), None);
+        g.form_lists.insert(fx.list, vec![fx.weap_a]);
+        assert_eq!(compiled.resolve_tag(&book, &g, dyn_clone), Ok("(weap)".to_string()));
+        g.clones.insert(dyn_clone, fx.weap_a);
+        assert_eq!(compiled.resolve_tag(&book, &g, dyn_clone), compiled.resolve_tag_uncached(&book, &g, dyn_clone));
+        assert_eq!(compiled.resolve_tag(&book, &g, dyn_clone), Ok("(list)".to_string()));
+    }
+
+    #[test]
+    fn compiled_tags_and_icons_handle_missing_and_empty_filenames() {
+        let fx = YsiTestFixture::new();
+        let mut book = fx.default_book();
+        book.icons = vec![
+            make_test_rule(100, "(empty)", serde_json::json!({ "filename": "" })),
+            make_test_rule(100, "(nofilename)", serde_json::json!({ "template": "ySIDefault" })),
+            make_test_rule(100, "(weap)", serde_json::json!({ "filename": "weap.dds", "template": "" })),
+        ];
+        for tag in ["(empty)", "(nofilename)", "(weap)"] {
+            book.icons_by_tag.insert(tag.into(), book.compute_icon_spec(tag));
+        }
+
+        // Empty filename preserves literal empty string; missing filename or unknown tag is Err.
+        assert_eq!(book.icon_spec("(empty)"), Ok((String::new(), None)));
+        assert!(book.icon_spec("(nofilename)").is_err());
+        assert!(book.icon_spec("(missing)").is_err());
+        assert_eq!(book.icon_spec("(weap)"), Ok(("weap.dds".into(), None)));
+
+        // Missing form caches Err and invalidates when runtime metadata registers its sig.
+        let compiled = CompiledTags::build(&book, &fx.data.load_order);
+        let g = fx.start_game();
+        assert!(compiled.resolve_tag(&book, &g, fx.missing).is_err());
+        assert!(compiled.resolve_tag(&book, &g, fx.missing).is_err());
+        fx.data.upsert_runtime_form_meta(fx.missing, *b"WEAP", None, None, None);
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.missing), compiled.resolve_tag_uncached(&book, &g, fx.missing));
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.missing), Ok("(weap)".to_string()));
+    }
+
+    #[test]
+    fn compiled_tags_resolve_tag_handles_case_variations() {
+        let fx = YsiTestFixture::new();
+        let mut book = Book {
+            tags: vec![
+                make_test_rule(600, "(explicit-upper)", serde_json::json!({ "mod": "TEST.ESM", "formlist": 0, "form": "0X0000100A" })),
+                make_test_rule(500, "(list-mixed)", serde_json::json!({ "mod": "tEsT.eSm", "formlist": 1, "form": "0x2001" })),
+                make_test_rule(200, "(weap)", serde_json::json!({ "formType": 40 })),
+            ],
+            icons: Vec::new(),
+            icons_by_tag: HashMap::new(),
+        };
+        book.tags.sort_by_key(|a| std::cmp::Reverse(a.priority));
+
+        let compiled = CompiledTags::build(&book, &fx.data.load_order);
+        let mut g = fx.start_game();
+
+        // Mixed-case plugin name + uppercase 0X hex explicit form resolves and caches identically.
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_b), compiled.resolve_tag_uncached(&book, &g, fx.weap_b));
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_b), Ok("(explicit-upper)".to_string()));
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_b), Ok("(explicit-upper)".to_string()));
+
+        // Mixed-case plugin name + lowercase 0x hex formlist selector matches after mutation.
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), Ok("(weap)".to_string()));
+        g.form_lists.insert(fx.list, vec![fx.weap_a]);
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), compiled.resolve_tag_uncached(&book, &g, fx.weap_a));
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), Ok("(list-mixed)".to_string()));
+    }
+
+    #[test]
+    fn compiled_tags_resolve_tag_preserves_state_across_save_reload_and_restore() {
+        use crate::game::GameConfig;
+        use fnv_sim::World;
+
+        let fx = YsiTestFixture::new();
+        let book = fx.default_book();
+        let compiled = CompiledTags::build(&book, &fx.data.load_order);
+        let mut g = fx.start_game();
+
+        // Mutate form_lists and quest-item flag, warm cache, and take snapshot.
+        g.world.set_quest_object(fx.weap_b, true);
+        g.form_lists.insert(fx.list, vec![fx.weap_a]);
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), Ok("(list)".to_string()));
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_b), Ok("(qweap)".to_string()));
+
+        let snap = g.snapshot();
+        let world_snap = g.world.snapshot();
+        let restored_world = World::restore(&fx.forms, &fx.refs, &world_snap).unwrap();
+        let mut restored = Game::restore(&fx.data, restored_world, GameConfig::default(), &snap).unwrap();
+
+        // Restored Game resolves identical tags even when queried through the same CompiledTags
+        // (different world serial invalidates stale entries) or a fresh CompiledTags.
+        let compiled_restored = CompiledTags::build(&book, &fx.data.load_order);
+        assert_eq!(compiled.resolve_tag(&book, &restored, fx.weap_a), Ok("(list)".to_string()));
+        assert_eq!(compiled.resolve_tag(&book, &restored, fx.weap_b), Ok("(qweap)".to_string()));
+        assert_eq!(compiled_restored.resolve_tag(&book, &restored, fx.weap_a), Ok("(list)".to_string()));
+        assert_eq!(compiled_restored.resolve_tag(&book, &restored, fx.weap_b), Ok("(qweap)".to_string()));
+
+        // Post-restore equal-length form-list swap invalidates cleanly.
+        restored.form_lists.get_mut(&fx.list).unwrap()[0] = fx.weap_b;
+        assert_eq!(compiled_restored.resolve_tag(&book, &restored, fx.weap_a), Ok("(weap)".to_string()));
+        assert_eq!(compiled_restored.resolve_tag(&book, &restored, fx.weap_b), Ok("(list)".to_string()));
+    }
+
+    #[test]
+    fn compiled_tags_resolve_tag_invalidates_on_game_data_replacement_with_equal_serial() {
+        let fx = YsiTestFixture::new();
+        let mut fx2 = YsiTestFixture::new();
+        // In `fx2.data`, `weap_a` is an ARMO (formType 24) and load_order switches to Other.esm.
+        fx2.data.sigs.insert(fx.weap_a, *b"ARMO");
+        fx2.data.load_order = vec!["Other.esm".into()];
+        assert_eq!(fx2.data.runtime_overlay_serial(), fx.data.runtime_overlay_serial());
+        assert_ne!(fx2.data.instance_id(), fx.data.instance_id());
+
+        let mut book = Book {
+            tags: vec![
+                make_test_rule(600, "(other-mod)", serde_json::json!({ "mod": "Other.esm", "formlist": 0, "form": "0000100A" })),
+                make_test_rule(300, "(armo)", serde_json::json!({ "formType": 24 })),
+                make_test_rule(200, "(weap)", serde_json::json!({ "formType": 40 })),
+            ],
+            icons: Vec::new(),
+            icons_by_tag: HashMap::new(),
+        };
+        book.tags.sort_by_key(|a| std::cmp::Reverse(a.priority));
+
+        let mut g = fx.start_game();
+        let compiled_direct = CompiledTags::build(&book, &fx.data.load_order);
+
+        // Warm both direct `CompiledTags` cache and `ysi_filename::State::compiled_for`.
+        assert_eq!(compiled_direct.resolve_tag(&book, &g, fx.weap_a), Ok("(weap)".to_string()));
+        assert_eq!(compiled_direct.resolve_tag(&book, &g, fx.weap_a), Ok("(weap)".to_string()));
+        assert_eq!(g.ysi_filename.compiled_for(&book, &g).resolve_tag(&book, &g, fx.weap_b), Ok("(weap)".to_string()));
+
+        // Replace `Game::data` with equal overlay serial `0`.
+        g.data = &fx2.data;
+
+        // Direct `CompiledTags` invalidates via `data_instance_id` and sees ARMO signature.
+        assert_eq!(compiled_direct.resolve_tag(&book, &g, fx.weap_a), compiled_direct.resolve_tag_uncached(&book, &g, fx.weap_a));
+        assert_eq!(compiled_direct.resolve_tag(&book, &g, fx.weap_a), Ok("(armo)".to_string()));
+
+        // `State::compiled_for` rebuilds against `fx2.data.load_order` and sees `(other-mod)`.
+        let rebuilt = g.ysi_filename.compiled_for(&book, &g);
+        assert_eq!(rebuilt.resolve_tag(&book, &g, fx.weap_b), Ok("(other-mod)".to_string()));
+    }
+
+    #[test]
+    fn compiled_tags_resolve_tag_invalidates_on_world_forms_replacement_with_equal_serial() {
+        use fnv_sim::forms::{BaseData, BaseForm, Item, ItemKind};
+
+        let fx = YsiTestFixture::new();
+        let mut forms2 = fnv_sim::FormStore::default();
+        let mut qitem = Item::minimal(ItemKind::Weapon, Some(10), Some(1.0));
+        qitem.quest_item = true;
+        forms2.sigs.insert(fx.weap_a, *b"WEAP");
+        forms2.bases.insert(
+            fx.weap_a,
+            BaseForm {
+                id: fx.weap_a,
+                sig: *b"WEAP",
+                edid: Some("QuestWeapA".into()),
+                name: Some("QuestWeapA".into()),
+                script: None,
+                prompt: None,
+                voice_filter: false,
+                data: BaseData::Item(qitem),
+            },
+        );
+        assert_eq!(forms2.runtime_overlay_serial(), fx.forms.runtime_overlay_serial());
+        assert_ne!(forms2.instance_id(), fx.forms.instance_id());
+
+        let book = fx.default_book();
+        let compiled = CompiledTags::build(&book, &fx.data.load_order);
+        let mut g = fx.start_game();
+
+        // Warm cache: `fx.forms` has `quest_item = false` -> `(weap)`.
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), Ok("(weap)".to_string()));
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), Ok("(weap)".to_string()));
+
+        // Replace `World::forms` with equal overlay serial `0` where `weap_a` has `quest_item = true`.
+        g.world.forms = &forms2;
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), compiled.resolve_tag_uncached(&book, &g, fx.weap_a));
+        assert_eq!(compiled.resolve_tag(&book, &g, fx.weap_a), Ok("(qweap)".to_string()));
     }
 }

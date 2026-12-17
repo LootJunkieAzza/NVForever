@@ -237,7 +237,7 @@ impl Game<'_> {
     /// door `VaultGearDoor` (Open 25 s) by activating it, whose script then runs its
     /// default activation; issues #2231, #2232.]
     pub fn set_ref_open(&mut self, r: FormId, open: bool) -> Result<bool, String> {
-        let was = std::mem::replace(&mut self.world.get(r).map_err(|e| e.to_string())?.open, open);
+        let was = self.world.set_open(r, open).map_err(|e| e.to_string())?;
         if was == open {
             return Ok(false);
         }

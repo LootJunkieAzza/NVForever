@@ -7,13 +7,11 @@
 //! `AddRaceEye`/`RemoveRaceEye`/`ClearRaceEyes`) share this module so runtime scripts
 //! and the actor/character-creator layer always see identical lists.
 
-use std::collections::{HashMap, HashSet};
-
 use fnv_esm::{LoadOrder, Schema};
 use serde_json::Value;
 
 use crate::extract::{self, first, global, has_flag, local_fid, Decoded};
-use crate::FormId;
+use crate::form::{FormId, FormMap, FormSet};
 
 /// Record header flag for a deleted record [documented: xEdit TES4/FO3/FNV record flags].
 const DELETED_FLAG: u32 = 0x20;
@@ -62,7 +60,7 @@ pub struct RaceHairEyeEntry {
 /// `fnv-actor` and `fnv-game`.
 #[derive(Debug, Clone, Default)]
 pub struct RaceHairEyeData {
-    races: HashMap<FormId, RaceHairEyeEntry>,
+    races: FormMap<RaceHairEyeEntry>,
     /// All live non-deleted `HAIR` records with `DATA` flag `"Playable"`, sorted by
     /// global `FormId` (deterministic load-order plugin index, then local ID).
     playable_hairs: Vec<FormId>,
@@ -74,8 +72,8 @@ pub struct RaceHairEyeData {
 impl RaceHairEyeData {
     /// Build from a `LoadOrder` through the Layer 1 schema.
     pub fn build(lo: &LoadOrder, schema: &Schema) -> RaceHairEyeData {
-        let mut live_hairs = HashSet::new();
-        let mut live_eyes = HashSet::new();
+        let mut live_hairs = FormSet::default();
+        let mut live_eyes = FormSet::default();
         let mut playable_hairs = Vec::new();
         let mut playable_eyes = Vec::new();
         let mut race_ids = Vec::new();
@@ -113,7 +111,7 @@ impl RaceHairEyeData {
         playable_eyes.sort_unstable();
         race_ids.sort_unstable();
 
-        let mut races = HashMap::with_capacity(race_ids.len());
+        let mut races = FormMap::with_capacity_and_hasher(race_ids.len(), Default::default());
         for g in race_ids {
             let Some(defs) = lo.index.get(&g) else { continue };
             let Some(win) = defs.last() else { continue };
@@ -128,9 +126,9 @@ impl RaceHairEyeData {
             let winning_eyes = decode_form_list(lo, win_pi, &win_decoded, b"ENAM");
 
             let mut merged_hairs = Vec::new();
-            let mut seen_hairs = HashSet::new();
+            let mut seen_hairs = FormSet::default();
             let mut merged_eyes = Vec::new();
-            let mut seen_eyes = HashSet::new();
+            let mut seen_eyes = FormSet::default();
 
             let last_idx = defs.len() - 1;
             for (idx, def) in defs.iter().enumerate() {
@@ -215,7 +213,7 @@ fn resolve_list(
     }
     let mut out = if merge.merge_overrides { merged.to_vec() } else { winning.to_vec() };
     if merge.share_playable && race_playable {
-        let mut seen: HashSet<FormId> = out.iter().copied().collect();
+        let mut seen: FormSet = out.iter().copied().collect();
         for &id in playable_pool {
             if seen.insert(id) {
                 out.push(id);

@@ -67,6 +67,63 @@ fn extra_index_tracks_sparse_flags_across_cold_build_and_live_mutations() {
     assert!(g.destruction_tick(0.016).is_empty());
 }
 
+#[test]
+fn extra_index_destroyed_refs_stays_exact_across_set_clear_remove_load_save() {
+    use std::collections::HashSet;
+
+    let (data, forms, refs) = empty_game();
+    let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+    let a = FormId(0x0000_7001);
+    let b = FormId(0x0000_7002);
+    let c = FormId(0x0000_7003);
+
+    // Cold path (before ExtraIndex is initialized).
+    assert!(g.destroyed_refs().is_empty());
+    g.extra.entry(a).or_default().destroyed = true;
+    assert!(!g.extra.index.initialized);
+    assert_eq!(g.destroyed_refs(), HashSet::from([a]));
+
+    // Initialize index and verify dirty writes before and after refresh.
+    g.extra.refresh_index();
+    assert!(g.extra.index.initialized);
+    assert_eq!(g.extra.index.destroyed.iter().copied().collect::<Vec<_>>(), vec![a]);
+    assert_eq!(g.destroyed_refs(), HashSet::from([a]));
+
+    g.extra.entry(b).or_default().destroyed = true;
+    assert_eq!(g.destroyed_refs(), HashSet::from([a, b]));
+    g.extra.refresh_index();
+    assert_eq!(g.destroyed_refs(), HashSet::from([a, b]));
+
+    // Clear and remove via RefExtra mutations.
+    g.extra.get_mut(&a).unwrap().destroyed = false;
+    assert_eq!(g.destroyed_refs(), HashSet::from([b]));
+    g.extra.remove(&b);
+    assert!(g.destroyed_refs().is_empty());
+    g.extra.refresh_index();
+    assert!(g.extra.index.destroyed.is_empty());
+
+    // Save/load snapshot preserves destroyed_refs and rebuilds index cleanly.
+    g.extra.entry(c).or_default().destroyed = true;
+    let snap = g.snapshot();
+    let mut restored = Game::restore(
+        &data,
+        World::new(&forms, &refs, SimConfig::default()),
+        GameConfig::default(),
+        &snap,
+    )
+    .unwrap();
+    assert_eq!(restored.destroyed_refs(), HashSet::from([c]));
+    restored.extra.refresh_index();
+    assert_eq!(restored.destroyed_refs(), HashSet::from([c]));
+
+    // Bulk values_mut resets index and preserves accuracy.
+    restored.extra.values_mut().for_each(|e| e.destroyed = false);
+    assert!(!restored.extra.index.initialized);
+    assert!(restored.destroyed_refs().is_empty());
+    restored.extra.refresh_index();
+    assert!(restored.destroyed_refs().is_empty());
+}
+
 /// `Game::followers_of` with the index cold (the full walk of every `RefExtra`) and with
 /// it up (the actors filed by package plus the references written since the refresh).
 fn followers_both_ways(g: &mut Game, leader: FormId) -> Vec<FormId> {
