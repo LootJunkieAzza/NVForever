@@ -48,6 +48,13 @@ pub struct WindParams {
     /// the sun's shadow on the cards is taken (tree.wesl `NVF_CROWN_SHADOW`); zero on
     /// bark and billboards.
     pub crown: Vec4,
+    /// The stretch of wind (wind_field.rs `Segment::drift`).
+    pub drift: Vec4,
+    /// x: the stretch's start (globals time); y: 1 with the shared gust field, 0 without
+    /// (`NVF_WIND_FIELD=0`); zw unused.
+    pub field: Vec4,
+    pub previous_drift: Vec4,
+    pub previous_field: Vec4,
 }
 
 /// Leaf cards: camera-facing, rocking and rustling (vertex shaders of the main pass and
@@ -171,7 +178,7 @@ impl Plugin for TreePlugin {
             MaterialPlugin::<BillboardMaterial>::default(),
         ))
             .init_resource::<TreeCache>()
-            .add_systems(Update, wind.after(crate::sky::update_sky))
+            .add_systems(Update, wind.after(crate::wind_field::advance_wind))
             .add_systems(PostUpdate, order_leaves.after(bevy::transform::TransformSystems::Propagate));
     }
 }
@@ -185,9 +192,12 @@ fn angular_speeds(rock: f32, rustle: f32) -> (f32, f32) {
     (tau * (0.2 + 0.6 * rock.max(0.0)), tau * (0.5 + 1.5 * rustle.max(0.0)))
 }
 
+/// A code mod's `wind_vector` (game units a second) at which the wind is at full strength.
+pub const CODEMOD_FULL_WIND: f32 = 200.0;
+
 /// The weather's wind: xyz its direction (Bevy world space, horizontal, unit), w its
-/// strength 0-1 (WTHR DATA wind speed / 255, faded with the weather; none indoors). Also
-/// the grass's wind (grass.rs).
+/// strength 0-1 (WTHR DATA wind speed / 255, faded with the weather; none indoors). What the
+/// trees, the grass and the clouds are drawn with follows this (wind_field.rs).
 pub fn wind_vector(sky: &crate::sky::SkyState) -> Vec4 {
     if let Some(wind_game) = sky.codemod_override.as_deref().and_then(|o| o.wind_vector_game) {
         if sky.interior.is_some() {
@@ -197,7 +207,7 @@ pub fn wind_vector(sky: &crate::sky::SkyState) -> Vec4 {
         let horiz = Vec3::new(wind_game[0], 0.0, -wind_game[1]);
         let speed = horiz.length();
         let dir = if speed > 1e-4 { horiz / speed } else { Vec3::X };
-        let strength = (speed / 200.0).clamp(0.0, 1.0);
+        let strength = (speed / CODEMOD_FULL_WIND).clamp(0.0, 1.0);
         return dir.extend((strength * 1000.0).round() / 1000.0);
     }
     let speed = |w: &fnv_world::sky::Weather| w.wind_speed as f32 / 255.0;
@@ -214,34 +224,36 @@ pub fn wind_vector(sky: &crate::sky::SkyState) -> Vec4 {
     Vec3::new(a.cos(), 0.0, -a.sin()).extend((strength * 1000.0).round() / 1000.0)
 }
 
-/// Give every tree material the weather's wind ([`wind_vector`]). Materials are only touched when the wind or the set of
-/// trees changes: a changed material is prepared again with every entity drawn with it,
+/// Give every tree material the shared wind (wind_field.rs). Materials are only touched when the
+/// stretch of wind or the set of trees changes: a changed material is prepared again with every entity drawn with it,
 /// which every frame cost a third of the frame rate while cells streamed [observed].
 fn wind(
-    sky: Res<crate::sky::SkyState>,
+    state: Res<crate::wind_field::WindState>,
     cache: Res<TreeCache>,
     frame: Res<bevy::diagnostic::FrameCount>,
     mut leaves: ResMut<Assets<LeafMaterial>>,
     mut bark: ResMut<Assets<BarkMaterial>>,
-    mut last: Local<(Vec4, usize)>,
+    mut last: Local<(crate::wind_field::Segment, usize)>,
 ) {
-    let dir = wind_vector(&sky);
+    let segment = state.segment();
+    let field = Vec4::new(segment.anchor, if crate::wind_field::enabled() { 1.0 } else { 0.0 }, 0.0, 0.0);
     let built = cache.0.len();
-    if *last == (dir, built) {
+    if *last == (segment, built) {
         return;
     }
-    *last = (dir, built);
+    *last = (segment, built);
     let set = |w: &mut WindParams| {
-        w.previous_wind = w.wind;
+        (w.previous_wind, w.previous_drift, w.previous_field) = (w.wind, w.drift, w.field);
         w.change_frame.x = frame.0.wrapping_add(1);
-        w.wind = dir;
+        (w.wind, w.drift, w.field) = (segment.wind, segment.drift, field);
     };
+    let stale = |w: &WindParams| (w.wind, w.drift, w.field) != (segment.wind, segment.drift, field);
     for v in cache.0.values().flatten() {
         for p in &v.parts {
             match &p.material {
                 PartMaterial::Bark(h) => {
                     // Read first: taking the asset mutably marks it changed.
-                    if bark.get(h).is_some_and(|m| m.extension.wind.wind != dir) {
+                    if bark.get(h).is_some_and(|m| stale(&m.extension.wind)) {
                         if let Some(mut m) = bark.get_mut(h) {
                             set(&mut m.extension.wind);
                         }
@@ -249,7 +261,7 @@ fn wind(
                 }
                 PartMaterial::Leaves(h) => {
                     // Read first: taking the asset mutably marks it changed.
-                    if leaves.get(h).is_some_and(|m| m.extension.wind.wind != dir) {
+                    if leaves.get(h).is_some_and(|m| stale(&m.extension.wind)) {
                         if let Some(mut m) = leaves.get_mut(h) {
                             set(&mut m.extension.wind);
                         }

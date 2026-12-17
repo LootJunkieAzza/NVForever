@@ -20,10 +20,12 @@
 //   (`grass_canopy_normal`, grass.rs's), and the plant's foot. A record whose scales are both
 //   0 holds no plant: its vertices go outside the clip volume.
 //
-// Wind: a vertex moves along the wind by its sway weight × the wind's magnitude, in waves
-// that travel across the ground, so neighbouring plants move nearly together and distant
-// ones do not. The wave speed comes from the grass type's wave period and the magnitude
-// from the weather's wind speed (grass.md §5).
+// Wind: a vertex moves along the wind by its sway weight × the wind's magnitude × the gust
+// at its plant's foot. The gusts are the shared field's (wind_field.wesl): they cross the
+// ground with the weather's wind, the same for every grass type and for the trees. The grass
+// type's wave period sets only how fast the plant flutters about that, each on its own phase.
+// The magnitude comes from the weather's wind speed (grass.md §5). A plant bends instead of
+// stretching: however hard it blows, a vertex keeps about its distance to the foot.
 //
 // Distance: beyond the grass distance the plants sink into the ground, each vertex by its
 // own height (so the plant flattens) and a little more, over the fade range. The game
@@ -52,6 +54,7 @@ import bevy_pbr::{
     render::view_transformations::position_world_to_clip,
 };
 import bevy_render::globals::Globals;
+import nvforever::wind_field::{nvf_wind_drift, nvf_wind_gust};
 // The instanced entry has its own vertex input (`GrassVertex`): Bevy's `Vertex` declares a
 // position at location 0, which its bucket meshes do not have.
 @if(PREPASS_PIPELINE && !GRASS_INSTANCED) import bevy_pbr::prepass::io::Vertex;
@@ -95,6 +98,13 @@ struct GrassParams {
     // x: the shape's reach across from its foot before the plant's scale (at least 4), for
     // the instanced tuft normals; yzw unused.
     shape: vec4<f32>,
+    // The stretch of wind (wind_field.rs `Segment`): the gusts' displacement and velocity.
+    drift: vec4<f32>,
+    // x: the weather's wind strength 0-1; y: the stretch's start (globals time); z: 1 with the
+    // shared field, 0 with the waves from before it (NVF_WIND_FIELD=0).
+    field: vec4<f32>,
+    previous_drift: vec4<f32>,
+    previous_field: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> grass: GrassParams;
@@ -153,18 +163,50 @@ const SINK: f32 = 24.0;
 const WAVE_ALONG: f32 = 900.0;
 const WAVE_ACROSS: f32 = 2300.0;
 
+// How far a vertex may lean, as a share of its height [design].
+const LEAN: f32 = 0.9;
+// How much lighter a tip is in a gust and darker in a lull, at most [design]: leaning blades
+// show more of their face to the sky.
+const GUST_SHEEN: f32 = 0.10;
+
+// The gust at a plant's foot, `far` units from the viewer (0 in the shadow pass, whose camera
+// is the light's).
+fn gust_at(foot: vec3<f32>, drift: vec4<f32>, field: vec4<f32>, time: f32, far: f32) -> f32 {
+    if field.z < 0.5 {
+        return 0.5;
+    }
+    return nvf_wind_gust(foot.xz, nvf_wind_drift(drift, field.y, time), field.x, far);
+}
+
+// How far along the wind a vertex moves, and down with the bend.
+fn sway(world: vec3<f32>, foot: vec3<f32>, uv_b: vec2<f32>, wind: vec4<f32>, motion: vec4<f32>, shared_field: bool, gust: f32, time: f32) -> vec2<f32> {
+    let t = time * motion.x;
+    if !shared_field {
+        let along = wind.xyz;
+        let across = vec3<f32>(-along.z, 0.0, along.x);
+        let phase = 6.2831853 * (dot(world, along) / WAVE_ALONG + dot(world, across) / WAVE_ACROSS);
+        return vec2<f32>(wind.w * uv_b.x * (0.5 + 0.35 * sin(t - phase) + 0.15 * sin(2.31 * t - 1.7 * phase)), 0.0);
+    }
+    // The plant's own flutter: a phase from where it stands, later towards the tips.
+    let phase = 6.2831853 * fract(dot(foot.xz, vec2<f32>(0.0731, 0.0517))) - uv_b.y * 0.05;
+    let flutter = (0.4 + 1.2 * gust) * (0.07 * sin(t + phase) + 0.03 * sin(2.31 * t + 1.7 * phase));
+    let push = wind.w * uv_b.x * (0.10 + 0.80 * gust + flutter);
+    let lever = max(uv_b.y, 4.0);
+    let most = LEAN * lever;
+    let across_by = push / sqrt(1.0 + (push / most) * (push / most));
+    let drop = (lever - sqrt(max(lever * lever - across_by * across_by, 0.0))) * saturate(uv_b.y / 4.0);
+    return vec2<f32>(across_by, drop);
+}
+
 // Evaluate the identical deformation at either frame's model, time and camera.
 // `distance_sink` is disabled in orthographic shadow prepasses where `view.world_position`
 // is the shadow cascade camera origin rather than the player camera.
 @if(VERTEX_UVS_B)
-fn deform(base: vec3<f32>, uv_b: vec2<f32>, wind: vec4<f32>, motion: vec4<f32>, time: f32, camera: vec3<f32>, burn: f32, distance_sink: bool) -> vec3<f32> {
+fn deform(base: vec3<f32>, foot: vec3<f32>, uv_b: vec2<f32>, wind: vec4<f32>, motion: vec4<f32>, shared_field: bool, gust: f32, time: f32, camera: vec3<f32>, burn: f32, distance_sink: bool) -> vec3<f32> {
     var world = base;
-    let along = wind.xyz;
-    let across = vec3<f32>(-along.z, 0.0, along.x);
-    let phase = 6.2831853 * (dot(world, along) / WAVE_ALONG + dot(world, across) / WAVE_ACROSS);
-    let t = time * motion.x;
-    let swing = 0.5 + 0.35 * sin(t - phase) + 0.15 * sin(2.31 * t - 1.7 * phase);
-    world += along * (wind.w * uv_b.x * swing);
+    let moved = sway(world, foot, uv_b, wind, motion, shared_field, gust, time);
+    world += wind.xyz * moved.x;
+    world.y -= moved.y;
     let far = select(0.0, clamp((distance(camera, world) - motion.y) / motion.z, 0.0, 1.0), distance_sink);
     let gone = max(far, saturate(burn * 2.0 - 1.0));
     world.y -= gone * (uv_b.y + SINK);
@@ -192,7 +234,12 @@ fn grass_vertex(
     let burn = burn_at(foot);
     @if(PREPASS_PIPELINE && VIEW_PROJECTION_ORTHOGRAPHIC) let distance_sink = false;
     @if(!PREPASS_PIPELINE || !VIEW_PROJECTION_ORTHOGRAPHIC) let distance_sink = true;
-    @if(VERTEX_UVS_B) world = deform(world, uv_b, grass.wind, grass.motion, globals.time, view.world_position.xyz, burn, distance_sink);
+    // Plants with no sway in this vertex (feet, rigid shapes) need no gust.
+    var gust = 0.5;
+    @if(VERTEX_UVS_B) if uv_b.x > 0.0 {
+        gust = gust_at(foot, grass.drift, grass.field, globals.time, select(0.0, distance(view.world_position.xyz, foot), distance_sink));
+    }
+    @if(VERTEX_UVS_B) world = deform(world, foot, uv_b, grass.wind, grass.motion, grass.field.z > 0.5, gust, globals.time, view.world_position.xyz, burn, distance_sink);
     @if(VERTEX_UVS_B) out.uv_b = uv_b;
 
     out.world_position = vec4<f32>(world, 1.0);
@@ -215,9 +262,15 @@ fn grass_vertex(
             let changed = globals.frame_count == grass.change_frame.x;
             let wind = select(grass.wind, grass.previous_wind, changed);
             let motion = select(grass.motion, grass.previous_motion, changed);
+            let drift = select(grass.drift, grass.previous_drift, changed);
+            let field = select(grass.field, grass.previous_field, changed);
             let previous_time_unwrapped = globals.time - globals.delta_time;
             let previous_time = select(previous_time_unwrapped, previous_time_unwrapped + 3600.0, previous_time_unwrapped < 0.0);
-            previous_world = deform(previous_world, uv_b, wind, motion, previous_time, camera, burn, distance_sink);
+            var previous_gust = 0.5;
+            if uv_b.x > 0.0 {
+                previous_gust = gust_at(foot, drift, field, previous_time, select(0.0, distance(camera, foot), distance_sink));
+            }
+            previous_world = deform(previous_world, foot, uv_b, wind, motion, field.z > 0.5, previous_gust, previous_time, camera, burn, distance_sink);
         }
         out.previous_world_position = vec4(previous_world, 1.0);
     }
@@ -243,6 +296,7 @@ fn grass_vertex(
             let hue_var = mix(vec3<f32>(1.06, 1.01, 0.90), vec3<f32>(0.93, 1.02, 0.96), h2);
             vc *= hue_var * luma_var;
         }
+        @if(!PREPASS_PIPELINE && VERTEX_UVS_B) vc *= 1.0 + GUST_SHEEN * (2.0 * gust - 1.0) * saturate(uv_b.x) * saturate(grass.field.x * 3.0);
         out.color = vec4<f32>(vc, 1.0);
     }
     @if(VERTEX_OUTPUT_INSTANCE_INDEX) out.instance_index = instance_index;

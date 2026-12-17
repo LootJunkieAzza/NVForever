@@ -1513,24 +1513,44 @@ fn adopt_cloud_volumes(
     commands.insert_resource(assets);
 }
 
-/// Fixed extra drift of the archetype maps along their u axis, in world units per second of the
-/// cloud clock [design]: a constant direction and speed, independent of the weather's wind
-/// direction (the weather's own drift arrives separately, as `drift` in [`archetype_drift_uv`]).
+/// Extra drift of the archetype maps along their u axis before the shared wind, in world units
+/// per second of the cloud clock [design]. Its length with [`FIXED_DRIFT_V_PER_SEC`] is the
+/// speed the maps keep ([`archetype_speed`]); the way is the wind's ([`archetype_drift_uv`]).
 const FIXED_DRIFT_U_PER_SEC: f64 = 180.0;
 /// The same fixed drift along the v axis [design] (see [`FIXED_DRIFT_U_PER_SEC`]).
 const FIXED_DRIFT_V_PER_SEC: f64 = 110.0;
 
+/// World units a second of the cloud clock the archetype maps travel [design: the fixed drift's
+/// length, about 211].
+fn archetype_speed() -> f64 {
+    FIXED_DRIFT_U_PER_SEC.hypot(FIXED_DRIFT_V_PER_SEC)
+}
+
+/// The cloud path (Bevy x, z, seconds) that gives the old fixed drift after `secs`: the maps'
+/// way where there is no shared wind (`NVF_WIND_FIELD=0`), so they go as they did before it.
+pub(crate) fn fixed_phase(secs: f64) -> [f64; 2] {
+    let s = archetype_speed();
+    [-secs * FIXED_DRIFT_U_PER_SEC / s, -secs * FIXED_DRIFT_V_PER_SEC / s]
+}
+
+/// The cloud path when [`CloudAtmosphereState`] has none yet: the shared wind's
+/// (`cloud_shadows::cloud_phase`), else [`fixed_phase`] of the scroll clock. The clouds' uniform
+/// and the shadow override both take it, so they agree here too.
+pub(crate) fn live_phase(time: &Time, wind: Option<&crate::wind_field::WindState>) -> [f64; 2] {
+    crate::cloud_shadows::cloud_phase(wind).map_or_else(|| fixed_phase(crate::cloud_shadows::cloud_seconds(time, wind)), |p| p.to_array())
+}
+
 /// Continuous, deterministic archetype UV drift shared 1:1 between overhead volumetric clouds
 /// and their ground shadow map: the only drift both the cloud uniform
 /// (`update_cloud_archetype_uniform`) and the shadow override (`cloud_shadows.rs`
-/// `override_archetype_cloud_shadows`) use, so the two cannot drift apart. Uses
-/// `cloud_shadows::cloud_seconds` so live wind drifts smoothly and `NVF_PLAY_DEBUG_CLOUD_PHASE`
-/// shifts both clouds and shadows identically across the valley. Both coordinates are in
-/// `[0, 1)` (the maps repeat).
-pub fn archetype_drift_uv(drift: [f64; 2], cloud_secs: f64) -> Vec2 {
+/// `override_archetype_cloud_shadows`) use, so the two cannot drift apart. `phase` is the cloud
+/// path (Bevy x, z, seconds of the cloud clock: [`CloudAtmosphereState::cloud_phase`]), summed
+/// over the wind's way, so a turn bends the drift and never moves it, and
+/// `NVF_PLAY_DEBUG_CLOUD_PHASE` shifts both clouds and shadows identically across the valley.
+/// Both coordinates are in `[0, 1)` (the maps repeat).
+pub fn archetype_drift_uv(drift: [f64; 2], phase: [f64; 2]) -> Vec2 {
     let inv_span = f64::from(1.0 / ARCHETYPE_WORLD_SPAN);
-    let base_u = drift[0] * 60_000.0 + cloud_secs * FIXED_DRIFT_U_PER_SEC;
-    let base_v = drift[1] * 60_000.0 + cloud_secs * FIXED_DRIFT_V_PER_SEC;
+    let [base_u, base_v] = archetype_travel(drift, phase);
     Vec2::new(wrap_unit(base_u * inv_span), wrap_unit(base_v * inv_span))
 }
 
@@ -1538,10 +1558,17 @@ pub fn archetype_drift_uv(drift: [f64; 2], cloud_secs: f64) -> Vec2 {
 /// their periods do not divide the archetype maps' span, so a drift wrapped to the span would
 /// make them jump each time the maps come round (every span / speed seconds). Wrapped at
 /// [`WIND_WRAP`] instead, far beyond it, where `f32` still holds half a unit [design].
-pub fn archetype_wind(drift: [f64; 2], cloud_secs: f64) -> Vec2 {
-    let u = drift[0] * 60_000.0 + cloud_secs * FIXED_DRIFT_U_PER_SEC;
-    let v = drift[1] * 60_000.0 + cloud_secs * FIXED_DRIFT_V_PER_SEC;
+pub fn archetype_wind(drift: [f64; 2], phase: [f64; 2]) -> Vec2 {
+    let [u, v] = archetype_travel(drift, phase);
     Vec2::new(u.rem_euclid(WIND_WRAP) as f32, v.rem_euclid(WIND_WRAP) as f32)
+}
+
+/// The maps' offset in world units, unwrapped. A map is read at `world * scale + offset`, so a
+/// growing offset moves its pattern towards -world: the path enters with a minus, and the clouds
+/// go the way the wind blows to.
+fn archetype_travel(drift: [f64; 2], phase: [f64; 2]) -> [f64; 2] {
+    let s = archetype_speed();
+    [drift[0] * 60_000.0 - phase[0] * s, drift[1] * 60_000.0 - phase[1] * s]
 }
 
 /// Where [`archetype_wind`] wraps: 2^22 world units (about six and a half hours of the fixed
@@ -1622,7 +1649,14 @@ pub(crate) struct CloudAtmosphereState {
     pub amount: f32,
     pub total_lift: f32,
     pub cloud_secs: f64,
+    /// The cloud path both the clouds and their shadows drift by ([`archetype_drift_uv`]): the
+    /// wind's, plus the waits' and fast travels' share along the way the wind went then.
+    pub cloud_phase: [f64; 2],
     jump_offset_secs: f64,
+    /// `jump_offset_secs` as a path: a later turn does not move what a wait carried.
+    jump_phase: bevy::math::DVec2,
+    /// The shared wind's path and way for the next step ([`Self::follow_wind`]).
+    wind: Option<(bevy::math::DVec2, Vec2)>,
     last_game_hours: Option<f64>,
     /// [`crate::sky::SkyState::clock_source`] of `last_game_hours` ([`Self::follow_clock_source`]).
     clock_source: Option<u64>,
@@ -1639,7 +1673,10 @@ impl Default for CloudAtmosphereState {
             amount: 0.30,
             total_lift: FAIR_ALTITUDE_LIFT,
             cloud_secs: 0.0,
+            cloud_phase: [0.0, 0.0],
             jump_offset_secs: 0.0,
+            jump_phase: bevy::math::DVec2::ZERO,
+            wind: None,
             last_game_hours: None,
             clock_source: None,
             last_weather_id: None,
@@ -1678,6 +1715,12 @@ impl CloudAtmosphereState {
         }
     }
 
+    /// The shared wind's cloud path and way for the next step (`cloud_shadows::cloud_phase`,
+    /// `WindState::cloud_direction`); `None`: the fixed way of before it ([`fixed_phase`]).
+    pub(crate) fn follow_wind(&mut self, wind: Option<(bevy::math::DVec2, Vec2)>) {
+        self.wind = wind;
+    }
+
     pub(crate) fn step(&mut self, inp: AtmosphereInput) {
         if inp.interior {
             self.was_interior = true;
@@ -1711,6 +1754,8 @@ impl CloudAtmosphereState {
             if dgh.is_finite() && dgh.abs() >= GAME_TIME_JUMP_HOURS {
                 if inp.frozen_phase.is_none() {
                     self.jump_offset_secs += dgh * GAME_HOUR_TO_CLOUD_SECS;
+                    let way = self.wind.map_or_else(|| bevy::math::DVec2::from(fixed_phase(1.0)), |w| w.1.as_dvec2());
+                    self.jump_phase += way * (dgh * GAME_HOUR_TO_CLOUD_SECS);
                 }
                 true
             } else {
@@ -1723,6 +1768,13 @@ impl CloudAtmosphereState {
 
         let cloud_secs = inp.frozen_phase.unwrap_or(inp.real_secs + self.jump_offset_secs);
         self.cloud_secs = cloud_secs;
+        // The shared wind's path holds the frozen phase itself (`cloud_shadows::cloud_phase`).
+        self.cloud_phase = match (inp.frozen_phase, self.wind) {
+            (Some(_), Some((path, _))) => path.to_array(),
+            (Some(f), None) => fixed_phase(f),
+            (None, Some((path, _))) => (path + self.jump_phase).to_array(),
+            (None, None) => (bevy::math::DVec2::from(fixed_phase(inp.real_secs)) + self.jump_phase).to_array(),
+        };
 
         // Instant forced weather change (ForceWeather / --weather / worldspace switch):
         // weather_id changed directly with no active fade (both before and now).
@@ -1793,8 +1845,11 @@ fn advance_cloud_atmosphere(
     cover: Option<Res<crate::cloud_shadows::CloudCoverPublished>>,
     time: Res<Time>,
     mut state: ResMut<CloudAtmosphereState>,
+    wind: Option<Res<crate::wind_field::WindState>>,
 ) {
     let Some(sky) = sky else { return };
+    let wind = wind.as_deref();
+    state.follow_wind(crate::cloud_shadows::cloud_phase(wind).zip(wind.map(crate::wind_field::WindState::cloud_direction)));
     let target_amount = cover
         .as_deref()
         .and_then(|p| p.0.as_ref())
@@ -1806,7 +1861,7 @@ fn advance_cloud_atmosphere(
     state.follow_clock_source(sky.clock_source());
     let game_hours = sky.clock_hours();
     state.step(AtmosphereInput {
-        real_secs: time.elapsed_secs_f64(),
+        real_secs: crate::cloud_shadows::wind_seconds(&time, wind),
         dt_secs: time.delta_secs(),
         frozen_phase: crate::cloud_shadows::frozen_phase(),
         game_hours,
@@ -1963,6 +2018,7 @@ fn update_cloud_archetype_uniform(
     mut out: ResMut<MainCloudArchetype>,
     mut logged_amount: Local<Option<f32>>,
     mut lightning: Local<LightningStrikeState>,
+    wind: Option<Res<crate::wind_field::WindState>>,
 ) {
     let (Some(sky), Some(assets)) = (sky, assets) else {
         out.active = false;
@@ -1983,8 +2039,8 @@ fn update_cloud_archetype_uniform(
     };
 
     // Use the shared smoothly slewed atmosphere state (1:1 with `cloud_shadows.rs`).
-    let (weights, amount, cloud_secs, lift) = if let Some(s) = atmo.as_deref().filter(|s| s.initialized) {
-        (Vec4::from_array(s.weights), s.amount, s.cloud_secs, s.total_lift)
+    let (weights, amount, (cloud_secs, phase), lift) = if let Some(s) = atmo.as_deref().filter(|s| s.initialized) {
+        (Vec4::from_array(s.weights), s.amount, (s.cloud_secs, s.cloud_phase), s.total_lift)
     } else {
         let mc = c.mean_cover.clamp(0.0, 1.0);
         let w_cur = archetype_weights(mc, sky.weather.classification);
@@ -2000,8 +2056,8 @@ fn update_cloud_archetype_uniform(
         } else {
             Vec4::from_array(w_cur)
         };
-        let cs = crate::cloud_shadows::cloud_seconds(&time);
-        (w, mc, cs, fair_altitude_lift(w.x))
+        let cs = crate::cloud_shadows::cloud_seconds(&time, wind.as_deref());
+        (w, mc, (cs, live_phase(&time, wind.as_deref())), fair_altitude_lift(w.x))
     };
 
     let clearness = sky.physical_sky_clearness();
@@ -2069,7 +2125,7 @@ fn update_cloud_archetype_uniform(
 
     // Continuous shared drift (1:1 with `cloud_shadows.rs`).
     let inv_span = 1.0 / ARCHETYPE_WORLD_SPAN;
-    let drift_uv = archetype_drift_uv(c.drift, cloud_secs);
+    let drift_uv = archetype_drift_uv(c.drift, phase);
 
     let fair_share = weights.x.clamp(0.0, 1.0);
     let plane_height = c.plane_height + lift;
@@ -2170,7 +2226,7 @@ fn update_cloud_archetype_uniform(
         ground_bounce: ground_bounce.extend(density_mult * cloud_lab().dens),
         flash: flash_rgb.extend(cloud_lab().overcast),
         flash_pos,
-        wind: archetype_wind(c.drift, cloud_secs).extend(cloud_lab().detmip).extend(cloud_lab().sunset * cloud_graze_fade(sun_dir.y)),
+        wind: archetype_wind(c.drift, phase).extend(cloud_lab().detmip).extend(cloud_lab().sunset * cloud_graze_fade(sun_dir.y)),
         shape: Vec4::new(
             1.0,
             (shape.t + cloud_lab().thr).clamp(0.02, 0.98),
@@ -2685,24 +2741,24 @@ mod tests {
 
     #[test]
     fn archetype_drift_is_in_the_unit_square_and_wraps() {
-        assert_eq!(archetype_drift_uv([0.0, 0.0], 0.0), Vec2::ZERO, "no drift, no time: no offset");
+        assert_eq!(archetype_drift_uv([0.0, 0.0], fixed_phase(0.0)), Vec2::ZERO, "no drift, no time: no offset");
         let in_unit = |v: Vec2| (0.0..1.0).contains(&v.x) && (0.0..1.0).contains(&v.y);
         for drift in [[0.0, 0.0], [1.5, -2.25], [-1e-12, -1e-12], [1e6, -1e6], [-3.0, 7.0]] {
             for secs in [0.0, 0.5, 1_000.0, 123_456.789, 1e9] {
-                let uv = archetype_drift_uv(drift, secs);
+                let uv = archetype_drift_uv(drift, fixed_phase(secs));
                 assert!(in_unit(uv), "drift={drift:?} secs={secs}: {uv:?}");
             }
         }
         // One whole span of the fixed drift's travel along u lands on the same u.
         let span = f64::from(ARCHETYPE_WORLD_SPAN);
-        let a = archetype_drift_uv([0.0, 0.0], 3.0);
-        let b = archetype_drift_uv([0.0, 0.0], 3.0 + span / FIXED_DRIFT_U_PER_SEC);
+        let a = archetype_drift_uv([0.0, 0.0], fixed_phase(3.0));
+        let b = archetype_drift_uv([0.0, 0.0], fixed_phase(3.0 + span / FIXED_DRIFT_U_PER_SEC));
         let du = (a.x - b.x).abs();
         assert!(du.min(1.0 - du) < 1e-4, "u wraps after one span: {a:?} {b:?}");
         // The weather's drift wraps too: a whole span of it is no shift.
         let whole = span / 60_000.0;
-        let c = archetype_drift_uv([0.25, 0.75], 10.0);
-        let d = archetype_drift_uv([0.25 + whole, 0.75 - whole], 10.0);
+        let c = archetype_drift_uv([0.25, 0.75], fixed_phase(10.0));
+        let d = archetype_drift_uv([0.25 + whole, 0.75 - whole], fixed_phase(10.0));
         let dd = (c - d).abs();
         assert!(dd.min(Vec2::ONE - dd).max_element() < 1e-4, "{c:?} {d:?}");
         // Just under a whole repeat narrows to 0, not 1.
@@ -2920,7 +2976,7 @@ mod tests {
         };
         s.step(base);
         let secs0 = s.cloud_secs;
-        let uv0 = archetype_drift_uv([0.0, 0.0], secs0);
+        let uv0 = archetype_drift_uv([0.0, 0.0], s.cloud_phase);
 
         // Simulate Wait / Fast Travel forward by 4 in-game hours (15:00 -> 19:00) in 1 frame.
         s.step(AtmosphereInput {
@@ -2934,7 +2990,7 @@ mod tests {
             secs0,
             s.cloud_secs
         );
-        let uv1 = archetype_drift_uv([0.0, 0.0], s.cloud_secs);
+        let uv1 = archetype_drift_uv([0.0, 0.0], s.cloud_phase);
         assert!(
             (uv1 - uv0).length() > 0.05,
             "clouds must visibly move across sky after Wait/Fast Travel: {uv0:?} -> {uv1:?}"
@@ -2946,6 +3002,64 @@ mod tests {
         let f_secs = frozen.cloud_secs;
         frozen.step(AtmosphereInput { frozen_phase: Some(100.0), game_hours: 23.0, ..base });
         assert_eq!(frozen.cloud_secs, f_secs);
+    }
+
+    /// The archetype maps run along the wind: a turn bends their drift with no jump, a wait
+    /// carries them along the way the wind went then (a later turn leaves that be), and the
+    /// clouds and the shadow map read one path, the state's, or `live_phase` before it is ready.
+    #[test]
+    fn archetype_drift_follows_the_wind_through_a_turn() {
+        use crate::wind_field::{Asked, WindState};
+        let (dt, usual) = (1.0 / 60.0, 50.0 / 255.0);
+        let base = AtmosphereInput {
+            real_secs: 0.0,
+            dt_secs: dt as f32,
+            frozen_phase: None,
+            game_hours: 15.0,
+            interior: false,
+            weather_id: 1,
+            prev_id: None,
+            fade: 1.0,
+            cur_classification: 1,
+            prev_classification: None,
+            target_amount: 0.29,
+        };
+        let time: Time = Time::default();
+        let (mut wind, mut s) = (WindState::default(), CloudAtmosphereState::default());
+        let bound = (archetype_speed() * dt * 1.001 / f64::from(ARCHETYPE_WORLD_SPAN)) as f32 + 1e-6;
+        let (mut now, mut game_hours, mut last, mut waited) = (100.0, 15.0, None::<Vec2>, None);
+        let mut moved = Vec2::ZERO;
+        for frame in 0..2400 {
+            now += dt;
+            // Bevy +x, then +z.
+            let heading = if frame < 600 { Vec4::new(1.0, 0.0, 0.0, usual) } else { Vec4::new(0.0, 0.0, 1.0, usual) };
+            wind.advance(dt, now, now as f32, Asked { wind: heading, interior: false, clouds_follow: true });
+            let path = crate::cloud_shadows::cloud_phase(Some(&wind)).expect("the wind has run a frame");
+            s.follow_wind(Some((path, wind.cloud_direction())));
+            if frame == 1800 {
+                game_hours += 4.0;
+                waited = Some(wind.cloud_direction().as_dvec2() * (4.0 * GAME_HOUR_TO_CLOUD_SECS));
+            }
+            s.step(AtmosphereInput { real_secs: crate::cloud_shadows::wind_seconds(&time, Some(&wind)), game_hours, ..base });
+            if waited.is_none() {
+                assert_eq!(s.cloud_phase, live_phase(&time, Some(&wind)), "frame {frame}: the fallback is the same path");
+            }
+            let uv = archetype_drift_uv([0.0, 0.0], s.cloud_phase);
+            if let Some(before) = last {
+                moved = (uv - before + Vec2::splat(0.5)).rem_euclid(Vec2::ONE) - Vec2::splat(0.5);
+                if frame != 1800 {
+                    assert!(moved.length() <= bound, "frame {frame}: {before} to {uv}");
+                }
+            }
+            last = Some(uv);
+        }
+        // What the wait carried stays along the way of its moment.
+        let carried = bevy::math::DVec2::from(s.cloud_phase) - crate::cloud_shadows::cloud_phase(Some(&wind)).expect("ran");
+        let waited = waited.expect("waited");
+        assert!((carried - waited).length() < 1e-6 * waited.length(), "{carried} {waited}");
+        // The map is read at world * scale + offset: the pattern goes the way the wind blows to
+        // (+z) when the offset runs towards -z.
+        assert!(moved.y < 0.0 && moved.x.abs() < 0.2 * moved.y.abs(), "{moved}");
     }
 
     /// The sky as `sky_follows_game` leaves it on a frame it follows the calendar `c` of the

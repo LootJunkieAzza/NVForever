@@ -2668,6 +2668,9 @@ pub struct CloudLayer {
     set: usize,
     /// Form ID of the weather whose texture this layer shows.
     shows: Option<u32>,
+    /// The way the shape's texture lies over the ground near the zenith ([`fit_uv_frame`]):
+    /// `Some` for a flat dome, whose drift then runs along the wind; `None` scrolls along U.
+    uv_frame: Option<Mat2>,
 }
 
 impl CloudLayer {
@@ -2687,13 +2690,13 @@ impl CloudLayer {
     /// A layer of set 0 showing nothing yet, for other modules' tests.
     #[cfg(test)]
     pub(crate) fn for_test(layer: usize) -> Self {
-        CloudLayer { layer, set: 0, shows: None }
+        CloudLayer { layer, set: 0, shows: None, uv_frame: None }
     }
 
     /// A layer of the given set showing nothing yet, for other modules' tests.
     #[cfg(test)]
     pub(crate) fn for_test_in(layer: usize, set: usize) -> Self {
-        CloudLayer { layer, set, shows: None }
+        CloudLayer { layer, set, shows: None, uv_frame: None }
     }
 }
 
@@ -2852,6 +2855,92 @@ fn sky_transform(at: Vec3) -> Transform {
     Transform { translation: at, rotation: game_to_bevy().rotation, scale: Vec3::splat(DOME_RADIUS / NIF_SKY_RADIUS) }
 }
 
+/// How a cloud shape's texture lies over the ground near the zenith, as an orthonormal 2x2 from
+/// Bevy (x, z) to (u, v) (a reflection allowed); `None` where it is not one flat projection.
+/// The overhead layers of `clouds.nif` are a rotated plane projection there and the others bands
+/// round the horizon [observed: clouds.nif, layer 0 about u = 0.0019 (x - y), v = -0.0019 (x + y)
+/// in game space]. Fitted from whatever mesh is installed [design]: each triangle in the upper
+/// half that faces up or down gives its own gradient (a shape may hold several sheets, and a seam
+/// gives nonsense); those within a fifth of the median are averaged by their area over the
+/// ground, the least-squares gradient of a piecewise linear map. Accepted only when they hold
+/// most of that area and the result is near a similarity (columns near square to each other and
+/// near equal in length).
+fn fit_uv_frame(positions: &[[f32; 3]], uv: &[[f32; 2]], indices: &[u32]) -> Option<Mat2> {
+    let (low, high) = positions.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| (lo.min(p[2]), hi.max(p[2])));
+    if high <= low || (high - low).is_nan() {
+        return None;
+    }
+    let floor = low + 0.5 * (high - low);
+    let mut found: Vec<(Mat2, f32)> = Vec::new();
+    for t in indices.chunks_exact(3) {
+        let corner = |i: u32| Some((Vec3::from_array(*positions.get(i as usize)?), Vec2::from_array(*uv.get(i as usize)?)));
+        let (Some((a, ua)), Some((b, ub)), Some((c, uc))) = (corner(t[0]), corner(t[1]), corner(t[2])) else { continue };
+        if a.z.min(b.z).min(c.z) < floor {
+            continue;
+        }
+        // Game (x, y) is Bevy (x, -z).
+        let ground = |p: Vec3| Vec2::new(p.x, -p.y);
+        let (e1, e2) = (ground(b) - ground(a), ground(c) - ground(a));
+        let flat = e1.perp_dot(e2).abs();
+        // A wall says nothing of the ground plane.
+        if flat <= 0.5 * (b - a).cross(c - a).length() {
+            continue;
+        }
+        let j = Mat2::from_cols(ub - ua, uc - ua) * Mat2::from_cols(e1, e2).inverse();
+        if j.is_finite() {
+            found.push((j, flat));
+        }
+    }
+    if found.len() < 8 {
+        return None;
+    }
+    let median = |k: usize| {
+        let mut v: Vec<f32> = found.iter().map(|(j, _)| j.to_cols_array()[k]).collect();
+        v.sort_by(f32::total_cmp);
+        v[v.len() / 2]
+    };
+    let m = Mat2::from_cols_array(&[median(0), median(1), median(2), median(3)]);
+    let size = |j: Mat2| (j.x_axis.length_squared() + j.y_axis.length_squared()).sqrt();
+    let (mut sum, mut kept, mut all) = (Mat2::ZERO, 0.0f32, 0.0f32);
+    for (j, area) in &found {
+        all += area;
+        if size(*j - m) <= 0.2 * size(m) {
+            sum += *j * *area;
+            kept += area;
+        }
+    }
+    if kept <= 0.6 * all {
+        return None;
+    }
+    let j = sum * (1.0 / kept);
+    let (c0, c1) = (j.x_axis, j.y_axis);
+    let (l0, l1) = (c0.length(), c1.length());
+    let similar = l0 > 0.0 && l1 > 0.0 && c0.dot(c1).abs() < 0.1 * l0 * l1 && (l0 / l1 - 1.0).abs() < 0.1;
+    if !similar {
+        return None;
+    }
+    // The nearest rotation or reflection.
+    let (a, b) = if j.determinant() > 0.0 { (0.5 * (c0.x + c1.y), 0.5 * (c0.y - c1.x)) } else { (0.5 * (c0.x - c1.y), 0.5 * (c0.y + c1.x)) };
+    let n = a.hypot(b);
+    if n <= 0.0 {
+        return None;
+    }
+    let (a, b) = (a / n, b / n);
+    Some(if j.determinant() > 0.0 { Mat2::from_cols(Vec2::new(a, b), Vec2::new(-b, a)) } else { Mat2::from_cols(Vec2::new(a, b), Vec2::new(b, -a)) })
+}
+
+/// A cloud layer's texture translation: along the wind for a flat dome (`frame`) when the shared
+/// wind gives the clouds' path (`phase`, Bevy x, z, seconds of their clock) and the layer's speed
+/// is the weather's own (`rate` repeats a second); else `along_u` on U, as before.
+/// Bevy's StandardMaterial reads `uv_transform * uv` (sky.wesl through
+/// `pbr_input_from_standard_material`), so a growing translation moves the pattern towards -uv,
+/// and through the frame towards -world: it runs against the path, so the clouds go with it.
+fn cloud_uv_shift(frame: Option<Mat2>, phase: Option<bevy::math::DVec2>, rate: f64, along_u: f32) -> Vec2 {
+    let (Some(j), Some(p)) = (frame, phase) else { return Vec2::new(along_u, 0.0) };
+    let t = -(j.x_axis.as_dvec2() * p.x + j.y_axis.as_dvec2() * p.y) * rate;
+    Vec2::new(t.x.rem_euclid(1.0) as f32, t.y.rem_euclid(1.0) as f32)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn setup_sky(
     mut commands: Commands,
@@ -2905,10 +2994,12 @@ pub fn setup_sky(
         // Vertex alpha fades the layer out; the colour comes from the weather.
         let colors: Vec<[f32; 4]> = shape.colors.iter().map(|c| [1.0, 1.0, 1.0, c[3]]).collect();
         let mesh = meshes.add(sorted_sky_mesh(shape, colors));
+        let uv_frame = fit_uv_frame(&shape.positions, &shape.uv, &shape.indices);
+        info!("clouds: layer {layer}: {}", if uv_frame.is_some() { "a flat dome, drifts along the wind" } else { "no flat texture overhead, scrolls along U" });
         for set in 0..2 {
             commands.spawn((
                 Name::new(format!("Cloud layer {layer}.{set}")),
-                CloudLayer { layer, set, shows: None },
+                CloudLayer { layer, set, shows: None, uv_frame },
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(materials.add({
                     let mut m = sky_material(
@@ -3534,6 +3625,7 @@ pub fn update_clouds(
     mut clouds: Query<(&mut CloudLayer, &MeshMaterial3d<SkyMaterial>, &mut Transform, &mut Visibility), Without<FlyCam>>,
     mut logged: Local<Option<u32>>,
     photo: Option<Res<nvf_play::photo_mode::PhotoMode>>,
+    wind: Option<Res<crate::wind_field::WindState>>,
 ) {
     let Ok(cam_t) = cam.single() else { return };
     // Photo mode holding the view (co-op): the clouds follow the camera and stand still.
@@ -3543,8 +3635,11 @@ pub fn update_clouds(
         }
         return;
     }
-    // Elapsed seconds, or the frozen phase of NVF_PLAY_DEBUG_CLOUD_PHASE (cloud_shadows.rs).
-    let secs = crate::cloud_shadows::cloud_seconds(&time);
+    // The wind's clock and path, or the frozen phase of NVF_PLAY_DEBUG_CLOUD_PHASE (cloud_shadows.rs).
+    let secs = crate::cloud_shadows::cloud_seconds(&time, wind.as_deref());
+    let phase = crate::cloud_shadows::cloud_phase(wind.as_deref());
+    // CloudUpgrade.ini and a code mod's cloud speed keep their own scroll along U.
+    let explicit = sky.cloud_upgrade.is_some() || sky.codemod_override.as_deref().is_some_and(|o| o.cloud_speed.is_some());
     // Set 0 shows the current weather while no fade runs; during a fade the set whose
     // texture already shows the new weather keeps it.
     for (mut cl, m, mut t, mut vis) in &mut clouds {
@@ -3574,6 +3669,7 @@ pub fn update_clouds(
         // `CloudUpgrade.ini` is present), so a fade blends the two weathers' layers each
         // moving at its own rate (fnv_world::sky::Weather::cloud_scroll).
         let offset = sky.cloud_offset(w, cl.layer, secs);
+        let shift = cloud_uv_shift(cl.uv_frame.filter(|_| !explicit), phase, f64::from(sky.cloud_scroll(w, cl.layer)), offset);
         // The material is written only when it shows differently: a new texture, a colour
         // moved by more than a thousandth, or a scroll of more than 1/2048 of the texture
         // (under a texel; the scroll is a few thousandths of a repeat a second). Written
@@ -3581,10 +3677,10 @@ pub fn update_clouds(
         // GPU memory made and freed behind the night stalls (#897).
         let Some(was) = materials.get(&m.0) else { continue };
         let old = was.base.base_color.to_linear();
-        let moved = (was.base.uv_transform.translation.x - offset).rem_euclid(1.0);
+        let moved = (was.base.uv_transform.translation - shift).rem_euclid(Vec2::ONE);
         let unchanged = !new_texture
             && [old.red - color.red, old.green - color.green, old.blue - color.blue, old.alpha - color.alpha].iter().all(|d| d.abs() <= 1e-3)
-            && moved.min(1.0 - moved) <= 1.0 / 2048.0;
+            && moved.min(Vec2::ONE - moved).max_element() <= 1.0 / 2048.0;
         let mut textured = was.base.base_color_texture.is_some();
         if !unchanged {
             let Some(mut mat) = materials.get_mut(&m.0) else { continue };
@@ -3602,7 +3698,7 @@ pub fn update_clouds(
                 cl.shows = Some(w.form_id);
             }
             mat.base.base_color = Color::LinearRgba(color);
-            mat.base.uv_transform = Affine2::from_translation(Vec2::new(offset, 0.0));
+            mat.base.uv_transform = Affine2::from_translation(shift);
             textured = mat.base.base_color_texture.is_some();
         }
         *vis = if textured && alpha > 0.0 { Visibility::Inherited } else { Visibility::Hidden };
@@ -6802,5 +6898,139 @@ mod tests {
         assert_eq!(lit.real_sun_dir_game(), day_sun_dir, "real_sun_dir_game stays at real hour");
         assert_ne!(lit.sun_dir_game(), day_sun_dir, "visual sun_dir_game moves to preview hour");
         assert_eq!(lit.color_bytes(ColorType::Fog), day_fog, "color_bytes stays at real hour");
+    }
+
+    /// A dome (game space, z up) from the horizon to 85 degrees, its UVs `uv(x, y)`.
+    fn synthetic_dome(uv: impl Fn(f32, f32) -> [f32; 2]) -> (Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<u32>) {
+        let (rings, segs, r) = (12u32, 24u32, 1000.0f32);
+        let mut pos = Vec::new();
+        for i in 0..rings {
+            let el = (85.0 * i as f32 / (rings - 1) as f32).to_radians();
+            for k in 0..segs {
+                let az = (k as f32 / segs as f32) * std::f32::consts::TAU;
+                pos.push([r * el.cos() * az.cos(), r * el.cos() * az.sin(), r * el.sin()]);
+            }
+        }
+        let tex = pos.iter().map(|p| uv(p[0], p[1])).collect();
+        let mut idx = Vec::new();
+        for i in 0..rings - 1 {
+            for k in 0..segs {
+                let (a, b) = (i * segs + k, i * segs + (k + 1) % segs);
+                idx.extend([a, b, b + segs, a, b + segs, a + segs]);
+            }
+        }
+        (pos, tex, idx)
+    }
+
+    /// The texture's motion over the ground for a uv translation step `dt` through the true
+    /// gradient `j` (Bevy x, z to uv): a feature at `uv + t` moves by `-j^-1 dt`.
+    fn ground_motion(j: Mat2, dt: Vec2) -> Vec2 {
+        -(j.inverse() * dt)
+    }
+
+    /// The shortest uv step between two wrapped translations.
+    fn uv_step(a: Vec2, b: Vec2) -> Vec2 {
+        (b - a + Vec2::splat(0.5)).rem_euclid(Vec2::ONE) - Vec2::splat(0.5)
+    }
+
+    /// clouds.nif's layer 0 kind [observed]: a rotated plane projection, found; a mirrored one
+    /// too, mirrored; a band round the horizon, whose U runs round the compass, refused.
+    #[test]
+    fn a_flat_cloud_dome_is_fitted_and_a_band_is_not() {
+        let k = 0.0019;
+        let (p, t, i) = synthetic_dome(|x, y| [k * (x - y), -k * (x + y)]);
+        let f = fit_uv_frame(&p, &t, &i).expect("a plane projection");
+        // Game (x, y) is Bevy (x, -z): u = k (x + z), v = -k (x - z).
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        assert!(f.abs_diff_eq(Mat2::from_cols(Vec2::new(s, -s), Vec2::new(s, s)), 1e-4), "{f}");
+        let (p, t, i) = synthetic_dome(|x, y| [k * (x - y), k * (x + y)]);
+        let m = fit_uv_frame(&p, &t, &i).expect("a mirrored plane projection");
+        // u = k (x + z), v = k (x - z).
+        assert!(m.determinant() < 0.0 && m.abs_diff_eq(Mat2::from_cols(Vec2::new(s, s), Vec2::new(s, -s)), 1e-4), "{m}");
+        // A band: rings rising inwards from the horizon, U round the compass.
+        let (segs, mut pos, mut uv, mut idx) = (48u32, Vec::new(), Vec::new(), Vec::new());
+        for ring in 0..4u32 {
+            let (r, z) = (1000.0 - 100.0 * ring as f32, 100.0 * ring as f32);
+            for k in 0..=segs {
+                let az = k as f32 / segs as f32 * std::f32::consts::TAU;
+                pos.push([r * az.cos(), r * az.sin(), z]);
+                uv.push([k as f32 / segs as f32 * 4.0, ring as f32 / 3.0]);
+            }
+        }
+        let row = segs + 1;
+        for ring in 0..3 {
+            for k in 0..segs {
+                let a = ring * row + k;
+                idx.extend([a, a + 1, a + 1 + row, a, a + 1 + row, a + row]);
+            }
+        }
+        assert_eq!(fit_uv_frame(&pos, &uv, &idx), None, "a band keeps its U scroll");
+        assert_eq!(fit_uv_frame(&[], &[], &[]), None);
+    }
+
+    /// Through a fitted dome the pattern goes the way the wind blows to, at the layer's authored
+    /// repeats a second; a turn bends its path without a jump.
+    #[test]
+    fn a_fitted_dome_drifts_with_the_wind_and_turns_smoothly() {
+        use crate::wind_field::{Asked, WindState};
+        let k = 0.0019;
+        let (p, t, i) = synthetic_dome(|x, y| [k * (x - y), -k * (x + y)]);
+        let frame = fit_uv_frame(&p, &t, &i).expect("fitted");
+        // The true gradient, Bevy (x, z) to uv.
+        let j = Mat2::from_cols(Vec2::new(k, -k), Vec2::new(k, k));
+        let (dt, rate, usual) = (1.0 / 60.0, 0.004, 50.0 / 255.0);
+        let mut wind = WindState::default();
+        let asked = |d: Vec2| Asked { wind: Vec4::new(d.x, 0.0, d.y, usual), interior: false, clouds_follow: true };
+        let first_way = Vec2::new(0.6, -0.8);
+        let (mut now, mut last, mut motion) = (50.0, None::<Vec2>, Vec2::ZERO);
+        for frame_no in 0..3000 {
+            now += dt;
+            let d = if frame_no < 600 { first_way } else { Vec2::X };
+            wind.advance(dt, now, now as f32, asked(d));
+            let shift = cloud_uv_shift(Some(frame), crate::cloud_shadows::cloud_phase(Some(&wind)), rate, 0.0);
+            if let Some(before) = last {
+                let step = uv_step(before, shift);
+                assert!(f64::from(step.length()) <= rate * dt * 1.001 + 1e-6, "frame {frame_no}: {before} to {shift}");
+                motion = ground_motion(j, step);
+                if frame_no == 599 {
+                    let way = motion.normalize();
+                    assert!(way.dot(first_way) > 0.999, "the dome goes with the wind: {way}");
+                    // The authored repeats a second.
+                    let repeats = f64::from(step.length()) / dt;
+                    assert!((repeats - rate).abs() < rate * 0.01, "{repeats}");
+                }
+            }
+            last = Some(shift);
+        }
+        assert!(motion.normalize().dot(Vec2::X) > 0.99, "and turns with it: {motion}");
+        // Without the shared wind's path: U, as before it.
+        assert_eq!(cloud_uv_shift(Some(frame), None, rate, 0.3), Vec2::new(0.3, 0.0));
+        assert_eq!(cloud_uv_shift(None, crate::cloud_shadows::cloud_phase(Some(&wind)), rate, 0.3), Vec2::new(0.3, 0.0));
+    }
+
+    /// The wind's speed hurries the clouds' travel; a layer whose authored speed is 0 stays still.
+    #[test]
+    fn the_wind_speed_moves_the_dome_but_not_a_still_layer() {
+        use crate::wind_field::{Asked, WindState};
+        let frame = Mat2::from_cols(Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0));
+        let travel = |strength: f32, rate: f64| {
+            let mut wind = WindState::default();
+            let a = Asked { wind: Vec4::new(1.0, 0.0, 0.0, strength), interior: false, clouds_follow: true };
+            let (mut now, mut sum) = (0.0, Vec2::ZERO);
+            let mut last = cloud_uv_shift(Some(frame), None, rate, 0.0);
+            for n in 0..1800 {
+                now += 1.0 / 60.0;
+                wind.advance(1.0 / 60.0, now, now as f32, a);
+                let shift = cloud_uv_shift(Some(frame), crate::cloud_shadows::cloud_phase(Some(&wind)), rate, 0.0);
+                if n > 0 {
+                    sum += uv_step(last, shift);
+                }
+                last = shift;
+            }
+            sum.length()
+        };
+        let (calm, storm) = (travel(50.0 / 255.0, 0.004), travel(127.0 / 255.0, 0.004));
+        assert!(storm > calm * 1.5, "{calm} {storm}");
+        assert_eq!((travel(50.0 / 255.0, 0.0), travel(127.0 / 255.0, 0.0)), (0.0, 0.0));
     }
 }

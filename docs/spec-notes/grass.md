@@ -191,11 +191,14 @@ region of the 1280 × 720 frames): its brightest tenth, which is grass in the li
   shade are taken as display-space factors and converted for the renderer's linear
   lighting [hypothesis, as for the landscape's vertex colours and the trees' dimming].
 - **Wind**: a vertex moves along the wind by its vertex alpha × a magnitude between
-  `fGrassWindMagnitudeMin` and `Max` set by the weather's wind speed (0-255), in waves
-  that travel across the ground, at the type's wave period read as waves per real minute
-  [hypothesis: an in-game minute lasts two real seconds at the default time scale, which
-  would make 60 waves a minute 30 a second]. The wind's direction is the trees'
-  (speedtree.md §6): the records give none.
+  `fGrassWindMagnitudeMin` and `Max` set by the weather's wind speed (0-255) × the gust at
+  the plant's foot. The gusts are one field shared with the trees, crossing the ground with
+  the wind [design: docs/design/weather-wind.md §2]; until then they were waves whose speed
+  over the ground came from the type's wave period. The period now sets how fast each plant
+  flutters, read as waves per real minute [hypothesis: an in-game minute lasts two real
+  seconds at the default time scale, which would make 60 waves a minute 30 a second]. A plant
+  bends at most nine tenths of its height and does not stretch [design]. The wind's direction
+  is the trees' (speedtree.md §6): the records give none.
 - **Distance**: beyond `--grass-distance` (default 7,000, the owner's
   `fGrassStartFadeDistance`) plants sink into the ground over `--grass-fade-range`
   (1,000); meshes wholly beyond are not drawn. How the game fades grass is not known.

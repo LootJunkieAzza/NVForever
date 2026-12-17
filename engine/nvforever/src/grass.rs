@@ -123,6 +123,13 @@ pub struct GrassParams {
     /// least 4), for the instanced path's tuft normals (grass.wesl `GRASS_TUFT_NORMALS`);
     /// yzw unused.
     pub shape: Vec4,
+    /// The stretch of wind (wind_field.rs `Segment::drift`).
+    pub drift: Vec4,
+    /// x: the wind's strength 0-1; y: the stretch's start (globals time); z: 1 with the shared
+    /// gust field, 0 without (`NVF_WIND_FIELD=0`); w unused.
+    pub field: Vec4,
+    pub previous_drift: Vec4,
+    pub previous_field: Vec4,
 }
 
 /// The extension part of [`GrassMaterial`]: the vertex shader of the main pass and the
@@ -609,7 +616,7 @@ impl Plugin for GrassPlugin {
             .init_resource::<GrassPath>()
             .init_resource::<GrassBuffers>()
             .add_systems(Startup, choose_path)
-            .add_systems(Update, (wind.after(crate::sky::update_sky), cull.after(crate::world::stream)))
+            .add_systems(Update, (wind.after(crate::wind_field::advance_wind), cull.after(crate::world::stream)))
             // Before the fades are applied, so the new meshes get their cell's range.
             .add_systems(Update, grow_owed.after(crate::world::stream).before(crate::fade::fade_cells).before(cull))
             // Once the frame's cells are in.
@@ -628,37 +635,56 @@ fn wind_magnitude(strength: f32) -> f32 {
     WIND_MAGNITUDE.0 + (WIND_MAGNITUDE.1 - WIND_MAGNITUDE.0) * strength.clamp(0.0, 1.0)
 }
 
+/// The wind as [`GrassParams`] holds it: `wind`, `drift` and `field`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct GrassWind {
+    wind: Vec4,
+    drift: Vec4,
+    field: Vec4,
+}
+
+impl GrassWind {
+    /// From the shared wind; `shared` false draws the waves from before it.
+    fn new(s: crate::wind_field::Segment, shared: bool) -> Self {
+        let wind = s.wind.truncate().extend(wind_magnitude(s.wind.w));
+        Self { wind, drift: s.drift, field: Vec4::new(s.wind.w, s.anchor, if shared { 1.0 } else { 0.0 }, 0.0) }
+    }
+}
+
 /// Whether a material's parameters lag the wind or the distances.
-fn stale(p: &GrassParams, wind: Vec4, fade: Vec2) -> bool {
-    p.wind != wind || p.motion.yz() != fade
+fn stale(p: &GrassParams, wind: GrassWind, fade: Vec2) -> bool {
+    p.wind != wind.wind || p.drift != wind.drift || p.field != wind.field || p.motion.yz() != fade
 }
 
 /// Give a material's parameters the wind and the distances, keeping the old ones for the
 /// motion vectors of the frame of the change.
-fn retune(p: &mut GrassParams, wind: Vec4, fade: Vec2, frame: u32) {
+fn retune(p: &mut GrassParams, wind: GrassWind, fade: Vec2, frame: u32) {
+    p.previous_drift = p.drift;
+    p.previous_field = p.field;
     p.previous_wind = p.wind;
     p.previous_motion = p.motion;
     p.change_frame.x = frame.wrapping_add(1);
-    p.wind = wind;
+    p.wind = wind.wind;
+    p.drift = wind.drift;
+    p.field = wind.field;
     p.motion.y = fade.x;
     p.motion.z = fade.y;
 }
 
-/// Give every grass material the weather's wind, as the trees get it (tree.rs `wind`),
+/// Give every grass material the shared wind (wind_field.rs), as the trees get it (tree.rs `wind`),
 /// and the distances it goes at (the settings page's grass distance,
 /// `draw_distance.rs`): materials are only touched when these or the set of materials
 /// change.
 fn wind(
-    sky: Res<crate::sky::SkyState>,
+    state: Res<crate::wind_field::WindState>,
     config: Res<GrassConfig>,
     cache: Res<GrassCache>,
     frame: Res<bevy::diagnostic::FrameCount>,
     mut materials: ResMut<Assets<GrassMaterial>>,
     mut instanced: ResMut<Assets<GrassInstancedMaterial>>,
-    mut last: Local<(Vec4, Vec2, usize)>,
+    mut last: Local<(GrassWind, Vec2, usize)>,
 ) {
-    let dir = crate::tree::wind_vector(&sky);
-    let wind = dir.truncate().extend(wind_magnitude(dir.w));
+    let wind = GrassWind::new(state.segment(), crate::wind_field::enabled());
     let fade = Vec2::new(config.fade_start, config.fade_range.max(1.0));
     let built = cache.models.len();
     if *last == (wind, fade, built) {
@@ -1046,10 +1072,15 @@ impl GrassSeed {
                         grown.chunks.push(GrownChunk::Merged { mesh: Box::new(mesh), material: material.clone(), chunk });
                     }
                     ShapeDraw::Instanced(_) => {
+                        let sways = shape.colors.iter().fold(0.0f32, |m, c| m.max(c[3]));
                         for (range, _) in split(group.len()) {
                             let part = &group[range];
                             let records = part.iter().map(|p| plant_record(p, fit_to_slope)).collect();
                             let (lo, hi) = part.iter().map(|p| plant_bounds(shape, p, fit_to_slope)).fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)));
+                            // Room for the wind: a chunk at the edge of the view is not
+                            // dropped while a blade of it still leans in.
+                            let lean = part.iter().map(|p| sway_reach(sways, shape.high * p.scale[1])).fold(0.0, f32::max);
+                            let (lo, hi) = (lo - Vec3::new(lean, lean, 0.0), hi + Vec3::new(lean, lean, 0.0));
                             let chunk = GrassChunk { centre: origin + (lo + hi) / 2.0, radius: (hi - lo).length() / 2.0, plants: part.len() as u32, block: None };
                             grown.chunks.push(GrownChunk::Instanced { kind, shape: index, records, aabb: Aabb::from_min_max(lo, hi), chunk });
                         }
@@ -1130,6 +1161,14 @@ fn plant_bounds(shape: &GrassShape, p: &Plant, fit_to_slope: bool) -> (Vec3, Vec
     } else {
         (at + Vec3::new(-across, -across, z0), at + Vec3::new(across, across, z1))
     }
+}
+
+/// How far the wind can move a vertex of sway weight `weight` at `height` above its plant's
+/// foot (game units): grass.wesl `sway`, in a full gust of a full gale.
+fn sway_reach(weight: f32, height: f32) -> f32 {
+    let push = WIND_MAGNITUDE.1 * weight.max(0.0) * 1.06;
+    let most = 0.9 * height.max(4.0);
+    push / (1.0 + (push / most).powi(2)).sqrt()
 }
 
 /// A shape's model vertices as records (grass.wesl `grass_proto`): (position xyz, sway
@@ -1621,6 +1660,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A tall plant moves as far as the wind pushes it, a short one no farther than it can
+    /// lean, and one without sway weights not at all.
+    #[test]
+    fn plants_lean_and_do_not_stretch() {
+        assert_eq!(sway_reach(0.0, 50.0), 0.0);
+        assert!(sway_reach(1.0, 20.0) < 18.0 && sway_reach(1.0, 20.0) > 17.0);
+        assert!(sway_reach(0.1, 1000.0) > 13.2);
+        assert!(include_str!("grass.wesl").contains("const LEAN: f32 = 0.9;"));
+    }
+
+    /// A change of wind keeps the stretch before it for the motion vectors of its frame.
+    #[test]
+    fn a_new_stretch_of_wind_keeps_the_last() {
+        let stretch = |w: f32, x: f32| crate::wind_field::Segment { wind: Vec4::new(1.0, 0.0, 0.0, w), drift: Vec4::new(x, 0.0, 10.0, 0.0), anchor: x };
+        let (a, b) = (GrassWind::new(stretch(0.2, 1.0), true), GrassWind::new(stretch(0.4, 2.0), true));
+        let fade = Vec2::new(7000.0, 1000.0);
+        let mut p = GrassParams::default();
+        retune(&mut p, a, fade, 4);
+        assert!(!stale(&p, a, fade) && stale(&p, b, fade));
+        retune(&mut p, b, fade, 8);
+        assert_eq!((p.previous_wind, p.previous_drift, p.previous_field), (a.wind, a.drift, a.field));
+        assert_eq!((p.drift, p.field, p.change_frame.x), (b.drift, Vec4::new(0.4, 2.0, 1.0, 0.0), 9));
+        assert!((p.wind.w - 53.0).abs() < 1e-3, "5 to 125 units as before");
+        assert_eq!(GrassWind::new(stretch(0.4, 2.0), false).field.z, 0.0);
     }
 
     #[test]
