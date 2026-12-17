@@ -454,7 +454,8 @@ fn integrate(
     let cam = cams.single().ok().map(GlobalTransform::translation);
     let (rain, covered) = match (cam, field.as_deref()) {
         (Some(at), Some(f)) if !indoors => {
-            let rate = f.rate_at(at);
+            // The rain alone: snow and ash leave the gear dry, as the ground (rain_wet.rs).
+            let rate = sky.as_deref().map_or(0.0, crate::rain_streaks::rain_intensity) * f.share_at(at);
             let e = cover.as_deref().map_or(Exposure { open: 1.0, confidence: 0.0 }, |c| c.exposure(at, f.slant));
             (reaching(rate, e.open, e.confidence), rate > 0.0 && e.confidence > 0.5 && e.open < 0.5)
         }

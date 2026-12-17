@@ -82,7 +82,7 @@ pub struct CloudFlash {
 impl CloudFlash {
     /// Whether a flash lights the clouds now.
     pub fn on(&self) -> bool {
-        self.light.max_element() > FLASH_EPSILON && self.place.is_finite()
+        self.light.is_finite() && self.light.max_element() > FLASH_EPSILON && self.place.is_finite()
     }
 
     /// The resolve's two vectors (medium_resolve.wesl `flash`, `flash_at`) for a camera at
