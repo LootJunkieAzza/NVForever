@@ -82,9 +82,9 @@ pub struct PreparedShape {
 }
 
 impl PreparedShape {
-    /// Its mesh and a plant's reduced meshes ([`plant::PlantShape::levels`]).
+    /// Its mesh and a plant's others ([`plant::PlantShape::near`], [`plant::PlantShape::levels`]).
     pub fn meshes(&self) -> impl Iterator<Item = &Handle<Mesh>> {
-        std::iter::once(&self.mesh).chain(self.plant.iter().flat_map(|p| p.levels.iter().map(|l| &l.0)))
+        std::iter::once(&self.mesh).chain(self.plant.iter().flat_map(|p| p.near.iter().chain(&p.levels).map(|l| &l.0)))
     }
 }
 
@@ -2244,17 +2244,15 @@ fn finish_plant(sink: &mut impl ModelSink, share: &mut SharedGeometry, path: &st
         let unblended = matches!(h.material.base.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_));
         let flutter = !opaque(&h);
         let to_model = h.to_model;
-        // A tree's large cards are drawn split near the viewer; as they came from where that shows no
-        // more ([`plant::split_cards`]).
-        let scale = Vec3::from(to_model.matrix3.x_axis).length();
-        let split = bend.filter(|b| b.tree && flutter && unblended).and_then(|_| plant::split_cards(&h.mesh, scale));
         let aabb = bend.and_then(|b| plant::bake(&mut h.mesh, to_model, b, flutter, &wood));
-        let split = split.filter(|_| aabb.is_some()).and_then(|(mut m, diagonal)| {
-            plant::bake(&mut m, to_model, bend?, flutter, &wood)?;
-            Some((m, plant::SPLIT_ERROR * diagonal))
-        });
-        let mut triangles = plant::triangles(&h.mesh);
+        // A tree's large cards are drawn split near the viewer; as they came from where that shows no
+        // more ([`plant::split_cards`]). Split once baked, so both swing about the same points on the
+        // same beats.
+        let scale = Vec3::from(to_model.matrix3.x_axis).length();
+        let split = bend.filter(|b| b.tree && flutter && unblended && aabb.is_some()).and_then(|_| plant::split_cards(&h.mesh, scale));
+        let triangles = plant::triangles(&h.mesh);
         let mut levels = Vec::new();
+        let mut near = None;
         if aabb.is_some() {
             h.material.extension.plant_wind = true;
             baked += 1;
@@ -2264,21 +2262,22 @@ fn finish_plant(sink: &mut impl ModelSink, share: &mut SharedGeometry, path: &st
                     levels.push((sink.mesh(m), error, t));
                 }
             }
-            if let Some((m, error)) = split.filter(|_| builder.is_some()) {
-                // The cards as they came are the first level; the reduced ones err by that at least.
+            if let Some((m, diagonal)) = split.filter(|_| builder.is_some()) {
+                // The cards as they came err by this against the split ones, the reduced ones by that
+                // at least.
+                let error = plant::SPLIT_ERROR * diagonal;
                 for l in &mut levels {
                     l.1 = l.1.max(error);
                 }
-                let whole = std::mem::replace(&mut h.mesh, m);
-                levels.insert(0, (sink.mesh(whole), error, triangles));
-                triangles = plant::triangles(&h.mesh);
+                let t = plant::triangles(&m);
+                near = Some((sink.mesh(m), error, t));
             }
             reduced += usize::from(!levels.is_empty());
         }
         let shape = &mut out.shapes[h.index];
         shape.material = sink.material(h.material);
         shape.mesh = share.mesh(&mut *sink, h.block, h.mesh, true);
-        shape.plant = aabb.map(|aabb| Arc::new(plant::PlantShape { aabb, levels, triangles }));
+        shape.plant = aabb.map(|aabb| Arc::new(plant::PlantShape { aabb, near, levels, triangles }));
     }
     if let Some(b) = bend.filter(|_| baked > 0) {
         info!("{path}: a plant, {baked} shape(s) lean in the wind ({:.0} units tall, stiffness {:.2}), {reduced} with fewer triangles by distance", b.height, b.stiffness);

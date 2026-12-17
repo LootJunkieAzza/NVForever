@@ -47,6 +47,8 @@ struct Wet {
     fog_colour: vec4<f32>,
     // rgb: the lightning flash (linear); w: unused.
     flash: vec4<f32>,
+    // xy: the projection's shift off the view's middle, the temporal jitter in it; zw: unused.
+    shift: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> wet: Wet;
@@ -127,6 +129,8 @@ const PUDDLE_REFLECT_MOST: f32 = 0.5;
 const RIPPLE_LAYERS: u32 = 2u;
 const RIPPLE_CELL: f32 = 40.0;
 const RIPPLE_PERIOD: f32 = 0.8;
+// The clock's wrap in periods (rain_wet.rs CLOCK_WRAP): the strikes are numbered within it.
+const RIPPLE_WRAP: i32 = 1280;
 const RIPPLE_SHARE: f32 = 0.7;
 const RIPPLE_RADIUS: f32 = 9.0;
 const RIPPLE_WIDTH: f32 = 1.6;
@@ -217,9 +221,25 @@ fn wet_place(p: vec2<i32>) -> vec4<f32> {
     let d = textureLoad(depth, q, 0);
     let uv = (vec2<f32>(q) + 0.5 - wet.viewport.xy) / wet.viewport.zw;
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    let ray = wet.view_x.xyz * (ndc.x / wet.view_x.w) + wet.view_y.xyz * (ndc.y / wet.view_y.w) - wet.view_z.xyz;
+    let at = (ndc + wet.shift.xy) / vec2<f32>(wet.view_x.w, wet.view_y.w);
+    let ray = wet.view_x.xyz * at.x + wet.view_y.xyz * at.y - wet.view_z.xyz;
     return vec4<f32>(ray * (wet.view_z.w / max(d, 1.0e-9)), d);
 }
+
+// The share of pixel `p`'s samples that show the surface at raw depth `d` (its first sample's): the
+// rest belong to what lies before or behind it, and the picture's copy is their mix.
+@if(MULTISAMPLED) fn wet_share(p: vec2<i32>, d: f32) -> f32 {
+    let n = textureNumSamples(depth);
+    var same = 0.0;
+    for (var i = 0u; i < n; i++) {
+        let s = textureLoad(depth, p, i32(i));
+        if s > 0.0 && abs(d / s - 1.0) <= SILHOUETTE {
+            same += 1.0;
+        }
+    }
+    return same / max(f32(n), 1.0);
+}
+@if(!MULTISAMPLED) fn wet_share(p: vec2<i32>, d: f32) -> f32 { return 1.0; }
 
 // The surface's step along one screen axis from the neighbour nearer in depth: xyz the step, w its
 // relative change in view depth (large across a silhouette or towards the sky).
@@ -302,7 +322,7 @@ fn wet_ripples(xz: vec2<f32>, rain: f32) -> vec2<f32> {
         let clock = max(wet.air.z, 0.0) / RIPPLE_PERIOD + wet_unit(wet_cell_hash(cell, 70u + layer));
         let strike = floor(clock);
         let age = clock - strike;
-        let h = wet_cell_hash(cell, bitcast<u32>(i32(strike)) * 4u + layer);
+        let h = wet_cell_hash(cell, bitcast<u32>(i32(strike) % RIPPLE_WRAP) * 4u + layer);
         if wet_unit(h) >= clamp(rain, 0.0, 1.0) * RIPPLE_SHARE {
             continue;
         }
@@ -405,5 +425,5 @@ fn rain_wet(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
     // The fog back over it.
     let result = wet_from_space(mix(out_w, fog_w, fog));
-    return vec4<f32>(result, 1.0);
+    return vec4<f32>(mix(colour, result, wet_share(pixel, c.w)), 1.0);
 }

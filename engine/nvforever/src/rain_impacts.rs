@@ -139,7 +139,7 @@ pub const WATER_READS: usize = 1;
 /// The cover's known top may stand this far above the water and still be its bottom (units;
 /// rain_impacts.wesl `WATER_TOL`).
 #[cfg(test)]
-pub const WATER_TOL: f32 = 4.0;
+pub const WATER_TOL: f32 = 0.5;
 
 /// The test aid `NVF_RAIN_IMPACTS=0`.
 static AID_OFF: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("NVF_RAIN_IMPACTS").is_ok_and(|v| matches!(v.trim(), "0" | "off")));
@@ -229,7 +229,7 @@ pub fn slot_cell(i: u32, base: IVec2) -> IVec2 {
 pub fn cycle(cell: IVec2, clock: f32) -> (i32, f32) {
     let t = clock + unit(seed(cell, 0, 1), 0) * PERIOD;
     let c = (t / PERIOD).floor();
-    (c as i32, t - c * PERIOD)
+    (c as i32 % WRAP_PERIODS as i32, t - c * PERIOD)
 }
 
 /// Where in the world (Bevy x, z) a cell strikes in cycle `n`.
@@ -702,10 +702,12 @@ mod tests {
         for cell in [IVec2::new(0, 0), IVec2::new(-17, 40), IVec2::new(123_456, -98_765)] {
             let ((n0, a0), (n1, a1)) = (cycle(cell, a as f32), cycle(cell, c as f32));
             assert!(n0 == n1 && (a0 - a1).abs() < 1e-3, "{cell}: {n0} {a0} {n1} {a1}");
-            // Across the wrap: the age is continuous (the cycle's number jumps by whole wraps).
+            // Across the wrap: the age is continuous, and a strike under way keeps its number and so
+            // its place.
             let wrap = f64::from(PERIOD) * WRAP_PERIODS;
-            let before = cycle(cell, (wrap - 0.01) as f32).1;
-            let after = cycle(cell, advance_clock(wrap - 0.01, 0.02) as f32).1;
+            let (n0, before) = cycle(cell, (wrap - 0.01) as f32);
+            let (n1, after) = cycle(cell, advance_clock(wrap - 0.01, 0.02) as f32);
+            assert!(after < before || n0 == n1, "{cell}: {n0} -> {n1}");
             let step = (after - before).rem_euclid(PERIOD);
             assert!((step - 0.02).abs() < 2e-3, "{cell}: {before} -> {after}");
         }
@@ -814,7 +816,8 @@ mod tests {
         // The bottom under the water rings; a bank above it, a bridge's deck over it and a cell
         // without water may splash.
         assert!(on_water(1100.0, 1200.0));
-        assert!(on_water(1203.0, 1200.0), "the top at the water itself");
+        assert!(on_water(1200.2, 1200.0), "the top at the water itself");
+        assert!(!on_water(1203.0, 1200.0), "a low bank");
         assert!(!on_water(1210.0, 1200.0), "a bank");
         assert!(!on_water(1600.0, 1200.0), "a deck over it");
         assert!(!on_water(-9000.0, none), "no water");
@@ -904,12 +907,13 @@ mod tests {
         assert!(source.contains(&format!("const LIFE_SPLASH: f32 = {LIFE_SPLASH:?};")));
         assert!(source.contains(&format!("const LIFE_RING: f32 = {LIFE_RING:?};")));
         assert!(source.contains(&format!("const WATER_TOL: f32 = {WATER_TOL:?};")));
+        assert!(source.contains(&format!("const WRAP_PERIODS: i32 = {WRAP_PERIODS};")));
         assert!(source.contains("const NO_WATER: f32 = -1.0e8;") && NO_WATER == -1.0e8);
         // The hashes the CPU twins mirror.
         assert!(source.contains("imp_hash(bitcast<u32>(cell.x) ^ imp_hash(bitcast<u32>(cell.y) ^ imp_hash(bitcast<u32>(n) ^ (salt * 2654435769u))))"));
         assert!(source.contains("f32(imp_hash(seed + k * 1663821227u) >> 8u) / 16777216.0"));
         assert!(source.contains("let cell = base + (((k - base) % sides) + sides) % sides;"));
-        assert!(source.contains("let seed = imp_seed(cell, i32(cycle), 2u);") && source.contains("imp_unit(imp_seed(cell, 0, 1u), 0u) * period"));
+        assert!(source.contains("let seed = imp_seed(cell, i32(cycle) % WRAP_PERIODS, 2u);") && source.contains("imp_unit(imp_seed(cell, 0, 1u), 0u) * period"));
         // The bindings and the entries.
         assert!(source.contains("@group(0) @binding(0) var<uniform> imp: Impacts;"));
         assert!(source.contains("@if(MULTISAMPLED) @group(0) @binding(1) var depth: texture_depth_multisampled_2d;"));

@@ -16,7 +16,8 @@
 //!   through each of its [`SUB`] x [`SUB`] sub-squares ([`FINE`] units), and those heights
 //!   stand for it ([`CoverGrid::top`]), so a roof's rim is right to half a sub-square
 //!   (16 units) instead of half a square (64), and a lamp post roofs [`FINE`]² instead of a
-//!   whole square. Flat ground and open slopes stay one sample a square: the rays go where
+//!   whole square. Any other square within that reach has [`PROBES`] sampled after the rest:
+//!   an awning or a deck that runs between the centres makes it an edge too. The rays go where
 //!   the roofs are [Remember Me's and Far Cry 6's rain occlusion maps hold the occluders at
 //!   finer steps than the effects they gate; here the grid stays coarse where nothing is in
 //!   the way (docs/design/weather-wind.md §4)].
@@ -27,12 +28,12 @@
 //!   ground; a camera under a roof still sees the rain over the open squares beyond. A
 //!   sub-square whose ray found nothing takes its square's height.
 //! - **Rays a frame**: at most [`RAYS_PER_FRAME`], in this order: squares never sampled
-//!   nearest the camera first; edge sub-squares never sampled, nearest first; squares due
-//!   again, oldest first (known ones every [`REFRESH_SECS`]: doors, script changes; the others
-//!   every [`RETRY_SECS`]); edge sub-squares due again (every [`REFRESH_SECS`]). A square
+//!   nearest the camera first; edge sub-squares never sampled, then probes, nearest first; squares
+//!   due again, oldest first (known ones every [`REFRESH_SECS`]: doors, script changes; the others
+//!   every [`RETRY_SECS`]); edge sub-squares and probes due again (every [`REFRESH_SECS`]). A square
 //!   whose height changed by more than [`MARGIN`] forgets its sub-squares. Only while the
 //!   weather's precipitation falls outdoors, or with Advanced weather while any rain or snow
-//!   falls.
+//!   falls or the ground is wet from it (rain_wet.rs).
 //! - **On the GPU** (rain_cover_gpu.rs, rain_cover.wesl): one texel a sub-square
 //!   ([`CoverGrid::fine_texels`]), the true surface height (no margin), the square's place
 //!   (the shaders check the slot holds the place's own square) and 1, or all 0 where not known;
@@ -106,6 +107,10 @@ pub const MARGIN: f32 = 8.0;
 pub const SLAB: f32 = 64.0;
 /// What [`CoverGrid::fine_texels`]' summary and `nvf_rain_top` give where nothing is known.
 pub const NO_TOP: f32 = -1.0e30;
+/// The sub-squares sampled in a square that is no edge, for what stands between the centres (an
+/// awning, a narrow deck) [design: one in each row and each column, so a strip along either axis as
+/// wide as a sub-square meets one].
+const PROBES: [usize; 4] = [2, 4, 11, 13];
 /// A sub-square's index meaning the square's own centre.
 const CENTRE: u8 = u8::MAX;
 
@@ -117,7 +122,8 @@ struct Square {
     height: Option<f32>,
     /// Seconds since it was sampled; infinite: never.
     since: f32,
-    /// Its height differs from a known neighbour's by more than [`EDGE_STEP`].
+    /// Its height differs from a known neighbour's, or from one of its own sub-squares', by more
+    /// than [`EDGE_STEP`].
     edge: bool,
     /// Its sub-squares' heights (x fastest), and the seconds since each was sampled (infinite:
     /// never).
@@ -297,14 +303,15 @@ impl CoverGrid {
         }
     }
 
-    /// Mark the edges: a known square whose height differs from a known neighbour's by more
-    /// than [`EDGE_STEP`].
+    /// Mark the edges: a known square whose height differs from a known neighbour's, or from one
+    /// of its own sub-squares', by more than [`EDGE_STEP`].
     fn mark_edges(&mut self) {
         let mut flipped = false;
         for i in 0..SQUARES {
             let Some(s) = self.squares[i] else { continue };
             let edge = s.height.is_some_and(|h| {
                 (-1..=1).any(|dy| (-1..=1).any(|dx| (dx, dy) != (0, 0) && self.square((s.at.0 + dx, s.at.1 + dy)).and_then(|n| n.height).is_some_and(|n| (n - h).abs() > EDGE_STEP)))
+                    || s.subs.iter().flatten().any(|t| (t - h).abs() > EDGE_STEP)
             });
             if edge != s.edge {
                 flipped = true;
@@ -319,9 +326,9 @@ impl CoverGrid {
     }
 
     /// The samples to take now, at most `budget`: (slot, sub-square or `None` for the square's
-    /// centre, the place). Squares never sampled nearest `eye` first, then edge sub-squares
-    /// never sampled within [`REFINE_REACH`], nearest first, then squares due again, oldest
-    /// first, then edge sub-squares due again.
+    /// centre, the place). Squares never sampled nearest `eye` first, then within
+    /// [`REFINE_REACH`] edge sub-squares and then the other squares' [`PROBES`] never sampled,
+    /// nearest first, then those due again in the same order, oldest first.
     pub fn plan(&mut self, eye: Vec2, budget: usize) -> impl Iterator<Item = (usize, Option<usize>, Vec2)> + '_ {
         self.mark_edges();
         self.order.clear();
@@ -332,17 +339,18 @@ impl CoverGrid {
             if s.since.is_infinite() {
                 self.order.push((0, centre_of(s.at).distance_squared(eye), i, CENTRE));
             } else if s.since >= every {
-                self.order.push((2, -s.since, i, CENTRE));
+                self.order.push((3, -s.since, i, CENTRE));
             }
             let reach = near.is_some_and(|c| (s.at.0 - c.0).abs().max((s.at.1 - c.1).abs()) <= REFINE_REACH);
-            if !s.edge || !reach {
+            if s.height.is_none() || !reach {
                 continue;
             }
-            for (k, &t) in s.sub_since.iter().enumerate() {
+            let later = u8::from(!s.edge);
+            for (k, &t) in s.sub_since.iter().enumerate().filter(|(k, _)| s.edge || PROBES.contains(k)) {
                 if t.is_infinite() {
-                    self.order.push((1, sub_centre(s.at, k).distance_squared(eye), i, k as u8));
+                    self.order.push((1 + later, sub_centre(s.at, k).distance_squared(eye), i, k as u8));
                 } else if t >= REFRESH_SECS {
-                    self.order.push((3, -t, i, k as u8));
+                    self.order.push((4 + later, -t, i, k as u8));
                 }
             }
         }
@@ -385,7 +393,8 @@ impl CoverGrid {
         if let Some(Some(s)) = self.squares.get_mut(i) {
             if k < SUBS {
                 let height = height.filter(|h| h.is_finite());
-                if s.subs[k] != height {
+                // Only an edge shows its sub-squares ([`Square::top`]).
+                if s.edge && s.subs[k] != height {
                     self.generation += 1;
                 }
                 s.subs[k] = height;
@@ -474,12 +483,14 @@ fn surface(hit: Option<fnv_phys::RayHit>) -> Option<f32> {
     hit.filter(|h| h.distance > INSIDE).map(|h| h.point[2]).filter(|z| z.is_finite())
 }
 
-/// Sample the squares about the camera while the weather's precipitation falls outdoors.
+/// Sample the squares about the camera while the weather's precipitation falls outdoors or the
+/// ground is wet from it.
 pub fn update_cover(
     mut cover: ResMut<RainCover>,
     phys: Option<ResMut<PhysState>>,
     fx: Option<Res<crate::weather_fx::WeatherFx>>,
     sky: Option<Res<crate::sky::SkyState>>,
+    wetness: Option<Res<crate::rain_wet::RainWetness>>,
     camera: Query<&Transform, crate::fly::WorldCamera>,
     time: Res<Time>,
 ) {
@@ -498,7 +509,9 @@ pub fn update_cover(
     // a model, its rain drawn as streaks: rain_streaks.rs).
     let sky = sky.as_deref();
     let streaks = crate::wind_field::advanced() && sky.is_some_and(|s| crate::rain_haze::sky_fall(s).intensity > 0.0);
-    let falling = (fx.is_some_and(|f| f.precipitation_falls()) || streaks) && sky.is_some_and(|s| s.interior.is_none());
+    // And while the ground is still wet after it (rain_wet.rs): what lies under a roof stays dry.
+    let wet = wetness.is_some_and(|w| w.shows());
+    let falling = (fx.is_some_and(|f| f.precipitation_falls()) || streaks || wet) && sky.is_some_and(|s| s.interior.is_none());
     let Ok(cam) = camera.single() else { return };
     // A step still running off the frame's chain: no wait, no ray this frame.
     if !falling || phys.world.pending() {
@@ -609,9 +622,13 @@ mod tests {
             frames += 1;
         }
         assert_eq!(frames, SQUARES.div_ceil(RAYS_PER_FRAME));
-        // Flat: no edges, nothing due, no rays. Then the refresh, oldest first, within the budget.
+        // Flat: no edges, the probes about the camera, then nothing due, no rays, and the texture as
+        // it was. Then the refresh, oldest first, within the budget.
         assert_eq!(g.edges(), (0, 0));
-        assert_eq!(g.sample(eye, RAYS_PER_FRAME, |_| Some(0.0)), 0);
+        let before = g.generation();
+        let probes: usize = std::iter::from_fn(|| Some(g.sample(eye, RAYS_PER_FRAME, |_| Some(0.0))).filter(|n| *n > 0)).sum();
+        assert_eq!(probes, ((2 * REFINE_REACH + 1) * (2 * REFINE_REACH + 1)) as usize * PROBES.len());
+        assert_eq!(g.generation(), before);
         g.age(REFRESH_SECS);
         assert_eq!(g.sample(eye, RAYS_PER_FRAME, |_| Some(0.0)), RAYS_PER_FRAME);
     }
@@ -705,12 +722,30 @@ mod tests {
         assert_eq!(g.top(-10.0, 10.0), Some(0.0));
         let (edges, subs) = g.edges();
         assert!(edges > 0 && subs == edges * SUBS, "{edges} {subs}");
-        assert_eq!(rays, SQUARES + subs, "one ray a square, sixteen an edge square, nothing else");
+        let probes: usize = g.squares.iter().flatten().filter(|s| !s.edge).map(|s| s.sub_since.iter().filter(|t| t.is_finite()).count()).sum();
+        assert!(probes <= SQUARES * PROBES.len());
+        assert_eq!(rays, SQUARES + subs + probes, "one ray a square, sixteen an edge square, the probes, nothing else");
         assert!(edges < SQUARES / 8, "only about the roof: {edges}");
         // Nothing due: no more rays; a refresh resamples within the budget.
         assert_eq!(g.sample(eye, RAYS_PER_FRAME, at), 0);
         g.age(REFRESH_SECS);
         assert_eq!(g.sample(eye, RAYS_PER_FRAME, at), RAYS_PER_FRAME);
+    }
+
+    /// An awning no square's centre lies under is found by the probes, along either axis.
+    #[test]
+    fn a_narrow_roof_between_the_centres_is_found() {
+        for along_x in [false, true] {
+            let mut g = CoverGrid::default();
+            let eye = Vec2::new(10.0, 10.0);
+            for _ in 0..SQUARES {
+                g.sample(eye, RAYS_PER_FRAME, |p| Some(if (0.0..32.0).contains(&if along_x { p.y } else { p.x }) { 300.0 } else { 0.0 }));
+            }
+            let at = |across: f32, along: f32| if along_x { g.top(along, across) } else { g.top(across, along) };
+            for along in [-600.0, -40.0, 10.0, 500.0] {
+                assert_eq!((at(16.0, along), at(48.0, along), at(-16.0, along)), (Some(300.0), Some(0.0), Some(0.0)), "{along_x} {along}");
+            }
+        }
     }
 
     /// Edges beyond the refinement's reach keep one sample.

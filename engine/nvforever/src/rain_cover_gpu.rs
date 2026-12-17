@@ -114,6 +114,8 @@ mod twin {
     pub const SOFT_EDGE: f32 = 4.0;
     pub const STEPS: i32 = 24;
     pub const STEP: f32 = 16.0;
+    pub const EVEN: i32 = 12;
+    pub const GROW: f32 = 1.3;
     pub const FAR: f32 = 1.0e8;
 
     fn load(texels: &[[f32; 4]], x: i32, y: i32) -> Vec4 {
@@ -177,17 +179,21 @@ mod twin {
         let leans = s > 1.0e-4;
         let way = if leans { Vec2::new(-slant.x, slant.y) / s.max(1.0e-4) } else { Vec2::ZERO };
         let rise = 1.0 / s.max(1.0e-4);
-        let half = 0.5 * STEP;
-        let mut hi = world.y + if leans { half * rise } else { FAR };
+        let mut gone = 0.5 * STEP;
+        let mut stride = STEP;
+        let mut hi = world.y + if leans { gone * rise } else { FAR };
         let mut blocked = block_soft(texels, g, world.y, hi);
         for k in 1..STEPS {
             let lo = hi;
             if lo > highest || blocked >= 1.0 {
                 break;
             }
-            let d = k as f32 * STEP;
-            hi = world.y + (d + half) * rise;
-            blocked = blocked.max(block(texel(texels, g + way * d), lo, hi));
+            hi = world.y + (gone + stride) * rise;
+            blocked = blocked.max(block(texel(texels, g + way * (gone + 0.5 * stride)), lo, hi));
+            gone += stride;
+            if k >= EVEN {
+                stride *= GROW;
+            }
         }
         1.0 - blocked
     }
@@ -353,16 +359,30 @@ mod tests {
         assert_eq!(rain_open(&texels, bevy(1012.0, 0.0, 5.0), towards_east(0.5)), 0.0);
     }
 
+    /// A broad deck far overhead shelters in a hard wind too, however far upwind the path meets it.
+    #[test]
+    fn a_high_roof_shelters_from_slanted_rain() {
+        let eye = Vec2::new(16.0, 16.0);
+        for high in [300.0, 500.0, 900.0] {
+            let deck = |p: Vec2| if (-1300.0..1300.0).contains(&p.x) && (-1300.0..1300.0).contains(&p.y) { high } else { 0.0 };
+            let texels = grid(eye, deck).fine_texels();
+            for s in [towards_east(1.0), -towards_east(1.0), Vec2::new(0.0, 0.7), Vec2::new(0.8, -0.6)] {
+                assert_eq!(rain_open(&texels, bevy(0.0, 0.0, 5.0), s), 0.0, "under {high}, slant {s}");
+                assert_eq!(rain_open(&texels, bevy(0.0, 0.0, high + 10.0), s), 1.0, "on {high}, slant {s}");
+            }
+        }
+    }
+
     /// The constants and the functions the twins mirror are in the shader, with the bindings it
     /// must not have.
     #[test]
     fn the_shader_holds_what_the_cpu_side_has() {
         let source = include_str!("rain_cover.wesl").replace("\r\n", "\n");
-        for (name, value) in [("NVF_RAIN_SUB", format!("{:.1}", SUB as f32)), ("NVF_RAIN_FINE", format!("{FINE:.1}")), ("NVF_RAIN_MARGIN", format!("{MARGIN:.1}")), ("NVF_RAIN_SLAB", format!("{SLAB:.1}")), ("NVF_RAIN_SOFT", format!("{:.1}", twin::SOFT)), ("NVF_RAIN_SOFT_EDGE", format!("{:.1}", twin::SOFT_EDGE)), ("NVF_RAIN_STEP", format!("{:.1}", twin::STEP))] {
+        for (name, value) in [("NVF_RAIN_SUB", format!("{:.1}", SUB as f32)), ("NVF_RAIN_FINE", format!("{FINE:.1}")), ("NVF_RAIN_MARGIN", format!("{MARGIN:.1}")), ("NVF_RAIN_SLAB", format!("{SLAB:.1}")), ("NVF_RAIN_SOFT", format!("{:.1}", twin::SOFT)), ("NVF_RAIN_SOFT_EDGE", format!("{:.1}", twin::SOFT_EDGE)), ("NVF_RAIN_STEP", format!("{:.1}", twin::STEP)), ("NVF_RAIN_GROW", format!("{:.1}", twin::GROW))] {
             assert!(source.contains(&format!("const {name}: f32 = {value};")), "{name} = {value}");
         }
         assert!(source.contains(&format!("const NVF_RAIN_FINE_SIDE: i32 = {FINE_SIDE};")));
-        assert!(source.contains(&format!("const NVF_RAIN_STEPS: i32 = {};", twin::STEPS)));
+        assert!(source.contains(&format!("const NVF_RAIN_STEPS: i32 = {};", twin::STEPS)) && source.contains(&format!("const NVF_RAIN_EVEN: i32 = {};", twin::EVEN)));
         assert!(source.contains("const NVF_RAIN_NO_TOP: f32 = -1.0e30;") && NO_TOP == -1.0e30);
         assert!(source.contains("fn nvf_rain_open(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>) -> f32"));
         assert!(source.contains("fn nvf_rain_known(cover: texture_2d<f32>, world: vec3<f32>) -> f32"));

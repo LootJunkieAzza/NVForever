@@ -836,6 +836,7 @@ mod tests {
         assert_eq!(fields, expected);
         assert_eq!(RainStreaks::min_size().get(), 64 + names.len() as u64 * 16);
         assert!(source.contains(&format!("const CURTAIN_FROM: f32 = {CURTAIN_FROM:?};")));
+        assert!(source.contains(&format!("const TURNS: f32 = {TURNS}.0;")) && source.contains("% u32(TURNS * halves)"));
         assert!(source.contains(&format!("const CURTAIN_TO: f32 = {CURTAIN_TO:?};")));
         assert!(source.contains(&format!("const CURTAIN_FLOOR: f32 = {CURTAIN_FLOOR:?};")));
         assert!(source.contains("@group(0) @binding(0) var<uniform> streaks: Streaks;"));

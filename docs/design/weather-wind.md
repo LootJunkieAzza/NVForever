@@ -88,7 +88,7 @@ foot stays put.
   cards, so the tree warbled as one sheet. Now each head is tied to the wood it grows from: it
   nods about that point on its own beat, and its leaves, by the way they point, ripple one after
   the other. A card has four corners and cannot ripple, so near the camera a tree's large cards are
-  cut into 4 x 4; from the first level of detail on they are whole again.
+  cut into 4 x 4; farther off, and with Advanced weather off, the model's own mesh is drawn.
 
 ### Clouds
 
@@ -178,7 +178,8 @@ path.
   a fast drop takes as much more air: near drops and far shafts lean alike, at most 45 degrees.
 - **Roofs** (`rain_cover.rs`, `rain_cover_gpu.rs`): a world-anchored grid of the highest solid thing
   around the camera, at most 24 rays a frame. Squares at an edge (a roof's rim, a wall) are sampled
-  again in 4 x 4 parts, so a rim is right to about 16 units. The rain shaders read it as one small
+  again in 4 x 4 parts, so a rim is right to about 16 units; a few probes in every other square find
+  an awning that runs between the centres. The grid is kept up while the ground is wet, too. The rain shaders read it as one small
   texture and test along the drop's slanted path, so wind drives rain in under an eave and a camera
   under a roof still sees the rain outside. Where a square is not known yet, drops are drawn and no
   splash is. One height a place: what lies between a bridge and the road under it is only known to

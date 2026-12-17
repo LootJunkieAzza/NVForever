@@ -70,10 +70,12 @@ const LIFE_SPLASH: f32 = 0.28;
 const LIFE_RING: f32 = 0.62;
 // The second ring starts this long after the first (seconds) [design].
 const RING_DELAY: f32 = 0.12;
+// The clock wraps on this many periods, and the cycles with it (rain_impacts.rs WRAP_PERIODS).
+const WRAP_PERIODS: i32 = 4096;
 // A water surface below this is none (rain_impacts.rs NO_WATER).
 const NO_WATER: f32 = -1.0e8;
 // The known top may stand this far above the water and still be its bottom (units) [design].
-const WATER_TOL: f32 = 4.0;
+const WATER_TOL: f32 = 0.5;
 // The visible surface may lie this far from the known top (units) [design: a slope across half a
 // square, a step].
 const TOP_TOL: f32 = 48.0;
@@ -286,7 +288,7 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
     let t = imp.clock.x + imp_unit(imp_seed(cell, 0, 1u), 0u) * period;
     let cycle = floor(t / period);
     let age = t - cycle * period;
-    let seed = imp_seed(cell, i32(cycle), 2u);
+    let seed = imp_seed(cell, i32(cycle) % WRAP_PERIODS, 2u);
     if age >= LIFE_RING * 1.2 {
         return out;
     }

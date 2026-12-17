@@ -98,33 +98,49 @@ fn plant_levels(mesh: &Mesh) -> Vec<(Mesh, f32)> {
 #[derive(Component)]
 pub struct PlantLod {
     shape: Arc<PlantShape>,
-    /// The full mesh (level 0).
+    /// The model's own mesh: level 0, or 1 after the one with split cards.
     full: Handle<Mesh>,
-    /// The levels' errors, in order (`grass_lod::level_for`).
+    /// The errors of the levels after the first, in order (`grass_lod::level_for`).
     errors: Vec<f32>,
     level: usize,
 }
 
 impl PlantLod {
-    fn mesh(&self, level: usize) -> &Handle<Mesh> {
-        match level {
-            0 => &self.full,
-            k => self.shape.levels.get(k - 1).map_or(&self.full, |l| &l.0),
+    fn new(mesh: &Handle<Mesh>, plant: &Arc<PlantShape>) -> Self {
+        let errors = plant.near.iter().map(|n| n.1).chain(plant.levels.iter().map(|l| l.1)).collect();
+        let mut lod = PlantLod { shape: plant.clone(), full: mesh.clone(), errors, level: 0 };
+        lod.level = lod.own();
+        lod
+    }
+
+    /// The level of the model's own mesh, the one spawned and the one drawn without Advanced
+    /// weather.
+    fn own(&self) -> usize {
+        usize::from(self.shape.near.is_some())
+    }
+
+    /// The level's mesh and triangles where it is not the model's own.
+    fn other(&self, level: usize) -> Option<&(Handle<Mesh>, f32, usize)> {
+        match level.checked_sub(self.own()) {
+            None => self.shape.near.as_ref(),
+            Some(0) => None,
+            Some(k) => self.shape.levels.get(k - 1),
         }
     }
 
+    fn mesh(&self, level: usize) -> &Handle<Mesh> {
+        self.other(level).map_or(&self.full, |l| &l.0)
+    }
+
     fn triangles(&self, level: usize) -> usize {
-        match level {
-            0 => self.shape.triangles,
-            k => self.shape.levels.get(k - 1).map_or(self.shape.triangles, |l| l.2),
-        }
+        self.other(level).map_or(self.shape.triangles, |l| l.2)
     }
 }
 
 /// Marks a plant's shape `e` just spawned with `mesh` (world.rs `spawn_model`): its culling box
 /// padded for the bend, and its levels.
 pub fn mark(commands: &mut Commands, e: Entity, mesh: &Handle<Mesh>, plant: &Arc<PlantShape>) {
-    commands.entity(e).insert((plant.aabb, NoAutoAabb, PlantLod { shape: plant.clone(), full: mesh.clone(), errors: plant.levels.iter().map(|l| l.1).collect(), level: 0 }));
+    commands.entity(e).insert((plant.aabb, NoAutoAabb, PlantLod::new(mesh, plant)));
 }
 
 type PlantView = Or<(crate::fly::WorldCamera, With<crate::scope_view::LensCamera>)>;
@@ -181,7 +197,7 @@ fn choose(
                 let from = (Vec3::from(centre).distance(eye) - Vec3::from(lod.shape.aabb.half_extents).length() * scale).max(0.0);
                 level_for(&lod.errors, from, pixels * scale, lod.level)
             }
-            None => 0,
+            None => lod.own(),
         };
         if level != lod.level {
             mesh.0 = lod.mesh(level).clone();
@@ -194,7 +210,7 @@ fn choose(
         }
         if count {
             drawn += lod.triangles(lod.level);
-            whole += lod.triangles(0);
+            whole += lod.triangles(lod.own());
             places.insert(parent.map_or(entity, |p| p.parent()));
         }
     }
@@ -268,7 +284,7 @@ mod tests {
 
     #[test]
     fn a_shape_takes_its_level_by_distance() {
-        let shape = Arc::new(PlantShape { aabb: default(), levels: vec![(Handle::default(), 0.5, 100), (Handle::default(), 2.0, 40)], triangles: 200 });
+        let shape = Arc::new(PlantShape { aabb: default(), near: None, levels: vec![(Handle::default(), 0.5, 100), (Handle::default(), 2.0, 40)], triangles: 200 });
         let lod = PlantLod { shape, full: Handle::default(), errors: vec![0.5, 2.0], level: 0 };
         assert_eq!((lod.triangles(0), lod.triangles(1), lod.triangles(2), lod.triangles(9)), (200, 100, 40, 200));
         let pixels = FOCAL * 540.0;
@@ -279,6 +295,22 @@ mod tests {
         assert_eq!(level_for(&lod.errors, 2.0 * pixels / 0.75 * 1.01, pixels, 1), 2);
         // A shape scaled up shows its error larger: it keeps detail farther out.
         assert_eq!(level_for(&lod.errors, far, pixels * 2.0, 0), 0);
+    }
+
+    /// The split cards are a level before the model's own mesh, which is what is spawned and what
+    /// the setting's off goes back to.
+    #[test]
+    fn the_models_own_mesh_is_drawn_without_the_setting() {
+        let mut meshes = Assets::<Mesh>::default();
+        let [split, own, few] = [1, 2, 3].map(|n| meshes.add(sheet(n)));
+        let shape = Arc::new(PlantShape { aabb: default(), near: Some((split.clone(), 0.5, 320)), levels: vec![(few.clone(), 2.0, 8)], triangles: 20 });
+        let lod = PlantLod::new(&own, &shape);
+        assert_eq!((lod.level, lod.own()), (1, 1));
+        assert_eq!((lod.mesh(0), lod.mesh(1), lod.mesh(2)), (&split, &own, &few));
+        assert_eq!((lod.triangles(0), lod.triangles(1), lod.triangles(2)), (320, 20, 8));
+        assert_eq!(lod.errors, [0.5, 2.0]);
+        let plain = PlantLod::new(&own, &Arc::new(PlantShape { near: None, ..(*shape).clone() }));
+        assert_eq!((plain.level, plain.mesh(0), plain.mesh(1)), (0, &own, &few));
     }
 
     #[test]

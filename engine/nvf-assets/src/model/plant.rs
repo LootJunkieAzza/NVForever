@@ -94,6 +94,9 @@ pub const LEVEL_MIN_TRIANGLES: usize = 48;
 pub struct PlantShape {
     /// The culling box in the shape's own space, padded for the bend.
     pub aabb: Aabb,
+    /// The mesh with its large cards split ([`split_cards`]), drawn near the viewer, as a level is
+    /// given. The shape's own mesh stays the model's, so nothing of it shows without the wind.
+    pub near: Option<(Handle<Mesh>, f32, usize)>,
     /// The reduced meshes, fewer triangles each: (mesh, error in the shape's units,
     /// triangles). Empty: the shape draws its one mesh at every distance.
     pub levels: Vec<(Handle<Mesh>, f32, usize)>,

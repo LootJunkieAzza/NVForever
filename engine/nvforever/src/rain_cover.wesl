@@ -24,10 +24,13 @@ const NVF_RAIN_NO_TOP: f32 = -1.0e30;
 // side its neighbour starts to count, units [design: soft, never a hard line].
 const NVF_RAIN_SOFT: f32 = 6.0;
 const NVF_RAIN_SOFT_EDGE: f32 = 4.0;
-// The path upwind: this many samples, this far apart across (units) [design: half a sub-square,
-// 384 units in all].
+// The path upwind: this many samples, the first ones this far apart across (units: half a
+// sub-square), each after those this much longer than the last, some 1,370 units in all: what is
+// high over a place is far upwind and large, or of no matter [design].
 const NVF_RAIN_STEPS: i32 = 24;
 const NVF_RAIN_STEP: f32 = 16.0;
+const NVF_RAIN_EVEN: i32 = 12;
+const NVF_RAIN_GROW: f32 = 1.3;
 // Larger than any place or height the grid holds.
 const NVF_RAIN_FAR: f32 = 1.0e8;
 
@@ -78,7 +81,7 @@ fn nvf_rain_block_soft(cover: texture_2d<f32>, g: vec2<f32>, lo: f32, hi: f32) -
 
 // 1 where rain reaches `world`, 0 sheltered, soft across an edge. `slant` is how far a drop moves
 // across (Bevy x, z) per unit it falls, so its path back up runs against it. The path is followed
-// upwind for up to 384 units across, each sample over the height span the path has there; it is
+// upwind for up to some 1,370 units across, each sample over the height span the path has there; it is
 // blocked where that span runs into the slab under a known top (NVF_RAIN_SLAB). So a drop under an
 // eave is wetted from the side and one under a bridge's deck is dry, unless the wind blows it in
 // past the rim before it would have to pass the deck; straight down, anything known above blocks.
@@ -95,17 +98,22 @@ fn nvf_rain_open(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>) -> 
     // Upwind in game (x, y): against the drift, Bevy (x, z) to game (x, -z).
     let way = select(vec2<f32>(0.0), vec2<f32>(-slant.x, slant.y) / max(s, 1.0e-4), leans);
     let rise = 1.0 / max(s, 1.0e-4);
-    let half = 0.5 * NVF_RAIN_STEP;
-    var hi = world.y + select(NVF_RAIN_FAR, half * rise, leans);
+    // How far across the path has been followed, and the next sample's share of it.
+    var gone = 0.5 * NVF_RAIN_STEP;
+    var stride = NVF_RAIN_STEP;
+    var hi = world.y + select(NVF_RAIN_FAR, gone * rise, leans);
     var blocked = nvf_rain_block_soft(cover, g, world.y, hi);
     for (var k = 1; k < NVF_RAIN_STEPS; k++) {
         let lo = hi;
         if lo > highest || blocked >= 1.0 {
             break;
         }
-        let d = f32(k) * NVF_RAIN_STEP;
-        hi = world.y + (d + half) * rise;
-        blocked = max(blocked, nvf_rain_block(nvf_rain_texel(cover, g + way * d), lo, hi));
+        hi = world.y + (gone + stride) * rise;
+        blocked = max(blocked, nvf_rain_block(nvf_rain_texel(cover, g + way * (gone + 0.5 * stride)), lo, hi));
+        gone += stride;
+        if k >= NVF_RAIN_EVEN {
+            stride *= NVF_RAIN_GROW;
+        }
     }
     return 1.0 - blocked;
 }

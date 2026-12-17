@@ -55,6 +55,7 @@
 use crate::fly::FlyCam;
 use crate::sky::SkyState;
 use bevy::camera::MainPassResolutionOverride;
+use bevy::render::camera::TemporalJitter;
 use bevy::core_pipeline::core_3d::{TransparentSortingInfo3d, CORE_3D_DEPTH_FORMAT};
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::FullscreenShader;
@@ -268,6 +269,9 @@ pub struct RainWet {
     pub fog_colour: Vec4,
     /// rgb: the lightning flash (linear); w unused.
     pub flash: Vec4,
+    /// xy: the projection's shift off the view's middle, the temporal jitter in it (render world,
+    /// [`fit_view`]).
+    pub shift: Vec4,
 }
 
 impl RainWet {
@@ -424,14 +428,20 @@ fn follow_camera(
         fog: Vec4::new(air_fog.near, air_fog.far, air_fog.power, air_fog.strength),
         fog_colour: colour.extend(if display { 1.0 } else { 0.0 }),
         flash: Vec3::from_array(sky.flash).extend(0.0),
+        shift: Vec4::ZERO,
     };
 }
 
-/// The main pass's rectangle into the uniform before it is written: the render size under an
-/// upscaler, which only the render world knows.
-fn fit_view(mut views: Query<(&mut RainWet, &ExtractedView, Option<&MainPassResolutionOverride>)>) {
-    for (mut wet, view, resolution) in &mut views {
+/// The main pass's rectangle (the render size under an upscaler) and the projection's shift with
+/// its temporal jitter into the uniform before it is written: only the render world knows them.
+fn fit_view(mut views: Query<(&mut RainWet, &ExtractedView, Option<&TemporalJitter>, Option<&MainPassResolutionOverride>)>) {
+    for (mut wet, view, jitter, resolution) in &mut views {
         wet.viewport = view.main_pass_viewport(resolution).as_vec4().max(Vec4::new(0.0, 0.0, 1.0, 1.0));
+        let mut clip_from_view = view.clip_from_view;
+        if let Some(jitter) = jitter {
+            jitter.jitter_projection(&mut clip_from_view, wet.viewport.zw());
+        }
+        wet.shift = Vec4::new(clip_from_view.z_axis.x, clip_from_view.z_axis.y, 0.0, 0.0);
     }
 }
 
@@ -761,6 +771,7 @@ mod tests {
     fn the_ripple_clock_wraps_on_a_whole_period() {
         let periods = CLOCK_WRAP / RIPPLE_PERIOD;
         assert!((periods - periods.round()).abs() < 1e-9, "{periods}");
+        assert!(include_str!("rain_wet.wesl").contains(&format!("const RIPPLE_WRAP: i32 = {};", periods.round())));
     }
 
     /// The draw is a reader of the copy, sorted before any mesh at any distance in the world.
@@ -777,7 +788,7 @@ mod tests {
         let start = source.find("struct Wet {").expect("struct Wet");
         let end = start + source[start..].find("\n}").expect("the struct's end");
         let fields: Vec<&str> = source[start..end].lines().skip(1).map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
-        let names = ["view_x", "view_y", "view_z", "origin", "viewport", "wet", "air", "fog", "fog_colour", "flash"];
+        let names = ["view_x", "view_y", "view_z", "origin", "viewport", "wet", "air", "fog", "fog_colour", "flash", "shift"];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}: vec4<f32>,")).collect();
         assert_eq!(fields, expected);
         assert_eq!(RainWet::min_size().get(), names.len() as u64 * 16);

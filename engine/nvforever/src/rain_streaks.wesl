@@ -71,6 +71,8 @@ const DROP_LARGE: f32 = 1.9;
 // The share of the drops that fall in the near half of the box each way (an eighth of it), where
 // a drop can be seen as one: the far ones are a pixel wide and mostly haze [design].
 const NEAR_SHARE: f32 = 0.55;
+// The falls are counted within this (rain_streaks.rs TURNS), a half box's within twice it.
+const TURNS: f32 = 65536.0;
 // How wide the far end of a streak is against the drop's [design].
 const TAIL_WIDTH: f32 = 0.6;
 // How much a streak's length and opacity vary between drops [design].
@@ -150,7 +152,7 @@ fn rain_streaks_vertex(@builtin(vertex_index) vertex: u32) -> StreakOut {
     // falls through the box it is another drop: its column is drawn anew, at the face where it is
     // faded out, so no drop is seen to come down the same way again.
     let down = streak_unit(seed) + layer.y / size.y;
-    let life = streak_hash(seed + 1u) ^ (u32(turns * halves + floor(down)) * 0x9e3779b9u);
+    let life = streak_hash(seed + 1u) ^ ((u32(turns * halves + floor(down)) % u32(TURNS * halves)) * 0x9e3779b9u);
     let r = vec2<f32>(streak_unit(life), streak_unit(life + 1u));
     let local = vec3<f32>(fract(r.x + layer.x / size.x), fract(down), fract(r.y + layer.z / size.z)) * size;
     let head = local - 0.5 * size;
