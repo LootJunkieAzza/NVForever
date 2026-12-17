@@ -419,6 +419,15 @@ impl CoverGrid {
     }
 }
 
+/// Whether rain reaches a place, as the CPU knows it ([`RainCover::exposure`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Exposure {
+    /// 1 open to the rain, 0 sheltered.
+    pub open: f32,
+    /// How far `open` can be trusted: 1 measured there, 0 nothing known.
+    pub confidence: f32,
+}
+
 /// What the squares belong to: a change of any of these forgets them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorldKey {
@@ -451,6 +460,37 @@ impl RainCover {
             return false;
         }
         self.height(pos.x, pos.y).is_some_and(|h| pos.z < h - MARGIN)
+    }
+
+    /// Whether rain falling with `slant` (units across, Bevy x, z, per unit of fall) reaches
+    /// `world` (Bevy): the slab test of rain_cover.wesl's coarse path, without its soft edges.
+    /// Where nothing is known: open, with no confidence.
+    pub fn exposure(&self, world: Vec3, slant: Vec2) -> Exposure {
+        let at = Vec2::new(world.x, -world.z);
+        let confidence = if self.grid.top(at.x, at.y).is_some() { 1.0 } else { 0.0 };
+        let blocks = |g: Vec2, lo: f32, hi: f32| self.grid.top(g.x, g.y).is_some_and(|top| hi.min(top - MARGIN) > lo.max(top - SLAB));
+        let s = slant.length();
+        if !world.is_finite() || !s.is_finite() {
+            return Exposure { open: 1.0, confidence: 0.0 };
+        }
+        if s <= 1.0e-4 {
+            return Exposure { open: if blocks(at, world.y, f32::INFINITY) { 0.0 } else { 1.0 }, confidence };
+        }
+        let way = Vec2::new(-slant.x, slant.y) / s;
+        let (mut gone, mut stride) = (0.5 * FINE, FINE);
+        let mut hi = world.y + gone / s;
+        let mut shut = blocks(at, world.y, hi);
+        for _ in 1..9 {
+            if shut {
+                break;
+            }
+            let lo = hi;
+            hi = world.y + (gone + stride) / s;
+            shut = blocks(at + way * (gone + 0.5 * stride), lo, hi);
+            gone += stride;
+            stride *= 1.5;
+        }
+        Exposure { open: if shut { 0.0 } else { 1.0 }, confidence }
     }
 
     /// Take this frame's world: another one forgets the squares, streamed collision makes

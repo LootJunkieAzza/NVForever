@@ -134,6 +134,17 @@ fn nvf_rain_path(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>, ste
     return 1.0 - blocked;
 }
 
+// x: `nvf_rain_open`; y: how far that answer can be trusted, 1 measured here, 0 nothing known (the
+// answer is then "open", and the caller picks its own fallback).
+fn nvf_rain_shelter(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(nvf_rain_open(cover, world, slant), nvf_rain_known(cover, world));
+}
+
+// As `nvf_rain_shelter` by the coarse path.
+fn nvf_rain_shelter_coarse(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(nvf_rain_open_coarse(cover, world, slant), nvf_rain_known(cover, world));
+}
+
 // 1 where the square under `world` has been sampled, else 0.
 fn nvf_rain_known(cover: texture_2d<f32>, world: vec3<f32>) -> f32 {
     return select(0.0, 1.0, nvf_rain_texel(cover, vec2<f32>(world.x, -world.z)).w > 0.5);

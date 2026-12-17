@@ -560,6 +560,32 @@ pub struct LocalRain {
     pub known: bool,
 }
 
+/// The rain over the land this frame, for whoever asks about a place other than the camera's (wet
+/// ground, impacts, the gear in hand): the one field the distant shafts are drawn from. Kept by
+/// [`follow_weather`]; the default has no rain anywhere [design].
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct RainField {
+    /// The weather's own intensity, 0..1; 0 indoors, under water, with Advanced weather off.
+    pub intensity: f32,
+    /// Units a drop moves across (Bevy x, z) per unit it falls ([`slant`]).
+    pub slant: Vec2,
+    /// The cloud base's height (Bevy y).
+    pub base: f32,
+    pub cells: Cells,
+}
+
+impl RainField {
+    /// How hard it rains at `world` (Bevy): the intensity times the field's share there
+    /// ([`local_rain`], in [`LOCAL_RANGE`]), not eased. 0 where nothing falls.
+    pub fn rate_at(&self, world: Vec3) -> f32 {
+        if self.intensity > 0.0 {
+            self.intensity * local_rain(world, self.base, self.slant, &self.cells, self.intensity)
+        } else {
+            0.0
+        }
+    }
+}
+
 impl LocalRain {
     /// No data: the weather's own rain.
     pub const NEUTRAL: LocalRain = LocalRain { share: 1.0, known: false };
@@ -671,6 +697,7 @@ impl Plugin for RainHazePlugin {
         bevy::asset::embedded_asset!(app, "rain_haze.wesl");
         app.add_plugins((ExtractComponentPlugin::<RainHaze>::default(), UniformComponentPlugin::<RainHaze>::default()))
             .insert_resource(LocalRain::NEUTRAL)
+            .init_resource::<RainField>()
             .add_systems(PostUpdate, follow_weather.after(bevy::camera::CameraUpdateSystems).after(bevy::transform::TransformSystems::Propagate));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
@@ -721,7 +748,7 @@ pub(crate) fn follow_weather(
     frame: Option<Res<bevy::diagnostic::FrameCount>>,
     time: Res<Time<Virtual>>,
     mut cams: Query<(&GlobalTransform, &Projection, Option<&DistanceFog>, &mut RainHaze), With<FlyCam>>,
-    mut local: ResMut<LocalRain>,
+    (mut local, mut field): (ResMut<LocalRain>, ResMut<RainField>),
     mut state: Local<Follow>,
 ) {
     // Advanced weather off takes the component off the camera: no camera here, no data.
@@ -729,11 +756,13 @@ pub(crate) fn follow_weather(
         state.told = None;
         state.local = None;
         put_local(&mut local, LocalRain::NEUTRAL);
+        field.set_if_neq(RainField::default());
         return;
     };
     let Projection::Perspective(p) = proj else {
         state.local = None;
         put_local(&mut local, LocalRain::NEUTRAL);
+        field.set_if_neq(RainField::default());
         return;
     };
     if !state.aid_told {
@@ -816,9 +845,11 @@ pub(crate) fn follow_weather(
         let share = ease_local_rain(state.local.unwrap_or(1.0), target, time.delta_secs());
         state.local = Some(share);
         put_local(&mut local, LocalRain { share, known: true });
+        field.set_if_neq(RainField { intensity: fall.intensity, slant: s, base, cells });
     } else {
         state.local = None;
         put_local(&mut local, LocalRain::NEUTRAL);
+        field.set_if_neq(RainField::default());
     }
     *rain = RainHaze {
         view_x: (rotation * Vec3::X).extend(px),
