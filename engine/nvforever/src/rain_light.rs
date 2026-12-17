@@ -310,7 +310,11 @@ impl Plugin for RainLightPlugin {
         load_internal_asset!(app, SHADER, "rain_light.wesl", |s, _| Shader::from_wesl(s, "embedded://nvforever/rain_light.wesl"));
         app.init_resource::<RainLightTable>().add_systems(
             PostUpdate,
-            choose_lights.after(crate::rain_streaks::follow_weather).after(bevy::transform::TransformSystems::Propagate).after(VisibilitySystems::VisibilityPropagate),
+            choose_lights
+                .after(crate::rain_streaks::follow_weather)
+                .after(crate::rain_impacts::follow_weather)
+                .after(bevy::transform::TransformSystems::Propagate)
+                .after(VisibilitySystems::VisibilityPropagate),
         );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app

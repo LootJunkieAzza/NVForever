@@ -55,9 +55,10 @@
 //!   and everything else). No normal or deferred prepass and no stencil exist on the world
 //!   camera. Where the buffer has data: porosity from the roughness (sealed below
 //!   `SEALED_ROUGH`, porous from `POROUS_ROUGH`), metal from the specular weight above a
-//!   dielectric's; metal never darkens. Else, once the cover grid carries a surface class for
-//!   its top surface (soil, hard, metal), that class (rain_wet.wesl `wet_cover_class`, which
-//!   reads none yet). Elsewhere (every preset's default): a guess from the
+//!   dielectric's; metal never darkens. Else, on a face up on the cover grid's top surface, the
+//!   class the cover's ray hit there (rain_wet.wesl `wet_cover_class`: rain_cover.rs `Surface`,
+//!   soil, hard or metal from the Havok material; the place read wanders with the world noise so
+//!   no grid squares show). Elsewhere (every preset's default): a guess from the
 //!   picture, bounded to `GUESS_LEAST`..1 of the full darkening: a saturated pixel (over the sky
 //!   light's tint) is porous, a neutral one partly, a neutral highlight less. It is a guess: a
 //!   grey soil darkens less than it should, a bare metal more.
@@ -1270,7 +1271,7 @@ mod tests {
         // Shelter: the film's exposure and the puddles' ground both ask the cover grid, and an
         // unknown square never holds a puddle; the ground's map stands in for both where it holds
         // the place, never multiplied with them (no shading twice).
-        assert!(source.contains("import nvforever::rain_cover::{nvf_rain_known, nvf_rain_open, nvf_rain_open_coarse, nvf_rain_top};"));
+        assert!(source.contains("import nvforever::rain_cover::{nvf_rain_known, nvf_rain_open, nvf_rain_open_coarse, nvf_rain_surface, nvf_rain_top};"));
         assert!(source.contains("import nvforever::rain_puddle::{wet_noise, wet_puddle};"));
         assert!(source.contains("import nvforever::rain_optics::{NvfPuddleView, nvf_puddle_footprint, nvf_puddle_slope, nvf_puddle_reflect, NVF_PUDDLE_REFLECT_WORTH, NVF_PUDDLE_ROUGH};"));
         assert!(source.contains("exposure = wet_exposure(world, n);"));
@@ -1297,7 +1298,15 @@ mod tests {
         assert_eq!(source.matches("wet.flash").count(), 1, "the flash once");
         assert!(!source.contains("RIPPLE_") && !source.contains("fn wet_ripples"), "the rings are rain_optics.wesl's");
         // The material: the buffer, else the cover grid's class, else the guess.
-        assert!(source.contains("return wet_class_material(wet_cover_class(world), wet_guess(surf, rel));"));
+        assert!(source.contains("return wet_class_material(wet_cover_class(world, n), wet_guess(surf, rel));"));
+        // The class: only facing up on the grid's top, read where the world noise moves it, the
+        // cover's codes as the classes (rain_cover.rs `Surface::code`).
+        assert!(source.contains("if n.y < CLASS_UP || abs(world.y - nvf_rain_top(cover, world)) > LAYER_NEAR {"));
+        assert!(source.contains("return u32(clamp(round(nvf_rain_surface(cover, at)), 0.0, f32(WET_CLASS_METAL)));"));
+        use crate::rain_cover::Surface;
+        for (name, s) in [("WET_CLASS_UNKNOWN", Surface::Unknown), ("WET_CLASS_SOIL", Surface::Absorbent), ("WET_CLASS_HARD", Surface::Hard), ("WET_CLASS_METAL", Surface::Metal)] {
+            assert!(source.contains(&format!("const {name}: u32 = {}u;", s.code())), "{name}");
+        }
         // The caps: no mirror, no store past 1, the first person and the sky left alone.
         assert!(source.contains("min(wet_fresnel(cos_v, rough) * film_share, SHEEN_MOST)"));
         assert!(source.contains("min(wet_fresnel(dot(np, to_eye), 0.0), PUDDLE_REFLECT_MOST)"));

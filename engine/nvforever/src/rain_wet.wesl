@@ -24,7 +24,7 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;
 import nvf_assets::surface_buffer::{nvf_surface_mark, nvf_surface_weight};
-import nvforever::rain_cover::{nvf_rain_known, nvf_rain_open, nvf_rain_open_coarse, nvf_rain_top};
+import nvforever::rain_cover::{nvf_rain_known, nvf_rain_open, nvf_rain_open_coarse, nvf_rain_surface, nvf_rain_top};
 import nvforever::rain_puddle::{wet_noise, wet_puddle};
 import nvforever::rain_optics::{NvfPuddleView, nvf_puddle_footprint, nvf_puddle_slope, nvf_puddle_reflect, NVF_PUDDLE_REFLECT_WORTH, NVF_PUDDLE_ROUGH};
 
@@ -203,6 +203,10 @@ const WET_CLASS_SOIL: u32 = 1u;
 const WET_CLASS_HARD: u32 = 2u;
 const WET_CLASS_METAL: u32 = 3u;
 const CLASS_HARD_POROSITY: f32 = 0.6;
+// A class is read only for a face this far up (the normal's y), and from a place moved by up to
+// this much either way (units, about one of the grid's fine texels) [design].
+const CLASS_UP: f32 = 0.7;
+const CLASS_DITHER: f32 = 32.0;
 
 // What the pass knows of a surface's material.
 struct WetMaterial {
@@ -418,11 +422,18 @@ fn wet_guess(surf: vec3<f32>, rel: f32) -> WetMaterial {
     return WetMaterial(porosity, -1.0, 0.0, 0.0);
 }
 
-// The surface class the cover grid holds at `world`, for a place on the grid's top surface there
-// (within LAYER_NEAR of `nvf_rain_top`); WET_CLASS_UNKNOWN elsewhere. The grid's texel carries
-// no class yet: this is the one place to read it once it does.
-fn wet_cover_class(world: vec3<f32>) -> u32 {
-    return WET_CLASS_UNKNOWN;
+// The surface class the cover grid holds at `world` (rain_cover.wesl `nvf_rain_surface`, what
+// the cover's ray hit: rain_cover.rs `Surface::code`), for a place facing up on the grid's top
+// surface there (within LAYER_NEAR of `nvf_rain_top`); WET_CLASS_UNKNOWN elsewhere. The place
+// read is moved by up to CLASS_DITHER with the world noise, so a class's edge wanders instead of
+// showing the grid's squares [design]. Two texel loads.
+fn wet_cover_class(world: vec3<f32>, n: vec3<f32>) -> u32 {
+    if n.y < CLASS_UP || abs(world.y - nvf_rain_top(cover, world)) > LAYER_NEAR {
+        return WET_CLASS_UNKNOWN;
+    }
+    let jitter = vec2<f32>(wet_noise(world.xz / SPOT_SMALL, 91u), wet_noise(world.xz / SPOT_SMALL, 92u)) - 0.5;
+    let at = world + vec3<f32>(jitter.x, 0.0, jitter.y) * (2.0 * CLASS_DITHER);
+    return u32(clamp(round(nvf_rain_surface(cover, at)), 0.0, f32(WET_CLASS_METAL)));
 }
 
 // The material the surface class `surface_class` stands for; `otherwise` for an unknown class.
@@ -441,8 +452,8 @@ fn wet_class_material(surface_class: u32, otherwise: WetMaterial) -> WetMaterial
 
 // The surface's material at `pixel` (`world`): the thin surface buffer's roughness and specular
 // weight where it holds data there (an authored material, while the view has the buffer), else
-// the cover grid's class, else the guess. `cos_v`: the face's cosine to the eye.
-fn wet_material(pixel: vec2<i32>, world: vec3<f32>, surf: vec3<f32>, rel: f32, cos_v: f32) -> WetMaterial {
+// the cover grid's class, else the guess. `n`: the face's normal; `cos_v`: its cosine to the eye.
+fn wet_material(pixel: vec2<i32>, world: vec3<f32>, n: vec3<f32>, surf: vec3<f32>, rel: f32, cos_v: f32) -> WetMaterial {
     if wet.look.y > 0.5 {
         let t0 = textureLoad(surface_0, pixel, 0);
         if nvf_surface_mark(t0) != 0u {
@@ -455,7 +466,7 @@ fn wet_material(pixel: vec2<i32>, world: vec3<f32>, surf: vec3<f32>, rel: f32, c
             return WetMaterial(porosity, rough, metal, 1.0);
         }
     }
-    return wet_class_material(wet_cover_class(world), wet_guess(surf, rel));
+    return wet_class_material(wet_cover_class(world, n), wet_guess(surf, rel));
 }
 
 // The pass's camera and reflection cube as nvforever::rain_optics takes them.
@@ -642,7 +653,7 @@ fn rain_wet(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
     let to_eye = -c.xyz / max(dist, 1.0e-3);
     let cos_v = dot(n, to_eye);
-    let kind = wet_material(pixel, world, surf, rel, cos_v);
+    let kind = wet_material(pixel, world, n, surf, rel, cos_v);
     // The puddle's weight on the picture.
     let pool = clamp(puddle.x * keep, 0.0, 1.0);
     if viewing {

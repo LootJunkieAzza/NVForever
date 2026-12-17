@@ -9,8 +9,9 @@
 // places under a roof (along the drop's slanted path) and places whose visible surface is not the
 // known top, and a splash whose spray would hang past a rim. A place over water whose surface
 // stands above the known bottom rings on the water's own height, never splashes. On the ground the
-// splash follows what the cover's ray hit there (soil, hard, not told) or the puddle the wet pass
-// draws there. Lit as the streaks are. Entries `rain_impacts_vertex`, `rain_impacts_fragment`. An
+// splash follows what the cover's ray hit there (soil, hard, metal, not told) or the puddle the wet
+// pass draws there (no ring: the wet pass rings its puddles). Lit as the streaks are, the lamps
+// near by too (nvforever::rain_light). Entries `rain_impacts_vertex`, `rain_impacts_fragment`. An
 // engineering choice of NVForever's own, not the original game's [design].
 
 import nvforever::wind_field::nvf_wind_gust;
@@ -18,6 +19,8 @@ import nvforever::rain_cover::nvf_rain_open;
 import nvforever::rain_cover::nvf_rain_known;
 import nvforever::rain_cover::nvf_rain_top;
 import nvforever::rain_cover::nvf_rain_surface;
+import nvforever::rain_light::nvf_rain_light;
+import nvforever::rain_puddle::wet_puddle;
 
 struct Impacts {
     // Clip space from world offsets about the camera (the view's jittered projection and its
@@ -66,6 +69,8 @@ struct Impacts {
 @if(MULTISAMPLED) @group(0) @binding(1) var depth: texture_depth_multisampled_2d;
 @if(!MULTISAMPLED) @group(0) @binding(1) var depth: texture_depth_2d;
 @group(0) @binding(2) var cover_image: texture_2d<f32>;
+// The lights near the camera (rain_light.rs `RainLightGpu`), read only through nvforever::rain_light.
+@group(0) @binding(3) var light_table: texture_2d<f32>;
 
 // Vertices a slot: five quads (rain_impacts.rs VERTS_PER_SLOT).
 const VERTS: u32 = 30u;
@@ -115,7 +120,7 @@ const DISPLAY_GAMMA: f32 = 2.2;
 const DISPLAY_OPACITY: f32 = 1.5;
 const TAU: f32 = 6.2831853;
 // The receiver's kinds: rain_cover.wesl `nvf_rain_surface`'s classes (0 not told, the look before
-// kinds; 1 absorbent; 2 hard), a puddle and open water.
+// kinds; 1 absorbent; 2 hard, metal too), a puddle and open water.
 const KIND_ABSORBENT: u32 = 1u;
 const KIND_HARD: u32 = 2u;
 const KIND_PUDDLE: u32 = 3u;
@@ -126,65 +131,18 @@ const DUST_TINT: f32 = 0.75;
 const DUST_SIZE: f32 = 0.7;
 // A hard face throws its droplets this much faster [design].
 const HARD_SPEED: f32 = 1.15;
-// A puddle's ring's size against the water's [design: a shallow pool, a smaller ring].
-const PUDDLE_RING: f32 = 0.7;
-// The puddles as the wet pass has them (rain_wet.wesl; rain_impacts.rs ties them): the flatness,
-// the reach, the noise and its levels; the wet pass's own rings reach RIPPLE_FAR, fading from half
-// of it, and the impacts' rings on a puddle take over across that band.
+// A lamp's light on the spray against its light on a white surface (rain_streaks.wesl LAMP_GAIN).
+const LAMP_GAIN: f32 = 0.35;
+// Where the wet pass lets puddles stand (rain_wet.wesl; rain_impacts.rs ties them): the flatness
+// and the reach. Their noise is nvforever::rain_puddle's own.
 const FLAT_FROM: f32 = 0.95;
 const FLAT_TO: f32 = 0.985;
 const PUDDLE_FADE: f32 = 900.0;
 const PUDDLE_FAR: f32 = 1300.0;
-const PUDDLE_LARGE: f32 = 700.0;
-const PUDDLE_SMALL: f32 = 170.0;
-const PUDDLE_LARGE_SHARE: f32 = 0.7;
-const PUDDLE_EMPTY: f32 = 1.02;
-const PUDDLE_FULL: f32 = 0.56;
-const PUDDLE_SHORE: f32 = 0.03;
-const PUDDLE_DAMP: f32 = 0.08;
-const RIPPLE_FAR: f32 = 600.0;
-
-// The wet pass's puddle noise (rain_wet.wesl `wet_hash` to `wet_puddle`, the same lines).
-fn pool_hash(n: u32) -> u32 {
-    let state = n * 747796405u + 2891336453u;
-    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return (word >> 22u) ^ word;
-}
-
-fn pool_cell_hash(c: vec2<i32>, seed: u32) -> u32 {
-    return pool_hash(bitcast<u32>(c.x) ^ pool_hash(bitcast<u32>(c.y) ^ pool_hash(seed)));
-}
-
-fn pool_unit(h: u32) -> f32 {
-    return f32(h >> 8u) / 16777216.0;
-}
-
-fn pool_noise(p: vec2<f32>, seed: u32) -> f32 {
-    let i = floor(p);
-    let f = p - i;
-    let u = f * f * (3.0 - 2.0 * f);
-    let c = vec2<i32>(i);
-    let a = pool_unit(pool_cell_hash(c, seed));
-    let b = pool_unit(pool_cell_hash(c + vec2<i32>(1, 0), seed));
-    let d = pool_unit(pool_cell_hash(c + vec2<i32>(0, 1), seed));
-    let e = pool_unit(pool_cell_hash(c + vec2<i32>(1, 1), seed));
-    return mix(mix(a, b, u.x), mix(d, e, u.x), u.y);
-}
-
-fn pool_puddle_level(w: f32) -> f32 {
-    return mix(PUDDLE_EMPTY, PUDDLE_FULL, clamp(w, 0.0, 1.0));
-}
-
-fn pool_puddle(xz: vec2<f32>, w: f32) -> vec2<f32> {
-    let n = PUDDLE_LARGE_SHARE * pool_noise(xz / PUDDLE_LARGE, 61u) + (1.0 - PUDDLE_LARGE_SHARE) * pool_noise(xz / PUDDLE_SMALL, 62u);
-    let level = pool_puddle_level(w);
-    return vec2<f32>(smoothstep(level, level + PUDDLE_SHORE, n), smoothstep(level - PUDDLE_DAMP, level, n));
-}
-
 // Each kind's splash: x the crown's share, y its height, z the foot's share, w the droplets thrown
 // [design: soil swallows a drop with a small dark puff, a weak crown and a droplet; a hard face
-// throws a clear crown and droplets; a puddle a small crown, a ring and a droplet; not told: as
-// before kinds].
+// throws a clear crown and droplets; a puddle a small crown and a droplet, its rings the wet
+// pass's own (rain_optics.wesl); not told: as before kinds].
 fn imp_kind_look(kind: u32) -> vec4<f32> {
     if kind == KIND_ABSORBENT {
         return vec4<f32>(0.35, 0.55, 1.0, 1.0);
@@ -193,7 +151,7 @@ fn imp_kind_look(kind: u32) -> vec4<f32> {
         return vec4<f32>(1.2, 1.15, 0.7, 3.0);
     }
     if kind == KIND_PUDDLE {
-        return vec4<f32>(0.5, 0.5, 1.0, 1.0);
+        return vec4<f32>(0.5, 0.5, 0.0, 1.0);
     }
     return vec4<f32>(1.0, 1.0, 1.0, 3.0);
 }
@@ -434,12 +392,12 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
     // Water whose surface stands above the known bottom rings; never a splash too.
     let water = imp_water(home);
     let on_water = water > NO_WATER && top < water + WATER_TOL;
-    // Only a ring outlives a splash: on water, or a puddle's (its part 1, the kind told below).
-    let vary = 0.8 + 0.4 * imp_unit(seed, 4u);
-    let may_ring = on_water || (part == 1u && imp.wet.x > 0.0);
-    if age >= select(LIFE_SPLASH, LIFE_RING, may_ring) * vary {
+    // Only a ring on water outlives a splash.
+    let life = select(LIFE_SPLASH, LIFE_RING, on_water) * (0.8 + 0.4 * imp_unit(seed, 4u));
+    if age >= life {
         return out;
     }
+    let a = age / life;
     if on_water && (part > 1u || imp_unit(seed, 6u) >= imp.clock.w) {
         return out;
     }
@@ -498,30 +456,26 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
     if dist < 1.0 {
         return out;
     }
-    // The receiver's kind: water rings; a puddle where the wet pass draws one (its noise, its
-    // flatness and reach, the standing water), as likely as the puddle covers the place; else what
-    // the cover's ray hit there.
+    // The receiver's kind: water rings; a puddle where the wet pass draws one (nvforever::
+    // rain_puddle, its flatness and reach, the standing water), as likely as the puddle covers the
+    // place; else what the cover's ray hit there (metal as hard).
     var kind = KIND_WATER;
     if !on_water {
         kind = u32(clamp(round(nvf_rain_surface(cover_image, probe)), 0.0, 2.0));
         let w = clamp(imp.wet.x, 0.0, 1.0);
         if w > 0.0 {
-            let pool = pool_puddle(home, w).x * smoothstep(FLAT_FROM, FLAT_TO, n.y) * (1.0 - smoothstep(PUDDLE_FADE, PUDDLE_FAR, dist));
+            let pool = wet_puddle(home, w).x * smoothstep(FLAT_FROM, FLAT_TO, n.y) * (1.0 - smoothstep(PUDDLE_FADE, PUDDLE_FAR, dist));
             if imp_unit(seed, 7u) < pool {
                 kind = KIND_PUDDLE;
             }
         }
     }
     let kind_look = imp_kind_look(kind);
-    let ringed = on_water || (kind == KIND_PUDDLE && part == 1u);
-    if !on_water && part >= 2u && f32(part - 2u) >= kind_look.w {
+    // Parts a kind does not draw: droplets past its count, a puddle's foot (its rings are the wet
+    // pass's).
+    if !on_water && ((part >= 2u && f32(part - 2u) >= kind_look.w) || (part == 1u && kind_look.z <= 0.0)) {
         return out;
     }
-    let life = select(LIFE_SPLASH, LIFE_RING, ringed) * vary;
-    if age >= life {
-        return out;
-    }
-    let a = age / life;
     // Lifted off the surface against the depth test, more with distance.
     let lift = 0.6 + dist * 0.0015;
     let at = p + n * lift;
@@ -546,19 +500,12 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
     let s = select(-1.0, 1.0, corner == 1u || corner == 4u || corner == 5u);
     var pos = at;
     var tint = TINT;
-    if ringed {
-        // Thin rings growing out from the place, the second smaller and later; on a puddle one,
-        // smaller, and only where the wet pass's own rings fade (none doubled near the camera).
+    if on_water {
+        // Thin rings growing out from the place, the second smaller and later.
         var r = imp.look.z * (0.7 + 0.6 * imp_unit(seed, 5u));
         var grow = a;
         var share = RING_SHARE;
-        if !on_water {
-            r *= PUDDLE_RING;
-            share *= smoothstep(RIPPLE_FAR * 0.5, RIPPLE_FAR, dist);
-            if share <= 0.0 {
-                return out;
-            }
-        } else if part == 0u {
+        if part == 0u {
             grow = (age - RING_DELAY) / max(life - RING_DELAY, 1.0e-3);
             if grow <= 0.0 {
                 return out;
@@ -638,15 +585,14 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
         return out;
     }
     out.position = imp.clip_from_local * vec4<f32>(pos, 1.0);
-    // The colour: the fog's, lifted, back to the fog's with distance; the flash on top.
+    // The colour: the fog's, lifted, back to the fog's with distance; the flash and the lamps near
+    // by on top (linear, as the streaks take them).
     let fog = imp_fog_share(dist);
     let fog_c = imp_to_space(imp.colour.rgb);
     let c = imp_from_space(mix(fog_c * tint, fog_c, fog));
     let over = select(alpha, pow(alpha, DISPLAY_OPACITY), imp.colour.w > 0.5);
-    // LOCAL LIGHT: the one place nvforever::rain_light's `nvf_rain_light` adds its light on the
-    // spray (at `at + imp.origin.xyz`, linear, as the flash); none until it is bound here.
-    let local_light = vec3<f32>(0.0);
-    out.colour = vec4<f32>((c + max(imp.flash.rgb, vec3<f32>(0.0)) + local_light) * over, over);
+    let local_light = nvf_rain_light(light_table, at + imp.origin.xyz, -at / max(length(at), 1.0e-3)).colour * LAMP_GAIN;
+    out.colour = vec4<f32>((c + max(imp.flash.rgb, vec3<f32>(0.0)) + max(local_light, vec3<f32>(0.0))) * over, over);
     return out;
 }
 

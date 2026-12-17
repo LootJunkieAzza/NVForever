@@ -150,26 +150,35 @@ pub enum Surface {
     Unknown,
     /// Soil, sand, grass, cloth, plants: a drop soaks in.
     Absorbent,
-    /// Stone, concrete, metal, glass, wood: a drop splashes back.
+    /// Stone, concrete, glass, wood: a drop splashes back.
     Hard,
+    /// Metal of any kind (sheet, hollow, vehicles, barrels): splashes as hard, takes no water in
+    /// and shines (rain_wet.wesl's class).
+    Metal,
 }
 
 impl Surface {
-    /// Its number in a texel's mark and in rain_cover.wesl `nvf_rain_surface`.
+    /// Its number in a texel's mark and in rain_cover.wesl `nvf_rain_surface` (rain_wet.wesl
+    /// `WET_CLASS_*`).
     pub fn code(self) -> u32 {
         match self {
             Surface::Unknown => 0,
             Surface::Absorbent => 1,
             Surface::Hard => 2,
+            Surface::Metal => 3,
         }
     }
 
     /// A Havok material code's kind [documented: the material names, nif.xml
-    /// `Fallout3HavokMaterial` (nvf_play::world_sounds); which soak in is our reading].
+    /// `Fallout3HavokMaterial` (nvf_play::world_sounds); which soak in and which are metal is our
+    /// reading of the names].
     pub fn of_havok(code: u32) -> Surface {
         match nvf_play::world_sounds::havok_name(code) {
             "DIRT" | "GRASS" | "SAND" | "CLOTH" | "ORGANIC" => Surface::Absorbent,
             "SKIN" | "WATER" => Surface::Unknown,
+            "METAL" | "HEAVY_METAL" | "HOLLOW_METAL" | "SHEET_METAL" | "CHAIN" | "ELEVATOR" | "VEHICLE_BODY" | "VEHICLE_PART_SOLID" | "VEHICLE_PART_HOLLOW" | "BARREL" | "SODA_CAN" | "SHOPPING_CART" | "LUNCHBOX" | "BOTTLECAP" => {
+                Surface::Metal
+            }
             _ => Surface::Hard,
         }
     }
@@ -1043,21 +1052,25 @@ mod tests {
 
     #[test]
     fn surfaces_follow_the_havok_material() {
-        for (code, kind) in [(0, Surface::Hard), (2, Surface::Absorbent), (4, Surface::Absorbent), (5, Surface::Hard), (7, Surface::Unknown), (8, Surface::Unknown), (9, Surface::Hard), (17, Surface::Hard), (18, Surface::Absorbent), (19, Surface::Hard), (34, Surface::Absorbent)] {
+        for (code, kind) in [(0, Surface::Hard), (2, Surface::Absorbent), (3, Surface::Hard), (4, Surface::Absorbent), (5, Surface::Metal), (7, Surface::Unknown), (8, Surface::Unknown), (9, Surface::Hard), (11, Surface::Metal), (17, Surface::Metal), (18, Surface::Absorbent), (19, Surface::Hard), (20, Surface::Metal), (34, Surface::Absorbent)] {
             assert_eq!(Surface::of_havok(code), kind, "{code}");
         }
         let hit = |owner, material| fnv_phys::RayHit { owner, distance: 50.0, point: [0.0, 0.0, 1.0], normal: [0.0, 0.0, 1.0], material, shell: 0.0 };
         let placed = fnv_phys::Owner::Ref { form_id: 0x1234, object: 0, layer: 1 };
         assert_eq!(Surface::of_hit(&hit(placed, None)), Surface::Unknown, "no material: today's look");
-        assert_eq!(Surface::of_hit(&hit(placed, Some(5))), Surface::Hard);
+        assert_eq!(Surface::of_hit(&hit(placed, Some(0))), Surface::Hard);
+        assert_eq!(Surface::of_hit(&hit(placed, Some(5))), Surface::Metal);
         assert_eq!(Surface::of_hit(&hit(fnv_phys::Owner::Terrain { x: 1, y: 2 }, Some(5))), Surface::Absorbent);
-        // The mark: known above a half however it is set.
-        for s in [Surface::Unknown, Surface::Absorbent, Surface::Hard] {
+        // The mark: known above a half however it is set; the class and staleness apart.
+        for s in [Surface::Unknown, Surface::Absorbent, Surface::Hard, Surface::Metal] {
             for stale in [false, true] {
-                assert!(mark(s, stale) > 0.5);
+                let m = mark(s, stale);
+                assert!(m > 0.5);
+                let code = m as u32 - 1;
+                assert_eq!((code % 4, code >= 4), (s.code(), stale), "{s:?} {stale}");
             }
         }
-        assert_eq!((mark(Surface::Unknown, false), mark(Surface::Hard, true)), (1.0, 7.0));
+        assert_eq!((mark(Surface::Unknown, false), mark(Surface::Hard, true), mark(Surface::Metal, true)), (1.0, 7.0, 8.0));
     }
 
     /// The grid's texels and its answers carry each sample's kind, a sub-square's at an edge.

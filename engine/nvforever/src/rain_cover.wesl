@@ -136,7 +136,7 @@ fn nvf_rain_measure(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>, 
 }
 
 // What a grid texel's w says: x 1 known, y 1 stale, z the surface's class (0 not told, 1
-// absorbent, 2 hard).
+// absorbent, 2 hard, 3 metal).
 fn nvf_rain_mark(t: vec4<f32>) -> vec3<f32> {
     if t.w < 0.5 {
         return vec3<f32>(0.0);
@@ -260,8 +260,8 @@ fn nvf_rain_shelter_coarse(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2
     return nvf_rain_measure(cover, world, slant, NVF_RAIN_COARSE_STEPS, NVF_RAIN_COARSE_STEP, 1, NVF_RAIN_COARSE_GROW);
 }
 
-// What the known surface under `world` is made of: 0 not told (or nothing known), 1 absorbent
-// (soil, sand), 2 hard (stone, metal, wood).
+// What the known surface under `world` is made of (rain_cover.rs `Surface::code`): 0 not told (or
+// nothing known), 1 absorbent (soil, sand), 2 hard (stone, concrete, wood), 3 metal.
 fn nvf_rain_surface(cover: texture_2d<f32>, world: vec3<f32>) -> f32 {
     return nvf_rain_mark(nvf_rain_texel(cover, vec2<f32>(world.x, -world.z))).z;
 }
