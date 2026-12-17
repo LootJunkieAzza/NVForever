@@ -1443,10 +1443,9 @@ removed the effect or striped the road's lip. Rocks stay subtle with it; that wa
   (0.22 MiB, the layout before #2149), 1152 by 195 at 2 x 2 (0.86 MiB) and 2304 by 387 at
   4 x 4 (3.4 MiB), each held twice while a replacement is pending (front and back) and once
   more on the CPU (the image keeps its main-world bytes for the probes). The subdivision
-  reaches the shader as definitions (`MESH_TERRAIN_SUB`, the tile and atlas dimensions;
-  `MESH_TERRAIN_SUBDIVIDED` only above 1, so with smoothing off the lookup is the one before
-  #2149): each publication records its layout and every enabled clone carries it in its
-  key (`NifSurfaceBlendKey`), so a run specializes the blend for one layout; the ordinary
+  and atlas dimensions travel with each publication in the blend uniform. [design] The
+  shader uses the stored square directly at subdivision 1. All subdivisions share
+  the same material key and shader definitions. The ordinary
   `NifSurface` is unchanged. The lookup finds the ground's square on the surface's grid
   (`terrain_square`, terrain_surface.rs `ground_square`), its normal from the plane's
   slopes over the surface's spacing; the quadrant, the region's edge fade and the

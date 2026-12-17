@@ -29,7 +29,7 @@ use bevy::render::render_resource::{AsBindGroup, AsBindGroupError, BindGroupBuil
 use bevy::render::renderer::RenderDevice;
 use bevy::ecs::system::SystemParamItem;
 use bevy::shader::{ShaderRef, ShaderDefVal};
-// [design] Shared CPU packing and shader specialization dimensions. The colour atlas's
+// [design] Shared CPU packing and shader dimensions. The colour atlas's
 // resolution is not one of them: the shader reads it from the bound texture.
 /// LAND grid squares per cell side: the quadrants and the landscape detail's 17 by 17
 /// vertices per quadrant are on this grid, whatever the surface's subdivision.
@@ -43,7 +43,7 @@ pub const GRID: usize = fnv_world::land::SIDE - 1;
 /// mask), so the atlas holds the very triangles the ground is drawn and collided as
 /// (`grid_triangles`). With `sub` 1 it is the stored layout (576 by 99 texels of heights).
 /// The publication that packs an atlas records its layout, and every blend material binding
-/// that atlas carries it into its shader definitions ([`blend_shader_defs`]).
+/// that atlas carries it into its uniform ([`TerrainParams`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
 pub struct HeightLayout { sub: u32 }
 impl Default for HeightLayout {
@@ -121,7 +121,7 @@ pub const DEFAULT_RESOLUTION: u32 = 512;
 /// [design] NVForever's contact constants (initial tuning choices, not taken from another
 /// renderer): surfaces turned at least 35 degrees from the ground get the full contact
 /// weight, those within 15 degrees none; 2 units below the ground count as penetrating.
-/// Millionths, so the shader (via [`blend_shader_defs`]) and [`contact_weight`] share
+/// Millionths, so the shader (via [`TerrainParams`]) and [`contact_weight`] share
 /// the same numbers.
 pub const CONTACT_COS_FULL_E6: u32 = 819_152; // cos 35 degrees
 pub const CONTACT_COS_NONE_E6: u32 = 965_926; // cos 15 degrees
@@ -147,43 +147,74 @@ pub const LAND_REFLECTANCE: f32 = 0.2;
 pub fn micro(value: u32) -> f32 { value as f32 / 1e6 }
 fn to_micro(value: f32) -> u32 { (value * 1e6).round() as u32 }
 
-/// [design] The blend's shader definitions for a height atlas packed with `layout`
-/// (#2149/#2661: the surface's subdivision, `MESH_TERRAIN_SUB`, and the tile and atlas
-/// dimensions that follow from it; `MESH_TERRAIN_SUBDIVIDED` only where it is above 1, so
-/// the stored layout's lookup is today's).
-pub fn blend_shader_defs(layout: HeightLayout) -> Vec<ShaderDefVal> {
-    vec![
-        ShaderDefVal::UInt("MESH_TERRAIN_GRID".into(), GRID as u32),
-        ShaderDefVal::UInt("MESH_TERRAIN_SUB".into(), layout.sub() as u32),
-        ShaderDefVal::Bool("MESH_TERRAIN_SUBDIVIDED".into(), layout.sub() > 1),
-        ShaderDefVal::UInt("MESH_TERRAIN_HEIGHT_TILE_WIDTH".into(), layout.tile_width() as u32),
-        ShaderDefVal::UInt("MESH_TERRAIN_HEIGHT_TILE_HEIGHT".into(), layout.tile_height() as u32),
-        ShaderDefVal::UInt("MESH_TERRAIN_CELL_SIZE".into(), fnv_world::CELL_SIZE as u32),
-        ShaderDefVal::UInt("MESH_TERRAIN_SPACING".into(), fnv_world::land::SPACING as u32),
-        ShaderDefVal::UInt("MESH_TERRAIN_COS_FULL_E6".into(), CONTACT_COS_FULL_E6),
-        ShaderDefVal::UInt("MESH_TERRAIN_COS_NONE_E6".into(), CONTACT_COS_NONE_E6),
-        ShaderDefVal::UInt("MESH_TERRAIN_PENETRATION_E6".into(), PENETRATION_E6),
-        ShaderDefVal::UInt("MESH_TERRAIN_V2_COS_PARALLEL_E6".into(), V2_COS_PARALLEL_E6),
-        ShaderDefVal::UInt("MESH_TERRAIN_V2_COS_STEEP_E6".into(), V2_COS_STEEP_E6),
-        ShaderDefVal::UInt("MESH_TERRAIN_STEEP_COS_FULL_E6".into(), STEEP_COS_FULL_E6),
-        ShaderDefVal::UInt("MESH_TERRAIN_STEEP_COS_NONE_E6".into(), STEEP_COS_NONE_E6),
-        ShaderDefVal::UInt("MESH_TERRAIN_ROUGHNESS_E6".into(), to_micro(LAND_PERCEPTUAL_ROUGHNESS)),
-        ShaderDefVal::UInt("MESH_TERRAIN_REFLECTANCE_E6".into(), to_micro(LAND_REFLECTANCE)),
-        // Round 10a's landscape detail (the module notes; nvforever terrain_surface.rs packs it).
-        ShaderDefVal::UInt("MESH_TERRAIN_HEIGHT_WIDTH".into(), layout.width() as u32),
-        ShaderDefVal::UInt("MESH_TERRAIN_DETAIL_ROW".into(), layout.rows() as u32),
-        ShaderDefVal::UInt("MESH_TERRAIN_DETAIL_QUADRANT_WORDS".into(), DETAIL_QUADRANT_WORDS as u32),
-        ShaderDefVal::UInt("MESH_TERRAIN_DETAIL_VERTEX_WORDS".into(), DETAIL_VERTEX_WORDS as u32),
-        ShaderDefVal::UInt("MESH_TERRAIN_DETAIL_QUADRANTS".into(), DETAIL_QUADRANTS as u32),
-        ShaderDefVal::UInt("MESH_TERRAIN_QUAD_VERTICES".into(), QUAD_VERTICES as u32),
-        ShaderDefVal::UInt("MESH_TERRAIN_DETAIL_MAX_OVERLAYS".into(), DETAIL_MAX_OVERLAYS as u32),
-        ShaderDefVal::UInt("MESH_TERRAIN_PALETTE_IMAGES".into(), PALETTE_IMAGES as u32),
-        ShaderDefVal::UInt("MESH_TERRAIN_PALETTE_ENTRIES".into(), PALETTE_ENTRIES as u32),
-        ShaderDefVal::UInt("MESH_TERRAIN_DETAIL_NEAR".into(), DETAIL_NEAR as u32),
-        ShaderDefVal::UInt("MESH_TERRAIN_DETAIL_FAR".into(), DETAIL_FAR as u32),
-        ShaderDefVal::UInt("MESH_TERRAIN_FLAG_TWO_COMPONENT".into(), bevy::pbr::StandardMaterialFlags::TWO_COMPONENT_NORMAL_MAP.bits()),
-        ShaderDefVal::UInt("MESH_TERRAIN_FLAG_FLIP_Y".into(), bevy::pbr::StandardMaterialFlags::FLIP_NORMAL_MAP_Y.bits()),
-    ]
+/// [design] Seven 16-byte rows at the end of the blend record. Keep millionths
+/// as integers until the shader converts them, as for the old specialization values.
+/// Subdivision alone determines whether the height lookup needs a second square.
+#[derive(Clone, Copy, Debug, Default, ShaderType, Reflect)]
+pub struct TerrainParams {
+    pub grid: u32,
+    pub sub: u32,
+    pub height_tile_width: u32,
+    pub height_tile_height: u32,
+    pub cell_size: u32,
+    pub spacing: u32,
+    pub cos_full_e6: u32,
+    pub cos_none_e6: u32,
+    pub penetration_e6: u32,
+    pub v2_cos_parallel_e6: u32,
+    pub v2_cos_steep_e6: u32,
+    pub steep_cos_full_e6: u32,
+    pub steep_cos_none_e6: u32,
+    pub roughness_e6: u32,
+    pub reflectance_e6: u32,
+    pub height_width: u32,
+    pub detail_row: u32,
+    pub detail_quadrant_words: u32,
+    pub detail_vertex_words: u32,
+    pub detail_quadrants: u32,
+    pub quad_vertices: u32,
+    pub detail_max_overlays: u32,
+    pub palette_images: u32,
+    pub palette_entries: u32,
+    pub detail_near: u32,
+    pub detail_far: u32,
+    pub flag_two_component: u32,
+    pub flag_flip_y: u32,
+}
+
+impl From<HeightLayout> for TerrainParams {
+    fn from(layout: HeightLayout) -> Self {
+        Self {
+            grid: GRID as u32,
+            sub: layout.sub() as u32,
+            height_tile_width: layout.tile_width() as u32,
+            height_tile_height: layout.tile_height() as u32,
+            cell_size: fnv_world::CELL_SIZE as u32,
+            spacing: fnv_world::land::SPACING as u32,
+            cos_full_e6: CONTACT_COS_FULL_E6,
+            cos_none_e6: CONTACT_COS_NONE_E6,
+            penetration_e6: PENETRATION_E6,
+            v2_cos_parallel_e6: V2_COS_PARALLEL_E6,
+            v2_cos_steep_e6: V2_COS_STEEP_E6,
+            steep_cos_full_e6: STEEP_COS_FULL_E6,
+            steep_cos_none_e6: STEEP_COS_NONE_E6,
+            roughness_e6: to_micro(LAND_PERCEPTUAL_ROUGHNESS),
+            reflectance_e6: to_micro(LAND_REFLECTANCE),
+            height_width: layout.width() as u32,
+            detail_row: layout.rows() as u32,
+            detail_quadrant_words: DETAIL_QUADRANT_WORDS as u32,
+            detail_vertex_words: DETAIL_VERTEX_WORDS as u32,
+            detail_quadrants: DETAIL_QUADRANTS as u32,
+            quad_vertices: QUAD_VERTICES as u32,
+            detail_max_overlays: DETAIL_MAX_OVERLAYS as u32,
+            palette_images: PALETTE_IMAGES as u32,
+            palette_entries: PALETTE_ENTRIES as u32,
+            detail_near: DETAIL_NEAR as u32,
+            detail_far: DETAIL_FAR as u32,
+            flag_two_component: bevy::pbr::StandardMaterialFlags::TWO_COMPONENT_NORMAL_MAP.bits(),
+            flag_flip_y: bevy::pbr::StandardMaterialFlags::FLIP_NORMAL_MAP_Y.bits(),
+        }
+    }
 }
 
 /// [design] One quadrant's entry in the detail table (module notes; nvforever
@@ -495,9 +526,8 @@ pub struct NifSurfaceBlendColour {
     /// In the ordinary type's FaceGen offset slot (module notes).
     #[texture(53)]
     pub mesh_terrain_height: Option<Handle<Image>>,
-    /// How that height atlas is packed (the publication's [`HeightLayout`]); no binding,
-    /// it reaches the shader through the key ([`NifSurfaceBlendKey`], [`blend_shader_defs`]).
-    pub mesh_terrain_layout: HeightLayout,
+    /// Atlas layout and tuning shared with the shader.
+    pub terrain_params: TerrainParams,
     pub skin: bool,
     pub foliage: bool,
 }
@@ -522,19 +552,19 @@ pub struct NifSurfaceBlendUniform {
     /// xy immutable publication origin, z enabled coverage (nine bits), w reserved.
     pub mesh_terrain_origin: Vec4,
     pub mesh_terrain_widths: Vec4,
+    pub terrain_params: TerrainParams,
 }
 
 impl From<&NifSurfaceBlendColour> for NifSurfaceBlendUniform {
     fn from(s: &NifSurfaceBlendColour) -> Self {
-        NifSurfaceBlendUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: s.fire_period, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft, pipboy_a: s.pipboy_a, pipboy_b: s.pipboy_b, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, s.metal_gain, 0.0, 0.0), mesh_terrain: s.mesh_terrain, mesh_terrain_origin: s.mesh_terrain_origin, mesh_terrain_widths: s.mesh_terrain_widths }
+        NifSurfaceBlendUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: s.fire_period, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft, pipboy_a: s.pipboy_a, pipboy_b: s.pipboy_b, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, s.metal_gain, 0.0, 0.0), mesh_terrain: s.mesh_terrain, mesh_terrain_origin: s.mesh_terrain_origin, mesh_terrain_widths: s.mesh_terrain_widths, terrain_params: s.terrain_params }
     }
 }
 
 
-/// The ordinary type's key for the source's variant, and the height atlas's layout
-/// (#2149/#2661: fixed for a run, so one run specializes for one layout).
+/// Only the source material variant affects specialization.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct NifSurfaceBlendKey(pub NifSurfaceKey, pub HeightLayout);
+pub struct NifSurfaceBlendKey(pub NifSurfaceKey);
 impl From<&NifSurfaceBlend> for NifSurfaceBlendKey {
     fn from(s: &NifSurfaceBlend) -> Self { Self::from(&s.colour) }
 }
@@ -568,7 +598,7 @@ impl From<&NifSurfaceBlendColour> for NifSurfaceBlendKey {
             hdr: crate::nif_material::hdr_output(),
             // An actor's head is never blended into the landscape.
             shadow_both_sides: false,
-        }, s.mesh_terrain_layout)
+        })
     }
 }
 /// [design] Round 10a: the layer images and sampler representatives of one publication's
@@ -714,7 +744,7 @@ impl NifSurfaceBlendColour {
             mesh_terrain_widths: widths,
             mesh_terrain_colour: Some(colour),
             mesh_terrain_height: Some(height.0),
-            mesh_terrain_layout: height.1,
+            terrain_params: height.1.into(),
             skin: source.skin,
             foliage: source.foliage,
         }
@@ -725,7 +755,7 @@ impl MaterialExtension for NifSurfaceBlend {
     fn deferred_fragment_shader() -> ShaderRef { NifSurface::deferred_fragment_shader() }
     fn specialize(pipeline: &MaterialExtensionPipeline, descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef, key: MaterialExtensionKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         NifSurface::specialize(pipeline, descriptor, layout, MaterialExtensionKey::<NifSurface> { mesh_key: key.mesh_key, bind_group_data: key.bind_group_data.0 })?;
-        blend_interface(descriptor, key.bind_group_data.1);
+        blend_interface(descriptor);
         // The landscape takes no bounce light, and this surface is partly the landscape's.
         rtgi_volume_opt_out(descriptor);
         rt_effects_opt_out(descriptor);
@@ -733,7 +763,7 @@ impl MaterialExtension for NifSurfaceBlend {
     }
 }
 
-fn blend_interface(descriptor: &mut RenderPipelineDescriptor, layout: HeightLayout) {
+fn blend_interface(descriptor: &mut RenderPipelineDescriptor) {
     // The separate layout is also declared in the otherwise identical NIF prepass.
     descriptor.vertex.shader_defs.push("NIF_SURFACE_BLEND".into());
     let prepass = descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE"));
@@ -741,7 +771,6 @@ fn blend_interface(descriptor: &mut RenderPipelineDescriptor, layout: HeightLayo
         fragment.shader_defs.push("NIF_SURFACE_BLEND".into());
         if !prepass {
             fragment.shader_defs.push("MESH_TERRAIN_BLEND".into());
-            fragment.shader_defs.extend(blend_shader_defs(layout));
         }
     }
 }
@@ -765,7 +794,7 @@ mod tests {
             };
             if prepass { descriptor.vertex.shader_defs.push("PREPASS_PIPELINE".into()); }
             let original = descriptor.clone();
-            blend_interface(&mut descriptor, HeightLayout::new(4));
+            blend_interface(&mut descriptor);
             assert_eq!(descriptor.depth_stencil, original.depth_stencil);
             assert_eq!(descriptor.multisample, original.multisample);
             assert_eq!(descriptor.primitive, original.primitive);
@@ -774,7 +803,7 @@ mod tests {
             assert_eq!(descriptor.fragment.as_ref().unwrap().targets, original.fragment.as_ref().unwrap().targets);
             assert_eq!(descriptor.fragment.as_ref().unwrap().shader_defs.contains(&"MESH_TERRAIN_BLEND".into()), !prepass);
         }}
-        assert_eq!(NifSurfaceBlendUniform::min_size().get(), 192, "the ordinary rows up to #2551's terrain row (144 bytes), then three vec4s");
+        assert_eq!(NifSurfaceBlendUniform::min_size().get(), 304, "192 bytes plus seven terrain rows");
         assert_eq!(crate::nif_material::NifSurfaceUniform::min_size().get(), 176, "the ordinary uniform: the same 144 bytes, then #2462's env row and #2841's env_how row, which the blend type has not");
     }
 
@@ -797,7 +826,7 @@ mod tests {
         // mask at 54 and 56, which the blend type has not), so the blend binds fewer.
         assert_eq!((textures(&colour), textures(&ordinary)), (2, 4));
         assert_eq!(&colour.resources[50..], &ordinary.resources[50..54], "same slot types: 50 data, 51 texture, 52 sampler, 53 texture");
-        assert_eq!((colour.buffers[0].binding_number.0, colour.buffers[0].bindless_index.0, colour.buffers[0].size), (101, 50, Some(192)));
+        assert_eq!((colour.buffers[0].binding_number.0, colour.buffers[0].bindless_index.0, colour.buffers[0].size), (101, 50, Some(304)));
         let source = include_str!("nif_surface_blend.rs");
         let fields = source.split("pub struct NifSurfaceBlendColour {").nth(1).unwrap().split("\n}").next().unwrap();
         assert_eq!(fields.matches("#[texture(").count(), 2);
@@ -1105,33 +1134,43 @@ mod tests {
     }
 
     #[test]
-    fn shared_constants_reach_the_shader_definitions() {
-        let defs = blend_shader_defs(HeightLayout::STORED);
-        let uint = |name: &str| defs.iter().find_map(|d| match d { ShaderDefVal::UInt(n, v) if n == name => Some(*v), _ => None }).unwrap();
-        // #2149/#2661: the layout's dimensions; the stored layout's are those before it.
-        let bool_def = |defs: &[ShaderDefVal], name: &str| defs.iter().find_map(|d| match d { ShaderDefVal::Bool(n, v) if n == name => Some(*v), _ => None }).unwrap();
-        assert_eq!(["MESH_TERRAIN_GRID", "MESH_TERRAIN_SUB", "MESH_TERRAIN_HEIGHT_TILE_WIDTH", "MESH_TERRAIN_HEIGHT_TILE_HEIGHT", "MESH_TERRAIN_HEIGHT_WIDTH", "MESH_TERRAIN_DETAIL_ROW"].map(uint), [32, 1, 192, 33, 576, 99]);
-        assert!(!bool_def(&defs, "MESH_TERRAIN_SUBDIVIDED"));
-        let fine = blend_shader_defs(HeightLayout::new(4));
-        let fine_uint = |name: &str| fine.iter().find_map(|d| match d { ShaderDefVal::UInt(n, v) if n == name => Some(*v), _ => None }).unwrap();
-        assert_eq!(["MESH_TERRAIN_GRID", "MESH_TERRAIN_SUB", "MESH_TERRAIN_HEIGHT_TILE_WIDTH", "MESH_TERRAIN_HEIGHT_TILE_HEIGHT", "MESH_TERRAIN_HEIGHT_WIDTH", "MESH_TERRAIN_DETAIL_ROW"].map(fine_uint), [32, 4, 768, 129, 2304, 387]);
-        assert!(bool_def(&fine, "MESH_TERRAIN_SUBDIVIDED"));
-        // Everything else is the same for every layout.
-        let rest = |defs: &[ShaderDefVal]| defs.iter().filter(|d| !matches!(d, ShaderDefVal::UInt(n, _) | ShaderDefVal::Bool(n, _) if n.starts_with("MESH_TERRAIN_HEIGHT") || n == "MESH_TERRAIN_SUB" || n == "MESH_TERRAIN_SUBDIVIDED" || n == "MESH_TERRAIN_DETAIL_ROW")).cloned().collect::<Vec<_>>();
-        assert_eq!(rest(&defs), rest(&fine));
-        assert_eq!(uint("MESH_TERRAIN_ROUGHNESS_E6"), 950_000);
-        assert_eq!(uint("MESH_TERRAIN_REFLECTANCE_E6"), 200_000);
-        assert_eq!(uint("MESH_TERRAIN_COS_FULL_E6"), CONTACT_COS_FULL_E6);
+    fn terrain_scalars_change_uniform_bytes_without_changing_specialization() {
+        use bevy::render::render_resource::encase::UniformBuffer;
+        let stored = NifSurfaceBlendColour::from_source(&default(), Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, default(), (default(), HeightLayout::STORED));
+        let mut fine = stored.clone();
+        fine.terrain_params = HeightLayout::new(4).into();
+        fine.terrain_params.cell_size = 8192;
+        fine.terrain_params.steep_cos_full_e6 = 450_001;
+        assert_eq!(NifSurfaceBlendKey::from(&stored), NifSurfaceBlendKey::from(&fine));
+        let mut descriptor = RenderPipelineDescriptor { fragment: Some(default()), ..default() };
+        blend_interface(&mut descriptor);
+        assert_eq!(descriptor.vertex.shader_defs, vec![ShaderDefVal::from("NIF_SURFACE_BLEND")]);
+        assert_eq!(descriptor.fragment.unwrap().shader_defs, vec![ShaderDefVal::from("NIF_SURFACE_BLEND"), "MESH_TERRAIN_BLEND".into()]);
+
+        NifSurfaceBlendUniform::assert_uniform_compat();
+        let pack = |material: &NifSurfaceBlendColour| {
+            let mut buf = UniformBuffer::new(Vec::new());
+            buf.write(&NifSurfaceBlendUniform::from(material)).unwrap();
+            let bytes = buf.into_inner();
+            assert_eq!(bytes.len(), 304);
+            bytes[192..].chunks_exact(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect::<Vec<_>>()
+        };
+        let mut expected = vec![
+            32, 1, 192, 33, 4096, 128, 819_152, 965_926, 2_000_000, 996_195, 258_819,
+            500_000, 173_648, 950_000, 200_000, 576, 99, 32, 11, 36, 289, 12, 384, 400, 2048, 4096,
+            bevy::pbr::StandardMaterialFlags::TWO_COMPONENT_NORMAL_MAP.bits(),
+            bevy::pbr::StandardMaterialFlags::FLIP_NORMAL_MAP_Y.bits(),
+        ];
+        assert_eq!(pack(&stored), expected);
+        expected[1..5].copy_from_slice(&[4, 768, 129, 8192]);
+        expected[11] = 450_001;
+        expected[15..17].copy_from_slice(&[2304, 387]);
+        assert_eq!(pack(&fine), expected);
         assert!((micro(CONTACT_COS_FULL_E6) - 35f32.to_radians().cos()).abs() < 1e-6);
         assert!((micro(CONTACT_COS_NONE_E6) - 15f32.to_radians().cos()).abs() < 1e-6);
-        assert_eq!(uint("MESH_TERRAIN_V2_COS_PARALLEL_E6"), V2_COS_PARALLEL_E6);
-        assert_eq!(uint("MESH_TERRAIN_V2_COS_STEEP_E6"), V2_COS_STEEP_E6);
         assert!((micro(V2_COS_PARALLEL_E6) - 5f32.to_radians().cos()).abs() < 1e-6);
         assert!((micro(V2_COS_STEEP_E6) - 75f32.to_radians().cos()).abs() < 1e-6);
-        assert_eq!(uint("MESH_TERRAIN_STEEP_COS_FULL_E6"), STEEP_COS_FULL_E6);
-        assert_eq!(uint("MESH_TERRAIN_STEEP_COS_NONE_E6"), STEEP_COS_NONE_E6);
         assert!((micro(STEEP_COS_FULL_E6) - 60f32.to_radians().cos()).abs() < 1e-6);
         assert!((micro(STEEP_COS_NONE_E6) - 80f32.to_radians().cos()).abs() < 1e-6);
-        assert!(!defs.iter().any(|d| matches!(d, ShaderDefVal::UInt(n, _) if n.contains("RESOLUTION"))), "the shader reads the atlas size from the texture");
     }
 }

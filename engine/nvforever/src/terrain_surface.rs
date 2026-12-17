@@ -2103,7 +2103,7 @@ fn continuity_probe(
         let Some(data) = e.mesh_terrain_height.as_ref().and_then(|h| images.get(h)).and_then(|i| i.data.as_ref()) else { failures += 1; continue };
         let origin = (e.mesh_terrain_origin.x as i32, e.mesh_terrain_origin.y as i32);
         let resolution = e.mesh_terrain_colour.as_ref().and_then(|h| images.get(h)).map_or(0, |i| i.texture_descriptor.size.width / 3);
-        if resolution == 0 || lookup_covered_status(e.mesh_terrain_layout, data, origin, *point, resolution, e.mesh_terrain_origin.z as u32) != LookupStatus::Success { failures += 1; }
+        if resolution == 0 || lookup_covered_status(HeightLayout::new(e.terrain_params.sub as usize), data, origin, *point, resolution, e.mesh_terrain_origin.z as u32) != LookupStatus::Success { failures += 1; }
     }
     probe.retained += retained;
     if pending { probe.pending_retained += retained; probe.unwitnessed_pending += u64::from(retained == 0); }

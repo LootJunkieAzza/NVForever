@@ -82,10 +82,7 @@ pub(crate) fn texture_bindings(source: &str) -> std::collections::BTreeSet<(u32,
 
 #[test]
 fn composed_production_blend_module_validates_with_key_on_and_off() {
-    use nvf_assets::nif_surface_blend::HeightLayout;
-    // #2149/#2661: the blend at every height atlas layout (smoothing off, 2 x 2, 4 x 4).
-    let layouts = [HeightLayout::STORED, HeightLayout::new(2), HeightLayout::new(4)];
-    for (bindless, layout) in [false, true].into_iter().flat_map(|b| layouts.map(|l| (b, l))) {
+    for bindless in [false, true] {
         for blend in [false, true] {
             let mut modules: Vec<(String, String)> = vec![
                 ("embedded://bevy_pbr/render/mesh_bindings.wesl".into(), "struct Mesh { material_and_lightmap_bind_group_slot: u32 } @group(2) @binding(0) var<storage> mesh: array<Mesh>;".into()),
@@ -126,7 +123,7 @@ fn composed_production_blend_module_validates_with_key_on_and_off() {
             ];
             modules.push(("embedded://nvforever/blend_validation.wesl".into(), r#"
                 import nvf_assets::nif_surface_bindings::{nif_surface, holes_alpha, facegen_size, facegen_texel};
-                @if(MESH_TERRAIN_BLEND) import nvf_assets::nif_surface_bindings::{mesh_terrain_lookup, mesh_terrain_diagnostic, mesh_terrain_view, mesh_terrain_shading, mesh_terrain_blend_normal, mesh_terrain_target_colour, mesh_terrain_target_normal, mesh_terrain_face_up, MeshTerrainInputs, LAND_ROUGHNESS, LAND_REFLECTANCE};
+                @if(MESH_TERRAIN_BLEND) import nvf_assets::nif_surface_bindings::{mesh_terrain_lookup, mesh_terrain_diagnostic, mesh_terrain_view, mesh_terrain_shading, mesh_terrain_blend_normal, mesh_terrain_target_colour, mesh_terrain_target_normal, mesh_terrain_face_up, MeshTerrainInputs};
                 @fragment fn fragment(@location(0) world: vec3<f32>, @location(1) normal: vec3<f32>) -> @location(0) vec4<f32> {
                     var colour = nif_surface(0u).falloff.xyz * holes_alpha(0u, world.xy) + facegen_texel(0u, vec2<i32>(facegen_size(0u)));
                     @if(MESH_TERRAIN_BLEND) {
@@ -134,26 +131,47 @@ fn composed_production_blend_module_validates_with_key_on_and_off() {
                         let wdy = dpdy(world);
                         let inputs = MeshTerrainInputs(length(world), vec2(wdx.x, -wdx.z), vec2(wdy.x, -wdy.z), 0.0, mesh_terrain_shading(0u), mesh_terrain_face_up(wdx, wdy, normal));
                         let t = mesh_terrain_lookup(0u, world, normal, inputs);
-                        colour = mix(colour, mesh_terrain_target_colour(t), t.weight) + mesh_terrain_blend_normal(normal, mesh_terrain_target_normal(t), t.weight) * LAND_ROUGHNESS * LAND_REFLECTANCE;
+                        colour = mix(colour, mesh_terrain_target_colour(t), t.weight) + mesh_terrain_blend_normal(normal, mesh_terrain_target_normal(t), t.weight) * (f32(nif_surface(0u).terrain_params.roughness_e6) / 1e6) * (f32(nif_surface(0u).terrain_params.reflectance_e6) / 1e6);
                         if mesh_terrain_shading(0u) == 0u { colour = mesh_terrain_diagnostic(mesh_terrain_view(0u), t, colour); }
                     }
                     return vec4(colour, 1.0);
                 }
             "#.into()));
-            let mut defs = vec![
+            let defs = vec![
                 ShaderDefVal::Bool("BINDLESS".into(), bindless),
                 ShaderDefVal::Bool("NIF_SURFACE_BLEND".into(), blend),
                 ShaderDefVal::Bool("MESH_TERRAIN_BLEND".into(), blend),
                 ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 3),
             ];
-            if blend { defs.extend(nvf_assets::nif_surface_blend::blend_shader_defs(layout)); }
             let source = compose(&modules, "embedded://nvforever/blend_validation.wesl", &defs);
             let module = naga::front::wgsl::parse_str(&source).unwrap();
             let mut surface_sizes = Vec::new();
             let mut index_sizes = Vec::new();
             for (_, ty) in module.types.iter() {
                 if let naga::TypeInner::Struct { ref members, span } = ty.inner {
-                    if members.first().is_some_and(|m| m.name.as_deref() == Some("falloff")) { surface_sizes.push(span); }
+                    if members.first().is_some_and(|m| m.name.as_deref() == Some("falloff")) {
+                        surface_sizes.push(span);
+                        if blend {
+                            let tail = members.last().unwrap();
+                            assert_eq!(tail.offset, 192);
+                            let naga::TypeInner::Struct { members: fields, span: 112 } = &module.types[tail.ty].inner else {
+                                panic!("expected seven rows of terrain parameters");
+                            };
+                            let names = [
+                                "grid", "sub", "height_tile_width", "height_tile_height", "cell_size", "spacing",
+                                "cos_full_e6", "cos_none_e6", "penetration_e6", "v2_cos_parallel_e6", "v2_cos_steep_e6",
+                                "steep_cos_full_e6", "steep_cos_none_e6", "roughness_e6", "reflectance_e6",
+                                "height_width", "detail_row", "detail_quadrant_words", "detail_vertex_words",
+                                "detail_quadrants", "quad_vertices", "detail_max_overlays", "palette_images",
+                                "palette_entries", "detail_near", "detail_far", "flag_two_component", "flag_flip_y",
+                            ];
+                            assert_eq!(fields.len(), names.len());
+                            for (i, (field, name)) in fields.iter().zip(names).enumerate() {
+                                assert_eq!(field.name.as_deref(), Some(name));
+                                assert_eq!(field.offset, 4 * i as u32);
+                            }
+                        }
+                    }
                     if members.first().is_some_and(|m| m.name.as_deref() == Some("surface")) { index_sizes.push(span); }
                 }
             }
@@ -162,13 +180,9 @@ fn composed_production_blend_module_validates_with_key_on_and_off() {
                 assert!(source.contains("mesh_terrain_origin.z"), "coverage reuses the enabled uniform without another binding");
                 // Round 10a: the layer detail only where the palette exists (bindless).
                 assert_eq!(source.contains("textureSampleGrad"), bindless, "bindless={bindless}: detail reads with explicit gradients, none without bindless");
-                // #2149/#2661: only a subdivided surface's lookup finds the ground's own
-                // square; the stored layout's lookup is the one before it.
-                assert_eq!(source.contains("terrain_square"), layout.sub() > 1, "{layout:?}");
+                assert!(source.contains("terrain_square"), "one shader handles both height grids");
             }
-            // Round 9 reuses origin.z; round 6's enabled width and ordinary layouts stay fixed.
-            // #2551 added the ordinary `terrain` row (144 bytes); the blend's three rows follow.
-            assert_eq!(surface_sizes, vec![if blend { 192 } else { 176 }], "the ordinary type alone has #2462's env row and #2841's env_how row after the 144 bytes");
+            assert_eq!(surface_sizes, vec![if blend { 304 } else { 176 }], "the ordinary type alone has #2462's env row and #2841's env_how row after the 144 bytes");
             // The blend type reuses the ordinary table and slots (nif_surface_blend.rs notes);
             // round 10a's bindless blend row is longer by the palette's 400 entries.
             if bindless { assert_eq!(index_sizes, vec![if blend { 16 + 4 * nvf_assets::nif_surface_blend::PALETTE_ENTRIES as u32 } else { 28 }], "the ordinary row: four entries, then the window environment map's three (#2462)"); }
@@ -267,7 +281,7 @@ fn composed_production_blend_module_validates_with_key_on_and_off() {
         let body = bindings.split(&format!("fn {name}(")).nth(1).unwrap_or_else(|| panic!("{name}")).split("\n}\n").next().unwrap();
         assert!(!body.contains("textureSample") && !body.contains("dpdx") && !body.contains("fwidth"), "{name}: no implicit derivatives, no sampler");
     }
-    assert!(bindings.contains("levels = terrain_colour_levels(resolution, terrain_colour_lod(resolution, inputs));"));
+    assert!(bindings.contains("levels = terrain_colour_levels(resolution, terrain_colour_lod(params, resolution, inputs));"));
     // #2661 review: the footprint is checked wherever the colour cache can matter, i.e. not
     // where valid detail nearer than DETAIL_NEAR serves the fragment alone (the distance
     // mix is exactly 1 there).
@@ -353,22 +367,7 @@ fn shader_detail_transcribes_the_mesh_triangles_and_the_record_layout() {
     ] {
         assert!(bindings.contains(line), "{line}");
     }
-    use nvf_assets::nif_surface_blend::*;
-    // #2149/#2661: the detail rows follow the heights of every layout.
-    for layout in [HeightLayout::STORED, HeightLayout::new(2), HeightLayout::new(4)] {
-        let defs = blend_shader_defs(layout);
-        let uint = |name: &str| defs.iter().find_map(|d| match d { ShaderDefVal::UInt(n, v) if n == name => Some(*v), _ => None }).unwrap_or_else(|| panic!("{name}"));
-        assert_eq!(uint("MESH_TERRAIN_DETAIL_ROW") as usize, layout.rows());
-        assert_eq!(uint("MESH_TERRAIN_HEIGHT_WIDTH") as usize, layout.width());
-    }
-    let defs = blend_shader_defs(HeightLayout::STORED);
-    let uint = |name: &str| defs.iter().find_map(|d| match d { ShaderDefVal::UInt(n, v) if n == name => Some(*v), _ => None }).unwrap_or_else(|| panic!("{name}"));
-    assert_eq!(uint("MESH_TERRAIN_DETAIL_VERTEX_WORDS") as usize, DETAIL_VERTEX_WORDS);
-    assert_eq!(uint("MESH_TERRAIN_DETAIL_QUADRANT_WORDS") as usize, DETAIL_QUADRANT_WORDS);
-    assert_eq!(uint("MESH_TERRAIN_PALETTE_IMAGES") as usize, PALETTE_IMAGES);
-    assert_eq!((uint("MESH_TERRAIN_DETAIL_NEAR"), uint("MESH_TERRAIN_DETAIL_FAR")), (2048, 4096));
-    assert_eq!(uint("MESH_TERRAIN_FLAG_TWO_COMPONENT"), bevy::pbr::StandardMaterialFlags::TWO_COMPONENT_NORMAL_MAP.bits());
-    assert_eq!(uint("MESH_TERRAIN_FLAG_FLIP_Y"), bevy::pbr::StandardMaterialFlags::FLIP_NORMAL_MAP_Y.bits());
+    assert!(!bindings.contains("constants::MESH_TERRAIN_"));
 }
 
 /// [design] The WESL weight transcribes nif_surface_blend.rs::contact_weight and v2_band:
@@ -399,11 +398,6 @@ fn shader_weight_matches_the_cpu_statement_of_hybrid_v2() {
     }
     use nvf_assets::nif_surface_blend::ContactShape;
     assert_eq!([ContactShape::Height, ContactShape::Penetration, ContactShape::Hybrid, ContactShape::HybridV1].map(|s| s.number()), [0.0, 1.0, 2.0, 3.0]);
-    let defs = nvf_assets::nif_surface_blend::blend_shader_defs(nvf_assets::nif_surface_blend::HeightLayout::STORED);
-    for name in ["MESH_TERRAIN_V2_COS_PARALLEL_E6", "MESH_TERRAIN_V2_COS_STEEP_E6", "MESH_TERRAIN_COS_FULL_E6", "MESH_TERRAIN_STEEP_COS_FULL_E6", "MESH_TERRAIN_STEEP_COS_NONE_E6"] {
-        assert!(defs.iter().any(|d| matches!(d, ShaderDefVal::UInt(n, _) if n == name)), "{name}");
-        assert!(bindings.contains(&format!("constants::{name}")), "{name} reaches the shader");
-    }
 }
 
 /// [design] #2661 review: the lookup computes the contact weight from the three height loads
@@ -415,7 +409,7 @@ fn shader_lookup_stops_at_zero_contact_outside_the_diagnostic_views() {
     let lookup = bindings.split("fn mesh_terrain_lookup(").nth(1).unwrap().split("\n}\n").next().unwrap();
     let at = |needle: &str| lookup.find(needle).unwrap_or_else(|| panic!("mesh_terrain_lookup: {needle}"));
     let stop = at("if contact == 0.0 && u32(s.mesh_terrain.y) == 0u { r.status = LOOKUP_NO_CONTACT; return r; }");
-    assert!(at("let contact = mesh_terrain_weight(u32(s.mesh_terrain.z), widths, game.z - height, cos_angle) * mesh_terrain_steepness(inputs.up);") < stop);
+    assert!(at("let contact = mesh_terrain_weight(params, u32(s.mesh_terrain.z), widths, game.z - height, cos_angle) * mesh_terrain_steepness(params, inputs.up);") < stop);
     assert!(at("let dy = terrain_height_texel(instance_index, base + vec2(2, 0));") < stop, "after the three height loads");
     assert!(at("r.status = LOOKUP_INVALID_HEIGHT; return r;") < stop, "after the height check");
     for later in ["terrain_colour_valid(", "terrain_detail_valid(", "terrain_cell_resident(", "terrain_resolution(", "terrain_colour_lod(", "terrain_colour_footprint(", "terrain_colour_mips(", "mesh_terrain_detail("] {
@@ -433,20 +427,20 @@ fn shader_lookup_stops_at_zero_contact_outside_the_diagnostic_views() {
 /// [design] #2149/#2661: the lookup reads the ground from the drawn surface's squares, as
 /// terrain_surface.rs's CPU twins (`ground_square`, `probe_height`, `probe_normal`) do, and
 /// keeps the LAND square for the quadrant and the detail; the metadata row follows the
-/// surface's squares; the definitions name the layout's dimensions.
+/// surface's squares; the uniform carries the layout's dimensions.
 #[test]
 fn shader_ground_lookup_reads_the_surface_squares() {
     let bindings = include_str!("../../nvf-assets/src/nif_surface_bindings.wesl").replace("\r\n", "\n");
     let lookup = bindings.split("fn mesh_terrain_lookup(").nth(1).unwrap().split("\n}\n").next().unwrap();
     let at = |needle: &str| lookup.find(needle).unwrap_or_else(|| panic!("mesh_terrain_lookup: {needle}"));
-    let ground = at("@if(MESH_TERRAIN_SUBDIVIDED) let ground = terrain_square(local * f32(SUB), HEIGHT_GRID);");
-    assert!(at("@if(!MESH_TERRAIN_SUBDIVIDED) let ground = TerrainSquare(square, f, triangle);") > ground);
+    let ground = at("var ground = TerrainSquare(square, f, triangle);");
+    assert!(at("if SUB > 1 { ground = terrain_square(local * f32(SUB), HEIGHT_GRID); }") > ground);
     assert!(at("let triangle = select(0, 1, f.y > f.x);") < ground, "the LAND square first");
     assert!(at("let base = slot * HEIGHT_TILE + vec2(ground.square.x * 6 + ground.triangle * 3, ground.square.y);") > ground);
     assert!(at("let height = a + ground.f.x * dx + ground.f.y * dy;") > ground);
     // The quadrant and the detail stay on the LAND grid.
     assert!(lookup.contains("let quadrant = select(0u, 1u, local.x >= f32(GRID) * 0.5) + select(0u, 2u, local.y >= f32(GRID) * 0.5);"));
-    assert!(lookup.contains("terrain_triangle(entry, quadrant, square, f, triangle)"));
+    assert!(lookup.contains("terrain_triangle(params, entry, quadrant, square, f, triangle)"));
     let square = bindings.split("fn terrain_square(").nth(1).unwrap().split("\n}\n").next().unwrap();
     for line in [
         "let square = clamp(vec2<i32>(floor(local)), vec2(0), vec2(grid - 1));",
@@ -456,8 +450,8 @@ fn shader_ground_lookup_reads_the_surface_squares() {
     let material = include_str!("../../nvf-assets/src/nif_material.wesl");
     assert!(material.contains("pbr_input.diffuse_occlusion = mix(pbr_input.diffuse_occlusion, vec3(1.0), w);"), "full terrain shading blends baked mesh occlusion toward the landscape");
     for line in [
-        "@if(MESH_TERRAIN_BLEND) const HEIGHT_GRID: i32 = GRID * SUB;",
-        "@if(MESH_TERRAIN_BLEND) const HEIGHT_SPACING: f32 = SPACING / f32(SUB);",
+        "let HEIGHT_GRID = GRID * SUB;",
+        "let HEIGHT_SPACING = SPACING / f32(SUB);",
         "return normalize(vec3(-dx / HEIGHT_SPACING, -dy / HEIGHT_SPACING, 1.0));",
         "slot * HEIGHT_TILE + vec2(1, HEIGHT_GRID)",
         "slot * HEIGHT_TILE + vec2(2, HEIGHT_GRID)",
@@ -472,8 +466,8 @@ fn shader_ground_lookup_reads_the_surface_squares() {
     }
 }
 
-pub(crate) fn nif_defs(bindless: bool, blend: bool, prepass: bool, soft_edges: bool, layout: nvf_assets::nif_surface_blend::HeightLayout) -> Vec<ShaderDefVal> {
-    let mut defs = vec![
+pub(crate) fn nif_defs(bindless: bool, blend: bool, prepass: bool, soft_edges: bool) -> Vec<ShaderDefVal> {
+    vec![
         ShaderDefVal::Bool("BINDLESS".into(), bindless),
         ShaderDefVal::Bool("NIF_SURFACE_BLEND".into(), blend),
         ShaderDefVal::Bool("MESH_TERRAIN_BLEND".into(), blend && !prepass),
@@ -486,9 +480,7 @@ pub(crate) fn nif_defs(bindless: bool, blend: bool, prepass: bool, soft_edges: b
         ShaderDefVal::UInt("MAX_DIRECTIONAL_LIGHTS".into(), 10),
         ShaderDefVal::UInt("MAX_CASCADES_PER_LIGHT".into(), 4),
         ShaderDefVal::UInt("MAX_RECT_LIGHTS".into(), 1),
-    ];
-    if blend && !prepass { defs.extend(nvf_assets::nif_surface_blend::blend_shader_defs(layout)); }
-    defs
+    ]
 }
 
 #[test]
@@ -501,22 +493,19 @@ fn complete_nif_forward_and_prepass_compose_with_both_interfaces() {
     sources(&root, "nvf_assets", &root, &mut modules);
     // The detail's height blending functions (#2550) live in this crate.
     modules.push(("embedded://nvforever/terrain_weights.wesl".into(), include_str!("terrain_weights.wesl").into()));
-    // #2149/#2661: the blend's forward pass at the stored layout and at the 4 x 4 surface's.
-    use nvf_assets::nif_surface_blend::HeightLayout;
     for bindless in [false, true] { for blend in [false, true] { for prepass in [false, true] {
         let entry = if prepass { "embedded://nvf_assets/nif_prepass.wesl" } else { "embedded://nvf_assets/nif_material.wesl" };
         // SOFT_EDGES is a main-pass variant; the unlit diagnostics write its coverage.
         let soft: &[bool] = if prepass { &[false] } else { &[false, true] };
-        let layouts: &[HeightLayout] = if blend && !prepass { &[HeightLayout::STORED, HeightLayout::new(4)] } else { &[HeightLayout::STORED] };
-        for (&soft_edges, &layout) in soft.iter().flat_map(|s| layouts.iter().map(move |l| (s, l))) {
-            let blended = compose(&modules, entry, &nif_defs(bindless, blend, prepass, soft_edges, layout));
+        for &soft_edges in soft {
+            let blended = compose(&modules, entry, &nif_defs(bindless, blend, prepass, soft_edges));
             if blend && !bindless {
                 // [design] Every texture the blend pipeline's shader uses is a binding of the
                 // ordinary NIF pipeline's layout for the same key: the same view and mesh
                 // bindings, and in the material group only StandardMaterial's and the
                 // ordinary extension's slots 51 and 53 (which the ordinary shader may leave
                 // unused, its layout still has them: nif_material.rs NifSurface).
-                let mut ordinary = texture_bindings(&compose(&modules, entry, &nif_defs(bindless, false, prepass, soft_edges, layout)));
+                let mut ordinary = texture_bindings(&compose(&modules, entry, &nif_defs(bindless, false, prepass, soft_edges)));
                 ordinary.extend([(3, 51), (3, 53)]);
                 let blended = texture_bindings(&blended);
                 assert!(blended.is_subset(&ordinary), "prepass={prepass} soft_edges={soft_edges}: {:?}", blended.difference(&ordinary).collect::<Vec<_>>());
@@ -525,7 +514,7 @@ fn complete_nif_forward_and_prepass_compose_with_both_interfaces() {
     }}}
     // Compose the blend forward pass with PBR reflections and an environment map active so
     // the pre-blend reflect_occ capture and diffuse_occlusion mix are validated by naga.
-    let mut reflect_defs = nif_defs(true, true, false, false, HeightLayout::STORED);
+    let mut reflect_defs = nif_defs(true, true, false, false);
     reflect_defs.push("NVF_PBR_REFLECT".into());
     reflect_defs.push("ENVIRONMENT_MAP".into());
     compose(&modules, "embedded://nvf_assets/nif_material.wesl", &reflect_defs);
@@ -642,11 +631,10 @@ fn nif_forward_composes_with_the_authored_debug_defs_and_is_unchanged_without_th
     assert!(!stripped.lines().any(|l| l.trim_start().starts_with("@if(NVF_PBR_") || l.contains("@if(!NVF_PBR_")), "every debug line stripped");
     let mut before = modules.clone();
     before.iter_mut().find(|(p, _)| p == entry).unwrap().1 = stripped;
-    use nvf_assets::nif_surface_blend::HeightLayout;
     for bindless in [false, true] {
         for blend in [false, true] {
             for (uvs, normal_map) in [(false, false), (true, false), (true, true)] {
-                let mut base = nif_defs(bindless, blend, false, false, HeightLayout::STORED);
+                let mut base = nif_defs(bindless, blend, false, false);
                 if uvs {
                     base.push("VERTEX_UVS".into());
                 } else {

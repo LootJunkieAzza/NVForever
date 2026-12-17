@@ -20,6 +20,38 @@ import bevy_pbr::render::mesh_bindings::mesh;
 @if(MESH_TERRAIN_BLEND && BINDLESS) import nvforever::terrain_weights::{terrain_height, terrain_ordered_shares, terrain_height_weights};
 @if(MESH_TERRAIN_BLEND && BINDLESS) import nvf_assets::terrain_sampling::{TerrainFootprint, TerrainTaps, terrain_hex3, terrain_normal_tap, terrain_unit_normal, terrain_world_normal};
 
+// [design] Match the final seven rows of NifSurfaceBlendUniform in both binding modes.
+@if(NIF_SURFACE_BLEND) struct TerrainParams {
+    grid: u32,
+    sub: u32,
+    height_tile_width: u32,
+    height_tile_height: u32,
+    cell_size: u32,
+    spacing: u32,
+    cos_full_e6: u32,
+    cos_none_e6: u32,
+    penetration_e6: u32,
+    v2_cos_parallel_e6: u32,
+    v2_cos_steep_e6: u32,
+    steep_cos_full_e6: u32,
+    steep_cos_none_e6: u32,
+    roughness_e6: u32,
+    reflectance_e6: u32,
+    height_width: u32,
+    detail_row: u32,
+    detail_quadrant_words: u32,
+    detail_vertex_words: u32,
+    detail_quadrants: u32,
+    quad_vertices: u32,
+    detail_max_overlays: u32,
+    palette_images: u32,
+    palette_entries: u32,
+    detail_near: u32,
+    detail_far: u32,
+    flag_two_component: u32,
+    flag_flip_y: u32,
+}
+
 struct NifSurface {
     // x start angle (cosine), y stop angle (cosine), z start opacity, w stop opacity;
     // (1, 0, 1, 1) when the shape has no falloff.
@@ -76,6 +108,7 @@ struct NifSurface {
     @if(NIF_SURFACE_BLEND) mesh_terrain: vec4<f32>,
     @if(NIF_SURFACE_BLEND) mesh_terrain_origin: vec4<f32>,
     @if(NIF_SURFACE_BLEND) mesh_terrain_widths: vec4<f32>,
+    @if(NIF_SURFACE_BLEND) terrain_params: TerrainParams,
 }
 
 // The extension's index table (indices 50-56 of NifSurface's bindless attribute; 54-56
@@ -107,45 +140,6 @@ struct NifSurface {
 @if(!BINDLESS && NIF_SURFACE_BLEND) @group(constants::MATERIAL_BIND_GROUP) @binding(51) var mesh_terrain_colour: texture_2d<f32>;
 @if(!BINDLESS && NIF_SURFACE_BLEND) @group(constants::MATERIAL_BIND_GROUP) @binding(52) var mesh_terrain_sampler: sampler;
 @if(!BINDLESS && NIF_SURFACE_BLEND) @group(constants::MATERIAL_BIND_GROUP) @binding(53) var mesh_terrain_height: texture_2d<f32>;
-
-// [design] Values come from nif_surface_blend.rs::blend_shader_defs, shared with packing
-// and with that file's CPU statements of the weight (`contact_weight`) and normal.
-@if(MESH_TERRAIN_BLEND) const GRID: i32 = i32(constants::MESH_TERRAIN_GRID);
-@if(MESH_TERRAIN_BLEND) const HEIGHT_TILE: vec2<i32> = vec2(i32(constants::MESH_TERRAIN_HEIGHT_TILE_WIDTH), i32(constants::MESH_TERRAIN_HEIGHT_TILE_HEIGHT));
-@if(MESH_TERRAIN_BLEND) const CELL_SIZE: f32 = f32(constants::MESH_TERRAIN_CELL_SIZE);
-@if(MESH_TERRAIN_BLEND) const SPACING: f32 = f32(constants::MESH_TERRAIN_SPACING);
-// [design] #2149/#2661: the height atlas holds the drawn surface, SUB squares per LAND grid
-// square and side (nif_surface_blend.rs HeightLayout): HEIGHT_GRID squares per cell side,
-// HEIGHT_SPACING game units apart, the metadata row after them. GRID stays the LAND grid
-// (quadrants, landscape detail).
-@if(MESH_TERRAIN_BLEND) const SUB: i32 = i32(constants::MESH_TERRAIN_SUB);
-@if(MESH_TERRAIN_BLEND) const HEIGHT_GRID: i32 = GRID * SUB;
-@if(MESH_TERRAIN_BLEND) const HEIGHT_SPACING: f32 = SPACING / f32(SUB);
-@if(MESH_TERRAIN_BLEND) const COS_FULL: f32 = f32(constants::MESH_TERRAIN_COS_FULL_E6) / 1e6;
-@if(MESH_TERRAIN_BLEND) const COS_NONE: f32 = f32(constants::MESH_TERRAIN_COS_NONE_E6) / 1e6;
-@if(MESH_TERRAIN_BLEND) const PENETRATION: f32 = f32(constants::MESH_TERRAIN_PENETRATION_E6) / 1e6;
-@if(MESH_TERRAIN_BLEND) const V2_COS_PARALLEL: f32 = f32(constants::MESH_TERRAIN_V2_COS_PARALLEL_E6) / 1e6;
-@if(MESH_TERRAIN_BLEND) const V2_COS_STEEP: f32 = f32(constants::MESH_TERRAIN_V2_COS_STEEP_E6) / 1e6;
-// [design] The steepness fade's limits (nif_surface_blend.rs STEEP_COS_FULL_E6,
-// STEEP_COS_NONE_E6): the cosine of the face's angle from horizontal at which the contact
-// weight is still whole (60 degrees) and from which it is 0 (80 degrees).
-@if(MESH_TERRAIN_BLEND) const STEEP_COS_FULL: f32 = f32(constants::MESH_TERRAIN_STEEP_COS_FULL_E6) / 1e6;
-@if(MESH_TERRAIN_BLEND) const STEEP_COS_NONE: f32 = f32(constants::MESH_TERRAIN_STEEP_COS_NONE_E6) / 1e6;
-@if(MESH_TERRAIN_BLEND) const LAND_ROUGHNESS: f32 = f32(constants::MESH_TERRAIN_ROUGHNESS_E6) / 1e6;
-@if(MESH_TERRAIN_BLEND) const LAND_REFLECTANCE: f32 = f32(constants::MESH_TERRAIN_REFLECTANCE_E6) / 1e6;
-// [design] Round 10a's landscape detail layout and distances (nif_surface_blend.rs).
-@if(MESH_TERRAIN_BLEND) const HEIGHT_WIDTH: u32 = u32(constants::MESH_TERRAIN_HEIGHT_WIDTH);
-@if(MESH_TERRAIN_BLEND) const DETAIL_ROW: u32 = u32(constants::MESH_TERRAIN_DETAIL_ROW);
-@if(MESH_TERRAIN_BLEND) const DETAIL_QUADRANT_WORDS: u32 = u32(constants::MESH_TERRAIN_DETAIL_QUADRANT_WORDS);
-@if(MESH_TERRAIN_BLEND) const DETAIL_VERTEX_WORDS: u32 = u32(constants::MESH_TERRAIN_DETAIL_VERTEX_WORDS);
-@if(MESH_TERRAIN_BLEND) const DETAIL_QUADRANTS: u32 = u32(constants::MESH_TERRAIN_DETAIL_QUADRANTS);
-@if(MESH_TERRAIN_BLEND) const QUAD_VERTICES: u32 = u32(constants::MESH_TERRAIN_QUAD_VERTICES);
-@if(MESH_TERRAIN_BLEND) const DETAIL_MAX_OVERLAYS: u32 = u32(constants::MESH_TERRAIN_DETAIL_MAX_OVERLAYS);
-@if(MESH_TERRAIN_BLEND) const PALETTE_IMAGES: u32 = u32(constants::MESH_TERRAIN_PALETTE_IMAGES);
-@if(MESH_TERRAIN_BLEND) const DETAIL_NEAR: f32 = f32(constants::MESH_TERRAIN_DETAIL_NEAR);
-@if(MESH_TERRAIN_BLEND) const DETAIL_FAR: f32 = f32(constants::MESH_TERRAIN_DETAIL_FAR);
-@if(MESH_TERRAIN_BLEND) const FLAG_TWO_COMPONENT: u32 = u32(constants::MESH_TERRAIN_FLAG_TWO_COMPONENT);
-@if(MESH_TERRAIN_BLEND) const FLAG_FLIP_Y: u32 = u32(constants::MESH_TERRAIN_FLAG_FLIP_Y);
 
 // [design] Lookup classifications, in diagnostic precedence order.
 @if(MESH_TERRAIN_BLEND) const LOOKUP_OUT_OF_RANGE: u32 = 0u;
@@ -214,6 +208,11 @@ struct NifSurface {
 // cell's metadata row, terrain_surface.rs `encode_detail_mask`), intersected with the live
 // coverage as the colour is. Without bindless there is no palette: never.
 @if(MESH_TERRAIN_BLEND) fn terrain_detail_valid(instance_index: u32, slot: vec2<i32>, quadrant: u32) -> bool {
+    let params = nif_surface(instance_index).terrain_params;
+    let GRID = i32(params.grid);
+    let HEIGHT_TILE = vec2(i32(params.height_tile_width), i32(params.height_tile_height));
+    let SUB = i32(params.sub);
+    let HEIGHT_GRID = GRID * SUB;
     @if(!BINDLESS) return false;
     @if(BINDLESS) {
         if !terrain_covered(instance_index, slot) { return false; }
@@ -225,6 +224,9 @@ struct NifSurface {
 // [design] Round 10a: word `w` of the detail rows after the heights (nif_surface_blend.rs
 // module notes), and a 16-bit value of it.
 @if(MESH_TERRAIN_BLEND && BINDLESS) fn terrain_detail_word(instance_index: u32, w: u32) -> u32 {
+    let params = nif_surface(instance_index).terrain_params;
+    let HEIGHT_WIDTH = params.height_width;
+    let DETAIL_ROW = params.detail_row;
     return terrain_height_bits(instance_index, vec2<i32>(i32(w % HEIGHT_WIDTH), i32(DETAIL_ROW + w / HEIGHT_WIDTH)));
 }
 @if(MESH_TERRAIN_BLEND && BINDLESS) fn detail_unorm(h: u32) -> f32 { return f32(h & 0xffffu) / 65535.0; }
@@ -272,7 +274,9 @@ struct NifSurface {
 
 // The StandardMaterial flags a normal map is decoded with: two bits per entry of word 4
 // (entry 0 the base, entry k + 1 overlay k), two-component and green flipped.
-@if(MESH_TERRAIN_BLEND && BINDLESS) fn detail_decode(decode: u32, entry: u32) -> u32 {
+@if(MESH_TERRAIN_BLEND && BINDLESS) fn detail_decode(params: TerrainParams, decode: u32, entry: u32) -> u32 {
+    let FLAG_TWO_COMPONENT = params.flag_two_component;
+    let FLAG_FLIP_Y = params.flag_flip_y;
     let bits = decode >> (2u * entry);
     return select(0u, FLAG_TWO_COMPONENT, (bits & 1u) != 0u) | select(0u, FLAG_FLIP_Y, (bits & 2u) != 0u);
 }
@@ -281,6 +285,8 @@ struct NifSurface {
 // (its slab's slots), with explicit gradients (mip selection as an implicit read would
 // make it, without derivatives in this divergent branch).
 @if(MESH_TERRAIN_BLEND && BINDLESS) fn detail_sample(instance_index: u32, image: u32, palette_sampler: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
+    let params = nif_surface(instance_index).terrain_params;
+    let PALETTE_IMAGES = params.palette_images;
     let slot = material_slot(instance_index);
     let image_slot = nif_indices[slot].palette[image & 0xffffu];
     let sampler_slot = nif_indices[slot].palette[PALETTE_IMAGES + (palette_sampler & 0xffffu)];
@@ -298,6 +304,8 @@ struct NifSurface {
 // `terrain_bindless_diffuse`, with the bindless table indexed here, where it is read
 // (through this material's palette row, as `detail_sample`).
 @if(MESH_TERRAIN_BLEND && BINDLESS) fn detail_sample_taps(instance_index: u32, image: u32, palette_sampler: u32, taps: TerrainTaps, fp: TerrainFootprint) -> vec4<f32> {
+    let params = nif_surface(instance_index).terrain_params;
+    let PALETTE_IMAGES = params.palette_images;
     let slot = material_slot(instance_index);
     let image_slot = nif_indices[slot].palette[image & 0xffffu];
     let sampler_slot = nif_indices[slot].palette[PALETTE_IMAGES + (palette_sampler & 0xffffu)];
@@ -317,6 +325,10 @@ struct NifSurface {
 // turned back, blended, unit length), in the frame `tbn` (terrain_sampling.wesl
 // `terrain_world_normal`; the landscape is never seen from behind).
 @if(MESH_TERRAIN_BLEND && BINDLESS) fn detail_normal_taps(instance_index: u32, image: u32, palette_sampler: u32, decode: u32, tbn: mat3x3<f32>, taps: TerrainTaps, fp: TerrainFootprint) -> vec3<f32> {
+    let params = nif_surface(instance_index).terrain_params;
+    let PALETTE_IMAGES = params.palette_images;
+    let FLAG_TWO_COMPONENT = params.flag_two_component;
+    let FLAG_FLIP_Y = params.flag_flip_y;
     let slot = material_slot(instance_index);
     let image_slot = nif_indices[slot].palette[image & 0xffffu];
     let sampler_slot = nif_indices[slot].palette[PALETTE_IMAGES + (palette_sampler & 0xffffu)];
@@ -341,6 +353,8 @@ struct NifSurface {
 // scaled by the texture's size, plus the view's mip bias), read with the palette sampler at
 // that explicit level.
 @if(MESH_TERRAIN_BLEND && BINDLESS) fn detail_height_reference(instance_index: u32, image: u32, palette_sampler: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, bias: f32, local: bool) -> vec3<f32> {
+    let params = nif_surface(instance_index).terrain_params;
+    let PALETTE_IMAGES = params.palette_images;
     let slot = material_slot(instance_index);
     let image_slot = nif_indices[slot].palette[image & 0xffffu];
     let sampler_slot = nif_indices[slot].palette[PALETTE_IMAGES + (palette_sampler & 0xffffu)];
@@ -386,6 +400,10 @@ struct NifSurface {
 // overflow layers then mix in as above, each read anti-tiled where its own material is
 // (word 28); height blending never reaches them, as it does not in the near draw.
 @if(MESH_TERRAIN_BLEND && BINDLESS) fn mesh_terrain_detail(instance_index: u32, entry: u32, t: TerrainTriangle, place: vec2<f32>, cell: vec2<i32>, inputs: MeshTerrainInputs) -> TerrainDetail {
+    let params = nif_surface(instance_index).terrain_params;
+    let CELL_SIZE = f32(params.cell_size);
+    let DETAIL_QUADRANT_WORDS = params.detail_quadrant_words;
+    let DETAIL_MAX_OVERLAYS = params.detail_max_overlays;
     let q = entry * DETAIL_QUADRANT_WORDS;
     let flags = terrain_detail_word(instance_index, q);
     let total = min((flags >> 12u) & 15u, DETAIL_MAX_OVERLAYS);
@@ -437,7 +455,7 @@ struct NifSurface {
     if !weighted {
         if (flags & 4u) != 0u { colour *= detail_sample(instance_index, images, diffuse_sampler, uv, ddx, ddy).rgb; }
         if full && (flags & 8u) != 0u {
-            normal = apply_normal_mapping(detail_decode(decode, 0u), tbn, false, true, detail_sample(instance_index, images >> 16u, normal_sampler, uv, ddx, ddy).rgb);
+            normal = apply_normal_mapping(detail_decode(params, decode, 0u), tbn, false, true, detail_sample(instance_index, images >> 16u, normal_sampler, uv, ddx, ddy).rgb);
         }
     } else {
         // The base draw's weights: base at 0, folded overlay k at k + 1 (terrain.wesl).
@@ -515,9 +533,9 @@ struct NifSurface {
             var base_n = plain;
             if full && (flags & 8u) != 0u {
                 if anti {
-                    base_n = detail_normal_taps(instance_index, images >> 16u, normal_sampler, detail_decode(decode, 0u), tbn, taps, fp);
+                    base_n = detail_normal_taps(instance_index, images >> 16u, normal_sampler, detail_decode(params, decode, 0u), tbn, taps, fp);
                 } else {
-                    base_n = apply_normal_mapping(detail_decode(decode, 0u), tbn, false, true, detail_sample(instance_index, images >> 16u, normal_sampler, uv, ddx, ddy).rgb);
+                    base_n = apply_normal_mapping(detail_decode(params, decode, 0u), tbn, false, true, detail_sample(instance_index, images >> 16u, normal_sampler, uv, ddx, ddy).rgb);
                 }
             }
             normal_sum += f[0] * base_n;
@@ -529,9 +547,9 @@ struct NifSurface {
                 if full && ((normals >> k) & 1u) != 0u {
                     let pair = terrain_detail_word(instance_index, q + 15u + k);
                     if anti {
-                        layer_n = detail_normal_taps(instance_index, pair >> 16u, diffuse_sampler, detail_decode(decode, k + 1u), tbn, taps, fp);
+                        layer_n = detail_normal_taps(instance_index, pair >> 16u, diffuse_sampler, detail_decode(params, decode, k + 1u), tbn, taps, fp);
                     } else {
-                        layer_n = apply_normal_mapping(detail_decode(decode, k + 1u), tbn, false, true, detail_sample(instance_index, pair >> 16u, diffuse_sampler, uv, ddx, ddy).rgb);
+                        layer_n = apply_normal_mapping(detail_decode(params, decode, k + 1u), tbn, false, true, detail_sample(instance_index, pair >> 16u, diffuse_sampler, uv, ddx, ddy).rgb);
                     }
                 }
                 normal_sum += f[k + 1u] * layer_n;
@@ -564,9 +582,9 @@ struct NifSurface {
             var layer_n = plain;
             if ((normals >> k) & 1u) != 0u {
                 if anti_k {
-                    layer_n = detail_normal_taps(instance_index, pair >> 16u, diffuse_sampler, detail_decode(decode, k + 1u), tbn, taps, fp);
+                    layer_n = detail_normal_taps(instance_index, pair >> 16u, diffuse_sampler, detail_decode(params, decode, k + 1u), tbn, taps, fp);
                 } else {
-                    layer_n = apply_normal_mapping(detail_decode(decode, k + 1u), tbn, false, true, detail_sample(instance_index, pair >> 16u, diffuse_sampler, uv, ddx, ddy).rgb);
+                    layer_n = apply_normal_mapping(detail_decode(params, decode, k + 1u), tbn, false, true, detail_sample(instance_index, pair >> 16u, diffuse_sampler, uv, ddx, ddy).rgb);
                 }
             }
             normal = mix(normal, layer_n, share);
@@ -579,7 +597,12 @@ struct NifSurface {
 // height lookup picks it (`square`, the fraction `f` within it, `triangle` 1 above the
 // south-west to north-east diagonal), and the barycentric weights of its corners: below
 // the diagonal (1 - u) SW + (u - v) SE + v NE, above it (1 - v) SW + u NE + (v - u) NW.
-@if(MESH_TERRAIN_BLEND && BINDLESS) fn terrain_triangle(entry: u32, quadrant: u32, square: vec2<i32>, f: vec2<f32>, triangle: i32) -> TerrainTriangle {
+@if(MESH_TERRAIN_BLEND && BINDLESS) fn terrain_triangle(params: TerrainParams, entry: u32, quadrant: u32, square: vec2<i32>, f: vec2<f32>, triangle: i32) -> TerrainTriangle {
+    let GRID = i32(params.grid);
+    let DETAIL_QUADRANT_WORDS = params.detail_quadrant_words;
+    let DETAIL_VERTEX_WORDS = params.detail_vertex_words;
+    let DETAIL_QUADRANTS = params.detail_quadrants;
+    let QUAD_VERTICES = params.quad_vertices;
     let half_grid = GRID / 2;
     let local = square - vec2(i32(quadrant % 2u), i32(quadrant / 2u)) * half_grid;
     let side = u32(half_grid + 1);
@@ -611,11 +634,18 @@ struct NifSurface {
 }
 
 @if(MESH_TERRAIN_BLEND) fn terrain_cell_resident(instance_index: u32, slot: vec2<i32>) -> bool {
+    let params = nif_surface(instance_index).terrain_params;
+    let HEIGHT_TILE = vec2(i32(params.height_tile_width), i32(params.height_tile_height));
     if any(slot < vec2(0)) || any(slot >= vec2(3)) { return false; }
     return terrain_covered(instance_index, slot) && terrain_height_texel(instance_index, slot * HEIGHT_TILE) > -1e30;
 }
 
 @if(MESH_TERRAIN_BLEND) fn terrain_colour_mask(instance_index: u32, slot: vec2<i32>) -> u32 {
+    let params = nif_surface(instance_index).terrain_params;
+    let GRID = i32(params.grid);
+    let HEIGHT_TILE = vec2(i32(params.height_tile_width), i32(params.height_tile_height));
+    let SUB = i32(params.sub);
+    let HEIGHT_GRID = GRID * SUB;
     return u32(terrain_height_texel(instance_index, slot * HEIGHT_TILE + vec2(1, HEIGHT_GRID)));
 }
 @if(MESH_TERRAIN_BLEND) fn terrain_colour_valid(instance_index: u32, slot: vec2<i32>, quadrant: u32) -> bool {
@@ -637,7 +667,8 @@ struct NifSurface {
 // game-xy derivatives, taken by the caller in uniform control flow before any lookup
 // branch, times the atlas's texels per game unit), plus the view's mip bias, clamped to the
 // atlas's levels.
-@if(MESH_TERRAIN_BLEND) fn terrain_colour_lod(resolution: i32, inputs: MeshTerrainInputs) -> f32 {
+@if(MESH_TERRAIN_BLEND) fn terrain_colour_lod(params: TerrainParams, resolution: i32, inputs: MeshTerrainInputs) -> f32 {
+    let CELL_SIZE = f32(params.cell_size);
     let footprint = max(length(inputs.ddx), length(inputs.ddy)) * f32(resolution) / CELL_SIZE;
     return clamp(log2(max(footprint, 1e-6)) + inputs.bias, 0.0, f32(terrain_last_level(resolution)));
 }
@@ -746,7 +777,10 @@ struct NifSurface {
 
 // [design] nif_surface_blend.rs::terrain_game_normal and game_to_world_normal: the slopes
 // are per surface square (HEIGHT_SPACING).
-@if(MESH_TERRAIN_BLEND) fn terrain_game_normal(dx: f32, dy: f32) -> vec3<f32> {
+@if(MESH_TERRAIN_BLEND) fn terrain_game_normal(params: TerrainParams, dx: f32, dy: f32) -> vec3<f32> {
+    let SPACING = f32(params.spacing);
+    let SUB = i32(params.sub);
+    let HEIGHT_SPACING = SPACING / f32(SUB);
     return normalize(vec3(-dx / HEIGHT_SPACING, -dy / HEIGHT_SPACING, 1.0));
 }
 // [design] #2149/#2661: the square of a `grid`-squares-a-side cell grid under `local`
@@ -771,8 +805,11 @@ struct NifSurface {
 // only parallel to the ground, ramping smoothly to the band at 5 degrees (not held over
 // 0-5 degrees), the band from 5 to 35 degrees, ramping to steep at 75 degrees and beyond;
 // abs treats opposite parallel normals alike.
-@if(MESH_TERRAIN_BLEND) fn mesh_terrain_band(widths: vec3<f32>, cos_angle: f32) -> f32 {
+@if(MESH_TERRAIN_BLEND) fn mesh_terrain_band(params: TerrainParams, widths: vec3<f32>, cos_angle: f32) -> f32 {
+    let COS_FULL = f32(params.cos_full_e6) / 1e6;
     let c = clamp(abs(cos_angle), 0.0, 1.0);
+    let V2_COS_PARALLEL = f32(params.v2_cos_parallel_e6) / 1e6;
+    let V2_COS_STEEP = f32(params.v2_cos_steep_e6) / 1e6;
     let shallow = 1.0 - smoothstep(V2_COS_PARALLEL, 1.0, c);
     let steep = 1.0 - smoothstep(V2_COS_STEEP, COS_FULL, c);
     return widths.x + (widths.y - widths.x) * shallow + (widths.z - widths.y) * steep;
@@ -782,7 +819,10 @@ struct NifSurface {
 // 2 hybrid v2 (the larger of the angle-widened height band and the penetration term),
 // 3 hybrid v1 (round 5: the band times the larger of the orientation and penetration
 // terms). Widths are (flat, band, steep); only hybrid v2 reads flat and steep.
-@if(MESH_TERRAIN_BLEND) fn mesh_terrain_weight(shape: u32, widths: vec3<f32>, d: f32, cos_angle: f32) -> f32 {
+@if(MESH_TERRAIN_BLEND) fn mesh_terrain_weight(params: TerrainParams, shape: u32, widths: vec3<f32>, d: f32, cos_angle: f32) -> f32 {
+    let COS_FULL = f32(params.cos_full_e6) / 1e6;
+    let COS_NONE = f32(params.cos_none_e6) / 1e6;
+    let PENETRATION = f32(params.penetration_e6) / 1e6;
     let height = 1.0 - smoothstep(0.0, widths.y, max(d, 0.0));
     let penetration = 1.0 - smoothstep(-PENETRATION, 0.0, d);
     if shape == 0u { return height; }
@@ -791,7 +831,7 @@ struct NifSurface {
         let turned = 1.0 - smoothstep(COS_FULL, COS_NONE, clamp(cos_angle, -1.0, 1.0));
         return height * max(turned, penetration);
     }
-    let band = mesh_terrain_band(widths, cos_angle);
+    let band = mesh_terrain_band(params, widths, cos_angle);
     return max(1.0 - smoothstep(0.0, band, max(d, 0.0)), penetration);
 }
 
@@ -816,7 +856,9 @@ struct NifSurface {
 // [design] nif_surface_blend.rs::steepness_fade: 1 up to STEEP_COS_FULL (60 degrees from
 // horizontal), 0 from STEEP_COS_NONE (80 degrees), smooth between; it multiplies every
 // contact shape's weight.
-@if(MESH_TERRAIN_BLEND) fn mesh_terrain_steepness(up: f32) -> f32 {
+@if(MESH_TERRAIN_BLEND) fn mesh_terrain_steepness(params: TerrainParams, up: f32) -> f32 {
+    let STEEP_COS_FULL = f32(params.steep_cos_full_e6) / 1e6;
+    let STEEP_COS_NONE = f32(params.steep_cos_none_e6) / 1e6;
     return smoothstep(STEEP_COS_NONE, STEEP_COS_FULL, clamp(up, 0.0, 1.0));
 }
 
@@ -840,6 +882,15 @@ struct NifSurface {
 // `inputs.up`), for every contact shape and so in the weight view too.
 @if(MESH_TERRAIN_BLEND) fn mesh_terrain_lookup(instance_index: u32, world: vec3<f32>, mesh_normal: vec3<f32>, inputs: MeshTerrainInputs) -> MeshTerrainLookup {
     let s = nif_surface(instance_index);
+    let params = s.terrain_params;
+    let GRID = i32(params.grid);
+    let HEIGHT_TILE = vec2(i32(params.height_tile_width), i32(params.height_tile_height));
+    let CELL_SIZE = f32(params.cell_size);
+    let SPACING = f32(params.spacing);
+    let SUB = i32(params.sub);
+    let HEIGHT_GRID = GRID * SUB;
+    let DETAIL_NEAR = f32(params.detail_near);
+    let DETAIL_FAR = f32(params.detail_far);
     var r = MeshTerrainLookup(LOOKUP_OUT_OF_RANGE, 0.0, vec3(0.0), vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), 0.0, vec3(0.0), vec3(0.0, 1.0, 0.0));
     let game = vec3(world.x, -world.z, world.y);
     let cell = vec2<i32>(floor(game.xy / CELL_SIZE));
@@ -852,15 +903,15 @@ struct NifSurface {
     // [design] #2149/#2661: the ground's own square, SUB per LAND square and side: the drawn
     // surface's triangle (terrain_surface.rs `encode_height_cell`); with SUB 1 the LAND
     // square above. The LAND square stays the quadrant's and the detail's.
-    @if(MESH_TERRAIN_SUBDIVIDED) let ground = terrain_square(local * f32(SUB), HEIGHT_GRID);
-    @if(!MESH_TERRAIN_SUBDIVIDED) let ground = TerrainSquare(square, f, triangle);
+    var ground = TerrainSquare(square, f, triangle);
+    if SUB > 1 { ground = terrain_square(local * f32(SUB), HEIGHT_GRID); }
     let base = slot * HEIGHT_TILE + vec2(ground.square.x * 6 + ground.triangle * 3, ground.square.y);
     // Coefficients are built by terrain_surface.rs::height_planes from the real mesh diagonal.
     let a = terrain_height_texel(instance_index, base);
     let dx = terrain_height_texel(instance_index, base + vec2(1, 0));
     let dy = terrain_height_texel(instance_index, base + vec2(2, 0));
     if !terrain_covered(instance_index, slot) || a < -1e30 { r.status = LOOKUP_INVALID_HEIGHT; return r; }
-    r.game_normal = terrain_game_normal(dx, dy);
+    r.game_normal = terrain_game_normal(params, dx, dy);
     r.normal = game_to_world_normal(r.game_normal);
     let height = a + ground.f.x * dx + ground.f.y * dy;
     // [design] #2661 review: the contact weight needs only the three height loads above, the
@@ -874,7 +925,7 @@ struct NifSurface {
     let n_length = length(mesh_normal);
     let cos_angle = select(dot(mesh_normal / max(n_length, 1e-6), r.normal), 1.0, n_length < 1e-6);
     let widths = vec3(s.mesh_terrain_widths.x, s.mesh_terrain.x, s.mesh_terrain_widths.y);
-    let contact = mesh_terrain_weight(u32(s.mesh_terrain.z), widths, game.z - height, cos_angle) * mesh_terrain_steepness(inputs.up);
+    let contact = mesh_terrain_weight(params, u32(s.mesh_terrain.z), widths, game.z - height, cos_angle) * mesh_terrain_steepness(params, inputs.up);
     if contact == 0.0 && u32(s.mesh_terrain.y) == 0u { r.status = LOOKUP_NO_CONTACT; return r; }
     let quadrant = select(0u, 1u, local.x >= f32(GRID) * 0.5) + select(0u, 2u, local.y >= f32(GRID) * 0.5);
     let colour_quadrant = terrain_colour_valid(instance_index, slot, quadrant);
@@ -910,7 +961,7 @@ struct NifSurface {
         resolution = terrain_resolution(instance_index);
         let atlas = (game.xy / CELL_SIZE - s.mesh_terrain_origin.xy) / 3.0;
         uv = vec2(atlas.x, 1.0 - atlas.y);
-        levels = terrain_colour_levels(resolution, terrain_colour_lod(resolution, inputs));
+        levels = terrain_colour_levels(resolution, terrain_colour_lod(params, resolution, inputs));
         colour_valid = terrain_colour_footprint(instance_index, slot, uv, resolution, levels);
     }
     if !colour_valid && !detail_valid { r.status = LOOKUP_REJECTED_FOOTPRINT; return r; }
@@ -929,7 +980,7 @@ struct NifSurface {
         if colour_valid && r.detail < 1.0 { r.colour = terrain_colour_mips(instance_index, slot, uv, resolution, levels); }
         @if(BINDLESS) if r.detail > 0.0 {
             let entry = u32(slot.y * 3 + slot.x) * 4u + quadrant;
-            let d = mesh_terrain_detail(instance_index, entry, terrain_triangle(entry, quadrant, square, f, triangle), game.xy, cell, inputs);
+            let d = mesh_terrain_detail(instance_index, entry, terrain_triangle(params, entry, quadrant, square, f, triangle), game.xy, cell, inputs);
             r.detail_colour = d.colour;
             r.detail_normal = d.normal;
         }

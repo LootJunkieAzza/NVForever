@@ -23,7 +23,6 @@ use bevy::render::sync_world::MainEntity;
 use bevy::render::view::{ExtractedView, RetainedViewEntity};
 use bevy::shader::ShaderDefVal;
 use nvf_assets::nif_material::{reads_rtgi_volume, BlendedCutouts, NifMaterial, NifSurface, NifSurfaceKey, RTGI_VOLUME_DEF};
-use nvf_assets::nif_surface_blend::HeightLayout;
 use std::collections::BTreeSet;
 use wgpu::naga;
 
@@ -691,9 +690,9 @@ fn without_the_def_the_composed_shaders_are_what_they_were() {
     }
     // The depth prepass and shadow passes of the NIF shapes, and the mesh terrain blend, whose
     // pipelines never have the def.
-    check("embedded://nvf_assets/nif_prepass.wesl", &nif_defs(false, false, true, false, HeightLayout::STORED), "prepass");
+    check("embedded://nvf_assets/nif_prepass.wesl", &nif_defs(false, false, true, false), "prepass");
     for bindless in [false, true] {
-        check(NIF, &nif_defs(bindless, true, false, true, HeightLayout::STORED), "mesh terrain blend");
+        check(NIF, &nif_defs(bindless, true, false, true), "mesh terrain blend");
     }
     check("embedded://bevy_pbr/render/pbr.wesl", &defs(&[]), "bark, impact decals");
     for ao in [false, true] {
