@@ -278,6 +278,9 @@ pub const TABLE: [(&str, Entry); 56] = [
     // (780M) [observed].
     // Slice 2: Off at Low, Medium and Steam Deck.
     ("volumetric-clouds", effect(FREE)),
+    // How high the archetype clouds stand (greyed unless Volumetric clouds and Physical lighting
+    // draw them): no cost of its own beyond the moved plane, unmeasured; no tier changes it.
+    ("cloud-height", Entry::AtMost(FREE)),
     // On in Enhanced, unmeasured: kept.
     ("light-shafts", effect(FREE)),
     // Off in both looks; heat haze, desert haze and aerial perspective together +3.5 ms
