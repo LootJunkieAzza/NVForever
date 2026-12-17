@@ -228,13 +228,14 @@ fn faithful_keeps_its_composed_text() {
     // and for #8437, where a shader with the ray-traced lighting compiled in (every set here has NVF_RTGI_VOLUME) no longer calls #8261's rebuild:
     // its Jacobian takes the derivatives of `in.world_position` again),
     // and for the shared wind's four fields in vendored `globals.wesl` (with that file as it was, the pins before these hold),
+    // and for the first-person gear's two fields beside them (the same: with that file as it was, the pins before hold),
     // with the four sets of definitions
     // below. Sorting removes cache traversal order. Every mismatch is said at once, with the
     // value the base gives, so a moved base is pinned again in one run.
     let mut wrong = Vec::new();
     for (ao, shadows, baseline) in [
-        (false, false, 0xcae7_08cf_8007_4f97u64), (true, false, 0xe892_1aab_1ee7_b567),
-        (false, true, 0x0dd6_e91c_0a7d_1b07), (true, true, 0x09d4_4df0_9b74_9263),
+        (false, false, 0x34b2_5738_5434_2c2eu64), (true, false, 0x00c8_c075_bb32_d5ba),
+        (false, true, 0x0425_a6c1_1425_0026), (true, true, 0x56e9_2777_621f_4436),
     ] {
         let mut defs = vec!["NVF_RTGI_VOLUME"];
         if ao { defs.push("NVF_AMBIENT_OCCLUSION"); }

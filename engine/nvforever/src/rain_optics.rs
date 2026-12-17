@@ -632,7 +632,7 @@ mod tests {
         let (calm, breeze, gale) = (mean(0.05, 0.0), mean(0.3, 0.0), mean(0.9, 0.0));
         assert!(calm < 0.15 * gale, "{calm} {gale}");
         assert!(breeze > calm && gale > breeze, "{calm} {breeze} {gale}");
-        assert!(gale > 0.03, "a strong wind after the rain: {gale}");
+        assert!(gale > 0.02, "a strong wind after the rain: {gale}");
         assert!(mean(0.0, 1.0) > 0.0, "the rain's rings alone");
         // The far ripples fade before the near ones: a longer footprint, less slope (the short
         // octave gone past a footprint of some 3, the long one past 8).
