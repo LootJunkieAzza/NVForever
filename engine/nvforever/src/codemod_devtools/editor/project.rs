@@ -119,10 +119,12 @@ pub(super) struct Area {
     pub groups: Vec<Vec<u64>>,
 }
 #[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Project {
     pub rooms: BTreeMap<String, Room>,
     pub areas: BTreeMap<String, Area>,
     pub prefabs: BTreeMap<String, Vec<Object>>,
+    pub properties: properties::Tool,
     pub next: u64,
 }
 pub(super) fn area(scene: &Scene) -> String {
@@ -180,6 +182,7 @@ impl Project {
         self.areas.values().map(|a| a.objects.len()).sum()
     }
     fn validate(&self) -> Result<(), String> {
+        self.properties.validate()?;
         if self.place_count() > 4096
             || self.rooms.len() > 128
             || self.prefabs.len() > 128
@@ -378,6 +381,10 @@ impl Project {
                 }
             }
         }
+        let properties = self.properties.source(owner)?;
+        if !properties.trim().is_empty() {
+            jobs.push(properties);
+        }
         if jobs.len() > 256 {
             return Err("Split the project to fit the mod's 256-reference quota".into());
         }
@@ -399,6 +406,41 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn read_v1(project: serde_json::Value) -> Result<Project, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = project_path(dir.path(), "legacy", false).unwrap();
+        let save = serde_json::json!({
+            "version": 1,
+            "project": project,
+            "preview": preview::Browser::default()
+        });
+        std::fs::write(path, serde_json::to_vec(&save).unwrap()).unwrap();
+        Project::read(dir.path(), "legacy", false).map(|(project, _)| project)
+    }
+
+    #[test]
+    fn v1_without_properties_opens_with_empty_edits() {
+        let project = read_v1(serde_json::json!({
+            "rooms": {}, "areas": {}, "prefabs": {}, "next": 7
+        })).unwrap();
+        assert_eq!(project.next, 7);
+        assert!(project.properties.source("demo").unwrap().is_empty());
+    }
+
+    #[test]
+    fn load_checks_each_property_and_the_replay_limit() {
+        let load = |edits: Vec<serde_json::Value>| {
+            let mut project = serde_json::to_value(Project::default()).unwrap();
+            project["properties"]["edits"] = edits.into();
+            read_v1(project)
+        };
+        let valid = serde_json::json!(["demo", 42, {"Aggression": 2}]);
+        let invalid = serde_json::json!(["other", 43, {"Aggression": 4}]);
+        assert!(load(vec![valid.clone(); 256]).is_ok());
+        assert!(load(vec![valid.clone(); 257]).is_err());
+        assert!(load(vec![valid, invalid]).is_err());
+    }
+
     #[test]
     fn project_roundtrip_preserves_rooms_and_uses_separate_recovery() {
         let dir = tempfile::tempdir().unwrap();

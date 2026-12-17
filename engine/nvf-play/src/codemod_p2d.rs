@@ -5,6 +5,8 @@
 //! persistent vehicle trunk containers (`OpenContainer`), `events-v02::vehicle-impact`
 //! dispatch, and bounded `.nvfsave` `codemod_vehicles_v1` persistence.
 
+mod inspector;
+
 use bevy::prelude::*;
 use fnv_codemod::modifiers::OwnerScope;
 use fnv_codemod::owned_handles::HandleToken;
