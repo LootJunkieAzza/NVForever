@@ -3294,6 +3294,69 @@ fn two_actors_talk_to_each_other() {
     assert!(!g.in_actor_conversation(a) && g.dialogue.is_none());
 }
 
+/// `NPC.StartConversation NPC topic` is a speech: the speaker says the topic's line aloud
+/// to nobody in particular (is_talking true, no one held, no error) and goes on through
+/// its linked topics and follow-ups (`Game::start_actor_conversation`, dialogue.md §5.1).
+#[test]
+fn a_self_targeted_start_conversation_is_a_speech() {
+    let f = fixture();
+    let a = FormId(NPC1_REF);
+    let r = |id: u32| ArgValue::Value(Value::Ref(id));
+    let mut g = game(&f);
+    call(&mut g, 0x1056, NPC1_REF, &[r(NPC1_REF), r(T_HIST_A)]);
+    assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::Stub { .. } | EventKind::CallFailed { .. })));
+    assert!(g.is_talking(a));
+    // Speech in the world: no menu, nobody held, nobody turned.
+    assert!(g.dialogue.is_none() && !g.in_menu());
+    assert!(!g.in_actor_conversation(a) && !g.in_say_to_between_actors(a));
+    assert!(g.facings().is_empty());
+    let s = &g.speech[0];
+    assert_eq!((s.speaker, s.target, s.info, s.conversation), (a, Some(a), FormId(H_A), Some(1)));
+    // Starting another conversation while already speaking is refused.
+    assert!(g.start_actor_conversation(a, a, Some(FormId(T_HIST_A))).is_err());
+    for _ in 0..20_000 {
+        if g.speech.is_empty() {
+            break;
+        }
+        g.tick();
+    }
+    // Goes on through both Link To (H_A -> H_B) and follow-up (H_B -> H_FOLLOW) with the
+    // speaker as its own listener, then ends once no unvisited topic remains.
+    let lines: Vec<(FormId, Option<FormId>, u32)> =
+        g.events.iter().filter_map(|e| if let EventKind::LineStarted { speaker, target, info, .. } = e.kind { Some((speaker, target, info.0)) } else { None }).collect();
+    assert_eq!(lines, vec![(a, Some(a), H_A), (a, Some(a), H_B), (a, Some(a), H_FOLLOW)]);
+    assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::ActorConversationEnded { speaker, target, reason: "no_links", lines: 3 } if speaker == a && target == a)));
+    assert!(!g.is_talking(a));
+    // HELLO / between_actors rules still apply unchanged for the self case.
+    let mut h = game(&f);
+    set_global(&mut h, G_GATE, 5.0);
+    call(&mut h, 0x1056, NPC1_REF, &[r(NPC1_REF)]);
+    assert_eq!(h.speech.iter().map(|s| s.info.0).collect::<Vec<_>>(), vec![K_HELLO]);
+    assert!(!h.in_actor_conversation(a) && !h.in_say_to_between_actors(a));
+}
+
+/// A self-targeted `StartConversation` still starts nothing when the speaker is disabled
+/// or dead (`Game::start_actor_conversation`, dialogue.md §5.1).
+#[test]
+fn a_self_targeted_start_conversation_refuses_disabled_or_dead_speaker() {
+    let f = fixture();
+    let a = FormId(NPC1_REF);
+    let r = |id: u32| ArgValue::Value(Value::Ref(id));
+    for disabled in [true, false] {
+        let mut g = game(&f);
+        if disabled {
+            g.world.set_enabled(a, false).unwrap();
+        } else {
+            g.extra.entry(a).or_default().dead = true;
+        }
+        call(&mut g, 0x1056, NPC1_REF, &[r(NPC1_REF), r(T_HIST_A)]);
+        assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::Stub { .. } | EventKind::CallFailed { .. })));
+        assert!(!g.is_talking(a) && g.speech.is_empty() && g.dialogue.is_none());
+        assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::ActorConversationStarted { .. })));
+        assert!(g.start_actor_conversation(a, a, Some(FormId(T_HIST_A))).is_err());
+    }
+}
+
 /// A Dialogue package's Say To line to another actor goes on as their conversation once
 /// its SayToDone has run (TTW's Mary and Tom Holden, issue #2229); a scripted SayTo of
 /// the same topic stays one line.

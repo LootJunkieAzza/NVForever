@@ -4410,3 +4410,15 @@ capture setup, so every part of a check that needs an interior is still open.
      10 % health (`SetEquippedCurrentHealth <points> 5`): the card's DAM and DPS. Ours
      moves the card to the heading's figure if (a) shows the card falling below half
      condition [hypothesis: the issue's "done when"].
+
+## Added 2026-12-17 (self-targeted StartConversation, Jason Bright's speech)
+
+300. **What does a self-targeted `StartConversation` (`X.StartConversation X <topic>`) do
+     in the original?** (P2; `docs/spec-notes/dialogue.md` §5.1.) Ours [design/hypothesis]:
+     speaks aloud, nobody held (the speaker says the topic's lines aloud in the world and
+     goes on through its follow-ups and linked topics without holding the speaker or the
+     player). On a save at Come Fly With Me with Jason Bright at the rocket pad (or
+     `JasonBright.StartConversation JasonBright JasonBrightSpeech1` from the console with
+     the player near): does Jason speak the topic's lines aloud, do the ghouls answer, is
+     the player held, and does the same happen for `0x00104893.StartConversation
+     0x00104893 0x0010592B`? Also check what the original does if the player is far.
