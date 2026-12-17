@@ -25,7 +25,7 @@ const NVF_RAIN_NO_TOP: f32 = -1.0e30;
 const NVF_RAIN_SOFT: f32 = 6.0;
 const NVF_RAIN_SOFT_EDGE: f32 = 4.0;
 // The path upwind: this many samples. The first ones are this far apart across (units: half a
-// sub-square), so no sub-square on the path is stepped over for some 390 units; each after those is
+// sub-square), so for some 390 units the path misses no more than a sub-square's corner; each after those is
 // this much longer than the last, to some 1,280 units in all, where a roof narrower than a step can
 // be missed [design].
 const NVF_RAIN_STEPS: i32 = 35;

@@ -61,7 +61,7 @@
 //! Cost [design, not measured]: [`MAX_SLOTS`] × 30 = 87,480 vertices; a slot that does not strike
 //! this cycle (most of them) stops after a few hashes; one that does reads the depth six times
 //! and the cover texture a few to some dozens of times (a slanted path), in each of its thirty
-//! vertices. At most about [`MAX_SLOTS`] × [`STORM_RATE`] × [`LIFE_SPLASH`] / [`PERIOD`] ≈ 800
+//! vertices. At most about [`MAX_SLOTS`] × [`STORM_RATE`] × [`LIFE_SPLASH`] / [`PERIOD`] ≈ 900
 //! splashes live at once, each a few dozen pixels: overdraw is small.
 
 use crate::fly::FlyCam;

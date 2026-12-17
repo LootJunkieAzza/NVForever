@@ -106,8 +106,8 @@ pub const OPACITY_STORM: f32 = 0.88;
 /// about 11 mm, some three times a large real drop's, or none could be told from a line].
 pub const WIDTH: f32 = 0.8;
 pub const MIN_PIXELS: f32 = 1.1;
-/// How long a streak is: the way its drop falls in this many seconds [design: half
-/// a frame at 60 a second, some 7 units at a storm's speed, so a drop is seen as a drop on its way
+/// How long a streak is: the way its drop falls in this many seconds [design: some
+/// two fifths of a frame at 60 a second, some 7 units at a storm's speed, so a drop is seen as a drop on its way
 /// and not as a line; 0.06 at first, whose streaks read as white lines, and 0.013 still did near
 /// by].
 pub const EXPOSURE: f32 = 0.0065;
