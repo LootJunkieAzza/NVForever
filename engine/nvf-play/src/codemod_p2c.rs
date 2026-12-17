@@ -239,6 +239,8 @@ fn push_pending_voice_bounded(queue: &mut Vec<CodemodVoiceRequest>, req: Codemod
 
 #[derive(Default)]
 struct Phase2cState {
+    layout_world: Option<u32>,
+    layout_poses: BTreeMap<u32, (OwnerScope, SpawnRefSpec)>,
     next_form_id: u32,
     next_ref_id: u32,
     world_instance: Option<u64>,
@@ -386,6 +388,7 @@ impl Phase2cState {
     }
 
     fn retire_owner(&mut self, owner: &OwnerScope) {
+        self.layout_poses.retain(|_, (o, _)| o != owner);
         // Retire runtime forms.
         let retired_forms: Vec<u32> = self
             .runtime_forms
@@ -591,6 +594,8 @@ impl Phase2cBridge {
     fn reset_world_state(st: &mut Phase2cState, world_instance: u64) {
         st.world_instance = Some(world_instance);
         st.spawned_refs.clear();
+        st.layout_poses.clear();
+        st.layout_world = None;
         st.bridge_to_world.clear();
         st.world_to_bridge.clear();
         st.pending_despawn_refs.clear();
@@ -1078,6 +1083,15 @@ impl Phase2cBridge {
 }
 
 impl Phase2cHost for Phase2cBridge {
+    fn decode_layout_pose(&self, payload: &[u8]) -> Option<(u32, SpawnRefSpec)> {
+        let (reference, base, position, rotation, scale) = serde_json::from_slice(payload).ok()?;
+        Some((reference, SpawnRefSpec { base, cell: None, position, rotation, scale }))
+    }
+
+    fn layout_world(&self) -> Option<u32> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).layout_world
+    }
+
     fn allocate_runtime_form(
         &self,
         mod_id: &str,
@@ -1204,6 +1218,9 @@ impl Phase2cHost for Phase2cBridge {
                         );
                         st.removed_forms.remove(form_id);
                         st.dirty_forms.insert(*form_id);
+                    }
+                    Phase2cCommand::LayoutPose { owner, reference, spec } => {
+                        st.layout_poses.insert(*reference, (owner.clone(), *spec));
                     }
                     Phase2cCommand::SpawnWorldRef {
                         owner,
@@ -1678,6 +1695,8 @@ pub fn compute_pcm_envelope(samples: &[f32], sample_rate: u32, channels: u16) ->
 /// injections, companion registrations, and `say-line` voice playback into live engine state.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_phase2c_world(
+    mut layout_physics: Option<ResMut<crate::phys::PhysState>>,
+    layout_data: Option<Res<nvf_assets::GameData>>,
     play: Option<Res<crate::PlayWorld>>,
     mut commands: Commands,
     time: Res<Time>,
@@ -1696,6 +1715,8 @@ pub(crate) fn sync_phase2c_world(
             None => st.world_instance = Some(world_instance),
             _ => {}
         }
+        st.layout_world = sim.world.peek(FormId::PLAYER_REF).and_then(|p| p.cell)
+            .and_then(|cell| sim.refs.world_of(cell)).map(|world| world.0);
     }
     let dt = time.delta_secs().clamp(0.0, 0.25);
     bridge.tick_voices(dt);
@@ -1853,8 +1874,30 @@ pub(crate) fn sync_phase2c_world(
 
     // 3. Apply world spawns (with scale & bidirectional ref maps), despawns, companions,
     //    nonpersistent aggression/confidence layered overrides, and encounter spawner ticking.
+    let mut resized = Vec::new();
     if let Some(rt) = script.rt.as_mut() {
         crate::script::with_world(rt, &mut sim, |rt| {
+            // [design] Verify the authored identity against the active load order.
+            // Never turn an unresolved override into a second object.
+            let poses = std::mem::take(&mut bridge.state.lock().unwrap_or_else(PoisonError::into_inner).layout_poses);
+            for (reference, (owner, pose)) in poses {
+                let id = FormId(reference);
+                if id == FormId::PLAYER_REF || id.is_dynamic()
+                    || rt.game.world.placed.get(id).is_none_or(|r| r.base.0 != pose.base)
+                {
+                    warn!("codemod[{}]: layout reference {reference:08X} unavailable or base changed", owner.mod_id);
+                    continue;
+                }
+                if let Err(err) = rt.game.set_ref_position_by_script(id, pose.position) {
+                    warn!("codemod[{}]: layout move failed: {err}", owner.mod_id);
+                    continue;
+                }
+                if let Ok(state) = rt.game.world.get(id) {
+                    state.rot = pose.rotation;
+                    state.scale = Some(pose.scale);
+                    resized.push(reference);
+                }
+            }
             let player_cell = rt.game.world.peek(FormId::PLAYER_REF).and_then(|s| s.cell);
             for (ref_id, spec) in spawns {
                 let cell = spec.cell.map(FormId).or(player_cell);
@@ -2047,6 +2090,13 @@ pub(crate) fn sync_phase2c_world(
                 }
             }
         });
+    }
+
+    if let (Some(phys), Some(data)) = (layout_physics.as_deref_mut(), play.as_deref()) {
+        let ctx = crate::phys::LoadCtx { d: &data.0, sim: &sim, data: layout_data.as_deref() };
+        for id in resized {
+            phys.editor_repose(&ctx, id, true);
+        }
     }
 
     // 4. Play any queued `say-line` voice clips + compute PCM amplitude envelope for `lips.rs`.
@@ -2556,6 +2606,17 @@ mod tests {
             InstanceGeneration(generation),
             TierKind::Gameplay,
         )
+    }
+
+    #[test]
+    fn layout_pose_decodes_the_exported_tuple_and_rejects_missing_scale() {
+        let bridge = Phase2cBridge::default();
+        let (id, pose) = bridge.decode_layout_pose(b"[42,7,[1,-2,3],[0,0,0.5],1.25]").unwrap();
+        assert_eq!((id, pose.base, pose.cell), (42, 7, None));
+        assert_eq!(pose.position, [1.0, -2.0, 3.0]);
+        assert_eq!(pose.rotation, [0.0, 0.0, 0.5]);
+        assert_eq!(pose.scale, 1.25);
+        assert!(bridge.decode_layout_pose(b"[42,7,[1,-2,3],[0,0,0.5]]").is_none());
     }
 
     #[test]
