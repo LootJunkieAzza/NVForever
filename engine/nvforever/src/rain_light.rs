@@ -350,7 +350,7 @@ fn choose_lights(
     cams: Query<CamParts, With<FlyCam>>,
     lamps: Query<LampParts, AnyLight>,
     mut table: ResMut<RainLightTable>,
-    mut told: Local<Option<usize>>,
+    mut told: Local<Option<(usize, usize)>>,
 ) {
     let Ok((cam_at, fog, cam_layers, streaks, impacts)) = cams.single() else {
         table.clear();
@@ -393,12 +393,12 @@ fn choose_lights(
     tell(&mut told, table.count(), near.len());
 }
 
-/// The opt-in log line when the number of lights chosen changes.
-fn tell(told: &mut Option<usize>, chosen: usize, reach: usize) {
-    if !*LOG || *told == Some(chosen) {
+/// The opt-in log line when the number of lights chosen, or in reach, changes.
+fn tell(told: &mut Option<(usize, usize)>, chosen: usize, reach: usize) {
+    if !*LOG || *told == Some((chosen, reach)) {
         return;
     }
-    *told = Some(chosen);
+    *told = Some((chosen, reach));
     info!("rain light: {chosen} lights chosen of {reach} in reach");
 }
 

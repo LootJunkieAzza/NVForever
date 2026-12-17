@@ -474,7 +474,11 @@ fn integrate(
     let next = gear.published(shown, aid);
     out.set_if_neq(next);
     let tenths = next.wet.to_array().map(|v| (v * 10.0).round() as i32);
-    if track.told != Some((shown, tenths)) {
+    // Dry from the start: nothing to tell.
+    if track.told.is_none() && tenths == [0; 4] {
+        track.told = Some((shown, tenths));
+    }
+    if track.told.is_some_and(|t| t.1 != tenths || (t.0 != shown && tenths != [0; 4])) {
         info!(
             "gear wet: weapon {} film {:.2} drops {:.2}, Pip-Boy film {:.2} drops {:.2} ({} kept, rain reaching {rain:.2}{})",
             shown.map_or("none".to_string(), |f| format!("{f:08X}")),
