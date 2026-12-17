@@ -58,7 +58,7 @@ pub const DOME_ON: f32 = 4.0;
 /// Whether medium_resolve.wesl adds the glow after the history (the resolve uniform carries
 /// [`CloudFlash::resolve`]). While it does not, the archetype march keeps its own flash
 /// ([`lit_after_history`]); a test holds this and the shader together.
-pub const RESOLVE_WIRED: bool = false;
+pub const RESOLVE_WIRED: bool = true;
 
 /// Set when the plugin is built: no flash moves out of the march without it.
 static READY: AtomicBool = AtomicBool::new(false);

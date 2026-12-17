@@ -17,6 +17,7 @@ import bevy_pbr::{
 };
 import nvf_assets::tone_input::to_tonemap_input;
 import nvf_assets::tone_input::is_tone_clipped;
+import nvforever::cloud_flash::nvf_cloud_flash_dome;
 
 // sky.rs SkyLight: daylight on the sky's colours, and the sun.
 struct SkyLight {
@@ -391,6 +392,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var c = pbr_input.material.base_color;
     let base_rgb = c.rgb;
     if sky.params.z > 0.5 {
+        // A lightning flash on the cloud layers is strongest about its place (cloud_flash.rs); the
+        // dome and a sky with no placed flash take it flat.
+        var flash_glow = sky.glow.rgb;
+        if sky.params.w > 0.5 && sky.params.w < 1.5 {
+            flash_glow *= nvf_cloud_flash_dome(normalize(in.world_position.xyz - view.world_position.xyz), sky.preset.zw);
+        }
         if sky.params.w > 0.5 && sky.params.w < 1.5 && (sky.preset.x != 1.0 || sky.preset.y != 1.0) {
             // The cloud layers (daylight on, glare only) follow a visual preset's sky brightness
             // and saturation as the dome does (sky.rs apply_sky_color_preset), before the
@@ -398,9 +405,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let lit = c.rgb * sky.params.x;
             let luma = dot(lit, vec3<f32>(0.2126, 0.7152, 0.0722));
             let graded = max(vec3<f32>(luma) + (lit - vec3<f32>(luma)) * sky.preset.y, vec3<f32>(0.0)) * sky.preset.x;
-            c = vec4(graded + sky.glow.rgb, c.a);
+            c = vec4(graded + flash_glow, c.a);
         } else {
-            c = vec4(c.rgb * sky.params.x + sky.glow.rgb, c.a);
+            c = vec4(c.rgb * sky.params.x + flash_glow, c.a);
         }
     }
     let dir = normalize(in.world_position.xyz - view.world_position.xyz);
