@@ -733,9 +733,17 @@ impl Plugin for GrassPlugin {
             .init_resource::<GrassPath>()
             .init_resource::<GrassBuffers>()
             .add_systems(Startup, choose_path)
-            .add_systems(Update, (wind.after(crate::wind_field::advance_wind), cull.after(crate::world::stream)))
+            .add_systems(Update, wind.after(crate::wind_field::advance_wind))
             // Before the fades are applied, so the new meshes get their cell's range.
-            .add_systems(Update, grow_owed.after(crate::world::stream).before(crate::fade::fade_cells).before(cull))
+            .add_systems(Update, grow_owed.after(crate::world::stream).before(crate::fade::fade_cells))
+            // With this frame's camera, as the shaders have it: where it stands and its zoom.
+            .add_systems(
+                PostUpdate,
+                cull.after(bevy::transform::TransformSystems::Propagate)
+                    .after(bevy::camera::CameraUpdateSystems)
+                    .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+                    .before(bevy::asset::AssetEventSystems),
+            )
             // Once the frame's cells are in.
             .add_systems(PostUpdate, upload_instances);
     }
@@ -915,21 +923,30 @@ fn grow_owed(
 fn cull(
     config: Res<GrassConfig>,
     mut cache: ResMut<GrassCache>,
-    camera: Query<(&GlobalTransform, Option<&Projection>, Option<&Camera>), crate::fly::WorldCamera>,
-    mut chunks: Query<(&mut GrassChunk, &mut Visibility, &mut Mesh3d)>,
+    camera: Query<(&GlobalTransform, Option<&Camera>), crate::fly::WorldCamera>,
+    views: Query<(&Camera, &Projection)>,
+    mut chunks: Query<(Entity, &mut GrassChunk, &mut Visibility, &mut Mesh3d)>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut late: Option<ResMut<crate::world::LateMeshes>>,
 ) {
-    let Ok((cam, projection, view)) = camera.single() else { return };
+    let Ok((cam, view)) = camera.single() else { return };
     let eye = bevy_to_game(cam.translation());
     let reach = config.fade_start + config.fade_range;
-    let focal = projection.map_or(THIN_FOCAL, |p| p.get_clip_from_view().y_axis.y);
+    // The longest focal length in use: a 3D scope's lens draws the same meshes zoomed in.
+    let focal = views
+        .iter()
+        .filter(|(c, p)| c.is_active && matches!(p, Projection::Perspective(_)))
+        .map(|(_, p)| p.get_clip_from_view().y_axis.y)
+        .filter(|f| f.is_finite())
+        .reduce(f32::max)
+        .unwrap_or(THIN_FOCAL);
     let pixels = focal * view.and_then(Camera::physical_target_size).map_or(1080.0, |s| s.y as f32) / 2.0;
-    // A little more zoom than the shader's: the view may still widen this frame.
+    // A little more zoom than the shader's, for rounding.
     let (thin, zoom) = (thinning(config.fade_start, lod_on()), thin_zoom(focal) * 1.02);
     let (mut plants, mut near, mut drawn) = (0, 0, Drawn::default());
     {
         let GrassCache { models, instanced, .. } = cache.bypass_change_detection();
-        for (mut c, mut v, mut mesh) in &mut chunks {
+        for (entity, mut c, mut v, mut mesh) in &mut chunks {
             let from = (eye.distance(c.centre) - c.radius).max(0.0);
             let show = config.enabled && from <= reach;
             plants += c.plants as usize;
@@ -949,6 +966,11 @@ fn cull(
             if (level, bucket) != (b.level, b.drawn) {
                 let Some(gpu) = instanced.get_mut(&(b.kind, b.shape)) else { continue };
                 mesh.0 = gpu.bucket(level, bucket, shape, &mut meshes);
+                // A mesh made just now may miss the frame's upload limit, and Bevy would then not
+                // draw the chunk again until something else changed it.
+                if let Some(late) = late.as_deref_mut() {
+                    late.replaced(entity);
+                }
                 c.block = Some(Block { level, drawn: bucket, ..b });
             }
         }

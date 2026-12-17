@@ -21,8 +21,8 @@ struct Rain {
     // xyz: the camera's place in the world; w: the distance beyond which the depth is the
     // sky dome's.
     origin: vec4<f32>,
-    // xy: the main pass's origin in the target (pixels; its size is the depth's); zw: the
-    // camera's viewport size (pixels, for the log and the CPU side only).
+    // xy: the main pass's origin in the target (pixels); zw: its size (the render size under an
+    // upscaler, smaller than the depth texture).
     viewport: vec4<f32>,
     // x: intensity 0..1; yz: the slant (world x, z units across per unit of fall); w: the
     // cloud base's height.
@@ -50,12 +50,11 @@ struct Rain {
     cells: vec4<f32>,
 }
 
-@group(0) @binding(0) var picture: texture_2d<f32>;
-@group(0) @binding(1) var<uniform> rain: Rain;
-@if(MULTISAMPLED) @group(0) @binding(2) var depth: texture_depth_multisampled_2d;
-@if(!MULTISAMPLED) @group(0) @binding(2) var depth: texture_depth_2d;
-@group(0) @binding(3) var cloud_image: texture_2d<f32>;
-@group(0) @binding(4) var cloud_sampler: sampler;
+@group(0) @binding(0) var<uniform> rain: Rain;
+@if(MULTISAMPLED) @group(0) @binding(1) var depth: texture_depth_multisampled_2d;
+@if(!MULTISAMPLED) @group(0) @binding(1) var depth: texture_depth_2d;
+@group(0) @binding(2) var cloud_image: texture_2d<f32>;
+@group(0) @binding(3) var cloud_sampler: sampler;
 
 // Steps along the ray (rain_haze.rs STEPS).
 const STEPS: u32 = 8u;
@@ -153,16 +152,12 @@ fn rain_from_space(c: vec3<f32>) -> vec3<f32> {
 @fragment
 fn rain_haze(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let pixel = vec2<i32>(floor(in.position.xy));
-    let src = textureLoad(picture, pixel, 0);
     let cover_view = rain.cells.z > 0.5 && rain.cells.z < 1.5;
     let only_view = rain.cells.z > 1.5;
-    var nothing = src;
-    if cover_view || only_view {
-        nothing = vec4<f32>(0.0, 0.0, 0.0, src.a);
-    }
+    // Premultiplied: clear, or black in the debug views.
+    let nothing = vec4<f32>(0.0, 0.0, 0.0, select(0.0, 1.0, cover_view || only_view));
     // The pixel's view ray through the main pass's rectangle, in the world.
-    let size = max(vec2<f32>(textureDimensions(depth)), vec2<f32>(1.0));
-    let uv = (in.position.xy - rain.viewport.xy) / size;
+    let uv = (in.position.xy - rain.viewport.xy) / rain.viewport.zw;
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     let view_ray = vec3<f32>(ndc.x / rain.view_x.w, ndc.y / rain.view_y.w, -1.0);
     let ray_len = length(view_ray);
@@ -223,7 +218,7 @@ fn rain_haze(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
     var alpha = 1.0 - trans;
     if cover_view {
-        return vec4<f32>(cover_sum / f32(STEPS), alpha, src.a);
+        return vec4<f32>(cover_sum / f32(STEPS), alpha, 1.0);
     }
     if alpha <= 1.0e-4 {
         return nothing;
@@ -237,9 +232,8 @@ fn rain_haze(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         alpha = cap;
     }
     let lit = rain.flash.rgb * flash_weight;
-    if only_view {
-        return vec4<f32>(rain_from_space(gathered) + lit, src.a);
-    }
-    let result = rain_from_space(rain_to_space(src.rgb) * (1.0 - alpha) + gathered) + lit;
-    return vec4<f32>(result, src.a);
+    // The haze's own colour, then over the picture by its opacity. The blend itself is of linear
+    // light, so where the picture is the haze's colour already (the fogged horizon) nothing changes.
+    let colour = rain_from_space(gathered / max(alpha, 1.0e-4));
+    return vec4<f32>(colour * alpha + lit, select(alpha, 1.0, only_view));
 }

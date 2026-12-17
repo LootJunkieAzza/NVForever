@@ -95,8 +95,9 @@ path.
 - **Which weathers**: those whose own precipitation falls now and that are marked Rainy or Snow
   (flag or class); the Rainy flag alone is enough (Honest Hearts draws its rain by script). A
   dry overcast never rains; a model of unknown kind (ash, dust) gets its authored effect only.
-- **In the distance** (`rain_haze.rs`): a pass before the post effects walks the view ray below
-  the cloud base and gathers haze where the cover above is dense. The cover is Cloud shadows'
+- **In the distance** (`rain_haze.rs`): one full-screen draw walks the view ray below
+  the cloud base and gathers haze where the cover above is dense. It is drawn over the sky and
+  the land and under every other blended thing, so the drops close by keep their contrast. The cover is Cloud shadows'
   own image when there is one, read straight down (Bauer 19: rain fog from the cloud map's
   density, joined to the cloud by height), never along the sun: at sunset a cloud's shadow lies
   far from the rain. Without an image, storm cells of the gust noise move with the clouds' own

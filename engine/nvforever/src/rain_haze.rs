@@ -3,16 +3,18 @@
 //! not a fact about the original game, and never used to explain a difference from it [design].
 //!
 //! While rain or snow falls, the drops about the camera (weather_fx.rs, the weather's
-//! precipitation model) stop a few thousand units out. Beyond them this pass draws the rest:
+//! precipitation model) stop a few thousand units out. Beyond them this draws the rest:
 //! grey shafts of falling rain under the clouds, thick where the cover above is dense, thin in
 //! the gaps, drifting with the clouds and leaning with the wind.
 //!
-//! - **Where in the frame** [design]: one full-screen pass on the main camera (only the
-//!   camera that carries [`RainHaze`]: not the water mirror, the scope or the map), in the HDR
-//!   picture after the main pass and the volumetric medium's composite, before the temporal
-//!   resolve, the upscalers and tonemapping (`Core3dSystems::EarlyPostProcess`). It does not
-//!   need the volumetric medium. It reads the picture and the depth prepass; under an upscaler
-//!   it draws the main pass's rectangle only.
+//! - **Where in the frame** [design]: one full-screen draw in the main pass of the main camera
+//!   (only the camera that carries [`RainHaze`]: not the water mirror, the scope or the map),
+//!   among the blended draws: after the sky's parts and the terrain's texture layers, before
+//!   every other ([`SORT_BIAS`]). So it lies over the clouds and the far land, and under the
+//!   drops about the camera, smoke and glass, which keep their contrast. FSR draws that band
+//!   into its opaque reference (fsr.rs `reference_sky_and_terrain_layers`), so the haze does not
+//!   count as translucent there. It blends over the picture (premultiplied) and reads only the
+//!   depth prepass; it does not need the volumetric medium, whose composite comes after.
 //! - **The walk** (rain_haze.wesl): the view ray from the camera to what the pixel shows (or
 //!   [`FAR_LIMIT`] for the sky), the part of it below the cloud base, from [`NEAR_START`] on,
 //!   in [`STEPS`] steps spaced evenly in log distance and shifted per pixel by interleaved
@@ -35,14 +37,14 @@
 //!   at the ray's end ([`capped`]): far rain stays inside the weather's own visibility.
 //! - **The colour**: the camera's fog colour (`DistanceFog`, as `sky.rs` sets it for either
 //!   lighting mode), darker under dense cover ([`DARKEN`]), going back to the fog colour with
-//!   distance by the game's fog share (the fog the world shaders drew is not drawn twice), in
-//!   display values where the game's fog blends in them. A lightning flash (`SkyState::flash`)
+//!   distance by the game's fog share (the fog the world shaders drew is not drawn twice), mixed
+//!   along the ray in display values where the game's fog blends in them. A lightning flash (`SkyState::flash`)
 //!   lights it by the local density ([`FLASH_GAIN`]).
 //! - **The cloud base**: the Cloud shadows image's plane when it exists; otherwise
 //!   [`PLANE_ABOVE_GROUND`] above the camera's height eased over [`GROUND_EASE_SECS`] (cheap: no
 //!   terrain read; a camera on a hill lifts the base with it, slowly).
 //! - **Off**: indoors, under water, with the row off (the component is taken off the camera),
-//!   while nothing falls; the pass returns before any GPU work then.
+//!   while nothing falls; no draw is queued then.
 //!
 //! Test aid `NVF_RAIN_HAZE`: `0` off, `cover` the cover in false colour (red the image's,
 //! green the cells', blue the haze's opacity), `only` the haze alone on black.
@@ -52,26 +54,30 @@ use crate::fly::FlyCam;
 use crate::sky::SkyState;
 use crate::weather_fx::Role;
 use bevy::camera::MainPassResolutionOverride;
+use bevy::core_pipeline::core_3d::{Transparent3d, TransparentSortingInfo3d, CORE_3D_DEPTH_FORMAT};
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
-use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
+use bevy::core_pipeline::FullscreenShader;
+use bevy::ecs::query::ROQueryItem;
+use bevy::ecs::system::SystemParamItem;
 use bevy::math::DVec2;
 use bevy::pbr::DistanceFog;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::camera::TemporalJitter;
-use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin};
 use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_phase::{AddRenderCommand, DrawFunctions, PhaseItemExtraIndex, RenderCommand, RenderCommandResult, SetItemPipeline, TrackedRenderPass, ViewSortedRenderPhases};
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer};
 use bevy::render::render_resource::{
-    AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d,
-    FilterMode, FragmentState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler,
-    SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, TextureDataOrder, TextureDescriptor, TextureDimension, TextureFormat,
+    AddressMode, BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendState, CachedRenderPipelineId, ColorTargetState,
+    ColorWrites, CompareFunction, DepthBiasState, DepthStencilState, Extent3d, FilterMode, FragmentState, PipelineCache, RenderPipelineDescriptor, Sampler,
+    SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, StencilState, TextureDataOrder, TextureDescriptor, TextureDimension, TextureFormat,
     TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
 };
-use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
+use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::sync_world::MainEntity;
 use bevy::render::texture::GpuImage;
-use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::view::ExtractedView;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
 use fnv_world::sky::Weather;
 use nvf_play::codemod_p2a::fnv_codemod::phase2a::PrecipitationKind;
@@ -122,6 +128,9 @@ pub const NOISE_PERIOD: f64 = 262_144.0;
 /// Without a Cloud shadows image, the camera's height the base stands on is eased over this
 /// many seconds [design].
 pub const GROUND_EASE_SECS: f32 = 30.0;
+/// The draw's place among the blended draws: in the `sort_first` band, after the terrain's
+/// layers (at `SORT_FIRST_BIAS` and their distance below it) and before every other.
+const SORT_BIAS: f32 = nvf_assets::nif_material::SORT_FIRST_BIAS * 0.6;
 /// WTHR DATA classification bits [documented: xEdit; fnv_world::sky::Weather].
 const RAINY: u8 = 4;
 const SNOW: u8 = 8;
@@ -327,7 +336,8 @@ pub struct RainHaze {
     pub view_z: Vec4,
     /// xyz: the camera's place; w: the distance beyond which the depth is the sky dome's.
     pub origin: Vec4,
-    /// xy: the main pass's origin in the target (pixels); zw: the viewport's size.
+    /// xy: the main pass's origin in the target (pixels); zw: its size, the render size under an
+    /// upscaler ([`fit_view`]).
     pub viewport: Vec4,
     /// x: intensity; yz: the slant; w: the cloud base's height.
     pub fall: Vec4,
@@ -350,7 +360,7 @@ pub struct RainHaze {
 }
 
 impl RainHaze {
-    /// Whether the pass has anything to draw.
+    /// Whether there is anything to draw.
     pub fn draws(&self) -> bool {
         self.fall.x > 0.0 || self.cells.z > 0.5
     }
@@ -366,12 +376,16 @@ impl Plugin for RainHazePlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<RainCloud>()
+            .add_render_command::<Transparent3d, DrawRain>()
             .add_systems(ExtractSchedule, extract_cloud)
             .add_systems(RenderStartup, init_pipelines)
-            .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
             .add_systems(
-                Core3d,
-                rain_pass.after(Core3dSystems::MainPass).after(crate::medium_air_compose::air_compose_pass).before(Core3dSystems::EarlyPostProcess),
+                Render,
+                (
+                    fit_view.in_set(RenderSystems::PrepareViews).after(crate::upscaler::prep::prepare),
+                    queue_rain.in_set(RenderSystems::Queue),
+                    prepare_bind_groups.in_set(RenderSystems::PrepareBindGroups),
+                ),
             );
     }
 }
@@ -398,10 +412,10 @@ fn follow_weather(
     (sky, wind, visibility, submerged): (Option<Res<SkyState>>, Option<Res<crate::wind_field::WindState>>, Option<Res<crate::sun_visibility::SunVisibility>>, Option<Res<crate::underwater::CameraSubmerged>>),
     frame: Option<Res<bevy::diagnostic::FrameCount>>,
     time: Res<Time<Virtual>>,
-    mut cams: Query<(&GlobalTransform, &Projection, &Camera, Option<&DistanceFog>, Has<TemporalJitter>, &mut RainHaze), With<FlyCam>>,
+    mut cams: Query<(&GlobalTransform, &Projection, Option<&DistanceFog>, &mut RainHaze), With<FlyCam>>,
     mut state: Local<Follow>,
 ) {
-    let (Some(sky), Ok((gt, proj, camera, fog, jittered, mut rain))) = (sky, cams.single_mut()) else {
+    let (Some(sky), Ok((gt, proj, fog, mut rain))) = (sky, cams.single_mut()) else {
         state.told = None;
         return;
     };
@@ -465,9 +479,7 @@ fn follow_weather(
     let px = py / p.aspect_ratio.max(1e-3);
     let (air_fog, colour, display) = crate::medium_air_grid::camera_air_fog(fog);
     let flash = Vec3::from_array(sky.flash) * FLASH_GAIN;
-    let turn = if jittered { frame.map_or(0, |f| f.0 % 64) as f32 } else { -1.0 };
-    let origin = camera.physical_viewport_rect().map_or(Vec2::ZERO, |r| r.min.as_vec2());
-    let size = camera.physical_viewport_size().map_or(Vec2::ONE, |v| v.as_vec2());
+    let turn = frame.map_or(0, |f| f.0 % 64) as f32;
     // The aid's views outdoors only (where nothing falls they show the cover alone).
     let view = match *AID {
         Aid::Cover if matches!(off, "" | "nothing falls") => 1.0,
@@ -480,7 +492,8 @@ fn follow_weather(
         view_y: (rotation * Vec3::Y).extend(py),
         view_z: (rotation * Vec3::Z).extend(p.near),
         origin: cam.extend(crate::sky::SKY_DEPTH_FROM),
-        viewport: Vec4::new(origin.x, origin.y, size.x, size.y),
+        // The render world's ([`fit_view`]).
+        viewport: Vec4::new(0.0, 0.0, 1.0, 1.0),
         fall: Vec4::new(intensity, s.x, s.y, base),
         shape: Vec4::new(NEAR_START, NEAR_FULL, BASE_FADE, FAR_LIMIT),
         air: Vec4::new(extinction(air_fog.far), MOST, FLOOR, DARKEN),
@@ -504,6 +517,19 @@ fn extract_cloud(mut cloud: ResMut<RainCloud>, visibility: Extract<Option<Res<cr
     }
 }
 
+/// The main pass's rectangle into the uniform before it is written (`PrepareResources`): the
+/// render size under an upscaler, which only the render world knows. And the dither turns only
+/// while a temporal resolve averages it, so while the camera is really jittered: a plain
+/// render scale keeps a [`TemporalJitter`] of zero.
+fn fit_view(mut views: Query<(&mut RainHaze, &ExtractedView, Option<&TemporalJitter>, Option<&MainPassResolutionOverride>)>) {
+    for (mut rain, view, jitter, resolution) in &mut views {
+        rain.viewport = view.main_pass_viewport(resolution).as_vec4().max(Vec4::new(0.0, 0.0, 1.0, 1.0));
+        if jitter.is_none_or(|j| j.offset == Vec2::ZERO) {
+            rain.flash.w = -1.0;
+        }
+    }
+}
+
 #[derive(Resource)]
 pub(crate) struct RainPipelines {
     /// The layouts with a single-sampled and a multisampled depth.
@@ -512,31 +538,26 @@ pub(crate) struct RainPipelines {
     /// A clear 1 x 1 cloud image, bound while the real one is not on the GPU.
     clear: TextureView,
     base: RenderPipelineDescriptor,
-    ids: HashMap<(TextureFormat, bool), CachedRenderPipelineId>,
+    /// By the target's format and its samples.
+    ids: HashMap<(TextureFormat, u32), CachedRenderPipelineId>,
 }
 
+/// The draw's bindings for a view this frame; absent while it draws nothing.
 #[derive(Component)]
-pub(crate) struct RainView {
-    pipeline: CachedRenderPipelineId,
-    multi: bool,
-    format: TextureFormat,
+pub(crate) struct RainBind {
+    group: BindGroup,
+    image: bool,
 }
 
 fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, queue: Res<RenderQueue>, assets: Res<AssetServer>, fullscreen: Res<FullscreenShader>) {
-    // rain_haze.wesl's bindings 0-4, in order: picture, uniform, depth, cloud image, its sampler.
+    // rain_haze.wesl's bindings 0-3, in order: uniform, depth, cloud image, its sampler.
     let layout = |multi: bool| {
         let depth = if multi { texture_depth_2d_multisampled() } else { texture_depth_2d() };
         BindGroupLayoutDescriptor::new(
             "rain_haze_layout",
             &BindGroupLayoutEntries::sequential(
                 ShaderStages::FRAGMENT,
-                (
-                    texture_2d(TextureSampleType::Float { filterable: true }),
-                    uniform_buffer::<RainHaze>(true),
-                    depth,
-                    texture_2d(TextureSampleType::Float { filterable: true }),
-                    sampler(SamplerBindingType::Filtering),
-                ),
+                (uniform_buffer::<RainHaze>(true), depth, texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering)),
             ),
         )
     };
@@ -571,32 +592,62 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, queue: Res<
         layout: vec![layouts[0].clone()],
         vertex: fullscreen.to_vertex_state(),
         fragment: Some(FragmentState { shader: assets.load("embedded://nvforever/rain_haze.wesl"), entry_point: Some("rain_haze".into()), ..default() }),
+        // The main pass's depth is attached; the draw neither tests nor writes it.
+        depth_stencil: Some(DepthStencilState {
+            format: CORE_3D_DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(CompareFunction::Always),
+            stencil: StencilState::default(),
+            bias: DepthBiasState::default(),
+        }),
         ..default()
     };
     commands.insert_resource(RainPipelines { layouts, cloud_sampler, clear, base, ids: HashMap::default() });
 }
 
-fn prepare(mut commands: Commands, cache: Res<PipelineCache>, mut pipelines: ResMut<RainPipelines>, views: Query<(Entity, &ExtractedView, &Msaa), With<RainHaze>>) {
-    for (entity, view, msaa) in &views {
-        let multi = msaa.samples() > 1;
-        let format = view.target_format;
-        let pipeline = match pipelines.ids.get(&(format, multi)) {
+/// One draw for each view it rains in; none otherwise (nothing falls, indoors, under water, the
+/// aid off).
+fn queue_rain(
+    draws: Res<DrawFunctions<Transparent3d>>,
+    cache: Res<PipelineCache>,
+    mut pipelines: ResMut<RainPipelines>,
+    mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
+    views: Query<(Entity, &MainEntity, &ExtractedView, &Msaa, &RainHaze), With<ViewPrepassTextures>>,
+) {
+    for (entity, main, view, msaa, rain) in &views {
+        if !rain.draws() {
+            continue;
+        }
+        let Some(phase) = phases.get_mut(&view.retained_view_entity) else { continue };
+        let (format, samples) = (view.target_format, msaa.samples());
+        let pipeline = match pipelines.ids.get(&(format, samples)) {
             Some(id) => *id,
             None => {
                 let mut d = pipelines.base.clone();
-                d.layout = vec![pipelines.layouts[multi as usize].clone()];
+                d.layout = vec![pipelines.layouts[usize::from(samples > 1)].clone()];
+                d.multisample.count = samples;
                 if let Some(f) = d.fragment.as_mut() {
-                    f.targets = vec![Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })];
-                    if multi {
+                    f.targets = vec![Some(ColorTargetState { format, blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: ColorWrites::ALL })];
+                    if samples > 1 {
                         f.shader_defs.push("MULTISAMPLED".into());
                     }
                 }
                 let id = cache.queue_render_pipeline(d);
-                pipelines.ids.insert((format, multi), id);
+                pipelines.ids.insert((format, samples), id);
                 id
             }
         };
-        commands.entity(entity).insert(RainView { pipeline, multi, format });
+        phase.add_transient(Transparent3d {
+            // At the camera, so its sort key is the bias alone.
+            sorting_info: TransparentSortingInfo3d::Sorted { mesh_center: view.world_from_view.translation(), depth_bias: SORT_BIAS },
+            distance: SORT_BIAS,
+            pipeline,
+            entity: (entity, *main),
+            draw_function: draws.read().id::<DrawRain>(),
+            batch_range: 0..1,
+            extra_index: PhaseItemExtraIndex::None,
+            indexed: false,
+        });
     }
 }
 
@@ -605,60 +656,58 @@ fn cloud_format_ok(format: TextureFormat) -> bool {
     matches!(format.sample_type(None, None), Some(TextureSampleType::Float { filterable: true }))
 }
 
-/// The haze over the picture, in the main pass's rectangle.
-#[allow(clippy::type_complexity)]
-pub(crate) fn rain_pass(
-    view: ViewQuery<(&ViewTarget, &DynamicUniformIndex<RainHaze>, &RainHaze, &RainView, &ViewPrepassTextures, &ExtractedView, Option<&MainPassResolutionOverride>)>,
+fn prepare_bind_groups(
+    mut commands: Commands,
     (pipelines, cloud, images): (Res<RainPipelines>, Res<RainCloud>, Res<RenderAssets<GpuImage>>),
-    cache: Res<PipelineCache>,
-    uniforms: Res<ComponentUniforms<RainHaze>>,
-    device: Res<RenderDevice>,
-    mut ctx: RenderContext,
+    (cache, device, uniforms): (Res<PipelineCache>, Res<RenderDevice>, Res<ComponentUniforms<RainHaze>>),
+    views: Query<(Entity, &RainHaze, &Msaa, &ViewPrepassTextures, Has<RainBind>)>,
 ) {
-    let (target, index, rain, rv, prepass, extracted, resolution) = view.into_inner();
-    // Nothing falls (or indoors, under water, the aid off): no GPU work.
-    if !rain.draws() {
-        return;
-    }
-    if crate::ssao::depth_multisampled(prepass) != Some(rv.multi) || !crate::ssao::format_matches(target, rv.format) {
-        return;
-    }
-    let Some(depth) = prepass.depth_only_view() else { return };
-    let Some(pipeline) = cache.get_render_pipeline(rv.pipeline) else { return };
-    let Some(binding) = uniforms.uniforms().binding() else { return };
-    let image = cloud.0.and_then(|id| images.get(id)).filter(|g| cloud_format_ok(g.texture_descriptor.format));
-    let cloud_view = image.map_or(&pipelines.clear, |g| &g.texture_view);
-    let diagnostics = ctx.diagnostic_recorder();
-    let diagnostics = diagnostics.as_deref();
-    let span = diagnostics.time_span(ctx.command_encoder(), "nvf_rain_haze");
-    let post = target.post_process_write();
-    let layout = cache.get_bind_group_layout(&pipelines.layouts[rv.multi as usize]);
-    let bind_group = device.create_bind_group("rain_haze_bind_group", &layout, &BindGroupEntries::sequential((post.source, binding, depth, cloud_view, &pipelines.cloud_sampler)));
-    let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
-        label: Some("rain_haze_pass"),
-        color_attachments: &[Some(RenderPassColorAttachment { view: post.destination, depth_slice: None, resolve_target: None, ops: Operations::default() })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-    // Under an upscaler only the main pass's rectangle holds the frame.
-    if let Some(r) = resolution {
-        let origin = extracted.viewport.xy();
-        pass.set_viewport(origin.x as f32, origin.y as f32, r.0.x as f32, r.0.y as f32, 0.0, 1.0);
-    }
-    pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, &bind_group, &[index.index()]);
-    pass.draw(0..3, 0..1);
-    drop(pass);
-    span.end(ctx.command_encoder());
-    if !DRAWN.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        let size = resolution.map_or(extracted.viewport.zw(), |r| r.0);
-        info!("distant rain: pass drawn ({}x{}, multisampled depth {}, cloud image {})", size.x, size.y, if rv.multi { "yes" } else { "no" }, if image.is_some() { "yes" } else { "no" });
+    for (entity, rain, msaa, prepass, bound) in &views {
+        let multi = msaa.samples() > 1;
+        // In the frame the multisampling switches, the depth and the view can disagree.
+        let depth = prepass.depth_only_view().filter(|_| rain.draws() && crate::ssao::depth_multisampled(prepass) == Some(multi));
+        let (Some(depth), Some(uniform)) = (depth, uniforms.uniforms().binding()) else {
+            if bound {
+                commands.entity(entity).remove::<RainBind>();
+            }
+            continue;
+        };
+        let image = cloud.0.and_then(|id| images.get(id)).filter(|g| cloud_format_ok(g.texture_descriptor.format));
+        let cloud_view = image.map_or(&pipelines.clear, |g| &g.texture_view);
+        let layout = cache.get_bind_group_layout(&pipelines.layouts[usize::from(multi)]);
+        let group = device.create_bind_group("rain_haze_bind_group", &layout, &BindGroupEntries::sequential((uniform, depth, cloud_view, &pipelines.cloud_sampler)));
+        commands.entity(entity).insert(RainBind { group, image: image.is_some() });
     }
 }
 
-/// The pass has drawn once in this run (its one-time log line).
+type DrawRain = (SetItemPipeline, DrawRainTriangle);
+
+/// The haze over the main pass's rectangle.
+struct DrawRainTriangle;
+
+impl RenderCommand<Transparent3d> for DrawRainTriangle {
+    type Param = ();
+    type ViewQuery = (Option<&'static RainBind>, Option<&'static DynamicUniformIndex<RainHaze>>, Option<&'static RainHaze>);
+    type ItemQuery = ();
+
+    fn render<'w>(
+        _: &Transparent3d,
+        (bind, index, rain): ROQueryItem<'w, '_, Self::ViewQuery>,
+        _: Option<ROQueryItem<'w, '_, Self::ItemQuery>>,
+        _: SystemParamItem<'w, '_, Self::Param>,
+        pass: &mut TrackedRenderPass<'w>,
+    ) -> RenderCommandResult {
+        let (Some(bind), Some(index), Some(rain)) = (bind, index, rain) else { return RenderCommandResult::Skip };
+        pass.set_bind_group(0, &bind.group, &[index.index()]);
+        pass.draw(0..3, 0..1);
+        if !DRAWN.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            info!("distant rain: drawn ({}x{}, cloud image {})", rain.viewport.z, rain.viewport.w, if bind.image { "yes" } else { "no" });
+        }
+        RenderCommandResult::Success
+    }
+}
+
+/// It has drawn once in this run (its one-time log line).
 static DRAWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(test)]
@@ -799,6 +848,17 @@ mod tests {
         assert!(extinction(1.0e9) < extinction(30_000.0) && extinction(0.0) == DENSE_TAU / FOG_REACH.0);
     }
 
+    /// Drawn after the sky and the terrain's layers, before every other blended draw, and in the
+    /// bands FSR takes as opaque.
+    #[test]
+    fn the_haze_sorts_over_the_sky_and_under_the_drops() {
+        use nvf_assets::nif_material::{sort_first, sorts_first};
+        assert!(sorts_first(SORT_BIAS));
+        assert!(!crate::sky::sorts_with_sky(SORT_BIAS) && SORT_BIAS > crate::sky::SKY_SORT_BIAS);
+        assert!(SORT_BIAS > sort_first(100.0), "a layer at the camera's feet");
+        assert!(SORT_BIAS < -FAR_LIMIT * 2.0, "a drop or smoke at any distance comes after");
+    }
+
     #[test]
     fn the_test_aid_reads() {
         assert_eq!(parse_aid(None), Aid::None);
@@ -827,12 +887,11 @@ mod tests {
         assert!(include_str!("wind_field.wesl").contains(&format!("const NVF_WIND_PERIOD: f32 = {NOISE_PERIOD:.1};")));
         assert_eq!(NOISE_PERIOD % f64::from(CELL_LARGE), 0.0);
         assert_eq!(NOISE_PERIOD % f64::from(CELL_SMALL), 0.0);
-        assert!(source.contains("@group(0) @binding(0) var picture: texture_2d<f32>;"));
-        assert!(source.contains("@group(0) @binding(1) var<uniform> rain: Rain;"));
-        assert!(source.contains("@if(MULTISAMPLED) @group(0) @binding(2) var depth: texture_depth_multisampled_2d;"));
-        assert!(source.contains("@if(!MULTISAMPLED) @group(0) @binding(2) var depth: texture_depth_2d;"));
-        assert!(source.contains("@group(0) @binding(3) var cloud_image: texture_2d<f32>;"));
-        assert!(source.contains("@group(0) @binding(4) var cloud_sampler: sampler;"));
+        assert!(source.contains("@group(0) @binding(0) var<uniform> rain: Rain;"));
+        assert!(source.contains("@if(MULTISAMPLED) @group(0) @binding(1) var depth: texture_depth_multisampled_2d;"));
+        assert!(source.contains("@if(!MULTISAMPLED) @group(0) @binding(1) var depth: texture_depth_2d;"));
+        assert!(source.contains("@group(0) @binding(2) var cloud_image: texture_2d<f32>;"));
+        assert!(source.contains("@group(0) @binding(3) var cloud_sampler: sampler;"));
         assert!(source.contains("fn rain_haze(in: FullscreenVertexOutput)"), "the entry point the pipeline names");
     }
 
@@ -852,7 +911,7 @@ mod tests {
             let module = wgpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("multi={multi}: {}", e.emit_to_string(&source)));
             assert!(module.entry_points.iter().any(|e| e.name == "rain_haze"), "multi={multi}");
             let bound: std::collections::BTreeSet<_> = module.global_variables.iter().filter_map(|(_, v)| v.binding.as_ref().map(|b| (b.group, b.binding))).collect();
-            assert_eq!(bound, [(0, 0), (0, 1), (0, 2), (0, 3), (0, 4)].into(), "multi={multi}");
+            assert_eq!(bound, [(0, 0), (0, 1), (0, 2), (0, 3)].into(), "multi={multi}");
         }
     }
 }
