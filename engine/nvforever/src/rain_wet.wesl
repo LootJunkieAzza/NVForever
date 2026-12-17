@@ -20,7 +20,7 @@
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;
-import nvforever::rain_cover::{nvf_rain_known, nvf_rain_open};
+import nvforever::rain_cover::{nvf_rain_known, nvf_rain_open, nvf_rain_open_coarse};
 
 struct Wet {
     // xyz: the camera's right in the world; w: the projection's x scale.
@@ -265,14 +265,17 @@ fn wet_fresnel(cos_v: f32, rough: f32) -> f32 {
 fn wet_exposure(world: vec3<f32>, n: vec3<f32>) -> f32 {
     let level = smoothstep(0.5, 0.9, n.y);
     let at = world + n * COVER_LIFT_NORMAL + vec3<f32>(0.0, COVER_LIFT_UP * level, 0.0);
+    // Most of the picture lies beyond the grid: no path to follow there.
+    if nvf_rain_known(cover, at) < 0.5 {
+        return UNKNOWN_OPEN;
+    }
     let s = COVER_TAP * level;
     var open = 0.0;
-    open += nvf_rain_open(cover, at + vec3<f32>(s, 0.0, s), wet.air.xy);
-    open += nvf_rain_open(cover, at + vec3<f32>(-s, 0.0, s), wet.air.xy);
-    open += nvf_rain_open(cover, at + vec3<f32>(s, 0.0, -s), wet.air.xy);
-    open += nvf_rain_open(cover, at + vec3<f32>(-s, 0.0, -s), wet.air.xy);
-    let known = clamp(nvf_rain_known(cover, at), 0.0, 1.0);
-    return clamp(open * 0.25, 0.0, 1.0) * mix(UNKNOWN_OPEN, 1.0, known);
+    open += nvf_rain_open_coarse(cover, at + vec3<f32>(s, 0.0, s), wet.air.xy);
+    open += nvf_rain_open_coarse(cover, at + vec3<f32>(-s, 0.0, s), wet.air.xy);
+    open += nvf_rain_open_coarse(cover, at + vec3<f32>(s, 0.0, -s), wet.air.xy);
+    open += nvf_rain_open_coarse(cover, at + vec3<f32>(-s, 0.0, -s), wet.air.xy);
+    return clamp(open * 0.25, 0.0, 1.0);
 }
 
 // How much film a face holds 0..1 by its slope: full facing up, SIDE_WET upright (more turned

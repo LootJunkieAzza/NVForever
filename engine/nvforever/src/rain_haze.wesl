@@ -70,6 +70,9 @@ const STEPS: u32 = 8u;
 // more steps then, shifted by only this share of one.
 const STEPS_STILL: u32 = 16u;
 const DITHER_STILL: f32 = 0.25;
+// The fewest steps for a short ray, and the light through at which the walk ends [design].
+const STEPS_LEAST: u32 = 4u;
+const TRANS_LEAST: f32 = 0.02;
 // The fine streaks show from the camera to FINE_NEAR and are gone by FINE_FAR (game units),
 // before they are too small on the screen for the steps to hold them still (rain_haze.rs).
 const FINE_NEAR: f32 = 6000.0;
@@ -297,7 +300,9 @@ fn rain_haze(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // span it stands for in expectation over the dither.
     let span = log(t1 / t0);
     let still = rain.flash.w < 0.0;
-    let steps = select(STEPS, STEPS_STILL, still);
+    // As many steps as the ray is long in those terms: the ground near by needs few.
+    let most = select(STEPS, STEPS_STILL, still);
+    let steps = clamp(u32(ceil(f32(most) * span / log(max(rain.shape.w / rain.shape.x, 2.0)))), STEPS_LEAST, most);
     let d = rain_dither(in.position.xy);
     let j = select(d, 0.5 + (d - 0.5) * DITHER_STILL, still);
     let fog_d = rain_to_space(rain.fog_colour.rgb);
@@ -332,6 +337,10 @@ fn rain_haze(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         gathered += w * mix(dark, fog_d, rain_fog_share(s));
         flash_weight += w * cover;
         trans *= 1.0 - a;
+        // What lies behind shows no more.
+        if trans < TRANS_LEAST && !cover_view {
+            break;
+        }
     }
     var alpha = 1.0 - trans;
     if cover_view {

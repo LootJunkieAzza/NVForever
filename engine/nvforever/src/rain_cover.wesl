@@ -32,6 +32,11 @@ const NVF_RAIN_STEPS: i32 = 35;
 const NVF_RAIN_STEP: f32 = 16.0;
 const NVF_RAIN_EVEN: i32 = 24;
 const NVF_RAIN_GROW: f32 = 1.3;
+// The coarse path (`nvf_rain_open_coarse`), for what is asked at every pixel: fewer samples, a
+// sub-square apart from the start and each longer than the last, as far as the fine path [design].
+const NVF_RAIN_COARSE_STEPS: i32 = 9;
+const NVF_RAIN_COARSE_STEP: f32 = 32.0;
+const NVF_RAIN_COARSE_GROW: f32 = 1.5;
 // Larger than any place or height the grid holds.
 const NVF_RAIN_FAR: f32 = 1.0e8;
 
@@ -88,6 +93,16 @@ fn nvf_rain_block_soft(cover: texture_2d<f32>, g: vec2<f32>, lo: f32, hi: f32) -
 // past the rim before it would have to pass the deck; straight down, anything known above blocks.
 // A place not known is open.
 fn nvf_rain_open(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>) -> f32 {
+    return nvf_rain_path(cover, world, slant, NVF_RAIN_STEPS, NVF_RAIN_STEP, NVF_RAIN_EVEN, NVF_RAIN_GROW);
+}
+
+// As `nvf_rain_open` in a quarter of the reads; a roof narrower than its steps can be missed.
+fn nvf_rain_open_coarse(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>) -> f32 {
+    return nvf_rain_path(cover, world, slant, NVF_RAIN_COARSE_STEPS, NVF_RAIN_COARSE_STEP, 1, NVF_RAIN_COARSE_GROW);
+}
+
+// The path of both: `steps` samples, `first` apart, each from the `even`th on `grow` times longer.
+fn nvf_rain_path(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>, steps: i32, first: f32, even: i32, grow: f32) -> f32 {
     let summary = textureLoad(cover, vec2<i32>(0, NVF_RAIN_FINE_SIDE), 0);
     if summary.w < 0.5 {
         return 1.0;
@@ -100,11 +115,11 @@ fn nvf_rain_open(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>) -> 
     let way = select(vec2<f32>(0.0), vec2<f32>(-slant.x, slant.y) / max(s, 1.0e-4), leans);
     let rise = 1.0 / max(s, 1.0e-4);
     // How far across the path has been followed, and the next sample's share of it.
-    var gone = 0.5 * NVF_RAIN_STEP;
-    var stride = NVF_RAIN_STEP;
+    var gone = 0.5 * first;
+    var stride = first;
     var hi = world.y + select(NVF_RAIN_FAR, gone * rise, leans);
     var blocked = nvf_rain_block_soft(cover, g, world.y, hi);
-    for (var k = 1; k < NVF_RAIN_STEPS; k++) {
+    for (var k = 1; k < steps; k++) {
         let lo = hi;
         if lo > highest || blocked >= 1.0 {
             break;
@@ -112,8 +127,8 @@ fn nvf_rain_open(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>) -> 
         hi = world.y + (gone + stride) * rise;
         blocked = max(blocked, nvf_rain_block(nvf_rain_texel(cover, g + way * (gone + 0.5 * stride)), lo, hi));
         gone += stride;
-        if k >= NVF_RAIN_EVEN {
-            stride *= NVF_RAIN_GROW;
+        if k >= even {
+            stride *= grow;
         }
     }
     return 1.0 - blocked;

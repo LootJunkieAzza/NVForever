@@ -183,7 +183,8 @@ path.
   an awning that runs between the centres. The grid is kept up while the ground is wet, too. The rain shaders read it as one small
   texture and test along the drop's slanted path, so wind drives rain in under an eave and a camera
   under a roof still sees the rain outside. The path goes in steps of 16 units for some 390 units
-  across, then in longer ones to some 1,280 for high roofs, where a narrow one can be missed. Where a square is not known yet, drops are drawn and no
+  across, then in longer ones to some 1,280 for high roofs, where a narrow one can be missed. The wet ground, which asks at every pixel, takes
+  a coarser path. Where a square is not known yet, drops are drawn and no
   splash is. One height a place: what lies between a bridge and the road under it is only known to
   be covered.
 - **Impacts** (`rain_impacts.rs`): no drop is followed to the ground. 2,916 slots on a lattice fixed

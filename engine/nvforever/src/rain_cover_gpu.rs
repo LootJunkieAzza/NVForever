@@ -116,6 +116,9 @@ mod twin {
     pub const STEP: f32 = 16.0;
     pub const EVEN: i32 = 24;
     pub const GROW: f32 = 1.3;
+    pub const COARSE_STEPS: i32 = 9;
+    pub const COARSE_STEP: f32 = 32.0;
+    pub const COARSE_GROW: f32 = 1.5;
     pub const FAR: f32 = 1.0e8;
 
     fn load(texels: &[[f32; 4]], x: i32, y: i32) -> Vec4 {
@@ -169,6 +172,14 @@ mod twin {
     }
 
     pub fn open(texels: &[[f32; 4]], world: Vec3, slant: Vec2) -> f32 {
+        path(texels, world, slant, STEPS, STEP, EVEN, GROW)
+    }
+
+    pub fn open_coarse(texels: &[[f32; 4]], world: Vec3, slant: Vec2) -> f32 {
+        path(texels, world, slant, COARSE_STEPS, COARSE_STEP, 1, COARSE_GROW)
+    }
+
+    fn path(texels: &[[f32; 4]], world: Vec3, slant: Vec2, steps: i32, first: f32, even: i32, grow: f32) -> f32 {
         let summary = load(texels, 0, FINE_SIDE);
         if summary.w < 0.5 {
             return 1.0;
@@ -179,11 +190,11 @@ mod twin {
         let leans = s > 1.0e-4;
         let way = if leans { Vec2::new(-slant.x, slant.y) / s.max(1.0e-4) } else { Vec2::ZERO };
         let rise = 1.0 / s.max(1.0e-4);
-        let mut gone = 0.5 * STEP;
-        let mut stride = STEP;
+        let mut gone = 0.5 * first;
+        let mut stride = first;
         let mut hi = world.y + if leans { gone * rise } else { FAR };
         let mut blocked = block_soft(texels, g, world.y, hi);
-        for k in 1..STEPS {
+        for k in 1..steps {
             let lo = hi;
             if lo > highest || blocked >= 1.0 {
                 break;
@@ -191,8 +202,8 @@ mod twin {
             hi = world.y + (gone + stride) * rise;
             blocked = blocked.max(block(texel(texels, g + way * (gone + 0.5 * stride)), lo, hi));
             gone += stride;
-            if k >= EVEN {
-                stride *= GROW;
+            if k >= even {
+                stride *= grow;
             }
         }
         1.0 - blocked
@@ -368,6 +379,8 @@ mod tests {
             let texels = grid(eye, deck).fine_texels();
             for s in [towards_east(1.0), -towards_east(1.0), Vec2::new(0.0, 0.7), Vec2::new(0.8, -0.6)] {
                 assert_eq!(rain_open(&texels, bevy(0.0, 0.0, 5.0), s), 0.0, "under {high}, slant {s}");
+                assert_eq!(twin::open_coarse(&texels, bevy(0.0, 0.0, 5.0), s), 0.0, "coarse under {high}, slant {s}");
+                assert_eq!(twin::open_coarse(&texels, bevy(0.0, 0.0, high + 10.0), s), 1.0, "coarse on {high}, slant {s}");
                 assert_eq!(rain_open(&texels, bevy(0.0, 0.0, high + 10.0), s), 1.0, "on {high}, slant {s}");
             }
         }
@@ -390,11 +403,11 @@ mod tests {
     #[test]
     fn the_shader_holds_what_the_cpu_side_has() {
         let source = include_str!("rain_cover.wesl").replace("\r\n", "\n");
-        for (name, value) in [("NVF_RAIN_SUB", format!("{:.1}", SUB as f32)), ("NVF_RAIN_FINE", format!("{FINE:.1}")), ("NVF_RAIN_MARGIN", format!("{MARGIN:.1}")), ("NVF_RAIN_SLAB", format!("{SLAB:.1}")), ("NVF_RAIN_SOFT", format!("{:.1}", twin::SOFT)), ("NVF_RAIN_SOFT_EDGE", format!("{:.1}", twin::SOFT_EDGE)), ("NVF_RAIN_STEP", format!("{:.1}", twin::STEP)), ("NVF_RAIN_GROW", format!("{:.1}", twin::GROW))] {
+        for (name, value) in [("NVF_RAIN_SUB", format!("{:.1}", SUB as f32)), ("NVF_RAIN_FINE", format!("{FINE:.1}")), ("NVF_RAIN_MARGIN", format!("{MARGIN:.1}")), ("NVF_RAIN_SLAB", format!("{SLAB:.1}")), ("NVF_RAIN_SOFT", format!("{:.1}", twin::SOFT)), ("NVF_RAIN_SOFT_EDGE", format!("{:.1}", twin::SOFT_EDGE)), ("NVF_RAIN_STEP", format!("{:.1}", twin::STEP)), ("NVF_RAIN_GROW", format!("{:.1}", twin::GROW)), ("NVF_RAIN_COARSE_STEP", format!("{:.1}", twin::COARSE_STEP)), ("NVF_RAIN_COARSE_GROW", format!("{:.1}", twin::COARSE_GROW))] {
             assert!(source.contains(&format!("const {name}: f32 = {value};")), "{name} = {value}");
         }
         assert!(source.contains(&format!("const NVF_RAIN_FINE_SIDE: i32 = {FINE_SIDE};")));
-        assert!(source.contains(&format!("const NVF_RAIN_STEPS: i32 = {};", twin::STEPS)) && source.contains(&format!("const NVF_RAIN_EVEN: i32 = {};", twin::EVEN)));
+        assert!(source.contains(&format!("const NVF_RAIN_STEPS: i32 = {};", twin::STEPS)) && source.contains(&format!("const NVF_RAIN_EVEN: i32 = {};", twin::EVEN)) && source.contains(&format!("const NVF_RAIN_COARSE_STEPS: i32 = {};", twin::COARSE_STEPS)));
         assert!(source.contains("const NVF_RAIN_NO_TOP: f32 = -1.0e30;") && NO_TOP == -1.0e30);
         assert!(source.contains("fn nvf_rain_open(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>) -> f32"));
         assert!(source.contains("fn nvf_rain_known(cover: texture_2d<f32>, world: vec3<f32>) -> f32"));

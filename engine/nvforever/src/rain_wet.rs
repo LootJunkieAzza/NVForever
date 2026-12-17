@@ -800,7 +800,7 @@ mod tests {
         assert!(source.contains("fn rain_wet(in: FullscreenVertexOutput)"), "the entry point the pipeline names");
         // Shelter: the film's exposure and the puddles' ground both ask the cover grid, and an
         // unknown square never holds a puddle.
-        assert!(source.contains("import nvforever::rain_cover::{nvf_rain_known, nvf_rain_open};"));
+        assert!(source.contains("import nvforever::rain_cover::{nvf_rain_known, nvf_rain_open, nvf_rain_open_coarse};"));
         assert!(source.contains("let exposure = wet_exposure(world, n);"));
         assert!(source.contains("let w_film = clamp(film * exposure * wet_face(n), 0.0, 1.0);"));
         assert!(source.contains("puddle = wet_puddle(world.xz, water) * ground * wet_receiver(world);"));
