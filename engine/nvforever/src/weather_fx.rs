@@ -497,10 +497,10 @@ mod tests {
     #[test]
     fn lightning_waits_shorten_with_frequency() {
         assert!((lightning_wait(255, 0.5) - LIGHTNING_MEAN_MIN).abs() < 1e-4);
-        let w138 = lightning_wait(140, 0.5);
+        let w138 = lightning_wait(138, 0.5);
         assert!(w138 > 20.0 && w138 < 23.0, "{w138}");
         assert!(lightning_wait(15, 0.5) > w138);
-        assert!((lightning_wait(140, 0.0) * 3.0 - lightning_wait(140, 1.0)).abs() < 1e-3);
+        assert!((lightning_wait(138, 0.0) * 3.0 - lightning_wait(138, 1.0)).abs() < 1e-3);
     }
 
     /// No storm: the wait as before. A full storm: about 0.25 of it; the frequencies' order kept.
