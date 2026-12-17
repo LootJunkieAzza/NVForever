@@ -252,7 +252,7 @@ const fn effect(enhanced: [Cap; 5]) -> Entry {
 ///
 /// A row whose cost was measured cites it beside its line; the others say "unmeasured". The
 /// costs are each row against a fresh install's value, the rest of the picture unchanged.
-pub const TABLE: [(&str, Entry); 56] = [
+pub const TABLE: [(&str, Entry); 57] = [
     // Shadows.
     ("sun-shadows", Entry::Files),
     ("shadow-filter", Entry::Files),
