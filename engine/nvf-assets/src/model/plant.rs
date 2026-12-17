@@ -214,7 +214,7 @@ fn pieces(positions: &[Vec3], indices: &[u32]) -> (Vec<usize>, usize) {
         }
         i
     }
-    for t in indices.chunks_exact(3) {
+    for t in indices.as_chunks::<3>().0 {
         if t.iter().any(|&i| i as usize >= positions.len()) {
             continue;
         }
@@ -289,12 +289,12 @@ fn mixed<const N: usize>(v: &[[f32; N]], [a, b, c, d]: [usize; 4], s: f32, t: f3
 pub fn split_cards(mesh: &Mesh, scale: f32) -> Option<(Mesh, f32)> {
     let p = positions(mesh)?;
     let indices: Vec<usize> = mesh.indices()?.iter().collect();
-    if indices.len() % 3 != 0 || indices.iter().any(|&i| i >= p.len()) {
+    if !indices.len().is_multiple_of(3) || indices.iter().any(|&i| i >= p.len()) {
         return None;
     }
     // The triangles each vertex is in: a card's six corners use only its four vertices.
     let mut uses: Vec<Vec<usize>> = vec![Vec::new(); p.len()];
-    for (t, tri) in indices.chunks_exact(3).enumerate() {
+    for (t, tri) in indices.as_chunks::<3>().0.iter().enumerate() {
         for &i in tri {
             uses[i].push(t);
         }
@@ -308,7 +308,7 @@ pub fn split_cards(mesh: &Mesh, scale: f32) -> Option<(Mesh, f32)> {
     let mut plain: Vec<usize> = Vec::new();
     let mut done = vec![false; indices.len() / 3];
     let mut longest = 0.0f32;
-    for (t, tri) in indices.chunks_exact(3).enumerate() {
+    for (t, tri) in indices.as_chunks::<3>().0.iter().enumerate() {
         if done[t] {
             continue;
         }
@@ -576,7 +576,7 @@ mod tests {
     fn area(m: &Mesh) -> f32 {
         let p = positions(m).unwrap();
         let i: Vec<usize> = m.indices().unwrap().iter().collect();
-        i.chunks_exact(3).map(|t| { let [a, b, c] = [t[0], t[1], t[2]].map(|i| Vec3::from_array(p[i])); (b - a).cross(c - a).length() / 2.0 }).sum()
+        i.as_chunks::<3>().0.iter().map(|t| { let [a, b, c] = [t[0], t[1], t[2]].map(|i| Vec3::from_array(p[i])); (b - a).cross(c - a).length() / 2.0 }).sum()
     }
 
     #[test]
