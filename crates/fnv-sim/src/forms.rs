@@ -1136,16 +1136,17 @@ fn kind_has_value_weight(kind: ItemKind) -> bool {
 }
 
 /// The `ENIT` flag the editor's Auto-Calculate box leaves clear (xEdit names bit 0 "No
-/// Auto-Calc (Unused)") [documented: xEdit ALCH; observed: FalloutNV.esm, every ALCH with a
-/// price has it set, the nine without it have value 0, #5461].
+/// Auto-Calc (Unused)") [documented: xEdit ALCH; observed: FalloutNV.esm with `fnvtool esm decode
+/// --schema schemas/fnv`, every ALCH with a price has it set, the nine without it have value 0;
+/// the original's value for them is the effect count, o41a_aid_value_5461, #5461].
 const AID_NO_AUTO_CALC: &str = "No Auto-Calc (Unused)";
 
 /// What an ingestible with Auto-Calculate on (the "No Auto-Calc" flag clear) is worth: the
 /// number of its effects, in place of its Potion Value (docs/spec-notes/aid-items.md §1)
 /// [documented: GECK wiki Ingestible, "the cost will be equal to the number of effects the
 /// Ingestible has, instead of the Potion Value field"]. `None` for one priced by its Potion
-/// Value. Sunset Sarsaparilla is one; what the original shows for it is observer check
-/// 5461-auto-calculated-aid-value.
+/// Value. Sunset Sarsaparilla is one: the original gives it 3, its effect count
+/// [observed: o41a_aid_value_5461, #5461].
 fn aid_auto_worth(d: &[Decoded]) -> Option<i32> {
     let enit = first(d, b"ENIT")?;
     let auto = enit.get("flags").is_some_and(|f| !has_flag(f, AID_NO_AUTO_CALC));

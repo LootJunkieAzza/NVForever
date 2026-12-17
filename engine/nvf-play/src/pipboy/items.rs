@@ -508,9 +508,26 @@ pub fn info_of(r: &Row, combat: Option<&crate::combat::Combat>, sim: &mut SimSta
         }
         // Aid items carry their effects; apparel and weapons their enchantment's.
         let ench = if r.kind == Some(ItemKind::Aid) { Some(r.item.0) } else { forms.item_ench(r.item.0) };
-        if let Some(e) = ench.map(|e| forms.ench(e)).filter(|e| !e.changes.is_empty()) {
-            let changes: Vec<super::stats::model::Change> = e.changes.iter().map(|&(code, amount, detrimental)| super::stats::model::Change { value: forms.short_name(code), amount, detrimental }).collect();
-            i.effects = Some(super::stats::model::changes_text(&changes));
+        // An apparel enchantment's effect whose conditions fail for the player now is left
+        // out, by the game's own check (`fnv_game::Game::effects_holding`), as the EFF list
+        // leaves out an inactive one (#2495): plain glasses show no Perception +2 without
+        // Four Eyes [hypothesis: the original's card hides them, #8387;
+        // docs/spec-notes/pipboy.md §5]. Without the scripts' game every effect shows.
+        if let Some((id, e)) = ench.map(|id| (id, forms.ench(id))).filter(|(_, e)| !e.changes.is_empty()) {
+            let holding = script
+                .as_mut()
+                .and_then(|s| s.rt.as_mut())
+                .filter(|_| e.apparel)
+                .map(|rt| crate::script::with_world(rt, sim, |rt| rt.game.effects_holding(FormId::PLAYER_REF, FormId(id))))
+                .unwrap_or_default();
+            let changes: Vec<super::stats::model::Change> = e
+                .changes
+                .iter()
+                .zip(&e.effects)
+                .filter(|(_, index)| holding.get(**index).copied().unwrap_or(true))
+                .map(|(&(code, amount, detrimental), _)| super::stats::model::Change { value: forms.short_name(code), amount, detrimental })
+                .collect();
+            i.effects = (!changes.is_empty()).then(|| super::stats::model::changes_text(&changes));
         }
         // The player's Show Weapon Poison Effects tweak: a poisoned weapon's poison, its hits
         // left and its effects after the weapon's own (`fnv_game::weapon_poison`) [design:
@@ -900,7 +917,7 @@ const UNEQUIP: &str = "Unequip";
 
 /// [design, #2312] The existing hint/glyph path names RB (or R1) for the panel.
 pub fn hotkey_button() -> String {
-    format!("[{}]", crate::pad::pad_label(crate::pad::PadInput::Button(GamepadButton::RightTrigger), crate::pad::labels()))
+    format!("{})", crate::pad::pad_label(crate::pad::PadInput::Button(GamepadButton::RightTrigger), crate::pad::labels()))
 }
 
 /// The drop hint's key: a right click on the keyboard and mouse (owner 2026-11-02, #1393),
@@ -909,8 +926,8 @@ pub fn hotkey_button() -> String {
 fn drop_key() -> String {
     use crate::pad::{labels, pad_label, Labels, PadInput};
     match labels() {
-        Labels::Keys => format!("[{}]", crate::bindings::mouse_name(MouseButton::Right)),
-        l => format!("[{}]", pad_label(PadInput::Button(GamepadButton::West), l)),
+        Labels::Keys => format!("{})", crate::bindings::mouse_name(MouseButton::Right)),
+        l => format!("{})", pad_label(PadInput::Button(GamepadButton::West), l)),
     }
 }
 
@@ -1281,26 +1298,26 @@ mod tests {
         let keys_misc_ammo: Vec<_> = [Category::Misc, Category::Ammo].map(|tab| shown(&page_hints(tab, Some(&misc(tab)), ("Repair", false), false, false))).into();
         let keys_empty = shown(&page_hints(Category::Weapons, None, ("Repair", false), false, true));
 
-        assert_eq!(weapons, [hint("Equip [A]", false), hint("Drop [X]", false), hint("Repair [Y]", false), hint("Hotkey [RB]", false), hint("Modify [LB]", false)]);
-        assert_eq!(bare, ("Repair", true, "Modify", true, false));
-        assert_eq!(apparel, [hint("Unequip [A]", false), hint("Drop [X]", false), hint("Maintain [Y]", true), hint("Hotkey [RB]", false)]);
-        assert_eq!(aid, [hint("Use [A]", false), hint("Drop [X]", false), hint("Repair [Y]", true), hint("Hotkey [RB]", false)]);
+        assert_eq!(weapons, [hint("Equip A)", false), hint("Drop X)", false), hint("Repair Y)", false), hint("Hotkey RB)", false), hint("Mod LB)", false)]);
+        assert_eq!(bare, ("Repair", true, "Mod", true, false));
+        assert_eq!(apparel, [hint("Unequip A)", false), hint("Drop X)", false), hint("Maintain Y)", true), hint("Hotkey RB)", false)]);
+        assert_eq!(aid, [hint("Use A)", false), hint("Drop X)", false), hint("Repair Y)", true), hint("Hotkey RB)", false)]);
         assert_eq!(book, "Use");
-        assert_eq!(refused, ("Equip [A]".to_string(), true, false));
+        assert_eq!(refused, ("Equip A)".to_string(), true, false));
         for h in &misc_ammo {
-            assert_eq!(h, &[hint("Equip [A]", true), hint("Drop [X]", false), hint("Repair [Y]", true), hint("Hotkey [RB]", true)]);
+            assert_eq!(h, &[hint("Equip A)", true), hint("Drop X)", false), hint("Repair Y)", true), hint("Hotkey RB)", true)]);
         }
         assert!(quest);
         assert_eq!(empty, (5, true), "an empty Weapons tab: all five controller hints, all dim");
 
-        assert_eq!(keys_weapons, [hint("Repair [R]", false), hint("Modify [X]", false)]);
-        assert_eq!(keys_bare, [hint("Repair [R]", true), hint("Modify [X]", true)]);
-        assert_eq!(keys_apparel, [hint("Maintain [R]", true)]);
-        assert_eq!(keys_aid, [hint("Repair [R]", true)]);
+        assert_eq!(keys_weapons, [hint("Repair R)", false), hint("Mod X)", false)]);
+        assert_eq!(keys_bare, [hint("Repair R)", true), hint("Mod X)", true)]);
+        assert_eq!(keys_apparel, [hint("Maintain R)", true)]);
+        assert_eq!(keys_aid, [hint("Repair R)", true)]);
         for h in &keys_misc_ammo {
-            assert_eq!(h, &[hint("Repair [R]", true)]);
+            assert_eq!(h, &[hint("Repair R)", true)]);
         }
-        assert_eq!(keys_empty, [hint("Repair [R]", true), hint("Modify [X]", true)]);
+        assert_eq!(keys_empty, [hint("Repair R)", true), hint("Mod X)", true)]);
     }
 
     /// Five hints 46 apart from the Repair button's place end above the figures' highest
@@ -1423,7 +1440,7 @@ mod tests {
         };
         let t = info_tiles(&weapon);
         let titles: Vec<&str> = t.iter().map(|t| t.title.as_str()).collect();
-        assert_eq!(titles, ["DAM", "WEIGHT", "Value", "Strength Req.", "DPS", "Condition", "40mm Grenade (1/19)"]);
+        assert_eq!(titles, ["DAM", "WG", "VAL", "STR", "DPS", "CND", "40mm Grenade (1/19)"]);
         assert_eq!(t[4].rect.min, Vec2::new(0.0, -h));
         assert_eq!(t[1].rect.min, Vec2::new(w + 10.0, 0.0));
         assert_eq!(t[3].rect.min, Vec2::new(2.0 * (w + 10.0), -h));

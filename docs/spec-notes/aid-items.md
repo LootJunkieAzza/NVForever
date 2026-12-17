@@ -40,15 +40,18 @@ ALCH, as xEdit defines it [documented: xEdit ALCH, `schemas/fnv/objects.json`]:
 
 - **The value.** The editor's Auto-Calculate box: "if this box is checked, the cost will be
   equal to the number of effects the Ingestible has, instead of the Potion Value field"
-  [documented: Ingestible]. The box is the `ENIT` No Auto-Calc bit cleared [hypothesis:
-  in FalloutNV.esm every ALCH with a price has the bit set (Stimpak 75, Nuka-Cola 20,
-  RadAway 20), and the nine with it clear all have value 0 [observed]]. Those nine are worth
+  [documented: Ingestible]. The box is the `ENIT` No Auto-Calc bit cleared [observed:
+  o41a_aid_value_5461, ShowOff GetCalculatedItemValue, #5461]. In FalloutNV.esm every ALCH
+  with a price has the bit set (Stimpak 75, Nuka-Cola 20, RadAway 20), and the nine with it
+  clear all have value 0 [observed: `fnvtool esm decode --schema schemas/fnv`, ALCH ENIT]. Those nine are worth
   their effect count: Sunset Sarsaparilla 3, Irradiated Sunset Sarsaparilla 4, Legate's
   healing powder 2, human remains 2, Bitter Drink 1, Bleak Venom 1, Silver Sting 2,
   Mother Darkness 3, Tremble 5 [observed: `fnvtool esm decode`, #5461]. The record's value
   is kept as it is (`Item::value`, what `fnvtool sim items` and the lab's L4.sim.items
   read); what an item is worth (`Item::worth`, the menus' VAL and barter) takes the count.
-  What the original shows for them is observer check 5461-auto-calculated-aid-value.
+  The original gives Sunset Sarsaparilla 3, Irradiated Sunset Sarsaparilla 4 and Tremble 5,
+  the effect count, while the record's value reads 0 [observed: o41a_aid_value_5461, ShowOff
+  GetCalculatedItemValue and JIP GetValueAlt, #5461].
 - Only base effects with "Self" may be used in ingestibles [documented: Ingestible].
 - An ingestible all of whose effects are Detrimental and Hostile is a poison [documented:
   Ingestible]; poisons are not modelled here.

@@ -35,6 +35,7 @@ are unstable until a named release freezes them.
 2. For development, run NVForever with `--codemod <absolute-folder>`. For
    installation, copy the folder to `<NVForever-home>/codemods/<id>/` or run
    `fnvtool codemod package <folder>` and install the ZIP with Mod Organizer 2.
+   `package` refuses the game's own files (see [the Rust SDK guide](rust-sdk.md)).
 3. Enable the mod and approve the permissions. For the unchanged example,
    load a game and look for `codemod[hello-script]: Hello from Lua`. Run
    `HelloScript_Add 2 3` in the console to get `5`. Its call count follows
@@ -71,12 +72,14 @@ Luau runs in sandbox mode (`table`, `string`, `math`, `bit32`, `utf8`, `buffer`,
 and wall-clock/OS/I/O globals removed. Use `random.next_u32()` or `random.next_f32()` for
 the mod's deterministic random stream.
 
-Under APIs 0.3 and 0.3.1, Luau exposes `world_builder`, `render_fx`,
+Under APIs 0.3 and 0.3.1, Luau exposes `coop_net`, `world_builder`, `render_fx`,
 `mod_interop`, `anim_ik`, `ui_menus`, `world_sim`, and `events_v03` plus
 callbacks `on_event_v03(kind, data)` and `on_interop_call(caller, fn_name, payload)`.
 Launch with `--codemod-dev` for live hot-reload. Press `F8` when it is unbound in
 Controls to open DevTools and use the sandboxed
-Luau REPL; see the [API 0.3 authoring guide](api-0.3.md).
+Luau REPL. After installing, updating or switching a mod outside the game, press
+**Refresh code mods** there (or your refresh key); see the
+[API 0.3 authoring guide](api-0.3.md).
 
 ## Host bindings and permissions
 
