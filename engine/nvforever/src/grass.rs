@@ -549,13 +549,16 @@ impl RecordPool {
 /// few frames the limit holds an asset back.
 const FRESH_MESH: Duration = Duration::from_secs(5);
 
+/// A bucket mesh and when it was made.
+type MadeMesh = (Handle<Mesh>, Instant);
+
 /// The GPU side of an instanced shape that has plants: its records' pool and the bucket
 /// meshes made so far.
 struct ShapeGpu {
     instances: Handle<ShaderBuffer>,
     pool: RecordPool,
     /// By version (0: the shape itself), then bucket, with when each was made.
-    buckets: Vec<[Option<(Handle<Mesh>, Instant)>; BUCKETS.len()]>,
+    buckets: Vec<[Option<MadeMesh>; BUCKETS.len()]>,
     /// Bytes of the bucket meshes made and of the model's vertex records.
     mesh_bytes: usize,
 }
@@ -925,6 +928,9 @@ fn grow_owed(
     }
 }
 
+/// The cameras whose picture decides the grass's detail: the world's and the 3D scope's lens.
+type GrassView = Or<(crate::fly::WorldCamera, With<crate::scope_view::LensCamera>)>;
+
 /// Hide the grass meshes that lie wholly beyond the grass distance (the shader has
 /// lowered all their plants into the ground), or all of them while grass is switched
 /// off, and count the plants. Instanced chunks in range take the mesh for their distance: the
@@ -934,7 +940,7 @@ fn cull(
     config: Res<GrassConfig>,
     mut cache: ResMut<GrassCache>,
     camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
-    views: Query<(&Camera, &Projection), Or<(crate::fly::WorldCamera, With<crate::scope_view::LensCamera>)>>,
+    views: Query<(&Camera, &Projection), GrassView>,
     mut chunks: Query<(Entity, &mut GrassChunk, &mut Visibility, &mut Mesh3d)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut late: Option<ResMut<crate::world::LateMeshes>>,

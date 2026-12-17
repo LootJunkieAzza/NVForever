@@ -724,8 +724,8 @@ mod tests {
         read.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("mapped"));
         device.poll(wgpu::PollType::wait_indefinitely()).expect("the work finishes");
         let data = read.slice(..).get_mapped_range().expect("mapped");
-        for (p, g) in places.iter().zip(data.chunks_exact(4)) {
-            let gpu = f32::from_le_bytes([g[0], g[1], g[2], g[3]]);
+        for (p, g) in places.iter().zip(data.as_chunks::<4>().0) {
+            let gpu = f32::from_le_bytes(*g);
             let cpu = gust(Vec2::new(p[0], p[1]), segment.drift_at(p[2]), segment.wind.w, p[3]);
             assert!((gpu - cpu).abs() < 2e-3, "{p:?}: the GPU has {gpu}, the CPU {cpu}");
         }

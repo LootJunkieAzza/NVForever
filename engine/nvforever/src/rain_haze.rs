@@ -856,7 +856,7 @@ mod tests {
         assert!(sorts_first(SORT_BIAS));
         assert!(!crate::sky::sorts_with_sky(SORT_BIAS) && SORT_BIAS > crate::sky::SKY_SORT_BIAS);
         assert!(SORT_BIAS > sort_first(100.0), "a layer at the camera's feet");
-        assert!(SORT_BIAS < -FAR_LIMIT * 2.0, "a drop or smoke at any distance comes after");
+        const { assert!(SORT_BIAS < -FAR_LIMIT * 2.0, "a drop or smoke at any distance comes after") };
     }
 
     #[test]

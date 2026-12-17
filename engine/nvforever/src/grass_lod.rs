@@ -330,8 +330,10 @@ impl Reducer {
         }
         let tiny = size * size * 1e-10;
         let tris: Vec<[u32; 3]> = indices
-            .chunks_exact(3)
-            .map(|t| [t[0], t[1], t[2]])
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .copied()
             .filter(|t| {
                 t[0] != t[1] && t[1] != t[2] && t[0] != t[2] && t.iter().all(|&v| fine(v)) && {
                     let p = t.map(|v| positions[v as usize]);
@@ -722,7 +724,7 @@ mod tests {
         /// The area of the triangles of `idx` whose first vertex `keep` takes.
         fn area(&self, idx: &[u32], keep: impl Fn(u32) -> bool) -> f32 {
             let p = |v: u32| self.p[v as usize];
-            idx.chunks_exact(3).filter(|t| keep(t[0])).map(|t| 0.5 * (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).length()).sum()
+            idx.as_chunks::<3>().0.iter().filter(|t| keep(t[0])).map(|t| 0.5 * (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).length()).sum()
         }
     }
 
@@ -771,7 +773,7 @@ mod tests {
         let full = s.area(&s.i, |v| v < first);
         for l in &ls {
             well_formed(&s, l);
-            assert!(l.indices.chunks_exact(3).all(|t| t.iter().all(|&v| v < first) || t.iter().all(|&v| v >= first)));
+            assert!(l.indices.as_chunks::<3>().0.iter().all(|t| t.iter().all(|&v| v < first) || t.iter().all(|&v| v >= first)));
             assert!(s.area(&l.indices, |v| v < first) >= LEAST_AREA * full - 1e-3);
             assert!(s.area(&l.indices, |v| v >= first) >= LEAST_AREA * full - 1e-3);
         }
@@ -781,7 +783,7 @@ mod tests {
     fn two_sided_cards_keep_both_sides() {
         // Each triangle and its other side over the same vertices.
         let mut s = Shape::card(8, 16, Vec3::ZERO, Vec3::X * 20.0);
-        let back: Vec<u32> = s.i.chunks_exact(3).flat_map(|t| [t[0], t[2], t[1]]).collect();
+        let back: Vec<u32> = s.i.as_chunks::<3>().0.iter().flat_map(|t| [t[0], t[2], t[1]]).collect();
         s.i.extend(back);
         let ls = s.levels();
         assert!(!ls.is_empty());
@@ -791,7 +793,7 @@ mod tests {
         };
         for l in &ls {
             well_formed(&s, l);
-            let mut faces: Vec<[u32; 3]> = l.indices.chunks_exact(3).map(|t| turn([t[0], t[1], t[2]])).collect();
+            let mut faces: Vec<[u32; 3]> = l.indices.as_chunks::<3>().0.iter().map(|t| turn(*t)).collect();
             faces.sort_unstable();
             assert!(faces.iter().all(|t| faces.binary_search(&turn([t[0], t[2], t[1]])).is_ok()));
         }
@@ -799,7 +801,7 @@ mod tests {
         let front = Shape::card(8, 16, Vec3::ZERO, Vec3::X * 20.0);
         let mut s = front.clone();
         let mut other = front.clone();
-        other.i = front.i.chunks_exact(3).flat_map(|t| [t[0], t[2], t[1]]).collect();
+        other.i = front.i.as_chunks::<3>().0.iter().flat_map(|t| [t[0], t[2], t[1]]).collect();
         s.append(&other);
         let first = front.p.len() as u32;
         let full = front.area(&front.i, |_| true);
@@ -809,7 +811,7 @@ mod tests {
             well_formed(&s, l);
             let (a, b) = (s.area(&l.indices, |v| v < first), s.area(&l.indices, |v| v >= first));
             assert!(a >= LEAST_AREA * full - 1e-3 && b >= LEAST_AREA * full - 1e-3);
-            assert!(l.indices.chunks_exact(3).all(|t| t.iter().all(|&v| v < first) || t.iter().all(|&v| v >= first)));
+            assert!(l.indices.as_chunks::<3>().0.iter().all(|t| t.iter().all(|&v| v < first) || t.iter().all(|&v| v >= first)));
         }
     }
 
@@ -831,10 +833,10 @@ mod tests {
         let key = |v: u32| s.p[v as usize].to_array().map(bits);
         for l in &ls {
             well_formed(&s, l);
-            assert!(l.indices.chunks_exact(3).all(|t| t.iter().all(|&v| v < first) || t.iter().all(|&v| v >= first)));
+            assert!(l.indices.as_chunks::<3>().0.iter().all(|t| t.iter().all(|&v| v < first) || t.iter().all(|&v| v >= first)));
             // Edges by position: one used once lies on the card's outline, never inside.
             let mut edges: Vec<([u32; 3], [u32; 3], u32, u32)> = Vec::new();
-            for t in l.indices.chunks_exact(3) {
+            for t in l.indices.as_chunks::<3>().0 {
                 for (x, y) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
                     let (kx, ky) = (key(x), key(y));
                     edges.push(if kx < ky { (kx, ky, x, y) } else { (ky, kx, y, x) });

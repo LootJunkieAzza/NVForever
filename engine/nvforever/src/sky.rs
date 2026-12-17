@@ -2872,7 +2872,7 @@ fn fit_uv_frame(positions: &[[f32; 3]], uv: &[[f32; 2]], indices: &[u32]) -> Opt
     }
     let floor = low + 0.5 * (high - low);
     let mut found: Vec<(Mat2, f32)> = Vec::new();
-    for t in indices.chunks_exact(3) {
+    for t in indices.as_chunks::<3>().0 {
         let corner = |i: u32| Some((Vec3::from_array(*positions.get(i as usize)?), Vec2::from_array(*uv.get(i as usize)?)));
         let (Some((a, ua)), Some((b, ub)), Some((c, uc))) = (corner(t[0]), corner(t[1]), corner(t[2])) else { continue };
         if a.z.min(b.z).min(c.z) < floor {
