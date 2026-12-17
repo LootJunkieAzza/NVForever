@@ -603,6 +603,11 @@ impl TemporarySceneBase {
 /// walks avoid scanning every materialised reference in `World::refs` [design].
 #[derive(Default)]
 struct ChangedCellIndex {
+    // [design] Reconcile public mutable RefState borrows at the same boundary
+    // as cell moves. Inventory/position-only writes leave both cursors alone.
+    membership: FormMap<(FormId, bool)>,
+    actors_revision: u64,
+    created_revision: u64,
     built: bool,
     by_cell: FormMap<Vec<FormId>>,
     ref_cell: FormMap<Option<FormId>>,
@@ -623,6 +628,7 @@ impl ChangedCellIndex {
             self.ref_cell.clear();
             self.dirty.clear();
             for (&id, s) in refs {
+                self.membership.insert(id, (s.base, s.deleted()));
                 self.ref_cell.insert(id, s.cell);
                 if let Some(c) = s.cell {
                     self.by_cell.entry(c).or_default().push(id);
@@ -637,6 +643,21 @@ impl ChangedCellIndex {
         for id in self.dirty.drain(..) {
             let new_cell = refs.get(&id).and_then(|s| s.cell);
             let old_cell = self.ref_cell.get(&id).copied().flatten();
+            let state = refs.get(&id).map(|s| (s.base, s.deleted()));
+            let changed = self.membership.get(&id).copied() != state;
+            if changed {
+                if let Some(value) = state {
+                    self.membership.insert(id, value);
+                } else {
+                    self.membership.remove(&id);
+                }
+                if id >= FormId::FIRST_DYNAMIC {
+                    self.created_revision += 1;
+                }
+            }
+            if changed || old_cell != new_cell {
+                self.actors_revision += 1;
+            }
             if old_cell == new_cell {
                 if new_cell.is_none() && !refs.contains_key(&id) {
                     self.ref_cell.remove(&id);
@@ -3248,6 +3269,14 @@ impl<'a> World<'a> {
     /// `BTreeSet::range(..).next_back()` instead of scanning all dynamic refs [design].
     pub fn last_created(&self) -> Option<FormId> {
         self.sorted_refs.range(FormId::FIRST_DYNAMIC..).next_back().copied()
+    }
+
+    /// [design] World epoch, materialised reference membership/base/deletion/cell
+    /// revision, and dynamic membership/base/deletion revision respectively.
+    pub fn reference_revisions(&self) -> (u64, u64, u64) {
+        let mut idx = self.cell_index.lock().unwrap_or_else(|e| e.into_inner());
+        idx.sync(&self.refs);
+        (self.presence_epoch, idx.actors_revision, idx.created_revision)
     }
 
     /// The created references `holder` dropped as it died ([`RefState::dropped_by`]) that

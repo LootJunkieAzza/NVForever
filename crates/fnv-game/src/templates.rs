@@ -16,7 +16,7 @@ use rand_core::SeedableRng;
 use std::collections::HashMap;
 
 /// Template chains and nested lists longer than this are cut off (a cycle).
-const MAX_DEPTH: usize = 16;
+pub(crate) const MAX_DEPTH: usize = 16;
 
 /// The level leveled actor lists are read at where no reference level is given (tools,
 /// a base alone): a level-1 player, as the static display's

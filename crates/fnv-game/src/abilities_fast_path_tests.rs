@@ -351,3 +351,6 @@ fn actor_cell_buckets_match_full_scan_as_cells_and_presence_change() {
     g.extra.get_mut(&ACTOR_B).unwrap().current_package = None;
     check(&mut g, ACTOR_B, true);
 }
+
+#[path = "ai_cache_tests.rs"]
+mod ai_cache_tests;

@@ -2140,7 +2140,7 @@ pub struct Game<'a> {
     /// Temporary inventory references in ascending handle order, with the container
     /// and item for each. Handles expire at the next frame [observed: probe
     /// loops/02, valid after the loop, invalid a frame later].
-    temp_refs: Vec<(FormId, (FormId, FormId))>,
+    pub(crate) temp_refs: Vec<(FormId, (FormId, FormId))>,
     /// Form lists as ListAddForm and the ListRemove… functions left them, for the
     /// session only [documented: ListAddForm, its changes are not saved]: a load keeps
     /// them ([`Game::take_session`]), as the original keeps the edited form in memory
@@ -2825,6 +2825,8 @@ pub struct Game<'a> {
     pub(crate) placed_effect_actors: Option<crate::abilities::PlacedEffectActors<'a>>,
     /// Scripted references a script moved (they may have left their authored cell).
     pub moved: BTreeSet<FormId>,
+    /// Derived actor membership and eligibility, never saved.
+    pub(crate) actor_cache: std::sync::Mutex<crate::ai::ActorCache>,
     /// The data's scripted references in [`Game::loaded_cells`], read again only when the
     /// loaded cells or the data are not those they were read for ([`Game::active_refs`]).
     /// Not saved.
@@ -4344,6 +4346,7 @@ impl<'a> Game<'a> {
             loaded_cells: BTreeSet::new(),
             placed_effect_actors: None,
             moved: BTreeSet::new(),
+            actor_cache: Default::default(),
             placed_scripted: PlacedScripted::default(),
             teleported: BTreeSet::new(),
             rotations: BTreeMap::new(),

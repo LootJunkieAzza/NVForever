@@ -100,6 +100,10 @@ pub enum SandboxPhase {
 /// The least time between two scans for actors whose choice is due, in seconds.
 const SCAN_STEP: f64 = 0.25;
 
+#[path = "ai_cache.rs"]
+mod cache;
+pub(crate) use cache::ActorCache;
+
 impl<'a> Game<'a> {
     /// The AI package list of an actor reference: its base form's `PKID` list, or its
     /// template's when the template supplies the AI packages, followed through
@@ -1083,6 +1087,10 @@ impl<'a> Game<'a> {
     /// actor list) that are still in the world: they take part in the AI, detection and
     /// combat as placed actors do.
     pub fn created_actors(&self) -> Vec<FormId> {
+        self.cached_created()
+    }
+
+    fn scan_created(&self) -> Vec<FormId> {
         let forms = self.world.forms;
         self.world.created().filter(|(_, s)| !s.deleted() && is_actor_base(forms, s.base)).map(|(id, _)| id).collect()
     }
@@ -1093,6 +1101,10 @@ impl<'a> Game<'a> {
     /// actors it has started; observed: actors in unloaded interiors changed package at
     /// their schedule, together, ai-observer.md §7].
     pub(crate) fn package_actors(&self) -> BTreeSet<FormId> {
+        self.package_candidates().into_iter().collect()
+    }
+
+    fn loaded_package_actors(&self) -> BTreeSet<FormId> {
         let placed = self.world.placed;
         let is_actor = |r: &FormId| placed.get(*r).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"));
         let mut out: BTreeSet<FormId> = BTreeSet::new();
@@ -1112,27 +1124,26 @@ impl<'a> Game<'a> {
             r >= FormId::FIRST_DYNAMIC && self.world.peek(r).is_some_and(|s| !s.deleted() && is_actor_base(forms, s.base))
         }));
         out.retain(|r| self.cell_of(*r).is_some_and(|c| self.loaded_cells.contains(&c)));
-        // A created actor that runs a package stays covered once its cell unloads, as a
-        // placed one does (#7046). Unloaded actors flagged No Low Level Processing are
-        // left out until their cell loads (`Game::unloaded_without_low_level`, #7417).
-        let runs = |r: &FormId| is_actor(r) || (*r >= FormId::FIRST_DYNAMIC && self.world.peek(*r).is_some_and(|s| !s.deleted() && is_actor_base(forms, s.base)));
-        out.extend(self.running_package_actors(runs).into_iter().filter(|r| !self.unloaded_without_low_level(*r)));
         out
     }
 
-    /// The placed actors running a package (`RefExtra::current_package`), loaded or not:
+    /// References running a package (`RefExtra::current_package`), loaded or not:
     /// from the lazy `ExtraIndex` and the writes it has not taken yet, not a walk over
     /// every reference a playthrough touched (#1992) [design].
-    fn running_package_actors(&self, is_actor: impl Fn(&FormId) -> bool) -> Vec<FormId> {
+    fn running_package_actors(&self) -> Vec<FormId> {
         if self.extra.index.initialized {
             // The index is exact for every reference but those written since it was
             // last brought up to date: only those are read again.
             let dirty = self.extra.dirty_refs();
-            let mut out: Vec<FormId> = self.extra.index.packaged.iter().copied().filter(|r| !dirty.contains(r) && is_actor(r)).collect();
-            out.extend(dirty.iter().copied().filter(|r| is_actor(r) && self.extra.get(r).is_some_and(|e| e.current_package.is_some())));
+            let mut out: Vec<FormId> = self.extra.index.packaged.iter().copied().filter(|r| !dirty.contains(r)).collect();
+            out.extend(dirty.iter().copied().filter(|r| self.extra.get(r).is_some_and(|e| e.current_package.is_some())));
+            // Keep membership comparable even as entries switch between index and dirty.
+            if !dirty.is_empty() {
+                out.sort_unstable();
+            }
             out
         } else {
-            self.extra.iter().filter(|(r, e)| e.current_package.is_some() && is_actor(r)).map(|(r, _)| *r).collect()
+            self.extra.iter().filter(|(_, e)| e.current_package.is_some()).map(|(r, _)| *r).collect()
         }
     }
 
@@ -1148,7 +1159,7 @@ impl<'a> Game<'a> {
             return;
         }
         self.end_timed_packages();
-        for a in self.package_actors() {
+        for a in self.package_candidates() {
             if self.present(a) && !self.extra.get(&a).is_some_and(|e| e.dead) && !self.ai_off(a) {
                 self.update_package(a);
             }
@@ -1167,7 +1178,7 @@ impl<'a> Game<'a> {
         }
         let now = self.time;
         let mut next = now + interval;
-        for a in self.package_actors() {
+        for a in self.package_candidates() {
             if !self.present(a) || self.extra.get(&a).is_some_and(|e| e.dead) || self.ai_off(a) {
                 continue;
             }

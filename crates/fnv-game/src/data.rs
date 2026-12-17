@@ -882,6 +882,11 @@ pub enum DefaultObject {
 }
 
 impl GameData {
+    /// [design] Static actor caches must bypass mutable record layers.
+    pub(crate) fn actor_cache_overlay_active(&self) -> bool {
+        self.has_runtime_overlay.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// A default object (DOBJ), when the list names one there.
     pub fn default_object(&self, which: DefaultObject) -> Option<FormId> {
         default_in(&self.default_objects, which)

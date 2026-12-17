@@ -569,6 +569,11 @@ pub struct FormStore {
 }
 
 impl FormStore {
+    /// [design] Static actor caches must bypass mutable record layers.
+    pub fn actor_cache_overlay_active(&self) -> bool {
+        self.has_runtime_overlay.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub fn build(lo: &LoadOrder, schema: &Schema) -> FormStore {
         let mut store = FormStore::default();
         let mut wanted: Vec<(FormId, usize, &Record)> = Vec::new();

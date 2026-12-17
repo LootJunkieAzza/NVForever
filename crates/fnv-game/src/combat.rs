@@ -434,6 +434,10 @@ impl Game<'_> {
     /// Whether `r`'s base has "No Low Level Processing": its AI is not updated outside
     /// the loaded area [documented: GECK wiki Category:NPC].
     pub fn no_low_level_processing(&self, r: FormId) -> bool {
+        self.static_low_level(r).unwrap_or_else(|| self.live_low_level(r))
+    }
+
+    pub(crate) fn live_low_level(&self, r: FormId) -> bool {
         self.base_data_source(r).is_some_and(|(id, d)| self.acbs_flag(id, d, crate::actor_values::acbs::NO_LOW_LEVEL, |d| d.no_low_level))
     }
 
