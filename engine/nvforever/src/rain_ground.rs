@@ -161,6 +161,7 @@ fn cell_of(x: f32, z: f32) -> Option<(i32, i32)> {
     (range.contains(&a) && range.contains(&b)).then_some((a as i32, b as i32))
 }
 
+#[cfg(test)]
 fn slot(at: (i32, i32)) -> usize {
     (at.1.rem_euclid(SIDE) * SIDE + at.0.rem_euclid(SIDE)) as usize
 }

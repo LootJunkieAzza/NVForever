@@ -174,7 +174,9 @@ pub const PUDDLE_LARGE_SHARE: f32 = 0.7;
 pub const PUDDLE_EMPTY: f32 = 1.02;
 pub const PUDDLE_FULL: f32 = 0.56;
 pub const PUDDLE_SHORE: f32 = 0.03;
+#[cfg(test)]
 pub const PUDDLE_FADE: f32 = 900.0;
+#[cfg(test)]
 pub const PUDDLE_FAR: f32 = 1300.0;
 /// How often the count aid logs its tally (seconds) [design].
 pub const COUNT_SECS: f32 = 2.0;
