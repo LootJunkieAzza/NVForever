@@ -5,7 +5,10 @@ how grass gets cheaper with distance, and how rain is tied to the clouds it fall
 weather records drive all of it; nothing is keyed to a plugin or a weather's name.
 
 All of it is one settings row, **Advanced weather** (`advanced-weather`, under Volumetric clouds;
-`wind_field::advanced`). Off draws every part as before there was any of it.
+`wind_field::advanced`). Off draws every part as before there was any of it. A switch while playing takes effect at the
+start of the next frame, for everything in it at once; that frame still knows how the one before
+was drawn (`nvf_weather.z`), and the cloud layers go over to the other clock's place whole, the
+dome with its shadows.
 
 Tags as in the spec notes: `[documented]`, `[observed]`, `[hypothesis]`, and `[design]` for our
 own choices. Talks are cited by slide in presentation order; §7 lists what could be read.

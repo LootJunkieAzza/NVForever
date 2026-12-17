@@ -291,6 +291,10 @@ pub fn update_cover(
     };
     cover.observe(WorldKey { space: phys.space, worldspace: phys.worldspace, travel: phys.travel_serial }, phys.refs_built);
     cover.grid.age(time.delta_secs());
+    if !crate::wind_field::advanced() {
+        // Nothing asks for the roofs then.
+        return;
+    }
     // The weather's own drops, or with Advanced weather any rain or snow (a Rainy weather without
     // a model, its rain drawn as streaks: rain_streaks.rs).
     let sky = sky.as_deref();

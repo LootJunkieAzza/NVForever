@@ -55,7 +55,8 @@ pub struct NvfWind {
     pub previous_wind: Vec4,
     /// xy how far the gusts have been carried (world x, z); zw the frame before.
     pub drift: Vec4,
-    /// x: 1 with Advanced weather on, else 0; y: how much of a thunderstorm it is, 0-1; zw unused.
+    /// x: 1 with Advanced weather on, else 0; y: how much of a thunderstorm it is, 0-1; z: x the
+    /// frame before; w: 1 once written.
     pub weather: Vec4,
 }
 

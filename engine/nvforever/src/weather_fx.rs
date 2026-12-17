@@ -142,6 +142,8 @@ pub struct WeatherFx {
     thunder: Vec<(f32, u32)>,
     /// A storm's second strike to come: seconds left and its colour (linear).
     restrike: Option<(f32, [f32; 3])>,
+    /// Advanced weather was on when the waits above were drawn.
+    advanced: bool,
     rng: SplitMix,
     aid: Aid,
     pub flashes: u32,
@@ -201,6 +203,7 @@ impl Plugin for WeatherFxPlugin {
             flash: None,
             thunder: Vec::new(),
             restrike: None,
+            advanced: false,
             rng: SplitMix(0x7e47_4e3d_9b1f_0c25),
             aid: Aid::from_env(),
             flashes: 0,
@@ -380,6 +383,13 @@ fn weather_fx(
     // Lightning and thunder. A thunderstorm (Advanced weather; 0 otherwise, which changes nothing)
     // strikes more often and sometimes twice.
     let storm = if crate::wind_field::advanced() { wind.as_deref().map_or(0.0, crate::wind_field::WindState::storm) } else { 0.0 };
+    let advanced = crate::wind_field::advanced();
+    if fx.advanced && !advanced {
+        // Switched off: no strike of the storm's is left, and the wait is drawn anew.
+        fx.restrike = None;
+        fx.next_flash = None;
+    }
+    fx.advanced = advanced;
     match &lightning {
         Some((w, thunder)) => {
             if let Some((left, colour)) = fx.restrike {

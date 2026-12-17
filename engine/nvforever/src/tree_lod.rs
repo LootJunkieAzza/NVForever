@@ -27,6 +27,8 @@ const PIXELS: f32 = 1.25;
 const HYSTERESIS: f32 = 0.1;
 /// Cards whose nearest neighbour is measured for a level's spacing, at most [design].
 const SPACING_SAMPLE: usize = 256;
+/// A tree of fewer cards than this counts a card left out at its whole size [design].
+const FEW_CARDS: usize = 24;
 
 /// A leaf card as the levels see it: where it hangs and how far its farthest corner is from
 /// there (tree units).
@@ -88,6 +90,10 @@ pub fn plan(cards: &[Card], crown: Vec4, pad: f32, positions: &[Vec3], indices: 
         let edges = if n > 0 { kept_cards.iter().map(|&(i, w)| (w - 1.0) * cards[i].reach).sum::<f32>() / n as f32 } else { 0.0 };
         let branch = twigs.get(t).map_or(0.0, |d| d.thickness);
         error = error.max(spread).max(edges).max(branch);
+        // Among a few cards each one is seen to go, however even the rest stand.
+        if cards.len() < FEW_CARDS {
+            error = order[n..].iter().map(|&i| cards[i].reach).fold(error, f32::max);
+        }
         let bark = (t != kept_twigs).then(|| twigs[..t].iter().flat_map(|d| d.indices.iter().copied()).collect());
         out.push(Level { cards: kept_cards, bark, error, triangles });
         (kept_twigs, bark_tris, last, share_before) = (t, tris, triangles, share);
@@ -364,6 +370,15 @@ mod tests {
                 assert!(w == 1.0 || ((c.place - w * c.reach).cmpge(lo - 1e-4).all() && (c.place + w * c.reach).cmple(hi + 1e-4).all()), "card {i} leaves the box");
             }
         }
+    }
+
+    /// Three cards in an even triangle: the two that stay stand as far apart as before, yet the
+    /// third is seen to go.
+    #[test]
+    fn a_card_of_a_few_counts_at_its_size() {
+        let cards: Vec<Card> = [0.0f32, 120.0, 240.0].iter().map(|a| Card { place: Vec3::new(a.to_radians().cos(), a.to_radians().sin(), 0.0) * 50.0, reach: 20.0 }).collect();
+        let levels = plan(&cards, Vec4::new(0.0, 0.0, 0.0, 70.0), 0.0, &[], &[]);
+        assert!(!levels.is_empty() && levels.iter().all(|l| l.error >= 20.0), "{levels:?}");
     }
 
     #[test]

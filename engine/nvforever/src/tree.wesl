@@ -92,8 +92,8 @@ fn bigness(height: f32) -> f32 {
 // The gust at the foot of the tree placed by `world_from_local`, `far` units from the viewer:
 // 0-1, 0.5 the mean (always, without the shared field). A shrub reads it as the grass around it
 // does; a big tree as from GUST_FROM, without the ripples.
-fn tree_gust(world_from_local: mat4x4<f32>, wind: vec4<f32>, carried: vec2<f32>, far: f32) -> f32 {
-    if globals.nvf_weather.x < 0.5 || wind.w <= 0.0 || tree_wind.motion.w <= 0.0 {
+fn tree_gust(world_from_local: mat4x4<f32>, wind: vec4<f32>, shared_field: bool, carried: vec2<f32>, far: f32) -> f32 {
+    if !shared_field || wind.w <= 0.0 || tree_wind.motion.w <= 0.0 {
         return 0.5;
     }
     let height = tree_wind.motion.w * length(world_from_local[0].xyz);
@@ -150,7 +150,7 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     let base = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0)).xyz;
     let shared_field = globals.nvf_weather.x > 0.5;
     let wind = globals.nvf_wind;
-    let gust = tree_gust(world_from_local, wind, globals.nvf_drift.xy, viewer_distance(view.world_position.xyz, world_from_local[3].xyz));
+    let gust = tree_gust(world_from_local, wind, shared_field, globals.nvf_drift.xy, viewer_distance(view.world_position.xyz, world_from_local[3].xyz));
     var world = base + rock(world_from_local, vertex.position, wind, shared_field, gust, globals.time);
 
     // Bevy space: y is up. Right = up x (towards the camera, flattened).
@@ -200,8 +200,9 @@ fn vertex(vertex: Vertex) -> VertexOutput {
         let camera = -(rotation * v[3].xyz);
         // The wind and the gusts' displacement as the frame before had them (globals.wesl).
         let previous_wind = globals.nvf_previous_wind;
-        let previous_gust = tree_gust(previous_model, previous_wind, globals.nvf_drift.zw, viewer_distance(camera, previous_model[3].xyz));
-        var previous_world = previous_base + rock(previous_model, vertex.position, previous_wind, shared_field, previous_gust, previous_time);
+        let previous_shared = globals.nvf_weather.z > 0.5;
+        let previous_gust = tree_gust(previous_model, previous_wind, previous_shared, globals.nvf_drift.zw, viewer_distance(camera, previous_model[3].xyz));
+        var previous_world = previous_base + rock(previous_model, vertex.position, previous_wind, previous_shared, previous_gust, previous_time);
         @if((TREE_BILLBOARD || TREE_LEAVES) && VERTEX_UVS_B) {
             @if(TREE_BILLBOARD) {
                 let to_camera = camera - previous_base;
@@ -216,7 +217,7 @@ fn vertex(vertex: Vertex) -> VertexOutput {
             @if(TREE_LEAVES) {
                 let scale = length(previous_model[0].xyz);
                 let previous_phase = dot(vertex.position, vec3(311.7, 173.3, 237.1));
-                let previous_rustle = rustle(previous_time, previous_phase, previous_wind, shared_field, previous_gust);
+                let previous_rustle = rustle(previous_time, previous_phase, previous_wind, previous_shared, previous_gust);
                 let angle = TILT * previous_rustle;
                 let previous_c = cos(angle);
                 let previous_sn = sin(angle);

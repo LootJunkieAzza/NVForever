@@ -32,6 +32,8 @@ const FOCAL: f32 = 2.316;
 /// lines [design].
 const STEADY: f32 = 2.0;
 const LOG_EVERY: f32 = 10.0;
+/// Seconds between two counts for the log: not a frame's work.
+const COUNT_EVERY: f32 = 0.5;
 
 pub struct PlantLodPlugin;
 
@@ -134,6 +136,10 @@ struct Tally {
     seen: (usize, usize, usize),
     steady: f32,
     since: f32,
+    /// Seconds since the last count.
+    uncounted: f32,
+    /// Advanced weather is off and every shape has its full mesh back: nothing to choose.
+    restored: bool,
 }
 
 /// Give every plant shape the mesh for its distance: the coarsest level whose error projects
@@ -148,6 +154,12 @@ fn choose(
     mut tally: Local<Tally>,
 ) {
     let on = lod_on();
+    tally.uncounted += time.delta_secs();
+    let count = tally.uncounted >= COUNT_EVERY;
+    if !on && tally.restored && !count {
+        return;
+    }
+    tally.restored = !on;
     let eye = camera.single().ok().map(|c| c.translation());
     // The most pixels to a unit at a unit's distance, over the perspective views (a 3D scope's
     // lens draws the same meshes zoomed in).
@@ -180,12 +192,17 @@ fn choose(
                 late.replaced(entity);
             }
         }
-        drawn += lod.triangles(lod.level);
-        whole += lod.triangles(0);
-        places.insert(parent.map_or(entity, |p| p.parent()));
+        if count {
+            drawn += lod.triangles(lod.level);
+            whole += lod.triangles(0);
+            places.insert(parent.map_or(entity, |p| p.parent()));
+        }
+    }
+    if !count {
+        return;
     }
     let now = (places.len(), drawn, whole);
-    let dt = time.delta_secs();
+    let dt = std::mem::take(&mut tally.uncounted);
     tally.since += dt;
     if now != tally.seen {
         tally.seen = now;
@@ -267,7 +284,7 @@ mod tests {
     #[test]
     fn the_shader_moves_nothing_without_the_field() {
         let wesl = include_str!("plant_wind.wesl");
-        assert!(wesl.contains("return globals.nvf_weather.x > 0.5 && wind.w > 0.0;"), "bends only with the shared field and some wind");
+        assert!(wesl.contains("return on > 0.5 && wind.w > 0.0;") && wesl.contains("if bending(globals.nvf_weather.x, wind)") && wesl.contains("if bending(globals.nvf_weather.z, previous_wind)"), "bends only with the shared field and some wind");
         assert!(wesl.contains("out.position = position_world_to_clip(out.world_position.xyz);"), "Bevy's position from Bevy's world position");
         let constant = |name: &str| -> f32 {
             let line = wesl.lines().find(|l| l.starts_with(&format!("const {name}: f32 = "))).unwrap_or_else(|| panic!("no {name}"));

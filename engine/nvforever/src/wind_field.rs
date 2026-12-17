@@ -347,9 +347,17 @@ pub fn gust(world: Vec2, carried: Vec2, strength: f32, distance: f32) -> f32 {
 
 /// The settings page's Advanced weather (graphics.rs `advanced_weather`).
 static ADVANCED: AtomicBool = AtomicBool::new(true);
+/// What the setting asks for; [`latch`] makes it so at the start of the next frame, so that
+/// everything drawn in one frame is drawn with the same answer.
+static ASKED: AtomicBool = AtomicBool::new(true);
 
+/// Switch Advanced weather from the next frame on.
 pub fn set_advanced(on: bool) {
-    ADVANCED.store(on, Ordering::Relaxed);
+    ASKED.store(on, Ordering::Relaxed);
+}
+
+fn latch() {
+    ADVANCED.store(ASKED.load(Ordering::Relaxed), Ordering::Relaxed);
 }
 
 /// Whether Advanced weather is on: the shared wind, the plants' levels of detail, storms, the
@@ -480,17 +488,19 @@ pub fn advance_wind(
 
 /// What the plants and the rain are drawn with this frame and the one before (globals.wesl).
 fn publish(state: Res<WindState>, mut out: ResMut<NvfWind>) {
-    let p = DVec2::splat(f64::from(PERIOD));
-    let now = state.drift.rem_euclid(p).as_vec2();
-    let before = out.drift.xy();
-    let on = enabled();
-    let next = NvfWind {
-        wind: state.segment.wind,
-        previous_wind: if out.weather.x > 0.5 { out.wind } else { state.segment.wind },
-        drift: Vec4::new(now.x, now.y, before.x, before.y),
-        weather: Vec4::new(if on { 1.0 } else { 0.0 }, if on { state.storm } else { 0.0 }, 0.0, 0.0),
-    };
+    let next = published(&state, enabled(), &out);
     out.set_if_neq(next);
+}
+
+/// The frame's values after `last`, the frame before's. The frame before keeps its own switch
+/// (`weather.z`): in the frame that Advanced weather goes on or off, what moved is still seen to
+/// have moved from where it was drawn.
+fn published(state: &WindState, on: bool, last: &NvfWind) -> NvfWind {
+    let now = state.drift.rem_euclid(DVec2::splat(f64::from(PERIOD))).as_vec2();
+    let wind = state.segment.wind;
+    let on = if on { 1.0 } else { 0.0 };
+    let (previous_wind, before, was_on) = if last.weather.w > 0.5 { (last.wind, last.drift.xy(), last.weather.x) } else { (wind, now, on) };
+    NvfWind { wind, previous_wind, drift: Vec4::new(now.x, now.y, before.x, before.y), weather: Vec4::new(on, on * state.storm, was_on, 1.0) }
 }
 
 pub struct WindFieldPlugin;
@@ -500,6 +510,7 @@ impl Plugin for WindFieldPlugin {
         load_internal_asset!(app, SHADER, "wind_field.wesl", |s, _| Shader::from_wesl(s, "embedded://nvforever/wind_field.wesl"));
         app.init_resource::<WindState>()
             .init_resource::<NvfWind>()
+            .add_systems(First, latch)
             .add_systems(Update, publish.after(advance_wind))
             .add_systems(Update, advance_wind.after(crate::sky::update_sky).before(crate::sky::update_clouds));
     }
@@ -513,6 +524,24 @@ mod tests {
 
     fn asked(dir: Vec2, strength: f32) -> Asked {
         Asked { wind: Vec4::new(dir.x, 0.0, dir.y, strength), interior: false, clouds_follow: true, clouds_held: false, field: true }
+    }
+
+    /// The frame in which Advanced weather is switched remembers how the one before was drawn.
+    #[test]
+    fn a_switch_keeps_the_frame_before_as_it_was_drawn() {
+        let mut s = WindState::default();
+        let t = run(&mut s, 0.0, 1.0, 60.0, asked(Vec2::X, 0.6));
+        let first = published(&s, true, &NvfWind::default());
+        assert_eq!((first.previous_wind, first.weather.x, first.weather.z), (first.wind, 1.0, 1.0), "nothing before the first frame");
+        assert_eq!(first.drift.xy(), first.drift.zw());
+        run(&mut s, t, 1.0, 60.0, asked(Vec2::Y, 0.2));
+        let off = published(&s, false, &first);
+        assert_eq!((off.weather.x, off.weather.z), (0.0, 1.0));
+        assert_eq!((off.previous_wind, off.drift.zw()), (first.wind, first.drift.xy()));
+        let still_off = published(&s, false, &off);
+        assert_eq!((still_off.weather.x, still_off.weather.z, still_off.previous_wind), (0.0, 0.0, off.wind));
+        let on = published(&s, true, &still_off);
+        assert_eq!((on.weather.x, on.weather.z), (1.0, 0.0));
     }
 
     /// Runs `secs` at `fps`, from `t`; returns the new time.

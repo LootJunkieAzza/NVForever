@@ -8,7 +8,8 @@ struct Globals {
     /// It wraps to zero when it reaches the maximum value of a u32.
     frame_count: u32,
     // NVForever: the wind (globals.rs NvfWind). Direction and strength now and the frame before,
-    // the gusts' displacement (xy now, zw before), and x Advanced weather on, y thunderstorm.
+    // the gusts' displacement (xy now, zw before), and x Advanced weather on, y thunderstorm,
+    // z x the frame before.
     nvf_wind: vec4<f32>,
     nvf_previous_wind: vec4<f32>,
     nvf_drift: vec4<f32>,

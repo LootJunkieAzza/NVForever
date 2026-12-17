@@ -1120,7 +1120,7 @@ impl GrassCtx<'_> {
         let cast_shadows = nvf_assets::authored::physical_pbr();
         for part in grown.chunks {
             let child = match part {
-                GrownChunk::Merged { mesh, material, chunk } => commands.spawn((Mesh3d(models.meshes.add(*mesh)),MeshMaterial3d(material), Transform::IDENTITY, chunk, ChildOf(cell))).id(),
+                GrownChunk::Merged { mesh, material, aabb, chunk } => commands.spawn((Mesh3d(models.meshes.add(*mesh)), MeshMaterial3d(material), Transform::IDENTITY, aabb, NoAutoAabb, chunk, ChildOf(cell))).id(),
                 GrownChunk::Instanced { kind, shape, records, aabb, mut chunk } => {
                     let Some(model) = self.cache.models.get(&kind).cloned().flatten() else { continue };
                     let Some(s) = model.shapes.get(shape) else { continue };
@@ -1200,7 +1200,7 @@ struct GrassSeed {
 /// One grass mesh of a cell, grown: merged, or (instanced) its plants' records, for the
 /// main thread to put into its shape's pool.
 enum GrownChunk {
-    Merged { mesh: Box<Mesh>, material: Handle<GrassMaterial>, chunk: GrassChunk },
+    Merged { mesh: Box<Mesh>, material: Handle<GrassMaterial>, aabb: Aabb, chunk: GrassChunk },
     Instanced { kind: usize, shape: usize, records: Vec<Record>, aabb: Aabb, chunk: GrassChunk },
 }
 
@@ -1261,14 +1261,15 @@ impl GrassSeed {
                 match &shape.draw {
                     ShapeDraw::Merged(material) => {
                         let (mesh, lo, hi) = merged_mesh(shape, &group, fit_to_slope);
+                        let lean = wind_room(shape, group.iter().map(|p| p.scale[1]));
+                        let (lo, hi) = (lo - Vec3::new(lean, lean, 0.0), hi + Vec3::new(lean, lean, 0.0));
                         let chunk = GrassChunk { centre: origin + (lo + hi) / 2.0, radius: (hi - lo).length() / 2.0, plants: group.len() as u32, block: None };
-                        grown.chunks.push(GrownChunk::Merged { mesh: Box::new(mesh), material: material.clone(), chunk });
+                        grown.chunks.push(GrownChunk::Merged { mesh: Box::new(mesh), material: material.clone(), aabb: Aabb::from_min_max(lo, hi), chunk });
                     }
                     ShapeDraw::Instanced(_) => {
                         if lod_built() {
                             shape.reduced();
                         }
-                        let sways = shape.colors.iter().fold(0.0f32, |m, c| m.max(c[3]));
                         for (range, _) in split(group.len()) {
                             // By rank within the chunk, so its first plants are those that
                             // stay longest; the split keeps the chunk's place on the ground.
@@ -1278,7 +1279,7 @@ impl GrassSeed {
                             let (lo, hi) = part.iter().map(|p| plant_bounds(shape, p, fit_to_slope)).fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)));
                             // Room for the wind: a chunk at the edge of the view is not
                             // dropped while a blade of it still leans in.
-                            let lean = part.iter().map(|p| sway_reach(sways, shape.high * p.scale[1])).fold(0.0, f32::max);
+                            let lean = wind_room(shape, part.iter().map(|p| p.scale[1]));
                             let (lo, hi) = (lo - Vec3::new(lean, lean, 0.0), hi + Vec3::new(lean, lean, 0.0));
                             let chunk = GrassChunk { centre: origin + (lo + hi) / 2.0, radius: (hi - lo).length() / 2.0, plants: part.len() as u32, block: None };
                             grown.chunks.push(GrownChunk::Instanced { kind, shape: index, records, aabb: Aabb::from_min_max(lo, hi), chunk });
@@ -1375,6 +1376,13 @@ fn sway_reach(weight: f32, height: f32) -> f32 {
     let push = (WIND_MAGNITUDE.1 * weight.max(0.0) * 1.06).max(least);
     let most = 0.9 * height.max(4.0);
     push / (1.0 + (push / most).powi(2)).sqrt()
+}
+
+/// How far past its own bounds the wind can carry a blade of `shape` grown to any of the `heights`
+/// (scales), with Advanced weather on or off: a chunk outlives a change of it.
+fn wind_room(shape: &GrassShape, heights: impl Iterator<Item = f32>) -> f32 {
+    let sways = shape.colors.iter().fold(0.0f32, |m, c| m.max(c[3]));
+    heights.map(|s| sway_reach(sways, shape.high * s)).fold(WIND_MAGNITUDE.1 * sways, f32::max)
 }
 
 /// A shape's model vertices as records (grass.wesl `grass_proto`): (position xyz, sway
@@ -1911,6 +1919,9 @@ mod tests {
         assert_eq!(sway_reach(0.0, 50.0), 0.0);
         assert!(sway_reach(1.0, 20.0) < 18.0 && sway_reach(1.0, 20.0) > 17.0);
         assert!(sway_reach(0.1, 1000.0) > 13.2);
+        // The room around a chunk holds the old motion too, which knows no such limit.
+        let s = shape(vec![Vec3::new(0.0, 0.0, 40.0)], vec![[0.0; 2]], vec![[1.0, 1.0, 1.0, 0.75]], vec![0, 0, 0]);
+        assert!(wind_room(&s, [1.0].into_iter()) >= WIND_MAGNITUDE.1 * 0.75);
         // A stiff plant leans like a shrub all the same.
         assert!(sway_reach(0.12, 40.0) > 0.6 * 40.0);
         assert!(include_str!("grass.wesl").contains("const LEAST_LEAN: f32 = 0.9;") && include_str!("grass.wesl").contains("const STIFF_FULL: f32 = 0.08;"));

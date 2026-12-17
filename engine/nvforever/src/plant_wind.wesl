@@ -44,9 +44,10 @@ const GUST_FROM: f32 = 5000.0;
 const FLUTTER_SLOW: f32 = 5.3;
 const FLUTTER_QUICK: f32 = 11.7;
 
-// Whether the plants move at all: the shared field on (Advanced weather) and some wind.
-fn bending(wind: vec4<f32>) -> bool {
-    return globals.nvf_weather.x > 0.5 && wind.w > 0.0;
+// Whether the plants move at all: the shared field on in that frame (Advanced weather) and some
+// wind.
+fn bending(on: f32, wind: vec4<f32>) -> bool {
+    return on > 0.5 && wind.w > 0.0;
 }
 
 // World-space offset of a vertex of the plant shape placed by `world_from_local`: `bend` its
@@ -89,7 +90,7 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(v.position, 1.0));
     @if(VERTEX_UVS_B) {
         let wind = globals.nvf_wind;
-        if bending(wind) {
+        if bending(globals.nvf_weather.x, wind) {
             let base = out.world_position.xyz;
             out.world_position = vec4<f32>(base + plant_offset(world_from_local, v.uv_b, base, wind, globals.nvf_drift.xy, globals.time), 1.0);
         }
@@ -117,7 +118,7 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
         var previous_world = mesh_functions::mesh_position_local_to_world(previous_model, vec4<f32>(v.position, 1.0));
         @if(VERTEX_UVS_B) {
             let previous_wind = globals.nvf_previous_wind;
-            if bending(previous_wind) {
+            if bending(globals.nvf_weather.z, previous_wind) {
                 let previous_time_unwrapped = globals.time - globals.delta_time;
                 let previous_time = select(previous_time_unwrapped, previous_time_unwrapped + 3600.0, previous_time_unwrapped < 0.0);
                 let previous_base = previous_world.xyz;

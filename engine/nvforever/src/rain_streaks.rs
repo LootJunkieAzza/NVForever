@@ -27,8 +27,8 @@
 //!   as the drop falls in [`EXPOSURE`] seconds.
 //! - **How many** ([`streak_count`], [`streak_opacity`]): by the intensity (rain_haze.rs
 //!   `sky_fall`, rain only) and the storm (`WindState::storm`), from [`SHOWER_STREAKS`] to
-//!   [`STORM_STREAKS`]; [`AUTHORED_SHARE`] of that where the weather's own precipitation model
-//!   falls (weather_fx.rs), so the streaks add to its drops. Curtains: each drop is kept by the
+//!   [`STORM_STREAKS`]; from [`AUTHORED_SHARE`] of that (a shower) to all of it (a full
+//!   storm) where the weather's own precipitation model falls (weather_fx.rs), beside its drops. Curtains: each drop is kept by the
 //!   gust field at its column (wind_field.wesl, carried by the wind), deeper in a storm
 //!   ([`curtain_depth`], `curtain_keep`), so sheets of rain sweep by with the gusts.
 //! - **Roofs** (rain_cover.rs): the cover grid as a [`crate::rain_cover::SIDE`]² Rgba32Float
@@ -90,7 +90,9 @@ pub const NEAR: (f32, f32) = (40.0, 240.0);
 pub const SHOWER_STREAKS: f32 = 1_500.0;
 pub const STORM_STREAKS: f32 = 20_000.0;
 pub const MAX_STREAKS: u32 = 20_000;
-/// The share drawn where the weather's own precipitation model falls too [design].
+/// The share of a shower's drawn where the weather's own precipitation model falls too; a storm
+/// takes more, a full one all of them [design: with this share alone a storm with its own drops
+/// looked thinner than one without].
 pub const AUTHORED_SHARE: f32 = 0.4;
 /// Opacity of a streak's core in a shower and in a full storm, before the fades [design: thin
 /// and half transparent, never white lines].
@@ -137,7 +139,7 @@ static AID_OFF: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env
 pub fn streak_count(intensity: f32, storm: f32, authored: bool) -> u32 {
     let i = if intensity.is_finite() { intensity.clamp(0.0, 1.0) } else { 0.0 };
     let s = if storm.is_finite() { storm.clamp(0.0, 1.0) } else { 0.0 };
-    let n = i * (SHOWER_STREAKS + (STORM_STREAKS - SHOWER_STREAKS) * s) * if authored { AUTHORED_SHARE } else { 1.0 };
+    let n = i * (SHOWER_STREAKS + (STORM_STREAKS - SHOWER_STREAKS) * s) * if authored { AUTHORED_SHARE + (1.0 - AUTHORED_SHARE) * s } else { 1.0 };
     (n.round() as u32).min(MAX_STREAKS)
 }
 
@@ -679,7 +681,8 @@ mod tests {
         assert!((200..=1500).contains(&light), "a light shower: some hundreds, {light}");
         let hh = streak_count(1.0, crate::wind_field::storminess(&storm_weather()), false);
         assert!(hh > 13_000 && hh < 17_000, "Honest Hearts' storm {hh}");
-        assert_eq!(streak_count(1.0, 1.0, true), (STORM_STREAKS * AUTHORED_SHARE).round() as u32, "beside the authored drops");
+        assert_eq!(streak_count(1.0, 0.0, true), (SHOWER_STREAKS * AUTHORED_SHARE).round() as u32, "a shower beside the authored drops");
+        assert_eq!(streak_count(1.0, 1.0, true), MAX_STREAKS, "a full storm beside them");
         assert_eq!(streak_count(f32::NAN, 1.0, false), 0);
         assert!(streak_count(5.0, 5.0, false) <= MAX_STREAKS);
         let mut last = (0, 0.0);

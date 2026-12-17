@@ -1741,6 +1741,8 @@ pub struct CloudShadowWork {
     weather_set: Option<WeatherSet>,
     /// The wind's accumulated displacement.
     wind: WindPhase,
+    /// Whether the layers went by the shared wind in the frame before (`None` before the first).
+    wind_shared: Option<bool>,
     /// Whether a composition for the volume ([`CloudCoverWanted`]) is in (its mean, shares and
     /// weathers below).
     absolute_shown: bool,
@@ -2096,6 +2098,13 @@ pub fn produce_cloud_shadows(
     let cal = calibration();
     let secs = cloud_seconds(&time, wind.as_deref());
     let dir = drift_direction(&sky, cal.direction_deg, wind.as_deref());
+    // Advanced weather switched: the dome's layers change clocks with it, so their shadows take
+    // the new one's path whole, and the volume stays where it is.
+    let path = cloud_phase(wind.as_deref());
+    if work.wind_shared.replace(path.is_some()).is_some_and(|was| was != path.is_some()) {
+        work.wind = path.map_or_else(WindPhase::default, |p| WindPhase { last: Some(secs), phase: p.to_array() });
+        work.drift_phase = None;
+    }
     let phase = work.wind.advance(secs, dir);
     if cover_on {
         // The covering layers' rate (a transparent reference layer never sets it).
