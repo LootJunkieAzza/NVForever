@@ -107,6 +107,9 @@ pub struct PartShape {
     /// root: node name and local transform (NIF space). `transform` is their product
     /// (outermost first) times the shape's own transform, `own`.
     pub ancestors: Vec<(Option<String>, Affine3A)>,
+    /// Source NIF block index for each entry in [`Self::ancestors`], in the same order
+    /// (innermost parent first). Empty for synthetic test shapes built without block IDs.
+    pub ancestor_blocks: Vec<usize>,
     pub own: Affine3A,
     /// Its position among the file's geometry blocks in depth-first order
     /// (`fnv_nif::scene::geometry_order`): what a record's alternate textures name it by
@@ -125,7 +128,7 @@ impl PartShape {
             name: Some(name.into()), mesh: Handle::default(), material: Handle::default(),
             props: Props::default(), cpu: Arc::new(cpu), skin: Some((Handle::default(), bones)), skin_blocks: Vec::new(),
             transform: Affine3A::IDENTITY, cap: false, partitions: Arc::new(partitions),
-            ancestors: Vec::new(), own: Affine3A::IDENTITY, geometry_index: 0,
+            ancestors: Vec::new(), ancestor_blocks: Vec::new(), own: Affine3A::IDENTITY, geometry_index: 0,
         }
     }
 
@@ -1103,25 +1106,7 @@ pub(crate) fn prepare_part_into(sink: &mut impl ModelSink, path: &str, nif: Nif,
     let order = fnv_nif::scene::geometry_order(&objects);
     for o in objects.iter().filter(|o| !o.is_node) {
         // Below the root; the root's own transform is `out.root` (see `rigid_local`).
-        let own = if o.parent.is_some() { affine(&o.transform) } else { Affine3A::IDENTITY };
-        let mut t = own;
-        let mut ancestors = Vec::new();
-        let mut hidden = hidden_self(o.block);
-        let mut cur = o.parent;
-        let mut depth = 0;
-        while let Some(p) = cur {
-            let Some(po) = by_block.get(&p) else { break };
-            if po.parent.is_some() {
-                t = affine(&po.transform) * t;
-                ancestors.push((po.name.clone(), affine(&po.transform)));
-            }
-            hidden |= hidden_self(p);
-            cur = po.parent;
-            depth += 1;
-            if depth > 512 {
-                break;
-            }
-        }
+        let WalkedAncestors { own, transform: t, ancestors, ancestor_blocks, hidden } = walk_shape_ancestors(o, &by_block, hidden_self);
         if hidden {
             continue;
         }
@@ -1231,6 +1216,7 @@ pub(crate) fn prepare_part_into(sink: &mut impl ModelSink, path: &str, nif: Nif,
             cap,
             partitions,
             ancestors,
+            ancestor_blocks,
             own,
             geometry_index: order.get(&o.block).copied().unwrap_or(usize::MAX),
         });
@@ -1409,13 +1395,72 @@ pub fn creature_rigid_attach(skel: &PreparedSkeleton, part: &PreparedPart, s: &P
 /// (`SpecialIdle_CutCake.kf` spins `Buzzsawblad`, a node of `gutsybuzzsaw.nif` that the
 /// Mister Handy skeleton lacks [observed: `fnvtool nif decode`, #2228]), so the actor
 /// needs an entity for it ([`SpawnedActor::part_nodes`]).
-pub fn creature_rigid_chain(skel: &PreparedSkeleton, part: &PreparedPart, s: &PartShape) -> (usize, Vec<(Option<String>, Affine3A)>, Affine3A) {
-    // Innermost first while walking up: each named node with the transform below it.
-    let mut named: Vec<(String, Affine3A)> = Vec::new();
+struct WalkedAncestors {
+    own: Affine3A,
+    transform: Affine3A,
+    ancestors: Vec<(Option<String>, Affine3A)>,
+    ancestor_blocks: Vec<usize>,
+    hidden: bool,
+}
+
+/// Walk a shape's parent chain up to (not including) the NIF root. Stops cleanly
+/// if a cyclic parent reference repeats a visited block index or exceeds the depth cap.
+fn walk_shape_ancestors(
+    o: &SceneObject,
+    by_block: &HashMap<usize, &SceneObject>,
+    hidden_self: impl Fn(usize) -> bool,
+) -> WalkedAncestors {
+    let own = if o.parent.is_some() { affine(&o.transform) } else { Affine3A::IDENTITY };
+    let mut transform = own;
+    let mut ancestors = Vec::new();
+    let mut ancestor_blocks = Vec::new();
+    let mut hidden = hidden_self(o.block);
+    let mut visited = HashSet::new();
+    visited.insert(o.block);
+    let mut cur = o.parent;
+    let mut depth = 0;
+    while let Some(p) = cur {
+        if !visited.insert(p) {
+            break;
+        }
+        let Some(po) = by_block.get(&p) else { break };
+        if po.parent.is_some() {
+            transform = affine(&po.transform) * transform;
+            ancestors.push((po.name.clone(), affine(&po.transform)));
+            ancestor_blocks.push(p);
+        }
+        hidden |= hidden_self(p);
+        cur = po.parent;
+        depth += 1;
+        if depth > 512 {
+            break;
+        }
+    }
+    WalkedAncestors { own, transform, ancestors, ancestor_blocks, hidden }
+}
+
+/// One step in a spawned rigid-part node chain: optional node name, optional source NIF
+/// block index (absent on synthetic wrapper nodes such as `part.root` or `rigid_frame`),
+/// and local transform under its parent.
+type RigidChainStep = (Option<String>, Option<usize>, Affine3A);
+
+/// Sharing key for spawned rigid-part intermediate nodes in [`spawn_parts`]: keyed by
+/// `(part_index, bone_idx, block_index)` whenever a source NIF block identity is known so
+/// genuinely shared ancestors share one entity while distinct blocks with duplicate names
+/// (or nodes attached under different bones) never alias [design].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum RigidNodeKey {
+    Block { part: usize, bone: usize, block: usize },
+    Synthetic { part: usize, bone: usize, path: Vec<Option<String>> },
+}
+
+fn creature_rigid_chain_steps(skel: &PreparedSkeleton, part: &PreparedPart, s: &PartShape) -> (usize, Vec<RigidChainStep>, Affine3A) {
+    // Innermost first while walking up: each named node with its source block ID and transform.
+    let mut named: Vec<(String, Option<usize>, Affine3A)> = Vec::new();
     let mut acc = s.own;
     let mut shape_local = None;
     let mut bone = None;
-    for (name, t) in &s.ancestors {
+    for (idx, (name, t)) in s.ancestors.iter().enumerate() {
         if let Some(&b) = name.as_ref().and_then(|n| skel.by_name.get(n)) {
             bone = Some(b);
             break;
@@ -1423,10 +1468,10 @@ pub fn creature_rigid_chain(skel: &PreparedSkeleton, part: &PreparedPart, s: &Pa
         match name.as_ref().filter(|n| !n.is_empty()) {
             Some(n) => {
                 match named.last_mut() {
-                    Some(last) => last.1 = acc,
+                    Some(last) => last.2 = acc,
                     None => shape_local = Some(acc),
                 }
-                named.push((n.clone(), Affine3A::IDENTITY));
+                named.push((n.clone(), s.ancestor_blocks.get(idx).copied(), Affine3A::IDENTITY));
                 acc = *t;
             }
             None => acc = *t * acc,
@@ -1448,12 +1493,60 @@ pub fn creature_rigid_chain(skel: &PreparedSkeleton, part: &PreparedPart, s: &Pa
         },
     };
     match named.last_mut() {
-        Some(last) => last.1 = acc,
+        Some(last) => last.2 = acc,
         None => shape_local = Some(acc),
     }
-    let mut chain: Vec<(Option<String>, Affine3A)> = root_node.map(|r| (None, r)).into_iter().collect();
-    chain.extend(named.into_iter().rev().map(|(n, t)| (Some(n), t)));
+    let mut chain: Vec<RigidChainStep> = root_node.map(|r| (None, None, r)).into_iter().collect();
+    chain.extend(named.into_iter().rev().map(|(n, blk, t)| (Some(n), blk, t)));
     (bone, chain, shape_local.unwrap_or(acc))
+}
+
+fn rigid_part_chain_steps(rigid_frame: Affine3A, s: &PartShape) -> (Vec<RigidChainStep>, Affine3A) {
+    let mut named: Vec<(String, Option<usize>, Affine3A)> = Vec::new();
+    let mut acc = s.own;
+    let mut shape_local = None;
+    for (idx, (name, t)) in s.ancestors.iter().enumerate() {
+        match name.as_ref().filter(|n| !n.is_empty()) {
+            Some(n) => {
+                match named.last_mut() {
+                    Some(last) => last.2 = acc,
+                    None => shape_local = Some(acc),
+                }
+                named.push((n.clone(), s.ancestor_blocks.get(idx).copied(), Affine3A::IDENTITY));
+                acc = *t;
+            }
+            None => acc = *t * acc,
+        }
+    }
+    let Some(last) = named.last_mut() else {
+        return (Vec::new(), rigid_frame * s.transform);
+    };
+    last.2 = acc;
+    let mut chain: Vec<RigidChainStep> = Vec::with_capacity(named.len() + 1);
+    if rigid_frame != Affine3A::IDENTITY {
+        chain.push((None, None, rigid_frame));
+    }
+    chain.extend(named.into_iter().rev().map(|(n, blk, t)| (Some(n), blk, t)));
+    (chain, shape_local.unwrap_or(s.own))
+}
+
+pub fn creature_rigid_chain(skel: &PreparedSkeleton, part: &PreparedPart, s: &PartShape) -> (usize, Vec<(Option<String>, Affine3A)>, Affine3A) {
+    let (bone, steps, local) = creature_rigid_chain_steps(skel, part, s);
+    (bone, steps.into_iter().map(|(n, _, t)| (n, t)).collect(), local)
+}
+
+/// Named ancestor chain for a non-creature rigid part shape hanging under `rigid_frame`:
+/// keeps every named intermediate `NiNode` with its authored local transform while folding
+/// unnamed intermediate nodes into the node or shape below them [design].
+///
+/// Preserving these nodes lets script NIF block lookups (`SetNifScale`, `GetNifScale`,
+/// `SetNifBlockFlag`, `SetNifRot`) and Pip-Boy glow ancestor visibility checks resolve
+/// authored rigid-part nodes (such as `PipBoy_Offset`, `PipBoyButton01`, `StatsGlow`,
+/// `ItemsGlow`, `DataGlow`, `TabKnob`, and `RadNeedle`). The composed transform
+/// `chain_product * shape_local` equals `rigid_frame * s.transform`.
+pub fn rigid_part_chain(rigid_frame: Affine3A, s: &PartShape) -> (Vec<(Option<String>, Affine3A)>, Affine3A) {
+    let (steps, local) = rigid_part_chain_steps(rigid_frame, s);
+    (steps.into_iter().map(|(n, _, t)| (n, t)).collect(), local)
 }
 
 /// Make a skinned shape that is drawn rigidly (a weapon's or a held object's shape hung
@@ -1494,6 +1587,9 @@ pub struct SpawnedActor {
     /// name, entity and local transform, for the actor's clips to drive
     /// (`BlendPlayer::add_part_node`).
     pub part_nodes: Vec<(String, Entity, Transform)>,
+    /// Top-level intermediate node entities spawned under skeleton bones for rigid parts
+    /// (`(part_index, entity)`), so outfit re-dressing can despawn them with their part.
+    pub rigid_roots: Vec<(usize, Entity)>,
 }
 
 /// Spawn an actor under `parent`: the skeleton's nodes (root at `transform`), then every
@@ -1510,7 +1606,7 @@ pub fn spawn_actor(commands: &mut Commands, parent: Entity, transform: Transform
     for (i, p) in skel.parents.iter().enumerate().skip(1) {
         commands.entity(nodes[p.unwrap_or(0)]).add_child(nodes[i]);
     }
-    let mut out = SpawnedActor { root: nodes[0], nodes, drawn: Vec::new(), part_of: Vec::new(), shape_of: Vec::new(), unbound: 0, part_nodes: Vec::new() };
+    let mut out = SpawnedActor { root: nodes[0], nodes, drawn: Vec::new(), part_of: Vec::new(), shape_of: Vec::new(), unbound: 0, part_nodes: Vec::new(), rigid_roots: Vec::new() };
     commands.entity(out.root).insert(LiveSkeleton::new(skel, &out.nodes));
     spawn_parts(commands, skel, parts, &mut out);
     out
@@ -1629,9 +1725,11 @@ pub struct LimbShape {
 
 pub fn spawn_parts(commands: &mut Commands, skel: &PreparedSkeleton, parts: &[PartUse], out: &mut SpawnedActor) {
     let nodes = out.nodes.clone();
-    // The part nodes spawned so far ([`creature_rigid_chain`]), by part and the way down
-    // to them, so that a part's shapes under one node share it.
-    let mut chains: HashMap<(usize, Vec<Option<String>>), Entity> = HashMap::new();
+    // The rigid-part intermediate nodes spawned so far, keyed by `(part_index, bone_idx,
+    // block_index)` (falling back to `(part_index, bone_idx, path)` for synthetic wrapper
+    // nodes without a NIF block index) so genuinely shared ancestors share one entity while
+    // distinct blocks with duplicate names or different attachment bones never alias.
+    let mut chains: HashMap<RigidNodeKey, Entity> = HashMap::new();
     for (pi, u) in parts.iter().enumerate() {
         let mut skin_attachment = SkinAttachment::default();
         let bone = skel.by_name.get(u.part.attach_bone()).copied();
@@ -1683,27 +1781,41 @@ pub fn spawn_parts(commands: &mut Commands, skel: &PreparedSkeleton, parts: &[Pa
                         e
                     }
                     (None, _) => {
-                        let (at, local) = match bone {
-                            _ if u.by_ancestor => {
-                                let (b, chain, local) = creature_rigid_chain(skel, &u.part, s);
-                                let mut at = nodes[b];
-                                let mut path: Vec<Option<String>> = Vec::with_capacity(chain.len());
-                                for (name, t) in chain {
-                                    path.push(name.clone());
-                                    at = *chains.entry((pi, path.clone())).or_insert_with(|| {
-                                        let local = Transform::from_matrix(Mat4::from(t));
-                                        let e = commands.spawn((local, Visibility::Inherited, ChildOf(at))).id();
-                                        if let Some(n) = name {
-                                            out.part_nodes.push((n, e, local));
-                                        }
-                                        e
-                                    });
-                                }
-                                (at, local)
-                            }
-                            Some(b) => (nodes[b], rigid_frame.unwrap() * s.transform),
-                            None => (nodes[0], s.transform),
+                        let (b, chain, local, push_anim_nodes) = if u.by_ancestor {
+                            let (b, chain, local) = creature_rigid_chain_steps(skel, &u.part, s);
+                            (b, chain, local, true)
+                        } else {
+                            let (b, frame) = match bone {
+                                Some(b) => (b, rigid_frame.unwrap()),
+                                None => (0, Affine3A::IDENTITY),
+                            };
+                            let (chain, local) = rigid_part_chain_steps(frame, s);
+                            (b, chain, local, false)
                         };
+                        let mut at = nodes[b];
+                        let mut path: Vec<Option<String>> = Vec::with_capacity(chain.len());
+                        for (step_idx, (name, block, t)) in chain.into_iter().enumerate() {
+                            path.push(name.clone());
+                            let key = match block {
+                                Some(block) => RigidNodeKey::Block { part: pi, bone: b, block },
+                                None => RigidNodeKey::Synthetic { part: pi, bone: b, path: path.clone() },
+                            };
+                            at = *chains.entry(key).or_insert_with(|| {
+                                let local = Transform::from_matrix(Mat4::from(t));
+                                let mut ent = commands.spawn((local, Visibility::Inherited, ChildOf(at)));
+                                if let Some(n) = name {
+                                    ent.insert(Name::new(n.clone()));
+                                    if push_anim_nodes {
+                                        out.part_nodes.push((n, ent.id(), local));
+                                    }
+                                }
+                                let id = ent.id();
+                                if step_idx == 0 {
+                                    out.rigid_roots.push((pi, id));
+                                }
+                                id
+                            });
+                        }
                         let e = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material), Transform::from_matrix(Mat4::from(local)))).id();
                         commands.entity(at).add_child(e);
                         e
@@ -1781,7 +1893,7 @@ mod tests {
             name: Some("fixture cap".into()), mesh: Handle::default(), material: Handle::default(),
             props: Props::default(), cpu: Arc::new(mesh), skin: None, skin_blocks: Vec::new(),
             transform: Affine3A::IDENTITY, cap: false, partitions: Arc::default(),
-            ancestors: Vec::new(), own: Affine3A::IDENTITY, geometry_index: 0,
+            ancestors: Vec::new(), ancestor_blocks: Vec::new(), own: Affine3A::IDENTITY, geometry_index: 0,
         }
     }
 
@@ -2134,6 +2246,7 @@ mod tests {
             cap: false,
             partitions: Arc::default(),
             ancestors,
+            ancestor_blocks: Vec::new(),
             own,
             geometry_index: 0,
         };
@@ -2179,6 +2292,7 @@ mod tests {
             cap: false,
             partitions: Arc::default(),
             ancestors,
+            ancestor_blocks: Vec::new(),
             own,
             geometry_index: 0,
         };
@@ -2216,6 +2330,240 @@ mod tests {
     }
 
     #[test]
+    fn non_creature_rigid_part_nodes_are_preserved_shared_and_match_flattened_transform() {
+        let skel = PreparedSkeleton {
+            names: vec![Some("Scene Root".into()), Some("Bip01 L ForeTwist".into())],
+            parents: vec![None, Some(0)],
+            locals: vec![Transform::IDENTITY; 2],
+            by_name: HashMap::from([("Scene Root".to_string(), 0), ("Bip01 L ForeTwist".to_string(), 1)]),
+            bind_world: vec![Affine3A::IDENTITY; 2],
+            ..Default::default()
+        };
+        let offset = Affine3A::from_scale_rotation_translation(Vec3::splat(0.96), Quat::IDENTITY, Vec3::new(10.75, 1.0, 0.0));
+        let spacer = Affine3A::from_translation(Vec3::new(0.0, 0.5, 0.0));
+        let screen_node = Affine3A::from_rotation_translation(Quat::from_rotation_z(0.2), Vec3::new(10.95, 0.75, 4.0));
+        let glow_node = Affine3A::from_translation(Vec3::new(10.69, 0.47, 3.85));
+        let own_a = Affine3A::from_translation(Vec3::new(0.0, 0.0, 0.1));
+        let own_b = Affine3A::from_translation(Vec3::new(0.0, 0.0, -0.1));
+        let make_shape = |name: &str, ancestors: Vec<(Option<String>, Affine3A)>, ancestor_blocks: Vec<usize>, own: Affine3A| PartShape {
+            name: Some(name.into()),
+            mesh: Handle::default(),
+            material: Handle::default(),
+            props: Props::default(),
+            cpu: Arc::new(Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)),
+            skin: None,
+            skin_blocks: Vec::new(),
+            transform: ancestors.iter().rev().fold(Affine3A::IDENTITY, |acc, a| acc * a.1) * own,
+            cap: false,
+            partitions: Arc::default(),
+            ancestors,
+            ancestor_blocks,
+            own,
+            geometry_index: 0,
+        };
+        let screen = make_shape(
+            "pipboyscreen:0",
+            vec![(Some("pipboyscreen".into()), screen_node), (None, spacer), (Some("PipBoy_Offset".into()), offset)],
+            vec![12, 11, 10],
+            own_a,
+        );
+        let glow = make_shape(
+            "ItemsGlow:0",
+            vec![(Some("ItemsGlow".into()), glow_node), (None, spacer), (Some("PipBoy_Offset".into()), offset)],
+            vec![13, 11, 10],
+            own_b,
+        );
+        let frame = Affine3A::from_translation(Vec3::new(1.0, 2.0, 3.0));
+        let (chain, local) = rigid_part_chain(frame, &screen);
+        let product = chain.iter().fold(Affine3A::IDENTITY, |acc, (_, t)| acc * *t) * local;
+        assert!(Mat4::from(product).abs_diff_eq(Mat4::from(frame * screen.transform), 1e-4));
+        assert_eq!(
+            chain.iter().map(|(n, _)| n.as_deref()).collect::<Vec<_>>(),
+            vec![None, Some("PipBoy_Offset"), Some("pipboyscreen")]
+        );
+        assert!(Mat4::from(chain[1].1).abs_diff_eq(Mat4::from(offset), 1e-4));
+
+        // Spawn on a real Bevy World and verify shared PipBoy_Offset parent + Name components.
+        let part = PreparedPart {
+            prn: Some("Bip01 L ForeTwist".into()),
+            root: Affine3A::IDENTITY,
+            shapes: vec![screen, glow],
+            ..Default::default()
+        };
+        let part_use = PartUse {
+            part: Arc::new(part),
+            materials: Vec::new(),
+            layers: Vec::new(),
+            meshes: Vec::new(),
+            hidden_shapes: Vec::new(),
+            by_ancestor: false,
+            no_shadow: false,
+        };
+        let mut world = World::new();
+        let parent = world.spawn((Transform::IDENTITY, Visibility::Inherited)).id();
+        let spawned = {
+            let mut commands = world.commands();
+            let s = spawn_actor(&mut commands, parent, Transform::IDENTITY, &skel, &[part_use]);
+            world.flush();
+            s
+        };
+        assert_eq!(spawned.drawn.len(), 2);
+        assert!(spawned.part_nodes.is_empty(), "non-creature rigid nodes are not pushed to creature clip part_nodes");
+        assert_eq!(spawned.rigid_roots.len(), 1, "both shapes share one PipBoy_Offset root under Bip01 L ForeTwist");
+        let screen_parent = world.get::<ChildOf>(spawned.drawn[0]).unwrap().parent();
+        let glow_parent = world.get::<ChildOf>(spawned.drawn[1]).unwrap().parent();
+        assert_eq!(world.get::<Name>(screen_parent).unwrap().as_str(), "pipboyscreen");
+        assert_eq!(world.get::<Name>(glow_parent).unwrap().as_str(), "ItemsGlow");
+        let offset_a = world.get::<ChildOf>(screen_parent).unwrap().parent();
+        let offset_b = world.get::<ChildOf>(glow_parent).unwrap().parent();
+        assert_eq!(offset_a, offset_b, "sibling subtrees share the same PipBoy_Offset entity");
+        assert_eq!(world.get::<Name>(offset_a).unwrap().as_str(), "PipBoy_Offset");
+        assert!((world.get::<Transform>(offset_a).unwrap().scale.x - 0.96).abs() < 1e-4);
+        assert_eq!(world.get::<ChildOf>(offset_a).unwrap().parent(), spawned.nodes[1]);
+    }
+
+    #[test]
+    fn duplicate_name_distinct_rigid_blocks_do_not_alias_under_same_or_different_bones() {
+        let skel = PreparedSkeleton {
+            names: vec![Some("Scene Root".into()), Some("Bip01 L ForeTwist".into()), Some("Bip01 R ForeTwist".into())],
+            parents: vec![None, Some(0), Some(0)],
+            locals: vec![Transform::IDENTITY; 3],
+            by_name: HashMap::from([
+                ("Scene Root".to_string(), 0),
+                ("Bip01 L ForeTwist".to_string(), 1),
+                ("Bip01 R ForeTwist".to_string(), 2),
+            ]),
+            bind_world: vec![Affine3A::IDENTITY; 3],
+            ..Default::default()
+        };
+        let make_shape = |name: &str, ancestors: Vec<(Option<String>, Affine3A)>, ancestor_blocks: Vec<usize>| PartShape {
+            name: Some(name.into()),
+            mesh: Handle::default(),
+            material: Handle::default(),
+            props: Props::default(),
+            cpu: Arc::new(Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)),
+            skin: None,
+            skin_blocks: Vec::new(),
+            transform: ancestors.iter().rev().fold(Affine3A::IDENTITY, |acc, a| acc * a.1),
+            cap: false,
+            partitions: Arc::default(),
+            ancestors,
+            ancestor_blocks,
+            own: Affine3A::IDENTITY,
+            geometry_index: 0,
+        };
+        // Same bone, shared Outer block (10), distinct Inner blocks (11 vs 12) with identical name "DupNode".
+        let outer = Affine3A::from_translation(Vec3::new(1.0, 0.0, 0.0));
+        let inner_a = Affine3A::from_translation(Vec3::new(0.0, 2.0, 0.0));
+        let inner_b = Affine3A::from_translation(Vec3::new(0.0, -3.0, 0.0));
+        let shape_a = make_shape(
+            "ShapeA",
+            vec![(Some("DupNode".into()), inner_a), (Some("Outer".into()), outer)],
+            vec![11, 10],
+        );
+        let shape_b = make_shape(
+            "ShapeB",
+            vec![(Some("DupNode".into()), inner_b), (Some("Outer".into()), outer)],
+            vec![12, 10],
+        );
+        // Same part under by_ancestor attaching two shapes to DIFFERENT skeleton bones with identical
+        // child node name and even identical block ID -> attachment bone separates them.
+        let left_shape = make_shape(
+            "LeftShape",
+            vec![(Some("Mount".into()), inner_a), (Some("Bip01 L ForeTwist".into()), Affine3A::IDENTITY)],
+            vec![20, 1],
+        );
+        let right_shape = make_shape(
+            "RightShape",
+            vec![(Some("Mount".into()), inner_b), (Some("Bip01 R ForeTwist".into()), Affine3A::IDENTITY)],
+            vec![20, 2],
+        );
+
+        let same_bone_part = PartUse {
+            part: Arc::new(PreparedPart {
+                prn: Some("Bip01 L ForeTwist".into()),
+                root: Affine3A::IDENTITY,
+                shapes: vec![shape_a, shape_b],
+                ..Default::default()
+            }),
+            materials: Vec::new(),
+            layers: Vec::new(),
+            meshes: Vec::new(),
+            hidden_shapes: Vec::new(),
+            by_ancestor: false,
+            no_shadow: false,
+        };
+        let diff_bone_part = PartUse {
+            part: Arc::new(PreparedPart {
+                root: Affine3A::IDENTITY,
+                shapes: vec![left_shape, right_shape],
+                ..Default::default()
+            }),
+            materials: Vec::new(),
+            layers: Vec::new(),
+            meshes: Vec::new(),
+            hidden_shapes: Vec::new(),
+            by_ancestor: true,
+            no_shadow: false,
+        };
+
+        let mut world = World::new();
+        let parent = world.spawn((Transform::IDENTITY, Visibility::Inherited)).id();
+        let spawned = {
+            let mut commands = world.commands();
+            let s = spawn_actor(&mut commands, parent, Transform::IDENTITY, &skel, &[same_bone_part, diff_bone_part]);
+            world.flush();
+            s
+        };
+        assert_eq!(spawned.drawn.len(), 4);
+
+        // Same bone: distinct block IDs 11 and 12 with duplicate name "DupNode" must NOT alias,
+        // while genuinely shared Outer block 10 IS shared.
+        let dup_a = world.get::<ChildOf>(spawned.drawn[0]).unwrap().parent();
+        let dup_b = world.get::<ChildOf>(spawned.drawn[1]).unwrap().parent();
+        assert_ne!(dup_a, dup_b, "distinct NIF blocks sharing a name path must spawn distinct entities");
+        assert_eq!(world.get::<Name>(dup_a).unwrap().as_str(), "DupNode");
+        assert_eq!(world.get::<Name>(dup_b).unwrap().as_str(), "DupNode");
+        assert!((world.get::<Transform>(dup_a).unwrap().translation - Vec3::new(0.0, 2.0, 0.0)).length() < 1e-4);
+        assert!((world.get::<Transform>(dup_b).unwrap().translation - Vec3::new(0.0, -3.0, 0.0)).length() < 1e-4);
+        let outer_a = world.get::<ChildOf>(dup_a).unwrap().parent();
+        let outer_b = world.get::<ChildOf>(dup_b).unwrap().parent();
+        assert_eq!(outer_a, outer_b, "genuinely shared ancestor block ID must share one entity");
+        assert_eq!(world.get::<ChildOf>(outer_a).unwrap().parent(), spawned.nodes[1]);
+
+        // Different bones: Mount under Bip01 L ForeTwist vs Mount under Bip01 R ForeTwist never alias.
+        let mount_l = world.get::<ChildOf>(spawned.drawn[2]).unwrap().parent();
+        let mount_r = world.get::<ChildOf>(spawned.drawn[3]).unwrap().parent();
+        assert_ne!(mount_l, mount_r, "nodes under different attachment bones must never alias");
+        assert_eq!(world.get::<ChildOf>(mount_l).unwrap().parent(), spawned.nodes[1]);
+        assert_eq!(world.get::<ChildOf>(mount_r).unwrap().parent(), spawned.nodes[2]);
+    }
+
+    #[test]
+    fn walk_shape_ancestors_breaks_cleanly_on_cyclic_parent_graph() {
+        let tx = |x: f32| fnv_nif::scene::Transform { translation: [x, 0.0, 0.0], ..fnv_nif::scene::Transform::IDENTITY };
+        let node_a = SceneObject { block: 1, type_name: "NiNode".into(), name: Some("NodeA".into()), parent: Some(2), transform: tx(10.0), is_node: true, children: vec![3] };
+        let node_b = SceneObject { block: 2, type_name: "NiNode".into(), name: Some("NodeB".into()), parent: Some(1), transform: tx(20.0), is_node: true, children: vec![1] };
+        let shape = SceneObject { block: 3, type_name: "NiTriStrips".into(), name: Some("CyclicShape".into()), parent: Some(1), transform: tx(5.0), is_node: false, children: vec![] };
+        let by_block = HashMap::from([(1, &node_a), (2, &node_b), (3, &shape)]);
+
+        let walked = walk_shape_ancestors(&shape, &by_block, |_| false);
+        assert!(!walked.hidden);
+        assert_eq!(walked.ancestor_blocks, vec![1, 2], "cycle must stop before repeating block 1");
+        assert_eq!(walked.ancestors.len(), 2);
+        assert!((Vec3::from(walked.own.translation) - Vec3::new(5.0, 0.0, 0.0)).length() < 1e-4);
+        assert!((Vec3::from(walked.transform.translation) - Vec3::new(35.0, 0.0, 0.0)).length() < 1e-4, "each node transform applied at most once");
+
+        // Self-looping shape terminates immediately without accumulating repeated transforms.
+        let self_loop = SceneObject { block: 7, type_name: "NiTriStrips".into(), name: Some("SelfLoop".into()), parent: Some(7), transform: tx(3.0), is_node: false, children: vec![] };
+        let self_map = HashMap::from([(7, &self_loop)]);
+        let self_walked = walk_shape_ancestors(&self_loop, &self_map, |_| false);
+        assert!(self_walked.ancestors.is_empty());
+        assert!(self_walked.ancestor_blocks.is_empty());
+        assert!((Vec3::from(self_walked.transform.translation) - Vec3::new(3.0, 0.0, 0.0)).length() < 1e-4);
+    }
+
+    #[test]
     fn creature_parts_on_the_head_are_plain_children() {
         // A dog's head bone: its x axis runs up and forward along the skull, its z axis
         // to the dog's left (-x of the skeleton; the dog faces +y). The eye model's root
@@ -2245,6 +2593,7 @@ mod tests {
             cap: false,
             partitions: Arc::default(),
             ancestors: Vec::new(),
+            ancestor_blocks: Vec::new(),
             own: Affine3A::IDENTITY,
             geometry_index: 0,
         };
