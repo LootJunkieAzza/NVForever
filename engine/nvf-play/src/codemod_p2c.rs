@@ -702,6 +702,15 @@ impl Phase2cBridge {
         Some((f.owner.mod_id.to_string(), f.spec.key().to_owned()))
     }
 
+    /// The model of a live runtime world-object definition, for layout export.
+    pub fn editor_model(&self, id: u32) -> Option<String> {
+        let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        match &st.runtime_forms.get(&id)?.spec {
+            RuntimeFormSpec::WorldObject(object) => object.model.clone(),
+            _ => None,
+        }
+    }
+
     pub fn editor_forms(&self) -> Vec<(u32, String, String, String)> {
         let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         st.runtime_forms.iter().filter_map(|(&id, f)| {

@@ -184,7 +184,7 @@ Start in the interior or exterior you want to edit. Use a disposable single-play
 test save with the console plugin editor closed.
 Select **Edit Mode → Live world editor**. Moving a reference changes the
 running world and can affect saves. Closing the panel returns the camera to
-the player and leaves edits in place. Travel and loading end the editing session.
+the player and leaves edits in place. Changing areas clears the selection and copy list. A new game or save closes the editor.
 
 - Move the pointer off the panel. Fly with WASD, look by dragging the right
   mouse button, descend or climb with Q/E, and hold Shift for fast travel.
@@ -200,12 +200,43 @@ the player and leaves edits in place. Travel and loading end the editing session
 - Search **Game assets** by name, editor ID, type or hexadecimal ID.
   **Code Mods** lists registered content and vehicles. Refresh after a reload.
   Placement uses the owning Luau mod's permissions and quotas. Select the new
-  model in the scene to adjust it. Raw files without definitions are not listed.
+  model in the scene to adjust it.
 - Copy the selected placement or the latest edits for up to 1,024 objects
   as Luau before leaving the area. These calls spawn copies in the active
   scene. They use this load order's form IDs and the defining mods' vehicle
   keys. Adapt IDs and split calls by owner before using them in another mod.
-  This tool does not write plugins, create cells or modify source files.
+  This tool does not write plugins or modify source files.
+
+**Cells and model files.** Start with an active Luau package or run
+`nvforever --play --codemod-dev --codemod examples/codemods/live-layout`
+from the repository root. Save a copy of the package before adding your own
+files. It needs no plugin and contains no game assets. Generated editor
+commands run in the selected owner with one normal gameplay call's fuel
+budget. The interactive REPL keeps its smaller budget.
+
+- In **Cells**, choose an owner with `world.build` (API 0.3 or later).
+  Enter a unique key, display name and width in game units. Choose
+  **Interior** or **Open air** (API 0.3.1 or later), then **Create cell**.
+  An open-air cell uses the runtime cell’s exterior environment. It is a
+  separate space and does not extend the original map’s terrain grid.
+  Empty cells have a collision floor at Z = 0. The live editor draws a grid.
+- Choose **Enter** to travel. Reopen the editor if loading closes it. Use
+  **Return outside** to leave a runtime cell. Copy your layout before travel.
+  **Copy cell** copies the definition of a cell made this session. Apply the
+  optional exterior environment call after the definition has committed.
+- In **Model files**, **Package assets** scans the selected mod’s
+  `assets/` directory for GLB, glTF and NIF files. **Game meshes** searches
+  mounted NIF paths including archives. Search by any part of a path and
+  use **Rescan** after changes. The package scan visits up to 32,768 entries
+  and 12 directory levels. Inaccessible files are skipped.
+- **Place** requires `content.define`. It creates a static visual through
+  the owning mod without pre-registering a form. Repeated placements reuse
+  its definition. Select the model in the scene to edit it or copy Luau.
+  Files are visual props, without automatic collision, animation or AI.
+  Package NIF textures resolve through game data. For a room shell, use
+  **Shell** on a package GLB or glTF and then create the cell. The existing
+  shell loader handles its collision and arrival. The editor does not
+  import files from outside mounted game data or the package.
 
 ### 8. Off-screen world simulation & spatial reverb (`world-sim`, `world.sim`)
 - Step off-screen A-Life agents along waypoint routes with `register-sim-agent`

@@ -1,6 +1,9 @@
 //! [design] Live layout editing uses game coordinates throughout. The camera is
 //! borrowed only for rendering. The simulation keeps the player's real pose.
-use super::{CodemodDevToolsState, DevToolsTab, ReplRuntime};
+mod author;
+mod files;
+
+use super::{CodemodDevToolsState, DevToolsTab};
 use bevy::{
     camera::primitives::Aabb,
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
@@ -78,18 +81,22 @@ enum Asset {
     Game(u32),
     Mod(u32, String, String),
     Vehicle(String, String),
+    File(u32, String, String),
 }
 impl Asset {
     fn label(&self) -> String {
         match self {
             Self::Game(id) => format!("Game · {id:08X}"),
-            Self::Mod(_, owner, key) | Self::Vehicle(owner, key) => format!("{owner} / {key}"),
+            Self::Mod(_, owner, key) | Self::File(_, owner, key) | Self::Vehicle(owner, key) => {
+                format!("{owner} / {key}")
+            }
         }
     }
     fn source(&self, p: Pose) -> String {
         let vec = |[x, y, z]: [f32; 3]| format!("{{x={x}, y={y}, z={z}}}");
         let at = vec(p.pos);
         match self {
+            Self::File(_,_,path)=>files::source(path,p),
             Self::Vehicle(_, key) => {
                 let [x, y, z, w] = p.quaternion();
                 format!("vehicles.spawn_vehicle({key:?}, {at}, {{x={x}, y={y}, z={z}, w={w}}})")
@@ -144,6 +151,7 @@ impl Grab {
 #[derive(Default, Resource)]
 pub(super) struct Editor {
     active: bool,
+    author: author::Author,
     session: Option<(u64, Location)>,
     flight: Option<Transform>,
     restore: Option<(Entity, Transform)>,
@@ -179,6 +187,7 @@ impl Editor {
         self.grab = None;
         self.change = None;
         self.spawn = None;
+        self.author.cancel();
         self.selected = None;
     }
     fn catalog(&mut self, sim: &SimState, c: Option<&Phase2cBridge>, d: Option<&Phase2dBridge>) {
@@ -335,6 +344,10 @@ impl Editor {
             ui.label("Click an object in the world, or place one from the library.");
         }
         ui.separator();
+        if self.author.ui(ui, snapshot) {
+            ui.label(&self.status);
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.show_mods, false, "Game assets");
             ui.selectable_value(&mut self.show_mods, true, "Code Mods");
@@ -378,6 +391,7 @@ impl Editor {
                         let row = &rows[i];
                         let enabled = match &row.asset {
                             Asset::Game(_) => true,
+                            Asset::File(..) => false,
                             Asset::Mod(_, owner, _) | Asset::Vehicle(owner, _) => {
                                 snapshot.mods.iter().any(|m| {
                                     m.mod_id == *owner
@@ -410,6 +424,7 @@ pub(super) struct Scene<'w, 's> {
     sim: Option<ResMut<'w, SimState>>,
     script: Option<ResMut<'w, ScriptState>>,
     physics: Option<ResMut<'w, PhysState>>,
+    builder: Option<Res<'w, nvf_play::codemod_p3b::Phase3bBridge>>,
     content: Option<Res<'w, Phase2cBridge>>,
     vehicles: Option<Res<'w, Phase2dBridge>>,
     rendered: Option<Res<'w, crate::codemod_vehicles::CodemodVehiclesRenderState>>,
@@ -536,6 +551,16 @@ impl Scene<'_, '_> {
                     .as_ref()
                     .and_then(|c| c.editor_form(base))
                     .map_or(Asset::Game(base), |(owner, key)| {
+                        if key.starts_with("layout.mesh.") {
+                            if let Some(path) = self
+                                .content
+                                .as_ref()
+                                .and_then(|b| b.editor_model(base))
+                                .filter(|p| files::key(p) == key)
+                            {
+                                return Asset::File(base, owner, path);
+                            }
+                        }
                         Asset::Mod(base, owner, key)
                     });
                 (asset, p)
@@ -585,7 +610,8 @@ impl Scene<'_, '_> {
             Target::Ref(id) => {
                 let sim = self.sim.as_deref_mut().ok_or("World unavailable")?;
                 let (base, old) = reference(sim, id).ok_or("Reference no longer available")?;
-                if !matches!(s.asset, Asset::Game(b) | Asset::Mod(b, ..) if b == base) {
+                if !matches!(s.asset, Asset::Game(b) | Asset::Mod(b, ..) | Asset::File(b,..) if b == base)
+                {
                     return Err("Reference changed".into());
                 }
                 let script = self
@@ -621,6 +647,7 @@ impl Scene<'_, '_> {
             .as_deref_mut()
             .ok_or("Script runtime unavailable")?;
         match &asset {
+            Asset::File(..) => Err("Use Model files to place this asset".into()),
             Asset::Game(id) => {
                 let base = FormId(*id);
                 let play = &self.play.as_ref().ok_or("Game data unavailable")?.0;
@@ -672,11 +699,10 @@ impl Scene<'_, '_> {
                     }
                     _ => {}
                 }
-                let result = nvf_play::codemods::eval_repl(
+                let result = nvf_play::codemods::eval_layout(
                     script,
                     sim,
-                    ReplRuntime::Luau,
-                    Some(owner),
+                    owner,
                     &format!("assert({})", asset.source(p)),
                 )?;
                 if !result.ok {
@@ -818,15 +844,30 @@ pub(super) fn update(
         ed.close();
         return;
     };
-    let session = (sim.world.instance_id(), *loc);
+    let loc = *loc;
+    let session = (sim.world.instance_id(), loc);
     if ed.session != Some(session) {
-        if ed.session.is_some() {
-            ed.close();
+        if let Some(previous) = ed.session {
             ed.layout.clear();
-            ed.scaled.clear();
             ed.session = Some(session);
-            ed.status = "World changed. Re-enable to edit here.".into();
-            return;
+            ed.refresh = true;
+            if previous.0 != session.0 {
+                ed.close();
+                ed.scaled.clear();
+                ed.game.clear();
+                ed.mods.clear();
+                ed.filter = None;
+                ed.author = default();
+                ed.status = "New game or save loaded. Re-enable to edit here.".into();
+                return;
+            }
+            ed.selected = None;
+            ed.grab = None;
+            ed.flight = None;
+            ed.change = None;
+            ed.spawn = None;
+            ed.author.cancel();
+            ed.status = "Location changed. Editing the current area.".into();
         }
         ed.session = Some(session);
     }
@@ -855,6 +896,45 @@ pub(super) fn update(
     ed.flight = Some(flight);
     if !window.focused || ed.typing || (!controls.buttons.pressed(MouseButton::Left) && !pad_grab) {
         ed.grab = None;
+    }
+    let at = Pose::at(to_game(flight.translation + flight.forward() * 240.));
+    match ed.author.resolve(&scene) {
+        Ok(Some(s)) => {
+            ed.status.clear();
+            ed.remember(&s);
+            ed.selected = Some(s);
+        }
+        Err(error) => ed.status = error,
+        Ok(None) => {}
+    }
+    match ed.author.tick(&mut scene, at) {
+        Ok(Some(msg)) => {
+            ed.status = msg;
+            ed.refresh = true;
+        }
+        Err(err) => ed.status = err,
+        Ok(None) => {}
+    }
+    if let Some(id) = loc.interior {
+        if let Some(cell) = scene
+            .builder
+            .as_ref()
+            .and_then(|b| b.interior_cell_by_form(id))
+            .filter(|r| r.spec.shell_asset.is_none())
+        {
+            // [design] The engine's empty-cell floor has collision but no mesh.
+            let [x0, y0, _] = cell.spec.bounds_min;
+            let [x1, y1, _] = cell.spec.bounds_max;
+            let z = cell.spec.default_spawn.pos[2];
+            let tint = Color::srgba(0.45, 0.72, 0.82, 0.55);
+            for i in 0..=32 {
+                let u = i as f32 / 32.;
+                let x = x0 + (x1 - x0) * u;
+                let y = y0 + (y1 - y0) * u;
+                gizmos.line(to_bevy([x, y0, z]), to_bevy([x, y1, z]), tint);
+                gizmos.line(to_bevy([x0, y, z]), to_bevy([x1, y, z]), tint);
+            }
+        }
     }
     if let Some(asset) = ed.spawn.take() {
         let p = Pose::at(to_game(flight.translation + flight.forward() * 240.));

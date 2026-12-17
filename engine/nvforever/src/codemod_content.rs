@@ -94,6 +94,13 @@ fn spawn_model_entity(
     attach_ref_visual: Option<u32>,
 ) -> Entity {
     let lower = model_asset.to_ascii_lowercase();
+    if let Some(id) = attach_ref_visual.filter(|_| lower.ends_with(".nif")) {
+        return commands.spawn((
+            transform, Visibility::Inherited, CodemodContentVisual,
+            RefVisual(id),
+            PendingNif { owner: mod_id.to_owned(), path: model_asset.to_owned() },
+        )).id();
+    }
     if let Some(rest) = lower.strip_prefix("procedural:") {
         let mesh = match rest {
             "sphere" => meshes.add(Sphere::new(32.0)),
@@ -167,6 +174,70 @@ fn spawn_model_entity(
         e.insert(RefVisual(rid));
     }
     e.id()
+}
+
+/// [design] ModelCtx owns mesh/material access. Defer NIF preparation until
+/// after the glTF system has released those stores.
+#[derive(Component)]
+pub(crate) struct PendingNif {
+    owner: String,
+    path: String,
+}
+
+pub(crate) fn attach_nifs(
+    mut commands: Commands,
+    pending: Query<(Entity, &PendingNif)>,
+    mut models: nvf_assets::model::ModelCtx,
+    bridge: Option<Res<Phase2aBridge>>,
+) {
+    use nvf_play::codemod_p2a::MAX_MOD_ASSET_BYTES;
+    for (root, nif) in &pending {
+        commands.entity(root).remove::<PendingNif>();
+        let path = &nif.path;
+        let result = if path.starts_with("assets/") {
+            bridge.as_deref().ok_or_else(|| "package unavailable".to_owned())
+                .and_then(|b| b.read_mod_asset(&nif.owner, path, &[".nif"], MAX_MOD_ASSET_BYTES))
+                .and_then(|bytes| models.model_from_bytes(path, &bytes))
+                .map(std::sync::Arc::new)
+        } else {
+            models.model(path).ok_or_else(|| "mesh unavailable".to_owned())
+        };
+        match result {
+            Ok(model) => {
+                // NIF geometry is Z up. The shared content root is Y up.
+                let basis = Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+                for shape in &model.shapes {
+                    commands.spawn((
+                        Mesh3d(shape.mesh.clone()),
+                        MeshMaterial3d(shape.material.clone()),
+                        Transform::from_matrix(basis * Mat4::from(shape.transform)),
+                        ChildOf(root),
+                    ));
+                }
+            }
+            Err(err) => warn!("codemod[{}]: could not load NIF {path}: {err}", nif.owner),
+        }
+    }
+}
+
+/// [design] A runtime model belongs to the cell of its live reference. Two
+/// interiors can legitimately use identical local coordinates.
+pub(crate) fn show_current_cell(
+    location: Option<Res<nvf_play::Location>>,
+    sim: Option<Res<SimState>>,
+    mut roots: Query<(&RefVisual, &mut Visibility), With<CodemodContentVisual>>,
+) {
+    let (Some(location), Some(sim)) = (location, sim) else {return};
+    for (reference, mut visibility) in &mut roots {
+        let Some(r) = sim.world.peek(fnv_sim::FormId(reference.0)) else { continue };
+        let Some(cell) = r.cell else {continue};
+        let here = match location.interior {
+            Some(id) => id == cell.0,
+            None => sim.refs.world_of(cell).is_some_and(|world| world.0 == location.world),
+        };
+        let next = if here && r.enabled() && !r.deleted() {Visibility::Inherited} else {Visibility::Hidden};
+        if *visibility != next { *visibility = next; }
+    }
 }
 
 /// Sync Phase 2C AI directives, runtime `.glb` world objects, and layered `.glb` model swaps.
