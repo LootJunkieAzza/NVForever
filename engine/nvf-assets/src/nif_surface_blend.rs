@@ -1153,7 +1153,7 @@ mod tests {
             buf.write(&NifSurfaceBlendUniform::from(material)).unwrap();
             let bytes = buf.into_inner();
             assert_eq!(bytes.len(), 304);
-            bytes[192..].chunks_exact(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect::<Vec<_>>()
+            bytes[192..].as_chunks::<4>().0.iter().map(|&w| u32::from_le_bytes(w)).collect::<Vec<_>>()
         };
         let mut expected = vec![
             32, 1, 192, 33, 4096, 128, 819_152, 965_926, 2_000_000, 996_195, 258_819,
