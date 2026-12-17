@@ -82,11 +82,11 @@ const NOTHING: f32 = 1.0e9;
 // rise, the cover's contrast (a smoothstep between the two edges), the darkening's rise, the
 // thickening of near-horizontal rays (within the band of the direction's height), the cap's
 // rise and its most, the small cells' share carried by the wind.
-const STORM_FLOOR_CUT: f32 = 0.6;
-const STORM_DENSE: f32 = 0.8;
+const STORM_FLOOR: f32 = 0.45;
+const STORM_DENSE: f32 = 1.4;
 const STORM_EDGE_FROM: f32 = 0.25;
 const STORM_EDGE_TO: f32 = 0.75;
-const STORM_DARKEN: f32 = 0.3;
+const STORM_DARKEN: f32 = 0.35;
 const STORM_HORIZON: f32 = 0.8;
 const HORIZON_BAND: f32 = 0.12;
 const STORM_MOST: f32 = 0.07;
@@ -168,13 +168,13 @@ fn rain_coverage(c: vec2<f32>) -> f32 {
 }
 
 // The density at distance `s` along the ray, height `y`, under `cover` (rain_haze.rs `density`,
-// in a storm `storm_density`: thinner gaps, denser cells).
+// in a storm `storm_density`: more rain everywhere, denser cells).
 fn rain_density(s: f32, y: f32, cover: f32) -> f32 {
     let base = rain.fall.w;
     let near_fade = smoothstep(rain.shape.x, rain.shape.y, s);
     let below = 1.0 - smoothstep(base - rain.shape.z, base, y);
     let storm = clamp(rain.storm.x, 0.0, 1.0);
-    let low = rain.air.z * (1.0 - STORM_FLOOR_CUT * storm);
+    let low = mix(rain.air.z, STORM_FLOOR, storm);
     let c = clamp(cover, 0.0, 1.0);
     return rain.fall.x * near_fade * below * (low + (1.0 - low) * c) * (1.0 + STORM_DENSE * storm * c);
 }

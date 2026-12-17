@@ -30,7 +30,7 @@ pub static PLANT_LEVELS: OnceLock<LevelBuilder> = OnceLock::new();
 
 /// [design] A plant this tall (model units) or shorter bends fully; a taller one less, as
 /// `STIFF_HEIGHT / height` (a creosote bush about 100-150, a Joshua tree about 500-700).
-pub const STIFF_HEIGHT: f32 = 250.0;
+pub const STIFF_HEIGHT: f32 = 350.0;
 /// [design] The least share of the bend a plant takes (a tall trunked tree).
 pub const MIN_STIFFNESS: f32 = 0.2;
 /// [design] A trunked plant (an opaque shape from its foot up past [`TRUNK_REACH`] of its
@@ -38,9 +38,9 @@ pub const MIN_STIFFNESS: f32 = 0.2;
 pub const TRUNK_FACTOR: f32 = 0.5;
 pub const TRUNK_REACH: f32 = 0.4;
 /// [design] The culling box grows by this share of the tallest vertex's height times the
-/// stiffness on every side: more than the shader's lean (0.55 of the height at most) and
+/// stiffness on every side: more than the shader's lean (0.7 of the height at most) and
 /// flutter (about 0.11) together move a vertex (nvforever `plant_wind.wesl`).
-pub const BOUND_PAD: f32 = 0.75;
+pub const BOUND_PAD: f32 = 0.85;
 /// [design] A shape with fewer triangles than this keeps its one mesh: reducing it saves
 /// too little.
 pub const LEVEL_MIN_TRIANGLES: usize = 48;
@@ -241,7 +241,7 @@ mod tests {
         let crown = column(250.0, 600.0);
         let tree = bend_of(&[Part { positions: &trunk, to_model: Affine3A::IDENTITY, opaque: true }, Part { positions: &crown, to_model: Affine3A::IDENTITY, opaque: false }]).unwrap();
         assert_eq!(tree.height, 600.0);
-        assert!((tree.stiffness - STIFF_HEIGHT / 600.0 * TRUNK_FACTOR).abs() < 1e-6, "250/600, halved for the trunk");
+        assert!((tree.stiffness - STIFF_HEIGHT / 600.0 * TRUNK_FACTOR).abs() < 1e-6, "350/600, halved for the trunk");
         let giant = column(0.0, 2000.0);
         let giant = bend_of(&[Part { positions: &giant, to_model: Affine3A::IDENTITY, opaque: true }]).unwrap();
         assert_eq!(giant.stiffness, MIN_STIFFNESS, "held at the least");

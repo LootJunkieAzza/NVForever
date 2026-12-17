@@ -59,14 +59,14 @@ The game's two thunderstorms (Honest Hearts) store a wind of 64, hardly over a c
 the record: rain with lightning, more the more often it strikes. A thunderstorm's wind is at least
 0.35 + 0.5 x that (about 0.7 for those two) `[design]`; a harder record, a code mod's wind and
 every weather without rain or lightning keep their own. Scripts still read the record's value.
-Lightning comes up to about twice as often, at times with a second strike, and the distant rain
+Lightning comes up to up to four times as often, at times with a second strike, and the distant rain
 darkens and breaks into curtains.
 
 ### Trees, shrubs and placed plants
 
 Everything that grows answers the gust through one function (`nvf_wind_push`), so it leans and
-recovers together. What differs is how far: a shrub's top moves some 10-15 % of its height in a
-usual breeze and 35-45 % in a storm, a big tree about a third of that. Plants bend and do not
+recovers together. What differs is how far: a shrub's top moves about 20 % of its height in a
+usual breeze and about half in a storm, a big tree about a third of that. Plants bend and do not
 stretch. A tree's own rock cycle is a small shiver within the lean.
 
 - **SpeedTree** trees and shrubs (tree.wesl): the round desert shrub is placed 18,332 times.
@@ -140,7 +140,7 @@ path.
   density, joined to the cloud by height), never along the sun: at sunset a cloud's shadow lies
   far from the rain. Without an image, storm cells of the gust noise move with the clouds' own
   drift. Lower samples lie farther downwind by the fall time.
-- **Streaks around the camera** (`rain_streaks.rs`): wherever rain falls, up to 12,000 thin streaks
+- **Streaks around the camera** (`rain_streaks.rs`): wherever rain falls, up to 20,000 thin streaks
   drawn from the vertex index alone in a box that wraps about the camera. The gust field thins and
   thickens them, so sheets of rain sweep past. The wind's displacement is summed, never velocity x
   time. Beside a weather's own rain model there are fewer. `NVF_RAIN_STREAKS=0`.

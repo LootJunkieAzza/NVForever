@@ -28,10 +28,10 @@ import nvforever::wind_field::{nvf_wind_gust, nvf_wind_push};
 @if(PREPASS_PIPELINE) @group(0) @binding(1) var<uniform> globals: Globals;
 
 // How far the top of a fully bending plant (a bush) leans along the wind for a push of 1, as a
-// share of its height [design: 10-15 % of a bush's height in a gust of a usual breeze
-// (strength 0.2, push about 0.27), 35-45 % in a storm's (0.7, push about 0.7); tree.wesl's
+// share of its height [design: about 20 % of a bush's height in a gust of a usual breeze
+// (strength 0.2, push about 0.27), about half in a storm's (0.7, push about 0.7); tree.wesl's
 // shrubs alike]. A stiffer plant takes its stiffness of it (model/plant.rs `STIFF_HEIGHT`).
-const LEAN: f32 = 0.55;
+const LEAN: f32 = 0.7;
 // The lean held under this share of the height however hard the push (grass.wesl `sway`).
 const MOST: f32 = 0.9;
 // How far a leaf flutters, as a share of its height times its weight, at a push of 1 in a

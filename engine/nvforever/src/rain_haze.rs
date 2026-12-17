@@ -42,7 +42,7 @@
 //!   lights it by the local density ([`FLASH_GAIN`]).
 //! - **A thunderstorm** (`WindState::storm`, 0-1; a shower or a dry weather is 0 and draws
 //!   exactly as before) [design]: dark moving curtains. The cover's contrast is raised
-//!   ([`STORM_EDGE`]), the gaps thin ([`STORM_FLOOR_CUT`]) and the dense cells thicken
+//!   ([`STORM_EDGE`]), it rains harder everywhere ([`STORM_FLOOR`]) and the dense cells thicken
 //!   ([`STORM_DENSE`]) and darken ([`STORM_DARKEN`]); the small cells are carried by the wind's
 //!   gusts as well as the clouds ([`STORM_SWEEP`], a cross-fade of the two, so a rising storm
 //!   never makes them jump); near the horizon ([`HORIZON_BAND`]) the haze thickens
@@ -149,13 +149,13 @@ pub(crate) const SORT_BIAS: f32 = nvf_assets::nif_material::SORT_FIRST_BIAS * 0.
 /// the small cells carried by the wind as well as the clouds ([`STORM_SWEEP`]). The shader's
 /// constants (rain_haze.wesl, checked by a test).
 #[cfg(test)]
-pub const STORM_FLOOR_CUT: f32 = 0.6;
+pub const STORM_FLOOR: f32 = 0.45;
 #[cfg(test)]
-pub const STORM_DENSE: f32 = 0.8;
+pub const STORM_DENSE: f32 = 1.4;
 #[cfg(test)]
 pub const STORM_EDGE: (f32, f32) = (0.25, 0.75);
 #[cfg(test)]
-pub const STORM_DARKEN: f32 = 0.3;
+pub const STORM_DARKEN: f32 = 0.35;
 #[cfg(test)]
 pub const STORM_HORIZON: f32 = 0.8;
 #[cfg(test)]
@@ -351,7 +351,7 @@ pub fn storm_density(s: f32, y: f32, base: f32, intensity: f32, cover: f32, stor
     use fnv_world::sky::smoothstep;
     let near = smoothstep(NEAR_START, NEAR_FULL, s);
     let below = 1.0 - smoothstep(base - BASE_FADE, base, y);
-    let low = FLOOR * (1.0 - STORM_FLOOR_CUT * storm);
+    let low = FLOOR + (STORM_FLOOR - FLOOR) * storm;
     let c = cover.clamp(0.0, 1.0);
     intensity * near * below * (low + (1.0 - low) * c) * (1.0 + STORM_DENSE * storm * c)
 }
@@ -969,7 +969,7 @@ mod tests {
         assert!(source.contains("@group(0) @binding(3) var cloud_sampler: sampler;"));
         assert!(source.contains("fn rain_haze(in: FullscreenVertexOutput)"), "the entry point the pipeline names");
         for (name, value) in [
-            ("STORM_FLOOR_CUT", STORM_FLOOR_CUT),
+            ("STORM_FLOOR", STORM_FLOOR),
             ("STORM_DENSE", STORM_DENSE),
             ("STORM_EDGE_FROM", STORM_EDGE.0),
             ("STORM_EDGE_TO", STORM_EDGE.1),

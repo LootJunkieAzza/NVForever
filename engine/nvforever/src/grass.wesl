@@ -209,7 +209,7 @@ fn gust_at(foot: vec3<f32>, drift: vec4<f32>, field: vec4<f32>, time: f32, far: 
 // (tree.wesl `LEAN_SHRUB`) [design: the game's models give their tips from 0.12 to 0.75 of the
 // wind's magnitude [observed], so the stiff ones, which stand for shrubs, hardly stirred beside
 // the rest]. Vertices of a sway weight under STIFF_FULL take less of it; those of 0 stand still.
-const LEAST_LEAN: f32 = 0.5;
+const LEAST_LEAN: f32 = 0.6;
 const STIFF_FULL: f32 = 0.08;
 
 // How far along the wind a vertex moves, and down with the bend. `strength` is the wind's, 0-1.

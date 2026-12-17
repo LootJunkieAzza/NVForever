@@ -394,6 +394,8 @@ fn weather_fx(
                 }
             }
             let left = match fx.next_flash {
+                // A storm that came up since the wait was drawn does not sit it out.
+                Some(left) if storm > 0.0 => (left - dt).min(storm_wait(lightning_wait(w.lightning_frequency, 1.0), storm)),
                 Some(left) => left - dt,
                 None => {
                     let wait = storm_wait(lightning_wait(w.lightning_frequency, fx.rng.next_f32()), storm);

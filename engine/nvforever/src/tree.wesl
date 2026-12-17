@@ -64,11 +64,11 @@ const FLUTTER: f32 = 0.08;
 const TILT: f32 = 0.35;
 
 // With the shared field: how far the top leans along the wind for a push of 1, as a share of the
-// height, for a shrub and a big tree [design: a shrub's top 10-15 % of its height in a gust of a
-// usual breeze (strength 0.2, push about 0.27), 35-45 % in a storm's (0.7, push about 0.7); a big
+// height, for a shrub and a big tree [design: a shrub's top about 20 % of its height in a gust of a
+// usual breeze (strength 0.2, push about 0.27), about half in a storm's (0.7, push about 0.7); a big
 // tree a third of that]. tree.rs `SWAY` holds the bounds' room for it.
-const LEAN_SHRUB: f32 = 0.55;
-const LEAN_TREE: f32 = 0.17;
+const LEAN_SHRUB: f32 = 0.7;
+const LEAN_TREE: f32 = 0.24;
 // The height (game units) up to which a plant counts as a shrub and from which as a big tree
 // [design].
 const SHRUB_HEIGHT: f32 = 150.0;
@@ -266,7 +266,7 @@ fn fragment(
     // Leaf cards receive no shadows (tree.rs `spawn`); the sun's comes from where its ray
     // leaves the crown (vendored bevy_pbr pbr_functions.wesl, "crown shadow"), the crown
     // leaning with the tree. The gust is the mean one: this is a fragment's work, and the crown
-    // is off by about a quarter of its height at most (a shrub in a full gust of a full gale;
+    // is off by about a third of its height at most (a shrub in a full gust of a full gale;
     // a big tree a third of that).
     @if(!PREPASS_PIPELINE && NVF_CROWN_SHADOW) {
         let world_from_local = mesh_functions::get_world_from_local(in.instance_index);

@@ -12,7 +12,7 @@ expect = [
   { text = "distant rain: drawn", count = 1, label = "the distant rain draws" },
   { re = 'particles: weather drops: at most (?P<n>\d+) alive at once', range = [1, 100000], label = "the drops about the camera fall" },
   { re = 'cover squares known at most (?P<n>\d+) of', range = [1, 576], label = "the ground and roofs about the camera are known" },
-  { re = 'rain streaks: (?P<n>\d+) drawn, storm 0\.\d\d', range = [1, 12000], label = "the thunderstorm's driving rain falls close by, beside the authored drops" },
+  { re = 'rain streaks: (?P<n>\d+) drawn, storm 0\.\d\d', range = [1, 20000], label = "the thunderstorm's driving rain falls close by, beside the authored drops" },
   { text = "rain streaks: first draw", count = 1, label = "the rain streaks draw" },
 ]
 forbid = [

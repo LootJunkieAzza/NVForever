@@ -76,20 +76,20 @@ use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, R
 use nvf_play::codemod_p2a::fnv_codemod::phase2a::PrecipitationKind;
 
 /// The box about the camera the drops are wrapped in (Bevy x, y up, z; units) [design: about
-/// 29 m across and 23 m high; its half width within the cover grid's ring, see the test].
-pub const BOX_SIDE: f32 = 2048.0;
-pub const BOX_HEIGHT: f32 = 1600.0;
+/// 23 m across and 19 m high; its half width within the cover grid's ring, see the test].
+pub const BOX_SIDE: f32 = 1600.0;
+pub const BOX_HEIGHT: f32 = 1300.0;
 pub const BOX: Vec3 = Vec3::new(BOX_SIDE, BOX_HEIGHT, BOX_SIDE);
 /// The share of each side over which drops fade out at the box's faces [design].
 pub const EDGE_SHARE: f32 = 0.12;
 /// Distance from the camera (units) where streaks start to show and where they are full
 /// [design: none in the player's face; the near plane is 5].
-pub const NEAR: (f32, f32) = (25.0, 140.0);
+pub const NEAR: (f32, f32) = (40.0, 240.0);
 /// Streaks drawn with a light shower in full and in a full thunderstorm, and the most ever
 /// [design].
 pub const SHOWER_STREAKS: f32 = 1_500.0;
-pub const STORM_STREAKS: f32 = 12_000.0;
-pub const MAX_STREAKS: u32 = 12_000;
+pub const STORM_STREAKS: f32 = 20_000.0;
+pub const MAX_STREAKS: u32 = 20_000;
 /// The share drawn where the weather's own precipitation model falls too [design].
 pub const AUTHORED_SHARE: f32 = 0.4;
 /// Opacity of a streak's core in a shower and in a full storm, before the fades [design: thin
@@ -98,7 +98,7 @@ pub const OPACITY_SHOWER: f32 = 0.45;
 pub const OPACITY_STORM: f32 = 0.85;
 /// A streak's width (units) and the fewest pixels it is drawn wide; a narrower one is widened
 /// and made fainter alike [design: about 1.5 pixels at 100 units at 1080 lines].
-pub const WIDTH: f32 = 0.45;
+pub const WIDTH: f32 = 0.35;
 pub const MIN_PIXELS: f32 = 1.1;
 /// How long a streak is: the way its drop falls in this many seconds [design: a camera's
 /// exposure, some 50 units at a storm's speed].
@@ -117,7 +117,7 @@ pub const CURTAIN_FROM: f32 = 0.3;
 #[cfg(test)]
 pub const CURTAIN_TO: f32 = 0.7;
 #[cfg(test)]
-pub const CURTAIN_FLOOR: f32 = 0.12;
+pub const CURTAIN_FLOOR: f32 = 0.35;
 /// The streaks' lift over the fog colour, in the fog's blend space (rain_streaks.wesl `TINT`)
 /// [design: drops catch the sky's light].
 #[cfg(test)]
@@ -677,7 +677,7 @@ mod tests {
         let light = streak_count(0.2, 0.0, false);
         assert!((200..=1500).contains(&light), "a light shower: some hundreds, {light}");
         let hh = streak_count(1.0, crate::wind_field::storminess(&storm_weather()), false);
-        assert!(hh > 8_000 && hh < 10_000, "Honest Hearts' storm {hh}");
+        assert!(hh > 13_000 && hh < 17_000, "Honest Hearts' storm {hh}");
         assert_eq!(streak_count(1.0, 1.0, true), (STORM_STREAKS * AUTHORED_SHARE).round() as u32, "beside the authored drops");
         assert_eq!(streak_count(f32::NAN, 1.0, false), 0);
         assert!(streak_count(5.0, 5.0, false) <= MAX_STREAKS);

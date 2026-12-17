@@ -246,9 +246,9 @@ pub const LEAF_ORDERS: usize = 8;
 const ORDERED_LEVELS: usize = 1;
 
 /// Room in the bounds for the lean, as a share of the tree's height: tree.wesl's lean of a
-/// shrub at a push of 1 with its shiver (`LEAN_SHRUB`, `SHIVER`: 0.633), and more than the
+/// shrub at a push of 1 with its shiver (`LEAN_SHRUB`, `SHIVER`: 0.805), and more than the
 /// rock without the shared field (`ROCK`: 0.25).
-const SWAY: f32 = 0.65;
+const SWAY: f32 = 0.82;
 
 /// What a tree's parts share for choosing their level of detail ([`pick_meshes`]).
 pub struct TreeLod {

@@ -52,7 +52,7 @@ const COVER_SQUARE: f32 = 128.0;
 // The gust where the curtains start and are full, and what a lull keeps (rain_streaks.rs).
 const CURTAIN_FROM: f32 = 0.3;
 const CURTAIN_TO: f32 = 0.7;
-const CURTAIN_FLOOR: f32 = 0.12;
+const CURTAIN_FLOOR: f32 = 0.35;
 // The streaks' lift over the fog colour in its blend space [design].
 const TINT: f32 = 1.9;
 // The tail's brightness against the drop's end [design].
