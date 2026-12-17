@@ -73,6 +73,10 @@ pub fn cloud_rate(strength: f32) -> f64 {
     if !strength.is_finite() {
         return 1.0;
     }
+    // The usual wind as tree.rs rounds it: exactly the plain clock.
+    if (strength - USUAL_STRENGTH).abs() < 0.5 / STEPS {
+        return 1.0;
+    }
     f64::from((strength.max(0.0) / USUAL_STRENGTH).sqrt().clamp(0.5, 2.0))
 }
 
@@ -137,6 +141,12 @@ pub struct Asked {
     /// Whether the wind's strength moves the clouds' clock (not while something else sets the
     /// layers' speeds outright).
     pub clouds_follow: bool,
+    /// Whether the clouds stand still though the clock runs (co-op photo mode holding the
+    /// view). The gusts go on: the shaders' own time does.
+    pub clouds_held: bool,
+    /// Whether the shared field is drawn. Without it a change of wind shows at once and a
+    /// steady wind needs no new anchor, as before there was one.
+    pub field: bool,
 }
 
 impl WindState {
@@ -199,21 +209,23 @@ impl WindState {
         let heading = wanted.xz().try_normalize().unwrap_or(Vec2::X);
         let target = heading * wanted.w.clamp(0.0, 1.0);
         // Through a door there is nothing to ease from: the player sees the new place's wind.
-        let snap = first || self.interior != asked.interior;
+        let through_a_door = first || self.interior != asked.interior;
+        let snap = through_a_door || !asked.field;
         self.interior = asked.interior;
         self.flow = if snap { target } else { follow(self.flow, target, dt, EASE_SECS) };
         // Indoors nothing of this is seen: the sky outside keeps its way until the player is out.
+        let sky_dt = if asked.clouds_held { 0.0 } else { dt };
         if !asked.interior || first {
-            self.cloud_dir = if snap { heading } else { follow(self.cloud_dir, heading, dt, CLOUD_EASE_SECS) };
+            self.cloud_dir = if through_a_door { heading } else { follow(self.cloud_dir, heading, sky_dt, CLOUD_EASE_SECS) };
         }
 
         let rate = if asked.clouds_follow && !asked.interior { cloud_rate(self.flow.length()) } else { 1.0 };
         // The way of this moment times the clock's step: a turn bends the path, never moves it.
         let way = self.cloud_dir.as_dvec2();
-        self.cloud_phase = if first { way * elapsed } else { self.cloud_phase + way * (dt * rate) };
+        self.cloud_phase = if first { way * elapsed } else { self.cloud_phase + way * (sky_dt * rate) };
         self.cloud_secs = Some(match self.cloud_secs {
             None => elapsed,
-            Some(s) => s + dt * rate,
+            Some(s) => s + sky_dt * rate,
         });
 
         let wind = if self.flow == target {
@@ -223,7 +235,7 @@ impl WindState {
             q.try_normalize().unwrap_or(heading).extend(q.length())
         };
         let wind = Vec4::new(wind.x, 0.0, wind.y, wind.z);
-        if wind != self.segment.wind || first || self.age >= REANCHOR_SECS {
+        if wind != self.segment.wind || first || (asked.field && self.age >= REANCHOR_SECS) {
             self.drift_to_segment(wind, wrapped);
         }
     }
@@ -364,8 +376,10 @@ pub fn advance_wind(
     mut logged: Local<Option<(u32, &'static str, bool)>>,
 ) {
     let Some(sky) = sky else { return };
-    // Photo mode holding the view (co-op): what is drawn stands still.
-    let dt = if photo.is_some_and(|p| p.holds_view()) { 0.0 } else { time.delta_secs_f64() };
+    // Photo mode holding the view (co-op) keeps the clouds where they are. Its clock runs on, and
+    // with it the gusts in the shaders, so the displacement here must too.
+    let clouds_held = photo.is_some_and(|p| p.holds_view());
+    let dt = time.delta_secs_f64();
     let mut wind = crate::tree::wind_vector(&sky);
     let interior = sky.interior.is_some();
     if let (Some(a), false) = (aid(), interior) {
@@ -375,7 +389,7 @@ pub fn advance_wind(
     let explicit = sky.cloud_upgrade.is_some() || sky.codemod_override.as_deref().is_some_and(|o| o.cloud_speed.is_some());
     let clouds_follow = enabled() && !explicit;
     let turned = state.bypass_change_detection();
-    turned.advance(dt, time.elapsed_secs_f64(), time.elapsed_secs_wrapped(), Asked { wind, interior, clouds_follow });
+    turned.advance(dt, time.elapsed_secs_f64(), time.elapsed_secs_wrapped(), Asked { wind, interior, clouds_follow, clouds_held, field: enabled() });
     // Once a weather has settled, or when something else takes the wind over.
     let now = (sky.weather.form_id, source(&sky), interior);
     if sky.prev.is_none() && *logged != Some(now) {
@@ -412,7 +426,7 @@ mod tests {
     const DT: f64 = 1.0 / 60.0;
 
     fn asked(dir: Vec2, strength: f32) -> Asked {
-        Asked { wind: Vec4::new(dir.x, 0.0, dir.y, strength), interior: false, clouds_follow: true }
+        Asked { wind: Vec4::new(dir.x, 0.0, dir.y, strength), interior: false, clouds_follow: true, clouds_held: false, field: true }
     }
 
     /// Runs `secs` at `fps`, from `t`; returns the new time.
@@ -430,6 +444,33 @@ mod tests {
     fn gap(a: Vec2, b: Vec2) -> f32 {
         let d = (a - b).rem_euclid(Vec2::splat(PERIOD));
         d.min(Vec2::splat(PERIOD) - d).length()
+    }
+
+    /// Co-op photo mode: the clouds stand still, the gusts stay where the shaders have them, so
+    /// the next change of wind moves no crest.
+    #[test]
+    fn holding_the_clouds_does_not_hold_the_gusts() {
+        let mut s = WindState::default();
+        let a = asked(Vec2::X, 0.196);
+        let t = run(&mut s, 0.0, 5.0, 60.0, a);
+        let (secs, phase, held) = (s.cloud_secs(), s.cloud_phase(), s.segment());
+        let t = run(&mut s, t, 60.0, 60.0, Asked { clouds_held: true, ..a });
+        assert_eq!((s.cloud_secs(), s.cloud_phase()), (secs, phase));
+        assert!(gap(held.drift_at(t as f32), s.drift().as_vec2()) < 0.5, "{} {}", held.drift_at(t as f32), s.drift());
+    }
+
+    /// `NVF_WIND_FIELD=0`: a change of heading shows in its frame, and a steady wind never
+    /// writes a material again.
+    #[test]
+    fn without_the_field_the_wind_changes_at_once_and_writes_nothing_more() {
+        let mut s = WindState::default();
+        let off = |d: Vec2| Asked { field: false, ..asked(d, 0.5) };
+        let t = run(&mut s, 0.0, 1.0, 60.0, off(Vec2::X));
+        let t = run(&mut s, t, 1.0 / 60.0, 60.0, off(Vec2::NEG_X));
+        assert_eq!(s.segment().wind, Vec4::new(-1.0, 0.0, 0.0, 0.5));
+        let before = s.segment();
+        run(&mut s, t, REANCHOR_SECS * 2.0, 10.0, off(Vec2::NEG_X));
+        assert_eq!(s.segment(), before);
     }
 
     #[test]
@@ -543,7 +584,7 @@ mod tests {
     /// without a jump, and something that sets the clouds' speed itself keeps the plain clock.
     #[test]
     fn the_cloud_clock_follows_the_wind_once() {
-        assert!((cloud_rate(50.0 / 255.0) - 1.0).abs() < 1e-6);
+        assert_eq!((cloud_rate(50.0 / 255.0), cloud_rate(0.196)), (1.0, 1.0), "also as tree.rs rounds it");
         assert_eq!(cloud_rate(0.0), 0.5);
         assert!(cloud_rate(127.0 / 255.0) > 1.5 && cloud_rate(1.0) <= 2.0);
         assert_eq!(cloud_rate(f32::NAN), 1.0);

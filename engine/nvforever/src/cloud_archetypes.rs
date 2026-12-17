@@ -3033,7 +3033,7 @@ mod tests {
             now += dt;
             // Bevy +x, then +z.
             let heading = if frame < 600 { Vec4::new(1.0, 0.0, 0.0, usual) } else { Vec4::new(0.0, 0.0, 1.0, usual) };
-            wind.advance(dt, now, now as f32, Asked { wind: heading, interior: false, clouds_follow: true });
+            wind.advance(dt, now, now as f32, Asked { wind: heading, interior: false, clouds_follow: true, clouds_held: false, field: true });
             let path = crate::cloud_shadows::cloud_phase(Some(&wind)).expect("the wind has run a frame");
             s.follow_wind(Some((path, wind.cloud_direction())));
             if frame == 1800 {

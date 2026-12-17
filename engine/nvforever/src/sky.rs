@@ -6980,7 +6980,7 @@ mod tests {
         let j = Mat2::from_cols(Vec2::new(k, -k), Vec2::new(k, k));
         let (dt, rate, usual) = (1.0 / 60.0, 0.004, 50.0 / 255.0);
         let mut wind = WindState::default();
-        let asked = |d: Vec2| Asked { wind: Vec4::new(d.x, 0.0, d.y, usual), interior: false, clouds_follow: true };
+        let asked = |d: Vec2| Asked { wind: Vec4::new(d.x, 0.0, d.y, usual), interior: false, clouds_follow: true, clouds_held: false, field: true };
         let first_way = Vec2::new(0.6, -0.8);
         let (mut now, mut last, mut motion) = (50.0, None::<Vec2>, Vec2::ZERO);
         for frame_no in 0..3000 {
@@ -7015,7 +7015,7 @@ mod tests {
         let frame = Mat2::from_cols(Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0));
         let travel = |strength: f32, rate: f64| {
             let mut wind = WindState::default();
-            let a = Asked { wind: Vec4::new(1.0, 0.0, 0.0, strength), interior: false, clouds_follow: true };
+            let a = Asked { wind: Vec4::new(1.0, 0.0, 0.0, strength), interior: false, clouds_follow: true, clouds_held: false, field: true };
             let (mut now, mut sum) = (0.0, Vec2::ZERO);
             let mut last = cloud_uv_shift(Some(frame), None, rate, 0.0);
             for n in 0..1800 {

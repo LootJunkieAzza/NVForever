@@ -2866,7 +2866,7 @@ mod tests {
         for frame in 0..2400 {
             now += 1.0 / 60.0;
             let x = if frame < 600 { 1.0 } else { -1.0 };
-            shared.advance(1.0 / 60.0, now, now as f32, Asked { wind: Vec4::new(x, 0.0, 0.0, 0.3), interior: false, clouds_follow: true });
+            shared.advance(1.0 / 60.0, now, now as f32, Asked { wind: Vec4::new(x, 0.0, 0.0, 0.3), interior: false, clouds_follow: true, clouds_held: false, field: true });
             let dir = drift_direction(&sky, None, Some(&shared));
             assert_eq!(dir, shared.cloud_direction(), "not made unit while it turns");
             let p = phase.advance(cloud_seconds(&time, Some(&shared)), dir);
