@@ -170,6 +170,7 @@ pub const STORM_SWEEP: f32 = 0.7;
 /// by [`STORM_REACH`] units it may hide [`STORM_VEIL`] of what lies there, and is as dense as in a
 /// fog of that range [design: some hundreds of metres stay in sight].
 pub const STORM_REACH: f32 = 16_000.0;
+#[cfg(test)]
 pub const STORM_VEIL: f32 = 0.8;
 /// WTHR DATA classification bits [documented: xEdit; fnv_world::sky::Weather].
 const RAINY: u8 = 4;
@@ -1006,13 +1007,13 @@ mod tests {
         assert!(storm_cover(thin, 1.0) < thin && storm_cover(dense, 1.0) > dense);
         assert!((0.0..=1.0).contains(&storm_cover(0.5, 0.72)));
         // The cap: some of the weather's own visibility is always left.
-        assert!(MOST + STORM_MOST <= MOST_EVER && MOST_EVER < 1.0);
-        assert!(STORM_VEIL < MOST_EVER && STORM_REACH > 3.0 * NEAR_FULL, "the near land stays in sight");
+        const { assert!(MOST + STORM_MOST <= MOST_EVER && MOST_EVER < 1.0) };
+        const { assert!(STORM_VEIL < MOST_EVER && STORM_REACH > 3.0 * NEAR_FULL, "the near land stays in sight") };
         for far in [9_000.0, 30_000.0, 80_000.0] {
             assert_eq!(storm_extinction(far, 0.0), extinction(far));
             assert!(storm_extinction(far, 1.0) >= extinction(far));
         }
-        assert!(DARKEN + STORM_DARKEN < 1.0, "never black");
+        const { assert!(DARKEN + STORM_DARKEN < 1.0, "never black") };
     }
 
     /// rain_haze.wesl composed as Bevy composes it (its wind_field.wesl import resolved, either

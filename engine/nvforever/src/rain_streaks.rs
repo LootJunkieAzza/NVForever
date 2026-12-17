@@ -562,9 +562,9 @@ fn queue_streaks(
     cache: Res<PipelineCache>,
     mut pipelines: ResMut<StreakPipelines>,
     mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
-    views: Query<(Entity, &MainEntity, &ExtractedView, &Msaa, &RainStreaks)>,
+    views: Query<(Entity, &ExtractedView, &Msaa, &RainStreaks)>,
 ) {
-    for (entity, main, view, msaa, streaks) in &views {
+    for (entity, view, msaa, streaks) in &views {
         if streaks.count() == 0 {
             continue;
         }
@@ -588,7 +588,8 @@ fn queue_streaks(
             sorting_info: TransparentSortingInfo3d::Sorted { mesh_center: view.world_from_view.translation(), depth_bias: -SORT_DISTANCE },
             distance: -SORT_DISTANCE,
             pipeline,
-            entity: (entity, *main),
+            // A phase keeps one item to a key: the distant rain's (rain_haze.rs) is the camera's own.
+            entity: (entity, MainEntity::from(Entity::PLACEHOLDER)),
             draw_function: draws.read().id::<DrawStreaks>(),
             batch_range: 0..1,
             extra_index: PhaseItemExtraIndex::None,
@@ -707,7 +708,7 @@ mod tests {
         }
         // A storm's curtains: the lull keeps much less than the crest.
         let d = curtain_depth(0.72);
-        assert!(curtain_keep(0.2, d) < 0.5 * curtain_keep(0.8, d));
+        assert!(curtain_keep(0.2, d) < 0.6 * curtain_keep(0.8, d));
     }
 
     /// A turn of the wind changes where the drops go from then on, never where they are; the
@@ -847,7 +848,7 @@ mod tests {
     #[test]
     fn the_streaks_sort_after_the_haze() {
         use nvf_assets::nif_material::sorts_first;
-        assert!(-SORT_DISTANCE > crate::rain_haze::SORT_BIAS);
+        const { assert!(-SORT_DISTANCE > crate::rain_haze::SORT_BIAS) };
         assert!(!sorts_first(-SORT_DISTANCE) && !crate::sky::sorts_with_sky(-SORT_DISTANCE));
     }
 

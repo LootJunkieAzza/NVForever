@@ -1371,7 +1371,7 @@ fn plant_bounds(shape: &GrassShape, p: &Plant, fit_to_slope: bool) -> (Vec3, Vec
 /// foot (game units): grass.wesl `sway`, in a full gust of a full gale.
 fn sway_reach(weight: f32, height: f32) -> f32 {
     // The shader's `LEAST_LEAN` and `STIFF_FULL`, with its flutter.
-    let least = 0.6 * height.max(0.0) * (weight.max(0.0) / 0.08).min(1.0) * 1.16;
+    let least = 0.9 * height.max(0.0) * (weight.max(0.0) / 0.08).min(1.0) * 1.16;
     let push = (WIND_MAGNITUDE.1 * weight.max(0.0) * 1.06).max(least);
     let most = 0.9 * height.max(4.0);
     push / (1.0 + (push / most).powi(2)).sqrt()
@@ -1912,8 +1912,8 @@ mod tests {
         assert!(sway_reach(1.0, 20.0) < 18.0 && sway_reach(1.0, 20.0) > 17.0);
         assert!(sway_reach(0.1, 1000.0) > 13.2);
         // A stiff plant leans like a shrub all the same.
-        assert!(sway_reach(0.12, 40.0) > 0.4 * 40.0);
-        assert!(include_str!("grass.wesl").contains("const LEAST_LEAN: f32 = 0.6;") && include_str!("grass.wesl").contains("const STIFF_FULL: f32 = 0.08;"));
+        assert!(sway_reach(0.12, 40.0) > 0.6 * 40.0);
+        assert!(include_str!("grass.wesl").contains("const LEAST_LEAN: f32 = 0.9;") && include_str!("grass.wesl").contains("const STIFF_FULL: f32 = 0.08;"));
         assert!(include_str!("grass.wesl").contains("const LEAN: f32 = 0.9;"));
     }
 
