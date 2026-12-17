@@ -7,6 +7,7 @@ use crate::{
 use bevy_app::{App, Plugin};
 use bevy_diagnostic::FrameCount;
 use bevy_ecs::prelude::*;
+use bevy_math::Vec4;
 use bevy_reflect::prelude::*;
 use bevy_shader::load_shader_library;
 use bevy_time::Time;
@@ -20,7 +21,8 @@ impl Plugin for GlobalsPlugin {
             render_app
                 .init_gpu_resource::<GlobalsBuffer>()
                 .init_resource::<Time>()
-                .add_systems(ExtractSchedule, (extract_frame_count, extract_time))
+                .init_resource::<NvfWind>()
+                .add_systems(ExtractSchedule, (extract_frame_count, extract_time, extract_nvf_wind))
                 .add_systems(
                     Render,
                     prepare_globals_buffer.in_set(RenderSystems::PrepareResources),
@@ -37,6 +39,27 @@ fn extract_time(mut commands: Commands, time: Extract<Res<Time>>) {
     commands.insert_resource(**time);
 }
 
+fn extract_nvf_wind(mut commands: Commands, wind: Extract<Option<Res<NvfWind>>>) {
+    if let Some(wind) = wind.as_deref() {
+        commands.insert_resource(*wind);
+    }
+}
+
+/// NVForever: the wind every plant, tree and raindrop is drawn with this frame and was drawn
+/// with the frame before (nvforever wind_field.rs). It is written with the frame's globals, so no
+/// material changes when the wind does.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct NvfWind {
+    /// xyz the direction the wind blows to (world, horizontal, unit); w its strength 0-1.
+    pub wind: Vec4,
+    pub previous_wind: Vec4,
+    /// xy how far the gusts have been carried (world x, z); zw the frame before.
+    pub drift: Vec4,
+    /// x: 1 with Advanced weather on, else 0; y: how much of a thunderstorm it is, 0-1; z: x the
+    /// frame before; w: 1 once written.
+    pub weather: Vec4,
+}
+
 /// Contains global values useful when writing shaders.
 /// Currently only contains values related to time.
 #[derive(Default, Clone, Resource, ExtractResource, Reflect, ShaderType)]
@@ -51,6 +74,11 @@ pub struct GlobalsUniform {
     /// Frame count since the start of the app.
     /// It wraps to zero when it reaches `u32::MAX`.
     frame_count: u32,
+    /// NVForever: [`NvfWind`]'s fields, on the next 16 bytes.
+    nvf_wind: Vec4,
+    nvf_previous_wind: Vec4,
+    nvf_drift: Vec4,
+    nvf_weather: Vec4,
     /// WebGL2 structs must be 16 byte aligned.
     #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
     _webgl2_padding: f32,
@@ -68,11 +96,16 @@ fn prepare_globals_buffer(
     mut globals_buffer: ResMut<GlobalsBuffer>,
     time: Res<Time>,
     frame_count: Res<FrameCount>,
+    wind: Res<NvfWind>,
 ) {
     let buffer = globals_buffer.buffer.get_mut();
     buffer.time = time.elapsed_secs_wrapped();
     buffer.delta_time = time.delta_secs();
     buffer.frame_count = frame_count.0;
+    buffer.nvf_wind = wind.wind;
+    buffer.nvf_previous_wind = wind.previous_wind;
+    buffer.nvf_drift = wind.drift;
+    buffer.nvf_weather = wind.weather;
 
     globals_buffer
         .buffer

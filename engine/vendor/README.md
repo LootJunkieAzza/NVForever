@@ -1611,6 +1611,11 @@ envelope (`build_active_ortho_envelope`) when they support it.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
+[design, #8628] `src/globals.rs` and `src/globals.wesl` carry the wind: the resource `NvfWind`
+(nvforever wind_field.rs writes it, the extract step copies it) and the fields `nvf_wind`,
+`nvf_previous_wind`, `nvf_drift` and `nvf_weather` after upstream's three. Every view already
+binds the globals, so plants and rain read one wind without a binding of their own.
+
 [documented: `Cargo.toml`, `src/settings.rs`, `src/view/window/mod.rs`]
 macOS and iPadOS default to Metal; `WGPU_BACKEND` still overrides it. Only Apple targets enable
 wgpu's `vulkan-portability` so the shared `raw_vulkan_init` code compiles there. On Apple, the

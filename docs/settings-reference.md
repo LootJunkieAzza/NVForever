@@ -2076,6 +2076,20 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
 - More: docs/design/graphics-enhanced.md §3.23, docs/design/volumetric-medium.md
 - Registered in `engine/nvforever/src/settings.rs`
 
+### `advanced-weather`: Advanced weather
+
+- On the page: On: one wind moves clouds, rain, trees, bushes and grass; storms hit hard, rain
+  falls from its clouds and stops at roofs, far plants are drawn simpler. Not in the original.
+- In full: On: the weather's wind carries gusts over the land, and grass, shrubs, bushes, trees
+  and placed plants all lean to the same gust while the clouds go the same way, faster in a hard
+  wind. A rainy weather with lightning blows like a storm whatever its record's wind, with driving
+  rain. Rain leans with the wind, is not drawn under roofs, and hangs as grey shafts under dense
+  cloud in the distance. Grass, shrubs and bushes are drawn with fewer triangles the farther off
+  they are. Off: each of these as it was without it. On in both presets; not in the original.
+- Command-line switches: `--graphics-only` (`no-advanced-weather` turns it off)
+- More: docs/design/weather-wind.md
+- Registered in `engine/nvforever/src/settings.rs`
+
 ### `light-shafts`: Sun shafts
 
 - On the page: On: sunlight streams past what stands in front of the sun, stronger the

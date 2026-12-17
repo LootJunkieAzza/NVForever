@@ -54,6 +54,10 @@
 //! - **Heat haze** (`heat-haze`, a prototype, off in both presets): the far ground near the
 //!   horizon shimmers slightly on hot clear days, by the sun and the live weather
 //!   (`heat_haze.rs`).
+//! - **Advanced weather** (`advanced-weather`, on in both presets; `no-advanced-weather` turns it
+//!   off): one wind for clouds, rain, trees, bushes and grass, storms that blow like storms, rain
+//!   that falls from its clouds and stops at roofs, and plants drawn simpler with distance
+//!   (`wind_field.rs`, `rain_haze.rs`, docs/design/weather-wind.md).
 //! - **Desert haze** (`desert-haze`, off in every preset): a thin dust haze added to the
 //!   weather's own distance fog, thicker with distance and toward the ground, warmer toward
 //!   the sun, as far as the weather's fog leaves room for it (haze.rs, #2675).
@@ -233,6 +237,9 @@ pub struct Graphics {
     pub terrain_shadows: bool,
     /// Heat haze at distance (heat_haze.rs; a prototype, off in both presets) [design].
     pub heat_haze: bool,
+    /// The shared wind and what goes with it (wind_field.rs `advanced`; on in both presets)
+    /// [design].
+    pub advanced_weather: bool,
     /// A dust haze in the weather's fog (haze.rs; off in every preset) [design, #2675].
     pub desert_haze: bool,
     /// The weather's clouds as a lit volume (volumetric_clouds.rs; a prototype, off in every
@@ -452,6 +459,8 @@ impl Graphics {
             terrain_shadows: false,
             // Off in both looks: a prototype of our own [design].
             heat_haze: false,
+            // On in both looks [design; the maintainer's call].
+            advanced_weather: true,
             // Off in every preset: an addition of our own [design, #2675].
             desert_haze: false,
             // Off in every preset: a prototype of our own [design, #2991].
@@ -536,6 +545,7 @@ impl Graphics {
             "cloud-shadows" => &mut self.cloud_shadows,
             "terrain-shadows" => &mut self.terrain_shadows,
             "heat-haze" => &mut self.heat_haze,
+            "advanced-weather" => &mut self.advanced_weather,
             "desert-haze" => &mut self.desert_haze,
             "volumetric-clouds" => &mut self.volumetric_clouds,
             "aerial-perspective" => &mut self.aerial_perspective,
@@ -585,6 +595,7 @@ impl Graphics {
                 "no-eye-adaptation" => g.eye_adaptation = false,
                 "no-neon-glow" => g.neon_glow = false,
                 "no-water-mirror" => g.water_mirror = false,
+                "no-advanced-weather" => g.advanced_weather = false,
                 "no-authored-materials" => g.authored_materials = false,
                 // The Reflections on authored materials row's three choices (#6035); the
                 // last named wins, as of the clouds' levels.
@@ -597,7 +608,7 @@ impl Graphics {
                 "rt-bounce-look-pronounced" => g.rt_bounce_look = crate::rt_settings::Look::Pronounced,
                 _ => match g.switch(k) {
                     Some(on) => *on = true,
-                    None => return Err(format!("--graphics-only {k}: expected one of {}, no-glow, no-eye-adaptation, no-neon-glow, no-water-mirror, no-authored-materials, no-authored-reflections, no-rt-bounce-light-outdoors", KEYS.join(", "))),
+                    None => return Err(format!("--graphics-only {k}: expected one of {}, no-glow, no-eye-adaptation, no-neon-glow, no-water-mirror, no-advanced-weather, no-authored-materials, no-authored-reflections, no-rt-bounce-light-outdoors", KEYS.join(", "))),
                 },
             }
         }
@@ -631,6 +642,7 @@ impl Graphics {
             (self.cloud_shadows, "cloud shadows"),
             (self.terrain_shadows, "terrain shadows"),
             (self.heat_haze, "heat haze"),
+            (!self.advanced_weather, "no advanced weather"),
             (self.desert_haze, "desert haze"),
             (!self.authored_materials, "no authored materials"),
             (!self.authored_reflections, "no authored reflections"),
@@ -1605,6 +1617,12 @@ fn apply(
         } else {
             e.remove::<crate::heat_haze::HeatHaze>();
         }
+        crate::wind_field::set_advanced(g.advanced_weather);
+        if g.advanced_weather {
+            e.insert((crate::rain_haze::RainHaze::default(), crate::rain_streaks::RainStreaks::default()));
+        } else {
+            e.remove::<(crate::rain_haze::RainHaze, crate::rain_streaks::RainStreaks)>();
+        }
         if crate::ssgi::effective_enabled(g.ssgi) {
             e.insert(crate::ssgi::ScreenSpaceGi::default());
         } else {
@@ -2440,6 +2458,19 @@ mod tests {
         *g.switch("heat-haze").expect("settings key") = true;
         assert_eq!(g, on);
         assert!(!Graphics::preset(Preset::Enhanced).describe().contains("heat haze"));
+    }
+
+    #[test]
+    fn advanced_weather_is_on_in_both_looks_and_can_be_switched_off() {
+        assert!(Graphics::preset(Preset::Vanilla).advanced_weather && Graphics::preset(Preset::Enhanced).advanced_weather);
+        assert_eq!(Graphics::preset(Preset::Vanilla).describe(), "light glow");
+        let off = Graphics::only(&["no-advanced-weather".into()]).expect("no-advanced-weather");
+        assert!(!off.advanced_weather);
+        assert_eq!(off.describe(), "light glow, no advanced weather");
+        let mut g = Graphics::preset(Preset::Vanilla);
+        *g.switch("advanced-weather").expect("settings key") = false;
+        assert_eq!(g, off);
+        assert!(Graphics::only(&["advanced-weather".into()]).expect("advanced-weather").advanced_weather);
     }
 
     #[test]

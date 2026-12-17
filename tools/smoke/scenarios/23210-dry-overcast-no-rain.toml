@@ -1,0 +1,16 @@
+[[scenario]]
+name = "dry-overcast-no-rain"
+source = "docs/design/weather-wind.md §4 [design]: a weather that is not marked Rainy or Snow draws no rain in the distance, however thick its clouds or strong its wind (HVDustStorm)"
+areas = ["sky", "weather", "renderer"]
+paths = ["engine/nvforever/src/rain_haze.rs", "engine/nvforever/src/rain_haze.wesl", "engine/nvforever/src/rain_streaks.rs", "engine/nvforever/src/rain_streaks.wesl"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_WIND = "1" }
+args = ["--cell", "Goodsprings", "--play", "--hour", "12", "--weather", "HVDustStorm", "--no-voice", "--no-messages"]
+run_seconds = 15
+expect = [
+  { text = "distant rain: off (nothing falls)", label = "nothing falls" },
+  { text = "rain streaks: off (nothing falls)", label = "no rain streaks close by" },
+]
+forbid = [
+  { re = 'distant rain: (intensity|pass drawn)', label = "no rain in a dust storm" },
+  { re = 'rain streaks: (\d+ drawn|first draw)', label = "no rain streaks in a dust storm" },
+]

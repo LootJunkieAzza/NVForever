@@ -858,7 +858,7 @@ pub(crate) fn override_archetype_cloud_shadows(
     (cover, march): (Option<Res<CloudCoverPublished>>, Option<Res<crate::cloud_archetypes::CloudMarch>>),
     atmo: Option<Res<crate::cloud_archetypes::CloudAtmosphereState>>,
     work: Res<CloudShadowWork>,
-    time: Res<Time>,
+    (time, wind): (Res<Time>, Option<Res<crate::wind_field::WindState>>),
     mut published: ResMut<CloudShadowPublished>,
     mut images: ResMut<Assets<Image>>,
     mut cache: Local<ArchetypeShadowCache>,
@@ -883,10 +883,11 @@ pub(crate) fn override_archetype_cloud_shadows(
 
     let span = crate::cloud_archetypes::ARCHETYPE_WORLD_SPAN;
     let inv_span = 1.0 / span;
-    let (mean_cover, weights, cloud_secs, total_lift) = if let Some(s) = atmo.as_deref().filter(|s| s.initialized) {
-        (s.amount, s.weights, s.cloud_secs, s.total_lift)
+    let (mean_cover, weights, phase, total_lift) = if let Some(s) = atmo.as_deref().filter(|s| s.initialized) {
+        (s.amount, s.weights, s.cloud_phase, s.total_lift)
     } else {
-        let cs = cloud_seconds(&time);
+        // The clouds' uniform falls back to the same (cloud_archetypes.rs `live_phase`).
+        let path = crate::cloud_archetypes::live_phase(&time, wind.as_deref());
         let mc = if let Some(c) = cover.as_deref().and_then(|p| p.0.as_ref()) {
             c.mean_cover.clamp(0.0, 1.0)
         } else {
@@ -905,12 +906,12 @@ pub(crate) fn override_archetype_cloud_shadows(
         } else {
             w_cur
         };
-        (mc, w, cs, crate::cloud_archetypes::fair_altitude_lift(w[0]))
+        (mc, w, path, crate::cloud_archetypes::fair_altitude_lift(w[0]))
     };
     let drift_uv = if let Some(c) = cover.as_deref().and_then(|p| p.0.as_ref()) {
-        crate::cloud_archetypes::archetype_drift_uv(c.drift, cloud_secs)
+        crate::cloud_archetypes::archetype_drift_uv(c.drift, phase)
     } else {
-        crate::cloud_archetypes::archetype_drift_uv([0.0, 0.0], cloud_secs)
+        crate::cloud_archetypes::archetype_drift_uv([0.0, 0.0], phase)
     };
 
     let key = (
@@ -968,10 +969,26 @@ pub(crate) fn override_archetype_cloud_shadows(
 // Test aids and calibration
 // ---------------------------------------------------------------------------------------
 
-/// Seconds of the clouds' scroll clock: elapsed time, or the frozen phase
+/// Seconds of the clouds' scroll clock: the wind's ([`wind_seconds`]), or the frozen phase
 /// `NVF_PLAY_DEBUG_CLOUD_PHASE=<seconds>` (the dome, sky.rs `update_clouds`, uses it too).
-pub fn cloud_seconds(time: &Time) -> f64 {
-    frozen_phase().unwrap_or_else(|| time.elapsed_secs_f64())
+pub fn cloud_seconds(time: &Time, wind: Option<&crate::wind_field::WindState>) -> f64 {
+    frozen_phase().unwrap_or_else(|| wind_seconds(time, wind))
+}
+
+/// The scroll clock without the frozen phase: the wind's (`WindState::cloud_secs`, run at the
+/// wind's rate), else elapsed time where there is no shared wind yet or it is off
+/// (`NVF_WIND_FIELD=0`, drawn as before it).
+pub fn wind_seconds(time: &Time, wind: Option<&crate::wind_field::WindState>) -> f64 {
+    wind.filter(|_| crate::wind_field::enabled()).and_then(|w| w.cloud_secs()).unwrap_or_else(|| time.elapsed_secs_f64())
+}
+
+/// The clouds' path in seconds of their clock (Bevy x, z): the wind's, or the frozen phase along
+/// the wind's way now. `None` without the shared wind or before its first frame: the layers then
+/// scroll along U as before it.
+pub fn cloud_phase(wind: Option<&crate::wind_field::WindState>) -> Option<bevy::math::DVec2> {
+    let w = wind.filter(|_| crate::wind_field::enabled())?;
+    let phase = w.cloud_phase()?;
+    Some(frozen_phase().map_or(phase, |f| w.cloud_direction().as_dvec2() * f))
 }
 
 pub(crate) fn frozen_phase() -> Option<f64> {
@@ -1564,9 +1581,15 @@ pub fn projected_uv(world: Vec3, to_light: Vec3, plane_height: f32, uv_scale: Ve
     Some(Vec2::new(hit.x, hit.z) * uv_scale + uv_offset)
 }
 
-/// The drift direction (Bevy x, z, unit): `direction_deg` (game degrees) when given, else
-/// the weather's wind (`tree::wind_vector`).
-fn drift_direction(sky: &crate::sky::SkyState, direction_deg: Option<f32>) -> Vec2 {
+/// The drift direction (Bevy x, z): `direction_deg` (game degrees) when given, else the
+/// shared wind's cloud way (`WindState::cloud_direction`, not made unit: while the wind turns it
+/// is shorter, so a reversal slows and comes back), else the weather's wind
+/// (`tree::wind_vector`), unit.
+fn drift_direction(sky: &crate::sky::SkyState, direction_deg: Option<f32>, wind: Option<&crate::wind_field::WindState>) -> Vec2 {
+    let shared = wind.filter(|w| crate::wind_field::enabled() && w.cloud_secs().is_some());
+    if let (None, Some(w)) = (direction_deg, shared) {
+        return w.cloud_direction();
+    }
     let d = match direction_deg {
         // Game (x, y) is Bevy (x, -z).
         Some(deg) => Vec2::new(deg.to_radians().cos(), -deg.to_radians().sin()),
@@ -1718,6 +1741,8 @@ pub struct CloudShadowWork {
     weather_set: Option<WeatherSet>,
     /// The wind's accumulated displacement.
     wind: WindPhase,
+    /// Whether the layers went by the shared wind in the frame before (`None` before the first).
+    wind_shared: Option<bool>,
     /// Whether a composition for the volume ([`CloudCoverWanted`]) is in (its mean, shares and
     /// weathers below).
     absolute_shown: bool,
@@ -2059,7 +2084,7 @@ pub fn produce_cloud_shadows(
     (sky, streamer): (Option<Res<crate::sky::SkyState>>, Option<Res<crate::world::Streamer>>),
     data: Option<Res<GameData>>,
     world: Option<Res<crate::world::WorldData>>,
-    (time, real): (Res<Time>, Res<Time<Real>>),
+    (time, real, wind): (Res<Time>, Res<Time<Real>>, Option<Res<crate::wind_field::WindState>>),
     cam: Query<&Transform, With<crate::fly::FlyCam>>,
     (dome, finished): (Query<&crate::sky::CloudLayer>, Query<(), With<crate::sky::SkyDome>>),
     switches: (Option<Res<CloudShadows>>, Option<Res<CloudCoverWanted>>),
@@ -2071,8 +2096,15 @@ pub fn produce_cloud_shadows(
     let Some(sky) = sky else { return };
     // The wind's displacement runs on whatever happens below (indoors too).
     let cal = calibration();
-    let secs = cloud_seconds(&time);
-    let dir = drift_direction(&sky, cal.direction_deg);
+    let secs = cloud_seconds(&time, wind.as_deref());
+    let dir = drift_direction(&sky, cal.direction_deg, wind.as_deref());
+    // Advanced weather switched: the dome's layers change clocks with it, so their shadows take
+    // the new one's path whole, and the volume stays where it is.
+    let path = cloud_phase(wind.as_deref());
+    if work.wind_shared.replace(path.is_some()).is_some_and(|was| was != path.is_some()) {
+        work.wind = path.map_or_else(WindPhase::default, |p| WindPhase { last: Some(secs), phase: p.to_array() });
+        work.drift_phase = None;
+    }
     let phase = work.wind.advance(secs, dir);
     if cover_on {
         // The covering layers' rate (a transparent reference layer never sets it).
@@ -2828,6 +2860,29 @@ mod tests {
         let s = layer_shift(steady(100.0, wind), 2.0 * scroll, scroll);
         let o = uv_offset(steady(100.0, wind), scroll);
         assert!(((s[0] as f32) - o.x).abs() < 1e-5 && ((s[1] as f32) - o.y).abs() < 1e-5);
+    }
+
+    /// The shadows integrate the shared wind's cloud way over its clock and land on the path the
+    /// dome and the archetype maps read (`WindState::cloud_phase`), through a reversal, whose
+    /// shorter way slows them before they come back; with a calibration, its heading as before.
+    #[test]
+    fn cloud_shadows_follow_the_shared_wind() {
+        use crate::wind_field::{Asked, WindState};
+        let sky = crate::sky::SkyState::default();
+        let time: Time = Time::default();
+        let (mut shared, mut phase) = (WindState::default(), WindPhase::default());
+        let mut now = 20.0;
+        for frame in 0..2400 {
+            now += 1.0 / 60.0;
+            let x = if frame < 600 { 1.0 } else { -1.0 };
+            shared.advance(1.0 / 60.0, now, now as f32, Asked { wind: Vec4::new(x, 0.0, 0.0, 0.3), interior: false, clouds_follow: true, clouds_held: false, field: true });
+            let dir = drift_direction(&sky, None, Some(&shared));
+            assert_eq!(dir, shared.cloud_direction(), "not made unit while it turns");
+            let p = phase.advance(cloud_seconds(&time, Some(&shared)), dir);
+            let path = cloud_phase(Some(&shared)).expect("ran");
+            assert!((bevy::math::DVec2::from(p) - path).length() < 1e-6, "frame {frame}: {p:?} {path}");
+        }
+        assert!(cloud_phase(None).is_none() && drift_direction(&sky, Some(90.0), Some(&shared)).abs_diff_eq(Vec2::new(0.0, -1.0), 1e-6));
     }
 
     /// A SetWindDirection late in a session turns the drift from then on: the published

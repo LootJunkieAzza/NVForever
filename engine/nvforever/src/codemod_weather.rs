@@ -227,6 +227,28 @@ fn fold_vec3(
     }
 }
 
+/// The weather's own wind on the scale `wind_vector` is read back on
+/// ([`crate::tree::CODEMOD_FULL_WIND`]), so a layer that blends with it or adds to it starts from
+/// the wind that is drawn.
+fn weather_wind_game(sky: &SkyState) -> [f32; 3] {
+    let w = crate::tree::wind_vector(sky);
+    let v = w.truncate() * (w.w * crate::tree::CODEMOD_FULL_WIND);
+    // Bevy (x, y, z) is game (x, -z, y).
+    if v.is_finite() { [v.x, -v.z, 0.0] } else { [0.0; 3] }
+}
+
+/// What falls in a weather, from its Rainy flag or its class (WTHR DATA: 4 rainy, 8 snow;
+/// `fnv_world::sky::Weather::classification`).
+fn weather_precipitation(w: &fnv_world::sky::Weather) -> PrecipitationKind {
+    if w.rainy || w.classification & 4 != 0 {
+        PrecipitationKind::Rain
+    } else if w.classification & 8 != 0 {
+        PrecipitationKind::Snow
+    } else {
+        PrecipitationKind::None
+    }
+}
+
 /// Deterministic base values supplied from the freshly sampled vanilla `SkyState`
 /// before folding mod layers.
 #[derive(Clone, Copy, Debug)]
@@ -546,7 +568,6 @@ pub fn sync_and_fold(
         None
     } else {
         let fog_base = sky.fog().unwrap_or((500.0, 10_000.0, 1.0));
-        let wind_bevy = crate::wind_dust::wind_velocity(&sky).unwrap_or(Vec2::ZERO);
         let base = VanillaWeatherBase {
             sky_zenith: sky.color(fnv_world::sky::ColorType::SkyUpper),
             sky_horizon: sky.color(fnv_world::sky::ColorType::Horizon),
@@ -559,7 +580,7 @@ pub fn sync_and_fold(
             fog_end: fog_base.1,
             fog_color: sky.color(fnv_world::sky::ColorType::Fog),
             cloud_color: sky.cloud_color_for(&sky.weather, 0),
-            wind_game: [wind_bevy.x, -wind_bevy.y, 0.0],
+            wind_game: weather_wind_game(&sky),
         };
         fold_weather_layers(&state.layers, base, state.cloud_phase as f32, flash_rgb).map(|mut folded| {
             // Integrate cloud phase continuously using the folded cloud_speed.
@@ -758,13 +779,7 @@ pub fn sync_and_fold(
             .as_deref()
             .and_then(|o| o.precipitation.map(|p| p.kind))
             .unwrap_or_else(|| {
-                if sky.weather.rainy || sky.weather.classification & 0x08 != 0 {
-                    PrecipitationKind::Rain
-                } else if sky.weather.classification & 0x10 != 0 {
-                    PrecipitationKind::Snow
-                } else {
-                    PrecipitationKind::None
-                }
+                weather_precipitation(&sky.weather)
             });
         let eff_fog_density = sky
             .codemod_override
@@ -878,6 +893,40 @@ mod tests {
         // Removing all layers restores the empty fast path immediately.
         layers.clear();
         assert!(fold_weather_layers(&layers, VanillaWeatherBase::default(), 0.0, [0.0; 3]).is_none());
+    }
+
+    /// A layer of half weight ends halfway between the weather's wind and its own, and one that
+    /// adds nothing leaves the drawn wind as it was.
+    #[test]
+    fn wind_layers_start_from_the_drawn_wind() {
+        let strength = |weight: f32, mode: BlendMode, wind: [f32; 3]| {
+            let mut sky = SkyState::default();
+            sky.weather.wind_speed = 50;
+            sky.script_wind = Some(0.0);
+            let name = LayerName::new("wind").unwrap();
+            let entry = WeatherLayerEntry {
+                load_ordinal: 0,
+                spec: LayerMeta { name: name.clone(), priority: 0, weight, mode },
+                patch: WeatherLayerPatch { wind_vector: Some(wind), ..default() },
+            };
+            let base = VanillaWeatherBase { wind_game: weather_wind_game(&sky), ..default() };
+            let layers = BTreeMap::from([((owner("winds", 1), name), entry)]);
+            sky.codemod_override = fold_weather_layers(&layers, base, 0.0, [0.0; 3]).map(Box::new);
+            assert!(sky.codemod_override.is_some());
+            crate::tree::wind_vector(&sky).w
+        };
+        let plain = 50.0 / 255.0;
+        assert!((strength(0.5, BlendMode::Override, [200.0, 0.0, 0.0]) - (plain + 1.0) / 2.0).abs() < 2e-3);
+        assert!((strength(1.0, BlendMode::Add, [0.0; 3]) - plain).abs() < 2e-3);
+    }
+
+    #[test]
+    fn the_weathers_precipitation_is_its_flag_or_its_class() {
+        let kind = |rainy: bool, classification: u8| weather_precipitation(&fnv_world::sky::Weather { rainy, classification, ..default() });
+        assert_eq!(kind(true, 0), PrecipitationKind::Rain);
+        assert_eq!(kind(false, 4), PrecipitationKind::Rain);
+        assert_eq!(kind(false, 8), PrecipitationKind::Snow);
+        assert_eq!(kind(false, 2), PrecipitationKind::None);
     }
 
     #[test]

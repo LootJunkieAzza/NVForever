@@ -226,13 +226,15 @@ fn faithful_keeps_its_composed_text() {
     // `pbr_fragment.wesl` (`parallax_camera_relative_position`, the derivatives no longer taken of `in.world_position`),
     // and for #8340, whose finite upper bound on `face2` in `rtgi_volume.wesl` `nvf_rtgi_side` guards against overflowed derivative cross products,
     // and for #8437, where a shader with the ray-traced lighting compiled in (every set here has NVF_RTGI_VOLUME) no longer calls #8261's rebuild:
-    // its Jacobian takes the derivatives of `in.world_position` again), with the four sets of definitions
+    // its Jacobian takes the derivatives of `in.world_position` again),
+    // and for the shared wind's four fields in vendored `globals.wesl` (with that file as it was, the pins before these hold),
+    // with the four sets of definitions
     // below. Sorting removes cache traversal order. Every mismatch is said at once, with the
     // value the base gives, so a moved base is pinned again in one run.
     let mut wrong = Vec::new();
     for (ao, shadows, baseline) in [
-        (false, false, 0x58e7_bb07_04d8_92feu64), (true, false, 0x114c_4f14_e7e6_c6ea),
-        (false, true, 0xeeee_06e7_93bc_3748), (true, true, 0xce18_08d2_6be5_f5ac),
+        (false, false, 0xcae7_08cf_8007_4f97u64), (true, false, 0xe892_1aab_1ee7_b567),
+        (false, true, 0x0dd6_e91c_0a7d_1b07), (true, true, 0x09d4_4df0_9b74_9263),
     ] {
         let mut defs = vec!["NVF_RTGI_VOLUME"];
         if ao { defs.push("NVF_AMBIENT_OCCLUSION"); }

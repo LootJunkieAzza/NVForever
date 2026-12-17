@@ -3537,6 +3537,11 @@ pub fn spawn_model(
         if !scenery {
             commands.entity(e).insert(crate::codemod_visual::ModelExtras::placed(r, &model.extra_data));
         }
+        // A placed plant's shape leaning in the wind: its culling box padded for the bend, its
+        // meshes by distance (plant_lod.rs). Not one turned to the camera under a billboard.
+        if let Some(plant) = s.plant.as_ref().filter(|_| !billboard) {
+            crate::plant_lod::mark(commands, e, &s.mesh, plant);
+        }
         #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
         if s.external_emittance && !scenery && !billboard && posed.is_none()
             && crate::room_beam_census::enabled()
@@ -4588,6 +4593,7 @@ pub(crate) mod tests {
             look: nvf_assets::material_anim::Look::stored([0.0; 3], 1.0, 1.0),
             missing_diffuse: None,
             block: 0,
+            plant: None,
         };
         let glow = shape(Some(1), Affine3A::from_translation(glow_at) * own);
         let stick = shape(Some(0), Affine3A::IDENTITY);

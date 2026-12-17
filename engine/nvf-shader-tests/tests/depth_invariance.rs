@@ -105,6 +105,8 @@ fn production_grass_and_tree_positions_are_invariant_in_both_passes() {
         ("nvforever/tree.wesl", &[][..]),
         ("nvforever/tree.wesl", &["TREE_LEAVES"][..]),
         ("nvforever/tree.wesl", &["TREE_BILLBOARD"][..]),
+        // Placed plants (plant_lod.rs): the NIF material's vertex stage, every pass.
+        ("nvforever/plant_wind.wesl", &[][..]),
     ] {
         for extra in [
             &[][..],
