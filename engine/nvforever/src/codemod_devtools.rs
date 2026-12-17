@@ -872,8 +872,7 @@ fn draw_devtools_window_system(
     panel: Res<crate::tool_panel::ToolPanel>,
     config: Res<CodemodDevToolsConfig>,
     mut state: ResMut<CodemodDevToolsState>,
-    phase3b: Option<Res<Phase3bBridge>>,
-    phase3g: Option<Res<Phase3gBridge>>,
+    (phase3b, phase3g): (Option<Res<Phase3bBridge>>, Option<Res<Phase3gBridge>>),
     launch: Option<Res<Launch>>,
 ) -> Result {
     let watching = launch.as_deref().is_none_or(Launch::file_reload);
