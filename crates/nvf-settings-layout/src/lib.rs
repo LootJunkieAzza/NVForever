@@ -13,6 +13,7 @@
 //! (`crate::settings` there); this table only says where the page draws it.
 
 pub mod gpu;
+pub mod known_crash;
 pub mod menu;
 
 /// Where a row is shown: its tab, the Tweaks tab's group, the category (heading) over it.
@@ -191,7 +192,7 @@ pub const SECTIONS: &[Section] = &[
     section("Gameplay", Some("Dialogue"), &["dialogue-zoom", "dialogue-free-camera", "dialogue-look", "dialogue-recentre", "menu-pause", "dialogue-goodbye-hint", "lip-sync", "dialogue-subtitles", "general-subtitles"]),
     section("Gameplay", Some("Saving"), &["autosave-travel", "autosave-fast-travel", "autosave-wait", "autosave-sleep", "autosave-scripts"]),
     section("Gameplay", Some("Combat"), &["localized-dt-dr"]),
-    section("Gameplay", Some("Menus"), &["quantity-select-short-keys"]),
+    section("Gameplay", Some("Menus"), &["quantity-select-short-keys", "restart-prompt"]),
     section("Gameplay", Some("Bug Reports"), &["send-reports", "reports-delete"]),
     // Co-op: its switch, its networking (docs/design/coop-networking.md §10), then what only
     // a co-op game uses: the name tags (their switch first, its two distances right after),
@@ -354,6 +355,7 @@ pub const SECTIONS: &[Section] = &[
             "controls:bind:Ping",
             "controls:bind:Emote",
             "controls:bind:Voice: Push to Talk",
+            "controls:bind:Chat",
             "controls:bind:Accept",
             "controls:bind:Decline",
             "controls:bind:Toggle Visual Preset",
@@ -366,7 +368,7 @@ pub const SECTIONS: &[Section] = &[
     // Shadow resolution sizes the flashlight's maps too, so it needs no Sun shadows (no NEEDS
     // line) (#2843).
     section("Graphics", Some("Shadows"), &["sun-shadows", "shadow-filter", "shadow-resolution", "shadow-distance", "fine-shadows", "cloud-shadows", "terrain-shadows", "light-shadows"]),
-    section("Graphics", Some("Lighting and Effects"), &["ambient-occlusion", "volumetric-clouds", "light-shafts", "heat-haze", "desert-haze", "volumetric-light", "volumetric-light-strength", "aerial-perspective", "night-sky-detail", "physical-pbr", "subsurface-scattering", "ssgi", "rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows", "tonemap-preset", "bloom", "grade", "glow", "eye-adaptation", "neon-glow"]),
+    section("Graphics", Some("Lighting and Effects"), &["ambient-occlusion", "volumetric-clouds", "cloud-height", "light-shafts", "heat-haze", "desert-haze", "volumetric-light", "volumetric-light-strength", "aerial-perspective", "night-sky-detail", "physical-pbr", "subsurface-scattering", "ssgi", "rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows", "tonemap-preset", "bloom", "grade", "glow", "eye-adaptation", "neon-glow"]),
     section("Graphics", Some("Water"), &["water-reflections", "water-mirror", "water-effects"]),
     section("Graphics", Some("Detail and Distance"), &["distant-lod", "full-detail", "distant-objects", "grass", "texture-size", "texture-streaming", "anisotropic", "authored-materials", "authored-reflections", "screen-space-reflections", "screen-space-reflections-reach", "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "terrain-parallax-depth", "terrain-parallax-contrast", "mesh-terrain-blend", "occlusion-culling", "smooth-terrain", "decal-limit", "object-distance", "actor-distance", "item-distance", "grass-distance", "tree-distance", "distant-lights"]),
     // NPC diagonal movement beside the other actors' animation rows (#6536).
@@ -1225,6 +1227,11 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("eye-adaptation", "glow", "Needs Light Glow (HDR)."),
     ("neon-glow", "glow", "Needs Light Glow (HDR)."),
     ("volumetric-light-strength", "volumetric-light", "Needs Volumetric Light."),
+    // #4727 part B: the cloud base's height moves only the archetype clouds, drawn with
+    // Volumetric clouds on under Physical lighting (the game's page also by its own rule,
+    // nvforever settings.rs `cloud_height_status`, which follows this run's Physical lighting).
+    ("cloud-height", "volumetric-clouds", "Needs Volumetric Clouds."),
+    ("cloud-height", "physical-pbr", "Needs Physical Lighting."),
     ("grass-distance", "grass", "Needs Grass."),
     // #3322: the terrain parallax draws the authored height maps.
     ("terrain-parallax", "authored-materials", "Needs Authored Materials."),
