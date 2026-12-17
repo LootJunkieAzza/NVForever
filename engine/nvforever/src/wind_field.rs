@@ -317,7 +317,8 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
     a * (1.0 - t) + b * t
 }
 
-fn band(p: Vec2, spacing: f32, seed: u32) -> f32 {
+/// One band of the noise, -1 to 1 (wind_field.wesl `nvf_wind_band`); the distant rain's cells read it too.
+pub(crate) fn band(p: Vec2, spacing: f32, seed: u32) -> f32 {
     let q = p / spacing;
     let c = q.floor();
     let f = q - c;
@@ -341,6 +342,18 @@ pub fn gust(world: Vec2, carried: Vec2, strength: f32, distance: f32) -> f32 {
         n += band(p, FINE, 3) * mix(0.10, 0.22, rough) * fine;
     }
     (0.5 + 0.8 * n).clamp(0.0, 1.0)
+}
+
+/// A tree's own sway, along the wind and across it (wind_field.wesl `nvf_tree_sway`).
+#[cfg(test)]
+fn tree_sway(place: Vec2, height: f32, time: f32) -> Vec2 {
+    let tau = 6.283_185_3_f32;
+    let d = place.dot(Vec2::new(0.00213, 0.00347));
+    let phase = tau * (d - d.floor());
+    let rate = tau * 6.0 / height.clamp(100.0, 2500.0).sqrt();
+    let along = 0.7 * (rate * time + phase).sin() + 0.3 * (1.618 * rate * time + 2.3 * phase).sin();
+    let across = 0.6 * (0.83 * rate * time + 1.7 * phase).sin() + 0.4 * (1.37 * rate * time + 0.6 * phase).sin();
+    Vec2::new(along, across)
 }
 
 // The test aids ------------------------------------------------------------------------------
@@ -822,7 +835,7 @@ mod tests {
             })
             .collect();
         let source = format!(
-            "{}\n@group(0) @binding(0) var<storage, read> places: array<vec4<f32>>;\n@group(0) @binding(1) var<storage, read_write> gusts: array<f32>;\n@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3<u32>) {{\n    let p = places[id.x];\n    let carried = nvf_wind_drift(vec4<f32>({:?}, {:?}, {:?}, {:?}), {:?}, p.z);\n    gusts[id.x] = nvf_wind_gust(p.xy, carried, {:?}, p.w);\n}}\n",
+            "{}\n@group(0) @binding(0) var<storage, read> places: array<vec4<f32>>;\n@group(0) @binding(1) var<storage, read_write> gusts: array<vec4<f32>>;\n@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3<u32>) {{\n    let p = places[id.x];\n    let carried = nvf_wind_drift(vec4<f32>({:?}, {:?}, {:?}, {:?}), {:?}, p.z);\n    gusts[id.x] = vec4<f32>(nvf_wind_gust(p.xy, carried, {:?}, p.w), nvf_tree_sway(p.xy, p.w, p.z * 0.02), 0.0);\n}}\n",
             include_str!("wind_field.wesl"),
             segment.drift.x,
             segment.drift.y,
@@ -835,7 +848,7 @@ mod tests {
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
         let bytes: Vec<u8> = places.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
         let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &bytes, usage: wgpu::BufferUsages::STORAGE });
-        let size = (places.len() * 4) as u64;
+        let size = (places.len() * 16) as u64;
         let output = device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
         let read = device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -855,10 +868,28 @@ mod tests {
         read.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("mapped"));
         device.poll(wgpu::PollType::wait_indefinitely()).expect("the work finishes");
         let data = read.slice(..).get_mapped_range().expect("mapped");
-        for (p, g) in places.iter().zip(data.as_chunks::<4>().0) {
-            let gpu = f32::from_le_bytes(*g);
+        for (p, g) in places.iter().zip(data.as_chunks::<16>().0) {
+            let at = |k: usize| f32::from_le_bytes([g[k], g[k + 1], g[k + 2], g[k + 3]]);
+            let gpu = at(0);
             let cpu = gust(Vec2::new(p[0], p[1]), segment.drift_at(p[2]), segment.wind.w, p[3]);
             assert!((gpu - cpu).abs() < 2e-3, "{p:?}: the GPU has {gpu}, the CPU {cpu}");
+            // The phase is the place's fraction of a turn: far out it keeps a hundredth or so.
+            let sway = tree_sway(Vec2::new(p[0], p[1]), p[3], p[2] * 0.02);
+            assert!((Vec2::new(at(4), at(8)) - sway).length() < 0.05, "{p:?}: the GPU sways {}, {}, the CPU {sway}", at(4), at(8));
+        }
+    }
+
+    /// Every tree sways on its own beat, slower the taller, within its bounds.
+    #[test]
+    fn trees_sway_apart_and_the_tall_ones_slowly() {
+        let crossings = |height: f32| (0..6000).filter(|k| { let f = |k: i32| tree_sway(Vec2::new(700.0, -90.0), height, k as f32 * 0.02).x; f(*k) < 0.0 && f(k + 1) >= 0.0 }).count();
+        assert!(crossings(240.0) > crossings(900.0) && crossings(900.0) > 10, "{} {}", crossings(240.0), crossings(900.0));
+        let (a, b) = (Vec2::new(1000.0, 2000.0), Vec2::new(1180.0, 2050.0));
+        let apart = (0..200).map(|k| (tree_sway(a, 250.0, k as f32 * 0.1) - tree_sway(b, 250.0, k as f32 * 0.1)).length()).fold(0.0, f32::max);
+        assert!(apart > 0.5, "neighbours do not swing as one: {apart}");
+        for k in 0..2000 {
+            let s = tree_sway(a * k as f32 * 0.1, 50.0 + k as f32, k as f32 * 1.7);
+            assert!(s.abs().max_element() <= 1.0);
         }
     }
 

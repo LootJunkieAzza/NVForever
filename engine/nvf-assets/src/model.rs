@@ -2236,6 +2236,7 @@ fn finish_plant(sink: &mut impl ModelSink, share: &mut SharedGeometry, path: &st
     } else {
         None
     };
+    let wood: Vec<Vec3> = if bend.is_some() { held.iter().filter(|h| opaque(h)).filter_map(|h| Some((plant::positions(&h.mesh)?, h.to_model))).flat_map(|(p, t)| p.iter().map(move |v| t.transform_point3(Vec3::from_array(*v)))).collect() } else { Vec::new() };
     let builder = plant::PLANT_LEVELS.get();
     let mut baked = 0;
     let mut reduced = 0;
@@ -2243,8 +2244,16 @@ fn finish_plant(sink: &mut impl ModelSink, share: &mut SharedGeometry, path: &st
         let unblended = matches!(h.material.base.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_));
         let flutter = !opaque(&h);
         let to_model = h.to_model;
-        let aabb = bend.and_then(|b| plant::bake(&mut h.mesh, to_model, b, flutter));
-        let triangles = plant::triangles(&h.mesh);
+        // A tree's large cards are drawn split near the viewer; as they came from where that shows no
+        // more ([`plant::split_cards`]).
+        let scale = Vec3::from(to_model.matrix3.x_axis).length();
+        let split = bend.filter(|b| b.tree && flutter && unblended).and_then(|_| plant::split_cards(&h.mesh, scale));
+        let aabb = bend.and_then(|b| plant::bake(&mut h.mesh, to_model, b, flutter, &wood));
+        let split = split.filter(|_| aabb.is_some()).and_then(|(mut m, diagonal)| {
+            plant::bake(&mut m, to_model, bend?, flutter, &wood)?;
+            Some((m, plant::SPLIT_ERROR * diagonal))
+        });
+        let mut triangles = plant::triangles(&h.mesh);
         let mut levels = Vec::new();
         if aabb.is_some() {
             h.material.extension.plant_wind = true;
@@ -2254,8 +2263,17 @@ fn finish_plant(sink: &mut impl ModelSink, share: &mut SharedGeometry, path: &st
                     let t = plant::triangles(&m);
                     levels.push((sink.mesh(m), error, t));
                 }
-                reduced += usize::from(!levels.is_empty());
             }
+            if let Some((m, error)) = split.filter(|_| builder.is_some()) {
+                // The cards as they came are the first level; the reduced ones err by that at least.
+                for l in &mut levels {
+                    l.1 = l.1.max(error);
+                }
+                let whole = std::mem::replace(&mut h.mesh, m);
+                levels.insert(0, (sink.mesh(whole), error, triangles));
+                triangles = plant::triangles(&h.mesh);
+            }
+            reduced += usize::from(!levels.is_empty());
         }
         let shape = &mut out.shapes[h.index];
         shape.material = sink.material(h.material);

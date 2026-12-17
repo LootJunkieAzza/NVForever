@@ -1320,15 +1320,18 @@ impl MaterialExtension for NifSurface {
     fn specialize(
         _: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
-        _: &MeshVertexBufferLayoutRef,
+        layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         // A placed plant's shape leans in the wind (`crate::model::plant`): the same vertex
         // stage in the main pass, the prepass and the shadow maps, so the depth the prepass
         // holds is the very depth the main pass tests for equality. Without the shader (the
-        // viewer, tests) the shape is drawn as any other.
+        // viewer, tests) or the plant's own attributes the shape is drawn as any other.
         if key.bind_group_data.plant_wind {
-            if let Some(shader) = crate::model::plant::PLANT_WIND_SHADER.get() {
+            use crate::model::plant::{ATTRIBUTE_PLANT_LEAF, ATTRIBUTE_PLANT_ROOT, LEAF_LOCATION, PLANT_WIND_SHADER, ROOT_LOCATION};
+            let own = layout.0.get_layout(&[ATTRIBUTE_PLANT_LEAF.at_shader_location(LEAF_LOCATION), ATTRIBUTE_PLANT_ROOT.at_shader_location(ROOT_LOCATION)]);
+            if let (Some(shader), Ok(own), Some(buffer)) = (PLANT_WIND_SHADER.get(), own, descriptor.vertex.buffers.first_mut()) {
+                buffer.attributes.extend(own.attributes);
                 descriptor.vertex.shader = shader.clone();
             }
         }

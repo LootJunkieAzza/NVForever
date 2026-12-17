@@ -67,6 +67,20 @@ fn nvf_wind_push(strength: f32, gust: f32) -> f32 {
     return pow(max(strength, 0.0), 0.75) * (0.08 + 0.92 * gust);
 }
 
+// A tree's own slow sway within its lean, -1 to 1: x along the wind, y across it. Every tree with
+// wood (SpeedTrees, placed Joshua trees and yuccas) takes it, and no grass or shrub does: the
+// gust that crosses a field is one for all, the beat a trunk swings on is the tree's. `place`: the
+// tree's origin (Bevy world x, z), its phase, one for the whole tree: never a vertex's place, or the
+// wood would ripple. `height` (game units): the taller the slower [design: about 2.6 s a swing at
+// 240 units, 4.7 s at 800; a real tree's falls with its size alike].
+fn nvf_tree_sway(place: vec2<f32>, height: f32, time: f32) -> vec2<f32> {
+    let phase = 6.2831853 * fract(dot(place, vec2<f32>(0.00213, 0.00347)));
+    let rate = 6.2831853 * 6.0 / sqrt(clamp(height, 100.0, 2500.0));
+    let along = 0.7 * sin(rate * time + phase) + 0.3 * sin(1.618 * rate * time + 2.3 * phase);
+    let across = 0.6 * sin(0.83 * rate * time + 1.7 * phase) + 0.4 * sin(1.37 * rate * time + 0.6 * phase);
+    return vec2<f32>(along, across);
+}
+
 // The gust at `world` (Bevy world x, z): 0 a lull, 1 a gust's crest, 0.5 the mean. `strength` is
 // the weather's (0-1), `distance` how far the viewer is (the ripples go with it).
 fn nvf_wind_gust(world: vec2<f32>, carried: vec2<f32>, strength: f32, distance: f32) -> f32 {

@@ -1,14 +1,17 @@
 // Rain in the distance (rain_haze.rs; docs/design/weather-wind.md §4 "In the distance"): the
 // view ray from the camera to what the pixel shows (or a far limit for the sky) is walked below
-// the cloud base, and haze is gathered where the cover above each step is dense. The cover is
-// read straight up from the step's source, the place in the cloud its drops left: upwind by the
-// wind over the fall speed times the height still to fall; never along the sun. Its colour is
-// the weather's fog colour, darker under dense cover and going back to the fog colour by the
-// game's own fog share at the step's distance, so the fog the world shaders drew is not drawn
-// twice; a lightning flash lights it by the local density. In a thunderstorm the curtains are
-// darker, of more contrast, swept by the wind too, and thicker towards the horizon; with no storm
-// the arithmetic is the shower's, unchanged. Entry `rain_haze`. An engineering
-// choice of NVForever's own, not the original game's [design].
+// the cloud base, and haze is gathered where it rains at each step's source, the place in the
+// cloud its drops left: upwind by the wind over the fall speed times the height still to fall;
+// never along the sun. Where it rains is the rain field (`rain_cell_field`): broad storm cells
+// with a sharp leading edge and lighter rain trailing behind, curtains within them and fine
+// streaks close by, all carried by the clouds' drift; the Cloud shadows image, where there is
+// one, adds its dense parts. Read at the source, the field's pattern hangs from the base and
+// leans downwind towards the ground: shafts. Their colour is the weather's fog colour, darker
+// in dense rain and going back to the fog colour by the game's own fog share at the step's
+// distance, so the fog the world shaders drew is not drawn twice; a lightning flash lights them
+// by the local density. In a thunderstorm the curtains are darker, of more contrast, swept by
+// the wind too, and thicker towards the horizon; with no storm the arithmetic is the shower's.
+// Entry `rain_haze`. An engineering choice of NVForever's own, not the original game's [design].
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import nvforever::wind_field::nvf_wind_band;
@@ -33,7 +36,7 @@ struct Rain {
     // w: the far limit for the sky.
     shape: vec4<f32>,
     // x: extinction per unit at full density, y: the most of the fog share it may hide, z: the
-    // cover's floor, w: how much dense cover darkens the fog colour.
+    // rain's floor, w: how much dense rain darkens the fog colour.
     air: vec4<f32>,
     // The game's fog: near, far, power, strength.
     fog: vec4<f32>,
@@ -44,14 +47,14 @@ struct Rain {
     flash: vec4<f32>,
     // The Cloud shadows image's world xz to uv: scale xy, offset zw.
     cloud_uv: vec4<f32>,
-    // x: 1 with an image; y: the storm cells' share beside it; zw: 1 - T where its cover
+    // x: 1 with an image; y: the rain field's share beside it; zw: 1 - T where its cover
     // starts and where it is full.
     cloud: vec4<f32>,
-    // xy: the storm cells' drift (world x, z, within the noise's period); z: the debug view
-    // (0 the picture, 1 cover in false colour, 2 the haze alone); w: unused.
+    // xy: the rain field's drift (world x, z, within the noise's period); z: the debug view
+    // (0 the picture, 1 cover in false colour, 2 the haze alone); w: the clouds' heading, x.
     cells: vec4<f32>,
-    // x: how much of a thunderstorm it is (0 a shower: drawn exactly as without it); yz: the
-    // wind's carried displacement (world x, z, within the noise's period); w: unused.
+    // x: how much of a thunderstorm it is (0 a shower); yz: the wind's carried displacement
+    // (world x, z, within the noise's period); w: the clouds' heading, z.
     storm: vec4<f32>,
 }
 
@@ -67,22 +70,27 @@ const STEPS: u32 = 8u;
 // more steps then, shifted by only this share of one.
 const STEPS_STILL: u32 = 16u;
 const DITHER_STILL: f32 = 0.25;
-// The storm cells' lattice spacings (game units; both divide the gust field's period).
-const CELL_LARGE: f32 = 16384.0;
-const CELL_SMALL: f32 = 8192.0;
-// The cells' noise (-1..1) where their cover starts and where it is full.
-const CELL_FROM: f32 = -0.2;
-const CELL_TO: f32 = 0.5;
+// The fine streaks show from the camera to FINE_NEAR and are gone by FINE_FAR (game units),
+// before they are too small on the screen for the steps to hold them still (rain_haze.rs).
+const FINE_NEAR: f32 = 6000.0;
+const FINE_FAR: f32 = 20000.0;
+// The rain's base is ragged: thin rain starts this share of the base's fade lower than dense
+// rain, which reaches the cloud (rain_haze.rs).
+const RAGGED: f32 = 0.6;
+// Where the Cloud shadows image is dense, how much the curtains still shape it (rain_haze.rs).
+const IMAGE_CELLS: f32 = 0.75;
+// The cap is soft: full contrast up to this share of it, then eased towards it (rain_haze.rs).
+const CAP_KNEE: f32 = 0.6;
 const DISPLAY_GAMMA: f32 = 2.2;
 // The power of the opacity that stands in for a mix in display values [design].
 const DISPLAY_OPACITY: f32 = 1.5;
 // What a pixel with nothing drawn (depth 0) counts as: the sky.
 const NOTHING: f32 = 1.0e9;
-// In a thunderstorm (rain_haze.rs, the same values) [design]: the floor's cut, dense cover's
+// In a thunderstorm (rain_haze.rs, the same values) [design]: the floor's rise, dense rain's
 // rise, the cover's contrast (a smoothstep between the two edges), the darkening's rise, the
 // thickening of near-horizontal rays (within the band of the direction's height), the cap's
-// rise and its most, the small cells' share carried by the wind.
-const STORM_FLOOR: f32 = 0.45;
+// rise and its most, the curtains' share carried by the wind.
+const STORM_FLOOR: f32 = 0.3;
 const STORM_DENSE: f32 = 1.4;
 const STORM_EDGE_FROM: f32 = 0.25;
 const STORM_EDGE_TO: f32 = 0.75;
@@ -91,9 +99,62 @@ const STORM_HORIZON: f32 = 0.8;
 const HORIZON_BAND: f32 = 0.12;
 const STORM_MOST: f32 = 0.07;
 const MOST_EVER: f32 = 0.95;
-const STORM_SWEEP: f32 = 0.7;
 const STORM_REACH: f32 = 16000.0;
 const STORM_VEIL: f32 = 0.8;
+
+// cells: begin. The rain field, shared word for word with rain_haze.rs `Cells::field` (its GPU
+// test compiles this part alone beside wind_field.wesl): no bindings, no uniform.
+
+// The lattice spacings of the broad cells, the curtains and the fine streaks (game units; all
+// divide the gust field's period).
+const CELL_LARGE: f32 = 32768.0;
+const CELL_SMALL: f32 = 8192.0;
+const CELL_FINE: f32 = 2048.0;
+// The broad noise (-1..1) where a cell's rain starts and where it is full.
+const CELL_FROM: f32 = 0.05;
+const CELL_TO: f32 = 0.3;
+// How far behind a cell (upwind, along the clouds' heading) its trailing rain reaches, and how
+// heavy that is.
+const FRONT_LEAD: f32 = 12288.0;
+const TRAIL: f32 = 0.4;
+// The curtains' noise where they start and are full, and how deep they cut into a cell.
+const CURTAIN_FROM: f32 = -0.3;
+const CURTAIN_TO: f32 = 0.3;
+const CURTAIN_DEPTH: f32 = 0.6;
+// How much the fine streaks vary the rain.
+const STREAK_DEPTH: f32 = 0.35;
+// In a storm, the curtains' share carried by the wind's gusts.
+const STORM_SWEEP: f32 = 0.7;
+
+// How much it rains at a source (0..1): `drift` the clouds' carried displacement, `carried` the
+// wind's, `heading` the clouds' way (unit, world x, z), `storm` 0..1, `fine` the streaks' share.
+// Fixed in the world and moved only by the two displacements, so it is continuous in time.
+fn rain_cell_field(src: vec2<f32>, drift: vec2<f32>, carried: vec2<f32>, heading: vec2<f32>, storm: f32, fine: f32) -> f32 {
+    let q = src - drift;
+    // The broad cells: their leading edge is their own; behind each, where the cell lies
+    // downwind, a lighter rain trails.
+    let core = smoothstep(CELL_FROM, CELL_TO, nvf_wind_band(q, CELL_LARGE, 21u));
+    var broad = core;
+    if core < TRAIL {
+        let behind = smoothstep(CELL_FROM, CELL_TO, nvf_wind_band(q + heading * FRONT_LEAD, CELL_LARGE, 21u));
+        broad = max(core, TRAIL * behind);
+    }
+    // The curtains within; in a storm also carried by the gusts (a cross-fade of the two
+    // places, so a storm coming on never moves them at once).
+    var curtain = nvf_wind_band(q, CELL_SMALL, 22u);
+    let s = clamp(storm, 0.0, 1.0);
+    if s > 0.0 {
+        curtain = mix(curtain, nvf_wind_band(q - carried, CELL_SMALL, 22u), s * STORM_SWEEP);
+    }
+    let inner = mix(1.0, smoothstep(CURTAIN_FROM, CURTAIN_TO, curtain), CURTAIN_DEPTH);
+    var streak = 1.0;
+    if fine > 0.0 {
+        streak = 1.0 + STREAK_DEPTH * fine * nvf_wind_band(q, CELL_FINE, 23u);
+    }
+    return clamp(broad * inner * streak, 0.0, 1.0);
+}
+
+// cells: end.
 
 // A fixed value in [0, 1) per pixel: interleaved gradient noise [documented: Jimenez 2014,
 // "Next Generation Post Processing in Call of Duty: Advanced Warfare", SIGGRAPH 2014
@@ -125,20 +186,6 @@ fn rain_fog_share(d: f32) -> f32 {
     return select(0.0, pow(t, power), t > 0.0) * clamp(rain.fog.w, 0.0, 1.0);
 }
 
-// The storm cells at a source (0..1): two bands of the gust field's noise, fixed in the world
-// and carried by the clouds' drift.
-fn rain_cells(src: vec2<f32>) -> f32 {
-    let q = src - rain.cells.xy;
-    var small = nvf_wind_band(q, CELL_SMALL, 22u);
-    // In a storm the small cells are also carried by the wind's gusts: a cross-fade of the two
-    // places, so a storm coming on never moves them at once.
-    if rain.storm.x > 0.0 {
-        small = mix(small, nvf_wind_band(q - rain.storm.yz, CELL_SMALL, 22u), clamp(rain.storm.x, 0.0, 1.0) * STORM_SWEEP);
-    }
-    let n = 0.65 * nvf_wind_band(q, CELL_LARGE, 21u) + 0.35 * small;
-    return smoothstep(CELL_FROM, CELL_TO, n);
-}
-
 // The cover in a storm: its contrast raised (rain_haze.rs `storm_cover`).
 fn rain_storm_cover(cover: f32) -> f32 {
     let s = clamp(rain.storm.x, 0.0, 1.0);
@@ -148,9 +195,10 @@ fn rain_storm_cover(cover: f32) -> f32 {
     return mix(cover, smoothstep(STORM_EDGE_FROM, STORM_EDGE_TO, cover), s);
 }
 
-// The cover above a source: x the Cloud shadows image's (0 without one), y the cells'.
-fn rain_cover(src: vec2<f32>) -> vec2<f32> {
-    let cells = rain_cells(src);
+// The cover above a source: x the Cloud shadows image's (0 without one), y the rain field's.
+fn rain_cover(src: vec2<f32>, fine: f32) -> vec2<f32> {
+    let heading = vec2<f32>(rain.cells.w, rain.storm.w);
+    let cells = rain_cell_field(src, rain.cells.xy, rain.storm.yz, heading, rain.storm.x, fine);
     if rain.cloud.x < 0.5 {
         return vec2<f32>(0.0, cells);
     }
@@ -158,25 +206,41 @@ fn rain_cover(src: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(smoothstep(rain.cloud.z, rain.cloud.w, 1.0 - t), cells);
 }
 
-// The cover the density takes (0..1): the cells alone without an image; with one the larger of
-// the image's and the cells' share (relative transmittance is even under uniform overcast).
+// The cover the density takes (0..1; rain_haze.rs `coverage`): the field alone without an
+// image; with one the larger of the image's, still shaped by the curtains so that a flat dense
+// image keeps its shafts, and the field's share (relative transmittance is clear under a
+// uniform overcast).
 fn rain_coverage(c: vec2<f32>) -> f32 {
     if rain.cloud.x < 0.5 {
         return c.y;
     }
-    return max(c.x, rain.cloud.y * c.y);
+    return max(c.x * mix(1.0, c.y, IMAGE_CELLS), rain.cloud.y * c.y);
 }
 
-// The density at distance `s` along the ray, height `y`, under `cover` (rain_haze.rs `density`,
-// in a storm `storm_density`: more rain everywhere, denser cells).
+// The density at distance `s` along the ray, height `y`, under `cover` (rain_haze.rs
+// `storm_density`: the near fade, the ragged base, and `rain_rate`).
 fn rain_density(s: f32, y: f32, cover: f32) -> f32 {
     let base = rain.fall.w;
     let near_fade = smoothstep(rain.shape.x, rain.shape.y, s);
-    let below = 1.0 - smoothstep(base - rain.shape.z, base, y);
+    let c = clamp(cover, 0.0, 1.0);
+    let below = 1.0 - smoothstep(base - rain.shape.z, base - rain.shape.z * RAGGED * (1.0 - c), y);
     let storm = clamp(rain.storm.x, 0.0, 1.0);
     let low = mix(rain.air.z, STORM_FLOOR, storm);
-    let c = clamp(cover, 0.0, 1.0);
     return rain.fall.x * near_fade * below * (low + (1.0 - low) * c) * (1.0 + STORM_DENSE * storm * c);
+}
+
+// The opacity held below `cap`: itself up to CAP_KNEE of it, then eased towards it, so dense
+// shafts and the thinner rain beside them stay apart (rain_haze.rs `soft_cap`).
+fn rain_soft_cap(a: f32, cap: f32) -> f32 {
+    if cap <= 0.0 {
+        return 0.0;
+    }
+    let knee = CAP_KNEE * cap;
+    if a <= knee {
+        return a;
+    }
+    let room = cap - knee;
+    return knee + room * (1.0 - exp(-(a - knee) / room));
 }
 
 // The working space of the blend: display values where the fog blends in them, else linear.
@@ -237,7 +301,7 @@ fn rain_haze(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let d = rain_dither(in.position.xy);
     let j = select(d, 0.5 + (d - 0.5) * DITHER_STILL, still);
     let fog_d = rain_to_space(rain.fog_colour.rgb);
-    // A storm: near-horizontal rays thicker, dense cover darker (1 and DARKEN in a shower).
+    // A storm: near-horizontal rays thicker, dense rain darker (1 and DARKEN in a shower).
     let storm = clamp(rain.storm.x, 0.0, 1.0);
     let horizon = 1.0 + STORM_HORIZON * storm * (1.0 - smoothstep(0.0, HORIZON_BAND, abs(dir.y)));
     let darken = min(rain.air.w + STORM_DARKEN * storm, 0.9);
@@ -252,9 +316,10 @@ fn rain_haze(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         if p.y >= base {
             continue;
         }
-        // The cover straight above the place this step's drops left the cloud.
+        // The rain at the place this step's drops left the cloud.
         let from_cloud = p.xz - rain.fall.yz * (base - p.y);
-        let c = rain_cover(from_cloud);
+        let fine = 1.0 - smoothstep(FINE_NEAR, FINE_FAR, s);
+        let c = rain_cover(from_cloud, fine);
         cover_sum += c;
         let cover = rain_storm_cover(rain_coverage(c));
         let rho = rain_density(s, p.y, cover);
@@ -275,14 +340,19 @@ fn rain_haze(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if alpha <= 1.0e-4 {
         return nothing;
     }
-    // Never more hidden than the weather's own fog hides at the ray's end, or a storm's veil.
+    // Never more hidden than the weather's own fog hides at the ray's end, or a storm's veil;
+    // eased below that, never clipped flat.
     let veil = STORM_VEIL * storm * smoothstep(rain.shape.x, STORM_REACH, end);
     let cap = max(min(rain.air.y + STORM_MOST * storm, MOST_EVER) * rain_fog_share(end), veil);
-    if alpha > cap {
-        let k = cap / alpha;
+    let held = rain_soft_cap(alpha, cap);
+    if held < alpha {
+        let k = held / alpha;
         gathered *= k;
         flash_weight *= k;
-        alpha = cap;
+        alpha = held;
+    }
+    if alpha <= 1.0e-4 {
+        return nothing;
     }
     let lit = rain.flash.rgb * flash_weight;
     // The haze's own colour, then over the picture by its opacity. The blend itself is of linear

@@ -16,8 +16,9 @@
 // been carried; wind_field.rs). With the shared gust field (Advanced weather) a tree leans
 // with the gust at its foot, read as the grass reads it (wind_field.wesl), by the push every
 // plant answers alike (`nvf_wind_push`), and bends rather than stretches; a shrub leans
-// further than a big tree. Its own swings are only a shiver within the lean, and its cards
-// flutter within the gust, quicker and wider in hard wind. Without the field (Advanced
+// further than a big tree. Within the lean a shrub shivers, and a big tree sways on its own slow
+// beat (`nvf_tree_sway`: no quick motion in the wood); its cards flutter within the gust,
+// quicker and wider in hard wind. Without the field (Advanced
 // weather off, NVF_WIND_FIELD=0) it rocks along the wind on its own timer as it did before:
 // speeds from the TREE record's rock and rustle speeds, strength from the weather's wind.
 // Amplitudes and the mapping to frequencies are chosen by eye (speedtree.md §6).
@@ -33,7 +34,7 @@ import bevy_pbr::{
     render::view_transformations::position_world_to_clip,
 };
 import bevy_render::globals::Globals;
-import nvforever::wind_field::{nvf_wind_gust, nvf_wind_push};
+import nvforever::wind_field::{nvf_tree_sway, nvf_wind_gust, nvf_wind_push};
 @if(PREPASS_PIPELINE) import bevy_pbr::prepass::io::{Vertex, VertexOutput};
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::forward_io::{Vertex, VertexOutput, FragmentOutput};
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::globals;
@@ -73,8 +74,12 @@ const LEAN_TREE: f32 = 0.24;
 // [design].
 const SHRUB_HEIGHT: f32 = 150.0;
 const TREE_HEIGHT: f32 = 400.0;
-// The tree's own swings, as a share of its lean: a shiver [tuned by eye].
+// A shrub's own swings, as a share of its lean: a shiver [tuned by eye].
 const SHIVER: f32 = 0.3;
+// A big tree's slow sway, as a share of its lean, along the wind and across it (plant_wind.wesl's
+// trees alike).
+const SWAY_ALONG: f32 = 0.35;
+const SWAY_ACROSS: f32 = 0.2;
 // The distance a big tree reads the gusts as from: too far for the ripples, which are smaller
 // than its crown.
 const GUST_FROM: f32 = 5000.0;
@@ -119,16 +124,20 @@ fn rock(world_from_local: mat4x4<f32>, local: vec3<f32>, wind: vec4<f32>, shared
         let swings = 0.35 * sin(t + phase) + 0.15 * sin(2.31 * t + 1.7 * phase);
         return wind.xyz * (wind.w * ROCK * h * h * height * scale * (0.5 + swings));
     }
-    // One wind: the gust leans the tree, its own swings (at the quicker rustle speed) a shiver
-    // within the lean, so it calms in a lull with the grass around it.
+    // One wind: the gust leans the tree, its own swings are a share of the lean, so it calms in a
+    // lull with the grass around it: a shrub's a shiver at the quicker rustle speed, a big tree's
+    // the slow sway.
+    let big = bigness(height * scale);
+    let sway = nvf_tree_sway(origin.xz, height * scale, time) * big;
     let t = time * tree_wind.motion.z;
     let shiver = 0.35 * sin(t + phase) + 0.15 * sin(2.31 * t + 1.7 * phase);
-    let lean = mix(LEAN_SHRUB, LEAN_TREE, bigness(height * scale)) * nvf_wind_push(wind.w, gust) * (1.0 + SHIVER * shiver);
-    let along = lean * h * h * height * scale;
+    let lean = mix(LEAN_SHRUB, LEAN_TREE, big) * nvf_wind_push(wind.w, gust);
+    let along = lean * h * h * height * scale * (1.0 + SHIVER * (1.0 - big) * shiver + SWAY_ALONG * sway.x);
+    let across = lean * h * h * height * scale * SWAY_ACROSS * sway.y;
     // Bent, not stretched: the point keeps its distance from the foot (grass.wesl `sway`).
     let z = max(local.z, 0.0) * scale;
-    let drop = z - sqrt(max(z * z - along * along, 0.0));
-    return wind.xyz * along - vec3<f32>(0.0, drop, 0.0);
+    let drop = z - sqrt(max(z * z - along * along - across * across, 0.0));
+    return wind.xyz * along + vec3<f32>(-wind.z, 0.0, wind.x) * across - vec3<f32>(0.0, drop, 0.0);
 }
 
 // How far a leaf card rustles: it tilts by TILT times this (radians) and flutters along the

@@ -2083,8 +2083,8 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
 - In full: On: the weather's wind carries gusts over the land, and grass, shrubs, bushes, trees
   and placed plants all lean to the same gust while the clouds go the same way, faster in a hard
   wind. A rainy weather with lightning blows like a storm whatever its record's wind, with driving
-  rain. Rain leans with the wind, is not drawn under roofs, and hangs as grey shafts under dense
-  cloud in the distance. Grass, shrubs and bushes are drawn with fewer triangles the farther off
+  rain. Rain leans with the wind, is not drawn under roofs, strikes the ground and the water,
+  leaves the land wet for a while, and hangs as grey shafts under dense cloud in the distance. Grass, shrubs and bushes are drawn with fewer triangles the farther off
   they are. Off: each of these as it was without it. On in both presets; not in the original.
 - Command-line switches: `--graphics-only` (`no-advanced-weather` turns it off)
 - More: docs/design/weather-wind.md

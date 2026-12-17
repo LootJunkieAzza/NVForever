@@ -62,21 +62,33 @@ The game's two thunderstorms (Honest Hearts) store hardly more wind than a clear
 the record: rain with lightning, more the more often it strikes. A thunderstorm's wind is at least
 0.35 + 0.5 x that (about 0.7 for those two) `[design]`; a harder record, a code mod's wind and
 every weather without rain or lightning keep their own. Scripts still read the record's value.
-Lightning comes up to up to four times as often, at times with a second strike, and the distant rain
-darkens and breaks into curtains.
+Lightning and thunder come as often as the record says, with and without Advanced weather: the
+storm shows in the wind, the rain and the dark, not in more strikes. The distant rain darkens and
+breaks into curtains.
 
 ### Trees, shrubs and placed plants
 
 Everything that grows answers the gust through one function (`nvf_wind_push`), so it leans and
 recovers together. What differs is how far: a shrub's top moves about 20 % of its height in a
 usual breeze and about half in a storm, a big tree about a third of that. Plants bend and do not
-stretch. A tree's own rock cycle is a small shiver within the lean.
+stretch. A shrub's own rock cycle is a small shiver within the lean.
+
+Trees have waves of their own on top of the lean: the whole tree sways slowly, along the wind and
+across it, with one phase for the tree taken from its place and a beat that is slower the taller
+it is (`nvf_tree_sway`). The sway goes by height alone, so trunk and limbs never ripple and the
+foot stays put.
 
 - **SpeedTree** trees and shrubs (tree.wesl): the round desert shrub is placed 18,332 times.
 - **Placed models** (plant_wind.wesl): creosote, yuccas, Joshua trees and the like are ordinary
   static models with no motion of their own `[observed]`. They are known by what their model and
   texture paths call them and by having cut-out foliage, so a mod's replacement at the same path
   works. Cacti, stumps and logs stay rigid.
+- **Leafy heads** (model/plant.rs): a Joshua tree's head is a few large crossed cards centred on
+  the end of a branch `[observed]`. Moving each corner by a phase of its own place stretched the
+  cards, so the tree warbled as one sheet. Now each head is tied to the wood it grows from: it
+  nods about that point on its own beat, and its leaves, by the way they point, ripple one after
+  the other. A card has four corners and cannot ripple, so near the camera a tree's large cards are
+  cut into 4 x 4; from the first level of detail on they are whole again.
 
 ### Clouds
 
@@ -141,20 +153,47 @@ path.
   the land and under every other blended thing, so the drops close by keep their contrast. The cover is Cloud shadows'
   own image when there is one, read straight down (Bauer 19: rain fog from the cloud map's
   density, joined to the cloud by height), never along the sun: at sunset a cloud's shadow lies
-  far from the rain. Without an image, storm cells of the gust noise move with the clouds' own
-  drift. Lower samples lie farther downwind by the fall time.
-- **Streaks around the camera** (`rain_streaks.rs`): wherever rain falls, up to 20,000 thin streaks
-  drawn from the vertex index alone in a box that wraps about the camera. The gust field thins and
-  thickens them, so sheets of rain sweep past. The wind's displacement is summed, never velocity x
-  time. Beside a weather's own rain model there are fewer. `NVF_RAIN_STREAKS=0`.
-- **Close by** (particles.rs): weather drops are drawn towards the air's horizontal velocity,
+  far from the rain. Beside it, or alone without an image, a rain field moves with the clouds'
+  drift: broad cells with a sharp leading edge and a lighter trail, curtains within them, fine
+  streaks nearer by. Most land between cells gets little, so shafts stay apart instead of adding
+  up to grey. Lower samples lie farther downwind by the fall time. It never hides more than a share
+  of what the weather's fog hides, and goes to the fog's colour with distance, so no fog is drawn twice.
+- **The rain here follows the field** (`LocalRain`): the same field at the camera makes the drops
+  about it more or fewer (0.7 to 1.6 times, eased over seconds), so a dark shaft seen coming
+  arrives as heavier rain. The field alone: the clouds' image is only on the GPU.
+- **Drops around the camera** (`rain_streaks.rs`): wherever rain falls, up to 20,000 drops
+  drawn from the vertex index alone in a box that wraps about the camera. A drop's streak is as long
+  as it falls in 13 ms, about 14 units in a storm, so it reads as a drop and not a line. It has
+  round ends (seen along its fall it is a spot), its own size, length, opacity and one of three
+  brightnesses along the streak, and across it a dark side, a light side and a highlight, as a drop
+  shows the scene small and upside down. Where a streak is too thin on the screen for that it takes
+  the mean. A part under a pixel is widened and made fainter alike. A drop that falls through the
+  box comes back as another. The gust field thins and thickens them, so sheets of rain sweep past.
+  The wind's displacement is summed, never velocity x time. Beside a weather's own rain model there
+  are fewer.
+- **The weather's own drops** (particles.rs): drawn towards the air's horizontal velocity,
   frame-rate independent (Feeley 38-41); gravity and the authored launch stay. Only weather
   emitters take the wind; every other effect is as it was. Rain models fall faster than
   rain (Honest Hearts' by some three times `[observed: its NIF]`), so
   a fast drop takes as much more air: near drops and far shafts lean alike, at most 45 degrees.
-- **Roofs**: a small world-anchored grid of the highest solid thing around the camera, a few
-  rays a frame; drops below it are not drawn. Where a square is not known yet, they are.
-
+- **Roofs** (`rain_cover.rs`, `rain_cover_gpu.rs`): a world-anchored grid of the highest solid thing
+  around the camera, at most 24 rays a frame. Squares at an edge (a roof's rim, a wall) are sampled
+  again in 4 x 4 parts, so a rim is right to about 16 units. The rain shaders read it as one small
+  texture and test along the drop's slanted path, so wind drives rain in under an eave and a camera
+  under a roof still sees the rain outside. Where a square is not known yet, drops are drawn and no
+  splash is. One height a place: what lies between a bridge and the road under it is only known to
+  be covered.
+- **Impacts** (`rain_impacts.rs`): no drop is followed to the ground. 2,916 slots on a lattice fixed
+  in the world each strike by the rain's rate and the gust, at a place and time of their own. The
+  place is found in the scene's depth and checked against the grid, so it sits on what is seen and
+  not under roofs. On the ground: a small crown along the surface's normal, a faint foot and three
+  droplets; on water: two thin rings on the water's own height, never a splash. Within about 11 m.
+- **Wet ground** (`rain_wet.rs`): a film that wets in tens of seconds and dries over minutes, and
+  standing water that fills and drains more slowly; both are kept apart from the rain falling now,
+  hold indoors and start dry after a travel. One full-screen draw darkens what the rain reaches, by slope and shelter, adds a capped sheen,
+  and lays puddles with rain rings on nearly flat open ground. Bright pixels are left alone. First
+  stage: it knows no materials, so metal and cloth darken as soil does, and puddles follow noise
+  rather than hollows in the ground.
 ## 5. Coupling to be careful with
 
 Local disturbances (explosions, actors) are no part of this wind and cannot steer clouds.
@@ -163,7 +202,8 @@ Grass fire reads `tree::wind_vector` as before. Scripts read the same values as 
 ## 6. Test aids
 
 `NVF_PLAY_TEST_WIND=<0-1>[,<game degrees>]`, `NVF_PLAY_TEST_WIND=sweep[,<seconds>]`;
-`NVF_WIND_FIELD=0`; `NVF_GRASS_LOD=0`; `NVF_PLANT_LOD=0`; `NVF_RAIN_STREAKS=0`; `NVF_GRASS_MERGED=1`; `NVF_RAIN_HAZE=0|cover|only`. Five
+`NVF_WIND_FIELD=0`; `NVF_GRASS_LOD=0`; `NVF_PLANT_LOD=0`; `NVF_RAIN_STREAKS=0`; `NVF_GRASS_MERGED=1`; `NVF_RAIN_HAZE=0|cover|only`;
+`NVF_RAIN_IMPACTS=0`; `NVF_RAIN_WET=0|full` (full starts soaked). Five
 strengths to compare at: 0, 0.1, 0.2, 0.5, 1.
 
 ## 7. Sources
@@ -171,6 +211,8 @@ strengths to compare at: 0, 0.1, 0.2, 0.5, 1.
 Read in full with notes: Bauer, *Creating the Atmospheric World of Red Dead Redemption 2*, and
 Feeley, *Interactive Wind and Vegetation in God of War* (SIGGRAPH 2019). Wohllaib, *Procedural
 Grass in Ghost of Tsushima* (GDC 2021): the slides are a draft with several placeholder pages;
-its wind is from a public machine transcript. Rockenbeck, *Blowing from the West* (GDC 2021):
+its wind is from a public machine transcript. For the rain, concepts only: Tatarchuk, *Artist-Directable Real-Time Rain Rendering in City Environments*
+(ATI ToyShop); Garg and Nayar on rain streaks; Wronski, *Assassin's Creed IV* (2014); Weick and
+Zhou, *Far Cry 6* (GDC 2022); Lagarde's "Water drop" notes (*Remember Me*). Rockenbeck, *Blowing from the West* (GDC 2021):
 titles and diagrams only. The recordings were not watched. Everything here is our own code;
 where a talk gives no number, the number is ours.

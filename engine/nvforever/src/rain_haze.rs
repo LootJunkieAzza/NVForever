@@ -22,19 +22,33 @@
 //! - **The cover** above each step is read straight up from where its drops left the cloud:
 //!   `source = p.xz − slant × (base − p.y)`, slant = the wind's velocity over the fall speed
 //!   ([`RAIN_FALL_SPEED`], [`SNOW_FALL_SPEED`]; at most [`MAX_SLANT`]). Never along the sun.
-//!   Two sources: the Cloud shadows image when it exists (`sun_visibility.rs`
-//!   `CloudVisibility`: transmittance, 1 − T taken as cover through a soft threshold), and
-//!   storm cells: two bands of the gust field's noise (wind_field.wesl `nvf_wind_band`) at
-//!   [`CELL_LARGE`] and [`CELL_SMALL`], carried by the clouds' drift (the wind's
+//!   Read at the source, any pattern hangs from the base and leans downwind to the ground: a
+//!   shaft. Two sources: the Cloud shadows image when it exists (`sun_visibility.rs`
+//!   `CloudVisibility`: transmittance, 1 − T taken as cover through a soft threshold), and the
+//!   rain field ([`Cells`], rain_haze.wesl `rain_cell_field`, the same arithmetic): bands of the
+//!   gust field's noise (wind_field.wesl `nvf_wind_band`). Broad storm cells ([`CELL_LARGE`],
+//!   about a third of the land under one) whose leading edge is sharp and behind which a lighter
+//!   rain trails ([`FRONT_LEAD`], [`TRAIL`]), curtains within them ([`CELL_SMALL`]) and fine
+//!   streaks close by ([`CELL_FINE`]), all carried by the clouds' drift (the wind's
 //!   `cloud_phase` times the weather's fastest cloud layer, as `cloud_shadows.rs` moves its
-//!   image, [`advance_cells`]). The image is relative (a uniform overcast is all clear in it), so
-//!   the cells stay beside it at [`CELL_SHARE_WITH_IMAGE`], and a [`FLOOR`] keeps some haze in
-//!   any raining weather.
+//!   image, [`advance_cells`]). Most of the land between cells gets only the [`FLOOR`]: a ray
+//!   crosses a few distinct shafts rather than averaging many into one grey. The image is
+//!   relative (a uniform overcast is all clear in it), so the field stays beside it at
+//!   [`CELL_SHARE_WITH_IMAGE`]; where the image is dense the curtains still shape it
+//!   ([`IMAGE_CELLS`], [`coverage`]), so a flat dense image keeps its shafts.
 //! - **The density** ([`density`]): the intensity (the weather's, [`sky_fall`]) times the
-//!   cover, none nearer than [`NEAR_START`] and full from [`NEAR_FULL`], fading out over
-//!   [`BASE_FADE`] below the cloud base. Its extinction is scaled to the weather's fog range
-//!   ([`extinction`]), and the haze never hides more than [`MOST`] of what the game's fog hides
-//!   at the ray's end ([`capped`]): far rain stays inside the weather's own visibility.
+//!   rain rate ([`rain_rate`]), none nearer than [`NEAR_START`] and full from [`NEAR_FULL`]
+//!   (a cross-fade with the streaks' box, rain_streaks.rs `BOX`, whose faces fade from about 600
+//!   to 800 units out), fading out below the cloud base over [`BASE_FADE`], dense rain reaching
+//!   the base and thin rain starting lower ([`RAGGED`]: a ragged base). Its extinction is scaled
+//!   to the weather's fog range ([`extinction`]), and the haze never hides more than [`MOST`] of
+//!   what the game's fog hides at the ray's end ([`capped`], eased below that cap rather than
+//!   clipped flat, [`soft_cap`], so a shaft and its gap stay apart): far rain stays inside the
+//!   weather's own visibility.
+//! - **The rain here** ([`LocalRain`], [`local_rain`]): the same field at the camera's own
+//!   source, against its mean over the world, eased over [`LOCAL_EASE_SECS`]: when a dark shaft
+//!   seen coming reaches the camera, the local rain grows heavier. Without the image, which only
+//!   the GPU has: the field alone.
 //! - **The colour**: the camera's fog colour (`DistanceFog`, as `sky.rs` sets it for either
 //!   lighting mode), darker under dense cover ([`DARKEN`]), going back to the fog colour with
 //!   distance by the game's fog share (the fog the world shaders drew is not drawn twice), mixed
@@ -43,7 +57,7 @@
 //! - **A thunderstorm** (`WindState::storm`, 0-1; a shower or a dry weather is 0 and draws
 //!   exactly as before) [design]: dark moving curtains. The cover's contrast is raised
 //!   ([`STORM_EDGE`]), it rains harder everywhere ([`STORM_FLOOR`]) and the dense cells thicken
-//!   ([`STORM_DENSE`]) and darken ([`STORM_DARKEN`]); the small cells are carried by the wind's
+//!   ([`STORM_DENSE`]) and darken ([`STORM_DARKEN`]); the curtains are carried by the wind's
 //!   gusts as well as the clouds ([`STORM_SWEEP`], a cross-fade of the two, so a rising storm
 //!   never makes them jump); near the horizon ([`HORIZON_BAND`]) the haze thickens
 //!   ([`STORM_HORIZON`]) and may hide a little more of the fog's share ([`STORM_MOST`], never
@@ -88,7 +102,7 @@ use bevy::render::sync_world::MainEntity;
 use bevy::render::texture::GpuImage;
 use bevy::render::view::ExtractedView;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
-use fnv_world::sky::Weather;
+use fnv_world::sky::{smoothstep, Weather};
 use nvf_play::codemod_p2a::fnv_codemod::phase2a::PrecipitationKind;
 
 /// Fall speeds (game units a second) [design: rain about 9 m/s, snow about 1.2 m/s, at the
@@ -98,40 +112,84 @@ pub const SNOW_FALL_SPEED: f32 = 120.0;
 /// The most the shafts lean: units across per unit of fall [design: about 50°; a gale with
 /// snow would lay it flat].
 pub const MAX_SLANT: f32 = 1.2;
-/// Distance along the ray (game units) where the haze starts, and where it is full: the
-/// local drops cover the nearer part [design].
-pub const NEAR_START: f32 = 1_200.0;
-pub const NEAR_FULL: f32 = 4_000.0;
+/// Distance along the ray (game units) where the haze starts, and where it is full: a
+/// cross-fade with the streaks about the camera, whose box (rain_streaks.rs `BOX`, 800 units
+/// to each side) fades over its outer 12 % [design]. Nearer than the box's faces, the haze
+/// would only veil what the streaks already show; much farther, a ring of no rain at all opens.
+pub const NEAR_START: f32 = 600.0;
+pub const NEAR_FULL: f32 = 1_800.0;
 /// The haze thins out over this many units below the cloud base [design].
 pub const BASE_FADE: f32 = 3_000.0;
 /// How far the walk goes for the sky (game units) [design].
 pub const FAR_LIMIT: f32 = 90_000.0;
-/// Optical depth at full density across the weather's fog range ([`extinction`]) [design].
-pub const DENSE_TAU: f32 = 3.0;
+/// Optical depth at full density across the weather's fog range ([`extinction`]) [design:
+/// raised with the lower [`FLOOR`], so a shaft is thick and the land between thin, rather than
+/// all of it half thick].
+pub const DENSE_TAU: f32 = 4.0;
 /// The fog range [`extinction`] is held to (game units) [design].
 pub const FOG_REACH: (f32, f32) = (8_000.0, 90_000.0);
 /// The most of the game's fog share at the ray's end the haze may hide [design].
 pub const MOST: f32 = 0.85;
-/// The cover's floor: raining weather always has some haze [design].
-pub const FLOOR: f32 = 0.25;
-/// How much dense cover darkens the fog colour [design].
+/// Below this share of the cap the haze is drawn as it is; above, eased towards the cap
+/// ([`soft_cap`]) [design].
+#[cfg(test)]
+pub const CAP_KNEE: f32 = 0.6;
+/// The rain's floor: raining weather always has some haze, even between the cells [design].
+pub const FLOOR: f32 = 0.125;
+/// How much dense rain darkens the fog colour [design].
 pub const DARKEN: f32 = 0.45;
 /// A lightning flash's light on the haze, times its density [design].
 pub const FLASH_GAIN: f32 = 0.5;
-/// With a Cloud shadows image, the storm cells' share beside it [design].
-pub const CELL_SHARE_WITH_IMAGE: f32 = 0.6;
+/// With a Cloud shadows image, the rain field's share beside it [design: the image is relative,
+/// clear under a uniform overcast, where the field alone has to carry the rain].
+pub const CELL_SHARE_WITH_IMAGE: f32 = 0.85;
+/// Where the image is dense, how much the curtains still shape it ([`coverage`]) [design].
+#[cfg(test)]
+pub const IMAGE_CELLS: f32 = 0.75;
 /// 1 − T of the Cloud shadows image where its cover starts and where it is full [design].
 pub const COVER_FROM: f32 = 0.15;
 pub const COVER_TO: f32 = 0.6;
+/// The share of [`BASE_FADE`] by which thin rain starts lower than dense rain, which reaches
+/// the cloud: a ragged base [design].
+#[cfg(test)]
+pub const RAGGED: f32 = 0.6;
 /// Steps along the ray (rain_haze.wesl `STEPS`; twice as many with little dither where no
 /// temporal resolve averages it) [design].
 #[cfg(test)]
 pub const STEPS: u32 = 8;
-/// The storm cells' lattice spacings (rain_haze.wesl), both dividing the gust field's period.
-#[cfg(test)]
-pub const CELL_LARGE: f32 = 16_384.0;
-#[cfg(test)]
+/// The rain field's lattice spacings (game units; rain_haze.wesl), all dividing the gust
+/// field's period [design]: broad cells about 470 m across at the engine's ~70 units a metre,
+/// curtains a quarter of that, fine streaks a sixteenth.
+pub const CELL_LARGE: f32 = 32_768.0;
 pub const CELL_SMALL: f32 = 8_192.0;
+pub const CELL_FINE: f32 = 2_048.0;
+/// The broad noise (−1..1) where a cell's rain starts and where it is full [design: about a
+/// third of the land lies under a cell, a third in its trailing rain or at its edge].
+pub const CELL_FROM: f32 = 0.05;
+pub const CELL_TO: f32 = 0.3;
+/// How far behind a cell (upwind, along the clouds' heading) its trailing rain reaches (game
+/// units), and how heavy it is against the cell's: the leading edge stays the cell's own,
+/// sharp [design].
+pub const FRONT_LEAD: f32 = 12_288.0;
+pub const TRAIL: f32 = 0.4;
+/// The curtains' noise where they start and are full, and how deep they cut into a cell
+/// [design].
+pub const CURTAIN_FROM: f32 = -0.3;
+pub const CURTAIN_TO: f32 = 0.3;
+pub const CURTAIN_DEPTH: f32 = 0.6;
+/// How much the fine streaks vary the rain [design].
+pub const STREAK_DEPTH: f32 = 0.35;
+/// The fine streaks show to this distance along the ray and are gone by the second (game
+/// units; rain_haze.wesl), before they are too small on the screen for the steps to hold them
+/// still [design].
+#[cfg(test)]
+pub const FINE_NEAR: f32 = 6_000.0;
+#[cfg(test)]
+pub const FINE_FAR: f32 = 20_000.0;
+/// The rain here ([`LocalRain`]): its range and the time constant it eases with (seconds)
+/// [design: a shaft takes some seconds to pass over at the clouds' speed].
+pub const LOCAL_RANGE: (f32, f32) = (0.7, 1.6);
+pub const LOCAL_EASE_SECS: f32 = 4.0;
 /// The gust field's period (wind_field.wesl `NVF_WIND_PERIOD`): the cells' drift is kept
 /// within it.
 pub const NOISE_PERIOD: f64 = 262_144.0;
@@ -148,11 +206,8 @@ pub(crate) const SORT_BIAS: f32 = nvf_assets::nif_material::SORT_FIRST_BIAS * 0.
 /// [`STORM_HORIZON`], the cap [`MOST`] raised by [`STORM_MOST`] (never past [`MOST_EVER`]), and
 /// the small cells carried by the wind as well as the clouds ([`STORM_SWEEP`]). The shader's
 /// constants (rain_haze.wesl, checked by a test).
-#[cfg(test)]
-pub const STORM_FLOOR: f32 = 0.45;
-#[cfg(test)]
+pub const STORM_FLOOR: f32 = 0.3;
 pub const STORM_DENSE: f32 = 1.4;
-#[cfg(test)]
 pub const STORM_EDGE: (f32, f32) = (0.25, 0.75);
 #[cfg(test)]
 pub const STORM_DARKEN: f32 = 0.35;
@@ -164,7 +219,6 @@ pub const HORIZON_BAND: f32 = 0.12;
 pub const STORM_MOST: f32 = 0.07;
 #[cfg(test)]
 pub const MOST_EVER: f32 = 0.95;
-#[cfg(test)]
 pub const STORM_SWEEP: f32 = 0.7;
 /// In a full storm the rain itself closes the view, whatever the weather's own fog leaves open:
 /// by [`STORM_REACH`] units it may hide [`STORM_VEIL`] of what lies there, and is as dense as in a
@@ -281,7 +335,6 @@ pub fn slant(velocity: Vec2, fall_speed: f32) -> Vec2 {
 
 /// Where the drops at `p` left the cloud base at height `base` (world x, z): upwind by the
 /// slant times the height still to fall.
-#[cfg(test)]
 pub fn source(p: Vec3, base: f32, slant: Vec2) -> Vec2 {
     Vec2::new(p.x, p.z) - slant * (base - p.y).max(0.0)
 }
@@ -320,13 +373,10 @@ pub fn extinction(fog_far: f32) -> f32 {
 }
 
 /// The density at distance `s` along the ray and height `y` under a base at `base`, with the
-/// cover above 0..1 (rain_haze.wesl `rain_density`, the same arithmetic).
+/// cover above 0..1, in a shower ([`storm_density`] at no storm).
 #[cfg(test)]
 pub fn density(s: f32, y: f32, base: f32, intensity: f32, cover: f32) -> f32 {
-    use fnv_world::sky::smoothstep;
-    let near = smoothstep(NEAR_START, NEAR_FULL, s);
-    let below = 1.0 - smoothstep(base - BASE_FADE, base, y);
-    intensity * near * below * (FLOOR + (1.0 - FLOOR) * cover.clamp(0.0, 1.0))
+    storm_density(s, y, base, intensity, cover, 0.0)
 }
 
 /// The extinction in a storm of `storm`: as of a fog reaching no farther than [`STORM_REACH`];
@@ -337,24 +387,182 @@ pub fn storm_extinction(fog_far: f32, storm: f32) -> f32 {
 }
 
 /// The cover in a storm of `storm` (rain_haze.wesl `rain_storm_cover`): its contrast raised.
-#[cfg(test)]
 pub fn storm_cover(cover: f32, storm: f32) -> f32 {
-    use fnv_world::sky::smoothstep;
     if storm <= 0.0 {
         return cover;
     }
-    cover + (smoothstep(STORM_EDGE.0, STORM_EDGE.1, cover) - cover) * storm
+    cover + (smoothstep(STORM_EDGE.0, STORM_EDGE.1, cover) - cover) * storm.min(1.0)
 }
 
-/// [`density`] in a storm of `storm` (rain_haze.wesl `rain_density`): thinner gaps, denser cells.
+/// How hard it rains under a cover of `cover` (already [`storm_cover`]'s) in a storm of
+/// `storm`, against full rain in a shower: the floor between the cells, more everywhere and
+/// denser cells in a storm (rain_haze.wesl `rain_density`'s last two factors).
+pub fn rain_rate(cover: f32, storm: f32) -> f32 {
+    let storm = if storm.is_finite() { storm.clamp(0.0, 1.0) } else { 0.0 };
+    let low = FLOOR + (STORM_FLOOR - FLOOR) * storm;
+    let c = if cover.is_finite() { cover.clamp(0.0, 1.0) } else { 0.0 };
+    (low + (1.0 - low) * c) * (1.0 + STORM_DENSE * storm * c)
+}
+
+/// The density in a storm of `storm` (rain_haze.wesl `rain_density`, the same arithmetic): the
+/// near fade, the ragged base (dense rain reaching the cloud, thin rain starting lower) and
+/// [`rain_rate`].
 #[cfg(test)]
 pub fn storm_density(s: f32, y: f32, base: f32, intensity: f32, cover: f32, storm: f32) -> f32 {
-    use fnv_world::sky::smoothstep;
     let near = smoothstep(NEAR_START, NEAR_FULL, s);
-    let below = 1.0 - smoothstep(base - BASE_FADE, base, y);
-    let low = FLOOR + (STORM_FLOOR - FLOOR) * storm;
     let c = cover.clamp(0.0, 1.0);
-    intensity * near * below * (low + (1.0 - low) * c) * (1.0 + STORM_DENSE * storm * c)
+    let below = 1.0 - smoothstep(base - BASE_FADE, base - BASE_FADE * RAGGED * (1.0 - c), y);
+    intensity * near * below * rain_rate(c, storm)
+}
+
+/// The cover the density takes (rain_haze.wesl `rain_coverage`): the rain field alone without
+/// an image; with one, the larger of the image's, still shaped by the curtains, and the field's
+/// share.
+#[cfg(test)]
+pub fn coverage(image: Option<f32>, cells: f32) -> f32 {
+    match image {
+        None => cells,
+        Some(i) => (i * (1.0 - IMAGE_CELLS + IMAGE_CELLS * cells)).max(CELL_SHARE_WITH_IMAGE * cells),
+    }
+}
+
+/// WGSL's `mix`, as the specification writes it.
+fn mix(a: f32, b: f32, t: f32) -> f32 {
+    a * (1.0 - t) + b * t
+}
+
+/// The rain field's state this frame: what moves it (rain_haze.wesl `rain_cell_field`'s
+/// arguments, as the uniform carries them).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cells {
+    /// The clouds' carried displacement (world x, z), within the noise's period ([`advance_cells`]).
+    pub drift: Vec2,
+    /// The wind's carried displacement (`WindState::drift`, within the period).
+    pub carried: Vec2,
+    /// The way the clouds go (unit, world x, z; `WindState::cloud_direction`).
+    pub heading: Vec2,
+    /// How much of a thunderstorm it is (0-1).
+    pub storm: f32,
+}
+
+impl Default for Cells {
+    fn default() -> Self {
+        Cells { drift: Vec2::ZERO, carried: Vec2::ZERO, heading: Vec2::X, storm: 0.0 }
+    }
+}
+
+impl Cells {
+    /// How much it rains at a source (0..1), `fine` the fine streaks' share (rain_haze.wesl
+    /// `rain_cell_field`, the same arithmetic in the same order).
+    pub fn field(&self, src: Vec2, fine: f32) -> f32 {
+        let q = src - self.drift;
+        let core = smoothstep(CELL_FROM, CELL_TO, crate::wind_field::band(q, CELL_LARGE, 21));
+        let mut broad = core;
+        if core < TRAIL {
+            let behind = smoothstep(CELL_FROM, CELL_TO, crate::wind_field::band(q + self.heading * FRONT_LEAD, CELL_LARGE, 21));
+            broad = core.max(TRAIL * behind);
+        }
+        let mut curtain = crate::wind_field::band(q, CELL_SMALL, 22);
+        let s = if self.storm.is_finite() { self.storm.clamp(0.0, 1.0) } else { 0.0 };
+        if s > 0.0 {
+            curtain = mix(curtain, crate::wind_field::band(q - self.carried, CELL_SMALL, 22), s * STORM_SWEEP);
+        }
+        let inner = mix(1.0, smoothstep(CURTAIN_FROM, CURTAIN_TO, curtain), CURTAIN_DEPTH);
+        let mut streak = 1.0;
+        if fine > 0.0 {
+            streak = 1.0 + STREAK_DEPTH * fine * crate::wind_field::band(q, CELL_FINE, 23);
+        }
+        (broad * inner * streak).clamp(0.0, 1.0)
+    }
+}
+
+/// The storm levels the rain field's mean is kept at ([`local_rain`]), 0 to 1 evenly.
+const MEAN_LEVELS: usize = 6;
+
+/// At each of [`MEAN_LEVELS`]: the mean [`rain_rate`] over the world (the field repeats every
+/// noise period, so a grid over one period is the world's), and what scales the softened share
+/// so it too averages 1. Worked out once, some 4,000 places.
+static FIELD_MEAN: std::sync::LazyLock<[(f32, f32); MEAN_LEVELS]> = std::sync::LazyLock::new(|| {
+    let cells = Cells::default();
+    let side = 64;
+    let step = NOISE_PERIOD as f32 / side as f32;
+    // Off the lattices, so the samples are not all at the noise's knots.
+    let values: Vec<f32> = (0..side * side)
+        .map(|k| cells.field(Vec2::new((k % side) as f32 * step + 123.4, (k / side) as f32 * (step - 3.1) + 567.8), 1.0))
+        .collect();
+    let n = values.len() as f32;
+    std::array::from_fn(|i| {
+        let storm = i as f32 / (MEAN_LEVELS - 1) as f32;
+        let mean = values.iter().map(|&v| rain_rate(storm_cover(v, storm), storm)).sum::<f32>() / n;
+        let soft = values.iter().map(|&v| soften(rain_rate(storm_cover(v, storm), storm) / mean)).sum::<f32>() / n;
+        (mean, if soft > 0.0 { 1.0 / soft } else { 1.0 })
+    })
+});
+
+/// [`FIELD_MEAN`] at a storm of `storm`, between its levels.
+fn field_mean(storm: f32) -> (f32, f32) {
+    let table = &*FIELD_MEAN;
+    let storm = if storm.is_finite() { storm.clamp(0.0, 1.0) } else { 0.0 };
+    let x = storm * (MEAN_LEVELS - 1) as f32;
+    let i = (x.floor() as usize).min(MEAN_LEVELS - 2);
+    let t = x - i as f32;
+    let (a, b) = (table[i], table[i + 1]);
+    (mix(a.0, b.0, t), mix(a.1, b.1, t))
+}
+
+/// A ratio to the mean eased into [`LOCAL_RANGE`]: itself near 1, flattening towards the ends.
+fn soften(r: f32) -> f32 {
+    let (lo, hi) = (1.0 - LOCAL_RANGE.0, LOCAL_RANGE.1 - 1.0);
+    if r >= 1.0 {
+        1.0 + hi * ((r - 1.0) / hi).tanh()
+    } else {
+        1.0 - lo * ((1.0 - r) / lo).tanh()
+    }
+}
+
+/// How heavy the rain is at the camera `cam` against the weather's mean ([`LocalRain::share`],
+/// before easing): the rain field at the camera's own source (the drops reaching it left the
+/// cloud upwind, as the shader's steps do), its [`rain_rate`] over the world's mean, softened
+/// into [`LOCAL_RANGE`] and scaled so it averages about 1. Exactly 1 while nothing falls.
+/// The Cloud shadows image is the GPU's alone: the field only.
+pub fn local_rain(cam: Vec3, base: f32, slant: Vec2, cells: &Cells, intensity: f32) -> f32 {
+    if !intensity.is_finite() || intensity <= 0.0 || !cam.is_finite() || !base.is_finite() || !slant.is_finite() {
+        return 1.0;
+    }
+    let v = cells.field(source(cam, base, slant), 1.0);
+    let (mean, scale) = field_mean(cells.storm);
+    if !mean.is_finite() || mean <= 0.0 || !v.is_finite() {
+        return 1.0;
+    }
+    let r = rain_rate(storm_cover(v, cells.storm), cells.storm) / mean;
+    (soften(r) * scale).clamp(LOCAL_RANGE.0, LOCAL_RANGE.1)
+}
+
+/// [`LocalRain::share`] moved from `prev` towards `target` over `dt` seconds with the time
+/// constant [`LOCAL_EASE_SECS`]: the same for one long step as for many short ones.
+pub fn ease_local_rain(prev: f32, target: f32, dt: f32) -> f32 {
+    if !dt.is_finite() || dt <= 0.0 || !target.is_finite() {
+        return prev;
+    }
+    let k = 1.0 - (-dt / LOCAL_EASE_SECS).exp();
+    (prev + (target - prev) * k).clamp(LOCAL_RANGE.0, LOCAL_RANGE.1)
+}
+
+/// How heavy the rain is at the camera, for the rain about it (the streaks, the drops, the
+/// sound) [design]: `share` against the weather's mean, in [`LOCAL_RANGE`], eased over
+/// [`LOCAL_EASE_SECS`] ([`local_rain`]); 1 exactly with `known` false when there is no data,
+/// Advanced weather is off, the camera is indoors or under water, or nothing falls. Kept by
+/// [`follow_weather`] each frame; inserted as [`LocalRain::NEUTRAL`] (the derived default has a
+/// share of 0: read `known` or take the resource as inserted).
+#[derive(Resource, Default, Clone, Copy, Debug)]
+pub struct LocalRain {
+    pub share: f32,
+    pub known: bool,
+}
+
+impl LocalRain {
+    /// No data: the weather's own rain.
+    pub const NEUTRAL: LocalRain = LocalRain { share: 1.0, known: false };
 }
 
 /// The game's fog share at distance `d` (fog.rs `share`, times the strength) as the shader has it.
@@ -366,10 +574,26 @@ pub fn fog_share(near: f32, far: f32, power: f32, strength: f32, d: f32) -> f32 
     s * strength.clamp(0.0, 1.0)
 }
 
-/// The haze's opacity held to [`MOST`] of the fog share at the ray's end.
+/// The opacity `alpha` held below `cap` (rain_haze.wesl `rain_soft_cap`): itself up to
+/// [`CAP_KNEE`] of the cap, then eased towards it and never past it. A hard clip made every
+/// ray past the cap the same grey, shaft or gap.
+#[cfg(test)]
+pub fn soft_cap(alpha: f32, cap: f32) -> f32 {
+    if cap <= 0.0 {
+        return 0.0;
+    }
+    let knee = CAP_KNEE * cap;
+    if alpha <= knee {
+        return alpha;
+    }
+    let room = cap - knee;
+    knee + room * (1.0 - (-(alpha - knee) / room).exp())
+}
+
+/// The haze's opacity held below [`MOST`] of the fog share at the ray's end.
 #[cfg(test)]
 pub fn capped(alpha: f32, fog_at_end: f32) -> f32 {
-    alpha.min(MOST * fog_at_end)
+    soft_cap(alpha, MOST * fog_at_end)
 }
 
 /// The test aid `NVF_RAIN_HAZE`.
@@ -424,10 +648,12 @@ pub struct RainHaze {
     pub cloud_uv: Vec4,
     /// x: 1 with an image; y: [`CELL_SHARE_WITH_IMAGE`]; z, w: [`COVER_FROM`], [`COVER_TO`].
     pub cloud: Vec4,
-    /// xy: the storm cells' drift; z: the test aid's view (0, 1 cover, 2 only); w unused.
+    /// xy: the rain field's drift ([`Cells::drift`]); z: the test aid's view (0, 1 cover, 2
+    /// only); w: the clouds' heading, x ([`Cells::heading`]).
     pub cells: Vec4,
     /// x: how much of a thunderstorm it is (`WindState::storm`; 0 draws as a shower); yz: the
-    /// wind's carried displacement (`WindState::drift`, within the noise's period); w unused.
+    /// wind's carried displacement (`WindState::drift`, within the noise's period); w: the
+    /// clouds' heading, z.
     pub storm: Vec4,
 }
 
@@ -444,6 +670,7 @@ impl Plugin for RainHazePlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "rain_haze.wesl");
         app.add_plugins((ExtractComponentPlugin::<RainHaze>::default(), UniformComponentPlugin::<RainHaze>::default()))
+            .insert_resource(LocalRain::NEUTRAL)
             .add_systems(PostUpdate, follow_weather.after(bevy::camera::CameraUpdateSystems).after(bevy::transform::TransformSystems::Propagate));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
@@ -464,34 +691,51 @@ impl Plugin for RainHazePlugin {
 
 /// What [`follow_weather`] keeps between frames.
 #[derive(Default)]
-struct Follow {
+pub(crate) struct Follow {
     /// The storm cells' drift (world x, z), within the noise's period.
     drift: DVec2,
     /// The clouds' phase last frame.
     phase: Option<DVec2>,
     /// The camera's height the base stands on without an image, eased.
     ground: Option<f32>,
+    /// The rain at the camera ([`LocalRain::share`]), eased; `None` while it is not known.
+    local: Option<f32>,
     /// What was last logged: the intensity in tenths, the reason it is off.
     told: Option<(i32, &'static str)>,
     aid_told: bool,
 }
 
+/// `next` into the resource only when it differs, so its readers see a change only on one.
+fn put_local(local: &mut ResMut<LocalRain>, next: LocalRain) {
+    if local.share != next.share || local.known != next.known {
+        **local = next;
+    }
+}
+
 /// Each frame: the fall from the sky, the wind's slant, the cover's sources and the camera
-/// into the camera's [`RainHaze`]; a log line when it turns on or off and when the intensity
-/// changes by a tenth.
+/// into the camera's [`RainHaze`], and the rain at the camera into [`LocalRain`]; a log line
+/// when it turns on or off and when the intensity changes by a tenth.
 #[allow(clippy::type_complexity)]
-fn follow_weather(
+pub(crate) fn follow_weather(
     (sky, wind, visibility, submerged): (Option<Res<SkyState>>, Option<Res<crate::wind_field::WindState>>, Option<Res<crate::sun_visibility::SunVisibility>>, Option<Res<crate::underwater::CameraSubmerged>>),
     frame: Option<Res<bevy::diagnostic::FrameCount>>,
     time: Res<Time<Virtual>>,
     mut cams: Query<(&GlobalTransform, &Projection, Option<&DistanceFog>, &mut RainHaze), With<FlyCam>>,
+    mut local: ResMut<LocalRain>,
     mut state: Local<Follow>,
 ) {
+    // Advanced weather off takes the component off the camera: no camera here, no data.
     let (Some(sky), Ok((gt, proj, fog, mut rain))) = (sky, cams.single_mut()) else {
         state.told = None;
+        state.local = None;
+        put_local(&mut local, LocalRain::NEUTRAL);
         return;
     };
-    let Projection::Perspective(p) = proj else { return };
+    let Projection::Perspective(p) = proj else {
+        state.local = None;
+        put_local(&mut local, LocalRain::NEUTRAL);
+        return;
+    };
     if !state.aid_told {
         state.aid_told = true;
         if *AID != Aid::None {
@@ -562,6 +806,20 @@ fn follow_weather(
         _ => 0.0,
     };
     let (uv, has_image) = cloud.map_or((Vec4::ZERO, 0.0), |c| (Vec4::new(c.uv_scale.x, c.uv_scale.y, c.uv_offset.x, c.uv_offset.y), 1.0));
+    let heading = wind.as_deref().map_or(Vec2::X, |w| w.cloud_direction().try_normalize().unwrap_or(Vec2::X));
+    let cells = Cells { drift: state.drift.as_vec2(), carried, heading, storm };
+    // The rain here: the same field the shader draws, at the camera's own source. Not with the
+    // test aid's off either: it hides the haze, not the weather.
+    let raining = !fall.indoors && !under && fall.intensity > 0.0;
+    if raining && wind.is_some() && crate::wind_field::advanced() {
+        let target = local_rain(cam, base, s, &cells, fall.intensity);
+        let share = ease_local_rain(state.local.unwrap_or(1.0), target, time.delta_secs());
+        state.local = Some(share);
+        put_local(&mut local, LocalRain { share, known: true });
+    } else {
+        state.local = None;
+        put_local(&mut local, LocalRain::NEUTRAL);
+    }
     *rain = RainHaze {
         view_x: (rotation * Vec3::X).extend(px),
         view_y: (rotation * Vec3::Y).extend(py),
@@ -577,8 +835,8 @@ fn follow_weather(
         flash: flash.extend(turn),
         cloud_uv: uv,
         cloud: Vec4::new(has_image, CELL_SHARE_WITH_IMAGE, COVER_FROM, COVER_TO),
-        cells: Vec4::new(state.drift.x as f32, state.drift.y as f32, view, 0.0),
-        storm: Vec4::new(storm, carried.x, carried.y, 0.0),
+        cells: Vec4::new(cells.drift.x, cells.drift.y, view, heading.x),
+        storm: Vec4::new(storm, carried.x, carried.y, heading.y),
     };
 }
 
@@ -910,18 +1168,267 @@ mod tests {
         let base = 20_000.0;
         assert_eq!(density(NEAR_START * 0.5, 0.0, base, 1.0, 1.0), 0.0);
         assert_eq!(density(NEAR_FULL, 0.0, base, 1.0, 1.0), 1.0);
-        assert!(density(2_500.0, 0.0, base, 1.0, 1.0) < 1.0);
+        assert!(density((NEAR_START + NEAR_FULL) * 0.5, 0.0, base, 1.0, 1.0) < 1.0);
         assert_eq!(density(10_000.0, base, base, 1.0, 1.0), 0.0, "at the base");
         assert!(density(10_000.0, base - BASE_FADE * 0.5, base, 1.0, 1.0) < 1.0);
         assert_eq!(density(10_000.0, 0.0, base, 1.0, 0.0), FLOOR, "the floor under clear cover");
         assert_eq!(density(10_000.0, 0.0, base, 0.0, 1.0), 0.0, "nothing falls");
-        // The cap: never more than MOST of the fog share at the ray's end.
+        // The ragged base: dense rain reaches higher than thin.
+        let high = base - BASE_FADE * 0.3;
+        assert!(density(10_000.0, high, base, 1.0, 1.0) / rain_rate(1.0, 0.0) > density(10_000.0, high, base, 1.0, 0.1) / rain_rate(0.1, 0.0));
+        // The cap: never more than MOST of the fog share at the ray's end, eased below it.
         let end = fog_share(0.0, 30_000.0, 1.0, 1.0, 15_000.0);
         assert!((end - 0.5).abs() < 1e-6);
-        assert_eq!(capped(0.9, end), MOST * end);
+        let held = capped(0.9, end);
+        assert!(held < MOST * end && held > CAP_KNEE * MOST * end, "{held}");
         assert_eq!(capped(0.1, end), 0.1);
         assert_eq!(capped(0.5, 0.0), 0.0, "no fog, no haze");
         assert!(extinction(1.0e9) < extinction(30_000.0) && extinction(0.0) == DENSE_TAU / FOG_REACH.0);
+    }
+
+    /// The streaks' box fades at its faces, about 600 to 800 units out: the haze comes in across
+    /// that fade, so neither a doubled band nor a ring without rain opens between them.
+    #[test]
+    fn the_haze_takes_over_where_the_streaks_fade() {
+        let half = crate::rain_streaks::BOX_SIDE * 0.5;
+        let fade_from = half * (1.0 - 2.0 * crate::rain_streaks::EDGE_SHARE);
+        assert!(NEAR_START <= half && NEAR_START >= fade_from - 100.0, "{NEAR_START} {fade_from} {half}");
+        assert!(NEAR_FULL > half && NEAR_FULL < 3.0 * half, "full soon past the box");
+        let base = 20_000.0;
+        assert!(density(half, 0.0, base, 1.0, 1.0) > 0.0, "some haze at the box's face");
+        assert!(density(half, 0.0, base, 1.0, 1.0) < 0.5, "but not yet much");
+    }
+
+    /// The cap is never passed, rises with the opacity, leaves thin haze as it is and has no
+    /// step at the knee.
+    #[test]
+    fn the_soft_cap_never_passes_the_cap_and_keeps_order() {
+        for cap in [0.0, 0.05, 0.4, 0.85, MOST_EVER] {
+            let mut last = 0.0;
+            for k in 0..=400 {
+                let a = k as f32 / 400.0;
+                let h = soft_cap(a, cap);
+                assert!(h <= cap + 1e-6, "{a} {cap}: {h}");
+                assert!(h >= last - 1e-6, "{a} {cap}: not monotone");
+                assert!(h <= a + 1e-6, "{a} {cap}: never more than drawn");
+                if a <= CAP_KNEE * cap {
+                    assert_eq!(h, a);
+                }
+                last = h;
+            }
+            let knee = CAP_KNEE * cap;
+            assert!((soft_cap(knee + 1e-4, cap) - knee).abs() < 2e-4, "continuous at the knee");
+        }
+        // A shaft at twice its gap's opacity, both past the knee: still apart.
+        let cap = 0.4;
+        assert!(soft_cap(0.6, cap) - soft_cap(0.3, cap) > 0.03);
+    }
+
+    /// A transect and parallel rays across the field: shafts and the gaps between them differ
+    /// clearly with no image, with a relative image that is flat (a uniform overcast is clear in
+    /// it), and even with a flat dense image.
+    #[test]
+    fn shafts_and_gaps_survive_a_flat_cover() {
+        let cells = Cells::default();
+        let rate = |image: Option<f32>, p: Vec2| rain_rate(coverage(image, cells.field(p, 0.0)), 0.0);
+        for (image, point, ray) in [(None, 3.0, 2.0), (Some(0.0), 3.0, 2.0), (Some(1.0), 2.0, 1.5)] {
+            let along: Vec<f32> = (0..400).map(|k| rate(image, Vec2::new(k as f32 * 700.0 - 40_000.0, 1234.0))).collect();
+            let (lo, hi) = along.iter().fold((f32::MAX, 0.0_f32), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+            assert!(hi / lo > point, "{image:?}: a shaft {hi}, a gap {lo}");
+            let taus: Vec<f32> = (0..64)
+                .map(|k| {
+                    let z = k as f32 * 4096.0 + 77.0;
+                    (0..40).map(|n| rate(image, Vec2::new(NEAR_FULL + n as f32 * 500.0 + k as f32 * 977.0, z))).sum::<f32>()
+                })
+                .collect();
+            let (lo, hi) = taus.iter().fold((f32::MAX, 0.0_f32), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+            assert!(hi / lo > ray, "{image:?}: rays from {lo} to {hi}");
+        }
+    }
+
+    /// The field moves only as its displacements do: a small step moves it little, and the
+    /// wrap of either displacement at the noise's period changes nothing.
+    #[test]
+    fn the_rain_field_is_continuous_in_time_and_across_the_wrap() {
+        let period = NOISE_PERIOD as f32;
+        for storm in [0.0, 1.0] {
+            let cells = Cells { drift: Vec2::new(1_000.0, 250_000.0), carried: Vec2::new(30_000.0, 7.0), heading: Vec2::new(0.6, -0.8), storm };
+            for k in 0..1_500 {
+                let p = Vec2::new(k as f32 * 131.7 - 90_000.0, 60_000.0 - k as f32 * 77.3);
+                let here = cells.field(p, 1.0);
+                assert!((0.0..=1.0).contains(&here));
+                for step in [Vec2::new(4.0, 0.0), Vec2::new(0.0, -4.0), Vec2::new(2.8, 2.8)] {
+                    let moved = Cells { drift: cells.drift + step, carried: cells.carried + step, ..cells };
+                    assert!((moved.field(p, 1.0) - here).abs() < 0.05, "{p} {step}");
+                }
+            }
+            // Across the wrap: a drift just under the period against the same drift less it.
+            for k in 0..300 {
+                let p = Vec2::new(k as f32 * 531.7 - 50_000.0, k as f32 * 377.3 + 1_000.0);
+                let under = Cells { drift: Vec2::new(period - 1.5, 3.0), carried: Vec2::new(period - 0.5, period - 2.0), ..cells };
+                let over = Cells { drift: Vec2::new(-1.5, 3.0), carried: Vec2::new(-0.5, -2.0), ..cells };
+                assert!((under.field(p, 1.0) - over.field(p, 1.0)).abs() < 2e-3, "{p}");
+            }
+        }
+        // The drift as advance_cells keeps it: across the wrap, a frame's step is small.
+        let speed = 600.0;
+        let before = DVec2::new(NOISE_PERIOD - 2.0, 10.0);
+        let after = advance_cells(before, Some(DVec2::ZERO), DVec2::new(4.0 / speed, 0.0), speed);
+        assert!(after.x < 10.0, "wrapped: {after}");
+        let (a, b) = (Cells { drift: before.as_vec2(), ..Cells::default() }, Cells { drift: after.as_vec2(), ..Cells::default() });
+        for k in 0..200 {
+            let p = Vec2::new(k as f32 * 911.0, k as f32 * -613.0);
+            assert!((a.field(p, 1.0) - b.field(p, 1.0)).abs() < 0.05, "{p}");
+        }
+    }
+
+    /// The rain here stays within its range, averages about the weather's own, and is exactly
+    /// the weather's when nothing falls; it eases without overshoot, the same for one long step
+    /// as for many short ones.
+    #[test]
+    fn the_local_rain_keeps_its_bounds_and_is_neutral_without_rain() {
+        assert_eq!(LocalRain::NEUTRAL.share, 1.0);
+        assert!(!LocalRain::NEUTRAL.known);
+        let base = 20_000.0;
+        let s = slant(Vec2::new(400.0, -200.0), RAIN_FALL_SPEED);
+        for storm in [0.0, 0.3, 1.0] {
+            let cells = Cells { drift: Vec2::new(5_000.0, 77_000.0), carried: Vec2::new(123.0, 456.0), heading: Vec2::new(0.0, 1.0), storm };
+            let mut sum = 0.0;
+            let n = 50 * 50;
+            for k in 0..n {
+                let cam = Vec3::new((k % 50) as f32 * 3_001.7 - 90_000.0, 1_000.0, (k / 50) as f32 * 2_977.3 + 4_000.0);
+                let share = local_rain(cam, base, s, &cells, 1.0);
+                assert!((LOCAL_RANGE.0..=LOCAL_RANGE.1).contains(&share), "{cam} {storm}: {share}");
+                sum += share;
+            }
+            let mean = sum / n as f32;
+            assert!((mean - 1.0).abs() < 0.1, "{storm}: the mean share {mean}");
+            let cam = Vec3::new(10.0, 0.0, -20.0);
+            assert_eq!(local_rain(cam, base, s, &cells, 0.0), 1.0, "nothing falls");
+            assert_eq!(local_rain(cam, base, s, &cells, f32::NAN), 1.0);
+            assert_eq!(local_rain(Vec3::NAN, base, s, &cells, 1.0), 1.0);
+        }
+        // Easing: towards the target, never past it, held while paused.
+        let mut v = 1.0;
+        for _ in 0..600 {
+            let next = ease_local_rain(v, LOCAL_RANGE.1, 1.0 / 60.0);
+            assert!(next >= v && next <= LOCAL_RANGE.1);
+            v = next;
+        }
+        assert!(v > 1.5, "most of the way after ten seconds: {v}");
+        assert_eq!(ease_local_rain(0.8, 1.2, 0.0), 0.8, "paused");
+        assert_eq!(ease_local_rain(0.8, f32::NAN, 0.1), 0.8);
+        let mut short = 0.7;
+        for _ in 0..30 {
+            short = ease_local_rain(short, 1.2, 0.1);
+        }
+        assert!((short - ease_local_rain(0.7, 1.2, 3.0)).abs() < 1e-4, "frame-rate independent");
+    }
+
+    /// The rain here is the field the shader draws, read where the camera's drops left the
+    /// cloud: heavier where the field is denser, and a shaft seen upwind now is what the camera
+    /// gets once the clouds have carried it over.
+    #[test]
+    fn the_local_rain_agrees_with_the_field_the_shader_draws() {
+        let base = 18_000.0;
+        let s = slant(Vec2::new(-500.0, 300.0), RAIN_FALL_SPEED);
+        let cells = Cells { drift: Vec2::new(40_000.0, 9_000.0), carried: Vec2::ZERO, heading: Vec2::new(1.0, 0.0), storm: 0.0 };
+        // The camera's own source, as the shader's steps take theirs.
+        let cam = Vec3::new(1_234.0, 2_000.0, -5_678.0);
+        let src = source(cam, base, s);
+        assert_eq!(local_rain(cam, base, s, &cells, 1.0), local_rain(Vec3::new(src.x, base, src.y), base, Vec2::ZERO, &cells, 1.0));
+        // Ordered as the field is.
+        let mut places: Vec<(f32, f32)> = (0..400)
+            .map(|k| {
+                let cam = Vec3::new(k as f32 * 997.0 - 200_000.0, 500.0, k as f32 * 433.0);
+                (cells.field(source(cam, base, s), 1.0), local_rain(cam, base, s, &cells, 1.0))
+            })
+            .collect();
+        places.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(places.windows(2).all(|w| w[1].1 >= w[0].1 - 1e-5), "heavier where the field is denser");
+        assert!(places.last().expect("places").1 > places[0].1 + 0.4, "a shaft against a gap");
+        // A shaft upwind now arrives: the clouds carry the field by `d` and the camera reads what
+        // lay `d` upwind of it before.
+        let d = Vec2::new(9_000.0, 0.0);
+        let later = Cells { drift: cells.drift + d, ..cells };
+        for k in 0..100 {
+            let cam = Vec3::new(k as f32 * 2_311.0 - 100_000.0, 800.0, k as f32 * -1_009.0);
+            let upwind = cam - Vec3::new(d.x, 0.0, d.y);
+            assert!((local_rain(cam, base, s, &later, 1.0) - local_rain(upwind, base, s, &cells, 1.0)).abs() < 2e-3, "{cam}");
+        }
+    }
+
+    /// rain_haze.wesl's rain field (its `cells:` part, compiled alone beside wind_field.wesl) run
+    /// on this machine's GPU against [`Cells::field`], at fixed places, storms and streak shares.
+    /// Passes with a note where there is no adapter (CI).
+    #[test]
+    fn the_gpu_has_the_same_rain_field() {
+        use bevy::tasks::block_on;
+        use wgpu::util::DeviceExt;
+        let wesl = include_str!("rain_haze.wesl").replace("\r\n", "\n");
+        let from = wesl.find("// cells: begin").expect("the field's start");
+        let to = wesl.find("// cells: end").expect("the field's end");
+        let part = &wesl[from..to];
+        let code = part.lines().filter(|l| !l.trim_start().starts_with("//"));
+        assert!(code.clone().all(|l| !l.contains("rain.") && !l.contains("@group")), "the field reads no uniform and no binding");
+        assert!(code.clone().any(|l| l.contains("fn rain_cell_field(")), "the field is in the part");
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: the shader is not compared");
+            return;
+        };
+        let Ok((device, queue)) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() })) else {
+            eprintln!("no GPU device: the shader is not compared");
+            return;
+        };
+        let cells = Cells { drift: Vec2::new(250_000.0, 12.5), carried: Vec2::new(31_000.0, 200_000.0), heading: Vec2::new(0.6, -0.8), storm: 0.0 };
+        // Places (x, z), storm, streak share; on both sides of the origin and the period.
+        let places: Vec<[f32; 4]> = (0..256)
+            .map(|k| {
+                let k = k as f32;
+                [k * 1511.0 - 190_000.0, 130_000.0 - k * 977.0, (k % 5.0) / 4.0, (k % 3.0) / 2.0]
+            })
+            .collect();
+        let source = format!(
+            "{}\n{}\n@group(0) @binding(0) var<storage, read> places: array<vec4<f32>>;\n@group(0) @binding(1) var<storage, read_write> fields: array<f32>;\n@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3<u32>) {{\n    let p = places[id.x];\n    fields[id.x] = rain_cell_field(p.xy, vec2<f32>({:?}, {:?}), vec2<f32>({:?}, {:?}), vec2<f32>({:?}, {:?}), p.z, p.w);\n}}\n",
+            include_str!("wind_field.wesl"),
+            part,
+            cells.drift.x,
+            cells.drift.y,
+            cells.carried.x,
+            cells.carried.y,
+            cells.heading.x,
+            cells.heading.y
+        );
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(source.into()) });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
+        let bytes: Vec<u8> = places.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+        let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &bytes, usage: wgpu::BufferUsages::STORAGE });
+        let size = (places.len() * 4) as u64;
+        let output = device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+        let read = device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: input.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: output.as_entire_binding() }],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(places.len() as u32, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&output, 0, &read, 0, size);
+        queue.submit([encoder.finish()]);
+        read.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("mapped"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("the work finishes");
+        let data = read.slice(..).get_mapped_range().expect("mapped");
+        for (p, g) in places.iter().zip(data.as_chunks::<4>().0) {
+            let gpu = f32::from_le_bytes(*g);
+            let cpu = Cells { storm: p[2], ..cells }.field(Vec2::new(p[0], p[1]), p[3]);
+            assert!((gpu - cpu).abs() < 2e-3, "{p:?}: the GPU has {gpu}, the CPU {cpu}");
+        }
     }
 
     /// Drawn after the sky and the terrain's layers, before every other blended draw, and in the
@@ -960,9 +1467,11 @@ mod tests {
         assert!(source.contains(&format!("const STEPS: u32 = {STEPS}u;")));
         assert!(source.contains(&format!("const CELL_LARGE: f32 = {CELL_LARGE:.1};")));
         assert!(source.contains(&format!("const CELL_SMALL: f32 = {CELL_SMALL:.1};")));
+        assert!(source.contains(&format!("const CELL_FINE: f32 = {CELL_FINE:.1};")));
         assert!(include_str!("wind_field.wesl").contains(&format!("const NVF_WIND_PERIOD: f32 = {NOISE_PERIOD:.1};")));
-        assert_eq!(NOISE_PERIOD % f64::from(CELL_LARGE), 0.0);
-        assert_eq!(NOISE_PERIOD % f64::from(CELL_SMALL), 0.0);
+        for spacing in [CELL_LARGE, CELL_SMALL, CELL_FINE] {
+            assert_eq!(NOISE_PERIOD % f64::from(spacing), 0.0, "{spacing}");
+        }
         assert!(source.contains("@group(0) @binding(0) var<uniform> rain: Rain;"));
         assert!(source.contains("@if(MULTISAMPLED) @group(0) @binding(1) var depth: texture_depth_multisampled_2d;"));
         assert!(source.contains("@if(!MULTISAMPLED) @group(0) @binding(1) var depth: texture_depth_2d;"));
@@ -982,6 +1491,19 @@ mod tests {
             ("STORM_SWEEP", STORM_SWEEP),
             ("STORM_REACH", STORM_REACH),
             ("STORM_VEIL", STORM_VEIL),
+            ("CELL_FROM", CELL_FROM),
+            ("CELL_TO", CELL_TO),
+            ("FRONT_LEAD", FRONT_LEAD),
+            ("TRAIL", TRAIL),
+            ("CURTAIN_FROM", CURTAIN_FROM),
+            ("CURTAIN_TO", CURTAIN_TO),
+            ("CURTAIN_DEPTH", CURTAIN_DEPTH),
+            ("STREAK_DEPTH", STREAK_DEPTH),
+            ("FINE_NEAR", FINE_NEAR),
+            ("FINE_FAR", FINE_FAR),
+            ("RAGGED", RAGGED),
+            ("IMAGE_CELLS", IMAGE_CELLS),
+            ("CAP_KNEE", CAP_KNEE),
         ] {
             assert!(source.contains(&format!("const {name}: f32 = {value:?};")), "{name}");
         }

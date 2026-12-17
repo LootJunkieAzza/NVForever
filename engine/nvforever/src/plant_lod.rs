@@ -290,9 +290,16 @@ mod tests {
             let line = wesl.lines().find(|l| l.starts_with(&format!("const {name}: f32 = "))).unwrap_or_else(|| panic!("no {name}"));
             line.rsplit(' ').next().unwrap().trim_end_matches(';').parse().unwrap()
         };
-        // The culling box has room for the most the shader moves a vertex: the lean (under
-        // LEAN) and the flutter (FLUTTER x 1.5 x its direction's length, under 1.2).
-        let most = constant("LEAN") + constant("FLUTTER") * 1.5 * 1.2;
-        assert!(most < nvf_assets::model::plant::BOUND_PAD, "{most}");
+        // The culling box has room for the most the shader moves a vertex at a push of 1 in a
+        // gust's crest: the lean with the tree's sway, and the leaves' swing.
+        use nvf_assets::model::plant::{BOUND_PAD, LEAF_PAD};
+        let most = constant("LEAN") * Vec2::new(1.0 + constant("SWAY_ALONG"), constant("SWAY_ACROSS")).length();
+        assert!(most < BOUND_PAD, "{most}");
+        let (nod, ripple) = (constant("NOD"), constant("RIPPLE"));
+        let swing = Vec3::new(1.5 * (nod + ripple) + constant("STREAM"), 1.5 * 0.6 * (nod + ripple), 1.5 * ripple).length();
+        assert!(swing < LEAF_PAD, "{swing}");
+        // Wood never takes a phase from its own place: only the leaves' swing reads `points`.
+        let wood = &wesl[wesl.find("fn plant_offset").unwrap()..wesl.find("fn swing").unwrap()];
+        assert!(wood.contains("nvf_tree_sway(place, ") && !wood.contains("points"), "one sway for the whole tree");
     }
 }
