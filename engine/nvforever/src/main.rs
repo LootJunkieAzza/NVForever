@@ -187,6 +187,7 @@ mod game_digest;
 mod graphics;
 mod grass;
 mod grass_fire_fx;
+mod grass_lod;
 mod head_look;
 mod rigid_head_probe;
 mod idles;

@@ -187,6 +187,11 @@ region of the 1280 × 720 frames): its brightest tenth, which is grass in the li
   brighter than the game's by the same amount there ((75, 64, 40) against (64, 57, 38)),
   so that difference is the scene's morning light, not the grass. Grass takes the sun's
   shadows and casts none [chosen].
+- **By distance** [chosen; docs/design/weather-wind.md §3]: beyond 3,500 units plants sink
+  away one by one, dense ones before those standing alone, down to 40 % of them at the
+  grass distance; shapes of 64 triangles and more are drawn with fewer where the
+  difference is under a pixel. What the original does is not known beyond its fade at
+  the grass distance. `NVF_GRASS_LOD=0` draws every plant whole.
 - **Colours**: texture × vertex colour × the plant's shade. The vertex colours and the
   shade are taken as display-space factors and converted for the renderer's linear
   lighting [hypothesis, as for the landscape's vertex colours and the trees' dimming].

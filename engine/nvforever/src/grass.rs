@@ -24,6 +24,16 @@
 //!   once at the start and logged), for a shape of more than 65,535 vertices (that shape
 //!   only), and under the test aid `NVF_GRASS_MERGED=1` (the whole run: to compare the two).
 //!
+//! **By distance** (instanced only; docs/design/weather-wind.md §3, grass_lod.rs). Two things
+//! get cheaper apart from each other, and neither changes where grass ends:
+//! - *detail*: a shape of many triangles has reduced index lists over its own vertices, and a
+//!   chunk takes the coarsest whose error is under a pixel ([`cull`]);
+//! - *density*: beyond [`THIN_START`] plants sink away by rank (`fnv_world::grass::Plant::rank`,
+//!   dense ones first), down to [`THIN_LEAST`] of them. A chunk's records are sorted by rank, so
+//!   once its last plants are gone it is drawn with a smaller bucket mesh.
+//!
+//! `NVF_GRASS_LOD=0` draws every plant whole.
+//!
 //! Grass fires (`nvf_play::grass_fire`, docs/design/grass-fire.md): the patches each
 //! cell's plants stand on are the fires' fuel ([`GrassCtx::spawn`]), and every grass
 //! material reads the fires' burn map ([`GrassBurn`]), which blackens and then sinks the
@@ -57,7 +67,9 @@ use nvf_assets::model::ModelCtx;
 use nvf_play::grass_fire::GrassFires;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+use crate::grass_lod::{bucket_at, keep_share, level_for, levels, Level};
 
 pub type GrassMaterial = ExtendedMaterial<StandardMaterial, GrassSway>;
 pub type GrassInstancedMaterial = ExtendedMaterial<StandardMaterial, GrassInstanced>;
@@ -74,6 +86,33 @@ const WIND_MAGNITUDE: (f32, f32) = (5.0, 125.0);
 /// [design: powers of two, so a block wastes at most half its records and a shape needs
 /// five index meshes].
 const BUCKETS: [usize; 5] = [16, 32, 64, 128, 256];
+
+/// Where plants start to go by rank, the farthest they go on going, and the share that stays
+/// [design: at the default grass distance about half the plants in range stand beyond the
+/// start's middle, each a few pixels high]. The start is at most half the grass distance.
+const THIN_START: f32 = 3500.0;
+const THIN_END: f32 = 9000.0;
+const THIN_LEAST: f32 = 0.4;
+/// The focal length (1 / tan of half the vertical angle) plants thin at as given above: the
+/// game's 75 degrees across on a 16:9 screen. A longer one thins from farther out.
+const THIN_FOCAL: f32 = 2.316;
+
+/// Whether grass gets cheaper with distance (test aid `NVF_GRASS_LOD=0`: every plant whole).
+fn lod_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("NVF_GRASS_LOD").map_or(true, |v| v.trim() != "0"))
+}
+
+/// [`GrassParams::thin`] for the grass distance `fade_start`.
+fn thinning(fade_start: f32, on: bool) -> Vec4 {
+    let start = THIN_START.min(fade_start * 0.5).max(0.0);
+    Vec4::new(start, THIN_END.min(fade_start).max(start + 1.0), THIN_LEAST, if on { 1.0 } else { 0.0 })
+}
+
+/// The zoom of a view of focal length `focal` ([`keep_share`]); a wide view does not thin sooner.
+fn thin_zoom(focal: f32) -> f32 {
+    (focal / THIN_FOCAL).max(1.0)
+}
 
 /// The floats of one record (a plant's, or a model vertex's): three `vec4<f32>`.
 const RECORD_FLOATS: usize = 12;
@@ -130,6 +169,9 @@ pub struct GrassParams {
     pub field: Vec4,
     pub previous_drift: Vec4,
     pub previous_field: Vec4,
+    /// How plants thin out with distance ([`thinning`]): x: where it starts; y: where it ends;
+    /// z: the share that stays; w: 1 on, 0 off.
+    pub thin: Vec4,
 }
 
 /// The extension part of [`GrassMaterial`]: the vertex shader of the main pass and the
@@ -405,6 +447,40 @@ struct GrassShape {
     colors: Vec<[f32; 4]>,
     indices: Vec<u32>,
     draw: ShapeDraw,
+    /// The reduced versions ([`GrassShape::reduced`]), made on first use.
+    reduced: OnceLock<Reduced>,
+}
+
+/// A shape's reduced versions and their errors (model units).
+#[derive(Default)]
+struct Reduced {
+    levels: Vec<Level>,
+    errors: Vec<f32>,
+}
+
+impl GrassShape {
+    /// The reduced versions, made on first use: by the read thread that grows the first cell
+    /// with the shape ([`GrassSeed::grow`]).
+    fn reduced(&self) -> &Reduced {
+        self.reduced.get_or_init(|| {
+            let t0 = std::time::Instant::now();
+            let levels = levels(&self.positions, &self.uvs, &self.colors, &self.indices);
+            if !levels.is_empty() {
+                let each: Vec<String> = levels.iter().map(|l| format!("{} ({:.2} units)", l.indices.len() / 3, l.error)).collect();
+                info!("grass: a shape of {} triangles reduced to {} in {:.1} ms", self.indices.len() / 3, each.join(", "), t0.elapsed().as_secs_f64() * 1000.0);
+            }
+            let errors = levels.iter().map(|l| l.error).collect();
+            Reduced { levels, errors }
+        })
+    }
+
+    /// Triangles of version `level` (0: the shape itself).
+    fn triangles(&self, level: usize) -> usize {
+        match level.checked_sub(1).and_then(|k| self.reduced.get()?.levels.get(k)) {
+            Some(l) => l.indices.len() / 3,
+            None => self.indices.len() / 3,
+        }
+    }
 }
 
 /// A shape's reach across and its lowest and highest z ([`GrassShape`]).
@@ -473,25 +549,37 @@ impl RecordPool {
 struct ShapeGpu {
     instances: Handle<ShaderBuffer>,
     pool: RecordPool,
-    buckets: [Option<Handle<Mesh>>; BUCKETS.len()],
+    /// By version (0: the shape itself), then bucket.
+    buckets: Vec<[Option<Handle<Mesh>>; BUCKETS.len()]>,
     /// Bytes of the bucket meshes made and of the model's vertex records.
     mesh_bytes: usize,
 }
 
 impl ShapeGpu {
     fn new(instances: Handle<ShaderBuffer>, vertices: usize) -> Self {
-        Self { instances, pool: RecordPool::default(), buckets: Default::default(), mesh_bytes: vertices * RECORD_BYTES }
+        Self { instances, pool: RecordPool::default(), buckets: Vec::new(), mesh_bytes: vertices * RECORD_BYTES }
     }
 
-    /// The shape's index mesh for bucket `bucket`, made on first use.
-    fn bucket(&mut self, bucket: usize, shape: &GrassShape, meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
-        if let Some(h) = &self.buckets[bucket] {
+    /// The shape's index mesh for version `level` and bucket `bucket`, made on first use.
+    fn bucket(&mut self, level: usize, bucket: usize, shape: &GrassShape, meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
+        if self.buckets.len() <= level {
+            self.buckets.resize(level + 1, Default::default());
+        }
+        if let Some(h) = &self.buckets[level][bucket] {
             return h.clone();
         }
         let plants = BUCKETS[bucket];
-        let h = meshes.add(bucket_mesh(shape.positions.len(), &shape.indices, plants));
-        self.mesh_bytes += plants * (shape.positions.len() + shape.indices.len()) * 4;
-        self.buckets[bucket] = Some(h.clone());
+        let reduced = level.checked_sub(1).and_then(|k| shape.reduced.get()?.levels.get(k));
+        let (mesh, size) = match reduced {
+            Some(l) => (bucket_mesh(&l.vertices, &l.indices, plants), l.vertices.len() + l.indices.len()),
+            None => {
+                let all: Vec<u32> = (0..shape.positions.len() as u32).collect();
+                (bucket_mesh(&all, &shape.indices, plants), all.len() + shape.indices.len())
+            }
+        };
+        let h = meshes.add(mesh);
+        self.mesh_bytes += plants * size * 4;
+        self.buckets[level][bucket] = Some(h.clone());
         h
     }
 }
@@ -510,6 +598,9 @@ pub struct GrassCache {
     /// Plants in the loaded cells, and those of them near enough to be drawn.
     pub plants: usize,
     pub plants_in_range: usize,
+    /// Of the instanced plants in range: those drawn, and the triangles drawn against what
+    /// they would be with every plant whole ([`cull`]).
+    drawn: Drawn,
     /// Plants generated since the start, and the time spent placing them and building
     /// their meshes (part of the cells' loading time).
     pub plants_generated: usize,
@@ -530,19 +621,45 @@ impl GrassCache {
             let meshes: usize = self.instanced.values().map(|g| g.mesh_bytes).sum();
             let mb = |b: usize| b as f64 / (1024.0 * 1024.0);
             s += &format!(", instanced: {held} plants in records, {:.1} MB instance buffers, {:.1} MB bucket meshes and model vertices", mb(records), mb(meshes));
+            let d = self.drawn;
+            s += &format!("; by distance: {} plants and {:.2} of {:.2} million triangles drawn in range", d.plants, d.triangles as f64 / 1e6, d.whole as f64 / 1e6);
         }
         s
     }
 }
 
+/// What the instanced chunks in range draw ([`GrassCache::describe`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Drawn {
+    plants: usize,
+    triangles: usize,
+    whole: usize,
+}
+
 /// The block of instance records an instanced chunk draws ([`RecordPool`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Block {
     kind: usize,
     shape: usize,
     offset: u32,
     bucket: usize,
     plants: u32,
+    /// Per bucket, the rank of the first plant it leaves out (infinite: none), the records
+    /// being sorted by rank.
+    past: [f32; BUCKETS.len()],
+    /// The largest plant's scale.
+    scale: f32,
+    /// The version and bucket of the mesh it is drawn with now.
+    level: usize,
+    drawn: usize,
+}
+
+impl Block {
+    fn new(kind: usize, shape: usize, offset: u32, bucket: usize, records: &[Record]) -> Self {
+        let past = BUCKETS.map(|b| records.get(b).map_or(f32::INFINITY, record_rank));
+        let scale = records.iter().fold(0.0f32, |m, r| m.max(r[7].abs()).max(r[10].abs()));
+        Self { kind, shape, offset, bucket, plants: records.len() as u32, past, scale, level: 0, drawn: bucket }
+    }
 }
 
 /// A grass mesh: the plants of one type in one quadrant of a cell (on the instanced path, up
@@ -669,6 +786,7 @@ fn retune(p: &mut GrassParams, wind: GrassWind, fade: Vec2, frame: u32) {
     p.field = wind.field;
     p.motion.y = fade.x;
     p.motion.z = fade.y;
+    p.thin = thinning(fade.x, lod_on());
 }
 
 /// Give every grass material the shared wind (wind_field.rs), as the trees get it (tree.rs `wind`),
@@ -791,25 +909,52 @@ fn grow_owed(
 
 /// Hide the grass meshes that lie wholly beyond the grass distance (the shader has
 /// lowered all their plants into the ground), or all of them while grass is switched
-/// off, and count the plants.
+/// off, and count the plants. Instanced chunks in range take the mesh for their distance: the
+/// coarsest version whose error is under a pixel, and the smallest bucket that leaves out only
+/// plants the shader has sunk away (both judged at the chunk's nearest point).
 fn cull(
     config: Res<GrassConfig>,
     mut cache: ResMut<GrassCache>,
-    camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
-    mut chunks: Query<(&GrassChunk, &mut Visibility)>,
+    camera: Query<(&GlobalTransform, Option<&Projection>, Option<&Camera>), crate::fly::WorldCamera>,
+    mut chunks: Query<(&mut GrassChunk, &mut Visibility, &mut Mesh3d)>,
+    mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    let Ok(cam) = camera.single() else { return };
+    let Ok((cam, projection, view)) = camera.single() else { return };
     let eye = bevy_to_game(cam.translation());
     let reach = config.fade_start + config.fade_range;
-    let (mut plants, mut near) = (0, 0);
-    for (c, mut v) in &mut chunks {
-        let show = config.enabled && eye.distance(c.centre) - c.radius <= reach;
-        plants += c.plants as usize;
-        near += if show { c.plants as usize } else { 0 };
-        v.set_if_neq(if show { Visibility::Inherited } else { Visibility::Hidden });
+    let focal = projection.map_or(THIN_FOCAL, |p| p.get_clip_from_view().y_axis.y);
+    let pixels = focal * view.and_then(Camera::physical_target_size).map_or(1080.0, |s| s.y as f32) / 2.0;
+    // A little more zoom than the shader's: the view may still widen this frame.
+    let (thin, zoom) = (thinning(config.fade_start, lod_on()), thin_zoom(focal) * 1.02);
+    let (mut plants, mut near, mut drawn) = (0, 0, Drawn::default());
+    {
+        let GrassCache { models, instanced, .. } = cache.bypass_change_detection();
+        for (mut c, mut v, mut mesh) in &mut chunks {
+            let from = (eye.distance(c.centre) - c.radius).max(0.0);
+            let show = config.enabled && from <= reach;
+            plants += c.plants as usize;
+            near += if show { c.plants as usize } else { 0 };
+            v.set_if_neq(if show { Visibility::Inherited } else { Visibility::Hidden });
+            let Some(b) = c.block.filter(|_| show) else { continue };
+            let Some(shape) = models.get(&b.kind).and_then(|m| m.as_ref()?.shapes.get(b.shape)) else { continue };
+            let (mut level, mut bucket) = (0, b.bucket);
+            if thin.w > 0.0 {
+                bucket = bucket_at(&b.past, keep_share(from, zoom, thin.x, thin.y, thin.z), b.bucket);
+                level = shape.reduced.get().map_or(0, |r| level_for(&r.errors, from, pixels * b.scale, b.level));
+            }
+            let n = (b.plants as usize).min(BUCKETS[bucket]);
+            drawn.plants += n;
+            drawn.triangles += n * shape.triangles(level);
+            drawn.whole += b.plants as usize * shape.triangles(0);
+            if (level, bucket) != (b.level, b.drawn) {
+                let Some(gpu) = instanced.get_mut(&(b.kind, b.shape)) else { continue };
+                mesh.0 = gpu.bucket(level, bucket, shape, &mut meshes);
+                c.block = Some(Block { level, drawn: bucket, ..b });
+            }
+        }
     }
-    if (cache.plants, cache.plants_in_range) != (plants, near) {
-        (cache.plants, cache.plants_in_range) = (plants, near);
+    if (cache.plants, cache.plants_in_range, cache.drawn) != (plants, near, drawn) {
+        (cache.plants, cache.plants_in_range, cache.drawn) = (plants, near, drawn);
     }
 }
 
@@ -848,6 +993,7 @@ impl GrassCtx<'_> {
             wind: Vec4::ZERO,
             motion: Vec4::new(wave_speed(g.wave_period), self.config.fade_start, self.config.fade_range.max(1.0), 0.0),
             light: Vec4::new(self.config.light.0, self.config.light.1, 0.0, 0.0),
+            thin: thinning(self.config.fade_start, lod_on()),
             ..default()
         };
         let name = g.edid.clone().unwrap_or_else(|| format!("{:08X}", g.form_id));
@@ -934,9 +1080,9 @@ impl GrassCtx<'_> {
                     let ShapeDraw::Instanced(inst) = &s.draw else { continue };
                     let Some(bucket) = bucket_for(records.len()) else { continue };
                     let gpu = self.cache.instanced.entry((kind, shape)).or_insert_with(|| ShapeGpu::new(inst.instances.clone(), s.positions.len()));
-                    let mesh = gpu.bucket(bucket, s, &mut models.meshes);
+                    let mesh = gpu.bucket(0, bucket, s, &mut models.meshes);
                     let offset = gpu.pool.allocate(bucket, &records);
-                    chunk.block = Some(Block { kind, shape, offset, bucket, plants: records.len() as u32 });
+                    chunk.block = Some(Block::new(kind, shape, offset, bucket, &records));
                     commands
                         .spawn((
                             Mesh3d(mesh),
@@ -1072,9 +1218,15 @@ impl GrassSeed {
                         grown.chunks.push(GrownChunk::Merged { mesh: Box::new(mesh), material: material.clone(), chunk });
                     }
                     ShapeDraw::Instanced(_) => {
+                        if lod_on() {
+                            shape.reduced();
+                        }
                         let sways = shape.colors.iter().fold(0.0f32, |m, c| m.max(c[3]));
                         for (range, _) in split(group.len()) {
-                            let part = &group[range];
+                            // By rank within the chunk, so its first plants are those that
+                            // stay longest; the split keeps the chunk's place on the ground.
+                            let mut part = group[range].to_vec();
+                            part.sort_by(|a, b| a.rank.total_cmp(&b.rank));
                             let records = part.iter().map(|p| plant_record(p, fit_to_slope)).collect();
                             let (lo, hi) = part.iter().map(|p| plant_bounds(shape, p, fit_to_slope)).fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)));
                             // Room for the wind: a chunk at the edge of the view is not
@@ -1124,8 +1276,8 @@ fn split(n: usize) -> impl Iterator<Item = (Range<usize>, usize)> {
 
 /// A plant's instance record (grass.wesl `GrassRecord`, the instanced vertex shader):
 /// (spot in cell space xyz, [`shade_colour`] of its shade), (the ground's unit normal xyz,
-/// scale across), (cos yaw, sin yaw, scale up, 1 where it leans with the slope else 0).
-/// Scales of 0 both mean "no plant" (the unused end of a block).
+/// scale across), (cos yaw, sin yaw, scale up, its rank 0-1, plus 2 where it leans with the
+/// slope). Scales of 0 both mean "no plant" (the unused end of a block).
 fn plant_record(p: &Plant, fit_to_slope: bool) -> Record {
     let n = Vec3::from_array(p.normal).normalize_or(Vec3::Z);
     let (sin, cos) = p.yaw.sin_cos();
@@ -1141,8 +1293,13 @@ fn plant_record(p: &Plant, fit_to_slope: bool) -> Record {
         cos,
         sin,
         p.scale[1],
-        if fit_to_slope { 1.0 } else { 0.0 },
+        p.rank.clamp(0.0, 1.0) + if fit_to_slope { 2.0 } else { 0.0 },
     ]
+}
+
+/// The rank a plant's record holds ([`plant_record`]).
+fn record_rank(r: &Record) -> f32 {
+    if r[11] >= 2.0 { r[11] - 2.0 } else { r[11] }
 }
 
 /// A plant's bounds in cell space on the instanced path, without transforming the model's
@@ -1184,13 +1341,16 @@ fn records_buffer(records: &[Record], label: &'static str) -> ShaderBuffer {
     b
 }
 
-/// The index mesh of a shape for a bucket of `plants`: for each plant of the block and each
-/// model vertex the attribute `(plant << 16) | vertex` ([`ATTRIBUTE_GRASS_VERTEX`]), and the
+/// The index mesh of a shape (the model vertices `vertices`, ascending, and the triangles
+/// `indices` over them) for a bucket of `plants`: for each plant of the block and each of those
+/// vertices the attribute `(plant << 16) | vertex` ([`ATTRIBUTE_GRASS_VERTEX`]), and the
 /// shape's triangles once a plant. Nothing else: grass.wesl reads the rest from the records.
-fn bucket_mesh(vertices: usize, indices: &[u32], plants: usize) -> Mesh {
-    let v = vertices as u32;
-    let packed: Vec<u32> = (0..plants as u32).flat_map(|o| (0..v).map(move |i| (o << 16) | i)).collect();
-    let idx: Vec<u32> = (0..plants as u32).flat_map(|o| indices.iter().map(move |i| o * v + i)).collect();
+fn bucket_mesh(vertices: &[u32], indices: &[u32], plants: usize) -> Mesh {
+    let v = vertices.len() as u32;
+    let packed: Vec<u32> = (0..plants as u32).flat_map(|o| vertices.iter().map(move |i| (o << 16) | i)).collect();
+    // Each index as a place in `vertices`.
+    let places: Vec<u32> = indices.iter().filter_map(|i| vertices.binary_search(i).ok()).map(|p| p as u32).collect();
+    let idx: Vec<u32> = (0..plants as u32).flat_map(|o| places.iter().map(move |i| o * v + i)).collect();
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
     mesh.insert_attribute(ATTRIBUTE_GRASS_VERTEX, packed);
     mesh.insert_indices(Indices::U32(idx));
@@ -1420,7 +1580,7 @@ fn load_model(path: &str, models: &mut ModelCtx, sink: &mut ShapeSink) -> Result
             }
             None => ShapeDraw::Merged(sink.merged.add(GrassMaterial { base, extension: GrassSway { params: shape_params, burn: sink.burn.clone() } })),
         };
-        shapes.push(GrassShape { positions, max_height, foot_radius, low, high, uvs, colors, indices, draw });
+        shapes.push(GrassShape { positions, max_height, foot_radius, low, high, uvs, colors, indices, draw, reduced: OnceLock::new() });
     }
     if shapes.is_empty() {
         return Err("no shapes".into());
@@ -1433,13 +1593,13 @@ mod tests {
     use super::*;
 
     fn plant(position: [f32; 3], normal: [f32; 3]) -> Plant {
-        Plant { kind: 0, position, normal, yaw: 0.0, scale: [1.0, 2.0], shade: 1.0 }
+        Plant { kind: 0, position, normal, yaw: 0.0, scale: [1.0, 2.0], shade: 1.0, rank: 0.0 }
     }
 
     fn shape(positions: Vec<Vec3>, uvs: Vec<[f32; 2]>, colors: Vec<[f32; 4]>, indices: Vec<u32>) -> GrassShape {
         let max_height = positions.iter().fold(0.0f32, |m, p| m.max(p.z)).max(6.0);
         let (foot_radius, low, high) = extent(&positions);
-        GrassShape { positions, max_height, foot_radius, low, high, uvs, colors, indices, draw: ShapeDraw::Merged(Handle::default()) }
+        GrassShape { positions, max_height, foot_radius, low, high, uvs, colors, indices, draw: ShapeDraw::Merged(Handle::default()), reduced: OnceLock::new() }
     }
 
     #[test]
@@ -1563,7 +1723,7 @@ mod tests {
 
     #[test]
     fn a_bucket_mesh_names_the_plant_and_the_vertex() {
-        let mesh = bucket_mesh(3, &[0, 1, 2, 2, 1, 0], 16);
+        let mesh = bucket_mesh(&[0, 1, 2], &[0, 1, 2, 2, 1, 0], 16);
         let Some(bevy::mesh::VertexAttributeValues::Uint32(packed)) = mesh.attribute(ATTRIBUTE_GRASS_VERTEX) else { panic!("no grass vertex attribute") };
         assert_eq!(packed.len(), 48);
         assert_eq!(&packed[..4], &[0, 1, 2, 1 << 16]);
@@ -1573,19 +1733,48 @@ mod tests {
         assert_eq!(&idx[..12], &[0, 1, 2, 2, 1, 0, 3, 4, 5, 5, 4, 3]);
         assert_eq!(&idx[90..], &[45, 46, 47, 47, 46, 45]);
         assert!(mesh.attribute(Mesh::ATTRIBUTE_POSITION).is_none());
+        // A reduced version: the model's own vertex numbers, the triangles by their places.
+        let mesh = bucket_mesh(&[2, 5, 9], &[9, 5, 2], 16);
+        let Some(bevy::mesh::VertexAttributeValues::Uint32(packed)) = mesh.attribute(ATTRIBUTE_GRASS_VERTEX) else { panic!("no grass vertex attribute") };
+        assert_eq!(&packed[..4], &[2, 5, 9, (1 << 16) | 2]);
+        assert_eq!(mesh.indices().expect("indices").iter().take(6).collect::<Vec<_>>(), [2, 1, 0, 5, 4, 3]);
+    }
+
+    /// A chunk's block knows what each bucket would leave out, and the shader's thinning is
+    /// grass_lod.rs's, with the same constants.
+    #[test]
+    fn a_block_knows_its_ranks_and_the_shader_thins_alike() {
+        let records: Vec<Record> = (0..40).map(|i| plant_record(&Plant { rank: i as f32 / 40.0, scale: [1.0, 1.5], ..plant([0.0; 3], [0.0, 0.0, 1.0]) }, i % 2 == 0)).collect();
+        let b = Block::new(3, 1, 64, 2, &records);
+        assert!((b.past[0] - 0.4).abs() < 1e-5 && (b.past[1] - 0.8).abs() < 1e-5 && b.past[2].is_infinite(), "{:?}", b.past);
+        assert_eq!((b.plants, b.scale, b.level, b.drawn), (40, 1.5, 0, 2));
+        let wesl = include_str!("grass.wesl");
+        for (name, v) in [("THIN_BAND", crate::grass_lod::THIN_BAND), ("THIN_FOCAL", THIN_FOCAL)] {
+            assert!(wesl.contains(&format!("const {name}: f32 = {v:?};")), "{name}");
+        }
+    }
+
+    #[test]
+    fn plants_thin_within_the_grass_distance() {
+        assert_eq!(thinning(7000.0, true), Vec4::new(3500.0, 7000.0, THIN_LEAST, 1.0));
+        assert_eq!(thinning(20_000.0, true), Vec4::new(3500.0, 9000.0, THIN_LEAST, 1.0));
+        assert_eq!(thinning(2000.0, false), Vec4::new(1000.0, 2000.0, THIN_LEAST, 0.0));
+        assert!(thinning(0.0, true).y > thinning(0.0, true).x);
+        assert_eq!(thin_zoom(1.0), 1.0, "a wide view does not thin sooner");
+        assert_eq!(thin_zoom(2.0 * THIN_FOCAL), 2.0);
     }
 
     #[test]
     fn a_plant_record_holds_its_spot_turn_scales_and_shade() {
-        let p = Plant { kind: 0, position: [1.0, 2.0, 3.0], normal: [0.0, 0.0, 2.0], yaw: std::f32::consts::FRAC_PI_3, scale: [1.5, 0.75], shade: 0.5 };
+        let p = Plant { kind: 0, position: [1.0, 2.0, 3.0], normal: [0.0, 0.0, 2.0], yaw: std::f32::consts::FRAC_PI_3, scale: [1.5, 0.75], shade: 0.5, rank: 0.25 };
         let r = plant_record(&p, true);
         assert_eq!(&r[..3], &[1.0, 2.0, 3.0]);
         assert!((r[3] - shade_colour(0.5)).abs() < 1e-6);
         assert_eq!(&r[4..7], &[0.0, 0.0, 1.0], "the normal is made unit");
         assert_eq!(r[7], 1.5);
         assert!((r[8] - 0.5).abs() < 1e-6 && (r[9] - 3f32.sqrt() / 2.0).abs() < 1e-6, "cos and sin of the yaw");
-        assert_eq!((r[10], r[11]), (0.75, 1.0));
-        assert_eq!(plant_record(&p, false)[11], 0.0);
+        assert_eq!((r[10], r[11], record_rank(&r)), (0.75, 2.25, 0.25));
+        assert_eq!(plant_record(&p, false)[11], 0.25);
     }
 
     /// grass.wesl `lean_onto`: the rotation that takes +Z onto `n` (unit), applied to `v`.
@@ -1603,7 +1792,7 @@ mod tests {
         let scaled = Vec3::new(v.x * r[7], v.y * r[7], v.z * r[10]);
         let (cos, sin) = (r[8], r[9]);
         let mut turned = Vec3::new(cos * scaled.x - sin * scaled.y, sin * scaled.x + cos * scaled.y, scaled.z);
-        if r[11] > 0.5 {
+        if r[11] >= 2.0 {
             turned = lean_onto(Vec3::new(r[4], r[5], r[6]), turned);
         }
         Vec3::new(r[0], r[1], r[2]) + turned
@@ -1626,8 +1815,8 @@ mod tests {
         let model = [Vec3::ZERO, Vec3::new(3.0, -1.0, 2.0), Vec3::new(-4.0, 2.5, 11.0), Vec3::new(0.5, 0.5, -1.0)];
         for fit in [false, true] {
             for p in [
-                Plant { kind: 0, position: [10.0, 20.0, 30.0], normal: [0.3, -0.2, 0.9], yaw: 1.1, scale: [1.3, 0.8], shade: 1.0 },
-                Plant { kind: 0, position: [-5.0, 2.0, 0.0], normal: [0.0, 0.0, 1.0], yaw: -2.7, scale: [0.6, 1.9], shade: 1.0 },
+                Plant { kind: 0, position: [10.0, 20.0, 30.0], normal: [0.3, -0.2, 0.9], yaw: 1.1, scale: [1.3, 0.8], shade: 1.0, rank: 0.0 },
+                Plant { kind: 0, position: [-5.0, 2.0, 0.0], normal: [0.0, 0.0, 1.0], yaw: -2.7, scale: [0.6, 1.9], shade: 1.0, rank: 0.0 },
             ] {
                 let t = plant_transform(&p, fit);
                 let r = plant_record(&p, fit);
@@ -1649,8 +1838,8 @@ mod tests {
         );
         for fit in [false, true] {
             for p in [
-                Plant { kind: 0, position: [100.0, 50.0, 7.0], normal: [0.5, 0.2, 0.8], yaw: 0.7, scale: [1.4, 1.2], shade: 1.0 },
-                Plant { kind: 0, position: [0.0, 0.0, 0.0], normal: [-0.6, 0.0, 0.8], yaw: 4.0, scale: [0.5, 2.0], shade: 1.0 },
+                Plant { kind: 0, position: [100.0, 50.0, 7.0], normal: [0.5, 0.2, 0.8], yaw: 0.7, scale: [1.4, 1.2], shade: 1.0, rank: 0.0 },
+                Plant { kind: 0, position: [0.0, 0.0, 0.0], normal: [-0.6, 0.0, 0.8], yaw: 4.0, scale: [0.5, 2.0], shade: 1.0, rank: 0.0 },
             ] {
                 let (lo, hi) = plant_bounds(&s, &p, fit);
                 let t = plant_transform(&p, fit);

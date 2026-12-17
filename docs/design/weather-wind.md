@@ -73,7 +73,9 @@ from it.
 - **Geometry**: edges collapse onto existing vertices, each card or blade on its own, never
   across a UV seam or between pieces, keeping feet and tips. Each level knows its largest error
   in units and is used only where that error is under a pixel, so a switch needs no blend.
-  Shapes that are already sparse get no further level.
+  Shapes that are already sparse get no further level. The game's own plants have 15 to 281
+  triangles `[observed: fnvtool nif scene]`, so there most of the saving is density; the
+  levels are for the far denser plants of grass mods.
 - **Density**: each plant has a rank from its placement alone (the lattice square, texture and
   type), shared by all its shapes and lower where it stands alone. Beyond a distance the plants
   over a threshold sink away; the threshold falls slowly, so each farther set is part of the
@@ -101,7 +103,9 @@ path.
   drift. Lower samples lie farther downwind by the fall time.
 - **Close by** (particles.rs): weather drops are drawn towards the air's horizontal velocity,
   frame-rate independent (Feeley 38-41); gravity and the authored launch stay. Only weather
-  emitters take the wind; every other effect is as it was.
+  emitters take the wind; every other effect is as it was. Rain models fall faster than
+  rain (Honest Hearts' reaches some 2,700 units/s, rain is about 900 `[observed: its NIF]`), so
+  a fast drop takes as much more air: near drops and far shafts lean alike, at most 45 degrees.
 - **Roofs**: a small world-anchored grid of the highest solid thing around the camera, a few
   rays a frame; drops below it are not drawn. Where a square is not known yet, they are.
 
