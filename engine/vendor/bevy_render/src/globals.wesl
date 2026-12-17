@@ -14,6 +14,11 @@ struct Globals {
     nvf_previous_wind: vec4<f32>,
     nvf_drift: vec4<f32>,
     nvf_weather: vec4<f32>,
+    // NVForever: the first-person gear's wetness (globals.rs NvfGear): x, y the weapon in hand's
+    // film and drops, z, w the Pip-Boy's; then x the drops' clock, y the streaks' clock, z the
+    // arms' film.
+    nvf_gear: vec4<f32>,
+    nvf_gear_clock: vec4<f32>,
     @if(SIXTEEN_BYTE_ALIGNMENT)
     // WebGL2 structs must be 16 byte aligned.
     _webgl2_padding: f32

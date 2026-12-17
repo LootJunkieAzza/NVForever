@@ -286,10 +286,29 @@ fn first_person_depth(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshP
     }
     if let Some(fragment) = descriptor.fragment.as_mut() {
         fragment.shader_defs.push("FIRST_PERSON_DEPTH".into());
+        if !prepass && gear_wet_enabled() {
+            fragment.shader_defs.push(GEAR_WET_DEF.into());
+        }
     }
     // The surface buffer (#6151): the entry point that squeezes depth returns its own struct,
     // which has the buffer's outputs under its def and writes zero there ("no data", nif_material
     // .wesl `FirstPersonOutput`), so the arms and weapon mask what the world wrote under them.
+}
+
+/// The main pass of a first-person shape wets the gear in hand (nvforever gear_wet.rs and
+/// gear_wet.wesl, which nif_material.wesl imports under this def): the game turns it on once,
+/// before any pipeline is made, so a program without that module never has the def [design].
+pub const GEAR_WET_DEF: &str = "NVF_GEAR_WET";
+
+static GEAR_WET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Give the first-person shapes' main pass [`GEAR_WET_DEF`] from now on.
+pub fn enable_gear_wet() {
+    GEAR_WET.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn gear_wet_enabled() -> bool {
+    GEAR_WET.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The share of the depth range the depth of first-person shapes is squeezed into

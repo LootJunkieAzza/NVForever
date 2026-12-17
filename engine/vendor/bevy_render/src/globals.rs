@@ -22,7 +22,8 @@ impl Plugin for GlobalsPlugin {
                 .init_gpu_resource::<GlobalsBuffer>()
                 .init_resource::<Time>()
                 .init_resource::<NvfWind>()
-                .add_systems(ExtractSchedule, (extract_frame_count, extract_time, extract_nvf_wind))
+                .init_resource::<NvfGear>()
+                .add_systems(ExtractSchedule, (extract_frame_count, extract_time, extract_nvf_wind, extract_nvf_gear))
                 .add_systems(
                     Render,
                     prepare_globals_buffer.in_set(RenderSystems::PrepareResources),
@@ -43,6 +44,24 @@ fn extract_nvf_wind(mut commands: Commands, wind: Extract<Option<Res<NvfWind>>>)
     if let Some(wind) = wind.as_deref() {
         commands.insert_resource(*wind);
     }
+}
+
+fn extract_nvf_gear(mut commands: Commands, gear: Extract<Option<Res<NvfGear>>>) {
+    if let Some(gear) = gear.as_deref() {
+        commands.insert_resource(*gear);
+    }
+}
+
+/// NVForever: how wet the first-person gear is (nvforever gear_wet.rs), read by the first-person
+/// shapes' main pass alone. Written with the frame's globals, so no material changes as the gear
+/// wets and dries.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct NvfGear {
+    /// x, y: the weapon in hand's film and drops; z, w: the Pip-Boy's (0-1 each).
+    pub wet: Vec4,
+    /// x: the drops' clock, y: the streaks' clock (each wrapped where its pattern repeats);
+    /// z: the arms' film; w unused.
+    pub clock: Vec4,
 }
 
 /// NVForever: the wind every plant, tree and raindrop is drawn with this frame and was drawn
@@ -79,6 +98,9 @@ pub struct GlobalsUniform {
     nvf_previous_wind: Vec4,
     nvf_drift: Vec4,
     nvf_weather: Vec4,
+    /// NVForever: [`NvfGear`]'s fields.
+    nvf_gear: Vec4,
+    nvf_gear_clock: Vec4,
     /// WebGL2 structs must be 16 byte aligned.
     #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
     _webgl2_padding: f32,
@@ -97,6 +119,7 @@ fn prepare_globals_buffer(
     time: Res<Time>,
     frame_count: Res<FrameCount>,
     wind: Res<NvfWind>,
+    gear: Res<NvfGear>,
 ) {
     let buffer = globals_buffer.buffer.get_mut();
     buffer.time = time.elapsed_secs_wrapped();
@@ -106,6 +129,8 @@ fn prepare_globals_buffer(
     buffer.nvf_previous_wind = wind.previous_wind;
     buffer.nvf_drift = wind.drift;
     buffer.nvf_weather = wind.weather;
+    buffer.nvf_gear = gear.wet;
+    buffer.nvf_gear_clock = gear.clock;
 
     globals_buffer
         .buffer

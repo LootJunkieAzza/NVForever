@@ -102,6 +102,10 @@ import bevy_pbr::{
 @if(!PREPASS_PIPELINE && DEPTH_PREPASS) import bevy_pbr::prepass::utils as prepass_utils;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_functions::get_world_from_local;
 @if(!PREPASS_PIPELINE) import nvf_assets::first_person_depth;
+// The gear in hand wet by the rain (nvforever gear_wet.rs), only in a first-person shape's main
+// pass (nif_material.rs `GEAR_WET_DEF`).
+@if(NVF_GEAR_WET && !PREPASS_PIPELINE) import bevy_pbr::render::mesh_functions::{get_tag, get_local_from_world};
+@if(NVF_GEAR_WET && !PREPASS_PIPELINE) import nvforever::gear_wet::{nvf_gear_kind, nvf_gear_amounts, nvf_gear_apply, NvfGearUv, NvfGearPlace, NvfGearLit};
 @if(!PREPASS_PIPELINE) import nvf_assets::tone_input::tony_inverse_each;
 @if(!PREPASS_PIPELINE && SHADE_LIGHT) import bevy_pbr::{
     render::pbr_types::PbrInput,
@@ -998,6 +1002,12 @@ fn nif_fragment(
     @if((NVF_SKIN_SSS || NVF_OUTFIT) && VERTEX_UVS_A && !PREPASS_PIPELINE) let detail_duv_dx = dpdx(in.uv);
     @if((NVF_SKIN_SSS || NVF_OUTFIT) && VERTEX_UVS_A && !PREPASS_PIPELINE) let detail_duv_dy = dpdy(in.uv);
     @if((NVF_SKIN_SSS || NVF_OUTFIT) && VERTEX_UVS_A && !PREPASS_PIPELINE) let detail_uv_fw = length(fwidth(in.uv));
+    // NVF_GEAR_WET: a skinned part's frame (nvforever gear_wet.wesl `nvf_gear_uv_frame`), taken
+    // here in uniform control flow.
+    @if(NVF_GEAR_WET && VERTEX_UVS_A && !PREPASS_PIPELINE) let gear_dp_dx = dpdx(in.world_position.xyz);
+    @if(NVF_GEAR_WET && VERTEX_UVS_A && !PREPASS_PIPELINE) let gear_dp_dy = dpdy(in.world_position.xyz);
+    @if(NVF_GEAR_WET && VERTEX_UVS_A && !PREPASS_PIPELINE) let gear_duv_dx = dpdx(in.uv);
+    @if(NVF_GEAR_WET && VERTEX_UVS_A && !PREPASS_PIPELINE) let gear_duv_dy = dpdy(in.uv);
     @if(VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
     let surface = nif_surface(in.instance_index);
     // NifSurface::pipboy_screen: the picture's texture coordinates and their change across a
@@ -1548,6 +1558,29 @@ fn nif_fragment(
     // Kept out of the lighting sum: multiply_factor adds it in display values.
     @if(BLEND_MULTIPLY) let multiply_emissive = pbr_input.material.emissive.rgb;
     @if(BLEND_MULTIPLY) pbr_input.material.emissive = vec4(vec3(0.0), e.a);
+
+    // NVF_GEAR_WET (nvforever gear_wet.rs, gear_wet.wesl): the weapon in hand, the Pip-Boy and the
+    // arms wet by the rain, in the colour, roughness and normal the lighting below takes, so every
+    // light, flash and reflection sees it once. A shape without the gear's mesh tag, an unlit or
+    // blended one, and dry gear are left exactly as they are.
+    @if(NVF_GEAR_WET && !PREPASS_PIPELINE) {
+        let gear_kind = nvf_gear_kind(get_tag(in.instance_index));
+        let gear_amounts = nvf_gear_amounts(gear_kind, globals.nvf_gear, globals.nvf_gear_clock);
+        let gear_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+        let gear_lit_shape = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u;
+        let gear_solid = gear_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND && gear_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD && gear_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED && gear_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MULTIPLY;
+        if gear_kind != 0u && gear_lit_shape && gear_solid && max(gear_amounts.x, gear_amounts.y) > 0.0 {
+            var gear_uv = NvfGearUv(vec2(0.0), vec3(0.0), vec3(0.0), vec2(0.0), vec2(0.0));
+            @if(VERTEX_UVS_A) gear_uv = NvfGearUv(in.uv, gear_dp_dx, gear_dp_dy, gear_duv_dx, gear_duv_dy);
+            let gear_footprint = distance(view.world_position.xyz, in.world_position.xyz) * 2.0 / max(view.clip_from_view[1][1] * view.viewport.w, 1.0e-4);
+            let gear_place = NvfGearPlace(in.world_position.xyz, pbr_input.world_normal, get_world_from_local(in.instance_index), get_local_from_world(in.instance_index), gear_uv, gear_footprint);
+            let gear_in = NvfGearLit(pbr_input.material.base_color.rgb, pbr_input.material.perceptual_roughness, pbr_input.material.metallic, pbr_input.N, pbr_input.material.emissive.rgb);
+            let gear_out = nvf_gear_apply(gear_kind, gear_amounts, globals.nvf_gear_clock.xy, gear_in, gear_place);
+            pbr_input.material.base_color = vec4(gear_out.base, pbr_input.material.base_color.a);
+            pbr_input.material.perceptual_roughness = gear_out.rough;
+            pbr_input.N = gear_out.n;
+        }
+    }
 
     @if(PREPASS_PIPELINE) let out = deferred_output(in, pbr_input);
     @if(!PREPASS_PIPELINE) var out: FragmentOutput;

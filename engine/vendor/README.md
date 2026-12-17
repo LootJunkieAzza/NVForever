@@ -1616,6 +1616,12 @@ envelope (`build_active_ortho_envelope`) when they support it.
 `nvf_previous_wind`, `nvf_drift` and `nvf_weather` after upstream's three. Every view already
 binds the globals, so plants and rain read one wind without a binding of their own.
 
+[design] The same files carry the first-person gear's wetness: the resource `NvfGear` (nvforever
+gear_wet.rs writes it, `extract_nvf_gear` copies it) and the fields `nvf_gear` and
+`nvf_gear_clock` after the wind's, before upstream's WebGL2 padding. Only the first-person shapes'
+main pass reads them (nvf_assets nif_material.wesl under `NVF_GEAR_WET`), so a weapon drying
+changes no material.
+
 [documented: `Cargo.toml`, `src/settings.rs`, `src/view/window/mod.rs`]
 macOS and iPadOS default to Metal; `WGPU_BACKEND` still overrides it. Only Apple targets enable
 wgpu's `vulkan-portability` so the shared `raw_vulkan_init` code compiles there. On Apple, the

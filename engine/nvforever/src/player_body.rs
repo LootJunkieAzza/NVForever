@@ -3190,7 +3190,8 @@ fn ensure_body(
                         View::Third => commands.spawn((Mesh3d(s.mesh.clone()), MeshMaterial3d(s.material.clone()), place, visibility)).id(),
                         View::First => {
                             let material = arms_material(&mut models.materials, &s.material);
-                            commands.spawn((Mesh3d(s.mesh.clone()), MeshMaterial3d(material), place, visibility, RenderLayers::layer(ARMS_LAYER))).id()
+                            let gear = crate::gear_wet::GearPart::Weapon(weapon.map_or(0, |w| w.0));
+                            commands.spawn((Mesh3d(s.mesh.clone()), MeshMaterial3d(material), place, visibility, RenderLayers::layer(ARMS_LAYER), gear)).id()
                         }
                     };
                     commands.entity(parent).add_child(e);
@@ -3805,6 +3806,8 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
         }
         for ((&e, &p), &s) in spawned.drawn.iter().zip(&spawned.part_of).zip(&spawned.shape_of) {
             let shape = &uses[p].part.shapes[s];
+            // How the rain wets it (gear_wet.rs).
+            commands.entity(e).insert(crate::gear_wet::arm_part(&a.parts[part_index[p]].model));
             if let Some(part) = shape.name.as_deref().and_then(crate::pipboy_arm::part) {
                 // The CPU copy: the pointer is followed onto the posed shape
                 // (`pipboy_arm::follow_pointer`). Keep Pip-Boy glow quads unculled so tiny
