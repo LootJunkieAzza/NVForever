@@ -112,9 +112,9 @@ mod twin {
 
     pub const SOFT: f32 = 6.0;
     pub const SOFT_EDGE: f32 = 4.0;
-    pub const STEPS: i32 = 24;
+    pub const STEPS: i32 = 35;
     pub const STEP: f32 = 16.0;
-    pub const EVEN: i32 = 12;
+    pub const EVEN: i32 = 24;
     pub const GROW: f32 = 1.3;
     pub const FAR: f32 = 1.0e8;
 
@@ -370,6 +370,18 @@ mod tests {
                 assert_eq!(rain_open(&texels, bevy(0.0, 0.0, 5.0), s), 0.0, "under {high}, slant {s}");
                 assert_eq!(rain_open(&texels, bevy(0.0, 0.0, high + 10.0), s), 1.0, "on {high}, slant {s}");
             }
+        }
+    }
+
+    /// A roof one sub-square wide is not stepped over where the path meets it within the even steps.
+    #[test]
+    fn a_narrow_high_roof_is_not_stepped_over() {
+        let eye = Vec2::new(16.0, 16.0);
+        for west in [128.0, 192.0, 256.0, 320.0] {
+            let roof = |p: Vec2| if (west..west + 32.0).contains(&p.x) { west + 60.0 } else { 0.0 };
+            let texels = grid(eye, roof).fine_texels();
+            assert_eq!(rain_open(&texels, bevy(0.0, 16.0, 5.0), -towards_east(1.0)), 0.0, "{west}");
+            assert_eq!(rain_open(&texels, bevy(0.0, 16.0, 5.0), towards_east(1.0)), 1.0, "{west}, the other wind");
         }
     }
 

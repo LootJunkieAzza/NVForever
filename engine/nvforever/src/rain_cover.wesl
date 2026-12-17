@@ -24,12 +24,13 @@ const NVF_RAIN_NO_TOP: f32 = -1.0e30;
 // side its neighbour starts to count, units [design: soft, never a hard line].
 const NVF_RAIN_SOFT: f32 = 6.0;
 const NVF_RAIN_SOFT_EDGE: f32 = 4.0;
-// The path upwind: this many samples, the first ones this far apart across (units: half a
-// sub-square), each after those this much longer than the last, some 1,370 units in all: what is
-// high over a place is far upwind and large, or of no matter [design].
-const NVF_RAIN_STEPS: i32 = 24;
+// The path upwind: this many samples. The first ones are this far apart across (units: half a
+// sub-square), so no sub-square on the path is stepped over for some 390 units; each after those is
+// this much longer than the last, to some 1,280 units in all, where a roof narrower than a step can
+// be missed [design].
+const NVF_RAIN_STEPS: i32 = 35;
 const NVF_RAIN_STEP: f32 = 16.0;
-const NVF_RAIN_EVEN: i32 = 12;
+const NVF_RAIN_EVEN: i32 = 24;
 const NVF_RAIN_GROW: f32 = 1.3;
 // Larger than any place or height the grid holds.
 const NVF_RAIN_FAR: f32 = 1.0e8;
@@ -81,7 +82,7 @@ fn nvf_rain_block_soft(cover: texture_2d<f32>, g: vec2<f32>, lo: f32, hi: f32) -
 
 // 1 where rain reaches `world`, 0 sheltered, soft across an edge. `slant` is how far a drop moves
 // across (Bevy x, z) per unit it falls, so its path back up runs against it. The path is followed
-// upwind for up to some 1,370 units across, each sample over the height span the path has there; it is
+// upwind for up to some 1,280 units across, each sample over the height span the path has there; it is
 // blocked where that span runs into the slab under a known top (NVF_RAIN_SLAB). So a drop under an
 // eave is wetted from the side and one under a bridge's deck is dry, unless the wind blows it in
 // past the rim before it would have to pass the deck; straight down, anything known above blocks.
