@@ -542,7 +542,15 @@ fn write_buttons(ui: &mut Ui, s: &Shown, file_repair_word: &mut Option<String>) 
                 }
             }
         };
-        put(ui, &path, "visible", on(shown));
+        let preserve_expr = button == Button::Repair
+            && resolve_tile(ui, &path).is_some_and(|t| {
+                ui.tile(t)
+                    .trait_index("visible")
+                    .is_some_and(|i| ui.tile(t).traits[i].expr.is_some())
+            });
+        if !preserve_expr {
+            put(ui, &path, "visible", on(shown));
+        }
         put(ui, &path, "_PCButtonText", text(hint));
         if let Some(usable) = usable {
             put(ui, &path, "target", on(usable));
@@ -695,7 +703,7 @@ pub fn usable(ui: &Ui, menu: TileId, view: &MenuTiles, tabs: &[RowTile<usize>], 
             return Err("the list scrolls and has no window".into());
         }
         if let Some(middle) = shows_whole(piece) {
-            wanted.push((ItemsTile::Row(i), middle));
+            wanted.push((ItemsTile::Row(view.row_start(Side::Player) + i), middle));
         }
     }
     let rows_in_clip = wanted.len();
@@ -724,7 +732,8 @@ pub fn usable(ui: &Ui, menu: TileId, view: &MenuTiles, tabs: &[RowTile<usize>], 
             }
         }
     }
-    Ok(Checked { rows: rows.len(), rows_in_clip, hit_tests: wanted.len(), candidates: found.len(), tab_missed })
+    let total = view.shown().map_or(rows.len(), |shown| shown.lists[Side::Player as usize].rows.len());
+    Ok(Checked { rows: total, rows_in_clip, hit_tests: wanted.len(), candidates: found.len(), tab_missed })
 }
 
 /// What a tile of the page stands for, by the tile or a parent.
@@ -755,6 +764,20 @@ pub fn items_tile(ui: &Ui, view: &MenuTiles, tabs: &[RowTile<usize>], tile: Tile
     }
 }
 
+/// Steady-frame layout cache: when neither the model nor any `Ui` trait/shape/scroll/font
+/// changed since the previous `late` pass, reuse the laid-out `pieces` directly without
+/// re-walking hundreds of rows through `settle_shown`, `mark_tiles`, `set_out`, and `usable` [design].
+struct SteadyCache {
+    menu: TileId,
+    ui_instance: u64,
+    generation: u64,
+    metrics: super::draw::TextMetricsRevision,
+    text_scale: f32,
+    tab: usize,
+    scroll: f64,
+    pieces: Vec<Piece>,
+}
+
 /// What [`page`] keeps: the tabs, what was last written, and the reasons warned of.
 #[derive(Default)]
 pub(crate) struct Written {
@@ -763,6 +786,8 @@ pub(crate) struct Written {
     checked: Vec<TileId>,
     tabs: Vec<RowTile<usize>>,
     shown: Option<Shown>,
+    steady: Option<SteadyCache>,
+    measured_with: Option<super::draw::TextMetricsRevision>,
     flat: Option<FlatChanges>,
     /// What is shown changed since the log last said so.
     tell: bool,
@@ -847,6 +872,16 @@ pub(crate) fn page(ui: &mut Ui, new: Option<Shown>, late: bool, tiles: &mut Inve
         tiles.view.close();
     }
     let w = &mut tiles.written;
+    let virtualize = fonts.virtualize_lists();
+    let mode_changed = tiles.view.set_virtualization(virtualize);
+    let new = if mode_changed && new.is_none() { w.shown.clone() } else { new };
+    if virtualize {
+        let metrics = fonts.text_metrics();
+        if w.measured_with.replace(metrics) != Some(metrics) {
+            tiles.view.sizes.clear();
+            w.steady = None;
+        }
+    }
     let rechecked = w.checked.is_empty() || !w.checked.iter().all(|&t| ui.is_live(t));
     if rechecked {
         w.checked = check_file(ui, tiles.cut.as_deref())?;
@@ -858,6 +893,17 @@ pub(crate) fn page(ui: &mut Ui, new: Option<Shown>, late: bool, tiles: &mut Inve
     if let Some(s) = new {
         let list_new = tiles.view.is_new(menu, &s.list);
         if list_new || w.shown.as_ref() != Some(&s) {
+            // Update `IM_Tabline/_CurrentTab` and tab highlights before measuring row templates
+            // or writing model traits so expressions referencing `_CurrentTab` evaluate against
+            // the incoming tab rather than the previous one [design].
+            write_tabs(ui, &w.tabs, s.tab);
+            ui.update();
+            let player = Side::Player as usize;
+            if mode_changed
+                || w.shown.as_ref().is_none_or(|old| old.tab != s.tab || old.list.lists[player].rows != s.list.lists[player].rows)
+            {
+                item_menu::measure_list_rows(ui, &s.list, &mut tiles.view, fonts);
+            }
             write_model(ui, &s, &mut tiles.view, &mut w.file_repair_word);
             w.shown = Some(s);
             w.tell = true;
@@ -870,6 +916,36 @@ pub(crate) fn page(ui: &mut Ui, new: Option<Shown>, late: bool, tiles: &mut Inve
         write_buttons(ui, s, &mut w.file_repair_word);
     }
     let (tab, device) = (s.tab, s.device);
+    if !virtualize || changed || made {
+        w.steady = None;
+    } else if late && tiles.navigation_scroll.is_none() && !w.tell && w.panel_told == s.panel {
+        ui.update();
+        let scroll = tiles.view.value(Side::Player);
+        if let Some(cache) = w.steady.as_ref().filter(|c| {
+            c.menu == menu
+                && c.ui_instance == ui.instance_id()
+                && c.generation == ui.value_gen()
+                && c.metrics == fonts.text_metrics()
+                && c.text_scale == tiles.view.text_scale()
+                && c.tab == tab
+                && c.scroll == scroll
+        }) {
+            tiles.pieces = cache.pieces.clone();
+            return Ok(menu);
+        }
+    }
+    let navigation = late.then(|| tiles.navigation_scroll.take()).flatten().and_then(|(owner, category, row, value)| {
+        let list = &s.list.lists[Side::Player as usize];
+        (owner == menu && list.category == category && list.selected.and_then(|index| list.rows.get(index)).is_some_and(|entry| entry.key == row))
+            .then_some(value)
+    });
+    let windowed = tiles.view.windowed(Side::Player);
+    if late {
+        if let Some(value) = navigation.filter(|_| windowed) {
+            tiles.view.scroll_to(Side::Player, value);
+        }
+        item_menu::refresh_shown_windows(ui, &mut tiles.view, fonts);
+    }
     if changed || made || late {
         write_tabs(ui, &w.tabs, tab);
         let texts = menus::texts(ui, menu);
@@ -885,12 +961,9 @@ pub(crate) fn page(ui: &mut Ui, new: Option<Shown>, late: bool, tiles: &mut Inve
         tiles.view.rewrite(ui);
     }
     if late {
-        if let Some((owner,category,row,value))=tiles.navigation_scroll.take() {
-            let list=&s.list.lists[Side::Player as usize];
-            if owner==menu && list.category==category && list.selected.and_then(|i|list.rows.get(i)).is_some_and(|r|r.key==row) {
-                tiles.view.scroll_to(Side::Player,value);
-                tiles.view.rewrite(ui);
-            }
+        if let Some(value) = navigation.filter(|_| !windowed) {
+            tiles.view.scroll_to(Side::Player, value);
+            tiles.view.rewrite(ui);
         }
         ui.update();
         // Every final pass, so readiness is about the tree that is about to be painted.
@@ -919,6 +992,18 @@ pub(crate) fn page(ui: &mut Ui, new: Option<Shown>, late: bool, tiles: &mut Inve
             w.panel_told = panel;
         }
         tiles.view.check_drawn(ui, &mut |line: String| info!("{line}"));
+        if virtualize {
+            w.steady = Some(SteadyCache {
+                menu,
+                ui_instance: ui.instance_id(),
+                generation: ui.value_gen(),
+                metrics: fonts.text_metrics(),
+                text_scale: tiles.view.text_scale(),
+                tab,
+                scroll: tiles.view.value(Side::Player),
+                pieces: tiles.pieces.clone(),
+            });
+        }
     }
     Ok(menu)
 }
@@ -1152,7 +1237,7 @@ fn sync_keyboard_focus(
         Some(m) if !m.pointer_pick && page_ok && !tiles.modal && !tiles.others && m.quantity.is_none() => {
             if m.selected_row(Side::Player).is_some() {
                 let sel = m.selected[Side::Player as usize];
-                if let Some(row) = tiles.view.rows[Side::Player as usize].get(sel) {
+                if let Some(row) = tiles.view.row_tile(Side::Player, sel) {
                     let target = row.tile;
                     let key = (tab, sel, target, m.navigated);
                     if tiles.last_key_focus != Some(key) {
@@ -1762,19 +1847,42 @@ mod tests {
         (10.0 * text.chars().count() as f64, 30.0 * text.split('|').count() as f64)
     }
 
-    struct TestFonts;
+    #[derive(Default)]
+    struct TestFonts {
+        virtualize: bool,
+        metrics: usize,
+        layouts: usize,
+    }
 
     impl PageFonts for TestFonts {
+        fn virtualize_lists(&self) -> bool {
+            self.virtualize
+        }
+        fn text_metrics(&self) -> super::super::draw::TextMetricsRevision {
+            super::super::draw::TextMetricsRevision::for_test(self.metrics)
+        }
         fn write_sizes(&mut self, ui: &mut Ui, texts: &[TileId], written: &mut SizesWritten) -> usize {
-            menus::write_text_sizes_of(ui, texts, written, &measure)
+            menus::write_text_sizes_of(ui, texts, written, &|font, text, wrap| {
+                let (width, height) = measure(font, text, wrap);
+                (width + self.metrics as f64, height)
+            })
+        }
+        fn row_text_heights(&mut self, font: f64, wrap: Option<f64>, labels: &[&str], _: bool) -> Option<Vec<f64>> {
+            Some(labels.iter().map(|label| measure(font, label, wrap).1).collect())
         }
         fn set_out(&mut self, ui: &Ui, menu: TileId) -> Vec<Piece> {
+            self.layouts += 1;
             super::super::draw::pieces(ui, menu, &measure, super::super::draw::Select::Whole { kept: &[], strip: None }, true).0
         }
     }
 
     fn run(ui: &mut Ui, s: Option<Shown>, t: &mut InventoryTiles) -> Result<TileId, String> {
-        page(ui, s, true, t, &mut TestFonts)
+        page(ui, s, true, t, &mut TestFonts::default())
+    }
+
+    fn run_virtualized(ui: &mut Ui, s: Option<Shown>, t: &mut InventoryTiles) -> Result<TileId, String> {
+        let mut fonts = TestFonts { virtualize: true, ..Default::default() };
+        page(ui, s, true, t, &mut fonts)
     }
 
     fn at(ui: &Ui, path: &str, name: &str) -> f64 {
@@ -1839,6 +1947,108 @@ mod tests {
         assert_eq!(at(&ui, BUTTON_RECT, "visible"), 1.0);
         assert_eq!(ui.menu(INVENTORY_MENU), Some(menu));
         assert!(describe(&ui, &t.written).contains("3 rows, \"Row 2\" selected, tab 0, Wg 52/200"), "{}", describe(&ui, &t.written));
+    }
+
+    #[test]
+    fn a_wrapped_row_contributes_to_the_full_extent_without_a_live_tile() {
+        let mut ui = tree();
+        let mut tiles = InventoryTiles::default();
+        let mut view = shown(1_358, 1_200);
+        view.list.lists[Side::Player as usize].rows[10].text = "Wrapped|row".into();
+        run_virtualized(&mut ui, Some(view), &mut tiles).unwrap();
+        let side = Side::Player;
+        assert!(tiles.view.row_tile(side, 10).is_none());
+        let selected = tiles.view.row_tile(side, 1_200).unwrap().tile;
+        assert_eq!(ui.tile(selected).get("_y").map(Value::num), Some(48_030.0));
+        assert!(rows(&tiles).len() <= 22);
+    }
+
+    #[test]
+    fn a_long_fixed_list_keeps_model_indices_and_scroll_with_bounded_tile_count() {
+        let mut ui = tree_changed(|text| text.replace("<_y>0</_y><_VerticalSpacing>10</_VerticalSpacing>", "<_y>0</_y><height>40</height>"));
+        let mut tiles = InventoryTiles::default();
+        let model = shown(1_358, 1_200);
+        run_virtualized(&mut ui, Some(model), &mut tiles).unwrap();
+        let side = Side::Player;
+        assert_eq!(tiles.written.counted.rows, 1_358);
+        assert!(rows(&tiles).len() <= 22);
+        let selected = tiles.view.row_tile(side, 1_200).unwrap();
+        let stale = selected.tile;
+        assert_eq!(ui.tile(stale).get("listindex").map(Value::num), Some(1200.0));
+        assert_eq!(ui.tile(stale).get("_y").map(Value::num), Some(48_000.0));
+        assert!(tiles.view.scroll_extent(side).1 > 1_300.0);
+
+        assert!(tiles.view.scroll_to(side, 0.0));
+        run_virtualized(&mut ui, None, &mut tiles).unwrap();
+        assert!(!ui.is_live(stale));
+        assert_eq!(tiles.view.row_start(side), 0);
+        assert_eq!(tiles.view.value(side), 0.0);
+        assert!(tiles.view.guard(crate::menu::model::Mode::Inventory, side, 1_200, true, 1).is_some());
+        assert!(tiles.view.guard(crate::menu::model::Mode::Inventory, side, 1_200, false, 1).is_none());
+    }
+
+    #[test]
+    fn list_virtualization_off_keeps_offscreen_tiles_and_skips_the_cache() {
+        let mut ui = tree();
+        let mut tiles = InventoryTiles::default();
+        let mut fonts = TestFonts::default();
+        page(&mut ui, Some(shown(64, 0)), true, &mut tiles, &mut fonts).unwrap();
+        let side = Side::Player;
+        assert_eq!(rows(&tiles).len(), 64);
+        let tile = tiles.view.row_tile(side, 63).unwrap().tile;
+        let path = ui.path_of(tile);
+        assert_eq!(ui.find_tile(&path), Some(tile));
+        assert_eq!(ui.tile(tile).get("listindex"), Some(&Value::Num(63.0)));
+        assert!(tiles.written.steady.is_none());
+        fonts.virtualize = true;
+        page(&mut ui, None, true, &mut tiles, &mut fonts).unwrap();
+        assert!(tiles.view.row_tile(side, 63).is_none());
+        assert!(ui.find_tile(&path).is_none());
+        fonts.virtualize = false;
+        page(&mut ui, None, true, &mut tiles, &mut fonts).unwrap();
+        assert_eq!(rows(&tiles).len(), 64);
+        assert!(tiles.view.row_tile(side, 63).is_some());
+        assert!(ui.find_tile(&path).is_some());
+        assert!(tiles.written.steady.is_none());
+    }
+
+    #[test]
+    fn steady_inventory_settles_pending_cross_menu_expressions() {
+        let mut ui = tree_changed(|xml| xml.replace(
+            r#"<menu name="InventoryMenu">"#,
+            r#"<menu name="InventoryMenu"><user9><copy src="CacheSource" trait="user0"/></user9>"#,
+        ));
+        let src = MemSource::default().with("source.xml", r#"<menu name="CacheSource"><user0>1</user0></menu>"#);
+        ui.load_menu(&src, "source.xml").unwrap();
+        let mut tiles = InventoryTiles::default();
+        let mut fonts = TestFonts { virtualize: true, ..Default::default() };
+        page(&mut ui, Some(shown(3, 0)), true, &mut tiles, &mut fonts).unwrap();
+        page(&mut ui, None, true, &mut tiles, &mut fonts).unwrap();
+        let layouts = fonts.layouts;
+        page(&mut ui, None, true, &mut tiles, &mut fonts).unwrap();
+        assert_eq!(fonts.layouts, layouts, "unchanged frames should hit the cache");
+        assert_eq!(ui.get_float("InventoryMenu/user9"), Some(1.0));
+        assert!(ui.set_float("CacheSource/user0", 2.0));
+        assert_eq!(ui.get_float("InventoryMenu/user9"), Some(1.0));
+        page(&mut ui, None, true, &mut tiles, &mut fonts).unwrap();
+        assert_eq!(ui.get_float("InventoryMenu/user9"), Some(2.0));
+        assert_eq!(fonts.layouts, layouts + 1);
+    }
+
+    #[test]
+    fn steady_inventory_remeasures_when_font_metrics_change() {
+        let mut ui = tree();
+        let mut tiles = InventoryTiles::default();
+        let mut fonts = TestFonts { virtualize: true, ..Default::default() };
+        page(&mut ui, Some(shown(3, 0)), true, &mut tiles, &mut fonts).unwrap();
+        let width = at(&ui, TITLE, "width");
+        let generation = ui.value_gen();
+        let layouts = fonts.layouts;
+        fonts.metrics += 1;
+        assert_eq!(ui.value_gen(), generation);
+        page(&mut ui, None, true, &mut tiles, &mut fonts).unwrap();
+        assert_eq!(at(&ui, TITLE, "width"), width + 1.0);
+        assert_eq!(fonts.layouts, layouts + 1);
     }
 
     #[test]
@@ -3093,7 +3303,7 @@ mod tests {
         });
         let mut t = InventoryTiles::default();
         let menu = run(&mut ui, Some(shown(2, 0)), &mut t).unwrap();
-        let pieces = TestFonts.set_out(&ui, menu);
+        let pieces = TestFonts::default().set_out(&ui, menu);
         assert!(!pieces.is_empty());
 
         // 1. IM_MainRect/visible == 0 with visible overlay pieces passes usable().
@@ -3311,5 +3521,148 @@ End
         assert_eq!(ui_num(game, "_overs"), 2.0);
         assert_eq!(ui_num(game, "_kb"), 1.0);
         assert_eq!(ui_num(game, "_kbMenu"), 1002.0);
+    }
+
+    #[test]
+    fn inventory_list_rows_receive_builtin_tile_id_29_when_template_omits_id() {
+        let mut ui = tree();
+        let mut t = InventoryTiles::default();
+        run(&mut ui, Some(shown(2, 0)), &mut t).unwrap();
+        let row0 = t.view.rows[Side::Player as usize].first().expect("row 0");
+        let row1 = t.view.rows[Side::Player as usize].get(1).expect("row 1");
+        assert_eq!(ui.tile(row0.tile).get("id").map(Value::num), Some(29.0));
+        assert_eq!(ui.tile(row1.tile).get("id").map(Value::num), Some(29.0));
+    }
+
+    #[test]
+    fn tab_switch_updates_current_tab_before_row_measurement_and_preserves_repair_visible_expr() {
+        // VUI+/ySIAssortedFixes-style repair visibility gated on `_CurrentTab <= 1 && !_KeyringOpen`,
+        // plus a tab-dependent row template width (PipBoyUITweaks pattern).
+        let mut ui = tree_changed(|xml| {
+            xml.replace(
+                r#"<image name="IM_RepairButton"><target>&true;</target>"#,
+                r#"<image name="IM_RepairButton"><visible><copy src="IM_Tabline" trait="_CurrentTab"/><lte>1</lte><and><not src="io()" trait="_KeyringOpen"/></and></visible><target>&true;</target>"#,
+            )
+            .replace(
+                r#"<hotrect name="IM_InventoryListTemplateRect"><target>&true;</target><x>10</x><width>250</width>"#,
+                r#"<hotrect name="IM_InventoryListTemplateRect"><target>&true;</target><x>10</x><width><copy>250</copy><sub><copy>40</copy><onlyif><copy src="IM_Tabline" trait="_CurrentTab"/><eq>2</eq></onlyif></sub></width>"#,
+            )
+        });
+        let mut t = InventoryTiles::default();
+        let repair = button_path("IM_RepairButton");
+
+        // Tab 0 (Weapons): `_CurrentTab == 0`, Repair visible, row width 250.
+        let mut s = shown(2, 0);
+        s.tab = 0;
+        run(&mut ui, Some(s.clone()), &mut t).unwrap();
+        assert_eq!(at(&ui, TABLINE, "_CurrentTab"), 0.0);
+        assert_eq!(at(&ui, &repair, "visible"), 1.0);
+        let row0_weapons = rows(&t)[0].tile;
+        assert_eq!(ui.tile(row0_weapons).get("width").map(Value::num), Some(250.0));
+
+        // Open and close keyring: expression must NOT be clobbered by scalar writes.
+        s.keyring = true;
+        s.repair.shown = false;
+        run(&mut ui, Some(s.clone()), &mut t).unwrap();
+        assert_eq!(at(&ui, &repair, "visible"), 0.0);
+        s.keyring = false;
+        s.repair.shown = true;
+        run(&mut ui, Some(s.clone()), &mut t).unwrap();
+        assert_eq!(at(&ui, &repair, "visible"), 1.0);
+
+        // Switch to Tab 2 (Aid): `_CurrentTab` updates BEFORE measuring rows & writing model,
+        // so Aid row width is 210 on the very first frame and Repair hides via its XML expression.
+        s.tab = 2;
+        run(&mut ui, Some(s), &mut t).unwrap();
+        assert_eq!(at(&ui, TABLINE, "_CurrentTab"), 2.0);
+        assert_eq!(at(&ui, &repair, "visible"), 0.0, "Aid tab hides Repair via authored XML expression");
+        let row0_aid = rows(&t)[0].tile;
+        assert_eq!(ui.tile(row0_aid).get("width").map(Value::num), Some(210.0));
+    }
+
+    #[test]
+    fn virtualized_list_keyboard_focus_tracks_scrolled_row_tile() {
+        use crate::menu::model::{MenuModel, Row};
+        use crate::script::ScriptState;
+
+        let make_row = |id: u32, name: String| Row {
+            item: fnv_sim::FormId(id),
+            at: None,
+            name,
+            count: 1,
+            weight: Some(1.0),
+            value: Some(10),
+            kind: None,
+            equipped: false,
+            quest: false,
+            condition: None,
+            icon: None,
+            price: None,
+            bartered: false,
+            loaded: false,
+            dim: false,
+            mods: 0,
+            mods_value: 0,
+            folder: None,
+            reference: None,
+            live: false,
+            source: None,
+            ysi: None,
+        };
+
+        let mut state = ScriptState::over_no_plugins();
+        let game = &mut state.rt.as_mut().unwrap().game;
+        game.ui_tree = tree_changed(|xml| {
+            xml.replace(
+                r#"<menu name="InventoryMenu">"#,
+                r#"<menu name="InventoryMenu"><class>&InventoryMenu;</class>"#,
+            )
+            .replace("<_y>0</_y><_VerticalSpacing>10</_VerticalSpacing>", "<_y>0</_y><height>40</height>")
+        });
+        let mut tiles = InventoryTiles::default();
+        let mut s = shown(40, 35);
+        s.tab = 2;
+        run_virtualized(&mut game.ui_tree, Some(s), &mut tiles).unwrap();
+        assert!(tiles.view.windowed(Side::Player), "40-row clipped list is virtualized");
+        let expected_tile = tiles.view.row_tile(Side::Player, 35).expect("row 35 tile in active window").tile;
+
+        let mut model = MenuModel::empty_inventory();
+        model.lists[Side::Player as usize].rows = (0..40).map(|i| make_row(0x2000 + i, format!("Aid {i:02}"))).collect();
+        model.selected[Side::Player as usize] = 35;
+        model.navigated = 1;
+
+        assert!(sync_keyboard_focus(game, &mut tiles, Some(&model), 2, false, true));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), Some(expected_tile));
+    }
+
+    #[test]
+    fn wrapped_list_container_resolves_highlight_and_scroll_in_item_menu() {
+        let mut ui = tree_changed(|xml| {
+            let start = xml.find(r#"<hotrect name="IM_InventoryList">"#).expect("list start");
+            let after = &xml[start..];
+            let end_rel = after.find(r#"<rect name="IM_HotKeyWheel">"#).expect("hotkey wheel after list");
+            let mut out = String::with_capacity(xml.len() + 40);
+            out.push_str(&xml[..start]);
+            out.push_str(r#"<rect name="ModListWrapper">"#);
+            out.push_str(&after[..end_rel]);
+            out.push_str("</rect>");
+            out.push_str(&after[end_rel..]);
+            out
+        });
+        assert!(ui.find_tile(LIST).is_none(), "wrapped list is not at direct vanilla path");
+        let list_id = super::list::find_or_resolve(&ui, LIST).expect("list resolves through wrapper");
+        let mut t = InventoryTiles::default();
+        run(&mut ui, Some(shown(4, 2)), &mut t).unwrap();
+        let hl = ui
+            .tile(list_id)
+            .children
+            .iter()
+            .copied()
+            .find(|&c| ui.is_live(c) && ui.tile(c).name.eq_ignore_ascii_case(super::list::HIGHLIGHT))
+            .expect("highlight child");
+        assert_eq!(ui.tile(hl).get(crate::tiles::layout::HOTRECT_FILL).map(Value::num), Some(1.0));
+        let row2 = t.view.row_tile(Side::Player, 2).expect("row 2").tile;
+        assert_eq!(ui.tile(list_id).get("_highlight_y").map(Value::num), ui.tile(row2).get("y").map(Value::num));
+        assert_eq!(ui.tile(list_id).get("_selected_height").map(Value::num), Some(ROW_H));
     }
 }

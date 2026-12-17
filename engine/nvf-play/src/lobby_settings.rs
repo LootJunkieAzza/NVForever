@@ -8,8 +8,8 @@
 //! in its own save) and its emotes (the Social tab's button, `crate::emotes`, kept in the
 //! player's own home). Extra co-op games, the games options, are the host's and sit on the
 //! Social tab, where future settings go. Each setting is only a row of the table below, in the
-//! tab (section) it belongs to; party mode, when it lands, is a host row of Progression of its
-//! own, and requires nothing.
+//! tab (section) it belongs to; party mode is a host row of Social of its own, and
+//! requires nothing.
 //!
 //! **Kept past a lobby.** The options a host chooses for a session (friendly fire, extra
 //! co-op games, who may kill NPCs in conversation, asking before players join) and a player's
@@ -57,6 +57,10 @@
 //!   names: ["A", "B"], default: "A", requires: [] }`; read it with
 //!   [`LobbySettings::choice`]. A new row then needs only its consumer: read
 //!   `LobbySettings::on("key")` (a system: `Res<LobbySettings>`; the world: [`is_on`]).
+//! - A **number** (`number "key" { label, note, min, max, default, steps: [..], requires: [] }`)
+//!   is a whole number kept within `min..=max` (a value outside is clamped, never refused; the
+//!   file takes any value in range, `10,000` too); a press steps through `steps`. Read it with
+//!   [`LobbySettings::number`] (the host's while a guest).
 //! - `own_switch` is a player's own row (a guest edits it, and the host does not send it).
 //!   Only the progression switch is one: a guest's other rows are the host's.
 //! - Nothing else: the file, the tab, the guests' copy and the migration follow the table.
@@ -85,6 +89,9 @@ pub const GUEST_ONLY: &str = "Only a guest's game uses this.";
 pub enum Kind {
     Switch { default: bool },
     Choice { names: &'static [&'static str], default: &'static str },
+    /// A whole number within `min..=max` (a value outside it is clamped, never refused); a
+    /// press steps through `steps`, any value in range can be written in the file.
+    Number { min: u32, max: u32, default: u32, steps: &'static [u32] },
 }
 
 /// A row of the table ([`lobby_rows!`]).
@@ -108,6 +115,7 @@ impl RowSpec {
         match self.kind {
             Kind::Switch { default } => switch_text(default).to_string(),
             Kind::Choice { default, .. } => default.to_string(),
+            Kind::Number { default, .. } => default.to_string(),
         }
     }
 
@@ -117,8 +125,19 @@ impl RowSpec {
         match self.kind {
             Kind::Switch { .. } => crate::settings::parse_switch(text).map(|on| switch_text(on).to_string()),
             Kind::Choice { names, .. } => names.iter().find(|n| n.eq_ignore_ascii_case(text.trim())).map(|n| n.to_string()),
+            Kind::Number { min, max, .. } => parse_number(text).map(|n| n.clamp(min, max).to_string()),
         }
     }
+}
+
+/// A whole number as a player writes it: digits, with `,` or `_` grouping or spaces allowed
+/// (`10,000`); `None`: not a number. A number past `u32` reads as the largest.
+fn parse_number(text: &str) -> Option<u32> {
+    let digits: String = text.trim().chars().filter(|c| !matches!(c, ',' | '_' | ' ')).collect();
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(digits.parse::<u32>().unwrap_or(u32::MAX))
 }
 
 fn switch_text(on: bool) -> &'static str {
@@ -137,6 +156,9 @@ macro_rules! lobby_rows {
     };
     (@spec own_switch $sec:literal $key:literal $label:literal $note:literal default: $d:tt requires: $r:tt) => {
         RowSpec { key: $key, section: $sec, label: $label, note: $note, requires: &$r, kind: Kind::Switch { default: $d }, personal: true }
+    };
+    (@spec number $sec:literal $key:literal $label:literal $note:literal min: $mi:tt max: $ma:tt default: $d:tt steps: $st:tt requires: $r:tt) => {
+        RowSpec { key: $key, section: $sec, label: $label, note: $note, requires: &$r, kind: Kind::Number { min: $mi, max: $ma, default: $d, steps: &$st }, personal: false }
     };
     (@spec choice $sec:literal $key:literal $label:literal $note:literal names: $n:tt default: $d:tt requires: $r:tt) => {
         RowSpec { key: $key, section: $sec, label: $label, note: $note, requires: &$r, kind: Kind::Choice { names: &$n, default: $d }, personal: false }
@@ -163,10 +185,30 @@ lobby_rows! {
             default: true,
             requires: []
         },
+        choice "difficulty-lock" {
+            label: "Lock difficulty",
+            note: "Off: each player keeps their own difficulty. Any other level is applied to every player in the lobby, the host too, and their own Difficulty rows are greyed.",
+            names: ["Off", "Very Easy", "Easy", "Normal", "Hard", "Very Hard", "Custom"],
+            default: "Off",
+            requires: []
+        },
         switch "coop-ask" {
             label: "Ask before players join",
             note: "On: when you host, a player joining by online code waits until you let them in from the Co-op Lobby. Players on your network join at once.",
             default: true,
+            requires: []
+        },
+        choice "coop-voice-range" {
+            label: "Voice range",
+            note: "The host's rule: how far a voice carries. It fades with distance and is gone at the range.",
+            names: ["Short", "Normal", "Long", "Far"],
+            default: "Normal",
+            requires: []
+        },
+        switch "shared-faction-standing" {
+            label: "Shared faction standing",
+            note: "On: every player has the host's reputations and faction standing, but a disguise fools a faction only for the player wearing it. Each player's own save keeps its own standing.",
+            default: false,
             requires: []
         }
     }
@@ -184,6 +226,21 @@ lobby_rows! {
             note: "Not used yet: no extra games are in this build, so nothing reads this. The host's choice will count for all.",
             default: false,
             requires: []
+        },
+        switch "party-mode" {
+            label: "Party mode",
+            note: "Everyone plays as equals: any player can talk to anyone and move the shared quests on.",
+            default: false,
+            requires: []
+        },
+        number "chat-limit" {
+            label: "Chat message length",
+            note: "The most characters one chat message can have, from 10 to 10,000. A longer message is cut. The host's choice counts for all.",
+            min: 10,
+            max: 10000,
+            default: 256,
+            steps: [10, 64, 128, 256, 512, 1000, 2500, 5000, 10000],
+            requires: []
         }
     }
 }
@@ -197,7 +254,14 @@ pub struct LobbySettings {
     own: BTreeMap<String, String>,
     /// The host's values (every row, requirements applied) while a guest.
     host: Option<BTreeMap<String, String>>,
+    /// Whether this game is in a co-op session (hosting or a guest): the difficulty lock
+    /// counts only then, so single player is never touched by a kept lock.
+    session: bool,
 }
+
+/// What a host sends besides the table's rows: the Custom multipliers (`dealt,taken,xp`)
+/// while the difficulty lock is Custom.
+pub const CUSTOM_KEY: &str = "difficulty-lock-custom";
 
 /// Requirements are followed this deep (a table that loops stops being on) [design: longer
 /// than any chain in the table, so only a loop reaches it].
@@ -253,6 +317,14 @@ impl LobbySettings {
         self.raw_in(ROWS, key, true)
     }
 
+    /// The value of number row `key` (the host's while a guest), within its range; the row's
+    /// default for a key that is not a number row.
+    pub fn number(&self, key: &str) -> u32 {
+        let Some(spec) = Self::spec(ROWS, key) else { return 0 };
+        let Kind::Number { min, max, default, .. } = spec.kind else { return 0 };
+        self.raw_in(ROWS, key, true).parse::<u32>().unwrap_or(default).clamp(min, max)
+    }
+
     /// Why row `key` cannot be changed now, in `rows`: a guest's rows are the host's, then
     /// the first requirement that is off.
     pub fn status_in(&self, rows: &[RowSpec], key: &str) -> Option<&'static str> {
@@ -270,7 +342,7 @@ impl LobbySettings {
 
     /// The host's values reached this guest, or the session ended (`None`).
     pub fn set_host(&mut self, host: Option<Vec<(String, String)>>) {
-        self.host = host.map(|v| v.into_iter().filter(|(k, _)| Self::spec(ROWS, k).is_some()).collect());
+        self.host = host.map(|v| v.into_iter().filter(|(k, _)| Self::spec(ROWS, k).is_some() || k == CUSTOM_KEY).collect());
     }
 
     pub fn host(&self) -> Option<&BTreeMap<String, String>> {
@@ -290,11 +362,54 @@ impl LobbySettings {
             .map(|r| {
                 let text = match r.kind {
                     Kind::Switch { .. } => switch_text(self.on_in(rows, r.key, false)).to_string(),
-                    Kind::Choice { .. } => self.raw_in(rows, r.key, false),
+                    Kind::Choice { .. } | Kind::Number { .. } => self.raw_in(rows, r.key, false),
                 };
                 (r.key.to_string(), text)
             })
+            .chain(self.own_choice("difficulty-lock").eq("Custom").then(|| {
+                let c = crate::difficulty::custom();
+                (CUSTOM_KEY.to_string(), format!("{},{},{}", c.dealt, c.taken, c.kill_xp))
+            }))
             .collect()
+    }
+
+    /// This game's own value of choice `key` (the host's word is not looked at).
+    pub fn own_choice(&self, key: &str) -> String {
+        self.raw_in(ROWS, key, false)
+    }
+
+    pub fn session(&self) -> bool {
+        self.session
+    }
+
+    /// Say whether this game is in a co-op session (hosting or a guest).
+    pub fn set_session(&mut self, session: bool) {
+        self.session = session;
+    }
+
+    /// The difficulty every player plays at while the lock is on, and the Custom
+    /// multipliers it comes with: the host's word while a guest, this game's own while hosting;
+    /// `None` when the lock is Off, the game is not in a session, or the host's word names no
+    /// level (a guest checks what it hears: unknown names and bad numbers are not a lock).
+    pub fn difficulty_lock(&self) -> Option<(fnv_game::difficulty::Difficulty, fnv_game::difficulty::CustomDifficulty)> {
+        use fnv_game::difficulty::{CustomDifficulty, CHOICES};
+        if !self.session {
+            return None;
+        }
+        let name = self.choice("difficulty-lock");
+        let level = *CHOICES.iter().find(|d| d.name() == name)?;
+        let custom = match &self.host {
+            Some(h) if level == fnv_game::difficulty::Difficulty::Custom => {
+                let parts: Vec<f64> = h.get(CUSTOM_KEY)?.split(',').map(|p| p.trim().parse::<f64>()).collect::<Result<_, _>>().ok()?;
+                let [dealt, taken, kill_xp] = parts[..] else { return None };
+                if ![dealt, taken, kill_xp].iter().all(|v| v.is_finite()) {
+                    return None;
+                }
+                CustomDifficulty { dealt, taken, kill_xp }.clamped()
+            }
+            _ => crate::difficulty::custom(),
+        };
+        Some((level, custom))
     }
 
     /// Set row `key` to `text` (as [`RowSpec::normalize`] reads it); false: not a row, or not a
@@ -392,6 +507,12 @@ pub fn load(world: &mut World) {
     if std::env::var("NVF_COOP_FRIENDLY_FIRE").is_ok_and(|v| v == "1") {
         settings.own.insert("friendly-fire".into(), "1".into());
     }
+    if std::env::var("NVF_COOP_SHARED_STANDING").is_ok_and(|v| v == "1") {
+        settings.own.insert("shared-faction-standing".into(), "1".into());
+    }
+    if let Some(name) = std::env::var("NVF_COOP_DIFFICULTY_LOCK").ok().and_then(|v| ROWS.iter().find(|r| r.key == "difficulty-lock").and_then(|r| r.normalize(&v))) {
+        settings.own.insert("difficulty-lock".into(), name);
+    }
     world.insert_resource(settings);
 }
 
@@ -459,7 +580,7 @@ pub fn views(settings: &LobbySettings, hosting: bool) -> Vec<RowView> {
         .map(|(row, r)| {
             let text = match r.kind {
                 Kind::Switch { .. } => switch_text(settings.on(r.key)).to_string(),
-                Kind::Choice { .. } => settings.choice(r.key),
+                Kind::Choice { .. } | Kind::Number { .. } => settings.choice(r.key),
             };
             RowView { row, text, locked: status_of(settings, hosting, r.key) }
         })
@@ -474,6 +595,10 @@ pub fn pressed(view: &RowView) -> Option<String> {
         Kind::Choice { names, .. } => {
             let at = names.iter().position(|n| n.eq_ignore_ascii_case(&view.text)).map_or(0, |i| i + 1);
             names[at % names.len()].to_string()
+        }
+        Kind::Number { default, steps, .. } => {
+            let now = view.text.parse::<u32>().unwrap_or(default);
+            steps.iter().copied().find(|&s| s > now).or_else(|| steps.first().copied()).unwrap_or(default).to_string()
         }
     })
 }
@@ -572,6 +697,11 @@ mod tests {
             if let Kind::Choice { names, default } = r.kind {
                 assert!(names.contains(&default), "{}: the default is one of its names", r.key);
             }
+            if let Kind::Number { min, max, default, steps } = r.kind {
+                assert!(min <= default && default <= max, "{}: the default is in range", r.key);
+                assert!(steps.windows(2).all(|w| w[0] < w[1]), "{}: steps ascend", r.key);
+                assert!(steps.iter().all(|s| (min..=max).contains(s)) && steps.contains(&default), "{}: steps are in range and include the default", r.key);
+            }
         }
         let listed: usize = SECTIONS.iter().map(|(_, k)| k.len()).sum();
         assert_eq!(listed, ROWS.len(), "every row is in a section");
@@ -584,6 +714,8 @@ mod tests {
         assert!(s.on("kill-in-conversation"));
         assert!(!s.on("extra-coop-games"));
         assert!(s.on("coop-ask"));
+        // Owner's choice: each player keeps their own standing unless the host turns this on.
+        assert!(!s.on("shared-faction-standing"));
         assert!(!s.on("not-a-row"));
         assert!(!s.is_set("friendly-fire"));
     }
@@ -745,9 +877,9 @@ mod tests {
         let heads: Vec<&str> = SECTIONS.iter().map(|(h, _)| *h).collect();
         assert_eq!(heads, ["Gameplay", "Progression", "Social"]);
         let keys = |h: &str| SECTIONS.iter().find(|(s, _)| *s == h).map(|(_, k)| k.to_vec()).unwrap();
-        assert_eq!(keys("Gameplay"), ["friendly-fire", "kill-in-conversation", "coop-ask"]);
+        assert_eq!(keys("Gameplay"), ["friendly-fire", "kill-in-conversation", "difficulty-lock", "coop-ask", "coop-voice-range", "shared-faction-standing"]);
         assert_eq!(keys("Progression"), ["quest-sync"]);
-        assert_eq!(keys("Social"), ["extra-coop-games"]);
+        assert_eq!(keys("Social"), ["extra-coop-games", "party-mode", "chat-limit"]);
         for r in ROWS {
             assert!(SECTIONS.iter().any(|(h, k)| *h == r.section && k.contains(&r.key)), "{} is under its own section", r.key);
         }
@@ -793,6 +925,15 @@ mod tests {
         assert_eq!(pressed(&v("1")).as_deref(), Some("0"));
     }
 
+    /// A value other than the row's default: a switch's opposite, a choice's last name.
+    fn changed(r: &RowSpec) -> String {
+        match r.kind {
+            Kind::Switch { default } => switch_text(!default).to_string(),
+            Kind::Choice { names, default } => names.iter().find(|n| **n != default).map(|n| n.to_string()).unwrap_or_default(),
+            Kind::Number { min, max, default, .. } => (if default == max { min } else { max }).to_string(),
+        }
+    }
+
     #[test]
     fn host_settings_round_trip_through_the_file() {
         let dir = temp_dir("host-round");
@@ -800,8 +941,7 @@ mod tests {
         let mut app = app_with_file(Some(ini.clone()));
         for r in ROWS {
             // The opposite of each default, and again from a fresh start.
-            let flipped = switch_text(r.default_text() != "1");
-            assert!(set_text(app.world_mut(), r.key, flipped));
+            assert!(set_text(app.world_mut(), r.key, &changed(r)));
         }
         let want = views(app.world().resource::<LobbySettings>(), false);
         let app = app_with_file(Some(ini));
@@ -809,7 +949,7 @@ mod tests {
         let s = app.world().resource::<LobbySettings>();
         assert!(ROWS.iter().all(|r| s.is_set(r.key)), "every row came back from the file");
         for r in ROWS {
-            assert_eq!(s.raw_in(ROWS, r.key, false), switch_text(r.default_text() != "1"), "{} kept at its changed value", r.key);
+            assert_eq!(s.raw_in(ROWS, r.key, false), changed(r), "{} kept at its changed value", r.key);
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -875,5 +1015,72 @@ mod tests {
         app.world_mut().resource_mut::<LobbySettings>().set_host(Some(vec![("friendly-fire".into(), "1".into())]));
         assert!(!set_text(app.world_mut(), "friendly-fire", "0"));
         assert!(is_on(app.world(), "friendly-fire"));
+    }
+
+    /// The difficulty lock: Off by default, counts only in a session, the host's word for a
+    /// guest (with the Custom numbers checked), and a bad word is no lock.
+    #[test]
+    fn the_difficulty_lock_follows_the_host_in_a_session() {
+        use fnv_game::difficulty::Difficulty;
+        let mut l = LobbySettings::default();
+        assert_eq!(l.choice("difficulty-lock"), "Off");
+        l.set_session(true);
+        assert_eq!(l.difficulty_lock(), None, "Off is no lock");
+        assert!(l.set_own("difficulty-lock", "hard"));
+        assert_eq!(l.difficulty_lock().map(|(d, _)| d), Some(Difficulty::Hard));
+        l.set_session(false);
+        assert_eq!(l.difficulty_lock(), None, "single player is never locked");
+        l.set_session(true);
+        // A guest hears the host: its own row is not looked at.
+        l.set_host(Some(vec![("difficulty-lock".into(), "Easy".into())]));
+        assert_eq!(l.difficulty_lock().map(|(d, _)| d), Some(Difficulty::Easy));
+        l.set_host(Some(vec![("difficulty-lock".into(), "Impossible".into())]));
+        assert_eq!(l.difficulty_lock(), None, "an unknown level is no lock");
+        let custom = |t: &str| {
+            let mut l = l.clone();
+            l.set_host(Some(vec![("difficulty-lock".into(), "Custom".into()), (CUSTOM_KEY.into(), t.into())]));
+            l.difficulty_lock()
+        };
+        let (d, c) = custom("2,0.75,1.5").unwrap();
+        assert_eq!((d, c.dealt, c.taken, c.kill_xp), (Difficulty::Custom, 2.0, 0.75, 1.5));
+        assert_eq!(custom("99,0.1,1").unwrap().1.dealt, 3.0, "a guest keeps the numbers in range");
+        assert_eq!(custom("1,2"), None);
+        assert_eq!(custom("1,2,nan"), None);
+        assert_eq!(custom("a,b,c"), None);
+        // A host sends the numbers only for Custom, and a stray key from a host is not kept.
+        let mut h = LobbySettings::default();
+        assert!(h.host_rows().iter().all(|(k, _)| k != CUSTOM_KEY));
+        assert!(h.set_own("difficulty-lock", "Custom"));
+        assert!(h.host_rows().iter().any(|(k, _)| k == CUSTOM_KEY));
+        l.set_host(Some(vec![("bogus".into(), "1".into())]));
+        assert!(l.host().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_chat_limit_is_clamped_to_its_range_and_steps_through_its_list() {
+        let spec = LobbySettings::spec(ROWS, "chat-limit").unwrap();
+        assert_eq!(spec.default_text(), "256");
+        assert_eq!(spec.normalize("5").as_deref(), Some("10"), "under the least: the least");
+        assert_eq!(spec.normalize("10,000").as_deref(), Some("10000"), "grouped digits read");
+        assert_eq!(spec.normalize(" 99999999999999 ").as_deref(), Some("10000"), "past u32 still clamps");
+        assert_eq!(spec.normalize("300").as_deref(), Some("300"), "any value in range is kept");
+        assert_eq!(spec.normalize("lots"), None);
+        assert_eq!(spec.normalize("-4"), None);
+        assert_eq!(spec.normalize(""), None);
+        let mut s = LobbySettings::default();
+        assert_eq!(s.number("chat-limit"), 256);
+        assert!(s.set_own("chat-limit", "20"));
+        assert_eq!(s.number("chat-limit"), 20);
+        // A guest counts the host's value; garbage from the host still lands in range.
+        s.set_host(Some(vec![("chat-limit".into(), "1".into())]));
+        assert_eq!(s.number("chat-limit"), 10);
+        s.set_host(Some(vec![("chat-limit".into(), "x".into())]));
+        assert_eq!(s.number("chat-limit"), 256, "unreadable: the default");
+        assert_eq!(s.number("not-a-row"), 0);
+        let row = ROWS.iter().position(|r| r.key == "chat-limit").unwrap();
+        let view = |text: &str| RowView { row, text: text.into(), locked: None };
+        assert_eq!(pressed(&view("256")).as_deref(), Some("512"));
+        assert_eq!(pressed(&view("300")).as_deref(), Some("512"), "the next step above");
+        assert_eq!(pressed(&view("10000")).as_deref(), Some("10"), "wraps round");
     }
 }

@@ -16,6 +16,7 @@ import bevy_pbr::{
     render::mesh_functions::get_world_from_local,
 };
 import nvf_assets::tone_input::to_tonemap_input;
+import nvf_assets::tone_input::is_tone_clipped;
 
 // sky.rs SkyLight: daylight on the sky's colours, and the sun.
 struct SkyLight {
@@ -41,7 +42,8 @@ struct SkyLight {
     // Physical lighting only (zero otherwise): rgb the colour of the twilight glow's horizon
     // band and (`twilight_upper`) of its arch, the weather's own (sky.rs
     // `SkyState::twilight_colours`); twilight.w the physical night's lunar scatter strength
-    // (0 by day and without a moon), twilight_upper.w unused.
+    // (0 by day and without a moon), twilight_upper.w the twilight gate's lower edge for
+    // the half of the day (sky.rs `SkyState::twilight_gate_low`).
     twilight: vec4<f32>,
     twilight_upper: vec4<f32>,
     // Visual preset sky overrides (tone_presets.rs): x sky brightness scale (1 unchanged),
@@ -53,14 +55,21 @@ struct SkyLight {
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var sun_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var sun_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var glare_texture: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(104) var glare_sampler: sampler;
+// The glare is read with `sun_sampler` (102), and one fewer keeps the sky's pipelines within
+// 16 fragment samplers. On the cloud layers, which carry no sun texture, 102 is the fallback
+// image's sampler (repeat): only the outermost bilinear taps differ (sky.rs `SkyDisplay`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(105) var atmo_lut_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(106) var atmo_lut_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(107) var<storage, read> smooth_sun: vec4<f32>;
+
+fn live_sun_dir() -> vec3<f32> {
+    return normalize(select(sky.sun_dir.xyz, smooth_sun.xyz, smooth_sun.w > 0.5));
+}
 
 // A texture spread over the angular square of half-size atan(half_tan) around the sun
 // (as on a billboard facing the camera), added as colour × alpha.
 fn sun_texel(t: texture_2d<f32>, s: sampler, dir: vec3<f32>, half_tan: f32, disc: vec3<f32>) -> vec3<f32> {
-    let sd = normalize(sky.sun_dir.xyz);
+    let sd = live_sun_dir();
     let c = dot(dir, sd);
     if c <= 0.0 {
         return vec3(0.0);
@@ -224,13 +233,14 @@ const TWILIGHT_ARCH_GAIN: f32 = 0.5;
 // The twilight glow (atmo_luts.rs `twilight_glow`, number for number): the weather's own
 // colours (`sky.twilight`, `sky.twilight_upper`), `horizon` in a horizon band (view
 // elevation sine below 0.24, brighter on the sun's side) and `upper` in an arch (about 0.02
-// to 0.78), times a gate on the sun's elevation sine: zero below -0.11 (about -6.3 degrees)
-// and above 0.11 (about +6.3 degrees), full from -0.01 to 0.015, times clearness. The shape
-// and gate are look choices, not computed by the scattering integral; the colour follows
-// the weather [design].
-fn twilight_glow(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32, horizon: vec3<f32>, upper: vec3<f32>) -> vec3<f32> {
+// to 0.78), times a gate on the sun's elevation sine: zero below `gate_low` (sky.rs
+// `SkyState::twilight_gate_low`: -0.15, about -8.6 degrees, in the evening, -0.11 in the
+// morning and before #8403) and above 0.11 (about +6.3 degrees), full from -0.01 to 0.015,
+// times clearness. The shape and gate are look choices, not computed by the scattering
+// integral; the colour follows the weather [design].
+fn twilight_glow(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32, horizon: vec3<f32>, upper: vec3<f32>, gate_low: f32) -> vec3<f32> {
     let s = normalize(sun_dir);
-    let twilight = smoothstep(-0.11, -0.01, s.y) * (1.0 - smoothstep(0.015, 0.11, s.y)) * clamp(clearness, 0.0, 1.0);
+    let twilight = smoothstep(gate_low, -0.01, s.y) * (1.0 - smoothstep(0.015, 0.11, s.y)) * clamp(clearness, 0.0, 1.0);
     if twilight <= 0.0 {
         return vec3<f32>(0.0);
     }
@@ -357,7 +367,8 @@ fn night_moon_part(instance_index: u32, own: vec3<f32>, dir: vec3<f32>) -> vec3<
     if sky.night.w <= 0.0 {
         return vec3(0.0);
     }
-    let to_moon = night_centre(instance_index) + sky.moon.xyz - view.world_position.xyz;
+    let moon_offset = select(sky.moon.xyz, -live_sun_dir() * length(sky.moon.xyz), smooth_sun.w > 0.5);
+    let to_moon = night_centre(instance_index) + moon_offset - view.world_position.xyz;
     return night_moon(select(own, vec3(1.0), sky.params.w > 1.5), dir, to_moon);
 }
 
@@ -395,7 +406,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let dir = normalize(in.world_position.xyz - view.world_position.xyz);
     let clearness = sky.sun_dir.w;
     if clearness > 0.0 {
-        let sd = normalize(sky.sun_dir.xyz);
+        let sd = live_sun_dir();
         let day_vis = smoothstep(-0.04, 0.25, sd.y);
         let phys_weight = smoothstep(0.10, 0.85, clearness);
         var out: FragmentOutput;
@@ -410,7 +421,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let moon_alpha = select(0.0, pow(a, 2.6), a > 1e-5);
             out.color = vec4(c.rgb * 4.5, moon_alpha);
         } else if sky.params.w > 1.5 {
-            var phys_sky = eval_physical_sky(dir, sd, clearness) + twilight_glow(dir, sd, clearness, sky.twilight.rgb, sky.twilight_upper.rgb);
+            var phys_sky = eval_physical_sky(dir, sd, clearness) + twilight_glow(dir, sd, clearness, sky.twilight.rgb, sky.twilight_upper.rgb, sky.twilight_upper.w);
             // Physical lunar Rayleigh + Mie scattering in the night atmosphere (zero by day and
             // on moonless climates; driven by BETA_R and phase/visibility in `sky.twilight.w`).
             if sky.twilight.w > 0.0 {
@@ -444,7 +455,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let weather_sky = scaled_base * mix(0.45, 1.35, day_vis);
             var sky_rad = mix(weather_sky, phys_sky, phys_weight) + sky.glow.rgb;
             let sun_tex = sun_texel(sun_texture, sun_sampler, dir, sky.sun.w, sky.disc.xyz);
-            let glare_tex = sun_texel(glare_texture, glare_sampler, dir, sky.glare.w, vec3(0.0));
+            let glare_tex = sun_texel(glare_texture, sun_sampler, dir, sky.glare.w, vec3(0.0));
             let disc_core = smoothstep(0.99978, 0.99993, dot(dir, sd)) * 18.0;
             sky_rad += sky.sun.rgb * (sun_tex * 2.4 + vec3<f32>(disc_core)) + sky.glare.rgb * glare_tex * 1.1;
             // Night sky detail: the moon's glow, drawn with the sun's disc and glare as in the
@@ -459,7 +470,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let density_gain = mix(0.65, 2.30, shaped_a);
             let cloud_gain = mix(1.0, density_gain, clear_day) * mix(1.0, 1.55, day_vis * (1.0 - phys_weight));
             let silver = 1.0 + 0.50 * pow(max(dot(dir, sd), 0.0), 8.0) * day_vis;
-            let glare_tex = sun_texel(glare_texture, glare_sampler, dir, sky.glare.w, vec3(0.0));
+            let glare_tex = sun_texel(glare_texture, sun_sampler, dir, sky.glare.w, vec3(0.0));
             var cloud_rad = c.rgb * (cloud_gain * silver) + sky.glare.rgb * glare_tex * 1.1;
             // Night sky detail: moonlight on the clouds, in their own colour (the blend weighs it
             // by the cloud's alpha), as in the display-value path.
@@ -473,7 +484,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
     if sky.params.w > 0.5 {
         // The sky is centred on the camera: the view ray is the fragment's direction.
-        var add = sky.glare.rgb * sun_texel(glare_texture, glare_sampler, dir, sky.glare.w, vec3(0.0));
+        var add = sky.glare.rgb * sun_texel(glare_texture, sun_sampler, dir, sky.glare.w, vec3(0.0));
         if sky.params.w > 1.5 {
             add += sky.sun.rgb * sun_texel(sun_texture, sun_sampler, dir, sky.sun.w, sky.disc.xyz);
         }
@@ -493,12 +504,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     } else if sky.params.y > 0.5 {
         // Moon disc (masser_*.dds): authored with a bright background behind a faint DXT5
         // alpha halo intended for D3D9 sRGB blending (~alpha^2.2 in linear light). Convert
-        // alpha to linear space so the noisy DXT5 halo disappears; under Tony McMapface
-        // (sky.glow.w < 0.5) emit direct HDR lunar radiance so optical Bloom produces a
-        // smooth phase-matched halo without tony_inverse asymptote shifts.
+        // alpha to linear space so the noisy DXT5 halo disappears; under linear-HDR
+        // tonemapping (`!is_tone_clipped(sky.glow.w)`: Tony McMapface, AgX, Blender Filmic)
+        // emit direct HDR lunar radiance so optical Bloom produces a smooth phase-matched
+        // halo without inverse-curve asymptote shifts.
         let a = clamp(c.a, 0.0, 1.0);
-        let moon_exp = select(2.6, 2.2, sky.glow.w > 0.5);
-        let moon_gain = select(4.5, 1.5, sky.glow.w > 0.5);
+        let clipped = is_tone_clipped(sky.glow.w);
+        let moon_exp = select(2.6, 2.2, clipped);
+        let moon_gain = select(4.5, 1.5, clipped);
         let moon_alpha = select(0.0, pow(a, moon_exp), a > 1e-5);
         out.color = vec4(c.rgb * moon_gain, moon_alpha);
     } else {
