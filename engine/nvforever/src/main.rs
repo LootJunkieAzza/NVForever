@@ -63,6 +63,7 @@ mod codemod_anim;
 mod codemod_anim_ik;
 mod codemod_motion;
 mod codemod_motion_debug;
+mod codemod_destruct;
 mod codemod_rig;
 mod codemod_ui_menus;
 mod codemod_devtools;
@@ -4002,6 +4003,10 @@ fn install_code_mods(
         app.insert_resource(bridge4a);
         app.add_plugins(codemod_motion::CodemodMotionPlugin);
         app.add_plugins(codemod_rig::CodemodRigPlugin);
+        let bridge4b = nvf_play::codemod_p4b::Phase4bBridge::new();
+        launch.set_phase4b_bridge(bridge4b.clone());
+        app.insert_resource(bridge4b);
+        app.add_plugins(codemod_destruct::CodemodDestructPlugin);
         codemod_visual::install(app, &mut launch);
         app.insert_resource(launch);
     }
@@ -4106,6 +4111,10 @@ fn setup(mut commands: Commands, start: Res<StartPose>) {
         // On the current seamless doors place's slot (place_layers.rs).
         place_layers::SlotAware,
     )).id();
+    // Android's main path uses the prepass depth snapshot and resolved color after
+    // transparency. Terrain wireframe is an opaque material, not a late attachment pass.
+    #[cfg(target_os = "android")]
+    commands.entity(cam).insert(bevy::core_pipeline::core_3d::DiscardUnusedMainPassAttachments);
     if start.play {
         commands.entity(cam).insert(nvf_play::PlayerCamera);
     }
