@@ -3303,7 +3303,7 @@ mod tests {
         for s in [0.05, 0.24, 0.6, 1.0] {
             let [new, crescent, half, gibbous, full] = [0.0, 0.25, 0.5, 0.75, 1.0].map(|lit| bounds(&moon(lit), s));
             let by_sun = bounds(&sun, s);
-            for (name, of) in [("near", |b: &ViewBounds| b.near), ("far", |b: &ViewBounds| b.far)] {
+            for (name, of) in [("near", (|b: &ViewBounds| b.near) as fn(&ViewBounds) -> f32), ("far", |b: &ViewBounds| b.far)] {
                 let [n, c, h, g, f, d] = [new, crescent, half, gibbous, full, by_sun].map(|b| of(&b));
                 assert!(d > 0.0 && n == 0.0 && c > 0.0, "{name} at {s}: {n} {c} {d}");
                 assert!(c < h && h < g && g < f, "{name} at {s}: crescent {c}, half {h}, three quarters {g}, full {f}");
