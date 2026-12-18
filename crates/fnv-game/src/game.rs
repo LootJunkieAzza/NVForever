@@ -3098,6 +3098,9 @@ pub struct Game<'a> {
     pub door_heard: std::collections::HashMap<(FormId, FormId), f64>,
     /// The door block being run for an NPC walking through it (`Game::npc_door`).
     pub npc_door_run: Option<crate::npc_doors::DoorRun>,
+    /// By door (or any form): the placed references whose OnTriggerEnter blocks unlock it
+    /// or set it open, read once from the scripts (`crate::npc_doors`, doors.md §5.4).
+    pub(crate) door_openers: std::sync::OnceLock<std::collections::HashMap<FormId, Vec<FormId>>>,
     /// Reference events the engine reported outside a script run (a container menu
     /// opened or closed: OnOpen, OnClose), run at the start of the next frame with the
     /// world in place ([`Game::queue_ref_event`]).
@@ -4433,6 +4436,7 @@ impl<'a> Game<'a> {
             scripts_held: BTreeSet::new(),
             door_gates: Default::default(),
             door_heard: Default::default(),
+            door_openers: std::sync::OnceLock::new(),
             npc_door_run: None,
             queued_ref_events: Vec::new(),
             action_refs: Default::default(),
