@@ -11,7 +11,8 @@
 //! wgpu reports is a FAIL, and so is a layer that is not installed. `--entry` checks a room's entry, `--texture` the
 //! live updates' writes into the volume's texture after one (texture.rs), `--sky` the exterior window's sky moments
 //! and sampled emitters (sky.rs, sampled_emission.rs), `--physical` the physical source's light against its closed
-//! form and the CPU's (physical.rs).
+//! form and the CPU's (physical.rs). The default run also holds the kernels' self-test (#8761) on this device
+//! (self_test.rs).
 
 mod corpus;
 mod emission;
@@ -20,6 +21,7 @@ mod fixtures;
 mod gpu;
 mod physical;
 mod sampled_emission;
+mod self_test;
 mod sky;
 mod texture;
 mod validation;
@@ -74,7 +76,9 @@ fn main() -> ExitCode {
     } else if entry {
         std::thread::scope(|s| s.spawn(|| entry::run(&gpu, soak)).join()).unwrap_or_else(|_| Err("entry thread panicked".into()))
     } else {
-        fixtures::run(&gpu).and_then(|existing| emission::run(&gpu).map(|emitters| existing && emitters))
+        fixtures::run(&gpu)
+            .and_then(|existing| emission::run(&gpu).map(|emitters| existing && emitters))
+            .and_then(|existing| self_test::run(&gpu).map(|tested| existing && tested))
     };
     let passed = check.unwrap_or_else(|e| {
         println!("FAIL: {e}");
