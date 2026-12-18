@@ -2186,8 +2186,8 @@ impl animations::Host for Data {
         loop_anim: bool,
     ) -> Result<modifier_types::OwnedHandle, types::Error> {
         self.v02_stage("animations", "anim.play", true)?;
-        phase2b::validate_play_anim(r, &asset_or_kf, blend_in, speed).map_err(invalid_arg)?;
-        phase2a::require_game_asset_api(&asset_or_kf, self.api).map_err(invalid_arg)?;
+        self.gate_assets(|| phase2b::validate_play_anim(r, &asset_or_kf, blend_in, speed))
+            .map_err(invalid_arg)?;
         let (token, out_handle) = self.mint_handle(owned_handles::HandleKind::Animation)?;
         let owner = self.scope.owner.clone();
         self.scope.state().record_phase2b_command(
