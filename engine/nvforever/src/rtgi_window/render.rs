@@ -91,7 +91,7 @@ fn answer(link: Res<Link>, gpu: Device, state: Option<Res<RtgiGpu>>) {
             if !s.kernel_asked {
                 s.kernel_asked = true;
                 let cache = gpu.pipelines.as_deref().and_then(bevy::render::render_resource::PipelineCache::wgpu_pipeline_cache).cloned();
-                if let Err(why) = make_kernel(link.clone(), device.wgpu_device().clone(), cache) {
+                if let Err(why) = make_kernel(link.clone(), device.wgpu_device().clone(), wgpu::Queue::clone(queue), cache) {
                     s.kernel = Some(Err(why));
                 }
             }
@@ -103,16 +103,15 @@ fn answer(link: Res<Link>, gpu: Device, state: Option<Res<RtgiGpu>>) {
 
 /// The window's kernel (`Target::Texture`) on a thread of its own, under the gate as Bevy's
 /// pipelines are made; in no list of pipelines, but through the renderer's driver cache where it
-/// has one (as the entry's kernels, rtgi_volume/entry/device.rs).
-fn make_kernel(link: Link, device: wgpu::Device, cache: Option<wgpu::PipelineCache>) -> Result<(), String> {
+/// has one (as the entry's kernels, rtgi_volume/entry/device.rs); then tested once on the same
+/// thread (rtgi_volume/kernel_test.rs, #8761): a kernel that fails it twice is the kernel's error,
+/// the stock light outdoors as a kernel not made.
+fn make_kernel(link: Link, device: wgpu::Device, queue: wgpu::Queue, cache: Option<wgpu::PipelineCache>) -> Result<(), String> {
     std::thread::Builder::new()
         .name("rtgi window kernel".into())
         .spawn(move || {
             let start = Instant::now();
-            let kernel = {
-                let _gate = super::link::gate();
-                Kernel::cached(&device, Target::Texture, cache.as_ref()).map(Arc::new)
-            };
+            let kernel = crate::rtgi_volume::kernel_test::made(&device, &queue, Target::Texture, cache.as_ref(), "rtgi window", "the kernel");
             info!("rtgi window: the kernel: {:.1} ms on a thread of its own ({})", start.elapsed().as_secs_f64() * 1e3, kernel.as_ref().map_or_else(String::as_str, |_| "made"));
             if kernel.is_ok() {
                 crate::pipeline_disk_cache::outside_pipelines_made();

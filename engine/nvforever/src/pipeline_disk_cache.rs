@@ -117,6 +117,10 @@
 //! one; the temporary file such a crash leaves is removed by a later run once it is
 //! [`STALE_TEMP_SECS`] old. A driver cache whose contents did not change is not written
 //! again, and one past the cap is not even copied out again that run.
+//!
+//! **After a bounce-light kernel failed its self-test** (#8761, rtgi_volume/kernel_test.rs) the
+//! driver cache is not saved again that run and its file is removed, once no save of it is being
+//! written: the cache holds the bad binary, which a `VkPipelineCache` cannot drop alone.
 
 use crate::pipeline_gate::PipelineGate;
 use bevy::prelude::*;
@@ -159,6 +163,25 @@ static OUTSIDE: AtomicU32 = AtomicU32::new(0);
 /// moment saves the cache with it, as for a pipeline Bevy was asked for.
 pub(crate) fn outside_pipelines_made() {
     OUTSIDE.fetch_add(1, Relaxed);
+}
+
+/// A bounce-light kernel failed its self-test this run (#8761, rtgi_volume/kernel_test.rs): the
+/// driver cache holds the bad binary under that kernel's key, and a `VkPipelineCache` cannot drop
+/// one entry, so this run does not save the driver cache again and its saved file is removed
+/// ([`driver_after_self_test`]); the next start compiles that kernel anew. The composed shaders
+/// and the pipeline list are kept as before.
+static SELF_TEST_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// A kernel made through the driver cache failed its self-test ([`SELF_TEST_FAILED`]).
+pub(crate) fn kernel_failed_self_test() {
+    SELF_TEST_FAILED.store(true, Relaxed);
+}
+
+/// Whether the driver cache is to be let go and its file removed now: after a failed self-test,
+/// once no save of it is being written (a save under way would write the file again after the
+/// removal), while it is still kept.
+fn driver_after_self_test(failed: bool, writing: bool, kept: bool) -> bool {
+    failed && !writing && kept
 }
 
 /// The composed shaders' file in the cache folder.
@@ -683,6 +706,19 @@ fn composed_save_due(changed: bool, pending_new: u32, since_composed: Option<f64
 }
 
 fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>) {
+    if driver_after_self_test(SELF_TEST_FAILED.load(Relaxed), disk.writing.load(Relaxed), disk.driver.is_some()) {
+        if let Some((_, file)) = disk.driver.take() {
+            IoTaskPool::get()
+                .spawn(async move {
+                    match std::fs::remove_file(&file) {
+                        Ok(()) => info!("pipeline cache: a kernel failed its self-test (#8761): {} removed and not saved again this run; the next start compiles anew", file.display()),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => info!("pipeline cache: a kernel failed its self-test (#8761): not saved this run, none at {}", file.display()),
+                        Err(e) => warn!("pipeline cache: a kernel failed its self-test (#8761): not saved again this run; {} not removed: {e}", file.display()),
+                    }
+                })
+                .detach();
+        }
+    }
     let Some(gate) = gate else { return };
     let now = Instant::now();
     if gate.busy() > 0 {
@@ -1280,6 +1316,14 @@ mod tests {
         save_driver(&vec![0; MAX_DRIVER_BYTES + 1], &file, &saved, 2);
         assert!(!file.exists(), "over the cap: removed, not left to be read and grow again");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn after_a_failed_self_test_the_driver_cache_goes_once_no_save_is_being_written() {
+        assert!(driver_after_self_test(true, false, true));
+        assert!(!driver_after_self_test(true, true, true), "a save under way would write it again");
+        assert!(!driver_after_self_test(true, false, false), "already let go, or never kept");
+        assert!(!driver_after_self_test(false, false, true), "a healthy run saves as before");
     }
 
     #[test]

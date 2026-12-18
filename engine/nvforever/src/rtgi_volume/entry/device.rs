@@ -160,7 +160,7 @@ fn answer(link: Res<Link>, gpu: Device, state: Option<Res<RtgiGpu>>, mut told: L
     // and a first visit ran out of its limit waiting for them: they are made as soon as the device
     // has ray queries, before the rest of stage one (the hook) can be asked.
     if !s.kernels_asked && !s.refuse {
-        if let (Some(device), Some(adapter)) = (gpu.device.as_deref().filter(|d| nvf_rtgi_live::supported(d.wgpu_device()).is_ok()), gpu.adapter.as_deref()) {
+        if let (Some(device), Some(queue), Some(adapter)) = (gpu.device.as_deref().filter(|d| nvf_rtgi_live::supported(d.wgpu_device()).is_ok()), gpu.queue.as_deref(), gpu.adapter.as_deref()) {
             s.kernels_asked = true;
             // [design, #8069] Not on an adapter the known-crash rule refuses (admit.rs
             // `driver_rule`; stage one below says the refusal): nothing of the bounce light's is
@@ -175,7 +175,7 @@ fn answer(link: Res<Link>, gpu: Device, state: Option<Res<RtgiGpu>>, mut told: L
                     s.live = Some(live);
                 }
                 let cache = gpu.pipelines.as_deref().and_then(PipelineCache::wgpu_pipeline_cache).cloned();
-                if let Err(e) = make_kernels(link.clone(), device.wgpu_device().clone(), cache) {
+                if let Err(e) = make_kernels(link.clone(), device.wgpu_device().clone(), wgpu::Queue::clone(queue), cache) {
                     s.kernels = Some(Err(e));
                 }
             }
@@ -348,14 +348,16 @@ pub(super) fn live_writes(features: wgpu::TextureFormatFeatures, limits: &wgpu::
 /// first finds them there; then, where live updates were admitted, theirs on another thread, so
 /// that an entry never waits for it ([observed 2026-11-26] a cold build of a kernel took 1.2-2.6
 /// s; [observed 2026-11-28] 1.4-2.2 s for the two on every start, the driver's own cache not
-/// answering). Made at once, the two take about the longer one's time, not both. An error where
-/// no thread is to be had.
-fn make_kernels(link: Link, device: wgpu::Device, cache: Option<wgpu::PipelineCache>) -> Result<(), String> {
+/// answering). Made at once, the two take about the longer one's time, not both. Each is tested
+/// once on the thread that made it (rtgi_volume/kernel_test.rs, #8761): one that fails it twice is
+/// the kernels' error (the entry refused: the stock light in every interior), the live lane's the
+/// lane's (no live updates). An error where no thread is to be had.
+fn make_kernels(link: Link, device: wgpu::Device, queue: wgpu::Queue, cache: Option<wgpu::PipelineCache>) -> Result<(), String> {
     std::thread::Builder::new().name("rtgi entry kernels".into()).spawn(move || {
         let start = Instant::now();
         let made = |target: Target| {
-            let _gate = gate();
-            Kernel::cached(&device, target, cache.as_ref()).map(Arc::new)
+            let name = if target == Target::Reach { "the reach kernel" } else { "the moments kernel" };
+            super::super::kernel_test::made(&device, &queue, target, cache.as_ref(), "rtgi entry", name)
         };
         let kernels = std::thread::scope(|s| {
             let moments = std::thread::Builder::new().name("rtgi entry kernel".into()).spawn_scoped(s, || made(Target::Moments));
@@ -377,10 +379,7 @@ fn make_kernels(link: Link, device: wgpu::Device, cache: Option<wgpu::PipelineCa
             let theirs = link.clone();
             let made = std::thread::Builder::new().name("rtgi live kernel".into()).spawn(move || {
                 let start = Instant::now();
-                let kernel = {
-                    let _gate = gate();
-                    Kernel::cached(&device, Target::Texture, cache.as_ref()).map(Arc::new)
-                };
+                let kernel = super::super::kernel_test::made(&device, &queue, Target::Texture, cache.as_ref(), "rtgi live", "the kernel");
                 info!("rtgi live: the kernel: {:.1} ms on a thread of its own ({})", start.elapsed().as_secs_f64() * 1e3, kernel.as_ref().map_or_else(String::as_str, |_| "made"));
                 if kernel.is_ok() {
                     crate::pipeline_disk_cache::outside_pipelines_made();

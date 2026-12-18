@@ -30,6 +30,7 @@ mod admit;
 pub(crate) mod budget;
 pub(crate) mod entry;
 mod gpu;
+pub(crate) mod kernel_test;
 mod made;
 mod plan;
 pub(crate) use gpu::{Held, RtgiGpu};
