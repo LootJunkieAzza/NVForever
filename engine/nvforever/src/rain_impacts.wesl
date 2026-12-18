@@ -18,11 +18,19 @@
 // surface buffer's material where bound, a small neutral splash otherwise, never a ring, dust or
 // droplets; a steep face there rejects the strike (slope rejection). Hard and metal strikes throw
 // up to four small secondary droplets (parts 5-8), closed-form arcs from the slot's seed and age,
-// which spawn nothing. Entries `rain_impacts_vertex`, `rain_impacts_fragment`. An engineering
-// choice of NVForever's own, not the original game's [design].
+// which spawn nothing. Phase 5: two coarser lattices share the draw (the far tiers, spacing x2 out
+// to twice the reach, x4 out to four times, each only where the finer one ends, cross-faded): a
+// far slot stands for the several impacts of its larger cell (a larger, flatter splash or ring, a
+// higher share striking), draws two quads (VERTS_FAR: crown and foot, or two rings), takes the
+// cover's static top where the grid reaches and else finds the ground in the depth
+// (`imp_far_ground`, sheltered by the depth's column alone: `imp_far_open`); no moving receivers,
+// no droplets. The foot on soil darkens what it covers (alpha without light) under a lighter rim,
+// so the dimple reads under any exposure. Entries `rain_impacts_vertex`, `rain_impacts_fragment`.
+// An engineering choice of NVForever's own, not the original game's [design].
 
 import nvforever::wind_field::nvf_wind_gust;
 import nvforever::rain_cover::nvf_rain_open;
+import nvforever::rain_cover::nvf_rain_open_coarse;
 import nvforever::rain_cover::nvf_rain_known;
 import nvforever::rain_cover::nvf_rain_top;
 import nvforever::rain_cover::nvf_rain_surface;
@@ -75,6 +83,9 @@ struct Impacts {
     // The ground's map (rain_ground.rs `RainGround::uniform`): xy the middle of its ring (world
     // x, z); z 1 when it holds anything; w unused.
     ground: vec4<f32>,
+    // The far tiers' lattice cells at the low corners of their regions (rain_impacts.rs
+    // `tier_base`): xy the second tier's (spacing x2), zw the third's (x4).
+    tiers: vec4<f32>,
     // The water surface's height (Bevy y) of the table's 3 x 3 cells, x fastest, or below
     // NO_WATER where a cell has none.
     water: array<vec4<f32>, 3>,
@@ -99,6 +110,32 @@ struct Impacts {
 // Vertices a slot: nine quads (rain_impacts.rs VERTS_PER_SLOT): the crown, the foot, three
 // droplets and four secondary droplets.
 const VERTS: u32 = 54u;
+// The tiers (rain_impacts.rs TIERS, TIER_SLOTS: one lattice of SIDE x SIDE slots each), the near
+// tier's vertices (TIER_SLOTS x VERTS, drawn first) and a far slot's (two quads); the seeds' salt
+// a tier apart, so no far cell strikes in step with the near one at the same coordinates.
+const TIERS: u32 = 3u;
+const TIER_SLOTS: u32 = 2916u;
+const NEAR_VERTS: u32 = 157464u;
+const VERTS_FAR: u32 = 12u;
+const TIER_SALT: u32 = 8u;
+// The far tiers [design; an NVForever adaptation: a coarser lattice standing for the impacts of its
+// larger cells, the near lattice's world anchoring kept]: a tier fades in over the last TIER_BLEND
+// share of the finer tier's reach as that one fades out; a far splash's size against a near one's
+// (FAR_SIZE_1, FAR_SIZE_2), its crown's height share (flatter); the depth's search of a far column
+// where the cover grid does not reach, from FAR_UP over the camera to FAR_DOWN under it (units) in
+// FAR_STEPS halvings, a neighbour across a silhouette past FAR_SILHOUETTE of the distance (wider than
+// the near one: far ground is seen at a graze); its shelter by the column over the place showing at
+// FAR_OPEN_STEPS heights from FAR_OPEN_FIRST, each twice the last (units).
+const TIER_BLEND: f32 = 0.8;
+const FAR_SIZE_1: f32 = 1.7;
+const FAR_SIZE_2: f32 = 2.6;
+const FAR_FLAT: f32 = 0.55;
+const FAR_UP: f32 = 600.0;
+const FAR_DOWN: f32 = 1600.0;
+const FAR_STEPS: i32 = 8;
+const FAR_SILHOUETTE: f32 = 0.12;
+const FAR_OPEN_FIRST: f32 = 32.0;
+const FAR_OPEN_STEPS: i32 = 5;
 // The first secondary droplet's part, and the most a strike throws (rain_impacts.rs).
 const FIRST_SECONDARY: u32 = 5u;
 const MAX_SECONDARY: u32 = 4u;
@@ -144,7 +181,7 @@ const RECEIVER_STATIC: u32 = 0u;
 const RECEIVER_DYNAMIC: u32 = 1u;
 const RECEIVER_REJECTED: u32 = 2u;
 // A splash's life and a ring's, seconds, each varied by a fifth either way (rain_impacts.rs).
-const LIFE_SPLASH: f32 = 0.28;
+const LIFE_SPLASH: f32 = 0.32;
 const LIFE_RING: f32 = 0.62;
 // The second ring starts this long after the first (seconds) [design].
 const RING_DELAY: f32 = 0.12;
@@ -171,18 +208,26 @@ const DROPLET_SPEED: f32 = 95.0;
 const DROPLET_SIZE: f32 = 0.6;
 const DROPLET_WIND: f32 = 0.06;
 const DROPLET_EXPOSURE: f32 = 0.012;
-// Each part's share of the splash's opacity [design: never a hard white blob].
+// Each part's share of the splash's opacity [design: never a hard white blob; phase 5: the foot
+// carries the burst's area, the droplets less, so a small splash reads as a pale burst and not a
+// white speck].
 const CROWN_SHARE: f32 = 0.9;
-const FOOT_SHARE: f32 = 0.45;
-const DROPLET_SHARE: f32 = 0.8;
+const FOOT_SHARE: f32 = 0.7;
+const DROPLET_SHARE: f32 = 0.55;
 const RING_SHARE: f32 = 0.7;
 const INNER_SHARE: f32 = 0.4;
+// The foot's filled disc under its rim, and on soil the share of the opacity its core darkens with
+// (alpha without light: darker than the ground under any exposure) [design].
+const FOOT_FILL: f32 = 0.3;
+const DIMPLE_DARK: f32 = 0.45;
 // A ring's line (units) [design].
 const RING_LINE: f32 = 0.45;
-// The splashes' lift over the fog colour in its blend space, and the rings' [design: the streaks'
-// TINT is 1.9].
-const TINT: f32 = 2.3;
-const TINT_RING: f32 = 2.6;
+// The splashes' lift over the fog colour in its blend space, the rings' and the droplets'
+// [design; phase 5: lower, as Physical lighting leaves the scene well under the fog colour, so a
+// lift of 2.3 read as white specks; was 2.3, 2.6, the splash's].
+const TINT: f32 = 1.45;
+const TINT_RING: f32 = 1.6;
+const DROPLET_TINT: f32 = 1.3;
 // A distance past the gust field's ripples: the rate takes its bands alone.
 const NO_RIPPLES: f32 = 1.0e9;
 const DISPLAY_GAMMA: f32 = 2.2;
@@ -199,9 +244,10 @@ const KIND_METAL: u32 = 5u;
 const KIND_DYN: u32 = 6u;
 const KIND_DYN_SMOOTH: u32 = 7u;
 const KIND_DYN_ROUGH: u32 = 8u;
-// Soil's puff: its colour's share of the fog colour's in the blend space, and its size's [design:
-// darker than the spray, a small cloud].
-const DUST_TINT: f32 = 0.75;
+// Soil's puff: its rim's colour against the fog colour in the blend space (the core darkens by
+// DIMPLE_DARK), and its size's [design: a dimple, darker in, lighter at its rim; was 0.75, a
+// "dark" puff that Physical lighting's darker scene showed lighter than the ground].
+const DUST_TINT: f32 = 1.1;
 const DUST_SIZE: f32 = 0.7;
 // Soil's moisture (the larger of film and water) from which the dark puff thins, and at which it is
 // gone: wet soil raises no dust (dust_wet.rs `DAMP_FROM`, `DAMP_FULL`) [design].
@@ -226,7 +272,7 @@ const PUDDLE_FAR: f32 = 1300.0;
 // same values.
 fn imp_kind_look(kind: u32) -> vec4<f32> {
     if kind == KIND_ABSORBENT {
-        return vec4<f32>(0.35, 0.55, 1.0, 1.0);
+        return vec4<f32>(0.45, 0.55, 1.0, 1.0);
     }
     if kind == KIND_HARD {
         return vec4<f32>(1.2, 1.15, 0.7, 3.0);
@@ -293,6 +339,28 @@ fn imp_secondary_count(u: f32, across: f32) -> u32 {
     return n;
 }
 
+// The share of a tier's slots that strike in a period (rain_impacts.rs `tier_rate`): the near
+// tier's `rate`; a far slot stands for the 4^tier near cells of its larger cell, so it strikes
+// when any of them would.
+fn imp_tier_rate(rate: f32, tier: u32) -> f32 {
+    if tier == 0u {
+        return rate;
+    }
+    let r = clamp(rate, 0.0, 0.999);
+    return 1.0 - pow(1.0 - r, f32(1u << (2u * tier)));
+}
+
+// A tier's splash and ring size against the near tier's (rain_impacts.rs `FAR_SIZE`).
+fn imp_tier_size(tier: u32) -> f32 {
+    if tier == 1u {
+        return FAR_SIZE_1;
+    }
+    if tier >= 2u {
+        return FAR_SIZE_2;
+    }
+    return 1.0;
+}
+
 // The column search's verdict on what shows at the change (rain_impacts.rs `dynamic_rule`): `rise`
 // its height over the static top, `across` its distance from the column (both units), `reach` how
 // far it may lie, `dist` from the camera, `near` where impacts start, `on_static` on a surface the
@@ -314,7 +382,8 @@ struct ImpactOut {
     // The place on the part's quad, -1..1 each way (the crown's y 0..1).
     // At the covered samples: under MSAA a pixel's centre can lie outside the quad.
     @location(1) @interpolate(perspective, centroid) at: vec2<f32>,
-    // x: the part (0 crown, 1 foot, 2 droplet, 3 ring); y: a ring's line over its radius.
+    // x: the part (0 crown, 1 foot, 2 droplet, 3 ring); y: a ring's line over its radius; z: the
+    // foot's dimple (the share of the opacity its core darkens with, no light).
     @location(2) @interpolate(flat) shape: vec4<f32>,
 }
 
@@ -388,6 +457,11 @@ fn imp_unproject(px: vec2<i32>) -> vec4<f32> {
 // nearer neighbour each way, so one side of a silhouette does not tilt it); not ok for the sky
 // or across a silhouette.
 fn imp_surface(px: vec2<i32>) -> Surface {
+    return imp_surface_within(px, SILHOUETTE);
+}
+
+// As `imp_surface`, a neighbour across a silhouette past `share` of the distance.
+fn imp_surface_within(px: vec2<i32>, share: f32) -> Surface {
     var s: Surface;
     s.p = vec3<f32>(0.0);
     s.n = vec3<f32>(0.0, 1.0, 0.0);
@@ -407,7 +481,7 @@ fn imp_surface(px: vec2<i32>) -> Surface {
     let du = select(far, c.xyz - u.xyz, u.w > 0.5);
     let dx = select(dl, dr, dot(dr, dr) <= dot(dl, dl));
     let dy = select(du, dd, dot(dd, dd) <= dot(du, du));
-    let limit = SILHOUETTE * length(c.xyz);
+    let limit = share * length(c.xyz);
     if dot(dx, dx) > limit * limit || dot(dy, dy) > limit * limit {
         return s;
     }
@@ -545,6 +619,87 @@ fn imp_dynamic(offset: vec2<f32>, floor_y: f32) -> Receiver {
     return r;
 }
 
+// No receiver over the column: the static path decides (the far tiers never search for one).
+fn imp_no_receiver() -> Receiver {
+    var r: Receiver;
+    r.p = vec3<f32>(0.0);
+    r.n = vec3<f32>(0.0, 1.0, 0.0);
+    r.px = vec2<i32>(0);
+    r.state = RECEIVER_STATIC;
+    return r;
+}
+
+// Whether local place `q` on a far column shows (rain_impacts.rs `far_ground`'s `shows`): 1
+// nothing nearer along its ray (the sky, or what shows lies beyond it), or above the screen's top;
+// 0 something nearer or at it, or below the screen's bottom (the ground may lie there); -1 behind
+// the camera or off the screen to a side.
+fn imp_far_shows(q: vec3<f32>) -> i32 {
+    let clip = imp.clip_from_local * vec4<f32>(q, 1.0);
+    if clip.w <= 1.0e-3 {
+        return -1;
+    }
+    let ndc = clip.xy / clip.w;
+    if abs(ndc.x) >= 1.0 {
+        return -1;
+    }
+    if ndc.y >= 1.0 {
+        return 1;
+    }
+    if ndc.y <= -1.0 {
+        return 0;
+    }
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    let seen = imp_unproject(vec2<i32>(floor(imp.viewport.xy + uv * imp.viewport.zw)));
+    if seen.w < 0.5 {
+        return 1;
+    }
+    let d = length(q);
+    return select(0, 1, length(seen.xyz) > d + imp_tolerance(d, 1.0));
+}
+
+// Where a far column over (`offset`, local x, z) meets what the depth shows, past the cover grid's
+// reach (rain_impacts.rs `far_ground`): its local height, or below NO_WATER for none. Searched by
+// halving from FAR_UP over the camera (the column must show there) down to FAR_DOWN under it (it
+// must not), FAR_STEPS times; the static path then checks the depth at the column agrees, so a
+// change made by something standing in front (a wall, a rise) is rejected there. Cost: two to ten
+// depth reads.
+fn imp_far_ground(offset: vec2<f32>) -> f32 {
+    var hi = FAR_UP;
+    var lo = -FAR_DOWN;
+    if imp_far_shows(vec3<f32>(offset.x, hi, offset.y)) != 1 || imp_far_shows(vec3<f32>(offset.x, lo, offset.y)) != 0 {
+        return NO_WATER * 2.0;
+    }
+    for (var k = 0; k < FAR_STEPS; k += 1) {
+        let mid = 0.5 * (hi + lo);
+        let s = imp_far_shows(vec3<f32>(offset.x, mid, offset.y));
+        if s < 0 {
+            return NO_WATER * 2.0;
+        }
+        if s == 1 {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    return 0.5 * (hi + lo);
+}
+
+// Whether rain reaches local place `p` by the depth alone, where the cover grid does not reach
+// (rain_impacts.rs `far_open`): the column over it shows at FAR_OPEN_STEPS heights from
+// FAR_OPEN_FIRST, each twice the last; a roof seen from above hides the lower ones, one seen from
+// under it the higher ones [hypothesis: a roof between two heights seen edge on is missed, so a far
+// splash may land under it]. 1 or 0.
+fn imp_far_open(p: vec3<f32>) -> f32 {
+    var h = FAR_OPEN_FIRST;
+    for (var k = 0; k < FAR_OPEN_STEPS; k += 1) {
+        if imp_far_shows(p + vec3<f32>(0.0, h, 0.0)) == 0 {
+            return 0.0;
+        }
+        h = h * 2.0;
+    }
+    return 1.0;
+}
+
 // A moving receiver's kind at pixel `px`: by the thin surface buffer's material where the view has
 // it and it holds data there, else neutral (KIND_DYN).
 fn imp_dynamic_material(px: vec2<i32>) -> u32 {
@@ -605,54 +760,93 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
     out.colour = vec4<f32>(0.0);
     out.at = vec2<f32>(0.0);
     out.shape = vec4<f32>(0.0);
-    let i = vertex / VERTS;
-    let part = (vertex % VERTS) / 6u;
+    // The near tier's slots first, VERTS vertices each (nine quads), then the far tiers' slots,
+    // VERTS_FAR each (two quads: crown and foot, or a ring's two) (rain_impacts.rs `vertex_slot`).
+    // NEAR_VERTS is a whole number of quads, so the corner is the vertex's own modulo 6 either way.
+    var tier = 0u;
+    var i = vertex / VERTS;
+    var part = (vertex % VERTS) / 6u;
+    if vertex >= NEAR_VERTS {
+        let v = vertex - NEAR_VERTS;
+        let j = v / VERTS_FAR;
+        tier = 1u + j / TIER_SLOTS;
+        i = j % TIER_SLOTS;
+        part = (v % VERTS_FAR) / 6u;
+    }
     let corner = vertex % 6u;
-    if f32(i) >= imp.origin.w {
+    if tier >= TIERS || f32(tier * TIER_SLOTS + i) >= imp.origin.w {
         return out;
     }
-    // The slot's home: the lattice cell congruent to its index within the region about the camera
-    // (rain_impacts.rs `slot_cell`).
+    let far = tier > 0u;
+    // The tier's spacing against the near one's, and its seeds' salt.
+    let scale = f32(1u << tier);
+    let salt = TIER_SALT * tier;
+    // The slot's home: the tier's lattice cell congruent to its index within the tier's region
+    // about the camera (rain_impacts.rs `slot_cell`, `tier_base`): every tier fixed in the world.
     let side = max(i32(imp.lattice.w), 1);
     let sides = vec2<i32>(side);
     let k = vec2<i32>(i32(i % u32(side)), i32(i / u32(side)));
-    let base = vec2<i32>(imp.lattice.xy);
+    var base = vec2<i32>(imp.lattice.xy);
+    if tier == 1u {
+        base = vec2<i32>(imp.tiers.xy);
+    } else if far {
+        base = vec2<i32>(imp.tiers.zw);
+    }
     let cell = base + (((k - base) % sides) + sides) % sides;
-    // Its cycle: a hashed phase, the clock (rain_impacts.rs `cycle`).
+    // Its cycle: a hashed phase, the clock (rain_impacts.rs `cycle_in`).
     let period = max(imp.clock.y, 1.0e-3);
-    let t = imp.clock.x + imp_unit(imp_seed(cell, 0, 1u), 0u) * period;
+    let t = imp.clock.x + imp_unit(imp_seed(cell, 0, 1u + salt), 0u) * period;
     let cycle = floor(t / period);
     let age = t - cycle * period;
-    let seed = imp_seed(cell, i32(cycle) % WRAP_PERIODS, 2u);
+    let seed = imp_seed(cell, i32(cycle) % WRAP_PERIODS, 2u + salt);
     if age >= LIFE_RING * 1.2 {
         return out;
     }
-    // Whether it strikes this cycle: by the rain's share, moved by the gust at its place.
+    // Whether it strikes this cycle: by the rain's share (a far slot's for its larger cell),
+    // moved by the gust at its place.
+    let rate = imp_tier_rate(imp.clock.z, tier);
     let strike = imp_unit(seed, 1u);
-    if strike >= imp.clock.z * (1.0 + imp.gust.w) {
+    if strike >= rate * (1.0 + imp.gust.w) {
         return out;
     }
-    let home = (vec2<f32>(cell) + vec2<f32>(imp_unit(seed, 2u), imp_unit(seed, 3u))) * imp.lattice.z;
+    let home = (vec2<f32>(cell) + vec2<f32>(imp_unit(seed, 2u), imp_unit(seed, 3u))) * (imp.lattice.z * scale);
     let offset = home - imp.origin.xz;
     let across = length(offset);
-    if across > imp.near.x {
+    // The tier's ring (rain_impacts.rs `tier_band`): out to the reach times its scale, a far tier
+    // only from where the finer one starts to fade.
+    let outer = imp.near.x * scale;
+    let inner = 0.5 * outer;
+    if across > outer || (far && across < TIER_BLEND * inner) {
         return out;
     }
     let gust = nvf_wind_gust(home, imp.gust.xy, imp.gust.z, NO_RIPPLES);
-    if strike >= imp.clock.z * (1.0 + imp.gust.w * (2.0 * gust - 1.0)) {
+    if strike >= rate * (1.0 + imp.gust.w * (2.0 * gust - 1.0)) {
         return out;
     }
-    // Not known: no splash guessed (the falling rain draws there as before).
-    let probe = vec3<f32>(home.x, 0.0, home.y);
-    if nvf_rain_known(cover_image, probe) < 0.5 {
-        return out;
-    }
-    let top = nvf_rain_top(cover_image, probe);
-    // Water whose surface stands above the known bottom rings; never a splash too.
+    let vary = 0.8 + 0.4 * imp_unit(seed, 4u);
     let water = imp_water(home);
+    // The cover's known top where the grid holds the place's own square (outside the grid's ring
+    // `nvf_rain_known` is 0 and `nvf_rain_top` NO_TOP: the texel's place check). Not known: the
+    // near tier guesses no splash (the falling rain draws there as before); a far tier finds the
+    // ground in the depth, once it is sure the strike could still be drawn.
+    let probe = vec3<f32>(home.x, 0.0, home.y);
+    let known = nvf_rain_known(cover_image, probe) >= 0.5;
+    var top = 0.0;
+    if known {
+        top = nvf_rain_top(cover_image, probe);
+    } else {
+        if !far || (water <= NO_WATER && age >= LIFE_SPLASH * vary) {
+            return out;
+        }
+        let ground = imp_far_ground(offset);
+        if ground <= NO_WATER {
+            return out;
+        }
+        top = ground + imp.origin.y;
+    }
+    // Water whose surface stands above the known bottom rings; never a splash too.
     let on_water = water > NO_WATER && top < water + WATER_TOL;
     // Only a ring on water outlives a splash; the secondary droplets outlive the splash they leave.
-    let vary = 0.8 + 0.4 * imp_unit(seed, 4u);
     let life = select(LIFE_SPLASH, LIFE_RING, on_water) * (0.8 + 0.4 * imp_unit(seed, 4u));
     let secondary = part >= FIRST_SECONDARY;
     if secondary {
@@ -672,8 +866,11 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
     }
 
     // A moving receiver standing over the column takes the drop first (never a ring under it); a
-    // steep face of one rejects the strike.
-    let receiver = imp_dynamic(offset, select(top, water, on_water) - imp.origin.y);
+    // steep face of one rejects the strike. The far tiers take the static top only.
+    var receiver = imp_no_receiver();
+    if !far {
+        receiver = imp_dynamic(offset, select(top, water, on_water) - imp.origin.y);
+    }
     if receiver.state == RECEIVER_REJECTED {
         return out;
     }
@@ -687,6 +884,8 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
         return out;
     }
     let a = age / select(life, dyn_life, moving);
+    // A far splash stands for the impacts of its larger cell: larger, and its spray hangs farther.
+    let tier_size = imp_tier_size(tier);
 
     // The receiver: what the scene shows there.
     var p = vec3<f32>(0.0);
@@ -720,7 +919,7 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
         if pix.z < 0.5 {
             return out;
         }
-        let first = imp_surface(vec2<i32>(floor(pix.xy)));
+        let first = imp_surface_within(vec2<i32>(floor(pix.xy)), select(SILHOUETTE, FAR_SILHOUETTE, far));
         if !first.ok || first.n.y < STEEP_FROM {
             return out;
         }
@@ -742,7 +941,7 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
         n = first.n;
         // Spray hanging past a roof's or a ledge's rim would float: none there.
         let tu0 = imp_tangent(n);
-        if imp_at_rim(p, n, tu0, cross(tu0, n), imp.look.y) {
+        if imp_at_rim(p, n, tu0, cross(tu0, n), imp.look.y * tier_size) {
             return out;
         }
     }
@@ -753,8 +952,16 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
     // Lifted off the surface against the depth test, more with distance.
     let lift = 0.6 + dist * 0.0015;
     let at = p + n * lift;
-    // Out of the rain: no impact; soft across a roof's rim.
-    let open = nvf_rain_open(cover_image, at + imp.origin.xyz, imp.air.xy);
+    // Out of the rain: no impact; soft across a roof's rim. A far tier where the grid knows the
+    // place: its coarse path (a quarter of the reads); past the grid: the depth's column alone.
+    var open = 1.0;
+    if !far {
+        open = nvf_rain_open(cover_image, at + imp.origin.xyz, imp.air.xy);
+    } else if known {
+        open = nvf_rain_open_coarse(cover_image, at + imp.origin.xyz, imp.air.xy);
+    } else {
+        open = imp_far_open(p);
+    }
     if open <= 0.02 {
         return out;
     }
@@ -788,14 +995,16 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
     if !ring && ((part == 0u && kind_look.x <= 0.0) || (part == 1u && kind_look.z <= 0.0) || (part >= 2u && part < FIRST_SECONDARY && f32(part - 2u) >= kind_look.w) || (secondary && !hard)) {
         return out;
     }
-    let fade = open * smoothstep(0.0, imp.near.y, dist) * (1.0 - smoothstep(imp.near.x * 0.8, imp.near.x, across)) * smoothstep(STEEP_FROM, STEEP_TO, n.y);
+    // The tier's ring cross-faded with its neighbours' (their shares sum to 1 in each band).
+    let band = (1.0 - smoothstep(TIER_BLEND * outer, outer, across)) * select(1.0, smoothstep(TIER_BLEND * inner, inner, across), far);
+    let fade = open * smoothstep(0.0, imp.near.y, dist) * band * smoothstep(STEEP_FROM, STEEP_TO, n.y);
     var alpha = clamp(imp.look.x, 0.0, 1.0) * fade * (1.0 - imp_fog_share(dist));
     if alpha <= 1.0e-4 {
         return out;
     }
     let pixel = imp_pixel_size(dist);
     let fewest = imp.look.w * pixel;
-    let size = imp.look.y * (0.7 + 0.6 * imp_unit(seed, 5u)) * select(1.0, DYN_SIZE, moving);
+    let size = imp.look.y * (0.7 + 0.6 * imp_unit(seed, 5u)) * select(1.0, DYN_SIZE, moving) * tier_size;
     // A basis on the surface.
     let tu = imp_tangent(n);
     let tv = cross(tu, n);
@@ -806,7 +1015,7 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
     var tint = TINT;
     if ring {
         // Thin rings growing out from the place, the second smaller and later.
-        var r = imp.look.z * (0.7 + 0.6 * imp_unit(seed, 5u));
+        var r = imp.look.z * (0.7 + 0.6 * imp_unit(seed, 5u)) * tier_size;
         var grow = a;
         var share = RING_SHARE;
         if part == 0u {
@@ -834,11 +1043,12 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
             side_way = tu;
         }
         side_way = normalize(side_way);
-        let height = size * kind_look.y * (0.35 + 0.65 * sqrt(a));
+        // A far one flatter: it stands for several low crowns, not one tall one.
+        let height = size * kind_look.y * (0.35 + 0.65 * sqrt(a)) * select(1.0, FAR_FLAT, far);
         let width = size * (0.5 + 0.7 * sqrt(a)) * select(1.0, DYN_TIGHT, kind == KIND_DYN_SMOOTH);
         let h = max(height, fewest);
         let w = max(width, fewest);
-        alpha *= CROWN_SHARE * kind_look.x * (1.0 - a) * (1.0 - a) * smoothstep(0.0, 0.08, a) * smoothstep(0.1, 0.4, facing) * (height / h) * (width / w);
+        alpha *= CROWN_SHARE * kind_look.x * pow(1.0 - a, 1.5) * smoothstep(0.0, 0.08, a) * smoothstep(0.1, 0.4, facing) * (height / h) * (width / w);
         pos = at + side_way * (s * 0.5 * w) + n * (q * h);
         out.at = vec2<f32>(s, q);
         out.shape = vec4<f32>(0.0);
@@ -854,7 +1064,8 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
         tint = select(TINT, mix(DUST_TINT, TINT, laid), dust);
         pos = at + tu * (s * radius) + tv * ((2.0 * q - 1.0) * radius);
         out.at = vec2<f32>(s, 2.0 * q - 1.0);
-        out.shape = vec4<f32>(1.0, 0.0, 0.0, 0.0);
+        // z: the dimple's darkening in its core, on soil and a rough receiver.
+        out.shape = vec4<f32>(1.0, 0.0, select(0.0, DIMPLE_DARK, dust), 0.0);
     } else if !secondary {
         // A droplet thrown up and out, pulled down and pushed by the wind.
         let j = part - 2u;
@@ -873,6 +1084,7 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
         let radius = DROPLET_SIZE * (0.6 + 0.8 * imp_unit(seed, 19u + j));
         let wide = max(2.0 * radius, fewest);
         alpha *= DROPLET_SHARE * (1.0 - a) * (2.0 * radius / wide);
+        tint = DROPLET_TINT;
         pos = imp_droplet_corner(head, v0 + g * age, n, wide, q, s);
         out.at = vec2<f32>(s, 2.0 * q - 1.0);
         out.shape = vec4<f32>(2.0, 0.0, 0.0, 0.0);
@@ -899,8 +1111,9 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
         }
         let radius = SECONDARY_SIZE * (0.7 + 0.6 * imp_unit(seed, 43u + j));
         let wide = max(2.0 * radius, fewest);
-        let tier = 1.0 - smoothstep(SECONDARY_MID, SECONDARY_FAR, across);
-        alpha *= SECONDARY_SHARE * tier * clamp(1.0 - flight / span, 0.0, 1.0) * (2.0 * radius / wide);
+        let tier_fade = 1.0 - smoothstep(SECONDARY_MID, SECONDARY_FAR, across);
+        alpha *= SECONDARY_SHARE * tier_fade * clamp(1.0 - flight / span, 0.0, 1.0) * (2.0 * radius / wide);
+        tint = DROPLET_TINT;
         pos = imp_droplet_corner(head, v0 + g * flight, n, wide, q, s);
         out.at = vec2<f32>(s, 2.0 * q - 1.0);
         out.shape = vec4<f32>(2.0, 0.0, 0.0, 0.0);
@@ -936,10 +1149,14 @@ fn rain_impacts_fragment(in: ImpactOut) -> @location(0) vec4<f32> {
         let foot = clamp(1.0 - x * x, 0.0, 1.0) * clamp(1.0 - y * 4.0, 0.0, 1.0);
         v = max(rim, 0.5 * foot);
     } else if in.shape.x < 1.5 {
-        // The foot: a faint ring of spray.
+        // The foot: a soft disc of spray under a brighter rim. On soil (and a rough receiver) its
+        // core also covers what lies under it without adding light (`shape.z`): a dimple darker
+        // than the ground whatever the exposure, lighter at its rim.
         let r = sqrt(x * x + y * y);
         let e = (r - 0.7) / 0.3;
-        v = clamp(1.0 - e * e, 0.0, 1.0) + 0.15 * clamp(1.0 - r * r, 0.0, 1.0);
+        let lit = clamp(clamp(1.0 - e * e, 0.0, 1.0) + FOOT_FILL * clamp(1.0 - r * r, 0.0, 1.0), 0.0, 1.0);
+        let core = clamp(in.shape.z, 0.0, 1.0) * (1.0 - smoothstep(0.0, 0.75, r));
+        return vec4<f32>(in.colour.rgb * lit, in.colour.a * clamp(lit + core, 0.0, 1.0));
     } else if in.shape.x < 2.5 {
         // A droplet: soft across, soft at its ends.
         v = clamp(1.0 - x * x, 0.0, 1.0) * clamp(1.0 - y * y, 0.0, 1.0);

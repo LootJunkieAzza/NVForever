@@ -341,6 +341,26 @@ path.
   wet ground reflects where the screen trace finds nothing follows the weather's sky, takes its
   brightness from what the camera sees that way, blurs with roughness, takes the flash, and shows the
   glints of up to four nearby lamps (one table traversal, at most 25 reads a pixel).
+- **After the first play test** [design; numbers tuned from pictures at a 1706 x 960 main pass upscaled to
+  1440 lines, 8x MSAA, Physical lighting]:
+  - *Drops* (`rain_streaks.rs`): four nested boxes of 800, 1,600, 3,200 and 6,400 units from one shift (up to
+    34,000 drops, about 45 m each way instead of 11), the two far ones drawn wider (x2.2, x4.5), never
+    longer. A drop is thin (a middling one 0.42 units), about the fog's colour and a little lighter, less
+    under Physical lighting where that colour is the bright horizon's; a drop narrower than the fewest
+    pixels is widened and loses opacity by the root of the share. Before: one 1,600 box, drops up to nine
+    pixels wide and two to eight times the fog colour (thick white lines close by, nothing beyond).
+  - *Splashes* (`rain_impacts.rs`): three lattices of 30, 60 and 120 units out to 780, 1,560 and 3,120
+    units, each anchored by its own spacing; a far slot stands for the strikes of its larger cell, draws two
+    quads, finds its ground from the cover inside the grid and from the depth buffer past it, and has no
+    moving receivers or droplets. On soil the foot darkens the ground. 227,448 vertices (157,464 before).
+  - *Gear* (`gear_wet.rs`): the weapon that is drawn is the one that wets (`in_hand`); before, the store
+    followed combat's id and a drawn weapon could stay dry. Beads run: from drops of 0.4 a column's bead
+    slides down under gravity with a trail, faster on steep faces. Every bead has a darker rim and a lit cap,
+    so it shows on dark sealed metal, where a bent normal alone had nothing sharp to reflect.
+  - *Props* (`rain_beads.wesl`, in the wet composite): sealed or metal surfaces the composite wets (a known
+    sealed material, the cover's Metal class, or a face of a body under a metal top) hold resting drops on
+    near-level faces and beads running down steep ones, world anchored, faded under 1.2 pixels and past
+    30 m. Limits: glass reads as Hard and gets none; the body test is by the cover grid and leaves gaps.
 - **Not built in phase 4**: drops shed by gusts from wet plants are simulated but not drawn; placed
   plants (the NIF material) take no wet look of their own; splash droplets from a step; drip sound.
 ### Lightning in the clouds (`cloud_flash.rs`)

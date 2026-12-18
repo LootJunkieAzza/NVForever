@@ -97,6 +97,23 @@
 //!   none past [`SECONDARY_FAR`]) tiny droplets off the crown's rim, lower and later than the
 //!   splash's own, as extra quads of the same draw: a closed-form arc from the slot's seed and age,
 //!   no state, and a droplet spawns nothing. Lit by the splash's one lamp evaluation.
+//! - **Far tiers** (phase 5) [design; an NVForever adaptation of the same fixed lattice, after a
+//!   test at 1706 x 960 render pixels where hardly a splash could be made out past a few metres]:
+//!   two coarser lattices of [`SIDE`] x [`SIDE`] slots share the draw, tier `t` of spacing
+//!   [`SPACING`] × 2^t out to [`REACH`] × 2^t (some 22 and 45 m), each only from where the finer
+//!   one starts to fade ([`tier_band`], cross-faded over [`TIER_BLEND`]), each snapped by its own
+//!   spacing ([`tier_base`]) so no tier swims as the camera moves, its seeds salted apart
+//!   ([`TIER_SALT`]). A far slot stands for the 4^t near cells of its larger cell: it strikes when
+//!   any of them would ([`tier_rate`]), its splash larger and its crown flatter, its ring larger;
+//!   it draws two quads ([`VERTS_FAR`]: crown and foot, or two rings), no droplets and no moving
+//!   receiver. Where the cover grid holds the place (its ring reaches some 1,400 to 1,500 units:
+//!   rain_cover.rs `SIDE` / 2 - 1 squares of `SQUARE`) its static top and coarse slanted shelter
+//!   (`nvf_rain_open_coarse`) decide; past it `nvf_rain_known` is 0 and `nvf_rain_top`
+//!   `NVF_RAIN_NO_TOP` (rain_cover.wesl `nvf_rain_texel` checks the slot holds the place's own
+//!   square, so a wrapped slot is never read as the place's), and the far tier finds the ground in
+//!   the depth instead (`imp_far_ground`, `far_ground`: a halving search of the column) and
+//!   shelters it by the depth's column alone (`imp_far_open`, `far_open`) [hypothesis: a roof
+//!   seen edge on between two of its heights is missed, so a far splash can land under it].
 //! - **What is drawn**: on the ground a crown of spray along the normal turned to the camera, a
 //!   faint foot of spray spreading over the surface and three droplets thrown out and up, pulled
 //!   down and pushed by the wind, all fading within [`LIFE_SPLASH`] and varied in size and
@@ -107,8 +124,13 @@
 //!   for every part of it, crown, foot, droplets and secondary droplets alike, so they agree, and
 //!   no lamp under the surface's plane) on top, premultiplied, at the covered samples under MSAA
 //!   with every share clamped at 0 (no black fringes at 8x). A part under [`MIN_PIXELS`] is
-//!   widened and made fainter alike.
-//! - **In the frame**: one non-indexed draw of [`VERTS_PER_SLOT`] × slots vertices in the main
+//!   widened and made fainter alike. Phase 5 [design]: Physical lighting leaves the scene well
+//!   under the fog colour, so the old lift read as white specks and the "dark" soil puff as a light
+//!   one: the lift is lower (the droplets lower still), the foot a soft disc under its rim carrying
+//!   the burst's area, and on soil its core covers the ground without adding light (alpha alone),
+//!   a dimple darker than the ground under any exposure with a lighter rim.
+//! - **In the frame**: one non-indexed draw of [`draw_vertices`] vertices (the near tier's
+//!   [`VERTS_PER_SLOT`] a slot first, then the far tiers' [`VERTS_FAR`]) in the main
 //!   pass of the main camera (the one carrying rain_streaks.rs `RainStreaks`, which graphics.rs
 //!   gives it with Advanced weather), among the blended draws, sorted as if [`SORT_DISTANCE`] away:
 //!   after the distant rain, before the near streaks. Depth tested against the scene (reverse z,
@@ -128,16 +150,19 @@
 //! receivers are found by the depth alone and are not in it. The first draw's line says whether
 //! the surface buffer is bound (else moving receivers are all neutral).
 //!
-//! Cost [design, counted, not measured]: [`MAX_SLOTS`] × 54 = 157,464 vertices (87,480 before
-//! phase 4); a slot that does not strike this cycle (most of them) stops after a few hashes, a
-//! secondary droplet's vertex past its count, its tier or a cover class that is not hard after
-//! one more cover read; one that strikes reads the depth two more times for the column search
-//! (eight more and two cover reads where something stands over it) on top of six (ten on the
-//! ground: the rim's four) and the cover texture a few to some dozens of times (a slanted path; a
+//! Cost [design, counted, not measured]: 2,916 × 54 + 5,832 × 12 = 227,448 vertices
+//! ([`draw_vertices`]; 157,464 before phase 5, 87,480 before phase 4). A far slot that strikes
+//! reads the depth some 2 + 8 times for its column past the cover grid, 5 for its shelter, 6 and
+//! 4 for the surface and the rim as a near one, in each of its 12 vertices; at most some 2,800 far
+//! splashes live at once, each a few pixels. A near slot that does not strike this cycle (most of
+//! them) stops after a few hashes, a secondary droplet's vertex past its count, its tier or a
+//! cover class that is not hard after one more cover read; one that strikes reads the depth two
+//! more times for the column search (eight more and two cover reads where something stands over
+//! it) on top of six (ten on the ground: the rim's four) and the cover texture a few to some dozens of times (a slanted path; a
 //! few where the cover's wind-aligned layer holds), on the ground one filtered read of the
 //! ground's map while it holds anything, and on wet ground the puddle noise (eight hashes), on a
 //! moving receiver one or two reads of the surface buffer, in each of its live vertices. At most
-//! about [`MAX_SLOTS`] × [`STORM_RATE`] × [`LIFE_SPLASH`] / [`PERIOD`] ≈ 900 splashes live at
+//! about [`TIER_SLOTS`] × [`STORM_RATE`] × [`LIFE_SPLASH`] / [`PERIOD`] ≈ 1,050 near splashes live at
 //! once, each a few dozen pixels, and at most [`MAX_SECONDARY`] secondary droplets each (a few
 //! pixels): overdraw is small. The count aid's tally: one pass over the slots every
 //! [`COUNT_SECS`], only with the aid set.
@@ -167,19 +192,62 @@ use bevy::render::sync_world::MainEntity;
 use bevy::render::view::ExtractedView;
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
-/// Lattice cells along each side of the region about the camera, the slots (one a cell) and the
-/// lattice's spacing (units) [design: some 2,900 slots, a cell of about 43 cm, the region 1,620
-/// units across].
+/// Lattice cells along each side of a tier's region about the camera, a tier's slots (one a cell)
+/// and the near lattice's spacing (units) [design: some 2,900 slots a tier, a near cell of about
+/// 43 cm, the near region 1,620 units across].
 pub const SIDE: u32 = 54;
-pub const MAX_SLOTS: u32 = SIDE * SIDE;
+pub const TIER_SLOTS: u32 = SIDE * SIDE;
+/// The tiers: the near lattice and two coarser ones, tier `t` of spacing [`SPACING`] × 2^t out to
+/// [`REACH`] × 2^t, each only where the finer one ends (phase 5) [design: some 45 m in all; an
+/// NVForever adaptation, each far slot standing for the 4^t near cells of its larger cell].
+pub const TIERS: u32 = 3;
+pub const MAX_SLOTS: u32 = TIER_SLOTS * TIERS;
 pub const SPACING: f32 = 30.0;
-/// How far across from the camera impacts are drawn, and where they start to show (units)
-/// [design: within the region; none in the player's face].
+/// How far across from the camera the near tier's impacts are drawn, and where they start to show
+/// (units) [design: within the region; none in the player's face].
 pub const REACH: f32 = 780.0;
 pub const NEAR: f32 = 60.0;
-/// Vertices a slot: nine quads (rain_impacts.wesl `VERTS`): the crown, the foot, three droplets
-/// and [`MAX_SECONDARY`] secondary droplets.
+/// Vertices a near slot: nine quads (rain_impacts.wesl `VERTS`): the crown, the foot, three
+/// droplets and [`MAX_SECONDARY`] secondary droplets.
 pub const VERTS_PER_SLOT: u32 = 54;
+/// Vertices a far slot: two quads (rain_impacts.wesl `VERTS_FAR`): the crown and the foot, or a
+/// ring's two; the near tier's vertices come first in the draw (`NEAR_VERTS`).
+pub const VERTS_FAR: u32 = 12;
+pub const NEAR_VERTS: u32 = TIER_SLOTS * VERTS_PER_SLOT;
+/// The draw's vertices with every slot drawn ([`draw_vertices`]).
+#[cfg(test)]
+pub const MAX_VERTS: u32 = NEAR_VERTS + (MAX_SLOTS - TIER_SLOTS) * VERTS_FAR;
+/// The seeds' salt a tier apart (rain_impacts.wesl `TIER_SALT`): tier `t`'s phase is salt
+/// 1 + 8t, its strike 2 + 8t, so no far cell strikes in step with a near one of the same
+/// coordinates; the near tier's seeds are those before phase 5.
+pub const TIER_SALT: u32 = 8;
+/// A tier fades in over the last this share of the finer tier's reach as that one fades out
+/// (rain_impacts.wesl `TIER_BLEND`) [design].
+pub const TIER_BLEND: f32 = 0.8;
+/// A far tier's splash and ring size against the near one's, by tier, and a far crown's height
+/// share (rain_impacts.wesl `FAR_SIZE_1`, `FAR_SIZE_2`, `FAR_FLAT`) [design: larger, flatter, about
+/// 1.5 render pixels or more at its outer reach at 1706 x 960].
+#[cfg(test)]
+pub const FAR_SIZE: [f32; 3] = [1.0, 1.7, 2.6];
+#[cfg(test)]
+pub const FAR_FLAT: f32 = 0.55;
+/// A far column's search where the cover grid does not reach (rain_impacts.wesl
+/// `imp_far_ground`): from `FAR_UP` over the camera to `FAR_DOWN` under it (units) in `FAR_STEPS`
+/// halvings; its shelter by the depth (`imp_far_open`): the column shows at `FAR_OPEN_STEPS`
+/// heights from `FAR_OPEN_FIRST`, each twice the last (units); a far surface's silhouette share
+/// [design].
+#[cfg(test)]
+pub const FAR_UP: f32 = 600.0;
+#[cfg(test)]
+pub const FAR_DOWN: f32 = 1600.0;
+#[cfg(test)]
+pub const FAR_STEPS: i32 = 8;
+#[cfg(test)]
+pub const FAR_SILHOUETTE: f32 = 0.12;
+#[cfg(test)]
+pub const FAR_OPEN_FIRST: f32 = 32.0;
+#[cfg(test)]
+pub const FAR_OPEN_STEPS: i32 = 5;
 /// The secondary droplets a strike throws at most, and the first one's part (rain_impacts.wesl
 /// `MAX_SECONDARY`, `FIRST_SECONDARY`) [design: restrained, a few].
 pub const MAX_SECONDARY: u32 = 4;
@@ -258,10 +326,11 @@ pub const SHADER_KINDS: [(&str, u32); 8] = [
     ("KIND_DYN_ROUGH", KIND_DYN_ROUGH),
 ];
 /// A cycle's length, a splash's life and a ring's (seconds; each life varied by a fifth either
-/// way) [design: a splash is gone in a quarter second, a ring lasts a little longer].
+/// way) [design: a splash is gone in about a third of a second, a ring lasts a little longer;
+/// phase 5: 0.28 -> 0.32, so a splash is seen].
 pub const PERIOD: f32 = 0.8;
 #[cfg_attr(not(test), allow(dead_code))]
-pub const LIFE_SPLASH: f32 = 0.28;
+pub const LIFE_SPLASH: f32 = 0.32;
 #[cfg_attr(not(test), allow(dead_code))]
 pub const LIFE_RING: f32 = 0.62;
 /// The clock wraps after this many periods, so it stays exact in the shader's f32 [design].
@@ -277,11 +346,12 @@ pub const RING_CAP: f32 = 1_600.0;
 /// Opacity in a shower and in a full storm, before the fades [design].
 pub const OPACITY_SHOWER: f32 = 0.7;
 pub const OPACITY_STORM: f32 = 0.95;
-/// A splash's size and a ring's largest radius (units), and the fewest pixels a part is drawn
-/// wide [design: some 10 cm of spray, rings of some 11 cm].
-pub const SPLASH_SIZE: f32 = 7.0;
+/// A near splash's size and a ring's largest radius (units), and the fewest render pixels a part
+/// is drawn wide, its opacity scaled down alike [design: some 13 cm of spray, rings of some 11 cm;
+/// phase 5: size 7 -> 9 and pixels 1.2 -> 1.5, as rain_streaks.wesl keeps its drops].
+pub const SPLASH_SIZE: f32 = 9.0;
 pub const RING_SIZE: f32 = 8.0;
-pub const MIN_PIXELS: f32 = 1.2;
+pub const MIN_PIXELS: f32 = 1.5;
 /// A lightning flash's light on the spray, times its opacity [design].
 pub const FLASH_GAIN: f32 = 0.4;
 /// The sort distance: as if the impacts were this far away, behind the near streaks
@@ -413,7 +483,7 @@ pub fn kind_of(state: u32, ring: bool, material: u32, cover_class: u32, in_puddl
 #[cfg(test)]
 pub fn kind_look(kind: u32) -> Vec4 {
     match kind {
-        1 => Vec4::new(0.35, 0.55, 1.0, 1.0),
+        1 => Vec4::new(0.45, 0.55, 1.0, 1.0),
         KIND_HARD => Vec4::new(1.2, 1.15, 0.7, 3.0),
         KIND_PUDDLE => Vec4::new(0.5, 0.5, 0.0, 1.0),
         KIND_METAL => Vec4::new(1.3, 1.0, 0.6, 3.0),
@@ -526,11 +596,100 @@ pub fn advance_clock(clock: f64, dt: f64) -> f64 {
     (clock + dt).rem_euclid(f64::from(PERIOD) * WRAP_PERIODS)
 }
 
-/// The lattice cell (Bevy x, z) at the low corner of the region about a camera at `cam`.
+/// The near lattice's cell (Bevy x, z) at the low corner of the region about a camera at `cam`.
 pub fn lattice_base(cam: Vec3) -> IVec2 {
-    let c = (Vec2::new(cam.x, cam.z) / SPACING).floor();
+    tier_base(cam, 0)
+}
+
+/// Tier `tier`'s spacing (units): [`SPACING`] × 2^tier.
+pub fn tier_spacing(tier: u32) -> f32 {
+    SPACING * (1u32 << tier.min(TIERS - 1)) as f32
+}
+
+/// Tier `tier`'s lattice cell (Bevy x, z, in its own spacing) at the low corner of its region
+/// about a camera at `cam`: snapped by the tier's own spacing, so each tier is fixed in the world.
+pub fn tier_base(cam: Vec3, tier: u32) -> IVec2 {
+    let c = (Vec2::new(cam.x, cam.z) / tier_spacing(tier)).floor();
     let c = if c.is_finite() { c.clamp(Vec2::splat(-1.0e7), Vec2::splat(1.0e7)) } else { Vec2::ZERO };
     c.as_ivec2() - IVec2::splat(SIDE as i32 / 2)
+}
+
+/// Tier `tier`'s ring across from the camera (units): from where it starts to fade in (0 for the
+/// near tier; [`TIER_BLEND`] of the finer tier's reach) to its reach, [`REACH`] × 2^tier
+/// (rain_impacts.wesl `outer`, `inner`).
+pub fn tier_band(tier: u32) -> (f32, f32) {
+    let outer = REACH * (1u32 << tier.min(TIERS - 1)) as f32;
+    (if tier == 0 { 0.0 } else { TIER_BLEND * 0.5 * outer }, outer)
+}
+
+/// The share of tier `tier`'s slots that strike in a period at the near tier's `rate`
+/// (rain_impacts.wesl `imp_tier_rate`): a far slot strikes when any of the 4^tier near cells of its
+/// larger cell would; the near tier's is `rate` itself.
+pub fn tier_rate(rate: f32, tier: u32) -> f32 {
+    if tier == 0 {
+        return rate;
+    }
+    let r = if rate.is_finite() { rate.clamp(0.0, 0.999) } else { 0.0 };
+    1.0 - (1.0 - r).powf((1u32 << (2 * tier.min(TIERS - 1))) as f32)
+}
+
+/// The draw's vertices for `slots` slots drawn: the near tier's [`VERTS_PER_SLOT`] a slot first,
+/// then the far tiers' [`VERTS_FAR`] (rain_impacts.wesl's order).
+pub fn draw_vertices(slots: u32) -> u32 {
+    let slots = slots.min(MAX_SLOTS);
+    if slots <= TIER_SLOTS {
+        slots * VERTS_PER_SLOT
+    } else {
+        NEAR_VERTS + (slots - TIER_SLOTS) * VERTS_FAR
+    }
+}
+
+/// rain_impacts.wesl's vertex: its tier, its slot in the tier and its part (quad).
+#[cfg(test)]
+pub fn vertex_slot(vertex: u32) -> (u32, u32, u32) {
+    if vertex < NEAR_VERTS {
+        return (0, vertex / VERTS_PER_SLOT, (vertex % VERTS_PER_SLOT) / 6);
+    }
+    let v = vertex - NEAR_VERTS;
+    let j = v / VERTS_FAR;
+    (1 + j / TIER_SLOTS, j % TIER_SLOTS, (v % VERTS_FAR) / 6)
+}
+
+/// rain_impacts.wesl `imp_far_ground`'s search of a far column: `shows(h)` at local height `h`
+/// (1 shows or above the screen, 0 hidden or below it, -1 off the screen to a side or behind).
+/// Nothing unless the top ([`FAR_UP`]) shows and the foot (-[`FAR_DOWN`]) does not, or a step lands
+/// off the screen; else the middle of the last bracket, within (`FAR_UP` + `FAR_DOWN`) /
+/// 2^(`FAR_STEPS` + 1) of the change. Bounded: 2 + `FAR_STEPS` calls.
+#[cfg(test)]
+pub fn far_ground(mut shows: impl FnMut(f32) -> i32) -> Option<f32> {
+    let (mut hi, mut lo) = (FAR_UP, -FAR_DOWN);
+    if shows(hi) != 1 || shows(lo) != 0 {
+        return None;
+    }
+    for _ in 0..FAR_STEPS {
+        let mid = 0.5 * (hi + lo);
+        match shows(mid) {
+            1 => hi = mid,
+            0 => lo = mid,
+            _ => return None,
+        }
+    }
+    Some(0.5 * (hi + lo))
+}
+
+/// rain_impacts.wesl `imp_far_open`: open unless the column over the place is hidden at one of
+/// [`FAR_OPEN_STEPS`] heights from [`FAR_OPEN_FIRST`], each twice the last (`shows` as
+/// [`far_ground`]'s, at the height over the place).
+#[cfg(test)]
+pub fn far_open(mut shows: impl FnMut(f32) -> i32) -> bool {
+    let mut h = FAR_OPEN_FIRST;
+    for _ in 0..FAR_OPEN_STEPS {
+        if shows(h) == 0 {
+            return false;
+        }
+        h *= 2.0;
+    }
+    true
 }
 
 /// Why no impacts are drawn ("" when they are).
@@ -569,17 +728,27 @@ pub fn slot_cell(i: u32, base: IVec2) -> IVec2 {
     base + (k - base).rem_euclid(side)
 }
 
-/// A cell's cycle and the age in it at `clock` (the shader's f32 arithmetic).
+/// A near cell's cycle and the age in it at `clock` (the shader's f32 arithmetic).
 pub fn cycle(cell: IVec2, clock: f32) -> (i32, f32) {
-    let t = clock + unit(seed(cell, 0, 1), 0) * PERIOD;
+    cycle_in(cell, clock, 0)
+}
+
+/// Tier `tier`'s cell's cycle and the age in it at `clock` (its seeds salted by [`TIER_SALT`]).
+pub fn cycle_in(cell: IVec2, clock: f32, tier: u32) -> (i32, f32) {
+    let t = clock + unit(seed(cell, 0, 1 + TIER_SALT * tier), 0) * PERIOD;
     let c = (t / PERIOD).floor();
     (c as i32 % WRAP_PERIODS as i32, t - c * PERIOD)
 }
 
-/// Where in the world (Bevy x, z) a cell strikes in cycle `n`.
+/// Where in the world (Bevy x, z) a near cell strikes in cycle `n`.
 pub fn strike_place(cell: IVec2, n: i32) -> Vec2 {
-    let s = seed(cell, n, 2);
-    (cell.as_vec2() + Vec2::new(unit(s, 2), unit(s, 3))) * SPACING
+    strike_place_in(cell, n, 0)
+}
+
+/// Where in the world (Bevy x, z) tier `tier`'s cell strikes in cycle `n`.
+pub fn strike_place_in(cell: IVec2, n: i32, tier: u32) -> Vec2 {
+    let s = seed(cell, n, 2 + TIER_SALT * tier);
+    (cell.as_vec2() + Vec2::new(unit(s, 2), unit(s, 3))) * tier_spacing(tier)
 }
 
 /// The water's height over Bevy (x, z) `at` from the table (rain_impacts.wesl `imp_water`).
@@ -644,6 +813,10 @@ pub struct Tally {
     /// The secondary droplets the hard and metal splashes throw ([`secondary_count`]); at most
     /// [`MAX_SECONDARY`] times those splashes.
     pub secondary: u32,
+    /// The far tiers' slots striking within their rings this cycle ([`tier_rate`], [`tier_band`];
+    /// the gust's push left out), before any cover or depth check: past the cover grid they are
+    /// found by the depth alone, which the CPU cannot see.
+    pub far: u32,
 }
 
 impl Tally {
@@ -664,7 +837,25 @@ pub fn tally(imp: &RainImpacts, cover: &crate::rain_cover::RainCover, ground: Op
     let base = IVec2::new(imp.lattice.x as i32, imp.lattice.y as i32);
     let cam = Vec2::new(imp.origin.x, imp.origin.z);
     let slant = Vec2::new(imp.air.x, imp.air.y);
-    for i in 0..imp.count() {
+    // The far tiers: their strikes in their rings alone.
+    for tier in 1..TIERS {
+        let far_base = imp.tier_base(tier);
+        let rate = tier_rate(imp.clock.z, tier);
+        let (from, to) = tier_band(tier);
+        for i in 0..TIER_SLOTS.min(imp.count().saturating_sub(tier * TIER_SLOTS)) {
+            let cell = slot_cell(i, far_base);
+            let (n, _) = cycle_in(cell, imp.clock.x, tier);
+            if unit(seed(cell, n, 2 + TIER_SALT * tier), 1) >= rate {
+                continue;
+            }
+            let across = strike_place_in(cell, n, tier).distance(cam);
+            if (from..=to).contains(&across) {
+                t.far += 1;
+            }
+        }
+    }
+    // The near tier, as the shader decides it short of the depth.
+    for i in 0..imp.count().min(TIER_SLOTS) {
         let cell = slot_cell(i, base);
         let (n, _) = cycle(cell, imp.clock.x);
         let s = seed(cell, n, 2);
@@ -756,19 +947,31 @@ pub struct RainImpacts {
     /// The ground's map (rain_ground.rs `RainGround::uniform`): xy its ring's middle (Bevy x, z);
     /// z 1 while it holds anything (0: the weather-wide water alone, as before the map).
     pub ground: Vec4,
+    /// The far tiers' [`tier_base`]: xy the second tier's, zw the third's.
+    pub tiers: Vec4,
     /// The water surface's height (Bevy y) of the table's 3 x 3 cells, x fastest, or
     /// 10 × [`NO_WATER`].
     pub water: [Vec4; 3],
 }
 
 impl RainImpacts {
-    /// The slots drawn.
+    /// The slots drawn, every tier's (the near tier's first).
     pub fn count(&self) -> u32 {
         if self.origin.w.is_finite() && self.origin.w >= 1.0 {
             (self.origin.w as u32).min(MAX_SLOTS)
         } else {
             0
         }
+    }
+
+    /// Tier `tier`'s lattice base as the uniform carries it.
+    pub fn tier_base(&self, tier: u32) -> IVec2 {
+        let b = match tier {
+            0 => self.lattice.truncate().truncate(),
+            1 => Vec2::new(self.tiers.x, self.tiers.y),
+            _ => Vec2::new(self.tiers.z, self.tiers.w),
+        };
+        b.as_ivec2()
     }
 }
 
@@ -890,7 +1093,12 @@ pub(crate) fn follow_weather(
     let now = (if off.is_empty() { (rate * 10.0).round() as i32 } else { 0 }, off);
     if state.told != Some(now) {
         if off.is_empty() {
-            info!("rain impacts: {MAX_SLOTS} slots, storm {storm:.2}, striking {rate:.2} a period");
+            info!(
+                "rain impacts: {MAX_SLOTS} slots in {TIERS} tiers out to {:.0} units, storm {storm:.2}, striking {rate:.2} a period (far tiers {:.2}, {:.2})",
+                tier_band(TIERS - 1).1,
+                tier_rate(rate, 1),
+                tier_rate(rate, 2)
+            );
         } else {
             info!("rain impacts: off ({off})");
         }
@@ -907,6 +1115,8 @@ pub(crate) fn follow_weather(
     // The cover's own slant, so its wind-aligned layer holds for the shelter test.
     let slant = crate::rain_cover::rain_slant(&sky, wind.as_deref());
     let base = lattice_base(cam);
+    // The far tiers' bases, each snapped by its own spacing.
+    let (second, third) = (tier_base(cam, 1), tier_base(cam, 2));
     let eye = crate::world::bevy_to_game(cam).truncate();
     let (water_cells, water) = water_table(world.as_deref(), water.as_deref_mut(), eye);
     let (air_fog, colour, display) = crate::medium_air_grid::camera_air_fog(fog);
@@ -919,7 +1129,8 @@ pub(crate) fn follow_weather(
         local_from_clip,
         origin: cam.extend(MAX_SLOTS as f32),
         lattice: Vec4::new(base.x as f32, base.y as f32, SPACING, SIDE as f32),
-        clock: Vec4::new(state.clock as f32, PERIOD, rate, ring_share(MAX_SLOTS, rate)),
+        // The ring share by the near tier's starts (the far tiers' rings at most two a slot).
+        clock: Vec4::new(state.clock as f32, PERIOD, rate, ring_share(TIER_SLOTS, rate)),
         air: Vec4::new(slant.x, slant.y, air.x, air.y),
         look: Vec4::new(impact_opacity(intensity, storm), SPLASH_SIZE, RING_SIZE, MIN_PIXELS),
         near: Vec4::new(REACH, NEAR, 1.0, 0.0),
@@ -931,6 +1142,7 @@ pub(crate) fn follow_weather(
         water_cells,
         wet: Vec4::new(wetness.as_deref().map_or(0.0, |w| w.water.clamp(0.0, 1.0)), wetness.as_deref().map_or(0.0, |w| w.film.clamp(0.0, 1.0)), 0.0, 0.0),
         ground: ground.as_deref().map_or(Vec4::ZERO, crate::rain_ground::RainGround::uniform),
+        tiers: Vec4::new(second.x as f32, second.y as f32, third.x as f32, third.y as f32),
         water,
     };
     if *AID == Aid::Count {
@@ -940,7 +1152,7 @@ pub(crate) fn follow_weather(
             let t = tally(&imp, cover, ground.as_deref());
             let kinds: Vec<String> = KIND_NAMES.iter().zip(t.kinds).map(|(name, n)| format!("{name} {n}")).collect();
             info!(
-                "rain impacts (count, CPU estimate before the depth checks): {} candidates, {} accepted; not known {}, sheltered {}, rings {}, {}; secondary droplets {} (cap {}); moving receivers: GPU only; share {:.2}, layer lines {}",
+                "rain impacts (count, CPU estimate before the depth checks): {} candidates, {} accepted; not known {}, sheltered {}, rings {}, {}; secondary droplets {} (cap {}); far tiers striking {}; moving receivers: GPU only; share {:.2}, layer lines {}",
                 t.candidates,
                 t.accepted(),
                 t.unknown,
@@ -948,7 +1160,8 @@ pub(crate) fn follow_weather(
                 t.rings,
                 kinds.join(", "),
                 t.secondary,
-                MAX_SLOTS * MAX_SECONDARY,
+                TIER_SLOTS * MAX_SECONDARY,
+                t.far,
                 share,
                 cover.layer.known()
             );
@@ -1152,7 +1365,7 @@ fn prepare_bind_groups(
 
 type DrawImpacts = (SetItemPipeline, DrawImpactQuads);
 
-/// Thirty vertices a slot, pulled by index.
+/// [`draw_vertices`] for the slots drawn, pulled by index.
 struct DrawImpactQuads;
 
 impl RenderCommand<Transparent3d> for DrawImpactQuads {
@@ -1173,7 +1386,7 @@ impl RenderCommand<Transparent3d> for DrawImpactQuads {
             return RenderCommandResult::Skip;
         }
         pass.set_bind_group(0, &bind.group, &[index.index()]);
-        pass.draw(0..n * VERTS_PER_SLOT, 0..1);
+        pass.draw(0..draw_vertices(n), 0..1);
         if !DRAWN.swap(true, std::sync::atomic::Ordering::Relaxed) {
             let surface = if imp.near.w > 0.5 { "surface buffer bound" } else { "no surface buffer: moving receivers neutral" };
             info!("rain impacts: first draw ({n} slots, {}x{}, {surface})", imp.viewport.z, imp.viewport.w);
@@ -1208,36 +1421,46 @@ mod tests {
     /// The slots fill the region about the camera once each, and a camera that moves (across the
     /// lattice's origin too) keeps every cell that stays in the region in the same slot, with the
     /// same cycle, place and seed. A turn of the camera does not enter at all: the region follows
-    /// its place alone.
+    /// its place alone. Every tier alike (phase 5), each snapped by its own spacing.
     #[test]
     fn a_slot_keeps_its_place_and_cycle_while_the_camera_moves() {
         let clock = 1234.567_f32;
-        for (from, to) in [(Vec3::new(20.0, 100.0, 30.0), Vec3::new(-400.0, 90.0, 250.0)), (Vec3::new(-81_000.0, 0.0, 40_500.0), Vec3::new(-80_100.0, 0.0, 39_000.0)), (Vec3::new(5.0, 0.0, 5.0), Vec3::new(-5.0, 0.0, -5.0))] {
-            let (a, b) = (lattice_base(from), lattice_base(to));
-            let mut seen = std::collections::HashSet::new();
-            let mut kept = 0;
-            for i in 0..MAX_SLOTS {
-                let ca = slot_cell(i, a);
-                assert!(ca.cmpge(a).all() && ca.cmplt(a + IVec2::splat(SIDE as i32)).all(), "{i}: {ca} outside the region at {a}");
-                assert!(seen.insert(ca), "{ca} twice");
-                let cb = slot_cell(i, b);
-                let stays = ca.cmpge(b).all() && ca.cmplt(b + IVec2::splat(SIDE as i32)).all();
-                assert_eq!(stays, ca == cb, "{i}: a cell that stays keeps its slot");
-                if stays {
-                    kept += 1;
-                    let (n, age) = cycle(ca, clock);
-                    assert_eq!(cycle(cb, clock), (n, age));
-                    assert_eq!(strike_place(ca, n), strike_place(cb, n));
+        assert_eq!(lattice_base(Vec3::new(-81_000.0, 0.0, 40_500.0)), tier_base(Vec3::new(-81_000.0, 0.0, 40_500.0), 0));
+        for tier in 0..TIERS {
+            let spacing = tier_spacing(tier);
+            let reach = tier_band(tier).1;
+            for (from, to) in [(Vec3::new(20.0, 100.0, 30.0), Vec3::new(-400.0, 90.0, 250.0)), (Vec3::new(-81_000.0, 0.0, 40_500.0), Vec3::new(-80_100.0, 0.0, 39_000.0)), (Vec3::new(5.0, 0.0, 5.0), Vec3::new(-5.0, 0.0, -5.0))] {
+                let (a, b) = (tier_base(from, tier), tier_base(to, tier));
+                let mut seen = std::collections::HashSet::new();
+                let mut kept = 0;
+                for i in 0..TIER_SLOTS {
+                    let ca = slot_cell(i, a);
+                    assert!(ca.cmpge(a).all() && ca.cmplt(a + IVec2::splat(SIDE as i32)).all(), "{tier} {i}: {ca} outside the region at {a}");
+                    assert!(seen.insert(ca), "{ca} twice");
+                    let cb = slot_cell(i, b);
+                    let stays = ca.cmpge(b).all() && ca.cmplt(b + IVec2::splat(SIDE as i32)).all();
+                    assert_eq!(stays, ca == cb, "{tier} {i}: a cell that stays keeps its slot");
+                    if stays {
+                        kept += 1;
+                        let (n, age) = cycle_in(ca, clock, tier);
+                        assert_eq!(cycle_in(cb, clock, tier), (n, age));
+                        assert_eq!(strike_place_in(ca, n, tier), strike_place_in(cb, n, tier));
+                    }
+                }
+                assert!(kept > 0);
+                // The region holds the tier's reach about the camera.
+                for c in [from, to] {
+                    let base = tier_base(c, tier).as_vec2() * spacing;
+                    let far = base + Vec2::splat(SIDE as f32 * spacing);
+                    assert!(c.x - base.x >= reach && c.z - base.y >= reach && far.x - c.x >= reach - spacing && far.y - c.z >= reach - spacing, "{tier} {c}");
                 }
             }
-            assert!(kept > 0);
-            // The region holds the reach about the camera.
-            for c in [from, to] {
-                let base = lattice_base(c).as_vec2() * SPACING;
-                let far = base + Vec2::splat(SIDE as f32 * SPACING);
-                assert!(c.x - base.x >= REACH && c.z - base.y >= REACH && far.x - c.x >= REACH - SPACING && far.y - c.z >= REACH - SPACING, "{c}");
-            }
         }
+        // The near tier's seeds are those before the tiers.
+        let cell = IVec2::new(-3, 7);
+        assert_eq!(cycle_in(cell, clock, 0), cycle(cell, clock));
+        assert_eq!(strike_place_in(cell, 5, 0), strike_place(cell, 5));
+        assert_ne!(cycle_in(cell, clock, 1), cycle(cell, clock), "a far cell keeps its own phase");
     }
 
     /// The clock is the same at any frame rate and after a hitch, and each cell's cycle with it;
@@ -1285,7 +1508,7 @@ mod tests {
         let mut phases = std::collections::HashSet::new();
         let mut strikes = 0;
         let rate = impact_rate(1.0, 0.5);
-        let cells: Vec<IVec2> = (0..MAX_SLOTS).map(|i| slot_cell(i, IVec2::new(-30, -30))).collect();
+        let cells: Vec<IVec2> = (0..TIER_SLOTS).map(|i| slot_cell(i, IVec2::new(-30, -30))).collect();
         for &cell in &cells {
             phases.insert((cycle(cell, 0.0).1 * 100.0) as i32);
             let (n, _) = cycle(cell, 10.0);
@@ -1305,11 +1528,12 @@ mod tests {
         }
     }
 
-    /// The budget: about 3,000 slots, at most some 1,300 splashes or 1,600 rings live at once, the
-    /// shares within 0..1 and rising with the rain and the storm.
+    /// The budget: about 3,000 slots a tier, at most some 1,400 near splashes (some 2,800 far ones
+    /// more) or 1,600 near rings live at once, the shares within 0..1 and rising with the rain and
+    /// the storm.
     #[test]
     fn the_counts_are_capped() {
-        const { assert!(MAX_SLOTS <= 3000) };
+        const { assert!(TIER_SLOTS <= 3000 && MAX_SLOTS == TIER_SLOTS * TIERS) };
         // Six vertices a quad: crown, foot, three droplets, then the secondary droplets.
         assert_eq!(VERTS_PER_SLOT, 6 * (FIRST_SECONDARY + MAX_SECONDARY));
         assert_eq!(VERTS_PER_SLOT, 54);
@@ -1323,13 +1547,16 @@ mod tests {
         assert_eq!(impact_rate(0.0, 1.0), 0.0, "no rain, no impacts");
         assert_eq!(impact_rate(f32::NAN, 1.0), 0.0);
         assert!(impact_rate(5.0, 5.0) <= STORM_RATE);
-        let live = MAX_SLOTS as f32 * (STORM_RATE * (1.0 + GUST_SHARE)).min(1.0) * LIFE_SPLASH * 1.2 / PERIOD;
-        assert!(live < 1300.0, "{live}");
+        let live = TIER_SLOTS as f32 * (STORM_RATE * (1.0 + GUST_SHARE)).min(1.0) * LIFE_SPLASH * 1.2 / PERIOD;
+        assert!(live < 1500.0, "{live}");
+        // The far tiers strike at most every period, each slot.
+        let far = (MAX_SLOTS - TIER_SLOTS) as f32 * LIFE_SPLASH * 1.2 / PERIOD;
+        assert!(far < 3000.0, "{far}");
         for rate in [0.01, 0.1, STORM_RATE] {
-            let rings = MAX_SLOTS as f32 * rate * ring_share(MAX_SLOTS, rate);
-            assert!(rings <= RING_CAP + 1e-3 && ring_share(MAX_SLOTS, rate) <= 1.0, "{rate}");
+            let rings = TIER_SLOTS as f32 * rate * ring_share(TIER_SLOTS, rate);
+            assert!(rings <= RING_CAP + 1e-3 && ring_share(TIER_SLOTS, rate) <= 1.0, "{rate}");
         }
-        assert_eq!(ring_share(MAX_SLOTS, 0.0), 0.0);
+        assert_eq!(ring_share(TIER_SLOTS, 0.0), 0.0);
         const { assert!(LIFE_RING * 1.2 < PERIOD && LIFE_SPLASH * 1.2 < PERIOD, "a life within its cycle") };
         // The secondary droplets live within the cycle and within the slot's first age test (the
         // ring's), so no strike's droplets reach into the next strike of its slot.
@@ -1462,7 +1689,7 @@ mod tests {
         let start = source.find("struct Impacts {").expect("struct Impacts");
         let end = start + source[start..].find("\n}").expect("the struct's end");
         let fields: Vec<&str> = source[start..end].lines().skip(1).map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
-        let names = ["origin", "lattice", "clock", "air", "look", "near", "viewport", "colour", "flash", "fog", "gust", "water_cells", "wet", "ground"];
+        let names = ["origin", "lattice", "clock", "air", "look", "near", "viewport", "colour", "flash", "fog", "gust", "water_cells", "wet", "ground", "tiers"];
         let mut expected = vec!["clip_from_local: mat4x4<f32>,".to_string(), "local_from_clip: mat4x4<f32>,".to_string()];
         expected.extend(names.iter().map(|n| format!("{n}: vec4<f32>,")));
         expected.push("water: array<vec4<f32>, 3>,".into());
@@ -1478,7 +1705,8 @@ mod tests {
         assert!(source.contains("imp_hash(bitcast<u32>(cell.x) ^ imp_hash(bitcast<u32>(cell.y) ^ imp_hash(bitcast<u32>(n) ^ (salt * 2654435769u))))"));
         assert!(source.contains("f32(imp_hash(seed + k * 1663821227u) >> 8u) / 16777216.0"));
         assert!(source.contains("let cell = base + (((k - base) % sides) + sides) % sides;"));
-        assert!(source.contains("let seed = imp_seed(cell, i32(cycle) % WRAP_PERIODS, 2u);") && source.contains("imp_unit(imp_seed(cell, 0, 1u), 0u) * period"));
+        assert!(source.contains("let seed = imp_seed(cell, i32(cycle) % WRAP_PERIODS, 2u + salt);") && source.contains("imp_unit(imp_seed(cell, 0, 1u + salt), 0u) * period"));
+        assert!(source.contains("let salt = TIER_SALT * tier;") && source.contains(&format!("const TIER_SALT: u32 = {TIER_SALT}u;")));
         // The bindings and the entries.
         assert!(source.contains("@group(0) @binding(0) var<uniform> imp: Impacts;"));
         assert!(source.contains("@if(MULTISAMPLED) @group(0) @binding(1) var depth: texture_depth_multisampled_2d;"));
@@ -1492,11 +1720,12 @@ mod tests {
         assert!(source.contains("fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut"));
         assert!(source.contains("fn rain_impacts_fragment(in: ImpactOut) -> @location(0) vec4<f32>"));
         // The cover's interface, the shelter test and the receiver checks.
-        for f in ["nvf_rain_open", "nvf_rain_known", "nvf_rain_top", "nvf_rain_surface"] {
+        for f in ["nvf_rain_open", "nvf_rain_open_coarse", "nvf_rain_known", "nvf_rain_top", "nvf_rain_surface"] {
             assert!(source.contains(&format!("import nvforever::rain_cover::{f};")), "{f}");
         }
         assert!(source.contains("nvf_rain_open(cover_image, at + imp.origin.xyz, imp.air.xy)"));
-        assert!(source.contains("if nvf_rain_known(cover_image, probe) < 0.5"));
+        assert!(source.contains("let known = nvf_rain_known(cover_image, probe) >= 0.5;"));
+        assert!(source.contains("if !far || (water <= NO_WATER && age >= LIFE_SPLASH * vary) {\n            return out;"), "not known: no near splash guessed");
         assert!(source.contains("if abs(y - guess.y) > TOP_TOL"));
         assert!(source.contains("if !first.ok || first.n.y < STEEP_FROM"));
         assert!(source.contains("let on_water = water > NO_WATER && top < water + WATER_TOL;"));
@@ -1516,12 +1745,12 @@ mod tests {
         assert!(source.contains("held = wet_ground_map(ground_map, ground_sampler, imp.ground, p + imp.origin.xyz, n, top, open);"));
         // The strike's own shelter, asked before the kind: off the map's own surface the map
         // yields to it (rain_ground.rs `yielded`).
-        let asked = source.find("let open = nvf_rain_open(cover_image, at + imp.origin.xyz, imp.air.xy);").expect("the strike's shelter");
+        let asked = source.find("open = nvf_rain_open(cover_image, at + imp.origin.xyz, imp.air.xy);").expect("the strike's shelter");
         assert!(asked < source.find("held = wet_ground_map(").expect("the map's lookup"));
         assert!(source.contains("let w = clamp(mix(clamp(imp.wet.x, 0.0, 1.0), held.y, held.z), 0.0, 1.0);"));
         assert!(source.contains("let pool = wet_puddle(home, w).x * smoothstep(FLAT_FROM, FLAT_TO, n.y) * (1.0 - smoothstep(PUDDLE_FADE, PUDDLE_FAR, dist));"));
         assert!(source.contains("in_puddle = imp_unit(seed, 7u) < pool;"));
-        assert!(source.contains("if imp_at_rim(p, n, tu0, cross(tu0, n), imp.look.y) {"));
+        assert!(source.contains("if imp_at_rim(p, n, tu0, cross(tu0, n), imp.look.y * tier_size) {"));
         assert!(source.contains("let life = select(LIFE_SPLASH, LIFE_RING, on_water) * (0.8 + 0.4 * imp_unit(seed, 4u));"));
         assert!(source.contains("    if ring {\n        // Thin rings") && !source.contains("RIPPLE_FAR") && !source.contains("PUDDLE_RING"), "no ring on a puddle");
         assert!(source.contains("let ring = on_water && !moving;"), "no ring under a moving receiver");
@@ -1681,7 +1910,7 @@ mod tests {
         // The roof over the camera (hard, within the secondary droplets' reach) throws them, two
         // to four a strike; the soil none.
         assert!(t.secondary >= 2 && t.secondary <= MAX_SECONDARY * t.kinds[2], "{t:?}");
-        assert!(t.secondary <= MAX_SLOTS * MAX_SECONDARY);
+        assert!(t.secondary <= TIER_SLOTS * MAX_SECONDARY);
         // Water standing over the yard: rings there, the roof still splashes.
         let flooded = tally(&imp([Vec4::splat(10.0); 3], 0.0), &cover, None);
         assert!(flooded.rings > 0 && flooded.kinds[1] == 0 && flooded.kinds[2] == t.kinds[2], "{flooded:?}");
@@ -1926,7 +2155,8 @@ mod tests {
         // The vertex stage: the search before any receiver (water's too), its verdicts, the
         // secondary droplets' cheap refusals, the parts each kind draws.
         for line in [
-            "let receiver = imp_dynamic(offset, select(top, water, on_water) - imp.origin.y);",
+            "receiver = imp_dynamic(offset, select(top, water, on_water) - imp.origin.y);",
+            "var receiver = imp_no_receiver();\n    if !far {",
             "if receiver.state == RECEIVER_REJECTED {\n        return out;",
             "if moving && (part > 1u || age >= dyn_life) {",
             "if on_water || age >= SECONDARY_LIFE * vary || part - FIRST_SECONDARY >= imp_secondary_count(imp_unit(seed, 30u), across) {",
@@ -1939,7 +2169,7 @@ mod tests {
         ] {
             assert!(source.contains(line), "{line}");
         }
-        let search = source.find("let receiver = imp_dynamic(").expect("the search");
+        let search = source.find("receiver = imp_dynamic(").expect("the search");
         assert!(search < source.find("} else if ring {").expect("the water's receiver") && search < source.find("let guess = ").expect("the ground's"));
         // One lamp evaluation a splash, at its foot: every part takes the same light.
         assert_eq!(source.matches("nvf_rain_light_facing(").count(), 1, "the lamps once, for every part");
@@ -2071,11 +2301,165 @@ mod tests {
             assert!(full * 6 <= VERTS_PER_SLOT, "{kind}");
             assert_eq!(full > parts_drawn(kind, 0), kind == KIND_HARD || kind == KIND_METAL, "{kind}");
         }
-        // The draw: slots × 54 vertices; the secondary droplets at most slots × MAX_SECONDARY.
-        assert_eq!(MAX_SLOTS * VERTS_PER_SLOT, 157_464);
-        assert_eq!(MAX_SLOTS * MAX_SECONDARY, 11_664);
+        // The near tier's draw: slots × 54 vertices; the secondary droplets at most slots ×
+        // MAX_SECONDARY (the far tiers throw none).
+        assert_eq!(TIER_SLOTS * VERTS_PER_SLOT, 157_464);
+        assert_eq!(TIER_SLOTS * MAX_SECONDARY, 11_664);
         // Nothing drawn: nothing counted.
         assert_eq!(RainImpacts::default().count(), 0);
         assert_eq!(Tally::default().secondary, 0);
+    }
+
+    /// Phase 5's far tiers: the draw's vertices (the near tier's first, two quads a far slot)
+    /// within twice the near tier's alone, each vertex one slot's; the rings contiguous out to
+    /// four times the reach (some 45 m); a far slot strikes at least as often as a near one and
+    /// never more than every period; the shader holds the constants and the lines.
+    #[test]
+    fn the_far_tiers_reach_out_cheaply() {
+        // Vertices: before and after.
+        assert_eq!(MAX_VERTS, 227_448);
+        assert!(MAX_VERTS <= 2 * NEAR_VERTS, "at most about twice the vertices");
+        assert_eq!(draw_vertices(MAX_SLOTS), MAX_VERTS);
+        assert_eq!(draw_vertices(TIER_SLOTS), NEAR_VERTS);
+        assert_eq!(draw_vertices(0), 0);
+        assert_eq!(draw_vertices(u32::MAX), MAX_VERTS);
+        const { assert!(NEAR_VERTS % 6 == 0 && VERTS_FAR % 6 == 0, "whole quads: the corner is the vertex's own modulo 6") };
+        let mut seen = std::collections::HashSet::new();
+        for v in 0..MAX_VERTS {
+            let (tier, slot, part) = vertex_slot(v);
+            assert!(tier < TIERS && slot < TIER_SLOTS, "{v}");
+            assert!(part < if tier == 0 { VERTS_PER_SLOT / 6 } else { VERTS_FAR / 6 }, "{v}");
+            if v % 6 == 0 {
+                assert!(seen.insert((tier, slot, part)), "{v}: a quad twice");
+            }
+        }
+        assert_eq!(seen.len() as u32, MAX_VERTS / 6);
+        assert_eq!(vertex_slot(NEAR_VERTS), (1, 0, 0));
+        assert_eq!(vertex_slot(MAX_VERTS - 1), (2, TIER_SLOTS - 1, 1));
+        // The rings: the near one from the camera, each next one from where the last starts to
+        // fade, out to four times the reach.
+        assert_eq!(tier_band(0), (0.0, REACH));
+        for tier in 1..TIERS {
+            let (from, to) = tier_band(tier);
+            assert_eq!(from, TIER_BLEND * tier_band(tier - 1).1);
+            assert_eq!(to, 2.0 * tier_band(tier - 1).1);
+            assert_eq!(tier_spacing(tier), 2.0 * tier_spacing(tier - 1));
+        }
+        assert!(tier_band(TIERS - 1).1 >= 3000.0, "some 45 m at 70 units a metre");
+        // The cross-fade: the coarser tier's share rises as the finer one's falls, summing to 1.
+        let smooth = |a: f32, b: f32, x: f32| {
+            let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        for k in 0..=20 {
+            let x = REACH * (TIER_BLEND + (1.0 - TIER_BLEND) * k as f32 / 20.0);
+            let sum = (1.0 - smooth(TIER_BLEND * REACH, REACH, x)) + smooth(TIER_BLEND * REACH, REACH, x);
+            assert!((sum - 1.0).abs() < 1e-5, "{x}");
+        }
+        // The rates: the near tier's own; a far slot at least as often, at most every period.
+        for rate in [0.0, 0.05, 0.12, 0.5, STORM_RATE, 1.0] {
+            assert_eq!(tier_rate(rate, 0), rate);
+            let mut last = rate;
+            for tier in 1..TIERS {
+                let r = tier_rate(rate, tier);
+                assert!(r >= last && r <= 1.0, "{rate} {tier}: {r}");
+                last = r;
+            }
+        }
+        assert_eq!(tier_rate(0.0, 2), 0.0, "no rain, no far impacts");
+        assert_eq!(tier_rate(f32::NAN, 1), 0.0);
+        // A far place stays in its larger cell.
+        let cell = IVec2::new(-3, 7);
+        for tier in 0..TIERS {
+            let x = strike_place_in(cell, 10, tier);
+            assert!((x / tier_spacing(tier)).floor().as_ivec2() == cell, "{tier}: {x}");
+        }
+        // The column search: the ground within a step, nothing when the top is hidden or the
+        // foot shows, or a step lands off the screen.
+        let step = (FAR_UP + FAR_DOWN) / (1u32 << (FAR_STEPS + 1)) as f32;
+        for ground in [-1500.0, -300.0, -120.0, 0.0, 250.0, 580.0] {
+            let mut calls = 0;
+            let h = far_ground(|h| {
+                calls += 1;
+                i32::from(h > ground)
+            })
+            .expect("found");
+            assert!((h - ground).abs() <= step + 1e-3, "{ground}: {h}");
+            assert!(calls <= 2 + FAR_STEPS, "{calls}");
+        }
+        assert_eq!(far_ground(|_| 0), None, "hidden at the top");
+        assert_eq!(far_ground(|_| 1), None, "showing at the foot");
+        let mut k = 0;
+        assert_eq!(
+            far_ground(|h| {
+                k += 1;
+                if k > 3 {
+                    -1
+                } else {
+                    i32::from(h > 0.0)
+                }
+            }),
+            None,
+            "off the screen mid-search"
+        );
+        // Its shelter: open where the column shows all the way up, not under a roof seen from
+        // above (the low heights hidden) or from below (the high ones hidden).
+        assert!(far_open(|_| 1));
+        assert!(!far_open(|h| i32::from(h > 100.0)), "a roof seen from above");
+        assert!(!far_open(|h| i32::from(h < 300.0)), "a roof seen from under it");
+        assert!(far_open(|h| if h > 400.0 { 1 } else { -1 }), "off the screen is not hidden");
+        // The shader's constants and lines.
+        let source = include_str!("rain_impacts.wesl").replace("\r\n", "\n");
+        for (name, value) in [("TIERS", TIERS), ("TIER_SLOTS", TIER_SLOTS), ("NEAR_VERTS", NEAR_VERTS), ("VERTS_FAR", VERTS_FAR)] {
+            let line = format!("const {name}: u32 = {value}u;");
+            assert!(source.contains(&line), "{line}");
+        }
+        for (name, value) in [
+            ("TIER_BLEND", TIER_BLEND),
+            ("FAR_SIZE_1", FAR_SIZE[1]),
+            ("FAR_SIZE_2", FAR_SIZE[2]),
+            ("FAR_FLAT", FAR_FLAT),
+            ("FAR_UP", FAR_UP),
+            ("FAR_DOWN", FAR_DOWN),
+            ("FAR_SILHOUETTE", FAR_SILHOUETTE),
+            ("FAR_OPEN_FIRST", FAR_OPEN_FIRST),
+        ] {
+            let line = format!("const {name}: f32 = {value:?};");
+            assert!(source.contains(&line), "{line}");
+        }
+        for (name, value) in [("FAR_STEPS", FAR_STEPS), ("FAR_OPEN_STEPS", FAR_OPEN_STEPS)] {
+            let line = format!("const {name}: i32 = {value};");
+            assert!(source.contains(&line), "{line}");
+        }
+        for line in [
+            // The vertex's slot (`vertex_slot`).
+            "let v = vertex - NEAR_VERTS;\n        let j = v / VERTS_FAR;\n        tier = 1u + j / TIER_SLOTS;\n        i = j % TIER_SLOTS;\n        part = (v % VERTS_FAR) / 6u;",
+            "if tier >= TIERS || f32(tier * TIER_SLOTS + i) >= imp.origin.w {",
+            // The lattice by the tier's own base and spacing (`tier_base`, `strike_place_in`).
+            "base = vec2<i32>(imp.tiers.xy);",
+            "base = vec2<i32>(imp.tiers.zw);",
+            "* (imp.lattice.z * scale);",
+            // The rate (`tier_rate`) and the band (`tier_band`).
+            "let r = clamp(rate, 0.0, 0.999);\n    return 1.0 - pow(1.0 - r, f32(1u << (2u * tier)));",
+            "let outer = imp.near.x * scale;\n    let inner = 0.5 * outer;",
+            "if across > outer || (far && across < TIER_BLEND * inner) {",
+            "let band = (1.0 - smoothstep(TIER_BLEND * outer, outer, across)) * select(1.0, smoothstep(TIER_BLEND * inner, inner, across), far);",
+            // The search and the shelter (`far_ground`, `far_open`).
+            "if imp_far_shows(vec3<f32>(offset.x, hi, offset.y)) != 1 || imp_far_shows(vec3<f32>(offset.x, lo, offset.y)) != 0 {",
+            "for (var k = 0; k < FAR_STEPS; k += 1) {",
+            "if s < 0 {\n            return NO_WATER * 2.0;",
+            "return 0.5 * (hi + lo);",
+            "if imp_far_shows(p + vec3<f32>(0.0, h, 0.0)) == 0 {\n            return 0.0;\n        }\n        h = h * 2.0;",
+            // The far tiers: the static top's coarse shelter, else the depth's.
+            "open = nvf_rain_open_coarse(cover_image, at + imp.origin.xyz, imp.air.xy);",
+            "open = imp_far_open(p);",
+        ] {
+            assert!(source.contains(line), "{line}");
+        }
+        // The uniform carries the far bases as the CPU computes them.
+        let cam = Vec3::new(-81_000.0, 120.0, 40_500.0);
+        let (b1, b2) = (tier_base(cam, 1), tier_base(cam, 2));
+        let imp = RainImpacts { tiers: Vec4::new(b1.x as f32, b1.y as f32, b2.x as f32, b2.y as f32), lattice: lattice_base(cam).as_vec2().extend(SPACING).extend(SIDE as f32), ..default() };
+        assert_eq!((imp.tier_base(0), imp.tier_base(1), imp.tier_base(2)), (lattice_base(cam), b1, b2));
     }
 }

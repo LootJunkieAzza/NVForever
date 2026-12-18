@@ -45,16 +45,53 @@ const NVF_GEAR_PX_TO: f32 = 2.0;
 const NVF_GEAR_DROP_WRAP: f32 = 256.0;
 const NVF_GEAR_DROP_TURNS: u32 = 16u;
 const NVF_GEAR_DROP_TURNS_SPAN: u32 = 32u;
-// Streaks: columns this wide down a side, a share of them holding one; a run comes down every
-// PERIOD units, its trail LENGTH of that long; the normal's lean at its edge [design].
-const NVF_GEAR_STREAK_COLUMN: f32 = 0.6;
-const NVF_GEAR_STREAK_SHARE: f32 = 0.4;
-const NVF_GEAR_STREAK_PERIOD: f32 = 14.0;
-const NVF_GEAR_STREAK_LENGTH: f32 = 0.3;
+// Running beads: once the drops pass RUN_FROM (more columns joining up to RUN_FROM + RUN_SPREAD),
+// a bead runs down each steep face in a share RUN_SHARE of columns RUN_COLUMN wide, one every
+// RUN_PERIOD units down a column, a dome of radius RUN_RADIUS to RUN_RADIUS_LARGE stretched
+// RUN_STRETCH along its fall (about 2 to 3.5 mm: some 8 to 14 pixels across at arm's length at
+// 1706x960, fewer drawn pixels under an upscaler), leaving a trail RUN_TRAIL long, RUN_TRAIL_WIDTH
+// of its radius wide at the bead and thinning to nothing. Faces steeper than RUN_FAST run at full
+// speed, shallower ones down to RUN_STEEP_FROM at half; flatter faces keep their drops. The
+// normal leans RUN_TILT at a bead's rim and STREAK_TILT at a trail's edge [design].
+const NVF_GEAR_RUN_FROM: f32 = 0.4;
+const NVF_GEAR_RUN_SPREAD: f32 = 0.35;
+const NVF_GEAR_RUN_SHARE: f32 = 0.5;
+const NVF_GEAR_RUN_COLUMN: f32 = 1.1;
+const NVF_GEAR_RUN_PERIOD: f32 = 12.0;
+const NVF_GEAR_RUN_RADIUS: f32 = 0.14;
+const NVF_GEAR_RUN_RADIUS_LARGE: f32 = 0.24;
+const NVF_GEAR_RUN_STRETCH: f32 = 1.35;
+const NVF_GEAR_RUN_TRAIL: f32 = 3.5;
+const NVF_GEAR_RUN_TRAIL_WIDTH: f32 = 0.3;
+const NVF_GEAR_RUN_TILT: f32 = 0.8;
+const NVF_GEAR_RUN_STEEP_FROM: f32 = 0.35;
+const NVF_GEAR_RUN_FAST: f32 = 0.75;
 const NVF_GEAR_STREAK_TILT: f32 = 0.45;
+// A run turns 2 x (RUN_TURNS .. RUN_TURNS + RUN_TURNS_SPAN - 1) times while the clock runs once
+// round STREAK_WRAP (gear_wet.rs): an even count, so the half speed turns whole too.
 const NVF_GEAR_STREAK_WRAP: f32 = 64.0;
-const NVF_GEAR_STREAK_TURNS: u32 = 8u;
-const NVF_GEAR_STREAK_TURNS_SPAN: u32 = 16u;
+const NVF_GEAR_RUN_TURNS: u32 = 8u;
+const NVF_GEAR_RUN_TURNS_SPAN: u32 = 12u;
+// Where water stands its own reflection is sharp but weak (about 2%); a strongly reflecting
+// surface under it (a metal, a legacy environment mask's raised F0) keeps STRONG_KEEP of its own
+// roughness instead of the water's, its F0 counted strong from STRONG_FROM to STRONG_TO. Without
+// it a small bead on a chrome-masked part mirrors the sun as a white patch [design].
+const NVF_GEAR_STRONG_FROM: f32 = 0.08;
+const NVF_GEAR_STRONG_TO: f32 = 0.3;
+const NVF_GEAR_STRONG_KEEP: f32 = 0.75;
+// What makes a bead read on any surface, sealed metal included, where the lighting has no sharp
+// sky to reflect (an unauthored material under Physical lighting reads the sky's diffuse light
+// along its reflection): its rim, bending the light through the water, darkens the surface by
+// RIM_DARK, and its cap, facing the sky, is lit as a surface at least CAP_GREY bright, by
+// CAP_SHARE [design: an NVForever approximation; believable over exact].
+const NVF_GEAR_RIM_DARK: f32 = 0.45;
+const NVF_GEAR_CAP_GREY: f32 = 0.16;
+const NVF_GEAR_CAP_SHARE: f32 = 0.6;
+// The test view (gear_wet.rs `View`, in the clock vector's w): 1 the kind, 2 the pattern's cells,
+// 3 the standing water.
+const NVF_GEAR_VIEW_KIND: u32 = 1u;
+const NVF_GEAR_VIEW_CELLS: u32 = 2u;
+const NVF_GEAR_VIEW_WATER: u32 = 3u;
 // Texels glowing this much (the brightest channel of the emitted light) are left dry, fading in
 // from GLOW_FROM [design].
 const NVF_GEAR_GLOW_FROM: f32 = 0.02;
@@ -81,14 +118,19 @@ struct NvfGearPlace {
     footprint: f32,
 }
 
-// What the lighting takes: base colour (linear), perceptual roughness, metallic, the normal, and
-// the emitted light (read only, to leave glowing texels alone).
+// What the lighting takes: base colour (linear), perceptual roughness, metallic, the normal, the
+// emitted light (read only, to leave glowing texels alone) and the surface's dry F0 (its
+// strongest channel; read only); `water` is 0 handed in, and handed back as the standing water
+// (a drop, a running bead or its trail) 0..1, so the caller can let the view's reflection cube in
+// there.
 struct NvfGearLit {
     base: vec3<f32>,
     rough: f32,
     metallic: f32,
     n: vec3<f32>,
     glow: vec3<f32>,
+    f0: f32,
+    water: f32,
 }
 
 // The plane a pattern is laid in: q the place in world units, fixed on the gear; t1, t2 the world
@@ -196,10 +238,11 @@ fn nvf_gear_uv_frame(t: NvfGearUv) -> NvfGearFrame {
     return NvfGearFrame(t.uv * steps, dp_du / su, dp_dv / sv, 1.0);
 }
 
-// One layer of drops at `q`: xy the normal's lean (in q's axes), z how much water stands there.
+// One layer of drops at `q`: xy the normal's lean (in q's axes), z how much water stands there,
+// w how far out from the drop's middle (0 middle, 1 rim and beyond).
 // Each cell may hold a drop of its own size and place; it comes, stays and goes on its own turn of
 // `clock`, and fewer cells hold one as `amount` falls.
-fn nvf_gear_drops(q: vec2<f32>, cell: f32, seed: u32, amount: f32, clock: f32, footprint: f32) -> vec3<f32> {
+fn nvf_gear_drops(q: vec2<f32>, cell: f32, seed: u32, amount: f32, clock: f32, footprint: f32) -> vec4<f32> {
     let g = q / cell;
     let c = vec2<i32>(floor(g));
     let f = g - floor(g);
@@ -217,44 +260,76 @@ fn nvf_gear_drops(q: vec2<f32>, cell: f32, seed: u32, amount: f32, clock: f32, f
     let fade = smoothstep(NVF_GEAR_PX_FROM, NVF_GEAR_PX_TO, px);
     let edge = 1.0 - smoothstep(0.75, 1.0, sqrt(min(r2, 1.0)));
     let w = select(0.0, shown * here * fade * edge, r2 < 1.0);
-    return vec3<f32>(d * (NVF_GEAR_DROP_TILT * w), w);
+    return vec4<f32>(d * (NVF_GEAR_DROP_TILT * w), w, sqrt(min(r2, 1.0)));
 }
 
-// Streaks running down a side at `q`, `down` gravity in q's axes: xy the normal's lean, z the
-// water. They run along whichever of the plane's two fixed axes is nearer the fall, so they do not
-// slide across the gun as it sways, and the other way up when the gun is turned over.
-fn nvf_gear_streaks(q: vec2<f32>, down: vec2<f32>, amount: f32, clock: f32, footprint: f32) -> vec3<f32> {
+// Beads running down a steep face at `q` (world units on the gear), `down` world gravity in q's
+// axes (its length the face's steepness: 0 flat, 1 upright): xy the normal's lean, z the water,
+// w how far out from the bead's middle or the trail's line (0 middle, 1 edge and beyond).
+// Each column holds one run every RUN_PERIOD units: a bead whose lowest point (the head) moves down
+// as `clock` runs, and its thinning trail above it. They run along whichever of the plane's two
+// fixed axes is nearer the fall, so they do not slide across the gun as it sways, and the other
+// way up when the gun is turned over [design; gravity choosing the way water runs after Weick and
+// Zhou, GDC 2022, slides 48-50; no code or numbers taken].
+fn nvf_gear_runs(q: vec2<f32>, down: vec2<f32>, amount: f32, clock: f32, footprint: f32) -> vec4<f32> {
     let steep = max(abs(down.x), abs(down.y));
-    if steep < 0.3 {
-        return vec3<f32>(0.0);
+    if steep < NVF_GEAR_RUN_STEEP_FROM {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     let along_x = abs(down.x) >= abs(down.y);
-    let fall = select(q.y * sign(down.y), q.x * sign(down.x), along_x);
-    let across = select(q.x, q.y, along_x) / NVF_GEAR_STREAK_COLUMN;
-    let column = i32(floor(across));
-    let h = nvf_gear_hash(vec2<i32>(column, select(1, 2, along_x)), 11u);
-    let k = nvf_gear_hash(vec2<i32>(column, select(3, 4, along_x)), 13u);
-    let width = mix(0.06, 0.16, h.x);
-    let centre = mix(width, 1.0 - width, h.y);
-    let x = (across - floor(across) - centre) / width;
-    let turns = f32(NVF_GEAR_STREAK_TURNS + u32(h.z * f32(NVF_GEAR_STREAK_TURNS_SPAN)));
-    // 0 at a run's head, growing back up its trail; the head moves down as the clock runs.
-    let u = fract(clock * turns / NVF_GEAR_STREAK_WRAP - fall / NVF_GEAR_STREAK_PERIOD + h.w);
-    let trail = smoothstep(0.0, 0.012, u) * (1.0 - smoothstep(0.0, NVF_GEAR_STREAK_LENGTH, u));
-    let here = select(0.0, smoothstep(k.y * 0.9, k.y * 0.9 + 0.1, amount), k.x < NVF_GEAR_STREAK_SHARE);
-    let px = width * NVF_GEAR_STREAK_COLUMN / max(footprint, 1.0e-6);
-    let fade = smoothstep(NVF_GEAR_PX_FROM, NVF_GEAR_PX_TO, px);
-    let w = select(0.0, trail * here * fade * smoothstep(0.3, 0.6, steep) * (1.0 - x * x), abs(x) < 1.0);
-    let lean = x * NVF_GEAR_STREAK_TILT * w;
-    return vec3<f32>(select(vec2<f32>(lean, 0.0), vec2<f32>(0.0, lean), along_x), w);
+    let fall_sign = select(sign(down.y), sign(down.x), along_x);
+    // How far down the face (growing downward) and across it, world units.
+    let fall = select(q.y, q.x, along_x) * fall_sign;
+    let across = select(q.x, q.y, along_x);
+    let column = floor(across / NVF_GEAR_RUN_COLUMN);
+    let h = nvf_gear_hash(vec2<i32>(i32(column), select(1, 2, along_x)), 11u);
+    let k = nvf_gear_hash(vec2<i32>(i32(column), select(3, 4, along_x)), 13u);
+    let radius = mix(NVF_GEAR_RUN_RADIUS, NVF_GEAR_RUN_RADIUS_LARGE, h.x);
+    let tall = radius * NVF_GEAR_RUN_STRETCH;
+    let dx = across - column * NVF_GEAR_RUN_COLUMN - mix(radius, NVF_GEAR_RUN_COLUMN - radius, h.y);
+    let turns = f32(2u * (NVF_GEAR_RUN_TURNS + u32(h.z * f32(NVF_GEAR_RUN_TURNS_SPAN))));
+    let speed = select(0.5, 1.0, steep >= NVF_GEAR_RUN_FAST);
+    // Units above the run's head, 0..RUN_PERIOD; the head moves down as the clock runs.
+    let behind = fract(clock * turns * speed / NVF_GEAR_STREAK_WRAP - fall / NVF_GEAR_RUN_PERIOD + h.w) * NVF_GEAR_RUN_PERIOD;
+    // The bead: a dome from the head up to 2 x tall.
+    let bead = vec2<f32>(dx / radius, (behind - tall) / tall);
+    let r2 = dot(bead, bead);
+    let bead_w = select(0.0, 1.0 - smoothstep(0.7, 1.0, sqrt(min(r2, 1.0))), r2 < 1.0);
+    // The trail above the bead's middle, thinning to nothing over RUN_TRAIL.
+    let up = behind - tall;
+    let t = clamp(up / NVF_GEAR_RUN_TRAIL, 0.0, 1.0);
+    let trail_half = radius * NVF_GEAR_RUN_TRAIL_WIDTH * (1.0 - t);
+    let tx = dx / max(trail_half, 1.0e-4);
+    let trail_w = select(0.0, 0.6 * (1.0 - t) * (1.0 - tx * tx), up > 0.0 && t < 1.0 && abs(tx) < 1.0);
+    // Columns join as the drops grow past RUN_FROM; sized on the screen, not filtered.
+    let joins = NVF_GEAR_RUN_FROM + NVF_GEAR_RUN_SPREAD * k.y;
+    let here = select(0.0, smoothstep(joins, joins + 0.08, amount), k.x < NVF_GEAR_RUN_SHARE) * smoothstep(NVF_GEAR_RUN_STEEP_FROM, NVF_GEAR_RUN_STEEP_FROM + 0.15, steep);
+    let wb = bead_w * here * smoothstep(NVF_GEAR_PX_FROM, NVF_GEAR_PX_TO, radius / max(footprint, 1.0e-6));
+    let wt = trail_w * here * smoothstep(NVF_GEAR_PX_FROM, NVF_GEAR_PX_TO, 2.0 * radius * NVF_GEAR_RUN_TRAIL_WIDTH / max(footprint, 1.0e-6));
+    // The lean: the bead's dome both ways, the trail's across only; up the face is against the fall.
+    let lean_across = bead.x * NVF_GEAR_RUN_TILT * wb + clamp(tx, -1.0, 1.0) * NVF_GEAR_STREAK_TILT * wt;
+    let lean_fall = -fall_sign * bead.y * NVF_GEAR_RUN_TILT * wb;
+    let lean = select(vec2<f32>(lean_across, lean_fall), vec2<f32>(lean_fall, lean_across), along_x);
+    return vec4<f32>(lean, max(wb, wt), select(min(abs(tx), 1.0), sqrt(min(r2, 1.0)), wb >= wt));
 }
 
 // The gear's wetness on what the lighting takes: the film (darker if porous, glossier if sealed,
-// never rougher), then on the weapon and the Pip-Boy drops on faces turned up and streaks down
-// the sides, leaning the normal and smoothing the surface where water stands. Glowing texels keep
-// their look; the emitted light itself is never changed.
-fn nvf_gear_apply(kind: u32, amounts: vec2<f32>, clocks: vec2<f32>, lit: NvfGearLit, place: NvfGearPlace) -> NvfGearLit {
+// never rougher), then on the weapon and the Pip-Boy drops on faces turned up and beads running
+// down the steep faces, leaning the normal and smoothing the surface where water stands (less on a
+// strong reflector, whose own roughness mostly stays: STRONG_*), its rim darker and its cap lit
+// (RIM_DARK, CAP_*) so a bead reads on sealed metal too. Glowing texels keep their look; the
+// emitted light itself is never changed. `clocks`: x the drops', y the runs', w the test view
+// (globals.wesl nvf_gear_clock; z, the arms' film, is read by `nvf_gear_amounts`).
+fn nvf_gear_apply(kind: u32, amounts: vec2<f32>, clocks: vec4<f32>, lit: NvfGearLit, place: NvfGearPlace) -> NvfGearLit {
     var wet = lit;
+    wet.water = 0.0;
+    let test_view = u32(clamp(clocks.w, 0.0, 3.0) + 0.5);
+    if test_view == NVF_GEAR_VIEW_KIND {
+        // Red the weapon, green the Pip-Boy, blue the arms; matte, unbent.
+        wet.base = select(select(vec3<f32>(0.1, 0.2, 1.0), vec3<f32>(0.1, 1.0, 0.2), kind == NVF_GEAR_PIPBOY), vec3<f32>(1.0, 0.1, 0.1), kind == NVF_GEAR_WEAPON);
+        wet.rough = 1.0;
+        return wet;
+    }
     let glow = max(max(lit.glow.r, lit.glow.g), lit.glow.b);
     let keep = 1.0 - smoothstep(NVF_GEAR_GLOW_FROM, NVF_GEAR_GLOW_TO, glow);
     let film = amounts.x * keep;
@@ -270,23 +345,57 @@ fn nvf_gear_apply(kind: u32, amounts: vec2<f32>, clocks: vec2<f32>, lit: NvfGear
         frame = nvf_gear_uv_frame(place.uv);
     }
     let n_len = length(place.normal);
+    if test_view == NVF_GEAR_VIEW_CELLS {
+        // The large drops' cells as a grey checker on the gear; magenta where there is no frame.
+        let cell = vec2<i32>(floor(frame.q / NVF_GEAR_DROP_CELL));
+        let odd = f32((cell.x + cell.y) & 1);
+        wet.base = select(vec3<f32>(1.0, 0.0, 1.0), vec3<f32>(0.15 + 0.7 * odd), frame.ok > 0.0 && n_len > 1.0e-6);
+        wet.rough = 1.0;
+        return wet;
+    }
     if frame.ok <= 0.0 || !(n_len > 1.0e-6) {
         return wet;
     }
     let up = place.normal.y / n_len;
-    // Drops sit on faces turned up, a few beads on the sides; streaks run down steep faces.
+    // Drops sit on faces turned up, a few beads on the sides; beads run down steep faces (their
+    // own steepness test, by gravity in the pattern's plane).
     let top = smoothstep(0.2, 0.7, up);
     let side = 1.0 - smoothstep(0.55, 0.9, abs(up));
     let beads = max(top, 0.2 * side);
     let a = nvf_gear_drops(frame.q, NVF_GEAR_DROP_CELL, 1u, drops, clocks.x, place.footprint);
     let b = nvf_gear_drops(frame.q + vec2<f32>(0.37, 0.61), NVF_GEAR_DROP_CELL_FINE, 2u, drops, clocks.x, place.footprint);
-    let s = nvf_gear_streaks(frame.q, vec2<f32>(-frame.t1.y, -frame.t2.y), drops, clocks.y, place.footprint);
-    let lean = (a.xy + b.xy) * beads + s.xy * side;
-    let water = clamp(max(max(a.z, b.z) * beads, s.z * side), 0.0, 1.0);
+    let s = nvf_gear_runs(frame.q, vec2<f32>(-frame.t1.y, -frame.t2.y), drops, clocks.y, place.footprint);
+    let lean = (a.xy + b.xy) * beads + s.xy;
+    let wa = a.z * beads;
+    let wf = b.z * beads;
+    let water = clamp(max(max(wa, wf), s.z), 0.0, 1.0);
+    // How far out from its middle the water that stands most here is.
+    var out_r = s.w;
+    var most = s.z;
+    if wa > most {
+        out_r = a.w;
+        most = wa;
+    }
+    if wf > most {
+        out_r = b.w;
+    }
     let n = lit.n + frame.t1 * lean.x + frame.t2 * lean.y;
     wet.n = select(lit.n, normalize(n), dot(n, n) > 1.0e-8);
-    wet.rough = min(wet.rough, mix(wet.rough, NVF_GEAR_DROP_ROUGH, water));
+    let strong = smoothstep(NVF_GEAR_STRONG_FROM, NVF_GEAR_STRONG_TO, lit.f0);
+    let water_rough = mix(NVF_GEAR_DROP_ROUGH, max(NVF_GEAR_DROP_ROUGH, lit.rough * NVF_GEAR_STRONG_KEEP), strong);
+    wet.rough = min(wet.rough, mix(wet.rough, water_rough, water));
     let p = nvf_gear_porosity(lit.rough, lit.metallic);
     wet.base = wet.base * (1.0 - 0.5 * NVF_GEAR_DARKEN * water * p * (1.0 - clamp(lit.metallic, 0.0, 1.0)));
+    // The bead's own look, on any surface: a darker rim, a lit cap.
+    let rim = water * smoothstep(0.55, 0.9, out_r);
+    let cap = water * (1.0 - smoothstep(0.15, 0.6, out_r));
+    wet.base = wet.base * (1.0 - NVF_GEAR_RIM_DARK * rim);
+    wet.base = mix(wet.base, max(wet.base, vec3<f32>(NVF_GEAR_CAP_GREY)), NVF_GEAR_CAP_SHARE * cap);
+    wet.water = water;
+    if test_view == NVF_GEAR_VIEW_WATER {
+        wet.base = vec3<f32>(water);
+        wet.rough = 1.0;
+        wet.n = lit.n;
+    }
     return wet;
 }

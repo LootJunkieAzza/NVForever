@@ -110,6 +110,12 @@ import bevy_pbr::{
 // actor's (nif_material.rs `ACTOR_WET_DEF`, `actor_wet_applies`; never with the gear's def).
 @if(NVF_ACTOR_WET && !NVF_GEAR_WET && !PREPASS_PIPELINE) import bevy_pbr::render::mesh_functions::get_tag;
 @if(NVF_ACTOR_WET && !PREPASS_PIPELINE) import nvforever::actor_wet::{nvf_actor_kind, nvf_actor_pair, nvf_actor_amounts, nvf_actor_apply, NvfActorPlace, NvfActorLit};
+// Static props wet by the rain in their own material (nvforever prop_wet.rs), in the main pass of
+// shapes a placed object can have (nif_material.rs `PROP_WET_DEF`, `prop_wet_applies`; never with
+// the gear's def, often with the actors').
+@if(NVF_PROP_WET && !NVF_ACTOR_WET && !NVF_GEAR_WET && !PREPASS_PIPELINE) import bevy_pbr::render::mesh_functions::get_tag;
+@if(NVF_PROP_WET && !NVF_GEAR_WET && !PREPASS_PIPELINE) import bevy_pbr::render::mesh_functions::get_local_from_world;
+@if(NVF_PROP_WET && !PREPASS_PIPELINE) import nvforever::prop_wet::{nvf_prop_tagged, nvf_prop_viewing, nvf_prop_apply, NvfPropPlace, NvfPropLit, NVF_PROP_OWN_FAR};
 @if(!PREPASS_PIPELINE) import nvf_assets::tone_input::tony_inverse_each;
 @if(!PREPASS_PIPELINE && SHADE_LIGHT) import bevy_pbr::{
     render::pbr_types::PbrInput,
@@ -1692,11 +1698,21 @@ fn nif_fragment(
             @if(VERTEX_UVS_A) gear_uv = gear_skinned_uv;
             let gear_footprint = distance(view.world_position.xyz, in.world_position.xyz) * 2.0 / max(view.clip_from_view[1][1] * view.viewport.w, 1.0e-4);
             let gear_place = NvfGearPlace(in.world_position.xyz, pbr_input.world_normal, get_world_from_local(in.instance_index), get_local_from_world(in.instance_index), gear_uv, gear_footprint);
-            let gear_in = NvfGearLit(pbr_input.material.base_color.rgb, pbr_input.material.perceptual_roughness, pbr_input.material.metallic, pbr_input.N, pbr_input.material.emissive.rgb);
-            let gear_out = nvf_gear_apply(gear_kind, gear_amounts, globals.nvf_gear_clock.xy, gear_in, gear_place);
+            // The dry F0 (its strongest channel), legacy "PBR"'s raised one included: water on a
+            // strong reflector keeps most of that reflector's roughness (gear_wet.wesl STRONG_*).
+            let gear_refl = pbr_input.material.reflectance;
+            let gear_dielectric = 0.16 * max(max(gear_refl.x, gear_refl.y), gear_refl.z) * max(max(gear_refl.x, gear_refl.y), gear_refl.z);
+            let gear_base = pbr_input.material.base_color.rgb;
+            let gear_f0 = mix(gear_dielectric, max(max(gear_base.x, gear_base.y), gear_base.z), clamp(pbr_input.material.metallic, 0.0, 1.0));
+            let gear_in = NvfGearLit(pbr_input.material.base_color.rgb, pbr_input.material.perceptual_roughness, pbr_input.material.metallic, pbr_input.N, pbr_input.material.emissive.rgb, gear_f0, 0.0);
+            let gear_out = nvf_gear_apply(gear_kind, gear_amounts, globals.nvf_gear_clock, gear_in, gear_place);
             pbr_input.material.base_color = vec4(gear_out.base, pbr_input.material.base_color.a);
             pbr_input.material.perceptual_roughness = gear_out.rough;
             pbr_input.N = gear_out.n;
+            // Standing water reflects the view's cube where there is one (reflections on): an
+            // unauthored shape's weight from the gate above is 0, which under Physical lighting
+            // gives it the sky's diffuse light along its reflection, too soft for a bead to show.
+            @if(NVF_PBR_REFLECT && ENVIRONMENT_MAP) if nvf_view_has_cube() { pbr_input.specular_occlusion = max(pbr_input.specular_occlusion, gear_out.water * reflect_share * reflect_occ); }
         }
     }
     // NVF_ACTOR_WET (nvforever actor_wet.rs, actor_wet.wesl): an actor's shapes wet by the rain,
@@ -1736,6 +1752,43 @@ fn nif_fragment(
                 pbr_input.material.perceptual_roughness = actor_out.rough;
                 pbr_input.N = actor_out.n;
             }
+        }
+    }
+    // NVF_PROP_WET (nvforever prop_wet.rs, prop_wet.wesl): a placed object's shapes wet by the
+    // rain in their own material: the weather's film times the exposure in the mesh tag, by the
+    // texel's porosity (darker if porous, glossier if sealed, never rougher), and on sealed and
+    // middling shapes near the camera drops and running beads on the model's own axes, in the
+    // colour, roughness and normal the lighting takes, after the dry values are final. The first
+    // test reads only the globals: with Advanced weather off not even the mesh tag is read. A
+    // tagged prop's lit, solid shape nearer than NVF_PROP_OWN_FAR OWNS its pixel (`prop_owns`: the
+    // composite's mark below), dry or wet; with alpha to coverage only where the fragment covers
+    // the pixel from NVF_WET_SOLID. No derivatives.
+    @if(NVF_PROP_WET && !PREPASS_PIPELINE) var prop_owns = false;
+    @if(NVF_PROP_WET && !PREPASS_PIPELINE) if globals.nvf_weather.x > 0.5 {
+        let prop_tag = get_tag(in.instance_index);
+        let prop_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+        let prop_lit_shape = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u;
+        let prop_solid = prop_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND && prop_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD && prop_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED && prop_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MULTIPLY;
+        let prop_dist = distance(view.world_position.xyz, in.world_position.xyz);
+        prop_owns = nvf_prop_tagged(prop_tag) && prop_lit_shape && prop_solid && prop_dist < NVF_PROP_OWN_FAR;
+        @if(SOFT_EDGES) prop_owns = prop_owns && edge >= NVF_WET_SOLID;
+        if prop_owns && (max(globals.nvf_actor_info.y, globals.nvf_actor_info.z) > 0.0 || nvf_prop_viewing(prop_tag)) {
+            let prop_footprint = prop_dist * 2.0 / max(view.clip_from_view[1][1] * view.viewport.w, 1.0e-4);
+            let prop_place = NvfPropPlace(in.world_position.xyz, pbr_input.world_normal, get_world_from_local(in.instance_index), get_local_from_world(in.instance_index), prop_footprint, prop_dist);
+            // The dry F0 (its strongest channel), as the gear's: water on a strong reflector keeps
+            // most of that reflector's roughness (prop_wet.wesl STRONG_*).
+            let prop_refl = pbr_input.material.reflectance;
+            let prop_dielectric = 0.16 * max(max(prop_refl.x, prop_refl.y), prop_refl.z) * max(max(prop_refl.x, prop_refl.y), prop_refl.z);
+            let prop_base = pbr_input.material.base_color.rgb;
+            let prop_f0 = mix(prop_dielectric, max(max(prop_base.x, prop_base.y), prop_base.z), clamp(pbr_input.material.metallic, 0.0, 1.0));
+            let prop_in = NvfPropLit(pbr_input.material.base_color.rgb, pbr_input.material.perceptual_roughness, pbr_input.material.metallic, pbr_input.N, pbr_input.material.emissive.rgb, prop_f0, 0.0);
+            let prop_out = nvf_prop_apply(prop_tag, globals.nvf_actor_info.yzw, globals.nvf_wind, prop_in, prop_place);
+            pbr_input.material.base_color = vec4(prop_out.base, pbr_input.material.base_color.a);
+            pbr_input.material.perceptual_roughness = prop_out.rough;
+            pbr_input.N = prop_out.n;
+            // Standing water and a sealed face's film reflect the view's cube where there is one
+            // (reflections on), as the gear's water does.
+            @if(NVF_PBR_REFLECT && ENVIRONMENT_MAP) if nvf_view_has_cube() { pbr_input.specular_occlusion = max(pbr_input.specular_occlusion, prop_out.water * reflect_share * reflect_occ); }
         }
     }
 
@@ -2022,6 +2075,7 @@ fn nif_fragment(
         out.color.a = 1.0;
     }
     @if(NVF_ACTOR_WET && !PREPASS_PIPELINE && !BLEND_MULTIPLY) if actor_owns && out.color.a > -0.5 { out.color.a = NVF_WET_ACTOR_MARK; }
+    @if(NVF_PROP_WET && !PREPASS_PIPELINE && !BLEND_MULTIPLY) if prop_owns && out.color.a > -0.5 { out.color.a = NVF_WET_ACTOR_MARK; }
     // NVF_PBR_VIEW: the input taken above in place of the colour; alpha, discards, coverage
     // and depth as drawn. A premultiplied (additive) draw adds it by its alpha, a multiplied
     // one by white: effects fade out of the view.

@@ -353,6 +353,51 @@ pub fn actor_wet_applies(key: &NifSurfaceKey, prepass: bool, enabled: bool) -> b
         && !key.eye
 }
 
+/// The main pass of a static prop's shapes wets them by the exposure in their mesh tag (nvforever
+/// prop_wet.rs and prop_wet.wesl, which nif_material.wesl imports under this def): the game turns
+/// it on once, before any pipeline is made; a program without that module never has it [design].
+/// Which pipelines take it: [`prop_wet_applies`]. It may share a pipeline with [`ACTOR_WET_DEF`]
+/// (placed armour and props share materials with actors); the mesh tag says whose a shape is, and
+/// the three tag encodings (gear, actor, prop) never overlap.
+pub const PROP_WET_DEF: &str = "NVF_PROP_WET";
+
+static PROP_WET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Give the main pass of the shapes [`prop_wet_applies`] names [`PROP_WET_DEF`] from now on.
+pub fn enable_prop_wet() {
+    PROP_WET.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn prop_wet_enabled() -> bool {
+    PROP_WET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the pipeline of a shape keyed `key` (in a prepass or not) takes [`PROP_WET_DEF`] with
+/// the props' wetness `enabled`: the main pass of every lit NIF shape that can be a placed
+/// object's, which the material alone does not say: all but first-person shapes (the gear's),
+/// landscape layers and distant terrain, plants and foliage, refracting shapes, the Pip-Boy's
+/// screen and glare, added light, eyes, skin and hair (the actors' alone), decals, and the far
+/// LOD blocks (`hard_edges`, set by the LOD building flag only). Their shader then reads one value
+/// of the frame's globals and, only with Advanced weather on, the shape's mesh tag; a tagged
+/// prop's lit solid shape writes the wet composite's owner mark (`NVF_WET_ACTOR_MARK`) [design].
+pub fn prop_wet_applies(key: &NifSurfaceKey, prepass: bool, enabled: bool) -> bool {
+    enabled
+        && !prepass
+        && !key.first_person
+        && !key.terrain_layer
+        && !key.lod_terrain
+        && !key.plant_wind
+        && !key.foliage
+        && !key.refract
+        && !key.pipboy_screen
+        && !key.add_linear
+        && !key.eye
+        && !key.skin
+        && !key.hair
+        && !key.decal
+        && !key.hard_edges
+}
+
 /// The share of the depth range the depth of first-person shapes is squeezed into
 /// (module notes, "First-person depth"; first_person_depth.wesl, the same value). Reverse
 /// z puts the near plane at 1, so they lie in [1 − share, 1]: a world surface hides them
@@ -1418,6 +1463,12 @@ impl MaterialExtension for NifSurface {
                 fragment.shader_defs.push(ACTOR_WET_DEF.into());
             }
         }
+        // The static props' wetness (nvforever prop_wet.rs): never with the gear's, first person.
+        if prop_wet_applies(&key.bind_group_data, descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")), prop_wet_enabled()) {
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader_defs.push(PROP_WET_DEF.into());
+            }
+        }
         if !key.bind_group_data.hard_edges {
             // A first-person shape writes its own depth in both passes (below), a
             // refracting one is in no prepass: the edge stays the main pass's.
@@ -2173,6 +2224,39 @@ mod tests {
             assert!(!actor_wet_applies(&key, false, true), "{key:?}");
         }
         assert_eq!(ACTOR_WET_DEF, "NVF_ACTOR_WET");
+    }
+
+    /// The props' wetness reaches every lit main pass a placed object can have (outfit materials
+    /// too: placed armour), never a first-person shape, a prepass, the landscape, plants, glass
+    /// that refracts, the Pip-Boy's screen, added light, eyes, skin, hair, decals or far LOD
+    /// blocks; off is off.
+    #[test]
+    fn prop_wetness_takes_the_main_pass_of_placed_objects_only() {
+        let plain = NifSurfaceKey::with_hdr(&NifSurface::default(), false);
+        assert!(prop_wet_applies(&plain, false, true));
+        assert!(!prop_wet_applies(&plain, true, true), "no prepass");
+        assert!(!prop_wet_applies(&plain, false, false), "off is off");
+        assert!(prop_wet_applies(&NifSurfaceKey { outfit: true, ..plain }, false, true), "placed armour");
+        for key in [
+            NifSurfaceKey { first_person: true, ..plain },
+            NifSurfaceKey { terrain_layer: true, ..plain },
+            NifSurfaceKey { lod_terrain: true, ..plain },
+            NifSurfaceKey { plant_wind: true, ..plain },
+            NifSurfaceKey { foliage: true, ..plain },
+            NifSurfaceKey { refract: true, ..plain },
+            NifSurfaceKey { pipboy_screen: true, ..plain },
+            NifSurfaceKey { add_linear: true, ..plain },
+            NifSurfaceKey { eye: true, ..plain },
+            NifSurfaceKey { skin: true, ..plain },
+            NifSurfaceKey { hair: true, ..plain },
+            NifSurfaceKey { decal: true, ..plain },
+            NifSurfaceKey { hard_edges: true, ..plain },
+        ] {
+            assert!(!prop_wet_applies(&key, false, true), "{key:?}");
+        }
+        assert_eq!(PROP_WET_DEF, "NVF_PROP_WET");
+        assert_ne!(PROP_WET_DEF, GEAR_WET_DEF);
+        assert_ne!(PROP_WET_DEF, ACTOR_WET_DEF);
     }
 
     #[test]

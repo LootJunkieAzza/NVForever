@@ -294,6 +294,7 @@ mod rain_streaks;
 mod rain_wet;
 mod gear_wet;
 mod actor_wet;
+mod prop_wet;
 mod veg_wet;
 mod dust_wet;
 mod puddle_step;
@@ -2847,6 +2848,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(nvf_play::audio_out::AudioOutPlugin)
     .add_plugins((wind_field::WindFieldPlugin, rain_cover_gpu::RainCoverGpuPlugin, rain_haze::RainHazePlugin, rain_streaks::RainStreaksPlugin, rain_light::RainLightPlugin, rain_impacts::RainImpactsPlugin, rain_wet::RainWetPlugin, cloud_flash::CloudFlashPlugin, rain_optics::RainOpticsPlugin, rain_ground::RainGroundPlugin, gear_wet::GearWetPlugin, actor_wet::ActorWetPlugin, veg_wet::VegWetPlugin))
         .add_plugins((puddle_step::PuddleStepPlugin, rain_runoff::RainRunoffPlugin, weather_audio::WeatherAudioPlugin, air_moisture::AirMoisturePlugin, bolt::BoltPlugin))
+        .add_plugins(prop_wet::PropWetPlugin)
     // Placed plants lean in the wind and lose triangles with distance (plant_lod.rs).
     .add_plugins(plant_lod::PlantLodPlugin)
     .add_plugins((ArchivePlugin(game), lights::LightsPlugin, fog::FogPlugin, haze::HazePlugin, aerial::AerialPlugin, eye_adapt::EyeAdaptPlugin, emittance::EmittancePlugin, water::WaterPlugin, underwater_caustics::UnderwaterCausticsPlugin, tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, ripples::RipplesPlugin))

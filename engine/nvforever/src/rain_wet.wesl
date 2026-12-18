@@ -21,7 +21,12 @@
 //   drawn toward the weather's sky by how overcast it is, the flash added to what lacks it, the
 //   brightness the far field shows carried onto the cube and the sky colour (no bright seam where
 //   the trace or the far field ends), less sky where the cover grid finds shelter; and on strong
-//   film and puddles the glints of the lamp table's nearest lights (`wet_lamps`).
+//   film and puddles the glints of the lamp table's nearest lights (`wet_lamps`);
+// - on non-porous faces within BEAD_FAR (`wet_beads`: a known sealed or metal material, the
+//   cover grid's metal class, or a guessed pixel under a metal top), resting drops on faces turned
+//   up and beads running down steep ones (nvforever::rain_beads), each a small lens over the
+//   film's result: darker at its rim, reflecting the film's own reflection by its tilted normal,
+//   a highlight towards the zenith on a drop many pixels across (`wet_bead_look`).
 // Left alone: the sky (no depth), the first-person arms and weapon (their squeezed depth),
 // pixels owned by what wets itself (trees, leaf cards, billboards and grass while the vegetation
 // map is on, tracked actors' shapes while Advanced weather is on: each writes its mark into the
@@ -69,6 +74,16 @@
 //   50); the film's response is skipped where a whole pool replaces it.
 // - the player's footsteps' rings (puddle_step.rs): on puddle pixels only, with a live step, up to
 //   8 steps of two crests each (a length, two exponentials a step); no texture read.
+// - the drops and beads (`wet_beads`): none where the material is known from the surface buffer
+//   or the cover grid's class says sealed or metal; up to 11 (`wet_bead_body`: a face turned up's
+//   own texel, eight grid texels about the face, the column's texel and deep row) on a pixel
+//   within BEAD_FAR, while the weather's film is at least BEAD_WET_FROM (also where the face's own
+//   film is none: such pixels are no longer discarded there), whose
+//   material is a guess or a buffer's porous reading; then up to 4 hashes (20 integer mixes of 5
+//   operations), one atan2, a sine and a cosine on steep faces, a normalize for the cap, about 200
+//   further float operations [counted, not measured]. The lamps' traversal above also runs
+//   where a drop covers half a pixel or more on film weaker than LAMP_FILM_FROM (with the drop's
+//   normal, in place of the film's).
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;
@@ -80,6 +95,8 @@ import nvforever::rain_puddle::{wet_step_rings, STEP_RING_WIDTH};
 import nvforever::rain_optics::{NvfPuddleView, nvf_puddle_footprint, nvf_puddle_slope, nvf_puddle_reflect, NVF_PUDDLE_REFLECT_WORTH, NVF_PUDDLE_ROUGH};
 import nvforever::rain_optics::nvf_puddle_env;
 import nvforever::rain_light::{nvf_rain_light_falloff, NVF_RAIN_LIGHT_MAX};
+import nvforever::rain_cover::{nvf_rain_texel, nvf_rain_mark};
+import nvforever::rain_beads::{NvfBead, nvf_bead_frame, nvf_bead_resting, nvf_bead_running, NVF_BEAD_TOP_UP, NVF_BEAD_FOOTPRINT_MOST};
 
 struct Wet {
     // xyz: the camera's right in the world; w: the projection's x scale.
@@ -112,7 +129,7 @@ struct Wet {
     // The ground's map (rain_ground.rs): xy the middle of its ring (world x, z); z 1 when it
     // holds anything; w unused.
     ground: vec4<f32>,
-    // x: the test view (0 none, 1 material class, 2 film, 3 water, 4 reflection); y: 1 when the
+    // x: the test view (0 none, 1 material class, 2 film, 3 water, 4 reflection, 5 beads); y: 1 when the
     // thin surface buffer is bound; z: how many of `steps` are live (packed first); w: unused.
     look: vec4<f32>,
     // The wind for the water's ripples (rain_optics.rs `puddle_wind`).
@@ -347,6 +364,85 @@ const LAMP_POOL_FROM: f32 = 0.02;
 const LAMP_FILM_FROM: f32 = 0.5;
 const REFLECT_RISE_LEAST: f32 = 0.03;
 const WET_PI: f32 = 3.14159265;
+// Drops and beads (nvforever::rain_beads) [design; after Weick and Zhou, "Simulating Tropical
+// Weather in Far Cry 6", GDC 2022, slides 48 to 50 / guide sections 15 to 17, no code or numbers
+// taken; an NVForever adaptation, the module's notes; that a wet look must keep a porous road and
+// a smooth or metal one apart: NVForever-rain-research.md, "Every wet wall turns glossy" and its
+// §D]:
+// - where: from BEAD_NEAR units of the camera fading to none at BEAD_FAR (25 to 30 m), on a wet
+//   surface (a film of at least BEAD_WET_FROM: the weather's where the surface stands under open
+//   sky, else the place's own, before the spots and the face's share; never the face's exposure to
+//   the rain now, which only drives the running), on faces turned no further down than
+//   BEAD_DOWN_TO (in full from BEAD_DOWN_FULL);
+// - on what: a material known from the surface buffer or the cover grid's class, sealed by its
+//   porosity (in full to BEAD_SEALED_FROM, none from BEAD_SEALED_TO: metal is 0); else a metal
+//   body the cover grid saw from above (`wet_bead_body`: the four BEAD_SQUARE sub-squares nearest
+//   the place pushed BEAD_INWARD into the body, any metal top that fits, a face turned up only on
+//   a metal top in its own column; the ground about it, the lowest top of those and four
+//   BEAD_RING off diagonally, excluded, and a metal top more than BEAD_BODY_TALL over it a roof);
+// - resting drops in full on faces from BEAD_LEVEL_TO up (from BEAD_LEVEL_FROM), BEAD_SIDE_REST
+//   of them on steep faces (there the film shown is a side's share, so they are fewer and
+//   smaller, between the lanes); beads running below NVF_BEAD_TOP_UP (in full from BEAD_RUN_UP_FROM),
+//   by the rain falling on the face, after it BEAD_AFTER of them while the film is above
+//   BEAD_AFTER_FROM (so they thin out over about a minute of drying: rain_wet.rs FILM_DRY_SECS),
+//   never more than the film allows (none to BEAD_RUN_FILM_FROM, all from BEAD_RUN_FILM_TO);
+// - the look: water's Fresnel at the lens's normal (roughness BEAD_ROUGH), times the film's
+//   sealed share, at most BEAD_SHEEN_MOST; what it reflects is the film's own reflection where its
+//   way looks up (from BEAD_SKY_FROM, in full from BEAD_SKY_TO), the surface's own colour where it
+//   looks down, up to 1 + BEAD_SPOT_GAIN of it towards the zenith (from BEAD_SPOT_FROM); what shows
+//   through it is the surface BEAD_BODY_DARK darker; its own contrast [design; the first-person
+//   gear showed the same need: a reflection alone shows nothing on a dark rusty body under
+//   Physical lighting]: its rim (from rain_beads.wesl's RIM_FROM of its radius) goes to
+//   BEAD_RIM_KEEP of the wet surface, and a cap BEAD_CAP_SIZE of its radius, BEAD_CAP_AT from its
+//   middle towards where the half-way of the zenith and the eye leans in the face's plane (laid in
+//   the lens's own place, not by the depth normal), goes towards the brighter of BEAD_CAP_GAIN
+//   times the wet surface's luminance in the weather sky's tint and BEAD_CAP_SKY of the weather
+//   sky, never above 1 + BEAD_SPOT_GAIN of the film's own reflection; on a lens under rain_beads'
+//   SHARP_TO pixels, rim and cap towards their means over a lens, BEAD_RIM_MEAN and BEAD_CAP_MEAN;
+//   a trail is BEAD_TRAIL_DARK darker and
+//   BEAD_TRAIL_GLOSS glossier; the lamps' glints at the drop's normal where a drop covers
+//   BEAD_LAMP_FROM of the pixel.
+const BEAD_NEAR: f32 = 1750.0;
+const BEAD_FAR: f32 = 2100.0;
+const BEAD_WET_FROM: f32 = 0.05;
+const BEAD_DOWN_TO: f32 = -0.2;
+const BEAD_DOWN_FULL: f32 = 0.1;
+const BEAD_SEALED_FROM: f32 = 0.3;
+const BEAD_SEALED_TO: f32 = 0.55;
+const BEAD_INWARD: f32 = 24.0;
+const BEAD_COLUMN_DEEP: f32 = 140.0;
+const BEAD_SQUARE: f32 = 32.0;
+const BEAD_RING: f32 = 64.0;
+const BEAD_TOP_TOL: f32 = 24.0;
+const BEAD_GROUND_BELOW: f32 = 12.0;
+const BEAD_GROUND_CLEAR: f32 = 8.0;
+const BEAD_NO_GROUND: f32 = 1.0e30;
+const BEAD_BODY_TALL: f32 = 240.0;
+const BEAD_LEVEL_FROM: f32 = 0.65;
+const BEAD_LEVEL_TO: f32 = 0.85;
+const BEAD_SIDE_REST: f32 = 1.0;
+const BEAD_RUN_UP_FROM: f32 = 0.65;
+const BEAD_AFTER: f32 = 0.5;
+const BEAD_AFTER_FROM: f32 = 0.6;
+const BEAD_RUN_FILM_FROM: f32 = 0.25;
+const BEAD_RUN_FILM_TO: f32 = 0.6;
+const BEAD_ROUGH: f32 = 0.05;
+const BEAD_SHEEN_MOST: f32 = 0.45;
+const BEAD_SKY_FROM: f32 = -0.1;
+const BEAD_SKY_TO: f32 = 0.4;
+const BEAD_SPOT_FROM: f32 = 0.85;
+const BEAD_SPOT_GAIN: f32 = 1.5;
+const BEAD_BODY_DARK: f32 = 0.15;
+const BEAD_RIM_KEEP: f32 = 0.5;
+const BEAD_RIM_MEAN: f32 = 0.5;
+const BEAD_CAP_AT: f32 = 0.4;
+const BEAD_CAP_SIZE: f32 = 0.35;
+const BEAD_CAP_MEAN: f32 = 0.07;
+const BEAD_CAP_GAIN: f32 = 2.5;
+const BEAD_CAP_SKY: f32 = 0.6;
+const BEAD_TRAIL_DARK: f32 = 0.2;
+const BEAD_TRAIL_GLOSS: f32 = 0.15;
+const BEAD_LAMP_FROM: f32 = 0.5;
 
 // What the pass knows of a surface's material.
 struct WetMaterial {
@@ -944,9 +1040,220 @@ fn wet_reflect_view(at: vec3<f32>, np: vec3<f32>, n: vec3<f32>, worth: f32, dist
     return mix(v, vec3<f32>(1.0), 0.7 * clamp(wet_luma(glint), 0.0, 1.0));
 }
 
+// How far the surface at `world` (unit normal `n`, material `kind`) holds water in drops 0..1
+// (BEAD_* notes), x: a material known from the surface buffer or the cover grid's class by its
+// porosity; where that falls short of whole (a guess, or the buffer's porous reading; never the
+// class's own answer again), whether it is a metal body's (`wet_bead_body`: up to ten texel loads,
+// only on that last path). y 1 where the answer stands under open sky (the grid's own top: its
+// class, or a body it saw from above), so the weather's film wets it whatever the face's own
+// exposure says. rain_wet.rs `bead_twin::surface`.
+fn wet_bead_surface(kind: WetMaterial, world: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
+    var sealed = 0.0;
+    if kind.known > 0.25 {
+        sealed = 1.0 - smoothstep(BEAD_SEALED_FROM, BEAD_SEALED_TO, kind.porosity);
+    }
+    let class_said = abs(kind.known - 0.5) < 0.1;
+    if sealed >= 1.0 || class_said {
+        return vec2<f32>(sealed, select(0.0, 1.0, class_said));
+    }
+    let body = wet_bead_body(world, n);
+    return vec2<f32>(max(sealed, body), body);
+}
+
+// 1 where the face at `world` (unit normal `n`) belongs to a metal body the cover grid saw from
+// above, else 0 (rain_wet.rs `bead_twin::body`). The place is pushed BEAD_INWARD units into the
+// body behind the face; of the four sub-squares nearest that place (the grid's 32-unit texels), any
+// one whose top is metal and fits the face makes it the body's: a steep face from LAYER_NEAR over
+// that top to BEAD_COLUMN_DEEP under it, a face turned up only within BEAD_TOP_TOL of it (the roof
+// or the bonnet itself, not what lies under). So one sub-square whose ray found the ground through
+// a gap, or a face whose depth normal pushed it into the next square, no longer cuts a hole. Not
+// the ground beside or under it: the lowest top that is not metal among those four and four more
+// BEAD_RING units off diagonally, and the lower floor the grid measured under the pixel's own
+// column (`nvf_rain_receiver`, where the pixel lies under a measured underside), stand for the
+// ground about the body; where that lies at least BEAD_GROUND_BELOW under the metal top, a face
+// less than BEAD_GROUND_CLEAR over it is the ground, and a metal top more than BEAD_BODY_TALL over
+// it is a roof (the walls and frames under a building's metal roof), not a body. A face turned up
+// must lie within BEAD_TOP_TOL of a metal top in its own column, not only a neighbour's (the
+// ground beside a car). Eight texel loads, one more for a face turned up, two for the column.
+fn wet_bead_body(world: vec3<f32>, n: vec3<f32>) -> f32 {
+    let up_face = n.y >= CLASS_UP;
+    if up_face {
+        let own = nvf_rain_texel(cover, vec2<f32>(world.x, -world.z));
+        if own.w < 0.5 || nvf_rain_mark(own).z < 2.5 || abs(world.y - own.x) > BEAD_TOP_TOL {
+            return 0.0;
+        }
+    }
+    let p = world.xz - n.xz * BEAD_INWARD;
+    let toward = select(vec2<f32>(-BEAD_SQUARE), vec2<f32>(BEAD_SQUARE), fract(p / BEAD_SQUARE) >= vec2<f32>(0.5));
+    var ground = BEAD_NO_GROUND;
+    var metal_top = -BEAD_NO_GROUND;
+    for (var i = 0; i < 8; i++) {
+        let bit = vec2<f32>(f32(i & 1), f32((i >> 1u) & 1));
+        var at = p + bit * toward;
+        if i >= 4 {
+            at = p + (bit * 2.0 - 1.0) * BEAD_RING;
+        }
+        let t = nvf_rain_texel(cover, vec2<f32>(at.x, -at.y));
+        if t.w < 0.5 {
+            continue;
+        }
+        let metal = nvf_rain_mark(t).z > 2.5;
+        if !metal {
+            ground = min(ground, t.x);
+        }
+        if i < 4 && metal {
+            let dy = world.y - t.x;
+            let fits = select(dy >= -BEAD_COLUMN_DEEP && dy <= LAYER_NEAR, abs(dy) <= BEAD_TOP_TOL, up_face);
+            if fits {
+                metal_top = max(metal_top, t.x);
+            }
+        }
+    }
+    if metal_top <= -BEAD_NO_GROUND {
+        return 0.0;
+    }
+    let lower = nvf_rain_receiver(cover, world);
+    if lower.z > 0.5 && lower.y < 2.5 {
+        ground = min(ground, lower.x);
+    }
+    if ground < metal_top - BEAD_GROUND_BELOW && world.y < ground + BEAD_GROUND_CLEAR {
+        return 0.0;
+    }
+    if metal_top - ground > BEAD_BODY_TALL {
+        return 0.0;
+    }
+    return 1.0;
+}
+
+// The drops and beads at a pixel.
+struct WetBeads {
+    // The water's normal where a drop or a bead stands, else the face's.
+    n: vec3<f32>,
+    // 0..1: how much of the pixel a drop, a bead or a trail covers.
+    cover: f32,
+    // 0..1: how far the rim's darkening holds there (its mean on a lens under SHARP pixels; 0 on a
+    // trail).
+    rim: f32,
+    // 0..1: how sharp a highlight it may carry.
+    sharp: f32,
+    // 0..1: how far the cap's light holds there (its mean on a small lens; 0 on a trail).
+    cap: f32,
+    // 1 where what covers the pixel is a bead's trail, else 0.
+    trail: f32,
+    // The test view: r the resting drops' cover, g the running beads', b the surface's share.
+    view: vec3<f32>,
+}
+
+// The drops and beads on the face at `world` (unit normal `n`, `dist` from the camera seen at
+// cosine `cos_v`, the way `to_eye`, material `kind`), its film `film_here` (the place's own) and
+// `w_film` (as shown), its `exposure`, and `keep` (what the composite may change). Nothing far,
+// dry, porous or facing down; no texture read but `wet_bead_surface`'s. Drops need the surface
+// wet, not rain falling on it now: where the surface stands under open sky (`wet_bead_surface` y)
+// the weather's film wets it whatever the face's exposure says (a car's lee side, or a face whose
+// depth normal lifts its exposure test into the body's own column: the exposure follows the
+// mesh's triangles there); the exposure only drives how many beads run.
+fn wet_beads(world: vec3<f32>, n: vec3<f32>, dist: f32, cos_v: f32, to_eye: vec3<f32>, kind: WetMaterial, film_here: f32, w_film: f32, exposure: f32, keep: f32) -> WetBeads {
+    var b = WetBeads(n, 0.0, 0.0, 0.0, 0.0, 0.0, vec3<f32>(0.0));
+    let near = 1.0 - smoothstep(BEAD_NEAR, BEAD_FAR, dist);
+    let film = clamp(wet.wet.x, 0.0, 1.0);
+    if near <= 0.0 || keep <= 0.0 || max(film_here, film) < BEAD_WET_FROM || n.y <= BEAD_DOWN_TO {
+        return b;
+    }
+    let footprint = nvf_puddle_footprint(dist, cos_v, wet.view_y.w, wet.viewport.w);
+    if footprint >= NVF_BEAD_FOOTPRINT_MOST {
+        return b;
+    }
+    let held = wet_bead_surface(kind, world, n);
+    let surface = held.x;
+    if surface <= 0.0 {
+        return b;
+    }
+    let in_open = held.y > 0.5;
+    let soaked = select(film_here, max(film_here, film), in_open);
+    if soaked < BEAD_WET_FROM {
+        return b;
+    }
+    let open = select(clamp(exposure, 0.0, 1.0), 1.0, in_open);
+    let f = nvf_bead_frame(world, n);
+    let facing = smoothstep(BEAD_DOWN_TO, BEAD_DOWN_FULL, n.y);
+    let rest_w = mix(BEAD_SIDE_REST, 1.0, smoothstep(BEAD_LEVEL_FROM, BEAD_LEVEL_TO, n.y)) * facing;
+    let run_w = (1.0 - smoothstep(BEAD_RUN_UP_FROM, NVF_BEAD_TOP_UP, n.y)) * facing * f.side;
+    let rest = nvf_bead_resting(f.q, max(w_film, soaked * held.y), footprint, f.seed);
+    var run = NvfBead(vec2<f32>(0.0), 0.0, 0.0, 0.0, 0.0, vec2<f32>(0.0));
+    if run_w > 0.0 {
+        // Running while rain falls on the face; after it, fewer while the film is still thick.
+        let rain_on = clamp(wet.wet.z, 0.0, 1.0) * open;
+        let after = BEAD_AFTER * smoothstep(BEAD_AFTER_FROM, 1.0, soaked);
+        let running = min(max(rain_on, after), smoothstep(BEAD_RUN_FILM_FROM, BEAD_RUN_FILM_TO, soaked));
+        run = nvf_bead_running(f.q, running, wet.air.z, footprint, f.seed + 2u);
+    }
+    let weight = surface * near * keep;
+    let rc = rest.cover * rest_w;
+    let uc = run.cover * run_w;
+    let lean = rest.lean * rest_w + run.lean * run_w;
+    let tilted = n + f.t1 * lean.x + f.t2 * lean.y;
+    if dot(tilted, n) > 0.05 {
+        b.n = normalize(tilted);
+    }
+    let resting = rc >= uc;
+    b.cover = clamp(max(rc, uc) * weight, 0.0, 1.0);
+    b.sharp = clamp(select(run.sharp, rest.sharp, resting), 0.0, 1.0);
+    b.trail = select(run.trail, 0.0, resting);
+    // The rim and the cap in the lens's own place, so a depth normal nudged across a triangle moves
+    // neither: the cap BEAD_CAP_AT of the radius from the middle towards where the half-way of the
+    // zenith and the eye leans in the face's plane (up on a steep face), BEAD_CAP_SIZE across; on a
+    // lens under SHARP pixels, their means.
+    let at = select(run.at, rest.at, resting);
+    let half_way = normalize(vec3<f32>(0.0, 1.0, 0.0) + to_eye);
+    let toward = vec2<f32>(dot(half_way, f.t1), dot(half_way, f.t2));
+    let reach = length(toward);
+    let dir = select(vec2<f32>(0.0), toward / max(reach, 1.0e-3), reach > 1.0e-3);
+    let spot = 1.0 - smoothstep(0.5 * BEAD_CAP_SIZE, BEAD_CAP_SIZE, length(at - dir * BEAD_CAP_AT));
+    let lensed = 1.0 - b.trail;
+    b.rim = mix(BEAD_RIM_MEAN, clamp(select(run.rim, rest.rim, resting), 0.0, 1.0), b.sharp) * lensed;
+    b.cap = mix(BEAD_CAP_MEAN, spot, b.sharp) * lensed;
+    b.view = vec3<f32>(rc * weight, uc * weight, surface);
+    return b;
+}
+
+// A drop's or a bead's look over `out_w`, the composite's result (in the fog's blend space), from
+// the surface `under_w` (the same space, darkened as the film darkens it; linear `under`), its lit
+// colour `surf` (linear) and the film's own reflection `film_env` (linear; BEAD_* notes):
+// - through the lens the surface a little darker (a trail: BEAD_TRAIL_DARK darker);
+// - reflected along the lens's normal: `film_env` where the way looks up, `surf` where it looks
+//   down, up to 1 + BEAD_SPOT_GAIN of it towards the zenith; by water's Fresnel times the film's
+//   sealed share for `porosity` (a trail BEAD_TRAIL_GLOSS more), at most BEAD_SHEEN_MOST;
+// - its own contrast: the rim (`b.rim`) towards BEAD_RIM_KEEP of the wet surface, and the cap
+//   (`b.cap`) towards the brighter of BEAD_CAP_GAIN times the wet surface's luminance in the
+//   weather sky's tint and BEAD_CAP_SKY of the weather sky itself (so it shows on a near-black
+//   surface), never above 1 + BEAD_SPOT_GAIN of `film_env`.
+// Never brighter than (1 + BEAD_SPOT_GAIN) of the film's reflection or the surface, dark where
+// they are. rain_wet.rs `bead_twin::look`.
+fn wet_bead_look(out_w: vec3<f32>, under_w: vec3<f32>, under: vec3<f32>, surf: vec3<f32>, film_env: vec3<f32>, b: WetBeads, to_eye: vec3<f32>, porosity: f32) -> vec3<f32> {
+    let way = reflect(-to_eye, b.n);
+    let sky_side = smoothstep(BEAD_SKY_FROM, BEAD_SKY_TO, way.y);
+    let spot = smoothstep(BEAD_SPOT_FROM, 1.0, way.y) * b.sharp;
+    let env = max(film_env, vec3<f32>(0.0));
+    let mirrored = mix(max(surf, vec3<f32>(0.0)), env, sky_side) * (1.0 + BEAD_SPOT_GAIN * spot);
+    let gloss = wet_fresnel(dot(b.n, to_eye), BEAD_ROUGH) * mix(SEALED_SHEEN, 1.0, clamp(porosity, 0.0, 1.0)) + BEAD_TRAIL_GLOSS * b.trail;
+    let share = min(gloss, BEAD_SHEEN_MOST);
+    let through = under_w * wet_factor_in_space(1.0 - BEAD_BODY_DARK - BEAD_TRAIL_DARK * b.trail);
+    var lens = mix(through, wet_to_space(mirrored), wet_weight_in_space(share));
+    // The rim, darker than the wet surface around it.
+    lens = mix(lens, under_w * wet_factor_in_space(BEAD_RIM_KEEP), clamp(b.rim, 0.0, 1.0));
+    // The cap: the sky's light on the lens's upper side.
+    let sky = max(wet_sky(), vec3<f32>(0.0));
+    let tint = clamp(sky / max(wet_luma(sky), 1.0e-4), vec3<f32>(0.0), vec3<f32>(2.0));
+    let lit = min(max(tint * (BEAD_CAP_GAIN * wet_luma(max(under, vec3<f32>(0.0)))), sky * BEAD_CAP_SKY), env * (1.0 + BEAD_SPOT_GAIN));
+    lens = mix(lens, wet_to_space(lit), clamp(b.cap, 0.0, 1.0));
+    return mix(out_w, lens, clamp(b.cover, 0.0, 1.0));
+}
+
 // The test views' colours (rain_wet.rs `NVF_RAIN_WET`), over a grey of the picture. `reflected`:
-// the reflection view's colour, w 1 where a puddle stands.
-fn wet_view(colour: vec3<f32>, kind: WetMaterial, keep: f32, film: vec3<f32>, water: vec3<f32>, reflected: vec4<f32>) -> vec3<f32> {
+// the reflection view's colour, w 1 where a puddle stands. `beads`: the drops' view (`WetBeads`
+// view: red the resting drops, green the running beads and their trails, blue where the surface
+// holds drops, so a qualifying face shows blue before any drop forms).
+fn wet_view(colour: vec3<f32>, kind: WetMaterial, keep: f32, film: vec3<f32>, water: vec3<f32>, reflected: vec4<f32>, beads: vec3<f32>) -> vec3<f32> {
     let grey = vec3<f32>(wet_luma(colour));
     var v = grey;
     if wet.look.x < 1.5 {
@@ -973,8 +1280,12 @@ fn wet_view(colour: vec3<f32>, kind: WetMaterial, keep: f32, film: vec3<f32>, wa
         v = film;
     } else if wet.look.x < 3.5 {
         v = water;
-    } else if reflected.w > 0.5 {
-        v = reflected.rgb;
+    } else if wet.look.x < 4.5 {
+        if reflected.w > 0.5 {
+            v = reflected.rgb;
+        }
+    } else {
+        v = vec3<f32>(beads.x, beads.y, 0.6 * beads.z);
     }
     return mix(grey, v, 0.85);
 }
@@ -1059,7 +1370,9 @@ fn rain_wet(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             puddle = wet_puddle(world.xz, water_here) * ground_flat * receiver;
         }
     }
-    if w_film < 1.0e-3 && puddle.y < 1.0e-3 && !viewing {
+    // (Drops may still stand where the face's own film is thin: `wet_beads` takes the weather's
+    // film on a surface under open sky.)
+    if w_film < 1.0e-3 && puddle.y < 1.0e-3 && !viewing && (film < BEAD_WET_FROM || dist >= BEAD_FAR) {
         discard;
     }
     // The surface under the fog: the fog the world shaders drew is taken off and put back.
@@ -1079,6 +1392,12 @@ fn rain_wet(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let kind = wet_material(pixel, world, n, surf, rel, cos_v);
     // The puddle's weight on the picture.
     let pool = clamp(puddle.x * keep, 0.0, 1.0);
+    // Drops and beads on a non-porous face near the camera (none under a whole pool, which
+    // replaces the film's result).
+    var beads = WetBeads(n, 0.0, 0.0, 0.0, 0.0, 0.0, vec3<f32>(0.0));
+    if pool < 1.0 {
+        beads = wet_beads(world, n, dist, cos_v, to_eye, kind, film_here, w_film, exposure, keep);
+    }
     if viewing {
         // Film: r the film shown, g the map's share, b the weather-wide stores' share times their
         // exposure. Water: r the level, g the puddle, b the map's share. Reflection: where a
@@ -1093,7 +1412,7 @@ fn rain_wet(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             let glint = wet_lamps(world, np, to_eye, NVF_PUDDLE_ROUGH);
             reflect_view = vec4<f32>(wet_reflect_view(c.xyz, np, n, pool * reflect_share, dist, glint), 1.0);
         }
-        return vec4<f32>(wet_view(colour, kind, keep, film_view, water_view, reflect_view), 1.0);
+        return vec4<f32>(wet_view(colour, kind, keep, film_view, water_view, reflect_view, beads.view), 1.0);
     }
     // Absorbent darkening: the pores fill by the film (and soaked about a puddle), by the
     // material's porosity; less on already dark pixels.
@@ -1116,19 +1435,29 @@ fn rain_wet(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // A whole pool replaces the film's result (the final mix below): its reflection is not
     // evaluated there.
     let film_seen = sheen > 1.0e-4 && pool < 1.0;
+    // A drop shows wherever it stands, also where the face's own film is thin (its exposure test
+    // sheltered it): its lens takes the film's reflection all the same.
+    let bead_seen = beads.cover > 0.0 && pool < 1.0;
     // The water's normal where a puddle stands, and the lamps of both in one traversal of the
     // table (`wet_lamp_pair`): the film's where it is strong, the puddle's from LAMP_POOL_FROM.
     var np = n;
     if pool > 0.0 {
         np = wet_water_normal(world, dist, cos_v, wet_rain_here(world, exposure, mapped));
     }
-    let glints = wet_lamp_pair(world, n, rough, film_seen && w_film * keep >= LAMP_FILM_FROM, np, NVF_PUDDLE_ROUGH, pool >= LAMP_POOL_FROM, to_eye);
+    // Where a drop covers half the pixel or more, the film's side of the traversal takes the drop's
+    // normal and smoothness (its glint is the drop's), also on film weaker than LAMP_FILM_FROM.
+    let bead_lamp = bead_seen && beads.cover >= BEAD_LAMP_FROM;
+    let glints = wet_lamp_pair(world, select(n, beads.n, bead_lamp), select(rough, BEAD_ROUGH, bead_lamp), (film_seen && w_film * keep >= LAMP_FILM_FROM) || bead_lamp, np, NVF_PUDDLE_ROUGH, pool >= LAMP_POOL_FROM, to_eye);
     var film_env = vec3<f32>(0.0);
-    if film_seen {
+    if film_seen || bead_seen {
         film_env = wet_fallback(wet_reflect_way(-to_eye, n, n), rough, dist, open, surf).colour;
         film_env += glints.film;
     }
     var out_w = mix(surf_w * k, wet_to_space(film_env), wet_weight_in_space(sheen));
+    // The drops and beads over the film's result: a lens of the film's own reflection.
+    if bead_seen {
+        out_w = wet_bead_look(out_w, surf_w * k, wet_from_space(surf_w * k), surf, film_env, beads, to_eye, kind.porosity);
+    }
     if pool > 0.0 {
         let reflect_share = min(wet_fresnel(dot(np, to_eye), 0.0), PUDDLE_REFLECT_MOST);
         let floor_w = surf_w * wet_factor_in_space(PUDDLE_FLOOR);

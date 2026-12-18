@@ -1,16 +1,19 @@
 // Driving rain close by (rain_streaks.rs; docs/design/weather-wind.md §4 "Close by"):
 // falling drops, each a short streak of its own look, pulled by vertex index, six vertices a drop, no vertex buffer and no storage
-// buffer. Drop i has a hashed place fixed in the world and wrapped into a box about the camera
-// (the layer's shift comes summed from the CPU, so a change of wind never makes it jump), is
+// buffer. Drop i has a hashed place fixed in the world and wrapped into one of four nested boxes
+// about the camera, 800 to 6400 units a side (the layer's shift comes summed from the CPU within
+// the largest, so a change of wind never makes it jump), is
 // kept or not by the gust at its column (curtains of rain sweeping by with the gusts), is not
 // drawn where a known roof is in its way (rain_cover.wesl), and lies along its velocity relative
-// to the world, as long as it falls in the exposure. It is lit by the weather's fog colour: dark
-// on one side, light on the other, with a highlight, and its own brightness along the streak;
+// to the world, as long as it falls in the exposure. It is lit by the weather's fog colour times
+// the scene's share: a little darker on one side, a little lighter on the other, with a small
+// highlight, and its own brightness along the streak;
 // it goes to the fog colour with the fog's share at its distance; a lightning flash lights it;
 // lamps near by add their light (rain_light.wesl). Entries `rain_streaks_vertex`, `rain_streaks_fragment`. An
 // engineering choice of NVForever's own, not the original game's [design].
 
 import nvforever::rain_cover::nvf_rain_open;
+import nvforever::rain_cover::nvf_rain_open_coarse;
 import nvforever::rain_cover::nvf_rain_open_level;
 import nvforever::rain_cover::nvf_rain_top;
 import nvforever::rain_light::nvf_rain_light;
@@ -22,7 +25,8 @@ struct Streaks {
     clip_from_local: mat4x4<f32>,
     // xyz: the camera's place in the world; w: the streaks drawn.
     origin: vec4<f32>,
-    // xyz: the box's size (units); w: the share of each side over which drops fade at its faces.
+    // xyz: the largest box's size (units; a drop's own box is it over 8, 4, 2 or 1); w: the share
+    // of each side over which drops fade at their box's faces.
     size: vec4<f32>,
     // The three layers: xyz the shift (0..size), w the layer's speed.
     layer0: vec4<f32>,
@@ -30,7 +34,8 @@ struct Streaks {
     layer2: vec4<f32>,
     // xyz: the velocity at layer speed 1 (units a second, world); w: the exposure (seconds).
     velocity: vec4<f32>,
-    // x: the opacity; y: the width (units); z: the fewest pixels wide; w: unused.
+    // x: the opacity; y: the width (units); z: the fewest main-pass pixels wide; w: the fog
+    // colour's share in a drop's light (less under Physical lighting).
     look: vec4<f32>,
     // x: where streaks start to show from the camera, y: where they are full; z: the projection's
     // y scale; w: 1 to read the cover.
@@ -45,7 +50,7 @@ struct Streaks {
     fog: vec4<f32>,
     // xy: the gusts' carried displacement; z: the wind's strength; w: how deep the curtains cut.
     gust: vec4<f32>,
-    // How many times each layer has fallen through the box (within 65536); w: unused.
+    // How many times each layer has fallen through the largest box (within 65536); w: unused.
     turns: vec4<f32>,
     // xyz: the way to the sun; w: how much of it comes through (0..1).
     sun: vec4<f32>,
@@ -66,20 +71,32 @@ const CURTAIN_FLOOR: f32 = 0.35;
 // [design].
 const CURTAIN_SOFT: f32 = 0.15;
 const COUNT_SOFT: f32 = 0.08;
-// A drop's shades against the fog's colour, in display values: its dark side, its light side, the
-// highlight on top and the most in all [design: seen against a bright sky by its dark side and
-// against dark ground by its light one, never a white line].
-const DROP_DARK: f32 = 0.75;
-const DROP_BODY: f32 = 1.5;
-const DROP_SHINE: f32 = 1.1;
-const DROP_MOST: f32 = 2.6;
-// The smallest and largest drops, times the width (`look.y`) [design].
-const DROP_SMALL: f32 = 0.55;
-const DROP_LARGE: f32 = 1.9;
-// The share of the drops that fall in the near half of the box each way (an eighth of it), where
-// a drop can be seen as one: the far ones are a pixel wide and mostly haze [design].
-const NEAR_SHARE: f32 = 0.55;
-// The falls are counted within this (rain_streaks.rs TURNS), a half box's within twice it.
+// A drop's shades against the light it stands in (`look.w` × the fog's colour), in display values:
+// its dark side, its light side, the highlight on top and the most in all [design: a faint grey
+// streak a little lighter than a dark scene, about the fog's own shade, never a white line; 0.75,
+// 1.5, 1.1 and 2.6 at first, 2.4 to 8 times the fog colour in linear light, read as white lines
+// in a dark storm].
+const DROP_DARK: f32 = 0.8;
+const DROP_BODY: f32 = 1.45;
+const DROP_SHINE: f32 = 0.6;
+const DROP_MOST: f32 = 2.0;
+// The smallest and largest drops, times the width (`look.y`) [design: the largest of the fast
+// layer some 0.35 units, 2 main-pass pixels 1.5 m away at 960 lines].
+const DROP_SMALL: f32 = 0.6;
+const DROP_LARGE: f32 = 1.3;
+// The shares of the count, summed from the near box out: a drop is in the box of side
+// REACH / 8 (800 units) below UP_TO_NEAR, REACH / 4 (1600, rain_streaks.rs BOX) below
+// UP_TO_MIDDLE, REACH / 2 (3200) below UP_TO_FAR, else REACH (6400) [design: some 28, 26, 26
+// and 20 %; the near box, where a drop can be seen as one, the most densely filled].
+const UP_TO_NEAR: f32 = 0.28;
+const UP_TO_MIDDLE: f32 = 0.54;
+const UP_TO_FAR: f32 = 0.8;
+// How much wider a drop of the two far boxes is drawn: each stands for several, as its box holds
+// far fewer to its volume; never longer [design].
+const WIDEN_FAR: f32 = 2.2;
+const WIDEN_FARTHEST: f32 = 4.5;
+// The falls are counted within this (rain_streaks.rs TURNS), a box of 1/div of the largest's
+// height within div times it.
 const TURNS: f32 = 65536.0;
 // How wide the far end of a streak is against the drop's [design].
 const TAIL_WIDTH: f32 = 0.4;
@@ -156,14 +173,29 @@ fn rain_streaks_vertex(@builtin(vertex_index) vertex: u32) -> StreakOut {
         layer = streaks.layer2;
         turns = streaks.turns.z;
     }
-    // Half the box: the layers' shifts and turns, whole boxes, are whole halves too.
-    let halves = select(1.0, 2.0, streak_unit(seed + 10u) < NEAR_SHARE);
-    let size = streaks.size.xyz / halves;
+    // The drop's box: the largest over `div` (8 the near box, 1 the largest). The layers' shifts
+    // and turns, whole largest boxes, are whole boxes of each size too.
+    let tier = streak_unit(seed + 10u);
+    var div = 1.0;
+    var widen = WIDEN_FARTHEST;
+    if tier < UP_TO_NEAR {
+        div = 8.0;
+        widen = 1.0;
+    } else if tier < UP_TO_MIDDLE {
+        div = 4.0;
+        widen = 1.0;
+    } else if tier < UP_TO_FAR {
+        div = 2.0;
+        widen = WIDEN_FAR;
+    }
+    let size = streaks.size.xyz / div;
     // The drop's place: hashed, carried by its layer's shift, wrapped into the box. Each time it
     // falls through the box it is another drop: its column is drawn anew, at the face where it is
-    // faded out, so no drop is seen to come down the same way again.
+    // faded out, so no drop is seen to come down the same way again. `turns` is a whole number
+    // under 65536 and `down` under 9, so `turns * div + floor(down)` stays under 2^24: exact in
+    // f32, and the u32 modulo sees the whole count.
     let down = streak_unit(seed) + layer.y / size.y;
-    let life = streak_hash(seed + 1u) ^ ((u32(turns * halves + floor(down)) % u32(TURNS * halves)) * 0x9e3779b9u);
+    let life = streak_hash(seed + 1u) ^ ((u32(turns * div + floor(down)) % u32(TURNS * div)) * 0x9e3779b9u);
     let r = vec2<f32>(streak_unit(life), streak_unit(life + 1u));
     let local = vec3<f32>(fract(r.x + layer.x / size.x), fract(down), fract(r.y + layer.z / size.z)) * size;
     let head = local - 0.5 * size;
@@ -177,7 +209,16 @@ fn rain_streaks_vertex(@builtin(vertex_index) vertex: u32) -> StreakOut {
     let counted = clamp((streaks.origin.w - f32(i)) / max(COUNT_SOFT * streaks.origin.w, 1.0), 0.0, 1.0);
     // Faded at the box's faces (where drops wrap), near the camera and into the fog.
     let faces = min(local, size - local) / max(streaks.size.w * size, vec3<f32>(1.0));
-    let edge = clamp(min(min(faces.x, faces.y), faces.z), 0.0, 1.0);
+    var edge = clamp(min(min(faces.x, faces.y), faces.z), 0.0, 1.0);
+    // The two far boxes leave the box inside theirs (half their size) to its own drops: faded in
+    // across its faces just as that box's drops fade out there, so a widened drop is never near
+    // the camera and the two shares sum to one across the band.
+    if div < 2.5 {
+        let inner = abs(head) / max(0.25 * size, vec3<f32>(1.0));
+        let out_of = max(max(inner.x, inner.y), inner.z);
+        let band = max(2.0 * streaks.size.w, 1.0e-3);
+        edge *= clamp((out_of - (1.0 - band)) / band, 0.0, 1.0);
+    }
     let dist = length(head);
     let near = smoothstep(streaks.near.x, streaks.near.y, dist);
     let fog = streak_fog_share(dist);
@@ -191,8 +232,13 @@ fn rain_streaks_vertex(@builtin(vertex_index) vertex: u32) -> StreakOut {
         // A drop well under the known top (under a deck, a balcony, a lintel) asks the level-aware
         // path, whose slabs run from their measured undersides, so the rain blown in under a rim
         // shows from shelter; any other drop the plain path (one more cover read a drop).
+        // A drop of the two far boxes, some pixels' smudge, takes the coarse plain path alone (a
+        // quarter of the reads; a roof narrower than its steps may be missed). A place past the
+        // cover grid's ring reads as not known: open.
         let slant = v.xz / max(-v.y, 1.0);
-        if world.y < nvf_rain_top(cover_image, world) - UNDER_TOP {
+        if div < 2.5 {
+            alpha *= nvf_rain_open_coarse(cover_image, world, slant);
+        } else if world.y < nvf_rain_top(cover_image, world) - UNDER_TOP {
             alpha *= nvf_rain_open_level(cover_image, world, slant);
         } else {
             alpha *= nvf_rain_open(cover_image, world, slant);
@@ -204,7 +250,7 @@ fn rain_streaks_vertex(@builtin(vertex_index) vertex: u32) -> StreakOut {
     // Many small drops and few large ones; the fast layer's are the larger (a large drop falls
     // faster).
     let small = streak_unit(life + 4u);
-    let drop = streaks.look.y * mix(DROP_SMALL, DROP_LARGE, small * small) * (0.4 + 0.6 * layer.w);
+    let drop = streaks.look.y * mix(DROP_SMALL, DROP_LARGE, small * small) * (0.4 + 0.6 * layer.w) * widen;
     let stretch = 1.0 + LENGTH_SPREAD * (streak_unit(life + 5u) - 0.5);
     let tail = head - v * (streaks.velocity.w * stretch);
     // Facing the camera: along the streak as it is seen, and across it. Seen along its fall a
@@ -220,7 +266,9 @@ fn rain_streaks_vertex(@builtin(vertex_index) vertex: u32) -> StreakOut {
     // Never under the fewest pixels wide: a farther drop is widened and made fainter alike.
     let pixel = 2.0 * max(dist, 1.0) / (max(streaks.near.z, 1.0e-4) * max(streaks.viewport.w, 1.0));
     let width = max(drop, streaks.look.z * pixel);
-    alpha *= drop / width;
+    // By the root of the share: a widened drop spreads its light, but one a fifth of a pixel wide
+    // at a fifth of the opacity is lost to the upscaler altogether [design: seen in game].
+    alpha *= sqrt(drop / width);
     let radius = 0.5 * width;
     // Two triangles: corners 0, 1, 2 and 3, 4, 5 of the quad (t along, s across), a radius longer
     // at both ends for the round caps.
@@ -233,17 +281,20 @@ fn rain_streaks_vertex(@builtin(vertex_index) vertex: u32) -> StreakOut {
     // The light: the fog's colour, which a drop gathers from all around it, the lamps near by and a
     // flash. Its highlight is on the sun's side, stronger looking towards the sun; with no sun
     // through, by the drop; on the lamps' side as far as their light outweighs the fog's.
+    // The fog's colour times the scene's share (`look.w`: less under Physical lighting, where the
+    // fog colour is the bright horizon's and the lit scene far darker).
+    let fog_light = max(streaks.colour.rgb, vec3<f32>(0.0)) * max(streaks.look.w, 0.0);
     let lamp = nvf_rain_light(light_table, world, -view);
     let lamp_light = lamp.colour * LAMP_GAIN;
     let lamp_luma = dot(lamp_light, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let lamp_share = lamp_luma / max(lamp_luma + dot(max(streaks.colour.rgb, vec3<f32>(0.0)), vec3<f32>(0.2126, 0.7152, 0.0722)), 1.0e-5);
+    let lamp_share = lamp_luma / max(lamp_luma + dot(fog_light, vec3<f32>(0.2126, 0.7152, 0.0722)), 1.0e-5);
     let sun = clamp(streaks.sun.w, 0.0, 1.0);
     let toward = max(dot(view, streaks.sun.xyz), 0.0);
     let lean = mix(dot(across, streaks.sun.xyz) * sun, dot(across, lamp.toward), lamp_share);
     let side = clamp(4.0 * (lean + 0.6 * (streak_unit(life + 6u) - 0.5)), -1.0, 1.0);
     let glint = mix(0.45, 1.0, streak_unit(life + 7u)) * (1.0 + sun * toward * toward * toward);
     out.shape = vec4<f32>(half_widths, clamp(alpha, 0.0, 1.0), side, clamp((width / pixel - 1.5) / 2.5, 0.0, 1.0));
-    out.light = vec4<f32>(streaks.colour.rgb + lamp_light, glint);
+    out.light = vec4<f32>(fog_light + lamp_light, glint);
     out.own = vec4<f32>(3.0 * streak_unit(life + 8u), streak_unit(life + 9u), fog, 0.0);
     return out;
 }

@@ -1,6 +1,7 @@
 //! The gear in hand wet by the rain (`graphics.rs` switch `advanced-weather`;
 //! docs/design/weather-wind.md): the weapon held in first person and the Pip-Boy on the arm take a
-//! water film, drops on what faces up and streaks running down their sides, and dry again; the
+//! water film, drops on what faces up and, once the drops pass about 0.4, beads running down their
+//! steep sides under the world's gravity with thin trails behind them, and dry again; the
 //! arms' skin and sleeves take a light film. An engineering choice of NVForever's own, not a fact
 //! about the original game [design; the split into a component that keeps each moving thing's
 //! wetness on its own clock and a shader that draws detail by orientation follows Weick and Zhou,
@@ -19,7 +20,9 @@
 //!   or under known cover, rain or none, both dry [`SHELTER_DRY_GAIN`] times faster. Under water
 //!   everything is soaked, and comes out dripping.
 //! - **Which weapon** ([`GearWet`]): each weapon keeps its own wetness by its form id, the one in
-//!   hand with its weapon out wetting, every other drying; a weapon never wet, or dry again, is not
+//!   hand with its weapon out wetting ([`in_hand`]: the model drawn in the first-person hand, by
+//!   its shapes' [`GearPart::Weapon`] id, any record of any plugin; combat's id only when no model
+//!   is drawn), every other drying; a weapon never wet, or dry again, is not
 //!   kept, and at most [`KEPT`] are. Switching weapons moves no water from one to the other, and a
 //!   holstered weapon dries at its own pace. The Pip-Boy wets with the arm ([`PIPBOY_SHARE`]); the
 //!   arms' film is a share of the Pip-Boy's ([`SKIN_SHARE`]).
@@ -39,7 +42,8 @@
 //!
 //! Test aid `NVF_GEAR_WET`: `0` off, `full` everything soaked, a number 0-1 film and drops held at
 //! it (the weapon drawn and the Pip-Boy alike). Log lines: `gear wet: ...` on each change by a
-//! tenth, `gear wet: reset (...)`, `gear wet: off (...)`.
+//! tenth (with the weapon `in hand` the rain wets), `gear wet: weapon X out but no first-person
+//! weapon shape drawn` (once a weapon), `gear wet: reset (...)`, `gear wet: off (...)`.
 //!
 //! Cost [design, not measured]: on the CPU one cover query and a few exponentials a frame, and the
 //! gear's shapes looked at only in a frame one comes, changes material or waits for it to load
@@ -113,6 +117,68 @@ pub const POROUS_FROM: f32 = 0.35;
 pub const POROUS_TO: f32 = 0.85;
 #[cfg(test)]
 pub const DROP_ROUGH: f32 = 0.08;
+/// gear_wet.wesl's running beads and the water on strong reflectors (the tests compare them).
+#[cfg(test)]
+pub mod runs {
+    pub const RUN_FROM: f32 = 0.4;
+    pub const RUN_SPREAD: f32 = 0.35;
+    pub const RUN_SHARE: f32 = 0.5;
+    pub const RUN_COLUMN: f32 = 1.1;
+    pub const RUN_PERIOD: f32 = 12.0;
+    pub const RUN_RADIUS: f32 = 0.14;
+    pub const RUN_RADIUS_LARGE: f32 = 0.24;
+    pub const RUN_STRETCH: f32 = 1.35;
+    pub const RUN_TRAIL: f32 = 3.5;
+    pub const RUN_TRAIL_WIDTH: f32 = 0.3;
+    pub const RUN_STEEP_FROM: f32 = 0.35;
+    pub const RUN_FAST: f32 = 0.75;
+    pub const RUN_TURNS: u32 = 8;
+    pub const RUN_TURNS_SPAN: u32 = 12;
+    pub const PX_FROM: f32 = 0.75;
+    pub const PX_TO: f32 = 2.0;
+    pub const STRONG_FROM: f32 = 0.08;
+    pub const STRONG_TO: f32 = 0.3;
+    pub const STRONG_KEEP: f32 = 0.75;
+    pub const RIM_DARK: f32 = 0.45;
+    pub const CAP_GREY: f32 = 0.16;
+    pub const CAP_SHARE: f32 = 0.6;
+
+    /// `nvf_gear_apply`'s colour where water `water` stands at `out_r` from its middle (0..1)
+    /// on a surface of colour `base` (one channel), the porous darkening left out.
+    pub fn bead_colour(base: f32, water: f32, out_r: f32) -> f32 {
+        let smooth = |a: f32, b: f32, x: f32| {
+            let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let rim = water * smooth(0.55, 0.9, out_r);
+        let cap = water * (1.0 - smooth(0.15, 0.6, out_r));
+        let dark = base * (1.0 - RIM_DARK * rim);
+        dark + (dark.max(CAP_GREY) - dark) * CAP_SHARE * cap
+    }
+
+    /// gear_wet.wesl `nvf_gear_runs`'s `behind`: world units above a run's head, 0..RUN_PERIOD,
+    /// at `fall` units down the face, for a column turning `turns` times a wrap at `speed`.
+    pub fn behind(clock: f64, turns: f64, speed: f64, fall: f64, phase: f64) -> f64 {
+        (clock * turns * speed / super::STREAK_WRAP - fall / f64::from(RUN_PERIOD) + phase).rem_euclid(1.0) * f64::from(RUN_PERIOD)
+    }
+
+    /// `nvf_gear_runs`'s `here` before the steepness: how much a column whose join hash is `ky`
+    /// runs with `amount` drops (0..1).
+    pub fn joined(amount: f32, ky: f32) -> f32 {
+        let joins = RUN_FROM + RUN_SPREAD * ky;
+        let t = ((amount - joins) / 0.08).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// `nvf_gear_apply`'s roughness where water stands whole on a surface of roughness `rough`
+    /// and F0 `f0`.
+    pub fn water_rough(rough: f32, f0: f32) -> f32 {
+        let t = ((f0 - STRONG_FROM) / (STRONG_TO - STRONG_FROM)).clamp(0.0, 1.0);
+        let strong = t * t * (3.0 - 2.0 * t);
+        let goal = super::DROP_ROUGH + (super::DROP_ROUGH.max(rough * STRONG_KEEP) - super::DROP_ROUGH) * strong;
+        rough.min(goal)
+    }
+}
 
 /// What a first-person shape is, as the rain sees it; put on by player_body.rs.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -369,6 +435,31 @@ pub fn parse_aid(value: Option<&str>) -> Aid {
 
 static AID: std::sync::LazyLock<Aid> = std::sync::LazyLock::new(|| parse_aid(std::env::var("NVF_GEAR_WET").ok().as_deref()));
 
+/// The test view `NVF_GEAR_WET_VIEW` (gear_wet.wesl `NVF_GEAR_VIEW_*`, in the clock vector's w):
+/// the wet gear's pixels drawn as what the shader decided, to tell a gate from a look in a
+/// picture. Off unless set; with no wetness nothing is drawn differently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    None = 0,
+    /// Red the weapon, green the Pip-Boy, blue the arms.
+    Kind = 1,
+    /// The large drops' cells as a checker (magenta: no pattern frame).
+    Cells = 2,
+    /// The standing water, white where whole.
+    Water = 3,
+}
+
+pub fn parse_view(value: Option<&str>) -> View {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("kind") => View::Kind,
+        Some("cells") => View::Cells,
+        Some("water") => View::Water,
+        _ => View::None,
+    }
+}
+
+static VIEW: std::sync::LazyLock<View> = std::sync::LazyLock::new(|| parse_view(std::env::var("NVF_GEAR_WET_VIEW").ok().as_deref()));
+
 pub struct GearWetPlugin;
 
 impl Plugin for GearWetPlugin {
@@ -427,6 +518,21 @@ struct Track {
     /// The game clock last frame (its source, hours): a wait or a sleep dries or soaks the gear in
     /// one step, as the ground (rain_wet.rs `skipped_secs`).
     clock: Option<(Option<u64>, f64)>,
+    /// The weapon last said to be out with no first-person model drawn.
+    unseen_told: Option<u32>,
+}
+
+/// The weapon the rain wets this frame (form id): with a weapon out, the model drawn in the
+/// first-person hand, `shown` (its [`GearPart::Weapon`] form id, any record of any plugin,
+/// one-handed or two), which is the one whose water the shaders are given ([`GearWet::published`]);
+/// only with no model drawn, what combat says is in use, `combat`. None while holstered.
+/// Combat first, as before, wetted a store no shape showed whenever the two ids differed.
+pub fn in_hand(out: bool, shown: Option<u32>, combat: Option<u32>) -> Option<u32> {
+    if out {
+        shown.or(combat)
+    } else {
+        None
+    }
 }
 
 /// Each frame: the rain reaching the player into every store, on the virtual clock (a pause holds
@@ -445,6 +551,9 @@ fn integrate(
         track.started = true;
         if aid != Aid::None {
             info!("test aid NVF_GEAR_WET: gear wetness {aid:?}");
+        }
+        if *VIEW != View::None {
+            info!("test aid NVF_GEAR_WET_VIEW: the wet gear drawn as {:?}", *VIEW);
         }
     }
     let off = if aid == Aid::Off {
@@ -499,9 +608,21 @@ fn integrate(
         GearPart::Weapon(f) => Some(*f),
         _ => None,
     });
-    let held = if control.as_deref().is_some_and(|c| c.weapon_out) { combat.as_deref().and_then(Combat::player_weapon).map(|f| f.0).or(shown) } else { None };
+    let out_now = control.as_deref().is_some_and(|c| c.weapon_out);
+    let combat_weapon = combat.as_deref().and_then(Combat::player_weapon).map(|f| f.0);
+    let held = in_hand(out_now, shown, combat_weapon);
+    // A weapon out with no first-person model tagged: nothing of it can show the water (said
+    // once a weapon; see player_body.rs's `player weapon model (First person)` lines).
+    let unseen = if out_now && shown.is_none() { combat_weapon } else { None };
+    if unseen != track.unseen_told {
+        if let Some(f) = unseen {
+            info!("gear wet: weapon {f:08X} out but no first-person weapon shape drawn: it wets unseen");
+        }
+        track.unseen_told = unseen;
+    }
     gear.step(held, weather, time.delta_secs() + skipped);
-    let next = gear.published(shown, aid);
+    let mut next = gear.published(shown, aid);
+    next.clock.w = *VIEW as u32 as f32;
     out.set_if_neq(next);
     let tenths = next.wet.to_array().map(|v| (v * 10.0).round() as i32);
     // Dry from the start: nothing to tell.
@@ -510,13 +631,14 @@ fn integrate(
     }
     if track.told.is_some_and(|t| t.1 != tenths || (t.0 != shown && tenths != [0; 4])) {
         info!(
-            "gear wet: weapon {} film {:.2} drops {:.2}, Pip-Boy film {:.2} drops {:.2} ({} kept, rain reaching {rain:.2}{})",
+            "gear wet: weapon {} film {:.2} drops {:.2}, Pip-Boy film {:.2} drops {:.2} ({} kept, in hand {}, rain reaching {rain:.2}{})",
             shown.map_or("none".to_string(), |f| format!("{f:08X}")),
             next.wet.x,
             next.wet.y,
             next.wet.z,
             next.wet.w,
             gear.kept(),
+            held.map_or("none".to_string(), |f| format!("{f:08X}")),
             if weather.sheltered { ", sheltered" } else { "" },
         );
         track.told = Some((shown, tenths));
@@ -818,6 +940,118 @@ mod tests {
         assert_eq!(parse_aid(Some("x")), Aid::None);
         let g = GearWet::default();
         assert_eq!(g.published(None, Aid::Held(0.4)).wet, Vec4::splat(0.4));
+        assert_eq!(g.published(None, Aid::Held(0.4)).clock.w, 0.0, "the test view is integrate's to set");
+        assert_eq!(parse_view(None), View::None);
+        assert_eq!(parse_view(Some(" Kind ")), View::Kind);
+        assert_eq!(parse_view(Some("cells")), View::Cells);
+        assert_eq!(parse_view(Some("water")), View::Water);
+        assert_eq!(parse_view(Some("1")), View::None);
+        assert_eq!([View::None, View::Kind, View::Cells, View::Water].map(|v| v as u32), [0, 1, 2, 3]);
+    }
+
+    /// A bead reads on any surface: its rim darker than the surface, its cap lit to a grey on a
+    /// dark one and never darker on a light one; dry, nothing changes.
+    #[test]
+    fn a_bead_reads_on_dark_sealed_metal_and_light_paint() {
+        use runs::*;
+        for base in [0.03f32, 0.08, 0.3, 0.8] {
+            assert_eq!(bead_colour(base, 0.0, 0.0), base, "no water: unchanged");
+            assert_eq!(bead_colour(base, 0.0, 0.8), base);
+            let (cap, rim) = (bead_colour(base, 1.0, 0.0), bead_colour(base, 1.0, 0.85));
+            assert!(rim < base * 0.7, "{base}: the rim darkens, {rim}");
+            assert!(cap >= base, "{base}: the cap is never darker, {cap}");
+            assert!(cap > rim, "{base}: lit cap, dark rim");
+        }
+        // On dark gun metal (a linear albedo of 0.05) the cap is about twice as bright.
+        assert!(bead_colour(0.05, 1.0, 0.0) > 0.1);
+    }
+
+    /// The weapon drawn in the hand is the one that wets and the one shown wet, whatever id combat
+    /// holds (the tester's and the stock runs: the drawn weapon stayed dry while the Pip-Boy wet).
+    #[test]
+    fn the_weapon_drawn_in_hand_wets_whatever_combat_names() {
+        assert_eq!(in_hand(true, Some(A), Some(B)), Some(A), "the model drawn, not combat's id");
+        assert_eq!(in_hand(true, None, Some(B)), Some(B), "no model drawn: combat's");
+        assert_eq!(in_hand(false, Some(A), Some(A)), None, "holstered");
+        assert_eq!(in_hand(true, None, None), None);
+        // A mod's weapon (a high load-order index), one-handed or two: the shape's form id.
+        let modded = 0x2A01_0F3C;
+        let mut g = GearWet::default();
+        for _ in 0..(20 * 60) {
+            g.step(in_hand(true, Some(modded), Some(A)), RAIN, 1.0 / 60.0);
+        }
+        let shown = g.published(Some(modded), Aid::None);
+        assert!(shown.wet.x > 0.4 && shown.wet.y > 0.9, "{:?}", shown.wet);
+        assert!((shown.wet.x - g.weapon(modded).film).abs() < 1e-6);
+        assert_eq!(g.weapon(A), Store::DRY, "combat's other id kept no water");
+    }
+
+    /// The running beads (gear_wet.wesl `nvf_gear_runs`): whole turns a wrap at both speeds, the
+    /// pattern moving down the face, steep faces twice as fast, columns joining from the drops'
+    /// 0.4 and all running by 0.9, and a size that reads at 1706x960 under an upscaler too.
+    #[test]
+    fn beads_run_down_in_whole_turns_faster_on_steep_faces_and_read_on_screen() {
+        use runs::*;
+        let period = f64::from(RUN_PERIOD);
+        for i in 0..RUN_TURNS_SPAN {
+            let turns = f64::from(2 * (RUN_TURNS + i));
+            for speed in [0.5, 1.0] {
+                for fall in [0.0, 3.3, -7.9] {
+                    let (a, b) = (behind(0.0, turns, speed, fall, 0.3), behind(STREAK_WRAP, turns, speed, fall, 0.3));
+                    let gap = (a - b).abs();
+                    assert!(gap < 1e-6 || (gap - period).abs() < 1e-6, "the wrap shows: {turns} {speed}: {a} {b}");
+                }
+                // The whole pattern moves down the face (the fall grows downward) at v units a
+                // clock second.
+                let v = turns * speed / STREAK_WRAP * period;
+                let (now, later) = (behind(10.0, turns, speed, 2.0, 0.3), behind(10.05, turns, speed, 2.0 + v * 0.05, 0.3));
+                let gap = (now - later).abs();
+                assert!(v > 0.0 && (gap < 1e-6 || (gap - period).abs() < 1e-6), "{turns} {speed}: {now} {later}");
+            }
+        }
+        // About 2 to 10 cm a second in full rain (the clock runs about 1 a second then).
+        let slowest = f64::from(2 * RUN_TURNS) * 0.5 / STREAK_WRAP * period;
+        let fastest = f64::from(2 * (RUN_TURNS + RUN_TURNS_SPAN - 1)) / STREAK_WRAP * period;
+        assert!(slowest > 1.0 && fastest < 10.0, "{slowest} {fastest}");
+        for ky in [0.0, 0.5, 0.999] {
+            assert_eq!(joined(RUN_FROM, ky), 0.0, "nothing runs below the drops' {RUN_FROM}");
+            assert_eq!(joined(0.9, ky), 1.0, "every column runs at the Pip-Boy's 0.9: {ky}");
+        }
+        assert!(joined(0.5, 0.0) > 0.99 && joined(0.5, 0.999) == 0.0, "more join as the drops grow");
+        // A bead fits its column; a bead and its trail fit a period; the bounds are in order.
+        let fits = [
+            2.0 * RUN_RADIUS_LARGE < RUN_COLUMN,
+            2.0 * RUN_RADIUS_LARGE * RUN_STRETCH + RUN_TRAIL < RUN_PERIOD,
+            RUN_SHARE > 0.0 && RUN_SHARE < 1.0,
+            PX_FROM < PX_TO,
+            RUN_STEEP_FROM < RUN_FAST && RUN_FAST < 1.0,
+        ];
+        assert!(fits.iter().all(|&f| f), "{fits:?}");
+        // 25 units from the eye, a vertical view of 46 degrees, 960 rows or an upscaler's 640:
+        // bead and trail drawn whole, never a blob.
+        for rows in [960.0f32, 640.0] {
+            let footprint = 25.0 * 2.0 * 23.0f32.to_radians().tan() / rows;
+            assert!(RUN_RADIUS / footprint >= PX_TO, "{rows}: {footprint}");
+            assert!(2.0 * RUN_RADIUS * RUN_TRAIL_WIDTH / footprint >= PX_TO, "{rows}: the trail");
+            assert!(2.0 * RUN_RADIUS_LARGE * RUN_STRETCH / footprint < 40.0, "{rows}: not a blob");
+        }
+    }
+
+    /// Water on a strong reflector (a metal, a legacy chrome mask's F0 up to 0.5) keeps most of
+    /// the reflector's own roughness, so a bead on a small glossy part (a hammer) does not mirror
+    /// the sun white; on paint the water's own gloss. Never rougher than dry.
+    #[test]
+    fn water_on_a_strong_reflector_keeps_most_of_its_width() {
+        use runs::*;
+        for rough in [0.05, 0.12, 0.3, 0.6, 0.9] {
+            for f0 in [0.02, 0.04, 0.1, 0.2, 0.5, 1.0] {
+                let r = water_rough(rough, f0);
+                assert!(r <= rough && r >= DROP_ROUGH.min(rough), "{rough} {f0}: {r}");
+            }
+        }
+        assert_eq!(water_rough(0.6, 0.04), DROP_ROUGH, "paint: the water's own gloss");
+        assert!((water_rough(0.6, 0.5) - 0.6 * STRONG_KEEP).abs() < 1e-6, "chrome: most of its own");
+        assert!(water_rough(0.6, 0.15) > DROP_ROUGH && water_rough(0.6, 0.15) < 0.6 * STRONG_KEEP, "between");
     }
 
     fn material(f: impl FnOnce(&mut NifMaterial)) -> NifMaterial {
@@ -909,13 +1143,67 @@ mod tests {
         // Whole turns a wrap: the frequencies are whole numbers over the wrap.
         assert!(source.contains("let turns = f32(NVF_GEAR_DROP_TURNS + u32(h.w * f32(NVF_GEAR_DROP_TURNS_SPAN)));"));
         assert!(source.contains("let life = fract(clock * turns / NVF_GEAR_DROP_WRAP + k.x);"));
-        assert!(source.contains("let u = fract(clock * turns / NVF_GEAR_STREAK_WRAP - fall / NVF_GEAR_STREAK_PERIOD + h.w);"));
+        // The running beads: the CPU twins below are these lines.
+        use runs::*;
+        for (name, value) in [
+            ("NVF_GEAR_RUN_FROM", RUN_FROM),
+            ("NVF_GEAR_RUN_SPREAD", RUN_SPREAD),
+            ("NVF_GEAR_RUN_SHARE", RUN_SHARE),
+            ("NVF_GEAR_RUN_COLUMN", RUN_COLUMN),
+            ("NVF_GEAR_RUN_PERIOD", RUN_PERIOD),
+            ("NVF_GEAR_RUN_RADIUS", RUN_RADIUS),
+            ("NVF_GEAR_RUN_RADIUS_LARGE", RUN_RADIUS_LARGE),
+            ("NVF_GEAR_RUN_STRETCH", RUN_STRETCH),
+            ("NVF_GEAR_RUN_TRAIL", RUN_TRAIL),
+            ("NVF_GEAR_RUN_TRAIL_WIDTH", RUN_TRAIL_WIDTH),
+            ("NVF_GEAR_RUN_STEEP_FROM", RUN_STEEP_FROM),
+            ("NVF_GEAR_RUN_FAST", RUN_FAST),
+            ("NVF_GEAR_PX_FROM", PX_FROM),
+            ("NVF_GEAR_PX_TO", PX_TO),
+            ("NVF_GEAR_STRONG_FROM", STRONG_FROM),
+            ("NVF_GEAR_STRONG_TO", STRONG_TO),
+            ("NVF_GEAR_STRONG_KEEP", STRONG_KEEP),
+        ] {
+            assert!(source.contains(&format!("const {name}: f32 = {value:?};")), "{name}");
+        }
+        assert!(source.contains(&format!("const NVF_GEAR_RUN_TURNS: u32 = {RUN_TURNS}u;")));
+        assert!(source.contains(&format!("const NVF_GEAR_RUN_TURNS_SPAN: u32 = {RUN_TURNS_SPAN}u;")));
+        assert!(source.contains("let turns = f32(2u * (NVF_GEAR_RUN_TURNS + u32(h.z * f32(NVF_GEAR_RUN_TURNS_SPAN))));"), "even turns");
+        assert!(source.contains("let speed = select(0.5, 1.0, steep >= NVF_GEAR_RUN_FAST);"));
+        assert!(source.contains("let behind = fract(clock * turns * speed / NVF_GEAR_STREAK_WRAP - fall / NVF_GEAR_RUN_PERIOD + h.w) * NVF_GEAR_RUN_PERIOD;"));
+        assert!(source.contains("let joins = NVF_GEAR_RUN_FROM + NVF_GEAR_RUN_SPREAD * k.y;"));
+        assert!(source.contains("smoothstep(joins, joins + 0.08, amount)"));
+        assert!(source.contains("let water_rough = mix(NVF_GEAR_DROP_ROUGH, max(NVF_GEAR_DROP_ROUGH, lit.rough * NVF_GEAR_STRONG_KEEP), strong);"));
+        assert!(source.contains("wet.rough = min(wet.rough, mix(wet.rough, water_rough, water));"), "never rougher");
+        // Down is the world's: the pattern's plane axes' world y.
+        assert!(source.contains("let s = nvf_gear_runs(frame.q, vec2<f32>(-frame.t1.y, -frame.t2.y), drops, clocks.y, place.footprint);"));
         assert!(source.contains("return vec4<f32>(base * dark, min(rough, mix(rough, goal, w)));"), "never rougher");
         assert!(source.contains("let keep = 1.0 - smoothstep(NVF_GEAR_GLOW_FROM, NVF_GEAR_GLOW_TO, glow);"), "glowing texels stay");
         assert_eq!(nvf_assets::nif_material::GEAR_WET_DEF, "NVF_GEAR_WET");
         let material = include_str!("../../nvf-assets/src/nif_material.wesl");
         assert!(material.contains("if gear_kind != 0u && gear_lit_shape && gear_solid && max(gear_amounts.x, gear_amounts.y) > 0.0 {"), "dry or untagged: an early skip");
         assert!(material.find("let gear_out = nvf_gear_apply(").unwrap() < material.find("out.color = apply_pbr_lighting(pbr_input);").unwrap(), "before the lighting");
+        assert!(material.contains("pbr_input.N, pbr_input.material.emissive.rgb, gear_f0, 0.0);"), "the dry F0 handed in, no water");
+        assert!(material.contains("let gear_out = nvf_gear_apply(gear_kind, gear_amounts, globals.nvf_gear_clock, gear_in, gear_place);"), "the whole clock vector, the test view in w");
+        assert!(
+            material.contains("@if(NVF_PBR_REFLECT && ENVIRONMENT_MAP) if nvf_view_has_cube() { pbr_input.specular_occlusion = max(pbr_input.specular_occlusion, gear_out.water * reflect_share * reflect_occ); }"),
+            "standing water reads the view's cube"
+        );
+        for (name, value) in [("NVF_GEAR_RIM_DARK", RIM_DARK), ("NVF_GEAR_CAP_GREY", CAP_GREY), ("NVF_GEAR_CAP_SHARE", CAP_SHARE)] {
+            assert!(source.contains(&format!("const {name}: f32 = {value:?};")), "{name}");
+        }
+        for (name, view) in [("NVF_GEAR_VIEW_KIND", View::Kind), ("NVF_GEAR_VIEW_CELLS", View::Cells), ("NVF_GEAR_VIEW_WATER", View::Water)] {
+            assert!(source.contains(&format!("const {name}: u32 = {}u;", view as u32)), "{name}");
+        }
+        assert!(source.contains("let test_view = u32(clamp(clocks.w, 0.0, 3.0) + 0.5);"));
+        // Legacy "PBR" gives dry values only: its block comes first and holds no weather.
+        let legacy = material.find("@if(NVF_LEGACY_PBR) var legacy_cube = 0.0;").expect("the legacy block");
+        let legacy_end = material[legacy..].find("NVF_PBR_PARALLAX_MASK").map(|i| legacy + i).expect("its end");
+        let block = &material[legacy..legacy_end];
+        for word in ["nvf_gear", "nvf_actor", "nvf_weather", "rain", "wet"] {
+            assert!(!block.contains(word), "the legacy block reads {word}");
+        }
+        assert!(legacy_end < material.find("let gear_out = nvf_gear_apply(").unwrap());
         let globals = include_str!("../../vendor/bevy_render/src/globals.wesl");
         assert!(globals.contains("nvf_gear: vec4<f32>,\n    nvf_gear_clock: vec4<f32>,") || globals.contains("nvf_gear: vec4<f32>,\r\n    nvf_gear_clock: vec4<f32>,"));
     }
