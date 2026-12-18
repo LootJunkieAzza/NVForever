@@ -160,7 +160,7 @@ behavior for small targets ([surfaces-05.md](surfaces-05.md)):
   (`6 * 512x512`) floor under pressure with starvation-free priority for active
   `Optic` cameras.
 
-Check `examples/codemods/dual-render-scope/` for a complete B42-style variable-zoom
+Check `examples/codemods/dual-render-scope/` for a complete variable-zoom
 dual-render scope built purely on API `0.5` without hardcoded per-weapon
 coordinates or proxy `.glb` lenses.
 
