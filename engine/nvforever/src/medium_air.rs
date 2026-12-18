@@ -3314,8 +3314,9 @@ mod tests {
         let input = AirGateInput { interior: false, submerged: false, sun: true, fog: CLEAR, display_blend: true, source: AirSource::Moon, strength: moon(0.0).strength, share: 0.5 };
         assert_eq!(gate(&input), Err(AirOff::NoStrength));
         assert_eq!(gate(&AirGateInput { strength: moon(0.25).strength, ..input }), Ok(AirSource::Moon));
-        // The report's crescent at moonrise: a tenth of what the old values gave at most.
-        let old = AirTune { moon: MoonTune { strength: 1.0, lift: Some(1.6), cap: Some(3.0), ..MoonTune::START }, ..start }.lit_by(AirSource::Moon, 0.25);
+        // The report's crescent at moonrise: a tenth of what the old values gave at most (they took no phase, so
+        // a crescent was lit as a full moon).
+        let old = AirTune { moon: MoonTune { strength: 1.0, lift: Some(1.6), cap: Some(3.0), ..MoonTune::START }, ..start }.lit_by(AirSource::Moon, 1.0);
         let (was, now) = (bounds(&old, 0.24).near, bounds(&moon(0.25), 0.24).near);
         assert!(now < 0.1 * was, "{now} against {was}");
         // The factor: the lit share held to 0..=1, NaN none.
