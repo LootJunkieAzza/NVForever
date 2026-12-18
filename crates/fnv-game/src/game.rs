@@ -6536,10 +6536,6 @@ impl<'a> Game<'a> {
             .iter()
             .filter(|m| m.flags & 8 == 0 && self.session_function(&m.func))
             .cloned()
-            .map(|mut m| {
-                m.due = 0;
-                m
-            })
             .collect();
         let (jip_registrars, jip_seq) = self.jip.take_session_registrars(&jip_handlers, &main_loop);
         let pp = self.pp_take_session();
