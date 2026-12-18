@@ -1452,7 +1452,7 @@ Path=x
         let mut out = String::new();
         for i in 0..lines {
             out += &format!("line {i} ");
-            while out.len() % width != 0 {
+            while !out.len().is_multiple_of(width) {
                 x ^= x << 13;
                 x ^= x >> 7;
                 x ^= x << 17;
