@@ -2339,11 +2339,6 @@ enum Ask {
     JustReleased,
 }
 
-/// Existing controller held-state rule, also used by script control events. No
-/// gameplay/script blocking is applied here (control-input-events.md).
-/// [`pad_binding_held`] for control `c`, its binding's kind worked out
-/// (`crate::pad::resolver`): the script control events see a combo's control, not the
-/// button it used up.
 /// The controller buttons control `c`'s binding uses; a split control still on its
 /// built-in hold ([`SPLITS`]) uses its original control's.
 pub(crate) fn pad_buttons_of(b: &Bindings, c: Control) -> (Control, Vec<GamepadButton>) {
@@ -2370,6 +2365,11 @@ pub(crate) fn script_closes_pad(b: &Bindings, blocked: &crate::script_input::Scr
     blocked.controls.contains(&c) || blocked.controls.contains(&own) || buttons.into_iter().any(|x| blocked.pad_button(x))
 }
 
+/// Existing controller held-state rule, also used by script control events. No
+/// gameplay/script blocking is applied here (control-input-events.md).
+/// [`pad_binding_held`] for control `c`, its binding's kind worked out
+/// (`crate::pad::resolver`): the script control events see a combo's control, not the
+/// button it used up.
 pub(crate) fn pad_control_held(b: &Bindings, c: Control, resolver: Option<&crate::pad::resolver::PadResolver>, pads: &crate::pad::ActionPads, sticks: Option<&crate::pad::StickButtons>) -> bool {
     if let Some(v) = resolver.and_then(|r| r.get(c)) {
         return v.pressed;
