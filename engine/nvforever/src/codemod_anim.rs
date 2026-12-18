@@ -532,7 +532,11 @@ pub fn drive_codemod_anims(
         &mut players,
         &mut transforms,
         &mut scratch,
-        |path| actor_ctx.clip(path),
+        |path| {
+            // #8192: a game:/ clip names game data; strip the prefix for the VFS clip cache.
+            let path = nvf_play::codemod_p2a::fnv_codemod::phase2a::game_asset_path(path).unwrap_or(path);
+            actor_ctx.clip(path)
+        },
     );
 }
 
@@ -657,7 +661,7 @@ fn sync_codemod_props(
 }
 
 /// The prepared mesh of `prop`: the owning mod's own `assets/....nif`, read through its
-/// registered package root with [`Phase2aBridge::read_mod_asset`]'s confinement (the `.nif`
+/// registered package root with [`Phase2aBridge::read_package_asset`]'s confinement (the `.nif`
 /// extension only, at most [`MAX_MOD_ASSET_BYTES`], no `..`, no way out of the folder) and
 /// prepared as a model of the game's archives is ([`ModelCtx::model_from_bytes`]). Never
 /// looked up in the game's archives [design, #7980]. Cached per (owner, path): a mesh
@@ -677,7 +681,7 @@ fn prop_model(
     }
     let loaded = bridge
         .ok_or_else(|| "no code-mod package bridge".to_string())
-        .and_then(|b| b.read_mod_asset(&prop.mod_id, &prop.mesh_asset, &[".nif"], MAX_MOD_ASSET_BYTES))
+        .and_then(|b| b.read_package_asset(&prop.mod_id, &prop.mesh_asset, &[".nif"], MAX_MOD_ASSET_BYTES))
         .and_then(|bytes| models.model_from_bytes(&format!("codemod[{}]:{}", prop.mod_id, prop.mesh_asset), &bytes));
     let model = match loaded {
         Ok(m) => Some(Arc::new(m)),

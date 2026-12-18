@@ -7,7 +7,19 @@ Code Mods `0.4` (`api = "0.4"`) is a superset of API `0.3.1` (including `0.1`,
 gameplay/world extensions usable from both Rust/WebAssembly and Luau mods
 ([code-mods-0.4.md](../design/code-mods-0.4.md)) [design].
 
-API `0.1` is frozen; APIs `0.2`, `0.3`, `0.3.1`, and `0.4` are unstable until a
+`api = "0.4.1"` is the `0.4` contract plus one path form (#8192): at any asset
+path that takes `assets/...` (models, textures, icons, `.kf` clips, audio), a
+`game:/...` path instead names a file in the player's own game data
+(`game:/meshes/...`, `game:/sound/...`), read from the game archives and loose
+`Data` files and never copied into the mod. The same segment and extension
+rules validate both prefixes, there is no new permission, bone-prop meshes
+(`anim.attach_prop_to_bone`) stay package-only (`assets/...`) as in #7980, and
+a game file the player's data lacks (for example DLC not owned) is reported
+to the mod as an error, not a crash. An older build refuses a `0.4.1`
+manifest outright, so a mod using `game:/` fails at load there rather than
+mid-play.
+
+API `0.1` is frozen; APIs `0.2`, `0.3`, `0.3.1`, `0.4`, and `0.4.1` are unstable until a
 named release freezes them and may still change between releases. The canonical
 WIT contract lives in
 [`schemas/codemod/wit-v04/world.wit`](../../schemas/codemod/wit-v04/world.wit)

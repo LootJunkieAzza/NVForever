@@ -262,6 +262,23 @@ fn spawn_projectile_visual(
                 spawn_default_orb(commands, meshes, materials, tf, color)
             }
         }
+        (ProjectileVisual::Asset(asset), _) => {
+            // #8192: a game:/ .nif visual draws the game model through the
+            // form-model path (api 0.4.1 mods only, enforced on the bridge).
+            let game_nif = nvf_play::codemod_p2a::fnv_codemod::phase2a::game_asset_path(asset)
+                .filter(|_| asset.to_ascii_lowercase().ends_with(".nif"))
+                .filter(|_| p2a.is_some_and(|b| b.is_game_capable(mod_id)));
+            match game_nif {
+                Some(rest) => commands
+                    .spawn((
+                        tf,
+                        Visibility::Inherited,
+                        PendingFormModel { form: 0, model: rest.to_string(), color },
+                    ))
+                    .id(),
+                None => spawn_default_orb(commands, meshes, materials, tf, color),
+            }
+        }
         _ => spawn_default_orb(commands, meshes, materials, tf, color),
     };
 

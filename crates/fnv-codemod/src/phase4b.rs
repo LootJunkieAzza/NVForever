@@ -475,13 +475,15 @@ fn validate_label(s: &str, field: &str, max_len: usize) -> Result<(), String> {
 }
 
 pub fn validate_asset_path(path: &str, field: &str) -> Result<(), String> {
-    if path.is_empty()
+    // #8192: `game:/...` names a game-data file; validate its remainder.
+    let rest = path.strip_prefix(crate::phase2a::GAME_ASSET_PREFIX).unwrap_or(path);
+    if rest.is_empty()
         || path.len() > MAX_ASSET_PATH_BYTES
-        || path.contains('\0')
-        || path.starts_with('/')
-        || path.starts_with('\\')
-        || path.contains("..")
-        || path.contains(':')
+        || rest.contains('\0')
+        || rest.starts_with('/')
+        || rest.starts_with('\\')
+        || rest.contains("..")
+        || rest.contains(':')
     {
         return Err(format!(
             "{field} must be a safe relative package path ({path:?})"
