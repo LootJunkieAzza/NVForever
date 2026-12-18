@@ -427,6 +427,7 @@ fn weather_region_skips_place_outdoors_for_interior_without_xcll_lighting() {
     assert!(s.region_cell.is_none());
 
     let world = crate::world::WorldData {
+        persistent_cache: Default::default(),
         lo: f.lo,
         schema: f.schema,
         index: Box::leak(Box::new(fnv_world::WorldIndex::build(f.lo, f.schema))),

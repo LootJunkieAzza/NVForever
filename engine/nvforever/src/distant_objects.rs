@@ -2595,6 +2595,7 @@ mod tests {
     /// A [`Streamer`] with nothing loaded, for the systems' tests.
     fn test_streamer() -> Streamer {
         Streamer {
+            world: 0,
             radius: 2,
             loaded: default(),
             fades: default(),

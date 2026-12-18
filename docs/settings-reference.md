@@ -3104,6 +3104,20 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - On NVF Features, off by default (the owner, 2026-12-04, #5771; confirmed [owner 2026-12-06, #6118]).
 - Registered in `engine/nvf-play/src/seamless.rs`
 
+### `seamless-locations`: Seamless locations
+
+- On the page: On: walk into Freeside through its east gate with no loading screen, seeing
+  the other side through the gate. Needs Seamless doors. Off: the gate travels as a door.
+- In full: On (with Seamless doors on): Freeside's east gate is walked through. The other
+  side is loaded ahead and seen through the gate opening, masked per fragment to what the
+  opening shows; crossing the opening puts you in the other worldspace at once, with no
+  loading screen, no black and no cut, and the gate's scripts still fire. NPCs and
+  followers walk through on their own routes. East gate only; co-op sessions keep the
+  classic gate. Off: the gate travels as a door, behind black as a worldspace gate does.
+  Not in the original (docs/design/seamless-locations.md).
+- On NVF Features, off by default (the owner, 2026-12-17, #8713).
+- Registered in `engine/nvf-play/src/seamless/seam.rs`
+
 ## NVF Features › Quick Loot
 
 ### `quick-loot`: Enabled

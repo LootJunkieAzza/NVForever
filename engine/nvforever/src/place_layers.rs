@@ -49,6 +49,16 @@ impl Slot {
     }
 }
 
+/// The aperture-mask slot number of a place slot (#8713): 1=A, 2=B, 3=C (0 is
+/// never masked, `MeshFlags` bits 16-17 in bevy_pbr).
+pub fn slot_number(slot: Slot) -> u8 {
+    match slot {
+        Slot::A => 1,
+        Slot::B => 2,
+        Slot::C => 3,
+    }
+}
+
 /// On the two world roots: the slot of the place under it.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlaceRoot {
@@ -60,6 +70,10 @@ pub struct PlaceRoot {
 pub struct PlaceSlots {
     pub current: Slot,
     pub staged: Option<Slot>,
+    /// A seam (#8713): both places are exteriors seen at once, the staged through
+    /// the current's opening (the aperture mask). `SlotAware` cameras and lights
+    /// then see both slots ([`follow`]); the staged slot is not hidden.
+    pub seam: bool,
 }
 
 /// The layer `layer` is in `slot`: every slot's place, water and decal layer is `slot`'s
@@ -187,7 +201,7 @@ impl Ancestry {
 }
 
 /// What [`tag`] looks at: new shapes and lights, changed layers, and what [`Retag`] marks.
-type Fresh = Or<(Added<Mesh3d>, Added<PointLight>, Added<SpotLight>, Changed<RenderLayers>, With<Retag>)>;
+type Fresh = Or<(Added<Mesh3d>, Added<PointLight>, Added<SpotLight>, Changed<RenderLayers>, With<Retag>, Added<bevy::pbr::NvfPlaceSlot>, Changed<bevy::pbr::NvfPlaceSlot>)>;
 
 /// Give what is drawn under a slot-B or slot-C root its place's twin layers ([`twin`] of its
 /// own, or of the default layer 0) and [`PlaceLayered`]; under a slot-A root the plain layers
@@ -204,14 +218,14 @@ pub fn tag(
     roots: Query<&PlaceRoot>,
     parents: Query<&ChildOf>,
     marked: Query<(), Or<(With<Retag>, With<PlaceLayered>)>>,
-    fresh: Query<(Entity, Option<&RenderLayers>, Option<&PlaceLayered>, Has<Retag>), (Fresh, Without<SlotAware>, Without<PlaceRoot>)>,
+    fresh: Query<(Entity, Option<&RenderLayers>, Option<&PlaceLayered>, Has<Retag>, Option<&bevy::pbr::NvfPlaceSlot>), (Fresh, Without<SlotAware>, Without<PlaceRoot>)>,
     mut ancestry: Local<Ancestry>,
 ) {
     if roots.iter().all(|r| r.slot == Slot::A) && marked.is_empty() {
         return;
     }
     ancestry.known.clear();
-    for (e, layers, placed, retag) in &fresh {
+    for (e, layers, placed, retag, aperture) in &fresh {
         let mut c = commands.entity(e);
         // Its own slot until marked; else its root's (outside both roots, the sky or the
         // interface: left alone).
@@ -236,6 +250,13 @@ pub fn tag(
                     None => c.try_remove::<PlaceLayered>(),
                 };
             }
+            // The aperture mask's place slot (#8713): every mesh under a root
+            // carries its slot, slot A included (both places may be exteriors a
+            // seam shows at once); updated here when its place changes slot.
+            let want_slot = slot_number(slot);
+            if aperture.map_or(0, |a| a.0) != want_slot {
+                c.try_insert(bevy::pbr::NvfPlaceSlot(want_slot));
+            }
         }
         if retag {
             c.try_remove::<Retag>();
@@ -249,7 +270,12 @@ pub fn tag(
 pub fn follow(mut commands: Commands, slots: Res<PlaceSlots>, mut aware: Query<(Entity, Option<&mut RenderLayers>), With<SlotAware>>) {
     for (e, layers) in &mut aware {
         let have = layers.as_deref().unwrap_or_default();
-        let want = twin(slots.current, have);
+        // A seam (#8713): the current and staged places are both on screen (the
+        // staged through the opening), so cameras and lights see both slots.
+        let want = match (slots.seam, slots.staged) {
+            (true, Some(staged)) => twin(slots.current, have).union(&twin(staged, have)),
+            _ => twin(slots.current, have),
+        };
         if want == *have {
             continue;
         }
@@ -382,7 +408,7 @@ mod tests {
         assert_eq!(world.get::<RenderLayers>(flashlight), None);
         // The current place in slot B; the mirror's flat clouds were taken off by
         // reflection/clouds.rs.
-        world.insert_resource(PlaceSlots { current: Slot::B, staged: Some(Slot::A) });
+        world.insert_resource(PlaceSlots { seam: false, current: Slot::B, staged: Some(Slot::A) });
         let mirror = world.spawn((layers(&[0, ARMS_LAYER, BODY_LAYER, MIRROR_CLOUD_LAYER]), SlotAware)).id();
         schedule.run(&mut world);
         assert_eq!(world.get::<RenderLayers>(camera), Some(&twin(Slot::B, &main)));
@@ -395,7 +421,7 @@ mod tests {
         assert_eq!(world.get::<RenderLayers>(camera), Some(&studio));
         // The studio closes after a crossing into slot A: the layers it put back follow the
         // current slot.
-        world.insert_resource(PlaceSlots { current: Slot::A, staged: None });
+        world.insert_resource(PlaceSlots { seam: false, current: Slot::A, staged: None });
         world.entity_mut(camera).insert(twin(Slot::B, &main));
         schedule.run(&mut world);
         assert_eq!(world.get::<RenderLayers>(camera), Some(&main));
@@ -412,8 +438,8 @@ mod tests {
         let there = world.spawn(ChildOf(staged)).id();
         let mut state: SystemState<(Query<&ChildOf>, Query<&PlaceRoot>)> = SystemState::new(&mut world);
         let (parents, roots) = state.get(&world).expect("plain queries");
-        let in_a = PlaceSlots { current: Slot::A, staged: Some(Slot::B) };
-        let in_b = PlaceSlots { current: Slot::B, staged: Some(Slot::A) };
+        let in_a = PlaceSlots { seam: false, current: Slot::A, staged: Some(Slot::B) };
+        let in_b = PlaceSlots { seam: false, current: Slot::B, staged: Some(Slot::A) };
         let b = PlaceLayered(Slot::B);
         // Not tagged yet while the current place holds A: its root says.
         assert!(in_current(here, None, &in_a, &parents, &roots));

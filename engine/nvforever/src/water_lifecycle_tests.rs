@@ -102,6 +102,7 @@ fn setup_flags(cell_flags: u8, world_flags: u8) -> (App, Entity, EmptyData) {
     }
     index.worldspaces.insert(1, ws);
     let world = WorldData {
+        persistent_cache: Default::default(),
         lo,
         schema,
         index: Box::leak(Box::new(index)),
@@ -118,6 +119,7 @@ fn setup_flags(cell_flags: u8, world_flags: u8) -> (App, Entity, EmptyData) {
     // 0..=3, so (-1, 0), (0, 0) and (1, 0), not (4, 0).
     lod.choose_for_test(vec![(4, -4, 0), (4, 0, 0)]);
     let streamer = Streamer {
+        world: 0,
         radius: 1,
         loaded: HashMap::new(),
         fades: HashMap::new(),
@@ -708,6 +710,7 @@ fn async_distant_water_reads_land_records_off_main_thread_and_spawns_wet_planes_
     }
     index.worldspaces.insert(1, ws);
     let world = WorldData {
+        persistent_cache: Default::default(),
         lo,
         schema,
         index: Box::leak(Box::new(index)),
@@ -720,6 +723,7 @@ fn async_distant_water_reads_land_records_off_main_thread_and_spawns_wet_planes_
     let mut lod = LodState::new(&world, crate::lod::LodSettings::default(), true, None);
     lod.choose_for_test(vec![(4, -4, 0), (4, 0, 0)]);
     let streamer = Streamer {
+        world: 0,
         radius: 1,
         loaded: HashMap::new(),
         fades: HashMap::new(),

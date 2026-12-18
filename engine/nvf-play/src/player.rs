@@ -3551,7 +3551,7 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<Net>().last_grounded, Some(stood), "nothing crossed: kept");
         let to = crate::Location { world: 1, interior: Some(7) };
-        let swap = PlaceSwap { from: crate::Location { interior: Some(6), ..to }, to, door: 0x100, partner: 0x101, cell: 7, feet: [0.0; 3], heading_deg: 0.0, mode: SwapMode::Cut };
+        let swap = PlaceSwap { from: crate::Location { interior: Some(6), ..to }, to, door: 0x100, partner: 0x101, cell: 7, feet: [0.0; 3], heading_deg: 0.0, mode: SwapMode::Cut, offset: None };
         app.world_mut().resource_mut::<bevy::ecs::message::Messages<PlaceSwap>>().write(swap);
         app.update();
         let net = app.world().resource::<Net>();

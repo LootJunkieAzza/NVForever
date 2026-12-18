@@ -1,0 +1,26 @@
+[[scenario]]
+name = "seamless-location-walk-in"
+source = "#8713 (docs/design/seamless-locations.md; owner 2026-12-17: walk into Freeside through the east gate, no gate, no loading screen, no black, no cut): walking through the east gate's opening flips the player into FreesideNorthWorld with no loading screen, no black and no cut, and the gate's script still sets BeenToFreeside"
+note = "seamless-location-view's start; the face aid at 0.2 s, then a walk forward from 1 s to 6 s through the opening. The console asks VFreeformFreeside.BeenToFreeside at 7 s (the outside door's script sets it to 1). Frames at 2, 3, 4 and 5 s (flatness logged)"
+areas = ["loading", "doors", "render"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-sim/src/seam.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/aperture.rs", "engine/nvforever/src/aperture.wesl", "engine/nvforever/src/place_layers.rs", "engine/vendor/bevy_pbr/**"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_FACE = "0.2:0011641F", NVF_PLAY_TEST_MOVE = "1:1:0:walk,6:0:0", NVF_PLAY_TEST_CONSOLE = "7:GetQuestVariable VFreeformFreeside BeenToFreeside;7.3:close", NVF_PLAY_TEST_SHOTS = "2:seamless_location_walk_in_1.png,3:seamless_location_walk_in_2.png,4:seamless_location_walk_in_3.png,5:seamless_location_walk_in_4.png" }
+args = ["--play", "--pos=-9561,102788,4360", "--heading", "257", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 10
+manual = "seamless_location_walk_in_*.png: the arch coming closer, then Freeside's street around the player, no grey or black frame"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (walk-in)" },
+  { re = 'seamless: seam 0x0011641F <-> 0x00116423, offset', label = "the east gate's seam is built (walk-in)" },
+  { re = 'seamless: walked through 0x0011641F into Location \{ world: 1235277.* \(seam\)', label = "walked through the opening into FreesideNorthWorld (walk-in)" },
+  { re = 'GetQuestVariable .*>> 1', label = "the gate's script ran: BeenToFreeside 1 (walk-in)" },
+]
+order = [[
+  { re = 'seamless: walked through 0x0011641F', label = "the walk-through" },
+  { re = 'GetQuestVariable .*>> 1', label = "then BeenToFreeside 1" },
+]]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (walk-in)" },
+  { re = 'seamless: behind black', label = "a crossing behind black (walk-in)" },
+  { re = 'render: worldspace', after = 'test aid: ready after', label = "a render world switch (walk-in)" },
+  { re = 'eye adaptation: worldspace .*adapts at once', label = "eye adaptation reset at the flip (walk-in)" },
+]

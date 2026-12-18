@@ -269,7 +269,7 @@ pub fn run(
                 (None, _) => {
                     let ready = place.as_ref().is_some_and(|p| p.link.door == l.door && p.phase == Phase::Ready);
                     if ready && (c.mode == SwapMode::Cut || t >= FADE_OUT) {
-                        swaps.write(PlaceSwap { from: *location, to: l.dest, door: l.door, partner: l.partner, cell: l.cell, feet: l.arrival.0, heading_deg: l.arrival.1, mode: c.mode });
+                        swaps.write(PlaceSwap { from: *location, to: l.dest, door: l.door, partner: l.partner, cell: l.cell, feet: l.arrival.0, heading_deg: l.arrival.1, mode: c.mode, offset: None });
                         (c.swapped, c.swap_frames) = (Some(now), wait.as_deref().map_or(0, |w| w.frames));
                         if c.black() { Frame::Black(1.0) } else { Frame::Clear }
                     } else {

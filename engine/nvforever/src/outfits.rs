@@ -724,6 +724,7 @@ pub(crate) mod tests {
 
     pub(crate) fn empty_world_data() -> crate::world::WorldData {
         crate::world::WorldData {
+            persistent_cache: Default::default(),
             lo: Box::leak(Box::new(fnv_esm::LoadOrder::new(&[]).unwrap())),
             schema: Box::leak(Box::new(fnv_esm::Schema::load_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/fnv")).unwrap())),
             index: Box::leak(Box::default()), world: 0, persistent_by_grid: Default::default(),

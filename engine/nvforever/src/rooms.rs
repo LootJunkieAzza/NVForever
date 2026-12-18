@@ -853,7 +853,7 @@ mod tests {
     fn a_crossing_gives_back_what_rooms_hid_and_reads_the_new_place() {
         let mut world = World::new();
         world.insert_resource(Rooms { cell: Some(0x42), rooms: vec![room(1, [0.0; 3], [100.0; 3])], hidden_now: 2, ..default() });
-        world.insert_resource(PlaceSlots { current: Slot::B, staged: Some(Slot::A) });
+        world.insert_resource(PlaceSlots { seam: false, current: Slot::B, staged: Some(Slot::A) });
         let mut schedule = Schedule::default();
         schedule.add_systems(swapped);
         let hidden = |world: &mut World, before: Option<RenderLayers>, placed: Option<PlaceLayered>| {
@@ -867,7 +867,7 @@ mod tests {
         let plain = hidden(&mut world, None, None);
         schedule.run(&mut world);
         assert!(world.get::<RoomHidden>(twin).is_some(), "no crossing yet");
-        world.insert_resource(PlaceSlots { current: Slot::A, staged: Some(Slot::B) });
+        world.insert_resource(PlaceSlots { seam: false, current: Slot::A, staged: Some(Slot::B) });
         schedule.run(&mut world);
         assert_eq!(world.get::<RenderLayers>(twin), Some(&RenderLayers::layer(5)));
         assert_eq!(world.get::<RenderLayers>(plain), None);

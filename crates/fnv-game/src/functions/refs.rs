@@ -418,9 +418,19 @@ pub fn get_distance(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     let (c1, p1, _) = place(g, r)?;
     let (c2, p2, _) = place(g, t)?;
     let space = |c: Option<FormId>| c.map(|c| g.world.placed.world_of(c).unwrap_or(c));
-    if c1.is_none() || space(c1) != space(c2) {
+    if c1.is_none() {
         return Ok(Value::Num(f32::MAX as f64));
     }
+    // Across a seam gate (#8713) the two are measured through the opening's
+    // offset: the target's position brought into the subject's frame.
+    let p2 = match (space(c1), space(c2)) {
+        (Some(w1), Some(w2)) if w1 == w2 => p2,
+        (Some(w1), Some(w2)) => match g.seams.joined((w1, p1), (w2, p2)) {
+            Some(into) => [p2[0] + into[0], p2[1] + into[1], p2[2] + into[2]],
+            None => return Ok(Value::Num(f32::MAX as f64)),
+        },
+        _ => return Ok(Value::Num(f32::MAX as f64)),
+    };
     let d: f32 = (0..3).map(|i| (p1[i] - p2[i]).powi(2)).sum::<f32>().sqrt();
     Ok(Value::Num(d as f64))
 }

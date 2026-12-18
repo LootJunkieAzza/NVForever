@@ -114,8 +114,11 @@ bitflags::bitflags! {
         const NVF_SKIN_ALBEDO                  = 1 << 21;
         // NVForever patch (#6073), physical aerial perspective LUT: bindings 53-55 ([`NvfAerialLutBindings`]).
         const NVF_AERIAL_LUT                   = 1 << 22;
+        // NVForever aperture (seamless locations, #8713): binding 57
+        // ([`NvfApertureBindings`]). Bit 23 by the slot table (engine/vendor/README.md).
+        const NVF_APERTURE                     = 1 << 23;
         // NVForever RT effects: bindings 58-61 ([`NvfRtEffectsBindings`]). Bit 24 by the slot
-        // table (#6214); 23 is held for #5963.
+        // table (#6214).
         const NVF_RT_EFFECTS                   = 1 << 24;
     }
 }
@@ -173,6 +176,19 @@ pub struct NvfAmbientOcclusionBindings {
     pub uniform: Buffer,
     pub texture: TextureView,
     pub bent_normal: TextureView,
+}
+
+/// NVForever aperture (seamless locations, #8713, engine/vendor/README.md): what a view's
+/// mesh view bind group holds for the opening mask (nvforever `aperture.rs`), at binding 57
+/// (uniform: plane, origin, axes and slot params). A view with it gets
+/// [`MeshPipelineViewLayoutKey::NVF_APERTURE`] and those bindings, and its pipelines
+/// `MeshPipelineKey::NVF_APERTURE` with the shader def of the same name. As
+/// [`NvfAmbientOcclusionBindings`]: inserted or removed only during extraction; the
+/// buffer's contents may change in any render set before
+/// `RenderSystems::PrepareBindGroups`. Bevy inserts none; without it views are as upstream's.
+#[derive(Component, Clone)]
+pub struct NvfApertureBindings {
+    pub uniform: Buffer,
 }
 
 /// NVForever RTGI volume (2026-11-25, engine/vendor/README.md): what a view's mesh view bind
@@ -404,6 +420,10 @@ impl From<MeshPipelineKey> for MeshPipelineViewLayoutKey {
         // NVForever RT effects.
         if value.contains(MeshPipelineKey::NVF_RT_EFFECTS) {
             result |= MeshPipelineViewLayoutKey::NVF_RT_EFFECTS;
+        }
+        // NVForever aperture.
+        if value.contains(MeshPipelineKey::NVF_APERTURE) {
+            result |= MeshPipelineViewLayoutKey::NVF_APERTURE;
         }
 
         result
@@ -857,6 +877,10 @@ fn layout_entries(
     for (binding, entry) in nvf_rt_effects_layout_entries(layout_key) {
         entries = entries.extend_with_indices(((binding, entry),));
     }
+    // NVForever aperture ([`NvfApertureBindings`]).
+    if layout_key.contains(MeshPipelineViewLayoutKey::NVF_APERTURE) {
+        entries = entries.extend_with_indices(((57, uniform_buffer_sized(false, None)),));
+    }
 
     let mut binding_array_entries = DynamicBindGroupLayoutEntries::new(ShaderStages::FRAGMENT);
     if layout_key.contains(MeshPipelineViewLayoutKey::ENVIRONMENT_MAP) {
@@ -1239,6 +1263,8 @@ pub fn prepare_mesh_view_bind_groups(
             Option<&NvfAerialLutBindings>,
             // NVForever RT effects.
             Option<&NvfRtEffectsBindings>,
+            // NVForever aperture.
+            Option<&NvfApertureBindings>,
         ),
         Has<ExtractedAtmosphere>,
         (
@@ -1324,6 +1350,7 @@ pub fn prepare_mesh_view_bind_groups(
                 nvf_skin_albedo,
                 nvf_aerial_lut, // NVForever patch (#6073)
                 nvf_rt_effects,
+                nvf_aperture,
             ),
             has_atmosphere,
             (
@@ -1581,6 +1608,14 @@ pub fn prepare_mesh_view_bind_groups(
                     (60, &rt.visibility),
                     (61, &rt.depth),
                 ));
+            }
+
+            // NVForever aperture: present exactly when
+            // `check_views_need_specialization` gave the view's pipelines
+            // `MeshPipelineKey::NVF_APERTURE`.
+            if let Some(aperture) = nvf_aperture {
+                layout_key |= MeshPipelineViewLayoutKey::NVF_APERTURE;
+                entries = entries.extend_with_indices(((57, aperture.uniform.as_entire_binding()),));
             }
 
             // NVForever patch (#6073), physical aerial perspective LUT: bindings 53-55.

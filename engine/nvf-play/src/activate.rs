@@ -659,6 +659,11 @@ impl TargetPicker<'_,'_,'_>{
                 if rt.as_deref().is_some_and(|rt| rt.game.activation_refused(FormId(id)) || rt.game.culled(FormId(id)) || rt.game.player_interaction_disabled(FormId(id))) {
                     return None;
                 }
+                // A seam gate (#8713): not a target while seams are active; the
+                // player walks through the opening, no prompt, E does nothing.
+                if rt.as_deref().is_some_and(|rt| rt.game.seams.active && rt.game.seams.of_door(FormId(id)).is_some()) {
+                    return None;
+                }
                 let pile = rt.as_deref().is_some_and(|rt| rt.game.ash_pile_source(FormId(id)).is_some());
                 describe(sim, play.index, id).map(|(n, a)| match a {
                     // An ash or goo pile is searched as the body was (ash-piles.md §3).
@@ -1536,7 +1541,7 @@ pub(crate) fn activate(
     // until it is), any other behind black, as is one into a place the renderer does not
     // draw ahead (`Staged::declined`).
     let way = match (staged.as_deref().filter(|s| s.on), location.as_deref()) {
-        (Some(s), Some(here)) => crate::seamless::stage::stageable(&sim, &play, *here, t.form_id)
+        (Some(s), Some(here)) => crate::seamless::stage::stageable(&sim, &play, *here, t.form_id, script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.seams.active && rt.game.seams.of_door(FormId(t.form_id)).is_some()))
             .map(|w| w.and_then(|l| if s.declined.contains(&l.dest) { Err("the renderer does not draw its far side ahead") } else { Ok(l) })),
         _ => None,
     };

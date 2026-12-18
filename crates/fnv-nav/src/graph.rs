@@ -152,6 +152,25 @@ pub struct DoorEdge {
     pub door_at: Option<[f32; 3]>,
 }
 
+/// A door whose opening coincides with its partner's under one translation
+/// (seamless locations, #8713): walked straight through, never faced and
+/// teleported. Keyed by door reference in [`NavGraph::seams`], one entry per
+/// side, each in its own door's frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeamDoor {
+    /// The translation from this door's space into the partner's.
+    pub offset: [f32; 3],
+    /// The opening's bottom centre in this door's space.
+    pub origin: [f32; 3],
+    /// The opening plane's front normal (towards this door's arrivals side).
+    pub n: [f32; 2],
+    pub half_width: f32,
+    /// The worldspace this side stands in.
+    pub world: u32,
+    /// The opening's height.
+    pub height: f32,
+}
+
 /// How near two edges' ends are to count as the same edge, game units [engine choice].
 pub const EDGE_MATCH: f32 = 1.0;
 
@@ -196,6 +215,9 @@ pub struct NavGraph {
     /// Doors arriving at each triangle, as (triangle they leave, index into its `doors`
     /// list): the way a search walks doors backwards (#2870).
     pub doors_into: HashMap<u32, Vec<(u32, usize)>>,
+    /// Seam doors by door reference (#8713): empty unless seamless locations are
+    /// active (the game syncs it with the row; see nvforever).
+    pub seams: HashMap<u32, SeamDoor>,
     /// Forward edges whose landing triangle does not link back at them (one-way ledges,
     /// portals authored one way): (the triangle they leave, its edge). The backwards search
     /// walks these too, so a drop onto an island is still a way in (#2870).

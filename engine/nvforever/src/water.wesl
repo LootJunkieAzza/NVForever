@@ -17,6 +17,8 @@ import bevy_pbr::{
 // sun's highlight, only while the view has the plumbing.
 @if(NVF_SUN_VISIBILITY) import bevy_pbr::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT;
 @if(NVF_SUN_VISIBILITY) import nvforever::sun_visibility::nvf_sun_visibility;
+@if(NVF_APERTURE) import nvforever::aperture::nvf_aperture_discard;
+@if(NVF_APERTURE) import bevy_pbr::render::mesh_bindings::mesh;
 import nvforever::caustics::nvf_caustics_filtered;
 import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;
 // The lamps above the surface on the bed seen through it (#4829, `lamps_through_water`).
@@ -538,6 +540,7 @@ fn shoreline_foam(g: vec2<f32>, depth: f32, t: f32) -> f32 {
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let pos = in.world_position.xyz;
+@if(NVF_APERTURE) nvf_aperture_discard(pos, mesh[in.instance_index].flags);
     var hidden = false;
     @if(NVF_WATER_SEEN_BUFFER) if true {
         // The counter's writes turn off the GPU's early depth test, so water behind the

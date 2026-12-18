@@ -16,6 +16,8 @@ import package::{
 
 @if(DEFERRED_PREPASS)
 import package::render::rgb9e5;
+@if(NVF_APERTURE)
+import nvforever::aperture::nvf_aperture_discard;
 
 @if(MORPH_TARGETS)
 // The instance_index parameter must match vertex_in.instance_index. This is a work around for a wgpu dx12 bug.
@@ -176,6 +178,8 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
 @fragment
 fn fragment(in: VertexOutput) -> FragmentOutput {
     var out: FragmentOutput;
+@if(NVF_APERTURE && VERTEX_OUTPUT_INSTANCE_INDEX)
+    nvf_aperture_discard(in.world_position, mesh[in.instance_index].flags);
 
 @if(NORMAL_PREPASS)
     out.normal = vec4(in.world_normal * 0.5 + vec3(0.5), 1.0);

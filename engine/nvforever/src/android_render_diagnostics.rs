@@ -83,6 +83,7 @@ mod tests {
     use super::*;
     fn streamer() -> crate::world::Streamer {
         crate::world::Streamer {
+            world: 0,
             radius: 0,
             loaded: default(),
             fades: default(),

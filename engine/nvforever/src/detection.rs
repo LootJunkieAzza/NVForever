@@ -125,6 +125,7 @@
 
 use crate::limbs::ActorRig;
 use crate::locomotion::Dying;
+use crate::place_layers::PlaceSlots;
 use crate::ragdoll::Corpse;
 use crate::sky::SkyState;
 use crate::world::{bevy_to_game, WorldData};
@@ -666,6 +667,45 @@ fn segment_key(a: [f32; 3], b: [f32; 3]) -> ([u32; 3], [u32; 3]) {
     }
 }
 
+/// Sight lines with an end beyond a staged seam's opening (#8713): the near world's
+/// opening (the current world's game frame), the translation from there into the far
+/// world's own coordinates, the far place's collision, and the points of the far
+/// actors taking part (their drawn positions, which already sit in the near frame).
+struct SeamSight<'a> {
+    frame: fnv_world::doorway::DoorFrame,
+    offset: [f32; 3],
+    far: &'a mut PhysState,
+    far_points: std::collections::HashSet<[u32; 3]>,
+}
+
+impl SeamSight<'_> {
+    fn is_far(&self, p: [f32; 3]) -> bool {
+        self.far_points.contains(&p.map(f32::to_bits))
+    }
+
+    /// A line in one collision world, clear where either end is outside its loaded
+    /// cells (as [`sights`] does over the landscape, with no landscape to ask here).
+    fn clear_in(phys: &mut PhysState, a: [f32; 3], b: [f32; 3], counts: &mut SightCounts) -> bool {
+        !(phys.ready_at(a) && phys.ready_at(b)) || clear_sights(phys, &[(a, b)], counts)[0]
+    }
+
+    /// A line with one or both ends on the far side [design, #8713]: both far, cast in
+    /// the far world; one each, seen only through the opening, the near part cast in
+    /// the near world and the far part in the far world, split where it passes the
+    /// plane. A line meeting the plane outside the opening is blocked.
+    fn clear(&mut self, near: &mut PhysState, from: [f32; 3], to: [f32; 3], counts: &mut SightCounts) -> bool {
+        let off = self.offset;
+        let far = |p: [f32; 3]| -> [f32; 3] { std::array::from_fn(|k| p[k] + off[k]) };
+        let (from_far, to_far) = (self.is_far(from), self.is_far(to));
+        if from_far && to_far {
+            return Self::clear_in(self.far, far(from), far(to), counts);
+        }
+        let Some(at) = self.frame.crossing(from, to) else { return false };
+        let (n, f) = if from_far { (to, from) } else { (from, to) };
+        Self::clear_in(near, n, at, counts) && Self::clear_in(self.far, far(at), far(f), counts)
+    }
+}
+
 /// Whether `from` sees for detection the first point, else the second, for each
 /// (from, [first, second]) of `asks`: through the collision world where both ends are in
 /// it, else over the landscape alone (the module notes). The rays of each step are cast at
@@ -677,7 +717,7 @@ fn segment_key(a: [f32; 3], b: [f32; 3]) -> ([u32; 3], [u32; 3]) {
 /// collision world's solid shapes block a line whichever end it is cast from
 /// [hypothesis: parry's ray casts hit triangles from both sides and solid shapes from
 /// inside; checked with `NVF_PLAY_TEST_SIGHT_CHECK`].
-fn sights(phys: Option<&mut PhysState>, land: &mut LandCache, world: Option<&WorldData>, exterior: bool, asks: &[([f32; 3], [[f32; 3]; 2])], counts: &mut SightCounts) -> Vec<bool> {
+fn sights(phys: Option<&mut PhysState>, mut seam: Option<&mut SeamSight>, land: &mut LandCache, world: Option<&WorldData>, exterior: bool, asks: &[([f32; 3], [[f32; 3]; 2])], counts: &mut SightCounts) -> Vec<bool> {
     let Some(phys) = phys else { return vec![true; asks.len()] };
     let mut seen = vec![false; asks.len()];
     // The answers of the lines cast so far, by their two points.
@@ -691,6 +731,10 @@ fn sights(phys: Option<&mut PhysState>, land: &mut LandCache, world: Option<&Wor
         for i in 0..asks.len() {
             let (from, to) = (asks[i].0, asks[i].1[k]);
             if seen[i] {
+                continue;
+            }
+            if let Some(s) = seam.as_deref_mut().filter(|s| s.is_far(from) || s.is_far(to)) {
+                seen[i] = s.clear(phys, from, to, counts);
                 continue;
             }
             if phys.ready_at(from) && phys.ready_at(to) {
@@ -887,6 +931,10 @@ fn in_combat_with_someone_else(aware: Option<&fnv_game::awareness::Awareness>, t
     aware.is_some_and(|a| a.state == State::Combat && !a.targets.contains_key(&target))
 }
 
+/// A staged seam's slots, openings and far collision, for sight across the opening
+/// ([`SeamSight`], #8713).
+type SeamSightInputs<'w> = (Option<Res<'w, PlaceSlots>>, Option<Res<'w, nvf_play::seamless::seam::SeamFrames>>, Option<ResMut<'w, nvf_play::phys::StagedPhys>>);
+
 /// Measure every pair (the module notes).
 #[allow(clippy::too_many_arguments)]
 fn measure(
@@ -905,6 +953,7 @@ fn measure(
     (actors, staged): (Query<(Entity, Watched, Has<crate::coop::Puppet>)>, crate::world::StagedHold),
     (point_lights, spot_lights, camera, world, lit_puppets): Scene,
     mut gauges: Option<ResMut<nvf_play::sneak_gauges::SneakGauges>>,
+    (slots, frames, mut staged_phys): SeamSightInputs,
     mut cover: Option<ResMut<nvf_play::sound_cover::SoundCover>>,
 ) {
     let state = &mut *state;
@@ -1025,13 +1074,36 @@ fn measure(
     // The drawn bodies (dying or dead), measured from the player's camera alone for
     // GetLineOfSight ([`bodies_seen`]), at the point the camera looks for.
     let mut bodies: Vec<(u32, [f32; 3])> = Vec::new();
+    // With a seam staged (#8713) the far world's actors within the opening's reach
+    // take part too: their drawn transforms already carry the staged parent's offset,
+    // so pairs measure in one frame. Others of the staged place stay out.
+    let slots = slots.as_deref().copied().unwrap_or_default();
+    let seam_frame: Option<fnv_world::doorway::DoorFrame> = slots.seam.then(|| {
+        frames.as_deref().and_then(|fr| {
+            let loc = location.as_deref()?;
+            fr.table.iter().find_map(|s| {
+                let door = if s.world.0 == loc.world { s.door } else if s.partner_world.0 == loc.world { s.partner } else { return None };
+                fr.frames.get(&door.0).copied()
+            })
+        })
+    }).flatten();
+    // Their points, for the sight lines split at the opening ([`SeamSight`]).
+    let mut far_points = std::collections::HashSet::new();
     for (e, (rig, g, vis, dying, corpse, name), puppet) in &actors {
-        if !vis.get() || (puppet && !rt.game.is_coop_actor(FormId(rig.reference))) || crate::world::in_staged_place(&staged, e) {
+        let staged_here = crate::world::in_staged_place(&staged, e);
+        let seam_near = staged_here && seam_frame.is_some_and(|f| {
+            let local = f.local(bevy_to_game(g.translation()).to_array());
+            (local[0].powi(2) + local[1].powi(2)).sqrt() <= fnv_sim::seam::SEAM_REACH
+        });
+        if !vis.get() || (puppet && !rt.game.is_coop_actor(FormId(rig.reference))) || (staged_here && !seam_near) {
             continue;
         }
         if dying || corpse || rt.game.is_dead(FormId(rig.reference)) {
             let feet = bevy_to_game(g.translation()).to_array();
             bodies.push((rig.reference, body_point(phys.as_deref(), rig.reference, feet)));
+            if seam_near {
+                far_points.insert(bodies[bodies.len() - 1].1.map(f32::to_bits));
+            }
             continue;
         }
         let feet = bevy_to_game(g.translation()).to_array();
@@ -1058,6 +1130,10 @@ fn measure(
             swimming: phys.as_deref().and_then(|p| p.npcs.get(&rig.reference)).is_some_and(|n| n.ch.swimming),
             in_air: phys.as_deref().and_then(|p| p.npcs.get(&rig.reference)).is_some_and(|n| !n.ch.grounded && !n.ch.swimming),
         });
+        if seam_near {
+            let p = &people[people.len() - 1];
+            far_points.extend([p.eyes, p.chest()].map(|q| q.map(f32::to_bits)));
+        }
     }
     state.last.retain(|_, (_, t)| now - *t < 5.0);
     state.headings.retain(|_, (_, t)| now - *t < 5.0);
@@ -1152,6 +1228,14 @@ fn measure(
         state.stats.shots_heard += 1;
     }
     let mut phys = phys.as_deref_mut();
+    let mut seam_sight = match (seam_frame, staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut()), frames.as_deref(), location.as_deref()) {
+        (Some(frame), Some(far), Some(fr), Some(loc)) if !far_points.is_empty() => fr
+            .table
+            .iter()
+            .find_map(|s| if s.world.0 == loc.world { Some(s.offset) } else if s.partner_world.0 == loc.world { Some(s.offset.map(|x| -x)) } else { None })
+            .map(|offset| SeamSight { frame, offset, far, far_points }),
+        _ => None,
+    };
     let mut changes: Vec<BandChange> = Vec::new();
     let mut player_bands: Vec<(usize, fnv_game::detection::Detection)> = Vec::new();
     let (mut pairs, mut far_pairs, mut far_detected) = (0, 0, 0);
@@ -1290,7 +1374,7 @@ fn measure(
             }
             budget = budget.saturating_sub(cast.len());
             let asks: Vec<_> = cast.iter().map(|&(_, from, _, chest, eyes)| (from, [chest, eyes])).collect();
-            for (&(k, from, key, chest, eyes), clear) in cast.iter().zip(sights(phys.as_deref_mut(), land, world, exterior, &asks, &mut counts)) {
+            for (&(k, from, key, chest, eyes), clear) in cast.iter().zip(sights(phys.as_deref_mut(), seam_sight.as_mut(), land, world, exterior, &asks, &mut counts)) {
                 answers[k] = clear;
                 kept_now.insert(key, KeptSight { from, chest, eyes, clear, cast: true, age: 0 });
             }
@@ -1309,7 +1393,7 @@ fn measure(
         let mut camera_sight = vec![false; ordered.len()];
         look(camera_asks, &mut camera_sight);
         // The bodies the camera sees: player.GetLineOfSight on a dead actor (#3232).
-        let seen = bodies_seen(people[0].camera, half_field, &bodies, |asks| sights(phys.as_deref_mut(), land, world, exterior, asks, &mut counts));
+        let seen = bodies_seen(people[0].camera, half_field, &bodies, |asks| sights(phys.as_deref_mut(), seam_sight.as_mut(), land, world, exterior, asks, &mut counts));
         g.set_camera_sights(seen);
         for (k, &(i, j)) in ordered.iter().enumerate() {
             let (d, t) = (&people[i], &people[j]);
@@ -1392,7 +1476,7 @@ fn measure(
             }
         }
         let asks: Vec<_> = hearers.iter().map(|&(e, i, _)| (people[i].eyes, [evs[e].at, evs[e].at])).collect();
-        let heard_sight = sights(phys.take(), land, world, exterior, &asks, &mut counts);
+        let heard_sight = sights(phys.take(), seam_sight.as_mut(), land, world, exterior, &asks, &mut counts);
         events += evs.len();
         for (&(e, i, dist), clear) in hearers.iter().zip(heard_sight) {
             let (ev, d) = (evs[e], &people[i]);

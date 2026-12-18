@@ -310,6 +310,14 @@ impl Resettle {
         true
     }
 
+    /// Record `world` as drawn without arming the settling (#8713: a seam
+    /// walk-through changes worldspace with the view unmoved, so no instant
+    /// adaptation).
+    pub fn rebase(&mut self, world: u32) {
+        self.world = Some(world);
+        self.left = None;
+    }
+
     /// Whether the view adapts at once now.
     pub fn active(&self) -> bool {
         self.left.is_some()

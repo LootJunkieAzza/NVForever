@@ -954,6 +954,51 @@ impl Walker {
                     return WalkEvent::WaitingForDoor(door);
                 }
                 Steer::Door(d) => {
+                    // A seam door (#8713): walk straight through the opening, no
+                    // turn-and-teleport. Steer at the opening and past it; when
+                    // the feet pass its plane within the opening, the walker's
+                    // space flips by the seam offset, feet continuous.
+                    if let Some(s) = nav.seams.get(&d.door).copied() {
+                        if let Some(at) = d.door_at {
+                            if budget <= 1e-4 {
+                                return if moved { WalkEvent::Moved } else { WalkEvent::Idle };
+                            }
+                            let target = [at[0] - s.n[0] * 64.0, at[1] - s.n[1] * 64.0, at[2]];
+                            let start = self.feet;
+                            let dir = [target[0] - start[0], target[1] - start[1]];
+                            let dist = dir[0].hypot(dir[1]);
+                            if dist > 1e-4 {
+                                let dir = [dir[0] / dist, dir[1] / dist];
+                                let want = heading_of(dir);
+                                self.heading = turn_towards(self.heading, want, self.turn_rate * dt);
+                                let slow = turn_slowdown(heading_delta(self.heading, want).abs());
+                                let step = (budget * slow).min(dist);
+                                let mut p = [start[0] + dir[0] * step, start[1] + dir[1] * step, start[2]];
+                                match self.tri_near(nav, p) {
+                                    Some(t) => {
+                                        self.tri = t;
+                                        p[2] = nav.height_on(t, p[0], p[1]);
+                                    }
+                                    None => p[2] = start[2] + (target[2] - start[2]) * (step / dist),
+                                }
+                                self.feet = p;
+                                self.travelled += step;
+                                budget -= step / slow.max(1e-4);
+                                moved = true;
+                                let rel = [p[0] - s.origin[0], p[1] - s.origin[1]];
+                                let s_now = rel[0] * s.n[0] + rel[1] * s.n[1];
+                                let u_now = rel[0] * -s.n[1] + rel[1] * s.n[0];
+                                if s_now <= 0.0 && u_now.abs() <= s.half_width + 16.0 {
+                                    f.door_used();
+                                    self.space = f.space().unwrap_or(self.space);
+                                    self.feet = [p[0] + s.offset[0], p[1] + s.offset[1], p[2] + s.offset[2]];
+                                    self.tri = nav.locate(self.space, self.feet, 128.0).unwrap_or(d.to);
+                                    return WalkEvent::UsedDoor(d);
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     // It stops at the door and faces it (after this step's walk, on
                     // the next update) before it goes through.
                     if moved && d.door_at.is_some() {

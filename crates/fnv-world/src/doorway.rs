@@ -39,6 +39,21 @@ impl DoorFrame {
     pub fn centre(&self) -> [f32; 3] {
         [self.origin[0], self.origin[1], self.origin[2] + self.height * 0.5]
     }
+
+    /// Where the segment `a`→`b` passes through the opening: its point on the plane,
+    /// when the ends lie on either side (a point on the plane counts as behind it) and
+    /// that point falls within the opening's width and height. Seamless locations
+    /// (#8713) split sight lines and shots here [design].
+    pub fn crossing(&self, a: [f32; 3], b: [f32; 3]) -> Option<[f32; 3]> {
+        let (sa, sb) = (self.local(a)[1], self.local(b)[1]);
+        if (sa > 0.0) == (sb > 0.0) {
+            return None;
+        }
+        let t = sa / (sa - sb);
+        let p: [f32; 3] = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t);
+        let l = self.local(p);
+        (l[0].abs() <= self.half_width && l[2] >= 0.0 && l[2] <= self.height).then_some(p)
+    }
 }
 
 /// A door's frame from its placement and its model's object bounds (OBND, model space,
@@ -128,6 +143,20 @@ mod tests {
         let u = f.u();
         assert!(close(f.local([o[0] + 30.0 * u[0], o[1] + 30.0 * u[1], 40.0]), [30.0, 0.0, 28.0]));
         assert!(close(f.centre(), [100.0, -40.0, 82.0]));
+    }
+
+    #[test]
+    fn a_segment_crosses_only_through_the_opening_rectangle() {
+        // Facing +y at the origin: 90 wide, 140 high.
+        let f = DoorFrame { origin: [0.0, 0.0, 0.0], n: [0.0, 1.0], half_width: 45.0, height: 140.0 };
+        let p = f.crossing([10.0, 100.0, 50.0], [10.0, -100.0, 90.0]).expect("through the middle");
+        assert!(close(p, [10.0, 0.0, 70.0]));
+        assert!(close(f.crossing([10.0, -100.0, 90.0], [10.0, 100.0, 50.0]).unwrap(), [10.0, 0.0, 70.0]), "either way round");
+        assert_eq!(f.crossing([60.0, 100.0, 50.0], [60.0, -100.0, 50.0]), None, "beside the opening");
+        assert_eq!(f.crossing([0.0, 100.0, 200.0], [0.0, -100.0, 200.0]), None, "above it");
+        assert_eq!(f.crossing([0.0, 100.0, -10.0], [0.0, -100.0, -10.0]), None, "below it");
+        assert_eq!(f.crossing([0.0, 100.0, 50.0], [0.0, 10.0, 50.0]), None, "both in front");
+        assert_eq!(f.crossing([0.0, -100.0, 50.0], [0.0, 0.0, 50.0]), None, "on the plane counts as behind");
     }
 
     /// The camera's carry at a crossing: the point the player stood on lands where they

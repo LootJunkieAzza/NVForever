@@ -618,6 +618,7 @@ mod tests {
     fn settled_world(app: &mut App, state: nvf_play::PlayState) {
         app.world_mut().insert_resource(State::new(state));
         app.world_mut().insert_resource(crate::world::Streamer {
+            world: 0,
             radius: 0,
             loaded: default(),
             fades: default(),

@@ -325,6 +325,8 @@ pub fn init_prepass_pipeline(
                     )
                     .visibility(ShaderStages::VERTEX),
                 ),
+                // NVForever aperture (#8713): binding 57, the opening-mask uniform.
+                (57, buffer_layout(BufferBindingType::Uniform, false, Some(core::num::NonZeroU64::new(96).unwrap()))),
             ),
         ),
     );
@@ -348,6 +350,8 @@ pub fn init_prepass_pipeline(
                     )
                     .visibility(ShaderStages::VERTEX),
                 ),
+                // NVForever aperture (#8713): binding 57, the opening-mask uniform.
+                (57, buffer_layout(BufferBindingType::Uniform, false, Some(core::num::NonZeroU64::new(96).unwrap()))),
             ),
         ),
     );
@@ -882,8 +886,21 @@ type PrepassBufferKey = (BufferId, u64, Option<core::num::NonZeroU64>);
 #[doc(hidden)]
 #[derive(Default)]
 pub struct PrepassViewBindGroupCache {
-    no_motion_vectors_key: Option<(BindGroupLayoutId, [PrepassBufferKey; 3])>,
-    motion_vectors_key: Option<(BindGroupLayoutId, [PrepassBufferKey; 4])>,
+    no_motion_vectors_key: Option<(BindGroupLayoutId, [PrepassBufferKey; 4])>,
+    motion_vectors_key: Option<(BindGroupLayoutId, [PrepassBufferKey; 5])>,
+}
+
+/// NVForever aperture (#8713): the opening-mask uniform at prepass binding 57 (five
+/// `Vec4`s, 80 bytes; nvforever `aperture.wesl` declares the same).
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+pub struct NvfApertureUniform {
+    pub plane: Vec4,
+    pub origin: Vec4,
+    pub axis_u: Vec4,
+    pub axis_v: Vec4,
+    pub params: Vec4,
+    pub eye: Vec4,
 }
 
 #[inline]
@@ -902,9 +919,30 @@ pub fn prepare_prepass_view_bind_group(
     globals_buffer: Res<GlobalsBuffer>,
     previous_view_uniforms: Res<PreviousViewUniforms>,
     visibility_ranges: Res<RenderVisibilityRanges>,
+    aperture_views: Query<&crate::render::NvfApertureBindings>,
     mut prepass_view_bind_group: ResMut<PrepassViewBindGroup>,
     mut cache: Local<PrepassViewBindGroupCache>,
+    mut aperture_fallback: Local<Option<Buffer>>,
 ) {
+    // NVForever aperture (#8713): the bound view's uniform, or a zeroed stand-in
+    // (params.x = 0: no masking) when no view carries one.
+    let (aperture_buffer, aperture_binding) = match aperture_views.iter().next() {
+        Some(b) => (b.uniform.clone(), b.uniform.as_entire_binding()),
+        None => {
+            let buf = aperture_fallback.get_or_insert_with(|| {
+                let buf = render_device.create_buffer(&BufferDescriptor {
+                    label: Some("nvf_aperture_fallback"),
+                    size: 96,
+                    usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                    mapped_at_creation: true,
+                });
+                let _ = buf.slice(..).get_mapped_range_mut();
+                buf.unmap();
+                buf
+            });
+            (buf.clone(), buf.as_entire_binding())
+        }
+    };
     if let (
         Some(view_binding),
         Some(view_buf),
@@ -928,6 +966,7 @@ pub fn prepare_prepass_view_bind_group(
                     prepass_buffer_key(view_buf, &view_binding)?,
                     prepass_buffer_key(globals_buf, &globals_binding)?,
                     prepass_buffer_key(visibility_ranges_buffer, &visibility_binding)?,
+                    prepass_buffer_key(&aperture_buffer, &aperture_binding)?,
                 ],
             ))
         })();
@@ -942,6 +981,7 @@ pub fn prepare_prepass_view_bind_group(
                     (0, view_binding.clone()),
                     (1, globals_binding.clone()),
                     (14, visibility_binding.clone()),
+                    (57, aperture_binding.clone()),
                 )),
             ));
             cache.no_motion_vectors_key = no_mv_key;
@@ -961,6 +1001,7 @@ pub fn prepare_prepass_view_bind_group(
                         prepass_buffer_key(globals_buf, &globals_binding)?,
                         prepass_buffer_key(prev_view_buf, &previous_view_uniforms_binding)?,
                         prepass_buffer_key(visibility_ranges_buffer, &visibility_binding)?,
+                        prepass_buffer_key(&aperture_buffer, &aperture_binding)?,
                     ],
                 ))
             })();
@@ -976,6 +1017,7 @@ pub fn prepare_prepass_view_bind_group(
                         (1, globals_binding),
                         (2, previous_view_uniforms_binding),
                         (14, visibility_binding),
+                        (57, aperture_binding.clone()),
                     )),
                 ));
                 cache.motion_vectors_key = mv_key;

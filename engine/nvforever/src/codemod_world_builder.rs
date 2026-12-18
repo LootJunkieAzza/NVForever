@@ -419,6 +419,51 @@ pub(crate) fn sync_runtime_navmesh_regions(
     }
 }
 
+/// Sync seamless-location seam doors into `NavState::graph` (#8713): while the
+/// game's seams are active, each seam door (both sides) is a straight-through
+/// opening for the walker, and its `DoorEdge.door_at` is the opening centre so
+/// paths aim mid-opening; with the row off the map is empty and doors behave as
+/// before. Runs after `clear_phase2b_nav_graph` like
+/// [`sync_runtime_navmesh_regions`]: never writes unless `graph_mut()` succeeds,
+/// so a busy graph is retried next frame.
+pub(crate) fn sync_seam_doors(
+    nav: Option<ResMut<NavState>>,
+    script: Option<Res<nvf_play::script::ScriptState>>,
+    frames: Option<Res<nvf_play::seamless::seam::SeamFrames>>,
+) {
+    let (Some(mut nav), Some(script)) = (nav, script) else { return };
+    let Some(rt) = script.rt.as_ref() else { return };
+    let seams = &rt.game.seams;
+    let mut want: std::collections::HashMap<u32, fnv_nav::graph::SeamDoor> = std::collections::HashMap::new();
+    if seams.active {
+        if let Some(frames) = frames.as_deref() {
+            for s in seams.seams() {
+                if let (Some(fa), Some(fb)) = (frames.frames.get(&s.door.0), frames.frames.get(&s.partner.0)) {
+                    want.insert(s.door.0, fnv_nav::graph::SeamDoor { offset: s.offset, origin: fa.origin, n: fa.n, half_width: fa.half_width, world: s.world.0, height: fa.height });
+                    want.insert(s.partner.0, fnv_nav::graph::SeamDoor { offset: [-s.offset[0], -s.offset[1], -s.offset[2]], origin: fb.origin, n: fb.n, half_width: fb.half_width, world: s.partner_world.0, height: fb.height });
+                }
+            }
+        }
+    }
+    let stale_doors = nav.graph.doors.values().flatten().any(|e| match (want.get(&e.door), e.door_at) {
+        (Some(s), Some(at)) => at != s.origin,
+        (Some(_), None) => true,
+        _ => false,
+    });
+    if nav.graph.seams == want && !stale_doors {
+        return;
+    }
+    let Some(graph) = nav.graph_mut() else { return };
+    graph.seams = want;
+    for edges in graph.doors.values_mut() {
+        for e in edges.iter_mut() {
+            if let Some(s) = graph.seams.get(&e.door) {
+                e.door_at = Some(s.origin);
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sync_world_builder_visuals(
     mut commands: Commands,
@@ -1001,6 +1046,7 @@ mod tests {
 
         // `sky::indoors()` uses `sky.interior` for Zero-ESP cells while keeping vanilla interior cells true.
         let mut s_ext = crate::world::Streamer {
+            world: 0,
             radius: 0,
             loaded: default(),
             fades: default(),

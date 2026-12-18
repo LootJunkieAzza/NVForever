@@ -3631,9 +3631,16 @@ pub(crate) fn run_scripts(
                     // With seamless doors on (`crate::seamless`) a door a script activated
                     // into the place staged and ready is crossed as by hand; any other
                     // travels behind black, not behind the loading screen [design, #5771].
+                    // A seam gate's own script Activate (#8713): the walk-through
+                    // already crossed; its XTEL travel would bounce the player back.
+                    if let Some(d) = door.filter(|d| rt.game.seams.active && rt.game.seams.of_door(FormId(*d)).is_some()) {
+                        info!("seamless: door 0x{d:08X}'s script Activate left out (walked through the seam)");
+                        continue;
+                    }
                     let crossed = door.filter(|_| seamless.as_deref().is_some_and(|s| s.on)).and_then(|d| {
                         let s = seamless.as_deref_mut()?;
-                        let link = crate::seamless::stage::stageable(&sim, &play, *location, d)?.ok().filter(|l| !s.declined.contains(&l.dest))?;
+                        let seam = rt.game.seams.active && rt.game.seams.of_door(FormId(d)).is_some();
+                        let link = crate::seamless::stage::stageable(&sim, &play, *location, d, seam)?.ok().filter(|l| !s.declined.contains(&l.dest))?;
                         let physics = staged_phys.as_deref().and_then(|p| p.0.as_deref()).is_some_and(|p| p.ready_around(link.arrival.0));
                         let mode = s.cross_scripted(link, physics, real.as_ref().map_or(0.0, |r| r.elapsed_secs()))?;
                         info!("seamless: door 0x{d:08X}, activated by a script, crosses into {:?} ({mode:?}, {})", link.dest, s.why_held(d, link.dest));

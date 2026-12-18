@@ -21,6 +21,7 @@ use nvf_assets::{nif_material, NifMaterial};
 use nvf_play::{RefVisual, RenderCell};
 use nvf_play::seamless::{PlaceSwap, StageEvent, StagedRender};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::f32::consts::FRAC_PI_2;
 use std::path::{Path, PathBuf};
 
@@ -32,6 +33,9 @@ const DRAWN: [&[u8; 4]; 25] = [
     b"WEAP", b"AMMO", b"ARMO", b"ALCH", b"BOOK", b"NOTE", b"KEYM", b"PWAT", b"IMOD", b"CHIP", b"CCRD", b"CMNY", b"PROJ",
 ];
 
+/// Persistent references by the grid square they stand in.
+pub type PersistentByGrid = HashMap<(i32, i32), Vec<u32>>;
+
 #[derive(Resource)]
 pub struct WorldData {
     /// Leaked (they live for the whole run) so `nvf-play` can share them.
@@ -41,6 +45,9 @@ pub struct WorldData {
     pub world: u32,
     /// The worldspace's persistent references by the grid square they stand in.
     pub persistent_by_grid: HashMap<(i32, i32), Vec<u32>>,
+    /// Per-worldspace persistent-by-grid maps built on demand (#8713: a staged seam
+    /// streams another worldspace while this one is current).
+    pub persistent_cache: std::sync::Mutex<HashMap<u32, Arc<PersistentByGrid>>>,
     /// Regions with imposter lists (imposters.rs).
     pub imposters: &'static ImposterRegions,
     /// Regions with weather lists (sky.rs `weather_region`).
@@ -146,7 +153,7 @@ impl WorldData {
         let w = index.world_by_name(world).ok_or_else(|| format!("no worldspace {world}"))?;
         let imposters: &'static ImposterRegions = Box::leak(Box::new(ImposterRegions::build(lo, schema)));
         let weather_regions: &'static [fnv_world::sky::RegionWeather] = Box::leak(fnv_world::sky::region_weathers(lo, schema).into_boxed_slice());
-        let mut data = WorldData { lo, schema, index, world: w.form_id, persistent_by_grid: HashMap::new(), imposters, weather_regions, dropped_plugins };
+        let mut data = WorldData { lo, schema, index, world: w.form_id, persistent_by_grid: HashMap::new(), persistent_cache: Default::default(), imposters, weather_regions, dropped_plugins };
         data.set_world(w.form_id);
         Ok(data)
     }
@@ -154,18 +161,61 @@ impl WorldData {
     /// Draw worldspace `world` (FormID): index its persistent references by grid square.
     pub fn set_world(&mut self, world: u32) {
         self.world = world;
-        self.persistent_by_grid.clear();
-        let pc = self.index.worldspaces.get(&world).and_then(|w| w.persistent_cell).and_then(|c| self.index.cells.get(&c));
-        for &r in pc.map_or(&[][..], |c| &c.refs) {
-            if let Some(p) = placement(self.lo, self.schema, r) {
-                self.persistent_by_grid.entry(cell_of(p.position[0], p.position[1])).or_default().push(r);
-            }
+        self.persistent_by_grid = self.build_persistent(world);
+        if let Ok(mut cache) = self.persistent_cache.lock() {
+            cache.insert(world, Arc::new(self.persistent_by_grid.clone()));
         }
     }
 
-    pub fn grid_cell(&self, g: (i32, i32)) -> Option<&fnv_world::Cell> {
-        let w = self.index.worldspaces.get(&self.world)?;
+    /// The persistent references of worldspace `world` by grid square (the body
+    /// [`set_world`] indexes, for any worldspace, cached).
+    fn build_persistent(&self, world: u32) -> HashMap<(i32, i32), Vec<u32>> {
+        let mut by_grid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+        let pc = self.index.worldspaces.get(&world).and_then(|w| w.persistent_cell).and_then(|c| self.index.cells.get(&c));
+        for &r in pc.map_or(&[][..], |c| &c.refs) {
+            if let Some(p) = placement(self.lo, self.schema, r) {
+                by_grid.entry(cell_of(p.position[0], p.position[1])).or_default().push(r);
+            }
+        }
+        by_grid
+    }
+
+    /// The persistent references by grid square of any worldspace `world` (#8713),
+    /// built once and cached: the staged seam streams the far worldspace while
+    /// [`WorldData::world`] is the current one.
+    pub fn persistent_in(&self, world: u32) -> Arc<HashMap<(i32, i32), Vec<u32>>> {
+        if world == self.world {
+            // The current world's map, as set by `set_world`.
+            if let Ok(cache) = self.persistent_cache.lock() {
+                if let Some(m) = cache.get(&world) {
+                    return Arc::clone(m);
+                }
+            }
+            return Arc::new(self.persistent_by_grid.clone());
+        }
+        if let Ok(mut cache) = self.persistent_cache.lock() {
+            if let Some(m) = cache.get(&world) {
+                return Arc::clone(m);
+            }
+            let built = Arc::new(self.build_persistent(world));
+            cache.insert(world, Arc::clone(&built));
+            return built;
+        }
+        Arc::new(self.build_persistent(world))
+    }
+
+    pub fn grid_cell_in(&self, world: u32, g: (i32, i32)) -> Option<&fnv_world::Cell> {
+        let w = self.index.worldspaces.get(&world)?;
         self.index.cells.get(w.grid.get(&g)?)
+    }
+
+    pub fn grid_cell(&self, g: (i32, i32)) -> Option<&fnv_world::Cell> {
+        self.grid_cell_in(self.world, g)
+    }
+
+    /// [`WorldData::land_ids`] for worldspace `world` (#8713).
+    pub fn land_ids_in(&self, world: u32, g: (i32, i32)) -> fnv_world::land_surface::LandIds {
+        fnv_world::land_surface::land_ids(g, |n| self.grid_cell_in(world, n).and_then(|c| c.land))
     }
 
     /// The LAND of grid square `g` and of the eight around it
@@ -173,7 +223,7 @@ impl WorldData {
     /// side neighbours' ([`crate::terrain::NEIGHBOURS`]) and its smoothed surface reads
     /// their heights along its edges (#2149).
     pub fn land_ids(&self, g: (i32, i32)) -> fnv_world::land_surface::LandIds {
-        fnv_world::land_surface::land_ids(g, |n| self.grid_cell(n).and_then(|c| c.land))
+        self.land_ids_in(self.world, g)
     }
 
     /// The landscape surface of grid square `g` as this run draws and collides it (smoothed
@@ -301,6 +351,10 @@ pub struct Streamer {
     /// Door travels so far ([`travel`]): what drew the place left must go (the full-detail
     /// ring, full_detail.rs, clears itself when it changes).
     pub travels: u64,
+    /// The worldspace this streamer draws (#8713): the current place's, traded with
+    /// the staged streamer's at a crossing ([`Streamer::swap_place`]); 0 until set
+    /// (startup sets it from [`WorldData::world`], [`travel`] from the destination).
+    pub world: u32,
 }
 
 /// [design, #5771] The staged place's streamer (seamless doors): its place fields hold
@@ -379,6 +433,7 @@ impl Streamer {
             model_overrides: self.model_overrides.clone(),
             coop_areas: Vec::new(),
             travels: self.travels,
+            world: self.world,
         }
     }
 
@@ -399,6 +454,7 @@ impl Streamer {
         self.ahead.waiting.clear();
         other.ahead.waiting.clear();
         swap(&mut self.interior, &mut other.interior);
+        swap(&mut self.world, &mut other.world);
         swap(&mut self.buffer, &mut other.buffer);
         swap(&mut self.centre, &mut other.centre);
         swap(&mut self.waiting, &mut other.waiting);
@@ -797,6 +853,16 @@ fn stream_cells(
 /// far door's arrival (3 x 3), what a cut shows first around the player; the cells beyond
 /// stream in once it is the current place.
 const STAGED_RADIUS: i32 = 1;
+/// A staged seam's cells (#8713): the far world around its opening, 5×5, what is
+/// seen through the opening and walked into; [`STAGED_RADIUS`] stays 1 for doors.
+const SEAM_STAGED_RADIUS: i32 = 2;
+
+/// The staged-seam parent transform (#8713): the far world, drawn under the staged
+/// root at its own coordinates, shifted so its opening coincides with the current
+/// world's (`off` maps current-world positions to the far world's).
+pub fn seam_parent_transform(off: [f32; 3]) -> Transform {
+    Transform::from_translation(game_to_bevy().transform_vector(Vec3::new(-off[0], -off[1], -off[2])))
+}
 
 /// [design, #5771] Draw the staged place (seamless doors) under [`StagedRoot`]: outdoors
 /// its cells within [`STAGED_RADIUS`] of the far door's arrival, as the current place's
@@ -814,6 +880,7 @@ pub fn stream_staged(
     mut commands: Commands,
     world: Res<WorldData>,
     (streamer, mut staged, place, render): (Res<Streamer>, ResMut<StagedStreamer>, Res<nvf_play::seamless::Staged>, Res<StagedRender>),
+    slots: Res<PlaceSlots>,
     root: Query<Entity, With<StagedRoot>>,
     mut models: ModelCtx,
     mut terrain: TerrainMaterials,
@@ -843,7 +910,8 @@ pub fn stream_staged(
         None => {
             let [x, y, _] = p.link.arrival.0;
             let frame = CellFrame { start: frame_start, deadline, budgeted: true, behind_screen: false, pool_start: false, pool_travel: false };
-            stream_cells(&mut commands, &world, s, root, (cell_of(x, y), STAGED_RADIUS), frame, &time.as_generic(), &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors);
+            let radius = if slots.seam { SEAM_STAGED_RADIUS } else { STAGED_RADIUS };
+            stream_cells(&mut commands, &world, s, root, (cell_of(x, y), radius), frame, &time.as_generic(), &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors);
         }
     }
     pace.spent(frame_start.elapsed());
@@ -1408,9 +1476,10 @@ fn interior_ready(world: &WorldData, ahead: &mut ReadAhead, id: u32, hide: &[Str
 /// cells far beyond the ring, giving up what they still wait for. `near`: the loaded
 /// radius, the cells read in the near class ([`cell_priority`]).
 fn read_ahead(world: &WorldData, streamer: &mut Streamer, centre: (i32, i32), (near, ring): (i32, i32), tile: f32, models: &mut ModelCtx) {
+    let wid = streamer.world;
     let Streamer { ahead, loaded, spawning, hide, model_overrides, .. } = streamer;
     let area = AheadArea { centre, inner: 0, ring, near, give_up: true, start: true, deadline: None };
-    read_ahead_cells_with(world, ahead, area, |c| loaded.contains_key(c) || spawning.contains_key(c), hide, Some(model_overrides), loaded_models, tile, models);
+    read_ahead_cells_with(world, wid, ahead, area, |c| loaded.contains_key(c) || spawning.contains_key(c), hide, Some(model_overrides), loaded_models, tile, models);
 }
 
 /// [design, #5771] [`read_ahead`] for interior `id`, whose one cell a staged place spawns
@@ -1496,13 +1565,14 @@ fn read_ahead_order(centre: (i32, i32), inner: i32, ring: i32) -> Vec<(i32, i32)
 /// `filter` chooses them; take in the readings done and send their models to be
 /// prepared; forget cells far beyond the ring.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn read_ahead_cells(world: &WorldData, ahead: &mut ReadAhead, area: AheadArea, skip: impl Fn(&(i32, i32)) -> bool, hide: &[String], filter: ModelFilter, tile: f32, models: &mut ModelCtx) {
-    read_ahead_cells_with(world, ahead, area, skip, hide, None, filter, tile, models);
+pub(crate) fn read_ahead_cells(world: &WorldData, world_id: u32, ahead: &mut ReadAhead, area: AheadArea, skip: impl Fn(&(i32, i32)) -> bool, hide: &[String], filter: ModelFilter, tile: f32, models: &mut ModelCtx) {
+    read_ahead_cells_with(world, world_id, ahead, area, skip, hide, None, filter, tile, models);
 }
 
 #[allow(clippy::too_many_arguments)]
 fn read_ahead_cells_with(
     world: &WorldData,
+    world_id: u32,
     ahead: &mut ReadAhead,
     area: AheadArea,
     skip: impl Fn(&(i32, i32)) -> bool,
@@ -1514,11 +1584,11 @@ fn read_ahead_cells_with(
 ) {
     let AheadArea { centre, inner, ring, near, give_up, start, deadline } = area;
     let late = || deadline.is_some_and(|d| std::time::Instant::now() >= d);
-    if ahead.world != world.world && give_up {
+    if ahead.world != world_id && give_up {
         // Another worldspace: no cell read for the last one is wanted any more.
         models.cache.give_up_keyed(ahead.listed.values().flat_map(|a| &a.models), std::iter::empty::<&ReadyKey>());
     }
-    ahead.switch_world(world.world);
+    ahead.switch_world(world_id);
     let steps = |c: &(i32, i32)| (c.0 - centre.0).abs().max((c.1 - centre.1).abs());
     // A listing dropped before it began never runs (its task's drop gives it up on the read
     // pool, `nvf_assets::read_pool::spawn_at`).
@@ -1551,15 +1621,15 @@ fn read_ahead_cells_with(
             if skip(&c) || ahead.listing.contains_key(&c) || ahead.listed.contains_key(&c) || late() {
                 continue;
             }
-            let Some(cell) = world.grid_cell(c) else { continue };
+            let Some(cell) = world.grid_cell_in(world_id, c) else { continue };
             let mut refs = cell.refs.clone();
-            refs.extend(world.persistent_by_grid.get(&c).into_iter().flatten());
+            refs.extend(world.persistent_in(world_id).get(&c).into_iter().flatten());
             let land = cell.land;
-            let around = world.land_ids(c);
+            let around = world.land_ids_in(world_id, c);
             let (spec, draw) = (nvf_play::smooth_terrain::spec(), crate::terrain_lod::first_draw());
             let (lo, schema, index, hide) = (world.lo, world.schema, world.index, hide.to_vec());
             // The water type its surface is drawn with (`spawn_water`), before any remap.
-            let cell_water = cell.has_water().then(|| cell.water_type.or(world.index.worldspaces.get(&world.world).and_then(|w| w.water))).flatten();
+            let cell_water = cell.has_water().then(|| cell.water_type.or(world.index.worldspaces.get(&world_id).and_then(|w| w.water))).flatten();
             let warmer = warmer.get_or_insert_with(|| models.texture_warmer()).clone();
             let cell_overrides = shared_overrides.get_or_insert_with(|| overrides.filter(|m| !m.is_empty()).map(|m| std::sync::Arc::new(m.clone()))).clone();
             let priority = cell_priority(c, centre, near);
@@ -1610,6 +1680,7 @@ fn ahead_keys(models: Vec<(String, Vec<AltTexture>)>) -> Vec<ReadyKey> {
 /// pool move up to it, so a cell read ahead as far that the streamer now waits on does not
 /// wait behind nearer cells' work for its listing or textures [design].
 pub(crate) fn cell_ready(world: &WorldData, ahead: &mut ReadAhead, c: (i32, i32), models: &mut ModelCtx, priority: ReadPriority) -> bool {
+    let wid = ahead.world;
     match ahead.listed.get_mut(&c) {
         Some(a) => {
             if let Some((task, ticket)) = a.warm.as_mut() {
@@ -1628,7 +1699,7 @@ pub(crate) fn cell_ready(world: &WorldData, ahead: &mut ReadAhead, c: (i32, i32)
                 ticket.raise(priority);
                 false
             }
-            None => world.grid_cell(c).is_none(),
+            None => world.grid_cell_in(wid, c).is_none(),
         },
     }
 }
@@ -2476,6 +2547,7 @@ pub fn travel(
     streamer.fades.clear();
     streamer.settled = false;
     streamer.interior = t.interior;
+    streamer.world = t.world.unwrap_or(streamer.world);
     streamer.arrival = t.interior.is_none().then(|| cell_of(t.feet[0], t.feet[1]));
     let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
     sky.set_interior(t.interior.and_then(|id| {
@@ -2785,12 +2857,15 @@ fn init_staged_streamer(mut commands: Commands, streamer: Res<Streamer>) {
 pub fn apply_place_swap(
     mut commands: Commands,
     mut swaps: MessageReader<PlaceSwap>,
-    world: Res<WorldData>,
+    mut world: ResMut<WorldData>,
     (mut streamer, mut staged): (ResMut<Streamer>, ResMut<StagedStreamer>),
     mut sky: ResMut<crate::sky::SkyState>,
     mut lod: ResMut<crate::lod::LodState>,
     args: Res<crate::Args>,
     script: Option<Res<nvf_play::script::ScriptState>>,
+    mut staged_lod: Option<ResMut<crate::lod::StagedLod>>,
+    mut resettle: Option<ResMut<crate::eye_adapt::Resettle>>,
+    parents: Query<&ChildOf>,
     mut slots: ResMut<PlaceSlots>,
     current: Query<(Entity, &PlaceRoot), With<WorldRoot>>,
     staged_root: Query<(Entity, &PlaceRoot), With<StagedRoot>>,
@@ -2807,12 +2882,40 @@ pub fn apply_place_swap(
     }
     commands.entity(left).remove::<WorldRoot>().insert(StagedRoot);
     commands.entity(entered).remove::<StagedRoot>().insert(WorldRoot);
-    *slots = PlaceSlots { current: entered_place.slot, staged: Some(left_place.slot) };
+    *slots = PlaceSlots { current: entered_place.slot, staged: Some(left_place.slot), seam: slots.seam };
+    if let Some(off) = swap.offset {
+        // A seam walk-through (#8713): the image does not move. The new current
+        // root's parent back to identity, the new staged root's parent to the
+        // reverse offset; `WorldData` becomes the entered world with no sky, LOD
+        // or water rebuild (the sky follows its own climate next run), the two
+        // LOD states trade, and eye adaptation is rebased without settling.
+        if let Ok(c) = parents.get(entered) {
+            commands.entity(c.parent()).insert(Transform::IDENTITY);
+        }
+        if let Ok(c) = parents.get(left) {
+            commands.entity(c.parent()).insert(seam_parent_transform([-off[0], -off[1], -off[2]]));
+        }
+        world.set_world(swap.to.world);
+        if let Some(r) = resettle.as_deref_mut() {
+            r.rebase(swap.to.world);
+        }
+        slots.seam = true;
+        if let Some(staged_lod) = staged_lod.as_deref_mut() {
+            if let Some(far) = staged_lod.0.take() {
+                let mut cur = std::mem::replace(&mut *lod, far);
+                lod.offset = [0.0; 3];
+                cur.offset = [-off[0], -off[1], -off[2]];
+                staged_lod.0 = Some(cur);
+            }
+        }
+    }
     let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
     let interior = streamer.interior;
     sky.set_interior(interior.and_then(|id| effective_cell_lighting(&world, game, id)));
     sky.interior_grade = interior.and_then(|id| crate::sky::SkyState::cell_grade(world.lo, world.schema, id));
-    lod.set_enabled(&mut commands, interior.is_none() && !args.no_lod);
+    if swap.offset.is_none() {
+        lod.set_enabled(&mut commands, interior.is_none() && !args.no_lod);
+    }
     info!("seamless: {:?} drawn as the current place (slot {:?}), {:?} kept as the staged place (slot {:?})", swap.to, slots.current, swap.from, slots.staged);
 }
 
@@ -2839,11 +2942,17 @@ pub fn stage_events(
     mut staged: ResMut<StagedStreamer>,
     mut render: ResMut<StagedRender>,
     mut slots: ResMut<PlaceSlots>,
+    script: Option<Res<nvf_play::script::ScriptState>>,
+    lod: Option<Res<crate::lod::LodState>>,
+    mut staged_lod: Option<ResMut<crate::lod::StagedLod>>,
+    game_data: Option<Res<nvf_assets::GameData>>,
     current: Query<Entity, With<WorldRoot>>,
     staged_root: Query<Entity, With<StagedRoot>>,
+    parents: Query<&ChildOf>,
     (children, layered): (Query<&Children>, Query<(), Layered>),
 ) {
     let (Ok(current), Ok(staged_root)) = (current.single(), staged_root.single()) else { return };
+    let seam_parent = parents.get(staged_root).ok().map(|c| c.parent());
     for ev in events.read() {
         match *ev {
             StageEvent::Stage(link) if render.dest == Some(link.dest) => {
@@ -2855,11 +2964,38 @@ pub fn stage_events(
             StageEvent::Stage(link) => {
                 release_staged(&mut commands, &mut staged.0, &streamer);
                 let exterior = link.dest.interior.is_none();
-                if exterior && link.dest.world != world.world {
+                // A seam gate (#8713): the far world is drawn staged, translated by
+                // ∓offset under the staged parent and masked to the opening; any
+                // other other-world exterior is declined as before.
+                let seam_off = (exterior && link.dest.world != world.world).then(|| {
+                    script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| {
+                        let seams = &rt.game.seams;
+                        (seams.active && seams.of_door(fnv_sim::FormId(link.door)).is_some())
+                            .then(|| seams.offset(fnv_sim::FormId(world.world), fnv_sim::FormId(link.dest.world)))
+                            .flatten()
+                    })
+                }).flatten();
+                if exterior && link.dest.world != world.world && seam_off.is_none() {
                     info!("seamless: {:?} is outdoors in another worldspace than the one drawn: not drawn ahead (door 0x{:08X})", link.dest, link.door);
-                    unstage(&mut commands, staged_root, &mut slots, &mut render);
+                    unstage(&mut commands, staged_root, seam_parent, &mut slots, &mut render);
                     render.declined = Some(link.dest);
                     continue;
+                }
+                if let Some(off) = seam_off {
+                    staged.0.world = link.dest.world;
+                    if let Some(parent) = seam_parent {
+                        commands.entity(parent).insert(seam_parent_transform(off));
+                    }
+                    slots.seam = true;
+                    info!("seamless: seam staged {:?} through door 0x{:08X}", link.dest, link.door);
+                    if let (Some(staged_lod), Some(lod)) = (staged_lod.as_deref_mut(), lod.as_deref()) {
+                        let mut far = crate::lod::LodState::new_for(&world, link.dest.world, lod.settings, lod.enabled, None, staged_root);
+                        far.offset = off;
+                        if let Some(gd) = game_data.as_deref() {
+                            far = far.with_origin(crate::lod::named_grid_origin(gd, &crate::lod::lod_world_name(world.index, link.dest.world)));
+                        }
+                        staged_lod.0 = Some(far);
+                    }
                 }
                 let (slot, moved) = place_layers::stage_slots(exterior, slots.current);
                 if let Some(to) = moved {
@@ -2872,9 +3008,19 @@ pub fn stage_events(
                 *render = StagedRender { dest: Some(link.dest), ..default() };
             }
             StageEvent::Restaged(link) => *render = StagedRender { dest: Some(link.dest), settled: staged.0.settled, declined: None },
-            StageEvent::Release { .. } => {
+            StageEvent::Release { dest } => {
+                let was_seam = slots.seam;
                 release_staged(&mut commands, &mut staged.0, &streamer);
-                unstage(&mut commands, staged_root, &mut slots, &mut render);
+                if let Some(staged_lod) = staged_lod.as_deref_mut() {
+                    if let Some(s) = staged_lod.0.as_mut() {
+                        s.set_enabled(&mut commands, false);
+                    }
+                    staged_lod.0 = None;
+                }
+                unstage(&mut commands, staged_root, seam_parent, &mut slots, &mut render);
+                if was_seam {
+                    info!("seamless: seam released {dest:?}: staged place dropped");
+                }
             }
         }
     }
@@ -2883,6 +3029,7 @@ pub fn stage_events(
 /// [design, #5771] Any travel behind a loading screen drops the staged place at once (both
 /// doors stay behind): its cells despawned now, as [`travel`] despawns the current
 /// place's, the staged streamer emptied, the staged root back to A. Before [`travel`].
+#[allow(clippy::too_many_arguments)] // a Bevy system: its parameters
 pub fn release_on_travel(
     mut commands: Commands,
     mut travels: MessageReader<nvf_play::Travel>,
@@ -2891,6 +3038,8 @@ pub fn release_on_travel(
     mut render: ResMut<StagedRender>,
     mut slots: ResMut<PlaceSlots>,
     staged_root: Query<Entity, With<StagedRoot>>,
+    parents: Query<&ChildOf>,
+    mut staged_lod: Option<ResMut<crate::lod::StagedLod>>,
 ) {
     if travels.read().count() == 0 {
         return;
@@ -2900,9 +3049,16 @@ pub fn release_on_travel(
         return;
     }
     release_staged(&mut commands, &mut staged.0, &streamer);
+    if let Some(staged_lod) = staged_lod.as_deref_mut() {
+        if let Some(s) = staged_lod.0.as_mut() {
+            s.set_enabled(&mut commands, false);
+        }
+        staged_lod.0 = None;
+    }
     despawn_all_dying(&mut commands, &mut staged.0.dying);
     if let Ok(root) = staged_root.single() {
-        unstage(&mut commands, root, &mut slots, &mut render);
+    let seam_parent = parents.get(root).ok().map(|c| c.parent());
+        unstage(&mut commands, root, seam_parent, &mut slots, &mut render);
     }
 }
 
@@ -2928,9 +3084,13 @@ fn release_staged(commands: &mut Commands, staged: &mut Streamer, config: &Strea
 
 /// Nothing staged on the render side: the staged root back to slot A (both roots are A
 /// with the row off), [`PlaceSlots`] and [`StagedRender`] empty.
-fn unstage(commands: &mut Commands, staged_root: Entity, slots: &mut PlaceSlots, render: &mut StagedRender) {
+fn unstage(commands: &mut Commands, staged_root: Entity, seam_parent: Option<Entity>, slots: &mut PlaceSlots, render: &mut StagedRender) {
     commands.entity(staged_root).insert(PlaceRoot { slot: Slot::A });
+    if let Some(parent) = seam_parent {
+        commands.entity(parent).insert(Transform::IDENTITY);
+    }
     slots.staged = None;
+    slots.seam = false;
     *render = StagedRender::default();
 }
 
@@ -2996,11 +3156,12 @@ fn begin_cell(
     hidden: bool,
     streamer: &mut Streamer,
 ) -> (Entity, Vec<u32>, Vec3, Option<CellStart>) {
+    let wid = streamer.world;
     let stats = &mut streamer.stats;
     stats.cell_starts += 1;
     let (origin, cell, name) = match key {
         CellKey::Exterior(g) => {
-            (Vec3::new(g.0 as f32 * CELL_SIZE, g.1 as f32 * CELL_SIZE, 0.0), world.grid_cell(g), format!("Cell {},{}", g.0, g.1))
+            (Vec3::new(g.0 as f32 * CELL_SIZE, g.1 as f32 * CELL_SIZE, 0.0), world.grid_cell_in(wid, g), format!("Cell {},{}", g.0, g.1))
         }
         CellKey::Interior(id) => (Vec3::ZERO, world.index.cells.get(&id), format!("Interior {id:08X}")),
     };
@@ -3009,7 +3170,7 @@ fn begin_cell(
     // Hook for nvf-play: it draws the references the simulation created (dropped items)
     // in this cell as children of this entity.
     commands.entity(cell_e).insert(match key {
-        CellKey::Exterior((x, y)) => RenderCell::Exterior { world: world.world, x, y },
+        CellKey::Exterior((x, y)) => RenderCell::Exterior { world: wid, x, y },
         CellKey::Interior(id) => RenderCell::Interior(id),
     });
     let mut refs: Vec<u32> = cell.map(|c| c.refs.clone()).unwrap_or_default();
@@ -3018,23 +3179,21 @@ fn begin_cell(
         if let Some((c, land_id)) = cell.and_then(|c| Some((c, c.land?))) {
             let prep = prep.or_else(|| {
                 let _span = info_span!("world::cell_terrain_unprepared").entered();
-                prepare_terrain(world.lo, world.schema, land_id, g, tile, world.land_ids(g), nvf_play::smooth_terrain::spec(), crate::terrain_lod::first_draw())
+                prepare_terrain(world.lo, world.schema, land_id, g, tile, world.land_ids_in(wid, g), nvf_play::smooth_terrain::spec(), crate::terrain_lod::first_draw())
             });
             if let Some(prep) = prep {
                 // Grass grows on the landscape's textures (grass.rs), once the terrain is
                 // in; the water surface is the one drawn below (`spawn_water`).
-                let ws = world.index.worldspaces.get(&world.world);
+                let ws = world.index.worldspaces.get(&wid);
                 let water = c.has_water().then(|| c.water_surface(ws.and_then(|w| w.default_water_height))).flatten();
                 let spawn = crate::terrain::TerrainSpawn::begin(world, prep, &mut TerrainCtx { tm: terrain, assets: models });
                 start = Some(CellStart::Terrain { spawn: Box::new(spawn), land_id, water });
             }
         }
-        if let Some(p) = world.persistent_by_grid.get(&g) {
-            refs.extend(p);
-        }
+        refs.extend(world.persistent_in(wid).get(&g).into_iter().flatten());
     }
     if let Some(c) = cell {
-        spawn_water(commands, cell_e, world, c, models, water, stats);
+        spawn_water(commands, cell_e, world, c, wid, models, water, stats);
     }
     (cell_e, refs, origin, start)
 }
@@ -3050,6 +3209,7 @@ pub(crate) fn spawn_cell_terrain(
     cell_e: Entity,
     g: (i32, i32),
     c: &fnv_world::Cell,
+    world_id: u32,
     prep: Option<TerrainPrep>,
     tile: f32,
     models: &mut ModelCtx,
@@ -3057,7 +3217,7 @@ pub(crate) fn spawn_cell_terrain(
     draw_only: bool,
 ) -> Option<(u32, fnv_world::land::Land, fnv_world::land_surface::Surface)> {
     let land_id = c.land?;
-    let prep = prep.or_else(|| prepare_terrain(world.lo, world.schema, land_id, g, tile, world.land_ids(g), nvf_play::smooth_terrain::spec(), crate::terrain_lod::first_draw()))?;
+    let prep = prep.or_else(|| prepare_terrain(world.lo, world.schema, land_id, g, tile, world.land_ids_in(world_id, g), nvf_play::smooth_terrain::spec(), crate::terrain_lod::first_draw()))?;
     let tm = &mut TerrainCtx { tm: terrain, assets: models };
     let (land, surface) = if draw_only { crate::terrain::spawn_terrain_draw_only(commands, cell_e, world, prep, tm) } else { crate::terrain::spawn_terrain(commands, cell_e, world, prep, tm) };
     Some((land_id, land, surface))
@@ -3844,11 +4004,13 @@ pub fn draw_waiting_actors(
 /// Water surface of a cell: cells flagged "has water" get a plane at XCLW, or at the
 /// worldspace's default water height when XCLW is absent or the 3.4e38 sentinel
 /// [hypothesis, world.md §1]; the water type is CELL XCWT, else the worldspace's NAM2.
+#[allow(clippy::too_many_arguments)]
 fn spawn_water(
     commands: &mut Commands,
     cell_e: Entity,
     world: &WorldData,
     c: &fnv_world::Cell,
+    world_id: u32,
     models: &mut ModelCtx,
     water: &mut WaterCtx,
     stats: &mut StreamStats,
@@ -3857,7 +4019,7 @@ fn spawn_water(
         return;
     }
     // A worldspace missing from the index (not expected): the cell's own XCLW and XCWT.
-    let ws = world.index.worldspaces.get(&world.world);
+    let ws = world.index.worldspaces.get(&world_id);
     // The same surface the physics swims in (`Cell::water_surface`, physics.md §6.6).
     let Some(height) = c.water_surface(ws.and_then(|w| w.default_water_height)) else { return };
     let Some(wid) = c.water_type.or(ws.and_then(|w| w.water)) else { return };
@@ -4668,6 +4830,7 @@ pub(crate) mod tests {
     fn a_staged_copy_has_no_place_and_a_swap_trades_places_only() {
         let e = |n: u32| Entity::from_raw_u32(n).unwrap();
         let mut here = Streamer {
+            world: 0,
             radius: 3,
             loaded: HashMap::from([((1, 2), e(1))]),
             fades: HashMap::from([((1, 2), CellFade::new(0.5, false))]),
@@ -4769,7 +4932,7 @@ pub(crate) mod tests {
             .insert_resource(here)
             .insert_resource(StagedStreamer(there))
             .init_resource::<StagedRender>()
-            .insert_resource(PlaceSlots { current, staged });
+            .insert_resource(PlaceSlots { seam: false, current, staged });
         let world = app.world_mut();
         let roots = (world.spawn((WorldRoot, PlaceRoot { slot: current })).id(), world.spawn((StagedRoot, PlaceRoot { slot: staged.unwrap_or(Slot::A) })).id());
         (app, roots.0, roots.1)
@@ -4811,7 +4974,7 @@ pub(crate) mod tests {
         app.world_mut().write_message(StageEvent::Stage(door_link(0x10, SALOON)));
         app.update();
         assert_eq!((slot(&app, current), slot(&app, root)), (Slot::B, Slot::C));
-        assert_eq!(*app.world().resource::<PlaceSlots>(), PlaceSlots { current: Slot::B, staged: Some(Slot::C) });
+        assert_eq!(*app.world().resource::<PlaceSlots>(), PlaceSlots { seam: false, current: Slot::B, staged: Some(Slot::C) });
         let s = &app.world().resource::<StagedStreamer>().0;
         assert_eq!(s.interior, SALOON.interior);
         assert!(s.loaded.is_empty() && s.dying == [street], "the street goes");
@@ -4829,7 +4992,7 @@ pub(crate) mod tests {
         app.world_mut().write_message(StageEvent::Stage(door_link(0x10, OUTSIDE)));
         app.update();
         assert_eq!((slot(&app, current), slot(&app, root)), (Slot::B, Slot::A));
-        assert_eq!(*app.world().resource::<PlaceSlots>(), PlaceSlots { current: Slot::B, staged: Some(Slot::A) });
+        assert_eq!(*app.world().resource::<PlaceSlots>(), PlaceSlots { seam: false, current: Slot::B, staged: Some(Slot::A) });
         assert!(app.world().get::<place_layers::Retag>(shape).is_some(), "the interior's meshes take B's layers");
         assert_eq!(app.world().resource::<StagedStreamer>().0.interior, None);
         assert_eq!(report(&app), (Some(OUTSIDE), false, None));
@@ -4846,7 +5009,7 @@ pub(crate) mod tests {
         app.world_mut().write_message(StageEvent::Stage(door_link(0x10, strip)));
         app.update();
         assert_eq!(report(&app), (None, false, Some(strip)));
-        assert_eq!((slot(&app, root), *app.world().resource::<PlaceSlots>()), (Slot::A, PlaceSlots { current: Slot::B, staged: None }));
+        assert_eq!((slot(&app, root), *app.world().resource::<PlaceSlots>()), (Slot::A, PlaceSlots { seam: false, current: Slot::B, staged: None }));
         let s = &app.world().resource::<StagedStreamer>().0;
         assert!(s.loaded.is_empty() && s.interior.is_none() && s.dying == [back_room], "what was staged goes");
     }
@@ -4887,7 +5050,7 @@ pub(crate) mod tests {
         assert!(s.loaded.is_empty() && s.interior.is_none() && !s.settled && s.dying == [back_room]);
         assert_eq!(app.world().get::<Visibility>(back_room), Some(&Visibility::Hidden));
         assert_eq!((slot(&app, current), slot(&app, root)), (Slot::B, Slot::A));
-        assert_eq!(*app.world().resource::<PlaceSlots>(), PlaceSlots { current: Slot::B, staged: None });
+        assert_eq!(*app.world().resource::<PlaceSlots>(), PlaceSlots { seam: false, current: Slot::B, staged: None });
         assert_eq!(report(&app), (None, false, None));
     }
 
@@ -4908,7 +5071,7 @@ pub(crate) mod tests {
     /// The crossing out of the shack onto the street at (4200, 9060), cell (1, 2).
     fn out_of_the_shack(mode: SwapMode) -> PlaceSwap {
         let link = door_link(0x10, OUTSIDE);
-        PlaceSwap { from: Location { world: WORLD, interior: Some(SHACK) }, to: OUTSIDE, door: link.door, partner: link.partner, cell: link.cell, feet: link.arrival.0, heading_deg: link.arrival.1, mode }
+        PlaceSwap { from: Location { world: WORLD, interior: Some(SHACK) }, to: OUTSIDE, door: link.door, partner: link.partner, cell: link.cell, feet: link.arrival.0, heading_deg: link.arrival.1, mode, offset: None }
     }
 
     /// #5771: a crossing trades the roots' markers (each keeping its place's entities and
@@ -4924,7 +5087,7 @@ pub(crate) mod tests {
         assert!(w.get::<WorldRoot>(street_root).is_some() && w.get::<StagedRoot>(street_root).is_none(), "the street is the current place");
         assert!(w.get::<StagedRoot>(shack).is_some() && w.get::<WorldRoot>(shack).is_none(), "the shack is the staged place");
         assert_eq!((slot(&app, street_root), slot(&app, shack)), (Slot::A, Slot::B), "each keeps its slot");
-        assert_eq!(*w.resource::<PlaceSlots>(), PlaceSlots { current: Slot::A, staged: Some(Slot::B) });
+        assert_eq!(*w.resource::<PlaceSlots>(), PlaceSlots { seam: false, current: Slot::A, staged: Some(Slot::B) });
         let (here, there) = (w.resource::<Streamer>(), &w.resource::<StagedStreamer>().0);
         assert_eq!((here.interior, here.loaded.get(&(1, 2)), here.loaded.len()), (None, Some(&street), 1));
         assert_eq!((there.interior, there.loaded.get(&INTERIOR_KEY), there.loaded.len()), (Some(SHACK), Some(&room), 1));
@@ -4932,12 +5095,12 @@ pub(crate) mod tests {
         assert!(w.resource::<crate::lod::LodState>().enabled, "outdoors: the distant LOD on");
         assert!(w.get_entity(room).is_ok() && w.get_entity(street).is_ok(), "nothing despawned");
         // Back into the shack.
-        let back = PlaceSwap { from: OUTSIDE, to: Location { world: WORLD, interior: Some(SHACK) }, door: 0x11, partner: 0x10, cell: SHACK, feet: [0.0; 3], heading_deg: 0.0, mode: SwapMode::Cut };
+        let back = PlaceSwap { from: OUTSIDE, to: Location { world: WORLD, interior: Some(SHACK) }, door: 0x11, partner: 0x10, cell: SHACK, feet: [0.0; 3], heading_deg: 0.0, mode: SwapMode::Cut, offset: None };
         app.world_mut().write_message(back);
         app.update();
         let w = app.world();
         assert!(w.get::<WorldRoot>(shack).is_some() && w.get::<StagedRoot>(street_root).is_some());
-        assert_eq!(*w.resource::<PlaceSlots>(), PlaceSlots { current: Slot::B, staged: Some(Slot::A) });
+        assert_eq!(*w.resource::<PlaceSlots>(), PlaceSlots { seam: false, current: Slot::B, staged: Some(Slot::A) });
         assert_eq!((w.resource::<Streamer>().interior, w.resource::<StagedStreamer>().0.loaded.get(&(1, 2))), (Some(SHACK), Some(&street)));
         assert_eq!(w.resource::<Streamer>().travels, 4);
         assert!(!w.resource::<crate::lod::LodState>().enabled, "indoors: the distant LOD off");
@@ -5088,6 +5251,7 @@ mod late_mesh_tests {
 
     fn test_streamer(settled: bool) -> Streamer {
         Streamer {
+            world: 0,
             radius: 1,
             loaded: HashMap::new(),
             fades: HashMap::new(),

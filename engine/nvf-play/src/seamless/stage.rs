@@ -80,6 +80,12 @@ const REACH: f32 = STAGE_NEAR + 256.0;
 /// The opening [`marker_frame`] gives a door with no upright frame [design, #5771].
 const MARKER_HALF_WIDTH: f32 = 48.0;
 const MARKER_HEIGHT: f32 = 192.0;
+/// A seam door's far side is staged while the eye is within this of its opening centre
+/// (game units) [design, #8713].
+pub const SEAM_STAGE_REACH: f32 = 6000.0;
+/// A staged seam is released once the eye is beyond this of its opening (game units)
+/// [design, #8713].
+pub const SEAM_RELEASE_REACH: f32 = 8000.0;
 
 pub(super) fn build(app: &mut App) {
     app.add_systems(Update, travel_releases.in_set(PlaySet::Physics).before(crate::phys::PhysSystems))
@@ -172,6 +178,14 @@ fn opening(d: &PlayData, r: &PlacedRef, marker: [f32; 3]) -> DoorFrame {
     bounds.and_then(|b| door_frame(r.pos, r.rot, r.scale.unwrap_or(1.0), b, marker)).unwrap_or_else(|| marker_frame(r.pos, r.rot, marker))
 }
 
+/// A seam door's opening (#8713): its DOOR bounds and placement facing its own XTEL
+/// (where its arrivals stand in its own world); `None` without bounds or a frame.
+fn opening_seam(d: &PlayData, r: &PlacedRef) -> Option<DoorFrame> {
+    let bounds = fnv_world::placed::door_record(d.lo, d.schema, r.base.0).and_then(|rec| rec.bounds)?;
+    let front = r.teleport.map_or(r.pos, |t| t.pos);
+    door_frame(r.pos, r.rot, r.scale.unwrap_or(1.0), bounds, front)
+}
+
 /// Whether the far side of a door with link `kind`, whose partner leads back to it or not
 /// (`mutual`), leading to `dest`, can be staged from `here`; else why the door travels behind
 /// black. Only a place with an interior on one side of the door: two exteriors are never
@@ -180,9 +194,13 @@ fn opening(d: &PlayData, r: &PlacedRef, marker: [f32; 3]) -> DoorFrame {
 /// Not into the place the player is in, and outdoors only into the worldspace drawn
 /// (nvforever draws one exterior at a time; inside an interior, the one last walked in)
 /// [design, #5771].
-pub fn stage_rule(kind: LinkKind, mutual: bool, dest: Location, here: Location) -> Result<(), &'static str> {
+pub fn stage_rule(kind: LinkKind, mutual: bool, dest: Location, here: Location, seam: bool) -> Result<(), &'static str> {
     match kind {
-        LinkKind::WorldGate => Err("a worldspace gate"),
+        LinkKind::WorldGate if !seam => Err("a worldspace gate"),
+        // A seam gate (#8713): the far world is drawn staged under the staged root,
+        // translated by the seam offset and masked to the opening, so two exteriors
+        // are live together only through it [owner 2026-12-17].
+        LinkKind::WorldGate if mutual => Ok(()),
         LinkKind::SameWorld => Err("a teleport within the worldspace"),
         _ if !mutual => Err("its partner leads elsewhere"),
         _ if dest == here => Err("a teleport within the place"),
@@ -194,7 +212,7 @@ pub fn stage_rule(kind: LinkKind, mutual: bool, dest: Location, here: Location) 
 /// `door` of the place `here`: `None` when it is not a load door (no teleport, or its
 /// partner is not placed); its [`DoorLink`] when its far side can be staged ([`stage_rule`]);
 /// else why it travels behind black.
-pub fn stageable(sim: &SimState, d: &PlayData, here: Location, door: u32) -> Option<Result<DoorLink, &'static str>> {
+pub fn stageable(sim: &SimState, d: &PlayData, here: Location, door: u32, seam: bool) -> Option<Result<DoorLink, &'static str>> {
     let refs = sim.refs;
     let l = refs.door_link(FormId(door))?;
     // As `Travel::destination`: into an interior the worldspace stays the one left.
@@ -202,22 +220,23 @@ pub fn stageable(sim: &SimState, d: &PlayData, here: Location, door: u32) -> Opt
         Some(w) => Location { world: w.0, interior: None },
         None => Location { world: here.world, interior: Some(l.to_cell.0) },
     };
-    if let Err(why) = stage_rule(l.kind, l.mutual, dest, here) {
+    if let Err(why) = stage_rule(l.kind, l.mutual, dest, here, seam) {
         return Some(Err(why));
     }
     let (p, q) = (refs.get(l.door)?, refs.get(l.to_door)?);
     // This door's XTEL lands in front of the partner, the partner's in front of this door.
     let (there, back) = (p.teleport?, q.teleport?);
-    let link = DoorLink {
-        door,
-        partner: l.to_door.0,
-        kind: l.kind,
-        near: opening(d, p, back.pos),
-        far: opening(d, q, there.pos),
-        dest,
-        cell: l.to_cell.0,
-        arrival: (there.pos, heading_deg(there.rot)),
+    let (near, far, arrival) = if seam {
+        // A seam gate's openings coincide under the seam offset (#8713): each side's
+        // frame faces its own XTEL (its arrivals), never the far world's coordinates,
+        // and the arrival is the far opening's origin at ground height, not the XTEL.
+        let near = opening_seam(d, p).unwrap_or_else(|| opening(d, p, back.pos));
+        let far = opening_seam(d, q).unwrap_or_else(|| opening(d, q, there.pos));
+        (near, far, (far.origin, heading_deg(q.rot)))
+    } else {
+        (opening(d, p, back.pos), opening(d, q, there.pos), (there.pos, heading_deg(there.rot)))
     };
+    let link = DoorLink { door, partner: l.to_door.0, kind: l.kind, near, far, dest, cell: l.to_cell.0, arrival };
     Some(Ok(link))
 }
 
@@ -332,7 +351,8 @@ pub fn stage(
     time: Res<Time<Real>>,
     (settings, state, loading, d): (Res<SeamlessSettings>, Res<State<PlayState>>, Option<Res<Loading>>, Res<PlayWorld>),
     (player, location, sim, mut phys): (Option<Res<Player>>, Option<Res<Location>>, Res<SimState>, ResMut<PhysState>),
-    (staged_phys, render, arrivals, script, lobby): (Option<Res<StagedPhys>>, Res<StagedRender>, Option<Res<StagedArrivals>>, Option<Res<ScriptState>>, Option<Res<LobbyState>>),
+    (staged_phys, render, arrivals, mut script, lobby): (Option<Res<StagedPhys>>, Res<StagedRender>, Option<Res<StagedArrivals>>, Option<ResMut<ScriptState>>, Option<Res<LobbyState>>),
+    (seam_rows, seam_frames): (Res<super::seam::SeamSettings>, Res<super::seam::SeamFrames>),
     mut changed: MessageReader<RefChanged>,
     (mut staged, mut events): (ResMut<Staged>, MessageWriter<StageEvent>),
     mut st: Local<Selector>,
@@ -345,6 +365,12 @@ pub fn stage(
     let on = settings.on && !coop;
     if staged.on != on {
         staged.on = on;
+    }
+    // The seam table is active only with both rows on (`staged.on` already folds in
+    // Seamless doors and co-op): co-op keeps the classic gate [owner 2026-12-17, #8713].
+    let seam_on = seam_rows.on && on;
+    if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+        rt.game.seams.active = seam_on;
     }
     let pair = staged.place.as_ref().map(|s| (s.link.door, s.link.partner));
     match pair {
@@ -392,6 +418,32 @@ pub fn stage(
             info!("seamless: staged {:?} ready in {ms} ms", link.dest);
         }
     }
+    // Seam selection (#8713): near a seam door's opening in the current world, its far
+    // side is the staged place, and normal selection is suspended while it is staged.
+    // Released once the eye is beyond SEAM_RELEASE_REACH of the opening.
+    if seam_on && crossing.is_none() {
+        if let (Some(player), Some(here)) = (player.as_deref(), location.as_deref().copied()) {
+            let eye = player.eye();
+            let staged_seam = staged.place.as_ref().filter(|p| seam_frames.frames.contains_key(&p.link.door)).map(|p| (p.link.door, p.link.near));
+            if let Some((_, near)) = staged_seam {
+                if distance(&near, eye) > SEAM_RELEASE_REACH {
+                    staged.release("away from the seam", &mut send);
+                    st.dwell = None;
+                }
+            }
+            let cand = seam_frames.table.iter().find_map(|s| {
+                let door = if s.world.0 == here.world { s.door } else if s.partner_world.0 == here.world { s.partner } else { return None };
+                let f = seam_frames.frames.get(&door.0)?;
+                (distance(f, eye) <= SEAM_STAGE_REACH).then_some(door.0)
+            });
+            if let Some(door) = cand {
+                if let Some(Ok(link)) = stageable(&sim, &d, here, door, true) {
+                    staged.stage(link, now, "a seam", &mut send);
+                    return;
+                }
+            }
+        }
+    }
     if !on || crossing.is_some() || now < st.next {
         return;
     }
@@ -429,7 +481,8 @@ pub fn stage(
         if (pos[0] - eye[0]).powi(2) + (pos[1] - eye[1]).powi(2) + (pos[2] - eye[2]).powi(2) > REACH * REACH {
             continue;
         }
-        let Some(link) = built.entry(door).or_insert_with(|| stageable(&sim, &d, here, door).and_then(Result::ok)) else { continue };
+        let seam_door = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.seams.active && rt.game.seams.of_door(FormId(door)).is_some());
+        let Some(link) = built.entry(door).or_insert_with(|| stageable(&sim, &d, here, door, seam_door).and_then(Result::ok)) else { continue };
         if sim.present(door) && sim.present(link.partner) && !staged.declined.contains(&link.dest) && !sim.world.locked_against(FormId::PLAYER_REF, FormId(door)) {
             scored.extend(score(&link.near, eye).map(|s| (s, door)));
         }
@@ -508,14 +561,16 @@ mod tests {
         let freeside = Location { world: 0x12D94D, interior: None };
         let saloon = Location { world: 0xDA726, interior: Some(0x106185) };
         let back_room = Location { world: 0xDA726, interior: Some(0x10618D) };
-        assert_eq!(stage_rule(LinkKind::ExteriorInterior, true, saloon, mojave), Ok(()));
-        assert_eq!(stage_rule(LinkKind::InteriorExterior, true, mojave, saloon), Ok(()));
-        assert_eq!(stage_rule(LinkKind::InteriorInterior, true, back_room, saloon), Ok(()));
-        assert_eq!(stage_rule(LinkKind::WorldGate, true, freeside, mojave), Err("a worldspace gate"));
-        assert_eq!(stage_rule(LinkKind::SameWorld, true, mojave, mojave), Err("a teleport within the worldspace"));
-        assert_eq!(stage_rule(LinkKind::ExteriorInterior, false, saloon, mojave), Err("its partner leads elsewhere"));
-        assert_eq!(stage_rule(LinkKind::InteriorInterior, true, saloon, saloon), Err("a teleport within the place"));
-        assert_eq!(stage_rule(LinkKind::InteriorExterior, true, freeside, saloon), Err("outdoors in another worldspace than the one drawn"));
+        assert_eq!(stage_rule(LinkKind::ExteriorInterior, true, saloon, mojave, false), Ok(()));
+        assert_eq!(stage_rule(LinkKind::InteriorExterior, true, mojave, saloon, false), Ok(()));
+        assert_eq!(stage_rule(LinkKind::InteriorInterior, true, back_room, saloon, false), Ok(()));
+        assert_eq!(stage_rule(LinkKind::WorldGate, true, freeside, mojave, false), Err("a worldspace gate"), "row off: the gate goes behind black");
+        assert_eq!(stage_rule(LinkKind::WorldGate, true, freeside, mojave, true), Ok(()), "a seam gate (#8713): staged through the opening");
+        assert_eq!(stage_rule(LinkKind::WorldGate, false, freeside, mojave, true), Err("its partner leads elsewhere"));
+        assert_eq!(stage_rule(LinkKind::SameWorld, true, mojave, mojave, false), Err("a teleport within the worldspace"));
+        assert_eq!(stage_rule(LinkKind::ExteriorInterior, false, saloon, mojave, false), Err("its partner leads elsewhere"));
+        assert_eq!(stage_rule(LinkKind::InteriorInterior, true, saloon, saloon, false), Err("a teleport within the place"));
+        assert_eq!(stage_rule(LinkKind::InteriorExterior, true, freeside, saloon, false), Err("outdoors in another worldspace than the one drawn"));
     }
 
     /// #5771: the staged place is ready once drawn for its own destination, its residents

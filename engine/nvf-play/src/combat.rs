@@ -4209,6 +4209,51 @@ struct PhysView<'a> {
     /// What the player's grab holds (`crate::grab`): the player's own rays pass it, as
     /// they pass the player (#6943).
     held: Option<Key>,
+    /// A staged seam's opening (#8713): rays passing through it go on in the far world
+    /// ([`SeamThrough`]); `None` for every view but the shots' ([`PhysView::with_seam`]).
+    seam: Option<SeamThrough<'a>>,
+}
+
+/// How far behind a staged seam's opening (horizontally, from its origin) a point counts
+/// as in the far world [design, #8713]: the near world's ground there is the far place's
+/// walled-off footprint, where nothing of the near world stands.
+pub const SEAM_FAR_SIDE: f32 = 2000.0;
+
+/// A staged seam's opening for combat rays (#8713): the near opening (the current
+/// world's frame), the translation into the far world's own coordinates, and the far
+/// place's collision world (`crate::phys::StagedPhys`), where far actors near the
+/// opening have their hit volumes (`crate::hitvol`).
+pub(crate) struct SeamThrough<'a> {
+    pub frame: fnv_world::doorway::DoorFrame,
+    pub offset: V3,
+    pub far: std::cell::RefCell<&'a mut PhysWorld>,
+}
+
+impl<'a> SeamThrough<'a> {
+    /// The staged seam's opening, while a seam gate's far world is staged and its
+    /// collision loaded.
+    pub(crate) fn of(staged: Option<&crate::seamless::Staged>, far: Option<&'a mut crate::phys::StagedPhys>) -> Option<Self> {
+        let link = staged?.place.as_ref()?.link;
+        if link.kind != fnv_sim::refs::LinkKind::WorldGate {
+            return None;
+        }
+        let far = &mut far?.0.as_deref_mut()?.world;
+        Some(SeamThrough { frame: link.near, offset: vec::sub(link.far.centre(), link.near.centre()), far: std::cell::RefCell::new(far) })
+    }
+
+    /// Whether `p` (near frame) is on the far world's side: behind the plane, within
+    /// [`SEAM_FAR_SIDE`] of the opening.
+    fn far_side(&self, p: V3) -> bool {
+        let l = self.frame.local(p);
+        l[1] <= 0.0 && l[0].hypot(l[1]) <= SEAM_FAR_SIDE
+    }
+}
+
+impl<'a> PhysView<'a> {
+    /// This view with a staged seam's opening, for shots ([`SeamThrough`]).
+    pub(crate) fn with_seam(self, seam: Option<SeamThrough<'a>>) -> Self {
+        PhysView { seam, ..self }
+    }
 }
 
 impl PhysView<'_> {
@@ -4226,8 +4271,72 @@ fn excludes_player(ignore: &[ActorId]) -> bool {
     ignore.is_empty() || ignore.contains(&PLAYER)
 }
 
-impl CombatWorld for PhysView<'_> {
-    fn ray(&self, from: V3, to: V3, ignore: &[ActorId]) -> Option<WorldHit> {
+/// A collision hit as combat reports it; `player_hit` when the owner is the player's
+/// character and the ray may strike it.
+fn world_hit(h: fnv_phys::world::RayHit, player_hit: bool) -> WorldHit {
+    WorldHit {
+        point: h.point,
+        normal: h.normal,
+        distance: h.distance,
+        actor: match h.owner {
+            // The player's own living bodies (a code mod's physical rig) are the player.
+            Owner::Actor { form_id, .. } if form_id == FormId::PLAYER_REF.0 => Some(PLAYER),
+            Owner::Actor { form_id, .. } => Some(form_id as ActorId),
+            _ if player_hit => Some(PLAYER),
+            _ => None,
+        },
+        part: match h.owner {
+            Owner::Actor { part, .. } if part != fnv_phys::actors::WHOLE => Some(part),
+            _ => None,
+        },
+        small_transparent: matches!(h.owner, Owner::Ref { layer, .. } if layer == layers::TRANSPARENT_SMALL || layer == layers::TRANSPARENT_SMALL_ANIM),
+        material: h.material,
+        object: match h.owner {
+            Owner::Ref { form_id, .. } => Some(form_id as u64),
+            _ => None,
+        },
+    }
+}
+
+impl PhysView<'_> {
+    /// A ray in the far world of the staged seam, between two near-frame points: the
+    /// shooter's own body passed, the hit brought back into the near frame.
+    fn far_ray(&self, s: &SeamThrough, from: V3, to: V3, ignore: &[ActorId]) -> Option<WorldHit> {
+        let (a, b) = (vec::add(from, s.offset), vec::add(to, s.offset));
+        let d = vec::sub(b, a);
+        let len = vec::len(d);
+        if len < 1e-4 {
+            return None;
+        }
+        let mut f = Filter { exclude_layers: self.passes, ..Default::default() };
+        f.exclude.extend(ignore.iter().filter(|&&a| a != PLAYER).flat_map(|&a| [Key::Actor(a as u32), Key::Character(a as u32)]));
+        f.exclude.extend(self.ghosts.iter().map(|&a| Key::Actor(a as u32)));
+        let h = s.far.borrow_mut().queries_for_ray(a, d, len, &f).ray(a, d, len, &f)?;
+        let mut hit = world_hit(h, false);
+        hit.point = vec::sub(hit.point, s.offset);
+        Some(hit)
+    }
+}
+
+impl PhysView<'_> {
+    /// A shot's line (#8713): with a staged seam, it starts in the world whose side
+    /// its start is on ([`SeamThrough::far_side`]) and, meeting nothing there before the
+    /// opening, goes on through it in the other world (its distance counted from
+    /// `from`). Without one, the near world alone.
+    fn seam_ray(&self, from: V3, to: V3, ignore: &[ActorId]) -> Option<WorldHit> {
+        let Some(s) = self.seam.as_ref() else { return self.near_ray(from, to, ignore) };
+        let far_first = s.far_side(from);
+        let first = if far_first { self.far_ray(s, from, to, ignore) } else { self.near_ray(from, to, ignore) };
+        let Some(at) = s.frame.crossing(from, to) else { return first };
+        let at_t = vec::len(vec::sub(at, from));
+        if first.as_ref().is_some_and(|h| h.distance <= at_t) {
+            return first;
+        }
+        let rest = if far_first { self.near_ray(at, to, ignore) } else { self.far_ray(s, at, to, ignore) };
+        rest.map(|h| WorldHit { distance: at_t + h.distance, ..h })
+    }
+
+    fn near_ray(&self, from: V3, to: V3, ignore: &[ActorId]) -> Option<WorldHit> {
         let d = vec::sub(to, from);
         let len = vec::len(d);
         if len < 1e-4 {
@@ -4278,28 +4387,13 @@ impl CombatWorld for PhysView<'_> {
         }
         let h = physics.queries_for_ray(from, d, len, &f).ray(from, d, len, &f)?;
         let player_hit = can_hit_player && self.player == Some(h.owner.key());
-        Some(WorldHit {
-            point: h.point,
-            normal: h.normal,
-            distance: h.distance,
-            actor: match h.owner {
-                // The player's own living bodies (a code mod's physical rig) are the player.
-                Owner::Actor { form_id, .. } if form_id == FormId::PLAYER_REF.0 => Some(PLAYER),
-                Owner::Actor { form_id, .. } => Some(form_id as ActorId),
-                _ if player_hit => Some(PLAYER),
-                _ => None,
-            },
-            part: match h.owner {
-                Owner::Actor { part, .. } if part != fnv_phys::actors::WHOLE => Some(part),
-                _ => None,
-            },
-            small_transparent: matches!(h.owner, Owner::Ref { layer, .. } if layer == layers::TRANSPARENT_SMALL || layer == layers::TRANSPARENT_SMALL_ANIM),
-            material: h.material,
-            object: match h.owner {
-                Owner::Ref { form_id, .. } => Some(form_id as u64),
-                _ => None,
-            },
-        })
+        Some(world_hit(h, player_hit))
+    }
+}
+
+impl CombatWorld for PhysView<'_> {
+    fn ray(&self, from: V3, to: V3, ignore: &[ActorId]) -> Option<WorldHit> {
+        self.seam_ray(from, to, ignore)
     }
 
     fn cover_ray(&self, from: V3, to: V3) -> Option<WorldHit> {
@@ -4455,7 +4549,16 @@ fn view<'p>(phys: &'p mut PhysState, script: Option<&ScriptState>, sim: Option<&
     let player = phys.player.as_ref().map(|c| c.key());
     let npcs = phys.npcs.values().map(|b| b.ch.key()).collect();
     let held = phys.world.held_key();
-    PhysView { physics: std::cell::RefCell::new(&mut phys.world), player, npcs, actors, actor_block_radii: &phys.actor_block_radii, corpses, ghosts, passes: layers::shot_ignores(), only: std::cell::Cell::new(None), held }
+    PhysView { physics: std::cell::RefCell::new(&mut phys.world), player, npcs, actors, actor_block_radii: &phys.actor_block_radii, corpses, ghosts, passes: layers::shot_ignores(), only: std::cell::Cell::new(None), held, seam: None }
+}
+
+/// The staged place and its collision, for shots through a seam's opening
+/// ([`SeamThrough::of`], #8713); absent in tests that build without them.
+type SeamShots<'w> = (Option<Res<'w, crate::seamless::Staged>>, Option<ResMut<'w, crate::phys::StagedPhys>>);
+
+/// [`SeamThrough::of`] over [`SeamShots`].
+fn seam_through<'a>((staged, far): &'a mut SeamShots) -> Option<SeamThrough<'a>> {
+    SeamThrough::of(staged.as_deref(), far.as_deref_mut())
 }
 
 /// An actor's current value as the formulas read it (within its range: S.P.E.C.I.A.L.
@@ -4846,7 +4949,7 @@ pub(crate) fn fire(
     mut sounds: MessageWriter<PlaySound>,
     mut casings: MessageWriter<CasingFx>,
     mut loops: MessageWriter<LoopSound>,
-    (mut hud, mut vats, lens_sway, inertia, mut scaled, tweaks, location, ws, kill_cam): (Option<ResMut<HudMessage>>, Option<ResMut<crate::vats_mode::VatsMode>>, Option<Res<crate::aim_zoom::LensSway>>, Option<Res<crate::inertia::MovementInertia>>, MessageWriter<ScaledSound>, Option<Res<crate::tweaks::TweakSettings>>, Option<Res<crate::Location>>, Option<Res<crate::world_sounds::WorldSounds>>, Option<Res<crate::kill_cam::KillCam>>),
+    (mut hud, mut vats, lens_sway, inertia, mut scaled, tweaks, location, ws, kill_cam, mut seam_shots): (Option<ResMut<HudMessage>>, Option<ResMut<crate::vats_mode::VatsMode>>, Option<Res<crate::aim_zoom::LensSway>>, Option<Res<crate::inertia::MovementInertia>>, MessageWriter<ScaledSound>, Option<Res<crate::tweaks::TweakSettings>>, Option<Res<crate::Location>>, Option<Res<crate::world_sounds::WorldSounds>>, Option<Res<crate::kill_cam::KillCam>>, SeamShots),
 ) {
     let keep_chosen = tweaks.as_deref().is_some_and(|t| t.keep_chosen_ammo);
     let dt = time.delta_secs();
@@ -5314,7 +5417,7 @@ pub(crate) fn fire(
                     let aim = fnv_combat::vats::lob_dir(eye, point, speed, g).unwrap_or_else(|| fnv_combat::vats::lob_far(eye, point));
                     shot::Leaving { origin: eye, aim, aim_point: point, aim_distance: vec::len(vec::sub(point, eye)), seen: Seen::ON_PATH, covered: false }
                 } else {
-                    let world = view(&mut phys, script.as_deref(), Some(&sim));
+                    let world = view(&mut phys, script.as_deref(), Some(&sim)).with_seam(seam_through(&mut seam_shots));
                     let aim = match control.crosshair.as_ref() {
                         // VATS mode: from the eye straight at the mark (100 % accuracy).
                         _ if vats_shot.is_some() => {
@@ -7537,7 +7640,7 @@ fn actor_attacks(
     mut dm: ResMut<crate::dismember::Dismemberment>,
     mut grenade_probe: ResMut<held_grenade_probe::Probe>,
     mut launch_probe: Option<ResMut<projectile_launch_probe::Probe>>,
-    (time, kill_cam): (Res<Time>, Option<Res<crate::kill_cam::KillCam>>),
+    (time, kill_cam, mut seam_shots): (Res<Time>, Option<Res<crate::kill_cam::KillCam>>, SeamShots),
 ) {
     sync_condition_penalty(&mut c, script.as_deref());
     let c = &mut *c;
@@ -7563,7 +7666,7 @@ fn actor_attacks(
         let range = projectile.map_or(0.0, |p| p.range);
         let reach = if range > 0.0 { range } else { AIM_REACH };
         let leaving = {
-            let world = view(&mut phys, script.as_deref(), Some(&sim));
+            let world = view(&mut phys, script.as_deref(), Some(&sim)).with_seam(seam_through(&mut seam_shots));
             shot::leaving(&world, s.origin, s.aim, s.muzzle, reach, Some(own), false)
         };
         let seen_from = leaving.seen.at(leaving.origin, 0.0);
@@ -8049,7 +8152,7 @@ fn fly(
     anim: Res<WeaponAnim>,
     sfx: Option<Res<Sfx>>,
     mut effects: ShotEffects,
-    (mut dm, mut snap, kill_cam, mut p2b_hooks): (ResMut<crate::dismember::Dismemberment>, Option<ResMut<crate::bullet_snap::BulletSnap>>, Option<Res<crate::kill_cam::KillCam>>, Option<ResMut<crate::codemod_p2b::Phase2bEventQueue>>),
+    (mut dm, mut snap, kill_cam, mut p2b_hooks, mut seam_shots): (ResMut<crate::dismember::Dismemberment>, Option<ResMut<crate::bullet_snap::BulletSnap>>, Option<Res<crate::kill_cam::KillCam>>, Option<ResMut<crate::codemod_p2b::Phase2bEventQueue>>, SeamShots),
 ) {
     sync_condition_penalty(&mut c, script.as_deref());
     let dt = time.delta_secs();
@@ -8212,7 +8315,7 @@ fn fly(
     // reference, its owner), for ShowOff:OnPreProjectileExplode below.
     let mut pre_explode: Vec<(usize, FormId, FormId)> = Vec::new();
     {
-        let world = view(&mut phys, script.as_deref(), Some(&sim));
+        let world = view(&mut phys, script.as_deref(), Some(&sim)).with_seam(seam_through(&mut seam_shots));
         let hold = c.tracer_hold;
         let suppress_tracer = kill_cam.as_deref().is_some_and(crate::kill_cam::KillCam::no_tracer) && hold.is_none();
         for f in &mut c.flying {
@@ -10213,6 +10316,34 @@ mod tests {
                 assert_eq!(hits.iter().any(|h| h.0 == id as ActorId), expected);
             }
         }
+    }
+
+    /// #8713: through a staged seam's opening a shot goes on in the far world and strikes
+    /// a body there (its point brought back into the near frame, its distance from the
+    /// muzzle); beside the opening the near world alone answers; a shot from the far side
+    /// starts in the far world.
+    #[test]
+    fn a_shot_through_a_seam_opening_strikes_in_the_far_world() {
+        // The opening faces +x at the origin: 200 wide, 300 high. The far world is the
+        // near one moved by (5000, -7000, 100).
+        let frame = fnv_world::doorway::DoorFrame { origin: [0.0; 3], n: [1.0, 0.0], half_width: 100.0, height: 300.0 };
+        let offset = [5000.0, -7000.0, 100.0];
+        let mut far = PhysState::default();
+        far.world.set_actor_volume(0x77, fnv_phys::HitVolume { feet: [-400.0 + offset[0], 0.0 + offset[1], 0.0 + offset[2]], radius: 24.0, height: 120.0, dead: false });
+        let mut phys = PhysState::default();
+        let seam = SeamThrough { frame, offset, far: std::cell::RefCell::new(&mut far.world) };
+        let world = view(&mut phys, None, None).with_seam(Some(seam));
+        let h = world.ray([300.0, 0.0, 60.0], [-800.0, 0.0, 60.0], &[PLAYER]).expect("struck through the opening");
+        assert_eq!(h.actor, Some(0x77));
+        assert!((h.point[0] - -376.0).abs() < 2.0 && h.point[1].abs() < 1.0, "the near frame's point: {:?}", h.point);
+        assert!((h.distance - 676.0).abs() < 2.0, "from the muzzle: {}", h.distance);
+        // Beside the opening: the far world is not reached.
+        assert!(world.ray([300.0, 300.0, 60.0], [-800.0, 0.0, 60.0], &[PLAYER]).is_none());
+        // From the far side (behind the plane, near the opening): the far world first.
+        let h = world.ray([-100.0, 0.0, 60.0], [-800.0, 0.0, 60.0], &[]).expect("struck from the far side");
+        assert_eq!(h.actor, Some(0x77));
+        // The far actor itself passes its own shot.
+        assert!(world.ray([-100.0, 0.0, 60.0], [-800.0, 0.0, 60.0], &[0x77]).is_none());
     }
 
     #[test]

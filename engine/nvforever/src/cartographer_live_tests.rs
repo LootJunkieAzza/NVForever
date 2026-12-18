@@ -280,6 +280,7 @@ fn fixture(world_id: u32, interior: Option<u32>) -> (WorldData, PlayData, &'stat
     let forms = Box::leak(Box::new(FormStore::build(lo, schema)));
     let refs = Box::leak(Box::new(RefTable::build(lo, schema)));
     let world = WorldData {
+        persistent_cache: Default::default(),
         lo,
         schema,
         index,
@@ -396,6 +397,7 @@ fn runtime(
 
 pub(crate) fn test_streamer(interior: Option<u32>) -> Streamer {
     Streamer {
+        world: 0,
         radius: 2,
         loaded: default(),
         fades: default(),

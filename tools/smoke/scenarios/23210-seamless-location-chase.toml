@@ -1,0 +1,18 @@
+[[scenario]]
+name = "seamless-location-chase"
+source = "#8713 (docs/design/seamless-locations.md; owner 2026-12-17: walk into Freeside through the east gate, no gate, no loading screen, no black, no cut): a hostile inside Freeside chases the player out through the opening (the walker walks through the seam, no door pursuit) and keeps detecting the player in WastelandNV"
+note = "seamless-location-walk-out's start; a Powder Ganger (base 000D7F3C) is placed at the player at 0.5 s and set on the player; the player walks out from 1 s to 7 s, about 400 units past the opening"
+areas = ["ai", "doors", "detection"]
+paths = ["engine/nvf-play/src/seamless/**", "crates/fnv-nav/src/follow.rs", "crates/fnv-nav/src/graph.rs", "crates/fnv-ai/src/alert.rs", "crates/fnv-game/src/awareness.rs", "engine/nvforever/src/residents.rs", "engine/nvforever/src/detection.rs", "engine/nvforever/src/codemod_world_builder.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "0.2:00116423", NVF_PLAY_TEST_CONSOLE = "0.5:player.placeatme 000D7F3C 1;0.8:close", NVF_PLAY_TEST_MOVE = "1:1:0:walk,7:0:0" }
+args = ["--play", "--world", "FreesideNorthWorld", "--pos=9300,-7050,1040", "--heading", "130", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 16
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (chase)" },
+  { re = 'seamless: walked through 0x00116423', label = "the player walks out (chase)" },
+  { re = 'ai .*: walks through the seam at 0x00116423', label = "the hostile walks through the seam after the player (chase)" },
+]
+forbid = [
+  { re = 'door pursuit', label = "a door pursuit instead of a walk-through (chase)" },
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (chase)" },
+]

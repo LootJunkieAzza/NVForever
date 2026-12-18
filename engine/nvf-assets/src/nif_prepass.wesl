@@ -19,6 +19,8 @@ import bevy_pbr::{
 };
 @if(MAY_DISCARD) import nvf_assets::nif_surface_bindings::{nif_surface, standard_material, holes_alpha, base_color_texel};
 @if(COVERAGE_MASK) import nvf_assets::coverage::{edge_share, sample_mask};
+@if(NVF_APERTURE) import nvforever::aperture::nvf_aperture_discard;
+@if(NVF_APERTURE) import bevy_pbr::render::mesh_bindings::mesh;
 
 // Bevy's cutoff for blended shapes in a depth-only pass (its PREMULTIPLIED_ALPHA_CUTOFF).
 @if(MAY_DISCARD) const BLENDED_CUTOFF: f32 = 0.05;
@@ -66,6 +68,7 @@ fn fragment(in: VertexOutput) -> MotionOutput {
 // fragment covers: all of them, but for an alpha-tested shape's soft edge (COVERAGE_MASK).
 fn test_fragment(in: VertexOutput) -> u32 {
     var mask = 0xffffffffu;
+    @if(NVF_APERTURE && VERTEX_OUTPUT_INSTANCE_INDEX) nvf_aperture_discard(in.world_position, mesh[in.instance_index].flags);
     @if(VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
     @if(MAY_DISCARD) let standard = standard_material(in.instance_index);
     @if(MAY_DISCARD) let surface = nif_surface(in.instance_index);

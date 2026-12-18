@@ -249,8 +249,21 @@ impl Game<'_> {
     /// (observed)].
     pub fn leave_foes_behind(&mut self, actor: FormId) {
         let Some(here) = self.space_of(actor) else { return };
+        let here_pos = self.world.peek(actor).map_or([0.0; 3], |p| p.pos);
         let Some(a) = self.awareness.actors.get(&actor) else { return };
-        let mut gone: Vec<FormId> = a.targets.keys().copied().chain(a.alarms.iter().map(|al| al.owner)).filter(|&o| o != actor && self.space_of(o).is_some_and(|s| s != here)).collect();
+        // A foe joined across a seam gate (#8713) is kept: its opening coincides with ours.
+        let mut gone: Vec<FormId> = a
+            .targets
+            .keys()
+            .copied()
+            .chain(a.alarms.iter().map(|al| al.owner))
+            .filter(|&o| {
+                o != actor
+                    && self.space_of(o).is_some_and(|s| {
+                        s != here && self.seams.joined((here, here_pos), (s, self.world.peek(o).map_or([0.0; 3], |p| p.pos))).is_none()
+                    })
+            })
+            .collect();
         gone.sort_unstable();
         gone.dedup();
         if gone.is_empty() {

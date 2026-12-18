@@ -10,6 +10,7 @@ use fnv_script::vm::XVal;
 
 fn world(f: &Fixture) -> WorldData {
     WorldData {
+        persistent_cache: Default::default(),
         lo: f.lo, schema: f.schema,
         index: Box::leak(Box::new(fnv_world::WorldIndex::build(f.lo, f.schema))),
         world: 0, persistent_by_grid: HashMap::new(),
@@ -135,6 +136,7 @@ fn cold_shifted_plugin_lighting_reaches_the_same_projection() {
 
 fn test_streamer(interior: Option<u32>) -> crate::world::Streamer {
     crate::world::Streamer {
+        world: 0,
         radius: 2,
         loaded: Default::default(),
         fades: Default::default(),

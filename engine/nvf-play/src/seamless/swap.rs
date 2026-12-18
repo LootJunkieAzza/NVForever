@@ -88,7 +88,12 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
     let feet = phys.swap_place(other, SwapArrival { feet: swap.feet, heading_deg: swap.heading_deg });
     // 2. The player, and what follows the player's move.
     let heading = swap.heading_deg.to_radians();
-    let cut = PairTransform { from: player.feet, to: feet, yaw: player.heading - heading };
+    let cut = if swap.offset.is_some() {
+        // A seam walk-through (#8713): a pure translation, the view does not turn.
+        PairTransform { from: player.feet, to: feet, yaw: 0.0 }
+    } else {
+        PairTransform { from: player.feet, to: feet, yaw: player.heading - heading }
+    };
     let pitch = player.pitch;
     (player.feet, player.placed, player.heading) = (feet, Some(feet), heading);
     player.body_eye = player.body_eye.map(|e| cut.point(e));
@@ -101,6 +106,22 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
     *location = swap.to;
     // 4. The simulation's player, then the door's activation completed.
     let from = sim.world.peek(FormId::PLAYER_REF).map(|p| (p.cell, p.pos));
+    // A seam walk-through (#8713): the near door's own script runs without travel
+    // (BeenToFreeside going in, the bodyguards dismissed coming out), then the
+    // sim pose the script's XTEL put back is restored; the set below puts the
+    // player at the translated feet in the new world.
+    let seam = swap.offset.is_some();
+    if seam {
+        let before = sim.world.peek(FormId::PLAYER_REF).map(|p| (p.cell, p.pos, p.rot));
+        if let Some(s) = script.as_deref_mut() {
+            if let Err(e) = crate::script::activate_by_hand_deferred(Some(s), &mut sim, swap.door) {
+                warn!("seamless: seam door 0x{:08X}'s script: {e}", swap.door);
+            }
+        }
+        if let (Some((cell, pos, rot)), Ok(p)) = (before, sim.world.get(FormId::PLAYER_REF)) {
+            (p.cell, p.pos, p.rot) = (cell, pos, rot);
+        }
+    }
     match sim.world.get(FormId::PLAYER_REF) {
         Ok(s) => {
             (s.pos, s.cell) = (feet, Some(FormId(swap.cell)));
@@ -111,7 +132,9 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
     let completed = staged.crossing.is_some_and(|c| c.completed);
     if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
         with_world(rt, &mut sim, |rt| {
-            if !completed {
+            if seam {
+                rt.game.complete_seam_crossing(FormId(swap.door), Some(FormId(swap.cell)));
+            } else if !completed {
                 rt.game.complete_door_crossing(FormId(swap.door), Some(FormId(swap.cell)), from);
             }
             rt.crossed_into(FormId(swap.cell));
@@ -230,7 +253,7 @@ mod tests {
 
     /// The crossing through `link`'s door, as `fade::run` sends it.
     fn crossing(link: &super::super::DoorLink) -> PlaceSwap {
-        PlaceSwap { from: OUTSIDE, to: link.dest, door: link.door, partner: link.partner, cell: link.cell, feet: link.arrival.0, heading_deg: link.arrival.1, mode: super::super::SwapMode::Cut }
+        PlaceSwap { from: OUTSIDE, to: link.dest, door: link.door, partner: link.partner, cell: link.cell, feet: link.arrival.0, heading_deg: link.arrival.1, mode: super::super::SwapMode::Cut, offset: None }
     }
 
     /// #5771 (playtest should-fix 1): a conversation's speaker in another interior, outdoors

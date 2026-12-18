@@ -84,6 +84,7 @@ fn records() -> (WorldData, PlayData, &'static FormStore, &'static RefTable) {
     let forms = Box::leak(Box::new(FormStore::build(lo, schema)));
     let refs = Box::leak(Box::new(RefTable::build(lo, schema)));
     let world = WorldData {
+        persistent_cache: Default::default(),
         lo,
         schema,
         index,

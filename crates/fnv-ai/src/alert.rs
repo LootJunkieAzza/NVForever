@@ -83,6 +83,15 @@ use fnv_nav::{NavGraph, Place, Space};
 use fnv_sim::FormId;
 use serde::Serialize;
 
+/// The FormId a walker space is keyed by, for the seam table (a worldspace's
+/// or an interior cell's).
+fn space_form(space: Space) -> FormId {
+    match space {
+        Space::World(w) => FormId(w),
+        Space::Interior(c) => FormId(c),
+    }
+}
+
 /// A creature in combat turns to face its target this many times faster than the
 /// standing turn rate (240 degrees a second, its own × 1.25 on top): the engine's gunmen
 /// fire only facing their target (nvforever npc_combat, owner's playtest list 5 item
@@ -555,7 +564,10 @@ impl Ai {
         // Following the player through the load door it saw them take
         // (`fnv_game::door_pursuit`, #5580): it runs to the door, and the game moves it
         // through once it is due.
-        if let Some(door) = game.door_pursuit(actor).and_then(|d| goal::place_of_ref(game, d)).filter(|d| d.space == space) {
+        // A seam gate (#8713) is walked through like any other space, so no door
+        // pursuit there; its opening joins the two spaces.
+        let seam_door = |game: &Game, d: FormId| game.seams.active && game.seams.of_door(d).is_some();
+        if let Some(door) = game.door_pursuit(actor).filter(|&d| !seam_door(game, d)).and_then(|d| goal::place_of_ref(game, d)).filter(|d| d.space == space) {
             self.door_pursuit_step(game, nav, actor, door.pos);
             return true;
         }
@@ -582,7 +594,10 @@ impl Ai {
             // player 215 away, 19 times in 7 s, without a blow (smoke
             // `melee-chases-backing-player`)].
             let at = match goal::place_of_ref(game, target) {
-                Some(p) if sees && p.space == space => p.pos,
+                Some(p) if sees => match game.seams.joined((space_form(space), a.walker.feet), (space_form(p.space), p.pos)) {
+                    Some(into) => [p.pos[0] + into[0], p.pos[1] + into[1], p.pos[2] + into[2]],
+                    None => at,
+                },
                 _ => at,
             };
             // Unseen only briefly: it counts as seen (`BLIND_CLOSE_AFTER`).

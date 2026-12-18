@@ -323,6 +323,7 @@ mod solid_cores;
 mod night_sky;
 mod start_times;
 mod sun_visibility;
+mod aperture;
 mod weather_fx;
 #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
 mod weather_preview;
@@ -2826,6 +2827,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(physical_ibl::PhysicalIblPlugin)
     .add_plugins((tone_presets::TonePresetsPlugin, lut::PresetLutPlugin))
     .add_plugins(sun_visibility::SunVisibilityPlugin)
+    .add_plugins(aperture::AperturePlugin)
     // The ambient occlusion's shader for the lighting (imported only under its def).
     .add_plugins(ssao_lighting::SsaoLightingPlugin)
     // Subsurface scattering (the row, part 6 of #3828's split): skin, eyes, hair, outfits.
@@ -2894,6 +2896,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .insert_resource(screen_modifiers)
     .insert_resource(fly::AutoFly(args.auto_fly))
     .insert_resource(lod::LodState::new(&world, lod_settings(&args), !args.no_lod && interior.is_none(), lodgen).with_origin(lod_origin))
+    .init_resource::<lod::StagedLod>()
     // What each object block holds by cell (#3014, the distant objects read it).
     .init_resource::<lod::BlockContents>()
     .insert_resource(TerrainSettings { tile: args.terrain_tile })
@@ -2929,6 +2932,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         model_overrides: Default::default(),
         coop_areas: Vec::new(),
         travels: 0,
+        world: world.world,
     })
     .insert_resource(world)
     .init_resource::<nvf_assets::actor::ActorParts>()
@@ -3447,6 +3451,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                     (
                         nav::clear_phase2b_nav_graph,
                         codemod_world_builder::sync_runtime_navmesh_regions,
+                        codemod_world_builder::sync_seam_doors,
                     )
                         .chain()
                         .after(nvf_play::PlaySet::Scripts)
@@ -3458,6 +3463,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                     (
                         nav::clear_phase2b_nav_graph,
                         codemod_world_builder::sync_runtime_navmesh_regions,
+                        codemod_world_builder::sync_seam_doors,
                     )
                         .chain()
                         .after(nvf_play::PlaySet::Scripts),

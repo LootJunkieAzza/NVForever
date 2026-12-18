@@ -2,7 +2,7 @@ use super::*;
 use bevy::ecs::schedule::{ScheduleLabel, SystemSet};
 
 fn streamer() -> crate::world::Streamer {
-    crate::world::Streamer { radius: 0, loaded: default(), fades: default(), fade_secs: 0.0,
+    crate::world::Streamer { world: 0, radius: 0, loaded: default(), fades: default(), fade_secs: 0.0,
         settled: true, arrival: None, per_frame: 1, spawning: default(), dying: default(),
         ahead: default(), hide: default(), interior: None, light_scale: 1.0, managed: default(),
         manage_actors: false, stats: default(), buffer: default(), centre: None,

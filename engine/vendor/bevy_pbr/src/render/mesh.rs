@@ -404,6 +404,8 @@ pub fn check_views_need_specialization(
             Has<NvfRtEffectsBindings>,
             // NVForever surface buffer.
             Has<NvfSurfaceBuffer>,
+            // NVForever aperture.
+            Has<NvfApertureBindings>,
         ),
     )>,
     mut seen_views: Local<HashSet<RetainedViewEntity>>,
@@ -435,6 +437,7 @@ pub fn check_views_need_specialization(
             nvf_aerial_lut, // NVForever patch (#6073)
             nvf_rt_effects,
             nvf_surface_buffer,
+            nvf_aperture,
         ),
     ) in views.iter_mut()
     {
@@ -532,6 +535,10 @@ pub fn check_views_need_specialization(
         // what another pass draws.
         if nvf_surface_buffer {
             view_key |= MeshPipelineKey::NVF_SURFACE_BUFFER;
+        }
+        // NVForever aperture: as the two above. The shader def follows from the bit.
+        if nvf_aperture {
+            view_key |= MeshPipelineKey::NVF_APERTURE;
         }
 
         if view.invert_culling {
@@ -805,6 +812,17 @@ impl MeshUniform {
     }
 }
 
+/// NVForever (seamless locations, #8713, engine/vendor/README.md): the place slot
+/// (1=A, 2=B, 3=C) of the place this mesh is drawn in, for the aperture mask
+/// (`MeshFlags` bits 16-17). Maintained by nvforever's `place_layers::tag`;
+/// absent (or 0) means never masked (sky, UI, anything without a place).
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NvfPlaceSlot(pub u8);
+
+/// NVForever (seamless locations, #8713): this mesh is never aperture-masked
+/// (`MeshFlags` bit 18), e.g. a body halfway through the opening.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct NvfApertureExempt;
 // NOTE: These must match the bit flags in bevy_pbr/src/render/mesh_types.wesl!
 bitflags::bitflags! {
     /// Various flags and tightly-packed values on a mesh.
@@ -817,6 +835,11 @@ bitflags::bitflags! {
         ///
         /// This will be `u16::MAX` if this mesh has no LOD.
         const LOD_INDEX_MASK              = (1 << 16) - 1;
+        /// NVForever aperture (#8713): the place slot (1=A, 2=B, 3=C) this mesh is
+        /// drawn in; 0 means never masked. Matches `mesh_types.wesl`.
+        const NVF_PLACE_SLOT_MASK             = 0b11 << 16;
+        /// NVForever aperture (#8713): never masked, whatever the slot.
+        const NVF_APERTURE_EXEMPT             = 1 << 18;
         /// Whether visibility ranges use the center of the AABB to compute
         /// distance from the camera.
         ///
@@ -846,6 +869,8 @@ impl MeshFlags {
         no_frustum_culling: bool,
         not_shadow_receiver: bool,
         transmitted_receiver: bool,
+        place_slot: u8,
+        aperture_exempt: bool,
     ) -> MeshFlags {
         let mut mesh_flags = if not_shadow_receiver {
             MeshFlags::empty()
@@ -863,6 +888,10 @@ impl MeshFlags {
         }
         if transform.affine().matrix3.determinant().is_sign_positive() {
             mesh_flags |= MeshFlags::SIGN_DETERMINANT_MODEL_3X3;
+        }
+        mesh_flags |= MeshFlags::from_bits_retain(((place_slot & 0b11) as u32) << 16);
+        if aperture_exempt {
+            mesh_flags |= MeshFlags::NVF_APERTURE_EXEMPT;
         }
 
         let lod_index_bits = match lod_index {
@@ -2047,6 +2076,8 @@ pub fn extract_meshes_for_cpu_building(
             Has<NoAutomaticBatching>,
             Option<&VisibilityRange>,
             Option<&RenderLayers>,
+            Option<&NvfPlaceSlot>,
+            Has<NvfApertureExempt>,
         )>,
     >,
 ) {
@@ -2067,6 +2098,8 @@ pub fn extract_meshes_for_cpu_building(
             no_automatic_batching,
             visibility_range,
             render_layers,
+            place_slot,
+            aperture_exempt,
         )| {
             if !view_visibility.get() {
                 return;
@@ -2084,6 +2117,8 @@ pub fn extract_meshes_for_cpu_building(
                 no_frustum_culling,
                 not_shadow_receiver,
                 transmitted_receiver,
+                place_slot.map_or(0, |s| s.0),
+                aperture_exempt,
             );
 
             let mesh_material = mesh_material_ids.mesh_material(MainEntity::from(entity));
@@ -2158,6 +2193,8 @@ type GpuMeshExtractionQuery = (
     ),
     Option<Read<VisibilityRange>>,
     Option<Read<RenderLayers>>,
+    Option<Read<NvfPlaceSlot>>,
+    Has<NvfApertureExempt>,
 );
 
 /// Extracts meshes from the main world to thread-local buffers in the render
@@ -2194,6 +2231,8 @@ pub fn extract_meshes_for_gpu_building(
                 Changed<VisibilityRange>,
                 Changed<SkinnedMesh>,
                 Changed<RenderLayers>,
+                Changed<NvfPlaceSlot>,
+                Changed<NvfApertureExempt>,
             )>,
         >,
     >,
@@ -2211,6 +2250,8 @@ pub fn extract_meshes_for_gpu_building(
         mut removed_visibility_range_query,
         mut removed_skinned_mesh_query,
         mut removed_render_layers_query,
+        mut removed_place_slot_query,
+        mut removed_aperture_exempt_query,
     ): (
         Extract<RemovedComponents<PreviousGlobalTransform>>,
         Extract<RemovedComponents<Lightmap>>,
@@ -2225,6 +2266,8 @@ pub fn extract_meshes_for_gpu_building(
         Extract<RemovedComponents<VisibilityRange>>,
         Extract<RemovedComponents<SkinnedMesh>>,
         Extract<RemovedComponents<RenderLayers>>,
+        Extract<RemovedComponents<NvfPlaceSlot>>,
+        Extract<RemovedComponents<NvfApertureExempt>>,
     ),
     all_meshes_query: Extract<Query<GpuMeshExtractionQuery>>,
     mut removed_meshes_query: Extract<RemovedComponents<Mesh3d>>,
@@ -2265,7 +2308,9 @@ pub fn extract_meshes_for_gpu_building(
             .chain(removed_no_cpu_culling_query.read())
             .chain(removed_visibility_range_query.read())
             .chain(removed_skinned_mesh_query.read())
-            .chain(removed_render_layers_query.read()),
+            .chain(removed_render_layers_query.read())
+            .chain(removed_place_slot_query.read())
+            .chain(removed_aperture_exempt_query.read()),
     );
 
     // We have to skip the meshes in the potential reextraction set if we
@@ -2375,6 +2420,8 @@ fn extract_mesh_for_gpu_building(
         ),
         visibility_range,
         render_layers,
+        place_slot,
+        aperture_exempt,
     ): <GpuMeshExtractionQuery as QueryData>::Item<'_, '_>,
     render_visibility_ranges: &RenderVisibilityRanges,
     render_mesh_instances: &RenderMeshInstancesGpu,
@@ -2401,6 +2448,8 @@ fn extract_mesh_for_gpu_building(
         no_frustum_culling,
         not_shadow_receiver,
         transmitted_receiver,
+        place_slot.map_or(0, |s| s.0),
+        aperture_exempt,
     );
 
     // Calculate shared mesh data.
@@ -3378,7 +3427,10 @@ bitflags::bitflags! {
         // count: the buffer's colour targets after the main one and the def `NVF_SURFACE_BUFFER`
         // ([`nvf_surface_buffer_fragment`]). One bit for every target the buffer has.
         const NVF_SURFACE_BUFFER                = 1 << 35;
-        const LAST_FLAG                         = Self::NVF_SURFACE_BUFFER.bits();
+        // NVForever aperture (engine/vendor/README.md, #8713): the view has
+        // `NvfApertureBindings` (binding 57).
+        const NVF_APERTURE                    = 1 << 36;
+        const LAST_FLAG                         = Self::NVF_APERTURE.bits();
 
         const ALL_PREPASS_BITS                  = Self::DEPTH_PREPASS.bits()
                                                 | Self::NORMAL_PREPASS.bits()
@@ -4005,6 +4057,11 @@ impl SpecializedMeshPipeline for MeshPipeline {
         // NVForever patch (#6073), physical aerial perspective LUT: bindings 53-55 are in the layout.
         if key.contains(MeshPipelineKey::NVF_AERIAL_LUT) {
             shader_defs.push("NVF_AERIAL_LUT".into());
+        }
+
+        // NVForever aperture (engine/vendor/README.md, #8713): binding 57 is in the layout.
+        if key.contains(MeshPipelineKey::NVF_APERTURE) {
+            shader_defs.push("NVF_APERTURE".into());
         }
 
         if self.binding_arrays_are_usable {

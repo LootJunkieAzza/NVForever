@@ -7210,6 +7210,7 @@ mod fight_dialogue_tests {
             });
             let mut sim = SimState { forms, refs, world: fnv_sim::World::new(forms, refs, Default::default()) };
             let world = crate::world::WorldData {
+                persistent_cache: Default::default(),
                 lo: Box::leak(Box::new(fnv_esm::LoadOrder::new(&[]).unwrap())),
                 schema: Box::leak(Box::default()),
                 index: Box::leak(Box::default()),

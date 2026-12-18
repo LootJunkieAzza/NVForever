@@ -1117,6 +1117,7 @@ mod tests {
         assert_eq!(decoded.deep, [20, 170, 210]);
         assert_eq!(decoded.under_fog, [7.0, 321.0, 0.0]);
         let world = WorldData {
+            persistent_cache: Default::default(),
             lo: &LOAD_ORDER,
             schema: &SCHEMA,
             index: &INDEX,
@@ -1131,6 +1132,7 @@ mod tests {
         // 0..=3, so (-1, 0), (0, 0) and (1, 0), not (4, 0).
         lod.choose_for_test(vec![(4, -4, 0), (4, 0, 0)]);
         let streamer = Streamer {
+            world: 0,
             radius: 1,
             loaded: HashMap::new(),
             fades: HashMap::new(),
@@ -1650,6 +1652,7 @@ mod tests {
     #[test]
     fn loaded_no_lod_water_cells_are_reflected_in() {
         let world = WorldData {
+            persistent_cache: Default::default(),
             lo: &LOAD_ORDER,
             schema: &SCHEMA,
             index: &NO_LOD_INDEX,

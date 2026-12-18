@@ -3352,6 +3352,37 @@ fn start_combat_from_another_space_does_nothing() {
     assert_eq!(g.combat_target_of(ganger), Some(player));
 }
 
+#[test]
+fn start_combat_across_a_joined_seam_reaches_within_its_reach_only() {
+    // #8713: two spaces joined by a seam gate are one place near its opening: an order
+    // across it starts the fight; beyond the seam's reach, or with seams off, it does not.
+    const START_COMBAT: u16 = 0x1016;
+    let f = fixture();
+    let mut g = game(&f);
+    let (ganger, player) = (FormId(GANGER_A_REF), FormId::PLAYER_REF);
+    let other = FormId(0x00BA_DCE1);
+    let here = g.world.placed.world_of(FormId(CELL)).unwrap_or(FormId(CELL));
+    let offset = [20000.0, -5000.0, 100.0];
+    g.seams.push(fnv_sim::seam::Seam { door: FormId(0x0A01), partner: FormId(0x0A02), world: here, partner_world: other, offset, door_pos: [0.0; 3], partner_pos: offset });
+    let p = g.world.get(player).unwrap();
+    (p.cell, p.pos) = (Some(FormId(CELL)), [200.0, 0.0, 0.0]);
+    let s = g.world.get(ganger).unwrap();
+    (s.cell, s.pos) = (Some(other), [offset[0] - 300.0, offset[1], offset[2]]);
+    // Seams inactive: another space.
+    call(&mut g, START_COMBAT, GANGER_A_REF, &[form(PLAYER)]);
+    assert_eq!(g.awareness.state(ganger), State::Normal, "seams off");
+    // Beyond the seam's reach of its own opening: another space.
+    g.seams.active = true;
+    g.world.get(ganger).unwrap().pos = [offset[0] - fnv_sim::seam::SEAM_REACH - 100.0, offset[1], offset[2]];
+    call(&mut g, START_COMBAT, GANGER_A_REF, &[form(PLAYER)]);
+    assert_eq!(g.awareness.state(ganger), State::Normal, "beyond the reach");
+    // Near the opening on the far side: joined, the fight starts.
+    g.world.get(ganger).unwrap().pos = [offset[0] - 300.0, offset[1], offset[2]];
+    call(&mut g, START_COMBAT, GANGER_A_REF, &[form(PLAYER)]);
+    assert_eq!(g.awareness.state(ganger), State::Combat, "joined across the seam");
+    assert_eq!(g.combat_target_of(ganger), Some(player));
+}
+
 mod silver_rush_tests;
 
 #[test]

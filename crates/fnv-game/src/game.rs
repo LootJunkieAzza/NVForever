@@ -2077,6 +2077,10 @@ pub(crate) struct PlacedScripted<'a> {
 
 pub struct Game<'a> {
     pub data: &'a GameData,
+    /// Seamless-location worldspace gates joined by one translation (#8713,
+    /// docs/design/seamless-locations.md): built by nvf-play, read here only.
+    /// Not saved: a save holds the player's real cell and position.
+    pub seams: fnv_sim::seam::Seams,
     pub(crate) code_mod_events: Option<crate::code_mod::State>,
     pub(crate) codemod_companion_deaths: BTreeSet<FormId>,
     pub(crate) code_mod_runtime: Option<std::sync::Arc<dyn functions::codemod::Runtime>>,
@@ -4073,6 +4077,7 @@ impl<'a> Game<'a> {
         crate::nvse_pp_devkit::load_devkit_from_data(data, &mut pp);
         let mut game = Game {
             data,
+            seams: Default::default(),
             code_mod_events: None,
             codemod_companion_deaths: BTreeSet::new(),
             code_mod_runtime: None,
@@ -9825,7 +9830,11 @@ impl<'a> Game<'a> {
                 if enter_cell {
                     self.player_entered(cell);
                 }
-                self.bring_through_door(Some(target), from);
+                // A seam gate (#8713): followers and companions walk through the
+                // opening themselves [owner 2026-12-17]; nobody is brought along.
+                if !(self.seams.active && self.seams.of_door(target).is_some()) {
+                    self.bring_through_door(Some(target), from);
+                }
             }
             Outcome::Teleported { cell, pos, .. } => self.note_relocated(actor, cell, pos),
             // A placed mine disarmed by the player gives its XP (`crate::experience`).
@@ -9860,6 +9869,16 @@ impl<'a> Game<'a> {
         // behind it, and its fighters stay there (smoke `seamless-door-chase`;
         // docs/spec-notes/combat-door-pursuit.md §3) [design, #5580].
         self.bring_through_door(None, from)
+    }
+
+    /// The player walked through the seam gate `door` into `cell` (#8713,
+    /// docs/design/seamless-locations.md): the door's arrival and the cell entered,
+    /// as [`Game::complete_door_crossing`] but deliberately without
+    /// `bring_through_door`: followers walk through the opening themselves
+    /// [owner 2026-12-17], and no door pursuers are noted.
+    pub fn complete_seam_crossing(&mut self, door: FormId, cell: Option<FormId>) {
+        self.arrived_through(door, cell);
+        self.player_entered(cell);
     }
 
     /// [`Game::bring_teammates`] after the player went through a door, logged: how many

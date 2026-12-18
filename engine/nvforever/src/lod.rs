@@ -92,6 +92,7 @@
 use crate::fade;
 use crate::lodgen::{self, Baker, GenJob};
 use crate::world::{bevy_to_game, WorldData, WorldRoot};
+use crate::place_layers::PlaceSlots;
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::VisibilityRange;
 use bevy::image::{CompressedImageFormats, ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
@@ -320,6 +321,11 @@ pub struct LodState {
     pub settings: LodSettings,
     pub enabled: bool,
     world_name: String,
+    /// The root its entities are spawned under (the current or staged world root).
+    pub root: Entity,
+    /// Game-space translation from the current world's frame into this state's
+    /// (the seam offset for a far state, zero for the current place) (#8713).
+    pub offset: [f32; 3],
     /// The south-west cell of the world's LOD grid ([`grid_origin`]).
     origin: Grid,
     /// The camera's cell the drawn chunks were chosen for.
@@ -363,6 +369,11 @@ pub struct LodState {
     warned: HashSet<Chunk>,
     unguarded: HashSet<Chunk>,
 }
+
+/// The staged seam's far-world LOD state (#8713), built by `world::stage_events`
+/// when a seam stages and dropped on release; `None` otherwise.
+#[derive(Resource, Default)]
+pub struct StagedLod(pub Option<LodState>);
 
 /// Object-block work over a run, for the exit log (stress runs and smoke read it).
 #[derive(Default, Clone, Copy, Debug)]
@@ -603,12 +614,20 @@ struct GenChunk {
 
 impl LodState {
     pub fn new(world: &WorldData, settings: LodSettings, enabled: bool, gen: Option<GenState>) -> LodState {
+        Self::new_for(world, world.world, settings, enabled, gen, Entity::PLACEHOLDER)
+    }
+
+    /// [`LodState::new`] for worldspace `ws`, spawned under `root` (#8713): the
+    /// staged seam's far world, whose LOD files are its own.
+    pub fn new_for(world: &WorldData, ws: u32, settings: LodSettings, enabled: bool, gen: Option<GenState>, root: Entity) -> LodState {
         // A child with Use LOD Data shows its parent's files (`WorldIndex::lod_world`, #2345).
-        let name = world.index.worldspaces[&world.index.lod_world(world.world)].edid.clone().unwrap_or_default().to_ascii_lowercase();
+        let name = world.index.worldspaces[&world.index.lod_world(ws)].edid.clone().unwrap_or_default().to_ascii_lowercase();
         LodState {
             settings,
             enabled,
             world_name: name,
+            root,
+            offset: [0.0; 3],
             origin: (0, 0),
             centre: None,
             chosen: Vec::new(),
@@ -960,14 +979,59 @@ pub fn update_lod(
     mut models: ModelCtx,
     pace: Res<crate::stream_pace::StreamPace>,
     mut contents: ResMut<BlockContents>,
+    slots: Res<PlaceSlots>,
+    mut staged_lod: Option<ResMut<StagedLod>>,
+    staged_streamer: Option<Res<crate::world::StagedStreamer>>,
 ) {
-    if !lod.enabled {
-        return;
-    }
-    contents.follow(&lod.world_name, lod.origin);
     let (Ok(root), Ok(cam)) = (root.single(), camera.single()) else { return };
+    if lod.enabled {
+        lod.root = root;
+        let full = drawn.full();
+        let cells = drawn.cells(true);
+        let levels: HashMap<Grid, f32> = cells.iter().map(|&(c, _)| (c, drawn.block_level(c))).collect();
+        update_one(&mut commands, &mut lod, root, cam.translation(), &full, &cells, &levels, &mut models, &pace, Some(&mut contents));
+    }
+    // The staged seam's far world (#8713): its LOD around the opening, cut out
+    // where its streamed cells are drawn; the camera in its frame is the current
+    // camera plus the seam offset (in `update_one` via `LodState::offset`).
+    if slots.seam {
+        if let (Some(staged_lod), Some(s_streamer)) = (staged_lod.as_deref_mut(), staged_streamer.as_deref()) {
+            if let Some(state) = staged_lod.0.as_mut().filter(|s| s.enabled) {
+                let cells: Vec<(Grid, bool)> = s_streamer.0.loaded.keys().map(|&c| (c, true)).collect();
+                let full: HashSet<Grid> = cells.iter().map(|c| c.0).collect();
+                let levels: HashMap<Grid, f32> = full.iter().map(|&c| (c, 1.0)).collect();
+                let sroot = state.root;
+                update_one(&mut commands, state, sroot, cam.translation(), &full, &cells, &levels, &mut models, &pace, None);
+            }
+        }
+    }
+}
+
+/// One place's distant LOD: `cam` the camera's Bevy translation (in this state's
+/// frame plus `lod.offset`), `full`/`cells` the drawn cells cutting it out and
+/// `levels` their fade levels. `contents` only the current place's state fills
+/// (the shared block masks follow one world at a time).
+#[allow(clippy::too_many_arguments)]
+fn update_one(
+    commands: &mut Commands,
+    lod: &mut LodState,
+    root: Entity,
+    cam: Vec3,
+    full: &HashSet<Grid>,
+    cells: &[(Grid, bool)],
+    levels: &HashMap<Grid, f32>,
+    models: &mut ModelCtx,
+    pace: &crate::stream_pace::StreamPace,
+    mut contents: Option<&mut BlockContents>,
+) {
+    if let Some(c) = contents.as_deref_mut() {
+        c.follow(&lod.world_name, lod.origin);
+    }
     let update_started = std::time::Instant::now();
-    let g = bevy_to_game(cam.translation());
+    let mut g = bevy_to_game(cam);
+    g.x += lod.offset[0];
+    g.y += lod.offset[1];
+    g.z += lod.offset[2];
     let c = cell_of(g.x, g.y);
     // Square indices on the world's LOD grid (`origin`).
     let o = lod.origin;
@@ -1011,8 +1075,8 @@ pub fn update_lod(
     }
     // Which cells are drawn (loaded, or the full-detail ring's), and which are fully
     // drawn, per level-4 square.
-    let full: HashSet<Grid> = drawn.full();
-    let masks = block_masks(&drawn.cells(true), o);
+    let full: HashSet<Grid> = full.clone();
+    let masks = block_masks(cells, o);
     let mut changed = false;
     let started = std::time::Instant::now();
     let mut rebuilt = 0usize;
@@ -1086,7 +1150,7 @@ pub fn update_lod(
         let key = BlockKey { full: full_mask, present };
         let steps: [u8; CELLS] = match present {
             0 => [0; CELLS],
-            _ => std::array::from_fn(|i| fade::step(drawn.block_level(chunk_cell(sq, i)))),
+            _ => std::array::from_fn(|i| fade::step(*levels.get(&chunk_cell(sq, i)).unwrap_or(&0.0))),
         };
         match lod.block_entities.get_mut(&sq) {
             Some(b) if b.key == key => {
@@ -1138,7 +1202,7 @@ pub fn update_lod(
                 };
                 lod.put_off_runs.remove(&sq);
                 // What the block holds by cell, for the distant objects (#3014).
-                contents.set(sq, model.as_ref().map_or(0, |m| segment_mask(m.shapes.iter().map(|s| s.segments.as_slice()))));
+                if let Some(c) = contents.as_deref_mut() { c.set(sq, model.as_ref().map_or(0, |m| segment_mask(m.shapes.iter().map(|s| s.segments.as_slice())))); }
                 if had {
                     lod.block_stats.rebuilt += 1;
                 } else {

@@ -318,6 +318,7 @@ fn a_seamless_crossing_drops_the_place_lefts_flights_and_hits() {
         feet: [0.0; 3],
         heading_deg: 0.0,
         mode: SwapMode::Cut,
+        offset: None,
     };
     let mut a = lifecycle_app(0, 1, 5000.0);
     let (r, id) = launch(&mut a, "OwnedGun");

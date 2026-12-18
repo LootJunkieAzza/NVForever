@@ -660,7 +660,7 @@ pub fn stream(
         // is not given up here: the loaded cells' read-ahead may want the same models, and
         // what it wants is not seen from here.
         let area = AheadArea { centre, inner: loaded + 1, ring: outer, near: loaded, give_up: false, start: idle && !streamer.ahead.busy(), deadline: Some(deadline) };
-        world::read_ahead_cells(&world, ahead, area, |c| cells.contains_key(c) || spawning.contains_key(c), &streamer.hide, ring_models, tile, &mut models);
+        world::read_ahead_cells(&world, streamer.world, ahead, area, |c| cells.contains_key(c) || spawning.contains_key(c), &streamer.hide, ring_models, tile, &mut models);
     }
     if !idle {
         ring.stats.ms += ms(started);
@@ -720,7 +720,7 @@ pub fn stream(
         if let Some(cell) = world.grid_cell(c) {
             // Only from the read-ahead: a landscape is never read on this thread here.
             if prep.is_some() {
-                world::spawn_cell_terrain(&mut commands, &world, entity, c, cell, prep, tile, &mut models, &mut terrain, true);
+                world::spawn_cell_terrain(&mut commands, &world, entity, c, cell, streamer.world, prep, tile, &mut models, &mut terrain, true);
             }
             refs = cell.refs.clone();
         }

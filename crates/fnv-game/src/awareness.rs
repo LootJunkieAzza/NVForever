@@ -2300,7 +2300,15 @@ pub fn start_combat(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
 /// report R-7H8PVR5G]. While she is still in the building, the order starts the fight as
 /// before.
 pub(crate) fn crosses_spaces(g: &Game, actor: FormId, target: FormId) -> bool {
-    matches!((g.space_of(actor), g.space_of(target)), (Some(a), Some(b)) if a != b)
+    match (g.space_of(actor), g.space_of(target)) {
+        (Some(a), Some(b)) if a != b => {
+            // Joined across a seam gate (#8713): their openings coincide, so the
+            // target is reachable through it; else another space.
+            let pos = |id: FormId| g.world.peek(id).map_or([0.0; 3], |p| p.pos);
+            g.seams.joined((a, pos(actor)), (b, pos(target))).is_none()
+        }
+        _ => false,
+    }
 }
 
 /// `actor.StopCombat` ([`Game::stop_combat`]).

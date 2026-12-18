@@ -431,6 +431,82 @@ fn a_walker_stops_and_faces_a_load_door_before_going_through() {
     panic!("never reached the door");
 }
 
+/// Seamless locations (#8713): a walker crosses a seam door straight through the
+/// opening: no stop to face it, feet continuous under the seam offset (no
+/// teleport to the arrival), and the walk goes on in the next space.
+#[test]
+fn a_walker_walks_straight_through_a_seam_door() {
+    use crate::follow::heading_of;
+    use crate::graph::SeamDoor;
+    let other = Space::World(0x77);
+    let mut a = grid(1, [0.0, 0.0], 4, 4, 100.0, &[], flat);
+    let b = grid(2, [5000.0, 5000.0], 3, 3, 100.0, &[], |_, _| 50.0);
+    let ta = (0..a.triangles.len())
+        .find(|&t| a.triangles[t].v.map(|i| a.vertices[i as usize]).iter().all(|p| p[0] >= 300.0 && p[1] >= 300.0))
+        .unwrap();
+    a.door_links.push(DoorLink { door: 0xD1, triangle: ta as u16 });
+    a.triangles[ta].flags |= tri_flags::DOOR;
+    let meshes = [(a, W), (b, other)];
+    let input: Vec<_> = meshes.iter().map(|(m, s)| (m, Some(0), Some(*s))).collect();
+    let door_a = [360.0, 700.0, 0.0];
+    let off = [4800.0, 4400.0, 0.0];
+    let door_b = [door_a[0] + off[0], door_a[1] + off[1], 50.0];
+    let n_a = [-0.431, -0.902];
+    let n_b = [-n_a[0], -n_a[1]];
+    let arrival_b = [door_b[0] + n_b[0] * 200.0, door_b[1] + n_b[1] * 200.0, 50.0];
+    let mut g = NavGraph::assemble(&input);
+    g.join_doors(&input, |door| match door {
+        0xD1 => Some((0xD2, arrival_b, heading_of(n_b), other)),
+        0xD2 => Some((0xD1, [door_a[0] - n_a[0] * 200.0, door_a[1] - n_a[1] * 200.0, 0.0], heading_of([-n_a[0], -n_a[1]]), W)),
+        _ => None,
+    });
+    g.place_doors(|d| match d {
+        0xD1 => Some(door_a),
+        0xD2 => Some(door_b),
+        _ => None,
+    });
+    g.seams.insert(0xD1, SeamDoor { offset: off, origin: door_a, n: n_a, half_width: 100.0, world: 0, height: 300.0 });
+    g.seams.insert(0xD2, SeamDoor { offset: [-off[0], -off[1], -off[2]], origin: door_b, n: n_b, half_width: 100.0, world: 0, height: 300.0 });
+
+    let mut w = Walker::new(W, [50.0, 50.0, 0.0], 0.0, 100.0);
+    w.go_to(&g, Place { space: other, pos: [5250.0, 5250.0, 50.0] }, &PathParams::default()).unwrap();
+    let mut crossed = None;
+    for _ in 0..4000 {
+        let before = w.feet;
+        match w.update(&g, 0.05) {
+            WalkEvent::UsedDoor(d) => {
+                assert_eq!(d.door, 0xD1);
+                crossed = Some((before, w.feet));
+                break;
+            }
+            WalkEvent::Moved | WalkEvent::Turned | WalkEvent::WaitingForDoor(_) => {}
+            e => panic!("unexpected {e:?}"),
+        }
+        if w.follower.is_none() {
+            break;
+        }
+    }
+    let (before, after) = crossed.expect("walked through the seam");
+    // Continuous feet: after the crossing the feet are the pre-crossing feet plus
+    // the seam offset, within one step (5 units at this speed and dt, plus slack
+    // for the turn slowdown) — not snapped to the arrival 200 units past.
+    let want = [before[0] + off[0], before[1] + off[1], before[2] + off[2]];
+    let gap = ((after[0] - want[0]).powi(2) + (after[1] - want[1]).powi(2) + (after[2] - want[2]).powi(2)).sqrt();
+    assert!(gap <= 10.0, "feet jumped {gap} across the seam: {before:?} -> {after:?}");
+    assert_eq!(w.space, other);
+    // And the walk goes on in the next space to the goal.
+    for _ in 0..4000 {
+        if matches!(w.update(&g, 0.05), WalkEvent::Arrived) {
+            break;
+        }
+        if w.follower.is_none() {
+            break;
+        }
+    }
+    assert_eq!(w.space, other);
+    assert!((w.feet[0] - 5250.0).abs() < 2.0 && (w.feet[1] - 5250.0).abs() < 2.0, "{:?}", w.feet);
+}
+
 /// A door on a one-triangle navmesh whose portal lands on the floor's edge, where the
 /// floor's own link leads elsewhere (Lonesome Road's silo lift, 0x0100A556): the floor's
 /// edge is linked back, and a path from the floor goes through the door.

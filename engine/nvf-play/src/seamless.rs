@@ -52,6 +52,7 @@
 //! travels behind black (<why>)`.
 
 pub mod fade;
+pub mod seam;
 pub mod stage;
 pub mod swap;
 
@@ -419,6 +420,10 @@ pub struct PlaceSwap {
     pub feet: [f32; 3],
     pub heading_deg: f32,
     pub mode: SwapMode,
+    /// A seam walk-through (#8713): the translation from the place left's frame
+    /// into the place entered's (`feet` already carries it); `None` for a door
+    /// crossing, whose arrival is the door's XTEL.
+    pub offset: Option<[f32; 3]>,
 }
 
 /// Seamless crossings so far: a camera cut for every temporal history.
@@ -439,6 +444,7 @@ impl Plugin for SeamlessPlugin {
             .add_message::<PlaceSwap>();
         stage::build(app);
         fade::build(app);
+        seam::build(app);
         swap::build(app);
         // NVF Features › World Interaction, off by default [owner 2026-12-04, #5771; confirmed
         // owner 2026-12-06, #6118].

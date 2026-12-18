@@ -723,7 +723,16 @@ impl Mover for PhysMover<'_> {
                     (WalkEvent::WaitingForDoor(door), [0.0, 0.0])
                 }
             }
-            // At a door into another space: it stops and turns to the door first.
+            // A seam door (#8713): hand the walk to the navmesh walker, which
+            // walks straight through the opening; the body is dropped here and
+            // re-added by `ensure_body` when the actor is in the loaded place again.
+            Steer::Door(d) if nav.seams.contains_key(&d.door) => {
+                walker.feet = feet;
+                walker.follower = Some(f);
+                phys.remove_npc(id);
+                let ev = walker.update_with(nav, dt, &mut |door| open_door(self.doors, door));
+                return Some(ev);
+            }
             Steer::Door(d) if walker.face_door(&d, feet, dt) => (WalkEvent::Turned, [0.0, 0.0]),
             Steer::Door(d) => {
                 // Through a door into another space: the walker's from here (the
@@ -4843,6 +4852,12 @@ pub fn drive(
     for (actor, door, to_door) in std::mem::take(&mut core.door_uses) {
         let Some(r) = core.list.iter_mut().find(|r| r.actor == actor) else { continue };
         let now_space = core.ai.agents.get(&actor).map(|a| a.walker.space);
+        if nav.graph.seams.contains_key(&door) {
+            // A seam walk-through (#8713): no fade-out body at the door and no
+            // door sound; the body moves between roots by `drawn_in` next frame.
+            info!("ai [{}] {}: walks through the seam at 0x{door:08X} into {:?}", core.clock_text, r.label, now_space);
+            continue;
+        }
         let at = |d: u32| fnv_world::placed::placement(world.lo, world.schema, d).map(|p| p.position);
         for (space, d) in [(r.last_space, door), (now_space, to_door)] {
             if let (Some(space), Some(p)) = (space, at(d)) {
@@ -6355,6 +6370,7 @@ pub(crate) mod tests {
         refs.refs.insert(temp_actor, placed_ref(temp_actor, *b"ACHR", OTHER, FormId(c_oasis_ext), false, None));
 
         let mut streamer = Streamer {
+            world: 0,
             radius: 2, loaded: default(), fades: default(), fade_secs: 0.0,
             settled: true, arrival: None, per_frame: 1, spawning: default(), dying: default(),
             ahead: default(), hide: default(), interior: None, light_scale: 1.0, managed: default(),
@@ -6438,6 +6454,7 @@ pub(crate) mod tests {
         refs.by_cell.entry(FormId(c_oasis_ext)).or_default().push(d_oasis);
 
         let mut streamer = Streamer {
+            world: 0,
             radius: 2, loaded: default(), fades: default(), fade_secs: 0.0,
             settled: true, arrival: None, per_frame: 1, spawning: default(), dying: default(),
             ahead: default(), hide: default(), interior: None, light_scale: 1.0, managed: default(),
@@ -6497,6 +6514,7 @@ pub(crate) mod tests {
 
         let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: Some(12.0), days_passed: Some(1.0), rate: 0.0 }, 100.0, true).unwrap();
         let mut streamer = Streamer {
+            world: 0,
             radius: 2, loaded: default(), fades: default(), fade_secs: 0.0,
             settled: true, arrival: None, per_frame: 1, spawning: default(), dying: default(),
             ahead: default(), hide: default(), interior: Some(target.0), light_scale: 1.0, managed: default(),
@@ -6712,6 +6730,7 @@ pub(crate) mod tests {
         nav.graph = graph.into();
 
         let mut streamer = Streamer {
+            world: 0,
             radius: 2, loaded: default(), fades: default(), fade_secs: 0.0,
             settled: true, arrival: None, per_frame: 1, spawning: default(), dying: default(),
             ahead: default(), hide: default(), interior: None, light_scale: 1.0, managed: default(),

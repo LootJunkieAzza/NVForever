@@ -434,6 +434,9 @@ fn gather<'a>(parts: impl Iterator<Item = (&'a RefVisual, &'a Aabb, &'a GlobalTr
 /// hooks settle a mark before the next command, which may be the one adding it).
 type CandidateParts<'w, 's> = Query<'w, 's, BoundsPart, (With<ActorBoundsCandidate>, Without<crate::DrawOnly>)>;
 
+/// An actor's drawn bounds, game space: (min, max).
+type BoxBounds = ([f32; 3], [f32; 3]);
+
 #[allow(clippy::too_many_arguments)]
 fn sync_volumes(
     sim: Res<SimState>,
@@ -447,6 +450,7 @@ fn sync_volumes(
     mut blocks: ResMut<ActorBlocks>,
     lead: Option<Res<CoopHitPoses>>,
     staged: Option<Res<crate::seamless::StagedActors>>,
+    (mut staged_phys, place): (Option<ResMut<crate::phys::StagedPhys>>, Option<Res<crate::seamless::Staged>>),
 ) {
     // No way out of here when nothing is found: no bounds is what clears the volumes,
     // blocks, living actors and heights below.
@@ -462,8 +466,39 @@ fn sync_volumes(
     bounds.retain(|&id, _| sim.present(id) && (!phys.world.has_ragdoll(id) || phys.world.has_living_ragdoll(id)));
     // [design, #5771] A body drawn in the staged place (the far side of a seamless door) is
     // in another place than this physics world's: no volume and no block here.
+    // [design, #8713] Through a staged seam's opening the far world is in a shot's reach
+    // (`combat::SeamThrough`): its actors near the opening (within `SEAM_FAR_SIDE`) have
+    // whole-body volumes in the staged place's own collision world, at their drawn place
+    // less the seam offset. Without a seam staged that world holds none.
+    let seam = place.as_deref().and_then(|s| s.place.as_ref()).map(|p| p.link).filter(|l| l.kind == fnv_sim::refs::LinkKind::WorldGate);
+    let mut far_bounds: Vec<(u32, BoxBounds)> = Vec::new();
     if let Some(staged) = staged.as_deref().filter(|s| !s.0.is_empty()) {
+        if let Some(link) = seam {
+            far_bounds = bounds
+                .iter()
+                .filter(|(id, _)| staged.0.contains(*id))
+                .filter(|(_, (lo, hi))| {
+                    let l = link.near.local(std::array::from_fn(|k| (lo[k] + hi[k]) * 0.5));
+                    l[0].hypot(l[1]) <= crate::combat::SEAM_FAR_SIDE
+                })
+                .map(|(&id, &b)| (id, b))
+                .collect();
+        }
         bounds.retain(|id, _| !staged.0.contains(id));
+    }
+    if let Some(far) = staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut()) {
+        let stale: Vec<u32> = far.world.actor_volumes().filter(|id| !far_bounds.iter().any(|(f, _)| f == id)).collect();
+        for id in stale {
+            far.world.remove_actor_volume(id);
+        }
+        if let Some(link) = seam {
+            let (a, b) = (link.near.centre(), link.far.centre());
+            let off: [f32; 3] = std::array::from_fn(|k| b[k] - a[k]);
+            for &(id, (lo, hi)) in &far_bounds {
+                let shift = |p: [f32; 3]| -> [f32; 3] { std::array::from_fn(|k| p[k] + off[k]) };
+                far.world.set_actor_volume(id, volume_for(shift(lo), shift(hi), crate::combat::is_dead(script.as_deref(), id)));
+            }
+        }
     }
     let stale: Vec<u32> = phys.world.actor_volumes().filter(|id| !bounds.contains_key(id)).collect();
     for id in stale {

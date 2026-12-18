@@ -1130,7 +1130,7 @@ fn room_probes_follow_the_current_slot_and_spawn_on_slots_b_and_c() {
         let mut follow_schedule = Schedule::default();
         follow_schedule.add_systems(follow);
         for next in [Slot::B, Slot::C, Slot::A] {
-            world.insert_resource(PlaceSlots { current: next, staged: None });
+            world.insert_resource(PlaceSlots { seam: false, current: next, staged: None });
             follow_schedule.run(&mut world);
             assert_eq!(world.get::<RenderLayers>(probe), Some(&RenderLayers::layer(next.place())), "remapped to {next:?}");
         }
@@ -1146,7 +1146,7 @@ fn staged_place_lamps_are_excluded_from_gathered_lamps() {
 
     let (mut app, _) = running_producer();
     app.world_mut().resource_mut::<SkyState>().interior = Some(warm_interior());
-    app.insert_resource(PlaceSlots { current: Slot::A, staged: Some(Slot::B) });
+    app.insert_resource(PlaceSlots { seam: false, current: Slot::A, staged: Some(Slot::B) });
 
     let root_a = app.world_mut().spawn(PlaceRoot { slot: Slot::A }).id();
     let root_b = app.world_mut().spawn(PlaceRoot { slot: Slot::B }).id();
@@ -1192,13 +1192,13 @@ fn staged_place_lamps_are_excluded_from_gathered_lamps() {
     assert_eq!(app.world().get::<PlaceLayered>(lamp_a), None);
 
     // Switch to Slot B current with Slot A staged: only `lamp_b` enters the cube.
-    app.insert_resource(PlaceSlots { current: Slot::B, staged: Some(Slot::A) });
+    app.insert_resource(PlaceSlots { seam: false, current: Slot::B, staged: Some(Slot::A) });
     app.world_mut().resource_mut::<Time<Real>>().advance_by(std::time::Duration::from_secs(1));
     settle(&mut app);
     assert_eq!(lamp_ids(&app), vec![lamp_b.to_bits()], "staged Slot A lamp excluded while Slot B is current");
 
     // Switch back to Slot A current with Slot B staged: tagged `lamp_b` is excluded again.
-    app.insert_resource(PlaceSlots { current: Slot::A, staged: Some(Slot::B) });
+    app.insert_resource(PlaceSlots { seam: false, current: Slot::A, staged: Some(Slot::B) });
     app.world_mut().resource_mut::<Time<Real>>().advance_by(std::time::Duration::from_secs(1));
     settle(&mut app);
     assert_eq!(lamp_ids(&app), vec![lamp_a.to_bits()], "tagged staged Slot B lamp excluded while Slot A is current");
@@ -1210,17 +1210,17 @@ fn staged_place_lamps_are_excluded_from_gathered_lamps() {
     tag_schedule.run(app.world_mut());
     assert_eq!(app.world().get::<PlaceLayered>(lamp_c), Some(&PlaceLayered(Slot::C)));
 
-    app.insert_resource(PlaceSlots { current: Slot::B, staged: Some(Slot::C) });
+    app.insert_resource(PlaceSlots { seam: false, current: Slot::B, staged: Some(Slot::C) });
     app.world_mut().resource_mut::<Time<Real>>().advance_by(std::time::Duration::from_secs(1));
     settle(&mut app);
     assert_eq!(lamp_ids(&app), vec![lamp_b.to_bits()], "staged Slot C lamp excluded while Slot B is current");
 
-    app.insert_resource(PlaceSlots { current: Slot::C, staged: Some(Slot::B) });
+    app.insert_resource(PlaceSlots { seam: false, current: Slot::C, staged: Some(Slot::B) });
     app.world_mut().resource_mut::<Time<Real>>().advance_by(std::time::Duration::from_secs(1));
     settle(&mut app);
     assert_eq!(lamp_ids(&app), vec![lamp_c.to_bits()], "staged Slot B lamp excluded while Slot C is current");
 
-    app.insert_resource(PlaceSlots { current: Slot::B, staged: Some(Slot::C) });
+    app.insert_resource(PlaceSlots { seam: false, current: Slot::B, staged: Some(Slot::C) });
     app.world_mut().resource_mut::<Time<Real>>().advance_by(std::time::Duration::from_secs(1));
     settle(&mut app);
     assert_eq!(lamp_ids(&app), vec![lamp_b.to_bits()], "crossing back from Slot C to Slot B excludes Slot C lamp");
@@ -1237,7 +1237,7 @@ fn a_re_slotted_place_keeps_its_lamps_before_tag_runs() {
 
     let (mut app, _) = running_producer();
     app.world_mut().resource_mut::<SkyState>().interior = Some(warm_interior());
-    app.insert_resource(PlaceSlots { current: Slot::A, staged: None });
+    app.insert_resource(PlaceSlots { seam: false, current: Slot::A, staged: None });
     let current = app.world_mut().spawn(PlaceRoot { slot: Slot::A }).id();
     let staged = app.world_mut().spawn(PlaceRoot { slot: Slot::A }).id();
     let cell = app.world_mut().spawn(ChildOf(current)).id();
@@ -1278,7 +1278,7 @@ fn a_re_slotted_place_keeps_its_lamps_before_tag_runs() {
     app.world_mut().entity_mut(current).insert(PlaceRoot { slot: Slot::B });
     app.world_mut().entity_mut(lamp).insert(Retag);
     let outside = spawn_lamp(app.world_mut(), staged_cell, Vec3::new(-100.0, 50.0, 0.0), [0.2, 0.6, 1.0]);
-    app.insert_resource(PlaceSlots { current: Slot::B, staged: Some(Slot::A) });
+    app.insert_resource(PlaceSlots { seam: false, current: Slot::B, staged: Some(Slot::A) });
     recheck(&mut app);
     assert_eq!(lamp_ids(&app), vec![lamp.to_bits()], "the re-slotted place's untagged lamp stays, the staged exterior's is out");
 
@@ -1286,7 +1286,7 @@ fn a_re_slotted_place_keeps_its_lamps_before_tag_runs() {
     app.world_mut().despawn(outside);
     app.world_mut().entity_mut(lamp).insert((PlaceLayered(Slot::B), Retag));
     app.world_mut().entity_mut(current).insert(PlaceRoot { slot: Slot::A });
-    app.insert_resource(PlaceSlots { current: Slot::A, staged: None });
+    app.insert_resource(PlaceSlots { seam: false, current: Slot::A, staged: None });
     recheck(&mut app);
     assert_eq!(lamp_ids(&app), vec![lamp.to_bits()], "a stale PlaceLayered(B) under a root back in A, marked: in");
 
