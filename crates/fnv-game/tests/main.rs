@@ -269,6 +269,7 @@ mod coop_guest_doctor_data;
 mod coop_guest_panel_data;
 mod coop_guest_panel_travel;
 mod coop_guest_services;
+mod coop_guest_story_xp_data;
 mod coop_guest_trade_data;
 mod coop_host_story;
 mod coop_joint;
