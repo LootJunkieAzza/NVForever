@@ -1622,6 +1622,13 @@ gear_wet.rs writes it, `extract_nvf_gear` copies it) and the fields `nvf_gear` a
 main pass reads them (nvf_assets nif_material.wesl under `NVF_GEAR_WET`), so a weapon drying
 changes no material.
 
+[design] The same files carry the actors' wetness: the resource `NvfActorWet` (nvforever
+actor_wet.rs writes it, `extract_nvf_actor_wet` copies it), the constant `NVF_ACTOR_PAIRS` and the
+fields `nvf_actor_info` and `nvf_actor` (an array of 16 vectors, two actor slots each) after the
+gear's, before upstream's WebGL2 padding. The main pass of NIF shapes reads them under
+`NVF_ACTOR_WET` (nvf_assets nif_material.wesl) by the slot in a shape's mesh tag, so an actor
+wetting or drying changes no material and two actors sharing a material stay apart.
+
 [documented: `Cargo.toml`, `src/settings.rs`, `src/view/window/mod.rs`]
 macOS and iPadOS default to Metal; `WGPU_BACKEND` still overrides it. Only Apple targets enable
 wgpu's `vulkan-portability` so the shared `raw_vulkan_init` code compiles there. On Apple, the

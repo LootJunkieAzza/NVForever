@@ -106,6 +106,10 @@ import bevy_pbr::{
 // pass (nif_material.rs `GEAR_WET_DEF`).
 @if(NVF_GEAR_WET && !PREPASS_PIPELINE) import bevy_pbr::render::mesh_functions::{get_tag, get_local_from_world};
 @if(NVF_GEAR_WET && !PREPASS_PIPELINE) import nvforever::gear_wet::{nvf_gear_kind, nvf_gear_amounts, nvf_gear_apply, NvfGearUv, NvfGearPlace, NvfGearLit};
+// Actors wet by the rain (nvforever actor_wet.rs), in the main pass of shapes that can be an
+// actor's (nif_material.rs `ACTOR_WET_DEF`, `actor_wet_applies`; never with the gear's def).
+@if(NVF_ACTOR_WET && !NVF_GEAR_WET && !PREPASS_PIPELINE) import bevy_pbr::render::mesh_functions::get_tag;
+@if(NVF_ACTOR_WET && !PREPASS_PIPELINE) import nvforever::actor_wet::{nvf_actor_kind, nvf_actor_pair, nvf_actor_amounts, nvf_actor_apply, NvfActorPlace, NvfActorLit};
 @if(!PREPASS_PIPELINE) import nvf_assets::tone_input::tony_inverse_each;
 @if(!PREPASS_PIPELINE && SHADE_LIGHT) import bevy_pbr::{
     render::pbr_types::PbrInput,
@@ -1582,6 +1586,35 @@ fn nif_fragment(
             pbr_input.material.base_color = vec4(gear_out.base, pbr_input.material.base_color.a);
             pbr_input.material.perceptual_roughness = gear_out.rough;
             pbr_input.N = gear_out.n;
+        }
+    }
+    // NVF_ACTOR_WET (nvforever actor_wet.rs, actor_wet.wesl): an actor's shapes wet by the rain,
+    // each by its own actor's amounts (the slot in its mesh tag, the amounts in the frame's
+    // globals) and its kind of surface, in the colour, roughness and normal the lighting takes.
+    // The first test reads only the globals: with every actor dry (or Advanced weather off) not
+    // even the mesh tag is read. Untagged, unlit, blended and dry shapes are left as they are. No
+    // derivatives (the beads are static, laid on the texture coordinates).
+    @if(NVF_ACTOR_WET && !PREPASS_PIPELINE) if globals.nvf_actor_info.x > 0.0 {
+        let actor_tag = get_tag(in.instance_index);
+        let actor_kind = nvf_actor_kind(actor_tag);
+        if actor_kind != 0u {
+            let actor_amounts = nvf_actor_amounts(actor_tag, globals.nvf_actor[nvf_actor_pair(actor_tag)]);
+            let actor_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+            let actor_lit_shape = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u;
+            let actor_solid = actor_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND && actor_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD && actor_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED && actor_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MULTIPLY;
+            if actor_lit_shape && actor_solid && max(actor_amounts.x, actor_amounts.y) > 0.0 {
+                var actor_uv = vec3<f32>(0.0);
+                @if(VERTEX_UVS_A) actor_uv = vec3<f32>(in.uv, 1.0);
+                var actor_tangent = vec4<f32>(0.0);
+                @if(VERTEX_TANGENTS) actor_tangent = in.world_tangent;
+                let actor_footprint = distance(view.world_position.xyz, in.world_position.xyz) * 2.0 / max(view.clip_from_view[1][1] * view.viewport.w, 1.0e-4);
+                let actor_place = NvfActorPlace(pbr_input.world_normal, actor_tangent, actor_uv, actor_footprint);
+                let actor_in = NvfActorLit(pbr_input.material.base_color.rgb, pbr_input.material.perceptual_roughness, pbr_input.material.metallic, pbr_input.N, pbr_input.material.emissive.rgb);
+                let actor_out = nvf_actor_apply(actor_kind, actor_amounts, actor_in, actor_place);
+                pbr_input.material.base_color = vec4(actor_out.base, pbr_input.material.base_color.a);
+                pbr_input.material.perceptual_roughness = actor_out.rough;
+                pbr_input.N = actor_out.n;
+            }
         }
     }
 

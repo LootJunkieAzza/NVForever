@@ -853,7 +853,13 @@ mod tests {
         assert!(source.contains("fn rain_streaks_fragment(in: StreakOut) -> @location(0) vec4<f32>"));
         // Under MSAA the edge would extrapolate to negative light: black streaks at 8x.
         assert!(source.contains("@interpolate(perspective, centroid) at") && source.contains("let body = clamp(1.0 - x * x - past * past, 0.0, 1.0);") && source.contains("return max(light, vec3<f32>(0.0)) *"));
-        assert!(source.contains("alpha *= nvf_rain_open(cover_image, world,"), "no drop under a roof");
+        assert!(source.contains("alpha *= nvf_rain_open(cover_image, world, slant);"), "no drop under a roof");
+        // A drop a second level's height under the known top asks the level-aware path (the
+        // rain blown in under a deck's rim shows from shelter); the rest the plain one.
+        assert!(source.contains("if world.y < nvf_rain_top(cover_image, world) - UNDER_TOP {"));
+        assert!(source.contains("alpha *= nvf_rain_open_level(cover_image, world, slant);"));
+        assert!(source.contains(&format!("const UNDER_TOP: f32 = {:?};", crate::rain_cover::deep::GAP)));
+        assert!(source.contains("import nvforever::rain_cover::nvf_rain_open_level;") && source.contains("import nvforever::rain_cover::nvf_rain_top;"));
         assert!(source.contains("@group(0) @binding(2) var light_table: texture_2d<f32>;"));
         assert!(source.contains("let lamp = nvf_rain_light(light_table, world, -view);"), "the lamps near by, seen from the eye");
         assert!(source.contains("out.light = vec4<f32>(streaks.colour.rgb + lamp_light, glint);"));

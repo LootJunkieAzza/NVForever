@@ -433,10 +433,13 @@ impl RainGround {
     /// (and before the shader's receiver test of its puddles): the map's own where it stands for
     /// the place, else the weather-wide stores by the rain's reach there (`cover`, in the last
     /// step's slant). Off the map's own surface (past [`LAYER_NEAR`]) the map's share yields to
-    /// that reach ([`yielded`]), as rain_wet.wesl's composite does.
+    /// that reach ([`yielded`]), as rain_wet.wesl's composite does. The reach is the cover's
+    /// level-aware answer ([`RainCover::exposure_at_level`], the one actors, effects and sound
+    /// share): a place under a measured second level (the road under a deck) is wetted only where
+    /// the slant carries the rain in under the rim, never through the deck's body [design].
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn wetness_at(&self, world: Vec3, cover: &RainCover) -> RainWetness {
-        let open = open_share(cover.exposure(world + Vec3::Y * LIFT, self.slant));
+        let open = open_share(cover.exposure_at_level(world + Vec3::Y * LIFT, self.slant));
         let top = cover.height(world.x, -world.z);
         let (held, share) = self.held_at(world, top);
         let share = top.map_or(0.0, |t| yielded(share, world.y - t, open));
@@ -526,8 +529,13 @@ pub(crate) fn update_ground(
             let middle = cell_of(eye.x, eye.z).map_or(Vec2::new(eye.x, eye.z), |c| Vec2::new(c.0 as f32, c.1 as f32) * CELL);
             let shares = Shares::new(field.as_deref(), middle, eye.y);
             let cover = cover.as_deref();
+            // Each cell's topmost surface by the cover's level-aware answer, as `wetness_at` asks
+            // it: the path upwind meets a deck's or a balcony's measured slab, not a 64-unit one
+            // [design; counted, not measured: the fine path stops once it rises over the highest
+            // top, a handful of steps of two lookups each in a usual scene, against the coarse
+            // path's two or three; at most 35 steps].
             ground.step(Vec2::new(eye.x, eye.z), (rain, storm, dt), (*wetness, slant), budget(dt), |xz| {
-                let exposure = cover.and_then(|c| c.height(xz.x, -xz.y).map(|top| c.exposure(Vec3::new(xz.x, top + LIFT, xz.y), slant))).unwrap_or(Exposure::UNKNOWN);
+                let exposure = cover.and_then(|c| c.height(xz.x, -xz.y).map(|top| c.exposure_at_level(Vec3::new(xz.x, top + LIFT, xz.y), slant))).unwrap_or(Exposure::UNKNOWN);
                 Probe { exposure, share: shares.at(xz) }
             });
         }
@@ -950,6 +958,44 @@ mod tests {
         assert!(under.film < 0.01 && under.water < 0.01, "{under:?}");
         let far = g.wetness_at(Vec3::new(50_000.0, 0.0, 0.0), &cover);
         assert!((far.film - g.global.film * UNKNOWN_OPEN).abs() < 1e-4, "{far:?}");
+    }
+
+    /// The road under a bridge's deck (game z 200 to 400 over x 512 to 1024, the road at 0), the
+    /// rain leaning in from the open side (slant 0.5 towards +x): with the deck's underside
+    /// measured (rain_cover/deep.rs), a place 128 units in is sheltered by the deck's body, which
+    /// the grid's 64-unit slab under the top let the path pass under; a place just inside the rim
+    /// takes the rain blown in; `wetness_at` follows the level-aware answer (the map holds the
+    /// deck's top, so the road takes the weather-wide film by it).
+    #[test]
+    fn the_road_under_a_deck_is_wet_only_under_its_rim() {
+        use crate::rain_cover::slant::scene::Scene;
+        use crate::rain_cover::{Surface, Under, WorldKey};
+        let scene = Scene::new(0.0).with(Vec3::new(512.0, -5000.0, 200.0), Vec3::new(1024.0, 5000.0, 400.0));
+        let mut cover = RainCover::default();
+        cover.observe(WorldKey { space: nvf_play::phys::cells::Space::Exterior, worldspace: 7, travel: 0 }, 0);
+        // The camera on the road beside the deck (game space), as rain_cover/deep.rs's test.
+        let eye = Vec3::new(300.0, 0.0, 150.0);
+        for _ in 0..3000 {
+            if cover.sample(eye, Vec2::ZERO, |a, b| scene.cast(a, b).map(|h| (h, if h > 1.0 { Surface::Hard } else { Surface::Absorbent }))) == 0 {
+                break;
+            }
+        }
+        assert!(matches!(cover.under(640.0, 20.0), Some(Under::Gap { .. })), "{:?}", cover.under(640.0, 20.0));
+        let slant = Vec2::new(0.5, 0.0);
+        // Bevy (x, y up, z) = game (x, z, -y); LIFT over the road, as `wetness_at` asks.
+        let inside = Vec3::new(640.0, LIFT + 1.0, -20.0);
+        let rim = Vec3::new(530.0, LIFT + 1.0, -20.0);
+        assert_eq!(cover.exposure(inside, slant).open, 1.0, "the plain slab: through the deck's lower body");
+        assert_eq!(cover.exposure_at_level(inside, slant).open, 0.0, "the measured slab shelters it");
+        assert_eq!(cover.exposure_at_level(rim, slant).open, 1.0, "blown in under the rim");
+        // Straight rain: both levels sheltered under the deck, the deck's top open.
+        assert_eq!(cover.exposure_at_level(rim, Vec2::ZERO).open, 0.0);
+        assert_eq!(cover.exposure_at_level(Vec3::new(640.0, 401.0 + LIFT, -20.0), slant).open, 1.0);
+        let mut g = RainGround { global: RainWetness { film: 1.0, water: 0.5 }, slant, ..RainGround::default() };
+        assert_eq!(g.wetness_at(Vec3::new(640.0, 1.0, -20.0), &cover).film, 0.0);
+        assert_eq!(g.wetness_at(Vec3::new(530.0, 1.0, -20.0), &cover).film, 1.0);
+        g.slant = Vec2::ZERO;
+        assert_eq!(g.wetness_at(Vec3::new(530.0, 1.0, -20.0), &cover).film, 0.0, "straight down: the deck shelters all of it");
     }
 
     /// The constants rain_wet.wesl shares with this file are checked there

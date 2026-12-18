@@ -6,25 +6,31 @@
 //!   not filterable, read with `textureLoad` only (no sampler, no storage buffer: weak devices
 //!   lack those in the vertex stage). Its first [`GRID_ROWS`] rows are `CoverGrid::fine_texels`',
 //!   the rest from [`SLANT_ROW`] the wind-aligned layer's (`SlantLayer::texels`, [`SLANT_SIDE`] +
-//!   1 wide). Made in `RenderStartup` with nothing known (every drop draws, no splash lands),
-//!   written in `PrepareResources` only in a frame the grid or the layer changed (each its own
-//!   generation, each its own rectangle): the queue's writes go ahead of the frame's command
-//!   buffers. No readback.
+//!   1 wide), then from [`DEEP_ROW`] the second surfaces' (`Depths::texels_into`, a square of
+//!   [`FINE_SIDE`] at the grid's texel places). Made in `RenderStartup` with nothing known (every
+//!   drop draws, no splash lands), written in `PrepareResources` only in a frame the grid, the
+//!   layer or the second surfaces changed (each its own generation, each its own rectangle): the
+//!   queue's writes go ahead of the frame's command buffers. No readback.
 //! - **The functions** (rain_cover.wesl): `nvf_rain_open` (1 open, 0 sheltered, soft across an
 //!   edge, tested along the drop's slanted path: a layer line where it holds, else upwind over the
 //!   grid), `nvf_rain_shelter` (with its confidence), `nvf_rain_known`, `nvf_rain_top` and
-//!   `nvf_rain_surface`. Their CPU twins here ([`rain_open`], [`rain_shelter`], [`rain_known`],
+//!   `nvf_rain_surface`; the level-aware `nvf_rain_open_level`, `nvf_rain_shelter_level`,
+//!   `nvf_rain_shelter_level_coarse` (each place's slab from its measured underside) and
+//!   `nvf_rain_receiver` (the lower floor under a measured slab). Their CPU twins here
+//!   ([`rain_open`], [`rain_shelter`], [`rain_shelter_level`], [`rain_receiver`], [`rain_known`],
 //!   [`rain_top`], [`rain_surface`]) run the same arithmetic on the texels for the tests.
 //! - Without `RainCoverPlugin` (no game running) the texture stays empty: nothing is known.
 //!
 //! Cost [design, not measured]: about 150 KB written in a frame the grid changed (a few times a
 //! second while it fills, nothing on a still scene), 17 KB in one the layer changed (while it
-//! fills after a change of wind); 198 KB of texture. `nvf_rain_open` reads the layer's head and
+//! fills after a change of wind), 147 KB in one the second surfaces' answers changed (while
+//! columns are measured, at most two a frame); 346 KB of texture. The `_level` functions read one
+//! more texel (the second surface) at each grid place they read. `nvf_rain_open` reads the layer's head and
 //! one to four lines; where a line holds that is all; else one texel straight down (four near a
 //! sub-square's side) and at most 23 more along a slanted path, stopping above the highest known
 //! top.
 
-use crate::rain_cover::{GRID_ROWS, SLANT_ROW, SLANT_SIDE, TEXTURE_HEIGHT, TEXTURE_WIDTH};
+use crate::rain_cover::{DEEP_ROW, FINE_SIDE, GRID_ROWS, SLANT_ROW, SLANT_SIDE, TEXTURE_HEIGHT, TEXTURE_WIDTH};
 use bevy::asset::{load_internal_asset, uuid_handle};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
@@ -53,6 +59,9 @@ struct CoverUpload {
     layer_generation: Option<u64>,
     layer_pending: bool,
     layer_texels: Vec<[f32; 4]>,
+    deep_generation: Option<u64>,
+    deep_pending: bool,
+    deep_texels: Vec<[f32; 4]>,
     bytes: Vec<u8>,
 }
 
@@ -107,6 +116,12 @@ fn extract_cover(mut upload: ResMut<CoverUpload>, cover: Extract<Option<Res<crat
         cover.layer.texels_into(&mut upload.layer_texels);
         upload.layer_pending = true;
     }
+    let generation = cover.deep.generation();
+    if upload.deep_generation != Some(generation) {
+        upload.deep_generation = Some(generation);
+        cover.deep.texels_into(&mut upload.deep_texels);
+        upload.deep_pending = true;
+    }
 }
 
 /// A rectangle of texels (`wide` x `high`, row by row) into the texture at row `row`, through
@@ -135,14 +150,18 @@ fn write_cover(mut upload: ResMut<CoverUpload>, gpu: Option<Res<CoverGpu>>, queu
     if std::mem::take(&mut upload.layer_pending) {
         write_rows(&gpu, &queue, &upload.layer_texels, &mut upload.bytes, SLANT_ROW, (SLANT_SIDE as u32 + 1, SLANT_SIDE as u32));
     }
+    if std::mem::take(&mut upload.deep_pending) {
+        write_rows(&gpu, &queue, &upload.deep_texels, &mut upload.bytes, DEEP_ROW, (FINE_SIDE as u32, FINE_SIDE as u32));
+    }
 }
 
 // rain_cover.wesl's functions, line for line, on `CoverGrid::fine_texels` (for the tests). -------
 
 #[cfg(test)]
 mod twin {
+    use crate::rain_cover::deep::THIN;
     use crate::rain_cover::slant::{SLANT_CELL, SLANT_MIN, SLANT_TOL};
-    use crate::rain_cover::{CONFIDENCE_DOWN, CONFIDENCE_SLANT, CONFIDENCE_STALE, FAR, FINE, FINE_SIDE, MARGIN, NO_TOP, SLAB, SLANT_ROW, SLANT_SIDE, SUB};
+    use crate::rain_cover::{CONFIDENCE_DOWN, CONFIDENCE_SLANT, CONFIDENCE_STALE, DEEP_ROW, FAR, FINE, FINE_SIDE, MARGIN, NO_TOP, SLAB, SLANT_ROW, SLANT_SIDE, SUB};
     use bevy::prelude::*;
 
     pub const SOFT: f32 = 6.0;
@@ -169,16 +188,16 @@ mod twin {
         a * (1.0 - t) + b * t
     }
 
-    fn mix2(a: Vec2, b: Vec2, t: f32) -> Vec2 {
-        a * (1.0 - t) + b * t
+    pub fn measure(texels: &[[f32; 4]], world: Vec3, slant: Vec2, coarse: bool) -> Vec2 {
+        measure_level(texels, world, slant, coarse, false)
     }
 
-    pub fn measure(texels: &[[f32; 4]], world: Vec3, slant: Vec2, coarse: bool) -> Vec2 {
+    pub fn measure_level(texels: &[[f32; 4]], world: Vec3, slant: Vec2, coarse: bool, level: bool) -> Vec2 {
         let line = slanted(texels, world, slant);
         if line.y >= 1.0 {
             return Vec2::new(line.x, CONFIDENCE_SLANT);
         }
-        let open = if coarse { path(texels, world, slant, COARSE_STEPS, COARSE_STEP, 1, COARSE_GROW) } else { path(texels, world, slant, STEPS, STEP, EVEN, GROW) };
+        let open = if coarse { path(texels, world, slant, COARSE_STEPS, COARSE_STEP, 1, COARSE_GROW, level) } else { path(texels, world, slant, STEPS, STEP, EVEN, GROW, level) };
         let sure = grid_sure(texels, world, slant);
         Vec2::new(mix(open, line.x, line.y), mix(sure, CONFIDENCE_SLANT, line.y))
     }
@@ -268,29 +287,71 @@ mod twin {
         }
     }
 
-    pub fn block(t: Vec4, lo: f32, hi: f32) -> f32 {
-        if t.w < 0.5 {
-            return 0.0;
-        }
-        let overlap = hi.min(t.x - MARGIN) - lo.max(t.x - SLAB);
-        smoothstep(0.0, SOFT, overlap)
-    }
-
-    pub fn block_soft(texels: &[[f32; 4]], g: Vec2, lo: f32, hi: f32) -> f32 {
+    pub fn block_soft(texels: &[[f32; 4]], g: Vec2, lo: f32, hi: f32, level: bool) -> f32 {
         let q = g / FINE;
         let f = q - q.floor();
         let toward = Vec2::new(if f.x >= 0.5 { 1.0 } else { -1.0 }, if f.y >= 0.5 { 1.0 } else { -1.0 });
         let edge = f.min(Vec2::ONE - f) * FINE;
         let w = 0.5 * (Vec2::ONE - (edge / SOFT_EDGE).clamp(Vec2::ZERO, Vec2::ONE));
-        let b = block(texel(texels, g), lo, hi);
+        let b = block_at(texels, g, lo, hi, level);
         if w.x.max(w.y) <= 0.0 {
             return b;
         }
         let next = toward * FINE;
-        let bx = block(texel(texels, g + Vec2::new(next.x, 0.0)), lo, hi);
-        let by = block(texel(texels, g + Vec2::new(0.0, next.y)), lo, hi);
-        let bxy = block(texel(texels, g + next), lo, hi);
+        let bx = block_at(texels, g + Vec2::new(next.x, 0.0), lo, hi, level);
+        let by = block_at(texels, g + Vec2::new(0.0, next.y), lo, hi, level);
+        let bxy = block_at(texels, g + next, lo, hi, level);
         mix(mix(b, bx, w.x), mix(by, bxy, w.x), w.y)
+    }
+
+    /// rain_cover.wesl `nvf_rain_deep`.
+    pub fn deep(texels: &[[f32; 4]], g: Vec2, t: Vec4) -> Vec4 {
+        if t.w < 0.5 {
+            return Vec4::ZERO;
+        }
+        let f = (g / FINE).floor();
+        let (fx, fy) = (f.x as i32, f.y as i32);
+        let d = load(texels, fx.rem_euclid(FINE_SIDE), fy.rem_euclid(FINE_SIDE) + DEEP_ROW as i32);
+        if d.w > 0.5 && (d.z - t.x).abs() <= MARGIN {
+            d
+        } else {
+            Vec4::ZERO
+        }
+    }
+
+    /// rain_cover.wesl `nvf_rain_bottom`.
+    fn bottom(texels: &[[f32; 4]], g: Vec2, t: Vec4, level: bool) -> f32 {
+        if level {
+            let d = deep(texels, g, t);
+            if d.w > 0.5 {
+                return d.x.min(t.x - THIN);
+            }
+        }
+        t.x - SLAB
+    }
+
+    /// rain_cover.wesl `nvf_rain_block_at`.
+    fn block_at(texels: &[[f32; 4]], g: Vec2, lo: f32, hi: f32, level: bool) -> f32 {
+        let t = texel(texels, g);
+        if t.w < 0.5 {
+            return 0.0;
+        }
+        let overlap = hi.min(t.x - MARGIN) - lo.max(bottom(texels, g, t, level));
+        smoothstep(0.0, SOFT, overlap)
+    }
+
+    /// rain_cover.wesl `nvf_rain_receiver`.
+    pub fn receiver(texels: &[[f32; 4]], world: Vec3) -> Vec3 {
+        let g = Vec2::new(world.x, -world.z);
+        let t = texel(texels, g);
+        if t.w < 0.5 {
+            return Vec3::new(NO_TOP, 0.0, 0.0);
+        }
+        let d = deep(texels, g, t);
+        if d.w > 0.5 && world.y < d.x - MARGIN {
+            return Vec3::new(d.y, (d.w.round() as i32 - 1).max(0) as f32, 1.0);
+        }
+        Vec3::new(t.x, mark(t).z, 1.0)
     }
 
     pub fn open(texels: &[[f32; 4]], world: Vec3, slant: Vec2) -> f32 {
@@ -305,7 +366,8 @@ mod twin {
         mark(texel(texels, Vec2::new(world.x, -world.z))).z
     }
 
-    fn path(texels: &[[f32; 4]], world: Vec3, slant: Vec2, steps: i32, first: f32, even: i32, grow: f32) -> f32 {
+    #[allow(clippy::too_many_arguments)]
+    fn path(texels: &[[f32; 4]], world: Vec3, slant: Vec2, steps: i32, first: f32, even: i32, grow: f32, level: bool) -> f32 {
         let summary = load(texels, 0, FINE_SIDE);
         if summary.w < 0.5 {
             return 1.0;
@@ -319,14 +381,14 @@ mod twin {
         let mut gone = 0.5 * first;
         let mut stride = first;
         let mut hi = world.y + if leans { gone * rise } else { FAR };
-        let mut blocked = block_soft(texels, g, world.y, hi);
+        let mut blocked = block_soft(texels, g, world.y, hi, level);
         for k in 1..steps {
             let lo = hi;
             if lo > highest || blocked >= 1.0 {
                 break;
             }
             hi = world.y + (gone + stride) * rise;
-            blocked = blocked.max(block(texel(texels, g + way * (gone + 0.5 * stride)), lo, hi));
+            blocked = blocked.max(block_at(texels, g + way * (gone + 0.5 * stride), lo, hi, level));
             gone += stride;
             if k >= even {
                 stride *= grow;
@@ -381,6 +443,19 @@ pub fn rain_known(texels: &[[f32; 4]], world: Vec3) -> f32 {
 #[cfg(test)]
 pub fn rain_top(texels: &[[f32; 4]], world: Vec3) -> f32 {
     twin::top(texels, world)
+}
+
+/// rain_cover.wesl `nvf_rain_shelter_level` (and with `coarse`, `nvf_rain_shelter_level_coarse`)
+/// on the CPU.
+#[cfg(test)]
+pub fn rain_shelter_level(texels: &[[f32; 4]], world: Vec3, slant: Vec2, coarse: bool) -> Vec2 {
+    twin::measure_level(texels, world, slant, coarse, true)
+}
+
+/// rain_cover.wesl `nvf_rain_receiver` on the CPU.
+#[cfg(test)]
+pub fn rain_receiver(texels: &[[f32; 4]], world: Vec3) -> Vec3 {
+    twin::receiver(texels, world)
 }
 
 #[cfg(test)]
@@ -576,16 +651,37 @@ mod tests {
         assert!(!source.contains("textureSample"), "textureLoad only: the texture is not filterable");
     }
 
+    /// The second surfaces' place in the texture and their constants are the shader's, with the
+    /// level functions other passes call; the rows fit the texture after the layer's.
+    #[test]
+    fn the_shader_holds_the_second_surfaces() {
+        let source = include_str!("rain_cover.wesl").replace("\r\n", "\n");
+        assert!(source.contains(&format!("const NVF_RAIN_DEEP_ROW: i32 = {DEEP_ROW};")));
+        assert!(source.contains(&format!("const NVF_RAIN_THIN: f32 = {:.1};", crate::rain_cover::deep::THIN)));
+        assert_eq!((crate::rain_cover::PATH_STEPS, crate::rain_cover::PATH_STEP, crate::rain_cover::PATH_EVEN, crate::rain_cover::PATH_GROW), (twin::STEPS, twin::STEP, twin::EVEN, twin::GROW), "the CPU's level path is the fine path");
+        const { assert!(DEEP_ROW == SLANT_ROW + SLANT_SIDE as u32 && TEXTURE_HEIGHT == DEEP_ROW + FINE_SIDE as u32) };
+        assert!(source.contains("fn nvf_rain_open_level(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>) -> f32"));
+        assert!(source.contains("fn nvf_rain_shelter_level(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>) -> vec2<f32>"));
+        assert!(source.contains("fn nvf_rain_shelter_level_coarse(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>) -> vec2<f32>"));
+        assert!(source.contains("fn nvf_rain_receiver(cover: texture_2d<f32>, world: vec3<f32>) -> vec3<f32>"));
+        // Only measured under the grid texel's own top; the old functions read none of it.
+        assert!(source.contains("if d.w > 0.5 && abs(d.z - t.x) <= NVF_RAIN_MARGIN {"));
+        assert!(source.contains("return nvf_rain_measure_level(cover, world, slant, steps, first, even, grow, false);"));
+        assert!(source.contains("return nvf_rain_path_level(cover, world, slant, steps, first, even, grow, false);"));
+        assert!(source.contains("return nvf_rain_block_soft_level(cover, g, lo, hi, false);"));
+    }
+
     /// Every public function composes and validates with naga, called from a small entry.
     #[test]
     fn the_module_composes_and_validates() {
         use crate::mesh_blend_shader_tests::{compose, vendored_modules};
-        let probe = "import nvforever::rain_cover::{nvf_rain_open, nvf_rain_open_coarse, nvf_rain_shelter, nvf_rain_shelter_coarse, nvf_rain_known, nvf_rain_top, nvf_rain_surface};\n\
+        let probe = "import nvforever::rain_cover::{nvf_rain_open, nvf_rain_open_coarse, nvf_rain_shelter, nvf_rain_shelter_coarse, nvf_rain_known, nvf_rain_top, nvf_rain_surface, nvf_rain_open_level, nvf_rain_shelter_level, nvf_rain_shelter_level_coarse, nvf_rain_receiver};\n\
             @group(0) @binding(0) var cover: texture_2d<f32>;\n\
             @fragment fn probe(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {\n\
                 let w = p.xyz;\n\
                 let s = vec2<f32>(0.3, -0.2);\n\
-                return vec4<f32>(nvf_rain_open(cover, w, s) + nvf_rain_open_coarse(cover, w, s), nvf_rain_shelter(cover, w, s) + nvf_rain_shelter_coarse(cover, w, s), nvf_rain_known(cover, w) + nvf_rain_top(cover, w) + nvf_rain_surface(cover, w));\n\
+                let level = nvf_rain_open_level(cover, w, s) + nvf_rain_shelter_level(cover, w, s).x + nvf_rain_shelter_level_coarse(cover, w, s).y + nvf_rain_receiver(cover, w).x;\n\
+                return vec4<f32>(nvf_rain_open(cover, w, s) + nvf_rain_open_coarse(cover, w, s), nvf_rain_shelter(cover, w, s) + nvf_rain_shelter_coarse(cover, w, s), nvf_rain_known(cover, w) + nvf_rain_top(cover, w) + nvf_rain_surface(cover, w) + level);\n\
             }\n";
         let mut modules = vendored_modules();
         modules.push(("embedded://nvforever/rain_cover.wesl".into(), include_str!("rain_cover.wesl").into()));
@@ -773,5 +869,168 @@ mod tests {
         assert_eq!(rain_surface(&texels, bevy(-300.0, 20.0, 0.0)), Surface::Absorbent.code() as f32);
         assert_eq!(rain_surface(&texels, bevy(9000.0, 20.0, 0.0)), 0.0);
         assert_eq!(twin::mark(Vec4::new(0.0, 0.0, 0.0, crate::rain_cover::mark(Surface::Absorbent, true))), Vec3::new(1.0, 1.0, 1.0));
+    }
+
+    // Multi-level shelter (rain_cover/deep.rs): the grid's level-aware path where the layer does
+    // not hold (past its reach, a wind that turned), each answer the CPU's and the shader's alike.
+
+    /// `cover` for `slant` with the second surfaces measured, then the layer dropped: the grid and
+    /// its second surfaces answer alone.
+    fn without_layer(scene: &Scene, eye: Vec3, slant: Vec2) -> RainCover {
+        let mut c = cover(scene, eye, slant);
+        assert!(c.deep.answered() > 0 && c.deep.answered() == c.deep.live(), "every column measured");
+        c.layer.forget();
+        c
+    }
+
+    /// The level shader (fine path, by its twin) and `RainCover::exposure_at_level` agree with
+    /// `want` (open, confidence) at Bevy place `at`.
+    fn agree_level(c: &RainCover, at: Vec3, slant: Vec2, want: (f32, f32), what: &str) {
+        let got = rain_shelter_level(&c.texels(), at, slant, false);
+        assert!((got.x - want.0).abs() < 1e-4 && (got.y - want.1).abs() < 1e-4, "{what}, shader: {got} not {want:?}");
+        let e = c.exposure_at_level(at, slant);
+        assert!((e.open - want.0).abs() < 1e-4 && (e.confidence - want.1).abs() < 1e-4, "{what}, CPU: {e:?} not {want:?}");
+    }
+
+    /// The receiver at Bevy place `at`, the CPU's and the shader's.
+    fn receives(c: &RainCover, at: Vec3, want: (f32, Surface), what: &str) {
+        assert_eq!(c.receiver_at(at), Some(want), "{what}, CPU");
+        assert_eq!(rain_receiver(&c.texels(), at), Vec3::new(want.0, want.1.code() as f32, 1.0), "{what}, shader");
+    }
+
+    fn deck() -> Scene {
+        Scene::new(0.0).with(Vec3::new(512.0, -5000.0, 200.0), Vec3::new(1024.0, 5000.0, 400.0))
+    }
+
+    /// Upper and lower receivers at once under a deck 200 thick: the deck's top open, the road under
+    /// it sheltered (150 in from the rim the path runs into the deck's body, which the grid's slab
+    /// alone misses), the road blown in under the rim and beside it open; the road's own surface
+    /// receives under the deck, the deck's on it.
+    #[test]
+    fn a_bridge_at_both_levels() {
+        let west = Vec2::new(-0.5, 0.0);
+        let eye = Vec3::new(700.0, 0.0, 150.0);
+        let c = cover(&deck(), eye, west);
+        let under_rim = bevy(874.0, 20.0, 1.0);
+        agree_level(&c, under_rim, west, (0.0, 1.0), "the layer holds: measured");
+        let c = without_layer(&deck(), eye, west);
+        assert_eq!(rain_shelter(&c.texels(), under_rim, west, false).x, 1.0, "the grid's slab alone: open through the deck");
+        agree_level(&c, under_rim, west, (0.0, CONFIDENCE_DOWN), "under the deck, 150 in");
+        agree_level(&c, bevy(768.0, 20.0, 1.0), west, (0.0, CONFIDENCE_DOWN), "under the middle");
+        agree_level(&c, bevy(1000.0, 20.0, 1.0), west, (1.0, CONFIDENCE_DOWN), "24 in: blown in under the rim");
+        agree_level(&c, bevy(1200.0, 20.0, 1.0), west, (1.0, CONFIDENCE_DOWN), "beside it");
+        agree_level(&c, bevy(700.0, 20.0, 401.0), west, (1.0, CONFIDENCE_DOWN), "on the deck");
+        receives(&c, bevy(768.0, 20.0, 1.0), (0.0, Surface::Hard), "the road under the deck");
+        receives(&c, bevy(768.0, 20.0, 401.0), (400.0, Surface::Hard), "the deck");
+        receives(&c, bevy(1200.0, 20.0, 1.0), (0.0, Surface::Hard), "the road beside it");
+        // Straight rain: under the deck dry, on it wet, whatever the levels.
+        agree_level(&c, bevy(768.0, 20.0, 1.0), Vec2::ZERO, (0.0, CONFIDENCE_SLANT), "straight, under");
+        agree_level(&c, bevy(768.0, 20.0, 401.0), Vec2::ZERO, (1.0, CONFIDENCE_SLANT), "straight, on");
+    }
+
+    /// The wind reversed over the same deck, and the boundary crossed: in from the east rim the road
+    /// is wet only within the slant's reach of the rim with the wind blowing in (west) and dry all
+    /// along with it blowing out (east), where the west rim is the wet one; the answer turns once.
+    #[test]
+    fn a_bridge_with_the_wind_reversed() {
+        let (west, east) = (Vec2::new(-0.5, 0.0), Vec2::new(0.5, 0.0));
+        let c = without_layer(&deck(), Vec3::new(700.0, 0.0, 150.0), west);
+        agree_level(&c, bevy(1000.0, 20.0, 1.0), east, (0.0, CONFIDENCE_DOWN), "the east rim, the wind out");
+        agree_level(&c, bevy(536.0, 20.0, 1.0), east, (1.0, CONFIDENCE_DOWN), "the west rim, the wind in");
+        agree_level(&c, bevy(536.0, 20.0, 1.0), west, (0.0, CONFIDENCE_DOWN), "the west rim, the wind out");
+        // Walking in from the open road past the east rim (x 1100 down to 520) in each wind.
+        let walk = |slant: Vec2| (0..=58).map(|k| c.exposure_at_level(bevy(1100.0 - 10.0 * k as f32, 20.0, 1.0), slant).open).collect::<Vec<f32>>();
+        let (w, e) = (walk(west), walk(east));
+        assert!(w.windows(2).all(|p| p[1] <= p[0]) && w[0] == 1.0 && *w.last().unwrap() == 0.0, "{w:?}");
+        assert_eq!(w.windows(2).filter(|p| p[1] != p[0]).count(), 1, "one boundary: {w:?}");
+        let turn = w.iter().position(|&o| o == 0.0).unwrap();
+        assert!((7..=20).contains(&turn), "about 100 in from the rim at 0.5 across a unit fall: {turn}");
+        // Blowing out, the road in the deck's lee is dry too (and wet again once the path clears
+        // it); the rain blows in under the west rim instead (x 550 and less, about 100 in).
+        assert!(e[..=45].iter().all(|&o| o == 0.0) && e[55..].iter().all(|&o| o == 1.0), "{e:?}");
+        assert_eq!(e.windows(2).filter(|p| p[1] != p[0]).count(), 1, "one boundary: {e:?}");
+        agree_level(&c, bevy(1300.0, 20.0, 1.0), east, (1.0, CONFIDENCE_DOWN), "past the lee");
+    }
+
+    /// A balcony over a door: with the wind at the wall the rain reaches under the balcony's outer
+    /// edge (windward), not the door; reversed, nothing under it is wet (its lee and the wall's).
+    #[test]
+    fn a_balcony_at_both_levels() {
+        let scene = Scene::new(0.0).with(Vec3::new(-400.0, -600.0, 0.0), Vec3::new(0.0, 600.0, 800.0)).with(Vec3::new(0.0, -200.0, 300.0), Vec3::new(200.0, 200.0, 320.0));
+        let (at_wall, away) = (Vec2::new(-0.5, 0.0), Vec2::new(0.5, 0.0));
+        let c = without_layer(&scene, Vec3::new(150.0, 0.0, 150.0), at_wall);
+        agree_level(&c, bevy(150.0, 20.0, 1.0), at_wall, (1.0, CONFIDENCE_DOWN), "under the edge, windward");
+        agree_level(&c, bevy(10.0, 20.0, 1.0), at_wall, (0.0, CONFIDENCE_DOWN), "the door");
+        agree_level(&c, bevy(150.0, 20.0, 330.0), at_wall, (1.0, CONFIDENCE_DOWN), "on the balcony");
+        agree_level(&c, bevy(150.0, 20.0, 1.0), away, (0.0, CONFIDENCE_DOWN), "under the edge, leeward");
+        agree_level(&c, bevy(250.0, 20.0, 1.0), away, (0.0, CONFIDENCE_DOWN), "the street in the balcony's lee");
+        agree_level(&c, bevy(450.0, 20.0, 1.0), away, (1.0, CONFIDENCE_DOWN), "the street past it");
+        let under = |slant: Vec2| (1..=19).map(|k| c.exposure_at_level(bevy(10.0 * k as f32, 20.0, 1.0), slant).open).collect::<Vec<f32>>();
+        let (wind_in, wind_out) = (under(at_wall), under(away));
+        assert!(wind_in.windows(2).all(|p| p[1] >= p[0]) && wind_in[0] == 0.0 && wind_in[18] == 1.0, "{wind_in:?}");
+        assert!(wind_out.iter().all(|&o| o == 0.0), "{wind_out:?}");
+        receives(&c, bevy(150.0, 20.0, 1.0), (0.0, Surface::Hard), "the step under the balcony");
+        receives(&c, bevy(150.0, 20.0, 330.0), (320.0, Surface::Hard), "the balcony");
+        assert_eq!(c.under(-64.0, 300.0), Some(crate::rain_cover::Under::Solid), "the wall");
+    }
+
+    /// A doorway in the windward wall, the layer not holding: the rain blown in wets the floor just
+    /// inside, the lintel shelters what lies farther in (the grid's slab alone had it open), the wall
+    /// beside the door shelters the floor behind it.
+    #[test]
+    fn a_doorway_at_both_levels() {
+        let scene = Scene::new(0.0)
+            .with(Vec3::new(0.0, -300.0, 380.0), Vec3::new(600.0, 300.0, 400.0))
+            .with(Vec3::new(0.0, -300.0, 0.0), Vec3::new(20.0, 300.0, 400.0))
+            .with(Vec3::new(0.0, -300.0, 0.0), Vec3::new(600.0, -280.0, 400.0))
+            .with(Vec3::new(0.0, 280.0, 0.0), Vec3::new(600.0, 300.0, 400.0))
+            .with(Vec3::new(580.0, -300.0, 0.0), Vec3::new(600.0, -60.0, 400.0))
+            .with(Vec3::new(580.0, 60.0, 0.0), Vec3::new(600.0, 300.0, 400.0))
+            .with(Vec3::new(580.0, -60.0, 220.0), Vec3::new(600.0, 60.0, 400.0));
+        let west = Vec2::new(-0.6, 0.0);
+        let c = without_layer(&scene, Vec3::new(300.0, 0.0, 150.0), west);
+        let inside = bevy(400.0, 20.0, 1.0);
+        assert_eq!(rain_shelter(&c.texels(), inside, west, false).x, 1.0, "the grid's slab alone: over the lintel's slab");
+        agree_level(&c, inside, west, (0.0, CONFIDENCE_DOWN), "behind the lintel");
+        agree_level(&c, bevy(500.0, 20.0, 1.0), west, (1.0, CONFIDENCE_DOWN), "the floor inside the doorway");
+        agree_level(&c, bevy(500.0, 210.0, 1.0), west, (0.0, CONFIDENCE_DOWN), "beside the doorway, inside");
+        agree_level(&c, bevy(650.0, 20.0, 1.0), west, (1.0, CONFIDENCE_DOWN), "the step outside");
+        receives(&c, bevy(592.0, 20.0, 1.0), (0.0, Surface::Hard), "the threshold under the lintel");
+        assert_eq!(c.under(592.0, 20.0), Some(crate::rain_cover::Under::Gap { under: 220.0, floor: 0.0, surface: Surface::Hard }));
+    }
+
+    /// A roof with a hole, the layer not holding: slanted rain through the hole wets the floor
+    /// downwind of it, not under it; the rest of the floor stays dry; the roof's top is open.
+    #[test]
+    fn a_broken_roof_at_both_levels() {
+        let (lo, hi) = (300.0, 320.0);
+        let scene = Scene::new(0.0)
+            .with(Vec3::new(0.0, -600.0, lo), Vec3::new(256.0, 600.0, hi))
+            .with(Vec3::new(320.0, -600.0, lo), Vec3::new(600.0, 600.0, hi))
+            .with(Vec3::new(256.0, -600.0, lo), Vec3::new(320.0, -64.0, hi))
+            .with(Vec3::new(256.0, 64.0, lo), Vec3::new(320.0, 600.0, hi));
+        let east = Vec2::new(0.5, 0.0);
+        let c = without_layer(&scene, Vec3::new(300.0, 0.0, 150.0), east);
+        agree_level(&c, bevy(443.0, 20.0, 1.0), east, (1.0, CONFIDENCE_DOWN), "the floor the hole lets the rain onto");
+        agree_level(&c, bevy(200.0, 20.0, 1.0), east, (0.0, CONFIDENCE_DOWN), "under the roof");
+        agree_level(&c, bevy(290.0, 20.0, 1.0), east, (0.0, CONFIDENCE_DOWN), "straight under the hole: the rain comes in slanted");
+        agree_level(&c, bevy(-200.0, 20.0, 1.0), east, (1.0, CONFIDENCE_DOWN), "outside, upwind");
+        agree_level(&c, bevy(443.0, 20.0, 330.0), east, (1.0, CONFIDENCE_DOWN), "on the roof");
+        agree_level(&c, bevy(290.0, 20.0, 1.0), Vec2::ZERO, (1.0, CONFIDENCE_SLANT), "straight rain through the hole");
+        receives(&c, bevy(443.0, 20.0, 1.0), (0.0, Surface::Hard), "the floor");
+        receives(&c, bevy(443.0, 20.0, 330.0), (320.0, Surface::Hard), "the roof");
+    }
+
+    /// From under a deck the rain beyond its rim stays visible: a drop in the open beside the deck,
+    /// at the camera's height, is not hidden at either level, one under the deck is.
+    #[test]
+    fn exterior_rain_stays_visible_from_shelter() {
+        let west = Vec2::new(-0.5, 0.0);
+        let c = without_layer(&deck(), Vec3::new(768.0, 0.0, 150.0), west);
+        for slant in [Vec2::ZERO, west] {
+            assert_eq!(c.exposure_at_level(bevy(1300.0, 20.0, 150.0), slant).open, 1.0, "beside the deck, {slant}");
+            assert_eq!(c.exposure_at_level(bevy(300.0, 20.0, 150.0), slant).open, 1.0, "the other side, {slant}");
+            assert_eq!(c.exposure_at_level(bevy(768.0, 20.0, 150.0), slant).open, 0.0, "under it, {slant}");
+        }
     }
 }

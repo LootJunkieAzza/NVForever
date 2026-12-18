@@ -45,7 +45,13 @@
 //!   [documented: spheres much larger than the wavelength scatter mostly forwards, van de Hulst
 //!   1957, "Light Scattering by Small Particles"]; the shape and its numbers are [design]),
 //!   bounded per channel, and the mean way to the lights. Called in the vertex stage, once a
-//!   drop's corner; no loop in a fragment.
+//!   drop's corner; no loop in a fragment. Spray on a surface (rain_impacts.wesl, static and
+//!   moving receivers alike) calls `nvf_rain_light_facing` with the surface's normal instead: a
+//!   light below the surface's plane (a lamp under an awning, seen from the awning's top) does
+//!   not light it (`SIDE_SOFT`; [design: an NVForever adaptation of the per-particle local
+//!   lighting of Weick and Zhou, "Simulating Tropical Weather in Far Cry 6", GDC 2022, slide
+//!   120 / guide section 44; no code or numbers taken: one shared evaluation a splash, not
+//!   spherical harmonics]). The drops' call is unchanged (no side, the same arithmetic).
 //! - **Off** (count 0, the shader's loop skipped): dry, indoors, under water (no streaks and no
 //!   splashes drawn), Advanced weather off, `NVF_RAIN_LIGHT=0`. Then no light is looked at.
 //!
@@ -100,6 +106,11 @@ pub const PHASE_FORWARD: f32 = 3.0;
 /// The most light the sum gives a channel (scene units) [design].
 #[cfg(test)]
 pub const MOST: f32 = 6.0;
+/// Spray on a surface takes a light fully on the surface's side and none from this cosine below
+/// its plane (rain_light.wesl `nvf_rain_light_side`) [design: an NVForever adaptation, soft
+/// because the spray stands a few units off its surface].
+#[cfg(test)]
+pub const SIDE_SOFT: f32 = 0.25;
 
 /// The test aid `NVF_RAIN_LIGHT=0`.
 static AID_OFF: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("NVF_RAIN_LIGHT").is_ok_and(|v| matches!(v.trim(), "0" | "off")));
@@ -607,9 +618,22 @@ pub fn phase(to_light: Vec3, to_eye: Vec3) -> f32 {
     PHASE_BACK + (PHASE_FORWARD - PHASE_BACK) * (b2 * b2)
 }
 
-/// rain_light.wesl `nvf_rain_light` on the CPU: (colour, toward).
+/// rain_light.wesl `nvf_rain_light` on the CPU: (colour, toward). A drop has no side.
 #[cfg(test)]
 pub fn rain_light(table: &[[f32; 4]], world: Vec3, to_eye: Vec3) -> (Vec3, Vec3) {
+    rain_light_facing(table, world, to_eye, Vec3::ZERO)
+}
+
+/// rain_light.wesl `nvf_rain_light_side`: 1 on the side `n` faces, 0 from [`SIDE_SOFT`] below
+/// its plane; 1 for every light with `n` zero.
+#[cfg(test)]
+pub fn side(n: Vec3, to_light: Vec3) -> f32 {
+    (1.0 + n.dot(to_light) / SIDE_SOFT).clamp(0.0, 1.0)
+}
+
+/// rain_light.wesl `nvf_rain_light_facing` on the CPU: spray on a surface of normal `n`.
+#[cfg(test)]
+pub fn rain_light_facing(table: &[[f32; 4]], world: Vec3, to_eye: Vec3, n: Vec3) -> (Vec3, Vec3) {
     let load = |i: usize| Vec4::from_array(table[i]);
     let head = load(0);
     let count = (head.x as i32).clamp(0, MAX_LIGHTS as i32) as usize;
@@ -630,7 +654,7 @@ pub fn rain_light(table: &[[f32; 4]], world: Vec3, to_eye: Vec3) -> (Vec3, Vec3)
         let cone = load(3 + 3 * i);
         let to_light = offset / d2.max(1.0e-4).sqrt();
         let s = ((cone.truncate().dot(-to_light) - cone.w) / (light.w - cone.w).max(1.0e-4)).clamp(0.0, 1.0);
-        let e = light.truncate().max(Vec3::ZERO) * (falloff(d2.sqrt(), at.w, physical) * s * s);
+        let e = light.truncate().max(Vec3::ZERO) * (falloff(d2.sqrt(), at.w, physical) * s * s * side(n, to_light));
         let weight = e.dot(LUMA);
         colour += e * phase(to_light, to_eye);
         toward += to_light * weight;
@@ -1054,5 +1078,39 @@ mod tests {
         assert!(source.contains("return w * w * (0.22 / (u + 0.09));") && source.contains("return clamp(1.0 - u, 0.0, 1.0);"));
         assert!(!source.contains("@group") && !source.contains("@binding") && !source.contains("var<storage"), "no bindings of its own");
         assert!(!source.contains("textureSample"), "textureLoad only: the texture is not filterable");
+        // The side test the splashes take, and the drops' call through it with no side.
+        assert!(source.contains(&format!("const NVF_RAIN_LIGHT_SIDE_SOFT: f32 = {SIDE_SOFT:?};")));
+        assert!(source.contains("return nvf_rain_light_facing(table, world, to_eye, vec3<f32>(0.0));"));
+        assert!(source.contains("fn nvf_rain_light_facing(table: texture_2d<f32>, world: vec3<f32>, to_eye: vec3<f32>, n: vec3<f32>) -> RainLit"));
+        assert!(source.contains("return clamp(1.0 + dot(n, to_light) / NVF_RAIN_LIGHT_SIDE_SOFT, 0.0, 1.0);"));
+        assert!(source.contains("* (nvf_rain_light_falloff(d2, r2, physical) * s * s * nvf_rain_light_side(n, to_light));"));
+    }
+
+    /// Spray on a surface takes the lamps on its side and none from below its plane; a drop (no
+    /// side) takes every lamp exactly as before the side test, so the streaks do not change.
+    #[test]
+    fn spray_takes_the_lamps_on_its_side() {
+        let l = lamp(1, Vec3::new(0.0, 100.0, 0.0), RANGE, Vec3::splat(0.8));
+        let table = one(l, false);
+        let eye = Vec3::new(0.0, 0.0, 1.0);
+        // No side: the drops' light, whatever the lamp's place, and the side factor exactly 1.
+        for to_light in [Vec3::Y, -Vec3::Y, Vec3::X] {
+            assert_eq!(side(Vec3::ZERO, to_light), 1.0);
+        }
+        let below_lamp = Vec3::new(0.0, 40.0, 0.0);
+        let drop = rain_light(&table, below_lamp, eye);
+        assert_eq!(rain_light_facing(&table, below_lamp, eye, Vec3::ZERO), drop);
+        // On a surface facing up under the lamp: the drop's light, the lamp being on its side.
+        assert_eq!(rain_light_facing(&table, below_lamp, eye, Vec3::Y), drop);
+        assert!(drop.0.length() > 0.0);
+        // On the top of an awning above the lamp: nothing from below.
+        let above_lamp = Vec3::new(0.0, 160.0, 0.0);
+        assert!(rain_light(&table, above_lamp, eye).0.length() > 0.0, "a drop there is lit");
+        assert_eq!(rain_light_facing(&table, above_lamp, eye, Vec3::Y).0, Vec3::ZERO, "the awning's top is not");
+        // Soft across the plane: a lamp level with the surface keeps its light, one just below
+        // keeps some of it.
+        assert_eq!(side(Vec3::Y, Vec3::X), 1.0);
+        let just_below = Vec3::new(1.0, -0.1, 0.0).normalize();
+        assert!((0.0..1.0).contains(&side(Vec3::Y, just_below)) && side(Vec3::Y, just_below) > 0.5);
     }
 }

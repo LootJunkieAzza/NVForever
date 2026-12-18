@@ -26,7 +26,12 @@
 // The fragment shader (leaf cards and billboards, main pass) is Bevy's standard one with
 // the sun's shadow taken outside the crown on leaf cards (NVF_CROWN_SHADOW) and
 // soft cut-out edges where the view is multisampled (SOFT_EDGES; nvf_assets
-// nif_material.rs `soft_edges`).
+// nif_material.rs `soft_edges`). The bark's (TREE_BARK) is Bevy's standard forward fragment
+// (bevy_pbr pbr.wesl: alpha test, clustered decals, lighting). All three take the wet look of
+// nvforever::veg_wet, read once per tree at its root (the instance's origin; a billboard, beyond
+// the map's ring, at its pixel, which reads the weather-wide film there): leaves and billboards
+// darken a little and take a wide, restrained sheen faded out with distance, bark darkens more
+// and takes no gloss (veg_wet.rs module notes).
 
 import bevy_pbr::{
     render::mesh_functions,
@@ -41,6 +46,8 @@ import nvforever::wind_field::{nvf_tree_sway, nvf_wind_gust, nvf_wind_push};
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::pbr_fragment::pbr_input_from_standard_material;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing};
 @if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
+@if(!PREPASS_PIPELINE && TREE_BARK) import bevy_pbr::decal::clustered::apply_decals;
+@if(!PREPASS_PIPELINE) import nvforever::veg_wet::{veg_wet_film, veg_wet_foliage, veg_wet_bark, veg_wet_look, veg_wet_roughness, veg_wet_reflectance, veg_wet_mark, VEG_LEAF_DARKEN, VEG_LEAF_SHEEN, VEG_BARK_DARKEN};
 @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
 // The prepass view bind group holds the globals at binding 1 (the main pass at 11).
 @if(PREPASS_PIPELINE) @group(0) @binding(1) var<uniform> globals: Globals;
@@ -55,6 +62,8 @@ struct TreeWind {
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> tree_wind: TreeWind;
+// The vegetation's wetness map (veg_wet.rs `VegWetImage`), read with textureLoad only.
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var veg_wet_map: texture_2d<f32>;
 
 // Without the shared field: how far the top of the tree moves along the wind, as a fraction of
 // its height, at full strength [tuned by eye].
@@ -273,6 +282,24 @@ fn fragment(
     // samples it covers and the depth test is for equality: nothing to test here.
     @if(!PREPASS_PIPELINE && PREPASS_COVERAGE) pbr_input.material.base_color.a = 1.0;
     @if(!PREPASS_PIPELINE && !SOFT_EDGES && !PREPASS_COVERAGE) pbr_input.material.base_color = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color);
+    // Bark: Bevy's standard fragment's clustered decals.
+    @if(!PREPASS_PIPELINE && TREE_BARK) apply_decals(&pbr_input);
+    // Wet (nvforever::veg_wet): one value for the whole tree, from its root, so a card swaying
+    // across a cell's edge keeps it; nothing changes while the map is off or dry.
+    @if(!PREPASS_PIPELINE && !TREE_BILLBOARD) let veg_from = mesh_functions::get_world_from_local(in.instance_index);
+    @if(!PREPASS_PIPELINE && !TREE_BILLBOARD) let veg_root = veg_from[3].xyz;
+    @if(!PREPASS_PIPELINE && !TREE_BILLBOARD) let veg_height = tree_wind.motion.w * length(veg_from[0].xyz);
+    @if(!PREPASS_PIPELINE && TREE_BILLBOARD) let veg_root = in.world_position.xyz;
+    @if(!PREPASS_PIPELINE && TREE_BILLBOARD) let veg_height = 0.0;
+    @if(!PREPASS_PIPELINE) let veg_film = veg_wet_film(veg_wet_map, veg_root, veg_height);
+    @if(!PREPASS_PIPELINE) if veg_film > 0.0 {
+        let veg_far = distance(view.world_position.xyz, veg_root);
+        @if(TREE_BARK) let veg_look = veg_wet_look(veg_wet_bark(veg_film), VEG_BARK_DARKEN, 0.0, veg_far);
+        @if(!TREE_BARK) let veg_look = veg_wet_look(veg_wet_foliage(veg_film), VEG_LEAF_DARKEN, VEG_LEAF_SHEEN, veg_far);
+        pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * veg_look.x, pbr_input.material.base_color.a);
+        pbr_input.material.perceptual_roughness = veg_wet_roughness(pbr_input.material.perceptual_roughness, veg_look.y);
+        pbr_input.material.reflectance = veg_wet_reflectance(pbr_input.material.reflectance, veg_look.y);
+    }
     // Leaf cards receive no shadows (tree.rs `spawn`); the sun's comes from where its ray
     // leaves the crown (vendored bevy_pbr pbr_functions.wesl, "crown shadow"), the crown
     // leaning with the tree. The gust is the mean one: this is a fragment's work, and the crown
@@ -289,5 +316,8 @@ fn fragment(
     out.color = apply_pbr_lighting(pbr_input);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     @if(!PREPASS_PIPELINE && SOFT_EDGES) out.color.a = edge;
+    // The vegetation mark (nvforever::veg_wet `veg_wet_mark`): the wet ground's composite leaves
+    // this pixel to the look above. Not with alpha to coverage, whose alpha is the edge.
+    @if(!PREPASS_PIPELINE && !SOFT_EDGES) out.color.a = veg_wet_mark(veg_wet_map);
     return out;
 }

@@ -60,13 +60,19 @@ pub struct WindParams {
 pub struct LeafCards {
     #[uniform(100)]
     pub wind: WindParams,
+    /// The vegetation's wetness map (veg_wet.rs `VegWetImage`; tree.wesl `veg_wet_map`): the
+    /// same image for every tree, written in place, so the material never changes with the rain.
+    #[texture(101, sample_type = "float", filterable = false)]
+    pub veg_wet: Handle<Image>,
 }
 
-/// Bark: leaning with the leaves.
+/// Bark: leaning with the leaves; darkening in the wet (its own fragment, tree.wesl).
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct BarkWind {
     #[uniform(100)]
     pub wind: WindParams,
+    #[texture(101, sample_type = "float", filterable = false)]
+    pub veg_wet: Handle<Image>,
 }
 
 /// Distant tree billboards (treelod.rs): upright cards turned about the vertical towards
@@ -76,6 +82,17 @@ pub struct BarkWind {
 pub struct TreeBillboards {
     #[uniform(100)]
     pub wind: WindParams,
+    #[texture(101, sample_type = "float", filterable = false)]
+    pub veg_wet: Handle<Image>,
+}
+
+/// The kind of tree part a pipeline draws, to the fragment stage as well as the vertex stage
+/// (tree.wesl's fragment picks the wet look by it).
+fn push_kind(descriptor: &mut RenderPipelineDescriptor, def: &'static str) {
+    descriptor.vertex.shader_defs.push(def.into());
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        fragment.shader_defs.push(def.into());
+    }
 }
 
 impl MaterialExtension for TreeBillboards {
@@ -94,7 +111,7 @@ impl MaterialExtension for TreeBillboards {
         _: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        descriptor.vertex.shader_defs.push("TREE_BILLBOARD".into());
+        push_kind(descriptor, "TREE_BILLBOARD");
         // Billboards crossfade with the cells whose trees they stand in for (treelod.rs).
         nvf_assets::fade_prepass(descriptor, key.mesh_key);
         nvf_assets::enable_foliage_canopy(descriptor);
@@ -125,7 +142,7 @@ impl MaterialExtension for LeafCards {
         _: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        descriptor.vertex.shader_defs.push("TREE_LEAVES".into());
+        push_kind(descriptor, "TREE_LEAVES");
         // Trees fade in and out with their cells (fade.rs).
         nvf_assets::fade_prepass(descriptor, key.mesh_key);
         nvf_assets::enable_foliage_canopy(descriptor);
@@ -150,13 +167,18 @@ impl MaterialExtension for BarkWind {
     fn prepass_vertex_shader() -> ShaderRef {
         SHADER.into()
     }
+    /// Bevy's standard fragment, line for line (bevy_pbr pbr.wesl's forward path, decals
+    /// included), with the wet bark's darkening (tree.wesl).
+    fn fragment_shader() -> ShaderRef {
+        SHADER.into()
+    }
     fn specialize(
         _: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         _: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        descriptor.vertex.shader_defs.push("TREE_BARK".into());
+        push_kind(descriptor, "TREE_BARK");
         // Trees fade in and out with their cells (fade.rs).
         nvf_assets::fade_prepass(descriptor, key.mesh_key);
         nvf_assets::depth_equal(descriptor, key.mesh_key);
@@ -169,6 +191,9 @@ pub struct TreePlugin;
 impl Plugin for TreePlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "tree.wesl");
+        // The wetness map every tree material binds (veg_wet.rs; made here too, so a tree can be
+        // built whichever plugin comes first).
+        app.init_resource::<crate::veg_wet::VegWetImage>();
         app.add_plugins((
             MaterialPlugin::<LeafMaterial>::default(),
             MaterialPlugin::<BarkMaterial>::default(),
@@ -305,6 +330,15 @@ pub struct TreeMeshes {
     pub first: bool,
     pub level: usize,
     pub order: usize,
+}
+
+impl TreeMeshes {
+    /// The crown of the tree a part placed at `at` belongs to, in the world: its middle and
+    /// radius (Bevy units; veg_wet.rs sheds drops from it).
+    pub fn crown(&self, at: &GlobalTransform) -> (Vec3, f32) {
+        let scale = at.affine().matrix3.x_axis.length();
+        (at.transform_point(self.lod.centre), self.lod.radius * scale)
+    }
 }
 
 /// The heading (of [`LEAF_ORDERS`]) the camera at `eye` lies in from a tree whose own
@@ -445,6 +479,7 @@ pub struct TreeCtx<'w> {
     cache: ResMut<'w, TreeCache>,
     leaf_materials: ResMut<'w, Assets<LeafMaterial>>,
     bark_materials: ResMut<'w, Assets<BarkMaterial>>,
+    veg_wet: Res<'w, crate::veg_wet::VegWetImage>,
 }
 
 impl TreeCtx<'_> {
@@ -458,7 +493,7 @@ impl TreeCtx<'_> {
         if let Some(v) = self.cache.0.get(&tree) {
             return v.clone();
         }
-        let made = build(world, tree, models, &mut self.leaf_materials, &mut self.bark_materials).map(Arc::new);
+        let made = build(world, tree, models, &mut self.leaf_materials, &mut self.bark_materials, &self.veg_wet.0).map(Arc::new);
         if made.is_none() {
             warn!("TREE {tree:08X}: no generated geometry, drawing its billboard");
         }
@@ -473,6 +508,7 @@ fn build(
     models: &mut ModelCtx,
     leaf_materials: &mut Assets<LeafMaterial>,
     bark_materials: &mut Assets<BarkMaterial>,
+    veg_wet: &Handle<Image>,
 ) -> Option<TreeVisual> {
     let rec = fnv_world::placed::tree_record(world.lo, world.schema, tree)?;
     let bytes = models.data.read(&rec.model)?;
@@ -526,7 +562,7 @@ fn build(
                 reflectance: 0.2,
                 ..default()
             },
-            extension: BarkWind { wind },
+            extension: BarkWind { wind, veg_wet: veg_wet.clone() },
         });
         let h = models.meshes.add(mesh);
         if lod_built() {
@@ -636,7 +672,7 @@ fn build(
                 reflectance: 0.1,
                 ..default()
             },
-            extension: LeafCards { wind: WindParams { crown, ..wind } },
+            extension: LeafCards { wind: WindParams { crown, ..wind }, veg_wet: veg_wet.clone() },
         });
         leaf_base = Some((parts.len(), verts, crown, reach));
         parts.push(TreePart { mesh: orders[0].clone(), material: PartMaterial::Leaves(mat), aabb, levels: Arc::from(vec![orders]) });

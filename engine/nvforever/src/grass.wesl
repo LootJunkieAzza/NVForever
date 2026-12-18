@@ -83,6 +83,7 @@ import nvforever::wind_field::{nvf_wind_drift, nvf_wind_gust, nvf_wind_push};
 @if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS && NVF_SUN_VISIBILITY) import bevy_pbr::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT;
 @if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS && NVF_SUN_VISIBILITY) import nvforever::sun_visibility::nvf_sun_visibility;
 @if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
+@if(!PREPASS_PIPELINE) import nvforever::veg_wet::{veg_wet_film, veg_wet_foliage, veg_wet_look, veg_wet_roughness, veg_wet_reflectance, veg_wet_mark, VEG_GRASS_HEIGHT, VEG_GRASS_DARKEN, VEG_GRASS_SHEEN};
 @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
 // The prepass view bind group holds the globals at binding 1 (the main pass at 11).
 @if(PREPASS_PIPELINE) @group(0) @binding(1) var<uniform> globals: Globals;
@@ -116,6 +117,8 @@ struct GrassParams {
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> grass: GrassParams;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var burn_map: texture_2d<f32>;
+// The vegetation's wetness map (veg_wet.rs `VegWetImage`), read with textureLoad only.
+@group(constants::MATERIAL_BIND_GROUP) @binding(104) var veg_wet_map: texture_2d<f32>;
 
 // A record of the instanced path (grass.rs `Record`). A model vertex (`grass_proto`, grass.rs
 // `proto_records`): a = (position xyz, sway weight), b = (uv, 0, 0), c = (linear colour rgb,
@@ -332,7 +335,12 @@ fn grass_vertex(
             vc *= hue_var * luma_var;
         }
         @if(!PREPASS_PIPELINE && VERTEX_UVS_B) vc *= 1.0 + GUST_SHEEN * (2.0 * gust - 1.0) * saturate(uv_b.x) * saturate(grass.field.x * 3.0);
-        out.color = vec4<f32>(vc, 1.0);
+        // Main pass: the plant's wetness (nvforever::veg_wet, read at its foot: one value for the
+        // whole plant however it sways) rides in the colour's alpha, which the fragment takes out
+        // and sets back to 1 before anything reads it. The prepass keeps 1 (its alpha test).
+        var veg_alpha = 1.0;
+        @if(!PREPASS_PIPELINE) veg_alpha = veg_wet_foliage(veg_wet_film(veg_wet_map, foot, VEG_GRASS_HEIGHT));
+        out.color = vec4<f32>(vc, veg_alpha);
     }
     @if(VERTEX_OUTPUT_INSTANCE_INDEX) out.instance_index = instance_index;
     @if(VISIBILITY_RANGE_DITHER) out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(
@@ -435,7 +443,14 @@ fn fragment(
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
     @if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
-    var pbr_input = pbr_input_from_standard_material(in, is_front);
+    // The plant's wetness from the colour's alpha (grass_vertex), the alpha set back to 1.
+    var veg_in = in;
+    var veg_w = 0.0;
+    @if(VERTEX_COLORS) {
+        veg_w = in.color.a;
+        veg_in.color.a = 1.0;
+    }
+    var pbr_input = pbr_input_from_standard_material(veg_in, is_front);
     let cutoff = max(pbr_input.material.alpha_cutoff, 0.01);
     let alpha = pbr_input.material.base_color.a;
     @if(!PREPASS_PIPELINE && GRASS_COVERAGE) let coverage = saturate(alpha / cutoff);
@@ -457,6 +472,13 @@ fn fragment(
         pbr_input.diffuse_occlusion *= vec3<f32>(root_ao);
         let root_grounding = mix(0.68, 1.0, smoothstep(0.0, 0.28, canopy_tip));
         pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * root_grounding, pbr_input.material.base_color.a);
+    }
+    // Wet (nvforever::veg_wet): a little darker, a wide restrained sheen fading out with distance.
+    if veg_w > 0.0 {
+        let veg_look = veg_wet_look(veg_w, VEG_GRASS_DARKEN, VEG_GRASS_SHEEN, distance(view.world_position.xyz, in.world_position.xyz));
+        pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * veg_look.x, pbr_input.material.base_color.a);
+        pbr_input.material.perceptual_roughness = veg_wet_roughness(pbr_input.material.perceptual_roughness, veg_look.y);
+        pbr_input.material.reflectance = veg_wet_reflectance(pbr_input.material.reflectance, veg_look.y);
     }
     var out: FragmentOutput;
     // Grass weighs the ambient light and the sun differently from other surfaces
@@ -535,5 +557,8 @@ fn fragment(
     out.color = vec4(lit, 1.0);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     out.color.a = coverage;
+    // The vegetation mark (nvforever::veg_wet `veg_wet_mark`): the wet ground's composite leaves
+    // this pixel to the look above. Not with alpha to coverage, whose alpha is the coverage.
+    @if(!GRASS_COVERAGE) out.color.a = veg_wet_mark(veg_wet_map);
     return out;
 }

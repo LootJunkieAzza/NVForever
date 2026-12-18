@@ -23,7 +23,8 @@ impl Plugin for GlobalsPlugin {
                 .init_resource::<Time>()
                 .init_resource::<NvfWind>()
                 .init_resource::<NvfGear>()
-                .add_systems(ExtractSchedule, (extract_frame_count, extract_time, extract_nvf_wind, extract_nvf_gear))
+                .init_resource::<NvfActorWet>()
+                .add_systems(ExtractSchedule, (extract_frame_count, extract_time, extract_nvf_wind, extract_nvf_gear, extract_nvf_actor_wet))
                 .add_systems(
                     Render,
                     prepare_globals_buffer.in_set(RenderSystems::PrepareResources),
@@ -50,6 +51,28 @@ fn extract_nvf_gear(mut commands: Commands, gear: Extract<Option<Res<NvfGear>>>)
     if let Some(gear) = gear.as_deref() {
         commands.insert_resource(*gear);
     }
+}
+
+fn extract_nvf_actor_wet(mut commands: Commands, actors: Extract<Option<Res<NvfActorWet>>>) {
+    if let Some(actors) = actors.as_deref() {
+        commands.insert_resource(*actors);
+    }
+}
+
+/// NVForever: the vectors of [`NvfActorWet::slots`], two actor slots each (nvforever
+/// actor_wet.rs `SLOTS` is twice this; globals.wesl `nvf_actor` has as many).
+pub const NVF_ACTOR_PAIRS: usize = 16;
+
+/// NVForever: how wet each tracked actor is (nvforever actor_wet.rs), read by the main pass of
+/// NIF shapes whose mesh tag names an actor slot. Written with the frame's globals, so no
+/// material changes as an actor wets and dries, and two actors sharing a material stay apart.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct NvfActorWet {
+    /// Slot k's film and drops (0-1 each): vector k / 2, xy for an even k, zw for an odd one.
+    pub slots: [Vec4; NVF_ACTOR_PAIRS],
+    /// x: the largest film or drops of any slot (0: every actor dry, the shaders' first test);
+    /// y, z, w unused.
+    pub info: Vec4,
 }
 
 /// NVForever: how wet the first-person gear is (nvforever gear_wet.rs), read by the first-person
@@ -101,6 +124,9 @@ pub struct GlobalsUniform {
     /// NVForever: [`NvfGear`]'s fields.
     nvf_gear: Vec4,
     nvf_gear_clock: Vec4,
+    /// NVForever: [`NvfActorWet`]'s fields.
+    nvf_actor_info: Vec4,
+    nvf_actor: [Vec4; NVF_ACTOR_PAIRS],
     /// WebGL2 structs must be 16 byte aligned.
     #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
     _webgl2_padding: f32,
@@ -120,6 +146,7 @@ fn prepare_globals_buffer(
     frame_count: Res<FrameCount>,
     wind: Res<NvfWind>,
     gear: Res<NvfGear>,
+    actors: Res<NvfActorWet>,
 ) {
     let buffer = globals_buffer.buffer.get_mut();
     buffer.time = time.elapsed_secs_wrapped();
@@ -131,6 +158,8 @@ fn prepare_globals_buffer(
     buffer.nvf_weather = wind.weather;
     buffer.nvf_gear = gear.wet;
     buffer.nvf_gear_clock = gear.clock;
+    buffer.nvf_actor_info = actors.info;
+    buffer.nvf_actor = actors.slots;
 
     globals_buffer
         .buffer

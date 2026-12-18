@@ -10,7 +10,8 @@
 //! - **How wet** ([`Store`]): a film and the drops, each following `dW/dt = a (1 − W) − b W` stepped
 //!   exactly ([`crate::rain_wet::relax`]), so frame rate does not change it. The rain that wets is
 //!   what reaches the player ([`reaching`]): [`crate::rain_haze::RainField::rate_at`] at the camera
-//!   times the cover's [`crate::rain_cover::RainCover::exposure`] there, asked along the streaks'
+//!   times the cover's [`crate::rain_cover::RainCover::exposure_at_level`] there (the level-aware
+//!   answer: under a measured deck or balcony its real slab), asked along the streaks'
 //!   own slant ([`crate::rain_cover::local_slant`], as the ground and the cover's rays ask), a
 //!   place the cover does not know counting as [`UNKNOWN_OPEN`] open and a known blocked one as
 //!   blocked ([`exposed`]). The film wets in tens of seconds ([`FILM_WET_SECS`]) and dries over
@@ -29,6 +30,9 @@
 //!   player_body.rs puts on the first-person weapon's and arms' shapes, and from the material: no
 //!   tag on glass, lenses, reticles, the Pip-Boy's screen, glare, glows and needle, unlit, blended,
 //!   refracting or wholly glowing shapes ([`kind_for`]).
+//! - **Not the body**: the third-person body, NPCs, companions and creatures are actor_wet.rs's;
+//!   a shape with a [`GearPart`] is never one of its shapes and the first-person pipelines never
+//!   take its shader def, so nothing is wet twice.
 //! - **Kept, reset, off**: a trip indoors and back keeps it; a travel that stays outdoors or
 //!   another worldspace starts dry ([`PlaceTrack`]); a loaded save starts the program again, so
 //!   dry. Advanced weather off: nothing kept, zeros written, and the shader's first test skips it.
@@ -148,8 +152,9 @@ impl Kind {
     }
 }
 
-/// A shape name that says the shape is see-through or a sight's mark [design].
-fn clear_part(name: &str) -> bool {
+/// A shape name that says the shape is see-through or a sight's mark [design] (actor_wet.rs
+/// leaves such shapes of actors dry too).
+pub fn clear_part(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     ["lens", "glass", "reticle", "crosshair", "screen", "glow", "scopeview"].iter().any(|w| n.contains(w))
 }
@@ -480,9 +485,11 @@ fn integrate(
         Some(at) if !indoors => {
             // The rain alone: snow and ash leave the gear dry, as the ground (rain_wet.rs).
             let rate = field.as_deref().map_or(0.0, |f| sky.as_deref().map_or(0.0, crate::rain_streaks::rain_intensity) * f.share_at(at));
-            // Asked along the streaks' own slant, as the ground and the cover's rays are.
+            // Asked along the streaks' own slant, as the ground and the cover's rays are, by the
+            // level-aware answer (one call a frame): under a deck or a balcony the measured slab
+            // shelters the player, the rain blown in under its rim still reaches them.
             let slant = crate::rain_cover::local_slant(sky.as_deref(), wind.as_deref());
-            let e = cover.as_deref().map_or(Exposure::UNKNOWN, |c| c.exposure(at, slant));
+            let e = cover.as_deref().map_or(Exposure::UNKNOWN, |c| c.exposure_at_level(at, slant));
             exposed(rate, e)
         }
         _ => (0.0, false),

@@ -44,6 +44,13 @@
 //! - **The wind-aligned layer** (rain_cover/slant.rs): near the camera the rain's slanted path is
 //!   measured by rays cast along it, out of the same budget; where it holds, the shaders take
 //!   its answer and skip the grid's path ([`RainCover::exposure`], `nvf_rain_shelter`).
+//! - **Second surfaces** (rain_cover/deep.rs): where a place has two levels (a road under a deck, a
+//!   step under a balcony, a doorway under its lintel), a column of two rays straight up and down,
+//!   out of the same budget and only at ambiguous sub-squares, finds the slab's underside and the
+//!   lower floor. [`RainCover::exposure_at_level`] (and rain_cover.wesl's `_level` functions) test a
+//!   slanted path against the measured slab instead of [`SLAB`]; [`RainCover::receiver_at`] (and
+//!   `nvf_rain_receiver`) give the lower floor as the receiver of a point under that slab. The
+//!   texture's rows from [`DEEP_ROW`] hold them; the older functions read none of it.
 //! - **Confidence** ([`Exposure::confidence`], `nvf_rain_shelter`'s y): [`CONFIDENCE_SLANT`]
 //!   measured along this slant (the layer, or the grid for straight rain); [`CONFIDENCE_DOWN`]
 //!   measured straight down and the slanted path inferred; [`CONFIDENCE_STALE`] a square not
@@ -56,11 +63,12 @@
 //!   again but keeps its height until the new sample.
 //! - **Never waits for physics**: no physics state, or its step still running off the
 //!   frame's chain (`DeferredWorld::pending`), and no ray is cast that frame.
-//! - **Limits** [design]: one height a place, so the space between a bridge's deck and the
-//!   road is only known to be under something; a slab of [`SLAB`] stands for every roof's
-//!   thickness, so a path that passes more than that below a roof's top (under a deep deck, or
-//!   low through a wall thinner than a sub-square) counts as open, unless the wind-aligned layer
-//!   measured it. A camera on a bridge sees the rain fall past the deck where the deck's squares
+//! - **Limits** [design]: one height a place in the grid, so for [`RainCover::exposure`] the space
+//!   between a bridge's deck and the road is only known to be under something; a slab of [`SLAB`]
+//!   stands for every roof's thickness, so a path that passes more than that below a roof's top
+//!   (under a deep deck, or low through a wall thinner than a sub-square) counts as open, unless
+//!   the wind-aligned layer measured it or (for [`RainCover::exposure_at_level`]) a second-surface
+//!   column did. A camera on a bridge sees the rain fall past the deck where the deck's squares
 //!   end; under it the deck's squares are dry. Squares beyond [`REFINE_REACH`] keep one sample.
 //!   The landscape's own material (by its texture, as footsteps find it) is not read: it is soil.
 //!
@@ -68,15 +76,20 @@
 //! (with the edge test, eight neighbours a square), one over the layer's lines, and at most
 //! [`RAYS_PER_FRAME`] rays in all; in a frame the grid changed, one more pass over the slots'
 //! sub-squares for the highest known top ([`RainCover::exposure`] reads it cached, never walks
-//! for it); each weather drop looks up its sub-square (a division and a compare). With Advanced
-//! weather off, after the frame that clears it: nothing. Nothing measured yet.
+//! for it); each weather drop looks up its sub-square (a division and a compare); the second
+//! surfaces' flags and columns (rain_cover/deep.rs, its cost note). [`RainCover::exposure_at_level`]
+//! reads at most [`PATH_STEPS`] grid places along the path and a column at each (counted, not
+//! measured). With Advanced weather off, after the frame that clears it: nothing. Nothing measured
+//! yet.
 
+pub mod deep;
 pub mod slant;
 
 use crate::world::bevy_to_game;
 use bevy::prelude::*;
 use nvf_play::phys::cells::Space;
 use nvf_play::phys::PhysState;
+pub use deep::{Depths, Under};
 pub use slant::{SlantLayer, SLANT_RAYS, SLANT_SIDE};
 
 /// A square's side, units [design: about two metres, under most roofs' width].
@@ -93,12 +106,20 @@ pub const SUBS: usize = (SUB * SUB) as usize;
 pub const FINE: f32 = SQUARE / SUB as f32;
 /// Texels along each side of the GPU texture's grid ([`CoverGrid::fine_texels`]); one more row
 /// holds the summary, and the wind-aligned layer's rows follow from [`SLANT_ROW`]
-/// ([`SlantLayer::texels`], [`SLANT_SIDE`] + 1 wide).
+/// ([`SlantLayer::texels`], [`SLANT_SIDE`] + 1 wide), the second surfaces' from [`DEEP_ROW`]
+/// ([`Depths::texels_into`], [`FINE_SIDE`] square, each at its grid texel's place).
 pub const FINE_SIDE: i32 = SIDE * SUB;
 pub const TEXTURE_WIDTH: u32 = FINE_SIDE as u32;
 pub const GRID_ROWS: u32 = FINE_SIDE as u32 + 1;
 pub const SLANT_ROW: u32 = GRID_ROWS;
-pub const TEXTURE_HEIGHT: u32 = GRID_ROWS + SLANT_SIDE as u32;
+pub const DEEP_ROW: u32 = SLANT_ROW + SLANT_SIDE as u32;
+pub const TEXTURE_HEIGHT: u32 = DEEP_ROW + FINE_SIDE as u32;
+/// The fine path along a slanted drop (rain_cover.wesl `NVF_RAIN_STEPS`, `_STEP`, `_EVEN`, `_GROW`):
+/// [`RainCover::exposure_at_level`] follows it as `nvf_rain_shelter_level` does.
+pub const PATH_STEPS: i32 = 35;
+pub const PATH_STEP: f32 = 16.0;
+pub const PATH_EVEN: i32 = 24;
+pub const PATH_GROW: f32 = 1.3;
 /// Rays cast a frame at most [design: the whole grid's squares in about 0.4 s at 60 frames,
 /// then its edges].
 pub const RAYS_PER_FRAME: usize = 24;
@@ -132,7 +153,6 @@ pub(crate) const FAR: f32 = 1.0e8;
 pub const MARGIN: f32 = 8.0;
 /// How thick a known surface is taken to be for a slanted drop's path (units) [design: a
 /// roof's or a deck's thickness; rain_cover.wesl `NVF_RAIN_SLAB`, which the shaders use].
-#[cfg_attr(not(test), allow(dead_code))]
 pub const SLAB: f32 = 64.0;
 /// What [`CoverGrid::fine_texels`]' summary and `nvf_rain_top` give where nothing is known.
 pub const NO_TOP: f32 = -1.0e30;
@@ -665,6 +685,8 @@ pub struct RainCover {
     pub grid: CoverGrid,
     /// The wind-aligned layer (rain_cover/slant.rs).
     pub layer: SlantLayer,
+    /// The second surfaces under the grid's tops (rain_cover/deep.rs).
+    pub deep: Depths,
     world: Option<WorldKey>,
     /// `PhysState::refs_built` when last seen.
     built: u64,
@@ -715,6 +737,111 @@ impl RainCover {
         let open = self.grid_open(world, slant);
         let sure = self.grid.confidence(at.x, at.y, slant);
         Exposure::blend(line, hold, open, sure)
+    }
+
+    /// As [`Self::exposure`] for a place at any height, the one answer actors, effects and sound
+    /// share (rain_cover.wesl `nvf_rain_shelter_level`, the fine path, without its soft edges): the
+    /// wind-aligned layer's measured line where it holds (a line's first hit is the rain's own stop,
+    /// so it is right at every level); else the path upwind over the grid, each place's slab running
+    /// from its measured underside up to its top where a second-surface column holds one (all the way
+    /// down for a solid column), else [`SLAB`] under the top. So on a deck: open; on the road under
+    /// it: sheltered, wetted only where the slant carries the rain in under the rim before the path
+    /// would have to pass the deck's body; beside it: open. Confidence and the known share as
+    /// [`Self::exposure`]'s (from the grid and the layer). A place [`deep::GAP`] or more under its
+    /// top whose column is not held asks for it (measured in later frames, Advanced weather only).
+    // The consumers (ground, gear, impacts, sound) are wired to it by the phase lead.
+    pub fn exposure_at_level(&self, world: Vec3, slant: Vec2) -> Exposure {
+        if !world.is_finite() || !slant.is_finite() {
+            return Exposure::UNKNOWN;
+        }
+        let at = Vec2::new(world.x, -world.z);
+        self.ask_below(at, world.y);
+        let (line, hold) = self.layer.answer(world, slant, || self.highest());
+        if hold >= 1.0 {
+            return Exposure::new(line, CONFIDENCE_SLANT);
+        }
+        let open = self.level_open(world, slant);
+        let sure = self.grid.confidence(at.x, at.y, slant);
+        Exposure::blend(line, hold, open, sure)
+    }
+
+    /// What receives the rain falling down the column of Bevy place `world`: the lower floor where
+    /// `world` lies under a measured second level's slab (by more than [`MARGIN`]), else the grid's
+    /// top; its height (game z, Bevy y) and kind. `None` where nothing is known (rain_cover.wesl
+    /// `nvf_rain_receiver`). Asks as [`Self::exposure_at_level`] does.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn receiver_at(&self, world: Vec3) -> Option<(f32, Surface)> {
+        if !world.is_finite() {
+            return None;
+        }
+        let (x, y) = (world.x, -world.z);
+        let top = self.grid.top(x, y)?;
+        self.ask_below(Vec2::new(x, y), world.y);
+        if let Some(Under::Gap { under, floor, surface }) = self.deep.under(&self.grid, x, y) {
+            if world.y < under - MARGIN {
+                return Some((floor, surface));
+            }
+        }
+        Some((top, self.grid.surface(x, y)))
+    }
+
+    /// What lies under the known top over game (x, y), as measured under that top; `None` where no
+    /// column holds an answer (then the grid's [`SLAB`] stands).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn under(&self, x: f32, y: f32) -> Option<Under> {
+        self.deep.under(&self.grid, x, y)
+    }
+
+    /// A place at game height `z` over game `at`, [`deep::GAP`] or more under its known top, asks for
+    /// its column; nothing with Advanced weather off.
+    fn ask_below(&self, at: Vec2, z: f32) {
+        if crate::wind_field::advanced() && self.grid.top(at.x, at.y).is_some_and(|top| z < top - deep::GAP) {
+            self.deep.ask(at.x, at.y, z);
+        }
+    }
+
+    /// The bottom of the slab under the known top `top` over game place `g` for a slanted path: the
+    /// measured underside (no thinner than [`deep::THIN`]; a solid column all the way down), else
+    /// [`SLAB`] under the top.
+    fn slab_bottom(&self, g: Vec2, top: f32) -> f32 {
+        match self.deep.under(&self.grid, g.x, g.y) {
+            Some(Under::Solid) => NO_TOP,
+            Some(Under::Gap { under, .. }) => under.min(top - deep::THIN),
+            None => top - SLAB,
+        }
+    }
+
+    /// The grid's level-aware slab test along the fine path (rain_cover.wesl `nvf_rain_path_level`
+    /// with hard edges; 1 open, 0 shut).
+    fn level_open(&self, world: Vec3, slant: Vec2) -> f32 {
+        let Some(highest) = self.highest() else { return 1.0 };
+        let highest = highest - MARGIN;
+        let start = Vec2::new(world.x, -world.z);
+        let blocks = |g: Vec2, lo: f32, hi: f32| self.grid.top(g.x, g.y).is_some_and(|top| hi.min(top - MARGIN) > lo.max(self.slab_bottom(g, top)));
+        let s = slant.length();
+        let leans = s > 1.0e-4;
+        let way = if leans { Vec2::new(-slant.x, slant.y) / s } else { Vec2::ZERO };
+        let rise = 1.0 / s.max(1.0e-4);
+        let (mut gone, mut stride) = (0.5 * PATH_STEP, PATH_STEP);
+        let mut hi = world.y + if leans { gone * rise } else { FAR };
+        let mut shut = blocks(start, world.y, hi);
+        for k in 1..PATH_STEPS {
+            let lo = hi;
+            if lo > highest || shut {
+                break;
+            }
+            hi = world.y + (gone + stride) * rise;
+            shut = blocks(start + way * (gone + 0.5 * stride), lo, hi);
+            gone += stride;
+            if k >= PATH_EVEN {
+                stride *= PATH_GROW;
+            }
+        }
+        if shut {
+            0.0
+        } else {
+            1.0
+        }
     }
 
     /// The grid's highest known top: the cached one while the grid is as it was when cached.
@@ -778,12 +905,14 @@ impl RainCover {
             }
             self.grid.forget();
             self.layer.forget();
+            self.deep.forget();
             self.world = Some(world);
             self.built = built;
         } else if built != self.built {
             self.built = built;
             self.grid.stale();
             self.layer.stale();
+            self.deep.stale();
         }
         self.settle();
     }
@@ -796,6 +925,7 @@ impl RainCover {
             self.grid.forget();
         }
         self.layer.forget();
+        self.deep.forget();
         self.world = None;
         self.settle();
     }
@@ -804,17 +934,22 @@ impl RainCover {
     pub fn age(&mut self, dt: f32) {
         self.grid.age(dt);
         self.layer.age(dt);
+        self.deep.age(dt);
         self.settle();
     }
 
     /// One frame's rays about game `eye` for rain of `slant` (Bevy x, z per unit of fall): the
-    /// layer's share first ([`SLANT_RAYS`]), the grid's, then the layer takes what is left;
-    /// [`RAYS_PER_FRAME`] in all at most. `cast` is a segment's start and end (game space) to its
-    /// first hit's height and kind. The rays cast.
+    /// layer's share first ([`SLANT_RAYS`]), the second surfaces' ([`deep::DEEP_RAYS`], only
+    /// columns due), the grid's, then the layer takes what is left; [`RAYS_PER_FRAME`] in all at
+    /// most. After the grid's rays the columns its changes voided are dropped and the new ambiguous
+    /// ones flagged. `cast` is a segment's start and end (game space) to its first hit's height and
+    /// kind. The rays cast.
     pub fn sample(&mut self, eye: Vec3, slant: Vec2, mut cast: impl FnMut(Vec3, Vec3) -> Option<(f32, Surface)>) -> usize {
         self.layer.steer(slant, eye);
         let mut rays = self.layer.sample(eye, SLANT_RAYS.min(RAYS_PER_FRAME), |a, b| cast(a, b).map(|f| f.0));
+        rays += self.deep.sample(&self.grid, eye, deep::DEEP_RAYS.min(RAYS_PER_FRAME - rays), &mut cast);
         rays += self.grid.sample_classed(eye.truncate(), RAYS_PER_FRAME - rays, |at| cast(at.extend(eye.z + RAY_RISE), at.extend(eye.z - RAY_DROP)));
+        self.deep.refresh(&self.grid, eye);
         rays += self.layer.sample(eye, RAYS_PER_FRAME - rays, |a, b| cast(a, b).map(|f| f.0));
         self.settle();
         rays
@@ -829,6 +964,10 @@ impl RainCover {
         let wide = (SLANT_SIDE + 1) as usize;
         for (k, t) in self.layer.texels().into_iter().enumerate() {
             out[(SLANT_ROW as usize + k / wide) * TEXTURE_WIDTH as usize + k % wide] = t;
+        }
+        let start = (DEEP_ROW * TEXTURE_WIDTH) as usize;
+        for (k, t) in self.deep.texels().into_iter().enumerate() {
+            out[start + k] = t;
         }
         out
     }
@@ -1419,5 +1558,127 @@ mod tests {
         assert_eq!(e, Exposure::new(0.0, CONFIDENCE_SLANT), "measured along the drops' own path");
         assert_eq!(crate::rain_ground::open_share(e), 0.0, "the ground's map: dry");
         assert_eq!(crate::gear_wet::exposed(1.0, e), (0.0, true), "the gear: dry, and drying under cover");
+    }
+
+    fn bridge() -> slant::scene::Scene {
+        slant::scene::Scene::new(0.0).with(Vec3::new(512.0, -5000.0, 200.0), Vec3::new(1024.0, 5000.0, 400.0))
+    }
+
+    /// The second surfaces take their rays out of the same budget: never more than RAYS_PER_FRAME a
+    /// frame in all, never more than DEEP_RAYS for the columns; the road under the deck is found.
+    #[test]
+    fn the_second_surfaces_share_the_budget() {
+        let scene = bridge();
+        let mut c = RainCover::default();
+        c.observe(key(1), 0);
+        let eye = Vec3::new(700.0, 0.0, 150.0);
+        let mut frames = 0;
+        loop {
+            let (mut all, mut columns) = (0, 0);
+            let n = c.sample(eye, Vec2::new(-0.5, 0.0), |a, b| {
+                all += 1;
+                columns += usize::from(a.truncate() == b.truncate() && a.z != eye.z + RAY_RISE);
+                scene.cast(a, b).map(|h| (h, Surface::Hard))
+            });
+            assert_eq!(n, all);
+            assert!(n <= RAYS_PER_FRAME && columns <= deep::DEEP_RAYS, "{n} {columns}");
+            assert!(c.deep.live() <= deep::DEEP_CAP);
+            frames += 1;
+            if n == 0 || frames > 3000 {
+                break;
+            }
+        }
+        assert!(frames < 3000);
+        assert_eq!(c.under(768.0, 20.0), Some(Under::Gap { under: 200.0, floor: 0.0, surface: Surface::Hard }));
+        assert_eq!(c.deep.answered(), c.deep.live());
+    }
+
+    /// A travel forgets the columns with the squares (written once); streamed collision makes them
+    /// due again, their answers kept until then.
+    #[test]
+    fn a_travel_forgets_the_second_surfaces() {
+        let scene = bridge();
+        let mut c = RainCover::default();
+        c.observe(key(1), 0);
+        let eye = Vec3::new(700.0, 0.0, 150.0);
+        let cast = |a: Vec3, b: Vec3| scene.cast(a, b).map(|h| (h, Surface::Hard));
+        for _ in 0..3000 {
+            if c.sample(eye, Vec2::ZERO, cast) == 0 {
+                break;
+            }
+        }
+        assert!(c.deep.live() > 0 && c.under(768.0, 20.0).is_some());
+        c.observe(key(1), 5);
+        assert!(c.under(768.0, 20.0).is_some(), "streamed in: kept");
+        let mut columns = 0;
+        c.sample(eye, Vec2::ZERO, |a, b| {
+            columns += usize::from(a.truncate() == b.truncate() && a.z != eye.z + RAY_RISE);
+            cast(a, b)
+        });
+        assert!(columns > 0, "due again");
+        let before = c.deep.generation();
+        c.observe(key(2), 5);
+        assert_eq!((c.deep.live(), c.under(768.0, 20.0)), (0, None));
+        assert_eq!(c.deep.generation(), before + 1);
+        assert!(c.deep.texels().iter().all(|t| t[3] == 0.0));
+    }
+
+    /// Advanced weather off: `update_cover` clears before anything is cast, the clear drops every
+    /// column (written once) and a second clear writes nothing; the shared answer for a place under
+    /// the deck is then the unknown one.
+    #[test]
+    fn off_is_off_for_the_second_surfaces() {
+        let source = include_str!("rain_cover.rs").replace("\r\n", "\n");
+        let body = &source[source.find("pub fn update_cover(").expect("the system")..];
+        assert!(body.find("cover.clear();\n        return;").expect("the gate") < body.find("cover.sample(").expect("the rays"));
+        let scene = bridge();
+        let mut c = RainCover::default();
+        c.observe(key(1), 0);
+        for _ in 0..3000 {
+            if c.sample(Vec3::new(700.0, 0.0, 150.0), Vec2::ZERO, |a, b| scene.cast(a, b).map(|h| (h, Surface::Hard))) == 0 {
+                break;
+            }
+        }
+        assert!(c.deep.live() > 0);
+        let before = c.deep.generation();
+        c.clear();
+        assert_eq!((c.deep.live(), c.deep.generation()), (0, before + 1));
+        c.clear();
+        assert_eq!(c.deep.generation(), before + 1, "nothing held: nothing written");
+        assert_eq!(c.exposure_at_level(Vec3::new(768.0, 1.0, -20.0), Vec2::new(0.5, 0.0)), Exposure::UNKNOWN);
+        assert_eq!(c.receiver_at(Vec3::new(768.0, 1.0, -20.0)), None);
+    }
+
+    /// A consumer's question about a place under a wide deck, far from any rim, flags its column; a
+    /// later frame measures it and the answer and the receiver follow.
+    #[test]
+    fn a_question_under_a_deck_is_measured() {
+        let scene = slant::scene::Scene::new(0.0).with(Vec3::new(-5000.0, -5000.0, 200.0), Vec3::new(5000.0, 5000.0, 400.0));
+        let mut c = RainCover::default();
+        c.observe(key(1), 0);
+        // The camera on the deck: nothing ambiguous about it.
+        let eye = Vec3::new(10.0, 10.0, 450.0);
+        let cast = |a: Vec3, b: Vec3| scene.cast(a, b).map(|h| (h, if h > 1.0 { Surface::Hard } else { Surface::Absorbent }));
+        for _ in 0..3000 {
+            if c.sample(eye, Vec2::ZERO, cast) == 0 {
+                break;
+            }
+        }
+        assert_eq!(c.deep.live(), 0);
+        let road = Vec3::new(100.0, 1.0, -20.0);
+        assert_eq!(c.receiver_at(road), Some((400.0, Surface::Hard)), "not measured yet: the top");
+        assert_eq!(c.exposure_at_level(road, Vec2::ZERO).open, 0.0);
+        // This frame flags the asked column (after the grid's rays); the next ones measure it.
+        c.sample(eye, Vec2::ZERO, cast);
+        assert_eq!(c.deep.live(), 1);
+        for _ in 0..3000 {
+            if c.sample(eye, Vec2::ZERO, cast) == 0 {
+                break;
+            }
+        }
+        assert_eq!(c.under(100.0, 20.0), Some(Under::Gap { under: 200.0, floor: 0.0, surface: Surface::Absorbent }));
+        assert_eq!(c.receiver_at(road), Some((0.0, Surface::Absorbent)), "the road");
+        assert_eq!(c.receiver_at(Vec3::new(100.0, 401.0, -20.0)), Some((400.0, Surface::Hard)), "the deck");
+        assert_eq!(c.exposure_at_level(road, Vec2::ZERO), Exposure::new(0.0, CONFIDENCE_SLANT));
     }
 }

@@ -12,7 +12,11 @@
 // layer (rain_cover/slant.rs): one texel a line of the rain's slant, (column, row - SLANT_ROW) its
 // lattice place modulo the layer's side: x its first hit's height, yz its place, w 1; the first
 // layer row's texel at column SLANT_SIDE: xy the slant the lines were cast along (Bevy x, z), z the
-// height their places are taken at (Bevy y), w 1 while the layer holds lines.
+// height their places are taken at (Bevy y), w 1 while the layer holds lines. From NVF_RAIN_DEEP_ROW
+// the second surfaces (rain_cover/deep.rs): one texel a sub-square at its grid texel's place, x the
+// underside of the slab under the top (NVF_RAIN_NO_TOP: solid down), y the lower floor, z the top it
+// was measured under (taken only while the grid texel's top is that one), w 1 + the floor's class;
+// 0 where nothing is measured. Only the `_level` functions and `nvf_rain_receiver` read them.
 //
 // Confidence (`nvf_rain_shelter`'s y): NVF_RAIN_SURE measured along this slant (a layer line, or
 // the grid's straight-down sample for straight rain), NVF_RAIN_DOWN measured straight down with
@@ -36,6 +40,9 @@ const NVF_RAIN_SLANT_SIDE: i32 = 32;
 const NVF_RAIN_SLANT_CELL: f32 = 40.0;
 const NVF_RAIN_SLANT_MIN: f32 = 0.08;
 const NVF_RAIN_SLANT_TOL: f32 = 16.0;
+// rain_cover.rs DEEP_ROW; rain_cover/deep.rs THIN.
+const NVF_RAIN_DEEP_ROW: i32 = 129;
+const NVF_RAIN_THIN: f32 = 32.0;
 // rain_cover.rs CONFIDENCE_SLANT, CONFIDENCE_DOWN, CONFIDENCE_STALE.
 const NVF_RAIN_SURE: f32 = 1.0;
 const NVF_RAIN_DOWN: f32 = 0.75;
@@ -89,20 +96,65 @@ fn nvf_rain_block(t: vec4<f32>, lo: f32, hi: f32) -> f32 {
 // As `nvf_rain_block` at `g`, blended with the neighbouring sub-squares within NVF_RAIN_SOFT_EDGE
 // of its sides, so the answer is soft across an edge (half and half on the line).
 fn nvf_rain_block_soft(cover: texture_2d<f32>, g: vec2<f32>, lo: f32, hi: f32) -> f32 {
+    return nvf_rain_block_soft_level(cover, g, lo, hi, false);
+}
+
+// As `nvf_rain_block_soft`, each place's slab from `nvf_rain_bottom` (with `level`, the measured
+// underside where one is held).
+fn nvf_rain_block_soft_level(cover: texture_2d<f32>, g: vec2<f32>, lo: f32, hi: f32, level: bool) -> f32 {
     let q = g / NVF_RAIN_FINE;
     let f = q - floor(q);
     let toward = select(vec2<f32>(-1.0), vec2<f32>(1.0), f >= vec2<f32>(0.5));
     let edge = min(f, vec2<f32>(1.0) - f) * NVF_RAIN_FINE;
     let w = 0.5 * (vec2<f32>(1.0) - clamp(edge / NVF_RAIN_SOFT_EDGE, vec2<f32>(0.0), vec2<f32>(1.0)));
-    let b = nvf_rain_block(nvf_rain_texel(cover, g), lo, hi);
+    let b = nvf_rain_block_at(cover, g, lo, hi, level);
     if max(w.x, w.y) <= 0.0 {
         return b;
     }
     let next = toward * NVF_RAIN_FINE;
-    let bx = nvf_rain_block(nvf_rain_texel(cover, g + vec2<f32>(next.x, 0.0)), lo, hi);
-    let by = nvf_rain_block(nvf_rain_texel(cover, g + vec2<f32>(0.0, next.y)), lo, hi);
-    let bxy = nvf_rain_block(nvf_rain_texel(cover, g + next), lo, hi);
+    let bx = nvf_rain_block_at(cover, g + vec2<f32>(next.x, 0.0), lo, hi, level);
+    let by = nvf_rain_block_at(cover, g + vec2<f32>(0.0, next.y), lo, hi, level);
+    let bxy = nvf_rain_block_at(cover, g + next, lo, hi, level);
     return mix(mix(b, bx, w.x), mix(by, bxy, w.x), w.y);
+}
+
+// The second-surface texel of game place `g` whose grid texel is `t` (`nvf_rain_texel`, its square
+// already checked), where it was measured under t's own top; 0 otherwise.
+fn nvf_rain_deep(cover: texture_2d<f32>, g: vec2<f32>, t: vec4<f32>) -> vec4<f32> {
+    if t.w < 0.5 {
+        return vec4<f32>(0.0);
+    }
+    let f = vec2<i32>(floor(g / NVF_RAIN_FINE));
+    let side = vec2<i32>(NVF_RAIN_FINE_SIDE);
+    let d = textureLoad(cover, ((f % side) + side) % side + vec2<i32>(0, NVF_RAIN_DEEP_ROW), 0);
+    if d.w > 0.5 && abs(d.z - t.x) <= NVF_RAIN_MARGIN {
+        return d;
+    }
+    return vec4<f32>(0.0);
+}
+
+// The bottom of the slab under grid texel `t`'s top at `g` for a slanted path: with `level`, the
+// measured underside where one is held (no thinner than NVF_RAIN_THIN; a solid column all the way
+// down), else NVF_RAIN_SLAB under the top.
+fn nvf_rain_bottom(cover: texture_2d<f32>, g: vec2<f32>, t: vec4<f32>, level: bool) -> f32 {
+    if level {
+        let d = nvf_rain_deep(cover, g, t);
+        if d.w > 0.5 {
+            return min(d.x, t.x - NVF_RAIN_THIN);
+        }
+    }
+    return t.x - NVF_RAIN_SLAB;
+}
+
+// As `nvf_rain_block` at `g`, the slab's bottom from `nvf_rain_bottom` (without `level`, the same
+// arithmetic as `nvf_rain_block`).
+fn nvf_rain_block_at(cover: texture_2d<f32>, g: vec2<f32>, lo: f32, hi: f32, level: bool) -> f32 {
+    let t = nvf_rain_texel(cover, g);
+    if t.w < 0.5 {
+        return 0.0;
+    }
+    let overlap = min(hi, t.x - NVF_RAIN_MARGIN) - max(lo, nvf_rain_bottom(cover, g, t, level));
+    return smoothstep(0.0, NVF_RAIN_SOFT, overlap);
 }
 
 // 1 where rain reaches `world`, 0 sheltered, soft across an edge. `slant` is how far a drop moves
@@ -126,11 +178,16 @@ fn nvf_rain_open_coarse(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f3
 // Both answers: the layer's where its line holds whole (the grid's path is then not walked), the
 // grid's where it holds nothing, faded between; x open, y confidence.
 fn nvf_rain_measure(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>, steps: i32, first: f32, even: i32, grow: f32) -> vec2<f32> {
+    return nvf_rain_measure_level(cover, world, slant, steps, first, even, grow, false);
+}
+
+// As `nvf_rain_measure`, the grid's path level-aware with `level` (`nvf_rain_path_level`).
+fn nvf_rain_measure_level(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>, steps: i32, first: f32, even: i32, grow: f32, level: bool) -> vec2<f32> {
     let line = nvf_rain_slanted(cover, world, slant);
     if line.y >= 1.0 {
         return vec2<f32>(line.x, NVF_RAIN_SURE);
     }
-    let open = nvf_rain_path(cover, world, slant, steps, first, even, grow);
+    let open = nvf_rain_path_level(cover, world, slant, steps, first, even, grow, level);
     let sure = nvf_rain_grid_sure(cover, world, slant);
     return vec2<f32>(mix(open, line.x, line.y), mix(sure, NVF_RAIN_SURE, line.y));
 }
@@ -221,6 +278,11 @@ fn nvf_rain_slanted(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>) 
 
 // The path of both: `steps` samples, `first` apart, each from the `even`th on `grow` times longer.
 fn nvf_rain_path(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>, steps: i32, first: f32, even: i32, grow: f32) -> f32 {
+    return nvf_rain_path_level(cover, world, slant, steps, first, even, grow, false);
+}
+
+// As `nvf_rain_path`; with `level` each place's slab runs from its measured underside (module notes).
+fn nvf_rain_path_level(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>, steps: i32, first: f32, even: i32, grow: f32, level: bool) -> f32 {
     let summary = textureLoad(cover, vec2<i32>(0, NVF_RAIN_FINE_SIDE), 0);
     if summary.w < 0.5 {
         return 1.0;
@@ -236,14 +298,14 @@ fn nvf_rain_path(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>, ste
     var gone = 0.5 * first;
     var stride = first;
     var hi = world.y + select(NVF_RAIN_FAR, gone * rise, leans);
-    var blocked = nvf_rain_block_soft(cover, g, world.y, hi);
+    var blocked = nvf_rain_block_soft_level(cover, g, world.y, hi, level);
     for (var k = 1; k < steps; k++) {
         let lo = hi;
         if lo > highest || blocked >= 1.0 {
             break;
         }
         hi = world.y + (gone + stride) * rise;
-        blocked = max(blocked, nvf_rain_block(nvf_rain_texel(cover, g + way * (gone + 0.5 * stride)), lo, hi));
+        blocked = max(blocked, nvf_rain_block_at(cover, g + way * (gone + 0.5 * stride), lo, hi, level));
         gone += stride;
         if k >= even {
             stride *= grow;
@@ -262,6 +324,42 @@ fn nvf_rain_shelter(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>) 
 // As `nvf_rain_shelter` by the coarse path.
 fn nvf_rain_shelter_coarse(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>) -> vec2<f32> {
     return nvf_rain_measure(cover, world, slant, NVF_RAIN_COARSE_STEPS, NVF_RAIN_COARSE_STEP, 1, NVF_RAIN_COARSE_GROW);
+}
+
+// As `nvf_rain_open` for a place at any height (rain_cover.rs `RainCover::exposure_at_level`): where
+// the layer's line does not hold, the path upwind meets each place's slab from its measured
+// underside to its top (rain_cover/deep.rs), so the road under a deep deck is dry until the slant
+// carries the rain in under the rim, the deck's top is open and the floor just inside a doorway is
+// wet while the lintel shelters what lies farther in. Without second surfaces held: `nvf_rain_open`.
+fn nvf_rain_open_level(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>) -> f32 {
+    return nvf_rain_measure_level(cover, world, slant, NVF_RAIN_STEPS, NVF_RAIN_STEP, NVF_RAIN_EVEN, NVF_RAIN_GROW, true).x;
+}
+
+// x: `nvf_rain_open_level`; y: its confidence, as `nvf_rain_shelter`'s.
+fn nvf_rain_shelter_level(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>) -> vec2<f32> {
+    return nvf_rain_measure_level(cover, world, slant, NVF_RAIN_STEPS, NVF_RAIN_STEP, NVF_RAIN_EVEN, NVF_RAIN_GROW, true);
+}
+
+// As `nvf_rain_shelter_level` by the coarse path (a wall thinner than its steps can be missed).
+fn nvf_rain_shelter_level_coarse(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>) -> vec2<f32> {
+    return nvf_rain_measure_level(cover, world, slant, NVF_RAIN_COARSE_STEPS, NVF_RAIN_COARSE_STEP, 1, NVF_RAIN_COARSE_GROW, true);
+}
+
+// The surface that receives the rain falling down `world`'s column (rain_cover.rs
+// `RainCover::receiver_at`): x its height (Bevy y), y its class (as `nvf_rain_surface`), z 1 known;
+// the lower floor where `world` lies more than NVF_RAIN_MARGIN under a measured second level's
+// underside, else the grid's top; (NVF_RAIN_NO_TOP, 0, 0) where nothing is known.
+fn nvf_rain_receiver(cover: texture_2d<f32>, world: vec3<f32>) -> vec3<f32> {
+    let g = vec2<f32>(world.x, -world.z);
+    let t = nvf_rain_texel(cover, g);
+    if t.w < 0.5 {
+        return vec3<f32>(NVF_RAIN_NO_TOP, 0.0, 0.0);
+    }
+    let d = nvf_rain_deep(cover, g, t);
+    if d.w > 0.5 && world.y < d.x - NVF_RAIN_MARGIN {
+        return vec3<f32>(d.y, f32(max(i32(round(d.w)) - 1, 0)), 1.0);
+    }
+    return vec3<f32>(t.x, nvf_rain_mark(t).z, 1.0);
 }
 
 // What the known surface under `world` is made of (rain_cover.rs `Surface::code`): 0 not told (or

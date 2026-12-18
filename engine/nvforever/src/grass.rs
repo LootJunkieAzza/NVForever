@@ -190,6 +190,10 @@ pub struct GrassSway {
     /// The grass fires' burn map ([`GrassBurn`]), read by the vertex and fragment shaders.
     #[texture(101)]
     pub burn: Handle<Image>,
+    /// The vegetation's wetness map (veg_wet.rs `VegWetImage`; grass.wesl `veg_wet_map`), the
+    /// same image for every grass material, written in place: no material changes with the rain.
+    #[texture(104, sample_type = "float", filterable = false)]
+    pub veg_wet: Handle<Image>,
 }
 
 /// The extension part of [`GrassInstancedMaterial`]: as [`GrassSway`], with the shape's
@@ -207,6 +211,8 @@ pub struct GrassInstanced {
     /// One record a plant ([`plant_record`]), in blocks ([`RecordPool`]).
     #[storage(103, read_only, visibility(vertex))]
     pub instances: Handle<ShaderBuffer>,
+    #[texture(104, sample_type = "float", filterable = false)]
+    pub veg_wet: Handle<Image>,
 }
 
 /// The grass fires' burn map as a texture: one texel per patch, wrapping
@@ -735,6 +741,7 @@ pub struct GrassCtx<'w> {
     buffers: ResMut<'w, GrassBuffers>,
     path: Res<'w, GrassPath>,
     burn: Res<'w, GrassBurn>,
+    veg_wet: Res<'w, crate::veg_wet::VegWetImage>,
     fires: Option<ResMut<'w, GrassFires>>,
 }
 
@@ -748,6 +755,7 @@ impl Plugin for GrassPlugin {
             .insert_resource(self.0)
             .init_resource::<GrassCache>()
             .init_resource::<GrassBurn>()
+            .init_resource::<crate::veg_wet::VegWetImage>()
             .init_resource::<GrassPath>()
             .init_resource::<GrassBuffers>()
             .add_systems(Startup, choose_path)
@@ -1012,6 +1020,7 @@ struct ShapeSink<'a> {
     instanced: Option<(&'a mut Assets<GrassInstancedMaterial>, &'a mut GrassBuffers)>,
     params: GrassParams,
     burn: &'a Handle<Image>,
+    veg_wet: &'a Handle<Image>,
 }
 
 impl GrassCtx<'_> {
@@ -1049,6 +1058,7 @@ impl GrassCtx<'_> {
             instanced: self.path.instanced.then_some((&mut *self.instanced_materials, &mut *self.buffers)),
             params,
             burn: &self.burn.0,
+            veg_wet: &self.veg_wet.0,
         };
         let made = match g.model.as_deref().map(model_path) {
             None => Err("no model".to_string()),
@@ -1631,11 +1641,11 @@ fn load_model(path: &str, models: &mut ModelCtx, sink: &mut ShapeSink) -> Result
                 let instances = buffers.add(records_buffer(&[[0.0; RECORD_FLOATS]; MIN_RECORDS], INSTANCES_LABEL));
                 let material = materials.add(GrassInstancedMaterial {
                     base,
-                    extension: GrassInstanced { params: shape_params, burn: sink.burn.clone(), proto, instances: instances.clone() },
+                    extension: GrassInstanced { params: shape_params, burn: sink.burn.clone(), proto, instances: instances.clone(), veg_wet: sink.veg_wet.clone() },
                 });
                 ShapeDraw::Instanced(InstancedShape { material, instances })
             }
-            None => ShapeDraw::Merged(sink.merged.add(GrassMaterial { base, extension: GrassSway { params: shape_params, burn: sink.burn.clone() } })),
+            None => ShapeDraw::Merged(sink.merged.add(GrassMaterial { base, extension: GrassSway { params: shape_params, burn: sink.burn.clone(), veg_wet: sink.veg_wet.clone() } })),
         };
         shapes.push(GrassShape { positions, max_height, foot_radius, low, high, uvs, colors, indices, draw, reduced: OnceLock::new() });
     }

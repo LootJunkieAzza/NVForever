@@ -135,6 +135,14 @@ impl PlantLod {
     fn triangles(&self, level: usize) -> usize {
         self.other(level).map_or(self.shape.triangles, |l| l.2)
     }
+
+    /// The shape placed at `at` as a ball in the world: its box's middle and the box's half
+    /// diagonal (Bevy units; veg_wet.rs sheds drops from it).
+    pub fn crown(&self, at: &GlobalTransform) -> (Vec3, f32) {
+        let a = at.affine();
+        let scale = a.matrix3.x_axis.length().max(a.matrix3.y_axis.length()).max(a.matrix3.z_axis.length());
+        (Vec3::from(a.transform_point3a(self.shape.aabb.center)), Vec3::from(self.shape.aabb.half_extents).length() * scale)
+    }
 }
 
 /// Marks a plant's shape `e` just spawned with `mesh` (world.rs `spawn_model`): its culling box

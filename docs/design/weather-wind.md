@@ -252,7 +252,44 @@ path.
   under a roof. Each weapon keeps its own water; a holstered one goes on drying. It goes into the colour,
   roughness and normal before lighting, so every light sees it once. The Pip-Boy's screen, lamps and needle,
   lenses and glowing texels stay as they are. Snow leaves it dry. The other characters' gear and the
-  third-person body are not wet.
+  third-person body are actor_wet.rs's (below).
+- **Second surfaces** (`rain_cover/deep.rs`, phase 4) [design; after Weick and Zhou, "Simulating
+  Tropical Weather in Far Cry 6", GDC 2022, slides 7 and 42 / guide sections 07 and 42; no code or
+  numbers taken]. Before: the grid knew one surface a square, the highest, and asked everything below
+  it as if a 64-unit slab hung from that top, so the road under a deck or a bridge was either dry
+  through or wet through. After: the grid's rays also go on under a top and measure its underside and
+  the floor beneath it (at most 4 such columns a frame, 1,024 kept, read again when they go stale);
+  a place at least a second level's clear height (72 units) under its top asks the level-aware path,
+  whose slab ends at the measured underside. Rain blown in under a rim now wets the floor there and
+  the deck's body keeps what lies farther in dry. The drops, the wet ground (film, puddles on a
+  measured lower floor), the ground's map, the gear in hand and the splashes' moving-receiver test ask
+  it; where nothing is measured the answer is the old one. Only with Advanced weather.
+- **Moving receivers and secondary droplets** (`rain_impacts.rs`, phase 4) [design; after the same
+  talk, slide 119 / guide section 43; no code or numbers taken]. Before: a strike landed on the grid's
+  top and an actor standing over it was drawn through. After: a strike whose column shows something
+  standing well over the known surface (its top, or a measured lower floor) lands on that thing: an
+  actor, a creature, a shrub. A steep face rejects it, a flat one takes a smaller, shorter splash whose
+  look follows the surface buffer where there is one (else neutral), and nothing lands under it. Hard
+  and metal strikes throw two to a few tiny droplets off the crown's rim as extra quads of the same
+  draw, fewer with distance and none far off; they keep no state.
+- **Actors wet** (`actor_wet.rs`, phase 4) [design; after the same talk, slides 31, 36, 40, 44, 46
+  and 47 / guide sections 06, 08 to 14; no code or numbers taken]. Before: only the gear in hand got
+  wet. After: the third-person body, NPCs, companions and creatures, the nearest within about 40 m,
+  each keep a film and beads on their own clock (the gear's law, stepped exactly a few actors a frame),
+  from the cover along the streaks' slant and the rain at the place; swimming soaks them, indoors they
+  dry faster. Each shape responds by its kind (skin, hair, cloth, leather, metal, hide; glass, eyes
+  and glows stay dry). The wetness reaches the NIF material through the frame's globals and a tag per
+  shape, no texture. A travel or another worldspace starts them again; the first-person rig stays the
+  gear's, never wet twice.
+- **Wet vegetation** (`veg_wet.rs`, phase 4) [design; after the same talk, slides 53 and 136 / guide
+  sections 20 and 54; no code or numbers taken]. Before: grass and trees were wetted by the ground's
+  full-screen pass like any pixel, so a swaying leaf card's highlight could flicker at shelter edges and
+  flat cards turned to mirrors. After: a map read at each plant's root (the ground's film at its top
+  surface) gives grass, leaf cards, bark and distant billboards their own restrained look, the same on
+  every level of detail. While that map is on they mark their pixels (an alpha of 253/255 in the main
+  pass), and the ground's pass leaves those pixels alone, with Screen-space reflections off or on, so
+  nothing is darkened twice; an edge shared with the ground takes the ground's share only. Plants
+  placed as NIF models write no mark and are wetted by the ground's pass as before.
 
 ### Lightning in the clouds (`cloud_flash.rs`)
 
@@ -271,7 +308,8 @@ Grass fire reads `tree::wind_vector` as before. Scripts read the same values as 
 `NVF_WIND_FIELD=0`; `NVF_GRASS_LOD=0`; `NVF_PLANT_LOD=0`; `NVF_RAIN_STREAKS=0`; `NVF_GRASS_MERGED=1`; `NVF_RAIN_HAZE=0|cover|only|log`;
 `NVF_RAIN_IMPACTS=0|count`; `NVF_RAIN_WET=0|full` (full starts soaked), and a view of its parts
 `class`, `film`, `water`, `reflect` (joined by commas); `NVF_RAIN_LIGHT=0`, `NVF_RAIN_LIGHT_LOG=1`;
-`NVF_GEAR_WET=0|full|<0-1>`. Five
+`NVF_GEAR_WET=0|full|<0-1>`; `NVF_ACTOR_WET=0|full|<0-1>`; `NVF_VEG_WET=0|full`,
+`NVF_VEG_DROPS=1`. Five
 strengths to compare at: 0, 0.1, 0.2, 0.5, 1.
 
 ## 7. Sources

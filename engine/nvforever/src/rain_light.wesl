@@ -18,6 +18,8 @@ const NVF_RAIN_LIGHT_MAX: i32 = 16;
 const NVF_RAIN_LIGHT_BACK: f32 = 0.4;
 const NVF_RAIN_LIGHT_FORWARD: f32 = 3.0;
 const NVF_RAIN_LIGHT_MOST: f32 = 6.0;
+// rain_light.rs SIDE_SOFT.
+const NVF_RAIN_LIGHT_SIDE_SOFT: f32 = 0.25;
 
 struct RainLit {
     // The light sent to the eye (scene units), at most NVF_RAIN_LIGHT_MOST a channel.
@@ -47,7 +49,24 @@ fn nvf_rain_light_phase(to_light: vec3<f32>, to_eye: vec3<f32>) -> f32 {
 }
 
 // The lights of `table` at `world` (Bevy), seen along `to_eye` (unit, from the place to the eye).
+// A falling drop has no side: every light in range counts.
 fn nvf_rain_light(table: texture_2d<f32>, world: vec3<f32>, to_eye: vec3<f32>) -> RainLit {
+    return nvf_rain_light_facing(table, world, to_eye, vec3<f32>(0.0));
+}
+
+// How much of a light coming from `to_light` reaches spray standing on a surface of normal `n`: 1
+// on the surface's side, 0 from NVF_RAIN_LIGHT_SIDE_SOFT (a cosine) below its plane, so a lamp
+// under an awning does not light the splashes on the awning's top. `n` zero: 1 for every light
+// [design: an NVForever adaptation; the spray stands a few units off its surface, so the edge is
+// soft].
+fn nvf_rain_light_side(n: vec3<f32>, to_light: vec3<f32>) -> f32 {
+    return clamp(1.0 + dot(n, to_light) / NVF_RAIN_LIGHT_SIDE_SOFT, 0.0, 1.0);
+}
+
+// As `nvf_rain_light` for spray on a surface of normal `n` (unit; zero for none): each light
+// weighed by `nvf_rain_light_side`. The impacts light every part of one splash (crown, foot,
+// droplets thrown from it) with one call at the splash's foot, so they agree.
+fn nvf_rain_light_facing(table: texture_2d<f32>, world: vec3<f32>, to_eye: vec3<f32>, n: vec3<f32>) -> RainLit {
     let head = textureLoad(table, vec2<i32>(0, 0), 0);
     let count = clamp(i32(head.x), 0, NVF_RAIN_LIGHT_MAX);
     if count == 0 {
@@ -69,7 +88,7 @@ fn nvf_rain_light(table: texture_2d<f32>, world: vec3<f32>, to_eye: vec3<f32>) -
         let cone = textureLoad(table, vec2<i32>(3 + 3 * i, 0), 0);
         let to_light = offset / sqrt(max(d2, 1.0e-4));
         let s = clamp((dot(cone.xyz, -to_light) - cone.w) / max(light.w - cone.w, 1.0e-4), 0.0, 1.0);
-        let e = max(light.rgb, vec3<f32>(0.0)) * (nvf_rain_light_falloff(d2, r2, physical) * s * s);
+        let e = max(light.rgb, vec3<f32>(0.0)) * (nvf_rain_light_falloff(d2, r2, physical) * s * s * nvf_rain_light_side(n, to_light));
         let weight = dot(e, vec3<f32>(0.2126, 0.7152, 0.0722));
         colour += e * nvf_rain_light_phase(to_light, to_eye);
         toward += to_light * weight;

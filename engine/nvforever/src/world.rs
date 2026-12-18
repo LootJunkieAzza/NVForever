@@ -4021,7 +4021,7 @@ pub(crate) mod tests {
             .init_resource::<Assets<crate::grass::GrassInstancedMaterial>>()
             .init_resource::<crate::grass::GrassBuffers>()
             .init_resource::<crate::grass::GrassPath>()
-            .init_resource::<crate::grass::GrassBurn>()
+            .init_resource::<crate::grass::GrassBurn>().init_resource::<crate::veg_wet::VegWetImage>()
             .init_resource::<crate::emittance::EmittanceState>()
             .init_resource::<crate::readahead::ReadAhead>()
             .init_resource::<crate::stream_pace::StreamPace>()

@@ -311,6 +311,44 @@ fn gear_wet_enabled() -> bool {
     GEAR_WET.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The main pass of an actor's shapes wets them by the slot in their mesh tag (nvforever
+/// actor_wet.rs and actor_wet.wesl, which nif_material.wesl imports under this def): the game
+/// turns it on once, before any pipeline is made; a program without that module never has it
+/// [design]. Which pipelines take it: [`actor_wet_applies`].
+pub const ACTOR_WET_DEF: &str = "NVF_ACTOR_WET";
+
+static ACTOR_WET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Give the main pass of the shapes [`actor_wet_applies`] names [`ACTOR_WET_DEF`] from now on.
+pub fn enable_actor_wet() {
+    ACTOR_WET.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn actor_wet_enabled() -> bool {
+    ACTOR_WET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the pipeline of a shape keyed `key` (in a prepass or not) takes [`ACTOR_WET_DEF`] with
+/// the actors' wetness `enabled`: the main pass of every lit NIF shape that can be an actor's,
+/// which a material does not say (actors share materials with placed armour and props), so all
+/// but those that never are: first-person shapes (the gear's, nvforever gear_wet.rs: so nothing
+/// is wet twice), landscape layers and distant terrain, plants and foliage, refracting shapes, the
+/// Pip-Boy's screen and glare, and eyes. Their shader then reads one value of the frame's globals
+/// and, only while some actor is wet, the shape's mesh tag (nif_material.wesl) [design].
+pub fn actor_wet_applies(key: &NifSurfaceKey, prepass: bool, enabled: bool) -> bool {
+    enabled
+        && !prepass
+        && !key.first_person
+        && !key.terrain_layer
+        && !key.lod_terrain
+        && !key.plant_wind
+        && !key.foliage
+        && !key.refract
+        && !key.pipboy_screen
+        && !key.add_linear
+        && !key.eye
+}
+
 /// The share of the depth range the depth of first-person shapes is squeezed into
 /// (module notes, "First-person depth"; first_person_depth.wesl, the same value). Reverse
 /// z puts the near plane at 1, so they lie in [1 − share, 1]: a world surface hides them
@@ -1370,6 +1408,12 @@ impl MaterialExtension for NifSurface {
         if key.bind_group_data.first_person {
             first_person_depth(descriptor, key.mesh_key);
         }
+        // The actors' wetness (nvforever actor_wet.rs): never with the gear's, first person.
+        if actor_wet_applies(&key.bind_group_data, descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")), actor_wet_enabled()) {
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader_defs.push(ACTOR_WET_DEF.into());
+            }
+        }
         if !key.bind_group_data.hard_edges {
             // A first-person shape writes its own depth in both passes (below), a
             // refracting one is in no prepass: the edge stays the main pass's.
@@ -2096,6 +2140,33 @@ fn see_through_casts_no_shadow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The actors' wetness reaches every lit main pass that can be an actor's, and never a
+    /// first-person shape (the gear's), a prepass, the landscape, plants, glass that refracts, the
+    /// Pip-Boy's screen or an eye; off is off.
+    #[test]
+    fn actor_wetness_takes_the_main_pass_of_shapes_that_can_be_an_actors() {
+        let plain = NifSurfaceKey::with_hdr(&NifSurface::default(), false);
+        assert!(actor_wet_applies(&plain, false, true));
+        assert!(!actor_wet_applies(&plain, true, true), "no prepass");
+        assert!(!actor_wet_applies(&plain, false, false), "off is off");
+        let skin = NifSurfaceKey { skin: true, outfit: true, hair: true, facegen: true, ..plain };
+        assert!(actor_wet_applies(&skin, false, true), "skin, outfits and hair are actors' surfaces");
+        for key in [
+            NifSurfaceKey { first_person: true, ..plain },
+            NifSurfaceKey { terrain_layer: true, ..plain },
+            NifSurfaceKey { lod_terrain: true, ..plain },
+            NifSurfaceKey { plant_wind: true, ..plain },
+            NifSurfaceKey { foliage: true, ..plain },
+            NifSurfaceKey { refract: true, ..plain },
+            NifSurfaceKey { pipboy_screen: true, ..plain },
+            NifSurfaceKey { add_linear: true, ..plain },
+            NifSurfaceKey { eye: true, ..plain },
+        ] {
+            assert!(!actor_wet_applies(&key, false, true), "{key:?}");
+        }
+        assert_eq!(ACTOR_WET_DEF, "NVF_ACTOR_WET");
+    }
 
     #[test]
     fn nif_motion_prepass_preserves_targets_alpha_and_first_person_depth() {

@@ -17,9 +17,16 @@
 //   reflects what a short trace of the picture finds, else the view's cube, else the sky's
 //   colour (nvforever::rain_optics).
 // Left alone: the sky (no depth), the first-person arms and weapon (their squeezed depth),
-// silhouettes, emissive or very bright pixels, what lies under the water (the water is drawn
-// after and replaces it) and what the fog hides. Entry `rain_wet`. An engineering choice of
-// NVForever's own, not the original game's [design].
+// vegetation that wets itself (trees, leaf cards, billboards and grass mark their pixels in the
+// colour target's alpha while the vegetation map is on: `wet_plant`), silhouettes, emissive or
+// very bright pixels, what lies under the water (the water is drawn after and replaces it) and
+// what the fog hides. Entry `rain_wet`. An engineering choice of NVForever's own, not the
+// original game's [design].
+//
+// Second surfaces (rain_cover/deep.rs): a place well under the cover's known top (LEVEL_UNDER;
+// the road under a deck, a floor under a balcony) takes the level-aware coarse paths for its
+// exposure, and a lower floor the cover measured is a receiver of puddles where the slant carries
+// the rain in under the rim; every other place asks as before.
 //
 // Texture reads a pixel, worst case [counted from this code and nvforever rain_cover.wesl /
 // rain_optics.wesl, not measured]. One cover path (`nvf_rain_measure`) reads up to 6 texels of the
@@ -33,7 +40,12 @@
 //   the exposure 1 + 4 coarse paths = 81 (beyond the grid instead 1 + the layer's line, up to
 //   6), and on flat ground within PUDDLE_FAR the receiver 2 + 2 straight-down fine paths = 26;
 //   on the map in full instead one coarse path for the water's rain, 21; the material's class 2
-//   where the surface buffer has no mark. Worst 110;
+//   where the surface buffer has no mark. Worst 110. A place LEVEL_UNDER under its known top: one
+//   more read (the top), its four coarse paths level-aware (one second-surface read more a step:
+//   up to 36 each, 145 for the four), and on a measured lower floor the receiver 3 + one level-aware
+//   fine path along the slant (up to 82) instead of the two straight ones. Worst 230 there;
+// - the vegetation mark: the copy's read moved before the exposure (no read more); a plant's
+//   pixel stops there, after 5 depth reads and the copy's;
 // - ground map: 1 filtered read; surface buffer: 1 or 2; scene colour: 1;
 // - multisampled: up to 8 more depth reads for the samples' share;
 // - a puddle worth tracing: up to 16 march steps, each that turns behind with 5 more (4
@@ -45,6 +57,7 @@ import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;
 import nvf_assets::surface_buffer::{nvf_surface_mark, nvf_surface_metallic, nvf_surface_weight};
 import nvforever::rain_cover::{nvf_rain_known, nvf_rain_open, nvf_rain_open_coarse, nvf_rain_slanted, nvf_rain_surface, nvf_rain_top};
+import nvforever::rain_cover::{nvf_rain_open_level, nvf_rain_shelter_level_coarse, nvf_rain_receiver};
 import nvforever::rain_puddle::{wet_noise, wet_puddle};
 import nvforever::rain_optics::{NvfPuddleView, nvf_puddle_footprint, nvf_puddle_slope, nvf_puddle_reflect, NVF_PUDDLE_REFLECT_WORTH, NVF_PUDDLE_ROUGH};
 
@@ -233,6 +246,19 @@ const CLASS_HARD_POROSITY: f32 = 0.6;
 // this much either way (units, about one of the grid's fine texels) [design].
 const CLASS_UP: f32 = 0.7;
 const CLASS_DITHER: f32 = 32.0;
+// A place this far (units) under the cover's known top asks the level-aware paths (rain_cover/deep.rs
+// `GAP`: a second level's least clear height) [design].
+const LEVEL_UNDER: f32 = 72.0;
+// Vegetation's mark (nvforever veg_wet.wesl `VEG_WET_MARK`, rain_wet.rs `plant_share`): the alpha
+// tree.wesl and grass.wesl write into the colour target in the main pass while the vegetation map is
+// on (every other opaque surface writes 1). The copy's alpha gives the pixel's share of plant:
+// (1 - a) / (1 - PLANT_MARK), whole from PLANT_WHOLE (16-bit float storage rounds the mark to
+// 0.9921875; a multisampled pixel's resolve averages its samples, so an edge between a plant
+// and the ground reads as its share) [design: an NVForever adaptation; 253/255 so 8-bit targets
+// hold it exactly and a saved picture's alpha stays all but opaque; an alpha-to-coverage pipeline,
+// whose alpha is its coverage, writes no mark, and the composite treats its plants as before].
+const PLANT_MARK: f32 = 0.99215686;
+const PLANT_WHOLE: f32 = 0.95;
 
 // What the pass knows of a surface's material.
 struct WetMaterial {
@@ -289,6 +315,12 @@ fn wet_fog_share(d: f32) -> f32 {
     let t = clamp((d - wet.fog.x) / max(wet.fog.y - wet.fog.x, 1.0), 0.0, 1.0);
     let power = select(1.0, wet.fog.z, wet.fog.z > 0.0);
     return select(0.0, pow(t, power), t > 0.0) * clamp(wet.fog.w, 0.0, 1.0);
+}
+
+// The share of a pixel that is vegetation wetting itself, 0..1, from the copy's alpha `a`
+// (PLANT_MARK; rain_wet.rs `plant_share`): 0 for every other opaque surface (alpha 1).
+fn wet_plant(a: f32) -> f32 {
+    return clamp((1.0 - a) / ((1.0 - PLANT_MARK) * PLANT_WHOLE), 0.0, 1.0);
 }
 
 // What pixel `p` shows: xyz its offset from the camera in the world, w its raw depth (reverse
@@ -358,6 +390,17 @@ fn wet_exposure(world: vec3<f32>, n: vec3<f32>, lift: f32) -> f32 {
         return mix(UNKNOWN_OPEN, clamp(line.x, 0.0, 1.0), clamp(line.y, 0.0, 1.0));
     }
     let s = COVER_TAP * level;
+    // Well under the known top (the road under a deck, a floor under a balcony): each place's slab
+    // from its measured underside (rain_cover/deep.rs), so the rain blown in under a rim wets the
+    // floor there and the deck's body shelters what lies farther in. Elsewhere the plain paths.
+    if at.y < nvf_rain_top(cover, at) - LEVEL_UNDER {
+        var under = 0.0;
+        under += nvf_rain_shelter_level_coarse(cover, at + vec3<f32>(s, 0.0, s), wet.air.xy).x;
+        under += nvf_rain_shelter_level_coarse(cover, at + vec3<f32>(-s, 0.0, s), wet.air.xy).x;
+        under += nvf_rain_shelter_level_coarse(cover, at + vec3<f32>(s, 0.0, -s), wet.air.xy).x;
+        under += nvf_rain_shelter_level_coarse(cover, at + vec3<f32>(-s, 0.0, -s), wet.air.xy).x;
+        return clamp(under * 0.25, 0.0, 1.0);
+    }
     var open = 0.0;
     open += nvf_rain_open_coarse(cover, at + vec3<f32>(s, 0.0, s), wet.air.xy);
     open += nvf_rain_open_coarse(cover, at + vec3<f32>(-s, 0.0, s), wet.air.xy);
@@ -380,10 +423,18 @@ fn wet_face(n: vec3<f32>) -> f32 {
     return mix(side, 1.0, smoothstep(0.0, 0.8, up)) * smoothstep(-0.5, -0.1, up);
 }
 
-// Whether `world` lies on the topmost surface under open sky (1) or not (0): open just above it,
-// covered a little below; unknown anywhere is 0 (no puddle on a guess).
+// Whether `world` receives the rain (1) or not (0): on the topmost surface under open sky, open
+// just above it and covered a little below; on a lower floor the cover measured under a second
+// level (rain_cover.wesl `nvf_rain_receiver`; within LAYER_NEAR of it, LEVEL_UNDER under the
+// top), as open as the level-aware path along the rain's slant finds it (straight down nothing
+// reaches it: only what the wind carries in under the rim). Unknown anywhere is 0 (no puddle on a
+// guess).
 fn wet_receiver(world: vec3<f32>) -> f32 {
     let above = world + vec3<f32>(0.0, COVER_LIFT_UP, 0.0);
+    let lower = nvf_rain_receiver(cover, world);
+    if lower.z > 0.5 && abs(world.y - lower.x) <= LAYER_NEAR && world.y < nvf_rain_top(cover, world) - LEVEL_UNDER {
+        return clamp(nvf_rain_open_level(cover, above, wet.air.xy), 0.0, 1.0);
+    }
     let known = clamp(nvf_rain_known(cover, above), 0.0, 1.0) * clamp(nvf_rain_known(cover, world), 0.0, 1.0);
     let open = clamp(nvf_rain_open(cover, above, vec2<f32>(0.0)), 0.0, 1.0);
     let below = clamp(nvf_rain_open(cover, world - vec3<f32>(0.0, RECEIVER_SINK, 0.0), vec2<f32>(0.0)), 0.0, 1.0);
@@ -634,6 +685,13 @@ fn rain_wet(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if fog >= FOG_MOST {
         discard;
     }
+    // Vegetation that wets itself (its mark in the copy's alpha): left alone, before any cover
+    // path is walked; an edge pixel shared with the ground takes the ground's share only.
+    let shown = textureLoad(scene, pixel, 0);
+    let plant = wet_plant(shown.a);
+    if plant >= 1.0 && !viewing {
+        discard;
+    }
     // The surface's normal from the neighbours nearer in depth on each axis; none across a
     // silhouette.
     let tx = wet_axis(c, wet_place(pixel - vec2<i32>(1, 0)), wet_place(pixel + vec2<i32>(1, 0)));
@@ -690,13 +748,14 @@ fn rain_wet(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
     // The surface under the fog: the fog the world shaders drew is taken off and put back.
-    let colour = textureLoad(scene, pixel, 0).rgb;
+    let colour = shown.rgb;
     let fog_w = wet_to_space(wet.fog_colour.rgb);
     let surf_w = max((wet_to_space(colour) - fog_w * fog) / (1.0 - fog), vec3<f32>(0.0));
     let surf = wet_from_space(surf_w);
     let rel = wet_luma(surf) / max(wet_luma(wet.fog_colour.rgb), 1.0e-4);
-    // Bright or glowing pixels left alone; the effect fades out into the fog.
-    let keep = (1.0 - smoothstep(BRIGHT_FROM, BRIGHT_TO, rel)) * (1.0 - smoothstep(FOG_FADE, FOG_MOST, fog));
+    // Bright or glowing pixels left alone; the effect fades out into the fog; a plant's share of
+    // the pixel is its own.
+    let keep = (1.0 - smoothstep(BRIGHT_FROM, BRIGHT_TO, rel)) * (1.0 - smoothstep(FOG_FADE, FOG_MOST, fog)) * (1.0 - plant);
     if keep <= 0.0 && !viewing {
         discard;
     }

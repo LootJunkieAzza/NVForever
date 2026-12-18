@@ -11,6 +11,8 @@
 // engineering choice of NVForever's own, not the original game's [design].
 
 import nvforever::rain_cover::nvf_rain_open;
+import nvforever::rain_cover::nvf_rain_open_level;
+import nvforever::rain_cover::nvf_rain_top;
 import nvforever::rain_light::nvf_rain_light;
 import nvforever::wind_field::nvf_wind_gust;
 
@@ -53,6 +55,9 @@ struct Streaks {
 @group(0) @binding(1) var cover_image: texture_2d<f32>;
 @group(0) @binding(2) var light_table: texture_2d<f32>;
 
+// How far under the cover's known top (units) a drop must be to ask the level-aware path
+// (rain_cover/deep.rs `GAP`: a second level's least clear height) [design].
+const UNDER_TOP: f32 = 72.0;
 // The gust where the curtains start and are full, and what a lull keeps (rain_streaks.rs).
 const CURTAIN_FROM: f32 = 0.3;
 const CURTAIN_TO: f32 = 0.7;
@@ -183,7 +188,15 @@ fn rain_streaks_vertex(@builtin(vertex_index) vertex: u32) -> StreakOut {
     // Along its velocity relative to the world, as far as it falls in the exposure.
     let v = streaks.velocity.xyz * layer.w;
     if streaks.near.w > 0.5 {
-        alpha *= nvf_rain_open(cover_image, world, v.xz / max(-v.y, 1.0));
+        // A drop well under the known top (under a deck, a balcony, a lintel) asks the level-aware
+        // path, whose slabs run from their measured undersides, so the rain blown in under a rim
+        // shows from shelter; any other drop the plain path (one more cover read a drop).
+        let slant = v.xz / max(-v.y, 1.0);
+        if world.y < nvf_rain_top(cover_image, world) - UNDER_TOP {
+            alpha *= nvf_rain_open_level(cover_image, world, slant);
+        } else {
+            alpha *= nvf_rain_open(cover_image, world, slant);
+        }
         if alpha <= 1.0e-3 {
             return out;
         }

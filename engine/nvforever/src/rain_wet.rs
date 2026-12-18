@@ -29,6 +29,19 @@
 //!   pixel again where it changes it (no blend; elsewhere it discards). The copy lets it see
 //!   each pixel's brightness, which a blend alone cannot: glows and bright pixels are left
 //!   alone, already dark ones darken less.
+//! - **Vegetation is not wetted here** (phase 4) [design: an NVForever adaptation]: trees, leaf
+//!   cards, billboards and grass take their own wet look per plant (veg_wet.rs: read at the root,
+//!   stable as a card sways) and, while the vegetation map is on, write a mark into the colour
+//!   target's alpha in the main pass (veg_wet.wesl `veg_wet_mark`, 253/255; every other opaque
+//!   surface writes 1). The draw reads it from the copy (`wet_plant`), before any cover path, and
+//!   leaves the plant's share of the pixel alone: no darkening or sheen twice, with Screen-space
+//!   reflections off or on (the surface buffer is not needed). Chosen over a new prepass target
+//!   (a channel on every opaque pipeline, its memory and bandwidth) and over leaving the darkening
+//!   to this draw (per pixel, so a swaying card's edge would flicker across shelter edges).
+//!   Placed plants drawn through the NIF material write no mark and are wetted here as before.
+//! - **Second surfaces** (rain_cover/deep.rs): a place a second level's height under its known
+//!   top takes the level-aware paths for its film, and a lower floor the cover measured receives
+//!   puddles where the slant carries the rain in under the rim (rain_wet.wesl `LEVEL_UNDER`).
 //! - **The look** (rain_wet.wesl) [design; concepts from Lagarde, "Water drop 2b" (puddles that
 //!   fill, ripples) and "3a/3b" (wet surfaces: porous albedo darkens, a water film's Fresnel
 //!   sheen, roughness), and Weick and Zhou, Far Cry 6 (exposure, darkening by porosity apart from
@@ -978,6 +991,27 @@ mod twin {
         (SEALED_SHEEN + (1.0 - SEALED_SHEEN) * porosity) * (1.0 + (METAL_SHEEN - 1.0) * metal)
     }
 
+    /// Vegetation's mark and the share from which a pixel counts as wholly plant (rain_wet.wesl
+    /// `PLANT_MARK`, `PLANT_WHOLE`; veg_wet.wesl `VEG_WET_MARK`).
+    pub const PLANT_MARK: f32 = 253.0 / 255.0;
+    pub const PLANT_WHOLE: f32 = 0.95;
+
+    /// `wet_plant`: a pixel's share of self-wetting vegetation from the copy's alpha.
+    pub fn plant_share(a: f32) -> f32 {
+        ((1.0 - a) / ((1.0 - PLANT_MARK) * PLANT_WHOLE)).clamp(0.0, 1.0)
+    }
+
+    /// The alpha a target of `bits` per channel (8: unorm; 16: half float) holds for `a` 0..1.
+    pub fn stored(a: f32, bits: u32) -> f32 {
+        if bits == 8 {
+            (a * 255.0).round() / 255.0
+        } else {
+            // A half float between 0.5 and 1 steps by 2^-11.
+            let step = 2.0f32.powi(-11);
+            (a / step).round() * step
+        }
+    }
+
     /// `wet_spots` near the camera for a noise value `n` 0..1.
     pub fn spots(f: f32, n: f32) -> f32 {
         let w = f.clamp(0.0, 1.0);
@@ -1441,6 +1475,90 @@ mod tests {
         assert!(!source.contains("fn wet_puddle(") && !source.contains("const PUDDLE_EMPTY"), "defined once");
         const { assert!(SHEEN_MOST < 0.5 && PUDDLE_REFLECT_MOST <= 0.5 && DARKEN < 0.6, "never a mirror, never black") };
         const { assert!(PUDDLE_FAR < crate::rain_cover::SQUARE * crate::rain_cover::SIDE as f32 / 2.0, "puddles inside the cover grid") };
+    }
+
+    /// The value of `const NAME: f32 = v;` in a shader's source.
+    fn shader_f32(source: &str, name: &str) -> f32 {
+        let head = format!("const {name}: f32 = ");
+        let line = source.lines().find(|l| l.starts_with(&head)).unwrap_or_else(|| panic!("{name}"));
+        line[head.len()..].trim_end_matches(';').trim().parse().unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+
+    /// Vegetation wets itself (veg_wet.rs) and marks its pixels in the colour target's alpha; the
+    /// composite reads the mark from the copy and leaves those pixels alone (no darkening or sheen
+    /// twice), with or without the surface buffer. The mark survives an 8-bit and a half-float
+    /// target; a multisampled edge resolves to its share; every other surface (alpha 1) is no
+    /// plant; with the vegetation map off (its first state) no mark is written.
+    #[test]
+    fn vegetation_is_left_to_its_own_look() {
+        let wet = include_str!("rain_wet.wesl").replace("\r\n", "\n");
+        let veg = include_str!("veg_wet.wesl").replace("\r\n", "\n");
+        let tree = include_str!("tree.wesl").replace("\r\n", "\n");
+        let grass = include_str!("grass.wesl").replace("\r\n", "\n");
+        // One mark on both sides, the CPU twin's.
+        let (mark, veg_mark) = (shader_f32(&wet, "PLANT_MARK"), shader_f32(&veg, "VEG_WET_MARK"));
+        assert_eq!(mark, veg_mark);
+        assert!((mark - twin::PLANT_MARK).abs() < 1e-6, "{mark}");
+        assert_eq!(shader_f32(&wet, "PLANT_WHOLE"), twin::PLANT_WHOLE);
+        // The writers: the main pass only, never with alpha to coverage; 1 while the map is off.
+        assert!(veg.contains("return select(1.0, VEG_WET_MARK, textureLoad(map, vec2<i32>(0, VEG_SIDE), 0).x > 0.5);"));
+        assert!(tree.contains("@if(!PREPASS_PIPELINE && !SOFT_EDGES) out.color.a = veg_wet_mark(veg_wet_map);"));
+        assert!(tree.contains("veg_wet_mark, VEG_LEAF_DARKEN"));
+        let coverage = grass.find("    out.color.a = coverage;\n").expect("grass's own alpha");
+        let marked = grass.find("    @if(!GRASS_COVERAGE) out.color.a = veg_wet_mark(veg_wet_map);").expect("grass's mark");
+        assert!(coverage < marked, "the mark written last");
+        assert!(grass.contains("veg_wet_mark, VEG_GRASS_HEIGHT"));
+        let off = crate::veg_wet::VegWet::default();
+        assert!(off.texels()[crate::veg_wet::CELLS][0] < 0.5, "the map starts off: no mark");
+        // The reader: the copy's alpha before any cover path, a whole plant discarded, a share of
+        // one scaling every change.
+        for line in [
+            "let shown = textureLoad(scene, pixel, 0);",
+            "let plant = wet_plant(shown.a);",
+            "if plant >= 1.0 && !viewing {\n        discard;",
+            "let colour = shown.rgb;",
+            "* (1.0 - smoothstep(FOG_FADE, FOG_MOST, fog)) * (1.0 - plant);",
+            "return clamp((1.0 - a) / ((1.0 - PLANT_MARK) * PLANT_WHOLE), 0.0, 1.0);",
+        ] {
+            assert!(wet.contains(line), "{line}");
+        }
+        assert!(wet.find("let plant = wet_plant(shown.a);").unwrap() < wet.find("let held = wet_ground(world, n);").unwrap(), "no path walked for a plant");
+        assert_eq!(wet.matches("textureLoad(scene, pixel, 0)").count(), 1, "the copy read once");
+        // The arithmetic: every other surface none, a plant whole in either target.
+        assert_eq!(twin::plant_share(1.0), 0.0);
+        assert_eq!(twin::plant_share(1.5), 0.0, "never below none");
+        for bits in [8, 16] {
+            assert_eq!(twin::plant_share(twin::stored(1.0, bits)), 0.0, "{bits}");
+            assert_eq!(twin::plant_share(twin::stored(twin::PLANT_MARK, bits)), 1.0, "{bits}");
+            // A 4x multisampled pixel, k of its samples plant, resolved (the mean) and stored.
+            let shares: Vec<f32> = (0..=4).map(|k| twin::plant_share(twin::stored((k as f32 * twin::PLANT_MARK + (4 - k) as f32) / 4.0, bits))).collect();
+            assert!(shares.windows(2).all(|w| w[0] <= w[1]), "{bits}: {shares:?}");
+            assert_eq!((shares[0], shares[4]), (0.0, 1.0), "{bits}");
+            assert!((0.4..=0.6).contains(&shares[2]), "{bits}: half the samples, about half: {shares:?}");
+        }
+    }
+
+    /// Second surfaces (rain_cover/deep.rs): a place a second level's height under its known top
+    /// takes the level-aware coarse paths for its film, and a measured lower floor receives
+    /// puddles where the slant carries the rain in under the rim; every other place asks as
+    /// before (the unknown branch first, untouched).
+    #[test]
+    fn places_under_a_second_level_ask_the_level_aware_cover() {
+        let wet = include_str!("rain_wet.wesl").replace("\r\n", "\n");
+        assert_eq!(shader_f32(&wet, "LEVEL_UNDER"), crate::rain_cover::deep::GAP);
+        assert!(wet.contains("import nvforever::rain_cover::{nvf_rain_open_level, nvf_rain_shelter_level_coarse, nvf_rain_receiver};"));
+        let under = wet.find("if at.y < nvf_rain_top(cover, at) - LEVEL_UNDER {").expect("the exposure's level branch");
+        assert!(wet.find("if nvf_rain_known(cover, at) < 0.5 {").unwrap() < under, "beyond the grid first, as before");
+        assert_eq!(wet.matches("under += nvf_rain_shelter_level_coarse(cover, at + vec3<f32>(").count(), 4, "the same four taps");
+        assert_eq!(wet.matches("open += nvf_rain_open_coarse(cover, at + vec3<f32>(").count(), 4, "the plain four elsewhere");
+        for line in [
+            "let lower = nvf_rain_receiver(cover, world);",
+            "if lower.z > 0.5 && abs(world.y - lower.x) <= LAYER_NEAR && world.y < nvf_rain_top(cover, world) - LEVEL_UNDER {",
+            "return clamp(nvf_rain_open_level(cover, above, wet.air.xy), 0.0, 1.0);",
+            "return clamp(under * 0.25, 0.0, 1.0);",
+        ] {
+            assert!(wet.contains(line), "{line}");
+        }
     }
 
     /// rain_wet.wesl composed as Bevy composes it (the cover grid's, the puddles', the optics',
