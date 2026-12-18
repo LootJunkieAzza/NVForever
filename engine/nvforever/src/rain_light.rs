@@ -623,8 +623,8 @@ fn write_table(mut upload: ResMut<LightUpload>, gpu: Option<Res<RainLightGpu>>, 
     // On the stack: no allocation for a frame the table changed (every frame a flickering lamp
     // is chosen).
     let mut bytes = [0u8; TABLE_WIDTH as usize * 16];
-    for (out, v) in bytes.chunks_exact_mut(4).zip(texels.iter().flatten()) {
-        out.copy_from_slice(&v.to_le_bytes());
+    for (out, v) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(texels.iter().flatten()) {
+        *out = v.to_le_bytes();
     }
     queue.write_texture(
         gpu.texture.as_image_copy(),
