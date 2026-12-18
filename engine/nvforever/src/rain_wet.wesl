@@ -29,10 +29,11 @@
 // straight down (no slant: the walk stops after its first sample) up to 12.
 // - the sky, the first person, the far fog: 1 depth read; a dry pixel: 5 depth, then the reads
 //   below that the early tests reach;
-// - cover grid: the map's layer 1; off the map (its share below 1) the exposure 1 + 4 coarse
-//   paths = 81, and on flat ground within PUDDLE_FAR the receiver 2 + 2 straight-down fine
-//   paths = 26; on the map in full instead one coarse path for the water's rain, 21; the
-//   material's class 2 where the surface buffer has no mark. Worst 110;
+// - cover grid: the map's layer 1; off the map (its share below 1, or in its layer's fade band)
+//   the exposure 1 + 4 coarse paths = 81 (beyond the grid instead 1 + the layer's line, up to
+//   6), and on flat ground within PUDDLE_FAR the receiver 2 + 2 straight-down fine paths = 26;
+//   on the map in full instead one coarse path for the water's rain, 21; the material's class 2
+//   where the surface buffer has no mark. Worst 110;
 // - ground map: 1 filtered read; surface buffer: 1 or 2; scene colour: 1;
 // - multisampled: up to 8 more depth reads for the samples' share;
 // - a puddle worth tracing: up to 16 march steps, each that turns behind with 5 more (4
@@ -43,7 +44,7 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;
 import nvf_assets::surface_buffer::{nvf_surface_mark, nvf_surface_metallic, nvf_surface_weight};
-import nvforever::rain_cover::{nvf_rain_known, nvf_rain_open, nvf_rain_open_coarse, nvf_rain_surface, nvf_rain_top};
+import nvforever::rain_cover::{nvf_rain_known, nvf_rain_open, nvf_rain_open_coarse, nvf_rain_slanted, nvf_rain_surface, nvf_rain_top};
 import nvforever::rain_puddle::{wet_noise, wet_puddle};
 import nvforever::rain_optics::{NvfPuddleView, nvf_puddle_footprint, nvf_puddle_slope, nvf_puddle_reflect, NVF_PUDDLE_REFLECT_WORTH, NVF_PUDDLE_ROUGH};
 
@@ -341,13 +342,17 @@ fn wet_fresnel(cos_v: f32, rough: f32) -> f32 {
 }
 
 // How much of the rain reaches a face 0..1: the cover grid's answer (four taps about level
-// ground, one off a steep face), taken as UNKNOWN_OPEN where the grid does not know.
+// ground, one off a steep face); where the grid does not know, the wind-aligned layer's measured
+// line as far as it holds and UNKNOWN_OPEN for the rest, the part not known counted once
+// (rain_cover.rs `Exposure::share`, rain_ground.rs `open_share`).
 fn wet_exposure(world: vec3<f32>, n: vec3<f32>) -> f32 {
     let level = smoothstep(0.5, 0.9, n.y);
     let at = world + n * COVER_LIFT_NORMAL + vec3<f32>(0.0, COVER_LIFT_UP * level, 0.0);
-    // Most of the picture lies beyond the grid: no path to follow there.
+    // Most of the picture lies beyond the grid: no path to follow there, only a line the layer
+    // may hold.
     if nvf_rain_known(cover, at) < 0.5 {
-        return UNKNOWN_OPEN;
+        let line = nvf_rain_slanted(cover, at, wet.air.xy);
+        return mix(UNKNOWN_OPEN, clamp(line.x, 0.0, 1.0), clamp(line.y, 0.0, 1.0));
     }
     let s = COVER_TAP * level;
     var open = 0.0;
@@ -385,30 +390,33 @@ fn wet_receiver(world: vec3<f32>) -> f32 {
 // The ground's own history at `world` for an upward face of normal `n` (rain_ground.rs): x the
 // film, y the standing water, z the share it stands for (0 off the map, off its layer, facing
 // sideways or nothing known there; towards the map's rim it gives way to the weather-wide
-// stores). Its film and water already hold the place's shelter: the caller does not multiply
-// the exposure in again.
-fn wet_ground(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+// stores); w 1 on the map's own surface (within LAYER_NEAR of the top), where the share stands
+// whole, else 0: there the caller scales it by the place's own exposure and receiver test
+// (rain_ground.rs `yielded`). Its film and water already hold the place's shelter: the caller
+// does not multiply the exposure in again.
+fn wet_ground(world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     if wet.ground.z < 0.5 {
-        return vec3<f32>(0.0);
+        return vec4<f32>(0.0);
     }
     let up = smoothstep(0.5, 0.8, n.y);
     let reach = max(abs(world.x - wet.ground.x), abs(world.z - wet.ground.y)) / GROUND_CELL;
     let rim = 1.0 - smoothstep(GROUND_RIM_FROM, GROUND_RIM_TO, reach);
     if up <= 0.0 || rim <= 0.0 {
-        return vec3<f32>(0.0);
+        return vec4<f32>(0.0);
     }
     // One layer: the cover grid's top there (a balcony's floor, not the road under it).
-    let layer = 1.0 - smoothstep(LAYER_NEAR, LAYER_FAR, abs(world.y - nvf_rain_top(cover, world)));
+    let dy = abs(world.y - nvf_rain_top(cover, world));
+    let layer = 1.0 - smoothstep(LAYER_NEAR, LAYER_FAR, dy);
     if layer <= 0.0 {
-        return vec3<f32>(0.0);
+        return vec4<f32>(0.0);
     }
     let s = textureSampleLevel(ground, ground_sampler, world.xz / (GROUND_CELL * GROUND_SIDE), 0.0);
     let known = clamp(s.b, 0.0, 1.0);
     if known < GROUND_LEAST {
-        return vec3<f32>(0.0);
+        return vec4<f32>(0.0);
     }
     let held = clamp(s.rg / known, vec2<f32>(0.0), vec2<f32>(1.0));
-    return vec3<f32>(held, up * rim * layer * known);
+    return vec4<f32>(held, up * rim * layer * known, select(0.0, 1.0, dy <= LAYER_NEAR));
 }
 
 // The film `f` as it shows at `xz`, `dist` from the camera: a film below full lies where the world
@@ -644,24 +652,34 @@ fn rain_wet(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let water = clamp(wet.wet.y, 0.0, 1.0);
     // How wet: the ground's history where the map stands for this place, else the weather-wide
     // stores by the cover grid's exposure (never both multiplied: the map holds its shelter).
+    // Off the map's own surface (the layer's fade band) the map's share yields to the place's
+    // own exposure: a sheltered floor under a wet top takes none of its film.
     let held = wet_ground(world, n);
-    let mapped = held.z;
+    let whole = held.w > 0.5;
     var exposure = 1.0;
-    if mapped < 0.999 {
+    if held.z < 0.999 || !whole {
         exposure = wet_exposure(world, n);
     }
+    let mapped = select(held.z * exposure, held.z, whole);
     let film_here = mix(film * exposure, held.x, mapped);
     let w_film = clamp(wet_spots(film_here, world.xz, dist) * wet_face(n), 0.0, 1.0);
-    // Puddles: nearly flat ground, the topmost surface, near enough, as the water stands.
-    let water_here = mix(water, held.y, mapped);
+    // Puddles: nearly flat ground, the topmost surface, near enough, as the water stands. Where
+    // the map does not stand in whole the place's own receiver test counts; in the fade band
+    // the map's share yields to it too (no puddle of the top's water on a covered floor).
+    var water_here = mix(water, held.y, mapped);
     var puddle = vec2<f32>(0.0);
     let ground_flat = smoothstep(FLAT_FROM, FLAT_TO, n.y) * (1.0 - smoothstep(PUDDLE_FADE, PUDDLE_FAR, dist));
-    if water_here > 0.0 && ground_flat > 0.0 {
+    if max(water, held.y) > 0.0 && ground_flat > 0.0 {
         var receiver = 1.0;
         if mapped < 0.999 {
-            receiver = mix(wet_receiver(world), 1.0, mapped);
+            let own = wet_receiver(world);
+            let pooled = select(mapped * own, mapped, whole);
+            water_here = mix(water, held.y, pooled);
+            receiver = mix(own, 1.0, pooled);
         }
-        puddle = wet_puddle(world.xz, water_here) * ground_flat * receiver;
+        if water_here > 0.0 {
+            puddle = wet_puddle(world.xz, water_here) * ground_flat * receiver;
+        }
     }
     if w_film < 1.0e-3 && puddle.y < 1.0e-3 && !viewing {
         discard;

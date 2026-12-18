@@ -212,20 +212,19 @@ fn unit(v: f32) -> f32 {
     }
 }
 
-/// The rain reaching the player: `rate` falling there, as open as the cover says wherever it
-/// knows the place at any `confidence` level (`Exposure::known`: a known blocked path stays
-/// blocked), a place it does not know taken as [`UNKNOWN_OPEN`]; the rule rain_ground.rs
-/// `open_share` takes with its own unknown share.
-pub fn reaching(rate: f32, open: f32, confidence: f32) -> f32 {
-    let k = Exposure { open, confidence }.known();
-    unit(rate) * (k * unit(open) + (1.0 - k) * UNKNOWN_OPEN)
+/// The rain reaching the player: `rate` falling there, as open as the cover's exposure `e`
+/// measured it over the part it knows at any confidence level (a known blocked path stays
+/// blocked), the part it does not know taken as [`UNKNOWN_OPEN`], counted once
+/// (`Exposure::share`); the rule rain_ground.rs `open_share` takes with its own unknown share.
+pub fn reaching(rate: f32, e: Exposure) -> f32 {
+    unit(rate) * e.share(UNKNOWN_OPEN)
 }
 
 /// What the player's place gives the gear, from the rain `rate` falling there and the cover's
-/// exposure `e`: the rain reaching it ([`reaching`]), and whether known cover is over it, which
-/// dries the gear faster whether or not rain falls now.
+/// exposure `e`: the rain reaching it ([`reaching`]), and whether known cover is over it (known
+/// whole, measured blocked), which dries the gear faster whether or not rain falls now.
 pub fn exposed(rate: f32, e: Exposure) -> (f32, bool) {
-    (reaching(rate, e.open, e.confidence), e.known() >= 1.0 && e.open < 0.5)
+    (reaching(rate, e), e.known() >= 1.0 && e.measured < 0.5)
 }
 
 /// What the gear is out in this frame.
@@ -483,7 +482,7 @@ fn integrate(
             let rate = field.as_deref().map_or(0.0, |f| sky.as_deref().map_or(0.0, crate::rain_streaks::rain_intensity) * f.share_at(at));
             // Asked along the streaks' own slant, as the ground and the cover's rays are.
             let slant = crate::rain_cover::local_slant(sky.as_deref(), wind.as_deref());
-            let e = cover.as_deref().map_or(Exposure { open: 1.0, confidence: 0.0 }, |c| c.exposure(at, slant));
+            let e = cover.as_deref().map_or(Exposure::UNKNOWN, |c| c.exposure(at, slant));
             exposed(rate, e)
         }
         _ => (0.0, false),
@@ -609,14 +608,20 @@ mod tests {
         assert!(under.film < open.film && under.drops <= open.drops, "{under:?} {open:?}");
         assert!(under.film > 0.2, "still drying over minutes under a roof: {under:?}");
         // Under a roof the cover knows: no rain reaches it, whatever falls.
-        assert_eq!(reaching(1.0, 0.0, 1.0), 0.0);
-        assert_eq!(reaching(1.0, 1.0, 1.0), 1.0);
-        assert_eq!(reaching(0.8, 0.0, 0.0), 0.8 * UNKNOWN_OPEN, "unknown counts as a little");
-        assert_eq!(reaching(f32::NAN, 1.0, 1.0), 0.0);
+        assert_eq!(reaching(1.0, Exposure::new(0.0, 1.0)), 0.0);
+        assert_eq!(reaching(1.0, Exposure::new(1.0, 1.0)), 1.0);
+        assert_eq!(reaching(0.8, Exposure::new(0.0, 0.0)), 0.8 * UNKNOWN_OPEN, "unknown counts as a little");
+        assert_eq!(reaching(f32::NAN, Exposure::new(1.0, 1.0)), 0.0);
         // Between known and not only where the layer fades over a square not known (a confidence
         // under the stale level; every known level counts whole, rain_cover.rs `Exposure::known`).
-        let fading = crate::rain_cover::CONFIDENCE_STALE * 0.5;
-        assert!(reaching(1.0, 1.0, fading) < 1.0 && reaching(1.0, 1.0, fading) > UNKNOWN_OPEN);
+        let fading = Exposure::new(1.0, crate::rain_cover::CONFIDENCE_STALE * 0.5);
+        assert!(reaching(1.0, fading) < 1.0 && reaching(1.0, fading) > UNKNOWN_OPEN);
+        // A blocked line fading at half over a square never sampled: half known blocked, half
+        // unknown, the unknown share counted once: 12.5%, not the blend's 50%.
+        let half = Exposure::blend(0.0, 0.5, 1.0, 0.0);
+        assert_eq!(half.open, 0.5, "the shaders' blend counts the unknown half open");
+        assert!((reaching(1.0, half) - 0.5 * UNKNOWN_OPEN).abs() < 1e-6, "{}", reaching(1.0, half));
+        assert_eq!(exposed(1.0, half), (reaching(1.0, half), false), "half unknown: not known cover");
         // Indoors: no rain, sheltered.
         let mut g = GearWet::default();
         run_gear(&mut g, Some(A), RAIN, 30.0);
@@ -633,14 +638,14 @@ mod tests {
         use crate::rain_cover::{CONFIDENCE_DOWN, CONFIDENCE_SLANT, CONFIDENCE_STALE};
         for confidence in [CONFIDENCE_SLANT, CONFIDENCE_DOWN, CONFIDENCE_STALE] {
             for rate in [1.0, 0.3, 0.0] {
-                assert_eq!(exposed(rate, Exposure { open: 0.0, confidence }), (0.0, true), "{confidence} {rate}");
+                assert_eq!(exposed(rate, Exposure::new(0.0, confidence)), (0.0, true), "{confidence} {rate}");
             }
-            assert_eq!(exposed(1.0, Exposure { open: 1.0, confidence }), (1.0, false));
+            assert_eq!(exposed(1.0, Exposure::new(1.0, confidence)), (1.0, false));
         }
-        assert_eq!(exposed(0.8, Exposure { open: 1.0, confidence: 0.0 }), (0.8 * UNKNOWN_OPEN, false), "unknown: a little, not cover");
+        assert_eq!(exposed(0.8, Exposure::UNKNOWN), (0.8 * UNKNOWN_OPEN, false), "unknown: a little, not cover");
         // A minute under known cover after the rain: drier than out in the open for that minute.
         let wet = run(Store::FULL, 60.0, 1.0, 0.0, false);
-        let (_, covered) = exposed(0.0, Exposure { open: 0.0, confidence: CONFIDENCE_DOWN });
+        let (_, covered) = exposed(0.0, Exposure::new(0.0, CONFIDENCE_DOWN));
         let (under, open) = (run(wet, 60.0, 60.0, 0.0, covered), run(wet, 60.0, 60.0, 0.0, false));
         assert!(under.film < open.film && under.drops < open.drops, "{under:?} {open:?}");
     }

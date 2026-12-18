@@ -65,8 +65,15 @@
 //! - **Beyond the cover grid** (some 1,500 units out, or a square not sampled yet): the
 //!   exposure is not known. A face there is taken as [`UNKNOWN_OPEN`] open, so the wet land does
 //!   not end at a ring about the camera; a distant porch roof's underside is upright or facing
-//!   down and holds little film anyway. Puddles form only where the grid knows the ground is the
-//!   topmost surface, and fade out by [`PUDDLE_FAR`], inside the grid.
+//!   down and holds little film anyway. Where the wind-aligned layer holds a measured line over
+//!   such a square, the line's answer counts as far as it holds and [`UNKNOWN_OPEN`] only for the
+//!   rest (rain_cover.rs `Exposure::share`: the part not known counted once). Puddles form only
+//!   where the grid knows the ground is the topmost surface, and fade out by [`PUDDLE_FAR`],
+//!   inside the grid.
+//! - **The ground map's layer** (rain_ground.rs): the map stands in whole on its own surface
+//!   (within `LAYER_NEAR` of the cover grid's top); in the fade band beyond, its share is scaled
+//!   by the place's own exposure (the film) and its own receiver test (the puddles), so a covered
+//!   floor a low platform's height under a wet top stays dry (rain_ground.rs `yielded`).
 //! - **Both looks**: the target holds linear light in both (in the original look, display
 //!   values the tonemapper shows as they are); the darkening is a factor on linear light in both,
 //!   the sheen and the fog are mixed in the fog's blend space (display values where the game's
@@ -87,7 +94,8 @@
 //! the map does not stand for the place, the cover grid's exposure paths (a dozen reads straight
 //! down, up to 20 on a coarse slanted path and 46 on a fine one: 110 at the very worst); the spots' noise
 //! (eight hashes); with the surface buffer bound, one or two of its reads; the puddles' noise
-//! within [`PUDDLE_FAR`], with the receiver's two paths only off the map; on puddle pixels the
+//! within [`PUDDLE_FAR`], with the receiver's two paths only off the map (or in its layer's fade
+//! band); beyond the grid the layer's line (one read with no layer, else two to six); on puddle pixels the
 //! water's slope (rain_optics.rs's cost; one more cover path on the map) and, where it is worth
 //! it, the trace (8 to 20 depth reads, one to five of the copy, one of the cube). The sky, the
 //! fog's far land and the dry stay at one depth read.
@@ -1266,6 +1274,55 @@ mod tests {
         const { assert!(SORT_BIAS < -crate::rain_haze::FAR_LIMIT * 100.0) };
     }
 
+    /// The ground map's share and the exposure the composite takes, as the CPU twins have them:
+    /// whole on the map's own surface; in the layer's fade band scaled by the place's own
+    /// exposure (the film) and its own receiver test (the puddles: rain_ground.rs `yielded`), so a
+    /// covered floor 32 units under a wet top takes none of it; beyond the grid the layer's line
+    /// as far as it holds, the unknown share for the rest, once (rain_cover.rs `Exposure::share`).
+    #[test]
+    fn the_map_yields_off_its_surface_and_the_unknown_counts_once() {
+        let source = include_str!("rain_wet.wesl").replace("\r\n", "\n");
+        for line in [
+            "let dy = abs(world.y - nvf_rain_top(cover, world));",
+            "let layer = 1.0 - smoothstep(LAYER_NEAR, LAYER_FAR, dy);",
+            "return vec4<f32>(held, up * rim * layer * known, select(0.0, 1.0, dy <= LAYER_NEAR));",
+            "let whole = held.w > 0.5;",
+            "if held.z < 0.999 || !whole {",
+            "let mapped = select(held.z * exposure, held.z, whole);",
+            "var water_here = mix(water, held.y, mapped);",
+            "if max(water, held.y) > 0.0 && ground_flat > 0.0 {",
+            "let pooled = select(mapped * own, mapped, whole);",
+            "water_here = mix(water, held.y, pooled);",
+            "let line = nvf_rain_slanted(cover, at, wet.air.xy);",
+            "return mix(UNKNOWN_OPEN, clamp(line.x, 0.0, 1.0), clamp(line.y, 0.0, 1.0));",
+        ] {
+            assert!(source.contains(line), "{line}");
+        }
+        // The composite's lines on the CPU: the film's share and the puddles' share.
+        use crate::rain_ground::{yielded, LAYER_NEAR};
+        let composite = |z: f32, dy: f32, exposure: f32, own: f32| {
+            let whole = dy.abs() <= LAYER_NEAR;
+            let mapped = if whole { z } else { z * exposure };
+            let pooled = if mapped < 0.999 && !whole { mapped * own } else { mapped };
+            (mapped, pooled)
+        };
+        for (z, dy, exposure, own) in [(0.5, -32.0, 0.0, 0.0), (0.5, -32.0, 1.0, 1.0), (0.5, -32.0, 1.0, 0.0), (0.8, -8.0, 0.0, 0.0), (0.3, 40.0, 0.6, 0.5), (1.0, 0.0, 0.0, 0.0)] {
+            let (mapped, pooled) = composite(z, dy, exposure, own);
+            assert_eq!(mapped, yielded(z, dy, exposure), "{z} {dy} {exposure}");
+            assert_eq!(pooled, yielded(yielded(z, dy, exposure), dy, own), "{z} {dy} {exposure} {own}");
+        }
+        // A covered floor 32 under a wet top (raw share a half): no film, no water from the map.
+        let (mapped, pooled) = composite(0.5, -32.0, 0.0, 0.0);
+        assert_eq!((mapped, pooled), (0.0, 0.0), "a dry floor however wet the top");
+        // Beyond the grid: the line as far as it holds, the unknown share for the rest, as the
+        // CPU's exposure over a square not sampled gives it to the ground.
+        for (line, hold) in [(0.0, 0.5), (0.0, 0.0), (1.0, 0.25), (0.3, 1.0)] {
+            let shader = UNKNOWN_OPEN + (line - UNKNOWN_OPEN) * hold;
+            let cpu = crate::rain_ground::open_share(crate::rain_cover::Exposure::blend(line, hold, 1.0, 0.0));
+            assert!((shader - cpu).abs() < 1e-6, "{line} {hold}: {shader} {cpu}");
+        }
+    }
+
     /// The uniform's fields, in order, as rain_wet.wesl declares `Wet`, its bindings, the
     /// shelter it reads and the constants the CPU side shares with it.
     #[test]
@@ -1295,13 +1352,14 @@ mod tests {
         // Shelter: the film's exposure and the puddles' ground both ask the cover grid, and an
         // unknown square never holds a puddle; the ground's map stands in for both where it holds
         // the place, never multiplied with them (no shading twice).
-        assert!(source.contains("import nvforever::rain_cover::{nvf_rain_known, nvf_rain_open, nvf_rain_open_coarse, nvf_rain_surface, nvf_rain_top};"));
+        assert!(source.contains("import nvforever::rain_cover::{nvf_rain_known, nvf_rain_open, nvf_rain_open_coarse, nvf_rain_slanted, nvf_rain_surface, nvf_rain_top};"));
         assert!(source.contains("import nvforever::rain_puddle::{wet_noise, wet_puddle};"));
         assert!(source.contains("import nvforever::rain_optics::{NvfPuddleView, nvf_puddle_footprint, nvf_puddle_slope, nvf_puddle_reflect, NVF_PUDDLE_REFLECT_WORTH, NVF_PUDDLE_ROUGH};"));
         assert!(source.contains("exposure = wet_exposure(world, n);"));
         assert!(source.contains("let film_here = mix(film * exposure, held.x, mapped);"));
         assert!(source.contains("let w_film = clamp(wet_spots(film_here, world.xz, dist) * wet_face(n), 0.0, 1.0);"));
-        assert!(source.contains("receiver = mix(wet_receiver(world), 1.0, mapped);"));
+        assert!(source.contains("let own = wet_receiver(world);"));
+        assert!(source.contains("receiver = mix(own, 1.0, pooled);"));
         assert!(source.contains("puddle = wet_puddle(world.xz, water_here) * ground_flat * receiver;"));
         assert!(source.contains("return known * open * (1.0 - below);"));
         // The material: darkening by porosity, the film apart from it.

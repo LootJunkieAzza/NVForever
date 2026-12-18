@@ -579,28 +579,75 @@ impl CoverGrid {
 /// Whether rain reaches a place, as the CPU knows it ([`RainCover::exposure`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Exposure {
-    /// 1 open to the rain, 0 sheltered.
+    /// 1 open to the rain, 0 sheltered: the shaders' `nvf_rain_measure` x, the part of the answer
+    /// not known counted as open (rain_cover_gpu.rs holds the two the same).
     pub open: f32,
     /// How far `open` can be trusted: [`CONFIDENCE_SLANT`] measured along this slant,
     /// [`CONFIDENCE_DOWN`] measured straight down with the slanted path inferred,
     /// [`CONFIDENCE_STALE`] from a stale square, 0 nothing known (then `open` is 1); between them
     /// where the layer's answer fades into the grid's.
     pub confidence: f32,
+    /// The share of the answer that is known at all, 0..1, apart from how far it is trusted: 1
+    /// for any measured or inferred answer (from [`CONFIDENCE_STALE`] up, as the shaders'
+    /// `nvf_rain_known` takes every known texel), 0 for nothing known; between them only where the
+    /// layer's line fades over a grid square not known (then the line's own share).
+    pub known_share: f32,
+    /// The open share over the known part alone (1 where nothing is known): what a reader with
+    /// a value of its own for the unknown part blends from ([`Exposure::share`]).
+    pub measured: f32,
 }
 
 impl Exposure {
-    /// How far the place's shelter is known at all, 0..1: 1 for any measured or inferred answer
-    /// (from [`CONFIDENCE_STALE`] up, as the shaders' `nvf_rain_known` takes every known texel),
-    /// 0 for nothing known; between them only where the layer fades over a square not known. A
-    /// reader that has a value of its own for an unknown place (rain_ground.rs `open_share`,
-    /// gear_wet.rs `reaching`) blends towards it by `1 − known`, so a known blocked path stays
-    /// blocked [design].
+    /// Nothing known: open, no confidence.
+    pub const UNKNOWN: Exposure = Exposure { open: 1.0, confidence: 0.0, known_share: 0.0, measured: 1.0 };
+
+    /// One answer `open` at `confidence`, known as far as the confidence says (any level from
+    /// [`CONFIDENCE_STALE`] up whole, below it in proportion; nothing known at 0).
+    pub fn new(open: f32, confidence: f32) -> Self {
+        let known_share = if confidence.is_finite() { (confidence / CONFIDENCE_STALE).clamp(0.0, 1.0) } else { 0.0 };
+        Exposure { open, confidence, known_share, measured: open }
+    }
+
+    /// The layer's line `line` holding `hold` (0..1) over the grid's path answer `grid` known
+    /// at `sure` ([`CoverGrid::confidence`]): `open` and `confidence` faded between them as the
+    /// shaders fade them; the known share and the measured open from the known parts alone, so a
+    /// line over a square not known stays the line's answer where it holds and unknown where it
+    /// does not (never counted as open first and as unknown again by the reader).
+    pub fn blend(line: f32, hold: f32, grid: f32, sure: f32) -> Self {
+        let h = if hold.is_finite() { hold.clamp(0.0, 1.0) } else { 0.0 };
+        let grid_known = if sure.is_finite() { (sure / CONFIDENCE_STALE).clamp(0.0, 1.0) } else { 0.0 };
+        let open = grid + (line - grid) * hold;
+        let confidence = sure + (CONFIDENCE_SLANT - sure) * hold;
+        let (known_share, measured) = if grid_known >= 1.0 {
+            (1.0, open)
+        } else {
+            let k = h + (1.0 - h) * grid_known;
+            (k, if k > 0.0 { (line * h + grid * (1.0 - h) * grid_known) / k } else { 1.0 })
+        };
+        Exposure { open, confidence, known_share, measured }
+    }
+
+    /// How far the place's shelter is known at all, 0..1 ([`Self::known_share`]; 0 for a value
+    /// not finite).
     pub fn known(&self) -> f32 {
-        if self.confidence.is_finite() {
-            (self.confidence / CONFIDENCE_STALE).clamp(0.0, 1.0)
+        if self.known_share.is_finite() {
+            self.known_share.clamp(0.0, 1.0)
         } else {
             0.0
         }
+    }
+
+    /// The share of the rain reaching the place for a reader that takes `unknown` where nothing
+    /// is known (rain_ground.rs `open_share`, gear_wet.rs `reaching`, rain_light.rs `shelter`):
+    /// the measured open over the known part, `unknown` over the rest, so a known blocked path
+    /// stays blocked and the part not known counts once, at the reader's own value [design].
+    pub fn share(&self, unknown: f32) -> f32 {
+        let unknown = if unknown.is_finite() { unknown.clamp(0.0, 1.0) } else { 1.0 };
+        if !self.measured.is_finite() {
+            return unknown;
+        }
+        let k = self.known();
+        k * self.measured.clamp(0.0, 1.0) + (1.0 - k) * unknown
     }
 }
 
@@ -658,16 +705,16 @@ impl RainCover {
     /// only where an open line asks.
     pub fn exposure(&self, world: Vec3, slant: Vec2) -> Exposure {
         if !world.is_finite() || !slant.is_finite() {
-            return Exposure { open: 1.0, confidence: 0.0 };
+            return Exposure::UNKNOWN;
         }
         let (line, hold) = self.layer.answer(world, slant, || self.highest());
         if hold >= 1.0 {
-            return Exposure { open: line, confidence: CONFIDENCE_SLANT };
+            return Exposure::new(line, CONFIDENCE_SLANT);
         }
         let at = Vec2::new(world.x, -world.z);
         let open = self.grid_open(world, slant);
         let sure = self.grid.confidence(at.x, at.y, slant);
-        Exposure { open: open + (line - open) * hold, confidence: sure + (CONFIDENCE_SLANT - sure) * hold }
+        Exposure::blend(line, hold, open, sure)
     }
 
     /// The grid's highest known top: the cached one while the grid is as it was when cached.
@@ -1173,9 +1220,9 @@ mod tests {
         c.observe(key(1), 0);
         fill(&mut c.grid, Vec2::ZERO, 0.0, (0.0, 0.0..0.0));
         let here = Vec3::new(10.0, 50.0, -10.0);
-        assert_eq!(c.exposure(here, Vec2::ZERO), Exposure { open: 1.0, confidence: CONFIDENCE_SLANT }, "straight rain, measured along it");
+        assert_eq!(c.exposure(here, Vec2::ZERO), Exposure::new(1.0, CONFIDENCE_SLANT), "straight rain, measured along it");
         assert_eq!(c.exposure(here, Vec2::new(0.5, 0.0)).confidence, CONFIDENCE_DOWN, "slanted: inferred");
-        assert_eq!(c.exposure(Vec3::new(9000.0, 0.0, 0.0), Vec2::ZERO), Exposure { open: 1.0, confidence: 0.0 });
+        assert_eq!(c.exposure(Vec3::new(9000.0, 0.0, 0.0), Vec2::ZERO), Exposure::UNKNOWN);
         let before = c.grid.generation();
         c.age(STALE_SECS * 0.5);
         assert_eq!(c.grid.generation(), before, "not yet");
@@ -1295,10 +1342,45 @@ mod tests {
     /// A known answer is known whatever its confidence level; only nothing known is not.
     #[test]
     fn every_known_level_counts_as_known() {
-        let at = |confidence: f32| Exposure { open: 0.0, confidence }.known();
+        let at = |confidence: f32| Exposure::new(0.0, confidence).known();
         assert_eq!([at(CONFIDENCE_SLANT), at(CONFIDENCE_DOWN), at(CONFIDENCE_STALE), at(0.0)], [1.0, 1.0, 1.0, 0.0]);
         assert!((at(CONFIDENCE_STALE * 0.5) - 0.5).abs() < 1e-6, "the layer fading over a square not known");
         assert_eq!((at(f32::NAN), at(-1.0), at(7.0)), (0.0, 0.0, 1.0));
+    }
+
+    /// A blocked line fading at half over a grid square never sampled: the shaders' blend counts
+    /// the unknown half as open (open 0.5, confidence 0.5, above the stale level), but the known
+    /// share is the line's half alone and the measured open its own 0, so each reader takes its
+    /// unknown share once, for the unknown half only: the gear 0.5 × 0 + 0.5 × 0.25 = 12.5%, not
+    /// 50%; the ground 0.5 × 0.8; the lamps' 0.5. Over a known square the same line is known
+    /// whole, its open share the fade's.
+    #[test]
+    fn a_fading_blocked_line_over_an_unsampled_square_counts_the_unknown_once() {
+        // The CPU path: a grid with nothing sampled, the grid's path open, its confidence 0.
+        let c = RainCover::default();
+        let place = Vec3::new(10.0, 5.0, -10.0);
+        let at = Vec2::new(place.x, -place.z);
+        assert_eq!((c.grid_open(place, Vec2::ZERO), c.grid.confidence(at.x, at.y, Vec2::ZERO)), (1.0, 0.0), "nothing sampled there");
+        let e = Exposure::blend(0.0, 0.5, c.grid_open(place, Vec2::ZERO), c.grid.confidence(at.x, at.y, Vec2::ZERO));
+        assert_eq!((e.open, e.confidence), (0.5, 0.5), "as the shaders blend it (rain_cover_gpu.rs)");
+        assert_eq!((e.known(), e.measured), (0.5, 0.0));
+        let gear = crate::gear_wet::reaching(1.0, e);
+        assert!((gear - 0.5 * crate::gear_wet::UNKNOWN_OPEN).abs() < 1e-6 && (gear - 0.125).abs() < 1e-6, "{gear}");
+        let ground = crate::rain_ground::open_share(e);
+        assert!((ground - 0.5 * crate::rain_wet::UNKNOWN_OPEN).abs() < 1e-6, "{ground}");
+        assert!((e.share(1.0) - 0.5).abs() < 1e-6, "the lamps: the unknown half open");
+        assert!(!crate::gear_wet::exposed(1.0, e).1, "half unknown: not known cover");
+        // Over a known square (inferred, stale or measured): known whole, the fade's open share.
+        for sure in [CONFIDENCE_SLANT, CONFIDENCE_DOWN, CONFIDENCE_STALE] {
+            let e = Exposure::blend(0.0, 0.5, 1.0, sure);
+            assert_eq!((e.known(), e.measured, e.open), (1.0, 0.5, 0.5), "{sure}");
+            assert_eq!(e.share(0.25), 0.5);
+        }
+        // The ends: the line whole, the grid alone, nothing known.
+        assert_eq!(Exposure::blend(0.0, 1.0, 1.0, 0.0).share(0.25), 0.0, "the line holds whole");
+        assert_eq!(Exposure::blend(0.3, 0.0, 0.0, CONFIDENCE_DOWN).share(0.25), 0.0, "the grid's blocked path");
+        assert_eq!(Exposure::blend(0.0, 0.0, 1.0, 0.0), Exposure::UNKNOWN, "nothing known");
+        assert_eq!(Exposure::UNKNOWN.share(0.25), 0.25);
     }
 
     /// One wind gives the streaks, the layer's rays and every local shelter query the same slant:
@@ -1334,7 +1416,7 @@ mod tests {
         // Under the deck (Bevy x 400, a unit up): the path back upwind meets the deck's top.
         let under = Vec3::new(400.0, 1.0, 0.0);
         let e = c.exposure(under, slant);
-        assert_eq!(e, Exposure { open: 0.0, confidence: CONFIDENCE_SLANT }, "measured along the drops' own path");
+        assert_eq!(e, Exposure::new(0.0, CONFIDENCE_SLANT), "measured along the drops' own path");
         assert_eq!(crate::rain_ground::open_share(e), 0.0, "the ground's map: dry");
         assert_eq!(crate::gear_wet::exposed(1.0, e), (0.0, true), "the gear: dry, and drying under cover");
     }

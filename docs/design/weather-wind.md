@@ -179,7 +179,11 @@ path.
   are fewer.
 - **Lamps on the rain** (`rain_light.rs`): up to sixteen lights whose range reaches the drops go into
   a small table, ranked by strength and nearness; a light fades to nothing before it loses its place, so
-  none pops (lights that tie at the last place keep their light). They light the falling drops and the
+  one or a few lights trading the last place pop not at all. Only when more than about half the table
+  crowds the last place (within a tenth of the first score left out) is their faded light given back,
+  smoothly as the gap closes and whole at an exact tie: a many-way tie keeps its light and the table's
+  total light changes continuously through it, while a light crossing the last place inside such a crowd
+  can change by the share given back. They light the falling drops and the
   splashes, not the distant haze: that takes the fog's colour and the lightning, and local lights reach
   the air through the local medium's own path. Each drop's corner adds up those in reach, with the engine's own falloff and cones,
   brightest with the lamp behind the drop. By day they add next to nothing. A lamp inside a building is
@@ -205,7 +209,8 @@ path.
   within 8 units of it, hands over to the grid by 16, and is cast again when the slant has moved enough.
   Every answer carries how well it is known: measured along this slant, measured straight down, old,
   unknown. A measured answer that says sheltered stays sheltered; only a place nothing is known of counts
-  as a little open. The drops, the splashes, the wet ground and the gear in hand all ask along the same
+  as a little open, and where a line fades out over a square not known yet, only the part not known
+  does, once. The drops, the splashes, the wet ground and the gear in hand all ask along the same
   slant, the streaks' own; the distant haze keeps its own, longer fall.
 - **Impacts** (`rain_impacts.rs`): no drop is followed to the ground. 2,916 slots on a lattice fixed
   in the world each strike by the rain's rate and the gust, at a place and time of their own. The
@@ -223,9 +228,12 @@ path.
 - **Where it rained** (`rain_ground.rs`): a map of 64 x 64 cells of 48 units about the camera holds the
   film and the water of the topmost surface there, each cell stepped exactly over its own elapsed time by
   the rain at the place and its shelter. Ground under a roof stays dry after the shower, a band of heavier
-  rain leaves wetter ground, and world noise makes it wet and dry in patches. Past the map, and for what
-  lies more than 16 units off that top surface (none of it by 48: a road under a deck takes nothing from
-  the deck), the weather-wide stores and the pixel's own shelter answer as before. The splashes read the
+  rain leaves wetter ground, and world noise makes it wet and dry in patches. The map stands for what lies
+  within 16 units of that top surface; between 16 and 48 units off it, its share fades and only goes as
+  far as the pixel's own shelter test (and, for puddles, its own topmost-surface test) lets the rain in,
+  so a covered floor under a low platform takes nothing from the wet top while an open slope blends
+  smoothly. Past the map, and past 48 units, the weather-wide stores and the pixel's own shelter answer
+  as before. The splashes read the
   same map, so a puddle's crown stands where the puddle is drawn. It is
   not saved.
 - **What it is made of**: darkening goes by how porous the surface is, the sheen apart from it. From the

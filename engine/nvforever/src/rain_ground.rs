@@ -28,7 +28,10 @@
 //!   open road). A receiver further than `LAYER_NEAR`..`LAYER_FAR` from that top (the road under
 //!   a bridge or a low platform, a floor under a balcony, a wall's foot) is not on the map's layer
 //!   and takes the weather-wide stores by its own exposure, as before the map; so does a face not
-//!   turned up.
+//!   turned up. The map stands in whole only within `LAYER_NEAR` (its own surface); in the band
+//!   to `LAYER_FAR` its share is scaled by the place's own exposure (and, for the puddles, by its
+//!   own receiver test: rain_wet.wesl), so a sheltered floor a low platform's height under a wet
+//!   top takes none of its film or water while an open slope blends smoothly ([`yielded`]).
 //! - **The slant**: every exposure here is asked along the streaks' own slant
 //!   (`rain_cover::local_slant`), as the cover's rays, the wet pass and the gear ask.
 //! - **The rim**: from [`RIM_FROM`] to [`RIM_TO`] cells from the ring's middle the map gives way
@@ -218,14 +221,29 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The share of the rain a place gets by its exposure: as measured or inferred wherever the
-/// cover knows the place (at any confidence level, `Exposure::known`; so a known blocked path
-/// stays blocked), [`UNKNOWN_OPEN`] where it knows nothing, between them only where the layer
-/// fades over a square not known. rain_wet.wesl's `wet_exposure` takes the same rule: the grid's
-/// answer wherever `nvf_rain_known`, else `UNKNOWN_OPEN`.
+/// The share of the rain a place gets by its exposure: as measured or inferred over the part the
+/// cover knows (at any confidence level, `Exposure::known`; so a known blocked path stays
+/// blocked), [`UNKNOWN_OPEN`] over the part it does not, counted once (`Exposure::share`): between
+/// them only where the layer's line fades over a square not known. rain_wet.wesl's
+/// `wet_exposure` takes the same rule: the grid's answer wherever `nvf_rain_known`, else the
+/// layer's line as far as it holds and `UNKNOWN_OPEN` for the rest.
 pub fn open_share(e: Exposure) -> f32 {
-    let open = if e.open.is_finite() { e.open.clamp(0.0, 1.0) } else { 1.0 };
-    UNKNOWN_OPEN + (open - UNKNOWN_OPEN) * e.known()
+    e.share(UNKNOWN_OPEN)
+}
+
+/// The share the map stands for at a place `dy` units off the cover grid's top whose own shelter
+/// gives `own` (0..1): the map's `share` whole within [`LAYER_NEAR`] (the map's own surface),
+/// beyond it only as far as the place's own test lets the rain in, so the band
+/// [`LAYER_NEAR`]..[`LAYER_FAR`] never overrides a blocked place or a failed receiver test
+/// while an open slope still blends smoothly (rain_wet.wesl `wet_ground`'s w, rain_puddle.wesl
+/// `wet_ground_map`'s `own`).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn yielded(share: f32, dy: f32, own: f32) -> f32 {
+    if dy.abs() <= LAYER_NEAR {
+        share
+    } else {
+        share * if own.is_finite() { own.clamp(0.0, 1.0) } else { 0.0 }
+    }
 }
 
 /// A cell as the texture holds it.
@@ -411,13 +429,17 @@ impl RainGround {
         (RainWetness { film: (s.x / known).clamp(0.0, 1.0), water: (s.y / known).clamp(0.0, 1.0) }, rim * layer * known)
     }
 
-    /// What an upward face at `world` (Bevy) holds, as the wet ground shows it without its spots:
-    /// the map's own where it stands for the place, else the weather-wide stores by the rain's
-    /// reach there (`cover`, in the last step's slant).
+    /// What an upward face at `world` (Bevy) holds, as the wet ground shows it without its spots
+    /// (and before the shader's receiver test of its puddles): the map's own where it stands for
+    /// the place, else the weather-wide stores by the rain's reach there (`cover`, in the last
+    /// step's slant). Off the map's own surface (past [`LAYER_NEAR`]) the map's share yields to
+    /// that reach ([`yielded`]), as rain_wet.wesl's composite does.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn wetness_at(&self, world: Vec3, cover: &RainCover) -> RainWetness {
         let open = open_share(cover.exposure(world + Vec3::Y * LIFT, self.slant));
-        let (held, share) = self.held_at(world, cover.height(world.x, -world.z));
+        let top = cover.height(world.x, -world.z);
+        let (held, share) = self.held_at(world, top);
+        let share = top.map_or(0.0, |t| yielded(share, world.y - t, open));
         let mix = |a: f32, b: f32| a + (b - a) * share;
         RainWetness { film: mix(self.global.film * open, held.film), water: mix(self.global.water * open, held.water) }
     }
@@ -505,8 +527,7 @@ pub(crate) fn update_ground(
             let shares = Shares::new(field.as_deref(), middle, eye.y);
             let cover = cover.as_deref();
             ground.step(Vec2::new(eye.x, eye.z), (rain, storm, dt), (*wetness, slant), budget(dt), |xz| {
-                let unknown = Exposure { open: 1.0, confidence: 0.0 };
-                let exposure = cover.and_then(|c| c.height(xz.x, -xz.y).map(|top| c.exposure(Vec3::new(xz.x, top + LIFT, xz.y), slant))).unwrap_or(unknown);
+                let exposure = cover.and_then(|c| c.height(xz.x, -xz.y).map(|top| c.exposure(Vec3::new(xz.x, top + LIFT, xz.y), slant))).unwrap_or(Exposure::UNKNOWN);
                 Probe { exposure, share: shares.at(xz) }
             });
         }
@@ -603,8 +624,8 @@ fn write_ground(mut upload: ResMut<GroundUpload>, gpu: Option<Res<GroundGpu>>, q
 mod tests {
     use super::*;
 
-    const OPEN: Probe = Probe { exposure: Exposure { open: 1.0, confidence: 1.0 }, share: 1.0 };
-    const SHELTERED: Probe = Probe { exposure: Exposure { open: 0.0, confidence: 1.0 }, share: 1.0 };
+    const OPEN: Probe = Probe { exposure: Exposure { open: 1.0, confidence: 1.0, known_share: 1.0, measured: 1.0 }, share: 1.0 };
+    const SHELTERED: Probe = Probe { exposure: Exposure { open: 0.0, confidence: 1.0, known_share: 1.0, measured: 0.0 }, share: 1.0 };
 
     /// Runs `secs` at `fps` about `eye` with `rain` held, the weather-wide stores stepped beside,
     /// `probe` for every cell. The weather-wide stores after.
@@ -728,7 +749,7 @@ mod tests {
         assert!(under.film < 0.01, "{under:?}");
         // Unknown places start at the unknown share.
         let mut h = RainGround::default();
-        h.step(Vec2::ZERO, (0.0, 0.0, 0.0), (RainWetness::FULL, Vec2::ZERO), CELLS, |_| Probe { exposure: Exposure { open: 1.0, confidence: 0.0 }, share: 1.0 });
+        h.step(Vec2::ZERO, (0.0, 0.0, 0.0), (RainWetness::FULL, Vec2::ZERO), CELLS, |_| Probe { exposure: Exposure::UNKNOWN, share: 1.0 });
         assert_eq!(h.held_at(Vec3::ZERO, Some(0.0)).1, 0.0, "nothing known: the shader falls back");
         assert!(h.holds());
     }
@@ -756,34 +777,55 @@ mod tests {
         assert!(g.held_at(Vec3::new(0.0, -12.0, 0.0), Some(0.0)).1 > 0.99, "a gentle slope's spread");
     }
 
-    /// A platform 60 units over the road (within the layer's old reach of 64), rained on:
-    /// with the cover grid's real squares, the platform's top takes the map's water and the
-    /// sheltered road under it none of it.
+    /// A platform 60 units over the road (within the layer's old reach of 64) and a low one 32
+    /// over it (halfway through the layer's fade band, where the map's raw share is a half),
+    /// rained on: with the cover grid's real squares, the platform's top takes the map's water
+    /// and the sheltered road under it none of it; the map's share yields to the road's own
+    /// blocked exposure.
     #[test]
     fn the_ground_under_a_wet_platform_takes_none_of_its_water() {
         use crate::rain_cover::{RAYS_PER_FRAME, SQUARES};
-        const PLATFORM: f32 = 60.0;
-        let mut cover = RainCover::default();
-        // Game (x, y): the platform over x in [0, 480), the road at 0 elsewhere (one height a
-        // place: the grid sees the platform, the road under it is only known to be under it).
-        let top = |p: Vec2| if (0.0..480.0).contains(&p.x) { PLATFORM } else { 0.0 };
-        for _ in 0..SQUARES * 2 {
-            cover.grid.sample(Vec2::new(10.0, 10.0), RAYS_PER_FRAME, |p| Some(top(p)));
+        for platform_y in [60.0_f32, 32.0] {
+            let mut cover = RainCover::default();
+            // Game (x, y): the platform over x in [0, 480), the road at 0 elsewhere (one height
+            // a place: the grid sees the platform, the road under it is only known to be under it).
+            let top = |p: Vec2| if (0.0..480.0).contains(&p.x) { platform_y } else { 0.0 };
+            for _ in 0..SQUARES * 2 {
+                cover.grid.sample(Vec2::new(10.0, 10.0), RAYS_PER_FRAME, |p| Some(top(p)));
+            }
+            let probe = |xz: Vec2| Probe { exposure: cover.height(xz.x, -xz.y).map_or(Exposure::UNKNOWN, |t| cover.exposure(Vec3::new(xz.x, t + LIFT, xz.y), Vec2::ZERO)), share: 1.0 };
+            let mut g = RainGround::default();
+            run(&mut g, RainWetness::DRY, Vec2::new(10.0, -10.0), (60.0, 300.0, 1.0), probe);
+            let platform = g.wetness_at(Vec3::new(200.0, platform_y, 0.0), &cover);
+            assert!(platform.film > 0.9 && platform.water > 0.5, "{platform_y}: {platform:?}");
+            // The road under it: past the map's own surface, so the map yields to the road's
+            // own exposure (sheltered): none of the platform's film or water.
+            let road = Vec3::new(200.0, 0.0, 0.0);
+            let road_top = cover.height(road.x, -road.z);
+            assert!(road_top.is_some_and(|t| (t - platform_y).abs() < 1e-3), "{platform_y}: {road_top:?}");
+            let raw = g.held_at(road, road_top).1;
+            let own = open_share(cover.exposure(road + Vec3::Y * LIFT, Vec2::ZERO));
+            assert_eq!(own, 0.0, "{platform_y}: the road's own test: blocked");
+            assert_eq!(yielded(raw, road.y - platform_y, own), 0.0, "{platform_y}: not the platform's water");
+            if platform_y < LAYER_FAR {
+                assert!((raw - 0.5).abs() < 0.02, "{platform_y}: halfway through the fade band the raw share is a half: {raw}");
+            } else {
+                assert_eq!(raw, 0.0, "{platform_y}: not the platform's layer");
+            }
+            let under = g.wetness_at(road, &cover);
+            assert!(under.film < 0.01 && under.water < 0.01, "{platform_y}: {under:?}");
+            // The open road beside it stays wet.
+            let beside = g.wetness_at(Vec3::new(-300.0, 0.0, 0.0), &cover);
+            assert!(beside.film > 0.9, "{platform_y}: {beside:?}");
         }
-        let unknown = Exposure { open: 1.0, confidence: 0.0 };
-        let probe = |xz: Vec2| Probe { exposure: cover.height(xz.x, -xz.y).map_or(unknown, |t| cover.exposure(Vec3::new(xz.x, t + LIFT, xz.y), Vec2::ZERO)), share: 1.0 };
-        let mut g = RainGround::default();
-        run(&mut g, RainWetness::DRY, Vec2::new(10.0, -10.0), (60.0, 300.0, 1.0), probe);
-        let platform = g.wetness_at(Vec3::new(200.0, PLATFORM, 0.0), &cover);
-        assert!(platform.film > 0.9 && platform.water > 0.5, "{platform:?}");
-        // The road under it: off the map's layer, so by its own exposure (sheltered).
-        let road = Vec3::new(200.0, 0.0, 0.0);
-        assert_eq!(g.held_at(road, cover.height(road.x, -road.z)).1, 0.0, "not the platform's layer");
-        let under = g.wetness_at(road, &cover);
-        assert!(under.film < 0.01 && under.water < 0.01, "{under:?}");
-        // The open road beside it stays wet.
-        let beside = g.wetness_at(Vec3::new(-300.0, 0.0, 0.0), &cover);
-        assert!(beside.film > 0.9, "{beside:?}");
+        // The band's rule alone: whole within the near tolerance whatever the place's own test,
+        // scaled by it beyond (an open slope blends as before, a blocked place takes nothing).
+        assert_eq!(yielded(0.7, LAYER_NEAR, 0.0), 0.7);
+        assert_eq!(yielded(0.7, -LAYER_NEAR, 0.0), 0.7);
+        assert_eq!(yielded(0.5, 32.0, 1.0), 0.5);
+        assert_eq!(yielded(0.5, -32.0, 0.0), 0.0);
+        assert_eq!(yielded(0.5, 32.0, f32::NAN), 0.0);
+        assert!((yielded(0.5, 32.0, 0.4) - 0.2).abs() < 1e-6);
     }
 
     /// A known blocked place takes no rain at any confidence level the cover gives; only a place
@@ -792,14 +834,18 @@ mod tests {
     fn a_known_blocked_place_stays_dry() {
         use crate::rain_cover::{CONFIDENCE_DOWN, CONFIDENCE_SLANT, CONFIDENCE_STALE};
         for confidence in [CONFIDENCE_SLANT, CONFIDENCE_DOWN, CONFIDENCE_STALE] {
-            assert_eq!(open_share(Exposure { open: 0.0, confidence }), 0.0, "{confidence}");
-            assert_eq!(open_share(Exposure { open: 1.0, confidence }), 1.0, "{confidence}");
+            assert_eq!(open_share(Exposure::new(0.0, confidence)), 0.0, "{confidence}");
+            assert_eq!(open_share(Exposure::new(1.0, confidence)), 1.0, "{confidence}");
         }
-        let fading = open_share(Exposure { open: 0.0, confidence: CONFIDENCE_STALE * 0.5 });
+        let fading = open_share(Exposure::new(0.0, CONFIDENCE_STALE * 0.5));
         assert!(fading > 0.0 && fading < UNKNOWN_OPEN, "{fading}");
+        // A blocked line fading at half over a square never sampled (the shaders' blend: open
+        // 0.5 at confidence 0.5): the unknown half at the unknown share once, not as open first.
+        let half = Exposure::blend(0.0, 0.5, 1.0, 0.0);
+        assert!((open_share(half) - 0.5 * UNKNOWN_OPEN).abs() < 1e-6, "{}", open_share(half));
         // A cell sheltered by an inferred answer holds nothing after a minute of rain.
         let mut g = RainGround::default();
-        run(&mut g, RainWetness::DRY, Vec2::ZERO, (60.0, 60.0, 1.0), |_| Probe { exposure: Exposure { open: 0.0, confidence: CONFIDENCE_DOWN }, share: 1.0 });
+        run(&mut g, RainWetness::DRY, Vec2::ZERO, (60.0, 60.0, 1.0), |_| Probe { exposure: Exposure::new(0.0, CONFIDENCE_DOWN), share: 1.0 });
         let dry = at(&g, 0.0, 0.0);
         assert!(dry.film < 1e-4 && dry.water < 1e-4, "{dry:?}");
     }
@@ -869,7 +915,7 @@ mod tests {
         let mut g = RainGround::default();
         g.step(Vec2::ZERO, (0.0, 0.0, 0.0), (RainWetness { film: 0.6, water: 0.2 }, Vec2::ZERO), CELLS, |xz| {
             if xz.x < 0.0 {
-                Probe { exposure: Exposure { open: 1.0, confidence: 0.0 }, share: 1.0 }
+                Probe { exposure: Exposure::UNKNOWN, share: 1.0 }
             } else {
                 OPEN
             }
@@ -894,8 +940,7 @@ mod tests {
         for _ in 0..SQUARES * 2 {
             cover.grid.sample(Vec2::new(10.0, 10.0), RAYS_PER_FRAME, |p| Some(roof(p)));
         }
-        let unknown = Exposure { open: 1.0, confidence: 0.0 };
-        let probe = |xz: Vec2| Probe { exposure: cover.height(xz.x, -xz.y).map_or(unknown, |top| cover.exposure(Vec3::new(xz.x, top + LIFT, xz.y), Vec2::ZERO)), share: 1.0 };
+        let probe = |xz: Vec2| Probe { exposure: cover.height(xz.x, -xz.y).map_or(Exposure::UNKNOWN, |top| cover.exposure(Vec3::new(xz.x, top + LIFT, xz.y), Vec2::ZERO)), share: 1.0 };
         let mut g = RainGround::default();
         run(&mut g, RainWetness::DRY, Vec2::new(10.0, -10.0), (60.0, 60.0, 1.0), probe);
         let ground = g.wetness_at(Vec3::new(-300.0, 0.0, 0.0), &cover);
@@ -912,8 +957,9 @@ mod tests {
     /// is the shader's.
     #[test]
     fn unknown_places_take_the_shaders_share() {
-        assert_eq!(open_share(Exposure { open: 1.0, confidence: 0.0 }), UNKNOWN_OPEN);
-        assert_eq!(open_share(Exposure { open: 0.0, confidence: 1.0 }), 0.0);
-        assert_eq!(open_share(Exposure { open: f32::NAN, confidence: f32::NAN }), UNKNOWN_OPEN);
+        assert_eq!(open_share(Exposure::UNKNOWN), UNKNOWN_OPEN);
+        assert_eq!(open_share(Exposure::new(1.0, 0.0)), UNKNOWN_OPEN);
+        assert_eq!(open_share(Exposure::new(0.0, 1.0)), 0.0);
+        assert_eq!(open_share(Exposure::new(f32::NAN, f32::NAN)), UNKNOWN_OPEN);
     }
 }

@@ -248,10 +248,12 @@ pub fn receiver_water(global: f32, held: (f32, f32)) -> f32 {
 }
 
 /// The ground map's water for an upward face at `world` (Bevy) whose cover-grid top is `top`,
-/// and the share it stands for (rain_ground.rs `RainGround::held_at`), for [`receiver_water`].
-fn held_water(ground: &crate::rain_ground::RainGround, world: Vec3, top: f32) -> (f32, f32) {
+/// and the share it stands for (rain_ground.rs `RainGround::held_at`), off the map's own surface
+/// scaled by the strike's own `open` share (rain_ground.rs `yielded`, rain_puddle.wesl
+/// `wet_ground_map`'s `own`), for [`receiver_water`].
+fn held_water(ground: &crate::rain_ground::RainGround, world: Vec3, top: f32, open: f32) -> (f32, f32) {
     let (held, share) = ground.held_at(world, Some(top));
-    (held.water, share)
+    (held.water, crate::rain_ground::yielded(share, world.y - top, open))
 }
 
 /// The impacts' opacity: a shower's, less at a trace of rain, rising with the storm.
@@ -438,11 +440,13 @@ pub fn tally(imp: &RainImpacts, cover: &crate::rain_cover::RainCover, ground: Op
             continue;
         }
         let y = if wet { water } else { top };
-        if cover.exposure(Vec3::new(home.x, y + 1.0, home.y), slant).open <= 0.02 {
+        // The shader's `nvf_rain_open`: the blend, as it is drawn.
+        let open = cover.exposure(Vec3::new(home.x, y + 1.0, home.y), slant).open;
+        if open <= 0.02 {
             t.sheltered += 1;
         } else if wet {
             t.rings += 1;
-        } else if unit(s, 7) < puddle(home, receiver_water(imp.wet.x, ground.map_or((0.0, 0.0), |g| held_water(g, Vec3::new(home.x, top, home.y), top)))) {
+        } else if unit(s, 7) < puddle(home, receiver_water(imp.wet.x, ground.map_or((0.0, 0.0), |g| held_water(g, Vec3::new(home.x, top, home.y), top, open)))) {
             t.kinds[3] += 1;
         } else {
             t.kinds[(cover.surface(gx, gy).code() as usize).min(2)] += 1;
@@ -513,12 +517,15 @@ impl Plugin for RainImpactsPlugin {
         bevy::asset::embedded_asset!(app, "rain_impacts.wesl");
         app.add_plugins((ExtractComponentPlugin::<RainImpacts>::default(), UniformComponentPlugin::<RainImpacts>::default())).add_systems(
             PostUpdate,
-            // After the rain field: the local share read is this frame's.
+            // After the rain field: the local share read is this frame's. After the ground's map:
+            // its uniform (ring, presence) is this frame's, the one the texture extracted after it
+            // holds (haze → ground → impacts → the lamps' choice; the wet camera after the ground).
             (attach, follow_weather)
                 .chain()
                 .after(bevy::camera::CameraUpdateSystems)
                 .after(bevy::transform::TransformSystems::Propagate)
-                .after(crate::rain_haze::follow_weather),
+                .after(crate::rain_haze::follow_weather)
+                .after(crate::rain_ground::update_ground),
         );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app.add_render_command::<Transparent3d, DrawImpacts>().add_systems(RenderStartup, init_pipelines).add_systems(
@@ -1200,7 +1207,11 @@ mod tests {
         // The receiver's water as the wet pass mixes it: the ground's map by its share, else the
         // weather-wide water.
         assert!(source.contains("import nvforever::rain_puddle::wet_ground_map;"));
-        assert!(source.contains("let held = wet_ground_map(ground_map, ground_sampler, imp.ground, p + imp.origin.xyz, n, top);"));
+        assert!(source.contains("let held = wet_ground_map(ground_map, ground_sampler, imp.ground, p + imp.origin.xyz, n, top, open);"));
+        // The strike's own shelter, asked before the kind: off the map's own surface the map
+        // yields to it (rain_ground.rs `yielded`).
+        let asked = source.find("let open = nvf_rain_open(cover_image, at + imp.origin.xyz, imp.air.xy);").expect("the strike's shelter");
+        assert!(asked < source.find("let held = wet_ground_map(").expect("the map's lookup"));
         assert!(source.contains("let w = clamp(mix(clamp(imp.wet.x, 0.0, 1.0), held.y, held.z), 0.0, 1.0);"));
         assert!(source.contains("let pool = wet_puddle(home, w).x * smoothstep(FLAT_FROM, FLAT_TO, n.y) * (1.0 - smoothstep(PUDDLE_FADE, PUDDLE_FAR, dist));"));
         assert!(source.contains("if imp_unit(seed, 7u) < pool {"));
@@ -1396,7 +1407,7 @@ mod tests {
         // the stores times its exposure, rain_ground.rs).
         let map = |w: f32| {
             let mut g = RainGround::default();
-            let open = Probe { exposure: Exposure { open: 1.0, confidence: 1.0 }, share: 1.0 };
+            let open = Probe { exposure: Exposure::new(1.0, 1.0), share: 1.0 };
             g.step(Vec2::new(cam.x, cam.z), (0.0, 0.0, 1.0), (RainWetness { film: w, water: w }, Vec2::ZERO), CELLS, |_| open);
             g
         };
@@ -1433,6 +1444,25 @@ mod tests {
         assert_eq!(soaked.uniform().z, 1.0);
     }
 
+    /// The impacts copy the ground map's uniform only after the map stepped this frame (the
+    /// texture extracted after both is the same frame's), and after the rain field: haze →
+    /// ground → impacts → the lamps' choice, the wet camera after the ground too; the ground
+    /// orders after neither the impacts nor the lamps, so there is no cycle.
+    #[test]
+    fn the_impacts_follow_the_ground_maps_step() {
+        let source = include_str!("rain_impacts.rs").replace("\r\n", "\n");
+        let start = source.find("(attach, follow_weather)\n").expect("the impacts' systems");
+        let end = start + source[start..].find("let Some(render_app)").expect("the plugin's render part");
+        let chain = &source[start..end];
+        for after in [".after(crate::rain_haze::follow_weather)", ".after(crate::rain_ground::update_ground)"] {
+            assert!(chain.contains(after), "{after}");
+        }
+        let ground = include_str!("rain_ground.rs");
+        assert!(ground.contains(".add_systems(PostUpdate, update_ground.after(crate::rain_haze::follow_weather).before(crate::rain_wet::follow_camera));"));
+        assert!(!ground.contains("rain_impacts::follow_weather") && !ground.contains("rain_light::"), "the ground after nothing that follows it");
+        assert!(include_str!("rain_light.rs").contains(".after(crate::rain_impacts::follow_weather)"), "the lamps' choice after the impacts");
+    }
+
     /// The ground map's lookup the impacts share with the wet pass (rain_puddle.wesl
     /// `wet_ground_map`) holds the map's constants as rain_ground.rs has them and rain_wet.wesl
     /// `wet_ground`'s lines.
@@ -1451,7 +1481,7 @@ mod tests {
             let line = format!("const {name}: f32 = {value:?};");
             assert!(pool.contains(&line), "{line}");
         }
-        assert!(pool.contains("fn wet_ground_map(map: texture_2d<f32>, map_sampler: sampler, centre: vec4<f32>, world: vec3<f32>, n: vec3<f32>, top: f32) -> vec3<f32> {"));
+        assert!(pool.contains("fn wet_ground_map(map: texture_2d<f32>, map_sampler: sampler, centre: vec4<f32>, world: vec3<f32>, n: vec3<f32>, top: f32, own: f32) -> vec3<f32> {"));
         for line in [
             "if centre.z < 0.5 {",
             "let up = smoothstep(0.5, 0.8, n.y);",
@@ -1459,10 +1489,23 @@ mod tests {
             "let layer = 1.0 - smoothstep(GROUND_MAP_LAYER_NEAR, GROUND_MAP_LAYER_FAR, abs(world.y - top));",
             "let s = textureSampleLevel(map, map_sampler, world.xz / (GROUND_MAP_CELL * GROUND_MAP_SIDE), 0.0);",
             "let held = clamp(s.rg / known, vec2<f32>(0.0), vec2<f32>(1.0));",
-            "return vec3<f32>(held, up * rim * layer * known);",
+            // Whole on the map's own surface, else as far as the place's own test lets the rain
+            // in (rain_ground.rs `yielded`, rain_wet.wesl `wet_ground`'s w).
+            "let whole = abs(world.y - top) <= GROUND_MAP_LAYER_NEAR;",
+            "return vec3<f32>(held, up * rim * layer * known * select(clamp(own, 0.0, 1.0), 1.0, whole));",
         ] {
             assert!(pool.contains(line), "{line}");
         }
+        // The CPU twin the count aid takes: a strike on the top whole; under a wet top, past the
+        // map's own surface, nothing for a blocked strike and the raw share for an open one.
+        let mut ground = crate::rain_ground::RainGround::default();
+        let open = crate::rain_ground::Probe { exposure: crate::rain_cover::Exposure::new(1.0, 1.0), share: 1.0 };
+        ground.step(Vec2::ZERO, (0.0, 0.0, 1.0), (crate::rain_wet::RainWetness { film: 1.0, water: 1.0 }, Vec2::ZERO), crate::rain_ground::CELLS, |_| open);
+        let on_top = super::held_water(&ground, Vec3::new(10.0, 0.0, 10.0), 0.0, 0.0);
+        assert!(on_top.0 > 0.99 && on_top.1 > 0.99, "on the map's own surface: whole, whatever the strike: {on_top:?}");
+        let below = |own: f32| super::held_water(&ground, Vec3::new(10.0, -32.0, 10.0), 0.0, own).1;
+        assert_eq!(below(0.0), 0.0, "a blocked strike 32 under a wet top takes none of it");
+        assert!((below(1.0) - 0.5).abs() < 0.02, "an open one the fade's half: {}", below(1.0));
         assert!(!pool.contains("@group") && !pool.contains("@binding"), "no bindings of its own");
     }
 

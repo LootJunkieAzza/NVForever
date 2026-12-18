@@ -73,8 +73,12 @@ const GROUND_MAP_LEAST: f32 = 0.02;
 // (rain_cover.wesl `nvf_rain_top`): x the film, y the standing water, z the share they stand for
 // (0 with an empty map, off it, past its rim, off its layer, facing sideways or nothing known
 // there). The caller mixes the weather-wide stores towards x and y by z. Its film and water hold
-// the place's shelter already. rain_wet.wesl `wet_ground` is the same lookup.
-fn wet_ground_map(map: texture_2d<f32>, map_sampler: sampler, centre: vec4<f32>, world: vec3<f32>, n: vec3<f32>, top: f32) -> vec3<f32> {
+// the place's shelter already. Whole only on the map's own surface (within
+// GROUND_MAP_LAYER_NEAR of the top); beyond it, in the layer's fade, the share is scaled by
+// `own`, the place's own shelter share 0..1 (the caller's test: an impact's `nvf_rain_open`), so
+// the map never overrides a blocked place under a wet top (rain_ground.rs `yielded`).
+// rain_wet.wesl `wet_ground` is the same lookup.
+fn wet_ground_map(map: texture_2d<f32>, map_sampler: sampler, centre: vec4<f32>, world: vec3<f32>, n: vec3<f32>, top: f32, own: f32) -> vec3<f32> {
     if centre.z < 0.5 {
         return vec3<f32>(0.0);
     }
@@ -95,7 +99,8 @@ fn wet_ground_map(map: texture_2d<f32>, map_sampler: sampler, centre: vec4<f32>,
         return vec3<f32>(0.0);
     }
     let held = clamp(s.rg / known, vec2<f32>(0.0), vec2<f32>(1.0));
-    return vec3<f32>(held, up * rim * layer * known);
+    let whole = abs(world.y - top) <= GROUND_MAP_LAYER_NEAR;
+    return vec3<f32>(held, up * rim * layer * known * select(clamp(own, 0.0, 1.0), 1.0, whole));
 }
 
 // At world (x, z) `xz` with standing water `w` 0..1: x, how much of the ground is under a puddle

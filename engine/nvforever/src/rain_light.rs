@@ -14,9 +14,12 @@
 //!   [`KEEP`] are kept as the lights are visited ([`Choice`], storage bounded and reused), and a
 //!   light's shelter is asked only when it could still be among them. No pop when the order
 //!   changes at the last place: a light fades out as its score comes down to the first one left
-//!   out ([`Choice::chosen`], [`CUT_FADE`]), so the two trade places at no weight; equal scores
-//!   across the last place (no light between them) keep their light whole. Ties go by entity,
-//!   the same every frame.
+//!   out ([`Choice::chosen`], [`CUT_FADE`]), so the two trade places at no weight. Only where
+//!   more than about half the table crowds the cut (within [`TIE_BAND`] of it) is the crowded
+//!   lights' weight given back, smoothly as their gap closes and whole at an exact tie
+//!   ([`tie_share`]): a many-way tie keeps its light, the total weight stays continuous through
+//!   it, and a light crossing the last place in such a crowd moves by at most the weight given
+//!   back. Ties go by entity, the same every frame.
 //! - **Units** ([`scene_colour`]): the light a white surface would show at full, in the scene's
 //!   own units: display values (colour × brightness, lights.rs `lumens` undone) in Classic
 //!   lighting, linear HDR (`medium_air_local::decode_local_light_radiance`, the clustered lights'
@@ -171,12 +174,11 @@ pub fn fog_luma(colour: Vec3, display: bool) -> f32 {
 
 /// How much of a light at `at` of `range` reaches the open air (0-1): 1 where its place is open
 /// or not known; under a known roof the open share of a ring about it, so a lamp inside a
-/// building gives nothing and one under an eave beside the open air keeps its light.
+/// building gives nothing and one under an eave beside the open air keeps its light. A place
+/// partly known counts its known part as measured and the rest as open, once
+/// (`Exposure::share`).
 pub fn shelter(cover: &crate::rain_cover::RainCover, at: Vec3, range: f32) -> f32 {
-    let open = |p: Vec3| {
-        let e = cover.exposure(p, Vec2::ZERO);
-        if e.confidence < 0.5 { 1.0 } else { e.open }
-    };
+    let open = |p: Vec3| cover.exposure(p, Vec2::ZERO).share(1.0);
     if open(at) > 0.5 {
         return 1.0;
     }
@@ -263,24 +265,72 @@ impl Choice {
 
     /// The lights in the table and their weights (0-1, the shelter's share in it) into `out`: the
     /// best [`MAX_LIGHTS`], each faded by how far its score stands above the first one left out
-    /// (the cut), so a light crossing the last place moves nothing. A group of equal scores across
-    /// the last place (the first left out ties the last kept, nothing ranking between them) has
-    /// no cut to fade to: its kept lights keep their whole light, not none.
+    /// (the cut, [`cut_rank`]), so a light crossing the last place alone moves nothing. Where
+    /// most of the table crowds the cut (a group of nearly equal scores across the last place,
+    /// [`tie_share`]) the crowded lights' weight is given back smoothly as their gap to the cut
+    /// closes, whole at an exact tie: a tie keeps its light, and the table's total weight is a
+    /// continuous function of the scores through the cut, the exact tie included (no flash).
     pub fn chosen(&self, out: &mut Vec<(Lamp, f32)>) {
         out.clear();
-        let kept = self.best.len().min(MAX_LIGHTS);
-        let last = kept.checked_sub(1).map(|i| self.best[i].0);
-        let cut = match (self.best.get(MAX_LIGHTS), last) {
-            (Some(left_out), Some(last)) if left_out.0 < last => left_out.0,
-            _ => 0.0,
-        };
-        for &(s, l, shelter) in &self.best[..kept] {
-            let rank = if cut > 0.0 { ((s - cut) / (CUT_FADE * cut)).clamp(0.0, 1.0) } else { 1.0 };
+        let kept = &self.best[..self.best.len().min(MAX_LIGHTS)];
+        let cut = self.best.get(MAX_LIGHTS).map_or(0.0, |left_out| left_out.0);
+        let crowd = if cut > 0.0 { kept.iter().map(|e| tie_nearness(e.0, cut)).sum::<f32>() } else { 0.0 };
+        let tie = tie_share(crowd);
+        for &(s, l, shelter) in kept {
+            let rank = if cut > 0.0 {
+                let r = cut_rank(s, cut);
+                r + (1.0 - r) * tie * tie_nearness(s, cut)
+            } else {
+                1.0
+            };
             let w = rank * shelter;
             if w > 0.0 {
                 out.push((l, w));
             }
         }
+    }
+}
+
+/// The relative gap below which a kept light counts as crowding the cut: its nearness falls
+/// from 1 at the cut to 0 this share of the cut above it [design: a tenth, well inside
+/// [`CUT_FADE`], so lights clear of the cut fade exactly as before].
+pub const TIE_BAND: f32 = 0.1;
+/// The share of the table (past the first light) that must crowd the cut before any weight is
+/// given back, all of it at a whole table [design: half, so one or a few lights trading the last
+/// place still fade to nothing as they cross].
+pub const TIE_FROM: f32 = 0.5;
+
+fn smooth01(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A kept light's weight by how far its score `s` stands above the cut: 0 at the cut, 1 from
+/// [`CUT_FADE`] of it above.
+pub fn cut_rank(s: f32, cut: f32) -> f32 {
+    ((s - cut) / (CUT_FADE * cut)).clamp(0.0, 1.0)
+}
+
+/// How near a kept light of score `s` stands to the cut: 1 at it, 0 from [`TIE_BAND`] of it above.
+pub fn tie_nearness(s: f32, cut: f32) -> f32 {
+    1.0 - smooth01((s - cut) / (TIE_BAND * cut))
+}
+
+/// The share of the crowded lights' faded weight given back, from the sum of the kept lights'
+/// nearness `crowd`: 0 while no more than [`TIE_FROM`] of the table (past one light) crowds the
+/// cut, rising smoothly to 1 with the whole table at it (an exact tie of all of them).
+pub fn tie_share(crowd: f32) -> f32 {
+    let q = (crowd - 1.0) / (MAX_LIGHTS - 1) as f32;
+    smooth01((q - TIE_FROM) / (1.0 - TIE_FROM))
+}
+
+#[cfg(test)]
+impl Choice {
+    /// The table's total weight ([`Choice::chosen`]'s weights summed).
+    fn total_weight(&self) -> f32 {
+        let mut out = Vec::new();
+        self.chosen(&mut out);
+        out.iter().map(|(_, w)| w).sum()
     }
 }
 
@@ -778,6 +828,57 @@ mod tests {
             last = now;
         }
         assert_eq!(last.len(), MAX_LIGHTS);
+    }
+
+    /// Sixteen lights at one score and a seventeenth rising through it in small steps, the exact
+    /// tie among them, then past it: the table's total weight never jumps between adjacent steps
+    /// (the old cut-to-zero at the tie flashed it from 0.03 to 16); clear of the cut the lights
+    /// fade by their gap alone, as before; at the exact tie the table keeps its whole light.
+    #[test]
+    fn a_score_stepping_through_the_cut_moves_the_total_weight_smoothly() {
+        let at = |k: u64| lamp(k, Vec3::new(k as f32, 0.0, 0.0), RANGE, Vec3::ONE);
+        let with = |x: f32| {
+            let mut best: Vec<(f32, Lamp, f32)> = (1..=MAX_LIGHTS as u64).map(|k| (1.0, at(k), 1.0)).collect();
+            best.push((x, at(MAX_LIGHTS as u64 + 1), 1.0));
+            best.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.key.cmp(&b.1.key)));
+            Choice { best }
+        };
+        let mut last: Option<f32> = None;
+        let mut worst = 0.0f32;
+        for i in 0..=1200u16 {
+            let x = 0.5 + f32::from(i) / 2000.0;
+            let total = with(x).total_weight();
+            assert!(total.is_finite() && total > 0.0, "{x}: {total}");
+            if i == 1000 {
+                assert_eq!(x, 1.0);
+                assert_eq!(total, MAX_LIGHTS as f32, "the exact tie keeps the whole light");
+            }
+            // Clear of the cut (past the tie band): the gap's fade alone, as before.
+            if (1.0 - x) / x >= TIE_BAND {
+                assert!((total - MAX_LIGHTS as f32 * cut_rank(1.0, x)).abs() < 1e-4, "{x}: {total}");
+            }
+            if let Some(l) = last {
+                worst = worst.max((total - l).abs());
+            }
+            last = Some(total);
+        }
+        assert!(worst < 1.0, "the total weight jumped by {worst} between adjacent steps");
+        // The tie goes by key: the same lights kept every frame, the last key left out.
+        let mut out = Vec::new();
+        with(1.0).chosen(&mut out);
+        assert_eq!(out.len(), MAX_LIGHTS);
+        assert!(out.iter().all(|(l, w)| l.key <= MAX_LIGHTS as u64 && *w == 1.0), "{out:?}");
+        // A few lights trading the last place still fade to nothing as they cross: one light at
+        // the cut among fifteen well above it gets no weight back.
+        let mut best: Vec<(f32, Lamp, f32)> = (1..MAX_LIGHTS as u64).map(|k| (2.0, at(k), 1.0)).collect();
+        best.push((1.0, at(MAX_LIGHTS as u64), 1.0));
+        best.push((1.0, at(MAX_LIGHTS as u64 + 1), 1.0));
+        let pair = Choice { best };
+        pair.chosen(&mut out);
+        assert_eq!(out.len(), MAX_LIGHTS - 1, "the light tied at the cut fades out: {out:?}");
+        assert!(out.iter().all(|(_, w)| *w == 1.0));
+        assert_eq!(tie_share(1.0), 0.0);
+        assert_eq!(tie_share(MAX_LIGHTS as f32), 1.0);
     }
 
     /// The choice keeps at most KEEP lights whatever is offered, asks the shelter only of lights

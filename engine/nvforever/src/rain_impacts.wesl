@@ -464,14 +464,23 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
     if dist < 1.0 {
         return out;
     }
+    // Lifted off the surface against the depth test, more with distance.
+    let lift = 0.6 + dist * 0.0015;
+    let at = p + n * lift;
+    // Out of the rain: no impact; soft across a roof's rim.
+    let open = nvf_rain_open(cover_image, at + imp.origin.xyz, imp.air.xy);
+    if open <= 0.02 {
+        return out;
+    }
     // The receiver's kind: water rings; a puddle where the wet pass draws one (nvforever::
     // rain_puddle, its flatness and reach, the standing water there as the wet pass mixes it: the
-    // ground's map where it stands for the place, else the weather-wide stores), as likely as the
-    // puddle covers the place; else what the cover's ray hit there (metal as hard).
+    // ground's map where it stands for the place, off its own surface only as far as the strike
+    // is open, else the weather-wide stores), as likely as the puddle covers the place; else what
+    // the cover's ray hit there (metal as hard).
     var kind = KIND_WATER;
     if !on_water {
         kind = u32(clamp(round(nvf_rain_surface(cover_image, probe)), 0.0, 2.0));
-        let held = wet_ground_map(ground_map, ground_sampler, imp.ground, p + imp.origin.xyz, n, top);
+        let held = wet_ground_map(ground_map, ground_sampler, imp.ground, p + imp.origin.xyz, n, top, open);
         let w = clamp(mix(clamp(imp.wet.x, 0.0, 1.0), held.y, held.z), 0.0, 1.0);
         if w > 0.0 {
             let pool = wet_puddle(home, w).x * smoothstep(FLAT_FROM, FLAT_TO, n.y) * (1.0 - smoothstep(PUDDLE_FADE, PUDDLE_FAR, dist));
@@ -484,14 +493,6 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
     // Parts a kind does not draw: droplets past its count, a puddle's foot (its rings are the wet
     // pass's).
     if !on_water && ((part >= 2u && f32(part - 2u) >= kind_look.w) || (part == 1u && kind_look.z <= 0.0)) {
-        return out;
-    }
-    // Lifted off the surface against the depth test, more with distance.
-    let lift = 0.6 + dist * 0.0015;
-    let at = p + n * lift;
-    // Out of the rain: no impact; soft across a roof's rim.
-    let open = nvf_rain_open(cover_image, at + imp.origin.xyz, imp.air.xy);
-    if open <= 0.02 {
         return out;
     }
     let fade = open * smoothstep(0.0, imp.near.y, dist) * (1.0 - smoothstep(imp.near.x * 0.8, imp.near.x, across)) * smoothstep(STEEP_FROM, STEEP_TO, n.y);
