@@ -179,7 +179,7 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
 fn fragment(in: VertexOutput) -> FragmentOutput {
     var out: FragmentOutput;
 @if(NVF_APERTURE && VERTEX_OUTPUT_INSTANCE_INDEX)
-    nvf_aperture_discard(in.world_position, mesh[in.instance_index].flags);
+    nvf_aperture_discard(in.world_position.xyz, mesh[in.instance_index].flags);
 
 @if(NORMAL_PREPASS)
     out.normal = vec4(in.world_normal * 0.5 + vec3(0.5), 1.0);

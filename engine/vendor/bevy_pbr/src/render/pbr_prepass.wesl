@@ -53,9 +53,9 @@ fn fragment(
 @if(!MESHLET_MESH_MATERIAL_PASS && VISIBILITY_RANGE_DITHER)
     pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
 @if(NVF_APERTURE && MESHLET_MESH_MATERIAL_PASS)
-    nvf_aperture_discard(in.world_position, in.mesh_flags);
+    nvf_aperture_discard(in.world_position.xyz, in.mesh_flags);
 @if(NVF_APERTURE && !MESHLET_MESH_MATERIAL_PASS)
-    nvf_aperture_discard(in.world_position, mesh[in.instance_index].flags);
+    nvf_aperture_discard(in.world_position.xyz, mesh[in.instance_index].flags);
 
 @if(!MESHLET_MESH_MATERIAL_PASS)
     pbr_prepass_functions::prepass_sample_color_and_alpha_discard(in);
@@ -159,6 +159,6 @@ fn fragment(
 @fragment
 fn fragment(in: prepass_io::VertexOutput) {
 @if(NVF_APERTURE && VERTEX_OUTPUT_INSTANCE_INDEX)
-    nvf_aperture_discard(in.world_position, mesh[in.instance_index].flags);
+    nvf_aperture_discard(in.world_position.xyz, mesh[in.instance_index].flags);
     pbr_prepass_functions::prepass_sample_color_and_alpha_discard(in);
 }

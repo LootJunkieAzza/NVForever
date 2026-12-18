@@ -131,7 +131,7 @@ fn terrain_pbr_begin(in: VertexOutput, is_front: bool, standard: StandardMateria
     let double_sided = (standard.flags & STANDARD_MATERIAL_FLAGS_DOUBLE_SIDED_BIT) != 0u;
     var p = pbr_input_from_vertex_output(in, is_front, double_sided);
 @if(NVF_APERTURE)
-    nvf_aperture_discard(p.world_position, p.flags);
+    nvf_aperture_discard(p.world_position.xyz, p.flags);
     // White without vertex colours (pbr_input_new's).
     let vertex_colour = p.material.base_color;
     p.material = standard;

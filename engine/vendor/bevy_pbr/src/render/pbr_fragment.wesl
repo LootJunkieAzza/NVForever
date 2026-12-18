@@ -69,7 +69,7 @@ fn pbr_input_from_vertex_output(
     pbr_input.flags = mesh[in.instance_index].flags;
     // NVForever aperture (#8713): the opening mask, first thing.
 @if(NVF_APERTURE)
-    nvf_aperture_discard(in.world_position, pbr_input.flags);
+    nvf_aperture_discard(in.world_position.xyz, pbr_input.flags);
 
     pbr_input.is_orthographic = view.clip_from_view[3].w == 1.0;
     pbr_input.V = pbr_functions::calculate_view(in.world_position, pbr_input.is_orthographic);
