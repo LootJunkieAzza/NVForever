@@ -1298,6 +1298,7 @@ below is its twin, set from the same view component in `check_views_need_special
 | 54 | aerial perspective frustum table, 32×16×32, filterable float 3D | `NvfAerialLutBindings::texture` | 22 | 32 |
 | 55 | filtering sampler for 54 | `NvfAerialLutBindings::sampler` | 22 | 32 |
 | 56 | half-resolution GTAO bent normal, unfilterable float 2D (#6128; filled under Physical lighting, a zero texture otherwise) | `NvfAmbientOcclusionBindings::bent_normal` (nvforever `ssao.rs`) | 18 | 28 |
+| 63 | the weather's rain cover grid, `Rgba32Float`, unfilterable float 2D, read with `textureLoad` (a zero texture until shared) | `NvfRainCoverView` resource (nvforever `prop_wet.rs` `share_cover`, from `rain_cover_gpu.rs` `CoverGpu`) | none: in every layout | none; declared in nvforever `prop_wet.wesl` only with `NVF_PROP_WET` outside the prepass |
 
 The layout entries are made in `src/render/mesh_view_bindings.rs` (`nvf_sun_visibility_layout_entries`
 for 39 to 42 and 45 to 46, `nvf_rtgi_layout_entries` for 47 to 49, `layout_entries` for 43, 44,

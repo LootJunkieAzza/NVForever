@@ -3,15 +3,18 @@
 // `nvforever::rain_optics` by the wet pass (rain_wet.wesl). rain_optics.rs holds the same
 // functions for the CPU, line for line, and its tests compare the two.
 //
-// - `nvf_puddle_slope`: the water's slope along world x and z. Rings struck by the rain falling
-//   at the place, and wind ripples: eight fixed families of crests, one every 45 degrees, read at
-//   the place minus the wind's summed displacement (a share of it, `NVF_OPTICS_CARRY`) and
-//   weighted by how far each runs with the wind. A change of wind changes the weights, never a
-//   coordinate's scale or turn, so the pattern neither jumps nor swims; the gust field
-//   (nvforever::wind_field) makes them come and go in patches. Every crest is a whole number of
-//   waves across a tile of `NVF_OPTICS_TILE` units, the share of the gusts' period the carried
-//   displacement wraps at, so no wrap shows. Each part fades out where a pixel covers too much
-//   of it to hold still.
+// - `nvf_puddle_slope` (`nvf_puddle_slope_still` for puddles): the water's slope along world x
+//   and z. Rings struck by the rain falling at the place, and wind ripples: twelve fixed families
+//   of crests, one every 30 degrees, the two to four nearest the wind running at once, each with
+//   wavelengths of its own (no shared period: no scan lines), its crests broken along their
+//   length by a noise carried with them, the whole lying calm and rippled in world-anchored
+//   patches (cat's-paws), read at the place minus the wind's summed displacement (a share of it,
+//   `NVF_OPTICS_CARRY`). A change of wind changes the weights, never a coordinate's scale or
+//   turn, so the pattern neither jumps nor swims; the gust field (nvforever::wind_field) makes
+//   them come and go. Every crest is a whole number of waves across a tile of `NVF_OPTICS_TILE`
+//   units, the share of the gusts' period the carried displacement wraps at, and the breaking
+//   noise repeats on the tile, so no wrap shows. The rings fade where a pixel covers too much of
+//   them; each train fades by its wavelength in pixels along its own way over the ground.
 // - `nvf_puddle_reflect`: a short screen-space trace of the depth prepass along the reflected
 //   view, read in the opaque picture's copy where it hits, with a confidence that falls to 0 at
 //   the picture's edge, the march's end, a thick or doubtful hit, rays turned back at the camera
@@ -69,27 +72,58 @@ const NVF_RIPPLE_HEIGHT: f32 = 0.6;
 // a ripple's pace, where the gusts cross at 1,700].
 const NVF_OPTICS_CARRY: f32 = 0.015625;
 const NVF_OPTICS_TILE: f32 = 4096.0;
-// Waves a tile along a family's lattice vector, straight (x) and diagonal (y; the straight one
-// over the square root of 2, rounded): long crests some 16 units apart, short ones some 6.5, and
-// the slow bend along each crest some 64 [design: larger than real wind ripples, so that they
-// read at a standing player's distance].
-const NVF_OPTICS_LONG: vec2<f32> = vec2<f32>(256.0, 181.0);
-const NVF_OPTICS_SHORT: vec2<f32> = vec2<f32>(630.0, 445.0);
-const NVF_OPTICS_BEND: vec2<f32> = vec2<f32>(64.0, 45.0);
-// How far a crest bends, in waves [design].
-const NVF_OPTICS_BEND_SHARE: f32 = 0.15;
-// Each octave's own beat (cycles a second): a whole number in rain_wet.rs CLOCK_WRAP seconds
-// [design].
-const NVF_OPTICS_BEAT: vec2<f32> = vec2<f32>(0.75, 1.5);
-// The slope each octave reaches at full wind and the gust's mean [design].
-const NVF_OPTICS_SLOPE_LONG: f32 = 0.09;
-const NVF_OPTICS_SLOPE_SHORT: f32 = 0.06;
+// Wind ripples (second play test: one regular train read as scan lines) [design: an NVForever
+// adaptation; the idea that a breeze roughens water in drifting patches (cat's-paws) after Weick
+// and Zhou, "Simulating Tropical Weather in Far Cry 6", GDC 2022, guide section 53; no code or
+// numbers taken]. NVF_OPTICS_FAMILIES fixed directions NVF_OPTICS_TURN apart (30 degrees), so a
+// turn of the wind changes weights only, never a crest's place; a family weighs 1 - its angle to
+// the wind over NVF_OPTICS_SPREAD (50 degrees): two or three trains 30 degrees apart run at once.
+// Each family's own wavelengths: NVF_OPTICS_LONG_WAVE and NVF_OPTICS_SHORT_WAVE (units) times
+// NVF_OPTICS_WAVE_LEAST..NVF_OPTICS_WAVE_MOST by a golden-ratio sequence (NVF_OPTICS_JITTER_LONG,
+// NVF_OPTICS_JITTER_SHORT), rounded to whole waves across the tile, so no two trains share a
+// period; larger than real ripples so they read at a standing player's distance.
+const NVF_OPTICS_FAMILIES: i32 = 12;
+const NVF_OPTICS_TURN: f32 = 0.52359878;
+const NVF_OPTICS_SPREAD: f32 = 0.87266463;
+const NVF_OPTICS_LONG_WAVE: f32 = 14.0;
+const NVF_OPTICS_SHORT_WAVE: f32 = 5.5;
+const NVF_OPTICS_WAVE_LEAST: f32 = 0.8;
+const NVF_OPTICS_WAVE_MOST: f32 = 1.25;
+const NVF_OPTICS_JITTER_LONG: f32 = 0.618034;
+const NVF_OPTICS_JITTER_SHORT: f32 = 0.381966;
+// A family's beat (cycles a second): NVF_OPTICS_BEAT_LONG plus NVF_OPTICS_BEAT_STEP times its
+// number modulo 4 for the long train, twice that for the short; each a whole number of cycles in
+// rain_wet.rs CLOCK_WRAP seconds [design].
+const NVF_OPTICS_BEAT_LONG: f32 = 0.625;
+const NVF_OPTICS_BEAT_STEP: f32 = 0.125;
+// The slope each train reaches at full wind, a whole crest, a rippled patch and the gust's mean
+// [design: lower than the first play test's 0.09 and 0.06].
+const NVF_OPTICS_SLOPE_LONG: f32 = 0.07;
+const NVF_OPTICS_SLOPE_SHORT: f32 = 0.045;
+// Crests broken along their length: a value noise of NVF_OPTICS_BREAK_CELLS cells across the
+// tile (32 units), carried with the crests, each family its own, the crest drawn from
+// NVF_OPTICS_BREAK_FROM to NVF_OPTICS_BREAK_TO of it, so no crest runs across a puddle [design].
+const NVF_OPTICS_BREAK_CELLS: i32 = 128;
+const NVF_OPTICS_BREAK_FROM: f32 = 0.25;
+const NVF_OPTICS_BREAK_TO: f32 = 0.6;
+// Cat's-paws: a slow world-anchored value noise of NVF_OPTICS_PATCH units (its lattice repeating
+// every NVF_OPTICS_PATCH_CELLS cells, far past any worldspace), calm below NVF_OPTICS_PATCH_CALM,
+// rippled in full from NVF_OPTICS_PATCH_FULL [design].
+const NVF_OPTICS_PATCH: f32 = 300.0;
+const NVF_OPTICS_PATCH_CELLS: i32 = 65536;
+const NVF_OPTICS_PATCH_CALM: f32 = 0.35;
+const NVF_OPTICS_PATCH_FULL: f32 = 0.7;
+// A train fades out as its wavelength falls from NVF_OPTICS_WAVE_PX_TO to NVF_OPTICS_WAVE_PX_FROM
+// pixels, measured along its own way across the pixel's footprint on the ground (long along the
+// view at a grazing look), so far water lies calm instead of aliasing into lines [design].
+const NVF_OPTICS_WAVE_PX_FROM: f32 = 3.0;
+const NVF_OPTICS_WAVE_PX_TO: f32 = 6.0;
 // No wind ripples below NVF_OPTICS_CALM of the wind's strength, all from NVF_OPTICS_BREEZE; a
 // lull keeps NVF_OPTICS_LULL of them, the gust's crest 2 - NVF_OPTICS_LULL [design].
 const NVF_OPTICS_CALM: f32 = 0.03;
 const NVF_OPTICS_BREEZE: f32 = 0.4;
 const NVF_OPTICS_LULL: f32 = 0.3;
-// A family's weight less this share; one left with none is not evaluated [design].
+// A family's share less this; one left with none is not evaluated [design].
 const NVF_OPTICS_FAMILY_LEAST: f32 = 0.02;
 // A feature is drawn whole from NVF_OPTICS_RESOLVE_TO pixels across, not at all below
 // NVF_OPTICS_RESOLVE_FROM (two pixels a wave: the most a picture holds still) [design].
@@ -212,64 +246,115 @@ fn nvf_optics_rings(xz: vec2<f32>, rain: f32, seconds: f32) -> vec2<f32> {
     return slope * NVF_RIPPLE_HEIGHT;
 }
 
-// Family `k`'s (0..7, one every 45 degrees) lattice vector of `size` (straight, diagonal).
-fn nvf_optics_wave(k: u32, size: vec2<f32>) -> vec2<f32> {
-    let a = f32(k) * 0.7853982;
-    let s = vec2<f32>(round(cos(a)), round(sin(a)));
-    return s * select(size.y, size.x, (k & 1u) == 0u);
+// The pixel's footprint on level ground for a place `at` (an offset from the camera) seen at
+// cosine `cos_view` (the ground's normal with the way to the eye), a view of y scale
+// `view_y_scale` and `height` pixels: xy the unit way the view runs over the ground (world x, z),
+// z the units a pixel covers along it (stretched by the grazing look), w across it.
+fn nvf_puddle_aniso(at: vec3<f32>, cos_view: f32, view_y_scale: f32, height: f32) -> vec4<f32> {
+    let pixel = 2.0 / max(view_y_scale * height, 1.0);
+    let across = length(at) * pixel;
+    let level = at.xz;
+    let reach = length(level);
+    let way = select(vec2<f32>(1.0, 0.0), level / max(reach, 1.0e-6), reach > 1.0e-6);
+    return vec4<f32>(way, across / clamp(cos_view, NVF_OPTICS_GRAZE_LEAST, 1.0), across);
 }
 
-// One octave of a family: the slope of the crests of lattice vector `k` at `u` (the place in
-// tiles), bent along them by `bend` waves with the bend's own slope `lean` along `m`, at beat
-// `beat`; slope 1 at a crest's steepest.
-fn nvf_optics_crest(u: vec2<f32>, k: vec2<f32>, m: vec2<f32>, bend: f32, lean: f32, beat: f32) -> vec2<f32> {
-    let phase = fract(dot(u, k)) + bend - beat;
-    return cos(NVF_OPTICS_TAU * phase) * (k + lean * m) / length(k);
+// The units footprint `aniso` (`nvf_puddle_aniso`) covers along the unit way `dir`.
+fn nvf_optics_spanned(aniso: vec4<f32>, dir: vec2<f32>) -> f32 {
+    let along = dot(dir, aniso.xy);
+    let across = dir.x * aniso.y - dir.y * aniso.x;
+    return sqrt(along * along * aniso.z * aniso.z + across * across * aniso.w * aniso.w);
 }
 
-// The slope of the wind's ripples at `xz` (module notes).
-fn nvf_optics_wind(xz: vec2<f32>, footprint: f32, seconds: f32, wind: vec4<f32>) -> vec2<f32> {
-    let strength = length(wind.zw);
-    let calm = smoothstep(NVF_OPTICS_CALM, NVF_OPTICS_BREEZE, strength);
-    if calm <= 0.0 {
+// `c` folded into 0..`cells` - 1 both ways.
+fn nvf_optics_fold(c: vec2<i32>, cells: i32) -> vec2<i32> {
+    let m = vec2<i32>(cells);
+    return ((c % m) + m) % m;
+}
+
+// Value noise 0..1 on a unit lattice repeating every `cells` cells, smoothly interpolated.
+fn nvf_optics_noise(q: vec2<f32>, cells: i32, seed: u32) -> f32 {
+    let i = floor(q);
+    let f = q - i;
+    let s = f * f * (3.0 - 2.0 * f);
+    let c = vec2<i32>(i);
+    let a = nvf_optics_unit(nvf_optics_cell_hash(nvf_optics_fold(c, cells), seed));
+    let b = nvf_optics_unit(nvf_optics_cell_hash(nvf_optics_fold(c + vec2<i32>(1, 0), cells), seed));
+    let d = nvf_optics_unit(nvf_optics_cell_hash(nvf_optics_fold(c + vec2<i32>(0, 1), cells), seed));
+    let e = nvf_optics_unit(nvf_optics_cell_hash(nvf_optics_fold(c + vec2<i32>(1, 1), cells), seed));
+    return mix(mix(a, b, s.x), mix(d, e, s.x), s.y);
+}
+
+// One train: the slope of crests of wavelength about `wave` (units) running along the unit way
+// `dir`, rounded to whole waves across the tile, at `u` (the place in tiles), at beat `beat`;
+// slope 1 at a crest's steepest, faded by its pixels across `aniso` (none under
+// NVF_OPTICS_WAVE_PX_FROM).
+fn nvf_optics_train(u: vec2<f32>, dir: vec2<f32>, wave: f32, aniso: vec4<f32>, beat: f32) -> vec2<f32> {
+    let k = round(dir * (NVF_OPTICS_TILE / wave));
+    let len = max(length(k), 1.0);
+    let fade = smoothstep(NVF_OPTICS_WAVE_PX_FROM, NVF_OPTICS_WAVE_PX_TO, NVF_OPTICS_TILE / len / max(nvf_optics_spanned(aniso, dir), 1.0e-6));
+    if fade <= 0.0 {
         return vec2<f32>(0.0);
     }
-    let long_fade = nvf_optics_resolve(NVF_OPTICS_TILE / NVF_OPTICS_LONG.x, footprint);
-    let short_fade = nvf_optics_resolve(NVF_OPTICS_TILE / NVF_OPTICS_SHORT.x, footprint);
-    if long_fade <= 0.0 {
+    let phase = fract(dot(u, k)) - beat;
+    return cos(NVF_OPTICS_TAU * phase) * fade * (k / len);
+}
+
+// The slope of the wind's ripples at `xz` (module notes), `aniso` the pixel's footprint there
+// (`nvf_puddle_aniso`), `still` 0..1 how far the water stands deep and level enough to ripple.
+fn nvf_optics_wind(xz: vec2<f32>, aniso: vec4<f32>, seconds: f32, wind: vec4<f32>, still: f32) -> vec2<f32> {
+    let strength = length(wind.zw);
+    let calm = smoothstep(NVF_OPTICS_CALM, NVF_OPTICS_BREEZE, strength);
+    let keep = clamp(still, 0.0, 1.0);
+    if !(calm > 0.0) || !(keep > 0.0) {
+        return vec2<f32>(0.0);
+    }
+    // Every train under the least pixels across even its narrowest footprint: none drawn.
+    if NVF_OPTICS_LONG_WAVE * NVF_OPTICS_WAVE_MOST * 1.01 < NVF_OPTICS_WAVE_PX_FROM * min(aniso.z, aniso.w) {
         return vec2<f32>(0.0);
     }
     let way = wind.zw / strength;
-    // Each family by the sixth power of its cosine with the wind, the weights summing to 1.
+    // The four families that can lie within NVF_OPTICS_SPREAD of the wind, from the one before
+    // the sector it blows in; each by 1 - its angle over the spread, the shares summing to 1.
+    let theta = atan2(way.y, way.x);
+    let k0 = i32(floor(theta / NVF_OPTICS_TURN));
+    var weight = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
     var total = 0.0;
-    for (var k = 0u; k < 8u; k++) {
-        let c = max(dot(normalize(nvf_optics_wave(k, vec2<f32>(1.0))), way), 0.0);
-        let c2 = c * c;
-        total += c2 * c2 * c2;
+    for (var j = 0; j < 4; j++) {
+        let w = max(1.0 - abs(theta - f32(k0 - 1 + j) * NVF_OPTICS_TURN) / NVF_OPTICS_SPREAD, 0.0);
+        weight[j] = w;
+        total += w;
     }
     let gust = nvf_wind_gust(xz, wind.xy, strength, 0.0);
-    let amount = calm * (0.6 + 0.4 * min(strength, 1.0)) * (NVF_OPTICS_LULL + 2.0 * (1.0 - NVF_OPTICS_LULL) * gust);
+    let paws = smoothstep(NVF_OPTICS_PATCH_CALM, NVF_OPTICS_PATCH_FULL, nvf_optics_noise(xz / NVF_OPTICS_PATCH, NVF_OPTICS_PATCH_CELLS, 95u));
+    let amount = calm * keep * paws *(0.6 + 0.4 * min(strength, 1.0)) * (NVF_OPTICS_LULL + 2.0 * (1.0 - NVF_OPTICS_LULL) * gust);
+    if !(amount > 0.0) {
+        return vec2<f32>(0.0);
+    }
     let p = xz - wind.xy * NVF_OPTICS_CARRY;
     let u = (p - floor(p / NVF_OPTICS_TILE) * NVF_OPTICS_TILE) / NVF_OPTICS_TILE;
-    let beat = fract(max(seconds, 0.0) * NVF_OPTICS_BEAT);
+    let clock = max(seconds, 0.0);
     var slope = vec2<f32>(0.0);
-    for (var k = 0u; k < 8u; k++) {
-        let s = nvf_optics_wave(k, vec2<f32>(1.0));
-        let c = max(dot(normalize(s), way), 0.0);
-        let c2 = c * c;
+    for (var j = 0; j < 4; j++) {
         // Less the threshold, so a family fades in and out of the sum without a step.
-        let w = c2 * c2 * c2 / max(total, 1.0e-6) - NVF_OPTICS_FAMILY_LEAST;
-        if w <= 0.0 {
+        let share = weight[j] / max(total, 1.0e-6) - NVF_OPTICS_FAMILY_LEAST;
+        if share <= 0.0 {
             continue;
         }
-        let m = vec2<f32>(-s.y, s.x) * select(NVF_OPTICS_BEND.y, NVF_OPTICS_BEND.x, (k & 1u) == 0u);
-        let psi = NVF_OPTICS_TAU * fract(dot(u, m));
-        let bend = NVF_OPTICS_BEND_SHARE * sin(psi);
-        let lean = NVF_OPTICS_BEND_SHARE * NVF_OPTICS_TAU * cos(psi);
-        slope += w * long_fade * NVF_OPTICS_SLOPE_LONG * nvf_optics_crest(u, nvf_optics_wave(k, NVF_OPTICS_LONG), m, bend, lean, beat.x);
-        if short_fade > 0.0 {
-            slope += w * short_fade * NVF_OPTICS_SLOPE_SHORT * nvf_optics_crest(u, nvf_optics_wave(k, NVF_OPTICS_SHORT), m, bend, lean, beat.y);
+        let kk = k0 - 1 + j;
+        let family = ((kk % NVF_OPTICS_FAMILIES) + NVF_OPTICS_FAMILIES) % NVF_OPTICS_FAMILIES;
+        let broken = smoothstep(NVF_OPTICS_BREAK_FROM, NVF_OPTICS_BREAK_TO, nvf_optics_noise(u * f32(NVF_OPTICS_BREAK_CELLS), NVF_OPTICS_BREAK_CELLS, 100u + u32(family)));
+        if broken <= 0.0 {
+            continue;
         }
+        let a = f32(kk) * NVF_OPTICS_TURN;
+        let dir = vec2<f32>(cos(a), sin(a));
+        let n = f32(family + 1);
+        let long_wave = NVF_OPTICS_LONG_WAVE * mix(NVF_OPTICS_WAVE_LEAST, NVF_OPTICS_WAVE_MOST, fract(NVF_OPTICS_JITTER_LONG * n));
+        let short_wave = NVF_OPTICS_SHORT_WAVE * mix(NVF_OPTICS_WAVE_LEAST, NVF_OPTICS_WAVE_MOST, fract(NVF_OPTICS_JITTER_SHORT * n + 0.5));
+        let beat = NVF_OPTICS_BEAT_LONG + NVF_OPTICS_BEAT_STEP * f32(family % 4);
+        let crests = NVF_OPTICS_SLOPE_LONG * nvf_optics_train(u, dir, long_wave, aniso, fract(clock * beat)) + NVF_OPTICS_SLOPE_SHORT * nvf_optics_train(u, dir, short_wave, aniso, fract(clock * 2.0 * beat));
+        slope += share * broken * crests;
     }
     return slope * amount;
 }
@@ -279,7 +364,16 @@ fn nvf_optics_wind(xz: vec2<f32>, footprint: f32, seconds: f32, wind: vec4<f32>)
 // within rain_wet.rs CLOCK_WRAP, `wind` xy the gusts' carried displacement within their period
 // (wind_field.wesl NVF_WIND_PERIOD), zw the way the wind blows times its strength
 // (rain_optics.rs `puddle_wind`). 0 when dry and calm; its length at most NVF_OPTICS_SLOPE_MOST.
+// Deep, level water seen with a round footprint (open water: water.wesl).
 fn nvf_puddle_slope(xz: vec2<f32>, footprint: f32, rain: f32, seconds: f32, wind: vec4<f32>) -> vec2<f32> {
+    return nvf_puddle_slope_still(xz, footprint, vec4<f32>(1.0, 0.0, footprint, footprint), rain, seconds, wind, 1.0);
+}
+
+// As `nvf_puddle_slope`, the wind's ripples by the footprint `aniso` (`nvf_puddle_aniso`: a
+// train fades by its pixels along its own way) and by `still` 0..1 (how far the water stands deep
+// and level: none on a thin film, at a shore or on a slope); the rain's rings by `footprint`
+// whatever `still` says.
+fn nvf_puddle_slope_still(xz: vec2<f32>, footprint: f32, aniso: vec4<f32>, rain: f32, seconds: f32, wind: vec4<f32>, still: f32) -> vec2<f32> {
     var slope = vec2<f32>(0.0);
     let r = clamp(rain, 0.0, 1.0);
     if r > 0.0 {
@@ -289,7 +383,7 @@ fn nvf_puddle_slope(xz: vec2<f32>, footprint: f32, rain: f32, seconds: f32, wind
         }
     }
     if dot(wind.zw, wind.zw) > 0.0 {
-        slope += nvf_optics_wind(xz, footprint, seconds, wind);
+        slope += nvf_optics_wind(xz, aniso, seconds, wind, still);
     }
     let len = length(slope);
     if !(len <= NVF_OPTICS_SLOPE_MOST) {

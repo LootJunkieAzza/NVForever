@@ -115,7 +115,7 @@ import bevy_pbr::{
 // the gear's def, often with the actors').
 @if(NVF_PROP_WET && !NVF_ACTOR_WET && !NVF_GEAR_WET && !PREPASS_PIPELINE) import bevy_pbr::render::mesh_functions::get_tag;
 @if(NVF_PROP_WET && !NVF_GEAR_WET && !PREPASS_PIPELINE) import bevy_pbr::render::mesh_functions::get_local_from_world;
-@if(NVF_PROP_WET && !PREPASS_PIPELINE) import nvforever::prop_wet::{nvf_prop_tagged, nvf_prop_viewing, nvf_prop_apply, NvfPropPlace, NvfPropLit, NVF_PROP_OWN_FAR};
+@if(NVF_PROP_WET && !PREPASS_PIPELINE) import nvforever::prop_wet::{nvf_prop_owns, nvf_prop_viewing, nvf_prop_apply, NvfPropPlace, NvfPropLit, NVF_PROP_OWN_FAR};
 @if(!PREPASS_PIPELINE) import nvf_assets::tone_input::tony_inverse_each;
 @if(!PREPASS_PIPELINE && SHADE_LIGHT) import bevy_pbr::{
     render::pbr_types::PbrInput,
@@ -1350,7 +1350,11 @@ fn nif_fragment(
             && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u
             && pbr_input.material.metallic < 0.05
         {
-            var legacy_amount = 1.0;
+            // The amount only from a map that is there: no mask (env y 0, `MaskMode::Full`: the
+            // shape has no slot-5 mask and no normal-map alpha) or no texture coordinates to read
+            // one by gives 0, the dielectric's F0 as it stands, never a whole mirror (a flat
+            // receiver drawn pure white under an overcast sky, Legacy "PBR" on a modded weapon).
+            var legacy_amount = 0.0;
             var legacy_blur = -1.0;
             @if(VERTEX_UVS_A) {
                 let legacy_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
@@ -1770,7 +1774,7 @@ fn nif_fragment(
         let prop_lit_shape = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u;
         let prop_solid = prop_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND && prop_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD && prop_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED && prop_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MULTIPLY;
         let prop_dist = distance(view.world_position.xyz, in.world_position.xyz);
-        prop_owns = nvf_prop_tagged(prop_tag) && prop_lit_shape && prop_solid && prop_dist < NVF_PROP_OWN_FAR;
+        prop_owns = nvf_prop_owns(prop_tag, pbr_input.world_normal) && prop_lit_shape && prop_solid && prop_dist < NVF_PROP_OWN_FAR;
         @if(SOFT_EDGES) prop_owns = prop_owns && edge >= NVF_WET_SOLID;
         if prop_owns && (max(globals.nvf_actor_info.y, globals.nvf_actor_info.z) > 0.0 || nvf_prop_viewing(prop_tag)) {
             let prop_footprint = prop_dist * 2.0 / max(view.clip_from_view[1][1] * view.viewport.w, 1.0e-4);
@@ -2070,10 +2074,14 @@ fn nif_fragment(
     @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && SOFT_EDGES) out.color.a = edge;
     // Who wets the pixel in the rain (NVF_WET_ACTOR_MARK above): with Advanced weather on, a
     // coverage from NVF_WET_SOLID is whole, and an actor's own pixel takes the actor's mark (not
-    // the skin split's mark, which its own pass replaces).
-    @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && SOFT_EDGES) if globals.nvf_weather.x > 0.5 && edge >= NVF_WET_SOLID {
+    // the skin split's mark, which its own pass replaces). Never on a first-person shape (the arms,
+    // the weapon, the Pip-Boy): the composite leaves those pixels alone by their depth, and their
+    // alpha (coverage under alpha to coverage) stays exactly as with the weather off.
+    @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && SOFT_EDGES && !FIRST_PERSON_DEPTH) if globals.nvf_weather.x > 0.5 && edge >= NVF_WET_SOLID {
         out.color.a = 1.0;
     }
+    // (The actors' and the props' defs never reach a first-person pipeline: nif_material.rs
+    // `actor_wet_applies`, `prop_wet_applies`.)
     @if(NVF_ACTOR_WET && !PREPASS_PIPELINE && !BLEND_MULTIPLY) if actor_owns && out.color.a > -0.5 { out.color.a = NVF_WET_ACTOR_MARK; }
     @if(NVF_PROP_WET && !PREPASS_PIPELINE && !BLEND_MULTIPLY) if prop_owns && out.color.a > -0.5 { out.color.a = NVF_WET_ACTOR_MARK; }
     // NVF_PBR_VIEW: the input taken above in place of the colour; alpha, discards, coverage

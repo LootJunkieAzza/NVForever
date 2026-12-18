@@ -5,7 +5,7 @@
 //! owns its pixel, so the wet ground's screen-space composite (rain_wet.wesl) leaves it alone.
 //!
 //! Before: these shapes were wetted by the composite like any pixel, and their drops were guessed
-//! from the depth buffer (rain_wet.wesl `wet_beads`, rain_beads.wesl): triangular holes where the
+//! from the depth buffer (rain_wet.wesl `wet_beads`, since removed): triangular holes where the
 //! depth normal broke, drops painted onto the ground beside a truck. After: the drops lie on the
 //! mesh's real normal in the model's own axes, so they stay on the object and on it alone.
 //!
@@ -22,7 +22,7 @@
 //! | slide 39 / guide 10: per-material presets carry the wet response | a per-shape [`Class`] from the dry material, in the tag | [`class_for`] |
 //! | slide 40 / guide 11, "Material arithmetic": wet smoothness formula (0.9, 0.6, -0.6, 0.4, cap 0.9) | taken as shown [documented numbers] | prop_wet.wesl `nvf_prop_wet_rough` |
 //! | slide 44 / guide 12: dynamic assets on own clocks, vehicles need several rays | drops on their own store and clock; 5 cover samples on a prop wider than [`CORNERS_FROM`] | [`PropWet::step_weather`], [`exposure_at`] |
-//! | slides 48-50 / guide 15-17: streaks down vertical faces, droplets on upward faces, local space, reversed upside down, ID-phased droplets | the gear's pattern functions, scaled to props, on the model's axes | prop_wet.wesl (gear_wet.wesl `nvf_gear_drops`, `nvf_gear_runs`) |
+//! | slides 48-50 / guide 15-17: streaks down vertical faces, droplets on upward faces, local space, reversed upside down, ID-phased droplets | live resting drops in two layers half a life apart and the gear's runs, world sizes on the model's axes | prop_wet.wesl `nvf_prop_drop_layer` (gear_wet.wesl `nvf_gear_runs`) |
 //!
 //! The talk gives props the static path only (film, no droplets; guide 15: droplets are for
 //! weapons and vehicles). Drops on every sealed prop, fewer and smaller on middling ones, none on
@@ -33,20 +33,25 @@
 //!   (`TreePart`, `TreeBillboard`, `PlantLod`), not drawn-only far scenery (`DrawOnly`), whose
 //!   material is lit and opaque or alpha-tested (gear_wet.rs `solid`) and none of skin, hair,
 //!   eyes, foliage, plant, decal, refraction, first person, far LOD block; and not named as glass,
-//!   a lens or a screen (gear_wet.rs `clear_part`: glass is left out for now). The material
-//!   decides the look ([`class_for`]), never whether the shape is wet. Within [`TAG_RANGE`] of the
-//!   camera only, and only shapes whose world box is at most [`RADIUS_MOST`] across and
-//!   [`HALF_HEIGHT_MOST`] high: a larger one (a building's shell, a cliff) stays the composite's,
-//!   whose per-pixel shelter test keeps a porch dry under its own roof, which one exposure per
-//!   shape cannot [design].
+//!   a lens or a screen (gear_wet.rs `clear_part`: glass is left out for now). A uniform glow
+//!   does not keep a shape out (a burning barrel's body, a lit sign's frame: [`prop_solid`]); the
+//!   shader leaves its glowing texels dry. The material decides the look ([`class_for`]), never
+//!   whether the shape is wet. Within [`TAG_RANGE`] of the camera (from the nearest point of the
+//!   shape's world box), whatever its size: a bus stop or a building's shell too, since the
+//!   shelter is asked per pixel in the material (prop_wet.wesl `nvf_prop_open`), so a porch stays
+//!   dry under its own roof.
 //! - **The tag** ([`tag`]): `TAG_BASE` (0x5057, not the gear's 0x4757 or the actors' 0x4157) in
 //!   the high half; bits 0-3 the exposure quantised to 0..15, bit 4 the cover's metal class at the
-//!   prop's top, bit 5 the test view, bits 6-7 the [`Class`]. Written only when its value changes.
+//!   prop's top, bit 5 the test view, bits 6-7 the [`Class`], bit 8 [`WIDE_BIT`] (a shape wider
+//!   than [`WIDE_FROM`]: its faces turned up stay the composite's, for puddles on ground meshes).
+//!   Written only when its value changes.
 //! - **Exposure** ([`exposure_at`]): the cover's level-aware answer (`RainCover::exposure_at_level`,
 //!   along the streaks' slant, as the actors ask) [`LIFT`] above the shape's world top, the mean of
 //!   five points on a wide shape; the part not known counted as [`UNKNOWN_OPEN`] (the composite's
-//!   own); 0 indoors. A truck under a roof stays dry; a truck's side under its own overhang or
-//!   facing away from a roof's edge is not told apart from its open side [limit].
+//!   own); 0 indoors. In the shader it is the early-out (0: dry, no lookup) and the answer where
+//!   the grid knows nothing; elsewhere each pixel asks the cover grid itself, off its face along
+//!   the mesh's real normal, level-aware and soft over a texel (mesh view binding 63, bevy_pbr
+//!   `NvfRainCoverView`, shared by [`share_cover`] from rain_cover_gpu.rs `CoverGpu`).
 //! - **Round robin** ([`PropWet::sweep`]): at most [`SCAN_BUDGET`] shapes looked at a frame (one
 //!   distance each) and at most [`SAMPLE_BUDGET`] of them sampled (one to five cover queries);
 //!   a sampled shape keeps its tag unless its 4-bit exposure moved by more than [`HOLD_STEPS`].
@@ -74,12 +79,14 @@
 //! exponentials); a shape spawned or given another material is classified once (an asset lookup,
 //! a hash insert). GPU, in the main pass of every NIF shape a placed object can have: one uniform
 //! test a pixel; with Advanced weather on, a tag read and a compare; on a tagged prop's pixel in
-//! the rain about 40 ALU operations for the film; on a sealed or middling prop within 30 m, two
-//! drop layers and a run (the gear's: three hash cells of 20 integer mixes) and a few dozen more.
-//! No texture reads, no derivatives, no new binding or pass.
+//! the rain about 40 ALU operations for the film and the shelter: four coarse level-aware walks of
+//! the cover (each a layer read and up to 9 grid steps, some 40 to 80 texel loads in all, the reads
+//! the composite no longer spends on an owned pixel); on a sealed or middling prop within 8 m, two
+//! drop layers (two hashes each) and a run, and a few dozen more. No derivatives; one view binding
+//! (63), no new pass.
 
 use crate::fly::FlyCam;
-use crate::gear_wet::{clear_part, parse_aid, solid, Aid, GearPart, Store, STREAK_IDLE};
+use crate::gear_wet::{clear_part, parse_aid, Aid, GearPart, Store};
 use crate::rain_cover::{RainCover, Surface};
 use crate::rain_haze::RainField;
 use crate::rain_wet::{Place, PlaceTrack, RainWetness};
@@ -87,8 +94,10 @@ use crate::sky::SkyState;
 use bevy::asset::{load_internal_asset, uuid_handle};
 use bevy::camera::primitives::Aabb;
 use bevy::mesh::MeshTag;
+use bevy::pbr::NvfRainCoverView;
 use bevy::prelude::*;
 use bevy::render::globals::NvfActorWet;
+use bevy::render::{Render, RenderApp, RenderSystems};
 use nvf_assets::actor::{LimbShape, ShapeName};
 use nvf_assets::nif_material::NifMaterial;
 use nvf_play::phys::cells::Space;
@@ -109,6 +118,14 @@ pub const METAL_BIT: u32 = 0x10;
 pub const VIEW_BIT: u32 = 0x20;
 /// Where the [`Class`] sits (bits 6-7).
 pub const CLASS_SHIFT: u32 = 6;
+/// A wide shape (bit 8): its faces turned up stay the composite's (prop_wet.wesl
+/// `nvf_prop_owns`), which lays puddles, ripples and runoff on them; its walls, roofs' edges and
+/// undersides are the material's.
+pub const WIDE_BIT: u32 = 0x100;
+/// A shape whose world box reaches farther than this from its middle across (world units, about
+/// 7 m) is wide: it may carry ground (a road piece, a courtyard, a porch's floor in a building's
+/// shell) [design: a truck is some 300 across].
+pub const WIDE_FROM: f32 = 500.0;
 /// Shapes this near the camera are tagged (world units, 60 m; prop_wet.wesl `NVF_PROP_OWN_FAR`)
 /// [design].
 pub const TAG_RANGE: f32 = 4200.0;
@@ -122,10 +139,6 @@ pub const SAMPLE_BUDGET: usize = 16;
 pub const MOST_SHAPES: usize = 32_768;
 /// At most this many shapes wait for their material to load [design].
 pub const PENDING_MOST: usize = 4096;
-/// A shape whose world box reaches farther than this from its middle across (world units, about
-/// 7 m) or [`HALF_HEIGHT_MOST`] up stays the composite's [design: a truck is some 300 across].
-pub const RADIUS_MOST: f32 = 500.0;
-pub const HALF_HEIGHT_MOST: f32 = 400.0;
 /// A shape wider than this (world units from its middle) is sampled at five points [design; after
 /// guide 12, slide 44: larger vehicles need several rays; the count is ours].
 pub const CORNERS_FROM: f32 = 100.0;
@@ -140,9 +153,13 @@ pub const UNKNOWN_OPEN: f32 = 0.8;
 /// A sampled exposure moves the tag only when it lies more than this many steps from the step the
 /// tag holds [design: more than half a step, so a value on a step's edge does not flicker].
 pub const HOLD_STEPS: f32 = 0.6;
-/// The drops' and runs' clock runs this fast in full rain (a unit a second at 1) [design: beads
-/// some 6 to 14 cm a second on a steep face, prop_wet.wesl's scale].
-pub const CLOCK_RATE: f32 = 0.25;
+/// The drops' and runs' clock runs this fast in full rain (a unit a second) [design, from the
+/// owner's play test: a drop lives 4 to 12 seconds then (prop_wet.wesl DROP_TURNS), beads run some
+/// 6 to 30 cm a second on a steep face].
+pub const CLOCK_RATE: f32 = 1.0;
+/// With no rain falling the clock runs at this share of its pace, times the drops still standing,
+/// so the last drops fade slowly and no new ones come [design].
+pub const CLOCK_IDLE: f32 = 0.1;
 /// The clock wraps here: gear_wet.wesl's drops turn a whole number of times a wrap, its runs
 /// (whose wrap is a quarter of it) four times as many, and half as many at a middling shape's
 /// half pace.
@@ -206,7 +223,7 @@ pub enum Class {
 /// notes, "Which shapes").
 pub fn shape_wets(shape: Option<&str>, m: &NifMaterial) -> bool {
     let s = &m.extension;
-    solid(m)
+    prop_solid(m)
         && !s.first_person
         && !s.eye
         && !s.skin
@@ -219,6 +236,17 @@ pub fn shape_wets(shape: Option<&str>, m: &NifMaterial) -> bool {
         && !s.lod_terrain
         && !s.hard_edges
         && !shape.is_some_and(clear_part)
+}
+
+/// Whether material `m` is lit and solid enough to hold water: gear_wet.rs `solid` without its
+/// whole-glow rule. A placed shape with a uniform emitted colour (a burning barrel's body, a lit
+/// sign's frame) is still wet; prop_wet.wesl leaves its glowing texels dry by their emitted light
+/// [hypothesis: the uniform glow rule is what kept the owner's burning barrel dry; not checked
+/// against its model].
+pub fn prop_solid(m: &NifMaterial) -> bool {
+    let opaque = matches!(m.base.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_) | AlphaMode::AlphaToCoverage);
+    let s = &m.extension;
+    !m.base.unlit && opaque && !s.refract && !s.pipboy_screen && !s.add_linear
 }
 
 /// The class of material `m` (module notes): from its dry values alone.
@@ -326,15 +354,30 @@ pub enum Seen {
     Sampled,
 }
 
-/// One visit to `entry`, `distance` from the camera, its world box `radius` across and
-/// `half_height` up: the tag to write (0 to untag), if it changes, and whether the cover was
-/// sampled. Out of range or too large: untagged without a sample. Else `sample` gives the
+/// Tag `t` with [`WIDE_BIT`] where the shape's world box reaches `radius` across from its
+/// middle beyond [`WIDE_FROM`]; 0 (untag) stays 0.
+pub fn widen(t: u32, radius: f32) -> u32 {
+    if t != 0 && radius.is_finite() && radius > WIDE_FROM {
+        t | WIDE_BIT
+    } else {
+        t
+    }
+}
+
+/// The distance from `eye` to the nearest point of the world box with middle `centre` and half
+/// extents `half` (0 inside it): a building's shell is in range where the camera is near its wall.
+pub fn box_distance(eye: Vec3, centre: Vec3, half: Vec3) -> f32 {
+    ((eye - centre).abs() - half).max(Vec3::ZERO).length()
+}
+
+/// One visit to `entry`, `distance` from the camera (its world box's nearest point): the tag to
+/// write (0 to untag), if it changes, and whether the cover was sampled. Out of range: untagged
+/// without a sample; any size is taken (the shelter is asked per pixel). Else `sample` gives the
 /// exposure and the metal class; `held` (the aid) takes the exposure as whole.
-pub fn visit(entry: &mut Entry, distance: f32, radius: f32, half_height: f32, view: bool, held: bool, sample: impl FnOnce() -> (f32, bool)) -> (Option<u32>, bool) {
+pub fn visit(entry: &mut Entry, distance: f32, view: bool, held: bool, sample: impl FnOnce() -> (f32, bool)) -> (Option<u32>, bool) {
     let tagged = entry.q.is_some();
-    let fits = radius.is_finite() && half_height.is_finite() && radius <= RADIUS_MOST && half_height <= HALF_HEIGHT_MOST;
     let within = distance.is_finite() && (distance <= TAG_RANGE || (tagged && distance <= UNTAG_RANGE));
-    if !fits || !within {
+    if !within {
         if tagged {
             entry.q = None;
             return (Some(0), false);
@@ -452,7 +495,7 @@ impl PropWet {
         }
         let rain = unit(rain);
         self.store = self.store.step(rain, false, dt);
-        let flow = (STREAK_IDLE + (1.0 - STREAK_IDLE) * rain) * unit(self.store.drops);
+        let flow = (CLOCK_IDLE + (1.0 - CLOCK_IDLE) * rain) * unit(self.store.drops);
         self.clock = (self.clock + f64::from(CLOCK_RATE * flow * dt)).rem_euclid(CLOCK_WRAP);
     }
 
@@ -510,6 +553,19 @@ impl Plugin for PropWetPlugin {
             .add_systems(PostUpdate, (track.after(crate::rain_haze::follow_weather), classify.after(track), sweep.after(classify)))
             // After actor_wet.rs's `track` (PostUpdate), which writes its whole table.
             .add_systems(Last, publish);
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app.init_resource::<NvfRainCoverView>().add_systems(Render, share_cover.in_set(RenderSystems::PrepareResources));
+        }
+    }
+}
+
+/// The cover grid's view (rain_cover_gpu.rs `CoverGpu`, made at the render world's start) handed
+/// to the mesh view bind group (bevy_pbr `NvfRainCoverView`, binding 63) once it exists, and again
+/// only if it is ever another: a compare of two ids a frame, no write after the first.
+fn share_cover(cover: Option<Res<crate::rain_cover_gpu::CoverGpu>>, mut shared: ResMut<NvfRainCoverView>) {
+    let Some(cover) = cover else { return };
+    if shared.0.as_ref().map(|v| v.id()) != Some(cover.view.id()) {
+        shared.0 = Some(cover.view.clone());
     }
 }
 
@@ -696,8 +752,8 @@ fn sweep(
         // Bounds not worked out yet: looked at again next time round.
         let Some(aabb) = aabb else { return Seen::Looked };
         let (centre, half) = world_box(gt, aabb);
-        let radius = Vec2::new(half.x, half.z).length();
-        let (write, sampled) = visit(entry, centre.distance(eye), radius, half.y, view, held, || exposure_at(cover.as_deref(), slant, centre, half, indoors));
+        let (write, sampled) = visit(entry, box_distance(eye, centre, half), view, held, || exposure_at(cover.as_deref(), slant, centre, half, indoors));
+        let write = write.map(|t| widen(t, Vec2::new(half.x, half.z).length()));
         if let Some(t) = write {
             commands.entity(entry.entity).try_insert(MeshTag::new(t));
         }
@@ -900,22 +956,49 @@ mod tests {
         assert_eq!(quantise(8.7 / 15.0, Some(8)), 9, "moved past the hold");
         // A visit writes the tag only when the step or the metal class changes.
         let mut e = Entry { entity: entity(0), class: Class::Sealed, q: None, metal: false };
-        let (w, s) = visit(&mut e, 100.0, 50.0, 50.0, false, false, || (1.0, false));
+        let (w, s) = visit(&mut e, 100.0, false, false, || (1.0, false));
         assert_eq!((w, s), (Some(tag(15, false, false, Class::Sealed)), true));
-        assert_eq!(visit(&mut e, 100.0, 50.0, 50.0, false, false, || (0.98, false)), (None, true), "same step: no write");
-        assert_eq!(visit(&mut e, 100.0, 50.0, 50.0, false, false, || (0.98, true)).0, Some(tag(15, true, false, Class::Sealed)), "metal class changed");
-        assert_eq!(visit(&mut e, 100.0, 50.0, 50.0, false, false, || (0.0, true)).0, Some(tag(0, true, false, Class::Sealed)));
-        // Past the range (with hysteresis) and too large: untagged, no sample.
-        assert_eq!(visit(&mut e, TAG_RANGE + 10.0, 50.0, 50.0, false, false, || (0.0, true)), (None, true), "a tagged shape in the hysteresis band is still sampled");
+        assert_eq!(visit(&mut e, 100.0, false, false, || (0.98, false)), (None, true), "same step: no write");
+        assert_eq!(visit(&mut e, 100.0, false, false, || (0.98, true)).0, Some(tag(15, true, false, Class::Sealed)), "metal class changed");
+        assert_eq!(visit(&mut e, 100.0, false, false, || (0.0, true)).0, Some(tag(0, true, false, Class::Sealed)));
+        // Past the range (with hysteresis): untagged, no sample.
+        assert_eq!(visit(&mut e, TAG_RANGE + 10.0, false, false, || (0.0, true)), (None, true), "a tagged shape in the hysteresis band is still sampled");
         assert_eq!(e.q, Some(0), "within the hysteresis band it stays");
-        assert_eq!(visit(&mut e, UNTAG_RANGE + 1.0, 50.0, 50.0, false, false, || panic!("no sample")), (Some(0), false));
+        assert_eq!(visit(&mut e, UNTAG_RANGE + 1.0, false, false, || panic!("no sample")), (Some(0), false));
         assert_eq!(e.q, None);
-        assert_eq!(visit(&mut e, TAG_RANGE + 10.0, 50.0, 50.0, false, false, || panic!("no sample")), (None, false), "not taken on in the band");
-        assert_eq!(visit(&mut e, 100.0, RADIUS_MOST + 1.0, 50.0, false, false, || panic!("no sample")), (None, false), "a building's shell stays the composite's");
-        assert_eq!(visit(&mut e, 100.0, 50.0, HALF_HEIGHT_MOST + 1.0, false, false, || panic!("no sample")), (None, false));
-        assert_eq!(visit(&mut e, f32::NAN, 50.0, 50.0, false, false, || panic!("no sample")), (None, false));
+        assert_eq!(visit(&mut e, TAG_RANGE + 10.0, false, false, || panic!("no sample")), (None, false), "not taken on in the band");
+        assert_eq!(visit(&mut e, f32::NAN, false, false, || panic!("no sample")), (None, false));
         // The aid's held value takes the exposure as whole; the view bit rides on the tag.
-        assert_eq!(visit(&mut e, 100.0, 50.0, 50.0, true, true, || (0.0, false)).0, Some(tag(15, false, true, Class::Sealed)));
+        assert_eq!(visit(&mut e, 100.0, true, true, || (0.0, false)).0, Some(tag(15, false, true, Class::Sealed)));
+    }
+
+    /// Any size is taken, measured from the box's nearest point: a building's shell 20 m across
+    /// whose wall is 5 m from the camera is in range, its middle 15 m away; a bus stop too.
+    #[test]
+    fn large_shapes_are_tagged_from_their_nearest_point() {
+        let shell = (Vec3::new(0.0, 300.0, 0.0), Vec3::new(700.0, 300.0, 700.0));
+        let eye = Vec3::new(1050.0, 100.0, 0.0);
+        assert!((box_distance(eye, shell.0, shell.1) - 350.0).abs() < 1e-3);
+        assert_eq!(box_distance(Vec3::new(10.0, 10.0, 10.0), shell.0, shell.1), 0.0, "inside: 0");
+        let far_middle = Vec3::new(TAG_RANGE + 500.0, 300.0, 0.0);
+        assert!(box_distance(far_middle, shell.0, shell.1) < TAG_RANGE && far_middle.distance(shell.0) > TAG_RANGE);
+        let mut e = Entry { entity: entity(0), class: Class::Middling, q: None, metal: false };
+        assert_eq!(visit(&mut e, box_distance(eye, shell.0, shell.1), false, false, || (0.6, false)).0, Some(tag(9, false, false, Class::Middling)));
+        // Wide: its faces turned up stay the composite's (puddles on a road piece, a porch's
+        // floor); the bit leaves the other fields as they were, and an untag stays 0.
+        let t = tag(9, true, false, Class::Middling);
+        assert_eq!(widen(t, WIDE_FROM + 1.0), t | WIDE_BIT);
+        assert_eq!(widen(t, WIDE_FROM), t, "a truck is no ground");
+        assert_eq!(widen(0, 1.0e4), 0);
+        assert_eq!(((t | WIDE_BIT) & 15, ((t | WIDE_BIT) >> CLASS_SHIFT) & 3, prop_tagged(t | WIDE_BIT)), (9, Class::Sealed as u32, true));
+        let source = include_str!("prop_wet.wesl");
+        assert!(source.contains(&format!("const NVF_PROP_WIDE_BIT: u32 = {WIDE_BIT}u;")));
+        assert!(source.contains("let ground = (tag & NVF_PROP_WIDE_BIT) != 0u && n.y > NVF_PROP_GROUND_UP * length(n);"));
+        assert!(include_str!("../../nvf-assets/src/nif_material.wesl").contains("prop_owns = nvf_prop_owns(prop_tag, pbr_input.world_normal) && prop_lit_shape"));
+        // A uniform glow no longer keeps a placed shape dry (its texels decide in the shader); the
+        // gear's rule is unchanged.
+        let barrel = material(|m| m.base.emissive = LinearRgba::rgb(1.0, 0.5, 0.1));
+        assert!(shape_wets(Some("barrel01"), &barrel) && !crate::gear_wet::solid(&barrel));
     }
 
     /// The round robin is bounded: never more than SCAN_BUDGET looks or SAMPLE_BUDGET samples a
@@ -1016,13 +1099,139 @@ mod tests {
         let mut dry = PropWet::default();
         run(60.0, 10.0, 0.0, &mut dry);
         assert_eq!(dry.clock, 0.0, "no water: no motion");
-        // The wrap is whole for the drops, the runs and a middling shape's half-pace runs
-        // (gear_wet.wesl: drops turn 16..47 times a DROP_WRAP, runs 2 x (8..19) x 0.5 or 1 a
-        // STREAK_WRAP).
+        // The wrap is whole for the drops (prop_wet.wesl: 21..64 turns a DROP_WRAP), the runs and a
+        // middling shape's half-pace runs (gear_wet.wesl: 2 x (8..19) x 0.5 or 1 a STREAK_WRAP).
         assert_eq!(CLOCK_WRAP, crate::gear_wet::DROP_WRAP);
+        assert_eq!(CLOCK_WRAP, f64::from(drops::DROP_WRAP));
         let half = CLOCK_WRAP * f64::from(wesl::MIDDLING_PACE) / crate::gear_wet::STREAK_WRAP;
         assert_eq!(half.fract(), 0.0);
         assert_eq!((half * 0.5 * 2.0).fract(), 0.0, "the slow speed at half pace turns whole too");
+        // Full rain: the clock runs a unit a second, so a drop lives 4 to 12 seconds; after the
+        // rain, at most CLOCK_IDLE of that, slowing as the drops go.
+        let mut rain = PropWet::default();
+        run(60.0, 30.0, 1.0, &mut rain);
+        let before = rain.clock;
+        run(60.0, 1.0, 1.0, &mut rain);
+        let pace = rain.clock - before;
+        assert!(pace > 0.95 && pace <= 1.0 + 1e-6, "{pace}");
+        let (shortest, longest) = drops::lives(1.0);
+        assert!(shortest >= 3.9 && longest <= 12.5, "{shortest} {longest}");
+        let before = rain.clock;
+        run(60.0, 1.0, 0.0, &mut rain);
+        assert!(rain.clock - before <= f64::from(CLOCK_IDLE) + 1e-6, "nearly still once the rain stops");
+    }
+
+    /// prop_wet.wesl's drop life (`nvf_prop_drop_life`) and look over a life, on the CPU.
+    mod drops {
+        pub const DROP_WRAP: f32 = 256.0;
+        pub const DROP_TURNS: u32 = 21;
+        pub const DROP_TURNS_SPAN: u32 = 44;
+        pub const DROP_BUD: f32 = 0.3;
+        pub const DROP_GROW: f32 = 0.25;
+        pub const DROP_FADE: f32 = 0.7;
+        pub const DROP_CELL: f32 = 2.4;
+        pub const DROP_SMALL: f32 = 0.2;
+        pub const DROP_LARGE: f32 = 0.7;
+        pub const RUN_SCALE: f32 = 2.5;
+        pub const NEAR: f32 = 420.0;
+        pub const FAR: f32 = 560.0;
+
+        pub fn smooth(a: f32, b: f32, x: f32) -> f32 {
+            let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        }
+
+        /// (through the life 0..1, which life modulo `turns`).
+        pub fn life(clock: f32, turns: f32, phase: f32, layer: u32) -> (f32, u32) {
+            let t = clock * turns / DROP_WRAP + phase + 0.5 * layer as f32;
+            (t.fract(), (t.floor() as u32) % (turns as u32))
+        }
+
+        /// (the drop's radius share of its full size, how much it shows) at `life`.
+        pub fn look(life: f32) -> (f32, f32) {
+            let grow = DROP_BUD + (1.0 - DROP_BUD) * smooth(0.0, DROP_GROW, life);
+            (grow, smooth(0.0, 0.02, life) * (1.0 - smooth(DROP_FADE, 1.0, life)))
+        }
+
+        /// The shortest and longest life in seconds at a clock rate of `rate` a second.
+        pub fn lives(rate: f32) -> (f32, f32) {
+            let most = (DROP_TURNS + DROP_TURNS_SPAN - 1) as f32;
+            (DROP_WRAP / most / rate, DROP_WRAP / DROP_TURNS as f32 / rate)
+        }
+
+        /// gear_wet.wesl `nvf_gear_model_frame`'s scale for a face whose model axes are scaled
+        /// `s1`, `s2` into the world: q in world units.
+        pub fn frame_q(local: (f32, f32), s1: f32, s2: f32) -> (f32, f32) {
+            (local.0 * s1, local.1 * s2)
+        }
+    }
+
+    /// The drops live: each comes small, grows, sits and goes over its life; the next life is
+    /// another (its count moves on, so its place and size are hashed anew); the two layers are half
+    /// a life apart, so while one fades the other shows; the count holds over the clock's wrap.
+    #[test]
+    fn the_drops_change_over_the_clock_in_two_layers_out_of_phase() {
+        use drops::*;
+        for turns in [DROP_TURNS, DROP_TURNS + DROP_TURNS_SPAN / 2, DROP_TURNS + DROP_TURNS_SPAN - 1] {
+            let turns = turns as f32;
+            let life_secs = DROP_WRAP / turns;
+            for phase in [0.0f32, 0.37, 0.93] {
+                let (a, na) = life(10.0, turns, phase, 0);
+                let (b, nb) = life(10.0, turns, phase, 1);
+                let gap = (b - a).rem_euclid(1.0);
+                assert!((gap - 0.5).abs() < 1e-4, "half a life apart: {a} {b}");
+                assert!(na != nb || (a - b).abs() > 0.4, "the layers are not the same drop");
+                // A life later the count has moved on: a new drop.
+                let (_, later) = life(10.0 + life_secs, turns, phase, 0);
+                assert_ne!(later, na, "{turns}: the next life is another drop");
+                // Over the wrap: the life and the count go on as if it had not wrapped.
+                let (w0, n0) = life(DROP_WRAP - 0.01, turns, phase, 0);
+                let (w1, n1) = life(0.01, turns, phase, 0);
+                let step = 0.02 * turns / DROP_WRAP;
+                let expected = (w0 + step).fract();
+                assert!((w1 - expected).abs() < 1e-3, "{turns} {phase}: {w0} {w1}");
+                if w0 + step < 1.0 {
+                    assert_eq!(n0, n1, "{turns} {phase}: the same drop across the wrap");
+                }
+            }
+        }
+        // Over a life: small at first, grown whole by a quarter, gone by its end.
+        let (bud, first) = look(0.0);
+        assert!(bud <= DROP_BUD + 1e-6 && first == 0.0, "appears, does not pop");
+        assert!(look(0.01).0 < look(0.2).0 && look(0.3).0 > 0.999, "grows");
+        assert!(look(0.5).1 > 0.99, "sits");
+        assert!(look(0.85).1 < look(0.75).1 && look(0.999).1 < 0.01, "fades");
+        // Out of phase: at any time one of the two layers shows.
+        for i in 0..100 {
+            let t = i as f32 / 100.0;
+            let other = (t + 0.5).fract();
+            assert!(look(t).1.max(look(other).1) > 0.5, "{t}: both layers dark at once");
+        }
+    }
+
+    /// The drops and beads are world sizes: the model frame scales q by the instance's axes, so a
+    /// face drawn at scale 1, 2 or 0.5 gets the same world cell, the same drop sizes in units; the
+    /// sizes the owner asked for: drops 0.4 to 1.4 units across, beads 0.7 to 1.2 wide in lanes
+    /// about 3 apart, trails 6 to 20; close-range detail to 6-8 m.
+    #[test]
+    fn the_drops_are_the_same_world_size_at_any_scale() {
+        use drops::*;
+        // A world place 10 units along the face: local 10 at scale 1, 5 at scale 2, 20 at 0.5.
+        for (scale, local) in [(1.0f32, 10.0f32), (2.0, 5.0), (0.5, 20.0)] {
+            let q = frame_q((local, local), scale, scale);
+            assert!((q.0 - 10.0).abs() < 1e-5 && (q.1 - 10.0).abs() < 1e-5, "{scale}: {q:?}");
+            assert_eq!((q.0 / DROP_CELL).floor(), (10.0f32 / DROP_CELL).floor(), "the same cell");
+        }
+        assert!((2.0 * DROP_SMALL - 0.4).abs() < 1e-6 && (2.0 * DROP_LARGE - 1.4).abs() < 1e-6);
+        assert!(2.0 * DROP_LARGE < DROP_CELL, "a drop fits its cell");
+        use crate::gear_wet::runs::{RUN_COLUMN, RUN_RADIUS, RUN_RADIUS_LARGE, RUN_TRAIL};
+        let (bead_small, bead_large) = (2.0 * RUN_RADIUS * RUN_SCALE, 2.0 * RUN_RADIUS_LARGE * RUN_SCALE);
+        assert!(bead_small >= 0.5 && bead_large <= 1.25, "{bead_small} {bead_large}");
+        let lane = RUN_COLUMN * RUN_SCALE;
+        assert!((2.5..=4.5).contains(&lane), "{lane}");
+        let trail = RUN_TRAIL * RUN_SCALE;
+        assert!((6.0..=20.0).contains(&trail), "{trail}");
+        assert!((NEAR / 70.0 - 6.0).abs() < 1e-6 && (FAR / 70.0 - 8.0).abs() < 1e-6);
     }
 
     /// Slide 40's wet roughness: never rougher, a raw porous surface keeps its roughness, a sealed
@@ -1116,7 +1325,39 @@ mod tests {
             assert!(source.contains(&format!("const NVF_PROP_{name}: u32 = {}u;", class as u32)), "{name}");
         }
         assert!(source.contains(&format!("return f32(tag & NVF_PROP_EXPOSURE_MASK) / {:?};", EXPOSURE_STEPS as f32)));
-        assert!(!source.contains("dpdx") && !source.contains("fwidth") && !source.contains("globals.nvf"), "no derivatives, no bindings");
+        assert!(!source.contains("dpdx") && !source.contains("fwidth") && !source.contains("globals.nvf"), "no derivatives, no globals");
+        // Live drops (the CPU twin `drops`): their constants, the life line, two layers on one grid
+        // half a life apart, a new hash a life, world sizes on the model frame.
+        {
+            use drops::*;
+            for (name, value) in [("DROP_WRAP", DROP_WRAP), ("DROP_BUD", DROP_BUD), ("DROP_GROW", DROP_GROW), ("DROP_FADE", DROP_FADE), ("DROP_CELL", DROP_CELL), ("DROP_SMALL", DROP_SMALL), ("DROP_LARGE", DROP_LARGE), ("RUN_SCALE", RUN_SCALE), ("NEAR", NEAR), ("FAR", FAR)] {
+                ours(name, value);
+            }
+            assert!(source.contains(&format!("const NVF_PROP_DROP_TURNS: u32 = {DROP_TURNS}u;")));
+            assert!(source.contains(&format!("const NVF_PROP_DROP_TURNS_SPAN: u32 = {DROP_TURNS_SPAN}u;")));
+        }
+        assert!(source.contains("let t = clock * turns / NVF_PROP_DROP_WRAP + phase + 0.5 * f32(layer);"));
+        assert!(source.contains("return vec2<f32>(fract(t), f32(u32(floor(t)) % u32(turns)));"));
+        assert!(source.contains("let p = nvf_gear_hash(c, NVF_PROP_DROP_SEED + 1u + layer + 2u * u32(life.y));"), "a new drop a life");
+        assert!(source.contains("let r = radius * mix(NVF_PROP_DROP_BUD, 1.0, smoothstep(0.0, NVF_PROP_DROP_GROW, life.x));"));
+        assert!(source.contains("let shown = smoothstep(0.0, 0.02, life.x) * (1.0 - smoothstep(NVF_PROP_DROP_FADE, 1.0, life.x));"));
+        assert!(source.contains("let a = nvf_prop_drop_layer(frame.q, fall, 0u, amount, amounts.z, place.footprint);"));
+        assert!(source.contains("let b = nvf_prop_drop_layer(frame.q, fall, 1u, amount, amounts.z, place.footprint);"));
+        assert!(!source.contains("MIDDLING_SIZE"), "one world size on every shape");
+        let gear_frame = include_str!("gear_wet.wesl");
+        assert!(gear_frame.contains("return NvfGearFrame(q * vec2<f32>(s1, s2), w1 / max(s1, 1.0e-6), w2 / max(s2, 1.0e-6), select(0.0, 1.0, ok));"), "the frame in world units: drops::frame_q");
+        // Shelter per pixel: the view binding, read by the level-aware coarse walk, four taps, the
+        // tag's exposure as the early-out and the fallback.
+        assert!(source.contains("@group(0) @binding(63) var nvf_rain_cover: texture_2d<f32>;"));
+        assert_eq!(source.matches("nvf_rain_shelter_level_coarse(nvf_rain_cover, at + ").count(), 4);
+        assert!(source.contains("return clamp(mix(shape, mean.x, smoothstep(0.0, NVF_RAIN_STALE, mean.y)), 0.0, 1.0);"));
+        assert!(source.contains("if !(exposure > 0.0) {"), "a wholly sheltered shape: no lookup");
+        assert!(source.contains("let drops = clamp(amounts.y, 0.0, 1.0) * open * keep * (1.0 - under);"), "no drops on a face turned down");
+        let view_bindings = include_str!("../../vendor/bevy_pbr/src/render/mesh_view_bindings.rs");
+        assert!(view_bindings.contains("(63, texture_2d(TextureSampleType::Float { filterable: false })),"));
+        assert!(view_bindings.contains("entries = entries.extend_with_indices(((63, rain_cover),));"));
+        let pipeline = include_str!("../../nvf-assets/src/nif_material.wesl");
+        assert!(pipeline.contains("@if(NVF_PROP_WET && !PREPASS_PIPELINE) import nvforever::prop_wet::"), "never in the prepass, whose layout has no binding 63");
         let globals = include_str!("../../vendor/bevy_render/src/globals.wesl");
         assert!(globals.contains("nvf_actor_info: vec4<f32>,"));
         let material = include_str!("../../nvf-assets/src/nif_material.wesl");
@@ -1162,6 +1403,7 @@ mod tests {
         modules.push(("embedded://nvforever/terrain_weights.wesl".into(), include_str!("terrain_weights.wesl").into()));
         modules.push(("embedded://nvforever/gear_wet.wesl".into(), include_str!("gear_wet.wesl").into()));
         modules.push(("embedded://nvforever/actor_wet.wesl".into(), include_str!("actor_wet.wesl").into()));
+        modules.push(("embedded://nvforever/rain_cover.wesl".into(), include_str!("rain_cover.wesl").into()));
         modules.push(("embedded://nvforever/prop_wet.wesl".into(), include_str!("prop_wet.wesl").into()));
         let entry = "embedded://nvf_assets/nif_material.wesl";
         let original = modules.iter().find(|(p, _)| p == entry).map(|(_, s)| s.clone()).expect("nif_material.wesl");

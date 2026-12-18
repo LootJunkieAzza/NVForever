@@ -5,26 +5,40 @@
 //! fallback; no code or numbers taken. The runoff itself, its stores and its drips are an NVForever
 //! adaptation: the talk shows no roof runoff].
 //!
-//! - **Where water leaves a roof** [design]: only from data the cover already holds, never from a
-//!   scan of the scene. A sub-square ([`FINE`] units) whose column the cover measured as a second
-//!   level (rain_cover/deep.rs `Under::Gap`: an awning, a deck, a balcony, a bridge over a road) is
-//!   under a slab; a side of it whose neighbour is not under that slab and whose known top lies at
-//!   least [`MIN_FALL`] under the slab's underside is a rim open to the sky below it: a drip line
-//!   ([`examine`]). The drops leave the rim [`EDGE_OUT`] outside it, [`DRIP_HANG`] under the
-//!   underside, and fall to that neighbour's known top. Rejected: a solid column (a wall, a building:
-//!   the cover says nothing hangs there), a slab thicker than [`THICK_MOST`] (a storey over a
-//!   passage: its water leaves at a roof we do not know), a fall under [`MIN_FALL`] (a kerb, a low
-//!   table) or over [`MAX_FALL`], a neighbour not known, and a neighbour still under the slab. A
-//!   neighbour's known top is the first thing a ray straight down met there, so nothing hangs over
-//!   the drops' way down: no drop is drawn through a ceiling.
+//! - **Where water leaves a roof** [design]: the cover suggests, a few rays place. A sub-square
+//!   ([`FINE`] units) whose column the cover measured as a second level (rain_cover/deep.rs
+//!   `Under::Gap`: an awning, a deck, a balcony, a bridge over a road) is under a slab; a side of it
+//!   is a candidate rim ([`examine`]) when the neighbour that way is not under the slab and its known
+//!   top lies a second level's clear height (`deep::GAP`) or more under the underside, and the
+//!   neighbour the other way is under the same slab (an underside within [`UNDER_STEP`]): an
+//!   overhang reaches back from its rim, while a lintel or a ruined wall's top over an opening is
+//!   one sub-square thick and drips nothing. Rejected before any ray: a solid column (a wall, a
+//!   building), a slab thicker than [`THICK_MOST`] (a storey over a passage: its water leaves at a
+//!   roof we do not know).
+//! - **Placing the rim** ([`refine`], at most [`RAYS_PER_SITE`] rays a candidate, [`REFINE_RAYS`] a
+//!   frame) [design: the cover knows a slab only at sub-square centres, so a rim taken at the cell's
+//!   side stood up to half a sub-square off the real edge: in the air in front of a wall, or inside
+//!   it; play test, "After the first play test" in docs/design/weather-wind.md]: [`REFINE_STEPS`]
+//!   halvings along the side's normal, each a ray down from over the slab's top to just under its
+//!   underside, put the rim within [`FINE`] / 2^[`REFINE_STEPS`] (2 units); the air past the rim must
+//!   be open for [`RIM_CLEAR`] (a slot between two slabs is no rim); one ray up just inside the rim
+//!   measures the underside there (within [`UNDER_STEP`] of the column's: the drops start at it,
+//!   [`DRIP_HANG`] under it, [`EDGE_OUT`] outside the rim); one ray straight down from there finds
+//!   the first surface the drops meet, a ledge or the ground, which is where they stop. The fall must
+//!   be a person's height ([`MIN_FALL`]) to [`MAX_FALL`], and the floor under the slab may stand at
+//!   most [`FLOOR_STEP`] over the landing (a window's lintel over its sill is no eave). A candidate
+//!   any of this refuses is remembered ([`REFUSED`] at most, for [`REFUSE_PASSES`] passes); one whose
+//!   ray could not be cast (physics busy, a cell not loaded) is tried again on a later pass.
 //! - **Sites** ([`Runoff`]): at most [`MAX_SITES`], one a rim side of a sub-square, anchored in the
-//!   world by that sub-square. Found incrementally: [`SCAN_PER_FRAME`] sub-squares a frame are
+//!   world by that sub-square. Found incrementally: up to [`SCAN_PER_FRAME`] sub-squares a frame are
 //!   examined from a cursor over the cover's second-surface reach about the camera
 //!   ([`SCAN_REACH`] squares each way, [`SCAN_CELLS`] sub-squares: the whole reach in some 0.7 s at
-//!   60 frames), as rain_ground.rs staggers its cells. A site whose column the cover no longer holds
-//!   (a door, streamed collision, the ring moving on), or that left the reach, goes in the same
-//!   frame; one the cursor finds no longer a rim goes when it is examined. Full, a new site takes the
-//!   place of the farthest held when it is nearer by [`REPLACE_MARGIN`].
+//!   60 frames), as rain_ground.rs staggers its cells; the cursor waits at a sub-square while its
+//!   candidates want more rays than the frame has left. A site whose column the cover no longer
+//!   holds (a door, streamed collision, the ring moving on), or that left the reach, goes in the same
+//!   frame; one the cursor finds no longer a candidate goes when it is examined. Full, a new site
+//!   takes the place of the farthest held when it is nearer by [`REPLACE_MARGIN`] (checked before
+//!   any ray is cast).
 //! - **The water** ([`Store`]): each site keeps two stores in series [design: a linear reservoir
 //!   cascade, the textbook unit hydrograph of two reservoirs; an NVForever adaptation]: the roof's
 //!   film, wetted by the rain reaching the roof (the cover's top is the first surface from above, so
@@ -33,8 +47,8 @@
 //!   fed by the film. Both are stepped in closed form over the real time elapsed (the film by
 //!   [`crate::rain_wet::relax`], the rim exactly from the film's own exponential), so a step of
 //!   10 s and a thousand of 0.01 s agree. The rim's store rises as a slow S-curve: the first drips
-//!   some seconds after the rain starts ([`ONSET`]), a line of drops in steady rain, thin streams in
-//!   a heavy band ([`Store::stream`]); after the rain the rim drains for a minute or so, the drips
+//!   some seconds after the rain starts ([`ONSET`]), a line of drops in steady rain, the larger
+//!   drops in a heavy band ([`Store::stream`]); after the rain the rim drains for a minute or so, the drips
 //!   thinning out, then they stop. A metal roof wets and sheds fast, soil and cloth slowly
 //!   ([`times`]). A site found while it rains starts from a reference store of its class that has
 //!   seen the same rain all along, so walking under a dripping awning finds it dripping.
@@ -43,11 +57,21 @@
 //!   runoff onto a lower roof never runs off it again.
 //! - **The draw** (rain_runoff.wesl): one non-indexed draw of [`VERTS_PER_LANE`] vertices a lane,
 //!   [`LANES`] lanes along each dripping site's rim near by, fewer farther ([`lanes_at`]), none past
-//!   [`DRAW_FAR`]; each lane's drops are closed-form from the site's hash and the clock (a drop hangs,
-//!   falls ballistically under [`GRAVITY`], carried a share of the rain's slant, and splashes for
-//!   [`SPLASH_LIFE`] where it lands), with no state a drop. Among the blended draws, depth tested
-//!   against the scene (reverse z), never written; both MSAA variants; lit by the fog's colour, the
-//!   lightning flash and the lamps near by (rain_light.wesl, as the streaks and splashes are).
+//!   [`DRAW_FAR`]; each lane's drops are closed-form from the site's hash and the clock, with no state
+//!   a drop: in each cycle a bead swells at the rim, lets go at a time hashed anew each cycle (an eave
+//!   drips at irregular intervals, a few drops a metre falling at once in a storm), falls from rest
+//!   under [`GRAVITY`] up to the rain's own fall speed and no faster, and splashes for
+//!   [`SPLASH_LIFE`] where it lands. [design: after the play test a drip looks like the rain's own
+//!   drop, slightly heavier: the rain's colour model (its shades `DROP_*` against the fog's colour
+//!   times rain_streaks.rs `scene_light`, the lamps and the flash), its width rule (the rain's
+//!   [`crate::rain_streaks::WIDTH`] to [`DRIP_WIDEN`] times it, never under the upscaler's fewest
+//!   pixels, `rain_streaks::min_pixels`, the opacity by the root of the widening share), its opacity
+//!   (`rain_streaks::streak_opacity`), and a streak as long as it falls in the rain's
+//!   [`crate::rain_streaks::EXPOSURE`] at its own speed, so a round drop near the rim, a short streak
+//!   lower down, never longer than the rain's; it leans with the rain ([`drop_drift`]). Before: a
+//!   white dash 1.4 units wide at 1.5 times the fog colour in display values, up to seven times the
+//!   streak length in a heavy band, carried half the rain's slant.] Among the blended draws, depth
+//!   tested against the scene (reverse z), never written; both MSAA variants.
 //! - **Off** ([`Frame::advanced`] false: Advanced weather off or `NVF_RAIN_RUNOFF=0`): every site and
 //!   store dropped once, then no scan, no step and no draw. Dry (nothing falls and no store over
 //!   [`ONSET`]): no site held and no scan. A travel or another worldspace starts dry
@@ -57,20 +81,30 @@
 //!   the camera, its drip share, whether its roof is metal, and how many drip. For the ground:
 //!   [`Runoff::feed_at`], read by rain_ground.rs `update_ground` for each cell it visits while a
 //!   site drips ([`update_runoff`] is ordered before it), so the landing cells gain water. The
-//!   landing is where the draw puts the splashes: one drift ([`drop_drift`]) from the slant the
-//!   step took ([`Runoff::slant`]) is packed for the draw and taken for the feed, and each frame a
-//!   site's landing is checked against the cover's top there (at most [`MAX_SITES`] lookups); drops
-//!   the wind carries over something else (in under the slab, onto a roof) feed nothing.
+//!   landing is where the draw puts the splashes: one drift ([`drop_drift`]: the rain's own slant,
+//!   `rain_cover::rain_slant`, the streaks' wind velocity over their fall speed, times the height
+//!   fallen) from the slant the step took ([`Runoff::slant`]) is packed for the draw and taken for the
+//!   feed. Each frame a site takes the most of [`LEANS`] that does not carry its drops into something
+//!   ([`settle`], at most three cover lookups and a column read a site): a landing on the receiver
+//!   feeds it, one in under a slab over the same floor is drawn and feeds nothing, one onto a wall or
+//!   a roof or off a ledge takes a smaller lean (plumb, the way the landing ray found clear, at last).
 //! - **Limits** [design]: rims are found only where the cover measured a second level, so a roof's
 //!   own edge over a wall (no gap under it), tree branches (not in the static collision the cover
-//!   casts against) and rims beyond the second-surface reach drip nothing; a sloped roof drips along
+//!   casts against) and rims beyond the second-surface reach drip nothing; a slab must reach back
+//!   over two sub-squares' centres (some 32 to 64 units), so an awning shallower than that drips
+//!   nothing, and a doorway's lintel in a wall thicker than a sub-square (two columns under it) still
+//!   drips; the cover's columns are one ray up a sub-square centre, so a slab with a hole or a grate
+//!   between centres can mislead a halving (the open-past-the-rim ray catches a slot, not a hole
+//!   inside the slab); only the drift's end is checked, not its way down; a sloped roof drips along
 //!   every open side alike; the rain over a site is the camera's local share, not the site's own.
 //!
-//! Cost a frame [counted, not measured]: [`SCAN_PER_FRAME`] sub-squares, each one cover lookup and,
-//! under a slab, four more; a check of each held site (one lookup); four store steps of the
-//! references and one a held site (two exponentials each); the listener (one pass over the sites); a
-//! pack of at most [`MAX_SITES`] x 4 vectors into the camera's uniform (6,336 bytes). GPU: at most
-//! [`MAX_LANES`] x [`VERTS_PER_LANE`] = 4,608 vertices, a lamp-table walk each, quads a few pixels
+//! Cost a frame [counted, not measured]: up to [`SCAN_PER_FRAME`] sub-squares, each one cover lookup
+//! and, under a slab, up to twelve more; at most [`REFINE_RAYS`] physics rays (two candidates), none
+//! once every rim about is held or refused; a check of each held site (one lookup) and its lean (at
+//! most three lookups and a column read); four store steps of the references and one a held site
+//! (two exponentials each); the listener (one pass over the sites); a pack of at most [`MAX_SITES`] x
+//! 4 vectors into the camera's uniform (6,336 bytes). GPU: at most [`MAX_LANES`] x
+//! [`VERTS_PER_LANE`] = 2,304 vertices (4,608 before), a lamp-table walk each, quads a pixel or two
 //! wide. Dry or off: nothing.
 //!
 //! Test aid `NVF_RAIN_RUNOFF`: `0` off, `log` a line every [`LOG_SECS`] (sites held and dripping, the
@@ -78,6 +112,7 @@
 //! when it starts and stops, `rain runoff: first draw (...)` once.
 
 use crate::fly::FlyCam;
+use crate::rain_cover::deep::GAP;
 use crate::rain_cover::{RainCover, Surface, Under, FINE, MARGIN, SQUARE, SUB};
 use crate::rain_wet::{relax, Place, PlaceTrack};
 use crate::sky::SkyState;
@@ -106,8 +141,11 @@ use nvf_play::phys::PhysState;
 /// Sites held at most [design: some ten metres of rim on each side of a deck about the camera].
 pub const MAX_SITES: usize = 96;
 /// Lanes of drops along a near site's rim (rain_runoff.wesl `LANES`), the vertices a lane (a drop's
-/// quad and a splash's), and the uniform's vectors a site (rain_runoff.wesl `SITE_VEC4`) [design].
-pub const LANES: u32 = 4;
+/// quad and a splash's), and the uniform's vectors a site (rain_runoff.wesl `SITE_VEC4`) [design:
+/// two drip points on a sub-square's 32 units of rim, some four a metre, each letting go at hashed
+/// times: one to two and a half drops a metre falling at once with every cycle dripping
+/// (`falling_per_metre` in the tests); four at first, whose lanes read as a curtain].
+pub const LANES: u32 = 2;
 pub const VERTS_PER_LANE: u32 = 12;
 pub const SITE_VEC4: usize = 4;
 /// The uniform's site vectors (rain_runoff.wesl `sites`), and the lanes drawn at most.
@@ -121,21 +159,51 @@ pub const SCAN_REACH: i32 = crate::rain_cover::deep::DEEP_REACH;
 /// Sub-squares along each side of the reach, and in it.
 pub const SCAN_SIDE: i32 = (2 * SCAN_REACH + 1) * SUB;
 pub const SCAN_CELLS: usize = (SCAN_SIDE * SCAN_SIDE) as usize;
-/// The least and most a drop falls from a rim to what receives it, units [design: over a kerb or a
-/// table's height, under a tall bridge's].
-pub const MIN_FALL: f32 = 48.0;
+/// The least and most a drop falls from a rim to what receives it, units [design: open air under
+/// the rim for a person's height (some 1.7 m), under a tall bridge's; 48 at first, a kerb's, which
+/// let lintels over openings drip].
+pub const MIN_FALL: f32 = 120.0;
 pub const MAX_FALL: f32 = 1200.0;
 /// The thickest slab (top less underside, units) whose underside's rim drips [design: an awning, a
 /// deck, a balcony's floor; thicker is a storey over a passage].
 pub const THICK_MOST: f32 = 160.0;
-/// How far outside the rim, and under the underside, the drops leave (units) [design].
+/// How far outside the rim, and under the underside at the rim, the drops leave (units) [design].
 pub const EDGE_OUT: f32 = 2.0;
 pub const DRIP_HANG: f32 = 1.0;
+/// Placing a rim ([`refine`]) [design]: the halvings of a sub-square's side (the rim to within
+/// [`FINE`] / 2^4 = 2 units), the open air a rim needs past it ([`FINE`] / 4: a narrower opening is
+/// a slot between two slabs), how far in from the rim its underside is measured, how far under the
+/// column's underside that ray starts (inside the column's clear height, `deep::GAP`), the most the
+/// underside at the rim (and the next column's) may differ from the column's, the most the floor
+/// under the slab may stand over where the drops land, and how far over the cover's top and under
+/// the column's underside a halving's ray looks for the slab (units).
+pub const REFINE_STEPS: u32 = 4;
+pub const RIM_CLEAR: f32 = FINE / 4.0;
+pub const UNDER_IN: f32 = 4.0;
+pub const UNDER_LOOK: f32 = 48.0;
+pub const UNDER_STEP: f32 = 24.0;
+pub const FLOOR_STEP: f32 = 48.0;
+pub const PROBE_RISE: f32 = 32.0;
+pub const PROBE_BELOW: f32 = 16.0;
+/// How near the true rim a placed one lies at worst (units): half the last halving's span.
+#[cfg(test)]
+pub const RIM_TOL: f32 = FINE / 32.0;
+/// The rays a candidate costs at most (the halvings, the open air past the rim, the underside, the
+/// landing), and a frame's at most [design: two candidates a frame, some 120 a second at 60 frames].
+pub const RAYS_PER_SITE: usize = REFINE_STEPS as usize + 3;
+pub const REFINE_RAYS: usize = 2 * RAYS_PER_SITE;
+/// Refused candidates remembered at most (by sub-square, side and the column's underside), and the
+/// passes of the scan after which they are tried again (a door, streamed collision) [design].
+pub const REFUSED: usize = 256;
+pub const REFUSE_PASSES: u32 = 8;
+/// A hit nearer a ray's start than this: it began inside something (rain_cover.rs `INSIDE`).
+pub const RAY_INSIDE: f32 = 1.0;
 /// The rain (intensity times the local share) that fills a store whole [design: the local share
 /// runs to 1.6 in a heavy band; a full storm's own rain fills two thirds].
 pub const RAIN_MOST: f32 = 1.5;
 /// The rim's store over which a site drips at all, at which every lane drips each cycle, and the
-/// span over which its drops draw out into thin streams [design].
+/// span over which its drops grow to the largest drip's width (the stream; they drew out into
+/// streaks up to seven times longer before the play test) [design].
 pub const ONSET: f32 = 0.04;
 pub const DRIPS_FULL: f32 = 0.5;
 pub const STREAM_FROM: f32 = 0.5;
@@ -150,21 +218,25 @@ pub const TIER_MID: f32 = 1100.0;
 pub const DRAW_FAR: f32 = 1600.0;
 pub const NEAR: f32 = 40.0;
 /// Gravity, units a second squared [documented: 9.81 m/s²; about 70 units a metre (the project's
-/// scale, docs/design/weather-wind.md)]. A drop from an eave falls well short of its terminal speed.
+/// scale, docs/design/weather-wind.md)]. A drop from an eave falls short of the rain's speed (900
+/// units a second, rain_haze.rs `RAIN_FALL_SPEED`) over any fall under some 590 units; the shader
+/// holds it to the rain's speed past that.
 pub const GRAVITY: f32 = 9.81 * 70.0;
 /// A splash's life where a drop lands, seconds [design].
 pub const SPLASH_LIFE: f32 = 0.2;
-/// The share of the rain's slant a drop from rest takes over its fall, and the most it is carried
-/// (units) [design: a drop let go from a rim starts without the wind's speed].
-pub const DRIFT_SHARE: f32 = 0.5;
-pub const DRIFT_MOST: f32 = 48.0;
+/// The most a drop is carried across over its fall (units) [design: about 7 m; under it a drop
+/// takes the rain's whole lean, the streaks' slant times the height fallen].
+pub const DRIFT_MOST: f32 = 480.0;
+/// The shares of the rain's lean a site's drops may take, the most first ([`settle`]) [design].
+pub const LEANS: [f32; 3] = [1.0, 0.5, 0.0];
 /// The drops' clock wraps at this many seconds [design: a drop jumps once in some 68 minutes].
 pub const CLOCK_WRAP: f64 = 4096.0;
-/// A drop's opacity, width (units), fewest pixels wide, and a splash's size (units) [design].
-pub const OPACITY: f32 = 0.8;
-pub const WIDTH: f32 = 1.4;
-pub const MIN_PIXELS: f32 = 1.2;
-pub const SPLASH_SIZE: f32 = 5.0;
+/// The widest drip against the rain's middling drop (rain_streaks.rs `WIDTH`; the shader's drips run
+/// from rain_runoff.wesl `DRIP_SMALL` of this, the rain's own width, to all of it) [design: a drip
+/// is a larger drop, slightly heavier only; 1.4 units at first, over three times the rain's].
+pub const DRIP_WIDEN: f32 = 1.5;
+/// A splash's size (units) [design: 5 at first, a bright crown beside the rain's].
+pub const SPLASH_SIZE: f32 = 3.0;
 /// A lightning flash's light on the drops (rain_streaks.rs `FLASH_GAIN`).
 pub const FLASH_GAIN: f32 = 0.4;
 /// The sort distance: between the streaks' and the splashes' [design].
@@ -271,7 +343,7 @@ impl Store {
         }
     }
 
-    /// How far its drops draw out into thin streams (0..1).
+    /// How far its drops grow towards the largest drip (0..1): a heavy band's.
     pub fn stream(&self) -> f32 {
         let s = (self.edge - STREAM_FROM) / (STREAM_FULL - STREAM_FROM);
         if s.is_finite() {
@@ -282,19 +354,49 @@ impl Store {
     }
 }
 
-/// A rim found by [`examine`] (game space).
+/// A rim the cover suggests ([`examine`]), before the rays place it ([`refine`]); game space.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Edge {
-    /// Where the drops leave: the rim's middle, [`EDGE_OUT`] outside it, [`DRIP_HANG`] under the
-    /// underside.
-    emit: Vec3,
-    /// Along the rim (unit, game x, y).
-    along: Vec2,
-    /// The known top the drops land on (game z).
-    land: f32,
+struct Candidate {
+    /// The column's middle (x, y) and the way out over the rim (unit).
+    centre: Vec2,
+    out: Vec2,
+    /// The column's measured underside and floor, and the cover's top over it (z).
+    under: f32,
+    floor: f32,
+    top: f32,
     /// What the roof over it is made of.
     surface: Surface,
 }
+
+/// A rim placed by [`refine`] (game space).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Edge {
+    /// Where the drops leave: the rim's middle as the rays placed it, [`EDGE_OUT`] outside it,
+    /// [`DRIP_HANG`] under the underside measured there.
+    emit: Vec3,
+    /// Along the rim (unit, game x, y).
+    along: Vec2,
+    /// The first surface straight under `emit`: where the drops stop (z).
+    land: f32,
+    /// What the roof over it is made of.
+    surface: Surface,
+    /// The column's underside it was placed under (z): the site stands while the cover holds it
+    /// ([`still`]).
+    under: f32,
+}
+
+/// What [`refine`] made of a candidate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Refined {
+    Placed(Edge),
+    /// No rim to drip from (module notes): remembered for some passes.
+    Refused,
+    /// A ray could not be cast (physics busy, a cell not loaded): tried again on a later pass.
+    Unknown,
+}
+
+/// A refused candidate: its sub-square, side and the column's underside (bits).
+type Refusal = ((i32, i32), u8, u32);
 
 /// A held drip site (module notes).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -310,6 +412,8 @@ struct Site {
     /// they fall to (within [`FEED_LEVEL`] of [`Edge::land`]); `None` when the drift carries them
     /// over something else (a roof, the slab's own top, nothing known). Kept by [`Runoff::step`].
     drop: Option<Vec2>,
+    /// The share of the rain's lean its drops take this frame (one of [`LEANS`], [`settle`]).
+    lean: f32,
 }
 
 /// The middle of sub-square `fine` (game x, y).
@@ -324,32 +428,100 @@ fn square_of(eye: Vec3) -> Option<(i32, i32)> {
     (c.is_finite() && range.contains(&c.x) && range.contains(&c.y)).then_some((c.x as i32, c.y as i32))
 }
 
-/// The drip lines along the rims of sub-square `fine`, one a side (module notes): from the cover's
-/// measured slab over it to the known top beside it.
-fn examine(cover: &RainCover, fine: (i32, i32)) -> [Option<Edge>; 4] {
+/// The candidate rims of sub-square `fine`, one a side (module notes): from the cover's measured
+/// slab over it towards a known top well under it, the slab reaching back over the next sub-square.
+fn examine(cover: &RainCover, fine: (i32, i32)) -> [Option<Candidate>; 4] {
     let mut out = [None; 4];
     let p = fine_centre(fine);
-    let Some(Under::Gap { under, .. }) = cover.under(p.x, p.y) else { return out };
+    let Some(Under::Gap { under, floor, .. }) = cover.under(p.x, p.y) else { return out };
     let Some(top) = cover.height(p.x, p.y) else { return out };
-    if !under.is_finite() || top - under > THICK_MOST {
+    if !under.is_finite() || !floor.is_finite() || top - under > THICK_MOST {
         return out;
     }
     let surface = cover.surface(p.x, p.y);
-    let from = under - DRIP_HANG;
     for (side, d) in SIDES.into_iter().enumerate() {
         let q = p + d * FINE;
         // Still under the slab (measured so): no rim this way.
         if matches!(cover.under(q.x, q.y), Some(Under::Gap { .. })) {
             continue;
         }
-        let Some(ground) = cover.height(q.x, q.y) else { continue };
-        if !(MIN_FALL..=MAX_FALL).contains(&(from - ground)) {
+        // Open beside it at the slab's height: its known top a second level's clear height or more
+        // under the underside (the landing ray decides the fall).
+        let Some(beside) = cover.height(q.x, q.y) else { continue };
+        if !(GAP..=MAX_FALL + DRIP_HANG).contains(&(under - beside)) {
             continue;
         }
-        let at = p + d * (0.5 * FINE + EDGE_OUT);
-        out[side] = Some(Edge { emit: at.extend(from), along: d.perp(), land: ground, surface });
+        // An overhang reaches back from its rim: the slab is over the next sub-square too, at about
+        // the same underside. A lintel or a ruined wall's top over an opening is one column thick.
+        let b = p - d * FINE;
+        let reaches_back = matches!(cover.under(b.x, b.y), Some(Under::Gap { under: back, .. }) if (back - under).abs() <= UNDER_STEP);
+        if !reaches_back {
+            continue;
+        }
+        out[side] = Some(Candidate { centre: p, out: d, under, floor, top, surface });
     }
     out
+}
+
+/// One ray from `from` to `to` (game space) by `cast`, counted in `rays` when cast: `Some(Some(z))`
+/// the height of its first hit, `Some(None)` nothing met, `None` no ray cast.
+fn probe(cast: &mut impl FnMut(Vec3, Vec3) -> Option<Option<f32>>, rays: &mut usize, from: Vec3, to: Vec3) -> Option<Option<f32>> {
+    let hit = cast(from, to);
+    if hit.is_some() {
+        *rays += 1;
+    }
+    hit
+}
+
+/// Candidate `c` placed by rays (module notes, "Placing the rim"): at most [`RAYS_PER_SITE`],
+/// counted in `rays`.
+fn refine(c: &Candidate, cast: &mut impl FnMut(Vec3, Vec3) -> Option<Option<f32>>, rays: &mut usize) -> Refined {
+    let at = |t: f32| c.centre + c.out * t;
+    // The slab over the place `t` out from the column's middle: a ray down from over its top to
+    // just under its underside meets something.
+    let (high, low) = (c.top + PROBE_RISE, c.under - PROBE_BELOW);
+    let (mut inside, mut outside) = (0.0_f32, FINE);
+    for _ in 0..REFINE_STEPS {
+        let mid = 0.5 * (inside + outside);
+        let p = at(mid);
+        match probe(cast, rays, p.extend(high), p.extend(low)) {
+            None => return Refined::Unknown,
+            Some(Some(_)) => inside = mid,
+            Some(None) => outside = mid,
+        }
+    }
+    let rim = 0.5 * (inside + outside);
+    // Open air past the rim, not a slot between two slabs.
+    let p = at(rim + RIM_CLEAR);
+    match probe(cast, rays, p.extend(high), p.extend(low)) {
+        None => return Refined::Unknown,
+        Some(Some(_)) => return Refined::Refused,
+        Some(None) => {}
+    }
+    // The underside just inside the rim, about the column's.
+    let p = at(rim - UNDER_IN);
+    let underside = match probe(cast, rays, p.extend(c.under - UNDER_LOOK), p.extend(c.top + MARGIN)) {
+        None => return Refined::Unknown,
+        Some(None) => return Refined::Refused,
+        Some(Some(h)) => h,
+    };
+    if (underside - c.under).abs() > UNDER_STEP {
+        return Refined::Refused;
+    }
+    // The first surface straight under where the drops leave: where they stop.
+    let from = underside - DRIP_HANG;
+    let emit = at(rim + EDGE_OUT);
+    let land = match probe(cast, rays, emit.extend(from), emit.extend(from - MAX_FALL - 1.0)) {
+        None => return Refined::Unknown,
+        Some(None) => return Refined::Refused,
+        Some(Some(h)) => h,
+    };
+    // A person's height of open air under the rim, and the space under the slab reaching down to
+    // about the landing (not a window's lintel over its sill).
+    if !(MIN_FALL..=MAX_FALL).contains(&(from - land)) || c.floor - land > FLOOR_STEP {
+        return Refined::Refused;
+    }
+    Refined::Placed(Edge { emit: emit.extend(from), along: c.out.perp(), land, surface: c.surface, under: c.under })
 }
 
 /// What the sound reads (module notes): the nearest dripping site's distance from the camera
@@ -397,11 +569,28 @@ pub struct Runoff {
     /// The rain's slant of the last step ([`Frame::slant`], 0 when it was no number): the draw packs
     /// with it ([`Runoff::slant`]) so drawn and fed landings agree.
     slant: Vec2,
+    /// Candidates [`refine`] refused, a ring ([`REFUSED`]); the next slot, how many are held, and
+    /// the scan's passes since they were last forgotten ([`REFUSE_PASSES`]).
+    refused: [Option<Refusal>; REFUSED],
+    refused_next: usize,
+    refusals: usize,
+    passes: u32,
 }
 
 impl Default for Runoff {
     fn default() -> Self {
-        Runoff { listener: Drips::NONE, sites: Vec::with_capacity(MAX_SITES), refs: [Store::DRY; 4], cursor: 0, place: PlaceTrack::default(), slant: Vec2::ZERO }
+        Runoff {
+            listener: Drips::NONE,
+            sites: Vec::with_capacity(MAX_SITES),
+            refs: [Store::DRY; 4],
+            cursor: 0,
+            place: PlaceTrack::default(),
+            slant: Vec2::ZERO,
+            refused: [None; REFUSED],
+            refused_next: 0,
+            refusals: 0,
+            passes: 0,
+        }
     }
 }
 
@@ -417,17 +606,49 @@ impl Runoff {
         self.sites.len()
     }
 
-    /// Nothing held, every store dry.
+    /// Nothing held, every store dry, no refusal remembered.
     pub fn is_clear(&self) -> bool {
-        self.sites.is_empty() && self.refs == [Store::DRY; 4] && self.listener == Drips::NONE
+        self.sites.is_empty() && self.refs == [Store::DRY; 4] && self.listener == Drips::NONE && self.refusals == 0
     }
 
-    /// Every site gone and every store dry (a travel, another world).
+    /// Every site and refusal gone and every store dry (a travel, another world).
     fn reset(&mut self) {
         self.sites.clear();
         self.refs = [Store::DRY; 4];
         self.cursor = 0;
         self.listener = Drips::NONE;
+        self.forget_refusals();
+    }
+
+    fn forget_refusals(&mut self) {
+        if self.refusals > 0 {
+            self.refused = [None; REFUSED];
+            self.refusals = 0;
+        }
+        self.refused_next = 0;
+        self.passes = 0;
+    }
+
+    /// Whether `fine`'s side `side` under a column's underside `under` was refused lately.
+    fn was_refused(&self, fine: (i32, i32), side: u8, under: f32) -> bool {
+        let key = Some((fine, side, under.to_bits()));
+        self.refusals > 0 && self.refused.iter().any(|r| *r == key)
+    }
+
+    fn refuse(&mut self, fine: (i32, i32), side: u8, under: f32) {
+        self.refused[self.refused_next] = Some((fine, side, under.to_bits()));
+        self.refused_next = (self.refused_next + 1) % REFUSED;
+        self.refusals = (self.refusals + 1).min(REFUSED);
+    }
+
+    /// Whether a site at game `at` (x, y) would be held: room, or nearer than the farthest held by
+    /// [`REPLACE_MARGIN`].
+    fn room_for(&self, at: Vec2, eye: Vec3) -> bool {
+        if self.sites.len() < MAX_SITES {
+            return true;
+        }
+        let far = self.sites.iter().map(|s| s.edge.emit.truncate().distance(eye.truncate())).fold(0.0_f32, f32::max);
+        at.distance(eye.truncate()) + REPLACE_MARGIN < far
     }
 
     /// Everything forgotten (Advanced weather off); nothing done when nothing is held.
@@ -438,13 +659,15 @@ impl Runoff {
         self.place = PlaceTrack::default();
     }
 
-    /// One frame (module notes): the stores stepped, stale sites dropped, [`SCAN_PER_FRAME`]
-    /// sub-squares examined about the camera while anything is wet, the listener's summary. The
-    /// sub-squares examined.
-    pub fn step(&mut self, cover: Option<&RainCover>, f: Frame) -> usize {
+    /// One frame (module notes): the stores stepped, stale sites dropped, up to [`SCAN_PER_FRAME`]
+    /// sub-squares examined about the camera while anything is wet and their new rims placed with
+    /// `cast` (a segment's start and end, game space, to `Some` of its first hit's height or of
+    /// nothing met, `None` when no ray can be cast), each site's lean and landing, the listener's
+    /// summary. The sub-squares examined and the rays cast.
+    pub fn step(&mut self, cover: Option<&RainCover>, f: Frame, cast: impl FnMut(Vec3, Vec3) -> Option<Option<f32>>) -> (usize, usize) {
         if !f.advanced {
             self.clear();
-            return 0;
+            return (0, 0);
         }
         if f.place.is_some_and(|p| self.place.moved(p)) {
             info!("rain runoff: reset (another world or a travel)");
@@ -461,74 +684,96 @@ impl Runoff {
         let (Some(cover), Some(eye), Some(centre)) = (cover, f.eye.filter(|e| e.is_finite()), f.eye.and_then(square_of)) else {
             self.sites.clear();
             self.listener = Drips::NONE;
-            return 0;
+            return (0, 0);
         };
         self.sites.retain(|s| still(cover, s, centre));
         let wet = rain > 0.0 || self.refs.iter().any(|r| r.edge > ONSET) || self.sites.iter().any(|s| s.store.edge > ONSET);
-        let examined = if wet {
-            self.scan(cover, eye, centre)
+        let scanned = if wet {
+            self.scan(cover, eye, centre, cast)
         } else {
             self.sites.clear();
-            0
+            (0, 0)
         };
-        // Where each site's drops land under this frame's slant, checked against the cover's top
-        // there: at most MAX_SITES lookups, none while nothing is held.
+        // How far each site's drops lean under this frame's slant and where they land, checked
+        // against the cover there: at most three lookups and a column read a site.
         let slant = self.slant;
         for s in &mut self.sites {
-            s.drop = landing_on(cover, &s.edge, slant);
+            (s.lean, s.drop) = settle(cover, &s.edge, slant);
         }
         self.listener = self.listen(eye);
-        examined
+        scanned
     }
 
-    /// [`SCAN_PER_FRAME`] sub-squares from the cursor over the reach about square `centre`.
-    fn scan(&mut self, cover: &RainCover, eye: Vec3, centre: (i32, i32)) -> usize {
+    /// Up to [`SCAN_PER_FRAME`] sub-squares from the cursor over the reach about square `centre`,
+    /// their new candidates placed with `cast` within [`REFINE_RAYS`] (the cursor waits at a
+    /// sub-square whose candidates want more rays than are left); the sub-squares examined and the
+    /// rays cast.
+    fn scan(&mut self, cover: &RainCover, eye: Vec3, centre: (i32, i32), mut cast: impl FnMut(Vec3, Vec3) -> Option<Option<f32>>) -> (usize, usize) {
         let lo = ((centre.0 - SCAN_REACH) * SUB, (centre.1 - SCAN_REACH) * SUB);
         let side = SCAN_SIDE as usize;
-        for k in 0..SCAN_PER_FRAME {
-            let i = (self.cursor + k) % SCAN_CELLS;
+        let mut rays = 0;
+        let mut examined = 0;
+        'cells: while examined < SCAN_PER_FRAME {
+            let i = (self.cursor + examined) % SCAN_CELLS;
             let fine = (lo.0 + (i % side) as i32, lo.1 + (i / side) as i32);
-            for (n, edge) in examine(cover, fine).into_iter().enumerate() {
-                self.offer(fine, n as u8, edge, eye);
+            for (n, candidate) in examine(cover, fine).into_iter().enumerate() {
+                let n = n as u8;
+                let held = self.sites.iter().position(|s| s.fine == fine && s.side == n);
+                match (held, candidate) {
+                    // Held: its placed rim kept; its water too while its roof's class stays.
+                    (Some(h), Some(c)) => {
+                        let fresh = self.refs[c.surface.code() as usize];
+                        let s = &mut self.sites[h];
+                        if s.edge.surface != c.surface {
+                            s.store = fresh;
+                            s.edge.surface = c.surface;
+                        }
+                    }
+                    (Some(h), None) => {
+                        self.sites.swap_remove(h);
+                    }
+                    (None, Some(c)) => {
+                        if !self.room_for(c.centre + c.out * (0.5 * FINE), eye) || self.was_refused(fine, n, c.under) {
+                            continue;
+                        }
+                        if rays + RAYS_PER_SITE > REFINE_RAYS {
+                            break 'cells;
+                        }
+                        match refine(&c, &mut cast, &mut rays) {
+                            Refined::Placed(e) => self.take(fine, n, e, eye),
+                            Refined::Refused => self.refuse(fine, n, c.under),
+                            Refined::Unknown => {}
+                        }
+                    }
+                    (None, None) => {}
+                }
+            }
+            examined += 1;
+        }
+        if self.cursor + examined >= SCAN_CELLS {
+            self.passes += 1;
+            if self.passes >= REFUSE_PASSES {
+                self.forget_refusals();
             }
         }
-        self.cursor = (self.cursor + SCAN_PER_FRAME) % SCAN_CELLS;
-        SCAN_PER_FRAME
+        self.cursor = (self.cursor + examined) % SCAN_CELLS;
+        (examined, rays)
     }
 
-    /// What examining `fine`'s side `side` found: a held site kept (its place made current, its
-    /// water kept while its roof's class stays) or dropped; a new one held (from its class's
-    /// reference store) while there is room, else in place of the farthest when nearer by
-    /// [`REPLACE_MARGIN`].
-    fn offer(&mut self, fine: (i32, i32), side: u8, edge: Option<Edge>, eye: Vec3) {
-        let held = self.sites.iter().position(|s| s.fine == fine && s.side == side);
-        match (held, edge) {
-            (Some(n), Some(e)) => {
-                let fresh = self.refs[e.surface.code() as usize];
-                let s = &mut self.sites[n];
-                if s.edge.surface != e.surface {
-                    s.store = fresh;
-                }
-                s.edge = e;
+    /// A placed rim held as a site of `fine`'s side `side` (from its class's reference store) while
+    /// there is room, else in place of the farthest when nearer by [`REPLACE_MARGIN`].
+    fn take(&mut self, fine: (i32, i32), side: u8, e: Edge, eye: Vec3) {
+        let site = Site { fine, side, edge: e, store: self.refs[e.surface.code() as usize], drop: None, lean: 0.0 };
+        if self.sites.len() < MAX_SITES {
+            self.sites.push(site);
+            return;
+        }
+        let away = |s: &Site| s.edge.emit.truncate().distance(eye.truncate());
+        let far = self.sites.iter().enumerate().map(|(n, s)| (n, away(s))).max_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((n, d)) = far {
+            if away(&site) + REPLACE_MARGIN < d {
+                self.sites[n] = site;
             }
-            (Some(n), None) => {
-                self.sites.swap_remove(n);
-            }
-            (None, Some(e)) => {
-                let site = Site { fine, side, edge: e, store: self.refs[e.surface.code() as usize], drop: None };
-                if self.sites.len() < MAX_SITES {
-                    self.sites.push(site);
-                    return;
-                }
-                let away = |s: &Site| s.edge.emit.truncate().distance(eye.truncate());
-                let far = self.sites.iter().enumerate().map(|(n, s)| (n, away(s))).max_by(|a, b| a.1.total_cmp(&b.1));
-                if let Some((n, d)) = far {
-                    if away(&site) + REPLACE_MARGIN < d {
-                        self.sites[n] = site;
-                    }
-                }
-            }
-            (None, None) => {}
         }
     }
 
@@ -594,7 +839,7 @@ impl Runoff {
                 continue;
             }
             let fall = (e.emit.z - e.land).max(1.0);
-            let drift = drop_drift(slant, fall);
+            let drift = drop_drift(slant, fall) * s.lean;
             // Half the rim's length, its lanes a little in from its ends; game (x, y) is Bevy (x, −z).
             let along = Vec2::new(e.along.x, -e.along.y) * (0.45 * FINE);
             let base = n * SITE_VEC4;
@@ -621,17 +866,20 @@ fn still(cover: &RainCover, s: &Site, centre: (i32, i32)) -> bool {
         return false;
     }
     let p = fine_centre(s.fine);
-    matches!(cover.under(p.x, p.y), Some(Under::Gap { under, .. }) if (under - DRIP_HANG - s.edge.emit.z).abs() <= MARGIN)
+    matches!(cover.under(p.x, p.y), Some(Under::Gap { under, .. }) if (under - s.edge.under).abs() <= MARGIN)
 }
 
 /// How far a drop falling `fall` units is carried by the rain's `slant` (Bevy x, z per unit of
-/// fall): [`DRIFT_SHARE`] of it, at most [`DRIFT_MOST`], none for a slant or fall that is no
-/// number (a fall under 1 counts as 1). Bevy x, z. The one calculation of the drift: packed for the
-/// draw ([`Runoff::pack`], rain_runoff.wesl's `drift`, its splash at `top + drift` less the fall)
-/// and taken for the feed (`landing`).
+/// fall, the streaks' own: `rain_cover::rain_slant`): the slant times the fall, so a drop leans as
+/// the rain does, at most [`DRIFT_MOST`], none for a slant or fall that is no number (a fall under 1
+/// counts as 1). Bevy x, z. The one calculation of the drift: packed for the draw ([`Runoff::pack`],
+/// rain_runoff.wesl's `drift`, a drop at `top + drift` times the share fallen, its splash at
+/// `top + drift` less the fall) and taken for the feed ([`landing`]), both times the site's lean.
+/// [design: the rain's lean whole, as the play test asked; a drop let go from rest would take some
+/// fraction of a second to pick up the wind's speed, which is left out.]
 pub fn drop_drift(slant: Vec2, fall: f32) -> Vec2 {
     let fall = fall.max(1.0);
-    let drift = (slant * fall * DRIFT_SHARE).clamp_length_max(DRIFT_MOST);
+    let drift = (slant * fall).clamp_length_max(DRIFT_MOST);
     if drift.is_finite() {
         drift
     } else {
@@ -639,20 +887,34 @@ pub fn drop_drift(slant: Vec2, fall: f32) -> Vec2 {
     }
 }
 
-/// Where the drops of rim `e` land under the rain's `slant` (Bevy x, z per unit of fall), game x,
-/// y: the rim's middle carried by [`drop_drift`] (game y is Bevy −z), as the draw puts its splash.
-/// The lanes spread along the rim by up to 0.45 of a sub-square either side of it (module notes).
-fn landing(e: &Edge, slant: Vec2) -> Vec2 {
-    let d = drop_drift(slant, e.emit.z - e.land);
+/// Where the drops of rim `e` land under the rain's `slant` (Bevy x, z per unit of fall) taking
+/// `lean` of it, game x, y: the rim's middle carried by [`drop_drift`] (game y is Bevy −z), as the
+/// draw puts its splash. The lanes spread along the rim by up to 0.45 of a sub-square either side of
+/// it (module notes).
+fn landing(e: &Edge, slant: Vec2, lean: f32) -> Vec2 {
+    let d = drop_drift(slant, e.emit.z - e.land) * lean;
     Vec2::new(e.emit.x + d.x, e.emit.y - d.y)
 }
 
-/// [`landing`], while the cover's known top there is the receiver the drops fall to (within
-/// [`FEED_LEVEL`] of the rim's landing height); `None` over anything else.
-fn landing_on(cover: &RainCover, e: &Edge, slant: Vec2) -> Option<Vec2> {
-    let at = landing(e, slant);
-    let top = cover.height(at.x, at.y)?;
-    ((top - e.land).abs() <= FEED_LEVEL).then_some(at)
+/// The lean rim `e`'s drops take under `slant` and where they feed (module notes): the most of
+/// [`LEANS`] whose landing is the receiver (within [`FEED_LEVEL`] of the landing height: fed there),
+/// open air under a slab over the same floor, or nothing known (drawn, feeding nothing); none
+/// (plumb, the way the landing ray found clear) when every lean carries them into something (a wall,
+/// a roof, off a ledge).
+fn settle(cover: &RainCover, e: &Edge, slant: Vec2) -> (f32, Option<Vec2>) {
+    for lean in LEANS {
+        let at = landing(e, slant, lean);
+        let Some(top) = cover.height(at.x, at.y) else { return (lean, None) };
+        if (top - e.land).abs() <= FEED_LEVEL {
+            return (lean, Some(at));
+        }
+        let under_a_slab = top > e.land
+            && matches!(cover.under(at.x, at.y), Some(Under::Gap { under, floor, .. }) if under >= e.emit.z - MARGIN && (floor - e.land).abs() <= FEED_LEVEL);
+        if under_a_slab || lean <= 0.0 {
+            return (lean, None);
+        }
+    }
+    (0.0, None)
 }
 
 /// Game space to Bevy.
@@ -706,17 +968,22 @@ pub struct RainRunoff {
     pub clip_from_local: Mat4,
     /// xyz: the camera's place; w: the lanes drawn (sites x [`LANES`]).
     pub origin: Vec4,
-    /// x: the clock ([`advance_clock`]); y: [`GRAVITY`]; z: [`SPLASH_LIFE`]; w: unused.
+    /// x: the clock ([`advance_clock`]); y: [`GRAVITY`]; z: [`SPLASH_LIFE`]; w: the rain's fall speed
+    /// (units a second, rain_streaks.rs `storm_fall_speed`): the fastest a drip falls.
     pub clock: Vec4,
-    /// x: [`OPACITY`]; y: [`WIDTH`]; z: [`MIN_PIXELS`]; w: [`SPLASH_SIZE`].
+    /// x: the rain's opacity (rain_streaks.rs `streak_opacity`); y: the widest drip (rain_streaks.rs
+    /// `WIDTH` times [`DRIP_WIDEN`]); z: the fewest main-pass pixels wide (rain_streaks.rs
+    /// `min_pixels`, the render world's, [`fit_view`]); w: [`SPLASH_SIZE`].
     pub look: Vec4,
-    /// x: [`DRAW_FAR`]; y: [`NEAR`]; z: the projection's y scale (render world); w: unused.
+    /// x: [`DRAW_FAR`]; y: [`NEAR`]; z: the projection's y scale (render world); w: the fog colour's
+    /// share in a drop's light (rain_streaks.rs `scene_light`).
     pub near: Vec4,
     /// xy: the main pass's origin in the target (pixels); zw: its size (render world).
     pub viewport: Vec4,
     /// rgb: the fog colour (linear); w: 1 to blend in display values.
     pub colour: Vec4,
-    /// rgb: the flash times [`FLASH_GAIN`] (linear); w: unused.
+    /// rgb: the flash times [`FLASH_GAIN`] (linear); w: the rain's exposure (seconds,
+    /// rain_streaks.rs `EXPOSURE`): a drip's streak is as long as it falls in it.
     pub flash: Vec4,
     /// The game's fog: near, far, power, strength.
     pub fog: Vec4,
@@ -814,7 +1081,7 @@ pub(crate) struct Track {
 #[allow(clippy::type_complexity)]
 pub(crate) fn update_runoff(
     mut runoff: ResMut<Runoff>,
-    (cover, sky, local, phys): (Option<Res<RainCover>>, Option<Res<SkyState>>, Option<Res<crate::rain_haze::LocalRain>>, Option<Res<PhysState>>),
+    (cover, sky, local, mut phys): (Option<Res<RainCover>>, Option<Res<SkyState>>, Option<Res<crate::rain_haze::LocalRain>>, Option<ResMut<PhysState>>),
     camera: Query<&GlobalTransform, With<FlyCam>>,
     (time, wind): (Res<Time<Virtual>>, Option<Res<crate::wind_field::WindState>>),
     mut track: Local<Track>,
@@ -846,7 +1113,21 @@ pub(crate) fn update_runoff(
     let eye = camera.single().ok().map(|g| crate::world::bevy_to_game(g.translation()));
     // The streaks' own slant: the drops lean as the rain does, drawn and fed alike.
     let slant = sky.map_or(Vec2::ZERO, |s| crate::rain_cover::rain_slant(s, wind.as_deref()));
-    let examined = runoff.step(cover.as_deref(), Frame { advanced, place, rain, eye, dt: time.delta_secs() + skipped, slant });
+    // The rims' rays against the static collision the cover casts against (rain_cover.rs
+    // `update_cover`, the same filter); none while the physics step runs off the frame's chain or
+    // where a cell is not loaded (the candidate waits for a later pass).
+    let busy = phys.as_deref().is_none_or(|p| p.world.pending());
+    let filter = fnv_phys::Filter { no_actors: true, no_dynamic: true, exclude_layers: fnv_phys::layers::melee_ignores(), ..Default::default() };
+    let cast = |from: Vec3, to: Vec3| -> Option<Option<f32>> {
+        let p = phys.as_deref_mut().filter(|_| !busy)?;
+        if !p.ready_at(from.to_array()) || !p.ready_at(to.to_array()) {
+            return None;
+        }
+        let d = to - from;
+        let hit = p.ray(from.to_array(), d.normalize_or_zero().to_array(), d.length(), filter.clone());
+        Some(hit.filter(|h| h.distance > RAY_INSIDE && h.point[2].is_finite()).map(|h| h.point[2]))
+    };
+    let (examined, rays) = runoff.step(cover.as_deref(), Frame { advanced, place, rain, eye, dt: time.delta_secs() + skipped, slant }, cast);
     let l = runoff.listener;
     let now = l.dripping > 0;
     if track.told != Some(now) {
@@ -862,7 +1143,7 @@ pub(crate) fn update_runoff(
         if track.logged >= LOG_SECS {
             track.logged = 0.0;
             info!(
-                "rain runoff (log): {} sites held (cap {MAX_SITES}), {} dripping, nearest {:.0} units at {:.2}{}, {examined} cells examined this frame, rain {rain:.2}",
+                "rain runoff (log): {} sites held (cap {MAX_SITES}), {} dripping, nearest {:.0} units at {:.2}{}, {examined} cells examined and {rays} rays cast this frame, rain {rain:.2}",
                 runoff.held(),
                 l.dripping,
                 l.nearest,
@@ -878,7 +1159,7 @@ pub(crate) fn update_runoff(
 #[allow(clippy::type_complexity)]
 pub(crate) fn follow_camera(
     runoff: Res<Runoff>,
-    (sky, submerged): (Option<Res<SkyState>>, Option<Res<crate::underwater::CameraSubmerged>>),
+    (sky, submerged, wind): (Option<Res<SkyState>>, Option<Res<crate::underwater::CameraSubmerged>>, Option<Res<crate::wind_field::WindState>>),
     time: Res<Time<Virtual>>,
     mut cams: Query<(&GlobalTransform, Option<&DistanceFog>, &mut RainRunoff), With<FlyCam>>,
     mut clock: Local<f64>,
@@ -898,13 +1179,20 @@ pub(crate) fn follow_camera(
     // the one the ground's feed lands (`drop_drift`).
     let n = runoff.pack(cam, runoff.slant(), &mut ro.sites);
     let (air_fog, colour, display) = crate::medium_air_grid::camera_air_fog(fog);
+    // The rain's own look (rain_streaks.rs `follow_weather`): its opacity, its fall speed (a drip's
+    // most), its width (a drip's from it), its exposure and the scene's share in its light.
+    let storm = wind.as_deref().map_or(0.0, crate::wind_field::WindState::storm);
+    let opacity = crate::rain_streaks::streak_opacity(crate::rain_streaks::rain_intensity(sky), storm);
+    let fall_speed = crate::rain_streaks::storm_fall_speed(crate::rain_haze::sky_fall(sky).speed.max(crate::rain_haze::RAIN_FALL_SPEED), storm);
     ro.origin = cam.extend((n as u32 * LANES) as f32);
-    ro.clock = Vec4::new(*clock as f32, GRAVITY, SPLASH_LIFE, 0.0);
-    ro.look = Vec4::new(OPACITY, WIDTH, MIN_PIXELS, SPLASH_SIZE);
+    ro.clock = Vec4::new(*clock as f32, GRAVITY, SPLASH_LIFE, fall_speed);
+    // z: the render world's ([`fit_view`]); this value only until it runs.
+    ro.look = Vec4::new(opacity, crate::rain_streaks::WIDTH * DRIP_WIDEN, crate::rain_streaks::MIN_PIXELS, SPLASH_SIZE);
     ro.near.x = DRAW_FAR;
     ro.near.y = NEAR;
+    ro.near.w = crate::rain_streaks::scene_light(nvf_assets::authored::physical_pbr());
     ro.colour = colour.extend(if display { 1.0 } else { 0.0 });
-    ro.flash = (Vec3::from_array(sky.flash) * FLASH_GAIN).extend(0.0);
+    ro.flash = (Vec3::from_array(sky.flash) * FLASH_GAIN).extend(crate::rain_streaks::EXPOSURE);
     ro.fog = Vec4::new(air_fog.near, air_fog.far, air_fog.power, air_fog.strength);
 }
 
@@ -923,6 +1211,8 @@ fn fit_view(mut views: Query<(&mut RainRunoff, &ExtractedView, Option<&TemporalJ
         ro.clip_from_local = clip_from_view * view_from_world;
         ro.viewport = viewport;
         ro.near.z = clip_from_view.y_axis.y.abs().max(1e-4);
+        // The rain's fewest pixels: the output's under an upscaler (rain_streaks.rs `fit_view`).
+        ro.look.z = crate::rain_streaks::min_pixels(viewport.w, view.viewport.w as f32);
     }
 }
 
@@ -1118,36 +1408,55 @@ mod tests {
         Frame { advanced: true, place: outdoors(0), rain, eye: Some(EYE), dt, slant: Vec2::ZERO }
     }
 
-    /// Steps `secs` at `dt` with `rain`, every frame within the scan's budget and the cap.
-    fn run(runoff: &mut Runoff, cover: &RainCover, rain: f32, secs: f32, dt: f32) {
-        let frames = (secs / dt).round() as usize;
+    /// The scene's rays as the game's are taken: a hit at the ray's start (it began inside a box)
+    /// is none; every ray is cast.
+    fn caster(scene: &Scene) -> impl FnMut(Vec3, Vec3) -> Option<Option<f32>> + '_ {
+        move |a, b| Some(scene.cast(a, b).filter(|h| (h - a.z).abs() > RAY_INSIDE))
+    }
+
+    /// No ray can be cast (physics busy).
+    fn no_rays(_: Vec3, _: Vec3) -> Option<Option<f32>> {
+        None
+    }
+
+    /// Steps `secs` of frame `f` against `scene`'s rays, every frame within the scan's and the rays'
+    /// budgets and the cap.
+    fn run(runoff: &mut Runoff, cover: &RainCover, scene: &Scene, f: Frame, secs: f32) {
+        let frames = (secs / f.dt).round() as usize;
         for _ in 0..frames {
-            let examined = runoff.step(Some(cover), frame(rain, dt));
-            assert!(examined <= SCAN_PER_FRAME, "{examined}");
+            let (examined, rays) = runoff.step(Some(cover), f, caster(scene));
+            assert!(examined <= SCAN_PER_FRAME && rays <= REFINE_RAYS, "{examined} {rays}");
             assert!(runoff.held() <= MAX_SITES);
         }
     }
 
+    /// Seconds for `passes` whole passes of the scan at [`DT`].
+    fn passes(passes: f32) -> f32 {
+        passes * SCAN_CELLS as f32 / SCAN_PER_FRAME as f32 * DT
+    }
+
     /// The awning's four rims are found (its six and four sub-squares a side, each drip line just
-    /// outside the rim, under the underside, landing on the ground, its roof metal); no site under
-    /// its interior, none at the solid block.
+    /// outside the rim as the rays placed it, under the underside, landing on the ground, its roof
+    /// metal); no site under its interior, none at the solid block.
     #[test]
     fn the_rims_of_an_awning_are_found_and_nothing_else() {
-        let cover = cover_of(&awning(), EYE);
+        let scene = awning();
+        let cover = cover_of(&scene, EYE);
         assert!(matches!(cover.under(576.0, 64.0), Some(Under::Gap { .. })), "the awning is measured");
         assert_eq!(cover.under(-448.0, 64.0), Some(Under::Solid), "the block is solid");
         let mut runoff = Runoff::default();
-        run(&mut runoff, &cover, 1.0, 2.0 * SCAN_CELLS as f32 / SCAN_PER_FRAME as f32 * DT, DT);
+        run(&mut runoff, &cover, &scene, frame(1.0, DT), passes(3.0));
         let sites = runoff.sites();
         assert_eq!(sites.len(), 2 * 6 + 2 * 4, "{sites:?}");
+        let near = |v: f32, rim: f32| (v - rim).abs() <= RIM_TOL + 1e-3;
         for s in sites {
             let e = s.edge;
-            assert_eq!(e.emit.z, AWNING_UNDER - DRIP_HANG);
-            assert_eq!(e.land, 0.0);
+            assert!((e.emit.z - (AWNING_UNDER - DRIP_HANG)).abs() < 1e-3, "at the underside: {e:?}");
+            assert!(e.land.abs() < 1e-3, "on the ground: {e:?}");
             assert_eq!(e.surface, Surface::Metal);
             let (x, y) = (e.emit.x, e.emit.y);
-            let on_x_rim = (x - (512.0 - EDGE_OUT)).abs() < 1e-3 || (x - (640.0 + EDGE_OUT)).abs() < 1e-3;
-            let on_y_rim = (y - (-32.0 - EDGE_OUT)).abs() < 1e-3 || (y - (160.0 + EDGE_OUT)).abs() < 1e-3;
+            let on_x_rim = near(x, 512.0 - EDGE_OUT) || near(x, 640.0 + EDGE_OUT);
+            let on_y_rim = near(y, -32.0 - EDGE_OUT) || near(y, 160.0 + EDGE_OUT);
             assert!(on_x_rim != on_y_rim, "on one rim, outside it: {e:?}");
             assert!((e.along.length() - 1.0).abs() < 1e-6 && e.along.dot(SIDES[usize::from(s.side)]).abs() < 1e-6, "along the rim");
             assert!(!(-520.0..=-376.0).contains(&x), "nothing at the block: {e:?}");
@@ -1164,13 +1473,14 @@ mod tests {
     /// within the scan's budget, every one on a rim.
     #[test]
     fn the_sites_are_capped_and_the_scan_budgeted() {
-        let cover = cover_of(&long_deck(), EYE);
+        let scene = long_deck();
+        let cover = cover_of(&scene, EYE);
         let mut runoff = Runoff::default();
-        run(&mut runoff, &cover, 1.0, 3.0 * SCAN_CELLS as f32 / SCAN_PER_FRAME as f32 * DT, DT);
+        run(&mut runoff, &cover, &scene, frame(1.0, DT), passes(4.0));
         assert_eq!(runoff.held(), MAX_SITES, "held up to the cap, never more");
         for s in runoff.sites() {
             let x = s.edge.emit.x;
-            assert!((x - 510.0).abs() < 1e-3 || (x - 1026.0).abs() < 1e-3, "{:?}", s.edge);
+            assert!((x - 510.0).abs() <= RIM_TOL + 1e-3 || (x - 1026.0).abs() <= RIM_TOL + 1e-3, "{:?}", s.edge);
         }
         let mut out = [Vec4::ZERO; SITE_SLOTS];
         let cam = to_bevy(EYE);
@@ -1223,7 +1533,7 @@ mod tests {
     }
 
     /// The first drips come some seconds after the rain starts; they go on after it ends, thinning
-    /// out, then stop; a heavy band draws them out into streams.
+    /// out, then stop; a heavy band makes them the larger.
     #[test]
     fn dripping_starts_late_outlasts_the_rain_and_then_stops() {
         let times = times(Surface::Hard);
@@ -1249,31 +1559,35 @@ mod tests {
         let stopped = stopped.expect("it stops");
         assert!((30..=300).contains(&stopped), "drips for a while after the rain: {stopped} s");
         // The same through the sites: dripping after the rain, then dry and nothing held.
-        let cover = cover_of(&awning(), EYE);
+        let scene = awning();
+        let cover = cover_of(&scene, EYE);
         let mut runoff = Runoff::default();
-        run(&mut runoff, &cover, 1.0, 60.0, DT);
+        run(&mut runoff, &cover, &scene, frame(1.0, DT), 60.0);
         assert!(runoff.listener.dripping > 0 && runoff.listener.metal && runoff.listener.nearest.is_finite());
-        run(&mut runoff, &cover, 0.0, 15.0, DT);
+        run(&mut runoff, &cover, &scene, frame(0.0, DT), 15.0);
         assert!(runoff.listener.dripping > 0, "still dripping 15 s after");
-        run(&mut runoff, &cover, 0.0, 400.0, DT);
+        run(&mut runoff, &cover, &scene, frame(0.0, DT), 400.0);
         assert_eq!((runoff.listener, runoff.held()), (Drips::NONE, 0), "dry: nothing held, nothing scanned");
-        assert_eq!(runoff.step(Some(&cover), frame(0.0, DT)), 0);
+        assert_eq!(runoff.step(Some(&cover), frame(0.0, DT), caster(&scene)), (0, 0));
     }
 
     /// A site found while it rains starts from the reference that saw the rain all along: it drips as
     /// the others do.
     #[test]
     fn a_site_found_in_the_rain_starts_wet() {
-        let cover = cover_of(&awning(), EYE);
+        let scene = awning();
+        let cover = cover_of(&scene, EYE);
         let mut runoff = Runoff::default();
         // Rain over no cover first: no site, the references fill.
         for _ in 0..(30.0 / DT) as usize {
-            runoff.step(None, frame(1.0, DT));
+            runoff.step(None, frame(1.0, DT), no_rays);
         }
         assert_eq!(runoff.held(), 0);
         let reference = runoff.refs[Surface::Metal.code() as usize];
         assert!(reference.drips() > 0.5);
-        run(&mut runoff, &cover, 1.0, 1.0, DT);
+        // No ray can be cast: nothing placed, nothing refused, the scan goes on.
+        assert_eq!(runoff.step(Some(&cover), frame(1.0, DT), no_rays).1, 0);
+        run(&mut runoff, &cover, &scene, frame(1.0, DT), 1.0);
         let metal = runoff.refs[Surface::Metal.code() as usize];
         assert!(!runoff.sites().is_empty());
         for s in runoff.sites() {
@@ -1284,32 +1598,43 @@ mod tests {
     /// A travel (or another worldspace) starts dry; a trip indoors is no new world.
     #[test]
     fn a_travel_resets() {
-        let cover = cover_of(&awning(), EYE);
+        let scene = awning();
+        let cover = cover_of(&scene, EYE);
         let mut runoff = Runoff::default();
-        run(&mut runoff, &cover, 1.0, 30.0, DT);
+        run(&mut runoff, &cover, &scene, frame(1.0, DT), 30.0);
         assert!(runoff.held() > 0);
+        runoff.refuse((1, 2), 3, 100.0);
         let indoors = Frame { place: Some(Place { outdoors: false, worldspace: 0xDA726, travel: 1 }), rain: 0.0, ..frame(0.0, DT) };
-        runoff.step(Some(&cover), indoors);
+        runoff.step(Some(&cover), indoors, caster(&scene));
         assert!(runoff.refs.iter().any(|r| r.edge > 0.0), "indoors keeps the water");
         let back = Frame { place: outdoors(1), ..frame(0.0, DT) };
-        runoff.step(Some(&cover), back);
+        runoff.step(Some(&cover), back, caster(&scene));
         assert!(runoff.held() > 0, "back out through a door: goes on");
         let travelled = Frame { place: outdoors(2), ..frame(0.0, DT) };
-        runoff.step(Some(&cover), travelled);
+        runoff.step(Some(&cover), travelled, caster(&scene));
         assert_eq!((runoff.held(), runoff.refs, runoff.listener), (0, [Store::DRY; 4], Drips::NONE));
+        assert!(!runoff.was_refused((1, 2), 3, 100.0) && runoff.refusals == 0, "the refusals forgotten");
     }
 
-    /// Off is off: everything dropped once, nothing scanned or packed after.
+    /// Off is off: everything dropped once, nothing scanned, cast or packed after.
     #[test]
     fn off_is_off() {
-        let cover = cover_of(&awning(), EYE);
+        let scene = awning();
+        let cover = cover_of(&scene, EYE);
         let mut runoff = Runoff::default();
-        run(&mut runoff, &cover, 1.0, 20.0, DT);
+        run(&mut runoff, &cover, &scene, frame(1.0, DT), 20.0);
+        runoff.refuse((1, 2), 3, 100.0);
         assert!(runoff.held() > 0 && !runoff.is_clear());
         let off = Frame { advanced: false, ..frame(1.0, DT) };
-        assert_eq!(runoff.step(Some(&cover), off), 0);
+        let mut cast = 0;
+        let mut counting = |a: Vec3, b: Vec3| {
+            cast += 1;
+            Some(scene.cast(a, b))
+        };
+        assert_eq!(runoff.step(Some(&cover), off, &mut counting), (0, 0));
         assert!(runoff.is_clear());
-        assert_eq!(runoff.step(Some(&cover), off), 0);
+        assert_eq!(runoff.step(Some(&cover), off, &mut counting), (0, 0));
+        assert_eq!(cast, 0, "no ray");
         assert!(runoff.is_clear(), "stays clear: no store stepped");
         let mut out = [Vec4::ZERO; SITE_SLOTS];
         assert_eq!(runoff.pack(to_bevy(EYE), Vec2::ZERO, &mut out), 0);
@@ -1322,17 +1647,20 @@ mod tests {
     #[test]
     fn the_pack_tiers_and_the_feed() {
         assert_eq!([lanes_at(100.0), lanes_at(800.0), lanes_at(1200.0), lanes_at(2000.0), lanes_at(f32::NAN)], [LANES, 2, 1, 0, 0]);
-        let cover = cover_of(&awning(), EYE);
+        let scene = awning();
+        let cover = cover_of(&scene, EYE);
         let mut runoff = Runoff::default();
-        run(&mut runoff, &cover, 1.0, 60.0, DT);
+        run(&mut runoff, &cover, &scene, frame(1.0, DT), 60.0);
         let mut out = [Vec4::ZERO; SITE_SLOTS];
         let n = runoff.pack(to_bevy(EYE), Vec2::new(0.3, 0.0), &mut out);
-        assert_eq!(n, runoff.listener.dripping);
+        assert_eq!((n, n), (runoff.listener.dripping, runoff.held()), "every site packed, in order");
         for k in 0..n {
             let (a, b, c, d) = (out[k * SITE_VEC4], out[k * SITE_VEC4 + 1], out[k * SITE_VEC4 + 2], out[k * SITE_VEC4 + 3]);
             assert!((a.w - (AWNING_UNDER - DRIP_HANG)).abs() < 1e-3, "the fall");
             assert!(b.x > 0.0 && b.y == 0.0 && Vec2::new(b.x, b.y).length() <= DRIFT_MOST + 1e-3, "drift downwind {b}");
-            assert_eq!(Vec2::new(b.x, b.y), drop_drift(Vec2::new(0.3, 0.0), a.w), "the drift the feed takes");
+            let lean = runoff.sites()[k].lean;
+            assert_eq!(lean, 1.0, "no wind in the step: the whole lean");
+            assert_eq!(Vec2::new(b.x, b.y), drop_drift(Vec2::new(0.3, 0.0), a.w) * lean, "the drift the feed takes");
             assert!((0.0..=1.0).contains(&c.x) && c.z == LANES as f32 && c.w == (c.w as u32) as f32 && (c.w as u32) < (1 << 24));
             assert_eq!(d.x, KIND_METAL);
         }
@@ -1353,26 +1681,28 @@ mod tests {
 
     /// The drips wet the ground they land on (rain_ground.rs `update_ground`'s wiring, done here
     /// with the awning's real sites and the cover's real heights, as `update_ground` reads them):
-    /// with every cell sheltered from the rain itself and a wind carrying the drops a whole cell
-    /// (+x, [`DRIFT_MOST`]), the cell where the draw puts a drip line's splashes gains film and
+    /// with every cell sheltered from the rain itself and a wind carrying the drops a cell or two
+    /// (+x, the rain's whole lean), the cell where the draw puts a drip line's splashes gains film and
     /// water through three minutes of rain, while the cell of its emission column and a cell away
-    /// from every rim stay dry; drops the wind carries in under the
-    /// awning (its top there is no receiver they reach) feed nothing.
+    /// from every rim stay dry; drops the wind carries in under the awning (its top there is no
+    /// receiver they reach, the floor under it is the one they fall to) keep their lean and feed
+    /// nothing.
     #[test]
     fn a_drip_line_wets_the_cells_it_lands_on_and_no_other() {
         use crate::rain_cover::Exposure;
         use crate::rain_ground::{budget, Arrival, Probe, RainGround, CELL};
         use crate::rain_wet::RainWetness;
-        let cover = cover_of(&awning(), EYE);
+        let scene = awning();
+        let cover = cover_of(&scene, EYE);
         let mut runoff = Runoff::default();
         let mut ground = RainGround::default();
         let eye = to_bevy(EYE);
         let eye = Vec2::new(eye.x, eye.z);
         let sheltered = Probe { exposure: Exposure::new(0.0, 1.0), share: 1.0 };
-        // Bevy +x is game +x: a slant of 0.5 over a fall of 199 drifts 49.75, held to 48.
+        // Bevy +x is game +x: a slant of 0.5 over a fall of 199 drifts 99.5.
         let windy = Frame { slant: Vec2::new(0.5, 0.0), ..frame(1.0, DT) };
         for _ in 0..(180.0 / DT) as usize {
-            runoff.step(Some(&cover), windy);
+            runoff.step(Some(&cover), windy, caster(&scene));
             ground.step_with(eye, (1.0, 0.0, DT), (RainWetness::DRY, Vec2::ZERO), budget(DT), |xz| {
                 // As rain_ground.rs `update_ground`: the cover's top over the cell's middle.
                 let top = cover.height(xz.x, -xz.y);
@@ -1386,10 +1716,12 @@ mod tests {
         let site = *runoff.sites().iter().find(|s| s.edge.emit.x > 641.0 && (0.0..=100.0).contains(&s.edge.emit.y)).expect("a site on the far rim");
         let emit = site.edge.emit;
         let drop = site.drop.expect("its landing is open ground");
-        assert!((drop.x - (emit.x + DRIFT_MOST)).abs() < 1e-3 && (drop.y - emit.y).abs() < 1e-3, "{drop} from {emit}");
-        assert_eq!(drop, landing(&site.edge, Vec2::new(0.5, 0.0)));
-        let d = drop_drift(Vec2::new(0.5, 0.0), emit.z - site.edge.land);
-        assert!((d - Vec2::new(DRIFT_MOST, 0.0)).length() < 1e-3, "the draw's drift: {d}");
+        assert_eq!(site.lean, 1.0, "the rain's whole lean");
+        let fall = emit.z - site.edge.land;
+        assert!((drop.x - (emit.x + 0.5 * fall)).abs() < 1e-3 && (drop.y - emit.y).abs() < 1e-3, "{drop} from {emit}");
+        assert_eq!(drop, landing(&site.edge, Vec2::new(0.5, 0.0), site.lean));
+        let d = drop_drift(Vec2::new(0.5, 0.0), fall);
+        assert!((d - Vec2::new(0.5 * fall, 0.0)).length() < 1e-3, "the draw's drift: {d}");
         // The cells (Bevy x, z from game x, y), each at its real top.
         let cell = |v: f32| ((v / CELL).floor() + 0.5) * CELL;
         let at = |g: Vec2| {
@@ -1407,21 +1739,28 @@ mod tests {
         let (beside, _) = at(EYE.truncate());
         assert_eq!((beside.film, beside.water), (0.0, 0.0), "beside the drips: {beside:?}");
         // Drops carried in under the awning from its near x rim (x 512 − EDGE_OUT) land under the
-        // slab, where the cover's top is the awning's: no receiver known, no feed.
+        // slab, over the floor they fall to, where the cover's top is the awning's: drawn with the
+        // whole lean, no receiver known, no feed.
         let near: Vec<&Site> = runoff.sites().iter().filter(|s| s.edge.emit.x < 511.0).collect();
         assert!(!near.is_empty());
-        assert!(near.iter().all(|s| s.drop.is_none()), "{near:?}");
-        // The shader takes the packed drift as it is: its splash at the rim plus the drift, less the fall.
+        assert!(near.iter().all(|s| s.drop.is_none() && s.lean == 1.0), "{near:?}");
+        // The shader takes the packed drift as it is: a drop at the rim plus the drift times the
+        // share fallen, its splash at the rim plus the drift, less the fall.
         let wesl = include_str!("rain_runoff.wesl").replace("\r\n", "\n");
-        for line in ["let drift = vec3<f32>(b.x, 0.0, b.y);", "let fall = max(a.w, 1.0);", "let foot = top + drift - vec3<f32>(0.0, fall, 0.0);"] {
+        for line in [
+            "let drift = vec3<f32>(b.x, 0.0, b.y);",
+            "let fall = max(a.w, 1.0);",
+            "head = top + drift * (fallen / fall) - vec3<f32>(0.0, fallen, 0.0);",
+            "let foot = top + drift - vec3<f32>(0.0, fall, 0.0);",
+        ] {
             assert!(wesl.contains(line), "{line}");
         }
         let rs = include_str!("rain_runoff.rs").replace("\r\n", "\n");
         for line in [
-            concat!("let drift = drop_drift(slant, ", "fall);"),
+            concat!("let drift = drop_drift(slant, ", "fall) * s.lean;"),
             concat!("out[base + 1] = Vec4::new(drift.x, drift.y, ", "along.x, along.y);"),
             concat!("let n = runoff.pack(cam, runoff.slant(), ", "&mut ro.sites);"),
-            concat!("s.drop = landing_on(cover, &s.edge, ", "slant);"),
+            concat!("(s.lean, s.drop) = settle(cover, &s.edge, ", "slant);"),
         ] {
             assert!(rs.contains(line), "{line}");
         }
@@ -1481,5 +1820,278 @@ mod tests {
         }
         let bound: std::collections::BTreeSet<_> = module.global_variables.iter().filter_map(|(_, v)| v.binding.as_ref().map(|b| (b.group, b.binding))).collect();
         assert_eq!(bound, [(0, 0), (0, 1)].into());
+    }
+
+    /// rain_runoff.wesl's `HANG_MIN`, `HANG_SPREAD` and `DRIP_SMALL` (read back from its text).
+    const HANG_MIN: f32 = 0.2;
+    const HANG_SPREAD: f32 = 1.4;
+    const DRIP_SMALL: f32 = 0.67;
+
+    /// How far a drop let go from rest has fallen `tau` seconds on, up to the speed `top`
+    /// (rain_runoff.wesl `ro_fallen`).
+    fn drip_fallen(tau: f32, g: f32, top: f32) -> f32 {
+        let reach = top / g;
+        if tau <= reach {
+            0.5 * g * tau * tau
+        } else {
+            0.5 * top * reach + top * (tau - reach)
+        }
+    }
+
+    /// The seconds such a drop takes to fall `fall` (rain_runoff.wesl `ro_fall_time`).
+    fn drip_fall_time(fall: f32, g: f32, top: f32) -> f32 {
+        let reach = 0.5 * top * top / g;
+        if fall <= reach {
+            (2.0 * fall / g).sqrt()
+        } else {
+            top / g + (fall - reach) / top
+        }
+    }
+
+    /// A drip's streak `tau` seconds into its fall (rain_runoff.wesl `len`): as far as it falls in
+    /// `exposure` at its speed, never more than it has fallen.
+    fn drip_length(tau: f32, g: f32, top: f32, exposure: f32) -> f32 {
+        ((g * tau).min(top) * exposure).min(drip_fallen(tau, g, top))
+    }
+
+    /// Drops falling at once along a metre of rim (about 70 units) with every cycle dripping, a fall
+    /// of `fall` at the rain's speed `top`: the lanes a metre times the share of a cycle a drop
+    /// falls (its bead and its splash not counted).
+    fn falling_per_metre(fall: f32, top: f32) -> f32 {
+        let t = drip_fall_time(fall, GRAVITY, top);
+        let period = HANG_MIN + HANG_SPREAD + t + SPLASH_LIFE;
+        LANES as f32 / (FINE / 70.0) * t / period
+    }
+
+    /// A drip looks like the rain's own drop (the play test: thick bright white dashes before):
+    /// rain_streaks.wesl's shades, display power, opacity power and lamp gain, its thin drop's
+    /// shade, the light it stands in (the fog's colour times the scene's share), its fewest pixels
+    /// and the root of the widening share; the rain's opacity, width, scene share and exposure into
+    /// the uniform; a drip from the rain's middling drop's width to half again as wide.
+    #[test]
+    fn a_drip_looks_like_a_rain_drop() {
+        let streaks = include_str!("rain_streaks.wesl").replace("\r\n", "\n");
+        let wesl = include_str!("rain_runoff.wesl").replace("\r\n", "\n");
+        for name in ["DROP_DARK", "DROP_BODY", "DROP_SHINE", "DROP_MOST", "DISPLAY_GAMMA", "DISPLAY_OPACITY", "LAMP_GAIN"] {
+            let head = format!("const {name}: f32 = ");
+            let line = streaks.lines().find(|l| l.starts_with(head.as_str())).unwrap_or_else(|| panic!("rain_streaks.wesl {name}"));
+            assert!(wesl.lines().any(|l| l == line), "the drip's {name} is the rain's: {line}");
+        }
+        for line in [
+            "let far_k = mix(DROP_DARK, DROP_BODY, 0.6) + DROP_SHINE * 0.4 * in.light.w * along * along;",
+            "let fog_light = max(streaks.colour.rgb, vec3<f32>(0.0)) * max(streaks.look.w, 0.0);",
+            "alpha *= sqrt(drop / width);",
+            "let pixel = 2.0 * max(dist, 1.0) / (max(streaks.near.z, 1.0e-4) * max(streaks.viewport.w, 1.0));",
+        ] {
+            assert!(streaks.contains(line), "rain_streaks.wesl: {line}");
+        }
+        for line in [
+            "let k = mix(DROP_DARK, DROP_BODY, 0.6) + DROP_SHINE * 0.4 * DRIP_GLINT * DRIP_ALONG * DRIP_ALONG;",
+            "let fog_light = max(runoff.colour.rgb, vec3<f32>(0.0)) * max(runoff.near.w, 0.0);",
+            "let k = mix(ro_shade(gain), 1.0, fog);",
+            "let width = max(2.0 * r, runoff.look.z * ro_pixel(dist));",
+            "alpha *= sqrt(2.0 * r / width);",
+            "return 2.0 * max(dist, 1.0) / (max(runoff.near.z, 1.0e-4) * max(runoff.viewport.w, 1.0));",
+            "var alpha = runoff.look.x;",
+            "out.colour = ro_colour(head, view, dist, 1.0, alpha);",
+        ] {
+            assert!(wesl.contains(line), "rain_runoff.wesl: {line}");
+        }
+        for gone in ["DROP_LIFT", "STREAM_GAIN", "ro_to_space"] {
+            assert!(!wesl.contains(gone), "{gone}: the old look");
+        }
+        let rs = include_str!("rain_runoff.rs").replace("\r\n", "\n");
+        for line in [
+            concat!("let opacity = crate::rain_streaks::streak_opacity(", "crate::rain_streaks::rain_intensity(sky), storm);"),
+            concat!("ro.look = Vec4::new(opacity, crate::rain_streaks::WIDTH * ", "DRIP_WIDEN, crate::rain_streaks::MIN_PIXELS, SPLASH_SIZE);"),
+            concat!("ro.look.z = crate::rain_streaks::min_pixels(", "viewport.w, view.viewport.w as f32);"),
+            concat!("ro.near.w = crate::rain_streaks::scene_light(", "nvf_assets::authored::physical_pbr());"),
+            concat!("ro.flash = (Vec3::from_array(sky.flash) * FLASH_GAIN).extend(", "crate::rain_streaks::EXPOSURE);"),
+            concat!("ro.clock = Vec4::new(*clock as f32, GRAVITY, SPLASH_LIFE, ", "fall_speed);"),
+        ] {
+            assert!(rs.contains(line), "rain_runoff.rs: {line}");
+        }
+        assert_eq!(FLASH_GAIN, crate::rain_streaks::FLASH_GAIN, "the flash as on the rain");
+        assert!(wesl.contains(&format!("const DRIP_SMALL: f32 = {DRIP_SMALL:?};")));
+        // Slightly heavier only: from the rain's middling drop to half again as wide.
+        const { assert!(crate::rain_streaks::WIDTH * DRIP_WIDEN * DRIP_SMALL >= crate::rain_streaks::WIDTH && DRIP_WIDEN <= 1.5) };
+    }
+
+    /// A drip starts at rest and speeds up under gravity, never past the rain's own fall speed: at
+    /// every height its streak is no longer than the rain's middling streak (its fall in the
+    /// exposure), in a shower and in a full storm; just under the rim it is a round drop (its streak
+    /// shorter than the rain's middling width). The CPU twins agree with each other and the shader's
+    /// text.
+    #[test]
+    fn a_drip_starts_round_and_is_never_longer_than_the_rain() {
+        use crate::rain_streaks::{storm_fall_speed, EXPOSURE, WIDTH};
+        let wesl = include_str!("rain_runoff.wesl").replace("\r\n", "\n");
+        for line in [
+            "return 0.5 * g * tau * tau;",
+            "return 0.5 * top * reach + top * (tau - reach);",
+            "return sqrt(2.0 * fall / g);",
+            "return top / g + (fall - reach) / top;",
+            "let fall_time = ro_fall_time(fall, g, speed_most);",
+            "let fallen = min(ro_fallen(tau, g, speed_most), fall);",
+            "let len = min(min(g * tau, speed_most) * max(runoff.flash.w, 0.0), fallen);",
+        ] {
+            assert!(wesl.contains(line), "{line}");
+        }
+        for storm in [0.0, 1.0] {
+            let top = storm_fall_speed(crate::rain_haze::RAIN_FALL_SPEED, storm);
+            let rain = top * EXPOSURE;
+            for fall in [MIN_FALL, 200.0, 400.0, 800.0, MAX_FALL] {
+                let t = drip_fall_time(fall, GRAVITY, top);
+                assert!((drip_fallen(t, GRAVITY, top) - fall).abs() < 1e-2 * fall, "the twins agree at {fall}");
+                let mut last = 0.0;
+                for k in 0..=100 {
+                    let tau = t * k as f32 / 100.0;
+                    let len = drip_length(tau, GRAVITY, top, EXPOSURE);
+                    assert!(len <= rain + 1e-4, "{fall} at {tau} s: {len} over the rain's {rain}");
+                    assert!(len >= last - 1e-6, "a longer streak as it speeds up");
+                    last = len;
+                }
+            }
+            let tau = (2.0 * 2.0 / GRAVITY).sqrt();
+            let len = drip_length(tau, GRAVITY, top, EXPOSURE);
+            assert!(len < WIDTH, "2 units under the rim a round drop: {len}");
+        }
+    }
+
+    /// The drops lean as the rain does: the drift is the streaks' slant times the fall (to
+    /// [`DRIFT_MOST`]); in a wind across an awning every packed site carries it times its lean, the
+    /// whole lean where nothing is in the way; the step takes the streaks' own slant.
+    #[test]
+    fn drips_lean_with_the_rain() {
+        for slant in [Vec2::new(0.3, 0.0), Vec2::new(-0.2, 0.45), Vec2::new(0.6, -0.6)] {
+            for fall in [MIN_FALL, 199.0, 400.0] {
+                let d = drop_drift(slant, fall);
+                assert!((d / fall - slant).length() < 1e-5, "{slant} over {fall}: {d}");
+            }
+        }
+        assert!((drop_drift(Vec2::new(1.2, 0.0), MAX_FALL).length() - DRIFT_MOST).abs() < 1e-2, "held to the most");
+        assert_eq!(drop_drift(Vec2::NAN, 100.0), Vec2::ZERO);
+        let scene = awning();
+        let cover = cover_of(&scene, EYE);
+        let mut runoff = Runoff::default();
+        let wind = Vec2::new(0.4, 0.2);
+        run(&mut runoff, &cover, &scene, Frame { slant: wind, ..frame(1.0, DT) }, 20.0);
+        let mut out = [Vec4::ZERO; SITE_SLOTS];
+        let n = runoff.pack(to_bevy(EYE), runoff.slant(), &mut out);
+        assert!(n > 0 && n == runoff.held());
+        let mut whole = 0;
+        for k in 0..n {
+            let (a, b) = (out[k * SITE_VEC4], out[k * SITE_VEC4 + 1]);
+            let lean = runoff.sites()[k].lean;
+            assert!(LEANS.contains(&lean));
+            let drift = Vec2::new(b.x, b.y);
+            assert!((drift - wind * a.w * lean).length() < 1e-3, "{drift} at lean {lean}");
+            if lean >= 1.0 {
+                whole += 1;
+            }
+        }
+        assert_eq!(whole, n, "nothing in the way of any: all lean as the rain");
+        let rs = include_str!("rain_runoff.rs").replace("\r\n", "\n");
+        assert!(rs.contains(concat!("let slant = sky.map_or(Vec2::ZERO, |s| crate::rain_cover::rain_slant(", "s, wind.as_deref()));")));
+    }
+
+    /// A lean that would carry the drops into a wall is given up for a smaller one: a wall just
+    /// downwind of the awning's far rim leaves those drops plumb.
+    #[test]
+    fn a_drip_does_not_lean_into_a_wall() {
+        let scene = awning().with(Vec3::new(700.0, -200.0, 0.0), Vec3::new(760.0, 300.0, 400.0));
+        let cover = cover_of(&scene, EYE);
+        let mut runoff = Runoff::default();
+        run(&mut runoff, &cover, &scene, Frame { slant: Vec2::new(0.5, 0.0), ..frame(1.0, DT) }, 20.0);
+        let far: Vec<&Site> = runoff.sites().iter().filter(|s| s.edge.emit.x > 641.0 && (-31.0..=159.0).contains(&s.edge.emit.y)).collect();
+        assert!(!far.is_empty());
+        for s in far {
+            // The whole lean (99.5) lands in the wall, half of it (49.75) short of it.
+            assert_eq!(s.lean, 0.5, "{s:?}");
+            assert!(s.drop.is_some_and(|d| d.x < 700.0), "{s:?}");
+        }
+    }
+
+    /// A thin wall's top and a lintel over a doorway in it (one sub-square thick) are no eaves, and
+    /// neither is a slab under a person's height; a solid wall is solid.
+    #[test]
+    fn no_site_on_a_wall_top_or_a_lintel_or_under_a_low_slab() {
+        // A wall x 604..628, 300 high, with a doorway y −48..48 under a lintel from 160.
+        let wall = Scene::new(0.0)
+            .with(Vec3::new(604.0, -200.0, 0.0), Vec3::new(628.0, -48.0, 300.0))
+            .with(Vec3::new(604.0, 48.0, 0.0), Vec3::new(628.0, 200.0, 300.0))
+            .with(Vec3::new(604.0, -48.0, 160.0), Vec3::new(628.0, 48.0, 300.0));
+        let cover = cover_of(&wall, EYE);
+        assert!(matches!(cover.under(624.0, 16.0), Some(Under::Gap { .. })), "the lintel is measured as a slab");
+        assert_eq!(cover.under(624.0, 120.0), Some(Under::Solid), "the wall itself");
+        for fine in [(19, -1), (19, 0)] {
+            assert!(examine(&cover, fine).iter().all(Option::is_none), "one column thick: no candidate at {fine:?}");
+        }
+        let mut runoff = Runoff::default();
+        run(&mut runoff, &cover, &wall, frame(1.0, DT), passes(2.0));
+        assert_eq!(runoff.held(), 0, "{:?}", runoff.sites());
+        // An awning 100 over the ground: a candidate, refused for the fall.
+        let low = Scene::new(0.0).with(Vec3::new(512.0, -32.0, 100.0), Vec3::new(640.0, 160.0, 140.0));
+        let cover = cover_of(&low, EYE);
+        assert!(examine(&cover, (16, 1)).iter().any(Option::is_some), "a candidate");
+        let mut runoff = Runoff::default();
+        run(&mut runoff, &cover, &low, frame(1.0, DT), passes(2.0));
+        assert_eq!(runoff.held(), 0, "under a person's height: {:?}", runoff.sites());
+        assert!(runoff.refusals > 0, "refused, remembered");
+    }
+
+    /// Two decks with a slot between them narrower than the rim's clearance: no site in the slot,
+    /// while their open rims drip.
+    #[test]
+    fn no_site_in_a_slot_narrower_than_the_rim_clearance() {
+        // Decks y −64..192, z 200..240; the slot x 620..627, over the middle of sub-square 608..640.
+        let scene = Scene::new(0.0)
+            .with(Vec3::new(512.0, -64.0, 200.0), Vec3::new(620.0, 192.0, 240.0))
+            .with(Vec3::new(627.0, -64.0, 200.0), Vec3::new(800.0, 192.0, 240.0));
+        const { assert!(627.0 - 620.0 < RIM_CLEAR) };
+        let cover = cover_of(&scene, EYE);
+        assert!(cover.height(624.0, 16.0).is_some_and(|h| h.abs() < 1e-3), "the slot's sub-square sees the ground");
+        assert!(examine(&cover, (18, 1))[0].is_some(), "a candidate towards the slot");
+        let mut runoff = Runoff::default();
+        run(&mut runoff, &cover, &scene, frame(1.0, DT), passes(3.0));
+        let sites = runoff.sites();
+        assert!(sites.iter().any(|s| (s.edge.emit.x - 510.0).abs() <= RIM_TOL + 1e-3), "the open rims drip: {sites:?}");
+        let in_slot = |s: &&Site| (600.0..=650.0).contains(&s.edge.emit.x) && (-60.0..=188.0).contains(&s.edge.emit.y);
+        assert!(!sites.iter().any(|s| in_slot(&s)), "none in the slot: {sites:?}");
+    }
+
+    /// Drops stop at the first surface under the rim: a ledge narrower than a sub-square right under
+    /// the awning's far rim (the cover's top beside the rim is the ground) receives them.
+    #[test]
+    fn a_drip_stops_at_the_first_surface_below() {
+        let scene = awning().with(Vec3::new(640.0, -32.0, 0.0), Vec3::new(650.0, 160.0, 60.0));
+        let cover = cover_of(&scene, EYE);
+        assert!(cover.height(656.0, 64.0).is_some_and(|h| h.abs() < 1e-3), "the cover beside the rim: the ground");
+        let mut runoff = Runoff::default();
+        run(&mut runoff, &cover, &scene, frame(1.0, DT), passes(3.0));
+        let far: Vec<&Site> = runoff.sites().iter().filter(|s| s.edge.emit.x > 641.0 && (-31.0..=159.0).contains(&s.edge.emit.y)).collect();
+        assert!(!far.is_empty());
+        for s in far {
+            assert!((s.edge.land - 60.0).abs() < 1e-3, "on the ledge: {:?}", s.edge);
+        }
+    }
+
+    /// An eave drips at irregular times, a few drops a metre falling at once in a storm, at every
+    /// fall; the draw is half the vertices it was.
+    #[test]
+    fn a_few_drops_a_metre_and_the_vertex_budget() {
+        let wesl = include_str!("rain_runoff.wesl").replace("\r\n", "\n");
+        for (name, v) in [("HANG_MIN", HANG_MIN), ("HANG_SPREAD", HANG_SPREAD)] {
+            assert!(wesl.contains(&format!("const {name}: f32 = {v:?};")), "{name}");
+        }
+        assert!(wesl.contains("let period = HANG_MIN + HANG_SPREAD + fall_time + splash_life;"));
+        assert!(wesl.contains("let hang = HANG_MIN + HANG_SPREAD * ro_unit(cycle, 1u);"), "drawn anew each cycle");
+        let top = crate::rain_streaks::storm_fall_speed(crate::rain_haze::RAIN_FALL_SPEED, 1.0);
+        for fall in [MIN_FALL, 200.0, 400.0, 800.0, MAX_FALL] {
+            let n = falling_per_metre(fall, top);
+            assert!((0.5..=3.0).contains(&n), "{fall}: {n} a metre");
+        }
+        assert_eq!(MAX_LANES * VERTS_PER_LANE, 2_304);
+        const { assert!(MAX_LANES * VERTS_PER_LANE <= 4_608, "within the first draw's budget") };
     }
 }

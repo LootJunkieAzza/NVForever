@@ -1,11 +1,15 @@
 // Water dripping from roof rims, awnings and decks (rain_runoff.rs; docs/design/weather-wind.md §4):
 // drops pulled by vertex index, twelve vertices a lane (a drop's quad, then its splash's), no
 // vertex buffer and no storage buffer. Each dripping site near the camera holds a few lanes along
-// its rim; a lane's drops come from its hash and the clock alone: in each cycle a drop hangs at the
-// rim, falls from rest under gravity to what receives it (carried a share of the rain's slant), and
-// splashes there. The share of cycles that drip is the site's (its rim's store); in heavy rain the
-// drops draw out into thin streams. Lit by the fog's colour, the lightning flash and the lamps near
-// by (rain_light.wesl), as the streaks and the splashes are. Entries `rain_runoff_vertex`,
+// its rim; a lane's drops come from its hash and the clock alone: in each cycle a bead swells at the
+// rim and lets go at a time drawn anew each cycle (irregular drips), falls from rest under gravity up
+// to the rain's own fall speed and no faster, leaning as the rain does (the drift packed is the
+// rain's slant times the fall), and splashes where it lands. The share of cycles that drip is the
+// site's (its rim's store); in a heavy band the drops are the larger. A drip looks like the rain's
+// own drop (rain_streaks.wesl): its shades against the fog's colour times the scene's share, the
+// lamps near by (rain_light.wesl) and the flash; its width never under the fewest pixels, the
+// opacity by the root of the widening share; a streak as long as it falls in the rain's exposure at
+// its own speed, so never longer than the rain's. Entries `rain_runoff_vertex`,
 // `rain_runoff_fragment`. An NVForever adaptation, not the original game's [design].
 
 import nvforever::rain_light::nvf_rain_light;
@@ -16,17 +20,20 @@ struct Runoff {
     clip_from_local: mat4x4<f32>,
     // xyz: the camera's place in the world; w: the lanes drawn.
     origin: vec4<f32>,
-    // x: the clock (seconds, wrapped); y: gravity (units/s²); z: a splash's life (s); w: unused.
+    // x: the clock (seconds, wrapped); y: gravity (units/s²); z: a splash's life (s); w: the rain's
+    // fall speed (units/s), the fastest a drip falls.
     clock: vec4<f32>,
-    // x: the opacity; y: a drop's width (units); z: the fewest pixels wide; w: a splash's size.
+    // x: the rain's opacity; y: the widest drip (units); z: the fewest main-pass pixels wide; w: a
+    // splash's size.
     look: vec4<f32>,
-    // x: the farthest drawn; y: where drops are full from the camera; z: the projection's y scale.
+    // x: the farthest drawn; y: where drops are full from the camera; z: the projection's y scale;
+    // w: the fog colour's share in a drop's light (rain_streaks.rs `scene_light`).
     near: vec4<f32>,
     // xy: the main pass's origin in the target (pixels); zw: its size.
     viewport: vec4<f32>,
     // rgb: the fog colour (linear); w: 1 to blend in display values.
     colour: vec4<f32>,
-    // rgb: the lightning flash times its gain (linear); w: unused.
+    // rgb: the lightning flash times its gain (linear); w: the rain's exposure (seconds).
     flash: vec4<f32>,
     // The game's fog: near, far, power, strength.
     fog: vec4<f32>,
@@ -40,27 +47,35 @@ struct Runoff {
 @group(0) @binding(1) var light_table: texture_2d<f32>;
 
 // rain_runoff.rs LANES, VERTS_PER_LANE, SITE_VEC4, KIND_METAL, KIND_SOFT (KIND_HARD is 0).
-const LANES: u32 = 4u;
+const LANES: u32 = 2u;
 const VERTS_PER_LANE: u32 = 12u;
 const SITE_VEC4: u32 = 4u;
 const KIND_METAL: f32 = 1.0;
 const KIND_SOFT: f32 = 2.0;
-// How long a drop hangs at the rim before it lets go: the least and the spread between lanes (s)
-// [design].
-const HANG_MIN: f32 = 0.15;
-const HANG_SPREAD: f32 = 0.6;
+// When in its cycle a drop lets go: the least and the spread, drawn anew each cycle, so an eave
+// drips at irregular intervals (s); its bead shows for the last BEAD_SECS before it goes [design:
+// 0.15 and 0.6 a lane at first, evenly spaced drops that read as a curtain].
+const HANG_MIN: f32 = 0.2;
+const HANG_SPREAD: f32 = 1.4;
+const BEAD_SECS: f32 = 0.4;
 // How far a lane's place along the rim wanders from its share of it [design].
 const LANE_JITTER: f32 = 0.6;
-// A drop's streak: the way it falls in this many seconds, longer by STREAM_GAIN times the stream
-// [design: a drop near the rim is a bead, one near the ground a short streak; a heavy band joins
-// them into a thin stream].
-const DROP_SECS: f32 = 0.01;
-const STREAM_GAIN: f32 = 6.0;
-// A drop's and a splash's brightness against the fog's colour (display values) [design].
-const DROP_LIFT: f32 = 1.5;
-const SPLASH_LIFT: f32 = 1.3;
-const METAL_LIFT: f32 = 1.5;
-const SOFT_LIFT: f32 = 0.8;
+// The narrowest drip against the widest (`look.y`, rain_runoff.rs DRIP_WIDEN times the rain's
+// middling drop): from the rain's middling drop to half again as wide [design].
+const DRIP_SMALL: f32 = 0.67;
+// rain_streaks.wesl's shades of a drop against the light it stands in (display values), the same
+// values (rain_runoff.rs tests them against that file's).
+const DROP_DARK: f32 = 0.8;
+const DROP_BODY: f32 = 1.45;
+const DROP_SHINE: f32 = 0.6;
+const DROP_MOST: f32 = 2.0;
+// A thin rain drop's middling glint and brightness along its streak (rain_streaks.wesl `glint`,
+// `drop_along`) [design: the middles of their spreads].
+const DRIP_GLINT: f32 = 0.7;
+const DRIP_ALONG: f32 = 0.75;
+// A splash's shade against a drop's: on metal, on soil [design].
+const METAL_SHADE: f32 = 1.1;
+const SOFT_SHADE: f32 = 0.85;
 const DISPLAY_GAMMA: f32 = 2.2;
 // The power of the opacity that stands in for a mix in display values (rain_haze.wesl).
 const DISPLAY_OPACITY: f32 = 1.5;
@@ -98,18 +113,23 @@ fn ro_fog_share(d: f32) -> f32 {
     return select(0.0, pow(t, power), t > 0.0) * clamp(runoff.fog.w, 0.0, 1.0);
 }
 
-fn ro_to_space(c: vec3<f32>) -> vec3<f32> {
-    if runoff.colour.w > 0.5 {
-        return pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / DISPLAY_GAMMA));
+// How far a drop let go from rest has fallen `tau` seconds on, under gravity `g` up to the speed
+// `top` and no faster (rain_runoff.rs `drip_fallen`).
+fn ro_fallen(tau: f32, g: f32, top: f32) -> f32 {
+    let reach = top / g;
+    if tau <= reach {
+        return 0.5 * g * tau * tau;
     }
-    return max(c, vec3<f32>(0.0));
+    return 0.5 * top * reach + top * (tau - reach);
 }
 
-fn ro_from_space(c: vec3<f32>) -> vec3<f32> {
-    if runoff.colour.w > 0.5 {
-        return pow(max(c, vec3<f32>(0.0)), vec3<f32>(DISPLAY_GAMMA));
+// The seconds such a drop takes to fall `fall` units (rain_runoff.rs `drip_fall_time`).
+fn ro_fall_time(fall: f32, g: f32, top: f32) -> f32 {
+    let reach = 0.5 * top * top / g;
+    if fall <= reach {
+        return sqrt(2.0 * fall / g);
     }
-    return max(c, vec3<f32>(0.0));
+    return top / g + (fall - reach) / top;
 }
 
 // Faded in near the camera and out towards the farthest drawn.
@@ -123,17 +143,27 @@ fn ro_pixel(dist: f32) -> f32 {
     return 2.0 * max(dist, 1.0) / (max(runoff.near.z, 1.0e-4) * max(runoff.viewport.w, 1.0));
 }
 
-// The colour of a drop or a splash at `world`, seen along `view` (from the eye) `dist` away: the
-// fog's colour lifted by `lift`, back to the fog's with distance, the flash and the lamps near by on
-// top; premultiplied by `alpha`.
-fn ro_colour(world: vec3<f32>, view: vec3<f32>, dist: f32, lift: f32, alpha: f32) -> vec4<f32> {
+// A drip's shade times `gain`: rain_streaks.wesl's for a drop too thin on the screen to show its
+// sides (`far_k`: the mean of its dark and light sides and a little of its highlight), at most
+// DROP_MOST.
+fn ro_shade(gain: f32) -> f32 {
+    let k = mix(DROP_DARK, DROP_BODY, 0.6) + DROP_SHINE * 0.4 * DRIP_GLINT * DRIP_ALONG * DRIP_ALONG;
+    return min(k * gain, DROP_MOST);
+}
+
+// The colour of a drop or a splash at `world`, seen along `view` (from the eye) `dist` away, as
+// rain_streaks.wesl lights a thin drop: the light it stands in (the fog's colour times the scene's
+// share, and the lamps near by) at its shade, going to the fog's own shade with the fog's share, the
+// flash on top; premultiplied by `alpha`.
+fn ro_colour(world: vec3<f32>, view: vec3<f32>, dist: f32, gain: f32, alpha: f32) -> vec4<f32> {
     let fog = ro_fog_share(dist);
-    let fog_c = ro_to_space(runoff.colour.rgb);
-    let c = ro_from_space(mix(fog_c * lift, fog_c, fog));
-    let a = clamp(alpha * (1.0 - fog), 0.0, 1.0);
-    let over = select(a, pow(a, DISPLAY_OPACITY), runoff.colour.w > 0.5);
+    let fog_light = max(runoff.colour.rgb, vec3<f32>(0.0)) * max(runoff.near.w, 0.0);
     let lamp = nvf_rain_light(light_table, world, -view).colour * LAMP_GAIN;
-    return vec4<f32>((c + max(runoff.flash.rgb, vec3<f32>(0.0)) + max(lamp, vec3<f32>(0.0))) * over, over);
+    let k = mix(ro_shade(gain), 1.0, fog);
+    let a = clamp(alpha * (1.0 - fog) * mix(0.35, 1.0, DRIP_ALONG), 0.0, 1.0);
+    let over = select(a, pow(a, DISPLAY_OPACITY), runoff.colour.w > 0.5);
+    let light = (fog_light + max(lamp, vec3<f32>(0.0))) * pow(max(k, 0.0), DISPLAY_GAMMA) + max(runoff.flash.rgb, vec3<f32>(0.0)) * (0.4 + 0.6 * DRIP_ALONG);
+    return vec4<f32>(light * over, over);
 }
 
 @vertex
@@ -165,37 +195,48 @@ fn rain_runoff_vertex(@builtin(vertex_index) vertex: u32) -> RunoffOut {
     let top = a.xyz + vec3<f32>(b.z, 0.0, b.w) * u;
     let fall = max(a.w, 1.0);
     let g = max(runoff.clock.y, 1.0);
-    let fall_time = sqrt(2.0 * fall / g);
-    let hang = HANG_MIN + HANG_SPREAD * ro_unit(seed, 1u);
+    let speed_most = max(runoff.clock.w, 1.0);
+    let fall_time = ro_fall_time(fall, g, speed_most);
     let splash_life = max(runoff.clock.z, 1.0e-3);
-    // A fixed period a lane, so a change of the drip share never moves a drop.
-    let period = hang + fall_time + splash_life;
+    // A fixed period a lane, so a change of the drip share never moves a drop; within it the drop
+    // lets go at a time drawn anew each cycle.
+    let period = HANG_MIN + HANG_SPREAD + fall_time + splash_life;
     let t = max(runoff.clock.x, 0.0) + period * ro_unit(seed, 2u);
     let n = floor(t / period);
     let age = t - n * period;
+    let cycle = ro_hash(seed ^ (u32(n) * 2654435769u));
     // This cycle drips or not: the site's share of cycles do.
-    if ro_unit(ro_hash(seed ^ (u32(n) * 2654435769u)), 3u) >= c.x {
+    if ro_unit(cycle, 3u) >= c.x {
         return out;
     }
+    let hang = HANG_MIN + HANG_SPREAD * ro_unit(cycle, 1u);
     let drift = vec3<f32>(b.x, 0.0, b.y);
     let k = corner % 6u;
     let tq = select(0.0, 1.0, k == 2u || k == 3u || k == 5u);
     let sq = select(-1.0, 1.0, k == 1u || k == 4u || k == 5u);
     var alpha = runoff.look.x;
     if corner < 6u {
-        // The drop: hanging and swelling at the rim, then falling from rest.
-        var r = 0.5 * runoff.look.y * (0.8 + 0.4 * ro_unit(seed, 4u));
+        // The drop: a bead swelling at the rim, then let go from rest. From the rain's middling
+        // drop to half again as wide, the larger in a heavy band (the stream).
+        var r = 0.5 * runoff.look.y * mix(DRIP_SMALL, 1.0, max(ro_unit(cycle, 4u), clamp(c.y, 0.0, 1.0)));
         var head = top;
         var tail = top;
         if age < hang {
-            r *= 0.4 + 0.6 * age / max(hang, 1.0e-3);
+            let swell = (age - (hang - BEAD_SECS)) / BEAD_SECS;
+            if swell <= 0.0 {
+                return out;
+            }
+            r *= 0.4 + 0.6 * swell;
             head = top - vec3<f32>(0.0, r, 0.0);
             alpha *= 0.6;
         } else if age < hang + fall_time {
             let tau = age - hang;
-            let fallen = 0.5 * g * tau * tau;
+            let fallen = min(ro_fallen(tau, g, speed_most), fall);
+            // Leaning as the rain does: the rain's slant times the height fallen.
             head = top + drift * (fallen / fall) - vec3<f32>(0.0, fallen, 0.0);
-            let len = min(g * tau * DROP_SECS * (1.0 + STREAM_GAIN * clamp(c.y, 0.0, 1.0)), fallen);
+            // As long as it falls in the rain's exposure at its own speed: a round drop by the rim, a
+            // short streak lower down, never longer than the rain's.
+            let len = min(min(g * tau, speed_most) * max(runoff.flash.w, 0.0), fallen);
             tail = head + vec3<f32>(0.0, len, 0.0) - drift * (len / fall);
         } else {
             return out;
@@ -216,18 +257,21 @@ fn rain_runoff_vertex(@builtin(vertex_index) vertex: u32) -> RunoffOut {
             axis = normalize(cross(view, vec3<f32>(0.577, 0.211, 0.789)));
         }
         let across = cross(axis, view);
+        // Never under the fewest pixels wide, the opacity by the root of the share, as the rain's
+        // drops (rain_streaks.wesl).
         let width = max(2.0 * r, runoff.look.z * ro_pixel(dist));
-        alpha *= 2.0 * r / width;
+        alpha *= sqrt(2.0 * r / width);
         let radius = 0.5 * width;
         let p = mix(h, tl, tq) + (across * sq + axis * (2.0 * tq - 1.0)) * radius;
         out.position = runoff.clip_from_local * vec4<f32>(p, 1.0);
         let half_widths = seen_length / radius;
         out.at = vec2<f32>(sq, tq * half_widths + (2.0 * tq - 1.0));
         out.shape = vec4<f32>(0.0, half_widths, 0.0, 0.0);
-        out.colour = ro_colour(head, view, dist, DROP_LIFT, alpha);
+        out.colour = ro_colour(head, view, dist, 1.0, alpha);
         return out;
     }
-    // The splash where it lands: a small crown, larger and brighter on metal, a faint puff on soil.
+    // The splash where it lands: a small crown, larger and a little brighter on metal, a faint puff
+    // on soil.
     let landed = age - hang - fall_time;
     if landed < 0.0 {
         return out;
@@ -235,15 +279,15 @@ fn rain_runoff_vertex(@builtin(vertex_index) vertex: u32) -> RunoffOut {
     let progress = clamp(landed / splash_life, 0.0, 1.0);
     let foot = top + drift - vec3<f32>(0.0, fall, 0.0);
     var size = runoff.look.w * (0.5 + 0.8 * progress);
-    var lift = SPLASH_LIFT;
+    var shade = 1.0;
     alpha *= (1.0 - progress) * (1.0 - progress);
     if d.x > KIND_SOFT - 0.5 {
         size *= 0.6;
         alpha *= 0.5;
-        lift = SOFT_LIFT;
+        shade = SOFT_SHADE;
     } else if d.x > KIND_METAL - 0.5 {
         size *= 1.15;
-        lift = METAL_LIFT;
+        shade = METAL_SHADE;
     }
     let h = foot - runoff.origin.xyz;
     let dist = length(h);
@@ -258,12 +302,12 @@ fn rain_runoff_vertex(@builtin(vertex_index) vertex: u32) -> RunoffOut {
     }
     side = normalize(side);
     let wide = max(size, runoff.look.z * ro_pixel(dist));
-    alpha *= size / wide;
+    alpha *= sqrt(size / wide);
     let p = h + side * (sq * wide) + vec3<f32>(0.0, tq * wide * 0.8, 0.0);
     out.position = runoff.clip_from_local * vec4<f32>(p, 1.0);
     out.at = vec2<f32>(sq, tq);
     out.shape = vec4<f32>(1.0, 0.0, progress, 0.0);
-    out.colour = ro_colour(foot, view, dist, lift, alpha);
+    out.colour = ro_colour(foot, view, dist, shade, alpha);
     return out;
 }
 

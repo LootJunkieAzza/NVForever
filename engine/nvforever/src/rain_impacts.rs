@@ -55,11 +55,26 @@
 //!   `wet_ground_map` and [`RainImpacts::ground`], else the weather-wide `RainWetness::water` in
 //!   [`RainImpacts::wet`]; [`receiver_water`] on the CPU), so a splash and the puddle drawn agree
 //!   after a passing band.
-//!   Absorbent: a weak crown, a small dark puff, one droplet. Hard: a clear crown, three faster
+//!   Absorbent: a low dull spray, a small dark puff, one droplet. Hard: a clear crown, three faster
 //!   droplets. Puddle: a small crown and one droplet, no ring: the wet pass draws the rain's rings
 //!   in puddles itself at every distance they show (rain_optics.wesl), so none is doubled. Not
 //!   told: the splash as before. Metal (the cover's class 3) is its own kind since phase 4: a
 //!   brighter, lower crown and a hard face's droplets.
+//! - **Its colour and size by kind** (`kind_tone`, rain_impacts.wesl `imp_kind_tone`; after the fork owner's second play test,
+//!   2026-12-18 [design]). Before: every kind's spray took the fog colour lifted alike, so the soil
+//!   puff on wet ground (its dust laid: plain spray) and soil's crown read as bright white discs
+//!   and crowns on dark dirt beside the road's. After: soil's spray is dull, in the ground's tone
+//!   (rain_impacts.wesl `EARTH` times the fog colour's luminance, three quarters toward it) at 0.35
+//!   of a hard face's light, 0.6 of its crown, lower and three quarters the size; metal a little
+//!   brighter (1.15), smaller (0.8) and tighter; a far place past the cover grid (no class known)
+//!   takes soil's dull look; and every kind takes the drops' scene share (rain_streaks.rs
+//!   `scene_light`: 0.9 under Physical lighting, where the old lift read brighter than the drops),
+//!   carried in [`RainImpacts::flash`]'s w. Hard ground, puddles, water and moving receivers are
+//!   as before otherwise. No texture is read for it: the draw has no copy of the scene's colour and
+//!   no ground colour is kept per place, so the tone is one fixed hue lit by the fog colour. The
+//!   landscape is soil to the cover's rays (rain_cover.rs `Surface::of_hit`), so a road painted on
+//!   the landscape takes soil's look until the cover reads the landscape texture's material; wood
+//!   is Hard to the cover and grass Absorbent, so neither has a look of its own yet.
 //! - **Water** [after Valve's precipitation, Source SDK 2013 `c_effects.cpp`: water rings are
 //!   their own decision on a known water surface]: the water surface of the cells about the camera
 //!   (water.rs `DistantWater::near_surface`, as a loaded cell draws its plane), [`WATER_READS`]
@@ -483,7 +498,7 @@ pub fn kind_of(state: u32, ring: bool, material: u32, cover_class: u32, in_puddl
 #[cfg(test)]
 pub fn kind_look(kind: u32) -> Vec4 {
     match kind {
-        1 => Vec4::new(0.45, 0.55, 1.0, 1.0),
+        1 => Vec4::new(0.72, 0.45, 0.8, 1.0),
         KIND_HARD => Vec4::new(1.2, 1.15, 0.7, 3.0),
         KIND_PUDDLE => Vec4::new(0.5, 0.5, 0.0, 1.0),
         KIND_METAL => Vec4::new(1.3, 1.0, 0.6, 3.0),
@@ -492,6 +507,35 @@ pub fn kind_look(kind: u32) -> Vec4 {
         KIND_DYN_ROUGH => Vec4::new(0.0, 0.0, 0.5, 0.0),
         _ => Vec4::new(1.0, 1.0, 1.0, 3.0),
     }
+}
+
+/// rain_impacts.wesl `imp_kind_tone`: x the light a kind's spray takes against a hard face's
+/// (linear, times the fog colour), y how far its colour goes toward the ground's tone
+/// ([`EARTH`]), z its size against a hard face's.
+#[cfg(test)]
+pub fn kind_tone(kind: u32) -> Vec4 {
+    match kind {
+        1 => Vec4::new(0.35, 0.75, 0.75, 0.0),
+        KIND_METAL => Vec4::new(1.15, 0.0, 0.8, 0.0),
+        _ => Vec4::new(1.0, 0.0, 1.0, 0.0),
+    }
+}
+
+/// rain_impacts.wesl `EARTH`: the ground's tone a soil splash takes, times the fog colour's
+/// luminance (linear, luminance about 1 by [`LUMA`]).
+#[cfg(test)]
+pub const EARTH: Vec3 = Vec3::new(1.13, 0.98, 0.79);
+/// rain_impacts.wesl `LUMA`: Rec. 709 luminance weights.
+#[cfg(test)]
+pub const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
+
+/// The spray's own light before its lift, as rain_impacts.wesl takes it (linear): the fog colour
+/// `fog`, toward the ground's tone by the kind, times the kind's light and the scene's share
+/// `scene` (rain_streaks.rs `scene_light`).
+#[cfg(test)]
+pub fn spray_light(kind: u32, fog: Vec3, scene: f32) -> Vec3 {
+    let tone = kind_tone(kind);
+    fog.lerp(fog.dot(LUMA) * EARTH, tone.y) * (tone.x * scene.max(0.0))
 }
 
 /// The parts (quads) a slot of `kind` draws besides water's rings (rain_impacts.wesl's gate):
@@ -933,7 +977,9 @@ pub struct RainImpacts {
     pub viewport: Vec4,
     /// rgb: the fog colour (linear); w: 1 to blend in display values.
     pub colour: Vec4,
-    /// rgb: the flash times [`FLASH_GAIN`] (linear); w: unused.
+    /// rgb: the flash times [`FLASH_GAIN`] (linear); w: the scene's share of the fog colour in the
+    /// spray's light, the drops' own (rain_streaks.rs `scene_light`: 0.9 under Physical lighting,
+    /// else 1).
     pub flash: Vec4,
     /// The game's fog: near, far, power, strength.
     pub fog: Vec4,
@@ -1136,7 +1182,7 @@ pub(crate) fn follow_weather(
         near: Vec4::new(REACH, NEAR, 1.0, 0.0),
         viewport: Vec4::new(0.0, 0.0, 1.0, 1.0),
         colour: colour.extend(if display { 1.0 } else { 0.0 }),
-        flash: flash.extend(0.0),
+        flash: flash.extend(crate::rain_streaks::scene_light(nvf_assets::authored::physical_pbr())),
         fog: Vec4::new(air_fog.near, air_fog.far, air_fog.power, air_fog.strength),
         gust: Vec4::new(carried.x, carried.y, strength, GUST_SHARE),
         water_cells,
@@ -1762,7 +1808,7 @@ mod tests {
         let gain = "const LAMP_GAIN: f32 = 0.35;";
         assert!(source.contains(gain) && streaks.contains(gain), "the spray takes the lamps as the drops do");
         let wet = include_str!("rain_wet.wesl").replace("\r\n", "\n");
-        assert!(wet.contains("puddle = wet_puddle(world.xz, water_here) * ground_flat * receiver;"), "the puddles at the world's (x, z), as the impacts ask");
+        assert!(wet.contains("let shore = wet_puddle_shore(world.xz, water_here, footprint, level01, shade);"), "the puddles at the world's (x, z), as the impacts ask");
     }
 
     /// The puddles the impacts ask are the wet pass's: the noise is rain_puddle.wesl's own, its
@@ -2268,6 +2314,84 @@ mod tests {
         // Metal brighter than hard, both throwing their droplets.
         assert!(kind_look(KIND_METAL).x > kind_look(KIND_HARD).x);
         assert_eq!(kind_look(KIND_METAL).w, kind_look(KIND_HARD).w);
+    }
+
+    /// What a strike looks like follows what it hits (the fork owner's second play test): a table
+    /// of kind -> crown share, crown height, light, tone and size. Soil a low dull spray toward the
+    /// ground's tone at 0.35 of a hard face's light and 0.6 of its crown, three quarters the size;
+    /// metal brighter, smaller, tighter; hard ground, puddles, water, not told and moving receivers
+    /// as before; a far place with no class known takes soil's look; every kind the drops' scene
+    /// share; the shader holds the same values and lines.
+    #[test]
+    fn a_strike_looks_like_what_it_hits() {
+        // kind, crown share, crown height, light (x a hard face's), share toward the ground's tone,
+        // size (x a hard face's).
+        let table: [(u32, f32, f32, f32, f32, f32); 8] = [
+            (0, 1.0, 1.0, 1.0, 0.0, 1.0),
+            (1, 0.72, 0.45, 0.35, 0.75, 0.75),
+            (KIND_HARD, 1.2, 1.15, 1.0, 0.0, 1.0),
+            (KIND_PUDDLE, 0.5, 0.5, 1.0, 0.0, 1.0),
+            (KIND_METAL, 1.3, 1.0, 1.15, 0.0, 0.8),
+            (KIND_DYN, 0.6, 0.6, 1.0, 0.0, 1.0),
+            (KIND_DYN_SMOOTH, 0.9, 0.75, 1.0, 0.0, 1.0),
+            (KIND_DYN_ROUGH, 0.0, 0.0, 1.0, 0.0, 1.0),
+        ];
+        for (kind, crown, height, light, earth, size) in table {
+            let (l, t) = (kind_look(kind), kind_tone(kind));
+            assert_eq!((l.x, l.y), (crown, height), "{kind}");
+            assert_eq!(t, Vec4::new(light, earth, size, 0.0), "{kind}");
+        }
+        assert_eq!(kind_tone(KIND_WATER), kind_tone(KIND_HARD), "water's rings: their light as before");
+        // Soil against the road: 0.6 of its crown, lower, smaller, far darker.
+        let (soil, hard) = (kind_look(1), kind_look(KIND_HARD));
+        assert!((soil.x / hard.x - 0.6).abs() < 1e-6 && soil.y < hard.y && soil.z < 1.0, "{soil}");
+        // Metal: brighter and smaller than a hard face.
+        assert!(kind_tone(KIND_METAL).x > 1.0 && kind_tone(KIND_METAL).z < 1.0);
+        // The ground's tone: a brownish grey of luminance 1, so soil's spray is 0.35 of the light.
+        assert!((EARTH.dot(LUMA) - 1.0).abs() < 0.01 && EARTH.x > EARTH.y && EARTH.y > EARTH.z, "{EARTH}");
+        for fog in [Vec3::new(0.5, 0.52, 0.6), Vec3::new(0.08, 0.09, 0.12), Vec3::splat(1.0)] {
+            // A hard face without Physical lighting: the fog colour itself, as before.
+            assert_eq!(spray_light(KIND_HARD, fog, 1.0), fog);
+            assert_eq!(spray_light(0, fog, 1.0), fog);
+            let s = spray_light(1, fog, 1.0);
+            assert!((s.dot(LUMA) / fog.dot(LUMA) - 0.35).abs() < 0.01, "{fog}: {s}");
+            assert!(s.x > s.z, "toward brown even under a bluish fog: {s}");
+            // Physical lighting: every kind at the drops' share.
+            let physical = crate::rain_streaks::scene_light(true);
+            for kind in [0, 1, KIND_HARD, KIND_PUDDLE, KIND_WATER, KIND_METAL, KIND_DYN] {
+                let (a, b) = (spray_light(kind, fog, physical), spray_light(kind, fog, 1.0) * physical);
+                assert!((a - b).abs().max_element() < 1e-6, "{kind}");
+            }
+        }
+        assert!(crate::rain_streaks::scene_light(true) < 1.0 && crate::rain_streaks::scene_light(false) == 1.0);
+        // The shader: the values and the lines.
+        let source = include_str!("rain_impacts.wesl").replace("\r\n", "\n");
+        for (name, kind) in [("KIND_ABSORBENT", 1), ("KIND_METAL", KIND_METAL)] {
+            let t = kind_tone(kind);
+            let line = format!("if kind == {name} {{\n        return vec4<f32>({:?}, {:?}, {:?}, {:?});", t.x, t.y, t.z, t.w);
+            assert!(source.contains(&line), "{line}");
+        }
+        let t = kind_tone(KIND_HARD);
+        assert!(source.contains(&format!("    return vec4<f32>({:?}, {:?}, {:?}, {:?});\n}}", t.x, t.y, t.z, t.w)), "the rest: as before");
+        for (name, v) in [("EARTH", EARTH), ("LUMA", LUMA)] {
+            let line = format!("const {name}: vec3<f32> = vec3<f32>({:?}, {:?}, {:?});", v.x, v.y, v.z);
+            assert!(source.contains(&line), "{line}");
+        }
+        for line in [
+            "let tone = imp_kind_tone(kind);",
+            "* tier_size * tone.z;",
+            "select(1.0, DYN_TIGHT, kind == KIND_DYN_SMOOTH || kind == KIND_METAL)",
+            "let own = mix(imp.colour.rgb, dot(imp.colour.rgb, LUMA) * EARTH, tone.y) * (tone.x * max(imp.flash.w, 0.0));",
+            "let c = imp_from_space(mix(imp_to_space(own) * tint, fog_c, fog));",
+            // A far place past the grid: soil's dull look; inside it, the cover's class.
+            "cover_class = KIND_ABSORBENT;\n        if known {\n            cover_class = u32(clamp(round(nvf_rain_surface(cover_image, probe)), 0.0, 3.0));",
+            // The hard crown's lift is the drops' lit body (rain_streaks.wesl DROP_BODY), and both
+            // take the same scene share: no brighter than the drops.
+            "const TINT: f32 = 1.45;",
+        ] {
+            assert!(source.contains(line), "{line}");
+        }
+        assert!(include_str!("rain_streaks.wesl").contains("const DROP_BODY: f32 = 1.45;"));
     }
 
     /// Secondary droplets: two to four a hard or metal strike near by, at most two past the

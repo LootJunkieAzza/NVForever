@@ -1574,6 +1574,31 @@ fn note_blend_drawn_opaque(texture: &str) {
     }
 }
 
+/// First-person models already told to have a shape whose base texture did not load (lower
+/// case), so each is said once a run.
+static FIRST_PERSON_MISSING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether first-person model `model`'s missing base texture `texture` is to be logged now: the
+/// first time for that model only (at most 256 models remembered, then no more lines).
+pub(crate) fn first_person_missing_new(model: &str) -> bool {
+    let Ok(mut told) = FIRST_PERSON_MISSING.lock() else { return false };
+    let m = model.to_ascii_lowercase();
+    if told.len() >= 256 || told.contains(&m) {
+        return false;
+    }
+    told.push(m);
+    true
+}
+
+/// One log line, once a model, for a first-person shape drawn without its base texture (a mod's
+/// weapon whose texture path does not resolve): what such a shape shows is the material's
+/// constant colour under the lighting, which on a glossy part can read as a flat white face.
+pub(crate) fn note_first_person_missing(model: &str, shape: &str, texture: &str) {
+    if first_person_missing_new(model) {
+        warn!("first-person model {model}: shape {shape} has no base texture ({texture} did not load); it is drawn in its plain colour");
+    }
+}
+
 /// The exit's line: how many materials that asked to be blended were made opaque because
 /// nothing could thin them ([`blend_is_opaque`]), and the first few textures.
 pub fn blend_opaque_summary() -> String {
@@ -2588,6 +2613,16 @@ mod tests {
         fn authored_on(&self) -> bool {
             false
         }
+    }
+
+    /// A first-person model's missing base texture is said once a model, whatever the case.
+    #[test]
+    fn a_first_person_missing_texture_is_told_once_a_model() {
+        let model = "meshes\\weapons\\1stperson\\TestOnlyCaravanShotgun.nif";
+        assert!(first_person_missing_new(model));
+        assert!(!first_person_missing_new(model));
+        assert!(!first_person_missing_new(&model.to_ascii_uppercase()), "the same model in another case");
+        assert!(first_person_missing_new("meshes\\weapons\\1stperson\\TestOnlyOther.nif"));
     }
 
     #[test]

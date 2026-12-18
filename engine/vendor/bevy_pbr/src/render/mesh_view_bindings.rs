@@ -298,6 +298,14 @@ pub struct NvfAerialLutBindings {
     pub sampler: Sampler,
 }
 
+/// NVForever rain cover (nvforever `rain_cover_gpu.rs` `CoverGpu`, shared by `prop_wet.rs`):
+/// binding 63, the weather's cover grid (Rgba32Float, read with `textureLoad`), in every mesh
+/// view layout with no key bit (as the far point maps' 50): a placed prop's material asks it per
+/// pixel (nvforever `prop_wet.wesl`, only under its `NVF_PROP_WET` def). Without this resource
+/// the view binds [`FallbackImageZero`], which the shader reads as nothing known.
+#[derive(Resource, Clone, Default)]
+pub struct NvfRainCoverView(pub Option<TextureView>);
+
 impl MeshPipelineViewLayoutKey {
     /// Builds a unique label for each layout based on the flags
     pub fn label(&self) -> String {
@@ -857,6 +865,10 @@ fn layout_entries(
     for (binding, entry) in nvf_rt_effects_layout_entries(layout_key) {
         entries = entries.extend_with_indices(((binding, entry),));
     }
+    // NVForever rain cover ([`NvfRainCoverView`]): in every layout, no key bit.
+    entries = entries.extend_with_indices((
+        (63, texture_2d(TextureSampleType::Float { filterable: false })),
+    ));
 
     let mut binding_array_entries = DynamicBindGroupLayoutEntries::new(ShaderStages::FRAGMENT);
     if layout_key.contains(MeshPipelineViewLayoutKey::ENVIRONMENT_MAP) {
@@ -1252,10 +1264,11 @@ pub fn prepare_mesh_view_bind_groups(
             Has<ScreenSpaceTransmission>,
         ),
     )>,
-    (images, fallback_image, fallback_image_zero): (
+    (images, fallback_image, fallback_image_zero, nvf_rain_cover): (
         Res<RenderAssets<GpuImage>>,
         Res<FallbackImage>,
         Res<FallbackImageZero>,
+        Option<Res<NvfRainCoverView>>,
     ),
     (globals_buffer, mut bind_group_cache): (
         Res<GlobalsBuffer>,
@@ -1592,6 +1605,14 @@ pub fn prepare_mesh_view_bind_groups(
                     (55, &aerial.sampler),
                 ));
             }
+
+            // NVForever rain cover: binding 63 in every layout; zeros (nothing known) until
+            // nvforever shares the cover's view.
+            let rain_cover = nvf_rain_cover
+                .as_deref()
+                .and_then(|c| c.0.as_ref())
+                .unwrap_or(&fallback_image_zero.texture_view);
+            entries = entries.extend_with_indices(((63, rain_cover),));
 
             let environment_map_bind_group_entries =
                 render_view_environment_maps.map(|render_view_environment_maps| {

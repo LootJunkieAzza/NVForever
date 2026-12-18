@@ -25,7 +25,11 @@
 // cover's static top where the grid reaches and else finds the ground in the depth
 // (`imp_far_ground`, sheltered by the depth's column alone: `imp_far_open`); no moving receivers,
 // no droplets. The foot on soil darkens what it covers (alpha without light) under a lighter rim,
-// so the dimple reads under any exposure. Entries `rain_impacts_vertex`, `rain_impacts_fragment`.
+// so the dimple reads under any exposure. After the second play test (`imp_kind_tone`): what a
+// strike looks like follows what it hits in colour and light too, not only in its parts: soil (and
+// a far place past the cover grid, whose class is not known) a low, dull spray toward the ground's
+// tone; metal a little brighter, smaller and tighter; every kind under Physical lighting takes the
+// drops' own scene share (`flash.w`). Entries `rain_impacts_vertex`, `rain_impacts_fragment`.
 // An engineering choice of NVForever's own, not the original game's [design].
 
 import nvforever::wind_field::nvf_wind_gust;
@@ -68,7 +72,8 @@ struct Impacts {
     viewport: vec4<f32>,
     // rgb: the fog colour (linear, as DistanceFog has it); w: 1 to blend in display values.
     colour: vec4<f32>,
-    // rgb: the lightning flash times its gain (linear); w: unused.
+    // rgb: the lightning flash times its gain (linear); w: the scene's share of the fog colour in
+    // the spray's light (rain_streaks.rs `scene_light`: less under Physical lighting, as the drops).
     flash: vec4<f32>,
     // The game's fog: near, far, power, strength.
     fog: vec4<f32>,
@@ -264,7 +269,9 @@ const FLAT_TO: f32 = 0.985;
 const PUDDLE_FADE: f32 = 900.0;
 const PUDDLE_FAR: f32 = 1300.0;
 // Each kind's splash: x the crown's share, y its height, z the foot's share, w the droplets thrown
-// [design: soil swallows a drop with a small dark puff, a weak crown and a droplet; a hard face
+// [design: soil swallows a drop with a small dark puff, a low dull spray (0.6 of a hard face's crown,
+// lower; after the second play test, was a weak crown of 0.45 at a hard face's light) and a
+// droplet; a hard face
 // throws a clear crown and droplets; metal a brighter, lower crown; a puddle a small crown and a
 // droplet, its rings the wet pass's own (rain_optics.wesl); a moving receiver a small crown and
 // nothing thrown, brighter and tighter on a smooth one, on a rough one no crown, only a faint dark
@@ -272,7 +279,7 @@ const PUDDLE_FAR: f32 = 1300.0;
 // same values.
 fn imp_kind_look(kind: u32) -> vec4<f32> {
     if kind == KIND_ABSORBENT {
-        return vec4<f32>(0.45, 0.55, 1.0, 1.0);
+        return vec4<f32>(0.72, 0.45, 0.8, 1.0);
     }
     if kind == KIND_HARD {
         return vec4<f32>(1.2, 1.15, 0.7, 3.0);
@@ -293,6 +300,29 @@ fn imp_kind_look(kind: u32) -> vec4<f32> {
         return vec4<f32>(0.0, 0.0, 0.5, 0.0);
     }
     return vec4<f32>(1.0, 1.0, 1.0, 3.0);
+}
+
+// The ground's tone a soil splash takes, times the fog colour's luminance (linear; its own
+// luminance 1) [design: the hue of nvforever rtgi_collect/land.rs `ALBEDO`, a plain dusty ground,
+// scaled to luminance 1; no texture is read for it: the impacts' draw has no copy of the scene's
+// colour, and the ground's colour is kept nowhere per place]. Rec. 709 luminance weights.
+const EARTH: vec3<f32> = vec3<f32>(1.13, 0.98, 0.79);
+const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+
+// Each kind's colour and size (rain_impacts.rs `kind_tone`) [design: the fork owner's second play
+// test, 2026-12-18: crowns and feet on dirt read bright white beside the road's]: x the light the
+// spray takes against a hard face's (linear, times the fog colour before the lift), y how far its
+// colour goes from the fog's toward the ground's tone (EARTH), z its size. Soil: a dull spray in
+// the ground's tone at 0.35 of a hard face's light, three quarters the size; metal sharper: a
+// little brighter, smaller (its crown tighter too); everything else as before.
+fn imp_kind_tone(kind: u32) -> vec4<f32> {
+    if kind == KIND_ABSORBENT {
+        return vec4<f32>(0.35, 0.75, 0.75, 0.0);
+    }
+    if kind == KIND_METAL {
+        return vec4<f32>(1.15, 0.0, 0.8, 0.0);
+    }
+    return vec4<f32>(1.0, 0.0, 1.0, 0.0);
 }
 
 // The receiver's kind (rain_impacts.rs `kind_of`): a moving receiver's `material` first (it takes
@@ -978,7 +1008,12 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
     if moving {
         material = imp_dynamic_material(receiver.px);
     } else if !ring {
-        cover_class = u32(clamp(round(nvf_rain_surface(cover_image, probe)), 0.0, 3.0));
+        // Past the cover grid (a far tier's ground found in the depth) no class is known: the dull
+        // look, soil's [design: most open ground about the camera is soil].
+        cover_class = KIND_ABSORBENT;
+        if known {
+            cover_class = u32(clamp(round(nvf_rain_surface(cover_image, probe)), 0.0, 3.0));
+        }
         held = wet_ground_map(ground_map, ground_sampler, imp.ground, p + imp.origin.xyz, n, top, open);
         let w = clamp(mix(clamp(imp.wet.x, 0.0, 1.0), held.y, held.z), 0.0, 1.0);
         if w > 0.0 {
@@ -988,6 +1023,7 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
     }
     let kind = imp_kind(receiver.state, ring, material, cover_class, in_puddle);
     let kind_look = imp_kind_look(kind);
+    let tone = imp_kind_tone(kind);
     // Parts a kind does not draw: a crown it has none of, droplets past its count, a puddle's or a
     // moving receiver's foot (the puddle's rings are the wet pass's), secondary droplets but from a
     // hard or metal strike.
@@ -1004,7 +1040,7 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
     }
     let pixel = imp_pixel_size(dist);
     let fewest = imp.look.w * pixel;
-    let size = imp.look.y * (0.7 + 0.6 * imp_unit(seed, 5u)) * select(1.0, DYN_SIZE, moving) * tier_size;
+    let size = imp.look.y * (0.7 + 0.6 * imp_unit(seed, 5u)) * select(1.0, DYN_SIZE, moving) * tier_size * tone.z;
     // A basis on the surface.
     let tu = imp_tangent(n);
     let tv = cross(tu, n);
@@ -1045,7 +1081,7 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
         side_way = normalize(side_way);
         // A far one flatter: it stands for several low crowns, not one tall one.
         let height = size * kind_look.y * (0.35 + 0.65 * sqrt(a)) * select(1.0, FAR_FLAT, far);
-        let width = size * (0.5 + 0.7 * sqrt(a)) * select(1.0, DYN_TIGHT, kind == KIND_DYN_SMOOTH);
+        let width = size * (0.5 + 0.7 * sqrt(a)) * select(1.0, DYN_TIGHT, kind == KIND_DYN_SMOOTH || kind == KIND_METAL);
         let h = max(height, fewest);
         let w = max(width, fewest);
         alpha *= CROWN_SHARE * kind_look.x * pow(1.0 - a, 1.5) * smoothstep(0.0, 0.08, a) * smoothstep(0.1, 0.4, facing) * (height / h) * (width / w);
@@ -1126,9 +1162,14 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
     // The colour: the fog's, lifted, back to the fog's with distance; the flash and the lamps near
     // by on top (linear, as the streaks take them). The lamps once for the whole splash, at its
     // foot with its surface's side, so the crown, the foot and every droplet thrown agree.
+    // The spray's own light before its lift (linear): the fog colour (the light all about), toward
+    // the ground's tone by the kind, times the kind's light and the scene's share (`flash.w`); back
+    // to the fog colour itself with distance. A hard face without Physical lighting: the fog colour,
+    // as before.
     let fog = imp_fog_share(dist);
     let fog_c = imp_to_space(imp.colour.rgb);
-    let c = imp_from_space(mix(fog_c * tint, fog_c, fog));
+    let own = mix(imp.colour.rgb, dot(imp.colour.rgb, LUMA) * EARTH, tone.y) * (tone.x * max(imp.flash.w, 0.0));
+    let c = imp_from_space(mix(imp_to_space(own) * tint, fog_c, fog));
     let over = select(alpha, pow(alpha, DISPLAY_OPACITY), imp.colour.w > 0.5);
     let local_light = nvf_rain_light_facing(light_table, at + imp.origin.xyz, -at / max(length(at), 1.0e-3), n).colour * LAMP_GAIN;
     out.colour = vec4<f32>((c + max(imp.flash.rgb, vec3<f32>(0.0)) + max(local_light, vec3<f32>(0.0))) * over, over);

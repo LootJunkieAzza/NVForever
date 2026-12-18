@@ -162,10 +162,7 @@
 //! g the ground map's share, b the weather-wide share times its exposure), `water` (r the level,
 //! g the puddle, b the map's share) and `reflect` (on puddles, the reflection's sources: green the
 //! trace's share, yellow the far field's, blue the cube's (magenta as far as the far field's
-//! brightness is carried onto it), red the sky colour's; a lamp's glint whitens it) and `beads`
-//! (within 30 m on wet, open faces: red the resting drops, green the running beads and their
-//! trails, blue where the surface holds drops at all, so a car that qualifies shows blue before any
-//! drop forms). Log lines: `rain wet:
+//! brightness is carried onto it), red the sky colour's; a lamp's glint whitens it). Log lines: `rain wet:
 //! film F, water W` when either changes by a tenth, `rain wet: reset (...)`, `rain wet: off
 //! (...)`, `rain wet: N s of skipped time in one step`, `rain wet: first draw (...)` once.
 //!
@@ -180,33 +177,26 @@
 //! it, the trace (8 to 20 depth reads, one to five of the copy). The fallback (phase 4) on puddle
 //! pixels and film with a sheen: one depth and one copy read, one cube read; the lamps while the
 //! table holds lights, on puddles and strong film: at most 25 texels of the table. The sky, the
-//! fog's far land and the dry stay at one depth read. The drops and beads (rain_beads.wesl, within
-//! 30 m on wet, open, non-porous faces): no texture read where the material is known, two of the
-//! cover grid (the face's column's top and class) where it is a guess; up to four hashes and about
-//! 150 operations; the lamps' traversal also where a drop covers half a pixel.
+//! fog's far land and the dry stay at one depth read. Second play test [counted from the code,
+//! not measured]: the smooth top (rain_wet.wesl `wet_top`) reads 4 cover texels where 1 was read,
+//! on pixels the ground map reaches or flat ground within [`PUDDLE_FAR`]; the shore
+//! (rain_puddle.wesl `wet_puddle_shore`) adds the noise's slope (arithmetic only) and two grain
+//! noises (eight hashes) on puddle candidates; the wind's ripples (rain_optics.rs) one patch noise
+//! and one breaking noise a family (four hashes each) on puddle pixels with wind.
 //!
-//! - **Drops and beads** [design; after Weick and Zhou, "Simulating Tropical Weather in Far Cry 6",
-//!   GDC 2022, slides 48 to 50 / guide sections 15 to 17; no code or numbers taken; an NVForever
-//!   adaptation]: on a face whose material holds water in drops (a known sealed or metal one, the
-//!   cover grid's metal class, or a metal body the grid saw from above: any of the four sub-squares
-//!   nearest the place pushed into the body metal and fitting the face, the ground beside and
-//!   under it excluded by height), resting drops come as the film grows and grow with it, two
-//!   layers of world-anchored cells, joined where they meet, 2 to 5 units across (3 to 7 cm,
-//!   stylised so they read), covering about 30 % of a soaked level face, fewer and smaller on steep
-//!   faces between the lanes; on steep faces beads 2 to 3.5 units wide run down lanes 9 units
-//!   wide across the face's sector-rounded plane, each lane at its own pace with stick-and-slip
-//!   pauses and a trail 15 to 40 units long, more and faster lanes in heavier rain (about ten beads
-//!   on a car door in a storm), the fast ones gone first as it eases, the rest gone as the film
-//!   dries below about 0.6 (about a minute after the rain). Each is a lens over the film's result
-//!   (rain_wet.wesl `wet_bead_look`): a rim at half the wet surface, a cap on the sky's side the
-//!   brighter of 2.5 times the wet surface and 0.6 of the weather's sky (laid in the lens's own
-//!   place, so it shows on a near-black surface), their means on lenses under 3 pixels, a trail a
-//!   darker, glossier line; drops need the surface wet (the weather's film on a body in the open),
-//!   not the face's own exposure to the rain now, which only drives the running; bounded by the film's own
-//!   reflection, so dark at night without lamps. Drawn from 1.2 pixels across, so their reach
-//!   depends on the render size: where a pixel covers 0.55 units at 5 m (960 lines), the smallest
-//!   show within about 15 m and the largest to the 30 m fade [counted from the constants, not
-//!   measured].
+//! - **No drops or beads here** (second play test) [design]: the composite once drew resting drops
+//!   and running beads on faces it judged non-porous. The judgement by the cover grid let walls
+//!   under a metal roof qualify, and they drew columns of dashes down tall walls seen through
+//!   rain; its discard also kept every pixel within 30 m alive. Every placed static shape wets in
+//!   its own material (prop_wet.rs), so the composite keeps to film, puddles and reflections, at
+//!   the per-pixel cost it had before the drops.
+//! - **The shoreline** (second play test: hard edges) [design]: before, a puddle's shore was 0.03
+//!   of noise (some 7 to 20 units near, a single pixel far off), its level stepped along the cover
+//!   grid's 32-unit sub-squares (the nearest one's top chose the map's layer) and its mask was cut
+//!   along terrain triangles (the depth normal's flatness). After, the shore is a signed distance
+//!   in units, 16 wide (at least 2.5 pixels), moved by world grain at 40 and 12 units and by the
+//!   surface's shade; the layer and the flatness come from the four nearest tops, bilinearly
+//!   (`wet_top`), so they fade over a sub-square; ground short of level draws the shore in.
 
 use crate::fly::FlyCam;
 use crate::sky::SkyState;
@@ -298,9 +288,6 @@ pub const SPOT: f32 = 0.45;
 /// rain_puddle.wesl, imported as `nvforever::rain_puddle` (by the wet ground; bindingless, so the
 /// impacts may ask where puddles stand).
 const PUDDLE_SHADER: Handle<Shader> = uuid_handle!("3d7e9b12-6a4c-4f8e-9c21-5b0a7d4e8f63");
-/// rain_beads.wesl, imported as `nvforever::rain_beads` (by the wet ground; bindingless): the
-/// drops and running beads on non-porous faces (the tests' `bead_twin` mirrors it).
-const BEADS_SHADER: Handle<Shader> = uuid_handle!("8b1f4c6e-2d7a-4e93-b5c8-61f0a9d3e274");
 
 /// How wet the world about the player is (module notes).
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
@@ -416,7 +403,6 @@ pub enum View {
     Film,
     Water,
     Reflect,
-    Beads,
 }
 
 impl View {
@@ -427,7 +413,6 @@ impl View {
             View::Film => 2.0,
             View::Water => 3.0,
             View::Reflect => 4.0,
-            View::Beads => 5.0,
         }
     }
 }
@@ -438,7 +423,6 @@ pub fn parse_view(value: Option<&str>) -> Option<View> {
         "film" => Some(View::Film),
         "water" => Some(View::Water),
         "reflect" => Some(View::Reflect),
-        "beads" => Some(View::Beads),
         _ => None,
     })
 }
@@ -621,7 +605,6 @@ impl Plugin for RainWetPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "rain_wet.wesl");
         load_internal_asset!(app, PUDDLE_SHADER, "rain_puddle.wesl", |s, _| Shader::from_wesl(s, "embedded://nvforever/rain_puddle.wesl"));
-        load_internal_asset!(app, BEADS_SHADER, "rain_beads.wesl", |s, _| Shader::from_wesl(s, "embedded://nvforever/rain_beads.wesl"));
         app.init_resource::<RainWetness>()
             .init_resource::<WetTurn>()
             .add_plugins((ExtractComponentPlugin::<RainWet>::default(), UniformComponentPlugin::<RainWet>::default()))
@@ -1424,409 +1407,122 @@ mod reflect_twin {
     }
 }
 
-// rain_beads.wesl's patterns and rain_wet.wesl's bead lines (`wet_bead_surface`, the running
-// drive, `wet_bead_look`), line for line (for the tests). ------------------------------------------
+// The second play test's shoreline: rain_puddle.wesl `wet_puddle_shore` and rain_wet.wesl
+// `wet_top`, line for line (for the tests). --------------------------------------------------
 
 #[cfg(test)]
-mod bead_twin {
-    use super::twin::{schlick, smoothstep};
+mod shore_twin {
+    use super::twin::smoothstep;
     use bevy::prelude::*;
 
-    pub const WRAP: f32 = 1024.0;
-    pub const TOP_UP: f32 = 0.75;
-    pub const SECTORS: f32 = 16.0;
-    pub const CELL: f32 = 6.5;
-    pub const CELL_FINE: f32 = 4.5;
-    pub const SMALL: f32 = 0.16;
-    pub const LARGE: f32 = 0.38;
-    pub const FINE_SMALL: f32 = 0.22;
-    pub const FINE_LARGE: f32 = 0.33;
-    pub const MARGIN: f32 = 1.15;
-    pub const SHARE: f32 = 0.7;
-    pub const APPEAR_FROM: f32 = 0.15;
-    pub const APPEAR_TO: f32 = 0.8;
-    pub const GROW: f32 = 0.25;
-    pub const MERGE: f32 = 0.4;
-    pub const SHIFT_X: f32 = 2.3;
-    pub const SHIFT_Y: f32 = 1.7;
-    pub const TILT: f32 = 1.1;
-    pub const RIM_FROM: f32 = 0.35;
-    pub const PX_FROM: f32 = 1.2;
-    pub const PX_TO: f32 = 2.4;
-    pub const SHARP_FROM: f32 = 1.8;
-    pub const SHARP_TO: f32 = 3.0;
-    pub const LANE: f32 = 9.0;
-    pub const LANE_SHARE: f32 = 0.85;
-    pub const RUN_SMALL: f32 = 1.0;
-    pub const RUN_LARGE: f32 = 1.75;
-    pub const RUN_LONG: f32 = 1.35;
-    pub const SPACING_LEAST: f32 = 30.0;
-    pub const SPACING_MOST: f32 = 60.0;
-    pub const PACE_LEAST: u32 = 16;
-    pub const PACE_SPAN: u32 = 80;
-    pub const HOPS_LEAST: u32 = 2;
-    pub const HOPS_SPAN: u32 = 4;
-    pub const STICK_LEAST: f32 = 0.3;
-    pub const STICK_MOST: f32 = 0.8;
-    pub const TRAIL_LEAST: f32 = 15.0;
-    pub const TRAIL_MOST: f32 = 40.0;
-    pub const TRAIL_GAP: f32 = 4.0;
-    pub const TRAIL_WIDTH: f32 = 0.45;
-    pub const TRAIL_WET: f32 = 0.6;
-    pub const RUN_TILT: f32 = 0.9;
-    pub const FOOTPRINT_MOST: f32 = 4.12;
-    pub const HEIGHT_NONE: f32 = -4.0;
-    // rain_wet.wesl's.
-    pub const SEALED_FROM: f32 = 0.3;
-    pub const SEALED_TO: f32 = 0.55;
-    pub const INWARD: f32 = 24.0;
-    pub const COLUMN_DEEP: f32 = 140.0;
-    pub const SQUARE: f32 = 32.0;
-    pub const RING: f32 = 64.0;
-    pub const TOP_TOL: f32 = 24.0;
-    pub const GROUND_BELOW: f32 = 12.0;
-    pub const GROUND_CLEAR: f32 = 8.0;
-    pub const NO_GROUND: f32 = 1.0e30;
-    pub const BODY_TALL: f32 = 240.0;
-    pub const CLASS_UP: f32 = 0.7;
-    pub const AFTER: f32 = 0.5;
-    pub const AFTER_FROM: f32 = 0.6;
-    pub const RUN_FILM_FROM: f32 = 0.25;
-    pub const RUN_FILM_TO: f32 = 0.6;
-    pub const ROUGH: f32 = 0.05;
-    pub const SHEEN_MOST: f32 = 0.45;
-    pub const SKY_FROM: f32 = -0.1;
-    pub const SKY_TO: f32 = 0.4;
-    pub const SPOT_FROM: f32 = 0.85;
-    pub const SPOT_GAIN: f32 = 1.5;
-    pub const BODY_DARK: f32 = 0.15;
-    pub const RIM_KEEP: f32 = 0.5;
-    pub const RIM_MEAN: f32 = 0.5;
-    pub const CAP_AT: f32 = 0.4;
-    pub const CAP_SIZE: f32 = 0.35;
-    pub const CAP_MEAN: f32 = 0.07;
-    pub const CAP_GAIN: f32 = 2.5;
-    pub const CAP_SKY: f32 = 0.6;
-    pub const TRAIL_DARK: f32 = 0.2;
-    pub const TRAIL_GLOSS: f32 = 0.15;
+    pub const PUDDLE_LARGE: f32 = 700.0;
+    pub const PUDDLE_SMALL: f32 = 170.0;
+    pub const PUDDLE_LARGE_SHARE: f32 = 0.7;
+    pub const SHORE_MIDDLE: f32 = 0.015;
+    pub const SHORE_SLOPE_LEAST: f32 = 0.0004;
+    pub const SHORE_UNITS: f32 = 16.0;
+    pub const SHORE_PX: f32 = 2.5;
+    pub const GRAIN_LARGE: f32 = 40.0;
+    pub const GRAIN_SMALL: f32 = 12.0;
+    pub const GRAIN_LARGE_UNITS: f32 = 7.0;
+    pub const GRAIN_SMALL_UNITS: f32 = 3.0;
+    pub const GRAIN_SHADE_UNITS: f32 = 3.0;
+    pub const SHORE_SINK: f32 = 24.0;
+    pub const DAMP_UNITS: f32 = 40.0;
+    pub const STILL_UNITS: f32 = 24.0;
+    pub const SHORE_FAR: f32 = 10000.0;
+    pub const COVER_FINE: f32 = 32.0;
+    pub const LAYER_SOFT: f32 = 4.0;
+    pub const PUDDLE_STEEP: f32 = 0.9;
+    pub const FACE_UP_FROM: f32 = 0.7;
+    pub const FACE_UP_TO: f32 = 0.85;
+    pub const SHADE_MIDDLE: f32 = 0.5;
 
-    fn fract(x: f32) -> f32 {
-        x - x.floor()
+    fn hash(n: u32) -> u32 {
+        let state = n.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+        let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277_803_737);
+        (word >> 22) ^ word
     }
 
-    fn mix(a: f32, b: f32, t: f32) -> f32 {
-        a + (b - a) * t
+    fn cell_hash(c: IVec2, seed: u32) -> u32 {
+        hash((c.x as u32) ^ hash((c.y as u32) ^ hash(seed)))
     }
 
-    /// `nvf_bead_mix`.
-    fn mix_bits(v: u32) -> u32 {
-        let mut h = v ^ (v >> 16);
-        h = h.wrapping_mul(0x7feb_352d);
-        h ^= h >> 15;
-        h = h.wrapping_mul(0x846c_a68b);
-        h ^ (h >> 16)
+    fn unit(h: u32) -> f32 {
+        (h >> 8) as f32 / 16_777_216.0
     }
 
-    /// `nvf_bead_hash`.
-    pub fn hash(c: IVec2, seed: u32) -> Vec4 {
-        let a = mix_bits((c.x as u32).wrapping_mul(1_597_334_677) ^ mix_bits((c.y as u32) ^ seed.wrapping_mul(2_654_435_761)));
-        let b = mix_bits(a ^ 0x9e37_79b9);
-        let d = mix_bits(b ^ 0x85eb_ca6b);
-        let e = mix_bits(d ^ 0xc2b2_ae35);
-        Vec4::new((a >> 8) as f32, (b >> 8) as f32, (d >> 8) as f32, (e >> 8) as f32) * (1.0 / 16_777_216.0)
+    /// `wet_noise_slope`; x alone is `wet_noise`.
+    pub fn noise_slope(p: Vec2, seed: u32) -> Vec3 {
+        let i = p.floor();
+        let f = p - i;
+        let u = f * f * (3.0 - 2.0 * f);
+        let du = 6.0 * f * (1.0 - f);
+        let c = i.as_ivec2();
+        let a = unit(cell_hash(c, seed));
+        let b = unit(cell_hash(c + IVec2::new(1, 0), seed));
+        let d = unit(cell_hash(c + IVec2::new(0, 1), seed));
+        let e = unit(cell_hash(c + IVec2::new(1, 1), seed));
+        let k = a - b - d + e;
+        let lo = a + (b - a) * u.x;
+        let hi = d + (e - d) * u.x;
+        Vec3::new(lo + (hi - lo) * u.y, du.x * (b - a + k * u.y), du.y * (d - a + k * u.x))
     }
 
-    /// `NvfBead`.
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    pub struct Bead {
-        pub lean: Vec2,
-        pub cover: f32,
-        pub rim: f32,
-        pub sharp: f32,
-        pub trail: f32,
-        pub at: Vec2,
-    }
-
-    impl Bead {
-        pub const NONE: Bead = Bead { lean: Vec2::ZERO, cover: 0.0, rim: 0.0, sharp: 0.0, trail: 0.0, at: Vec2::ZERO };
-    }
-
-    /// `NvfBeadFrame`.
-    #[derive(Clone, Copy, Debug)]
-    pub struct Frame {
-        pub q: Vec2,
-        pub t1: Vec3,
-        pub t2: Vec3,
-        pub seed: u32,
-        pub side: f32,
-    }
-
-    /// `nvf_bead_frame`.
-    pub fn frame(world: Vec3, n: Vec3) -> Frame {
-        if n.y >= TOP_UP {
-            return Frame { q: Vec2::new(world.x, world.z), t1: Vec3::X, t2: Vec3::Z, seed: 16, side: 0.0 };
+    /// `wet_puddle_shore`: (water, damp, still, signed distance).
+    pub fn shore(xz: Vec2, w: f32, footprint: f32, level01: f32, grain: f32) -> Vec4 {
+        if w.is_nan() || w <= 0.0 {
+            return Vec4::new(0.0, 0.0, 0.0, -SHORE_FAR);
         }
-        // rain_beads.wesl's 6.28318531 is this f32.
-        let turn = std::f32::consts::TAU / SECTORS;
-        // WGSL's round takes a half to the even.
-        let k = (n.z.atan2(n.x) / turn).round_ties_even();
-        let a = k * turn;
-        let across = Vec2::new(-a.sin(), a.cos());
-        let slot = ((k as i32 + SECTORS as i32) as u32) % SECTORS as u32;
-        Frame { q: Vec2::new(world.x * across.x + world.z * across.y, world.y), t1: Vec3::new(across.x, 0.0, across.y), t2: Vec3::Y, seed: 32 + 4 * slot, side: 1.0 }
+        let large = noise_slope(xz / PUDDLE_LARGE, 61);
+        let small = noise_slope(xz / PUDDLE_SMALL, 62);
+        let n = PUDDLE_LARGE_SHARE * large.x + (1.0 - PUDDLE_LARGE_SHARE) * small.x;
+        let slope = PUDDLE_LARGE_SHARE * Vec2::new(large.y, large.z) / PUDDLE_LARGE + (1.0 - PUDDLE_LARGE_SHARE) * Vec2::new(small.y, small.z) / PUDDLE_SMALL;
+        let level = super::puddle_level(w);
+        let mut s = (n - level - SHORE_MIDDLE) / slope.length().max(SHORE_SLOPE_LEAST);
+        let fine = 1.0 - smoothstep(0.25, 0.5, footprint.max(0.0) / GRAIN_SMALL);
+        s += GRAIN_LARGE_UNITS * (2.0 * noise_slope(xz / GRAIN_LARGE, 63).x - 1.0);
+        if fine > 0.0 {
+            s += fine * GRAIN_SMALL_UNITS * (2.0 * noise_slope(xz / GRAIN_SMALL, 64).x - 1.0);
+        }
+        s += GRAIN_SHADE_UNITS * grain.clamp(-1.0, 1.0);
+        s -= SHORE_SINK * (1.0 - level01.clamp(0.0, 1.0));
+        let half = 0.5 * SHORE_UNITS.max(SHORE_PX * footprint.max(0.0));
+        let pool = smoothstep(-half, half, s);
+        let damp = smoothstep(-half - DAMP_UNITS, -half, s);
+        let still = smoothstep(half, half + STILL_UNITS, s) * level01.clamp(0.0, 1.0);
+        Vec4::new(pool, damp.max(pool), still, s)
     }
 
-    /// `nvf_bead_smax`.
-    pub fn smax(a: f32, b: f32, k: f32) -> f32 {
-        let h = (k - (a - b).abs()).max(0.0) / k;
-        a.max(b) + h * h * k * 0.25
-    }
+    /// One cover sub-square as `nvf_rain_texel` gives it: its top, or none known.
+    pub type Texel = Option<f32>;
 
-    /// `nvf_bead_drop`.
-    pub fn drop_at(q: Vec2, cell: f32, small: f32, large: f32, seed: u32, amount: f32) -> Vec4 {
-        let g = q / cell;
-        let c = g.floor();
-        let h = hash(IVec2::new(c.x as i32, c.y as i32), seed);
-        let mut grown = 0.0;
-        if h.x < SHARE {
-            let start = mix(APPEAR_FROM, APPEAR_TO, h.x / SHARE);
-            grown = smoothstep(start, start + GROW, amount);
-        }
-        let size = mix(small, large, h.y);
-        let radius = size * grown.sqrt();
-        if radius <= 1.0e-4 {
-            return Vec4::new(0.0, 0.0, HEIGHT_NONE, 0.0);
-        }
-        let m = MARGIN * size;
-        let centre = Vec2::splat(m) + (1.0 - 2.0 * m) * Vec2::new(h.z, h.w);
-        let d = (g - c - centre) / radius;
-        Vec4::new(d.x, d.y, 1.0 - d.dot(d), radius * cell)
-    }
-
-    /// `nvf_bead_resting`.
-    pub fn resting(q: Vec2, amount: f32, footprint: f32, seed: u32) -> Bead {
-        let w = amount.clamp(0.0, 1.0);
-        if w <= 0.0 || footprint.is_nan() || footprint <= 0.0 {
-            return Bead::NONE;
-        }
-        let a = drop_at(q, CELL, SMALL, LARGE, seed, w);
-        let b = drop_at(q + Vec2::new(SHIFT_X, SHIFT_Y), CELL_FINE, FINE_SMALL, FINE_LARGE, seed + 1, w);
-        let dom = if a.z >= b.z { a } else { b };
-        if dom.w <= 0.0 {
-            return Bead::NONE;
-        }
-        let px = 2.0 * dom.w / footprint;
-        let fade = smoothstep(PX_FROM, PX_TO, px);
-        if fade <= 0.0 {
-            return Bead::NONE;
-        }
-        let top = smax(a.z, b.z, MERGE);
-        let soft = footprint / dom.w;
-        let cover = (smoothstep(-soft, soft, top) * fade).clamp(0.0, 1.0);
-        let rim = smoothstep(RIM_FROM, 1.0, (1.0 - top).clamp(0.0, 1.0).sqrt());
-        Bead { lean: Vec2::new(dom.x, dom.y) * (TILT * cover), cover, rim, sharp: smoothstep(SHARP_FROM, SHARP_TO, px), trail: 0.0, at: Vec2::new(dom.x, dom.y) }
-    }
-
-    /// `nvf_bead_travelled`.
-    pub fn travelled(seconds: f32, hops: u32, pace: u32, stick: f32) -> f32 {
-        let beat = seconds.max(0.0) * (hops * pace) as f32 / WRAP;
-        let slip = smoothstep(stick, 1.0, fract(beat));
-        (beat.floor() + slip) / hops as f32
-    }
-
-    /// A lane's draw (`nvf_bead_running`'s first hash `h`): its rank, how far it runs at `run`
-    /// (`here`), its pace and its hops.
-    pub fn lane_motion(h: Vec4, run: f32) -> (f32, f32, u32, u32) {
-        let rank = h.x / LANE_SHARE;
-        let here = smoothstep(rank * 0.9, rank * 0.9 + 0.1, run);
-        let hops = HOPS_LEAST + ((h.w * HOPS_SPAN as f32) as u32).min(HOPS_SPAN - 1);
-        let pace = PACE_LEAST + ((rank * PACE_SPAN as f32) as u32).min(PACE_SPAN - 1);
-        (rank, here, pace, hops)
-    }
-
-    /// `nvf_bead_running`.
-    pub fn running(q: Vec2, run: f32, seconds: f32, footprint: f32, seed: u32) -> Bead {
-        let r_on = run.clamp(0.0, 1.0);
-        if r_on <= 0.0 || footprint.is_nan() || footprint <= 0.0 {
-            return Bead::NONE;
-        }
-        let across = q.x / LANE;
-        let lane = across.floor();
-        let h = hash(IVec2::new(lane as i32, 0), seed);
-        if h.x >= LANE_SHARE {
-            return Bead::NONE;
-        }
-        let (_, here, pace, hops) = lane_motion(h, r_on);
-        let radius = mix(RUN_SMALL, RUN_LARGE, h.y);
-        let px = 2.0 * radius / footprint;
-        let fade = smoothstep(PX_FROM, PX_TO, px) * here;
-        if fade <= 0.0 {
-            return Bead::NONE;
-        }
-        let edge = MARGIN * radius;
-        let centre = mix(edge, LANE - edge, h.z);
-        let off = (across - lane) * LANE - centre;
-        let soft = footprint / radius;
-        let x = off / radius;
-        if x.abs() >= 1.0 + soft {
-            return Bead::NONE;
-        }
-        let g = hash(IVec2::new(lane as i32, 1), seed);
-        let spacing = mix(SPACING_LEAST, SPACING_MOST, g.x);
-        let stick = mix(STICK_LEAST, STICK_MOST, g.y);
-        let travelled = travelled(seconds, hops, pace, stick);
-        let u = fract(travelled + g.z + q.y / spacing);
-        let up_u = u * spacing;
-        let below = 2.0 * radius * RUN_LONG;
-        let along = if up_u > spacing - below { up_u - spacing } else { up_u };
-        let e = Vec2::new(x, along / (radius * RUN_LONG));
-        let top = 1.0 - e.dot(e);
-        let head = smoothstep(-soft, soft, top);
-        let t_long = mix(TRAIL_LEAST, TRAIL_MOST, g.w).min(spacing - below - TRAIL_GAP);
-        let t_width = radius * TRAIL_WIDTH;
-        let t_drawn = t_width.max(footprint);
-        let t_half = 0.5 * t_drawn;
-        let across_trail = 1.0 - smoothstep(t_half - 0.5 * footprint, t_half + 0.5 * footprint, off.abs());
-        let up_trail = if along > 0.0 { 1.0 - smoothstep(0.0, t_long, along) } else { 0.0 };
-        let trail = across_trail * up_trail * (t_width / t_drawn) * TRAIL_WET;
-        let cover = (head.max(trail) * fade).clamp(0.0, 1.0);
-        let lens = head >= trail;
-        let rim = if lens { smoothstep(RIM_FROM, 1.0, (1.0 - top).clamp(0.0, 1.0).sqrt()) } else { 0.0 };
-        Bead { lean: e * (RUN_TILT * head * fade), cover, rim, sharp: smoothstep(SHARP_FROM, SHARP_TO, px) * head, trail: if lens { 0.0 } else { 1.0 }, at: if lens { e } else { Vec2::ZERO } }
-    }
-
-    /// One texel of a test cover grid: its top and whether its class is metal.
-    pub type Texel = Option<(f32, bool)>;
-
-    /// `wet_bead_body` over a test grid `grid` (a place's world x and z to its 32-unit
-    /// sub-square's texel, as `nvf_rain_texel` reads it) and the pixel's own column's receiver
-    /// `lower` (its height and whether metal; `None` where nothing is known).
-    pub fn body(world: Vec3, n: Vec3, grid: impl Fn(Vec2) -> Texel, lower: Texel) -> f32 {
-        let up_face = n.y >= CLASS_UP;
-        if up_face {
-            match grid(Vec2::new(world.x, world.z)) {
-                Some((top, true)) if (world.y - top).abs() <= TOP_TOL => {}
-                _ => return 0.0,
-            }
-        }
-        let p = Vec2::new(world.x, world.z) - Vec2::new(n.x, n.z) * INWARD;
-        let f = p / SQUARE - (p / SQUARE).floor();
-        let toward = Vec2::new(if f.x >= 0.5 { SQUARE } else { -SQUARE }, if f.y >= 0.5 { SQUARE } else { -SQUARE });
-        let mut ground = NO_GROUND;
-        let mut metal_top = -NO_GROUND;
-        for i in 0..8 {
-            let bit = Vec2::new((i & 1) as f32, ((i >> 1) & 1) as f32);
-            let at = if i >= 4 { p + (bit * 2.0 - 1.0) * RING } else { p + bit * toward };
-            let Some((top, metal)) = grid(at) else { continue };
-            if !metal {
-                ground = ground.min(top);
-            }
-            if i < 4 && metal {
-                let dy = world.y - top;
-                let fits = if up_face { dy.abs() <= TOP_TOL } else { (-COLUMN_DEEP..=crate::rain_ground::LAYER_NEAR).contains(&dy) };
-                if fits {
-                    metal_top = metal_top.max(top);
+    /// `wet_top`: (layer, whole, up, any known), `grid` the sub-square at grid (x, -z) units.
+    pub fn top(world: Vec3, n_up: f32, grid: impl Fn(Vec2) -> Texel) -> Vec4 {
+        use crate::rain_ground::{LAYER_FAR, LAYER_NEAR};
+        let g = Vec2::new(world.x, -world.z) / COVER_FINE - 0.5;
+        let i = g.floor();
+        let f = g - i;
+        let mut sum = Vec3::ZERO;
+        let mut h = [world.y; 4];
+        for (k, hk) in h.iter_mut().enumerate() {
+            let o = Vec2::new((k & 1) as f32, (k >> 1) as f32);
+            if let Some(t) = grid((i + o + 0.5) * COVER_FINE) {
+                let b = (Vec2::ONE - f) + (f - (Vec2::ONE - f)) * o;
+                let dy = (world.y - t).abs();
+                sum += b.x * b.y * Vec3::new(1.0, 1.0 - smoothstep(LAYER_NEAR, LAYER_FAR, dy), 1.0 - smoothstep(LAYER_NEAR - LAYER_SOFT, LAYER_NEAR + LAYER_SOFT, dy));
+                if dy <= LAYER_FAR {
+                    *hk = t;
                 }
             }
         }
-        if metal_top <= -NO_GROUND {
-            return 0.0;
+        if sum.x <= 0.0 {
+            return Vec4::new(0.0, 0.0, n_up, 0.0);
         }
-        if let Some((floor, false)) = lower {
-            ground = ground.min(floor);
-        }
-        if ground < metal_top - GROUND_BELOW && world.y < ground + GROUND_CLEAR {
-            return 0.0;
-        }
-        if metal_top - ground > BODY_TALL {
-            return 0.0;
-        }
-        1.0
-    }
-
-    /// `wet_bead_surface` with `wet_bead_body`'s answer `body` handed in: the material's `known`
-    /// (1 the surface buffer, 0.5 the cover grid's class, 0 a guess) and `porosity`; the share
-    /// that holds drops and whether it stands under open sky.
-    pub fn surface(known: f32, porosity: f32, body: f32) -> (f32, f32) {
-        let mut sealed = 0.0;
-        if known > 0.25 {
-            sealed = 1.0 - smoothstep(SEALED_FROM, SEALED_TO, porosity);
-        }
-        let class_said = (known - 0.5).abs() < 0.1;
-        if sealed >= 1.0 || class_said {
-            return (sealed, if class_said { 1.0 } else { 0.0 });
-        }
-        (sealed.max(body), body)
-    }
-
-    /// `wet_beads`' wetness: the place's own film `film_here`, the weather's `film`, and whether
-    /// the surface stands under open sky (`surface`'s second); the face's exposure takes no part.
-    pub fn soaked(film_here: f32, film: f32, in_open: f32) -> f32 {
-        if in_open > 0.5 {
-            film_here.max(film)
-        } else {
-            film_here
-        }
-    }
-
-    /// `wet_beads`' rim and cap for a lens: the place `at` in its radius, its own `rim`, `sharp`,
-    /// `trail`, the face's plane axes `t1`, `t2` and the way to the eye.
-    pub fn marks(at: Vec2, rim: f32, sharp: f32, trail: f32, t1: Vec3, t2: Vec3, to_eye: Vec3) -> (f32, f32) {
-        let half_way = (Vec3::Y + to_eye).normalize();
-        let toward = Vec2::new(half_way.dot(t1), half_way.dot(t2));
-        let reach = toward.length();
-        let dir = if reach > 1.0e-3 { toward / reach.max(1.0e-3) } else { Vec2::ZERO };
-        let spot = 1.0 - smoothstep(0.5 * CAP_SIZE, CAP_SIZE, (at - dir * CAP_AT).length());
-        let lensed = 1.0 - trail;
-        (mix(RIM_MEAN, rim.clamp(0.0, 1.0), sharp) * lensed, mix(CAP_MEAN, spot, sharp) * lensed)
-    }
-
-    /// The composite's running drive for the rain falling on the face `rain_on` and the place's
-    /// film `film`.
-    pub fn drive(rain_on: f32, film: f32) -> f32 {
-        let after = AFTER * smoothstep(AFTER_FROM, 1.0, film);
-        rain_on.max(after).min(smoothstep(RUN_FILM_FROM, RUN_FILM_TO, film))
-    }
-
-    /// What `wet_bead_look` is handed of a drop (`WetBeads`): its normal `nb`, `rim`, `sharp`,
-    /// `cap`, `cover` and `trail`.
-    #[derive(Clone, Copy, Debug)]
-    pub struct Lens {
-        pub nb: Vec3,
-        pub rim: f32,
-        pub sharp: f32,
-        pub cap: f32,
-        pub cover: f32,
-        pub trail: f32,
-    }
-
-    /// `wet_luma`.
-    pub fn luma(c: Vec3) -> f32 {
-        c.max(Vec3::ZERO).dot(Vec3::new(0.2126, 0.7152, 0.0722))
-    }
-
-    /// `wet_bead_look` in linear light (the fog's blend in linear values): `out` the composite's
-    /// result, `under` the surface as darkened, `surf` its colour, `env` the film's reflection,
-    /// `sky` `wet_sky()`, the drop `l`, the way to the eye, the material's porosity.
-    #[allow(clippy::too_many_arguments)]
-    pub fn look(out: Vec3, under: Vec3, surf: Vec3, env: Vec3, sky: Vec3, l: Lens, to_eye: Vec3, porosity: f32) -> Vec3 {
-        let incident = -to_eye;
-        let way = incident - 2.0 * l.nb.dot(incident) * l.nb;
-        let sky_side = smoothstep(SKY_FROM, SKY_TO, way.y);
-        let spot = smoothstep(SPOT_FROM, 1.0, way.y) * l.sharp;
-        let env = env.max(Vec3::ZERO);
-        let mirrored = surf.max(Vec3::ZERO).lerp(env, sky_side) * (1.0 + SPOT_GAIN * spot);
-        let film = super::twin::SEALED_SHEEN + (1.0 - super::twin::SEALED_SHEEN) * porosity.clamp(0.0, 1.0);
-        let gloss = schlick(super::reflect_twin::F0_WATER, l.nb.dot(to_eye), ROUGH) * film + TRAIL_GLOSS * l.trail;
-        let share = gloss.min(SHEEN_MOST);
-        let through = under * (1.0 - BODY_DARK - TRAIL_DARK * l.trail).max(0.0);
-        let mut lens = through.lerp(mirrored, share.clamp(0.0, 1.0));
-        lens = lens.lerp(under * RIM_KEEP, l.rim.clamp(0.0, 1.0));
-        let sky = sky.max(Vec3::ZERO);
-        let tint = (sky / luma(sky).max(1.0e-4)).clamp(Vec3::ZERO, Vec3::splat(2.0));
-        let lit = (tint * (CAP_GAIN * luma(under.max(Vec3::ZERO)))).max(sky * CAP_SKY).min(env * (1.0 + SPOT_GAIN));
-        lens = lens.lerp(lit, l.cap.clamp(0.0, 1.0));
-        out.lerp(lens, l.cover.clamp(0.0, 1.0))
+        let along = ((h[1] - h[0]) + ((h[3] - h[2]) - (h[1] - h[0])) * f.y) / COVER_FINE;
+        let across = ((h[2] - h[0]) + ((h[3] - h[1]) - (h[2] - h[0])) * f.x) / COVER_FINE;
+        let up = 1.0 / (1.0 + along * along + across * across).sqrt();
+        Vec4::new(sum.y / sum.x, sum.z / sum.x, up, 1.0)
     }
 }
 
@@ -1976,15 +1672,15 @@ mod tests {
         assert_eq!(parse_view(Some("class")), Some(View::Class));
         assert_eq!(parse_view(Some("water")), Some(View::Water));
         assert_eq!(parse_view(Some("Reflect")), Some(View::Reflect));
-        assert_eq!(parse_view(Some("full,beads")), Some(View::Beads));
+        assert_eq!(parse_view(Some("full,beads")), None, "the drops' view went with the drops");
         assert_eq!(parse_view(Some("full")), None);
         assert_eq!(parse_view(None), None);
         // The shader's codes.
         let source = include_str!("rain_wet.wesl");
         assert!(source.contains("if wet.look.x < 1.5 {") && source.contains("} else if wet.look.x < 2.5 {") && source.contains("} else if wet.look.x < 3.5 {"));
-        assert!(source.contains("} else if wet.look.x < 4.5 {") && source.contains("v = vec3<f32>(beads.x, beads.y, 0.6 * beads.z);"));
+        assert!(source.contains("} else if wet.look.x < 4.5 {") && !source.contains("beads"));
         assert!(source.contains("if wet.look.x > 3.5 && puddle.x > 0.0 {"));
-        assert_eq!((View::Class.code(), View::Film.code(), View::Water.code(), View::Reflect.code(), View::Beads.code()), (1.0, 2.0, 3.0, 4.0, 5.0));
+        assert_eq!((View::Class.code(), View::Film.code(), View::Water.code(), View::Reflect.code()), (1.0, 2.0, 3.0, 4.0));
     }
 
     /// A wait or a sleep is one step of its game time at the game's time scale; ordinary frames,
@@ -2424,16 +2120,16 @@ mod tests {
             // puddles where the trace finds nothing, one traversal; no film where a pool replaces it.
             "let open = mix(SHELTER_SKY_KEEP, 1.0, clamp(exposure, 0.0, 1.0));",
             "let film_seen = sheen > 1.0e-4 && pool < 1.0;",
-            "let bead_seen = beads.cover > 0.0 && pool < 1.0;",
-            "let bead_lamp = bead_seen && beads.cover >= BEAD_LAMP_FROM;",
-            "let glints = wet_lamp_pair(world, select(n, beads.n, bead_lamp), select(rough, BEAD_ROUGH, bead_lamp), (film_seen && w_film * keep >= LAMP_FILM_FROM) || bead_lamp, np, NVF_PUDDLE_ROUGH, pool >= LAMP_POOL_FROM, to_eye);",
-            "if film_seen || bead_seen {",
+            "let glints = wet_lamp_pair(world, n, rough, film_seen && w_film * keep >= LAMP_FILM_FROM, np, NVF_PUDDLE_ROUGH, pool >= LAMP_POOL_FROM, to_eye);",
+            "if film_seen {",
             "film_env = wet_fallback(wet_reflect_way(-to_eye, n, n), rough, dist, open, surf).colour;",
             "film_env += glints.film;",
             "let glint = glints.pool * (1.0 - mirror.a);",
             "var out_w = mix(surf_w * k, wet_to_space(film_env), wet_weight_in_space(sheen));",
             "import nvforever::rain_light::{nvf_rain_light_falloff, NVF_RAIN_LIGHT_MAX};",
-            "import nvforever::rain_optics::nvf_puddle_env;",
+            "import nvforever::rain_optics::{nvf_puddle_env, nvf_puddle_aniso};",
+            // A pixel with neither film nor puddle leaves (the drops' exception is gone).
+            "if w_film < 1.0e-3 && puddle.y < 1.0e-3 && !viewing {",
         ] {
             assert!(source.contains(line), "{line}");
         }
@@ -2470,37 +2166,47 @@ mod tests {
     fn the_map_yields_off_its_surface_and_the_unknown_counts_once() {
         let source = include_str!("rain_wet.wesl").replace("\r\n", "\n");
         for line in [
-            "let dy = abs(world.y - nvf_rain_top(cover, world));",
-            "let layer = 1.0 - smoothstep(LAYER_NEAR, LAYER_FAR, dy);",
-            "return vec4<f32>(held, up * rim * layer * known, select(0.0, 1.0, dy <= LAYER_NEAR));",
-            "let whole = held.w > 0.5;",
-            "if held.z < 0.999 || !whole {",
-            "let mapped = select(held.z * exposure, held.z, whole);",
+            "let layer = top.x;",
+            "return vec4<f32>(held, up * rim * layer * known, top.y);",
+            "sum += b.x * b.y * vec3<f32>(1.0, 1.0 - smoothstep(LAYER_NEAR, LAYER_FAR, dy), 1.0 - smoothstep(LAYER_NEAR - LAYER_SOFT, LAYER_NEAR + LAYER_SOFT, dy));",
+            "let whole = clamp(held.w, 0.0, 1.0);",
+            "if held.z < 0.999 || whole < 1.0 {",
+            "let mapped = mix(held.z * exposure, held.z, whole);",
             "var water_here = mix(water, held.y, mapped);",
             "if max(water, held.y) > 0.0 && ground_flat > 0.0 {",
-            "let pooled = select(mapped * own, mapped, whole);",
+            "let pooled = mix(mapped * own, mapped, whole);",
             "water_here = mix(water, held.y, pooled);",
             "let line = nvf_rain_slanted(cover, at, wet.air.xy);",
             "return mix(UNKNOWN_OPEN, clamp(line.x, 0.0, 1.0), clamp(line.y, 0.0, 1.0));",
         ] {
             assert!(source.contains(line), "{line}");
         }
-        // The composite's lines on the CPU: the film's share and the puddles' share.
+        // The composite's lines on the CPU: the film's share and the puddles' share, by the share
+        // of the map's own surface (`wet_top` y; 1 within LAYER_NEAR - LAYER_SOFT of every top
+        // about the place, 0 past LAYER_NEAR + LAYER_SOFT): at 0 and 1 rain_ground.rs `yielded`.
         use crate::rain_ground::{yielded, LAYER_NEAR};
-        let composite = |z: f32, dy: f32, exposure: f32, own: f32| {
-            let whole = dy.abs() <= LAYER_NEAR;
-            let mapped = if whole { z } else { z * exposure };
-            let pooled = if mapped < 0.999 && !whole { mapped * own } else { mapped };
+        use shore_twin::LAYER_SOFT;
+        let whole_at = |dy: f32| 1.0 - twin::smoothstep(LAYER_NEAR - LAYER_SOFT, LAYER_NEAR + LAYER_SOFT, dy.abs());
+        let composite = |z: f32, whole: f32, exposure: f32, own: f32| {
+            let mapped = z * exposure + (z - z * exposure) * whole;
+            let pooled = if mapped < 0.999 || whole < 1.0 { mapped * own + (mapped - mapped * own) * whole } else { mapped };
             (mapped, pooled)
         };
         for (z, dy, exposure, own) in [(0.5, -32.0, 0.0, 0.0), (0.5, -32.0, 1.0, 1.0), (0.5, -32.0, 1.0, 0.0), (0.8, -8.0, 0.0, 0.0), (0.3, 40.0, 0.6, 0.5), (1.0, 0.0, 0.0, 0.0)] {
-            let (mapped, pooled) = composite(z, dy, exposure, own);
+            let (mapped, pooled) = composite(z, whole_at(dy), exposure, own);
             assert_eq!(mapped, yielded(z, dy, exposure), "{z} {dy} {exposure}");
             assert_eq!(pooled, yielded(yielded(z, dy, exposure), dy, own), "{z} {dy} {exposure} {own}");
         }
         // A covered floor 32 under a wet top (raw share a half): no film, no water from the map.
-        let (mapped, pooled) = composite(0.5, -32.0, 0.0, 0.0);
+        let (mapped, pooled) = composite(0.5, whole_at(-32.0), 0.0, 0.0);
         assert_eq!((mapped, pooled), (0.0, 0.0), "a dry floor however wet the top");
+        // Between, no step: across the band the shares move by small steps only.
+        let mut last = composite(0.7, whole_at(LAYER_NEAR - LAYER_SOFT), 0.2, 0.4);
+        for i in 1..=80 {
+            let now = composite(0.7, whole_at(LAYER_NEAR - LAYER_SOFT + i as f32 * 0.1), 0.2, 0.4);
+            assert!((now.0 - last.0).abs() < 0.03 && (now.1 - last.1).abs() < 0.03, "{i}: {last:?} {now:?}");
+            last = now;
+        }
         // Beyond the grid: the line as far as it holds, the unknown share for the rest, as the
         // CPU's exposure over a square not sampled gives it to the ground.
         for (line, hold) in [(0.0, 0.5), (0.0, 0.0), (1.0, 0.25), (0.3, 1.0)] {
@@ -2531,7 +2237,7 @@ mod tests {
             "let live = u32(clamp(wet.look.z, 0.0, f32(STEP_SLOTS)));",
             "slope += wet_step_rings(xz - s.xy, s.z, s.w);",
             "let fade = smoothstep(STEP_RESOLVE_FROM, STEP_RESOLVE_TO, 2.0 * STEP_RING_WIDTH / max(footprint, 1.0e-6));",
-            "let slope = nvf_puddle_slope(world.xz, footprint, rain, wet.air.z, wet.wind) + wet_steps_slope(world.xz, footprint);",
+            "let slope = nvf_puddle_slope_still(world.xz, footprint, aniso, rain, wet.air.z, wet.wind, still) + wet_steps_slope(world.xz, footprint);",
             "return select(slope, slope * (STEP_SLOPE_MOST / max(len, 1.0e-6)), len > STEP_SLOPE_MOST);",
             "import nvforever::rain_puddle::{wet_step_rings, STEP_RING_WIDTH};",
         ] {
@@ -2564,15 +2270,29 @@ mod tests {
         // unknown square never holds a puddle; the ground's map stands in for both where it holds
         // the place, never multiplied with them (no shading twice).
         assert!(source.contains("import nvforever::rain_cover::{nvf_rain_known, nvf_rain_open, nvf_rain_open_coarse, nvf_rain_slanted, nvf_rain_surface, nvf_rain_top};"));
-        assert!(source.contains("import nvforever::rain_puddle::{wet_noise, wet_puddle};"));
-        assert!(source.contains("import nvforever::rain_optics::{NvfPuddleView, nvf_puddle_footprint, nvf_puddle_slope, nvf_puddle_reflect, NVF_PUDDLE_REFLECT_WORTH, NVF_PUDDLE_ROUGH};"));
-        assert!(source.contains("exposure = wet_exposure(world, n, select(COVER_LIFT_BAND, 1.0, whole));"));
-        assert!(source.contains("if !whole || mapped < 0.999 {"), "off the map's own surface the receiver always counts");
+        assert!(source.contains("import nvforever::rain_puddle::{wet_noise, wet_puddle_shore};"));
+        assert!(source.contains("import nvforever::rain_optics::{NvfPuddleView, nvf_puddle_footprint, nvf_puddle_slope_still, nvf_puddle_reflect, NVF_PUDDLE_REFLECT_WORTH, NVF_PUDDLE_ROUGH};"));
+        assert!(source.contains("exposure = wet_exposure(world, n, mix(COVER_LIFT_BAND, 1.0, whole));"));
+        assert!(source.contains("if whole < 1.0 || mapped < 0.999 {"), "off the map's own surface the receiver always counts");
         assert!(source.contains("let film_here = mix(film * exposure, held.x, mapped);"));
         assert!(source.contains("let w_film = clamp(wet_spots(film_here, world.xz, dist) * wet_face(n), 0.0, 1.0);"));
         assert!(source.contains("let own = wet_receiver(world);"));
         assert!(source.contains("receiver = mix(own, 1.0, pooled);"));
-        assert!(source.contains("puddle = wet_puddle(world.xz, water_here) * ground_flat * receiver;"));
+        // The shore (rain_puddle.wesl `wet_puddle_shore`, `shore_twin::shore`) at the world's
+        // (x, z), the flatness from the cover grid's tops (`wet_top`), the face still turned up.
+        for line in [
+            "let shore = wet_puddle_shore(world.xz, water_here, footprint, level01, shade);",
+            "puddle = vec4<f32>(shore.xy * (ground_flat * receiver), shore.z * receiver, shore.w);",
+            "let level01 = smoothstep(FLAT_FROM, FLAT_TO, top.z);",
+            "let ground_flat = smoothstep(PUDDLE_STEEP, FLAT_FROM, top.z) * smoothstep(FACE_UP_FROM, FACE_UP_TO, n.y) * near;",
+            "let shade = clamp(1.0 - wet_luma(shown.rgb) / max(SHADE_MIDDLE * wet_luma(wet.fog_colour.rgb), 1.0e-4), -1.0, 1.0);",
+            "if wet.ground.z > 0.5 || (near > 0.0 && n.y > FACE_UP_FROM) {",
+            "let held = wet_ground(world, n, top);",
+        ] {
+            assert!(source.contains(line), "{line}");
+        }
+        assert_eq!(source.matches("wet_puddle_shore(").count(), 1, "one call");
+        assert_eq!(source.matches("wet_top(").count(), 2, "defined once, called once");
         assert!(source.contains("return known * open * (1.0 - below);"));
         // The material: darkening by porosity, the film apart from it.
         assert!(source.contains("let k = wet_factor_in_space(1.0 - DARKEN * soak * kind.porosity * dark_keep);"));
@@ -2580,11 +2300,12 @@ mod tests {
         // One call site each for the water's pattern and its reflection (nvforever::rain_optics);
         // the rain at the place (never under a roof), the footprint by the face's cosine; the
         // trace only where it is worth it; the flash once, in the sky's colour.
-        assert_eq!(source.matches("nvf_puddle_slope(").count(), 1);
+        assert_eq!(source.matches("nvf_puddle_slope_still(").count(), 1);
         assert_eq!(source.matches("nvf_puddle_reflect(").count(), 1);
-        assert_eq!(source.matches("wet_water_slope(world, dist, cos_v, rain)").count(), 1);
-        assert_eq!(source.matches("wet_water_normal(world, dist, cos_v, wet_rain_here(world, exposure, mapped))").count(), 2);
-        assert!(source.contains("nvf_puddle_slope(world.xz, footprint, rain, wet.air.z, wet.wind)"));
+        assert_eq!(source.matches("wet_water_slope(world, dist, cos_v, rain, still)").count(), 1);
+        assert_eq!(source.matches("wet_water_normal(world, dist, cos_v, wet_rain_here(world, exposure, mapped), puddle.z)").count(), 2);
+        assert!(source.contains("nvf_puddle_slope_still(world.xz, footprint, aniso, rain, wet.air.z, wet.wind, still)"));
+        assert!(source.contains("let aniso = nvf_puddle_aniso(world - wet.origin.xyz, cos_v, wet.view_y.w, wet.viewport.w);"));
         assert!(source.contains("nvf_puddle_footprint(dist, cos_v, wet.view_y.w, wet.viewport.w)"));
         assert_eq!(source.matches("wet_water_reflection(c.xyz, np, n, pool * reflect_share, dist, open, surf)").count(), 1);
         assert_eq!(source.matches("if worth < NVF_PUDDLE_REFLECT_WORTH {").count(), 1);
@@ -2655,6 +2376,197 @@ mod tests {
         const { assert!(PUDDLE_FAR < crate::rain_cover::SQUARE * crate::rain_cover::SIDE as f32 / 2.0, "puddles inside the cover grid") };
     }
 
+    /// The shoreline's and the smooth top's constants and lines are the twins'.
+    #[test]
+    fn the_shore_is_the_twins() {
+        use shore_twin::*;
+        let puddle = include_str!("rain_puddle.wesl").replace("\r\n", "\n");
+        let source = include_str!("rain_wet.wesl").replace("\r\n", "\n");
+        for (name, value) in [
+            ("PUDDLE_LARGE", PUDDLE_LARGE),
+            ("PUDDLE_SMALL", PUDDLE_SMALL),
+            ("PUDDLE_LARGE_SHARE", PUDDLE_LARGE_SHARE),
+            ("PUDDLE_SHORE_MIDDLE", SHORE_MIDDLE),
+            ("PUDDLE_SHORE_SLOPE_LEAST", SHORE_SLOPE_LEAST),
+            ("PUDDLE_SHORE_UNITS", SHORE_UNITS),
+            ("PUDDLE_SHORE_PX", SHORE_PX),
+            ("PUDDLE_GRAIN_LARGE", GRAIN_LARGE),
+            ("PUDDLE_GRAIN_SMALL", GRAIN_SMALL),
+            ("PUDDLE_GRAIN_LARGE_UNITS", GRAIN_LARGE_UNITS),
+            ("PUDDLE_GRAIN_SMALL_UNITS", GRAIN_SMALL_UNITS),
+            ("PUDDLE_GRAIN_SHADE_UNITS", GRAIN_SHADE_UNITS),
+            ("PUDDLE_SHORE_SINK", SHORE_SINK),
+            ("PUDDLE_DAMP_UNITS", DAMP_UNITS),
+            ("PUDDLE_STILL_UNITS", STILL_UNITS),
+            ("PUDDLE_SHORE_FAR", SHORE_FAR),
+        ] {
+            assert!(puddle.contains(&format!("const {name}: f32 = {value:?};")), "{name}");
+        }
+        for (name, value) in [("COVER_FINE", COVER_FINE), ("LAYER_SOFT", LAYER_SOFT), ("PUDDLE_STEEP", PUDDLE_STEEP), ("FACE_UP_FROM", FACE_UP_FROM), ("FACE_UP_TO", FACE_UP_TO), ("SHADE_MIDDLE", SHADE_MIDDLE)] {
+            assert!(source.contains(&format!("const {name}: f32 = {value:?};")), "{name}");
+        }
+        assert_eq!(COVER_FINE, crate::rain_cover::FINE, "the cover grid's sub-square");
+        const { assert!(LAYER_SOFT < crate::rain_ground::LAYER_NEAR && PUDDLE_STEEP < 0.95 && FACE_UP_TO < PUDDLE_STEEP) };
+        for line in [
+            "var s = (n - level - PUDDLE_SHORE_MIDDLE) / max(length(slope), PUDDLE_SHORE_SLOPE_LEAST);",
+            "let fine = 1.0 - smoothstep(0.25, 0.5, max(footprint, 0.0) / PUDDLE_GRAIN_SMALL);",
+            "s -= PUDDLE_SHORE_SINK * (1.0 - clamp(level01, 0.0, 1.0));",
+            "let rim = 0.5 * max(PUDDLE_SHORE_UNITS, PUDDLE_SHORE_PX * max(footprint, 0.0));",
+            "let still = smoothstep(rim, rim + PUDDLE_STILL_UNITS, s) * clamp(level01, 0.0, 1.0);",
+            "return vec3<f32>(value, du.x * (b - a + k * u.y), du.y * (d - a + k * u.x));",
+        ] {
+            assert!(puddle.contains(line), "{line}");
+        }
+        for line in [
+            "let g = vec2<f32>(world.x, -world.z) / COVER_FINE - 0.5;",
+            "let t = nvf_rain_texel(cover, (i + o + 0.5) * COVER_FINE);",
+            "let along = mix(h.y - h.x, h.w - h.z, f.y) / COVER_FINE;",
+            "let across = mix(h.z - h.x, h.w - h.y, f.x) / COVER_FINE;",
+        ] {
+            assert!(source.contains(line), "{line}");
+        }
+        // The noise's value is `wet_noise`'s, its slope the value's own (a small step).
+        for i in 0..400 {
+            let p = Vec2::new(i as f32 * 0.137 - 20.0, (i * 13 % 97) as f32 * 0.21 - 9.0);
+            let v = noise_slope(p, 61);
+            let e = 1.0e-3;
+            let dx = (noise_slope(p + Vec2::X * e, 61).x - noise_slope(p - Vec2::X * e, 61).x) / (2.0 * e);
+            let dy = (noise_slope(p + Vec2::Y * e, 61).x - noise_slope(p - Vec2::Y * e, 61).x) / (2.0 * e);
+            assert!((0.0..=1.0).contains(&v.x) && (v.y - dx).abs() < 0.02 && (v.z - dy).abs() < 0.02, "{p}: {v} {dx} {dy}");
+        }
+    }
+
+    /// The places a shore crosses along a line, and the width (units) over which the water rises
+    /// from a tenth to nine tenths there.
+    fn shore_widths(w: f32, footprint: f32) -> Vec<f32> {
+        let mut widths = Vec::new();
+        for row in 0..40 {
+            let z = row as f32 * 313.0 - 6000.0;
+            let mut from: Option<f32> = None;
+            let mut last = shore_twin::shore(Vec2::new(-4000.0, z), w, footprint, 1.0, 0.0).x;
+            for i in 1..16000 {
+                let x = -4000.0 + i as f32 * 0.5;
+                let now = shore_twin::shore(Vec2::new(x, z), w, footprint, 1.0, 0.0).x;
+                if last < 0.1 && now >= 0.1 {
+                    from = Some(x);
+                }
+                if now >= 0.9 && last < 0.9 {
+                    widths.extend(from.take().map(|f| x - f));
+                }
+                if now < 0.1 {
+                    from = None;
+                }
+                last = now;
+            }
+        }
+        widths
+    }
+
+    /// The second play test's hard edges: the water rises over several units, never a step, and
+    /// never under 2.5 pixels far off; at no water none at all.
+    #[test]
+    fn the_shore_is_soft() {
+        let near = shore_widths(0.7, 0.3);
+        assert!(near.len() > 20, "{} shores crossed", near.len());
+        let mean = near.iter().sum::<f32>() / near.len() as f32;
+        // A tenth to nine tenths of a smoothstep over 16 units is about 9; the grain and the
+        // noise's curvature widen and narrow it [design bounds].
+        assert!(near.iter().all(|w| *w >= 3.0), "{near:?}");
+        assert!((7.0..30.0).contains(&mean), "{mean}");
+        // Far off (a pixel 12 units across) the shore spans at least 2.5 pixels.
+        let far = shore_widths(0.7, 12.0);
+        let far_mean = far.iter().sum::<f32>() / far.len().max(1) as f32;
+        assert!(far_mean > mean && far_mean >= 0.5 * 2.5 * 12.0, "{far_mean} against {mean}");
+        // Before: the old shore (0.03 of noise) was some 7 to 20 units at these gradients but a
+        // pixel's step far off; dry is dry.
+        for i in 0..2000 {
+            let p = Vec2::new(i as f32 * 3.7, i as f32 * -1.3);
+            assert_eq!(shore_twin::shore(p, 0.0, 0.3, 1.0, 0.0).x, 0.0);
+            let s = shore_twin::shore(p, 0.6, 0.3, 1.0, 0.0);
+            assert!((0.0..=1.0).contains(&s.x) && s.y >= s.x && (0.0..=1.0).contains(&s.z) && s.z <= s.x, "{p}: {s}");
+        }
+    }
+
+    /// The shore is broken: the grain moves it by world noise, so the line it follows is not the
+    /// smooth contour of the puddles' noise; the surface's shade moves it too, and ground short of
+    /// level draws it in.
+    #[test]
+    fn the_shore_is_broken_by_grain() {
+        let mut moved = 0;
+        let mut total = 0;
+        for i in 0..4000 {
+            let p = Vec2::new(i as f32 * 1.9 - 3000.0, (i * 37 % 4001) as f32 * 1.3 - 2000.0);
+            let s = shore_twin::shore(p, 0.7, 0.3, 1.0, 0.0);
+            let large = shore_twin::noise_slope(p / shore_twin::PUDDLE_LARGE, 61);
+            let small = shore_twin::noise_slope(p / shore_twin::PUDDLE_SMALL, 62);
+            let n = 0.7 * large.x + 0.3 * small.x;
+            let slope = 0.7 * Vec2::new(large.y, large.z) / 700.0 + 0.3 * Vec2::new(small.y, small.z) / 170.0;
+            let bare = (n - puddle_level(0.7) - shore_twin::SHORE_MIDDLE) / slope.length().max(shore_twin::SHORE_SLOPE_LEAST);
+            if bare.abs() < 30.0 {
+                total += 1;
+                if (s.w - bare).abs() > 2.0 {
+                    moved += 1;
+                }
+            }
+        }
+        assert!(total > 50 && moved * 2 > total, "{moved} of {total} moved by the grain");
+        let p = Vec2::new(812.0, -333.0);
+        let dark = shore_twin::shore(p, 0.7, 0.3, 1.0, 1.0).w;
+        let light = shore_twin::shore(p, 0.7, 0.3, 1.0, -1.0).w;
+        assert!((dark - light - 2.0 * shore_twin::GRAIN_SHADE_UNITS).abs() < 1e-3, "darker reaches further");
+        let sloped = shore_twin::shore(p, 0.7, 0.3, 0.0, 0.0).w;
+        let level = shore_twin::shore(p, 0.7, 0.3, 1.0, 0.0).w;
+        assert!((level - sloped - shore_twin::SHORE_SINK).abs() < 1e-3);
+    }
+
+    /// The wind's ripples stand only in deep, level water: none on the shore's thin edge, none
+    /// short of level, whole some way in.
+    #[test]
+    fn ripples_stand_only_in_deep_water() {
+        let mut deep = 0;
+        for i in 0..6000 {
+            let p = Vec2::new(i as f32 * 2.3 - 7000.0, (i * 53 % 6007) as f32 * 1.7 - 5000.0);
+            let s = shore_twin::shore(p, 0.8, 0.3, 1.0, 0.0);
+            if s.x < 0.999 {
+                assert_eq!(s.z, 0.0, "{p}: ripples on a thin edge {s}");
+            }
+            deep += usize::from(s.z >= 1.0);
+            assert_eq!(shore_twin::shore(p, 0.8, 0.3, 0.0, 0.0).z, 0.0, "none short of level");
+        }
+        assert!(deep > 0, "whole in deep water");
+    }
+
+    /// The smooth top: whole on the map's own surface, none off its layer, a step of the cover's top
+    /// fades across a sub-square instead of cutting along its edge, and the ground's flatness is
+    /// the tops' slope, not a triangle's.
+    #[test]
+    fn the_top_fades_over_a_sub_square() {
+        use shore_twin::{top, COVER_FINE};
+        // Level ground at 0 everywhere: whole, level.
+        let flat = top(Vec3::new(100.0, 0.0, -77.0), 0.3, |_| Some(0.0));
+        assert_eq!(flat, Vec4::new(1.0, 1.0, 1.0, 1.0));
+        // Nothing known: none, the depth normal's up kept.
+        assert_eq!(top(Vec3::new(100.0, 0.0, -77.0), 0.3, |_| None), Vec4::new(0.0, 0.0, 0.3, 0.0));
+        // A slope of 1 in 8 (x up): the up component is 8 over the square root of 65 wherever
+        // the place lies, the place's own height following the tops.
+        let ramp = |g: Vec2| Some(g.x / 8.0);
+        for x in [3.0, 17.0, 40.0, 64.5] {
+            let t = top(Vec3::new(x, x / 8.0, -10.0), 0.9, ramp);
+            assert!((t.z - 8.0 / 65f32.sqrt()).abs() < 1e-4 && t.y == 1.0, "{x}: {t}");
+        }
+        // A 24-unit step of the top at grid x 0 (a kerb): the map's own surface fades across
+        // the sub-square either side, by small steps.
+        let kerb = |g: Vec2| -> Option<f32> { Some(if g.x < 0.0 { 0.0 } else { 24.0 }) };
+        let mut last = top(Vec3::new(-COVER_FINE * 1.5, 0.0, 5.0), 1.0, kerb).y;
+        assert_eq!(last, 1.0);
+        for i in 1..=192 {
+            let x = -COVER_FINE * 1.5 + i as f32 * 0.5;
+            let now = top(Vec3::new(x, 0.0, 5.0), 1.0, kerb).y;
+            assert!((now - last).abs() <= 0.05, "{x}: {last} to {now}");
+            last = now;
+        }
+        assert_eq!(last, 0.0, "past the kerb the lower ground is off the map's surface");
+    }
     /// The value of `const NAME: f32 = v;` in a shader's source.
     fn shader_f32(source: &str, name: &str) -> f32 {
         let head = format!("const {name}: f32 = ");
@@ -2710,7 +2622,7 @@ mod tests {
         assert!(nif.contains("actor_owns = nvf_actor_kind(actor_tag) != 0u && actor_lit_shape && actor_solid;"));
         assert!(nif.contains("@if(SOFT_EDGES) actor_owns = actor_owns && edge >= NVF_WET_SOLID;"));
         assert!(nif.contains("@if(NVF_ACTOR_WET && !PREPASS_PIPELINE && !BLEND_MULTIPLY) if actor_owns && out.color.a > -0.5 { out.color.a = NVF_WET_ACTOR_MARK; }"));
-        assert!(nif.contains("@if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && SOFT_EDGES) if globals.nvf_weather.x > 0.5 && edge >= NVF_WET_SOLID {"));
+        assert!(nif.contains("@if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && SOFT_EDGES && !FIRST_PERSON_DEPTH) if globals.nvf_weather.x > 0.5 && edge >= NVF_WET_SOLID {"));
         let off = crate::veg_wet::VegWet::default();
         assert!(off.texels()[crate::veg_wet::CELLS][0] < 0.5, "the map starts off: no mark");
         // The reader: the copy's alpha before any cover path, a whole owner discarded, the
@@ -2725,7 +2637,7 @@ mod tests {
         ] {
             assert!(wet.contains(line), "{line}");
         }
-        assert!(wet.find("let owned = wet_owned(shown.a);").unwrap() < wet.find("let held = wet_ground(world, n);").unwrap(), "no path walked for an owner");
+        assert!(wet.find("let owned = wet_owned(shown.a);").unwrap() < wet.find("let held = wet_ground(world, n, top);").unwrap(), "no path walked for an owner");
         assert_eq!(wet.matches("textureLoad(scene, pixel, 0)").count(), 1, "the copy read once");
         // The arithmetic: every other surface none, an owner whole in either target.
         assert_eq!(twin::owned_share(1.0), 0.0);
@@ -2900,7 +2812,6 @@ mod tests {
             ("nvforever/rain_optics", include_str!("rain_optics.wesl").to_string()),
             ("nvforever/wind_field", include_str!("wind_field.wesl").to_string()),
             ("nvforever/rain_light", include_str!("rain_light.wesl").to_string()),
-            ("nvforever/rain_beads", include_str!("rain_beads.wesl").to_string()),
             ("nvf_assets/surface_buffer", include_str!("../../nvf-assets/src/surface_buffer.wesl").to_string()),
             ("nvf_assets/first_person_depth", include_str!("../../nvf-assets/src/first_person_depth.wesl").to_string()),
         ] {
@@ -2917,689 +2828,5 @@ mod tests {
             let bound: std::collections::BTreeSet<_> = module.global_variables.iter().filter_map(|(_, v)| v.binding.as_ref().map(|b| (b.group, b.binding))).collect();
             assert_eq!(bound, (0..11).map(|b| (0, b)).collect(), "multi={multi}");
         }
-    }
-
-    /// A few thousand places on a face, as the twins of rain_beads.wesl see them.
-    fn bead_places() -> impl Iterator<Item = Vec2> {
-        (0..3000).map(|i| Vec2::new(i as f32 * 0.173 - 260.0, (i * 7 % 997) as f32 * 0.311 + 900.0))
-    }
-
-    /// The drops and beads are a function of the place (and the clock), within 0..1, and nothing
-    /// at all when dry or not running.
-    #[test]
-    fn beads_are_bounded_deterministic_and_none_when_dry() {
-        use bead_twin::*;
-        let mut resting_seen = 0;
-        let mut running_seen = 0;
-        for (i, q) in bead_places().enumerate() {
-            let seconds = (i as f32 * 0.37) % WRAP;
-            for amount in [0.0, 0.3, 0.7, 1.0] {
-                for footprint in [0.02, 0.1, 0.4] {
-                    let a = resting(q, amount, footprint, 16);
-                    assert_eq!(a, resting(q, amount, footprint, 16));
-                    let r = running(q, amount, seconds, footprint, 34);
-                    assert_eq!(r, running(q, amount, seconds, footprint, 34));
-                    for b in [a, r] {
-                        assert!((0.0..=1.0).contains(&b.cover) && (0.0..=1.0).contains(&b.rim) && (0.0..=1.0).contains(&b.sharp), "{q} {amount}: {b:?}");
-                        assert!(b.lean.is_finite() && b.lean.length() <= TILT * 1.8, "{q} {amount}: {b:?}");
-                        assert!(b.trail == 0.0 || (b.trail == 1.0 && b.rim == 0.0 && b.at == Vec2::ZERO), "a trail has no rim: {b:?}");
-                        assert!(b.at.is_finite() && (b.cover < 1.0e-3 || b.at.length() <= 1.5), "within the drop but for its soft edge: {b:?}");
-                    }
-                    assert_eq!(a.trail, 0.0, "resting drops leave no trail");
-                    if amount == 0.0 {
-                        assert_eq!((a, r), (Bead::NONE, Bead::NONE), "dry: nothing");
-                    }
-                    resting_seen += usize::from(a.cover > 0.5);
-                    running_seen += usize::from(r.cover > 0.5);
-                }
-            }
-        }
-        assert!(resting_seen > 0 && running_seen > 0, "{resting_seen} {running_seen}");
-        assert_eq!(resting(Vec2::ZERO, 1.0, f32::NAN, 16), Bead::NONE);
-        assert_eq!(running(Vec2::ZERO, 1.0, 3.0, f32::NAN, 34), Bead::NONE);
-    }
-
-    /// Drops come as the film grows and grow with it: the share of a face they cover never falls
-    /// as the film rises, none when dry, about 25 to 35 % (not a sheet) when soaked.
-    #[test]
-    fn drops_come_and_grow_with_the_film() {
-        use bead_twin::*;
-        // 100 x 100 units (about 230 coarse cells) at a quarter unit.
-        let share = |amount: f32| {
-            let mut sum = 0.0;
-            for i in 0..400 {
-                for j in 0..400 {
-                    sum += resting(Vec2::new(i as f32 * 0.25 + 3.0, j as f32 * 0.25 - 7.0), amount, 0.02, 16).cover;
-                }
-            }
-            sum / 160_000.0
-        };
-        let mut last = 0.0;
-        for step in 0..=10 {
-            let now = share(step as f32 / 10.0);
-            assert!(now >= last - 1.0e-3, "{step}: {now} after {last}");
-            last = now;
-        }
-        assert_eq!(share(0.0), 0.0);
-        assert!((0.25..0.38).contains(&last), "soaked: {last}");
-        assert!(share(0.3) < 0.5 * last, "few drops on a thin film");
-        // Stylised sizes: 2 to 5 units across (3 to 7 cm), the fine layer's 2 to 3.
-        const { assert!(2.0 * CELL * SMALL >= 2.0 && 2.0 * CELL * LARGE <= 5.0) };
-        const { assert!(2.0 * CELL_FINE * FINE_SMALL >= 1.95 && 2.0 * CELL_FINE * FINE_LARGE <= 3.0) };
-        // A drop of the largest size fits in its cell with its margin.
-        const { assert!(2.0 * MARGIN * LARGE < 1.0 && 2.0 * MARGIN * FINE_LARGE < 1.0) };
-    }
-
-    /// A drop belongs to the world: at its middle it is there whatever the camera's distance (any
-    /// footprint that resolves it), and well inside it its lens is the same; the frame takes no
-    /// camera at all.
-    #[test]
-    fn drops_are_anchored_in_the_world() {
-        use bead_twin::*;
-        let mut found = 0;
-        for cx in -40..40 {
-            for cy in -40..40 {
-                let h = hash(IVec2::new(cx, cy), 16);
-                if h.x >= SHARE {
-                    continue;
-                }
-                let size = SMALL + (LARGE - SMALL) * h.y;
-                let m = MARGIN * size;
-                let centre = (Vec2::new(cx as f32, cy as f32) + Vec2::splat(m) + (1.0 - 2.0 * m) * Vec2::new(h.z, h.w)) * CELL;
-                let near = resting(centre, 1.0, 0.02, 16);
-                let far = resting(centre, 1.0, 0.3, 16);
-                assert!(near.cover > 0.99 && far.cover > 0.99, "{cx} {cy}: {near:?} {far:?}");
-                let inside = centre + Vec2::new(0.3, -0.2) * size * CELL;
-                assert_eq!(resting(inside, 1.0, 0.02, 16).lean, resting(inside, 1.0, 0.03, 16).lean, "the lens the same for two cameras");
-                found += 1;
-            }
-        }
-        assert!(found > 1000, "{found}");
-        let world = Vec3::new(1234.5, 80.0, -987.25);
-        let n = Vec3::new(0.6, 0.3, 0.74).normalize();
-        let (a, b) = (frame(world, n), frame(world, n));
-        assert_eq!((a.q, a.t1, a.t2, a.seed, a.side), (b.q, b.t1, b.t2, b.seed, b.side));
-    }
-
-    /// The beads run down, never up: a lane's progress never goes back, a bead stands where the
-    /// progress puts it and is lower a while later, its trail lies above it and nothing below; the
-    /// clock's wrap is a whole number of spacings, so nothing jumps.
-    #[test]
-    fn beads_run_down_and_the_wrap_shows_nothing() {
-        use bead_twin::*;
-        for hops in HOPS_LEAST..HOPS_LEAST + HOPS_SPAN {
-            for pace in [PACE_LEAST, PACE_LEAST + PACE_SPAN - 1] {
-                for stick in [STICK_LEAST, STICK_MOST] {
-                    let mut last = travelled(0.0, hops, pace, stick);
-                    assert_eq!(last, 0.0);
-                    for s in 1..=10_240 {
-                        let now = travelled(s as f32 * 0.1, hops, pace, stick);
-                        assert!(now >= last - 1.0e-4, "{hops} {pace} {stick} at {s}: {now} < {last}");
-                        last = now;
-                    }
-                    assert!((travelled(WRAP, hops, pace, stick) - pace as f32).abs() < 1.0e-3, "a whole number of spacings a wrap");
-                    // One hop's time on, one hop's way down.
-                    let hop = WRAP / (hops * pace) as f32;
-                    assert!((travelled(5.0 * hop, hops, pace, stick) - 5.0 / hops as f32).abs() < 1.0e-3);
-                }
-            }
-        }
-        // A lane that holds beads, at full run.
-        let seed = 34;
-        let lane = (0..400).find(|&l| hash(IVec2::new(l, 0), seed).x < LANE_SHARE).expect("a lane");
-        let h = hash(IVec2::new(lane, 0), seed);
-        let g = hash(IVec2::new(lane, 1), seed);
-        let (_, here, pace, hops) = lane_motion(h, 1.0);
-        assert_eq!(here, 1.0);
-        let radius = RUN_SMALL + (RUN_LARGE - RUN_SMALL) * h.y;
-        let edge = MARGIN * radius;
-        let x = lane as f32 * LANE + edge + (LANE - 2.0 * edge) * h.z;
-        let spacing = SPACING_LEAST + (SPACING_MOST - SPACING_LEAST) * g.x;
-        let stick = STICK_LEAST + (STICK_MOST - STICK_LEAST) * g.y;
-        let head_y = |t: f32| spacing * (20.0 - travelled(t, hops, pace, stick) - g.z);
-        for t0 in [3.0, 100.0, 517.5] {
-            let t1 = t0 + 2.0 * WRAP / (hops * pace) as f32;
-            let (y0, y1) = (head_y(t0), head_y(t1));
-            assert!(y1 < y0, "lower later: {y0} then {y1}");
-            for (t, y) in [(t0, y0), (t1, y1)] {
-                let at = running(Vec2::new(x, y), 1.0, t, 0.02, seed);
-                assert!(at.cover > 0.99 && at.rim < 0.01 && at.trail == 0.0, "the bead's middle at {t}: {at:?}");
-                let above = running(Vec2::new(x, y + 5.0), 1.0, t, 0.02, seed);
-                assert!(above.cover > 0.05 && above.cover <= TRAIL_WET && above.rim == 0.0 && above.trail == 1.0, "a trail above: {above:?}");
-                let far_up = running(Vec2::new(x, y + 14.0), 1.0, t, 0.02, seed);
-                assert!(far_up.cover > 0.0, "the trail reaches at least TRAIL_LEAST up: {far_up:?}");
-                for down in [1.2 * radius * RUN_LONG, 2.0 * radius * RUN_LONG + 0.5] {
-                    let below = running(Vec2::new(x, y - down), 1.0, t, 0.02, seed);
-                    assert_eq!(below.cover, 0.0, "nothing below at {down}");
-                }
-            }
-        }
-    }
-
-    /// In a storm a car door's worth of steep face (72 units wide and tall) shows ten beads or
-    /// more at once, on average over places and times.
-    #[test]
-    fn a_door_shows_ten_beads_in_a_storm() {
-        use bead_twin::*;
-        // Lanes 8 to 14 units apart.
-        const { assert!(LANE >= 8.0) };
-        const { assert!(LANE <= 14.0) };
-        const { assert!(2.0 * RUN_SMALL >= 2.0 && 2.0 * RUN_LARGE <= 3.5) };
-        let seed = 34;
-        let mut heads = 0usize;
-        let mut doors = 0usize;
-        for first in (-400..400).step_by(8) {
-            for t in [0.0, 211.0, 640.5] {
-                for lane in first..first + 8 {
-                    let h = hash(IVec2::new(lane, 0), seed);
-                    if h.x >= LANE_SHARE {
-                        continue;
-                    }
-                    let g = hash(IVec2::new(lane, 1), seed);
-                    let (_, here, pace, hops) = lane_motion(h, 1.0);
-                    assert_eq!(here, 1.0);
-                    let spacing = SPACING_LEAST + (SPACING_MOST - SPACING_LEAST) * g.x;
-                    let stick = STICK_LEAST + (STICK_MOST - STICK_LEAST) * g.y;
-                    // Heads stand at spacing x (k - travelled - g.z); count those within the door.
-                    let shift = travelled(t, hops, pace, stick) + g.z;
-                    let from = shift.floor() as i32;
-                    heads += (from..from + 4).filter(|&k| (0.0..72.0).contains(&(spacing * (k as f32 - shift)))).count();
-                }
-                doors += 1;
-            }
-        }
-        let mean = heads as f32 / doors as f32;
-        assert!(mean >= 10.0, "{mean} beads a door");
-    }
-
-    /// As the rain eases the lanes thin out, the fastest first, so the beads slow; after the rain
-    /// they run on a little while the film is thick and stop within about a minute of drying.
-    #[test]
-    fn beads_thin_out_and_slow_as_the_rain_eases() {
-        use bead_twin::*;
-        let lanes: Vec<Vec4> = (0..4000).map(|l| hash(IVec2::new(l, 0), 34)).filter(|h| h.x < LANE_SHARE).collect();
-        let mut last = (usize::MAX, f32::INFINITY);
-        for run in [1.0, 0.8, 0.6, 0.4, 0.2, 0.05] {
-            let active: Vec<u32> = lanes.iter().map(|h| lane_motion(*h, run)).filter(|m| m.1 >= 0.5).map(|m| m.2).collect();
-            let mean = active.iter().sum::<u32>() as f32 / active.len().max(1) as f32;
-            assert!(active.len() <= last.0 && mean <= last.1 + 1.0e-3, "{run}: {} lanes at {mean}", active.len());
-            last = (active.len(), mean);
-        }
-        assert!(lanes.iter().all(|h| lane_motion(*h, 0.0).1 == 0.0), "none at rest");
-        // After the rain: the film dries (RainWetness's law) and the drive falls to none.
-        assert_eq!(drive(1.0, 1.0), 1.0);
-        assert_eq!(drive(0.0, 1.0), AFTER);
-        assert_eq!(drive(1.0, 0.1), 0.0, "no beads before the film has built");
-        let film_after = |secs: f32| RainWetness { film: 1.0, water: 0.0 }.step(0.0, 0.0, secs).film;
-        assert!(drive(0.0, film_after(30.0)) > 0.0, "still running half a minute on");
-        assert_eq!(drive(0.0, film_after(60.0)), 0.0, "stopped a minute on");
-        let mut prev = f32::INFINITY;
-        for s in 0..=60 {
-            let d = drive(0.0, film_after(s as f32));
-            assert!(d <= prev, "{s}");
-            prev = d;
-        }
-    }
-
-    /// Nothing narrower than a pixel and a fifth: past the footprint the largest drop or bead
-    /// spans that, the patterns are empty, and the composite skips them.
-    #[test]
-    fn below_a_pixel_nothing_is_drawn() {
-        use bead_twin::*;
-        const { assert!(2.0 * (if CELL * LARGE > RUN_LARGE { CELL * LARGE } else { RUN_LARGE }) / PX_FROM <= FOOTPRINT_MOST) };
-        const { assert!(CELL_FINE < CELL && CELL_FINE * FINE_LARGE < CELL * LARGE, "the fine layer's drops are smaller") };
-        for (i, q) in bead_places().enumerate() {
-            assert_eq!(resting(q, 1.0, FOOTPRINT_MOST, 16).cover, 0.0, "{q}");
-            assert_eq!(running(q, 1.0, i as f32, FOOTPRINT_MOST, 34).cover, 0.0, "{q}");
-        }
-        // Rim and cap drawn as such from 3 pixels across, their means below; never on a lens
-        // that is not drawn.
-        const { assert!(SHARP_FROM >= PX_FROM && SHARP_TO <= 3.0) };
-        // A trail of 15 to 40 units; even the least spacing leaves room for the least trail and
-        // the gap, so one bead's trail never reaches the next.
-        const { assert!(TRAIL_LEAST >= 15.0 && TRAIL_MOST <= 40.0 && TRAIL_LEAST < TRAIL_MOST) };
-        const { assert!(TRAIL_LEAST + TRAIL_GAP + 2.0 * RUN_LARGE * RUN_LONG <= SPACING_LEAST) };
-    }
-
-    /// A steep face's lanes run within half a sector of its fall line: the across axis is level
-    /// and square (within that) to the projection of world down onto the face; the up axis is the
-    /// world's; the sector's seam at the back is one sector, not two.
-    #[test]
-    fn the_side_frame_follows_the_fall_line() {
-        use bead_twin::*;
-        let world = Vec3::new(-5321.0, 210.0, 777.0);
-        let half = (std::f32::consts::PI / SECTORS).sin();
-        for deg in (0..360).step_by(7) {
-            let a = (deg as f32).to_radians();
-            for up in [-0.15_f32, 0.0, 0.3, 0.6, 0.74] {
-                let s = (1.0 - up * up).sqrt();
-                let n = Vec3::new(a.cos() * s, up, a.sin() * s);
-                let f = frame(world, n);
-                assert_eq!((f.side, f.t2), (1.0, Vec3::Y));
-                assert!(f.t1.y == 0.0 && (f.t1.length() - 1.0).abs() < 1.0e-5);
-                assert!(f.seed >= 32 && f.seed < 32 + 4 * SECTORS as u32);
-                assert_eq!(f.q.y, world.y);
-                let fall = Vec3::new(n.x * n.y, n.y * n.y - 1.0, n.z * n.y);
-                assert!(f.t1.dot(fall).abs() <= half * fall.length() + 1.0e-4, "{deg} {up}");
-                assert!(f.t1.dot(n).abs() <= half + 1.0e-4, "across lies in the face within a sector");
-            }
-        }
-        let top = frame(world, Vec3::Y);
-        assert_eq!((top.q, top.t1, top.t2, top.side), (Vec2::new(world.x, world.z), Vec3::X, Vec3::Z, 0.0));
-        let back = |z: f32| frame(world, Vec3::new(-1.0, 0.0, z).normalize());
-        assert_eq!(back(1.0e-6).seed, back(-1.0e-6).seed);
-        assert!((back(1.0e-6).q.x - back(-1.0e-6).q.x).abs() < 1.0e-2);
-    }
-
-    /// What holds drops: a known sealed or metal material, the cover grid's metal class, or a
-    /// metal body the grid saw from above; never a porous one, a hard class, soil or a plain guess.
-    #[test]
-    fn the_surface_holds_drops_by_its_material() {
-        use bead_twin::surface;
-        // The surface buffer: metal, and a sealed paint (roughness 0.2, 0.4), hold drops; a rough
-        // one (0.6) not, unless it is a metal body's.
-        let (sealed, _) = twin::known(0.2, 0.0, 0.0, 1.0);
-        let (smooth, _) = twin::known(0.4, 0.0, 0.0, 1.0);
-        let (rough, _) = twin::known(0.6, 0.0, 0.0, 1.0);
-        let (metal, _) = twin::known(0.6, 0.0, 1.0, 1.0);
-        // The surface buffer's answer: held where it is sealed, not known to stand in the open.
-        assert_eq!(surface(1.0, sealed, 0.0), (1.0, 0.0));
-        assert!(surface(1.0, smooth, 0.0).0 > 0.5);
-        assert_eq!(surface(1.0, rough, 0.0).0, 0.0);
-        assert_eq!(surface(1.0, metal, 0.0), (1.0, 0.0));
-        assert_eq!(surface(1.0, rough, 1.0), (1.0, 1.0), "a rough reading on a metal body");
-        // The cover grid's class (the grid's own top: in the open): metal yes, hard and soil no,
-        // never asked again.
-        assert_eq!(surface(0.5, 0.0, 0.0), (1.0, 1.0));
-        assert_eq!(surface(0.5, 0.6, 1.0).0, 0.0);
-        assert_eq!(surface(0.5, 1.0, 0.0).0, 0.0);
-        // A guess: only by the body.
-        assert_eq!(surface(0.0, 0.28, 0.0), (0.0, 0.0));
-        assert_eq!(surface(0.0, 0.28, 1.0), (1.0, 1.0));
-    }
-
-    /// Drops need the surface wet, not the rain on the face now: a body in the open takes the
-    /// weather's film where its face's own exposure test says sheltered (a lee side, or a face
-    /// whose depth normal lifted the test into the body's own column, which follows the mesh's
-    /// triangles: the second truck picture's cut-outs); a surface not known to be in the open
-    /// keeps the place's own film (a sealed floor under a roof stays dry).
-    #[test]
-    fn drops_need_a_wet_surface_not_rain_on_the_face() {
-        use bead_twin::*;
-        // Film full; one triangle's exposure 0 (film_here 0), the next's 1.
-        for film_here in [0.0, 1.0] {
-            assert_eq!(soaked(film_here, 1.0, 1.0), 1.0, "a car side in the open, {film_here}");
-        }
-        assert_eq!(soaked(0.0, 1.0, 0.0), 0.0, "sealed, under a roof");
-        assert_eq!(soaked(0.4, 0.0, 1.0), 0.4, "drying: the place's own film where it is more");
-        // A lens's rim and cap stand in the lens's own place: the same for any depth normal that
-        // keeps the face's plane (two triangles' normals rounding to one sector).
-        let to_eye = Vec3::new(0.2, 0.1, 0.97).normalize();
-        let a = frame(Vec3::new(10.0, 50.0, 0.0), Vec3::new(0.05, 0.0, 1.0).normalize());
-        let b = frame(Vec3::new(10.0, 50.0, 0.0), Vec3::new(-0.08, 0.1, 1.0).normalize());
-        assert_eq!((a.t1, a.t2), (b.t1, b.t2));
-        for at in [Vec2::new(0.0, 0.4), Vec2::new(0.3, -0.5), Vec2::ZERO] {
-            assert_eq!(marks(at, 0.3, 1.0, 0.0, a.t1, a.t2, to_eye), marks(at, 0.3, 1.0, 0.0, b.t1, b.t2, to_eye));
-        }
-    }
-
-    /// A test cover grid: a truck (metal: a cab roof 140 units up over x 0..128, z 0..192, a
-    /// bonnet 90 up over z 192..320) on ground at 0, a bus's worth of metal (`wide`) where asked,
-    /// a sub-square inside the cab whose ray found the ground through a gap (`gap`); each texel
-    /// read as `nvf_rain_texel` reads it, by (x, -z) in 32-unit sub-squares.
-    fn truck_grid(gap: bool, wide: bool) -> impl Fn(Vec2) -> bead_twin::Texel {
-        move |at: Vec2| {
-            let sq = IVec2::new((at.x / 32.0).floor() as i32, (-at.y / 32.0).floor() as i32);
-            if gap && sq == IVec2::new(0, -4) {
-                return Some((0.0, false));
-            }
-            let (x0, x1) = if wide { (-20, 24) } else { (0, 4) };
-            if (x0..x1).contains(&sq.x) && (-6..0).contains(&sq.y) {
-                return Some((140.0, true));
-            }
-            if (x0..x1).contains(&sq.x) && (-10..-6).contains(&sq.y) {
-                return Some((90.0, true));
-            }
-            Some((0.0, false))
-        }
-    }
-
-    /// The body test holds over the whole of a metal body and nowhere else: one sub-square whose
-    /// ray found the ground through a gap, or a face pushed into the next square, cuts no hole;
-    /// the ground beside and under the body, and faces turned up below its top, are not its.
-    #[test]
-    fn a_metal_body_holds_drops_all_over_and_the_ground_none() {
-        use bead_twin::body;
-        let side = Vec3::NEG_X;
-        let up = Vec3::Y;
-        for gap in [false, true] {
-            let grid = truck_grid(gap, false);
-            // The cab's side, from just under the roof to near the sill, along its length.
-            for y in [20.0, 60.0, 130.0] {
-                for z in [10.0, 100.0, 110.0, 180.0] {
-                    assert_eq!(body(Vec3::new(-0.5, y, z), side, &grid, None), 1.0, "gap {gap}: side at {y} {z}");
-                }
-            }
-            // The roof and the bonnet, faces turned up.
-            // A face turned up only on a metal top in its own column: the roof over the gap's
-            // sub-square loses its drops (the grid saw the ground there).
-            assert_eq!(body(Vec3::new(20.0, 141.0, 100.0), up, &grid, None), if gap { 0.0 } else { 1.0 }, "gap {gap}: the roof over the gap");
-            assert_eq!(body(Vec3::new(52.0, 141.0, 100.0), up, &grid, None), 1.0, "gap {gap}: the roof beside it");
-            assert_eq!(body(Vec3::new(60.0, 92.0, 260.0), up, &grid, None), 1.0, "gap {gap}: the bonnet");
-            // The ground: beside the truck (a steep depth normal at a triangle's edge too), under it.
-            assert_eq!(body(Vec3::new(-20.0, 2.0, 100.0), side, &grid, None), 0.0, "gap {gap}: ground beside, steep");
-            assert_eq!(body(Vec3::new(-20.0, 1.0, 100.0), up, &grid, None), 0.0, "gap {gap}: ground beside");
-            assert_eq!(body(Vec3::new(60.0, 1.0, 150.0), up, &grid, None), 0.0, "gap {gap}: ground under");
-            assert_eq!(body(Vec3::new(60.0, 3.0, 150.0), Vec3::new(0.7, 0.5, 0.5).normalize(), &grid, None), 0.0, "gap {gap}: ground under, steep");
-            // Far from any metal, and above a top (another body).
-            assert_eq!(body(Vec3::new(-300.0, 60.0, 100.0), side, &grid, None), 0.0);
-            assert_eq!(body(Vec3::new(-0.5, 180.0, 100.0), side, &grid, None), 0.0, "above the top");
-            // Too deep under the top.
-            assert_eq!(body(Vec3::new(-0.5, -10.0, 100.0), side, &grid, None), 0.0);
-        }
-        // A body wider than the ring: the ground under it is known only from the column's
-        // measured lower floor.
-        let bus = truck_grid(false, true);
-        assert_eq!(body(Vec3::new(60.0, 3.0, 100.0), Vec3::X, &bus, Some((0.0, false))), 0.0, "under a bus, the floor measured");
-        assert_eq!(body(Vec3::new(60.0, 60.0, 100.0), Vec3::X, &bus, Some((0.0, false))), 1.0, "a panel well over that floor");
-        // Nothing known: no body.
-        assert_eq!(body(Vec3::new(0.0, 60.0, 0.0), side, |_| None, None), 0.0);
-        // Level ground beside a low metal sill (10 up, x from 0): within BEAD_TOP_TOL of the
-        // neighbour's top, but its own column is ground.
-        let sill = |at: Vec2| Some(if at.x >= 0.0 { (10.0, true) } else { (0.0, false) });
-        assert_eq!(body(Vec3::new(-5.0, 2.0, 100.0), up, sill, None), 0.0, "ground beside a sill");
-        assert_eq!(body(Vec3::new(5.0, 11.0, 100.0), up, sill, None), 1.0, "the sill's own top");
-        // A building's metal roof 400 up: the planks and frames under it are no body.
-        let roof = |at: Vec2| Some(if at.x >= 0.0 { (400.0, true) } else { (0.0, false) });
-        assert_eq!(body(Vec3::new(-0.5, 300.0, 100.0), side, roof, None), 0.0, "a wall under a roof");
-        // A truck's cab is a body, a building's roof not.
-        const { assert!(bead_twin::BODY_TALL > 140.0) };
-        const { assert!(bead_twin::BODY_TALL < 400.0) };
-    }
-
-    /// A drop is never a white speck: its look is bounded by the film's reflection and the surface
-    /// (dark at night without lamps), and a pixel with no drop is left as it was.
-    #[test]
-    fn a_bead_is_never_a_white_speck() {
-        use bead_twin::*;
-        let to_eye = Vec3::new(0.3, 0.8, 0.52).normalize();
-        let lens_at = |nb: Vec3, rim: f32, sharp: f32, cover: f32, trail: f32| Lens { nb, rim, sharp, cap: sharp, cover, trail };
-        let night = look(Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, lens_at(Vec3::Y, 0.5, 1.0, 1.0, 0.0), to_eye, 0.0);
-        assert_eq!(night, Vec3::ZERO, "dark without light");
-        for i in 0..2000 {
-            let k = i as f32;
-            let tilt = Vec3::new((k * 0.37).sin(), 0.0, (k * 0.71).cos()) * 1.1 * ((i % 5) as f32 / 4.0);
-            let nb = (Vec3::Y + tilt).normalize();
-            let out = Vec3::new(0.1, 0.12, 0.08) * (1.0 + (k * 0.13).sin());
-            let under = out * 0.9;
-            let surf = Vec3::new(0.2, 0.18, 0.15) * (1.0 + (k * 0.29).cos());
-            let env = Vec3::new(0.5, 0.55, 0.6) * (1.0 + (k * 0.17).sin());
-            let sky = Vec3::new(0.3, 0.35, 0.45) * (1.0 + (k * 0.11).cos());
-            let cover = (i % 11) as f32 / 10.0;
-            let l = lens_at(nb, (i % 3) as f32 / 2.0, (i % 4) as f32 / 3.0, cover, (i % 2) as f32);
-            let v = look(out, under, surf, env, sky, l, to_eye, (i % 7) as f32 / 6.0);
-            let most = out.max(under).max(surf.max(env) * (1.0 + SPOT_GAIN));
-            assert!(v.cmple(most + 1.0e-5).all() && v.cmpge(Vec3::ZERO).all(), "{i}: {v} over {most}");
-            if cover == 0.0 {
-                assert_eq!(v, out);
-            }
-        }
-        const { assert!(SHEEN_MOST < 0.5, "never a mirror") };
-    }
-
-    /// A drop shows on the second truck picture's door: Physical lighting, an overcast storm
-    /// afternoon, a dark mottled rust (albedo 0.03 to 0.08) lit to about 0.0127 linear luminance and
-    /// wet (`under`), the weather's sky 0.077 linear, the film's reflection on a steep face 0.06, a
-    /// 3-unit drop at 5 m about 5 pixels across.
-    ///
-    /// Before [counted from the old constants]: the reflection's share at the lens's normal about
-    /// 0.023 (water's Fresnel 0.02 at the door's 20 degrees, times 1.12 for the guessed porosity)
-    /// of a reflection that on a steep face is mostly the surface itself (the way looks level:
-    /// sky_side 0.1), so it changes nothing; through the lens 0.92 of the surface; a rim from 0.55
-    /// of the radius whose mean over a lens is 0.39, darkening that by 0.4 x 0.39: the lens 0.77 of
-    /// the wet surface on average, about -0.003 linear (4 of 255 in sRGB on a texture whose mottling
-    /// spans more); a cap of 2.5 x 0.0127 (+0.019) only where the depth normal tilted by the lens
-    /// met a power-24 cone about the half-way (5 % of a lens, none at all where the drop's place lay
-    /// against a nudged triangle normal) and only on lenses wider than 5 pixels in full. Worse, on
-    /// the triangles whose exposure test came out sheltered nothing was drawn (the second fix).
-    ///
-    /// After: the rim at half the wet surface (0.0064, 50 % darker; its mean over a small lens 0.5);
-    /// the cap the brighter of 2.5 x 0.0127 = 0.032 and 0.6 x 0.077 = 0.046, so +0.034 linear (30 to
-    /// 60 of 255 in sRGB), laid in the lens's own place (about 11 % of it), never above 2.5 times the
-    /// film's reflection (0.15), dark at night; full from 3 pixels across, the mean below.
-    #[test]
-    fn a_drop_shows_on_a_dark_rusty_body() {
-        use bead_twin::*;
-        let under = Vec3::new(0.016, 0.012, 0.009);
-        let wet = luma(under);
-        assert!((wet - 0.0127).abs() < 2.0e-4, "{wet}");
-        let surf = under / 0.86;
-        let sky = Vec3::splat(0.077);
-        let env = Vec3::splat(0.06);
-        let face = Vec3::Z;
-        let to_eye = Vec3::new(0.3, 0.15, 0.94).normalize();
-        let f = frame(Vec3::new(10.0, 60.0, 0.0), face);
-        let lens = |at: Vec2, rim: f32, sharp: f32, sky: Vec3, env: Vec3| {
-            let (rim, cap) = marks(at, rim, sharp, 0.0, f.t1, f.t2, to_eye);
-            look(under, under, surf, env, sky, Lens { nb: face, rim, sharp, cap, cover: 1.0, trail: 0.0 }, to_eye, 0.3)
-        };
-        // The cap's middle: where the half-way leans in the door's plane (up), CAP_AT out.
-        let h = (Vec3::Y + to_eye).normalize();
-        let up = Vec2::new(h.dot(f.t1), h.dot(f.t2)).normalize();
-        assert!(up.y > 0.9, "up the door: {up}");
-        let cap = lens(up * CAP_AT, 0.0, 1.0, sky, env);
-        assert!(luma(cap) >= wet + 0.02, "cap {} over {wet}", luma(cap));
-        assert!((luma(cap) - CAP_SKY * 0.077).abs() < 1.0e-3, "the sky's floor: {}", luma(cap));
-        assert!(cap.cmple(env * (1.0 + SPOT_GAIN)).all());
-        // The rim at the bottom of the lens: at least 35 % darker than the wet surface.
-        let rim = lens(Vec2::new(0.0, -0.95), 1.0, 1.0, sky, env);
-        assert!(luma(rim) <= 0.65 * wet, "rim {} against {wet}", luma(rim));
-        // The middle: a little darker, no cap.
-        let middle = lens(Vec2::ZERO, 0.0, 1.0, sky, env);
-        assert!(luma(middle) < wet && luma(middle) > 0.8 * wet, "{}", luma(middle));
-        // A lens under 1.8 pixels: rim and cap their means wherever the place lies.
-        for at in [Vec2::ZERO, up * CAP_AT, Vec2::new(0.0, -0.95)] {
-            assert_eq!(marks(at, 1.0, 0.0, 0.0, f.t1, f.t2, to_eye), (RIM_MEAN, CAP_MEAN));
-        }
-        // At night without lamps: never a white speck.
-        let night = lens(up * CAP_AT, 0.0, 1.0, Vec3::splat(0.001), Vec3::splat(0.0005));
-        assert!(night.max_element() <= 0.002, "{night}");
-        // A trail: no rim, no cap.
-        assert_eq!(marks(Vec2::ZERO, 1.0, 1.0, 1.0, f.t1, f.t2, to_eye), (0.0, 0.0));
-        // The trail (on a face whose reflection looks up at the film's): darker where nothing is
-        // reflected, glossier where something is.
-        let rust = Vec3::new(0.03, 0.02, 0.015);
-        let to_eye = Vec3::new(0.0, 0.6, 0.8).normalize();
-        let bright = Vec3::splat(0.5);
-        let trail = |t: f32, env: Vec3| look(rust, rust, rust, env, sky, Lens { nb: Vec3::Y, rim: 0.0, sharp: 0.0, cap: 0.0, cover: 1.0, trail: t }, to_eye, 0.0);
-        assert!(trail(1.0, Vec3::ZERO).cmplt(trail(0.0, Vec3::ZERO)).all());
-        assert!(luma(trail(1.0, bright)) > luma(trail(0.0, bright)));
-    }
-
-    /// rain_beads.wesl and the composite's bead lines, as the twins have them; no bindings and no
-    /// texture read in the patterns; the clock the composite's; the look over the film's result
-    /// and under the puddle's.
-    #[test]
-    fn the_shaders_draw_the_beads_as_the_twins_do() {
-        use bead_twin::*;
-        let beads = include_str!("rain_beads.wesl").replace("\r\n", "\n");
-        let wet = include_str!("rain_wet.wesl").replace("\r\n", "\n");
-        assert_eq!(f64::from(WRAP), CLOCK_WRAP, "the composite's clock");
-        for (name, value) in [
-            ("WRAP", WRAP),
-            ("TOP_UP", TOP_UP),
-            ("SECTORS", SECTORS),
-            ("CELL", CELL),
-            ("CELL_FINE", CELL_FINE),
-            ("SMALL", SMALL),
-            ("LARGE", LARGE),
-            ("FINE_SMALL", FINE_SMALL),
-            ("FINE_LARGE", FINE_LARGE),
-            ("MARGIN", MARGIN),
-            ("SHARE", SHARE),
-            ("APPEAR_FROM", APPEAR_FROM),
-            ("APPEAR_TO", APPEAR_TO),
-            ("GROW", GROW),
-            ("MERGE", MERGE),
-            ("SHIFT_X", SHIFT_X),
-            ("SHIFT_Y", SHIFT_Y),
-            ("TILT", TILT),
-            ("RIM_FROM", RIM_FROM),
-            ("PX_FROM", PX_FROM),
-            ("PX_TO", PX_TO),
-            ("SHARP_FROM", SHARP_FROM),
-            ("SHARP_TO", SHARP_TO),
-            ("LANE", LANE),
-            ("LANE_SHARE", LANE_SHARE),
-            ("RUN_SMALL", RUN_SMALL),
-            ("RUN_LARGE", RUN_LARGE),
-            ("RUN_LONG", RUN_LONG),
-            ("SPACING_LEAST", SPACING_LEAST),
-            ("SPACING_MOST", SPACING_MOST),
-            ("STICK_LEAST", STICK_LEAST),
-            ("STICK_MOST", STICK_MOST),
-            ("TRAIL_LEAST", TRAIL_LEAST),
-            ("TRAIL_MOST", TRAIL_MOST),
-            ("TRAIL_GAP", TRAIL_GAP),
-            ("TRAIL_WIDTH", TRAIL_WIDTH),
-            ("TRAIL_WET", TRAIL_WET),
-            ("RUN_TILT", RUN_TILT),
-            ("FOOTPRINT_MOST", FOOTPRINT_MOST),
-            ("NONE", HEIGHT_NONE),
-        ] {
-            assert_eq!(shader_f32(&beads, &format!("NVF_BEAD_{name}")), value, "NVF_BEAD_{name}");
-        }
-        for (name, value) in [("PACE_LEAST", PACE_LEAST), ("PACE_SPAN", PACE_SPAN), ("HOPS_LEAST", HOPS_LEAST), ("HOPS_SPAN", HOPS_SPAN)] {
-            assert!(beads.contains(&format!("const NVF_BEAD_{name}: u32 = {value}u;")), "NVF_BEAD_{name}");
-        }
-        for (name, value) in [
-            ("BEAD_SEALED_FROM", SEALED_FROM),
-            ("BEAD_SEALED_TO", SEALED_TO),
-            ("BEAD_INWARD", INWARD),
-            ("BEAD_COLUMN_DEEP", COLUMN_DEEP),
-            ("BEAD_SQUARE", SQUARE),
-            ("BEAD_RING", RING),
-            ("BEAD_TOP_TOL", TOP_TOL),
-            ("BEAD_GROUND_BELOW", GROUND_BELOW),
-            ("BEAD_GROUND_CLEAR", GROUND_CLEAR),
-            ("BEAD_BODY_TALL", BODY_TALL),
-            ("BEAD_NO_GROUND", NO_GROUND),
-            ("CLASS_UP", CLASS_UP),
-            ("BEAD_AFTER", AFTER),
-            ("BEAD_AFTER_FROM", AFTER_FROM),
-            ("BEAD_RUN_FILM_FROM", RUN_FILM_FROM),
-            ("BEAD_RUN_FILM_TO", RUN_FILM_TO),
-            ("BEAD_ROUGH", ROUGH),
-            ("BEAD_SHEEN_MOST", SHEEN_MOST),
-            ("BEAD_SKY_FROM", SKY_FROM),
-            ("BEAD_SKY_TO", SKY_TO),
-            ("BEAD_SPOT_FROM", SPOT_FROM),
-            ("BEAD_SPOT_GAIN", SPOT_GAIN),
-            ("BEAD_BODY_DARK", BODY_DARK),
-            ("BEAD_RIM_KEEP", RIM_KEEP),
-            ("BEAD_RIM_MEAN", RIM_MEAN),
-            ("BEAD_CAP_AT", CAP_AT),
-            ("BEAD_CAP_SIZE", CAP_SIZE),
-            ("BEAD_CAP_MEAN", CAP_MEAN),
-            ("BEAD_CAP_SKY", CAP_SKY),
-            ("BEAD_CAP_GAIN", CAP_GAIN),
-            ("BEAD_TRAIL_DARK", TRAIL_DARK),
-            ("BEAD_TRAIL_GLOSS", TRAIL_GLOSS),
-        ] {
-            assert_eq!(shader_f32(&wet, name), value, "{name}");
-        }
-        // The grid's sub-square, as rain_cover.wesl lays it.
-        assert_eq!(SQUARE, shader_f32(include_str!("rain_cover.wesl"), "NVF_RAIN_FINE"));
-        // 25 to 30 m, in units (about 70 a metre).
-        assert_eq!((shader_f32(&wet, "BEAD_NEAR"), shader_f32(&wet, "BEAD_FAR")), (1750.0, 2100.0));
-        assert!(!beads.contains("@group") && !beads.contains("@binding") && !beads.contains("textureLoad") && !beads.contains("textureSample"), "no bindings, no reads");
-        assert!(!beads.contains("dpdx") && !beads.contains("fwidth"), "no derivatives: callable after a discard");
-        for line in [
-            // The patterns, line for line with the twins.
-            "let a = nvf_bead_mix((bitcast<u32>(c.x) * 1597334677u) ^ nvf_bead_mix(bitcast<u32>(c.y) ^ (seed * 2654435761u)));",
-            "let k = round(atan2(n.z, n.x) / turn);",
-            "let slot = u32(i32(k) + i32(NVF_BEAD_SECTORS)) % u32(NVF_BEAD_SECTORS);",
-            "return NvfBeadFrame(vec2<f32>(dot(world.xz, across), world.y), vec3<f32>(across.x, 0.0, across.y), vec3<f32>(0.0, 1.0, 0.0), 32u + 4u * slot, 1.0);",
-            "return max(a, b) + h * h * k * 0.25;",
-            "grown = smoothstep(start, start + NVF_BEAD_GROW, amount);",
-            "let centre = vec2<f32>(m) + (1.0 - 2.0 * m) * h.zw;",
-            "let top = nvf_bead_smax(a.z, b.z, NVF_BEAD_MERGE);",
-            "let cover = clamp(smoothstep(-soft, soft, top) * fade, 0.0, 1.0);",
-            "let beat = max(seconds, 0.0) * f32(hops * pace) / NVF_BEAD_WRAP;",
-            "return (floor(beat) + slip) / f32(hops);",
-            "let here = smoothstep(rank * 0.9, rank * 0.9 + 0.1, r_on);",
-            "let pace = NVF_BEAD_PACE_LEAST + min(u32(rank * f32(NVF_BEAD_PACE_SPAN)), NVF_BEAD_PACE_SPAN - 1u);",
-            "let u = fract(travelled + g.z + q.y / spacing);",
-            "let along = select(up_u, up_u - spacing, up_u > spacing - below);",
-            "let t_long = min(mix(NVF_BEAD_TRAIL_LEAST, NVF_BEAD_TRAIL_MOST, g.w), spacing - below - NVF_BEAD_TRAIL_GAP);",
-            "let trail = across_trail * up_trail * (t_width / t_drawn) * NVF_BEAD_TRAIL_WET;",
-            "let b = nvf_bead_drop(q + vec2<f32>(NVF_BEAD_SHIFT_X, NVF_BEAD_SHIFT_Y), NVF_BEAD_CELL_FINE, NVF_BEAD_FINE_SMALL, NVF_BEAD_FINE_LARGE, seed + 1u, w);",
-        ] {
-            assert!(beads.contains(line), "{line}");
-        }
-        for line in [
-            // The composite: one call each, the clock `air.z`, the column's two reads, the drive.
-            "import nvforever::rain_beads::{NvfBead, nvf_bead_frame, nvf_bead_resting, nvf_bead_running, NVF_BEAD_TOP_UP, NVF_BEAD_FOOTPRINT_MOST};",
-            "beads = wet_beads(world, n, dist, cos_v, to_eye, kind, film_here, w_film, exposure, keep);",
-            // Wet, not rained on: no exposure gate; the weather's film in the open; the exposure
-            // only in the running drive.
-            "if near <= 0.0 || keep <= 0.0 || max(film_here, film) < BEAD_WET_FROM || n.y <= BEAD_DOWN_TO {",
-            "let soaked = select(film_here, max(film_here, film), in_open);",
-            "let open = select(clamp(exposure, 0.0, 1.0), 1.0, in_open);",
-            "let rest = nvf_bead_resting(f.q, max(w_film, soaked * held.y), footprint, f.seed);",
-            "run = nvf_bead_running(f.q, running, wet.air.z, footprint, f.seed + 2u);",
-            "let rain_on = clamp(wet.wet.z, 0.0, 1.0) * open;",
-            "let running = min(max(rain_on, after), smoothstep(BEAD_RUN_FILM_FROM, BEAD_RUN_FILM_TO, soaked));",
-            "let after = BEAD_AFTER * smoothstep(BEAD_AFTER_FROM, 1.0, soaked);",
-            "if w_film < 1.0e-3 && puddle.y < 1.0e-3 && !viewing && (film < BEAD_WET_FROM || dist >= BEAD_FAR) {",
-            // The rim and the cap in the lens's own place.
-            "let spot = 1.0 - smoothstep(0.5 * BEAD_CAP_SIZE, BEAD_CAP_SIZE, length(at - dir * BEAD_CAP_AT));",
-            "b.rim = mix(BEAD_RIM_MEAN, clamp(select(run.rim, rest.rim, resting), 0.0, 1.0), b.sharp) * lensed;",
-            "b.cap = mix(BEAD_CAP_MEAN, spot, b.sharp) * lensed;",
-            "if sealed >= 1.0 || class_said {",
-            "return vec2<f32>(max(sealed, body), body);",
-            "if own.w < 0.5 || nvf_rain_mark(own).z < 2.5 || abs(world.y - own.x) > BEAD_TOP_TOL {",
-            "if metal_top - ground > BEAD_BODY_TALL {",
-            "let p = world.xz - n.xz * BEAD_INWARD;",
-            "let toward = select(vec2<f32>(-BEAD_SQUARE), vec2<f32>(BEAD_SQUARE), fract(p / BEAD_SQUARE) >= vec2<f32>(0.5));",
-            "at = p + (bit * 2.0 - 1.0) * BEAD_RING;",
-            "let t = nvf_rain_texel(cover, vec2<f32>(at.x, -at.y));",
-            "let fits = select(dy >= -BEAD_COLUMN_DEEP && dy <= LAYER_NEAR, abs(dy) <= BEAD_TOP_TOL, up_face);",
-            "if lower.z > 0.5 && lower.y < 2.5 {",
-            "if ground < metal_top - BEAD_GROUND_BELOW && world.y < ground + BEAD_GROUND_CLEAR {",
-            "let gloss = wet_fresnel(dot(b.n, to_eye), BEAD_ROUGH) * mix(SEALED_SHEEN, 1.0, clamp(porosity, 0.0, 1.0)) + BEAD_TRAIL_GLOSS * b.trail;",
-            "let mirrored = mix(max(surf, vec3<f32>(0.0)), env, sky_side) * (1.0 + BEAD_SPOT_GAIN * spot);",
-            "let through = under_w * wet_factor_in_space(1.0 - BEAD_BODY_DARK - BEAD_TRAIL_DARK * b.trail);",
-            "lens = mix(lens, under_w * wet_factor_in_space(BEAD_RIM_KEEP), clamp(b.rim, 0.0, 1.0));",
-            "let lit = min(max(tint * (BEAD_CAP_GAIN * wet_luma(max(under, vec3<f32>(0.0)))), sky * BEAD_CAP_SKY), env * (1.0 + BEAD_SPOT_GAIN));",
-            "lens = mix(lens, wet_to_space(lit), clamp(b.cap, 0.0, 1.0));",
-            "if bead_seen {\n        out_w = wet_bead_look(out_w, surf_w * k, wet_from_space(surf_w * k), surf, film_env, beads, to_eye, kind.porosity);",
-            "if footprint >= NVF_BEAD_FOOTPRINT_MOST {",
-        ] {
-            assert!(wet.contains(line), "{line}");
-        }
-        for (call, count) in [("wet_beads(", 2), ("wet_bead_look(", 2), ("wet_bead_surface(", 2), ("wet_bead_body(", 2), ("nvf_bead_resting(", 1), ("nvf_bead_running(", 1), ("nvf_bead_frame(", 1)] {
-            assert_eq!(wet.matches(call).count(), count, "{call}");
-        }
-        // The body's reads only past the known material's answer; eight texels and the column.
-        let surface = &wet[wet.find("fn wet_bead_surface(").unwrap()..];
-        let surface = &surface[..surface.find("\n}").unwrap()];
-        assert_eq!(surface.matches("nvf_rain_").count(), 0);
-        assert!(surface.find("abs(kind.known - 0.5) < 0.1").unwrap() < surface.find("wet_bead_body(").unwrap());
-        let body = &wet[wet.find("fn wet_bead_body(").unwrap()..];
-        let body = &body[..body.find("\n}").unwrap()];
-        assert!(body.contains("for (var i = 0; i < 8; i++) {"));
-        for (call, count) in [("nvf_rain_texel(", 2), ("nvf_rain_mark(", 2), ("nvf_rain_receiver(", 1)] {
-            assert_eq!(body.matches(call).count(), count, "{call}");
-        }
-        // The look after the film's own result, before the puddle's, which replaces it.
-        let look = wet.find("out_w = wet_bead_look(").unwrap();
-        assert!(wet.find("var out_w = mix(surf_w * k, wet_to_space(film_env), wet_weight_in_space(sheen));").unwrap() < look);
-        assert!(look < wet.find("out_w = mix(out_w, pool_w, pool);").unwrap());
-        // The beads computed before the test views read them and before the lamps' traversal.
-        let at = wet.find("beads = wet_beads(").unwrap();
-        assert!(at < wet.find("if viewing {").unwrap() && at < wet.find("let glints = wet_lamp_pair(").unwrap());
-        // The view's code.
-        assert_eq!(View::Beads.code(), 5.0);
     }
 }

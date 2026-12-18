@@ -151,3 +151,75 @@ fn wet_puddle(xz: vec2<f32>, w: f32) -> vec2<f32> {
     let level = wet_puddle_level(w);
     return vec2<f32>(smoothstep(level, level + PUDDLE_SHORE, n), smoothstep(level - PUDDLE_DAMP, level, n));
 }
+
+// The shown shoreline (second play test: hard puddle edges) [design: an NVForever adaptation]. The
+// puddles' noise as above, its shore measured in world units, not in noise: the signed distance
+// into the water is the noise over its level (from the middle of `wet_puddle`'s shore,
+// PUDDLE_SHORE_MIDDLE over it) by the noise's slope (never under PUDDLE_SHORE_SLOPE_LEAST a unit,
+// so a nearly level noise does not throw the shore far), broken by grain: a world noise of
+// PUDDLE_GRAIN_LARGE units moving it up to PUDDLE_GRAIN_LARGE_UNITS either way, a finer one of
+// PUDDLE_GRAIN_SMALL units up to PUDDLE_GRAIN_SMALL_UNITS (gone where a pixel covers a quarter to
+// half its cell), and the caller's `grain` -1..1 (the surface's own shade) up to
+// PUDDLE_GRAIN_SHADE_UNITS; less PUDDLE_SHORE_SINK units on ground short of level. The water
+// rises from none to whole over PUDDLE_SHORE_UNITS (never under PUDDLE_SHORE_PX pixels); the damp
+// band reaches PUDDLE_DAMP_UNITS further out; the wind's ripples stand only PUDDLE_STILL_UNITS
+// in from the shore's inner side (none on its thin edge).
+const PUDDLE_SHORE_MIDDLE: f32 = 0.015;
+const PUDDLE_SHORE_SLOPE_LEAST: f32 = 0.0004;
+const PUDDLE_SHORE_UNITS: f32 = 16.0;
+const PUDDLE_SHORE_PX: f32 = 2.5;
+const PUDDLE_GRAIN_LARGE: f32 = 40.0;
+const PUDDLE_GRAIN_SMALL: f32 = 12.0;
+const PUDDLE_GRAIN_LARGE_UNITS: f32 = 7.0;
+const PUDDLE_GRAIN_SMALL_UNITS: f32 = 3.0;
+const PUDDLE_GRAIN_SHADE_UNITS: f32 = 3.0;
+const PUDDLE_SHORE_SINK: f32 = 24.0;
+const PUDDLE_DAMP_UNITS: f32 = 40.0;
+const PUDDLE_STILL_UNITS: f32 = 24.0;
+// The signed distance given where no water stands at all [design].
+const PUDDLE_SHORE_FAR: f32 = 10000.0;
+
+// `wet_noise` (x, the same value) with its slope along p's x and y (y, z), on the unit lattice.
+fn wet_noise_slope(p: vec2<f32>, seed: u32) -> vec3<f32> {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let du = 6.0 * f * (1.0 - f);
+    let c = vec2<i32>(i);
+    let a = wet_unit(wet_cell_hash(c, seed));
+    let b = wet_unit(wet_cell_hash(c + vec2<i32>(1, 0), seed));
+    let d = wet_unit(wet_cell_hash(c + vec2<i32>(0, 1), seed));
+    let e = wet_unit(wet_cell_hash(c + vec2<i32>(1, 1), seed));
+    let k = a - b - d + e;
+    let value = mix(mix(a, b, u.x), mix(d, e, u.x), u.y);
+    return vec3<f32>(value, du.x * (b - a + k * u.y), du.y * (d - a + k * u.x));
+}
+
+// At world (x, z) `xz` with standing water `w` 0..1, a pixel covering `footprint` units there,
+// `level01` 0..1 how level the ground is (1 level enough for a whole puddle) and the surface's
+// shade `grain` -1..1 (darker more): x the water's share 0..1, y the damp band 0..1, z the share
+// standing deep and level enough for the wind's ripples 0..1, w the signed distance into the
+// water (units; negative outside). rain_wet.rs `shore_twin::shore`.
+fn wet_puddle_shore(xz: vec2<f32>, w: f32, footprint: f32, level01: f32, grain: f32) -> vec4<f32> {
+    if !(w > 0.0) {
+        return vec4<f32>(0.0, 0.0, 0.0, -PUDDLE_SHORE_FAR);
+    }
+    let large = wet_noise_slope(xz / PUDDLE_LARGE, 61u);
+    let small = wet_noise_slope(xz / PUDDLE_SMALL, 62u);
+    let n = PUDDLE_LARGE_SHARE * large.x + (1.0 - PUDDLE_LARGE_SHARE) * small.x;
+    let slope = PUDDLE_LARGE_SHARE * large.yz / PUDDLE_LARGE + (1.0 - PUDDLE_LARGE_SHARE) * small.yz / PUDDLE_SMALL;
+    let level = wet_puddle_level(w);
+    var s = (n - level - PUDDLE_SHORE_MIDDLE) / max(length(slope), PUDDLE_SHORE_SLOPE_LEAST);
+    let fine = 1.0 - smoothstep(0.25, 0.5, max(footprint, 0.0) / PUDDLE_GRAIN_SMALL);
+    s += PUDDLE_GRAIN_LARGE_UNITS * (2.0 * wet_noise(xz / PUDDLE_GRAIN_LARGE, 63u) - 1.0);
+    if fine > 0.0 {
+        s += fine * PUDDLE_GRAIN_SMALL_UNITS * (2.0 * wet_noise(xz / PUDDLE_GRAIN_SMALL, 64u) - 1.0);
+    }
+    s += PUDDLE_GRAIN_SHADE_UNITS * clamp(grain, -1.0, 1.0);
+    s -= PUDDLE_SHORE_SINK * (1.0 - clamp(level01, 0.0, 1.0));
+    let rim = 0.5 * max(PUDDLE_SHORE_UNITS, PUDDLE_SHORE_PX * max(footprint, 0.0));
+    let pool = smoothstep(-rim, rim, s);
+    let damp = smoothstep(-rim - PUDDLE_DAMP_UNITS, -rim, s);
+    let still = smoothstep(rim, rim + PUDDLE_STILL_UNITS, s) * clamp(level01, 0.0, 1.0);
+    return vec4<f32>(pool, max(damp, pool), still, s);
+}

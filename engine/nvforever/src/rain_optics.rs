@@ -7,18 +7,30 @@
 //! by the rain and the wind, screen-space reflections falling back to a cube); no code or
 //! numbers taken].
 //!
-//! - **The surface** (`nvf_puddle_slope`): the rain's rings where it falls (two offset lattices,
-//!   one drop a cell a period, as the wet pass drew them before) and the wind's ripples: eight
-//!   fixed families of crests, one every 45 degrees, in two octaves, each weighted by how far
-//!   it runs with the wind (the sixth power of the cosine, the weights summing to 1), read at
-//!   the place less a share ([`CARRY`]) of the gusts' summed displacement and patched by the
-//!   gust field (wind_field.wesl `nvf_wind_gust`). A turn of the wind changes weights only,
-//!   never a coordinate's scale or turn, so nothing jumps or swims; the displacement's wrap at
-//!   the gusts' period moves the crests by a whole tile ([`TILE`]), each family a whole number
-//!   of waves across it, and the clock's wrap (rain_wet.rs `CLOCK_WRAP`) by whole beats. In
-//!   calm the ripples are gone; after the rain they stay as long as the wind blows. Each part
-//!   fades out as a pixel's footprint (`nvf_puddle_footprint`) nears half its size, so far
-//!   water does not shimmer. Dry and calm costs nothing past two tests.
+//! - **The surface** (`nvf_puddle_slope`, `nvf_puddle_slope_still`): the rain's rings where it
+//!   falls (two offset lattices, one drop a cell a period, as the wet pass drew them before) and
+//!   the wind's ripples. Before (first play test): eight families every 45 degrees weighed by the
+//!   sixth power of their cosine with the wind, so one family carried about 80 % of a single
+//!   wavelength over every puddle, read as evenly spaced scan lines, and the footprint fade took
+//!   the geometric mean of the pixel's sides, so at a grazing look crests across the view aliased.
+//!   After (second play test) [design: an NVForever adaptation; cat's-paws after Weick and Zhou,
+//!   Far Cry 6, GDC 2022, guide section 53, concept only]: twelve fixed families every 30 degrees,
+//!   each weighed by 1 - its angle to the wind over 50 degrees (two or three trains 30 degrees
+//!   apart, the main one about half), each with its own long and short wavelengths (14 and 5.5
+//!   units times 0.8..1.25 by a golden-ratio sequence, rounded to whole waves across the tile)
+//!   and its own beat; its crests broken along their length by a value noise of 32-unit cells
+//!   carried with them; the whole lying calm and rippled in world-anchored patches of some 300
+//!   units (cat's-paws) and patched again by the gust field (wind_field.wesl `nvf_wind_gust`);
+//!   lower overall (0.07 and 0.045 at a crest, from 0.09 and 0.06). A train fades out from 6 to 3
+//!   pixels a wave measured along its own way over the pixel's footprint on the ground
+//!   (`nvf_puddle_aniso`: long along the view at a grazing look). The puddles scale the wind's
+//!   part by `still`, how deep and level the water stands (rain_wet.wesl: none on a thin film, at
+//!   a shore or on a slope); open water (water.wesl) takes `nvf_puddle_slope`, deep and round.
+//!   A turn of the wind changes weights only, never a coordinate's scale or turn, so nothing
+//!   jumps or swims; the displacement's wrap at the gusts' period moves the crests and their
+//!   breaking noise by a whole tile ([`TILE`]), and the clock's wrap (rain_wet.rs `CLOCK_WRAP`)
+//!   by whole beats. In calm the ripples are gone; after the rain they stay as long as the wind
+//!   blows. Dry and calm costs nothing past two tests.
 //! - **Why procedural, not an atlas** [design]: the talk's puddle normals are a 256 x 256
 //!   texture written every frame from flipbooks and a scrolling wind map. Here that would be a
 //!   render pass of 65,536 texels a frame (about 256 KB, 341 KB with mips) and a sampler and a
@@ -41,8 +53,11 @@
 //!   left until its next capture and fade; the cube's trust falls to 0 and comes back over
 //!   [`CUBE_SECS`] and [`CUBE_FRAMES`], the trace and the sky colour standing in.
 //!
-//! Cost [design, not measured; estimates]: the slope, on puddle pixels only, some 20 hashes and
-//! 12 trigonometric calls (at most three wind families of eight near the camera, two octaves);
+//! Cost [design, not measured; counted from the code]: the slope, on puddle pixels only, the
+//! rings' 2 lattices (about 8 hashes, 2 exponentials) and the wind's: one atan2, the patch noise
+//! (4 hashes), the gust, and for each of at most four families (two or three in practice) one
+//! breaking noise (4 hashes), a sine and a cosine and two crest cosines: about 20 hashes and 13
+//! trigonometric calls in all, as before;
 //! the reflection, only where a puddle's weight times its Fresnel share reaches
 //! `NVF_PUDDLE_REFLECT_WORTH`, at most 16 + 4 depth reads a surface crossed (usually 8 to 20 in
 //! all), one or five reads of the copy and one cube read. No texture, buffer or pass of its own.
@@ -174,13 +189,28 @@ mod twin {
     pub const RIPPLE_RADIUS: f32 = 9.0;
     pub const RIPPLE_WIDTH: f32 = 1.6;
     pub const RIPPLE_HEIGHT: f32 = 0.6;
-    pub const LONG: Vec2 = Vec2::new(256.0, 181.0);
-    pub const SHORT: Vec2 = Vec2::new(630.0, 445.0);
-    pub const BEND: Vec2 = Vec2::new(64.0, 45.0);
-    pub const BEND_SHARE: f32 = 0.15;
-    pub const BEAT: Vec2 = Vec2::new(0.75, 1.5);
-    pub const SLOPE_LONG: f32 = 0.09;
-    pub const SLOPE_SHORT: f32 = 0.06;
+    pub const FAMILIES: i32 = 12;
+    pub const TURN: f32 = std::f32::consts::PI / 6.0;
+    pub const SPREAD: f32 = std::f32::consts::PI * 5.0 / 18.0;
+    pub const LONG_WAVE: f32 = 14.0;
+    pub const SHORT_WAVE: f32 = 5.5;
+    pub const WAVE_LEAST: f32 = 0.8;
+    pub const WAVE_MOST: f32 = 1.25;
+    pub const JITTER_LONG: f32 = 0.618034;
+    pub const JITTER_SHORT: f32 = 0.381966;
+    pub const BEAT_LONG: f32 = 0.625;
+    pub const BEAT_STEP: f32 = 0.125;
+    pub const SLOPE_LONG: f32 = 0.07;
+    pub const SLOPE_SHORT: f32 = 0.045;
+    pub const BREAK_CELLS: i32 = 128;
+    pub const BREAK_FROM: f32 = 0.25;
+    pub const BREAK_TO: f32 = 0.6;
+    pub const PATCH: f32 = 300.0;
+    pub const PATCH_CELLS: i32 = 65536;
+    pub const PATCH_CALM: f32 = 0.35;
+    pub const PATCH_FULL: f32 = 0.7;
+    pub const WAVE_PX_FROM: f32 = 3.0;
+    pub const WAVE_PX_TO: f32 = 6.0;
     pub const CALM: f32 = 0.03;
     pub const BREEZE: f32 = 0.4;
     pub const LULL: f32 = 0.3;
@@ -276,62 +306,124 @@ mod twin {
         slope * RIPPLE_HEIGHT
     }
 
-    pub fn wave(k: u32, size: Vec2) -> Vec2 {
-        let a = k as f32 * std::f32::consts::FRAC_PI_4;
-        let s = Vec2::new(a.cos().round(), a.sin().round());
-        s * if (k & 1) == 0 { size.x } else { size.y }
+    /// `nvf_puddle_aniso`.
+    pub fn aniso(at: Vec3, cos_view: f32, view_y_scale: f32, height: f32) -> Vec4 {
+        let pixel = 2.0 / (view_y_scale * height).max(1.0);
+        let across = at.length() * pixel;
+        let level = Vec2::new(at.x, at.z);
+        let reach = level.length();
+        let way = if reach > 1.0e-6 { level / reach.max(1.0e-6) } else { Vec2::X };
+        Vec4::new(way.x, way.y, across / cos_view.clamp(GRAZE_LEAST, 1.0), across)
     }
 
-    fn crest(u: Vec2, k: Vec2, m: Vec2, bend: f32, lean: f32, beat: f32) -> Vec2 {
-        let phase = fract(u.dot(k)) + bend - beat;
-        (TAU * phase).cos() * (k + lean * m) / k.length()
+    /// `nvf_optics_spanned`.
+    pub fn spanned(aniso: Vec4, dir: Vec2) -> f32 {
+        let along = dir.dot(aniso.xy());
+        let across = dir.x * aniso.y - dir.y * aniso.x;
+        (along * along * aniso.z * aniso.z + across * across * aniso.w * aniso.w).sqrt()
     }
 
-    pub fn wind(xz: Vec2, footprint: f32, seconds: f32, w: Vec4) -> Vec2 {
-        let strength = w.zw().length();
-        let calm = smoothstep(CALM, BREEZE, strength);
-        if calm <= 0.0 {
+    /// `nvf_optics_noise`.
+    pub fn noise(q: Vec2, cells: i32, seed: u32) -> f32 {
+        let i = q.floor();
+        let f = q - i;
+        let s = f * f * (3.0 - 2.0 * f);
+        let c = i.as_ivec2();
+        let fold = |c: IVec2| IVec2::new(c.x.rem_euclid(cells), c.y.rem_euclid(cells));
+        let a = unit(cell_hash(fold(c), seed));
+        let b = unit(cell_hash(fold(c + IVec2::new(1, 0)), seed));
+        let d = unit(cell_hash(fold(c + IVec2::new(0, 1)), seed));
+        let e = unit(cell_hash(fold(c + IVec2::new(1, 1)), seed));
+        let lo = a + (b - a) * s.x;
+        let hi = d + (e - d) * s.x;
+        lo + (hi - lo) * s.y
+    }
+
+    /// `nvf_optics_train`.
+    pub fn train(u: Vec2, dir: Vec2, wave: f32, aniso: Vec4, beat: f32) -> Vec2 {
+        // WGSL's round takes a half to the even.
+        let k = dir * (super::TILE / wave);
+        let k = Vec2::new(k.x.round_ties_even(), k.y.round_ties_even());
+        let len = k.length().max(1.0);
+        let fade = smoothstep(WAVE_PX_FROM, WAVE_PX_TO, super::TILE / len / spanned(aniso, dir).max(1.0e-6));
+        if fade <= 0.0 {
             return Vec2::ZERO;
         }
-        let long_fade = resolve(super::TILE / LONG.x, footprint);
-        let short_fade = resolve(super::TILE / SHORT.x, footprint);
-        if long_fade <= 0.0 {
+        let phase = fract(u.dot(k)) - beat;
+        (TAU * phase).cos() * fade * (k / len)
+    }
+
+    /// The families `nvf_optics_wind` weighs for the wind's unit way `way`: the first's number
+    /// (unfolded: `k0 - 1`) and the four weights, before they are shared out.
+    pub fn families(way: Vec2) -> (i32, [f32; 4]) {
+        let theta = way.y.atan2(way.x);
+        let k0 = (theta / TURN).floor() as i32;
+        let mut weight = [0.0f32; 4];
+        for (j, w) in weight.iter_mut().enumerate() {
+            *w = (1.0 - (theta - (k0 - 1 + j as i32) as f32 * TURN).abs() / SPREAD).max(0.0);
+        }
+        (k0 - 1, weight)
+    }
+
+    /// A family's two wavelengths and its long beat.
+    pub fn family_waves(family: i32) -> (f32, f32, f32) {
+        let n = (family + 1) as f32;
+        let long = LONG_WAVE * (WAVE_LEAST + (WAVE_MOST - WAVE_LEAST) * fract(JITTER_LONG * n));
+        let short = SHORT_WAVE * (WAVE_LEAST + (WAVE_MOST - WAVE_LEAST) * fract(JITTER_SHORT * n + 0.5));
+        (long, short, BEAT_LONG + BEAT_STEP * (family % 4) as f32)
+    }
+
+    /// `nvf_optics_wind`.
+    pub fn wind(xz: Vec2, aniso: Vec4, seconds: f32, w: Vec4, still: f32) -> Vec2 {
+        let strength = w.zw().length();
+        let calm = smoothstep(CALM, BREEZE, strength);
+        let keep = still.clamp(0.0, 1.0);
+        if calm.is_nan() || calm <= 0.0 || keep.is_nan() || keep <= 0.0 {
+            return Vec2::ZERO;
+        }
+        if LONG_WAVE * WAVE_MOST * 1.01 < WAVE_PX_FROM * aniso.z.min(aniso.w) {
             return Vec2::ZERO;
         }
         let way = w.zw() / strength;
-        let mut total = 0.0f32;
-        for k in 0..8 {
-            let c = wave(k, Vec2::ONE).normalize().dot(way).max(0.0);
-            let c2 = c * c;
-            total += c2 * c2 * c2;
-        }
+        let (first, weight) = families(way);
+        let total: f32 = weight.iter().sum();
         let gust = crate::wind_field::gust(xz, w.xy(), strength, 0.0);
-        let amount = calm * (0.6 + 0.4 * strength.min(1.0)) * (LULL + 2.0 * (1.0 - LULL) * gust);
+        let patch = smoothstep(PATCH_CALM, PATCH_FULL, noise(xz / PATCH, PATCH_CELLS, 95));
+        let amount = calm * keep * patch * (0.6 + 0.4 * strength.min(1.0)) * (LULL + 2.0 * (1.0 - LULL) * gust);
+        if amount.is_nan() || amount <= 0.0 {
+            return Vec2::ZERO;
+        }
         let p = xz - w.xy() * super::CARRY;
         let u = (p - (p / super::TILE).floor() * super::TILE) / super::TILE;
-        let beat = Vec2::new(fract(seconds.max(0.0) * BEAT.x), fract(seconds.max(0.0) * BEAT.y));
+        let clock = seconds.max(0.0);
         let mut slope = Vec2::ZERO;
-        for k in 0..8 {
-            let s = wave(k, Vec2::ONE);
-            let c = s.normalize().dot(way).max(0.0);
-            let c2 = c * c;
-            let wk = c2 * c2 * c2 / total.max(1.0e-6) - FAMILY_LEAST;
-            if wk <= 0.0 {
+        for (j, wj) in weight.iter().enumerate() {
+            let share = wj / total.max(1.0e-6) - FAMILY_LEAST;
+            if share <= 0.0 {
                 continue;
             }
-            let m = Vec2::new(-s.y, s.x) * if (k & 1) == 0 { BEND.x } else { BEND.y };
-            let psi = TAU * fract(u.dot(m));
-            let bend = BEND_SHARE * psi.sin();
-            let lean = BEND_SHARE * TAU * psi.cos();
-            slope += wk * long_fade * SLOPE_LONG * crest(u, wave(k, LONG), m, bend, lean, beat.x);
-            if short_fade > 0.0 {
-                slope += wk * short_fade * SLOPE_SHORT * crest(u, wave(k, SHORT), m, bend, lean, beat.y);
+            let kk = first + j as i32;
+            let family = kk.rem_euclid(FAMILIES);
+            let broken = smoothstep(BREAK_FROM, BREAK_TO, noise(u * BREAK_CELLS as f32, BREAK_CELLS, 100 + family as u32));
+            if broken <= 0.0 {
+                continue;
             }
+            let a = kk as f32 * TURN;
+            let dir = Vec2::new(a.cos(), a.sin());
+            let (long, short, beat) = family_waves(family);
+            let crests = SLOPE_LONG * train(u, dir, long, aniso, fract(clock * beat)) + SLOPE_SHORT * train(u, dir, short, aniso, fract(clock * 2.0 * beat));
+            slope += share * broken * crests;
         }
         slope * amount
     }
 
+    /// `nvf_puddle_slope`: deep, level water seen with a round footprint.
     pub fn puddle_slope(xz: Vec2, footprint: f32, rain: f32, seconds: f32, w: Vec4) -> Vec2 {
+        puddle_slope_still(xz, footprint, Vec4::new(1.0, 0.0, footprint, footprint), rain, seconds, w, 1.0)
+    }
+
+    /// `nvf_puddle_slope_still`.
+    pub fn puddle_slope_still(xz: Vec2, footprint: f32, aniso: Vec4, rain: f32, seconds: f32, w: Vec4, still: f32) -> Vec2 {
         let mut slope = Vec2::ZERO;
         let r = rain.clamp(0.0, 1.0);
         if r > 0.0 {
@@ -341,7 +433,7 @@ mod twin {
             }
         }
         if w.zw().dot(w.zw()) > 0.0 {
-            slope += wind(xz, footprint, seconds, w);
+            slope += wind(xz, aniso, seconds, w, still);
         }
         let len = slope.length();
         if len.is_nan() {
@@ -580,19 +672,22 @@ mod tests {
             let start = puddle_slope(p, NEAR_FOOTPRINT, 0.8, 0.0, wind(Vec2::new(900.0, 40.0), 70.0, 0.5));
             assert!((end - start).length() < 2e-3, "{p}: {end} {start}");
         }
-        // Every crest is a whole number of waves across the tile, and the tile is the gusts'
-        // period's share; every beat a whole number of cycles in the clock's wrap.
+        // Every crest is a whole number of waves across the tile (`train` rounds its lattice
+        // vector), the breaking noise a whole number of cells across it, and the tile is the
+        // gusts' period's share; every beat a whole number of cycles in the clock's wrap.
         assert_eq!(f64::from(TILE), crate::rain_haze::NOISE_PERIOD * f64::from(CARRY));
-        for size in [LONG, SHORT, BEND] {
-            assert_eq!(size, size.round());
-            assert!((size.y / size.x * std::f32::consts::SQRT_2 - 1.0).abs() < 1e-2, "{size}: the diagonal as long as the straight");
-            for k in 0..8 {
-                assert_eq!(wave(k, size), wave(k, size).round(), "{k}");
+        assert_eq!(TILE as i32 % BREAK_CELLS, 0);
+        for family in 0..FAMILIES {
+            let (_, _, beat) = family_waves(family);
+            for b in [beat, 2.0 * beat] {
+                let cycles = f64::from(b) * crate::rain_wet::CLOCK_WRAP;
+                assert_eq!(cycles, cycles.round(), "{family}");
             }
         }
-        for beat in [BEAT.x, BEAT.y] {
-            let cycles = f64::from(beat) * crate::rain_wet::CLOCK_WRAP;
-            assert_eq!(cycles, cycles.round());
+        // The breaking noise is the same a tile on.
+        for p in places().into_iter().take(20) {
+            let q = (p / TILE).fract().abs() * BREAK_CELLS as f32;
+            assert!((noise(q, BREAK_CELLS, 103) - noise(q + Vec2::new(BREAK_CELLS as f32, -(BREAK_CELLS as f32)), BREAK_CELLS, 103)).abs() < 1e-4, "{p}");
         }
         let strikes = crate::rain_wet::CLOCK_WRAP / f64::from(RIPPLE_PERIOD);
         assert!((strikes - strikes.round()).abs() < 1e-3 && f64::from(RIPPLE_WRAP) == strikes.round(), "{strikes}");
@@ -613,12 +708,98 @@ mod tests {
                 last = Some(s);
             }
         }
-        // Each family's weight is continuous in the way: 8 weights summing to at most 1.
+        // Two or more trains always run: the main one never more than about half, the next at
+        // least a fifth, 30 degrees off it.
         let mut g = Lcg(3);
         for _ in 0..200 {
             let way = Vec2::from_angle(g.draw() * std::f32::consts::TAU);
-            let total: f32 = (0..8).map(|k| wave(k, Vec2::ONE).normalize().dot(way).max(0.0).powi(6)).sum();
-            assert!(total > 0.6, "{way}: some family always runs with the wind");
+            let (_, weight) = families(way);
+            let total: f32 = weight.iter().sum();
+            assert!(total > 1.5, "{way}: {weight:?}");
+            let mut shares: Vec<f32> = weight.iter().map(|w| w / total).collect();
+            shares.sort_by(|a, b| b.total_cmp(a));
+            assert!(shares[0] < 0.6 && shares[1] > 0.2, "{way}: {shares:?}: never one train alone");
+        }
+    }
+
+    /// The scan lines of the first play test: along the wind, across the crests, the ripples do
+    /// not repeat. A single train repeats at its wavelength (an autocorrelation of 1 there); the
+    /// sum of the trains, broken along their crests, stays well under that at every lag from 6 to
+    /// 40 units.
+    #[test]
+    fn ripples_are_not_periodic_along_the_wind() {
+        let w = wind(Vec2::new(1234.0, -567.0), 0.0, 0.9);
+        let round = Vec4::new(1.0, 0.0, NEAR_FOOTPRINT, NEAR_FOOTPRINT);
+        let (step, n, most) = (0.5f32, 1024usize, 80usize);
+        let mut sums = vec![0.0f64; most + 1];
+        for start in places().into_iter().take(40) {
+            let line: Vec<Vec2> = (0..n).map(|i| puddle_slope_still(start + Vec2::X * (i as f32 * step), NEAR_FOOTPRINT, round, 0.0, 41.0, w, 1.0)).collect();
+            let mean = line.iter().copied().sum::<Vec2>() / n as f32;
+            let line: Vec<Vec2> = line.iter().map(|s| *s - mean).collect();
+            for (lag, sum) in sums.iter_mut().enumerate() {
+                *sum += (0..n - lag).map(|i| f64::from(line[i].dot(line[i + lag]))).sum::<f64>() / (n - lag) as f64;
+            }
+        }
+        assert!(sums[0] > 0.0, "the wind ripples the water");
+        // Near (a wave or two on: 6 to 20 units) the crests still echo a little; past the
+        // breaking noise's cells (20 to 40 units) the echo is gone [design bounds, not measured].
+        let peak = |from: usize, to: usize| (from..=to).map(|lag| sums[lag] / sums[0]).fold(f64::MIN, f64::max);
+        assert!(peak(12, 40) < 0.85, "{}: the ripples repeat", peak(12, 40));
+        assert!(peak(41, most) < 0.5, "{}: the ripples repeat far on", peak(41, most));
+        // A single train for comparison: it repeats.
+        let (long, _, _) = family_waves(0);
+        let one: Vec<f32> = (0..n).map(|i| train(Vec2::new(i as f32 * step / TILE, 0.3), Vec2::X, long, round, 0.0).x).collect();
+        let lag = (TILE / (TILE / long).round_ties_even() / step).round() as usize;
+        let r = (0..n - lag).map(|i| one[i] * one[i + lag]).sum::<f32>() / (0..n - lag).map(|i| one[i] * one[i]).sum::<f32>();
+        assert!(r > 0.9, "{r}: the check would see a single train");
+    }
+
+    /// Far, or at a grazing look along the crests' way, a train whose wavelength spans fewer than
+    /// three pixels is gone, not aliased; across the view at the same distance it stays.
+    #[test]
+    fn ripples_fade_under_three_pixels_a_wave() {
+        let w = |degrees: f32| wind(Vec2::new(70_000.0, 3.0), degrees, 0.9);
+        let gone = LONG_WAVE * WAVE_MOST * 1.01 / WAVE_PX_FROM;
+        for p in places() {
+            for degrees in [0.0, 37.0, 90.0, 200.0] {
+                assert_eq!(puddle_slope(p, gone, 0.0, 41.0, w(degrees)), Vec2::ZERO, "{p} {degrees}");
+                assert_eq!(puddle_slope_still(p, 0.3, Vec4::new(1.0, 0.0, gone, gone), 0.0, 41.0, w(degrees), 1.0), Vec2::ZERO);
+            }
+        }
+        // A grazing look along x: the pixel spans 8 units along the view, 0.5 across it. Crests
+        // running along x (wind along x and its neighbours) are gone; along z they stay.
+        let graze = Vec4::new(1.0, 0.0, 8.0, 0.5);
+        let sum = |degrees: f32| places().iter().map(|p| puddle_slope_still(*p, 0.5, graze, 0.0, 41.0, w(degrees), 1.0).length()).sum::<f32>();
+        assert_eq!(sum(0.0), 0.0);
+        assert!(sum(90.0) > 0.0);
+        // The footprint: round looking straight down, stretched along the view at a grazing look.
+        let py = 1.0 / 37.5f32.to_radians().tan();
+        let down = aniso(Vec3::new(0.0, -300.0, 0.0), 1.0, py, 960.0);
+        assert!((down.z - down.w).abs() < 1e-6 && (down.w - 300.0 * 2.0 / (py * 960.0)).abs() < 1e-4);
+        let along = aniso(Vec3::new(300.0, -40.0, 400.0), 0.08, py, 960.0);
+        assert!((along.xy() - Vec2::new(0.6, 0.8)).length() < 1e-5 && along.z > 10.0 * along.w, "{along}");
+        assert!((spanned(along, along.xy()) - along.z).abs() < 1e-3 && (spanned(along, along.xy().perp()) - along.w).abs() < 1e-4);
+    }
+
+    /// Ripples only where water stands deep and level: none at `still` 0 (a thin film, a shore, a
+    /// slope), the rain's rings whatever it says; between, in proportion.
+    #[test]
+    fn no_wind_ripples_on_a_thin_film() {
+        let w = wind(Vec2::new(500.0, 9.0), 120.0, 0.9);
+        let round = Vec4::new(1.0, 0.0, NEAR_FOOTPRINT, NEAR_FOOTPRINT);
+        let mut rippled = 0.0;
+        for p in places() {
+            assert_eq!(puddle_slope_still(p, NEAR_FOOTPRINT, round, 0.0, 41.0, w, 0.0), Vec2::ZERO, "{p}");
+            assert_eq!(puddle_slope_still(p, NEAR_FOOTPRINT, round, 0.8, 41.0, w, 0.0), puddle_slope_still(p, NEAR_FOOTPRINT, round, 0.8, 41.0, Vec4::ZERO, 1.0), "rings alone");
+            let full = puddle_slope_still(p, NEAR_FOOTPRINT, round, 0.0, 41.0, w, 1.0);
+            let half = puddle_slope_still(p, NEAR_FOOTPRINT, round, 0.0, 41.0, w, 0.5);
+            assert!((half - full * 0.5).length() < 1e-6, "{p}: {half} {full}");
+            rippled += full.length();
+        }
+        assert!(rippled > 0.0);
+        // Deep water seen round is the puddles' with `still` 1.
+        for p in places().into_iter().take(30) {
+            assert_eq!(puddle_slope(p, 0.7, 0.4, 12.0, w), puddle_slope_still(p, 0.7, Vec4::new(1.0, 0.0, 0.7, 0.7), 0.4, 12.0, w, 1.0));
         }
     }
 
@@ -632,12 +813,15 @@ mod tests {
         let (calm, breeze, gale) = (mean(0.05, 0.0), mean(0.3, 0.0), mean(0.9, 0.0));
         assert!(calm < 0.15 * gale, "{calm} {gale}");
         assert!(breeze > calm && gale > breeze, "{calm} {breeze} {gale}");
-        assert!(gale > 0.02, "a strong wind after the rain: {gale}");
+        // Lower than the first play test's (a mean slope of some 0.05 at a gale), patchy: calm
+        // patches and broken crests lower the mean [counted from the constants, a bound only].
+        assert!(gale > 0.002 && gale < 0.05, "a strong wind after the rain: {gale}");
         assert!(mean(0.0, 1.0) > 0.0, "the rain's rings alone");
         // The far ripples fade before the near ones: a longer footprint, less slope (the short
-        // octave gone past a footprint of some 3, the long one past 8).
+        // trains gone past a footprint of some 2.3, the long ones past 5.9).
         let at = |footprint: f32| places().iter().map(|p| puddle_slope(*p, footprint, 0.0, 41.0, wind(Vec2::ZERO, 0.0, 0.9)).length_squared()).sum::<f32>();
-        assert!(at(0.3) > at(2.5) && at(2.5) > at(5.0) && at(5.0) > 0.0 && at(9.0) == 0.0, "{} {} {} {}", at(0.3), at(2.5), at(5.0), at(9.0));
+        let gone = LONG_WAVE * WAVE_MOST * 1.01 / WAVE_PX_FROM;
+        assert!(at(0.3) > at(2.0) && at(2.0) > 0.0 && at(gone) == 0.0, "{} {} {}", at(0.3), at(2.0), at(gone));
     }
 
     /// The footprint grows with distance and at a grazing look, within bounds.
@@ -872,7 +1056,19 @@ mod tests {
             ("NVF_RIPPLE_HEIGHT", RIPPLE_HEIGHT),
             ("NVF_OPTICS_CARRY", CARRY),
             ("NVF_OPTICS_TILE", TILE),
-            ("NVF_OPTICS_BEND_SHARE", BEND_SHARE),
+            ("NVF_OPTICS_LONG_WAVE", LONG_WAVE),
+            ("NVF_OPTICS_SHORT_WAVE", SHORT_WAVE),
+            ("NVF_OPTICS_WAVE_LEAST", WAVE_LEAST),
+            ("NVF_OPTICS_WAVE_MOST", WAVE_MOST),
+            ("NVF_OPTICS_BEAT_LONG", BEAT_LONG),
+            ("NVF_OPTICS_BEAT_STEP", BEAT_STEP),
+            ("NVF_OPTICS_BREAK_FROM", BREAK_FROM),
+            ("NVF_OPTICS_BREAK_TO", BREAK_TO),
+            ("NVF_OPTICS_PATCH", PATCH),
+            ("NVF_OPTICS_PATCH_CALM", PATCH_CALM),
+            ("NVF_OPTICS_PATCH_FULL", PATCH_FULL),
+            ("NVF_OPTICS_WAVE_PX_FROM", WAVE_PX_FROM),
+            ("NVF_OPTICS_WAVE_PX_TO", WAVE_PX_TO),
             ("NVF_OPTICS_SLOPE_LONG", SLOPE_LONG),
             ("NVF_OPTICS_SLOPE_SHORT", SLOPE_SHORT),
             ("NVF_OPTICS_CALM", CALM),
@@ -908,11 +1104,43 @@ mod tests {
         ] {
             assert!(source.contains(&format!("const {name}: f32 = {value:?};")), "{name} = {value:?}");
         }
-        for (name, value) in [("NVF_OPTICS_LONG", LONG), ("NVF_OPTICS_SHORT", SHORT), ("NVF_OPTICS_BEND", BEND), ("NVF_OPTICS_BEAT", BEAT)] {
-            assert!(source.contains(&format!("const {name}: vec2<f32> = vec2<f32>({:?}, {:?});", value.x, value.y)), "{name} = {value}");
+        // Angles and the golden-ratio fractions, by value (their text is longer than an f32's).
+        let parsed = |name: &str| -> f32 {
+            let start = source.find(&format!("const {name}: f32 = ")).unwrap_or_else(|| panic!("{name}")) + format!("const {name}: f32 = ").len();
+            source[start..start + source[start..].find(';').unwrap()].parse().unwrap_or_else(|_| panic!("{name}"))
+        };
+        for (name, value) in [("NVF_OPTICS_TURN", TURN), ("NVF_OPTICS_SPREAD", SPREAD), ("NVF_OPTICS_JITTER_LONG", JITTER_LONG), ("NVF_OPTICS_JITTER_SHORT", JITTER_SHORT)] {
+            assert!((parsed(name) - value).abs() < 1e-6, "{name}: {} {value}", parsed(name));
         }
-        for (name, value) in [("NVF_RIPPLE_WRAP", RIPPLE_WRAP), ("NVF_OPTICS_STEPS", STEPS), ("NVF_OPTICS_REFINE", REFINE)] {
+        assert!((TURN - 30f32.to_radians()).abs() < 1e-6 && (SPREAD - 50f32.to_radians()).abs() < 1e-6);
+        assert!((FAMILIES as f32 * TURN - std::f32::consts::TAU).abs() < 1e-5, "the families go round once");
+        for (name, value) in [
+            ("NVF_RIPPLE_WRAP", RIPPLE_WRAP),
+            ("NVF_OPTICS_STEPS", STEPS),
+            ("NVF_OPTICS_REFINE", REFINE),
+            ("NVF_OPTICS_FAMILIES", FAMILIES),
+            ("NVF_OPTICS_BREAK_CELLS", BREAK_CELLS),
+            ("NVF_OPTICS_PATCH_CELLS", PATCH_CELLS),
+        ] {
             assert!(source.contains(&format!("const {name}: i32 = {value};")), "{name}");
+        }
+        // The lines the twins mirror.
+        for line in [
+            "let k0 = i32(floor(theta / NVF_OPTICS_TURN));",
+            "let w = max(1.0 - abs(theta - f32(k0 - 1 + j) * NVF_OPTICS_TURN) / NVF_OPTICS_SPREAD, 0.0);",
+            "let family = ((kk % NVF_OPTICS_FAMILIES) + NVF_OPTICS_FAMILIES) % NVF_OPTICS_FAMILIES;",
+            "let broken = smoothstep(NVF_OPTICS_BREAK_FROM, NVF_OPTICS_BREAK_TO, nvf_optics_noise(u * f32(NVF_OPTICS_BREAK_CELLS), NVF_OPTICS_BREAK_CELLS, 100u + u32(family)));",
+            "let paws = smoothstep(NVF_OPTICS_PATCH_CALM, NVF_OPTICS_PATCH_FULL, nvf_optics_noise(xz / NVF_OPTICS_PATCH, NVF_OPTICS_PATCH_CELLS, 95u));",
+            "let long_wave = NVF_OPTICS_LONG_WAVE * mix(NVF_OPTICS_WAVE_LEAST, NVF_OPTICS_WAVE_MOST, fract(NVF_OPTICS_JITTER_LONG * n));",
+            "let short_wave = NVF_OPTICS_SHORT_WAVE * mix(NVF_OPTICS_WAVE_LEAST, NVF_OPTICS_WAVE_MOST, fract(NVF_OPTICS_JITTER_SHORT * n + 0.5));",
+            "let beat = NVF_OPTICS_BEAT_LONG + NVF_OPTICS_BEAT_STEP * f32(family % 4);",
+            "let k = round(dir * (NVF_OPTICS_TILE / wave));",
+            "let fade = smoothstep(NVF_OPTICS_WAVE_PX_FROM, NVF_OPTICS_WAVE_PX_TO, NVF_OPTICS_TILE / len / max(nvf_optics_spanned(aniso, dir), 1.0e-6));",
+            "return sqrt(along * along * aniso.z * aniso.z + across * across * aniso.w * aniso.w);",
+            "return vec4<f32>(way, across / clamp(cos_view, NVF_OPTICS_GRAZE_LEAST, 1.0), across);",
+            "return nvf_puddle_slope_still(xz, footprint, vec4<f32>(1.0, 0.0, footprint, footprint), rain, seconds, wind, 1.0);",
+        ] {
+            assert!(source.contains(line), "{line}");
         }
         assert!(source.contains(&format!("const NVF_RIPPLE_LAYERS: u32 = {RIPPLE_LAYERS}u;")));
         assert!(source.contains("const NVF_OPTICS_FIRST_PERSON_FROM: f32 = 1.0 - FIRST_PERSON_DEPTH_SHARE;"));

@@ -2653,6 +2653,9 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         });
         // The normal map's tangents: those the file stores (crate::tangents).
         let (mut material, missing_diffuse) = shape_material_with(&props, &mut mesh, sink, crate::tangents::Tangents::Stored(&stored, crate::tangents::Shapes::Models));
+        if let (true, Some(t)) = (first_person, &missing_diffuse) {
+            crate::nif_spawn::note_first_person_missing(path, &shape_name, t);
+        }
         if !rejected.accept_mesh(o.block, &mesh) {
             continue;
         }

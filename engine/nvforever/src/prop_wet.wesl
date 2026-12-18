@@ -10,10 +10,12 @@
 //   Tropical Weather in Far Cry 6", GDC 2022, slide 33 / guide section 07: "wetnessShadowFactor x
 //   global WetnessFactor"; slide 28 / guide 05: one shared final wetness signal]. Here the shared
 //   signal is the weather-wide film the wet ground's composite uses (rain_wet.rs `RainWetness`),
-//   and the shelter factor is the prop's exposure in its mesh tag, sampled on the CPU from the
-//   cover grid (prop_wet.rs) [design: per shape, not per pixel; the talk's static path reads a
-//   rain-shadow map per pixel in deferred lighting, slide 40 / guide 11, which the NIF material has
-//   no binding for].
+//   and the shelter factor is read per pixel from the weather's cover grid at the mesh's own
+//   place, lifted off the face along its real normal (`nvf_prop_open`; mesh view binding 63,
+//   bevy_pbr `NvfRainCoverView`), as the talk's static path reads its rain-shadow map per pixel
+//   [design; after Weick and Zhou, slide 40 / guide section 11; no code or numbers taken]. The
+//   prop's exposure in its mesh tag (sampled on the CPU over its top, prop_wet.rs) is the early-out
+//   (0: no lookup) and the answer where the grid knows nothing.
 // - Porosity decides the response: porous surfaces darken, sealed ones keep their colour and turn
 //   glossy, metal never darkens [documented: slides 36 and 40 / guide 08 and 11]. Porosity comes
 //   from the dry roughness [documented: slide 37 / guide 09, porosity from the existing smoothness;
@@ -30,12 +32,25 @@
 //   reversed when the object is upside down, drops on their own clocks [documented: slides 48-50 /
 //   guide 15, 16, 17, for weapons and vehicles]. The talk gives props the static path only (film,
 //   no drops: guide 15 "rather than simply assigning animated maps to every world prop"); drops on
-//   sealed props and fewer, smaller, slower ones on middling props are an NVForever adaptation
-//   [design], none on porous ones (water soaks in, slide 36 / guide 08).
+//   sealed props and fewer, slower ones on middling props are an NVForever adaptation [design],
+//   none on porous ones (water soaks in, slide 36 / guide 08).
+// - Resting drops live (`nvf_prop_drop_layer`): two layers on one cell grid, the second half a life
+//   behind the first, so one layer's drops come while the other's go; each drop appears small,
+//   grows, sits, then fades or slides off downhill, and comes back elsewhere in its cell at its next
+//   life [design; the two out-of-phase layers after Weick and Zhou, slides 48-50 / guide section 16;
+//   no code or numbers taken]. Their sizes are world sizes (drops 0.4 to 1.4 units across, beads
+//   about 0.7 to 1.2 wide in lanes about 3 apart, trails about 9), whatever the instance's or the
+//   NIF node's scale: the model frame (gear_wet.wesl `nvf_gear_model_frame`) is in world units.
 //
-// No bindings: the caller hands in what it has. Lengths are world units (70 to a metre).
+// One binding: the cover grid (group 0, binding 63; zeros, read as nothing known, until shared).
+// Lengths are world units (70 to a metre).
 
-import nvforever::gear_wet::{nvf_gear_drops, nvf_gear_runs, nvf_gear_model_frame, NvfGearPlace, NvfGearUv};
+import nvforever::gear_wet::{nvf_gear_hash, nvf_gear_runs, nvf_gear_model_frame, NvfGearPlace, NvfGearUv};
+import nvforever::rain_cover::{nvf_rain_shelter_level_coarse, NVF_RAIN_SLANT_SIDE, NVF_RAIN_SLANT_ROW, NVF_RAIN_STALE};
+
+// The weather's cover grid (rain_cover_gpu.rs `CoverGpu`, bevy_pbr mesh_view_bindings.rs
+// `NvfRainCoverView`): in every mesh view layout; this module is imported only outside the prepass.
+@group(0) @binding(63) var nvf_rain_cover: texture_2d<f32>;
 
 // prop_wet.rs TAG_BASE and the tag's fields: bits 0-3 the exposure 0..15, bit 4 the cover's metal
 // class at the prop's top, bit 5 the test view, bits 6-7 the shape's class (prop_wet.rs `Class`).
@@ -44,6 +59,10 @@ const NVF_PROP_EXPOSURE_MASK: u32 = 15u;
 const NVF_PROP_METAL_BIT: u32 = 16u;
 const NVF_PROP_VIEW_BIT: u32 = 32u;
 const NVF_PROP_CLASS_SHIFT: u32 = 6u;
+// Bit 8: a wide shape (prop_wet.rs WIDE_BIT, WIDE_FROM); a face of it turned up more than
+// GROUND_UP (its normal's world y) is left to the composite.
+const NVF_PROP_WIDE_BIT: u32 = 256u;
+const NVF_PROP_GROUND_UP: f32 = 0.7;
 const NVF_PROP_SEALED: u32 = 1u;
 const NVF_PROP_MIDDLING: u32 = 2u;
 const NVF_PROP_POROUS: u32 = 3u;
@@ -74,22 +93,55 @@ const NVF_PROP_CUBE_FILM: f32 = 0.6;
 // [design].
 const NVF_PROP_BEADS_SEALED: f32 = 0.3;
 const NVF_PROP_BEADS_POROUS: f32 = 0.75;
-// Pattern sizes [design, for props seen from 2 to 20 m at a 960-line main pass]: the gear's drop
-// functions with cells of DROP_CELL and DROP_CELL_FINE units (a drop 0.24 to 0.64 of its cell
-// across: about 2 to 5 units on the large cells), its runs scaled up RUN_SCALE times (lanes about
-// 9 units apart, beads about 2 to 4 units wide, trails about 28 units). Middling shapes: drops and
-// runs MIDDLING_SIZE as large, MIDDLING_COUNT of the drops' amount (fewer drops, runs only in heavy
-// water), runs at MIDDLING_PACE of the speed (a whole number of turns a wrap still).
-const NVF_PROP_DROP_CELL: f32 = 8.0;
-const NVF_PROP_DROP_CELL_FINE: f32 = 5.0;
-const NVF_PROP_RUN_SCALE: f32 = 8.0;
-const NVF_PROP_MIDDLING_SIZE: f32 = 0.7;
+// Resting drops, world sizes whatever the instance's scale [design, from the owner's play test: a
+// raindrop on a car's bonnet is some 0.5 to 2 cm across]: one drop at most a DROP_CELL-unit cell, its
+// radius DROP_SMALL to DROP_LARGE units (0.4 to 1.4 across), DROP_SHARE of the cells used, appearing
+// at DROP_BUD of its size and grown whole by DROP_GROW of its life, fading from DROP_FADE; DROP_SLIDE
+// of them slide off downhill from SLIDE_FROM of their life on a face steeper than SLIDE_STEEP,
+// stretched SLIDE_STRETCH along the fall. Lives: DROP_TURNS to DROP_TURNS + DROP_TURNS_SPAN - 1
+// whole turns a DROP_WRAP of the clock (prop_wet.rs CLOCK_WRAP): 4 to 12 seconds at full rain's
+// clock rate of 1 a second, longer as the rain eases, still when it has stopped.
+const NVF_PROP_DROP_CELL: f32 = 2.4;
+const NVF_PROP_DROP_SMALL: f32 = 0.2;
+const NVF_PROP_DROP_LARGE: f32 = 0.7;
+const NVF_PROP_DROP_SHARE: f32 = 0.7;
+const NVF_PROP_DROP_BUD: f32 = 0.3;
+const NVF_PROP_DROP_GROW: f32 = 0.25;
+const NVF_PROP_DROP_FADE: f32 = 0.7;
+const NVF_PROP_DROP_SLIDE: f32 = 0.35;
+const NVF_PROP_SLIDE_FROM: f32 = 0.55;
+const NVF_PROP_SLIDE_STEEP: f32 = 0.3;
+const NVF_PROP_SLIDE_STRETCH: f32 = 0.6;
+const NVF_PROP_DROP_TILT: f32 = 0.7;
+const NVF_PROP_DROP_SEED: u32 = 21u;
+const NVF_PROP_DROP_WRAP: f32 = 256.0;
+const NVF_PROP_DROP_TURNS: u32 = 21u;
+const NVF_PROP_DROP_TURNS_SPAN: u32 = 44u;
+// The gear's runs scaled RUN_SCALE times (beads about 0.7 to 1.2 units wide, lanes about 3 apart,
+// trails about 9) [design]. Middling shapes: MIDDLING_COUNT of the drops' amount (fewer drops, runs
+// only in heavy water), runs at MIDDLING_PACE of the speed (a whole number of turns a wrap still);
+// the same sizes as on a sealed shape.
+const NVF_PROP_RUN_SCALE: f32 = 2.5;
 const NVF_PROP_MIDDLING_COUNT: f32 = 0.6;
 const NVF_PROP_MIDDLING_PACE: f32 = 0.5;
-// Drops and beads fade out from NEAR to FAR from the camera (25 to 30 m) [design]; under a pixel
-// they fade by the gear's own footprint rule (gear_wet.wesl PX_FROM, PX_TO).
-const NVF_PROP_NEAR: f32 = 1750.0;
-const NVF_PROP_FAR: f32 = 2100.0;
+// Drops and beads are close-range detail: whole to NEAR, gone from FAR (6 to 8 m) [design]; under
+// a pixel they fade by their radius in pixels, PX_FROM to PX_TO. Beyond, the film's gloss alone.
+const NVF_PROP_NEAR: f32 = 420.0;
+const NVF_PROP_FAR: f32 = 560.0;
+const NVF_PROP_PX_FROM: f32 = 0.5;
+const NVF_PROP_PX_TO: f32 = 1.5;
+// Shelter per pixel (`nvf_prop_open`): the grid is asked LIFT units off the face along its normal,
+// SIDE_LIFT more across for a steep face (out from under the shape's own top, a texel being 32
+// units) and UP_LIFT up, the composite's lifts (rain_wet.wesl COVER_LIFT_*) [design]; the mean of
+// four asks TAP units apart, so the answer softens over one texel. A face turned down (UNDER_FROM
+// to UNDER_TO) is not asked: it takes UNDER_SHARE of the shape's exposure as film, and no drops.
+const NVF_PROP_LIFT: f32 = 16.0;
+const NVF_PROP_SIDE_LIFT: f32 = 24.0;
+const NVF_PROP_UP_LIFT: f32 = 12.0;
+const NVF_PROP_TAP: f32 = 16.0;
+const NVF_PROP_UNDER_FROM: f32 = -0.1;
+const NVF_PROP_UNDER_TO: f32 = -0.35;
+const NVF_PROP_UNDER_SHARE: f32 = 0.15;
 // Standing water: the gear's (gear_wet.wesl DROP_ROUGH, STRONG_*, RIM_DARK, CAP_*; prop_wet.rs
 // tests compare them) [design, as there].
 const NVF_PROP_DROP_ROUGH: f32 = 0.08;
@@ -145,6 +197,14 @@ fn nvf_prop_class(tag: u32) -> u32 {
     return select(NVF_PROP_MIDDLING, c, c != 0u);
 }
 
+// Whether a tagged shape's pixel with world normal `n` is the material's: every face of a shape,
+// but a wide shape's faces turned up (from GROUND_UP) stay the composite's, which lays puddles,
+// ripples and runoff on ground (a road piece, a courtyard, a porch's floor) [design].
+fn nvf_prop_owns(tag: u32, n: vec3<f32>) -> bool {
+    let ground = (tag & NVF_PROP_WIDE_BIT) != 0u && n.y > NVF_PROP_GROUND_UP * length(n);
+    return nvf_prop_tagged(tag) && !ground;
+}
+
 // Whether the test view is on for this tagged shape.
 fn nvf_prop_viewing(tag: u32) -> bool {
     return nvf_prop_tagged(tag) && (tag & NVF_PROP_VIEW_BIT) != 0u;
@@ -181,6 +241,72 @@ fn nvf_prop_wet_rough(rough: f32, p: f32, w: f32) -> f32 {
     return 1.0 - mix(s, wet_s, clamp(w, 0.0, 1.0));
 }
 
+// The rain's slant the cover's wind-aligned layer was cast along (Bevy x, z per unit of fall),
+// straight down while the layer idles or nothing is shared.
+fn nvf_prop_slant() -> vec2<f32> {
+    let head = textureLoad(nvf_rain_cover, vec2<i32>(NVF_RAIN_SLANT_SIDE, NVF_RAIN_SLANT_ROW), 0);
+    return select(vec2<f32>(0.0), head.xy, head.w > 0.5);
+}
+
+// The share of the rain that reaches the face at `world` with normal `n` (unit), 0..1: the cover
+// grid asked per pixel off the face (module notes), level-aware (under a deck, inside a bus stop),
+// soft over a texel; where the grid knows nothing, `shape` (the tag's exposure, which counts the
+// unknown as the composite does).
+fn nvf_prop_open(world: vec3<f32>, n: vec3<f32>, shape: f32) -> f32 {
+    let across = vec3<f32>(n.x, 0.0, n.z);
+    let at = world + n * NVF_PROP_LIFT + across * NVF_PROP_SIDE_LIFT + vec3<f32>(0.0, NVF_PROP_UP_LIFT, 0.0);
+    let slant = nvf_prop_slant();
+    let t = NVF_PROP_TAP * 0.5;
+    let a = nvf_rain_shelter_level_coarse(nvf_rain_cover, at + vec3<f32>(-t, 0.0, -t), slant);
+    let b = nvf_rain_shelter_level_coarse(nvf_rain_cover, at + vec3<f32>(t, 0.0, -t), slant);
+    let c = nvf_rain_shelter_level_coarse(nvf_rain_cover, at + vec3<f32>(-t, 0.0, t), slant);
+    let d = nvf_rain_shelter_level_coarse(nvf_rain_cover, at + vec3<f32>(t, 0.0, t), slant);
+    let mean = 0.25 * (a + b + c + d);
+    return clamp(mix(shape, mean.x, smoothstep(0.0, NVF_RAIN_STALE, mean.y)), 0.0, 1.0);
+}
+
+// The life of a drop cell's drop in layer `layer` (0 or 1) at `clock`, for `turns` whole turns a
+// DROP_WRAP and the cell's own phase `phase`: x 0..1 through its life, y which life (counted modulo
+// `turns`, so the count holds across the clock's wrap). The second layer runs half a life behind.
+fn nvf_prop_drop_life(clock: f32, turns: f32, phase: f32, layer: u32) -> vec2<f32> {
+    let t = clock * turns / NVF_PROP_DROP_WRAP + phase + 0.5 * f32(layer);
+    return vec2<f32>(fract(t), f32(u32(floor(t)) % u32(turns)));
+}
+
+// One layer of resting drops at `q` (world units on the face's plane), `down` the world's fall in
+// q's axes (its length the face's steepness): xy the normal's lean in q's axes, z the water, w how
+// far out from the drop's middle (0 middle, 1 rim and beyond). Each cell may hold one drop a life:
+// it appears small, grows, sits, then fades or slides off downhill; its next life is elsewhere in
+// the cell, of another size.
+fn nvf_prop_drop_layer(q: vec2<f32>, down: vec2<f32>, layer: u32, amount: f32, clock: f32, footprint: f32) -> vec4<f32> {
+    let g = q / NVF_PROP_DROP_CELL;
+    let c = vec2<i32>(floor(g));
+    let f = (g - floor(g)) * NVF_PROP_DROP_CELL;
+    let h = nvf_gear_hash(c, NVF_PROP_DROP_SEED);
+    let turns = f32(NVF_PROP_DROP_TURNS + u32(h.w * f32(NVF_PROP_DROP_TURNS_SPAN)));
+    let life = nvf_prop_drop_life(clock, turns, h.x, layer);
+    let p = nvf_gear_hash(c, NVF_PROP_DROP_SEED + 1u + layer + 2u * u32(life.y));
+    let radius = mix(NVF_PROP_DROP_SMALL, NVF_PROP_DROP_LARGE, p.x);
+    let r = radius * mix(NVF_PROP_DROP_BUD, 1.0, smoothstep(0.0, NVF_PROP_DROP_GROW, life.x));
+    let room = NVF_PROP_DROP_CELL - 2.0 * radius;
+    let steep = length(down);
+    let fall = select(vec2<f32>(0.0), down / max(steep, 1.0e-4), steep > 1.0e-4);
+    let slides = fract(p.y * 61.0) < NVF_PROP_DROP_SLIDE && steep > NVF_PROP_SLIDE_STEEP;
+    let slide = select(0.0, smoothstep(NVF_PROP_SLIDE_FROM, 1.0, life.x), slides);
+    let centre = clamp(vec2<f32>(radius) + room * p.yz + fall * (slide * room), vec2<f32>(radius), vec2<f32>(NVF_PROP_DROP_CELL - radius));
+    var d = (f - centre) / r;
+    // Stretched along the fall while it slides.
+    d = d - fall * (dot(d, fall) * (1.0 - 1.0 / (1.0 + NVF_PROP_SLIDE_STRETCH * slide)));
+    let r2 = dot(d, d);
+    let shown = smoothstep(0.0, 0.02, life.x) * (1.0 - smoothstep(NVF_PROP_DROP_FADE, 1.0, life.x));
+    let here = select(0.0, smoothstep(p.w * 0.9, p.w * 0.9 + 0.1, amount), h.y < NVF_PROP_DROP_SHARE);
+    let fade = smoothstep(NVF_PROP_PX_FROM, NVF_PROP_PX_TO, r / max(footprint, 1.0e-6));
+    let out_r = sqrt(min(r2, 1.0));
+    let edge = 1.0 - smoothstep(0.75, 1.0, out_r);
+    let w = select(0.0, shown * here * fade * edge, r2 < 1.0);
+    return vec4<f32>(d * (NVF_PROP_DROP_TILT * w), w, out_r);
+}
+
 // A prop's wetness on what the lighting takes. `amounts`: x the weather's film, y the drops, z the
 // drops' and runs' clock (globals.wesl `nvf_actor_info` y, z, w; prop_wet.rs). `wind`: globals.wesl
 // `nvf_wind`. The film darkens by porosity and glosses by slide 40's rule on every tagged shape;
@@ -211,17 +337,29 @@ fn nvf_prop_apply(tag: u32, amounts: vec3<f32>, wind: vec4<f32>, lit: NvfPropLit
         return wet;
     }
     let normal = place.normal / n_len;
+    // A shape the CPU found wholly sheltered: dry, no lookup.
+    if !(exposure > 0.0) {
+        return wet;
+    }
     let glow = max(max(lit.glow.r, lit.glow.g), lit.glow.b);
     let keep = 1.0 - smoothstep(NVF_PROP_GLOW_FROM, NVF_PROP_GLOW_TO, glow);
-    // The film: the shared signal times the prop's exposure, by the face's slope.
-    let film = clamp(amounts.x, 0.0, 1.0) * exposure * keep;
-    let w = clamp(film * nvf_prop_face(normal, wind), 0.0, 1.0);
+    // A face turned down: a small share of the shape's film, no lookup, no drops; any other face
+    // is asked of the cover per pixel.
+    let under = 1.0 - smoothstep(NVF_PROP_UNDER_TO, NVF_PROP_UNDER_FROM, normal.y);
+    var open = exposure;
+    if under < 1.0 {
+        open = mix(nvf_prop_open(place.world, normal, exposure), open, under);
+    }
+    // The film: the shared signal times the face's own exposure, by its slope (a face turned down
+    // keeps its small share).
+    let film = clamp(amounts.x, 0.0, 1.0) * open * keep;
+    let w = clamp(film * max(nvf_prop_face(normal, wind), NVF_PROP_UNDER_SHARE * under), 0.0, 1.0);
     wet.base = lit.base * (1.0 - NVF_PROP_DARKEN * w * p);
     wet.rough = nvf_prop_wet_rough(lit.rough, p, w);
     let cube_film = w * (1.0 - p) * NVF_PROP_CUBE_FILM;
     wet.water = cube_film;
-    // Drops and beads: none on porous shapes, far off, or with no drops.
-    let drops = clamp(amounts.y, 0.0, 1.0) * exposure * keep;
+    // Drops and beads: none on porous shapes, far off, on faces turned down, or with no drops.
+    let drops = clamp(amounts.y, 0.0, 1.0) * open * keep * (1.0 - under);
     let near = 1.0 - smoothstep(NVF_PROP_NEAR, NVF_PROP_FAR, place.dist);
     if shape_kind == NVF_PROP_POROUS || !(drops > 0.0) || near <= 0.0 {
         return wet;
@@ -236,18 +374,19 @@ fn nvf_prop_apply(tag: u32, amounts: vec3<f32>, wind: vec4<f32>, lit: NvfPropLit
         return wet;
     }
     let middling = shape_kind == NVF_PROP_MIDDLING;
-    let size = select(1.0, NVF_PROP_MIDDLING_SIZE, middling);
     let amount = drops * select(1.0, NVF_PROP_MIDDLING_COUNT, middling);
     let run_clock = amounts.z * select(1.0, NVF_PROP_MIDDLING_PACE, middling);
-    // Drops sit on faces turned up, a few on the sides; beads run down steep faces.
+    // Drops sit on faces turned up, a few on the sides; beads run down steep faces. Both drop
+    // layers on one grid, half a life apart; world sizes (the frame is in world units).
     let up = normal.y;
     let top = smoothstep(0.2, 0.7, up);
     let side = 1.0 - smoothstep(0.55, 0.9, abs(up));
     let sit = max(top, 0.2 * side);
-    let a = nvf_gear_drops(frame.q, NVF_PROP_DROP_CELL * size, 21u, amount, amounts.z, place.footprint);
-    let b = nvf_gear_drops(frame.q + vec2<f32>(3.1, 5.3), NVF_PROP_DROP_CELL_FINE * size, 22u, amount, amounts.z, place.footprint);
-    let rs = NVF_PROP_RUN_SCALE * size;
-    let s = nvf_gear_runs(frame.q / rs, vec2<f32>(-frame.t1.y, -frame.t2.y), amount, run_clock, place.footprint / rs);
+    let fall = vec2<f32>(-frame.t1.y, -frame.t2.y);
+    let a = nvf_prop_drop_layer(frame.q, fall, 0u, amount, amounts.z, place.footprint);
+    let b = nvf_prop_drop_layer(frame.q, fall, 1u, amount, amounts.z, place.footprint);
+    let rs = NVF_PROP_RUN_SCALE;
+    let s = nvf_gear_runs(frame.q / rs, fall, amount, run_clock, place.footprint / rs);
     let lean = ((a.xy + b.xy) * sit + s.xy) * bead_share;
     let wa = a.z * sit;
     let wf = b.z * sit;

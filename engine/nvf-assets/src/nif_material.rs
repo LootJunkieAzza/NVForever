@@ -2913,6 +2913,57 @@ mod tests {
         assert!(types.contains("@if(SHADE_LIGHT)\n    pbr_input.nvf_shade_shadow = -1.0;"));
     }
 
+    /// A first-person shape's alpha is never changed by the weather (the Pip-Boy's gauge, the
+    /// weapon): the coverage rule is not in its pipeline, and no owner mark reaches it (the actors'
+    /// and the props' defs never do).
+    #[test]
+    fn first_person_alpha_is_the_weathers_never() {
+        let shader = include_str!("nif_material.wesl").replace("\r\n", "\n");
+        assert!(shader.contains("@if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && SOFT_EDGES && !FIRST_PERSON_DEPTH) if globals.nvf_weather.x > 0.5 && edge >= NVF_WET_SOLID {"));
+        for line in shader.lines().filter(|l| l.contains("out.color.a = NVF_WET_ACTOR_MARK") || l.contains("nvf_weather.x > 0.5 && edge")) {
+            assert!(line.contains("!FIRST_PERSON_DEPTH") || line.contains("NVF_ACTOR_WET") || line.contains("NVF_PROP_WET"), "{line}");
+        }
+        let first = NifSurfaceKey::from(&NifSurface { first_person: true, ..default() });
+        assert!(!actor_wet_applies(&first, false, true) && !prop_wet_applies(&first, false, true));
+    }
+
+    /// Legacy "PBR" support's reflection amount (nif_material.wesl's legacy block), on the CPU:
+    /// `mode` the env y, `uv` whether the shape has texture coordinates, then the slot-5 mask's red
+    /// and the mask's (or the normal map's) alpha.
+    fn legacy_amount(mode: f32, uv: bool, red: f32, alpha: f32) -> f32 {
+        let mut amount = 0.0;
+        if uv {
+            if mode > 0.5 && mode < 1.5 {
+                amount = red;
+            }
+            if mode > 1.5 {
+                amount = alpha;
+            }
+        }
+        amount
+    }
+
+    /// An absent or constant input never makes a mirror: no mask and no normal-map alpha (mode
+    /// 0) or no texture coordinates give no reflection boost; a mask gives what it holds.
+    #[test]
+    fn legacy_reflection_needs_a_map_that_is_there() {
+        assert_eq!(legacy_amount(0.0, true, 1.0, 1.0), 0.0, "no mask, no normal-map alpha: no boost");
+        assert_eq!(legacy_amount(1.0, false, 1.0, 1.0), 0.0, "no texture coordinates: nothing read");
+        assert_eq!(legacy_amount(1.0, true, 0.3, 1.0), 0.3, "the slot-5 mask's red");
+        assert_eq!(legacy_amount(1.25, true, 0.3, 0.9), 0.3, "with a blur in its alpha: still the red");
+        assert_eq!(legacy_amount(2.0, true, 0.0, 0.6), 0.6, "the normal map's alpha");
+        // The shader is this twin; mode 2 is chosen only where the normal map has an alpha
+        // (env_map.rs `mask_mode`), and mode 0 otherwise.
+        let shader = include_str!("nif_material.wesl").replace("\r\n", "\n");
+        let block = &shader[shader.find("@if(NVF_LEGACY_PBR) var legacy_cube = 0.0;").expect("the legacy block")..];
+        let block = &block[..block.find("legacy_occ = pbr_input.specular_occlusion;").expect("its end")];
+        assert!(block.contains("var legacy_amount = 0.0;") && !block.contains("var legacy_amount = 1.0;"));
+        assert!(block.contains("legacy_amount = env_mask_texel(in.instance_index, legacy_uv);"));
+        assert!(block.contains("if surface.env.y > 1.5 {\n                    legacy_amount = env_mask_alpha(in.instance_index, legacy_uv);"));
+        assert_eq!(crate::env_map::mask_mode(false, crate::env_map::NoMask::NormalAlpha, false), Some(crate::env_map::MaskMode::Full));
+        assert_eq!(crate::env_map::MaskMode::Full as u8, 0);
+    }
+
     /// First-person depth (module notes): the squeeze keeps the near plane at 1, puts the
     /// far end at 1 − share, keeps the order, and is the shader's (same share).
     #[test]
