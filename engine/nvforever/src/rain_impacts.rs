@@ -1094,7 +1094,7 @@ pub(crate) fn follow_weather(
     if state.told != Some(now) {
         if off.is_empty() {
             info!(
-                "rain impacts: {MAX_SLOTS} slots in {TIERS} tiers out to {:.0} units, storm {storm:.2}, striking {rate:.2} a period (far tiers {:.2}, {:.2})",
+                "rain impacts: {MAX_SLOTS} slots, storm {storm:.2}, striking {rate:.2} a period ({TIERS} tiers out to {:.0} units, far tiers {:.2}, {:.2})",
                 tier_band(TIERS - 1).1,
                 tier_rate(rate, 1),
                 tier_rate(rate, 2)
