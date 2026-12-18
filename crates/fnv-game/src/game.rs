@@ -3136,6 +3136,9 @@ pub struct Game<'a> {
     pub unhandled: BTreeMap<u16, u64>,
     /// Calls per opcode that reached a Layer 6 stub.
     pub stubbed: BTreeMap<u16, u64>,
+    /// Calls the script VM skipped as not built yet, by the name the error gives
+    /// ([`fnv_script::vm::VmError::not_built_name`]; `crate::script_misses`, #7896).
+    pub not_built: BTreeMap<String, u64>,
     /// Which unit's calls of an unimplemented function were traced (the unit by its key,
     /// shared with the unit: an `Arc<str>` orders as its text does, and checking a call
     /// against the set copies no text, where a `String` key was one copy per call of such
@@ -4432,6 +4435,7 @@ impl<'a> Game<'a> {
             events: Vec::new(),
             unhandled: BTreeMap::new(),
             stubbed: BTreeMap::new(),
+            not_built: BTreeMap::new(),
             coverage: None,
             unhandled_seen: BTreeSet::new(),
             arg_unread_seen: BTreeSet::new(),
@@ -11978,6 +11982,14 @@ impl Host for Exec<'_, '_> {
     }
 
     fn skipped(&mut self, what: &VmError) {
+        if let Some(name) = what.not_built_name() {
+            match self.game.not_built.get_mut(name) {
+                Some(n) => *n += 1,
+                None => {
+                    self.game.not_built.insert(name.to_string(), 1);
+                }
+            }
+        }
         let unit = self.unit.key();
         self.game.emit(EventKind::Skipped { unit, what: what.to_string() });
     }
