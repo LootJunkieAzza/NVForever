@@ -439,6 +439,8 @@ fn finish_interop_linker(mut linker: Linker<Data>) -> Result<Linker<Data>> {
 fn v04_linker(engine: &Engine) -> Result<Linker<Data>> {
     let mut linker = Linker::new(engine);
     v04::CodeModHostV04::add_to_linker::<_, HasSelf<_>>(&mut linker, |data| data)?;
+    v031::actor_query::add_to_linker::<_, HasSelf<_>>(&mut linker, |data| data)?;
+    v031::render_ext::add_to_linker::<_, HasSelf<_>>(&mut linker, |data| data)?;
     finish_interop_linker(linker)
 }
 
