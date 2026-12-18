@@ -9,9 +9,13 @@
 //!
 //! Main camera only: marked here, extracted to bevy_pbr's
 //! `NvfApertureBindings` on its render view during extraction, as the sun
-//! visibility's bindings are. Depth-only shadow passes have no fragment stage
-//! to discard in, so far casters keep casting: deliberate, it keeps the far
-//! street's shadows continuous across the swap (aperture.wesl notes).
+//! visibility's bindings are, and only while the Seamless locations row is in
+//! effect ([`ApertureOn`]). The main pass and the view's prepass both discard: the
+//! prepass's depth must leave the opening open, or the near place's depth hides the
+//! far place through it (grey under the depth-equal main pass). Depth-only shadow
+//! passes have no fragment stage to discard in, so far casters keep casting:
+//! deliberate, it keeps the far street's shadows continuous across the swap
+//! (aperture.wesl notes).
 
 use crate::fly::FlyCam;
 use crate::place_layers::{slot_number, PlaceSlots};
@@ -36,7 +40,7 @@ pub struct ApertureUniform {
     pub plane: Vec4,
     /// Opening bottom centre (xyz).
     pub origin: Vec4,
-    /// Width axis (xyz unit), opening width (w).
+    /// Width axis (xyz unit), opening half width (w) about the bottom centre.
     pub axis_u: Vec4,
     /// Up axis (xyz unit), opening height (w).
     pub axis_v: Vec4,
@@ -59,12 +63,22 @@ pub(crate) struct ApertureExtracted;
 struct ApertureGpu {
     buffer: Option<(UniformBuffer<ApertureUniform>, ApertureUniform)>,
 }
+
+/// Whether the views carry the opening mask at all (#8713): while the Seamless locations
+/// row is in effect (`Game::seams.active`: the row and Seamless doors on, no co-op).
+/// Off, the views get no aperture bindings, so their pipelines are as without the
+/// feature: no mask call in the main pass and the depth-only prepass kept (bevy_pbr
+/// gives opaque prepass draws a fragment stage for the mask only with the bindings).
+/// Pipelines change only when the row does, not when a seam is staged.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct ApertureOn(pub bool);
+
 pub struct AperturePlugin;
 
 impl Plugin for AperturePlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(app, SHADER, "aperture.wesl", |s, _| Shader::from_wesl(s, "embedded://nvforever/aperture.wesl"));
-        app.init_resource::<ApertureUniform>().add_systems(PostUpdate, (mark_main_camera, fill_uniform, exempt_near_opening).chain());
+        app.init_resource::<ApertureUniform>().init_resource::<ApertureOn>().add_systems(PostUpdate, (mark_main_camera, fill_uniform, exempt_near_opening).chain());
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app.init_resource::<ApertureGpu>().add_systems(ExtractSchedule, extract_aperture.in_set(ApertureExtracted));
     }
@@ -79,14 +93,20 @@ fn mark_main_camera(mut commands: Commands, cams: Query<(Entity, Has<ApertureVie
     }
 }
 
-/// Fill the uniform from the staged seam (if any) and the main camera.
+/// Fill the uniform from the staged seam (if any) and the main camera, and whether the
+/// row is in effect ([`ApertureOn`]).
 fn fill_uniform(
     slots: Res<PlaceSlots>,
     frames: Option<Res<nvf_play::seamless::seam::SeamFrames>>,
     location: Option<Res<nvf_play::Location>>,
+    script: Option<Res<nvf_play::script::ScriptState>>,
     cams: Query<&GlobalTransform, With<ApertureView>>,
-    mut uniform: ResMut<ApertureUniform>,
+    (mut uniform, mut on): (ResMut<ApertureUniform>, ResMut<ApertureOn>),
 ) {
+    let row = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.seams.active);
+    if on.0 != row {
+        on.0 = row;
+    }
     let Ok(cam) = cams.single() else { return };
     let eye = cam.translation();
     uniform.eye = Vec4::new(eye.x, eye.y, eye.z, 0.0);
@@ -159,21 +179,22 @@ fn exempt_near_opening(
     }
 }
 
-/// Extract the uniform and bind it on the marked views (render world).
+/// Extract the uniform and bind it on the marked views (render world), while
+/// [`ApertureOn`]; otherwise take the bindings off.
 fn extract_aperture(
     mut commands: Commands,
-    frame: Extract<Res<ApertureUniform>>,
+    (frame, on): (Extract<Res<ApertureUniform>>, Extract<Res<ApertureOn>>),
     views: Extract<Query<RenderEntity, With<ApertureView>>>,
     bound: Query<Entity, With<NvfApertureBindings>>,
     mut gpu: ResMut<ApertureGpu>,
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
 ) {
     for e in &bound {
-        if !views.iter().any(|v| v == e) {
+        if !on.0 || !views.iter().any(|v| v == e) {
             commands.entity(e).try_remove::<NvfApertureBindings>();
         }
     }
-    if views.is_empty() {
+    if !on.0 || views.is_empty() {
         return;
     }
     let data = **frame;

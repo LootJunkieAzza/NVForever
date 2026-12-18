@@ -22,7 +22,8 @@ struct NvfAperture {
     plane: vec4<f32>,
     // The opening's bottom centre (xyz); w unused.
     origin: vec4<f32>,
-    // The width axis (xyz unit) and the opening's width (w).
+    // The width axis (xyz unit) and the opening's half width (w), measured from
+    // `origin`, the bottom centre.
     axis_u: vec4<f32>,
     // The up axis (xyz unit) and the opening's height (w).
     axis_v: vec4<f32>,
@@ -62,7 +63,7 @@ fn nvf_aperture_discard(p: vec3<f32>, flags: u32) {
         let rel = mix(eye, p, t) - nvf_aperture.origin.xyz;
         let u = dot(rel, nvf_aperture.axis_u.xyz);
         let v = dot(rel, nvf_aperture.axis_v.xyz);
-        through = u >= 0.0 && u <= nvf_aperture.axis_u.w && v >= 0.0 && v <= nvf_aperture.axis_v.w;
+        through = abs(u) <= nvf_aperture.axis_u.w && v >= 0.0 && v <= nvf_aperture.axis_v.w;
     }
     let far = u32(nvf_aperture.params.z);
     if (slot == far) != through {

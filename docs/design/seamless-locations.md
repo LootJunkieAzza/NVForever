@@ -68,8 +68,15 @@ the original shows a loading screen at the gate
   its own distant LOD (`lod::StagedLod`) and the seam translation.
 - Aperture mask: vendored bevy_pbr binding 57 (`aperture.wesl`,
   `aperture.rs`). Each mesh carries a place slot, and actors halfway through
-  the opening are exempt. Shadow passes are not masked, so the far street's
-  shadows stay continuous [design].
+  the opening are exempt. The main view's prepass discards too, so the near
+  place's depth does not hide the far place through the opening. The views
+  carry the mask only while the row is in effect (`ApertureOn`): with it off,
+  every pipeline is as without the feature. Shadow passes are not masked, so
+  the far street's shadows stay continuous [design].
+- The gate itself: the chain-link gate in each opening (`SEAM_GATES`,
+  0x00169450 and 0x0016AE37, `NVFreesideStripDoor`) is disabled while the row
+  is in effect, so the opening is a gap to walk through, and enabled again
+  with the row off [owner 2026-12-18].
 - Walk-through: `seam::walk_through` flips the world when the feet pass the
   opening plane. The near door's script runs without travel, and
   `Game::complete_seam_crossing` does not bring followers along. Eye

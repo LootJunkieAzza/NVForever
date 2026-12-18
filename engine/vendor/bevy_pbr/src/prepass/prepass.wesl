@@ -212,3 +212,12 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
 
     return out;
 }
+
+// NVForever aperture (#8713): a depth-only prepass on a view with the opening mask has a
+// fragment stage for the discard alone (prepass/mod.rs), with no colour target and no
+// output, so it may not return FragmentOutput (an empty struct is invalid).
+@if(NVF_APERTURE && !PREPASS_FRAGMENT && VERTEX_OUTPUT_INSTANCE_INDEX)
+@fragment
+fn fragment(in: VertexOutput) {
+    nvf_aperture_discard(in.world_position.xyz, mesh[in.instance_index].flags);
+}

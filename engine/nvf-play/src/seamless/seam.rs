@@ -26,6 +26,13 @@ use std::collections::HashMap;
 /// 2026-12-17: the east gate only].
 pub const SEAM_DOORS: &[(u32, u32)] = &[(0x0011641F, 0x00116423)];
 
+/// The chain-link gates standing in those openings (`NVFreesideStripDoor` STAT:
+/// 0x00169450 in WastelandNV, 0x0016AE37 in FreesideNorthWorld) [observed:
+/// fnvtool world refs]: disabled while the seams are active, so the opening is a
+/// plain gap to walk through; enabled again otherwise [owner 2026-12-18: remove
+/// the gate].
+pub const SEAM_GATES: &[u32] = &[0x00169450, 0x0016AE37];
+
 /// The settings row (`seamless-locations`, NVF Features › World Interaction),
 /// off by default; greyed without Seamless doors (settings layout `NEEDS`).
 #[derive(Resource, Default, Debug, Clone, Copy)]
@@ -45,7 +52,8 @@ pub(super) fn build(app: &mut App) {
     app.init_resource::<SeamSettings>()
         .init_resource::<SeamFrames>()
         .add_systems(Update, ensure_built.in_set(PlaySet::Physics).before(super::stage::stage))
-        .add_systems(Update, walk_through.in_set(PlaySet::Physics).after(super::stage::stage).before(super::fade::run));
+        .add_systems(Update, walk_through.in_set(PlaySet::Physics).after(super::stage::stage).before(super::fade::run))
+        .add_systems(Update, gate_pieces.in_set(PlaySet::Physics).after(super::stage::stage));
     add_setting(
         app,
         Setting {
@@ -59,6 +67,21 @@ pub(super) fn build(app: &mut App) {
             slider: None,
         },
     );
+}
+
+/// Keep [`SEAM_GATES`] disabled exactly while `Game::seams` is active: with
+/// collision and drawing following through [`crate::RefChanged`], as a script's
+/// Disable does. Checked every frame, so a save taken with the row on and loaded
+/// with it off gets its gates back.
+fn gate_pieces(script: Option<Res<ScriptState>>, mut sim: ResMut<SimState>, mut changed: MessageWriter<crate::RefChanged>) {
+    let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) else { return };
+    let want = !rt.game.seams.active;
+    for &id in SEAM_GATES {
+        if sim.world.is_enabled(FormId(id)).is_ok_and(|on| on != want) && sim.world.set_enabled(FormId(id), want).is_ok() {
+            changed.write(crate::RefChanged::new(id));
+            info!("seamless: gate piece 0x{id:08X} {}", if want { "back in place" } else { "removed for the seam" });
+        }
+    }
 }
 
 /// One door's frame from its DOOR record's bounds and placement, facing where its

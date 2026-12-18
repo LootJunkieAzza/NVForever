@@ -416,9 +416,15 @@ impl SpecializedMeshPipeline for PrepassPipelineSpecializer {
 }
 
 fn is_depth_only_opaque_prepass(mesh_key: MeshPipelineKey) -> bool {
-    !mesh_key.intersects(MeshPipelineKey::MAY_DISCARD | MeshPipelineKey::PREPASS_READS_MATERIAL)
-        && mesh_key.intersection(MeshPipelineKey::ALL_PREPASS_BITS)
-            == MeshPipelineKey::DEPTH_PREPASS
+    // NVForever aperture (#8713): a view with the opening mask discards in the prepass's
+    // fragment stage too, with the material's bindings, or the near place's depth hides
+    // the far place through the opening.
+    !mesh_key.intersects(
+        MeshPipelineKey::MAY_DISCARD
+            | MeshPipelineKey::PREPASS_READS_MATERIAL
+            | MeshPipelineKey::NVF_APERTURE,
+    ) && mesh_key.intersection(MeshPipelineKey::ALL_PREPASS_BITS)
+        == MeshPipelineKey::DEPTH_PREPASS
 }
 
 impl PrepassPipeline {
@@ -613,6 +619,12 @@ impl PrepassPipeline {
         ) {
             shader_defs.push("PREPASS_FRAGMENT".into());
         }
+        // NVForever aperture (#8713): the opening mask's discard, in a fragment stage of
+        // its own (`fragment_required` below); prepass.wesl gives it an entry point with
+        // no output when nothing else needs `PREPASS_FRAGMENT`.
+        if mesh_key.contains(MeshPipelineKey::NVF_APERTURE) {
+            shader_defs.push("NVF_APERTURE".into());
+        }
         if self.metadata_use_uniform_buffers {
             shader_defs.push("METADATA_USE_UNIFORM_BUFFERS".into());
         }
@@ -645,6 +657,7 @@ impl PrepassPipeline {
         // prepass shader, or we are emulating unclipped depth in the fragment shader.
         let fragment_required = !targets.is_empty()
             || emulate_unclipped_depth
+            || mesh_key.contains(MeshPipelineKey::NVF_APERTURE)
             || (mesh_key.contains(MeshPipelineKey::MAY_DISCARD)
                 && material_properties
                     .get_shader(PrepassFragmentShader)
@@ -1063,9 +1076,10 @@ pub fn check_prepass_views_need_specialization(
         Option<&DepthPrepass>,
         Option<&NormalPrepass>,
         Option<&MotionVectorPrepass>,
+        Has<crate::render::NvfApertureBindings>,
     )>,
 ) {
-    for (view, msaa, depth_prepass, normal_prepass, motion_vector_prepass) in views.iter_mut() {
+    for (view, msaa, depth_prepass, normal_prepass, motion_vector_prepass, aperture) in views.iter_mut() {
         let mut view_key = MeshPipelineKey::from_msaa_samples(msaa.samples());
         if depth_prepass.is_some() {
             view_key |= MeshPipelineKey::DEPTH_PREPASS;
@@ -1075,6 +1089,10 @@ pub fn check_prepass_views_need_specialization(
         }
         if motion_vector_prepass.is_some() {
             view_key |= MeshPipelineKey::MOTION_VECTOR_PREPASS;
+        }
+        // NVForever aperture (#8713): as the main pass's key (render/mesh.rs).
+        if aperture {
+            view_key |= MeshPipelineKey::NVF_APERTURE;
         }
 
         if let Some(current_key) = view_key_cache.get_mut(&view.retained_view_entity) {

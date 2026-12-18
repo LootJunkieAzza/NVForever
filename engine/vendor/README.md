@@ -1321,7 +1321,7 @@ nvforever `sun_visibility.wesl` (39 to 42, 45, 46), `ssao_lighting.wesl` (43, 44
 | 32 | `NVF_AERIAL_LUT` | `NvfAerialLutBindings` | `NVF_AERIAL_LUT` | 22 |
 | 34 | `NVF_RT_EFFECTS` | `NvfRtEffectsBindings` | none: the NIF material pushes its own | 24 |
 | 35 | `NVF_SURFACE_BUFFER` | `NvfSurfaceBuffer` (bevy_core_pipeline), any sample count; taken off again for draws outside the main opaque pass (material.rs) | `NVF_SURFACE_BUFFER`, fragment stage only, with the buffer's colour targets | none: no view binding |
-| 36 | `NVF_APERTURE` | `NvfApertureBindings` | `NVF_APERTURE` | 23 |
+| 36 | `NVF_APERTURE` | `NvfApertureBindings` (nvforever binds it only while the Seamless locations row is in effect); the prepass key too (`prepass/mod.rs` `check_prepass_views_need_specialization`), where it also gives opaque draws a fragment stage with their material's bindings (no depth-only prepass) so the near place's depth is discarded at the opening | `NVF_APERTURE` (the prepass's own entry point in `prepass.wesl` when nothing else needs `PREPASS_FRAGMENT`) | 23 |
 
 Bit 33 is held for #5963 (below).
 
