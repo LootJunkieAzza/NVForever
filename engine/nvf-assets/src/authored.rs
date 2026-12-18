@@ -1641,6 +1641,42 @@ pub fn physical_pbr() -> bool {
     *PHYSICAL_PBR.get_or_init(|| false)
 }
 
+/// The run's Legacy "PBR" support state (the settings row `legacy-pbr`;
+/// docs/spec-notes/pbr-materials.md "Legacy materials under Physical lighting"), fixed at the
+/// start as [`PHYSICAL_PBR`] is. It needs Physical PBR: [`legacy_pbr`] is off without it.
+static LEGACY_PBR: OnceLock<bool> = OnceLock::new();
+
+/// Fix the run's Legacy "PBR" support state before the first shader hook and material.
+pub fn set_legacy_pbr(on: bool) {
+    if LEGACY_PBR.set(on).is_err() && *LEGACY_PBR.get_or_init(|| false) != on {
+        warn!("legacy material support: already fixed for this run; the setting takes effect at the next start");
+    }
+}
+
+/// Whether this run shades the game's own (not authored) lit materials by their four legacy
+/// controls under Physical lighting: the normal map's alpha as the highlight's strength, the
+/// material's glossiness as its width, the environment mask as the amount of reflection and,
+/// where a mask carries one, its alpha as the reflection's blur (nif_material.wesl
+/// `NVF_LEGACY_PBR`). Set at the start and only with [`physical_pbr`].
+pub fn legacy_pbr() -> bool {
+    *LEGACY_PBR.get_or_init(|| false) && physical_pbr()
+}
+
+/// The shader def of [`legacy_pbr`] (nif_material.rs `specialize`).
+pub const LEGACY_PBR_DEF: &str = "NVF_LEGACY_PBR";
+
+/// The roughness a legacy material's highlight starts from under [`legacy_pbr`]: the
+/// glossiness read as it is under display-value lighting (`gloss`'s roughness), held to
+/// [`LEGACY_ROUGHNESS`] [design; the bounds are tuning values: the lower one keeps a
+/// glossiness in the hundreds from drawing a pin-point highlight the sun aliases, the upper
+/// one leaves room for the mask to dull it further].
+pub fn legacy_roughness(gloss_roughness: f32) -> f32 {
+    gloss_roughness.clamp(LEGACY_ROUGHNESS.0, LEGACY_ROUGHNESS.1)
+}
+
+/// The range of [`legacy_roughness`] [design, tuning values].
+pub const LEGACY_ROUGHNESS: (f32, f32) = (0.22, 0.9);
+
 /// The run's Subsurface scattering state (the settings row `subsurface-scattering`;
 /// docs/design/graphics-enhanced.md §3.26), fixed at the start as [`PHYSICAL_PBR`] is. It
 /// needs Physical PBR: [`sss_enabled`] is off without it.

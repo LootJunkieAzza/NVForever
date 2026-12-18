@@ -252,7 +252,7 @@ const fn effect(enhanced: [Cap; 5]) -> Entry {
 ///
 /// A row whose cost was measured cites it beside its line; the others say "unmeasured". The
 /// costs are each row against a fresh install's value, the rest of the picture unchanged.
-pub const TABLE: [(&str, Entry); 57] = [
+pub const TABLE: [(&str, Entry); 58] = [
     // Shadows.
     ("sun-shadows", Entry::Files),
     ("shadow-filter", Entry::Files),
@@ -304,6 +304,8 @@ pub const TABLE: [(&str, Entry); 57] = [
     // Max's 10, 13 and 9 (GTX 1050) [observed], within two launches' spread; no tier
     // changes it. Off in both looks, so off in the Vanilla look as every effect.
     ("physical-pbr", effect(FREE)),
+    // Off in both looks, unmeasured: two texel reads on shapes that reflect.
+    ("legacy-pbr", effect(FREE)),
     // Off in both looks, unmeasured.
     // Slice 2: Off at Low, Medium and Steam Deck.
     ("subsurface-scattering", effect(FREE)),

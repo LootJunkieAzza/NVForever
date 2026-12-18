@@ -181,6 +181,20 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
 const NVF_WET_ACTOR_MARK: f32 = 0.99215686;
 const NVF_WET_SOLID: f32 = 0.96;
 
+// [design] Legacy "PBR" support (NVF_LEGACY_PBR; docs/spec-notes/pbr-materials.md "Legacy
+// materials under Physical lighting"), tuning values all four:
+// - the most reflectance a specular mask alone gives: F0 = 0.16 x 0.7^2 = 0.078, the top of
+//   the dielectric range, so a mask never makes a metal by itself;
+// - the F0 a fully masked-in environment map stands for: no map says metal, so a neutral 0.5,
+//   bright enough to carry a reflection, short of a clean metal's 0.6 to 0.95;
+// - the sharpest a mask's blur alpha may make a reflection;
+// - the amount (scale x mask) from which the view's cube has taken over the whole of the
+//   additive environment map.
+@if(NVF_LEGACY_PBR) const LEGACY_REFLECTANCE_MOST: f32 = 0.7;
+@if(NVF_LEGACY_PBR) const LEGACY_F0_REFLECT: f32 = 0.5;
+@if(NVF_LEGACY_PBR) const LEGACY_BLUR_LEAST: f32 = 0.12;
+@if(NVF_LEGACY_PBR) const LEGACY_CUBE_FULL: f32 = 0.08;
+
 // [design] Whether the drawing view has a cube of its own. ENVIRONMENT_MAP alone does not say
 // so: bevy_pbr also sets it for a view that sees a light-probe volume, and then leaves
 // `view_cubemap_index` at -1 (vendor/bevy_pbr/src/light_probe/mod.rs, the view's light probe
@@ -1295,7 +1309,75 @@ fn nif_fragment(
             let a_aa = r_cal * r_cal;
             let a_filtered = sqrt(clamp(a_aa * a_aa + clamp(0.25 * desert_n_var, 0.0, 0.18), 0.002, 1.0));
             pbr_input.material.perceptual_roughness = clamp(sqrt(a_filtered), r_cal, 0.98);
-            pbr_input.material.reflectance = min(pbr_input.material.reflectance, vec3(0.38));
+            @if(!NVF_LEGACY_PBR) pbr_input.material.reflectance = min(pbr_input.material.reflectance, vec3(0.38));
+            // Legacy "PBR" support: the mask's bright texels keep a dielectric's whole range
+            // (LEGACY_REFLECTANCE_MOST, F0 up to 0.078), so a worn edge painted into the mask
+            // still catches the light; the roughness above is the glossiness's own
+            // (nif_spawn.rs `legacy`), dulled where the mask is dark.
+            @if(NVF_LEGACY_PBR) pbr_input.material.reflectance = min(pbr_input.material.reflectance, vec3(select(0.38, LEGACY_REFLECTANCE_MOST, (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT) != 0u)));
+        }
+    }
+    // [design] Legacy "PBR" support (NVF_LEGACY_PBR; nvf-assets authored.rs `legacy_pbr`;
+    // docs/spec-notes/pbr-materials.md "Legacy materials under Physical lighting"): a lit,
+    // opaque or alpha-tested shape with the game's own maps and an environment map, without
+    // the window flag. Its four controls are read apart: the normal map's alpha is the
+    // highlight's strength (already in the reflectance: Bevy's specular texture), the
+    // glossiness its width (the roughness nif_spawn.rs gave), the environment mask the amount
+    // of reflection, and a slot-5 mask's alpha, where it has one (env y 1.25), the
+    // reflection's blur. The amount raises F0 from the dielectric's towards LEGACY_F0_REFLECT;
+    // the metallic stays 0 and the base colour is untouched, since no map says what is metal.
+    // The values are dry: the weather's wet response (NVF_GEAR_WET, NVF_ACTOR_WET below, the
+    // surface buffer for nvforever rain_wet.wesl) reads them after this block.
+    // legacy_cube is the share of the reflection the view's cube takes over from the additive
+    // environment map further down; legacy_occ the occlusion before the reflection gate.
+    @if(NVF_LEGACY_PBR) var legacy_cube = 0.0;
+    @if(NVF_LEGACY_PBR) var legacy_occ = 1.0;
+    @if(NVF_LEGACY_PBR && NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !NIF_SURFACE_BLEND && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !NVF_OUTFIT && !BLEND_MULTIPLY) {
+        let legacy_am = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+        let legacy_opaque_or_mask = legacy_am != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND
+            && legacy_am != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED
+            && legacy_am != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD;
+        if surface.emissive_rule.w < 0.5
+            && surface.env.x > 0.0
+            && surface.env_how.z < 0.5
+            && legacy_opaque_or_mask
+            && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u
+            && pbr_input.material.metallic < 0.05
+        {
+            var legacy_amount = 1.0;
+            var legacy_blur = -1.0;
+            @if(VERTEX_UVS_A) {
+                let legacy_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
+                if surface.env.y > 0.5 && surface.env.y < 1.5 {
+                    legacy_amount = env_mask_texel(in.instance_index, legacy_uv);
+                }
+                if surface.env.y > 1.125 && surface.env.y < 1.5 {
+                    legacy_blur = env_mask_alpha(in.instance_index, legacy_uv);
+                }
+                if surface.env.y > 1.5 {
+                    legacy_amount = env_mask_alpha(in.instance_index, legacy_uv);
+                }
+            }
+            let legacy_w = saturate(surface.env.x * legacy_amount);
+            // Strength: the mask-scaled reflectance as a dielectric's F0, then towards the
+            // reflecting F0 by the amount.
+            let legacy_refl = min(pbr_input.material.reflectance, vec3(LEGACY_REFLECTANCE_MOST));
+            let legacy_f0 = mix(0.16 * legacy_refl * legacy_refl, vec3(LEGACY_F0_REFLECT), legacy_w);
+            pbr_input.material.reflectance = sqrt(legacy_f0 / 0.16);
+            // Width: the glossiness's roughness; where the mask's alpha holds a blur, that
+            // instead on the texels that reflect.
+            var legacy_r = pbr_input.material.perceptual_roughness;
+            if legacy_blur >= 0.0 {
+                legacy_r = mix(legacy_r, clamp(legacy_blur, LEGACY_BLUR_LEAST, 1.0), smoothstep(0.02, 0.2, legacy_w));
+            }
+            // Kaplanyan and Hill's specular anti-aliasing, as the block above.
+            let legacy_dndx = dpdx(pbr_input.N);
+            let legacy_dndy = dpdy(pbr_input.N);
+            let legacy_a = legacy_r * legacy_r;
+            let legacy_filtered = sqrt(clamp(legacy_a * legacy_a + clamp(0.25 * (dot(legacy_dndx, legacy_dndx) + dot(legacy_dndy, legacy_dndy)), 0.0, 0.18), 0.002, 1.0));
+            pbr_input.material.perceptual_roughness = clamp(sqrt(legacy_filtered), legacy_r, 0.98);
+            legacy_cube = smoothstep(0.0, LEGACY_CUBE_FULL, legacy_w);
+            legacy_occ = pbr_input.specular_occlusion;
         }
     }
     // NVF_PBR_PARALLAX_MASK (nvf-assets authored.rs `parallax_mask`, a development switch, off
@@ -1524,6 +1606,19 @@ fn nif_fragment(
         let reflect_weight = select(0.0, reflect_share * reflect_occ, surface.emissive_rule.w > 0.5 && nvf_view_has_cube());
         pbr_input.specular_occlusion = pbr_input.specular_occlusion * reflect_weight;
     }
+    // Legacy "PBR" support: a legacy material that reflects (legacy_cube above 0) reads the
+    // view's cube as an authored one does, by its amount, with the occlusion from before the
+    // gate; in a view without a cube nothing takes the additive environment map's place.
+    // With reflections off (no NVF_PBR_REFLECT) no gate ran: the sky's image-based light
+    // reaches every surface by its F0, so the share stands wherever the view has that light.
+    @if(NVF_LEGACY_PBR && !PREPASS_PIPELINE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) if legacy_cube > 0.0 {
+        if nvf_view_has_cube() {
+            pbr_input.specular_occlusion = legacy_occ * reflect_share * reflect_occ * legacy_cube;
+        } else {
+            legacy_cube = 0.0;
+        }
+    }
+    @if(NVF_LEGACY_PBR && !ENVIRONMENT_MAP) legacy_cube = 0.0;
     // An eye: the socket hides most of the sky from its cornea (eye_sky_share); the lids and
     // socket shade it (eye_socket_occlusion), its light and its sky reflection alike; the
     // iris ends in its limbal ring. Here, after the FaceGen tint, on the final colour.
@@ -1749,6 +1844,9 @@ fn nif_fragment(
                 mask = env_mask_alpha(in.instance_index, (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy);
             }
             var reflection = env_cube_texel(in.instance_index, dir) * surface.env.x * mask * env_fade;
+            // Legacy "PBR" support: the share of the reflection the view's cube drew in the
+            // lighting above is not added a second time.
+            @if(NVF_LEGACY_PBR) reflection *= 1.0 - legacy_cube;
             // × the scene light (env_how.y 2, the default for shapes without the window
             // flag; env_scene_light above).
             if surface.env_how.y > 1.5 {

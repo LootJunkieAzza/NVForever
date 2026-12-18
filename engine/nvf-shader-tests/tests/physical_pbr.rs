@@ -376,6 +376,43 @@ fn physical_lighting_without_reflections_keeps_the_metal_gain() {
     }
 }
 
+/// Legacy "PBR" support (`NVF_LEGACY_PBR`, nvf-assets authored.rs `legacy_pbr`; set only with
+/// `NVF_PHYSICAL_PBR`): the NIF main pass compiles and validates with it in every combination
+/// it meets: with and without the reflection gate and an environment map on the view, on a
+/// textured shape (the masks are read by its texture coordinates), on first-person gear, and on
+/// the variants that leave the legacy block out (the blend type, an outfit, skin).
+#[test]
+fn legacy_pbr_compiles_in_every_main_pass_variant() {
+    let textured = ["VERTEX_UVS", "VERTEX_UVS_A", "STANDARD_MATERIAL_BASE_COLOR_TEXTURE"];
+    for (pairing, mut compiler) in [(false, Compiler::with_physical_pbr()), (true, Compiler::with_physical_pbr_and_pairing())] {
+        for extra in [&[][..], &textured[..], &["FIRST_PERSON_DEPTH", "SHADE_LIGHT"][..], &["MAY_DISCARD"][..], &["NIF_SURFACE_BLEND"][..], &["NVF_OUTFIT"][..]] {
+            for reflect in [false, true] {
+                for env_map in [false, true] {
+                    let mut defs = vec!["NVF_PHYSICAL_PBR", "NVF_LEGACY_PBR", "DISTANCE_FOG"];
+                    defs.extend_from_slice(extra);
+                    if reflect {
+                        defs.push("NVF_PBR_REFLECT");
+                    } else {
+                        // Physical lighting with reflections off keeps the metal def.
+                        defs.push("NVF_PBR_METAL");
+                    }
+                    if env_map {
+                        defs.push("ENVIRONMENT_MAP");
+                    }
+                    let compiled = compiler.compile("nvf_assets/nif_material.wesl", &defs);
+                    assert!(
+                        compiled.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment),
+                        "{defs:?} (pairing {pairing}): a fragment entry point"
+                    );
+                }
+            }
+        }
+    }
+    let mut sss = Compiler::with_sss(true);
+    let compiled = sss.compile("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "NVF_LEGACY_PBR", "DISTANCE_FOG", "NVF_SKIN_SSS", "ENVIRONMENT_MAP", "NVF_PBR_REFLECT"]);
+    assert!(compiled.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment), "skin with the legacy def");
+}
+
 /// Whether a function whose name contains `name_part` holds an `f32` literal equal to
 /// `target` (within `1e-6`); false when no such function is in the module.
 fn function_has_f32_literal(compiled: &Compiled, name_part: &str, target: f32) -> bool {

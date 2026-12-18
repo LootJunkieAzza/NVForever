@@ -1753,6 +1753,18 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     let (reflectance, masked) = specular(props, normal.is_some(), unmasked);
     let physical = crate::authored::physical_pbr();
     let sss = crate::authored::sss_enabled();
+    // Legacy "PBR" support (docs/spec-notes/pbr-materials.md "Legacy materials under Physical
+    // lighting"): a lit, opaque or alpha-tested shape with the specular flag that carries
+    // something to read, a specular mask or an environment map; never skin, eyes, hair or
+    // an outfit, which Physical lighting shades by their own rules. A set found for the
+    // shape overwrites these values later (`crate::authored::apply`).
+    let legacy = crate::authored::legacy_pbr()
+        && props.specular
+        && !(props.skin || props.eye || props.hair || props.unlit)
+        && props.refraction.is_none()
+        && matches!(alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_))
+        && (masked || env.is_some())
+        && classify_outfit_shape(props, diffuse.map(String::as_str), alpha_mode, false, env.is_some()) == OUTFIT_NONE;
     // Skin under subsurface scattering: the per-vertex curvature the pre-integrated
     // scattering reads (skin_curvature.rs). A kept copy (`Tangents::Keep`) is not drawn.
     if sss && props.skin && drawn_mesh {
@@ -1770,6 +1782,10 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         gloss_roughness(gloss).clamp(HAIR_ROUGHNESS.0, HAIR_ROUGHNESS.1)
     } else if physical && !props.specular && !props.hair {
         gloss_roughness(gloss).max(0.86)
+    } else if legacy {
+        // Legacy "PBR" support: the glossiness is the highlight's width as it stands, with no
+        // guess from the texture's name; the shader dulls it where the mask is dark.
+        crate::authored::legacy_roughness(gloss_roughness(gloss))
     } else if physical {
         physical_unauthored_roughness(props, diffuse.map(String::as_str), alpha_mode, env.is_some(), gloss)
     } else {
@@ -1824,6 +1840,13 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         // unscaled term (`EnvAids::light_for`, #6255).
         let blended = matches!(alpha_mode, AlphaMode::Blend | AlphaMode::Premultiplied);
         (material.extension.env, material.extension.env_how) = crate::env_map::env_uniforms(&e, mode, blended, aids);
+        // Legacy "PBR" support: a slot-5 mask whose alpha is not opaque throughout carries the
+        // reflection's blur there (`env_map::SLOT5_WITH_BLUR`) [hypothesis: the packs' own
+        // published description of their reflection patch; a mask saved with a meaningless
+        // alpha would read as one too].
+        if legacy && !e.window && mode == crate::env_map::MaskMode::Slot5 && e.mask.as_deref().is_some_and(|m| !textures.alpha_is_opaque(m)) {
+            material.extension.env.y = crate::env_map::SLOT5_WITH_BLUR;
+        }
         material.extension.env_cube = Some(cube);
         material.extension.env_mask = mask;
     }

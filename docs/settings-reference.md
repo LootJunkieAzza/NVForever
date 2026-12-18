@@ -2219,6 +2219,22 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.25
 
+### `legacy-pbr`: Legacy "PBR" support - Experimental
+
+- On the page: On: mods' gloss and reflection masks keep worn edges, broad highlights and reflections under
+  Physical lighting. Needs Physical lighting and a restart. Not in the original.
+- In full: For textures made for the original's shading rather than a `textures\pbr\` set.
+  A lit, opaque shape without a pack's materials is shaded from its own maps: the normal
+  map's alpha sets how strong the highlight is, the material's glossiness how wide, the
+  environment mask how much the surface reflects, and a mask's alpha, where it has one, how
+  blurred the reflection is. Reflecting parts read the view's reflection in place of the
+  added environment map, never both. Nothing is treated as metal. Skin, eyes, hair, outfits,
+  glass and blended shapes are unchanged. Advanced weather wets these surfaces from the same
+  values. Greyed while Physical lighting is off. Read at the start. Off by default and in
+  every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/spec-notes/pbr-materials.md "Legacy materials under Physical lighting"
+
 ### `subsurface-scattering`: Subsurface scattering (experimental)
 
 - On the page: On: skin lets light through; eyes look wet, hair and outfits sheen. Needs Physical lighting and

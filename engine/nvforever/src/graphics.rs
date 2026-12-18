@@ -287,6 +287,10 @@ pub struct Graphics {
     /// Physical PBR lighting (graphics-enhanced.md §3.25; off in both presets, fixed at the
     /// start: nvf_assets `authored::set_physical_pbr`) [design, #3827].
     pub physical_pbr: bool,
+    /// Legacy material support under Physical lighting (docs/spec-notes/pbr-materials.md
+    /// "Legacy materials under Physical lighting"; needs `physical_pbr`; fixed at the start:
+    /// nvf_assets `authored::set_legacy_pbr`; off in every preset) [design].
+    pub legacy_pbr: bool,
     /// Skin, eyes, hair and foliage scattering (graphics-enhanced.md §3.26; needs
     /// `physical_pbr`; fixed at the start: nvf_assets `authored::set_sss_enabled`) [design, #1503].
     pub subsurface_scattering: bool,
@@ -358,7 +362,7 @@ impl Reflections {
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing,
 /// shadow-filter, full-detail, distant-object, cloud-level, reflection and bounce-look choices
 /// that are not vanilla's, in the order of [`Graphics::describe`].
-pub const KEYS: [&str; 42] = [
+pub const KEYS: [&str; 43] = [
     "ambient-occlusion",
     "fine-shadows",
     "bloom",
@@ -391,6 +395,7 @@ pub const KEYS: [&str; 42] = [
     "aerial-perspective",
     "night-sky-detail",
     "physical-pbr",
+    "legacy-pbr",
     "subsurface-scattering",
     "ssgi",
     "screen-space-reflections",
@@ -487,6 +492,7 @@ impl Graphics {
             // Off in every preset: an addition of our own [design, #2995].
             night_sky_detail: false,
             physical_pbr: false,
+            legacy_pbr: false,
             subsurface_scattering: false,
             ssgi: false,
             // Off in every preset: an experiment of our own [design, #6151; the fork owner's
@@ -551,6 +557,7 @@ impl Graphics {
             "aerial-perspective" => &mut self.aerial_perspective,
             "night-sky-detail" => &mut self.night_sky_detail,
             "physical-pbr" => &mut self.physical_pbr,
+            "legacy-pbr" => &mut self.legacy_pbr,
             "subsurface-scattering" => &mut self.subsurface_scattering,
             "ssgi" => &mut self.ssgi,
             crate::surface_buffer::reflect::KEY => &mut self.screen_space_reflections,
@@ -654,6 +661,8 @@ impl Graphics {
             (self.aerial_perspective, "aerial perspective"),
             (self.night_sky_detail, "night sky detail"),
             (self.physical_pbr, "physical PBR lighting"),
+            // Needs Physical lighting, as subsurface scattering below.
+            (self.legacy_pbr && self.physical_pbr, "legacy material support"),
             // The effect needs Physical lighting (main.rs logs it off without it), so the
             // line names it only when that is on (#8524).
             (self.subsurface_scattering && self.physical_pbr, "subsurface scattering"),
@@ -2273,6 +2282,18 @@ mod tests {
         assert!(!g.describe().contains("subsurface scattering"), "named without Physical lighting");
         g.physical_pbr = true;
         assert!(g.describe().contains("subsurface scattering"), "not named with Physical lighting");
+    }
+
+    /// Legacy "PBR" support is off in every look, is a `--graphics-only` key, and the
+    /// `graphics:` line names it only with Physical lighting, which it needs.
+    #[test]
+    fn legacy_pbr_is_off_by_default_and_named_only_with_physical_lighting() {
+        assert!(!Graphics::preset(Preset::Vanilla).legacy_pbr && !Graphics::preset(Preset::Enhanced).legacy_pbr);
+        let mut g = Graphics::only(&["legacy-pbr".into()]).expect("legacy-pbr");
+        assert!(g.legacy_pbr);
+        assert!(!g.describe().contains("legacy material support"), "named without Physical lighting");
+        g.physical_pbr = true;
+        assert!(g.describe().contains("legacy material support"), "not named with Physical lighting");
     }
 
     #[test]
