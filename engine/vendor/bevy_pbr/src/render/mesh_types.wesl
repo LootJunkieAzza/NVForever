@@ -74,7 +74,7 @@ struct MorphAttributes {
 const MESH_FLAGS_VISIBILITY_RANGE_INDEX_BITS: u32     = (1u << 16u) - 1u;
 // NVForever aperture (#8713): the place slot (1=A, 2=B, 3=C) in bits 16-17, and
 // the never-mask bit 18. Matches `MeshFlags` in mesh.rs.
-const MESH_FLAGS_NV_PLACE_SLOT_BITS: u32 = 0b11u << 16u;
+const MESH_FLAGS_NV_PLACE_SLOT_BITS: u32 = 3u << 16u;
 const MESH_FLAGS_NV_PLACE_SLOT_SHIFT: u32 = 16u;
 const MESH_FLAGS_NV_APERTURE_EXEMPT_BIT: u32 = 1u << 18u;
 const MESH_FLAGS_AABB_BASED_VISIBILITY_RANGE_BIT: u32 = 1u << 27u;
