@@ -11,10 +11,13 @@
 // distance, so the fog the world shaders drew is not drawn twice; a lightning flash lights them
 // by the local density. In a thunderstorm the curtains are darker, of more contrast, swept by
 // the wind too, and thicker towards the horizon; with no storm the arithmetic is the shower's.
+// While a rain weather fades in or out a storm front crosses the land (storm_front.wesl): each
+// step's density takes the front's share at the step's own place, so the curtain is seen coming.
 // Entry `rain_haze`. An engineering choice of NVForever's own, not the original game's [design].
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import nvforever::wind_field::nvf_wind_band;
+import nvforever::storm_front::nvf_front_share;
 
 struct Rain {
     // xyz: the camera's right in the world; w: the projection's x scale.
@@ -56,6 +59,12 @@ struct Rain {
     // x: how much of a thunderstorm it is (0 a shower); yz: the wind's carried displacement
     // (world x, z, within the noise's period); w: the clouds' heading, z.
     storm: vec4<f32>,
+    // A storm front (storm_front.wesl `nvf_front_share`): its anchor and heading,
+    front_at: vec4<f32>,
+    // its edges, scale (0: no front) and core band's gain,
+    front: vec4<f32>,
+    // its bend.
+    front_bend: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> rain: Rain;
@@ -327,7 +336,8 @@ fn rain_haze(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let c = rain_cover(from_cloud, fine);
         cover_sum += c;
         let cover = rain_storm_cover(rain_coverage(c));
-        let rho = rain_density(s, p.y, cover);
+        // A storm front's share at the step's own place (1 without one: one uniform test).
+        let rho = rain_density(s, p.y, cover) * nvf_front_share(p.xz, rain.front_at, rain.front, rain.front_bend);
         if rho <= 0.0 {
             continue;
         }

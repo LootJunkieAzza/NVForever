@@ -61,6 +61,14 @@
 //!   no eased share survives a trip between worldspaces at like coordinates. The impacts read the
 //!   published [`LocalRain`] (rain_impacts.rs, ordered after [`follow_weather`]), never an eased
 //!   copy of their own.
+//! - **A storm front** (storm_front.rs): while a rain weather fades in over a dry one or out to
+//!   one, the rain arrives and leaves as a front crossing the land with the wind. Both answers
+//!   above take its share ([`RainField::front`], `storm_front::FrontNow::share`, at the place
+//!   itself, not its source, so a turn of the wind never moves it): 0 ahead of the front, the
+//!   weather's full rain over its rain now behind it. [`LocalRain`] is the eased field's share
+//!   times the front's at the camera (the front is soft already and is not eased again). The
+//!   haze takes the same share at each step (rain_haze.wesl, storm_front.wesl `nvf_front_share`):
+//!   the curtain is seen crossing the land. In steady weather the share is 1 exactly.
 //! - **The colour**: the camera's fog colour (`DistanceFog`, as `sky.rs` sets it for either
 //!   lighting mode), darker under dense cover ([`DARKEN`]), going back to the fog colour with
 //!   distance by the game's fog share (the fog the world shaders drew is not drawn twice), mixed
@@ -784,9 +792,11 @@ pub fn ease_local_rain(prev: f32, target: f32, dt: f32) -> f32 {
 }
 
 /// How heavy the rain is at the camera, for the rain about it (the streaks, the drops, the
-/// sound) [design]: `share` against the weather's mean, in [`LOCAL_RANGE`], eased over
-/// [`LOCAL_EASE_SECS`] ([`RainField::share_at`] at the camera; at once after a jump,
-/// [`JUMP_UNITS`]); 1 exactly with `known` false when there is no data,
+/// sound) [design]: `share` against the weather's mean: the field's, in [`LOCAL_RANGE`], eased
+/// over [`LOCAL_EASE_SECS`] ([`RainField::field_share_at`] at the camera; at once after a jump,
+/// [`JUMP_UNITS`]), times a storm front's share there, not eased (0 ahead of the front, up to
+/// `storm_front::SHARE_MOST` behind it while the weather's own rain is still fading in; 1 with
+/// none); 1 exactly with `known` false when there is no data,
 /// Advanced weather is off, the camera is indoors or under water, or nothing falls. Kept by
 /// [`follow_weather`] each frame; inserted as [`LocalRain::NEUTRAL`] (the derived default has a
 /// share of 0: read `known` or take the resource as inserted).
@@ -814,6 +824,9 @@ pub struct RainField {
     /// The world's mean and the softened share's scale at this storm ([`ImageNorms`] with the
     /// image); `None`: the field's alone.
     pub norm: Option<(f32, f32)>,
+    /// A storm front crossing the land this frame (storm_front.rs); the default is none (its
+    /// share 1 everywhere).
+    pub front: crate::storm_front::FrontNow,
 }
 
 impl RainField {
@@ -827,10 +840,23 @@ impl RainField {
         }
     }
 
-    /// The rain at `world` against the weather's mean (in [`LOCAL_RANGE`], about 1 on average):
-    /// the cover the shader takes at the place's own source ([`coverage`] of the image and the
-    /// field), against the world's mean. 1 while nothing falls or at a place that is no number.
+    /// The rain at `world` against the weather's intensity now: [`Self::field_share_at`] times a
+    /// storm front's share at the place itself (0 ahead of it, the full rain over the rain now
+    /// behind it; 1 with none, so in steady weather it is the field's alone and averages about 1).
+    /// 1 while nothing falls or at a place that is no number.
     pub fn share_at(&self, world: Vec3) -> f32 {
+        let (cover, _) = self.cover_at(world);
+        match cover {
+            Some(c) => share_of(c, self.cells.storm, self.norm.unwrap_or_else(|| field_mean(self.cells.storm))) * self.front.share(Vec2::new(world.x, world.z)),
+            None => 1.0,
+        }
+    }
+
+    /// The rain field's own share at `world` against the weather's mean (in [`LOCAL_RANGE`], about
+    /// 1 on average), without the front: the cover the shader takes at the place's own source
+    /// ([`coverage`] of the image and the field), against the world's mean. 1 while nothing falls
+    /// or at a place that is no number.
+    pub fn field_share_at(&self, world: Vec3) -> f32 {
         let (cover, _) = self.cover_at(world);
         match cover {
             Some(c) => share_of(c, self.cells.storm, self.norm.unwrap_or_else(|| field_mean(self.cells.storm))),
@@ -948,6 +974,13 @@ pub struct RainHaze {
     /// wind's carried displacement (`WindState::drift`, within the noise's period); w: the
     /// clouds' heading, z.
     pub storm: Vec4,
+    /// A storm front ([`RainField::front`], storm_front.wesl `nvf_front_share`'s `at`): xy its
+    /// anchor (world x, z), zw its heading.
+    pub front_at: Vec4,
+    /// Its edges (units downwind of the anchor), its scale (0: no front) and its core band's gain.
+    pub front: Vec4,
+    /// Its bend: wavenumber, phase, amplitude; w unused.
+    pub front_bend: Vec4,
 }
 
 impl RainHaze {
@@ -962,6 +995,8 @@ pub struct RainHazePlugin;
 impl Plugin for RainHazePlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "rain_haze.wesl");
+        // rain_haze.wesl imports the front's share from it.
+        crate::storm_front::load_shader(app);
         app.add_plugins((ExtractComponentPlugin::<RainHaze>::default(), UniformComponentPlugin::<RainHaze>::default()))
             .insert_resource(LocalRain::NEUTRAL)
             .init_resource::<RainField>()
@@ -1000,6 +1035,8 @@ pub(crate) struct Follow {
     norms: Option<ImageNorms>,
     /// Another world or a travel outdoors ([`starts_again`]).
     place: crate::rain_wet::PlaceTrack,
+    /// A storm front's latch (storm_front.rs; its one owner).
+    front: crate::storm_front::FrontTrack,
     /// What was last logged: the intensity in tenths, the reason it is off.
     told: Option<(i32, &'static str)>,
     aid_told: bool,
@@ -1076,12 +1113,15 @@ pub(crate) fn follow_weather(
     let (Some(sky), Ok((gt, proj, fog, mut rain))) = (sky, cams.single_mut()) else {
         state.told = None;
         state.local = None;
+        // A change first seen again after this counts its front as passed.
+        state.front = crate::storm_front::FrontTrack::default();
         put_local(&mut local, LocalRain::NEUTRAL);
         field.set_if_neq(RainField::default());
         return;
     };
     let Projection::Perspective(p) = proj else {
         state.local = None;
+        state.front = crate::storm_front::FrontTrack::default();
         put_local(&mut local, LocalRain::NEUTRAL);
         field.set_if_neq(RainField::default());
         return;
@@ -1157,34 +1197,63 @@ pub(crate) fn follow_weather(
     let (uv, has_image) = cloud.map_or((Vec4::ZERO, 0.0), |c| (Vec4::new(c.uv_scale.x, c.uv_scale.y, c.uv_offset.x, c.uv_offset.y), 1.0));
     let heading = wind.as_deref().map_or(Vec2::X, |w| w.cloud_direction().try_normalize().unwrap_or(Vec2::X));
     let cells = Cells { drift: state.drift.as_vec2(), carried, heading, storm };
+    // A storm front: latched at its change's start (the camera's place, the wind's heading), seen
+    // every frame, rain or not yet, indoors too, so a change's start is never missed; passed after
+    // a travel or a jump (storm_front.rs).
+    let change = crate::storm_front::change_of(&sky);
+    let (latch, made) = state.front.step(change.as_ref(), Vec2::new(cam.x, cam.z), velocity, heading, jump);
+    if let (true, Some(l)) = (made, latch) {
+        info!(
+            "storm front: {} {}, heading ({:.2}, {:.2}), band {:.0} units each side of ({:.0}, {:.0}), {:.0} units a second over {:.0} s",
+            if change.is_some_and(|c| c.edge == crate::storm_front::Edge::Lead) { "rain arriving" } else { "rain leaving" },
+            if l.passed { "(already passed: seen under way)" } else { "latched" },
+            l.heading.x,
+            l.heading.y,
+            l.half,
+            l.anchor.x,
+            l.anchor.y,
+            l.speed(),
+            l.ramp_secs,
+        );
+    }
+    let front = match (latch, change) {
+        (Some(l), Some(c)) if !crate::storm_front::switched_off() => crate::storm_front::FrontNow::new(&l, c.edge, c.share, storm),
+        _ => crate::storm_front::FrontNow::default(),
+    };
     // The rain here: the same cover the shader draws, at the camera's own source. Not with the
     // test aid's off either: it hides the haze, not the weather.
     let raining = !fall.indoors && !under && fall.intensity > 0.0;
-    if raining && wind.is_some() && crate::wind_field::advanced() {
+    let fielded = raining && wind.is_some() && crate::wind_field::advanced();
+    // The haze draws the front the field has, none otherwise.
+    let drawn_front = if fielded { front } else { crate::storm_front::FrontNow::default() };
+    if fielded {
         let bytes = image_bytes(images.as_deref(), cloud);
         let prev = state.norms;
         state.norms = bytes.and_then(|(data, size)| ImageNorms::of(data, size, prev));
         // `uv` is the image's (zero without one, and then no bytes either).
         let image = bytes.and_then(|(data, size)| CoverPatch::new(data, size, uv, source(cam, base, s)));
         let norm = image.and(state.norms).map(|n| n.at(storm));
-        let next = RainField { intensity: fall.intensity, slant: s, base, cells, image, norm };
-        let target = next.share_at(cam);
+        let next = RainField { intensity: fall.intensity, slant: s, base, cells, image, norm, front };
+        let target = next.field_share_at(cam);
         // Eased over LOCAL_EASE_SECS (a shaft takes some seconds to pass); at once after a jump.
+        // The front's share is soft already and a pure function of the change's progress: taken
+        // as it is, not eased again.
         let share = next_local(state.local, target, dt, jump);
         state.local = Some(share);
-        put_local(&mut local, LocalRain { share, known: true });
+        let front_here = front.share(Vec2::new(cam.x, cam.z));
+        put_local(&mut local, LocalRain { share: share * front_here, known: true });
         if *AID == Aid::Log {
             state.log_secs += dt.max(0.0);
             if state.log_secs >= LOG_SECS {
                 state.log_secs = 0.0;
                 let (cover, image_cover) = next.cover_at(cam);
                 info!(
-                    "rain at each stage: weather {:.2}, field at the camera {:.2} (share {target:.2}, cover {:.2}, image {}), eased share {share:.2} -> {:.2}; cells carried by the {}, base {base:.0}{}",
+                    "rain at each stage: weather {:.2}, field at the camera {:.2} (share {target:.2}, cover {:.2}, image {}), eased share {share:.2}, storm front {front_here:.2} -> {:.2}; cells carried by the {}, base {base:.0}{}",
                     fall.intensity,
                     next.rate_at(cam),
                     cover.unwrap_or(0.0),
                     image_cover.map_or_else(|| "none".to_string(), |c| format!("{c:.2}")),
-                    fall.intensity * share,
+                    fall.intensity * share * front_here,
                     carrier.map_or("nothing (no wind)", Carrier::name),
                     if jump { ", a jump" } else { "" },
                 );
@@ -1214,6 +1283,9 @@ pub(crate) fn follow_weather(
         cloud: Vec4::new(has_image, CELL_SHARE_WITH_IMAGE, COVER_FROM, COVER_TO),
         cells: Vec4::new(cells.drift.x, cells.drift.y, view, heading.x),
         storm: Vec4::new(storm, carried.x, carried.y, heading.y),
+        front_at: drawn_front.at,
+        front: drawn_front.edge,
+        front_bend: drawn_front.bend,
     };
 }
 
@@ -1906,7 +1978,7 @@ mod tests {
         let s = slant(Vec2::new(300.0, 100.0), RAIN_FALL_SPEED);
         for storm in [0.0, 0.5, 1.0] {
             let cells = Cells { drift: Vec2::new(1_000.0, 50_000.0), carried: Vec2::ZERO, heading: Vec2::X, storm };
-            let plain = RainField { intensity: 0.8, slant: s, base, cells, image: None, norm: None };
+            let plain = RainField { intensity: 0.8, slant: s, base, cells, image: None, norm: None, front: crate::storm_front::FrontNow::default() };
             let cam = Vec3::new(2_500.0, 300.0, -7_000.0);
             assert_eq!(plain.share_at(cam), local_rain(cam, base, s, &cells, 0.8), "the field alone, as before");
             assert_eq!(plain.rate_at(cam), 0.8 * plain.share_at(cam));
@@ -1936,6 +2008,45 @@ mod tests {
         assert_eq!(dry.rate_at(Vec3::ZERO), 0.0);
         assert_eq!(dry.share_at(Vec3::ZERO), 1.0);
         assert_eq!(dry.cover_at(Vec3::ZERO), (None, None));
+    }
+
+    /// A storm front multiplies the field's share at the place itself (not its source): none ahead,
+    /// the full rain over the rain now behind; without one (steady weather, Advanced weather off:
+    /// the default) the share is the field's alone, so its mean over the land is unchanged.
+    #[test]
+    fn a_storm_front_shapes_the_share_and_steady_weather_keeps_the_mean() {
+        use crate::storm_front::{Change, Edge, FrontNow, FrontTrack};
+        let base = 20_000.0;
+        let s = slant(Vec2::new(300.0, 100.0), RAIN_FALL_SPEED);
+        let cells = Cells { drift: Vec2::new(1_000.0, 50_000.0), carried: Vec2::ZERO, heading: Vec2::X, storm: 0.0 };
+        let steady = RainField { intensity: 1.0, slant: s, base, cells, image: None, norm: None, front: FrontNow::default() };
+        let mut sum = 0.0;
+        let n = 50 * 50;
+        for k in 0..n {
+            let p = Vec3::new((k % 50) as f32 * 3_001.7 - 90_000.0, 500.0, (k / 50) as f32 * 2_977.3 + 4_000.0);
+            assert_eq!(steady.share_at(p), steady.field_share_at(p), "no front: the field's alone");
+            sum += steady.share_at(p);
+        }
+        assert!((sum / n as f32 - 1.0).abs() < 0.1, "the steady mean {}", sum / n as f32);
+        // Rain arriving, a third of its ramp shown, the front moving along +x from the origin.
+        let mut t = FrontTrack::default();
+        t.step(None, Vec2::ZERO, Vec2::ZERO, Vec2::X, false);
+        let c = Change { key: (1, 2), edge: Edge::Lead, share: 1.0 / 3.0, fade: 0.3, ramp_secs: 100.0 };
+        let (l, _) = t.step(Some(&c), Vec2::ZERO, Vec2::new(400.0, 0.0), Vec2::X, false);
+        let front = FrontNow::new(&l.expect("latched"), Edge::Lead, c.share, 0.0);
+        let arriving = RainField { intensity: c.share, front, ..steady };
+        for z in [-20_000.0, 0.0, 15_000.0] {
+            for x in [-60_000.0_f32, -20_000.0, 0.0, 20_000.0, 60_000.0] {
+                let p = Vec3::new(x, 500.0, z);
+                let want = steady.field_share_at(p) * front.share(Vec2::new(x, z));
+                assert!((arriving.share_at(p) - want).abs() < 1e-5, "{p}");
+                assert_eq!(arriving.field_share_at(p), steady.field_share_at(p));
+            }
+        }
+        // Far upwind it rains the full rain; far downwind not at all.
+        let up = Vec3::new(-60_000.0, 500.0, 0.0);
+        assert!((arriving.rate_at(up) - steady.field_share_at(up)).abs() < 1e-4, "the full rain behind the front");
+        assert_eq!(arriving.rate_at(Vec3::new(60_000.0, 500.0, 0.0)), 0.0, "none ahead of it");
     }
 
     /// rain_haze.wesl's rain field (its `cells:` part, compiled alone beside wind_field.wesl) run
@@ -2040,7 +2151,7 @@ mod tests {
         let start = source.find("struct Rain {").expect("struct Rain");
         let end = start + source[start..].find("\n}").expect("the struct's end");
         let fields: Vec<&str> = source[start..end].lines().skip(1).map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
-        let names = ["view_x", "view_y", "view_z", "origin", "viewport", "fall", "shape", "air", "fog", "fog_colour", "flash", "cloud_uv", "cloud", "cells", "storm"];
+        let names = ["view_x", "view_y", "view_z", "origin", "viewport", "fall", "shape", "air", "fog", "fog_colour", "flash", "cloud_uv", "cloud", "cells", "storm", "front_at", "front", "front_bend"];
         let expected: Vec<String> = names.iter().map(|n| format!("{n}: vec4<f32>,")).collect();
         assert_eq!(fields, expected);
         assert!(names.iter().all(|n| !n.contains("sun")), "the cover is never read along the sun");
@@ -2126,7 +2237,11 @@ mod tests {
         use crate::mesh_blend_shader_tests::{compose, vendored_modules};
         use bevy::shader::ShaderDefVal;
         let mut modules = vendored_modules();
-        for (name, source) in [("nvforever/rain_haze", include_str!("rain_haze.wesl")), ("nvforever/wind_field", include_str!("wind_field.wesl"))] {
+        for (name, source) in [
+            ("nvforever/rain_haze", include_str!("rain_haze.wesl")),
+            ("nvforever/wind_field", include_str!("wind_field.wesl")),
+            ("nvforever/storm_front", include_str!("storm_front.wesl")),
+        ] {
             modules.push((format!("embedded://{name}.wesl"), source.into()));
         }
         for multi in [false, true] {

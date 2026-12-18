@@ -481,6 +481,7 @@ type CamParts = (
     Option<&'static crate::rain_streaks::RainStreaks>,
     Option<&'static crate::rain_impacts::RainImpacts>,
     Option<&'static crate::rain_runoff::RainRunoff>,
+    Option<&'static crate::rain_wet::RainWet>,
 );
 
 /// What [`choose_lights`] keeps between frames: the choice's bounded storage and the lights
@@ -500,11 +501,11 @@ fn choose_lights(
     mut table: ResMut<RainLightTable>,
     (mut told, mut work): (Local<Option<(usize, usize)>>, Local<Choosing>),
 ) {
-    let Ok((cam_at, fog, cam_layers, streaks, impacts, runoff)) = cams.single() else {
+    let Ok((cam_at, fog, cam_layers, streaks, impacts, runoff, wet)) = cams.single() else {
         table.clear();
         return;
     };
-    let drawn = streaks.map_or(0, crate::rain_streaks::RainStreaks::count).saturating_add(impacts.map_or(0, crate::rain_impacts::RainImpacts::count)).saturating_add(runoff.map_or(0, crate::rain_runoff::RainRunoff::count));
+    let drawn = streaks.map_or(0, crate::rain_streaks::RainStreaks::count).saturating_add(impacts.map_or(0, crate::rain_impacts::RainImpacts::count)).saturating_add(runoff.map_or(0, crate::rain_runoff::RainRunoff::count)).saturating_add(u32::from(wet.is_some_and(crate::rain_wet::RainWet::draws)));
     if !wanted(crate::wind_field::advanced(), drawn, *AID_OFF) {
         table.clear();
         tell(&mut told, 0, 0);

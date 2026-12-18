@@ -21,6 +21,13 @@
 //! - **Dome layers** (no volumetric clouds): the layers' flash glow is shaped by a lobe about the
 //!   place's direction ([`dome_code`], cloud_flash.wesl `nvf_cloud_flash_dome`), between
 //!   [`DOME_FLOOR`] and [`DOME_PEAK`] times the flat glow.
+//! - **Over a bolt** (phase 4, bolt.rs): when the flash is drawn as a cloud-to-ground bolt, the
+//!   glow's place is [`ABOVE_BOLT`] over the bolt's top ([`flash_place`]), so the cloud lights
+//!   about the channel's root; a cloud-to-cloud flash (no bolt) keeps the hashed place. Only the
+//!   place moves: when, how bright and for how long stay the flash's own, and the glow is still
+//!   added after the history [design; after Weick and Zhou, "Simulating Tropical Weather in Far
+//!   Cry 6", GDC 2022, slide 122 / guide section 46: the flash lit in the upsample, not in the
+//!   history-producing march; no code or numbers taken].
 //! - **Off** with Advanced weather off, indoors and between flashes: [`CloudFlash::on`] is false
 //!   and every consumer draws as it did before.
 //!
@@ -45,6 +52,9 @@ pub const STRIKE_REACH: (f32, f32) = (18_000.0, 72_000.0);
 pub const STRIKE_ABOVE_BASE: (f32, f32) = (6_000.0, 24_000.0);
 /// Below this the flash's light counts as none (the archetype march's own threshold).
 pub const FLASH_EPSILON: f32 = 1e-4;
+/// How far above a bolt's top (its root at the cloud base) the glow is placed, game units
+/// [design: the lower edge of [`STRIKE_ABOVE_BASE`], inside the cloud the channel leaves].
+pub const ABOVE_BOLT: f32 = STRIKE_ABOVE_BASE.0;
 /// The glow at the place's core and everywhere in a lit cloud, times the flash light
 /// (cloud_flash.wesl, compared by a test) [design: by eye against the flat glow the dome had].
 pub const CORE_GAIN: f32 = 1.6;
@@ -154,8 +164,8 @@ pub fn glow(alpha: f32, dir: Vec3, light: Vec4, at: Vec4) -> Vec3 {
     light.truncate() * body * (CORE_GAIN * (-near * at.w).exp() + RIM_GAIN)
 }
 
-/// A 64-bit mix (SplitMix64's finaliser) of `x`, for a hash with no state.
-fn mix64(mut x: u64) -> u64 {
+/// A 64-bit mix (SplitMix64's finaliser) of `x`, for a hash with no state (bolt.rs shares it).
+pub(crate) fn mix64(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -180,9 +190,18 @@ pub fn strike_place(count: u32, weather: u32, cam: Vec3, base: f32) -> Vec3 {
     Vec3::new(cam.x + angle.cos() * d, y, cam.z + angle.sin() * d)
 }
 
+/// Where flash number `count` lights the clouds: [`ABOVE_BOLT`] over the bolt's top while
+/// bolt.rs draws one for this flash (`bolt_top`), else [`strike_place`].
+pub fn flash_place(count: u32, weather: u32, cam: Vec3, base: f32, bolt_top: Option<Vec3>) -> Vec3 {
+    match bolt_top.filter(|t| t.is_finite()) {
+        Some(top) => top + Vec3::Y * ABOVE_BOLT,
+        None => strike_place(count, weather, cam, base),
+    }
+}
+
 /// The cloud base a flash stands on: the rain's (while it rains), the cover's plane, else
-/// [`crate::cloud_shadows::PLANE_ABOVE_GROUND`] over the camera.
-fn strike_base(rain: Option<&crate::rain_haze::RainField>, cover: Option<f32>, cam: Vec3) -> f32 {
+/// [`crate::cloud_shadows::PLANE_ABOVE_GROUND`] over the camera (bolt.rs stands its bolts on it).
+pub(crate) fn strike_base(rain: Option<&crate::rain_haze::RainField>, cover: Option<f32>, cam: Vec3) -> f32 {
     rain.filter(|r| r.intensity > 0.0 && r.base.is_finite())
         .map(|r| r.base)
         .or(cover.filter(|b| b.is_finite()))
@@ -193,14 +212,17 @@ fn strike_base(rain: Option<&crate::rain_haze::RainField>, cover: Option<f32>, c
 #[derive(Default)]
 pub(crate) struct Held {
     count: Option<u32>,
+    /// The bolt's top the place was chosen with (bolt.rs), if any.
+    bolt: Option<Vec3>,
     place: Vec3,
 }
 
-/// Each frame, after the weather's lightning: the flash's light and, when a new flash began
-/// (`WeatherFx::flashes` moved on), a new place; held through the flash's return stroke.
+/// Each frame, after the weather's lightning and bolt.rs: the flash's light and, when a new flash
+/// began (`WeatherFx::flashes` moved on) or its bolt appeared, a new place ([`flash_place`]); held
+/// through the flash's return stroke.
 #[allow(clippy::type_complexity)]
 pub(crate) fn follow_flash(
-    (sky, fx): (Option<Res<SkyState>>, Option<Res<crate::weather_fx::WeatherFx>>),
+    (sky, fx, bolt): (Option<Res<SkyState>>, Option<Res<crate::weather_fx::WeatherFx>>, Option<Res<crate::bolt::Bolt>>),
     (rain, cover): (Option<Res<crate::rain_haze::RainField>>, Option<Res<crate::cloud_shadows::CloudCoverPublished>>),
     cam: Query<&GlobalTransform, With<FlyCam>>,
     mut flash: ResMut<CloudFlash>,
@@ -217,10 +239,13 @@ pub(crate) fn follow_flash(
     }
     let cam = cam.translation();
     let count = fx.as_deref().map_or(0, |f| f.flashes);
-    if held.count != Some(count) {
+    let top = bolt.as_deref().and_then(|b| b.top_for(count));
+    // A bolt that ends while the flash still lights (bolt.rs `MAX_LIFE`) leaves the glow where it is.
+    if held.count != Some(count) || (top.is_some() && held.bolt != top) {
         let base = strike_base(rain.as_deref(), cover.as_deref().and_then(|c| c.0.as_ref()).map(|c| c.plane_height), cam);
-        held.place = strike_place(count, sky.weather.form_id, cam, base);
+        held.place = flash_place(count, sky.weather.form_id, cam, base, top);
         held.count = Some(count);
+        held.bolt = top;
     }
     flash.set_if_neq(CloudFlash { light, place: held.place });
 }
@@ -285,6 +310,25 @@ mod tests {
         assert!(quadrants.iter().all(|&q| q > 50), "{quadrants:?}");
         assert_ne!(strike_place(7, 1, cam, base), strike_place(7, 2, cam, base), "another weather, another place");
         assert_ne!(strike_place(7, 1, cam, base), strike_place(8, 1, cam, base));
+    }
+
+    /// With a bolt the glow sits over its top; without one (a cloud-to-cloud flash, Advanced
+    /// weather off, no bolt module) the place is phase 3's hashed one, exactly.
+    #[test]
+    fn the_glow_sits_over_the_bolt_and_is_phase_3s_without_one() {
+        let cam = Vec3::new(1_000.0, 300.0, -2_000.0);
+        let base = 20_000.0;
+        for count in 1..50 {
+            assert_eq!(flash_place(count, 7, cam, base, None), strike_place(count, 7, cam, base));
+        }
+        let top = Vec3::new(30_000.0, base, -9_000.0);
+        assert_eq!(flash_place(3, 7, cam, base, Some(top)), top + Vec3::Y * ABOVE_BOLT);
+        assert_eq!(flash_place(3, 7, cam, base, Some(Vec3::NAN)), strike_place(3, 7, cam, base), "a top that is no number");
+        // The dome's lobe follows the bolt's direction.
+        let on = CloudFlash { light: Vec3::ONE, place: flash_place(3, 7, cam, base, Some(top)) };
+        let (x, w) = dome_code(Some(&on), cam);
+        let to = (on.place - cam).normalize();
+        assert!((x - to.x).abs() < 1e-6 && (w - DOME_ON - to.z).abs() < 1e-6);
     }
 
     /// The base: the rain's while it rains, else the cover's, else above the camera.

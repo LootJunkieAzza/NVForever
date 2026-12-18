@@ -14,8 +14,14 @@
 //   view has it, else a bounded guess from the picture;
 // - shallow puddles on nearly flat ground that is the topmost surface under open sky
 //   (nvforever::rain_puddle); their water moves with the rain falling there and the wind, and
-//   reflects what a short trace of the picture finds, else the view's cube, else the sky's
-//   colour (nvforever::rain_optics).
+//   reflects what a short trace of the picture finds (nvforever::rain_optics), else `wet_fallback`;
+// - what is reflected where no trace stands (`wet_fallback`, phase 4): the picture's far field
+//   along the reflected way where it shows something far, else the view's cube at the
+//   roughness's mip, else the weather's sky colour; the sky part of the cube and of the far field
+//   drawn toward the weather's sky by how overcast it is, the flash added to what lacks it, the
+//   brightness the far field shows carried onto the cube and the sky colour (no bright seam where
+//   the trace or the far field ends), less sky where the cover grid finds shelter; and on strong
+//   film and puddles the glints of the lamp table's nearest lights (`wet_lamps`).
 // Left alone: the sky (no depth), the first-person arms and weapon (their squeezed depth),
 // vegetation that wets itself (trees, leaf cards, billboards and grass mark their pixels in the
 // colour target's alpha while the vegetation map is on: `wet_plant`), silhouettes, emissive or
@@ -52,6 +58,12 @@
 //   halvings and the end), so at most 56, and 5 more depth and 5 scene reads at a hit; one
 //   cube read where the trace does not hold. Worst about 75 depth reads, 6 scene, 1 cube.
 // The reflection test view traces a second time.
+// - the fallback (phase 4), on puddle pixels and on film whose sheen passes 1e-4: 1 depth read and
+//   1 of the copy for the far field (none where the way turns behind the camera or lies past
+//   FAR_OUTSIDE of the picture), 1 cube read where the cube is valid;
+// - the lamps, only while the table holds lights, on puddle pixels from LAMP_POOL_FROM and film
+//   from LAMP_FILM_FROM: 1 + one a light looked at (at most NVF_RAIN_LIGHT_MAX, 16) + 2 for each
+//   of at most LAMP_EVAL in range: at most 25 texel reads of the table.
 // - the player's footsteps' rings (puddle_step.rs): on puddle pixels only, with a live step, up to
 //   8 steps of two crests each (a length, two exponentials a step); no texture read.
 
@@ -63,6 +75,8 @@ import nvforever::rain_cover::{nvf_rain_open_level, nvf_rain_shelter_level_coars
 import nvforever::rain_puddle::{wet_noise, wet_puddle};
 import nvforever::rain_puddle::{wet_step_rings, STEP_RING_WIDTH};
 import nvforever::rain_optics::{NvfPuddleView, nvf_puddle_footprint, nvf_puddle_slope, nvf_puddle_reflect, NVF_PUDDLE_REFLECT_WORTH, NVF_PUDDLE_ROUGH};
+import nvforever::rain_optics::nvf_puddle_env;
+import nvforever::rain_light::{nvf_rain_light_falloff, NVF_RAIN_LIGHT_MAX};
 
 struct Wet {
     // xyz: the camera's right in the world; w: the projection's x scale.
@@ -104,6 +118,9 @@ struct Wet {
     // rotation.
     env: vec4<f32>,
     env_rotation: vec4<f32>,
+    // The weather the reflections follow (rain_wet.rs `RainWet::weather`): x how overcast the sky
+    // is 0..1, y the lights in the lamp table (0: none, the lamps not read); zw unused.
+    weather: vec4<f32>,
     // The player's recent footsteps in puddles (puddle_step.rs `PuddleSteps::uniform`): xy the
     // foot (world x, z), z seconds since it landed, w its strength 0..1; the live ones first.
     steps: array<vec4<f32>, 8>,
@@ -112,7 +129,8 @@ struct Wet {
 @group(0) @binding(0) var<uniform> wet: Wet;
 @if(MULTISAMPLED) @group(0) @binding(1) var depth: texture_depth_multisampled_2d;
 @if(!MULTISAMPLED) @group(0) @binding(1) var depth: texture_depth_2d;
-// Bevy's copy of the opaque picture (one sample a pixel), read at the pixel itself.
+// Bevy's copy of the opaque picture (one sample a pixel), read at the pixel itself, at a trace's
+// hit and at the far field (`wet_far`).
 @group(0) @binding(2) var scene: texture_2d<f32>;
 // The cover grid (rain_cover_gpu.rs `CoverGpu`), read only through nvforever::rain_cover.
 @group(0) @binding(3) var cover: texture_2d<f32>;
@@ -128,6 +146,9 @@ struct Wet {
 // cube; read only while `env.x` says it is valid.
 @group(0) @binding(8) var cube: texture_cube<f32>;
 @group(0) @binding(9) var cube_sampler: sampler;
+// The lamps near the camera (rain_light.rs `RainLightGpu`), or a texel of 0 (no light) where there
+// is no table; read only through `wet_lamps`, only while `weather.y` says it holds lights.
+@group(0) @binding(10) var light_table: texture_2d<f32>;
 
 const DISPLAY_GAMMA: f32 = 2.2;
 // The power of a mix's weight that stands in for it in display values (rain_haze.wesl).
@@ -273,6 +294,42 @@ const LEVEL_UNDER: f32 = 72.0;
 // whose alpha is its coverage, writes no mark, and the composite treats its plants as before].
 const PLANT_MARK: f32 = 0.99215686;
 const PLANT_WHOLE: f32 = 0.95;
+// Weather-aware reflections (phase 4) [design; after Weick and Zhou, "Simulating Tropical Weather
+// in Far Cry 6", GDC 2022, slides 69, 110 and 112 / guide sections 26, 47, 48 and 49; no code or
+// numbers taken; an NVForever adaptation: no relightable captures, the fallback relit in the
+// composite itself (rain_wet.rs module notes)]:
+// - the sky part of a reflected way: none below SKY_PART_FROM (the sine of its elevation), whole
+//   from SKY_PART_TO; that part of the cube is drawn toward the weather's sky by how overcast it is;
+// - the picture's far field: what the view shows along the reflected way, used where it lies at
+//   least FAR_FROM (whole from FAR_TO) times the surface's own distance away (its parallax small);
+//   used as the reflection itself only on smooth water (none from FAR_ROUGH_TO perceptual
+//   roughness) and faded at the picture's edge over FAR_EDGE of it, as the trace is; its brightness
+//   carried onto the cube and the sky colour up to FAR_OUTSIDE of the picture past its edge, the
+//   gain held within GAIN_LEAST..GAIN_MOST;
+// - shelter: a place the cover grid finds sheltered keeps SHELTER_SKY_KEEP of its sky reflection
+//   at none open, the rest taken by its surroundings (the surface's own lit colour);
+// - lamps (rain_light.rs table): at most LAMP_EVAL lights in range a pixel, as rough as
+//   LAMP_ROUGH_LEAST at least, a channel at most LAMP_GLINT_MOST (scene units), on puddle pixels of
+//   weight LAMP_POOL_FROM and film of weight LAMP_FILM_FROM; the way reflected rises at least
+//   REFLECT_RISE_LEAST off the ground (rain_optics.wesl NVF_OPTICS_GRAZE).
+const SKY_PART_FROM: f32 = -0.05;
+const SKY_PART_TO: f32 = 0.25;
+const FAR_FROM: f32 = 8.0;
+const FAR_TO: f32 = 16.0;
+const FAR_ROUGH_FROM: f32 = 0.15;
+const FAR_ROUGH_TO: f32 = 0.35;
+const FAR_EDGE: f32 = 0.06;
+const FAR_OUTSIDE: f32 = 0.5;
+const GAIN_LEAST: f32 = 0.25;
+const GAIN_MOST: f32 = 4.0;
+const SHELTER_SKY_KEEP: f32 = 0.35;
+const LAMP_EVAL: i32 = 4;
+const LAMP_ROUGH_LEAST: f32 = 0.18;
+const LAMP_GLINT_MOST: f32 = 8.0;
+const LAMP_POOL_FROM: f32 = 0.02;
+const LAMP_FILM_FROM: f32 = 0.5;
+const REFLECT_RISE_LEAST: f32 = 0.03;
+const WET_PI: f32 = 3.14159265;
 
 // What the pass knows of a surface's material.
 struct WetMaterial {
@@ -636,37 +693,212 @@ fn wet_water_normal(world: vec3<f32>, dist: f32, cos_v: f32, rain: f32) -> vec3<
 }
 
 // The trace of the water's reflection (nvforever::rain_optics `nvf_puddle_reflect`) at `at` (an
-// offset from the camera), the water's normal `np`, the ground's `n`, as `view` has the cube:
-// rgb linear, in the picture's units; a the confidence.
-fn wet_trace(at: vec3<f32>, np: vec3<f32>, n: vec3<f32>, view: NvfPuddleView) -> vec4<f32> {
-    return nvf_puddle_reflect(depth, scene, cube, cube_sampler, view, at, np, n, NVF_PUDDLE_ROUGH);
-}
-
-// What a puddle's water reflects (linear, the picture's units, as `sky` is): what the trace finds,
-// else the view's cube, by their confidence over `sky`, the sky's colour. Traced only where
-// `worth` (the puddle's weight times its reflect share) reaches NVF_PUDDLE_REFLECT_WORTH. The
-// lightning flash is in `sky`, so it shows by 1 - a; the traced picture holds it as lit; the cube
-// lacks it. Mixed in linear light, before the caller turns it into the fog's blend space.
-fn wet_water_reflection(at: vec3<f32>, np: vec3<f32>, n: vec3<f32>, sky: vec3<f32>, worth: f32) -> vec3<f32> {
-    if worth < NVF_PUDDLE_REFLECT_WORTH {
-        return sky;
-    }
-    let r = wet_trace(at, np, n, wet_puddle_view());
-    return mix(sky, r.rgb, clamp(r.a, 0.0, 1.0));
-}
-
-// The reflection view: r the sky colour's share, g the trace's, b the cube's (as
-// `wet_water_reflection` mixes them).
-fn wet_reflect_view(at: vec3<f32>, np: vec3<f32>, n: vec3<f32>, worth: f32) -> vec3<f32> {
-    if worth < NVF_PUDDLE_REFLECT_WORTH {
-        return vec3<f32>(1.0, 0.0, 0.0);
-    }
-    // The trace alone (no cube), then the cube's share of what it leaves.
+// offset from the camera), the water's normal `np`, the ground's `n`, the trace alone (the view's
+// cube left out: `wet_fallback` fills what it leaves): rgb linear, in the picture's units; a the
+// confidence.
+fn wet_trace(at: vec3<f32>, np: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     var bare = wet_puddle_view();
     bare.env.x = 0.0;
-    let traced = clamp(wet_trace(at, np, n, bare).a, 0.0, 1.0);
-    let env = select(0.0, clamp(wet.env.z, 0.0, 1.0), wet.env.x > 0.0) * (1.0 - traced);
-    return vec3<f32>(1.0 - traced - env, traced, env);
+    return nvf_puddle_reflect(depth, scene, cube, cube_sampler, bare, at, np, n, NVF_PUDDLE_ROUGH);
+}
+
+// The way reflected off a surface of normal `np` (the ground's `ground`) for the unit `incident`
+// way from the eye, never under the ground's plane nor along it (rain_optics.wesl
+// `nvf_optics_ray`, the same arithmetic).
+fn wet_reflect_way(incident: vec3<f32>, np: vec3<f32>, ground: vec3<f32>) -> vec3<f32> {
+    var dir = reflect(incident, np);
+    let rise = dot(dir, ground);
+    if rise < REFLECT_RISE_LEAST {
+        dir = normalize(dir + ground * (REFLECT_RISE_LEAST - rise));
+    }
+    return dir;
+}
+
+// The weather's sky as a wet surface reflects it (linear, the picture's units): the fog colour,
+// darker in a storm (the colour the composite reflected before phase 4, the flash apart).
+fn wet_sky() -> vec3<f32> {
+    return wet.fog_colour.rgb * (1.0 - STORM_SKY * clamp(wet.wet.w, 0.0, 1.0));
+}
+
+// The picture's far field along `dir` (world, unit) for a surface `dist` from the camera, at
+// perceptual roughness `rough`.
+struct WetFar {
+    // What the view shows that way (linear, the picture's units).
+    colour: vec3<f32>,
+    // Its weight as the reflection itself (far enough, inside the picture, smooth enough).
+    direct: f32,
+    // Its weight as the brightness the cube and the sky colour are matched to (far enough, within
+    // FAR_OUTSIDE of the picture: past the edge the edge's own pixel).
+    carry: f32,
+    // 1 where it is the sky dome's.
+    sky: f32,
+}
+
+// One depth read and one of the copy, where the way lies before the camera. The direction is
+// projected as `wet_place` unprojects (its inverse): a point at infinity, so the camera's view
+// along it is what a ray along it sees, up to the parallax FAR_FROM bounds.
+fn wet_far(dir: vec3<f32>, dist: f32, rough: f32) -> WetFar {
+    let nothing = WetFar(vec3<f32>(0.0), 0.0, 0.0, 0.0);
+    let ahead = -dot(dir, wet.view_z.xyz);
+    if ahead <= 0.05 {
+        return nothing;
+    }
+    let at = vec2<f32>(dot(dir, wet.view_x.xyz), dot(dir, wet.view_y.xyz)) / ahead;
+    let ndc = at * vec2<f32>(wet.view_x.w, wet.view_y.w) - wet.shift.xy;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    // How far inside the picture (its share; below 0 outside).
+    let inside = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
+    let reach = 1.0 - smoothstep(0.0, FAR_OUTSIDE, -inside);
+    if reach <= 0.0 {
+        return nothing;
+    }
+    let lo = vec2<i32>(wet.viewport.xy);
+    let hi = min(lo + vec2<i32>(wet.viewport.zw), vec2<i32>(textureDimensions(depth))) - vec2<i32>(1);
+    let q = clamp(vec2<i32>(floor(wet.viewport.xy + clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * wet.viewport.zw)), lo, max(hi, lo));
+    let d = textureLoad(depth, q, 0);
+    // The first-person shapes hide what lies that way.
+    if d > FIRST_PERSON_FROM {
+        return nothing;
+    }
+    // Its distance (nothing drawn: the sky's).
+    let there = select(1.0e9, wet.view_z.w / max(d, 1.0e-9) * sqrt(1.0 + dot(at, at)), d > 0.0);
+    let far = smoothstep(FAR_FROM * dist, FAR_TO * dist, there);
+    if far <= 0.0 {
+        return nothing;
+    }
+    let colour = min(max(textureLoad(scene, q, 0).rgb, vec3<f32>(0.0)), vec3<f32>(32.0));
+    let sharp = 1.0 - smoothstep(FAR_ROUGH_FROM, FAR_ROUGH_TO, rough);
+    let edge = smoothstep(0.0, FAR_EDGE, inside);
+    return WetFar(colour, far * sharp * edge, far * reach, select(0.0, 1.0, there >= wet.origin.w));
+}
+
+// What a wet surface reflects where no trace stands (linear, the picture's units), along `dir`
+// (world, unit) at perceptual roughness `rough`, `dist` from the camera, `open` its share of the
+// sky (the cover grid's exposure as the composite has it, SHELTER_SKY_KEEP..1), `surround` its own
+// lit colour. rain_wet.rs `reflect_twin::fallback` holds the same arithmetic.
+struct WetEnv {
+    colour: vec3<f32>,
+    // x the far field's share as the reflection itself, y the cube's share of the rest, z the far
+    // field's weight carried onto the rest, w the sky part of the way.
+    shares: vec4<f32>,
+}
+
+fn wet_fallback(dir: vec3<f32>, rough: f32, dist: f32, open: f32, surround: vec3<f32>) -> WetEnv {
+    let sky = wet_sky();
+    let overcast = clamp(wet.weather.x, 0.0, 1.0);
+    let sky_part = smoothstep(SKY_PART_FROM, SKY_PART_TO, dir.y);
+    // The flash's light on what is reflected: the sky colour and the cube lack it (the picture
+    // holds it as lit). Never kept: no history here.
+    let flash = max(wet.flash.rgb, vec3<f32>(0.0)) * sky_part;
+    // The cube at the roughness's mip (rougher: blurrier), its sky part drawn toward the
+    // weather's sky by how overcast it is (guide section 48: the sky composed anew).
+    let env_w = select(0.0, clamp(wet.env.z, 0.0, 1.0), wet.env.x > 0.0);
+    var base = sky;
+    if env_w > 0.0 {
+        let cubed = nvf_puddle_env(cube, cube_sampler, wet_puddle_view(), dir, rough);
+        base = mix(sky, mix(cubed, sky, overcast * sky_part), env_w);
+    }
+    base += flash;
+    // The picture's far field: its sky dome (no clouds yet in the copy) drawn toward the weather's
+    // sky as the cube's is; its brightness carried onto the rest (guide section 47: the complement
+    // of the screen-space reflection relit), so a miss meets a hit without a seam.
+    let far = wet_far(dir, dist, rough);
+    let screen = select(far.colour, mix(far.colour, sky + flash, overcast), far.sky > 0.5);
+    let gain = clamp(wet_luma(screen) / max(wet_luma(base), 1.0e-4), GAIN_LEAST, GAIN_MOST);
+    let rest = base * mix(1.0, gain, far.carry);
+    let env = mix(rest, screen, far.direct);
+    return WetEnv(mix(surround, env, clamp(open, 0.0, 1.0)), vec4<f32>(far.direct, env_w, far.carry, sky_part));
+}
+
+// GGX's distribution times Smith-Schlick's visibility for the cosines `nh`, `nl`, `nv` and
+// `a` (the perceptual roughness squared): the same with `nl` and `nv` swapped [documented: Walter
+// et al. 2007, "Microfacet Models for Refraction through Rough Surfaces"; Karis 2013, "Real
+// Shading in Unreal Engine 4", the k = a / 2 visibility].
+fn wet_glint_brdf(nh: f32, nl: f32, nv: f32, a: f32) -> f32 {
+    let a2 = max(a * a, 1.0e-6);
+    let q = nh * nh * (a2 - 1.0) + 1.0;
+    let k = 0.5 * a;
+    return a2 / (WET_PI * q * q) / (4.0 * (nl * (1.0 - k) + k) * (nv * (1.0 - k) + k));
+}
+
+// The lamps' glints on water of normal `n` at `world`, seen along `to_eye` (unit), at perceptual
+// roughness `rough` (at least LAMP_ROUGH_LEAST): the table's lights in range on the water's side,
+// at most LAMP_EVAL of them in the table's order (its best first), each by the engine's falloff
+// and its cone (rain_light.wesl, as the splashes take them), light on a white surface turned into
+// a specular reflection (times pi); a channel at most LAMP_GLINT_MOST. Not weighed by the sky or
+// by shelter: local light is its own (guide section 26). rain_wet.rs `reflect_twin::lamps`.
+fn wet_lamps(world: vec3<f32>, n: vec3<f32>, to_eye: vec3<f32>, rough: f32) -> vec3<f32> {
+    if wet.weather.y < 0.5 {
+        return vec3<f32>(0.0);
+    }
+    let head = textureLoad(light_table, vec2<i32>(0, 0), 0);
+    let count = clamp(i32(head.x), 0, NVF_RAIN_LIGHT_MAX);
+    let physical = head.y > 0.5;
+    let r = max(rough, LAMP_ROUGH_LEAST);
+    let a = r * r;
+    let nv = max(dot(n, to_eye), 1.0e-3);
+    var sum = vec3<f32>(0.0);
+    var used = 0;
+    for (var i = 0; i < count; i += 1) {
+        if used >= LAMP_EVAL {
+            break;
+        }
+        let place = textureLoad(light_table, vec2<i32>(1 + 3 * i, 0), 0);
+        let offset = place.xyz - world;
+        let d2 = dot(offset, offset);
+        let r2 = place.w * place.w;
+        if d2 >= r2 {
+            continue;
+        }
+        let to_light = offset / sqrt(max(d2, 1.0e-4));
+        let nl = dot(n, to_light);
+        if nl <= 0.0 {
+            continue;
+        }
+        used += 1;
+        let lamp = textureLoad(light_table, vec2<i32>(2 + 3 * i, 0), 0);
+        let cone = textureLoad(light_table, vec2<i32>(3 + 3 * i, 0), 0);
+        let s = clamp((dot(cone.xyz, -to_light) - cone.w) / max(lamp.w - cone.w, 1.0e-4), 0.0, 1.0);
+        let h = normalize(to_light + to_eye);
+        let brdf = wet_glint_brdf(max(dot(n, h), 0.0), nl, nv, a);
+        sum += max(lamp.rgb, vec3<f32>(0.0)) * (nvf_rain_light_falloff(d2, r2, physical) * s * s * brdf * nl * WET_PI);
+    }
+    return min(sum, vec3<f32>(LAMP_GLINT_MOST));
+}
+
+// What a puddle's water reflects (linear, the picture's units): what the trace finds, by its
+// confidence, over `wet_fallback` (the far field, the cube, the sky colour, the flash, the
+// shelter). Traced only where `worth` (the puddle's weight times its reflect share) reaches
+// NVF_PUDDLE_REFLECT_WORTH. rgb the reflection, a the trace's confidence. Mixed in linear light,
+// before the caller turns it into the fog's blend space.
+fn wet_water_reflection(at: vec3<f32>, np: vec3<f32>, n: vec3<f32>, worth: f32, dist: f32, open: f32, surround: vec3<f32>) -> vec4<f32> {
+    let dir = wet_reflect_way(at / max(dist, 1.0e-3), np, n);
+    let env = wet_fallback(dir, NVF_PUDDLE_ROUGH, dist, open, surround).colour;
+    if worth < NVF_PUDDLE_REFLECT_WORTH {
+        return vec4<f32>(env, 0.0);
+    }
+    let r = wet_trace(at, np, n);
+    let a = clamp(r.a, 0.0, 1.0);
+    return vec4<f32>(mix(env, r.rgb, a), a);
+}
+
+// The reflection view (as `wet_water_reflection` mixes them, the shelter left out): red the sky
+// colour's share, green the trace's, yellow the picture's far field as the reflection itself, blue
+// the cube's (magenta as far as the far field's brightness is carried onto it); a lamp's glint
+// whitens it.
+fn wet_reflect_view(at: vec3<f32>, np: vec3<f32>, n: vec3<f32>, worth: f32, dist: f32, glint: vec3<f32>) -> vec3<f32> {
+    let dir = wet_reflect_way(at / max(dist, 1.0e-3), np, n);
+    let env = wet_fallback(dir, NVF_PUDDLE_ROUGH, dist, 1.0, vec3<f32>(0.0));
+    var traced = 0.0;
+    if worth >= NVF_PUDDLE_REFLECT_WORTH {
+        traced = clamp(wet_trace(at, np, n).a, 0.0, 1.0);
+    }
+    let rest = 1.0 - traced;
+    let screen = env.shares.x * rest;
+    let cubed = env.shares.y * (rest - screen);
+    let sky = rest - screen - cubed;
+    let v = vec3<f32>(sky + screen + 0.6 * env.shares.z * cubed, traced + screen, cubed);
+    return mix(v, vec3<f32>(1.0), 0.7 * clamp(wet_luma(glint), 0.0, 1.0));
 }
 
 // The test views' colours (rain_wet.rs `NVF_RAIN_WET`), over a grey of the picture. `reflected`:
@@ -806,14 +1038,16 @@ fn rain_wet(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if viewing {
         // Film: r the film shown, g the map's share, b the weather-wide stores' share times their
         // exposure. Water: r the level, g the puddle, b the map's share. Reflection: where a
-        // puddle stands, the shares of the sky colour, the trace and the cube.
+        // puddle stands, the shares of the sky colour, the trace, the far field and the cube, a
+        // lamp's glint in white (`wet_reflect_view`).
         let film_view = vec3<f32>(w_film, mapped, (1.0 - mapped) * exposure);
         let water_view = vec3<f32>(water_here, puddle.x, pooled_share);
         var reflect_view = vec4<f32>(0.0);
         if wet.look.x > 3.5 && puddle.x > 0.0 {
             let np = wet_water_normal(world, dist, cos_v, wet_rain_here(world, exposure, mapped));
             let reflect_share = min(wet_fresnel(dot(np, to_eye), 0.0), PUDDLE_REFLECT_MOST);
-            reflect_view = vec4<f32>(wet_reflect_view(c.xyz, np, n, pool * reflect_share), 1.0);
+            let glint = wet_lamps(world, np, to_eye, NVF_PUDDLE_ROUGH);
+            reflect_view = vec4<f32>(wet_reflect_view(c.xyz, np, n, pool * reflect_share, dist, glint), 1.0);
         }
         return vec4<f32>(wet_view(colour, kind, keep, film_view, water_view, reflect_view), 1.0);
     }
@@ -822,24 +1056,39 @@ fn rain_wet(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let soak = clamp(max(w_film, puddle.y * film_here), 0.0, 1.0) * keep;
     let dark_keep = mix(DARK_KEEP, 1.0, smoothstep(DARK_FROM, DARK_TO, rel));
     let k = wet_factor_in_space(1.0 - DARKEN * soak * kind.porosity * dark_keep);
-    // The film on top: the sky it reflects (the fog colour, darker in a storm, lit by a flash) by
-    // a Fresnel term of water, rougher on steep faces, sharper on a smooth material; more on a
-    // sealed surface, less on metal; capped, so nothing becomes a mirror.
-    let sky = wet.fog_colour.rgb * (1.0 - STORM_SKY * clamp(wet.wet.w, 0.0, 1.0)) + max(wet.flash.rgb, vec3<f32>(0.0));
-    let sky_w = wet_to_space(sky);
+    // The film on top: what it reflects (`wet_fallback`: the weather's sky, the cube at the
+    // film's roughness, the picture's far field, a flash, less sky where sheltered; the lamps'
+    // glints where the film is strong) by a Fresnel term of water, rougher on steep faces, sharper
+    // on a smooth material; more on a sealed surface, less on metal; capped, so nothing becomes a
+    // mirror. The darkening above is the diffuse part's alone: neither the weather's sky nor the
+    // shelter touches it.
+    let open = mix(SHELTER_SKY_KEEP, 1.0, clamp(exposure, 0.0, 1.0));
     var rough = mix(ROUGH_STEEP, ROUGH_FLAT, smoothstep(0.3, 0.9, n.y));
     if kind.rough >= 0.0 {
         rough = min(rough, max(kind.rough, FILM_SMOOTHEST));
     }
     let film_share = mix(SEALED_SHEEN, 1.0, kind.porosity) * mix(1.0, METAL_SHEEN, kind.metal);
     let sheen = min(wet_fresnel(cos_v, rough) * film_share, SHEEN_MOST) * w_film * keep;
-    var out_w = mix(surf_w * k, sky_w, wet_weight_in_space(sheen));
+    var film_env = vec3<f32>(0.0);
+    if sheen > 1.0e-4 {
+        film_env = wet_fallback(wet_reflect_way(-to_eye, n, n), rough, dist, open, surf).colour;
+        if w_film * keep >= LAMP_FILM_FROM {
+            film_env += wet_lamps(world, n, to_eye, rough);
+        }
+    }
+    var out_w = mix(surf_w * k, wet_to_space(film_env), wet_weight_in_space(sheen));
     if pool > 0.0 {
         let np = wet_water_normal(world, dist, cos_v, wet_rain_here(world, exposure, mapped));
         let reflect_share = min(wet_fresnel(dot(np, to_eye), 0.0), PUDDLE_REFLECT_MOST);
         let floor_w = surf_w * wet_factor_in_space(PUDDLE_FLOOR);
-        // Mixed in linear light, then into the fog's blend space.
-        let mirror_w = wet_to_space(wet_water_reflection(c.xyz, np, n, sky, pool * reflect_share));
+        // Mixed in linear light, then into the fog's blend space; a lamp's glint where the trace
+        // finds nothing (a lamp the trace hits shows as the picture has it).
+        let mirror = wet_water_reflection(c.xyz, np, n, pool * reflect_share, dist, open, surf);
+        var glint = vec3<f32>(0.0);
+        if pool >= LAMP_POOL_FROM {
+            glint = wet_lamps(world, np, to_eye, NVF_PUDDLE_ROUGH) * (1.0 - mirror.a);
+        }
+        let mirror_w = wet_to_space(mirror.rgb + glint);
         // The plain weight: still water is its reflection, not a veil over the ground.
         let pool_w = mix(floor_w, mirror_w, clamp(reflect_share, 0.0, 1.0));
         out_w = mix(out_w, pool_w, pool);

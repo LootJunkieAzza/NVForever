@@ -58,11 +58,47 @@
 //! - **The puddles' water** (rain_optics.rs, `nvforever::rain_optics`): its slope from the rings
 //!   of the rain falling at the place (the falling rain times the place's exposure, so never
 //!   under a roof) and the wind's ripples; what it reflects from a short trace of the picture
-//!   where the puddle's weight times its Fresnel share is worth it, else the view's reflection
-//!   cube ([`WetCube`], trusted again only after a cut settles, `CubeGuard`), else the sky's
-//!   colour, by their confidence. The lightning flash is in the sky's colour only. The player's
+//!   where the puddle's weight times its Fresnel share is worth it, else the fallback below. The player's
 //!   footsteps in puddles add their own rings (puddle_step.rs: a few recent steps in the uniform,
 //!   their rings in closed form, `nvforever::rain_puddle` `wet_step_rings`), on puddle pixels only.
+//! - **What is reflected where no trace stands** (phase 4; rain_wet.wesl `wet_fallback`) [design;
+//!   after Weick and Zhou, "Simulating Tropical Weather in Far Cry 6", GDC 2022, slides 69, 110
+//!   and 112 / guide sections 26, 47, 48 and 49; no code or numbers taken]. Before: the film
+//!   reflected the fog colour alone (darker in a storm, a flash added); a puddle the trace, else the
+//!   view's cube as it was last filled or captured (a clear dome under storm clouds, no flash), else
+//!   that colour; no lamp showed in either. After, for the film and for what a puddle's trace leaves,
+//!   in one function:
+//!   - *the weather's sky*: the cube ([`WetCube`], trusted again only after a cut settles,
+//!     `CubeGuard`) read at the surface's roughness's mip, as the forward shading reads it (a rough
+//!     film blurrier, a puddle sharp), its sky part (by the reflected way's elevation) drawn toward
+//!     the weather's sky colour by how overcast it is ([`overcast_share`]); without a cube that
+//!     colour. The talk relights stored captures (albedo, normal, depth) face by face and composes
+//!     a new sky into them (guide 48); here the cube may be the synthetic sky-and-room cube (no
+//!     clouds; refilled at most four times a second) or the scene cube (captured on a move or a
+//!     change of light), and neither keeps relightable data, so the cheapest equivalent is to
+//!     compose its sky part toward the weather's sky in the composite itself: no capture, no pass,
+//!     no target, one cube read a pixel. A mix and not a ratio: an overcast sky has no sun lobe
+//!     left to scale. The ground part of the cube is left as lit.
+//!   - *the picture's far field* (guide 47, relighting what screen-space reflection misses): what
+//!     the view shows along the reflected way where that lies far (FAR_FROM times the surface's
+//!     distance: little parallax), one depth and one copy read. On smooth water it is the
+//!     reflection itself (distant hills, the sky dome), faded at the picture's edge as the trace is;
+//!     everywhere its brightness is carried onto the cube and the sky colour (a gain within
+//!     GAIN_LEAST..GAIN_MOST, carried up to half a picture past the edge from the edge's own pixel),
+//!     so where the trace or the far field gives out the rest meets it at the same brightness: no
+//!     bright seam at the picture's edge. Not around a near occluder (the player): there the far
+//!     field fails its distance test and the cube stands as relit.
+//!   - *the flash* (`SkyState::flash`, the value the clouds' flash reads) added to the sky part of
+//!     the cube and the sky colour, which lack it (the picture already holds it as lit). This pass
+//!     keeps no history, so a flash never trails.
+//!   - *shelter*: the cover grid's exposure as the composite already has it keeps
+//!     SHELTER_SKY_KEEP..1 of the sky reflection, the rest the surface's own lit colour: under an
+//!     awning less sky, never black. The diffuse darkening is untouched by any of this.
+//!   - *the lamps* (rain_light.rs's table, bound here read-only): on puddles from LAMP_POOL_FROM and
+//!     strong film, at most LAMP_EVAL lights in range a pixel in the table's order, a GGX glint each
+//!     at the water's (rippled) normal, bounded; they stretch into streaks at a grazing look, break
+//!     up on ripples, and are weighed by neither the sky nor the shelter (guide 26: local light is
+//!     its own). Night only, as the table's lights are weighed by daylight already.
 //! - **Materials** [design]: a full-screen pass at this point of the frame can read the depth
 //!   prepass, the picture's copy and, only where the Screen-space reflections row (or its
 //!   developer aid) has put it on, the thin surface buffer (surface_buffer.rs: the perceptual
@@ -99,8 +135,9 @@
 //! magenta, known sealed cyan to porous orange, the cover grid's class violet for metal and
 //! grey-blue to brown, a guess grey-green to yellow, left alone white), `film` (r the film shown,
 //! g the ground map's share, b the weather-wide share times its exposure), `water` (r the level,
-//! g the puddle, b the map's share) and `reflect` (on puddles, the reflection's confidence: g the
-//! trace's share, b the cube's, r the sky colour's; the cube's share is its trust over what the trace leaves). Log lines: `rain wet:
+//! g the puddle, b the map's share) and `reflect` (on puddles, the reflection's sources: green the
+//! trace's share, yellow the far field's, blue the cube's (magenta as far as the far field's
+//! brightness is carried onto it), red the sky colour's; a lamp's glint whitens it). Log lines: `rain wet:
 //! film F, water W` when either changes by a tenth, `rain wet: reset (...)`, `rain wet: off
 //! (...)`, `rain wet: N s of skipped time in one step`, `rain wet: first draw (...)` once.
 //!
@@ -112,7 +149,9 @@
 //! within [`PUDDLE_FAR`], with the receiver's two paths only off the map (or in its layer's fade
 //! band); beyond the grid the layer's line (one read with no layer, else two to six); on puddle pixels the
 //! water's slope (rain_optics.rs's cost; one more cover path on the map) and, where it is worth
-//! it, the trace (8 to 20 depth reads, one to five of the copy, one of the cube). The sky, the
+//! it, the trace (8 to 20 depth reads, one to five of the copy). The fallback (phase 4) on puddle
+//! pixels and film with a sheen: one depth and one copy read, one cube read; the lamps while the
+//! table holds lights, on puddles and strong film: at most 25 texels of the table. The sky, the
 //! fog's far land and the dry stay at one depth read.
 
 use crate::fly::FlyCam;
@@ -437,6 +476,10 @@ pub struct RainWet {
     pub env: Vec4,
     /// The cube's rotation as the forward shading takes it (render world, [`fit_view`]).
     pub env_rotation: Vec4,
+    /// The weather the reflections follow ([`follow_camera`]): x how overcast the sky is 0..1
+    /// ([`overcast_share`]), y the lights in the lamp table (rain_light.rs `RainLightTable::count`;
+    /// 0: the table is not read); zw unused.
+    pub weather: Vec4,
     /// The player's recent footsteps in puddles (puddle_step.rs `PuddleSteps::uniform`): xy the
     /// foot (world x, z), z seconds since it landed, w its strength; the live ones first.
     pub steps: [Vec4; crate::puddle_step::SLOTS],
@@ -617,12 +660,13 @@ pub(crate) fn integrate(
 #[allow(clippy::type_complexity)]
 pub(crate) fn follow_camera(
     mut commands: Commands,
-    (sky, wind, submerged, wetness, ground): (
+    (sky, wind, submerged, wetness, ground, lamps): (
         Option<Res<SkyState>>,
         Option<Res<crate::wind_field::WindState>>,
         Option<Res<crate::underwater::CameraSubmerged>>,
         Res<RainWetness>,
         Option<Res<crate::rain_ground::RainGround>>,
+        Option<Res<crate::rain_light::RainLightTable>>,
     ),
     (time, real): (Res<Time<Virtual>>, Res<Time<Real>>),
     steps: Option<Res<crate::puddle_step::PuddleSteps>>,
@@ -672,6 +716,9 @@ pub(crate) fn follow_camera(
     let trust = guard.step(cam, real.delta_secs());
     // The footsteps' ages on the same virtual clock they were stamped by (a pause holds them).
     let (step_slots, live) = steps.as_deref().map_or(([Vec4::ZERO; crate::puddle_step::SLOTS], 0), |s| s.uniform(time.elapsed_secs_f64()));
+    // The weather the reflections follow: how overcast, and whether the lamp table holds lights.
+    let overcast = overcast_share(crate::distant_lights::sky_overcast(&sky), rain, storm);
+    let lights = lamps.as_deref().map_or(0, crate::rain_light::RainLightTable::count) as f32;
     *wet = RainWet {
         view_x: (rotation * Vec3::X).extend(px),
         view_y: (rotation * Vec3::Y).extend(py),
@@ -692,8 +739,20 @@ pub(crate) fn follow_camera(
         // xy and the rotation: the render world's ([`fit_view`]).
         env: Vec4::new(0.0, 0.0, trust, 0.0),
         env_rotation: Vec4::W,
+        weather: Vec4::new(overcast, lights, 0.0, 0.0),
         steps: step_slots,
     };
+}
+
+/// How overcast the sky a wet surface reflects is, 0..1 [design: an NVForever adaptation of the
+/// cloud masking of Weick and Zhou, "Simulating Tropical Weather in Far Cry 6", GDC 2022, slide 69
+/// / guide section 26; no code or numbers taken]: the weather's own estimate `class`
+/// (distant_lights.rs `sky_overcast`: its classification and fog, smooth across a weather's fade),
+/// raised to the rain falling now and the storm (`WindState::storm`): rain falls from cloud. 0 for
+/// anything not a number.
+pub fn overcast_share(class: f32, rain: f32, storm: f32) -> f32 {
+    let v = class.max(rain).max(storm);
+    if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }
 }
 
 /// The main pass's rectangle (the render size under an upscaler) and the projection's shift with
@@ -751,9 +810,10 @@ pub(crate) struct WetBind {
 }
 
 fn init_pipelines(mut commands: Commands, assets: Res<AssetServer>, fullscreen: Res<FullscreenShader>, (device, queue): (Res<RenderDevice>, Res<RenderQueue>)) {
-    // rain_wet.wesl's bindings 0-9, in order: uniform, depth, the picture's copy, the cover grid
+    // rain_wet.wesl's bindings 0-10, in order: uniform, depth, the picture's copy, the cover grid
     // (both read with textureLoad), the ground's map and its filtering sampler, the surface
-    // buffer's two targets (textureLoad), the reflection cube and its sampler.
+    // buffer's two targets (textureLoad), the reflection cube and its sampler, the lamp table
+    // (textureLoad; rain_light.rs `RainLightGpu`).
     let layout = |multi: bool| {
         let depth = if multi { texture_depth_2d_multisampled() } else { texture_depth_2d() };
         BindGroupLayoutDescriptor::new(
@@ -771,6 +831,7 @@ fn init_pipelines(mut commands: Commands, assets: Res<AssetServer>, fullscreen: 
                     texture_2d(TextureSampleType::Float { filterable: false }),
                     texture_cube(TextureSampleType::Float { filterable: true }),
                     sampler(SamplerBindingType::Filtering),
+                    texture_2d(TextureSampleType::Float { filterable: false }),
                 ),
             ),
         )
@@ -864,7 +925,12 @@ fn queue_wet(
 #[allow(clippy::type_complexity)]
 fn prepare_bind_groups(
     mut commands: Commands,
-    (pipelines, cover, ground): (Res<WetPipelines>, Option<Res<crate::rain_cover_gpu::CoverGpu>>, Option<Res<crate::rain_ground::GroundGpu>>),
+    (pipelines, cover, ground, light): (
+        Res<WetPipelines>,
+        Option<Res<crate::rain_cover_gpu::CoverGpu>>,
+        Option<Res<crate::rain_ground::GroundGpu>>,
+        Option<Res<crate::rain_light::RainLightGpu>>,
+    ),
     (cache, device, uniforms): (Res<PipelineCache>, Res<RenderDevice>, Res<ComponentUniforms<RainWet>>),
     (images, fallback): (Res<RenderAssets<GpuImage>>, Res<FallbackImage>),
     views: Query<(Entity, &RainWet, &Msaa, &ViewPrepassTextures, Option<&ViewTransmissionTexture>, (Option<&NvfSurfaceBuffer>, Option<&WetCube>), Has<WetBind>)>,
@@ -888,11 +954,14 @@ fn prepare_bind_groups(
             Some((specular, diffuse)) => (&specular.texture_view, &diffuse.sampler),
             None => (&fallback.cube.texture_view, &fallback.cube.sampler),
         };
+        // The lamp table where it is made, else a texel of 0 (no light: the shader's loop skipped,
+        // and the uniform's `weather.y` 0 too).
+        let table = light.as_deref().map_or(&pipelines.blank, |l| &l.view);
         let layout = cache.get_bind_group_layout(&pipelines.layouts[usize::from(multi)]);
         let group = device.create_bind_group(
             "rain_wet_bind_group",
             &layout,
-            &BindGroupEntries::sequential((uniform, depth, &copy.view, &cover.view, &ground.view, &ground.sampler, target(0), target(1), cube_view, cube_sampler)),
+            &BindGroupEntries::sequential((uniform, depth, &copy.view, &cover.view, &ground.view, &ground.sampler, target(0), target(1), cube_view, cube_sampler, table)),
         );
         commands.entity(entity).insert(WetBind { group });
     }
@@ -1028,6 +1097,186 @@ mod twin {
             return w;
         }
         ((w - super::SPOT * n) / (1.0 - super::SPOT)).clamp(0.0, 1.0)
+    }
+}
+
+// rain_wet.wesl's weather-aware reflections (`wet_fallback`, `wet_far`'s weights, `wet_lamps`),
+// line for line (for the tests). -----------------------------------------------------------------
+
+#[cfg(test)]
+mod reflect_twin {
+    use super::twin::smoothstep;
+    use bevy::prelude::*;
+
+    pub const SKY_PART_FROM: f32 = -0.05;
+    pub const SKY_PART_TO: f32 = 0.25;
+    pub const FAR_FROM: f32 = 8.0;
+    pub const FAR_TO: f32 = 16.0;
+    pub const FAR_ROUGH_FROM: f32 = 0.15;
+    pub const FAR_ROUGH_TO: f32 = 0.35;
+    pub const FAR_EDGE: f32 = 0.06;
+    pub const FAR_OUTSIDE: f32 = 0.5;
+    pub const GAIN_LEAST: f32 = 0.25;
+    pub const GAIN_MOST: f32 = 4.0;
+    pub const SHELTER_SKY_KEEP: f32 = 0.35;
+    pub const LAMP_EVAL: usize = 4;
+    pub const LAMP_ROUGH_LEAST: f32 = 0.18;
+    pub const LAMP_GLINT_MOST: f32 = 8.0;
+    pub const LAMP_POOL_FROM: f32 = 0.02;
+    pub const LAMP_FILM_FROM: f32 = 0.5;
+    pub const REFLECT_RISE_LEAST: f32 = 0.03;
+    pub const STORM_SKY: f32 = 0.15;
+    /// rain_optics.wesl `NVF_OPTICS_ROUGH_LEAST`: the cube's mip never below this roughness's.
+    pub const ROUGH_LEAST: f32 = 0.08;
+    /// Water's reflectance at normal incidence (rain_wet.wesl `F0_WATER`).
+    pub const F0_WATER: f32 = 0.02;
+
+    pub fn luma(c: Vec3) -> f32 {
+        c.max(Vec3::ZERO).dot(Vec3::new(0.2126, 0.7152, 0.0722))
+    }
+
+    /// `wet_sky`: the fog colour, darker in a storm.
+    pub fn sky(fog: Vec3, storm: f32) -> Vec3 {
+        fog * (1.0 - STORM_SKY * storm.clamp(0.0, 1.0))
+    }
+
+    /// The sky part of a way whose elevation's sine is `y`.
+    pub fn sky_part(y: f32) -> f32 {
+        smoothstep(SKY_PART_FROM, SKY_PART_TO, y)
+    }
+
+    /// The composite's sky share for the cover grid's `exposure`.
+    pub fn open(exposure: f32) -> f32 {
+        SHELTER_SKY_KEEP + (1.0 - SHELTER_SKY_KEEP) * exposure.clamp(0.0, 1.0)
+    }
+
+    /// The cube's mip level for perceptual roughness `rough` and smallest mip `smallest`
+    /// (rain_optics.wesl `nvf_puddle_env`).
+    pub fn level(rough: f32, smallest: f32) -> f32 {
+        rough.max(ROUGH_LEAST).clamp(0.0, 1.0) * smallest.max(0.0)
+    }
+
+    /// `wet_far`'s weights (direct, carry) for a way landing `inside` the picture (its share; below 0
+    /// outside), on something `there` far, for a surface `dist` away at roughness `rough`.
+    pub fn far_weights(inside: f32, there: f32, dist: f32, rough: f32) -> (f32, f32) {
+        let reach = 1.0 - smoothstep(0.0, FAR_OUTSIDE, -inside);
+        if reach <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let far = smoothstep(FAR_FROM * dist, FAR_TO * dist, there);
+        if far <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let sharp = 1.0 - smoothstep(FAR_ROUGH_FROM, FAR_ROUGH_TO, rough);
+        let edge = smoothstep(0.0, FAR_EDGE, inside);
+        (far * sharp * edge, far * reach)
+    }
+
+    /// What `wet_far` hands on.
+    #[derive(Clone, Copy)]
+    pub struct Far {
+        pub colour: Vec3,
+        pub direct: f32,
+        pub carry: f32,
+        pub sky: bool,
+    }
+
+    impl Far {
+        pub const NONE: Far = Far { colour: Vec3::ZERO, direct: 0.0, carry: 0.0, sky: false };
+    }
+
+    /// `wet_fallback`'s inputs.
+    #[derive(Clone, Copy)]
+    pub struct Inputs {
+        pub fog: Vec3,
+        pub storm: f32,
+        pub overcast: f32,
+        /// The reflected way's elevation's sine.
+        pub dir_y: f32,
+        /// The cube's colour at the way and its trust; none without a valid cube.
+        pub cube: Option<(Vec3, f32)>,
+        pub flash: Vec3,
+        pub far: Far,
+        pub open: f32,
+        pub surround: Vec3,
+    }
+
+    impl Inputs {
+        /// No cube, no far field, no flash, clear, open: what the composite reflected before.
+        pub fn plain(fog: Vec3, storm: f32, dir_y: f32) -> Inputs {
+            Inputs { fog, storm, overcast: 0.0, dir_y, cube: None, flash: Vec3::ZERO, far: Far::NONE, open: 1.0, surround: Vec3::ZERO }
+        }
+    }
+
+    /// `wet_fallback`'s colour.
+    pub fn fallback(i: &Inputs) -> Vec3 {
+        let sky = sky(i.fog, i.storm);
+        let overcast = i.overcast.clamp(0.0, 1.0);
+        let sky_part = sky_part(i.dir_y);
+        let flash = i.flash.max(Vec3::ZERO) * sky_part;
+        let mut base = sky;
+        if let Some((cubed, trust)) = i.cube {
+            let env_w = trust.clamp(0.0, 1.0);
+            if env_w > 0.0 {
+                base = sky.lerp(cubed.lerp(sky, overcast * sky_part), env_w);
+            }
+        }
+        base += flash;
+        let screen = if i.far.sky { i.far.colour.lerp(sky + flash, overcast) } else { i.far.colour };
+        let gain = (luma(screen) / luma(base).max(1.0e-4)).clamp(GAIN_LEAST, GAIN_MOST);
+        let rest = base * (1.0 + (gain - 1.0) * i.far.carry);
+        let env = rest.lerp(screen, i.far.direct);
+        i.surround.lerp(env, i.open.clamp(0.0, 1.0))
+    }
+
+    /// `wet_glint_brdf`.
+    pub fn glint_brdf(nh: f32, nl: f32, nv: f32, a: f32) -> f32 {
+        let a2 = (a * a).max(1.0e-6);
+        let q = nh * nh * (a2 - 1.0) + 1.0;
+        let k = 0.5 * a;
+        a2 / (std::f32::consts::PI * q * q) / (4.0 * (nl * (1.0 - k) + k) * (nv * (1.0 - k) + k))
+    }
+
+    /// `wet_lamps` on the table's texels (rain_light.rs `table_texels`), `lights` the uniform's
+    /// `weather.y`.
+    pub fn lamps(table: &[[f32; 4]], lights: f32, world: Vec3, n: Vec3, to_eye: Vec3, rough: f32) -> Vec3 {
+        if lights < 0.5 {
+            return Vec3::ZERO;
+        }
+        let load = |i: usize| Vec4::from_array(table[i]);
+        let head = load(0);
+        let count = (head.x as i32).clamp(0, crate::rain_light::MAX_LIGHTS as i32) as usize;
+        let physical = head.y > 0.5;
+        let r = rough.max(LAMP_ROUGH_LEAST);
+        let a = r * r;
+        let nv = n.dot(to_eye).max(1.0e-3);
+        let mut sum = Vec3::ZERO;
+        let mut used = 0;
+        for i in 0..count {
+            if used >= LAMP_EVAL {
+                break;
+            }
+            let place = load(1 + 3 * i);
+            let offset = place.truncate() - world;
+            let d2 = offset.dot(offset);
+            let r2 = place.w * place.w;
+            if d2 >= r2 {
+                continue;
+            }
+            let to_light = offset / d2.max(1.0e-4).sqrt();
+            let nl = n.dot(to_light);
+            if nl <= 0.0 {
+                continue;
+            }
+            used += 1;
+            let lamp = load(2 + 3 * i);
+            let cone = load(3 + 3 * i);
+            let s = ((cone.truncate().dot(-to_light) - cone.w) / (lamp.w - cone.w).max(1.0e-4)).clamp(0.0, 1.0);
+            let h = (to_light + to_eye).normalize();
+            let brdf = glint_brdf(n.dot(h).max(0.0), nl, nv, a);
+            sum += lamp.truncate().max(Vec3::ZERO) * (crate::rain_light::falloff(d2.sqrt(), place.w, physical) * s * s * brdf * nl * std::f32::consts::PI);
+        }
+        sum.min(Vec3::splat(LAMP_GLINT_MOST))
     }
 }
 
@@ -1311,6 +1560,305 @@ mod tests {
         assert!(wet.draws());
     }
 
+    /// Off is off: a camera's uniform starts with nothing of the weather in it (no overcast, no
+    /// lamp: the table not read), and with nothing new (clear, no cube, no far field, no flash,
+    /// open) the fallback is the colour the composite reflected before, exactly; with a flash on
+    /// an upward way, that colour plus the flash, as before.
+    #[test]
+    fn with_nothing_new_the_fallback_is_the_old_sky() {
+        use reflect_twin::*;
+        let off = RainWet::default();
+        assert_eq!(off.weather, Vec4::ZERO);
+        assert!(!off.draws());
+        for (fog, storm) in [(Vec3::new(0.5, 0.55, 0.6), 0.0), (Vec3::new(0.2, 0.2, 0.22), 1.0), (Vec3::ZERO, 0.3)] {
+            for y in [-0.9, -0.05, 0.1, 0.6, 1.0] {
+                let old = fog * (1.0 - 0.15 * storm);
+                assert_eq!(fallback(&Inputs::plain(fog, storm, y)), old, "{fog} {storm} {y}");
+            }
+            let flash = Vec3::new(0.8, 0.8, 1.0);
+            let lit = fallback(&Inputs { flash, ..Inputs::plain(fog, storm, 0.9) });
+            assert!((lit - (fog * (1.0 - 0.15 * storm) + flash)).abs().max_element() < 1e-6, "{lit}");
+        }
+        // The overcast share: bounded, the rain and the storm raise it, nonsense is none.
+        assert_eq!(overcast_share(0.0, 0.0, 0.0), 0.0);
+        assert_eq!(overcast_share(0.2, 0.9, 0.1), 0.9);
+        assert_eq!(overcast_share(0.55, 0.0, 0.7), 0.7);
+        assert_eq!(overcast_share(5.0, 0.0, 0.0), 1.0);
+        assert_eq!(overcast_share(f32::NAN, f32::NAN, f32::NAN), 0.0);
+        assert_eq!(overcast_share(f32::NAN, 0.4, 0.0), 0.4);
+    }
+
+    /// The reflected sky follows the weather: under an overcast sky the cube's sky part comes
+    /// toward the weather's grey sky (darker and less saturated than a clear day's blue), its
+    /// ground part stays as lit, and a clear sky leaves the cube as it is.
+    #[test]
+    fn the_reflected_sky_follows_the_weather() {
+        use reflect_twin::*;
+        let chroma = |c: Vec3| (c.max_element() - c.min_element()) / c.max_element().max(1e-6);
+        let clear_cube = Vec3::new(0.45, 0.65, 1.4);
+        let storm_fog = Vec3::new(0.22, 0.23, 0.25);
+        let at = |overcast: f32, y: f32| fallback(&Inputs { overcast, cube: Some((clear_cube, 1.0)), ..Inputs::plain(storm_fog, 0.8, y) });
+        assert!((at(0.0, 0.8) - clear_cube).abs().max_element() < 1e-6, "clear: the cube as it is");
+        let mut last = at(0.0, 0.8);
+        for k in 1..=10 {
+            let now = at(k as f32 / 10.0, 0.8);
+            assert!(luma(now) <= luma(last) + 1e-6 && chroma(now) <= chroma(last) + 1e-6, "{k}: {now} after {last}");
+            last = now;
+        }
+        assert!(luma(last) < 0.5 * luma(clear_cube) && chroma(last) < 0.2, "overcast: {last}");
+        // The ground part of the cube (a way below the horizon) is left as lit.
+        assert!((at(1.0, -0.5) - clear_cube).abs().max_element() < 1e-6);
+        // Without a cube the weather's sky itself: a storm's fog, darker in a storm.
+        let plain = |storm: f32| fallback(&Inputs::plain(storm_fog, storm, 0.8));
+        assert!(luma(plain(1.0)) < luma(plain(0.0)));
+        // A cube trusted less (after a cut) gives way to the weather's sky.
+        let half = fallback(&Inputs { cube: Some((clear_cube, 0.5)), ..Inputs::plain(storm_fog, 0.8, 0.8) });
+        assert!((half - (sky(storm_fog, 0.8) + clear_cube) * 0.5).abs().max_element() < 1e-6);
+    }
+
+    /// Where the trace gives out (the picture's edge, the march's end) what is left, the cube or
+    /// the sky colour, meets the hit at its brightness: the far field's brightness is carried onto
+    /// it. Tolerance: 1e-3 of the hit's luma, for a cube from 0.3 to 3.5 times as bright as the hit
+    /// (within GAIN_LEAST..GAIN_MOST); past those bounds it is held to them. The carry runs past
+    /// the edge from the edge's own pixel and fades out over FAR_OUTSIDE of the picture.
+    #[test]
+    fn a_miss_meets_a_hit_at_the_same_brightness() {
+        use reflect_twin::*;
+        let hit = Vec3::new(0.30, 0.28, 0.25);
+        for scale in [0.3, 0.7, 1.0, 2.0, 3.5] {
+            let cubed = Vec3::new(0.5, 0.7, 1.2) * (scale * luma(hit) / luma(Vec3::new(0.5, 0.7, 1.2)));
+            for cube in [Some((cubed, 1.0)), None] {
+                for direct in [0.0, 0.4, 1.0] {
+                    let far = Far { colour: hit, direct, carry: 1.0, sky: false };
+                    let fog = if cube.is_some() { Vec3::splat(0.6) } else { cubed };
+                    let env = fallback(&Inputs { cube, far, ..Inputs::plain(fog, 0.0, 0.5) });
+                    for t in 0..=10 {
+                        let a = t as f32 / 10.0;
+                        let shown = env.lerp(hit, a);
+                        let err = (luma(shown) - luma(hit)).abs() / luma(hit);
+                        assert!(err < 1e-3, "scale {scale} direct {direct} trace {a}: {err}");
+                    }
+                }
+            }
+        }
+        // Past the gain's bound: held to it.
+        let far = Far { colour: hit, direct: 0.0, carry: 1.0, sky: false };
+        let bright = fallback(&Inputs { cube: Some((hit * 10.0, 1.0)), far, ..Inputs::plain(Vec3::ONE, 0.0, 0.5) });
+        assert!((luma(bright) / luma(hit) - 10.0 * GAIN_LEAST).abs() < 1e-3);
+        // Without the carry the seam the brief names: the cube's own brightness.
+        let seam = fallback(&Inputs { cube: Some((hit * 3.0, 1.0)), far: Far { carry: 0.0, ..far }, ..Inputs::plain(Vec3::ONE, 0.0, 0.5) });
+        assert!((luma(seam) / luma(hit) - 3.0).abs() < 1e-3);
+        // The far field's weights across the picture's edge: the direct use fades out at the edge
+        // as the trace does, the carry stays whole there and fades out past it, smoothly.
+        let (direct, carry) = far_weights(0.0, 1.0e9, 300.0, 0.1);
+        assert_eq!((direct, carry), (0.0, 1.0), "at the edge: no direct use, the whole carry");
+        assert_eq!(far_weights(0.3, 1.0e9, 300.0, 0.1), (1.0, 1.0), "well inside");
+        let mut last = 1.0;
+        for k in 0..=20 {
+            let (_, c) = far_weights(-FAR_OUTSIDE * k as f32 / 20.0, 1.0e9, 300.0, 0.1);
+            assert!(c <= last + 1e-6, "{k}: {c}");
+            last = c;
+        }
+        assert_eq!(far_weights(-FAR_OUTSIDE, 1.0e9, 300.0, 0.1), (0.0, 0.0));
+        // Something near (the player, a post): no far field, so no wrong carry.
+        assert_eq!(far_weights(0.3, 300.0 * FAR_FROM, 300.0, 0.1), (0.0, 0.0));
+        assert!(far_weights(0.3, 300.0 * FAR_TO, 300.0, 0.1).1 > 0.99);
+    }
+
+    /// Rougher wet surfaces take a blurrier and dimmer reflection: the cube's mip rises, the
+    /// far field's sharp share and the Fresnel weight fall, never the other way.
+    #[test]
+    fn rougher_film_reflects_blurrier_and_dimmer() {
+        use reflect_twin::*;
+        let (mut mip, mut sharp, mut weight) = (-1.0, 2.0, 2.0);
+        for k in 0..=20 {
+            let rough = k as f32 / 20.0;
+            let m = level(rough, 7.0);
+            let (s, _) = far_weights(0.3, 1.0e9, 300.0, rough);
+            let w = twin::schlick(F0_WATER, 0.3, rough);
+            assert!(m >= mip && s <= sharp && w <= weight + 1e-6, "{rough}: {m} {s} {w}");
+            (mip, sharp, weight) = (m, s, w);
+        }
+        assert!(level(0.75, 7.0) > 3.0 * level(0.1, 7.0), "a steep film's reflection is a blur");
+        assert_eq!(far_weights(0.3, 1.0e9, 300.0, FAR_ROUGH_TO).0, 0.0, "no sharp picture on rough film");
+        assert_eq!(far_weights(0.3, 1.0e9, 300.0, FAR_ROUGH_FROM).0, 1.0);
+    }
+
+    /// A flash brightens what lacks it (the sky colour, the cube) by its own light on the sky
+    /// part of the way, and nothing without one; the picture's far field already holds it.
+    #[test]
+    fn a_flash_adds_and_without_one_nothing_changes() {
+        use reflect_twin::*;
+        let flash = Vec3::new(1.5, 1.5, 1.8);
+        let cube = Some((Vec3::new(0.3, 0.35, 0.5), 1.0));
+        let base = Inputs { cube, overcast: 0.6, ..Inputs::plain(Vec3::splat(0.25), 0.5, 0.7) };
+        assert_eq!(fallback(&Inputs { flash: Vec3::ZERO, ..base }), fallback(&base));
+        let lit = fallback(&Inputs { flash, ..base });
+        assert!((lit - fallback(&base) - flash).abs().max_element() < 1e-5, "{lit}");
+        // Down a way below the horizon (the ground part): no flash in the reflection of ground.
+        let low = Inputs { dir_y: -0.5, ..base };
+        assert_eq!(fallback(&Inputs { flash, ..low }), fallback(&low));
+        // Where the far field stands whole, it is the picture (lit by the flash already).
+        let screen = Far { colour: Vec3::splat(0.4), direct: 1.0, carry: 1.0, sky: false };
+        assert!((fallback(&Inputs { flash, far: screen, ..base }) - screen.colour).abs().max_element() < 1e-6);
+    }
+
+    /// Shelter (the cover grid's exposure as the composite has it) takes sky out of the
+    /// reflection, toward the surface's own lit colour: never black, the open share monotone.
+    #[test]
+    fn sheltered_wet_ground_reflects_less_sky() {
+        use reflect_twin::*;
+        assert_eq!(open(0.0), SHELTER_SKY_KEEP);
+        assert!((open(1.0) - 1.0).abs() < 1e-6 && open(f32::INFINITY) == open(1.0));
+        let surround = Vec3::splat(0.05);
+        let sky_way = Inputs { surround, ..Inputs::plain(Vec3::splat(0.6), 0.0, 0.8) };
+        let mut last = 0.0;
+        for k in 0..=10 {
+            let e = k as f32 / 10.0;
+            let r = fallback(&Inputs { open: open(e), ..sky_way });
+            assert!(luma(r) >= last - 1e-6 && luma(r) >= luma(surround), "{e}: {r}");
+            last = luma(r);
+        }
+        assert!(luma(fallback(&Inputs { open: open(0.0), ..sky_way })) < 0.5 * luma(fallback(&sky_way)));
+    }
+
+    /// The lamps' glints: none without the table's lights (or with the uniform saying none), at
+    /// most LAMP_EVAL lights in range a pixel, a channel at most LAMP_GLINT_MOST, none from below
+    /// the water, strongest along the mirror's way, and the glint's term the same with the light
+    /// and the eye swapped.
+    #[test]
+    fn lamp_glints_are_bounded_symmetric_and_need_lights() {
+        use crate::rain_light::{table_texels, Lamp, MAX_LIGHTS};
+        use reflect_twin::*;
+        for nh in [0.0, 0.3, 0.9, 1.0] {
+            for (nl, nv) in [(0.1, 0.9), (0.5, 0.2), (1.0, 0.05)] {
+                for a in [0.01, 0.0324, 0.25] {
+                    let (x, y) = (glint_brdf(nh, nl, nv, a), glint_brdf(nh, nv, nl, a));
+                    assert!((x - y).abs() <= 1e-6 * x.abs().max(1.0), "{nh} {nl} {nv} {a}: {x} {y}");
+                }
+            }
+        }
+        let n = Vec3::Y;
+        let to_eye = Vec3::new(1.0, 0.3, 0.0).normalize();
+        let mirror = Vec3::new(-to_eye.x, to_eye.y, -to_eye.z);
+        let lamp = |key: u64, at: Vec3, colour: f32| (Lamp { key, position: at, range: 900.0, colour: Vec3::splat(colour), held: colour, cone: None }, 1.0);
+        let one = table_texels(&[lamp(1, mirror * 300.0, 0.02)], false, 1.0);
+        let lit = lamps(&one, 1.0, Vec3::ZERO, n, to_eye, LAMP_POOL_FROM);
+        assert!(lit.max_element() > 0.0, "{lit}");
+        assert_eq!(lamps(&one, 0.0, Vec3::ZERO, n, to_eye, 0.1), Vec3::ZERO, "the uniform says no light");
+        let empty = crate::rain_light::empty_table();
+        assert_eq!(lamps(&empty, 1.0, Vec3::ZERO, n, to_eye, 0.1), Vec3::ZERO, "an empty table");
+        // Off the mirror's way, less.
+        let aside = table_texels(&[lamp(1, Vec3::new(0.3, 0.3, 1.0).normalize() * 300.0, 0.02)], false, 1.0);
+        assert!(lamps(&aside, 1.0, Vec3::ZERO, n, to_eye, 0.1).max_element() < lit.max_element());
+        // Below the water: nothing.
+        let below = table_texels(&[lamp(1, Vec3::new(-1.0, -0.3, 0.0) * 300.0, 5.0)], false, 1.0);
+        assert_eq!(lamps(&below, 1.0, Vec3::ZERO, n, to_eye, 0.1), Vec3::ZERO);
+        // A full table in range: only the first LAMP_EVAL count, and the sum is capped.
+        let faint: Vec<_> = (0..MAX_LIGHTS as u64).map(|k| lamp(k + 1, mirror * 300.0 + Vec3::new(0.0, k as f32, 0.0), 0.001)).collect();
+        let all = lamps(&table_texels(&faint, false, 1.0), 1.0, Vec3::ZERO, n, to_eye, 0.1);
+        let first = lamps(&table_texels(&faint[..LAMP_EVAL], false, 1.0), 1.0, Vec3::ZERO, n, to_eye, 0.1);
+        assert!(all.max_element() > 0.0 && (all - first).abs().max_element() < 1e-6, "{all} {first}");
+        let bright: Vec<_> = (0..MAX_LIGHTS as u64).map(|k| lamp(k + 1, mirror * 300.0, 50.0)).collect();
+        for physical in [false, true] {
+            let capped = lamps(&table_texels(&bright, physical, 1.0), 1.0, Vec3::ZERO, n, to_eye, 0.0);
+            assert!(capped.max_element() <= LAMP_GLINT_MOST && capped.max_element() > 0.0, "{capped}");
+        }
+        // The gates the composite uses: a puddle from LAMP_POOL_FROM, film from LAMP_FILM_FROM.
+        const { assert!(LAMP_POOL_FROM < LAMP_FILM_FROM && LAMP_FILM_FROM <= 1.0) };
+    }
+
+    /// rain_wet.wesl's reflection lines and constants, as the CPU twins above have them; the
+    /// lamp table bound and read only through `wet_lamps`; the darkening untouched by the weather.
+    #[test]
+    fn the_shader_reflects_as_the_twins_do() {
+        use reflect_twin::*;
+        let source = include_str!("rain_wet.wesl").replace("\r\n", "\n");
+        for (name, value) in [
+            ("SKY_PART_FROM", SKY_PART_FROM),
+            ("SKY_PART_TO", SKY_PART_TO),
+            ("FAR_FROM", FAR_FROM),
+            ("FAR_TO", FAR_TO),
+            ("FAR_ROUGH_FROM", FAR_ROUGH_FROM),
+            ("FAR_ROUGH_TO", FAR_ROUGH_TO),
+            ("FAR_EDGE", FAR_EDGE),
+            ("FAR_OUTSIDE", FAR_OUTSIDE),
+            ("GAIN_LEAST", GAIN_LEAST),
+            ("GAIN_MOST", GAIN_MOST),
+            ("SHELTER_SKY_KEEP", SHELTER_SKY_KEEP),
+            ("LAMP_ROUGH_LEAST", LAMP_ROUGH_LEAST),
+            ("LAMP_GLINT_MOST", LAMP_GLINT_MOST),
+            ("LAMP_POOL_FROM", LAMP_POOL_FROM),
+            ("LAMP_FILM_FROM", LAMP_FILM_FROM),
+            ("REFLECT_RISE_LEAST", REFLECT_RISE_LEAST),
+            ("STORM_SKY", STORM_SKY),
+            ("F0_WATER", F0_WATER),
+        ] {
+            assert!(source.contains(&format!("const {name}: f32 = {value:?};")), "{name}");
+        }
+        assert!(source.contains(&format!("const LAMP_EVAL: i32 = {LAMP_EVAL};")));
+        assert!((shader_f32(&source, "WET_PI") - std::f32::consts::PI).abs() < 1e-6);
+        let optics = include_str!("rain_optics.wesl");
+        assert!(optics.contains(&format!("const NVF_OPTICS_GRAZE: f32 = {REFLECT_RISE_LEAST:?};")), "the trace's own rise");
+        assert!(optics.contains(&format!("const NVF_OPTICS_ROUGH_LEAST: f32 = {ROUGH_LEAST:?};")));
+        assert!(optics.contains("let level = clamp(max(rough, NVF_OPTICS_ROUGH_LEAST), 0.0, 1.0) * max(view.env.y, 0.0);"), "the mip `level` mirrors");
+        for line in [
+            // The fallback, line for line with `reflect_twin::fallback`.
+            "let sky_part = smoothstep(SKY_PART_FROM, SKY_PART_TO, dir.y);",
+            "let flash = max(wet.flash.rgb, vec3<f32>(0.0)) * sky_part;",
+            "let env_w = select(0.0, clamp(wet.env.z, 0.0, 1.0), wet.env.x > 0.0);",
+            "let cubed = nvf_puddle_env(cube, cube_sampler, wet_puddle_view(), dir, rough);",
+            "base = mix(sky, mix(cubed, sky, overcast * sky_part), env_w);",
+            "base += flash;",
+            "let screen = select(far.colour, mix(far.colour, sky + flash, overcast), far.sky > 0.5);",
+            "let gain = clamp(wet_luma(screen) / max(wet_luma(base), 1.0e-4), GAIN_LEAST, GAIN_MOST);",
+            "let rest = base * mix(1.0, gain, far.carry);",
+            "let env = mix(rest, screen, far.direct);",
+            "return WetEnv(mix(surround, env, clamp(open, 0.0, 1.0)), vec4<f32>(far.direct, env_w, far.carry, sky_part));",
+            "return wet.fog_colour.rgb * (1.0 - STORM_SKY * clamp(wet.wet.w, 0.0, 1.0));",
+            // The far field's weights, as `reflect_twin::far_weights`.
+            "let reach = 1.0 - smoothstep(0.0, FAR_OUTSIDE, -inside);",
+            "let far = smoothstep(FAR_FROM * dist, FAR_TO * dist, there);",
+            "let sharp = 1.0 - smoothstep(FAR_ROUGH_FROM, FAR_ROUGH_TO, rough);",
+            "let edge = smoothstep(0.0, FAR_EDGE, inside);",
+            "return WetFar(colour, far * sharp * edge, far * reach, select(0.0, 1.0, there >= wet.origin.w));",
+            // The lamps, as `reflect_twin::lamps`.
+            "if wet.weather.y < 0.5 {",
+            "let count = clamp(i32(head.x), 0, NVF_RAIN_LIGHT_MAX);",
+            "let r = max(rough, LAMP_ROUGH_LEAST);",
+            "if used >= LAMP_EVAL {",
+            "let s = clamp((dot(cone.xyz, -to_light) - cone.w) / max(lamp.w - cone.w, 1.0e-4), 0.0, 1.0);",
+            "let brdf = wet_glint_brdf(max(dot(n, h), 0.0), nl, nv, a);",
+            "sum += max(lamp.rgb, vec3<f32>(0.0)) * (nvf_rain_light_falloff(d2, r2, physical) * s * s * brdf * nl * WET_PI);",
+            "return min(sum, vec3<f32>(LAMP_GLINT_MOST));",
+            "return a2 / (WET_PI * q * q) / (4.0 * (nl * (1.0 - k) + k) * (nv * (1.0 - k) + k));",
+            // The composite: shelter by the exposure already read, the lamps on strong film and on
+            // puddles where the trace finds nothing.
+            "let open = mix(SHELTER_SKY_KEEP, 1.0, clamp(exposure, 0.0, 1.0));",
+            "film_env = wet_fallback(wet_reflect_way(-to_eye, n, n), rough, dist, open, surf).colour;",
+            "if w_film * keep >= LAMP_FILM_FROM {",
+            "if pool >= LAMP_POOL_FROM {",
+            "glint = wet_lamps(world, np, to_eye, NVF_PUDDLE_ROUGH) * (1.0 - mirror.a);",
+            "var out_w = mix(surf_w * k, wet_to_space(film_env), wet_weight_in_space(sheen));",
+            "import nvforever::rain_light::{nvf_rain_light_falloff, NVF_RAIN_LIGHT_MAX};",
+            "import nvforever::rain_optics::nvf_puddle_env;",
+        ] {
+            assert!(source.contains(line), "{line}");
+        }
+        // The table read only in `wet_lamps`; the fallback and the lamps called where the twins say.
+        assert_eq!(source.matches("textureLoad(light_table, ").count(), 4);
+        assert_eq!(source.matches("wet_fallback(").count(), 4, "defined once; the film, the puddle and the view");
+        assert_eq!(source.matches("wet_lamps(").count(), 4, "defined once; the film, the puddle and the view");
+        assert_eq!(source.matches("wet_far(").count(), 2, "defined once, called once");
+        // The darkening is the diffuse part's alone: no weather, flash or shelter in it.
+        let dark = source.lines().find(|l| l.contains("let k = wet_factor_in_space(")).expect("the darkening");
+        assert!(!dark.contains("weather") && !dark.contains("open") && !dark.contains("flash"), "{dark}");
+        // The rain_light constants the lamps loop shares.
+        let light = include_str!("rain_light.wesl");
+        assert!(light.contains(&format!("const NVF_RAIN_LIGHT_MAX: i32 = {};", crate::rain_light::MAX_LIGHTS)));
+        assert!(light.contains("fn nvf_rain_light_falloff(d2: f32, r2: f32, physical: bool) -> f32"));
+    }
+
     /// The draw is a reader of the copy, sorted before any mesh at any distance in the world.
     #[test]
     fn the_pass_sorts_first_among_the_readers() {
@@ -1374,7 +1922,7 @@ mod tests {
         let start = source.find("struct Wet {").expect("struct Wet");
         let end = start + source[start..].find("\n}").expect("the struct's end");
         let fields: Vec<&str> = source[start..end].lines().skip(1).map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
-        let names = ["view_x", "view_y", "view_z", "origin", "viewport", "wet", "air", "fog", "fog_colour", "flash", "shift", "ground", "look", "wind", "env", "env_rotation"];
+        let names = ["view_x", "view_y", "view_z", "origin", "viewport", "wet", "air", "fog", "fog_colour", "flash", "shift", "ground", "look", "wind", "env", "env_rotation", "weather"];
         let mut expected: Vec<String> = names.iter().map(|n| format!("{n}: vec4<f32>,")).collect();
         // The footsteps' slots last (puddle_step.rs), an array of vec4 (stride 16).
         expected.push(format!("steps: array<vec4<f32>, {}>,", crate::puddle_step::SLOTS));
@@ -1412,6 +1960,7 @@ mod tests {
         assert!(source.contains("@group(0) @binding(7) var surface_1: texture_2d<f32>;"));
         assert!(source.contains("@group(0) @binding(8) var cube: texture_cube<f32>;"));
         assert!(source.contains("@group(0) @binding(9) var cube_sampler: sampler;"));
+        assert!(source.contains("@group(0) @binding(10) var light_table: texture_2d<f32>;"));
         // The cube as rain_optics.wesl takes it, the fields in its order.
         assert!(source.contains("NvfPuddleView(wet.view_x, wet.view_y, wet.view_z, wet.viewport, wet.shift, wet.env, wet.env_rotation)"));
         assert!(source.contains("fn rain_wet(in: FullscreenVertexOutput)"), "the entry point the pipeline names");
@@ -1441,9 +1990,10 @@ mod tests {
         assert_eq!(source.matches("wet_water_normal(world, dist, cos_v, wet_rain_here(world, exposure, mapped))").count(), 2);
         assert!(source.contains("nvf_puddle_slope(world.xz, footprint, rain, wet.air.z, wet.wind)"));
         assert!(source.contains("nvf_puddle_footprint(dist, cos_v, wet.view_y.w, wet.viewport.w)"));
-        assert_eq!(source.matches("wet_water_reflection(c.xyz, np, n, sky, pool * reflect_share)").count(), 1);
-        assert_eq!(source.matches("if worth < NVF_PUDDLE_REFLECT_WORTH {").count(), 2);
-        assert!(source.contains("return mix(sky, r.rgb, clamp(r.a, 0.0, 1.0));"));
+        assert_eq!(source.matches("wet_water_reflection(c.xyz, np, n, pool * reflect_share, dist, open, surf)").count(), 1);
+        assert_eq!(source.matches("if worth < NVF_PUDDLE_REFLECT_WORTH {").count(), 1);
+        assert_eq!(source.matches("if worth >= NVF_PUDDLE_REFLECT_WORTH {").count(), 1, "the reflection view's own");
+        assert!(source.contains("return vec4<f32>(mix(env, r.rgb, a), a);"));
         assert_eq!(source.matches("wet.flash").count(), 1, "the flash once");
         assert!(!source.contains("RIPPLE_") && !source.contains("fn wet_ripples"), "the rings are rain_optics.wesl's");
         // The material: the buffer, else the cover grid's class, else the guess.
@@ -1610,6 +2160,7 @@ mod tests {
             ("nvforever/rain_puddle", include_str!("rain_puddle.wesl").to_string()),
             ("nvforever/rain_optics", include_str!("rain_optics.wesl").to_string()),
             ("nvforever/wind_field", include_str!("wind_field.wesl").to_string()),
+            ("nvforever/rain_light", include_str!("rain_light.wesl").to_string()),
             ("nvf_assets/surface_buffer", include_str!("../../nvf-assets/src/surface_buffer.wesl").to_string()),
             ("nvf_assets/first_person_depth", include_str!("../../nvf-assets/src/first_person_depth.wesl").to_string()),
         ] {
@@ -1624,7 +2175,7 @@ mod tests {
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("multi={multi}: {e:?}"));
             let bound: std::collections::BTreeSet<_> = module.global_variables.iter().filter_map(|(_, v)| v.binding.as_ref().map(|b| (b.group, b.binding))).collect();
-            assert_eq!(bound, (0..10).map(|b| (0, b)).collect(), "multi={multi}");
+            assert_eq!(bound, (0..11).map(|b| (0, b)).collect(), "multi={multi}");
         }
     }
 }

@@ -401,7 +401,7 @@ pub(crate) fn follow_weather(
     let storm = wind.as_deref().map_or(0.0, crate::wind_field::WindState::storm);
     let authored = fx.as_deref().is_some_and(crate::weather_fx::WeatherFx::precipitation_falls);
     // Heavier while a heavy stretch of the storm is over the camera (rain_haze.rs `LocalRain`).
-    let share = local.as_deref().map_or(1.0, |l| if l.known && l.share.is_finite() { l.share.clamp(0.5, 1.6) } else { 1.0 });
+    let share = local.as_deref().map_or(1.0, |l| if l.known && l.share.is_finite() { l.share.clamp(0.0, crate::storm_front::SHARE_MOST) } else { 1.0 });
     let count = ((streak_count(intensity, storm, authored) as f32 * share).round() as u32).min(MAX_STREAKS);
     let off = if off.is_empty() && count == 0 { "nothing falls" } else { off };
     let now = (if off.is_empty() { count } else { 0 }, off);

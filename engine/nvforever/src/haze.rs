@@ -31,7 +31,19 @@
 //! the density at the base height (0: off), `directional_light_exponent` the base height
 //! (Bevy y), `directional_light_color.rgb` the haze colour toward the sun, its alpha 0, or
 //! minus the weather's own fog far while a visual preset's `fog_density` scales the fog's
-//! distances ([`reach_far_alpha`]: the haze's reach stays the weather's).
+//! distances ([`own_far_alpha`]: the haze's reach stays the weather's).
+//!
+//! **The air's moisture** (air_moisture.rs, weather phase 4, Advanced weather only) goes through
+//! the same system and function, with or without the desert haze switch:
+//! - Before: the fog's near and far were the sky's (weather, mods, preset) and `nvf_haze` had only
+//!   the haze. After: [`update_haze`] draws them at [`crate::air_moisture::AirMoisture`]'s
+//!   `visibility` (0.8 to 1.2 of what the sky wrote, scaled from the sky's numbers each frame,
+//!   never from its own write: [`crate::air_moisture::follow_range`]), and `nvf_haze` adds a
+//!   ground mist on the same base height, its density in the display flag `bi.x` (1 + mist;
+//!   [`crate::air_moisture::mist_code`]). Neutral air (always so with Advanced weather off, and
+//!   indoors) leaves both exactly as before: the distances untouched, `bi.x` 1, the function's old
+//!   path. Where the Physical local medium runs (medium_air_local.rs), the mist is that medium's
+//!   and none is drawn here.
 
 use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
@@ -163,8 +175,18 @@ pub fn density(near: f32, far: f32, power: f32, strength: f32, wind: f32, multip
 /// the haze's reach must not follow it, so that only `[atmosphere] haze` changes the haze. A
 /// negative alpha keeps Bevy's own fog scattering off as 0 does (it runs only above 0) and
 /// passes `GAME_FOG`'s `<= 0` test. Not finite: 0.
+/// (The system takes [`own_far_alpha`], which the air's visibility moves too.)
+#[cfg(test)]
 pub fn reach_far_alpha(near: f32, far: f32, fog_density: f32) -> f32 {
-    if fog_density == 1.0 {
+    own_far_alpha(near, far, fog_density == 1.0)
+}
+
+/// The haze's own far as `reach_far_alpha` gives it, where the fog's distances may also be drawn
+/// at the air's visibility (air_moisture.rs): 0 only while neither the preset nor the air moves
+/// them (`unmoved`), else minus the weather's own far, so the haze's reach stays the weather's
+/// either way.
+pub fn own_far_alpha(near: f32, far: f32, unmoved: bool) -> f32 {
+    if unmoved {
         return 0.0;
     }
     let f = effective_far(near, far);
@@ -250,6 +272,10 @@ const HAZE_FUNCTION: &str = "// NVForever (nvforever haze.rs HAZE_FUNCTION): the
 // (directional_light_color.rgb; its alpha is 0 or below, so Bevy's own scattering stays off:
 // below 0 it is minus the far the reach is taken from, the weather's own while a visual preset
 // scales the fog's distances, nvforever haze.rs reach_far_alpha; at 0 the fog's far be.y).
+// The ground mist (nvforever air_moisture.rs, Advanced weather): the display flag bi.x is 1 + the
+// mist outdoors (1 without, 0 indoors: none). A second height term on the same base, steeper, its
+// share capped, patchy by a world-fixed value noise carried by the wind's displacement (globals
+// nvf_drift), in the fog colour (no sun weight); joined to the haze as transmittances.
 @if(DISTANCE_FOG)
 fn nvf_haze(
     fog_params: mesh_view_types::Fog,
@@ -259,30 +285,65 @@ fn nvf_haze(
     scattering: vec3<f32>,
 ) -> vec3<f32> {
     let density = fog_params.bi.z;
-    if density <= 0.0 || fog_params.directional_light_color.a > 0.0 || distance <= 0.0 {
+    let mist = clamp(fog_params.bi.x - 1.0, 0.0, 1.0);
+    if (density <= 0.0 && mist <= 0.0) || fog_params.directional_light_color.a > 0.0 || distance <= 0.0 {
         return scattering;
     }
-    let k: f32 = NVF_HAZE_FALLOFF;
-    let lowest: f32 = -NVF_HAZE_BELOW;
-    var reach_far = fog_params.be.y;
-    if fog_params.directional_light_color.a < 0.0 {
-        reach_far = -fog_params.directional_light_color.a;
-    }
-    let reach = min(distance, NVF_HAZE_REACH * reach_far);
     let base_y = fog_params.directional_light_exponent;
-    let y0 = max(view_world_position.y - base_y, lowest);
-    let y1 = max(view_world_position.y + view_to_world.y - base_y, lowest);
-    var mean_density: f32 = exp(-k * 0.5 * (y0 + y1));
-    if abs(k * (y1 - y0)) > 1e-3 {
-        mean_density = (exp(-k * y0) - exp(-k * y1)) / (k * (y1 - y0));
-    }
-    let haze_share = 1.0 - exp(-density * reach * mean_density);
+    var haze_share: f32 = 0.0;
     var sun_weight: f32 = 0.0;
-    if view_bindings::lights.n_directional_lights > 0u {
-        let toward = dot(view_to_world / distance, view_bindings::lights.directional_lights[0].direction_to_light);
-        sun_weight = pow(max(toward, 0.0), NVF_HAZE_SUN_POWER);
+    if density > 0.0 {
+        let k: f32 = NVF_HAZE_FALLOFF;
+        let lowest: f32 = -NVF_HAZE_BELOW;
+        var reach_far = fog_params.be.y;
+        if fog_params.directional_light_color.a < 0.0 {
+            reach_far = -fog_params.directional_light_color.a;
+        }
+        let reach = min(distance, NVF_HAZE_REACH * reach_far);
+        let y0 = max(view_world_position.y - base_y, lowest);
+        let y1 = max(view_world_position.y + view_to_world.y - base_y, lowest);
+        var mean_density: f32 = exp(-k * 0.5 * (y0 + y1));
+        if abs(k * (y1 - y0)) > 1e-3 {
+            mean_density = (exp(-k * y0) - exp(-k * y1)) / (k * (y1 - y0));
+        }
+        haze_share = 1.0 - exp(-density * reach * mean_density);
+        if view_bindings::lights.n_directional_lights > 0u {
+            let toward = dot(view_to_world / distance, view_bindings::lights.directional_lights[0].direction_to_light);
+            sun_weight = pow(max(toward, 0.0), NVF_HAZE_SUN_POWER);
+        }
     }
-    return vec3<f32>(haze_share, sun_weight, 0.0);
+    if mist <= 0.0 {
+        return vec3<f32>(haze_share, sun_weight, 0.0);
+    }
+    let mk: f32 = NVF_MIST_FALLOFF;
+    let m0 = max(view_world_position.y - base_y, -NVF_MIST_BELOW);
+    let m1 = max(view_world_position.y + view_to_world.y - base_y, -NVF_MIST_BELOW);
+    var mist_mean: f32 = exp(-mk * 0.5 * (m0 + m1));
+    if abs(mk * (m1 - m0)) > 1e-3 {
+        mist_mean = (exp(-mk * m0) - exp(-mk * m1)) / (mk * (m1 - m0));
+    }
+    let q = (view_world_position.xz + view_to_world.xz - view_bindings::globals.nvf_drift.xy * NVF_MIST_DRIFT) / NVF_MIST_CELL;
+    let cell = floor(q);
+    let f = q - cell;
+    let c = vec2<i32>(cell);
+    let period: i32 = NVF_MIST_LATTICE;
+    let px = (vec4<i32>(c.x, c.x + 1, c.x, c.x + 1) % period + period) % period;
+    let py = (vec4<i32>(c.y, c.y, c.y + 1, c.y + 1) % period + period) % period;
+    var h = (vec4<u32>(px) * 0x27d4eb2du) ^ (vec4<u32>(py) * 0x165667b1u);
+    h = (h ^ (h >> vec4<u32>(15u))) * 0x85ebca6bu;
+    h = (h ^ (h >> vec4<u32>(13u))) * 0xc2b2ae35u;
+    h = h ^ (h >> vec4<u32>(16u));
+    let corner = vec4<f32>(h & vec4<u32>(65535u)) / 65535.0;
+    let u = f * f * (3.0 - 2.0 * f);
+    let noise = mix(mix(corner.x, corner.y, u.x), mix(corner.z, corner.w, u.x), u.y);
+    let patchiness = NVF_MIST_PATCH_LEAST + (1.0 - NVF_MIST_PATCH_LEAST) * noise;
+    let mist_depth = NVF_MIST_DENSITY * mist * patchiness * min(distance, NVF_MIST_REACH) * mist_mean;
+    let mist_share = min(1.0 - exp(-mist_depth), NVF_MIST_SHARE_MOST);
+    if density <= 0.0 {
+        return vec3<f32>(mist_share, 0.0, 0.0);
+    }
+    let total = 1.0 - (1.0 - haze_share) * (1.0 - mist_share);
+    return vec3<f32>(total, sun_weight * haze_share / max(total, 1e-6), 0.0);
 }
 
 ";
@@ -292,13 +353,23 @@ fn wgsl_float(v: f32) -> String {
     format!("{v:.12}")
 }
 
-/// [`HAZE_FUNCTION`] with the constants written in.
+/// [`HAZE_FUNCTION`] with the constants written in (the mist's from air_moisture.rs).
 fn haze_function() -> String {
+    use crate::air_moisture as air;
     HAZE_FUNCTION
         .replace("NVF_HAZE_FALLOFF", &wgsl_float(FALLOFF))
         .replace("NVF_HAZE_BELOW", &wgsl_float(BELOW_BASE))
         .replace("NVF_HAZE_REACH", &wgsl_float(REACH_PER_FAR))
         .replace("NVF_HAZE_SUN_POWER", &wgsl_float(SUN_POWER))
+        .replace("NVF_MIST_FALLOFF", &wgsl_float(1.0 / air::MIST_HEIGHT))
+        .replace("NVF_MIST_BELOW", &wgsl_float(air::MIST_BELOW))
+        .replace("NVF_MIST_DRIFT", &wgsl_float(air::MIST_DRIFT_SHARE))
+        .replace("NVF_MIST_CELL", &wgsl_float(air::MIST_CELL))
+        .replace("NVF_MIST_LATTICE", &air::MIST_LATTICE.to_string())
+        .replace("NVF_MIST_PATCH_LEAST", &wgsl_float(air::MIST_PATCH_LEAST))
+        .replace("NVF_MIST_DENSITY", &wgsl_float(air::MIST_DENSITY))
+        .replace("NVF_MIST_REACH", &wgsl_float(air::MIST_REACH))
+        .replace("NVF_MIST_SHARE_MOST", &wgsl_float(air::MIST_SHARE_MOST))
 }
 
 /// The edits to `pbr_functions.wesl`, each to text Bevy has exactly once: the function in
@@ -386,7 +457,8 @@ impl Plugin for HazePlugin {
 
 /// The plugin's systems (apart from its shader handle, for the scheduling test in aerial.rs).
 pub(crate) fn add_systems(app: &mut App) {
-    app.add_systems(PreUpdate, patch_haze).add_systems(Update, update_haze.after(crate::sky::update_sky).in_set(crate::fog::FogWriters));
+    app.add_systems(PreUpdate, patch_haze)
+        .add_systems(Update, update_haze.after(crate::sky::update_sky).after(crate::air_moisture::step_air).in_set(crate::fog::FogWriters));
 }
 
 /// What the log last said of the haze.
@@ -417,6 +489,8 @@ struct HazeState {
     debug: Option<f32>,
     logged: Option<Logged>,
     said_not_installed: bool,
+    /// The fog distances last drawn at the air's visibility and the sky's they came from.
+    scaled: Option<crate::air_moisture::FogScaled>,
 }
 
 impl HazeState {
@@ -445,13 +519,44 @@ impl HazeState {
     }
 }
 
-/// The fog uniform's haze fields back to Bevy's defaults (as on main).
+/// The fog uniform's haze fields back to Bevy's defaults (as on main), and the display flag back
+/// to 1 where the mist had raised it.
 fn clear(fog: &mut DistanceFog) {
     let d = DistanceFog::default();
     fog.directional_light_color = d.directional_light_color;
     fog.directional_light_exponent = d.directional_light_exponent;
     if let FogFalloff::Atmospheric { inscattering, .. } = &mut fog.falloff {
         inscattering.z = 0.0;
+        if inscattering.x > 1.0 {
+            inscattering.x = 1.0;
+        }
+    }
+}
+
+/// The fog's near and far drawn at the air's `visibility` (air_moisture.rs
+/// [`crate::air_moisture::follow_range`]): written only when they change; a fog not in the game's
+/// curve (Bevy's linear fog: under water, or before the curve is installed) is left alone and
+/// nothing is remembered.
+fn follow_visibility(fog: &mut DistanceFog, memo: &mut Option<crate::air_moisture::FogScaled>, visibility: f32) {
+    let FogFalloff::Atmospheric { extinction, inscattering } = fog.falloff else {
+        *memo = None;
+        return;
+    };
+    let current = (extinction.x, extinction.y);
+    let ((near, far), next) = crate::air_moisture::follow_range(current, *memo, visibility);
+    *memo = next;
+    if (near, far) != current {
+        fog.falloff = FogFalloff::Atmospheric { extinction: Vec3::new(near, far, extinction.z), inscattering };
+    }
+}
+
+/// The display flag `bi.x` with the mist's code in it: 1 + `mist` outdoors (where the sky writes
+/// 1), as it is indoors (0). Exactly 1 for no mist.
+fn mist_flag(flag: f32, mist: f32) -> f32 {
+    if flag > 0.5 {
+        if mist > 0.0 { 1.0 + mist } else { 1.0 }
+    } else {
+        flag
     }
 }
 
@@ -471,7 +576,9 @@ fn describe(weather: Option<&str>, w: f32, wind: f32, d: f32, far: f32, debug_mu
 }
 
 /// Every frame after the sky: with the switch on, outdoors, write the haze's numbers into
-/// the camera's fog from the sky as it is now; otherwise leave the fog as the sky set it.
+/// the camera's fog from the sky as it is now; outdoors with Advanced weather, the air's
+/// moisture (air_moisture.rs: the fog's distances at its visibility, the ground mist); otherwise
+/// leave the fog as the sky set it.
 #[allow(clippy::too_many_arguments)]
 fn update_haze(
     graphics: Option<Res<crate::graphics::Graphics>>,
@@ -482,6 +589,8 @@ fn update_haze(
     time: Res<Time>,
     mut cams: Query<(&Transform, &mut DistanceFog), With<FlyCam>>,
     mut state: Local<HazeState>,
+    moisture: Option<Res<crate::air_moisture::AirMoisture>>,
+    (air_wanted, air_strength): (Option<Res<crate::medium_air_demand::AirWanted>>, Option<Res<crate::medium_air_demand::AirStrengthSetting>>),
 ) {
     let wanted = graphics.as_deref().is_some_and(|g| g.desert_haze);
     let Ok((cam_t, mut fog)) = cams.single_mut() else { return };
@@ -491,7 +600,14 @@ fn update_haze(
         warn!("haze: the desert haze's shader edit is not in place; no desert haze");
     }
     let indoors = sky.as_deref().is_none_or(|s| s.interior.is_some());
-    let Some(sky) = sky.filter(|_| wanted && installed && !indoors) else {
+    // The air's moisture: outdoors with Advanced weather, else neutral (the fog as the sky wrote
+    // it, no mist). Its mist is the Physical local medium's where that runs, so drawn once.
+    let air = moisture.as_deref().copied().filter(|_| !indoors && crate::wind_field::advanced()).unwrap_or(crate::air_moisture::AirMoisture::NEUTRAL);
+    follow_visibility(&mut fog, &mut state.scaled, air.visibility);
+    let froxel_mist = crate::medium_air_local::air_local_runs(air_wanted.as_deref(), air_strength.as_deref());
+    let mist = if installed && !froxel_mist { crate::air_moisture::mist_code(air.mist) } else { 0.0 };
+    let haze = wanted && installed;
+    let Some(sky) = sky.filter(|_| (haze || mist > 0.0) && !indoors) else {
         if state.shown {
             clear(&mut fog);
             state.shown = false;
@@ -505,6 +621,50 @@ fn update_haze(
         state.logged = None;
         return;
     };
+
+    // The base height (the haze's and the mist's): the ground under the camera, smoothed.
+    let cam = crate::world::bevy_to_game(cam_t.translation);
+    if state.last_camera.is_some_and(|c| c.truncate().distance(cam.truncate()) >= fnv_world::CELL_SIZE) {
+        state.base = None;
+    }
+    state.last_camera = Some(cam);
+    let (ground, seconds) = match world.as_deref().and_then(|data| state.ground_height(data, cam.x, cam.y)) {
+        Some(z) => (z, BASE_SECONDS),
+        None => (cam.z - BASE_BELOW_CAMERA, BASE_SECONDS_NO_LAND),
+    };
+    let base = follow(state.base, ground, time.delta_secs(), seconds);
+    state.base = Some(base);
+    // Into the fog uniform's free fields (Bevy y is game z).
+    if fog.directional_light_exponent != base {
+        fog.directional_light_exponent = base;
+    }
+    // The mist's density in the display flag (1 + mist; exactly 1 without).
+    if let FogFalloff::Atmospheric { extinction, inscattering } = fog.falloff {
+        let flag = mist_flag(inscattering.x, mist);
+        if inscattering.x != flag {
+            fog.falloff = FogFalloff::Atmospheric { extinction, inscattering: inscattering.with_x(flag) };
+        }
+    }
+    state.shown = true;
+    if !haze {
+        // The mist alone: the haze's own fields as Bevy's defaults (alpha 0: GAME_FOG's haze
+        // branch takes the mist in the fog's colour).
+        let none = DistanceFog::default().directional_light_color;
+        if fog.directional_light_color != none {
+            fog.directional_light_color = none;
+        }
+        if let FogFalloff::Atmospheric { extinction, inscattering } = fog.falloff {
+            if inscattering.z != 0.0 {
+                fog.falloff = FogFalloff::Atmospheric { extinction, inscattering: inscattering.with_z(0.0) };
+            }
+        }
+        if state.active {
+            state.active = false;
+            info!("haze: desert haze off");
+        }
+        state.logged = None;
+        return;
+    }
     let base_multiplier = *state.debug.get_or_insert_with(|| match debug_multiplier(std::env::var(DEBUG_VAR).ok().as_deref()) {
         Ok(Some(m)) => {
             info!("debug switch {DEBUG_VAR}: the desert haze's density x{m}");
@@ -534,27 +694,12 @@ fn update_haze(
     let up = smoothstep(0.0, SUN_RISE_DEG, sky.sun_elevation());
     let target = sun_target(sky.color(ColorType::Fog), sky.color(ColorType::Sunlight), up);
 
-    // The base height: the ground under the camera, smoothed.
-    let cam = crate::world::bevy_to_game(cam_t.translation);
-    if state.last_camera.is_some_and(|c| c.truncate().distance(cam.truncate()) >= fnv_world::CELL_SIZE) {
-        state.base = None;
-    }
-    state.last_camera = Some(cam);
-    let (ground, seconds) = match world.as_deref().and_then(|data| state.ground_height(data, cam.x, cam.y)) {
-        Some(z) => (z, BASE_SECONDS),
-        None => (cam.z - BASE_BELOW_CAMERA, BASE_SECONDS_NO_LAND),
-    };
-    let base = follow(state.base, ground, time.delta_secs(), seconds);
-    state.base = Some(base);
-
-    // Into the fog uniform's free fields (Bevy y is game z). The alpha carries the haze's own
-    // far while a visual preset's fog_density moves the fog's (`reach_far_alpha`; 0 otherwise).
-    let colour = Color::LinearRgba(LinearRgba::new(target[0], target[1], target[2], reach_far_alpha(near, far, fog_density)));
+    // The alpha carries the haze's own far while a visual preset's fog_density or the air's
+    // visibility moves the fog's (`own_far_alpha`; 0 otherwise).
+    let unmoved = fog_density == 1.0 && air.visibility == 1.0;
+    let colour = Color::LinearRgba(LinearRgba::new(target[0], target[1], target[2], own_far_alpha(near, far, unmoved)));
     if fog.directional_light_color != colour {
         fog.directional_light_color = colour;
-    }
-    if fog.directional_light_exponent != base {
-        fog.directional_light_exponent = base;
     }
     // (Not yet the game's curve, until the sky has set it once: no haze then.)
     if let FogFalloff::Atmospheric { extinction, inscattering } = fog.falloff {
@@ -562,7 +707,6 @@ fn update_haze(
             fog.falloff = FogFalloff::Atmospheric { extinction, inscattering: inscattering.with_z(d) };
         }
     }
-    state.shown = true;
 
     // The log: on, and when the weather's figures move notably (not during a time-lapse).
     // (The weather's name is copied only when a line is written.)
@@ -925,6 +1069,10 @@ struct Lights {
     n_directional_lights: u32,
 }
 @group(0) @binding(0) var<uniform> lights: Lights;
+struct Globals {
+    nvf_drift: vec4<f32>,
+}
+@group(0) @binding(1) var<uniform> globals: Globals;
 ";
 
     #[test]
@@ -938,7 +1086,11 @@ struct Lights {
         let fog_functions = format!("{}{}", &fog[..start], &fog[end..]);
         // nvf_haze as written into pbr_functions, and the edited call in a function with
         // apply_fog's names.
-        let haze = haze_function().replace("@if(DISTANCE_FOG)\n", "").replace("mesh_view_types::Fog", "Fog").replace("view_bindings::lights", "lights");
+        let haze = haze_function()
+            .replace("@if(DISTANCE_FOG)\n", "")
+            .replace("mesh_view_types::Fog", "Fog")
+            .replace("view_bindings::lights", "lights")
+            .replace("view_bindings::globals", "globals");
         let call = HAZE_FOG_CALL.replace("package::render::fog::", "");
         let source = format!(
             "{STAND_INS}\n{fog_functions}\n{haze}\nfn apply_fog_call(fog_params: Fog, input_color: vec4<f32>, view_to_world: vec3<f32>, view_world_position: vec3<f32>, distance: f32, scattering: vec3<f32>) -> vec4<f32> {{\n{call}\n}}\n"
@@ -957,5 +1109,143 @@ struct Lights {
             let back: f32 = wgsl_float(v).parse().unwrap();
             assert!((back - v).abs() <= v.abs() * 1e-6, "{v}");
         }
+    }
+
+    use crate::air_moisture as air;
+
+    /// The mist's constants in the shader are air_moisture.rs's, and the text keeps each value.
+    #[test]
+    fn the_mist_reads_the_air_moistures_constants() {
+        let f = haze_function();
+        assert!(!f.contains("NVF_MIST_"), "every constant written in");
+        for (line, v) in [
+            ("let mk: f32 = {};", 1.0 / air::MIST_HEIGHT),
+            ("max(view_world_position.y - base_y, -{});", air::MIST_BELOW),
+            ("view_bindings::globals.nvf_drift.xy * {})", air::MIST_DRIFT_SHARE),
+            ("/ {};\n    let cell", air::MIST_CELL),
+            ("let patchiness = {} + (1.0 - {}) * noise;", air::MIST_PATCH_LEAST),
+            ("let mist_depth = {} * mist", air::MIST_DENSITY),
+            ("min(distance, {}) * mist_mean", air::MIST_REACH),
+            ("min(1.0 - exp(-mist_depth), {});", air::MIST_SHARE_MOST),
+        ] {
+            let text = line.replace("{}", &wgsl_float(v));
+            assert!(f.contains(&text), "{text}");
+            let back: f32 = wgsl_float(v).parse().unwrap();
+            assert!((back - v).abs() <= v.abs() * 1e-6, "{v}");
+        }
+        assert!(f.contains(&format!("let period: i32 = {};", air::MIST_LATTICE)));
+        // The hash the CPU mirror below uses.
+        for k in ["0x27d4eb2du", "0x165667b1u", "0x85ebca6bu", "0xc2b2ae35u", "vec4<u32>(15u)", "vec4<u32>(13u)", "vec4<u32>(16u)", "vec4<u32>(65535u)) / 65535.0"] {
+            assert!(f.contains(k), "{k}");
+        }
+    }
+
+    /// CPU mirror of `nvf_haze`'s mist noise (the shader's hash, its lattice wrapped every
+    /// `MIST_LATTICE` cells).
+    fn mist_noise(p: Vec2) -> f32 {
+        let q = p / air::MIST_CELL;
+        let cell = q.floor();
+        let f = q - cell;
+        let (cx, cy) = (cell.x as i32, cell.y as i32);
+        let period = air::MIST_LATTICE;
+        let hash = |x: i32, y: i32| {
+            let (x, y) = ((x % period + period) % period, (y % period + period) % period);
+            let mut h = (x as u32).wrapping_mul(0x27d4_eb2d) ^ (y as u32).wrapping_mul(0x1656_67b1);
+            h = (h ^ (h >> 15)).wrapping_mul(0x85eb_ca6b);
+            h = (h ^ (h >> 13)).wrapping_mul(0xc2b2_ae35);
+            h ^= h >> 16;
+            (h & 0xffff) as f32 / 65535.0
+        };
+        let u = f * f * (Vec2::splat(3.0) - 2.0 * f);
+        let (a, b, c, d) = (hash(cx, cy), hash(cx + 1, cy), hash(cx, cy + 1), hash(cx + 1, cy + 1));
+        let lerp = |x: f32, y: f32, t: f32| x + (y - x) * t;
+        lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y)
+    }
+
+    /// CPU mirror of `nvf_haze`'s mist share for a mist code, a fragment `distance` away whose
+    /// height is `rise` above the camera's, the camera `camera_above` the base, the patch's noise.
+    fn mist_share(code: f32, distance: f32, camera_above: f32, rise: f32, noise: f32) -> f32 {
+        if code <= 0.0 || distance <= 0.0 {
+            return 0.0;
+        }
+        let k = 1.0 / air::MIST_HEIGHT;
+        let m0 = camera_above.max(-air::MIST_BELOW);
+        let m1 = (camera_above + rise).max(-air::MIST_BELOW);
+        let mean = if (k * (m1 - m0)).abs() > 1e-3 { ((-k * m0).exp() - (-k * m1).exp()) / (k * (m1 - m0)) } else { (-k * 0.5 * (m0 + m1)).exp() };
+        let patchiness = air::MIST_PATCH_LEAST + (1.0 - air::MIST_PATCH_LEAST) * noise;
+        (1.0 - (-air::MIST_DENSITY * code * patchiness * distance.min(air::MIST_REACH) * mean).exp()).min(air::MIST_SHARE_MOST)
+    }
+
+    #[test]
+    fn the_mist_is_low_bounded_and_patchy() {
+        // At eye height over flat ground, as the constants' notes say.
+        assert!((mist_share(1.0, 1_000.0, 120.0, 0.0, 1.0) - 0.125).abs() < 0.01);
+        assert!((mist_share(1.0, 4_000.0, 120.0, 0.0, 1.0) - 0.41).abs() < 0.01);
+        // Never more than the cap, whatever the ray: into a valley, far, below the base.
+        for rise in [-10_000.0, -2_000.0, -300.0, 0.0, 300.0] {
+            for distance in [10.0, 1_000.0, 6_000.0, 1e6] {
+                for camera_above in [-1_000.0, 0.0, 120.0, 2_000.0] {
+                    let s = mist_share(1.0, distance, camera_above, rise, 1.0);
+                    assert!((0.0..=air::MIST_SHARE_MOST).contains(&s), "{distance} {camera_above} {rise}: {s}");
+                }
+            }
+        }
+        // Height-limited: from a ridge 3,000 units up, looking across, next to nothing.
+        assert!(mist_share(1.0, 5_000.0, 3_000.0, 0.0, 1.0) < 1e-3);
+        // A valley below the camera takes more than the level ground around it.
+        assert!(mist_share(1.0, 2_000.0, 120.0, -1_500.0, 1.0) > mist_share(1.0, 2_000.0, 120.0, -120.0, 1.0));
+        // No mist, none; less mist, less; a thin patch, less.
+        assert_eq!(mist_share(0.0, 5_000.0, 120.0, 0.0, 1.0), 0.0);
+        assert!(mist_share(0.3, 2_000.0, 120.0, 0.0, 1.0) < mist_share(1.0, 2_000.0, 120.0, 0.0, 1.0));
+        assert!(mist_share(1.0, 2_000.0, 120.0, 0.0, 0.0) < mist_share(1.0, 2_000.0, 120.0, 0.0, 1.0));
+        // The noise: within 0..1, continuous, and a whole lattice period on is the same, so the
+        // wind displacement's wrap (air_moisture.rs) shows nothing.
+        let span = air::MIST_CELL * air::MIST_LATTICE as f32;
+        for (x, y) in [(0.0, 0.0), (1_234.5, -987.0), (-50_000.3, 70_001.0), (300_000.0, -300_000.0)] {
+            let p = Vec2::new(x, y);
+            let n = mist_noise(p);
+            assert!((0.0..=1.0).contains(&n));
+            assert!((mist_noise(p + Vec2::new(span, 0.0)) - n).abs() < 1e-3, "{p}");
+            assert!((mist_noise(p - Vec2::new(0.0, span)) - n).abs() < 1e-3, "{p}");
+            assert!((mist_noise(p + Vec2::splat(1.0)) - n).abs() < 0.01, "{p}");
+        }
+    }
+
+    /// Off is off: neutral air leaves the display flag at exactly what the sky wrote and the fog's
+    /// distances untouched; indoors (flag 0) never takes mist.
+    #[test]
+    fn neutral_air_leaves_the_fog_as_the_sky_wrote_it() {
+        assert_eq!(mist_flag(1.0, 0.0), 1.0);
+        assert_eq!(mist_flag(1.0, air::mist_code(0.0)), 1.0);
+        assert_eq!(mist_flag(1.3, 0.0), 1.0, "the mist gone, the flag back");
+        assert_eq!(mist_flag(0.0, 0.7), 0.0, "indoors: none");
+        assert_eq!(mist_flag(1.0, 0.4), 1.4);
+        // The fog as the sky writes it once the game's curve is in (fog.rs `falloff`).
+        let written = FogFalloff::Atmospheric { extinction: Vec3::new(300.0, 90_000.0, 0.5), inscattering: Vec3::new(1.0, 1.0, 0.0) };
+        let mut fog = DistanceFog { falloff: written.clone(), ..default() };
+        let mut memo = None;
+        for _ in 0..3 {
+            follow_visibility(&mut fog, &mut memo, air::AirMoisture::NEUTRAL.visibility);
+            assert_eq!(format!("{:?}", fog.falloff), format!("{written:?}"));
+            assert!(memo.is_none());
+        }
+        // Humid air: nearer, from the sky's numbers each frame, and back exactly.
+        for _ in 0..3 {
+            follow_visibility(&mut fog, &mut memo, 0.8);
+        }
+        match (fog.falloff.clone(), written.clone()) {
+            (FogFalloff::Atmospheric { extinction: now, inscattering: a }, FogFalloff::Atmospheric { extinction: was, inscattering: b }) => {
+                assert_eq!((now.x, now.y, now.z), (was.x * 0.8, (was.y * 0.8).max(was.x * 0.8 + 1.0), was.z));
+                assert_eq!(a, b);
+            }
+            other => panic!("{other:?}"),
+        }
+        follow_visibility(&mut fog, &mut memo, 1.0);
+        assert_eq!(format!("{:?}", fog.falloff), format!("{written:?}"));
+        // Bevy's linear fog (before the curve, under water): left alone.
+        let mut linear = DistanceFog { falloff: FogFalloff::Linear { start: 10.0, end: 900.0 }, ..default() };
+        let mut memo = None;
+        follow_visibility(&mut linear, &mut memo, 0.8);
+        assert!(matches!(linear.falloff, FogFalloff::Linear { start, end } if start == 10.0 && end == 900.0));
     }
 }
