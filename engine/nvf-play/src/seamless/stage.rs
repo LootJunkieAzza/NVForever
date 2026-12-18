@@ -178,14 +178,6 @@ fn opening(d: &PlayData, r: &PlacedRef, marker: [f32; 3]) -> DoorFrame {
     bounds.and_then(|b| door_frame(r.pos, r.rot, r.scale.unwrap_or(1.0), b, marker)).unwrap_or_else(|| marker_frame(r.pos, r.rot, marker))
 }
 
-/// A seam door's opening (#8713): its DOOR bounds and placement facing its own XTEL
-/// (where its arrivals stand in its own world); `None` without bounds or a frame.
-fn opening_seam(d: &PlayData, r: &PlacedRef) -> Option<DoorFrame> {
-    let bounds = fnv_world::placed::door_record(d.lo, d.schema, r.base.0).and_then(|rec| rec.bounds)?;
-    let front = r.teleport.map_or(r.pos, |t| t.pos);
-    door_frame(r.pos, r.rot, r.scale.unwrap_or(1.0), bounds, front)
-}
-
 /// Whether the far side of a door with link `kind`, whose partner leads back to it or not
 /// (`mutual`), leading to `dest`, can be staged from `here`; else why the door travels behind
 /// black. Only a place with an interior on one side of the door: two exteriors are never
@@ -228,10 +220,11 @@ pub fn stageable(sim: &SimState, d: &PlayData, here: Location, door: u32, seam: 
     let (there, back) = (p.teleport?, q.teleport?);
     let (near, far, arrival) = if seam {
         // A seam gate's openings coincide under the seam offset (#8713): each side's
-        // frame faces its own XTEL (its arrivals), never the far world's coordinates,
-        // and the arrival is the far opening's origin at ground height, not the XTEL.
-        let near = opening_seam(d, p).unwrap_or_else(|| opening(d, p, back.pos));
-        let far = opening_seam(d, q).unwrap_or_else(|| opening(d, q, there.pos));
+        // frame faces its arrivals in its own world (the partner's XTEL lands in front
+        // of this door; its own XTEL is in the other world's coordinates), and the
+        // arrival is the far opening's origin at ground height, not the XTEL.
+        let near = opening(d, p, back.pos);
+        let far = opening(d, q, there.pos);
         (near, far, (far.origin, heading_deg(q.rot)))
     } else {
         (opening(d, p, back.pos), opening(d, q, there.pos), (there.pos, heading_deg(there.rot)))

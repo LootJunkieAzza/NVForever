@@ -61,13 +61,14 @@ pub(super) fn build(app: &mut App) {
     );
 }
 
-/// One door's frame from its DOOR record's bounds and placement, facing its
-/// own XTEL (where its arrivals stand); `None` when the ref or bounds are
-/// missing (no marker fallback: a seam needs the measured opening).
-fn seam_frame(d: &PlayData, sim: &SimState, door: u32) -> Option<(DoorFrame, FormId)> {
+/// One door's frame from its DOOR record's bounds and placement, facing where its
+/// arrivals stand: its partner's XTEL (its own XTEL is in the other worldspace's
+/// coordinates). `None` when a ref or the bounds are missing (no marker fallback:
+/// a seam needs the measured opening).
+fn seam_frame(d: &PlayData, sim: &SimState, door: u32, partner: u32) -> Option<(DoorFrame, FormId)> {
     let r = sim.refs.get(FormId(door))?;
     let bounds = fnv_world::placed::door_record(d.lo, d.schema, r.base.0).and_then(|rec| rec.bounds)?;
-    let front = r.teleport.map_or(r.pos, |t| t.pos);
+    let front = sim.refs.get(FormId(partner))?.teleport?.pos;
     let frame = door_frame(r.pos, r.rot, r.scale.unwrap_or(1.0), bounds, front)?;
     let world = r.cell.and_then(|c| sim.refs.world_of(c)).or_else(|| r.stored_in.and_then(|c| sim.refs.world_of(c)))?;
     Some((frame, world))
@@ -86,7 +87,7 @@ fn ensure_built(
 ) {
     if frames.table.is_empty() && frames.frames.is_empty() {
         for &(a, b) in SEAM_DOORS {
-            let (Some(fa), Some(fb)) = (seam_frame(&d, &sim, a), seam_frame(&d, &sim, b)) else {
+            let (Some(fa), Some(fb)) = (seam_frame(&d, &sim, a, b), seam_frame(&d, &sim, b, a)) else {
                 warn!("seamless: seam 0x{a:08X} <-> 0x{b:08X} skipped: a door ref or its bounds is missing");
                 continue;
             };
