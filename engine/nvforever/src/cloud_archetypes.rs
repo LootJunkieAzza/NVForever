@@ -2002,7 +2002,8 @@ const HIGH_DRIFT_PER_SEC: [f64; 2] = [-70.0, 45.0];
 /// axes (the upper wind's and a few degrees either side) at a scale `highscale` sets, so no length
 /// is a whole number of every period it reads and a jump of the drift moves its pattern [design].
 /// So the shader draws a second phase too, the same drift half a cycle on, at
-/// `drift + side * HIGH_DRIFT_PHASE_STEP` (`side` +1 or -1, 0 with `fade` 0), and mixes it in by
+/// `drift + side * ARCH_HIGH_PHASE_STEP` (cloud_archetype_march.wesl: half a cycle of the drift,
+/// `HIGH_DRIFT_PER_SEC * HIGH_DRIFT_CYCLE / 2`; `side` +1 or -1, 0 with `fade` 0), and mixes it in by
 /// `fade`: 0 away from a wrap, rising to 1 at the wrap over [`HIGH_DRIFT_FADE`] seconds of the clock
 /// either side of it. At the wrap only the second phase shows, and it does not wrap there (its own
 /// wraps come half a cycle away, where `fade` is 0), so the layer moves on without a jump. Both
@@ -2032,10 +2033,6 @@ pub const HIGH_DRIFT_WRAP: f64 = 8_388_608.0;
 /// hours of waiting at 120 seconds each) [design: as long as 70 units a second keeps within
 /// [`HIGH_DRIFT_WRAP`] about its middle, 2^23 / 140 = 59,918 s, rounded down].
 pub const HIGH_DRIFT_CYCLE: f64 = 57_600.0;
-
-/// How far the second phase stands from the first: half a cycle of the drift, world units,
-/// `HIGH_DRIFT_PER_SEC * HIGH_DRIFT_CYCLE / 2` (cloud_archetype_march.wesl `ARCH_HIGH_PHASE_STEP`).
-pub const HIGH_DRIFT_PHASE_STEP: [f32; 2] = [-2_016_000.0, 1_296_000.0];
 
 /// The cross-fade's half width around a wrap, seconds of the cloud clock [design: 5 minutes at real
 /// time each side; the layer moves some 21,000 units in that time, a seventh of its patches'
@@ -6584,6 +6581,10 @@ mod tests {
             assert!(!src.contains("lab19.y") && !src.contains("lab20.") && !src.contains("lab21."));
         }
     }
+
+    /// How far the high layer's second drift phase stands from the first: half a cycle of the
+    /// drift, world units (cloud_archetype_march.wesl `ARCH_HIGH_PHASE_STEP`, [`high_drift`]).
+    const HIGH_DRIFT_PHASE_STEP: [f32; 2] = [-2_016_000.0, 1_296_000.0];
 
     /// A made-up stand-in for the high layer's reads (#8209): repeating waves along turned axes at
     /// periods that are no whole number of one another and scale with `highscale`, as the shader's

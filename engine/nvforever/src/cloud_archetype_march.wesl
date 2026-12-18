@@ -1668,7 +1668,8 @@ fn arch_eval_cirrus(
 // no dark base, and floored above the sky behind the ray.
 const ARCH_HIGH_ALT: f32 = 16000.0;
 // Half a cycle of the high layer's drift, world units: where its second phase stands from the
-// first (cloud_archetypes.rs `HIGH_DRIFT_PHASE_STEP`, `high_drift`; #8209).
+// first: `HIGH_DRIFT_PER_SEC * HIGH_DRIFT_CYCLE / 2` (cloud_archetypes.rs `high_drift`, its
+// tests hold the two equal; #8209).
 const ARCH_HIGH_PHASE_STEP: vec2<f32> = vec2<f32>(-2016000.0, 1296000.0);
 // Non-harmonic repeats (world units at highscale 1) for cirrocumulus cells and anisotropic cirrus
 // fibres, along-strand shear and stagger amplitudes, and peak opacity cap [design].
