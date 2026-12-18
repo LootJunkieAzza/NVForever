@@ -262,6 +262,7 @@ pub mod vats_classic;
 pub mod vats_mode;
 pub mod kill_cam;
 pub mod weapon_wheel;
+pub mod window_shot;
 pub mod coop_voice;
 pub mod voice;
 pub mod voice_filter;
