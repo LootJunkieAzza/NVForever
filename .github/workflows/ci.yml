@@ -109,6 +109,23 @@ jobs:
           targets: wasm32-wasip2
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # The test builds' own crates at opt-level 1 (#8816): the build is most of each test
+      # step, and most of the build is LLVM optimising the workspace's crates. Dependencies
+      # keep release's settings exactly (opt-level 3, 16 codegen units), so their artifacts
+      # match the cache's. In the runner's cargo config, not Cargo.toml, so the commands
+      # stay the ones CLAUDE.md lists and local and shipped builds are unchanged.
+      - name: Test profile (workspace crates at opt-level 1)
+        shell: bash
+        run: |
+          mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
+          cat >> "${CARGO_HOME:-$HOME/.cargo}/config.toml" <<'TOML'
+          [profile.release]
+          opt-level = 1
+          codegen-units = 256
+          [profile.release.package."*"]
+          opt-level = 3
+          codegen-units = 16
+          TOML
       - name: Core tests
         run: cargo test --workspace --release --locked
       # The Rust SDK template end to end (#7222 nit 5): build the checked-in
@@ -198,6 +215,23 @@ jobs:
       # jobs wait 0-60 minutes for a free runner before they start, and `timeout-minutes`
       # does not count that wait. No re-run commit after 2026-12-08 (the split of #6725)
       # names a lost runner.
+      # The test builds' own crates at opt-level 1 (#8816): the build is most of each test
+      # step, and most of the build is LLVM optimising the workspace's crates. Dependencies
+      # keep release's settings exactly (opt-level 3, 16 codegen units), so their artifacts
+      # match the cache's. In the runner's cargo config, not Cargo.toml, so the commands
+      # stay the ones CLAUDE.md lists and local and shipped builds are unchanged.
+      - name: Test profile (workspace crates at opt-level 1)
+        shell: bash
+        run: |
+          mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
+          cat >> "${CARGO_HOME:-$HOME/.cargo}/config.toml" <<'TOML'
+          [profile.release]
+          opt-level = 1
+          codegen-units = 256
+          [profile.release.package."*"]
+          opt-level = 3
+          codegen-units = 16
+          TOML
       - name: Engine tests
         run: cargo test --release --locked --timings
         working-directory: engine
@@ -240,6 +274,23 @@ jobs:
       - name: Linux system libraries for Bevy
         run: bash .github/scripts/linux-libs.sh
       # At the engine job's priority and limit, for the same reasons (its comments above).
+      # The test builds' own crates at opt-level 1 (#8816): the build is most of each test
+      # step, and most of the build is LLVM optimising the workspace's crates. Dependencies
+      # keep release's settings exactly (opt-level 3, 16 codegen units), so their artifacts
+      # match the cache's. In the runner's cargo config, not Cargo.toml, so the commands
+      # stay the ones CLAUDE.md lists and local and shipped builds are unchanged.
+      - name: Test profile (workspace crates at opt-level 1)
+        shell: bash
+        run: |
+          mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
+          cat >> "${CARGO_HOME:-$HOME/.cargo}/config.toml" <<'TOML'
+          [profile.release]
+          opt-level = 1
+          codegen-units = 256
+          [profile.release.package."*"]
+          opt-level = 3
+          codegen-units = 16
+          TOML
       - name: Game library tests
         run: cargo test --release --locked -p nvforever --lib --timings
         working-directory: engine
@@ -281,6 +332,23 @@ jobs:
       - name: Linux system libraries for Bevy
         run: bash .github/scripts/linux-libs.sh
       # At the engine job's priority and limit, for the same reasons (its comments above).
+      # The test builds' own crates at opt-level 1 (#8816): the build is most of each test
+      # step, and most of the build is LLVM optimising the workspace's crates. Dependencies
+      # keep release's settings exactly (opt-level 3, 16 codegen units), so their artifacts
+      # match the cache's. In the runner's cargo config, not Cargo.toml, so the commands
+      # stay the ones CLAUDE.md lists and local and shipped builds are unchanged.
+      - name: Test profile (workspace crates at opt-level 1)
+        shell: bash
+        run: |
+          mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
+          cat >> "${CARGO_HOME:-$HOME/.cargo}/config.toml" <<'TOML'
+          [profile.release]
+          opt-level = 1
+          codegen-units = 256
+          [profile.release.package."*"]
+          opt-level = 3
+          codegen-units = 16
+          TOML
       - name: Play library tests
         run: cargo test --release --locked -p nvf-play --lib --features nvf-play/test-support,nvf-play/report-test-support,nvf-play/test-fixtures,nvf-play/dev-aids,nvf-assets/test-support --timings
         working-directory: engine
@@ -367,6 +435,23 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: engine -> target
+      # The test builds' own crates at opt-level 1 (#8816): the build is most of each test
+      # step, and most of the build is LLVM optimising the workspace's crates. Dependencies
+      # keep release's settings exactly (opt-level 3, 16 codegen units), so their artifacts
+      # match the cache's. In the runner's cargo config, not Cargo.toml, so the commands
+      # stay the ones CLAUDE.md lists and local and shipped builds are unchanged.
+      - name: Test profile (workspace crates at opt-level 1)
+        shell: bash
+        run: |
+          mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
+          cat >> "${CARGO_HOME:-$HOME/.cargo}/config.toml" <<'TOML'
+          [profile.release]
+          opt-level = 1
+          codegen-units = 256
+          [profile.release.package."*"]
+          opt-level = 3
+          codegen-units = 16
+          TOML
       - name: Play library tests (Windows-only paths)
         run: cargo test --release --locked -p nvf-play --lib --features nvf-play/test-support,nvf-play/report-test-support,nvf-play/test-fixtures,nvf-play/dev-aids,nvf-assets/test-support -- script_cursor script_input::mcm_page_tests script_switches os_key_layout mem_status clipboard cjk_font full_screen_key pause::fos_import codemods::m3b_tests::codemod_ui_xml stewie_profile_controls
         working-directory: engine
