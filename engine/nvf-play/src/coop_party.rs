@@ -387,6 +387,21 @@ impl Msg {
     }
 }
 
+/// Omit box numbers for peers that did not negotiate them. Preserve all other blobs verbatim.
+pub fn blob_for_peer(blob: &[u8], numbers: bool) -> Vec<u8> {
+    if numbers {
+        return blob.to_vec();
+    }
+    let Some(Msg::MenuReply { seq, mut reply }) = Msg::decode(blob) else {
+        return blob.to_vec();
+    };
+    match &mut reply.then {
+        MenuThen::Shown { vars, .. } if !vars.is_empty() => vars.clear(),
+        _ => return blob.to_vec(),
+    }
+    Msg::MenuReply { seq, reply }.encode()
+}
+
 /// A guest's items as the messages that carry them: at most [`ITEMS_MAX`] kinds, the
 /// whole list marked `last` on the final one (an empty list is one empty message).
 pub fn items_msgs(seq: u32, items: &[(FormId, i32)]) -> Vec<Msg> {
@@ -718,6 +733,41 @@ mod tests {
         ];
         for m in msgs {
             assert_eq!(Msg::decode(&m.encode()), Some(m.clone()), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn box_numbers_follow_peer_support() {
+        let shown = |vars| Msg::MenuReply {
+            seq: 7,
+            reply: MenuReply {
+                then: MenuThen::Shown { message: FormId(10), buttons: 3, hidden: vec![1], vars },
+                items: vec![(FormId(15), -5)],
+            },
+        };
+        let numbered = shown(vec![28.0, -1.5]);
+        let blob = numbered.encode();
+        let supported = blob_for_peer(&blob, true);
+        assert_eq!(supported, blob);
+        assert_eq!(Msg::decode(&supported), Some(numbered));
+        let plain = blob_for_peer(&blob, false);
+        assert_eq!(plain[5], MENU_SHOWN);
+        assert_eq!(Msg::decode(&plain), Some(shown(vec![])));
+    }
+
+    #[test]
+    fn peer_support_leaves_other_blobs_unchanged() {
+        let menu = |then| Msg::MenuReply { seq: 1, reply: MenuReply { then, items: vec![] } }.encode();
+        for blob in [
+            Msg::Activate { seq: 1, reference: 10 }.encode(),
+            menu(MenuThen::Done),
+            menu(MenuThen::Refused(Refusal::Busy)),
+            menu(MenuThen::Shown { message: FormId(10), buttons: 2, hidden: vec![], vars: vec![] }),
+            vec![0xff, 0xfe],
+        ] {
+            for numbers in [true, false] {
+                assert_eq!(blob_for_peer(&blob, numbers), blob);
+            }
         }
     }
 

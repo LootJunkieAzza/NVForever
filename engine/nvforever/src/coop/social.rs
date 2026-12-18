@@ -551,13 +551,19 @@ pub(super) fn pump(mut coop: ResMut<Coop>, mut tables: ResMut<Tables>, mut heard
         if g == game::CHAT && !chat {
             continue;
         }
+        // A party-mode answer is for the one guest it names (its items are its own), and so
+        // is a chat part: the host sends each negotiated player its own copy (`nvf_play::coop_chat`).
+        let to = (host && (g == game::PARTY || g == game::CHAT)).then(|| u8::try_from(table).ok()).flatten();
+        let blob = match to {
+            Some(target) if host && g == game::PARTY => {
+                nvf_play::coop_party::blob_for_peer(&blob, link.supports_peer(target, nvf_coop::net::PARTY_BOX_NUMBERS_FEATURE))
+            }
+            _ => blob,
+        };
         let Some(item) = (Action { game: g, from, table, blob }).encode() else {
             warn!("co-op actions: an action of game {g} is too long to send");
             continue;
         };
-        // A party-mode answer is for the one guest it names (its items are its own), and so
-        // is a chat part: the host sends each negotiated player its own copy (`nvf_play::coop_chat`).
-        let to = (host && (g == game::PARTY || g == game::CHAT)).then(|| u8::try_from(table).ok()).flatten();
         if host && g == game::CHAT && !to.is_some_and(|target| link.supports_peer(target, nvf_coop::net::CHAT_FEATURE)) {
             continue;
         }
