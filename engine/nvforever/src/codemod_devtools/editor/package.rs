@@ -1115,7 +1115,7 @@ mod roundtrip {
         let (source, assets) = project.source(owner).unwrap();
         assert!(assets.is_empty());
         let folder =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/codemods/forge-studio");
+            Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().join("examples/codemods/forge-studio");
         let output = snapshot(&folder, owner, &source).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let zip = publish(dir.path(), &folder, owner, "snapshot", &output.files).unwrap();

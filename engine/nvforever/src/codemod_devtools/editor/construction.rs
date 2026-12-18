@@ -611,7 +611,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let package = Package::open(
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../examples/codemods/live-layout"),
+                .parent().unwrap().parent().unwrap().join("examples/codemods/live-layout"),
         )
         .unwrap();
         let mut script = nvf_play::script::fixtures::over_plugins(&[]);
