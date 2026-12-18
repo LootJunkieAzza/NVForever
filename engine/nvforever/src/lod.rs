@@ -1036,7 +1036,7 @@ fn update_one(
     // Square indices on the world's LOD grid (`origin`).
     let o = lod.origin;
     let centre_chunk = ((c.0 - o.0).div_euclid(LEVEL), (c.1 - o.1).div_euclid(LEVEL));
-    poll_generated(&mut lod, &mut models);
+    poll_generated(lod, models);
     let gen_radius = lod.gen.as_ref().map_or(-1, |g| g.radius);
     let near_gen = move |&(x, y): &Grid| ((x - o.0).div_euclid(LEVEL) - centre_chunk.0).abs().max(((y - o.1).div_euclid(LEVEL) - centre_chunk.1).abs()) <= gen_radius;
     if lod.centre != Some(c) {
@@ -1047,7 +1047,7 @@ fn update_one(
         lod.choice += 1;
         lod.squares = block_squares(p, &s, o);
         let finest: Vec<Grid> = lod.chosen.iter().filter(|ch| ch.0 == LEVEL).map(|ch| (ch.1, ch.2)).filter(near_gen).collect();
-        schedule_generated(&mut lod, centre_chunk, &finest);
+        schedule_generated(lod, centre_chunk, &finest);
         let chosen: HashSet<Chunk> = lod.chosen.iter().copied().collect();
         let squares: HashSet<Grid> = lod.squares.iter().copied().collect();
         lod.meshes.retain(|ch, _| chosen.contains(ch));
@@ -1069,7 +1069,7 @@ fn update_one(
         let gone: Vec<Grid> = lod.block_entities.keys().filter(|sq| !squares.contains(sq)).copied().collect();
         for sq in gone {
             if let Some(b) = lod.block_entities.remove(&sq) {
-                despawn_all(&mut commands, b.entities.into_iter().chain(b.pieces.into_iter().map(|(_, e)| e)));
+                despawn_all(commands, b.entities.into_iter().chain(b.pieces.into_iter().map(|(_, e)| e)));
             }
         }
     }
@@ -1119,9 +1119,9 @@ fn update_one(
         }
         rebuilt += 1;
         if let Some(old) = lod.terrain.remove(&chunk) {
-            despawn_all(&mut commands, old.entities);
+            despawn_all(commands, old.entities);
         }
-        let spawned = spawn_terrain(&mut commands, root, &mut lod, &mut models, chunk, key, &full);
+        let spawned = spawn_terrain(commands, root, lod, models, chunk, key, &full);
         lod.terrain.insert(chunk, spawned);
         lod.terrain_rebuilds += 1;
         changed = true;
@@ -1132,7 +1132,7 @@ fn update_one(
         let done: Vec<Chunk> = lod.outgoing.keys().copied().filter(|&o| covered(o, &chosen, |ch| terrain.contains_key(ch))).collect();
         for ch in done {
             if let Some(t) = lod.outgoing.remove(&ch) {
-                despawn_all(&mut commands, t.entities);
+                despawn_all(commands, t.entities);
             }
         }
         let kept = lod.outgoing.len();
@@ -1211,9 +1211,9 @@ fn update_one(
                 rebuilt += 1;
                 blocks_this_frame += 1;
                 if let Some(old) = lod.block_entities.remove(&sq) {
-                    despawn_all(&mut commands, old.entities.into_iter().chain(old.pieces.into_iter().map(|(_, e)| e)));
+                    despawn_all(commands, old.entities.into_iter().chain(old.pieces.into_iter().map(|(_, e)| e)));
                 }
-                let spawned = spawn_block(&mut commands, root, &mut lod, &mut models, model, sq, key, steps);
+                let spawned = spawn_block(commands, root, lod, models, model, sq, key, steps);
                 lod.block_entities.insert(sq, spawned);
                 changed = true;
             }
