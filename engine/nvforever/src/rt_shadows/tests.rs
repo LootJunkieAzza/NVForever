@@ -990,3 +990,28 @@ fn an_unavailable_pass_names_no_slot_to_the_main_pass() {
     let traced = false;
     assert!(!(traced && available(super::Mode::Hard, Some((place, 10)), Some(place), 11, false)));
 }
+
+/// A structure let go to be made again with references placed on their own is waited for until
+/// the queue is past it, so that the two are never counted on the budget at once (#8341); one of
+/// another visit is forgotten.
+#[test]
+fn a_structure_made_again_waits_for_the_last_ones_drain() {
+    use super::render::{drain_wait, Drain};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let here = crate::rtgi_volume::Place { cell: 0x0001_0203, travels: 2, game: Some(1) };
+    let other = crate::rtgi_volume::Place { travels: 3, ..here };
+    let mut draining = None;
+    assert_eq!(drain_wait(&mut draining, here), Drain::None, "nothing let go");
+    let done = Arc::new(AtomicBool::new(false));
+    draining = Some((here, done.clone()));
+    assert_eq!(drain_wait(&mut draining, here), Drain::Waiting, "the queue not past it");
+    assert_eq!(drain_wait(&mut draining, here), Drain::Waiting, "nor in the next frame");
+    done.store(true, Ordering::Release);
+    assert_eq!(drain_wait(&mut draining, here), Drain::Drained, "built now");
+    assert!(draining.is_none(), "and forgotten");
+    assert_eq!(drain_wait(&mut draining, here), Drain::None);
+    draining = Some((here, Arc::new(AtomicBool::new(false))));
+    assert_eq!(drain_wait(&mut draining, other), Drain::None, "another visit's");
+    assert!(draining.is_none(), "forgotten");
+}

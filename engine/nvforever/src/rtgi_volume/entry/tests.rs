@@ -116,7 +116,7 @@ fn a_volume_not_drawn_before_the_screen_comes_down_keeps_an_empty_texture_bound(
     // In play (no screen open), with the volume held: the empty texture is bound in its place, a
     // new texture of the same visit, not a first binding.
     let (solved, empty) = (Key { place: p, revision: SOLVED, solved: true }, RtgiRequest::empty(p, GAVE_UP).key());
-    let in_play = Now { here: Some(p), hook: HookState::Installed, admission: Admission::Granted, open: false, views: true, ended: None };
+    let in_play = Now { here: Some(p), hook: HookState::Installed, admission: Admission::Granted, open: false, views: true, bound_before: None, ended: None };
     assert_eq!(plan(Some(empty), &in_play, Some(solved)), Plan::Bind { new: true });
 }
 

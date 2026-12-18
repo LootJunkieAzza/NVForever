@@ -99,7 +99,9 @@ propagated. Nothing is listed over frames before it and nothing of an earlier fr
   above it: a shape or lamp with more than 64 above it refuses the visit, the same whichever was
   climbed first.
 
-Refused: no world camera, an ambient without the mark, a transform that is no number, a shape too
+Refused: no world camera, an ambient without the mark, a transform that is no number (an
+interior's; the exterior window leaves such a solid shape out and counts it, as where it is cannot
+be told, so neither can whether it is in its box, #8341), a shape too
 deep, more than 40,000 shapes, 2 MiB of copied arrays, 4,096 lamps and directionals or 1,024
 rooms. Its time is measured (a target of
 4 ms, not a gate) and said by the aid.
