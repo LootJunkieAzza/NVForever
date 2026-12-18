@@ -391,7 +391,9 @@ impl Governor {
             1 => Level::Warm,
             _ => Level::Hot,
         };
-        Governor { policy: Policy { level, ..Policy::default() }, carried: step > 0, ..Governor::default() }
+        let mut policy = Policy::default();
+        policy.level = level;
+        Governor { policy, carried: step > 0, ..Governor::default() }
     }
 
     /// The step in force: 0 (the player's settings), 1 or 2.
