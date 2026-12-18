@@ -70,6 +70,9 @@ struct NifSurface {
     // y 1 scales by received light, 2 by the scene light, z 1 for a window shape, w 0 without an
     // environment map, 1 read at the shading normal, 2 at the interpolated one. The blend type has none either.
     @if(!NIF_SURFACE_BLEND) env_how: vec4<f32>,
+    // Chromatic tint (.rgb) and inferred perceptual roughness (.w) of the static slot-4
+    // cubemap for real-time legacy cube reflections (#8734 stage 1; NifSurface::env_cube_tint).
+    @if(!NIF_SURFACE_BLEND) env_cube_tint: vec4<f32>,
     // [design] The enabled blend type (nif_surface_blend.rs): band, view, contact shape,
     // shading; the cache's southwest cell in origin.xy; hybrid v2's flat and steep band
     // widths in widths.xy (z, w unused).

@@ -2562,6 +2562,14 @@ graphics preset leaves the switch off. Enhanced turns it on.
   captured scene"), docs/design/graphics-enhanced.md §8.9
 - Registered in `engine/nvforever/src/settings.rs`
 
+### `legacy-env-reflections`: Legacy environment reflections
+
+- On the page: On: metal, chrome and glass shapes reflect the live sky or scene cube under Physical lighting instead of static maps. Takes effect at the next start.
+- In full: [design, #8734 stage 1] Off in every preset. When on together with Physical lighting and Reflections on authored materials (Sky and room or Scene), non-authored shapes that carry `SF_Environment_Mapping` or `SF_Window_Environment_Mapping` reflect the world camera's live cube instead of their static slot-4 `_e.dds` cubemap, preserving chromatic tint and inferred roughness from the static cubemap. Works with no `_orm` pack mounted; leaves Classic lighting unchanged.
+- Command-line switches: `--graphics-only` (`legacy-env-reflections`)
+- More: docs/spec-notes/pbr-materials.md
+- Registered in `engine/nvforever/src/settings.rs`
+
 ### `screen-space-reflections`: Screen-space reflections (experimental)
 
 - On the page: On: pack materials also reflect what is on the screen, blurred on duller

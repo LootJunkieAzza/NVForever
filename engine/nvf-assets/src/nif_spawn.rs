@@ -1232,6 +1232,11 @@ pub(crate) trait TextureSource {
     fn solid_texels(&self, _raw_path: &str) -> crate::texture::SolidTexels {
         crate::texture::SolidTexels::None
     }
+    /// Chromatic tint and inferred roughness of a static slot-4 cubemap
+    /// (`texture::WorkerTextures::cube_profile`, #8734 stage 1). Test doubles inherit neutral defaults.
+    fn cube_profile(&self, _raw_path: &str) -> crate::texture::CubeProfile {
+        crate::texture::CubeProfile::DEFAULT
+    }
     /// The key a NIF texture path loads under (`texture::resolved_path` over this source's
     /// VFS): the diffuse's key is what an authored set is looked up by.
     fn resolve(&self, raw_path: &str) -> String;
@@ -1277,6 +1282,9 @@ impl TextureSource for StoreTextures<'_> {
     }
     fn solid_texels(&self, raw_path: &str) -> crate::texture::SolidTexels {
         self.textures.workers.solid_texels(raw_path, self.data)
+    }
+    fn cube_profile(&self, raw_path: &str) -> crate::texture::CubeProfile {
+        self.textures.workers.cube_profile(raw_path, self.data)
     }
 
     fn resolve(&self, raw_path: &str) -> String {
@@ -1826,6 +1834,10 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         (material.extension.env, material.extension.env_how) = crate::env_map::env_uniforms(&e, mode, blended, aids);
         material.extension.env_cube = Some(cube);
         material.extension.env_mask = mask;
+        if crate::reflection_cube::legacy_env_enabled() {
+            let p = textures.cube_profile(&e.cube);
+            material.extension.env_cube_tint = Vec4::new(p.tint[0], p.tint[1], p.tint[2], p.roughness);
+        }
     }
     material.extension.emissive_rule = shape_emissive_rule(props, alpha_mode);
     if props.unlit {

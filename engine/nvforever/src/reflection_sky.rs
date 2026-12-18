@@ -1086,23 +1086,45 @@ pub enum Decision {
 /// specular, on every surface. So there it is on only where the mount has an authored set,
 /// the one case in which [`decide`] makes a cube: without one, the run lights as with the row
 /// off (#5131) [design].
+#[cfg(test)]
 pub fn run_switch(row: bool, authored: bool, physical: bool, has_sets: impl FnOnce() -> bool) -> bool {
-    row && authored && (!physical || has_sets())
+    run_switch_with_legacy(row, authored, physical, false, has_sets)
+}
+
+/// [`run_switch`] with Legacy environment reflections (#8734 stage 1): under Physical lighting,
+/// when `legacy_env` is on, the reflection cube runs even without authored `_orm` sets.
+pub fn run_switch_with_legacy(row: bool, authored: bool, physical: bool, legacy_env: bool, has_sets: impl FnOnce() -> bool) -> bool {
+    if !row {
+        return false;
+    }
+    if physical && legacy_env {
+        return true;
+    }
+    authored && (!physical || has_sets())
 }
 
 /// The attach conditions (module notes, "Whether"): `row` the run's Reflections on authored
 /// materials, `authored` its Authored materials, `has_sets` whether the mount has an authored
 /// set (asked only when both rows are on), `gate` the reflection gate's state, `camera`
 /// whether the world camera exists.
+#[cfg(test)]
 pub fn decide(row: bool, authored: bool, has_sets: impl FnOnce() -> bool, gate: GateState, camera: bool) -> Decision {
+    decide_with_legacy(row, authored, false, has_sets, gate, camera)
+}
+
+/// [`decide`] with Legacy environment reflections (#8734 stage 1): when `legacy_env` is on,
+/// legacy environment-mapped shapes read the cube even without authored `_orm` sets.
+pub fn decide_with_legacy(row: bool, authored: bool, legacy_env: bool, has_sets: impl FnOnce() -> bool, gate: GateState, camera: bool) -> Decision {
     if !row {
         return Decision::Off("setting");
     }
-    if !authored {
-        return Decision::Off("Authored materials off");
-    }
-    if !has_sets() {
-        return Decision::Off("no authored sets in the mount");
+    if !legacy_env {
+        if !authored {
+            return Decision::Off("Authored materials off");
+        }
+        if !has_sets() {
+            return Decision::Off("no authored sets in the mount");
+        }
     }
     match gate {
         GateState::Failed => Decision::Off("reflection gate not installed"),
@@ -1126,6 +1148,7 @@ enum Phase {
 pub struct ReflectionSky {
     row: bool,
     authored: bool,
+    legacy_env: bool,
     phase: Phase,
     /// The inputs of the newest fill asked (running, waiting or applied): later inputs are
     /// compared with these, so a fill in flight is not asked again.
@@ -1474,8 +1497,8 @@ pub fn produce(
     let Some(sky) = sky else { return };
     let camera = cams.single_mut();
     if state.phase == Phase::Waiting {
-        let (row, authored) = (state.row, state.authored);
-        match decide(row, authored, || data.as_deref().is_some_and(nvf_assets::authored::mount_has_reflecting_sets), reflection_cube::gate_state(), camera.is_ok()) {
+        let (row, authored, legacy_env) = (state.row, state.authored, state.legacy_env);
+        match decide_with_legacy(row, authored, legacy_env, || data.as_deref().is_some_and(nvf_assets::authored::mount_has_reflecting_sets), reflection_cube::gate_state(), camera.is_ok()) {
             Decision::Wait => return,
             Decision::Off(reason) => {
                 state.phase = Phase::Off(reason);
@@ -1649,12 +1672,13 @@ pub fn report(mut exit: MessageReader<AppExit>, state: Res<ReflectionSky>) {
 pub struct ReflectionSkyPlugin {
     pub row: bool,
     pub authored: bool,
+    pub legacy_env: bool,
     pub scene: bool,
 }
 
 impl Plugin for ReflectionSkyPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(ReflectionSky { scene: self.scene, ..ReflectionSky::new(self.row, self.authored) })
+        app.insert_resource(ReflectionSky { legacy_env: self.legacy_env, scene: self.scene, ..ReflectionSky::new(self.row, self.authored) })
             .init_resource::<ShownCaptureRoom>()
             // After seamless doors' staging (world.rs), so a place it re-slots this frame is
             // read with its root's new slot (`PlaceLights::lamps`, #8334).

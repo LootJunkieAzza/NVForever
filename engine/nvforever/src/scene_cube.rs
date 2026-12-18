@@ -280,10 +280,17 @@ impl Mode {
 /// `reflections` (that row not Off) and `authored` (its Authored materials) [design]. With the
 /// aid on, the rows below are not asked: the run still waits for the synthetic cube, which
 /// needs them.
+#[cfg(test)]
 pub fn run_mode(row: bool, reflections: bool, authored: bool, aid: Option<&str>) -> Option<Mode> {
+    run_mode_with_legacy(row, reflections, authored, false, aid)
+}
+
+/// [`run_mode`] with Legacy environment reflections (#8734 stage 1): under Physical lighting,
+/// `legacy_env` lets Scene capture run without Authored materials or an `_orm` pack.
+pub fn run_mode_with_legacy(row: bool, reflections: bool, authored: bool, legacy_env: bool, aid: Option<&str>) -> Option<Mode> {
     match aid {
         Some(v) => Mode::parse(Some(v)),
-        None => (row && reflections && authored).then_some(Mode::Moved),
+        None => (row && reflections && (authored || legacy_env)).then_some(Mode::Moved),
     }
 }
 
@@ -291,12 +298,18 @@ pub fn run_mode(row: bool, reflections: bool, authored: bool, aid: Option<&str>)
 /// ([`run_mode`]), for the start's one line `scene cube: off (...)`; `None` when it captures or
 /// did not ask [design]. The one case left is the row's Scene with Authored materials off
 /// (the aid, when on, always captures); the lighting is none since slice 3a of #6467.
+#[cfg(test)]
 pub fn off_reason(row: bool, reflections: bool, authored: bool, aid: Option<&str>) -> Option<&'static str> {
+    off_reason_with_legacy(row, reflections, authored, false, aid)
+}
+
+/// [`off_reason`] with Legacy environment reflections (#8734 stage 1).
+pub fn off_reason_with_legacy(row: bool, reflections: bool, authored: bool, legacy_env: bool, aid: Option<&str>) -> Option<&'static str> {
     let asked = match aid {
         Some(v) => Mode::parse(Some(v)).is_some(),
         None => row && reflections,
     };
-    if asked && run_mode(row, reflections, authored, aid).is_none() {
+    if asked && run_mode_with_legacy(row, reflections, authored, legacy_env, aid).is_none() {
         Some(OFF_NEEDS_AUTHORED)
     } else {
         None
@@ -1802,7 +1815,7 @@ mod tests {
             (false, true, Some("1"), true, "the aid over Sky and room"),
         ] {
             let mut app = App::new();
-            app.add_plugins(ReflectionSkyPlugin { row: true, authored, scene: run_mode(row, true, authored, aid).is_some() });
+            app.add_plugins(ReflectionSkyPlugin { row: true, authored, legacy_env: false, scene: run_mode(row, true, authored, aid).is_some() });
             assert_eq!(app.world().resource::<ReflectionSky>().scene, installed, "{what}");
         }
     }
@@ -1991,7 +2004,7 @@ mod tests {
         use crate::environment_light::{EnvironmentLightPlugin, EnvironmentLightRun, Rows};
         app.add_plugins(EnvironmentLightPlugin(EnvironmentLightRun {
             lighting,
-            rows: Rows { reflections: true, authored: true, scene: true },
+            rows: Rows { reflections: true, authored: true, legacy_env: false, scene: true },
             reflecting_sets: true,
             gate: || reflection_cube::GateState::Installed,
         }));

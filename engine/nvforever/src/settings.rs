@@ -1809,7 +1809,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         let g = w.get_resource::<Graphics>();
         cloud_height_status(g.is_some_and(|g| g.volumetric_clouds), g.is_some_and(|g| g.physical_pbr), nvf_assets::authored::physical_pbr())
     });
-    let switches: [Switch; 28] = [
+    let switches: [Switch; 29] = [
         (
             "fine-shadows",
             "Longer sun shadows",
@@ -2016,6 +2016,16 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             |w| w.resource::<Graphics>().screen_space_reflections,
             |w, on| w.resource_mut::<Graphics>().screen_space_reflections = on,
         ),
+        // #8734 stage 1: real-time reflection cube on legacy environment-mapped shapes under
+        // Physical lighting, off in every preset, read at the start.
+        (
+            crate::graphics::LEGACY_ENV_REFLECTIONS_KEY,
+            "Legacy environment reflections",
+            LEGACY_ENV_REFLECTIONS_NOTE,
+            "--graphics-only",
+            |w| w.resource::<Graphics>().legacy_env_reflections,
+            |w, on| w.resource_mut::<Graphics>().legacy_env_reflections = on,
+        ),
         // Relabelled (it was Screen-space reflections) when the reflections on authored materials
         // took that name (#6151); the key and the saved settings are as they were.
         (
@@ -2080,7 +2090,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
     }
     // Read once at the start, before the first material or shader hook (main.rs
     // `authored_after_ini` and its siblings): a change takes effect at the next start.
-    for key in [crate::graphics::AUTHORED_MATERIALS_KEY, crate::graphics::AUTHORED_REFLECTIONS_KEY, "physical-pbr", "subsurface-scattering"] {
+    for key in [crate::graphics::AUTHORED_MATERIALS_KEY, crate::graphics::AUTHORED_REFLECTIONS_KEY, crate::graphics::LEGACY_ENV_REFLECTIONS_KEY, "physical-pbr", "subsurface-scattering"] {
         nvf_play::settings::set_applies_at_start(app, key);
     }
     // Screen-space reflections (#6151): read at the start, greyed while off where the adapter
@@ -2434,6 +2444,24 @@ pub(crate) fn screen_space_reflections_after_ini(command_line: bool, given: Opti
     let Some(given) = given else { return command_line };
     let stored = stored_at_start(crate::surface_buffer::reflect::KEY).and_then(|v| nvf_play::settings::parse_switch(&v));
     nvf_play::settings::switch_after_ini(command_line, stored, given, crate::surface_buffer::reflect::SWITCHES)
+}
+
+/// The Legacy environment reflections row's note (#8734 stage 1).
+pub(crate) const LEGACY_ENV_REFLECTIONS_NOTE: &str =
+    "On: metal, chrome and glass shapes reflect the live sky or scene cube under Physical lighting instead of static maps. Takes effect at the next start.";
+
+/// Developer-aid override for Legacy environment reflections (`NVF_LEGACY_ENV_REFLECTIONS=1|0`).
+pub(crate) const LEGACY_ENV_REFLECTIONS_ENV: &str = "NVF_LEGACY_ENV_REFLECTIONS";
+
+/// The run's Legacy environment reflections row (#8734 stage 1), decided at the start:
+/// developer aid if present, else `--graphics-only legacy-env-reflections`, then the INI.
+pub(crate) fn legacy_env_reflections_after_ini(command_line: bool, given: Option<&nvf_play::settings::GivenSwitches>) -> bool {
+    if let Some(v) = crate::dev_aids::var(LEGACY_ENV_REFLECTIONS_ENV).and_then(|v| nvf_play::settings::parse_switch(&v)) {
+        return v;
+    }
+    let Some(given) = given else { return command_line };
+    let stored = stored_at_start(crate::graphics::LEGACY_ENV_REFLECTIONS_KEY).and_then(|v| nvf_play::settings::parse_switch(&v));
+    nvf_play::settings::switch_after_ini(command_line, stored, given, "--graphics-only")
 }
 
 /// The Reflections on authored materials row's note (#2981 reflections, #6035): its three
@@ -5676,7 +5704,7 @@ mod benchmark_tests {
             }
         }
         marked.sort_unstable();
-        assert_eq!(marked, ["authored-materials", "authored-reflections", "occlusion-culling", "physical-pbr", "rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows", "screen-space-reflections", "smooth-terrain", "subsurface-scattering", "texture-size"]);
+        assert_eq!(marked, ["authored-materials", "authored-reflections", "legacy-env-reflections", "occlusion-culling", "physical-pbr", "rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows", "screen-space-reflections", "smooth-terrain", "subsurface-scattering", "texture-size"]);
     }
 
     /// Only the rows a benchmark reads, and the Upscaler row's older key, reach the rows from

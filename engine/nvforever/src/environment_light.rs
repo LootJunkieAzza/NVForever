@@ -145,6 +145,8 @@ pub(crate) struct Rows {
     pub reflections: bool,
     /// Authored materials on.
     pub authored: bool,
+    /// Legacy environment reflections on under Physical lighting (#8734 stage 1).
+    pub legacy_env: bool,
     /// The scene cube installed (scene_cube.rs `run_mode` some: the row's Scene or the
     /// developer aid).
     pub scene: bool,
@@ -169,7 +171,8 @@ impl Key {
     /// camera gets a synthetic cube in either lighting (reflection_sky.rs `run_switch` and
     /// `decide`).
     pub(crate) fn on(&self) -> bool {
-        self.rows.reflections && self.rows.authored && self.reflecting_sets
+        (self.rows.reflections && self.rows.authored && self.reflecting_sets)
+            || (self.lighting == Lighting::Physical && self.rows.reflections && self.rows.legacy_env)
     }
 }
 

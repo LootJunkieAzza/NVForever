@@ -1489,9 +1489,67 @@ fn nif_fragment(
     // keeps a material that is not authored off the cube's specular: the physical light loop's
     // pairing (nvforever lights/reflection_gate.rs `PHYSICAL_PAIR_EDITS`, #5367) gives such a
     // fragment the sky's linear diffuse cube along its reflection instead.
+    @if(!PREPASS_PIPELINE && !NIF_SURFACE_BLEND && NVF_LEGACY_ENV_CUBE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) let legacy_env_base_spec_occ = pbr_input.specular_occlusion;
     @if(!PREPASS_PIPELINE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) {
         let reflect_weight = select(0.0, reflect_share * reflect_occ, surface.emissive_rule.w > 0.5 && nvf_view_has_cube());
         pbr_input.specular_occlusion = pbr_input.specular_occlusion * reflect_weight;
+    }
+    // [design, #8734 stage 1] Real-time cube reflections on legacy environment-mapped shapes
+    // under Physical lighting: when the view holds a reflection cube, route non-authored
+    // SF_Environment_Mapping / SF_Window_Environment_Mapping shapes through the physical
+    // reflection path using the static cubemap's extracted tint and roughness (surface.env_cube_tint),
+    // and skip the post-lighting static additive cubemap below.
+    @if(!PREPASS_PIPELINE && !NIF_SURFACE_BLEND && NVF_LEGACY_ENV_CUBE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) var legacy_env_handled = false;
+    @if(!PREPASS_PIPELINE && !NIF_SURFACE_BLEND && NVF_LEGACY_ENV_CUBE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) var legacy_env_metal_strength = 0.0;
+    @if(!PREPASS_PIPELINE && !NIF_SURFACE_BLEND && NVF_LEGACY_ENV_CUBE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) var legacy_env_outfit_tint = false;
+    @if(!PREPASS_PIPELINE && !NIF_SURFACE_BLEND && NVF_LEGACY_ENV_CUBE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) var legacy_env_premult_window = false;
+    @if(!PREPASS_PIPELINE && !NIF_SURFACE_BLEND && NVF_LEGACY_ENV_CUBE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) if surface.emissive_rule.w < 0.5 && surface.env.x > 0.0 && nvf_view_has_cube() {
+        legacy_env_handled = true;
+        var leg_fade = 1.0;
+        if surface.env.w > surface.env.z {
+            let d = distance(view.world_position, get_world_from_local(in.instance_index)[3].xyz);
+            leg_fade = 1.0 - saturate((d - surface.env.z) / (surface.env.w - surface.env.z));
+        }
+        var leg_mask = 1.0;
+        @if(VERTEX_UVS_A) if surface.env.y > 0.5 && surface.env.y < 1.5 {
+            leg_mask = env_mask_texel(in.instance_index, (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy);
+        }
+        @if(VERTEX_UVS_A) if surface.env.y > 1.5 {
+            leg_mask = env_mask_alpha(in.instance_index, (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy);
+        }
+        let leg_strength = saturate(surface.env.x * leg_mask * leg_fade);
+        var leg_is_outfit = false;
+        @if(NVF_OUTFIT && NVF_PHYSICAL_PBR) leg_is_outfit = surface.terrain.z > 0.5;
+        if surface.env_how.z >= 0.5 {
+            // Window shape: premultiply diffuse/emissive for Premultiplied panes across the whole
+            // shape so masked/faded edges do not jump in specular by 1/alpha, and blend glass
+            // roughness and live cube reflection where leg_strength > 0.
+            let leg_premult = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED;
+            legacy_env_premult_window = leg_premult;
+            if leg_strength > 0.0 {
+                pbr_input.specular_occlusion = legacy_env_base_spec_occ * reflect_share * reflect_occ;
+                pbr_input.material.reflectance = min(pbr_input.material.reflectance, vec3(0.5));
+                let target_r = min(pbr_input.material.perceptual_roughness, min(surface.env_cube_tint.w, 0.14));
+                pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, target_r, leg_strength);
+            }
+        } else if leg_is_outfit {
+            // NVF_OUTFIT already computed metallic, brushed roughness, Specular AA and base-colour
+            // lift above: route its reflective regions to the live cube and apply chromatic tint
+            // only, preserving matte straps, scratches and Specular AA.
+            if leg_strength > 0.0 || pbr_input.material.metallic > 0.0 {
+                pbr_input.specular_occlusion = legacy_env_base_spec_occ * reflect_share * reflect_occ;
+                legacy_env_outfit_tint = pbr_input.material.metallic > 0.0;
+            }
+        } else if leg_strength > 0.0 {
+            // Non-window metallic/coated shape: keep full cube occlusion (so the binary
+            // NVF_LIGHTS_PAIRING switch never creates a dark band across mask gradients) and
+            // drive metallic & roughness smoothly from mask, scale and cube profile.
+            pbr_input.specular_occlusion = legacy_env_base_spec_occ * reflect_share * reflect_occ;
+            legacy_env_metal_strength = leg_strength;
+            pbr_input.material.metallic = max(pbr_input.material.metallic, leg_strength);
+            let target_r = min(pbr_input.material.perceptual_roughness, surface.env_cube_tint.w);
+            pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, target_r, leg_strength);
+        }
     }
     // An eye: the socket hides most of the sky from its cornea (eye_sky_share); the lids and
     // socket shade it (eye_socket_occlusion), its light and its sky reflection alike; the
@@ -1543,6 +1601,24 @@ fn nif_fragment(
     // mix); the glow above keeps the unlifted colour, alpha is unchanged. One line, so the
     // stripped-source comparison takes it out whole.
     @if((NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP && !PREPASS_PIPELINE) if surface.emissive_rule.w > 0.5 && nvf_view_has_cube() { pbr_input.material.base_color = vec4(nvf_metal_base(pbr_input.material.base_color.rgb, surface.terrain.y, pbr_input.material.metallic), pbr_input.material.base_color.a); }
+    // [design, #8734 stage 1] Lift and tint legacy metallic base colour (preserving glow above)
+    // and premultiply glass diffuse/emissive before lighting so dielectric specular reflections
+    // stay unattenuated over transparent Premultiplied panes.
+    @if(!PREPASS_PIPELINE && !NIF_SURFACE_BLEND && NVF_LEGACY_ENV_CUBE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) if legacy_env_metal_strength > 0.0 {
+        let leg_lifted = nvf_metal_base(pbr_input.material.base_color.rgb, 2.5, legacy_env_metal_strength);
+        let leg_tinted = mix(leg_lifted, leg_lifted * surface.env_cube_tint.rgb, legacy_env_metal_strength);
+        pbr_input.material.base_color = vec4(leg_tinted, pbr_input.material.base_color.a);
+    }
+    @if(!PREPASS_PIPELINE && !NIF_SURFACE_BLEND && NVF_LEGACY_ENV_CUBE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) if legacy_env_outfit_tint {
+        let leg_tinted = mix(pbr_input.material.base_color.rgb, pbr_input.material.base_color.rgb * surface.env_cube_tint.rgb, pbr_input.material.metallic);
+        pbr_input.material.base_color = vec4(leg_tinted, pbr_input.material.base_color.a);
+    }
+    @if(!PREPASS_PIPELINE && !NIF_SURFACE_BLEND && NVF_LEGACY_ENV_CUBE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) if legacy_env_premult_window {
+        pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * pbr_input.material.base_color.a, pbr_input.material.base_color.a);
+        // In non-HDR (TONEMAP_IN_SHADER) views apply_pbr_lighting multiplies emissive by alpha
+        // itself (pbr_functions.wesl), so only premultiply emissive when hot_e extracts it below.
+        @if(!TONEMAP_IN_SHADER && !BLEND_MULTIPLY) pbr_input.material.emissive = vec4(pbr_input.material.emissive.rgb * pbr_input.material.base_color.a, pbr_input.material.emissive.a);
+    }
     @if(MESH_TERRAIN_BLEND && !PREPASS_PIPELINE) if terrain_unlit { pbr_input.material.emissive = vec4(vec3(0.0), e.a); }
 
     // Kept out of the lighting sum: multiply_factor adds it in display values.
@@ -1641,8 +1717,12 @@ fn nif_fragment(
         // Premultiplied material's colour as it is and blends it ONE / 1 - alpha, so a
         // faded-out or zero-strength pane would otherwise draw at its full texture colour.
         @if(!NIF_SURFACE_BLEND) if surface.env_how.w > 0.5 {
-            let premultiplied = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED;
+            var premultiplied = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED;
+            @if(!PREPASS_PIPELINE && NVF_LEGACY_ENV_CUBE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) premultiplied = premultiplied && !legacy_env_premult_window;
             out.color = vec4(select(out.color.rgb, out.color.rgb * out.color.a, premultiplied), out.color.a);
+        }
+        @if(!PREPASS_PIPELINE && !NIF_SURFACE_BLEND && NVF_LEGACY_ENV_CUBE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) if legacy_env_handled {
+            env_fade = 0.0;
         }
         @if(!NIF_SURFACE_BLEND) if surface.env.x > 0.0 && env_fade > 0.0 {
             let dir = env_lookup(pbr_input.V, pbr_input.N, pbr_input.world_normal, surface.env_how.x, surface.env_how.w);
