@@ -1355,7 +1355,8 @@ mod tests {
         assert!(source.contains("import nvforever::rain_cover::{nvf_rain_known, nvf_rain_open, nvf_rain_open_coarse, nvf_rain_slanted, nvf_rain_surface, nvf_rain_top};"));
         assert!(source.contains("import nvforever::rain_puddle::{wet_noise, wet_puddle};"));
         assert!(source.contains("import nvforever::rain_optics::{NvfPuddleView, nvf_puddle_footprint, nvf_puddle_slope, nvf_puddle_reflect, NVF_PUDDLE_REFLECT_WORTH, NVF_PUDDLE_ROUGH};"));
-        assert!(source.contains("exposure = wet_exposure(world, n);"));
+        assert!(source.contains("exposure = wet_exposure(world, n, select(COVER_LIFT_BAND, 1.0, whole));"));
+        assert!(source.contains("if !whole || mapped < 0.999 {"), "off the map's own surface the receiver always counts");
         assert!(source.contains("let film_here = mix(film * exposure, held.x, mapped);"));
         assert!(source.contains("let w_film = clamp(wet_spots(film_here, world.xz, dist) * wet_face(n), 0.0, 1.0);"));
         assert!(source.contains("let own = wet_receiver(world);"));

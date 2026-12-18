@@ -183,7 +183,7 @@ path.
   crowds the last place (within a tenth of the first score left out) is their faded light given back,
   smoothly as the gap closes and whole at an exact tie: a many-way tie keeps its light and the table's
   total light changes continuously through it, while a light crossing the last place inside such a crowd
-  can change by the share given back. They light the falling drops and the
+  can change by the share given back, and lights of unequal shelter trading a place can move the total a little. They light the falling drops and the
   splashes, not the distant haze: that takes the fog's colour and the lightning, and local lights reach
   the air through the local medium's own path. Each drop's corner adds up those in reach, with the engine's own falloff and cones,
   brightest with the lamp behind the drop. By day they add next to nothing. A lamp inside a building is

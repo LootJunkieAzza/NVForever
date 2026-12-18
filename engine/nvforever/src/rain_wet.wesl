@@ -146,6 +146,9 @@ const UNKNOWN_OPEN: f32 = 0.8;
 const COVER_LIFT_NORMAL: f32 = 16.0;
 const COVER_LIFT_UP: f32 = 12.0;
 const COVER_TAP: f32 = 40.0;
+// In the ground map's fade band the exposure is read this share of the lift off the surface: low
+// enough to lie under a deck a little way above [design].
+const COVER_LIFT_BAND: f32 = 0.25;
 // Water's reflectance at normal incidence, and a common dielectric's [documented: about 0.02
 // for an index of 1.33 and 0.04 for 1.5, Fresnel equations]. The sheen's cap, and its roughness
 // on level and on steep faces [design].
@@ -345,9 +348,9 @@ fn wet_fresnel(cos_v: f32, rough: f32) -> f32 {
 // ground, one off a steep face); where the grid does not know, the wind-aligned layer's measured
 // line as far as it holds and UNKNOWN_OPEN for the rest, the part not known counted once
 // (rain_cover.rs `Exposure::share`, rain_ground.rs `open_share`).
-fn wet_exposure(world: vec3<f32>, n: vec3<f32>) -> f32 {
+fn wet_exposure(world: vec3<f32>, n: vec3<f32>, lift: f32) -> f32 {
     let level = smoothstep(0.5, 0.9, n.y);
-    let at = world + n * COVER_LIFT_NORMAL + vec3<f32>(0.0, COVER_LIFT_UP * level, 0.0);
+    let at = world + (n * COVER_LIFT_NORMAL + vec3<f32>(0.0, COVER_LIFT_UP * level, 0.0)) * lift;
     // Most of the picture lies beyond the grid: no path to follow there, only a line the layer
     // may hold.
     if nvf_rain_known(cover, at) < 0.5 {
@@ -658,7 +661,7 @@ fn rain_wet(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let whole = held.w > 0.5;
     var exposure = 1.0;
     if held.z < 0.999 || !whole {
-        exposure = wet_exposure(world, n);
+        exposure = wet_exposure(world, n, select(COVER_LIFT_BAND, 1.0, whole));
     }
     let mapped = select(held.z * exposure, held.z, whole);
     let film_here = mix(film * exposure, held.x, mapped);
@@ -667,14 +670,16 @@ fn rain_wet(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // the map does not stand in whole the place's own receiver test counts; in the fade band
     // the map's share yields to it too (no puddle of the top's water on a covered floor).
     var water_here = mix(water, held.y, mapped);
+    var pooled_share = mapped;
     var puddle = vec2<f32>(0.0);
     let ground_flat = smoothstep(FLAT_FROM, FLAT_TO, n.y) * (1.0 - smoothstep(PUDDLE_FADE, PUDDLE_FAR, dist));
     if max(water, held.y) > 0.0 && ground_flat > 0.0 {
         var receiver = 1.0;
-        if mapped < 0.999 {
+        if !whole || mapped < 0.999 {
             let own = wet_receiver(world);
             let pooled = select(mapped * own, mapped, whole);
             water_here = mix(water, held.y, pooled);
+            pooled_share = pooled;
             receiver = mix(own, 1.0, pooled);
         }
         if water_here > 0.0 {
@@ -705,7 +710,7 @@ fn rain_wet(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         // exposure. Water: r the level, g the puddle, b the map's share. Reflection: where a
         // puddle stands, the shares of the sky colour, the trace and the cube.
         let film_view = vec3<f32>(w_film, mapped, (1.0 - mapped) * exposure);
-        let water_view = vec3<f32>(water_here, puddle.x, mapped);
+        let water_view = vec3<f32>(water_here, puddle.x, pooled_share);
         var reflect_view = vec4<f32>(0.0);
         if wet.look.x > 3.5 && puddle.x > 0.0 {
             let np = wet_water_normal(world, dist, cos_v, wet_rain_here(world, exposure, mapped));

@@ -247,7 +247,10 @@ mod twin {
         let bx = line_answer(line(texels, u + Vec2::new(next.x, 0.0)), world.y, drift, highest);
         let by = line_answer(line(texels, u + Vec2::new(0.0, next.y)), world.y, drift, highest);
         let bxy = line_answer(line(texels, u + next), world.y, drift, highest);
-        mix2(mix2(a, bx, w.x), mix2(by, bxy, w.x), w.y)
+        // rain_cover.wesl: each line's openness counts by how far it holds.
+        let held = mix(mix(a.y, bx.y, w.x), mix(by.y, bxy.y, w.x), w.y);
+        let open = mix(mix(a.x * a.y, bx.x * bx.y, w.x), mix(by.x * by.y, bxy.x * bxy.y, w.x), w.y);
+        Vec2::new(if held > 1.0e-4 { open / held } else { 1.0 }, held)
     }
 
     pub fn texel(texels: &[[f32; 4]], g: Vec2) -> Vec4 {

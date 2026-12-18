@@ -212,7 +212,11 @@ fn nvf_rain_slanted(cover: texture_2d<f32>, world: vec3<f32>, slant: vec2<f32>) 
     let bx = nvf_rain_line_answer(nvf_rain_line(cover, u + vec2<f32>(next.x, 0.0)), world.y, drift, highest);
     let by = nvf_rain_line_answer(nvf_rain_line(cover, u + vec2<f32>(0.0, next.y)), world.y, drift, highest);
     let bxy = nvf_rain_line_answer(nvf_rain_line(cover, u + next), world.y, drift, highest);
-    return mix(mix(a, bx, w.x), mix(by, bxy, w.x), w.y);
+    // Each line's openness counts by how far it holds: a line that holds nothing says nothing
+    // about the place, so it takes no share of the answer.
+    let held = mix(mix(a.y, bx.y, w.x), mix(by.y, bxy.y, w.x), w.y);
+    let open = mix(mix(a.x * a.y, bx.x * bx.y, w.x), mix(by.x * by.y, bxy.x * bxy.y, w.x), w.y);
+    return vec2<f32>(select(1.0, open / held, held > 1.0e-4), held);
 }
 
 // The path of both: `steps` samples, `first` apart, each from the `even`th on `grow` times longer.
