@@ -51,10 +51,16 @@ pub enum ArchiveKind {
 /// This build's release target, as the release workflow names its archives; `None` on a
 /// system the releases have no archive for (the update button opens the page there).
 pub fn target() -> Option<&'static str> {
-    if cfg!(all(windows, target_arch = "x86_64")) {
+    target_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn target_for(os: &str, arch: &str) -> Option<&'static str> {
+    if os == "windows" && arch == "x86_64" {
         Some("x86_64-pc-windows-msvc")
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    } else if os == "linux" && arch == "x86_64" {
         Some("x86_64-unknown-linux-gnu")
+    } else if os == "macos" && arch == "aarch64" {
+        Some("aarch64-apple-darwin")
     } else {
         None
     }
@@ -891,13 +897,22 @@ mod tests {
 
     #[test]
     fn archive_for_the_target() {
-        let assets = [asset("NVForever-v0.8.0-x86_64-pc-windows-msvc.zip"), asset("NVForever-v0.8.0-x86_64-unknown-linux-gnu.tar.gz"), asset(CHECKSUMS)];
+        let assets = [
+            asset("NVForever-v0.8.0-x86_64-pc-windows-msvc.zip"),
+            asset("NVForever-v0.8.0-x86_64-unknown-linux-gnu.tar.gz"),
+            asset("NVForever-v0.8.0-aarch64-apple-darwin.tar.gz"),
+            asset(CHECKSUMS),
+        ];
         let (a, k) = choose_asset(&assets, "v0.8.0", "x86_64-pc-windows-msvc").unwrap();
         assert_eq!((a.name.as_str(), k), ("NVForever-v0.8.0-x86_64-pc-windows-msvc.zip", ArchiveKind::Zip));
         let (a, k) = choose_asset(&assets, "v0.8.0", "x86_64-unknown-linux-gnu").unwrap();
         assert_eq!((a.name.as_str(), k), ("NVForever-v0.8.0-x86_64-unknown-linux-gnu.tar.gz", ArchiveKind::TarGz));
+        let (a, k) = choose_asset(&assets, "v0.8.0", "aarch64-apple-darwin").unwrap();
+        assert_eq!(
+            (a.name.as_str(), k),
+            ("NVForever-v0.8.0-aarch64-apple-darwin.tar.gz", ArchiveKind::TarGz)
+        );
         assert!(choose_asset(&assets, "v0.7.0", "x86_64-pc-windows-msvc").is_none());
-        assert!(choose_asset(&assets, "v0.8.0", "aarch64-apple-darwin").is_none());
         assert_eq!(checksums_asset(&assets).unwrap().name, CHECKSUMS);
         let ours = format!("{REPO_DOWNLOADS}v0.8.0/NVForever-v0.8.0-x86_64-pc-windows-msvc.zip");
         assert!(fetchable(&ours, "v0.8.0", "NVForever-v0.8.0-x86_64-pc-windows-msvc.zip"));
@@ -916,6 +931,21 @@ mod tests {
             assert!(!fetchable(&bad, "v0.8.0", "x.zip"), "{bad}");
         }
         assert!(target().is_some(), "the machines that build releases have a target");
+    }
+
+    #[test]
+    fn release_targets_match_supported_platforms() {
+        assert_eq!(
+            target_for("windows", "x86_64"),
+            Some("x86_64-pc-windows-msvc")
+        );
+        assert_eq!(
+            target_for("linux", "x86_64"),
+            Some("x86_64-unknown-linux-gnu")
+        );
+        assert_eq!(target_for("macos", "aarch64"), Some("aarch64-apple-darwin"));
+        assert_eq!(target_for("macos", "x86_64"), None);
+        assert_eq!(target_for("linux", "aarch64"), None);
     }
 
     #[test]

@@ -73,6 +73,11 @@ jobs:
             target: x86_64-unknown-linux-gnu
             exe: ""
             archive: tar.gz
+          # Native Apple Silicon runner: the engine uses Metal on macOS.
+          - os: macos-15
+            target: aarch64-apple-darwin
+            exe: ""
+            archive: tar.gz
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -81,6 +86,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable
+      - uses: actions/setup-python@v6
+        if: runner.os == 'macOS'
+        with:
+          python-version: "3.12"
       # The same libraries as the engine job: the launcher's window (eframe) links some.
       - name: Linux system libraries
         if: runner.os == 'Linux'
@@ -114,6 +123,10 @@ jobs:
             target: x86_64-unknown-linux-gnu
             exe: ""
             archive: tar.gz
+          - os: macos-15
+            target: aarch64-apple-darwin
+            exe: ""
+            archive: tar.gz
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -122,6 +135,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable
+      - uses: actions/setup-python@v6
+        if: runner.os == 'macOS'
+        with:
+          python-version: "3.12"
       - name: Linux system libraries for Bevy
         if: runner.os == 'Linux'
         run: bash .github/scripts/linux-libs.sh
@@ -156,7 +173,7 @@ jobs:
 
   # Puts the two jobs' programs back where they were built (target/release,
   # engine/target/release) and packs the archive. An artifact drops the executable bit;
-  # the Package step sets it again on Linux.
+  # the Package step sets it again on Linux and macOS.
   package:
     needs: [tools, engine]
     strategy:
@@ -170,6 +187,10 @@ jobs:
           # Pinned for its glibc: see the tools job.
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
+            exe: ""
+            archive: tar.gz
+          - os: macos-15
+            target: aarch64-apple-darwin
             exe: ""
             archive: tar.gz
     runs-on: ${{ matrix.os }}

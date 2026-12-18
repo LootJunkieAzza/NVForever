@@ -158,6 +158,20 @@ class SharedBuild(unittest.TestCase):
         self.assertIn("      archive_name: NVForever-nightly-${{ needs.gate.outputs.build_id }}\n", read("nightly.yml"))
         self.assertIn('name="${ARCHIVE_NAME}-${{ matrix.target }}"', self.BUILD)
 
+    def test_apple_silicon_macos_is_built_and_packaged(self):
+        target = (
+            r"(?m)^\s+- os: macos-15\n"
+            r"\s+target: aarch64-apple-darwin\n"
+            r'\s+exe: ""\n'
+            r"\s+archive: tar\.gz$"
+        )
+        for name in ("tools", "engine", "package"):
+            self.assertRegex(jobs(self.BUILD)[name], target, name)
+        for name in ("tools", "engine"):
+            job = jobs(self.BUILD)[name]
+            self.assertIn("uses: actions/setup-python@v6", job, name)
+            self.assertIn('python-version: "3.12"', job, name)
+
 
 if __name__ == "__main__":
     unittest.main()

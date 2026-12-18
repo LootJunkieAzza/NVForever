@@ -20,9 +20,10 @@ no such run (design/nightly-channel.md: "CI green, nothing more").
 2. Push the tag (`v*`), or run **release** by hand from the Actions tab and name the tag.
    `.github/workflows/release.yml` calls `.github/workflows/build.yml`, which builds
    `fnvtool` and the launcher (`tools` job) and `nvforever` and `nvf-viewer` (`engine` job)
-   for Windows and Linux and packs the archives (`package` job); release.yml then publishes
-   them as a pre-release with `SHA256SUMS.txt` (`publish` job). The nightly workflow calls
-   the same `build.yml` (#7914), so a change to the build reaches both channels.
+   for Windows, Linux and Apple Silicon macOS and packs the archives (`package` job);
+   release.yml then publishes them as a pre-release with `SHA256SUMS.txt` (`publish` job).
+   The nightly workflow calls the same `build.yml` (#7914), so a change to the build
+   reaches both channels.
 3. The publish job's release body is the tag's notes followed by one of the footers in
    `tools/release/notes-footer/`: `windows-unsigned.md` when there is no signing
    certificate, `windows-signed.md` when there is one.
