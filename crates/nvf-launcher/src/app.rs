@@ -965,10 +965,10 @@ enum ProfileAct {
     DeleteAsk,
 }
 
-struct Clash {
-    other: String,
-    files: Vec<String>,
-    wins: bool,
+pub(crate) struct Clash {
+    pub(crate) other: String,
+    pub(crate) files: Vec<String>,
+    pub(crate) wins: bool,
 }
 
 impl App {
@@ -2519,7 +2519,10 @@ const BENCH_UPLOAD_OFF: &str = "Sending a result needs reports turned on (Settin
 const BENCH_NO_CLOSE: &str = "A benchmark is running: close its window to stop it, then close the launcher.";
 
 /// A page button of the left bar; the open page's has a gold edge and mark.
-fn load_mod_rows(home: &EngineHome) -> Vec<ModRow> {
+/// The Mods page's rows: `mod-order.txt` (and its locks) reconciled with the folders in
+/// `mods`. A listed mod whose folder is gone keeps its row; a folder the order does not list
+/// goes at the end.
+pub(crate) fn load_mod_rows(home: &EngineHome) -> Vec<ModRow> {
     let found = crate::modlist::mod_folders(&home.mods()).unwrap_or_default();
     let listed = home.root.join("mod-order.txt");
     // With no list yet every folder is on. After that a folder put there by hand starts off.
@@ -2549,7 +2552,93 @@ fn load_mod_rows(home: &EngineHome) -> Vec<ModRow> {
     order
 }
 
-fn mod_file_keys(folder: &Path) -> Vec<String> {
+/// What the folder scan of the Mods page reads from each mod folder, keyed by folder name
+/// (`App::refresh_plugin_notes` keeps it; the X3 benchmark times it, `mods_bench.rs`).
+#[derive(Default)]
+pub(crate) struct ModScan {
+    pub(crate) folder_counts: HashMap<String, usize>,
+    pub(crate) folder_types: HashMap<String, &'static str>,
+    pub(crate) mod_notes: HashMap<String, String>,
+    pub(crate) mod_sources: HashMap<String, String>,
+    pub(crate) row_plugins: HashMap<String, Vec<String>>,
+    pub(crate) folder_files: HashMap<String, Vec<String>>,
+    pub(crate) plugin_home: HashMap<String, String>,
+    pub(crate) plugin_folders: HashMap<String, Vec<String>>,
+    /// Rows whose folder is not there (name in lower case), and the plugins recorded for them.
+    pub(crate) mod_missing: HashSet<String>,
+    pub(crate) kept_plugins: HashSet<String>,
+    /// Each listed mod's plugins, to write to `mod-plugins.txt` when it changed.
+    pub(crate) record: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+}
+
+/// Reads every mod folder of `rows` once: its files, type, note, source line (`source`) and
+/// plugins. The table's Type column, a tooltip and the search use them. `before` is what
+/// `mod-plugins.txt` records, which a missing mod's plugins come from.
+pub(crate) fn scan_mod_folders(home: &EngineHome, rows: &[ModRow], before: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>, source: impl Fn(&str) -> Option<String>) -> ModScan {
+    let mods = home.mods();
+    // Only removing a mod forgets it: the rows of another profile may still list it.
+    let mut scan = ModScan { record: before.clone(), ..Default::default() };
+    for row in rows {
+        if row.separator {
+            continue;
+        }
+        let folder = mods.join(&row.name);
+        let key = row.name.to_ascii_lowercase();
+        if std::fs::read_dir(&folder).is_err() {
+            for plugin in before.get(&key).into_iter().flatten() {
+                let plugin = plugin.to_ascii_lowercase();
+                // A mod that is there wins the name; this only fills a gap, for the tick box.
+                scan.plugin_home.entry(plugin.clone()).or_insert_with(|| row.name.clone());
+                scan.kept_plugins.insert(plugin);
+            }
+            scan.mod_missing.insert(key);
+            continue;
+        }
+        let files = mod_file_keys(&folder);
+        let kind = if folder.is_symlink() { "linked" } else { crate::modlist::folder_type(&files, &top_level_names(&folder)) };
+        let note = std::fs::read_to_string(home.root.join("mod-meta").join(&row.name).join("note.txt")).unwrap_or_default();
+        let listed = plugins::plugins_in_tree(&folder);
+        if listed.is_empty() {
+            scan.record.remove(&key);
+        } else {
+            scan.record.insert(key, listed.iter().map(|(name, _)| name.clone()).collect());
+        }
+        scan.folder_counts.insert(row.name.clone(), listed.len());
+        scan.folder_types.insert(row.name.clone(), kind);
+        scan.mod_notes.insert(row.name.clone(), note);
+        if let Some(source) = source(&row.name) {
+            scan.mod_sources.insert(row.name.clone(), source);
+        }
+        scan.row_plugins.insert(row.name.clone(), listed.iter().map(|(name, _)| name.to_ascii_lowercase()).collect());
+        scan.folder_files.insert(row.name.clone(), files);
+        for (name, _) in listed {
+            let key = name.to_ascii_lowercase();
+            scan.plugin_home.insert(key.clone(), row.name.clone());
+            if row.on {
+                scan.plugin_folders.entry(key).or_default().push(row.name.clone());
+            }
+        }
+    }
+    scan
+}
+
+/// The shared files of a mod's clash notes, one `file<TAB>used|skipped<TAB>other mod` line
+/// each, sorted (the row menu's copy).
+pub(crate) fn shared_paths_text(clashes: &HashMap<String, Vec<Clash>>, name: &str) -> String {
+    let Some(notes) = clashes.get(name) else { return String::new() };
+    let mut lines = Vec::new();
+    for note in notes {
+        let which = if note.wins { "used" } else { "skipped" };
+        for file in &note.files {
+            lines.push(format!("{file}\t{which}\t{}", note.other));
+        }
+    }
+    lines.sort();
+    lines.dedup();
+    lines.join("\n")
+}
+
+pub(crate) fn mod_file_keys(folder: &Path) -> Vec<String> {
     let root = if folder.join("Data").is_dir() { folder.join("Data") } else { folder.to_path_buf() };
     let mut out = Vec::new();
     let mut stack = vec![root.clone()];
@@ -2883,7 +2972,7 @@ fn suggested_tags(kind: &str, files: &[String], roots: &[String]) -> Vec<&'stati
 }
 
 /// A mod folder's own top-level names, for `modlist::folder_type`.
-fn top_level_names(folder: &Path) -> Vec<String> {
+pub(crate) fn top_level_names(folder: &Path) -> Vec<String> {
     let mut out: Vec<String> = std::fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str().map(str::to_string)).collect();
     out.sort();
     out
@@ -2894,7 +2983,7 @@ fn note_files(files: &HashMap<String, Vec<String>>, folder: &str, plugin: &str) 
     files.get(folder).and_then(|list| list.iter().find(|f| f.rsplit(['/', '\\']).next().unwrap_or(f).eq_ignore_ascii_case(&key)).cloned()).unwrap_or_else(|| plugin.to_string())
 }
 
-fn clash_notes(rows: &[(String, bool)], files: &HashMap<String, Vec<String>>) -> HashMap<String, Vec<Clash>> {
+pub(crate) fn clash_notes(rows: &[(String, bool)], files: &HashMap<String, Vec<String>>) -> HashMap<String, Vec<Clash>> {
     let mut owners: HashMap<String, Vec<String>> = HashMap::new();
     for (name, on) in rows {
         if !on {
@@ -2932,7 +3021,7 @@ fn clash_notes(rows: &[(String, bool)], files: &HashMap<String, Vec<String>>) ->
 
 /// How a mod's clash notes read: the other mods it wins and loses shared files against, then
 /// the shared files each way.
-fn conflict_counts(notes: &[Clash]) -> (usize, usize, usize, usize) {
+pub(crate) fn conflict_counts(notes: &[Clash]) -> (usize, usize, usize, usize) {
     let wins: Vec<&Clash> = notes.iter().filter(|n| n.wins).collect();
     let loses: Vec<&Clash> = notes.iter().filter(|n| !n.wins).collect();
     let files = |list: &[&Clash]| list.iter().flat_map(|n| n.files.iter()).collect::<HashSet<_>>().len();
@@ -4249,56 +4338,22 @@ impl App {
         self.mod_missing.clear();
         self.kept_plugins.clear();
         let Some(home) = self.home.clone() else { return };
-        let mods = home.mods();
-        self.loose_plugins = loose_plugins(&mods);
+        self.loose_plugins = loose_plugins(&home.mods());
         let record_path = home.root.join(crate::modlist::MOD_PLUGINS);
         let recorded = std::fs::read_to_string(&record_path).unwrap_or_default();
         let before = crate::modlist::read_mod_plugins(&recorded);
-        // Only removing a mod forgets it: the rows of another profile may still list it.
-        let mut record = before.clone();
-        for row in &self.mod_rows {
-            if row.separator {
-                continue;
-            }
-            // Read once per scan: the table's Type column, a tooltip and the search use them.
-            let folder = mods.join(&row.name);
-            let key = row.name.to_ascii_lowercase();
-            if std::fs::read_dir(&folder).is_err() {
-                for plugin in before.get(&key).into_iter().flatten() {
-                    let plugin = plugin.to_ascii_lowercase();
-                    // A mod that is there wins the name; this only fills a gap, for the tick box.
-                    self.plugin_home.entry(plugin.clone()).or_insert_with(|| row.name.clone());
-                    self.kept_plugins.insert(plugin);
-                }
-                self.mod_missing.insert(key);
-                continue;
-            }
-            let files = mod_file_keys(&folder);
-            let kind = if folder.is_symlink() { "linked" } else { crate::modlist::folder_type(&files, &top_level_names(&folder)) };
-            let note = std::fs::read_to_string(home.root.join("mod-meta").join(&row.name).join("note.txt")).unwrap_or_default();
-            let source = self.mod_source_line(&row.name);
-            let listed = plugins::plugins_in_tree(&folder);
-            if listed.is_empty() {
-                record.remove(&key);
-            } else {
-                record.insert(key, listed.iter().map(|(name, _)| name.clone()).collect());
-            }
-            self.folder_counts.insert(row.name.clone(), listed.len());
-            self.folder_types.insert(row.name.clone(), kind);
-            self.mod_notes.insert(row.name.clone(), note);
-            if let Some(source) = source {
-                self.mod_sources.insert(row.name.clone(), source);
-            }
-            self.row_plugins.insert(row.name.clone(), listed.iter().map(|(name, _)| name.to_ascii_lowercase()).collect());
-            self.folder_files.insert(row.name.clone(), files);
-            for (name, _) in listed {
-                let key = name.to_ascii_lowercase();
-                self.plugin_home.insert(key.clone(), row.name.clone());
-                if row.on {
-                    self.plugin_folders.entry(key).or_default().push(row.name.clone());
-                }
-            }
-        }
+        let scan = scan_mod_folders(&home, &self.mod_rows, &before, |name| self.mod_source_line(name));
+        let ModScan { folder_counts, folder_types, mod_notes, mod_sources, row_plugins, folder_files, plugin_home, plugin_folders, mod_missing, kept_plugins, record } = scan;
+        self.folder_counts = folder_counts;
+        self.folder_types = folder_types;
+        self.mod_notes = mod_notes;
+        self.mod_sources = mod_sources;
+        self.row_plugins = row_plugins;
+        self.folder_files = folder_files;
+        self.plugin_home = plugin_home;
+        self.plugin_folders = plugin_folders;
+        self.mod_missing = mod_missing;
+        self.kept_plugins = kept_plugins;
         let text = crate::modlist::mod_plugins_text(&record);
         if text != recorded && guard_write(&record_path, self.game().as_ref()).is_ok() {
             if let Err(e) = write_whole(&record_path, text.as_bytes()) {
@@ -7093,17 +7148,7 @@ impl App {
     }
 
     fn shared_paths(&self, name: &str) -> String {
-        let Some(notes) = self.clashes.get(name) else { return String::new() };
-        let mut lines = Vec::new();
-        for note in notes {
-            let which = if note.wins { "used" } else { "skipped" };
-            for file in &note.files {
-                lines.push(format!("{file}\t{which}\t{}", note.other));
-            }
-        }
-        lines.sort();
-        lines.dedup();
-        lines.join("\n")
+        shared_paths_text(&self.clashes, name)
     }
 
     #[allow(clippy::too_many_arguments)]
