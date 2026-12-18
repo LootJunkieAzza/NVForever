@@ -23,13 +23,25 @@ Details: [design/install-layout.md](design/install-layout.md).
 
 ## Build and test
 
-Install Rust from https://rustup.rs (a stock stable toolchain; tested with 1.99) and
-Python 3.11+.
+Install Rust from https://rustup.rs and Python 3.11+. The Rust version is pinned in
+`rust-toolchain.toml` at the root (#7907): rustup fetches it on the first `cargo` call in
+the repository (the engine workspace follows the same file), and CI, releases and nightlies
+build with it. A newer version is taken in a pull request of its own that fixes its lints
+and changes every workflow's `toolchain:` with it (`tools/release/check_workflows.py`).
 
 ```bash
 cargo build --release -p fnvtool            # the command-line tool: target/release/fnvtool(.exe)
 (cd engine && cargo build --release)        # Bevy viewer and game (first build takes a while)
 ```
+
+Nix and NixOS (#6629): `flake.nix` builds the four programs with the pinned Rust and lays
+them out as the Linux release archive does (beside `schemas/` and `lang/`), each wrapped
+with the libraries Bevy and the launcher open at run time (Vulkan, X11, Wayland,
+xkbcommon, ALSA, udev, GL). `nix run github:LootJunkieAzza/NVForever` starts the
+launcher; `nix run .#nvforever -- --data ~/FalloutNV` the game; `.#nvf-viewer` and
+`.#fnvtool` the others; `nix develop` opens a shell with the toolchain, `pkg-config` and
+those libraries for the `cargo` commands above. The package runs no tests (CI does).
+`flake.lock` pins nixpkgs and rust-overlay; `nix flake update` moves them.
 
 Optional, for several worktrees or a cold `target/`: [kache](https://github.com/kunobi-ninja/kache)
 caches compiled crates (and, where eligible, executables) in one store that every checkout
