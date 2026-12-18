@@ -129,7 +129,11 @@ fn test_room() -> Result<(PreparedScene, Tables, Points), String> {
 /// What `target`'s words of the test's point say, of `rays` rays (the module notes).
 fn judge(target: Target, bytes: &[u8], rays: u32) -> SelfTest {
     let met = |hits: u32, backs: u32| {
-        if 2 * hits > rays {
+        // More hits than rays is no answer (a garbage word; the moments' hits are a float cast); `rays / 2` as
+        // `2 * hits` would overflow on such a word.
+        if hits > rays {
+            SelfTest::Wrong(format!("{hits} hits of {rays} rays, more than were cast ({backs} from behind)"))
+        } else if hits > rays / 2 {
             SelfTest::Passed(format!("{hits} of {rays} rays met the test room, {backs} from behind"))
         } else {
             SelfTest::Wrong(format!("{hits} of {rays} rays met the test room's closed walls ({backs} from behind), more than half expected"))
@@ -172,6 +176,12 @@ mod tests {
         assert!(passed(judge(Target::Moments, &probe(40.0, 40.0), 40)));
         assert!(wrong(judge(Target::Moments, &probe(0.0, 0.0), 40)));
         assert!(wrong(judge(Target::Moments, &probe(7.0, 7.0), 40)));
+        // More hits than rays, or a garbage word (a huge float casts to u32::MAX): wrong, never a pass by overflow.
+        assert!(wrong(judge(Target::Reach, &words(&[41, 41]), 40)), "more hits than rays");
+        assert!(wrong(judge(Target::Reach, &words(&[u32::MAX, 0]), 40)));
+        assert!(wrong(judge(Target::Reach, &words(&[0x8000_0015, 0]), 40)), "2 * hits would wrap to 42, a pass");
+        assert!(wrong(judge(Target::Moments, &probe(41.0, 41.0), 40)));
+        assert!(wrong(judge(Target::Moments, &probe(1.0e30, 0.0), 40)));
         // Texture, in the window's mode: 2 inside; 0 written (nothing met), 1 not held.
         assert!(passed(judge(Target::Texture, &words(&[2]), 40)));
         assert!(wrong(judge(Target::Texture, &words(&[0]), 40)));

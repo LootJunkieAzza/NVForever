@@ -367,9 +367,9 @@ test is one dispatch of the kernel's own pipeline on a fixed room built by the p
 triangles, fronts out, around one point with 64 rays. The point lists no triangle near it, as the
 kernel's own test of a point's list does not use the structure and still works in a bad binary. A
 healthy kernel meets the walls with every ray, from behind (the CPU's answer, `nvf_rtgi::classified`,
-held in a unit test); a bad one meets nothing. Moments and reach pass with more than half the rays met,
-the texture kernel (in the window's mode) with the point said inside. The readback is awaited on the
-kernel's thread, the renderer's poll thread polling, never in a frame.
+held in a unit test); a bad one meets nothing. Moments and reach pass with more than half the rays met
+(more hits than rays is wrong), the texture kernel (in the window's mode) with the point said inside.
+The readback is awaited on the kernel's thread, the renderer's poll thread polling, never in a frame.
 
 - Passed: one line, `<rtgi entry|rtgi window|rtgi live>: <kernel>'s self-test passed (…)` (smoke
   `rt-bounce-kernel-self-test`).
@@ -382,7 +382,10 @@ kernel's thread, the renderer's poll thread polling, never in a frame.
   lane's its live updates.
 - After any failure the run does not save the driver cache again and removes its file (once no save of
   it is being written; pipeline_disk_cache.rs), as one entry cannot be taken out of a `VkPipelineCache`:
-  the next start compiles anew. The composed shaders and the pipeline list are kept.
+  the next start compiles anew. The composed shaders and the pipeline list are kept. A run that ends
+  while such a save is written, or before the removal (a background task) runs, leaves the file: the
+  next start's kernel then fails its self-test again, is compiled again and the file is removed then,
+  so it heals itself at the cost of one more compile and test [design].
 - The test could not run (a device error, no readback within 10 s): a warning, and the kernel is used as
   before the test.
 

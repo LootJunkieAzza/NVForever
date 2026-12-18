@@ -367,6 +367,12 @@ fn make_kernels(link: Link, device: wgpu::Device, queue: wgpu::Queue, cache: Opt
                 // No second thread: made here after the first.
                 Err(_) => made(Target::Moments),
             };
+            // One refused: the other, made, is let go under the gate, as kernels are made and let go (kernel_test.rs).
+            if let Some(why) = reach.as_ref().err().or(moments.as_ref().err()).cloned() {
+                let _gate = gate();
+                drop((reach, moments));
+                return Err(why);
+            }
             Ok::<_, String>([reach?, moments?])
         });
         info!("rtgi entry: the kernels: {:.1} ms on a thread of their own ({})", start.elapsed().as_secs_f64() * 1e3, kernels.as_ref().map_or_else(String::as_str, |_| "made"));
