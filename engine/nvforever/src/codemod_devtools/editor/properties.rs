@@ -630,7 +630,7 @@ mod tests {
         let owner = "forge-studio";
         let package = Package::open(
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../examples/codemods/forge-studio"),
+                .parent().unwrap().parent().unwrap().join("examples/codemods/forge-studio"),
         )
         .unwrap();
         let dir = tempfile::tempdir().unwrap();
