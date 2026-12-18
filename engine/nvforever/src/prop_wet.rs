@@ -1223,7 +1223,7 @@ mod tests {
             assert_eq!((q.0 / DROP_CELL).floor(), (10.0f32 / DROP_CELL).floor(), "the same cell");
         }
         assert!((2.0 * DROP_SMALL - 0.4).abs() < 1e-6 && (2.0 * DROP_LARGE - 1.4).abs() < 1e-6);
-        assert!(2.0 * DROP_LARGE < DROP_CELL, "a drop fits its cell");
+        const { assert!(2.0 * DROP_LARGE < DROP_CELL, "a drop fits its cell") };
         use crate::gear_wet::runs::{RUN_COLUMN, RUN_RADIUS, RUN_RADIUS_LARGE, RUN_TRAIL};
         let (bead_small, bead_large) = (2.0 * RUN_RADIUS * RUN_SCALE, 2.0 * RUN_RADIUS_LARGE * RUN_SCALE);
         assert!(bead_small >= 0.5 && bead_large <= 1.25, "{bead_small} {bead_large}");

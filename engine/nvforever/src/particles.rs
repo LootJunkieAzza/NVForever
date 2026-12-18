@@ -2912,8 +2912,8 @@ mod tests {
         // The mirrored choice (weather_fx.rs `weather_fx` and `effective`).
         let src = include_str!("weather_fx.rs");
         for line in [
-            "let mut shown: Vec<(&Weather, Role)> = vec![(&current, if prev.is_some() { Role::Incoming(sky.fade) } else { Role::Steady })];",
-            "shown.push((p, Role::Outgoing(sky.fade)));",
+            "let mut shown: Vec<(&Weather, Role)> = vec![(&current, if prev.is_some() { Role::Incoming(sky.look.fade) } else { Role::Steady })];",
+            "shown.push((p, Role::Outgoing(sky.look.fade)));",
             "let (model, sounds) = effective(w, i == 0, &fx.aid);",
             "let raining = !sheltered && fade_share_on(w.precipitation_fade, role);",
             "if let (Some(m), true, None) = (model, raining, &want_precip) {",

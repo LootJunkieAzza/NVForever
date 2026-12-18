@@ -632,7 +632,7 @@ impl Runoff {
     /// Whether `fine`'s side `side` under a column's underside `under` was refused lately.
     fn was_refused(&self, fine: (i32, i32), side: u8, under: f32) -> bool {
         let key = Some((fine, side, under.to_bits()));
-        self.refusals > 0 && self.refused.iter().any(|r| *r == key)
+        self.refusals > 0 && self.refused.contains(&key)
     }
 
     fn refuse(&mut self, fine: (i32, i32), side: u8, under: f32) {
