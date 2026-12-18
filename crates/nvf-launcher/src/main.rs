@@ -32,6 +32,10 @@ fn main() -> eframe::Result {
     }
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("NVForever Launcher")
+        // The desktop file's name (the AppImage's io.github.lootjunkieazza.NVForever.desktop,
+        // StartupWMClass): Wayland's app id and, with eframe's x11 feature, X11's WM_CLASS
+        // class, so the window groups under the menu entry (docs/design/linux-appimage.md).
+        .with_app_id("io.github.lootjunkieazza.NVForever")
         .with_inner_size([1180.0, 760.0])
         .with_min_inner_size([900.0, 560.0]);
 

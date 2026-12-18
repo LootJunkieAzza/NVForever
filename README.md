@@ -15,6 +15,9 @@ Microsoft or Obsidian Entertainment. See [LEGAL.md](LEGAL.md).
 3. Run `nvforever.exe` (or `./nvforever.sh` on Linux) and point it at your game folder
    when asked.
 
+On Linux there is also `NVForever-x86_64.AppImage`, one file to start: see
+[docs/linux-appimage.md](docs/linux-appimage.md).
+
 The Windows programs are not code-signed yet, so the first start may bring up SmartScreen's
 **Windows protected your PC** with an unknown publisher. That is about the missing
 signature, not a detection. Download only from the releases page above and, if you want to
