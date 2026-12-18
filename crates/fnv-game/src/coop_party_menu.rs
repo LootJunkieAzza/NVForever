@@ -35,6 +35,10 @@ use crate::trace::EventKind;
 use fnv_sim::FormId;
 use std::collections::BTreeMap;
 
+/// What [`Game::party_box_swap`] returns: `f`'s result, the box left waiting with its numbers, and the
+/// change to the guest's items.
+type BoxSwap<R> = (R, Option<(MessageBox, Vec<f64>)>, Vec<(FormId, i32)>);
+
 /// `GetButtonPressed`'s opcode (`crate::functions`): an object whose script calls it reads
 /// the player's button.
 const GET_BUTTON_PRESSED: u16 = 0x101F;
@@ -214,7 +218,7 @@ impl Game<'_> {
     /// (`Game::party_swap`), the host's own message box put aside and no box shown on the
     /// host's screen. Returns `f`'s result, the box the script left waiting for the player (one
     /// shown in `f`: a choice, or a box with only OK), and the change to the guest's items.
-    fn party_box_swap<R>(&mut self, guest: u8, items: &BTreeMap<FormId, i32>, mine: Option<MessageBox>, f: impl FnOnce(&mut Self) -> R) -> (R, Option<(MessageBox, Vec<f64>)>, Vec<(FormId, i32)>) {
+    fn party_box_swap<R>(&mut self, guest: u8, items: &BTreeMap<FormId, i32>, mine: Option<MessageBox>, f: impl FnOnce(&mut Self) -> R) -> BoxSwap<R> {
         let host_box = std::mem::replace(&mut self.message_box, mine);
         let host_vars = std::mem::take(&mut self.message_box_vars);
         let modal = std::mem::replace(&mut self.cfg.modal_message_boxes, false);
