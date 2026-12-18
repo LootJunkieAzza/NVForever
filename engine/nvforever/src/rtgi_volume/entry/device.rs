@@ -152,15 +152,40 @@ struct Device<'w> {
     pipelines: Option<Res<'w, PipelineCache>>,
 }
 
-/// Once a frame: stage one, once the lighting hook is known (a hook that failed refuses it); and
-/// what 5b's extraction ended.
-fn answer(link: Res<Link>, gpu: Device, state: Option<Res<RtgiGpu>>, mut told: Local<Option<(Place, u64)>>) {
-    let mut s = link.lock();
+/// Start compilation once the render device and the driver's cache are installed, before rendering.
+pub(super) struct EntryKernelStartupPlugin;
+
+impl Plugin for EntryKernelStartupPlugin {
+    fn build(&self, _app: &mut App) {}
+
+    fn finish(&self, app: &mut App) {
+        let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) else { return };
+        let world = render.world();
+        let Some(link) = world.get_resource::<Link>() else { return };
+        start_kernels(
+            link,
+            &mut link.lock(),
+            world.get_resource::<RenderDevice>(),
+            world.get_resource::<RenderQueue>(),
+            world.get_resource::<RenderAdapter>(),
+            world.get_resource::<PipelineCache>(),
+        );
+    }
+}
+
+fn start_kernels(
+    link: &Link,
+    s: &mut Shared,
+    device: Option<&RenderDevice>,
+    queue: Option<&RenderQueue>,
+    adapter: Option<&RenderAdapter>,
+    pipelines: Option<&PipelineCache>,
+) {
     // [observed 2026-11-26, smoke, three games loading at once] Made cold the kernels took 2.6 s,
     // and a first visit ran out of its limit waiting for them: they are made as soon as the device
     // has ray queries, before the rest of stage one (the hook) can be asked.
     if !s.kernels_asked && !s.refuse {
-        if let (Some(device), Some(queue), Some(adapter)) = (gpu.device.as_deref().filter(|d| nvf_rtgi_live::supported(d.wgpu_device()).is_ok()), gpu.queue.as_deref(), gpu.adapter.as_deref()) {
+        if let (Some(device), Some(queue), Some(adapter)) = (device.filter(|d| nvf_rtgi_live::supported(d.wgpu_device()).is_ok()), queue, adapter) {
             s.kernels_asked = true;
             // [design, #8069] Not on an adapter the known-crash rule refuses (admit.rs
             // `driver_rule`; stage one below says the refusal): nothing of the bounce light's is
@@ -174,13 +199,20 @@ fn answer(link: Res<Link>, gpu: Device, state: Option<Res<RtgiGpu>>, mut told: L
                     }
                     s.live = Some(live);
                 }
-                let cache = gpu.pipelines.as_deref().and_then(PipelineCache::wgpu_pipeline_cache).cloned();
+                let cache = pipelines.and_then(PipelineCache::wgpu_pipeline_cache).cloned();
                 if let Err(e) = make_kernels(link.clone(), device.wgpu_device().clone(), wgpu::Queue::clone(queue), cache) {
                     s.kernels = Some(Err(e));
                 }
             }
         }
     }
+}
+
+/// Once a frame: fall back to asking for kernels when the device arrived after plugin finish,
+/// answer stage one once the lighting hook is known, and answer what 5b's extraction ended.
+fn answer(link: Res<Link>, gpu: Device, state: Option<Res<RtgiGpu>>, mut told: Local<Option<(Place, u64)>>) {
+    let mut s = link.lock();
+    start_kernels(&link, &mut s, gpu.device.as_deref(), gpu.queue.as_deref(), gpu.adapter.as_deref(), gpu.pipelines.as_deref());
     if s.capability.is_none() && hook_state() != HookState::Pending {
         if let (Some(device), Some(queue), Some(adapter), Some(layouts)) = (&gpu.device, &gpu.queue, &gpu.adapter, &gpu.layouts) {
             // The known-crash rule (#8069) after the ray queries, which the device's features answer

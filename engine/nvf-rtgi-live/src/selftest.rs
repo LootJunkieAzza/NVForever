@@ -20,11 +20,12 @@
 //! waiting for the readback a kernel. Not measured.
 
 use crate::accel::scoped;
-use crate::live::{probes_of, reach_of, read_batch, Config, Gated, Kernel, Live, Poll, Room, Target, Until};
+use crate::live::{probe_row, reach_of, read_batch, Config, Gated, Kernel, Live, Poll, Room, Target, Until};
 use crate::tables::{PackedLight, Points, Tables};
 use nvf_rtgi::{directions, prepare, Instance, LightState, Material, Mesh, PreparedScene, SceneInput, SceneLimits, V3};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use wgpu::util::DeviceExt;
 
 /// Rays of the test's point: a workgroup's lanes, a ray each.
 const RAYS: usize = 64;
@@ -34,6 +35,8 @@ const HALF: f32 = 64.0;
 const AT: V3 = V3([1.5, -2.5, 3.5]);
 /// [design] The longest the test waits for its readback; past it the test was not run.
 const WAIT: Duration = Duration::from_secs(10);
+/// Outside every target's valid output. As a Moments float it is a NaN.
+const UNWRITTEN: [u8; 4] = [0xff; 4];
 
 /// What a kernel's self-test found; each with what the kernel wrote, for the log.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,9 +96,23 @@ fn run<G>(device: &wgpu::Device, queue: &wgpu::Queue, kernel: &Arc<Kernel>, poll
     };
     let live = Live::packed_gated(device, kernel.clone(), Arc::clone(&room), &points, &light, &config, atlas.as_ref().map(|a| &a.1), gate)?;
     let live = Gated::new(live, gate);
+    let sentinel = {
+        let _guard = gate();
+        let contents = UNWRITTEN.repeat(live.out().size() as usize / UNWRITTEN.len());
+        scoped(device, "the self-test's output sentinel", || {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("rtgi_live_self_test_sentinel"),
+                contents: &contents,
+                usage: wgpu::BufferUsages::COPY_SRC,
+            })
+        })?
+    };
+    let sentinel = Gated::new(sentinel, gate);
     let until = Until { deadline: Instant::now() + WAIT, cancel: &|| false, poll };
     let encode = |encoder: &mut wgpu::CommandEncoder| {
         room.record_build(encoder);
+        // Keep initialization, dispatch and readback in one submission. Live::encode leaves the output intact.
+        encoder.copy_buffer_to_buffer(&sentinel, 0, live.out(), 0, live.out().size());
         live.encode(encoder, 0, None);
     };
     let (bytes, _) = read_batch(device, queue, live.out(), || None::<&wgpu::Buffer>, until, gate, encode, || ()).map_err(|r| r.to_string())?;
@@ -133,22 +150,45 @@ fn judge(target: Target, bytes: &[u8], rays: u32) -> SelfTest {
         // `2 * hits` would overflow on such a word.
         if hits > rays {
             SelfTest::Wrong(format!("{hits} hits of {rays} rays, more than were cast ({backs} from behind)"))
+        } else if backs > hits {
+            SelfTest::Wrong(format!("{backs} back hits exceed {hits} hits"))
         } else if hits > rays / 2 {
             SelfTest::Passed(format!("{hits} of {rays} rays met the test room, {backs} from behind"))
         } else {
             SelfTest::Wrong(format!("{hits} of {rays} rays met the test room's closed walls ({backs} from behind), more than half expected"))
         }
     };
-    let none = || SelfTest::NotRun("nothing was read back".into());
+    let row_size = match target {
+        Target::Reach => 8,
+        Target::Moments => 64,
+        Target::Texture => 4,
+        other => return SelfTest::NotRun(format!("no self-test for the {other:?} kernel")),
+    };
+    let Some(bytes) = bytes.get(..row_size) else {
+        return SelfTest::NotRun("nothing was read back".into());
+    };
+    if bytes.as_chunks::<4>().0.contains(&UNWRITTEN) {
+        return SelfTest::Wrong("the self-test's output retained an unwritten word".into());
+    }
     match target {
-        Target::Reach => reach_of(bytes).first().map_or_else(none, |&[hits, backs]| met(hits, backs)),
-        Target::Moments => probes_of(bytes).first().map_or_else(none, |p| met(p.hits, p.backs)),
+        Target::Reach => {
+            let [hits, backs] = reach_of(bytes)[0];
+            met(hits, backs)
+        }
+        Target::Moments => {
+            let (probe, raw) = probe_row(bytes.try_into().expect("a 64-byte Moments row"));
+            let whole = raw.into_iter().all(|n| n >= 0.0 && f64::from(n) <= f64::from(u32::MAX) && n.fract() == 0.0);
+            if !whole || probe.shadow_rays > probe.lamps {
+                return SelfTest::Wrong(format!("invalid Moments counters [hits, backs, lamps, shadow rays]: {raw:?}"));
+            }
+            met(probe.hits, probe.backs)
+        }
         Target::Texture => match bytes.first_chunk::<4>().map(|w| u32::from_le_bytes(*w)) {
             Some(2) => SelfTest::Passed("the test point inside the closed room".into()),
             Some(word) => SelfTest::Wrong(format!("the test point's word {word}, 2 (inside the closed room) expected; 0 is a point whose rays met nothing")),
-            None => none(),
+            None => unreachable!("a 4-byte Texture word"),
         },
-        other => SelfTest::NotRun(format!("no self-test for the {other:?} kernel")),
+        _ => unreachable!("only self-test targets have a row size"),
     }
 }
 
@@ -167,6 +207,7 @@ mod tests {
         assert!(passed(judge(Target::Reach, &words(&[21, 3]), 40)));
         assert!(wrong(judge(Target::Reach, &words(&[20, 20]), 40)), "half is not enough");
         assert!(wrong(judge(Target::Reach, &words(&[0, 0]), 40)), "the faulty binary: nothing met");
+        assert!(wrong(judge(Target::Reach, &words(&[40, 41]), 40)));
         // Moments: the hits are the fourth word of sixteen, as a float.
         let probe = |hits: f32, backs: f32| {
             let mut w = [0u32; 16];
@@ -182,6 +223,16 @@ mod tests {
         assert!(wrong(judge(Target::Reach, &words(&[0x8000_0015, 0]), 40)), "2 * hits would wrap to 42, a pass");
         assert!(wrong(judge(Target::Moments, &probe(41.0, 41.0), 40)));
         assert!(wrong(judge(Target::Moments, &probe(1.0e30, 0.0), 40)));
+        assert!(wrong(judge(Target::Moments, &probe(39.5, 39.0), 40)));
+        assert!(wrong(judge(Target::Moments, &probe(40.0, f32::NAN), 40)));
+        assert!(wrong(judge(Target::Moments, &probe(40.0, -1.0), 40)));
+        assert!(wrong(judge(Target::Moments, &probe(39.0, 40.0), 40)));
+        for (target, words) in [(Target::Reach, 2), (Target::Moments, 16), (Target::Texture, 1)] {
+            let missing = judge(target, &UNWRITTEN.repeat(words), 40);
+            assert!(matches!(missing, SelfTest::Wrong(ref why) if why.contains("unwritten")), "{target:?}: {missing:?}");
+            let missed = judge(target, &vec![0; words * 4], 40);
+            assert!(matches!(missed, SelfTest::Wrong(ref why) if !why.contains("unwritten")), "{target:?}: {missed:?}");
+        }
         // Texture, in the window's mode: 2 inside; 0 written (nothing met), 1 not held.
         assert!(passed(judge(Target::Texture, &words(&[2]), 40)));
         assert!(wrong(judge(Target::Texture, &words(&[0]), 40)));
