@@ -1341,8 +1341,20 @@ pub(crate) mod tests {
     fn game_nif_bone_prop_is_refused_even_for_a_game_capable_mod() {
         let package = tempfile::tempdir().unwrap();
         let game = tempfile::tempdir().unwrap();
+        // A real, loadable game model at the very path the mod names, in a mounted game VFS.
+        std::fs::create_dir_all(game.path().join("meshes/clutter")).unwrap();
+        std::fs::write(game.path().join("meshes/clutter/crate01.nif"), minimal_nif("Crate")).unwrap();
         let (mut app, _rig, _hand) = prop_app(package.path(), game.path());
-        app.world().resource::<Phase2aBridge>().register_game_capable("prop_mod");
+        {
+            let vfs = Arc::new(fnv_vfs::Vfs::open(game.path(), &[]).unwrap());
+            assert!(
+                vfs.read_at_most("meshes/clutter/crate01.nif", 1 << 20, 1 << 20).is_some_and(|r| r.is_ok()),
+                "the control: this game file is present and readable"
+            );
+            let bridge = app.world().resource::<Phase2aBridge>();
+            bridge.set_game_vfs(vfs);
+            bridge.register_game_capable("prop_mod");
+        }
         let handle = attach(&mut app, "game:/meshes/clutter/crate01.nif");
         app.update();
         let st = app.world().resource::<CodemodAnimState>();
