@@ -31,7 +31,7 @@ fn activate_code() -> usize {
 }
 
 /// A controller game with the resolver, or without (a plain press on its own button).
-fn app(resolver: bool) -> (App, Entity) {
+fn game(resolver: bool) -> (App, Entity) {
     let mut app = App::new();
     let mut bindings = Bindings::default();
     bindings.device = InputDevice::Controller;
@@ -96,7 +96,7 @@ fn press_and_release(app: &mut App, pad: Entity, mid: impl FnOnce(&mut App)) {
 #[test]
 fn a_plain_controller_press_activates_once() {
     for resolver in [false, true] {
-        let (mut app, pad) = app(resolver);
+        let (mut app, pad) = game(resolver);
         press_and_release(&mut app, pad, |_| {});
         assert_eq!(presses(&app), 1, "resolver {resolver}");
     }
@@ -105,7 +105,7 @@ fn a_plain_controller_press_activates_once() {
 #[test]
 fn disable_control_of_activate_closes_the_controllers_button() {
     for resolver in [false, true] {
-        let (mut app, pad) = app(resolver);
+        let (mut app, pad) = game(resolver);
         run(&mut app, &format!("DisableControl {}", activate_code()));
         frame(&mut app, pad, Some(true));
         assert!(!app.world().resource::<Seen>().held, "resolver {resolver}: a disabled Activate is not held");
@@ -125,7 +125,7 @@ fn a_block_lifted_before_the_release_does_not_let_that_press_act() {
         ("DisableButton 4096".to_string(), "EnableButton 4096".to_string()),
     ] {
         for resolver in [false, true] {
-            let (mut app, pad) = app(resolver);
+            let (mut app, pad) = game(resolver);
             run(&mut app, &block);
             press_and_release(&mut app, pad, |app| run(app, &lift));
             assert_eq!(presses(&app), 0, "{block}, resolver {resolver}: the press began closed");
@@ -139,12 +139,12 @@ fn a_block_lifted_before_the_release_does_not_let_that_press_act() {
 fn disable_button_closes_only_the_buttons_it_names() {
     for resolver in [false, true] {
         // B (8192) is not Activate's: A still activates.
-        let (mut app, pad) = app(resolver);
+        let (mut app, pad) = game(resolver);
         run(&mut app, "DisableButton 8192");
         press_and_release(&mut app, pad, |_| {});
         assert_eq!(presses(&app), 1, "resolver {resolver}");
         // A (4096), as part of every button (63487).
-        let (mut app, pad) = app(resolver);
+        let (mut app, pad) = game(resolver);
         run(&mut app, "DisableButton 63487");
         press_and_release(&mut app, pad, |_| {});
         assert_eq!(presses(&app), 0, "resolver {resolver}");
@@ -157,7 +157,7 @@ fn disable_button_closes_only_the_buttons_it_names() {
 #[test]
 fn disable_key_of_activates_key_leaves_the_controller_to_disable_control() {
     for resolver in [false, true] {
-        let (mut app, pad) = app(resolver);
+        let (mut app, pad) = game(resolver);
         let e = app.world().resource::<Bindings>().get(Control::Activate).key.and_then(key_code).expect("Activate has a key");
         run(&mut app, &format!("DisableKey {e}"));
         frame(&mut app, pad, None);
