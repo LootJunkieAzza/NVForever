@@ -55,6 +55,7 @@ fn a_new_run_after_a_launcher_start_survives_the_launcher_closing_its_pipe() {
 
 #[test]
 #[ignore = "entered only by the stand-in launcher above"]
+#[expect(clippy::zombie_processes, reason = "the new run outlives the first run, as after a real handoff")]
 fn first_run() {
     assert!(std::env::var_os(ROOT).is_some(), "the stand-in launcher only");
     let mut next = test_run("new_run");
