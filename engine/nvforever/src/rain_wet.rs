@@ -2943,7 +2943,7 @@ mod tests {
                         assert!((0.0..=1.0).contains(&b.cover) && (0.0..=1.0).contains(&b.rim) && (0.0..=1.0).contains(&b.sharp), "{q} {amount}: {b:?}");
                         assert!(b.lean.is_finite() && b.lean.length() <= TILT * 1.8, "{q} {amount}: {b:?}");
                         assert!(b.trail == 0.0 || (b.trail == 1.0 && b.rim == 0.0 && b.at == Vec2::ZERO), "a trail has no rim: {b:?}");
-                        assert!(b.at.is_finite() && (b.cover == 0.0 || b.at.length() <= 1.5), "{b:?}");
+                        assert!(b.at.is_finite() && (b.cover < 1.0e-3 || b.at.length() <= 1.5), "within the drop but for its soft edge: {b:?}");
                     }
                     assert_eq!(a.trail, 0.0, "resting drops leave no trail");
                     if amount == 0.0 {

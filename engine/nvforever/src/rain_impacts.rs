@@ -2318,12 +2318,12 @@ mod tests {
     fn the_far_tiers_reach_out_cheaply() {
         // Vertices: before and after.
         assert_eq!(MAX_VERTS, 227_448);
-        assert!(MAX_VERTS <= 2 * NEAR_VERTS, "at most about twice the vertices");
+        const { assert!(MAX_VERTS <= 2 * NEAR_VERTS, "at most about twice the vertices") };
         assert_eq!(draw_vertices(MAX_SLOTS), MAX_VERTS);
         assert_eq!(draw_vertices(TIER_SLOTS), NEAR_VERTS);
         assert_eq!(draw_vertices(0), 0);
         assert_eq!(draw_vertices(u32::MAX), MAX_VERTS);
-        const { assert!(NEAR_VERTS % 6 == 0 && VERTS_FAR % 6 == 0, "whole quads: the corner is the vertex's own modulo 6") };
+        const { assert!(NEAR_VERTS.is_multiple_of(6) && VERTS_FAR.is_multiple_of(6), "whole quads: the corner is the vertex's own modulo 6") };
         let mut seen = std::collections::HashSet::new();
         for v in 0..MAX_VERTS {
             let (tier, slot, part) = vertex_slot(v);

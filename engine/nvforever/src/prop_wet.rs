@@ -981,8 +981,8 @@ mod tests {
         assert!(wet.published(0.7, Aid::None).y > 0.5);
         let mut untag = Vec::new();
         wet.set_off(true, &mut untag);
-        untag.sort();
-        assert_eq!(untag, vec![entity(1), entity(3)]);
+        // In whatever order: both, and no other.
+        assert!(untag.len() == 2 && untag.contains(&entity(1)) && untag.contains(&entity(3)), "{untag:?}");
         assert_eq!((wet.kept(), wet.store), (0, Store::DRY));
         assert_eq!(wet.published(0.7, Aid::None), Vec3::ZERO, "off: zeros");
         assert_eq!(wet.sweep(|_| panic!("nothing looked at")), (0, 0));
