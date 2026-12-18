@@ -55,7 +55,8 @@
 //!   go and are found again outside). Nothing is saved.
 //! - **For the sound** (package 10): [`Runoff::listener`], the nearest dripping site's distance from
 //!   the camera, its drip share, whether its roof is metal, and how many drip. For the ground:
-//!   [`Runoff::feed_at`] (not wired yet: the ground's map is another package's file).
+//!   [`Runoff::feed_at`], read by rain_ground.rs `update_ground` for each cell it visits while a
+//!   site drips ([`update_runoff`] is ordered before it), so the landing cells gain water.
 //! - **Limits** [design]: rims are found only where the cover measured a second level, so a roof's
 //!   own edge over a wall (no gap under it), tree branches (not in the static collision the cover
 //!   casts against) and rims beyond the second-surface reach drip nothing; a sloped roof drips along
@@ -164,8 +165,10 @@ pub const SPLASH_SIZE: f32 = 5.0;
 pub const FLASH_GAIN: f32 = 0.4;
 /// The sort distance: between the streaks' and the splashes' [design].
 pub const SORT_DISTANCE: f32 = 700.0;
-/// The puddle feed: drips within this of a place (units) and their share of the feed [design].
-pub const FEED_RADIUS: f32 = 24.0;
+/// The puddle feed: how far (units, up or down) the drops' landing height may lie from the
+/// receiving surface's top and still feed it (rain_ground.rs `LAYER_NEAR`: the map's own surface,
+/// never a deck over it or a floor under it), and the drips' share of the feed [design].
+pub const FEED_LEVEL: f32 = 16.0;
 pub const FEED_GAIN: f32 = 0.5;
 /// The kind of a site's roof in the uniform (rain_runoff.wesl `KIND_*`): hard (and not told),
 /// metal, soft.
@@ -518,17 +521,24 @@ impl Runoff {
         out
     }
 
-    /// The water the drips bring to game place `at` (x, y), 0..1: the drip share of every site
-    /// landing within [`FEED_RADIUS`], times [`FEED_GAIN`] (rain_ground.rs could add it to a cell's
-    /// rain; the drips' own landing place, not their drift).
-    // Wired by the phase lead (rain_ground.rs's probe): its own file.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn feed_at(&self, at: Vec2) -> f32 {
-        if !at.is_finite() {
+    /// The water the drips bring to the square of half-side `half` about game place `at` (x, y)
+    /// whose top is at game height `level`, 0..1: the drip share of every site whose drops land
+    /// in that square (the drips' own landing place, not their drift) at that height (within
+    /// [`FEED_LEVEL`]: the lower receiver the drops fall to, never the slab they leave), times
+    /// [`FEED_GAIN`]. rain_ground.rs adds it to a cell's rain (`update_ground`, its `Arrival`).
+    pub fn feed_at(&self, at: Vec2, half: f32, level: f32) -> f32 {
+        if !at.is_finite() || !half.is_finite() || half <= 0.0 || !level.is_finite() {
             return 0.0;
         }
-        let r2 = FEED_RADIUS * FEED_RADIUS;
-        let sum: f32 = self.sites.iter().filter(|s| s.edge.emit.truncate().distance_squared(at) <= r2).map(|s| s.store.drips() * FEED_GAIN).sum();
+        let sum: f32 = self
+            .sites
+            .iter()
+            .filter(|s| {
+                let d = (s.edge.emit.truncate() - at).abs();
+                d.x <= half && d.y <= half && (s.edge.land - level).abs() <= FEED_LEVEL
+            })
+            .map(|s| s.store.drips() * FEED_GAIN)
+            .sum();
         sum.min(1.0)
     }
 
@@ -690,7 +700,9 @@ impl Plugin for RainRunoffPlugin {
         app.init_resource::<Runoff>().add_plugins((ExtractComponentPlugin::<RainRunoff>::default(), UniformComponentPlugin::<RainRunoff>::default())).add_systems(
             PostUpdate,
             // After the rain field: the local share read is this frame's; the cover is Update's.
-            (attach, update_runoff, follow_camera)
+            // The stores before the ground's map, which takes their drips (rain_ground.rs
+            // `update_ground` reads `Runoff::feed_at`); the ground orders after nothing of ours.
+            (attach, update_runoff.before(crate::rain_ground::update_ground), follow_camera)
                 .chain()
                 .after(bevy::camera::CameraUpdateSystems)
                 .after(bevy::transform::TransformSystems::Propagate)
@@ -1237,7 +1249,7 @@ mod tests {
         assert!(runoff.is_clear(), "stays clear: no store stepped");
         let mut out = [Vec4::ZERO; SITE_SLOTS];
         assert_eq!(runoff.pack(to_bevy(EYE), Vec2::ZERO, &mut out), 0);
-        assert_eq!(runoff.feed_at(Vec2::new(510.0, 64.0)), 0.0);
+        assert_eq!(runoff.feed_at(Vec2::new(510.0, 64.0), 24.0, 0.0), 0.0);
         assert_eq!(RainRunoff::default().count(), 0);
     }
 
@@ -1259,13 +1271,53 @@ mod tests {
             assert!((0.0..=1.0).contains(&c.x) && c.z == LANES as f32 && c.w == (c.w as u32) as f32 && (c.w as u32) < (1 << 24));
             assert_eq!(d.x, KIND_METAL);
         }
-        let landing = runoff.sites()[0].edge.emit.truncate();
-        assert!(runoff.feed_at(landing) > 0.0 && runoff.feed_at(landing) <= 1.0);
-        assert_eq!(runoff.feed_at(Vec2::new(300.0, 0.0)), 0.0);
+        let (landing, land) = (runoff.sites()[0].edge.emit.truncate(), runoff.sites()[0].edge.land);
+        let fed = runoff.feed_at(landing, 24.0, land);
+        assert!(fed > 0.0 && fed <= 1.0, "{fed}");
+        assert_eq!(runoff.feed_at(Vec2::new(300.0, 0.0), 24.0, land), 0.0, "away from every rim");
+        // Only the lower receiver the drops reach: not the slab they leave, nor a floor far under.
+        assert_eq!(runoff.feed_at(landing, 24.0, land + 2.0 * FEED_LEVEL), 0.0, "another height");
+        assert_eq!(runoff.feed_at(landing, 24.0, AWNING_UNDER), 0.0, "the awning itself");
+        assert_eq!(runoff.feed_at(landing, 0.0, land), 0.0, "no square");
+        assert_eq!(runoff.feed_at(Vec2::NAN, 24.0, land), 0.0);
         assert_eq!(site_seed((3, -4), 1), site_seed((3, -4), 1));
         assert_ne!(site_seed((3, -4), 1), site_seed((3, -4), 2));
         assert!((advance_clock(CLOCK_WRAP - 0.5, 1.0) - 0.5).abs() < 1e-9);
         assert_eq!(advance_clock(12.0, f64::NAN), 12.0);
+    }
+
+    /// The drips wet the ground they land on (rain_ground.rs `update_ground`'s wiring, done here
+    /// with the awning's real sites): with every cell sheltered from the rain itself, the cells
+    /// under a drip line gain film and water through three minutes of rain while a cell away from
+    /// every rim stays dry.
+    #[test]
+    fn a_drip_line_wets_the_cells_it_lands_on_and_no_other() {
+        use crate::rain_cover::Exposure;
+        use crate::rain_ground::{budget, Arrival, Probe, RainGround, CELL};
+        use crate::rain_wet::RainWetness;
+        let cover = cover_of(&awning(), EYE);
+        let mut runoff = Runoff::default();
+        let mut ground = RainGround::default();
+        let eye = to_bevy(EYE);
+        let eye = Vec2::new(eye.x, eye.z);
+        let sheltered = Probe { exposure: Exposure::new(0.0, 1.0), share: 1.0 };
+        for _ in 0..(180.0 / DT) as usize {
+            runoff.step(Some(&cover), frame(1.0, DT));
+            ground.step_with(eye, (1.0, 0.0, DT), (RainWetness::DRY, Vec2::ZERO), budget(DT), |xz| {
+                // The ground's top is at 0 everywhere about the awning (game height).
+                let feed = runoff.feed_at(Vec2::new(xz.x, -xz.y), 0.5 * CELL, 0.0);
+                (sheltered, Arrival { feed, ..Arrival::NONE })
+            });
+        }
+        assert!(runoff.listener.dripping > 0);
+        // The middle of the cell a drip line lands in (Bevy x, z from game x, y).
+        let landing = runoff.sites()[0].edge.emit;
+        let cell = |v: f32| ((v / CELL).floor() + 0.5) * CELL;
+        let under = ground.held_at(Vec3::new(cell(landing.x), 0.0, cell(-landing.y)), Some(0.0)).0;
+        assert!(under.film > 0.3 && under.water > 0.05, "under the drips: {under:?}");
+        // Beside: the camera's own place, some 200 units from the nearest rim.
+        let beside = ground.held_at(Vec3::new(cell(EYE.x), 0.0, cell(-EYE.y)), Some(0.0)).0;
+        assert_eq!((beside.film, beside.water), (0.0, 0.0), "beside the drips: {beside:?}");
     }
 
     #[test]

@@ -19,6 +19,12 @@
 //! another worldspace or a travel), so the air and the ground agree about where and when it rained.
 //! It is not saved.
 //!
+//! - **Where**: the rain is the rain at the camera ([`local_rate`]: the turn's rain times
+//!   rain_haze.rs `LocalRain`, a storm front's share included, so ahead of an arriving front none
+//!   falls; at most 1), and the ground's moisture the ground under the camera ([`ground_here`]:
+//!   the ground's map where it holds the place, else the weather-wide stores), so humidity, mist
+//!   and the visibility's recovery follow the local picture, not the regional one [design: an
+//!   NVForever adaptation]. `LocalRain` is last frame's (this runs in Update, it in PostUpdate).
 //! - **Humidity** rises while it rains, by the rain falling now (rain_streaks.rs `rain_intensity`
 //!   through [`WetTurn`]: rain only, never snow, ash or dust), within about [`HUMID_RISE_SECS`] at
 //!   full rain, faster in a thunderstorm; it lingers and falls over minutes ([`HUMID_FALL_SECS`]),
@@ -50,8 +56,9 @@
 //! - Indoors: none (the fog path's flag is 0 indoors, and haze.rs takes the neutral state there).
 //!
 //! **Off**: Advanced weather off (or the ground's own aid `NVF_RAIN_WET=0`, whose turn is off too):
-//! the state is [`AirMoisture::NEUTRAL`] and is not stepped; the fog's numbers are exactly as the
-//! sky wrote them and the mist flag stays 1.
+//! the state is made [`AirMoisture::NEUTRAL`] once ([`switch_off`]) and then nothing is done a
+//! frame (no step, no write, no read of the ground); the fog's numbers are exactly as the sky
+//! wrote them and the mist flag stays 1.
 //!
 //! **Cost** [counted, not measured]: CPU, one system a frame: at most [`MAX_SUBSTEPS`] substeps of
 //! three exact steps (a handful of `exp`) and a compare; no allocation. GPU: with no mist one more
@@ -348,15 +355,53 @@ pub fn start(aid: Aid) -> AirMoisture {
     }
 }
 
+/// The rain at the camera, 0..1: the weather's `rain` (the turn's, rain only) times the local
+/// share there (`rain_haze::LocalRain`: the field's share times a storm front's, 0 ahead of an
+/// arriving front; 1 where not known), held to 1. A share that is no number counts as 1.
+pub fn local_rate(rain: f32, share: f32) -> f32 {
+    let share = if share.is_finite() { share.max(0.0) } else { 1.0 };
+    unit(unit(rain) * share)
+}
+
 /// The state after the ground's `turn` (rain_wet.rs [`Turn`]): neutral off, a start on another
-/// world, held indoors, stepped outdoors with `air` (its rain, storm and seconds the turn's own).
-pub fn apply(m: AirMoisture, turn: Turn, air: Weathering, aid: Aid) -> AirMoisture {
+/// world, held indoors, stepped outdoors with `air` (its storm and seconds the turn's own, its
+/// rain the turn's at the camera's local `share`, [`local_rate`]).
+pub fn apply(m: AirMoisture, turn: Turn, air: Weathering, aid: Aid, share: f32) -> AirMoisture {
     match turn {
         Turn::Off => AirMoisture::NEUTRAL,
         Turn::Reset => start(aid),
         Turn::Hold => m,
-        Turn::Step(rain, storm, dt) => m.step(Weathering { rain, storm, ..air }, dt),
+        Turn::Step(rain, storm, dt) => m.step(Weathering { rain: local_rate(rain, share), storm, ..air }, dt),
     }
+}
+
+/// With Advanced weather off (or the aid's off): the air made neutral once, `cleaned` noting it,
+/// and nothing more on later frames (no step, no write: the fog keeps the sky's numbers). Whether
+/// it wrote.
+pub fn switch_off(air: &mut AirMoisture, cleaned: &mut bool) -> bool {
+    if *cleaned {
+        return false;
+    }
+    *cleaned = true;
+    if *air != AirMoisture::NEUTRAL {
+        *air = AirMoisture::NEUTRAL;
+        return true;
+    }
+    false
+}
+
+/// The ground's moisture under the camera (0..1, the larger of film and standing water): the
+/// ground's map where it holds the place (rain_ground.rs `RainGround::held_at` at the cover's
+/// top there: the cells the rain or a front reached, ahead of an arriving front dry), blended
+/// towards the weather-wide `global` stores by the share the map stands for; `global` alone off
+/// the map or without it.
+pub fn ground_here(global: RainWetness, ground: Option<&crate::rain_ground::RainGround>, cover: Option<&crate::rain_cover::RainCover>, cam: Option<Vec3>) -> f32 {
+    let moist = |w: RainWetness| w.film.max(w.water);
+    let (Some(g), Some(c), Some(cam)) = (ground, cover, cam.filter(|c| c.is_finite())) else { return unit(moist(global)) };
+    let Some(top) = c.height(cam.x, -cam.z) else { return unit(moist(global)) };
+    let (held, share) = g.held_at(Vec3::new(cam.x, top, cam.z), Some(top));
+    let share = unit(share);
+    unit(moist(global) + (moist(held) - moist(global)) * share)
 }
 
 static AID: std::sync::LazyLock<Aid> = std::sync::LazyLock::new(|| parse_aid(std::env::var("NVF_AIR_MOISTURE").ok().as_deref()));
@@ -375,14 +420,26 @@ pub(crate) struct AirTrack {
     started: bool,
     /// The values last logged, in tenths.
     told: Option<(i32, i32, i32)>,
+    /// Made neutral since Advanced weather (or the aid) went off: nothing more to do.
+    cleaned: bool,
 }
+
+/// What the air reads of the ground and the rain here: the weather-wide stores, the ground's
+/// map, the cover (the map's top under the camera), the rain at the camera (`LocalRain`, as
+/// rain_haze.rs `follow_weather` published it last frame: this runs in Update, before it).
+type HereParts<'w> = (
+    Option<Res<'w, RainWetness>>,
+    Option<Res<'w, crate::rain_ground::RainGround>>,
+    Option<Res<'w, crate::rain_cover::RainCover>>,
+    Option<Res<'w, crate::rain_haze::LocalRain>>,
+);
 
 /// Each frame after the ground's stores: the air on the ground's turn (module notes).
 pub(crate) fn step_air(
     turn: Option<Res<WetTurn>>,
-    ground: Option<Res<RainWetness>>,
-    sky: Option<Res<SkyState>>,
-    wind: Option<Res<crate::wind_field::WindState>>,
+    (stores, map, cover, local): HereParts<'_>,
+    (sky, wind): (Option<Res<SkyState>>, Option<Res<crate::wind_field::WindState>>),
+    camera: Query<&GlobalTransform, With<crate::fly::FlyCam>>,
     mut air: ResMut<AirMoisture>,
     mut track: Local<AirTrack>,
 ) {
@@ -396,19 +453,37 @@ pub(crate) fn step_air(
             }
         }
     }
-    let turn = if crate::wind_field::advanced() && aid != Aid::Off { turn.map_or(Turn::Hold, |t| t.0) } else { Turn::Off };
+    // Off: made neutral once, then nothing each frame (no step, no write, no log).
+    if !crate::wind_field::advanced() || aid == Aid::Off {
+        let AirTrack { told, cleaned, .. } = &mut *track;
+        *told = None;
+        // Written through `ResMut` only when it changes, so the fog sees no change after.
+        let mut now = *air;
+        if switch_off(&mut now, cleaned) {
+            *air = now;
+        }
+        return;
+    }
+    track.cleaned = false;
+    let turn = turn.map_or(Turn::Hold, |t| t.0);
+    // The ground and the rain where the camera is, not the weather-wide ones: ahead of an
+    // arriving front no rain and dry ground, behind it the front's own.
+    let cam = camera.single().ok().map(GlobalTransform::translation);
+    let global = stores.as_deref().copied().unwrap_or(RainWetness::DRY);
     let weathering = Weathering {
         rain: 0.0,
         storm: 0.0,
         wind: wind.as_deref().map_or(0.0, crate::wind_field::WindState::strength),
         sun_elevation: sky.as_deref().map_or(0.0, SkyState::sun_elevation),
-        ground: ground.as_deref().map_or(0.0, |g| g.film.max(g.water)),
+        ground: ground_here(global, map.as_deref(), cover.as_deref(), cam),
     };
-    let next = apply(*air, turn, weathering, aid);
+    let share = crate::rain_impacts::local_share(local.as_deref());
+    let next = apply(*air, turn, weathering, aid, share);
     if *air != next {
         *air = next;
     }
     if turn == Turn::Off {
+        // The ground's own aid off (`NVF_RAIN_WET=0`): neutral, as with Advanced weather off.
         track.told = None;
         return;
     }
@@ -447,7 +522,7 @@ mod tests {
         assert_eq!(mist_code(0.0), 0.0);
         // Off: neutral whatever the state and the weather; no step.
         let wet = AirMoisture { humidity: 0.9, mist: 0.7, washed: 0.8, visibility: 0.85 };
-        assert_eq!(apply(wet, Turn::Off, weather(1.0, 0.0, NIGHT, 1.0), Aid::None), AirMoisture::NEUTRAL);
+        assert_eq!(apply(wet, Turn::Off, weather(1.0, 0.0, NIGHT, 1.0), Aid::None, 1.0), AirMoisture::NEUTRAL);
         // The fog's numbers exactly as the sky wrote them, nothing remembered.
         for range in [(0.0, 200_000.0), (510.0, 55_000.0), (1_800.0, 30_000.0), (0.0, 0.0)] {
             assert_eq!(follow_range(range, None, AirMoisture::NEUTRAL.visibility), (range, None));
@@ -629,11 +704,11 @@ mod tests {
     fn a_travel_resets_and_indoors_holds() {
         let wet = AirMoisture { humidity: 0.8, mist: 0.6, washed: 0.7, visibility: visibility(0.8, 0.7, 0.0) };
         let air = weather(0.0, 0.0, NIGHT, 1.0);
-        assert_eq!(apply(wet, Turn::Reset, air, Aid::None), AirMoisture::NEUTRAL);
-        assert_eq!(apply(wet, Turn::Hold, air, Aid::None), wet);
-        assert_eq!(apply(wet, Turn::Reset, air, Aid::Mist).mist, 1.0);
+        assert_eq!(apply(wet, Turn::Reset, air, Aid::None, 1.0), AirMoisture::NEUTRAL);
+        assert_eq!(apply(wet, Turn::Hold, air, Aid::None, 1.0), wet);
+        assert_eq!(apply(wet, Turn::Reset, air, Aid::Mist, 1.0).mist, 1.0);
         // The turn's own rain and seconds are taken, not the defaults handed in.
-        let stepped = apply(AirMoisture::NEUTRAL, Turn::Step(1.0, 0.0, 60.0), air, Aid::None);
+        let stepped = apply(AirMoisture::NEUTRAL, Turn::Step(1.0, 0.0, 60.0), air, Aid::None, 1.0);
         assert!(stepped.humidity > 0.5, "{stepped:?}");
         assert_eq!(parse_aid(Some(" OFF ")), Aid::Off);
         assert_eq!(parse_aid(Some("0")), Aid::Off);
@@ -658,6 +733,73 @@ mod tests {
         // Neutral again: the weather's own, exactly, and nothing remembered.
         let (back, memo4) = follow_range(third, memo3, 1.0);
         assert_eq!((back, memo4), ((0.0, 50_000.0), None));
+    }
+
+    /// Advanced weather off: the air made neutral once, then left alone every frame after (no
+    /// write, nothing stepped); on again, the next off cleans once more.
+    #[test]
+    fn off_cleans_up_once_and_then_does_nothing() {
+        let mut air = AirMoisture { humidity: 0.9, mist: 0.7, washed: 0.8, visibility: 0.85 };
+        let mut cleaned = false;
+        assert!(switch_off(&mut air, &mut cleaned), "the one cleanup");
+        assert_eq!(air, AirMoisture::NEUTRAL);
+        assert!(cleaned);
+        for _ in 0..100 {
+            assert!(!switch_off(&mut air, &mut cleaned), "no write after");
+        }
+        // Already neutral when switched off: noted, nothing written.
+        let mut still = AirMoisture::NEUTRAL;
+        let mut done = false;
+        assert!(!switch_off(&mut still, &mut done) && done);
+        // The system takes this path first, before any turn, read or step.
+        let source = include_str!("air_moisture.rs").replace("\r\n", "\n");
+        let body = &source[source.find("pub(crate) fn step_air(").expect("the system")..];
+        let off = body.find("if !crate::wind_field::advanced() || aid == Aid::Off {").expect("the off path");
+        let first_read = body.find("turn.map_or(").expect("the turn read");
+        assert!(off < first_read && off < body.find("camera.single()").expect("the camera read"));
+    }
+
+    /// The rain at the camera: the turn's rain times the local share (a front's 0 ahead of it),
+    /// held to 1; an unknown share is 1. Ahead of an arriving front the humidity does not rise.
+    #[test]
+    fn the_air_takes_the_rain_at_the_camera() {
+        assert_eq!(local_rate(0.8, 1.0), 0.8);
+        assert_eq!(local_rate(0.8, 0.0), 0.0, "ahead of the front");
+        assert_eq!(local_rate(0.5, 64.0), 1.0, "held to the full rain");
+        assert_eq!(local_rate(0.5, f32::NAN), 0.5);
+        assert_eq!(local_rate(f32::NAN, 2.0), 0.0);
+        let air = weather(0.0, 0.0, NOON, 0.0);
+        let ahead = apply(AirMoisture::NEUTRAL, Turn::Step(1.0, 0.0, 120.0), air, Aid::None, 0.0);
+        assert_eq!(ahead.humidity, 0.0, "{ahead:?}");
+        let behind = apply(AirMoisture::NEUTRAL, Turn::Step(0.5, 0.0, 120.0), air, Aid::None, 2.0);
+        let full = apply(AirMoisture::NEUTRAL, Turn::Step(1.0, 0.0, 120.0), air, Aid::None, 1.0);
+        assert!((behind.humidity - full.humidity).abs() < 1e-6, "behind it the front's full rain");
+        // In the rain at the camera the air is never drawn clearer; ahead of the front it may be.
+        let washed = AirMoisture { humidity: 0.0, mist: 0.0, washed: 1.0, visibility: 1.0 };
+        assert!(apply(washed, Turn::Step(1.0, 0.0, 1.0), air, Aid::None, 1.0).visibility <= 1.0);
+        assert!(apply(washed, Turn::Step(1.0, 0.0, 1.0), air, Aid::None, 0.0).visibility > 1.0);
+    }
+
+    /// The ground under the camera: the weather-wide stores without the map or the cover, the
+    /// map's own where it holds the place (a cell ahead of a front dry while the region is wet).
+    #[test]
+    fn the_mist_reads_the_ground_under_the_camera() {
+        use crate::rain_cover::{Exposure, RainCover, RAYS_PER_FRAME, SQUARES};
+        use crate::rain_ground::{Arrival, Probe, RainGround, CELLS};
+        let wet = RainWetness { film: 0.9, water: 0.5 };
+        assert_eq!(ground_here(wet, None, None, Some(Vec3::ZERO)), 0.9);
+        let mut cover = RainCover::default();
+        for _ in 0..SQUARES * 2 {
+            cover.grid.sample(Vec2::new(10.0, 10.0), RAYS_PER_FRAME, |_| Some(0.0));
+        }
+        let mut map = RainGround::default();
+        // Every cell new and unreached by the front: dry, while the weather-wide stores are wet.
+        let open = Probe { exposure: Exposure::new(1.0, 1.0), share: 1.0 };
+        map.step_with(Vec2::ZERO, (0.0, 0.0, 0.0), (wet, Vec2::ZERO), CELLS, |_| (open, Arrival { reached: 0.0, ..Arrival::NONE }));
+        let cam = Vec3::new(24.0, 120.0, 24.0);
+        assert_eq!(ground_here(wet, Some(&map), Some(&cover), Some(cam)), 0.0, "ahead of the front: dry");
+        assert_eq!(ground_here(wet, Some(&map), None, Some(cam)), 0.9, "no cover: the stores");
+        assert_eq!(ground_here(wet, Some(&map), Some(&cover), None), 0.9, "no camera: the stores");
     }
 
     #[test]

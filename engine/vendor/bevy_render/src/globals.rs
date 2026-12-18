@@ -53,9 +53,14 @@ fn extract_nvf_gear(mut commands: Commands, gear: Extract<Option<Res<NvfGear>>>)
     }
 }
 
-fn extract_nvf_actor_wet(mut commands: Commands, actors: Extract<Option<Res<NvfActorWet>>>) {
-    if let Some(actors) = actors.as_deref() {
-        commands.insert_resource(*actors);
+/// NVForever: the actors' table copied only in a frame it changed (nvforever actor_wet.rs writes
+/// it with `set_if_neq`, so with Advanced weather off it stays at zero and unchanged): no copy and
+/// no command while it holds. The render world keeps its own copy between frames.
+fn extract_nvf_actor_wet(mut target: ResMut<NvfActorWet>, actors: Extract<Option<Res<NvfActorWet>>>) {
+    if let Some(actors) = actors.as_ref() {
+        if actors.is_changed() {
+            *target = **actors;
+        }
     }
 }
 
@@ -158,8 +163,13 @@ fn prepare_globals_buffer(
     buffer.nvf_weather = wind.weather;
     buffer.nvf_gear = gear.wet;
     buffer.nvf_gear_clock = gear.clock;
-    buffer.nvf_actor_info = actors.info;
-    buffer.nvf_actor = actors.slots;
+    // NVForever: the actors' 272 bytes are copied into the kept uniform only when the table
+    // changed. They still ride the one globals write below, which upstream makes every frame for
+    // the time anyway: no extra write, binding or buffer, only those bytes in it.
+    if actors.is_changed() {
+        buffer.nvf_actor_info = actors.info;
+        buffer.nvf_actor = actors.slots;
+    }
 
     globals_buffer
         .buffer

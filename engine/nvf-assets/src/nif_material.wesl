@@ -165,6 +165,19 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
     return select(vec3(1.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), hit);
 }
 
+// [design: an NVForever adaptation] Who wets a pixel in the rain (nvforever rain_wet.wesl
+// `wet_owned`, the composite that reads the colour target's alpha after the opaque pass): a
+// tracked actor's lit solid shape wets itself (NVF_ACTOR_WET, nvforever actor_wet.wesl) and,
+// while Advanced weather is on, writes NVF_WET_ACTOR_MARK (251/255; rain_wet.wesl `ACTOR_MARK`)
+// as its alpha, dry slot or wet, so the composite leaves it alone. With alpha to coverage
+// (SOFT_EDGES) only a fragment covering its pixel from NVF_WET_SOLID owns it (veg_wet.wesl
+// `VEG_WET_SOLID`); a partial edge keeps its coverage and is the composite's. Every other
+// alpha-to-coverage shape's coverage from NVF_WET_SOLID is written as 1 while Advanced weather is
+// on, so no resolved mix of its edge with the ground falls in the composite's band
+// (rain_wet.rs tests `a_coverage_edge_never_reads_as_a_mark`).
+const NVF_WET_ACTOR_MARK: f32 = 0.98431373;
+const NVF_WET_SOLID: f32 = 0.96;
+
 // [design] Whether the drawing view has a cube of its own. ENVIRONMENT_MAP alone does not say
 // so: bevy_pbr also sets it for a view that sees a light-probe volume, and then leaves
 // `view_cubemap_index` at -1 (vendor/bevy_pbr/src/light_probe/mod.rs, the view's light probe
@@ -1591,18 +1604,28 @@ fn nif_fragment(
     // NVF_ACTOR_WET (nvforever actor_wet.rs, actor_wet.wesl): an actor's shapes wet by the rain,
     // each by its own actor's amounts (the slot in its mesh tag, the amounts in the frame's
     // globals) and its kind of surface, in the colour, roughness and normal the lighting takes.
-    // The first test reads only the globals: with every actor dry (or Advanced weather off) not
-    // even the mesh tag is read. Untagged, unlit, blended and dry shapes are left as they are. No
-    // derivatives (the beads are static, laid on the texture coordinates).
+    // The first test reads only the globals: with Advanced weather off not even the mesh tag is
+    // read. A tracked actor's lit, solid shape OWNS its pixel (`actor_owns`: the composite's mark
+    // below, NVF_WET_ACTOR_MARK), dry or wet; with alpha to coverage only where the fragment
+    // covers the pixel from NVF_WET_SOLID (a partial edge is the composite's and is not wet
+    // here). Untagged, unlit, blended shapes own nothing and are left as they are; with every
+    // actor dry the response is skipped. No derivatives (the beads are static, laid on the
+    // texture coordinates).
+    @if(NVF_ACTOR_WET && !PREPASS_PIPELINE) var actor_tag = 0u;
+    @if(NVF_ACTOR_WET && !PREPASS_PIPELINE) var actor_owns = false;
+    @if(NVF_ACTOR_WET && !PREPASS_PIPELINE) if globals.nvf_weather.x > 0.5 {
+        actor_tag = get_tag(in.instance_index);
+        let actor_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+        let actor_lit_shape = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u;
+        let actor_solid = actor_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND && actor_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD && actor_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED && actor_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MULTIPLY;
+        actor_owns = nvf_actor_kind(actor_tag) != 0u && actor_lit_shape && actor_solid;
+        @if(SOFT_EDGES) actor_owns = actor_owns && edge >= NVF_WET_SOLID;
+    }
     @if(NVF_ACTOR_WET && !PREPASS_PIPELINE) if globals.nvf_actor_info.x > 0.0 {
-        let actor_tag = get_tag(in.instance_index);
         let actor_kind = nvf_actor_kind(actor_tag);
-        if actor_kind != 0u {
+        if actor_owns {
             let actor_amounts = nvf_actor_amounts(actor_tag, globals.nvf_actor[nvf_actor_pair(actor_tag)]);
-            let actor_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
-            let actor_lit_shape = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u;
-            let actor_solid = actor_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND && actor_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD && actor_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED && actor_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MULTIPLY;
-            if actor_lit_shape && actor_solid && max(actor_amounts.x, actor_amounts.y) > 0.0 {
+            if max(actor_amounts.x, actor_amounts.y) > 0.0 {
                 var actor_uv = vec3<f32>(0.0);
                 @if(VERTEX_UVS_A) actor_uv = vec3<f32>(in.uv, 1.0);
                 var actor_tangent = vec4<f32>(0.0);
@@ -1891,6 +1914,13 @@ fn nif_fragment(
     // (imagespace.wesl SCREEN_MARK).
     @if(PIPBOY_SCREEN) out.color.a = 0.25;
     @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && SOFT_EDGES) out.color.a = edge;
+    // Who wets the pixel in the rain (NVF_WET_ACTOR_MARK above): with Advanced weather on, a
+    // coverage from NVF_WET_SOLID is whole, and an actor's own pixel takes the actor's mark (not
+    // the skin split's mark, which its own pass replaces).
+    @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && SOFT_EDGES) if globals.nvf_weather.x > 0.5 && edge >= NVF_WET_SOLID {
+        out.color.a = 1.0;
+    }
+    @if(NVF_ACTOR_WET && !PREPASS_PIPELINE && !BLEND_MULTIPLY) if actor_owns && out.color.a > -0.5 { out.color.a = NVF_WET_ACTOR_MARK; }
     // NVF_PBR_VIEW: the input taken above in place of the colour; alpha, discards, coverage
     // and depth as drawn. A premultiplied (additive) draw adds it by its alpha, a multiplied
     // one by white: effects fade out of the view.

@@ -1623,7 +1623,9 @@ main pass reads them (nvf_assets nif_material.wesl under `NVF_GEAR_WET`), so a w
 changes no material.
 
 [design] The same files carry the actors' wetness: the resource `NvfActorWet` (nvforever
-actor_wet.rs writes it, `extract_nvf_actor_wet` copies it), the constant `NVF_ACTOR_PAIRS` and the
+actor_wet.rs writes it, `extract_nvf_actor_wet` copies it only in a frame it changed, and
+`prepare_globals_buffer` copies it into the kept uniform only then; its 272 bytes ride the globals
+write upstream already makes every frame for the time), the constant `NVF_ACTOR_PAIRS` and the
 fields `nvf_actor_info` and `nvf_actor` (an array of 16 vectors, two actor slots each) after the
 gear's, before upstream's WebGL2 padding. The main pass of NIF shapes reads them under
 `NVF_ACTOR_WET` (nvf_assets nif_material.wesl) by the slot in a shape's mesh tag, so an actor

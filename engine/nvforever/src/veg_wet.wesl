@@ -95,16 +95,30 @@ fn veg_wet_look(w: f32, darken: f32, sheen: f32, far: f32) -> vec2<f32> {
     return vec2<f32>(1.0 - darken * wet, sheen * wet * fade);
 }
 
-// The alpha a vegetation fragment writes into the colour target in the main pass (not with alpha
-// to coverage, where the alpha is the coverage): VEG_WET_MARK while the map is on, so the
-// full-screen wet composite (rain_wet.wesl `wet_plant`, `PLANT_MARK`) leaves the pixel to this
-// module's own look and nothing is wet twice; 1, every other opaque surface's alpha, while it is
-// off (then the composite wets the plant as it did before this module) [design: an NVForever
-// adaptation; 253/255, exact in 8-bit targets and nearly 1 in a saved picture].
+// One owner a pixel [design: an NVForever adaptation]. A vegetation fragment that takes this
+// module's look OWNS its pixel and writes VEG_WET_MARK as its alpha in the main pass; the
+// full-screen wet composite (rain_wet.wesl `wet_owned`, `PLANT_MARK`) then leaves the pixel alone,
+// so nothing is wet twice. A fragment that does not own its pixel writes the alpha it wrote before
+// this module (1, or its coverage) and takes no look here: the composite wets it, so nothing is
+// left dry. A fragment owns its pixel only while Advanced weather is on (the frame's globals,
+// `globals.nvf_weather.x`, the flag the wind's shared field reads: off, the caller reads no texel
+// and rebuilds no transform) and the map's head says on (`veg_wet_on`); with alpha to coverage
+// (SOFT_EDGES, GRASS_COVERAGE) only where it covers its pixel whole, a coverage from
+// VEG_WET_SOLID: a partial edge's alpha is its coverage, which no mark survives, so the composite
+// owns those pixels. The mark is 253/255: exact in 8-bit targets, 0.9921875 in half-float ones,
+// nearly 1 in a saved picture.
 const VEG_WET_MARK: f32 = 0.99215686;
+// The coverage from which an alpha-to-coverage fragment owns its pixel (writes the mark, whose
+// own coverage is then whole: rain_wet.rs `twin::coverage`) [design: below it the resolved alpha
+// of any mix with the ground lies outside the composite's band, rain_wet.wesl `MARK_LOWEST`].
+const VEG_WET_SOLID: f32 = 0.96;
+// The colour alpha grass's vertex stage hands its fragment where the plant does not own its
+// pixel (grass.wesl; a wetness is 0..1).
+const VEG_WET_UNOWNED: f32 = -1.0;
 
-fn veg_wet_mark(map: texture_2d<f32>) -> f32 {
-    return select(1.0, VEG_WET_MARK, textureLoad(map, vec2<i32>(0, VEG_SIDE), 0).x > 0.5);
+// Whether the map's head says on: one texel. Ask only with Advanced weather on.
+fn veg_wet_on(map: texture_2d<f32>) -> bool {
+    return textureLoad(map, vec2<i32>(0, VEG_SIDE), 0).x > 0.5;
 }
 
 // A perceptual roughness `r` taken towards the wet sheen's by `share` (never made rougher).

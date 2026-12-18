@@ -23,8 +23,9 @@
 //   the trace or the far field ends), less sky where the cover grid finds shelter; and on strong
 //   film and puddles the glints of the lamp table's nearest lights (`wet_lamps`).
 // Left alone: the sky (no depth), the first-person arms and weapon (their squeezed depth),
-// vegetation that wets itself (trees, leaf cards, billboards and grass mark their pixels in the
-// colour target's alpha while the vegetation map is on: `wet_plant`), silhouettes, emissive or
+// pixels owned by what wets itself (trees, leaf cards, billboards and grass while the vegetation
+// map is on, tracked actors' shapes while Advanced weather is on: each writes its mark into the
+// colour target's alpha, `wet_owned`), silhouettes, emissive or
 // very bright pixels, what lies under the water (the water is drawn after and replaces it) and
 // what the fog hides. Entry `rain_wet`. An engineering choice of NVForever's own, not the
 // original game's [design].
@@ -50,8 +51,8 @@
 //   more read (the top), its four coarse paths level-aware (one second-surface read more a step:
 //   up to 36 each, 145 for the four), and on a measured lower floor the receiver 3 + one level-aware
 //   fine path along the slant (up to 82) instead of the two straight ones. Worst 230 there;
-// - the vegetation mark: the copy's read moved before the exposure (no read more); a plant's
-//   pixel stops there, after 5 depth reads and the copy's;
+// - the owners' marks: the copy's read moved before the exposure (no read more); an owned pixel
+//   stops there, after 1 depth read and the copy's;
 // - ground map: 1 filtered read; surface buffer: 1 or 2; scene colour: 1;
 // - multisampled: up to 8 more depth reads for the samples' share;
 // - a puddle worth tracing: up to 16 march steps, each that turns behind with 5 more (4
@@ -62,8 +63,10 @@
 //   1 of the copy for the far field (none where the way turns behind the camera or lies past
 //   FAR_OUTSIDE of the picture), 1 cube read where the cube is valid;
 // - the lamps, only while the table holds lights, on puddle pixels from LAMP_POOL_FROM and film
-//   from LAMP_FILM_FROM: 1 + one a light looked at (at most NVF_RAIN_LIGHT_MAX, 16) + 2 for each
-//   of at most LAMP_EVAL in range: at most 25 texel reads of the table.
+//   from LAMP_FILM_FROM: ONE traversal of the table for both (`wet_lamp_pair`): 1 + one a light
+//   looked at (at most NVF_RAIN_LIGHT_MAX, 16) + 2 for each of at most LAMP_EVAL in range on
+//   either side: at most 25 texel reads of the table a pixel (before phase 4's fix, two scans,
+//   50); the film's response is skipped where a whole pool replaces it.
 // - the player's footsteps' rings (puddle_step.rs): on puddle pixels only, with a live step, up to
 //   8 steps of two crests each (a length, two exponentials a step); no texture read.
 
@@ -91,8 +94,9 @@ struct Wet {
     // xy: the main pass's origin in the target (pixels); zw: its size (the render size under an
     // upscaler).
     viewport: vec4<f32>,
-    // x: the surface film 0..1; y: the standing water 0..1; z: the rain falling now 0..1; w: the
-    // storm 0..1.
+    // x: the surface film 0..1; y: the standing water 0..1; z: the rain falling now at the camera
+    // 0..1 (the regional rain times the local, front-aware share there, rain_wet.rs `local_rate`:
+    // none ahead of a storm front); w: the storm 0..1.
     wet: vec4<f32>,
     // xy: the rain's slant (world x, z units across per unit of fall); z: seconds within
     // rain_wet.rs CLOCK_WRAP; w: 1 to draw.
@@ -284,15 +288,26 @@ const CLASS_DITHER: f32 = 32.0;
 // A place this far (units) under the cover's known top asks the level-aware paths (rain_cover/deep.rs
 // `GAP`: a second level's least clear height) [design].
 const LEVEL_UNDER: f32 = 72.0;
-// Vegetation's mark (nvforever veg_wet.wesl `VEG_WET_MARK`, rain_wet.rs `plant_share`): the alpha
-// tree.wesl and grass.wesl write into the colour target in the main pass while the vegetation map is
-// on (every other opaque surface writes 1). The copy's alpha gives the pixel's share of plant:
-// (1 - a) / (1 - PLANT_MARK), whole from PLANT_WHOLE (16-bit float storage rounds the mark to
-// 0.9921875; a multisampled pixel's resolve averages its samples, so an edge between a plant
-// and the ground reads as its share) [design: an NVForever adaptation; 253/255 so 8-bit targets
-// hold it exactly and a saved picture's alpha stays all but opaque; an alpha-to-coverage pipeline,
-// whose alpha is its coverage, writes no mark, and the composite treats its plants as before].
+// The owners' marks [design: an NVForever adaptation; rain_wet.rs `twin::owned_share`]: what wets
+// itself writes a code into the colour target's alpha in the main pass, and the composite leaves
+// that share of the pixel alone, so nothing is wet twice and nothing left dry: PLANT_MARK (253/255,
+// nvforever veg_wet.wesl `VEG_WET_MARK`: trees, leaf cards, billboards, grass) and ACTOR_MARK
+// (251/255, nvf_assets nif_material.wesl `NVF_WET_ACTOR_MARK`: a tracked actor's shapes). Every
+// other opaque surface writes 1. Exact in 8-bit targets; a half-float target rounds them to
+// 0.9921875 and 0.984375. Decoded as a band, not "any low alpha": an alpha below MARK_LOWEST
+// (250.5/255: an alpha-to-coverage edge, the Pip-Boy screen's 0.25, the skin split's -1) is no
+// mark at all, share 0. Within the band the share is (1 - a) / (1 - PLANT_MARK), whole from
+// PLANT_WHOLE of it: a multisampled pixel's resolve averages its samples, so an edge between a
+// plant and the ground reads as its share and falls back smoothly, never flips; an actor's edge
+// with the ground reads as up to twice its share (left dry, never wet twice), and a plant with an
+// actor, or an actor alone, as whole. An alpha-to-coverage fragment owns its pixel only from
+// MARK_SOLID of coverage (veg_wet.wesl `VEG_WET_SOLID`, nif_material.wesl `NVF_WET_SOLID`), and
+// every other coverage from there is written as 1, so no resolved mix of a coverage edge with the
+// ground lands in the band.
 const PLANT_MARK: f32 = 0.99215686;
+const ACTOR_MARK: f32 = 0.98431373;
+const MARK_LOWEST: f32 = 0.98235294;
+const MARK_SOLID: f32 = 0.96;
 const PLANT_WHOLE: f32 = 0.95;
 // Weather-aware reflections (phase 4) [design; after Weick and Zhou, "Simulating Tropical Weather
 // in Far Cry 6", GDC 2022, slides 69, 110 and 112 / guide sections 26, 47, 48 and 49; no code or
@@ -388,9 +403,13 @@ fn wet_fog_share(d: f32) -> f32 {
     return select(0.0, pow(t, power), t > 0.0) * clamp(wet.fog.w, 0.0, 1.0);
 }
 
-// The share of a pixel that is vegetation wetting itself, 0..1, from the copy's alpha `a`
-// (PLANT_MARK; rain_wet.rs `plant_share`): 0 for every other opaque surface (alpha 1).
-fn wet_plant(a: f32) -> f32 {
+// The share of a pixel owned by what wets itself, 0..1, from the copy's alpha `a` (the marks
+// above; rain_wet.rs `twin::owned_share`): 0 for every other opaque surface (alpha 1) and for any
+// alpha below the band.
+fn wet_owned(a: f32) -> f32 {
+    if !(a >= MARK_LOWEST) {
+        return 0.0;
+    }
     return clamp((1.0 - a) / ((1.0 - PLANT_MARK) * PLANT_WHOLE), 0.0, 1.0);
 }
 
@@ -828,16 +847,33 @@ fn wet_glint_brdf(nh: f32, nl: f32, nv: f32, a: f32) -> f32 {
 // a specular reflection (times pi); a channel at most LAMP_GLINT_MOST. Not weighed by the sky or
 // by shelter: local light is its own (guide section 26). rain_wet.rs `reflect_twin::lamps`.
 fn wet_lamps(world: vec3<f32>, n: vec3<f32>, to_eye: vec3<f32>, rough: f32) -> vec3<f32> {
-    if wet.weather.y < 0.5 {
-        return vec3<f32>(0.0);
+    return wet_lamp_pair(world, n, rough, true, n, rough, false, to_eye).film;
+}
+
+// The glints of one traversal of the table for two surfaces at the same place: the film's (normal
+// `n_film`, roughness `rough_film`) and the puddle's water's (`n_pool`, `rough_pool`), each only
+// where asked (`want_film`, `want_pool`; neither: no read at all). A light counts towards
+// LAMP_EVAL once, when in range on either side; each sum capped as `wet_lamps`'s. So a pixel
+// reads the table once, at most 25 texels (rain_wet.rs `reflect_twin::lamp_pair`).
+struct WetGlints {
+    film: vec3<f32>,
+    pool: vec3<f32>,
+}
+
+fn wet_lamp_pair(world: vec3<f32>, n_film: vec3<f32>, rough_film: f32, want_film: bool, n_pool: vec3<f32>, rough_pool: f32, want_pool: bool, to_eye: vec3<f32>) -> WetGlints {
+    var g = WetGlints(vec3<f32>(0.0), vec3<f32>(0.0));
+    if wet.weather.y < 0.5 || !(want_film || want_pool) {
+        return g;
     }
     let head = textureLoad(light_table, vec2<i32>(0, 0), 0);
     let count = clamp(i32(head.x), 0, NVF_RAIN_LIGHT_MAX);
     let physical = head.y > 0.5;
-    let r = max(rough, LAMP_ROUGH_LEAST);
-    let a = r * r;
-    let nv = max(dot(n, to_eye), 1.0e-3);
-    var sum = vec3<f32>(0.0);
+    let r_film = max(rough_film, LAMP_ROUGH_LEAST);
+    let a_film = r_film * r_film;
+    let r_pool = max(rough_pool, LAMP_ROUGH_LEAST);
+    let a_pool = r_pool * r_pool;
+    let nv_film = max(dot(n_film, to_eye), 1.0e-3);
+    let nv_pool = max(dot(n_pool, to_eye), 1.0e-3);
     var used = 0;
     for (var i = 0; i < count; i += 1) {
         if used >= LAMP_EVAL {
@@ -851,19 +887,27 @@ fn wet_lamps(world: vec3<f32>, n: vec3<f32>, to_eye: vec3<f32>, rough: f32) -> v
             continue;
         }
         let to_light = offset / sqrt(max(d2, 1.0e-4));
-        let nl = dot(n, to_light);
-        if nl <= 0.0 {
+        let nl_film = select(0.0, dot(n_film, to_light), want_film);
+        let nl_pool = select(0.0, dot(n_pool, to_light), want_pool);
+        if nl_film <= 0.0 && nl_pool <= 0.0 {
             continue;
         }
         used += 1;
         let lamp = textureLoad(light_table, vec2<i32>(2 + 3 * i, 0), 0);
         let cone = textureLoad(light_table, vec2<i32>(3 + 3 * i, 0), 0);
         let s = clamp((dot(cone.xyz, -to_light) - cone.w) / max(lamp.w - cone.w, 1.0e-4), 0.0, 1.0);
+        let light = max(lamp.rgb, vec3<f32>(0.0)) * (nvf_rain_light_falloff(d2, r2, physical) * s * s * WET_PI);
         let h = normalize(to_light + to_eye);
-        let brdf = wet_glint_brdf(max(dot(n, h), 0.0), nl, nv, a);
-        sum += max(lamp.rgb, vec3<f32>(0.0)) * (nvf_rain_light_falloff(d2, r2, physical) * s * s * brdf * nl * WET_PI);
+        if nl_film > 0.0 {
+            g.film += light * (wet_glint_brdf(max(dot(n_film, h), 0.0), nl_film, nv_film, a_film) * nl_film);
+        }
+        if nl_pool > 0.0 {
+            g.pool += light * (wet_glint_brdf(max(dot(n_pool, h), 0.0), nl_pool, nv_pool, a_pool) * nl_pool);
+        }
     }
-    return min(sum, vec3<f32>(LAMP_GLINT_MOST));
+    g.film = min(g.film, vec3<f32>(LAMP_GLINT_MOST));
+    g.pool = min(g.pool, vec3<f32>(LAMP_GLINT_MOST));
+    return g;
 }
 
 // What a puddle's water reflects (linear, the picture's units): what the trace finds, by its
@@ -956,11 +1000,12 @@ fn rain_wet(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if fog >= FOG_MOST {
         discard;
     }
-    // Vegetation that wets itself (its mark in the copy's alpha): left alone, before any cover
-    // path is walked; an edge pixel shared with the ground takes the ground's share only.
+    // What wets itself (vegetation, tracked actors: their marks in the copy's alpha): left alone,
+    // before any cover path is walked; an edge pixel shared with the ground takes the ground's
+    // share only.
     let shown = textureLoad(scene, pixel, 0);
-    let plant = wet_plant(shown.a);
-    if plant >= 1.0 && !viewing {
+    let owned = wet_owned(shown.a);
+    if owned >= 1.0 && !viewing {
         discard;
     }
     // The surface's normal from the neighbours nearer in depth on each axis; none across a
@@ -1024,9 +1069,9 @@ fn rain_wet(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let surf_w = max((wet_to_space(colour) - fog_w * fog) / (1.0 - fog), vec3<f32>(0.0));
     let surf = wet_from_space(surf_w);
     let rel = wet_luma(surf) / max(wet_luma(wet.fog_colour.rgb), 1.0e-4);
-    // Bright or glowing pixels left alone; the effect fades out into the fog; a plant's share of
+    // Bright or glowing pixels left alone; the effect fades out into the fog; an owner's share of
     // the pixel is its own.
-    let keep = (1.0 - smoothstep(BRIGHT_FROM, BRIGHT_TO, rel)) * (1.0 - smoothstep(FOG_FADE, FOG_MOST, fog)) * (1.0 - plant);
+    let keep = (1.0 - smoothstep(BRIGHT_FROM, BRIGHT_TO, rel)) * (1.0 - smoothstep(FOG_FADE, FOG_MOST, fog)) * (1.0 - owned);
     if keep <= 0.0 && !viewing {
         discard;
     }
@@ -1069,25 +1114,29 @@ fn rain_wet(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
     let film_share = mix(SEALED_SHEEN, 1.0, kind.porosity) * mix(1.0, METAL_SHEEN, kind.metal);
     let sheen = min(wet_fresnel(cos_v, rough) * film_share, SHEEN_MOST) * w_film * keep;
+    // A whole pool replaces the film's result (the final mix below): its reflection is not
+    // evaluated there.
+    let film_seen = sheen > 1.0e-4 && pool < 1.0;
+    // The water's normal where a puddle stands, and the lamps of both in one traversal of the
+    // table (`wet_lamp_pair`): the film's where it is strong, the puddle's from LAMP_POOL_FROM.
+    var np = n;
+    if pool > 0.0 {
+        np = wet_water_normal(world, dist, cos_v, wet_rain_here(world, exposure, mapped));
+    }
+    let glints = wet_lamp_pair(world, n, rough, film_seen && w_film * keep >= LAMP_FILM_FROM, np, NVF_PUDDLE_ROUGH, pool >= LAMP_POOL_FROM, to_eye);
     var film_env = vec3<f32>(0.0);
-    if sheen > 1.0e-4 {
+    if film_seen {
         film_env = wet_fallback(wet_reflect_way(-to_eye, n, n), rough, dist, open, surf).colour;
-        if w_film * keep >= LAMP_FILM_FROM {
-            film_env += wet_lamps(world, n, to_eye, rough);
-        }
+        film_env += glints.film;
     }
     var out_w = mix(surf_w * k, wet_to_space(film_env), wet_weight_in_space(sheen));
     if pool > 0.0 {
-        let np = wet_water_normal(world, dist, cos_v, wet_rain_here(world, exposure, mapped));
         let reflect_share = min(wet_fresnel(dot(np, to_eye), 0.0), PUDDLE_REFLECT_MOST);
         let floor_w = surf_w * wet_factor_in_space(PUDDLE_FLOOR);
         // Mixed in linear light, then into the fog's blend space; a lamp's glint where the trace
         // finds nothing (a lamp the trace hits shows as the picture has it).
         let mirror = wet_water_reflection(c.xyz, np, n, pool * reflect_share, dist, open, surf);
-        var glint = vec3<f32>(0.0);
-        if pool >= LAMP_POOL_FROM {
-            glint = wet_lamps(world, np, to_eye, NVF_PUDDLE_ROUGH) * (1.0 - mirror.a);
-        }
+        let glint = glints.pool * (1.0 - mirror.a);
         let mirror_w = wet_to_space(mirror.rgb + glint);
         // The plain weight: still water is its reflection, not a veil over the ground.
         let pool_w = mix(floor_w, mirror_w, clamp(reflect_share, 0.0, 1.0));

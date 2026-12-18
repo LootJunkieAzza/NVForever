@@ -343,14 +343,13 @@ pub fn sky_fall(sky: &SkyState) -> Fall {
         return kind.map_or_else(Fall::default, |k| Fall { intensity: 1.0, speed: k.fall_speed(), indoors: false });
     }
     let progress = if sky.fade.is_finite() { sky.fade.clamp(0.0, 1.0) } else { 1.0 };
-    let mut parts: Vec<(f32, f32)> = Vec::with_capacity(2);
-    match &sky.prev {
-        Some(prev) => {
-            parts.push((fall_share(&sky.weather, Role::Incoming(progress)), fall_kind(&sky.weather).map_or(RAIN_FALL_SPEED, Kind::fall_speed)));
-            parts.push((fall_share(prev, Role::Outgoing(progress)), fall_kind(prev).map_or(RAIN_FALL_SPEED, Kind::fall_speed)));
-        }
-        None => parts.push((fall_share(&sky.weather, Role::Steady), fall_kind(&sky.weather).map_or(RAIN_FALL_SPEED, Kind::fall_speed))),
-    }
+    // At most two weathers (the incoming and the outgoing): a fixed pair, no allocation; a steady
+    // weather's second part is (0, speed), which changes neither the product nor the sums.
+    let speed_of = |w: &Weather| fall_kind(w).map_or(RAIN_FALL_SPEED, Kind::fall_speed);
+    let parts: [(f32, f32); 2] = match &sky.prev {
+        Some(prev) => [(fall_share(&sky.weather, Role::Incoming(progress)), speed_of(&sky.weather)), (fall_share(prev, Role::Outgoing(progress)), speed_of(prev))],
+        None => [(fall_share(&sky.weather, Role::Steady), speed_of(&sky.weather)), (0.0, RAIN_FALL_SPEED)],
+    };
     let clear: f32 = parts.iter().map(|(s, _)| 1.0 - s).product();
     let weight: f32 = parts.iter().map(|(s, _)| s).sum();
     let speed = if weight > 0.0 { parts.iter().map(|(s, v)| s * v).sum::<f32>() / weight } else { RAIN_FALL_SPEED };
@@ -796,7 +795,9 @@ pub fn ease_local_rain(prev: f32, target: f32, dt: f32) -> f32 {
 /// over [`LOCAL_EASE_SECS`] ([`RainField::field_share_at`] at the camera; at once after a jump,
 /// [`JUMP_UNITS`]), times a storm front's share there, not eased (0 ahead of the front, up to
 /// `storm_front::SHARE_MOST` behind it while the weather's own rain is still fading in; 1 with
-/// none); 1 exactly with `known` false when there is no data,
+/// none). The product's range: 0 to `storm_front::SHARE_MOST` (64), held there (field 1.6 times
+/// front 64 would be 102.4); a consumer wanting a rate takes `(intensity x share).min(1)`. 1
+/// exactly with `known` false when there is no data,
 /// Advanced weather is off, the camera is indoors or under water, or nothing falls. Kept by
 /// [`follow_weather`] each frame; inserted as [`LocalRain::NEUTRAL`] (the derived default has a
 /// share of 0: read `known` or take the resource as inserted).
@@ -847,7 +848,9 @@ impl RainField {
     pub fn share_at(&self, world: Vec3) -> f32 {
         let (cover, _) = self.cover_at(world);
         match cover {
-            Some(c) => share_of(c, self.cells.storm, self.norm.unwrap_or_else(|| field_mean(self.cells.storm))) * self.front.share(Vec2::new(world.x, world.z)),
+            // The field's share (at most LOCAL_RANGE.1) times the front's (at most SHARE_MOST),
+            // held to SHARE_MOST together.
+            Some(c) => (share_of(c, self.cells.storm, self.norm.unwrap_or_else(|| field_mean(self.cells.storm))) * self.front.share(Vec2::new(world.x, world.z))).min(crate::storm_front::SHARE_MOST),
             None => 1.0,
         }
     }
@@ -1241,7 +1244,7 @@ pub(crate) fn follow_weather(
         let share = next_local(state.local, target, dt, jump);
         state.local = Some(share);
         let front_here = front.share(Vec2::new(cam.x, cam.z));
-        put_local(&mut local, LocalRain { share: share * front_here, known: true });
+        put_local(&mut local, LocalRain { share: (share * front_here).min(crate::storm_front::SHARE_MOST), known: true });
         if *AID == Aid::Log {
             state.log_secs += dt.max(0.0);
             if state.log_secs >= LOG_SECS {
@@ -2047,6 +2050,15 @@ mod tests {
         let up = Vec3::new(-60_000.0, 500.0, 0.0);
         assert!((arriving.rate_at(up) - steady.field_share_at(up)).abs() < 1e-4, "the full rain behind the front");
         assert_eq!(arriving.rate_at(Vec3::new(60_000.0, 500.0, 0.0)), 0.0, "none ahead of it");
+        // A ramp just begun: the front's scale is SHARE_MOST, and with the field's share above 1
+        // the product is still held to SHARE_MOST.
+        let early = RainField { intensity: 1.0e-6, front: FrontNow::new(&l.expect("latched"), Edge::Lead, 1.0e-6, 0.0), ..steady };
+        for x in [-60_000.0_f32, -40_000.0, -20_000.0] {
+            for z in [-20_000.0, 0.0, 15_000.0] {
+                let s = early.share_at(Vec3::new(x, 500.0, z));
+                assert!((0.0..=crate::storm_front::SHARE_MOST).contains(&s), "{x} {z}: {s}");
+            }
+        }
     }
 
     /// rain_haze.wesl's rain field (its `cells:` part, compiled alone beside wind_field.wesl) run

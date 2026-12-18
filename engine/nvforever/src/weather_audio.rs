@@ -21,20 +21,37 @@
 //!   metal roof and stays louder) [design]. Eased over [`SHELTER_SECS`] by
 //!   [`crate::rain_wet::relax`], so walking under an awning cross-fades in a fraction of a second at
 //!   any frame rate; stepping out restores it the same way.
-//! - **The front**: the rain's local share at the camera ([`crate::rain_haze::LocalRain`], eased
-//!   there over seconds) scales the rain loop down to its floor ([`LOCAL_FLOOR`]) where the field is
-//!   thin, so a cell arriving is heard rising. A share over the mean cannot raise a loop over its
-//!   recorded level ([`nvf_play::sfx::LoopScale`] is a share of 0..1), so it stays whole there.
+//! - **The field and the front**: the rain's local share at the camera
+//!   ([`crate::rain_haze::LocalRain`]) is the rain field's own share (eased there over seconds) times
+//!   a storm front's share (storm_front.rs, read here from [`crate::rain_haze::RainField::front`] at
+//!   the camera). The two are taken apart: the field's share scales the rain loop down to its floor
+//!   ([`LOCAL_FLOOR`]) where the field is thin, so a cell arriving is heard rising, and never below
+//!   it; the front's share (held to 0..1) multiplies after the floor, so ahead of an arriving front
+//!   (or upwind of a leaving one) the loop's share reaches 0, silence, and comes back as the front's
+//!   soft edge (some 6,000 units) crosses the player. A share over the mean (behind the front during
+//!   a change, or a heavy cell) cannot raise a loop over its recorded level
+//!   ([`nvf_play::sfx::LoopScale`] is a share of 0..1), so it stays whole there. With no front the
+//!   front's share is 1 exactly and the loop is as before.
 //! - **Gusts**: the wind loop follows the shared gust at the camera ([`crate::wind_field::WindState::gust`],
 //!   the function the grass and trees use), down by at most [`GUST_DEPTH`] in a lull.
-//! - **Not applied, published only** (no mixer path exists for them, see below): the low-pass cutoff
-//!   ([`WeatherMix::rain_lowpass`]); the drip presence ([`WeatherMix::drip_gain`]: no drip sound is
-//!   loaded by the engine, and none is shipped).
+//! - **Computed but not audible** (an incomplete item, plainly): the low-pass cutoff
+//!   ([`WeatherMix::rain_lowpass`]) is worked out and logged but no sound is filtered, because the
+//!   engine has no filter path for a stereo loop (see below); the drip presence
+//!   ([`WeatherMix::drip_gain`]) is worked out and logged but nothing plays, because the data has no
+//!   drip sound for it and the engine ships none. Under cover the rain only gets quieter; next to
+//!   runoff nothing drips.
 //! - **Wet footsteps**: a step [`crate::puddle_step::PuddleSteps`] reports in water this frame
 //!   (fresh, [`STEP_FRESH`]) plays the wading footstep of the step's gait and side, once, at
-//!   [`STEP_LAYER_GAIN`] times its strength, over the dry step anim_sounds.rs already played.
+//!   [`STEP_LAYER_GAIN`] times its strength, over the dry step anim_sounds.rs already played. The
+//!   wading footstep is the one the engine's own footstep path resolves for feet in water
+//!   (anim_sounds.rs `sound_heard`, its `KeySound::Foot` arm with the `"Water"` family): the same
+//!   candidate list (`fnv_actor::anim_sounds::footstep_candidates`) looked up the same way (a SOUN's
+//!   editor ID, any case, in the loaded sound forms, after every plugin's overrides), so a mod that
+//!   replaces the footstep sounds replaces this layer with them; only the dry-ground fallback that
+//!   list ends with is left out (no wading sound: no layer).
 //! - **Off, reset**: Advanced weather off or the aid off: every share this module set is taken away
-//!   once (the loops at their full level again) and nothing more is done. Indoors: the same; the
+//!   once (the loops at their full level again), and from the next frame on the system returns at its
+//!   first test, before any query or cover work. Indoors: the same cleanup; the
 //!   engine plays no weather loop indoors (weather_fx.rs). A travel or another worldspace
 //!   ([`crate::rain_wet::PlaceTrack`]) and coming back out start from the place as it is, without a
 //!   fade from the last one. Nothing is saved.
@@ -92,6 +109,9 @@ pub const ROOF_BELOW: f32 = 0.5;
 pub const SHELTER_SECS: f32 = 0.25;
 /// The local share's floor for the rain loop (rain_haze.rs's own floor) [design].
 pub const LOCAL_FLOOR: f32 = crate::rain_haze::LOCAL_RANGE.0;
+/// A front's share below this has no field share to divide out of the local one ([`mix`]); the
+/// front then takes the loop to (nearly) nothing anyway [design].
+const FRONT_EPS: f32 = 1.0e-3;
 /// The most a lull takes off the wind loop (gust 0), as a share [design: slight].
 pub const GUST_DEPTH: f32 = 0.2;
 /// Seconds to 1/e for the gust heard [design: the field is smooth; this only rounds a re-anchor].
@@ -186,14 +206,31 @@ pub struct MixInputs {
     pub open: f32,
     /// The share of the cover over the player that is metal, 0..1.
     pub metal: f32,
-    /// The rain's local share at the camera (rain_haze.rs `LocalRain`, about 0.7..1.6; 1 unknown).
+    /// The rain's local share at the camera (rain_haze.rs `LocalRain`: the field's share, about
+    /// 0.7..1.6, times the front's; 1 unknown).
     pub local: f32,
+    /// A storm front's share at the camera (rain_haze.rs `RainField::front`, storm_front.rs
+    /// `FrontNow::share`: 0 ahead of the front, up to `storm_front::SHARE_MOST` behind it during a
+    /// change; 1 exactly with no front, Advanced weather off or nothing known). The factor of
+    /// [`Self::local`] that is the front's.
+    pub front: f32,
     /// The gust at the camera, 0..1; `None` while the shared field is off.
     pub gust: Option<f32>,
     /// The drip presence, 0..1 ([`drip_presence`]).
     pub drips: f32,
     /// The wet step, 0..1.
     pub step: f32,
+}
+
+/// The rain loop's share from the place's rain (module notes, "The field and the front"): the
+/// field's own share (the local share with the front's divided out) held to [`LOCAL_FLOOR`]..1, times
+/// the front's held to 0..1. So the floor holds only against a thin field, never against the front:
+/// ahead of a front the share is 0. 1 with both unknown.
+pub fn rain_share(local: f32, front: f32) -> f32 {
+    let front = if front.is_finite() { front.max(0.0) } else { 1.0 };
+    let field = if front > FRONT_EPS && local.is_finite() { local / front } else { 1.0 };
+    let field = if field.is_finite() { field.clamp(LOCAL_FLOOR, 1.0) } else { 1.0 };
+    field * front.min(1.0)
 }
 
 /// The mix for `i` (module notes): every decision of this module.
@@ -206,7 +243,7 @@ pub fn mix(i: &MixInputs) -> WeatherMix {
         let metal = unit(i.metal);
         let cover_gain = OTHER_GAIN + (METAL_GAIN - OTHER_GAIN) * metal;
         let shelter = open + (1.0 - open) * cover_gain;
-        let local = if i.local.is_finite() { i.local.clamp(LOCAL_FLOOR, 1.0) } else { 1.0 };
+        let local = rain_share(i.local, i.front);
         let lowpass = (open < OPEN_FULL).then(|| {
             let covered = OTHER_CUTOFF_HZ.ln() + (METAL_CUTOFF_HZ.ln() - OTHER_CUTOFF_HZ.ln()) * metal;
             (covered + (OPEN_CUTOFF_HZ.ln() - covered) * open).exp()
@@ -271,6 +308,14 @@ pub fn fresh_step<'a>(steps: impl Iterator<Item = &'a Step>, after: u64, now: f6
 /// The wading footstep's names for a gait and side: the engine's own list for the water family
 /// (`fnv_actor::anim_sounds::footstep_candidates`) without its last, the dry ground's fallback, which
 /// is no water sound.
+///
+/// This mirrors the engine's own footstep selection, not a lookup of this module's choosing:
+/// engine/nvforever/src/anim_sounds.rs `sound_heard` (its `KeySound::Foot` arm, the family
+/// `"Water"` for feet in water) resolves a footfall with the same helper and the same order, taking
+/// the first name found among the loaded SOUN records by editor ID in any case (its `by_edid` map,
+/// built by `build` from `Sfx::forms.sounds`; here `Sfx::sound_by_edid`, the same records and the
+/// same match). So the layer plays whatever sound the engine's own wading footstep would play,
+/// including a mod's override of those records, and plays nothing where it would find none.
 fn water_names(gait: Gait, side: Side) -> Vec<String> {
     let mut names = footstep_candidates(WATER_FAMILY, false, gait, side);
     names.pop();
@@ -338,6 +383,19 @@ fn apply_shares(map: &mut HashMap<FormId, f32>, owned: &mut [Option<FormId>; OWN
     changed
 }
 
+/// Every share this module set taken away (the loops at their full level again); nothing to do, and
+/// no lookup, when it holds none.
+fn release(scale: Option<&mut ResMut<LoopScale>>, owned: &mut [Option<FormId>; OWN_MOST]) {
+    if !owned.iter().any(Option::is_some) {
+        return;
+    }
+    let Some(scale) = scale else { return };
+    let none = [None; OWN_MOST];
+    if apply_shares(&mut scale.bypass_change_detection().0, owned, &none) {
+        scale.set_changed();
+    }
+}
+
 /// One frame's raw inputs (before smoothing).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Raw {
@@ -353,6 +411,8 @@ pub struct Raw {
     pub metal: f32,
     /// [`MixInputs::local`].
     pub local: f32,
+    /// [`MixInputs::front`].
+    pub front: f32,
     /// [`MixInputs::gust`], unsmoothed.
     pub gust: Option<f32>,
     /// [`drip_presence`], unsmoothed.
@@ -408,7 +468,7 @@ impl WeatherAudio {
             s.drips = ease(s.drips, raw.drips, DRIP_SECS, dt);
             s.step = relax(s.step, 0.0, 1.0 / STEP_SECS, dt).0.max(unit(raw.step));
         }
-        self.mix = mix(&MixInputs { on: true, rain: raw.rain, open: s.open, metal: s.metal, local: raw.local, gust: gust.map(|_| s.gust), drips: s.drips, step: s.step });
+        self.mix = mix(&MixInputs { on: true, rain: raw.rain, open: s.open, metal: s.metal, local: raw.local, front: raw.front, gust: gust.map(|_| s.gust), drips: s.drips, step: s.step });
         self.mix
     }
 }
@@ -435,7 +495,8 @@ pub struct WeatherAudioPlugin;
 
 impl Plugin for WeatherAudioPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<WeatherAudio>().add_systems(
+        // Without --play no sound plugin registers the message: adding it again is harmless.
+        app.init_resource::<WeatherAudio>().add_message::<ScaledSound>().add_systems(
             Update,
             // After the weather's loops are asked for, before the sound effects read the shares (a loop
             // starting this frame starts at its share). The cover, the local rain, the runoff and the
@@ -464,11 +525,11 @@ struct Track {
 /// step in water; with Advanced weather off every share taken away once.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_weather_audio(
-    (sky, cover, local, runoff): (Option<Res<SkyState>>, Option<Res<RainCover>>, Option<Res<crate::rain_haze::LocalRain>>, Option<Res<Runoff>>),
+    (sky, cover, local, runoff, field): (Option<Res<SkyState>>, Option<Res<RainCover>>, Option<Res<crate::rain_haze::LocalRain>>, Option<Res<Runoff>>, Option<Res<crate::rain_haze::RainField>>),
     (wind, phys, steps, sfx): (Option<Res<crate::wind_field::WindState>>, Option<Res<PhysState>>, Option<Res<PuddleSteps>>, Option<Res<Sfx>>),
     time: Res<Time<Virtual>>,
     cams: Query<&GlobalTransform, With<FlyCam>>,
-    scale: Option<ResMut<LoopScale>>,
+    mut scale: Option<ResMut<LoopScale>>,
     mut layer: MessageWriter<ScaledSound>,
     mut audio: ResMut<WeatherAudio>,
     mut track: Local<Track>,
@@ -481,35 +542,33 @@ fn update_weather_audio(
     } else {
         None
     };
+    // Off: the cleanup once, then nothing each frame but the tests above (module notes, "Off").
+    if let Some(why) = off {
+        if track.off_told == Some(why) {
+            return;
+        }
+        info!("weather audio: off ({why})");
+        track.off_told = Some(why);
+        track.serial = None;
+        track.told = None;
+        audio.step(Raw { advanced: false, outdoors: false, rain: 0.0, open: 1.0, metal: 0.0, local: 1.0, front: 1.0, gust: None, drips: 0.0, step: 0.0 }, None, 0.0);
+        release(scale.as_mut(), &mut track.owned);
+        return;
+    }
+    track.off_told = None;
     let place = phys.as_deref().map(|p| Place { outdoors: matches!(p.space, Space::Exterior), worldspace: p.worldspace, travel: p.travel_serial });
     let sky = sky.as_deref();
     let outdoors = place.is_none_or(|p| p.outdoors) && sky.is_some_and(|s| s.interior.is_none());
     let cam = cams.single().ok().map(GlobalTransform::translation);
     let dt = time.delta_secs();
 
-    if off.is_some() || !outdoors || cam.is_none() {
-        if let Some(why) = off {
-            if track.off_told != Some(why) {
-                info!("weather audio: off ({why})");
-                track.off_told = Some(why);
-            }
-        }
+    let Some(at) = cam.filter(|_| outdoors) else {
         track.serial = None;
         track.told = None;
-        audio.step(Raw { advanced: off.is_none(), outdoors: false, rain: 0.0, open: 1.0, metal: 0.0, local: 1.0, gust: None, drips: 0.0, step: 0.0 }, place, dt);
-        // Every share this module set taken away, once.
-        if track.owned.iter().any(Option::is_some) {
-            if let Some(mut scale) = scale {
-                let none = [None; OWN_MOST];
-                if apply_shares(&mut scale.bypass_change_detection().0, &mut track.owned, &none) {
-                    scale.set_changed();
-                }
-            }
-        }
+        audio.step(Raw { advanced: true, outdoors: false, rain: 0.0, open: 1.0, metal: 0.0, local: 1.0, front: 1.0, gust: None, drips: 0.0, step: 0.0 }, place, dt);
+        release(scale.as_mut(), &mut track.owned);
         return;
-    }
-    track.off_told = None;
-    let Some(at) = cam else { return };
+    };
 
     // The rain alone: snow, ash and dust are not shaped.
     let rain = sky.map_or(0.0, crate::rain_streaks::rain_intensity);
@@ -540,7 +599,10 @@ fn update_weather_audio(
         }
         (None, _) => None,
     };
-    let raw = Raw { advanced: true, outdoors: true, rain, open, metal, local: crate::rain_impacts::local_share(local.as_deref()), gust, drips, step: fresh.map_or(0.0, |s| s.strength) };
+    // The front's factor of the local share, at the same place rain_haze.rs takes it (the camera's
+    // world x, z); 1 with no field or no front.
+    let front = field.as_deref().map_or(1.0, |f| f.front.share(Vec2::new(at.x, at.z)));
+    let raw = Raw { advanced: true, outdoors: true, rain, open, metal, local: crate::rain_impacts::local_share(local.as_deref()), front, gust, drips, step: fresh.map_or(0.0, |s| s.strength) };
     let m = audio.step(raw, place, dt);
 
     // The weather's own loops: the shown weather's and, in a change, the one going.
@@ -602,11 +664,11 @@ mod tests {
     const DT: f32 = 1.0 / 60.0;
 
     fn inputs(open: f32, metal: f32) -> MixInputs {
-        MixInputs { on: true, rain: 1.0, open, metal, local: 1.0, gust: None, drips: 0.0, step: 0.0 }
+        MixInputs { on: true, rain: 1.0, open, metal, local: 1.0, front: 1.0, gust: None, drips: 0.0, step: 0.0 }
     }
 
     fn raw(open: f32, metal: f32) -> Raw {
-        Raw { advanced: true, outdoors: true, rain: 1.0, open, metal, local: 1.0, gust: None, drips: 0.0, step: 0.0 }
+        Raw { advanced: true, outdoors: true, rain: 1.0, open, metal, local: 1.0, front: 1.0, gust: None, drips: 0.0, step: 0.0 }
     }
 
     const HERE: Place = Place { outdoors: true, worldspace: 1, travel: 1 };
@@ -709,6 +771,42 @@ mod tests {
         assert_eq!(at(0.1), at(LOCAL_FLOOR), "never under the floor");
         assert_eq!(at(1.6), 1.0, "a share is never over the recorded level");
         assert_eq!(at(f32::NAN), 1.0);
+    }
+
+    /// The front takes the rain loop to silence ahead of it and back as it arrives; the field's floor
+    /// holds only against a thin field. The local share is the field's times the front's, as
+    /// rain_haze.rs publishes it.
+    #[test]
+    fn the_front_takes_the_rain_loop_to_silence() {
+        let at = |field: f32, front: f32| mix(&MixInputs { local: field * front, front, ..inputs(1.0, 0.0) }).rain_gain;
+        // No front: as before (the floor against a thin field).
+        assert_eq!(at(1.0, 1.0), 1.0);
+        assert!((at(0.5, 1.0) - LOCAL_FLOOR).abs() < 1e-6);
+        assert!((at(0.85, 1.0) - 0.85).abs() < 1e-6);
+        // Ahead of the front: silence, whatever the field.
+        assert_eq!(at(1.0, 0.0), 0.0);
+        assert_eq!(at(0.5, 0.0), 0.0);
+        assert_eq!(rain_share(0.0, 0.0), 0.0);
+        // In the soft edge: the front's share over the field's.
+        assert!((at(1.0, 0.25) - 0.25).abs() < 1e-6);
+        assert!((at(0.5, 0.25) - LOCAL_FLOOR * 0.25).abs() < 1e-6, "the floor is the field's, not the front's");
+        // Behind it during a change (the front's share over 1): whole, never over the recorded level.
+        assert_eq!(at(1.0, 4.0), 1.0);
+        assert!((at(0.85, 4.0) - 0.85).abs() < 1e-5);
+        assert_eq!(at(1.6, crate::storm_front::SHARE_MOST), 1.0);
+        // Not a number: as without a front.
+        assert_eq!(rain_share(f32::NAN, f32::NAN), 1.0);
+        assert_eq!(rain_share(0.85, f32::NAN), 0.85);
+        // Smooth and steady as the front arrives: from 0 to whole without a step.
+        let mut last = 0.0;
+        for k in 0..=200 {
+            let g = at(1.0, k as f32 / 200.0);
+            assert!(g >= last && g - last <= 0.01, "{k}: {last} -> {g}");
+            last = g;
+        }
+        assert_eq!(last, 1.0);
+        // No rain: the loop is not shaped, front or not.
+        assert_eq!(mix(&MixInputs { rain: 0.0, local: 0.0, front: 0.0, ..inputs(1.0, 0.0) }).rain_gain, 1.0);
     }
 
     #[test]

@@ -12,7 +12,7 @@
 //!   its own film and standing water (`RainWetness`, kept apart as the weather-wide stores keep
 //!   them, by the same law and time constants), the wet clock's time of its last step and how far
 //!   its shelter is known.
-//! - **A step** ([`RainGround::step`]): a frame visits at most [`budget`] cells, in ring order
+//! - **A step** ([`RainGround::step_with`]): a frame visits at most [`budget`] cells, in ring order
 //!   (the whole map in about [`SWEEP_SECS`] at any frame rate). A visited cell is stepped exactly
 //!   over the whole time since its last visit (`RainWetness::step`, `relax`) with what holds
 //!   there now: the weather's rain times the rain field's share at the place (`RainField::rate_at`
@@ -22,8 +22,15 @@
 //!   result does not depend on the frame rate while they stay, and lags them by at most a sweep
 //!   when they change.
 //! - **New cells** (scrolled in, or after a reset) hold nothing until their first visit, which
-//!   gives them the weather-wide stores times their exposure, never a neighbour's old state. Until
-//!   then the shader shows the weather-wide stores there, which is the same.
+//!   gives them the weather-wide stores times their exposure times how far an arriving storm
+//!   front's rain has reached the place (storm_front.rs `FrontNow::reached`: land ahead of the
+//!   front starts dry, land behind it from the regional stores; 1 where the field is not known),
+//!   never a neighbour's old state. Until then the shader shows the weather-wide stores there.
+//! - **Runoff** (rain_runoff.rs `Runoff::feed_at`): drips landing in a cell's square at the
+//!   cell's own top (the lower receiver, never the slab they fall from) add to the rain the
+//!   cell takes, after the single multiplication by the field's share: `((rain x share).min(1)
+//!   x exposure + feed).min(1)` [design: an NVForever adaptation]. A cell under an awning's drip
+//!   line wets while the rain itself is kept off it.
 //! - **One layer**: a cell stands for the cover grid's top there (a roof, a balcony's floor, the
 //!   open road). A receiver further than `LAYER_NEAR`..`LAYER_FAR` from that top (the road under
 //!   a bridge or a low platform, a floor under a balcony, a wall's foot) is not on the map's layer
@@ -162,13 +169,33 @@ fn dip_now(c: &Cell, clock: f64) -> f32 {
     (f64::from(c.dip) * (-t / f64::from(DIP_SECS)).exp()) as f32
 }
 
-/// What a cell's place says this frame ([`RainGround::step`]'s probe).
+/// What a cell's place says this frame ([`RainGround::step_with`]'s probe).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Probe {
     /// The rain's reach there (confidence 0: nothing known).
     pub exposure: Exposure,
     /// The rain field there over the weather's mean (about 1; 1 where nothing is known).
     pub share: f32,
+}
+
+/// What else reaches a cell's place this frame ([`RainGround::step_with`]), apart from the rain
+/// [`Probe`] says: kept apart from the probe so its constructors elsewhere stay as they are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Arrival {
+    /// Runoff dripping onto the cell's own surface (rain_runoff.rs `Runoff::feed_at`, 0..1, added
+    /// to the rain the cell takes; 0 with none) [design].
+    pub feed: f32,
+    /// How far an arriving storm front's rain has reached the place (storm_front.rs
+    /// `FrontNow::reached`, 0..1): a new cell starts from the weather-wide stores times this, so
+    /// land the front has not reached yet starts dry; 1 with no front, where the field is not
+    /// known, and about a leaving front [design].
+    pub reached: f32,
+}
+
+impl Arrival {
+    /// Nothing more: no runoff, the weather-wide stores as they are.
+    #[cfg(test)]
+    pub const NONE: Arrival = Arrival { feed: 0.0, reached: 1.0 };
 }
 
 /// The map (module notes).
@@ -388,8 +415,18 @@ impl RainGround {
     /// clock's) with the weather's `rain` and `storm` held; `global` the weather-wide stores
     /// after this frame's step; `slant` the rain's; `budget` cells visited from the cursor, each
     /// stepped over its own time since its last visit with what `probe` (a cell's middle, Bevy
-    /// x, z) says there now (module notes).
-    pub fn step(&mut self, eye: Vec2, (rain, storm, dt): (f32, f32, f32), (global, slant): (RainWetness, Vec2), budget: usize, mut probe: impl FnMut(Vec2) -> Probe) {
+    /// x, z) says there now (module notes); no runoff and no front ([`Arrival::NONE`]).
+    #[cfg(test)]
+    pub fn step(&mut self, eye: Vec2, weather: (f32, f32, f32), stores: (RainWetness, Vec2), budget: usize, mut probe: impl FnMut(Vec2) -> Probe) {
+        self.step_with(eye, weather, stores, budget, |xz| (probe(xz), Arrival::NONE));
+    }
+
+    /// One frame outdoors (as the tests' `step` has it) with what else reaches each cell
+    /// ([`Arrival`]): the rain a visited cell
+    /// takes is the weather's times the field's share there (once: `(rain x share).min(1)`) times
+    /// its exposure, plus the runoff dripping onto it, at most 1; a new cell starts from the
+    /// weather-wide stores times its exposure times how far an arriving front has reached it.
+    pub fn step_with(&mut self, eye: Vec2, (rain, storm, dt): (f32, f32, f32), (global, slant): (RainWetness, Vec2), budget: usize, mut probe: impl FnMut(Vec2) -> (Probe, Arrival)) {
         self.follow(eye);
         self.global = global;
         self.slant = slant;
@@ -402,16 +439,22 @@ impl RainGround {
         for k in 0..n {
             let i = (self.cursor + k) % CELLS;
             let at = at_of(centre, i);
-            let p = probe(middle(at));
+            let (p, more) = probe(middle(at));
             let open = open_share(p.exposure);
             let share = if p.share.is_finite() { p.share.max(0.0) } else { 1.0 };
-            let here = (rain * share).min(1.0) * open;
+            let feed = if more.feed.is_finite() { more.feed.clamp(0.0, 1.0) } else { 0.0 };
+            // The one multiplication by the local share; the runoff landing here on top of it.
+            let here = ((rain * share).min(1.0) * open + feed).min(1.0);
             let confidence = if p.exposure.confidence.is_finite() { p.exposure.confidence.clamp(0.0, 1.0) } else { 0.0 };
             let old = self.cells[i].filter(|cell| cell.at == at);
             let wet = match old {
                 Some(cell) => cell.wet.step(here, storm, (self.clock - cell.since).max(0.0) as f32),
-                // New: the weather-wide stores where the rain reaches it.
-                None => RainWetness { film: global.film * open, water: global.water * open },
+                // New: the weather-wide stores where the rain reaches it, and only as far as an
+                // arriving front's rain has reached the place (ahead of it dry).
+                None => {
+                    let reached = if more.reached.is_finite() { more.reached.clamp(0.0, 1.0) } else { 1.0 };
+                    RainWetness { film: global.film * open * reached, water: global.water * open * reached }
+                }
             };
             // A footstep's dip goes on decaying from its own stamp; a new cell has none.
             let (dip, dip_at) = old.map_or((0.0, self.clock), |cell| (cell.dip, cell.dip_at));
@@ -550,24 +593,30 @@ impl RainGround {
     }
 }
 
-/// The rain field's share across the map this frame, between which the cells read it.
+/// The rain field's share across the map this frame, and how far an arriving front's rain has
+/// reached each place, between which the cells read them.
 struct Shares {
     lo: Vec2,
     step: f32,
     values: [f32; SHARE_SIDE * SHARE_SIDE],
+    reached: [f32; SHARE_SIDE * SHARE_SIDE],
 }
 
 impl Shares {
     /// Read about `middle` (Bevy x, z) at height `y`: the rain at a place over the weather's
-    /// intensity, 1 where the field knows nothing.
+    /// intensity, 1 where the field knows nothing; and the front's reach there
+    /// (storm_front.rs `FrontNow::reached`), 1 where the field knows nothing (the regional
+    /// stores are the fallback).
     fn new(field: Option<&crate::rain_haze::RainField>, middle: Vec2, y: f32) -> Self {
         let span = SIDE as f32 * CELL;
         let lo = middle - Vec2::splat(span * 0.5);
         let step = span / (SHARE_SIDE - 1) as f32;
+        let place = |k: usize| lo + Vec2::new((k % SHARE_SIDE) as f32, (k / SHARE_SIDE) as f32) * step;
+        let field = field.filter(|f| f.intensity > 0.0);
         let values = std::array::from_fn(|k| {
-            let at = lo + Vec2::new((k % SHARE_SIDE) as f32, (k / SHARE_SIDE) as f32) * step;
+            let at = place(k);
             match field {
-                Some(f) if f.intensity > 0.0 => {
+                Some(f) => {
                     let r = f.rate_at(Vec3::new(at.x, y, at.y)) / f.intensity;
                     if r.is_finite() {
                         r
@@ -575,19 +624,30 @@ impl Shares {
                         1.0
                     }
                 }
-                _ => 1.0,
+                None => 1.0,
             }
         });
-        Shares { lo, step, values }
+        let reached = std::array::from_fn(|k| field.map_or(1.0, |f| f.front.reached(place(k))));
+        Shares { lo, step, values, reached }
     }
 
+    /// The share at `xz` (Bevy x, z), bilinear between the lattice's places.
     fn at(&self, xz: Vec2) -> f32 {
+        self.lerp(&self.values, xz)
+    }
+
+    /// The front's reach at `xz` (Bevy x, z), bilinear between the lattice's places.
+    fn reached_at(&self, xz: Vec2) -> f32 {
+        self.lerp(&self.reached, xz)
+    }
+
+    fn lerp(&self, values: &[f32; SHARE_SIDE * SHARE_SIDE], xz: Vec2) -> f32 {
         let last = (SHARE_SIDE - 1) as f32;
         let g = ((xz - self.lo) / self.step).clamp(Vec2::ZERO, Vec2::splat(last));
         let base = g.floor().min(Vec2::splat(last - 1.0));
         let f = g - base;
         let (x, z) = (base.x as usize, base.y as usize);
-        let v = |dx: usize, dz: usize| self.values[(z + dz) * SHARE_SIDE + x + dx];
+        let v = |dx: usize, dz: usize| values[(z + dz) * SHARE_SIDE + x + dx];
         let a = v(0, 0) + (v(1, 0) - v(0, 0)) * f.x;
         let b = v(0, 1) + (v(1, 1) - v(0, 1)) * f.x;
         a + (b - a) * f.y
@@ -597,12 +657,13 @@ impl Shares {
 /// Each frame: the map follows the weather-wide stores' turn ([`WetTurn`]): stepped outdoors,
 /// held indoors, emptied on a reset, cleared with Advanced weather off (once; then nothing is
 /// walked). In PostUpdate, after this frame's turn (rain_wet.rs `integrate`, Update), cover
-/// (rain_cover.rs `update_cover`, Update) and rain field (rain_haze.rs `follow_weather`), and
-/// before the camera's uniform takes the map (rain_wet.rs `follow_camera`).
+/// (rain_cover.rs `update_cover`, Update), rain field (rain_haze.rs `follow_weather`) and runoff
+/// (rain_runoff.rs `update_runoff`, ordered before this system there), and before the camera's
+/// uniform takes the map (rain_wet.rs `follow_camera`).
 #[allow(clippy::type_complexity)]
 pub(crate) fn update_ground(
     mut ground: ResMut<RainGround>,
-    (turn, wetness): (Res<WetTurn>, Res<RainWetness>),
+    (turn, wetness, runoff): (Res<WetTurn>, Res<RainWetness>, Option<Res<crate::rain_runoff::Runoff>>),
     (field, cover, wind, sky): (Option<Res<crate::rain_haze::RainField>>, Option<Res<RainCover>>, Option<Res<crate::wind_field::WindState>>, Option<Res<crate::sky::SkyState>>),
     camera: Query<&GlobalTransform, With<FlyCam>>,
 ) {
@@ -618,7 +679,9 @@ pub(crate) fn update_ground(
             // Dry, and nothing falling: emptied once, then no work (rain starts from the
             // weather-wide stores, as dry as the map was).
             let falling = rain.is_finite() && rain > 0.0;
-            if !falling && !wetness.shows() && !ground.shows() {
+            // Runoff still dripping after the rain wets the cells it lands on.
+            let dripping = runoff.as_deref().is_some_and(|r| r.listener.dripping > 0);
+            if !falling && !dripping && !wetness.shows() && !ground.shows() {
                 if ground.holds() {
                     ground.reset();
                 }
@@ -636,9 +699,15 @@ pub(crate) fn update_ground(
             // [design; counted, not measured: the fine path stops once it rises over the highest
             // top, a handful of steps of two lookups each in a usual scene, against the coarse
             // path's two or three; at most 35 steps].
-            ground.step(Vec2::new(eye.x, eye.z), (rain, storm, dt), (*wetness, slant), budget(dt), |xz| {
-                let exposure = cover.and_then(|c| c.height(xz.x, -xz.y).map(|top| c.exposure_at_level(Vec3::new(xz.x, top + LIFT, xz.y), slant))).unwrap_or(Exposure::UNKNOWN);
-                Probe { exposure, share: shares.at(xz) }
+            // The runoff only while a site drips: its landings within the cell's square, at the
+            // cell's own top (the lower receiver the drops fall to, not a deck over it).
+            let drips = runoff.as_deref().filter(|r| r.listener.dripping > 0);
+            ground.step_with(Vec2::new(eye.x, eye.z), (rain, storm, dt), (*wetness, slant), budget(dt), |xz| {
+                let top = cover.and_then(|c| c.height(xz.x, -xz.y));
+                let exposure = cover.zip(top).map_or(Exposure::UNKNOWN, |(c, top)| c.exposure_at_level(Vec3::new(xz.x, top + LIFT, xz.y), slant));
+                // Bevy (x, z) to game (x, y): y = -z.
+                let feed = drips.zip(top).map_or(0.0, |(r, top)| r.feed_at(Vec2::new(xz.x, -xz.y), 0.5 * CELL, top));
+                (Probe { exposure, share: shares.at(xz) }, Arrival { feed, reached: shares.reached_at(xz) })
             });
         }
     }
@@ -864,6 +933,73 @@ mod tests {
         assert!(h.holds());
     }
 
+    /// A new cell starts from the weather-wide stores only as far as an arriving front's rain has
+    /// reached it: ahead of the front dry, behind it the regional stores, and the regional stores
+    /// where the reach is not known. A cell already held is not scaled again.
+    #[test]
+    fn new_cells_ahead_of_a_front_start_dry() {
+        let wet = RainWetness { film: 0.8, water: 0.4 };
+        let mut g = RainGround::default();
+        // The front's edge at x = 0: reached behind it (x < 0), not ahead of it.
+        g.step_with(Vec2::ZERO, (0.0, 0.0, 0.0), (wet, Vec2::ZERO), CELLS, |xz| (OPEN, Arrival { reached: if xz.x < 0.0 { 1.0 } else { 0.0 }, ..Arrival::NONE }));
+        let (behind, ahead) = (at(&g, -200.0, 0.0), at(&g, 200.0, 0.0));
+        assert!((behind.film - 0.8).abs() < 0.01 && (behind.water - 0.4).abs() < 0.01, "{behind:?}");
+        assert_eq!((ahead.film, ahead.water), (0.0, 0.0), "{ahead:?}");
+        // The same cells visited again, the front now everywhere unreached: held as they are.
+        g.step_with(Vec2::ZERO, (0.0, 0.0, 0.0), (wet, Vec2::ZERO), CELLS, |_| (OPEN, Arrival { reached: 0.0, ..Arrival::NONE }));
+        assert_eq!(at(&g, -200.0, 0.0), behind);
+        // A reach that is no number: the regional stores.
+        let mut h = RainGround::default();
+        h.step_with(Vec2::ZERO, (0.0, 0.0, 0.0), (wet, Vec2::ZERO), CELLS, |_| (OPEN, Arrival { reached: f32::NAN, ..Arrival::NONE }));
+        assert!((at(&h, 100.0, 100.0).film - 0.8).abs() < 0.01);
+    }
+
+    /// The lattice reads the front's reach from the field: all of it behind a front, none ahead,
+    /// falling across the edge; 1 without a field or with nothing falling (the regional stores).
+    #[test]
+    fn the_lattice_reads_the_fronts_reach() {
+        use crate::storm_front::FrontNow;
+        let front = |lead: f32| FrontNow { at: Vec4::new(0.0, 0.0, 1.0, 0.0), edge: Vec4::new(lead, -1.0e8, 2.0, 0.0), bend: Vec4::ZERO };
+        let field = |lead: f32, intensity: f32| crate::rain_haze::RainField { intensity, front: front(lead), ..Default::default() };
+        let span = 0.5 * SIDE as f32 * CELL;
+        let corners = [Vec2::new(-span, -span), Vec2::new(span, span), Vec2::ZERO];
+        let behind = Shares::new(Some(&field(50_000.0, 0.5)), Vec2::ZERO, 0.0);
+        let ahead = Shares::new(Some(&field(-50_000.0, 0.5)), Vec2::ZERO, 0.0);
+        let none = Shares::new(None, Vec2::ZERO, 0.0);
+        let dry = Shares::new(Some(&field(-50_000.0, 0.0)), Vec2::ZERO, 0.0);
+        for p in corners {
+            assert_eq!(behind.reached_at(p), 1.0, "{p}");
+            assert_eq!(ahead.reached_at(p), 0.0, "{p}");
+            assert_eq!(none.reached_at(p), 1.0, "{p}");
+            assert_eq!(dry.reached_at(p), 1.0, "{p}");
+        }
+        let across = Shares::new(Some(&field(0.0, 0.5)), Vec2::ZERO, 0.0);
+        assert!(across.reached_at(Vec2::new(-span, 0.0)) > across.reached_at(Vec2::new(span, 0.0)));
+    }
+
+    /// Runoff landing on a cell wets it even where the rain itself does not reach (an awning's
+    /// drip line in the lee of a wall), on top of the rain where it does, never past the full
+    /// rain; a cell with none stays as the rain leaves it.
+    #[test]
+    fn runoff_wets_the_cells_it_lands_on() {
+        let mut g = RainGround::default();
+        let fed = |xz: Vec2| if (0.0..48.0).contains(&xz.x) && (0.0..48.0).contains(&xz.y) { 0.6 } else { 0.0 };
+        for _ in 0..(120 * 60) {
+            g.step_with(Vec2::ZERO, (1.0, 0.0, 1.0 / 60.0), (RainWetness::DRY, Vec2::ZERO), budget(1.0 / 60.0), |xz| (SHELTERED, Arrival { feed: fed(xz), ..Arrival::NONE }));
+        }
+        let (under, beside) = (at(&g, 24.0, 24.0), at(&g, 24.0 + 3.0 * CELL, 24.0));
+        assert!(under.film > 0.5 && under.water > 0.05, "{under:?}");
+        assert_eq!((beside.film, beside.water), (0.0, 0.0), "{beside:?}");
+        // Open and fed: the rain and the feed together, held to the full rain.
+        let mut o = RainGround::default();
+        let mut full = RainGround::default();
+        for _ in 0..(60 * 60) {
+            o.step_with(Vec2::ZERO, (1.0, 0.0, 1.0 / 60.0), (RainWetness::DRY, Vec2::ZERO), budget(1.0 / 60.0), |_| (OPEN, Arrival { feed: 1.0, ..Arrival::NONE }));
+            full.step(Vec2::ZERO, (1.0, 0.0, 1.0 / 60.0), (RainWetness::DRY, Vec2::ZERO), budget(1.0 / 60.0), |_| OPEN);
+        }
+        assert!((at(&o, 24.0, 24.0).water - at(&full, 24.0, 24.0).water).abs() < 0.01, "never past the full rain");
+    }
+
     /// The rim gives way to the weather-wide stores smoothly, before a read can touch a slot from
     /// the ring's far side; off the layer (a road under a deck) the map stands for nothing.
     #[test]
@@ -995,6 +1131,9 @@ mod tests {
         let source = include_str!("rain_ground.rs");
         assert!(source.contains(concat!(".add_systems(PostUpdate, update_", "ground.after(crate::rain_haze::follow_weather).before(crate::rain_wet::follow_camera));")));
         assert!(!source.contains(concat!("add_systems(Update, update_", "ground")), "not before the field is published");
+        // The runoff's stores are stepped before the map takes their drips (ordered there, so
+        // this file names nothing that follows the map).
+        assert!(include_str!("rain_runoff.rs").contains("update_runoff.before(crate::rain_ground::update_ground)"));
     }
 
     /// Indoors holds (no clock, no visit), a reset empties, Advanced weather off clears; a wait

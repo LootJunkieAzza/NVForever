@@ -358,10 +358,13 @@ pub fn choose(near: &[(Lamp, f32)], cam: Vec3) -> Vec<(Lamp, f32)> {
     out
 }
 
+/// The table's texels: a fixed array, built on the stack (no allocation a frame).
+pub type Table = [[f32; 4]; TABLE_WIDTH as usize];
+
 /// The table's texels (module notes) for `chosen`, each light's colour times its weight, its
 /// [`fill_share`] and `day`; [`TABLE_WIDTH`] of them, the unused ones 0.
-pub fn table_texels(chosen: &[(Lamp, f32)], physical: bool, day: f32) -> Vec<[f32; 4]> {
-    let mut t = vec![[0.0; 4]; TABLE_WIDTH as usize];
+pub fn table_texels(chosen: &[(Lamp, f32)], physical: bool, day: f32) -> Table {
+    let mut t: Table = [[0.0; 4]; TABLE_WIDTH as usize];
     let day = if day.is_finite() { day.clamp(0.0, 1.0) } else { 0.0 };
     let mut n = 0;
     for (l, w) in chosen.iter().take(MAX_LIGHTS) {
@@ -388,14 +391,14 @@ pub fn table_texels(chosen: &[(Lamp, f32)], physical: bool, day: f32) -> Vec<[f3
 }
 
 /// The table with no light: the shader's loop is skipped.
-pub fn empty_table() -> Vec<[f32; 4]> {
+pub fn empty_table() -> Table {
     table_texels(&[], false, 0.0)
 }
 
 /// The table the rain reads (main world), kept by [`choose_lights`].
 #[derive(Resource, Debug, Clone)]
 pub struct RainLightTable {
-    texels: Vec<[f32; 4]>,
+    texels: Table,
     /// Counts the changes: the render world writes the texture when it moves.
     generation: u64,
 }
@@ -412,7 +415,7 @@ impl RainLightTable {
         self.texels.first().map_or(0, |h| h[0] as usize)
     }
 
-    fn set(&mut self, texels: Vec<[f32; 4]>) {
+    fn set(&mut self, texels: Table) {
         if self.texels != texels {
             self.texels = texels;
             self.generation += 1;
@@ -438,7 +441,7 @@ pub struct RainLightGpu {
 #[derive(Resource, Default)]
 struct LightUpload {
     generation: Option<u64>,
-    pending: Option<Vec<[f32; 4]>>,
+    pending: Option<Table>,
 }
 
 pub struct RainLightPlugin;
@@ -453,7 +456,10 @@ impl Plugin for RainLightPlugin {
                 .after(crate::rain_impacts::follow_weather)
                 .after(crate::rain_runoff::follow_camera)
                 .after(bevy::transform::TransformSystems::Propagate)
-                .after(VisibilitySystems::VisibilityPropagate),
+                .after(VisibilitySystems::VisibilityPropagate)
+                // The wet camera's uniform takes this frame's count of lamps (its glints), never
+                // last frame's; it orders after nothing that follows this choice.
+                .before(crate::rain_wet::follow_camera),
         );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
@@ -481,8 +487,24 @@ type CamParts = (
     Option<&'static crate::rain_streaks::RainStreaks>,
     Option<&'static crate::rain_impacts::RainImpacts>,
     Option<&'static crate::rain_runoff::RainRunoff>,
-    Option<&'static crate::rain_wet::RainWet>,
 );
+
+/// The wet ground's state the lamp demand is derived from (not the camera's uniform, which the
+/// wet camera writes after this choice): the weather-wide stores, the ground's map, the sky
+/// (indoors) and whether the camera is under water.
+type WetParts<'w> = (
+    Option<Res<'w, crate::rain_wet::RainWetness>>,
+    Option<Res<'w, crate::rain_ground::RainGround>>,
+    Option<Res<'w, crate::sky::SkyState>>,
+    Option<Res<'w, crate::underwater::CameraSubmerged>>,
+);
+
+/// Whether the wet ground asks for the lamps' glints: outdoors, above water, and something wet
+/// shown (the weather-wide stores or the ground's map), as rain_wet.rs `follow_camera` decides
+/// that it draws; Advanced weather is asked by [`wanted`].
+pub fn wet_wants_lamps(outdoors: bool, under: bool, shows: bool) -> bool {
+    outdoors && !under && shows
+}
 
 /// What [`choose_lights`] keeps between frames: the choice's bounded storage and the lights
 /// chosen, reused.
@@ -493,19 +515,29 @@ pub(crate) struct Choosing {
 }
 
 /// Each frame it rains near the camera: the lights that reach the box into the table; with no
-/// rain drawn, an empty table once and nothing more.
+/// rain drawn, an empty table once and nothing more. Before the wet camera (rain_wet.rs
+/// `follow_camera`), which reads the table's count; the wet ground's demand comes from its
+/// state ([`wet_wants_lamps`]), so the first frame of wet-ground-only drawing has its lamps.
 fn choose_lights(
     cover: Option<Res<crate::rain_cover::RainCover>>,
     cams: Query<CamParts, With<FlyCam>>,
     lamps: Query<LampParts, AnyLight>,
     mut table: ResMut<RainLightTable>,
+    (wetness, ground, sky, submerged): WetParts<'_>,
     (mut told, mut work): (Local<Option<(usize, usize)>>, Local<Choosing>),
 ) {
-    let Ok((cam_at, fog, cam_layers, streaks, impacts, runoff, wet)) = cams.single() else {
+    let Ok((cam_at, fog, cam_layers, streaks, impacts, runoff)) = cams.single() else {
         table.clear();
         return;
     };
-    let drawn = streaks.map_or(0, crate::rain_streaks::RainStreaks::count).saturating_add(impacts.map_or(0, crate::rain_impacts::RainImpacts::count)).saturating_add(runoff.map_or(0, crate::rain_runoff::RainRunoff::count)).saturating_add(u32::from(wet.is_some_and(crate::rain_wet::RainWet::draws)));
+    // Advanced weather first: with it off nothing else is asked (`wanted` says no).
+    let wet = crate::wind_field::advanced()
+        && wet_wants_lamps(
+            sky.as_deref().is_some_and(|s| s.interior.is_none()),
+            submerged.as_deref().is_some_and(|s| s.0),
+            wetness.as_deref().is_some_and(crate::rain_wet::RainWetness::shows) || ground.as_deref().is_some_and(crate::rain_ground::RainGround::shows),
+        );
+    let drawn = streaks.map_or(0, crate::rain_streaks::RainStreaks::count).saturating_add(impacts.map_or(0, crate::rain_impacts::RainImpacts::count)).saturating_add(runoff.map_or(0, crate::rain_runoff::RainRunoff::count)).saturating_add(u32::from(wet));
     if !wanted(crate::wind_field::advanced(), drawn, *AID_OFF) {
         table.clear();
         tell(&mut told, 0, 0);
@@ -580,7 +612,7 @@ fn extract_table(mut upload: ResMut<LightUpload>, table: Extract<Option<Res<Rain
     let Some(table) = table.as_deref() else { return };
     if upload.generation != Some(table.generation) {
         upload.generation = Some(table.generation);
-        upload.pending = Some(table.texels.clone());
+        upload.pending = Some(table.texels);
     }
 }
 
@@ -588,10 +620,12 @@ fn extract_table(mut upload: ResMut<LightUpload>, table: Extract<Option<Res<Rain
 fn write_table(mut upload: ResMut<LightUpload>, gpu: Option<Res<RainLightGpu>>, queue: Res<RenderQueue>) {
     let Some(gpu) = gpu else { return };
     let Some(texels) = upload.pending.take() else { return };
-    if texels.len() != TABLE_WIDTH as usize {
-        return;
+    // On the stack: no allocation for a frame the table changed (every frame a flickering lamp
+    // is chosen).
+    let mut bytes = [0u8; TABLE_WIDTH as usize * 16];
+    for (out, v) in bytes.chunks_exact_mut(4).zip(texels.iter().flatten()) {
+        out.copy_from_slice(&v.to_le_bytes());
     }
-    let bytes: Vec<u8> = texels.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
     queue.write_texture(
         gpu.texture.as_image_copy(),
         &bytes,
@@ -677,7 +711,7 @@ mod tests {
     }
 
     /// One light's table, at full weight, by night.
-    fn one(l: Lamp, physical: bool) -> Vec<[f32; 4]> {
+    fn one(l: Lamp, physical: bool) -> Table {
         table_texels(&[(l, 1.0)], physical, 1.0)
     }
 
@@ -1006,6 +1040,11 @@ mod tests {
         assert!(!wanted(false, 5000, false), "Advanced weather off");
         assert!(!wanted(true, 5000, true), "NVF_RAIN_LIGHT=0");
         assert!(wanted(true, 1, false));
+        // The wet ground's demand from its state: outdoors, above water, something wet shown.
+        assert!(wet_wants_lamps(true, false, true));
+        assert!(!wet_wants_lamps(false, false, true), "indoors");
+        assert!(!wet_wants_lamps(true, true, true), "under water");
+        assert!(!wet_wants_lamps(true, false, false), "dry");
         let empty = empty_table();
         assert_eq!(empty.len(), TABLE_WIDTH as usize);
         assert!(empty.iter().all(|v| *v == [0.0; 4]), "the texture starts zeroed, the same table");
@@ -1061,6 +1100,19 @@ mod tests {
         // Left out of the choice: its weight is the shelter's.
         let inside = lamp(1, at(-500.0, 0.0, 200.0), 300.0, Vec3::ONE);
         assert!(choose(&[(inside, 0.0)], at(-500.0, 0.0, 150.0)).is_empty());
+    }
+
+    /// The choice runs before the wet camera reads its count, and the wet ground's demand is
+    /// its state's, not the camera uniform's (no frame on last frame's count).
+    #[test]
+    fn the_choice_comes_before_the_wet_camera() {
+        let source = include_str!("rain_light.rs").replace("\r\n", "\n");
+        let start = source.find("            choose_lights\n").expect("the choice's systems");
+        let end = start + source[start..].find("let Some(render_app)").expect("the plugin's render part");
+        assert!(source[start..end].contains(".before(crate::rain_wet::follow_camera)"));
+        assert!(!source.contains(concat!("RainWet", "::draws")), "the demand is the wet state's");
+        // rain_wet.rs never orders its camera before the choice (no cycle).
+        assert!(!include_str!("rain_wet.rs").contains(concat!("before(crate::rain_light", "::")));
     }
 
     /// The shader holds the constants and the layout the CPU side has, and no bindings.

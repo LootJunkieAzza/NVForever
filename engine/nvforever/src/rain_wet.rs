@@ -32,13 +32,23 @@
 //! - **Vegetation is not wetted here** (phase 4) [design: an NVForever adaptation]: trees, leaf
 //!   cards, billboards and grass take their own wet look per plant (veg_wet.rs: read at the root,
 //!   stable as a card sways) and, while the vegetation map is on, write a mark into the colour
-//!   target's alpha in the main pass (veg_wet.wesl `veg_wet_mark`, 253/255; every other opaque
-//!   surface writes 1). The draw reads it from the copy (`wet_plant`), before any cover path, and
+//!   target's alpha in the main pass (veg_wet.wesl `VEG_WET_MARK`, 253/255; every other opaque
+//!   surface writes 1). The draw reads it from the copy (`wet_owned`), before any cover path, and
 //!   leaves the plant's share of the pixel alone: no darkening or sheen twice, with Screen-space
 //!   reflections off or on (the surface buffer is not needed). Chosen over a new prepass target
 //!   (a channel on every opaque pipeline, its memory and bandwidth) and over leaving the darkening
 //!   to this draw (per pixel, so a swaying card's edge would flicker across shelter edges).
 //!   Placed plants drawn through the NIF material write no mark and are wetted here as before.
+//!   **One owner a pixel** (phase 4 review): the marks are a band, not "any low alpha"
+//!   (rain_wet.wesl `wet_owned`): 253/255 for vegetation, 251/255 for a tracked actor's lit solid
+//!   shapes (nif_material.wesl `NVF_WET_ACTOR_MARK`, written with Advanced weather on whether
+//!   the actor's slot is dry or wet: actor_wet.rs wets them, so the composite must not wet them
+//!   again); anything below 250.5/255 is no mark. With alpha to coverage (`SOFT_EDGES`,
+//!   `GRASS_COVERAGE`) a mark cannot survive a partial edge's resolve, so a fragment owns its
+//!   pixel only from 0.96 of coverage (then it writes its mark and takes its own look); a partial
+//!   edge keeps its coverage, takes no look of its own and is wetted here: nothing twice, nothing
+//!   left dry. Every other coverage edge from 0.96 is written whole, so no resolved mix of an edge
+//!   with the ground falls in the band (tests `a_coverage_edge_never_reads_as_a_mark`).
 //! - **Second surfaces** (rain_cover/deep.rs): a place a second level's height under its known
 //!   top takes the level-aware paths for its film, and a lower floor the cover measured receives
 //!   puddles where the slant carries the rain in under the rim (rain_wet.wesl `LEVEL_UNDER`).
@@ -450,7 +460,8 @@ pub struct RainWet {
     pub origin: Vec4,
     /// xy: the main pass's origin in the target (pixels); zw: its size (render world, [`fit_view`]).
     pub viewport: Vec4,
-    /// x: the film; y: the standing water; z: the rain falling now; w: the storm.
+    /// x: the film; y: the standing water; z: the rain falling now at the camera ([`local_rate`]:
+    /// none ahead of a storm front, so no rain rings there); w: the storm.
     pub wet: Vec4,
     /// xy: the rain's slant; z: seconds within [`CLOCK_WRAP`]; w: 1 to draw.
     pub air: Vec4,
@@ -532,6 +543,26 @@ impl RainWet {
     pub fn draws(&self) -> bool {
         self.air.w > 0.5
     }
+}
+
+/// Whether the wet pass has anything to draw this frame, from the frame's resources alone (not
+/// from the camera's published [`RainWet`], which [`follow_camera`] writes from this same test):
+/// Advanced weather on, the test aid not `0`, outdoors (`sky` without an interior), the camera
+/// not under water, and the stores or the ground's map showing anything. The lamp table's
+/// demand (rain_light.rs `choose_lights`, before [`follow_camera`]) tests the same resources
+/// (`wet_wants_lamps`), never last frame's uniform.
+pub fn wet_wanted(sky: Option<&SkyState>, submerged: bool, wetness: &RainWetness, ground: Option<&crate::rain_ground::RainGround>) -> bool {
+    crate::wind_field::advanced() && *AID != Aid::Off && sky.is_some_and(|s| s.interior.is_none()) && !submerged && (wetness.shows() || ground.is_some_and(crate::rain_ground::RainGround::shows))
+}
+
+/// The rain falling at the camera for the puddles' rings (the uniform's `wet.z`), 0..1: the
+/// weather's `rain` times the local, front-aware share there (rain_haze.rs `LocalRain`, as
+/// rain_impacts.rs `local_share` reads it: 1 while not known), capped at 1, so no rain rings ahead
+/// of a storm front [design: puddles lie within PUDDLE_FAR, 1,300 units, of the camera, so the
+/// camera's share stands for them].
+pub fn local_rate(rain: f32, local: Option<&crate::rain_haze::LocalRain>) -> f32 {
+    let rain = if rain.is_finite() { rain.clamp(0.0, 1.0) } else { 0.0 };
+    (rain * crate::rain_impacts::local_share(local)).clamp(0.0, 1.0)
 }
 
 pub struct RainWetPlugin;
@@ -656,17 +687,20 @@ pub(crate) fn integrate(
 
 /// Each frame: the stores, the rain now, the streaks' slant and the camera into the camera's
 /// [`RainWet`] (added to the main camera here); drawn only outdoors, above water, with Advanced
-/// weather on and something wet.
+/// weather on and something wet. With Advanced weather off (or the aid's `0`) the component is
+/// taken off the camera (as graphics.rs takes the streaks' off), so no uniform is extracted or
+/// written; it comes back when the switch does.
 #[allow(clippy::type_complexity)]
 pub(crate) fn follow_camera(
     mut commands: Commands,
-    (sky, wind, submerged, wetness, ground, lamps): (
+    (sky, wind, submerged, wetness, ground, lamps, local): (
         Option<Res<SkyState>>,
         Option<Res<crate::wind_field::WindState>>,
         Option<Res<crate::underwater::CameraSubmerged>>,
         Res<RainWetness>,
         Option<Res<crate::rain_ground::RainGround>>,
         Option<Res<crate::rain_light::RainLightTable>>,
+        Option<Res<crate::rain_haze::LocalRain>>,
     ),
     (time, real): (Res<Time<Virtual>>, Res<Time<Real>>),
     steps: Option<Res<crate::puddle_step::PuddleSteps>>,
@@ -674,6 +708,14 @@ pub(crate) fn follow_camera(
     mut cams: Query<(Entity, &GlobalTransform, &Projection, Option<&DistanceFog>, Option<&mut RainWet>), With<FlyCam>>,
 ) {
     let Ok((entity, gt, proj, fog, wet)) = cams.single_mut() else { return };
+    // The switch first: off, no component (once), nothing else asked.
+    if !crate::wind_field::advanced() || *AID == Aid::Off {
+        if wet.is_some() {
+            commands.entity(entity).remove::<RainWet>();
+            guard.cut();
+        }
+        return;
+    }
     let Some(mut wet) = wet else {
         commands.entity(entity).insert(RainWet::default());
         return;
@@ -689,13 +731,7 @@ pub(crate) fn follow_camera(
         return;
     };
     let under = submerged.is_some_and(|s| s.0);
-    // The switch first: with Advanced weather off nothing else is asked.
-    let draws = crate::wind_field::advanced()
-        && *AID != Aid::Off
-        && sky.interior.is_none()
-        && !under
-        && (wetness.shows() || ground.as_deref().is_some_and(crate::rain_ground::RainGround::shows));
-    if !draws {
+    if !wet_wanted(Some(&*sky), under, &wetness, ground.as_deref()) {
         if wet.air.w != 0.0 {
             wet.air.w = 0.0;
         }
@@ -726,7 +762,9 @@ pub(crate) fn follow_camera(
         origin: cam.extend(crate::sky::SKY_DEPTH_FROM),
         // The render world's ([`fit_view`]).
         viewport: Vec4::new(0.0, 0.0, 1.0, 1.0),
-        wet: Vec4::new(wetness.film, wetness.water, rain, storm),
+        // z: the rain at the camera for the puddles' rings (none ahead of a front); the overcast
+        // above keeps the weather's own rain (cloud stands over the dry side too).
+        wet: Vec4::new(wetness.film, wetness.water, local_rate(rain, local.as_deref()), storm),
         air: Vec4::new(slant.x, slant.y, clock, 1.0),
         fog: Vec4::new(air_fog.near, air_fog.far, air_fog.power, air_fog.strength),
         fog_colour: colour.extend(if display { 1.0 } else { 0.0 }),
@@ -933,12 +971,13 @@ fn prepare_bind_groups(
     ),
     (cache, device, uniforms): (Res<PipelineCache>, Res<RenderDevice>, Res<ComponentUniforms<RainWet>>),
     (images, fallback): (Res<RenderAssets<GpuImage>>, Res<FallbackImage>),
-    views: Query<(Entity, &RainWet, &Msaa, &ViewPrepassTextures, Option<&ViewTransmissionTexture>, (Option<&NvfSurfaceBuffer>, Option<&WetCube>), Has<WetBind>)>,
+    views: Query<(Entity, Option<&RainWet>, &Msaa, &ViewPrepassTextures, Option<&ViewTransmissionTexture>, (Option<&NvfSurfaceBuffer>, Option<&WetCube>), Has<WetBind>)>,
 ) {
     for (entity, wet, msaa, prepass, copy, (surface, cube), bound) in &views {
         let multi = msaa.samples() > 1;
-        // In the frame the multisampling switches, the depth and the view can disagree.
-        let depth = prepass.depth_only_view().filter(|_| wet.draws() && crate::ssao::depth_multisampled(prepass) == Some(multi));
+        // In the frame the multisampling switches, the depth and the view can disagree. A view
+        // whose component was taken off (Advanced weather off) lets its bindings go here too.
+        let depth = prepass.depth_only_view().filter(|_| wet.is_some_and(RainWet::draws) && crate::ssao::depth_multisampled(prepass) == Some(multi));
         // Without the cover grid's texture there is no telling a roof's shade: nothing drawn.
         let (Some(depth), Some(copy), Some(cover), Some(ground), Some(uniform)) = (depth, copy, cover.as_deref(), ground.as_deref(), uniforms.uniforms().binding()) else {
             if bound {
@@ -1069,14 +1108,48 @@ mod twin {
         (SEALED_SHEEN + (1.0 - SEALED_SHEEN) * porosity) * (1.0 + (METAL_SHEEN - 1.0) * metal)
     }
 
-    /// Vegetation's mark and the share from which a pixel counts as wholly plant (rain_wet.wesl
-    /// `PLANT_MARK`, `PLANT_WHOLE`; veg_wet.wesl `VEG_WET_MARK`).
+    /// The owners' marks, the band's lowest alpha, the coverage from which an alpha-to-coverage
+    /// fragment owns its pixel, and the share from which a pixel counts as wholly owned
+    /// (rain_wet.wesl `PLANT_MARK`, `ACTOR_MARK`, `MARK_LOWEST`, `MARK_SOLID`, `PLANT_WHOLE`;
+    /// veg_wet.wesl `VEG_WET_MARK`, `VEG_WET_SOLID`; nif_material.wesl `NVF_WET_ACTOR_MARK`,
+    /// `NVF_WET_SOLID`).
     pub const PLANT_MARK: f32 = 253.0 / 255.0;
+    pub const ACTOR_MARK: f32 = 251.0 / 255.0;
+    pub const MARK_LOWEST: f32 = 250.5 / 255.0;
+    pub const MARK_SOLID: f32 = 0.96;
     pub const PLANT_WHOLE: f32 = 0.95;
 
-    /// `wet_plant`: a pixel's share of self-wetting vegetation from the copy's alpha.
-    pub fn plant_share(a: f32) -> f32 {
+    /// `wet_owned`: a pixel's share owned by what wets itself, from the copy's alpha; none below
+    /// the band (or for an alpha that is no number).
+    pub fn owned_share(a: f32) -> f32 {
+        if a.is_nan() || a < MARK_LOWEST {
+            return 0.0;
+        }
         ((1.0 - a) / ((1.0 - PLANT_MARK) * PLANT_WHOLE)).clamp(0.0, 1.0)
+    }
+
+    /// A multisampled pixel's resolve: the mean of its samples' alphas.
+    pub fn resolve(samples: &[f32]) -> f32 {
+        samples.iter().sum::<f32>() / samples.len().max(1) as f32
+    }
+
+    /// The fewest and most samples of `n` a fragment of alpha-to-coverage alpha `a` covers
+    /// [hypothesis: floor(a n) to ceil(a n), which holds rounding and the dithered patterns some
+    /// hardware uses].
+    pub fn coverage(a: f32, n: usize) -> (usize, usize) {
+        let x = a.clamp(0.0, 1.0) * n as f32;
+        ((x.floor() as usize).min(n), (x.ceil() as usize).min(n))
+    }
+
+    /// The alpha an alpha-to-coverage fragment of edge `edge` writes with Advanced weather on, as
+    /// tree.wesl, grass.wesl and nif_material.wesl write it: `mark` where it owns its pixel (from
+    /// MARK_SOLID; `None` for a shape that owns nothing), else 1 from MARK_SOLID, else the edge.
+    pub fn coverage_alpha(edge: f32, mark: Option<f32>) -> f32 {
+        match mark {
+            Some(m) if edge >= MARK_SOLID => m,
+            None if edge >= MARK_SOLID => 1.0,
+            _ => edge,
+        }
     }
 
     /// The alpha a target of `bits` per channel (8: unorm; 16: half float) holds for `a` 0..1.
@@ -1238,19 +1311,33 @@ mod reflect_twin {
     }
 
     /// `wet_lamps` on the table's texels (rain_light.rs `table_texels`), `lights` the uniform's
-    /// `weather.y`.
+    /// `weather.y`: the film's side of [`lamp_pair`] alone.
     pub fn lamps(table: &[[f32; 4]], lights: f32, world: Vec3, n: Vec3, to_eye: Vec3, rough: f32) -> Vec3 {
-        if lights < 0.5 {
-            return Vec3::ZERO;
+        lamp_pair(table, lights, world, (n, rough, true), (n, rough, false), to_eye, &mut 0).0
+    }
+
+    /// `wet_lamp_pair`: one traversal of the table for the film (`film`: normal, roughness,
+    /// asked) and the puddle's water (`pool`); the texels read are added to `reads`.
+    pub fn lamp_pair(table: &[[f32; 4]], lights: f32, world: Vec3, film: (Vec3, f32, bool), pool: (Vec3, f32, bool), to_eye: Vec3, reads: &mut usize) -> (Vec3, Vec3) {
+        let (n_film, rough_film, want_film) = film;
+        let (n_pool, rough_pool, want_pool) = pool;
+        if lights < 0.5 || !(want_film || want_pool) {
+            return (Vec3::ZERO, Vec3::ZERO);
         }
-        let load = |i: usize| Vec4::from_array(table[i]);
+        let mut load = |i: usize| {
+            *reads += 1;
+            Vec4::from_array(table[i])
+        };
         let head = load(0);
         let count = (head.x as i32).clamp(0, crate::rain_light::MAX_LIGHTS as i32) as usize;
         let physical = head.y > 0.5;
-        let r = rough.max(LAMP_ROUGH_LEAST);
-        let a = r * r;
-        let nv = n.dot(to_eye).max(1.0e-3);
-        let mut sum = Vec3::ZERO;
+        let r_film = rough_film.max(LAMP_ROUGH_LEAST);
+        let a_film = r_film * r_film;
+        let r_pool = rough_pool.max(LAMP_ROUGH_LEAST);
+        let a_pool = r_pool * r_pool;
+        let nv_film = n_film.dot(to_eye).max(1.0e-3);
+        let nv_pool = n_pool.dot(to_eye).max(1.0e-3);
+        let (mut sum_film, mut sum_pool) = (Vec3::ZERO, Vec3::ZERO);
         let mut used = 0;
         for i in 0..count {
             if used >= LAMP_EVAL {
@@ -1264,19 +1351,25 @@ mod reflect_twin {
                 continue;
             }
             let to_light = offset / d2.max(1.0e-4).sqrt();
-            let nl = n.dot(to_light);
-            if nl <= 0.0 {
+            let nl_film = if want_film { n_film.dot(to_light) } else { 0.0 };
+            let nl_pool = if want_pool { n_pool.dot(to_light) } else { 0.0 };
+            if nl_film <= 0.0 && nl_pool <= 0.0 {
                 continue;
             }
             used += 1;
             let lamp = load(2 + 3 * i);
             let cone = load(3 + 3 * i);
             let s = ((cone.truncate().dot(-to_light) - cone.w) / (lamp.w - cone.w).max(1.0e-4)).clamp(0.0, 1.0);
+            let light = lamp.truncate().max(Vec3::ZERO) * (crate::rain_light::falloff(d2.sqrt(), place.w, physical) * s * s * std::f32::consts::PI);
             let h = (to_light + to_eye).normalize();
-            let brdf = glint_brdf(n.dot(h).max(0.0), nl, nv, a);
-            sum += lamp.truncate().max(Vec3::ZERO) * (crate::rain_light::falloff(d2.sqrt(), place.w, physical) * s * s * brdf * nl * std::f32::consts::PI);
+            if nl_film > 0.0 {
+                sum_film += light * (glint_brdf(n_film.dot(h).max(0.0), nl_film, nv_film, a_film) * nl_film);
+            }
+            if nl_pool > 0.0 {
+                sum_pool += light * (glint_brdf(n_pool.dot(h).max(0.0), nl_pool, nv_pool, a_pool) * nl_pool);
+            }
         }
-        sum.min(Vec3::splat(LAMP_GLINT_MOST))
+        (sum_film.min(Vec3::splat(LAMP_GLINT_MOST)), sum_pool.min(Vec3::splat(LAMP_GLINT_MOST)))
     }
 }
 
@@ -1768,6 +1861,35 @@ mod tests {
         const { assert!(LAMP_POOL_FROM < LAMP_FILM_FROM && LAMP_FILM_FROM <= 1.0) };
     }
 
+    /// One traversal for the film and the pool (phase 4 review): each side as its own scan gives
+    /// it where only that side's lights count, no read when neither side is asked, and at most
+    /// 1 + MAX_LIGHTS + 2 LAMP_EVAL texels (25) a pixel for both, where two scans read up to 50.
+    #[test]
+    fn the_film_and_the_pool_share_one_traversal() {
+        use crate::rain_light::{table_texels, Lamp, MAX_LIGHTS};
+        use reflect_twin::*;
+        const POOL_ROUGH: f32 = 0.05;
+        let n = Vec3::Y;
+        let np = Vec3::new(0.1, 1.0, -0.05).normalize();
+        let to_eye = Vec3::new(1.0, 0.3, 0.0).normalize();
+        let mirror = Vec3::new(-to_eye.x, to_eye.y, -to_eye.z);
+        let lamp = |key: u64, at: Vec3, colour: f32| (Lamp { key, position: at, range: 900.0, colour: Vec3::splat(colour), held: colour, cone: None }, 1.0);
+        let few = table_texels(&[lamp(1, mirror * 300.0, 0.02), lamp(2, Vec3::new(0.3, 0.3, 1.0).normalize() * 300.0, 0.05)], false, 1.0);
+        let (film, pool) = lamp_pair(&few, 1.0, Vec3::ZERO, (n, 0.3, true), (np, POOL_ROUGH, true), to_eye, &mut 0);
+        assert!((film - lamps(&few, 1.0, Vec3::ZERO, n, to_eye, 0.3)).abs().max_element() < 1e-6, "{film}");
+        assert!((pool - lamps(&few, 1.0, Vec3::ZERO, np, to_eye, POOL_ROUGH)).abs().max_element() < 1e-6, "{pool}");
+        assert!(film.max_element() > 0.0 && pool.max_element() > 0.0);
+        let (none_film, none_pool) = lamp_pair(&few, 1.0, Vec3::ZERO, (n, 0.3, false), (np, POOL_ROUGH, false), to_eye, &mut 0);
+        assert_eq!((none_film, none_pool), (Vec3::ZERO, Vec3::ZERO));
+        let (_, alone) = lamp_pair(&few, 1.0, Vec3::ZERO, (n, 0.3, false), (np, POOL_ROUGH, true), to_eye, &mut 0);
+        assert_eq!(alone, pool, "the pool alone as with the film");
+        // A full table in range on both sides: at most 25 reads.
+        let full: Vec<_> = (0..MAX_LIGHTS as u64).map(|k| lamp(k + 1, mirror * 300.0 + Vec3::new(0.0, k as f32, 0.0), 0.01)).collect();
+        let mut reads = 0;
+        lamp_pair(&table_texels(&full, false, 1.0), 1.0, Vec3::ZERO, (n, 0.3, true), (np, POOL_ROUGH, true), to_eye, &mut reads);
+        assert!(reads <= 1 + MAX_LIGHTS + 2 * LAMP_EVAL && reads <= 25, "{reads}");
+    }
+
     /// rain_wet.wesl's reflection lines and constants, as the CPU twins above have them; the
     /// lamp table bound and read only through `wet_lamps`; the darkening untouched by the weather.
     #[test]
@@ -1822,33 +1944,45 @@ mod tests {
             "let sharp = 1.0 - smoothstep(FAR_ROUGH_FROM, FAR_ROUGH_TO, rough);",
             "let edge = smoothstep(0.0, FAR_EDGE, inside);",
             "return WetFar(colour, far * sharp * edge, far * reach, select(0.0, 1.0, there >= wet.origin.w));",
-            // The lamps, as `reflect_twin::lamps`.
-            "if wet.weather.y < 0.5 {",
+            // The lamps, as `reflect_twin::lamp_pair`: one traversal for the film and the pool.
+            "if wet.weather.y < 0.5 || !(want_film || want_pool) {",
             "let count = clamp(i32(head.x), 0, NVF_RAIN_LIGHT_MAX);",
-            "let r = max(rough, LAMP_ROUGH_LEAST);",
+            "let r_film = max(rough_film, LAMP_ROUGH_LEAST);",
+            "let r_pool = max(rough_pool, LAMP_ROUGH_LEAST);",
             "if used >= LAMP_EVAL {",
+            "let nl_film = select(0.0, dot(n_film, to_light), want_film);",
+            "let nl_pool = select(0.0, dot(n_pool, to_light), want_pool);",
+            "if nl_film <= 0.0 && nl_pool <= 0.0 {",
             "let s = clamp((dot(cone.xyz, -to_light) - cone.w) / max(lamp.w - cone.w, 1.0e-4), 0.0, 1.0);",
-            "let brdf = wet_glint_brdf(max(dot(n, h), 0.0), nl, nv, a);",
-            "sum += max(lamp.rgb, vec3<f32>(0.0)) * (nvf_rain_light_falloff(d2, r2, physical) * s * s * brdf * nl * WET_PI);",
-            "return min(sum, vec3<f32>(LAMP_GLINT_MOST));",
+            "let light = max(lamp.rgb, vec3<f32>(0.0)) * (nvf_rain_light_falloff(d2, r2, physical) * s * s * WET_PI);",
+            "g.film += light * (wet_glint_brdf(max(dot(n_film, h), 0.0), nl_film, nv_film, a_film) * nl_film);",
+            "g.pool += light * (wet_glint_brdf(max(dot(n_pool, h), 0.0), nl_pool, nv_pool, a_pool) * nl_pool);",
+            "g.film = min(g.film, vec3<f32>(LAMP_GLINT_MOST));",
+            "g.pool = min(g.pool, vec3<f32>(LAMP_GLINT_MOST));",
+            "return wet_lamp_pair(world, n, rough, true, n, rough, false, to_eye).film;",
             "return a2 / (WET_PI * q * q) / (4.0 * (nl * (1.0 - k) + k) * (nv * (1.0 - k) + k));",
             // The composite: shelter by the exposure already read, the lamps on strong film and on
-            // puddles where the trace finds nothing.
+            // puddles where the trace finds nothing, one traversal; no film where a pool replaces it.
             "let open = mix(SHELTER_SKY_KEEP, 1.0, clamp(exposure, 0.0, 1.0));",
+            "let film_seen = sheen > 1.0e-4 && pool < 1.0;",
+            "let glints = wet_lamp_pair(world, n, rough, film_seen && w_film * keep >= LAMP_FILM_FROM, np, NVF_PUDDLE_ROUGH, pool >= LAMP_POOL_FROM, to_eye);",
             "film_env = wet_fallback(wet_reflect_way(-to_eye, n, n), rough, dist, open, surf).colour;",
-            "if w_film * keep >= LAMP_FILM_FROM {",
-            "if pool >= LAMP_POOL_FROM {",
-            "glint = wet_lamps(world, np, to_eye, NVF_PUDDLE_ROUGH) * (1.0 - mirror.a);",
+            "film_env += glints.film;",
+            "let glint = glints.pool * (1.0 - mirror.a);",
             "var out_w = mix(surf_w * k, wet_to_space(film_env), wet_weight_in_space(sheen));",
             "import nvforever::rain_light::{nvf_rain_light_falloff, NVF_RAIN_LIGHT_MAX};",
             "import nvforever::rain_optics::nvf_puddle_env;",
         ] {
             assert!(source.contains(line), "{line}");
         }
-        // The table read only in `wet_lamps`; the fallback and the lamps called where the twins say.
+        // The table read only in `wet_lamp_pair` (one traversal a pixel); the fallback and the
+        // lamps called where the twins say.
         assert_eq!(source.matches("textureLoad(light_table, ").count(), 4);
         assert_eq!(source.matches("wet_fallback(").count(), 4, "defined once; the film, the puddle and the view");
-        assert_eq!(source.matches("wet_lamps(").count(), 4, "defined once; the film, the puddle and the view");
+        assert_eq!(source.matches("wet_lamps(").count(), 2, "defined once; the view");
+        assert_eq!(source.matches("wet_lamp_pair(").count(), 3, "defined once; `wet_lamps` and the composite, once");
+        let film_at = source.find("let glints = wet_lamp_pair(").expect("the composite's one traversal");
+        assert!(film_at < source.find("film_env += glints.film;").unwrap() && film_at < source.find("let glint = glints.pool * (1.0 - mirror.a);").unwrap());
         assert_eq!(source.matches("wet_far(").count(), 2, "defined once, called once");
         // The darkening is the diffuse part's alone: no weather, flash or shelter in it.
         let dark = source.lines().find(|l| l.contains("let k = wet_factor_in_space(")).expect("the darkening");
@@ -2077,46 +2211,154 @@ mod tests {
         let veg = include_str!("veg_wet.wesl").replace("\r\n", "\n");
         let tree = include_str!("tree.wesl").replace("\r\n", "\n");
         let grass = include_str!("grass.wesl").replace("\r\n", "\n");
-        // One mark on both sides, the CPU twin's.
+        let nif = include_str!("../../nvf-assets/src/nif_material.wesl").replace("\r\n", "\n");
+        // One set of marks on every side, the CPU twin's.
         let (mark, veg_mark) = (shader_f32(&wet, "PLANT_MARK"), shader_f32(&veg, "VEG_WET_MARK"));
         assert_eq!(mark, veg_mark);
         assert!((mark - twin::PLANT_MARK).abs() < 1e-6, "{mark}");
+        let (actor, nif_actor) = (shader_f32(&wet, "ACTOR_MARK"), shader_f32(&nif, "NVF_WET_ACTOR_MARK"));
+        assert_eq!(actor, nif_actor);
+        assert!((actor - twin::ACTOR_MARK).abs() < 1e-6, "{actor}");
+        assert!((shader_f32(&wet, "MARK_LOWEST") - twin::MARK_LOWEST).abs() < 1e-6);
+        for solid in [shader_f32(&wet, "MARK_SOLID"), shader_f32(&veg, "VEG_WET_SOLID"), shader_f32(&nif, "NVF_WET_SOLID")] {
+            assert_eq!(solid, twin::MARK_SOLID);
+        }
         assert_eq!(shader_f32(&wet, "PLANT_WHOLE"), twin::PLANT_WHOLE);
-        // The writers: the main pass only, never with alpha to coverage; 1 while the map is off.
-        assert!(veg.contains("return select(1.0, VEG_WET_MARK, textureLoad(map, vec2<i32>(0, VEG_SIDE), 0).x > 0.5);"));
-        assert!(tree.contains("@if(!PREPASS_PIPELINE && !SOFT_EDGES) out.color.a = veg_wet_mark(veg_wet_map);"));
-        assert!(tree.contains("veg_wet_mark, VEG_LEAF_DARKEN"));
-        let coverage = grass.find("    out.color.a = coverage;\n").expect("grass's own alpha");
-        let marked = grass.find("    @if(!GRASS_COVERAGE) out.color.a = veg_wet_mark(veg_wet_map);").expect("grass's mark");
-        assert!(coverage < marked, "the mark written last");
-        assert!(grass.contains("veg_wet_mark, VEG_GRASS_HEIGHT"));
+        // The writers: the main pass only (the fragments are !PREPASS_PIPELINE), only with
+        // Advanced weather on and the map on, the mark only where the fragment owns its pixel.
+        assert!(veg.contains("return textureLoad(map, vec2<i32>(0, VEG_SIDE), 0).x > 0.5;"));
+        assert!(tree.contains("if veg_live && veg_wet_on(veg_wet_map) {"));
+        assert!(tree.contains("let veg_live = globals.nvf_weather.x > 0.5;"));
+        assert!(tree.contains("@if(SOFT_EDGES) veg_own = edge >= VEG_WET_SOLID;"));
+        assert!(tree.contains("@if(SOFT_EDGES) out.color.a = select(select(edge, 1.0, veg_live && edge >= VEG_WET_SOLID), VEG_WET_MARK, veg_own);"));
+        assert!(tree.contains("@if(!SOFT_EDGES) out.color.a = select(1.0, VEG_WET_MARK, veg_own);"));
+        assert!(tree.contains("veg_wet_on, VEG_WET_MARK, VEG_WET_SOLID"));
+        assert!(grass.contains("@if(!PREPASS_PIPELINE) if globals.nvf_weather.x > 0.5 && veg_wet_on(veg_wet_map) {"));
+        assert!(grass.contains("@if(GRASS_COVERAGE) veg_own = veg_own && coverage >= VEG_WET_SOLID;"));
+        assert!(grass.contains("if veg_own && veg_w > 0.0 {"));
+        assert!(grass.contains("    out.color.a = select(select(coverage, 1.0, globals.nvf_weather.x > 0.5 && coverage >= VEG_WET_SOLID), VEG_WET_MARK, veg_own);\n"));
+        assert!(grass.contains("veg_wet_on, VEG_WET_MARK, VEG_WET_SOLID, VEG_WET_UNOWNED"));
+        assert!(!tree.contains("veg_wet_mark") && !grass.contains("veg_wet_mark"));
+        // The actors' writer (nif_material.wesl): owned whether the slot is dry or wet.
+        assert!(nif.contains("actor_owns = nvf_actor_kind(actor_tag) != 0u && actor_lit_shape && actor_solid;"));
+        assert!(nif.contains("@if(SOFT_EDGES) actor_owns = actor_owns && edge >= NVF_WET_SOLID;"));
+        assert!(nif.contains("@if(NVF_ACTOR_WET && !PREPASS_PIPELINE && !BLEND_MULTIPLY) if actor_owns && out.color.a > -0.5 { out.color.a = NVF_WET_ACTOR_MARK; }"));
+        assert!(nif.contains("@if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && SOFT_EDGES) if globals.nvf_weather.x > 0.5 && edge >= NVF_WET_SOLID {"));
         let off = crate::veg_wet::VegWet::default();
         assert!(off.texels()[crate::veg_wet::CELLS][0] < 0.5, "the map starts off: no mark");
-        // The reader: the copy's alpha before any cover path, a whole plant discarded, a share of
+        // The reader: the copy's alpha before any cover path, a whole owner discarded, a share of
         // one scaling every change.
         for line in [
             "let shown = textureLoad(scene, pixel, 0);",
-            "let plant = wet_plant(shown.a);",
-            "if plant >= 1.0 && !viewing {\n        discard;",
+            "let owned = wet_owned(shown.a);",
+            "if owned >= 1.0 && !viewing {\n        discard;",
             "let colour = shown.rgb;",
-            "* (1.0 - smoothstep(FOG_FADE, FOG_MOST, fog)) * (1.0 - plant);",
-            "return clamp((1.0 - a) / ((1.0 - PLANT_MARK) * PLANT_WHOLE), 0.0, 1.0);",
+            "* (1.0 - smoothstep(FOG_FADE, FOG_MOST, fog)) * (1.0 - owned);",
+            "    if !(a >= MARK_LOWEST) {\n        return 0.0;\n    }\n    return clamp((1.0 - a) / ((1.0 - PLANT_MARK) * PLANT_WHOLE), 0.0, 1.0);",
         ] {
             assert!(wet.contains(line), "{line}");
         }
-        assert!(wet.find("let plant = wet_plant(shown.a);").unwrap() < wet.find("let held = wet_ground(world, n);").unwrap(), "no path walked for a plant");
+        assert!(wet.find("let owned = wet_owned(shown.a);").unwrap() < wet.find("let held = wet_ground(world, n);").unwrap(), "no path walked for an owner");
         assert_eq!(wet.matches("textureLoad(scene, pixel, 0)").count(), 1, "the copy read once");
-        // The arithmetic: every other surface none, a plant whole in either target.
-        assert_eq!(twin::plant_share(1.0), 0.0);
-        assert_eq!(twin::plant_share(1.5), 0.0, "never below none");
+        // The arithmetic: every other surface none, an owner whole in either target.
+        assert_eq!(twin::owned_share(1.0), 0.0);
+        assert_eq!(twin::owned_share(1.5), 0.0, "never below none");
         for bits in [8, 16] {
-            assert_eq!(twin::plant_share(twin::stored(1.0, bits)), 0.0, "{bits}");
-            assert_eq!(twin::plant_share(twin::stored(twin::PLANT_MARK, bits)), 1.0, "{bits}");
+            assert_eq!(twin::owned_share(twin::stored(1.0, bits)), 0.0, "{bits}");
+            assert_eq!(twin::owned_share(twin::stored(twin::PLANT_MARK, bits)), 1.0, "{bits}");
+            assert_eq!(twin::owned_share(twin::stored(twin::ACTOR_MARK, bits)), 1.0, "{bits}");
             // A 4x multisampled pixel, k of its samples plant, resolved (the mean) and stored.
-            let shares: Vec<f32> = (0..=4).map(|k| twin::plant_share(twin::stored((k as f32 * twin::PLANT_MARK + (4 - k) as f32) / 4.0, bits))).collect();
+            let shares: Vec<f32> = (0..=4).map(|k| twin::owned_share(twin::stored((k as f32 * twin::PLANT_MARK + (4 - k) as f32) / 4.0, bits))).collect();
             assert!(shares.windows(2).all(|w| w[0] <= w[1]), "{bits}: {shares:?}");
             assert_eq!((shares[0], shares[4]), (0.0, 1.0), "{bits}");
             assert!((0.4..=0.6).contains(&shares[2]), "{bits}: half the samples, about half: {shares:?}");
+        }
+    }
+
+    /// The puddles' rings take the rain at the camera (phase 4 review): the weather's rain while
+    /// the local share is not known, none ahead of a storm front, capped at 1 behind it, none
+    /// for a rain that is no number; the uniform's `wet.z` is written from it.
+    #[test]
+    fn the_rings_take_the_local_rain() {
+        use crate::rain_haze::LocalRain;
+        assert_eq!(local_rate(0.6, None), 0.6);
+        assert_eq!(local_rate(0.6, Some(&LocalRain { share: 0.0, known: false })), 0.6, "not known: the weather's");
+        assert_eq!(local_rate(0.6, Some(&LocalRain { share: 0.0, known: true })), 0.0, "ahead of a front");
+        assert_eq!(local_rate(0.6, Some(&LocalRain { share: 0.5, known: true })), 0.3);
+        assert_eq!(local_rate(0.6, Some(&LocalRain { share: 64.0, known: true })), 1.0, "capped");
+        assert_eq!(local_rate(f32::NAN, None), 0.0);
+        assert_eq!(local_rate(2.0, None), 1.0);
+        let source = include_str!("rain_wet.rs");
+        assert!(source.contains(concat!("wet: Vec4::new(wetness.film, wetness.water, local_rate(rain, ", "local.as_deref()), storm),")));
+    }
+
+    /// With Advanced weather off the camera carries no wet uniform (taken off, as the streaks'
+    /// are), and the lamp demand's test is a function of the frame's resources alone.
+    #[test]
+    fn off_takes_the_component_away() {
+        let source = include_str!("rain_wet.rs").replace("\r\n", "\n");
+        let off = source.find(concat!("    if !crate::wind_field::advanced() || *AID == Aid::Off {\n        if wet.is_some() {\n            commands.entity(entity).remove::<", "RainWet>();")).expect("the switch first");
+        assert!(off < source.find(concat!("commands.entity(entity).insert(", "RainWet::default());")).unwrap(), "removed before it could be added");
+        assert!(source.contains(concat!("if !wet_wanted(Some(&*sky), under, &wetness, ", "ground.as_deref()) {")));
+        let wetness = RainWetness { film: 1.0, water: 0.0 };
+        assert!(!wet_wanted(None, false, &wetness, None), "no sky: nothing");
+    }
+
+    /// The marks are a band (phase 4 review): only the owners' codes read as owned; every other
+    /// alpha below 1 (the Pip-Boy screen, the skin split, a coverage edge) is no mark, in an 8-bit
+    /// or a half-float target, alone or resolved with the ground at 2, 4 or 8 samples.
+    #[test]
+    fn only_the_owners_codes_read_as_owned() {
+        for bits in [8, 16] {
+            for a in [0.25, -1.0, 0.0, 0.6, 0.9, 0.95, 0.97, 0.98] {
+                assert_eq!(twin::owned_share(twin::stored(a, bits)), 0.0, "{bits}: {a}");
+            }
+            assert_eq!(twin::owned_share(f32::NAN), 0.0);
+            // An actor's edge with the ground: left alone, never wet twice (over, not under).
+            for n in [2usize, 4, 8] {
+                for k in 1..=n {
+                    let mut samples = vec![1.0; n];
+                    samples[..k].fill(twin::ACTOR_MARK);
+                    let share = twin::owned_share(twin::stored(twin::resolve(&samples), bits));
+                    // At least its share less one sample: an 8-bit target rounds one sample in
+                    // eight of an actor up to 1.
+                    assert!(share >= (k - 1) as f32 / n as f32 - 0.01, "{bits} {n}x {k}: {share}");
+                    // A plant with an actor: wholly owned.
+                    let mut mixed = vec![twin::PLANT_MARK; n];
+                    mixed[..k].fill(twin::ACTOR_MARK);
+                    assert_eq!(twin::owned_share(twin::stored(twin::resolve(&mixed), bits)), 1.0, "{bits} {n}x {k}");
+                }
+            }
+        }
+    }
+
+    /// No resolved mix of an alpha-to-coverage edge with the ground lands in the band, for a shape
+    /// that owns nothing and for an owner's partial edge (written as its coverage, wetted here):
+    /// the coverage model is [hypothesis] floor(a n) to ceil(a n) samples. Why MARK_SOLID is 0.96:
+    /// a 2x pixel with one sample of an edge just under it resolves to 1 - 0.5 x 0.04 = 0.98,
+    /// below the band's 250.5/255 (0.9824); at 0.97 it would read as owned.
+    #[test]
+    fn a_coverage_edge_never_reads_as_a_mark() {
+        for n in [2usize, 4, 8] {
+            for step in 0..=1000 {
+                let edge = step as f32 / 1000.0;
+                for mark in [None, Some(twin::PLANT_MARK), Some(twin::ACTOR_MARK)] {
+                    let alpha = twin::coverage_alpha(edge, mark);
+                    if mark.is_some() && edge >= twin::MARK_SOLID {
+                        continue;
+                    }
+                    let (fewest, most) = twin::coverage(alpha, n);
+                    for k in fewest..=most {
+                        // k samples the edge's alpha, the rest the ground's 1.
+                        let mut samples = vec![1.0; n];
+                        samples[..k].fill(alpha);
+                        for bits in [8, 16] {
+                            let share = twin::owned_share(twin::stored(twin::resolve(&samples), bits));
+                            assert_eq!(share, 0.0, "{n}x edge {edge} k {k} {bits}: {share}");
+                        }
+                    }
+                }
+            }
         }
     }
 

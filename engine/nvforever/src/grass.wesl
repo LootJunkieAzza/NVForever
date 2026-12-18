@@ -83,7 +83,7 @@ import nvforever::wind_field::{nvf_wind_drift, nvf_wind_gust, nvf_wind_push};
 @if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS && NVF_SUN_VISIBILITY) import bevy_pbr::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT;
 @if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS && NVF_SUN_VISIBILITY) import nvforever::sun_visibility::nvf_sun_visibility;
 @if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
-@if(!PREPASS_PIPELINE) import nvforever::veg_wet::{veg_wet_film, veg_wet_foliage, veg_wet_look, veg_wet_roughness, veg_wet_reflectance, veg_wet_mark, VEG_GRASS_HEIGHT, VEG_GRASS_DARKEN, VEG_GRASS_SHEEN};
+@if(!PREPASS_PIPELINE) import nvforever::veg_wet::{veg_wet_film, veg_wet_foliage, veg_wet_look, veg_wet_roughness, veg_wet_reflectance, veg_wet_on, VEG_WET_MARK, VEG_WET_SOLID, VEG_WET_UNOWNED, VEG_GRASS_HEIGHT, VEG_GRASS_DARKEN, VEG_GRASS_SHEEN};
 @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
 // The prepass view bind group holds the globals at binding 1 (the main pass at 11).
 @if(PREPASS_PIPELINE) @group(0) @binding(1) var<uniform> globals: Globals;
@@ -337,9 +337,14 @@ fn grass_vertex(
         @if(!PREPASS_PIPELINE && VERTEX_UVS_B) vc *= 1.0 + GUST_SHEEN * (2.0 * gust - 1.0) * saturate(uv_b.x) * saturate(grass.field.x * 3.0);
         // Main pass: the plant's wetness (nvforever::veg_wet, read at its foot: one value for the
         // whole plant however it sways) rides in the colour's alpha, which the fragment takes out
-        // and sets back to 1 before anything reads it. The prepass keeps 1 (its alpha test).
+        // and sets back to 1 before anything reads it: VEG_WET_UNOWNED where the plant does not
+        // own its pixels (Advanced weather off, the frame's globals: then no texel is read; the
+        // map off), else 0..1. The prepass keeps 1 (its alpha test).
         var veg_alpha = 1.0;
-        @if(!PREPASS_PIPELINE) veg_alpha = veg_wet_foliage(veg_wet_film(veg_wet_map, foot, VEG_GRASS_HEIGHT));
+        @if(!PREPASS_PIPELINE) veg_alpha = VEG_WET_UNOWNED;
+        @if(!PREPASS_PIPELINE) if globals.nvf_weather.x > 0.5 && veg_wet_on(veg_wet_map) {
+            veg_alpha = veg_wet_foliage(veg_wet_film(veg_wet_map, foot, VEG_GRASS_HEIGHT));
+        }
         out.color = vec4<f32>(vc, veg_alpha);
     }
     @if(VERTEX_OUTPUT_INSTANCE_INDEX) out.instance_index = instance_index;
@@ -443,11 +448,15 @@ fn fragment(
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
     @if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
-    // The plant's wetness from the colour's alpha (grass_vertex), the alpha set back to 1.
+    // The plant's wetness from the colour's alpha (grass_vertex), the alpha set back to 1; a
+    // negative alpha (VEG_WET_UNOWNED): the plant does not own its pixels. Without vertex colours
+    // it never does (the composite wets it).
     var veg_in = in;
     var veg_w = 0.0;
+    var veg_own = false;
     @if(VERTEX_COLORS) {
-        veg_w = in.color.a;
+        veg_own = in.color.a >= 0.0;
+        veg_w = max(in.color.a, 0.0);
         veg_in.color.a = 1.0;
     }
     var pbr_input = pbr_input_from_standard_material(veg_in, is_front);
@@ -464,6 +473,9 @@ fn fragment(
         discard;
     }
     pbr_input.material.base_color.a = 1.0;
+    // With alpha to coverage a blade owns its pixel only where it covers it whole (nvforever::veg_wet
+    // `VEG_WET_SOLID`): a partial edge is the composite's, its look not taken here.
+    @if(GRASS_COVERAGE) veg_own = veg_own && coverage >= VEG_WET_SOLID;
     // Canopy shading: the dense root darker (occlusion and colour), the tips open.
     @if(!PREPASS_PIPELINE && NVF_CANOPY) var canopy_tip = 0.5;
     @if(!PREPASS_PIPELINE && NVF_CANOPY) {
@@ -474,7 +486,7 @@ fn fragment(
         pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * root_grounding, pbr_input.material.base_color.a);
     }
     // Wet (nvforever::veg_wet): a little darker, a wide restrained sheen fading out with distance.
-    if veg_w > 0.0 {
+    if veg_own && veg_w > 0.0 {
         let veg_look = veg_wet_look(veg_w, VEG_GRASS_DARKEN, VEG_GRASS_SHEEN, distance(view.world_position.xyz, in.world_position.xyz));
         pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * veg_look.x, pbr_input.material.base_color.a);
         pbr_input.material.perceptual_roughness = veg_wet_roughness(pbr_input.material.perceptual_roughness, veg_look.y);
@@ -556,9 +568,10 @@ fn fragment(
     }
     out.color = vec4(lit, 1.0);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
-    out.color.a = coverage;
-    // The vegetation mark (nvforever::veg_wet `veg_wet_mark`): the wet ground's composite leaves
-    // this pixel to the look above. Not with alpha to coverage, whose alpha is the coverage.
-    @if(!GRASS_COVERAGE) out.color.a = veg_wet_mark(veg_wet_map);
+    // The vegetation mark (nvforever::veg_wet `VEG_WET_MARK`) where the blade owns its pixel: the
+    // wet ground's composite leaves it to the look above. Elsewhere the coverage as before (1
+    // without alpha to coverage; from VEG_WET_SOLID whole while Advanced weather is on, so no
+    // resolved mix of it reads as a mark).
+    out.color.a = select(select(coverage, 1.0, globals.nvf_weather.x > 0.5 && coverage >= VEG_WET_SOLID), VEG_WET_MARK, veg_own);
     return out;
 }

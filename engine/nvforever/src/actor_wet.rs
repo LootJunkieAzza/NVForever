@@ -19,15 +19,23 @@
 //!   placed REFR; the player's own), so the same actor spawned again (a model reload, the
 //!   player's body rebuilt for new armour) keeps its water; an actor gone from the world frees
 //!   its slot at the next ranking, and a new actor never inherits a slot's water: it starts from
-//!   [`seed`] (the weather-wide ground film times its own exposure outdoors, dry indoors), as
-//!   rain_ground.rs starts a new cell.
+//!   [`seed`], the state at its own place: the ground map's film at its feet where the map holds
+//!   the place (rain_ground.rs `RainGround::held_at`), else the weather-wide ground film times
+//!   its own exposure and times [`arrived`] (0 ahead of an arriving storm front, so an actor met
+//!   on the dry side starts dry); dry indoors [design: an NVForever adaptation]. Only actors
+//!   within [`DROP_RANGE`] are gathered for a ranking, into a kept list; at most [`RANKED`] of
+//!   them are ordered (a partial selection, then an unstable sort by a total order: the player,
+//!   the distance, the reference, the root), which gives the same slots as ordering all.
 //! - **How wet** (`gear_wet::Store`, the gear's law and time constants): a film and the drops,
 //!   each `dW/dt = a (1 − W) − b W` stepped exactly. A frame visits at most [`budget`] tracked
 //!   actors in turn (all of them within about [`SWEEP_SECS`] at any frame rate; all at once after
-//!   a step of [`ALL_AT_ONCE_SECS`], a wait); a visit asks the cover
-//!   (`RainCover::exposure`, along the streaks' slant, [`HEAD_UP`] above the actor's root) and the
-//!   rain field once and steps the actor over all the time since its last visit, as rain_ground.rs
-//!   steps its cells: with the weather held the result does not depend on the frame rate.
+//!   a step of [`ALL_AT_ONCE_SECS`], a wait); a visit asks the cover (the level-aware
+//!   `RainCover::exposure_at_level` that the gear, the ground and the sound ask, along the
+//!   streaks' slant, [`HEAD_UP`] above the actor's root, so a head under a bridge's deck is not
+//!   wetted through the deck's body) and the rain field once ([`reach_at`]: the local rate, the
+//!   weather's rain times the field's front-aware share there, capped at 1, times the exposure)
+//!   and steps the actor over all the time since its last visit, as rain_ground.rs steps its
+//!   cells: with the weather held the result does not depend on the frame rate.
 //!   Swimming (the actor's physics character, or a co-op swimmer) soaks film and drops whole; out
 //!   of the water they drip and dry. Wading short of swimming is not told apart (no water height
 //!   at an actor's feet here): it does not soak [left out]. Indoors no rain falls and everything
@@ -58,8 +66,12 @@
 //! - **Reset, off**: another worldspace or a travel that stays outdoors empties every slot
 //!   (`rain_wet::PlaceTrack`); a companion travelling with the player starts again from
 //!   [`seed`] there [design: simple]. A loaded save starts the program's stores dry. Advanced
-//!   weather off or the aid's off: every slot freed, every tag back to 0, zeros written, and no
-//!   scan, query or write after that frame; the shaders' first test skips everything.
+//!   weather off or the aid's off: every slot freed, every tag back to 0, zeros written once, and
+//!   no scan, query or write after that frame; the shaders' first test skips everything. The
+//!   table then stays unchanged, so the render world copies it no more (vendored bevy_render
+//!   globals.rs `extract_nvf_actor_wet` and `prepare_globals_buffer` copy it only in a frame it
+//!   changed); its 272 bytes still ride the globals write upstream makes every frame for the time
+//!   (no extra write, binding or buffer).
 //!
 //! Test aid `NVF_ACTOR_WET`: `0` off, `full` every tracked actor soaked, a number 0-1 film and
 //! drops held at it. Log lines: `actor wet: player film ... drops ..., wettest other film ...`
@@ -68,8 +80,10 @@
 //!
 //! Cost [design; counted, not measured]: on the CPU at 60 frames with all [`SLOTS`] tracked, 3
 //! visits a frame (each one cover query, one rain-field read and four exponentials) and 32
-//! additions; a ranking every half second walks the loaded actors once (one distance each) and
-//! sorts them; shapes are looked at only when they come, change material, or a slot changes
+//! additions; a ranking every half second walks the loaded actors once (one distance each),
+//! keeps those within [`DROP_RANGE`], matches the tracked slots in one pass over them (32
+//! comparisons a candidate) and orders at most [`RANKED`]; a new actor's seed is one cover query
+//! and one ground-map read; shapes are looked at only when they come, change material, or a slot changes
 //! hands (then each actor shape once). Nothing is allocated in steady state (the candidates' list
 //! is kept). On the GPU, in the main pass of every NIF shape that can be an actor's: one uniform
 //! test a pixel; while some actor is wet, a tag read and a compare; on a wet actor's pixels a few
@@ -82,9 +96,12 @@ use crate::limbs::ActorRig;
 use crate::outfits::Dressed;
 use crate::player_body::PlayerBody;
 use crate::rain_cover::{Exposure, RainCover};
+use crate::rain_ground::RainGround;
 use crate::rain_haze::RainField;
 use crate::rain_wet::{Place, PlaceTrack, RainWetness};
 use crate::sky::SkyState;
+use crate::storm_front::FrontNow;
+use std::cmp::Ordering;
 use crate::texture_swap::PlayerShape;
 use bevy::asset::{load_internal_asset, uuid_handle};
 use bevy::mesh::MeshTag;
@@ -114,6 +131,12 @@ pub const DROP_RANGE: f32 = 3200.0;
 pub const SWAP_SHARE: f32 = 0.8;
 /// Seconds between rankings [design].
 pub const SELECT_SECS: f32 = 0.5;
+/// The most candidates a ranking orders: the player and twice [`SLOTS`]. Enough for the same
+/// slots as ordering all: the tracked take at most [`SLOTS`] places of the order, and the
+/// newcomers it then holds (more than [`SLOTS`]) are more than can be taken on before the
+/// taking stops (each one taken is farther than the last, so once every slot holds one taken
+/// this time or the player, none farther is nearer by [`SWAP_SHARE`]) [design].
+pub const RANKED: usize = 2 * SLOTS + 1;
 /// Every tracked actor is visited within about this many seconds [design].
 pub const SWEEP_SECS: f32 = 0.25;
 /// A step this long (a wait, a hitch) visits every tracked actor at once.
@@ -256,14 +279,59 @@ pub fn exposed(rate: f32, e: Exposure) -> (f32, bool) {
     (unit(rate) * e.share(UNKNOWN_OPEN), e.known() >= 1.0 && e.measured < 0.5)
 }
 
-/// What an actor taken on starts with: outdoors the weather-wide ground film `ground_film` times
-/// the share `open` of the rain that reaches it, no drops; indoors dry. Never another actor's.
-pub fn seed(open: f32, ground_film: f32, indoors: bool) -> Store {
+/// What an actor's head at `at` (Bevy) gets this visit (module notes, "How wet"): the rain
+/// reaching it, whether known cover is over it, and the open share of the rain there. The rain is
+/// the local rate (the weather's `intensity` times the field's front-aware share there, one
+/// multiplication, capped at 1 by [`exposed`]) times the cover's level-aware exposure along
+/// `slant` (`RainCover::exposure_at_level`, as the gear, the ground and the sound ask). Indoors
+/// nothing falls and known cover is over it.
+pub fn reach_at(cover: Option<&RainCover>, field: Option<&RainField>, intensity: f32, slant: Vec2, at: Vec3, indoors: bool) -> (f32, bool, f32) {
     if indoors {
-        Store::DRY
-    } else {
-        Store { film: unit(ground_film) * unit(open), drops: 0.0 }
+        return (0.0, true, 0.0);
     }
+    let e = cover.map_or(Exposure::UNKNOWN, |c| c.exposure_at_level(at, slant));
+    let rate = field.map_or(0.0, |f| intensity * f.share_at(at));
+    let (rain, covered) = exposed(rate, e);
+    (rain, covered, e.share(UNKNOWN_OPEN))
+}
+
+/// How far behind a front's trailing edge a leading-edge-only front puts it: never there.
+const NO_TRAIL: f32 = 1.0e30;
+
+/// The share 0-1 of a storm front's rain that has reached `xz` (world x, z) at all: 0 ahead of
+/// an arriving front's leading edge, 1 behind it, across its soft edge between; 1 with no front
+/// and behind a leaving front's trailing edge too (the land it leaves was rained on), unlike
+/// `FrontNow::share`, which is 0 there [design: an NVForever adaptation; storm_front.rs].
+pub fn arrived(front: &FrontNow, xz: Vec2) -> f32 {
+    let lead = FrontNow { edge: Vec4::new(front.edge.x, -NO_TRAIL, front.edge.z, 0.0), ..*front };
+    unit(lead.share(xz))
+}
+
+/// What an actor taken on starts with (never another actor's water; no drops): indoors dry;
+/// outdoors the ground map's own film at its feet, `local` (the film and the share the map stands
+/// for there, rain_ground.rs `RainGround::held_at`), blended over the regional fallback for the
+/// rest: the weather-wide ground film `regional` times the share `open` of the rain that reaches
+/// the actor and the share `reached` of the front's rain that has reached its place ([`arrived`]:
+/// 0 ahead of an arriving front, so an actor met there starts dry).
+pub fn seed(open: f32, regional: f32, reached: f32, local: (f32, f32), indoors: bool) -> Store {
+    if indoors {
+        return Store::DRY;
+    }
+    let fallback = unit(regional) * unit(open) * unit(reached);
+    let (film, share) = (unit(local.0), unit(local.1));
+    Store { film: fallback + (film - fallback) * share, drops: 0.0 }
+}
+
+/// Whether an actor `distance` units from the camera is gathered for a ranking at all: only
+/// within [`DROP_RANGE`] (past it a tracked actor is let go and a newcomer not taken on).
+pub fn eligible(distance: f32) -> bool {
+    distance.is_finite() && distance <= DROP_RANGE
+}
+
+/// A ranking's order: the player first, then the nearer, then by reference and root (a total
+/// order, so an unstable sort gives one answer).
+fn rank(a: &Candidate, b: &Candidate) -> Ordering {
+    b.player.cmp(&a.player).then(a.distance.total_cmp(&b.distance)).then(a.reference.cmp(&b.reference)).then(a.root.to_bits().cmp(&b.root.to_bits()))
 }
 
 /// The tracked actors a frame of `dt` seconds visits, `tracked` of them: none for no time, all
@@ -371,13 +439,30 @@ impl ActorWet {
     /// by reference when spawned again) keep their slot and water, those gone or past
     /// [`DROP_RANGE`] give it up; then the nearest untracked within [`TRACK_RANGE`] take free
     /// slots, or the farthest tracked actor's when nearer by [`SWAP_SHARE`]. The player is always
-    /// taken. A new actor starts from `seed`. Returns how many were taken on and let go.
+    /// taken. A new actor starts from `seed`. Returns how many were taken on and let go. The
+    /// tracked are matched in one pass over `candidates` (the best-ranked by root, else by
+    /// reference); only the first [`RANKED`] by [`rank`]'s order are ordered (a partial
+    /// selection, then an unstable sort), which takes on the same actors as ordering all.
     pub fn select(&mut self, candidates: &mut [Candidate], seed: impl Fn(&Candidate) -> Store) -> (usize, usize) {
-        candidates.sort_by(|a, b| b.player.cmp(&a.player).then(a.distance.total_cmp(&b.distance)).then(a.root.to_bits().cmp(&b.root.to_bits())));
+        let mut by_root: [Option<usize>; SLOTS] = [None; SLOTS];
+        let mut by_reference: [Option<usize>; SLOTS] = [None; SLOTS];
+        for (j, c) in candidates.iter().enumerate() {
+            for (i, s) in self.slots.iter().enumerate() {
+                let Some(s) = s else { continue };
+                if s.root == c.root && by_root[i].is_none_or(|k| rank(c, &candidates[k]).is_lt()) {
+                    by_root[i] = Some(j);
+                }
+                if s.reference == c.reference && by_reference[i].is_none_or(|k| rank(c, &candidates[k]).is_lt()) {
+                    by_reference[i] = Some(j);
+                }
+            }
+        }
         let mut removed = 0;
         for i in 0..SLOTS {
-            let Some(s) = self.slots[i] else { continue };
-            let found = candidates.iter().find(|c| c.root == s.root).or_else(|| candidates.iter().find(|c| c.reference == s.reference));
+            if self.slots[i].is_none() {
+                continue;
+            }
+            let found = by_root[i].or(by_reference[i]).map(|j| candidates[j]);
             match found {
                 Some(c) if c.player || c.distance <= DROP_RANGE => {
                     if let Some(slot) = self.slots[i].as_mut() {
@@ -393,8 +478,14 @@ impl ActorWet {
                 }
             }
         }
+        if candidates.len() > RANKED {
+            candidates.select_nth_unstable_by(RANKED - 1, rank);
+        }
+        let n = candidates.len().min(RANKED);
+        let ranked = &mut candidates[..n];
+        ranked.sort_unstable_by(rank);
         let mut added = 0;
-        for c in candidates.iter() {
+        for c in ranked.iter() {
             if self.slot_of(c.reference).is_some() {
                 continue;
             }
@@ -575,7 +666,7 @@ struct Track {
 #[allow(clippy::type_complexity)]
 fn track(
     (sky, field, cover, ground, wind): (Option<Res<SkyState>>, Option<Res<RainField>>, Option<Res<RainCover>>, Option<Res<RainWetness>>, Option<Res<crate::wind_field::WindState>>),
-    (phys, swimmers, body): (Option<Res<PhysState>>, Option<Res<crate::swimming::Swimmers>>, Option<Res<PlayerBody>>),
+    (phys, swimmers, body, map): (Option<Res<PhysState>>, Option<Res<crate::swimming::Swimmers>>, Option<Res<PlayerBody>>, Option<Res<RainGround>>),
     time: Res<Time<Virtual>>,
     (cams, actors, roots): (Query<&GlobalTransform, With<FlyCam>>, Query<(Entity, &ActorRig, &GlobalTransform, Has<Dressed>)>, Query<&GlobalTransform>),
     (mut wet, mut out): (ResMut<ActorWet>, ResMut<NvfActorWet>),
@@ -602,10 +693,12 @@ fn track(
             track.told = None;
             track.tracked_told = None;
         }
+        // Zeros written once, on the way off: the table then stays unchanged, so the render
+        // world copies it no more (globals.rs `extract_nvf_actor_wet`).
         if !wet.off {
             wet.set_off(true);
+            out.set_if_neq(NvfActorWet::default());
         }
-        out.set_if_neq(NvfActorWet::default());
         track.clock = None;
         track.since_select = None;
         return;
@@ -635,15 +728,7 @@ fn track(
     // The rain alone: snow and ash wet nothing, as the ground and the gear.
     let intensity = if indoors { 0.0 } else { sky.as_deref().map_or(0.0, crate::rain_streaks::rain_intensity) };
     // At a place: the rain reaching it, whether known cover is over it, and its open share.
-    let reach = |at: Vec3| -> (f32, bool, f32) {
-        if indoors {
-            return (0.0, true, 0.0);
-        }
-        let e = cover.as_deref().map_or(Exposure::UNKNOWN, |c| c.exposure(at, slant));
-        let rate = field.as_deref().map_or(0.0, |f| intensity * f.share_at(at));
-        let (rain, covered) = exposed(rate, e);
-        (rain, covered, e.share(UNKNOWN_OPEN))
-    };
+    let reach = |at: Vec3| reach_at(cover.as_deref(), field.as_deref(), intensity, slant, at, indoors);
     // The ranking, every SELECT_SECS of real play (a pause holds it).
     let since = track.since_select.map_or(SELECT_SECS, |t| t + time.delta_secs());
     let cam = cams.single().ok().map(GlobalTransform::translation);
@@ -651,17 +736,34 @@ fn track(
         Some(eye) if since >= SELECT_SECS => {
             let mut candidates = std::mem::take(&mut track.candidates);
             candidates.clear();
+            // Only the eligible (within the drop range) are kept: the list is bounded by what
+            // stands near, not by every actor loaded.
             for (root, rig, at, dressed) in &actors {
                 let at = at.translation();
-                candidates.push(Candidate { root, reference: rig.reference, creature: !dressed, player: false, at, distance: at.distance(eye) });
+                let distance = at.distance(eye);
+                if eligible(distance) {
+                    candidates.push(Candidate { root, reference: rig.reference, creature: !dressed, player: false, at, distance });
+                }
             }
             if let Some(root) = body.as_deref().and_then(|b| b.third_person_root()) {
                 if let Ok(at) = roots.get(root) {
                     candidates.push(Candidate { root, reference: PLAYER, creature: false, player: true, at: at.translation(), distance: 0.0 });
                 }
             }
-            let film = ground.as_deref().map_or(0.0, |g| g.film);
-            let (added, removed) = wet.select(&mut candidates, |c| seed(reach(c.at + Vec3::Y * HEAD_UP).2, film, indoors));
+            // A newcomer's start at its own place: the ground map's film at its feet where the
+            // map holds it, else the regional film by its exposure and the front's reach there.
+            let regional = ground.as_deref().map_or(0.0, |g| g.film);
+            let front = field.as_deref().map_or_else(FrontNow::default, |f| f.front);
+            let local = |at: Vec3| -> (f32, f32) {
+                match (map.as_deref(), cover.as_deref()) {
+                    (Some(m), Some(c)) => {
+                        let (held, share) = m.held_at(at, c.height(at.x, -at.z));
+                        (held.film, share)
+                    }
+                    _ => (0.0, 0.0),
+                }
+            };
+            let (added, removed) = wet.select(&mut candidates, |c| seed(reach(c.at + Vec3::Y * HEAD_UP).2, regional, arrived(&front, Vec2::new(c.at.x, c.at.z)), local(c.at), indoors));
             track.candidates = candidates;
             track.since_select = Some(0.0);
             let n = wet.tracked();
@@ -999,8 +1101,155 @@ mod tests {
         assert!(place.moved(Place { travel: 2, ..out }), "a fast travel");
         inside.clear();
         assert_eq!((inside.tracked(), store_of(&inside, 9)), (0, Store::DRY));
-        assert_eq!(seed(1.0, 0.8, true), Store::DRY, "an actor met indoors starts dry");
-        assert_eq!(seed(0.5, 0.8, false), Store { film: 0.4, drops: 0.0 });
+        assert_eq!(seed(1.0, 0.8, 1.0, (1.0, 1.0), true), Store::DRY, "an actor met indoors starts dry");
+        assert_eq!(seed(0.5, 0.8, 1.0, (0.0, 0.0), false), Store { film: 0.4, drops: 0.0 });
+    }
+
+    /// A newcomer starts from its own place: ahead of an arriving front dry however wet the
+    /// region is; behind it (and behind a leaving front's trailing edge, land already rained on)
+    /// the regional film by its exposure; where the ground map holds its feet, the map's film;
+    /// no front, as before.
+    #[test]
+    fn a_newcomer_starts_from_the_state_at_its_own_place() {
+        // A front heading +x from the origin, its leading edge at 0, the rain at half its fall.
+        let arriving = FrontNow { at: Vec4::new(0.0, 0.0, 1.0, 0.0), edge: Vec4::new(0.0, -1.0e8, 2.0, 0.0), bend: Vec4::ZERO };
+        let (ahead, behind) = (Vec2::new(20_000.0, 0.0), Vec2::new(-20_000.0, 0.0));
+        assert_eq!(arriving.share(ahead), 0.0);
+        assert_eq!(arrived(&arriving, ahead), 0.0, "ahead of the front: no rain has come");
+        assert_eq!(arrived(&arriving, behind), 1.0);
+        let mid = arrived(&arriving, Vec2::ZERO);
+        assert!(mid > 0.0 && mid <= 1.0, "across the soft edge: {mid}");
+        // A leaving front: upwind of its trailing edge the rain has stopped, the land was rained on.
+        let leaving = FrontNow { edge: Vec4::new(1.0e8, 0.0, 2.0, 0.0), ..arriving };
+        assert_eq!(leaving.share(behind), 0.0);
+        assert_eq!(arrived(&leaving, behind), 1.0);
+        assert_eq!(arrived(&FrontNow::default(), ahead), 1.0, "no front");
+        assert_eq!(arrived(&arriving, Vec2::new(f32::NAN, 0.0)), 1.0);
+        // The region soaked (0.9), the actor in the open (exposure 1), the map not holding it.
+        let none = (0.0, 0.0);
+        assert_eq!(seed(1.0, 0.9, arrived(&arriving, ahead), none, false), Store::DRY, "ahead of the front: dry");
+        assert_eq!(seed(1.0, 0.9, arrived(&arriving, behind), none, false).film, 0.9);
+        assert_eq!(seed(1.0, 0.9, arrived(&FrontNow::default(), ahead), none, false).film, 0.9, "no front: as before");
+        // The ground map holds the actor's feet: its film, whatever the regional store says.
+        let patch = seed(1.0, 0.9, 1.0, (0.1, 1.0), false).film;
+        assert!((patch - 0.1).abs() < 1e-6, "the map's own: a dry patch, {patch}");
+        assert_eq!(seed(1.0, 0.0, 0.0, (0.7, 1.0), false).film, 0.7, "the map's own: rained on here");
+        let half = seed(1.0, 0.8, 1.0, (0.2, 0.5), false).film;
+        assert!((half - 0.5).abs() < 1e-6, "the map's share blends: {half}");
+        assert_eq!(seed(1.0, 0.9, 1.0, (f32::NAN, f32::NAN), false).film, 0.9, "no number from the map: the fallback");
+        // A ranking seeds a newcomer ahead of the front dry, one behind it wet; never each other's.
+        let mut world = World::new();
+        let mut a = candidate(&mut world, 0x0005_0001, 100.0);
+        a.at = Vec3::new(ahead.x, 0.0, ahead.y);
+        let mut b = candidate(&mut world, 0x0005_0002, 200.0);
+        b.at = Vec3::new(behind.x, 0.0, behind.y);
+        let mut wet = ActorWet::default();
+        wet.select(&mut [a, b], |c| seed(1.0, 0.9, arrived(&arriving, Vec2::new(c.at.x, c.at.z)), none, false));
+        assert_eq!(store_of(&wet, a.reference), Store::DRY);
+        assert_eq!(store_of(&wet, b.reference).film, 0.9);
+    }
+
+    /// The tracker asks the level-aware cover: a head-height receiver on the road under a thick
+    /// deck (game z 200 to 400 over x 512 to 1024) in rain leaning in from the open side (slant
+    /// 0.5 towards +x) is sheltered by the deck's measured body, where the plain slab's path
+    /// (64 units under the top) passes under it and calls it open; the gear and the ground answer
+    /// so there (rain_ground.rs `the_road_under_a_deck_is_wet_only_under_its_rim`).
+    #[test]
+    fn a_head_under_a_thick_deck_in_slanted_rain_is_sheltered() {
+        use crate::rain_cover::slant::scene::Scene;
+        use crate::rain_cover::{Surface, WorldKey};
+        let scene = Scene::new(0.0).with(Vec3::new(512.0, -5000.0, 200.0), Vec3::new(1024.0, 5000.0, 400.0));
+        let mut cover = RainCover::default();
+        cover.observe(WorldKey { space: Space::Exterior, worldspace: 7, travel: 0 }, 0);
+        // The camera on the road beside the deck (game space), as rain_ground.rs's test.
+        let eye = Vec3::new(300.0, 0.0, 150.0);
+        for _ in 0..3000 {
+            if cover.sample(eye, Vec2::ZERO, |a, b| scene.cast(a, b).map(|h| (h, if h > 1.0 { Surface::Hard } else { Surface::Absorbent }))) == 0 {
+                break;
+            }
+        }
+        let slant = Vec2::new(0.5, 0.0);
+        // Bevy (x, y up, z) = game (x, z, -y): an actor on the road at game (600, 20), 88 units in
+        // under the deck's rim; its head HEAD_UP over it. Leaning back up the slant the path
+        // stays under the deck to game z 276 (inside its body, 200 to 400) and leaves it below
+        // the plain slab (336 to 400).
+        let head = Vec3::new(600.0, 0.0, -20.0) + Vec3::Y * HEAD_UP;
+        let plain = cover.exposure(head, slant);
+        let level = cover.exposure_at_level(head, slant);
+        assert_eq!(plain.open, 1.0, "the plain slab: through the deck's lower body");
+        assert_eq!(level.open, 0.0, "the measured slab shelters the head");
+        assert!(level.known() > 0.5, "{level:?}");
+        let field = RainField::default();
+        let (rain, _, open) = reach_at(Some(&cover), Some(&field), 1.0, slant, head, false);
+        assert_eq!((rain, open), (exposed(1.0, level).0, level.share(UNKNOWN_OPEN)), "the tracker's answer is the level-aware one");
+        assert!(rain < exposed(1.0, plain).0 - 0.4, "not wetted through the deck: {rain} against {}", exposed(1.0, plain).0);
+        // Stepped a minute in that rain the actor stays drier than the old answer would leave it.
+        let mut world = World::new();
+        let (mut now, mut old) = (ActorWet::default(), ActorWet::default());
+        for w in [&mut now, &mut old] {
+            w.select(&mut [candidate(&mut world, 11, 10.0)], |_| Store::DRY);
+        }
+        let weather = |e: Exposure| {
+            let (rain, sheltered) = exposed(1.0, e);
+            Weather { rain, sheltered, submerged: false }
+        };
+        run(&mut now, 60.0, 60.0, weather(level));
+        run(&mut old, 60.0, 60.0, weather(plain));
+        assert!(store_of(&now, 11).film < store_of(&old, 11).film, "{:?} {:?}", store_of(&now, 11), store_of(&old, 11));
+        // Indoors: nothing falls, known cover.
+        assert_eq!(reach_at(Some(&cover), Some(&field), 1.0, slant, head, true), (0.0, true, 0.0));
+        // The local rate is capped at 1: the rain is at most the open share (here, nothing known).
+        assert_eq!(reach_at(None, Some(&field), 3.0, slant, head, false).0, UNKNOWN_OPEN);
+    }
+
+    /// Only actors within the drop range are gathered; a ranking orders at most RANKED of them and
+    /// takes on the same actors, in the same slots, as ordering all, whatever order they come in;
+    /// ties at one distance are settled by reference.
+    #[test]
+    fn the_ranking_is_bounded_and_deterministic() {
+        assert!(eligible(0.0) && eligible(DROP_RANGE) && !eligible(DROP_RANGE + 1.0));
+        assert!(!eligible(f32::NAN) && !eligible(f32::INFINITY));
+        let mut world = World::new();
+        // 150 actors at scrambled distances, some tied, some past the track range.
+        let cands: Vec<Candidate> = (0..150u32).map(|i| candidate(&mut world, 0x200 + i, ((i * 37) % 101) as f32 * 30.0)).collect();
+        let take = |order: &[Candidate]| {
+            let mut wet = ActorWet::default();
+            let mut list = order.to_vec();
+            let got = wet.select(&mut list, |_| Store::DRY);
+            (got, (0..SLOTS).map(|i| wet.slot(i).map(|s| s.reference)).collect::<Vec<_>>())
+        };
+        let mut reversed = cands.clone();
+        reversed.reverse();
+        let mut sorted = cands.clone();
+        sorted.sort_by(rank);
+        let (a, b, c) = (take(&cands), take(&reversed), take(&sorted));
+        assert_eq!(a, b, "the order they come in changes nothing");
+        assert_eq!(a, c);
+        assert_eq!(a.0, (SLOTS, 0));
+        // The nearest win, ties by reference: every one tracked is no farther than any left out.
+        let mut wet = ActorWet::default();
+        let mut list = cands.clone();
+        wet.select(&mut list, |_| Store::DRY);
+        let far = cands.iter().filter(|c| wet.slot_of(c.reference).is_some()).map(|c| (c.distance, c.reference)).fold((0.0f32, 0u32), |m, x| if rank_key(x) > rank_key(m) { x } else { m });
+        for c in cands.iter().filter(|c| wet.slot_of(c.reference).is_none()) {
+            assert!(rank_key((c.distance, c.reference)) > rank_key(far), "{c:?} left out before {far:?}");
+        }
+        // Held again with a third of them moved away past the drop range (not gathered): those
+        // tracked among them are let go, the rest keep their slots.
+        let mut kept: Vec<Candidate> = cands.iter().copied().filter(|c| c.reference % 3 != 0).collect();
+        let before: Vec<_> = (0..SLOTS).map(|i| wet.slot(i).map(|s| s.reference)).collect();
+        wet.select(&mut kept, |_| Store::DRY);
+        for (i, r) in before.iter().enumerate() {
+            if let Some(r) = r.filter(|r| r % 3 != 0) {
+                assert_eq!(wet.slot(i).map(|s| s.reference), Some(r), "slot {i} kept");
+            }
+        }
+        assert!(wet.tracked() <= SLOTS);
+    }
+
+    /// The order the tests compare by: distance, then reference.
+    fn rank_key((distance, reference): (f32, u32)) -> (u32, u32) {
+        (distance.to_bits(), reference)
     }
 
     /// At most SLOTS: the nearest within range, the player always; stable under jitter at the

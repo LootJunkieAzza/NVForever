@@ -339,6 +339,24 @@ impl FrontNow {
         let trail = smoothstep(-soft, soft, d - edge.y);
         (lead * (1.0 + edge.w * band) * trail * edge.z).min(SHARE_MOST)
     }
+
+    /// How far the rain of this change has reached `xz` (world x, z), 0..1: 0 ahead of a leading
+    /// edge (the rain has not come yet), 1 behind it, the same soft edge as [`Self::share`]; 1
+    /// with no front and everywhere about a trailing edge (the land the rain leaves was rained
+    /// on). For the stores a place newly looked at starts from (rain_ground.rs): ahead of an
+    /// arriving front dry, behind it the regional stores [design: an NVForever adaptation].
+    pub fn reached(&self, xz: Vec2) -> f32 {
+        let (at, edge, bend) = (self.at, self.edge, self.bend);
+        if edge.z <= 0.0 || !xz.is_finite() {
+            return 1.0;
+        }
+        let rel = xz - Vec2::new(at.x, at.y);
+        let along = rel.x * at.z + rel.y * at.w;
+        let across = rel.x * -at.w + rel.y * at.z;
+        let d = along + bend.z * (across * bend.x + bend.y).sin();
+        let soft = 0.5 * EDGE_WIDTH;
+        smoothstep(-soft, soft, edge.x - d)
+    }
 }
 
 /// The test aid `NVF_STORM_FRONT=0` (or `off`): no front.
@@ -487,6 +505,29 @@ mod tests {
         assert!((at(&shower, EDGE_WIDTH) - 2.0).abs() < 1e-4);
         assert!((at(&storm, EDGE_WIDTH + CORE_WIDTH + 100.0) - 2.0).abs() < 1e-4, "the core band ends");
         assert_eq!(FrontNow::new(&l, Edge::Trail, 0.5, 1.0).edge.w, 0.0);
+    }
+
+    /// How far the rain has reached: 0 ahead of a leading edge, 1 behind it, rising with the
+    /// share; 1 with no front and about a trailing edge (that land was rained on).
+    #[test]
+    fn the_rain_has_reached_the_land_behind_the_leading_edge_only() {
+        let l = latch(Vec2::new(0.6, 0.8));
+        let f = FrontNow::new(&l, Edge::Lead, 0.4, 1.0);
+        let offset = BEND * f.bend.y.sin();
+        let at = |d: f32| downwind(&l, d - offset);
+        assert_eq!(f.reached(at(f.edge.x + EDGE_WIDTH)), 0.0, "ahead");
+        assert_eq!(f.reached(at(f.edge.x - EDGE_WIDTH)), 1.0, "behind");
+        for d in [-30_000.0, -5_000.0, 0.0, 5_000.0, 30_000.0] {
+            let (r, s) = (f.reached(at(d)), f.share(at(d)));
+            assert!((0.0..=1.0).contains(&r), "{d}: {r}");
+            assert_eq!(r == 0.0, s == 0.0, "{d}: reached where it rains");
+        }
+        assert_eq!(FrontNow::default().reached(Vec2::new(1.0e4, -3.0e4)), 1.0);
+        assert_eq!(f.reached(Vec2::NAN), 1.0);
+        let trail = FrontNow::new(&l, Edge::Trail, 0.3, 0.0);
+        for d in [-60_000.0, 0.0, 60_000.0] {
+            assert_eq!(trail.reached(downwind(&l, d)), 1.0, "{d}");
+        }
     }
 
     /// Fading out, the rain leaves downwind: upwind places dry first, and at the start of the ramp

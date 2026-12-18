@@ -96,6 +96,17 @@
 //!   - *Cover*: a drop below the known surface of its square ([`crate::rain_cover`]) by
 //!     more than [`crate::rain_cover::MARGIN`] goes: dry ground under roofs and bridges,
 //!     no streaks through the terrain. Where the surface is not known, drops draw as before.
+//!   - *Storm front* (Advanced weather, rain only; storm_front.rs): while a rain weather fades in
+//!     or out as a front crossing the land, the weather emitter gives only the front's share at
+//!     the camera of its births ([`ModelEmitter::front`], [`front_factor`], kept by
+//!     [`precip_front`]): none ahead of the front, where the streaks, splashes, wetting and the
+//!     rain loop report none, all of them behind it, never more than the file's rate. Births
+//!     alone carry it: a rain model's drops live well under a second [observed: Honest Hearts'
+//!     rain model, as [`AIR_TAU`] notes], far shorter than the front takes to cross its soft
+//!     edge, so the live drops go with them; none is removed early. The weather's own event
+//!     (weather_fx.rs: the model placed and taken away at its fade threshold) is unchanged, and
+//!     snow, ash and dust models, Advanced weather off and steady weather keep the file's rate
+//!     exactly (the share 1).
 //! - Not built: turbulence, spawn-on-death; a mesh emitter's meshes stay where the file
 //!   puts them; gravity strength keys from the first sequence only.
 
@@ -327,6 +338,73 @@ pub struct ModelEmitter {
     /// 1 for every other emitter [design]. It scales the rate only, never a particle already
     /// born, so a shared system's other emitters are untouched.
     pub dust: f32,
+    /// The share of its births a weather precipitation emitter gives while a storm front crosses
+    /// the land (0..1; 1: all, as the file says): kept each frame by [`precip_front`] on the
+    /// weather's own emitter only ([`front_factor`]), 1 for every other emitter and with Advanced
+    /// weather off [design: NVForever adaptation]. Like [`Self::dust`] it scales the rate only.
+    pub front: f32,
+}
+
+/// The share of its births an emitter gives: its dust share ([`ModelEmitter::dust`]) times its
+/// front share ([`ModelEmitter::front`]), each held to 0..1 and a share not finite counting as all
+/// (the file's own rate), so the product stays in 0..1 and is 1 for every ordinary emitter.
+pub fn birth_share(dust: f32, front: f32) -> f32 {
+    let held = |s: f32| if s.is_finite() { s.clamp(0.0, 1.0) } else { 1.0 };
+    held(dust) * held(front)
+}
+
+/// The weather precipitation emitter's front share ([`ModelEmitter::front`]) from the storm front's
+/// share at the camera (`share`: rain_haze.rs `RainField::front`, [`crate::storm_front::FrontNow::share`]
+/// at the camera's world x, z; `None` with no camera or no field) [design: NVForever adaptation;
+/// after Weick and Zhou, "Simulating Tropical Weather in Far Cry 6", GDC 2022, guide section 05
+/// (one shared weather signal for every consumer, slide 28); no code or numbers taken].
+///
+/// 1 exactly with Advanced weather off (`on` false), when no rain falls (`raining` false: snow, ash
+/// and dust keep their authored models as they are, rain only as rain_wet.rs takes it,
+/// `crate::rain_streaks::rain_intensity(sky) > 0`), with the share unknown or not a number, and in
+/// steady weather (the front's share is then 1). 0 ahead of a front. Behind it, during the change,
+/// the front's share is the weather's full rain over its rain now (above 1): held to 1, so the
+/// authored model is never made denser than the file; when it is placed and taken away stays the
+/// weather's own (weather_fx.rs, its fade threshold).
+pub fn front_factor(on: bool, raining: bool, share: Option<f32>) -> f32 {
+    match share {
+        Some(s) if on && raining && s.is_finite() => s.clamp(0.0, 1.0),
+        _ => 1.0,
+    }
+}
+
+/// The precipitation holder's emitters, written by [`precip_front`].
+type PrecipEmitters<'w, 's> = Query<'w, 's, &'static mut ModelEmitter, With<crate::weather_fx::PrecipHolder>>;
+
+/// Each frame before [`emit`]: the storm front's share at the camera onto the weather's own
+/// precipitation emitter ([`ModelEmitter::front`], [`front_factor`]), so its births stop ahead of
+/// the front as the streaks, splashes, wetting and sound do. Reads last frame's `RainField`
+/// (rain_haze.rs `follow_weather` runs in `PostUpdate`): one frame behind, inside the front's soft
+/// edge of some 6,000 units [design]. With Advanced weather off: one pass setting the share back to
+/// 1, then nothing each frame but the flag's test.
+pub(crate) fn precip_front(
+    field: Option<Res<crate::rain_haze::RainField>>,
+    sky: Option<Res<crate::sky::SkyState>>,
+    camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
+    mut drops: PrecipEmitters,
+    mut was_on: Local<bool>,
+) {
+    let on = crate::wind_field::advanced();
+    if !on && !*was_on {
+        return;
+    }
+    *was_on = on;
+    let raining = on && sky.as_deref().is_some_and(|s| crate::rain_streaks::rain_intensity(s) > 0.0);
+    let share = field.as_deref().zip(camera.single().ok()).map(|(f, c)| {
+        let t = c.translation();
+        f.front.share(Vec2::new(t.x, t.z))
+    });
+    let factor = front_factor(on, raining, share);
+    for mut em in &mut drops {
+        if em.weather.is_some() && em.front != factor {
+            em.front = factor;
+        }
+    }
 }
 
 /// A system's birth rate from an emitter that gives `dust` of its births
@@ -342,7 +420,7 @@ pub fn dust_rate(rate: f32, dust: f32) -> f32 {
 
 impl ModelEmitter {
     pub fn new(path: impl Into<String>) -> ModelEmitter {
-        ModelEmitter { path: path.into(), age: 0.0, placed: None, clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None, weather: None, dust: 1.0 }
+        ModelEmitter { path: path.into(), age: 0.0, placed: None, clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None, weather: None, dust: 1.0, front: 1.0 }
     }
 
     /// The weather's precipitation model (weather_fx.rs, only there): its drops take the
@@ -353,7 +431,7 @@ impl ModelEmitter {
 
     /// The model of placed reference `r` (a dust cloud, a sconce's flame, a smoke column).
     pub fn placed(path: impl Into<String>, r: u32) -> ModelEmitter {
-        ModelEmitter { path: path.into(), age: 0.0, placed: Some(r), clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None, weather: None, dust: 1.0 }
+        ModelEmitter { path: path.into(), age: 0.0, placed: Some(r), clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None, weather: None, dust: 1.0, front: 1.0 }
     }
 
     /// The model of placed reference `r` whose drawn rig starts its Idle `start` seconds
@@ -362,14 +440,14 @@ impl ModelEmitter {
     /// the rest, and the mover of those that are not driven (particles.md §6.8), in step
     /// with the rig and its sounds.
     pub fn placed_from(path: impl Into<String>, r: u32, start: f32) -> ModelEmitter {
-        ModelEmitter { path: path.into(), age: start.max(0.0), placed: Some(r), clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None, weather: None, dust: 1.0 }
+        ModelEmitter { path: path.into(), age: start.max(0.0), placed: Some(r), clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None, weather: None, dust: 1.0, front: 1.0 }
     }
 
     /// The model of a weapon in an actor's hand: its systems stay off until the actor's
     /// clips switch them on (the dynamite's fuse sparks while the throw clip lights it,
     /// particles.md §7.6); `driven` is set each frame by whoever plays the clips.
     pub fn held(path: impl Into<String>) -> ModelEmitter {
-        ModelEmitter { path: path.into(), age: 0.0, placed: None, clock: None, driven: Some(HashMap::new()), size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None, weather: None, dust: 1.0 }
+        ModelEmitter { path: path.into(), age: 0.0, placed: None, clock: None, driven: Some(HashMap::new()), size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None, weather: None, dust: 1.0, front: 1.0 }
     }
 
     /// An attached NIF model's own particle emitter (`AttachModel` or a camera overlay):
@@ -377,7 +455,7 @@ impl ModelEmitter {
     /// reference's placed particle systems, optionally drawn on `layer` and simulated
     /// under `space_root` instead of `WorldRoot` [design].
     pub fn attached(path: impl Into<String>, r: u32, layer: Option<RenderLayers>, space_root: Option<Entity>) -> ModelEmitter {
-        ModelEmitter { path: path.into(), age: 0.0, placed: Some(r), clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: true, layer, space_root, weather: None, dust: 1.0 }
+        ModelEmitter { path: path.into(), age: 0.0, placed: Some(r), clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: true, layer, space_root, weather: None, dust: 1.0, front: 1.0 }
     }
 }
 
@@ -898,6 +976,9 @@ impl Plugin for ParticlesPlugin {
         configure_draw_set(app);
         app.init_resource::<Particles>()
             .add_systems(Update, (script_drawn, script_drawn_rig, dropped_addons, staged_addons, emit.after(crate::effect_shaders::sync_player_effects).run_if(nvf_play::photo_mode::view_live), simulate.run_if(nvf_play::photo_mode::view_live), take_basis).chain().after(crate::shot_fx::ShotFxSet))
+            // After the weather places its precipitation emitter (so a new one has its share in its
+            // first frame), before the births.
+            .add_systems(Update, precip_front.after(crate::weather_fx::weather_fx).before(emit).run_if(nvf_play::photo_mode::view_live))
             .add_systems(PostUpdate, draw.in_set(ParticleDrawSet))
             .add_systems(Last, report);
     }
@@ -1096,7 +1177,7 @@ type ModelEmitterItem = (
 /// The emitter, its systems' key, its age, its placed reference, its drive, its held
 /// clips' word, the factor on its particles' size ([`ModelEmitter::size`]), optional
 /// render layer, the weather's word on its drops ([`ModelEmitter::weather`]), the share of its
-/// births it gives ([`ModelEmitter::dust`]), and optional local space root (e.g. a camera
+/// births it gives ([`birth_share`] of [`ModelEmitter::dust`] and [`ModelEmitter::front`]), and optional local space root (e.g. a camera
 /// overlay holder).
 type EmitSource = (Entity, Key, f32, Option<u32>, Option<Drive>, Option<HashMap<String, Option<f32>>>, (f32, bool), Option<RenderLayers>, Option<WeatherDrops>, f32, Option<Entity>);
 
@@ -1213,7 +1294,7 @@ pub(crate) fn emit(
         // A held model whose clips switch nothing on costs nothing.
         let idle = em.driven.as_ref().is_some_and(HashMap::is_empty);
         if part_seen(part) && !hidden(em.age, v) && !idle && !(em.space_root.is_none() && staged(e)) {
-            sources.push((e, Key { source: Source::Model(em.path.clone()), instance }, em.age, em.placed, drive, em.driven.clone(), (em.size.max(0.0), em.scale_radius_with_holder), em.layer.clone(), em.weather, em.dust, em.space_root));
+            sources.push((e, Key { source: Source::Model(em.path.clone()), instance }, em.age, em.placed, drive, em.driven.clone(), (em.size.max(0.0), em.scale_radius_with_holder), em.layer.clone(), em.weather, birth_share(em.dust, em.front), em.space_root));
         }
         em.age += dt;
     }
@@ -1285,7 +1366,8 @@ pub(crate) fn emit(
                 continue;
             }
             live.served += 1;
-            // A dust emitter on wet ground gives only its share (crate::dust_wet).
+            // A dust emitter on wet ground gives only its share (crate::dust_wet), the weather's
+            // precipitation only its storm front's ([`birth_share`]).
             *owed += dust_rate(rate, dust) * on;
             // From its emitter object's node as the drawn model's sequence moves it.
             let moved = d.emitter.object.as_deref().filter(|_| d.emitter.mesh.is_none()).and_then(|name| {
@@ -2652,6 +2734,58 @@ mod tests {
             let mut s = rain_scene(None);
             let emitter = s.world.query_filtered::<Entity, With<ModelEmitter>>().single(&s.world).unwrap();
             s.world.get_mut::<ModelEmitter>(emitter).unwrap().dust = dust;
+            for _ in 0..60 {
+                s.frame(1.0 / 60.0);
+            }
+            s.world.resource::<Particles>().born
+        };
+        let (all, half, none) = (born(1.0), born(0.5), born(0.0));
+        assert!(all > 150, "{all}");
+        assert_eq!(none, 0);
+        assert!((half as f64 - all as f64 * 0.5).abs() <= 2.0, "{half} of {all}");
+    }
+
+    /// The weather emitter's front share: 1 with Advanced weather off, with the share unknown or
+    /// not a number, in steady weather and for snow; 0 ahead of a front; never above 1 behind it.
+    #[test]
+    fn the_front_share_of_the_weather_drops() {
+        use crate::storm_front::FrontNow;
+        // Off, unknown, not a number, no rain (snow, ash, dust): the file's own rate.
+        assert_eq!(front_factor(false, true, Some(0.0)), 1.0, "Advanced weather off");
+        assert_eq!(front_factor(true, true, None), 1.0, "unknown");
+        assert_eq!(front_factor(true, true, Some(f32::NAN)), 1.0);
+        assert_eq!(front_factor(true, false, Some(0.0)), 1.0, "snow: untouched");
+        // Steady weather: no front, its share 1 everywhere.
+        let steady = FrontNow::default();
+        assert_eq!(front_factor(true, true, Some(steady.share(Vec2::new(12_345.0, -6_789.0)))), 1.0);
+        // A leading edge at the anchor, moving +x, the rain now half the weather's (scale 2).
+        let front = FrontNow { at: Vec4::new(0.0, 0.0, 1.0, 0.0), edge: Vec4::new(0.0, -1.0e8, 2.0, 0.0), bend: Vec4::ZERO };
+        let ahead = front.share(Vec2::new(20_000.0, 0.0));
+        let behind = front.share(Vec2::new(-20_000.0, 0.0));
+        assert_eq!(ahead, 0.0);
+        assert!(behind > 1.0, "{behind}");
+        assert_eq!(front_factor(true, true, Some(ahead)), 0.0, "ahead of the front: no births");
+        assert_eq!(front_factor(true, true, Some(behind)), 1.0, "behind it: never denser than the file");
+        assert_eq!(front_factor(true, true, Some(crate::storm_front::SHARE_MOST)), 1.0);
+        assert_eq!(front_factor(true, true, Some(0.4)), 0.4, "in the soft edge");
+        for s in [-1.0, 0.0, 0.3, 1.0, 5.0, 64.0, f32::INFINITY] {
+            let f = front_factor(true, true, Some(s));
+            assert!((0.0..=1.0).contains(&f), "{s}: {f}");
+        }
+        // The births: dust and front multiply, each held to 0..1.
+        assert_eq!(birth_share(1.0, 1.0), 1.0);
+        assert_eq!(birth_share(0.5, 0.5), 0.25);
+        assert_eq!(birth_share(1.0, 0.0), 0.0);
+        assert_eq!(birth_share(f32::NAN, 0.5), 0.5);
+        assert_eq!(birth_share(3.0, 7.0), 1.0);
+        for e in [ModelEmitter::new("a.nif"), ModelEmitter::placed("a.nif", 1), ModelEmitter::placed_from("a.nif", 1, 2.0), ModelEmitter::held("a.nif"), ModelEmitter::precipitation("a.nif"), ModelEmitter::attached("a.nif", 1, None, None)] {
+            assert_eq!(e.front, 1.0, "every emitter gives all its births until a front says");
+        }
+        // A weather emitter ahead of the front gives none, at a half about half.
+        let born = |front: f32| {
+            let mut s = rain_scene(Some(WeatherDrops { air: None }));
+            let emitter = s.world.query_filtered::<Entity, With<ModelEmitter>>().single(&s.world).unwrap();
+            s.world.get_mut::<ModelEmitter>(emitter).unwrap().front = front;
             for _ in 0..60 {
                 s.frame(1.0 / 60.0);
             }

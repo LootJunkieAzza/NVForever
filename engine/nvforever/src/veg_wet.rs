@@ -34,11 +34,16 @@
 //!   gloss. Foliage dries faster than the ground (the film's square). Every level of detail of a
 //!   plant runs the same function on the same root, so a dry-to-wet change is the same at every
 //!   level and nothing pops at a switch.
-//! - **Never wet twice**: while the head says on, trees, leaf cards, billboards and grass write
-//!   veg_wet.wesl `VEG_WET_MARK` (253/255) as their alpha in the main pass (`veg_wet_mark`; not
-//!   with alpha to coverage), and the ground's full-screen composite (rain_wet.wesl `wet_plant`)
-//!   leaves those pixels to this look. With the head off they write 1 and the composite wets them
-//!   as before.
+//! - **One owner a pixel** (veg_wet.wesl notes on `VEG_WET_MARK`): with Advanced weather on
+//!   (`globals.nvf_weather.x`) and the head on, a tree, leaf card, billboard or grass fragment owns
+//!   its pixel, takes this look and writes `VEG_WET_MARK` (253/255) as its alpha in the main pass;
+//!   the ground's full-screen composite (rain_wet.wesl `wet_owned`) leaves owned pixels alone. With
+//!   alpha to coverage (`SOFT_EDGES`, `GRASS_COVERAGE`) only a fragment covering its pixel from
+//!   `VEG_WET_SOLID` (0.96) owns it; a partial edge keeps its coverage, takes no look here and is
+//!   the composite's, so nothing is wet twice or left dry. Known limit [design]: a pixel mixing
+//!   an owned sample with a partial edge's resolves below the band and is wetted by the composite
+//!   whole. With Advanced weather off the shaders test one uniform and read no texel and rebuild no
+//!   transform; with the head off they write their old alpha and the composite wets them.
 //! - **Shedding** ([`VegDrops`]): the nearest wet foliage ([`CANDIDATES`] plants within
 //!   [`SHED_REACH`], found [`VISITS`] plants a frame) sheds a short burst of drops when the gust's
 //!   push at it rises past [`SHED_PUSH`], then waits [`COOLDOWN_SECS`] and until the push falls
@@ -48,14 +53,18 @@
 //! - **Turns** (rain_wet.rs `WetTurn`): Advanced weather off, or dry outdoors with nothing falling
 //!   and nothing showing: the map's head says off (the shaders' first test; written once) and no
 //!   cell is visited; indoors the head says off and the cells are kept; another world or a travel
-//!   empties every cell and every drop.
+//!   ([`VegWet::travel`]) empties every cell and every drop and sends the head cleared (off, no
+//!   far film), so the new place never shows the old one's film.
+//! - **Drops are deferred** (phase 4 review): the CPU pool ([`VegDrops`]) exists behind the test
+//!   aid `NVF_VEG_DROPS=1` and nothing draws it yet; off by default it costs nothing.
 //!
 //! Cost [design, counted from the code, not measured]: in rain or while anything is wet, about
 //! 270 cells a frame at 60 frames (each one `RainCover::height` and one `RainGround::wetness_at`:
 //! a cover exposure query of at most about eleven lookups and one map sample), a walk of the
 //! 4,096 slots when the camera crosses a cell's edge, 33 KB written to the GPU in a frame any
-//! texel changed (films are kept to 1/512). On the GPU one `textureLoad` of the head and one of the
-//! cell per fragment of a tree and per vertex of grass; one more compare where off. Shedding:
+//! texel changed (films are kept to 1/512). On the GPU, with Advanced weather on, one `textureLoad`
+//! of the head and, where it says on, the middle's and one of the cell per fragment of a tree and
+//! per vertex of grass; with Advanced weather off one uniform compare and no read. Shedding:
 //! [`VISITS`] plant transforms, [`CANDIDATES`] gust reads and map reads and up to [`MAX_DROPS`]
 //! drop steps a frame, only with the test aid `NVF_VEG_DROPS=1` until the drops are drawn.
 //!
@@ -253,6 +262,17 @@ impl VegWet {
         }
     }
 
+    /// Another world or a travel (`Turn::Reset`): every cell unfilled and the head cleared (off,
+    /// no far film, no middle) and sent, so the new place shows nothing of the old one's film
+    /// until its first step turns the head on again.
+    pub fn travel(&mut self) {
+        self.reset();
+        self.on = false;
+        self.far = 0.0;
+        self.centre = None;
+        self.write_head();
+    }
+
     /// Indoors: nothing drawn, the cells kept for the way out.
     pub fn hold(&mut self) {
         if self.on {
@@ -373,7 +393,7 @@ pub(crate) fn update_veg_wet(
     } else {
         match turn.0 {
             Turn::Off => veg.off(),
-            Turn::Reset => veg.reset(),
+            Turn::Reset => veg.travel(),
             Turn::Hold => veg.hold(),
             Turn::Step(rain, _, dt) => {
                 let falling = rain.is_finite() && rain > 0.0;
@@ -869,6 +889,34 @@ mod tests {
         v.reset();
         assert!(v.texels()[..CELLS].iter().all(|t| t[0] == UNFILLED));
         assert!((v.film_at(Vec3::new(10.0, 0.0, 10.0), 0.0) - v.texels()[CELLS][1]).abs() < 1e-6);
+    }
+
+    /// Another world or a travel (`Turn::Reset`): the header the GPU gets says off with no film
+    /// and no middle, every cell unfilled, and a change is sent, so no plant at the new place
+    /// shows the old place's film before the first step there.
+    #[test]
+    fn a_travel_clears_and_sends_the_header() {
+        let mut v = filled(|_| (1.0, Some(0.0)));
+        assert!(v.on() && v.texels()[CELLS][1] > 0.0, "{:?}", v.texels()[CELLS]);
+        let sent = v.sent();
+        v.travel();
+        assert!(v.sent() > sent, "a change sent");
+        let mut bytes = Vec::new();
+        v.bytes_into(&mut bytes);
+        let f = |texel: usize, k: usize| {
+            let at = texel * 8 + k * 4;
+            f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+        };
+        assert_eq!((f(CELLS, 0), f(CELLS, 1)), (0.0, 0.0), "head: off, no far film");
+        assert_eq!((f(CELLS + 1, 0), f(CELLS + 1, 1)), (0.0, 0.0), "no middle");
+        assert!((0..CELLS).all(|i| f(i, 0) == UNFILLED), "every cell unfilled");
+        assert_eq!(v.film_at(Vec3::new(10.0, 0.0, 10.0), 100.0), 0.0);
+        // Twice: nothing more sent.
+        let sent = v.sent();
+        v.travel();
+        assert_eq!(v.sent(), sent);
+        let src = include_str!("veg_wet.rs");
+        assert!(src.contains(concat!("Turn::Reset => veg.", "travel(),")));
     }
 
     #[test]
