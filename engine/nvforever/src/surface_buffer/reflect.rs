@@ -578,12 +578,27 @@ pub(crate) fn amount(perceptual_roughness: f32, mark: u32, cut: (f32, f32)) -> f
     (1.0 - smoothstep(cut.0, cut.1, perceptual_roughness)) * if mark == 2 { PROBE_TRUST } else { 1.0 }
 }
 
+/// Bevy's floor on the perceptual roughness (vendored bevy_pbr pbr_lighting.wesl
+/// `perceptualRoughnessToRoughness`).
+pub(crate) const BEVY_ROUGHNESS_FLOOR: f32 = 0.089;
+/// The floor under Physical lighting (lights/display_shader.rs `ROUGHNESS_FLOOR_EDIT`;
+/// surface_reflections.wesl `PHYSICAL_ROUGHNESS_FLOOR`).
+pub(crate) const PHYSICAL_ROUGHNESS_FLOOR: f32 = 0.045;
+
+/// The floor the forward shading puts on the perceptual roughness, which the pass takes too
+/// (surface_reflections.wesl `perceptual_roughness_to_roughness`; until #8336 Bevy's under
+/// Physical lighting as well, a cone up to (0.089 / 0.045)^2, about 3.9 times, wider on a mirror).
+pub(crate) fn roughness_floor(physical: bool) -> f32 {
+    if physical { PHYSICAL_ROUGHNESS_FLOOR } else { BEVY_ROUGHNESS_FLOOR }
+}
+
 /// The cone's level at a hit before the pyramid's top and the leak guard (surface_reflections.wesl
-/// `hit_level`'s `wanted`): `t` the distance along the ray, `z` the hit's view-space depth,
-/// `focal_px` the projection's focal length in pixels. The CPU mirror, for the tests.
+/// `hit_level`'s `wanted`): `floor` the roughness floor ([`roughness_floor`]), `t` the distance
+/// along the ray, `z` the hit's view-space depth, `focal_px` the projection's focal length in
+/// pixels. The CPU mirror, for the tests.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn cone_level(perceptual_roughness: f32, t: f32, z: f32, focal_px: f32) -> f32 {
-    let clamped = perceptual_roughness.clamp(0.089, 1.0);
+pub(crate) fn cone_level(floor: f32, perceptual_roughness: f32, t: f32, z: f32, focal_px: f32) -> f32 {
+    let clamped = perceptual_roughness.clamp(floor, 1.0);
     let width = 2.0 * t * CONE_SCALE * clamped * clamped * focal_px / z.max(1.0e-3);
     width.max(1.0).log2()
 }
@@ -901,7 +916,8 @@ pub(crate) fn note_of(facts: RowFacts, on: bool) -> Option<String> {
     if on && facts.supported == Some(false) {
         return Some(fnv_util::words::trf(REFUSED_NOTE, &[("why", &fnv_util::words::tr(REFUSED))]));
     }
-    let size = facts.size?;
+    // A zero size (the window minimised) is no size to tell (#8336).
+    let size = facts.size.filter(|s| s.x > 0 && s.y > 0)?;
     let samples = facts.samples.max(1);
     let (mb, shown_size, count) = (megabytes(total_bytes(size.x, size.y, samples, !facts.temporal)), format!("{}x{}", size.x, size.y), samples.to_string());
     let note = if samples > 1 { MEMORY_NOTE_MSAA } else { MEMORY_NOTE };
@@ -958,7 +974,9 @@ fn follow_facts(
     let supported =
         adapter.map(|a| *answers.entry(samples).or_insert_with(|| super::samples_supported(samples, |format| a.get_texture_format_features(format))));
     let upscale = (samples == 1).then(|| crate::upscaler::prep::camera_settings(fsr, dlss, sgsr2, fsr_support.is_some_and(|s| s.0))).flatten();
-    let now = RowFacts { size: camera.physical_target_size(), samples, supported, temporal: temporal_of(taa, upscale) };
+    // A minimised window's zero size keeps the last size told (#8336).
+    let size = camera.physical_target_size().filter(|s| s.x > 0 && s.y > 0).or(facts.size);
+    let now = RowFacts { size, samples, supported, temporal: temporal_of(taa, upscale) };
     if *facts != now {
         *facts = now;
     }
@@ -1004,11 +1022,12 @@ impl PassSettings {
 pub(crate) const UNIFORM_BYTES: usize = 48;
 
 /// The uniform's bytes (surface_reflections.wesl `Ssr`): params, rotation, flags (the self-test,
-/// the cube's smallest mip, `stratified` on a view without temporal anti-aliasing); 48 bytes.
-pub(crate) fn uniform_bytes(cut: (f32, f32), self_test: bool, intensity: f32, rotation: Quat, smallest_mip: u32, stratified: bool) -> [u8; UNIFORM_BYTES] {
+/// the cube's smallest mip, `stratified` on a view without temporal anti-aliasing, `physical`
+/// under Physical lighting, [`roughness_floor`]); 48 bytes.
+pub(crate) fn uniform_bytes(cut: (f32, f32), self_test: bool, intensity: f32, rotation: Quat, smallest_mip: u32, stratified: bool, physical: bool) -> [u8; UNIFORM_BYTES] {
     let rotation = rotation.inverse();
     let floats = [cut.0, cut.1, intensity, PROBE_TRUST, rotation.x, rotation.y, rotation.z, rotation.w];
-    let words = [u32::from(self_test), smallest_mip, u32::from(stratified), 0];
+    let words = [u32::from(self_test), smallest_mip, u32::from(stratified), u32::from(physical)];
     let mut bytes = [0u8; UNIFORM_BYTES];
     for (slot, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(floats.iter().map(|v| v.to_le_bytes()).chain(words.iter().map(|v| v.to_le_bytes()))) {
         *slot = value;
@@ -1469,30 +1488,37 @@ fn kinds(filtered: bool) -> &'static [TraceKind] {
     if filtered { &[TraceKind::Deferred, TraceKind::Filter] } else { &[TraceKind::Direct] }
 }
 
-/// Give the world camera's view its cube, as the forward shading takes it, or take it away.
+/// Give the world camera's view its cube, as the forward shading takes it, or take it away: from
+/// a view whose camera has no light this frame, and from one that is no longer the world camera's
+/// (it lost [`FlyCam`]; until #8336 such a view kept its cube, and so its pass).
 #[allow(clippy::type_complexity)]
 fn extract_cube(
     mut commands: Commands,
     cameras: Extract<Query<(RenderEntity, Option<&EnvironmentMapLight>, Has<crate::taa::TemporalAa>), With<FlyCam>>>,
     with: Query<Entity, With<ReflectCube>>,
 ) {
+    let mut lit = Vec::new();
     for (entity, light, taa) in &cameras {
-        match light {
-            Some(light) => {
-                commands.entity(entity).try_insert(ReflectCube {
-                    specular: light.specular_map.id(),
-                    diffuse: light.diffuse_map.id(),
-                    intensity: light.intensity,
-                    rotation: light.rotation,
-                    taa,
-                });
-            }
-            None if with.contains(entity) => {
-                commands.entity(entity).try_remove::<ReflectCube>();
-            }
-            None => {}
+        if let Some(light) = light {
+            commands.entity(entity).try_insert(ReflectCube {
+                specular: light.specular_map.id(),
+                diffuse: light.diffuse_map.id(),
+                intensity: light.intensity,
+                rotation: light.rotation,
+                taa,
+            });
+            lit.push(entity);
         }
     }
+    for entity in cubes_to_take(&with.iter().collect::<Vec<_>>(), &lit) {
+        commands.entity(entity).try_remove::<ReflectCube>();
+    }
+}
+
+/// The views of `with` (those holding a [`ReflectCube`]) that lose it: every one that is not among
+/// `lit` (the world cameras' views with a light this frame).
+fn cubes_to_take(with: &[Entity], lit: &[Entity]) -> Vec<Entity> {
+    with.iter().copied().filter(|e| !lit.contains(e)).collect()
 }
 
 /// The copy with its pyramid (the active main-pass rectangle on single-sample views, or the main
@@ -1583,7 +1609,7 @@ fn prepare(
         let changes = filtered.then(|| textures.get(&device, descriptor("nvf_surface_reflections_changes", main_size, 1)));
         let shown = settings.view.then(|| textures.get(&device, descriptor("nvf_surface_reflections_view", main_size, 1)));
         let smallest_mip = specular.texture_descriptor.mip_level_count.saturating_sub(1);
-        let bytes = uniform_bytes(cut, settings.self_test, cube.intensity, cube.rotation, smallest_mip, filtered);
+        let bytes = uniform_bytes(cut, settings.self_test, cube.intensity, cube.rotation, smallest_mip, filtered, nvf_assets::authored::physical_pbr());
         // The uniform is the view's own from frame to frame, written where it is there already
         // (the write lands before the frame's commands); made where the view is new or back.
         match held {
@@ -2476,12 +2502,12 @@ mod tests {
     fn the_cone_picks_the_level() {
         // 1280 x 720 with a vertical field of view of 46 degrees: about 848 px of focal length.
         let focal = 360.0 / (23.0f32).to_radians().tan();
-        assert_eq!(cone_level(0.0, 300.0, 600.0, focal), (2.0 * 300.0 * 0.089 * 0.089 * focal / 600.0).max(1.0).log2(), "Bevy's floor on the roughness");
-        assert!(cone_level(0.089, 300.0, 600.0, focal) < 3.0, "a smooth surface reads near the sharp copy");
-        let rough = cone_level(0.6, 300.0, 600.0, focal);
+        assert_eq!(cone_level(BEVY_ROUGHNESS_FLOOR, 0.0, 300.0, 600.0, focal), (2.0 * 300.0 * 0.089 * 0.089 * focal / 600.0).max(1.0).log2(), "Bevy's floor on the roughness");
+        assert!(cone_level(BEVY_ROUGHNESS_FLOOR, 0.089, 300.0, 600.0, focal) < 3.0, "a smooth surface reads near the sharp copy");
+        let rough = cone_level(BEVY_ROUGHNESS_FLOOR, 0.6, 300.0, 600.0, focal);
         assert!((6.0..9.0).contains(&rough), "{rough}");
-        assert!(cone_level(0.6, 100.0, 600.0, focal) < rough, "a nearer hit is sharper");
-        assert!(cone_level(0.6, 300.0, 1200.0, focal) < rough, "a hit further from the eye covers fewer pixels");
+        assert!(cone_level(BEVY_ROUGHNESS_FLOOR, 0.6, 100.0, 600.0, focal) < rough, "a nearer hit is sharper");
+        assert!(cone_level(BEVY_ROUGHNESS_FLOOR, 0.6, 300.0, 1200.0, focal) < rough, "a hit further from the eye covers fewer pixels");
         let top = (MAX_LEVELS - 1) as f32;
         assert_eq!(cone_trust(top, top), 1.0);
         assert_eq!(cone_trust(top + CONE_FADE, top), 0.0);
@@ -2633,11 +2659,48 @@ mod tests {
         assert!(functions.contains("let R = reflect(-in.V, in.N);"));
     }
 
+    /// Under Physical lighting the pass takes the floor the forward shading has then (#8336): the
+    /// edit's replacement, the shader's constant and the CPU mirror's agree, and Bevy's floor stays
+    /// where the edit is not made.
+    #[test]
+    fn the_roughness_floor_is_the_forward_shadings() {
+        let (bevy, physical) = crate::lights::display_shader::ROUGHNESS_FLOOR_EDIT;
+        assert!(bevy.contains(&format!("clamp(perceptualRoughness, {BEVY_ROUGHNESS_FLOOR}, 1.0)")), "{bevy}");
+        assert!(physical.contains(&format!("clamp(perceptualRoughness, {PHYSICAL_ROUGHNESS_FLOOR}, 1.0)")), "{physical}");
+        let shader = include_str!("../surface_reflections.wesl").replace("\r\n", "\n");
+        assert!(shader.contains(&format!("const PHYSICAL_ROUGHNESS_FLOOR: f32 = {PHYSICAL_ROUGHNESS_FLOOR};")));
+        assert!(shader.contains(&format!("clamp(perceptual_roughness, select({BEVY_ROUGHNESS_FLOOR}, PHYSICAL_ROUGHNESS_FLOOR, ssr.flags.w != 0u), 1.0)")));
+        assert_eq!(roughness_floor(false), BEVY_ROUGHNESS_FLOOR);
+        assert_eq!(roughness_floor(true), PHYSICAL_ROUGHNESS_FLOOR);
+        let focal = 900.0;
+        let (wide, narrow) = (cone_level(roughness_floor(false), 0.0, 3000.0, 600.0, focal), cone_level(roughness_floor(true), 0.0, 3000.0, 600.0, focal));
+        assert!(narrow < wide, "a mirror's cone is narrower under Physical lighting: {narrow} < {wide}");
+        assert_eq!(cone_level(roughness_floor(true), 0.5, 300.0, 600.0, focal), cone_level(roughness_floor(false), 0.5, 300.0, 600.0, focal), "above both floors the same");
+    }
+
+    /// The pass's values are held finite and within the half floats' range before `changes`, the
+    /// filter and the blend (#8336): the cube's term, the hit's colour, the change, and both sides
+    /// of the guard in `finish`; and the depth at the hit is divided only where it is the world's.
+    #[test]
+    fn the_pass_holds_its_values_finite() {
+        let shader = include_str!("../surface_reflections.wesl").replace("\r\n", "\n");
+        assert!(shader.contains("const HALF_MAX: f32 = 65504.0;"));
+        assert_eq!(half::f16::MAX.to_f32(), 65504.0);
+        assert!(shader.contains("let finite = (bitcast<vec3<u32>>(v) & vec3(0x7f800000u)) != vec3(0x7f800000u);\n    return select(vec3(0.0), clamp(v, vec3(-HALF_MAX), vec3(HALF_MAX)), finite);"));
+        assert!(shader.contains("let cube_term = finite_half(textureSampleLevel(cube, cube_sampler, dir, level).rgb * ssr.params.z * view.exposure);"));
+        assert!(shader.contains("var colour = finite_half(textureSampleLevel(opaque, opaque_sampler, texel, levels.x).rgb);"));
+        assert!(shader.contains("out.delta = finite_half(out.trust * (colour - cube_term));"));
+        assert!(shader.contains("let picture = finite_half(opaque_picture(pixel));"));
+        assert!(shader.contains("return output(max(finite_half(change), -picture), mask);"));
+        assert!(shader.contains("let zh = near / select(1.0, sh, is_world_depth(sh));"));
+        assert!(!shader.contains("near / sh,") && !shader.contains("near / sh)"), "no eager division by a sky depth");
+    }
+
     /// 48 bytes: the cut, the rotation the inverse of the light's (as Bevy passes `view_rotation`).
     #[test]
     fn the_uniform() {
         let rotation = Quat::from_rotation_y(0.5);
-        let bytes = uniform_bytes((0.45, 0.6), true, 2.0, rotation, 5, false);
+        let bytes = uniform_bytes((0.45, 0.6), true, 2.0, rotation, 5, false, false);
         assert_eq!(bytes.len(), 48);
         let f = |i: usize| f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
         let u = |i: usize| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
@@ -2646,8 +2709,11 @@ mod tests {
         assert_eq!((f(4), f(5), f(6), f(7)), (inverse.x, inverse.y, inverse.z, inverse.w));
         assert_eq!((u(8), u(9)), (1, 5));
         assert_eq!(u(10), 0, "a view with temporal anti-aliasing: not stratified");
-        let stratified = uniform_bytes((0.45, 0.6), false, 2.0, rotation, 5, true);
+        assert_eq!(u(11), 0, "Bevy's roughness floor");
+        let stratified = uniform_bytes((0.45, 0.6), false, 2.0, rotation, 5, true, false);
         assert_eq!(u32::from_le_bytes(stratified[40..44].try_into().unwrap()), 1, "without: stratified");
+        let physical = uniform_bytes((0.45, 0.6), false, 2.0, rotation, 5, false, true);
+        assert_eq!(u32::from_le_bytes(physical[44..48].try_into().unwrap()), 1, "Physical lighting: its floor");
     }
 
     /// A zero output keeps the destination's bits: one times the destination plus one times zero
@@ -2707,7 +2773,22 @@ mod tests {
         let unfiltered = note_of(RowFacts { size: Some(UVec2::new(1920, 1080)), samples: 1, supported: Some(true), temporal: false }, true).unwrap();
         assert!(unfiltered.contains("Uses about 55.3 MB at 1920x1080. Takes effect"), "without temporal anti-aliasing, the filter's texture: {unfiltered}");
         assert_eq!(note_of(RowFacts::default(), false), None, "before the view's size: its own note");
+        for zero in [UVec2::ZERO, UVec2::new(0, 1080), UVec2::new(1920, 0)] {
+            let minimised = RowFacts { size: Some(zero), samples: 4, supported: Some(true), temporal: false };
+            assert_eq!(note_of(minimised, true), None, "a zero size ({zero}) is no size to tell: its own note");
+        }
         assert_eq!(refused_status(RowFacts::default(), false), None, "before the adapter's answer: live");
+    }
+
+    /// The cube goes from every view that held one and has no lit world camera this frame: one
+    /// whose camera lost its light, and one that is no longer the world camera's (#8336).
+    #[test]
+    fn a_cube_goes_from_a_view_no_longer_lit() {
+        let [a, b, c] = [Entity::from_raw_u32(1), Entity::from_raw_u32(2), Entity::from_raw_u32(3)].map(Option::unwrap);
+        assert_eq!(cubes_to_take(&[a, b], &[a, b]), Vec::<Entity>::new(), "both still lit");
+        assert_eq!(cubes_to_take(&[a, b], &[a]), vec![b], "b lost its light or its FlyCam");
+        assert_eq!(cubes_to_take(&[], &[c]), Vec::<Entity>::new(), "a new one is inserted, nothing taken");
+        assert_eq!(cubes_to_take(&[a], &[]), vec![a]);
     }
 
     #[test]
