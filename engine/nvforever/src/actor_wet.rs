@@ -235,7 +235,11 @@ pub fn kind_for(shape: Option<&str>, m: &NifMaterial) -> Option<Kind> {
         return Some(Kind::Hair);
     }
     let (metallic, rough) = (m.base.metallic, m.base.perceptual_roughness);
-    if s.outfit_kind > 2.5 || metallic >= METAL_FROM {
+    // A material shaded from an authored set carries factors here, not values: its metallic is
+    // 1 so the set's texture decides a texel (nvf_assets authored.rs `authored_metallic`), and
+    // its roughness is the set's scale. Neither says what the shape is made of.
+    let authored = nvf_assets::authored::is_authored(m);
+    if s.outfit_kind > 2.5 || (!authored && metallic >= METAL_FROM) {
         return Some(Kind::Metal);
     }
     if s.skin || s.skin_body || s.facegen_offset.is_some() {
@@ -246,6 +250,11 @@ pub fn kind_for(shape: Option<&str>, m: &NifMaterial) -> Option<Kind> {
     }
     if s.outfit_kind > 0.5 {
         return Some(Kind::Leather);
+    }
+    // Authored and unnamed: the response by the roughness and metallic of each texel
+    // (actor_wet.wesl `nvf_actor_response`), which the set's textures give.
+    if authored {
+        return Some(Kind::Neutral);
     }
     Some(if rough >= CLOTH_ROUGH {
         Kind::Cloth
@@ -922,6 +931,18 @@ mod tests {
         assert_eq!(kind_for(None, &material(|m| m.base.perceptual_roughness = 0.9)), Some(Kind::Cloth), "rough non-metal: porous");
         assert_eq!(kind_for(None, &material(|m| m.base.perceptual_roughness = 0.2)), Some(Kind::Leather), "smooth non-metal: sealed");
         assert_eq!(kind_for(None, &material(|m| m.base.perceptual_roughness = f32::NAN)), Some(Kind::Neutral), "no number: neutral");
+        // An authored set's numbers are factors on its textures: they name no kind.
+        let authored = |f: fn(&mut NifMaterial)| {
+            material(|m| {
+                m.extension.emissive_rule.w = nvf_assets::authored::AUTHORED_MARK;
+                m.base.metallic = 1.0;
+                m.base.perceptual_roughness = 1.0;
+                f(m);
+            })
+        };
+        assert_eq!(kind_for(None, &authored(|_| {})), Some(Kind::Neutral), "an authored set's metallic factor is not metal");
+        assert_eq!(kind_for(None, &authored(|m| m.extension.outfit_kind = 2.0)), Some(Kind::Cloth), "the outfit's kind still names it");
+        assert_eq!(kind_for(None, &authored(|m| m.extension.outfit_kind = 3.0)), Some(Kind::Metal));
         // Dry: glass, eyes, glows, unlit, blended, first person.
         for m in [
             material(|m| m.extension.eye = true),
