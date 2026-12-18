@@ -2239,7 +2239,8 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
   Pip-Boy light, lights the room again in play. Outdoors, with Bounce light outdoors on, a
   grid around the camera measures how much of the sky each spot sees and takes the sky's light
   away where it is hidden (alleys, porches, under roofs); not under Physical lighting yet.
-  Needs a GPU and driver with ray queries; on one without them, or short of a limit, the run
+  Needs a GPU and driver with ray queries (on one without them the four rows say so from the
+  first start, #8342); short of a limit, the run
   keeps the stock light and the row says the reason for the rest of the run (nothing is saved
   of it): while on it can still be turned off, and once off it is greyed, so it cannot be
   turned on again on that GPU (the same for the other three rows). On AMD integrated graphics
@@ -2268,8 +2269,9 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
   preset, and turning Ray-traced bounce light on leaves it off until it is turned on here
   (owner decision 2026-12-11 on #4992); off, the bounce light acts indoors only. Greyed while
   Ray-traced bounce light is off, while Physical lighting is on (its light loop keeps the sky's own light
-  outdoors, so the grid is not run there), and with the reason when the device refused it in
-  this run (while off: an On row can still be turned off). Read at the start.
+  outdoors, so the grid is not run there), and with the reason when the device refused it, or
+  refused Ray-traced bounce light, in this run (while off: an On row can still be turned off);
+  on a device with no ray queries, from the first start. Read at the start.
 - Command-line switches: `--graphics-only` (`rt-bounce-light-outdoors` turns it on, with
   `rt-bounce-light`; the older `no-rt-bounce-light-outdoors` is still taken and changes nothing)
 - More: docs/design/rtgi-volume.md "The exterior window"
@@ -2306,7 +2308,8 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
   ALCS draws no maps for those lamps. Actors cast none of these shadows yet. Needs
   Ray-traced bounce light (it traces the room the bounce light keeps); greyed while that is
   off, while Physical lighting is on (it does not act there yet), and with the reason when
-  the device refused it in this run (while off: an On row can still be turned off). Read at
+  the device refused it, or refused Ray-traced bounce light, in this run (while off: an On row
+  can still be turned off); on a device with no ray queries, from the first start. Read at
   the start. Off by default and in every preset.
 - Command-line switches: `--graphics-only` (`rt-lamp-shadows`)
 - More: docs/design/rt-shadows.md

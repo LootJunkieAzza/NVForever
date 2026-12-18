@@ -1118,3 +1118,17 @@ fn the_watch_ends_with_the_count_and_keeps_its_set() {
     assert!(!readers_current(Some((10, false)), (10, true)), "one waiting now");
     assert!(!readers_current(Some((10, true)), (10, false)), "one waiting when built, ready since");
 }
+
+/// The live updates' kernel is made after the entry's two only where live updates were admitted
+/// and the device's answer is not already a refusal (#8342).
+#[test]
+fn the_live_kernel_is_made_only_for_an_admitted_device() {
+    use super::device::spawns_live;
+    let (yes, no): (Result<(), String>, Result<(), String>) = (Ok(()), Err("refused".into()));
+    assert!(spawns_live(true, Some(&yes), Some(&yes)));
+    assert!(spawns_live(true, Some(&yes), None), "the device's answer not in yet");
+    assert!(!spawns_live(true, Some(&yes), Some(&no)), "the device refused");
+    assert!(!spawns_live(false, Some(&yes), Some(&yes)), "the entry's kernels not made");
+    assert!(!spawns_live(true, Some(&no), Some(&yes)), "live updates refused");
+    assert!(!spawns_live(true, None, Some(&yes)), "live updates not asked");
+}
