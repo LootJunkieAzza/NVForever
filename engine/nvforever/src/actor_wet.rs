@@ -399,7 +399,7 @@ impl ActorWet {
                 continue;
             }
             // Sorted: every later one is farther.
-            if !c.player && !(c.distance <= TRACK_RANGE) {
+            if !c.player && (c.distance > TRACK_RANGE || c.distance.is_nan()) {
                 break;
             }
             let at = match self.slots.iter().position(Option::is_none) {
@@ -876,7 +876,7 @@ mod tests {
         let (ia, ib) = (wet.slot_of(a).unwrap(), wet.slot_of(b).unwrap());
         assert_eq!((tag(&app, sa), tag(&app, sb)), (Kind::Neutral.tag(ia), Kind::Neutral.tag(ib)));
         let g = wet.published(Aid::None);
-        let amounts = |i: usize| if i % 2 == 0 { (g.slots[i / 2].x, g.slots[i / 2].y) } else { (g.slots[i / 2].z, g.slots[i / 2].w) };
+        let amounts = |i: usize| if i.is_multiple_of(2) { (g.slots[i / 2].x, g.slots[i / 2].y) } else { (g.slots[i / 2].z, g.slots[i / 2].w) };
         assert!(amounts(ia).0 > 0.6 && amounts(ib) == (0.0, 0.0), "{:?} {:?}", amounts(ia), amounts(ib));
         assert!(g.info.x > 0.6, "the shaders' first test passes while one is wet");
     }

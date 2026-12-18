@@ -243,7 +243,7 @@ mod tests {
         assert!(push(50.0, 1.0) < GUST_WAKE_PUSH, "{}", push(50.0, 1.0));
         assert!(push(127.0, 0.9) >= GUST_WAKE_PUSH, "{}", push(127.0, 0.9));
         assert!(push(127.0, 0.2) < GUST_REARM_PUSH, "a storm's lull lets go: {}", push(127.0, 0.2));
-        assert!(GUST_REARM_PUSH < GUST_WAKE_PUSH);
+        const { assert!(GUST_REARM_PUSH < GUST_WAKE_PUSH) };
         // On the dust factor's scale: soaked ground holds, dry ground lets go.
         let soaked = crate::rain_wet::RainWetness::FULL;
         assert!(crate::dust_wet::air_factor_of(true, soaked) < GUST_WAKE_DRY);

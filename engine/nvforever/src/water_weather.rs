@@ -456,7 +456,7 @@ mod tests {
             assert_eq!(shoreline_foam(g, 12.0 + SURF_REACH + 5.6 + SURF_WIDTH + 0.1, t, 1.0), 0.0);
         }
         // The outer test in water.wesl keeps the whole wash.
-        assert!(12.0 + SURF_REACH + 5.6 + SURF_WIDTH < 40.0);
+        const { assert!(12.0 + SURF_REACH + 5.6 + SURF_WIDTH < 40.0) };
     }
 
     // The sea state -----------------------------------------------------------------------------------

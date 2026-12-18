@@ -179,6 +179,7 @@ impl Asks {
     }
 
     /// The asks held, and the table emptied.
+    #[allow(clippy::type_complexity)]
     fn take(&mut self) -> ([((i32, i32), f32); ASKS], usize) {
         let n = (*self.used.get_mut()).min(ASKS);
         *self.used.get_mut() = 0;

@@ -955,7 +955,7 @@ mod tests {
         let darken = |n: &str| wesl_const(WESL, n);
         assert!(darken("VEG_BARK_DARKEN") > darken("VEG_GRASS_DARKEN") && darken("VEG_GRASS_DARKEN") > darken("VEG_LEAF_DARKEN"));
         assert_eq!(WET_ROUGHNESS, wesl_const(WESL, "VEG_WET_ROUGHNESS"));
-        assert!(WET_ROUGHNESS >= 0.5, "no sparkle on cut-out cards");
+        const { assert!(WET_ROUGHNESS >= 0.5, "no sparkle on cut-out cards") };
         assert!(wesl_const(WESL, "VEG_WET_REFLECTANCE") <= 0.4);
         assert!(wesl_const(WESL, "VEG_SHEEN_NEAR") < wesl_const(WESL, "VEG_SHEEN_FAR"));
     }
