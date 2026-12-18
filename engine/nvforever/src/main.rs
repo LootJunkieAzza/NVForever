@@ -1142,6 +1142,10 @@ struct Args {
     /// before the cover goes (handoff.rs, #8040).
     #[arg(long, requires = "handoff", hide = true, value_parser = |s: &str| handoff::OldWindow::parse(s).ok_or("expected <windowed|borderless|exclusive>,X,Y,WxH"))]
     handoff_window: Option<handoff::OldWindow>,
+    /// With --play: the step adaptive quality held in the run before a load (1 or 2), for
+    /// this run's governor to start at (quality_governor.rs, handoff.rs; #8572).
+    #[arg(long, requires = "play", hide = true, value_parser = clap::value_parser!(u8).range(0..=2))]
+    adaptive_quality_step: Option<u8>,
     /// With --play: close message boxes that ask nothing (an OK button only, such as the
     /// add-on packs' start-up boxes) as soon as a script shows them; boxes with a choice
     /// stay open. For testing; the box's text is still logged.
@@ -3626,6 +3630,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
 
     if play_settings {
         settings::register(&mut app);
+        // A load's new run starts at the step adaptive quality held before it (#8572).
+        if let Some(step) = args.adaptive_quality_step {
+            app.insert_resource(quality_governor::Governor::carried(step));
+        }
         dlss_download::add(&mut app);
         quality_probe::register(&mut app);
         if !reuse_pilot {
@@ -4042,7 +4050,7 @@ fn restart_args(args: &[String]) -> Vec<String> {
         "--load", "--load-refused", "--cell", "--pos", "--heading", "--pitch", "--hour", "--weather",
         #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
         "--preview-weather",
-        "--world", "--eye-height", "--size", "--window-at", "--handoff", "--handoff-window", "--host", "--join",
+        "--world", "--eye-height", "--size", "--window-at", "--handoff", "--handoff-window", "--adaptive-quality-step", "--host", "--join",
     ];
     let follower = args.iter().any(|arg| arg == "--pilot-follow");
     let mut out = Vec::new();
@@ -4796,8 +4804,22 @@ End)"#, Default::default()).unwrap();
 
     #[test]
     fn a_restart_for_a_load_drops_what_the_save_decides() {
-        let a: Vec<String> = ["--data", "D", "--cell", "Goodsprings", "--play", "--menu", "--pos=-1,2,3", "--new-game", "--hour", "9", "--preview-weather=Rain", "--no-music", "--load", "old", "--load-refused=old: why", "--size", "1600x900", "--window-at=-8,0", "--window-maximized", "--handoff", "f", "--handoff-window=borderless,-1920,0,1920x1080"].map(String::from).to_vec();
+        let a: Vec<String> = ["--data", "D", "--cell", "Goodsprings", "--play", "--menu", "--pos=-1,2,3", "--new-game", "--hour", "9", "--preview-weather=Rain", "--no-music", "--load", "old", "--load-refused=old: why", "--size", "1600x900", "--window-at=-8,0", "--window-maximized", "--handoff", "f", "--handoff-window=borderless,-1920,0,1920x1080", "--adaptive-quality-step=2", "--adaptive-quality-step", "1"].map(String::from).to_vec();
         assert_eq!(restart_args(&a), ["--data", "D", "--play", "--no-music"]);
+    }
+
+    /// The step adaptive quality held goes to a load's new run, which reads it back (#8572).
+    #[test]
+    fn a_loads_new_run_reads_the_step_adaptive_quality_held() {
+        let mut held = quality_governor::Governor::carried(2);
+        held.frame(1, quality_governor::Mode::Aggressive, quality_governor::FrameState::default(), 0.016, 0.0, quality_governor::target(0, false, None));
+        let carried = quality_governor::carry_args(Some(&held));
+        let mut line = vec!["--play", "--load", "autosave"];
+        line.extend(carried.iter().map(String::as_str));
+        assert_eq!(parse(&line).adaptive_quality_step, Some(2));
+        assert_eq!(parse(&["--play"]).adaptive_quality_step, None);
+        assert!(Args::try_parse_from(["nvforever", "--play", "--adaptive-quality-step=3"]).is_err(), "two steps at most");
+        assert!(Args::try_parse_from(["nvforever", "--adaptive-quality-step=1"]).is_err(), "a played run only");
     }
 
     #[test]
