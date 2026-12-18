@@ -2,6 +2,7 @@
 
 mod developer;
 mod install;
+mod needs;
 pub(crate) use developer::launch_args;
 pub(crate) use install::{has_package_manifests, lock as lock_home};
 mod version;
@@ -16,9 +17,13 @@ use ureq::http::Uri;
 
 const OFFICIAL: &str = "LootJunkieAzza/NVForever-Codemods";
 const INDEX: &str = "codemods-index.json";
+const EXTRAS: &str = "codemods-extras.json";
 const SUMS: &str = "SHA256SUMS.txt";
 const MAX_METADATA: u64 = 1024 * 1024;
 const MAX_DOWNLOAD: u64 = 32 * 1024 * 1024;
+const MAX_PICTURE: u64 = 512 * 1024;
+const MAX_TAGS: usize = 5;
+const MAX_REASON_CHARS: usize = 200;
 /// The code-mod APIs and permissions the game takes (`fnv_codemod::API_VERSIONS` and
 /// `capabilities::tokens`). The index schema lists the same ones: a test here compares these
 /// with it, and one in fnv-codemod compares it with the game.
@@ -71,6 +76,336 @@ const PERMISSIONS: &[(&str, &str)] = &[
     ("camera.cinematic", "Plays scripted camera cutscenes"),
     ("world.destruct", "Makes props destructible with physics debris"),
 ];
+
+/// The heading a permission is listed under in a mod's details.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Game,
+    LooksAndSound,
+    MenusAndControls,
+    SavesAndSettings,
+    OtherMods,
+}
+
+impl Group {
+    const ALL: [(Self, &str); 5] = [
+        (Self::Game, "The game"),
+        (Self::LooksAndSound, "Looks and sound"),
+        (Self::MenusAndControls, "Menus and controls"),
+        (Self::SavesAndSettings, "Saves and settings"),
+        (Self::OtherMods, "Other mods and co-op"),
+    ];
+}
+
+/// Each permission's heading, and whether it is strong (it changes the game or the saves).
+const PERMISSION_KINDS: &[(&str, Group, bool)] = {
+    use Group::{
+        Game, LooksAndSound as Looks, MenusAndControls as Menus, OtherMods as Others,
+        SavesAndSettings as Saves,
+    };
+    &[
+        ("game.read", Game, false),
+        ("game.write", Game, true),
+        ("events", Game, false),
+        ("script.functions", Game, false),
+        ("hooks", Game, true),
+        ("save", Saves, true),
+        ("visual.bones", Looks, false),
+        ("visual.nif-data", Looks, false),
+        ("visual.world", Looks, false),
+        ("config", Saves, false),
+        ("net.sync", Others, false),
+        ("world.build", Game, true),
+        ("render.rtt", Looks, false),
+        ("render.material", Looks, false),
+        ("interop.export", Others, false),
+        ("interop.call", Others, false),
+        ("anim.rig", Looks, false),
+        ("ui.menus", Menus, false),
+        ("world.sim", Game, true),
+        ("render.shader", Looks, false),
+        ("assets.preload", Looks, false),
+        ("audio.control", Looks, false),
+        ("ui", Menus, false),
+        ("weather.write", Looks, true),
+        ("vfx.draw", Looks, false),
+        ("audio.play", Looks, false),
+        ("physics.write", Game, true),
+        ("input.bind", Menus, false),
+        ("anim.play", Looks, false),
+        ("ui.overlay", Menus, false),
+        ("combat.write", Game, true),
+        ("content.define", Game, true),
+        ("ai.control", Game, true),
+        ("dialogue.write", Game, true),
+        ("vehicles.control", Game, true),
+        ("anim.pose", Looks, false),
+        ("anim.movement", Game, true),
+        ("physics.rig", Game, true),
+        ("debug.draw", Looks, false),
+        ("anim.assets", Looks, false),
+        ("audio.radio", Looks, false),
+        ("combat.vats", Game, true),
+        ("camera.cinematic", Looks, false),
+        ("world.destruct", Game, true),
+    ]
+};
+
+fn permission_kind(permission: &str) -> Option<(Group, bool)> {
+    PERMISSION_KINDS
+        .iter()
+        .find(|(token, ..)| *token == permission)
+        .map(|&(_, group, strong)| (group, strong))
+}
+
+/// Fixed canonical tags a mod may carry in `codemods-extras.json` [design].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Tag {
+    Visuals,
+    Animation,
+    Audio,
+    Interface,
+    Gameplay,
+    Combat,
+    Companions,
+    Quests,
+    World,
+    Vehicles,
+    Tools,
+}
+
+/// Canonical tag labels and accepted case-insensitive aliases; kept identical to
+/// `templates/codemods-repo/scripts/generate_index.py::TAG_ALIASES` (verified by CI).
+const TAG_ALIASES: &[(Tag, &str, &[&str])] = &[
+    (Tag::Visuals, "Visuals", &["visuals", "visual", "graphics"]),
+    (Tag::Animation, "Animation", &["animation", "animations", "anim"]),
+    (Tag::Audio, "Audio", &["audio", "sound", "sounds", "music"]),
+    (Tag::Interface, "Interface", &["interface", "ui", "hud", "menus", "menu"]),
+    (Tag::Gameplay, "Gameplay", &["gameplay", "mechanics", "mechanic"]),
+    (Tag::Combat, "Combat", &["combat", "weapons", "weapon", "gunplay"]),
+    (Tag::Companions, "Companions", &["companions", "companion", "followers", "follower"]),
+    (Tag::Quests, "Quests", &["quests", "quest", "story"]),
+    (Tag::World, "World", &["world", "locations", "location", "environment", "weather"]),
+    (Tag::Vehicles, "Vehicles", &["vehicles", "vehicle"]),
+    (Tag::Tools, "Tools", &["tools", "tool", "utilities", "utility"]),
+];
+
+impl Tag {
+    const ALL: [Self; 11] = [
+        Self::Visuals,
+        Self::Animation,
+        Self::Audio,
+        Self::Interface,
+        Self::Gameplay,
+        Self::Combat,
+        Self::Companions,
+        Self::Quests,
+        Self::World,
+        Self::Vehicles,
+        Self::Tools,
+    ];
+
+    fn label(self) -> &'static str {
+        TAG_ALIASES
+            .iter()
+            .find(|(tag, _, _)| *tag == self)
+            .map_or("", |(_, label, _)| *label)
+    }
+
+    fn parse(raw: &str) -> Option<Self> {
+        let key = raw.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return None;
+        }
+        TAG_ALIASES
+            .iter()
+            .find(|(_, _, aliases)| aliases.contains(&key.as_str()))
+            .map(|(tag, _, _)| *tag)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PictureInfo {
+    tag: String,
+    asset: String,
+    url: String,
+    sha256: String,
+    size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ModExtras {
+    picture: Option<PictureInfo>,
+    tags: Vec<Tag>,
+    unrecognized_tags: usize,
+    permission_reasons: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct SourceExtras {
+    mods: BTreeMap<String, ModExtras>,
+}
+
+fn is_bidi_override(c: char) -> bool {
+    matches!(
+        c,
+        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+    )
+}
+
+/// Sanitizes an author-provided permission reason: maps whitespace to `' '` before stripping
+/// control and Unicode bidi override characters, collapses spaces, trims, and caps at 200 chars [design].
+fn sanitize_reason(raw: &str) -> Option<String> {
+    let mut collapsed = String::with_capacity(raw.len().min(MAX_REASON_CHARS * 4));
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        if ch.is_whitespace() {
+            if !prev_space {
+                collapsed.push(' ');
+                prev_space = true;
+            }
+        } else if ch.is_control() || is_bidi_override(ch) {
+            continue;
+        } else {
+            collapsed.push(ch);
+            prev_space = false;
+        }
+    }
+    let truncated: String = collapsed.trim().chars().take(MAX_REASON_CHARS).collect();
+    let trimmed = truncated.trim_end().to_owned();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+fn parse_picture_info(
+    pic: &serde_json::Map<String, serde_json::Value>,
+    source: &Repo,
+) -> Option<PictureInfo> {
+    let tag = pic.get("tag")?.as_str()?;
+    let url = pic.get("url")?.as_str()?;
+    let sha256 = pic.get("sha256")?.as_str()?;
+    let size_bytes = pic.get("size_bytes")?.as_u64()?;
+    if !(1..=MAX_PICTURE).contains(&size_bytes) || !valid_hash(sha256) {
+        return None;
+    }
+    let (parsed_tag, asset) = source.release_path(url)?;
+    if parsed_tag != tag || !token(tag, 128) || !token(asset, 180) || asset.starts_with('.') {
+        return None;
+    }
+    let valid_ext = std::path::Path::new(asset)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| {
+            e.eq_ignore_ascii_case("png")
+                || e.eq_ignore_ascii_case("jpg")
+                || e.eq_ignore_ascii_case("jpeg")
+        });
+    if !valid_ext {
+        return None;
+    }
+    Some(PictureInfo {
+        tag: tag.to_owned(),
+        asset: asset.to_owned(),
+        url: url.to_owned(),
+        sha256: sha256.to_owned(),
+        size_bytes,
+    })
+}
+
+impl SourceExtras {
+    /// Fault-tolerant parser for `codemods-extras.json` [design]: top-level structure must match
+    /// `schema_version == 1`, `repo`, and `mods`, while unknown fields and malformed per-mod
+    /// entries are skipped without spoiling other mods or the main catalog.
+    fn parse(bytes: &[u8], source: &Repo) -> Result<Self, String> {
+        if bytes.len() as u64 > MAX_METADATA {
+            return Err("Code-mod extras exceed their size limit.".into());
+        }
+        let value: serde_json::Value =
+            serde_json::from_slice(bytes).map_err(|e| format!("Invalid code-mod extras: {e}"))?;
+        let obj = value
+            .as_object()
+            .ok_or("Invalid code-mod extras: expected an object.")?;
+        if obj.get("schema_version").and_then(serde_json::Value::as_u64) != Some(1) {
+            return Err("Unsupported code-mod extras schema version.".into());
+        }
+        let repo_ok = obj
+            .get("repo")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|s| Repo::try_from(s.to_owned()).ok())
+            .is_some_and(|r| r.matches(source));
+        if !repo_ok {
+            return Err("Code-mod extras repository mismatch.".into());
+        }
+        let mods_obj = obj
+            .get("mods")
+            .and_then(serde_json::Value::as_object)
+            .ok_or("Invalid code-mod extras: missing mods object.")?;
+        let mut mods = BTreeMap::new();
+        for (id, entry) in mods_obj {
+            if !valid_id(id) {
+                continue;
+            }
+            let Some(mod_obj) = entry.as_object() else {
+                continue;
+            };
+            let picture = mod_obj
+                .get("picture")
+                .and_then(serde_json::Value::as_object)
+                .and_then(|pic| parse_picture_info(pic, source));
+            let mut tags = Vec::new();
+            let mut unrecognized_tags = 0usize;
+            if let Some(arr) = mod_obj.get("tags").and_then(serde_json::Value::as_array) {
+                for item in arr {
+                    let Some(raw) = item.as_str() else {
+                        continue;
+                    };
+                    match Tag::parse(raw) {
+                        Some(tag) => {
+                            if !tags.contains(&tag) && tags.len() < MAX_TAGS {
+                                tags.push(tag);
+                            }
+                        }
+                        None => unrecognized_tags += 1,
+                    }
+                }
+            }
+            let mut permission_reasons = BTreeMap::new();
+            if let Some(map) = mod_obj
+                .get("permission_reasons")
+                .and_then(serde_json::Value::as_object)
+            {
+                for (perm, reason_val) in map {
+                    if !PERMISSIONS.iter().any(|(known, _)| *known == perm.as_str()) {
+                        continue;
+                    }
+                    if let Some(clean) = reason_val.as_str().and_then(sanitize_reason) {
+                        permission_reasons.insert(perm.clone(), clean);
+                    }
+                }
+            }
+            if picture.is_some()
+                || !tags.is_empty()
+                || unrecognized_tags > 0
+                || !permission_reasons.is_empty()
+            {
+                mods.insert(
+                    id.clone(),
+                    ModExtras {
+                        picture,
+                        tags,
+                        unrecognized_tags,
+                        permission_reasons,
+                    },
+                );
+            }
+        }
+        Ok(Self { mods })
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SourceTrust {
@@ -419,6 +754,22 @@ struct Release {
 }
 
 impl Release {
+    /// Visual or Gameplay, from the permissions alone, by the source template's rule
+    /// (`release_notes` in templates/codemods-repo/scripts/generate_index.py): Visual when it
+    /// has a `visual.*` permission and nothing else but `config` and `ui`, else Gameplay. The
+    /// index's own `tier` is not used [design].
+    fn tier_shown(&self) -> Tier {
+        let all = || self.info.permissions.union(&self.info.script_permissions);
+        let visual = all().any(|p| p.starts_with("visual."));
+        let gameplay =
+            all().any(|p| !matches!(p.as_str(), "config" | "ui") && !p.starts_with("visual."));
+        if visual && !gameplay {
+            Tier::Visual
+        } else {
+            Tier::Gameplay
+        }
+    }
+
     fn compatible(&self) -> bool {
         self.unsupported().is_none()
     }
@@ -507,20 +858,40 @@ impl Release {
     }
 }
 
-#[derive(Debug, Deserialize)]
+/// An index entry as the launcher offers it: `current` is the newest release this build can
+/// read and run (the index's own current when it can), `previous_versions` the readable ones
+/// below it, `newer` the releases above it that this build can't use [design].
+#[derive(Debug)]
 struct Entry {
     id: String,
-    #[serde(flatten)]
     current: Release,
-    #[serde(default)]
     previous_versions: Vec<Release>,
+    newer: Vec<Newer>,
+}
+
+/// A release above the offered one that this build can't use. Only its version and the reason
+/// are kept, so it can never be installed.
+#[derive(Debug)]
+struct Newer {
+    version: String,
+    /// What this build lacks; `None` when it can't even read the release.
+    why: Option<String>,
+}
+
+impl Newer {
+    /// The line the details show for it.
+    fn line(&self) -> String {
+        match &self.why {
+            Some(why) => format!("Version {}: {why}", self.version),
+            None => format!("Version {} {RELEASE_UNREADABLE}", self.version),
+        }
+    }
 }
 
 #[derive(Debug)]
 struct Catalog {
     source_id: String,
     name: String,
-    repo: Repo,
     generated_at: String,
     mods: Vec<Entry>,
     /// IDs of entries that use something this build doesn't know. They can be listed but never
@@ -554,6 +925,8 @@ const LIMIT_FIELDS: &[&str] = &["memory-mb", "motion-workers"];
 
 /// Shown for an entry this build can't read; it doesn't promise that updating helps.
 const UNREADABLE: &str = "This entry uses something this NVForever doesn't understand.";
+/// Why a single release of an entry can't be used, when it has something this build doesn't know.
+const RELEASE_UNREADABLE: &str = "uses something this NVForever doesn't understand.";
 
 type Fields = serde_json::Map<String, serde_json::Value>;
 
@@ -574,15 +947,127 @@ fn release_is_newer(fields: &Fields, own: &[&str]) -> bool {
     })
 }
 
-fn entry_is_newer(fields: &Fields) -> bool {
-    release_is_newer(fields, ENTRY_FIELDS)
-        || fields
-            .get("previous_versions")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|old| {
-                old.iter()
-                    .any(|r| r.as_object().is_some_and(|f| release_is_newer(f, &[])))
-            })
+/// Whether a release (as written in the index) is too new for this build: a field, runtime or
+/// tier it doesn't know. `js` is not new: it stays refused by `kind_valid`.
+fn too_new(fields: &Fields, own: &[&str]) -> bool {
+    let unknown = |key: &str, known: &[&str]| {
+        fields
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|v| !known.contains(&v))
+    };
+    release_is_newer(fields, own)
+        || unknown("runtime", &["wasm", "luau", "script-host", "js"])
+        || unknown("tier", &["visual", "gameplay"])
+}
+
+/// A release this build can't read keeps only its version and asset; the known fields it has
+/// must all be there and are held to their rules, so a missing or bad one rejects the source as
+/// for any release.
+fn check_unread(fields: &Fields, repo: &Repo) -> Result<(String, (String, String)), String> {
+    let bad = || "Invalid release metadata in the code-mod index.".to_string();
+    let text = |key: &str| {
+        fields
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(bad)
+    };
+    let version = text("version")?;
+    if version::Version::parse(version).is_none() || !valid_hash(text("sha256")?) {
+        return Err(bad());
+    }
+    if !fields
+        .get("size_bytes")
+        .and_then(serde_json::Value::as_u64)
+        .is_some_and(|n| (1..=MAX_DOWNLOAD).contains(&n))
+    {
+        return Err(bad());
+    }
+    let (tag, url) = (text("tag")?, text("download_url")?);
+    repo.check_asset_url(url, tag)?;
+    let file = url.rsplit('/').next().unwrap_or_default();
+    Ok((version.to_string(), (tag.to_string(), file.to_string())))
+}
+
+/// Reads one entry release by release: each is judged on its own, and the newest this build can
+/// read and run is offered. `None` when it can read none of them [design].
+fn read_entry(
+    id: String,
+    value: serde_json::Value,
+    repo: &Repo,
+    assets: &mut BTreeSet<(String, String)>,
+) -> Result<Option<Entry>, String> {
+    let invalid = |e: serde_json::Error| format!("Invalid code-mod index: {e}");
+    let serde_json::Value::Object(mut top) = value else {
+        return Err("Invalid code-mod index: an entry is not an object.".into());
+    };
+    let top_new = too_new(&top, ENTRY_FIELDS);
+    top.remove("id");
+    let old = match top.remove("previous_versions") {
+        None => Vec::new(),
+        Some(serde_json::Value::Array(old)) => old,
+        Some(_) => return Err("Invalid code-mod index: previous_versions is not a list.".into()),
+    };
+    let mut releases = vec![(top, top_new)];
+    for release in old {
+        let serde_json::Value::Object(fields) = release else {
+            return Err("Invalid code-mod index: a release is not an object.".into());
+        };
+        let new = too_new(&fields, &[]);
+        releases.push((fields, new));
+    }
+    // (version, the release when this build can read it)
+    let mut all: Vec<(String, Option<Release>)> = Vec::new();
+    for (fields, new) in releases {
+        if new {
+            let (version, asset) = check_unread(&fields, repo)?;
+            if !assets.insert(asset) {
+                return Err(format!("Duplicate release in the index for {id}."));
+            }
+            all.push((version, None));
+        } else {
+            let release: Release = serde_json::from_value(serde_json::Value::Object(fields)).map_err(invalid)?;
+            release.validate(repo)?;
+            if !assets.insert((release.tag.clone(), release.file().to_string())) {
+                return Err(format!("Duplicate release in the index for {id}."));
+            }
+            all.push((release.info.version.clone(), Some(release)));
+        }
+    }
+    let mut versions = BTreeSet::new();
+    if !all.iter().all(|(v, _)| versions.insert(v.clone())) {
+        return Err(format!("Duplicate release in the index for {id}."));
+    }
+    let declared = all[0].0.clone();
+    if all.iter().any(|(v, _)| version::compare(v, &declared).is_some_and(|o| o.is_gt())) {
+        return Err(format!(
+            "Historical release is newer than the current release for {id}."
+        ));
+    }
+    all.sort_by(|a, b| version::compare(&b.0, &a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let offered = all
+        .iter()
+        .position(|(_, r)| r.as_ref().is_some_and(Release::compatible))
+        .or_else(|| all.iter().position(|(_, r)| r.is_some()));
+    let Some(offered) = offered else {
+        return Ok(None);
+    };
+    let mut rest = all.into_iter();
+    let newer = rest
+        .by_ref()
+        .take(offered)
+        .map(|(version, release)| Newer {
+            why: release.and_then(|r| r.unsupported()),
+            version,
+        })
+        .collect();
+    let current = rest.next().and_then(|(_, r)| r).expect("the offered release is readable");
+    Ok(Some(Entry {
+        id,
+        current,
+        previous_versions: rest.filter_map(|(_, r)| r).collect(),
+        newer,
+    }))
 }
 
 impl Catalog {
@@ -604,11 +1089,12 @@ impl Catalog {
                     .into(),
             );
         }
-        // An entry with a field this build doesn't know is set aside by its ID. Anything else
+        // An entry none of whose releases this build can read is set aside by its ID. Anything else
         // wrong with an entry (a bad hash, a foreign URL, a missing field) still rejects the source.
         let mut mods = Vec::new();
         let mut unreadable = Vec::new();
         let mut ids = BTreeSet::new();
+        let mut assets = BTreeSet::new();
         for value in raw.mods {
             let id = value
                 .get("id")
@@ -619,43 +1105,18 @@ impl Catalog {
             if !ids.insert(id.clone()) {
                 return Err(format!("Invalid or duplicate mod ID: {id}"));
             }
-            if value.as_object().is_some_and(entry_is_newer) {
-                unreadable.push(id);
-            } else {
-                mods.push(
-                    serde_json::from_value::<Entry>(value)
-                        .map_err(|e| format!("Invalid code-mod index: {e}"))?,
-                );
+            match read_entry(id.clone(), value, &raw.repo, &mut assets)? {
+                Some(entry) => mods.push(entry),
+                None => unreadable.push(id),
             }
         }
         let catalog = Self {
             source_id: raw.source_id,
             name: raw.name,
-            repo: raw.repo,
             generated_at: raw.generated_at,
             mods,
             unreadable,
         };
-        let mut assets = BTreeSet::new();
-        for entry in &catalog.mods {
-            let mut versions = BTreeSet::new();
-            for release in std::iter::once(&entry.current).chain(&entry.previous_versions) {
-                release.validate(&catalog.repo)?;
-                if !versions.insert(&release.info.version)
-                    || !assets.insert((&release.tag, release.file()))
-                {
-                    return Err(format!("Duplicate release in the index for {}.", entry.id));
-                }
-                if version::compare(&release.info.version, &entry.current.info.version)
-                    .is_some_and(|o| o.is_gt())
-                {
-                    return Err(format!(
-                        "Historical release is newer than the current release for {}.",
-                        entry.id
-                    ));
-                }
-            }
-        }
         Ok(catalog)
     }
 }
@@ -738,6 +1199,21 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         .into()
 });
 
+static PICTURE_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
+    ureq::Agent::config_builder()
+        .tls_config(tls)
+        .timeout_global(Some(std::time::Duration::from_secs(10)))
+        .https_only(true)
+        .max_redirects(0)
+        .user_agent(concat!("NVForever-Launcher/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into()
+});
+
 fn redirect(repo: &Repo, from: &str, to: &str, file: &str) -> Result<String, String> {
     let to = if to.starts_with('/') && !to.starts_with("//") {
         format!("https://github.com{to}")
@@ -766,7 +1242,65 @@ fn redirect(repo: &Repo, from: &str, to: &str, file: &str) -> Result<String, Str
     }
 }
 
+/// Held by each test that sets `NVF_LAUNCHER_CODEMODS_DIR`, which the whole process sees.
+#[cfg(all(test, feature = "dev-source"))]
+static DEV_SOURCE_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Developer builds only (the `dev-source` feature, for testing the page with made-up mods):
+/// with `NVF_LAUNCHER_CODEMODS_DIR=<folder>` set, a source's files are read from
+/// `<folder>/<owner>/<repo>/<file>` instead of GitHub. Whoever sets it chooses what gets
+/// installed under a source's name, the official one included, so the feature must never be
+/// in a release or CI build.
+#[cfg(feature = "dev-source")]
+fn local_source(repo: &Repo, file: &str, cap: u64) -> Option<Result<Vec<u8>, String>> {
+    let mut path = std::path::PathBuf::from(std::env::var_os("NVF_LAUNCHER_CODEMODS_DIR")?);
+    path.extend(repo.0.split('/'));
+    path.push(file);
+    Some(
+        std::fs::File::open(path)
+            .map_err(|e| format!("Could not read {file} of {} locally: {e}", repo.0))
+            .and_then(|source| read_capped(source, file, cap)),
+    )
+}
+
+#[cfg(not(feature = "dev-source"))]
+fn local_source(_: &Repo, _: &str, _: u64) -> Option<Result<Vec<u8>, String>> {
+    None
+}
+
+#[cfg(feature = "dev-source")]
+fn local_source_optional(repo: &Repo, file: &str, cap: u64) -> Option<Result<Option<Vec<u8>>, String>> {
+    let mut path = std::path::PathBuf::from(std::env::var_os("NVF_LAUNCHER_CODEMODS_DIR")?);
+    path.extend(repo.0.split('/'));
+    path.push(file);
+    Some(match std::fs::File::open(path) {
+        Ok(source) => read_capped(source, file, cap).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Could not read {file} of {} locally: {e}", repo.0)),
+    })
+}
+
+#[cfg(not(feature = "dev-source"))]
+fn local_source_optional(_: &Repo, _: &str, _: u64) -> Option<Result<Option<Vec<u8>>, String>> {
+    None
+}
+
+fn read_capped(source: impl Read, file: &str, cap: u64) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    source
+        .take(cap + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > cap {
+        return Err(format!("{file} exceeds its download size limit."));
+    }
+    Ok(bytes)
+}
+
 fn fetch(repo: &Repo, mut url: String, file: &str, cap: u64) -> Result<Vec<u8>, String> {
+    if let Some(local) = local_source(repo, file, cap) {
+        return local;
+    }
     for _ in 0..3 {
         let mut response = AGENT.get(&url).call().map_err(|e| match e {
             ureq::Error::StatusCode(code) => {
@@ -786,29 +1320,103 @@ fn fetch(repo: &Repo, mut url: String, file: &str, cap: u64) -> Result<Vec<u8>, 
         if response.status() != 200 {
             return Err(format!("Unexpected download status {}.", response.status()));
         }
-        let mut bytes = Vec::new();
-        response
-            .body_mut()
-            .as_reader()
-            .take(cap + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        if bytes.len() as u64 > cap {
-            return Err(format!("{file} exceeds its download size limit."));
-        }
-        return Ok(bytes);
+        return read_capped(response.body_mut().as_reader(), file, cap);
     }
     Err("Too many GitHub release redirects.".into())
 }
 
-fn fetch_catalog(repo: &Repo) -> Result<Catalog, String> {
+/// Optional fetch: maps HTTP 404 (or local `NotFound` under `dev-source`) to `Ok(None)`,
+/// preserving redirect validation and size caps for 200 responses [design].
+fn fetch_optional(
+    repo: &Repo,
+    mut url: String,
+    file: &str,
+    cap: u64,
+) -> Result<Option<Vec<u8>>, String> {
+    if let Some(local) = local_source_optional(repo, file, cap) {
+        return local;
+    }
+    for _ in 0..3 {
+        let mut response = match AGENT.get(&url).call() {
+            Ok(response) => response,
+            Err(ureq::Error::StatusCode(404)) => return Ok(None),
+            Err(ureq::Error::StatusCode(code)) => {
+                return Err(format!("GitHub returned HTTP {code} for {} ({file}).", repo.0));
+            }
+            Err(_) => return Err(format!("Could not download {file} from {}.", repo.0)),
+        };
+        if response.status().is_redirection() {
+            let location = response
+                .headers()
+                .get("location")
+                .and_then(|h| h.to_str().ok())
+                .ok_or("Missing GitHub redirect destination.")?;
+            url = redirect(repo, &url, location, file)?;
+            continue;
+        }
+        if response.status() != 200 {
+            return Err(format!("Unexpected download status {}.", response.status()));
+        }
+        return read_capped(response.body_mut().as_reader(), file, cap).map(Some);
+    }
+    Err("Too many GitHub release redirects.".into())
+}
+
+/// The catalog and the index bytes it was read from (which the browser keeps for offline use).
+fn fetch_index(repo: &Repo) -> Result<(Catalog, Vec<u8>), String> {
     let bytes = fetch(
         repo,
         format!("{}/releases/latest/download/{INDEX}", repo.url()),
         INDEX,
         MAX_METADATA,
     )?;
-    Catalog::parse(&bytes, repo)
+    let catalog = Catalog::parse(&bytes, repo)?;
+    Ok((catalog, bytes))
+}
+
+fn fetch_extras_raw(repo: &Repo) -> Result<Option<Vec<u8>>, String> {
+    fetch_optional(
+        repo,
+        format!("{}/releases/latest/download/{EXTRAS}", repo.url()),
+        EXTRAS,
+        MAX_METADATA,
+    )
+}
+
+/// Downloads a mod picture from its repository's release (or local `dev-source`) and verifies
+/// exact `size_bytes` and `sha256` before returning [design].
+fn fetch_picture(repo: &Repo, info: &PictureInfo) -> Result<Vec<u8>, ()> {
+    let bytes = if let Some(local) = local_source(repo, &info.asset, info.size_bytes) {
+        local.map_err(|_| ())?
+    } else {
+        let mut url = info.url.clone();
+        let mut result = None;
+        for _ in 0..3 {
+            let mut response = PICTURE_AGENT.get(&url).call().map_err(|_| ())?;
+            if response.status().is_redirection() {
+                let location = response
+                    .headers()
+                    .get("location")
+                    .and_then(|h| h.to_str().ok())
+                    .ok_or(())?;
+                url = redirect(repo, &url, location, &info.asset).map_err(|_| ())?;
+                continue;
+            }
+            if response.status() != 200 {
+                return Err(());
+            }
+            result = Some(
+                read_capped(response.body_mut().as_reader(), &info.asset, info.size_bytes)
+                    .map_err(|_| ())?,
+            );
+            break;
+        }
+        result.ok_or(())?
+    };
+    if bytes.len() as u64 != info.size_bytes || sha256_hex(&bytes) != info.sha256 {
+        return Err(());
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]

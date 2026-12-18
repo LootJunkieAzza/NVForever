@@ -14,7 +14,7 @@ use crate::theme;
 use crate::tools::{self, Tool};
 use crate::update::{self, Msg, Phase};
 
-mod pictures;
+pub(crate) mod pictures;
 mod themes;
 use nvf_settings_layout::menu;
 use eframe::egui::{self, load::Bytes, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2};
@@ -575,8 +575,10 @@ pub struct App {
     /// settled and closes (`NVF_LAUNCHER_PAGE`: home, settings, mods, game, coop, benchmark, intro,
     /// nightly-pick).
     shot: Option<(PathBuf, u32)>,
-    /// Frames the shot waited for a background picture.
+    /// Frames the shot waited for a background picture or code-mod sources/pictures.
     shot_wait: u32,
+    /// When the shot first started waiting on background pictures or code-mod loading.
+    shot_started: Option<std::time::Instant>,
     /// The first-launch introduction while it is open (src/intro.rs, #6624).
     intro: Option<intro::Tour>,
 }
@@ -1175,12 +1177,17 @@ impl App {
             bench_uploads: HashMap::new(),
             shot: std::env::var_os("NVF_LAUNCHER_SHOT").map(|p| (PathBuf::from(p), 0)),
             shot_wait: 0,
+            shot_started: None,
             intro: None,
         };
         app.page = match std::env::var("NVF_LAUNCHER_PAGE").as_deref() {
             Ok("settings") => Page::Settings,
             Ok("mods") => Page::Mods,
-            Ok("codemods") => Page::CodeMods,
+            // `codemods:installed` and `codemods:details:<id>`: that tab, or that mod.
+            Ok(p) if p == "codemods" || p.starts_with("codemods:") => {
+                app.code_mods.aid(p.strip_prefix("codemods:").unwrap_or_default());
+                Page::CodeMods
+            }
             Ok("game") => Page::Game,
             Ok("coop") => Page::Coop,
             Ok("benchmark") => Page::Benchmark,
@@ -1501,6 +1508,7 @@ impl App {
     fn running(&mut self) -> bool {
         let game = self.game_running();
         let bench = self.poll_benchmark();
+        self.code_mods.set_running(game || bench);
         game || bench
     }
 
@@ -1632,6 +1640,8 @@ impl App {
         match started {
             Ok(w) => {
                 self.child = Some(w);
+                self.code_mods.set_running(true);
+                self.code_mods.set_started_developer(extra.iter().any(|a| a == "--codemod-dev"));
                 // The game started: a picture decode cut short from here on is not the picture's
                 // fault (docs/design/install-layout.md, picture-loading).
                 if let Some(h) = &self.home {
@@ -2054,7 +2064,15 @@ impl eframe::App for App {
             Page::Home => self.home_page(ui),
             Page::Settings => self.settings_page(ui),
             Page::Mods => self.mods_page(ui),
-            Page::CodeMods => self.code_mods.page(ui, self.home.as_ref(), &self.ini_text),
+            Page::CodeMods => {
+                self.code_mods.page(ui, self.home.as_ref(), &self.ini_text);
+                // Read again for its text only: `reload_ini` would drop unsaved settings.
+                if self.code_mods.take_ini_changed() {
+                    if let Some(text) = self.ini_path().and_then(|p| std::fs::read_to_string(p).ok()) {
+                        self.ini_text = text;
+                    }
+                }
+            }
             Page::Game => {
                 let w = ui.available_width();
                 egui::ScrollArea::vertical().id_salt("game-page").auto_shrink([false, false]).show(ui, |ui| {
@@ -2150,12 +2168,20 @@ fn take_links(ctx: &egui::Context) -> Vec<String> {
 impl App {
     fn test_shot(&mut self, ctx: &egui::Context) {
         let loading = self.pictures.loading();
+        let sources = self.page == Page::CodeMods && self.code_mods.loading();
         let Some((path, frames)) = &mut self.shot else { return };
-        // A background picture must be drawn before the shot; one that never loads fails it.
-        if loading {
+        // A background picture or code-mod source/picture must settle before the shot; one that
+        // never loads fails it once both the frame cap and wall-clock deadline have elapsed.
+        if loading || sources {
+            let started = *self.shot_started.get_or_insert_with(std::time::Instant::now);
             self.shot_wait += 1;
-            if self.shot_wait > 1200 {
-                eprintln!("launcher: screenshot {}: the background picture did not load", path.display());
+            if self.shot_wait > 1200 && started.elapsed() > std::time::Duration::from_secs(45) {
+                let reason = if loading {
+                    "the background picture did not load"
+                } else {
+                    "the code-mod sources or pictures did not load"
+                };
+                eprintln!("launcher: screenshot {}: {reason}", path.display());
                 std::process::exit(3);
             }
         } else if self.news_rx.is_none() {

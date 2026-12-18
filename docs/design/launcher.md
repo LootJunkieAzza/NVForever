@@ -184,6 +184,136 @@ Graphics, the launcher on High performance [design].
   official release sends a result marked as modified, kept out of the shared figures) and
   prints one `benchmark upload: …` line a run, which the card shows under that run's result for
   the runs of this session.
+- **Code Mods** (shown to everyone, unhidden in #8655; `src/codemods/view.rs`,
+  `view/store.rs`, `view/pictures.rs`; #8187, #8189) [design]: a store page with two tabs. **Browse** is a grid of cards,
+  3 across, or 2 while the page is narrower than 800 points (the 900×560 window): a picture area (an optional author picture, or the mod's initial when none is present or ready), name, authors, two lines of description, up to three canonical tags (with `+N` when a mod has more), the source badge (a
+  third party's names `owner/repo`) and one status (Hotfix available, Update available, Changed
+  without a new version, Installed x.y.z, Needs a newer NVForever, or none). An entry this build
+  can't read is greyed and does not open.
+  **Installed** holds every installed mod, those no source lists included: also one copied into
+  the home's `codemods/` by hand, one in `Data/NVForever/CodeMods` and one in an enabled mod of
+  the Mods page, found as the game finds them (`src/codemods/install.rs` `Local`; the home copy
+  wins, a later mod over an earlier one over `Data`; between those layers the later copy counts
+  even when the game cannot take it, while a home copy it cannot take leaves the layer's in use).
+  The Mods page's are listed under Mod Organizer 2 too, as this launcher's Play passes them to
+  the game. An ID with a copy in any of these has no Install button. These take their name, version, authors and description from their own manifest, get on
+  and off only, and their card says where they are (Copied in by hand, From the Data folder,
+  From *mod*). One whose manifest the game could not take is greyed with the reason. A card (click, or Tab
+  and Enter) puts the mod's details in the grid's place: the main button beside the name
+  (Install, Update, Hotfix, or Rollback and pin), the source, description, permissions, requirements,
+  changelog, older versions, pin and uninstall; **Back** returns to the same place in the grid.
+  An empty grid says why (sources still being read, none readable, none listed, nothing matching).
+  **Sources** [design] (#8188; `view/sources.rs`): **Manage sources…** opens a panel with a row per
+  source: badge, name (the ID on hover), `owner/repo`, mod count, the day it was updated, any error,
+  **Switch off/on** and **Remove**. The stock source can be switched off, never removed. A switched-off
+  source is not fetched and its mods are not in Browse; what is installed from it stays installed and
+  on or off as it was (its card says the source is switched off). **Add a source** has two steps: the
+  player enters `owner/repo` or an add-source link and presses **Check**, which fetches it and shows
+  its name, mod count and, for a third party, the warning; only **Add** saves it, and only while the
+  text is still what was checked. A failed Check says why and saves nothing; a source already added (in
+  any letter case) and the 33rd are refused. An `add-source` link or `--add-source` opens the panel with
+  the repository filled in and fetches nothing until Check. **Remove** lists the mods installed from the
+  source: **Keep mods** (the default), **Remove mods too** (the receipt-checked uninstall, turning off
+  and naming the mods that need them, as an uninstall does) or **Cancel**; a source with none asks a
+  plain question; saved games are never touched. Nothing here changes while a game the launcher started
+  runs (Developer mode excepted, as for the mods).
+  **Offline** [design]: each fetch that works keeps its index in
+  `.codemod-browser/catalogs/<owner>~<repo>.json` with the UTC day (atomic write, at most 4 MiB, read
+  back through the same validation). When a fetch fails the page lists that saved copy, says "this list
+  is from <day>" with the error, and greys Install and Update for that source until a refresh works; a
+  copy that is missing, corrupt or too big is no copy and the error stands. One source failing never
+  hides the others. **Files**: `codemod_sources.toml` is as before (`deny_unknown_fields`, so a
+  launcher from before reads it); which sources are off is `.codemod-browser/sources-off.json`, which
+  such a launcher never opens (it then lists a source this one switched off, as it always did) [hypothesis] (no older launcher was run; the registry file is tested byte for byte).
+  **Extras: pictures, tags and permission reasons** (#8189; `src/codemods.rs`, `view/pictures.rs`) [design]:
+  each source may publish an optional sidecar `codemods-extras.json` (`schema_version: 1`, at most 1 MiB)
+  beside `codemods-index.json` (which stays unchanged at `schema_version: 1`). A missing (HTTP 404),
+  corrupt or unreadable extras file never fails or hides the catalog. Each mod entry may carry:
+  - an optional **picture** (PNG or JPEG only, at most 512 KiB, 4096 px per side and 8 MP, decoded with
+    a 128 MiB memory budget and shrunk to at most 640 px with EXIF orientation and premultiplied alpha),
+    hosted on the source's own GitHub release and verified against its exact `size_bytes` and `sha256`.
+    Verified bytes are cached in `.codemod-browser/pictures/<sha256>.img` (up to 256 files / 64 MiB),
+    and decoded textures are LRU-capped at 64 in memory. Cards show the picture in the 64 pt frame
+    (`Fit::Contain`) over `p.button`, and Details show it in a 16:9 frame up to 280 pt wide. Offline
+    sources only read the local picture cache and never start remote picture downloads;
+  - up to 5 fixed canonical **tags** (`Visuals`, `Animation`, `Audio`, `Interface`, `Gameplay`, `Combat`,
+    `Companions`, `Quests`, `World`, `Vehicles`, `Tools`, matched case-insensitively with aliases).
+    Unrecognised tags are hidden on cards, counted as `N tag(s) not recognised` in Details, and a mod
+    with no recognised tags matches **Untagged**;
+  - optional **permission reasons** per declared permission, sanitised (whitespace normalised, control
+    and Unicode bidi override characters stripped, capped at 200 characters) and shown indented beneath
+    the launcher's own permission wording as `Author says: …` in Details and in the Turn-on prompt (for
+    browser-installed mods).
+  Saved copies of `codemods-extras.json` live in `.codemod-browser/extras/<owner>~<repo>.json` for
+  offline use and are removed when a source is removed or drops its extras file.
+  **Finding** [design]: search (names, descriptions, authors) and the source, tag (`All tags`,
+  `Untagged` and the 11 canonical tags), status and order (name or source) filters are always above
+  the grid; **More filters** opens a pop-up with the tier and the permission: the permissions some mod
+  on the tab has (and the one selected), each with the number of the tab's mods that have it. The
+  filter row is one row at 900x560: the four combo boxes have fixed widths and cut their text, shown
+  whole on hover.
+  **Clear filters** shows while one is set. Official mods come first in every order. A third
+  party's mod whose ID an official mod also uses is left out unless that one is installed; the
+  page says how many were left out, and **Show third-party copies** (off at every start) lists them.
+  **Judging** [design]: a mod is shown as Visual when it has a `visual.*` permission and nothing
+  else but `config` and `ui`, else Gameplay, one with no permission included (the source
+  template's rule, `release_notes` in `templates/codemods-repo/scripts/generate_index.py`; the
+  index's `tier` is not used). The details list the mod's own
+  permissions under The game, Looks and sound, Menus and controls, Saves and settings, and Other
+  mods and co-op; those that change the game or the saves say so in words. An update that asks for
+  more than the installed package does lists the added ones first, as New in this version.
+  A **hotfix** is a newer version with the same first two numbers and a higher third (0.1.9 to
+  0.1.10, also 1.0.0 to 1.0.1-rc.1); every other newer version is an **update**, a pre-release to
+  its release included (1.0.0-rc.1 to 1.0.0), as the three numbers are the same.
+  The receipt records the installed package's SHA-256, in `.nvforever-source.sha256` beside
+  `.nvforever-source.json` (an older launcher refuses a receipt with a field it doesn't know).
+  When the source lists other files under the installed version, the mod is shown as **Changed
+  without a new version** and that mod is not updated until the number rises; after an uninstall
+  it can be installed as it is now. When the installed version is an earlier one the source
+  lists (`previous_versions`), the mod's details say so too and a higher number is still offered
+  (its card then shows the hotfix or update). An install without a recorded hash compares nothing.
+  **The newest release it can use** (`src/codemods.rs`, `read_entry`) [design]: each release of
+  an entry (the current one and each of `previous_versions`) is judged on its own. One with a
+  field, runtime or `tier` this build doesn't know, an API it doesn't support or a permission it
+  doesn't know is too new for it; the newest release that is readable and runs here is the one
+  the card, Install and Update use, and the too-new ones above it get a line each in the details
+  ("Version X: <why>", or "Version X uses something this NVForever doesn't understand.").
+  An older release it can't read is left out, and the roll-back list holds only releases that run
+  here; when the installed version is above the offered one, the offered one is in that list.
+  The entry is greyed only when no release is readable. A bad value in any release (a bad
+  hash, a foreign URL, a version that doesn't parse) still rejects the whole source, and `js`
+  stays refused. A too-new release is never installable.
+  **On and off** (`src/codemods/needs.rs`, `view/toggle.rs`) [design]: a button on the card of
+  the Installed tab and in the details. It writes `codemods.ini` as the game does (switch `1`,
+  approval the sorted permissions joined by `", "`, or switch `0`) by the game's own reading
+  rules. Turning on a mod that needs others (`load.requires` and the dependencies that aren't
+  optional, at every level) or asks for a permission asks once, naming the ones that are off and
+  each one's permissions, with **Turn on all** and **Cancel**. A need that is missing, of another
+  version or part of a circle (among the mods that can run) blocks it, and the card of a missing
+  one opens from there when a source lists it; a needed mod that is installed but cannot run is
+  said with its reason. Optional ones are only named. NVForever.ini's switch for all code mods is
+  turned on with it when it is off, and the prompt says which mods come back with that. Turning
+  off or uninstalling a mod that others on need names them: **Turn off all** or **Cancel**, so no
+  mod stays on whose need is off. Each on or off press writes `codemods.ini` once, keeping other
+  lines; a write that fails changes nothing.
+  **Updates and rollbacks** of a mod that is on switch it and the mods needing it off in one write
+  before its files are replaced, and on again in a second. It stays off, with **Review and turn
+  on**, when the new version asks for a permission not yet approved or needs a mod that is not on
+  or not of a version that will do; a mod needing it that no longer can run stays off too. An
+  install that fails with nothing replaced puts the switches back. If the second write fails,
+  they are all left off and the page names them. A new install is off.
+  **While the game runs** (one this launcher started, a benchmark included), on and off,
+  install, update, rollback, uninstall and pin are greyed with a line saying why, and checked
+  again when the change is made (also after a download). When that game was started with
+  Developer mode they stay usable, and the line says to press the refresh key, or "Refresh code
+  mods" in the F8 panel, in the game. Ticking Developer mode while a game started without it
+  runs changes nothing until the next start, and the line says so.
+  **Testing with made-up mods**: a launcher built with `--features dev-source` reads a source's
+  files from `$NVF_LAUNCHER_CODEMODS_DIR/<owner>/<repo>/<file>` instead of GitHub; no release
+  or CI build has the feature. For screenshots `NVF_LAUNCHER_PAGE=codemods`,
+  `codemods:installed`, `codemods:filters`, `codemods:details:<id>`, `codemods:on:<id>` or
+  `codemods:off:<id>` (that button pressed on the Installed tab), each also after `running:`
+  (as if the game ran).
 - **Website / GitHub**: open nv-forever.com and the repository in the browser.
 - **Introduction** (#6624, `src/intro.rs`): a few short pages over the window on what
   NVForever adds and how each part is reached: the Vanilla and Enhanced looks, the settings
