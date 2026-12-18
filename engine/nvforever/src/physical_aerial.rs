@@ -551,9 +551,11 @@ mod tests {
     /// until then must tell the shaders the table is not to be read.
     #[test]
     fn a_frame_before_the_first_compute_clears_the_validity_flag_and_nothing_else() {
-        let mut u = PhysicalAerialUniform::default();
-        u.params = Vec4::new(AERIAL_MAX_DISTANCE, 0.5, 0.7, 0.9);
-        u.weather_range = Vec4::new(80_000.0, 1.5, ATMO_H0, 1.0);
+        let u = PhysicalAerialUniform {
+            params: Vec4::new(AERIAL_MAX_DISTANCE, 0.5, 0.7, 0.9),
+            weather_range: Vec4::new(80_000.0, 1.5, ATMO_H0, 1.0),
+            ..Default::default()
+        };
         let current = uniform_for_frame(u, true);
         assert_eq!((current.weather_range, current.params), (u.weather_range, u.params), "a computed table: the uniform as it is");
         let early = uniform_for_frame(u, false);
