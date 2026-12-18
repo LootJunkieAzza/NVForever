@@ -1347,13 +1347,14 @@ pub struct CodemodPhase2dPlugin;
 
 impl Plugin for CodemodPhase2dPlugin {
     fn build(&self, app: &mut App) {
+        crate::ScriptStep::CodeModVehicles.configure(app);
         app.add_systems(
             Update,
             (
                 pre_physics_vehicles
                     .in_set(crate::PlaySet::Input),
                 post_physics_vehicles
-                    .in_set(crate::PlaySet::Scripts)
+                    .in_set(crate::ScriptStep::CodeModVehicles)
                     .after(crate::PlaySet::Physics),
             )
                 .run_if(crate::codemods::host_active_or_standalone),
@@ -1476,7 +1477,7 @@ mod tests {
             use fnv_sim::forms::{Item, ItemKind};
             sim.forms.upsert_runtime_base(BaseForm {
                 id: FormId(0x1234), sig: *b"MISC", edid: None, name: None, script: None, prompt: None, voice_filter: false,
-                data: BaseData::Item(Item { kind: ItemKind::Misc, value: Some(1), money: None, weight: Some(0.5),
+                data: BaseData::Item(Item { kind: ItemKind::Misc, value: Some(1), money: None, auto_worth: None, weight: Some(0.5),
                     slots: None, projectile: None, health: None, non_playable: false, cant_drop: false,
                     armor_class: Default::default(), power_armor: false, armor_dr: None, armor_dt: None,
                     weapon_damage: None, weight_mods: [0.0; 3], drawable: false, not_for_npcs: false,
@@ -1551,7 +1552,7 @@ mod tests {
         let mut sim = world.resource_mut::<crate::sim::SimState>();
         sim.forms.upsert_runtime_base(BaseForm {
             id: item_id, sig: *b"MISC", edid: None, name: None, script: None, prompt: None, voice_filter: false,
-            data: BaseData::Item(Item { kind: ItemKind::Misc, value: Some(1), money: None, weight: Some(0.5),
+            data: BaseData::Item(Item { kind: ItemKind::Misc, value: Some(1), money: None, auto_worth: None, weight: Some(0.5),
                 slots: None, projectile: None, health: None, non_playable: false, cant_drop: false,
                 armor_class: Default::default(), power_armor: false, armor_dr: None, armor_dt: None,
                 weapon_damage: None, weight_mods: [0.0; 3], drawable: false, not_for_npcs: false,

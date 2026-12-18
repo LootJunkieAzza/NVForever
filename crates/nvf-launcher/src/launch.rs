@@ -101,13 +101,19 @@ pub fn in_game_folder(program: &Path, game: Option<&fnv_install::GameInstall>) -
 /// launcher's watch ([`crate::watch`], #6520: read to its end off the window's thread, for a
 /// lost graphics device); its stdin and stdout are not used. The game's console lines are
 /// all in its run log too.
-pub fn spawn(exe: &Path, start: &Start, mod_layers: &[PathBuf]) -> std::io::Result<Child> {
-    check_command_line(exe, &start.args(), mod_layers, cfg!(windows))?;
+/// `extra` follows the start's own arguments (code-mod developer mode's flag).
+pub fn spawn(exe: &Path, start: &Start, extra: &[String], mod_layers: &[PathBuf]) -> std::io::Result<Child> {
+    let args = [start.args(), extra.to_vec()].concat();
+    check_command_line(exe, &args, mod_layers, cfg!(windows))?;
     let mut c = Command::new(exe);
-    c.args(start.args());
-    for layer in mod_layers {
-        c.arg("--mod-layer");
-        c.arg(layer);
+    c.args(args);
+    if mod_layers.is_empty() {
+        c.arg("--no-mod-layers");
+    } else {
+        for layer in mod_layers {
+            c.arg("--mod-layer");
+            c.arg(layer);
+        }
     }
     if let Some(dir) = exe.parent() {
         c.current_dir(dir);

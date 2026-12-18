@@ -6,7 +6,7 @@ members = ["crates/fnv-util", "crates/fnv-install", "crates/fnv-save", "crates/f
 [workspace.package]
 # The release's version, the same as engine/Cargo.toml's: saves are stamped with it and
 # fnvtool reports it (crates/fnv-save has the test that holds the two together).
-version = "0.9.2"
+version = "0.10.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/LootJunkieAzza/NVForever"
@@ -15,8 +15,8 @@ repository = "https://github.com/LootJunkieAzza/NVForever"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
-wasmtime = { version = "=51.0.1", default-features = false, features = ["anyhow", "std", "runtime", "cranelift", "component-model", "gc-drc", "backtrace", "demangle"] }
-wasmtime-wasi = { version = "=51.0.1", default-features = false, features = ["p2"] }
+wasmtime = { version = "=51.0.2", default-features = false, features = ["anyhow", "std", "runtime", "cranelift", "component-model", "gc-drc", "backtrace", "demangle"] }
+wasmtime-wasi = { version = "=51.0.2", default-features = false, features = ["p2"] }
 
 # Same bounded no-time collision refresh correction in both workspaces.
 [patch.crates-io]

@@ -484,6 +484,9 @@ pub struct App {
     monitors: Vec<crate::display::Monitor>,
     /// This PC's graphics cards, for the GPU row (asked once at start, src/gpu.rs, #6636).
     gpus: Vec<nvf_settings_layout::gpu::Gpu>,
+    /// This Windows build runs under Wine or Proton (src/wine.rs), for the ray-traced rows'
+    /// known-crash hint (#8367).
+    under_wine: bool,
     /// The Language list (the language files found at start).
     languages: Vec<crate::display::Choice>,
     /// "Delete them now": asking first, then the request's answer.
@@ -1117,6 +1120,7 @@ impl App {
             bar_h: 56.0,
             monitors: crate::display::monitors(),
             gpus: crate::gpu::adapters(),
+            under_wine: crate::wine::under_wine(),
             languages: crate::display::language_choices(&fnv_util::words::dirs(
                 std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())).as_deref(),
                 EngineHome::user().map(|h| h.root).as_deref(),
@@ -1176,7 +1180,7 @@ impl App {
         app.page = match std::env::var("NVF_LAUNCHER_PAGE").as_deref() {
             Ok("settings") => Page::Settings,
             Ok("mods") => Page::Mods,
-            Ok("codemods") if code_mods_tab_enabled() => Page::CodeMods,
+            Ok("codemods") => Page::CodeMods,
             Ok("game") => Page::Game,
             Ok("coop") => Page::Coop,
             Ok("benchmark") => Page::Benchmark,
@@ -1306,11 +1310,9 @@ impl App {
             app.page = Page::Mods;
             app.enter_mods();
         }
-        if code_mods_tab_enabled() {
-            if let Some(source) = crate::codemods::cli_source(std::env::args_os().skip(1)) {
-                app.code_mods = crate::codemods::view::Browser::from_cli(source);
-                app.page = Page::CodeMods;
-            }
+        if let Some(source) = crate::codemods::cli_source(std::env::args_os().skip(1)) {
+            app.code_mods = crate::codemods::view::Browser::from_cli(source);
+            app.page = Page::CodeMods;
         }
         app
     }
@@ -1625,7 +1627,8 @@ impl App {
         let layers = self.home.as_ref().map(|h| plugins::mod_content_layers(&h.mods())).unwrap_or_default();
         let logs = self.home.as_ref().map(EngineHome::logs);
         let repaint = ctx.clone();
-        let started = launch::spawn(&exe, &start, &layers).and_then(|c| crate::watch::Watch::start(c, logs, crate::watch::DRAIN_GRACE, move || repaint.request_repaint()));
+        let extra = self.home.as_ref().map(crate::codemods::launch_args).unwrap_or_default();
+        let started = launch::spawn(&exe, &start, &extra, &layers).and_then(|c| crate::watch::Watch::start(c, logs, crate::watch::DRAIN_GRACE, move || repaint.request_repaint()));
         match started {
             Ok(w) => {
                 self.child = Some(w);
@@ -2209,7 +2212,7 @@ impl App {
     }
 
     fn open_intro(&mut self) {
-        self.intro = Some(intro::Tour::new(intro::pages(code_mods_tab_enabled()).len()));
+        self.intro = Some(intro::Tour::new(intro::pages().len()));
     }
 
     /// The first-launch introduction (src/intro.rs, #6624): one page at a time, Back and Next,
@@ -2217,7 +2220,7 @@ impl App {
     /// remembers it as seen, or as shown again at the next start with that box ticked.
     fn intro_window(&mut self, ctx: &egui::Context) {
         let Some(tour) = self.intro.as_mut() else { return };
-        let pages = intro::pages(code_mods_tab_enabled());
+        let pages = intro::pages();
         let Some(page) = pages.get(tour.page) else {
             self.intro = None;
             return;
@@ -2346,7 +2349,7 @@ impl App {
         egui::Panel::left("nav").exact_size(210.0).resizable(false).frame(Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::same(12))).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
             egui::ScrollArea::vertical().id_salt("nav").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
-            for (page, name) in nav_pages(code_mods_tab_enabled()) {
+            for (page, name) in nav_pages() {
                 if nav_button(ui, name, self.page == page).clicked() {
                     self.page = page;
                     self.message = None;
@@ -3379,7 +3382,14 @@ impl App {
                         }
                         heading = Some(r.heading.clone());
                     }
-                    self.setting_row(ui, &r.key, &r.label, &r.note, r.kind.as_ref(), greyed.as_deref());
+                    // The ray-traced rows where the game's known-crash rule may refuse them
+                    // (#8367): a line under the note, the row not greyed.
+                    let note = match self.known_crash_hint(&r.key) {
+                        Some(hint) if r.note.is_empty() => hint,
+                        Some(hint) => format!("{}\n{hint}", r.note),
+                        None => r.note.clone(),
+                    };
+                    self.setting_row(ui, &r.key, &r.label, &note, r.kind.as_ref(), greyed.as_deref());
                 }
             }
         });
@@ -3966,6 +3976,19 @@ impl App {
     }
 
     /// The value of `key` as the page shows it now: an unsaved change, else the INI's.
+    /// The known-crash hint for row `key` (nvf_settings_layout `known_crash`, #8367): one of the
+    /// four ray-traced rows, on a Windows build not under Wine, the player's key not on, and the
+    /// card the game will use AMD's.
+    fn known_crash_hint(&self, key: &str) -> Option<String> {
+        use nvf_settings_layout::known_crash;
+        if !known_crash::ROWS.contains(&key) {
+            return None;
+        }
+        let key_on = self.current(known_crash::KEY).as_deref().and_then(nvf_settings_layout::parse_switch) == Some(true);
+        let choice = self.current(nvf_settings_layout::gpu::KEY).unwrap_or_default();
+        known_crash::hint_applies(cfg!(windows), self.under_wine, key_on, &self.gpus, &choice).then(known_crash::hint)
+    }
+
     fn current(&self, key: &str) -> Option<String> {
         self.edits.get(key).or_else(|| self.stored.get(key)).cloned()
     }
@@ -8438,9 +8461,8 @@ impl App {
     }
 
     fn loose_clashes(&self, incoming: &[String]) -> Vec<String> {
-        let enabled: Vec<(String, Vec<String>)> = self.mod_rows.iter().filter(|r| r.on && !r.separator).filter_map(|r| self.folder_files.get(&r.name).map(|files| (r.name.clone(), files.clone()))).collect();
-        let borrowed: Vec<(&str, &[String])> = enabled.iter().map(|(n, f)| (n.as_str(), f.as_slice())).collect();
-        crate::modlist::clashes_with(incoming, &borrowed)
+        let enabled: Vec<(&str, &[String])> = self.mod_rows.iter().filter(|r| r.on && !r.separator).filter_map(|r| self.folder_files.get(&r.name).map(|files| (r.name.as_str(), files.as_slice()))).collect();
+        crate::modlist::clashes_with(incoming, &enabled)
     }
 
     fn offer_tree(&mut self, name: String, from: PathBuf, temp: Option<PathBuf>, source: PathBuf) -> Result<(), String> {
@@ -11620,35 +11642,18 @@ fn backup_stamp() -> String {
     format!("{y:04}-{m:02}-{d:02}-{h:02}{min:02}{sec:02}")
 }
 
-/// Opt-in gate for the Code Mods launcher tab until M2 enables code-mod execution (#5957).
-const CODEMODS_UI_ENV: &str = "NVF_LAUNCHER_CODEMODS_UI";
-
-fn code_mods_tab_enabled_from(value: Option<&str>) -> bool {
-    matches!(
-        value.map(str::trim),
-        Some(v) if v == "1" || v.eq_ignore_ascii_case("true")
-    )
-}
-
-fn code_mods_tab_enabled() -> bool {
-    code_mods_tab_enabled_from(std::env::var(CODEMODS_UI_ENV).ok().as_deref())
-}
-
-fn nav_pages(show_code_mods: bool) -> Vec<(Page, &'static str)> {
-    let mut pages = vec![
+/// The left column's pages, in order. The CODE MODS page shows for everyone since #8194
+/// (it was behind `NVF_LAUNCHER_CODEMODS_UI` until code mods ran in the game, #5957).
+fn nav_pages() -> Vec<(Page, &'static str)> {
+    vec![
         (Page::Home, "HOME"),
         (Page::Settings, "SETTINGS"),
         (Page::Mods, "MODS"),
-    ];
-    if show_code_mods {
-        pages.push((Page::CodeMods, "CODE MODS"));
-    }
-    pages.extend([
+        (Page::CodeMods, "CODE MODS"),
         (Page::Game, "GAME FOLDER"),
         (Page::Coop, "CO-OP"),
         (Page::Benchmark, "BENCHMARK"),
-    ]);
-    pages
+    ]
 }
 
 #[cfg(test)]
@@ -11656,18 +11661,10 @@ mod codemods_gate_tests {
     use super::*;
 
     #[test]
-    fn code_mods_tab_is_hidden_by_default_and_opt_in_gated() {
-        for off in [None, Some(""), Some("0"), Some("false"), Some("no")] {
-            assert!(!code_mods_tab_enabled_from(off), "expected off for {off:?}");
-        }
-        for on in [Some("1"), Some(" 1 "), Some("true"), Some("TRUE")] {
-            assert!(code_mods_tab_enabled_from(on), "expected on for {on:?}");
-        }
-        let default_nav = nav_pages(false);
-        assert!(!default_nav.iter().any(|(page, _)| *page == Page::CodeMods));
-        assert!(!default_nav.iter().any(|(_, label)| *label == "CODE MODS"));
-
-        let gated_nav = nav_pages(true);
-        assert!(gated_nav.contains(&(Page::CodeMods, "CODE MODS")));
+    fn code_mods_page_is_in_the_left_column_for_everyone() {
+        let nav = nav_pages();
+        assert!(nav.contains(&(Page::CodeMods, "CODE MODS")), "no environment switch hides it (#8194)");
+        let at = |p: Page| nav.iter().position(|(page, _)| *page == p).unwrap();
+        assert_eq!(at(Page::CodeMods), at(Page::Mods) + 1, "CODE MODS follows MODS");
     }
 }
