@@ -335,7 +335,7 @@ local function ensure_camera_and_shaders(pos: Vec3, rot: Quat, fov: number): boo
     local err
     if not camera_handle then
         camera_handle, err = render_fx.create_render_camera({
-            camera_key = "b42_scope_rtt",
+            camera_key = "dual_scope_rtt",
             pos = pos,
             rot = rot,
             fov_deg = fov,
@@ -345,7 +345,7 @@ local function ensure_camera_and_shaders(pos: Vec3, rot: Quat, fov: number): boo
         })
         if not camera_handle then return failed("camera", err) end
         shader_handle, err = render_fx.register_post_shader({
-            shader_key = "b42_lens",
+            shader_key = "dual_scope_lens",
             priority = 12,
             wgsl_source = OPTICAL .. LENS,
             params = { 0, 0, 0, 0 },
@@ -421,7 +421,7 @@ local function activate_ads(view: View, model: SceneModel, optic_node: SceneNode
     local err
     if thermal and not heat_handle then
         heat_handle, err = render_fx.register_post_shader({
-            shader_key = "b42_thermal",
+            shader_key = "dual_scope_thermal",
             priority = 13,
             wgsl_source = THERMAL .. LENS,
             params = { 0, 0, 0, 0 },
@@ -487,7 +487,7 @@ local function build_config_panel()
 
     local p, err = ui_menus.create_panel({
         panel_key = "dual_scope_config",
-        title = "B42 3D DUAL-RENDER OPTICS  //  SETTINGS",
+        title = "3D DUAL-RENDER OPTICS  //  SETTINGS",
         x = 0.16,
         y = 0.14,
         w = 0.68,
@@ -598,7 +598,7 @@ local function build_config_panel()
         max_height_px = 210.0,
         selected_id = reticle_id,
         items = {
-            { id = "mil-dot", label = "Mil-Dot Tactical", sublabel = "B42 duplex posts with mil-dot stadia ticks", badge = "MIL" },
+            { id = "mil-dot", label = "Mil-Dot Tactical", sublabel = "Duplex posts with mil-dot stadia ticks", badge = "MIL" },
             { id = "duplex", label = "Heavy Duplex", sublabel = "Clean traditional hunting/sniper duplex cross", badge = "DUP" },
             { id = "crosshair", label = "Fine Crosshair", sublabel = "Tight gap precision crosshair with center dot", badge = "XHR" },
             { id = "rangefinder", label = "Stadia Rangefinder", sublabel = "Extended stadia hash scale", badge = "RNG" },
@@ -635,7 +635,7 @@ local function build_config_panel()
         parent_tab = 1,
         order = 30,
         grid_span = 2,
-        label = "Reset B42 Scope Defaults",
+        label = "Reset Scope Defaults",
         enabled = true,
         accent = false,
     })
@@ -673,7 +673,7 @@ end
 
 function on_init()
     read_config()
-    log.info("B42 optics 0.5.0 ready | ADS | B toggle scoped ADS | O settings | N vision | wheel or Z zoom")
+    log.info("Dual-render 3D optics 0.5.0 ready | ADS | B toggle scoped ADS | O settings | N vision | wheel or Z zoom")
     input.register_action("dual_scope_toggle", "KeyB")
     input.register_action("dual_scope_zoom", "KeyZ")
     input.register_action("dual_scope_in", "MouseWheelUp")
