@@ -1080,6 +1080,13 @@ fn the_filter_row_stays_one_row_with_everything_set() {
             );
             browser.upsert_extras(repo_of(OFFICIAL), official_extras);
             browser.upsert_extras(repo_of(&long), long_extras);
+            browser.offline.push((
+                repo_of(&long),
+                Offline {
+                    date: "2026-12-17".into(),
+                    error: "offline".into(),
+                },
+            ));
             // The third party's fourth mod is no copy; its others add the hidden-copies line.
             installed(&home, "mod-000", OFFICIAL, "1.0.0");
             installed(&home, "mod-003", &long, "1.0.0");
@@ -1108,12 +1115,27 @@ fn the_filter_row_stays_one_row_with_everything_set() {
                 );
             }
             assert_eq!(mod_names(&words).len(), 1, "theme={}: {words:?}", built_in.id);
-            // The card's status, its lowest line, is inside the 404px window.
-            assert_eq!(
-                words.iter().filter(|(w, _)| w == "Update available").count(),
-                2,
+            // The card's status, its lowest line, fits unclipped inside the 404px window
+            // even with both source_note and copies_row above the grid.
+            assert!(
+                shows(
+                    &words,
+                    "Some sources could not be read. Manage sources says why."
+                ),
                 "theme={}: {words:?}",
                 built_in.id
+            );
+            let statuses: Vec<f32> = words
+                .iter()
+                .filter(|(w, _)| w == "Update available")
+                .map(|(_, pos)| pos.y)
+                .collect();
+            assert_eq!(statuses.len(), 2, "theme={}: {words:?}", built_in.id);
+            assert!(
+                statuses[1] <= 394.0,
+                "theme={} card status clipped at y={}: {words:?}",
+                built_in.id,
+                statuses[1]
             );
         }
     }

@@ -233,7 +233,7 @@ Graphics, the launcher on High performance [design].
     a 128 MiB memory budget and shrunk to at most 640 px with EXIF orientation and premultiplied alpha),
     hosted on the source's own GitHub release and verified against its exact `size_bytes` and `sha256`.
     Verified bytes are cached in `.codemod-browser/pictures/<sha256>.img` (up to 256 files / 64 MiB),
-    and decoded textures are LRU-capped at 64 in memory. Cards show the picture in the 84 pt frame
+    and decoded textures are LRU-capped at 64 in memory. Cards show the picture in the 64 pt frame
     (`Fit::Contain`) over `p.button`, and Details show it in a 16:9 frame up to 280 pt wide. Offline
     sources only read the local picture cache and never start remote picture downloads;
   - up to 5 fixed canonical **tags** (`Visuals`, `Animation`, `Audio`, `Interface`, `Gameplay`, `Combat`,

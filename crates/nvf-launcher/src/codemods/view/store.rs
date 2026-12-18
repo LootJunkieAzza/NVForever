@@ -5,9 +5,9 @@ use crate::codemods::install::Package;
 use crate::codemods::needs::origin_words;
 use eframe::egui::{text::LayoutJob, Color32, FontId, Rect, Sense, Stroke, StrokeKind};
 
-const CARD_HEIGHT: f32 = 244.0;
+const CARD_HEIGHT: f32 = 224.0;
 const GAP: f32 = 8.0;
-const PICTURE_HEIGHT: f32 = 84.0;
+const PICTURE_HEIGHT: f32 = 64.0;
 const SWITCH_WIDTH: f32 = 110.0;
 const CHANGED: &str = "Changed without a new version";
 const NO_MATCH: &str = "No code mods match these filters.";
