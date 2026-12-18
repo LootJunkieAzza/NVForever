@@ -28,7 +28,6 @@ import bevy_pbr::{
 @if(BINDLESS) import bevy_pbr::render::pbr_bindings::{material_indices, material_array};
 @if(!BINDLESS) import bevy_pbr::render::pbr_bindings;
 import nvf_assets::terrain_sampling::{TerrainFootprint, TerrainTaps, terrain_hex3, terrain_sample_diffuse, terrain_sample_normal, terrain_normal_tap, terrain_unit_normal, terrain_world_normal, terrain_world_uv};
-@if(NVF_APERTURE) import nvforever::aperture::nvf_aperture_discard;
 
 // The fragment's footprint: its texture coordinate from where it is (u = game x / repeat,
 // v = game y / repeat, as the meshes carry it) through the material's coordinate transform,
@@ -130,8 +129,6 @@ fn terrain_base_normal(instance_index: u32, flags: u32, taps: TerrainTaps, fp: T
 fn terrain_pbr_begin(in: VertexOutput, is_front: bool, standard: StandardMaterial) -> PbrInput {
     let double_sided = (standard.flags & STANDARD_MATERIAL_FLAGS_DOUBLE_SIDED_BIT) != 0u;
     var p = pbr_input_from_vertex_output(in, is_front, double_sided);
-@if(NVF_APERTURE)
-    nvf_aperture_discard(p.world_position.xyz, p.flags);
     // White without vertex colours (pbr_input_new's).
     let vertex_colour = p.material.base_color;
     p.material = standard;

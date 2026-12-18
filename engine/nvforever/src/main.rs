@@ -323,7 +323,6 @@ mod solid_cores;
 mod night_sky;
 mod start_times;
 mod sun_visibility;
-mod aperture;
 mod weather_fx;
 #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
 mod weather_preview;
@@ -2827,7 +2826,6 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(physical_ibl::PhysicalIblPlugin)
     .add_plugins((tone_presets::TonePresetsPlugin, lut::PresetLutPlugin))
     .add_plugins(sun_visibility::SunVisibilityPlugin)
-    .add_plugins(aperture::AperturePlugin)
     // The ambient occlusion's shader for the lighting (imported only under its def).
     .add_plugins(ssao_lighting::SsaoLightingPlugin)
     // Subsurface scattering (the row, part 6 of #3828's split): skin, eyes, hair, outfits.

@@ -49,16 +49,6 @@ impl Slot {
     }
 }
 
-/// The aperture-mask slot number of a place slot (#8713): 1=A, 2=B, 3=C (0 is
-/// never masked, `MeshFlags` bits 16-17 in bevy_pbr).
-pub fn slot_number(slot: Slot) -> u8 {
-    match slot {
-        Slot::A => 1,
-        Slot::B => 2,
-        Slot::C => 3,
-    }
-}
-
 /// On the two world roots: the slot of the place under it.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlaceRoot {
@@ -201,7 +191,7 @@ impl Ancestry {
 }
 
 /// What [`tag`] looks at: new shapes and lights, changed layers, and what [`Retag`] marks.
-type Fresh = Or<(Added<Mesh3d>, Added<PointLight>, Added<SpotLight>, Changed<RenderLayers>, With<Retag>, Added<bevy::pbr::NvfPlaceSlot>, Changed<bevy::pbr::NvfPlaceSlot>)>;
+type Fresh = Or<(Added<Mesh3d>, Added<PointLight>, Added<SpotLight>, Changed<RenderLayers>, With<Retag>)>;
 
 /// Give what is drawn under a slot-B or slot-C root its place's twin layers ([`twin`] of its
 /// own, or of the default layer 0) and [`PlaceLayered`]; under a slot-A root the plain layers
@@ -218,14 +208,14 @@ pub fn tag(
     roots: Query<&PlaceRoot>,
     parents: Query<&ChildOf>,
     marked: Query<(), Or<(With<Retag>, With<PlaceLayered>)>>,
-    fresh: Query<(Entity, Option<&RenderLayers>, Option<&PlaceLayered>, Has<Retag>, Option<&bevy::pbr::NvfPlaceSlot>), (Fresh, Without<SlotAware>, Without<PlaceRoot>)>,
+    fresh: Query<(Entity, Option<&RenderLayers>, Option<&PlaceLayered>, Has<Retag>), (Fresh, Without<SlotAware>, Without<PlaceRoot>)>,
     mut ancestry: Local<Ancestry>,
 ) {
     if roots.iter().all(|r| r.slot == Slot::A) && marked.is_empty() {
         return;
     }
     ancestry.known.clear();
-    for (e, layers, placed, retag, aperture) in &fresh {
+    for (e, layers, placed, retag) in &fresh {
         let mut c = commands.entity(e);
         // Its own slot until marked; else its root's (outside both roots, the sky or the
         // interface: left alone).
@@ -249,13 +239,6 @@ pub fn tag(
                     Some(p) => c.try_insert(p),
                     None => c.try_remove::<PlaceLayered>(),
                 };
-            }
-            // The aperture mask's place slot (#8713): every mesh under a root
-            // carries its slot, slot A included (both places may be exteriors a
-            // seam shows at once); updated here when its place changes slot.
-            let want_slot = slot_number(slot);
-            if aperture.map_or(0, |a| a.0) != want_slot {
-                c.try_insert(bevy::pbr::NvfPlaceSlot(want_slot));
             }
         }
         if retag {

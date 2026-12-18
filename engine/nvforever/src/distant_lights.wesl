@@ -56,8 +56,6 @@ import bevy_pbr::{
 @if(NVF_PHYSICAL_PBR && DEPTH_PREPASS) import bevy_pbr::prepass::utils as prepass_utils;
 @if(NVF_PHYSICAL_PBR && DEPTH_PREPASS) import bevy_pbr::render::view_transformations::depth_ndc_to_view_z;
 @if(NVF_PHYSICAL_PBR && NVF_AERIAL_LUT) import nvforever::physical_aerial::nvf_aerial;
-@if(NVF_APERTURE) import nvforever::aperture::nvf_aperture_discard;
-@if(NVF_APERTURE) import bevy_pbr::render::mesh_bindings::mesh;
 
 struct GlowParams {
     // x: night share times the peak; y, z: distance where the reach fade starts and ends;
@@ -100,8 +98,6 @@ struct GlowOut {
     // Nyquist-safe upper bound on Physical pinpoint core exponent `core_k` so cores never
     // shrink below about 0.7 render pixels in half width and strobe during camera pans.
     @location(6) @interpolate(flat) core_max_k: f32,
-    // NVForever aperture (#8713): the card mesh's flags, for the opening mask.
-    @location(7) @interpolate(flat) mesh_flags: u32,
 }
 
 // The Physical branch's clock: `globals.time` taken modulo `TIME_WRAP` seconds, and every
@@ -191,7 +187,6 @@ fn vertex(vertex: GlowVertex) -> GlowOut {
         out.core_max_k = 24.0;
         let base_linear = pow(max(vertex.color.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
         out.color = vec4<f32>(base_linear * factor, 1.0);
-        out.mesh_flags = mesh[vertex.instance_index].flags;
         return out;
     }
 
@@ -317,7 +312,6 @@ fn vertex(vertex: GlowVertex) -> GlowOut {
     out.widths = widths;
     out.soft_dist = soft_dist;
     out.core_max_k = core_max_k;
-    out.mesh_flags = mesh[vertex.instance_index].flags;
     var factor = vertex.color.a * glow.shape.x * share * reach * shimmer;
     let tinted = vertex.color.rgb * flame_tint;
     @if(NVF_PHYSICAL_PBR) {
@@ -438,7 +432,6 @@ fn post(c: vec3<f32>, world_position: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
 
 @fragment
 fn fragment(in: GlowOut) -> @location(0) vec4<f32> {
-@if(NVF_APERTURE) nvf_aperture_discard(in.world_position, in.mesh_flags);
     var corner = in.corner;
     if in.kind > 0.5 && in.kind < 2.5 {
         corner.x = shaft_x(corner.x, corner.y, in.widths);

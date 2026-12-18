@@ -26,13 +26,6 @@ use std::collections::HashMap;
 /// 2026-12-17: the east gate only].
 pub const SEAM_DOORS: &[(u32, u32)] = &[(0x0011641F, 0x00116423)];
 
-/// The chain-link gates standing in those openings (`NVFreesideStripDoor` STAT:
-/// 0x00169450 in WastelandNV, 0x0016AE37 in FreesideNorthWorld) [observed:
-/// fnvtool world refs]: disabled while the seams are active, so the opening is a
-/// plain gap to walk through; enabled again otherwise [owner 2026-12-18: remove
-/// the gate].
-pub const SEAM_GATES: &[u32] = &[0x00169450, 0x0016AE37];
-
 /// The settings row (`seamless-locations`, NVF Features › World Interaction),
 /// off by default; greyed without Seamless doors (settings layout `NEEDS`).
 #[derive(Resource, Default, Debug, Clone, Copy)]
@@ -52,8 +45,7 @@ pub(super) fn build(app: &mut App) {
     app.init_resource::<SeamSettings>()
         .init_resource::<SeamFrames>()
         .add_systems(Update, ensure_built.in_set(PlaySet::Physics).before(super::stage::stage))
-        .add_systems(Update, walk_through.in_set(PlaySet::Physics).after(super::stage::stage).before(super::fade::run))
-        .add_systems(Update, gate_pieces.in_set(PlaySet::Physics).after(super::stage::stage));
+        .add_systems(Update, walk_through.in_set(PlaySet::Physics).after(super::stage::stage).before(super::fade::run));
     add_setting(
         app,
         Setting {
@@ -67,21 +59,6 @@ pub(super) fn build(app: &mut App) {
             slider: None,
         },
     );
-}
-
-/// Keep [`SEAM_GATES`] disabled exactly while `Game::seams` is active: with
-/// collision and drawing following through [`crate::RefChanged`], as a script's
-/// Disable does. Checked every frame, so a save taken with the row on and loaded
-/// with it off gets its gates back.
-fn gate_pieces(script: Option<Res<ScriptState>>, mut sim: ResMut<SimState>, mut changed: MessageWriter<crate::RefChanged>) {
-    let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) else { return };
-    let want = !rt.game.seams.active;
-    for &id in SEAM_GATES {
-        if sim.world.is_enabled(FormId(id)).is_ok_and(|on| on != want) && sim.world.set_enabled(FormId(id), want).is_ok() {
-            changed.write(crate::RefChanged::new(id));
-            info!("seamless: gate piece 0x{id:08X} {}", if want { "back in place" } else { "removed for the seam" });
-        }
-    }
 }
 
 /// One door's frame from its DOOR record's bounds and placement, facing where its
@@ -139,12 +116,32 @@ fn ensure_built(
     // in the game.
 }
 
+/// Feet this far in front of the opening's plane arm the next walk-through; until then
+/// the feet returning behind it are not a crossing. Without it the feet resting on the
+/// plane, or a push just after a flip, crossed it back every few frames (#8713: twenty
+/// flips in half a minute in the owner's playtest) [design].
+pub const SEAM_ARM: f32 = 16.0;
+
+/// Feet this far behind the plane cross even unarmed: a load or a teleport that puts the
+/// player behind it, where the other world is drawn around them [design].
+pub const SEAM_DEEP: f32 = 64.0;
+
+/// Whether feet at `local` (the opening frame's width, front and height coordinates)
+/// walk through it: within the opening's width and height, and behind the plane (armed)
+/// or deep behind it (unarmed).
+pub fn walks_through(frame: &DoorFrame, local: [f32; 3], armed: bool) -> bool {
+    let [u, s, z] = local;
+    let inside = u.abs() <= frame.half_width + 16.0 && z >= -64.0 && z <= frame.height;
+    inside && (s <= -SEAM_DEEP || (armed && s <= 0.0))
+}
+
 /// The player's feet crossing a staged seam's opening plane (#8713): while a seam
 /// place is staged and ready, the feet passing from the plane's front side to its
-/// back within the opening flips the player's world ([`PlaceSwap`] with the seam
-/// offset, [`apply_swap`](super::swap::apply_swap) carrying it). A staged seam not
-/// yet ready blocks nothing: the flip happens the first frame it is ready while
-/// the feet are still behind the plane within the opening.
+/// back within the opening flip the player's world ([`PlaceSwap`] with the seam
+/// offset, [`apply_swap`](super::swap::apply_swap) carrying it), once armed
+/// ([`SEAM_ARM`], [`walks_through`]). A staged seam not yet ready blocks nothing: the
+/// flip happens the first frame it is ready while the feet are still behind the
+/// plane within the opening.
 #[allow(clippy::too_many_arguments)] // a Bevy system: its parameters
 fn walk_through(
     player: Option<Res<crate::player::Player>>,
@@ -154,50 +151,68 @@ fn walk_through(
     script: Option<Res<ScriptState>>,
     sim: Option<Res<SimState>>,
     mut swaps: MessageWriter<super::PlaceSwap>,
-    mut prev: Local<(u32, Option<f32>)>,
+    mut armed: Local<(u32, bool)>,
 ) {
     let (Some(player), Some(location), Some(sim)) = (player.as_deref(), location.as_deref(), sim.as_deref()) else {
-        *prev = (0, None);
+        *armed = (0, false);
         return;
     };
     let Some(place) = staged.place.as_ref().filter(|p| p.phase == super::Phase::Ready) else {
-        *prev = (0, None);
+        *armed = (0, false);
         return;
     };
     if staged.crossing.is_some() || !frames.frames.contains_key(&place.link.door) {
-        *prev = (0, None);
+        *armed = (0, false);
         return;
     }
     let link = place.link;
     let frame = link.near;
     let feet = player.feet;
     let local = frame.local(feet);
-    let (u, s, z) = (local[0], local[1], local[2]);
-    if prev.0 != link.door {
-        *prev = (link.door, None);
+    if armed.0 != link.door {
+        *armed = (link.door, false);
     }
-    let crossed = s <= 0.0 && u.abs() <= frame.half_width + 16.0 && z >= -64.0 && z <= frame.height && prev.1.is_none_or(|p| p > 0.0);
-    if crossed {
-        if let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) {
-            if let Some(off) = rt.game.seams.offset(FormId(location.world), FormId(link.dest.world)) {
-                let there = [feet[0] + off[0], feet[1] + off[1], feet[2] + off[2]];
-                let cell = sim.refs.exterior_cell_at(FormId(link.cell), there).unwrap_or(FormId(link.cell));
-                swaps.write(super::PlaceSwap {
-                    from: *location,
-                    to: link.dest,
-                    door: link.door,
-                    partner: link.partner,
-                    cell: cell.0,
-                    feet: there,
-                    heading_deg: player.heading.to_degrees(),
-                    mode: super::SwapMode::Cut,
-                    offset: Some(off),
-                });
-                info!("seamless: walked through 0x{:08X} into {:?} (seam)", link.door, link.dest);
-                *prev = (link.door, Some(s));
-                return;
-            }
-        }
+    if local[1] >= SEAM_ARM {
+        armed.1 = true;
     }
-    prev.1 = Some(s);
+    if !walks_through(&frame, local, armed.1) {
+        return;
+    }
+    let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) else { return };
+    let Some(off) = rt.game.seams.offset(FormId(location.world), FormId(link.dest.world)) else { return };
+    let there = [feet[0] + off[0], feet[1] + off[1], feet[2] + off[2]];
+    let cell = sim.refs.exterior_cell_at(FormId(link.cell), there).unwrap_or(FormId(link.cell));
+    swaps.write(super::PlaceSwap {
+        from: *location,
+        to: link.dest,
+        door: link.door,
+        partner: link.partner,
+        cell: cell.0,
+        feet: there,
+        heading_deg: player.heading.to_degrees(),
+        mode: super::SwapMode::Cut,
+        offset: Some(off),
+    });
+    info!("seamless: walked through 0x{:08X} into {:?} (seam)", link.door, link.dest);
+    *armed = (link.door, false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #8713: a crossing needs the feet armed in front first, so feet resting on the
+    /// plane (or pushed back over it just after a flip) do not flip the world back and
+    /// forth; a player put deep behind the plane still crosses.
+    #[test]
+    fn a_walk_through_needs_the_feet_armed_in_front_first() {
+        let f = DoorFrame { origin: [0.0; 3], n: [0.0, 1.0], half_width: 200.0, height: 300.0 };
+        assert!(walks_through(&f, [0.0, -1.0, 0.0], true), "armed: just behind the plane");
+        assert!(!walks_through(&f, [0.0, -1.0, 0.0], false), "unarmed: resting on the plane");
+        assert!(!walks_through(&f, [0.0, -(SEAM_DEEP - 1.0), 0.0], false));
+        assert!(walks_through(&f, [0.0, -SEAM_DEEP, 0.0], false), "deep behind, unarmed");
+        assert!(!walks_through(&f, [0.0, 1.0, 0.0], true), "in front");
+        assert!(!walks_through(&f, [300.0, -1.0, 0.0], true), "beside the opening");
+        assert!(!walks_through(&f, [0.0, -1.0, 400.0], true), "above it");
+    }
 }

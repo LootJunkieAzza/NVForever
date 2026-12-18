@@ -7,12 +7,11 @@ paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "
 env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_FACE = "0.2:0011641F", NVF_PLAY_TEST_SHOTS = "1:seamless_location_view_1.png,1.5:seamless_location_view_2.png,2:seamless_location_view_3.png,2.5:seamless_location_view_4.png,3:seamless_location_view_5.png,3.5:seamless_location_view_6.png,4:seamless_location_view_7.png" }
 args = ["--play", "--pos=-9561,102788,4360", "--heading", "257", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 7
-manual = "seamless_location_view_*.png: Freeside's street through the gate's opening (no chain-link gate in it), the Mojave walls around it, no grey anywhere"
+manual = "seamless_location_view_*.png: Freeside's street through the gate's opening (through the gap and the chain-link), the Mojave walls around it, no grey anywhere"
 expect = [
   { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (view)" },
   { re = 'seamless: seam 0x0011641F <-> 0x00116423, offset', label = "the east gate's seam is built (view)" },
   { re = 'seamless: seam staged Location \{ world: 1235277', label = "FreesideNorthWorld staged through the opening (view)" },
-  { text = "seamless: gate piece 0x00169450 removed for the seam", label = "the gate in the opening is taken away (view)" },
   "Screenshot saved to seamless_location_view_7.png",
 ]
 forbid = [

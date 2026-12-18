@@ -66,19 +66,14 @@ the original shows a loading screen at the gate
 - Staging: `stage_rule` lets a `WorldGate` be staged only when it is a seam
   pair. The far world streams under the staged root with its own worldspace,
   its own distant LOD (`lod::StagedLod`) and the seam translation.
-- Aperture mask: vendored bevy_pbr binding 57 (`aperture.wesl`,
-  `aperture.rs`). Each mesh carries a place slot, and actors halfway through
-  the opening are exempt. The main view's prepass discards too, so the near
-  place's depth does not hide the far place through the opening. The views
-  carry the mask only while the row is in effect (`ApertureOn`): with it off,
-  every pipeline is as without the feature. Shadow passes are not masked, so
-  the far street's shadows stay continuous [design].
-- The gate itself: the chain-link gate in each opening (`SEAM_GATES`,
-  0x00169450 and 0x0016AE37, `NVFreesideStripDoor`) is disabled while the row
-  is in effect, so the opening is a gap to walk through, and enabled again
-  with the row off [owner 2026-12-18].
+- The view through the opening: a portal camera (section 5). The gate's own
+  props stay where they are: the far world shows through the gap and through
+  the chain-link [owner 2026-12-18: keep the fences].
 - Walk-through: `seam::walk_through` flips the world when the feet pass the
-  opening plane. The near door's script runs without travel, and
+  opening plane, once armed: the feet must have stood `SEAM_ARM` (16) units in
+  front of the plane since the last flip, or be `SEAM_DEEP` (64) behind it
+  (a load or teleport), so feet resting on the plane do not flip the world
+  back and forth [design]. The near door's script runs without travel, and
   `Game::complete_seam_crossing` does not bring followers along. Eye
   adaptation is rebased, not reset.
 - NPCs: seam doors are on the nav graph (`NavGraph::seams`), and the walker

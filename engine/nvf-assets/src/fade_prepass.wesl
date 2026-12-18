@@ -14,12 +14,9 @@ import bevy_pbr::{
 @if(VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(COVERAGE_MASK) import bevy_pbr::render::pbr_prepass_functions::nvf_prepass_sample_color;
 @if(COVERAGE_MASK) import nvf_assets::coverage::{edge_share, sample_mask};
-@if(NVF_APERTURE) import nvforever::aperture::nvf_aperture_discard;
-@if(NVF_APERTURE) import bevy_pbr::render::mesh_bindings::mesh;
 
 @if(!COVERAGE_MASK) @fragment
 fn fragment(in: VertexOutput) {
-    @if(NVF_APERTURE && VERTEX_OUTPUT_INSTANCE_INDEX) nvf_aperture_discard(in.world_position.xyz, mesh[in.instance_index].flags);
     @if(VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
     prepass_sample_color_and_alpha_discard(in);
 }
@@ -27,7 +24,6 @@ fn fragment(in: VertexOutput) {
 @if(COVERAGE_MASK) @fragment
 fn fragment(in: VertexOutput) -> @builtin(sample_mask) u32 {
     @if(VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
-    @if(NVF_APERTURE && VERTEX_OUTPUT_INSTANCE_INDEX) nvf_aperture_discard(in.world_position.xyz, mesh[in.instance_index].flags);
     let sampled = nvf_prepass_sample_color(in);
     @if(GRASS_SHARE) let share = saturate(sampled.color.a / max(sampled.alpha_cutoff, 0.01));
     @if(GRASS_SHARE) if share < 0.03 {

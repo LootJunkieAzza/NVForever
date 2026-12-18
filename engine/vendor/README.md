@@ -1298,14 +1298,13 @@ below is its twin, set from the same view component in `check_views_need_special
 | 54 | aerial perspective frustum table, 32×16×32, filterable float 3D | `NvfAerialLutBindings::texture` | 22 | 32 |
 | 55 | filtering sampler for 54 | `NvfAerialLutBindings::sampler` | 22 | 32 |
 | 56 | half-resolution GTAO bent normal, unfilterable float 2D (#6128; filled under Physical lighting, a zero texture otherwise) | `NvfAmbientOcclusionBindings::bent_normal` (nvforever `ssao.rs`) | 18 | 28 |
-| 57 | aperture opening-mask uniform, 6 vec4s (#8713) | `NvfApertureBindings::uniform` (nvforever `aperture.rs`) | `NVF_APERTURE` (23) | `NVF_APERTURE` (36), def of the same name |
 
 The layout entries are made in `src/render/mesh_view_bindings.rs` (`nvf_sun_visibility_layout_entries`
 for 39 to 42 and 45 to 46, `nvf_rtgi_layout_entries` for 47 to 49, `layout_entries` for 43, 44,
 50 to 56) and bound in `prepare_mesh_view_bind_groups`. The shaders that declare them:
 nvforever `sun_visibility.wesl` (39 to 42, 45, 46), `ssao_lighting.wesl` (43, 44, 56),
 `rtgi_volume.wesl` (47 to 49), `sss.wesl` (51, 52), `physical_aerial.wesl` (53 to 55) and
-`src/render/mesh_view_bindings.wesl` (50). The next free view binding is 62 (58 to 61 are the RT effects').
+`src/render/mesh_view_bindings.wesl` (50). The next free view binding is 57.
 
 ### `MeshPipelineKey` flags 25 to 35
 
@@ -1321,19 +1320,20 @@ nvforever `sun_visibility.wesl` (39 to 42, 45, 46), `ssao_lighting.wesl` (43, 44
 | 32 | `NVF_AERIAL_LUT` | `NvfAerialLutBindings` | `NVF_AERIAL_LUT` | 22 |
 | 34 | `NVF_RT_EFFECTS` | `NvfRtEffectsBindings` | none: the NIF material pushes its own | 24 |
 | 35 | `NVF_SURFACE_BUFFER` | `NvfSurfaceBuffer` (bevy_core_pipeline), any sample count; taken off again for draws outside the main opaque pass (material.rs) | `NVF_SURFACE_BUFFER`, fragment stage only, with the buffer's colour targets | none: no view binding |
-| 36 | `NVF_APERTURE` | `NvfApertureBindings` (nvforever binds it only while the Seamless locations row is in effect); the prepass key too (`prepass/mod.rs` `check_prepass_views_need_specialization`), where it also gives opaque draws a fragment stage with their material's bindings (no depth-only prepass) so the near place's depth is discarded at the opening | `NVF_APERTURE` (the prepass's own entry point in `prepass.wesl` when nothing else needs `PREPASS_FRAGMENT`) | 23 |
 
 Bit 33 is held for #5963 (below).
 
 Bits 0 to 24 are Bevy's. `MeshPipelineKey` is a `u64`, and its flags are followed by packed
 fields: they start one bit above `LAST_FLAG` (`MSAA_SHIFT_BITS`), so `LAST_FLAG` must name the
-highest flag (the test checks it; it is `NVF_APERTURE` now, #8713). The fields are 21 bits wide:
+highest flag (the test checks it; it is `NVF_SURFACE_BUFFER` now). The fields are 21 bits wide:
 MSAA 3, blend 3, tonemap method 4, shadow filter method 2, view projection 2, screen-space
 specular transmission 2 and the colour target format 5 (bevy_render
-`view::COLOR_TARGET_FORMAT_MASK_BITS`). With the flags ending at 36 they take bits 37 to 57.
+`view::COLOR_TARGET_FORMAT_MASK_BITS`). With the flags ending at 35 they take bits 36 to 56.
 The base mesh key (bevy_mesh, not vendored) owns bits 58 to 63: strip index format 58 and 59,
-primitive topology 60 to 62, morph targets 63. No further flag fits: one more needs a narrower
-field or a second key; `mesh.rs`'s `const_assert_eq!` stops the build before a flag and a field overlap.
+primitive topology 60 to 62, morph targets 63. Bit 57 is free, so one more flag fits (36),
+moving every packed field up by one; bit 33, held for #5963, is inside the flags already. A
+flag after that needs a narrower field or a second key; `mesh.rs`'s `const_assert_eq!` stops
+the build before a flag and a field overlap.
 
 ### `MeshPipelineViewLayoutKey` flags 17 to 22
 
@@ -1345,10 +1345,10 @@ field or a second key; `mesh.rs`'s `const_assert_eq!` stops the build before a f
 | 20 | `NVF_RTGI_VOLUME` | 47 to 49 | 30 |
 | 21 | `NVF_SKIN_ALBEDO` | 51, 52 | 31 |
 | 22 | `NVF_AERIAL_LUT` | 53 to 55 | 32 |
-| 23 | `NVF_APERTURE` | 57 | 36 |
 
-Bits 0 to 16 are Bevy's. The key is a `u32` with no packed fields: bits 24 to 31 are free (eight).
-`From<MeshPipelineKey>` in `mesh_view_bindings.rs` maps each twin.
+Bits 0 to 16 are Bevy's. The key is a `u32` with no packed fields: bits 23 to 31 are free (nine;
+seven after the two claimed below). `From<MeshPipelineKey>` in `mesh_view_bindings.rs` maps
+each twin.
 
 ### Sky material bindings (group 3)
 
@@ -1396,7 +1396,7 @@ updates the "next free" numbers.
 
 | Pull request | What | Today | Takes | `FULLEST_VIEW_TEXTURES` after (plus the cube) |
 |---|---|---|---|---|
-| #5963 | screen-space sun shadows | view 53, key bit 32, layout bit 22 | re-slot: view 57, layout bit 23 and key bit 36 were taken by the aperture (#8713) | 16 |
+| #5963 | screen-space sun shadows | view 53, key bit 32, layout bit 22 | view 57, key bit 33, layout bit 23 | 16 |
 | #4985 (with #4992, #5004 above it; #4980 below takes none) | ray-traced effects: scene, slots uniform, visibility and depth textures | view 53 to 56, key bit 32, layout bit 22 | view 58 to 61, key bit 34, layout bit 24 | 18 |
 | #6185 | the sky's smoothed sun, a storage buffer | sky 105 | sky 107 | no change |
 | #4775 (not in #6214's order: a draft of experiments to pick from) | a screen-space sun shadow texture under the sun visibility's layout bit 17 | view 50 (main's ALCS far maps) | view 62 | 19 |

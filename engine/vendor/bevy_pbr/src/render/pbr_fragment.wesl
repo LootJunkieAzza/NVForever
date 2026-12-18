@@ -20,8 +20,6 @@ import package::{
 import package::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION)
 import package::ssao::utils::ssao_multibounce;
-@if(NVF_APERTURE)
-import nvforever::aperture::nvf_aperture_discard;
 
 @if(MESHLET_MESH_MATERIAL_PASS)
 import package::meshlet::visibility_buffer_resolve::VertexOutput;
@@ -67,9 +65,6 @@ fn pbr_input_from_vertex_output(
     pbr_input.flags = in.mesh_flags;
 @else
     pbr_input.flags = mesh[in.instance_index].flags;
-    // NVForever aperture (#8713): the opening mask, first thing.
-@if(NVF_APERTURE)
-    nvf_aperture_discard(in.world_position.xyz, pbr_input.flags);
 
     pbr_input.is_orthographic = view.clip_from_view[3].w == 1.0;
     pbr_input.V = pbr_functions::calculate_view(in.world_position, pbr_input.is_orthographic);
