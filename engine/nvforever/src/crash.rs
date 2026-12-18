@@ -1232,6 +1232,7 @@ pub(crate) enum EndBy {
 /// The run log's last line on Linux, written just before `_exit` (#8480): the exit watcher
 /// that logs the exit code is Windows only (exit_watch.rs), so without it a Linux log could
 /// not show whether the work after "the game exited normally" finished.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn tail_line(code: i32) -> String {
     format!("exit: tail done, code {code}")
 }
