@@ -4581,7 +4581,7 @@ mod codemod_args_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{restart_args, start_days, vertical_fov, with_default_mode, with_schemas_beside, Args};
+    use super::{quality_governor, restart_args, start_days, vertical_fov, with_default_mode, with_schemas_beside, Args};
     use clap::Parser;
 
     fn parse(a: &[&str]) -> Args {
