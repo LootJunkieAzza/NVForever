@@ -22,8 +22,8 @@ const MAX_DOWNLOAD: u64 = 32 * 1024 * 1024;
 /// The code-mod APIs and permissions the game takes (`fnv_codemod::API_VERSIONS` and
 /// `capabilities::tokens`). The index schema lists the same ones: a test here compares these
 /// with it, and one in fnv-codemod compares it with the game.
-const APIS: &[&str] = &["0.1", "0.2", "0.3", "0.3.1", "0.4"];
-const SCRIPT_APIS: &[&str] = &["0.1", "0.2", "0.3", "0.3.1", "0.4"];
+const APIS: &[&str] = &["0.1", "0.2", "0.3", "0.3.1", "0.4", "0.5"];
+const SCRIPT_APIS: &[&str] = &["0.1", "0.2", "0.3", "0.3.1", "0.4", "0.5"];
 
 const PERMISSIONS: &[(&str, &str)] = &[
     ("game.read", "Reads the game world"),
@@ -70,6 +70,10 @@ const PERMISSIONS: &[(&str, &str)] = &[
     ("combat.vats", "Adds custom VATS weakpoints"),
     ("camera.cinematic", "Plays scripted camera cutscenes"),
     ("world.destruct", "Makes props destructible with physics debris"),
+    ("vfx.procedural", "Creates dynamic canvas textures and procedural meshes"),
+    ("net.localhost", "Talks to local services on this computer (off by default)"),
+    ("net.http", "Makes web requests to approved hosts (off by default)"),
+    ("dialogue.scene", "Opens authored modal dialogue scenes with choices"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

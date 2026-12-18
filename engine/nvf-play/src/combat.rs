@@ -1729,6 +1729,8 @@ pub struct Combat {
     pub debris: Vec<ObjectDebris>,
     /// Code Mods 0.4 Cut 4A bridge for live destructibles & custom VATS weakpoints.
     pub phase4b: Option<crate::codemod_p4b::Phase4bBridge>,
+    /// Code Mods 0.4 Cut 4C bridge for joint-bound rig hit proxies.
+    pub phase4c_world: Option<crate::codemod_p4c_world::Phase4cWorldBridge>,
     /// Active VATS custom weakpoint `(target_ref, weakpoint_token)` synced from `VatsMode`.
     /// `None` for all vanilla VATS body-part shots so custom parts can never hijack vanilla hits.
     pub active_vats_weakpoint: Option<(u32, u64)>,
@@ -1922,6 +1924,7 @@ impl Combat {
             mine_blasts: Vec::new(),
             debris: Vec::new(),
             phase4b: None,
+            phase4c_world: None,
             active_vats_weakpoint: None,
             cycle: None,
             kick: Kick::default(),
@@ -2314,6 +2317,9 @@ impl Combat {
     pub fn player_weapon(&self) -> Option<FormId> {
         self.weapon
     }
+
+    /// Modification mask of the equipped item, from the same combat state as the effective scope.
+    pub fn player_weapon_mods(&self) -> u8 { self.mods }
 
     /// Whether the equipped weapon's firing cycle will accept a fresh trigger pull.
     pub fn player_attack_ready(&self) -> bool {
@@ -9063,7 +9069,14 @@ fn fly(
                 // A destructible object takes the hit's damage (no armour) (step C7).
                 let (ap, _) = hit_perks(script.as_deref_mut(), &mut sim, shooter, id, None);
                 let d = damage::hit(&c.rules, &c.tuning, &h, &a, &Target::default(), &ap, &NoPerks, roll);
-                let dealt = resolve_projectile_vats_weakpoint_damage(c.phase4b.as_ref(), &p.by, r, d.dealt);
+                let mut dealt = resolve_projectile_vats_weakpoint_damage(c.phase4b.as_ref(), &p.by, r, d.dealt);
+                if let Some((scaled, _)) = c
+                    .phase4c_world
+                    .as_ref()
+                    .and_then(|w| w.apply_hit_to_rig_proxy(p.point, dealt))
+                {
+                    dealt = scaled;
+                }
                 damage_destructible(c, &mut sim, script.as_deref_mut(), r, dealt, Some(Cause::of(&p.by)));
                 // A loose object is knocked away.
                 let impulse = vec::scale(p.dir, p.force * OBJECT_PUSH * phys.world.params.units_per_metre);
@@ -9133,7 +9146,14 @@ fn fly(
         let items = hit_items(c, script.as_deref_mut(), &mut sim, &mut stats, shooter, Some(id), None);
         note_hit_point(script.as_deref_mut(), target, p.point);
         note_armour(script.as_deref_mut(), target, &d);
-        let dealt = resolve_projectile_vats_weakpoint_damage(c.phase4b.as_ref(), &p.by, target, d.dealt);
+        let mut dealt = resolve_projectile_vats_weakpoint_damage(c.phase4b.as_ref(), &p.by, target, d.dealt);
+        if let Some((scaled, _)) = c
+            .phase4c_world
+            .as_ref()
+            .and_then(|w| w.apply_hit_to_rig_proxy(p.point, dealt))
+        {
+            dealt = scaled;
+        }
         let r = apply_hit_in_vats(script.as_deref_mut(), &mut sim, target, dealt, info, &mut stats, &mut feedback, hud.as_deref_mut(), &mut messages, &items, false, crit_effect(c, Some(id)), p.by.vats);
         armour_lines(script.as_deref_mut(), Some(shooter), target, &d, c.tuning.dt_floor);
         spread_hit_areas(script.as_deref_mut(), &mut sim, &mut stats, target, &items, info.attacker);
@@ -10719,6 +10739,7 @@ mod tests {
                 mine_blasts: Vec::new(),
                 debris: Vec::new(),
             phase4b: None,
+            phase4c_world: None,
             active_vats_weakpoint: None,
                 cycle: Some(cycle.clone()),
                 kick: Kick::default(),
@@ -10955,6 +10976,7 @@ mod tests {
                 mine_blasts: Vec::new(),
                 debris: Vec::new(),
             phase4b: None,
+            phase4c_world: None,
             active_vats_weakpoint: None,
                 cycle: None,
                 kick: Kick::default(),
@@ -11331,6 +11353,7 @@ mod tests {
                 mine_blasts: Vec::new(),
                 debris: Vec::new(),
             phase4b: None,
+            phase4c_world: None,
             active_vats_weakpoint: None,
                 cycle: None,
                 kick: Kick::default(),
@@ -11681,6 +11704,7 @@ mod tests {
                 mine_blasts: Vec::new(),
                 debris: Vec::new(),
             phase4b: None,
+            phase4c_world: None,
             active_vats_weakpoint: None,
                 cycle: None,
                 kick: Kick::default(),
