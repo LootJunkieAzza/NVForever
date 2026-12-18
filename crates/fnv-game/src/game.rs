@@ -2316,6 +2316,17 @@ pub struct Game<'a> {
     /// reclaimed while still in use.
     active_capture_slots: Vec<usize>,
     lambda_slots: std::collections::HashMap<u32, usize>,
+    /// Queries compiled by [`Game::run_query_cached`], by their text; `None` for one that
+    /// did not compile, so it is reported once.
+    query_cache: std::collections::HashMap<String, Option<&'a Compiled>>,
+    /// The observer's ears (`crate::observe_job`, ai-observer.md §12): the events it
+    /// listens for (lower case) with the probe run on each one's arguments at once, as
+    /// nvf_capture's native handlers do; what was heard since it last asked; and how many
+    /// were heard while a probe ran (not probed, counted as lost).
+    pub(crate) event_taps: Vec<(String, String)>,
+    pub(crate) tapped: Vec<(usize, Result<fnv_script::vm::XVal, String>)>,
+    pub(crate) tapped_lost: u32,
+    tapping: bool,
     next_lambda: u32,
     /// Extender handlers and queued calls whose function cannot run, by (where, error),
     /// reported once each ([`Game::handler_failed`], #2280).
@@ -4298,6 +4309,11 @@ impl<'a> Game<'a> {
             lambda_captures: Vec::new(),
             active_capture_slots: Vec::new(),
             lambda_slots: Default::default(),
+            query_cache: Default::default(),
+            event_taps: Vec::new(),
+            tapped: Vec::new(),
+            tapped_lost: 0,
+            tapping: false,
             next_lambda: LAMBDA_BASE,
             unusable_reported: Default::default(),
             compiled_files: Vec::new(),
@@ -4854,7 +4870,7 @@ impl<'a> Game<'a> {
         if !self.start_quest(q) {
             return false;
         }
-        let script = self.data.quests.get(&q).and_then(|d| d.script).filter(|s| self.data.scripts.contains_key(s));
+        let script = self.data.quests.get(&q).and_then(|d| d.script).filter(|s| self.data.enabled_script(*s).is_some());
         if let Some(script) = script {
             let subject = Some(Value::Num(f64::from(menus::START)));
             self.run_event(InstKey::Quest { quest: q }, script, event::MENU_MODE, subject, RunCtx { quest: Some(q), ..Default::default() });
@@ -5139,7 +5155,7 @@ impl<'a> Game<'a> {
     /// The instance that `form.var` addresses: a quest's script or a reference's.
     pub fn instance_of(&self, form: FormId) -> Option<(InstKey, FormId)> {
         if let Some(q) = self.data.quests.get(&form) {
-            let s = q.script.filter(|s| self.data.scripts.contains_key(s))?;
+            let s = q.script.filter(|s| self.data.enabled_script(*s).is_some())?;
             return Some((InstKey::Quest { quest: form }, s));
         }
         Some((InstKey::Ref { reference: form }, self.ref_script(form)?))
@@ -5899,17 +5915,10 @@ impl<'a> Game<'a> {
         Ok(value.unwrap_or_else(|| "0".into()))
     }
 
-    fn run_query_with<T>(
-        &mut self,
-        src: &str,
-        ctx: RunCtx,
-        console: bool,
-        finish: impl FnOnce(&Self, fnv_script::vm::XVal) -> T,
-    ) -> Result<T, String> {
-        use fnv_script::vm::XVal;
-        let unit = if console {
-            self.compile_statements(src, "console", "CONS")?.0
-        } else {
+    /// A query's script compiled once (`Self::run_query`'s compile step), kept for the
+    /// run: a lambda it makes may outlive the call.
+    fn compile_query(&mut self, src: &str) -> Result<&'a Compiled, String> {
+        let unit = {
             let c = fnv_script::compile::compile_runtime(src, &self.data.table, &GameEnv { g: self });
             if let Some(e) = c.errors().next() {
                 let what = format!("query: {}: {}", e.kind.replace('_', " "), e.detail);
@@ -5933,6 +5942,46 @@ impl<'a> Game<'a> {
             self.note_runtime_unit(unit);
             unit
         };
+        Ok(unit)
+    }
+
+    /// [`Self::run_query`] for a script that is run again and again (the observer's
+    /// probes, `crate::observe_job`): compiled the first time its text is seen and kept,
+    /// so a sample of a hundred actors compiles nothing and leaves nothing behind. `args`
+    /// are bound to the Function block's parameters in order, as the capture plugin calls
+    /// an event probe with the event's two arguments.
+    pub fn run_query_cached(&mut self, src: &str, ctx: RunCtx, args: Vec<fnv_script::vm::XVal>) -> Result<fnv_script::vm::XVal, String> {
+        let unit = match self.query_cache.get(src) {
+            Some(u) => *u,
+            None => {
+                let u = self.compile_query(src).ok();
+                self.query_cache.insert(src.to_string(), u);
+                u
+            }
+        };
+        let unit = unit.ok_or("script did not compile")?;
+        self.run_query_unit(unit, ctx, args, |_, value| value)
+    }
+
+    fn run_query_with<T>(
+        &mut self,
+        src: &str,
+        ctx: RunCtx,
+        console: bool,
+        finish: impl FnOnce(&Self, fnv_script::vm::XVal) -> T,
+    ) -> Result<T, String> {
+        let unit = if console { self.compile_statements(src, "console", "CONS")?.0 } else { self.compile_query(src)? };
+        self.run_query_unit(unit, ctx, Vec::new(), finish)
+    }
+
+    fn run_query_unit<T>(
+        &mut self,
+        unit: &'a Compiled,
+        ctx: RunCtx,
+        args: Vec<fnv_script::vm::XVal>,
+        finish: impl FnOnce(&Self, fnv_script::vm::XVal) -> T,
+    ) -> Result<T, String> {
+        use fnv_script::vm::XVal;
         let block = unit.program.blocks.iter().find(|b| b.event == fnv_script::ir::FUNCTION_BLOCK).ok_or("the script has no Function block")?;
         let mut budget = MenuBudgetDepthGuard::suspend(self);
         let data = budget.data;
@@ -5940,7 +5989,17 @@ impl<'a> Game<'a> {
         let mut run = FunctionRunGuard::enter(&mut budget, UdfFrame { value: None, caller: None, shared_capture: None });
         let seconds = Some(run.stateless_udf_seconds());
         let mut ex = Exec::new(&mut run, unit, Locals::Temp(BTreeMap::new()), ctx, seconds).profiled();
-        let result = Vm::new(&data.table, &mut ex, opts).run(&block.body).map_err(|e| e.to_string());
+        let result = {
+            let mut vm = Vm::new(&data.table, &mut ex, opts);
+            let mut bound = Ok(());
+            for (p, a) in block.params.iter().flatten().filter_map(|a| if let Arg::Var(v) = a { Some(v) } else { None }).zip(args) {
+                if let Err(e) = vm.bind(p, a) {
+                    bound = Err(e.to_string());
+                    break;
+                }
+            }
+            bound.and_then(|()| vm.run(&block.body).map_err(|e| e.to_string()))
+        };
         if let Locals::Temp(m) = &ex.locals {
             for (&index, v) in m {
                 match unit.var_type(index) {
@@ -6892,6 +6951,9 @@ impl<'a> Game<'a> {
     /// [documented: DispatchEventAlt]. Returns how many ran. Free when nothing is
     /// registered, so a firing point costs nothing in an unmodded game.
     pub fn dispatch_event(&mut self, event: &str, mut args: Vec<fnv_script::vm::XVal>, on: Option<FormId>) -> usize {
+        if !self.event_taps.is_empty() {
+            self.tap_event(event, &args);
+        }
         if self.handlers.is_empty() {
             return 0;
         }
@@ -6919,6 +6981,29 @@ impl<'a> Game<'a> {
         self.npc_door_run = door_run;
         self.event_names.pop();
         hs.len()
+    }
+
+    /// The observer hears `event` (`Game::event_taps`): each probe listening for it runs
+    /// now on the event's arguments, before any handler, so it reads the game as it is
+    /// when the event is raised [documented: ai-observer.md §12, "at once"; OnHit is heard
+    /// before the damage]. An event raised by a probe itself is counted, not probed, as
+    /// the plugin's `events_lost`.
+    fn tap_event(&mut self, event: &str, args: &[fnv_script::vm::XVal]) {
+        let lname = canonical_event_name(event);
+        for k in 0..self.event_taps.len() {
+            if self.event_taps[k].0 != lname {
+                continue;
+            }
+            if self.tapping {
+                self.tapped_lost += 1;
+                continue;
+            }
+            let probe = self.event_taps[k].1.clone();
+            self.tapping = true;
+            let heard = self.run_query_cached(&probe, RunCtx::default(), args.to_vec());
+            self.tapping = false;
+            self.tapped.push((k, heard));
+        }
     }
 
     /// Run every handler whose lower-case event name satisfies `matches` and whose filters
@@ -7061,7 +7146,7 @@ impl<'a> Game<'a> {
     /// side menus' `Begin MenuMode 1007` and `1056`, [`Game::side_menu`]).
     fn run_blocks(&mut self, key: InstKey, script: FormId, event: u16, subject: Option<Value>, ctx: RunCtx, coded_only: bool) -> bool {
         let data = self.data;
-        let Some(unit) = data.script(script) else { return false };
+        let Some(unit) = data.enabled_script(script) else { return false };
         // SetScriptDisabled and SetScriptEventDisabled (`crate::nvse_jip10`).
         if self.script_blocked(key, script, event) {
             return false;
@@ -7131,7 +7216,7 @@ impl<'a> Game<'a> {
     /// arguments.
     /// Whether an extender handler is set for `event` (lower case).
     pub fn handled(&self, event: &str) -> bool {
-        self.handlers.iter().any(|h| h.event == event)
+        self.handlers.iter().any(|h| h.event == event) || self.event_taps.iter().any(|t| t.0 == event)
     }
 
     pub(crate) fn handling_event(&self, event: &str) -> bool {
@@ -7139,7 +7224,7 @@ impl<'a> Game<'a> {
     }
 
     pub(crate) fn ext_event(&mut self, ev: u16, on: FormId, other: Option<Value>) {
-        if self.handlers.is_empty() || matches!(ev, event::GAME_MODE | event::MENU_MODE | event::ON_DEATH | event::ON_ACTIVATE) {
+        if (self.handlers.is_empty() && self.event_taps.is_empty()) || matches!(ev, event::GAME_MODE | event::MENU_MODE | event::ON_DEATH | event::ON_ACTIVATE) {
             return;
         }
         let Some(name) = self.data.table.block_name(ev).map(str::to_string) else { return };
@@ -7205,7 +7290,7 @@ impl<'a> Game<'a> {
             self.restored_onload.retain(|&x| x != r);
         }
         let Some(script) = self.ref_script(r) else { return false };
-        let has = self.data.script(script).is_some_and(|u| u.has_block(event));
+        let has = self.data.enabled_script(script).is_some_and(|u| u.has_block(event));
         if !has || self.host_runs_script_of(r, event) {
             return false;
         }
@@ -7302,7 +7387,7 @@ impl<'a> Game<'a> {
         let data = self.data;
         for &r in refs {
             let Some(script) = self.ref_script(r) else { continue };
-            let Some(unit) = data.script(script) else { continue };
+            let Some(unit) = data.enabled_script(script) else { continue };
             if !unit.has_block(event::ON_OPEN) && !unit.has_block(event::ON_CLOSE) {
                 continue;
             }
@@ -7321,7 +7406,7 @@ impl<'a> Game<'a> {
     /// actor), the effect as the block's parameter. Returns whether a block ran.
     pub fn magic_effect_hits(&mut self, target: FormId, items: &[FormId], caster: Option<FormId>) -> bool {
         // The extender's OnMagicEffectHit handlers hear it on targets without the block.
-        let has_block = self.ref_script(target).is_some_and(|s| self.data.script(s).is_some_and(|u| u.has_block(event::ON_MAGIC_EFFECT_HIT)));
+        let has_block = self.ref_script(target).is_some_and(|s| self.data.enabled_script(s).is_some_and(|u| u.has_block(event::ON_MAGIC_EFFECT_HIT)));
         if !has_block && self.handlers.is_empty() {
             return false;
         }
@@ -7603,7 +7688,7 @@ impl<'a> Game<'a> {
             .filter(|(q, _)| !story.contains(&((q.0 >> 24) as u8)) || self.guest_own_quests.contains(q))
             .filter_map(|(q, s)| {
                 let def = data.quests.get(q)?;
-                let script = def.script.filter(|s| data.scripts.contains_key(s))?;
+                let script = def.script.filter(|s| data.enabled_script(*s).is_some())?;
                 let counter = if in_menu { &mut s.since_menu_run } else { &mut s.since_run };
                 *counter += dt;
                 let delay = crate::quest::effective_delay(s.delay, Some(def));
@@ -7654,7 +7739,7 @@ impl<'a> Game<'a> {
             // are the host's (`Game::host_runs_script_of`): the procedure that sees to the
             // guest. Its other blocks (OnHit, OnDeath, MenuMode) stay the host's story's.
             let own_ref = own.contains(&r) && ev == event::GAME_MODE;
-            if self.data.script(script).is_some_and(|u| u.has_block(ev)) && (own_ref || !self.host_runs_script_of(r, ev)) {
+            if self.data.enabled_script(script).is_some_and(|u| u.has_block(ev)) && (own_ref || !self.host_runs_script_of(r, ev)) {
                 let key = InstKey::Ref { reference: r };
                 if !in_menu {
                     self.mark_run(key, Some(script));
@@ -7695,7 +7780,7 @@ impl<'a> Game<'a> {
         let subject = Some(Value::Num(code as f64));
         let data = self.data;
         let wants = |script: FormId| {
-            data.script(script).is_some_and(|u| {
+            data.enabled_script(script).is_some_and(|u| {
                 u.program.blocks.iter().any(|b| {
                     let c = match b.params.as_deref() {
                         Some([Arg::Int(c), ..]) => *c as f64,
@@ -7778,7 +7863,7 @@ impl<'a> Game<'a> {
             .filter(|(_, s)| s.running)
             .filter(|(q, _)| !story.contains(&((q.0 >> 24) as u8)) || self.guest_own_quests.contains(q))
             .filter_map(|(q, _)| Some((*q, data.quests.get(q)?.script?)))
-            .filter(|(_, s)| data.script(*s).is_some_and(|u| u.has_block(event::GAME_MODE)))
+            .filter(|(_, s)| data.enabled_script(*s).is_some_and(|u| u.has_block(event::GAME_MODE)))
             .collect();
         let now = functions::clock_now(self.time);
         let seconds = seconds.max(0.0);
@@ -7959,7 +8044,7 @@ impl<'a> Game<'a> {
     /// GameMode run already.
     pub fn trigger_frame(&mut self, trigger: FormId) {
         let Some(script) = self.ref_script(trigger) else { return };
-        let per_frame = self.data.script(script).is_some_and(|u| u.has_block(event::ON_TRIGGER) && !u.has_block(event::GAME_MODE));
+        let per_frame = self.data.enabled_script(script).is_some_and(|u| u.has_block(event::ON_TRIGGER) && !u.has_block(event::GAME_MODE));
         if per_frame && !self.paused() {
             self.mark_run(InstKey::Ref { reference: trigger }, Some(script));
         }
@@ -7976,7 +8061,7 @@ impl<'a> Game<'a> {
     /// ran out several times too fast (issue #2455).
     pub fn trigger_again(&mut self, trigger: FormId) {
         let Some(script) = self.ref_script(trigger) else { return };
-        let per_frame = self.data.script(script).is_some_and(|u| u.has_block(event::ON_TRIGGER) && !u.has_block(event::GAME_MODE));
+        let per_frame = self.data.enabled_script(script).is_some_and(|u| u.has_block(event::ON_TRIGGER) && !u.has_block(event::GAME_MODE));
         if per_frame && !self.paused() {
             self.mark_run(InstKey::Ref { reference: trigger }, Some(script));
         }
@@ -7992,7 +8077,7 @@ impl<'a> Game<'a> {
         inv.iter()
             .filter_map(|(item, _)| {
                 let script = self.data.script_of_base(item)?;
-                self.data.script(script).is_some_and(|u| u.has_block(ev)).then_some((item, script))
+                self.data.enabled_script(script).is_some_and(|u| u.has_block(ev)).then_some((item, script))
             })
             .collect()
     }
@@ -9284,7 +9369,7 @@ impl<'a> Game<'a> {
     /// Enable and were there one frame later, layer5-captures.md §8.3 d].
     pub fn note_enabled(&mut self, r: FormId) {
         // The extender's OnLoad handlers hear every reference whose 3D loads, scripted or not.
-        let has = self.ref_script(r).and_then(|s| self.data.script(s)).is_some_and(|u| u.has_block(event::ON_LOAD)) || self.handled("onload");
+        let has = self.ref_script(r).and_then(|s| self.data.enabled_script(s)).is_some_and(|u| u.has_block(event::ON_LOAD)) || self.handled("onload");
         if has && self.cell_of(r).is_some_and(|c| self.loaded_cells.contains(&c)) && !self.pending_onload.contains(&r) {
             self.pending_onload.push(r);
         }
@@ -9350,7 +9435,7 @@ impl<'a> Game<'a> {
             return false;
         }
         let Some(script) = self.ref_script(actor) else { return false };
-        if !self.data.script(script).is_some_and(|u| u.tests_away_from_player()) {
+        if !self.data.enabled_script(script).is_some_and(|u| u.tests_away_from_player()) {
             return false;
         }
         let key = InstKey::Ref { reference: actor };
@@ -9475,7 +9560,7 @@ impl<'a> Game<'a> {
             if !loaded || self.world.peek(r).is_some_and(|s| s.deleted()) || self.is_dead(r) {
                 continue;
             }
-            let has = self.ref_script(r).and_then(|s| self.data.script(s)).is_some_and(|u| u.has_block(event::ON_LOAD));
+            let has = self.ref_script(r).and_then(|s| self.data.enabled_script(s)).is_some_and(|u| u.has_block(event::ON_LOAD));
             if has && !self.restored_onload.contains(&r) {
                 self.restored_onload.push(r);
             }
@@ -9769,7 +9854,7 @@ impl<'a> Game<'a> {
         if mode == ActMode::Hand && actor == FormId::PLAYER_REF && self.party_routes_activation(target) {
             return Ok(self.party_ask_activate(target));
         }
-        let has_block = self.ref_script(target).and_then(|s| self.data.script(s)).is_some_and(|u| u.has_block(event::ON_ACTIVATE));
+        let has_block = self.ref_script(target).and_then(|s| self.data.enabled_script(s)).is_some_and(|u| u.has_block(event::ON_ACTIVATE));
         match mode {
             ActMode::Hand | ActMode::Block if has_block => {
                 // The block runs inside the activation [observed: a variable the door's
@@ -10150,7 +10235,7 @@ impl<'a> Game<'a> {
     /// when the caller already dispatched the extender's PRE-unequip event.
     pub(crate) fn item_block_only(&mut self, holder: FormId, item: FormId, ev: u16, subject: Option<Value>) -> bool {
         let Some(script) = self.data.script_of_base(item) else { return false };
-        if !self.data.script(script).is_some_and(|u| u.has_block(ev)) {
+        if !self.data.enabled_script(script).is_some_and(|u| u.has_block(ev)) {
             return false;
         }
         let key = InstKey::Item { holder, item };
@@ -10414,7 +10499,7 @@ impl<'a> Game<'a> {
             }
             let id = self.next_effect;
             self.next_effect += 1;
-            let script = mgef.as_ref().and_then(|m| m.script).filter(|s| data.scripts.contains_key(s));
+            let script = mgef.as_ref().and_then(|m| m.script).filter(|s| data.enabled_script(*s).is_some());
             let resisted = if mods.hit { self.resisted(target, mgef.as_ref()) } else { 0.0 };
             if resisted >= 1.0 {
                 continue;
@@ -10571,7 +10656,7 @@ impl<'a> Game<'a> {
         let Some(i) = effect_index(&self.effects, id, hint) else { return };
         let e = &self.effects[i];
         let (Some(script), target, caster) = (e.script, e.target, e.caster) else { return };
-        if !self.data.script(script).is_some_and(|u| u.has_block(ev)) {
+        if !self.data.enabled_script(script).is_some_and(|u| u.has_block(ev)) {
             return;
         }
         let before = std::mem::replace(&mut self.effect_elapsed, elapsed);
@@ -11450,7 +11535,9 @@ impl<'a> Game<'a> {
         mut layers: Vec<crate::code_mod::AvLayer>,
     ) {
         if layers.is_empty() {
-            self.codemod_av_layers.remove(&(actor, code));
+            if self.codemod_av_layers.remove(&(actor, code)).is_some() {
+                self.invalidate_aggression(actor, code);
+            }
             return;
         }
         layers.sort_by(|a, b| {
@@ -11462,6 +11549,7 @@ impl<'a> Game<'a> {
             ))
         });
         self.codemod_av_layers.insert((actor, code), layers);
+        self.invalidate_aggression(actor, code);
     }
 
     /// Fold active non-serialized Code Mods 0.2 actor-value layers onto `base_val`.
