@@ -908,38 +908,6 @@ impl Studio {
         self.bind(s, None, None);
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn group_rotation_and_scale_preserve_pivot() {
-        let a = Pose::at([0.; 3]);
-        let mut b = Pose::at([5., 4., 0.]);
-        b.rot[2] = std::f32::consts::FRAC_PI_2;
-        b.scale = 2.;
-        let p = Studio::group_pose(a, b, Pose::at([1., 0., 0.]));
-        assert!((Vec3::from_array(p.pos) - Vec3::new(5., 6., 0.)).length() < 0.001);
-    }
-    #[test]
-    fn history_coalesces_one_drag_and_resets_on_area_change() {
-        let mut st = Studio::default();
-        for _ in 0..3 {
-            st.record(
-                vec![Delta {
-                    id: 1,
-                    untracked: false,
-                    before: None,
-                    after: None,
-                }],
-                true,
-            )
-        }
-        assert_eq!(st.undo.len(), 1);
-        st.reset_area("world/1".into());
-        assert!(st.undo.is_empty());
-    }
-}
-
 pub(super) fn line(s: &Selection) -> String {
     Studio::object(s)
         .line(None)
@@ -978,5 +946,37 @@ impl Studio {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn group_rotation_and_scale_preserve_pivot() {
+        let a = Pose::at([0.; 3]);
+        let mut b = Pose::at([5., 4., 0.]);
+        b.rot[2] = std::f32::consts::FRAC_PI_2;
+        b.scale = 2.;
+        let p = Studio::group_pose(a, b, Pose::at([1., 0., 0.]));
+        assert!((Vec3::from_array(p.pos) - Vec3::new(5., 6., 0.)).length() < 0.001);
+    }
+    #[test]
+    fn history_coalesces_one_drag_and_resets_on_area_change() {
+        let mut st = Studio::default();
+        for _ in 0..3 {
+            st.record(
+                vec![Delta {
+                    id: 1,
+                    untracked: false,
+                    before: None,
+                    after: None,
+                }],
+                true,
+            )
+        }
+        assert_eq!(st.undo.len(), 1);
+        st.reset_area("world/1".into());
+        assert!(st.undo.is_empty());
     }
 }
