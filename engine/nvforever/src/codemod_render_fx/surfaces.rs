@@ -1282,6 +1282,7 @@ mod tests {
         statuses: &mut Vec<(String, u64, BindingKind, bool)>,
     ) {
         let world = app.world_mut();
+        #[allow(clippy::type_complexity)]
         let mut sys: SystemState<(
             Commands,
             ResMut<CodemodRenderFxState>,
@@ -1350,6 +1351,7 @@ mod tests {
         statuses: &mut Vec<(String, u64, BindingKind, bool)>,
     ) {
         let world = app.world_mut();
+        #[allow(clippy::type_complexity)]
         let mut sys: SystemState<(
             ResMut<CodemodRenderFxState>,
             Query<()>,
@@ -1401,7 +1403,7 @@ mod tests {
     #[test]
     fn camera_binding_tracks_live_node_handles_stale_ids_and_restores_manual_pose() {
         let (mut app, bridge) = setup_app();
-        let owner = test_owner("b42", 1);
+        let owner = test_owner("dual-scope", 1);
         let cam = spawn_cam(&bridge, &owner, 1);
         app.update();
 
@@ -1424,8 +1426,8 @@ mod tests {
             offset: [1.0, 2.0, 3.0],
             priority: 0,
         };
-        run_cameras(&mut app, &[binding.clone()], &mut statuses);
-        assert_eq!(statuses.last(), Some(&("b42".into(), 1, BindingKind::Camera, true)));
+        run_cameras(&mut app, std::slice::from_ref(&binding), &mut statuses);
+        assert_eq!(statuses.last(), Some(&("dual-scope".into(), 1, BindingKind::Camera, true)));
 
         let cam_entity = app.world().resource::<CodemodRenderFxState>().rtt_cameras
             [&(owner.clone(), cam)]
@@ -1438,7 +1440,7 @@ mod tests {
         run_cameras(&mut app, &[binding], &mut statuses);
         assert_eq!(
             statuses.last(),
-            Some(&("b42".into(), 1, BindingKind::Camera, false))
+            Some(&("dual-scope".into(), 1, BindingKind::Camera, false))
         );
         let restored = app.world().get::<Transform>(cam_entity).unwrap();
         assert_eq!(restored.translation, nvf_play::space::to_bevy([1.0, 2.0, 3.0]));
@@ -1572,7 +1574,7 @@ mod tests {
     #[test]
     fn optic_binds_directly_to_lens_mount_gated_and_falls_back_to_vanilla_if_lost() {
         let (mut app, bridge) = setup_app();
-        let owner = test_owner("b42", 1);
+        let owner = test_owner("dual-scope", 1);
         let cam = spawn_cam(&bridge, &owner, 1);
         app.update();
 
@@ -1601,7 +1603,7 @@ mod tests {
         // mount ready -> suppression remains true for alignment start.
         run_surfaces(
             &mut app,
-            &[binding.clone()],
+            std::slice::from_ref(&binding),
             OpticGate {
                 has_scope: true,
                 is_aiming: false,
@@ -1622,7 +1624,7 @@ mod tests {
         // ADS (has_scope = true, is_aiming = true, visible): disc mounted directly on LensMount!
         run_surfaces(
             &mut app,
-            &[binding.clone()],
+            std::slice::from_ref(&binding),
             OpticGate {
                 has_scope: true,
                 is_aiming: true,
@@ -1677,7 +1679,7 @@ mod tests {
     #[test]
     fn optic_binds_directly_to_scope_lens_mesh_restores_and_yields_to_native_3d() {
         let (mut app, bridge) = setup_app();
-        let owner = test_owner("b42_mesh", 1);
+        let owner = test_owner("dual_scope_mesh", 1);
         let cam = spawn_cam(&bridge, &owner, 1);
         app.update();
 
@@ -1714,7 +1716,7 @@ mod tests {
         // ADS: direct ScopeLens mesh gets first-person RTT NifMaterial + ARMS_LAYER + NotShadowCaster.
         run_surfaces(
             &mut app,
-            &[binding.clone()],
+            std::slice::from_ref(&binding),
             OpticGate {
                 has_scope: true,
                 is_aiming: true,
