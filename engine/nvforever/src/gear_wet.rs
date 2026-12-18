@@ -649,6 +649,7 @@ mod tests {
     struct Visits(usize);
 
     /// Counts the parts [`tag_parts`] looks at this frame (the same filter).
+    #[allow(clippy::type_complexity)]
     fn count_visits(mut visits: ResMut<Visits>, parts: Query<(), (With<GearPart>, With<MeshMaterial3d<NifMaterial>>, Retag)>) {
         visits.0 += parts.iter().count();
     }
