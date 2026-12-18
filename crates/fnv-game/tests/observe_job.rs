@@ -284,3 +284,28 @@ fn a_state_job_sets_the_state_and_reads_it_back() {
     assert_eq!(v("after", "av.@a.Strength"), 9.0);
     assert_eq!(v("after", "disabled.0x00000301"), 1.0);
 }
+
+/// The probe sets of #8796 (MCM inside the pause menu, kNVSE on the player) have not run in
+/// the original yet; until they have, this holds that our own run-time compiler takes
+/// every row, so the first run in either game is not lost to a row that does not compile.
+/// What the rows answer here means nothing (the fixture has no pause menu, MCM or player
+/// record).
+#[test]
+fn the_menu_and_player_probe_sets_compile_row_by_row() {
+    for (name, text) in [
+        ("mcm_menu", include_str!("../../../tools/capture/jip-probes/mcm_menu.steps.json")),
+        ("knvse_player", include_str!("../../../tools/capture/jip-probes/knvse_player.steps.json")),
+    ] {
+        let f = fixture();
+        let mut g = game(&f);
+        let (lines, _) = run_job(text, &mut g, &mut |_, _| {});
+        let results = of_kind(&lines, "result");
+        let steps = serde_json::from_str::<Json>(text).expect("json")["steps"].as_array().expect("steps").len();
+        assert_eq!(results.len(), steps, "{name}: one answer a row");
+        let errors: Vec<String> = results.iter().filter_map(|r| r.get("error").map(|e| format!("{}: {e}", r["label"]))).collect();
+        // The fixture has no FalloutNV.esm, so the player's form is not found: a call on it
+        // answers "called on no reference". Any other error is a row our engine cannot run.
+        let bad: Vec<&String> = errors.iter().filter(|e| !e.contains("called on no reference")).collect();
+        assert!(bad.is_empty(), "{name}: {bad:#?}");
+    }
+}
