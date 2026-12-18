@@ -13,6 +13,7 @@ mod api_v03;
 mod api_v031;
 mod api_v04;
 mod api_v05;
+mod api_v06;
 mod jobs;
 mod payload;
 
@@ -169,6 +170,14 @@ fn is_v031_or_newer() -> bool {
     api_version_tuple() >= (0, 3, 1)
 }
 
+fn is_v05_or_newer() -> bool {
+    api_version_tuple() >= (0, 5, 0)
+}
+
+fn is_v06_or_newer() -> bool {
+    api_version_tuple() >= (0, 6, 0)
+}
+
 fn is_v04_or_newer() -> bool {
     api_version_tuple() >= (0, 4, 0)
 }
@@ -190,9 +199,12 @@ impl ScriptHost {
         if is_v04_or_newer() {
             api_v04::install(&lua).map_err(|e| e.to_string())?;
         }
-        if api_version_tuple() >= (0, 5, 0) {
+        if is_v05_or_newer() {
             api_v05::install(&lua).map_err(|e| e.to_string())?;
             jobs::install(&lua).map_err(|e| e.to_string())?;
+        }
+        if is_v06_or_newer() {
+            api_v06::install(&lua).map_err(|e| e.to_string())?;
         }
         // Freeze standard libraries and installed API tables before compiling/running
         // untrusted mod scripts. Top-level script globals stay writable in the
@@ -273,7 +285,7 @@ impl Guest for GuestHost {
         log_error(with_host(|host| {
             host.callback("on_event", |lua| payload::event(lua, event), |_, _| Ok(()))
         }));
-        if api_version_tuple() >= (0, 5, 0) {
+        if is_v05_or_newer() {
             if let Some(dt) = tick_dt {
                 log_error(with_host(|host| jobs::on_tick(&host.lua, dt)));
             }

@@ -1,7 +1,7 @@
 # Bundled Script Host Notices
 
 NVForever ships one unified `wasm32-wasip2` script-host component serving API versions
-0.1, 0.2, 0.3, 0.3.1, 0.4 and 0.5:
+0.1, 0.2, 0.3, 0.3.1, 0.4, 0.5 and 0.6:
 
 - `luau_host.wasm`: corresponding source: [the Luau Script Host guest](../luau-host/) (`mlua 0.12.3`, `luau0-src 0.24.1+luau748`, `wit-bindgen 0.64.0`)
 
@@ -27,16 +27,11 @@ that must not be conflated:
 The Luau C++ sources were compiled for the target by the target compiler
 and archive commands in the verified build logs, against the SDK sysroot.
 
-The bundled API 0.5 `luau_host.wasm` was built on Linux (`codemod-wasm` CI,
-Ubuntu 24.04.5 LTS, runner image `ubuntu24` `20261129.29.1`) for
-`wasm32-wasip2` with Rust 1.100.1 (`20ddd0171`) and WASI SDK 34.0 (`wasi-libc`
-`2e6fb9d8ee0c`, LLVM/Clang `23.1.0-wasi-sdk` `895aa2c896ad`) from the unchanged
-locked dependency graph (`--locked`, `incremental=0`, remapped repository
-`/nvf-src` and registry `/cargo-registry`), from `codemod-wasm` CI run
-<https://github.com/LootJunkieAzza/NVForever/actions/runs/50392280048>
-(artifact `codemod-wasm-proposed-baseline`). It contains 2,897,535 bytes
-(SHA-256
-`f8836e8df11955774e1de14f9f5826698c74fe236a4092bd9b7a5ca19a94ed06`).
+The bundled API 0.6 `luau_host.wasm` was built on Windows for `wasm32-wasip2`
+with Rust 1.100.1 and WASI SDK 34.0 using the locked release build and
+remapped source paths described in the guest README. It contains
+2,909,183 bytes (SHA-256
+`2d69373fcfa7f25c662fc0ce69abee809af9ada39ec5105cbdf9fa83109c16dd`).
 
 The prior API 0.4 `luau_host.wasm` (synced in commit `9fa5f24230d`) was
 built on Linux (`codemod-wasm` CI, Ubuntu 24.04) for `wasm32-wasip2` with
