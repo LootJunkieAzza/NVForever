@@ -1,4 +1,4 @@
-# B42 dual-render 3D scopes (API 0.5)
+# Dual-render 3D scopes (API 0.5)
 
 This standalone Luau code mod targets NVForever Code Mods `0.5` (`api = "0.5"`).
 It uses `scene` to inspect the live first-person weapon model and bind an RTT
@@ -11,7 +11,7 @@ systems do not try to own the glass.
 
 Copy the `dual-render-scope` folder into the NVForever home under `codemods/`
 (or install under `examples/codemods/dual-render-scope` in developer mode),
-choose **F8 → Refresh code mods**, and enable **B42 Dual-Render 3D Scopes** in
+choose **F8 → Refresh code mods**, and enable **Dual-Render 3D Scopes** in
 **Settings → Code Mods**. Run `python make_audio.py` first if `assets/*.wav`
 have not been generated yet.
 

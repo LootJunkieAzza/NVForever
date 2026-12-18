@@ -1,5 +1,5 @@
 id = "dual-render-scope"
-name = "B42 Dual-Render 3D Scopes"
+name = "Dual-Render 3D Scopes"
 version = "0.5.0"
 api = "0.5"
 runtime = "luau"
