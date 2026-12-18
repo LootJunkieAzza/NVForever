@@ -1005,12 +1005,13 @@ pub struct CodemodPhase4cBridgePlugin;
 
 impl Plugin for CodemodPhase4cBridgePlugin {
     fn build(&self, app: &mut App) {
-        // [design] Dispatch after the frame's other mod events and before
-        // the final script side effects, including exit and control changes.
-        app.add_systems(Update, drain_phase4c_bridge_events
-            .in_set(crate::PlaySet::Scripts)
-            .after(crate::ScriptStep::CodeModPhase4b)
-            .before(crate::ScriptStep::After));
+        app.add_systems(
+            Update,
+            drain_phase4c_bridge_events
+                .in_set(crate::PlaySet::Scripts)
+                .after(crate::ScriptStep::CodeModPhase4b)
+                .before(crate::ScriptStep::After),
+        );
     }
 }
 
