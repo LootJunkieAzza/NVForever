@@ -1262,7 +1262,8 @@ Drawn without the performance overlay (--benchmark-overlay off).
         );
 
         // Each of these keeps a build apart from official results.
-        let modified: [(&str, fn(&mut BuildInfo)); 5] = [
+        type Change = fn(&mut BuildInfo);
+        let modified: [(&str, Change); 5] = [
             ("local", |b| {
                 b.provenance = "local build".into();
                 b.official = false;
