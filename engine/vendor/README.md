@@ -116,6 +116,12 @@ The crate ships no licence files of its own; its `Cargo.toml` names Apache-2.0/M
 bundled `SDL_GameControllerDB` keeps its LICENSE. `Cargo.lock` and `Cargo.toml.orig` from
 the archive are left out.
 
+The upstream examples (`examples/`) are left out too, with their `[[example]]` entries and
+the dev-dependencies only they use (eframe, egui_plot, env_logger and the like): cargo
+refuses to test a crate outside the workspace that has dev-dependencies, and CI runs this
+crate's unit tests with `cargo test --release --locked -p gilrs --lib` in `engine/`
+(#8773). When the crate is upgraded, drop them again.
+
 Source: crates.io `gilrs` 0.11.2, archive SHA-256
 `902fb00d3f6398e635be22e5c837b303c501835cca7ac11a47bba138f7aafdd8`.
 
