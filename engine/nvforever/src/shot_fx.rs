@@ -757,7 +757,22 @@ fn casings(
     }
 }
 
-/// Impact effects: the IPCT's model where a shot landed, for the IPCT's duration.
+/// The share of its particle births a shot's impact on soil keeps at the ground's dust factor
+/// `dust` (crate::dust_wet, 0..1): the factor itself above [`WET_IMPACT_KEEP`], never under
+/// it, so a hit on wet soil still shows (mud thrown rather than a dust cloud) [design: an
+/// NVForever adaptation of weather phase 4 package 13; the shot's feedback stays readable].
+pub const WET_IMPACT_KEEP: f32 = 0.3;
+
+pub fn wet_impact_share(dust: f32) -> f32 {
+    let d = if dust.is_finite() { dust.clamp(0.0, 1.0) } else { 1.0 };
+    WET_IMPACT_KEEP + (1.0 - WET_IMPACT_KEEP) * d
+}
+
+/// Impact effects: the IPCT's model where a shot landed, for the IPCT's duration. A shot's
+/// impact on soil the rain's cover grid knows (not on an actor, not an explosion's or a blow's)
+/// gives fewer of its own particles on wet ground ([`wet_impact_share`] of the ground's
+/// `crate::dust_wet` factor there: one query a hit, Advanced weather only; the model's own
+/// shapes and its add-on nodes are as before).
 fn impacts(
     mut commands: Commands,
     mut landed: MessageReader<ImpactFx>,
@@ -765,6 +780,7 @@ fn impacts(
     mut models: ModelCtx,
     mut fx: ResMut<ShotFx>,
     root: Query<Entity, With<WorldRoot>>,
+    wet: crate::dust_wet::DustWet,
 ) {
     let (Some(sfx), Ok(world_root)) = (sfx, root.single()) else {
         landed.clear();
@@ -791,7 +807,18 @@ fn impacts(
         let place = Transform { translation: Vec3::from_array(hit.point), rotation: Quat::from_rotation_arc(Vec3::Z, along), scale: Vec3::ONE };
         let (holder, _) = spawn_effect(&mut commands, &mut fx, world_root, &pm, place, model, false);
         // Its own particle systems, if any (the debris of an explosion's dirt impact).
-        commands.entity(holder).insert((Flash { left: i.effect_duration }, crate::particles::ModelEmitter::new(fnv_actor::resolve::mesh_path(model))));
+        let mut emitter = crate::particles::ModelEmitter::new(fnv_actor::resolve::mesh_path(model));
+        // A shot's dust on wet soil (crate::dust_wet): by the surface hit, never by a name.
+        if hit.shot.is_some() && hit.actor.is_none() {
+            let dust = wet.soil_factor(Vec3::from_array(hit.point));
+            if dust < 1.0 {
+                emitter.dust = wet_impact_share(dust);
+                if crate::dust_wet::logging() {
+                    info!("dust wet: impact at ({:.0}, {:.0}, {:.0}) on wet soil: dust {dust:.2}, births x{:.2}", hit.point[0], hit.point[1], hit.point[2], emitter.dust);
+                }
+            }
+        }
+        commands.entity(holder).insert((Flash { left: i.effect_duration }, emitter));
         fx.impacts += 1;
     }
 }
@@ -982,6 +1009,25 @@ mod temp_particle_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shot's impact on soil keeps all its births on dry ground, fewer as it wets, never fewer
+    /// than the floor; a factor not finite leaves it as it was.
+    #[test]
+    fn an_impact_on_wet_soil_keeps_its_share_of_the_births() {
+        assert!((wet_impact_share(1.0) - 1.0).abs() < 1e-6);
+        assert!((wet_impact_share(0.0) - WET_IMPACT_KEEP).abs() < 1e-6);
+        assert!((wet_impact_share(0.5) - (WET_IMPACT_KEEP + 0.5 * (1.0 - WET_IMPACT_KEEP))).abs() < 1e-6);
+        let mut last = wet_impact_share(0.0);
+        for k in 1..=100 {
+            let s = wet_impact_share(k as f32 / 100.0);
+            assert!(s >= last && (WET_IMPACT_KEEP..=1.0 + 1e-6).contains(&s));
+            last = s;
+        }
+        assert!((wet_impact_share(f32::NAN) - 1.0).abs() < 1e-6);
+        assert_eq!(wet_impact_share(-2.0), WET_IMPACT_KEEP);
+        // What the emitter then does with it: crate::particles::dust_rate.
+        assert!((crate::particles::dust_rate(100.0, wet_impact_share(0.0)) - 100.0 * WET_IMPACT_KEEP).abs() < 1e-4);
+    }
 
     #[test]
     fn a_muzzle_flash_light_comes_up_and_goes_down_without_a_jump() {

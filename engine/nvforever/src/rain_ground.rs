@@ -52,6 +52,16 @@
 //!   bits each). No readback, no compute pass.
 //! - **On the CPU**: [`RainGround::wetness_at`] gives what an upward face at a place holds, as the
 //!   shader does without its spots.
+//! - **Footsteps** ([`RainGround::disturb`], puddle_step.rs): a foot in a puddle pushes some of a
+//!   cell's standing water aside for a moment. The cell keeps a dip, the share of its water hidden
+//!   from the texel. A step takes [`DIP_STEP`] of the headroom left under [`DIP_MOST`] times its
+//!   strength, so the water shown never falls below 1 − [`DIP_MOST`] of what the cell holds,
+//!   however many steps land. The dip then decays exactly as e^(−t/[`DIP_SECS`]) on the wet clock.
+//!   The cell's own film and water are never changed by it: walking cannot dry a puddle, and the
+//!   recovery is exact at any frame rate. Up to [`DIPPED_MOST`] dipped cells have their texels
+//!   written again every step, so the recovery shows smoothly rather than once a sweep. A reset or
+//!   a cell given up forgets its dip [design: an NVForever adaptation; the puddle's water stays a
+//!   mask (Weick and Zhou, slide 57 / guide section 23), no water is simulated or conserved].
 //!
 //! Chosen over a compute pass [design]: the rain field and the exposure are CPU answers already
 //! (a GPU pass would need the cover grid's texture and the rain field again), the map is small,
@@ -116,6 +126,17 @@ pub const LEAST_A_FRAME: usize = 32;
 pub const ALL_AT_ONCE_SECS: f32 = 1.0;
 /// The rain field's share is read on this many places along each side of the map.
 const SHARE_SIDE: usize = 5;
+/// A footstep's disturbance (module notes, "Footsteps"): the most of a cell's standing water it
+/// hides, the share of the headroom left one full-strength step takes, the seconds it recovers in
+/// (to 1/e) [design: a foot's push shows and is gone in about a second, never a dry hole].
+pub const DIP_MOST: f32 = 0.25;
+pub const DIP_STEP: f32 = 0.5;
+pub const DIP_SECS: f32 = 1.2;
+/// A dip below this is forgotten (well under one 8-bit step of the water).
+const DIP_GONE: f32 = 1.0 / 1024.0;
+/// At most this many dipped cells are written again every step [design: a few seconds of
+/// running].
+pub const DIPPED_MOST: usize = 16;
 
 /// One cell's state.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -127,6 +148,18 @@ struct Cell {
     since: f64,
     /// How far its shelter is known: 1 the cover grid knows its top, 0 not.
     confidence: f32,
+    /// A footstep's dip at `dip_at` (the wet clock): the share of its water hidden then.
+    dip: f32,
+    dip_at: f64,
+}
+
+/// A cell's dip at the wet clock `clock`: exact decay from its last stamp.
+fn dip_now(c: &Cell, clock: f64) -> f32 {
+    if c.dip <= 0.0 {
+        return 0.0;
+    }
+    let t = (clock - c.dip_at).max(0.0);
+    (f64::from(c.dip) * (-t / f64::from(DIP_SECS)).exp()) as f32
 }
 
 /// What a cell's place says this frame ([`RainGround::step`]'s probe).
@@ -158,6 +191,9 @@ pub struct RainGround {
     /// texel changes, so [`Self::holds`] and [`Self::shows`] never walk the map.
     holding: usize,
     showing: usize,
+    /// The slots of cells a footstep dipped, oldest first, at most [`DIPPED_MOST`]: written again
+    /// every step until their dip is gone.
+    dipped: Vec<usize>,
 }
 
 impl Default for RainGround {
@@ -173,6 +209,7 @@ impl Default for RainGround {
             generation: 0,
             holding: 0,
             showing: 0,
+            dipped: Vec::with_capacity(DIPPED_MOST),
         }
     }
 }
@@ -195,7 +232,6 @@ fn cell_of(x: f32, z: f32) -> Option<(i32, i32)> {
     (range.contains(&a) && range.contains(&b)).then_some((a as i32, b as i32))
 }
 
-#[cfg(test)]
 fn slot(at: (i32, i32)) -> usize {
     (at.1.rem_euclid(SIDE) * SIDE + at.0.rem_euclid(SIDE)) as usize
 }
@@ -246,8 +282,8 @@ pub fn yielded(share: f32, dy: f32, own: f32) -> f32 {
     }
 }
 
-/// A cell as the texture holds it.
-fn texel(cell: Option<&Cell>) -> [u8; 4] {
+/// A cell as the texture holds it at the wet clock `clock`: its water less a footstep's dip.
+fn texel(cell: Option<&Cell>, clock: f64) -> [u8; 4] {
     let q = |v: f32| {
         let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
         (v * 255.0).round() as u8
@@ -256,7 +292,8 @@ fn texel(cell: Option<&Cell>) -> [u8; 4] {
         None => [0; 4],
         Some(c) => {
             let k = c.confidence.clamp(0.0, 1.0);
-            [q(c.wet.film * k), q(c.wet.water * k), q(k), 255]
+            let shown = 1.0 - dip_now(c, clock).clamp(0.0, DIP_MOST);
+            [q(c.wet.film * k), q(c.wet.water * shown * k), q(k), 255]
         }
     }
 }
@@ -302,6 +339,7 @@ impl RainGround {
             self.holding = 0;
             self.showing = 0;
         }
+        self.dipped.clear();
         self.cursor = 0;
     }
 
@@ -335,7 +373,7 @@ impl RainGround {
     }
 
     fn put_texel(&mut self, i: usize) {
-        let t = texel(self.cells[i].as_ref());
+        let t = texel(self.cells[i].as_ref(), self.clock);
         let old = self.texels[i];
         if old != t {
             let ((held, shown), (holds, shows)) = (tally(old), tally(t));
@@ -369,15 +407,79 @@ impl RainGround {
             let share = if p.share.is_finite() { p.share.max(0.0) } else { 1.0 };
             let here = (rain * share).min(1.0) * open;
             let confidence = if p.exposure.confidence.is_finite() { p.exposure.confidence.clamp(0.0, 1.0) } else { 0.0 };
-            let wet = match self.cells[i] {
-                Some(cell) if cell.at == at => cell.wet.step(here, storm, (self.clock - cell.since).max(0.0) as f32),
+            let old = self.cells[i].filter(|cell| cell.at == at);
+            let wet = match old {
+                Some(cell) => cell.wet.step(here, storm, (self.clock - cell.since).max(0.0) as f32),
                 // New: the weather-wide stores where the rain reaches it.
-                _ => RainWetness { film: global.film * open, water: global.water * open },
+                None => RainWetness { film: global.film * open, water: global.water * open },
             };
-            self.cells[i] = Some(Cell { at, wet, since: self.clock, confidence });
+            // A footstep's dip goes on decaying from its own stamp; a new cell has none.
+            let (dip, dip_at) = old.map_or((0.0, self.clock), |cell| (cell.dip, cell.dip_at));
+            self.cells[i] = Some(Cell { at, wet, since: self.clock, confidence, dip, dip_at });
             self.put_texel(i);
         }
         self.cursor = (self.cursor + n) % CELLS;
+        self.refresh_dips();
+    }
+
+    /// The dipped cells' texels written again at this clock; a dip gone (or its cell given up)
+    /// leaves the list.
+    fn refresh_dips(&mut self) {
+        let clock = self.clock;
+        let mut k = 0;
+        while k < self.dipped.len() {
+            let i = self.dipped[k];
+            let gone = match self.cells[i].as_mut() {
+                Some(c) => {
+                    let done = dip_now(c, clock) < DIP_GONE;
+                    if done {
+                        c.dip = 0.0;
+                    }
+                    done
+                }
+                None => true,
+            };
+            self.put_texel(i);
+            if gone {
+                self.dipped.remove(k);
+            } else {
+                k += 1;
+            }
+        }
+    }
+
+    /// A footstep of `strength` 0..1 at `xz` (Bevy x, z) disturbs the standing water of the cell
+    /// under it (module notes, "Footsteps"): its dip now, plus [`DIP_STEP`] of the headroom left
+    /// under [`DIP_MOST`] times the strength, from this clock. The cell's texel is written at once.
+    /// Returns the dip after it; `None` where the ring holds no cell there (off the map, not yet
+    /// visited, nothing known).
+    pub fn disturb(&mut self, xz: Vec2, strength: f32) -> Option<f32> {
+        let centre = self.centre?;
+        let at = cell_of(xz.x, xz.y).filter(|at| in_ring(centre, *at))?;
+        let i = slot(at);
+        let clock = self.clock;
+        let s = if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 0.0 };
+        let cell = self.cells[i].as_mut().filter(|c| c.at == at)?;
+        let now = dip_now(cell, clock).clamp(0.0, DIP_MOST);
+        let next = now + (DIP_MOST - now) * DIP_STEP * s;
+        cell.dip = next;
+        cell.dip_at = clock;
+        if !self.dipped.contains(&i) {
+            if self.dipped.len() >= DIPPED_MOST {
+                // The oldest goes on recovering by the sweep's visits.
+                self.dipped.remove(0);
+            }
+            self.dipped.push(i);
+        }
+        self.put_texel(i);
+        Some(next)
+    }
+
+    /// The dip of the cell at `xz` (Bevy x, z) at the wet clock now, 0 where none.
+    #[cfg(test)]
+    fn dip_at(&self, xz: Vec2) -> f32 {
+        let Some(at) = cell_of(xz.x, xz.y) else { return 0.0 };
+        self.cells[slot(at)].filter(|c| c.at == at).map_or(0.0, |c| dip_now(&c, self.clock))
     }
 
     /// rain_wet.rs `RainWet::ground`: the ring's middle (Bevy x, z) and 1, or 0 while it holds
@@ -996,6 +1098,121 @@ mod tests {
         assert_eq!(g.wetness_at(Vec3::new(530.0, 1.0, -20.0), &cover).film, 1.0);
         g.slant = Vec2::ZERO;
         assert_eq!(g.wetness_at(Vec3::new(530.0, 1.0, -20.0), &cover).film, 0.0, "straight down: the deck shelters all of it");
+    }
+
+    /// A soaked map about the origin (the water at its goal under steady rain).
+    fn soaked() -> RainGround {
+        let mut g = RainGround::default();
+        let wet = RainWetness { film: 1.0, water: 0.8 };
+        g.step(Vec2::ZERO, (0.0, 0.0, 0.0), (wet, Vec2::ZERO), CELLS, |_| OPEN);
+        g
+    }
+
+    /// A footstep dips the cell's water shown at once, bounded by `DIP_MOST` and by the headroom
+    /// rule; the cell's own water is untouched; off the ring, or before the ring exists, nothing.
+    #[test]
+    fn a_footstep_dips_the_water_shown_within_its_bound() {
+        let mut g = soaked();
+        let foot = Vec2::new(100.0, -60.0);
+        let before = g.held_at(Vec3::new(middle((2, -2)).x, 0.0, middle((2, -2)).y), Some(0.0)).0.water;
+        assert!((before - 0.8).abs() < 0.01, "{before}");
+        let d = g.disturb(foot, 1.0).expect("a cell there");
+        assert!((d - DIP_MOST * DIP_STEP).abs() < 1e-6, "{d}");
+        // The texel at the cell's middle shows the dip; its own store is as it was.
+        let at = cell_of(foot.x, foot.y).unwrap();
+        let mid = middle(at);
+        let shown = g.held_at(Vec3::new(mid.x, 0.0, mid.y), Some(0.0)).0.water;
+        assert!((shown - 0.8 * (1.0 - d)).abs() < 0.01, "{shown}");
+        assert!((g.cells[slot(at)].unwrap().wet.water - 0.8).abs() < 1e-6, "the store untouched");
+        // A weak step dips less; a step of no strength, none more.
+        let mut h = soaked();
+        assert!(h.disturb(foot, 0.3).unwrap() < d);
+        let mut z = soaked();
+        assert_eq!(z.disturb(foot, 0.0), Some(0.0));
+        assert_eq!(z.disturb(foot, f32::NAN), Some(0.0));
+        // Off the ring, and an unmoored map: none.
+        assert_eq!(g.disturb(Vec2::new(SIDE as f32 * CELL * 3.0, 0.0), 1.0), None);
+        assert_eq!(RainGround::default().disturb(foot, 1.0), None);
+    }
+
+    /// However many steps land at once, the dip stays under `DIP_MOST`: the water shown never
+    /// falls below 1 − `DIP_MOST` of the cell's (an 8-bit step aside).
+    #[test]
+    fn many_steps_cannot_empty_a_puddle() {
+        let mut g = soaked();
+        let foot = Vec2::new(10.0, 10.0);
+        for _ in 0..10_000 {
+            let d = g.disturb(foot, 1.0).unwrap();
+            assert!(d <= DIP_MOST, "{d}");
+        }
+        let mid = middle(cell_of(foot.x, foot.y).unwrap());
+        let shown = g.held_at(Vec3::new(mid.x, 0.0, mid.y), Some(0.0)).0.water;
+        assert!(shown >= 0.8 * (1.0 - DIP_MOST) - 1.0 / 255.0, "{shown}");
+        // Steps every frame while frames pass: still bounded.
+        for _ in 0..600 {
+            g.step(Vec2::ZERO, (1.0, 0.0, 1.0 / 60.0), (RainWetness { film: 1.0, water: 0.8 }, Vec2::ZERO), budget(1.0 / 60.0), |_| OPEN);
+            assert!(g.disturb(foot, 1.0).unwrap() <= DIP_MOST);
+        }
+        const { assert!(DIP_MOST > 0.0 && DIP_MOST <= 0.3 && DIP_STEP > 0.0 && DIP_STEP <= 1.0, "a dip, never a dry hole") };
+    }
+
+    /// The dip recovers as d e^(−t/DIP_SECS) on the wet clock, the same at 30, 60 and 144 frames
+    /// and in one long step; the texel follows every step (a dipped cell is written again), and a
+    /// recovered dip leaves the list.
+    #[test]
+    fn a_dip_recovers_exactly_at_any_frame_rate() {
+        let foot = Vec2::new(-30.0, 75.0);
+        let wet = RainWetness { film: 1.0, water: 0.8 };
+        let mut seen = Vec::new();
+        for fps in [30.0_f32, 60.0, 144.0] {
+            let mut g = soaked();
+            let d0 = g.disturb(foot, 1.0).unwrap();
+            let dt = 1.0 / fps;
+            for _ in 0..fps.round() as usize {
+                g.step(Vec2::ZERO, (0.0, 0.0, dt), (wet, Vec2::ZERO), budget(dt), |_| OPEN);
+            }
+            let want = d0 * (-1.0 / DIP_SECS).exp();
+            let d = g.dip_at(foot);
+            assert!((d - want).abs() < 1e-4, "{fps}: {d} {want}");
+            // The texel shows the recovered dip (within 8 bits), not the stamp's.
+            let mid = middle(cell_of(foot.x, foot.y).unwrap());
+            let cell_water = g.cells[slot(cell_of(foot.x, foot.y).unwrap())].unwrap().wet.water;
+            let shown = g.held_at(Vec3::new(mid.x, 0.0, mid.y), Some(0.0)).0.water;
+            assert!((shown - cell_water * (1.0 - d)).abs() < 1.5 / 255.0, "{fps}: {shown}");
+            seen.push(d);
+        }
+        assert!((seen[0] - seen[2]).abs() < 1e-4);
+        // One long step lands where the frames do; after long enough the dip is gone and listed
+        // no more.
+        let mut g = soaked();
+        let d0 = g.disturb(foot, 1.0).unwrap();
+        g.step(Vec2::ZERO, (0.0, 0.0, 0.5), (wet, Vec2::ZERO), budget(0.5), |_| OPEN);
+        assert!((g.dip_at(foot) - d0 * (-0.5 / DIP_SECS).exp()).abs() < 1e-5);
+        g.step(Vec2::ZERO, (0.0, 0.0, 30.0), (wet, Vec2::ZERO), budget(30.0), |_| OPEN);
+        assert!(g.dipped.is_empty() && g.dip_at(foot) == 0.0);
+    }
+
+    /// The dipped list is capped; a reset, a clear or a cell given up forgets every dip.
+    #[test]
+    fn dips_are_capped_and_forgotten_on_a_reset() {
+        let mut g = soaked();
+        for k in 0..(DIPPED_MOST + 5) {
+            g.disturb(Vec2::new(k as f32 * CELL - 400.0, 20.0), 1.0).unwrap();
+        }
+        assert_eq!(g.dipped.len(), DIPPED_MOST);
+        g.reset();
+        assert!(g.dipped.is_empty() && g.dip_at(Vec2::new(-400.0, 20.0)) == 0.0);
+        let mut h = soaked();
+        let foot = Vec2::new(10.0, 10.0);
+        h.disturb(foot, 1.0).unwrap();
+        // The ring moved a whole ring away: the cell is given up, its dip with it.
+        h.follow(Vec2::new(SIDE as f32 * CELL * 2.0, 0.0));
+        h.step(Vec2::new(SIDE as f32 * CELL * 2.0, 0.0), (0.0, 0.0, 0.016), (RainWetness::FULL, Vec2::ZERO), 1, |_| OPEN);
+        assert!(h.dipped.is_empty());
+        let mut c = soaked();
+        c.disturb(foot, 1.0).unwrap();
+        c.clear();
+        assert!(c.dipped.is_empty());
     }
 
     /// The constants rain_wet.wesl shares with this file are checked there

@@ -1,6 +1,7 @@
 // Where puddles stand (rain_wet.rs; imported as `nvforever::rain_puddle`): world-anchored
 // low-frequency noise filled from its peaks outward as standing water builds up. No bindings, so
 // any rain shader can ask (the wet ground draws them, the impacts may ask where they land). Also
+// a footstep's rings on them (`wet_step_rings`, puddle_step.rs),
 // the small hash and value noise the wet ground shares, and the ground map's lookup
 // (`wet_ground_map`: the caller passes the map, its sampler and its uniform). An engineering choice of NVForever's own
 // [design; the concept of puddle masks filled from their middle: Weick and Zhou, Far Cry 6, slide
@@ -101,6 +102,45 @@ fn wet_ground_map(map: texture_2d<f32>, map_sampler: sampler, centre: vec4<f32>,
     let held = clamp(s.rg / known, vec2<f32>(0.0), vec2<f32>(1.0));
     let whole = abs(world.y - top) <= GROUND_MAP_LAYER_NEAR;
     return vec3<f32>(held, up * rim * layer * known * select(clamp(own, 0.0, 1.0), 1.0, whole));
+}
+
+// A footstep's rings on a puddle (puddle_step.rs, its CPU twin `ring_slope`): the first ring's
+// radius starts at STEP_RING_START (about the foot) and grows at STEP_RING_SPEED units a second;
+// a second follows STEP_RING_GAP seconds behind at STEP_RING_SECOND of its height; each is a crest
+// exp(-x^2) STEP_RING_WIDTH wide; both fade as (1 - age / STEP_RING_LIFE)^2; the slope at full
+// strength reaches about STEP_RING_HEIGHT * 0.86 / STEP_RING_WIDTH [design: an NVForever
+// adaptation, the rain rings' closed form (rain_optics.wesl) for one foot; wider and slower than a
+// drop's, larger than real so they read at a standing player's distance].
+const STEP_RING_START: f32 = 5.0;
+const STEP_RING_SPEED: f32 = 30.0;
+const STEP_RING_WIDTH: f32 = 2.5;
+const STEP_RING_LIFE: f32 = 1.6;
+const STEP_RING_GAP: f32 = 0.22;
+const STEP_RING_SECOND: f32 = 0.55;
+const STEP_RING_HEIGHT: f32 = 1.0;
+
+// The slope (d height / d x, d height / d z) of one footstep's rings at offset `d` from the foot
+// (world x, z units), `age` seconds after it landed, `strength` 0..1. 0 before it, after
+// STEP_RING_LIFE, beyond the outer ring's reach and at the foot itself.
+fn wet_step_rings(d: vec2<f32>, age: f32, strength: f32) -> vec2<f32> {
+    if !(age >= 0.0 && age < STEP_RING_LIFE && strength > 0.0) {
+        return vec2<f32>(0.0);
+    }
+    let r = length(d);
+    if r < 1.0e-3 || r > STEP_RING_START + STEP_RING_LIFE * STEP_RING_SPEED + 3.0 * STEP_RING_WIDTH {
+        return vec2<f32>(0.0);
+    }
+    let life = 1.0 - age / STEP_RING_LIFE;
+    var slope = 0.0;
+    for (var k = 0u; k < 2u; k++) {
+        let a = age - f32(k) * STEP_RING_GAP;
+        if a < 0.0 {
+            continue;
+        }
+        let x = (r - (STEP_RING_START + a * STEP_RING_SPEED)) / STEP_RING_WIDTH;
+        slope += -2.0 * x * exp(-x * x) / STEP_RING_WIDTH * select(1.0, STEP_RING_SECOND, k == 1u);
+    }
+    return d / r * (slope * life * life * min(strength, 1.0) * STEP_RING_HEIGHT);
 }
 
 // At world (x, z) `xz` with standing water `w` 0..1: x, how much of the ground is under a puddle

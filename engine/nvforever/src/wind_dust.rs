@@ -324,6 +324,19 @@ pub struct DustFrame {
     pub indoors: bool,
 }
 
+impl DustFrame {
+    /// The frame on ground whose dust factor is `dust` (crate::dust_wet `DustWet::air_factor`,
+    /// 0..1; 1 with Advanced weather off): the amount scaled by it, so after rain the dust stays
+    /// laid until the ground has dried, however soon the weather's own rule ([`Follow`]) lets it
+    /// back; and it fades out as the ground wets under a rain the weather does not flag. A factor
+    /// not finite leaves the frame as it is. `wet` stays the weather's own [design: weather
+    /// phase 4, package 13].
+    pub fn on_ground(self, dust: f32) -> DustFrame {
+        let k = if dust.is_finite() { dust.clamp(0.0, 1.0) } else { 1.0 };
+        DustFrame { amount: self.amount * k, ..self }
+    }
+}
+
 /// The rules' state between frames.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WindDust {
@@ -825,6 +838,31 @@ mod tests {
         inside.interior = Some(fnv_world::lighting::CellLighting::default());
         let f = w.advance(&inside, false, DRY, DT);
         assert!(f.amount == 0.0 && f.indoors);
+    }
+
+    #[test]
+    fn wet_ground_keeps_the_dust_laid_after_the_weather_lets_it_back() {
+        let s = sky(weather(127));
+        let mut w = WindDust::default();
+        let full = w.advance(&s, false, DRY, DT);
+        assert_eq!(full.on_ground(1.0), full, "dry ground, or Advanced weather off: as it was");
+        assert_eq!(full.on_ground(f32::NAN), full);
+        assert_eq!(full.on_ground(0.0).amount, 0.0);
+        assert!((full.on_ground(0.5).amount - full.amount * 0.5).abs() < 1e-6);
+        assert_eq!(full.on_ground(0.5).colour, full.colour);
+        // Through a dry spell after rain: the weather's rule is back to full in thirty seconds,
+        // the ground's factor (rising as it dries) holds it down until then and after.
+        let mut w = WindDust::default();
+        w.advance(&sky(wet((0, 255))), false, DRY, DT);
+        let mut last = 0.0;
+        for frame in 0..(60 * 60) {
+            let ground = (frame as f32 / (60.0 * 60.0)).min(1.0);
+            let a = w.advance(&s, false, DRY, DT).on_ground(ground).amount;
+            assert!(a <= MOST * ground + 1e-6 && a >= last - 1e-6, "frame {frame}: {last} -> {a}");
+            last = a;
+        }
+        let dust = crate::dust_wet::air_factor_of(true, crate::rain_wet::RainWetness::FULL);
+        assert!(w.advance(&s, false, DRY, DT).on_ground(dust).amount < 1e-5, "soaked ground: none");
     }
 
     #[test]

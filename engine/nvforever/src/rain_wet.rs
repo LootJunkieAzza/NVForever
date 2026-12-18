@@ -60,7 +60,9 @@
 //!   under a roof) and the wind's ripples; what it reflects from a short trace of the picture
 //!   where the puddle's weight times its Fresnel share is worth it, else the view's reflection
 //!   cube ([`WetCube`], trusted again only after a cut settles, `CubeGuard`), else the sky's
-//!   colour, by their confidence. The lightning flash is in the sky's colour only.
+//!   colour, by their confidence. The lightning flash is in the sky's colour only. The player's
+//!   footsteps in puddles add their own rings (puddle_step.rs: a few recent steps in the uniform,
+//!   their rings in closed form, `nvforever::rain_puddle` `wet_step_rings`), on puddle pixels only.
 //! - **Materials** [design]: a full-screen pass at this point of the frame can read the depth
 //!   prepass, the picture's copy and, only where the Screen-space reflections row (or its
 //!   developer aid) has put it on, the thin surface buffer (surface_buffer.rs: the perceptual
@@ -426,7 +428,7 @@ pub struct RainWet {
     /// z), z 1 when it holds anything.
     pub ground: Vec4,
     /// x: the test view ([`View::code`], 0 none); y: 1 when the thin surface buffer is bound
-    /// (render world, [`fit_view`]).
+    /// (render world, [`fit_view`]); z: how many of [`Self::steps`] are live.
     pub look: Vec4,
     /// The wind for the water's ripples (rain_optics.rs `puddle_wind`).
     pub wind: Vec4,
@@ -435,6 +437,9 @@ pub struct RainWet {
     pub env: Vec4,
     /// The cube's rotation as the forward shading takes it (render world, [`fit_view`]).
     pub env_rotation: Vec4,
+    /// The player's recent footsteps in puddles (puddle_step.rs `PuddleSteps::uniform`): xy the
+    /// foot (world x, z), z seconds since it landed, w its strength; the live ones first.
+    pub steps: [Vec4; crate::puddle_step::SLOTS],
 }
 
 /// The world camera's reflection cube (its `EnvironmentMapLight`) on its render-world view, as
@@ -620,6 +625,7 @@ pub(crate) fn follow_camera(
         Option<Res<crate::rain_ground::RainGround>>,
     ),
     (time, real): (Res<Time<Virtual>>, Res<Time<Real>>),
+    steps: Option<Res<crate::puddle_step::PuddleSteps>>,
     mut guard: Local<CubeGuard>,
     mut cams: Query<(Entity, &GlobalTransform, &Projection, Option<&DistanceFog>, Option<&mut RainWet>), With<FlyCam>>,
 ) {
@@ -664,6 +670,8 @@ pub(crate) fn follow_camera(
     let (air_fog, colour, display) = crate::medium_air_grid::camera_air_fog(fog);
     let clock = time.elapsed_secs_f64().rem_euclid(CLOCK_WRAP) as f32;
     let trust = guard.step(cam, real.delta_secs());
+    // The footsteps' ages on the same virtual clock they were stamped by (a pause holds them).
+    let (step_slots, live) = steps.as_deref().map_or(([Vec4::ZERO; crate::puddle_step::SLOTS], 0), |s| s.uniform(time.elapsed_secs_f64()));
     *wet = RainWet {
         view_x: (rotation * Vec3::X).extend(px),
         view_y: (rotation * Vec3::Y).extend(py),
@@ -679,11 +687,12 @@ pub(crate) fn follow_camera(
         shift: Vec4::ZERO,
         ground: ground.as_deref().map_or(Vec4::ZERO, crate::rain_ground::RainGround::uniform),
         // y: the render world's ([`fit_view`]).
-        look: Vec4::new(VIEW.map_or(0.0, View::code), 0.0, 0.0, 0.0),
+        look: Vec4::new(VIEW.map_or(0.0, View::code), 0.0, live as f32, 0.0),
         wind: crate::rain_optics::puddle_wind(wind.as_deref()),
         // xy and the rotation: the render world's ([`fit_view`]).
         env: Vec4::new(0.0, 0.0, trust, 0.0),
         env_rotation: Vec4::W,
+        steps: step_slots,
     };
 }
 
@@ -1366,9 +1375,32 @@ mod tests {
         let end = start + source[start..].find("\n}").expect("the struct's end");
         let fields: Vec<&str> = source[start..end].lines().skip(1).map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
         let names = ["view_x", "view_y", "view_z", "origin", "viewport", "wet", "air", "fog", "fog_colour", "flash", "shift", "ground", "look", "wind", "env", "env_rotation"];
-        let expected: Vec<String> = names.iter().map(|n| format!("{n}: vec4<f32>,")).collect();
+        let mut expected: Vec<String> = names.iter().map(|n| format!("{n}: vec4<f32>,")).collect();
+        // The footsteps' slots last (puddle_step.rs), an array of vec4 (stride 16).
+        expected.push(format!("steps: array<vec4<f32>, {}>,", crate::puddle_step::SLOTS));
         assert_eq!(fields, expected);
-        assert_eq!(RainWet::min_size().get(), names.len() as u64 * 16);
+        assert_eq!(RainWet::min_size().get(), (names.len() + crate::puddle_step::SLOTS) as u64 * 16);
+        assert!(source.contains(&format!("const STEP_SLOTS: u32 = {}u;", crate::puddle_step::SLOTS)));
+        // The footsteps' rings: one call site, the live count from look.z, faded by the footprint
+        // as the rain's rings are, added to the water's slope and the sum bounded.
+        for line in [
+            "let live = u32(clamp(wet.look.z, 0.0, f32(STEP_SLOTS)));",
+            "slope += wet_step_rings(xz - s.xy, s.z, s.w);",
+            "let fade = smoothstep(STEP_RESOLVE_FROM, STEP_RESOLVE_TO, 2.0 * STEP_RING_WIDTH / max(footprint, 1.0e-6));",
+            "let slope = nvf_puddle_slope(world.xz, footprint, rain, wet.air.z, wet.wind) + wet_steps_slope(world.xz, footprint);",
+            "return select(slope, slope * (STEP_SLOPE_MOST / max(len, 1.0e-6)), len > STEP_SLOPE_MOST);",
+            "import nvforever::rain_puddle::{wet_step_rings, STEP_RING_WIDTH};",
+        ] {
+            assert!(source.contains(line), "{line}");
+        }
+        assert_eq!(source.matches("wet_step_rings(").count(), 1);
+        assert_eq!(source.matches("wet_steps_slope(").count(), 2, "defined once, called once");
+        for (name, value) in [("STEP_RESOLVE_FROM", 2.0_f32), ("STEP_RESOLVE_TO", 4.0), ("STEP_SLOPE_MOST", 0.6)] {
+            assert!(source.contains(&format!("const {name}: f32 = {value:?};")), "{name}");
+        }
+        let optics = include_str!("rain_optics.wesl");
+        assert!(optics.contains("const NVF_OPTICS_RESOLVE_FROM: f32 = 2.0;") && optics.contains("const NVF_OPTICS_RESOLVE_TO: f32 = 4.0;"));
+        assert!(optics.contains("const NVF_OPTICS_SLOPE_MOST: f32 = 0.6;"), "the same bound as the optics' own");
         assert!(source.contains("@group(0) @binding(0) var<uniform> wet: Wet;"));
         assert!(source.contains("@if(MULTISAMPLED) @group(0) @binding(1) var depth: texture_depth_multisampled_2d;"));
         assert!(source.contains("@if(!MULTISAMPLED) @group(0) @binding(1) var depth: texture_depth_2d;"));

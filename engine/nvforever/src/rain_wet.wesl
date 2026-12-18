@@ -52,6 +52,8 @@
 //   halvings and the end), so at most 56, and 5 more depth and 5 scene reads at a hit; one
 //   cube read where the trace does not hold. Worst about 75 depth reads, 6 scene, 1 cube.
 // The reflection test view traces a second time.
+// - the player's footsteps' rings (puddle_step.rs): on puddle pixels only, with a live step, up to
+//   8 steps of two crests each (a length, two exponentials a step); no texture read.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;
@@ -59,6 +61,7 @@ import nvf_assets::surface_buffer::{nvf_surface_mark, nvf_surface_metallic, nvf_
 import nvforever::rain_cover::{nvf_rain_known, nvf_rain_open, nvf_rain_open_coarse, nvf_rain_slanted, nvf_rain_surface, nvf_rain_top};
 import nvforever::rain_cover::{nvf_rain_open_level, nvf_rain_shelter_level_coarse, nvf_rain_receiver};
 import nvforever::rain_puddle::{wet_noise, wet_puddle};
+import nvforever::rain_puddle::{wet_step_rings, STEP_RING_WIDTH};
 import nvforever::rain_optics::{NvfPuddleView, nvf_puddle_footprint, nvf_puddle_slope, nvf_puddle_reflect, NVF_PUDDLE_REFLECT_WORTH, NVF_PUDDLE_ROUGH};
 
 struct Wet {
@@ -92,7 +95,7 @@ struct Wet {
     // holds anything; w unused.
     ground: vec4<f32>,
     // x: the test view (0 none, 1 material class, 2 film, 3 water, 4 reflection); y: 1 when the
-    // thin surface buffer is bound; zw: unused.
+    // thin surface buffer is bound; z: how many of `steps` are live (packed first); w: unused.
     look: vec4<f32>,
     // The wind for the water's ripples (rain_optics.rs `puddle_wind`).
     wind: vec4<f32>,
@@ -101,6 +104,9 @@ struct Wet {
     // rotation.
     env: vec4<f32>,
     env_rotation: vec4<f32>,
+    // The player's recent footsteps in puddles (puddle_step.rs `PuddleSteps::uniform`): xy the
+    // foot (world x, z), z seconds since it landed, w its strength 0..1; the live ones first.
+    steps: array<vec4<f32>, 8>,
 }
 
 @group(0) @binding(0) var<uniform> wet: Wet;
@@ -183,6 +189,14 @@ const RECEIVER_SINK: f32 = 40.0;
 // A puddle's floor's albedo factor (soaked) and its reflection's cap: never a mirror [design].
 const PUDDLE_FLOOR: f32 = 0.55;
 const PUDDLE_REFLECT_MOST: f32 = 0.5;
+// The player's footsteps (puddle_step.rs): the uniform's slots (rain_wet.rs `RainWet::steps`), a
+// ring drawn whole from STEP_RESOLVE_TO pixels across and none below STEP_RESOLVE_FROM (as the
+// rain's rings), and the water's slope never past STEP_SLOPE_MOST with them (rain_optics.wesl's
+// own bound) [design].
+const STEP_SLOTS: u32 = 8u;
+const STEP_RESOLVE_FROM: f32 = 2.0;
+const STEP_RESOLVE_TO: f32 = 4.0;
+const STEP_SLOPE_MOST: f32 = 0.6;
 // The ground's map (rain_ground.rs): a cell's side (units) and the ring's side (cells); the rim,
 // in cells from the ring's middle, over which it gives way to the weather-wide stores (the last
 // cell a bilinear read may touch lies inside it); how far a receiver may lie from the cover
@@ -582,12 +596,37 @@ fn wet_rain_here(world: vec3<f32>, exposure: f32, mapped: f32) -> f32 {
     return rain * clamp(open, 0.0, 1.0);
 }
 
+// The player's footsteps' rings at world `xz` (nvforever::rain_puddle `wet_step_rings`, the live
+// ones of `wet.steps`, at most STEP_SLOTS), fading where a pixel covers too much of a ring (as the
+// rain's rings fade: whole from STEP_RESOLVE_TO pixels across a ring, none below
+// STEP_RESOLVE_FROM). Only puddle pixels ask (the caller's `pool`), so a ring shows only where a
+// puddle stands. 0 with no live step: one uniform test.
+fn wet_steps_slope(xz: vec2<f32>, footprint: f32) -> vec2<f32> {
+    let live = u32(clamp(wet.look.z, 0.0, f32(STEP_SLOTS)));
+    if live == 0u {
+        return vec2<f32>(0.0);
+    }
+    let fade = smoothstep(STEP_RESOLVE_FROM, STEP_RESOLVE_TO, 2.0 * STEP_RING_WIDTH / max(footprint, 1.0e-6));
+    if fade <= 0.0 {
+        return vec2<f32>(0.0);
+    }
+    var slope = vec2<f32>(0.0);
+    for (var i = 0u; i < live; i++) {
+        let s = wet.steps[i];
+        slope += wet_step_rings(xz - s.xy, s.z, s.w);
+    }
+    return slope * fade;
+}
+
 // The puddle water's slope along world x and z at `world`, `dist` from the camera seen at cosine
-// `cos_v`, `rain` falling there (`wet_rain_here`): the rain's rings and the wind's ripples, each
-// fading where a pixel covers too much of it. The one place the water's pattern is chosen.
+// `cos_v`, `rain` falling there (`wet_rain_here`): the rain's rings, the wind's ripples and the
+// player's footsteps' rings, each fading where a pixel covers too much of it, the sum's length
+// held to STEP_SLOPE_MOST. The one place the water's pattern is chosen.
 fn wet_water_slope(world: vec3<f32>, dist: f32, cos_v: f32, rain: f32) -> vec2<f32> {
     let footprint = nvf_puddle_footprint(dist, cos_v, wet.view_y.w, wet.viewport.w);
-    return nvf_puddle_slope(world.xz, footprint, rain, wet.air.z, wet.wind);
+    let slope = nvf_puddle_slope(world.xz, footprint, rain, wet.air.z, wet.wind) + wet_steps_slope(world.xz, footprint);
+    let len = length(slope);
+    return select(slope, slope * (STEP_SLOPE_MOST / max(len, 1.0e-6)), len > STEP_SLOPE_MOST);
 }
 
 // The water's normal (its ground nearly level).

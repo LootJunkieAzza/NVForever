@@ -322,11 +322,27 @@ pub struct ModelEmitter {
     /// The weather's own precipitation ([`ModelEmitter::precipitation`]); `None` for every other
     /// emitter, whose systems are left as they are.
     pub weather: Option<WeatherDrops>,
+    /// The share of its births it gives (0..1; 1: all, as the file says): set once where a dust
+    /// emitter is spawned on wet ground (crate::dust_wet; shot_fx.rs, a shot's impact on soil),
+    /// 1 for every other emitter [design]. It scales the rate only, never a particle already
+    /// born, so a shared system's other emitters are untouched.
+    pub dust: f32,
+}
+
+/// A system's birth rate from an emitter that gives `dust` of its births
+/// ([`ModelEmitter::dust`]): the rate times the share held to 0..1; a share not finite counts as
+/// all (the file's own rate).
+pub fn dust_rate(rate: f32, dust: f32) -> f32 {
+    if dust.is_finite() {
+        rate * dust.clamp(0.0, 1.0)
+    } else {
+        rate
+    }
 }
 
 impl ModelEmitter {
     pub fn new(path: impl Into<String>) -> ModelEmitter {
-        ModelEmitter { path: path.into(), age: 0.0, placed: None, clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None, weather: None }
+        ModelEmitter { path: path.into(), age: 0.0, placed: None, clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None, weather: None, dust: 1.0 }
     }
 
     /// The weather's precipitation model (weather_fx.rs, only there): its drops take the
@@ -337,7 +353,7 @@ impl ModelEmitter {
 
     /// The model of placed reference `r` (a dust cloud, a sconce's flame, a smoke column).
     pub fn placed(path: impl Into<String>, r: u32) -> ModelEmitter {
-        ModelEmitter { path: path.into(), age: 0.0, placed: Some(r), clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None, weather: None }
+        ModelEmitter { path: path.into(), age: 0.0, placed: Some(r), clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None, weather: None, dust: 1.0 }
     }
 
     /// The model of placed reference `r` whose drawn rig starts its Idle `start` seconds
@@ -346,14 +362,14 @@ impl ModelEmitter {
     /// the rest, and the mover of those that are not driven (particles.md §6.8), in step
     /// with the rig and its sounds.
     pub fn placed_from(path: impl Into<String>, r: u32, start: f32) -> ModelEmitter {
-        ModelEmitter { path: path.into(), age: start.max(0.0), placed: Some(r), clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None, weather: None }
+        ModelEmitter { path: path.into(), age: start.max(0.0), placed: Some(r), clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None, weather: None, dust: 1.0 }
     }
 
     /// The model of a weapon in an actor's hand: its systems stay off until the actor's
     /// clips switch them on (the dynamite's fuse sparks while the throw clip lights it,
     /// particles.md §7.6); `driven` is set each frame by whoever plays the clips.
     pub fn held(path: impl Into<String>) -> ModelEmitter {
-        ModelEmitter { path: path.into(), age: 0.0, placed: None, clock: None, driven: Some(HashMap::new()), size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None, weather: None }
+        ModelEmitter { path: path.into(), age: 0.0, placed: None, clock: None, driven: Some(HashMap::new()), size: 1.0, scale_radius_with_holder: false, attached: false, layer: None, space_root: None, weather: None, dust: 1.0 }
     }
 
     /// An attached NIF model's own particle emitter (`AttachModel` or a camera overlay):
@@ -361,7 +377,7 @@ impl ModelEmitter {
     /// reference's placed particle systems, optionally drawn on `layer` and simulated
     /// under `space_root` instead of `WorldRoot` [design].
     pub fn attached(path: impl Into<String>, r: u32, layer: Option<RenderLayers>, space_root: Option<Entity>) -> ModelEmitter {
-        ModelEmitter { path: path.into(), age: 0.0, placed: Some(r), clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: true, layer, space_root, weather: None }
+        ModelEmitter { path: path.into(), age: 0.0, placed: Some(r), clock: None, driven: None, size: 1.0, scale_radius_with_holder: false, attached: true, layer, space_root, weather: None, dust: 1.0 }
     }
 }
 
@@ -1079,9 +1095,10 @@ type ModelEmitterItem = (
 /// model, and the clips' word on a held model's systems ([`ModelEmitter::driven`]).
 /// The emitter, its systems' key, its age, its placed reference, its drive, its held
 /// clips' word, the factor on its particles' size ([`ModelEmitter::size`]), optional
-/// render layer, the weather's word on its drops ([`ModelEmitter::weather`]), and optional
-/// local space root (e.g. a camera overlay holder).
-type EmitSource = (Entity, Key, f32, Option<u32>, Option<Drive>, Option<HashMap<String, Option<f32>>>, (f32, bool), Option<RenderLayers>, Option<WeatherDrops>, Option<Entity>);
+/// render layer, the weather's word on its drops ([`ModelEmitter::weather`]), the share of its
+/// births it gives ([`ModelEmitter::dust`]), and optional local space root (e.g. a camera
+/// overlay holder).
+type EmitSource = (Entity, Key, f32, Option<u32>, Option<Drive>, Option<HashMap<String, Option<f32>>>, (f32, bool), Option<RenderLayers>, Option<WeatherDrops>, f32, Option<Entity>);
 
 /// [`emit`]'s per-frame lists, kept across frames so their memory is reused.
 /// Each is cleared before it is filled; none carries anything between frames.
@@ -1150,7 +1167,7 @@ pub(crate) fn emit(
                 p.placed_seen.insert(r);
             }
             if part_seen(part) && !hidden(em.age, v) && !staged(e) {
-                sources.push((e, Key { source: Source::Addon(em.index), instance: None }, em.age, em.placed, None, None, (1.0, false), None, None, None));
+                sources.push((e, Key { source: Source::Addon(em.index), instance: None }, em.age, em.placed, None, None, (1.0, false), None, None, 1.0, None));
             }
             em.age += dt;
         }
@@ -1196,7 +1213,7 @@ pub(crate) fn emit(
         // A held model whose clips switch nothing on costs nothing.
         let idle = em.driven.as_ref().is_some_and(HashMap::is_empty);
         if part_seen(part) && !hidden(em.age, v) && !idle && !(em.space_root.is_none() && staged(e)) {
-            sources.push((e, Key { source: Source::Model(em.path.clone()), instance }, em.age, em.placed, drive, em.driven.clone(), (em.size.max(0.0), em.scale_radius_with_holder), em.layer.clone(), em.weather, em.space_root));
+            sources.push((e, Key { source: Source::Model(em.path.clone()), instance }, em.age, em.placed, drive, em.driven.clone(), (em.size.max(0.0), em.scale_radius_with_holder), em.layer.clone(), em.weather, em.dust, em.space_root));
         }
         em.age += dt;
     }
@@ -1214,8 +1231,8 @@ pub(crate) fn emit(
         order.sort_by(|&a, &b| places[a].translation.distance_squared(eye).total_cmp(&places[b].translation.distance_squared(eye)));
     }
     for &i in order.iter() {
-        let (_, key, age, placed, drive, driven, (size, scale_radius_with_holder), layer, weather, space_root) = &sources[i];
-        let (age, placed) = (*age, *placed);
+        let (_, key, age, placed, drive, driven, (size, scale_radius_with_holder), layer, weather, dust, space_root) = &sources[i];
+        let (age, placed, dust) = (*age, *placed, *dust);
         let sr = space_root.or_else(|| world_root.map(|(r, _)| r)).expect("source root");
         let rig = drive.as_ref().and_then(|d| rigs.get(d.rig).ok());
         let mut rng = SplitMix(p.rng.0);
@@ -1268,7 +1285,8 @@ pub(crate) fn emit(
                 continue;
             }
             live.served += 1;
-            *owed += rate * on;
+            // A dust emitter on wet ground gives only its share (crate::dust_wet).
+            *owed += dust_rate(rate, dust) * on;
             // From its emitter object's node as the drawn model's sequence moves it.
             let moved = d.emitter.object.as_deref().filter(|_| d.emitter.mesh.is_none()).and_then(|name| {
                 rig.and_then(|r| r.node(name)).or_else(|| drive.as_ref().and_then(|dr| idle_rigs.get(dr.rig).ok()).and_then(|r| r.nodes.get(name).copied()))
@@ -2615,6 +2633,34 @@ mod tests {
         assert_eq!(state(&plain), state(&plain_covered), "not the weather's: untouched");
         assert_eq!(plain_covered.world.resource::<Particles>().rain_covered, 0);
         assert!(plain.live().particles.iter().any(|q| q.pos.x < AHEAD.x));
+    }
+
+    /// An emitter's dust share (crate::dust_wet) scales its births and nothing else: all at 1
+    /// (every emitter's default), none at 0, about half at a half.
+    #[test]
+    fn a_dust_emitter_gives_its_share_of_the_births() {
+        assert_eq!(dust_rate(80.0, 1.0), 80.0);
+        assert_eq!(dust_rate(80.0, 0.25), 20.0);
+        assert_eq!(dust_rate(80.0, 0.0), 0.0);
+        assert_eq!(dust_rate(80.0, -3.0), 0.0);
+        assert_eq!(dust_rate(80.0, 7.0), 80.0);
+        assert_eq!(dust_rate(80.0, f32::NAN), 80.0, "not a number: the file's own rate");
+        for e in [ModelEmitter::new("a.nif"), ModelEmitter::placed("a.nif", 1), ModelEmitter::placed_from("a.nif", 1, 2.0), ModelEmitter::held("a.nif"), ModelEmitter::precipitation("a.nif"), ModelEmitter::attached("a.nif", 1, None, None)] {
+            assert_eq!(e.dust, 1.0, "every emitter gives all its births unless a dust hook says");
+        }
+        let born = |dust: f32| {
+            let mut s = rain_scene(None);
+            let emitter = s.world.query_filtered::<Entity, With<ModelEmitter>>().single(&s.world).unwrap();
+            s.world.get_mut::<ModelEmitter>(emitter).unwrap().dust = dust;
+            for _ in 0..60 {
+                s.frame(1.0 / 60.0);
+            }
+            s.world.resource::<Particles>().born
+        };
+        let (all, half, none) = (born(1.0), born(0.5), born(0.0));
+        assert!(all > 150, "{all}");
+        assert_eq!(none, 0);
+        assert!((half as f64 - all as f64 * 0.5).abs() <= 2.0, "{half} of {all}");
     }
 
     /// An air-driven square turns along its drop's velocity on screen; a drop falling

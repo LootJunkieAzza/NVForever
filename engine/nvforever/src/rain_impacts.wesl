@@ -203,6 +203,10 @@ const KIND_DYN_ROUGH: u32 = 8u;
 // darker than the spray, a small cloud].
 const DUST_TINT: f32 = 0.75;
 const DUST_SIZE: f32 = 0.7;
+// Soil's moisture (the larger of film and water) from which the dark puff thins, and at which it is
+// gone: wet soil raises no dust (dust_wet.rs `DAMP_FROM`, `DAMP_FULL`) [design].
+const DUST_DAMP_FROM: f32 = 0.02;
+const DUST_DAMP_FULL: f32 = 0.3;
 // A hard face throws its droplets this much faster [design].
 const HARD_SPEED: f32 = 1.15;
 // A lamp's light on the spray against its light on a white surface (rain_streaks.wesl LAMP_GAIN).
@@ -763,11 +767,12 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
     var cover_class = 0u;
     var in_puddle = false;
     var material = KIND_DYN;
+    var held = vec3<f32>(0.0);
     if moving {
         material = imp_dynamic_material(receiver.px);
     } else if !ring {
         cover_class = u32(clamp(round(nvf_rain_surface(cover_image, probe)), 0.0, 3.0));
-        let held = wet_ground_map(ground_map, ground_sampler, imp.ground, p + imp.origin.xyz, n, top, open);
+        held = wet_ground_map(ground_map, ground_sampler, imp.ground, p + imp.origin.xyz, n, top, open);
         let w = clamp(mix(clamp(imp.wet.x, 0.0, 1.0), held.y, held.z), 0.0, 1.0);
         if w > 0.0 {
             let pool = wet_puddle(home, w).x * smoothstep(FLAT_FROM, FLAT_TO, n.y) * (1.0 - smoothstep(PUDDLE_FADE, PUDDLE_FAR, dist));
@@ -841,9 +846,12 @@ fn rain_impacts_vertex(@builtin(vertex_index) vertex: u32) -> ImpactOut {
         // The foot: spray spreading flat over the surface; on soil a small dark puff, on a rough
         // moving receiver (cloth) a faint dark fleck.
         let dust = kind == KIND_ABSORBENT || kind == KIND_DYN_ROUGH;
-        let radius = max(size * select(1.0, DUST_SIZE, dust) * (0.3 + 0.8 * a), fewest);
+        // Soil already wet lays its dust: the foot is plain spray there.
+        let moist = max(clamp(mix(imp.wet.y, held.x, held.z), 0.0, 1.0), clamp(mix(imp.wet.x, held.y, held.z), 0.0, 1.0));
+        let laid = select(0.0, smoothstep(DUST_DAMP_FROM, DUST_DAMP_FULL, moist), kind == KIND_ABSORBENT);
+        let radius = max(size * mix(select(1.0, DUST_SIZE, dust), 1.0, laid) * (0.3 + 0.8 * a), fewest);
         alpha *= FOOT_SHARE * kind_look.z * pow(1.0 - a, 1.5);
-        tint = select(TINT, DUST_TINT, dust);
+        tint = select(TINT, mix(DUST_TINT, TINT, laid), dust);
         pos = at + tu * (s * radius) + tv * ((2.0 * q - 1.0) * radius);
         out.at = vec2<f32>(s, 2.0 * q - 1.0);
         out.shape = vec4<f32>(1.0, 0.0, 0.0, 0.0);

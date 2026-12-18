@@ -929,7 +929,7 @@ pub(crate) fn follow_weather(
         fog: Vec4::new(air_fog.near, air_fog.far, air_fog.power, air_fog.strength),
         gust: Vec4::new(carried.x, carried.y, strength, GUST_SHARE),
         water_cells,
-        wet: Vec4::new(wetness.as_deref().map_or(0.0, |w| w.water.clamp(0.0, 1.0)), 0.0, 0.0, 0.0),
+        wet: Vec4::new(wetness.as_deref().map_or(0.0, |w| w.water.clamp(0.0, 1.0)), wetness.as_deref().map_or(0.0, |w| w.film.clamp(0.0, 1.0)), 0.0, 0.0),
         ground: ground.as_deref().map_or(Vec4::ZERO, crate::rain_ground::RainGround::uniform),
         water,
     };
@@ -1513,11 +1513,11 @@ mod tests {
         // The receiver's water as the wet pass mixes it: the ground's map by its share, else the
         // weather-wide water.
         assert!(source.contains("import nvforever::rain_puddle::wet_ground_map;"));
-        assert!(source.contains("let held = wet_ground_map(ground_map, ground_sampler, imp.ground, p + imp.origin.xyz, n, top, open);"));
+        assert!(source.contains("held = wet_ground_map(ground_map, ground_sampler, imp.ground, p + imp.origin.xyz, n, top, open);"));
         // The strike's own shelter, asked before the kind: off the map's own surface the map
         // yields to it (rain_ground.rs `yielded`).
         let asked = source.find("let open = nvf_rain_open(cover_image, at + imp.origin.xyz, imp.air.xy);").expect("the strike's shelter");
-        assert!(asked < source.find("let held = wet_ground_map(").expect("the map's lookup"));
+        assert!(asked < source.find("held = wet_ground_map(").expect("the map's lookup"));
         assert!(source.contains("let w = clamp(mix(clamp(imp.wet.x, 0.0, 1.0), held.y, held.z), 0.0, 1.0);"));
         assert!(source.contains("let pool = wet_puddle(home, w).x * smoothstep(FLAT_FROM, FLAT_TO, n.y) * (1.0 - smoothstep(PUDDLE_FADE, PUDDLE_FAR, dist));"));
         assert!(source.contains("in_puddle = imp_unit(seed, 7u) < pool;"));

@@ -205,6 +205,16 @@ pub(crate) fn compute_ground_haze_densities(
     (dust_sigma, mist_sigma, local_boost)
 }
 
+/// The ground dust's density on ground whose dust factor is `dust` (crate::dust_wet, 0..1):
+/// scaled by it; a factor not finite leaves it as it is [design: weather phase 4, package 13].
+pub(crate) fn wet_dust_sigma(dust_sigma: f32, dust: f32) -> f32 {
+    if dust.is_finite() {
+        dust_sigma * dust.clamp(0.0, 1.0)
+    } else {
+        dust_sigma
+    }
+}
+
 /// Main-world collected local lights for the current frame.
 #[derive(Resource, Clone, Debug, Default)]
 pub struct AirLocalLights {
@@ -356,6 +366,7 @@ pub(crate) fn collect_air_local_lights(
     >,
     mut wind_drift: Local<HazeDrift>,
     mut out: ResMut<AirLocalLights>,
+    wet: crate::dust_wet::DustWet,
 ) {
     let active = nvf_assets::authored::physical_pbr() && !crate::lights::display_clip() && wanted.is_some_and(|w| w.0);
     let k = strength.map_or(crate::medium_air_demand::STRENGTH_DEFAULT, |s| s.0).max(0.0);
@@ -418,6 +429,10 @@ pub(crate) fn collect_air_local_lights(
         let w = &sky.weather;
         let sun_elev = sky.sun_elevation();
         let (dust_sigma, mist_sigma, local_boost) = compute_ground_haze_densities(true, k, w.wind_speed, w.rainy, w.classification, sun_elev);
+        // Wet ground lifts no dust (crate::dust_wet, weather phase 4): laid as the open ground
+        // wets, back as it dries, after the weather's own rainy flag has let go; exactly as
+        // before with Advanced weather off.
+        let dust_sigma = wet_dust_sigma(dust_sigma, wet.air_factor());
         let dt = time.as_deref().map_or(0.0, Time::delta_secs).clamp(0.0, 0.25);
         // The trees' wind (one source for trees, haze and dust, #7925).
         wind_drift.advance(haze_drift_velocity(crate::tree::wind_vector(sky)), dt);
@@ -901,6 +916,21 @@ mod tests {
         // No direction, no drift.
         assert_eq!(haze_drift_velocity(Vec4::new(f32::NAN, 0.0, 0.0, 0.5)), Vec2::ZERO);
         assert_eq!(haze_drift_velocity(Vec4::ZERO), Vec2::ZERO);
+    }
+
+    /// Wet ground lays the air's ground dust by its dust factor (crate::dust_wet) and leaves the
+    /// rest of the haze alone; a factor of 1 (dry, or Advanced weather off) changes nothing.
+    #[test]
+    fn wet_ground_lays_the_ground_dust() {
+        let (dust, _, _) = compute_ground_haze_densities(true, 1.0, 127, false, 1, 12.0);
+        assert_eq!(wet_dust_sigma(dust, 1.0), dust);
+        assert_eq!(wet_dust_sigma(dust, 0.0), 0.0);
+        assert!((wet_dust_sigma(dust, 0.25) - dust * 0.25).abs() < 1e-12);
+        assert_eq!(wet_dust_sigma(dust, f32::NAN), dust);
+        assert_eq!(wet_dust_sigma(dust, 9.0), dust);
+        let soaked = crate::rain_wet::RainWetness::FULL;
+        assert_eq!(wet_dust_sigma(dust, crate::dust_wet::air_factor_of(false, soaked)), dust, "off: as before");
+        assert!(wet_dust_sigma(dust, crate::dust_wet::air_factor_of(true, soaked)) < dust * 1e-6, "soaked: none");
     }
 
     #[test]
