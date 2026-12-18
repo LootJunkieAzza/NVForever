@@ -89,7 +89,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// The frame-rate caps the settings page offers (0: none).
-pub const CAPS: [u32; 6] = [0, 30, 60, 90, 120, 144];
+pub const CAPS: [u32; 7] = [0, 30, 40, 60, 90, 120, 144];
 
 /// How frames meet the display's refresh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

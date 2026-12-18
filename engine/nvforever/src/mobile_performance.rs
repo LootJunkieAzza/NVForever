@@ -361,14 +361,14 @@ pub fn register(app: &mut App) {
         setting(
             "mobile-fps",
             "Mobile frame limit",
-            "30 FPS reduces power use; 60 FPS makes motion smoother. Actual frame rate depends on the scene and phone.",
+            "30 FPS reduces power use, 40 FPS is a middle ground, 60 FPS makes motion smoother. Actual frame rate depends on the scene and phone.",
         ),
         ChoiceList {
-            names: |w| names(vec!["30".into(), "60".into()], fps_chosen(w)),
+            names: |w| names(vec!["30".into(), "40".into(), "60".into()], fps_chosen(w)),
             chosen: fps_chosen,
             pick: pick_fps,
             save: fps_chosen,
-            load: |_, value| matches!(value, "30" | "60" | CUSTOM),
+            load: |_, value| matches!(value, "30" | "40" | "60" | CUSTOM),
             ask_keep: false,
         },
     );
@@ -542,6 +542,7 @@ fn thermal_update(
 fn fps_chosen(world: &World) -> String {
     match world.resource::<FramePace>().cap {
         30 => "30",
+        40 => "40",
         60 => "60",
         _ => CUSTOM,
     }
@@ -550,6 +551,7 @@ fn fps_chosen(world: &World) -> String {
 fn pick_fps(world: &mut World, value: &str) -> bool {
     let cap = match value {
         "30" => 30,
+        "40" => 40,
         "60" => 60,
         _ => return false,
     };
@@ -1081,7 +1083,7 @@ mod tests {
         let cap = row(app.world(), "frame-cap").unwrap();
         let choices = app.world().resource::<Settings>().choices(cap)
             .expect("the integrated Main provider is the actual named frame-limit list");
-        assert_eq!((choices.names)(app.world()), ["Off", "30", "60", "90", "120", "144"]);
+        assert_eq!((choices.names)(app.world()), ["Off", "30", "40", "60", "90", "120", "144"]);
         assert!(settings::pick(app.world_mut(), cap, "30"), "canonical provider positive first");
         assert_eq!(app.world().resource::<FramePace>().cap, 30);
         assert!(pick(&mut app, "mobile-fps", "60"));

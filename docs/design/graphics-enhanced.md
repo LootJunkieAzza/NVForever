@@ -1115,7 +1115,7 @@ Settings rows that are not improvements and do not change the vanilla picture un
   only the old `vsync=1`/`0` switch still sets it. Not on the page while `--log-frame-times`
   measures (which turns vsync off). What vendors document about VRR in borderless and
   exclusive full screen: spec-notes/display-sync.md.
-- **Frame rate limit** (`frame-cap`): Off, 30, 60, 90, 120 or 144 frames a second
+- **Frame rate limit** (`frame-cap`): Off, 30, 40, 60, 90, 120 or 144 frames a second
   (`frame_pace.rs`): each frame waits until 1/limit s has passed since the last (sleep, then
   spin the last millisecond), right after it is handed to the render thread and before the
   next frame's input is read, so the wait is not between the input and the picture (until
