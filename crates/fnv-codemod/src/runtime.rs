@@ -1127,7 +1127,7 @@ impl Host {
         if motion_exports.contains(&true) {
             ensure!(
                 api >= ApiVersion::V04,
-                "on-motion-prepare and on-pose-finalize need api = \"0.4\""
+                "on-motion-prepare and on-pose-finalize need api = \"0.4\" or later"
             );
             ensure!(
                 motion_exports == [true, true],
@@ -2604,7 +2604,15 @@ impl Host {
         ) {
             Ok((bridge::GuestOutput::DialogueChoice(resp), _)) => {
                 let domain = v02::from_wit_dialogue_response(resp);
-                if crate::phase2c::validate_dialogue_response(&domain).is_ok() {
+                let api = self.mods[index]
+                    .gameplay
+                    .as_ref()
+                    .map_or(ApiVersion::V01, |t| t.store.data().api);
+                if crate::phase2a::with_asset_api(api, || {
+                    crate::phase2c::validate_dialogue_response(&domain)
+                })
+                .is_ok()
+                {
                     Some(domain)
                 } else {
                     None

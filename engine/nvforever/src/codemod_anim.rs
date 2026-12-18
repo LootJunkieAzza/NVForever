@@ -9,7 +9,7 @@
 //!   follow [`crate::anim_objects`] conventions, parenting spawned mesh roots to resolved live
 //!   bone entities with automatic rebind on rig replacement and auto-despawn on detach or
 //!   owner retirement. A prop's mesh is the mod's own `assets/....nif`, read from the
-//!   mod's registered package root through [`Phase2aBridge::read_mod_asset`] (never from
+//!   mod's registered package root through [`Phase2aBridge::read_package_asset`] (never from
 //!   the game's archives; #7980, docs/design/code-mods-0.2.md "Bone-attached prop meshes")
 //!   and prepared once per (owner, path) ([`CodemodAnimState::prop_meshes`]).
 
@@ -533,11 +533,15 @@ pub fn drive_codemod_anims(
         &mut transforms,
         &mut scratch,
         |path| {
-            // #8192: a game:/ clip names game data; strip the prefix for the VFS clip cache.
-            let path = nvf_play::codemod_p2a::fnv_codemod::phase2a::game_asset_path(path).unwrap_or(path);
-            actor_ctx.clip(path)
+            actor_ctx.clip(clip_vfs_path(path))
         },
     );
+}
+
+/// The VFS path of a clip: a `game:/` clip names game data, so its prefix is
+/// stripped for the clip cache (#8192).
+fn clip_vfs_path(path: &str) -> &str {
+    nvf_play::codemod_p2a::fnv_codemod::phase2a::game_asset_path(path).unwrap_or(path)
 }
 
 /// Synchronize owned bone-attached props onto live resolved bone entities (modeled on
@@ -1303,7 +1307,7 @@ pub(crate) mod tests {
         assert!(app.world().resource::<CodemodAnimState>().prop_meshes.is_empty());
     }
 
-    /// #7980: confinement is `read_mod_asset`'s: only `.nif`, nothing outside the package.
+    /// #7980: confinement is `Phase2aBridge::read_package_asset`'s: only `.nif`, nothing outside the package.
     #[test]
     fn bone_prop_mesh_reads_are_confined_to_the_package() {
         let outer = tempfile::tempdir().unwrap();
@@ -1321,6 +1325,30 @@ pub(crate) mod tests {
             assert!(matches!(st.prop_meshes.get(&("prop_mod#1".to_string(), path.to_string())), Some(None)), "{path}");
             assert!(st.props[&h].spawned_root.is_some());
         }
+    }
+
+    /// #8192: a `game:/` clip is looked up without its prefix; other paths are untouched.
+    #[test]
+    fn game_clip_paths_lose_their_prefix() {
+        assert_eq!(clip_vfs_path("game:/meshes/characters/_male/idle.kf"), "meshes/characters/_male/idle.kf");
+        assert_eq!(clip_vfs_path("meshes/characters/_male/idle.kf"), "meshes/characters/_male/idle.kf");
+        assert_eq!(clip_vfs_path("assets/idle.kf"), "assets/idle.kf");
+    }
+
+    /// #7980 / #8192: bone-prop meshes stay package-only; a `game:/...nif` is refused even for
+    /// a mod registered as game-capable, and is not looked up in the game's archives.
+    #[test]
+    fn game_nif_bone_prop_is_refused_even_for_a_game_capable_mod() {
+        let package = tempfile::tempdir().unwrap();
+        let game = tempfile::tempdir().unwrap();
+        let (mut app, _rig, _hand) = prop_app(package.path(), game.path());
+        app.world().resource::<Phase2aBridge>().register_game_capable("prop_mod");
+        let handle = attach(&mut app, "game:/meshes/clutter/crate01.nif");
+        app.update();
+        let st = app.world().resource::<CodemodAnimState>();
+        let key = ("prop_mod#1".to_string(), "game:/meshes/clutter/crate01.nif".to_string());
+        assert!(matches!(st.prop_meshes.get(&key), Some(None)), "refused, remembered as failed");
+        assert!(st.props[&handle].spawned_root.is_some(), "a bare root still follows the bone");
     }
 
     #[test]

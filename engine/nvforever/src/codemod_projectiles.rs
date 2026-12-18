@@ -265,10 +265,8 @@ fn spawn_projectile_visual(
         (ProjectileVisual::Asset(asset), _) => {
             // #8192: a game:/ .nif visual draws the game model through the
             // form-model path (api 0.4.1 mods only, enforced on the bridge).
-            let game_nif = nvf_play::codemod_p2a::fnv_codemod::phase2a::game_asset_path(asset)
-                .filter(|_| asset.to_ascii_lowercase().ends_with(".nif"))
-                .filter(|_| p2a.is_some_and(|b| b.is_game_capable(mod_id)));
-            match game_nif {
+            let capable = p2a.is_some_and(|b| b.is_game_capable(mod_id));
+            match game_nif_model(asset, capable) {
                 Some(rest) => commands
                     .spawn((
                         tf,
@@ -687,9 +685,28 @@ pub fn drive_codemod_projectiles(
     }
 }
 
+/// The game-data model of a `game:/...nif` projectile visual, only for a
+/// `0.4.1` mod (`capable`); anything else, or a file the game lacks, is drawn
+/// as the default orb (#8192).
+fn game_nif_model(asset: &str, capable: bool) -> Option<&str> {
+    nvf_play::codemod_p2a::fnv_codemod::phase2a::game_asset_path(asset)
+        .filter(|_| asset.to_ascii_lowercase().ends_with(".nif"))
+        .filter(|_| capable)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_nif_visual_needs_the_capability_and_a_nif() {
+        assert_eq!(game_nif_model("game:/meshes/weapons/bolt.NIF", true), Some("meshes/weapons/bolt.NIF"));
+        // Not a 0.4.1 mod (revoked or never granted): the orb.
+        assert_eq!(game_nif_model("game:/meshes/weapons/bolt.nif", false), None);
+        // Other game files and package assets are not form models.
+        assert_eq!(game_nif_model("game:/meshes/weapons/bolt.glb", true), None);
+        assert_eq!(game_nif_model("assets/meshes/bolt.nif", true), None);
+    }
 
     #[test]
     fn segment_vs_torso_catches_high_speed_step_and_homing_aim() {

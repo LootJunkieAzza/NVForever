@@ -295,3 +295,120 @@ fn recording_phase4b_host_tracks_state_and_events() {
     assert_eq!(HandleKind::from_name("radio-station"), Some(HandleKind::RadioStation));
     assert_eq!(HandleKind::from_name("destructible"), Some(HandleKind::Destructible));
 }
+
+#[test]
+fn phase4b_asset_paths_take_game_prefix_and_share_segment_rules() {
+    // #8192: package-relative paths without `assets/` keep passing; `game:/` is checked alike.
+    for ok in ["audio/song1.ogg", "game:/sound/fx/ping.wav", "assets/audio/a.wav"] {
+        phase4b::validate_asset_path(ok, "asset").unwrap_or_else(|e| panic!("{ok}: {e}"));
+    }
+    for bad in [
+        "game:/",
+        "game:/../escape.wav",
+        "game:/sound//ping.wav",
+        "game:/sound/./ping.wav",
+        "game:/sound\\ping.wav",
+        "game:/sound/pi\x07ng.wav",
+        "game:/sound/pi?ng.wav",
+        "game:/sound/ping /x.wav",
+        "game:/C:/ping.wav",
+        "/abs/ping.wav",
+        "audio/trailing./x.wav",
+    ] {
+        assert!(phase4b::validate_asset_path(bad, "asset").is_err(), "{bad:?}");
+    }
+    let e = phase4b::validate_asset_path("/abs/x", "asset").unwrap_err();
+    assert!(e.contains("game:/"), "{e}");
+}
+
+#[test]
+fn game_asset_paths_need_api_041_at_every_validator_boundary() {
+    use crate::ApiVersion::{V03, V031, V04, V041};
+    use crate::{phase2a, phase2c, phase3_1_world};
+    let sound = phase2a::SoundSource::Asset("game:/sound/fx/ping.wav".into());
+    let req = phase3_1_world::AssetRequest {
+        path: "game:/meshes/x.glb".into(),
+        kind: phase3_1_world::AssetKind::StaticGltf,
+    };
+    type Check<'a> = Box<dyn Fn() -> Result<(), String> + 'a>;
+    let checks: Vec<(&str, Check)> = vec![
+        ("v02 sound", Box::new(|| phase2a::validate_sound_source(&sound))),
+        (
+            "v02 say-line audio",
+            Box::new(|| phase2c::validate_say_line(1, "hi", Some("game:/sound/a.wav"), 1.0)),
+        ),
+        (
+            "dialogue response audio",
+            Box::new(|| phase2c::validate_optional_audio_path(Some("game:/sound/a.wav"))),
+        ),
+        ("v031 preload", Box::new(|| phase3_1_world::validate_asset_request(&req))),
+        (
+            "v031 voice lip",
+            Box::new(|| phase2a::validate_asset_path("game:/sound/a.lip", &[".lip"], false, "lip")),
+        ),
+        ("v04 dj line", Box::new(|| phase4b::validate_dj_line("game:/sound/a.wav", None))),
+        (
+            "v04 destructible",
+            Box::new(|| {
+                phase4b::validate_destructible(&DestructibleSpec {
+                    max_hp: 10.0,
+                    stages: vec![FractureStage {
+                        hp_threshold: 0.0,
+                        replacement_asset: Some("game:/meshes/x.glb".into()),
+                        sound_asset: None,
+                        vfx_id: None,
+                    }],
+                    debris: None,
+                    invalidate_navmesh: false,
+                    disable_collision_on_breach: false,
+                })
+            }),
+        ),
+    ];
+    for (name, check) in &checks {
+        for old in [V03, V031, V04] {
+            let err = phase2a::with_asset_api(old, check).expect_err(name);
+            assert!(err.contains("0.4.1"), "{name}: {err}");
+        }
+        phase2a::with_asset_api(V041, check).unwrap_or_else(|e| panic!("{name}: {e}"));
+        // Outside a host boundary nothing is gated.
+        check().unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    // The scope is restored after the call (and after a nested one).
+    phase2a::with_asset_api(V04, || {
+        phase2a::with_asset_api(V041, || ());
+        assert!(phase2a::validate_sound_source(&sound).is_err());
+    });
+    assert!(phase2a::validate_sound_source(&sound).is_ok());
+}
+
+#[test]
+fn destructible_meshes_are_gltf_only_and_take_game_paths() {
+    let spec = |replacement: &str, chunk: &str| DestructibleSpec {
+        max_hp: 10.0,
+        stages: vec![FractureStage {
+            hp_threshold: 0.0,
+            replacement_asset: Some(replacement.into()),
+            sound_asset: None,
+            vfx_id: None,
+        }],
+        debris: Some(DebrisSpec {
+            chunk_count: 2,
+            chunk_asset: Some(chunk.into()),
+            impulse_scale: 1.0,
+            lifetime_secs: 2.0,
+        }),
+        invalidate_navmesh: false,
+        disable_collision_on_breach: false,
+    };
+    phase4b::validate_destructible(&spec("assets/m/a.glb", "game:/meshes/c.gltf")).unwrap();
+    phase4b::validate_destructible(&spec("game:/meshes/a.glb", "assets/m/c.GLB")).unwrap();
+    for (r, c) in [
+        ("assets/m/a.nif", "assets/m/c.glb"),
+        ("game:/meshes/a.nif", "assets/m/c.glb"),
+        ("assets/m/a.glb", "game:/meshes/c.nif"),
+        ("assets/m/a.glb", "assets/m/c.nif"),
+    ] {
+        assert!(phase4b::validate_destructible(&spec(r, c)).is_err(), "{r} {c}");
+    }
+}

@@ -703,6 +703,53 @@ pub fn require_game_asset_api(path: &str, api: crate::ApiVersion) -> Result<(), 
     Ok(())
 }
 
+thread_local! {
+    /// The manifest API of the host call being validated, set by
+    /// [`with_asset_api`]; `None` outside a host boundary (no gate).
+    static ASSET_API: std::cell::Cell<Option<crate::ApiVersion>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `validate` with `api` as the manifest API every asset-path validator
+/// (`validate_asset_path`, `phase4b::validate_asset_path`) checks `game:/`
+/// against (#8192). The one host-boundary wrapper: a path inside any spec is
+/// gated without each call site listing the spec's path fields.
+pub fn with_asset_api<R>(api: crate::ApiVersion, validate: impl FnOnce() -> R) -> R {
+    struct Restore(Option<crate::ApiVersion>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ASSET_API.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(ASSET_API.with(|c| c.replace(Some(api))));
+    validate()
+}
+
+/// [`require_game_asset_api`] against the API set by [`with_asset_api`], if any.
+pub(crate) fn require_scoped_game_asset_api(path: &str) -> Result<(), String> {
+    match ASSET_API.with(std::cell::Cell::get) {
+        Some(api) => require_game_asset_api(path, api),
+        None => Ok(()),
+    }
+}
+
+/// Checks the segments of a path remainder (after `assets/` or `game:/`):
+/// no empty, `.`/`..`, trailing space/dot, control or reserved-character
+/// segment. Shared by the package, game and phase 4B validators.
+pub fn validate_path_segments(rest: &str, field: &str) -> Result<(), String> {
+    for segment in rest.split('/') {
+        if segment.is_empty()
+            || matches!(segment, "." | "..")
+            || segment.ends_with([' ', '.'])
+            || segment
+                .chars()
+                .any(|c| c.is_control() || "<>\"|?*".contains(c))
+        {
+            return Err(format!("{field} path contains an invalid segment"));
+        }
+    }
+    Ok(())
+}
+
 /// Validates a package-confined asset path (`assets/...` only, plus optionally
 /// `procedural:box|sphere|cylinder|plane`) with strict extension checking.
 /// Bone-prop meshes use this so `game:/` stays refused there (#7980, #8192).
@@ -734,17 +781,7 @@ pub fn validate_package_asset_path(
     if rest.is_empty() {
         return Err(format!("{field} path must name a file under assets/"));
     }
-    for segment in rest.split('/') {
-        if segment.is_empty()
-            || matches!(segment, "." | "..")
-            || segment.ends_with([' ', '.'])
-            || segment
-                .chars()
-                .any(|c| c.is_control() || "<>\"|?*".contains(c))
-        {
-            return Err(format!("{field} path contains an invalid segment"));
-        }
-    }
+    validate_path_segments(rest, field)?;
     let lower = path.to_ascii_lowercase();
     if !allowed_extensions.iter().any(|ext| lower.ends_with(ext)) {
         return Err(format!(
@@ -780,23 +817,14 @@ pub fn validate_asset_path(
     let Some(rest) = path.strip_prefix(GAME_ASSET_PREFIX) else {
         return validate_package_asset_path(path, allowed_extensions, false, field);
     };
+    require_scoped_game_asset_api(path)?;
     if rest.is_empty() {
         return Err(format!("{field} path must name a file under game:/"));
     }
     if rest.contains([':', '\\']) {
         return Err(format!("{field} path must use forward slashes with no drive/scheme"));
     }
-    for segment in rest.split('/') {
-        if segment.is_empty()
-            || matches!(segment, "." | "..")
-            || segment.ends_with([' ', '.'])
-            || segment
-                .chars()
-                .any(|c| c.is_control() || "<>\"|?*".contains(c))
-        {
-            return Err(format!("{field} path contains an invalid segment"));
-        }
-    }
+    validate_path_segments(rest, field)?;
     let lower = path.to_ascii_lowercase();
     if !allowed_extensions.iter().any(|ext| lower.ends_with(ext)) {
         return Err(format!(

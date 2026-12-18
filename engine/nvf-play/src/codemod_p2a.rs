@@ -73,6 +73,14 @@ impl Phase2aBridge {
         *self.game_vfs.write().unwrap_or_else(PoisonError::into_inner) = Some(vfs);
     }
 
+    /// Forget every `game:/` capability, before a (re-)registration (#8192).
+    pub fn clear_game_capable(&self) {
+        self.game_capable
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
     /// Mark `mod_id` (api 0.4.1+) as allowed to read `game:/...` files (#8192).
     pub fn register_game_capable(&self, mod_id: impl Into<String>) {
         self.game_capable
