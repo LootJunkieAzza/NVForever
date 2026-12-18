@@ -462,7 +462,7 @@ struct Track {
 
 /// Each frame: the place's inputs, the mix, the weather loops' shares, and a wading layer for a fresh
 /// step in water; with Advanced weather off every share taken away once.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_weather_audio(
     (sky, cover, local, runoff): (Option<Res<SkyState>>, Option<Res<RainCover>>, Option<Res<crate::rain_haze::LocalRain>>, Option<Res<Runoff>>),
     (wind, phys, steps, sfx): (Option<Res<crate::wind_field::WindState>>, Option<Res<PhysState>>, Option<Res<PuddleSteps>>, Option<Res<Sfx>>),
@@ -659,7 +659,7 @@ mod tests {
             assert!((last.rain_gain - full.0).abs() < 1e-5);
             assert!((last.rain_lowpass.unwrap_or(0.0) - full.1).abs() < 0.5);
         }
-        assert!(METAL_GAIN > OTHER_GAIN && METAL_CUTOFF_HZ > OTHER_CUTOFF_HZ);
+        const { assert!(METAL_GAIN > OTHER_GAIN && METAL_CUTOFF_HZ > OTHER_CUTOFF_HZ) };
     }
 
     #[test]

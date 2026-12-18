@@ -250,7 +250,7 @@ pub fn place_strike(seed: u64, cam: Vec3, base: f32, ground: f32, rain: Option<&
 /// A midpoint's hashed offset across a line (each way -1..1): level `level`'s node `j` of line
 /// `line`; the even nodes are the coarser levels' (no offset of this level).
 fn node(seed: u64, line: u32, level: u32, j: u32) -> Vec2 {
-    if j % 2 == 0 {
+    if j.is_multiple_of(2) {
         return Vec2::ZERO;
     }
     let key = (u64::from(line) << 40) | (u64::from(level) << 32) | u64::from(j);
