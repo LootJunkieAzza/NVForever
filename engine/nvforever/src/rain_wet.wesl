@@ -288,27 +288,29 @@ const CLASS_DITHER: f32 = 32.0;
 // A place this far (units) under the cover's known top asks the level-aware paths (rain_cover/deep.rs
 // `GAP`: a second level's least clear height) [design].
 const LEVEL_UNDER: f32 = 72.0;
-// The owners' marks [design: an NVForever adaptation; rain_wet.rs `twin::owned_share`]: what wets
-// itself writes a code into the colour target's alpha in the main pass, and the composite leaves
-// that share of the pixel alone, so nothing is wet twice and nothing left dry: PLANT_MARK (253/255,
-// nvforever veg_wet.wesl `VEG_WET_MARK`: trees, leaf cards, billboards, grass) and ACTOR_MARK
-// (251/255, nvf_assets nif_material.wesl `NVF_WET_ACTOR_MARK`: a tracked actor's shapes). Every
-// other opaque surface writes 1. Exact in 8-bit targets; a half-float target rounds them to
-// 0.9921875 and 0.984375. Decoded as a band, not "any low alpha": an alpha below MARK_LOWEST
-// (250.5/255: an alpha-to-coverage edge, the Pip-Boy screen's 0.25, the skin split's -1) is no
-// mark at all, share 0. Within the band the share is (1 - a) / (1 - PLANT_MARK), whole from
-// PLANT_WHOLE of it: a multisampled pixel's resolve averages its samples, so an edge between a
-// plant and the ground reads as its share and falls back smoothly, never flips; an actor's edge
-// with the ground reads as up to twice its share (left dry, never wet twice), and a plant with an
-// actor, or an actor alone, as whole. An alpha-to-coverage fragment owns its pixel only from
-// MARK_SOLID of coverage (veg_wet.wesl `VEG_WET_SOLID`, nif_material.wesl `NVF_WET_SOLID`), and
-// every other coverage from there is written as 1, so no resolved mix of a coverage edge with the
-// ground lands in the band.
-const PLANT_MARK: f32 = 0.99215686;
-const ACTOR_MARK: f32 = 0.98431373;
-const MARK_LOWEST: f32 = 0.98235294;
+// The owners' mark [design: an NVForever adaptation; rain_wet.rs `twin::owned_share`]: what wets
+// itself writes one code, OWNER_MARK (253/255), into the colour target's alpha in the main pass
+// (nvforever veg_wet.wesl `VEG_WET_MARK`: trees, leaf cards, billboards, grass; nvf_assets
+// nif_material.wesl `NVF_WET_ACTOR_MARK`, the same value: a tracked actor's shapes), and the
+// composite leaves the pixel alone, so nothing is wet twice. Every other opaque surface writes 1.
+// Exact in 8-bit targets; a half-float target holds 0.9921875. Decoded as a narrow band about the
+// mark, MARK_LOWEST to MARK_HIGHEST (252.75/255 to 253.5/255: the lower bound clear of the
+// half-float step 2028/2048 a 4x edge just under MARK_SOLID can round to), whole or not at all: a multisampled
+// pixel resolves to the mean of its samples, so a pixel with more than three quarters of its
+// samples owned (a plant with an actor too: one code) reads as owned (exactly three quarters:
+// either way, by the target's rounding), one with half or less as not, and
+// falls to the composite (an owner's part wet twice on an edge pixel: the safe side). An alpha
+// outside the band (1, an alpha-to-coverage edge, the Pip-Boy screen's 0.25, the skin split's -1)
+// is no mark. An alpha-to-coverage fragment owns its pixel only from MARK_SOLID of coverage
+// (veg_wet.wesl `VEG_WET_SOLID`, nif_material.wesl `NVF_WET_SOLID`), and every other coverage from
+// there is written as 1 while this composite may draw, so no resolved mix of a coverage edge with
+// the ground lands in the band at 2 or 4 samples; at 8, one surviving sample of an edge between
+// about 0.92 and 0.95 with seven of the ground does, and that edge pixel skips the composite
+// (rain_wet.rs tests `a_coverage_edge_never_reads_as_a_mark`).
+const OWNER_MARK: f32 = 0.99215686;
+const MARK_LOWEST: f32 = 0.99117647;
+const MARK_HIGHEST: f32 = 0.99411765;
 const MARK_SOLID: f32 = 0.96;
-const PLANT_WHOLE: f32 = 0.95;
 // Weather-aware reflections (phase 4) [design; after Weick and Zhou, "Simulating Tropical Weather
 // in Far Cry 6", GDC 2022, slides 69, 110 and 112 / guide sections 26, 47, 48 and 49; no code or
 // numbers taken; an NVForever adaptation: no relightable captures, the fallback relit in the
@@ -403,14 +405,11 @@ fn wet_fog_share(d: f32) -> f32 {
     return select(0.0, pow(t, power), t > 0.0) * clamp(wet.fog.w, 0.0, 1.0);
 }
 
-// The share of a pixel owned by what wets itself, 0..1, from the copy's alpha `a` (the marks
+// Whether a pixel is owned by what wets itself, 1 or 0, from the copy's alpha `a` (the mark
 // above; rain_wet.rs `twin::owned_share`): 0 for every other opaque surface (alpha 1) and for any
-// alpha below the band.
+// alpha outside the band (a NaN fails both tests).
 fn wet_owned(a: f32) -> f32 {
-    if !(a >= MARK_LOWEST) {
-        return 0.0;
-    }
-    return clamp((1.0 - a) / ((1.0 - PLANT_MARK) * PLANT_WHOLE), 0.0, 1.0);
+    return select(0.0, 1.0, a >= MARK_LOWEST && a <= MARK_HIGHEST);
 }
 
 // What pixel `p` shows: xyz its offset from the camera in the world, w its raw depth (reverse

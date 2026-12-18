@@ -34,21 +34,36 @@
 //!   stable as a card sways) and, while the vegetation map is on, write a mark into the colour
 //!   target's alpha in the main pass (veg_wet.wesl `VEG_WET_MARK`, 253/255; every other opaque
 //!   surface writes 1). The draw reads it from the copy (`wet_owned`), before any cover path, and
-//!   leaves the plant's share of the pixel alone: no darkening or sheen twice, with Screen-space
+//!   leaves an owned pixel alone: no darkening or sheen twice, with Screen-space
 //!   reflections off or on (the surface buffer is not needed). Chosen over a new prepass target
 //!   (a channel on every opaque pipeline, its memory and bandwidth) and over leaving the darkening
 //!   to this draw (per pixel, so a swaying card's edge would flicker across shelter edges).
 //!   Placed plants drawn through the NIF material write no mark and are wetted here as before.
-//!   **One owner a pixel** (phase 4 review): the marks are a band, not "any low alpha"
-//!   (rain_wet.wesl `wet_owned`): 253/255 for vegetation, 251/255 for a tracked actor's lit solid
-//!   shapes (nif_material.wesl `NVF_WET_ACTOR_MARK`, written with Advanced weather on whether
-//!   the actor's slot is dry or wet: actor_wet.rs wets them, so the composite must not wet them
-//!   again); anything below 250.5/255 is no mark. With alpha to coverage (`SOFT_EDGES`,
-//!   `GRASS_COVERAGE`) a mark cannot survive a partial edge's resolve, so a fragment owns its
-//!   pixel only from 0.96 of coverage (then it writes its mark and takes its own look); a partial
-//!   edge keeps its coverage, takes no look of its own and is wetted here: nothing twice, nothing
-//!   left dry. Every other coverage edge from 0.96 is written whole, so no resolved mix of an edge
-//!   with the ground falls in the band (tests `a_coverage_edge_never_reads_as_a_mark`).
+//!   **One owner a pixel** (phase 4 reviews): one mark for every owner, 253/255, written by
+//!   vegetation (veg_wet.wesl `VEG_WET_MARK`) and by a tracked actor's lit solid shapes
+//!   (nif_material.wesl `NVF_WET_ACTOR_MARK`, the same value, written with Advanced weather on
+//!   whether the actor's slot is dry or wet: actor_wet.rs wets them, so the composite must not wet
+//!   them again), so a pixel half actor and half plant stays owned. It is read as a narrow band
+//!   about the mark (rain_wet.wesl `wet_owned`, 252.75/255 to 253.5/255) and whole or not at all: a
+//!   multisampled pixel resolves to the mean of its samples, so one with more than three quarters
+//!   of its samples owned reads as owned (exactly three quarters: either way, by the target's
+//!   rounding), one with half or less as not (it falls to the composite: an
+//!   owner's part wet twice on an edge pixel, the safe side), and every alpha outside the band (1,
+//!   the Pip-Boy screen's 0.25, the skin split's -1, a coverage edge) is no mark. With alpha to
+//!   coverage (`SOFT_EDGES`, `GRASS_COVERAGE`) a mark cannot survive a partial edge's resolve, so a
+//!   fragment owns its pixel only from 0.96 of coverage (then it writes its mark and takes its own
+//!   look); a partial edge keeps its coverage, takes no look of its own and is wetted here. Every
+//!   other coverage from 0.96 is written whole while the composite may draw (trees and grass: the
+//!   vegetation map on; the NIF material, which has no such flag in the frame's globals: Advanced
+//!   weather on, a stated change of at most 4 % coverage on those edges in dry weather), so no
+//!   resolved mix of an edge with the ground falls in the band at 2 or 4 samples; at 8 samples one
+//!   surviving sample of an edge between about 0.92 and 0.95 of coverage with seven of the ground
+//!   does, and that edge pixel skips the composite (tests `a_coverage_edge_never_reads_as_a_mark`,
+//!   which enumerate the sample splits).
+//! - **Stated limits** [design]: skin pixels are still wetted by the composite on top of their own
+//!   look, because the screen-space skin pass rewrites the alpha after the opaque pass, so no mark
+//!   survives on skin. The puddles' rings take the rain at the camera (`local_rate`), so a puddle
+//!   seen across a storm front ripples as the camera's side of the front does.
 //! - **Second surfaces** (rain_cover/deep.rs): a place a second level's height under its known
 //!   top takes the level-aware paths for its film, and a lower floor the cover measured receives
 //!   puddles where the slant carries the rain in under the rim (rain_wet.wesl `LEVEL_UNDER`).
@@ -1108,24 +1123,23 @@ mod twin {
         (SEALED_SHEEN + (1.0 - SEALED_SHEEN) * porosity) * (1.0 + (METAL_SHEEN - 1.0) * metal)
     }
 
-    /// The owners' marks, the band's lowest alpha, the coverage from which an alpha-to-coverage
-    /// fragment owns its pixel, and the share from which a pixel counts as wholly owned
-    /// (rain_wet.wesl `PLANT_MARK`, `ACTOR_MARK`, `MARK_LOWEST`, `MARK_SOLID`, `PLANT_WHOLE`;
-    /// veg_wet.wesl `VEG_WET_MARK`, `VEG_WET_SOLID`; nif_material.wesl `NVF_WET_ACTOR_MARK`,
-    /// `NVF_WET_SOLID`).
-    pub const PLANT_MARK: f32 = 253.0 / 255.0;
-    pub const ACTOR_MARK: f32 = 251.0 / 255.0;
-    pub const MARK_LOWEST: f32 = 250.5 / 255.0;
+    /// The one owners' mark, the band about it, and the coverage from which an alpha-to-coverage
+    /// fragment owns its pixel (rain_wet.wesl `OWNER_MARK`, `MARK_LOWEST`, `MARK_HIGHEST`,
+    /// `MARK_SOLID`; veg_wet.wesl `VEG_WET_MARK`, `VEG_WET_SOLID`; nif_material.wesl
+    /// `NVF_WET_ACTOR_MARK`, `NVF_WET_SOLID`).
+    pub const OWNER_MARK: f32 = 253.0 / 255.0;
+    pub const MARK_LOWEST: f32 = 252.75 / 255.0;
+    pub const MARK_HIGHEST: f32 = 253.5 / 255.0;
     pub const MARK_SOLID: f32 = 0.96;
-    pub const PLANT_WHOLE: f32 = 0.95;
 
-    /// `wet_owned`: a pixel's share owned by what wets itself, from the copy's alpha; none below
-    /// the band (or for an alpha that is no number).
+    /// `wet_owned`: whether a pixel is owned by what wets itself (1) or not (0), from the copy's
+    /// alpha: owned only within the band (never for an alpha that is no number).
     pub fn owned_share(a: f32) -> f32 {
-        if a.is_nan() || a < MARK_LOWEST {
-            return 0.0;
+        if (MARK_LOWEST..=MARK_HIGHEST).contains(&a) {
+            1.0
+        } else {
+            0.0
         }
-        ((1.0 - a) / ((1.0 - PLANT_MARK) * PLANT_WHOLE)).clamp(0.0, 1.0)
     }
 
     /// A multisampled pixel's resolve: the mean of its samples' alphas.
@@ -1141,7 +1155,8 @@ mod twin {
         ((x.floor() as usize).min(n), (x.ceil() as usize).min(n))
     }
 
-    /// The alpha an alpha-to-coverage fragment of edge `edge` writes with Advanced weather on, as
+    /// The alpha an alpha-to-coverage fragment of edge `edge` writes while the composite may draw
+    /// (trees and grass: the vegetation map on; the NIF material: Advanced weather on), as
     /// tree.wesl, grass.wesl and nif_material.wesl write it: `mark` where it owns its pixel (from
     /// MARK_SOLID; `None` for a shape that owns nothing), else 1 from MARK_SOLID, else the edge.
     pub fn coverage_alpha(edge: f32, mark: Option<f32>) -> f32 {
@@ -2212,31 +2227,36 @@ mod tests {
         let tree = include_str!("tree.wesl").replace("\r\n", "\n");
         let grass = include_str!("grass.wesl").replace("\r\n", "\n");
         let nif = include_str!("../../nvf-assets/src/nif_material.wesl").replace("\r\n", "\n");
-        // One set of marks on every side, the CPU twin's.
-        let (mark, veg_mark) = (shader_f32(&wet, "PLANT_MARK"), shader_f32(&veg, "VEG_WET_MARK"));
+        // One mark on every side, the CPU twin's: plants and actors write the same code.
+        let (mark, veg_mark, nif_actor) = (shader_f32(&wet, "OWNER_MARK"), shader_f32(&veg, "VEG_WET_MARK"), shader_f32(&nif, "NVF_WET_ACTOR_MARK"));
         assert_eq!(mark, veg_mark);
-        assert!((mark - twin::PLANT_MARK).abs() < 1e-6, "{mark}");
-        let (actor, nif_actor) = (shader_f32(&wet, "ACTOR_MARK"), shader_f32(&nif, "NVF_WET_ACTOR_MARK"));
-        assert_eq!(actor, nif_actor);
-        assert!((actor - twin::ACTOR_MARK).abs() < 1e-6, "{actor}");
+        assert_eq!(mark, nif_actor, "one code for plants and actors");
+        assert!((mark - twin::OWNER_MARK).abs() < 1e-6, "{mark}");
         assert!((shader_f32(&wet, "MARK_LOWEST") - twin::MARK_LOWEST).abs() < 1e-6);
+        assert!((shader_f32(&wet, "MARK_HIGHEST") - twin::MARK_HIGHEST).abs() < 1e-6);
         for solid in [shader_f32(&wet, "MARK_SOLID"), shader_f32(&veg, "VEG_WET_SOLID"), shader_f32(&nif, "NVF_WET_SOLID")] {
             assert_eq!(solid, twin::MARK_SOLID);
         }
-        assert_eq!(shader_f32(&wet, "PLANT_WHOLE"), twin::PLANT_WHOLE);
+        assert!(!wet.contains("const ACTOR_MARK") && !wet.contains("PLANT_WHOLE"), "no second code, no partial share");
         // The writers: the main pass only (the fragments are !PREPASS_PIPELINE), only with
-        // Advanced weather on and the map on, the mark only where the fragment owns its pixel.
+        // Advanced weather on and the map on, the mark only where the fragment owns its pixel; a
+        // non-owning coverage from VEG_WET_SOLID whole only while the map is on (the composite
+        // may draw), else exactly as authored.
         assert!(veg.contains("return textureLoad(map, vec2<i32>(0, VEG_SIDE), 0).x > 0.5;"));
-        assert!(tree.contains("if veg_live && veg_wet_on(veg_wet_map) {"));
+        assert!(tree.contains("let veg_wetting = veg_live && veg_wet_on(veg_wet_map);"));
+        assert!(tree.contains("    if veg_wetting {\n        veg_own = true;"));
         assert!(tree.contains("let veg_live = globals.nvf_weather.x > 0.5;"));
         assert!(tree.contains("@if(SOFT_EDGES) veg_own = edge >= VEG_WET_SOLID;"));
-        assert!(tree.contains("@if(SOFT_EDGES) out.color.a = select(select(edge, 1.0, veg_live && edge >= VEG_WET_SOLID), VEG_WET_MARK, veg_own);"));
+        assert!(tree.contains("@if(SOFT_EDGES) out.color.a = select(select(edge, 1.0, veg_wetting && edge >= VEG_WET_SOLID), VEG_WET_MARK, veg_own);"));
         assert!(tree.contains("@if(!SOFT_EDGES) out.color.a = select(1.0, VEG_WET_MARK, veg_own);"));
         assert!(tree.contains("veg_wet_on, VEG_WET_MARK, VEG_WET_SOLID"));
         assert!(grass.contains("@if(!PREPASS_PIPELINE) if globals.nvf_weather.x > 0.5 && veg_wet_on(veg_wet_map) {"));
         assert!(grass.contains("@if(GRASS_COVERAGE) veg_own = veg_own && coverage >= VEG_WET_SOLID;"));
         assert!(grass.contains("if veg_own && veg_w > 0.0 {"));
-        assert!(grass.contains("    out.color.a = select(select(coverage, 1.0, globals.nvf_weather.x > 0.5 && coverage >= VEG_WET_SOLID), VEG_WET_MARK, veg_own);\n"));
+        assert!(grass.contains("    var veg_wetting = globals.nvf_weather.x > 0.5;\n"));
+        assert!(grass.contains("        veg_own = in.color.a >= 0.0;\n        veg_wetting = veg_own;\n"));
+        assert!(grass.find("veg_wetting = veg_own;").unwrap() < grass.find("@if(GRASS_COVERAGE) veg_own = veg_own && coverage >= VEG_WET_SOLID;").unwrap(), "the head's word, before the coverage test");
+        assert!(grass.contains("    out.color.a = select(select(coverage, 1.0, veg_wetting && coverage >= VEG_WET_SOLID), VEG_WET_MARK, veg_own);\n"));
         assert!(grass.contains("veg_wet_on, VEG_WET_MARK, VEG_WET_SOLID, VEG_WET_UNOWNED"));
         assert!(!tree.contains("veg_wet_mark") && !grass.contains("veg_wet_mark"));
         // The actors' writer (nif_material.wesl): owned whether the slot is dry or wet.
@@ -2246,15 +2266,15 @@ mod tests {
         assert!(nif.contains("@if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && SOFT_EDGES) if globals.nvf_weather.x > 0.5 && edge >= NVF_WET_SOLID {"));
         let off = crate::veg_wet::VegWet::default();
         assert!(off.texels()[crate::veg_wet::CELLS][0] < 0.5, "the map starts off: no mark");
-        // The reader: the copy's alpha before any cover path, a whole owner discarded, a share of
-        // one scaling every change.
+        // The reader: the copy's alpha before any cover path, a whole owner discarded, the
+        // verdict (1 or 0) scaling every change.
         for line in [
             "let shown = textureLoad(scene, pixel, 0);",
             "let owned = wet_owned(shown.a);",
             "if owned >= 1.0 && !viewing {\n        discard;",
             "let colour = shown.rgb;",
             "* (1.0 - smoothstep(FOG_FADE, FOG_MOST, fog)) * (1.0 - owned);",
-            "    if !(a >= MARK_LOWEST) {\n        return 0.0;\n    }\n    return clamp((1.0 - a) / ((1.0 - PLANT_MARK) * PLANT_WHOLE), 0.0, 1.0);",
+            "fn wet_owned(a: f32) -> f32 {\n    return select(0.0, 1.0, a >= MARK_LOWEST && a <= MARK_HIGHEST);\n}",
         ] {
             assert!(wet.contains(line), "{line}");
         }
@@ -2265,13 +2285,22 @@ mod tests {
         assert_eq!(twin::owned_share(1.5), 0.0, "never below none");
         for bits in [8, 16] {
             assert_eq!(twin::owned_share(twin::stored(1.0, bits)), 0.0, "{bits}");
-            assert_eq!(twin::owned_share(twin::stored(twin::PLANT_MARK, bits)), 1.0, "{bits}");
-            assert_eq!(twin::owned_share(twin::stored(twin::ACTOR_MARK, bits)), 1.0, "{bits}");
-            // A 4x multisampled pixel, k of its samples plant, resolved (the mean) and stored.
-            let shares: Vec<f32> = (0..=4).map(|k| twin::owned_share(twin::stored((k as f32 * twin::PLANT_MARK + (4 - k) as f32) / 4.0, bits))).collect();
-            assert!(shares.windows(2).all(|w| w[0] <= w[1]), "{bits}: {shares:?}");
-            assert_eq!((shares[0], shares[4]), (0.0, 1.0), "{bits}");
-            assert!((0.4..=0.6).contains(&shares[2]), "{bits}: half the samples, about half: {shares:?}");
+            assert_eq!(twin::owned_share(twin::stored(twin::OWNER_MARK, bits)), 1.0, "{bits}");
+            // A multisampled pixel, k of its n samples owned, the rest the ground's 1, resolved
+            // (the mean) and stored: all owned reads owned, half or less reads not (the
+            // composite's: the safe side); three quarters to all but one may read either way.
+            for n in [2usize, 4, 8] {
+                for k in 0..=n {
+                    let mut samples = vec![1.0; n];
+                    samples[..k].fill(twin::OWNER_MARK);
+                    let share = twin::owned_share(twin::stored(twin::resolve(&samples), bits));
+                    if k == n {
+                        assert_eq!(share, 1.0, "{bits} {n}x all owned");
+                    } else if 2 * k <= n {
+                        assert_eq!(share, 0.0, "{bits} {n}x {k} owned: half or less is the composite's");
+                    }
+                }
+            }
         }
     }
 
@@ -2304,62 +2333,83 @@ mod tests {
         assert!(!wet_wanted(None, false, &wetness, None), "no sky: nothing");
     }
 
-    /// The marks are a band (phase 4 review): only the owners' codes read as owned; every other
-    /// alpha below 1 (the Pip-Boy screen, the skin split, a coverage edge) is no mark, in an 8-bit
-    /// or a half-float target, alone or resolved with the ground at 2, 4 or 8 samples.
+    /// The mark is a narrow band (phase 4 reviews): only the one owners' code reads as owned; every
+    /// other alpha below 1 (the Pip-Boy screen, the skin split, a coverage edge, the old actor code
+    /// 251/255) is no mark, in an 8-bit or a half-float target; a pixel half actor and half plant
+    /// is one code, so wholly owned.
     #[test]
     fn only_the_owners_codes_read_as_owned() {
         for bits in [8, 16] {
-            for a in [0.25, -1.0, 0.0, 0.6, 0.9, 0.95, 0.97, 0.98] {
+            for a in [0.25, -1.0, 0.0, 0.6, 0.9, 0.95, 0.97, 0.98, 251.0 / 255.0, 0.999] {
                 assert_eq!(twin::owned_share(twin::stored(a, bits)), 0.0, "{bits}: {a}");
             }
             assert_eq!(twin::owned_share(f32::NAN), 0.0);
-            // An actor's edge with the ground: left alone, never wet twice (over, not under).
-            for n in [2usize, 4, 8] {
-                for k in 1..=n {
-                    let mut samples = vec![1.0; n];
-                    samples[..k].fill(twin::ACTOR_MARK);
-                    let share = twin::owned_share(twin::stored(twin::resolve(&samples), bits));
-                    // At least its share less one sample: an 8-bit target rounds one sample in
-                    // eight of an actor up to 1.
-                    assert!(share >= (k - 1) as f32 / n as f32 - 0.01, "{bits} {n}x {k}: {share}");
-                    // A plant with an actor: wholly owned.
-                    let mut mixed = vec![twin::PLANT_MARK; n];
-                    mixed[..k].fill(twin::ACTOR_MARK);
-                    assert_eq!(twin::owned_share(twin::stored(twin::resolve(&mixed), bits)), 1.0, "{bits} {n}x {k}");
-                }
+            for n in [1usize, 2, 4, 8] {
+                // Plants and actors in any split: every sample the same code, the pixel owned.
+                let samples = vec![twin::OWNER_MARK; n];
+                assert_eq!(twin::owned_share(twin::stored(twin::resolve(&samples), bits)), 1.0, "{bits} {n}x");
             }
         }
     }
 
-    /// No resolved mix of an alpha-to-coverage edge with the ground lands in the band, for a shape
-    /// that owns nothing and for an owner's partial edge (written as its coverage, wetted here):
-    /// the coverage model is [hypothesis] floor(a n) to ceil(a n) samples. Why MARK_SOLID is 0.96:
-    /// a 2x pixel with one sample of an edge just under it resolves to 1 - 0.5 x 0.04 = 0.98,
-    /// below the band's 250.5/255 (0.9824); at 0.97 it would read as owned.
+    /// Mixed pixels, the alpha-to-coverage mask intersected with the geometric and depth masks:
+    /// an edge's fragment survives on any number of samples from 1 up to the most its coverage
+    /// gives (alpha to coverage [hypothesis]: floor(a n) to ceil(a n) samples; geometry and depth
+    /// only take samples away), the rest the ground's 1. Enumerated over every split at 1, 2, 4
+    /// and 8 samples, every unowned coverage below MARK_SOLID (an owner's partial edge writes its
+    /// coverage too) in steps of 1/4000 and just under MARK_SOLID, in both targets.
+    ///
+    /// What is true, and asserted: no collision at 1, 2 or 4 samples (the deficit from 1 of one
+    /// sample of an edge under 0.96 in four is above 0.01, below the band in either target). At 8
+    /// samples one exists: one surviving sample of an edge between about 0.92 and 0.953 with seven
+    /// of the ground resolves into the band; two or more samples never do. A collision costs that
+    /// one edge pixel skipping the composite (its ground left dry there). A half-owned pixel never
+    /// reads as owned (it is the composite's: the safe side).
     #[test]
     fn a_coverage_edge_never_reads_as_a_mark() {
-        for n in [2usize, 4, 8] {
-            for step in 0..=1000 {
-                let edge = step as f32 / 1000.0;
-                for mark in [None, Some(twin::PLANT_MARK), Some(twin::ACTOR_MARK)] {
+        let mut edges: Vec<f32> = (0..4000).map(|s| s as f32 / 4000.0).filter(|e| *e < twin::MARK_SOLID).collect();
+        edges.extend([twin::MARK_SOLID - 1.0e-4, twin::MARK_SOLID - 1.0e-6, f32::from_bits(twin::MARK_SOLID.to_bits() - 1)]);
+        let mut collisions: Vec<(usize, usize, f32)> = Vec::new();
+        for n in [1usize, 2, 4, 8] {
+            for &edge in &edges {
+                // Whatever owns it or not, below MARK_SOLID the fragment writes its coverage.
+                for mark in [None, Some(twin::OWNER_MARK)] {
                     let alpha = twin::coverage_alpha(edge, mark);
-                    if mark.is_some() && edge >= twin::MARK_SOLID {
-                        continue;
-                    }
-                    let (fewest, most) = twin::coverage(alpha, n);
-                    for k in fewest..=most {
-                        // k samples the edge's alpha, the rest the ground's 1.
+                    assert_eq!(alpha, edge, "below MARK_SOLID the coverage as authored");
+                    let (_, most) = twin::coverage(alpha, n);
+                    for k in 1..=most {
                         let mut samples = vec![1.0; n];
                         samples[..k].fill(alpha);
                         for bits in [8, 16] {
-                            let share = twin::owned_share(twin::stored(twin::resolve(&samples), bits));
-                            assert_eq!(share, 0.0, "{n}x edge {edge} k {k} {bits}: {share}");
+                            if twin::owned_share(twin::stored(twin::resolve(&samples), bits)) > 0.0 {
+                                collisions.push((n, k, edge));
+                            }
                         }
                     }
                 }
             }
+            // From MARK_SOLID a non-owner writes 1 (no deficit at all), an owner its mark.
+            for edge in [twin::MARK_SOLID, 0.98, 1.0] {
+                assert_eq!(twin::coverage_alpha(edge, None), 1.0);
+                assert_eq!(twin::coverage_alpha(edge, Some(twin::OWNER_MARK)), twin::OWNER_MARK);
+            }
+            // Half the samples owned, the rest the ground or an edge: never owned.
+            for k in 1..=n / 2 {
+                for other in [1.0, 0.5, 0.9, 0.95] {
+                    let mut samples = vec![other; n];
+                    samples[..k].fill(twin::OWNER_MARK);
+                    for bits in [8, 16] {
+                        assert_eq!(twin::owned_share(twin::stored(twin::resolve(&samples), bits)), 0.0, "{bits} {n}x {k} owned with {other}");
+                    }
+                }
+            }
         }
+        assert!(collisions.iter().all(|c| c.0 == 8), "none at 1, 2 or 4 samples: {:?}", collisions.iter().find(|c| c.0 != 8));
+        assert!(collisions.iter().all(|c| c.1 == 1), "only one surviving sample in eight: {:?}", collisions.iter().find(|c| c.1 != 1));
+        let low = collisions.iter().map(|c| c.2).fold(f32::INFINITY, f32::min);
+        let high = collisions.iter().map(|c| c.2).fold(f32::NEG_INFINITY, f32::max);
+        assert!(!collisions.is_empty(), "the 8x range exists and is stated");
+        assert!((0.915..=0.925).contains(&low) && (0.95..=0.955).contains(&high), "the stated 8x range: {low}..{high}");
     }
 
     /// Second surfaces (rain_cover/deep.rs): a place a second level's height under its known top

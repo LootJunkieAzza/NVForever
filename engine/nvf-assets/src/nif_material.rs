@@ -335,8 +335,9 @@ fn actor_wet_enabled() -> bool {
 /// is wet twice), landscape layers and distant terrain, plants and foliage, refracting shapes, the
 /// Pip-Boy's screen and glare, and eyes. Their shader then reads one value of the frame's globals
 /// and, only with Advanced weather on, the shape's mesh tag: a tracked actor's lit solid shape
-/// writes the wet composite's actor mark as its alpha (nif_material.wesl `NVF_WET_ACTOR_MARK`,
-/// nvforever rain_wet.wesl `wet_owned`), dry or wet, so the composite never wets it a second
+/// writes the wet composite's owner mark as its alpha (nif_material.wesl `NVF_WET_ACTOR_MARK`,
+/// the same code vegetation writes; nvforever rain_wet.wesl `wet_owned`), dry or wet, so the
+/// composite never wets it a second
 /// time, and takes the actor's response while its actor is wet [design].
 pub fn actor_wet_applies(key: &NifSurfaceKey, prepass: bool, enabled: bool) -> bool {
     enabled

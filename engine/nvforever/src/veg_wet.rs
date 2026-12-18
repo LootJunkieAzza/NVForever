@@ -42,8 +42,12 @@
 //!   `VEG_WET_SOLID` (0.96) owns it; a partial edge keeps its coverage, takes no look here and is
 //!   the composite's, so nothing is wet twice or left dry. Known limit [design]: a pixel mixing
 //!   an owned sample with a partial edge's resolves below the band and is wetted by the composite
-//!   whole. With Advanced weather off the shaders test one uniform and read no texel and rebuild no
-//!   transform; with the head off they write their old alpha and the composite wets them.
+//!   whole. The mark is the one code every owner writes (a tracked actor's too), read as a narrow
+//!   band, so a pixel half plant and half actor stays owned. A non-owning coverage from
+//!   `VEG_WET_SOLID` is written whole only while the head is on (the composite may draw); with the
+//!   head off the edges are exactly as authored. With Advanced weather off the shaders test one
+//!   uniform and read no texel and rebuild no transform; with the head off they write their old
+//!   alpha and the composite wets them.
 //! - **Shedding** ([`VegDrops`]): the nearest wet foliage ([`CANDIDATES`] plants within
 //!   [`SHED_REACH`], found [`VISITS`] plants a frame) sheds a short burst of drops when the gust's
 //!   push at it rises past [`SHED_PUSH`], then waits [`COOLDOWN_SECS`] and until the push falls

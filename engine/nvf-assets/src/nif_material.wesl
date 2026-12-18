@@ -168,14 +168,17 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
 // [design: an NVForever adaptation] Who wets a pixel in the rain (nvforever rain_wet.wesl
 // `wet_owned`, the composite that reads the colour target's alpha after the opaque pass): a
 // tracked actor's lit solid shape wets itself (NVF_ACTOR_WET, nvforever actor_wet.wesl) and,
-// while Advanced weather is on, writes NVF_WET_ACTOR_MARK (251/255; rain_wet.wesl `ACTOR_MARK`)
-// as its alpha, dry slot or wet, so the composite leaves it alone. With alpha to coverage
-// (SOFT_EDGES) only a fragment covering its pixel from NVF_WET_SOLID owns it (veg_wet.wesl
-// `VEG_WET_SOLID`); a partial edge keeps its coverage and is the composite's. Every other
-// alpha-to-coverage shape's coverage from NVF_WET_SOLID is written as 1 while Advanced weather is
-// on, so no resolved mix of its edge with the ground falls in the composite's band
-// (rain_wet.rs tests `a_coverage_edge_never_reads_as_a_mark`).
-const NVF_WET_ACTOR_MARK: f32 = 0.98431373;
+// while Advanced weather is on, writes NVF_WET_ACTOR_MARK as its alpha, dry slot or wet, so the
+// composite leaves it alone: 253/255, the one code every owner writes (rain_wet.wesl
+// `OWNER_MARK`, veg_wet.wesl `VEG_WET_MARK`), so a pixel half actor and half plant stays owned.
+// With alpha to coverage (SOFT_EDGES) only a fragment covering its pixel from NVF_WET_SOLID owns
+// it (veg_wet.wesl `VEG_WET_SOLID`); a partial edge keeps its coverage and is the composite's.
+// Every other alpha-to-coverage shape's coverage from NVF_WET_SOLID is written as 1 while Advanced
+// weather is on, so no resolved mix of its edge with the ground falls in the composite's band at 2
+// or 4 samples (rain_wet.rs tests `a_coverage_edge_never_reads_as_a_mark`). The frame's globals
+// carry no flag for "the composite draws" (only Advanced weather's), so this stays on in dry
+// weather too: a stated change of at most 4 % coverage on such edges while Advanced weather is on.
+const NVF_WET_ACTOR_MARK: f32 = 0.99215686;
 const NVF_WET_SOLID: f32 = 0.96;
 
 // [design] Whether the drawing view has a cube of its own. ENVIRONMENT_MAP alone does not say

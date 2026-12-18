@@ -56,7 +56,11 @@
 //! - **For the sound** (package 10): [`Runoff::listener`], the nearest dripping site's distance from
 //!   the camera, its drip share, whether its roof is metal, and how many drip. For the ground:
 //!   [`Runoff::feed_at`], read by rain_ground.rs `update_ground` for each cell it visits while a
-//!   site drips ([`update_runoff`] is ordered before it), so the landing cells gain water.
+//!   site drips ([`update_runoff`] is ordered before it), so the landing cells gain water. The
+//!   landing is where the draw puts the splashes: one drift ([`drop_drift`]) from the slant the
+//!   step took ([`Runoff::slant`]) is packed for the draw and taken for the feed, and each frame a
+//!   site's landing is checked against the cover's top there (at most [`MAX_SITES`] lookups); drops
+//!   the wind carries over something else (in under the slab, onto a roof) feed nothing.
 //! - **Limits** [design]: rims are found only where the cover measured a second level, so a roof's
 //!   own edge over a wall (no gap under it), tree branches (not in the static collision the cover
 //!   casts against) and rims beyond the second-surface reach drip nothing; a sloped roof drips along
@@ -301,6 +305,11 @@ struct Site {
     side: u8,
     edge: Edge,
     store: Store,
+    /// Where its drops land now (game x, y: the rim's middle carried by [`drop_drift`] under this
+    /// frame's slant, as the draw puts them), while the cover's known top there is the receiver
+    /// they fall to (within [`FEED_LEVEL`] of [`Edge::land`]); `None` when the drift carries them
+    /// over something else (a roof, the slab's own top, nothing known). Kept by [`Runoff::step`].
+    drop: Option<Vec2>,
 }
 
 /// The middle of sub-square `fine` (game x, y).
@@ -370,6 +379,9 @@ pub struct Frame {
     pub eye: Option<Vec3>,
     /// Seconds on (a wait's skipped seconds in it).
     pub dt: f32,
+    /// The rain's slant (Bevy x, z per unit of fall, `rain_cover::rain_slant`): the drops' drift,
+    /// the same for the draw ([`Runoff::pack`]) and the feed ([`Runoff::feed_at`]).
+    pub slant: Vec2,
 }
 
 /// The runoff sites and their water (module notes); the one owner of both.
@@ -382,15 +394,24 @@ pub struct Runoff {
     refs: [Store; 4],
     cursor: usize,
     place: PlaceTrack,
+    /// The rain's slant of the last step ([`Frame::slant`], 0 when it was no number): the draw packs
+    /// with it ([`Runoff::slant`]) so drawn and fed landings agree.
+    slant: Vec2,
 }
 
 impl Default for Runoff {
     fn default() -> Self {
-        Runoff { listener: Drips::NONE, sites: Vec::with_capacity(MAX_SITES), refs: [Store::DRY; 4], cursor: 0, place: PlaceTrack::default() }
+        Runoff { listener: Drips::NONE, sites: Vec::with_capacity(MAX_SITES), refs: [Store::DRY; 4], cursor: 0, place: PlaceTrack::default(), slant: Vec2::ZERO }
     }
 }
 
 impl Runoff {
+    /// The rain's slant the last step took (Bevy x, z per unit of fall): [`follow_camera`] packs
+    /// the draw with it, so the splashes stand where [`Runoff::feed_at`] feeds.
+    pub fn slant(&self) -> Vec2 {
+        self.slant
+    }
+
     /// The sites held now.
     pub fn held(&self) -> usize {
         self.sites.len()
@@ -430,6 +451,7 @@ impl Runoff {
             self.reset();
         }
         let rain = if f.rain.is_finite() { f.rain.max(0.0) } else { 0.0 };
+        self.slant = if f.slant.is_finite() { f.slant } else { Vec2::ZERO };
         for (store, surface) in self.refs.iter_mut().zip(SURFACES) {
             *store = store.step(rain, times(surface), f.dt);
         }
@@ -449,6 +471,12 @@ impl Runoff {
             self.sites.clear();
             0
         };
+        // Where each site's drops land under this frame's slant, checked against the cover's top
+        // there: at most MAX_SITES lookups, none while nothing is held.
+        let slant = self.slant;
+        for s in &mut self.sites {
+            s.drop = landing_on(cover, &s.edge, slant);
+        }
         self.listener = self.listen(eye);
         examined
     }
@@ -487,7 +515,7 @@ impl Runoff {
                 self.sites.swap_remove(n);
             }
             (None, Some(e)) => {
-                let site = Site { fine, side, edge: e, store: self.refs[e.surface.code() as usize] };
+                let site = Site { fine, side, edge: e, store: self.refs[e.surface.code() as usize], drop: None };
                 if self.sites.len() < MAX_SITES {
                     self.sites.push(site);
                     return;
@@ -523,7 +551,8 @@ impl Runoff {
 
     /// The water the drips bring to the square of half-side `half` about game place `at` (x, y)
     /// whose top is at game height `level`, 0..1: the drip share of every site whose drops land
-    /// in that square (the drips' own landing place, not their drift) at that height (within
+    /// in that square (where the draw puts their splash: the rim carried by the wind's drift,
+    /// `Site::drop`, checked against the cover's top there) at that height (within
     /// [`FEED_LEVEL`]: the lower receiver the drops fall to, never the slab they leave), times
     /// [`FEED_GAIN`]. rain_ground.rs adds it to a cell's rain (`update_ground`, its `Arrival`).
     pub fn feed_at(&self, at: Vec2, half: f32, level: f32) -> f32 {
@@ -534,8 +563,10 @@ impl Runoff {
             .sites
             .iter()
             .filter(|s| {
-                let d = (s.edge.emit.truncate() - at).abs();
-                d.x <= half && d.y <= half && (s.edge.land - level).abs() <= FEED_LEVEL
+                s.drop.is_some_and(|l| {
+                    let d = (l - at).abs();
+                    d.x <= half && d.y <= half
+                }) && (s.edge.land - level).abs() <= FEED_LEVEL
             })
             .map(|s| s.store.drips() * FEED_GAIN)
             .sum();
@@ -543,7 +574,8 @@ impl Runoff {
     }
 
     /// The dripping sites near Bevy `cam` into `out` as rain_runoff.wesl reads them, the rain's
-    /// `slant` (Bevy x, z per unit of fall) carrying their drops; the sites written (module notes,
+    /// `slant` (Bevy x, z per unit of fall; [`Runoff::slant`] in the game, so the drift is the
+    /// feed's, [`drop_drift`]) carrying their drops; the sites written (module notes,
     /// [`RainRunoff::sites`]).
     pub fn pack(&self, cam: Vec3, slant: Vec2, out: &mut [Vec4; SITE_SLOTS]) -> usize {
         let mut n = 0;
@@ -562,8 +594,7 @@ impl Runoff {
                 continue;
             }
             let fall = (e.emit.z - e.land).max(1.0);
-            let drift = (slant * fall * DRIFT_SHARE).clamp_length_max(DRIFT_MOST);
-            let drift = if drift.is_finite() { drift } else { Vec2::ZERO };
+            let drift = drop_drift(slant, fall);
             // Half the rim's length, its lanes a little in from its ends; game (x, y) is Bevy (x, −z).
             let along = Vec2::new(e.along.x, -e.along.y) * (0.45 * FINE);
             let base = n * SITE_VEC4;
@@ -591,6 +622,37 @@ fn still(cover: &RainCover, s: &Site, centre: (i32, i32)) -> bool {
     }
     let p = fine_centre(s.fine);
     matches!(cover.under(p.x, p.y), Some(Under::Gap { under, .. }) if (under - DRIP_HANG - s.edge.emit.z).abs() <= MARGIN)
+}
+
+/// How far a drop falling `fall` units is carried by the rain's `slant` (Bevy x, z per unit of
+/// fall): [`DRIFT_SHARE`] of it, at most [`DRIFT_MOST`], none for a slant or fall that is no
+/// number (a fall under 1 counts as 1). Bevy x, z. The one calculation of the drift: packed for the
+/// draw ([`Runoff::pack`], rain_runoff.wesl's `drift`, its splash at `top + drift` less the fall)
+/// and taken for the feed (`landing`).
+pub fn drop_drift(slant: Vec2, fall: f32) -> Vec2 {
+    let fall = fall.max(1.0);
+    let drift = (slant * fall * DRIFT_SHARE).clamp_length_max(DRIFT_MOST);
+    if drift.is_finite() {
+        drift
+    } else {
+        Vec2::ZERO
+    }
+}
+
+/// Where the drops of rim `e` land under the rain's `slant` (Bevy x, z per unit of fall), game x,
+/// y: the rim's middle carried by [`drop_drift`] (game y is Bevy −z), as the draw puts its splash.
+/// The lanes spread along the rim by up to 0.45 of a sub-square either side of it (module notes).
+fn landing(e: &Edge, slant: Vec2) -> Vec2 {
+    let d = drop_drift(slant, e.emit.z - e.land);
+    Vec2::new(e.emit.x + d.x, e.emit.y - d.y)
+}
+
+/// [`landing`], while the cover's known top there is the receiver the drops fall to (within
+/// [`FEED_LEVEL`] of the rim's landing height); `None` over anything else.
+fn landing_on(cover: &RainCover, e: &Edge, slant: Vec2) -> Option<Vec2> {
+    let at = landing(e, slant);
+    let top = cover.height(at.x, at.y)?;
+    ((top - e.land).abs() <= FEED_LEVEL).then_some(at)
 }
 
 /// Game space to Bevy.
@@ -754,7 +816,7 @@ pub(crate) fn update_runoff(
     mut runoff: ResMut<Runoff>,
     (cover, sky, local, phys): (Option<Res<RainCover>>, Option<Res<SkyState>>, Option<Res<crate::rain_haze::LocalRain>>, Option<Res<PhysState>>),
     camera: Query<&GlobalTransform, With<FlyCam>>,
-    time: Res<Time<Virtual>>,
+    (time, wind): (Res<Time<Virtual>>, Option<Res<crate::wind_field::WindState>>),
     mut track: Local<Track>,
 ) {
     let advanced = crate::wind_field::advanced() && *AID != Aid::Off;
@@ -782,7 +844,9 @@ pub(crate) fn update_runoff(
         _ => 0.0,
     };
     let eye = camera.single().ok().map(|g| crate::world::bevy_to_game(g.translation()));
-    let examined = runoff.step(cover.as_deref(), Frame { advanced, place, rain, eye, dt: time.delta_secs() + skipped });
+    // The streaks' own slant: the drops lean as the rain does, drawn and fed alike.
+    let slant = sky.map_or(Vec2::ZERO, |s| crate::rain_cover::rain_slant(s, wind.as_deref()));
+    let examined = runoff.step(cover.as_deref(), Frame { advanced, place, rain, eye, dt: time.delta_secs() + skipped, slant });
     let l = runoff.listener;
     let now = l.dripping > 0;
     if track.told != Some(now) {
@@ -814,7 +878,7 @@ pub(crate) fn update_runoff(
 #[allow(clippy::type_complexity)]
 pub(crate) fn follow_camera(
     runoff: Res<Runoff>,
-    (sky, wind, submerged): (Option<Res<SkyState>>, Option<Res<crate::wind_field::WindState>>, Option<Res<crate::underwater::CameraSubmerged>>),
+    (sky, submerged): (Option<Res<SkyState>>, Option<Res<crate::underwater::CameraSubmerged>>),
     time: Res<Time<Virtual>>,
     mut cams: Query<(&GlobalTransform, Option<&DistanceFog>, &mut RainRunoff), With<FlyCam>>,
     mut clock: Local<f64>,
@@ -830,9 +894,9 @@ pub(crate) fn follow_camera(
         return;
     };
     let cam = gt.translation();
-    // The streaks' own slant: the drops lean as the rain does.
-    let slant = crate::rain_cover::rain_slant(sky, wind.as_deref());
-    let n = runoff.pack(cam, slant, &mut ro.sites);
+    // The slant the stores' step took (update_runoff, chained before): the drift packed here is
+    // the one the ground's feed lands (`drop_drift`).
+    let n = runoff.pack(cam, runoff.slant(), &mut ro.sites);
     let (air_fog, colour, display) = crate::medium_air_grid::camera_air_fog(fog);
     ro.origin = cam.extend((n as u32 * LANES) as f32);
     ro.clock = Vec4::new(*clock as f32, GRAVITY, SPLASH_LIFE, 0.0);
@@ -1051,7 +1115,7 @@ mod tests {
     }
 
     fn frame(rain: f32, dt: f32) -> Frame {
-        Frame { advanced: true, place: outdoors(0), rain, eye: Some(EYE), dt }
+        Frame { advanced: true, place: outdoors(0), rain, eye: Some(EYE), dt, slant: Vec2::ZERO }
     }
 
     /// Steps `secs` at `dt` with `rain`, every frame within the scan's budget and the cap.
@@ -1268,6 +1332,7 @@ mod tests {
             let (a, b, c, d) = (out[k * SITE_VEC4], out[k * SITE_VEC4 + 1], out[k * SITE_VEC4 + 2], out[k * SITE_VEC4 + 3]);
             assert!((a.w - (AWNING_UNDER - DRIP_HANG)).abs() < 1e-3, "the fall");
             assert!(b.x > 0.0 && b.y == 0.0 && Vec2::new(b.x, b.y).length() <= DRIFT_MOST + 1e-3, "drift downwind {b}");
+            assert_eq!(Vec2::new(b.x, b.y), drop_drift(Vec2::new(0.3, 0.0), a.w), "the drift the feed takes");
             assert!((0.0..=1.0).contains(&c.x) && c.z == LANES as f32 && c.w == (c.w as u32) as f32 && (c.w as u32) < (1 << 24));
             assert_eq!(d.x, KIND_METAL);
         }
@@ -1287,9 +1352,12 @@ mod tests {
     }
 
     /// The drips wet the ground they land on (rain_ground.rs `update_ground`'s wiring, done here
-    /// with the awning's real sites): with every cell sheltered from the rain itself, the cells
-    /// under a drip line gain film and water through three minutes of rain while a cell away from
-    /// every rim stays dry.
+    /// with the awning's real sites and the cover's real heights, as `update_ground` reads them):
+    /// with every cell sheltered from the rain itself and a wind carrying the drops a whole cell
+    /// (+x, [`DRIFT_MOST`]), the cell where the draw puts a drip line's splashes gains film and
+    /// water through three minutes of rain, while the cell of its emission column and a cell away
+    /// from every rim stay dry; drops the wind carries in under the
+    /// awning (its top there is no receiver they reach) feed nothing.
     #[test]
     fn a_drip_line_wets_the_cells_it_lands_on_and_no_other() {
         use crate::rain_cover::Exposure;
@@ -1301,23 +1369,62 @@ mod tests {
         let eye = to_bevy(EYE);
         let eye = Vec2::new(eye.x, eye.z);
         let sheltered = Probe { exposure: Exposure::new(0.0, 1.0), share: 1.0 };
+        // Bevy +x is game +x: a slant of 0.5 over a fall of 199 drifts 49.75, held to 48.
+        let windy = Frame { slant: Vec2::new(0.5, 0.0), ..frame(1.0, DT) };
         for _ in 0..(180.0 / DT) as usize {
-            runoff.step(Some(&cover), frame(1.0, DT));
+            runoff.step(Some(&cover), windy);
             ground.step_with(eye, (1.0, 0.0, DT), (RainWetness::DRY, Vec2::ZERO), budget(DT), |xz| {
-                // The ground's top is at 0 everywhere about the awning (game height).
-                let feed = runoff.feed_at(Vec2::new(xz.x, -xz.y), 0.5 * CELL, 0.0);
+                // As rain_ground.rs `update_ground`: the cover's top over the cell's middle.
+                let top = cover.height(xz.x, -xz.y);
+                let feed = top.map_or(0.0, |top| runoff.feed_at(Vec2::new(xz.x, -xz.y), 0.5 * CELL, top));
                 (sheltered, Arrival { feed, ..Arrival::NONE })
             });
         }
         assert!(runoff.listener.dripping > 0);
-        // The middle of the cell a drip line lands in (Bevy x, z from game x, y).
-        let landing = runoff.sites()[0].edge.emit;
+        assert_eq!(runoff.slant(), Vec2::new(0.5, 0.0), "the draw packs the slant the feed took");
+        // A site on the far x rim (x 640 + EDGE_OUT), its emission between y 0 and 100.
+        let site = *runoff.sites().iter().find(|s| s.edge.emit.x > 641.0 && (0.0..=100.0).contains(&s.edge.emit.y)).expect("a site on the far rim");
+        let emit = site.edge.emit;
+        let drop = site.drop.expect("its landing is open ground");
+        assert!((drop.x - (emit.x + DRIFT_MOST)).abs() < 1e-3 && (drop.y - emit.y).abs() < 1e-3, "{drop} from {emit}");
+        assert_eq!(drop, landing(&site.edge, Vec2::new(0.5, 0.0)));
+        let d = drop_drift(Vec2::new(0.5, 0.0), emit.z - site.edge.land);
+        assert!((d - Vec2::new(DRIFT_MOST, 0.0)).length() < 1e-3, "the draw's drift: {d}");
+        // The cells (Bevy x, z from game x, y), each at its real top.
         let cell = |v: f32| ((v / CELL).floor() + 0.5) * CELL;
-        let under = ground.held_at(Vec3::new(cell(landing.x), 0.0, cell(-landing.y)), Some(0.0)).0;
-        assert!(under.film > 0.3 && under.water > 0.05, "under the drips: {under:?}");
+        let at = |g: Vec2| {
+            let (x, z) = (cell(g.x), cell(-g.y));
+            let top = cover.height(x, -z).expect("known");
+            (ground.held_at(Vec3::new(x, top, z), Some(top)).0, top)
+        };
+        let (landed, top) = at(drop);
+        assert_eq!(top, 0.0, "the ground");
+        assert!(landed.film > 0.3 && landed.water > 0.05, "where the splashes are: {landed:?}");
+        assert_ne!(cell(drop.x), cell(emit.x), "a whole cell downwind");
+        let (column, _) = at(emit.truncate());
+        assert_eq!((column.film, column.water), (0.0, 0.0), "the emission column: {column:?}");
         // Beside: the camera's own place, some 200 units from the nearest rim.
-        let beside = ground.held_at(Vec3::new(cell(EYE.x), 0.0, cell(-EYE.y)), Some(0.0)).0;
+        let (beside, _) = at(EYE.truncate());
         assert_eq!((beside.film, beside.water), (0.0, 0.0), "beside the drips: {beside:?}");
+        // Drops carried in under the awning from its near x rim (x 512 − EDGE_OUT) land under the
+        // slab, where the cover's top is the awning's: no receiver known, no feed.
+        let near: Vec<&Site> = runoff.sites().iter().filter(|s| s.edge.emit.x < 511.0).collect();
+        assert!(!near.is_empty());
+        assert!(near.iter().all(|s| s.drop.is_none()), "{near:?}");
+        // The shader takes the packed drift as it is: its splash at the rim plus the drift, less the fall.
+        let wesl = include_str!("rain_runoff.wesl").replace("\r\n", "\n");
+        for line in ["let drift = vec3<f32>(b.x, 0.0, b.y);", "let fall = max(a.w, 1.0);", "let foot = top + drift - vec3<f32>(0.0, fall, 0.0);"] {
+            assert!(wesl.contains(line), "{line}");
+        }
+        let rs = include_str!("rain_runoff.rs").replace("\r\n", "\n");
+        for line in [
+            concat!("let drift = drop_drift(slant, ", "fall);"),
+            concat!("out[base + 1] = Vec4::new(drift.x, drift.y, ", "along.x, along.y);"),
+            concat!("let n = runoff.pack(cam, runoff.slant(), ", "&mut ro.sites);"),
+            concat!("s.drop = landing_on(cover, &s.edge, ", "slant);"),
+        ] {
+            assert!(rs.contains(line), "{line}");
+        }
     }
 
     #[test]

@@ -288,10 +288,12 @@ fn fragment(
     // across a cell's edge keeps it. The fragment owns its pixel (writes the mark below, takes the
     // look) only with Advanced weather on and the map on, and with alpha to coverage only where it
     // covers the pixel whole (VEG_WET_SOLID); otherwise the wet composite owns it. Off: one
-    // uniform test, no texel read, no transform rebuilt.
+    // uniform test, no texel read, no transform rebuilt. `veg_wetting`: the map's head on, so the
+    // wet composite may draw (veg_wet.rs: the head is on while rain falls or anything shows wet).
     let veg_live = globals.nvf_weather.x > 0.5;
+    let veg_wetting = veg_live && veg_wet_on(veg_wet_map);
     var veg_own = false;
-    if veg_live && veg_wet_on(veg_wet_map) {
+    if veg_wetting {
         veg_own = true;
         @if(SOFT_EDGES) veg_own = edge >= VEG_WET_SOLID;
     }
@@ -328,9 +330,10 @@ fn fragment(
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     // The vegetation mark (nvforever::veg_wet `VEG_WET_MARK`) where the fragment owns its pixel:
     // the wet ground's composite leaves it to the look above. Elsewhere the alpha as before: the
-    // edge with alpha to coverage (from VEG_WET_SOLID whole while Advanced weather is on, so no
-    // resolved mix of it reads as a mark), else 1.
-    @if(SOFT_EDGES) out.color.a = select(select(edge, 1.0, veg_live && edge >= VEG_WET_SOLID), VEG_WET_MARK, veg_own);
+    // edge with alpha to coverage (from VEG_WET_SOLID whole while the map is on and the composite
+    // may draw, so no resolved mix of it reads as a mark; with the map off exactly as authored),
+    // else 1.
+    @if(SOFT_EDGES) out.color.a = select(select(edge, 1.0, veg_wetting && edge >= VEG_WET_SOLID), VEG_WET_MARK, veg_own);
     @if(!SOFT_EDGES) out.color.a = select(1.0, VEG_WET_MARK, veg_own);
     return out;
 }

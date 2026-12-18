@@ -97,7 +97,7 @@ fn veg_wet_look(w: f32, darken: f32, sheen: f32, far: f32) -> vec2<f32> {
 
 // One owner a pixel [design: an NVForever adaptation]. A vegetation fragment that takes this
 // module's look OWNS its pixel and writes VEG_WET_MARK as its alpha in the main pass; the
-// full-screen wet composite (rain_wet.wesl `wet_owned`, `PLANT_MARK`) then leaves the pixel alone,
+// full-screen wet composite (rain_wet.wesl `wet_owned`, `OWNER_MARK`) then leaves the pixel alone,
 // so nothing is wet twice. A fragment that does not own its pixel writes the alpha it wrote before
 // this module (1, or its coverage) and takes no look here: the composite wets it, so nothing is
 // left dry. A fragment owns its pixel only while Advanced weather is on (the frame's globals,
@@ -105,12 +105,16 @@ fn veg_wet_look(w: f32, darken: f32, sheen: f32, far: f32) -> vec2<f32> {
 // and rebuilds no transform) and the map's head says on (`veg_wet_on`); with alpha to coverage
 // (SOFT_EDGES, GRASS_COVERAGE) only where it covers its pixel whole, a coverage from
 // VEG_WET_SOLID: a partial edge's alpha is its coverage, which no mark survives, so the composite
-// owns those pixels. The mark is 253/255: exact in 8-bit targets, 0.9921875 in half-float ones,
-// nearly 1 in a saved picture.
+// owns those pixels. The mark is 253/255, the one code every owner writes (an actor's too,
+// nif_material.wesl `NVF_WET_ACTOR_MARK`): exact in 8-bit targets, 0.9921875 in half-float ones,
+// nearly 1 in a saved picture. While the map's head says on (the composite may draw), a
+// non-owning coverage from VEG_WET_SOLID is written whole (tree.wesl, grass.wesl `veg_wetting`);
+// with the head off the edges are exactly as authored.
 const VEG_WET_MARK: f32 = 0.99215686;
 // The coverage from which an alpha-to-coverage fragment owns its pixel (writes the mark, whose
 // own coverage is then whole: rain_wet.rs `twin::coverage`) [design: below it the resolved alpha
-// of any mix with the ground lies outside the composite's band, rain_wet.wesl `MARK_LOWEST`].
+// of a mix of one edge with the ground lies outside the composite's band at 2 and 4 samples,
+// rain_wet.wesl `MARK_LOWEST`; at 8 one narrow range does, rain_wet.rs tests].
 const VEG_WET_SOLID: f32 = 0.96;
 // The colour alpha grass's vertex stage hands its fragment where the plant does not own its
 // pixel (grass.wesl; a wetness is 0..1).

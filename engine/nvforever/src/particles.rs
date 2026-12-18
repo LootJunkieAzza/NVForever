@@ -359,9 +359,11 @@ pub fn birth_share(dust: f32, front: f32) -> f32 {
 /// after Weick and Zhou, "Simulating Tropical Weather in Far Cry 6", GDC 2022, guide section 05
 /// (one shared weather signal for every consumer, slide 28); no code or numbers taken].
 ///
-/// 1 exactly with Advanced weather off (`on` false), when no rain falls (`raining` false: snow, ash
-/// and dust keep their authored models as they are, rain only as rain_wet.rs takes it,
-/// `crate::rain_streaks::rain_intensity(sky) > 0`), with the share unknown or not a number, and in
+/// 1 exactly with Advanced weather off (`on` false), when the model held is not a falling rain
+/// weather's own (`raining` false: rain falls, `crate::rain_streaks::rain_intensity(sky) > 0` as
+/// rain_wet.rs takes it, and [`HeldPrecip::is_rain`] says the model held is the one weather_fx.rs
+/// chose from a weather classified rain; snow, ash and dust models, also an outgoing ash model while a
+/// model-less rain fades in, keep their authored rate), with the share unknown or not a number, and in
 /// steady weather (the front's share is then 1). 0 ahead of a front. Behind it, during the change,
 /// the front's share is the weather's full rain over its rain now (above 1): held to 1, so the
 /// authored model is never made denser than the file; when it is placed and taken away stays the
@@ -388,22 +390,83 @@ pub(crate) fn precip_front(
     camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
     mut drops: PrecipEmitters,
     mut was_on: Local<bool>,
+    mut held: Local<HeldPrecip>,
 ) {
     let on = crate::wind_field::advanced();
     if !on && !*was_on {
         return;
     }
     *was_on = on;
-    let raining = on && sky.as_deref().is_some_and(|s| crate::rain_streaks::rain_intensity(s) > 0.0);
+    let rain_now = on && sky.as_deref().is_some_and(|s| crate::rain_streaks::rain_intensity(s) > 0.0);
     let share = field.as_deref().zip(camera.single().ok()).map(|(f, c)| {
         let t = c.translation();
         f.front.share(Vec2::new(t.x, t.z))
     });
-    let factor = front_factor(on, raining, share);
     for mut em in &mut drops {
-        if em.weather.is_some() && em.front != factor {
+        if em.weather.is_none() {
+            continue;
+        }
+        let raining = rain_now && sky.as_deref().is_some_and(|s| held.is_rain(s, &em.path));
+        let factor = front_factor(on, raining, share);
+        if em.front != factor {
             em.front = factor;
         }
+    }
+}
+
+/// The weather whose precipitation model weather_fx.rs draws now, if the model `held` (the
+/// emitter's path, `ModelEmitter::path`, the archive path `fnv_actor::resolve::mesh_path` gives) is
+/// that choice: the shown weather, then the outgoing one, the first with a model whose fade bytes
+/// let it fall (weather_fx.rs `weather_fx`, "What should sound and fall now", and `effective`; the
+/// lines mirrored are pinned by a test). The test aid's model stands in for the shown weather's
+/// missing one: a held model that is no shown weather's own is taken as the aid's. `None` when the
+/// choice now is another model (the holder is replaced one frame later) [design: NVForever
+/// adaptation; the holder carries no record of its weather, so this mirrors the choice from the sky
+/// state].
+pub fn held_precip_weather<'a>(current: &'a fnv_world::sky::Weather, prev: Option<&'a fnv_world::sky::Weather>, fade: f32, held: &str) -> Option<&'a fnv_world::sky::Weather> {
+    use crate::weather_fx::{fade_share_on, Role};
+    let own = |w: &fnv_world::sky::Weather| w.precipitation_model.as_deref().map(fnv_actor::resolve::mesh_path);
+    let shown = [(Some(current), if prev.is_some() { Role::Incoming(fade) } else { Role::Steady }), (prev, Role::Outgoing(fade))];
+    let aid = !shown.iter().any(|(w, _)| w.and_then(own).as_deref() == Some(held));
+    for (i, (w, role)) in shown.into_iter().enumerate() {
+        let Some(w) = w else { continue };
+        let model = own(w).or_else(|| (i == 0 && aid).then(|| held.to_string()));
+        if let (Some(m), true) = (model, fade_share_on(w.precipitation_fade, role)) {
+            return (m == held).then_some(w);
+        }
+    }
+    None
+}
+
+/// [`precip_front`]'s memory of [`held_precip_weather`]'s answer, worked out again only when the
+/// weathers, their fade bytes' verdicts or the model held change (no allocation in steady weather or
+/// through a change's frames).
+#[derive(Default)]
+pub(crate) struct HeldPrecip {
+    key: Option<(u32, Option<u32>, bool, bool)>,
+    path: String,
+    rain: bool,
+}
+
+impl HeldPrecip {
+    /// Whether the model `held` is the one weather_fx.rs chose now, from a weather classified rain
+    /// (`rain_haze::fall_kind`, as storm_front.rs `change_of` takes the rain weather of a change).
+    pub(crate) fn is_rain(&mut self, sky: &crate::sky::SkyState, held: &str) -> bool {
+        use crate::weather_fx::{fade_share_on, Role};
+        let role = if sky.prev.is_some() { Role::Incoming(sky.fade) } else { Role::Steady };
+        let key = (
+            sky.weather.form_id,
+            sky.prev.as_ref().map(|p| p.form_id),
+            fade_share_on(sky.weather.precipitation_fade, role),
+            sky.prev.as_ref().is_some_and(|p| fade_share_on(p.precipitation_fade, Role::Outgoing(sky.fade))),
+        );
+        if self.key != Some(key) || self.path != held {
+            self.key = Some(key);
+            self.path.clear();
+            self.path.push_str(held);
+            self.rain = held_precip_weather(&sky.weather, sky.prev.as_ref(), sky.fade, held).is_some_and(|w| crate::rain_haze::fall_kind(w) == Some(crate::rain_haze::Kind::Rain));
+        }
+        self.rain
     }
 }
 
@@ -2795,6 +2858,71 @@ mod tests {
         assert!(all > 150, "{all}");
         assert_eq!(none, 0);
         assert!((half as f64 - all as f64 * 0.5).abs() <= 2.0, "{half} of {all}");
+    }
+
+    /// The front throttles only the rain weather's own model: an outgoing ash model while a
+    /// model-less rain fades in keeps its rate, the incoming rain's own model follows the front, snow
+    /// keeps its rate; and the choice mirrored is weather_fx.rs's own.
+    #[test]
+    fn the_front_throttles_only_the_rain_weathers_model() {
+        use fnv_actor::resolve::mesh_path;
+        use fnv_world::sky::Weather;
+        let ash = Weather { form_id: 0x40, classification: 0, precipitation_model: Some("effects\\ash.nif".into()), precipitation_fade: (52, 128), ..Default::default() };
+        let bare_rain = Weather { form_id: 0x50, classification: 4, rainy: true, ..Default::default() };
+        let rain = Weather { form_id: 0x10, classification: 4, precipitation_model: Some("effects\\rain.nif".into()), precipitation_fade: (52, 128), ..Default::default() };
+        let clear = Weather { form_id: 0x20, classification: 1, ..Default::default() };
+        let snow = Weather { form_id: 0x30, classification: 8, precipitation_model: Some("effects\\snow.nif".into()), ..Default::default() };
+        let sky = |current: &Weather, prev: Option<&Weather>, fade: f32| {
+            let mut s = crate::sky::SkyState::default();
+            s.weather = current.clone();
+            s.prev = prev.cloned();
+            s.fade = fade;
+            s
+        };
+        let ahead = Some(0.0);
+        // Outgoing ash, incoming model-less rain: rain falls, the ash model is held, its rate stays.
+        let s = sky(&bare_rain, Some(&ash), 0.3);
+        assert!(crate::rain_streaks::rain_intensity(&s) > 0.0, "the incoming rain counts as falling");
+        let held = mesh_path("effects\\ash.nif");
+        assert_eq!(held_precip_weather(&s.weather, s.prev.as_ref(), s.fade, &held).map(|w| w.form_id), Some(0x40));
+        let mut memo = HeldPrecip::default();
+        assert!(!memo.is_rain(&s, &held));
+        assert_eq!(front_factor(true, memo.is_rain(&s, &held), ahead), 1.0, "ash keeps its births");
+        // The incoming rain's own model follows the front.
+        let s = sky(&rain, Some(&clear), 0.5);
+        let held = mesh_path("effects\\rain.nif");
+        assert!(memo.is_rain(&s, &held));
+        assert_eq!(front_factor(true, memo.is_rain(&s, &held), ahead), 0.0, "ahead of the front: none");
+        assert_eq!(front_factor(true, memo.is_rain(&s, &held), Some(0.4)), 0.4);
+        // A frame late: the rain's model chosen now, the ash model still held: untouched.
+        let s = sky(&rain, Some(&ash), 0.5);
+        assert!(!memo.is_rain(&s, &mesh_path("effects\\ash.nif")));
+        // The rain fading out to clear: its own model still held follows the trailing edge.
+        let s = sky(&clear, Some(&rain), 0.3);
+        assert!(memo.is_rain(&s, &held));
+        // Snow: never.
+        let s = sky(&snow, None, 1.0);
+        let held = mesh_path("effects\\snow.nif");
+        assert_eq!(held_precip_weather(&s.weather, None, 1.0, &held).map(|w| w.form_id), Some(0x30));
+        assert!(!memo.is_rain(&s, &held));
+        assert_eq!(front_factor(true, memo.is_rain(&s, &held), ahead), 1.0, "snow: untouched");
+        // The test aid's model on a shown model-less rain weather counts as that weather's.
+        let s = sky(&bare_rain, None, 1.0);
+        assert!(memo.is_rain(&s, &mesh_path("effects\\aid.nif")));
+        // The mirrored choice (weather_fx.rs `weather_fx` and `effective`).
+        let src = include_str!("weather_fx.rs");
+        for line in [
+            "let mut shown: Vec<(&Weather, Role)> = vec![(&current, if prev.is_some() { Role::Incoming(sky.fade) } else { Role::Steady })];",
+            "shown.push((p, Role::Outgoing(sky.fade)));",
+            "let (model, sounds) = effective(w, i == 0, &fx.aid);",
+            "let raining = !sheltered && fade_share_on(w.precipitation_fade, role);",
+            "if let (Some(m), true, None) = (model, raining, &want_precip) {",
+            "let mut model = w.precipitation_model.as_deref().map(fnv_actor::resolve::mesh_path);",
+            "model = aid.precip.as_deref().map(fnv_actor::resolve::mesh_path);",
+            "commands.entity(holder).insert(crate::particles::ModelEmitter::precipitation(m.clone()));",
+        ] {
+            assert!(src.contains(line), "weather_fx.rs no longer has: {line}");
+        }
     }
 
     /// An air-driven square turns along its drop's velocity on screen; a drop falling

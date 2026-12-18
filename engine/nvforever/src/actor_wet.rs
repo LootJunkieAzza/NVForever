@@ -580,7 +580,9 @@ impl Plugin for ActorWetPlugin {
         nvf_assets::nif_material::enable_actor_wet();
         app.init_resource::<ActorWet>()
             .init_resource::<NvfActorWet>()
-            .add_systems(PostUpdate, (track.after(crate::rain_haze::follow_weather), classify_shapes, tag_shapes.after(track).after(classify_shapes)));
+            // `track` after the ground's map (rain_ground.rs `update_ground`): an actor's seed reads
+            // this frame's map, not the one before a camera jump or newly streamed ground.
+            .add_systems(PostUpdate, (track.after(crate::rain_haze::follow_weather).after(crate::rain_ground::update_ground), classify_shapes, tag_shapes.after(track).after(classify_shapes)));
     }
 }
 

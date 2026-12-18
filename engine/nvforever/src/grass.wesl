@@ -451,11 +451,15 @@ fn fragment(
     // The plant's wetness from the colour's alpha (grass_vertex), the alpha set back to 1; a
     // negative alpha (VEG_WET_UNOWNED): the plant does not own its pixels. Without vertex colours
     // it never does (the composite wets it).
+    // `veg_wetting`: the map's head on (the vertex stage read it), so the wet composite may draw;
+    // without vertex colours the stage says nothing and Advanced weather alone stands for it.
     var veg_in = in;
     var veg_w = 0.0;
     var veg_own = false;
+    var veg_wetting = globals.nvf_weather.x > 0.5;
     @if(VERTEX_COLORS) {
         veg_own = in.color.a >= 0.0;
+        veg_wetting = veg_own;
         veg_w = max(in.color.a, 0.0);
         veg_in.color.a = 1.0;
     }
@@ -570,8 +574,8 @@ fn fragment(
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     // The vegetation mark (nvforever::veg_wet `VEG_WET_MARK`) where the blade owns its pixel: the
     // wet ground's composite leaves it to the look above. Elsewhere the coverage as before (1
-    // without alpha to coverage; from VEG_WET_SOLID whole while Advanced weather is on, so no
-    // resolved mix of it reads as a mark).
-    out.color.a = select(select(coverage, 1.0, globals.nvf_weather.x > 0.5 && coverage >= VEG_WET_SOLID), VEG_WET_MARK, veg_own);
+    // without alpha to coverage; from VEG_WET_SOLID whole while the map is on and the composite may
+    // draw, so no resolved mix of it reads as a mark; with the map off exactly as authored).
+    out.color.a = select(select(coverage, 1.0, veg_wetting && coverage >= VEG_WET_SOLID), VEG_WET_MARK, veg_own);
     return out;
 }
