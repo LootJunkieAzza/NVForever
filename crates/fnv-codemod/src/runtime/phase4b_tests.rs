@@ -412,3 +412,72 @@ fn destructible_meshes_are_gltf_only_and_take_game_paths() {
         assert!(phase4b::validate_destructible(&spec(r, c)).is_err(), "{r} {c}");
     }
 }
+
+/// #8192: the `game:/` gate holds at the real host boundaries (a loaded mod's
+/// calls and `Host::run_dialogue_choice`), for every API a path-taking
+/// binding exists in, not only the validators called directly.
+#[test]
+fn game_asset_paths_are_gated_at_host_boundaries_per_manifest_api() {
+    use crate::phase2a::RecordingPhase2aHost;
+    use crate::phase2c::{DialogueChoiceEvent, Phase2cHost, RecordingPhase2cHost};
+
+    assert_eq!(ApiVersion::parse("0.4.1").unwrap(), ApiVersion::V041);
+    assert_eq!(ApiVersion::V041.as_str(), "0.4.1");
+    assert!(ApiVersion::V04 < ApiVersion::V041);
+
+    for api in ["0.2", "0.3", "0.3.1", "0.4", "0.4.1"] {
+        let allowed = api == "0.4.1";
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("codemod.toml"),
+            format!(
+                "id = \"gate-{}\"\nname = \"Gate\"\nversion = \"1.0.0\"\napi = \"{api}\"\n\
+                 runtime = \"luau\"\nscripts = [\"main.luau\"]\nauthors = [\"T\"]\n\
+                 license = \"MIT\"\ndescription = \"d\"\n\
+                 permissions = [\"audio.play\", \"dialogue.write\", \"events\"]\n\
+                 function-prefix = \"Gt_\"\n",
+                api.replace('.', "-")
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("main.luau"),
+            format!(
+                "local allowed = {allowed}\n\
+                 function on_init()\n\
+                   local h, err = audio.play_sound_2d('game:/sound/fx/ping.wav', 0.8, 1.0)\n\
+                   assert((h ~= nil) == allowed, 'play_sound_2d at {api}: ' .. tostring(err and err.message))\n\
+                   if not allowed then assert(err.message:find('0.4.1', 1, true)) end\n\
+                   local d, derr = dialogue_audio.say_line(0x14, 'hi', 'game:/sound/fx/a.wav', 1.0)\n\
+                   assert((d ~= nil) == allowed, 'say_line at {api}')\n\
+                 end\n\
+                 function on_dialogue_choice(ev)\n\
+                   return {{ next_node_id = 'n', text = 't', choices = {{}}, close = false,\n\
+                            audio_asset = 'game:/sound/fx/a.wav', duration_secs = 1.0 }}\n\
+                 end\n"
+            ),
+        )
+        .unwrap();
+        let pkg = Package::open(dir.path()).unwrap_or_else(|e| panic!("{api}: {e:#}"));
+        let world = super::gameplay_tests::WorldFixture::combat();
+        let mut game = world.game();
+        let mut host = super::tests::host();
+        host.set_phase2a_host(std::sync::Arc::new(RecordingPhase2aHost::default()))
+            .unwrap();
+        host.set_phase2c_host(RecordingPhase2cHost::new() as std::sync::Arc<dyn Phase2cHost>)
+            .unwrap();
+        host.load_package_in_game(&pkg, dir.path(), None, &mut game)
+            .unwrap_or_else(|e| panic!("{api}: {e:#}"));
+        let response = host.run_dialogue_choice(
+            &pkg.manifest.id,
+            Some(&mut game),
+            &DialogueChoiceEvent {
+                npc: 0xFF00_1000,
+                node_id: "root".into(),
+                choice_id: "c".into(),
+                check_passed: true,
+            },
+        );
+        assert_eq!(response.is_some(), allowed, "run_dialogue_choice at {api}");
+    }
+}
