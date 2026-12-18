@@ -472,7 +472,8 @@ fn update_ripples(
     }
 
     rp.acc = (rp.acc + time.delta_secs()).min(STEP * 4.0);
-    let rate = drop_rate(sky.interior.is_none() && sky.weather.rainy, water_weather.as_deref().and_then(crate::water_weather::WaterWeather::rain_on_water));
+    // From the fade's start, or under a stretched fade from its rain's share (#5492).
+    let rate = drop_rate(sky.interior.is_none() && sky.rain_on_water(), water_weather.as_deref().and_then(crate::water_weather::WaterWeather::rain_on_water));
     let raining = rate > 0.0 && params.is_some();
     let mut stepped = false;
     while rp.acc >= STEP {
