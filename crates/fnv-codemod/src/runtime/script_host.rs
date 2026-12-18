@@ -11,9 +11,6 @@ use wasmtime::{
 
 // Built from crates/fnv-codemod/luau-host. The bytes never come from a mod package.
 const LUAU_HOST: &[u8] = include_bytes!("../../assets/luau_host.wasm");
-// [design] The 0.3.1 render extensions and 0.4 motion bindings ship in
-// distinct trusted hosts. Select by manifest API, never by guest input.
-const LUAU_HOST_V031: &[u8] = include_bytes!("../../assets/luau_host_v031.wasm");
 type ScriptFiles = [(String, Vec<u8>)];
 
 pub(super) struct GuestStart<'a> {
@@ -95,10 +92,9 @@ impl<'a> Source<'a> {
         Ok(Self::Wasm(bytes))
     }
 
-    pub(super) fn component(self, api: crate::ApiVersion) -> &'a [u8] {
+    pub(super) fn component(self) -> &'a [u8] {
         match self {
             Self::Wasm(bytes) => bytes,
-            Self::ScriptHost(_) if api == crate::ApiVersion::V031 => LUAU_HOST_V031,
             Self::ScriptHost(_) => bundled(),
         }
     }
@@ -124,11 +120,6 @@ pub(super) fn component(engine: &Engine) -> Result<Component> {
     // script-host Engine; the bundled Luau script host has its own compiled component cell.
     static LUAU: Cell = OnceLock::new();
     compiled(engine, &LUAU, bundled())
-}
-
-pub(super) fn component_v031(engine: &Engine) -> Result<Component> {
-    static LUAU_V031: Cell = OnceLock::new();
-    compiled(engine, &LUAU_V031, LUAU_HOST_V031)
 }
 
 fn compiled(engine: &Engine, cell: &Cell, bytes: &[u8]) -> Result<Component> {
