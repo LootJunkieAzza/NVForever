@@ -815,6 +815,9 @@ fn end_now(world: &mut World) {
     };
     if let Some(file) = handed_over {
         crate::frame_telemetry::finish_for_exit(world);
+        // A pipeline-cache save still running makes driver calls: waited for, with a
+        // limit, as in `main` (#8480).
+        crate::pipeline_disk_cache::wait_for_save();
         // Before Streamline's shutdown, as in `main`: no Vulkan call alongside it.
         crate::gpu_poll::stop();
         crate::dlss::end_now(world, "the run hands over to a new one");

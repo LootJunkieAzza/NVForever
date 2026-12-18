@@ -212,6 +212,8 @@ mod lips;
 mod memory_budget;
 mod wine;
 mod gpu_poll;
+// Bounded waits for threads at exit (#8480).
+mod exit_wait;
 mod pilot;
 mod pilot_frame;
 mod pipeline_gate;
@@ -3706,6 +3708,14 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     #[cfg(uikit)]
     app.add_plugins((apple::ios_input::IosInputPlugin, apple::gamepad::GamepadPlugin));
     let exit = app.run();
+    // The App and its renderer are already gone here (the comment before `dlss::shutdown`), so
+    // their driver calls happen before `exit_now`'s `_exit`, which skips only the driver's own
+    // exit code [observed: code]. It stays so (#8480, item 5): that drop is the teardown that
+    // closes the frame capture (`Drop for Telemetry`) and the other resources' `Drop`s, and
+    // whether it can still crash is [hypothesis]; `exit-race-aid` shows it (its `known_failing`).
+    // A pipeline-cache save still running makes driver calls (`get_data`): it is waited for,
+    // with a limit, before the poll thread and Streamline stop (pipeline_disk_cache.rs).
+    pipeline_disk_cache::wait_for_save();
     // The device-polling thread ended and waited for before anything else (gpu_poll.rs, #1825):
     // on Linux a thread still polling while `main` returns faults inside the GPU driver's
     // destructors, and Streamline's shutdown below wants no Vulkan call in parallel.
