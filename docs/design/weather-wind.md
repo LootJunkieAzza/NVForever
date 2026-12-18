@@ -291,6 +291,58 @@ path.
   nothing is darkened twice; an edge shared with the ground takes the ground's share only. Plants
   placed as NIF models write no mark and are wetted by the ground's pass as before.
 
+- **One owner a pixel** (phase 4) [design]: an actor's or a plant's fragment that wets itself writes one
+  code (253/255) as its alpha; the wet composite reads it in a narrow band and leaves the pixel alone.
+  Before: the composite wetted everything it saw. Limits: skin (its screen-space pass rewrites alpha)
+  still takes the composite's film; with 8x MSAA a single edge sample of about 0.92 to 0.95 coverage can
+  read as owned, which costs that edge pixel the composite; alpha-to-coverage edges from 0.96 are
+  written whole while the weather is on.
+- **Runoff** (`rain_runoff.rs`, phase 4) [design: an NVForever adaptation; the talk shows none]: drip
+  lines are the rims of slabs the cover measured as second surfaces, at most 96, each with two stores
+  in series, so drips start some seconds into the rain, run as lanes of drops (thin streams in a heavy
+  band) and thin out for about 80 s after it. One draw, at most 384 lanes, lit like the drops. The
+  landing cell of the ground map is fed. Before: nothing fell from an eave.
+- **Open water** (`water_weather.rs`, phase 4) [design; after the same talk, guide 50, 52, 53]: the
+  wind as a Beaufort number drives wave strength, chop and a wind-wave layer; the trees' gust function
+  roughens the water in bands (cat's-paws); rain adds the puddles' rings; the shore wash reaches further
+  onshore; whitecaps on lakes from Beaufort 3. No new geometry, pass or target. Before: the water moved
+  the same in a calm and in a storm.
+- **Puddle steps** (`puddle_step.rs`, phase 4) [design: an NVForever adaptation]: the player's footfall
+  in standing water makes two rings in the puddle's own shading (the last 8 steps, closed form) and
+  pushes the cell's shown water aside for a moment (never below 75 % of what it holds). NPCs' steps
+  are not told. Before: puddles ignored feet.
+- **Dust on wet ground** (`dust_wet.rs`, phase 4) [design: an NVForever adaptation; one shared wetness
+  as guide 05]: emitters that raise dust (shots on soil, the air's ground dust, the splashes' soil puff,
+  gust-woken tumbleweeds) thin from a moisture of 0.02 to nothing at 0.3, by the ground's own state at
+  the place, so sheltered soil stays dusty. Placed dust clouds and authored dust weathers are left alone.
+- **Storm fronts** (`storm_front.rs`, phase 4) [design: an NVForever adaptation; one shared signal as
+  guide 05, a wind-moved weather map as guide 30]: while a rain weather fades in over a dry one, or out
+  to one, the local rain share is 0 ahead of a line that crosses with the wind and the full rain behind
+  it, in closed form from the engine's own fade share. Drops, haze, splashes, the ground map, runoff,
+  open water, actors, the air, the rain loop and the rain weather's own particle model all read it.
+  The transition's timing and target are the engine's. A travel or a load finds the front passed.
+  Before: rain began everywhere at once.
+- **Bolts** (`bolt.rs`, phase 4) [design; after the same talk, guide 45, 46]: each flash the original
+  lightning fires may show a bolt (about 60 %; the rest stay cloud glow): a 32-segment channel by
+  midpoint displacement with 2 to 4 branches, one draw of at most 96 ribbons, placed by a hash of its
+  own where the rain field is heaviest. It observes the flash count and light only: no strike, random
+  draw, timing or thunder is added or changed.
+- **Moist air** (`air_moisture.rs`, `haze.rs`, phase 4) [design; after the same talk, guide 27, 35, 38]:
+  humidity rises with the rain at the camera and falls over minutes; the weather's own fog distances are
+  drawn at 0.8 to 1.2 of themselves (never nearer than 0.8, clearer than authored only for a while
+  after a storm); a height-limited patchy mist forms on wet ground in humid calm air, most at night,
+  added to the existing fog path and capped at 55 % of the picture. Before: the air was the weather's
+  alone.
+- **What is heard** (`weather_audio.rs`, phase 4) [design: an NVForever adaptation]: the rain loop's
+  level follows shelter (0.3 under cover, 0.55 under metal), the field and the front; the wind loop
+  dips in lulls; a step in water plays the engine's wading footstep. Gain only: the low-pass and the
+  drip presence are worked out but not audible. Thunder is untouched.
+- **Wet reflections** (`rain_wet.rs`, phase 4) [design; after the same talk, guide 26, 47, 48, 49]: what
+  wet ground reflects where the screen trace finds nothing follows the weather's sky, takes its
+  brightness from what the camera sees that way, blurs with roughness, takes the flash, and shows the
+  glints of up to four nearby lamps (one table traversal, at most 25 reads a pixel).
+- **Not built in phase 4**: drops shed by gusts from wet plants are simulated but not drawn; placed
+  plants (the NIF material) take no wet look of their own; splash droplets from a step; drip sound.
 ### Lightning in the clouds (`cloud_flash.rs`)
 
 When, how often and how brightly lightning flashes, its colour and the thunder after it are the weather's
@@ -309,7 +361,7 @@ Grass fire reads `tree::wind_vector` as before. Scripts read the same values as 
 `NVF_RAIN_IMPACTS=0|count`; `NVF_RAIN_WET=0|full` (full starts soaked), and a view of its parts
 `class`, `film`, `water`, `reflect` (joined by commas); `NVF_RAIN_LIGHT=0`, `NVF_RAIN_LIGHT_LOG=1`;
 `NVF_GEAR_WET=0|full|<0-1>`; `NVF_ACTOR_WET=0|full|<0-1>`; `NVF_VEG_WET=0|full`,
-`NVF_VEG_DROPS=1`. Five
+`NVF_VEG_DROPS=1`; `NVF_RAIN_RUNOFF=0|log`; `NVF_DUST_WET=0|log`; `NVF_STORM_FRONT=0`; `NVF_BOLT=0|always|log`; `NVF_AIR_MOISTURE=0|full|mist`; `NVF_WEATHER_AUDIO=0|log`. Five
 strengths to compare at: 0, 0.1, 0.2, 0.5, 1.
 
 ## 7. Sources
