@@ -580,14 +580,17 @@ pub(crate) fn amount(perceptual_roughness: f32, mark: u32, cut: (f32, f32)) -> f
 
 /// Bevy's floor on the perceptual roughness (vendored bevy_pbr pbr_lighting.wesl
 /// `perceptualRoughnessToRoughness`).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const BEVY_ROUGHNESS_FLOOR: f32 = 0.089;
 /// The floor under Physical lighting (lights/display_shader.rs `ROUGHNESS_FLOOR_EDIT`;
 /// surface_reflections.wesl `PHYSICAL_ROUGHNESS_FLOOR`).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const PHYSICAL_ROUGHNESS_FLOOR: f32 = 0.045;
 
 /// The floor the forward shading puts on the perceptual roughness, which the pass takes too
 /// (surface_reflections.wesl `perceptual_roughness_to_roughness`; until #8336 Bevy's under
 /// Physical lighting as well, a cone up to (0.089 / 0.045)^2, about 3.9 times, wider on a mirror).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn roughness_floor(physical: bool) -> f32 {
     if physical { PHYSICAL_ROUGHNESS_FLOOR } else { BEVY_ROUGHNESS_FLOOR }
 }
@@ -2341,7 +2344,8 @@ mod tests {
         assert!(trust(centre, -1.0, 0.1, coarse) > 0.99, "the coarse thickness trusted it: {coarse}");
         let shader = include_str!("../surface_reflections.wesl");
         assert!(shader.contains("let fine = (hi - lo) * THICKNESS_STEP + THICKNESS_UNITS;"));
-        assert!(shader.contains("let gap = select(1.0, max(-ph.z - near / sh, 0.0) / fine, is_world_depth(sh));"));
+        assert!(shader.contains("let gap = select(1.0, max(-ph.z - zh, 0.0) / fine, is_world_depth(sh));"));
+        assert!(shader.contains("let zh = near / select(1.0, sh, is_world_depth(sh));"), "the surface's depth at the hit");
     }
 
     /// The stratified march: stratum 0 (a view with temporal anti-aliasing) is the march as it was,
@@ -2574,7 +2578,7 @@ mod tests {
         let shader = include_str!("../surface_reflections.wesl");
         assert!(shader.contains("return PROBE_SCALE * exp2(n) * (1.0 + level - n);"));
         assert!(shader.contains("if level <= 0.0 || clear_at(centre, level_reach(level), z) {"));
-        assert!(shader.contains("return Hit(uh, hi, select(-ph.z, near / sh, is_world_depth(sh)),"), "the surface's depth at the hit");
+        assert!(shader.contains("return Hit(uh, hi, select(-ph.z, zh, is_world_depth(sh)),"), "the surface's depth at the hit");
     }
 
     /// The level follows the distance to the nearest depth edge continuously: as the clear radius
@@ -2808,7 +2812,7 @@ mod tests {
         }
         assert_eq!(switch_asked(VIEW_AID, Some("1")), Ok(true));
         let shader = include_str!("../surface_reflections.wesl");
-        assert!(shader.contains("let clamped = any(change < -opaque_picture(pixel));"), "the view's guard is the pass's: change below -picture");
+        assert!(shader.contains("let clamped = any(change < -finite_half(opaque_picture(pixel)));"), "the view's guard is the pass's: change below -picture");
     }
 
     /// On single-sample views the copy and its pyramid are sized to the active main-pass rectangle
