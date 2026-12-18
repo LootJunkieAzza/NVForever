@@ -169,10 +169,6 @@ mod twin {
         a * (1.0 - t) + b * t
     }
 
-    fn mix2(a: Vec2, b: Vec2, t: f32) -> Vec2 {
-        a * (1.0 - t) + b * t
-    }
-
     pub fn measure(texels: &[[f32; 4]], world: Vec3, slant: Vec2, coarse: bool) -> Vec2 {
         let line = slanted(texels, world, slant);
         if line.y >= 1.0 {
