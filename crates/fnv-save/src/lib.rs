@@ -738,7 +738,7 @@ fn de_magnitude<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error>
 
 fn de_remaining_secs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
     let v = f32::deserialize(d)?;
-    if !v.is_finite() || v < 0.0 || v > 86_400.0 * 7.0 {
+    if !v.is_finite() || !(0.0..=86_400.0 * 7.0).contains(&v) {
         return Err(serde::de::Error::custom(format!("invalid saved effect remaining_secs {v}")));
     }
     Ok(v)
@@ -746,7 +746,7 @@ fn de_remaining_secs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::E
 
 fn de_tick_accum<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
     let v = f32::deserialize(d)?;
-    if !v.is_finite() || v < 0.0 || v > 86_400.0 {
+    if !v.is_finite() || !(0.0..=86_400.0).contains(&v) {
         return Err(serde::de::Error::custom(format!("invalid saved effect tick_accum {v}")));
     }
     Ok(v)
