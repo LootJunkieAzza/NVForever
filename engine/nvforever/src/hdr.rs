@@ -590,6 +590,7 @@ mod tests {
 
     #[test]
     fn peak_auto_then_the_calibration() {
+        let _lock = test_lock();
         set_peak_nits(0);
         AUTO_PEAK.store(0, Relaxed);
         assert_eq!(peak_nits(), FALLBACK_PEAK);
@@ -604,6 +605,7 @@ mod tests {
 
     #[test]
     fn brightness_moves_paper_white_and_the_hud_together() {
+        let _lock = test_lock();
         set_paper_nits(250);
         assert_eq!((paper_nits(), bevy::core_pipeline::upscaling::NVF_HDR_HUD_NITS.load(Relaxed)), (250, 250));
         set_paper_nits(9000);
