@@ -294,7 +294,8 @@ to the player.
   a closed one opened. In the holding cells (CELL `DLC05HoldingCells` 0x00096F) the
   player's cell has such a door (`DLC05PlayCellDoorREF` 0x006DEC), an activate child
   (XAPR) of the release mechanism `DLC05PlayerHoldingCellActivatorREF` 0x003310. The
-  quest script (SCPT 0x00096D) activates the mechanism once guard
+  quest script (SCPT 0x00096D; TaleOfTwoWastelands.esm's override of it has the same
+  steps) activates the mechanism once guard
   `DLC05MZ1AlienGuardRef1` 0x0040A3 is within 50 units of its linked marker and has said
   its line; the mechanism's default activation sets off the field door, whose block opens
   it; the two guards, made aggressive by the same script step, come in.
@@ -303,8 +304,8 @@ to the player.
   (DLC05MZDoorSmFieldDown): Refused`, `door 0x0F006DEC closing`]: §5.2 ran the block for
   every actor that came up to the door, open or not. The first actor through the open
   field closed it behind the quest's back: one guard was inside, the other was refused
-  and stood at the field, and the cell stayed shut (`GetOpenState` 3), with no way for
-  the player to open it again.
+  and stood at the field, and the cell stayed shut (`GetOpenState` 3): the quest opens
+  it only that once.
 - The rule [hypothesis: an actor activates a door on its way in order to open it, so one
   that stands open is walked through without an activation; no capture of the original
   shows an activation event at an open door or the lack of one]: a door that opens in
