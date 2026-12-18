@@ -353,8 +353,9 @@ request is gone.
 [observed 16-18 Dec 2026, RTX 5070 Ti, Vulkan, NVIDIA 621.40, #8761] About 1 in 65 cold compiles of the
 exterior window's ray-query kernel gave a binary whose acceleration-structure queries meet nothing, with
 no error: the window then found almost no point inside geometry for the whole launch, and the saved
-pipeline cache kept the binary for every later start from that home. The entry's two kernels showed a
-second, smaller binary in about 2 % of saved caches too.
+pipeline cache kept the binary for every later start from that home. The entry's two kernels have a
+second, smaller binary in a few saved caches too (under 2 % of those studied); whether it harms an
+interior is not known [hypothesis: it is the same fault].
 
 So each ray-query kernel the bounce light makes is tested once, right after it is made, on the thread
 that made it [design] (`nvf-rtgi-live` `self_test`, `nvforever` `rtgi_volume/kernel_test.rs`): the

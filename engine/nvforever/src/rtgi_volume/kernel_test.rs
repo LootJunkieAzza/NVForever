@@ -4,9 +4,10 @@
 //! made from the same source and target as the window's and may be answered by the window's compile through the
 //! pipeline cache [observed, #8761: 8-11 ms after the window's], so a bad window binary may be the lane's too.
 //!
-//! [observed 16-18 Dec 2026, RTX 5070 Ti, NVIDIA 621.40, #8761] The driver sometimes compiles one of these kernels
+//! [observed 16-18 Dec 2026, RTX 5070 Ti, NVIDIA 621.40, #8761] The driver sometimes compiles the window's kernel
 //! into a binary whose structure queries meet nothing, with no error, and the saved pipeline cache keeps it for every
-//! later start. A kernel whose self-test ([`nvf_rtgi_live::self_test`]) finds it so is made once more in a way no
+//! later start; the entry's two kernels have a second binary in a few saved caches too [hypothesis: the same fault].
+//! A kernel whose self-test ([`nvf_rtgi_live::self_test`]) finds it so is made once more in a way no
 //! cached binary can answer ([`Kernel::recompiled`]) and tested again; wrong again, it is an error, which refuses its
 //! row through the path of a kernel not made (the stock light). After either failure this run's driver cache is not
 //! saved, and its file is removed (pipeline_disk_cache.rs [`kernel_failed_self_test`]).
