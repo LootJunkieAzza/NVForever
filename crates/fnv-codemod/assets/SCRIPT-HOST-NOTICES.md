@@ -31,10 +31,12 @@ The bundled API 0.3.1 `luau_host.wasm` was built on Linux for `wasm32-wasip2`
 with Rust 1.100.1 and WASI SDK 34.0 by `tools/codemod_wasm/build.sh` at the
 `codemod-wasm` CI runner's paths, on the merge of main into #8078 (adding the 0.3
 world's `player-facing` and `visual-share` imports, #8078, to main's API 0.3.1
-host below; every other tracked guest rebuilt in the same run matched its
-tracked bytes). It contains 2,556,911 bytes (SHA-256
-`e3d9242ff5cabe918bbd6c686a295ed58d5bb547bb166985339fe6bbb3d24a73`). The
-`main` bytes it replaces were built on Linux (`codemod-wasm` CI,
+host with the "this version or newer" gates of #8471; every other tracked guest
+rebuilt in the same run matched its tracked bytes). It contains 2,558,032 bytes
+(SHA-256 `1cb5e9c8932d0a5d077650952251b8583928eba1fac8a6949f4b122f8db50fc6`).
+The `main` bytes it replaces (#8471, 2,558,016 bytes, SHA-256
+`267952f86bd9cce8bf30b6aac25c47ea055b63e12972c48073e0f005228aed43`) rebuilt
+the host below for those gates. That host was built on Linux (`codemod-wasm` CI,
 Ubuntu 24.04) for `wasm32-wasip2` with Rust 1.100.1 and WASI SDK 34.0 in run
 <https://github.com/LootJunkieAzza/NVForever/actions/runs/49536126511>
 (combining the API 0.3.1 world, acoustics, and rig extensions from #7509–#7511,

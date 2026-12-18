@@ -42,9 +42,9 @@ mod quality_governor;
 mod gpu_choice;
 mod gpu_occlusion;
 mod texture_size;
-// Physical keyboard and mouse on iPad (UIKit through ios_input.m, built by build.rs).
-#[cfg(target_os = "ios")]
-mod ios_input;
+// What macOS and iPadOS share (MetalFX) and iPad's UIKit input (apple/).
+#[cfg(apple_metal)]
+mod apple;
 mod fos_start;
 mod reports;
 mod native_crash;
@@ -63,6 +63,7 @@ mod codemod_anim;
 mod codemod_anim_ik;
 mod codemod_motion;
 mod codemod_motion_debug;
+mod codemod_destruct;
 mod codemod_rig;
 mod codemod_ui_menus;
 mod codemod_devtools;
@@ -104,6 +105,7 @@ mod authored_pose;
 mod cell_buffer;
 mod cell_resets;
 mod cloud_noise;
+mod cloud_ground_carve;
 mod cloud_shadows;
 mod medium;
 mod medium_air;
@@ -198,6 +200,7 @@ mod lights;
 mod photo_lights;
 mod atmo_luts;
 mod cloud_archetypes;
+mod cloud_height;
 mod physical_aerial;
 mod physical_aerial_hook;
 mod physical_ibl;
@@ -340,8 +343,6 @@ mod ffx_api;
 mod fg_ui_layer;
 mod frame_gen;
 mod fsr;
-#[cfg(target_os = "macos")]
-mod metalfx;
 mod upscaler;
 mod speech_look;
 mod stream_pace;
@@ -446,10 +447,14 @@ struct Args {
     #[arg(long, value_name = "NAME")]
     profile: Option<String>,
     /// An enabled mod folder, lowest priority first. Repeat for each folder. The launcher
-    /// passes these. The game does not read `mod-order.txt`. With none, every mod folder
-    /// is a layer in name order, and folder on/off is not applied.
+    /// passes these. The game does not read `mod-order.txt`. With neither this nor
+    /// `--no-mod-layers`, every mod folder is a layer in name order, and folder on/off is
+    /// not applied.
     #[arg(long = "mod-layer")]
     mod_layers: Vec<PathBuf>,
+    /// Layer none of the launcher's mod folders (used when the launcher has all folders off).
+    #[arg(long)]
+    no_mod_layers: bool,
     /// Disable all code mods for this run.
     #[arg(long)]
     no_codemods: bool,
@@ -1625,7 +1630,7 @@ pub fn run() -> AppExit {
     crash::tune_allocator();
     // [design] iOS has no desktop folder picker. The user's own game files are copied
     // into Documents/Game; settings and saves stay outside that read-only input tree.
-    #[cfg(target_os = "ios")]
+    #[cfg(uikit)]
     if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
         if std::env::var_os("NVFOREVER_DATA").is_none() {
             std::env::set_var("NVFOREVER_DATA", home.join("Documents/Game/Data"));
@@ -1651,6 +1656,33 @@ pub fn run_android() {
         }
         Err(e) => { eprintln!("Android startup failed: {e}"); android::stopped(&e); }
     }
+}
+
+fn register_codemod_asset_consumers(app: &mut App) {
+    app.add_systems(
+        Update,
+        codemod_vfx::drive_vfx
+            .after(nvf_play::PlaySet::Scripts)
+            .after(codemod_devtools::CodemodHotReloadEvictSet)
+            .before(imagespace::update_grade)
+            .run_if(nvf_play::codemods::host_active),
+    )
+    .add_systems(
+        Update,
+        (
+            codemod_hud::drive_codemod_hud,
+            (
+                codemod_projectiles::drive_codemod_projectiles,
+                codemod_projectiles::attach_form_models.run_if(resource_exists::<GameData>),
+            )
+                .chain()
+                .after(codemod_devtools::CodemodHotReloadEvictSet),
+            codemod_content::drive_codemod_content.after(codemod_devtools::CodemodHotReloadEvictSet),
+            codemod_vehicles::drive_vehicles.after(codemod_devtools::CodemodHotReloadEvictSet),
+        )
+            .after(nvf_play::PlaySet::Scripts)
+            .run_if(nvf_play::codemods::host_active),
+    );
 }
 
 fn register_codemod_devtools(app: &mut App, dev_cfg: codemod_devtools::CodemodDevToolsConfig) {
@@ -1923,17 +1955,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // turned-off folder's plugin is not opened and the list order picks between two copies.
     let t0 = std::time::Instant::now();
     let mods_dir = mods.first().cloned().unwrap_or_default();
-    let launcher_layers: Vec<PathBuf> = if mo2.is_some() {
-        Vec::new()
-    } else if !args.mod_layers.is_empty() {
-        args.mod_layers.clone()
-    } else if mods_dir.is_dir() {
-        fnv_install::plugins::mod_folder_layers(&mods_dir)
-    } else {
-        Vec::new()
-    };
+    let launcher_layers = setup::resolve_launcher_layers(mo2.is_some(), &args.mod_layers, args.no_mod_layers, &mods_dir);
     if mo2.is_none() && !stock_benchmark {
-        eprintln!("{}", setup::launcher_mods_line(launcher_mods, mo2_start, !args.mod_layers.is_empty(), launcher_layers.len()));
+        let mod_layers_given = !args.mod_layers.is_empty() || args.no_mod_layers;
+        eprintln!("{}", setup::launcher_mods_line(launcher_mods, mo2_start, mod_layers_given, launcher_layers.len()));
     }
     let mut opened = if stock_benchmark {
         world::open_plugins(&args.plugins, |n| fnv_install::plugins::plugin_path_in(args.data(), &[], n))
@@ -2744,12 +2769,12 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             // density (iPad: its native Retina scale for the full drawable).
             primary_window: Some(Window {
                 title: "NVForever".into(),
-                mode: if cfg!(target_os = "ios") {
+                mode: if cfg!(uikit) {
                     bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Primary)
                 } else {
                     args.window.mode()
                 },
-                resolution: if cfg!(any(target_os = "android", target_os = "ios")) {
+                resolution: if cfg!(any(target_os = "android", uikit)) {
                     bevy::window::WindowResolution::new(w, h)
                 } else {
                     bevy::window::WindowResolution::new(w, h).with_scale_factor_override(1.0)
@@ -2778,6 +2803,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         });
     // Android handles controllers natively via ControllerDevices.java; gilrs does not support Android.
     #[cfg(target_os = "android")]
+    let default_plugins = default_plugins.disable::<bevy::gilrs::GilrsPlugin>();
+    // UIKit: gilrs has no iOS backend either; controllers come through GameController
+    // (apple/gamepad.rs).
+    #[cfg(uikit)]
     let default_plugins = default_plugins.disable::<bevy::gilrs::GilrsPlugin>();
     pre_window.total = pre_window_start.elapsed().as_secs_f64();
     eprintln!("{}", pre_window.line());
@@ -2937,24 +2966,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             .before(sky::update_sky)
             .run_if(nvf_play::codemods::host_active),
     )
-    .add_systems(
-        Update,
-        codemod_vfx::drive_vfx
-            .after(nvf_play::PlaySet::Scripts)
-            .before(imagespace::update_grade)
-            .run_if(nvf_play::codemods::host_active),
-    )
-    .add_systems(
-        Update,
-        (
-            codemod_hud::drive_codemod_hud,
-            (codemod_projectiles::drive_codemod_projectiles, codemod_projectiles::attach_form_models.run_if(resource_exists::<GameData>)).chain(),
-            codemod_content::drive_codemod_content,
-            codemod_vehicles::drive_vehicles,
-        )
-            .after(nvf_play::PlaySet::Scripts)
-            .run_if(nvf_play::codemods::host_active),
-    )
+    .add_plugins(register_codemod_asset_consumers)
     .add_systems(
         PostUpdate,
         (
@@ -3035,6 +3047,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .init_resource::<locomotion::ActorAnimCost>()
     .add_systems(PreUpdate, actors::take_background_work)
     .init_resource::<world::LateMeshes>()
+    .init_resource::<world::AndroidLoadDrain>()
     .add_systems(PreUpdate, (world::take_cell_work, world::respecialize_late_meshes).chain())
     .add_systems(Last, world::report)
     .add_systems(Update, (locomotion::walk_test, locomotion::script_turns, locomotion::turn_to, locomotion::drive, weapons::reparent).chain())
@@ -3118,6 +3131,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // actors and scripts are ready (nvf_play::loading::StartCover).
         app.insert_resource(nvf_play::loading::StartCover);
     }
+    // One value for every start-up question "is this developer mode" (#8186).
+    let dev_cfg = codemod_devtools::CodemodDevToolsConfig::from_args_and_env(
+        args.codemod_dev,
+        args.codemod_dev_open,
+    );
     if let Some(data) = play {
         // Travel reloads cells before streaming runs again; the play systems run in
         // nvf-play's own sets.
@@ -3132,7 +3150,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         if benchmarking {
             app.insert_resource(nvf_play::BenchmarkRun);
         } else {
-            install_code_mods(&mut app, &args, fnv_install::EngineHome::user);
+            install_code_mods(&mut app, &args, &dev_cfg, fnv_install::EngineHome::user);
         }
         app.add_plugins(nvf_play::PlayPlugin(data))
             .init_resource::<world::ZeroEspClimateBackup>()
@@ -3254,9 +3272,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             // (NVF_PLAY_TEST_TEXTURE_SWAP; nothing without it; texture_swap_aid.rs).
             app.add_plugins(texture_swap_aid::TextureSwapAidPlugin);
             // World textures start low and reload sharper where seen big: the Graphics row
-            // Texture streaming, read once at the start, a `--play` run's only (the test aid
-            // NVF_TEXTURE_STREAMING overrides it; nothing while off; texture_streaming.rs).
-            app.add_plugins(texture_streaming::TextureStreamingPlugin { read_ini: play_settings });
+            // Texture streaming, read once at the start, a `--play` run's only; on by default,
+            // off in a benchmark (the test aid NVF_TEXTURE_STREAMING overrides both; nothing
+            // while off; texture_streaming.rs).
+            app.add_plugins(texture_streaming::TextureStreamingPlugin { read_ini: play_settings, benchmark: benchmarking });
             // The span profile (NVF_PLAY_TEST_PROFILE; nothing without it; profile.rs).
             app.add_plugins(profile::ProfilePlugin);
             app.add_plugins(frame_telemetry::FrameTelemetryPlugin(args.data().to_path_buf()));
@@ -3361,7 +3380,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
     room_beam_census::install(&mut app);
     if play.is_some() {
-        app.add_systems(Update, (script_weather, worldspace::script_sky, sky::fade_cadence, sky_follows_game, sky::sync_weather_fog, sky::sync_weather_visuals).chain().before(codemod_weather::sync_and_fold).before(sky::update_sky));
+        add_play_sky_chain(&mut app);
         #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
         if let Some(target) = &args.preview_weather {
             weather_preview::install(&mut app, target);
@@ -3369,6 +3388,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_systems(Update, settings::script_fov.before(nvf_play::PlaySet::Scripts));
         // The weather's sounds, precipitation and lightning (weather_fx.rs).
         app.add_plugins(weather_fx::WeatherFxPlugin);
+    }
+    if play.is_none() {
+        // The fade's length follows the drawn volume outside play too (the time-lapse, #5492).
+        app.add_systems(Update, sky::fade_cadence.before(sky::update_sky));
     }
     if play.is_some() || residents.is_some() {
         // Idle animations (idles.rs): after the game asked for them (scripts, packages,
@@ -3598,10 +3621,6 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_plugins(tool_panel::ToolPanelPlugin);
         // The visual preset editor (#5831) on that panel; closed until its binding.
         app.add_plugins(preset_editor::PresetEditorPlugin);
-        let dev_cfg = codemod_devtools::CodemodDevToolsConfig::from_args_and_env(
-            args.codemod_dev,
-            args.codemod_dev_open,
-        );
         register_codemod_devtools(&mut app, dev_cfg);
     }
 
@@ -3670,14 +3689,27 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Test aid `NVF_PLAY_TEST_UPDATE_EXECUTOR`: `multi` puts Bevy's default back everywhere;
     // `update-only` keeps only `Update` single-threaded (#2059 baseline) for A/B checks.
     // Measurements: docs/design/frame-rate-audit.md, section 9.
+    // Android unified-RAM mesh slab cap (#7981): keep MeshAllocator slabs <= 64 MiB so
+    // exterior loads never trigger 86.5 MiB / 129.8 MiB dedicated slab reallocations and
+    // synchronous GPU copy stalls under mobile memory pressure. Desktop defaults stay untouched.
+    if cfg!(target_os = "android") {
+        if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            render_app.insert_resource(android_mesh_allocator_settings());
+            info!(
+                "mesh allocator: Android slab cap {} MiB (large threshold {} MiB)",
+                ANDROID_MAX_MESH_SLAB_BYTES >> 20,
+                ANDROID_LARGE_MESH_THRESHOLD_BYTES >> 20,
+            );
+        }
+    }
     app.add_plugins(SingleThreadedSchedulesPlugin(ScheduleExecutorMode::from_env()));
     if let Some(job) = benchmark {
         benchmark::install(&mut app, job, launched);
     }
     #[cfg(not(target_os = "android"))]
     deferred_present::install(&mut app);
-    #[cfg(target_os = "ios")]
-    app.add_plugins(ios_input::IosInputPlugin);
+    #[cfg(uikit)]
+    app.add_plugins((apple::ios_input::IosInputPlugin, apple::gamepad::GamepadPlugin));
     let exit = app.run();
     // The device-polling thread ended and waited for before anything else (gpu_poll.rs, #1825):
     // on Linux a thread still polling while `main` returns faults inside the GPU driver's
@@ -3771,7 +3803,7 @@ impl Plugin for SingleThreadedSchedulesPlugin {
                     // default executor honours, so `Render` keeps the default there. It is the
                     // only system pinned to the main thread in the render sub-app's schedules.
                     use bevy::ecs::schedule::ScheduleLabel;
-                    let keep_default = cfg!(any(target_os = "macos", target_os = "ios")).then(|| bevy::render::Render.intern());
+                    let keep_default = cfg!(apple_metal).then(|| bevy::render::Render.intern());
                     set_all_schedules_single_threaded(render.world_mut(), keep_default);
                 }
             }
@@ -3836,15 +3868,19 @@ fn start_from_save(name: &str, opened: &world::OpenedPlugins, args: &mut Args, s
 fn install_code_mods(
     app: &mut App,
     args: &Args,
+    dev: &codemod_devtools::CodemodDevToolsConfig,
     home: impl FnOnce() -> Option<fnv_install::EngineHome>,
 ) {
     if args.no_codemods {
         return;
     }
     let vfs = app.world().resource::<GameData>().vfs.clone();
-    if let Some(mut launch) = nvf_play::codemods::Launch::discover(
-        home().as_ref(), vfs, &args.plugins, args.codemod.as_deref(),
-    ) {
+    let discover = if dev.dev_mode {
+        nvf_play::codemods::Launch::discover_for_development
+    } else {
+        nvf_play::codemods::Launch::discover
+    };
+    if let Some(mut launch) = discover(home().as_ref(), vfs, &args.plugins, args.codemod.as_deref()) {
         let bridge = app
             .world()
             .get_resource::<nvf_play::codemod_p2a::Phase2aBridge>()
@@ -3947,6 +3983,8 @@ fn install_code_mods(
             .get_resource::<nvf_play::codemod_p3g::Phase3gBridge>()
             .cloned()
             .unwrap_or_default();
+        // Before the visual plan is asked: developer mode keeps its adapter ready.
+        bridge3g.set_dev_mode(dev.dev_mode);
         if let Some(b2b) = app.world().get_resource::<nvf_play::codemod_p2b::Phase2bBridge>() {
             b2b.set_phase3g_bridge(bridge3g.clone());
         }
@@ -3979,6 +4017,10 @@ fn install_code_mods(
         app.insert_resource(bridge4a);
         app.add_plugins(codemod_motion::CodemodMotionPlugin);
         app.add_plugins(codemod_rig::CodemodRigPlugin);
+        let bridge4b = nvf_play::codemod_p4b::Phase4bBridge::new();
+        launch.set_phase4b_bridge(bridge4b.clone());
+        app.insert_resource(bridge4b);
+        app.add_plugins(codemod_destruct::CodemodDestructPlugin);
         codemod_visual::install(app, &mut launch);
         app.insert_resource(launch);
     }
@@ -4083,6 +4125,10 @@ fn setup(mut commands: Commands, start: Res<StartPose>) {
         // On the current seamless doors place's slot (place_layers.rs).
         place_layers::SlotAware,
     )).id();
+    // Android's main path uses the prepass depth snapshot and resolved color after
+    // transparency. Terrain wireframe is an opaque material, not a late attachment pass.
+    #[cfg(target_os = "android")]
+    commands.entity(cam).insert(bevy::core_pipeline::core_3d::DiscardUnusedMainPassAttachments);
     if start.play {
         commands.entity(cam).insert(nvf_play::PlayerCamera);
     }
@@ -4219,6 +4265,38 @@ fn keys(
     }
 }
 
+/// The sky's part of the play loop (`--play`): one chain, before the code mods' weather fold and
+/// `update_sky`, in this order [design, #5492]:
+/// - `fade_cadence` first: a script's fade takes the drawn stretch with this frame's Volumetric
+///   clouds row (the row switched off in the frame of a SetWeather left a stale stretch decided,
+///   then dropped, and its drawn rain's moment latched).
+/// - The scripts' weather overrides next (`sync_weather_fog`, `sync_weather_visuals`), so a
+///   SetWeatherTransitionTimeOverride of the same script pass as a SetWeather or ForceWeather is
+///   in the sky when `script_weather` takes the weather: a drawn fade of a script's length keeps
+///   main's rules (`SkyState::look_lengthened`), its drawn rain's moment not latched at the fade's
+///   start and a ForceWeather to the weather fading in leaving the drawn fade going; read a frame
+///   late, the override let both happen. Nothing after needs them later: they read only the
+///   game's overrides, never the sky's weather, and a sky `script_sky` makes again carries them
+///   (worldspace.rs `carry_sky`).
+/// - Then the scripts' weather and sky, and the game's clock last (`sky_follows_game`).
+///
+/// The game's fade, the one the scripts and Code Mods see, is the same with the graphics rows on
+/// or off, and with them off the same as main's: the clock's steps in `sky_follows_game` take the
+/// transition time synced before this frame's chain, as main's order (the clock before
+/// `sync_weather_visuals`) gave it, so a script pass that sets or clears one times the fades from
+/// the next frame, as on main (test `a_transition_time_times_the_clock_from_the_next_frame_as_main`).
+/// That equivalence assumes the script pass runs wholly before or wholly after this chain, as on
+/// main, which leaves their order to the scheduler too.
+/// Nothing else in `script_weather` or `script_sky` reads an override, and the colours, fog,
+/// image-space adapters and transition time are read by `update_sky` and later, after the whole
+/// chain, as before.
+pub(crate) fn add_play_sky_chain(app: &mut App) {
+    app.add_systems(
+        Update,
+        (sky::fade_cadence, sky::sync_weather_fog, sky::sync_weather_visuals, script_weather, worldspace::script_sky, sky_follows_game).chain().before(codemod_weather::sync_and_fold).before(sky::update_sky),
+    );
+}
+
 /// The lab's frame document: where the image is and how it was made.
 /// `--play`: one clock. The game's GameHour starts at the sky's hour (`--hour`); from
 /// then on the sky shows the game's time of day, which the simulation advances at the
@@ -4267,11 +4345,28 @@ fn report_script_weather(g: &mut fnv_game::Game<'_>, sky: &sky::SkyState) {
     if let Some(prev) = sky.prev.as_ref() {
         g.weather.outgoing = Some(fnv_sim::FormId(prev.form_id));
     }
-    // Progress changes even while the shown form and stable-rain flag do not.
+    // Progress changes even while the shown form and stable-rain flag do not. The game's fade
+    // (`SkyState::prev`, `fade`), never the drawn one, so the scripts see the same with the
+    // graphics rows on or off (#5492).
     g.set_shown_weather_sample(sky.fade, sky.weather.classification, sky.prev.is_none());
 }
 
-pub(crate) fn sky_follows_game(mut sim: ResMut<nvf_play::sim::SimState>, mut sky: ResMut<sky::SkyState>, args: Res<Args>, mut shown: Local<Option<f32>>, hold: Option<ResMut<nvf_play::pipboy::data::travel::WeatherHold>>) {
+pub(crate) fn sky_follows_game(
+    mut sim: ResMut<nvf_play::sim::SimState>,
+    mut sky: ResMut<sky::SkyState>,
+    args: Res<Args>,
+    mut shown: Local<Option<f32>>,
+    mut synced: Local<Option<Option<f32>>>,
+    hold: Option<ResMut<nvf_play::pipboy::data::travel::WeatherHold>>,
+) {
+    // The transition time the clock's steps take this frame: the one synced before this frame's
+    // chain, as main's order (the clock, then `sync_weather_visuals`) gave it, so a script pass
+    // that sets or clears one times the fades from the next frame, as on main; this frame's is kept
+    // for the next (#5492).
+    // On the first frame none was synced before: main's clock took the sky's own then (none, the
+    // sync coming after it), so this frame's is not taken yet either.
+    let now = sky.weather_visual_overrides.transition_seconds;
+    let step_transition = synced.replace(now).flatten();
     // A short fast travel under the player's Improved Weather tweak keeps the weather.
     if let Some(mut h) = hold.filter(|h| h.0) {
         h.0 = false;
@@ -4282,6 +4377,12 @@ pub(crate) fn sky_follows_game(mut sim: ResMut<nvf_play::sim::SimState>, mut sky
         if let Ok(v) = sim.world.global(fnv_sim::FormId(id)) {
             sky.set_live_global(id, v);
         }
+    }
+    // The game's TimeScale, which a stretched fade's 90 real seconds are turned into game hours
+    // by (sky.rs `fade_length_hours`, #5492).
+    let scale = sim.world.time_scale().map(|t| t as f32).filter(|t| t.is_finite());
+    if sky.game_time_scale != scale {
+        sky.game_time_scale = scale;
     }
     if sky.time_scale > 0.0 || args.still_sky || sky.is_previewing_hour() {
         return;
@@ -4303,7 +4404,7 @@ pub(crate) fn sky_follows_game(mut sim: ResMut<nvf_play::sim::SimState>, mut sky
     if let Ok(c) = sim.world.calendar() {
         sky.note_calendar(&c, sim.world.instance_id());
         if !set_by_hand {
-            sky.follow_game_clock(c.hour, c.days_passed);
+            sky.follow_game_clock_with(c.hour, c.days_passed, step_transition);
         }
     }
     *shown = Some(sky.hour);
@@ -4825,7 +4926,7 @@ End)"#, Default::default()).unwrap();
         // On macOS and iOS `Render` keeps Bevy's default (its own test below), so it is left
         // out of this one there.
         pool_has_workers();
-        let render_labels = if cfg!(any(target_os = "macos", target_os = "ios")) { vec![RenderGraph.intern()] } else { vec![Render.intern(), RenderGraph.intern()] };
+        let render_labels = if cfg!(apple_metal) { vec![RenderGraph.intern()] } else { vec![Render.intern(), RenderGraph.intern()] };
         let caller = std::thread::current().id();
         let seen = Arc::new(Mutex::new(Vec::new()));
 
@@ -4905,6 +5006,26 @@ End)"#, Default::default()).unwrap();
             assert!(!ran_on(&kept, caller), "Render, named to keep the default, must keep the multi-threaded executor");
         }
     }
+
+    #[test]
+    fn android_mesh_allocator_caps_slab_size_at_64_mib() {
+        let s = super::android_mesh_allocator_settings();
+        assert!(s.slab_allocator_settings.max_slab_size <= 64 * 1024 * 1024);
+        assert_eq!(s.slab_allocator_settings.max_slab_size, 64 * 1024 * 1024);
+        assert!(s.slab_allocator_settings.large_threshold <= s.slab_allocator_settings.max_slab_size);
+    }
+}
+
+/// Android MeshAllocator slab caps (#7981): prevents `1.5^11` (86.5 MiB) and `1.5^12`
+/// (129.8 MiB) dedicated vertex-slab reallocations and synchronous `vkCmdCopyBuffer` stalls.
+const ANDROID_MAX_MESH_SLAB_BYTES: u64 = 64 * 1024 * 1024;
+const ANDROID_LARGE_MESH_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
+
+fn android_mesh_allocator_settings() -> bevy::render::mesh::allocator::MeshAllocatorSettings {
+    let mut settings = bevy::render::mesh::allocator::MeshAllocatorSettings::default();
+    settings.slab_allocator_settings.max_slab_size = ANDROID_MAX_MESH_SLAB_BYTES;
+    settings.slab_allocator_settings.large_threshold = ANDROID_LARGE_MESH_THRESHOLD_BYTES;
+    settings
 }
 
 #[cfg(test)]

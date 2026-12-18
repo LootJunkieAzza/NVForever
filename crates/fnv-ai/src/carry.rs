@@ -406,6 +406,11 @@ pub enum AiEvent {
     /// talks ("Do Not Control Target Movement" off; the player is never walked, #7293).
     /// Logged once until it talks.
     AwaitsTrigger { package: FormId, away: f32 },
+    /// Its target left the space it was going up to it in (out through a load door)
+    /// before it got there: a Dialogue package with a trigger location does not follow,
+    /// it goes back to its wait location and waits for the trigger again
+    /// ([`Ai::talk_target_left`]).
+    TalkTargetLeft { package: FormId, target: FormId },
     /// A script's StartConversation sent it to the player (`Game::walk_up_greet`): it sets
     /// off, `away` units from the player, a way of `length` units.
     WalkUp { away: Option<f32>, length: f32 },
@@ -2661,7 +2666,7 @@ impl Ai {
         let near = away <= talk.distance.max(self.cfg.arrive);
         match phase {
             Talking::Waiting => {
-                let triggered = talk.trigger.holds(game, feet, target);
+                let triggered = talk.trigger.holds_actor(game, feet, talk.target, target);
                 // Case 2: a trigger location and a wait location without a radius.
                 let on_the_spot = talk.trigger != goal::Trigger::None && talk.wait_radius == 0.0;
                 // The player is never walked by a Dialogue package [design: owner
@@ -2699,6 +2704,10 @@ impl Ai {
                 }
             }
             Talking::Approaching { to, replan } => {
+                if left_the_trigger_space(&talk, feet, to, target) {
+                    self.talk_target_left(game, nav, actor, package, &talk, feet);
+                    return;
+                }
                 let moved = to.space != target.space || goal::dist(to.pos, target.pos) > REPLAN_DISTANCE;
                 if near || (!travelling && !moved) {
                     // Near enough, or as near as the navmesh lets it get.
@@ -2739,7 +2748,8 @@ impl Ai {
             return;
         }
         match phase {
-            Talking::Waiting if talk.trigger.holds(game, feet, target) && !self.no_way_pending(game, actor, talk.target) => self.approach(game, nav, actor, package, &talk, target, true),
+            Talking::Waiting if talk.trigger.holds_actor(game, feet, talk.target, target) && !self.no_way_pending(game, actor, talk.target) => self.approach(game, nav, actor, package, &talk, target, true),
+            Talking::Approaching { to, .. } if left_the_trigger_space(&talk, feet, to, target) => self.talk_target_left(game, nav, actor, package, &talk, feet),
             Talking::Approaching { to, .. } if !travelling => {
                 let moved = to.space != target.space || goal::dist(to.pos, target.pos) > REPLAN_DISTANCE;
                 if moved {
@@ -2986,6 +2996,37 @@ impl Ai {
         self.agents[&actor].no_way_to.is_some_and(|(t, until, _)| t == after && game.time < until)
     }
 
+    /// `actor`'s target left the space it was going up to it in ([`left_the_trigger_space`]):
+    /// it stops and goes back to its wait location to wait for the trigger location again,
+    /// as when the package began. The original's Sunny Smiles stood on her spot whenever
+    /// the player was out of the Prospector Saloon [observed: packages.md §2, `town_day`],
+    /// and did not come after a player who walked out before she reached them [owner
+    /// report 2026-12-15: with seamless doors she followed the player into Goodsprings].
+    fn talk_target_left(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, package: FormId, talk: &Talk, feet: Place) {
+        let a = self.agents.get_mut(&actor).expect("listed");
+        a.walker.follower = None;
+        a.activity = Activity::There;
+        self.log(game, actor, AiEvent::TalkTargetLeft { package, target: talk.target });
+        self.talk_to_wait(game, nav, actor, package, talk, feet);
+    }
+
+    /// A Dialogue package's actor at `feet` goes to its wait location, or waits there when
+    /// it is there already.
+    fn talk_to_wait(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, package: FormId, talk: &Talk, feet: Place) {
+        match self.way_to(feet, &talk.wait) {
+            Some(to) => {
+                self.agents.get_mut(&actor).expect("listed").talk = Some(Talking::ToWait);
+                self.plan(game, nav, actor, package, to, None);
+            }
+            None => {
+                let a = self.agents.get_mut(&actor).expect("listed");
+                a.talk = Some(Talking::Waiting);
+                a.activity = Activity::There;
+                self.settle(game, actor);
+            }
+        }
+    }
+
     /// Plan the way to the one `actor` is to talk to; without one the package is set
     /// aside like any other that cannot be reached, unless the one it goes up to is an
     /// actor: then it waits where it stands and tries again shortly, the package kept
@@ -3066,6 +3107,19 @@ impl Ai {
             return;
         }
         self.unseen_greets.remove(&actor);
+        // A co-op host: an NPC's greet of the player (a force greet or a Say To line)
+        // waits until every other player is near (`Game::story_gate_npc`): a story NPC's
+        // always, as the host's own try to talk does, and any NPC's with Party mode on.
+        // Jed's greeting at Zion is a Say To package (HonestHearts.esm PACK
+        // NVDLC02JedForceGreet) and was said with the guest away; with Party mode on,
+        // Vulpes's Nipton greet (FalloutNV.esm PACK vNiptonVulpesDialogueForce, 0x0016B119)
+        // and Ramos's in Hidden Valley (PACK HVRamosEntryDialogPackage) started with the
+        // host alone [observed: in game, NVForever co-op, 2026-12-11]. The
+        // actor stays where it is and asks again every update. A game alone or a guest's
+        // is never held.
+        if needs_sight && game.story_gate_npc(actor) {
+            return;
+        }
         let a = self.agents.get_mut(&actor).expect("listed");
         a.walker.follower = None;
         a.activity = Activity::There;
@@ -3644,18 +3698,7 @@ impl Ai {
                 let (point, place) = route.points[start];
                 self.plan(game, nav, actor, package, place, Some(point));
             }
-            Goal::Talk(talk) => match self.way_to(feet, &talk.wait) {
-                Some(to) => {
-                    self.agents.get_mut(&actor).expect("listed").talk = Some(Talking::ToWait);
-                    self.plan(game, nav, actor, package, to, None);
-                }
-                None => {
-                    let a = self.agents.get_mut(&actor).expect("listed");
-                    a.talk = Some(Talking::Waiting);
-                    a.activity = Activity::There;
-                    self.settle(game, actor);
-                }
-            },
+            Goal::Talk(talk) => self.talk_to_wait(game, nav, actor, package, talk, feet),
             // `follow_step` sets off after the target when it is away.
             Goal::Follow(_) => {
                 self.agents.get_mut(&actor).expect("listed").activity = Activity::There;
@@ -4590,6 +4633,16 @@ fn nearest_point(route: &Route, feet: Place) -> usize {
 /// (#3464) [our choice: longer than a walk out of a room; observer check 280 asks what
 /// the original does].
 pub const TRIGGER_AGAIN_SECONDS: f64 = 30.0;
+
+/// Whether an actor at `feet` going up to its Dialogue package's target, last planned for
+/// `to`, should give up because the target has left: the package has a trigger location
+/// (cases 1 and 2: the target was to be there for it to set off) and the target, which
+/// was in the actor's space, is now in another (out through a load door). Without a
+/// trigger location (case 3) the actor goes after its target through doors, as
+/// Malcolm Holmes does across the Mojave (`Ai::talk_step_far`).
+fn left_the_trigger_space(talk: &Talk, feet: Place, to: Place, target: Place) -> bool {
+    talk.trigger != goal::Trigger::None && to.space == feet.space && target.space != feet.space
+}
 
 /// Whether two references are in the same space now, as the world has their cells: one
 /// worldspace (any of its exterior cells), or one interior cell. Unknown cells count as the
