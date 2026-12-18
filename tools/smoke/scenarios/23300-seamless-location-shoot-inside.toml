@@ -1,0 +1,18 @@
+[[scenario]]
+name = "seamless-location-shoot-inside"
+source = "#8713 (docs/design/seamless-locations.md): with Seamless locations on, a shot fired inside Freeside (the far side of the east seam, reached through the opening) hits an actor there as an ordinary in-world shot"
+note = "Starts inside FreesideNorthWorld at the east gate (seamless-location-walk-out's start); a Powder Ganger (base 000D7F3C) is placed at the player at 0.5 s, the player backpedals into town from 1 s to 4 s, then fires the 9mm pistol (no spread) at the hostile aimed anew"
+areas = ["combat", "doors"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-sim/src/seam.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/portal.wesl", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/doors.rs", "engine/nvf-play/src/combat.rs", "engine/nvf-play/src/test_aid.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_NO_SPREAD = "1", NVF_PLAY_TEST_CONSOLE = "0.5:player.placeatme 000D7F3C 1;0.8:close", NVF_PLAY_TEST_MOVE = "1:-1:0:walk,4:0:0", NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_GIVE = "0008ED03:50", NVF_PLAY_TEST_CONTROL = "5:weapon,5.5:aimnpc,5.7:fire,6.1:fire,6.5:aimnpc,6.7:fire", NVF_PLAY_TEST_SHOTS = "4.5:seamless_location_shoot_inside_1.png,7:seamless_location_shoot_inside_2.png" }
+args = ["--play", "--world", "FreesideNorthWorld", "--pos=9207,-7074,1020", "--heading", "130", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 10
+manual = "seamless_location_shoot_inside_*.png: inside Freeside's east street, the player aiming at an actor in town"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (shoot-inside)" },
+  { re = 'hud: enemy health .* 0x[0-9A-F]{8} \d+ %', label = "the player's shot inside Freeside hits an actor there (shoot-inside)" },
+]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (shoot-inside)" },
+  { re = 'seamless: behind black', label = "a crossing behind black (shoot-inside)" },
+]

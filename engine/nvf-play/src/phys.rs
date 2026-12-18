@@ -601,6 +601,12 @@ pub struct PosedDoor {
     pub bodies: prepare::DoorBodies,
     /// The ONAM flag of its placement (its state when no simulation knows it).
     pub open_by_default: bool,
+    /// Mirror each animated local against its stored local so the leaves
+    /// open outward: the Freeside-side seam gates only
+    /// (`crate::seamless::seam::gate_opens_mirrored`, #8713). The same
+    /// mirror the renderer applies (nvforever `doors.rs`): collision
+    /// follows what is drawn. The stored (closed) pose is unaffected.
+    pub mirrored: bool,
     /// The sequence (true: "Open") and time its bodies were last posed at.
     pub shown: Option<(bool, f32)>,
     /// Whether its moving parts were last made solid (not while it swings).
@@ -618,7 +624,7 @@ impl PosedDoor {
         let Some((o, c)) = anim.door() else { return };
         let seq = (!stored).then_some(if open { o } else { c });
         for (object, block, body) in &self.bodies.objects {
-            if let Some(node) = anim.node_to_root(seq, time, *block) {
+            if let Some(node) = anim.node_to_root_mirrored(seq, time, *block, self.mirrored) {
                 world.pose_ref_object(&self.pose, *object, &node.iso, body);
             }
         }
@@ -1832,7 +1838,7 @@ impl PhysState {
         if let Some(bodies) = door.filter(|d| !d.objects.is_empty()) {
             *counts.entry("animated_doors").or_default() += 1;
             let pose = RefPose::from_placement(&pl);
-            self.doors.insert(pl.form_id, PosedDoor { pose, bodies, open_by_default: pl.open_by_default, shown: None, solid: None });
+            self.doors.insert(pl.form_id, PosedDoor { pose, bodies, open_by_default: pl.open_by_default, mirrored: crate::seamless::seam::gate_opens_mirrored(pl.form_id), shown: None, solid: None });
         }
         match animated.filter(|a| !a.objects.is_empty()) {
             Some(bodies) => {
@@ -1938,8 +1944,10 @@ impl PhysState {
             if self.world.remove_ref(form_id) {
                 debug!("collision of {form_id:08X} removed");
             }
-        } else if self.ref_cell.contains_key(&form_id) && ctx.sim.script_scale(form_id).is_some() {
-            // A script set its scale (SetScale): built again at that scale.
+        } else if self.ref_cell.contains_key(&form_id) && (ctx.sim.script_scale(form_id).is_some() || crate::seamless::seam::is_seam_door(form_id)) {
+            // A script set its scale (SetScale), or a seam door whose forcefield slab
+            // follows Seamless locations (#8713, `seam::forcefield_skipped`, read by the
+            // cell preparation): built again as it stands now.
             self.placed_dynamic.remove(&form_id);
             self.doors.remove(&form_id);
             self.animated.remove(&form_id);
@@ -3731,12 +3739,22 @@ fn report(mut exit: MessageReader<AppExit>, phys: Res<PhysState>, f: Res<FrameTi
 /// Move the keyframed bodies of the loaded doors to their animation's pose
 /// (`crate::doors`), not solid while the door swings, registering doors the renderer has
 /// not drawn yet.
-fn pose_doors(sim: Res<SimState>, mut doors: ResMut<crate::doors::Doors>, mut phys: ResMut<PhysState>) {
-    let phys = &mut *phys;
+fn pose_doors(sim: Res<SimState>, mut doors: ResMut<crate::doors::Doors>, mut phys: ResMut<PhysState>, mut staged: Option<ResMut<StagedPhys>>) {
+    pose_doors_in(&sim, &mut doors, &mut phys);
+    // The staged place's doors too (seamless doors, #5771): its in-place doors'
+    // keyframed bodies — the far side's seam gate among them — follow the same
+    // clock, in its own world.
+    if let Some(s) = staged.as_deref_mut().and_then(|s| s.0.as_deref_mut()) {
+        pose_doors_in(&sim, &mut doors, s);
+    }
+}
+
+/// [`pose_doors`] for one physics world: the current place's, or the staged one's.
+fn pose_doors_in(sim: &SimState, doors: &mut crate::doors::Doors, phys: &mut PhysState) {
     for (&id, d) in phys.doors.iter_mut() {
         if doors.get(id).is_none() {
             let Some(timing) = d.timing() else { continue };
-            doors.register(id, crate::doors::initial_open(Some(&sim), id, d.open_by_default), timing);
+            doors.register(id, crate::doors::initial_open(Some(sim), id, d.open_by_default), timing);
         }
         let Some(door) = doors.get(id) else { continue };
         let (open, time) = door.motion.pose();

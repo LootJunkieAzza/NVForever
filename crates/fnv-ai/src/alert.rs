@@ -92,6 +92,42 @@ fn space_form(space: Space) -> FormId {
     }
 }
 
+/// `pos` (in `from`'s frame) brought into `to`'s frame across a seam gate (#8713):
+/// the translation [`fnv_sim::seam::Seams::joined`] gives the pair. Identity in one
+/// space; `pos` unchanged when the spaces are not seam-joined within reach. `near`
+/// is a position in `to`'s frame, for the reach test.
+pub(crate) fn into_space(game: &Game, to: Space, near: [f32; 3], from: Space, pos: [f32; 3]) -> [f32; 3] {
+    into_seam_space(&game.seams, space_form(to), near, space_form(from), pos)
+}
+
+/// [`into_space`] over a bare seam table (its tests).
+fn into_seam_space(seams: &fnv_sim::seam::Seams, to: FormId, near: [f32; 3], from: FormId, pos: [f32; 3]) -> [f32; 3] {
+    match seams.joined((to, near), (from, pos)) {
+        Some(into) => [pos[0] + into[0], pos[1] + into[1], pos[2] + into[2]],
+        None => pos,
+    }
+}
+
+/// The space whose frame drawn positions (detection's measured targets, combat
+/// posts) are in: the player's (current) space.
+pub(crate) fn current_space(game: &Game) -> Option<Space> {
+    goal::place_of_ref(game, FormId::PLAYER_REF).map(|p| p.space)
+}
+
+/// A chase's destination frame when the target stands in another, seam-joined
+/// space (#8713): `(its space, feet and at in it)`. The way to it is planned there
+/// across the seam door, as a Follow package plans to the player's place; planning
+/// to the goal translated into this space only reaches the opening's near side and
+/// the chase stalls at the gate. `None` in the same space or unjoined, where the
+/// ordinary same-space planning stands.
+fn chase_frame(game: &Game, space: Space, feet: [f32; 3], target: FormId, at: [f32; 3]) -> Option<(Space, [f32; 3], [f32; 3])> {
+    let p = goal::place_of_ref(game, target)?;
+    if p.space == space || game.seams.joined((space_form(space), feet), (space_form(p.space), p.pos)).is_none() {
+        return None;
+    }
+    Some((p.space, into_space(game, p.space, p.pos, space, feet), into_space(game, p.space, p.pos, space, at)))
+}
+
 /// A creature in combat turns to face its target this many times faster than the
 /// standing turn rate (240 degrees a second, its own × 1.25 on top): the engine's gunmen
 /// fire only facing their target (nvforever npc_combat, owner's playtest list 5 item
@@ -598,7 +634,14 @@ impl Ai {
                     Some(into) => [p.pos[0] + into[0], p.pos[1] + into[1], p.pos[2] + into[2]],
                     None => at,
                 },
-                _ => at,
+                // Unseen: the last measured spot, drawn in the current world's frame,
+                // brought into this space across a seam (#8713). Raw, a target in the
+                // other worldspace read ~111735 units away and the chase held.
+                Some(_) => match current_space(game) {
+                    Some(cur) if cur != space => into_space(game, space, a.walker.feet, cur, at),
+                    _ => at,
+                },
+                None => at,
             };
             // Unseen only briefly: it counts as seen (`BLIND_CLOSE_AFTER`).
             let last_seen = aw.targets.get(&target).and_then(|t| t.detected);
@@ -716,7 +759,11 @@ impl Ai {
                     self.log(game, actor, AiEvent::Pace { target, aiming });
                 }
             }
-            if self.agents[&actor].activity != Activity::Travelling {
+            // Facing its target while travelling to a post (a back-off, a cover
+            // step): the walk follows the path either way, and without the turn a
+            // gunman backing from a target that passes beside it loses sight of it
+            // heading away (#8713 chase geometry). Closing in keeps following the way.
+            if self.agents[&actor].activity != Activity::Travelling || matches!(self.agents[&actor].search, Some(Search::Posted { .. }) | Some(Search::Holding { .. })) {
                 self.combat_face(game, actor, Place { space, pos: at }, dt);
             }
             return true;
@@ -872,7 +919,7 @@ impl Ai {
             return false;
         }
         if a.search != Some(Search::Warning { target }) {
-            let away = goal::dist(a.walker.feet, at.pos);
+            let away = goal::dist(a.walker.feet, into_space(game, a.walker.space, a.walker.feet, at.space, at.pos));
             self.interrupt_sandbox(game, actor);
             let a = self.agents.get_mut(&actor).expect("listed");
             a.wait_until = None;
@@ -952,12 +999,19 @@ impl Ai {
         };
         // Led only while it has ground to make up: at its distance it keeps there.
         let ahead = if away > stop { lead(at, drift.speed) } else { at };
-        let goal = chase_goal(a.walker.feet, [ahead[0], ahead[1], at[2]], stop);
+        // A target in another, seam-joined space (#8713): plan to it in its own
+        // space across the seam door, as a Follow package plans to the player's place.
+        let cross = chase_frame(game, space, a.walker.feet, target, at);
+        let (dest_space, feet_dest, at_dest, ahead_dest) = match &cross {
+            Some((ds, fd, ad)) => (*ds, *fd, *ad, into_space(game, *ds, *ad, space, [ahead[0], ahead[1], at[2]])),
+            None => (space, a.walker.feet, at, [ahead[0], ahead[1], at[2]]),
+        };
+        let goal = chase_goal(feet_dest, ahead_dest, stop);
         // No way found to this target a moment ago: hold, without searching again.
         let retry_later = a.no_way_to.is_some_and(|(t, until, _)| t == target && now < until);
-        let point = if retry_later { None } else { nav.nearest(space, goal, 512.0).map(|(_, p)| p) };
+        let point = if retry_later { None } else { nav.nearest(dest_space, goal, 512.0).map(|(_, p)| p) };
         (a.walker.speed, a.walk_pace) = (speed, None);
-        let path = point.and_then(|p| a.walker.go_to(nav, Place { space, pos: p }, &params).ok()).map(|path| path.length);
+        let path = point.and_then(|p| a.walker.go_to(nav, Place { space: dest_space, pos: p }, &params).ok()).map(|path| path.length);
         if !retry_later {
             a.no_way_to = match (path, a.no_way_to) {
                 (Some(_), _) => None,
@@ -974,12 +1028,12 @@ impl Ai {
             let why = match (point, path) {
                 // Measured from where it aimed (the target's place, led), so a target
                 // on the move does not count as out of reach.
-                (Some(p), Some(_)) if target_walks || way_reaches(p, [ahead[0], ahead[1], at[2]], stop) => None,
+                (Some(p), Some(_)) if target_walks || way_reaches(p, ahead_dest, stop) => None,
                 // Led off the navmesh (a target running past a wall or a rock): the way
                 // to where the target stands now, unled, may still reach it (a gecko
                 // chasing a running trooper on open ground counted it out of reach
                 // twice, smoke combat-out-of-reach-roof's first run, #7316 review).
-                (Some(_), Some(_)) if reaches_unled(nav, space, a.walker.feet, at, stop, &params) => None,
+                (Some(_), Some(_)) if reaches_unled(nav, dest_space, feet_dest, at_dest, stop, &params) => None,
                 (Some(_), Some(_)) => Some(ReachWhy::WayEndsShort),
                 _ => Some(ReachWhy::NoWay),
             };
@@ -1034,11 +1088,18 @@ impl Ai {
         let a = &self.agents[&actor];
         if self.agents.contains_key(&target) {
             // An actor out of reach only for want of any way ([`Ai::close_in`]): any way
-            // to it will do.
-            let (space, feet) = (a.walker.space, a.walker.feet);
-            return nav.nearest(space, chase_goal(feet, at, stop), 512.0).is_some_and(|(_, p)| nav.can_reach(Place { space, pos: feet }, Place { space, pos: p }, &params));
+            // to it will do. Across a seam (#8713) the way is planned in the target's
+            // space, as the chase itself plans it.
+            let (space, feet, goal_at) = match chase_frame(game, a.walker.space, a.walker.feet, target, at) {
+                Some((ds, fd, ad)) => (ds, fd, ad),
+                None => (a.walker.space, a.walker.feet, at),
+            };
+            return nav.nearest(space, chase_goal(feet, goal_at, stop), 512.0).is_some_and(|(_, p)| nav.can_reach(Place { space: a.walker.space, pos: a.walker.feet }, Place { space, pos: p }, &params));
         }
-        reaches_unled(nav, a.walker.space, a.walker.feet, at, stop, &params)
+        match chase_frame(game, a.walker.space, a.walker.feet, target, at) {
+            Some((ds, fd, ad)) => reaches_unled(nav, ds, fd, ad, stop, &params),
+            None => reaches_unled(nav, a.walker.space, a.walker.feet, at, stop, &params),
+        }
     }
 
     /// How fast `actor` goes to `post`: running if the post asks for it, walking while
@@ -1057,6 +1118,12 @@ impl Ai {
         let now = game.time;
         let a = &self.agents[&actor];
         let space = a.walker.space;
+        // A post is chosen in drawn (current-world) coordinates; in another space
+        // (a staged fighter across a seam, #8713) bring it into this space.
+        let post = match current_space(game) {
+            Some(cur) if cur != space => Post { at: into_space(game, space, a.walker.feet, cur, post.at), ..post },
+            _ => post,
+        };
         match a.search {
             Some(Search::Posted { kind, to, since, .. }) if kind == post.kind && flat(to, post.at) < POST_SLACK => {
                 let stopped = a.activity != Activity::Travelling;
@@ -1145,6 +1212,12 @@ impl Ai {
         let threat = game.awareness.get(actor).and_then(|a| a.targets.get(&flight.from)).map_or(flight.from_at, |t| t.at);
         let a = &self.agents[&actor];
         let space = a.walker.space;
+        // The threat's measured spot is drawn (current-world frame); in another
+        // space (across a seam, #8713) bring it into this one before fleeing from it.
+        let threat = match current_space(game) {
+            Some(cur) if cur != space => into_space(game, space, a.walker.feet, cur, threat),
+            _ => threat,
+        };
         match a.search {
             Some(Search::Fleeing { from, to, since }) if from == flight.from => {
                 if a.activity != Activity::Travelling || now - since > FLEE_WALK_SECONDS {
@@ -1277,5 +1350,33 @@ mod search_centre_tests {
         assert_eq!(search_centre(&alarm(Cause::Event(EventType::Bullet), 5.0), feet), [100.0, 0.0, 0.0]);
         assert_eq!(search_centre(&alarm(Cause::Noticed, -5.0), feet), [50.0, 0.0, 0.0]);
         assert_eq!(search_centre(&alarm(Cause::Hurt, 0.0), feet), [100.0, 0.0, 0.0]);
+    }
+}
+
+#[cfg(test)]
+mod seam_space_tests {
+    use super::*;
+
+    /// #8713: a position in the other worldspace comes into this one's frame by the
+    /// seam offset (a mole rat at Wasteland (-9500, 102700) reads 74 units from a
+    /// player just inside at Freeside (9450, -7250), not ~111735 across the pair);
+    /// in one space it is identity, beyond reach or inactive it is unchanged.
+    #[test]
+    fn into_seam_space_translates_across_the_seam_only() {
+        let (w, f) = (FormId(0x000DA726), FormId(0x0012D94D));
+        let off = [19082.7, -110106.8, -3327.5];
+        let mut seams = fnv_sim::seam::Seams::default();
+        seams.active = true;
+        seams.push(fnv_sim::seam::Seam { door: FormId(0x0011641F), partner: FormId(0x00116423), world: w, partner_world: f, offset: off, door_pos: [-9722.0, 102905.0, 4352.0], partner_pos: [9360.7, -7201.8, 1024.5] });
+        let rat = [-9500.0, 102700.0, 4335.0];
+        let player = [9450.0, -7250.0, 1020.0];
+        let in_rat = into_seam_space(&seams, w, rat, f, player);
+        assert!((in_rat[0] - rat[0]).hypot(in_rat[1] - rat[1]) < 400.0, "the player reads near the rat in its frame: {in_rat:?}");
+        assert_eq!(into_seam_space(&seams, f, player, f, player), player, "one space is identity");
+        assert_eq!(into_seam_space(&seams, w, rat, w, rat), rat);
+        let far = [0.0, 0.0, 0.0];
+        assert_eq!(into_seam_space(&seams, w, far, f, player), player, "beyond reach: unchanged");
+        seams.active = false;
+        assert_eq!(into_seam_space(&seams, w, rat, f, player), player, "inactive seam: unchanged");
     }
 }

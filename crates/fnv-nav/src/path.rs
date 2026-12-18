@@ -452,6 +452,12 @@ impl NavGraph {
     /// owns it, or may open locks. A Minimal Use door only with
     /// [`PathParams::through_minimal_use`].
     pub fn door_open(&self, d: &DoorEdge, p: &PathParams) -> bool {
+        // A seam door (#8713) is walked straight through its opening, never opened:
+        // a traveller that opens no doors (a creature, a combat chase) still passes,
+        // as through a disabled door that is not there.
+        if self.seams.contains_key(&d.door) {
+            return true;
+        }
         if (self.disabled_doors.contains(&d.door) && !p.through_disabled)
             || (self.minimal_use_doors.contains(&d.door) && !p.through_minimal_use)
             || !self.usable(d.to)
@@ -629,7 +635,9 @@ impl NavGraph {
         if Self::drop_reach(a_s, drops).contains(&a_g) {
             return Some(Vec::new());
         }
-        if !p.doors || !p.opens_doors || (drops.is_none() && !self.incoming_doors_by_area.contains_key(&a_g)) {
+        // A traveller that opens no doors still walks through a seam opening
+        // (#8713: walked through, never opened; `door_open` admits only those).
+        if !p.doors || (!p.opens_doors && self.seams.is_empty()) || (drops.is_none() && !self.incoming_doors_by_area.contains_key(&a_g)) {
             return None;
         }
 

@@ -102,6 +102,7 @@ impl RtgiGpu {
 
 /// The main world's, at the extraction.
 #[derive(SystemParam)]
+#[allow(clippy::type_complexity)]
 struct Main<'w, 's> {
     request: Option<Res<'w, RtgiRequest>>,
     streamer: Option<Res<'w, crate::world::Streamer>>,
@@ -109,7 +110,7 @@ struct Main<'w, 's> {
     /// The worldspace drawn, for a visit of the exterior (`super::exterior_place`).
     world: Option<Res<'w, crate::world::WorldData>>,
     loading: Option<Res<'w, nvf_play::loading::Loading>>,
-    cams: Query<'w, 's, (RenderEntity, &'static Camera), crate::fly::WorldCamera>,
+    cams: Query<'w, 's, (RenderEntity, &'static Camera), (With<Camera3d>, Or<(With<crate::fly::FlyCam>, With<crate::portal::PortalCamera>)>, Without<crate::reflection::ReflectionCamera>)>,
 }
 
 /// Whether a camera has a view in this frame, as bevy_render's `extract_cameras` decides it; the

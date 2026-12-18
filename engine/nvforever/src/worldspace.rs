@@ -8,6 +8,10 @@
 //!   as at the start) with the clock and the command-line choices carried over, and the
 //!   sky's entities spawned again by `sky::setup_sky` (stars, moon and sun depend on the
 //!   climate). Its image space comes with it (`SkyState::image_space`).
+//! - A seam walk-through (#8713) is the exception (`script_sky` below): no travel
+//!   happens, the new worldspace's climate lists are adopted keeping the shown
+//!   weather, its fade and the image space, and the sky's entities stay when the
+//!   new climate draws the same ones, so light does not change at the opening.
 //! - Distant LOD: a fresh `LodState` (its paths are named after the worldspace), with
 //!   generated distant terrain for the new worldspace unless switched off.
 //! - Water: distant water planes and their per-cell surfaces are dropped (they hold the
@@ -89,10 +93,20 @@ pub fn script_sky(
     sky_entities: Query<Entity, SkyEntity>,
     args: Res<Args>,
     mut failed: Local<Option<u32>>,
+    seam: Option<Res<sky::SeamCrossed>>,
+    mut seam_seen: Local<u64>,
 ) {
     let Some(g) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) else { return };
     let moons = g.moon_textures();
     let wanted = g.script_climate().map(|c| c.0);
+    // A seam walk-through (#8713) changed the worldspace with no travel: the
+    // new world's climate is adopted below without rebuilding what is shown.
+    // Taken from the swap itself (`SeamCrossed`), not from a position test:
+    // `Game`'s player lags the sim's by a tick in the flip frame (see
+    // `sky::SeamCrossed`), which burned the old detection on stale feet.
+    // `take` does not consume the crossing until this view shows the world
+    // entered, so the climate rebuild that follows the flip frame still sees it.
+    let crossed = seam.as_deref().and_then(|s| s.take(&mut seam_seen, world.world));
     let own = || {
         let ws = world.index.worldspaces.get(&world.world)?;
         ws.climate.or_else(|| ws.parent.and_then(|p| world.index.worldspaces.get(&p)).and_then(|p| p.climate))
@@ -103,23 +117,51 @@ pub fn script_sky(
         let weather = sky.weather.edid.clone();
         match SkyState::with_climate(&world, c, args.weather.as_deref(), weather.as_deref(), sky.real_hour(), sky.rng) {
             Ok(mut s) => {
-                // Preserve live SetWorldspaceImagespace / exterior SetCellImageSpace across
-                // same-worldspace climate rebuilds before carry_climate_sky runs.
-                let active_space = sky
-                    .world_image_space_id
-                    .filter(|&id| Some(id) != s.world_image_space_id)
-                    .or_else(|| crate::world::effective_worldspace_image_space_id(&world, Some(g)));
-                if active_space != s.world_image_space_id {
-                    s.world_image_space_id = active_space;
-                    s.image_space = active_space.and_then(|id| crate::world::effective_image_space(&world, Some(g), id));
+                if crossed.is_some() && wanted.is_none() && sky.interior.is_none() {
+                    // A seam walk-through: adopt the new climate's lists keeping the
+                    // shown weather, fade and image space
+                    // (`SkyState::adopt_seam_lists`), and keep the sky's entities
+                    // when the new climate draws the same ones (the gate pairs'
+                    // climates share sun, glare, stars and moons, and differ only
+                    // in the weather list [observed: `fnvtool esm decode` over
+                    // FalloutNV.esm, 2026-12-18]). Seed the new lists' gates from
+                    // the simulation first, as `carry_climate_sky` does, without
+                    // selecting a weather from them.
+                    for id in s.gate_globals() {
+                        if let Ok(v) = sim.world.global(fnv_sim::FormId(id)) {
+                            s.set_live_global(id, v);
+                        }
+                    }
+                    carry_sky(&sky, &mut s);
+                    let feet = crossed.map_or([0.0; 3], |c| c.feet);
+                    let region = fnv_world::sky::region_at(world.weather_regions, world.world, feet[0], feet[1]).map(|r| r.form_id);
+                    let cell = Some((world.world, fnv_world::cell_of(feet[0], feet[1])));
+                    s.adopt_seam_lists(&sky, region, cell);
+                    if sky.is_previewing_hour() {
+                        s.set_preview_hour(sky.hour);
+                    }
+                    info!("sky: seam into {:08X}: weather {} kept", world.world, s.weather.edid.as_deref().unwrap_or("?"));
+                    remake = !sky::sky_look_same(&sky.climate, &s.climate);
+                    *sky = s;
+                } else {
+                    // Preserve live SetWorldspaceImagespace / exterior SetCellImageSpace across
+                    // same-worldspace climate rebuilds before carry_climate_sky runs.
+                    let active_space = sky
+                        .world_image_space_id
+                        .filter(|&id| Some(id) != s.world_image_space_id)
+                        .or_else(|| crate::world::effective_worldspace_image_space_id(&world, Some(g)));
+                    if active_space != s.world_image_space_id {
+                        s.world_image_space_id = active_space;
+                        s.image_space = active_space.and_then(|id| crate::world::effective_image_space(&world, Some(g), id));
+                    }
+                    carry_climate_sky(&sky, &mut s, |id| sim.world.global(fnv_sim::FormId(id)).ok());
+                    if sky.is_previewing_hour() {
+                        s.set_preview_hour(sky.hour);
+                    }
+                    info!("sky: climate {:08X} -> {c:08X}{}: {}", sky.climate.form_id, if wanted.is_some() { " (a script's)" } else { "" }, s.describe());
+                    *sky = s;
+                    remake = true;
                 }
-                carry_climate_sky(&sky, &mut s, |id| sim.world.global(fnv_sim::FormId(id)).ok());
-                if sky.is_previewing_hour() {
-                    s.set_preview_hour(sky.hour);
-                }
-                info!("sky: climate {:08X} -> {c:08X}{}: {}", sky.climate.form_id, if wanted.is_some() { " (a script's)" } else { "" }, s.describe());
-                *sky = s;
-                remake = true;
             }
             Err(e) => {
                 warn!("sky: climate {c:08X}: {e}; keeping {:08X}", sky.climate.form_id);

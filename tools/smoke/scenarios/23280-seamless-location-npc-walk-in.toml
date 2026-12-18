@@ -1,0 +1,23 @@
+[[scenario]]
+name = "seamless-location-npc-walk-in"
+source = "#8713 (docs/design/seamless-locations.md): a melee hostile outside Freeside pursues the player in through the east gate's opening (combat close-in plans across the seam door, the walker walks through it, no door pursuit)"
+note = "seamless-location-walk-in's start (200 units in front of the east opening's centre, facing it); a mole rat (VCrTier1MoleRatMedNR 0x00167E5C, Very Aggressive, melee) is placed at the player outside the east gate at 0.5 s and stood 200 units to the player's side and 100 behind at 0.7 s, so it cannot block the player's line through the opening; the player walks in from 1 s to 7 s and the mole rat, having no shot to hold on, pursues through the opening"
+areas = ["ai", "doors", "detection"]
+paths = ["engine/nvf-play/src/seamless/**", "crates/fnv-nav/src/follow.rs", "crates/fnv-nav/src/graph.rs", "crates/fnv-ai/src/alert.rs", "crates/fnv-game/src/awareness.rs", "engine/nvforever/src/residents.rs", "engine/nvforever/src/detection.rs", "engine/nvforever/src/npc_combat.rs", "engine/nvforever/src/combat_tactics.rs", "engine/nvforever/src/codemod_world_builder.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/portal.wesl"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_CONSOLE = "0.5:player.placeatme 00167E5C 1;0.8:close", NVF_PLAY_TEST_SCRIPT = "0.7:moveto:placed:00167E5C:player:200:-100:0", NVF_PLAY_TEST_MOVE = "1:1:0:walk,7:0:0" }
+args = ["--play", "--pos=-9569,102776,4335", "--heading", "310", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 16
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (npc walk-in)" },
+  { re = 'seamless: walked through 0x0011641F', label = "the player walks in (npc walk-in)" },
+  { re = 'ai .*: walks through the seam at 0x0011641F', label = "the mole rat walks through the seam after the player (npc walk-in)" },
+]
+order = [[
+  { re = 'seamless: walked through 0x0011641F', label = "the player walks through first" },
+  { re = 'ai .*: walks through the seam at 0x0011641F', label = "then the mole rat" },
+]]
+forbid = [
+  { re = 'door pursuit', label = "a door pursuit instead of a walk-through (npc walk-in)" },
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (npc walk-in)" },
+  { re = 'seamless: behind black', label = "a crossing behind black (npc walk-in)" },
+]

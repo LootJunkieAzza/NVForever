@@ -122,6 +122,90 @@ pub fn quat_to_rows([w, x, y, z]: [f32; 4]) -> [f32; 9] {
     ]
 }
 
+/// The quaternion (w, x, y, z) of a rotation given as row-major rows (the
+/// inverse of [`quat_to_rows`]), unit length for an orthonormal input up to
+/// rounding. Either sign may come back; both are the same rotation.
+pub fn rows_to_quat(r: [f32; 9]) -> [f32; 4] {
+    let trace = r[0] + r[4] + r[8];
+    let q = if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0;
+        [0.25 * s, (r[7] - r[5]) / s, (r[2] - r[6]) / s, (r[3] - r[1]) / s]
+    } else if r[0] > r[4] && r[0] > r[8] {
+        let s = (1.0 + r[0] - r[4] - r[8]).max(0.0).sqrt() * 2.0;
+        [(r[7] - r[5]) / s, 0.25 * s, (r[1] + r[3]) / s, (r[2] + r[6]) / s]
+    } else if r[4] > r[8] {
+        let s = (1.0 + r[4] - r[0] - r[8]).max(0.0).sqrt() * 2.0;
+        [(r[2] - r[6]) / s, (r[1] + r[3]) / s, 0.25 * s, (r[5] + r[7]) / s]
+    } else {
+        let s = (1.0 + r[8] - r[0] - r[4]).max(0.0).sqrt() * 2.0;
+        [(r[3] - r[1]) / s, (r[2] + r[6]) / s, (r[5] + r[7]) / s, 0.25 * s]
+    };
+    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if n > 0.0 {
+        q.map(|v| v / n)
+    } else {
+        [1.0, 0.0, 0.0, 0.0]
+    }
+}
+
+/// The product of two quaternions (w, x, y, z): `a * b` applies `b` first,
+/// then `a`, matching [`quat_to_rows`] (`R(a * b) = R(a) · R(b)`).
+fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let [aw, ax, ay, az] = a;
+    let [bw, bx, by, bz] = b;
+    [
+        aw * bw - ax * bx - ay * by - az * bz,
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+    ]
+}
+
+/// The node's local transform `animated` mirrored across its local xz-plane
+/// (y -> -y) relative to its stored (rest) local `rest` [design, #8713 seam
+/// gates: the Freeside-side gates' "Open" swings their leaves into town, so
+/// the same motion reflected opens them outward instead].
+///
+/// The frame is the node's own: the delta from rest is `Δ = rest⁻¹ ∘ animated`
+/// (rotation `q0⁻¹ · q`, translation `R0ᵀ (t - t0)` in the rest node's axes,
+/// scale `s / s0`). Mirroring reflects `Δ`'s y in those axes — rotation
+/// components (x, y, z, w) -> (-x, y, -z, w), which is conjugation by
+/// diag(1, -1, 1), translation (dx, dy, dz) -> (dx, -dy, dz) — and the
+/// mirrored local is `rest ∘ Δ'`: rotation `R0 · Δ'`, translation
+/// `t0 + R0 · S · R0ᵀ (t - t0)`, scale `s`. For a node at rest with identity
+/// rotation (the gate leaves) this is exactly reflecting the motion across
+/// the gate model's xz-plane. `mirrored_local(rest, rest)` is `rest`.
+pub fn mirrored_local(rest: &Similarity, animated: &Similarity) -> Similarity {
+    let q0 = rows_to_quat(rest.iso.rotation);
+    let q = rows_to_quat(animated.iso.rotation);
+    let delta = quat_mul([q0[0], -q0[1], -q0[2], -q0[3]], q);
+    let mirrored_delta = [delta[0], -delta[1], delta[2], -delta[3]];
+    let rotation = quat_to_rows(quat_mul(q0, mirrored_delta));
+    // R0 · S · R0ᵀ (t - t0), with S = diag(1, -1, 1): express the translation
+    // delta in the rest node's axes, flip its y, rotate back.
+    let d = [
+        animated.iso.translation[0] - rest.iso.translation[0],
+        animated.iso.translation[1] - rest.iso.translation[1],
+        animated.iso.translation[2] - rest.iso.translation[2],
+    ];
+    let own = [
+        rest.iso.rotation[0] * d[0] + rest.iso.rotation[3] * d[1] + rest.iso.rotation[6] * d[2],
+        rest.iso.rotation[1] * d[0] + rest.iso.rotation[4] * d[1] + rest.iso.rotation[7] * d[2],
+        rest.iso.rotation[2] * d[0] + rest.iso.rotation[5] * d[1] + rest.iso.rotation[8] * d[2],
+    ];
+    let back = [own[0], -own[1], own[2]];
+    let r = &rest.iso.rotation;
+    let moved = [
+        r[0] * back[0] + r[1] * back[1] + r[2] * back[2],
+        r[3] * back[0] + r[4] * back[1] + r[5] * back[2],
+        r[6] * back[0] + r[7] * back[1] + r[8] * back[2],
+    ];
+    Similarity {
+        iso: Iso { translation: [rest.iso.translation[0] + moved[0], rest.iso.translation[1] + moved[1], rest.iso.translation[2] + moved[2]], rotation },
+        scale: animated.scale,
+    }
+}
+
 impl ModelAnim {
     pub fn new(file: &NifFile, dec: &Decoded) -> ModelAnim {
         let objs = scene_objects(file, dec);
@@ -223,6 +307,15 @@ impl ModelAnim {
     /// with `seq` at `time` seconds after its start (held at its ends), or in the bind
     /// pose without a sequence. `None` when `block` is not a scene node.
     pub fn node_to_root(&self, seq: Option<&AnimSequence>, time: f32, block: usize) -> Option<Similarity> {
+        self.node_to_root_mirrored(seq, time, block, false)
+    }
+
+    /// [`Self::node_to_root`] with each node's local mirrored against its
+    /// stored local when `mirrored` ([`mirrored_local`]); the bind pose
+    /// (`seq` `None`, or a node no track moves) is unchanged either way. The
+    /// renderer mirrors the same locals the same way (nvforever `doors.rs`),
+    /// so collision follows what is drawn.
+    pub fn node_to_root_mirrored(&self, seq: Option<&AnimSequence>, time: f32, block: usize, mirrored: bool) -> Option<Similarity> {
         let mut k = *self.by_block.get(&block)?;
         let t = seq.map_or(0.0, |s| s.start + time.clamp(0.0, s.length()));
         let mut acc = Similarity::IDENTITY;
@@ -232,7 +325,9 @@ impl ModelAnim {
             if n.root && n.parent.is_none() {
                 break;
             }
-            acc = self.local(seq, t, k).compose(&acc);
+            let local = self.local(seq, t, k);
+            let local = if mirrored { mirrored_local(&n.bind, &local) } else { local };
+            acc = local.compose(&acc);
             match n.parent {
                 Some(p) if guard < 256 => k = p,
                 _ => break,
@@ -423,6 +518,87 @@ mod tests {
 
     fn rot_z(a: f32) -> [f32; 4] {
         [(a / 2.0).cos(), 0.0, 0.0, (a / 2.0).sin()]
+    }
+
+    fn similarity(translation: [f32; 3], rotation: [f32; 9]) -> Similarity {
+        Similarity { iso: Iso { translation, rotation }, scale: 1.0 }
+    }
+
+    /// #8713: the seam gates' "Open" end poses mirrored open outward: the
+    /// left leaf's stored +1.569 rad about z becomes -1.569 (its +x tip
+    /// points to local -y), the right leaf's -1.57 becomes +1.57 (its -x tip
+    /// points to local -y), and the closed rest pose is unchanged.
+    #[test]
+    fn mirrored_local_turns_the_gate_leaves_outward_and_keeps_rest() {
+        let ident = Iso::IDENTITY.rotation;
+        // Left leaf: hinge at (-268, 71), tip 237 along +x from it.
+        let rest = similarity([-268.0, 71.0, 0.0], ident);
+        let open = similarity([-268.0, 71.0, 0.0], quat_to_rows(rot_z(1.569)));
+        let plain = open.iso.apply([237.0, 0.0, 0.0]);
+        assert!(plain[1] > 300.0, "stored open swings to +y: {plain:?}");
+        let mirrored = mirrored_local(&rest, &open);
+        let tip = mirrored.iso.apply([237.0, 0.0, 0.0]);
+        assert!((tip[0] + 268.0).abs() < 0.5 && (tip[1] + 166.0).abs() < 0.5, "mirrored tip to -y: {tip:?}");
+        let dir = mirrored.iso.rotate([1.0, 0.0, 0.0]);
+        assert!(dir[1] < -0.99 && dir[0].abs() < 0.01, "yaw -1.569: {dir:?}");
+        // Right leaf: hinge at (283, 71), tip 237 along -x from it.
+        let rest_r = similarity([283.0, 71.0, 0.0], ident);
+        let open_r = similarity([283.0, 71.0, 0.0], quat_to_rows(rot_z(-1.57)));
+        let mirrored_r = mirrored_local(&rest_r, &open_r);
+        let tip_r = mirrored_r.iso.apply([-237.0, 0.0, 0.0]);
+        assert!((tip_r[0] - 283.0).abs() < 0.5 && (tip_r[1] + 166.0).abs() < 0.5, "mirrored right tip to -y: {tip_r:?}");
+        // Rest mirrored is rest, exactly.
+        assert_eq!(mirrored_local(&rest, &rest), rest);
+        // A translation delta mirrors its y (in the rest node's axes).
+        let rest_t = similarity([10.0, 20.0, 30.0], ident);
+        let moved_t = similarity([13.0, 14.0, 35.0], ident);
+        assert_eq!(mirrored_local(&rest_t, &moved_t).iso.translation, [13.0, 26.0, 35.0]);
+        // With a rotated rest frame the delta is read in that frame: a +x
+        // parent-frame delta is the rest node's -y, mirrored to +y, which
+        // its frame carries back to parent -x.
+        let rest_rot = similarity([0.0; 3], quat_to_rows(rot_z(std::f32::consts::FRAC_PI_2)));
+        let moved_rot = similarity([1.0, 0.0, 0.0], quat_to_rows(rot_z(std::f32::consts::FRAC_PI_2)));
+        let m = mirrored_local(&rest_rot, &moved_rot).iso.translation;
+        assert!((m[0] + 1.0).abs() < 1e-5 && m[1].abs() < 1e-5 && m[2].abs() < 1e-5, "{m:?}");
+    }
+
+    #[test]
+    fn rows_round_trip_through_quat() {
+        for a in [0.0f32, 0.7, -1.569, 2.9] {
+            let rows = quat_to_rows(rot_z(a));
+            let back = quat_to_rows(rows_to_quat(rows));
+            assert!(rows.iter().zip(back).all(|(x, y)| (x - y).abs() < 1e-5), "yaw {a}");
+        }
+        // 180° about x: the largest-diagonal branch.
+        let rows = quat_to_rows([0.0, 1.0, 0.0, 0.0]);
+        let back = quat_to_rows(rows_to_quat(rows));
+        assert!(rows.iter().zip(back).all(|(x, y)| (x - y).abs() < 1e-5));
+    }
+
+    /// #8713: `node_to_root_mirrored` mirrors each tracked local along the
+    /// chain, so a hinge's end pose swings the other way; the bind pose and
+    /// the unmirrored pose are untouched.
+    #[test]
+    fn node_to_root_mirrored_swings_the_leaf_the_other_way() {
+        use fnv_nif::anim::{Channel, Key, KeyKind, Keys};
+        let bind = |t: [f32; 3]| similarity(t, Iso::IDENTITY.rotation);
+        let key = |time: f32, value: [f32; 4]| Key { time, value, forward: [0.0; 4], backward: [0.0; 4], tbc: [0.0; 3] };
+        let rotation = Channel::Keys(Keys { kind: KeyKind::Linear, keys: vec![key(0.0, rot_z(0.0)), key(1.0, rot_z(1.569))] });
+        let track = TransformTrack { translation: Channel::Static(Some([-268.0, 71.0, 0.0])), rotation, euler: None, scale: Channel::Static(None), per_cycle: None };
+        let mut anim = ModelAnim::from_nodes([
+            (0, Some("Root".into()), None, bind([0.0; 3])),
+            (1, Some("NVFreeGateLFT01".into()), Some(0), bind([-268.0, 71.0, 0.0])),
+        ]);
+        anim.add_sequence("Open", 1.0, 2, vec![(1, track)]);
+        let seq = anim.sequence("Open");
+        let at = |mirrored: bool, t: f32| anim.node_to_root_mirrored(seq, t, 1, mirrored).unwrap().apply([237.0, 0.0, 0.0]);
+        let plain = at(false, 1.0);
+        assert!(plain[1] > 300.0, "stored: {plain:?}");
+        let flipped = at(true, 1.0);
+        assert!((flipped[1] + 166.0).abs() < 0.5, "mirrored: {flipped:?}");
+        assert_eq!(at(true, 0.0), at(false, 0.0), "sequence start is the rest pose either way");
+        let rest = anim.node_to_root_mirrored(None, 0.0, 1, true).unwrap();
+        assert_eq!(rest.iso.translation, [-268.0, 71.0, 0.0]);
     }
 
     #[test]

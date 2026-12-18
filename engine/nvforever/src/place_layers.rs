@@ -14,14 +14,18 @@
 //! - [`tag`] gives what is drawn under a slot-B or slot-C root its place's twin layers
 //!   ([`twin`], [`PlaceLayered`]); slot-A entities keep theirs and get no component.
 //! - [`follow`] keeps the cameras and lights that go with the player ([`SlotAware`]) on the
-//!   current place's slot.
+//!   current place's slot; in a seam (#8713) the cameras take only the near slot while
+//!   the lights keep both, and [`seam_sky`] keeps the sky ([`SeamSky`]) on both.
+//! - [`straddle`] gives a body in a ready seam's opening ([`SeamStraddle`]) both seam
+//!   slots until it leaves the band.
 //! - The systems that set layers on what is drawn keep a twin entity on its slot: the lamps'
 //!   shadows (light_shadows.rs `set_casting`) and the rooms' culling ([`plain`],
 //!   [`restored`], [`in_current`]).
 
 use bevy::camera::visibility::{RenderLayers, VisibilitySystems};
-use bevy::ecs::entity::EntityHashMap;
+use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
 use bevy::prelude::*;
+use bevy::transform::TransformSystems;
 
 /// A place's layer slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -60,11 +64,56 @@ pub struct PlaceRoot {
 pub struct PlaceSlots {
     pub current: Slot,
     pub staged: Option<Slot>,
-    /// A seam (#8713): both places are exteriors seen at once, the staged through
-    /// the current's opening (the aperture mask). `SlotAware` cameras and lights
-    /// then see both slots ([`follow`]); the staged slot is not hidden.
+    /// A seam (#8713): both places are exteriors, the staged one seen through the
+    /// current one's opening by the portal camera (portal.rs, [`SeamView`]).
     pub seam: bool,
 }
+
+/// A ready seam as the main view sees it (#8713, docs/design/seamless-locations.md §5):
+/// written each frame by portal.rs in [`SeamViewSet`], read by [`follow`] (the cameras
+/// that go with the player draw the near slot) and by the band of bodies straddling
+/// the opening. `None` unless a seam place is staged and ready.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Default)]
+pub struct SeamView(pub Option<SeamSides>);
+
+/// The two sides of a ready seam's opening.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeamSides {
+    pub opening: Opening,
+    /// The slot of the world on the main camera's side of the opening: the main view and
+    /// the other cameras that go with the player draw it.
+    pub near: Slot,
+    /// The other world's slot, seen through the opening (the portal camera).
+    pub far: Slot,
+}
+
+/// The seam door's opening (`DoorLink::near`, the current place's door) in Bevy space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Opening {
+    /// Bottom centre.
+    pub origin: Vec3,
+    /// Horizontal unit normal towards the current place's side.
+    pub normal: Vec3,
+    /// Horizontal unit axis along the width.
+    pub right: Vec3,
+    pub half_width: f32,
+    pub height: f32,
+}
+
+impl Opening {
+    /// `p` (Bevy space) in the opening's frame: (along the width, in front of the plane
+    /// towards the current place's side, above the bottom), as `DoorFrame::local` in game
+    /// space.
+    pub fn local(&self, p: Vec3) -> Vec3 {
+        let d = p - self.origin;
+        Vec3::new(d.dot(self.right), d.dot(self.normal), d.y)
+    }
+}
+
+/// Writes [`SeamView`] (portal.rs): after transform propagation, before [`follow`] and the
+/// straddle band read it, and before the frusta are built.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SeamViewSet;
 
 /// The layer `layer` is in `slot`: every slot's place, water and decal layer is `slot`'s
 /// own; any other layer is itself.
@@ -102,9 +151,33 @@ pub struct PlaceLayered(pub Slot);
 /// JIP's extra cameras, the minimap's camera, the sun, the arms' shade light, the flashlight
 /// (the Pip-Boy light) and photo mode's lights. [`follow`] re-slots their own layers; no copy
 /// of them is kept, so what other systems set on them stays (the mirror's flat clouds,
-/// reflection/clouds.rs; the creator's studio, creator_view.rs) [design, #5771].
+/// reflection/clouds.rs; the creator's studio, creator_view.rs). In a seam (#8713) the
+/// cameras take only the near slot (the world on the main camera's side of the opening,
+/// [`SeamSides::near`]) while the lights keep both: lighting and shadows stay seamless
+/// across the boundary [design, #5771].
 #[derive(Component, Debug, Clone, Copy, Default)]
 pub struct SlotAware;
+
+/// On the sky outside both world roots (the dome, the cloud layers, the stars and the
+/// moon; sky.rs `setup_sky`): what every exterior view must see whichever slot it draws.
+/// [`seam_sky`] keeps them on slot A outside a seam (their plain layers, or the flat
+/// clouds' layer 20 while the volumetric clouds draw in their place, which `twin`
+/// keeps) and on the union of both seam slots inside one, so the main view and the
+/// portal camera both draw them [design, #8713].
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SeamSky;
+
+/// How far either side of a ready seam's opening plane a drawn actor's root may stand
+/// and still be a body straddling it ([`straddle`]), game units [design, #8713].
+pub const STRADDLE_BAND: f32 = 96.0;
+
+/// On every drawn descendant ([`Layered`]) of an actor whose root is in the straddle
+/// band of a ready seam's opening ([`straddle`]): both seam slots, so the main view
+/// draws its part in front of the plane and the portal camera its part behind it,
+/// each view's depth and oblique clip cutting it at the plane. [`tag`] skips these;
+/// leaving the band removes it and marks [`Retag`] [design, #8713].
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SeamStraddle;
 
 /// The slot of the place `e` is drawn in: its nearest [`PlaceRoot`] ancestor's; `None`
 /// outside both roots.
@@ -201,14 +274,15 @@ type Fresh = Or<(Added<Mesh3d>, Added<PointLight>, Added<SpotLight>, Changed<Ren
 /// goes once looked at. Layers already right are not written, so a change another system
 /// makes (the lamps' shadows, the rooms' culling) is looked at once. Nothing is looked at
 /// while every root is slot A and nothing is marked or twinned: always so with the row off
-/// [design, #5771].
+/// [design, #5771]. A body straddling a seam's opening ([`SeamStraddle`], [`straddle`])
+/// is left alone: it carries both seam slots until it leaves the band [design, #8713].
 #[allow(clippy::type_complexity)]
 pub fn tag(
     mut commands: Commands,
     roots: Query<&PlaceRoot>,
     parents: Query<&ChildOf>,
     marked: Query<(), Or<(With<Retag>, With<PlaceLayered>)>>,
-    fresh: Query<(Entity, Option<&RenderLayers>, Option<&PlaceLayered>, Has<Retag>), (Fresh, Without<SlotAware>, Without<PlaceRoot>)>,
+    fresh: Query<(Entity, Option<&RenderLayers>, Option<&PlaceLayered>, Has<Retag>), (Fresh, Without<SlotAware>, Without<PlaceRoot>, Without<SeamStraddle>)>,
     mut ancestry: Local<Ancestry>,
 ) {
     if roots.iter().all(|r| r.slot == Slot::A) && marked.is_empty() {
@@ -249,13 +323,19 @@ pub fn tag(
 
 /// Keep the [`SlotAware`] cameras and lights on the current place's slot ([`twin`] of their
 /// own layers). Written only when that changes: with the row off every place is slot A and
-/// nothing is [design, #5771].
-pub fn follow(mut commands: Commands, slots: Res<PlaceSlots>, mut aware: Query<(Entity, Option<&mut RenderLayers>), With<SlotAware>>) {
-    for (e, layers) in &mut aware {
+/// nothing is [design, #5771]. In a seam (#8713) both places are on screen (the staged
+/// through the opening, by the portal camera), so the lights keep the union of both slots
+/// — lighting and shadows stay seamless across the boundary — while a camera takes only
+/// the near slot, the world on the main camera's side of the opening ([`SeamSides::near`]
+/// from [`SeamView`], the current place's until the seam is ready): the far world reaches
+/// the main view through the opening's quad, not through its own layers [design, #8713].
+#[allow(clippy::type_complexity)]
+pub fn follow(mut commands: Commands, slots: Res<PlaceSlots>, seam_view: Option<Res<SeamView>>, mut aware: Query<(Entity, Option<&mut RenderLayers>, Has<Camera>), With<SlotAware>>) {
+    let seam = seam_view.as_deref().and_then(|s| s.0);
+    for (e, layers, camera) in &mut aware {
         let have = layers.as_deref().unwrap_or_default();
-        // A seam (#8713): the current and staged places are both on screen (the
-        // staged through the opening), so cameras and lights see both slots.
         let want = match (slots.seam, slots.staged) {
+            (true, Some(_)) if camera => twin(seam.map_or(slots.current, |s| s.near), have),
             (true, Some(staged)) => twin(slots.current, have).union(&twin(staged, have)),
             _ => twin(slots.current, have),
         };
@@ -271,12 +351,153 @@ pub fn follow(mut commands: Commands, slots: Res<PlaceSlots>, mut aware: Query<(
     }
 }
 
-/// [`tag`] and [`follow`], before Bevy's visibility checks read the layers.
+/// Keep the [`SeamSky`] family on the layers every exterior view draws: in a seam the
+/// union of both slots ([`twin`] of each), outside one slot A's. Written only when that
+/// changes, so with no seam and no layers of its own (the plain layer 0) nothing is
+/// written, as before the row. The flat cloud layers compose with the volumetric
+/// clouds' move (`volumetric_clouds.rs` `hide_flat_layers`): while the volume draws
+/// they sit on layer 20 alone, and `twin` keeps every other layer, so the union of
+/// layer 20 is layer 20 and neither system writes again that frame [design, #8713].
+pub fn seam_sky(mut commands: Commands, slots: Res<PlaceSlots>, mut sky: Query<(Entity, Option<&mut RenderLayers>), With<SeamSky>>) {
+    for (e, layers) in &mut sky {
+        let have = layers.as_deref().unwrap_or_default();
+        // A seam (#8713): both places are on screen, so the sky is drawn by both a
+        // near-slot camera and the portal camera; outside one it stays on slot A.
+        let want = match (slots.seam, slots.staged) {
+            (true, Some(staged)) => twin(slots.current, have).union(&twin(staged, have)),
+            _ => twin(Slot::A, have),
+        };
+        if want == *have {
+            continue;
+        }
+        match layers {
+            Some(mut l) => *l = want,
+            None => {
+                commands.entity(e).insert(want);
+            }
+        }
+    }
+}
+
+/// Take [`SeamStraddle`] and the both-slots layers off the drawn descendants of `root`
+/// and mark them [`Retag`], so [`tag`] gives them their root's slot back. A root that
+/// is gone (its actor despawned) is left alone.
+fn unstraddle(commands: &mut Commands, root: Entity, children: &Query<&Children>, layered: &Query<(), Layered>, straddled: &Query<(), With<SeamStraddle>>) {
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        if straddled.contains(e) {
+            let mut c = commands.entity(e);
+            c.try_remove::<SeamStraddle>();
+            if layered.contains(e) {
+                c.try_insert(Retag);
+            }
+        }
+        if let Ok(c) = children.get(e) {
+            stack.extend(c.iter());
+        }
+    }
+}
+
+/// A body straddling a ready seam's opening (#8713): while [`SeamView`] is `Some`, an
+/// actor rooted under a place whose root stands in the opening's width and within
+/// [`STRADDLE_BAND`] of its plane gets [`SeamStraddle`] on every drawn descendant
+/// ([`Layered`]) and both seam slots' layers on them, so the main view draws its part
+/// in front of the plane and the portal camera its part behind it, each view's depth
+/// and oblique clip cutting it at the plane. Leaving the band, the seam ending
+/// ([`SeamView`] `None`) or the actor going away removes the mark and marks [`Retag`],
+/// for [`tag`] to give its root's slot back. Runs after [`SeamViewSet`] (transforms
+/// propagated, the view written) and before [`tag`], with an `ApplyDeferred` between
+/// them, so the marks are seen there. Only actor roots ([`crate::limbs::ActorRig`], on
+/// every placed NPC's and creature's drawn root in both places, and the player's
+/// third-person body under its root) are looked at, and descendants are walked only
+/// for one entering, inside or leaving the band: with no seam ready and nothing
+/// marked, returns at once [design, #8713].
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system: its parameters
+pub fn straddle(
+    mut commands: Commands,
+    seam_view: Res<SeamView>,
+    slots: Res<PlaceSlots>,
+    parents: Query<&ChildOf>,
+    roots: Query<&PlaceRoot>,
+    actors: Query<(Entity, &GlobalTransform), With<crate::limbs::ActorRig>>,
+    children: Query<&Children>,
+    mut drawn: Query<(Entity, Option<&mut RenderLayers>), (Layered, Without<SlotAware>)>,
+    layered: Query<(), Layered>,
+    straddled: Query<(), With<SeamStraddle>>,
+    mut marked: Local<EntityHashSet>,
+    mut seen: Local<EntityHashSet>,
+) {
+    let Some(sides) = seam_view.0 else {
+        if marked.is_empty() {
+            return;
+        }
+        for root in std::mem::take(&mut *marked) {
+            unstraddle(&mut commands, root, &children, &layered, &straddled);
+        }
+        return;
+    };
+    let (here, there) = (slots.current, slots.staged.unwrap_or(sides.far));
+    let opening = &sides.opening;
+    seen.clear();
+    for (root, gt) in &actors {
+        if slot_of(root, &parents, &roots).is_none() {
+            continue;
+        }
+        seen.insert(root);
+        // Its root's place in render space (the staged root's parent carries the
+        // seam offset), in the opening's frame: within the width (a margin past
+        // each side), from just below the sill to just above the lintel, and
+        // within the band of the plane.
+        let l = opening.local(gt.translation());
+        let in_band = l.x.abs() <= opening.half_width + 64.0 && (-64.0..=opening.height + 64.0).contains(&l.z) && l.y.abs() <= STRADDLE_BAND;
+        if !in_band {
+            if marked.remove(&root) {
+                unstraddle(&mut commands, root, &children, &layered, &straddled);
+            }
+            continue;
+        }
+        marked.insert(root);
+        let mut stack = vec![root];
+        while let Some(e) = stack.pop() {
+            if let Ok((_, layers)) = drawn.get_mut(e) {
+                let have = layers.as_deref().unwrap_or_default().clone();
+                let want = twin(here, &have).union(&twin(there, &have));
+                commands.entity(e).try_insert(SeamStraddle);
+                if want != have {
+                    match layers {
+                        Some(mut l) => *l = want,
+                        None => {
+                            commands.entity(e).insert(want);
+                        }
+                    }
+                }
+            }
+            if let Ok(c) = children.get(e) {
+                stack.extend(c.iter());
+            }
+        }
+    }
+    // A marked root no longer drawn as an actor (despawned, or no longer under a
+    // root): unmarked where it survives, dropped where it is gone.
+    let stale: Vec<Entity> = marked.iter().copied().filter(|e| !seen.contains(e)).collect();
+    for root in stale {
+        marked.remove(&root);
+        unstraddle(&mut commands, root, &children, &layered, &straddled);
+    }
+}
+
+/// [`straddle`], [`tag`], [`follow`] and [`seam_sky`], before Bevy's visibility checks
+/// read the layers. [`straddle`] runs after [`SeamViewSet`] and before [`tag`] (an
+/// `ApplyDeferred` between them, so its [`SeamStraddle`] marks and [`Retag`]s are seen
+/// there); nothing else orders [`tag`] before transform propagation.
 pub struct PlaceLayersPlugin;
 
 impl Plugin for PlaceLayersPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<PlaceSlots>().add_systems(PostUpdate, (tag, follow).before(VisibilitySystems::CheckVisibility));
+        app.init_resource::<PlaceSlots>()
+            .init_resource::<SeamView>()
+            .configure_sets(PostUpdate, SeamViewSet.after(TransformSystems::Propagate).before(follow).before(VisibilitySystems::UpdateFrusta))
+            .add_systems(PostUpdate, (straddle.after(SeamViewSet), ApplyDeferred, tag, (follow.after(SeamViewSet), seam_sky)).chain().before(VisibilitySystems::CheckVisibility));
     }
 }
 
@@ -294,6 +515,11 @@ mod tests {
     /// The main camera's layers (main.rs `setup`).
     fn main_camera() -> RenderLayers {
         layers(&[0, WATER_LAYER, ARMS_LAYER, BODY_LAYER, DECAL_LAYER, crate::camera_overlay::OVERLAY_PRE_IS_LAYER, crate::volumetric_clouds::VOLUME_LAYER])
+    }
+
+
+    fn seam_sides(near: Slot, far: Slot) -> SeamSides {
+        SeamSides { opening: Opening { origin: Vec3::ZERO, normal: Vec3::Z, right: Vec3::X, half_width: 241.0, height: 321.0 }, near, far }
     }
 
     #[test]
@@ -409,6 +635,103 @@ mod tests {
         schedule.run(&mut world);
         assert_eq!(world.get::<RenderLayers>(camera), Some(&main));
         assert_eq!(world.get::<RenderLayers>(flashlight), Some(&RenderLayers::default()));
+    }
+
+    #[test]
+    fn in_a_seam_cameras_take_the_near_slot_and_lights_both() {
+        let mut world = World::new();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(follow);
+        let main = main_camera();
+        let camera = world.spawn((Camera::default(), main.clone(), SlotAware)).id();
+        let sun = world.spawn((layers(&[0, SHADOW_LAYER, BODY_LAYER]), SlotAware)).id();
+        // A seam, ready, the main camera on the far side of the opening from the
+        // current place (slot A current, slot B staged, near B).
+        world.insert_resource(PlaceSlots { seam: true, current: Slot::A, staged: Some(Slot::B) });
+        world.insert_resource(SeamView(Some(seam_sides(Slot::B, Slot::A))));
+        schedule.run(&mut world);
+        assert_eq!(world.get::<RenderLayers>(camera), Some(&twin(Slot::B, &main)), "a camera draws the near world only");
+        assert_eq!(world.get::<RenderLayers>(sun), Some(&layers(&[0, 5, SHADOW_LAYER, BODY_LAYER])), "a light keeps both slots");
+        // No seam ready yet: the camera falls back to the current place's slot.
+        world.insert_resource(SeamView(None));
+        schedule.run(&mut world);
+        assert_eq!(world.get::<RenderLayers>(camera), Some(&main));
+        assert_eq!(world.get::<RenderLayers>(sun), Some(&layers(&[0, 5, SHADOW_LAYER, BODY_LAYER])), "the lights still see both places");
+        // The seam ends: both back on the current place's slot.
+        world.insert_resource(PlaceSlots { seam: false, current: Slot::A, staged: None });
+        schedule.run(&mut world);
+        assert_eq!(world.get::<RenderLayers>(camera), Some(&main));
+        assert_eq!(world.get::<RenderLayers>(sun), Some(&layers(&[0, SHADOW_LAYER, BODY_LAYER])));
+    }
+
+    #[test]
+    fn the_sky_is_on_both_slots_in_a_seam_and_never_written_with_the_row_off() {
+        let mut world = World::new();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(seam_sky);
+        world.insert_resource(PlaceSlots::default());
+        let dome = world.spawn((Mesh3d::default(), SeamSky)).id();
+        let flat = world.spawn((Mesh3d::default(), SeamSky, RenderLayers::layer(crate::volumetric_clouds::FLAT_CLOUD_LAYER))).id();
+        // Row off: nothing written, and the flat cloud layer is kept as it was.
+        schedule.run(&mut world);
+        assert_eq!(world.get::<RenderLayers>(dome), None, "row off: never written");
+        assert_eq!(world.get::<RenderLayers>(flat), Some(&RenderLayers::layer(crate::volumetric_clouds::FLAT_CLOUD_LAYER)));
+        // A seam: both slots, except a flat layer the volume has taken, which
+        // stays on layer 20 alone.
+        world.insert_resource(PlaceSlots { seam: true, current: Slot::A, staged: Some(Slot::B) });
+        world.insert_resource(SeamView(Some(seam_sides(Slot::A, Slot::B))));
+        schedule.run(&mut world);
+        assert_eq!(world.get::<RenderLayers>(dome), Some(&layers(&[0, 5])));
+        assert_eq!(world.get::<RenderLayers>(flat), Some(&RenderLayers::layer(crate::volumetric_clouds::FLAT_CLOUD_LAYER)), "twin keeps layer 20: the volume's move stands");
+        // The seam ends: back on slot A alone.
+        world.insert_resource(PlaceSlots { seam: false, current: Slot::A, staged: None });
+        schedule.run(&mut world);
+        assert_eq!(world.get::<RenderLayers>(dome), Some(&RenderLayers::layer(0)));
+        assert_eq!(world.get::<RenderLayers>(flat), Some(&RenderLayers::layer(crate::volumetric_clouds::FLAT_CLOUD_LAYER)));
+    }
+
+    #[test]
+    fn a_body_in_the_seam_band_keeps_both_slots_until_it_leaves() {
+        use std::sync::Arc;
+        let rig = || crate::limbs::ActorRig { reference: 1, base: 1, body: 1, skeleton: String::new(), skel: Arc::new(Default::default()), nodes: vec![], base_scale: 1.0 };
+        let mut world = World::new();
+        let mut schedule = Schedule::default();
+        schedule.add_systems((straddle, ApplyDeferred, tag).chain());
+        world.insert_resource(PlaceSlots { seam: true, current: Slot::A, staged: Some(Slot::B) });
+        world.insert_resource(SeamView(Some(seam_sides(Slot::A, Slot::B))));
+        let current = world.spawn(PlaceRoot { slot: Slot::A }).id();
+        let staged = world.spawn(PlaceRoot { slot: Slot::B }).id();
+        // One body each side, its root at the plane in render space.
+        let at_plane = GlobalTransform::from(Transform::from_xyz(0.0, 10.0, 50.0));
+        let here = world.spawn((rig(), at_plane, ChildOf(current))).id();
+        let here_part = world.spawn((Mesh3d::default(), ChildOf(here))).id();
+        let here_lamp = world.spawn((PointLight::default(), ChildOf(here_part))).id();
+        let there = world.spawn((rig(), at_plane, ChildOf(staged))).id();
+        let there_part = world.spawn((Mesh3d::default(), ChildOf(there))).id();
+        schedule.run(&mut world);
+        for e in [here_part, here_lamp, there_part] {
+            assert!(world.get::<SeamStraddle>(e).is_some(), "{e:?} marked");
+            assert_eq!(world.get::<RenderLayers>(e), Some(&layers(&[0, 5])), "{e:?} both seam slots");
+        }
+        // A further straddle+tag run leaves a straddling body uncollapsed.
+        schedule.run(&mut world);
+        assert_eq!(world.get::<RenderLayers>(there_part), Some(&layers(&[0, 5])));
+        assert!(world.get::<SeamStraddle>(there_part).is_some());
+        // The near body walks out of the band: unmarked, and tag gives its
+        // root's (slot A) layers back.
+        world.entity_mut(here).insert(GlobalTransform::from(Transform::from_xyz(0.0, 5000.0, 50.0)));
+        schedule.run(&mut world);
+        assert!(world.get::<SeamStraddle>(here_part).is_none());
+        assert!(world.get::<Retag>(here_part).is_none(), "tag consumed the mark");
+        assert_eq!(world.get::<RenderLayers>(here_part), None, "slot A: plain layers, none written");
+        assert_eq!(world.get::<RenderLayers>(here_lamp), None);
+        assert_eq!(world.get::<RenderLayers>(there_part), Some(&layers(&[0, 5])), "the far body still straddles");
+        // It walks out too: its root's slot (B) comes back.
+        world.entity_mut(there).insert(GlobalTransform::from(Transform::from_xyz(0.0, 5000.0, 50.0)));
+        schedule.run(&mut world);
+        assert!(world.get::<SeamStraddle>(there_part).is_none());
+        assert_eq!(world.get::<RenderLayers>(there_part), Some(&RenderLayers::layer(5)));
+        assert_eq!(world.get::<PlaceLayered>(there_part), Some(&PlaceLayered(Slot::B)));
     }
 
     #[test]

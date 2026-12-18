@@ -157,8 +157,43 @@ pub struct Wall {
 
 /// Whether a shot from `eyes` (and from `muzzle`, where the weapon has one) reaches the
 /// target's `chest`, else its `head`: the point it can go at (module notes).
-pub fn shot_clear(mut phys: Option<&mut PhysState>, eyes: [f32; 3], muzzle: Option<[f32; 3]>, chest: [f32; 3], head: [f32; 3]) -> Option<[f32; 3]> {
-    [chest, head].into_iter().find(|to| crate::detection::clear_sight(phys.as_deref_mut(), eyes, *to) && muzzle.is_none_or(|m| crate::detection::clear_sight(phys.as_deref_mut(), m, *to)))
+pub fn shot_clear(phys: Option<&mut PhysState>, eyes: [f32; 3], muzzle: Option<[f32; 3]>, chest: [f32; 3], head: [f32; 3]) -> Option<[f32; 3]> {
+    shot_clear_with(phys, None, None, eyes, muzzle, chest, head)
+}
+
+/// [`shot_clear`] across a staged seam's opening (#8713): a line through the opening
+/// is cast part in the current world, part in the far world (`far`, shifted by `offset`
+/// from the current world's coordinates into the far one's), as detection's sight
+/// lines are (`detection::clear_sight_seam`), so a gunman on either side fires through
+/// the opening instead of holding fire for the far world's footprint in this one.
+#[allow(clippy::too_many_arguments)]
+pub fn shot_clear_seam(
+    phys: Option<&mut PhysState>,
+    far: Option<&mut PhysState>,
+    frame: &fnv_world::doorway::DoorFrame,
+    offset: [f32; 3],
+    eyes: [f32; 3],
+    muzzle: Option<[f32; 3]>,
+    chest: [f32; 3],
+    head: [f32; 3],
+) -> Option<[f32; 3]> {
+    shot_clear_with(phys, far, Some((frame, offset)), eyes, muzzle, chest, head)
+}
+
+fn shot_clear_with(
+    mut phys: Option<&mut PhysState>,
+    mut far: Option<&mut PhysState>,
+    seam: Option<(&fnv_world::doorway::DoorFrame, [f32; 3])>,
+    eyes: [f32; 3],
+    muzzle: Option<[f32; 3]>,
+    chest: [f32; 3],
+    head: [f32; 3],
+) -> Option<[f32; 3]> {
+    let clear = |phys: &mut Option<&mut PhysState>, far: &mut Option<&mut PhysState>, from: [f32; 3], to: [f32; 3]| match seam {
+        Some((frame, offset)) => crate::detection::clear_sight_seam(phys.as_deref_mut(), far.as_deref_mut(), frame, offset, from, to),
+        None => crate::detection::clear_sight(phys.as_deref_mut(), from, to),
+    };
+    [chest, head].into_iter().find(|to| clear(&mut phys, &mut far, eyes, *to) && muzzle.is_none_or(|m| clear(&mut phys, &mut far, m, *to)))
 }
 
 /// The two steps of `step` across the line from `feet` to `target`: `first` side first.

@@ -98,6 +98,23 @@ impl Doors {
         started
     }
 
+    /// Put door `id` at rest, open or closed, silently: no swing, no sound,
+    /// no `door … opening` log. Returns whether it changed. The simulation's
+    /// flag is written to match, so [`Doors::follow_sim`] holds it there
+    /// instead of animating it back. For doors whose pose follows a setting
+    /// rather than an event (the seam gates, #8713).
+    pub fn set_rest(&mut self, id: u32, open: bool) -> bool {
+        let Some(d) = self.map.get_mut(&id) else { return false };
+        let motion = DoorMotion::new(open, d.timing.open_end, d.timing.close_end);
+        if d.motion == motion {
+            return false;
+        }
+        d.motion = motion;
+        d.to_sim = Some(open);
+        d.sim_seen = Some(open);
+        true
+    }
+
     /// Whether door `id` is fully open (its "Open" sequence has ended); `None` for a door
     /// not known here.
     pub fn is_open(&self, id: u32) -> Option<bool> {
@@ -344,5 +361,30 @@ mod tests {
         doors.follow_sim(&mut sim);
         assert!(sim_open(&sim, 8));
         assert_eq!(doors.advance(0.5), vec![DoorSound { door: 8, opening: true, key: Some("DRSOpen".to_string()) }]);
+    }
+
+    /// #8713: a door put at rest (the seam gates under the seamless-locations
+    /// row) snaps open or shut with no swing and no sound, and `follow_sim`
+    /// holds it there by writing the simulation's flag to match.
+    #[test]
+    fn a_door_put_at_rest_stays_there_silently() {
+        let mut sim = door_sim(&[(7, false)]);
+        let mut doors = Doors::default();
+        doors.register(7, false, timing());
+        doors.follow_sim(&mut sim);
+        assert!(doors.set_rest(7, true), "closed -> open at rest");
+        assert_eq!(phase(&doors, 7), DoorPhase::Open);
+        assert!(doors.advance(2.0).is_empty(), "no sound of an at-rest change");
+        assert!(!doors.set_rest(7, true), "already there");
+        doors.follow_sim(&mut sim);
+        assert!(sim_open(&sim, 7), "written back to the simulation");
+        assert_eq!(phase(&doors, 7), DoorPhase::Open, "held open, not animated shut");
+        assert!(doors.set_rest(7, false), "snap shut at rest, silently");
+        assert_eq!(phase(&doors, 7), DoorPhase::Closed);
+        assert!(doors.advance(2.0).is_empty());
+        doors.follow_sim(&mut sim);
+        assert!(!sim_open(&sim, 7));
+        assert_eq!(phase(&doors, 7), DoorPhase::Closed);
+        assert!(!doors.set_rest(8, true), "unknown door");
     }
 }

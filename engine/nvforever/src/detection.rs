@@ -487,6 +487,35 @@ pub(crate) fn clear_sight(phys: Option<&mut PhysState>, from: [f32; 3], to: [f32
     clear_sight_in(&phys.world.queries(), &filters, from, to, &mut 0)
 }
 
+/// Whether the collision world lets `from` see `to` across a staged seam's opening
+/// (#8713, the combat AI's shot clearance, `combat_tactics::shot_clear_seam`): a line
+/// with both ends on the far side is cast in the far world (shifted by `offset`, the
+/// translation from the current world's coordinates into the far one's); a line with
+/// one end on each side is split where it passes the opening and each part cast in its
+/// own world; a line meeting the plane outside the opening is blocked. Without the far
+/// world loaded it is the plain current-world line ([`clear_sight`]).
+pub(crate) fn clear_sight_seam(
+    phys: Option<&mut PhysState>,
+    far: Option<&mut PhysState>,
+    frame: &fnv_world::doorway::DoorFrame,
+    offset: [f32; 3],
+    from: [f32; 3],
+    to: [f32; 3],
+) -> bool {
+    let Some(far) = far else { return clear_sight(phys, from, to) };
+    let shift = |p: [f32; 3]| -> [f32; 3] { std::array::from_fn(|k| p[k] + offset[k]) };
+    let behind = |p: [f32; 3]| frame.local(p)[1] < 0.0;
+    match (behind(from), behind(to)) {
+        (true, true) => clear_sight(Some(far), shift(from), shift(to)),
+        (false, false) => clear_sight(phys, from, to),
+        (from_far, _) => {
+            let Some(at) = frame.crossing(from, to) else { return false };
+            let (near_pt, far_pt) = if from_far { (to, from) } else { (from, to) };
+            clear_sight(phys, near_pt, at) && clear_sight(Some(far), shift(at), shift(far_pt))
+        }
+    }
+}
+
 /// What sight rays hit: not the layers sight passes through, actors' hit volumes or the
 /// player's own capsule (`PhysState::ray`'s rule); `statics` neither the actors' capsules
 /// and bodies, which sight passes ([`clear_sight_in`]).
@@ -931,9 +960,45 @@ fn in_combat_with_someone_else(aware: Option<&fnv_game::awareness::Awareness>, t
     aware.is_some_and(|a| a.state == State::Combat && !a.targets.contains_key(&target))
 }
 
-/// A staged seam's slots, openings and far collision, for sight across the opening
-/// ([`SeamSight`], #8713).
-type SeamSightInputs<'w> = (Option<Res<'w, PlaceSlots>>, Option<Res<'w, nvf_play::seamless::seam::SeamFrames>>, Option<ResMut<'w, nvf_play::phys::StagedPhys>>);
+/// A staged seam's slots, openings, far collision and staged place, for sight
+/// across the opening ([`SeamSight`], [`seam_pick`], #8713).
+type SeamSightInputs<'w> = (Option<Res<'w, PlaceSlots>>, Option<Res<'w, nvf_play::seamless::seam::SeamFrames>>, Option<ResMut<'w, nvf_play::phys::StagedPhys>>, Option<Res<'w, nvf_play::seamless::Staged>>);
+
+/// The staged seam's opening in the current world and the translation from
+/// there into the far world (#8713): the seam of the staged place's door
+/// (`staged_door`, its link's near door) when one is staged, else the seam
+/// whose opening in `world` is nearest `near`. Never the first seam of a
+/// world pair: Freeside's east and north gates join the same pair of
+/// worldspaces with different offsets and openings [observed: fnvtool over
+/// FalloutNV.esm], so the pair alone cannot say which gate is staged here
+/// (the same rule as `fnv_sim::seam::Seams::joined`'s nearest seam).
+pub(crate) fn seam_pick(table: &[fnv_sim::seam::Seam], frames: &HashMap<u32, fnv_world::doorway::DoorFrame>, staged_door: Option<u32>, world: u32, near: [f32; 3]) -> Option<(fnv_world::doorway::DoorFrame, [f32; 3])> {
+    let mut best: Option<(u32, [f32; 3], f32)> = None;
+    for s in table {
+        let (door, pos, off) = if s.world.0 == world {
+            (s.door.0, s.door_pos, s.offset)
+        } else if s.partner_world.0 == world {
+            (s.partner.0, s.partner_pos, s.offset.map(|x| -x))
+        } else {
+            continue;
+        };
+        if staged_door == Some(door) {
+            return frames.get(&door).copied().map(|f| (f, off));
+        }
+        let d = (near[0] - pos[0]).powi(2) + (near[1] - pos[1]).powi(2) + (near[2] - pos[2]).powi(2);
+        if best.as_ref().is_none_or(|(_, _, bd)| d < *bd) {
+            best = Some((door, off, d));
+        }
+    }
+    // A staged door that is no seam of this world (a place staged through
+    // another door): the nearest seam opening still serves the sight split
+    // only when it is the staged place's own — it is not, so none.
+    if staged_door.is_some() {
+        return None;
+    }
+    let (door, off, _) = best?;
+    frames.get(&door).copied().map(|f| (f, off))
+}
 
 /// Measure every pair (the module notes).
 #[allow(clippy::too_many_arguments)]
@@ -953,7 +1018,7 @@ fn measure(
     (actors, staged): (Query<(Entity, Watched, Has<crate::coop::Puppet>)>, crate::world::StagedHold),
     (point_lights, spot_lights, camera, world, lit_puppets): Scene,
     mut gauges: Option<ResMut<nvf_play::sneak_gauges::SneakGauges>>,
-    (slots, frames, mut staged_phys): SeamSightInputs,
+    (slots, frames, mut staged_phys, seam_staged): SeamSightInputs,
     mut cover: Option<ResMut<nvf_play::sound_cover::SoundCover>>,
 ) {
     let state = &mut *state;
@@ -1078,17 +1143,27 @@ fn measure(
     // take part too: their drawn transforms already carry the staged parent's offset,
     // so pairs measure in one frame. Others of the staged place stay out.
     let slots = slots.as_deref().copied().unwrap_or_default();
-    let seam_frame: Option<fnv_world::doorway::DoorFrame> = slots.seam.then(|| {
+    // The staged seam's opening and far translation, by the staged link's
+    // own door (or the nearest opening to the player's eyes when no seam
+    // place is staged): never the first seam of this world pair, east and
+    // north gates joining the same pair [design, #8713; `seam_pick`].
+    let seam_staged_door = seam_staged.as_deref().and_then(|s| s.place.as_ref()).filter(|_| slots.seam).map(|p| p.link.door);
+    let seam_pick = slots.seam.then(|| {
         frames.as_deref().and_then(|fr| {
             let loc = location.as_deref()?;
-            fr.table.iter().find_map(|s| {
-                let door = if s.world.0 == loc.world { s.door } else if s.partner_world.0 == loc.world { s.partner } else { return None };
-                fr.frames.get(&door.0).copied()
-            })
+            seam_pick(&fr.table, &fr.frames, seam_staged_door, loc.world, player.eye())
         })
     }).flatten();
+    let seam_frame = seam_pick.map(|(f, _)| f);
     // Their points, for the sight lines split at the opening ([`SeamSight`]).
     let mut far_points = std::collections::HashSet::new();
+    // The player is a `Person` of its own (above), not one of the actors loop below:
+    // when it stands on the far side of the opening its points are far points too, or
+    // a current-world asker's sight of it never splits at the opening (#8713).
+    if seam_frame.is_some_and(|f| f.local(player.feet)[1] < 0.0) {
+        let p = &people[0];
+        far_points.extend([p.eyes, p.chest()].map(|q| q.map(f32::to_bits)));
+    }
     for (e, (rig, g, vis, dying, corpse, name), puppet) in &actors {
         let staged_here = crate::world::in_staged_place(&staged, e);
         let seam_near = staged_here && seam_frame.is_some_and(|f| {
@@ -1228,12 +1303,8 @@ fn measure(
         state.stats.shots_heard += 1;
     }
     let mut phys = phys.as_deref_mut();
-    let mut seam_sight = match (seam_frame, staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut()), frames.as_deref(), location.as_deref()) {
-        (Some(frame), Some(far), Some(fr), Some(loc)) if !far_points.is_empty() => fr
-            .table
-            .iter()
-            .find_map(|s| if s.world.0 == loc.world { Some(s.offset) } else if s.partner_world.0 == loc.world { Some(s.offset.map(|x| -x)) } else { None })
-            .map(|offset| SeamSight { frame, offset, far, far_points }),
+    let mut seam_sight = match (seam_pick, staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut())) {
+        (Some((frame, offset)), Some(far)) if !far_points.is_empty() => Some(SeamSight { frame, offset, far, far_points }),
         _ => None,
     };
     let mut changes: Vec<BandChange> = Vec::new();
@@ -2028,5 +2099,43 @@ mod tests {
         assert_eq!(impact_loudness(&d, None, None), 0.0);
         assert_eq!(impact_loudness(&d, Some(SoundLevel::Normal), None), d.level_sound(SoundLevel::Normal));
         assert_eq!(impact_loudness(&d, Some(SoundLevel::Silent), None), d.level_sound(SoundLevel::Silent));
+    }
+    /// #8713: the seam for sight across an opening is the staged gate's own,
+    /// never the first seam of the world pair: east and north gates join
+    /// WastelandNV and FreesideNorthWorld alike, ~9,000 units apart
+    /// [observed: fnvtool over FalloutNV.esm].
+    #[test]
+    fn the_seam_pick_is_the_staged_gates_own_not_the_world_pairs_first() {
+        use fnv_world::doorway::DoorFrame;
+        let (w, pw) = (0x000DA726u32, 0x0012D94Du32);
+        let seam = |door: u32, partner: u32, offset: [f32; 3], door_pos: [f32; 3]| fnv_sim::seam::Seam {
+            door: FormId(door),
+            partner: FormId(partner),
+            world: FormId(w),
+            partner_world: FormId(pw),
+            offset,
+            door_pos,
+            partner_pos: [door_pos[0] + offset[0], door_pos[1] + offset[1], door_pos[2] + offset[2]],
+        };
+        let east_off = [19082.7, -110106.8, -3327.5];
+        let north_off = [18620.0, -104730.0, -3338.0];
+        let table = [seam(0x0011641F, 0x00116423, east_off, [0.0, 0.0, 0.0]), seam(0x00116420, 0x00116424, north_off, [9000.0, 0.0, 0.0])];
+        let frame = |origin: [f32; 3]| DoorFrame { origin, n: [0.0, 1.0], half_width: 230.0, height: 300.0 };
+        let frames: HashMap<u32, DoorFrame> = [(0x0011641F, frame([0.0, 0.0, 0.0])), (0x00116420, frame([9000.0, 0.0, 0.0])), (0x00116423, frame([19082.7, -110106.8, -3327.5])), (0x00116424, frame([27620.0, -104730.0, -3338.0]))].into_iter().collect();
+        // Staged through the north gate: its frame and offset, though the
+        // eyes stand by the east gate and east is first in the table.
+        let (f, off) = seam_pick(&table, &frames, Some(0x00116420), w, [100.0, 0.0, 0.0]).unwrap();
+        assert_eq!((f.origin, off), ([9000.0, 0.0, 0.0], north_off));
+        // From the partner side the offset reverses.
+        let (f, off) = seam_pick(&table, &frames, Some(0x00116424), pw, [0.0, 0.0, 0.0]).unwrap();
+        assert_eq!((f.origin, off), ([27620.0, -104730.0, -3338.0], [-18620.0, 104730.0, 3338.0]));
+        // No staged door: the nearest opening to the eyes.
+        let (f, off) = seam_pick(&table, &frames, None, w, [8900.0, 0.0, 0.0]).unwrap();
+        assert_eq!((f.origin, off), ([9000.0, 0.0, 0.0], north_off));
+        let (f, off) = seam_pick(&table, &frames, None, w, [100.0, 0.0, 0.0]).unwrap();
+        assert_eq!((f.origin, off), ([0.0, 0.0, 0.0], east_off));
+        // A staged non-seam door, and an unrelated worldspace: no pick.
+        assert!(seam_pick(&table, &frames, Some(0x10636F), w, [0.0, 0.0, 0.0]).is_none());
+        assert!(seam_pick(&table, &frames, None, 7, [0.0, 0.0, 0.0]).is_none());
     }
 }

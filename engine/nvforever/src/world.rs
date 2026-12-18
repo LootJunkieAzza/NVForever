@@ -2729,10 +2729,12 @@ pub struct CellImageSpaceState {
 ///   when `Game::image_space_sync_token()` advances [hypothesis: docs/spec-notes/world.md §6].
 /// - Does zero work on unchanged frames and resets cleanly on game-instance switches.
 ///
-/// Runs after [`travel`]; a seamless crossing (#5771) rebinds as a travel does.
+/// Runs after [`travel`]; a seamless crossing (#5771) rebinds as a travel does,
+/// except a seam walk-through (#8713, `offset: Some(_)`), which keeps the
+/// space across the gate (see the exterior branch below).
 pub fn cell_image_space(
     mut travels: MessageReader<nvf_play::Travel>,
-    swaps: Option<MessageReader<PlaceSwap>>,
+    mut swaps: Option<MessageReader<PlaceSwap>>,
     streamer: Res<Streamer>,
     world: Res<WorldData>,
     script: Option<Res<nvf_play::script::ScriptState>>,
@@ -2764,7 +2766,18 @@ pub fn cell_image_space(
         world: world.world,
         instance_id,
     };
-    let swapped = swaps.is_some_and(|mut s| s.read().count() > 0);
+    let (swapped, seam_swap) = match swaps.as_mut() {
+        Some(s) => {
+            let mut swapped = false;
+            let mut seam_swap = false;
+            for sw in s.read() {
+                swapped = true;
+                seam_swap = sw.offset.is_some();
+            }
+            (swapped, seam_swap)
+        }
+        None => (false, false),
+    };
     let travelled = travels.read().count() > 0 || swapped;
     let rebind = state.load_key != Some(load_key) || travelled;
     if !rebind && state.trait_rev == trait_rev {
@@ -2801,6 +2814,22 @@ pub fn cell_image_space(
         return;
     }
     state.active_interior_space = None;
+    if seam_swap {
+        // [design, #8713] A seam walk-through changed the worldspace with the
+        // view unmoved: do not rebind to the new worldspace's image space here
+        // (the load key and trait revision above still move on, so the kept
+        // space's trait edits refresh below and the new worldspace's space is
+        // adopted at the next cell load or trait change). The gate pairs share
+        // one INAM `0x0008809D` [observed: fnvtool over FalloutNV.esm], so this
+        // changes nothing there; a modded pair keeps its grade across the gate.
+        let kept = sky.world_image_space_id;
+        let next = kept.and_then(|id| effective_image_space(&world, game, id));
+        if sky.image_space != next {
+            sky.image_space = next;
+            sky.refresh();
+        }
+        return;
+    }
     if rebind {
         state.active_exterior_cell_space = ext_cell.and_then(|cell| {
             game.and_then(|g| g.forms.cell_image_spaces.get(&fnv_sim::FormId(cell)).map(|f| f.0))
@@ -2827,11 +2856,12 @@ pub struct SeamlessWorldPlugin;
 impl Plugin for SeamlessWorldPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PlaceSlots>()
+            .init_resource::<crate::imposters::StagedImposters>()
             .init_resource::<nvf_play::seamless::RenderWait>()
             .add_systems(Startup, init_staged_streamer)
             // The same frame as nvf-play's swap (`seamless::swap`, at the end of
             // PlaySet::Physics) and its staging, before this frame's streaming.
-            .add_systems(Update, (apply_place_swap, stage_events).chain().after(nvf_play::PlaySet::Physics).before(stream))
+            .add_systems(Update, (apply_place_swap, apply_seam_layer_swap, stage_events).chain().after(nvf_play::PlaySet::Physics).before(stream))
             // The frame `nvf_play::loading` sends the travel (PlaySet::Input), before `travel`.
             .add_systems(Update, release_on_travel.after(nvf_play::PlaySet::Input).before(travel))
             .add_systems(Update, (stream_staged.run_if(world_not_held), staged_render).chain().after(stream).after(stage_events))
@@ -2918,6 +2948,94 @@ pub fn apply_place_swap(
     }
     info!("seamless: {:?} drawn as the current place (slot {:?}), {:?} kept as the staged place (slot {:?})", swap.to, slots.current, swap.from, slots.staged);
 }
+/// [design, #8713] The distant layers' half of a seam walk-through, just after
+/// [`apply_place_swap`] traded the LOD states: the current and staged states of
+/// the imposters, the distant objects and the distant lights trade too (their
+/// entities stay under their roots, which have just traded markers, so what was
+/// drawn through the portal is drawn directly now, with no rebuild), and each
+/// traded state arms its short hold while the camera re-seats in its new world.
+/// With no staged counterpart (no seam was staged) nothing trades and the
+/// carry-overs (`distant_lights::seam_relist`) stand. A classic crossing
+/// (`offset: None`) does nothing here, as before.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_seam_layer_swap(
+    mut swaps: MessageReader<PlaceSwap>,
+    streamer: Res<Streamer>,
+    staged_streamer: Res<StagedStreamer>,
+    mut lod: ResMut<crate::lod::LodState>,
+    mut staged_lod: Option<ResMut<crate::lod::StagedLod>>,
+    imposters: Option<ResMut<crate::imposters::Imposters>>,
+    staged_imposters: Option<ResMut<crate::imposters::StagedImposters>>,
+    distant: Option<ResMut<crate::distant_objects::DistantState>>,
+    staged_distant: Option<ResMut<crate::distant_objects::StagedDistantObjects>>,
+    lights: Option<ResMut<crate::distant_lights::DistantLights>>,
+    staged_lights: Option<ResMut<crate::distant_lights::StagedDistantLights>>,
+) {
+    let Some(swap) = swaps.read().last().copied() else { return };
+    let Some(off) = swap.offset else { return };
+    // The distant trees ride inside the traded LOD states: arm their holds.
+    lod.trees.arm_hold();
+    if let Some(s) = staged_lod.as_deref_mut().and_then(|s| s.0.as_mut()) {
+        s.trees.arm_hold();
+    }
+    if let (Some(mut cur), Some(mut st)) = (imposters, staged_imposters) {
+        if let Some(far) = st.0.as_mut() {
+            cur.swap_seam(far, off);
+        }
+    }
+    // Each traded state's travel count becomes its new streamer's, so the flip
+    // itself is not read as a travel (which would drop the set at once).
+    if let (Some(mut cur), Some(mut st)) = (distant, staged_distant) {
+        if let Some(far) = st.0.take() {
+            let old = std::mem::replace(&mut *cur, far);
+            st.0 = Some(old);
+        }
+        cur.set_travels(streamer.travels);
+        cur.arm_eye_hold();
+        if let Some(s) = st.0.as_mut() {
+            s.set_travels(staged_streamer.0.travels);
+            s.arm_eye_hold();
+        }
+    }
+    if let (Some(mut cur), Some(mut st)) = (lights, staged_lights) {
+        if let Some(far) = st.0.as_mut() {
+            cur.swap_seam(far, off);
+            cur.set_travels(streamer.travels);
+            if let Some(s) = st.0.as_mut() {
+                s.set_travels(staged_streamer.0.travels);
+            }
+        }
+    }
+}
+
+/// Drop a staged seam's distant-layer states (#8713): their drawn sets despawned
+/// now, as the staged place's cells are retired by [`release_staged`].
+#[allow(clippy::too_many_arguments)]
+fn drop_staged_layers(
+    commands: &mut Commands,
+    imposters: Option<&mut crate::imposters::StagedImposters>,
+    distant: Option<&mut crate::distant_objects::StagedDistantObjects>,
+    lights: Option<&mut crate::distant_lights::StagedDistantLights>,
+) {
+    if let Some(r) = imposters {
+        if let Some(s) = r.0.as_mut() {
+            s.clear(commands);
+        }
+        r.0 = None;
+    }
+    if let Some(r) = distant {
+        if let Some(s) = r.0.as_mut() {
+            s.clear_all(commands);
+        }
+        r.0 = None;
+    }
+    if let Some(r) = lights {
+        if let Some(s) = r.0.as_mut() {
+            s.despawn_entity(commands);
+        }
+        r.0 = None;
+    }
+}
 
 /// [design, #5771] Follow the staged place's life on the render side
 /// (`nvf_play::seamless::StageEvent`, after this frame's swap):
@@ -2933,7 +3051,7 @@ pub fn apply_place_swap(
 /// - `Restaged`: a crossing left the roots and the staged streamer holding the place left
 ///   already; only [`StagedRender`] follows.
 /// - `Release`: the staged place goes ([`release_staged`]), the staged root back to A.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn stage_events(
     mut commands: Commands,
     mut events: MessageReader<StageEvent>,
@@ -2950,6 +3068,7 @@ pub fn stage_events(
     staged_root: Query<Entity, With<StagedRoot>>,
     parents: Query<&ChildOf>,
     (children, layered): (Query<&Children>, Query<(), Layered>),
+    (mut s_imposters, mut s_distant, mut s_lights): (Option<ResMut<crate::imposters::StagedImposters>>, Option<ResMut<crate::distant_objects::StagedDistantObjects>>, Option<ResMut<crate::distant_lights::StagedDistantLights>>),
 ) {
     let (Ok(current), Ok(staged_root)) = (current.single(), staged_root.single()) else { return };
     let seam_parent = parents.get(staged_root).ok().map(|c| c.parent());
@@ -2963,6 +3082,7 @@ pub fn stage_events(
             }
             StageEvent::Stage(link) => {
                 release_staged(&mut commands, &mut staged.0, &streamer);
+                drop_staged_layers(&mut commands, s_imposters.as_deref_mut(), s_distant.as_deref_mut(), s_lights.as_deref_mut());
                 let exterior = link.dest.interior.is_none();
                 // A seam gate (#8713): the far world is drawn staged, translated by
                 // ∓offset under the staged parent and masked to the opening; any
@@ -2971,7 +3091,7 @@ pub fn stage_events(
                     script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| {
                         let seams = &rt.game.seams;
                         (seams.active && seams.of_door(fnv_sim::FormId(link.door)).is_some())
-                            .then(|| seams.offset(fnv_sim::FormId(world.world), fnv_sim::FormId(link.dest.world)))
+                            .then(|| seams.offset_via(fnv_sim::FormId(link.door)).map(|(_, off)| off))
                             .flatten()
                     })
                 }).flatten();
@@ -2996,6 +3116,17 @@ pub fn stage_events(
                         }
                         staged_lod.0 = Some(far);
                     }
+                    // The far world's distant layers (#8713), traded with the current
+                    // places' at the walk-through instead of rebuilt there.
+                    if let Some(r) = s_imposters.as_deref_mut() {
+                        r.0 = Some(crate::imposters::Imposters::staged_for(off));
+                    }
+                    if let Some(r) = s_distant.as_deref_mut() {
+                        r.0 = Some(crate::distant_objects::DistantState::for_world(link.dest.world, staged.0.travels));
+                    }
+                    if let Some(r) = s_lights.as_deref_mut() {
+                        r.0 = Some(crate::distant_lights::DistantLights::for_world(link.dest.world, staged.0.travels, off));
+                    }
                 }
                 let (slot, moved) = place_layers::stage_slots(exterior, slots.current);
                 if let Some(to) = moved {
@@ -3011,6 +3142,7 @@ pub fn stage_events(
             StageEvent::Release { dest } => {
                 let was_seam = slots.seam;
                 release_staged(&mut commands, &mut staged.0, &streamer);
+                drop_staged_layers(&mut commands, s_imposters.as_deref_mut(), s_distant.as_deref_mut(), s_lights.as_deref_mut());
                 if let Some(staged_lod) = staged_lod.as_deref_mut() {
                     if let Some(s) = staged_lod.0.as_mut() {
                         s.set_enabled(&mut commands, false);
@@ -3029,7 +3161,7 @@ pub fn stage_events(
 /// [design, #5771] Any travel behind a loading screen drops the staged place at once (both
 /// doors stay behind): its cells despawned now, as [`travel`] despawns the current
 /// place's, the staged streamer emptied, the staged root back to A. Before [`travel`].
-#[allow(clippy::too_many_arguments)] // a Bevy system: its parameters
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // a Bevy system: its parameters
 pub fn release_on_travel(
     mut commands: Commands,
     mut travels: MessageReader<nvf_play::Travel>,
@@ -3040,6 +3172,7 @@ pub fn release_on_travel(
     staged_root: Query<Entity, With<StagedRoot>>,
     parents: Query<&ChildOf>,
     mut staged_lod: Option<ResMut<crate::lod::StagedLod>>,
+    (mut s_imposters, mut s_distant, mut s_lights): (Option<ResMut<crate::imposters::StagedImposters>>, Option<ResMut<crate::distant_objects::StagedDistantObjects>>, Option<ResMut<crate::distant_lights::StagedDistantLights>>),
 ) {
     if travels.read().count() == 0 {
         return;
@@ -3049,6 +3182,7 @@ pub fn release_on_travel(
         return;
     }
     release_staged(&mut commands, &mut staged.0, &streamer);
+    drop_staged_layers(&mut commands, s_imposters.as_deref_mut(), s_distant.as_deref_mut(), s_lights.as_deref_mut());
     if let Some(staged_lod) = staged_lod.as_deref_mut() {
         if let Some(s) = staged_lod.0.as_mut() {
             s.set_enabled(&mut commands, false);
@@ -3526,7 +3660,7 @@ pub fn spawn_model(
     // whose model has them (a locker, a safe) is drawn and timed the same way
     // (`nvf_play::container_anim`), and so is a terminal whose keyboard and screen come
     // out (`nvf_play::terminal`, #1532).
-    let door = model.rig.as_ref().filter(|rig| rig.door.is_some() && ((&base.sig == b"DOOR" && !p.teleport) || &base.sig == b"CONT" || &base.sig == b"TERM"));
+    let door = model.rig.as_ref().filter(|rig| rig.door.is_some() && ((&base.sig == b"DOOR" && !p.teleport) || &base.sig == b"CONT" || &base.sig == b"TERM" || (&base.sig == b"STAT" && nvf_play::seamless::seam::is_seam_gate(r))));
     // An activator with Open/Close or an idle (a radio, a jukebox): its on and off
     // looks follow its state (activators.rs).
     let activator = model.rig.as_ref().filter(|rig| (rig.door.is_some() || rig.idle.is_some()) && &base.sig == b"ACTI");
@@ -3591,7 +3725,7 @@ pub fn spawn_model(
             }
         }
         if door.is_some() {
-            commands.entity(root).insert(crate::doors::DoorRig::new(r, model.clone(), &path, nodes.clone(), p.open_by_default));
+            commands.entity(root).insert(crate::doors::DoorRig::new(r, model.clone(), &path, nodes.clone(), p.open_by_default, nvf_play::seamless::seam::gate_opens_mirrored(r)));
             stats.refs_doors += 1;
         } else if activator.is_some() {
             commands.entity(root).insert(crate::activators::ActivatorRig::new(r, base.form_id, model.clone(), &path, nodes.clone()));

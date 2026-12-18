@@ -755,7 +755,7 @@ pub fn frame_code(frame: u32, moving: bool) -> f32 {
 /// lighting hook is in place (or for good if it failed), then the lighting's.
 #[allow(clippy::type_complexity)]
 pub(crate) fn follow_projection(
-    mut cams: Query<(&Projection, &GlobalTransform, &mut AmbientOcclusion, Has<bevy::render::camera::TemporalJitter>), With<FlyCam>>,
+    mut cams: Query<(&Projection, &GlobalTransform, &mut AmbientOcclusion, Has<bevy::render::camera::TemporalJitter>), Or<(With<FlyCam>, With<crate::portal::PortalCamera>)>>,
     frame: Res<bevy::diagnostic::FrameCount>,
     sky: Option<Res<crate::sky::SkyState>>,
     presets: Option<Res<crate::tone_presets::TonePresets>>,
@@ -993,10 +993,10 @@ pub(crate) struct LightingLog {
 /// (mesh_view_bindings.rs): the pipelines' layout key and the view's bind group are read from
 /// it in the same frame. The texture starts as the zero fallback (distance 0: open, see
 /// ssao_lighting.wesl) until [`prepare`] points it at this frame's denoised texture.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn extract_lighting(
     mut commands: Commands,
-    cams: Extract<Query<(RenderEntity, &AmbientOcclusion), With<FlyCam>>>,
+    cams: Extract<Query<(RenderEntity, &AmbientOcclusion), Or<(With<FlyCam>, With<crate::portal::PortalCamera>)>>>,
     bound: Query<Entity, With<NvfAmbientOcclusionBindings>>,
     mut gpu: ResMut<AoLightingGpu>,
     (device, queue, zero): (Res<RenderDevice>, Res<RenderQueue>, Res<FallbackImageZero>),

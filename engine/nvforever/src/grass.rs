@@ -763,21 +763,42 @@ fn grow_owed(
     }
 }
 
+/// Whether a chunk at `centre` (its own world's game space) lies within
+/// `reach` of the eye, the eye being in the current world's game space.
+/// `joined` is the seam offset from the current world to the staged far
+/// world (#8713): a far chunk's centre in the current frame is
+/// `centre - joined`, so far grass by the opening is measured there too
+/// instead of a world away in far coordinates.
+fn in_reach(eye: Vec3, centre: Vec3, radius: f32, reach: f32, joined: Option<Vec3>) -> bool {
+    eye.distance(centre) - radius <= reach || joined.is_some_and(|off| eye.distance(centre - off) - radius <= reach)
+}
+
 /// Hide the grass meshes that lie wholly beyond the grass distance (the shader has
 /// lowered all their plants into the ground), or all of them while grass is switched
 /// off, and count the plants.
 fn cull(
     config: Res<GrassConfig>,
     mut cache: ResMut<GrassCache>,
+    staged: Option<Res<nvf_play::seamless::Staged>>,
+    script: Option<Res<nvf_play::script::ScriptState>>,
+    seam_view: Option<Res<crate::place_layers::SeamView>>,
     camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
     mut chunks: Query<(&GrassChunk, &mut Visibility)>,
 ) {
     let Ok(cam) = camera.single() else { return };
     let eye = bevy_to_game(cam.translation());
     let reach = config.fade_start + config.fade_range;
+    // The staged far world's offset into the current frame, while a seam is
+    // ready (written last frame by portal.rs): through the staged link's
+    // own door, so the gate in use gives its offset.
+    let joined = seam_view.as_deref().and_then(|v| v.0.as_ref()).and_then(|_| {
+        let door = staged.as_deref()?.place.as_ref()?.link.door;
+        let rt = script.as_deref()?.rt.as_ref()?;
+        rt.game.seams.offset_via(fnv_sim::FormId(door)).map(|(_, off)| Vec3::from_array(off))
+    });
     let (mut plants, mut near) = (0, 0);
     for (c, mut v) in &mut chunks {
-        let show = config.enabled && eye.distance(c.centre) - c.radius <= reach;
+        let show = config.enabled && in_reach(eye, c.centre, c.radius, reach, joined);
         plants += c.plants as usize;
         near += if show { c.plants as usize } else { 0 };
         v.set_if_neq(if show { Visibility::Inherited } else { Visibility::Hidden });
@@ -1415,6 +1436,21 @@ mod tests {
     fn model_paths() {
         assert_eq!(model_path("Landscape\\Grass\\GrassWasteland05.NIF"), "meshes\\landscape\\grass\\grasswasteland05.nif");
         assert_eq!(model_path("meshes/landscape/grass/a.nif"), "meshes\\landscape\\grass\\a.nif");
+    }
+
+    #[test]
+    fn a_far_world_chunk_is_measured_through_the_seam() {
+        // The eye in the current world; the far chunk's centre in far
+        // coordinates is a world away until the seam offset brings it back.
+        let eye = Vec3::new(100.0, 200.0, 30.0);
+        let off = Vec3::new(19_082.0, -110_106.0, -3_327.0);
+        let far = eye + off + Vec3::new(500.0, 0.0, 0.0);
+        assert!(!in_reach(eye, far, 100.0, 1_000.0, None));
+        assert!(in_reach(eye, far, 100.0, 1_000.0, Some(off)));
+        // Beyond the joined reach it stays hidden, and a current chunk of
+        // the same name measures as before.
+        assert!(!in_reach(eye, far + Vec3::new(5_000.0, 0.0, 0.0), 100.0, 1_000.0, Some(off)));
+        assert!(in_reach(eye, eye + Vec3::X * 500.0, 100.0, 1_000.0, Some(off)));
     }
 
     #[test]

@@ -667,7 +667,7 @@ const VIEW_SIDES: [Vec4; 6] = [
 /// Whether any part of the convex polygon `points` (world space) lies inside the view:
 /// the polygon clipped against each side of the view volume in clip space
 /// (Sutherland-Hodgman) keeps something.
-fn polygon_in_view(clip_from_world: Mat4, points: &[Vec3]) -> bool {
+pub(crate) fn polygon_in_view(clip_from_world: Mat4, points: &[Vec3]) -> bool {
     let mut poly: Vec<Vec4> = points.iter().map(|p| clip_from_world * p.extend(1.0)).collect();
     for side in VIEW_SIDES {
         if poly.is_empty() {

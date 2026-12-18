@@ -1,0 +1,22 @@
+[[scenario]]
+name = "seamless-location-strip-view"
+source = "#8713 (docs/design/seamless-locations.md): with Seamless doors and Seamless locations on, standing on the Strip at its Freeside gate, FreesideWorld is staged through the opening, the gate opens, and the far street is seen through the opening by the portal camera"
+note = "200 units in front of the strip opening's centre on the Strip side (door 0x0013BB0D's frame centre, from its partner's opening), facing it; both rows on from the start. Frames every 0.5 s from 1 s to 4 s (flatness logged)"
+areas = ["loading", "doors", "render"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-sim/src/seam.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/portal.wesl", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/doors.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_SHOTS = "1:seamless_location_strip_view_1.png,1.5:seamless_location_strip_view_2.png,2:seamless_location_strip_view_3.png,2.5:seamless_location_strip_view_4.png,3:seamless_location_strip_view_5.png,3.5:seamless_location_strip_view_6.png,4:seamless_location_strip_view_7.png" }
+args = ["--play", "--world", "TheStripWorldNew", "--pos=922,8727,1030", "--heading", "46", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 7
+manual = "seamless_location_strip_view_*.png: Freeside's street through the gate's opening, the Strip walls around it, no grey anywhere"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (strip view)" },
+  { re = 'seamless: seam 0x0013BB0D <-> 0x00116425, offset', label = "the strip gate's seam is built (strip view)" },
+  { re = 'seamless: seam staged Location \{ world: 1097450', label = "FreesideWorld staged through the strip opening (strip view)" },
+  { text = "seamless: gate 0x001693CE open (seamless locations on)", label = "the strip gate in the opening stands open (strip view)" },
+  { re = 'portal: on \(door 0x0013BB0D', label = "the portal camera draws Freeside through the strip opening (strip view)" },
+  "Screenshot saved to seamless_location_strip_view_7.png",
+]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (strip view)" },
+  { re = 'seamless: behind black', label = "a crossing behind black (strip view)" },
+]

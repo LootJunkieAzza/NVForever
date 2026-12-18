@@ -10346,6 +10346,63 @@ mod tests {
         assert!(world.ray([-100.0, 0.0, 60.0], [-800.0, 0.0, 60.0], &[0x77]).is_none());
     }
 
+    /// #8713: a projectile in flight whose step crosses the opening goes on in the far
+    /// world: the near world's body beyond the plane (its footprint there) is not
+    /// struck, the far actor at the same drawn place is.
+    #[test]
+    fn a_projectile_step_through_the_opening_strikes_in_the_far_world() {
+        use fnv_combat::data::ProjectileStats;
+        // The opening faces +x at the origin: 200 wide, 300 high. The far world is the
+        // near one moved by (5000, -7000, 100), as in the ray test above.
+        let frame = fnv_world::doorway::DoorFrame { origin: [0.0; 3], n: [1.0, 0.0], half_width: 100.0, height: 300.0 };
+        let offset = [5000.0, -7000.0, 100.0];
+        let mut far = PhysState::default();
+        far.world.set_actor_volume(0x77, fnv_phys::HitVolume { feet: [-400.0 + offset[0], 0.0 + offset[1], 0.0 + offset[2]], radius: 24.0, height: 120.0, dead: false });
+        let mut phys = PhysState::default();
+        // The near world's own body at the same drawn place, beyond the plane.
+        phys.world.set_actor_volume(0x88, fnv_phys::HitVolume { feet: [-400.0, 0.0, 0.0], radius: 24.0, height: 120.0, dead: false });
+        let seam = SeamThrough { frame, offset, far: std::cell::RefCell::new(&mut far.world) };
+        let world = view(&mut phys, None, None).with_seam(Some(seam));
+        let stats = ProjectileStats { kind: Some("Missile".to_string()), speed: 600.0, range: 10000.0, ..Default::default() };
+        let mut p = Projectile::spawn(&stats, None, [300.0, 0.0, 60.0], [-1.0, 0.0, 0.0], Some(PLAYER), 0.0, &CombatTuning::default());
+        // One step of 720 units: across the plane and into the far actor.
+        let events = p.step(&world, 1.2);
+        let hit = events.iter().find_map(|e| match e { ProjEvent::Hit { actor, point, .. } => Some((*actor, *point)), _ => None }).expect("the far actor is struck");
+        assert_eq!(hit.0, Some(0x77), "the far actor, not the near world's body beyond the plane: {events:?}");
+        assert!((hit.1[0] - -376.0).abs() < 2.0 && hit.1[1].abs() < 1.0, "the near frame's point: {:?}", hit.1);
+    }
+
+    /// #8713: through the opening a shot meets the far world's geometry (its point
+    /// brought back into the near frame); beside the opening the near world's own
+    /// geometry beyond the plane answers, as without a seam.
+    #[test]
+    fn a_shot_through_the_opening_strikes_the_far_worlds_geometry() {
+        use fnv_collide::{CollisionObject, Iso, Motion, Shape};
+        let frame = fnv_world::doorway::DoorFrame { origin: [0.0; 3], n: [1.0, 0.0], half_width: 100.0, height: 300.0 };
+        let offset = [5000.0, -7000.0, 100.0];
+        let wall = |into: &mut PhysState, form_id: u32, at: [f32; 3]| {
+            let obj = CollisionObject {
+                node: None, node_block: 0, node_transform: Iso::IDENTITY, body_transform: Iso::IDENTITY,
+                motion: Motion::Static, layer: layers::STATIC, mass: 0.0, friction: 0.5, restitution: 0.0,
+                shape: Shape::Box { half_extents: [10.0, 400.0, 150.0] }.into(), shell: 0.0, material: None, wind: false,
+            };
+            into.world.add_ref(&fnv_phys::RefPose { form_id, position: at, rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], scale: 1.0 }, &[obj]);
+        };
+        let mut far = PhysState::default();
+        wall(&mut far, 0x52, [4400.0, -7000.0, 250.0]);
+        let mut phys = PhysState::default();
+        wall(&mut phys, 0x51, [-500.0, 0.0, 150.0]);
+        let seam = SeamThrough { frame, offset, far: std::cell::RefCell::new(&mut far.world) };
+        let world = view(&mut phys, None, None).with_seam(Some(seam));
+        let h = world.ray([300.0, 0.0, 60.0], [-800.0, 0.0, 60.0], &[PLAYER]).expect("the far wall is struck through the opening");
+        assert_eq!((h.actor, h.object), (None, Some(0x52)), "the far world's wall: {h:?}");
+        assert!((h.point[0] - -590.0).abs() < 2.0, "the near frame's point: {:?}", h.point);
+        // Beside the opening the near world's wall beyond the plane answers instead.
+        let h = world.ray([300.0, 300.0, 60.0], [-800.0, 300.0, 60.0], &[PLAYER]).expect("the near wall is struck beside the opening");
+        assert_eq!((h.actor, h.object), (None, Some(0x51)), "the near world's wall: {h:?}");
+        assert!((h.point[0] - -490.0).abs() < 2.0, "the near wall's face: {:?}", h.point);
+    }
+
     #[test]
     fn shots_pass_an_npcs_character_and_strike_its_body() {
         // The playtest list 5 item 16: the character was struck as a wall (dust, no damage).

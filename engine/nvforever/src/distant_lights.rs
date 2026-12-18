@@ -41,6 +41,9 @@
 //!   sources drawn by the full-detail scenery ring (STAT, MSTT, SCOL and flagged ACTI,
 //!   `full_detail.rs`) also hand over by 1 − the ring cell's fade level ([`ring_cell_share`],
 //!   #5036), while placed LIGH sources and unflagged activators stay until the cell loads.
+//! - **Seam walk-throughs** (#8713): a seam flip re-lists for the new worldspace
+//!   ([`DistantLights::seam_relist`]) keeping the glows translated by the seam
+//!   offset until listed, instead of [`DistantLights::reset_for_world`]'s clear.
 //! - **Budget.** Lights of a cell within [`MERGE_DISTANCE`] of each other are one glow
 //!   (a bucket grid, [`merge`]); of all glows the [`CAP`] with the most light for their
 //!   distance are drawn ([`select`], a partial selection, not a full sort).
@@ -382,6 +385,16 @@ pub fn source_light(form_id: u32, pos: [f32; 3], l: &LightData, xrds: Option<f32
 pub fn cell_refs(world: &WorldData, g: Grid) -> Vec<u32> {
     let mut refs = world.grid_cell(g).map(|c| c.refs.clone()).unwrap_or_default();
     refs.extend(world.persistent_by_grid.get(&g).into_iter().flatten());
+    refs
+}
+
+/// [`cell_refs`] of worldspace `ws` (#8713, a staged seam's far world).
+pub fn cell_refs_in(world: &WorldData, ws: u32, g: Grid) -> Vec<u32> {
+    if ws == world.world {
+        return cell_refs(world, g);
+    }
+    let mut refs = world.grid_cell_in(ws, g).map(|c| c.refs.clone()).unwrap_or_default();
+    refs.extend(world.persistent_in(ws).get(&g).into_iter().flatten());
     refs
 }
 
@@ -1453,6 +1466,14 @@ pub struct DistantLights {
     markers: u64,
     /// The streamer's travel counter last seen (fast travel / door transitions).
     travels: u64,
+    /// Translation from the current world's game frame into this state's world
+    /// (zero for the current place, the seam offset for a staged one) (#8713).
+    offset: [f32; 3],
+    /// Seam hold (#8713): after a walk-through the two states trade, and the
+    /// camera re-seats in its new world over a few frames (its game cell passes
+    /// far from this centre meanwhile): keep listing for this centre cell until
+    /// the camera cell is next to it (or the hold runs out).
+    hold: Option<(Grid, u32)>,
 }
 
 impl DistantLights {
@@ -1532,6 +1553,8 @@ impl DistantLights {
         self.stop_scan();
         self.models.clear_pending();
         self.world = Some(world);
+        self.hold = None;
+        self.offset = [0.0; 3];
         self.centre = None;
         self.want.clear();
         self.cells.clear();
@@ -1544,6 +1567,104 @@ impl DistantLights {
         self.built = None;
         self.mesh = None;
         self.entity.take()
+    }
+
+    /// [design, #8713] A seam walk-through changed the worldspace with no
+    /// travel: start listing the new worldspace's cells (the old world's lists
+    /// are another world's references at these grid squares) but keep what is
+    /// drawn. The glows' entity and mesh stay (the mesh is rebuilt in place
+    /// when new glows arrive), and the glows themselves are carried across
+    /// translated by the seam offset `off` (from the old worldspace into the
+    /// new) and re-keyed to the cells they now fall in, until the new listing
+    /// resolves each cell and replaces them (`resolve_cell` drops a cell's
+    /// glows when its sources differ); loaded cells hand over as usual against
+    /// the new worldspace's streamer. So the skyline of distant lamps does not
+    /// pop at the gate; at most a carried glow sits at its translated place
+    /// until its cell is listed. The models' read cache stays either way.
+    fn seam_relist(&mut self, world: u32, off: [f32; 3]) {
+        self.stop_scan();
+        self.models.clear_pending();
+        self.world = Some(world);
+        self.hold = None;
+        self.centre = None;
+        self.want.clear();
+        self.cells.clear();
+        self.lists.clear();
+        self.model_cells.clear();
+        self.merging.clear();
+        self.pass.clear();
+        self.checking = None;
+        self.built = None;
+        self.scan_models = 0;
+        let old = std::mem::take(&mut self.glows);
+        for (_, cg) in old {
+            for mut glow in cg.glows {
+                glow.pos = [glow.pos[0] + off[0], glow.pos[1] + off[1], glow.pos[2] + off[2]];
+                if let Some(sh) = glow.shaft.as_mut() {
+                    sh.a = [sh.a[0] + off[0], sh.a[1] + off[1], sh.a[2] + off[2]];
+                    sh.b = [sh.b[0] + off[0], sh.b[1] + off[1], sh.b[2] + off[2]];
+                }
+                let g = cell_of(glow.pos[0], glow.pos[1]);
+                self.glows.entry(g).or_insert(CellGlows { glows: Vec::new(), key: cg.key }).glows.push(glow);
+            }
+        }
+        info!("distant lights: seam into {world:08X}: glows kept until the new worldspace is listed");
+    }
+
+    /// A fresh state for worldspace `ws` (#8713, a staged seam's far world built by
+    /// `world::stage_events`): its own model-glow reads (the current place's cache
+    /// is not shared), keyed on `ws` at the staged streamer's travel count.
+    pub fn for_world(ws: u32, travels: u64, off: [f32; 3]) -> DistantLights {
+        DistantLights { world: Some(ws), travels, offset: off, ..default() }
+    }
+
+    /// Set the travel count this state tracks (the seam trade in
+    /// `world::apply_seam_layer_swap`).
+    pub fn set_travels(&mut self, travels: u64) {
+        self.travels = travels;
+    }
+
+    /// Despawn the glows' entity and stop the scan (a staged seam released).
+    pub fn despawn_entity(&mut self, commands: &mut Commands) {
+        self.stop_scan();
+        if let Some(e) = self.entity.take() {
+            commands.entity(e).despawn();
+        }
+        self.mesh = None;
+        self.hold = None;
+    }
+
+    /// Trade places with the staged state at a seam walk-through (#8713): the whole
+    /// states (and their glow entities, under their roots) swap; each arms a hold
+    /// on its centre and takes the other's offset sign. `off` maps the place left
+    /// into the place entered. The travel counts are set by the caller (each
+    /// streamer keeps its own).
+    pub fn swap_seam(&mut self, other: &mut DistantLights, off: [f32; 3]) {
+        std::mem::swap(self, other);
+        self.offset = [0.0; 3];
+        other.offset = [-off[0], -off[1], -off[2]];
+        self.hold = self.centre.map(|c| (c, 0));
+        other.hold = other.centre.map(|c| (c, 0));
+    }
+
+    /// The centre cell to list for and the eye to select from this update: the held
+    /// centre (at its cell's middle) while a seam hold runs and the camera cell is
+    /// not next to it, else the camera's (which releases the hold, as running out
+    /// of frames does).
+    fn held_centre(&mut self, cam_c: Grid, eye: Vec3) -> (Grid, Vec3) {
+        let Some((h, frames)) = self.hold else { return (cam_c, eye) };
+        if (cam_c.0 - h.0).abs().max((cam_c.1 - h.1).abs()) <= 1 {
+            self.hold = None;
+            return (cam_c, eye);
+        }
+        let frames = frames + 1;
+        if frames > HOLD_FRAMES {
+            self.hold = None;
+            (cam_c, eye)
+        } else {
+            self.hold = Some((h, frames));
+            (h, Vec3::new((h.0 as f32 + 0.5) * CELL_SIZE, (h.1 as f32 + 0.5) * CELL_SIZE, eye.z))
+        }
     }
 
     /// A script's SetInternalMarker changed which bases are markers (`markers`: the new
@@ -1715,6 +1836,17 @@ enum NextJob {
     Models(Vec<Arc<str>>),
 }
 
+/// Frames a seam hold outlasts a camera that never re-seats nearby (~0.5 s at
+/// 60 fps) [design, #8713].
+const HOLD_FRAMES: u32 = 30;
+
+/// The staged seam's far-world distant lights (#8713), built by `world::stage_events`
+/// when a seam stages and dropped on release; `None` otherwise (nothing staged:
+/// no state, no work). At a walk-through the two states trade (`swap_seam`); the
+/// `seam_relist` carry-over below stays for a flip where no staged state was built.
+#[derive(Resource, Default)]
+pub struct StagedDistantLights(pub Option<DistantLights>);
+
 pub struct DistantLightsPlugin;
 
 impl Plugin for DistantLightsPlugin {
@@ -1722,14 +1854,15 @@ impl Plugin for DistantLightsPlugin {
         embedded_asset!(app, "distant_lights.wesl");
         app.add_plugins(MaterialPlugin::<GlowMaterial>::default())
             .init_resource::<DistantLights>()
-            .add_systems(Update, update.after(crate::fade::fade_cells))
+            .init_resource::<StagedDistantLights>()
+            .add_systems(Update, update.after(crate::fade::fade_cells).after(crate::sky::note_seam_swaps))
             .add_systems(Last, report);
     }
 }
 
 type WorldViews<'w> = (Option<Res<'w, Streamer>>, Option<Res<'w, crate::full_detail::FullDetailRing>>, Option<Res<'w, crate::distant_objects::DistantState>>);
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update(
     mut commands: Commands,
     graphics: Option<Res<Graphics>>,
@@ -1737,6 +1870,8 @@ fn update(
     (streamer, ring, distant): WorldViews,
     sky: Option<Res<SkyState>>,
     sim: Option<Res<nvf_play::sim::SimState>>,
+    seam: Option<Res<crate::sky::SeamCrossed>>,
+    mut seam_seen: Local<u64>,
     data: Option<Res<nvf_assets::GameData>>,
     time: Res<Time>,
     mut state: ResMut<DistantLights>,
@@ -1744,35 +1879,104 @@ fn update(
     camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<GlowMaterial>>,
+    (mut staged_lights, staged_streamer, staged_distant, staged_root): (Option<ResMut<StagedDistantLights>>, Option<Res<crate::world::StagedStreamer>>, Option<Res<crate::distant_objects::StagedDistantObjects>>, Query<Entity, With<crate::world::StagedRoot>>),
 ) {
-    let st = &mut *state;
-    let limits = Limits::active();
     let wanted = graphics.as_deref().is_some_and(|g| g.distant_lights);
+    let (Some(world), Some(streamer)) = (world, streamer) else {
+        // No world to list for: the switch itself still turns over (and clears).
+        if wanted != state.on {
+            state.on = wanted;
+            if wanted {
+                state.ever_on = true;
+                let limits = Limits::active();
+                info!("distant lights: on (reach {} cells, cap {})", limits.reach_cells, limits.cap);
+            } else {
+                state.clear(&mut commands);
+                state.stop_scan();
+                info!("distant lights: off");
+            }
+        }
+        return;
+    };
+    // A seam walk-through (#8713, `sky::SeamCrossed`) changes the worldspace
+    // with no travel: re-list for the new worldspace keeping the drawn glows
+    // translated (`seam_relist`), instead of `reset_for_world`'s clear. (With a
+    // staged counterpart built, the two states have already traded in
+    // `world::apply_seam_layer_swap` and no re-list is needed.)
+    let seam_off = seam.as_deref().and_then(|s| s.take(&mut seam_seen, world.world)).map(|c| c.offset);
+    let (eye, forward) = camera.single().map(|cam| {
+        let eye = bevy_to_game(cam.translation());
+        (eye, bevy_to_game(cam.translation() + cam.forward().as_vec3()) - eye)
+    }).map(|(e, f)| (Some(e), f)).unwrap_or((None, Vec3::ZERO));
+    update_place(&mut commands, &world, world.world, &streamer, ring.as_deref(), distant.as_deref(), sky.as_deref(), sim.as_deref(), seam_off, data.as_deref(), &time, &mut state, root.single().ok(), eye, forward, &mut meshes, &mut materials, wanted, true);
+    // The staged seam's far world (#8713): its own state listing the far world's
+    // cells around the far opening, drawn under the staged root so the portal
+    // camera shows the far lamps. Nothing runs while no seam is staged.
+    if let (Some(staged), Some(s_streamer), Some(eye)) = (staged_lights.as_deref_mut(), staged_streamer.as_deref(), eye) {
+        if let (Some(far), Ok(sroot)) = (staged.0.as_mut(), staged_root.single()) {
+            let off = Vec3::from_array(far.offset);
+            let far_distant = staged_distant.as_deref().and_then(|d| d.0.as_ref());
+            update_place(&mut commands, &world, s_streamer.0.world, &s_streamer.0, None, far_distant, sky.as_deref(), sim.as_deref(), None, data.as_deref(), &time, far, Some(sroot), Some(eye + off), forward, &mut meshes, &mut materials, wanted, false);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_place(
+    commands: &mut Commands,
+    world: &WorldData,
+    ws: u32,
+    streamer: &Streamer,
+    ring: Option<&crate::full_detail::FullDetailRing>,
+    distant: Option<&crate::distant_objects::DistantState>,
+    sky: Option<&SkyState>,
+    sim: Option<&nvf_play::sim::SimState>,
+    seam_off: Option<[f32; 3]>,
+    data: Option<&nvf_assets::GameData>,
+    time: &Time,
+    st: &mut DistantLights,
+    root: Option<Entity>,
+    eye: Option<Vec3>,
+    forward: Vec3,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<GlowMaterial>,
+    wanted: bool,
+    current: bool,
+) {
+    let limits = Limits::active();
     if wanted != st.on {
         st.on = wanted;
         if wanted {
             st.ever_on = true;
-            info!("distant lights: on (reach {} cells, cap {})", limits.reach_cells, limits.cap);
+            if current {
+                info!("distant lights: on (reach {} cells, cap {})", limits.reach_cells, limits.cap);
+            }
         } else {
-            st.clear(&mut commands);
+            st.clear(commands);
             st.stop_scan();
-            info!("distant lights: off");
+            if current {
+                info!("distant lights: off");
+            }
         }
     }
     if !wanted {
         return;
     }
-    let (Some(world), Some(streamer)) = (world, streamer) else { return };
     if streamer.interior.is_some() {
         if st.entity.is_some() || st.centre.is_some() || st.job.is_some() {
-            st.clear(&mut commands);
+            st.clear(commands);
             st.stop_scan();
         }
         return;
     }
-    if st.world != Some(world.world) {
-        if let Some(e) = st.reset_for_world(world.world) {
-            commands.entity(e).despawn();
+    if st.world != Some(ws) {
+        match seam_off {
+            Some(off) => st.seam_relist(ws, off),
+            None => {
+                if let Some(e) = st.reset_for_world(ws) {
+                    commands.entity(e).despawn();
+                }
+            }
         }
     }
     // Checked before any job starts this frame, so a job that read the old markers is
@@ -1783,8 +1987,8 @@ fn update(
     }
     // By day nothing is listed, checked or built; the mesh is hidden and a scan stopped.
     let physical = nvf_assets::authored::physical_pbr();
-    let elevation = sky.as_deref().map_or(90.0, |s| s.sun_elevation());
-    let overcast = sky.as_deref().map_or(0.0, sky_overcast);
+    let elevation = sky.map_or(90.0, |s| s.sun_elevation());
+    let overcast = sky.map_or(0.0, sky_overcast);
     let night = if physical { night_share_with_overcast(elevation, overcast) } else { night_share(elevation) };
     let hide = night <= 0.0;
     if let Some(e) = st.entity {
@@ -1799,10 +2003,9 @@ fn update(
         }
         return;
     }
-    let (Ok(root), Ok(cam)) = (root.single(), camera.single()) else { return };
-    let eye = bevy_to_game(cam.translation());
-    let forward = bevy_to_game(cam.translation() + cam.forward().as_vec3()) - eye;
-    let c = cell_of(eye.x, eye.y);
+    let (Some(root), Some(eye)) = (root, eye) else { return };
+    // A seam hold (#8713) keeps this centre while the camera re-seats after a flip.
+    let (c, eye) = st.held_centre(cell_of(eye.x, eye.y), eye);
     let traveled = streamer.travels != st.travels;
     if traveled {
         st.travels = streamer.travels;
@@ -1846,8 +2049,8 @@ fn update(
     if st.job.is_none() && !st.busy.running() {
         // A stopped job may have put its last read in and ended since the drain above.
         st.drain_models();
-        let next = st.next_job(limits, |g| cell_refs(&world, g));
-        let (epoch, busy, started, at) = (st.epoch.clone(), st.busy.clone(), st.epoch.now(), world.world);
+        let next = st.next_job(limits, |g| cell_refs_in(world, ws, g));
+        let (epoch, busy, started, at) = (st.epoch.clone(), st.busy.clone(), st.epoch.now(), ws);
         st.job = match next {
             Some(NextJob::Cells(cells)) => {
                 let (lo, schema, index): (&'static LoadOrder<'static>, &'static EsmSchema, &'static fnv_world::WorldIndex) = (world.lo, world.schema, world.index);
@@ -1862,7 +2065,7 @@ fn update(
             // Without the game's files (no archives) no model is read: none glows.
             Some(NextJob::Models(models)) => {
                 st.in_flight = models.clone();
-                let (data, sink) = (data.as_deref().cloned(), st.sink.clone());
+                let (data, sink) = (data.cloned(), st.sink.clone());
                 let guard = busy.start();
                 Some(nvf_assets::read_pool::read_pool().spawn(async move {
                     let _running = guard;
@@ -1880,9 +2083,8 @@ fn update(
         st.since_check = 0.0;
         st.pass = st.want.iter().rev().copied().collect();
     }
-    let distant = distant.as_deref();
     let shows = |cell: Grid, l: &SourceLight| {
-        let present = sim.as_deref().map_or(l.start_enabled, |s| s.present(l.form_id));
+        let present = sim.map_or(l.start_enabled, |s| s.present(l.form_id));
         present && !(!l.halo && distant.is_some_and(|d| d.is_full_drawn(cell, l.form_id)))
     };
     st.poll_merges();
@@ -1907,7 +2109,6 @@ fn update(
     }
     // The mesh again when the centre, view octant, a cell's share or its present lights changed.
     let (grid, radius, settled) = (streamer.centre, streamer.radius, streamer.settled);
-    let ring = ring.as_deref();
     let share = |g: Grid| {
         let loaded = streamer.cell_level(g);
         let ring_level = ring.and_then(|r| r.cells.get(&g)).map_or(0.0, |s| s.level);
@@ -2395,6 +2596,76 @@ mod tests {
         assert!(st.lists.is_empty() && st.glows.is_empty() && st.want.is_empty() && st.pass.is_empty() && st.cells.is_empty());
         assert!(st.centre.is_none() && st.built.is_none() && st.job.is_none() && st.checking.is_none() && st.mesh.is_none());
         assert_eq!(st.models.waiting(), 0, "pending model reads from the previous worldspace are cleared");
+    }
+
+    /// #8713: a seam flip re-lists for the new worldspace but keeps the drawn
+    /// glows, translated by the seam offset into the new worldspace's frame and
+    /// re-keyed to the cells they now fall in, entity included; a classic
+    /// change right after still drops everything.
+    #[test]
+    fn a_seam_flip_keeps_translated_glows_and_entity() {
+        let mut st = DistantLights {
+            world: Some(1),
+            want: vec![(0, 0)],
+            centre: Some((0, 0)),
+            built: Some(((0, 0), 0, 7)),
+            entity: Some(Entity::PLACEHOLDER),
+            ..default()
+        };
+        st.glows.insert(
+            (0, 0),
+            CellGlows {
+                glows: vec![Glow {
+                    pos: [100.0, 100.0, 50.0],
+                    color: [1.0, 1.0, 1.0],
+                    radius: 256.0,
+                    strength: 1.0,
+                    motion: 0,
+                    seed: 0.0,
+                    shaft: Some(Segment { a: [100.0, 100.0, 50.0], b: [200.0, 100.0, 50.0], width_a: 1.0, width_b: 2.0, directed: true }),
+                    halo: true,
+                    in_ring: false,
+                }],
+                key: 42,
+            },
+        );
+        st.seam_relist(2, [4096.0, 0.0, 10.0]);
+        assert_eq!(st.world, Some(2));
+        assert!(st.entity.is_some(), "the glows' entity stays drawn");
+        assert!(st.lists.is_empty() && st.cells.is_empty() && st.want.is_empty() && st.centre.is_none() && st.built.is_none(), "the new worldspace is listed afresh");
+        assert_eq!(st.glows.len(), 1);
+        let carried = st.glows.values().next().expect("kept");
+        let glow = carried.glows[0];
+        assert_eq!(glow.pos, [4196.0, 100.0, 60.0]);
+        let shaft = glow.shaft.expect("the shaft is kept");
+        assert_eq!((shaft.a, shaft.b), ([4196.0, 100.0, 60.0], [4296.0, 100.0, 60.0]));
+        assert!(st.glows.contains_key(&cell_of(4196.0, 100.0)), "re-keyed to the cell it now falls in");
+        assert!(st.reset_for_world(3).is_some(), "a classic change despawns the entity as before");
+        assert!(st.entity.is_none() && st.glows.is_empty());
+    }
+
+    #[test]
+    fn a_seam_swap_trades_the_states_and_holds_each_centre() {
+        let mut here = DistantLights { world: Some(7), centre: Some((1, 25)), entity: Some(Entity::PLACEHOLDER), ..default() };
+        let mut far = DistantLights::for_world(9, 3, [100.0, -200.0, 5.0]);
+        far.centre = Some((3, -2));
+        here.swap_seam(&mut far, [100.0, -200.0, 5.0]);
+        assert_eq!(here.world, Some(9), "the far state is current now");
+        assert_eq!(far.world, Some(7));
+        assert!(far.entity.is_some(), "the near glows' entity went over with its state");
+        assert_eq!(here.offset, [0.0; 3]);
+        assert_eq!(far.offset, [-100.0, 200.0, -5.0]);
+        assert_eq!(here.hold, Some(((3, -2), 0)));
+        assert_eq!(far.hold, Some(((1, 25), 0)));
+        // A transit camera cell far from the held centre keeps it (and selects
+        // from its middle); re-seating next to it releases.
+        let transit = Vec3::new(-9569.0, 102776.0, 4335.0);
+        let (c, eye) = here.held_centre((-3, 25), transit);
+        assert_eq!(c, (3, -2));
+        assert_eq!(eye, Vec3::new(3.5 * CELL_SIZE, -1.5 * CELL_SIZE, 4335.0));
+        let seated = Vec3::new(3.5 * CELL_SIZE, -1.5 * CELL_SIZE, 4335.0);
+        assert_eq!(here.held_centre((3, -2), seated), ((3, -2), seated));
+        assert!(here.hold.is_none());
     }
 
     #[test]

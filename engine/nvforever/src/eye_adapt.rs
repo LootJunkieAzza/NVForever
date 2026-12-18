@@ -851,6 +851,21 @@ mod tests {
     }
 
     #[test]
+    fn a_seam_rebase_settles_nothing() {
+        // #8713: a seam walk-through changes worldspace with the view unmoved;
+        // `apply_place_swap` rebases `Resettle` there, so the next step sees no
+        // change and arms no instant adaptation. A classic travel after it
+        // still settles.
+        let mut r = Resettle::default();
+        assert!(!r.step(Some(WASTELAND), false, 1.0 / 60.0));
+        r.rebase(FREESIDE_NORTH);
+        assert!(!r.active());
+        assert!(!r.step(Some(FREESIDE_NORTH), false, 1.0 / 60.0));
+        assert!(!r.step(Some(FREESIDE_NORTH), false, RESETTLE_SECS));
+        assert!(r.step(Some(WASTELAND), false, 0.0), "a travel still settles at once");
+    }
+
+    #[test]
     fn settling_closes_the_widest_gap_within_resettle_secs() {
         // Freeside's view lifted the most (MAX_LIFT) and the Mojave by day needing none: under
         // the settling speed the shader's step (`exposure_step`, Bevy's 1.5 EV tail) lands on

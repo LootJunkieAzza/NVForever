@@ -833,11 +833,78 @@ pub struct DistantState {
     pub stats: DistantStats,
     /// The last reach that was on (the exit summary is logged only then).
     used: Option<i32>,
+    /// Seam eye hold (#8713): after a walk-through the two states trade, and the
+    /// camera re-seats in its new world over a few frames (its game position passes
+    /// far from this place's eye meanwhile): ranges keep being given for this eye
+    /// until the eye is within a cell of it (or the hold runs out).
+    eye_hold: Option<(Vec3, u32)>,
+}
+
+/// The staged seam's far-world distant cells (#8713), built by `world::stage_events`
+/// when a seam stages and dropped on release; `None` otherwise (nothing staged:
+/// no state, no work). Its block answers are unknown (`None`): the far world's
+/// object blocks are the staged LOD's, not `BlockContents` (the current place's).
+#[derive(Resource, Default)]
+pub struct StagedDistantObjects(pub Option<DistantState>);
+
+/// Frames a seam eye hold outlasts a camera that never re-seats nearby (~0.5 s at
+/// 60 fps) [design, #8713].
+const EYE_HOLD_FRAMES: u32 = 30;
+
+fn blocks_rev(blocks: Option<&BlockContents>) -> u64 {
+    blocks.map_or(0, |b| b.rev())
+}
+
+fn blocks_segment(blocks: Option<&BlockContents>, c: Grid) -> Option<bool> {
+    blocks.and_then(|b| b.segment(c))
 }
 
 impl DistantState {
     fn idle(&self) -> bool {
         self.reach == 0 && self.cells.is_empty() && self.spawning.is_empty() && self.dying.is_empty() && self.listing.is_empty() && self.listed.is_empty()
+    }
+
+    /// A fresh state for worldspace `ws` at `travels` (#8713, a staged seam's far
+    /// world built by `world::stage_events`).
+    pub fn for_world(ws: u32, travels: u64) -> DistantState {
+        DistantState { world: ws, travels, ..default() }
+    }
+
+    /// Drop state's whole set at once (a staged seam released or replaced).
+    pub fn clear_all(&mut self, commands: &mut Commands) {
+        self.clear(commands, true);
+        self.eye_hold = None;
+    }
+
+    /// Arm the seam eye hold (#8713) on the eye ranges were last given for (called
+    /// when the two states trade at a walk-through, `world::apply_seam_layer_swap`).
+    pub fn arm_eye_hold(&mut self) {
+        self.eye_hold = self.eye_at.map(|e| (e, 0));
+    }
+
+    /// The eye to give ranges for this pass: the held eye while a seam hold runs
+    /// and `eye` is not within a cell of it, else `eye` (which releases the hold,
+    /// as running out of frames does).
+    fn resolve_eye(&mut self, eye: Option<Vec3>) -> Option<Vec3> {
+        let Some((held, frames)) = self.eye_hold else { return eye };
+        if eye.is_some_and(|e| e.distance(held) <= CELL_SIZE) {
+            self.eye_hold = None;
+            return eye;
+        }
+        let frames = frames + 1;
+        if frames > EYE_HOLD_FRAMES {
+            self.eye_hold = None;
+            eye
+        } else {
+            self.eye_hold = Some((held, frames));
+            Some(held)
+        }
+    }
+
+    /// Set the travel count this state tracks (the seam trade in
+    /// `world::apply_seam_layer_swap`).
+    pub fn set_travels(&mut self, travels: u64) {
+        self.travels = travels;
     }
 
     /// Nothing of the distant objects is loading, fading or unloading: off with every cell
@@ -1066,9 +1133,49 @@ pub fn stream(
     mut emittance: ResMut<EmittanceState>,
     (sim, loading): (Option<Res<nvf_play::sim::SimState>>, Option<Res<nvf_play::loading::Loading>>),
     (children, refs): (Query<&Children>, Query<&nvf_play::RefVisual>),
+    mut staged: Option<ResMut<StagedDistantObjects>>,
+    staged_streamer: Option<Res<crate::world::StagedStreamer>>,
+    staged_root: Query<Entity, With<crate::world::StagedRoot>>,
 ) {
-    let st = &mut *state;
-    let reach = if lod.enabled { graphics.distant_objects.reach() } else { 0 };
+    let behind = loading.as_deref().is_some_and(|l| l.unseen_frames());
+    let simulated = sim.is_some();
+    if let Ok(root) = root.single() {
+        stream_place(&mut commands, &world, world.world, &graphics, &streamer, &ring, lod.enabled, Some(&blocks), &mut state, root, &time, &mut models, &mut emittance, simulated, behind, &children, &refs, true);
+    }
+    // The staged seam's far world (#8713): its own state, centre and streamer
+    // around the far opening, under the staged root; no ring and no block answers
+    // (flagged references stay with the far LOD blocks). Nothing runs while no
+    // seam is staged.
+    if let (Some(staged), Some(s_streamer), Ok(sroot)) = (staged.as_deref_mut(), staged_streamer.as_deref(), staged_root.single()) {
+        if let Some(far) = staged.0.as_mut() {
+            let no_ring = FullDetailRing::default();
+            stream_place(&mut commands, &world, s_streamer.0.world, &graphics, &s_streamer.0, &no_ring, lod.enabled, None, far, sroot, &time, &mut models, &mut emittance, simulated, behind, &children, &refs, false);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_place(
+    commands: &mut Commands,
+    world: &WorldData,
+    ws: u32,
+    graphics: &Graphics,
+    streamer: &Streamer,
+    ring: &FullDetailRing,
+    lod_enabled: bool,
+    blocks: Option<&BlockContents>,
+    st: &mut DistantState,
+    root: Entity,
+    time: &Time,
+    models: &mut ModelCtx,
+    emittance: &mut EmittanceState,
+    simulated: bool,
+    behind_screen: bool,
+    children: &Query<&Children>,
+    refs: &Query<&nvf_play::RefVisual>,
+    current: bool,
+) {
+    let reach = if lod_enabled { graphics.distant_objects.reach() } else { 0 };
     if reach == 0 && st.idle() {
         return;
     }
@@ -1076,7 +1183,7 @@ pub fn stream(
     let centre = streamer.centre.filter(|_| streamer.interior.is_none());
     // Indoors (or the distant LOD off) with everything already gone: nothing to clean up.
     let empty = st.cells.is_empty() && st.spawning.is_empty() && st.dying.is_empty() && st.listing.is_empty() && st.listed.is_empty() && st.fitting.is_none();
-    if (centre.is_none() || !lod.enabled) && empty && st.world == world.world && st.travels == streamer.travels {
+    if (centre.is_none() || !lod_enabled) && empty && st.world == ws && st.travels == streamer.travels {
         return;
     }
     let inner = streamer.radius.max(graphics.full_detail.radius());
@@ -1084,8 +1191,8 @@ pub fn stream(
         centre,
         inner,
         reach,
-        lod: lod.enabled,
-        world: world.world,
+        lod: lod_enabled,
+        world: ws,
         travels: streamer.travels,
         loaded: streamer.loaded.len(),
         loaded_fading: !streamer.fades.is_empty(),
@@ -1093,7 +1200,7 @@ pub fn stream(
         ring_cells: ring.cells.len(),
         ring_moving: ring.cells.values().any(|s| !s.full()),
         overrides: streamer.model_overrides.len(),
-        blocks: blocks.rev(),
+        blocks: blocks_rev(blocks),
     };
     // Model overrides that came or went (one pass over the overrides, every frame).
     let changed = override_changes(&st.overrides_seen, &streamer.model_overrides);
@@ -1104,18 +1211,20 @@ pub fn stream(
     st.settled = settle;
     st.quiet = false;
     st.fade_dirty = true;
-    world::despawn_dying(&mut commands, &mut st.dying, &children);
-    let travelled = st.world != world.world || st.travels != streamer.travels;
-    if travelled || centre.is_none() || !lod.enabled {
-        st.clear(&mut commands, travelled);
-        st.world = world.world;
+    world::despawn_dying(commands, &mut st.dying, children);
+    let travelled = st.world != ws || st.travels != streamer.travels;
+    if travelled || centre.is_none() || !lod_enabled {
+        st.clear(commands, travelled);
+        st.world = ws;
         st.travels = streamer.travels;
     }
     let shrank = reach < st.reach;
     if reach != st.reach {
         st.reach = reach;
         if reach > 0 {
-            info!("distant objects: reach {reach} cells (ratio {SIZE_RATIO})");
+            if current {
+                info!("distant objects: reach {reach} cells (ratio {SIZE_RATIO})");
+            }
             st.used = Some(reach);
             st.fade_reach = reach;
             st.off_logged = false;
@@ -1126,7 +1235,6 @@ pub fn stream(
         st.judged = None;
     }
     let Some(centre) = centre else { return };
-    let Ok(root) = root.single() else { return };
     let fading = streamer.fade_secs > 0.0;
     let cover = |c: &Grid| (streamer.loaded.contains_key(c) || ring.cells.contains_key(c)).then(|| scenery_level(streamer.cell_level(*c), &ring.cells, *c));
     let cover_full = |c: &Grid| (streamer.loaded.contains_key(c) && !streamer.fades.contains_key(c)) || ring.cells.get(c).is_some_and(|s| s.full());
@@ -1136,7 +1244,7 @@ pub fn stream(
     if !changed.is_empty() {
         st.overrides_seen = streamer.model_overrides.keys().copied().collect();
         let came: HashSet<u32> = changed.iter().copied().filter(|r| streamer.model_overrides.contains_key(r)).collect();
-        hide_overridden(&mut commands, st, &came, &children, &refs);
+        hide_overridden(commands, st, &came, children, refs);
         mark_overridden(st, &changed);
     }
 
@@ -1154,7 +1262,7 @@ pub fn stream(
         rate: if fading { time.delta_secs() / streamer.fade_secs } else { 1.0 },
         clamp_reach: if reach > 0 { reach } else { st.fade_reach },
     };
-    advance_cells(&mut commands, st, &frame, &want, &cover, &cover_full);
+    advance_cells(commands, st, &frame, &want, &cover, &cover_full);
     if reach == 0 {
         // Off: the cells fade out through the frames above; one line once the last is gone.
         if st.cells.is_empty() && st.spawning.is_empty() && st.used.is_some() && !st.off_logged {
@@ -1166,11 +1274,10 @@ pub fn stream(
     }
 
     let deadline = started + SPAWN_BUDGET;
-    let behind_screen = loading.is_some_and(|l| l.unseen_frames());
     let loaded = streamer.radius;
     let complete = (-loaded..=loaded).all(|dx| (-loaded..=loaded).all(|dy| streamer.loaded.contains_key(&(centre.0 + dx, centre.1 + dy))));
     let idle = streamer.settled && complete && streamer.spawning.is_empty() && !behind_screen && ring.idle(centre, loaded);
-    list_cells(&world, st, &want, centre, inner, idle && !streamer.ahead.busy(), &streamer.hide, &models.data.vfs, deadline);
+    list_cells(world, ws, st, &want, centre, inner, idle && !streamer.ahead.busy(), &streamer.hide, &models.data.vfs, deadline);
     if !idle {
         st.want = want;
         st.stats.ms += started.elapsed().as_secs_f64() * 1000.0;
@@ -1201,7 +1308,7 @@ pub fn stream(
     if st.fit_wanted && st.fitting.is_none() {
         st.fit_wanted = false;
         let at = st.judged.unwrap_or(centre);
-        start_fit(st, &want, at, &blocks);
+        start_fit(st, &want, at, blocks);
     }
     // Room for a refused model (a cell or a predecessor went): judged again.
     retry_refused(st);
@@ -1210,12 +1317,12 @@ pub fn stream(
     // Cells judged for another centre or table, or whose block answers otherwise now; the
     // size rule waits for the fit of a new centre, so a cell is not judged twice.
     let scan = st.fitting.is_none();
-    rejudge(&mut commands, st, now, &blocks, &cover, &want, fading, scan, deadline);
+    rejudge(commands, st, now, blocks, &cover, &want, fading, scan, deadline);
     // The budget read after the re-judge step: a cell it retired at once (fades off) has
     // given its share back before a spawn checks capacity.
     let mut budget = st.budget();
 
-    let ctx = SpawnCtx { world: &world, streamer: &streamer, simulated: sim.is_some() };
+    let ctx = SpawnCtx { world, streamer, simulated };
     let mut under_way: Vec<Grid> = st.spawning.keys().copied().collect();
     under_way.sort_by_key(|&c| order_key(c, centre));
     // Planning and spawning take at least one item a frame, past the deadline too (module
@@ -1227,9 +1334,9 @@ pub fn stream(
         }
         progressed = true;
         let Some(mut sp) = st.spawning.remove(&c) else { continue };
-        spawn_refs(&mut commands, &ctx, st, &mut sp, &mut budget, deadline, &mut models, &mut emittance);
+        spawn_refs(commands, &ctx, st, &mut sp, &mut budget, deadline, models, emittance);
         if sp.done() {
-            finish(&mut commands, st, c, sp, fading, crossfade_ok(c, centre, reach));
+            finish(commands, st, c, sp, fading, crossfade_ok(c, centre, reach));
             st.release_credit();
             budget = st.budget();
         } else {
@@ -1242,7 +1349,6 @@ pub fn stream(
     let mut again: Vec<Grid> = st.rebuild.iter().filter(|c| !st.spawning.contains_key(c)).copied().collect();
     again.sort_by_key(|&c| order_key(c, centre));
     todo.extend(again.into_iter().map(|c| (c, true)));
-    let simulated = sim.is_some();
     let skip = |e: &Entry| streamer.model_overrides.contains_key(&e.p.form_id) || !full_detail::drawn_for_enable_state(e.enabled, e.p.deleted(), simulated);
     let mut waiting = 0usize;
     let mut stopped = false;
@@ -1263,7 +1369,7 @@ pub fn stream(
             stopped = true;
             break;
         };
-        let segment = blocks.segment(c);
+        let segment = blocks_segment(blocks, c);
         let before = if replaces { st.cells.get(&c).map(|s| &s.plan) } else { None };
         let plan = plan_cell(&list, c, judged, &st.ratios, segment, before, &skip);
         if replaces {
@@ -1303,9 +1409,9 @@ pub fn stream(
         let entity = commands.spawn((Name::new(format!("Distant cell {},{}", c.0, c.1)), DistantCell { grid: c }, nvf_play::DrawOnlyCell, Transform::from_translation(origin), Visibility::Hidden)).id();
         commands.entity(root).add_child(entity);
         let mut sp = CellSpawn { entity, grid: c, replaces, list, plan, next: 0, later: Vec::new(), origin, stamp: now, segment, drawn: HashMap::new(), full_of: HashMap::new(), refused_min: None, dirty: false };
-        spawn_refs(&mut commands, &ctx, st, &mut sp, &mut budget, deadline, &mut models, &mut emittance);
+        spawn_refs(commands, &ctx, st, &mut sp, &mut budget, deadline, models, emittance);
         if sp.done() {
-            finish(&mut commands, st, c, sp, fading, crossfade_ok(c, centre, reach));
+            finish(commands, st, c, sp, fading, crossfade_ok(c, centre, reach));
             st.release_credit();
             budget = st.budget();
         } else {
@@ -1320,9 +1426,9 @@ pub fn stream(
     // blocks, stamp, reach and cells now, every wanted cell drawn at rest and judged for
     // now, so the next frames with the same inputs need do nothing.
     let busy = stopped || settle.ring_moving || settle.loaded_fading || waiting > 0;
-    st.quiet = layer_quiet(st, busy, &want, now, &blocks);
+    st.quiet = layer_quiet(st, busy, &want, now, blocks);
     if !st.quiet {
-        st.why_busy = busy_reason(st, (stopped, settle.ring_moving, settle.loaded_fading, waiting), &want, now, &blocks);
+        st.why_busy = busy_reason(st, (stopped, settle.ring_moving, settle.loaded_fading, waiting), &want, now, blocks);
     }
     st.want = want;
     st.stats.ms += started.elapsed().as_secs_f64() * 1000.0;
@@ -1432,7 +1538,7 @@ fn advance_cells(commands: &mut Commands, st: &mut DistantState, f: &CellFrame, 
 /// by every rebuild, which kept the layer from ever going quiet; a wanted one waits for
 /// its list.
 #[allow(clippy::too_many_arguments)]
-fn rejudge(commands: &mut Commands, st: &mut DistantState, now: Stamp, blocks: &BlockContents, cover: &dyn Fn(&Grid) -> Option<f32>, want: &[Grid], fading: bool, scan: bool, deadline: Instant) {
+fn rejudge(commands: &mut Commands, st: &mut DistantState, now: Stamp, blocks: Option<&BlockContents>, cover: &dyn Fn(&Grid) -> Option<f32>, want: &[Grid], fading: bool, scan: bool, deadline: Instant) {
     if scan {
         queue_rebuilds(st, now, blocks, cover, deadline);
     }
@@ -1456,8 +1562,8 @@ fn rejudge(commands: &mut Commands, st: &mut DistantState, now: Stamp, blocks: &
 /// still being despawned, a fit), every wanted cell drawn, and every drawn cell at rest
 /// and judged for now ([`cell_settled`]). Cells being despawned only wait for the next
 /// frames' bounded slices (`world::despawn_dying`, run by every frame that is not quiet).
-fn layer_quiet(st: &DistantState, busy: bool, want: &[Grid], now: Stamp, blocks: &BlockContents) -> bool {
-    let scan_key = ScanKey { blocks: blocks.rev(), now, reach: st.reach, cells: st.cells_rev };
+fn layer_quiet(st: &DistantState, busy: bool, want: &[Grid], now: Stamp, blocks: Option<&BlockContents>) -> bool {
+    let scan_key = ScanKey { blocks: blocks_rev(blocks), now, reach: st.reach, cells: st.cells_rev };
     !busy
         && scan_complete(st, scan_key)
         && st.spawning.is_empty()
@@ -1468,14 +1574,14 @@ fn layer_quiet(st: &DistantState, busy: bool, want: &[Grid], now: Stamp, blocks:
         && !st.fit_wanted
         && !st.lists_changed
         && want.iter().all(|c| st.cells.contains_key(c))
-        && st.cells.iter().all(|(c, s)| cell_settled(s, now, blocks.segment(*c)))
+        && st.cells.iter().all(|(c, s)| cell_settled(s, now, blocks_segment(blocks, *c)))
 }
 
 /// The first part of [`layer_quiet`] that does not hold, in a few words; `busy` is the
 /// frame's own (stopped at the budget or the prefetch, a cover fading, cells waiting for
 /// models).
-fn busy_reason(st: &DistantState, (stopped, ring_moving, loaded_fading, waiting): (bool, bool, bool, usize), want: &[Grid], now: Stamp, blocks: &BlockContents) -> &'static str {
-    let scan_key = ScanKey { blocks: blocks.rev(), now, reach: st.reach, cells: st.cells_rev };
+fn busy_reason(st: &DistantState, (stopped, ring_moving, loaded_fading, waiting): (bool, bool, bool, usize), want: &[Grid], now: Stamp, blocks: Option<&BlockContents>) -> &'static str {
+    let scan_key = ScanKey { blocks: blocks_rev(blocks), now, reach: st.reach, cells: st.cells_rev };
     if ring_moving || loaded_fading {
         "a loaded or ring cell fading"
     } else if waiting > 0 {
@@ -1503,7 +1609,7 @@ fn busy_reason(st: &DistantState, (stopped, ring_moving, loaded_fading, waiting)
 /// only when `start`); take in the lists done; forget those far beyond the reach or read
 /// for a larger inner radius than now.
 #[allow(clippy::too_many_arguments)]
-fn list_cells(world: &WorldData, st: &mut DistantState, want: &[Grid], centre: Grid, inner: i32, start: bool, hide: &[String], vfs: &Arc<fnv_vfs::Vfs>, deadline: Instant) {
+fn list_cells(world: &WorldData, ws: u32, st: &mut DistantState, want: &[Grid], centre: Grid, inner: i32, start: bool, hide: &[String], vfs: &Arc<fnv_vfs::Vfs>, deadline: Instant) {
     let keep = st.reach + KEEP_LISTS;
     st.listing.retain(|c, _| steps(*c, centre) <= keep);
     st.listed.retain(|c, l| steps(*c, centre) <= keep && l.inner <= inner);
@@ -1535,8 +1641,16 @@ fn list_cells(world: &WorldData, st: &mut DistantState, want: &[Grid], centre: G
             continue;
         }
         begun += 1;
-        let mut refs: Vec<u32> = world.grid_cell(c).map(|cell| cell.refs.clone()).unwrap_or_default();
-        refs.extend(world.persistent_by_grid.get(&c).into_iter().flatten());
+        let mut refs: Vec<u32> = if ws == world.world {
+            world.grid_cell(c).map(|cell| cell.refs.clone()).unwrap_or_default()
+        } else {
+            world.grid_cell_in(ws, c).map(|cell| cell.refs.clone()).unwrap_or_default()
+        };
+        if ws == world.world {
+            refs.extend(world.persistent_by_grid.get(&c).into_iter().flatten());
+        } else {
+            refs.extend(world.persistent_in(ws).get(&c).into_iter().flatten());
+        }
         if refs.is_empty() {
             st.listed.insert(c, Arc::new(CellList { inner, ..default() }));
             continue;
@@ -1569,8 +1683,8 @@ pub fn candidates(cells: &[(i32, Option<bool>, Arc<CellList>)], tris_of: &HashMa
 
 /// Start the budget's fit for `centre` on a worker over the listed wanted cells (the main
 /// thread only gathers the cells' lists); the result names the centre and reach it is for.
-fn start_fit(st: &mut DistantState, want: &[Grid], centre: Grid, blocks: &BlockContents) {
-    let cells: FitCells = want.iter().filter_map(|c| Some((steps(*c, centre), blocks.segment(*c), st.listed.get(c)?.clone()))).collect();
+fn start_fit(st: &mut DistantState, want: &[Grid], centre: Grid, blocks: Option<&BlockContents>) {
+    let cells: FitCells = want.iter().filter_map(|c| Some((steps(*c, centre), blocks_segment(blocks, *c), st.listed.get(c)?.clone()))).collect();
     let (tris_of, reach) = (st.tris_of.clone(), st.reach);
     let task = nvf_assets::read_pool::read_pool().spawn(async move { fit_budget(&candidates(&cells, &tris_of, centre), reach, SIZE_RATIO, FULL_TRIANGLE_BUDGET) });
     st.fitting = Some((task, centre, reach));
@@ -1604,14 +1718,14 @@ fn take_fit(st: &mut DistantState, ratios: Vec<f32>, raised: bool, centre: Grid)
 /// once they are (whether the cell is built again is decided when it is planned, by its
 /// drawn set). The cells are scanned in a stable order from where the last scan stopped
 /// (at the deadline), so every cell is reached however short the frames.
-fn queue_rebuilds(st: &mut DistantState, now: Stamp, blocks: &BlockContents, cover: &dyn Fn(&Grid) -> Option<f32>, deadline: Instant) {
+fn queue_rebuilds(st: &mut DistantState, now: Stamp, blocks: Option<&BlockContents>, cover: &dyn Fn(&Grid) -> Option<f32>, deadline: Instant) {
     if st.scan_rev != st.cells_rev || st.scan.len() != st.cells.len() {
         st.scan = st.cells.keys().copied().collect();
         st.scan.sort_unstable();
         st.scan_rev = st.cells_rev;
         st.scan_at = 0;
     }
-    let key = ScanKey { blocks: blocks.rev(), now, reach: st.reach, cells: st.cells_rev };
+    let key = ScanKey { blocks: blocks_rev(blocks), now, reach: st.reach, cells: st.cells_rev };
     if st.scan_for != Some(key) {
         st.scan_for = Some(key);
         st.scan_seen = 0;
@@ -1626,7 +1740,7 @@ fn queue_rebuilds(st: &mut DistantState, now: Stamp, blocks: &BlockContents, cov
         let c = st.scan[(start + looked) % n];
         looked += 1;
         let Some(s) = st.cells.get(&c) else { continue };
-        if !st.rebuild.contains(&c) && rejudge_due(s, now, blocks.segment(c), cover(&c).is_some(), st.spawning.contains_key(&c)) {
+        if !st.rebuild.contains(&c) && rejudge_due(s, now, blocks_segment(blocks, c), cover(&c).is_some(), st.spawning.contains_key(&c)) {
             queue.push(c);
         }
     }
@@ -1947,26 +2061,53 @@ pub fn fade_distant(
     casters: Query<Has<NotShadowCaster>, With<Mesh3d>>,
     camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
     moved: Query<&ChildOf, (Changed<Transform>, With<nvf_play::RefVisual>)>,
+    (mut staged, staged_streamer, staged_lod): (Option<ResMut<StagedDistantObjects>>, Option<Res<crate::world::StagedStreamer>>, Option<Res<crate::lod::StagedLod>>),
 ) {
-    if state.cells.is_empty() {
-        return;
-    }
     // A reference moved (by a script, physics or the console: `nvf_play::moved`) under a
     // still eye changes no input of [`regive`]: its cell's ranges and box are given again.
     let moved_in: HashSet<Entity> = moved.iter().map(ChildOf::parent).collect();
+    let eye = camera.single().map(|g| crate::world::bevy_to_game(g.translation())).ok();
+    fade_place(&mut commands, &streamer, &ring, &mut state, &children, &parents, &transforms, &meshes, &casters, eye, &moved_in);
+    // The staged seam's far world (#8713): ranges from the far eye (the camera plus
+    // the seam offset), cut out where the staged streamer has drawn its cells.
+    if let (Some(staged), Some(s_streamer), Some(s_lod), Some(eye)) = (staged.as_deref_mut(), staged_streamer.as_deref(), staged_lod.as_deref(), eye) {
+        if let (Some(far), Some(off)) = (staged.0.as_mut(), s_lod.0.as_ref().map(|s| Vec3::from_array(s.offset))) {
+            let no_ring = FullDetailRing::default();
+            fade_place(&mut commands, &s_streamer.0, &no_ring, far, &children, &parents, &transforms, &meshes, &casters, Some(eye + off), &moved_in);
+        }
+    }
+}
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn fade_place(
+    commands: &mut Commands,
+    streamer: &Streamer,
+    ring: &FullDetailRing,
+    st: &mut DistantState,
+    children: &Query<&Children>,
+    parents: &Query<&ChildOf>,
+    transforms: &Query<&Transform>,
+    meshes: &Query<(), Fading>,
+    casters: &Query<Has<NotShadowCaster>, With<Mesh3d>>,
+    eye: Option<Vec3>,
+    moved_in: &HashSet<Entity>,
+) {
+    if st.cells.is_empty() {
+        return;
+    }
     if !moved_in.is_empty() {
-        let st = &mut *state;
         for s in st.cells.values_mut().filter(|s| moved_in.contains(&s.entity)) {
             s.applied = None;
             st.fade_dirty = true;
         }
     }
-    let eye = camera.single().map(|g| crate::world::bevy_to_game(g.translation())).ok();
-    if !state.fade_dirty && !(state.watch && state.eye_at != eye) {
+    // A seam eye hold (#8713) keeps the ranges of the eye the flip was made at
+    // while the camera re-seats in its new world.
+    let eye = st.resolve_eye(eye);
+    if !st.fade_dirty && !(st.watch && st.eye_at != eye) {
         return;
     }
     let started = Instant::now();
-    let st = &mut *state;
     st.eye_at = eye;
     let reach = if st.reach > 0 { st.reach } else { st.fade_reach.max(1) };
     let mut changed = false;
@@ -1988,7 +2129,7 @@ pub fn fade_distant(
                 if meshes.contains(e) {
                     let d = match seen {
                         Some(eye) => {
-                            let p = game_position(e, s.entity, origin, &transforms, &parents);
+                            let p = game_position(e, s.entity, origin, transforms, parents);
                             extent = Some(extent.map_or((p, p), |(lo, hi)| (lo.min(p), hi.max(p))));
                             p.distance(eye)
                         }
@@ -2049,6 +2190,7 @@ pub struct DistantObjectsPlugin;
 impl Plugin for DistantObjectsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DistantState>()
+            .init_resource::<StagedDistantObjects>()
             .add_systems(Update, (stream.run_if(world::world_not_held), fade_distant).chain().after(full_detail::fade_ring).before(fade::fade_cells))
             .add_systems(Last, report);
     }
@@ -2442,6 +2584,29 @@ mod tests {
         assert!(!st.is_full_drawn((5, 0), 10), "missing cell");
     }
 
+    #[test]
+    fn a_staged_state_and_its_eye_hold() {
+        let mut st = DistantState::for_world(9, 4);
+        assert_eq!((st.world, st.travels), (9, 4));
+        // No hold: the eye passes through.
+        let eye = Vec3::new(10.0, 20.0, 30.0);
+        assert_eq!(st.resolve_eye(Some(eye)), Some(eye));
+        // Armed at the flip's eye: a transit eye a world away keeps the held eye...
+        st.eye_at = Some(eye);
+        st.arm_eye_hold();
+        let transit = Vec3::new(-90_000.0, 100_000.0, 0.0);
+        assert_eq!(st.resolve_eye(Some(transit)), Some(eye));
+        // ...until the eye re-seats within a cell of it.
+        let seated = eye + Vec3::new(100.0, 0.0, 0.0);
+        assert_eq!(st.resolve_eye(Some(seated)), Some(seated));
+        assert!(st.eye_hold.is_none());
+        // And a hold that never re-seats runs out.
+        st.arm_eye_hold();
+        st.eye_hold = Some((eye, EYE_HOLD_FRAMES));
+        assert_eq!(st.resolve_eye(Some(transit)), Some(transit));
+        assert!(st.eye_hold.is_none());
+    }
+
     /// The re-judge scan goes on where it stopped, in a stable order, so every cell is
     /// reached however short the frames; a fit for another centre or reach is not taken.
     #[test]
@@ -2456,7 +2621,7 @@ mod tests {
         st.cells_rev = 1;
         let blocks = BlockContents::default();
         let now = Stamp { centre: (5, 5), ratios: 0 };
-        queue_rebuilds(&mut st, now, &blocks, &|_| None, Instant::now() + Duration::from_secs(1));
+        queue_rebuilds(&mut st, now, Some(&blocks), &|_| None, Instant::now() + Duration::from_secs(1));
         assert_eq!(st.rebuild.len(), 10, "every stale cell");
         assert_eq!(st.scan, (0..10).map(|x| (x, 0)).collect::<Vec<_>>(), "a stable order");
     }
@@ -2739,8 +2904,8 @@ mod tests {
                         let st = &mut *state;
                         world::despawn_dying(&mut commands, &mut st.dying, &children);
                         advance_cells(&mut commands, st, &frame, &want, &|_| None, &|_| false);
-                        rejudge(&mut commands, st, now, &blocks, &|_| None, &want, frame.fading, true, Instant::now() + Duration::from_secs(5));
-                        st.quiet = layer_quiet(st, false, &want, now, &blocks);
+                        rejudge(&mut commands, st, now, Some(&blocks), &|_| None, &want, frame.fading, true, Instant::now() + Duration::from_secs(5));
+                        st.quiet = layer_quiet(st, false, &want, now, Some(&blocks));
                         st.quiet
                     })
                     .unwrap();
@@ -2775,7 +2940,7 @@ mod tests {
         let mut blocks = BlockContents::default();
         let now = Stamp::default();
         // A lap cut short by the deadline: incomplete.
-        queue_rebuilds(&mut st, now, &blocks, &|_| None, Instant::now());
+        queue_rebuilds(&mut st, now, Some(&blocks), &|_| None, Instant::now());
         let key = |b: &BlockContents, st: &DistantState| ScanKey { blocks: b.rev(), now, reach: st.reach, cells: st.cells_rev };
         assert!(st.scan_seen < 200 && !scan_complete(&st, key(&blocks, &st)), "cut short at the deadline: not complete");
         assert!(st.rebuild.is_empty(), "nothing stale yet");
@@ -2784,7 +2949,7 @@ mod tests {
         blocks.set_for_test((148, 0), 0);
         assert_eq!(blocks.segment((150, 0)), Some(false), "the cell's segment is known and empty");
         let far = Instant::now() + Duration::from_secs(5);
-        queue_rebuilds(&mut st, now, &blocks, &|_| None, far);
+        queue_rebuilds(&mut st, now, Some(&blocks), &|_| None, far);
         assert!(scan_complete(&st, key(&blocks, &st)), "a whole lap for the new block revision");
         assert!(st.rebuild.contains(&(150, 0)), "the flagged cell the block concerns is queued");
         // Another block: the lap for the old revision no longer counts.

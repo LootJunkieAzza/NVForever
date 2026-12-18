@@ -2538,7 +2538,7 @@ impl Core {
             }
         }
         if self.list.len() > had {
-            info!("ai: {} actors of the cells around co-op guests away from the host join ({} in all)", self.list.len() - had, self.list.len());
+            info!("ai: {} actors of another worldspace's cells (a seam's far side, or around co-op guests away from the host) join ({} in all)", self.list.len() - had, self.list.len());
         }
     }
 
@@ -2547,11 +2547,16 @@ impl Core {
     /// current place's.
     fn take_cells(&mut self, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, refs: &RefTable) {
         let mut now: HashSet<CellKey> = HashSet::new();
+        // Exterior cells of another worldspace than the one drawn go by their own
+        // worldspace's grid ([`Self::take_far_cells`]): a seam's staged place (#8713), and
+        // below the co-op guests' areas.
+        let mut far = Vec::new();
         for s in std::iter::once(streamer).chain(staged) {
             match s.interior {
                 Some(c) => {
                     now.insert(CellKey::Interior(c));
                 }
+                None if s.world != 0 && s.world != world.world => far.extend(s.loaded.keys().map(|g| (s.world, *g))),
                 None => now.extend(s.loaded.keys().map(|g| CellKey::Exterior(*g))),
             }
         }
@@ -2562,7 +2567,7 @@ impl Core {
         // host draws go by its grid (`WorldData::grid_cell`); those of any other worldspace
         // (Freeside, the Strip, a DLC's), or of this one while the host is indoors, by
         // [`Self::take_far_cells`].
-        let mut far = Vec::new();
+        // `far` is shared with the staged seam's cells above.
         for area in &streamer.coop_areas {
             match area.space {
                 Space::Interior(c) => {
@@ -4560,11 +4565,15 @@ fn drawn_in(world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, s
     }
 }
 
-/// Whether a place is in the cells `streamer` draws.
+/// Whether a place is in the cells `streamer` draws, in the worldspace it draws: a seam's
+/// staged place is another worldspace than the current one (#8713), so its actors near
+/// the opening are in the loaded area too (high process: they chase, follow and walk
+/// through) [design].
 fn in_cells(world: &WorldData, streamer: &Streamer, space: Space, feet: [f32; 3]) -> bool {
+    let drawn = if streamer.world != 0 { streamer.world } else { world.world };
     match (space, streamer.interior) {
         (Space::Interior(c), Some(i)) => c == i,
-        (Space::World(w), None) => w == world.world && streamer.loaded.contains_key(&fnv_world::cell_of(feet[0], feet[1])),
+        (Space::World(w), None) => w == drawn && streamer.loaded.contains_key(&fnv_world::cell_of(feet[0], feet[1])),
         _ => false,
     }
 }
@@ -5044,7 +5053,31 @@ pub fn drive(
         // A weapon use's aim is not turned by a lock on another target (one left from
         // before the use took the actor over, [`keeps_lock`]).
         let lock = fighters.as_deref().and_then(|f| f.lock_on(r.actor.0)).filter(|(t, _)| keeps_lock(*t, core.use_aims.get(&r.actor).copied()));
-        let heading = r.drawn_heading(agent, feet, BodyTurn {
+        // The lock and aim spots are drawn (current-world frame, from the bodies'
+        // transforms); this actor's feet are its own space's. Across a staged seam
+        // (#8713) bring the feet into that frame by the seam offset of the gate it
+        // stands by, or the body turns across the worldspace pair instead of at its
+        // target. Headings themselves need no translation.
+        let heading_feet = if drawn_at == Some(Root::Staged) {
+            let wid = match w.space {
+                Space::World(x) => x,
+                Space::Interior(c) => c,
+            };
+            let mut best: Option<(f32, [f32; 3])> = None;
+            for s in nav.graph.seams.values().filter(|s| s.world == wid) {
+                let d = (feet[0] - s.origin[0]).powi(2) + (feet[1] - s.origin[1]).powi(2);
+                if best.as_ref().is_none_or(|(bd, _)| d < *bd) {
+                    best = Some((d, s.offset));
+                }
+            }
+            match best {
+                Some((_, off)) => [feet[0] + off[0], feet[1] + off[1], feet[2] + off[2]],
+                None => feet,
+            }
+        } else {
+            feet
+        };
+        let heading = r.drawn_heading(agent, heading_feet, BodyTurn {
             lock,
             aim_at: core.aims.get(&r.actor).copied(),
             on,

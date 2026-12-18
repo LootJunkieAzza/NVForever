@@ -1,0 +1,22 @@
+[[scenario]]
+name = "seamless-location-north-view"
+source = "#8713 (docs/design/seamless-locations.md): with Seamless doors and Seamless locations on, standing outside Freeside's north gate, FreesideNorthWorld is staged through the opening, the gate opens, and the far street is seen through the opening by the portal camera"
+note = "200 units in front of the north opening's centre (outside door 0x00116420's frame centre), facing it; both rows on from the start. Frames every 0.5 s from 1 s to 4 s (flatness logged)"
+areas = ["loading", "doors", "render"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-sim/src/seam.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/portal.wesl", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/doors.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_SHOTS = "1:seamless_location_north_view_1.png,1.5:seamless_location_north_view_2.png,2:seamless_location_north_view_3.png,2.5:seamless_location_north_view_4.png,3:seamless_location_north_view_5.png,3.5:seamless_location_north_view_6.png,4:seamless_location_north_view_7.png" }
+args = ["--play", "--pos=-9726,111814,4355", "--heading", "215", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 7
+manual = "seamless_location_north_view_*.png: Freeside's north street through the gate's opening, the Mojave walls around it, no grey anywhere"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (north view)" },
+  { re = 'seamless: seam 0x00116420 <-> 0x00116424, offset', label = "the north gate's seam is built (north view)" },
+  { re = 'seamless: seam staged Location \{ world: 1235277', label = "FreesideNorthWorld staged through the north opening (north view)" },
+  { text = "seamless: gate 0x00169401 open (seamless locations on)", label = "the north gate in the opening stands open (north view)" },
+  { re = 'portal: on \(door 0x00116420', label = "the portal camera draws Freeside through the north opening (north view)" },
+  "Screenshot saved to seamless_location_north_view_7.png",
+]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (north view)" },
+  { re = 'seamless: behind black', label = "a crossing behind black (north view)" },
+]

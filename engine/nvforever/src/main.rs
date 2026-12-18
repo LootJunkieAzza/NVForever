@@ -285,6 +285,7 @@ mod wrecks;
 mod talk_clips;
 mod readahead;
 mod reflection;
+mod portal;
 mod reflection_sky;
 mod scene_cube;
 mod rtgi_collect;
@@ -2888,6 +2889,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Seamless doors' places on their layer slots, and the cameras and lights that go with the
     // player on the current one's (place_layers.rs; nothing to do with the row off).
     .add_plugins(place_layers::PlaceLayersPlugin)
+    // Seamless locations' portal camera and quad (#8713, portal.rs): idle with no ready seam.
+    .add_plugins(portal::PortalPlugin)
     .insert_resource(ClearColor(Color::srgb(0.62, 0.72, 0.85)))
     .insert_resource(GlobalAmbientLight { brightness: 600.0, ..default() })
     .insert_resource(sky_state)
@@ -3156,6 +3159,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_plugins(nvf_play::PlayPlugin(data))
             .init_resource::<world::ZeroEspClimateBackup>()
             .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
+            // Seam crossings recorded from the swap itself, before every consumer that must not treat one as a travel (#8713).
+            .add_systems(Update, sky::note_seam_swaps.after(nvf_play::PlaySet::Physics).before(sky::weather_region).before(worldspace::script_sky).before(cloud_shadows::produce_cloud_shadows))
             // Seamless doors' render side: the staged place, its swap (#5771).
             .add_plugins(world::SeamlessWorldPlugin)
             .add_plugins(pipeline_gate::PipelineGatePlugin)
@@ -4117,9 +4122,10 @@ fn setup(mut commands: Commands, start: Res<StartPose>) {
         bevy::core_pipeline::prepass::DepthPrepass,
         // The world, the water (which the reflection camera leaves out), the player's
         // first-person arms and seen body, the impact decals (which need this
-        // camera's prepass), JohnnyGuitar PreIS 3D camera overlays, and the volumetric clouds
-        // (this camera alone marches them, #2991).
-        bevy::camera::visibility::RenderLayers::from_layers(&[0, reflection::WATER_LAYER, sky::ARMS_LAYER, sky::BODY_LAYER, decals::DECAL_LAYER, camera_overlay::OVERLAY_PRE_IS_LAYER, volumetric_clouds::VOLUME_LAYER]),
+        // camera's prepass), JohnnyGuitar PreIS 3D camera overlays, the volumetric clouds
+        // (this camera alone marches them, #2991), and the seamless locations' portal
+        // quad (portal.rs; hidden unless a seam is ready).
+        bevy::camera::visibility::RenderLayers::from_layers(&[0, reflection::WATER_LAYER, sky::ARMS_LAYER, sky::BODY_LAYER, decals::DECAL_LAYER, camera_overlay::OVERLAY_PRE_IS_LAYER, volumetric_clouds::VOLUME_LAYER, portal::PORTAL_LAYER]),
         // On the current seamless doors place's slot (place_layers.rs).
         place_layers::SlotAware,
     )).id();

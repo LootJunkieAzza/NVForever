@@ -298,13 +298,13 @@ fn moved_by(anim: &ModelAnim, o: &CollisionObject) -> bool {
     o.motion != fnv_collide::Motion::Dynamic && anim.moves_block(o.node_block)
 }
 
-/// The model of a DOOR reference without XTEL (a door that opens in place).
+/// The model of a DOOR reference without XTEL (a door that opens in place), or of the
+/// seam's gates (`crate::seamless::seam::SEAM_GATES`, STATs rigged the same way so
+/// their leaves open for the seam; closed, they keep the stored pose and collide as
+/// the static does).
 fn in_place_door_model(src: &Source, pl: &Placement) -> Option<String> {
-    if pl.teleport {
-        return None;
-    }
     let base = base_object(src.d.lo, src.d.schema, pl.base?)?;
-    (&base.sig == b"DOOR").then(|| base.model_path()).flatten()
+    (((&base.sig == b"DOOR") && !pl.teleport) || crate::seamless::seam::is_seam_gate(pl.form_id)).then(|| base.model_path()).flatten()
 }
 
 /// A reference of a prepared cell.
@@ -547,6 +547,19 @@ fn reference_unguarded(src: &Source, pl: &Placement, model: Option<&str>, times:
     let in_models = (times.read - before.read) + (times.parse - before.parse) + (times.convert - before.convert);
     times.records += ms_since(t0) - in_models;
     let mut rc = rc;
+    // A seam door's model is one keyframed hull slab spanning its opening
+    // (the forcefield): solid, it stops a character a capsule-radius before
+    // the plane, so the feet never cross the seam [observed: fnvtool phys
+    // ray at 0x00116423 hits the slab at the opening centre, 2026-12-18;
+    // #8713]. While seams are in effect build no collision for these
+    // references ([`crate::seamless::seam::forcefield_skipped`], the flag
+    // `seam::gates` maintains from `Game::seams.active`): the closed gate
+    // leaves bar the passage until they swing clear to the jambs. With
+    // the row off the slab stands exactly as before.
+    if crate::seamless::seam::forcefield_skipped(pl.form_id, crate::seamless::seam::seam_doors_bypassed()) && !rc.objects.is_empty() {
+        rc.objects.clear();
+        tallies.push("seam_door_forcefield");
+    }
     let model_path = match model {
         Some(m) => fnv_world::placed::archive_path(m),
         None => pl.base.and_then(|b| base_object(src.d.lo, src.d.schema, b)).and_then(|b| b.world_model_path()),
@@ -591,6 +604,19 @@ fn reference_unguarded(src: &Source, pl: &Placement, model: Option<&str>, times:
     if let Some(a) = &animated {
         tallies.push("animated_collision");
         bevy::log::debug!("phys: 0x{:08X} {}: {} collision bodies follow its sequences", pl.form_id, model_path.as_deref().unwrap_or(""), a.objects.len());
+    }
+    // The seam's gates are STATs whose model was authored as a door: their leaves'
+    // bodies may be stored fixed (or made fixed as a static's, above), and the door
+    // posing below only collects keyframed bodies. Make every body a gate sequence
+    // moves keyframed before the bodies are built, so the leaves follow the door
+    // clock like a DOOR's; the frame's MOPP body, on a node no sequence moves, stays
+    // as it is. A leaf already keyframed is untouched.
+    if crate::seamless::seam::is_seam_gate(pl.form_id) {
+        if let Some(a) = &anim {
+            for o in rc.objects.iter_mut().filter(|o| a.moves_block(o.node_block)) {
+                o.motion = fnv_collide::Motion::Keyframed;
+            }
+        }
     }
     // Clutter starts asleep (physics.md §4.3.1).
     let prepared = (!rc.objects.is_empty()).then(|| {

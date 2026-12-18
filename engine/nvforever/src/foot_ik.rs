@@ -16,6 +16,10 @@
 //!   to a model's drawn floor where its collision lies under it
 //!   (`PhysState::drawn_over`, floating-actors.md §7); without it the drawn landscape's
 //!   heights.
+//!   An actor drawn in the staged place is measured in that place's collision, not the
+//!   current one's at its translated spot: through a seam gate (#8713) at the far-frame
+//!   ankle, the height brought back by the seam offset; in a seamless door's staged
+//!   place, with no far collision to measure, nothing is placed.
 //! - **How.** After the frame's animation has posed the skeleton and before transforms are
 //!   propagated, on top of the animated pose: the clips stand on level ground at the
 //!   actor's root, so each foot is moved up or down by the ground's height under it
@@ -331,14 +335,14 @@ type Todo = (Entity, ActorRig, bool, Option<Key>);
 pub(crate) fn place(
     time: Res<Time>,
     settings: Res<FootIkSettings>,
-    script: Option<Res<ScriptState>>,
+    (script, staged): (Option<Res<ScriptState>>, Option<Res<nvf_play::seamless::Staged>>),
     body: Option<Res<PlayerBody>>,
     player_use: Option<Res<PlayerUse>>,
-    mut phys: Option<ResMut<PhysState>>,
+    (mut phys, mut staged_phys): (Option<ResMut<PhysState>>, Option<ResMut<nvf_play::phys::StagedPhys>>),
     world: Option<Res<WorldData>>,
     camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
     actors: Query<Actor>,
-    parents: Query<&ChildOf>,
+    hold: crate::world::StagedHold<'_, '_>,
     globals: Query<&GlobalTransform>,
     mut states: Query<&mut FootIk>,
     mut transforms: Query<&mut Transform>,
@@ -354,6 +358,18 @@ pub(crate) fn place(
     if let Some(p) = phys.as_deref_mut() {
         p.world.update_queries();
     }
+    if let Some(far) = staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut()) {
+        far.world.update_queries();
+    }
+    // A staged seam's translation from the current world into the far one (through the
+    // staged link's own door, never a world pair's first seam: Freeside's east and north
+    // gates join one pair with different offsets, #8713), for measuring a staged actor's
+    // feet in the far world below.
+    let seam_off = staged
+        .as_deref()
+        .and_then(|s| s.place.as_ref())
+        .filter(|p| p.link.kind == fnv_sim::refs::LinkKind::WorldGate)
+        .and_then(|p| script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.seams.offset_via(fnv_sim::FormId(p.link.door))).map(|(_, off)| off));
 
     // The player's body first, then the NPCs: (root, rig, may stand, the character's key).
     // Kept across frames; drained below, so it starts empty.
@@ -380,7 +396,7 @@ pub(crate) fn place(
         let st = &mut *st;
         let Some(legs) = st.legs else { continue };
         let Ok(root_t) = transforms.get(root).copied() else { continue };
-        let parent = parents.get(root).ok().and_then(|p| globals.get(p.parent()).ok()).map_or(Affine3A::IDENTITY, |g| g.affine());
+        let parent = hold.1.get(root).ok().and_then(|p| globals.get(p.parent()).ok()).map_or(Affine3A::IDENTITY, |g| g.affine());
         // Actor space (the root's own frame, z up, skeleton units) to Bevy world.
         let to_world = parent * root_t.compute_affine();
         let near = cam.is_none_or(|c| c.distance(to_world.translation.into()) <= ACTIVE_RADIUS);
@@ -438,13 +454,29 @@ pub(crate) fn place(
         // The ground under each ankle, against the root.
         let mut want_h = [0.0; 2];
         let mut want_tilt = [Quat::IDENTITY; 2];
+        let in_staged = crate::world::in_staged_place(&hold, root);
         if active {
             let from_world = to_world.inverse();
             let root_game = space::to_game(to_world.translation.into());
             for s in 0..2 {
                 let ankle = Vec3::from(joints[s][2].translation);
                 let g = space::to_game(to_world.transform_point3(ankle));
-                let ground: Ground = if let Some(p) = phys.as_deref_mut() {
+                let ground: Ground = if in_staged {
+                    // The staged place's ground is the far world's, not this one's at the
+                    // translated ankle: through a seam gate the two lands by the opening
+                    // need not agree where the actor stands, and the near land laid the
+                    // far body down by up to [`MAX_DROP`] toward it (#8713). Measure in
+                    // the staged collision at the far-frame ankle and bring the height
+                    // back by the seam offset; with no seam there (a seamless door), no
+                    // ground is placed and the animation stands.
+                    seam_off.and_then(|off| {
+                        staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut()).and_then(|far| {
+                            let filter = Filter { exclude: key.into_iter().collect(), exclude_layers: layers::object_ignores().union(layers::actor_volumes()), ..Default::default() };
+                            let hit = far.world.queries().ray([g[0] + off[0], g[1] + off[1], root_game[2] + off[2] + PROBE_UP], [0.0, 0.0, -1.0], PROBE_UP + PROBE_DOWN, &filter);
+                            hit.map(|hit| (far.drawn_over(&hit) - off[2], Vec3::from(hit.normal)))
+                        })
+                    })
+                } else if let Some(p) = phys.as_deref_mut() {
                     let filter = Filter { exclude: key.into_iter().collect(), exclude_layers: layers::object_ignores().union(layers::actor_volumes()), ..Default::default() };
                     // On a model's drawn floor, not its collision when that lies lower
                     // (`PhysState::drawn_over`, floating-actors.md §7).

@@ -1,0 +1,20 @@
+[[scenario]]
+name = "seamless-location-freeside-walk-out-north"
+source = "#8713 (docs/design/seamless-locations.md): walking out through the inside north opening flips the player back into WastelandNV with no loading screen, no black and no cut, and the inside gate opens for the seam"
+note = "Starts in FreesideNorthWorld 200 units in front of the north opening's centre on the inside (door 0x00116424's frame centre), facing out, then a walk forward from 1 s to 6 s"
+areas = ["loading", "doors", "render"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-sim/src/seam.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/portal.wesl", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/doors.rs", "engine/nvf-play/src/phys/prepare.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_MOVE = "1:1:0:walk,6:0:0", NVF_PLAY_TEST_SHOTS = "3:seamless_location_freeside_walk_out_north_1.png,5:seamless_location_freeside_walk_out_north_2.png" }
+args = ["--play", "--world", "FreesideNorthWorld", "--pos=8313,6933,1015", "--heading", "40.7", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 9
+manual = "seamless_location_freeside_walk_out_north_*.png: the Mojave through the north arch, then around the player"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (freeside walk-out north)" },
+  { re = 'seamless: seam 0x00116420 <-> 0x00116424, offset', label = "the north gate's seam is built (freeside walk-out north)" },
+  { text = "seamless: gate 0x0016AE0A open (seamless locations on)", label = "the inside north gate stands open (freeside walk-out north)" },
+  { re = 'seamless: walked through 0x00116424 into Location \{ world: 894758.* \(seam\)', label = "walked out into WastelandNV (freeside walk-out north)" },
+]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (freeside walk-out north)" },
+  { re = 'seamless: behind black', label = "a crossing behind black (freeside walk-out north)" },
+]

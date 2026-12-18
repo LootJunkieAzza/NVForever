@@ -986,6 +986,7 @@ fn keys_and_controls(
     mut intent: ResMut<MoveIntent>,
     mut control: ResMut<PlayerControl>,
     phys: Res<PhysState>,
+    (staged_phys, staged): (Option<Res<crate::phys::StagedPhys>>, Option<Res<crate::seamless::Staged>>),
     mut player: ResMut<Player>,
     play: Res<crate::PlayWorld>,
     mut sim: ResMut<SimState>,
@@ -1007,6 +1008,12 @@ fn keys_and_controls(
     // The `aim…` presses put the point under the crosshair: the third-person camera's
     // when it is out (`control::Crosshair`), the eye's otherwise.
     let cross = control.crosshair;
+    // A staged seam's far world (#8713): its actors near the opening have hit volumes
+    // in the staged collision world (`hitvol`), so an aim press can put one under the
+    // crosshair through the opening: their points come back into this world's frame
+    // by the seam offset (far centre − near centre, as `hitvol` places them).
+    let far_seam = staged.as_deref().and_then(|s| s.place.as_ref()).filter(|p| p.link.kind == fnv_sim::refs::LinkKind::WorldGate)
+        .zip(staged_phys.as_deref()).and_then(|(p, sp)| sp.0.as_deref().map(|f| (f, std::array::from_fn(|k| p.link.far.centre()[k] - p.link.near.centre()[k]))));
     for p in presses {
         match p {
             Press::Sneak => control.sneak = !control.sneak,
@@ -1024,24 +1031,24 @@ fn keys_and_controls(
             Press::Lower => control.lowered = !control.lowered,
             Press::Swap => control.ammo_swap = true,
             Press::Flashlight => flashlight.toggle(),
-            Press::AimActor => aim_at_nearest_actor(&phys, &mut player, cross.as_ref(), |_| true, None),
+            Press::AimActor => aim_at_nearest_actor(&phys, far_seam, &mut player, cross.as_ref(), |_| true, None),
             Press::AimFlat => {
-                aim_at_nearest_actor(&phys, &mut player, cross.as_ref(), |_| true, None);
+                aim_at_nearest_actor(&phys, far_seam, &mut player, cross.as_ref(), |_| true, None);
                 player.pitch = 0.0;
             }
             Press::AimCorpse => aim_at_nearest_corpse(&phys, &mut player, cross.as_ref()),
             Press::AimMate => aim_at_nearest_mate(mates.as_deref().map_or(&[][..], |m| &m.mates), &mut player, cross.as_ref()),
-            Press::AimNpc => aim_at_nearest_actor(&phys, &mut player, cross.as_ref(), |id| play.index.refs.get(&id).is_some_and(|e| &e.sig == b"ACHR"), None),
-            Press::AimNpcAt(h) => aim_at_nearest_actor(&phys, &mut player, cross.as_ref(), |id| play.index.refs.get(&id).is_some_and(|e| &e.sig == b"ACHR"), Some(Aim::Share(h))),
-            Press::AimNpcRef(h, r) => aim_at_nearest_actor(&phys, &mut player, cross.as_ref(), |id| id == r, Some(Aim::Share(h))),
-            Press::AimNpcOver(h, n) => aim_at_nearest_actor(&phys, &mut player, cross.as_ref(), |id| play.index.refs.get(&id).is_some_and(|e| &e.sig == b"ACHR"), Some(Aim::ShareOver(h, n))),
-            Press::AimPart(n) => aim_at_nearest_actor(&phys, &mut player, cross.as_ref(), |id| play.index.refs.get(&id).is_some_and(|e| &e.sig == b"ACHR"), Some(Aim::Part(n))),
-            Press::AimCreaturePart(n) => aim_at_nearest_actor(&phys, &mut player, cross.as_ref(), |id| play.index.refs.get(&id).is_some_and(|e| &e.sig == b"ACRE"), Some(Aim::Part(n))),
+            Press::AimNpc => aim_at_nearest_actor(&phys, far_seam, &mut player, cross.as_ref(), |id| play.index.refs.get(&id).is_some_and(|e| &e.sig == b"ACHR"), None),
+            Press::AimNpcAt(h) => aim_at_nearest_actor(&phys, far_seam, &mut player, cross.as_ref(), |id| play.index.refs.get(&id).is_some_and(|e| &e.sig == b"ACHR"), Some(Aim::Share(h))),
+            Press::AimNpcRef(h, r) => aim_at_nearest_actor(&phys, far_seam, &mut player, cross.as_ref(), |id| id == r, Some(Aim::Share(h))),
+            Press::AimNpcOver(h, n) => aim_at_nearest_actor(&phys, far_seam, &mut player, cross.as_ref(), |id| play.index.refs.get(&id).is_some_and(|e| &e.sig == b"ACHR"), Some(Aim::ShareOver(h, n))),
+            Press::AimPart(n) => aim_at_nearest_actor(&phys, far_seam, &mut player, cross.as_ref(), |id| play.index.refs.get(&id).is_some_and(|e| &e.sig == b"ACHR"), Some(Aim::Part(n))),
+            Press::AimCreaturePart(n) => aim_at_nearest_actor(&phys, far_seam, &mut player, cross.as_ref(), |id| play.index.refs.get(&id).is_some_and(|e| &e.sig == b"ACRE"), Some(Aim::Part(n))),
             Press::AimRef(id) => aim_at_ref(&phys, &mut player, cross.as_ref(), id),
             Press::AimVats => {
                 let marked = vats.marked();
                 let alive = |id: u32| !crate::combat::is_dead(script.as_deref(), id) && !marked.contains(&id);
-                aim_at_nearest_actor(&phys, &mut player, cross.as_ref(), alive, None)
+                aim_at_nearest_actor(&phys, far_seam, &mut player, cross.as_ref(), alive, None)
             }
             Press::Condition(percent) => {
                 let c = (percent / 100.0).clamp(0.0, 1.0);
@@ -1089,16 +1096,20 @@ enum Aim {
 
 /// Aim at the nearest kept actor: its aim point (`PhysWorld::actor_aim_point`), a share of
 /// its height or one of its body parts.
-fn aim_at_nearest_actor(phys: &PhysState, player: &mut Player, cross: Option<&Crosshair>, keep: impl Fn(u32) -> bool, aim: Option<Aim>) {
+fn aim_at_nearest_actor(phys: &PhysState, far: Option<(&PhysState, [f32; 3])>, player: &mut Player, cross: Option<&Crosshair>, keep: impl Fn(u32) -> bool, aim: Option<Aim>) {
     let eye = player.eye();
     let d2 = |c: [f32; 3]| (c[0] - eye[0]).powi(2) + (c[1] - eye[1]).powi(2) + (c[2] - eye[2]).powi(2);
-    let point = |id: u32| match aim {
-        Some(Aim::Share(s)) => phys.world.actor_volume(id).map(|v| [v.feet[0], v.feet[1], v.feet[2] + v.height * s]),
-        Some(Aim::ShareOver(s, n)) => phys.world.actor_volume(id).zip(phys.world.actor_part_center(id, n)).map(|(v, c)| [c[0], c[1], v.feet[2] + v.height * s]),
-        Some(Aim::Part(n)) => phys.world.actor_part_center(id, n),
-        None => phys.world.actor_aim_point(id),
+    let point_in = |w: &PhysState, id: u32| match aim {
+        Some(Aim::Share(s)) => w.world.actor_volume(id).map(|v| [v.feet[0], v.feet[1], v.feet[2] + v.height * s]),
+        Some(Aim::ShareOver(s, n)) => w.world.actor_volume(id).zip(w.world.actor_part_center(id, n)).map(|(v, c)| [c[0], c[1], v.feet[2] + v.height * s]),
+        Some(Aim::Part(n)) => w.world.actor_part_center(id, n),
+        None => w.world.actor_aim_point(id),
     };
-    let nearest = phys.world.actor_volumes().filter(|&id| keep(id)).filter_map(|id| point(id).map(|p| (id, p))).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1)));
+    // This world's volumes first; through a staged seam (`far`, #8713) the far world's
+    // too, their points brought back by the seam offset.
+    let point = |id: u32| point_in(phys, id).or_else(|| far.and_then(|(f, off)| point_in(f, id).map(|p| std::array::from_fn(|k| p[k] - off[k]))));
+    let there: Vec<u32> = far.map_or_else(Vec::new, |(f, _)| f.world.actor_volumes().collect());
+    let nearest = phys.world.actor_volumes().chain(there).filter(|&id| keep(id)).filter_map(|id| point(id).map(|p| (id, p))).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1)));
     let Some((id, c)) = nearest else {
         warn!("test aid: aimactor: no actor hit volume");
         return;

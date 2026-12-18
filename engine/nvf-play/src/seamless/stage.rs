@@ -178,6 +178,23 @@ fn opening(d: &PlayData, r: &PlacedRef, marker: [f32; 3]) -> DoorFrame {
     bounds.and_then(|b| door_frame(r.pos, r.rot, r.scale.unwrap_or(1.0), b, marker)).unwrap_or_else(|| marker_frame(r.pos, r.rot, marker))
 }
 
+/// A seam gate door's opening ([`opening`]), except that a door whose own
+/// bounds are degenerate takes its partner's base bounds at its own scale:
+/// the Strip gate's outside door 0x0013BB0D has an all-zero OBND
+/// [observed: fnvtool over FalloutNV.esm], and a marker frame there (48
+/// wide) would misplace the walk-through, the portal and the shot split
+/// that read this link. The same fallback `seamless::seam::seam_frame`
+/// applies when building the seam table, so link and table frames agree
+/// [design, #8713].
+fn seam_opening(d: &PlayData, r: &PlacedRef, partner: &PlacedRef, marker: [f32; 3]) -> DoorFrame {
+    let bounds = |base: u32| fnv_world::placed::door_record(d.lo, d.schema, base).and_then(|rec| rec.bounds);
+    let scale = r.scale.unwrap_or(1.0);
+    bounds(r.base.0)
+        .and_then(|b| door_frame(r.pos, r.rot, scale, b, marker))
+        .or_else(|| bounds(partner.base.0).and_then(|b| door_frame(r.pos, r.rot, scale, b, marker)))
+        .unwrap_or_else(|| marker_frame(r.pos, r.rot, marker))
+}
+
 /// Whether the far side of a door with link `kind`, whose partner leads back to it or not
 /// (`mutual`), leading to `dest`, can be staged from `here`; else why the door travels behind
 /// black. Only a place with an interior on one side of the door: two exteriors are never
@@ -223,8 +240,8 @@ pub fn stageable(sim: &SimState, d: &PlayData, here: Location, door: u32, seam: 
         // frame faces its arrivals in its own world (the partner's XTEL lands in front
         // of this door; its own XTEL is in the other world's coordinates), and the
         // arrival is the far opening's origin at ground height, not the XTEL.
-        let near = opening(d, p, back.pos);
-        let far = opening(d, q, there.pos);
+        let near = seam_opening(d, p, q, back.pos);
+        let far = seam_opening(d, q, p, there.pos);
         (near, far, (far.origin, heading_deg(q.rot)))
     } else {
         (opening(d, p, back.pos), opening(d, q, there.pos), (there.pos, heading_deg(there.rot)))

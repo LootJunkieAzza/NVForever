@@ -46,6 +46,9 @@
 //! main camera's cascades every frame, so both views draw the same maps into the same
 //! layers and a held layer is right for either (#2674). Its reflected shadows then
 //! cover what the main camera's cascades cover; past that the reflection is sunlit.
+//! The seamless locations' portal camera (portal.rs) is given the main camera's
+//! cascades whenever it is active, schedule or not: its transform and projection
+//! parameters are the main camera's, so its cascades are the main's either way.
 //!
 //! What it costs and saves: docs/design/frame-rate-audit.md §9 and §10.
 
@@ -435,6 +438,7 @@ pub(crate) fn hold_cascades(
             Has<FlyCam>,
             Has<crate::reflection::ReflectionCamera>,
             Has<crate::extra_camera::ExtraCameraTag>,
+            Has<crate::portal::PortalCamera>,
         ),
         With<Camera3d>,
     >,
@@ -466,35 +470,42 @@ pub(crate) fn hold_cascades(
     // Secondary views (water mirror and B42 Optics extra cameras) share the main camera's
     // directional shadow maps when their directional lights match. An unmatched
     // light can shift or overwrite the shared texture layers [design].
-    let mut world_views = views.iter().filter(|(_, c, _, fly, mirror, extra)| c.is_active && *fly && !*mirror && !*extra);
+    //
+    // The seamless locations' portal camera (portal.rs) shares whenever it is
+    // active, schedule or not: it has the main camera's transform and
+    // projection parameters, so its cascades equal the main's (the oblique
+    // near plane changes only its projection matrix, not the frustum corners
+    // Bevy fits cascades to), and with no schedule there is no hold to keep
+    // a second view's maps right in the shared layers. The mirror and the
+    // extra cameras keep sharing only on a schedule, as before.
+    let mut world_views = views.iter().filter(|(_, c, _, fly, mirror, extra, portal)| c.is_active && *fly && !*mirror && !*extra && !*portal);
     let main = world_views.next().filter(|_| world_views.next().is_none());
     let mut shared_targets: Vec<(Entity, isize, bool)> = Vec::new();
-    if let Some((main_e, _, main_layers, _, _, _)) = main {
-        if !schedule.is_empty() {
-            let main_layers = main_layers.unwrap_or_default();
-            for (entity, cam, sec_layers, _, is_mirror, is_extra) in &views {
-                if !cam.is_active || (!is_mirror && !is_extra) || shared_targets.len() >= 4 {
-                    continue;
+    if let Some((main_e, _, main_layers, _, _, _, _)) = main {
+        let main_layers = main_layers.unwrap_or_default();
+        for (entity, cam, sec_layers, _, is_mirror, is_extra, is_portal) in &views {
+            let candidate = is_portal || (!schedule.is_empty() && (is_mirror || is_extra));
+            if !cam.is_active || !candidate || shared_targets.len() >= 4 {
+                continue;
+            }
+            let sec_layers = sec_layers.unwrap_or_default();
+            let mut has_shared_shadows = false;
+            let compatible = all_lights.iter().all(|(_, light, cascades, _, layers)| {
+                let layers = layers.unwrap_or_default();
+                let lit = layers.intersects(sec_layers);
+                if lit != layers.intersects(main_layers) {
+                    return false;
                 }
-                let sec_layers = sec_layers.unwrap_or_default();
-                let mut has_shared_shadows = false;
-                let compatible = all_lights.iter().all(|(_, light, cascades, _, layers)| {
-                    let layers = layers.unwrap_or_default();
-                    let lit = layers.intersects(sec_layers);
-                    if lit != layers.intersects(main_layers) {
-                        return false;
-                    }
-                    if lit && light.shadow_maps_enabled {
-                        has_shared_shadows = true;
-                        return cascades.cascades.get(&main_e).zip(cascades.cascades.get(&entity))
-                            .is_some_and(|(main, secondary)| !main.is_empty() && main.len() == secondary.len());
-                    }
-                    true
-                });
-                let eligible = compatible && has_shared_shadows;
-                if eligible {
-                    shared_targets.push((entity, cam.order, is_mirror));
+                if lit && light.shadow_maps_enabled {
+                    has_shared_shadows = true;
+                    return cascades.cascades.get(&main_e).zip(cascades.cascades.get(&entity))
+                        .is_some_and(|(main, secondary)| !main.is_empty() && main.len() == secondary.len());
                 }
+                true
+            });
+            let eligible = compatible && has_shared_shadows;
+            if eligible {
+                shared_targets.push((entity, cam.order, is_mirror));
             }
         }
     }
@@ -503,7 +514,7 @@ pub(crate) fn hold_cascades(
     // camera's maps cannot stand in for another camera next frame. Count the
     // union across lights, excluding inactive/disjoint cameras, empty lists and secondary
     // cameras that share the main camera's maps.
-    let mut shadowed_views = views.iter().filter(|(entity, camera, layers, _, _, _)| {
+    let mut shadowed_views = views.iter().filter(|(entity, camera, layers, _, _, _, _)| {
         camera.is_active
             && !shared_targets.iter().any(|&(t, _, _)| t == *entity)
             && all_lights.iter().any(|(_, light, cascades, _, light_layers)| {
@@ -557,7 +568,7 @@ pub(crate) fn hold_cascades(
     // Every frame, drawn or held, so shared secondary cameras' shadows do not change fit
     // with the schedule: the earliest-order sharing view draws (on drawn frames) and all
     // other sharing views (including main) reuse its maps.
-    if let (Some((main_e, main_cam, _, _, _, _)), false) = (main, shared_targets.is_empty()) {
+    if let (Some((main_e, main_cam, _, _, _, _, _)), false) = (main, shared_targets.is_empty()) {
         if let Some(share) = share.as_mut() {
             share.0 = shared_targets
                 .iter()

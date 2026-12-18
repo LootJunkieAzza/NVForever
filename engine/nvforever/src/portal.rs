@@ -1,0 +1,664 @@
+//! Seamless locations (#8713, docs/design/seamless-locations.md §5): the far
+//! world through a seam gate's opening, by portal camera.
+//!
+//! The main view draws only the near world (the world on the main camera's
+//! side of the opening; `place_layers::follow` keeps the SlotAware cameras on
+//! the near slot written in [`crate::place_layers::SeamView`]). A second
+//! camera, at the main camera's transform with an oblique near plane at the
+//! opening, draws only the far world into an HDR texture; a quad standing in
+//! the opening (on [`PORTAL_LAYER`], seen by the main camera only) writes
+//! depth just behind the opening plane and shows that texture at each
+//! fragment's screen position. Near-world geometry in front of the plane
+//! (the gate leaves, the fences, a post) therefore occludes the quad, and
+//! near-world geometry behind the plane is hidden by it: the far street is
+//! seen through the opening, with the gate's own props around it.
+//!
+//! The template is the water mirror (`reflection.rs`): an `Rgba16Float`
+//! image target at the window's physical size, `Hdr` with
+//! `Tonemapping::Linear` (the texture holds linear light; the quad applies
+//! the main view's tonemapping, as `distant_lights.wesl` does), the main
+//! camera's fog copied each frame, its `GlobalTransform` set by hand after
+//! propagation, and active only while the opening lies in the main view.
+//!
+//! Unlike the mirror it is not mirrored, and its clip plane is the opening's
+//! own plane (the far side kept), so the far world is drawn exactly as the
+//! main camera sees it through the opening: the texture lookup is by screen
+//! position, with no distortion to undo.
+//!
+//! The current place is always the untranslated root in render space: its
+//! parent is identity (`world.rs` `setup_root`), the staged seam parent
+//! carries the seam offset (`world::seam_parent_transform`), and a
+//! walk-through swap (`world.rs` `apply_place_swap`, seam branch) puts the
+//! entered root's parent back to identity and the left root's to the reverse
+//! offset. [`crate::place_layers::SeamSides`] therefore converts the staged
+//! link's `near` frame (the current place's door, game space) straight to
+//! Bevy space, and the same conversion is right before and after a swap.
+//!
+//! Parity: the portal view is a world view like the main one for what Bevy
+//! builds per camera (its layers select the far slot, the sky family and the
+//! flat clouds). The in-material/per-view bindings the main view carries
+//! are the portal view's too: image-based light (`physical_ibl.rs`), sun
+//! visibility (`sun_visibility.rs`), the RTGI volume (`rtgi_volume`),
+//! skin albedo (`sss/screen.rs`), the physical aerial LUT
+//! (`physical_aerial.rs`), ambient occlusion while the main camera carries
+//! it (`ssao.rs`, mirrored in `view`), grass in the far world (its cull
+//! measures far chunks through the seam offset, `grass.rs`), the main
+//! camera's fog and multisampling, and the sun's shadow cascades
+//! (`shadow_rate.rs`: shared whenever the portal is active, as the mirror
+//! and the extra cameras share theirs on a schedule). Post effects are
+//! never added to the portal camera: the quad's pixels go through the main
+//! camera's post chain once (bloom, shafts, auto exposure, tonemapping,
+//! image-space grade), so they must not be applied twice. What the portal
+//! view still lacks [design: known gaps]: the volumetric clouds and medium
+//! air (main view passes), TAA/upscaling history (the quad's motion vectors
+//! are the quad's, not the far scene's), the scope lens views, far-world
+//! distant lights, distant objects, imposters and distant trees
+//! (current-world systems under `WorldRoot`; the far world's staged LOD is
+//! its own, so the far street has distant chunks but none of those layers),
+//! far water's mirror reflection (the mirror camera follows the near slot), and a
+//! reflection cube while the reflection-sky row has one (its producer is
+//! a one-camera state machine; the portal would mirror the finished cube).
+//!
+//! With no ready seam the camera stays inactive and the quad hidden, and
+//! every layer and pipeline is as before.
+//!
+//! Parity aid `NVF_PORTAL_PARITY=1` [design]: the portal camera draws the
+//! near slot with the main camera's layers instead of the far world, so a
+//! frame compares the portal path against the direct path on the same
+//! ground in the same instant (any difference across the quad's border is
+//! a parity bug in the portal view). Measurement only; never set in play.
+
+use crate::place_layers::{Opening, PlaceSlots, SeamSides, SeamView, SeamViewSet, Slot};
+use bevy::asset::{embedded_asset, RenderAssetUsages};
+use bevy::camera::visibility::RenderLayers;
+use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::light::{NotShadowCaster, NotShadowReceiver, SimulationLightSystems};
+use bevy::math::Vec3;
+use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
+use bevy::pbr::{DistanceFog, Material, MaterialPlugin, MeshMaterial3d, MaterialPipeline, MaterialPipelineKey};
+use bevy::camera::{CameraProjection, Hdr, RenderTarget};
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages, AsBindGroup};
+use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::render::render_resource::{RenderPipelineDescriptor, SpecializedMeshPipelineError};
+use bevy::shader::ShaderRef;
+use bevy::transform::TransformSystems;
+use bevy::window::{PrimaryWindow, WindowResized};
+use bevy::image::ImageSampler;
+use fnv_world::doorway::DoorFrame;
+
+/// Render layer of the portal quad: seen by the main camera only
+/// (`main.rs` `setup`), drawn by no other camera.
+///
+/// Free [design]: every other layer in `engine/` is named or a slot layer at
+/// or below 33 (the place slots end at slot C's decal layer 33; the rooms'
+/// cull layer is 29; the minigames, overlays, clouds and scope layers are
+/// all ≤ 26), and no `RenderLayers::layer(..)` or `from_layers(..)` literal
+/// uses 34.
+pub const PORTAL_LAYER: usize = 34;
+
+/// The portal camera's order: before the main camera's 0, so its texture is
+/// drawn before the main view samples it. Free [design]: -1 is the water
+/// mirror, -2 the minimap (and the Pip-Boy and terminal cameras), -3 the
+/// blackjack, lockpicking, roulette, dialogue Pip-Boy and vigor cameras, -4
+/// caravan, poker and the scope lens, -5 the camera overlays' PreUI and the
+/// scope reticle, -6 the VATS highlight; -7 is the next free order below 0
+/// (the codemod previews sit at -40 and below, in their own sessions).
+const PORTAL_ORDER: isize = -7;
+
+/// The tunnel beside the opening (game units) in which a camera behind the
+/// plane still counts as seeing the staged world as near: past it the far
+/// side is simply out of the opening's mouth [design].
+const TUNNEL_SIDE: f32 = 128.0;
+/// Below the opening's bottom this far, still the tunnel [design].
+const TUNNEL_BELOW: f32 = 128.0;
+/// Above the opening's top this far, still the tunnel [design].
+const TUNNEL_ABOVE: f32 = 512.0;
+/// Behind the plane this far, still the tunnel [design].
+const TUNNEL_BEHIND: f32 = 1024.0;
+
+/// The quad stands this far (game units) past the opening's sides [design].
+const QUAD_MARGIN: f32 = 8.0;
+/// The quad reaches this far below the opening's bottom [design].
+const QUAD_BELOW: f32 = 64.0;
+/// The quad lies this far to the far side of the opening plane: the gate's
+/// own geometry in the plane stays in front of it, and nothing z-fights
+/// [design].
+const QUAD_BEHIND: f32 = 8.0;
+
+/// Marks the camera that draws the far world through a seam's opening.
+#[derive(Component)]
+pub(crate) struct PortalCamera;
+
+/// Marks the quad that shows the portal camera's texture in the opening.
+#[derive(Component)]
+struct PortalQuad;
+
+/// The portal texture and the quad's material (one of each, for the run).
+#[derive(Resource)]
+struct Portal {
+    image: Handle<Image>,
+    material: Handle<PortalMaterial>,
+}
+
+/// The quad's material: the portal camera's texture, sampled by screen
+/// position (portal.wesl). Opaque, double-sided, unlit; its transparency and
+/// shadow behaviour are the components' (`NotShadowCaster`,
+/// `NotShadowReceiver` on the quad).
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+pub struct PortalMaterial {
+    #[texture(0)]
+    #[sampler(1)]
+    pub texture: Option<Handle<Image>>,
+}
+
+impl Material for PortalMaterial {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://nvforever/portal.wesl".into()
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Opaque
+    }
+
+    // Drawn in the main view's depth prepass with its depth: a mesh missing
+    // from the prepass may fail the depth-equal opaque test and show grey
+    // (the main camera has a `DepthPrepass`). The default prepass shaders
+    // do this; only the main fragment is ours.
+    fn enable_prepass() -> bool {
+        true
+    }
+
+    fn specialize(
+        _: &MaterialPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialPipelineKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        // Seen from either side of the opening.
+        descriptor.primitive.cull_mode = None;
+        Ok(())
+    }
+}
+
+pub struct PortalPlugin;
+
+impl Plugin for PortalPlugin {
+    fn build(&self, app: &mut App) {
+        embedded_asset!(app, "portal.wesl");
+        app.add_plugins(MaterialPlugin::<PortalMaterial>::default())
+            .init_resource::<SeamView>()
+            .add_systems(Startup, setup_portal)
+            .add_systems(PostUpdate, resize_portal.before(SeamViewSet))
+            .add_systems(
+                PostUpdate,
+                view.in_set(SeamViewSet)
+                    .after(TransformSystems::Propagate)
+                    .after(crate::underwater::underwater_fog)
+                    // Cascades are built only for active cameras: switch on
+                    // before that, or the renderer finds an active view
+                    // without sun shadow cascades (reflection.rs).
+                    .before(SimulationLightSystems::UpdateDirectionalLightCascades),
+            );
+    }
+}
+
+fn texture_size(window: &Window) -> Extent3d {
+    Extent3d {
+        width: window.physical_width().max(1),
+        height: window.physical_height().max(1),
+        depth_or_array_layers: 1,
+    }
+}
+
+/// The layers the portal camera draws in: the far slot's place, water and
+/// decal layers, the player's arms and seen body, and the flat clouds (the
+/// volumetric volume is the main view's alone).
+fn portal_layers(far: Slot) -> RenderLayers {
+    crate::place_layers::twin(far, &RenderLayers::from_layers(&[0, 1, 12])).union(&RenderLayers::from_layers(&[
+        crate::sky::ARMS_LAYER,
+        crate::sky::BODY_LAYER,
+        crate::volumetric_clouds::FLAT_CLOUD_LAYER,
+    ]))
+}
+
+/// The quad's rectangle in its local frame: x along the opening's width,
+/// y from the opening's bottom, in the local plane z = 0.
+fn rect_mesh(half_width: f32, height: f32) -> Mesh {
+    let hw = half_width + QUAD_MARGIN;
+    let top = height + QUAD_MARGIN;
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![[-hw, -QUAD_BELOW, 0.0], [hw, -QUAD_BELOW, 0.0], [hw, top, 0.0], [-hw, top, 0.0]],
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
+    mesh.insert_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
+    mesh
+}
+
+fn setup_portal(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<PortalMaterial>>,
+    window: Query<&Window, With<PrimaryWindow>>,
+) {
+    let size = window.single().map(texture_size).unwrap_or(Extent3d { width: 640, height: 400, depth_or_array_layers: 1 });
+    // Linear HDR, not tonemapped, as the mirror's: the quad applies the main
+    // view's tonemapping to it in the main pass.
+    let mut image = Image::new_uninit(
+        size,
+        TextureDimension::D2,
+        TextureFormat::Rgba16Float,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    image.texture_descriptor.usage |= TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST | TextureUsages::RENDER_ATTACHMENT;
+    image.sampler = ImageSampler::linear();
+    let image = images.add(image);
+    let material = materials.add(PortalMaterial { texture: Some(image.clone()) });
+    commands.spawn((
+        Name::new("Portal camera"),
+        PortalCamera,
+        Camera3d::default(),
+        Camera { order: PORTAL_ORDER, is_active: false, ..default() },
+        RenderTarget::Image(image.clone().into()),
+        Hdr,
+        Tonemapping::Linear,
+        // Copied from the main camera in `view` when it differs; off until then.
+        Msaa::Off,
+        bevy::core_pipeline::prepass::DepthPrepass,
+        Projection::Perspective(PerspectiveProjection::default()),
+        crate::sky::initial_fog(),
+        // The far slot's layers (rewritten in `view` when the far slot is known);
+        // not `SlotAware`: the portal camera never follows a slot, it is given
+        // the far one.
+        portal_layers(Slot::A),
+    ));
+    commands.spawn((
+        Name::new("Portal quad"),
+        PortalQuad,
+        Mesh3d(meshes.add(rect_mesh(1.0, 1.0))),
+        MeshMaterial3d(material.clone()),
+        Transform::IDENTITY,
+        Visibility::Hidden,
+        RenderLayers::layer(PORTAL_LAYER),
+        NotShadowCaster,
+        NotShadowReceiver,
+    ));
+    commands.insert_resource(Portal { image, material });
+}
+
+/// A new window size makes the portal texture anew at its size; the quad's
+/// material is marked changed, or it would keep sampling the old size
+/// (`resize_reflection`).
+fn resize_portal(
+    mut resized: MessageReader<WindowResized>,
+    window: Query<&Window, With<PrimaryWindow>>,
+    portal: Option<Res<Portal>>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<PortalMaterial>>,
+) {
+    if resized.read().last().is_none() {
+        return;
+    }
+    let (Ok(window), Some(p)) = (window.single(), portal) else { return };
+    let size = texture_size(window);
+    if let Some(mut img) = images.get_mut(&p.image) {
+        if img.texture_descriptor.size != size {
+            img.resize(size);
+            if let Some(mut m) = materials.get_mut(&p.material) {
+                m.texture = Some(p.image.clone());
+            }
+        }
+    }
+}
+
+/// The direction away from the camera, into the far side: with the near
+/// world the current one, from the opening into the staged world
+/// (`-normal`); against it, back into the current world (`+normal`).
+/// `normal` points towards the current place's side.
+fn far_dir(normal: Vec3, near_is_current: bool) -> Vec3 {
+    if near_is_current { -normal } else { normal }
+}
+
+/// The seam door's opening (`link.near`, the current place's door, game
+/// space) in Bevy space: the current place is the untranslated root (module
+/// notes), so the conversion is `game_to_bevy` on the origin and the vectors
+/// (the game's xy plane becomes Bevy's xz, turned: `(x, y, 0)` game is
+/// `(x, 0, -y)` Bevy).
+fn opening_bevy(frame: &DoorFrame) -> Opening {
+    let t = crate::world::game_to_bevy();
+    Opening {
+        origin: t.transform_point(Vec3::new(frame.origin[0], frame.origin[1], frame.origin[2])),
+        normal: t.transform_vector(Vec3::new(frame.n[0], frame.n[1], 0.0)),
+        right: t.transform_vector(Vec3::new(frame.u()[0], frame.u()[1], 0.0)),
+        half_width: frame.half_width,
+        height: frame.height,
+    }
+}
+
+/// Which slot is near the main camera: within the opening's tunnel
+/// ([`TUNNEL_SIDE`], [`TUNNEL_BELOW`], [`TUNNEL_ABOVE`], [`TUNNEL_BEHIND`]
+/// behind the plane) the camera is on the staged side of the plane, so the
+/// staged world is near and the current far; anywhere else the current
+/// world is near. Geometric each frame, so a lagging third-person camera
+/// and the walk-through swap both come out right [design].
+fn sides(opening: &Opening, current: Slot, staged: Slot, cam_pos: Vec3) -> (Slot, Slot) {
+    let l = opening.local(cam_pos);
+    let tunnel = l.x.abs() <= opening.half_width + TUNNEL_SIDE
+        && l.z >= -TUNNEL_BELOW
+        && l.z <= opening.height + TUNNEL_ABOVE
+        && l.y >= -TUNNEL_BEHIND
+        && l.y < 0.0;
+    if tunnel { (staged, current) } else { (current, staged) }
+}
+
+/// The oblique near clip plane, in view space: the plane through `origin`
+/// with the world normal pointing away from the camera into the far side
+/// (kept side), `w = -(n · Q)` clamped so the plane never lies through or
+/// behind the eye. An exactly forward normal `n_v` of `(0, 0, -1)` is
+/// nudged and renormalised: Bevy 0.20.1's
+/// `adjust_perspective_matrix_for_clip_plane` returns early for it and no
+/// clipping would happen.
+fn clip_plane(origin: Vec3, normal_away: Vec3, cam_pos: Vec3, cam_rotation: Quat, near: f32) -> Vec4 {
+    let mut n_v = cam_rotation.inverse() * normal_away;
+    let w = -normal_away.dot(origin - cam_pos).max(near * 1.01);
+    if n_v.x == 0.0 && n_v.y == 0.0 {
+        n_v.x = 1e-6;
+        n_v = n_v.normalize();
+    }
+    n_v.extend(w)
+}
+
+/// The quad's four corners in Bevy space (bottom left, bottom right, top
+/// right, top left along the opening's width and up).
+fn quad_corners(opening: &Opening, near_is_current: bool) -> [Vec3; 4] {
+    let base = opening.origin + far_dir(opening.normal, near_is_current) * QUAD_BEHIND;
+    let hw = opening.half_width + QUAD_MARGIN;
+    let top = opening.height + QUAD_MARGIN;
+    [
+        base - opening.right * hw + Vec3::Y * (-QUAD_BELOW),
+        base + opening.right * hw + Vec3::Y * (-QUAD_BELOW),
+        base + opening.right * hw + Vec3::Y * top,
+        base - opening.right * hw + Vec3::Y * top,
+    ]
+}
+
+/// The quad's transform: its local x along the opening's width, its local y
+/// up, its plane pushed to the far side by [`QUAD_BEHIND`].
+fn quad_transform(opening: &Opening, near_is_current: bool) -> Transform {
+    let centre = opening.origin + far_dir(opening.normal, near_is_current) * QUAD_BEHIND;
+    let z_axis = opening.right.cross(Vec3::Y);
+    Transform::from_matrix(Mat4::from_cols(
+        opening.right.extend(0.0),
+        Vec3::Y.extend(0.0),
+        z_axis.extend(0.0),
+        centre.extend(1.0),
+    ))
+}
+
+/// Test aid `NVF_PORTAL_PARITY=1`: the portal camera draws the near world
+/// with the main camera's layers (module notes), for measuring the portal
+/// path against the direct one in one frame.
+fn parity_aid() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("NVF_PORTAL_PARITY").is_ok_and(|v| v == "1"));
+    *ON
+}
+
+/// The portal camera's layers under the parity aid: the main camera's, less
+/// the quad's own layer (the texture must not draw the quad that samples
+/// it) and the volumetric clouds' layer (that volume is the main view's
+/// pass, not a mesh the portal camera could draw).
+fn parity_layers(main: &RenderLayers) -> RenderLayers {
+    main.iter()
+        .filter(|&l| l != PORTAL_LAYER && l != crate::volumetric_clouds::VOLUME_LAYER)
+        .collect()
+}
+
+/// Whether `door` is a member of a seam pair.
+fn is_seam_door(door: u32) -> bool {
+    nvf_play::seamless::seam::SEAM_DOORS.iter().any(|&(a, b)| door == a || door == b)
+}
+
+/// The portal each frame (module notes): write [`SeamView`], place the quad,
+/// and switch the portal camera at the main camera's transform with the
+/// opening's oblique clip while the opening is in the main view.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn view(
+    mut commands: Commands,
+    staged: Option<Res<nvf_play::seamless::Staged>>,
+    slots: Res<PlaceSlots>,
+    mut seam_view: ResMut<SeamView>,
+    script: Option<Res<nvf_play::script::ScriptState>>,
+    main: Query<(&Camera, &GlobalTransform, &Projection, &DistanceFog, &Msaa, Option<&RenderLayers>, Option<&crate::ssao::AmbientOcclusion>), (crate::fly::WorldCamera, Without<PortalCamera>, Without<PortalQuad>)>,
+    mut portal: Query<
+        (Entity, &mut Camera, &mut Transform, &mut GlobalTransform, &mut Projection, &mut DistanceFog, &mut RenderLayers, &mut Msaa, Option<&mut crate::ssao::AmbientOcclusion>),
+        (With<PortalCamera>, Without<PortalQuad>),
+    >,
+    mut quad: Query<(&mut Visibility, &mut Transform, &mut GlobalTransform, &mut Mesh3d), (With<PortalQuad>, Without<PortalCamera>)>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mesh_key: Local<Option<(u32, u32, u32)>>,
+    mut parity_logged: Local<bool>,
+) {
+    let main = main.single().ok().map(|(c, gt, p, fog, msaa, layers, ao)| {
+        let persp = match p {
+            Projection::Perspective(p) => Some(p.clone()),
+            _ => None,
+        };
+        let clip_from_world = persp.as_ref().map(|p| p.get_clip_from_view() * gt.to_matrix().inverse());
+        (c.is_active, *gt, persp, fog.clone(), *msaa, clip_from_world, layers.cloned(), ao.copied())
+    });
+    let cam_pos = main.as_ref().map_or(Vec3::ZERO, |m| m.1.translation());
+
+    // A ready seam, as in `nvf_play::seamless::seam::walk_through`: the staged
+    // place ready through a seam door, both slots live, and the row in effect
+    // (`Game::seams.active`, written by staging from the row and Seamless doors).
+    let seams_active = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.seams.active);
+    let ready = staged.as_deref().and_then(|s| s.place.as_ref()).filter(|p| {
+        p.phase == nvf_play::seamless::Phase::Ready && is_seam_door(p.link.door) && slots.seam && slots.staged.is_some() && seams_active
+    });
+    let sides = ready.map(|p| {
+        let opening = opening_bevy(&p.link.near);
+        let (near, far) = sides(&opening, slots.current, slots.staged.unwrap(), cam_pos);
+        SeamSides { opening, near, far }
+    });
+    if seam_view.0 != sides {
+        seam_view.0 = sides;
+    }
+    let door = ready.map_or(0, |p| p.link.door);
+
+    let Ok((pentity, mut pcamera, mut ptransform, mut pgt, mut pproj, mut pfog, mut players, mut pmsaa, mut pao)) = portal.single_mut() else { return };
+    if let Some(s) = &sides {
+        let want = if parity_aid() {
+            if !*parity_logged {
+                *parity_logged = true;
+                info!("portal: parity aid on (NVF_PORTAL_PARITY=1): drawing the near world with the main camera's layers");
+            }
+            main.as_ref().and_then(|m| m.6.as_ref()).map(parity_layers).unwrap_or_else(|| portal_layers(s.near))
+        } else {
+            portal_layers(s.far)
+        };
+        if *players != want {
+            *players = want;
+        }
+    }
+    if let Some(m) = &main {
+        if *pmsaa != m.4 {
+            *pmsaa = m.4;
+        }
+    }
+    // The main view's ambient occlusion, in its material bindings
+    // (ssao.rs): the portal camera carries the same component while the
+    // main camera does (its values are kept by `follow_projection`, which
+    // reads the same projection parameters), so the far world is occluded
+    // as the main view occludes the near. A level change copies across.
+    match (main.as_ref().and_then(|m| m.7), pao.as_deref_mut()) {
+        (Some(ao), None) => {
+            commands.entity(pentity).insert(ao);
+        }
+        (Some(ao), Some(p)) if p.level() != ao.level() => {
+            *p = ao;
+        }
+        (None, Some(_)) => {
+            commands.entity(pentity).remove::<crate::ssao::AmbientOcclusion>();
+        }
+        _ => {}
+    }
+
+    // Active iff there is a ready seam, the main camera is active with a
+    // perspective projection, and the quad's corners lie in its view.
+    let (active, reason): (bool, &'static str) = match (&sides, &main) {
+        (Some(s), Some(m)) if m.0 && m.2.is_some() => {
+            let corners = quad_corners(&s.opening, s.near == slots.current);
+            let in_view = m.5.is_some_and(|clip| crate::reflection::polygon_in_view(clip, &corners));
+            if in_view { (true, "") } else { (false, "opening out of view") }
+        }
+        (Some(_), Some(m)) if !m.0 => (false, "main camera inactive"),
+        (Some(_), Some(_)) => (false, "main camera has no perspective projection"),
+        (Some(_), None) => (false, "main camera inactive"),
+        (None, _) => (false, "no ready seam"),
+    };
+
+    if let Ok((mut vis, mut qt, mut qgt, mut qmesh)) = quad.single_mut() {
+        if let Some(s) = &sides {
+            let tf = quad_transform(&s.opening, s.near == slots.current);
+            *qt = tf;
+            *qgt = GlobalTransform::from(tf);
+            let key = (door, s.opening.half_width.to_bits(), s.opening.height.to_bits());
+            if *mesh_key != Some(key) {
+                *mesh_key = Some(key);
+                qmesh.0 = meshes.add(rect_mesh(s.opening.half_width, s.opening.height));
+            }
+        }
+        let want_vis = if active { Visibility::Visible } else { Visibility::Hidden };
+        if *vis != want_vis {
+            *vis = want_vis;
+        }
+    }
+
+    if pcamera.is_active != active {
+        pcamera.is_active = active;
+        if active {
+            info!("portal: on (door 0x{door:08X}, far slot {:?})", sides.as_ref().map_or(Slot::A, |s| s.far));
+        } else {
+            info!("portal: off ({reason})");
+        }
+    }
+    let (Some(s), Some(m)) = (&sides, &main) else { return };
+    if !active {
+        return;
+    }
+    let Some(p) = &m.2 else { return };
+    let cam_rotation = m.1.compute_transform().rotation;
+    *ptransform = m.1.compute_transform();
+    *pgt = GlobalTransform::from(*ptransform);
+    let normal_away = far_dir(s.opening.normal, s.near == slots.current);
+    *pproj = Projection::Perspective(PerspectiveProjection {
+        near_clip_plane: clip_plane(s.opening.origin, normal_away, m.1.translation(), cam_rotation, p.near),
+        ..p.clone()
+    });
+    *pfog = m.3.clone();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opening() -> Opening {
+        Opening {
+            origin: Vec3::ZERO,
+            normal: Vec3::Z,
+            right: Vec3::X,
+            half_width: 241.0,
+            height: 321.0,
+        }
+    }
+
+    #[test]
+    fn near_is_current_in_front_of_the_plane() {
+        // Camera on the current side (s > 0), centred under the top.
+        let (near, far) = sides(&opening(), Slot::B, Slot::A, Vec3::new(0.0, 100.0, 500.0));
+        assert_eq!((near, far), (Slot::B, Slot::A));
+    }
+
+    #[test]
+    fn near_is_staged_behind_the_plane_in_the_tunnel() {
+        // Behind the plane (s < 0), within the opening's width and height
+        // reach and the behind reach: the staged world is near.
+        for cam in [
+            Vec3::new(0.0, 100.0, -100.0),
+            Vec3::new(241.0 + TUNNEL_SIDE, 100.0, -100.0),
+            Vec3::new(0.0, -TUNNEL_BELOW, -100.0),
+            Vec3::new(0.0, 321.0 + TUNNEL_ABOVE, -100.0),
+            Vec3::new(0.0, 100.0, -TUNNEL_BEHIND),
+        ] {
+            let (near, far) = sides(&opening(), Slot::B, Slot::A, cam);
+            assert_eq!((near, far), (Slot::A, Slot::B), "cam {cam}");
+        }
+    }
+
+    #[test]
+    fn near_is_current_behind_the_plane_but_beside_the_opening() {
+        for cam in [
+            Vec3::new(241.0 + TUNNEL_SIDE + 1.0, 100.0, -100.0),
+            Vec3::new(0.0, 100.0, -TUNNEL_BEHIND - 1.0),
+            Vec3::new(0.0, 321.0 + TUNNEL_ABOVE + 1.0, -100.0),
+            Vec3::new(0.0, -TUNNEL_BELOW - 1.0, -100.0),
+        ] {
+            let (near, far) = sides(&opening(), Slot::B, Slot::A, cam);
+            assert_eq!((near, far), (Slot::B, Slot::A), "cam {cam}");
+        }
+    }
+
+    #[test]
+    fn clip_plane_points_away_from_the_camera_into_the_far_side() {
+        let o = opening();
+        // Near is current: the far side is -normal (away from a camera on
+        // the +normal side, looking down -Z with no rotation).
+        let c = clip_plane(o.origin, far_dir(o.normal, true), Vec3::new(0.0, 100.0, 500.0), Quat::IDENTITY, 5.0);
+        assert_eq!(far_dir(o.normal, true), -Vec3::Z);
+        assert!(c.z < -0.99, "view normal away: {c}");
+        assert_eq!(c.w, -500.0);
+        // Near is staged (camera behind the plane): the far side is +normal.
+        let c = clip_plane(o.origin, far_dir(o.normal, false), Vec3::new(0.0, 100.0, -100.0), Quat::IDENTITY, 5.0);
+        assert_eq!(far_dir(o.normal, false), Vec3::Z);
+        assert!(c.z > 0.99, "view normal towards +Z view: {c}");
+        assert_eq!(c.w, -100.0);
+    }
+
+    #[test]
+    fn clip_plane_clamps_w_and_nudges_a_forward_normal() {
+        // The plane 1 unit ahead with a near plane of 5: w is the clamped
+        // -near * 1.01, never through the eye.
+        let c = clip_plane(Vec3::ZERO, Vec3::NEG_Z, Vec3::new(0.0, 0.0, 1.0), Quat::IDENTITY, 5.0);
+        assert_eq!(c.w, -(5.0 * 1.01));
+        // (0, 0, -1) exactly would make Bevy skip the oblique clip: nudged
+        // off 0 and renormalised.
+        assert!(c.x > 0.0 && c.x < 1e-3, "nudged x: {c}");
+        assert!(c.y == 0.0 && c.z < -0.99, "renormalised: {c}");
+        assert!((c.xyz().length() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn quad_corners_span_the_opening_behind_the_plane() {
+        let o = opening();
+        let corners = quad_corners(&o, true);
+        let hw = 241.0 + QUAD_MARGIN;
+        assert_eq!(
+            corners,
+            [
+                Vec3::new(-hw, -QUAD_BELOW, -QUAD_BEHIND),
+                Vec3::new(hw, -QUAD_BELOW, -QUAD_BEHIND),
+                Vec3::new(hw, 321.0 + QUAD_MARGIN, -QUAD_BEHIND),
+                Vec3::new(-hw, 321.0 + QUAD_MARGIN, -QUAD_BEHIND),
+            ]
+        );
+        // Against the staged side the quad stands on the other side of the
+        // plane, at the same span.
+        let corners = quad_corners(&o, false);
+        assert!(corners.iter().all(|c| (c.z - QUAD_BEHIND).abs() < 1e-6));
+        assert!(corners.iter().all(|c| c.x.abs() == hw));
+    }
+}

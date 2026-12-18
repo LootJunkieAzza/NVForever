@@ -11,13 +11,36 @@
 //!
 //! The camera's position stands for the player's [engineering choice: in play mode the
 //! camera is the player's eye; the free-fly camera has no player].
+//!
+//! Seamless locations (#8713): a staged seam's far world has its own imposter set,
+//! drawn under the staged root at the far camera's place (`StagedImposters`), so the
+//! far skyline (Freeside's `StripImposterFreesideNorth`, 9 references at the east
+//! gate [observed]) shows through the opening and is already drawn at the
+//! walk-through: the two sets trade places there (`swap_seam`), keeping a short
+//! hold while the third-person camera re-seats in the new world, instead of
+//! despawning to nothing and respawning (the pop the walk-in log showed:
+//! `0 drawn ... for regions []`, then `9 drawn (9 added, 0 removed)`).
 
 use crate::emittance::EmittanceState;
-use crate::world::{bevy_to_game, ref_affine, spawn_model, Streamer, WorldData, WorldRoot};
+use crate::world::{bevy_to_game, ref_affine, spawn_model, StagedRoot, StreamStats, Streamer, WorldData, WorldRoot};
 use bevy::prelude::*;
+use fnv_world::imposter::ImposterRegion;
 use fnv_world::placed::base_object;
 use nvf_assets::model::ModelCtx;
 use std::collections::{BTreeSet, HashMap};
+
+/// Frames a seam hold keeps its drawn set while the camera re-seats after a flip
+/// (~0.5 s at 60 fps; the re-seat takes a few frames [observed]) [design, #8713].
+const HOLD_FRAMES: u32 = 30;
+
+/// The regions of worldspace `ws` holding (`x`, `y`): none indoors. Pure, so the
+/// current and staged places key their sets the same way.
+pub fn regions_at(regions: &[ImposterRegion], ws: u32, x: f32, y: f32, interior: bool) -> Vec<usize> {
+    if interior {
+        return Vec::new();
+    }
+    (0..regions.len()).filter(|&i| regions[i].world == Some(ws) && regions[i].contains(x, y)).collect()
+}
 
 /// The imposters drawn now.
 #[derive(Resource, Default)]
@@ -27,7 +50,72 @@ pub struct Imposters {
     chosen: Option<(u32, Vec<usize>)>,
     /// Reference → the entity holding its model (a child of the world root).
     drawn: HashMap<u32, Entity>,
+    /// Translation from the current world's game frame into this set's world (zero for
+    /// the current place, the seam offset for a staged one) (#8713).
+    offset: [f32; 3],
+    /// After a seam flip (`swap_seam`): the (worldspace, regions) whose set is drawn,
+    /// kept while the camera re-seats in the new world (its game position passes
+    /// through no region for a few frames), and how many updates it has been kept for.
+    hold: Option<(u32, Vec<usize>, u32)>,
 }
+
+impl Imposters {
+    /// A staged seam set (#8713): nothing chosen yet, keyed on the far world at the
+    /// camera plus `off` (current-world positions into the far world's).
+    pub fn staged_for(off: [f32; 3]) -> Imposters {
+        Imposters { offset: off, ..default() }
+    }
+
+    /// Despawn every drawn imposter and forget the choice (a staged seam released).
+    pub fn clear(&mut self, commands: &mut Commands) {
+        for (_, e) in self.drawn.drain() {
+            commands.entity(e).despawn();
+        }
+        self.chosen = None;
+        self.hold = None;
+    }
+
+    /// Trade places with the staged set at a seam walk-through (#8713): the entities
+    /// stay under their roots (the roots trade markers in `apply_place_swap`), each
+    /// set keeps its choice and arms a short hold, the offsets become zero and its
+    /// reverse. `off` maps the place left into the place entered.
+    pub fn swap_seam(&mut self, other: &mut Imposters, off: [f32; 3]) {
+        std::mem::swap(&mut self.drawn, &mut other.drawn);
+        std::mem::swap(&mut self.chosen, &mut other.chosen);
+        self.offset = [0.0; 3];
+        other.offset = [-off[0], -off[1], -off[2]];
+        self.hold = self.chosen.clone().map(|(w, r)| (w, r, 0));
+        other.hold = other.chosen.clone().map(|(w, r)| (w, r, 0));
+    }
+
+    /// Whether this update keeps the drawn set untouched because a seam hold is still
+    /// running: the computed regions are empty (the camera has not re-seated in this
+    /// world yet) in the hold's worldspace, something is drawn, and the hold has not
+    /// run out. A larger worldspace (a classic travel) or a non-empty choice ends it.
+    fn held(&mut self, key: &(u32, Vec<usize>)) -> bool {
+        let Some((w, _, frames)) = self.hold.as_mut() else { return false };
+        if key.0 != *w {
+            self.hold = None;
+            return false;
+        }
+        if !key.1.is_empty() {
+            self.hold = None;
+            return false;
+        }
+        *frames += 1;
+        if *frames > HOLD_FRAMES || self.drawn.is_empty() {
+            self.hold = None;
+            return false;
+        }
+        true
+    }
+}
+
+/// The staged seam's far-world imposter set (#8713), built by `world::stage_events`
+/// when a seam stages and dropped on release; `None` otherwise (nothing staged:
+/// no state, no work).
+#[derive(Resource, Default)]
+pub struct StagedImposters(pub Option<Imposters>);
 
 #[allow(clippy::too_many_arguments)]
 pub fn update(
@@ -39,16 +127,75 @@ pub fn update(
     camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
     mut models: ModelCtx,
     mut emittance: ResMut<EmittanceState>,
+    mut staged: Option<ResMut<StagedImposters>>,
+    mut staged_streamer: Option<ResMut<crate::world::StagedStreamer>>,
+    staged_root: Query<Entity, With<StagedRoot>>,
 ) {
     let (Ok(root), Ok(cam)) = (root.single(), camera.single()) else { return };
     let g = bevy_to_game(cam.translation());
-    let regions: Vec<usize> = if streamer.interior.is_some() {
-        Vec::new()
-    } else {
-        let rs = &world.imposters.regions;
-        (0..rs.len()).filter(|&i| rs[i].world == Some(world.world) && rs[i].contains(g.x, g.y)).collect()
-    };
-    let key = (world.world, regions);
+    let off = state.offset;
+    {
+        let s = &mut *streamer;
+        let interior = s.interior.is_some();
+        update_one(
+            &mut commands,
+            &world,
+            &mut state,
+            world.world,
+            [g.x + off[0], g.y + off[1]],
+            root,
+            interior,
+            &s.hide,
+            &mut s.stats,
+            &mut models,
+            &mut emittance,
+            false,
+        );
+    }
+    // The staged seam's far world (#8713): its regions at the camera plus the seam
+    // offset, drawn under the staged root so the portal camera shows them. Nothing
+    // is built or looked at while no seam is staged.
+    let (Some(staged), Some(staged_streamer), Ok(sroot)) = (staged.as_deref_mut(), staged_streamer.as_deref_mut(), staged_root.single()) else { return };
+    let Some(far) = staged.0.as_mut() else { return };
+    let (foff, ws) = (far.offset, staged_streamer.0.world);
+    let ss = &mut staged_streamer.0;
+    let finterior = ss.interior.is_some();
+    update_one(
+        &mut commands,
+        &world,
+        far,
+        ws,
+        [g.x + foff[0], g.y + foff[1]],
+        sroot,
+        finterior,
+        &ss.hide,
+        &mut ss.stats,
+        &mut models,
+        &mut emittance,
+        true,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_one(
+    commands: &mut Commands,
+    world: &WorldData,
+    state: &mut Imposters,
+    ws: u32,
+    at: [f32; 2],
+    root: Entity,
+    interior: bool,
+    hide: &[String],
+    stats: &mut StreamStats,
+    models: &mut ModelCtx,
+    emittance: &mut EmittanceState,
+    staged: bool,
+) {
+    let regions = regions_at(&world.imposters.regions, ws, at[0], at[1], interior);
+    let key = (ws, regions);
+    if state.held(&key) {
+        return;
+    }
     if state.chosen.as_ref() == Some(&key) {
         return;
     }
@@ -68,7 +215,6 @@ pub fn update(
             commands.entity(e).despawn();
         }
     }
-    let s = &mut *streamer;
     let mut added = 0;
     for (r, p) in &want {
         if state.drawn.contains_key(r) {
@@ -77,17 +223,90 @@ pub fn update(
         let Some(base) = p.base.and_then(|b| base_object(world.lo, world.schema, b)) else { continue };
         let holder = commands.spawn((Name::new(format!("Imposter {r:08X}")), Transform::IDENTITY, Visibility::default())).id();
         commands.entity(root).add_child(holder);
-        spawn_model(&mut commands, holder, &world, p, *r, &base, ref_affine(p), &mut models, &mut emittance, &s.hide, &mut s.stats, crate::world::SpawnMode::Full);
+        spawn_model(commands, holder, world, p, *r, &base, ref_affine(p), models, emittance, hide, stats, crate::world::SpawnMode::Full);
         state.drawn.insert(*r, holder);
         added += 1;
     }
     let names: Vec<&str> = key.1.iter().map(|&i| rs[i].edid.as_deref().unwrap_or("?")).collect();
-    info!(
-        "imposters: {} drawn ({} added, {} removed) for regions [{}]",
-        state.drawn.len(),
-        added,
-        gone.len(),
-        names.join(", ")
-    );
+    if staged {
+        info!(
+            "imposters: {} drawn ({} added, {} removed) for regions [{}] (staged place)",
+            state.drawn.len(),
+            added,
+            gone.len(),
+            names.join(", ")
+        );
+    } else {
+        info!(
+            "imposters: {} drawn ({} added, {} removed) for regions [{}]",
+            state.drawn.len(),
+            added,
+            gone.len(),
+            names.join(", ")
+        );
+    }
     state.chosen = Some(key);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn region(world: u32, refs: &[u32]) -> ImposterRegion {
+        ImposterRegion {
+            form_id: 1,
+            edid: Some("r".into()),
+            world: Some(world),
+            areas: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]],
+            refs: refs.to_vec(),
+        }
+    }
+
+    fn at_ref(r: u32) -> Entity {
+        // Distinct placeholder entities per reference (values only; nothing spawned).
+        Entity::from_bits((r as u64) << 32 | 1)
+    }
+
+    #[test]
+    fn regions_are_keyed_by_worldspace_and_interior() {
+        let rs = vec![region(7, &[1]), region(9, &[2])];
+        assert_eq!(regions_at(&rs, 7, 5.0, 5.0, false), vec![0]);
+        assert_eq!(regions_at(&rs, 9, 5.0, 5.0, false), vec![1]);
+        assert!(regions_at(&rs, 7, 50.0, 5.0, false).is_empty());
+        assert!(regions_at(&rs, 7, 5.0, 5.0, true).is_empty(), "indoors draws none");
+    }
+
+    #[test]
+    fn a_seam_swap_trades_the_sets_and_holds_each() {
+        let mut here = Imposters { chosen: Some((7, vec![0])), drawn: HashMap::from([(1, at_ref(1))]), ..default() };
+        let mut far = Imposters::staged_for([100.0, -200.0, 3.0]);
+        far.chosen = Some((9, vec![1]));
+        far.drawn.insert(2, at_ref(2));
+        here.swap_seam(&mut far, [100.0, -200.0, 3.0]);
+        assert_eq!(here.chosen, Some((9, vec![1])), "the far choice is current now");
+        assert_eq!(far.chosen, Some((7, vec![0])), "the near choice is staged now");
+        assert_eq!(here.drawn.keys().copied().collect::<Vec<_>>(), vec![2]);
+        assert_eq!(far.drawn.keys().copied().collect::<Vec<_>>(), vec![1]);
+        assert_eq!(here.offset, [0.0; 3]);
+        assert_eq!(far.offset, [-100.0, 200.0, -3.0]);
+        assert_eq!(here.hold, Some((9, vec![1], 0)));
+        assert_eq!(far.hold, Some((7, vec![0], 0)));
+    }
+
+    #[test]
+    fn a_hold_keeps_the_set_until_the_camera_re_seats() {
+        let mut s = Imposters { chosen: Some((9, vec![1])), drawn: HashMap::from([(2, at_ref(2))]), hold: Some((9, vec![1], 0)), ..default() };
+        assert!(s.held(&(9, vec![])), "empty regions while re-seating: keep");
+        assert!(s.held(&(9, vec![])));
+        assert!(!s.held(&(9, vec![1])), "the region reached again: release");
+        assert!(s.hold.is_none());
+        // A classic travel (another worldspace) ends the hold at once.
+        s.hold = Some((9, vec![1], 0));
+        assert!(!s.held(&(7, vec![])));
+        assert!(s.hold.is_none());
+        // And a hold that never re-seats runs out instead of keeping forever.
+        s.hold = Some((9, vec![1], HOLD_FRAMES));
+        assert!(!s.held(&(9, vec![])));
+        assert!(s.hold.is_none());
+    }
 }

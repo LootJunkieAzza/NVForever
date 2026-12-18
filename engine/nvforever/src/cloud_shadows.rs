@@ -1855,6 +1855,24 @@ impl CloudShadowWork {
         true
     }
 
+    /// [design, #8713] A seam walk-through changed the worldspace with no travel
+    /// and the view unmoved: keep the output, the running composition and the
+    /// ground reference's height, re-tagged to the new worldspace (the new
+    /// world's own reference is read at the next classic world change,
+    /// [`Self::note_world`]), so the cloud shadows do not clear and recompose
+    /// at the opening. A ground read still running for the old worldspace is
+    /// dropped (its thread finishes unheard, as in [`Self::ground_now`]).
+    /// True when a known ground reference was re-tagged.
+    fn note_world_seam(&mut self, ws: Option<u32>) -> bool {
+        if self.ground_scan.as_ref().is_some_and(|s| Some(s.world) != ws) {
+            self.ground_scan = None;
+        }
+        let Some((_, g)) = self.ground else { return false };
+        self.ground = Some((ws, g));
+        info!("cloud shadows: seam into {:08X}: output and ground reference kept", ws.unwrap_or(0));
+        true
+    }
+
     /// The worldspace `ws`'s ground reference ([`ground_reference`]) once it is known: from its
     /// LAND heights, read on a thread of their own the first time ([`GroundScan`]; `None` while
     /// it reads, the output holding as before a first composition), else from the camera's height
@@ -2083,6 +2101,8 @@ pub fn produce_cloud_shadows(
     cam: Query<&Transform, With<crate::fly::FlyCam>>,
     (dome, finished): (Query<&crate::sky::CloudLayer>, Query<(), With<crate::sky::SkyDome>>),
     switches: (Option<Res<CloudShadows>>, Option<Res<CloudCoverWanted>>),
+    seam: Option<Res<crate::sky::SeamCrossed>>,
+    mut seam_seen: Local<u64>,
 ) {
     let work = &mut *work;
     work.cover_empty = false;
@@ -2102,9 +2122,16 @@ pub fn produce_cloud_shadows(
     } else {
         work.drift_phase = None;
     }
-    // Discontinuities first: nothing older than them reaches the image.
+    // Discontinuities first: nothing older than them reaches the image. A seam
+    // walk-through (#8713, `sky::SeamCrossed`) changes the worldspace with no
+    // travel, so it is none: the output and ground reference are kept there.
     let ws = world.as_deref().map(|w| w.world);
-    work.note_world(ws, &mut published, &mut images);
+    let seam = ws.is_some_and(|w| seam.as_deref().is_some_and(|s| s.take(&mut seam_seen, w).is_some()));
+    if seam {
+        work.note_world_seam(ws);
+    } else {
+        work.note_world(ws, &mut published, &mut images);
+    }
     work.note_weather((sky.weather.form_id, sky.prev.as_ref().map(|p| p.form_id)), &mut published, &mut images);
     // Indoors by the streamer's cell too: a cell without lighting of its own leaves the sky's
     // interior unset (#5077, [`crate::sky::indoors`]).
@@ -3095,6 +3122,29 @@ mod tests {
         assert_eq!(work.ground, None, "the new world gets its own plane");
         assert_ne!(work.generation, before);
         assert!(!work.install(before, empty_composed(), vec![0; MAP_SIZE * MAP_SIZE], &mut images), "a job of the old world");
+    }
+
+    /// #8713: a seam walk-through keeps the output, the running generation and
+    /// the ground reference's height (re-tagged to the new worldspace); a
+    /// classic travel right after still clears and re-reads.
+    #[test]
+    fn cloud_seam_world_change_keeps_output_and_ground() {
+        let mut images = Assets::<Image>::default();
+        let image = images.add(new_image());
+        let mut work = CloudShadowWork { image: Some(image.clone()), shown: Some(empty_composed()), ground: Some((Some(1), 1024.0)), ..Default::default() };
+        let mut published = CloudShadowPublished(Some(CloudShadowOutput { image: image.clone(), uv_scale: Vec2::ONE, uv_offset: Vec2::ZERO, plane_height: 21_024.0, strength: STRENGTH }));
+        let before = work.generation;
+        assert!(work.note_world_seam(Some(2)));
+        assert_eq!(work.ground, Some((Some(2), 1024.0)), "the height is kept, re-tagged to the new worldspace");
+        assert!(published.0.is_some() && work.image.is_some() && work.shown.is_some(), "the output is kept");
+        assert!(images.get(&image).is_some(), "the image is kept");
+        assert_eq!(work.generation, before, "no discontinuity: a running composition is not dropped");
+        assert!(work.install(before, empty_composed(), vec![0; MAP_SIZE * MAP_SIZE], &mut images), "a job of the old worldspace still installs");
+        // The next classic change clears and re-reads as before.
+        assert!(work.note_world(Some(3), &mut published, &mut images));
+        assert!(published.0.is_none() && work.ground.is_none());
+        // No known reference yet: nothing to re-tag.
+        assert!(!work.note_world_seam(Some(4)));
     }
 
     /// The settings row turns it on and off; the debug override holds it on whatever the

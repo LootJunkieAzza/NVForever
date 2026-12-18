@@ -647,6 +647,9 @@ struct Fighter {
     /// attack chosen by movement (docs/spec-notes/combat-rules.md §10.1).
     walk_feet: Option<V3>,
     velocity: [f32; 2],
+    /// Its drawn feet last frame, to carry [`Self::anchor`] across a frame shift
+    /// ([`frame_shift`]).
+    frame_feet: Option<V3>,
     /// Why its gun held fire by its reach last frame (§16), for the log.
     range_held: Option<RangeHold>,
     /// It has fired at its target in this fight (the first shot's distance is logged).
@@ -1244,6 +1247,21 @@ pub const RUN_ATTACK_AGAIN: f32 = 1.0;
 /// its pace, units/s ([`closing_speed`]) [engineering choice].
 pub const TARGET_SPEED_MAX: f32 = 2000.0;
 
+/// A fighter's drawn feet moving farther than this in one frame is no step: the frame they
+/// are measured in moved under it (a seam walk-through swaps which world is drawn
+/// untranslated, #8713: everything in the other world jumps by the seam offset, about
+/// 111,000 units at Freeside's East gate), so what it measures from moves with it
+/// ([`frame_shift`]) [design].
+pub const FRAME_SHIFT_MIN: f32 = 4096.0;
+
+/// The shift of a fighter's frame between last frame's drawn feet (`last`) and this
+/// frame's (`feet`): `Some(delta)` when they moved [`FRAME_SHIFT_MIN`] or farther.
+pub fn frame_shift(last: Option<V3>, feet: V3) -> Option<V3> {
+    let last = last?;
+    let d = [feet[0] - last[0], feet[1] - last[1], feet[2] - last[2]];
+    (d[0].hypot(d[1]) >= FRAME_SHIFT_MIN).then_some(d)
+}
+
 /// How fast an attacker gains on its target along the line to it (`to`, attacker to
 /// target), units/s: its own speed that way, at most `cap` (its running speed, as a
 /// frame's step after a MoveTo is no run), less the target's speed away from it. A
@@ -1685,6 +1703,19 @@ pub(crate) fn is_gun(c: &Combat, w: &WeaponStats, id: FormId) -> bool {
 /// The navmesh, the player's place, the battle's counts, and who the AI moves.
 type Where<'w> = (Option<Res<'w, NavState>>, Option<Res<'w, Location>>, ResMut<'w, Battle>, Option<Res<'w, crate::residents::Residents>>);
 
+/// A staged seam's slots, openings and far collision, for a shot's clearance line
+/// across the opening (`fight`, #8713).
+type SeamClearInputs<'w> = (Option<Res<'w, crate::place_layers::PlaceSlots>>, Option<Res<'w, nvf_play::seamless::seam::SeamFrames>>, Option<ResMut<'w, nvf_play::phys::StagedPhys>>);
+
+/// Whether `feet` (drawn, in the current world's frame) is within
+/// [`fnv_sim::seam::SEAM_REACH`] of a staged seam's opening `frame` (#8713): the far
+/// world's actors there fight and are fought across the opening; farther staged
+/// actors stay out, as behind a seamless door.
+fn seam_near(frame: &fnv_world::doorway::DoorFrame, feet: [f32; 3]) -> bool {
+    let local = frame.local(feet);
+    local[0].hypot(local[1]) <= fnv_sim::seam::SEAM_REACH
+}
+
 /// Whether a hit reaction that began at `at` and lasts `length` seconds still plays at
 /// `clock`: the actor staggers (`Flinch` stays on it after the clip ends).
 fn staggers(at: f32, length: f32, clock: f32) -> bool {
@@ -1871,6 +1902,7 @@ pub(crate) fn fight(
     (muzzles, nodes, staged): (Query<(&Muzzle, &GlobalTransform)>, Query<&GlobalTransform>, crate::world::StagedHold),
     (mut fire, mut strike, mut anims): (MessageWriter<ActorFire>, MessageWriter<ActorStrike>, MessageWriter<PlayAttack>),
     (mut times, shooters, door): (ResMut<AttackTimes>, Option<Res<crate::use_weapon::Shooters>>, Option<Res<nvf_play::seamless::Staged>>),
+    (seam_slots, seam_frames, mut staged_phys): SeamClearInputs<'_>,
     (cstats, control, mut grenade_probe): (Option<Res<CombatStats>>, Option<Res<PlayerControl>>, ResMut<nvf_play::combat::held_grenade_probe::Probe>),
 ) {
     let dt = time.delta_secs();
@@ -1878,7 +1910,7 @@ pub(crate) fn fight(
     // A menu or a conversation holds the game; so does a loading screen (`Game::loading`) or
     // a seamless door's black from E on (`Staged::holds_world`): nobody opens fire through
     // it (#5771).
-    if rt.game.time_held() || rt.game.loading || door.is_some_and(|d| d.holds_world()) {
+    if rt.game.time_held() || rt.game.loading || door.as_deref().is_some_and(|d| d.holds_world()) {
         return;
     }
     // Blows blocked since last frame (docs/design/combat-ai.md §14.3).
@@ -1905,15 +1937,25 @@ pub(crate) fn fight(
     };
     // Where everyone is: feet and chest (game space), and size. Not the staged place's
     // actors (behind a seamless door, `world::in_staged_place`): nobody there fights or is
-    // fought from here, as nobody in an unloaded place is.
+    // fought from here, as nobody in an unloaded place is. Through a staged seam's
+    // opening (#8713) the far world's actors within [`SEAM_REACH`] of it fight and are
+    // fought like any other: their drawn transforms already sit in this world's frame,
+    // their shots split at the opening (`shot_clear_seam`, below) and fly on in the far
+    // world (`combat::SeamThrough`), as detection already measures them.
+    let seam_frame = seam_slots.as_deref().filter(|s| s.seam).and(door.as_deref()).and_then(|d| d.place.as_ref()).filter(|p| p.link.kind == fnv_sim::refs::LinkKind::WorldGate).map(|p| p.link.near);
     let mut places: HashMap<u32, (V3, V3, f32)> = HashMap::new();
     for (e, rig, g, vis, _, dying, corpse, ..) in &actors {
-        if vis.get() && !dying && !corpse && !crate::world::in_staged_place(&staged, e) {
-            let feet = bevy_to_game(g.translation()).to_array();
-            let scale = g.affine().transform_vector3(Vec3::Z).length().max(0.1);
-            let eye = EYE_HEIGHT * scale * if crouched_now.contains(&rig.reference) { stance::CROUCH_EYE } else { 1.0 };
-            places.insert(rig.reference, (feet, crate::detection::eyes_of(phys.as_deref(), rig.reference, feet, eye), scale));
+        if !vis.get() || dying || corpse {
+            continue;
         }
+        let feet = bevy_to_game(g.translation()).to_array();
+        let seam_near = seam_frame.is_some_and(|f| seam_near(&f, feet));
+        if crate::world::in_staged_place(&staged, e) && !seam_near {
+            continue;
+        }
+        let scale = g.affine().transform_vector3(Vec3::Z).length().max(0.1);
+        let eye = EYE_HEIGHT * scale * if crouched_now.contains(&rig.reference) { stance::CROUCH_EYE } else { 1.0 };
+        places.insert(rig.reference, (feet, crate::detection::eyes_of(phys.as_deref(), rig.reference, feet, eye), scale));
     }
     if let Some(p) = player.as_deref() {
         places.insert(FormId::PLAYER_REF.0, (p.feet, p.eye(), 1.0));
@@ -2225,6 +2267,7 @@ pub(crate) fn fight(
                         approach,
                         swing: None,
                         walk_feet: None,
+                        frame_feet: None,
                         velocity: [0.0, 0.0],
                         hiding: false,
                         hide_seen: 0.0,
@@ -2434,6 +2477,14 @@ pub(crate) fn fight(
             g.awareness.engage.insert(me, want);
             // Its Combat Radius (§17.4): a hit moves where it measures from; it pursues a
             // target beyond the radius only until it has come that far itself, then holds.
+            // A seam walk-through moved the frame its feet are drawn in (#8713,
+            // [`frame_shift`]): what it measures its fight from moves with it.
+            if let Some(d) = frame_shift(fighter.frame_feet, feet) {
+                fighter.anchor = vec::add(fighter.anchor, d);
+                fighter.walk_feet = fighter.walk_feet.map(|w| vec::add(w, d));
+                fighter.target_feet = None;
+            }
+            fighter.frame_feet = Some(feet);
             if health < fighter.anchor_health - 0.5 {
                 fighter.anchor = feet;
             }
@@ -3358,7 +3409,18 @@ pub(crate) fn fight(
                         } else if t.wall.is_some_and(|w| clock < w.recheck_at) {
                             trigger = false;
                         } else {
-                            match tactics::shot_clear(phys.as_deref_mut(), eyes, muzzle_at.get(&id).copied().or_else(|| embedded_at(id, ws)), tchest, teyes) {
+                            let muzzle = muzzle_at.get(&id).copied().or_else(|| embedded_at(id, ws));
+                            // Through a staged seam's opening (#8713) the clearance line
+                            // splits like detection's sight: part in each world.
+                            let seam_pick = seam_slots.as_deref().filter(|s| s.seam).zip(seam_frames.as_deref()).zip(location.as_deref()).and_then(|((_, fr), loc)| {
+                                let staged_door = door.as_deref().and_then(|d| d.place.as_ref()).map(|p| p.link.door);
+                                crate::detection::seam_pick(&fr.table, &fr.frames, staged_door, loc.world, eyes)
+                            });
+                            let clear = match (seam_pick, staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut())) {
+                                (Some((frame, off)), Some(far)) => tactics::shot_clear_seam(phys.as_deref_mut(), Some(far), &frame, off, eyes, muzzle, tchest, teyes),
+                                _ => tactics::shot_clear(phys.as_deref_mut(), eyes, muzzle, tchest, teyes),
+                            };
+                            match clear {
                                 Some(p) => {
                                     aim_at = p;
                                     t.shot_line = Some((target.0, clock + tactics::LINE_CLEAR_FOR, p));
@@ -4740,6 +4802,21 @@ mod tests {
         assert!((stop - 80.0).abs() < 1e-4 && (resume - 100.0).abs() < 1e-4);
     }
 
+    /// #8713: a staged actor fights across a seam only within the opening's reach:
+    /// just inside either side counts, beside the opening at the reach's edge counts,
+    /// beyond it (deep in the far world, or far along the wall) does not.
+    #[test]
+    fn seam_near_counts_only_within_reach_of_the_opening() {
+        // The opening faces +x at the origin, 200 wide: front is +x (this world).
+        let frame = fnv_world::doorway::DoorFrame { origin: [0.0; 3], n: [1.0, 0.0], half_width: 100.0, height: 300.0 };
+        assert!(seam_near(&frame, [200.0, 0.0, 0.0]), "in front of the opening");
+        assert!(seam_near(&frame, [-179.0, 0.0, 0.0]), "just inside, where a pursuer stops at the flip");
+        assert!(seam_near(&frame, [-1000.0, 300.0, 0.0]), "inside, off-axis");
+        assert!(seam_near(&frame, [0.0, fnv_sim::seam::SEAM_REACH, 0.0]), "at the reach beside the opening");
+        assert!(!seam_near(&frame, [-9000.0, 0.0, 0.0]), "deep in the far world");
+        assert!(!seam_near(&frame, [0.0, fnv_sim::seam::SEAM_REACH + 1.0, 0.0]), "past the reach beside the opening");
+    }
+
     #[test]
     fn a_gun_reaches_its_max_range_and_its_projectile_range() {
         // The flamer: max range 650, its flame goes 640 (FalloutNV.esm WeapFlamer,
@@ -5146,6 +5223,7 @@ mod tests {
             approach: Default::default(),
             swing: None,
             walk_feet: None,
+            frame_feet: None,
             velocity: [0.0, 0.0],
             hiding: false,
             hide_seen: 0.0,
@@ -5183,6 +5261,21 @@ mod tests {
         assert!(!keep_fighter_while_target_absent(&mut x, State::Combat, true, false, 20.0));
         assert!(!keep_fighter_while_target_absent(&mut x, State::Combat, false, true, 20.0));
         assert!(!keep_fighter_while_target_absent(&mut x, State::Normal, true, true, 20.0));
+    }
+
+    /// #8713: after a seam walk-through the fighter's drawn feet jump by the seam offset;
+    /// its fight's anchor must move with them, or it reads 111,000 units from where its
+    /// fight began and stops pursuing. A step, however long, is no shift.
+    #[test]
+    fn a_seam_frame_shift_carries_the_fight_anchor_and_a_step_does_not() {
+        let t = [19082.7, -110106.8, -3327.5];
+        let before = [-9700.0, 102800.0, 4330.0];
+        let after = vec::add(before, t);
+        let d = frame_shift(Some(before), after).expect("the seam's jump is a shift");
+        let anchor = vec::add([-9750.0, 102760.0, 4330.0], d);
+        assert!(vec::sub(after, anchor)[0].hypot(vec::sub(after, anchor)[1]) < 100.0, "anchor stays near the fighter");
+        assert_eq!(frame_shift(Some(before), [before[0] + 300.0, before[1], before[2]]), None, "a run is no shift");
+        assert_eq!(frame_shift(None, after), None, "a first frame is no shift");
     }
 
     /// A Securitron's launcher grenade (FalloutNV.esm `SecuritronGrenadeProjectile`:

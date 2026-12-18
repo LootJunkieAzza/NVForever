@@ -298,11 +298,14 @@ fn create_placeholder(device: &RenderDevice) -> AlbedoPlaceholder {
     }
 }
 
-/// Give the main camera's view bevy_pbr's `NvfSkinAlbedoBindings` (bindings 51-52), inserted
-/// only here as bevy_pbr requires; [`prepare`] points them at this frame's textures.
+/// Give the main camera's view (and the seamless locations' portal view,
+/// portal.rs, at the same pose) bevy_pbr's `NvfSkinAlbedoBindings`
+/// (bindings 51-52), inserted only here as bevy_pbr requires; [`prepare`]
+/// points them at this frame's textures.
+#[allow(clippy::type_complexity)]
 fn extract_skin_albedo(
     mut commands: Commands,
-    cams: Extract<Query<RenderEntity, With<FlyCam>>>,
+    cams: Extract<Query<RenderEntity, Or<(With<FlyCam>, With<crate::portal::PortalCamera>)>>>,
     bound: Query<Entity, With<NvfSkinAlbedoBindings>>,
     device: Res<RenderDevice>,
     mut placeholder: Local<Option<(TextureView, TextureView)>>,

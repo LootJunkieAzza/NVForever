@@ -826,6 +826,7 @@ impl Plugin for SkyPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "sky.wesl");
         app.add_plugins(MaterialPlugin::<SkyMaterial>::default());
+        app.init_resource::<SeamCrossed>();
         app.add_systems(Update, sync_smooth_sun.after(update_sky));
     }
 }
@@ -1348,6 +1349,52 @@ impl SkyState {
         if self.region_cell.is_some() {
             self.follow_climate(true);
         }
+    }
+
+    /// [design, #8713] A seam walk-through changed the worldspace with the view
+    /// unmoved: record the sampled cell in the new worldspace so the next
+    /// outdoor placement is not a fresh (snapping) one. The weather, its fade
+    /// and the lists are untouched here; `worldspace::script_sky` adopts the
+    /// new climate's lists there.
+    pub(crate) fn seam_rebase(&mut self, world: u32, x: f32, y: f32) {
+        self.region_cell = Some((world, fnv_world::cell_of(x, y)));
+    }
+
+    /// Adopt this (freshly built, new climate) sky's weather lists at a seam
+    /// walk-through (#8713) keeping what is shown: the weather, the weather
+    /// fading out and the fade's progress, a script's weather (held or not)
+    /// and the worldspace image space stay the old sky's, so the sun, the
+    /// ambient light and fog `update_sky` writes from them, and the grade,
+    /// do not move on the frame after the flip; the new lists (the climate's
+    /// and the new worldspace's regions) take over for the next roll, which
+    /// `rolled_for` - set to the new lists' key, with the shown weather as
+    /// the pick - keeps from happening at the flip itself. `region` and
+    /// `region_cell` are the new worldspace's sampled region (a FormID the
+    /// new lists may not hold) and cell around the player.
+    pub(crate) fn adopt_seam_lists(&mut self, from: &Self, region: Option<u32>, region_cell: Option<(u32, (i32, i32))>) {
+        self.weather = from.weather.clone();
+        self.prev = from.prev.clone();
+        self.fade = from.fade;
+        self.pinned = from.pinned;
+        self.resume = None;
+        self.pick = self.weather.form_id;
+        self.script = from.script.map(|sw| ScriptWeather { roll: self.rolls, ..sw });
+        self.keep_once = from.keep_once;
+        self.hour_index = from.hour_index;
+        for w in std::iter::once(&self.weather).chain(self.prev.iter()) {
+            if let Some(a) = from.adapters.get(&w.form_id) {
+                self.adapters.insert(w.form_id, *a);
+            }
+        }
+        self.image_space = from.image_space;
+        self.world_image_space_id = from.world_image_space_id;
+        self.source = region.and_then(|f| self.regions.iter().position(|r| r.region.form_id == f));
+        self.region_cell = region_cell;
+        self.placed = from.placed;
+        let src = self.source.map(|i| self.regions[i].region.form_id);
+        let el = self.eligible_now();
+        self.rolled_for = Some((src, el.iter().map(|w| w.weather).collect()));
+        self.changed = true;
     }
 
     /// A loaded game's part of the sky ([`SAVE_HOOK`]), before the first look at the weather
@@ -2575,6 +2622,83 @@ impl SkyState {
     }
 }
 
+/// [design, #8713] The last seam walk-through crossing, recorded from the
+/// `PlaceSwap` itself (`offset: Some(_)`, nvf-play `seamless::swap`) by
+/// [`note_seam_swaps`]: the worldspaces either side, the translation from
+/// `from_world` into `to_world`, and the player's feet in `to_world` (the
+/// swap's own `feet`). Consumers that must not react to the flip as a travel
+/// (the sky here, cloud_shadows.rs, distant_lights.rs) take each crossing
+/// once with [`SeamCrossed::take`], keyed on the generation: a position
+/// heuristic cannot be trusted here, because the simulation's player (in
+/// `SimState`'s world) and `Game`'s world are exchanged by nvf-play's
+/// `with_world` around its ticks, so a peek at `Game`'s player in the flip
+/// frame still reads the old worldspace's feet [observed: smoke
+/// seamless-location-walk-in, 2026-12-18: the region roll and the climate
+/// rebuild both fired in the flip frame on stale feet].
+#[derive(Resource, Clone, Copy, Default, Debug)]
+pub(crate) struct SeamCrossed {
+    pub from_world: u32,
+    pub to_world: u32,
+    /// The translation from `from_world` into `to_world` (`PlaceSwap::offset`).
+    pub offset: [f32; 3],
+    /// The player's feet in `to_world` at the crossing (`PlaceSwap::feet`).
+    pub feet: [f32; 3],
+    /// Crossings recorded so far; 0 is none.
+    pub generation: u64,
+}
+
+impl SeamCrossed {
+    /// Take the recorded crossing for a consumer now drawing `current_world`,
+    /// marking `seen` (the consumer's last taken generation) past it: `Some`
+    /// once, when the consumer's world is the one entered. Still showing
+    /// `from_world` (the swap recorded, this consumer's view of the world not
+    /// yet flipped): `None` and `seen` unchanged, so a later frame takes it.
+    /// A crossing neither side matches (travel moved on past it): consumed
+    /// unseen, so it cannot fire late.
+    pub(crate) fn take(&self, seen: &mut u64, current_world: u32) -> Option<SeamCrossed> {
+        if self.generation == 0 || self.generation == *seen {
+            return None;
+        }
+        if self.to_world == current_world {
+            *seen = self.generation;
+            return Some(*self);
+        }
+        if self.from_world == current_world {
+            return None;
+        }
+        *seen = self.generation;
+        None
+    }
+}
+
+/// Record seam walk-throughs (`PlaceSwap` with `offset: Some(_)`; a door
+/// crossing's `None` is a travel and records nothing) in [`SeamCrossed`], for
+/// the consumers named there. Registered after `PlaySet::Physics` (where
+/// nvf-play sends the swap) and before them (main.rs), so the crossing is
+/// there in the flip frame whatever the render side's own ordering.
+pub(crate) fn note_seam_swaps(mut swaps: MessageReader<nvf_play::seamless::PlaceSwap>, mut crossed: ResMut<SeamCrossed>) {
+    for sw in swaps.read() {
+        let Some(off) = sw.offset else { continue };
+        crossed.from_world = sw.from.world;
+        crossed.to_world = sw.to.world;
+        crossed.offset = off;
+        crossed.feet = sw.feet;
+        crossed.generation = crossed.generation.wrapping_add(1);
+        if crossed.generation == 0 {
+            crossed.generation = 1;
+        }
+    }
+}
+
+/// Whether two climates draw the same sky entities (`setup_sky`: the dome
+/// around the sun and glare textures, the night model and the moon's
+/// presence and phase length): the weather list, the sun's timings and the
+/// volatility adopted with the climate do not change what is spawned, so a
+/// seam flip between such climates keeps the entities it has.
+pub(crate) fn sky_look_same(a: &Climate, b: &Climate) -> bool {
+    a.sun_texture == b.sun_texture && a.sun_glare_texture == b.sun_glare_texture && a.model == b.model && a.moons == b.moons
+}
+
 /// Sample weather regions at cell entry or placement, using the camera point
 /// [design: `SkyState::place_outdoors`, #2531]. Indoors (checked via [`indoors`] so
 /// interior cells without XCLL/template lighting do not sample exterior regions with
@@ -2585,6 +2709,8 @@ pub fn weather_region(
     mut sky: ResMut<SkyState>,
     streamer: Option<Res<crate::world::Streamer>>,
     start_sky: Option<Res<crate::pilot::batch::StartSky>>,
+    seam: Option<Res<SeamCrossed>>,
+    mut seam_seen: Local<u64>,
 ) {
     // A reused worker has restored the destination sky while the old world is
     // still drawn under the cover. Sample its region when that world switches.
@@ -2599,6 +2725,18 @@ pub fn weather_region(
         return;
     }
     let g = crate::world::bevy_to_game(t.translation);
+    // A seam walk-through (#8713) changed the worldspace with no travel:
+    // `place_outdoors` would take it for a fresh placement and snap (leaving
+    // the old worldspace's region rolled the weather in the flip frame
+    // [observed: smoke seamless-location-walk-in]). Rebase the sampled cell
+    // into the new worldspace at the camera's cell - the cell
+    // `place_outdoors` samples - and keep the shown weather; later cell
+    // entries place normally (a fade, never a snap), and
+    // `worldspace::script_sky` adopts the new climate's lists there.
+    if seam.as_deref().is_some_and(|s| s.take(&mut seam_seen, world.world).is_some()) {
+        sky.seam_rebase(world.world, g.x, g.y);
+        return;
+    }
     sky.place_outdoors(world.weather_regions, world.world, g.x, g.y);
 }
 
@@ -2959,6 +3097,7 @@ pub fn setup_sky(
     commands.spawn((
         Name::new("Sky"),
         SkyDome(dome),
+        crate::place_layers::SeamSky,
         Mesh3d(meshes.add(sky_mesh(&atmosphere, weights))),
         // Opaque, so it is drawn before every transparent part of the world.
         MeshMaterial3d(materials.add({
@@ -2980,6 +3119,7 @@ pub fn setup_sky(
             commands.spawn((
                 Name::new(format!("Cloud layer {layer}.{set}")),
                 CloudLayer { layer, set, shows: None },
+                crate::place_layers::SeamSky,
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(materials.add({
                     let mut m = sky_material(
@@ -3013,6 +3153,7 @@ pub fn setup_sky(
             commands.spawn((
                 Name::new("Stars"),
                 Stars,
+                crate::place_layers::SeamSky,
                 Mesh3d(meshes.add(sorted_sky_mesh(shape, vec![[1.0; 4]; shape.positions.len()]))),
                 MeshMaterial3d(materials.add({
                     let mut m = sky_material(StandardMaterial {
@@ -3047,6 +3188,7 @@ pub fn setup_sky(
         commands.spawn((
             Name::new("Moon disc"),
             MoonDisc { phases, shown: None },
+            crate::place_layers::SeamSky,
             Mesh3d(meshes.add(Mesh::from(Rectangle::new(MOON_SIZE, MOON_SIZE)))),
             MeshMaterial3d(materials.add({
                 let mut m = moon_material();
@@ -5080,6 +5222,176 @@ mod tests {
         assert!(to.script.is_none());
         to.set_live_global(GATE, 1.0);
         assert_eq!(to.weather.form_id, GATED);
+    }
+
+    /// #8713: at a seam walk-through the new climate's lists are adopted keeping
+    /// the shown weather (and its fade, a script's weather and the image
+    /// space); the next natural roll (leaving the sampled cell) picks from the
+    /// new lists. A classic travel (`carry_weather_from` with no script
+    /// weather) keeps today's behaviour: the fresh sky's own pick stands.
+    #[test]
+    fn seam_adopt_keeps_the_shown_weather_and_rolls_from_the_new_lists_later() {
+        let weather = |id| Weather { form_id: id, edid: Some(format!("W{id}")), ..Default::default() };
+        let mut from = sky_started_on_held();
+        from.place(Some(None), false);
+        from.weather = weather(HELD);
+        from.prev = Some(weather(LISTED));
+        from.fade = 0.3;
+        from.script = Some(ScriptWeather { hold: false, roll: 0 });
+        from.image_space = Some(fnv_world::imagespace::Cinematic { saturation: 0.42, ..Default::default() });
+        from.world_image_space_id = Some(555);
+        let mut to = sky_started_on_held();
+        to.climate.form_id = 100;
+        to.clock_seen = true;
+        to.weather = weather(7);
+        to.choices = vec![
+            Choice { weather: weather(7), chance: 100, global: None },
+            Choice { weather: weather(8), chance: 100, global: None },
+        ];
+        to.regions = vec![RegionList {
+            region: RegionWeather { form_id: 3, edid: Some("NewRegion".into()), world: Some(22), ..Default::default() },
+            choices: vec![Choice { weather: weather(9), chance: 100, global: None }],
+        }];
+        to.image_space = Some(fnv_world::imagespace::Cinematic::default());
+        to.world_image_space_id = Some(999);
+        let rolls = to.rolls;
+        to.adopt_seam_lists(&from, Some(3), Some((22, fnv_world::cell_of(150.0, 150.0))));
+        assert_eq!((to.weather.form_id, to.prev.as_ref().unwrap().form_id, to.fade), (HELD, LISTED, 0.3));
+        assert_eq!((to.pick, to.climate.form_id), (HELD, 100));
+        assert_eq!(to.image_space, from.image_space);
+        assert_eq!(to.world_image_space_id, Some(555));
+        assert_eq!(to.region(), Some("NewRegion"));
+        assert!(to.script.is_some_and(|sw| !sw.hold && sw.roll == rolls));
+        // The sampled cell in the new worldspace: no fresh placement, no snap.
+        let outlines = vec![RegionWeather {
+            form_id: 3,
+            edid: Some("NewRegion".into()),
+            world: Some(22),
+            areas: vec![vec![[100.0, 100.0], [200.0, 100.0], [200.0, 200.0], [100.0, 200.0]]],
+            flags: fnv_world::sky::REGION_WEATHER_OVERRIDE,
+            ..Default::default()
+        }];
+        to.place_outdoors(&outlines, 22, 150.0, 150.0);
+        assert_eq!((to.weather.form_id, to.prev.as_ref().unwrap().form_id, to.fade, to.rolls), (HELD, LISTED, 0.3, rolls));
+        // Leaving the cell (outside every region) rolls from the new climate's
+        // list and ends the script's weather, as a natural roll does.
+        to.place_outdoors(&outlines, 22, 4096.0, 150.0);
+        assert!((7..=8).contains(&to.weather.form_id), "rolled from the new list: {}", to.weather.form_id);
+        assert_eq!(to.prev.as_ref().unwrap().form_id, LISTED);
+        assert_eq!(to.fade, 0.0);
+        assert!(to.script.is_none());
+        assert_eq!(to.rolls, rolls + 1);
+
+        // Classic travel: a fresh sky with no script weather keeps its own pick.
+        let mut travelled = sky_started_on_held();
+        travelled.climate.form_id = 100;
+        travelled.weather = weather(7);
+        travelled.choices = to.choices.clone();
+        let mut plain = sky_started_on_held();
+        plain.weather = weather(LISTED);
+        plain.script = None;
+        travelled.carry_weather_from(&plain);
+        assert_eq!(travelled.weather.form_id, 7, "travel keeps the new climate's pick, as before");
+    }
+
+    #[test]
+    fn seam_crossed_take_waits_for_the_entered_world_and_fires_once() {
+        let crossed = SeamCrossed { from_world: 11, to_world: 22, offset: [1000.0, 0.0, 0.0], feet: [1.0, 2.0, 3.0], generation: 7 };
+        let mut seen = 0;
+        assert!(crossed.take(&mut seen, 11).is_none() && seen == 0, "not yet flipped in this view: not consumed");
+        let got = crossed.take(&mut seen, 22).expect("the entered world takes it");
+        assert_eq!((got.offset, got.feet, seen), ([1000.0, 0.0, 0.0], [1.0, 2.0, 3.0], 7));
+        assert!(crossed.take(&mut seen, 22).is_none(), "once only");
+        let mut seen2 = 0;
+        assert!(crossed.take(&mut seen2, 33).is_none() && seen2 == 7, "superseded by other travel: consumed unseen");
+        assert!(SeamCrossed::default().take(&mut seen2, 22).is_none(), "no crossing recorded");
+    }
+
+    /// #8713 reproduces the smoke order: the swap is applied (`WorldData` already
+    /// the entered worldspace), then `note_seam_swaps` and `weather_region` run
+    /// (chained as in main.rs). Leaving the old worldspace's region must not roll
+    /// or snap: the shown weather and its fade stand, and the sampled cell is
+    /// rebased into the new worldspace. A classic swap (no offset) right after
+    /// still snaps through `place_outdoors` as before.
+    #[test]
+    fn seam_swap_then_weather_region_keeps_the_shown_weather() {
+        let (mut sky, regions11) = region_test_sky();
+        sky.place_outdoors(&regions11, 11, 150.0, 150.0);
+        assert_eq!((sky.region(), sky.weather.form_id), (Some("TestRegion"), 4));
+        sky.prev = Some(Weather { form_id: LISTED, ..Default::default() });
+        sky.fade = 0.3;
+        let rolls = sky.rolls;
+        let lo: &'static fnv_esm::LoadOrder = Box::leak(Box::new(fnv_esm::LoadOrder::new(&[]).unwrap()));
+        let schema: &'static fnv_esm::Schema = Box::leak(Box::new(fnv_esm::Schema::load_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/fnv")).unwrap()));
+        let world = crate::world::WorldData {
+            persistent_cache: Default::default(),
+            lo,
+            schema,
+            index: Box::leak(Box::new(fnv_world::WorldIndex::default())),
+            world: 22,
+            persistent_by_grid: HashMap::new(),
+            imposters: Box::leak(Box::new(fnv_world::imposter::ImposterRegions::build(lo, schema))),
+            weather_regions: Box::leak(regions11.clone().into_boxed_slice()),
+            dropped_plugins: Vec::new(),
+        };
+        let mut app = App::new();
+        app.insert_resource(world)
+            .insert_resource(sky)
+            .init_resource::<SeamCrossed>()
+            .add_message::<nvf_play::seamless::PlaceSwap>()
+            .add_systems(Update, (note_seam_swaps, weather_region).chain());
+        let pos = crate::world::game_to_bevy().transform_point(Vec3::new(150.0, 150.0, 0.0));
+        app.world_mut().spawn((Transform::from_translation(pos), FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }));
+        let swap = |from: u32, to: u32, offset: Option<[f32; 3]>| nvf_play::seamless::PlaceSwap {
+            from: nvf_play::Location { world: from, interior: None },
+            to: nvf_play::Location { world: to, interior: None },
+            door: 1,
+            partner: 2,
+            cell: 0,
+            feet: [150.0, 150.0, 0.0],
+            heading_deg: 0.0,
+            mode: nvf_play::seamless::SwapMode::Cut,
+            offset,
+        };
+        app.world_mut().write_message(swap(11, 22, Some([1000.0, 0.0, 0.0])));
+        app.update();
+        let sky = app.world().resource::<SkyState>();
+        assert_eq!((sky.weather.form_id, sky.prev.as_ref().map(|p| p.form_id), sky.fade, sky.rolls), (4, Some(LISTED), 0.3, rolls), "no roll on leaving the old region");
+        assert_eq!(sky.region_cell, Some((22, fnv_world::cell_of(150.0, 150.0))), "rebased into the entered worldspace");
+        assert_eq!(app.world().resource::<SeamCrossed>().generation, 1);
+        app.update();
+        let sky = app.world().resource::<SkyState>();
+        assert_eq!((sky.weather.form_id, sky.rolls), (4, rolls), "still no roll on the next frame");
+        // A classic swap (no offset) records nothing and snaps as before.
+        app.world_mut().resource_mut::<crate::world::WorldData>().world = 33;
+        app.world_mut().write_message(swap(22, 33, None));
+        app.update();
+        assert_eq!(app.world().resource::<SeamCrossed>().generation, 1, "a door crossing is not a seam");
+        assert_eq!(app.world().resource::<SkyState>().weather.form_id, LISTED, "travel still re-places at once");
+    }
+
+    #[test]
+    fn seam_sky_look_is_the_entities_climate_not_the_weather_list() {
+        let base = Climate {
+            form_id: 1,
+            sun_texture: Some("Sky\\Sun.dds".into()),
+            sun_glare_texture: Some("sky\\g.dds".into()),
+            model: Some("Sky\\Stars.nif".into()),
+            moons: 131,
+            ..Default::default()
+        };
+        let mut listed = base.clone();
+        listed.form_id = 2;
+        listed.edid = Some("Other".into());
+        listed.weathers = vec![WeatherChoice { weather: 7, chance: 100, global: None }];
+        listed.sunrise = (5.0, 6.0);
+        assert!(sky_look_same(&base, &listed), "only the list and the timings differ");
+        let mut lit = base.clone();
+        lit.sun_glare_texture = Some("sky\\other.dds".into());
+        assert!(!sky_look_same(&base, &lit));
+        let mut unlit = base.clone();
+        unlit.moons = 0;
+        assert!(!sky_look_same(&base, &unlit));
     }
 
     /// #6097: Lonesome Road's finale forces its weather without the override flag; one not

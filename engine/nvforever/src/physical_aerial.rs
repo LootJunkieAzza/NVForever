@@ -411,10 +411,11 @@ fn init_physical_aerial_gpu(
     });
 }
 
+#[allow(clippy::type_complexity)]
 fn extract_physical_aerial(
     mut commands: Commands,
     main: Extract<Option<Res<MainPhysicalAerial>>>,
-    cams: Extract<Query<RenderEntity, With<FlyCam>>>,
+    cams: Extract<Query<RenderEntity, Or<(With<FlyCam>, With<crate::portal::PortalCamera>)>>>,
     bound: Query<Entity, With<NvfAerialLutBindings>>,
     gpu: Option<Res<PhysicalAerialGpu>>,
     mut extracted: ResMut<ExtractedPhysicalAerial>,

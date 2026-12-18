@@ -3195,6 +3195,13 @@ impl Ai {
             aw.search_alarm().map(|a| a.at)
         };
         let Some(at) = at else { return };
+        // The measured spot is drawn (current-world frame); in another space
+        // (across a seam, #8713) bring it into this one, or a rooted actor turns
+        // across the worldspace pair instead of at its target.
+        let at = match crate::alert::current_space(game) {
+            Some(cur) if cur != space => crate::alert::into_space(game, space, self.agents[&actor].walker.feet, cur, at),
+            _ => at,
+        };
         self.combat_face(game, actor, Place { space, pos: at }, dt);
     }
 

@@ -1508,7 +1508,7 @@ fn update_physical_ibl(
             Has<FlyCam>,
             Option<&nvf_assets::reflection_cube::ReflectionCube>,
         ),
-        (With<Camera3d>, Or<(With<FlyCam>, With<ReflectionCamera>, With<LensCamera>)>),
+        (With<Camera3d>, Or<(With<FlyCam>, With<ReflectionCamera>, With<LensCamera>, With<crate::portal::PortalCamera>)>),
     >,
 ) {
     let daylight = emittance.as_deref().map_or(0.0, |e| e.weather_daylight_luma);

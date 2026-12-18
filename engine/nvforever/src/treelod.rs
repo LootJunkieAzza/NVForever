@@ -76,7 +76,16 @@ pub struct DistantTrees {
     drawn: HashMap<Grid, DrawnCell>,
     /// Trees drawn as distant billboards.
     pub count: usize,
+    /// Seam hold (#8713): after a walk-through this set's world is drawn under the
+    /// other root, and the camera re-seats in it over a few frames (its game cell
+    /// passes far from this centre meanwhile): keep choosing for this cell until
+    /// the camera cell is next to it (or the hold runs out).
+    hold: Option<(Grid, u32)>,
 }
+
+/// Frames a seam hold outlasts a camera that never re-seats nearby (~0.5 s at
+/// 60 fps) [design, #8713].
+const HOLD_FRAMES: u32 = 30;
 
 struct DrawnCell {
     entities: Vec<Entity>,
@@ -97,6 +106,32 @@ impl DistantTrees {
         self.want.clear();
         self.reading.clear();
         self.count = 0;
+        self.hold = None;
+    }
+
+    /// Arm the seam hold (#8713) on the centre the cells were chosen for (called when
+    /// the two LOD states trade at a walk-through, `world::apply_seam_layer_swap`).
+    pub fn arm_hold(&mut self) {
+        self.hold = self.centre.map(|c| (c, 0));
+    }
+
+    /// The cell to choose cells for this update: the held centre while a seam hold
+    /// runs and the camera cell is not next to it, else the camera cell (which
+    /// releases the hold, as running out of frames does).
+    fn held_cell(&mut self, cam: Grid) -> (Grid, bool) {
+        let Some((h, frames)) = self.hold else { return (cam, false) };
+        if (cam.0 - h.0).abs().max((cam.1 - h.1).abs()) <= 1 {
+            self.hold = None;
+            return (cam, false);
+        }
+        let frames = frames + 1;
+        if frames > HOLD_FRAMES {
+            self.hold = None;
+            (cam, false)
+        } else {
+            self.hold = Some((h, frames));
+            (h, true)
+        }
     }
 
     /// Take the reach now wanted: when it differs from the one the cells were chosen for,
@@ -182,10 +217,19 @@ pub fn distant_tree_ref(p: &fnv_world::placed::Placement, b: &fnv_world::placed:
 /// the cards always have cells to be built from.
 const READS_IN_FLIGHT: usize = 48;
 
-/// The references of an exterior cell: its own and the persistent ones standing in it.
-fn cell_refs(world: &WorldData, g: Grid) -> Vec<u32> {
-    let mut refs: Vec<u32> = world.grid_cell(g).map(|c| c.refs.clone()).unwrap_or_default();
-    if let Some(p) = world.persistent_by_grid.get(&g) {
+/// The references of exterior cell `g` of worldspace `ws`: its own and the persistent
+/// ones standing in it (the current world's map for `ws == world.world`, the far
+/// world's for a staged seam, #8713).
+fn cell_refs_in(world: &WorldData, ws: u32, g: Grid) -> Vec<u32> {
+    if ws == world.world {
+        let mut refs: Vec<u32> = world.grid_cell(g).map(|c| c.refs.clone()).unwrap_or_default();
+        if let Some(p) = world.persistent_by_grid.get(&g) {
+            refs.extend(p);
+        }
+        return refs;
+    }
+    let mut refs: Vec<u32> = world.grid_cell_in(ws, g).map(|c| c.refs.clone()).unwrap_or_default();
+    if let Some(p) = world.persistent_in(ws).get(&g) {
         refs.extend(p);
     }
     refs
@@ -274,26 +318,70 @@ pub fn update_distant_trees(
     mut materials: ResMut<Assets<BillboardMaterial>>,
     pace: Res<crate::stream_pace::StreamPace>,
     distances: Option<Res<DrawDistances>>,
+    mut staged_lod: Option<ResMut<crate::lod::StagedLod>>,
+    staged_streamer: Option<Res<crate::world::StagedStreamer>>,
 ) {
-    let (flag, far) = (lod.settings.trees, lod.settings.far);
-    let dist = reach(flag, far, distances.map_or_else(|| start_part(flag, far), |d| d.trees));
-    let lod = &mut *lod;
-    let trees = &mut lod.trees;
-    if !lod.enabled || dist <= 0.0 || drawn.streamer.interior.is_some() {
-        if !trees.drawn.is_empty() {
-            trees.clear(&mut commands);
+    let slider = distances.as_deref().map(|d| d.trees);
+    let dist_of = |flag: f32, far: f32| reach(flag, far, slider.unwrap_or_else(|| start_part(flag, far)));
+    let dist = dist_of(lod.settings.trees, lod.settings.far);
+    let eye = camera.single().map(|cam| bevy_to_game(cam.translation())).ok();
+    // The current place (as before), then the staged seam's far world (#8713): its
+    // `LodState` in `StagedLod`, its eye the camera plus the seam offset, its cells
+    // cut out where the staged streamer has drawn them. With no seam staged there
+    // is no far state and nothing runs.
+    {
+        let enabled = lod.enabled;
+        let trees = &mut lod.trees;
+        match (eye, root.single()) {
+            (Some(eye), Ok(root)) if enabled && dist > 0.0 && drawn.streamer.interior.is_none() => {
+                update_place(&mut commands, &world, world.world, trees, root, eye, dist, true, &|g| drawn.tree_level(g), &pace, &mut models, &mut materials);
+            }
+            _ => {
+                if !trees.drawn.is_empty() {
+                    trees.clear(&mut commands);
+                }
+            }
         }
-        return;
     }
-    let (Ok(root), Ok(cam)) = (root.single(), camera.single()) else { return };
-    let g = bevy_to_game(cam.translation());
-    let c = cell_of(g.x, g.y);
+    if let (Some(staged_lod), Some(s_streamer), Some(eye)) = (staged_lod.as_deref_mut(), staged_streamer.as_deref(), eye) {
+        if let Some(state) = staged_lod.0.as_mut() {
+            let off = Vec3::from_array(state.offset);
+            let (enabled, dist, sroot) = (state.enabled, dist_of(state.settings.trees, state.settings.far), state.root);
+            let trees = &mut state.trees;
+            if enabled && dist > 0.0 && s_streamer.0.interior.is_none() {
+                update_place(&mut commands, &world, s_streamer.0.world, trees, sroot, eye + off, dist, false, &|g| s_streamer.0.cell_level(g), &pace, &mut models, &mut materials);
+            } else if !trees.drawn.is_empty() {
+                trees.clear(&mut commands);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_place(
+    commands: &mut Commands,
+    world: &WorldData,
+    ws: u32,
+    trees: &mut DistantTrees,
+    root: Entity,
+    g: Vec3,
+    dist: f32,
+    log_reach: bool,
+    tree_level: &dyn Fn(Grid) -> f32,
+    pace: &crate::stream_pace::StreamPace,
+    models: &mut ModelCtx,
+    materials: &mut Assets<BillboardMaterial>,
+) {
+    let (c, held) = trees.held_cell(cell_of(g.x, g.y));
     if let Some(was) = trees.follow_reach(dist).filter(|was| *was > 0.0) {
-        info!("distant trees: reach {was:.0} -> {dist:.0} units");
+        if log_reach {
+            info!("distant trees: reach {was:.0} -> {dist:.0} units");
+        }
     }
     if trees.centre != Some(c) {
         trees.centre = Some(c);
-        trees.want = cells_within(g.truncate(), dist);
+        let near = if held { Vec2::new((c.0 as f32 + 0.5) * CELL_SIZE, (c.1 as f32 + 0.5) * CELL_SIZE) } else { g.truncate() };
+        trees.want = cells_within(near, dist);
         let keep: HashSet<Grid> = trees.want.iter().copied().collect();
         let gone: Vec<Grid> = trees.drawn.keys().filter(|g| !keep.contains(g)).copied().collect();
         for g in gone {
@@ -311,7 +399,7 @@ pub fn update_distant_trees(
     }
     // Fade steps of the drawn cells follow their cells (culled when fully drawn).
     for (g, d) in trees.drawn.iter_mut() {
-        let k = fade::step(drawn.tree_level(*g));
+        let k = fade::step(tree_level(*g));
         if k != d.step {
             d.step = k;
             for &e in &d.entities {
@@ -339,7 +427,7 @@ pub fn update_distant_trees(
     for &g in trees.want.iter().filter(|g| !trees.drawn.contains_key(g)) {
         if !on_read_threads && missing.len() < per_frame {
             // As before: read here, within the frame's count.
-            trees.cells.entry(g).or_insert_with(|| Arc::new(trees_of(world.lo, world.schema, world.index, &cell_refs(&world, g))));
+            trees.cells.entry(g).or_insert_with(|| Arc::new(trees_of(world.lo, world.schema, world.index, &cell_refs_in(world, ws, g))));
         }
         if trees.cells.contains_key(&g) {
             if missing.len() < per_frame {
@@ -349,7 +437,7 @@ pub fn update_distant_trees(
             let in_flight = trees.reading.len();
             if let std::collections::hash_map::Entry::Vacant(reading) = trees.reading.entry(g) {
                 if in_flight < READS_IN_FLIGHT {
-                    let (lo, schema, index, refs) = (world.lo, world.schema, world.index, cell_refs(&world, g));
+                    let (lo, schema, index, refs) = (world.lo, world.schema, world.index, cell_refs_in(world, ws, g));
                     reading.insert(nvf_assets::read_pool::read_pool().spawn(async move { trees_of(lo, schema, index, &refs) }));
                 }
             }
@@ -365,10 +453,10 @@ pub fn update_distant_trees(
         let mut bases: Vec<u32> = by_base.keys().copied().collect();
         bases.sort_unstable();
         let origin = Vec3::new(g.0 as f32 * CELL_SIZE, g.1 as f32 * CELL_SIZE, 0.0);
-        let step = fade::step(drawn.tree_level(g));
+        let step = fade::step(tree_level(g));
         let mut d = DrawnCell { entities: Vec::new(), trees: 0, step };
         for b in bases {
-            let board = trees.bases.entry(b).or_insert_with(|| board(&world, b, &mut models, &mut materials)).clone();
+            let board = trees.bases.entry(b).or_insert_with(|| board(world, b, models, materials)).clone();
             let Some((mat, size)) = board else { continue };
             let list = &by_base[&b];
             let (mesh, aabb) = cards(list, origin, size);
@@ -450,6 +538,25 @@ mod tests {
         t.centre = Some((3, 4));
         assert_eq!(t.follow_reach(40_000.0), Some(10_000.0));
         assert_eq!(t.centre, None);
+    }
+
+    #[test]
+    fn a_seam_hold_keeps_the_centre_until_the_camera_re_seats() {
+        let mut t = DistantTrees { centre: Some((5, -2)), ..default() };
+        t.arm_hold();
+        assert_eq!(t.hold, Some(((5, -2), 0)));
+        // The camera cell in transit (the old world's numbers in the new world):
+        // the held centre stands, so the drawn cells are not dropped and rebuilt.
+        assert_eq!(t.held_cell((-3, 25)), ((5, -2), true));
+        assert_eq!(t.held_cell((-3, 25)), ((5, -2), true));
+        // Re-seated next to the held centre: released, the camera cell rules again.
+        assert_eq!(t.held_cell((6, -1)), ((6, -1), false));
+        assert!(t.hold.is_none());
+        // A hold that never re-seats runs out.
+        t.arm_hold();
+        t.hold = Some(((5, -2), HOLD_FRAMES));
+        assert_eq!(t.held_cell((-3, 25)), ((-3, 25), false));
+        assert!(t.hold.is_none());
     }
 
     #[test]
