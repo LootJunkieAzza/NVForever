@@ -3384,11 +3384,9 @@ impl App {
                     }
                     // The ray-traced rows where the game's known-crash rule may refuse them
                     // (#8367): a line under the note, the row not greyed.
-                    let note = match self.known_crash_hint(&r.key) {
-                        Some(hint) if r.note.is_empty() => hint,
-                        Some(hint) => format!("{}\n{hint}", r.note),
-                        None => r.note.clone(),
-                    };
+                    // A row an enabled mod overlaps (#8682): its line under the note too.
+                    let hints: Vec<String> = self.known_crash_hint(&r.key).into_iter().chain(self.mod_overlap_hints(&r.key)).collect();
+                    let note = [r.note.clone()].into_iter().chain(hints).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
                     self.setting_row(ui, &r.key, &r.label, &note, r.kind.as_ref(), greyed.as_deref());
                 }
             }
@@ -3993,6 +3991,27 @@ impl App {
         self.edits.get(key).or_else(|| self.stored.get(key)).cloned()
     }
 
+    /// The enabled plugins that overlap one of NVForever's own features while it is on
+    /// (nvf_settings_layout `mod_overlap`, #8682), from the plugin list and the values on the
+    /// Settings page now ([`Self::row_on`]).
+    fn mod_overlaps(&self) -> Vec<nvf_settings_layout::mod_overlap::Found> {
+        let Some(list) = &self.mods else { return Vec::new() };
+        nvf_settings_layout::mod_overlap::find(list.entries.iter().filter(|e| e.active).map(|e| e.name.as_str()), |key| self.row_on(key))
+    }
+
+    /// The lines under row `key` for the overlaps found on it ([`Self::mod_overlaps`]).
+    fn mod_overlap_hints(&self, key: &str) -> Vec<String> {
+        self.mod_overlaps().iter().filter(|f| f.rows_on.contains(&key)).map(|f| f.row_hint()).collect()
+    }
+
+    /// Whether switch `key` is on as the page stands: its value now, else the game's default
+    /// for it (its menu file). Not known: on, so an overlap is shown rather than missed (a
+    /// line of advice, nothing is changed).
+    fn row_on(&self, key: &str) -> bool {
+        let default = || self.rows.iter().find(|r| r.key == key).and_then(|r| r.default.clone());
+        self.current(key).or_else(default).as_deref().and_then(nvf_settings_layout::parse_switch).unwrap_or(true)
+    }
+
     /// Whether the game's rule `rule` holds for the values on the page now (the INI's, or the
     /// changes not saved yet): its row on, or on one of its choices. As the game: a switch on,
     /// a list past its first choice; the input device from `[Controls]`. A parent the INI does
@@ -4465,6 +4484,7 @@ impl App {
         }
         self.mods_toolbar(ui);
         self.install_warn_row(ui);
+        self.mod_overlap_row(ui);
         self.root_ask_row(ui);
         self.mod_note_row(ui);
         self.mod_tags_row(ui);
@@ -8417,6 +8437,19 @@ impl App {
                 self.message = Some(("Install cancelled. Nothing was copied.".into(), false));
             }
         });
+    }
+
+    /// Above the lists: each enabled plugin that does what an NVForever feature that is on does
+    /// (#8682). A warning only: nothing is turned off.
+    fn mod_overlap_row(&mut self, ui: &mut egui::Ui) {
+        let found = self.mod_overlaps();
+        if found.is_empty() {
+            return;
+        }
+        let tip = "A mod for the original that does what one of NVForever's own features does. Both stay on; keeping only one avoids the two showing or acting at once. Report another on NVForever's GitHub (Issues, \"Mod overlaps a built-in feature\").";
+        for f in &found {
+            ui.add(egui::Label::new(RichText::new(f.line()).small().color(theme::p().bad)).wrap()).on_hover_text(tip);
+        }
     }
 
     fn root_ask_row(&mut self, ui: &mut egui::Ui) {

@@ -1120,6 +1120,26 @@ pub fn changed_rows(world: &World, baseline: &[f32]) -> Vec<usize> {
         .collect()
 }
 
+/// A warning line for each enabled plugin that does what one of NVForever's own features does
+/// while that feature is on (nvf_settings_layout `mod_overlap`, #8682): once, with the stored
+/// values applied. Warning only: nothing is turned off [design: the owner decides any
+/// pick-one rule, docs/owner-review.md].
+fn log_mod_overlaps(world: &mut World) {
+    for line in mod_overlap_lines(world) {
+        warn!("{line}");
+    }
+}
+
+/// [`log_mod_overlaps`]' lines: the load order's plugins against the rows as they are now.
+pub(crate) fn mod_overlap_lines(world: &World) -> Vec<String> {
+    let (Some(play), Some(settings)) = (world.get_resource::<crate::PlayWorld>(), world.get_resource::<Settings>()) else { return Vec::new() };
+    let row_on = |key: &str| settings.index(key).is_some_and(|i| (settings.list()[i].get)(world));
+    nvf_settings_layout::mod_overlap::find(play.lo.plugins.iter().map(|p| p.name.as_str()), row_on)
+        .iter()
+        .map(|f| format!("mod overlap ({}): {}", f.overlap.id, f.line()))
+        .collect()
+}
+
 /// The list rows' states as the INI keeps them now, for [`StartChoices`] when there is
 /// none (the page's first-shown Defaults, a run without [`apply_stored`]).
 pub fn choices_now(world: &World) -> StartChoices {
@@ -1134,6 +1154,7 @@ pub(crate) fn setup(app: &mut App) {
     app.add_systems(PostStartup, fix_ui_scale.after(apply_stored));
     app.add_systems(PostStartup, fix_smooth_terrain.after(apply_stored));
     app.add_systems(PostStartup, check_notes.after(apply_stored));
+    app.add_systems(PostStartup, log_mod_overlaps.after(apply_stored));
     // The page for the launcher, once every row is registered (crate::settings_menu).
     app.add_systems(PostStartup, crate::settings_menu::write_menu.after(check_notes));
     app.add_systems(Update, revert_unkept);
@@ -1581,6 +1602,30 @@ mod tests {
 
     fn setting(key: &'static str, group: &'static str) -> Setting {
         Setting { key, group, label: key, note: "", switches: "", get: |w| w.resource::<Lamp>().0, set: |w, on| w.resource_mut::<Lamp>().0 = on, slider: None }
+    }
+
+    /// A made-up load order with a plugin of `nvf_settings_layout::mod_overlap`'s table: one
+    /// line while the overlapping row is on, none once it is off or without a load order (#8682).
+    #[test]
+    fn an_overlapping_mod_is_logged_while_its_feature_is_on() {
+        use crate::script_draw::tests::{record, sub};
+        let plugin = |name: &str| {
+            let hedr = [&1.34f32.to_le_bytes()[..], &0i32.to_le_bytes(), &0x800u32.to_le_bytes()].concat();
+            fnv_esm::Plugin::parse(&record(b"TES4", 0, 0, &[sub(b"HEDR", hedr)]), name.into()).unwrap()
+        };
+        let plugins: &'static [fnv_esm::Plugin] = Box::leak(vec![plugin("MadeUpBase.esm"), plugin("JustAssortedMods.esp")].into_boxed_slice());
+        let lo: &'static fnv_esm::LoadOrder<'static> = Box::leak(Box::new(fnv_esm::LoadOrder::new(plugins).unwrap()));
+        let play = crate::script_draw::tests::play_over(&[]);
+        let mut app = App::new();
+        app.insert_resource(Lamp(true));
+        add_setting(&mut app, setting("quick-loot", "Test"));
+        assert!(mod_overlap_lines(app.world()).is_empty(), "no load order, no line");
+        app.insert_resource(crate::PlayWorld(crate::PlayData { lo, ..play.0 }));
+        let lines = mod_overlap_lines(app.world());
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("mod overlap (jlm-quick-loot): JustAssortedMods.esp is enabled"), "{}", lines[0]);
+        app.world_mut().resource_mut::<Lamp>().0 = false;
+        assert!(mod_overlap_lines(app.world()).is_empty(), "the player has picked the mod");
     }
 
     #[derive(Resource)]
