@@ -38,6 +38,8 @@ pub mod news;
 #[cfg(feature = "desktop")]
 mod path_box;
 #[cfg(feature = "desktop")]
+mod profiler_ui;
+#[cfg(feature = "desktop")]
 mod readable;
 #[cfg(feature = "desktop")]
 mod picture_loader;

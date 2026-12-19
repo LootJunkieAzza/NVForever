@@ -3,12 +3,13 @@
 
 use crate::catalog::{self, Catalog, Kind, Row};
 use crate::catalog::rule_holds;
-use crate::channel::{self as chan, shown_version, Channel};
+use crate::channel::{self as chan, shown_version_for, Channel};
 use crate::home_folder;
 use crate::intro;
 use crate::launch::{self, Start};
 use crate::news::{self, Post, Source};
 use crate::path_box::{self, PathBox, PathKind};
+use crate::profiler_ui;
 use crate::system_dialog;
 use crate::theme;
 use crate::tools::{self, Tool};
@@ -178,7 +179,7 @@ pub fn hand_over_to_wanted_channel() -> bool {
     let Some(home) = EngineHome::user() else { return false };
     let text = std::fs::read_to_string(home.config_file()).unwrap_or_default();
     let Some(here) = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)) else { return false };
-    let Some(dir) = chan::handoff(Channel::this(), chan::wanted(&text), &here, chan::installed) else { return false };
+    let Some(dir) = chan::handoff_for_ui(Channel::this(), chan::wanted(&text), &here, profiler_ui::enabled(), chan::installed) else { return false };
     update::restart(&dir, chan::HANDOFF_ARG).is_ok()
 }
 
@@ -524,14 +525,19 @@ pub struct App {
     nightly_rx: Option<Receiver<LatestResult>>,
     nightly_latest: Option<news::Latest>,
     nightly_error: Option<String>,
-    /// The first switch's dialog (the nightly is not installed yet).
+    /// The newest profiler build, fetched only when the first switch to it opens (#8602).
+    profiler_rx: Option<Receiver<LatestResult>>,
+    profiler_latest: Option<news::Latest>,
+    profiler_error: Option<String>,
+    /// The first switch's dialog (the channel is not installed yet) and the channel it is for.
     switch_open: bool,
+    switch_target: Option<Channel>,
     /// Its "Copy my saves to Nightly" box.
     switch_copy_saves: bool,
-    /// The update under way is that first install, into `<install>/nightly`.
-    upd_new_nightly: bool,
-    /// Remove Nightly's question.
-    remove_nightly_ask: bool,
+    /// The update under way is that first install, into `<install>/nightly` or `<install>/profiler`.
+    upd_new_channel: Option<Channel>,
+    /// Remove Nightly's / Remove Profiler's question.
+    remove_channel_ask: Option<Channel>,
     /// On a nightly: the picker of every published nightly (#8081), its list (fetched when it
     /// opens) and the one picked to install in place of this one, which the update dialog shows
     /// instead of the newest.
@@ -1151,10 +1157,14 @@ impl App {
             nightly_rx: None,
             nightly_latest: None,
             nightly_error: None,
+            profiler_rx: None,
+            profiler_latest: None,
+            profiler_error: None,
+            switch_target: None,
             switch_open: false,
             switch_copy_saves: true,
-            upd_new_nightly: false,
-            remove_nightly_ask: false,
+            upd_new_channel: None,
+            remove_channel_ask: None,
             pick_open: false,
             pick_rx: None,
             pick_list: None,
@@ -1255,7 +1265,7 @@ impl App {
         // The folder the launcher runs from, whether or not nvforever is still beside it.
         if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)) {
             match update::resume_interrupted(&dir, app.game().as_ref()) {
-                Some(Ok(v)) => app.message = Some((format!("An update to {} was interrupted; it has been finished.", shown_version(&v)), false)),
+                Some(Ok(v)) => app.message = Some((format!("An update to {} was interrupted; it has been finished.", shown_version_for(Channel::this(), &v)), false)),
                 Some(Err(e)) => app.message = Some((format!("An interrupted update could not be finished: {e}. Download the release from its page."), true)),
                 None => {}
             }
@@ -1272,16 +1282,17 @@ impl App {
                     // The version the swap wrote (an archive without a launcher leaves this one).
                     let installed = install_dir(app.game().as_ref()).ok().and_then(|d| update::read_manifest(&d)).map_or_else(|| version().to_string(), |m| m.version);
                     app.message = Some(if a == "--updated" {
-                        (format!("Updated to {}. Your saves, settings and mods are as they were.", shown_version(&installed)), false)
+                        (format!("Updated to {}. Your saves, settings and mods are as they were.", shown_version_for(Channel::this(), &installed)), false)
                     } else {
-                        (format!("Rolled back to {}.", shown_version(&installed)), false)
+                        (format!("Rolled back to {}.", shown_version_for(Channel::this(), &installed)), false)
                     });
                 }
                 chan::HANDOFF_ARG => {
                     app.message = Some((
                         match Channel::this() {
-                            Channel::Nightly => format!("This is {}, the experimental build. Its saves are kept apart from Stable's; the Game folder page switches back.", shown_version(version())),
-                            Channel::Stable => format!("This is NVForever {} (Stable).", shown_version(version())),
+                            Channel::Nightly => format!("This is {}, the experimental build. Its saves are kept apart from Stable's; the Game folder page switches back.", shown_version_for(Channel::this(), version())),
+                            Channel::Profiler => format!("This is {}, a Tracy profiler build of main. Automatic reports are off and its saves are kept apart; the Game folder page switches back.", shown_version_for(Channel::Profiler, version())),
+                            Channel::Stable => format!("This is NVForever {} (Stable).", shown_version_for(Channel::this(), version())),
                         },
                         false,
                     ));
@@ -1440,6 +1451,7 @@ impl App {
             // A nightly is offered the newest nightly; a stable launcher the newest release.
             let latest = match Channel::this() {
                 Channel::Nightly => news::fetch_nightly_latest(),
+                Channel::Profiler => news::fetch_profiler_latest(),
                 Channel::Stable => news::fetch_latest(),
             };
             let _ = tx.send(latest);
@@ -1470,6 +1482,14 @@ impl App {
                 Ok(Some(l)) => self.nightly_latest = Some(l),
                 Ok(None) => self.nightly_error = Some("No nightly has been published yet.".into()),
                 Err(e) => self.nightly_error = Some(format!("The nightly could not be found: {e}")),
+            }
+        }
+        if let Some(r) = self.profiler_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.profiler_rx = None;
+            match r {
+                Ok(Some(l)) => self.profiler_latest = Some(l),
+                Ok(None) => self.profiler_error = Some("No profiler build has been published yet.".into()),
+                Err(e) => self.profiler_error = Some(format!("The profiler build could not be found: {e}")),
             }
         }
         let Some(rx) = &self.news_rx else { return };
@@ -2039,7 +2059,7 @@ impl eframe::App for App {
         self.test_shot(ctx);
         self.update_window(ctx, running);
         self.switch_window(ctx);
-        self.remove_nightly_window(ctx);
+        self.remove_channel_window(ctx);
         self.pick_window(ctx);
         self.reports_window(ctx, running);
         self.dlss_licence_window(ctx);
@@ -2201,8 +2221,8 @@ impl App {
                         }
                     }
                     if let Some(l) = &self.latest {
-                        let b = egui::Button::new(RichText::new(format!("Update to {}", shown_version(&l.version))).strong().color(theme::p().on_gold)).fill(theme::p().gold);
-                        if ui.add(b).on_hover_text(format!("{} is out (this is {})", shown_version(&l.version), shown_version(version()))).clicked() {
+                        let b = egui::Button::new(RichText::new(format!("Update to {}", shown_version_for(Channel::this(), &l.version))).strong().color(theme::p().on_gold)).fill(theme::p().gold);
+                        if ui.add(b).on_hover_text(format!("{} is out (this is {})", shown_version_for(Channel::this(), &l.version), shown_version_for(Channel::this(), version()))).clicked() {
                             self.upd_open = true;
                         }
                     }
@@ -2407,9 +2427,12 @@ impl App {
             let bar_h = ui.available_height().clamp(36.0, 148.0);
             let status = self.message.clone();
             ui.horizontal(|ui| {
-                ui.label(RichText::new(shown_version(version())).size((bar_h * 0.42).clamp(10.0, 22.0)).strong().color(theme::p().weak));
+                ui.label(RichText::new(shown_version_for(Channel::this(), version())).size((bar_h * 0.42).clamp(10.0, 22.0)).strong().color(theme::p().weak));
                 if Channel::this() == Channel::Nightly {
                     nightly_badge(ui, (bar_h * 0.26).clamp(10.0, 18.0));
+                }
+                if Channel::this() == Channel::Profiler {
+                    profiler_ui::profiler_badge(ui, (bar_h * 0.26).clamp(10.0, 18.0));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_enabled_ui(!running, |ui| {
@@ -9540,9 +9563,12 @@ impl App {
         card(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(format!("NVForever {}", shown_version(version())));
+                ui.label(format!("NVForever {}", shown_version_for(Channel::this(), version())));
                 if Channel::this() == Channel::Nightly {
                     nightly_badge(ui, 12.0);
+                }
+                if Channel::this() == Channel::Profiler {
+                    profiler_ui::profiler_badge(ui, 12.0);
                 }
             });
             self.channel_row(ui);
@@ -9551,7 +9577,7 @@ impl App {
             match (&install, kept) {
                 (Ok(dir), Some((v, _))) => {
                     let busy = !matches!(self.upd, Upd::Idle | Upd::Failed(_));
-                    let b = ui.add_enabled(!busy, egui::Button::new(format!("Roll back to {}", shown_version(&v))));
+                    let b = ui.add_enabled(!busy, egui::Button::new(format!("Roll back to {}", shown_version_for(Channel::this(), &v))));
                     if b.on_hover_text("Put the version the last update replaced back (this one is kept in its place). Saves, settings and mods are not touched.").clicked() {
                         self.roll_back(dir.clone(), ui.ctx());
                     }
@@ -9567,6 +9593,13 @@ impl App {
                 let busy = !matches!(self.upd, Upd::Idle | Upd::Failed(_));
                 let b = ui.add_enabled(!busy, egui::Button::new("Choose a nightly…"));
                 if b.on_hover_text("Any nightly still published (the newest 7): download it and run it in place of this one.").clicked() {
+                    self.open_pick();
+                }
+            }
+            if Channel::this() == Channel::Profiler && install.is_ok() && profiler_ui::enabled() {
+                let busy = !matches!(self.upd, Upd::Idle | Upd::Failed(_));
+                let b = ui.add_enabled(!busy, egui::Button::new("Choose a profiler build…"));
+                if b.on_hover_text("Any profiler build still published: download it and run it in place of this one.").clicked() {
                     self.open_pick();
                 }
             }
@@ -9753,6 +9786,60 @@ fn nightly_badge(ui: &mut egui::Ui, size: f32) {
     }).response.on_hover_text("An experimental build of the newest code, made every day and checked only by the automatic tests.");
 }
 
+/// What the Version card's Build and Remove rows need to know.
+struct BuildRow {
+    this: Channel,
+    profiler_ui_on: bool,
+    nightly_installed: bool,
+    profiler_installed: bool,
+    can_switch: bool,
+    busy: bool,
+}
+
+/// The Build row: Stable / Nightly (experimental) / Profiler (profiler UI on only), wrapping
+/// when the card is narrow. The channel picked, if it is not this one.
+fn build_row(ui: &mut egui::Ui, r: &BuildRow) -> Option<Channel> {
+    let mut pick = r.this;
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Build:");
+        ui.add_enabled_ui(r.can_switch && !r.busy, |ui| {
+            ui.radio_value(&mut pick, Channel::Stable, "Stable");
+            ui.radio_value(&mut pick, Channel::Nightly, "Nightly (experimental)")
+                .on_hover_text("The newest code, built every day. It may crash or break saves; its saves are kept apart from Stable's.");
+            if r.profiler_ui_on {
+                ui.radio_value(&mut pick, Channel::Profiler, "Profiler")
+                    .on_hover_text("The newest code with the Tracy profiler in it, for finding slow spots. Slower than Stable and Nightly; no automatic reports; its saves are kept apart.");
+            }
+        });
+    });
+    (pick != r.this).then_some(pick)
+}
+
+/// Remove Nightly / Remove Profiler (the latter with the profiler UI on only), wrapping when
+/// narrow. The channel whose button was pressed.
+fn remove_row(ui: &mut egui::Ui, r: &BuildRow) -> Option<Channel> {
+    let remove_nightly = r.this != Channel::Nightly && r.nightly_installed;
+    let remove_profiler = r.profiler_ui_on && r.this != Channel::Profiler && r.profiler_installed;
+    let mut asked = None;
+    if remove_nightly || remove_profiler {
+        ui.horizontal_wrapped(|ui| {
+            if remove_nightly {
+                let b = ui.add_enabled(!r.busy, egui::Button::new("Remove Nightly"));
+                if b.on_hover_text("Delete the nightly build and its cache. Its saves stay in saves\\Nightly.").clicked() {
+                    asked = Some(Channel::Nightly);
+                }
+            }
+            if remove_profiler {
+                let b = ui.add_enabled(!r.busy, egui::Button::new("Remove Profiler"));
+                if b.on_hover_text("Delete the profiler build and its cache. Its saves and captures stay where they are.").clicked() {
+                    asked = Some(Channel::Profiler);
+                }
+            }
+        });
+    }
+    asked
+}
+
 // ---- The Stable / Nightly switch (crate::channel, docs/design/nightly-channel.md §5-§7) ----
 
 impl App {
@@ -9761,37 +9848,38 @@ impl App {
         install_dir(self.game().as_ref())
     }
 
-    /// The Version card's Build row: Stable / Nightly (experimental), and Remove Nightly.
+    /// The Version card's Build row: Stable / Nightly (experimental) / Profiler (with the
+    /// profiler UI on), and Remove Nightly / Remove Profiler.
     fn channel_row(&mut self, ui: &mut egui::Ui) {
+        let profiler_ui_on = profiler_ui::enabled();
+        self.channel_row_with(ui, profiler_ui_on);
+    }
+
+    fn channel_row_with(&mut self, ui: &mut egui::Ui, profiler_ui_on: bool) {
         let this = Channel::this();
         let here = self.here();
-        let nightly = here.as_ref().ok().and_then(|h| chan::dir_of(Channel::Nightly, this, h));
-        let nightly_installed = nightly.as_deref().is_some_and(chan::installed);
-        let busy = !matches!(self.upd, Upd::Idle | Upd::Failed(_));
-        ui.horizontal(|ui| {
-            ui.label("Build:");
-            ui.add_enabled_ui(here.is_ok() && !busy, |ui| {
-                let mut pick = this;
-                ui.radio_value(&mut pick, Channel::Stable, "Stable");
-                ui.radio_value(&mut pick, Channel::Nightly, "Nightly (experimental)")
-                    .on_hover_text("The newest code, built every day. It may crash or break saves; its saves are kept apart from Stable's.");
-                if pick != this {
-                    if pick == Channel::Nightly && !nightly_installed {
-                        self.open_switch(ui.ctx());
-                    } else {
-                        self.switch_channel(pick, ui.ctx());
-                    }
-                }
-            });
-        });
+        let installed = |c: Channel| here.as_ref().ok().and_then(|h| chan::dir_of(c, this, h)).as_deref().is_some_and(chan::installed);
+        let row = BuildRow {
+            this,
+            profiler_ui_on,
+            nightly_installed: installed(Channel::Nightly),
+            profiler_installed: installed(Channel::Profiler),
+            can_switch: here.is_ok(),
+            busy: !matches!(self.upd, Upd::Idle | Upd::Failed(_)),
+        };
+        if let Some(pick) = build_row(ui, &row) {
+            let have = if pick == Channel::Profiler { row.profiler_installed } else { row.nightly_installed };
+            if pick != Channel::Stable && !have {
+                self.open_switch(pick, ui.ctx());
+            } else {
+                self.switch_channel(pick, ui.ctx());
+            }
+        }
         if let Err(e) = &here {
             ui.label(RichText::new(format!("Switching builds: {e}")).small().color(theme::p().weak));
         }
-        if this == Channel::Stable && nightly_installed {
-            let b = ui.add_enabled(!busy, egui::Button::new("Remove Nightly"));
-            if b.on_hover_text("Delete the nightly build and its cache. Its saves stay in saves\\Nightly.").clicked() {
-                self.remove_nightly_ask = true;
-            }
+        if let Some(c) = remove_row(ui, &row) {
+            self.remove_channel_ask = Some(c);
         }
     }
 
@@ -9823,19 +9911,28 @@ impl App {
         }
     }
 
-    /// The first switch to Nightly: open its dialog and look up the newest nightly.
-    fn open_switch(&mut self, ctx: &egui::Context) {
+    /// The first switch to `target` (Nightly or Profiler): open its dialog and look up the
+    /// newest build of it. Only here is the profiler's list asked for.
+    fn open_switch(&mut self, target: Channel, ctx: &egui::Context) {
         self.switch_open = true;
+        self.switch_target = Some(target);
         self.upd_open = false;
-        if self.nightly_latest.is_none() && self.nightly_rx.is_none() {
-            self.nightly_error = None;
+        let profiler = target == Channel::Profiler;
+        let (latest, rx) = if profiler { (&self.profiler_latest, &self.profiler_rx) } else { (&self.nightly_latest, &self.nightly_rx) };
+        if latest.is_none() && rx.is_none() {
             let (tx, rx) = channel();
             let c = ctx.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(news::fetch_nightly_latest());
+                let _ = tx.send(if profiler { news::fetch_profiler_latest() } else { news::fetch_nightly_latest() });
                 c.request_repaint();
             });
-            self.nightly_rx = Some(rx);
+            if profiler {
+                self.profiler_error = None;
+                self.profiler_rx = Some(rx);
+            } else {
+                self.nightly_error = None;
+                self.nightly_rx = Some(rx);
+            }
         }
     }
 
@@ -9845,21 +9942,33 @@ impl App {
         if !self.switch_open {
             return;
         }
+        let target = self.switch_target.unwrap_or(Channel::Nightly);
+        let profiler = target == Channel::Profiler;
         let mut open = true;
         let width = (ctx.content_rect().width() - 160.0).clamp(320.0, 560.0);
         let modal = egui::Modal::new(egui::Id::unique("nightly-switch")).frame(Frame::window(&ctx.global_style()).inner_margin(Margin::symmetric(24, 20))).show(ctx, |ui| {
                 ui.set_width(width);
-                ui.label(RichText::new("Nightly build").size(20.0).strong().color(theme::p().accent_text));
-                ui.label(RichText::new("Experimental: built every day from the newest code.").small().color(theme::p().weak));
+                if profiler {
+                    ui.label(RichText::new("Profiler build").size(20.0).strong().color(theme::p().accent_text));
+                    ui.label(RichText::new("For finding slow spots: a Tracy build of the newest code.").small().color(theme::p().weak));
+                } else {
+                    ui.label(RichText::new("Nightly build").size(20.0).strong().color(theme::p().accent_text));
+                    ui.label(RichText::new("Experimental: built every day from the newest code.").small().color(theme::p().weak));
+                }
                 ui.add_space(8.0);
                 ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
-                ui.label("Nightly builds are made every day from the newest code. They are checked only by the automatic tests, not played through, so they may crash or break saves.");
-                ui.label("The nightly is installed beside this one, in its own folder; Stable stays as it is, and you can switch back on this page at any time. Its saves are kept apart from Stable's. Settings and mods are shared.");
-                let latest = self.nightly_latest.clone();
+                if profiler {
+                    ui.label("The profiler build is the newest code with the Tracy profiler in it, made by hand or once a week. It runs slower than Stable and Nightly, and it sends no automatic reports.");
+                    ui.label("It is installed beside this one, in its own folder; Stable stays as it is, and you can switch back on this page at any time. Its saves are kept apart, in saves\\Profiler. Settings and mods are shared.");
+                } else {
+                    ui.label("Nightly builds are made every day from the newest code. They are checked only by the automatic tests, not played through, so they may crash or break saves.");
+                    ui.label("The nightly is installed beside this one, in its own folder; Stable stays as it is, and you can switch back on this page at any time. Its saves are kept apart from Stable's. Settings and mods are shared.");
+                }
+                let (latest, error) = if profiler { (self.profiler_latest.clone(), self.profiler_error.clone()) } else { (self.nightly_latest.clone(), self.nightly_error.clone()) };
                 let size = latest.as_ref().and_then(|l| update::target().and_then(|t| update::choose_asset(&l.assets, &l.tag, t))).map(|(a, _)| a.size);
-                match (&latest, &self.nightly_error) {
+                match (&latest, &error) {
                     (Some(l), _) => {
-                        ui.label(RichText::new(format!("{}{}", shown_version(&l.version), size.map_or(String::new(), |s| format!(" · download {}", megabytes(s))))).strong());
+                        ui.label(RichText::new(format!("{}{}", shown_version_for(target, &l.version), size.map_or(String::new(), |s| format!(" · download {}", megabytes(s))))).strong());
                     }
                     (None, Some(e)) => {
                         ui.label(RichText::new(e.clone()).color(theme::p().bad));
@@ -9870,11 +9979,13 @@ impl App {
                 }
                 match &self.upd {
                     Upd::Idle => {
-                        ui.checkbox(&mut self.switch_copy_saves, "Copy my saves to Nightly (the originals stay where they are)");
+                        if !profiler {
+                            ui.checkbox(&mut self.switch_copy_saves, "Copy my saves to Nightly (the originals stay where they are)");
+                        }
                         ui.horizontal(|ui| {
                             let ready = latest.is_some() && size.is_some();
                             if ui.add_enabled(ready, gold_button("Install", ready)).clicked() {
-                                self.upd_new_nightly = true;
+                                self.upd_new_channel = Some(target);
                                 self.start_update(ui.ctx());
                             }
                             if ui.button("Cancel").clicked() {
@@ -9901,7 +10012,7 @@ impl App {
                         ui.add(egui::ProgressBar::new(1.0).animate(true).text(Phase::Installing.words()));
                     }
                     Upd::Failed(e) => {
-                        ui.label(RichText::new(format!("The nightly was not installed: {e}")).color(theme::p().bad));
+                        ui.label(RichText::new(format!("The {} was not installed: {e}", if profiler { "profiler build" } else { "nightly" })).color(theme::p().bad));
                         if ui.button("Close").clicked() {
                             self.switch_open = false;
                         }
@@ -9914,29 +10025,28 @@ impl App {
         if !open {
             self.switch_open = false;
         }
-        if !self.switch_open && self.upd_new_nightly && matches!(self.upd, Upd::Working { .. }) {
+        if !self.switch_open && self.upd_new_channel.is_some() && matches!(self.upd, Upd::Working { .. }) {
             // Closed while downloading: stop it.
             self.upd_cancel.store(true, Ordering::Relaxed);
         }
-        if !self.switch_open && matches!(self.upd, Upd::Failed(_) | Upd::Idle) && self.upd_new_nightly {
-            self.upd_new_nightly = false;
+        if !self.switch_open && matches!(self.upd, Upd::Failed(_) | Upd::Idle) && self.upd_new_channel.is_some() {
+            self.upd_new_channel = None;
             self.upd = Upd::Idle;
         }
     }
 
-    /// Remove Nightly's question, then the removal: the nightly folder and its cache. Its saves
-    /// stay (§5).
-    fn remove_nightly_window(&mut self, ctx: &egui::Context) {
-        if !self.remove_nightly_ask {
-            return;
-        }
+    /// Remove Nightly's / Remove Profiler's question, then the removal: the folder and its
+    /// cache. The saves stay (§5).
+    fn remove_channel_window(&mut self, ctx: &egui::Context) {
+        let Some(target) = self.remove_channel_ask else { return };
+        let (name, saves) = if target == Channel::Profiler { ("Profiler", "Its saves and captures stay where they are.") } else { ("Nightly", "Its saves stay in the saves folder's Nightly folder.") };
         let mut answer = None;
-        let modal = egui::Modal::new(egui::Id::unique("nightly-remove")).frame(Frame::window(&ctx.global_style()).inner_margin(Margin::symmetric(24, 20))).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("channel-remove")).frame(Frame::window(&ctx.global_style()).inner_margin(Margin::symmetric(24, 20))).show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.label(RichText::new("Remove Nightly").size(20.0).strong().color(theme::p().accent_text));
-                ui.label(RichText::new("Its saves stay in the saves folder's Nightly folder.").small().color(theme::p().weak));
+                ui.label(RichText::new(format!("Remove {name}")).size(20.0).strong().color(theme::p().accent_text));
+                ui.label(RichText::new(saves).small().color(theme::p().weak));
                 ui.add_space(8.0);
-                ui.label("Delete the nightly build and its cache?");
+                ui.label(format!("Delete the {} build and its cache?", name.to_lowercase()));
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     if ui.add(gold_button("Remove", true)).clicked() {
@@ -9952,10 +10062,10 @@ impl App {
         }
         match answer {
             Some(true) => {
-                self.remove_nightly_ask = false;
-                self.remove_nightly();
+                self.remove_channel_ask = None;
+                self.remove_channel(target);
             }
-            Some(false) => self.remove_nightly_ask = false,
+            Some(false) => self.remove_channel_ask = None,
             None => {}
         }
     }
@@ -9967,8 +10077,9 @@ impl App {
             return;
         }
         let (tx, rx) = channel();
+        let profiler = Channel::this() == Channel::Profiler;
         std::thread::spawn(move || {
-            let _ = tx.send(news::fetch_nightly_list());
+            let _ = tx.send(if profiler { news::fetch_profiler_list() } else { news::fetch_nightly_list() });
         });
         self.pick_rx = Some(rx);
         self.pick_list = None;
@@ -9987,13 +10098,15 @@ impl App {
         }
         let install = install_dir(self.game().as_ref());
         let kept = install.as_ref().ok().and_then(|d| update::previous_version(d)).map(|(v, _)| v);
+        let profiler = Channel::this() == Channel::Profiler;
+        let (what, whats) = if profiler { ("profiler build", "profiler builds") } else { ("nightly", "nightlies") };
         let mut open = true;
         let mut chosen: Option<news::Latest> = None;
         let mut back = false;
         let modal = egui::Modal::new(egui::Id::unique("nightly-pick")).frame(Frame::window(&ctx.global_style()).inner_margin(Margin::symmetric(24, 20))).show(ctx, |ui| {
                 ui.set_width(440.0);
-                ui.label(RichText::new("Choose a nightly").size(20.0).strong().color(theme::p().accent_text));
-                ui.label(RichText::new("The nightlies still published, newest first.").small().color(theme::p().weak));
+                ui.label(RichText::new(if profiler { "Choose a profiler build" } else { "Choose a nightly" }).size(20.0).strong().color(theme::p().accent_text));
+                ui.label(RichText::new(format!("The {whats} still published, newest first.")).small().color(theme::p().weak));
                 ui.add_space(8.0);
                 ui.label("Your saves, settings and mods are not touched, and the one you run now is kept, to roll back to.");
                 ui.add_space(8.0);
@@ -10006,12 +10119,12 @@ impl App {
                         ui.label(RichText::new(format!("The list could not be fetched: {e}")).color(theme::p().bad));
                     }
                     Some(Ok(list)) if list.is_empty() => {
-                        ui.label(RichText::new("No nightly is published yet.").color(theme::p().weak));
+                        ui.label(RichText::new(format!("No {what} is published yet.")).color(theme::p().weak));
                     }
                     Some(Ok(list)) => {
                         egui::Grid::new("nightly-pick").num_columns(3).spacing([16.0, 8.0]).show(ui, |ui| {
                             for l in list {
-                                ui.label(shown_version(&l.version));
+                                ui.label(shown_version_for(Channel::this(), &l.version));
                                 ui.label(RichText::new(&l.version).small().monospace().color(theme::p().weak));
                                 if l.version == version() {
                                     ui.label(RichText::new("Running now").small().color(theme::p().good));
@@ -10052,17 +10165,24 @@ impl App {
         }
     }
 
-    fn remove_nightly(&mut self) {
+    /// Remove `target`'s install folder and cache. `[Launcher] Channel` goes back to Stable only
+    /// when it named `target`; the saves and captures are never touched.
+    fn remove_channel(&mut self, target: Channel) {
         let game = self.game();
-        let dir = match self.here() {
-            Ok(h) => chan::nightly_dir(&h),
+        let (name, saves) = if target == Channel::Profiler { ("Profiler", "Its saves and captures are still where they were.") } else { ("Nightly", "Its saves are still in the saves folder's Nightly folder.") };
+        let dir = match self.here().map(|h| chan::dir_of(target, Channel::this(), &h)) {
+            Ok(Some(d)) => d,
+            Ok(None) => {
+                self.message = Some((format!("This launcher is not in a folder {name} can be removed from."), true));
+                return;
+            }
             Err(e) => {
                 self.message = Some((e, true));
                 return;
             }
         };
         if let Some(p) = update::busy_program(&dir) {
-            self.message = Some((format!("The nightly's {p} is running: close it, then remove Nightly."), true));
+            self.message = Some((format!("The {}'s {p} is running: close it, then remove {name}.", name.to_lowercase()), true));
             return;
         }
         if let Err(e) = guard_write(&dir, game.as_ref()) {
@@ -10074,10 +10194,10 @@ impl App {
             return;
         }
         if let Some(h) = &self.home {
-            let _ = std::fs::remove_dir_all(h.for_channel(nvf_build::Channel::Nightly).cache());
+            let _ = std::fs::remove_dir_all(h.for_channel(target.build_channel()).cache());
         }
-        let r = self.write_ini(|t| ini_set(&t, LAUNCHER, chan::KEY, Channel::Stable.ini_value()));
-        self.after_write(r, Some("Nightly removed. Its saves are still in the saves folder's Nightly folder."));
+        let r = self.write_ini(|t| chan::after_remove(&t, target));
+        self.after_write(r, Some(&format!("{name} removed. {saves}")));
     }
 }
 
@@ -10086,9 +10206,16 @@ impl App {
 impl App {
     /// Download, check and unpack the newest release in the background.
     fn start_update(&mut self, ctx: &egui::Context) {
-        // The first nightly downloads into the nightly's cache (§6), from the nightly repository.
-        let latest = if self.upd_new_nightly { self.nightly_latest.clone() } else { self.upd_pick.clone().or_else(|| self.latest.clone()) };
-        let home = self.home.as_ref().map(|h| if self.upd_new_nightly { h.for_channel(nvf_build::Channel::Nightly) } else { h.clone() });
+        // The first nightly or profiler build downloads into its own cache (§6), from the nightly repository.
+        let latest = match self.upd_new_channel {
+            Some(Channel::Profiler) => self.profiler_latest.clone(),
+            Some(_) => self.nightly_latest.clone(),
+            None => self.upd_pick.clone().or_else(|| self.latest.clone()),
+        };
+        let home = self.home.as_ref().map(|h| match self.upd_new_channel {
+            Some(t) => h.for_channel(t.build_channel()),
+            None => h.clone(),
+        });
         let (Some(latest), Some(home)) = (latest, home) else { return };
         let game = self.game();
         let (tx, rx) = channel();
@@ -10117,11 +10244,16 @@ impl App {
         };
         let (tx, rx) = channel();
         let c = ctx.clone();
-        if self.upd_new_nightly {
-            // The first nightly: into `<install>/nightly`, then the saves copied if asked (§5, §6).
-            let copy = self.switch_copy_saves.then(|| self.home.as_ref().map(|h| (h.for_channel(nvf_build::Channel::Stable).saves(), h.for_channel(nvf_build::Channel::Nightly).saves()))).flatten();
+        if let Some(target) = self.upd_new_channel {
+            // The first nightly or profiler build: into its own folder beside the stable install
+            // (never nested in another channel's), then the nightly's saves copied if asked (§5, §6).
+            let Some(dest) = chan::dir_of(target, Channel::this(), &dir) else {
+                self.upd = Upd::Failed("this launcher is not in a folder the new build can be installed beside".into());
+                return;
+            };
+            let copy = (target == Channel::Nightly && self.switch_copy_saves).then(|| self.home.as_ref().map(|h| (h.for_channel(nvf_build::Channel::Stable).saves(), h.for_channel(nvf_build::Channel::Nightly).saves()))).flatten();
             std::thread::spawn(move || {
-                let r = update::install_new(&chan::nightly_dir(&dir), &ready, game.as_ref()).and_then(|v| match &copy {
+                let r = update::install_new(&dest, &ready, game.as_ref()).and_then(|v| match &copy {
                     Some((from, to)) => chan::copy_saves(from, to).map(|_| v).map_err(|e| format!("the nightly is installed, but the saves could not be copied: {e}")),
                     None => Ok(v),
                 });
@@ -10149,7 +10281,7 @@ impl App {
         match update::roll_back(&dir, version(), self.game().as_ref()) {
             Ok(v) => match update::restart(&dir, "--rolled-back") {
                 Ok(()) => self.close_self(ctx, "The older version is back and its launcher is open, so this one closes.", true),
-                Err(e) => self.message = Some((format!("Rolled back to {}; start the launcher again ({e}).", shown_version(&v)), false)),
+                Err(e) => self.message = Some((format!("Rolled back to {}; start the launcher again ({e}).", shown_version_for(Channel::this(), &v)), false)),
             },
             Err(e) => self.message = Some((format!("Roll back failed, nothing was changed: {e}"), true)),
         }
@@ -10170,12 +10302,13 @@ impl App {
                 }
                 Msg::Ready(Ok(r)) => self.upd = Upd::Ready(r),
                 Msg::Ready(Err(e)) => self.upd = Upd::Failed(e),
-                Msg::Installed(Ok(_)) if self.upd_new_nightly => {
+                Msg::Installed(Ok(_)) if self.upd_new_channel.is_some() => {
+                    let target = self.upd_new_channel.take().unwrap_or(Channel::Nightly);
                     self.upd_rx = None;
-                    self.upd_new_nightly = false;
                     self.upd = Upd::Idle;
                     self.switch_open = false;
-                    self.switch_channel(Channel::Nightly, ctx);
+                    self.switch_target = None;
+                    self.switch_channel(target, ctx);
                     return;
                 }
                 Msg::Installed(Ok(v)) => {
@@ -10186,7 +10319,7 @@ impl App {
                         Ok(()) => self.close_self(ctx, "The update is in and the new launcher is open, so this one closes.", true),
                         Err(e) => {
                             self.latest = None;
-                            self.message = Some((format!("Updated to {}; start the launcher again ({e}).", shown_version(&v)), false));
+                            self.message = Some((format!("Updated to {}; start the launcher again ({e}).", shown_version_for(Channel::this(), &v)), false));
                         }
                     }
                     return;
@@ -10215,7 +10348,7 @@ impl App {
         // shrinks to its text and wraps the notes into a narrow column.
         let width = (ctx.content_rect().width() - 160.0).clamp(320.0, 760.0);
         let notes_h = (ctx.viewport_rect().height() * 0.4).clamp(80.0, 320.0);
-        egui::Window::new(format!("NVForever {}", shown_version(&l.version)))
+        egui::Window::new(format!("NVForever {}", shown_version_for(Channel::this(), &l.version)))
             .collapsible(false)
             .resizable(false)
             .constrain(true)
@@ -10231,7 +10364,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_width(width);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("NVForever {}", shown_version(&l.version))).size(22.0).strong().color(theme::p().accent_text));
+                    ui.label(RichText::new(format!("NVForever {}", shown_version_for(Channel::this(), &l.version))).size(22.0).strong().color(theme::p().accent_text));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.add(egui::Button::new(RichText::new("×").size(24.0).color(theme::p().weak)).frame(false)).on_hover_text("Close").clicked() {
                             open = false;
@@ -10244,9 +10377,9 @@ impl App {
                 ui.spacing_mut().button_padding = Vec2::new(14.0, 6.0);
                 let download = size.map_or(String::new(), |s| format!(" Download: {}.", megabytes(s)));
                 if picked {
-                    ui.label(format!("Run {} in place of {}.{download}", shown_version(&l.version), shown_version(version())));
+                    ui.label(format!("Run {} in place of {}.{download}", shown_version_for(Channel::this(), &l.version), shown_version_for(Channel::this(), version())));
                 } else {
-                    ui.label(format!("{} is out; this is {}.{download}", shown_version(&l.version), shown_version(version())));
+                    ui.label(format!("{} is out; this is {}.{download}", shown_version_for(Channel::this(), &l.version), shown_version_for(Channel::this(), version())));
                 }
                 if !l.notes.trim().is_empty() {
                     ui.add_space(6.0);
@@ -10475,6 +10608,68 @@ fn row_after_remove(row: usize, removed: usize) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+
+    /// The texts of every label of one frame of `build_row` / `remove_row` and the widest right edge.
+    fn channel_rows_shown(r: &BuildRow, theme_id: &str, size: Vec2) -> (Vec<String>, f32) {
+        let ctx = egui::Context::default();
+        theme::set_palette(theme::builtin(theme_id).palette);
+        theme::apply(&ctx);
+        let mut words = Vec::new();
+        let mut right = 0.0f32;
+        let mut run = |ctx: &egui::Context| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), focused: true, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                // The Game folder card: the page's width, less its margins.
+                ui.set_max_width(size.x - 2.0 * 30.0);
+                build_row(ui, r);
+                remove_row(ui, r);
+                right = right.max(ui.min_rect().right());
+            });
+            for c in &out.shapes {
+                collect_words(&c.shape, &mut words);
+            }
+            out.textures_delta.clear();
+            out.drop_without_applying_deltas();
+        };
+        run(&ctx);
+        run(&ctx);
+        (words.into_iter().map(|(w, _)| w).collect(), right)
+    }
+
+    #[test]
+    fn the_default_environment_shows_no_profiler_widgets() {
+        // The gate is off unless NVF_LAUNCHER_PROFILER_UI=1 (the tests do not set it).
+        assert!(!profiler_ui::enabled_from(std::env::var(profiler_ui::GATE_ENV).ok().filter(|v| v != "1").as_deref()));
+        for this in [Channel::Stable, Channel::Nightly] {
+            let r = BuildRow { this, profiler_ui_on: false, nightly_installed: true, profiler_installed: true, can_switch: true, busy: false };
+            let (words, _) = channel_rows_shown(&r, "classic", Vec2::new(900.0, 560.0));
+            assert!(words.iter().any(|w| w.contains("Nightly")), "{words:?}");
+            assert!(!words.iter().any(|w| w.contains("Profiler")), "{this:?}: {words:?}");
+            // And the profiler is never handed over to.
+            let here = std::path::Path::new("/g/NVForever");
+            assert_eq!(chan::handoff_for_ui(this, Channel::Profiler, here, profiler_ui::enabled_from(None), |_| true), None);
+        }
+    }
+
+    #[test]
+    fn the_channel_rows_fit_at_900_by_560_in_every_theme() {
+        for t in theme::THEMES {
+            for this in [Channel::Stable, Channel::Nightly, Channel::Profiler] {
+                let r = BuildRow { this, profiler_ui_on: true, nightly_installed: true, profiler_installed: true, can_switch: true, busy: false };
+                let size = Vec2::new(900.0, 560.0);
+                let (words, right) = channel_rows_shown(&r, t.id, size);
+                assert!(words.iter().any(|w| w == "Profiler"), "{}: {words:?}", t.id);
+                assert!(words.iter().any(|w| w == "Nightly (experimental)"), "{}: {words:?}", t.id);
+                if this != Channel::Profiler {
+                    assert!(words.iter().any(|w| w == "Remove Profiler"), "{}: {words:?}", t.id);
+                }
+                if this != Channel::Nightly {
+                    assert!(words.iter().any(|w| w == "Remove Nightly"), "{}: {words:?}", t.id);
+                }
+                assert!(right <= size.x - 2.0 * 30.0 + 0.5, "{} {this:?}: the rows reach {right}, past the card", t.id);
+            }
+        }
+    }
     use super::*;
 
     #[test]

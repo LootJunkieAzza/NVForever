@@ -493,6 +493,61 @@ pub fn fetch_nightly_list() -> Result<Vec<Latest>, String> {
     }
 }
 
+/// What a profiler build's tag starts with (`profiler-20261218.1`, .github/workflows/profiler.yml);
+/// they sit in the nightly repository, apart from the `nightly-` tags (#8602).
+pub const PROFILER_TAG: &str = "profiler-";
+
+/// A profiler release: its version is the build id (the tag without `profiler-`). `None` for a
+/// release that is not a profiler build (a nightly's tag included) or a draft.
+fn parse_profiler_release(text: &str) -> Result<Option<Latest>, String> {
+    let r: ListedRelease = serde_json::from_str(text).map_err(|e| format!("profiler: {e}"))?;
+    if r.draft {
+        return Ok(None);
+    }
+    let Some(id) = r.tag_name.strip_prefix(PROFILER_TAG) else { return Ok(None) };
+    if !is_build_id(id) {
+        return Ok(None);
+    }
+    let version = id.to_string();
+    Ok(Some(Latest { version, ..Latest::from(r) }))
+}
+
+/// The profiler builds in a `releases` list, newest build id first; drafts, nightlies and other
+/// tags are left out, a build id seen twice is kept once.
+pub fn parse_profiler_list(text: &str) -> Result<Vec<Latest>, String> {
+    let all: Vec<serde_json::Value> = serde_json::from_str(text).map_err(|e| format!("profiler builds: {e}"))?;
+    let mut out: Vec<Latest> = all.iter().filter_map(|r| parse_profiler_release(&r.to_string()).ok().flatten()).collect();
+    out.sort_by(|a, b| cmp_versions(&b.version, &a.version));
+    out.dedup_by(|a, b| a.version == b.version);
+    Ok(out)
+}
+
+/// The newest profiler build in a `releases` list. Not `releases/latest`: profiler releases are
+/// published with `--latest=false`, so that one is always the newest nightly.
+pub fn parse_profiler_latest(text: &str) -> Result<Option<Latest>, String> {
+    Ok(parse_profiler_list(text)?.into_iter().next())
+}
+
+/// The published profiler builds, newest first; empty when there are none yet (404).
+#[cfg(feature = "desktop")]
+pub fn fetch_profiler_list() -> Result<Vec<Latest>, String> {
+    match get_text(&agent(), NIGHTLY_RELEASES) {
+        Ok(text) => parse_profiler_list(&text),
+        Err(e) if e.contains("404") => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The newest profiler build; `None` when there is none yet (404 or none in the list).
+#[cfg(feature = "desktop")]
+pub fn fetch_profiler_latest() -> Result<Option<Latest>, String> {
+    match get_text(&agent(), NIGHTLY_RELEASES) {
+        Ok(text) => parse_profiler_latest(&text),
+        Err(e) if e.contains("404") => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// The site's next release, if it announces one.
 #[cfg(feature = "desktop")]
 pub fn fetch_next_release() -> Result<Option<NextRelease>, String> {
@@ -619,5 +674,21 @@ mod tests {
         assert_eq!(ids, ["20261213.2", "20261213.1", "20261212.1"]);
         assert_eq!(parse_nightly_list("[]").unwrap(), Vec::new());
         assert!(parse_nightly_list("{}").is_err());
+    }
+
+    #[test]
+    fn profiler_and_nightly_builds_stay_apart_in_one_list() {
+        let text = r#"[{"tag_name":"nightly-20261220.1"},{"tag_name":"profiler-20261212.1"},{"tag_name":"profiler-20261213.2"},
+            {"tag_name":"profiler-20261214.1","draft":true},{"tag_name":"v0.9.2"},{"tag_name":"profiler-20261213.1"},
+            {"tag_name":"profiler-20261213.2"},{"tag_name":"profiler-bad"}]"#;
+        let ids: Vec<String> = parse_profiler_list(text).unwrap().into_iter().map(|l| l.version).collect();
+        assert_eq!(ids, ["20261213.2", "20261213.1", "20261212.1"]);
+        assert_eq!(parse_profiler_latest(text).unwrap().unwrap().tag, "profiler-20261213.2");
+        let nightlies: Vec<String> = parse_nightly_list(text).unwrap().into_iter().map(|l| l.version).collect();
+        assert_eq!(nightlies, ["20261220.1"], "the nightly list never sees a profiler build");
+        assert_eq!(parse_profiler_latest("[]").unwrap(), None);
+        assert_eq!(parse_profiler_latest(r#"[{"tag_name":"nightly-20261220.1"}]"#).unwrap(), None);
+        assert_eq!(parse_profiler_list("[]").unwrap(), Vec::new());
+        assert!(parse_profiler_list("{}").is_err());
     }
 }
