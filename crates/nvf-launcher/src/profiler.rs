@@ -761,6 +761,28 @@ mod tests {
         PORTS.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Waits (up to about 500 ms) for a port to stop listening. A thread that spawns a program
+    /// while a test's listener is open hands the child a copy of the socket until the child
+    /// execs, so a port dropped a moment ago can still look busy for a millisecond or so.
+    fn wait_free(port: u16) -> bool {
+        for _ in 0..50 {
+            if !port_busy(port) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        !port_busy(port)
+    }
+
+    /// A port nothing listens on: bound once to get a number, dropped, and waited on until free.
+    fn free_port() -> u16 {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        drop(l);
+        assert!(wait_free(port), "port {port} stayed busy after its listener was dropped");
+        port
+    }
+
     fn info() -> RunInfo {
         RunInfo { build: "0.10.0+profiler.1".into(), commit: "abc".into(), mode: "save".into(), subject: "a.nvfsave".into(), secs: 60 }
     }
@@ -814,7 +836,7 @@ mod tests {
         let port = l.local_addr().unwrap().port();
         assert!(port_busy(port));
         drop(l);
-        assert!(!port_busy(port));
+        assert!(wait_free(port));
     }
 
     #[test]
@@ -832,18 +854,15 @@ mod tests {
         let d = temp("pre");
         let exe = d.join(crate::launch::GAME_EXE);
         std::fs::write(&exe, b"").unwrap();
-        let free_port = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
+        let free = free_port();
         let plenty = |_: &Path| Some(u64::MAX);
-        assert!(preflight(&exe, &d, free_port, MIN_FREE_BYTES, plenty).unwrap_err().contains("tracy-capture"));
+        assert!(preflight(&exe, &d, free, MIN_FREE_BYTES, plenty).unwrap_err().contains("tracy-capture"));
         let tracy = tracy_capture_path(&exe);
         std::fs::write(&tracy, b"").unwrap();
-        assert_eq!(preflight(&exe, &d, free_port, MIN_FREE_BYTES, plenty).unwrap(), tracy);
+        assert_eq!(preflight(&exe, &d, free, MIN_FREE_BYTES, plenty).unwrap(), tracy);
         let little = |_: &Path| Some(MIN_FREE_BYTES - 1);
-        assert!(preflight(&exe, &d, free_port, MIN_FREE_BYTES, little).unwrap_err().contains("free disk space"));
-        assert!(preflight(&exe, &d, free_port, MIN_FREE_BYTES, |_| None).is_ok(), "an unknown size does not refuse");
+        assert!(preflight(&exe, &d, free, MIN_FREE_BYTES, little).unwrap_err().contains("free disk space"));
+        assert!(preflight(&exe, &d, free, MIN_FREE_BYTES, |_| None).is_ok(), "an unknown size does not refuse");
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let busy = l.local_addr().unwrap().port();
         assert_eq!(preflight(&exe, &d, busy, MIN_FREE_BYTES, plenty).unwrap_err(), format!("Another Tracy-enabled process is using port {busy}; close it first."));
@@ -988,6 +1007,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stop_closes_stdin_and_a_program_that_honours_it_ends_clean() {
+        let _turn = ports();
         let mut c = Capture::adopt(piped(Command::new("cat")), 60, Timing::default());
         assert!(!c.stopping());
         c.begin_stop();
@@ -1000,6 +1020,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_stop_that_is_ignored_gets_sigint_and_then_the_end_by_force() {
+        let _turn = ports();
         let timing = Timing { sigint_after: Duration::from_millis(100), kill_after: Duration::from_millis(1500) };
         let mut sh = Command::new("sh");
         sh.args(["-c", "sleep 30"]);
@@ -1018,6 +1039,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_exit_code_is_kept() {
+        let _turn = ports();
         let mut sh = Command::new("sh");
         sh.args(["-c", "echo handshake lost >&2; exit 3"]);
         let mut c = Capture::adopt(piped(sh), 60, Timing::default());
@@ -1046,10 +1068,7 @@ mkdir "$out" && echo "# Result" > "$out/benchmark.md""##,
         );
         script(&game_dir, "tracy-capture", r#"while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
 echo trace > "$out"; cat >/dev/null"#);
-        let port = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
+        let port = free_port();
         let run = |exe: &Path| {
             let plan = Plan {
                 exe: exe.to_path_buf(),
@@ -1097,10 +1116,7 @@ echo trace > "$out"; cat >/dev/null"#);
         script(&game_dir, "tracy-capture", "echo broke >&2; exit 3");
         let save = d.join("a.nvfsave");
         std::fs::write(&save, b"x").unwrap();
-        let port = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
+        let port = free_port();
         let plan = Plan { exe, home: home.clone(), game: None, mode: Mode::Save { src: save }, secs: 60, layers: vec![], info: info(), port };
         let mut s = Session::start(plan).unwrap();
         s.start_capture().unwrap();
