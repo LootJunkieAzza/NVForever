@@ -173,8 +173,8 @@ impl Local {
                 .is_some_and(|(version, requirement)| requirement.matches(version));
             if !matches {
                 warnings.push(format!(
-                    "Required code mod missing or incompatible: {} ({})",
-                    r.id, r.version
+                    "Required code mod missing or incompatible: {}",
+                    version::needed_mod(&r.id, &r.version)
                 ));
             } else if !self.enabled.contains(&r.id) {
                 warnings.push(format!("Required code mod is disabled: {}", r.id));

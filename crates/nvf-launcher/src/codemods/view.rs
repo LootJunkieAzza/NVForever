@@ -911,7 +911,8 @@ fn inspect_release(ui: &mut egui::Ui, release: &Release, local: &Local) {
     if !release.requires.is_empty() {
         ui.strong("Required code mods");
         for requirement in &release.requires {
-            ui.label(format!("{} ({})", requirement.id, requirement.version));
+            ui.label(version::needed_mod(&requirement.id, &requirement.version))
+                .on_hover_text(&requirement.version);
         }
     }
     if !release.plugins.is_empty() {
