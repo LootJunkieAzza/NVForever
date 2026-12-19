@@ -195,6 +195,7 @@ fn the_admission_needs_ray_queries_and_every_limit() {
     assert!(Refusal::NoRayQueries.text().contains("no ray queries"));
     assert!(Refusal::Room("x".into()).text().contains("room was refused"));
     assert!(Refusal::Limit("y".into()).text().contains("limit is short"));
+    assert!(Refusal::KnownCrash.text().contains("known crash") && Refusal::KnownCrash.text().contains("#8069"), "the bounce light's rule, said the same way");
 }
 
 #[test]
@@ -381,9 +382,9 @@ fn only_the_world_camera_passes_the_extractions_filter() {
 // ---------------------------------------------------------------------------------------
 // The vendored keys.
 
-/// The RT bit is the last flag, below the packed fields, and the bounce volume's keeps its place.
+/// The RT bit keeps its place, below the packed fields, and the bounce volume's keeps its place.
 #[test]
-fn the_rt_bit_is_the_last_flag_and_the_packed_fields_hold() {
+fn the_rt_bit_keeps_its_place_below_the_packed_fields() {
     // Bit 34 and layout bit 24 by the slot table (#6214): 33 and 23 are held for #5963.
     assert_eq!(MeshPipelineKey::NVF_RT_EFFECTS.bits(), 1 << 34);
     assert_eq!(MeshPipelineViewLayoutKey::NVF_RT_EFFECTS.bits(), 1 << 24);
@@ -391,9 +392,11 @@ fn the_rt_bit_is_the_last_flag_and_the_packed_fields_hold() {
     assert_eq!(MeshPipelineViewLayoutKey::NVF_SKIN_ALBEDO.bits(), 1 << 21);
     assert!(skin.contains(MeshPipelineViewLayoutKey::NVF_SKIN_ALBEDO));
     assert!(!skin.contains(MeshPipelineViewLayoutKey::NVF_RT_EFFECTS));
-    assert_eq!(MeshPipelineKey::LAST_FLAG, MeshPipelineKey::NVF_RT_EFFECTS);
+    // Not the last flag since the surface buffer's bit 35 (#6151; pinned by nvf-shader-tests
+    // `slot_table` and nvforever surface_buffer.rs): below it, and so below the fields.
+    assert!(MeshPipelineKey::NVF_RT_EFFECTS.bits() < MeshPipelineKey::LAST_FLAG.bits());
     assert_eq!(MeshPipelineKey::NVF_RTGI_VOLUME.bits(), 1 << 30);
-    assert_eq!(((MeshPipelineKey::NVF_RT_EFFECTS.bits() << 1) - 1) & MeshPipelineKey::ALL_RESERVED_BITS.bits(), 0, "flags below the fields");
+    assert_eq!(((MeshPipelineKey::LAST_FLAG.bits() << 1) - 1) & MeshPipelineKey::ALL_RESERVED_BITS.bits(), 0, "flags below the fields");
     let key = MeshPipelineKey::from_msaa_samples(4) | MeshPipelineKey::BLEND_ALPHA | MeshPipelineKey::NVF_RT_EFFECTS;
     assert_eq!(key.msaa_samples(), 4);
     assert_eq!(key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS), MeshPipelineKey::BLEND_ALPHA);
@@ -589,6 +592,9 @@ mod hard {
         use wgpu::naga;
         for multisampled in [true, false] {
             let source = half_shader_text(multisampled).unwrap();
+            // The direct kernel's lamp block once a slot (no loop: pass.wgsl) and the contact's one query.
+            assert_eq!(source.matches("rayQueryInitialize(").count(), super::super::choose::K + 1);
+            assert_eq!(source.matches("textureLoad(").count(), 1);
             let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::default() | naga::valid::Capabilities::RAY_QUERY)
                 .validate(&module)
@@ -597,6 +603,22 @@ mod hard {
             assert!(source.contains("atomicAdd(&counts[3]"));
             assert!(shader_text(multisampled).unwrap().contains("texture_storage_2d<r32float, write>"));
         }
+    }
+
+    #[test]
+    fn pass_and_half_contact_guard_non_finite_rays() {
+        let pass = include_str!("pass.wgsl");
+        assert!(pass.contains("if !(d > 1e-7) {"));
+        // One branch, as before #8340: the lamp block sits at the depth it was run at on the Radeon 780M
+        // (pass.wgsl, the comment above LAMP_SLOTS_BEGIN), so its marker is 12 spaces in, under one `if`.
+        assert!(pass.contains("        if d > 1e-7 && raw_dist > 0.0 && raw_dist < 60000.0 && all(abs(world) < vec3<f32>(1e15)) {"));
+        assert!(pass.lines().any(|l| l == "            // LAMP_SLOTS_BEGIN"));
+        assert!(!pass.contains("if raw_dist > 0.0"));
+        assert!(pass.contains("n = select(vec3<f32>(0.0), normalize(n), ok);"));
+        assert!(pass.contains("let ok = n2 > 1e-12 && n2 < 1e30;"));
+        let half = include_str!("half_contact.wgsl");
+        assert!(half.contains("if !(dot(n, n) >= 1e-8 && dot(n, n) < 1e30 && abs(n.y) < 0.90) { return 0.0; }"));
+        assert!(half.contains("if !(dir2 > 1e-12 && dir2 < 1e30 && reach > 0.15 && reach < 1e6 && all(abs(origin) < vec3<f32>(1e15)))"));
     }
 
     /// The real kernel's lamps in the form the device was seen to run [observed: on a Radeon 780M under
@@ -787,26 +809,24 @@ mod hard {
         assert_eq!(paired_sizes((None, 0), (Some(a), 1), 1280), None);
     }
 
-    /// The hook on the vendored `pbr_functions` with every edit lights.rs makes before it, then the
-    /// reflection gate after it: each applies; the stock lines stay under the def's absence.
+    /// The hook in the vendored `pbr_functions` (`NVF_LIGHTS_RT_SHADOWS`, #6219): in the
+    /// display-value run with the hard arm, the slotted lamps' lines are in the point and the
+    /// spot loops, and the ambient occlusion's lamp lines they replace stay under the def's
+    /// absence; without the arm those lines are as the occlusion's hook has them.
     #[test]
-    fn the_hook_applies_to_the_game_chain_and_keeps_the_stock_lines() {
-        use super::super::hook::{hook_patched, AO_POINT, AO_SPOT};
-        let path = format!("{}/../vendor/bevy_pbr/src/render/pbr_functions.wesl", env!("CARGO_MANIFEST_DIR"));
-        let source = crate::lights::display_shader::unix_lines(&std::fs::read_to_string(&path).unwrap());
-        let display = crate::lights::display_shader::display_patched(&source).expect("display patch");
-        let sun = crate::sun_visibility::hook_patched(&display).expect("sun hook");
-        let ao = crate::ssao_lighting::hook::hook_patched(&sun).expect("ambient occlusion hook");
-        let rtgi = crate::rtgi_volume::hook_patched(&ao).expect("RTGI hook");
-        let rt = hook_patched(&rtgi).expect("the RT shadows' hook applies after the bounce light's");
-        assert!(crate::lights::reflection_gate::gate_patched(&rt).is_some(), "and the gate after it");
-        // The AO lines it replaces are the AO hook's own, and still there under !NVF_RT_SHADOWS.
-        assert!(crate::ssao_lighting::hook::POINT_LINE_HOOKED.contains(AO_POINT));
-        assert!(crate::ssao_lighting::hook::SPOT_LINE_HOOKED.contains(AO_SPOT));
+    fn the_hook_keeps_the_stock_lines() {
+        use crate::lights::{hook_text, PbrFunctionsRun};
+        let rt = hook_text::hooked(PbrFunctionsRun { physical: false, sss: false, rt_hard: true, pairing: false });
+        let plain = hook_text::display();
+        assert!(crate::sun_visibility::tests::balanced(&rt));
         assert_eq!(rt.matches("@if(NVF_RT_SHADOWS)\n        let nvf_rt_slot = nvf_rt_slot_of(light_id);").count(), 2, "the point and the spot loops");
+        assert!(!plain.contains("nvf_rt_slot"), "nothing of the hook without the arm");
+        let stock = plain.matches("@if(NVF_AMBIENT_OCCLUSION)\n        if nvf_display").count();
+        assert!(stock >= 2, "the occlusion's lamp lines, point and spot");
         assert!(!rt.contains("@if(NVF_AMBIENT_OCCLUSION)\n        if nvf_display"), "the AO lines now carry the def's absence");
-        // Without the AO hook (its names used): refused, the caller keeps its text.
-        assert!(hook_patched(&display).is_none());
+        assert_eq!(rt.matches("@if(NVF_AMBIENT_OCCLUSION && !NVF_RT_SHADOWS)\n        if nvf_display").count(), stock, "each kept under !NVF_RT_SHADOWS");
+        // The gate is in either text (the display-value sum's).
+        assert!(rt.contains("    if specular_occlusion > 0.0 {\n"));
     }
 }
 
@@ -946,14 +966,15 @@ fn the_door_check_counts_the_opened_leaves() {
     assert!(away(None), "gone");
 }
 
-/// The bounce light's results are not changed by slice S2: its kernel's four ray queries (the
-/// gather, the near triangles', the lamps' shadow rays and the library's window mode's towards the sun)
+/// The bounce light's results are not changed by slice S2: its kernel's three ray queries (the
+/// gather, the near triangles', and the one shadow-ray window that the lamps' shadow rays and the
+/// exterior window's rays towards the sun share since #7336, `clear_window`)
 /// still meet every instance (mask 0xff) of
 /// its own one-instance structure, which the effects never build into or mask.
 #[test]
 fn the_bounce_kernels_ray_masks_stay_whole() {
     let inits: Vec<&str> = nvf_rtgi_live::WGSL.lines().filter(|l| l.contains("rayQueryInitialize(")).collect();
-    assert_eq!(inits.len(), 4, "{inits:?}");
+    assert_eq!(inits.len(), 3, "{inits:?}");
     assert!(inits.iter().all(|l| l.contains("RayDesc(") && l.contains(", 0xffu,")), "{inits:?}");
 }
 

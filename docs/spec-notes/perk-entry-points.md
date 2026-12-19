@@ -27,11 +27,16 @@ Every perk of the masters and whether NVForever acts on it: [perk-audit-2026-10-
   Add Leveled List eighth and Add Activate Choice ninth as the data shows [hypothesis for
   every code and parameter layout below: no record of the masters uses them]:
   4 Add Range To Value (EPFD two floats, low and high: a number rolled between them is
-  added), 5 Add Actor Value Mult (EPFD the actor value code as a 4-byte integer, then a
+  added), 5 Add Actor Value Mult (EPFD the actor value code as a 4-byte integer or integral float, then a
   float factor: the owner's actor value × the factor is added), 6 Absolute Value, 7
   Negative Absolute Value, 12 Set to Actor Value Mult, 13 Multiply Actor Value Mult, 14
   Multiply 1 + Actor Value Mult. `fnv_game::perks::resolve` turns each into an `Op`
   (Set, Add, Mul, Abs, NegAbs) when it is used; Add Range rolls on the game's RNG.
+- [design, #8899] For the four actor value multiplier functions accept both encodings
+  of the selector. Preserve integer codes that fit in u16. Otherwise accept only finite
+  whole floats in the same range. Ignore invalid entries instead of truncating the
+  selector to its low bits, which can accidentally read Aggression. This does not
+  change Add Range or the multiplier itself.
 - Of a perk with several ranks only the highest owned rank's entries apply; entries apply
   by ascending priority, then perk FormID [hypothesis, as aid-items.md §10].
 - Only the player has perks (AddPerk on another actor is refused), so only the player's
@@ -53,7 +58,7 @@ tabs, below]. Tab 0 is always the perk owner. "Perks" are FalloutNV.esm's entrie
 | 2 | Calculate My Critical Hit Damage | Weapon, Target | Better Criticals × 1.5, Hunter × 1.75, Ninja × 1.25 and Stealth Girl × 1.1 and The Professional × 1.2 (GetDetected on tab 0: unseen), Heavy Handed × 0.4 | the weapon's critical damage |
 | 34 | Calculate Gun Spread | Weapon | Fast Shot × 1.2, Trigger Discipline × 0.8, Steady Chem Set 0, Gun Strength Fail + 1 | the player's actor spread, not the weapon's minimum spread [documented: GECK wiki Entry Point, "Has no effect on a Weapon's Min Spread in New Vegas"]; the crosshair's cone too |
 | 36 | Modify Enemy Critical Hit Chance | Weapon, Target | Dream Crusher × 0.5 | the attacker's chance when the player is hit; tab 2 taken as the attacker [hypothesis: the page says "Target"; no entry has conditions] |
-| 40 | Action Point Cost | Weapon | Fast Shot × 0.8, Loose Cannon × 0.7, Math Wrath × 0.9, Plasma Spaz × 0.8, Trigger Discipline × 1.2, Beautiful Beatdown × 0.9 | VATS mode's AP a mark, set on entering it (logged `vats mode: perks change the AP cost`) |
+| 40 | Action Point Cost | Weapon | Fast Shot × 0.8, Loose Cannon × 0.7, Math Wrath × 0.9, Plasma Spaz × 0.8, Trigger Discipline × 1.2, Beautiful Beatdown × 0.9 | VATS mode's AP a mark, set on entering it (logged `vats mode: perks change the AP cost`); ShowOff's GetCalculatedAPCost, unrounded (`PROBE\|w6d6_20_calc_ap_cost_with_perks\|10(0,mw,mwfs,mwtd)=17.00,15.30,12.24,18.36\|pl(0,ps)=30.00,24.00\|gr(0,lc)=24.00,16.80` [observed: #4329, provenance in ext-showoff.md]) |
 | 56 | Modify Damage Threshold (defender) | Attacker, Attacker's weapon | Toughness + 3/+ 6, Sub-Dermal Armor + 4, Kamikaze − 2, Hit the Deck + 25 (Explosives on tab 2), Stonewall + 5 (melee/unarmed on tab 2), Bonds of Steel + 4 | the player's own DT when hit, by a blast too (below) |
 | 58 | Modify Damage Threshold (attacker) | Weapon, Target | Shotgun Surgeon Set 10, Piercing Strike Set 15, Companion Suite Set 10 | the DT the player's hit ignores: from 0, taken off the target's DT, never below 0 [documented: GECK wiki Entry Point, "read as 'How much DT to subtract from the targeted actor'"]; a blast's too (below) |
 | 57 | Modify Chance for Ammo Item | Weapon | Hand Loader × 2 (IsWeaponSkillType Guns on tab 1), Vigilant Recycler × 2 (Energy Weapons) | the chance of a shot's spent item, the ammo's DAT2 percentage (claude/e13-spent-casings, [spent-ammo-items](spent-ammo-items.md)) |

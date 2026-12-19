@@ -28,9 +28,10 @@ fn has_fn(compiled: &Compiled, needle: &str) -> bool {
 /// lights.rs): the bounce light's physical hook is in every Physical lighting run, with the
 /// reflection pairing after it where the run has the reflection cube (#5367). Each
 /// compiles with and without an environment map, and where the game gives it `NVF_RTGI_VOLUME`
-/// (a NIF surface, nvf_assets `reads_rtgi_volume`) with the volume's def as well, reading the
-/// volume through `nvf_rtgi_physical`. The landscape, grass, trees and Bevy's own material never
-/// get the def, but compile with the hooked text all the same.
+/// (a NIF surface, nvf_assets `reads_rtgi_volume`; a landscape layer, `reads_rtgi_ground`; the
+/// folded landscape outdoors, `rtgi_ground_opt_in`) with the volume's def as well, reading the
+/// volume through `nvf_rtgi_physical`. Grass, trees and Bevy's own material never get the def,
+/// but compile with the hooked text all the same.
 #[test]
 fn every_world_material_compiles_with_physical_pbr() {
     for pairing in [false, true] {
@@ -42,17 +43,19 @@ fn every_world_material_compiles_with_physical_pbr() {
             // `rtgi_volume_opt_out`).
             ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "NIF_SURFACE_BLEND"][..], false),
             ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "MAY_DISCARD"][..], true),
-            ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "TERRAIN_LAYER", "BLEND_ALPHA"][..], false),
+            ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "TERRAIN_LAYER", "BLEND_ALPHA"][..], true),
             ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "FIRST_PERSON_DEPTH"][..], false),
             (
                 "nvf_assets/nif_material.wesl",
                 &["NVF_PHYSICAL_PBR", "FIRST_PERSON_DEPTH", "SHADE_LIGHT"][..],
                 false,
             ),
-            ("nvforever/terrain.wesl", &["NVF_PHYSICAL_PBR"][..], false),
+            ("nvforever/terrain.wesl", &["NVF_PHYSICAL_PBR"][..], true),
             ("nvforever/grass.wesl", &[][..], false),
             // Canopy shading (part 3b of #3828's split).
             ("nvforever/grass.wesl", &["NVF_PHYSICAL_PBR", "NVF_CANOPY", "VERTEX_UVS_B", "VERTEX_COLORS"][..], false),
+            // The instanced plants (grass.rs module notes) with their tuft normals.
+            ("nvforever/grass.wesl", &["NVF_PHYSICAL_PBR", "NVF_CANOPY", "GRASS_INSTANCED", "GRASS_TUFT_NORMALS"][..], false),
             ("nvforever/tree.wesl", &["TREE_LEAVES"][..], false),
             ("nvforever/tree.wesl", &["TREE_LEAVES", "NVF_PHYSICAL_PBR", "NVF_CANOPY", "VERTEX_UVS_B", "VERTEX_COLORS"][..], false),
             ("nvforever/tree.wesl", &["TREE_LEAVES", "NVF_CROWN_SHADOW"][..], false),
@@ -135,8 +138,14 @@ fn sky_shader_validates_with_and_without_premultiply_alpha() {
     for defs in [&[][..], &["PREMULTIPLY_ALPHA", "BLEND_PREMULTIPLIED_ALPHA"][..]] {
         let compiled = compiler.compile("nvforever/sky.wesl", defs);
         assert!(
-            has_fn(&compiled, "tony_inverse_rgb"),
-            "nvforever/sky.wesl {defs:?}: tony_inverse_rgb present in Naga module"
+            has_fn(&compiled, "curve_inverse_rgb"),
+            "nvforever/sky.wesl {defs:?}: curve_inverse_rgb present in Naga module"
+        );
+        assert!(
+            has_fn(&compiled, "is_tone_clipped")
+                && has_fn(&compiled, "agx_inverse")
+                && has_fn(&compiled, "filmic_inverse"),
+            "nvforever/sky.wesl {defs:?}: AgX/Filmic inverse helpers present in Naga module"
         );
         assert!(
             has_fn(&compiled, "eval_physical_sky"),
@@ -203,8 +212,8 @@ fn blend_multiply_decals_attenuate_with_fog_transmittance() {
 
 /// #5367: Physical lighting keeps the sky's diffuse light ungated (`ENVIRONMENT_MAP`) on every
 /// surface, in a run without the reflection cube (the physical loop as it is) and in one with
-/// it (the reflection pairing after the loop, nvforever lights/reflection_gate.rs
-/// `PHYSICAL_PAIR_EDITS`: the cube's specular for an opted-in fragment with a weight, the
+/// it (the reflection pairing in the loop, pbr_functions.wesl
+/// `NVF_LIGHTS_PAIRING`: the cube's specular for an opted-in fragment with a weight, the
 /// sky's diffuse cube along the reflection for every other). Both compile for a NIF with the
 /// opt-in (authored or not; authoredness is a uniform), one without it, and terrain, with
 /// and without the ambient occlusion's def.
@@ -263,7 +272,7 @@ fn split_skin_and_bounce_share_the_physical_light_loop() {
 }
 
 /// Physical lighting without authored reflections, with the bounce light's physical hook
-/// (nvforever rtgi_volume/hook.rs `PHYSICAL_HOOK_EDITS`): a NIF material compiles with the
+/// (pbr_functions.wesl, `NVF_LIGHTS_PHYSICAL && NVF_RTGI_VOLUME`): a NIF material compiles with the
 /// volume's def, with and without an environment map in the view; where the view has a cube its
 /// diffuse light, and where it has none the flat ambient, goes through `nvf_rtgi_physical`,
 /// which reads the volume (bindings 47-49).
@@ -302,7 +311,7 @@ fn the_physical_light_loop_compiles_with_the_rtgi_volume() {
 
 /// Physical lighting in a run whose world camera gets the reflection cube: the reflection
 /// pairing after the bounce light's physical hook (nvforever lights.rs `pairing`, #5367; no
-/// reflection gate goes into the physical loop, so the hook is the same `PHYSICAL_HOOK_EDITS` as
+/// reflection gate goes into the physical loop, so the hook is the same as
 /// without the cube): a NIF material compiles with the volume's def for an authored material
 /// (the opt-in def `NVF_PBR_REFLECT`) and a plain surface, with and without an environment map in
 /// the view; in every one of them the cube's diffuse line or the flat ambient goes through
@@ -379,7 +388,7 @@ fn function_has_f32_literal(compiled: &Compiled, name_part: &str, target: f32) -
 /// #5133: under Physical lighting the player's flashlight on first-person shapes
 /// (`FIRST_PERSON_DEPTH`) takes the display sum's share, in the point and the spot light
 /// loop alike: the diffuse part `nvf_first_person_diffuse` (the display helper's own text),
-/// the specular part evaluated again alone and scaled as `DISPLAY_EDITS` scale it; the
+/// the specular part evaluated again alone and scaled as the display sum scales it; the
 /// subsurface terms (skin, foliage, hair, cloth) take the diffuse scale. Other shapes keep
 /// the plain line.
 #[test]
@@ -387,11 +396,10 @@ fn the_physical_light_loop_scales_the_flashlight_on_first_person_shapes() {
     use support::production_display_shader as shader;
     let diffuse = shader::FIRST_PERSON_FLASHLIGHT_DIFFUSE;
     let specular = shader::FIRST_PERSON_FLASHLIGHT_SPECULAR;
-    let engine = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let source = std::fs::read_to_string(engine.join("vendor/bevy_pbr/src/render/pbr_functions.wesl")).expect("vendored pbr_functions.wesl");
-    let patched = shader::physical_patched(&shader::unix_lines(&source)).expect("physical_patched applies");
+    use support::production_hook_resolve::{resolve, vendored};
+    // The vendored pbr_functions.wesl in a Physical lighting run (#6219).
+    let patched = resolve(&vendored(), &["NVF_LIGHTS_PHYSICAL"]);
 
-    assert!(!patched.contains("NVF_FIRST_PERSON_HELPERS"), "the helpers' mark is replaced");
     assert_eq!(patched.matches("fn nvf_is_flashlight(").count(), 1, "the flashlight's mark, once");
     assert_eq!(patched.matches("fn nvf_first_person_diffuse(").count(), 1, "the diffuse scale's helper, once");
     assert_eq!(
@@ -408,7 +416,8 @@ fn the_physical_light_loop_scales_the_flashlight_on_first_person_shapes() {
         ("point", "lighting::point_light(light_id, &lighting_input, false, true)"),
         ("spot", "lighting::spot_light(light_id, &lighting_input, false)"),
     ] {
-        let plain = format!("        @if(!FIRST_PERSON_DEPTH)\n        direct_light += light_contrib * max(shadow, 0.0); // nvf_physical_{kind}\n");
+        // Without the ambient occlusion's lamp factor (its own line under the def).
+        let plain = format!("        @if(!FIRST_PERSON_DEPTH && !NVF_AMBIENT_OCCLUSION)\n        direct_light += light_contrib * max(shadow, 0.0); // nvf_physical_{kind}\n");
         assert_eq!(patched.matches(&plain).count(), 1, "{kind}: other shapes keep the clamped line");
         let scaled = format!("nvf_fp_contrib = nvf_first_person_physical(light_id, light_contrib, {call});");
         assert_eq!(patched.matches(&scaled).count(), 1, "{kind}: the flashlight's share on first-person shapes");
@@ -416,7 +425,7 @@ fn the_physical_light_loop_scales_the_flashlight_on_first_person_shapes() {
         assert_eq!(patched.matches(&added).count(), 1, "{kind}: the scaled light is clamped before adding");
     }
 
-    let sss = support::production_sss_hook::hook_patched(&patched, true).expect("the subsurface hook applies");
+    let sss = resolve(&vendored(), &["NVF_LIGHTS_PHYSICAL", "NVF_LIGHTS_SSS"]);
     for term in [
         "nvf_skin_pt_ao * nvf_first_person_diffuse(light_id);",
         "nvf_skin_sp_ao * nvf_first_person_diffuse(light_id);",
@@ -723,6 +732,53 @@ fn grass_scrub_translucency_reads_the_combined_sun_visibility() {
     }
 }
 
+/// #7403: the folded terrain's march with the Terrain parallax contrast curve composes and
+/// validates under Display lighting and Physical lighting (where the self-shadow reads the
+/// same reshaped heights), beside height blending; without TERRAIN_PARALLAX neither the curve
+/// nor the march is in the module.
+///
+/// #7343: with Terrain anti-tiling too (`TERRAIN_ANTI_TILING` beside the parallax def, as
+/// terrain.rs `parallax_def` now asks for it), the march over the anti-tiling taps
+/// (`parallax_shift_taps`, which reads its heights through the same `parallax_depth_at`)
+/// composes and validates under both lightings, with and without height blending; it is there
+/// only with both defs, and the self-shadow stays as without anti-tiling: only under Physical
+/// lighting.
+#[test]
+fn folded_terrain_parallax_contrast_composes_under_both_lightings() {
+    for physical in [false, true] {
+        let mut compiler = if physical { Compiler::with_physical_pbr() } else { Compiler::with_ambient_occlusion_hook() };
+        for height in [false, true] {
+            for anti in [false, true] {
+                for parallax in [false, true] {
+                    let mut defs = vec!["DISTANCE_FOG"];
+                    if physical {
+                        defs.push("NVF_PHYSICAL_PBR");
+                    }
+                    if height {
+                        defs.push("TERRAIN_HEIGHT_BLEND");
+                    }
+                    if anti {
+                        defs.push("TERRAIN_ANTI_TILING");
+                    }
+                    if parallax {
+                        defs.push("TERRAIN_PARALLAX");
+                    }
+                    let shader = compiler.compile("nvforever/terrain.wesl", &defs);
+                    assert_eq!(has_fn(&shader, "parallax_contrast_height"), parallax, "{defs:?}: the contrast curve");
+                    assert_eq!(has_fn(&shader, "parallax_depth_at"), parallax, "{defs:?}: the march's one height reader");
+                    assert_eq!(has_fn(&shader, "parallax_shift"), parallax, "{defs:?}: the plain march with the def");
+                    assert_eq!(has_fn(&shader, "parallax_shift_taps"), parallax && anti, "{defs:?}: the march over the anti-tiling taps with both defs only");
+                    assert_eq!(has_fn(&shader, "parallax_self_shadow"), parallax && physical, "{defs:?}: the self-shadow only under Physical lighting, anti-tiled or not");
+                    assert!(
+                        shader.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment),
+                        "{defs:?}: a fragment entry point"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn folded_terrain_selects_each_layer_normal_format() {
     let mut compiler = Compiler::with_ambient_occlusion_hook();
@@ -734,6 +790,7 @@ fn folded_terrain_selects_each_layer_normal_format() {
         &["TERRAIN_ANTI_TILING"],
         &["TERRAIN_PARALLAX", "TERRAIN_ANTI_TILING"],
         &["TERRAIN_HEIGHT_BLEND", "TERRAIN_ANTI_TILING"],
+        &["TERRAIN_PARALLAX", "TERRAIN_HEIGHT_BLEND", "TERRAIN_ANTI_TILING"],
     ] {
         let shader = compiler.compile("nvforever/terrain.wesl", extra);
         let gradient = !extra.contains(&"TERRAIN_ANTI_TILING") && !extra.contains(&"TERRAIN_PARALLAX");
