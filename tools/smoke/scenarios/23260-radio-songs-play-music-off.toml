@@ -11,8 +11,8 @@ expect = [
   { re = '00107D73 tuned to vCountryRadio playing sound\\songs\\radionv\\.*_mono\.ogg \(response \d+, gain (?P<n>[\d.]+)\)', range = [0.05, 10], label = "the jukebox's song starts at a level heard (Play Music on)" },
   { re = "radio: Play Music off: the stations' songs are silent and go on unheard, their talk is heard \\([1-9]\\d* playing now\\)", count = 1, label = "Play Music off reaches the radios while a song plays" },
   { re = '00107D73 tuned to vCountryRadio playing', count = 1, label = "the song is not started again: it goes on unheard" },
-  { re = 'audio categories: .*radio (?P<n>[\d.]+) s heard', range = [5, 16], label = "the song is heard for about the 10 s before the switch, not the whole run (#8455)" },
-  { re = 'audio categories after volumes: .*radio (?P<n>[\d.]+) s audible', range = [5, 16], label = "and audible as long" },
+  { re = 'audio categories: .*radio (?P<n>[\d.]+) s heard', range = [7, 13], label = "the song is heard for about the 10 s before the switch, not the whole run (#8455)" },
+  { re = 'audio categories after volumes: .*radio (?P<n>[\d.]+) s audible', range = [7, 13], label = "and audible as long" },
   "radio: Play Music off at exit; 0 songs begun unheard with it off",
 ]
 order = [[
