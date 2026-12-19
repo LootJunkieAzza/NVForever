@@ -198,6 +198,22 @@ the vendored crate is upgraded to a release that has it. The test
 `sectional_color_grading_blends_shadows_into_midtones` (nvforever `tone_presets.rs`) guards
 the line.
 
+[design] Android's main camera opts into `DiscardUnusedMainPassAttachments`. The
+transparent pass still loads opaque depth and resolves into single-sample color.
+At the end of the pass it may discard the private main depth and multisampled
+color source. Shared attachments, order-independent transparency, and views with
+per-frame `PreserveMainPassAttachments` flags (set before
+`Core3dSystems::MainPass` by downstream attachment loaders or depth readers such
+as `imagespace::blur_pass`, `fsr::particle_layer`, `bevy_pbr`'s `wireframe_3d`,
+and `mip_generation::late_downsample_depth`, and reset in
+`RenderSystems::Specialize`) keep their stores; `TextureUsages::TEXTURE_BINDING`
+keeps main depth shader-bindable for frames that preserve it without forcing
+`StoreOp::Store` on idle frames. Earlier passes still preserve attachment
+contents for subsequent passes. wgpu 30.0.1 documents
+[`StoreOp::Discard`](https://docs.rs/wgpu/30.0.1/wgpu/enum.StoreOp.html#variant.Discard)
+and the single-pass restrictions on
+[`TRANSIENT_ATTACHMENT`](https://docs.rs/wgpu/30.0.1/wgpu/struct.TextureUsages.html#associatedconstant.TRANSIENT_ATTACHMENT).
+
 The thin surface buffer, slices S1 and S2 (#6151; docs/design/graphics-enhanced.md §3.28),
 marked `NVForever surface buffer`, in `src/core_3d/main_opaque_pass_3d_node.rs` [design]:
 `NVF_SURFACE_BUFFER_TARGETS` (the one list of the buffer's extra colour targets, a label, a
@@ -291,6 +307,14 @@ groups, cleans up bloom components when `Bloom` or the viewport is removed, and 
 uniform-buffer lookups without panicking.
 
 ## bevy_pbr 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
+
+Mirrored-camera depth prepass culling fix: `src/prepass/mod.rs`
+`check_prepass_views_need_specialization` now sets
+`MeshPipelineKey::INVERT_CULLING` when `view.invert_culling` is true, matching
+`src/render/mesh.rs`. Without it, `ReflectionCamera` (`invert_culling: true` +
+`DepthPrepass`) wrote un-inverted faces into the prepass depth buffer while the
+main pass drew inverted faces with `depth_compare: Equal`, leaving opaque
+reflected meshes culled to `ClearColor`.
 
 Motion-vector prepass work ([design, #4934]): `src/prepass/mod.rs` updates
 previous mesh transforms only while an active 3D or shadow view uses
@@ -1473,7 +1497,9 @@ Jacobian derivatives`:
   `parallaxed_uv_from_shift`.
 - `pbr_fragment.wesl` captures `dpdx`/`dpdy` of the fragment's camera-relative position and of
   the transformed `uv` in uniform control flow before the `DEPTH_MAP_BIT` branch. The position
-  (#8261, `parallax_camera_relative_position`, marked `NVForever parallax Jacobian precision`) is
+  (#8261, `parallax_camera_relative_position`, marked `NVForever parallax Jacobian precision`; not
+  in a shader with `NVF_RT_SHADOWS` or `NVF_RTGI_VOLUME`, which keeps `in.world_position`, #8437:
+  [observed] a Radeon 780M lost the device with the rebuild beside the ray-traced lighting's code) is
   rebuilt from the frag coord (against `main_pass_viewport`) and its depth through
   `view_from_clip`, then turned to world axes by the linear part of `world_from_view` (w = 0, no
   translation: a rotation for an ordinary camera, a reflection for the mirrored water reflection
@@ -2103,6 +2129,9 @@ every material at once:
   (upstream: none), so one of the same descriptor is written into the previous texture, as
   an upload not deferred always was. Noop-device unit test
   `a_deferred_image_keeps_its_previous_gpu_image_until_the_new_one_is_prepared`.
+  Also exposes read-only `PrepareNextFrameAssets::len` and `is_empty` (marked `NVForever
+  loading drain (#8433)`) so `pipeline_gate::count` can report deferred mesh and image
+  uploads still queued behind `RenderAssetBytesPerFrame` to `world::AndroidLoadDrain`.
 - `src/material_bind_groups.rs`: `MaterialBindGroupAllocators::replace_texture_view(old,
   &new)` puts the new view into every slot of every bindless slab's texture binding arrays
   that holds the old view id, keeping each slot's reference count, re-keys the id-to-slot
@@ -2116,7 +2145,7 @@ every material at once:
   entry only when it points at the slot removed. GPU-free unit tests
   (`tests::slab_accounting::texture_view_swap`, the noop backend), run like the slab
   accounting ones. Nothing calls it unless the game reloads a texture in place: the texture
-  streaming system (nvforever `texture_streaming.rs`, off by default) and the test aid
+  streaming system (nvforever `texture_streaming.rs`, on by default since #8266) and the test aid
   `NVF_PLAY_TEST_TEXTURE_SWAP`. Drop both when upstream follows a
   changed image's view in material bind groups.
 

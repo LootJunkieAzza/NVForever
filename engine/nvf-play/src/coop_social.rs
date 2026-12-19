@@ -1436,7 +1436,7 @@ mod tests {
     fn gun_sim() -> SimState {
         use fnv_sim::forms::{ActorBase, BaseData, BaseForm, Item, ItemKind, WeaponTraits};
         let item = |kind, traits| {
-            BaseData::Item(Item { kind, value: Some(100), money: None, weight: Some(3.0), slots: None, projectile: None, health: None, non_playable: false, cant_drop: false, armor_class: Default::default(), power_armor: false, armor_dr: None, armor_dt: None, weapon_damage: None, weight_mods: [0.0; 3], drawable: false, not_for_npcs: false, thrown: false, quest_item: false, icon: None, placed_count: None, teaches: None, cant_be_taken: false, modulates_voice: false, weapon_traits: traits })
+            BaseData::Item(Item { kind, value: Some(100), money: None, auto_worth: None, weight: Some(3.0), slots: None, projectile: None, health: None, non_playable: false, cant_drop: false, armor_class: Default::default(), power_armor: false, armor_dr: None, armor_dt: None, weapon_damage: None, weight_mods: [0.0; 3], drawable: false, not_for_npcs: false, thrown: false, quest_item: false, icon: None, placed_count: None, teaches: None, cant_be_taken: false, modulates_voice: false, weapon_traits: traits })
         };
         let mut forms = fnv_sim::forms::FormStore::default();
         let traits = WeaponTraits { mods: [Some(FormId(GUN_MOD)), None, None], ..Default::default() };
@@ -1676,7 +1676,7 @@ mod caravan_link_tests {
         let rt = script.rt.as_ref().unwrap();
         let (forms, refs) = (rt.game.world.forms, rt.game.world.placed);
         let sim = SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) };
-        let mate = |id| Mate { id, name: format!("P{id}"), reference: 0x1000 + u32::from(id), here: true, feet: [0.0; 3], yaw: 0.0, down: false, body: None, lost: false };
+        let mate = |id| Mate { id, name: format!("P{id}"), reference: 0x1000 + u32::from(id), here: true, feet: [0.0; 3], yaw: 0.0, down: false, body: None, lost: false, ..Mate::default() };
         let mut app = App::new();
         app.init_resource::<Time<Real>>()
             .init_resource::<Social>()

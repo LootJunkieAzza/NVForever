@@ -74,8 +74,8 @@ pub(super) fn older(want: Key, held: Key) -> bool {
     want.place == held.place && want.revision < held.revision
 }
 
-/// The first binding of a visit only while its screen is up and has not settled; another texture of
-/// the same visit at any time, as it changes no key.
+/// A first binding requires an open loading screen latch or a matching New Game or
+/// seamless arrival (`gpu::extract`). Replacing the same visit's texture changes no key.
 pub(super) fn plan(request: Option<Key>, now: &Now, held: Option<Key>) -> Plan {
     let Some(want) = request else { return Plan::Stock(Why::Nothing) };
     if now.here != Some(want.place) {

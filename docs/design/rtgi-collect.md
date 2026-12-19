@@ -57,8 +57,10 @@ propagated. Nothing is listed over frames before it and nothing of an earlier fr
 [design] What it reads:
 
 - **Shapes**: every entity with a mesh and a NIF material. Out: skinned meshes, anything under an
-  actor's rig, effect overlays, solid cores, first-person shapes; what is not in the world's layer
-  (a room-culled shape is moved to another layer by the view and is in); what `InheritedVisibility`
+  actor's rig, effect overlays, solid cores, first-person shapes; what is not in the place's layer
+  (an interior's is its current place slot's, B or C after a seamless door, place_layers.rs; a
+  window's is slot A's, layer 0) (a room-culled shape is moved to another layer by the view and is
+  in); what `InheritedVisibility`
   does not show; what has no reference above it (particles); the full-detail ring's draw-only copies
   and what is under another cell than the interior's (what is under no cell, made by scripts, is
   in); added, multiplied, plainly blended and refracting materials. In: opaque, alpha-tested,

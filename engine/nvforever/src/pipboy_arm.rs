@@ -38,7 +38,9 @@
 //! - While the Pip-Boy is up only the page's button glows [observed: the owner's
 //!   screenshots: the button of the page shown is bright, the other two dimmer]; the
 //!   pointer lights none (a player's comparison with the original, #1516). Down, all
-//!   three glow, as before (owner, 2026-10-10).
+//!   three glow, as before (owner, 2026-10-10). The glance (the live Pip-Boy,
+//!   `nvf_play::pipboy::glance`) lights all three while it is up [design: the owner's
+//!   playtest, 2026-12-11: only one lit in the glance, they all should].
 //! - Under a Stealth Boy (`stealth_field.rs`) the screen's and the glare's own materials
 //!   are the field's see-through copies; the menus and the glare are built from the real
 //!   ones instead, and the field leaves both alone while the menus are on the screen, so
@@ -189,8 +191,9 @@ struct WarmUp<'w, 's> {
     state: Local<'s, WarmState>,
 }
 
-/// Gate covered Pip-Boy 3D warm-up on Android until initial cell streaming, `LateMeshes`,
-/// `pipeline_prewarm`, and active uploads finish draining (`world_drained`) [#7981].
+/// Gate covered Pip-Boy 3D warm-up on Android until initial cell streaming, deferred GPU
+/// uploads (`PrepareNextFrameAssets`), `pipeline_prewarm`, and active model reads finish
+/// draining (`world_drained`) [#7981, #8433].
 fn covered_warm_ready(
     starting: bool,
     world_held: bool,
@@ -401,10 +404,10 @@ fn copy_of(cache: &mut Option<Copied>, source: &Handle<NifMaterial>, image: Opti
     worn
 }
 
-/// Whether the glow of `page`'s button shows: the page's alone while the Pip-Boy shows on
-/// the arm, all three otherwise (module docs).
+/// Whether the glow of `page`'s button shows: the page's alone while the full Pip-Boy shows
+/// on the arm, all three otherwise, the glance's too (module docs).
 pub(crate) fn glow_lit(pip: &PipBoy, page: Page) -> bool {
-    !pip.on_arm() || page == pip.page
+    !pip.on_arm() || pip.live || page == pip.page
 }
 
 /// The glare's material while the menus are on the screen, from the shape's own: its
@@ -1940,6 +1943,25 @@ pub(crate) mod tests {
         frame(&mut app);
         assert_eq!(lit(&app, glows), [true, true, true], "down, all glow");
     }
+
+    #[test]
+    fn the_glance_lights_every_button() {
+        let (mut app, glows) = pointer_app();
+        app.world_mut().resource_mut::<PipBoy>().live = true;
+        frame(&mut app);
+        assert!(app.world().resource::<PipBoy>().on_arm(), "the glance is up on the arm");
+        assert_eq!(lit(&app, glows), [true, true, true], "the glance: all three glow");
+        for page in Page::ALL {
+            app.world_mut().resource_mut::<PipBoy>().page = page;
+            let pip = app.world().resource::<PipBoy>();
+            assert!(Page::ALL.into_iter().all(|p| glow_lit(pip, p)), "{page:?} shown: every button lit");
+        }
+        app.world_mut().resource_mut::<PipBoy>().page = Page::Items;
+        // The full Pip-Boy keeps its one.
+        app.world_mut().resource_mut::<PipBoy>().live = false;
+        frame(&mut app);
+        assert_eq!(lit(&app, glows), [false, true, false], "the full Pip-Boy: only the page shown");
+    }
     include!("pipboy_arm/pointer_pose_safety_tests.rs");
     include!("pipboy_arm/map_touch_projection_tests.rs");
 
@@ -2064,7 +2086,7 @@ pub(crate) mod tests {
     fn android_staggers_covered_pipboy_warmup_and_paces_teardown() {
         assert!(covered_warm_ready(true, false, false, true, false, false), "desktop warms immediately after picture hold");
         assert!(!covered_warm_ready(true, false, false, true, true, false), "android waits for initial load drain");
-        assert!(covered_warm_ready(true, false, false, true, true, true), "android warms once cells, LateMeshes, and prewarm drain");
+        assert!(covered_warm_ready(true, false, false, true, true, true), "android warms once cells, GPU uploads, and prewarm drain");
         assert!(!covered_warm_ready(true, true, false, true, true, true));
         assert!(!covered_warm_ready(true, false, true, true, true, true));
         assert!(!covered_warm_ready(false, false, false, true, true, true));
