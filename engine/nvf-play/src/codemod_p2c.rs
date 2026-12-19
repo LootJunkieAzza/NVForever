@@ -143,6 +143,36 @@ struct RuntimeFormRecord {
     spec: RuntimeFormSpec,
 }
 
+impl RuntimeFormRecord {
+    // [design] Resolve package paths against the defining mod, even when
+    // another mod places the reference. Actors keep their resident renderer.
+    fn spawn_visual(
+        &self,
+        spawn: &SpawnRefSpec,
+        original: impl FnOnce(u32) -> Option<String>,
+    ) -> Option<ModelVisualEntry> {
+        let model = match &self.spec {
+            RuntimeFormSpec::WorldObject(d) => &d.model,
+            RuntimeFormSpec::Misc(d) => &d.model,
+            RuntimeFormSpec::Consumable(d) => &d.model,
+            RuntimeFormSpec::Weapon(d) => &d.model,
+            RuntimeFormSpec::Armor(d) => &d.model,
+            RuntimeFormSpec::Ammo(_) => &None,
+            _ => return None,
+        };
+        let model_asset = model
+            .clone()
+            .or_else(|| self.spec.clone_from().and_then(original))?;
+        Some(ModelVisualEntry {
+            mod_id: self.owner.mod_id.to_string(),
+            model_asset,
+            position: spawn.position,
+            rotation: spawn.rotation,
+            scale: spawn.scale,
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 struct SpawnedRefRecord {
     owner: OwnerScope,
@@ -209,6 +239,8 @@ fn push_pending_voice_bounded(queue: &mut Vec<CodemodVoiceRequest>, req: Codemod
 
 #[derive(Default)]
 struct Phase2cState {
+    layout_world: Option<u32>,
+    layout_poses: BTreeMap<u32, (OwnerScope, SpawnRefSpec)>,
     next_form_id: u32,
     next_ref_id: u32,
     world_instance: Option<u64>,
@@ -232,7 +264,7 @@ struct Phase2cState {
     form_layers: BTreeMap<u32, Vec<FormLayerEntry>>,
     /// Active model swaps derived from folded `form_layers` (`base_form_id -> FormModelSwap`).
     model_swaps: BTreeMap<u32, FormModelSwap>,
-    /// Active runtime world-object visuals (`ref_id -> ModelVisualEntry`).
+    /// Active runtime object and item visuals (`ref_id -> ModelVisualEntry`).
     runtime_visuals: BTreeMap<u32, ModelVisualEntry>,
     /// Dirty forms whose `FormStore` / `GameData` / `CombatForms` overlays need syncing.
     dirty_forms: BTreeSet<u32>,
@@ -356,6 +388,7 @@ impl Phase2cState {
     }
 
     fn retire_owner(&mut self, owner: &OwnerScope) {
+        self.layout_poses.retain(|_, (o, _)| o != owner);
         // Retire runtime forms.
         let retired_forms: Vec<u32> = self
             .runtime_forms
@@ -561,6 +594,8 @@ impl Phase2cBridge {
     fn reset_world_state(st: &mut Phase2cState, world_instance: u64) {
         st.world_instance = Some(world_instance);
         st.spawned_refs.clear();
+        st.layout_poses.clear();
+        st.layout_world = None;
         st.bridge_to_world.clear();
         st.world_to_bridge.clear();
         st.pending_despawn_refs.clear();
@@ -671,7 +706,86 @@ impl Phase2cBridge {
             .clone()
     }
 
-    /// Snapshot of active runtime world-object `.glb`/`procedural:*` visuals (`ref_id -> ModelVisualEntry`).
+    /// [design] Use the same world swap, resident teleport notification and
+    /// transform invalidation as scripted moves. The caller emits RefRepose.
+    pub fn editor_move_ref(
+        script: &mut crate::script::ScriptState, sim: &mut crate::sim::SimState,
+        id: u32, pos: [f32; 3], rot: [f32; 3], scale: f32,
+    ) -> Result<(), String> {
+        let fid = FormId(id);
+        if fid == FormId::PLAYER_REF || !sim.present(id) || sim.base_of(id).is_none()
+            || !pos.iter().chain(&rot).all(|v| v.is_finite()) || !(0.05..=50.).contains(&scale)
+        {
+            return Err("Invalid editor target or pose".into());
+        }
+        let old_scale = sim.ref_scale(id);
+        let rt = script.rt.as_mut().ok_or("Script runtime unavailable")?;
+        crate::script::with_world(rt, sim, |rt| {
+            let state = rt.game.world.get(fid).map_err(|e| e.to_string())?;
+            state.rot = rot;
+            if scale != old_scale {
+                state.scale = Some(scale);
+            }
+            rt.game.set_ref_position_by_script(fid, pos)
+        })
+    }
+
+    /// [design] Save bindings may outlive a mod. Only list active definitions.
+    pub fn editor_form(&self, id: u32) -> Option<(String, String)> {
+        let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let f = st.runtime_forms.get(&id)?;
+        Some((f.owner.mod_id.to_string(), f.spec.key().to_owned()))
+    }
+
+    /// The model of a live runtime world-object definition, for layout export.
+    pub fn editor_model(&self, id: u32) -> Option<String> {
+        let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        match &st.runtime_forms.get(&id)?.spec {
+            RuntimeFormSpec::WorldObject(object) => object.model.clone(),
+            RuntimeFormSpec::Weapon(item) => item.model.clone(),
+            RuntimeFormSpec::Armor(item) => item.model.clone(),
+            RuntimeFormSpec::Consumable(item) => item.model.clone(),
+            RuntimeFormSpec::Misc(item) => item.model.clone(),
+            _ => None,
+        }
+    }
+
+    pub fn editor_forms(&self) -> Vec<(u32, String, String, String)> {
+        let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.runtime_forms.iter().filter_map(|(&id, f)| {
+            if matches!(f.spec, RuntimeFormSpec::Perk(_) | RuntimeFormSpec::Faction(_)) {
+                return None;
+            }
+            Some((id, f.owner.mod_id.to_string(), f.spec.key().to_owned(), f.spec.name().to_owned()))
+        }).collect()
+    }
+
+    /// [design] Keep an owned model and its spawn record in step with a moved world ref.
+    pub fn editor_repose(&self, id: u32, pos: [f32; 3], rot: [f32; 3], scale: f32) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(alias) = st.world_to_bridge.get(&id).copied() else { return };
+        if let Some(rec) = st.spawned_refs.get_mut(&alias) {
+            rec.spec.position = pos;
+            rec.spec.rotation = rot;
+            rec.spec.scale = scale;
+        }
+        if let Some(v) = st.runtime_visuals.get_mut(&id) {
+            v.position = pos;
+            v.rotation = rot;
+            v.scale = scale;
+            st.visual_epoch = st.visual_epoch.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn owns_visual(&self, id: u32) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .runtime_visuals
+            .contains_key(&id)
+    }
+
+    /// Active runtime object and item visuals, keyed by reference ID.
     pub fn runtime_visuals_snapshot(&self) -> BTreeMap<u32, ModelVisualEntry> {
         self.state
             .lock()
@@ -891,6 +1005,29 @@ impl Phase2cBridge {
         )
     }
 
+    /// Ingest optional `dialogue-v04` voice lip-sync cues into the live voice/jaw queue.
+    pub fn ingest_dialogue_v04_voice_cues(
+        &self,
+        cues: Vec<crate::codemod_p4c_world::DialogueVoiceCue>,
+    ) {
+        if cues.is_empty() {
+            return;
+        }
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        for cue in cues {
+            push_pending_voice_bounded(
+                &mut st.pending_voice,
+                CodemodVoiceRequest {
+                    owner_mod_id: cue.owner_mod_id,
+                    actor: cue.actor,
+                    text: cue.text,
+                    audio_asset: Some(cue.voice_asset),
+                    duration_secs: cue.duration_secs,
+                },
+            );
+        }
+    }
+
     /// Drain pending AI directive sets and clears for `fnv_ai::Ai`, translating BOTH `actor`
     /// and any `Follow`/`Attack` target ref IDs to live `World::place` ref IDs where spawned.
     pub fn drain_ai_updates(&self) -> (Vec<(u32, u64, AiOrderSpec)>, Vec<u32>) {
@@ -946,6 +1083,15 @@ impl Phase2cBridge {
 }
 
 impl Phase2cHost for Phase2cBridge {
+    fn decode_layout_pose(&self, payload: &[u8]) -> Option<(u32, SpawnRefSpec)> {
+        let (reference, base, position, rotation, scale) = serde_json::from_slice(payload).ok()?;
+        Some((reference, SpawnRefSpec { base, cell: None, position, rotation, scale }))
+    }
+
+    fn layout_world(&self) -> Option<u32> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).layout_world
+    }
+
     fn allocate_runtime_form(
         &self,
         mod_id: &str,
@@ -1073,32 +1219,20 @@ impl Phase2cHost for Phase2cBridge {
                         st.removed_forms.remove(form_id);
                         st.dirty_forms.insert(*form_id);
                     }
+                    Phase2cCommand::LayoutPose { owner, reference, spec } => {
+                        st.layout_poses.insert(*reference, (owner.clone(), *spec));
+                    }
                     Phase2cCommand::SpawnWorldRef {
                         owner,
                         token,
                         ref_id,
                         spec,
                     } => {
-                        // If the base is a runtime world object with a `.glb`/`procedural:*` model,
-                        // register its visual immediately for `codemod_content.rs`.
-                        let visual_model = st.runtime_forms.get(&spec.base).and_then(|rf| {
-                            if let RuntimeFormSpec::WorldObject(wo) = &rf.spec {
-                                wo.model.clone()
-                            } else {
-                                None
-                            }
-                        });
-                        if let Some(model_asset) = visual_model {
-                            st.runtime_visuals.insert(
-                                *ref_id,
-                                ModelVisualEntry {
-                                    mod_id: owner.mod_id.to_string(),
-                                    model_asset,
-                                    position: spec.position,
-                                    rotation: spec.rotation,
-                                    scale: spec.scale,
-                                },
-                            );
+                        // Authored clone models need the loaded game data at world sync.
+                        if let Some(visual) = st.runtime_forms.get(&spec.base)
+                            .and_then(|form| form.spawn_visual(spec, |_| None))
+                        {
+                            st.runtime_visuals.insert(*ref_id, visual);
                             st.visual_epoch = st.visual_epoch.wrapping_add(1);
                         }
                         st.spawned_refs.insert(
@@ -1561,6 +1695,9 @@ pub fn compute_pcm_envelope(samples: &[f32], sample_rate: u32, channels: u16) ->
 /// injections, companion registrations, and `say-line` voice playback into live engine state.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_phase2c_world(
+    mut layout_physics: Option<ResMut<crate::phys::PhysState>>,
+    layout_data: Option<Res<nvf_assets::GameData>>,
+    play: Option<Res<crate::PlayWorld>>,
     mut commands: Commands,
     time: Res<Time>,
     bridge: Res<Phase2cBridge>,
@@ -1578,6 +1715,8 @@ pub(crate) fn sync_phase2c_world(
             None => st.world_instance = Some(world_instance),
             _ => {}
         }
+        st.layout_world = sim.world.peek(FormId::PLAYER_REF).and_then(|p| p.cell)
+            .and_then(|cell| sim.refs.world_of(cell)).map(|world| world.0);
     }
     let dt = time.delta_secs().clamp(0.0, 0.25);
     bridge.tick_voices(dt);
@@ -1735,8 +1874,30 @@ pub(crate) fn sync_phase2c_world(
 
     // 3. Apply world spawns (with scale & bidirectional ref maps), despawns, companions,
     //    nonpersistent aggression/confidence layered overrides, and encounter spawner ticking.
+    let mut resized = Vec::new();
     if let Some(rt) = script.rt.as_mut() {
         crate::script::with_world(rt, &mut sim, |rt| {
+            // [design] Verify the authored identity against the active load order.
+            // Never turn an unresolved override into a second object.
+            let poses = std::mem::take(&mut bridge.state.lock().unwrap_or_else(PoisonError::into_inner).layout_poses);
+            for (reference, (owner, pose)) in poses {
+                let id = FormId(reference);
+                if id == FormId::PLAYER_REF || id.is_dynamic()
+                    || rt.game.world.placed.get(id).is_none_or(|r| r.base.0 != pose.base)
+                {
+                    warn!("codemod[{}]: layout reference {reference:08X} unavailable or base changed", owner.mod_id);
+                    continue;
+                }
+                if let Err(err) = rt.game.set_ref_position_by_script(id, pose.position) {
+                    warn!("codemod[{}]: layout move failed: {err}", owner.mod_id);
+                    continue;
+                }
+                if let Ok(state) = rt.game.world.get(id) {
+                    state.rot = pose.rotation;
+                    state.scale = Some(pose.scale);
+                    resized.push(reference);
+                }
+            }
             let player_cell = rt.game.world.peek(FormId::PLAYER_REF).and_then(|s| s.cell);
             for (ref_id, spec) in spawns {
                 let cell = spec.cell.map(FormId).or(player_cell);
@@ -1755,7 +1916,16 @@ pub(crate) fn sync_phase2c_world(
                     rec.world_ref_id = Some(actual.0);
                     st.bridge_to_world.insert(ref_id, actual.0);
                     st.world_to_bridge.insert(actual.0, ref_id);
-                    if let Some(vis) = st.runtime_visuals.remove(&ref_id) {
+                    // A runtime base ID has no record in the mounted files. For
+                    // a clone without a model, use its source's world mesh.
+                    let visual = st.runtime_visuals.remove(&ref_id).or_else(|| {
+                        let data = play.as_deref()?;
+                        st.runtime_forms.get(&spec.base)?.spawn_visual(&spec, |id| {
+                            crate::dropped::model_path(data, FormId(id), 0)
+                                .filter(|p| !crate::script_draw::is_marker(p))
+                        })
+                    });
+                    if let Some(vis) = visual {
                         st.runtime_visuals.insert(actual.0, vis);
                         st.visual_epoch = st.visual_epoch.wrapping_add(1);
                     }
@@ -1920,6 +2090,13 @@ pub(crate) fn sync_phase2c_world(
                 }
             }
         });
+    }
+
+    if let (Some(phys), Some(data)) = (layout_physics.as_deref_mut(), play.as_deref()) {
+        let ctx = crate::phys::LoadCtx { d: &data.0, sim: &sim, data: layout_data.as_deref() };
+        for id in resized {
+            phys.editor_repose(&ctx, id, true);
+        }
     }
 
     // 4. Play any queued `say-line` voice clips + compute PCM amplitude envelope for `lips.rs`.
@@ -2429,6 +2606,102 @@ mod tests {
             InstanceGeneration(generation),
             TierKind::Gameplay,
         )
+    }
+
+    #[test]
+    fn layout_pose_decodes_the_exported_tuple_and_rejects_missing_scale() {
+        let bridge = Phase2cBridge::default();
+        let (id, pose) = bridge.decode_layout_pose(b"[42,7,[1,-2,3],[0,0,0.5],1.25]").unwrap();
+        assert_eq!((id, pose.base, pose.cell), (42, 7, None));
+        assert_eq!(pose.position, [1.0, -2.0, 3.0]);
+        assert_eq!(pose.rotation, [0.0, 0.0, 0.5]);
+        assert_eq!(pose.scale, 1.25);
+        assert!(bridge.decode_layout_pose(b"[42,7,[1,-2,3],[0,0,0.5]]").is_none());
+    }
+
+    #[test]
+    fn editor_moves_live_reference_and_preserves_player_and_invalid_inputs() {
+        use crate::sim::test_world::{item_base, placed, sim};
+        let mut sim = sim(vec![item_base(100)], vec![placed(200, 100)]);
+        let mut script = crate::script::ScriptState::over_no_plugins();
+        let pos = [8., -4., 50.];
+        let rot = [0., 1., 0.5];
+        Phase2cBridge::editor_move_ref(&mut script, &mut sim, 200, pos, rot, 2.).unwrap();
+        assert_eq!(sim.moved_pose(200), Some((pos, rot)));
+        assert_eq!(sim.ref_scale(200), 2.);
+        assert!(script.rt.as_ref().unwrap().game.turned.contains(&FormId(200)));
+        for id in [FormId::PLAYER_REF.0, 201] {
+            assert!(Phase2cBridge::editor_move_ref(&mut script, &mut sim, id, pos, rot, 1.).is_err());
+        }
+        assert!(Phase2cBridge::editor_move_ref(&mut script, &mut sim, 200, [f32::NAN; 3], rot, 1.).is_err());
+        assert_eq!(sim.moved_pose(200), Some((pos, rot)));
+        assert_eq!(sim.ref_scale(200), 2.);
+    }
+
+    #[test]
+    fn editor_item_visual_prefers_definition_then_inherits_clone_mesh() {
+        let mut form = RuntimeFormRecord {
+            owner: test_owner("item-owner", 1),
+            token: HandleToken::new(7).unwrap(),
+            form_id: CODEMOD_RUNTIME_FORM_BASE,
+            spec: RuntimeFormSpec::Misc(fnv_codemod::phase2c::MiscDef {
+                key: "gear".into(),
+                clone_from: Some(73),
+                name: "Gears".into(),
+                model: Some("assets/gear.glb".into()),
+                value: None,
+                weight: None,
+            }),
+        };
+        let spawn = SpawnRefSpec {
+            base: form.form_id,
+            cell: None,
+            position: [1., 2., 3.],
+            rotation: [0., 0., 1.],
+            scale: 1.5,
+        };
+        let v = form
+            .spawn_visual(&spawn, |_| panic!("explicit model wins"))
+            .unwrap();
+        assert_eq!(v.mod_id, "item-owner");
+        assert_eq!(v.model_asset, "assets/gear.glb");
+        assert_eq!(
+            (v.position, v.rotation, v.scale),
+            (spawn.position, spawn.rotation, spawn.scale)
+        );
+        let RuntimeFormSpec::Misc(d) = &mut form.spec else {
+            unreachable!()
+        };
+        d.model = None;
+        assert!(form.spawn_visual(&spawn, |_| None).is_none());
+        let v = form
+            .spawn_visual(&spawn, |base| {
+                assert_eq!(base, 73);
+                Some("meshes/gear.nif".into())
+            })
+            .unwrap();
+        assert_eq!(v.model_asset, "meshes/gear.nif");
+    }
+
+    #[test]
+    fn editor_updates_only_mapped_runtime_visual_and_invalidates_snapshot() {
+        let bridge = Phase2cBridge::default();
+        let id = 0xff00_0001;
+        {
+            let mut st = bridge.state.lock().unwrap();
+            st.world_to_bridge.insert(id, 0xff80_0001);
+            st.runtime_visuals.insert(id, ModelVisualEntry {
+                mod_id: "test".into(), model_asset: "procedural:sphere".into(),
+                position: [0.; 3], rotation: [0.; 3], scale: 1.,
+            });
+        }
+        let epoch = bridge.visual_epoch();
+        bridge.editor_repose(id + 1, [2.; 3], [1.; 3], 3.);
+        assert_eq!(bridge.visual_epoch(), epoch);
+        bridge.editor_repose(id, [2.; 3], [1.; 3], 3.);
+        assert_ne!(bridge.visual_epoch(), epoch);
+        let visual = bridge.runtime_visuals_snapshot().remove(&id).unwrap();
+        assert_eq!((visual.position, visual.rotation, visual.scale), ([2.; 3], [1.; 3], 3.));
     }
 
     #[test]
