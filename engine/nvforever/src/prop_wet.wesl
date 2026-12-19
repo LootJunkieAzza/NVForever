@@ -99,8 +99,9 @@ const NVF_PROP_BEADS_POROUS: f32 = 0.75;
 // at DROP_BUD of its size and grown whole by DROP_GROW of its life, fading from DROP_FADE; DROP_SLIDE
 // of them slide off downhill from SLIDE_FROM of their life on a face steeper than SLIDE_STEEP,
 // stretched SLIDE_STRETCH along the fall. Lives: DROP_TURNS to DROP_TURNS + DROP_TURNS_SPAN - 1
-// whole turns a DROP_WRAP of the clock (prop_wet.rs CLOCK_WRAP): 4 to 12 seconds at full rain's
-// clock rate of 1 a second, longer as the rain eases, still when it has stopped.
+// whole turns a DROP_WRAP of the clock (prop_wet.rs CLOCK_WRAP): 2.6 to 6.4 seconds at full rain's
+// clock rate of 1 a second (halved from 4 to 12 after a play test: the drops stood too long),
+// longer as the rain eases, slow once it has stopped.
 const NVF_PROP_DROP_CELL: f32 = 2.4;
 const NVF_PROP_DROP_SMALL: f32 = 0.2;
 const NVF_PROP_DROP_LARGE: f32 = 0.7;
@@ -115,8 +116,8 @@ const NVF_PROP_SLIDE_STRETCH: f32 = 0.6;
 const NVF_PROP_DROP_TILT: f32 = 0.7;
 const NVF_PROP_DROP_SEED: u32 = 21u;
 const NVF_PROP_DROP_WRAP: f32 = 256.0;
-const NVF_PROP_DROP_TURNS: u32 = 21u;
-const NVF_PROP_DROP_TURNS_SPAN: u32 = 44u;
+const NVF_PROP_DROP_TURNS: u32 = 40u;
+const NVF_PROP_DROP_TURNS_SPAN: u32 = 60u;
 // The gear's runs scaled RUN_SCALE times (beads about 0.7 to 1.2 units wide, lanes about 3 apart,
 // trails about 9) [design]. Middling shapes: MIDDLING_COUNT of the drops' amount (fewer drops, runs
 // only in heavy water), runs at MIDDLING_PACE of the speed (a whole number of turns a wrap still);
@@ -139,6 +140,11 @@ const NVF_PROP_LIFT: f32 = 16.0;
 const NVF_PROP_SIDE_LIFT: f32 = 24.0;
 const NVF_PROP_UP_LIFT: f32 = 12.0;
 const NVF_PROP_TAP: f32 = 16.0;
+// Fewer asks far off [design; a Tracy A/B of a storm at 1440p put about 1.3 ms of the opaque pass
+// on Advanced weather, most of it these walks]: from TWO_TAPS_FROM units (20 m) two asks on a
+// diagonal, from ONE_TAP_FROM (40 m) one at the middle; a texel's softening there is a few pixels.
+const NVF_PROP_TWO_TAPS_FROM: f32 = 1400.0;
+const NVF_PROP_ONE_TAP_FROM: f32 = 2800.0;
 const NVF_PROP_UNDER_FROM: f32 = -0.1;
 const NVF_PROP_UNDER_TO: f32 = -0.35;
 const NVF_PROP_UNDER_SHARE: f32 = 0.15;
@@ -251,17 +257,27 @@ fn nvf_prop_slant() -> vec2<f32> {
 // The share of the rain that reaches the face at `world` with normal `n` (unit), 0..1: the cover
 // grid asked per pixel off the face (module notes), level-aware (under a deck, inside a bus stop),
 // soft over a texel; where the grid knows nothing, `shape` (the tag's exposure, which counts the
-// unknown as the composite does).
-fn nvf_prop_open(world: vec3<f32>, n: vec3<f32>, shape: f32) -> f32 {
+// unknown as the composite does). `dist` the fragment's distance from the camera: four asks near,
+// two from TWO_TAPS_FROM, one from ONE_TAP_FROM.
+fn nvf_prop_open(world: vec3<f32>, n: vec3<f32>, shape: f32, dist: f32) -> f32 {
     let across = vec3<f32>(n.x, 0.0, n.z);
     let at = world + n * NVF_PROP_LIFT + across * NVF_PROP_SIDE_LIFT + vec3<f32>(0.0, NVF_PROP_UP_LIFT, 0.0);
     let slant = nvf_prop_slant();
     let t = NVF_PROP_TAP * 0.5;
-    let a = nvf_rain_shelter_level_coarse(nvf_rain_cover, at + vec3<f32>(-t, 0.0, -t), slant);
-    let b = nvf_rain_shelter_level_coarse(nvf_rain_cover, at + vec3<f32>(t, 0.0, -t), slant);
-    let c = nvf_rain_shelter_level_coarse(nvf_rain_cover, at + vec3<f32>(-t, 0.0, t), slant);
-    let d = nvf_rain_shelter_level_coarse(nvf_rain_cover, at + vec3<f32>(t, 0.0, t), slant);
-    let mean = 0.25 * (a + b + c + d);
+    var mean = vec2<f32>(0.0);
+    if dist >= NVF_PROP_ONE_TAP_FROM {
+        mean = nvf_rain_shelter_level_coarse(nvf_rain_cover, at, slant);
+    } else {
+        let a = nvf_rain_shelter_level_coarse(nvf_rain_cover, at + vec3<f32>(-t, 0.0, -t), slant);
+        let d = nvf_rain_shelter_level_coarse(nvf_rain_cover, at + vec3<f32>(t, 0.0, t), slant);
+        if dist >= NVF_PROP_TWO_TAPS_FROM {
+            mean = 0.5 * (a + d);
+        } else {
+            let b = nvf_rain_shelter_level_coarse(nvf_rain_cover, at + vec3<f32>(t, 0.0, -t), slant);
+            let c = nvf_rain_shelter_level_coarse(nvf_rain_cover, at + vec3<f32>(-t, 0.0, t), slant);
+            mean = 0.25 * (a + b + c + d);
+        }
+    }
     return clamp(mix(shape, mean.x, smoothstep(0.0, NVF_RAIN_STALE, mean.y)), 0.0, 1.0);
 }
 
@@ -348,7 +364,7 @@ fn nvf_prop_apply(tag: u32, amounts: vec3<f32>, wind: vec4<f32>, lit: NvfPropLit
     let under = 1.0 - smoothstep(NVF_PROP_UNDER_TO, NVF_PROP_UNDER_FROM, normal.y);
     var open = exposure;
     if under < 1.0 {
-        open = mix(nvf_prop_open(place.world, normal, exposure), open, under);
+        open = mix(nvf_prop_open(place.world, normal, exposure, place.dist), open, under);
     }
     // The film: the shared signal times the face's own exposure, by its slope (a face turned down
     // keeps its small share).

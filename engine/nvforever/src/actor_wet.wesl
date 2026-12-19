@@ -1,6 +1,6 @@
 // Actors wet by the rain (actor_wet.rs; docs/design/weather-wind.md): the third-person player's
-// body, NPCs, companions and creatures take a film and, on what can hold them, a few static beads
-// of water, each actor by its own amounts and each shape by its kind of surface. Imported by
+// body, NPCs, companions and creatures take a film and, on what can hold them, drops of water,
+// each actor by its own amounts and each shape by its kind of surface. Imported by
 // nvf_assets nif_material.wesl under NVF_ACTOR_WET (every lit NIF main pass but first-person,
 // landscape, plant and eye shapes; nif_material.rs `actor_wet_applies`) and applied there to the
 // colour, roughness and normal the lighting takes, before it, as the gear's wetness is [design;
@@ -15,6 +15,25 @@
 // bits 8-15 the kind, bits 0-7 the actor's slot + 1 (0: not tracked, dry). The slot's film and
 // drops are in the frame's globals (globals.wesl `nvf_actor`, two slots a vector). Two actors that
 // share a material differ by their tags alone, so no material holds an actor's water.
+//
+// The drops, before and after the Droplets on characters row (actor_wet.rs `droplets`, carried in
+// globals.wesl `nvf_actor_info.x`, actor_wet.rs `carry`). Before it, and still with the row off or
+// on a shape without tangents: one static bead pattern on the texture coordinates
+// (`nvf_actor_beads`). With the row on: the drops live as the props' do (prop_wet.wesl
+// `nvf_prop_drop_layer`), in texture space scaled to world units (UV_WORLD; a skinned shape has
+// no fixed model frame), gravity turned into that space by the tangent frame: two layers of
+// resting drops half a life apart that appear, grow, sit and fade, a few sliding off steep faces
+// (`nvf_actor_drop_layer`), and beads running down steep faces once enough water stands
+// (gear_wet.wesl `nvf_gear_runs`, scaled RUN_SCALE times), on the props' clock
+// (`nvf_actor_info.w`) [design; the two out-of-phase layers and the runs by gravity after Weick
+// and Zhou, slides 48-50 / guide sections 15-17, which give them to weapons and vehicles; on
+// actors an NVForever adaptation; no code or numbers taken]. The drop layers are actor-local
+// copies of the props' function, sized for a body, not an import: prop_wet.wesl declares the
+// cover grid's view binding (63) and imports rain_cover, and this module stays free of bindings
+// whether or not the composer drops what is not used. gear_wet.wesl has no bindings, so its runs
+// are imported.
+
+import nvforever::gear_wet::nvf_gear_runs;
 
 // actor_wet.rs TAG_BASE, Kind and SLOTS.
 const NVF_ACTOR_TAG_BASE: u32 = 0x41570000u;
@@ -76,6 +95,38 @@ const NVF_ACTOR_DROP_SHARE: f32 = 0.6;
 // A bead narrower than PX_FROM view pixels is not drawn, wider than PX_TO in full (no sparkle).
 const NVF_ACTOR_PX_FROM: f32 = 0.75;
 const NVF_ACTOR_PX_TO: f32 = 2.0;
+// The Droplets on characters row (actor_wet.rs DROPLETS_MARK, DROPLETS_FROM): the globals' info.x
+// is the largest amount (0..1), plus DROPLETS_MARK while the row is on; from DROPLETS_FROM on it
+// carries the mark.
+const NVF_ACTOR_DROPLETS_MARK: f32 = 2.0;
+const NVF_ACTOR_DROPLETS_FROM: f32 = 1.5;
+// Living drops [design, sized for a body: smaller than a car bonnet's (prop_wet.wesl DROP_*)]: one
+// drop at most a LIVE_CELL-unit cell of q (texture coordinates times UV_WORLD), its radius
+// LIVE_SMALL to LIVE_LARGE units, LIVE_SHARE of the cells used, appearing at LIVE_BUD of its size
+// and grown whole by LIVE_GROW of its life, fading from LIVE_FADE; LIVE_SLIDE of them slide off
+// downhill from LIVE_SLIDE_FROM of their life on a face steeper than LIVE_SLIDE_STEEP, stretched
+// LIVE_SLIDE_STRETCH along the fall. Lives: LIVE_TURNS to LIVE_TURNS + LIVE_TURNS_SPAN - 1 whole
+// turns a LIVE_WRAP of the clock (prop_wet.rs CLOCK_WRAP; the props' own counts, so the same 2.6 to
+// 6.4 seconds a life in full rain). On faces turned up, and LIVE_SIDE of that on the sides.
+const NVF_ACTOR_LIVE_CELL: f32 = 1.6;
+const NVF_ACTOR_LIVE_SMALL: f32 = 0.25;
+const NVF_ACTOR_LIVE_LARGE: f32 = 0.5;
+const NVF_ACTOR_LIVE_SHARE: f32 = 0.6;
+const NVF_ACTOR_LIVE_BUD: f32 = 0.3;
+const NVF_ACTOR_LIVE_GROW: f32 = 0.25;
+const NVF_ACTOR_LIVE_FADE: f32 = 0.7;
+const NVF_ACTOR_LIVE_SLIDE: f32 = 0.35;
+const NVF_ACTOR_LIVE_SLIDE_FROM: f32 = 0.55;
+const NVF_ACTOR_LIVE_SLIDE_STEEP: f32 = 0.3;
+const NVF_ACTOR_LIVE_SLIDE_STRETCH: f32 = 0.6;
+const NVF_ACTOR_LIVE_SIDE: f32 = 0.3;
+const NVF_ACTOR_LIVE_SEED: u32 = 31u;
+const NVF_ACTOR_LIVE_WRAP: f32 = 256.0;
+const NVF_ACTOR_LIVE_TURNS: u32 = 40u;
+const NVF_ACTOR_LIVE_TURNS_SPAN: u32 = 60u;
+// The gear's runs scaled RUN_SCALE times (beads about 0.4 to 0.7 units wide, lanes about 1.65
+// apart, trails about 5), less than the props' 2.5 [design].
+const NVF_ACTOR_RUN_SCALE: f32 = 1.5;
 // Glowing texels stay dry, fading in from GLOW_FROM (the brightest emitted channel).
 const NVF_ACTOR_GLOW_FROM: f32 = 0.02;
 const NVF_ACTOR_GLOW_TO: f32 = 0.15;
@@ -191,11 +242,80 @@ fn nvf_actor_beads(uv: vec2<f32>, amount: f32, footprint: f32) -> vec3<f32> {
     return vec3<f32>(d * (NVF_ACTOR_DROP_TILT * w), w);
 }
 
+// Whether the actors' drops live (the Droplets on characters row), from the globals' info.x.
+fn nvf_actor_droplets(info: vec4<f32>) -> bool {
+    return info.x >= NVF_ACTOR_DROPLETS_FROM;
+}
+
+// One layer of living drops at `q` (texture coordinates times UV_WORLD: about world units on the
+// body), `down` the world's fall in q's axes (its length the face's steepness): xy the normal's
+// lean in q's axes, z the water. Each cell may hold one drop a life: it appears small, grows,
+// sits, then fades or slides off downhill; its next life is elsewhere in the cell, of another
+// size. The second layer (`layer` 1) runs half a life behind the first. As prop_wet.wesl
+// `nvf_prop_drop_layer`, sized for a body, faded under a pixel as the static beads are.
+fn nvf_actor_drop_layer(q: vec2<f32>, down: vec2<f32>, layer: u32, amount: f32, clock: f32, footprint: f32) -> vec3<f32> {
+    let g = q / NVF_ACTOR_LIVE_CELL;
+    let c = vec2<i32>(floor(g));
+    let f = (g - floor(g)) * NVF_ACTOR_LIVE_CELL;
+    let h = nvf_actor_hash(c, NVF_ACTOR_LIVE_SEED);
+    let turns = f32(NVF_ACTOR_LIVE_TURNS + u32(h.w * f32(NVF_ACTOR_LIVE_TURNS_SPAN)));
+    let t = max(clock, 0.0) * turns / NVF_ACTOR_LIVE_WRAP + h.x + 0.5 * f32(layer);
+    let life = fract(t);
+    let which = u32(floor(t)) % u32(turns);
+    let p = nvf_actor_hash(c, NVF_ACTOR_LIVE_SEED + 1u + layer + 2u * which);
+    let radius = mix(NVF_ACTOR_LIVE_SMALL, NVF_ACTOR_LIVE_LARGE, p.x);
+    let r = radius * mix(NVF_ACTOR_LIVE_BUD, 1.0, smoothstep(0.0, NVF_ACTOR_LIVE_GROW, life));
+    let room = NVF_ACTOR_LIVE_CELL - 2.0 * radius;
+    let steep = length(down);
+    let fall = select(vec2<f32>(0.0), down / max(steep, 1.0e-4), steep > 1.0e-4);
+    let slides = fract(p.y * 61.0) < NVF_ACTOR_LIVE_SLIDE && steep > NVF_ACTOR_LIVE_SLIDE_STEEP;
+    let slide = select(0.0, smoothstep(NVF_ACTOR_LIVE_SLIDE_FROM, 1.0, life), slides);
+    let centre = clamp(vec2<f32>(radius) + room * p.yz + fall * (slide * room), vec2<f32>(radius), vec2<f32>(NVF_ACTOR_LIVE_CELL - radius));
+    var d = (f - centre) / r;
+    // Stretched along the fall while it slides.
+    d = d - fall * (dot(d, fall) * (1.0 - 1.0 / (1.0 + NVF_ACTOR_LIVE_SLIDE_STRETCH * slide)));
+    let r2 = dot(d, d);
+    let shown = smoothstep(0.0, 0.02, life) * (1.0 - smoothstep(NVF_ACTOR_LIVE_FADE, 1.0, life));
+    let here = select(0.0, smoothstep(p.w * 0.9, p.w * 0.9 + 0.1, amount), h.y < NVF_ACTOR_LIVE_SHARE);
+    let fade = smoothstep(NVF_ACTOR_PX_FROM, NVF_ACTOR_PX_TO, r / max(footprint, 1.0e-6));
+    let edge = 1.0 - smoothstep(0.75, 1.0, sqrt(min(r2, 1.0)));
+    let w = select(0.0, shown * here * fade * edge, r2 < 1.0);
+    return vec3<f32>(d * (NVF_ACTOR_DROP_TILT * w), w);
+}
+
+// The living drops on a wet surface `wet` (the film laid): `drops` the kind's share of the slot's
+// drops, `clock` the drops' clock, `up` the face's normal's world y, `tu` the unit tangent (along
+// u) in the plane of the normal `lit.n`. Two drop layers and the runs, smoothing the surface where
+// water stands and leaning the normal.
+fn nvf_actor_live(wet_in: NvfActorLit, lit: NvfActorLit, place: NvfActorPlace, drops: f32, clock: f32, up: f32, tu: vec3<f32>) -> NvfActorLit {
+    var wet = wet_in;
+    let tv = cross(lit.n, tu) * select(-1.0, 1.0, place.tangent.w >= 0.0);
+    let q = place.uv.xy * NVF_ACTOR_UV_WORLD;
+    // The world's fall (0, -1, 0) in q's axes; its length the face's steepness.
+    let fall = vec2<f32>(-tu.y, -tv.y);
+    // Drops sit on faces turned up, a few on the sides, none on faces turned down.
+    let top = smoothstep(0.2, 0.7, up);
+    let side = 1.0 - smoothstep(0.55, 0.9, abs(up));
+    let sit = max(top, NVF_ACTOR_LIVE_SIDE * side);
+    let a = nvf_actor_drop_layer(q, fall, 0u, drops, clock, place.footprint);
+    let b = nvf_actor_drop_layer(q, fall, 1u, drops, clock, place.footprint);
+    let rs = NVF_ACTOR_RUN_SCALE;
+    let s = nvf_gear_runs(q / rs, fall, drops, clock, place.footprint / rs);
+    let lean = (a.xy + b.xy) * sit + s.xy;
+    let water = clamp(max(max(a.z, b.z) * sit, s.z), 0.0, 1.0);
+    wet.rough = min(wet.rough, mix(wet.rough, NVF_ACTOR_DROP_ROUGH, water));
+    let n = lit.n + tu * lean.x + tv * lean.y;
+    wet.n = select(lit.n, normalize(n), dot(n, n) > 1.0e-8);
+    return wet;
+}
+
 // An actor's wetness on what the lighting takes: the film by the kind's response (darker if it
-// soaks, glossier if sealed, never rougher), then where the kind holds beads and the mesh has
-// texture coordinates, the static beads, smoothing the surface where water stands and, with
-// tangents, leaning the normal at their rims. Glowing texels keep their look. No derivatives.
-fn nvf_actor_apply(kind: u32, amounts: vec2<f32>, lit: NvfActorLit, place: NvfActorPlace) -> NvfActorLit {
+// soaks, glossier if sealed, never rougher), then where the kind holds drops and the mesh has
+// texture coordinates: with the living drops on (`info`, the globals' nvf_actor_info: x the row,
+// w the drops' clock) and tangents, two drop layers and runs (`nvf_actor_live`); otherwise the
+// static beads, smoothing the surface where water stands and, with tangents, leaning the normal
+// at their rims. Glowing texels keep their look. No derivatives.
+fn nvf_actor_apply(kind: u32, amounts: vec2<f32>, info: vec4<f32>, lit: NvfActorLit, place: NvfActorPlace) -> NvfActorLit {
     var wet = lit;
     let glow = max(max(lit.glow.r, lit.glow.g), lit.glow.b);
     let keep = 1.0 - smoothstep(NVF_ACTOR_GLOW_FROM, NVF_ACTOR_GLOW_TO, glow);
@@ -210,13 +330,16 @@ fn nvf_actor_apply(kind: u32, amounts: vec2<f32>, lit: NvfActorLit, place: NvfAc
     }
     let n_len = length(place.normal);
     let up = select(0.0, place.normal.y / n_len, n_len > 1.0e-6);
+    let t = place.tangent.xyz - lit.n * dot(lit.n, place.tangent.xyz);
+    let t_len = length(t);
+    if nvf_actor_droplets(info) && t_len > 1.0e-6 {
+        return nvf_actor_live(wet, lit, place, drops, info.w, up, t / t_len);
+    }
     // Beads sit mostly on what faces up; a few cling to the sides.
     let sit = max(smoothstep(0.0, 0.6, up), 0.3);
     let b = nvf_actor_beads(place.uv.xy, drops, place.footprint);
     let water = clamp(b.z * sit, 0.0, 1.0);
     wet.rough = min(wet.rough, mix(wet.rough, NVF_ACTOR_DROP_ROUGH, water));
-    let t = place.tangent.xyz - lit.n * dot(lit.n, place.tangent.xyz);
-    let t_len = length(t);
     if t_len > 1.0e-6 {
         let tu = t / t_len;
         let tv = cross(lit.n, tu) * select(-1.0, 1.0, place.tangent.w >= 0.0);

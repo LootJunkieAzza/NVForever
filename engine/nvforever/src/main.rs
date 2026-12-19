@@ -815,7 +815,7 @@ struct Args {
     /// the Reflections on authored materials row's Scene, instead of its Sky and room; rt-bounce-look-softer or
     /// rt-bounce-look-pronounced instead of the bounce light's Faithful look), for comparing them one at a time.
     /// The switches on in vanilla are left on unless named off: no-glow, no-eye-adaptation,
-    /// no-neon-glow, no-water-mirror, no-advanced-weather, no-authored-materials, no-authored-reflections. The bounce
+    /// no-neon-glow, no-water-mirror, no-advanced-weather, no-actor-droplets, no-authored-materials, no-authored-reflections. The bounce
     /// light's outdoor part is off unless named (rt-bounce-light-outdoors, with rt-bounce-light);
     /// no-rt-bounce-light-outdoors is still taken and changes nothing.
     #[arg(long, value_delimiter = ',', conflicts_with = "graphics")]

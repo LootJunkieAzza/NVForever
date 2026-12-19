@@ -1,12 +1,23 @@
-//! Actors wet by the rain (`graphics.rs` switch `advanced-weather`; docs/design/weather-wind.md):
-//! the third-person player's body, NPCs, companions and creatures take a water film and a few
-//! static beads, each actor by its own wetness and each shape by its kind of surface, and dry
-//! again. An engineering choice of NVForever's own, not a fact about the original game [design;
-//! a component per moving thing keeping its wetness on its own clock, queried every few frames,
-//! after Weick and Zhou, "Simulating Tropical Weather in Far Cry 6", GDC 2022, slides 31 and 44 /
-//! guide sections 06 and 12; the material response by porosity, slides 36, 40 and 46 / guide 08,
-//! 11 and 13; one static droplet pattern on skin, slide 47 / guide 14; no code or numbers taken].
-//! The first-person weapon, Pip-Boy and arms stay gear_wet.rs's (below, "Never twice").
+//! Actors wet by the rain (`graphics.rs` switches `advanced-weather` and `actor-droplets`;
+//! docs/design/weather-wind.md): the third-person player's body, NPCs, companions and creatures
+//! take a water film and drops, each actor by its own wetness and each shape by its kind of
+//! surface, and dry again. An engineering choice of NVForever's own, not a fact about the original
+//! game [design; a component per moving thing keeping its wetness on its own clock, queried every
+//! few frames, after Weick and Zhou, "Simulating Tropical Weather in Far Cry 6", GDC 2022, slides
+//! 31 and 44 / guide sections 06 and 12; the material response by porosity, slides 36, 40 and 46 /
+//! guide 08, 11 and 13; one static droplet pattern on skin, slide 47 / guide 14; drops in two
+//! layers out of phase and runs down steep faces, slides 48-50 / guide 15-17; no code or numbers
+//! taken]. The first-person weapon, Pip-Boy and arms stay gear_wet.rs's (below, "Never twice").
+//!
+//! Before the Droplets on characters row an actor's drops were one static bead pattern on its
+//! texture coordinates, over the film. With the row on (the default) the drops live as the
+//! props' do (prop_wet.wesl): two layers of resting drops half a life apart that appear small,
+//! grow, sit and fade (a few slide off steep faces), and beads running down steep faces once
+//! enough water stands, laid in texture space scaled to world units (a skinned shape has no
+//! fixed model frame) and turned by gravity through the shape's tangent frame. The kinds keep
+//! their shares of the drops (cloth few, metal most, hair none). With the row off, and on a shape
+//! with no tangents, the static beads as before. Lifting the shared world-space look onto actors
+//! is a step the talk takes only for weapons and vehicles [design: an NVForever adaptation].
 //!
 //! - **Who is tracked** ([`ActorWet::select`]): every [`SELECT_SECS`] the actors (an
 //!   [`ActorRig`] root: NPCs, companions, creatures) and the player's third-person body are ranked
@@ -60,6 +71,17 @@
 //!   shape about every second while it wets) [design]. Two actors sharing one material differ by
 //!   their tags alone. nvf_assets nif_material.wesl applies actor_wet.wesl under `NVF_ACTOR_WET`
 //!   before the lighting.
+//! - **The row and the clock** (no new binding, no new field): the globals' `info.x` is the
+//!   largest film or drops of any slot (the shaders' first test, `> 0`), plus [`DROPLETS_MARK`]
+//!   while the row is on and something is wet ([`carry`]; read back by [`carried`] and by
+//!   actor_wet.wesl `nvf_actor_droplets`, from [`DROPLETS_FROM`]). An amount is 0..1, so the
+//!   mark never hides it: the first test still passes exactly when some actor is wet. The living
+//!   drops run on `info.w`, the props' drops' clock (prop_wet.rs `publish`, written in `Last`
+//!   after this module); while the props are off (`NVF_PROP_WET=0`) they leave `w` as this module
+//!   writes it: a clock of the actors' own ([`clock_step`], the props' pace and wrap, driven by
+//!   the wettest actor's drops and the rain at the camera), so the actors' drops still live
+//!   [design]. The row is read every frame ([`droplets`], set by graphics.rs), so it applies at
+//!   once.
 //! - **Never twice**: a shape with gear_wet.rs's `GearPart` (the first-person rig and weapon) is
 //!   never classified here, a first-person material is dry here, and first-person pipelines never
 //!   take `NVF_ACTOR_WET` (nif_material.rs `actor_wet_applies`).
@@ -85,10 +107,12 @@
 //! comparisons a candidate) and orders at most [`RANKED`]; a new actor's seed is one cover query
 //! and one ground-map read; shapes are looked at only when they come, change material, or a slot changes
 //! hands (then each actor shape once). Nothing is allocated in steady state (the candidates' list
-//! is kept). On the GPU, in the main pass of every NIF shape that can be an actor's: one uniform
-//! test a pixel; while some actor is wet, a tag read and a compare; on a wet actor's pixels a few
-//! dozen ALU operations and, where it holds beads, two small integer hashes; no texture reads, no
-//! derivatives.
+//! is kept), and the actors' clock is one addition a frame. On the GPU, in the main pass of every
+//! NIF shape that can be an actor's: one uniform test a pixel; while some actor is wet, a tag
+//! read and a compare; on a wet actor's pixels a few dozen ALU operations and, where it holds
+//! drops, two small integer hashes for the static beads (the row off, or no tangents), or with
+//! the row on six (two a drop layer, two for the runs) and some fifty more ALU operations; no
+//! texture reads, no derivatives.
 
 use crate::fly::FlyCam;
 use crate::gear_wet::{clear_part, parse_aid, solid, Aid, GearPart, Store, Weather};
@@ -102,6 +126,7 @@ use crate::rain_wet::{Place, PlaceTrack, RainWetness};
 use crate::sky::SkyState;
 use crate::storm_front::FrontNow;
 use std::cmp::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use crate::texture_swap::PlayerShape;
 use bevy::asset::{load_internal_asset, uuid_handle};
 use bevy::mesh::MeshTag;
@@ -158,6 +183,61 @@ pub const CLOTH_ROUGH: f32 = 0.8;
 pub const SEALED_BELOW: f32 = 0.35;
 /// Words in a shape's name that say hair [design].
 const HAIR_WORDS: [&str; 4] = ["hair", "beard", "brow", "mustache"];
+/// Added to the globals' `info.x` while the Droplets on characters row is on and some actor is
+/// wet (actor_wet.wesl `NVF_ACTOR_DROPLETS_MARK`; module notes, "The row and the clock").
+pub const DROPLETS_MARK: f32 = 2.0;
+/// `info.x` from this on carries the mark (between an amount's most, 1, and the mark's least, 2;
+/// actor_wet.wesl `NVF_ACTOR_DROPLETS_FROM`).
+pub const DROPLETS_FROM: f32 = 1.5;
+
+/// The settings page's Droplets on characters (graphics.rs `actor_droplets`): on by default.
+static DROPLETS: AtomicBool = AtomicBool::new(true);
+
+/// Switch the living drops on or off (graphics.rs, whenever the settings change).
+pub fn set_droplets(on: bool) {
+    DROPLETS.store(on, AtomicOrdering::Relaxed);
+}
+
+/// Whether the actors' drops live (with Advanced weather on): two layers that come and go, and
+/// runs; off, the static beads.
+pub fn droplets() -> bool {
+    DROPLETS.load(AtomicOrdering::Relaxed)
+}
+
+/// The globals' `info.x` for the largest amount `most` (0..1) of any slot and the row `on`:
+/// `most` itself, plus [`DROPLETS_MARK`] when the row is on and `most` is above 0 (all dry stays
+/// 0, so the shaders' first test still skips everything).
+pub fn carry(most: f32, on: bool) -> f32 {
+    let most = unit(most);
+    if on && most > 0.0 {
+        most + DROPLETS_MARK
+    } else {
+        most
+    }
+}
+
+/// [`carry`] read back: the largest amount and whether the row is on (off for all dry, where it
+/// does not matter).
+pub fn carried(x: f32) -> (f32, bool) {
+    if x >= DROPLETS_FROM {
+        (x - DROPLETS_MARK, true)
+    } else {
+        (x, false)
+    }
+}
+
+/// The actors' own drops' clock `clock` `dt` seconds on, for the props' clock while the props
+/// are off (module notes): prop_wet.rs's pace ([`crate::prop_wet::CLOCK_RATE`] in full `rain`,
+/// [`crate::prop_wet::CLOCK_IDLE`] of it in none, times the wettest actor's `drops`), wrapped at
+/// [`crate::prop_wet::CLOCK_WRAP`] so the drops' whole turns hold across the wrap.
+pub fn clock_step(clock: f64, rain: f32, drops: f32, dt: f32) -> f64 {
+    use crate::prop_wet::{CLOCK_IDLE, CLOCK_RATE, CLOCK_WRAP};
+    if !dt.is_finite() || dt <= 0.0 || !clock.is_finite() {
+        return if clock.is_finite() { clock } else { 0.0 };
+    }
+    let flow = (CLOCK_IDLE + (1.0 - CLOCK_IDLE) * unit(rain)) * unit(drops);
+    (clock + f64::from(CLOCK_RATE * flow * dt)).rem_euclid(CLOCK_WRAP)
+}
 
 /// actor_wet.wesl's constants (the tests compare them).
 #[cfg(test)]
@@ -185,6 +265,11 @@ pub mod wesl {
     pub const DROPS_METAL: f32 = 1.0;
     pub const DROPS_HIDE: f32 = 0.4;
     pub const DROP_ROUGH: f32 = 0.08;
+    pub const LIVE_CELL: f32 = 1.6;
+    pub const LIVE_SMALL: f32 = 0.25;
+    pub const LIVE_LARGE: f32 = 0.5;
+    pub const LIVE_WRAP: f32 = 256.0;
+    pub const RUN_SCALE: f32 = 1.5;
 }
 
 /// How an actor's shape is wet (actor_wet.wesl `NVF_ACTOR_NEUTRAL` .. `NVF_ACTOR_HIDE`).
@@ -670,6 +755,8 @@ struct Track {
     started: bool,
     /// The game clock last frame (gear_wet.rs's rule for a wait).
     clock: Option<(Option<u64>, f64)>,
+    /// The actors' own drops' clock ([`clock_step`]), within prop_wet.rs `CLOCK_WRAP`.
+    drops_clock: f64,
 }
 
 /// Each frame: the ranking when due, the visits, the globals; reset on another world; off with
@@ -797,7 +884,18 @@ fn track(
         let (rain, covered, _) = reach(at);
         Some(Weather { rain, sheltered: covered, submerged: swims(s) })
     });
-    out.set_if_neq(wet.published(aid));
+    // The actors' own clock, the props' stand-in while they are off (module notes, "The row and
+    // the clock"); the row's mark in `info.x`.
+    let wettest_drops = wet.slots.iter().flatten().map(|s| s.store.drops).fold(0.0f32, f32::max);
+    let held_drops = match aid {
+        Aid::Held(v) => unit(v),
+        _ => wettest_drops,
+    };
+    track.drops_clock = clock_step(track.drops_clock, intensity, held_drops, time.delta_secs() + skipped);
+    let mut next = wet.published(aid);
+    next.info.x = carry(next.info.x, droplets());
+    next.info.w = track.drops_clock as f32;
+    out.set_if_neq(next);
     let player = wet.slot_of(PLAYER).and_then(|i| wet.slot(i)).map_or(Store::DRY, |s| s.store);
     let others = wet.slots.iter().flatten().filter(|s| !s.player).map(|s| s.store.film).fold(0.0f32, f32::max);
     let tenths = [player.film, player.drops, others].map(|v| (v * 10.0).round() as i32);
@@ -1411,6 +1509,47 @@ mod tests {
         assert_eq!(tag(&app, s), 0, "not tracked: dry");
     }
 
+    /// The Droplets on characters row: on by default; its mark rides `info.x` and reads back,
+    /// and the shaders' first test (`info.x > 0`) and the largest amount stay what they were.
+    #[test]
+    fn the_droplets_row_rides_info_x_and_keeps_its_readers() {
+        assert!(droplets(), "on by default");
+        for most in [0.0f32, 1.0e-4, 0.25, 0.6, 1.0] {
+            for on in [false, true] {
+                let x = carry(most, on);
+                let (back, row) = carried(x);
+                assert!((back - most).abs() < 1.0e-6, "{most} {on}: {back}");
+                assert_eq!(x > 0.0, most > 0.0, "the first test: wet exactly when some actor is");
+                assert_eq!(row, on && most > 0.0, "{most} {on}");
+                assert_eq!(x >= DROPLETS_FROM, row, "the shader's decoding");
+            }
+        }
+        assert_eq!(carry(f32::NAN, true), 0.0);
+        assert_eq!(carry(3.0, false), 1.0, "an amount is 0..1, so it never reaches the mark");
+        assert!(DROPLETS_FROM > 1.0 && DROPLETS_FROM < DROPLETS_MARK);
+        // As track publishes it: the row's mark on a wet actor's table, nothing on a dry one.
+        let mut world = World::new();
+        let mut wet = ActorWet::default();
+        wet.select(&mut [candidate(&mut world, 0x0006_0001, 10.0)], |_| Store { film: 0.5, drops: 0.25 });
+        let g = wet.published(Aid::None);
+        assert_eq!(carried(carry(g.info.x, true)), (0.5, true));
+        assert_eq!(carry(ActorWet::default().published(Aid::None).info.x, true), 0.0, "all dry: 0, the shaders skip it");
+    }
+
+    /// The actors' own clock: still with no drops, the props' pace in full rain, at most
+    /// CLOCK_IDLE of it once the rain stops, always within the wrap.
+    #[test]
+    fn the_actors_clock_runs_as_the_props() {
+        use crate::prop_wet::{CLOCK_IDLE, CLOCK_RATE, CLOCK_WRAP};
+        assert_eq!(clock_step(3.0, 1.0, 0.0, 1.0), 3.0, "no drops: no motion");
+        assert!((clock_step(3.0, 1.0, 1.0, 1.0) - (3.0 + f64::from(CLOCK_RATE))).abs() < 1e-6);
+        assert!(clock_step(3.0, 0.0, 1.0, 1.0) - 3.0 <= f64::from(CLOCK_IDLE) + 1e-6);
+        let wrapped = clock_step(CLOCK_WRAP - 0.5, 1.0, 1.0, 1.0);
+        assert!((0.0..CLOCK_WRAP).contains(&wrapped) && (wrapped - 0.5).abs() < 1e-6, "{wrapped}");
+        assert_eq!(clock_step(3.0, 1.0, 1.0, f32::NAN), 3.0);
+        assert_eq!(clock_step(f64::NAN, 1.0, 1.0, 1.0), 0.0);
+    }
+
     #[test]
     fn unknown_cover_counts_half_and_known_cover_shelters() {
         use crate::rain_cover::CONFIDENCE_DOWN;
@@ -1480,6 +1619,13 @@ mod tests {
             ("DROPS_METAL", DROPS_METAL),
             ("DROPS_HIDE", DROPS_HIDE),
             ("DROP_ROUGH", DROP_ROUGH),
+            ("LIVE_CELL", LIVE_CELL),
+            ("LIVE_SMALL", LIVE_SMALL),
+            ("LIVE_LARGE", LIVE_LARGE),
+            ("LIVE_WRAP", LIVE_WRAP),
+            ("RUN_SCALE", RUN_SCALE),
+            ("DROPLETS_MARK", super::DROPLETS_MARK),
+            ("DROPLETS_FROM", super::DROPLETS_FROM),
         ] {
             f(name, value);
         }
@@ -1493,13 +1639,27 @@ mod tests {
         assert!(source.contains("let kind = (tag >> 8u) & 0xffu;"));
         assert!(source.contains("wet.rough = min(lit.rough, mix(lit.rough, r.z, w));"));
         assert!(source.contains("wet.base = lit.base * (1.0 - r.y * w * (1.0 - m));"));
-        assert!(!source.contains("dpdx") && !source.contains("fwidth") && !source.contains("globals.time"), "static, no derivatives");
+        assert!(!source.contains("dpdx") && !source.contains("fwidth") && !source.contains("globals.time"), "no derivatives, no time but the clock handed in");
+        // The living drops: the row read from info.x, the clock from info.w, the props' wrap, the
+        // static beads kept for the row off and for no tangents.
+        assert!(source.contains("return info.x >= NVF_ACTOR_DROPLETS_FROM;"));
+        assert!(source.contains("if nvf_actor_droplets(info) && t_len > 1.0e-6 {"));
+        assert!(source.contains("return nvf_actor_live(wet, lit, place, drops, info.w, up, t / t_len);"));
+        assert!(source.contains("let b = nvf_actor_beads(place.uv.xy, drops, place.footprint);"));
+        assert!(source.contains("let fall = vec2<f32>(-tu.y, -tv.y);"));
+        assert!(source.contains("import nvforever::gear_wet::nvf_gear_runs;"), "the runs are the gear's; no prop_wet import (its binding 63)");
+        assert!(!source.contains("nvforever::prop_wet") && !source.contains("@binding"), "no bindings");
+        assert_eq!(f64::from(LIVE_WRAP), crate::prop_wet::CLOCK_WRAP, "a life turns whole on the props' clock");
+        for (name, turns) in [("LIVE_TURNS", 40u32), ("LIVE_TURNS_SPAN", 60u32)] {
+            assert!(source.contains(&format!("const NVF_ACTOR_{name}: u32 = {turns}u;")), "{name}");
+        }
         let globals = include_str!("../../vendor/bevy_render/src/globals.wesl");
         assert!(globals.contains(&format!("nvf_actor: array<vec4<f32>, {NVF_ACTOR_PAIRS}>,")));
         assert!(globals.contains("nvf_actor_info: vec4<f32>,"));
         let material = include_str!("../../nvf-assets/src/nif_material.wesl");
         assert!(material.contains("@if(NVF_ACTOR_WET && !PREPASS_PIPELINE) if globals.nvf_actor_info.x > 0.0 {"), "every actor dry: one uniform test");
         assert!(material.find("let actor_out = nvf_actor_apply(").unwrap() < material.find("out.color = apply_pbr_lighting(pbr_input);").unwrap(), "before the lighting");
+        assert!(material.contains("let actor_out = nvf_actor_apply(actor_kind, actor_amounts, globals.nvf_actor_info, actor_in, actor_place);"), "the row and the clock ride the globals' info");
         assert_eq!(nvf_assets::nif_material::ACTOR_WET_DEF, "NVF_ACTOR_WET");
     }
 

@@ -1727,8 +1727,9 @@ fn nif_fragment(
     // below, NVF_WET_ACTOR_MARK), dry or wet; with alpha to coverage only where the fragment
     // covers the pixel from NVF_WET_SOLID (a partial edge is the composite's and is not wet
     // here). Untagged, unlit, blended shapes own nothing and are left as they are; with every
-    // actor dry the response is skipped. No derivatives (the beads are static, laid on the
-    // texture coordinates).
+    // actor dry the response is skipped. No derivatives (the drops are laid on the texture
+    // coordinates; with the Droplets on characters row on, the mark in nvf_actor_info.x, they
+    // live on the drops' clock in its w).
     @if(NVF_ACTOR_WET && !PREPASS_PIPELINE) var actor_tag = 0u;
     @if(NVF_ACTOR_WET && !PREPASS_PIPELINE) var actor_owns = false;
     @if(NVF_ACTOR_WET && !PREPASS_PIPELINE) if globals.nvf_weather.x > 0.5 {
@@ -1751,7 +1752,7 @@ fn nif_fragment(
                 let actor_footprint = distance(view.world_position.xyz, in.world_position.xyz) * 2.0 / max(view.clip_from_view[1][1] * view.viewport.w, 1.0e-4);
                 let actor_place = NvfActorPlace(pbr_input.world_normal, actor_tangent, actor_uv, actor_footprint);
                 let actor_in = NvfActorLit(pbr_input.material.base_color.rgb, pbr_input.material.perceptual_roughness, pbr_input.material.metallic, pbr_input.N, pbr_input.material.emissive.rgb);
-                let actor_out = nvf_actor_apply(actor_kind, actor_amounts, actor_in, actor_place);
+                let actor_out = nvf_actor_apply(actor_kind, actor_amounts, globals.nvf_actor_info, actor_in, actor_place);
                 pbr_input.material.base_color = vec4(actor_out.base, pbr_input.material.base_color.a);
                 pbr_input.material.perceptual_roughness = actor_out.rough;
                 pbr_input.N = actor_out.n;

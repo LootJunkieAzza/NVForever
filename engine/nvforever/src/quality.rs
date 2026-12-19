@@ -252,7 +252,7 @@ const fn effect(enhanced: [Cap; 5]) -> Entry {
 ///
 /// A row whose cost was measured cites it beside its line; the others say "unmeasured". The
 /// costs are each row against a fresh install's value, the rest of the picture unchanged.
-pub const TABLE: [(&str, Entry); 58] = [
+pub const TABLE: [(&str, Entry); 59] = [
     // Shadows.
     ("sun-shadows", Entry::Files),
     ("shadow-filter", Entry::Files),
@@ -289,6 +289,8 @@ pub const TABLE: [(&str, Entry); 58] = [
     ("heat-haze", effect(FREE)),
     // On in both looks (the wind, the rain, plants by distance), unmeasured: kept.
     ("advanced-weather", Entry::AtMost(FREE)),
+    // On in both looks (the actors' living drops, with Advanced weather), unmeasured: kept.
+    ("actor-droplets", Entry::AtMost(FREE)),
     ("desert-haze", effect(FREE)),
     // Off in both looks; +4.9 ms (GTX 1050), +2.3 ms GPU (780M) [observed].
     // Slice 2: Off at Low, Medium and Steam Deck.

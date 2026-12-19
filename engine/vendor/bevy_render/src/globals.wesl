@@ -20,7 +20,8 @@ struct Globals {
     nvf_gear: vec4<f32>,
     nvf_gear_clock: vec4<f32>,
     // NVForever: the actors' wetness (globals.rs NvfActorWet; nvforever actor_wet.rs): x the
-    // largest film or drops of any slot; then slot k's film and drops in vector k / 2, xy for an
+    // largest film or drops of any slot (plus 2 with the living drops on), y, z, w the props'
+    // film, drops and clock; then slot k's film and drops in vector k / 2, xy for an
     // even k, zw for an odd one (globals.rs NVF_ACTOR_PAIRS vectors).
     nvf_actor_info: vec4<f32>,
     nvf_actor: array<vec4<f32>, 16>,

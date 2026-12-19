@@ -58,6 +58,10 @@
 //!   off): one wind for clouds, rain, trees, bushes and grass, storms that blow like storms, rain
 //!   that falls from its clouds and stops at roofs, and plants drawn simpler with distance
 //!   (`wind_field.rs`, `rain_haze.rs`, docs/design/weather-wind.md).
+//! - **Droplets on characters** (`actor-droplets`, on in both presets; `no-actor-droplets` turns
+//!   it off; needs Advanced weather): the rain collects as drops on the player's body, people and
+//!   creatures that appear, grow, sit and fade, and beads run down their steep faces; off, they
+//!   keep a film and one still bead pattern (`actor_wet.rs` `droplets`, `actor_wet.wesl`).
 //! - **Desert haze** (`desert-haze`, off in every preset): a thin dust haze added to the
 //!   weather's own distance fog, thicker with distance and toward the ground, warmer toward
 //!   the sun, as far as the weather's fog leaves room for it (haze.rs, #2675).
@@ -240,6 +244,10 @@ pub struct Graphics {
     /// The shared wind and what goes with it (wind_field.rs `advanced`; on in both presets)
     /// [design].
     pub advanced_weather: bool,
+    /// With Advanced weather on, the actors' water lives: drops in two layers that come, grow,
+    /// sit and fade, and beads running down steep faces (actor_wet.rs `droplets`); off, the film
+    /// and the still beads alone. On in both presets [design].
+    pub actor_droplets: bool,
     /// A dust haze in the weather's fog (haze.rs; off in every preset) [design, #2675].
     pub desert_haze: bool,
     /// The weather's clouds as a lit volume (volumetric_clouds.rs; a prototype, off in every
@@ -466,6 +474,8 @@ impl Graphics {
             heat_haze: false,
             // On in both looks [design; the maintainer's call].
             advanced_weather: true,
+            // On in both looks, as Advanced weather it lives under [design].
+            actor_droplets: true,
             // Off in every preset: an addition of our own [design, #2675].
             desert_haze: false,
             // Off in every preset: a prototype of our own [design, #2991].
@@ -552,6 +562,7 @@ impl Graphics {
             "terrain-shadows" => &mut self.terrain_shadows,
             "heat-haze" => &mut self.heat_haze,
             "advanced-weather" => &mut self.advanced_weather,
+            "actor-droplets" => &mut self.actor_droplets,
             "desert-haze" => &mut self.desert_haze,
             "volumetric-clouds" => &mut self.volumetric_clouds,
             "aerial-perspective" => &mut self.aerial_perspective,
@@ -603,6 +614,7 @@ impl Graphics {
                 "no-neon-glow" => g.neon_glow = false,
                 "no-water-mirror" => g.water_mirror = false,
                 "no-advanced-weather" => g.advanced_weather = false,
+                "no-actor-droplets" => g.actor_droplets = false,
                 "no-authored-materials" => g.authored_materials = false,
                 // The Reflections on authored materials row's three choices (#6035); the
                 // last named wins, as of the clouds' levels.
@@ -615,7 +627,7 @@ impl Graphics {
                 "rt-bounce-look-pronounced" => g.rt_bounce_look = crate::rt_settings::Look::Pronounced,
                 _ => match g.switch(k) {
                     Some(on) => *on = true,
-                    None => return Err(format!("--graphics-only {k}: expected one of {}, no-glow, no-eye-adaptation, no-neon-glow, no-water-mirror, no-advanced-weather, no-authored-materials, no-authored-reflections, no-rt-bounce-light-outdoors", KEYS.join(", "))),
+                    None => return Err(format!("--graphics-only {k}: expected one of {}, no-glow, no-eye-adaptation, no-neon-glow, no-water-mirror, no-advanced-weather, no-actor-droplets, no-authored-materials, no-authored-reflections, no-rt-bounce-light-outdoors", KEYS.join(", "))),
                 },
             }
         }
@@ -650,6 +662,8 @@ impl Graphics {
             (self.terrain_shadows, "terrain shadows"),
             (self.heat_haze, "heat haze"),
             (!self.advanced_weather, "no advanced weather"),
+            // Needs Advanced weather: named only where it would show.
+            (self.advanced_weather && !self.actor_droplets, "no droplets on characters"),
             (self.desert_haze, "desert haze"),
             (!self.authored_materials, "no authored materials"),
             (!self.authored_reflections, "no authored reflections"),
@@ -1627,6 +1641,8 @@ fn apply(
             e.remove::<crate::heat_haze::HeatHaze>();
         }
         crate::wind_field::set_advanced(g.advanced_weather);
+        // Read by actor_wet.rs every frame, so the row applies at once.
+        crate::actor_wet::set_droplets(g.actor_droplets);
         if g.advanced_weather {
             e.insert((crate::rain_haze::RainHaze::default(), crate::rain_streaks::RainStreaks::default()));
         } else {
@@ -2492,6 +2508,21 @@ mod tests {
         *g.switch("advanced-weather").expect("settings key") = false;
         assert_eq!(g, off);
         assert!(Graphics::only(&["advanced-weather".into()]).expect("advanced-weather").advanced_weather);
+    }
+
+    #[test]
+    fn actor_droplets_are_on_in_both_looks_and_can_be_switched_off() {
+        assert!(Graphics::preset(Preset::Vanilla).actor_droplets && Graphics::preset(Preset::Enhanced).actor_droplets);
+        let off = Graphics::only(&["no-actor-droplets".into()]).expect("no-actor-droplets");
+        assert!(!off.actor_droplets && off.advanced_weather);
+        assert_eq!(off.describe(), "light glow, no droplets on characters");
+        let mut g = Graphics::preset(Preset::Vanilla);
+        *g.switch("actor-droplets").expect("settings key") = false;
+        assert_eq!(g, off);
+        assert!(Graphics::only(&["actor-droplets".into()]).expect("actor-droplets").actor_droplets);
+        // Without Advanced weather the row cannot show, so the line does not name it.
+        let both = Graphics::only(&["no-advanced-weather".into(), "no-actor-droplets".into()]).expect("both off");
+        assert_eq!(both.describe(), "light glow, no advanced weather");
     }
 
     #[test]

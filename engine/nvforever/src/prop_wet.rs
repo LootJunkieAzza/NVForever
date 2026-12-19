@@ -60,8 +60,9 @@
 //! - **Amounts** ([`publish`]): the frame's globals carry no slot for the props, so three unused
 //!   components of the actors' vector are taken (vendored bevy_render globals.rs `NvfActorWet::info`
 //!   y, z, w, "unused"): y the weather's film, z the props' drops, w their clock. Written in `Last`,
-//!   after actor_wet.rs's `track` (which writes its whole table and leaves them 0), and only where
-//!   they differ.
+//!   after actor_wet.rs's `track` (which writes its whole table, y and z 0 and w its own clock), and
+//!   only where they differ. The actors' living drops run on the same `w`; while the props are off
+//!   `w` is left as actor_wet.rs wrote it (actor_wet.rs `clock_step`).
 //! - **Off**: Advanced weather off or `NVF_PROP_WET=0`: every tag this module wrote goes back to 0
 //!   once, the lists are emptied, zeros published once; then no scan, query or write. The pipelines
 //!   keep the def (it is set once at start, as the actors' is): one uniform test a pixel.
@@ -154,12 +155,17 @@ pub const UNKNOWN_OPEN: f32 = 0.8;
 /// tag holds [design: more than half a step, so a value on a step's edge does not flicker].
 pub const HOLD_STEPS: f32 = 0.6;
 /// The drops' and runs' clock runs this fast in full rain (a unit a second) [design, from the
-/// owner's play test: a drop lives 4 to 12 seconds then (prop_wet.wesl DROP_TURNS), beads run some
+/// owner's play test: a drop lives 2.6 to 6.4 seconds then (prop_wet.wesl DROP_TURNS), beads run some
 /// 6 to 30 cm a second on a steep face].
 pub const CLOCK_RATE: f32 = 1.0;
 /// With no rain falling the clock runs at this share of its pace, times the drops still standing,
-/// so the last drops fade slowly and no new ones come [design].
-pub const CLOCK_IDLE: f32 = 0.1;
+/// so the last drops fade out and no new ones come [design; 0.1 before a play test: the drops
+/// stood nearly still after the rain].
+pub const CLOCK_IDLE: f32 = 0.25;
+/// With no rain falling the props' drops dry this many times faster than the gear's (gear_wet.rs
+/// `DROPS_DRY_SECS`: 45 s there, 15 s here) [design, from a play test: drops on cars and props
+/// outlasted the shower by most of a minute].
+pub const DRY_GAIN: f32 = 3.0;
 /// The clock wraps here: gear_wet.wesl's drops turn a whole number of times a wrap, its runs
 /// (whose wrap is a quarter of it) four times as many, and half as many at a middling shape's
 /// half pace.
@@ -494,7 +500,8 @@ impl PropWet {
             return;
         }
         let rain = unit(rain);
-        self.store = self.store.step(rain, false, dt);
+        // Dry air: the store's own law over DRY_GAIN times the time (exact at any frame rate).
+        self.store = self.store.step(rain, false, if rain > 0.0 { dt } else { dt * DRY_GAIN });
         let flow = (CLOCK_IDLE + (1.0 - CLOCK_IDLE) * rain) * unit(self.store.drops);
         self.clock = (self.clock + f64::from(CLOCK_RATE * flow * dt)).rem_euclid(CLOCK_WRAP);
     }
@@ -792,7 +799,12 @@ fn sweep(
 /// The props' film, drops and clock into the actors' vector's unused y, z, w (module notes,
 /// "Amounts"), only where they differ, so a frame that changes nothing marks nothing changed.
 fn publish(wet: Res<PropWet>, ground: Option<Res<RainWetness>>, mut out: ResMut<NvfActorWet>) {
-    let want = wet.published(ground.as_deref().map_or(0.0, |g| g.film), *AID);
+    let mut want = wet.published(ground.as_deref().map_or(0.0, |g| g.film), *AID);
+    // Off, `w` stays the actors' own clock (actor_wet.rs `clock_step`), so their drops still
+    // live; the props' zero film and drops skip them in the shader.
+    if wet.off {
+        want.z = out.info.w;
+    }
     let now = Vec3::new(out.info.y, out.info.z, out.info.w);
     if now != want {
         out.info.y = want.x;
@@ -1099,14 +1111,14 @@ mod tests {
         let mut dry = PropWet::default();
         run(60.0, 10.0, 0.0, &mut dry);
         assert_eq!(dry.clock, 0.0, "no water: no motion");
-        // The wrap is whole for the drops (prop_wet.wesl: 21..64 turns a DROP_WRAP), the runs and a
+        // The wrap is whole for the drops (prop_wet.wesl: 40..99 turns a DROP_WRAP), the runs and a
         // middling shape's half-pace runs (gear_wet.wesl: 2 x (8..19) x 0.5 or 1 a STREAK_WRAP).
         assert_eq!(CLOCK_WRAP, crate::gear_wet::DROP_WRAP);
         assert_eq!(CLOCK_WRAP, f64::from(drops::DROP_WRAP));
         let half = CLOCK_WRAP * f64::from(wesl::MIDDLING_PACE) / crate::gear_wet::STREAK_WRAP;
         assert_eq!(half.fract(), 0.0);
         assert_eq!((half * 0.5 * 2.0).fract(), 0.0, "the slow speed at half pace turns whole too");
-        // Full rain: the clock runs a unit a second, so a drop lives 4 to 12 seconds; after the
+        // Full rain: the clock runs a unit a second, so a drop lives 2.6 to 6.4 seconds; after the
         // rain, at most CLOCK_IDLE of that, slowing as the drops go.
         let mut rain = PropWet::default();
         run(60.0, 30.0, 1.0, &mut rain);
@@ -1115,7 +1127,7 @@ mod tests {
         let pace = rain.clock - before;
         assert!(pace > 0.95 && pace <= 1.0 + 1e-6, "{pace}");
         let (shortest, longest) = drops::lives(1.0);
-        assert!(shortest >= 3.9 && longest <= 12.5, "{shortest} {longest}");
+        assert!(shortest >= 2.5 && longest <= 6.5, "{shortest} {longest}");
         let before = rain.clock;
         run(60.0, 1.0, 0.0, &mut rain);
         assert!(rain.clock - before <= f64::from(CLOCK_IDLE) + 1e-6, "nearly still once the rain stops");
@@ -1124,8 +1136,8 @@ mod tests {
     /// prop_wet.wesl's drop life (`nvf_prop_drop_life`) and look over a life, on the CPU.
     mod drops {
         pub const DROP_WRAP: f32 = 256.0;
-        pub const DROP_TURNS: u32 = 21;
-        pub const DROP_TURNS_SPAN: u32 = 44;
+        pub const DROP_TURNS: u32 = 40;
+        pub const DROP_TURNS_SPAN: u32 = 60;
         pub const DROP_BUD: f32 = 0.3;
         pub const DROP_GROW: f32 = 0.25;
         pub const DROP_FADE: f32 = 0.7;

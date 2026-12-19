@@ -1809,7 +1809,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         let g = w.get_resource::<Graphics>();
         cloud_height_status(g.is_some_and(|g| g.volumetric_clouds), g.is_some_and(|g| g.physical_pbr), nvf_assets::authored::physical_pbr())
     });
-    let switches: [Switch; 30] = [
+    let switches: [Switch; 31] = [
         (
             "fine-shadows",
             "Longer sun shadows",
@@ -1950,6 +1950,16 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             "--graphics-only",
             |w| w.resource::<Graphics>().advanced_weather,
             |w, on| w.resource_mut::<Graphics>().advanced_weather = on,
+        ),
+        // On in both looks; greyed without Advanced weather (settings_layout::NEEDS):
+        // actor_wet.rs `droplets`, actor_wet.wesl.
+        (
+            "actor-droplets",
+            "Droplets on characters",
+            "On: rain collects as drops on the player, people and creatures, beads up and runs down them. Needs Advanced weather. Not in the original.",
+            "--graphics-only",
+            |w| w.resource::<Graphics>().actor_droplets,
+            |w, on| w.resource_mut::<Graphics>().actor_droplets = on,
         ),
         (
             "desert-haze",
@@ -4390,6 +4400,7 @@ dlss-model=Preset K
             ("light-shafts", &["--graphics", "--graphics-only"]),
             ("heat-haze", &["--graphics-only"]),
             ("advanced-weather", &["--graphics-only"]),
+            ("actor-droplets", &["--graphics-only"]),
             ("desert-haze", &["--graphics", "--graphics-only"]),
             ("volumetric-clouds", &["--graphics-only"]),
             (crate::cloud_height::KEY, &[]),

@@ -2111,6 +2111,21 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
 - More: docs/design/weather-wind.md
 - Registered in `engine/nvforever/src/settings.rs`
 
+### `actor-droplets`: Droplets on characters
+
+- On the page: On: rain collects as drops on the player, people and creatures, beads up and
+  runs down them. Needs Advanced weather. Not in the original.
+- In full: On: on the player's body seen from behind, on people and on creatures, drops of rain
+  appear small, grow, sit and fade in two layers half a life apart, a few slide off steep
+  faces, and where much water stands beads run down them, as on placed objects in the rain;
+  more on metal and leather, few on cloth, none in hair. Off: they keep the wet film and one
+  still pattern of beads, as before. It applies at once. Greyed while Advanced weather is off
+  ("Needs Advanced Weather."), whose rain it is part of. On in both presets; not in the
+  original.
+- Command-line switches: `--graphics-only` (`no-actor-droplets` turns it off)
+- More: docs/design/weather-wind.md
+- Registered in `engine/nvforever/src/settings.rs` (engine/nvforever/src/actor_wet.rs)
+
 ### `light-shafts`: Sun shafts
 
 - On the page: On: sunlight streams past what stands in front of the sun, stronger the
