@@ -3742,6 +3742,7 @@ dependencies = [
  "fnv-vfs",
  "fnv-world",
  "jiff",
+ "nvf_capture",
  "png",
  "qrcodegen",
  "rand_chacha",
@@ -5989,6 +5990,14 @@ dependencies = [
  "fnv-nif",
  "fnv-vfs",
  "nvf-assets",
+]
+
+[[package]]
+name = "nvf_capture"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
