@@ -27,7 +27,19 @@ that must not be conflated:
 The Luau C++ sources were compiled for the target by the target compiler
 and archive commands in the verified build logs, against the SDK sysroot.
 
-The bundled API 0.3.1 `luau_host.wasm` was built on Linux (`codemod-wasm` CI,
+The current Windows build of `luau_host.wasm` uses Rust 1.100.1, WASI SDK 34.0
+and the locked release build for `wasm32-wasip2`. It contains 2614185 bytes
+(SHA-256 `47346820b65af2071cf7382a762bce8a5bdb3a2001865b63cebb64c14980a321`).
+
+The previous API 0.3.1 `luau_host.wasm` with camera vision was built
+for `wasm32-wasip2` on Ubuntu 24.04 with Rust 1.100.1 and WASI SDK 34.0 by
+[`codemod-wasm` run 49750662576](https://github.com/LootJunkieAzza/NVForever/actions/runs/49750662576)
+(`codemod-wasm-proposed-baseline`, artifact 16975714889).
+It contains 2,613,538 bytes
+(SHA-256 `b33e230ed49b4e1c48e17c675f4d9fb2b1c6eb67def00414435f0e01c42edb3a`).
+The linked-content audit below is historical and has not been repeated on this build.
+
+The earlier API 0.3.1 `luau_host.wasm` was built on Linux (`codemod-wasm` CI,
 Ubuntu 24.04) for `wasm32-wasip2` with Rust 1.100.1 and WASI SDK 34.0 in run
 <https://github.com/LootJunkieAzza/NVForever/actions/runs/49536126511>
 (combining the API 0.3.1 world, acoustics, and rig extensions from #7509–#7511,
