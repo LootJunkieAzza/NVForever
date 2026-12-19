@@ -91,6 +91,20 @@ pub const FILL_SPAN: f32 = 512.0;
 /// these bounds (units) [design: past a lamp's own housing, within a porch's depth].
 pub const RING_SHARE: f32 = 0.4;
 pub const RING_REACH: (f32, f32) = (96.0, 384.0);
+/// The share of its light a passing light gives the rain: one that is neither placed in a cell
+/// nor a flashlight (a muzzle flash, a laser bolt's glow, an explosion) [design: play test, a
+/// fire fight in rain washed the near drops in the bolts' red; a hint of colour is kept].
+pub const TRANSIENT_SHARE: f32 = 0.2;
+
+/// [`TRANSIENT_SHARE`] for a light that is not `lasting` (placed, or a flashlight), else 1.
+pub fn transient_share(lasting: bool) -> f32 {
+    if lasting {
+        1.0
+    } else {
+        TRANSIENT_SHARE
+    }
+}
+
 /// A weighed light this faint is left out (luma, scene units).
 const FAINT: f32 = 1.0e-4;
 /// Rec. 709 luma.
@@ -478,6 +492,7 @@ type LampParts = (
     Option<&'static SpotLight>,
     Option<&'static crate::lights::MovingLight>,
     Option<&'static RenderLayers>,
+    (Has<crate::lights::SessionLight>, Has<crate::flashlight::PlayerFlashlight>, Has<crate::flashlight::PeerFlashlight>),
 );
 type AnyLight = Or<(With<PointLight>, With<SpotLight>)>;
 type CamParts = (
@@ -553,7 +568,7 @@ fn choose_lights(
     let Choosing { choice, chosen } = &mut *work;
     choice.clear();
     let mut reach = 0;
-    for (entity, at, shown, point, spot, moving, layers) in &lamps {
+    for (entity, at, shown, point, spot, moving, layers, (placed, own, peer)) in &lamps {
         if !shown.get() || !layers.unwrap_or(&world).intersects(&cam_layers) {
             continue;
         }
@@ -566,8 +581,11 @@ fn choose_lights(
         if !range.is_finite() || range <= 1.0 || !position.is_finite() || box_distance(position, cam) >= range {
             continue;
         }
-        let colour = scene_colour(color, intensity, physical, unit);
-        let held = moving.map_or(colour, |m| scene_colour(color, m.full, physical, unit)).dot(LUMA);
+        // A placed lamp or a flashlight lights the rain in full; a passing light (a shot's flash, a
+        // projectile's or an explosion's glow) only by [`TRANSIENT_SHARE`].
+        let share = transient_share(placed || own || peer);
+        let colour = scene_colour(color, intensity, physical, unit) * share;
+        let held = moving.map_or(colour, |m| scene_colour(color, m.full, physical, unit) * share).dot(LUMA);
         reach += 1;
         // The shelter (cover queries) only for a light that could still make the table.
         choice.offer(Lamp { key: entity.to_bits(), position, range, colour, held, cone }, cam, || cover.as_deref().map_or(1.0, |c| shelter(c, position, range)));
