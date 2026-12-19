@@ -76,7 +76,7 @@ fn a_seamless_swap_can_warm_either_side_but_never_another_trip_or_a_refused_devi
         arrival.step(Some(p), false, true, now);
         arrival.step(Some(p), false, false, ms(now, 100));
         let key = RtgiRequest::empty(p, WARM).key();
-        let state = Now { here: Some(p), hook: HookState::Installed, admission: Admission::Granted, open: arrival.admits(Some(p)), views: true, ended: None };
+        let state = Now { here: Some(p), hook: HookState::Installed, admission: Admission::Granted, open: arrival.admits(Some(p)), views: true, bound_before: None, ended: None };
         assert_eq!(plan(Some(key), &state, None), Plan::Bind { new: true });
         let refused = Now { admission: Admission::Refused, ..state };
         assert_eq!(plan(Some(key), &refused, None), Plan::Stock(super::super::plan::Why::Refused));
