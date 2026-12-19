@@ -1,0 +1,22 @@
+[[scenario]]
+name = "seamless-location-strip-locked-inside"
+source = "#8713 (docs/design/seamless-locations.md): the Strip gate's inside door 0x00116425 is locked (level 255, key 0x00119875: Freeside's Strip gate lets the player through once the Securitron greeter has), so with Seamless locations on it stays an ordinary door seen from Freeside too: no seam is staged, the leaves stay shut and the slab bars the way, the door is prompted as locked and E on it says why not, and nothing is crossed"
+note = "seamless-location-strip-view-inside's start (200 units in front of the Strip gate's inside opening, facing it) with no key in the pack: a walk forward from 1 s runs into the shut gate, E at 4 s. The lock's own refusal is the answer (no lockpicking menu for a key lock)"
+areas = ["doors", "activation"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-sim/src/seam.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/portal.wesl", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/doors.rs", "engine/nvforever/src/codemod_world_builder.rs", "engine/nvf-play/src/activate.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_MOVE = "1:1:0:walk,6:0:0", NVF_PLAY_TEST_ACTIVATE = "4", NVF_PLAY_TEST_SHOTS = "2:seamless_location_strip_locked_inside_1.png,5.5:seamless_location_strip_locked_inside_2.png" }
+args = ["--play", "--world", "FreesideWorld", "--pos=-6586,-10176,1034", "--heading", "226.0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 8
+manual = "seamless_location_strip_locked_inside_*.png: the gate shut across the way with the street behind it as the Strip's own gate shows it (nothing of the Strip through it), the door's locked prompt on the crosshair"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (strip locked inside)" },
+  { re = 'seamless: seam 0x0013BB0D <-> 0x00116425 held as a door: its gate is locked', label = "the locked pair is held as a door (strip locked inside)" },
+  { re = 'target 0x00116425 .*\(Locked \(Requires Key\)\)', label = "the door is prompted as locked: it is a target (strip locked inside)" },
+  { re = 'lockpick: 0x00116425 .* refused', label = "E on it is refused by its lock (strip locked inside)" },
+]
+forbid = [
+  { re = 'seamless: seam staged ', label = "a seam staged through a locked gate (strip locked inside)" },
+  { re = 'seamless: walked through ', label = "a walk through a locked gate (strip locked inside)" },
+  { re = 'seamless: gate 0x0016AFD3 open', label = "the locked gate's leaves swung open (strip locked inside)" },
+  { re = 'loading screen up: ', after = "test aid: ready after", label = "a loading screen (strip locked inside)" },
+]

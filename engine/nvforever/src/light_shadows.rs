@@ -841,6 +841,8 @@ struct LampShadowState {
     budget_seen: Option<(u64, u64)>,
     budget_held: u32,
     budget_logged: Option<usize>,
+    /// A staged seam's far lamp was logged casting through the opening (#8713).
+    seam_far_logged: bool,
 }
 
 impl LampShadowState {
@@ -2021,6 +2023,7 @@ type Sweep<'w, 's> = (
     Query<'w, 's, &'static PlaceLayered>,
     crate::world::StagedHold<'w, 's>,
     Option<Res<'w, crate::rt_shadows::RtSlottedLamps>>,
+    Option<Res<'w, crate::place_layers::PlaceSlots>>,
 );
 
 /// What [`shadow_lights`] hands on: the renderer's hold, the loading screen's wait, the
@@ -2070,7 +2073,7 @@ fn shadow_lights(
     skinned: Query<Skinned, Without<NotShadowCaster>>,
     names: Query<&Name>,
     joints: Query<Ref<GlobalTransform>>,
-    (mut removed, every, twins, staged, rt_slotted): Sweep,
+    (mut removed, every, twins, staged, rt_slotted, slots): Sweep,
     mut logged: Local<Option<Logged>>,
 ) {
     let _timed = Timed::start(0);
@@ -2122,13 +2125,15 @@ fn shadow_lights(
     // shorter reach. Not the lights of the place staged behind a seamless door: nobody sees
     // it, and at its own coordinates its lamps can be nearer the camera than the current
     // place's, which would lose their shadows to them [design, #5771].
+    // A staged seam's far side (#8713) is the exception: it is seen through the opening
+    // in the common frame, so its lamps cast and rank by their true distance.
     // Sets: every light in the world is looked up in them a few times a frame.
     let (chosen, transients): (EntityHashSet, EntityHashSet) = match (tune, at) {
         (Some(t), Some(at)) if reach > 0.0 => {
             let mut placed: Vec<(Entity, (f32, f32))> = Vec::new();
             let mut quick: Vec<(Entity, (f32, f32))> = Vec::new();
             for (e, place, vis, _, point, spot, moving, _, _, casting, source) in &lights {
-                if !vis.get() || crate::world::in_staged_place(&staged, e) {
+                if !vis.get() || (crate::world::in_staged_place(&staged, e) && !slots.as_deref().is_some_and(|s| s.seam)) {
                     continue;
                 }
                 let (range, intensity) = match (&point, &spot) {
@@ -2158,6 +2163,11 @@ fn shadow_lights(
         }
         _ => (EntityHashSet::default(), EntityHashSet::default()),
     };
+    let far_casting = chosen.iter().filter(|e| crate::world::in_staged_place(&staged, **e)).count();
+    if far_casting > 0 && !state.seam_far_logged {
+        state.seam_far_logged = true;
+        info!("light shadows: {far_casting} staged-seam lamp(s) cast through the opening");
+    }
     let (near_side, far_side) = cube_sides(settings.choice, directional.as_ref().map_or(2048, |d| d.size));
     // A new mode starts with fresh windows and point pools sized to the new demand.
     if state.choice_was != settings.choice {
@@ -4412,6 +4422,12 @@ mod tests {
         let lamps = &app.world().resource::<LampShadowState>().lamps;
         assert!(lamps.contains_key(&here), "the current place's lamp casts");
         assert!(!lamps.contains_key(&there), "the staged place's, nearer, does not");
+        // A staged seam (#8713): the far side is seen through the opening in the common
+        // frame, so its nearer lamp casts like any other.
+        app.world_mut().insert_resource(crate::place_layers::PlaceSlots { seam: true, ..Default::default() });
+        app.update();
+        let lamps = &app.world().resource::<LampShadowState>().lamps;
+        assert!(lamps.contains_key(&there), "a staged seam's lamp casts through the opening");
     }
 
     /// #6596: with the POV control off (the Old World Blues intro's DisablePlayerControls

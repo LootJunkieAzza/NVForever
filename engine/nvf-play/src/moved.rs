@@ -61,9 +61,9 @@ pub fn ref_affine_matrix(pos: [f32; 3], rot: &[f32; 9], scale: f32) -> Affine3A 
 /// Where reference `id` (placed at `p`) is drawn this frame: its body drawn between the
 /// last two physics steps when it has one (`PhysState::drawn_ref_pose`), else the
 /// simulation's pose.
-pub fn drawn_affine(sim: &SimState, phys: &PhysState, id: u32, p: &fnv_sim::refs::PlacedRef) -> Affine3A {
+pub fn drawn_affine(sim: &SimState, phys: &PhysState, far: Option<&PhysState>, id: u32, p: &fnv_sim::refs::PlacedRef) -> Affine3A {
     let scale = sim.ref_scale(id);
-    match phys.drawn_ref_pose(id) {
+    match phys.drawn_ref_pose(id).or_else(|| far.and_then(|f| f.drawn_ref_pose(id))) {
         Some((pos, rot)) => ref_affine_matrix(pos, &rot, scale),
         None => {
             let (pos, rot) = sim.moved_pose(id).unwrap_or((p.pos, p.rot));
@@ -89,6 +89,7 @@ fn follow(
     mut commands: Commands,
     sim: Res<SimState>,
     phys: Res<PhysState>,
+    staged_phys: Option<Res<crate::phys::StagedPhys>>,
     script: Res<ScriptState>,
     mut repose: MessageReader<crate::RefRepose>,
     added: Query<&RefVisual, Added<RefVisual>>,
@@ -103,6 +104,12 @@ fn follow(
     ids.extend(added.iter().map(|r| r.0).filter(|&id| sim.moved_pose(id).is_some() || sim.script_scale(id).is_some()));
     // Clutter drawn between physics steps, every frame while it moves and once after.
     ids.extend(phys.between.redraw.iter().copied());
+    // The staged (far) place's moved clutter likewise (#8713): its bodies are
+    // in that world's physics, drawn between its steps.
+    if let Some(f) = staged_phys.as_deref().and_then(|s| s.0.as_deref()) {
+        ids.extend(f.moved_now.iter().copied());
+        ids.extend(f.between.redraw.iter().copied());
+    }
     for r in &added {
         found.0.remove(&r.0);
     }
@@ -122,7 +129,7 @@ fn follow(
     }
     for id in ids {
         let Some(p) = sim.refs.get(FormId(id)).filter(|p| &p.sig != b"ACHR" && &p.sig != b"ACRE") else { continue };
-        let want = drawn_affine(&sim, &phys, id, p);
+        let want = drawn_affine(&sim, &phys, staged_phys.as_deref().and_then(|s| s.0.as_deref()), id, p);
         let placed = ref_affine(p.pos, p.rot, p.scale.unwrap_or(1.0));
         let mut gone = false;
         for &e in found.0.get(&id).into_iter().flatten() {

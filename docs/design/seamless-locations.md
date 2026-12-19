@@ -32,9 +32,17 @@ screen at each gate [observed: docs/spec-notes/loading-screens.md §4a].
   WastelandNV statics onto FreesideNorthWorld's; city walls lie 300–1,500
   units apart even next to the gate. Only the openings can coincide, so the
   far world is seen only through the opening (a portal), never drawn whole.
-- Offset T (FreesideNorth = WastelandNV + T) between opening centres:
-  T ≈ (19082.7, −110106.8, −3327.5) [observed]. Land heights across the
-  opening agree within 1–9 units at the centre, 40 within 900 out; no water.
+- Offset T (FreesideNorth = WastelandNV + T): in plan between the gate
+  passages' centres (below), in height between the forcefield doors'
+  centres: T ≈ (19075.6, −110146.6, −3327.5) [observed]. Land heights across
+  the opening agree within 1–9 units at the centre, 40 within 900 out; no
+  water. The two gate models do not sit at one height over their floors
+  (outside the floor at the crossing is level with the gate's base, inside
+  12 units under it [observed: physics floor at the walk-throughs]), so the
+  height cannot match both; the forcefields' keeps the floors within 5 units
+  at the centre, the gates' would step them 12. (First keyed wholly to the
+  forcefield doors' centres, T ≈ (19082.7, −110106.8, −3327.5); the plan was
+  rekeyed to the gates' passages 2026-12-19.)
 - Climates NVDefaultClimate 0x0008809B vs NVUrbanClearClimate 0x00174006:
   sun/glare/stars/TNAM identical, weather list differs; both worlds use
   image space 0x0008809D. FreesideNorthWorld has its own music and ONAM.
@@ -62,6 +70,26 @@ screen at each gate [observed: docs/spec-notes/loading-screens.md §4a].
   is its own world's arrival side: the Mojave's and the Strip's gates open
   outward, Freeside's three into town [observed: fnvtool nif decode, ref
   rotations].
+- The seam's opening is the gate model's passage at its leaf hinge plane
+  (local y = 71.5), not the forcefield door's rectangle. At that plane the
+  arch's inner faces stand at local x −275.7 and +290.0 (centre 7.5) and its
+  underside over the middle is at local z 571.7, well above the leaves' top
+  (z 322) [observed: the model's triangles]. The forcefield rectangle (482 ×
+  321 at the east gate) is narrower and lower than that passage (566 × 571),
+  so the portal quad on it had its edges in the open passage: between the
+  quad's sides and the jambs the near world's own ground past the plane
+  showed (straight lines bounding the Mojave ground), and the near gate's
+  leaves past the plane were cut at the quad's edge; and keyed to the
+  forcefields the two passages lay 20 units apart in depth and 35 across, so
+  the far gate did not continue the near one [observed: owner's playtest
+  2026-12-19]. Keyed to the passages, each world's frame is its own arch's
+  opening and the two coincide in plan under T (the gates are a half turn
+  apart about the passage centre; north and Strip a few degrees off, as
+  their forcefields are). The arch is symmetric about the passage centre's
+  vertical plane within a few units [observed], so the half turn maps the
+  passage onto itself: each view shows its own gate's half on its side of
+  the hinge plane and the other world's half beyond it, the two meeting in
+  the same cross-section.
 
 ## 3. Model
 
@@ -70,8 +98,9 @@ screen at each gate [observed: docs/spec-notes/loading-screens.md §4a].
 - The far world is the existing seamless "staged place", under the staged
   root, translated by ∓T, seen only through the near opening (a portal
   camera, §5).
-- Crossing the opening plane flips the world (player or NPC) with the
-  existing place swap, a pure translation in place of the XTEL teleport.
+- Crossing the opening plane — the gate passage's hinge plane (§2) — flips
+  the world (player or NPC) with the existing place swap, a pure translation
+  in place of the XTEL teleport.
 
 ## 4. Parts
 
@@ -88,30 +117,153 @@ screen at each gate [observed: docs/spec-notes/loading-screens.md §4a].
 - The view through the opening: a portal camera (section 5). The gate's own
   props stay where they are: the far world shows through the gap and through
   the chain-link [owner 2026-12-18: keep the fences].
-- Walk-through: `seam::walk_through` flips the world when the feet pass the
-  opening plane, once armed: the feet must have stood `SEAM_ARM` (16) units in
-  front of the plane since the last flip, or be `SEAM_DEEP` (64) behind it
-  (a load or teleport), so feet resting on the plane do not flip the world
-  back and forth [design]. The near door's script runs without travel, and
-  `Game::complete_seam_crossing` does not bring followers along. Eye
-  adaptation is rebased, not reset.
+- Walk-through: `seam::walk_through` flips the world when the feet are
+  `SEAM_HYST` (8) units behind the opening plane (the gate passage's hinge
+  plane) within the opening, and puts them down at least `SEAM_HYST` in front
+  of the entered world's plane (`seam::landing`): one band 16 units wide, so
+  feet resting on the plane do not flip the world back and forth [design].
+  There is no arming. The first rule had the feet walk 16 units in front of
+  the plane before the next crossing counted, or stand 64 behind it; between
+  the two, feet that turned back into the opening just after a flip stopped
+  at the gate model's static plug collision, 51 units behind the plane, and
+  flipped nowhere: an invisible wall in front of the portal [observed: the
+  owner's playtest 2026-12-19; a start 5 units behind the plane and a walk
+  on: 47 units walked, no flip in 2 s, in both worlds]. Each flip is logged
+  with its frame, worlds, feet and plane distances before and after. The
+  near door's script runs without travel (the
+  player's activation of a seam gate moves nobody and enters no cell, as a
+  deferred seamless door's does), and `Game::complete_seam_crossing` does not
+  bring followers along. Eye adaptation is rebased, not reset.
+- The walk-through's frame: the camera and both places move into the entered
+  world's coordinates, so that frame draws every sun shadow cascade afresh
+  (a held cascade's matrices are the old coordinates', which left the far
+  cascades unshadowed for a frame), and the camera's GlobalTransform is set
+  with its Transform, so the systems after the swap in the frame (streaming,
+  the grass's reach) find the camera where they find the place (the near
+  grass was culled for a frame) [observed 2026-12-19, smoke frames of the
+  walk-through's own frame].
 - Several seams: East and North join the same two worldspaces, so every
   lookup goes by door (`Seams::offset_via`), and `Seams::joined` and the
   detection's `seam_pick` take the seam whose openings are nearest. Each
   offset maps opening centre to opening centre; the North and Strip openings
   are 0.10–0.11 rad off a half turn, so at their edges the two planes
-  disagree by about 28 units, which stays inside `SEAM_DEEP` (no flip back)
-  [design]. A door whose own bounds are empty (the Strip side's) takes its
-  partner's at its own scale.
+  disagree by about 33 units. A crossing there can land behind the entered
+  plane; `landing` moves it straight out to the band, up to 33 units, so
+  the landing never crosses straight back [design]. A door whose own bounds
+  are empty (the Strip side's) takes its partner's at its own scale.
+- The nearest seam is staged (`stage::nearest_within`, the existing dwell for a change):
+  the first of the table within reach was, so walking from the east gate to the
+  north one the far side stayed at the east gate's offset, and the north gate's
+  opening showed sky [observed: static audit, 2026-12-19]. A seam's other gate into
+  the same far world is another place (`Staged::stage` releases the one staged), as
+  its far side is another part of that world at an offset of its own.
+- Heights: each seam's offset has one height, which the flip (feet + offset) and the
+  staged root's parent both read, so the walk and the picture agree. It is the
+  forcefields' centre to centre plus a floor trim (`seam::SEAM_FLOOR_TRIM`) measured
+  from the physics floors at the walk-throughs both ways: north +21.5, Strip +25.9,
+  east none. The floor put down on less the feet carried was +14.8 in and −28.1 out at
+  the north gate and +25.8 and −26.0 at the Strip's (the eye popped by that in the
+  frame of the crossing, and the far floor stood that far from the near one in the
+  picture), against −5 both ways at the east gate [observed: smoke logs, 2026-12-19].
+  With the trims it is −6.7 in and out at the north gate and −0.1 in and −3.6 out at
+  the Strip's, and a walk in and back out puts the feet down within 0.5 units of where
+  they started at all three. Every seam crossing logs `seamless: crossing step ±n.n`:
+  where the feet were put down against where they were carried, the floor's shell
+  included (−4.4 and −4.4 at the east gate, −5.9 and −6.0 at the north, +0.6 and −0.1
+  at the Strip's); the gates' walk-in and walk-out scenarios bound it under 10.
+- The Strip gate is locked (door 0x00116425: level 255, key 0x00119875) until the
+  greeter lets the player in, and its script runs the first-entry setup only then
+  [observed: fnvtool over FalloutNV.esm]. A seam whose gate is locked against the
+  player, by the live reference (a script's or the console's unlock counts, and the
+  key in the pack), is held shut (`Seams::set_closed`, `seam::hold_locked_seams`;
+  Main's ruling 2026-12-19): it answers no query, so it is an ordinary door: not
+  staged, no walk-through, the gate leaves shut and the forcefield slab kept, the
+  prompt and the lock message, and the nav graph's door as closed as any locked one.
+  It opens in the same session once unlocked, with no reload. Logs: `seamless: seam …
+  held as a door: its gate is locked`, `… opens: its gate is unlocked`. East and
+  North are not locked and unchanged.
+- The Strip-side gate (0x001693CE) stands at scale 0.9: its passage is 254.7 units
+  wide against Freeside's 283. A crossing and a nav walker use the narrower of the pair,
+  so feet that cleared one jamb are not put down inside the other's collision.
 - Lighting at the walk-through: the sky keeps its weather, its fade and the
   image space, takes the new worldspace's weather lists for later changes,
   and is not rebuilt (the gates' climates differ only in their weather
   lists [observed]); the region weather's instant snap on a world change is
-  not taken. Log: `sky: seam into …: weather … kept` [owner 2026-12-18:
-  lighting unchanged on walking in].
+  not taken, and no weather roll replaces the carried weather while the seam
+  joins the two worlds (`SkyState::seam_hold`; the entered world's lists
+  take over once the seam ends). Log: `sky: seam into …: weather … kept`
+  [owner 2026-12-18: lighting unchanged on walking in].
+- The far side loads for the game: while a seam is staged, the cells around
+  the far world's cell beyond the opening (`Game::seam_cells`, set by
+  `seam::load_far_side`) are loaded with the player's, so their OnLoad and
+  GameMode blocks run while the far side is drawn, as a cell's do when its
+  3D loads. At the walk-through the area left stays loaded as the far side
+  (`Game::complete_seam_crossing`): nothing loads anew, and no OnLoad runs
+  again, at the opening. Without it the east gate's night lamps (SCPT
+  0x00174E2F: OnLoad arms the GameMode block that disables them by day) were
+  lit through the opening at noon and went out in the frame of the
+  walk-through [observed 2026-12-18, smoke frames]. Log: `seamless: the far
+  side around cell 0x… loads for the game (seam)`.
+- No autosave at a walk-through: it is continuous walking, and the save's
+  snapshot stalled the frame at the opening (115 ms measured at the east
+  gate) [design]. Travel behind a loading screen or a seamless door still
+  autosaves.
+- The player keeps their speed through a walk-through: it is a translation of
+  the world they are in, not a door. The character is handed over with its
+  speed, and put down by the arrival rule only while it stands on the ground
+  (`SwapArrival::carried`, `PhysState::swap_place`); off the ground (a jump,
+  a fall) it is carried as it was, with its air time and the heights it
+  keeps, and not landed at the opening. The first version stopped the player
+  and landed a jump there [observed: the owner's playtest 2026-12-19: no air
+  momentum through the portal; `player view: landed` 25 ms after the flip].
+- The frame of a walk-through is cheap: nothing is read, decoded or built in it
+  that the approach could do. The entered world's persistent-reference index
+  comes from the cache the staged world built (`WorldData::set_world`), not
+  from reading about 6,000 records again (the way out of Freeside); each
+  side's sky (the climate's weather lists, its regions' lists and their
+  image-space adapters, some forty record decodes: 1 ms into Freeside, 4 ms
+  out of it) is made while the seam is staged, a frame apart, and the
+  crossing takes the entered world's (`worldspace::SeamSkies`; the sky it
+  replaces still decides the weather shown, the clock and the rolls); the
+  staged place's cells take their fade ranges as they load
+  (`fade::fade_staged_cells`, 3 ms for every mesh of 25 cells at the
+  crossing), and the staged space's placed-sound index is built while it is
+  staged (`world_sounds::object_sources`, 2.3 ms for WastelandNV's list); the
+  actor read-ahead lists its ring a few frames after the crossing
+  (`readahead::RING_HOLD_FRAMES`). The steps of the flip are profile spans
+  (`seamless::apply_swap`, `seamless::render_swap`, `world::set_world`,
+  `sky::climate_swap`, `phys::swap_move` …) so a hitch at the opening names
+  its cause; moving both places' root transforms alone costs the frame
+  nothing measurable [design; observed 2026-12-19, owner's INI: the flip
+  frame about 1.8 times the median frame, 1.3 to 2.8 over 16 runs of the four
+  gates].
 - NPCs: seam doors are on the nav graph (`NavGraph::seams`), and the walker
-  walks straight through. Same-space checks (StartCombat, alert, followers,
-  GetDistance) consult `Seams::joined`.
+  walks straight through. A way's leg to a seam door ends 32 units in front
+  of the opening on its centre line (`fnv_nav::path::SEAM_APPROACH`), where
+  the walker takes over: ended at the door triangle's centre (180 to 260
+  units back at the east gate), every new way of a chase sent the actor back
+  there and it went to and fro before the opening for seconds [observed:
+  owner's playtest 2026-12-19]. Same-space checks (StartCombat, alert,
+  followers, GetDistance) consult `Seams::joined`.
+  A resident that walks through a seam keeps its body: it goes under the other
+  root as it is (`ChildOf`, its layers marked to take the new slot,
+  `residents::drive`), where it used to be despawned and drawn afresh, which
+  put its weapon away and took it out again as if it had used a door
+  [observed: owner's playtest 2026-12-19].
+- Fire, smoke and steam: both places are alive, so both burn. A seam's staged
+  place is an exterior drawn through the opening; its placed fires, smoke and
+  steam (add-on nodes and placed models) emit there as the current place's do,
+  and nothing starts at the walk-through (a seamless door's staged place keeps
+  its emitters quiet [design, #5771]). Each place's particle systems hang
+  under that place's own root and serve its emitters only (`Key::root`):
+  systems shared by every node of an ADDN were made for whichever place served
+  them first and stayed under its root across the crossing, so the entered
+  place's fires were drawn in the other world's coordinates and slot, which is
+  not at all [observed: the walk-in smoke test, 2026-12-19: Freeside's burning
+  barrels had no flame after the walk-in, nor through the opening]. The roots
+  trade markers at the flip and the systems stay where they are. Log: once for
+  each source, root and place, `particles: add-on node N: drawn in the staged
+  place (layers …)`, then `… in the current place` after the walk-through.
 - Detection: far actors within `SEAM_REACH` of the opening take part. A sight
   line with an end beyond the opening is split where it crosses the opening
   (`DoorFrame::crossing`), and each part is cast in its own world's
@@ -139,11 +291,14 @@ camera is active, no quad is drawn, and every layer is as before [design].
 - The portal camera has the main camera's place, lens and fog, and an
   oblique near plane on the opening, so the far world's parts on this side
   of it are not drawn. It renders only while the opening is in view.
-- A quad in the opening, 8 units behind the gate's plane from the camera,
-  shows that texture where it lies on screen and writes depth there. The
-  near world in front of it (the gate's posts, its open leaves, the
-  chain-link) covers it; the near world behind it is hidden. Only the main
-  camera draws the quad (its own layer).
+- A quad in the opening, 8 units behind its plane from the camera, spanning
+  the whole passage (jamb to jamb, the arch's underside over the middle)
+  plus a 24-unit margin, shows that texture where it lies on screen and
+  writes depth there. The margin puts the quad's edges behind the jambs and
+  its top behind the arch, where the near gate's own solid parts hide them;
+  the near world in front of it (the gate's posts, its open leaves, the
+  chain-link) covers it, and the near world behind it is hidden. Only the
+  main camera draws the quad (its own layer).
 - Layers in a seam: the cameras that go with the player draw the near slot
   only; the sun and the other lights that go with the player light both
   places, so light and shadows run on across the boundary [owner
@@ -151,6 +306,12 @@ camera is active, no quad is drawn, and every layer is as before [design].
   from both slots (`SeamSky`). An NPC or creature within the band of the
   opening (`SeamStraddle`) is on both slots, so each view draws its part on
   its own side of the plane.
+- The sky parts (clouds, stars, moon) carry a large sort bias so they draw
+  first; their pipelines take no depth bias from it (`sky.rs`
+  `SkyDisplay::specialize`). Under the portal camera's oblique near plane the
+  sky's depths are large, and that bias pushed the blended layers behind the
+  opaque dome: no clouds were seen through the gates [observed: owner's
+  playtest 2026-12-19].
 - The gates (`SEAM_GATES`, the six gate props of §2) are drawn and collide
   as doors that open in place. While the row is in effect they stand open
   at rest, from the start, after a load and when the row is switched on: no

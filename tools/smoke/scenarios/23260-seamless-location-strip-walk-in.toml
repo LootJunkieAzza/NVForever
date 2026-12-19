@@ -1,20 +1,22 @@
 [[scenario]]
 name = "seamless-location-strip-walk-in"
 source = "#8713 (docs/design/seamless-locations.md): walking through the strip gate's opening flips the player into FreesideWorld with no loading screen, no black and no cut, and the sky keeps its weather across the seam"
-note = "seamless-location-strip-view's start (200 units in front of the strip opening's centre on the Strip side, facing it); a walk forward from 1 s to 6 s through the opening. Frames at 2, 3, 4 and 5 s (flatness logged)"
+note = "The Strip gate is locked without its key (seamless-location-strip-locked), so the key 0x00119875 is in the pack from the start. seamless-location-strip-view's start (200 units in front of the strip opening's centre on the Strip side, facing it); a walk forward from 1 s to 6 s through the opening. Frames at 2, 3, 4 and 5 s (flatness logged)"
 areas = ["loading", "doors", "render"]
 paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-sim/src/seam.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/portal.wesl", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/doors.rs", "engine/nvf-play/src/phys/prepare.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_MOVE = "1:1:0:walk,6:0:0", NVF_PLAY_TEST_SHOTS = "2:seamless_location_strip_walk_in_1.png,3:seamless_location_strip_walk_in_2.png,4:seamless_location_strip_walk_in_3.png,5:seamless_location_strip_walk_in_4.png" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_GIVE = "00119875:1", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_MOVE = "1:1:0:walk,6:0:0", NVF_PLAY_TEST_SHOTS = "2:seamless_location_strip_walk_in_1.png,3:seamless_location_strip_walk_in_2.png,4:seamless_location_strip_walk_in_3.png,5:seamless_location_strip_walk_in_4.png" }
 args = ["--play", "--world", "TheStripWorldNew", "--pos=922,8727,1030", "--heading", "46", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 9
 manual = "seamless_location_strip_walk_in_*.png: the gate coming closer, then Freeside's street around the player, no grey or black frame"
 expect = [
+  { re = 'seamless: crossing step [+-][0-9]\.[0-9] \(', label = "the feet are put down within 10 units of where the translation carried them (strip walk-in)" },
   { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (strip walk-in)" },
   { re = 'seamless: seam 0x0013BB0D <-> 0x00116425, offset', label = "the strip gate's seam is built (strip walk-in)" },
   { re = 'seamless: walked through 0x0013BB0D into Location \{ world: 1097450.* \(seam\)', label = "walked through the opening into FreesideWorld (strip walk-in)" },
   { re = 'sky: seam into', label = "the sky's weather kept across the seam (strip walk-in)" },
 ]
 forbid = [
+  { re = 'seamless: crossing step [+-][0-9]{2,}\.', label = "a floor step of 10 units or more at the flip (strip walk-in)" },
   { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (strip walk-in)" },
   { re = 'seamless: behind black', label = "a crossing behind black (strip walk-in)" },
   { re = 'render: worldspace', after = 'test aid: ready after', label = "a render world switch (strip walk-in)" },

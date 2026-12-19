@@ -1414,6 +1414,7 @@ impl Runtime {
     /// where they are for a seamless crossing (`Game::default_activation_by_hand_with`,
     /// #5771). An OnActivate block runs as without it.
     fn by_hand_with(&mut self, target: FormId, defer_door: bool) -> Result<ByHand, String> {
+        let pre = info_span!("script::by_hand_pre").entered();
         // A destroyed door or activator cannot be activated (`Game::activation_refused`).
         if self.game.activation_refused(target) {
             return Ok(ByHand::Refused);
@@ -1437,11 +1438,16 @@ impl Runtime {
         if let Some(o) = self.game.player_drinks_owned_water(target) {
             info!("crime: the player drank from {} ({target}), owned by {}", self.game.data.name(target), self.game.data.name(o.owner));
         }
-        self.observe_inventory();
+        drop(pre);
+        {
+            let _span = info_span!("script::by_hand_observe").entered();
+            self.observe_inventory();
+        }
         let player = FormId::PLAYER_REF;
         let from = self.game.events.len();
         let g = &mut self.game;
         let has_block = g.ref_script(target).and_then(|s| g.data.script(s)).is_some_and(|u| u.has_block(event::ON_ACTIVATE));
+        let act = info_span!("script::by_hand_activate").entered();
         let r = if has_block {
             info!("script: activating {target} runs its OnActivate block instead of the default action");
             g.activate(player, target, ActMode::Hand).map(|done| {
@@ -1464,16 +1470,19 @@ impl Runtime {
                 Err(e) => Err(e),
             }
         };
+        drop(act);
         // An actor whose default action ran (no OnActivate block, or its block called
         // `Activate`) is talked to, if it has a greeting.
         // The target's own OnActivate passing the activation on (`Activate`) is still the
         // player's hand: held by the co-op story gate like any talk.
+        let talk = info_span!("script::by_hand_talk").entered();
         let talker = self.game.talker(target).0;
         self.game.script_talks.retain(|t| *t != target && *t != talker);
         let r = match r {
             Ok(done) => Ok(self.talk_after(from).unwrap_or(done)),
             r => r,
         };
+        drop(talk);
         self.snapshot_inventory();
         r
     }

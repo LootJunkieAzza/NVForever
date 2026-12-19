@@ -3,12 +3,13 @@ name = "seamless-location-walk-in"
 source = "#8713 (docs/design/seamless-locations.md; owner 2026-12-17: walk into Freeside through the east gate, no gate, no loading screen, no black, no cut): walking through the east gate's opening flips the player into FreesideNorthWorld with no loading screen, no black and no cut, and the gate's script still sets BeenToFreeside"
 note = "seamless-location-view's start (200 units in front of the east opening's centre, facing it); a walk forward from 1 s to 6 s through the opening. The console lists VFreeformFreeside's variables (sqv) at 7 s (the outside door's script sets it to 1). Frames at 2, 3, 4 and 5 s (flatness logged)"
 areas = ["loading", "doors", "render"]
-paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-sim/src/seam.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/portal.wesl", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/doors.rs", "engine/nvf-play/src/phys/prepare.rs"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-sim/src/seam.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/portal.wesl", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/doors.rs", "engine/nvforever/src/particles.rs", "engine/nvf-play/src/phys/prepare.rs"]
 env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_MOVE = "1:1:0:walk,6:0:0", NVF_PLAY_TEST_CONSOLE = "7:sqv VFreeformFreeside;7.3:close", NVF_PLAY_TEST_SHOTS = "2:seamless_location_walk_in_1.png,3:seamless_location_walk_in_2.png,4:seamless_location_walk_in_3.png,5:seamless_location_walk_in_4.png" }
 args = ["--play", "--pos=-9569,102776,4335", "--heading", "310", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 10
-manual = "seamless_location_walk_in_*.png: the gate's leaves swung open outward, the arch coming closer with Freeside's street through it, then Freeside's street around the player; no grey or black frame and the same light before and after the walk-through"
+manual = "seamless_location_walk_in_*.png: the gate's leaves swung open outward, the arch coming closer with Freeside's street through it, then Freeside's street around the player; no grey or black frame and the same light before and after the walk-through; the burning barrels' flames and smoke on the left sidewalk show through the arch and after the walk-through"
 expect = [
+  { re = 'seamless: crossing step [+-][0-9]\.[0-9] \(', label = "the feet are put down within 10 units of where the translation carried them (east walk-in)" },
   { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (walk-in)" },
   { re = 'seamless: seam 0x0011641F <-> 0x00116423, offset', label = "the east gate's seam is built (walk-in)" },
   { re = 'seamless: walked through 0x0011641F into Location \{ world: 1235277.* \(seam\)', label = "walked through the opening into FreesideNorthWorld (walk-in)" },
@@ -19,8 +20,13 @@ expect = [
 order = [[
   { re = 'seamless: walked through 0x0011641F', label = "the walk-through" },
   { re = 'console:\s+BeenToFreeside = 1\b', label = "then BeenToFreeside 1" },
+], [
+  { re = 'particles: add-on node \d+: drawn in the staged place', label = "the far street's fires and smoke burn and are drawn through the opening" },
+  { re = 'seamless: walked through 0x0011641F', label = "the walk-through" },
+  { re = 'particles: add-on node \d+: drawn in the current place', label = "the entered street's fires and smoke are drawn in the current place after it (the systems of a place stay under its own root)" },
 ]]
 forbid = [
+  { re = 'seamless: crossing step [+-][0-9]{2,}\.', label = "a floor step of 10 units or more at the flip (east walk-in)" },
   { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (walk-in)" },
   { re = 'seamless: behind black', label = "a crossing behind black (walk-in)" },
   { re = 'render: worldspace', after = 'test aid: ready after', label = "a render world switch (walk-in)" },

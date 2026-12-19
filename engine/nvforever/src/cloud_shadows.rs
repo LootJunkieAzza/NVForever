@@ -2104,6 +2104,7 @@ pub fn produce_cloud_shadows(
     seam: Option<Res<crate::sky::SeamCrossed>>,
     mut seam_seen: Local<u64>,
 ) {
+    let _span = info_span!("cloud_shadows::produce").entered();
     let work = &mut *work;
     work.cover_empty = false;
     let shadows_on = switches.0.is_some_and(|s| s.enabled);

@@ -39,6 +39,11 @@
 //! made the shadows shimmer, strongest on the frames a held cascade is drawn again
 //! (docs/design/frame-rate-audit.md §11).
 //!
+//! The frame of a seamless crossing (`nvf_play::seamless::SwapCount`) draws every cascade:
+//! the camera and the places move into other coordinates there, which a held cascade's
+//! matrices do not follow, so it would leave its part of the view unshadowed (a seam
+//! walk-through's far cascades for a frame, #8713).
+//!
 //! While multiple active 3D views consume directional shadows, all cascades draw
 //! every frame: the renderer reuses view-local shadow array layers between cameras.
 //! Holding the last camera's maps would pair them with another camera's matrices.
@@ -442,10 +447,13 @@ pub(crate) fn hold_cascades(
         ),
         With<Camera3d>,
     >,
+    swaps: Option<Res<nvf_play::seamless::SwapCount>>,
     mut kept: Local<EntityHashMap<Kept>>,
     mut frame: Local<u64>,
+    mut swaps_seen: Local<u32>,
     mut said: Local<Option<bool>>,
 ) {
+    let _span = bevy::log::info_span!("shadow_rate::hold_cascades").entered();
     *frame = frame.wrapping_add(1);
     if let Some(share) = share.as_mut().filter(|s| s.0.is_some()) {
         share.0 = None;
@@ -534,8 +542,16 @@ pub(crate) fn hold_cascades(
     let count = lights.iter().flat_map(|(_, c, _)| c.cascades.values().map(Vec::len)).max().unwrap_or(0);
     // A new map size makes new maps: nothing to keep.
     let same_maps = !map.is_some_and(|m| m.is_changed());
+    // A seamless crossing (`nvf_play::seamless::SwapCount`) moved the camera and both
+    // places into other coordinates, each place keeping its own: a held cascade's
+    // matrices are the old coordinates', which put every receiver outside it, so every
+    // cascade is drawn afresh that frame. A seam walk-through showed the far cascades
+    // unshadowed for a frame without it [observed: smoke frames at Freeside's east gate,
+    // 2026-12-19, #8713].
+    let swaps = swaps.map_or(0, |s| s.0);
+    let crossed = std::mem::replace(&mut *swaps_seen, swaps) != swaps;
     let mut mask = held_mask(schedule, *frame, count);
-    if mask != 0 && !(same_maps && same_layout(&kept, &lights)) {
+    if mask != 0 && (crossed || !(same_maps && same_layout(&kept, &lights))) {
         mask = 0;
     }
     if mask == 0 {
@@ -853,6 +869,37 @@ mod tests {
         assert_eq!(run(&mut world, 7), (0, vec![7.0; 2]), "return on held frame must draw fresh");
         assert_eq!(run(&mut world, 8), (0, vec![8.0; 2]));
         assert_eq!(run(&mut world, 9), (0b11, vec![8.0; 2]));
+    }
+
+    /// A seamless crossing (`nvf_play::seamless::SwapCount`) moves the camera and the
+    /// places into other coordinates: its frame draws every cascade afresh, held frame
+    /// or not, and the schedule holds the new cascades after it (#8713).
+    #[test]
+    fn a_seamless_crossing_draws_every_cascade_afresh() {
+        let mut world = World::new();
+        world.insert_resource(PerformanceShadows(true));
+        world.init_resource::<HoldDirectionalShadowMaps>();
+        world.init_resource::<nvf_play::seamless::SwapCount>();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(hold_cascades);
+        let main = world.spawn((Camera3d::default(), Camera::default())).id();
+        let light = world.spawn(DirectionalLight { shadow_maps_enabled: true, ..default() }).id();
+        let mut run = |world: &mut World, k: u32| {
+            let mut built = Cascades::default();
+            built.cascades.insert(main, vec![Cascade { texel_size: k as f32, ..default() }; 2]);
+            world.entity_mut(light).insert(built);
+            schedule.run(world);
+            let texels: Vec<f32> = world.get::<Cascades>(light).unwrap().cascades[&main].iter().map(|c| c.texel_size).collect();
+            (world.resource::<HoldDirectionalShadowMaps>().0, texels)
+        };
+        assert_eq!(run(&mut world, 1), (0, vec![1.0; 2]));
+        assert_eq!(run(&mut world, 2), (0, vec![2.0; 2]));
+        assert_eq!(run(&mut world, 3), (0b11, vec![2.0; 2]), "held");
+        assert_eq!(run(&mut world, 4), (0, vec![4.0; 2]));
+        world.resource_mut::<nvf_play::seamless::SwapCount>().0 += 1;
+        assert_eq!(run(&mut world, 5), (0, vec![5.0; 2]), "the crossing's frame draws afresh");
+        assert_eq!(run(&mut world, 6), (0, vec![6.0; 2]));
+        assert_eq!(run(&mut world, 7), (0b11, vec![6.0; 2]), "then the new cascades are held");
     }
 
     #[test]

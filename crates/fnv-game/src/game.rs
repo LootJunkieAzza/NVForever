@@ -2646,8 +2646,16 @@ pub struct Game<'a> {
     /// while the host is elsewhere.
     pub coop_cells: BTreeSet<FormId>,
     /// The cells loaded around the player itself (the rest of [`Game::loaded_cells`]
-    /// comes from [`Game::coop_cells`]).
+    /// comes from [`Game::coop_cells`] and [`Game::seam_cells`]).
     pub own_cells: BTreeSet<FormId>,
+    /// Seamless locations (#8713): the far side's loaded cells, those around the cell
+    /// beyond a staged seam's opening ([`Game::set_seam_cell`]). They load with the
+    /// player's, for scripts, packages and OnLoad, while the seam joins the two worlds:
+    /// the far side seen through the opening is a loaded area as its drawn 3D is, so its
+    /// day and night switches (lamps a GameMode block disables by day once OnLoad has set
+    /// them up) stand as they will when the player walks in, and the walk-through loads
+    /// nothing anew ([`Game::complete_seam_crossing`]) [design].
+    pub seam_cells: BTreeSet<FormId>,
     /// This is a co-op game: a lobby is hosted or joined, with or without another player
     /// in it yet. A speaker's own next line (`Game::continue_own_line`) acts only then;
     /// single player behaves as before it [design: co-op only].
@@ -4293,6 +4301,7 @@ impl<'a> Game<'a> {
             story_plugins: Vec::new(),
             coop_cells: BTreeSet::new(),
             own_cells: BTreeSet::new(),
+            seam_cells: BTreeSet::new(),
             coop_game: false,
             world_runs_in_menu: false,
             shot_for_player: None,
@@ -9417,9 +9426,9 @@ impl<'a> Game<'a> {
             // exterior allows fast travel again [documented: catalogue notes of
             // EnableFastTravel].
             let placed = self.world.placed;
-            // The player's own cells: in co-op the guests' areas are loaded too
-            // ([`Game::coop_cells`]); alone they are the loaded cells.
-            let own = if self.coop_cells.is_empty() { &self.loaded_cells } else { &self.own_cells };
+            // The player's own cells ([`Game::player_cells`]): a guest's area or a seam's
+            // far side loaded with them is not where the player was.
+            let own = self.player_cells();
             let was_interior = !own.is_empty() && own.iter().all(|&l| placed.world_of(l).is_none());
             // Only travel comes back: "the transition won't allow them to wait; this
             // will have to be manually re-enabled" [documented: GECK wiki
@@ -9435,7 +9444,7 @@ impl<'a> Game<'a> {
                 }
             }
             self.own_cells = self.cells_around(c);
-            self.load_with_coop();
+            self.load_areas();
         }
     }
 
@@ -9446,15 +9455,37 @@ impl<'a> Game<'a> {
         if cells != self.coop_cells {
             self.coop_cells = cells;
             if !self.own_cells.is_empty() {
-                self.load_with_coop();
+                self.load_areas();
             }
         }
     }
 
-    /// [`Game::own_cells`] and the cells around each of [`Game::coop_cells`], loaded.
-    fn load_with_coop(&mut self) {
+    /// Seamless locations (#8713): the far world's cell beyond a staged seam's opening,
+    /// `None` while no seam is staged. The cells around it ([`Game::seam_cells`]) are
+    /// loaded with the player's; a cell the player's area holds already adds nothing.
+    pub fn set_seam_cell(&mut self, cell: Option<FormId>) {
+        let cells = cell.map(|c| self.cells_around(c)).unwrap_or_default();
+        if cells != self.seam_cells {
+            self.seam_cells = cells;
+            if !self.own_cells.is_empty() {
+                self.load_areas();
+            }
+        }
+    }
+
+    /// The player's own loaded cells: the loaded cells, or [`Game::own_cells`] while a
+    /// guest's area ([`Game::coop_cells`]) or a seam's far side ([`Game::seam_cells`])
+    /// is loaded with them.
+    pub fn player_cells(&self) -> &BTreeSet<FormId> {
+        if self.coop_cells.is_empty() && self.seam_cells.is_empty() { &self.loaded_cells } else { &self.own_cells }
+    }
+
+    /// [`Game::own_cells`], [`Game::seam_cells`] and the cells around each of
+    /// [`Game::coop_cells`], loaded.
+    fn load_areas(&mut self) {
         let mut cells = self.own_cells.clone();
-        for &c in &self.coop_cells.clone() {
+        cells.extend(self.seam_cells.iter().copied());
+        for c in self.coop_cells.clone() {
             cells.extend(self.cells_around(c));
         }
         self.set_loaded(cells);
@@ -9499,12 +9530,17 @@ impl<'a> Game<'a> {
         let npc_door = mode == ActMode::Default && self.in_npc_door_run(actor, target);
         if mode == ActMode::Hand {
             if !npc_door {
+                let _span = tracing::info_span!("game::activation_heard").entered();
                 self.activation_heard(actor, target);
             }
             if !self.activation_goes_on(actor, target) {
                 return Ok(serde_json::json!({"result": "destroyed"}));
             }
-            if !self.pre_activation_allows(actor, target) {
+            let allowed = {
+                let _span = tracing::info_span!("game::pre_activation").entered();
+                self.pre_activation_allows(actor, target)
+            };
+            if !allowed {
                 return Ok(serde_json::json!({"result": "prevented"}));
             }
             if !self.activation_goes_on(actor, target) {
@@ -9551,7 +9587,10 @@ impl<'a> Game<'a> {
                 // The block runs inside the activation [observed: a variable the door's
                 // OnActivate set was read on the next line of the script that called
                 // `Activate player 1`, `L5.quest.ref_activation`].
-                let ran = self.ref_event(target, event::ON_ACTIVATE, Some(Value::Ref(actor.0)), Some(actor));
+                let ran = {
+                    let _span = tracing::info_span!("game::on_activate_block").entered();
+                    self.ref_event(target, event::ON_ACTIVATE, Some(Value::Ref(actor.0)), Some(actor))
+                };
                 // A control panel's door opens from its GameMode block, which a guest's game
                 // does not run for a world reference (`crate::coop_services`).
                 if mode == ActMode::Hand && actor == FormId::PLAYER_REF {
@@ -9765,6 +9804,12 @@ impl<'a> Game<'a> {
         // Where the player was, for whoever follows them through a door
         // (`Game::bring_teammates`).
         let from = self.world.peek(FormId::PLAYER_REF).map(|p| (p.cell, p.pos));
+        // A seam gate (#8713) is walked through, not travelled: the player's activation
+        // of it (the gate's own script's `Activate` at the walk-through) moves nobody,
+        // as a deferred door's does, and the walk-through enters the cell beyond
+        // ([`Game::complete_seam_crossing`]): entering it here would unload the area
+        // left under the walk-through and run its OnLoad blocks again a frame later.
+        let defer_door = defer_door || (actor == FormId::PLAYER_REF && self.seams.active && self.seams.of_door(target).is_some());
         let pushed = self.knockout(target).is_some_and(|k| k.pushed && k.lying());
         let dead_actor = (self.extra.get(&target).is_some_and(|e| e.dead) || pushed)
             && base.and_then(|b| self.data.sig(b)).is_some_and(|s| matches!(&s, b"NPC_" | b"CREA" | b"LVLN" | b"LVLC"));
@@ -9823,18 +9868,15 @@ impl<'a> Game<'a> {
                 self.emit(EventKind::ItemAdded { to: actor, item, count, silent: false });
                 self.item_event_with(actor, item, event::ON_ADD, Some(Value::Ref(actor.0)), Some(target));
             }
-            // Deferred: nobody moved yet (`Game::complete_door_crossing`).
+            // Deferred: nobody moved yet (`Game::complete_door_crossing`, or a seam
+            // gate's `Game::complete_seam_crossing`).
             Outcome::Teleported { .. } if defer_door => {}
             Outcome::Teleported { cell, .. } if actor == FormId::PLAYER_REF => {
                 self.arrived_through(target, cell);
                 if enter_cell {
                     self.player_entered(cell);
                 }
-                // A seam gate (#8713): followers and companions walk through the
-                // opening themselves [owner 2026-12-17]; nobody is brought along.
-                if !(self.seams.active && self.seams.of_door(target).is_some()) {
-                    self.bring_through_door(Some(target), from);
-                }
+                self.bring_through_door(Some(target), from);
             }
             Outcome::Teleported { cell, pos, .. } => self.note_relocated(actor, cell, pos),
             // A placed mine disarmed by the player gives its XP (`crate::experience`).
@@ -9875,9 +9917,15 @@ impl<'a> Game<'a> {
     /// docs/design/seamless-locations.md): the door's arrival and the cell entered,
     /// as [`Game::complete_door_crossing`] but deliberately without
     /// `bring_through_door`: followers walk through the opening themselves
-    /// [owner 2026-12-17], and no door pursuers are noted.
+    /// [owner 2026-12-17], and no door pursuers are noted. The area left stays loaded
+    /// as the seam's far side ([`Game::seam_cells`]) until staging names the far side
+    /// anew ([`Game::set_seam_cell`]), and the area entered was loaded as the far side
+    /// already: nothing is unloaded, and no OnLoad runs again, at the walk-through.
     pub fn complete_seam_crossing(&mut self, door: FormId, cell: Option<FormId>) {
         self.arrived_through(door, cell);
+        if cell.is_some() {
+            self.seam_cells = std::mem::take(&mut self.own_cells);
+        }
         self.player_entered(cell);
     }
 

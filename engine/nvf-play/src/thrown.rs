@@ -71,8 +71,21 @@ pub fn landing_point(point: V3, normal: Option<V3>) -> V3 {
     }
 }
 
+/// A landing past a staged seam's opening (#8713): the far world's cell and point
+/// (`at + offset`), else unchanged. `cell` is the thrower's.
+pub(crate) fn seam_landing(sim: &crate::sim::SimState, staged: Option<&crate::seamless::Staged>, at: V3, cell: Option<FormId>) -> (Option<FormId>, V3) {
+    let Some(place) = staged.and_then(|s| s.place.as_ref()).filter(|p| p.link.kind == fnv_sim::refs::LinkKind::WorldGate) else { return (cell, at) };
+    let link = &place.link;
+    let l = link.near.local(at);
+    if !(l[1] < 0.0 && l[0].abs() <= link.near.half_width + 64.0 && (-64.0..=link.near.height + 64.0).contains(&l[2])) {
+        return (cell, at);
+    }
+    let far_at = fnv_combat::vec::add(at, link.offset);
+    (sim.refs.exterior_cell_at(FormId(link.cell), far_at).or(cell), far_at)
+}
+
 /// Put down (or give to the actor struck) the thrown weapons that landed (module notes).
-pub(crate) fn land(mut c: ResMut<Combat>, mut sim: ResMut<SimState>, mut stats: ResMut<ThrownStats>, mut changed: MessageWriter<RefChanged>) {
+pub(crate) fn land(mut c: ResMut<Combat>, mut sim: ResMut<SimState>, mut stats: ResMut<ThrownStats>, mut changed: MessageWriter<RefChanged>, staged: Option<Res<crate::seamless::Staged>>) {
     for l in c.take_landed() {
         let name = sim.forms.get(l.weapon).and_then(|b| b.edid.clone()).unwrap_or_else(|| l.weapon.to_string());
         if let Some(actor) = l.struck {
@@ -87,6 +100,7 @@ pub(crate) fn land(mut c: ResMut<Combat>, mut sim: ResMut<SimState>, mut stats: 
         }
         let cell = sim.world.peek(l.by).and_then(|a| a.cell).or_else(|| sim.world.peek(FormId::PLAYER_REF).and_then(|a| a.cell));
         let at = landing_point(l.point, l.normal);
+        let (cell, at) = seam_landing(&sim, staged.as_deref(), at, cell);
         match sim.world.place(l.weapon, cell, at, [0.0, 0.0, heading(l.dir)], 1) {
             Ok(id) => {
                 stats.landed += 1;

@@ -785,6 +785,7 @@ fn cull(
     camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
     mut chunks: Query<(&GrassChunk, &mut Visibility)>,
 ) {
+    let _span = info_span!("grass::cull").entered();
     let Ok(cam) = camera.single() else { return };
     let eye = bevy_to_game(cam.translation());
     let reach = config.fade_start + config.fade_range;

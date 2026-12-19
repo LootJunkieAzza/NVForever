@@ -144,6 +144,9 @@ fn show_knockouts(
     mut script: Option<ResMut<ScriptState>>,
     data: Option<Res<GameData>>,
     mut phys: Option<ResMut<PhysState>>,
+    mut staged_phys: Option<ResMut<nvf_play::phys::StagedPhys>>,
+    staged_actors: Option<Res<nvf_play::seamless::StagedActors>>,
+    staged: Option<Res<nvf_play::seamless::Staged>>,
     mut ragdolls: ResMut<Ragdolls>,
     mut shows: ResMut<KnockoutShows>,
     mut actors: Query<Shown>,
@@ -172,7 +175,13 @@ fn show_knockouts(
                 }
                 info!("knockout: {:08X} thrown at ({:.0}, {:.0}, {:.0}) units/s", r.0, v[0], v[1], v[2]);
             }
-            let falls = body.is_some() && phys.as_deref().is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
+            let falls = body.is_some() && {
+                let common = nvf_play::space::to_game(gt.translation());
+                match crate::ragdoll::seam_far(staged.as_deref(), staged_actors.as_deref(), r.0, common) {
+                    Some(off) => staged_phys.as_deref().and_then(|s| s.0.as_deref()).is_some_and(|f| f.ready_at(crate::ragdoll::shift3(common, off))),
+                    None => phys.as_deref().is_some_and(|p| p.ready_at(common)),
+                }
+            };
             let clip = lo.filter(|lo| !falls && !lo.set.death.is_empty()).map(|lo| lo.set.death[(r.0 as usize) % lo.set.death.len()].clone());
             let stood = *t;
             if clip.is_none() && !falls {
@@ -201,7 +210,13 @@ fn show_knockouts(
                 // falls again from where it is, as a fresh death in `deaths.rs` does.
                 let templates = crate::ragdoll::worn_templates(actor_world.as_deref(), dressed.map_or(&[][..], |d| &d.worn));
                 let body = data.as_deref().and_then(|d| ragdolls.corpse(d, rig, &templates));
-                let falls = body.is_some() && phys.as_deref().is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
+                let falls = body.is_some() && {
+                    let common = nvf_play::space::to_game(gt.translation());
+                    match crate::ragdoll::seam_far(staged.as_deref(), staged_actors.as_deref(), r.0, common) {
+                        Some(off) => staged_phys.as_deref().and_then(|s| s.0.as_deref()).is_some_and(|f| f.ready_at(crate::ragdoll::shift3(common, off))),
+                        None => phys.as_deref().is_some_and(|p| p.ready_at(common)),
+                    }
+                };
                 let clip = lo.filter(|lo| !falls && !lo.set.death.is_empty()).map(|lo| lo.set.death[(r.0 as usize) % lo.set.death.len()].clone());
                 if clip.is_none() && !falls {
                     t.rotate_local_x(-std::f32::consts::FRAC_PI_2);
@@ -243,6 +258,9 @@ fn show_knockouts(
                 if corpse {
                     if let Some(p) = phys.as_deref_mut() {
                         p.world.remove_ragdoll(r.0);
+                    }
+                    if let Some(f) = staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut()) {
+                        f.world.remove_ragdoll(r.0);
                     }
                     ragdolls.rest.remove(&r.0);
                     commands.entity(e).remove::<Corpse>();

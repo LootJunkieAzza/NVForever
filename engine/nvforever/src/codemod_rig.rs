@@ -484,7 +484,7 @@ pub(crate) fn pose_rigs(mut rigs: ResMut<PoweredRigs>, time: Res<Time>, phys: Re
                 *b = None;
             }
         }
-        write_bones(&p.rig, &p.corpse, &bodies, &globals, &mut transforms);
+        write_bones(&p.rig, &p.corpse, &bodies, [0.0; 3], &globals, &mut transforms);
         // Where physics drew each bone, in the world: an ease back starts there.
         p.ease.resize(p.modes.len(), (0.0, None));
         let world = rig_world(&p.rig, &transforms, &parents);

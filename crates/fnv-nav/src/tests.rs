@@ -431,11 +431,11 @@ fn a_walker_stops_and_faces_a_load_door_before_going_through() {
     panic!("never reached the door");
 }
 
-/// Seamless locations (#8713): a walker crosses a seam door straight through the
-/// opening: no stop to face it, feet continuous under the seam offset (no
-/// teleport to the arrival), and the walk goes on in the next space.
-#[test]
-fn a_walker_walks_straight_through_a_seam_door() {
+/// Two spaces joined by one seam door pair (#8713): W's door triangle in its 4×4 grid's
+/// north-east cell, the opening 300 units north of it, and the partner space 4,800 /
+/// 4,400 units off. `(graph, partner space, offset W → partner, W opening's bottom
+/// centre, W opening's front normal)`.
+fn seam_pair() -> (NavGraph, Space, [f32; 3], [f32; 3], [f32; 2]) {
     use crate::follow::heading_of;
     use crate::graph::SeamDoor;
     let other = Space::World(0x77);
@@ -467,7 +467,15 @@ fn a_walker_walks_straight_through_a_seam_door() {
     });
     g.seams.insert(0xD1, SeamDoor { offset: off, origin: door_a, n: n_a, half_width: 100.0, world: 0, height: 300.0 });
     g.seams.insert(0xD2, SeamDoor { offset: [-off[0], -off[1], -off[2]], origin: door_b, n: n_b, half_width: 100.0, world: 0, height: 300.0 });
+    (g, other, off, door_a, n_a)
+}
 
+/// Seamless locations (#8713): a walker crosses a seam door straight through the
+/// opening: no stop to face it, feet continuous under the seam offset (no
+/// teleport to the arrival), and the walk goes on in the next space.
+#[test]
+fn a_walker_walks_straight_through_a_seam_door() {
+    let (g, other, off, _, _) = seam_pair();
     let mut w = Walker::new(W, [50.0, 50.0, 0.0], 0.0, 100.0);
     w.go_to(&g, Place { space: other, pos: [5250.0, 5250.0, 50.0] }, &PathParams::default()).unwrap();
     let mut crossed = None;
@@ -505,6 +513,38 @@ fn a_walker_walks_straight_through_a_seam_door() {
     }
     assert_eq!(w.space, other);
     assert!((w.feet[0] - 5250.0).abs() < 2.0 && (w.feet[1] - 5250.0).abs() < 2.0, "{:?}", w.feet);
+}
+
+/// A way to a seam door ends on the opening's centre line just in front of it (#8713):
+/// planned again on the approach, as a chase plans its way anew every moment, it leads
+/// on through the opening. Ended at the door triangle's centre (300 units in front of
+/// the plane here), every new way sent the walker back there and it went to and fro
+/// before the opening.
+#[test]
+fn a_way_planned_again_near_a_seam_door_leads_on_through_the_opening() {
+    let (g, other, _, door_a, n_a) = seam_pair();
+    let goal = Place { space: other, pos: [5250.0, 5250.0, 50.0] };
+    // In front of the opening plane: its signed distance.
+    let front = |p: [f32; 3]| (p[0] - door_a[0]) * n_a[0] + (p[1] - door_a[1]) * n_a[1];
+    let mut w = Walker::new(W, [50.0, 50.0, 0.0], 0.0, 100.0);
+    let mut near = false;
+    for step in 0..4000 {
+        // A new way every quarter of a second.
+        if step % 5 == 0 {
+            w.go_to(&g, goal, &PathParams::default()).unwrap();
+        }
+        if let WalkEvent::UsedDoor(d) = w.update(&g, 0.05) {
+            assert_eq!((d.door, w.space), (0xD1, other));
+            assert!(near, "crossed without coming near the opening first");
+            return;
+        }
+        // Once within 120 units of the plane (past the door triangle's centre), it
+        // never goes back beyond 150.
+        let s = front(w.feet);
+        near |= s < 120.0;
+        assert!(!near || s < 150.0, "went back from the opening: {s:.0} units in front of it at step {step}");
+    }
+    panic!("never crossed the seam");
 }
 
 /// A door on a one-triangle navmesh whose portal lands on the floor's edge, where the

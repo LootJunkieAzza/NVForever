@@ -1,0 +1,29 @@
+[[scenario]]
+name = "seamless-location-kill-cam-through"
+source = "#8713 (docs/design/seamless-locations.md): a Dead Eye kill through the east gate's opening plays a kill camera framing the man on the Freeside side through the arch; before the fix the kill camera's rays (clearance, framing) read only the current world, and with the seam split added the shot's eye still landed past the plane in common-frame coords, where the portal mask shows Mojave geometry (underground by the gate) instead of the far street"
+note = "seamless-location-vats-through's setup in the Dead Eye style with Rotface (0x0010D8E1) at 1 health (set_av at 2.5 s): look at him at 2.8 s, V at 3 s, mouse-left at 3.6 s marks him, E at 4.4 s fires the killing shot; the kill camera plays its path shots on him inside Freeside"
+areas = ["combat", "doors", "vats"]
+paths = ["engine/nvf-play/src/kill_cam.rs", "engine/nvf-play/src/vats_mode.rs", "engine/nvf-play/src/combat.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_NO_SPREAD = "1", NVF_PLAY_TEST_VATS_ROLL = "hit", NVF_PLAY_TEST_VATS_STYLE = "dead-eye", NVF_PLAY_TEST_SCRIPT = "2.5:set_av:0x0010D8E1:Health:1", NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_GIVE = "0008ED03:50", NVF_PLAY_TEST_LOOK = "2.8:322:2", NVF_PLAY_TEST_CONTROL = "2:weapon,2.8:aimnpc=0.92:0010D8E1", NVF_PLAY_TEST_KEYS = "3:v,3.6:mouse-left,4.4:e", NVF_PLAY_TEST_SHOTS = "5.2:seamless_location_killcam_1.png,6.2:seamless_location_killcam_2.png,8:seamless_location_killcam_3.png" }
+args = ["--play", "--pos=-9569,102776,4335", "--heading", "310", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 14
+manual = "seamless_location_killcam_*.png: the kill camera's shots framing the man down on the Freeside street through the arch (HUD hidden)"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "loaded (kill cam through)" },
+  { re = 'seamless: seam staged Location \{ world: 1235277', label = "FreesideNorthWorld staged through the opening (kill cam through)" },
+  { re = 'vats mode: marked .*0010D8E1', label = "the man inside is marked (kill cam through)" },
+  { re = 'kill camera: .* killed by the last mark: path \S+ \(0x[0-9A-F]{8}\), shots \S', label = "the killing shot starts a kill camera on him (kill cam through)" },
+  { re = 'kill camera: shot 1 of \d+ \S+: ', label = "the first camera shot plays (kill cam through)" },
+  { re = 'kill camera: placement eye \(-\d{4}, 102\d{3}, \d+\) side \d+ look \(-\d{5}, 103\d{3}, \d+\) want .* victim common \(-\d{5}, 103\d{3}, \d+\) victim far \(8\d{3}, -6\d{3}, 1\d{3}\) seam true', label = "the camera eye is pulled back to the near side of the opening looking through at him, victim logged in both frames (kill cam through)" },
+  { re = 'kill camera summary: 1 shown, 0 skipped, 0 off', label = "one kill camera shown (kill cam through)" },
+]
+order = [[
+  { re = 'seamless: seam staged Location \{ world: 1235277', label = "staged first" },
+  { re = 'vats mode: marked .*0010D8E1', label = "then he is marked" },
+  { re = 'kill camera: .* killed by the last mark: path ', label = "the kill camera starts" },
+  { re = 'kill camera summary: 1 shown', label = "and ends shown" },
+]]
+forbid = [
+  { re = 'kill camera: skipped', label = "the kill camera skipped the far-side kill (kill cam through)" },
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (kill cam through)" },
+]

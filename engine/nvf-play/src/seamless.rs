@@ -82,6 +82,19 @@ pub struct DoorLink {
     /// partner's (staged place), which it weighs after a crossing back.
     pub near: DoorFrame,
     pub far: DoorFrame,
+    /// The translation from the current place's coordinates into the staged
+    /// place's (`near` into the far world), for a seam gate the trimmed seam
+    /// offset ([`Seams::offset_via`](fnv_sim::seam::Seams::offset_via), filled
+    /// by [`stage::stage`] from the seam table): the one offset the flip and
+    /// the staged root's parent both read, heights included. The passage
+    /// frames' centre difference is not it — the two gate models stand at
+    /// different heights over their floors and (at the Strip gate) at
+    /// different scales, so their centres differ from the seam offset by
+    /// 18.4 units in z there, which sank a far corpse that far into the far
+    /// street [observed: Strip corpse frames, 2026-12-19]. Other links carry
+    /// their frames' centre difference (unused: only a seam's staged place
+    /// is read this way) [design, #8713].
+    pub offset: [f32; 3],
     /// The staged place.
     pub dest: Location,
     /// The cell the player lands in (the far door's cell, or outdoors the exterior cell
@@ -103,7 +116,7 @@ impl DoorLink {
             LinkKind::InteriorExterior => LinkKind::ExteriorInterior,
             k => k,
         };
-        DoorLink { door: self.partner, partner: self.door, kind, near: self.far, far: self.near, dest, cell, arrival }
+        DoorLink { door: self.partner, partner: self.door, kind, near: self.far, far: self.near, offset: [-self.offset[0], -self.offset[1], -self.offset[2]], dest, cell, arrival }
     }
 }
 
@@ -320,12 +333,16 @@ impl Staged {
     /// Stage `link`'s far side ([`StageEvent::Stage`]), for the selection or a crossing.
     /// Staged already for this door: nothing to do. Staged for another door into the same
     /// place (a building's second door): what is loaded stays, and the place is ready again
-    /// once it is in around this door's arrival. Else what was staged goes (`why`, the
-    /// release's log) [design, #5771].
+    /// once it is in around this door's arrival. A seam's other gate into the same far world
+    /// is another place (#8713): its far side is another part of that world at an offset of
+    /// its own, so what was staged goes, the offsets and the loads rebuilt; kept, the far
+    /// world stayed drawn at the first gate's offset, at the second [observed:
+    /// GateParityAudit, 2026-12-19]. Else what was staged goes (`why`, the release's log)
+    /// [design, #5771].
     pub(crate) fn stage(&mut self, link: DoorLink, now: f32, why: &str, send: &mut impl FnMut(StageEvent)) {
         match &self.place {
             Some(p) if p.link.door == link.door => return,
-            Some(p) if p.link.dest == link.dest => info!("seamless: staging {:?} for door 0x{:08X}, loaded already behind door 0x{:08X}", link.dest, link.door, p.link.door),
+            Some(p) if p.link.dest == link.dest && p.link.kind != LinkKind::WorldGate => info!("seamless: staging {:?} for door 0x{:08X}, loaded already behind door 0x{:08X}", link.dest, link.door, p.link.door),
             _ => {
                 self.drop_place(why, send);
                 info!("seamless: staging {:?} for door 0x{:08X}", link.dest, link.door);
@@ -478,7 +495,7 @@ mod tests {
 
     pub(crate) fn link(door: u32, dest: Location) -> DoorLink {
         let (near, far) = (frame([100.0, 200.0, 0.0], 0.4), frame([-3000.0, 900.0, -50.0], 2.2));
-        DoorLink { door, partner: door + 1, kind: LinkKind::ExteriorInterior, near, far, dest, cell: dest.interior.unwrap_or(0xE1), arrival: ([-3000.0, 960.0, -50.0], 15.0) }
+        DoorLink { door, partner: door + 1, kind: LinkKind::ExteriorInterior, near, far, offset: std::array::from_fn(|k| far.centre()[k] - near.centre()[k]), dest, cell: dest.interior.unwrap_or(0xE1), arrival: ([-3000.0, 960.0, -50.0], 15.0) }
     }
 
     /// `link`'s far side staged in `phase`, every place drawn before.
@@ -620,5 +637,22 @@ mod tests {
         s.release("a travel behind a loading screen", &mut |e| sent.push(e));
         assert_eq!(sent, vec![StageEvent::Release { dest: SHACK }]);
         assert!(s.place.is_none() && !s.crossing(), "the crossing ends with its place");
+    }
+
+    /// #8713: a seam's other gate into the same far world is another place: the far side is
+    /// another part of it at an offset of its own, so the staged one is released and the
+    /// other staged anew (the east and north gates both lead to Freeside: kept loaded, the far
+    /// world stayed drawn at the first gate's offset at the second).
+    #[test]
+    fn another_seam_gate_into_the_same_far_world_is_staged_anew() {
+        let mut sent = Vec::new();
+        let east = DoorLink { kind: LinkKind::WorldGate, ..link(0x10, SALOON) };
+        let north = DoorLink { kind: LinkKind::WorldGate, arrival: ([9000.0, 5000.0, 0.0], 40.0), ..link(0x40, SALOON) };
+        let mut s = staged(east, Phase::Ready);
+        s.stage(east, 5.0, "a seam", &mut |e| sent.push(e));
+        assert!(sent.is_empty(), "the gate staged already");
+        s.stage(north, 6.0, "a seam", &mut |e| sent.push(e));
+        assert_eq!(sent, vec![StageEvent::Release { dest: SALOON }, StageEvent::Stage(north)], "released first, so the far side is drawn at the north gate's offset");
+        assert_eq!(s.place.map(|p| (p.link.door, p.phase)), Some((0x40, Phase::Loading)));
     }
 }

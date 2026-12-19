@@ -131,6 +131,7 @@ pub fn update(
     mut staged_streamer: Option<ResMut<crate::world::StagedStreamer>>,
     staged_root: Query<Entity, With<StagedRoot>>,
 ) {
+    let _span = info_span!("imposters::update").entered();
     let (Ok(root), Ok(cam)) = (root.single(), camera.single()) else { return };
     let g = bevy_to_game(cam.translation());
     let off = state.offset;

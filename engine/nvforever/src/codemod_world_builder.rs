@@ -437,10 +437,13 @@ pub(crate) fn sync_seam_doors(
     let mut want: std::collections::HashMap<u32, fnv_nav::graph::SeamDoor> = std::collections::HashMap::new();
     if seams.active {
         if let Some(frames) = frames.as_deref() {
-            for s in seams.seams() {
+            for s in seams.open() {
                 if let (Some(fa), Some(fb)) = (frames.frames.get(&s.door.0), frames.frames.get(&s.partner.0)) {
-                    want.insert(s.door.0, fnv_nav::graph::SeamDoor { offset: s.offset, origin: fa.origin, n: fa.n, half_width: fa.half_width, world: s.world.0, height: fa.height });
-                    want.insert(s.partner.0, fnv_nav::graph::SeamDoor { offset: [-s.offset[0], -s.offset[1], -s.offset[2]], origin: fb.origin, n: fb.n, half_width: fb.half_width, world: s.partner_world.0, height: fb.height });
+                    // The walker crosses within the narrower passage of the pair (the Strip's
+                    // outside gate is scaled 0.9) [observed: GateParityAudit, 2026-12-19].
+                    let half_width = fa.half_width.min(fb.half_width);
+                    want.insert(s.door.0, fnv_nav::graph::SeamDoor { offset: s.offset, origin: fa.origin, n: fa.n, half_width, world: s.world.0, height: fa.height });
+                    want.insert(s.partner.0, fnv_nav::graph::SeamDoor { offset: [-s.offset[0], -s.offset[1], -s.offset[2]], origin: fb.origin, n: fb.n, half_width, world: s.partner_world.0, height: fb.height });
                 }
             }
         }

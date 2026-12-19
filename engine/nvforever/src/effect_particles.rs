@@ -85,6 +85,18 @@ struct Burst {
     owed: f32,
     /// The play still goes on (births); once it ends the burst goes when empty.
     playing: bool,
+    /// The far world's offset while the covered actor stands past a staged seam's
+    /// opening (#8713): the play entity then hangs under the staged root and its
+    /// squares shift by it (`squares`); `[0; 3]` in the current place.
+    off: [f32; 3],
+}
+
+/// The far world's offset for a common-frame point past a staged seam's opening
+/// (#8713), or `None` in the current place.
+fn far_off_at(seam: Option<&(nvf_play::seamless::DoorLink, [f32; 3])>, p: Vec3) -> Option<[f32; 3]> {
+    let (link, off) = seam?;
+    let l = link.near.local(p.to_array());
+    (l[1] < 0.0 && l[0].abs() <= link.near.half_width + 64.0 && (-64.0..=link.near.height + 64.0).contains(&l[2])).then_some(*off)
 }
 
 #[derive(Resource)]
@@ -160,6 +172,8 @@ pub fn draw(
     layers: Query<&bevy::camera::visibility::RenderLayers>,
     camera: Query<&Transform, crate::particles::WorldCamera>,
     photo: Option<Res<nvf_play::photo_mode::PhotoMode>>,
+    staged: Option<Res<nvf_play::seamless::Staged>>,
+    staged_root: Query<Entity, With<crate::world::StagedRoot>>,
 ) {
     st.basis = None;
     let Ok((root, root_at)) = root.single() else { return };
@@ -168,6 +182,8 @@ pub fn draw(
     let held = photo.is_some_and(|p| p.holds_view());
     let (now, dt) = (time.elapsed_secs(), if held { 0.0 } else { time.delta_secs() });
     let to_game = root_at.affine().inverse();
+    let seam = crate::ragdoll::seam_link(staged.as_deref());
+    let far_root = staged_root.single().ok();
 
     // New plays with a particle shader get a burst; ended ones stop being born into.
     for b in st.bursts.values_mut() {
@@ -206,7 +222,11 @@ pub fn draw(
             ..default()
         }));
         let mesh = models.meshes.add(particle_mesh());
-        let entity = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material), Transform::IDENTITY, Visibility::Hidden, NotShadowCaster, NoFrustumCulling, crate::fsr::FsrReactive, ChildOf(root))).id();
+        let at = a.covered.keys().next().and_then(|e| globals.get(*e).ok()).map(|g| to_game.transform_point3(g.translation()));
+        // Past a staged seam's opening the play hangs under the staged root, its
+        // squares shifted by the offset (#8713); else under the current root.
+        let (off, parent) = at.and_then(|p| far_off_at(seam.as_ref(), p)).zip(far_root).unwrap_or(([0.0; 3], root));
+        let entity = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material), Transform::IDENTITY, Visibility::Hidden, NotShadowCaster, NoFrustumCulling, crate::fsr::FsrReactive, ChildOf(parent))).id();
         st.plays += 1;
         let who = if a.on == FormId::PLAYER_REF.0 { "the player".to_string() } else { script.as_deref().and_then(|s| s.rt.as_ref()).map_or_else(|| format!("{:08X}", a.on), |rt| rt.game.data.name(FormId(a.on)).to_string()) };
         info!(
@@ -219,7 +239,7 @@ pub fn draw(
             def.frames[0],
             def.frames[1]
         );
-        st.bursts.insert(*key, Burst { def: def.clone(), edid: a.shader.edid.clone(), particles: Vec::new(), mesh, entity, owed: 0.0, playing: true });
+        st.bursts.insert(*key, Burst { def: def.clone(), edid: a.shader.edid.clone(), particles: Vec::new(), mesh, entity, owed: 0.0, playing: true, off });
     }
 
     // Births on the covered meshes.
@@ -227,6 +247,16 @@ pub fn draw(
     let mut born = 0;
     for (key, b) in st.bursts.iter_mut().filter(|(_, b)| b.playing) {
         let Some(a) = shaders.active.get(key) else { continue };
+        // The covered actor may have crossed a staged seam since the play began:
+        // hang the play under the side it stands on now (#8713).
+        if let Some(p) = a.covered.keys().next().and_then(|e| globals.get(*e).ok()).map(|g| to_game.transform_point3(g.translation())) {
+            let want = far_off_at(seam.as_ref(), p).zip(far_root);
+            if want.map(|(o, _)| o) != (b.off != [0.0; 3]).then_some(b.off) {
+                let (off, parent) = want.unwrap_or(([0.0; 3], root));
+                commands.entity(b.entity).insert((ChildOf(parent), crate::place_layers::Retag));
+                b.off = off;
+            }
+        }
         let d = &b.def;
         b.owed += d.birth_ratio(now - a.since, a.persist) * BIRTHS_PER_RATIO * dt;
         // Births past the free slots are dropped (as the loop below would skip them);
@@ -389,7 +419,7 @@ fn squares(b: &Burst, [right, up, back]: [Vec3; 3]) -> Squares {
         let (s, c) = q.angle.sin_cos();
         let (x, y) = ((right * c + up * s) * half, (up * c - right * s) * half);
         for corner in [-x - y, x - y, x + y, -x + y] {
-            positions.push((q.pos + corner).to_array());
+            positions.push((q.pos + Vec3::from_array(b.off) + corner).to_array());
         }
         let (u, v) = ((q.frame % fu) as f32 * w, (q.frame / fu % fv) as f32 * h);
         uvs.extend([[u, v + h], [u + w, v + h], [u + w, v], [u, v]]);
@@ -408,7 +438,7 @@ fn burst_bounds(b: &Burst) -> Option<Aabb> {
     let d = &b.def;
     crate::particles::sphere_bounds(b.particles.iter().map(|q| {
         let half = 0.5 * d.scale((q.age / q.life).clamp(0.0, 1.0)).max(0.0);
-        (q.pos, half * std::f32::consts::SQRT_2)
+        (q.pos + Vec3::from_array(b.off), half * std::f32::consts::SQRT_2)
     }))
 }
 
@@ -450,7 +480,7 @@ mod tests {
                 frame: i as u32,
             })
             .collect();
-        Burst { def, edid: "TestShader".into(), particles, mesh, entity, owed: 0.0, playing: true }
+        Burst { def, edid: "TestShader".into(), particles, mesh, entity, owed: 0.0, playing: true, off: [0.0; 3] }
     }
 
     /// The burst's box holds every corner of its squares whatever way the camera faces.
@@ -595,7 +625,7 @@ mod tests {
             world.insert_resource(shaders);
             let mut st = EffectParticles::default();
             // The burst made already (its texture is not looked up again).
-            st.bursts.insert(key, Burst { def, edid: "TestShader".into(), particles: Vec::new(), mesh, entity, owed: 0.0, playing: true });
+            st.bursts.insert(key, Burst { def, edid: "TestShader".into(), particles: Vec::new(), mesh, entity, owed: 0.0, playing: true, off: [0.0; 3] });
             world.insert_resource(st);
             let mut most = 0;
             for k in 0..150 {

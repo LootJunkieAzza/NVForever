@@ -388,6 +388,7 @@ pub(crate) fn tick(
     sfx: Option<Res<Sfx>>,
     mut sounds: MessageWriter<PlaySound>,
     mut changed: MessageWriter<RefChanged>,
+    staged: Option<Res<crate::seamless::Staged>>,
     mut idle_key: Local<Option<MinesIdleKey>>,
 ) {
     let dt = time.delta_secs();
@@ -456,7 +457,8 @@ pub(crate) fn tick(
             info!("mines: {} put down mine {} at ({:.0}, {:.0}, {:.0}): it goes to the host's world", s.actor, s.proj, s.point[0], s.point[1], s.point[2]);
             continue;
         }
-        match sim.world.place(s.proj, cell, s.point, [0.0, 0.0, heading(s.dir)], 1) {
+        let (cell, point) = crate::thrown::seam_landing(&sim, staged.as_deref(), s.point, cell);
+        match sim.world.place(s.proj, cell, point, [0.0, 0.0, heading(s.dir)], 1) {
             Ok(id) => {
                 if let Ok(r) = sim.world.get(id) {
                     r.extra.owner = Some(s.actor);
@@ -465,10 +467,10 @@ pub(crate) fn tick(
                 // A charge that waits for its detonator (C-4, #1986): a reference too, so
                 // it is saved and stays in its cell; `crate::combat` sets it off.
                 if c.forms.projectiles.get(&s.proj).is_some_and(|p| p.has("Detonates")) {
-                    info!("explosives: {} put down charge {id} ({}) at ({:.0}, {:.0}, {:.0}), waiting for its detonator", s.actor, s.proj, s.point[0], s.point[1], s.point[2]);
+                    info!("explosives: {} put down charge {id} ({}) at ({:.0}, {:.0}, {:.0}), waiting for its detonator", s.actor, s.proj, point[0], point[1], point[2]);
                     continue;
                 }
-                info!("mines: {} put down mine {id} ({}) at ({:.0}, {:.0}, {:.0}), armed", s.actor, s.proj, s.point[0], s.point[1], s.point[2]);
+                info!("mines: {} put down mine {id} ({}) at ({:.0}, {:.0}, {:.0}), armed", s.actor, s.proj, point[0], point[1], point[2]);
             }
             Err(e) => warn!("mines: a thrown mine could not be placed: {e}"),
         }

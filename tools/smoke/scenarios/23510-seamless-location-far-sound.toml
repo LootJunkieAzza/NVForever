@@ -1,0 +1,23 @@
+[[scenario]]
+name = "seamless-location-far-sound"
+source = "#8713 (docs/design/seamless-locations.md): a fire's add-on sound on the Freeside side of the east gate is heard from outside through the opening, at its common-frame point; before the fix own_sounds skipped every staged-place emitter, so the far side was silent"
+note = "Outside the east gate looking in (heading 310): the staged Freeside street's barrel fires just inside the opening carry add-on sounds; standing still, one is heard through the opening within reach and logged once at its common-frame point"
+areas = ["audio", "doors"]
+paths = ["engine/nvforever/src/own_sounds.rs", "engine/nvforever/src/anim_sounds.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_SHOTS = "4:seamless_location_far_sound_1.png" }
+args = ["--play", "--pos=-9569,102776,4335", "--heading", "310", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 8
+manual = "seamless_location_far_sound_1.png: the fires on the Freeside street through the arch whose crackle is heard"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "loaded (far sound)" },
+  { re = 'seamless: seam staged Location \{ world: 1235277', label = "FreesideNorthWorld staged through the opening (far sound)" },
+  { re = 'own sounds: a staged-seam add-on sound is heard through the opening at \(', label = "a far-side fire's add-on sound plays from its common-frame point (far sound)" },
+]
+order = [[
+  { re = 'seamless: seam staged Location \{ world: 1235277', label = "staged first" },
+  { re = 'own sounds: a staged-seam add-on sound is heard', label = "then the far fire is heard" },
+]]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (far sound)" },
+  { re = 'seamless: behind black', label = "behind black (far sound)" },
+]

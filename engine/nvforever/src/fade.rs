@@ -24,7 +24,7 @@
 use crate::grass::GrassMaterial;
 use crate::terrain::TerrainMaterial;
 use crate::tree::{BarkMaterial, LeafMaterial};
-use crate::world::Streamer;
+use crate::world::{StagedStreamer, Streamer};
 use bevy::camera::visibility::VisibilityRange;
 use bevy::prelude::*;
 use nvf_assets::NifMaterial;
@@ -117,7 +117,23 @@ pub(crate) type Fading = Or<(
 /// fully drawn come through here once too). A cell that has faded in fully drops its
 /// fade; its meshes keep the fully drawn range (module docs).
 pub fn fade_cells(mut commands: Commands, mut streamer: ResMut<Streamer>, children: Query<&Children>, meshes: Query<(), Fading>) {
-    let Streamer { fades, loaded, .. } = &mut *streamer;
+    step_fades(&mut commands, &mut streamer, &children, &meshes);
+}
+
+/// [`fade_cells`] for the staged place's cells (after `world::stream_staged`): they take
+/// their ranges as they load, as the current place's do, not all at once in the frame a
+/// seam's crossing trades the two places (every mesh of 25 cells: 3 ms) [observed:
+/// profile hitch of the walk-through frame, 2026-12-19, #8713]. Nothing to do, and no
+/// change flagged, with no fade pending.
+pub fn fade_staged_cells(mut commands: Commands, mut staged: ResMut<StagedStreamer>, children: Query<&Children>, meshes: Query<(), Fading>) {
+    if staged.0.fades.is_empty() {
+        return;
+    }
+    step_fades(&mut commands, &mut staged.0, &children, &meshes);
+}
+
+fn step_fades(commands: &mut Commands, streamer: &mut Streamer, children: &Query<&Children>, meshes: &Query<(), Fading>) {
+    let Streamer { fades, loaded, .. } = streamer;
     fades.retain(|c, f| {
         let Some(&cell) = loaded.get(c) else { return false };
         let k = f.step();
@@ -168,6 +184,55 @@ mod tests {
         assert!(fading.contains(&ground) && fading.contains(&layer));
         assert!(fading.contains(&blend));
         assert!(!fading.contains(&other));
+    }
+
+    /// #8713: a seam's staged place takes its cells' fade ranges as they load, not all at
+    /// once in the frame of a crossing (every mesh of 25 cells: 3 ms of that frame); the
+    /// fade of a cell fully drawn is dropped as the current place's is, and the current
+    /// place's own streamer is left alone.
+    #[test]
+    fn the_staged_places_cells_take_their_ranges_as_they_load() {
+        use bevy::ecs::system::RunSystemOnce;
+        let streamer = || Streamer {
+            world: 0,
+            radius: 0,
+            loaded: default(),
+            fades: default(),
+            fade_secs: 0.0,
+            settled: false,
+            arrival: None,
+            per_frame: 1,
+            spawning: default(),
+            dying: default(),
+            ahead: default(),
+            hide: default(),
+            interior: None,
+            light_scale: 1.0,
+            managed: default(),
+            manage_actors: false,
+            stats: default(),
+            buffer: default(),
+            centre: None,
+            waiting: default(),
+            model_overrides: default(),
+            coop_areas: default(),
+            travels: 0,
+        };
+        let mut world = World::new();
+        let cell = world.spawn_empty().id();
+        let mesh = world.spawn((MeshMaterial3d::<NifMaterial>(Handle::default()), ChildOf(cell))).id();
+        let other = world.spawn((Transform::default(), ChildOf(cell))).id();
+        let mut staged = streamer();
+        staged.loaded.insert((0, 0), cell);
+        staged.fades.insert((0, 0), CellFade::new(1.0, false));
+        world.insert_resource(StagedStreamer(staged));
+        world.insert_resource(streamer());
+        world.run_system_once(fade_staged_cells).unwrap();
+        let range = world.get::<VisibilityRange>(mesh).expect("the staged cell's mesh has its fully drawn range");
+        assert_eq!((range.start_margin.clone(), range.end_margin.clone()), (drawn(STEPS).start_margin, drawn(STEPS).end_margin));
+        assert!(world.get::<VisibilityRange>(other).is_none(), "only the meshes that fade");
+        assert!(world.resource::<StagedStreamer>().0.fades.is_empty(), "a cell fully drawn drops its fade");
+        assert!(world.resource::<Streamer>().fades.is_empty());
     }
 
     #[test]

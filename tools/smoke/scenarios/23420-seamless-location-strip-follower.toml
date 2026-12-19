@@ -1,0 +1,24 @@
+[[scenario]]
+name = "seamless-location-strip-follower"
+source = "#8713 (docs/design/seamless-locations.md; owner 2026-12-17: walk into Freeside through the Strip gate, no gate, no loading screen, no black, no cut); owner 2026-12-17: companions walk through the opening themselves, they do not appear beside the player"
+note = "The Strip gate's twin of seamless-location-follower (the gate's key in the pack). seamless-location-strip-view's start (200 units in front of the Strip opening's centre on the Strip side, facing it); Boone is moved to the player at 0.5 s and his recruit line INFO 0x0015F30D (07260's) at 1 s hires him (his Follow package). The walk forward from 4 s to 9 s"
+areas = ["followers", "doors"]
+paths = ["engine/nvf-play/src/seamless/**", "crates/fnv-game/src/followers.rs", "crates/fnv-game/src/game.rs", "crates/fnv-nav/src/follow.rs", "engine/nvforever/src/residents.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/portal.wesl"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_GIVE = "00119875:1", NVF_PLAY_TEST_SCRIPT = "0.5:call:CraigBooneREF:MoveTo:player,1:info:0x0015F30D:CraigBooneREF", NVF_PLAY_TEST_MOVE = "4:1:0:walk,9:0:0" }
+args = ["--play", "--world", "TheStripWorldNew", "--pos=922,8727,1030", "--heading", "46", "--pitch", "0", "--hour", "12", "--npc-packages", "CraigBooneREF", "--no-voice", "--no-messages"]
+run_seconds = 18
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (strip follower)" },
+  { re = 'CraigBooneREF: package FollowersBooneFollowPlayerDEFAULT', label = "hired: his Follow package (strip follower)" },
+  { text = "seamless: gate 0x001693CE open (seamless locations on)", label = "the outside gate stands open (strip follower)" },
+  { re = 'seamless: walked through 0x0013BB0D', label = "the player walks through (strip follower)" },
+  { re = 'ai .*Boone.*: walks through the seam at 0x0013BB0D', label = "Boone walks through himself (strip follower)" },
+]
+order = [[
+  { re = 'seamless: walked through 0x0013BB0D', label = "the player first" },
+  { re = 'ai .*Boone.*: walks through the seam at 0x0013BB0D', label = "then Boone" },
+]]
+forbid = [
+  { re = 'teammate\(s\) or follower\(s\) come along', label = "Boone put beside the player (strip follower)" },
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (strip follower)" },
+]

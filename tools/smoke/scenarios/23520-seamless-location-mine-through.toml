@@ -1,0 +1,24 @@
+[[scenario]]
+name = "seamless-location-mine-through"
+source = "#8713 (docs/design/seamless-locations.md): a frag mine lobbed from outside through the east gate's opening and settling on the Freeside street is placed in the far world's cell at the offset point, armed; before the fix taken-settled mines were placed at own-world coords in the thrower's Mojave cell"
+note = "seamless-location-vats-through's setup with a frag mine (0000433C) instead: look at Rotface through the arch at 2.8 s (heading 322, pitch 2) and fire at 3.2 s; the lobbed mine comes to rest beyond the plane inside the opening's band and is put down armed at FreesideNorthWorld coords (x 9xxx, y -7xxx)"
+areas = ["combat", "doors"]
+paths = ["engine/nvf-play/src/mines.rs", "engine/nvf-play/src/thrown.rs", "engine/nvf-play/src/seamless/**"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_EQUIP = "0000433C", NVF_PLAY_TEST_GIVE = "0000433C:3", NVF_PLAY_TEST_LOOK = "2.8:322:2", NVF_PLAY_TEST_CONTROL = "2:weapon,2.8:aimnpc=0.92:0010D8E1,3.2:fire", NVF_PLAY_TEST_SHOTS = "4:seamless_location_mine_1.png,6:seamless_location_mine_2.png" }
+args = ["--play", "--pos=-9569,102776,4335", "--heading", "310", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 9
+manual = "seamless_location_mine_*.png: the mine lying armed on the Freeside street through the arch"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "loaded (mine through)" },
+  { re = 'seamless: seam staged Location \{ world: 1235277', label = "FreesideNorthWorld staged through the opening (mine through)" },
+  { re = 'mines: \S+ put down mine .* at \(9\d{3}, -7\d{3}, \d+\), armed', label = "the mine settles beyond the opening and is armed at far-world coords (mine through)" },
+]
+order = [[
+  { re = 'seamless: seam staged Location \{ world: 1235277', label = "staged first" },
+  { re = 'mines: \S+ put down mine .* armed', label = "then the mine is put down inside" },
+]]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (mine through)" },
+  { re = 'seamless: behind black', label = "behind black (mine through)" },
+  { re = 'mines: \S+ put down mine .* at \(-9\d{3}, 10\d{3}, \d+\), armed', label = "not armed at Mojave coords on this side (mine through)" },
+]

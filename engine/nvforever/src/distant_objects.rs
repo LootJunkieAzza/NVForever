@@ -1137,6 +1137,7 @@ pub fn stream(
     staged_streamer: Option<Res<crate::world::StagedStreamer>>,
     staged_root: Query<Entity, With<crate::world::StagedRoot>>,
 ) {
+    let _span = info_span!("distant_objects::stream").entered();
     let behind = loading.as_deref().is_some_and(|l| l.unseen_frames());
     let simulated = sim.is_some();
     if let Ok(root) = root.single() {

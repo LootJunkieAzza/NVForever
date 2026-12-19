@@ -1,0 +1,25 @@
+[[scenario]]
+name = "seamless-location-corpse-strip-planes"
+source = "#8713 (docs/design/seamless-locations.md): at the Strip seam, three hostiles are killed together: one in front of the plane, one with his pelvis on the plane, one past it. Each ragdoll is held by one world's physics (hysteresis: the pelvis must pass 32 units past the plane to change side, so a body resting on the plane never flip-flops) and comes to rest on that world's ground"
+note = "the strip-view start (heading 46, pitch -30), the gate unlocked; three Powder Gangers (base 000D7F3C) placed at the player, moved to world-axis offsets from it: in front of the plane (93 93), on the plane (155 158) and past it (217 223); AI off; all killed at 4.0 s; the seam-corpse watch then reports each trunk against its world's ground every second. Frames at 3.5 s (alive), 8 s and 14 s"
+areas = ["combat", "doors", "render"]
+paths = ["engine/nvforever/src/ragdoll.rs", "engine/nvforever/src/deaths.rs", "engine/nvf-play/src/seamless/**", "engine/nvforever/src/portal.rs", "engine/nvforever/src/place_layers.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_CONSOLE = "0.3:0013BB0D.unlock;0.35:00116425.unlock;0.4:player.additem 00119875 1;0.5:player.placeatme 000D7F3C 1;0.55:player.placeatme 000D7F3C 1;0.6:player.placeatme 000D7F3C 1;1.0:ff000000.moveto player 93 93;1.05:ff000001.moveto player 155 158;1.1:ff000002.moveto player 217 223;1.2:ff000000.SetActorsAI 0;1.25:ff000001.SetActorsAI 0;1.3:ff000002.SetActorsAI 0;1.5:close", NVF_PLAY_TEST_SCRIPT = "4.0:kill:0xFF000000,4.0:kill:0xFF000001,4.0:kill:0xFF000002", NVF_PLAY_TEST_SHOTS = "3.5:seamless_location_corpse_strip_planes_1.png,8:seamless_location_corpse_strip_planes_2.png,14:seamless_location_corpse_strip_planes_3.png" }
+args = ["--play", "--world", "TheStripWorldNew", "--pos=922,8727,1030", "--heading", "46", "--pitch", "-30", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 20
+manual = "seamless_location_corpse_strip_planes_*.png: the three men at the arch, then their corpses whole on their own sides' ground: none sunk, none cut at the plane, and the one on the plane lying whole across it"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (corpse-strip-planes)" },
+  { re = 'seamless: seam 0x0013BB0D <-> 0x00116425, offset', label = "the Strip gate's seam is built (corpse-strip-planes)" },
+  { re = 'test aid: the player killed 0xFF000000', label = "the man in front of the plane is killed (corpse-strip-planes)" },
+  { re = 'test aid: the player killed 0xFF000001', label = "the man on the plane is killed (corpse-strip-planes)" },
+  { re = 'test aid: the player killed 0xFF000002', label = "the man past the plane is killed (corpse-strip-planes)" },
+  { re = 'ragdoll: actor FF000000 seam corpse [\d.]+ s: in the .* world, trunk z [\d.-]+, lowest bone [\d.-]+, ground z [\d.-]+ there, plane distance [\d.-]+, side switches \d+', min = 8, label = "the near corpse's trunk against its ground, watched (corpse-strip-planes)" },
+  { re = 'ragdoll: actor FF000001 seam corpse [\d.]+ s: in the .* world, trunk z [\d.-]+, lowest bone [\d.-]+, ground z [\d.-]+ there, plane distance [\d.-]+, side switches \d+', min = 8, label = "the on-plane corpse's trunk against its ground, watched (corpse-strip-planes)" },
+  { re = 'ragdoll: actor FF000002 seam corpse [\d.]+ s: in the .* world, trunk z [\d.-]+, lowest bone [\d.-]+, ground z [\d.-]+ there, plane distance [\d.-]+, side switches \d+', min = 8, label = "the far corpse's trunk against its ground, watched (corpse-strip-planes)" },
+]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (corpse-strip-planes)" },
+  { re = 'ragdoll: actor FF00000[012] fell through', label = "a corpse fell through the ground (corpse-strip-planes)" },
+  { re = 'ragdoll: actor FF00000[012] seam corpse [\d.]+ s: .* side switches [2-9]', label = "a corpse changed side more than once (corpse-strip-planes)" },
+]

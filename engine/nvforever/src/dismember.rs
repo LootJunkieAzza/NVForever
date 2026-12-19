@@ -542,7 +542,7 @@ fn apply_skins(
 
 /// Cut each severed part's ragdoll bodies from the rest (idempotent; again after the
 /// ragdoll is built anew).
-fn cut_ragdolls(script: Option<Res<ScriptState>>, combat: Res<Combat>, corpses: Query<(&ActorRig, &Corpse, Option<&LimbRig>)>, mut phys: ResMut<PhysState>, mut gore: ResMut<Gore>) {
+fn cut_ragdolls(script: Option<Res<ScriptState>>, combat: Res<Combat>, corpses: Query<(&ActorRig, &Corpse, Option<&LimbRig>)>, mut phys: ResMut<PhysState>, mut staged_phys: Option<ResMut<nvf_play::phys::StagedPhys>>, mut gore: ResMut<Gore>) {
     let Some(game) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) else { return };
     for (rig, corpse, limb) in &corpses {
         if !corpse.live {
@@ -560,6 +560,11 @@ fn cut_ragdolls(script: Option<Res<ScriptState>>, combat: Res<Combat>, corpses: 
                 continue;
             }
             let n = phys.world.cut_ragdoll(rig.reference, &bodies);
+            let n = if n > 0 {
+                n
+            } else {
+                staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut()).map_or(0, |f| f.world.cut_ragdoll(rig.reference, &bodies))
+            };
             if n > 0 {
                 gore.joints_cut += n as u32;
                 info!("dismember: {:08X} part at location {location} cut from its ragdoll ({n} joint(s))", rig.reference);
@@ -598,7 +603,7 @@ fn gore_thrown(events: Vec<Dismembered>) -> Vec<Dismembered> {
     events.into_iter().filter(|e| e.location == 0 || !whole.contains(&e.form_id)).collect()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // a Bevy system: its parameters
 fn throw_gore(
     mut commands: Commands,
     mut events: MessageReader<Dismembered>,
@@ -607,16 +612,18 @@ fn throw_gore(
     sfx: Option<Res<Sfx>>,
     rigs: Query<&ActorRig>,
     globals: Query<&GlobalTransform>,
-    root: Query<Entity, With<WorldRoot>>,
+    (root, staged_root): (Query<Entity, With<WorldRoot>>, Query<Entity, With<crate::world::StagedRoot>>),
     mut models: ModelCtx,
     mut phys: ResMut<PhysState>,
     (mut explosions, mut impacts, mut sounds): (MessageWriter<ExplosionFx>, MessageWriter<ImpactFx>, MessageWriter<PlaySound>),
     mut gore: ResMut<Gore>,
     script: Option<Res<ScriptState>>,
+    (mut staged_phys, seam, staged_actors): (Option<ResMut<nvf_play::phys::StagedPhys>>, Option<Res<nvf_play::seamless::Staged>>, Option<Res<nvf_play::seamless::StagedActors>>),
 ) {
     let mut due: Vec<(Dismembered, u8)> = std::mem::take(&mut gore.waiting);
     due.extend(gore_thrown(events.read().copied().collect()).into_iter().map(|e| (e, 0)));
     let Ok(world_root) = root.single() else { return };
+    let staged = (staged_phys.as_deref().and_then(|s| s.0.as_deref()).is_some(), staged_root.single().ok());
     for (e, tries) in due {
         let Some(data) = combat.forms.body_parts.get(&e.data) else { continue };
         let Some(part) = data.parts.get(e.part) else { continue };
@@ -706,12 +713,28 @@ fn throw_gore(
         // The pieces, at the size the actor is drawn: the reference's scale times a
         // creature's base scale (#1587: giant ants threw pieces at a full ant's size).
         let actor_scale = sim.ref_scale(e.form_id) * rig.map_or(1.0, |r| r.base_scale);
-        let (thrown, farthest, lowest) = throw_pieces(&mut commands, world_root, &models.meshes, &mut phys, &mut gore, e.form_id, origin, frame, actor_scale, &wanted, &loaded, Vec3::from(e.dir), true);
+        // A seam corpse's gore belongs to its world (#8713): the far (staged) one's
+        // when the body lies there, its pieces thrown in that world's physics, shifted
+        // by the seam offset, under the staged root; else the current one's.
+        let far_off = if staged.0 { crate::ragdoll::seam_far(seam.as_deref(), staged_actors.as_deref(), e.form_id, origin.to_array()) } else { None };
+        let to_far = far_off.is_some() && staged.1.is_some();
+        let (pieces_root, off): (Entity, [f32; 3]) = if to_far { (staged.1.expect("checked"), far_off.expect("checked")) } else { (world_root, [0.0; 3]) };
+        let off_v = Vec3::from(off);
+        let pieces_phys: &mut PhysState = if to_far {
+            staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut()).expect("the staged physics is there")
+        } else {
+            &mut phys
+        };
+        let (thrown, farthest, lowest) = throw_pieces(&mut commands, pieces_root, &models.meshes, pieces_phys, &mut gore, e.form_id, origin + off_v, frame, actor_scale, &wanted, &loaded, Vec3::from(e.dir), true, off_v);
         gore.thrown += thrown;
         gore.landed.entry(e.form_id).or_default().thrown += thrown;
         while gore.pieces.len() > MAX_PIECES {
             let (id, ent) = gore.pieces.remove(0);
-            phys.world.remove_gore(id);
+            if !phys.world.remove_gore(id) {
+                if let Some(f) = staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut()) {
+                    f.world.remove_gore(id);
+                }
+            }
             commands.entity(ent).despawn();
         }
         let what = if e.exploded { "exploded" } else { "severed" };
@@ -752,6 +775,10 @@ fn throw_pieces(
     loaded: &[Option<Arc<PreparedModel>>],
     dir: Vec3,
     bound: bool,
+    // The seam offset of the world `phys` is when it is the staged one (#8713):
+    // `origin` and the bodies are in that world's own coordinates, the holder
+    // (under that place's root, which carries the offset) this far back from them.
+    off: Vec3,
 ) -> (u32, f32, f32) {
     let mut thrown = 0;
     let mut farthest = 0.0f32;
@@ -781,7 +808,7 @@ fn throw_pieces(
                 angvel: spin.to_array(),
                 mass: PIECE_MASS,
             });
-            let holder = commands.spawn((Transform::from_translation(t).with_rotation(q).with_scale(Vec3::splat(k)), Visibility::Inherited, ChildOf(world_root), GorePiece { id, actor: owner, settled: false, start: t, bound })).id();
+            let holder = commands.spawn((Transform::from_translation(t - off).with_rotation(q).with_scale(Vec3::splat(k)), Visibility::Inherited, ChildOf(world_root), GorePiece { id, actor: owner, settled: false, start: t, bound })).id();
             farthest = farthest.max(t.distance(origin));
             lowest = lowest.min(t.z);
             for (rel, si) in shapes {
@@ -835,7 +862,7 @@ fn throw_object_debris(
         // Debris that outlives its reference (a blown-up turret's, which is removed) belongs
         // to nobody: the crosshair names no piece of it and it opens no inventory [design].
         let owner = if d.outlives { 0 } else { d.reference.0 };
-        let (thrown, farthest, _) = throw_pieces(&mut commands, world_root, &models.meshes, &mut phys, &mut gore, owner, at, Mat3::IDENTITY, 1.0, &wanted, &loaded, Vec3::ZERO, !d.outlives);
+        let (thrown, farthest, _) = throw_pieces(&mut commands, world_root, &models.meshes, &mut phys, &mut gore, owner, at, Mat3::IDENTITY, 1.0, &wanted, &loaded, Vec3::ZERO, !d.outlives, Vec3::ZERO);
         gore.thrown += thrown;
         while gore.pieces.len() > MAX_PIECES {
             let (id, ent) = gore.pieces.remove(0);
@@ -912,7 +939,7 @@ fn piece_box(meshes: &Assets<Mesh>, pm: &PreparedModel, shapes: &[(Affine3A, usi
 /// Pieces follow their bodies; a piece whose actor is no longer loaded goes.
 /// When all of an actor's pieces have come to rest, one log line tells how far from its
 /// corpse (the mass centre of its ragdoll's trunk) they lie.
-fn move_pieces(mut commands: Commands, mut pieces: Query<(Entity, &mut GorePiece, &mut Transform)>, rigs: Query<&ActorRig>, mut phys: ResMut<PhysState>, mut gore: ResMut<Gore>) {
+fn move_pieces(mut commands: Commands, mut pieces: Query<(Entity, &mut GorePiece, &mut Transform)>, rigs: Query<&ActorRig>, mut phys: ResMut<PhysState>, (mut staged_phys, seam): (Option<ResMut<nvf_play::phys::StagedPhys>>, Option<Res<nvf_play::seamless::Staged>>), mut gore: ResMut<Gore>) {
     if gore.pieces.is_empty() {
         return;
     }
@@ -923,6 +950,19 @@ fn move_pieces(mut commands: Commands, mut pieces: Query<(Entity, &mut GorePiece
             gone.push((p.id, e));
             continue;
         }
+        // The physics world holding this piece (#8713): a seam corpse's gore is
+        // simulated in its own world, in that world's coordinates; its holder hangs
+        // under that place's root, which carries the seam offset.
+        let far = phys.world.gore_state(p.id).is_none();
+        let phys: &mut PhysState = if far {
+            match staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut()).filter(|f| f.world.gore_state(p.id).is_some()) {
+                Some(f) => f,
+                None => continue,
+            }
+        } else {
+            &mut phys
+        };
+        let off = if far { crate::ragdoll::seam_link(seam.as_deref()).map_or(Vec3::ZERO, |(_, o)| Vec3::from(o)) } else { Vec3::ZERO };
         let Some(s) = phys.world.gore_state(p.id) else { continue };
         // A piece out of the loaded cells or fallen through the ground is gone: it is not
         // seen, and its body would stay until its actor unloads (#3026: a player's log had
@@ -942,7 +982,7 @@ fn move_pieces(mut commands: Commands, mut pieces: Query<(Entity, &mut GorePiece
         // Drawn between the last two physics steps (`fnv_phys::drawn`); measured where the
         // step put it.
         let d = phys.world.drawn_gore_state(p.id, phys.draw_alpha()).unwrap_or(s);
-        t.translation = Vec3::from(d.translation);
+        t.translation = Vec3::from(d.translation) - off;
         t.rotation = Quat::from_mat3(&Mat3::from_cols_array(&d.rotation).transpose());
         let still = s.sleeping || Vec3::from(s.linvel).length() < 1.0;
         if p.settled || !still {
@@ -978,7 +1018,11 @@ fn move_pieces(mut commands: Commands, mut pieces: Query<(Entity, &mut GorePiece
         }
     }
     for (id, e) in gone {
-        phys.world.remove_gore(id);
+        if !phys.world.remove_gore(id) {
+            if let Some(f) = staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut()) {
+                f.world.remove_gore(id);
+            }
+        }
         commands.entity(e).despawn();
         gore.pieces.retain(|p| p.0 != id);
     }

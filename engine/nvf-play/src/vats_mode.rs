@@ -430,6 +430,9 @@ pub struct VatsMode {
     closing: Option<usize>,
     /// Real seconds (`Time<Real>`) when marking began, and when the look began to go.
     entered_at: Option<f64>,
+    /// The worldspace the mode was entered in (#8713): a flip to another world
+    /// ends the mode, its marks' points standing in the old world's coordinates.
+    world_at_entry: Option<u32>,
     left_at: Option<f64>,
     now: f64,
     keys: Keys,
@@ -1527,10 +1530,10 @@ fn throw_sees(v: &VatsMode, combat: &Combat, script: Option<&ScriptState>) -> bo
 
 /// How much of a part at `point` the eye sees: the share of seven points about it (the
 /// middle and [`SEEN_SPREAD`] units off it each way) a line reaches [design].
-fn part_seen(phys: &mut PhysState, eye: [f32; 3], point: [f32; 3]) -> f32 {
+fn part_seen(phys: &mut PhysState, mut seam: Option<&mut VatsSeam>, eye: [f32; 3], point: [f32; 3]) -> f32 {
     let s = SEEN_SPREAD;
-    let offsets = [[0.0, 0.0, 0.0], [s, 0.0, 0.0], [-s, 0.0, 0.0], [0.0, s, 0.0], [0.0, -s, 0.0], [0.0, 0.0, s], [0.0, 0.0, -s]];
-    let seen = offsets.iter().filter(|o| in_sight(phys, eye, [point[0] + o[0], point[1] + o[1], point[2] + o[2]])).count();
+    let offsets = [[0.0, 0.0, 0.0], [s, 0.0, 0.0], [-s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, -s]];
+    let seen = offsets.iter().filter(|o| seam_in_sight(phys, seam.as_deref_mut(), eye, [point[0] + o[0], point[1] + o[1], point[2] + o[2]])).count();
     seen as f32 / offsets.len() as f32
 }
 
@@ -1983,11 +1986,28 @@ fn update(
     locks: Res<ControlLocks>,
     mut hud: ResMut<HudMessage>,
     mut sounds: Sounds,
-    (mut touch, place): (touch::Consumer, crate::script::ScriptPlace),
+    (mut touch, place, seam_staged, mut seam_far_phys): (touch::Consumer, crate::script::ScriptPlace, Option<Res<crate::seamless::Staged>>, Option<ResMut<crate::phys::StagedPhys>>),
 ) {
     let ClassicIn { style, slowdown, kill_cam, cameras, p4b } = settings;
     let frustum = cameras.single().ok().and_then(|(c, t)| EntryFrustum::from_camera(c, t));
     let v = &mut *vats;
+    let mut seam_cam = VatsSeam::of(seam_staged.as_deref(), seam_far_phys.as_deref_mut());
+    // A world flip while the mode is open (a seam walk-through, #8713): the marks'
+    // points stand in the old world's coordinates, so the mode ends cleanly here
+    // rather than aim at stale places.
+    let world_now = place.get().map(|p| p.worldspace);
+    match (v.world_at_entry, world_now) {
+        (Some(w), Some(now)) if w != now => {
+            info!("vats mode: the world changed under it (a seam walk-through): the mode ends");
+            end(v, "the world changed under it", &mut sounds);
+            v.world_at_entry = None;
+        }
+        (None, Some(now)) if v.phase != Phase::Off => v.world_at_entry = Some(now),
+        _ => {}
+    }
+    if v.phase == Phase::Off {
+        v.world_at_entry = None;
+    }
     let was_firing = v.phase == Phase::Firing;
     v.now = real.elapsed_secs_f64();
     v.player_rate = kill_cam.as_deref().and_then(|k| k.player_scale()).unwrap_or(1.0);
@@ -2089,7 +2109,7 @@ fn update(
                     match validate_enter(*style, &combat, script.as_deref_mut(), &mut sim, phys.world.params.gravity, allowed) {
                         Ok(ready) => {
                             let melee = ready.weapon.style == AttackStyle::Melee;
-                            let (_, first, missed) = classic_targets_for(ready.weapon.reach, melee, classic_entry_dir(&control, &player), frustum, &combat, mines.as_deref(), p4b.as_deref(), script.as_deref_mut(), &mut sim, &mut phys, player.eye());
+                            let (_, first, missed) = classic_targets_for(ready.weapon.reach, melee, classic_entry_dir(&control, &player), frustum, &combat, mines.as_deref(), p4b.as_deref(), script.as_deref_mut(), &mut sim, &mut phys, player.eye(), seam_cam.as_mut());
                             if first.is_some() {
                                 v.draw_weapon = true;
                             } else {
@@ -2102,7 +2122,7 @@ fn update(
                     }
                 } else {
                     let entry_ap = try_enter(v, &combat, script.as_deref_mut(), &mut sim, phys.world.params.gravity, allowed, &mut hud, &mut sounds);
-                    classic_enter(v, &combat, &parts, mines.as_deref(), p4b.as_deref(), frustum, script.as_deref_mut(), &mut sim, &mut phys, &player, &control, entry_ap, &mut sounds);
+                    classic_enter(v, &combat, &parts, mines.as_deref(), p4b.as_deref(), frustum, script.as_deref_mut(), &mut sim, &mut phys, seam_cam.as_mut(), &player, &control, entry_ap, &mut sounds);
                 }
             }
         }
@@ -2116,14 +2136,14 @@ fn update(
                 v.phase = Phase::Off;
                 (v.style, v.classic.scale) = (*style, classic::clock_scale(slowdown.0));
                 let entry_ap = try_enter(v, &combat, script.as_deref_mut(), &mut sim, phys.world.params.gravity, true, &mut hud, &mut sounds);
-                classic_enter(v, &combat, &parts, mines.as_deref(), p4b.as_deref(), frustum, script.as_deref_mut(), &mut sim, &mut phys, &player, &control, entry_ap, &mut sounds);
+                classic_enter(v, &combat, &parts, mines.as_deref(), p4b.as_deref(), frustum, script.as_deref_mut(), &mut sim, &mut phys, seam_cam.as_mut(), &player, &control, entry_ap, &mut sounds);
                 if v.phase == Phase::Off {
                     v.put_away |= std::mem::take(&mut v.drew_weapon);
                 }
             }
         }
         (Phase::Marking, None) => {
-            follow(v, &phys, &combat);
+            follow(v, &phys, seam_cam.as_ref(), &combat);
             rechance(v, &combat, player.eye(), script.as_deref_mut(), &mut sim);
             // A finger request is consumed here, not by a separate effect writer.
             // Preview and mark_actor retain the same actor/part/AP legality rules.
@@ -2140,7 +2160,7 @@ fn update(
             }
             if direct.fire { keys.accept = true; }
             let chosen = if v.style == VatsStyle::Classic {
-                classic_frame(v, &keys, &combat, &parts, mines.as_deref(), p4b.as_deref(), script.as_deref_mut(), &mut sim, &mut phys, &mut player, &control, real.delta_secs(), !direct.hold_camera || direct_part.is_none(), &mut sounds)
+                classic_frame(v, &keys, &combat, &parts, mines.as_deref(), p4b.as_deref(), script.as_deref_mut(), &mut sim, &mut phys, seam_cam.as_mut(), &mut player, &control, real.delta_secs(), !direct.hold_camera || direct_part.is_none(), &mut sounds)
             } else {
                 // A finger selects a real ray-hit actor for this preview only.
                 // Mark and Fire has no Classic target list or camera follow.
@@ -2149,7 +2169,7 @@ fn update(
             // (The classic style has ended the mode when no target is left.)
             let on = v.phase == Phase::Marking;
             if on {
-                preview(v, &combat, &parts, mines.as_deref(), p4b.as_deref(), script.as_deref_mut(), &mut sim, &mut phys, &player, &control, chosen);
+                preview(v, &combat, &parts, mines.as_deref(), p4b.as_deref(), script.as_deref_mut(), &mut sim, &mut phys, seam_cam.as_mut(), &player, &control, chosen);
             }
             let direct_part = direct_part.filter(|s| {
                 let target = ClassicTarget::Actor(s.actor);
@@ -2169,9 +2189,9 @@ fn update(
             } else if let Some(s) = direct_part.filter(|s| s.queue) {
                 // Selection never accepts. In enhanced mode only touch Fire requests
                 // accept, through the existing branch below on a later contact.
-                let point = point_of(&phys, s.actor, s.part).unwrap_or(player.eye());
+                let point = point_of(&phys, seam_cam.as_ref(), s.actor, s.part).unwrap_or(player.eye());
                 let before = v.queue.len();
-                mark_actor(v, &combat, &parts, script.as_deref_mut(), &mut sim, &mut phys, &player, &mut hud, &mut sounds, s.actor, s.part, point, false, None);
+                mark_actor(v, &combat, &parts, script.as_deref_mut(), &mut sim, &mut phys, seam_cam.as_mut(), &player, &mut hud, &mut sounds, s.actor, s.part, point, false, None);
                 touch.queued(v.queue.len() > before);
             } else if keys.toggle {
                 end(v, "V pressed again", &mut sounds);
@@ -2220,7 +2240,7 @@ fn update(
                 // weapon's attack or its special attack (§9).
                 match selected_preview_mark(v) {
                     Some(SelectedPreviewMark { target: ClassicTarget::Actor(actor), part, point, custom }) => {
-                        mark_actor(v, &combat, &parts, script.as_deref_mut(), &mut sim, &mut phys, &player, &mut hud, &mut sounds, actor, part, point, keys.special, custom);
+                        mark_actor(v, &combat, &parts, script.as_deref_mut(), &mut sim, &mut phys, seam_cam.as_mut(), &player, &mut hud, &mut sounds, actor, part, point, keys.special, custom);
                     }
                     Some(SelectedPreviewMark { target: ClassicTarget::Object(object), point, custom, .. }) => {
                         mark_object(v, object, point, mines.as_deref(), script.as_deref_mut(), &mut sim, &mut phys, &player, &mut hud, &mut sounds, custom);
@@ -2244,11 +2264,11 @@ fn update(
                     None => info!("vats mode: nothing selected to queue an attack on"),
                 }
             } else if keys.mark {
-                mark(v, &combat, &parts, mines.as_deref(), script.as_deref_mut(), &mut sim, &mut phys, &player, &control, &mut hud, &mut sounds);
+                mark(v, &combat, &parts, mines.as_deref(), script.as_deref_mut(), &mut sim, &mut phys, seam_cam.as_mut(), &player, &control, &mut hud, &mut sounds);
             }
         }
         (Phase::Firing, None) => {
-            follow(v, &phys, &combat);
+            follow(v, &phys, seam_cam.as_ref(), &combat);
             rechance(v, &combat, player.eye(), script.as_deref_mut(), &mut sim);
             let dt = time.delta_secs();
             // The marks' pace is the player's own (a camera shot's Player time multiplier).
@@ -2275,7 +2295,7 @@ fn update(
                 // stall on SWING_LIMIT after the kill camera ends; never approach/swing
                 // another mark or finish the run while the kill camera plays.
                 if matches!(&v.run, Some(Run::Melee(run)) if !run.all_fired() && run.approaching().is_none()) {
-                    melee_step(v, pace, &combat, script.as_deref_mut(), &mut sim, &mut phys, &mut player, &control, &mut sounds);
+                    melee_step(v, pace, &combat, script.as_deref_mut(), &mut sim, &mut phys, seam_cam.as_mut(), &mut player, &control, &mut sounds);
                 }
             } else {
                 let after_kill_cam = std::mem::take(&mut v.kill_cam_held);
@@ -2285,7 +2305,7 @@ fn update(
                 } else {
                     // The dead-eye style rolls the next mark's helper before its first round, and
                     // a helper who comes fires first (§18.2).
-                    let helper = helper_first(v, script.as_deref_mut(), &mut sim, &mut phys, &player, &mut sounds);
+                    let helper = helper_first(v, script.as_deref_mut(), &mut sim, &mut phys, seam_cam.as_mut(), &player, &mut sounds);
                     // The classic style's cameras hold the next attack while they play (§8 there).
                     let wait = held || helper || classic_cameras(v, kill_cam.as_deref(), &combat, &parts, script.as_deref_mut(), &mut sim, &player, &control) || blast;
                     if let Some(since) = v.kill_end {
@@ -2306,12 +2326,12 @@ fn update(
                                     debug!("vats mode: round {} of mark {} held, the target is dead (tweak)", round + 1, mark + 1);
                                 }
                                 Some(VolleyEvent::Shot { mark, round }) => {
-                                    shoot(v, mark, round, script.as_deref_mut(), &mut sim, &mut phys, &mut player, &control, &mut sounds);
+                                    shoot(v, mark, round, script.as_deref_mut(), &mut sim, &mut phys, seam_cam.as_mut(), &mut player, &control, &mut sounds);
                                 }
                                 Some(VolleyEvent::Done) => end(v, "all shots fired", &mut sounds),
                                 None => {}
                             },
-                            Some(Run::Melee(_)) if !wait => melee_step(v, pace, &combat, script.as_deref_mut(), &mut sim, &mut phys, &mut player, &control, &mut sounds),
+                            Some(Run::Melee(_)) if !wait => melee_step(v, pace, &combat, script.as_deref_mut(), &mut sim, &mut phys, seam_cam.as_mut(), &mut player, &control, &mut sounds),
                             Some(Run::Melee(_)) => {}
                             None => end(v, "nothing to fire", &mut sounds),
                         }
@@ -2320,7 +2340,7 @@ fn update(
             }
         }
     }
-    tick_helper(v, time.delta_secs(), script.as_deref_mut(), &mut sim, &mut phys, &mut sounds);
+    tick_helper(v, time.delta_secs(), script.as_deref_mut(), &mut sim, &mut phys, seam_cam.as_mut(), &mut sounds);
     let exit = v.firing_exit.take();
     if let Some(before) = exit.as_ref().and_then(|exit| exit.kill_baseline) {
         kill_reward(v, before, script.as_deref_mut(), &mut sim);
@@ -2949,6 +2969,85 @@ fn view_coords(frustum: Option<EntryFrustum>, dir: [f32; 3], eye: [f32; 3], poin
 /// is a target [design: the fork owner's tester, 2026-11-10, V did nothing in a fight until
 /// one enemy was down; hypothesis: that enemy's aim point was hidden, the one rule here
 /// that a fight changes].
+/// A staged seam's far world for VATS (#8713): the far collision world, the near
+/// opening and the near-to-far translation. Far actors are targets only through
+/// the opening, at points translated into the common frame.
+pub(crate) struct VatsSeam<'a> {
+    far: &'a mut PhysState,
+    frame: fnv_world::doorway::DoorFrame,
+    off: [f32; 3],
+}
+
+impl<'a> VatsSeam<'a> {
+    fn of(staged: Option<&crate::seamless::Staged>, far: Option<&'a mut crate::phys::StagedPhys>) -> Option<Self> {
+        let place = staged?.place.as_ref()?;
+        if place.link.kind != fnv_sim::refs::LinkKind::WorldGate {
+            return None;
+        }
+        let link = &place.link;
+        Some(VatsSeam { far: far?.0.as_deref_mut()?, frame: link.near, off: link.offset })
+    }
+
+    /// A far-world point in the common frame.
+    fn common(&self, p: [f32; 3]) -> [f32; 3] {
+        fnv_combat::vec::sub(p, self.off)
+    }
+
+    /// A common-frame point in the far world.
+    fn far_p(&self, p: [f32; 3]) -> [f32; 3] {
+        fnv_combat::vec::add(p, self.off)
+    }
+}
+
+/// Whether the line from `from` to `to` is unblocked, splitting at a staged seam's
+/// opening (#8713): a far-side `to` is reached through the opening (the crossing
+/// inside it, this world to the plane, the far world from there), never around it.
+fn seam_in_sight(phys: &mut PhysState, seam: Option<&mut VatsSeam>, from: [f32; 3], to: [f32; 3]) -> bool {
+    let Some(s) = seam else { return in_sight(phys, from, to) };
+    if s.frame.local(to)[1] >= 0.0 {
+        return in_sight(phys, from, to);
+    }
+    let Some(at) = s.frame.crossing(from, to) else { return false };
+    in_sight(phys, from, at) && in_sight(s.far, s.far_p(at), s.far_p(to))
+}
+
+/// A ray as VATS casts it (`phys.ray`), splitting at a staged seam's opening
+/// (#8713): the part past the plane (inside the opening) is cast in the far
+/// world, its hit brought back into the common frame. Without a seam, the
+/// near world alone, as before.
+fn seam_ray(phys: &mut PhysState, seam: Option<&mut VatsSeam>, from: [f32; 3], dir: [f32; 3], reach: f32, filter: &Filter) -> Option<fnv_phys::world::RayHit> {
+    let near = phys.ray(from, dir, reach, filter.clone());
+    let Some(s) = seam else { return near };
+    let end = fnv_combat::vec::add(from, fnv_combat::vec::scale(dir, reach));
+    let Some(at) = s.frame.crossing(from, end) else { return near };
+    let dcross = fnv_combat::vec::len(fnv_combat::vec::sub(at, from));
+    if s.frame.local(from)[1] < 0.0 {
+        if let Some(h) = s.far.ray(s.far_p(from), dir, dcross, filter.clone()) {
+            return Some(fnv_phys::world::RayHit { point: s.common(h.point), ..h });
+        }
+        return phys.ray(at, dir, reach - dcross, filter.clone()).map(|h| fnv_phys::world::RayHit { distance: dcross + h.distance, ..h });
+    }
+    if let Some(h) = &near {
+        if h.distance <= dcross {
+            return near;
+        }
+    }
+    match s.far.ray(s.far_p(at), dir, reach - dcross, filter.clone()) {
+        Some(fh) => Some(fnv_phys::world::RayHit { distance: dcross + fh.distance, point: s.common(fh.point), ..fh }),
+        None => near,
+    }
+}
+
+/// A far actor's part centre in the common frame: its part's centre in the far
+/// world, brought back by `-offset`.
+fn far_part_center(s: &VatsSeam, actor: u32, part: Option<u8>) -> Option<[f32; 3]> {
+    let p = match part {
+        Some(p) => s.far.world.actor_part_center(actor, p).or_else(|| s.far.world.actor_aim_point(actor)),
+        None => s.far.world.actor_aim_point(actor),
+    };
+    p.map(|p| s.common(p))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn classic_targets(
     v: &VatsMode,
@@ -2959,10 +3058,11 @@ fn classic_targets(
     sim: &mut SimState,
     phys: &mut PhysState,
     eye: [f32; 3],
+    seam: Option<&mut VatsSeam>,
 ) -> (Vec<Candidate>, Option<usize>, classic::Missed) {
     let reach = v.weapon.as_ref().map_or(REACH, |w| w.reach);
     let melee = v.weapon.as_ref().is_some_and(|w| w.style == AttackStyle::Melee);
-    classic_targets_for(reach, melee, v.classic.entry_dir, v.classic.entry_frustum, combat, mines, p4b, script, sim, phys, eye)
+    classic_targets_for(reach, melee, v.classic.entry_dir, v.classic.entry_frustum, combat, mines, p4b, script, sim, phys, eye, seam)
 }
 
 /// Discover all live Classic VATS `ClassicTarget::Object` candidate FormIDs using the
@@ -2985,7 +3085,7 @@ pub fn classic_vats_discover_objects(
     };
     let combat = Combat::from_forms(fnv_combat::CombatForms::default());
     let (candidates, _, _) =
-        classic_targets_for(weapon_reach, false, dir, None, &combat, None, p4b, None, &mut sim, phys, eye);
+        classic_targets_for(weapon_reach, false, dir, None, &combat, None, p4b, None, &mut sim, phys, eye, None);
     candidates
         .into_iter()
         .filter_map(|c| match c.target {
@@ -3008,6 +3108,7 @@ fn classic_targets_for(
     sim: &mut SimState,
     phys: &mut PhysState,
     eye: [f32; 3],
+    seam: Option<&mut VatsSeam>,
 ) -> (Vec<Candidate>, Option<usize>, classic::Missed) {
     let reach = weapon_reach.min(combat.rules.vats_classic.max_engage.max(1.0));
     let actors: Vec<u32> = phys.world.actor_volumes().filter(|&a| a != FormId::PLAYER_REF.0).collect();
@@ -3016,7 +3117,7 @@ fn classic_targets_for(
     // A melee or unarmed weapon reaches from body to body, as its swing does
     // (`fnv_combat::damage::melee_reach`): the target's radius comes off the distance, the
     // player's is in the reach (`VatsWeapon::classic_reach`, #2656).
-    for actor in actors {
+    for &actor in &actors {
         let Some(p) = phys.world.actor_aim_point(actor) else { continue };
         let centre = crate::combat::distance(eye, p);
         if centre < 1.0 {
@@ -3039,6 +3140,37 @@ fn classic_targets_for(
             missed.hidden += 1;
         } else {
             out.push(Candidate { target: ClassicTarget::Actor(actor), bearing, off });
+        }
+    }
+    // Far-side actors through a staged seam (#8713): their aim points stand in the
+    // far world; in the common frame they are targets only through the opening.
+    if let Some(s) = seam {
+        let far_actors: Vec<u32> = s.far.world.actor_volumes().filter(|&a| a != FormId::PLAYER_REF.0 && !actors.contains(&a)).collect();
+        for actor in far_actors {
+            let Some(far_p) = s.far.world.actor_aim_point(actor) else { continue };
+            let p = s.common(far_p);
+            let centre = crate::combat::distance(eye, p);
+            if centre < 1.0 {
+                continue;
+            }
+            let body = if to_body { s.far.world.actor_volume(actor).map_or(0.0, |b| b.radius) } else { 0.0 };
+            let len = (centre - body).max(0.0);
+            if len > reach {
+                missed.nearest_far = if missed.far == 0 { len } else { missed.nearest_far.min(len) };
+                missed.far += 1;
+                continue;
+            }
+            let Some((bearing, off)) = view_coords(frustum, dir, eye, p) else {
+                missed.aside += 1;
+                continue;
+            };
+            if barred_for(to_body, script.as_deref_mut(), sim, actor).is_err() {
+                missed.barred += 1;
+            } else if !far_actor_in_sight(phys, s, eye, actor, p) {
+                missed.hidden += 1;
+            } else {
+                out.push(Candidate { target: ClassicTarget::Actor(actor), bearing, off });
+            }
         }
     }
     // Non-actor Classic VATS targets (non-melee weapons): live armed mines, `VATS Targetable`
@@ -3149,6 +3281,7 @@ fn classic_targets_for(
 /// Where a classic target is now (game space), for turning the view and building its preview.
 fn classic_target_point_of(
     phys: &PhysState,
+    seam: Option<&VatsSeam>,
     combat: &Combat,
     mines: Option<&crate::mines::Mines>,
     p4b: Option<&crate::codemod_p4b::Phase4bBridge>,
@@ -3156,7 +3289,7 @@ fn classic_target_point_of(
     target: ClassicTarget,
 ) -> Option<[f32; 3]> {
     match target {
-        ClassicTarget::Actor(actor) => phys.world.actor_aim_point(actor),
+        ClassicTarget::Actor(actor) => point_of(phys, seam, actor, None),
         ClassicTarget::Object(id) => phys
             .world
             .ref_collision_middle(id)
@@ -3172,6 +3305,17 @@ fn classic_target_point_of(
 /// of its body part capsules, the weapon in its hand among them.
 fn actor_in_sight(phys: &mut PhysState, eye: [f32; 3], actor: u32, aim: [f32; 3]) -> bool {
     in_sight(phys, eye, aim) || phys.world.actor_part_centers(actor).into_iter().any(|p| in_sight(phys, eye, p))
+}
+
+/// Whether any of a far actor shows from `eye` through the opening (#8713): its aim
+/// point (`aim`, common frame), else one of its far part capsules, each split at
+/// the plane by [`seam_in_sight`].
+fn far_actor_in_sight(phys: &mut PhysState, s: &mut VatsSeam, eye: [f32; 3], actor: u32, aim: [f32; 3]) -> bool {
+    if seam_in_sight(phys, Some(&mut *s), eye, aim) {
+        return true;
+    }
+    let centres: Vec<[f32; 3]> = s.far.world.actor_part_centers(actor).into_iter().map(|p| s.common(p)).collect();
+    centres.into_iter().any(|p| seam_in_sight(phys, Some(&mut *s), eye, p))
 }
 
 /// Pick the initial part for `target` in Classic VATS (visible head under the auto-head
@@ -3227,6 +3371,7 @@ fn classic_enter(
     mut script: Option<&mut ScriptState>,
     sim: &mut SimState,
     phys: &mut PhysState,
+    mut seam: Option<&mut VatsSeam>,
     player: &Player,
     control: &PlayerControl,
     entry_ap: f64,
@@ -3244,7 +3389,7 @@ fn classic_enter(
         scanned_at: v.now,
         ..ClassicState::default()
     };
-    let (targets, first, missed) = classic_targets(v, combat, mines, p4b, script.as_deref_mut(), sim, phys, player.eye());
+    let (targets, first, missed) = classic_targets(v, combat, mines, p4b, script.as_deref_mut(), sim, phys, player.eye(), seam.as_deref_mut());
     let Some(first) = first else {
         // Not a stay: nothing of it is counted or shown. Clear any draw made for this
         // attempt without playing `UIVATSExit`.
@@ -3275,7 +3420,7 @@ fn classic_enter(
     // Populate the initial target's preview and pick its best/head part on Frame 0 so
     // `classic_view()`, `classic_header()`, and `highlighted()` are immediately ready.
     let auto_head = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.vats_auto_head);
-    preview(v, combat, parts, mines, p4b, script, sim, phys, player, control, Some((target, 0)));
+    preview(v, combat, parts, mines, p4b, script, sim, phys, seam, player, control, Some((target, 0)));
     pick_initial_classic_part(v, target, auto_head);
 }
 
@@ -3296,6 +3441,7 @@ fn classic_frame(
     mut script: Option<&mut ScriptState>,
     sim: &mut SimState,
     phys: &mut PhysState,
+    mut seam: Option<&mut VatsSeam>,
     player: &mut Player,
     control: &PlayerControl,
     real_dt: f32,
@@ -3306,7 +3452,7 @@ fn classic_frame(
     let auto_head = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.vats_auto_head);
     if v.now - v.classic.scanned_at >= CLASSIC_SCAN {
         v.classic.scanned_at = v.now;
-        let (targets, first, missed) = classic_targets(v, combat, mines, p4b, script.as_deref_mut(), sim, phys, eye);
+        let (targets, first, missed) = classic_targets(v, combat, mines, p4b, script.as_deref_mut(), sim, phys, eye, seam.as_deref_mut());
         // Queued attacks whose target is no longer one.
         let mut i = v.queue.len();
         while i > 0 {
@@ -3353,7 +3499,7 @@ fn classic_frame(
     // selection, UI, and same-frame queueing see the new target immediately.
     let preview_rebuilt = v.preview.target != Some(target);
     if preview_rebuilt {
-        preview(v, combat, parts, mines, p4b, script, sim, phys, player, control, Some((target, 0)));
+        preview(v, combat, parts, mines, p4b, script, sim, phys, seam.as_deref_mut(), player, control, Some((target, 0)));
     }
     pick_initial_classic_part(v, target, auto_head);
     let parts_len = if v.preview.target == Some(target) { v.preview.parts.len() } else { 0 };
@@ -3394,7 +3540,7 @@ fn classic_frame(
     }
     // Keep a validated body contact under its finger until the terminal edge.
     // Ordinary selection resumes target follow (vats-classic.md §5).
-    if let Some(p) = classic_target_point_of(phys, combat, mines, p4b, sim, target).filter(|_| follow_target) {
+    if let Some(p) = classic_target_point_of(phys, seam.as_deref(), combat, mines, p4b, sim, target).filter(|_| follow_target) {
         let (heading, pitch) = Crosshair::aim_at(control.crosshair.as_ref(), eye, p);
         player.heading = classic::ease_angle(player.heading, heading, classic::TURN_RATE, real_dt);
         player.pitch = classic::ease_angle(player.pitch, pitch, classic::TURN_RATE, real_dt);
@@ -3404,15 +3550,17 @@ fn classic_frame(
 
 /// The point to aim at on an actor: its part's capsule centre, the whole capsule's aim
 /// point without parts.
-fn point_of(phys: &PhysState, actor: u32, part: Option<u8>) -> Option<[f32; 3]> {
-    match part {
+fn point_of(phys: &PhysState, seam: Option<&VatsSeam>, actor: u32, part: Option<u8>) -> Option<[f32; 3]> {
+    let near = match part {
         Some(p) => phys.world.actor_part_center(actor, p).or_else(|| phys.world.actor_aim_point(actor)),
         None => phys.world.actor_aim_point(actor),
-    }
+    };
+    // A far-side actor's parts stand in the far world (#8713), in the common frame here.
+    near.or_else(|| seam.and_then(|s| far_part_center(s, actor, part)))
 }
 
 /// The marks follow their actors, moving objects, and projectiles while they fly.
-fn follow(v: &mut VatsMode, phys: &PhysState, combat: &Combat) {
+fn follow(v: &mut VatsMode, phys: &PhysState, seam: Option<&VatsSeam>, combat: &Combat) {
     let marks: Vec<_> = v.queue.marks().to_vec();
     for (m, s) in marks.iter().zip(v.spots.iter_mut()) {
         if let Some(id) = s.projectile {
@@ -3428,7 +3576,7 @@ fn follow(v: &mut VatsMode, phys: &PhysState, combat: &Combat) {
             }
             continue;
         }
-        if let Some(p) = point_of(phys, m.target.0, m.part) {
+        if let Some(p) = point_of(phys, seam, m.target.0, m.part) {
             s.point = p;
         }
     }
@@ -3659,8 +3807,8 @@ fn sight_filter() -> Filter {
 /// The actor to preview (§17.5) and, when the crosshair is on it, the part it is on: the
 /// one under the crosshair, else the nearest living actor with a hit volume within
 /// [`PREVIEW_CONE`] of the crosshair's line, in reach and in sight.
-fn preview_target(phys: &mut PhysState, script: Option<&ScriptState>, from: [f32; 3], dir: [f32; 3], reach: f32, filter: &Filter) -> Option<(u32, Option<Option<u8>>)> {
-    if let Some(h) = phys.ray(from, dir, reach, filter.clone()) {
+fn preview_target(phys: &mut PhysState, script: Option<&ScriptState>, from: [f32; 3], dir: [f32; 3], reach: f32, filter: &Filter, mut seam: Option<&mut VatsSeam>) -> Option<(u32, Option<Option<u8>>)> {
+    if let Some(h) = seam_ray(phys, seam.as_deref_mut(), from, dir, reach, filter) {
         if let Owner::Actor { form_id, part, .. } = h.owner {
             if !crate::combat::is_dead(script, form_id) {
                 return Some((form_id, Some((part != fnv_phys::actors::WHOLE).then_some(part))));
@@ -3685,8 +3833,28 @@ fn preview_target(phys: &mut PhysState, script: Option<&ScriptState>, from: [f32
         }
         best = Some((cos, actor, p));
     }
+    // Far-side actors through a staged seam (#8713), at their common-frame points.
+    if let Some(s) = seam.as_deref_mut() {
+        for actor in s.far.world.actor_volumes() {
+            if actor == FormId::PLAYER_REF.0 {
+                continue;
+            }
+            let Some(far_p) = s.far.world.actor_aim_point(actor) else { continue };
+            let p = s.common(far_p);
+            let d = [p[0] - from[0], p[1] - from[1], p[2] - from[2]];
+            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            if !(1.0..=reach).contains(&len) {
+                continue;
+            }
+            let cos = (d[0] * dir[0] + d[1] * dir[1] + d[2] * dir[2]) / len;
+            if cos < cos_cone || best.is_some_and(|b| cos <= b.0) || crate::combat::is_dead(script, actor) {
+                continue;
+            }
+            best = Some((cos, actor, p));
+        }
+    }
     let (_, actor, p) = best?;
-    in_sight(phys, from, p).then_some((actor, None))
+    seam_in_sight(phys, seam, from, p).then_some((actor, None))
 }
 
 /// Whether the line from `from` to `to` meets no world before it: actors are excluded
@@ -3744,12 +3912,15 @@ fn object_name(sim: &SimState, script: Option<&ScriptState>, object: u32) -> Str
 /// The parts an actor's preview shows: each body part its hit volume has a capsule for
 /// (the weapon it holds too), in the body part data's order; the whole actor with one
 /// capsule.
-fn parts_of(phys: &PhysState, parts: &ActorParts, actor: u32, out: &mut Vec<Option<u8>>) {
+fn parts_of(phys: &PhysState, seam: Option<&VatsSeam>, parts: &ActorParts, actor: u32, out: &mut Vec<Option<u8>>) {
     out.clear();
-    if phys.world.actor_part_count(actor) > 0 {
+    // A far actor's parts stand in the far world (#8713).
+    let far = seam.filter(|s| phys.world.actor_part_count(actor) == 0 && s.far.world.actor_part_count(actor) > 0);
+    let world = far.map_or(&phys.world, |s| &s.far.world);
+    if world.actor_part_count(actor) > 0 {
         if let Some(posed) = parts.by_ref.get(&actor) {
             for s in &posed.segments {
-                if !out.contains(&Some(s.part)) && phys.world.actor_part_center(actor, s.part).is_some() {
+                if !out.contains(&Some(s.part)) && world.actor_part_center(actor, s.part).is_some() {
                     out.push(Some(s.part));
                 }
             }
@@ -3773,6 +3944,7 @@ fn preview(
     mut script: Option<&mut ScriptState>,
     sim: &mut SimState,
     phys: &mut PhysState,
+    mut seam: Option<&mut VatsSeam>,
     player: &Player,
     control: &PlayerControl,
     chosen: Option<(ClassicTarget, usize)>,
@@ -3786,7 +3958,7 @@ fn preview(
         Some((target, _)) => (Some(target), None),
         None => {
             let filter = shot_filter(phys);
-            match preview_target(phys, script.as_deref(), from, dir, reach, &filter) {
+            match preview_target(phys, script.as_deref(), from, dir, reach, &filter, seam.as_deref_mut()) {
                 Some((actor, part)) => (Some(ClassicTarget::Actor(actor)), part),
                 None => (None, None),
             }
@@ -3802,15 +3974,15 @@ fn preview(
         match target {
             Some(ClassicTarget::Actor(actor)) if barred(v, script.as_deref_mut(), sim, actor).is_ok() => {
                 let mut list = std::mem::take(&mut v.preview_list);
-                parts_of(phys, parts, actor, &mut list);
+                parts_of(phys, seam.as_deref(), parts, actor, &mut list);
                 let sees = throw_sees(v, combat, script.as_deref());
                 for &part in list.iter().take(MAX_PREVIEW) {
-                    let Some(point) = point_of(phys, actor, part) else { continue };
+                    let Some(point) = point_of(phys, seam.as_deref(), actor, part) else { continue };
                     let (mut spot, _) = spot_on(v, combat, parts, script.as_deref_mut(), sim, player, actor, part, point, 0);
                     if let (true, Some(w)) = (sees, v.weapon.as_ref()) {
-                        spot.seen = Some(part_seen(phys, player.eye(), point));
+                        spot.seen = Some(part_seen(phys, seam.as_deref_mut(), player.eye(), point));
                         spot.chance = chance_of(&spot, w, player.eye(), combat.vats_cone);
-                    } else if v.style == VatsStyle::Classic && !in_sight(phys, player.eye(), point) {
+                    } else if v.style == VatsStyle::Classic && !seam_in_sight(phys, seam.as_deref_mut(), player.eye(), point) {
                         spot.chance = 0.0;
                     }
                     pv.parts.push(PreviewPart { part, spot, shown: false, under: false, queued: 0, condition: None, damage: 0.0, custom_offset: [0.0; 3] });
@@ -3822,7 +3994,7 @@ fn preview(
                         .parts
                         .first()
                         .map(|p| p.spot.point)
-                        .or_else(|| point_of(phys, actor, None))
+                        .or_else(|| point_of(phys, seam.as_deref(), actor, None))
                         .unwrap_or([0.0; 3]);
                     for (tok, custom_part) in p4b.vats_parts_for_target(
                         fnv_codemod::phase4b::VatsTarget::ActorRef(actor),
@@ -3849,9 +4021,9 @@ fn preview(
                         spot.base = (WHOLE_TO_HIT + custom_part.spec.hit_chance_mod).clamp(0.0, 95.0);
                         spot.custom_weakpoint = Some(tok.get());
                         if let (true, Some(w)) = (sees, v.weapon.as_ref()) {
-                            spot.seen = Some(part_seen(phys, player.eye(), custom_point));
+                            spot.seen = Some(part_seen(phys, seam.as_deref_mut(), player.eye(), custom_point));
                             spot.chance = chance_of(&spot, w, player.eye(), combat.vats_cone);
-                        } else if v.style == VatsStyle::Classic && !in_sight(phys, player.eye(), custom_point) {
+                        } else if v.style == VatsStyle::Classic && !seam_in_sight(phys, seam.as_deref_mut(), player.eye(), custom_point) {
                             spot.chance = 0.0;
                         } else if let Some(w) = v.weapon.as_ref() {
                             spot.chance = chance_of(&spot, w, player.eye(), combat.vats_cone);
@@ -3896,7 +4068,7 @@ fn preview(
                 }
             }
             Some(ClassicTarget::Object(object)) => {
-                if let Some(point) = classic_target_point_of(phys, combat, mines, p4b, sim, ClassicTarget::Object(object)) {
+                if let Some(point) = classic_target_point_of(phys, seam.as_deref(), combat, mines, p4b, sim, ClassicTarget::Object(object)) {
                     let name = object_name(sim, script.as_deref(), object);
                     let shot = v.weapon.as_ref().map(|w| fnv_game::vats::VatsShot {
                         weapon: w.id,
@@ -4017,7 +4189,7 @@ fn preview(
                     let name = projectile_name(is_grenade, info.is_some_and(|p| p.mine), info.is_some_and(|p| p.explosive)).to_string();
                     let mut spot = Spot { point, name: name.clone(), part: name, base: WHOLE_TO_HIT, size: SIZE_HELD_WEAPON, projectile: Some(pid), ..Default::default() };
                     if let Some(w) = v.weapon.as_ref() {
-                        spot.chance = if v.style == VatsStyle::Classic && !in_sight(phys, player.eye(), point) {
+                        spot.chance = if v.style == VatsStyle::Classic && !seam_in_sight(phys, seam.as_deref_mut(), player.eye(), point) {
                             0.0
                         } else {
                             chance_of(&spot, w, player.eye(), combat.vats_cone)
@@ -4042,8 +4214,8 @@ fn preview(
         });
         for (i, p) in pv.parts.iter_mut().enumerate() {
             let at = match target {
-                ClassicTarget::Actor(actor) => point_of(phys, actor, p.part),
-                ClassicTarget::Object(object) => classic_target_point_of(phys, combat, mines, p4b, sim, ClassicTarget::Object(object)),
+                ClassicTarget::Actor(actor) => point_of(phys, seam.as_deref(), actor, p.part),
+                ClassicTarget::Object(object) => classic_target_point_of(phys, seam.as_deref(), combat, mines, p4b, sim, ClassicTarget::Object(object)),
                 ClassicTarget::Projectile(pid) => combat.projectile_at(pid),
             };
             if let Some(at) = at {
@@ -4066,7 +4238,7 @@ fn preview(
                 // weighting).
                 p.spot.earlier = queued;
                 let visible = match target {
-                    ClassicTarget::Actor(_) | ClassicTarget::Projectile(_) => in_sight(phys, eye, p.spot.point),
+                    ClassicTarget::Actor(_) | ClassicTarget::Projectile(_) => seam_in_sight(phys, seam.as_deref_mut(), eye, p.spot.point),
                     ClassicTarget::Object(object) => object_in_sight(phys, eye, object, p.spot.point),
                 };
                 let vanilla = if v.style == VatsStyle::Classic && p.spot.seen.is_none() && !visible {
@@ -4084,7 +4256,7 @@ fn preview(
             // With one capsule the whole actor is under the crosshair whenever it is.
             p.under = under.is_some_and(|u| one || u == p.part);
             // A part marked already shows its mark's label only.
-            p.shown = queued == 0 && in_sight(phys, from, p.spot.point);
+            p.shown = queued == 0 && seam_in_sight(phys, seam.as_deref_mut(), from, p.spot.point);
         }
     }
     v.preview = pv;
@@ -4100,6 +4272,7 @@ fn mark(
     mut script: Option<&mut ScriptState>,
     sim: &mut SimState,
     phys: &mut PhysState,
+    mut seam: Option<&mut VatsSeam>,
     player: &Player,
     control: &PlayerControl,
     hud: &mut HudMessage,
@@ -4111,7 +4284,7 @@ fn mark(
     // volumes are their bodies), as the shots go.
     let mut filter = Filter { exclude_layers: layers::shot_ignores(), ..Default::default() };
     filter.exclude.extend(phys.npcs.values().map(|b| b.ch.key()));
-    let hit = phys.ray(from, dir, reach, filter);
+    let hit = seam_ray(phys, seam.as_deref_mut(), from, dir, reach, &filter);
     // A projectile in flight, under the player's tweaks, nearer than what the ray met
     // [design: docs/design/tweaks.md].
     let rules = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| ProjectileRules::of(&rt.game.tweaks)).unwrap_or_default();
@@ -4147,7 +4320,7 @@ fn mark(
         return;
     };
     let fallback = hit.map_or(from, |h| h.point);
-    mark_actor(v, combat, parts, script, sim, phys, player, hud, sounds, actor, part, fallback, false, None);
+    mark_actor(v, combat, parts, script, sim, phys, seam, player, hud, sounds, actor, part, fallback, false, None);
 }
 
 /// Mark `actor` on `part` (§6, §7.2): the crosshair's click, and the classic style's
@@ -4161,6 +4334,7 @@ fn mark_actor(
     mut script: Option<&mut ScriptState>,
     sim: &mut SimState,
     phys: &mut PhysState,
+    seam: Option<&mut VatsSeam>,
     player: &Player,
     hud: &mut HudMessage,
     sounds: &mut Sounds,
@@ -4213,7 +4387,7 @@ fn mark_actor(
             let point = if custom_weakpoint.is_some() {
                 fallback
             } else {
-                point_of(phys, actor, part).unwrap_or(fallback)
+                point_of(phys, seam.as_deref(), actor, part).unwrap_or(fallback)
             };
             v.stats.marks += 1;
             let sees = throw_sees(v, combat, script.as_deref());
@@ -4230,10 +4404,10 @@ fn mark_actor(
             // Otherwise, in Classic VATS an occluded part queues at 0% and stays 0% across
             // subsequent `rechance` passes.
             if let (true, Some(w)) = (sees, v.weapon.as_ref()) {
-                spot.seen = Some(part_seen(phys, player.eye(), point));
+                spot.seen = Some(part_seen(phys, seam, player.eye(), point));
                 spot.chance = chance_of(&spot, w, player.eye(), combat.vats_cone);
                 info!("vats mode: the part is {:.0}% in sight (tweak)", spot.seen.unwrap_or(1.0) * 100.0);
-            } else if v.style == VatsStyle::Classic && !in_sight(phys, player.eye(), point) {
+            } else if v.style == VatsStyle::Classic && !seam_in_sight(phys, seam, player.eye(), point) {
                 spot.seen = Some(0.0);
                 spot.chance = 0.0;
             }
@@ -4436,7 +4610,7 @@ const MISS_DRAWS: usize = 8;
 /// `crate::combat` fires at it this frame (a throw on its arc); the mark's first round
 /// spends its AP.
 #[allow(clippy::too_many_arguments)]
-fn shoot(v: &mut VatsMode, i: usize, round: u32, mut script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut PhysState, player: &mut Player, control: &PlayerControl, sounds: &mut Sounds) {
+fn shoot(v: &mut VatsMode, i: usize, round: u32, mut script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut PhysState, seam: Option<&mut VatsSeam>, player: &mut Player, control: &PlayerControl, sounds: &mut Sounds) {
     let Some((point, chance)) = v.spots.get(i).map(|s| (s.point, s.chance)) else { return };
     face(player, control, point);
     // Round 0 consumes any Classic VATS pre-rolled hit and crit roll without re-rolling;
@@ -4506,7 +4680,7 @@ fn shoot(v: &mut VatsMode, i: usize, round: u32, mut script: Option<&mut ScriptS
     let cost = start_mark(v, i, script.as_deref_mut(), sim);
     // The dead-eye style has rolled this mark's helper already ([`helper_first`]).
     if v.style == VatsStyle::Classic {
-        call_helper(v, i, script, sim, phys, player, sounds);
+        call_helper(v, i, script, sim, phys, seam, player, sounds);
     }
     let (Some(m), Some(s)) = (v.queue.marks().get(i), v.spots.get(i)) else { return };
     let n = v.queue.len();
@@ -4554,7 +4728,7 @@ fn start_mark(v: &mut VatsMode, i: usize, script: Option<&mut ScriptState>, sim:
 /// A melee sequence's frame (§16.2): the player is put beside the mark, swings at it, and
 /// the swing is waited for.
 #[allow(clippy::too_many_arguments)]
-fn melee_step(v: &mut VatsMode, dt: f32, combat: &Combat, mut script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut PhysState, player: &mut Player, control: &PlayerControl, sounds: &mut Sounds) {
+fn melee_step(v: &mut VatsMode, dt: f32, combat: &Combat, mut script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut PhysState, seam: Option<&mut VatsSeam>, player: &mut Player, control: &PlayerControl, sounds: &mut Sounds) {
     let Some(Run::Melee(run)) = v.run.as_mut() else { return };
     let i = run.current.min(run.marks.saturating_sub(1));
     let eye = player.eye();
@@ -4600,7 +4774,7 @@ fn melee_step(v: &mut VatsMode, dt: f32, combat: &Combat, mut script: Option<&mu
             v.fired += 1;
             v.stats.shots += 1;
             let cost = start_mark(v, i, script.as_deref_mut(), sim);
-            call_helper(v, i, script, sim, phys, player, sounds);
+            call_helper(v, i, script, sim, phys, seam, player, sounds);
             let (m, s) = (v.queue.marks()[i], &v.spots[i]);
             info!(
                 "vats mode: swing {} of {} at {} {} ({}), {across:.0} units across, {cost:.0} AP spent; {chance:.0}% to hit: {} (rolled {rolled:.0})",
@@ -4708,17 +4882,17 @@ fn forced_helper() -> Option<Option<Helper>> {
 /// the line to the mark, on its right, else its left, else behind the player; the first
 /// spot from whose eye nothing but the mark's actor stands in the way. `None` when all are
 /// blocked.
-fn helper_spot(phys: &mut PhysState, feet: [f32; 3], point: [f32; 3], target: u32, away: f32) -> Option<[f32; 3]> {
+fn helper_spot(phys: &mut PhysState, mut seam: Option<&mut VatsSeam>, feet: [f32; 3], point: [f32; 3], target: u32, away: f32) -> Option<[f32; 3]> {
     let (dx, dy) = (point[0] - feet[0], point[1] - feet[1]);
     let flat = (dx * dx + dy * dy).sqrt().max(1e-3);
     let (fx, fy) = (dx / flat, dy / flat);
     let spots = [[feet[0] + fy * away, feet[1] - fx * away, feet[2]], [feet[0] - fy * away, feet[1] + fx * away, feet[2]], [feet[0] - fx * away, feet[1] - fy * away, feet[2]]];
-    spots.into_iter().find(|&at| helper_sees(phys, [at[0], at[1], at[2] + HELPER_EYE], point, target, None))
+    spots.into_iter().find(|&at| helper_sees(phys, seam.as_deref_mut(), [at[0], at[1], at[2] + HELPER_EYE], point, target, None))
 }
 
 /// Whether nothing but `target`'s actor stands between a helper's `eye` and `point`; the
 /// helper's own body (`me`, once they stand in the world) is looked through.
-fn helper_sees(phys: &mut PhysState, eye: [f32; 3], point: [f32; 3], target: u32, me: Option<u32>) -> bool {
+fn helper_sees(phys: &mut PhysState, mut seam: Option<&mut VatsSeam>, eye: [f32; 3], point: [f32; 3], target: u32, me: Option<u32>) -> bool {
     let to = [point[0] - eye[0], point[1] - eye[1], point[2] - eye[2]];
     let len = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
     if len < 1.0 {
@@ -4730,7 +4904,7 @@ fn helper_sees(phys: &mut PhysState, eye: [f32; 3], point: [f32; 3], target: u32
     let mut from = 0.0;
     for _ in 0..4 {
         let at = [eye[0] + dir[0] * from, eye[1] + dir[1] * from, eye[2] + dir[2] * from];
-        match phys.ray(at, dir, len + 30.0 - from, filter.clone()) {
+        match seam_ray(phys, seam.as_deref_mut(), at, dir, len + 30.0 - from, &filter) {
             None => return true,
             Some(h) if matches!(h.owner, Owner::Actor { form_id, .. } if Some(form_id) == me) => from += h.distance + 1.0,
             Some(h) => {
@@ -4774,7 +4948,7 @@ fn helper_holds(h: &ActiveHelper) -> bool {
 /// leaves; a helper in the world holds the player's rounds until their shot has left, so it
 /// lands on a living mark. Whether the volley waits this frame. The classic style rolls as
 /// each attack starts ([`shoot`]); melee rolls at the swing in both ([`melee_step`]).
-fn helper_first(v: &mut VatsMode, script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut PhysState, player: &Player, sounds: &mut Sounds) -> bool {
+fn helper_first(v: &mut VatsMode, script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut PhysState, seam: Option<&mut VatsSeam>, player: &Player, sounds: &mut Sounds) -> bool {
     if v.style == VatsStyle::Classic {
         return false;
     }
@@ -4791,14 +4965,14 @@ fn helper_first(v: &mut VatsMode, script: Option<&mut ScriptState>, sim: &mut Si
         return false;
     }
     v.helper_rolled = k + 1;
-    call_helper(v, k, script, sim, phys, player, sounds);
+    call_helper(v, k, script, sim, phys, seam, player, sounds);
     v.helper.is_some()
 }
 
 /// Mark `i`'s attack started: with Mysterious Stranger or Miss Fortune, one of them may come
 /// for it (§18.1, §18.2). One helper at a time.
 #[allow(clippy::too_many_arguments)]
-fn call_helper(v: &mut VatsMode, i: usize, script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut PhysState, player: &Player, sounds: &mut Sounds) {
+fn call_helper(v: &mut VatsMode, i: usize, script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut PhysState, seam: Option<&mut VatsSeam>, player: &Player, sounds: &mut Sounds) {
     if v.helper.is_some() {
         return;
     }
@@ -4819,7 +4993,7 @@ fn call_helper(v: &mut VatsMode, i: usize, script: Option<&mut ScriptState>, sim
         debug!("vats mode: no helper for mark {} ({:.0}% the Stranger, {:.0}% Miss Fortune, rolled {:.0})", i + 1, odds.stranger * 100.0, odds.fortune * 100.0, u * 100.0);
         return;
     };
-    let Some(feet) = helper_spot(phys, player.feet, point, m.target.0, odds.distance as f32) else {
+    let Some(feet) = helper_spot(phys, seam, player.feet, point, m.target.0, odds.distance as f32) else {
         info!("vats mode: {} would come for mark {}, but nowhere beside the player sees it", who.label(), i + 1);
         return;
     };
@@ -4867,8 +5041,8 @@ fn call_helper(v: &mut VatsMode, i: usize, script: Option<&mut ScriptState>, sim
 /// What a helper's shot aims at (§18.2): their own mark; called by the dead-eye style, the
 /// first of [`helper_marks`] whose actor lives and qualifies for them (the Stranger's health
 /// limit), another mark only when in their sight. `None`: no living mark for them.
-fn helper_aim(v: &VatsMode, h: &ActiveHelper, script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut PhysState) -> Option<(FormId, [f32; 3])> {
-    let own = (h.target, point_of(phys, h.target.0, h.part).unwrap_or(h.point));
+fn helper_aim(v: &VatsMode, h: &ActiveHelper, script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut PhysState, mut seam: Option<&mut VatsSeam>) -> Option<(FormId, [f32; 3])> {
+    let own = (h.target, point_of(phys, seam.as_deref(), h.target.0, h.part).unwrap_or(h.point));
     let Some(rt) = script.and_then(|s| s.rt.as_mut()).filter(|_| h.first) else { return Some(own) };
     let eye = [h.feet[0], h.feet[1], h.feet[2] + HELPER_EYE];
     let n = v.queue.len();
@@ -4885,21 +5059,21 @@ fn helper_aim(v: &VatsMode, h: &ActiveHelper, script: Option<&mut ScriptState>, 
             info!("vats mode: {} passes over {target}: dead, or not one they act on", h.who.label());
             return None;
         }
-        let point = point_of(phys, target.0, part).unwrap_or(fallback);
+        let point = point_of(phys, seam.as_deref(), target.0, part).unwrap_or(fallback);
         // Their own mark they were placed to see; its shot strikes it whoever has stepped
         // between (`ActorFire::sure`).
-        (target == h.target || helper_sees(phys, eye, point, target.0, Some(h.reference.0))).then_some((target, point))
+        (target == h.target || helper_sees(phys, seam.as_deref_mut(), eye, point, target.0, Some(h.reference.0))).then_some((target, point))
     })
 }
 
 /// The helper's frame (§18.2): their shot at the mark after [`HELPER_DRAW`], their leaving
 /// after [`HELPER_STAY`]. Runs whether the mode is on or not.
-fn tick_helper(v: &mut VatsMode, dt: f32, mut script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut PhysState, sounds: &mut Sounds) {
+fn tick_helper(v: &mut VatsMode, dt: f32, mut script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut PhysState, seam: Option<&mut VatsSeam>, sounds: &mut Sounds) {
     let Some(mut h) = v.helper.clone() else { return };
     h.age += dt.max(0.0);
     if !h.fired && h.age >= HELPER_DRAW {
         h.fired = true;
-        match helper_aim(v, &h, script.as_deref_mut(), sim, phys) {
+        match helper_aim(v, &h, script.as_deref_mut(), sim, phys, seam) {
             Some((target, point)) => {
                 let origin = [h.feet[0], h.feet[1], h.feet[2] + HELPER_EYE];
                 let to = [point[0] - origin[0], point[1] - origin[1], point[2] - origin[2]];
@@ -7891,7 +8065,7 @@ End)"#,
         phys.world.update_queries();
 
         // Melee weapons must not discover non-actor objects/mines/grenades.
-        let (melee_targets, _, _) = classic_targets_for(500.0, true, [1.0, 0.0, 0.0], None, &combat, Some(&mines), None, Some(&mut script), &mut sim, &mut phys, [0.0, 0.0, 112.0]);
+        let (melee_targets, _, _) = classic_targets_for(500.0, true, [1.0, 0.0, 0.0], None, &combat, Some(&mines), None, Some(&mut script), &mut sim, &mut phys, [0.0, 0.0, 112.0], None);
         assert!(melee_targets.is_empty(), "melee weapons exclude destructibles, mines, and mid-air grenades");
 
         let mut app = App::new();
@@ -8012,7 +8186,7 @@ End)"#,
         let wide_cam = make_cam(100.0, 16.0 / 9.0, true);
         let wide_frustum = EntryFrustum::from_camera(&wide_cam, &cam_t);
         assert!(wide_frustum.is_some());
-        let (targets, first, _) = classic_targets_for(REACH, false, [1.0, 0.0, 0.0], wide_frustum, &combat, None, None, None, &mut sim, &mut phys, eye);
+        let (targets, first, _) = classic_targets_for(REACH, false, [1.0, 0.0, 0.0], wide_frustum, &combat, None, None, None, &mut sim, &mut phys, eye, None);
         assert_eq!(
             targets.iter().map(|c| c.target).collect::<Vec<_>>(),
             vec![ClassicTarget::Actor(WIDE_LEFT), ClassicTarget::Actor(CENTER), ClassicTarget::Actor(MID_RIGHT)]
@@ -8023,7 +8197,7 @@ End)"#,
         // excludes both WIDE_LEFT and MID_RIGHT (even though MID_RIGHT < 55 deg).
         let narrow_cam = make_cam(30.0, 1.0, true);
         let narrow_frustum = EntryFrustum::from_camera(&narrow_cam, &cam_t);
-        let (targets, first, missed) = classic_targets_for(REACH, false, [1.0, 0.0, 0.0], narrow_frustum, &combat, None, None, None, &mut sim, &mut phys, eye);
+        let (targets, first, missed) = classic_targets_for(REACH, false, [1.0, 0.0, 0.0], narrow_frustum, &combat, None, None, None, &mut sim, &mut phys, eye, None);
         assert_eq!(targets.iter().map(|c| c.target).collect::<Vec<_>>(), vec![ClassicTarget::Actor(CENTER)]);
         assert_eq!(first, Some(0));
         assert_eq!(missed.aside, 2);
@@ -8031,13 +8205,74 @@ End)"#,
         // 3. Headless camera (no viewport -> logical_viewport_size() is None): falls back to CLASSIC_FRONT = 55 deg.
         let headless_cam = make_cam(30.0, 1.0, false);
         assert!(EntryFrustum::from_camera(&headless_cam, &cam_t).is_none());
-        let (targets, first, missed) = classic_targets_for(REACH, false, [1.0, 0.0, 0.0], None, &combat, None, None, None, &mut sim, &mut phys, eye);
+        let (targets, first, missed) = classic_targets_for(REACH, false, [1.0, 0.0, 0.0], None, &combat, None, None, None, &mut sim, &mut phys, eye, None);
         assert_eq!(
             targets.iter().map(|c| c.target).collect::<Vec<_>>(),
             vec![ClassicTarget::Actor(CENTER), ClassicTarget::Actor(MID_RIGHT)]
         );
         assert_eq!(targets[first.unwrap()].target, ClassicTarget::Actor(CENTER));
         assert_eq!(missed.aside, 1);
+    }
+
+    /// #8713: classic VATS targets a far-side actor only through the opening: inside
+    /// it (found), outside its width (the sight line misses the opening: passed
+    /// over), and blocked on the far side by far geometry (passed over).
+    #[test]
+    fn classic_targets_far_actor_only_through_the_opening() {
+        use fnv_phys::HitVolume;
+        use fnv_world::doorway::DoorFrame;
+
+        const FAR: u32 = 0x5A1;
+        const WALL: u32 = 0x5A2;
+        // The opening at x=0 (arrivals, the eye, at +x); the far world sits +10000 in x.
+        let frame = DoorFrame { origin: [0.0, 0.0, 0.0], n: [1.0, 0.0], half_width: 50.0, height: 300.0 };
+        let off = [10000.0, 0.0, 0.0];
+        let eye = [200.0, 0.0, 112.0];
+        let combat = Combat::from_forms(fnv_combat::CombatForms::default());
+        let script = ScriptState::over_no_plugins();
+        let (s_forms, refs) = {
+            let g = &script.rt.as_ref().unwrap().game;
+            (g.world.forms, g.world.placed)
+        };
+        let mut sim = SimState { forms: s_forms, refs, world: fnv_sim::World::new(s_forms, refs, Default::default()) };
+        let mut phys = PhysState::default();
+        let mut far = PhysState::default();
+        let mut seam = VatsSeam { far: &mut far, frame, off };
+
+        // Inside the opening: 300 past the plane on its line.
+        seam.far.world.set_actor_volume(FAR, HitVolume { feet: [9700.0, 0.0, 0.0], radius: 20.0, height: 180.0, dead: false });
+        seam.far.world.update_queries();
+        let (targets, first, _) = classic_targets_for(REACH, false, [-1.0, 0.0, 0.0], None, &combat, None, None, None, &mut sim, &mut phys, eye, Some(&mut seam));
+        assert_eq!(targets.iter().map(|c| c.target).collect::<Vec<_>>(), vec![ClassicTarget::Actor(FAR)], "through the opening the far man is a target");
+        assert!(first.is_some());
+
+        // Outside the opening: 400 to the side, the line to him crosses the plane
+        // outside its width.
+        seam.far.world.set_actor_volume(FAR, HitVolume { feet: [9700.0, 400.0, 0.0], radius: 20.0, height: 180.0, dead: false });
+        seam.far.world.update_queries();
+        let (targets, _, missed) = classic_targets_for(REACH, false, [-1.0, 0.0, 0.0], None, &combat, None, None, None, &mut sim, &mut phys, eye, Some(&mut seam));
+        assert!(targets.is_empty(), "beside the opening he is no target");
+        assert_eq!(missed.hidden, 1);
+
+        // Blocked on the far side: far geometry between the opening and the man.
+        seam.far.world.set_actor_volume(FAR, HitVolume { feet: [9700.0, 0.0, 0.0], radius: 20.0, height: 180.0, dead: false });
+        let c = [9850.0, 0.0, 90.0];
+        let verts = vec![
+            [c[0] - 10.0, c[1] - 10.0, c[2] - 10.0], [c[0] + 10.0, c[1] - 10.0, c[2] - 10.0],
+            [c[0] + 10.0, c[1] + 10.0, c[2] - 10.0], [c[0] - 10.0, c[1] + 10.0, c[2] - 10.0],
+            [c[0] - 10.0, c[1] - 10.0, c[2] + 10.0], [c[0] + 10.0, c[1] - 10.0, c[2] + 10.0],
+            [c[0] + 10.0, c[1] + 10.0, c[2] + 10.0], [c[0] - 10.0, c[1] + 10.0, c[2] + 10.0],
+        ];
+        let idx = vec![
+            [0, 1, 2], [0, 2, 3], [4, 6, 5], [4, 7, 6],
+            [0, 5, 1], [0, 4, 5], [2, 7, 3], [2, 6, 7],
+            [0, 3, 7], [0, 7, 4], [1, 5, 6], [1, 6, 2],
+        ];
+        seam.far.world.add_static_trimesh(WALL, &verts, &idx);
+        seam.far.world.update_queries();
+        let (targets, _, missed) = classic_targets_for(REACH, false, [-1.0, 0.0, 0.0], None, &combat, None, None, None, &mut sim, &mut phys, eye, Some(&mut seam));
+        assert!(targets.is_empty(), "far geometry in the way leaves no target");
+        assert_eq!(missed.hidden, 1);
     }
 
     #[test]
@@ -8261,18 +8496,18 @@ End)"#,
         let frustum = EntryFrustum::from_camera(&cam, &cam_t).expect("viewport frustum");
 
         // Along the body's look the actor is behind the eye and never a target (the bug).
-        let (targets, first, missed) = classic_targets_for(REACH, false, player.look_dir(), Some(frustum), &combat, None, None, None, &mut sim, &mut phys, eye);
+        let (targets, first, missed) = classic_targets_for(REACH, false, player.look_dir(), Some(frustum), &combat, None, None, None, &mut sim, &mut phys, eye, None);
         assert!(targets.is_empty() && first.is_none());
         assert_eq!(missed.aside, 1);
         // Along the camera's line it is the target, with the viewport's frustum…
-        let (targets, first, _) = classic_targets_for(REACH, false, dir, Some(frustum), &combat, None, None, None, &mut sim, &mut phys, eye);
+        let (targets, first, _) = classic_targets_for(REACH, false, dir, Some(frustum), &combat, None, None, None, &mut sim, &mut phys, eye, None);
         assert_eq!(targets.iter().map(|c| c.target).collect::<Vec<_>>(), vec![ClassicTarget::Actor(AHEAD_OF_CAMERA)]);
         assert_eq!(first, Some(0));
         // …and without one (the `CLASSIC_FRONT` cone around the entry line).
-        let (targets, first, _) = classic_targets_for(REACH, false, dir, None, &combat, None, None, None, &mut sim, &mut phys, eye);
+        let (targets, first, _) = classic_targets_for(REACH, false, dir, None, &combat, None, None, None, &mut sim, &mut phys, eye, None);
         assert_eq!(targets.iter().map(|c| c.target).collect::<Vec<_>>(), vec![ClassicTarget::Actor(AHEAD_OF_CAMERA)]);
         assert_eq!(first, Some(0));
-        let (targets, _, _) = classic_targets_for(REACH, false, player.look_dir(), None, &combat, None, None, None, &mut sim, &mut phys, eye);
+        let (targets, _, _) = classic_targets_for(REACH, false, player.look_dir(), None, &combat, None, None, None, &mut sim, &mut phys, eye, None);
         assert!(targets.is_empty(), "the body's look keeps the actor out of the cone");
     }
 
@@ -8309,7 +8544,7 @@ End)"#,
             (g.world.forms, g.world.placed)
         };
         let mut sim = SimState { forms: s_forms, refs, world: fnv_sim::World::new(s_forms, refs, Default::default()) };
-        let (targets, _, missed) = classic_targets_for(REACH, false, dir, Some(tp_frustum), &combat, None, None, None, &mut sim, &mut phys, eye);
+        let (targets, _, missed) = classic_targets_for(REACH, false, dir, Some(tp_frustum), &combat, None, None, None, &mut sim, &mut phys, eye, None);
         assert_eq!(targets.iter().map(|c| c.target).collect::<Vec<_>>(), vec![ClassicTarget::Actor(FRONT)]);
         assert_eq!(missed.aside, 1, "target behind player.eye() must be rejected");
 
@@ -8328,7 +8563,7 @@ End)"#,
         iso_phys.world.set_actor_volume(HORIZ, HitVolume { feet: [300.0, -160.0, 22.0], radius: 20.0, height: 180.0, dead: false });
         iso_phys.world.set_actor_volume(VERT, HitVolume { feet: [300.0, 0.0, 142.0], radius: 20.0, height: 180.0, dead: false });
         iso_phys.world.update_queries();
-        let (iso_targets, iso_first, _) = classic_targets_for(REACH, false, dir, Some(iso_frustum), &combat, None, None, None, &mut sim, &mut iso_phys, eye);
+        let (iso_targets, iso_first, _) = classic_targets_for(REACH, false, dir, Some(iso_frustum), &combat, None, None, None, &mut sim, &mut iso_phys, eye, None);
         assert_eq!(iso_targets[iso_first.unwrap()].target, ClassicTarget::Actor(VERT), "isotropic 16:9 distance prefers closer-in-pixels VERT over HORIZ");
 
         // 3. EntryFrustum snapshot persists across CLASSIC_SCAN re-scan even after live PlayerCamera
@@ -8610,6 +8845,7 @@ End)"#,
             None,
             &mut sim,
             &mut phys,
+            None,
             &player,
             &control,
             Some((ClassicTarget::Actor(ACTOR), 0)),
@@ -8643,6 +8879,7 @@ End)"#,
             None,
             &mut sim,
             &mut phys,
+            None,
             &player,
             &mut hud,
             &mut sounds,
@@ -8668,6 +8905,7 @@ End)"#,
             None,
             &mut sim,
             &mut phys,
+            None,
             &player,
             &mut hud,
             &mut sounds,
@@ -8825,7 +9063,7 @@ End)"#,
         // 1. Preview & queue Vehicle weakpoint via ClassicTarget::Object(VEHICLE_REF) -> distinct HandleToken(99).
         v.classic.selected = Some(ClassicTarget::Object(VEHICLE_REF));
         preview(
-            &mut v, &combat, &parts, None, Some(&bridge), None, &mut sim, &mut phys, &player, &control,
+            &mut v, &combat, &parts, None, Some(&bridge), None, &mut sim, &mut phys, None, &player, &control,
             Some((ClassicTarget::Object(VEHICLE_REF), 0)),
         );
         let veh_idx = v
@@ -8845,7 +9083,7 @@ End)"#,
         // 2. Preview & queue Rig weakpoint via ClassicTarget::Object(RIG_REF) -> distinct HandleToken(107).
         v.classic.selected = Some(ClassicTarget::Object(RIG_REF));
         preview(
-            &mut v, &combat, &parts, None, Some(&bridge), None, &mut sim, &mut phys, &player, &control,
+            &mut v, &combat, &parts, None, Some(&bridge), None, &mut sim, &mut phys, None, &player, &control,
             Some((ClassicTarget::Object(RIG_REF), 0)),
         );
         let rig_idx = v

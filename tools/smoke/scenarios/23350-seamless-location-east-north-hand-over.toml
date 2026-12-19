@@ -1,0 +1,24 @@
+[[scenario]]
+name = "seamless-location-east-north-hand-over"
+source = "#8713 (docs/design/seamless-locations.md): walking along the wall from the east gate to the north one, the north gate's far side is staged at its own offset: the staged seam is traded for the nearer one (released and staged anew), not kept at the east gate's offset"
+note = "Starts 200 units in front of the east opening; at 3 s the player is put 7,000 units from it and 1,750 from the north opening (the east seam still staged, the north one in reach), where the north seam must replace it; the view north at 6 s"
+areas = ["doors"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-sim/src/seam.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/portal.wesl", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/doors.rs", "engine/nvforever/src/codemod_world_builder.rs", "engine/nvf-play/src/activate.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_GOTO = "3:-9800:109900:4360", NVF_PLAY_TEST_LOOK = "4:0:0", NVF_PLAY_TEST_SHOTS = "2:seamless_location_east_north_hand_over_1.png,7:seamless_location_east_north_hand_over_2.png" }
+args = ["--play", "--pos=-9569,102776,4335", "--heading", "310", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 10
+manual = "seamless_location_east_north_hand_over_*.png: at the east gate, then the wall 1,750 units from the north gate"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (hand-over)" },
+]
+order = [
+  [
+    { re = 'seamless: seam staged Location \{ world: 1235277.* through door 0x0011641F', label = "the east gate's far side staged first" },
+    { re = 'seamless: released Location \{ world: 1235277, interior: None \}: a seam', label = "released for the nearer seam" },
+    { re = 'seamless: seam staged Location \{ world: 1235277.* through door 0x00116420', label = "the north gate's far side staged anew, at its own offset" },
+  ],
+]
+forbid = [
+  { re = 'loaded already behind door', label = "a seam kept staged for another gate of the same far world (hand-over)" },
+  { re = 'loading screen up: ', after = "test aid: ready after", label = "a loading screen (hand-over)" },
+]

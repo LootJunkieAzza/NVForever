@@ -46,12 +46,13 @@ impl Plugin for ResurrectPlugin {
 /// A drawn actor's root: its entity, reference, parent, and whether it is shown dead.
 type Root = (Entity, &'static RefVisual, &'static ChildOf, Has<crate::locomotion::Dying>, Has<Corpse>);
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // a Bevy system: its parameters
 fn show_resurrections(
     mut commands: Commands,
     script: Option<ResMut<ScriptState>>,
     mut ragdolls: ResMut<Ragdolls>,
     mut phys: Option<ResMut<PhysState>>,
+    (mut staged_phys, staged, staged_actors): (Option<ResMut<nvf_play::phys::StagedPhys>>, Option<Res<nvf_play::seamless::Staged>>, Option<Res<nvf_play::seamless::StagedActors>>),
     actor_world: Option<Res<ActorWorld>>,
     sim: Option<Res<nvf_play::sim::SimState>>,
     mut residents: Option<ResMut<crate::residents::Residents>>,
@@ -96,14 +97,37 @@ fn show_resurrections(
         // Where the body lies: its ragdoll's first body (the pelvis), in the world or at
         // rest (capture rs1: the reference follows the ragdoll and stands up there).
         let pelvis = ragdoll_bodies.iter().find(|(r, _)| r.reference == id).map_or(0, |(_, c)| pelvis_body(c));
-        let live = phys.as_deref().and_then(|p| p.world.ragdoll_nodes(id)).and_then(|n| n.get(pelvis).copied().flatten().map(|b| b.translation));
-        let body = live.or_else(|| ragdolls.rest.get(&id).and_then(|r| r.get(pelvis).copied().flatten().map(|i| i.translation)));
+        // Where the body lies in its actor's own world's coordinates (#8713): a corpse
+        // simulated in the staged (far) world gives the far world's, which is its
+        // actor's own only while that actor is drawn there; one of the current world's
+        // that died past the opening is brought back by the seam offset.
+        let here = phys.as_deref().and_then(|p| p.world.ragdoll_nodes(id));
+        let (nodes, in_far) = match here {
+            Some(n) => (Some(n), false),
+            None => (staged_phys.as_deref().and_then(|s| s.0.as_deref()).and_then(|f| f.world.ragdoll_nodes(id)), true),
+        };
+        let live = nodes.and_then(|n| n.get(pelvis).copied().flatten().map(|b| b.translation)).map(|at| (at, in_far));
+        let body = live
+            .or_else(|| {
+                ragdolls.rest.get(&id).and_then(|r| r.get(pelvis).copied().flatten().map(|i| i.translation)).map(|at| (at, ragdolls.rest_far.contains(&id)))
+            })
+            .map(|(at, in_far)| {
+                let own = !in_far || staged_actors.as_deref().is_some_and(|a| a.0.contains(&id));
+                if own {
+                    at
+                } else {
+                    crate::ragdoll::seam_link(staged.as_deref()).map_or(at, |(_, o)| crate::ragdoll::shift3(at, [-o[0], -o[1], -o[2]]))
+                }
+            });
         if let Some(at) = body {
             rt.game.stand_where_the_body_lies(res.actor, at);
         }
         ragdolls.rest.remove(&id);
         if let Some(p) = phys.as_deref_mut() {
             p.world.remove_ragdoll(id);
+        }
+        if let Some(f) = staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut()) {
+            f.world.remove_ragdoll(id);
         }
         let flag = if res.animate { "1, the get-up not played" } else { "0" };
         let Some((e, _, parent, dying, corpse)) = root else {

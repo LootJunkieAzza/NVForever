@@ -262,9 +262,9 @@ pub fn angle_spot(angle: Angle, side: f32, attacker: Vec3, chest: Vec3, target: 
 
 /// The side with more room for `angle`'s camera: the left only where the right is cut
 /// shorter by what stands in the way.
-fn roomier_side(phys: &mut PhysState, angle: Angle, attacker: Vec3, chest: Vec3, target: Vec3) -> f32 {
+fn roomier_side(phys: &mut PhysState, mut seam: Option<&mut SeamCam>, angle: Angle, attacker: Vec3, chest: Vec3, target: Vec3) -> f32 {
     let mut kept = |side: f32| match angle_spot(angle, side, attacker, chest, target) {
-        Some((want, look)) => (clear(phys, look, want) - look).length() / (want - look).length().max(1e-3),
+        Some((want, look)) => (clear(phys, seam.as_deref_mut(), look, want) - look).length() / (want - look).length().max(1e-3),
         None => 1.0,
     };
     let (right, left) = (kept(1.0), kept(-1.0));
@@ -753,26 +753,97 @@ fn ray_filter() -> fnv_phys::Filter {
     }
 }
 
-/// How far the way is free from `from` along `dir`, up to [`ROOM_REACH`].
-fn free(phys: &mut PhysState, from: Vec3, dir: Vec3) -> f32 {
-    phys.ray(from.to_array(), dir.to_array(), ROOM_REACH, ray_filter()).map_or(ROOM_REACH, |h| h.distance)
+/// A staged seam's place and its far collision, as the camera's systems read them.
+type SeamIn<'w> = (Option<Res<'w, crate::seamless::Staged>>, Option<ResMut<'w, crate::phys::StagedPhys>>);
+
+/// A staged seam's far world for the camera's rays (#8713): its collision world,
+/// the near opening and the near-to-far translation.
+struct SeamCam<'a> {
+    far: &'a mut PhysState,
+    frame: fnv_world::doorway::DoorFrame,
+    off: [f32; 3],
 }
 
+impl<'a> SeamCam<'a> {
+    fn of(staged: Option<&crate::seamless::Staged>, far: Option<&'a mut crate::phys::StagedPhys>) -> Option<Self> {
+        let place = staged?.place.as_ref()?;
+        if place.link.kind != fnv_sim::refs::LinkKind::WorldGate {
+            return None;
+        }
+        let link = &place.link;
+        Some(SeamCam { far: far?.0.as_deref_mut()?, frame: link.near, off: link.offset })
+    }
+
+    /// The eye pulled back to the near side of the opening when the shot wants it
+    /// past the plane (#8713): the far world is only drawn through the opening
+    /// from the near side, so a camera beyond the plane would see the current
+    /// world's geometry at those common-frame coords (underground by the gate).
+    /// The look stays on the far body, framed through the arch.
+    fn near_side_eye(&self, eye: Vec3, look: Vec3, from: Vec3) -> Vec3 {
+        let s_eye = self.frame.local(eye.to_array())[1];
+        if s_eye >= 8.0 {
+            return eye;
+        }
+        // On the sightline from the attacker (near side) to the far body, at
+        // signed distance +8: extending the shot's own axis can run far along
+        // the plane when the shot stands beside the victim.
+        let s_from = self.frame.local(from.to_array())[1];
+        let s_look = self.frame.local(look.to_array())[1];
+        let denom = s_look - s_from;
+        if denom.abs() > 1e-3 {
+            let t = (8.0 - s_from) / denom;
+            if t.is_finite() && (0.0..=1.0).contains(&t) {
+                return from + (look - from) * t;
+            }
+        }
+        eye + Vec3::new(self.frame.n[0], self.frame.n[1], 0.0) * (8.0 - s_eye)
+    }
+}
+
+/// How far a camera ray gets from `from` along unit `dir`, up to `reach`, splitting
+/// at a staged seam's opening (#8713): the part past the plane is cast in the far
+/// world, as `detection` splits its sight lines. `None` when nothing stops it.
+fn seam_free(phys: &mut PhysState, seam: Option<&mut SeamCam>, from: Vec3, dir: Vec3, reach: f32) -> Option<f32> {
+    let near = phys.ray(from.to_array(), dir.to_array(), reach, ray_filter()).map(|h| h.distance);
+    let Some(s) = seam else { return near };
+    let end = from + dir * reach;
+    let Some(at) = s.frame.crossing(from.to_array(), end.to_array()) else { return near };
+    let at = Vec3::from_array(at);
+    let dcross = (at - from).length();
+    if s.frame.local(from.to_array())[1] < 0.0 {
+        // From the far side: the far world to the plane, then this one.
+        let f_from = (from + Vec3::from_array(s.off)).to_array();
+        if let Some(d) = s.far.ray(f_from, dir.to_array(), dcross, ray_filter()).map(|h| h.distance) {
+            return Some(d);
+        }
+        return phys.ray(at.to_array(), dir.to_array(), reach - dcross, ray_filter()).map(|h| dcross + h.distance);
+    }
+    if let Some(d) = near.filter(|d| *d <= dcross) {
+        return Some(d);
+    }
+    let f_at = (at + Vec3::from_array(s.off)).to_array();
+    s.far.ray(f_at, dir.to_array(), reach - dcross, ray_filter()).map(|h| dcross + h.distance)
+}
+
+/// How far the way is free from `from` along `dir`, up to [`ROOM_REACH`].
+fn free(phys: &mut PhysState, seam: Option<&mut SeamCam>, from: Vec3, dir: Vec3) -> f32 {
+    seam_free(phys, seam, from, dir, ROOM_REACH).unwrap_or(ROOM_REACH)
+}
 /// The room about the attacker and the target for the VATS area functions.
-fn measure_room(phys: &mut PhysState, attacker: Vec3, target: Vec3) -> CameraRoom {
+fn measure_room(phys: &mut PhysState, mut seam: Option<&mut SeamCam>, attacker: Vec3, target: Vec3) -> CameraRoom {
     let s = sides(level_forward(attacker, target));
-    CameraRoom { area_free: s.map(|d| free(phys, attacker, d)), target_visible: s.map(|d| free(phys, target, d)) }
+    CameraRoom { area_free: s.map(|d| free(phys, seam.as_deref_mut(), attacker, d)), target_visible: s.map(|d| free(phys, seam.as_deref_mut(), target, d)) }
 }
 
 /// `want`, or short of it in front of what lies between `from` and it (game space).
-fn clear(phys: &mut PhysState, from: Vec3, want: Vec3) -> Vec3 {
+fn clear(phys: &mut PhysState, seam: Option<&mut SeamCam>, from: Vec3, want: Vec3) -> Vec3 {
     let d = want - from;
     let len = d.length();
     if len < 1e-3 {
         return want;
     }
-    match phys.ray(from.to_array(), (d / len).to_array(), len + WALL_MARGIN, ray_filter()) {
-        Some(h) => from + d / len * (h.distance - WALL_MARGIN).clamp(0.0, len),
+    match seam_free(phys, seam, from, d / len, len + WALL_MARGIN) {
+        Some(dist) => from + d / len * (dist - WALL_MARGIN).clamp(0.0, len),
         None => want,
     }
 }
@@ -801,7 +872,7 @@ fn player_look(p: &Player) -> Vec3 {
 /// the two measured as none [observed: the fork owner's playtest 2026-11-10, "the kill
 /// camera still shows/rotates around the player character and not the target/killed
 /// NPC"; the run's log, `room right/left/back/front 0/0/0/0`].
-fn middle(phys: &PhysState, player: &Player, actor: FormId) -> Option<Vec3> {
+fn middle(phys: &PhysState, seam: Option<&SeamCam>, player: &Player, actor: FormId) -> Option<Vec3> {
     if actor.0 == 0 {
         return None;
     }
@@ -816,6 +887,18 @@ fn middle(phys: &PhysState, player: &Player, actor: FormId) -> Option<Vec3> {
         .or_else(|| phys.world.drawn_ragdoll_center(actor.0, phys.draw_alpha()))
         .or_else(|| phys.world.ref_collision_middle(actor.0))
         .map(Vec3::from_array)
+        .or_else(|| {
+            // A far-side victim (#8713): its aim point and corpse stand in the far
+            // world; brought into the common frame by `-offset`.
+            let s = seam?;
+            let alpha = s.far.draw_alpha();
+            s.far
+                .world
+                .actor_aim_point(actor.0)
+                .or_else(|| s.far.world.drawn_ragdoll_center(actor.0, alpha))
+                .or_else(|| s.far.world.ref_collision_middle(actor.0))
+                .map(|p| Vec3::from_array(p) - Vec3::from_array(s.off))
+        })
 }
 
 /// Resolve the tracked projectile's `(position, forward_unit_dir)` in game space,
@@ -848,13 +931,14 @@ fn update(
     mut models: ModelCtx,
     setting: Option<Res<KillCamSetting>>,
     mouse: Option<Res<ButtonInput<MouseButton>>>,
-    (tweaks, place): (Option<Res<crate::tweaks::TweakSettings>>, crate::script::ScriptPlace),
+    (tweaks, place, (seam_staged, mut seam_far_phys)): (Option<Res<crate::tweaks::TweakSettings>>, crate::script::ScriptPlace, SeamIn),
 ) {
     let setting = setting.map_or_else(KillCamSetting::default, |s| *s);
     // The player's tweak: a right click ends the camera [design: docs/design/tweaks.md;
     // the plugin also uses Tab, which opens the Pip-Boy here].
     let skip_key = tweaks.as_ref().is_some_and(|t| t.kill_cam_exit_key) && mouse.is_some_and(|m| m.just_pressed(MouseButton::Right));
     let cam = &mut *cam;
+    let mut seam_cam = SeamCam::of(seam_staged.as_deref(), seam_far_phys.as_deref_mut());
     let itr_before = itr_playing_target(cam);
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     let playing = *state.get() == PlayState::Playing;
@@ -862,7 +946,7 @@ fn update(
     // The frame after a kill camera: how far its target's drawn place moved as the clock
     // came back (`TargetMoved`; a jump would show here).
     if let Some((target, was)) = cam.after.take() {
-        if let Some(at) = middle(&phys, &player, target) {
+        if let Some(at) = middle(&phys, seam_cam.as_ref(), &player, target) {
             info!("kill camera: in the frame after it the target's drawn place moved {:.1} units (the clock at {:.2})", was.distance(at), virt.relative_speed());
         }
     }
@@ -912,7 +996,7 @@ fn update(
             return None;
         }
         let &(target, weapon, condition) = outside.last()?;
-        let at = middle(&phys, &player, target)?;
+        let at = middle(&phys, seam_cam.as_ref(), &player, target)?;
         let eye = player_middle(&player);
         Some(VatsShot { weapon, target, distance: f64::from(eye.distance(at)), condition, success: true, height: f64::from(at.z - player.feet[2]), action: VATS_ACTION_KILL_CAM })
     });
@@ -973,8 +1057,8 @@ fn update(
     if let Some(shot) = killed {
         let name = rt.game.data.name(shot.target);
         let attacker = player_middle(&player);
-        let room = match middle(&phys, &player, shot.target) {
-            Some(t) => measure_room(&mut phys, attacker, t),
+        let room = match middle(&phys, seam_cam.as_ref(), &player, shot.target) {
+            Some(t) => measure_room(&mut phys, seam_cam.as_mut(), attacker, t),
             None => CameraRoom::default(),
         };
         let outcome = rt.game.kill_outcome(shot.target);
@@ -1025,10 +1109,10 @@ fn update(
         }
         if cam.show.is_none() && playing && !player_dead {
             let attacker = player_middle(&player);
-            let world_target = middle(&phys, &player, ask.shot.target);
+            let world_target = middle(&phys, seam_cam.as_ref(), &player, ask.shot.target);
             let target_pos = world_target.or_else(|| vats.mark_point(ask.mark).map(Vec3::from_array));
             let room = match target_pos {
-                Some(t) => measure_room(&mut phys, attacker, t),
+                Some(t) => measure_room(&mut phys, seam_cam.as_mut(), attacker, t),
                 None => CameraRoom::default(),
             };
             let action = match ask.stage {
@@ -1107,7 +1191,7 @@ fn update(
                     if first_attack || cam.angle.is_none() || (ask.stage == CamStage::Shoot && cam.angle_for >= ANGLE_DWELL) {
                         let at = cam.angle.map_or(0, |i| (i + 1) % Angle::CYCLE.len());
                         (cam.angle, cam.angle_for) = (Some(at), 0.0);
-                        cam.angle_side = roomier_side(&mut phys, Angle::CYCLE[at], attacker, player_look(&player), target);
+                        cam.angle_side = roomier_side(&mut phys, seam_cam.as_mut(), Angle::CYCLE[at], attacker, player_look(&player), target);
                     }
                     Some((Angle::CYCLE[cam.angle.unwrap_or(0)], cam.angle_side))
                 } else {
@@ -1183,7 +1267,7 @@ fn update(
     let frozen = show.seen.is_some()
         && tweaks.as_ref().is_some_and(|t| t.vats_stop_following_dead)
         && rt.game.is_dead(show.target);
-    if let Some(at) = middle(&phys, &player, show.target).filter(|_| !frozen) {
+    if let Some(at) = middle(&phys, seam_cam.as_ref(), &player, show.target).filter(|_| !frozen) {
         if show.kind == Kind::Kill {
             let id = show.target.0;
             let moving = !phys.world.ragdoll_asleep(id) && phys.world.ragdoll_center_speed(id).is_some_and(|v| v >= STILL_SPEED);
@@ -1256,7 +1340,7 @@ fn update(
                 show.next += 1;
                 show.last_placed = None;
                 let attacker = player_middle(&player);
-                let target_center = show.seen.or_else(|| middle(&phys, &player, show.target)).unwrap_or(attacker);
+                let target_center = show.seen.or_else(|| middle(&phys, seam_cam.as_ref(), &player, show.target)).unwrap_or(attacker);
                 let target = target_point(target_center, show.focus, &def);
                 let first_person = def.has(FIRST_PERSON_CAMERA);
                 // Play the shot's CAMS NIF model for both kill cameras and classic VATS
@@ -1277,7 +1361,7 @@ fn update(
                             if advance {
                                 let at = cam.angle.map_or(0, |i| (i + 1) % Angle::CYCLE.len());
                                 (cam.angle, cam.angle_for) = (Some(at), 0.0);
-                                cam.angle_side = roomier_side(&mut phys, Angle::CYCLE[at], attacker, player_look(&player), target_center);
+                                cam.angle_side = roomier_side(&mut phys, seam_cam.as_mut(), Angle::CYCLE[at], attacker, player_look(&player), target_center);
                             }
                             Some((Angle::CYCLE[cam.angle.unwrap_or(0)], cam.angle_side))
                         }
@@ -1496,9 +1580,11 @@ fn place(
     mut phys: ResMut<PhysState>,
     combat: Option<Res<crate::combat::Combat>>,
     mut cams: Query<(&mut Transform, Option<&mut Projection>), With<PlayerCamera>>,
+    (seam_staged, mut seam_far_phys): SeamIn,
 ) {
     let Ok((mut t, proj)) = cams.single_mut() else { return };
     let cam = &mut *cam;
+    let mut seam_cam = SeamCam::of(seam_staged.as_deref(), seam_far_phys.as_deref_mut());
     let want_fov_x = match cam.show.as_ref() {
         Some(s) => s
             .angle
@@ -1532,9 +1618,10 @@ fn place(
         },
     };
     if let Some((angle, side, who, seen)) = angled {
-        let target = seen.or_else(|| middle(&phys, &player, who)).unwrap_or(attacker);
+        let target = seen.or_else(|| middle(&phys, seam_cam.as_ref(), &player, who)).unwrap_or(attacker);
         let Some((want, look)) = angle_spot(angle, side, attacker, player_look(&player), target) else { return };
-        let eye = clear(&mut phys, look, want);
+        let eye = clear(&mut phys, seam_cam.as_mut(), look, want);
+        let eye = seam_cam.as_ref().map_or(eye, |s| s.near_side_eye(eye, look, Vec3::from_array(player.eye())));
         let (from, to) = (space::to_bevy(eye.to_array()), space::to_bevy(look.to_array()));
         if (to - from).length_squared() > 1e-4 && from.is_finite() && to.is_finite() {
             *t = Transform::from_translation(from).looking_at(to, Vec3::Y);
@@ -1546,7 +1633,7 @@ fn place(
     let proj_pos = proj.map(|(p, _)| p);
     let Some(p) = show.playing.as_ref() else { return };
     let Some(model) = p.model.as_ref() else { return };
-    let target_center = show.seen.or_else(|| middle(&phys, &player, show.target)).unwrap_or(attacker);
+    let target_center = show.seen.or_else(|| middle(&phys, seam_cam.as_ref(), &player, show.target)).unwrap_or(attacker);
     // `POSITION_FOLLOWS_LOCATION` and `ROTATION_FOLLOWS_TARGET` control position/look
     // tracking as normal; `DONT_FOLLOW_BONE` drops only the hit-location bone focus rise
     // so the camera anchors on actor center instead of the struck bone offset.
@@ -1570,7 +1657,8 @@ fn place(
     let look = if p.def.has(ROTATION_FOLLOWS_TARGET) { look_point(&p.def, player_look(&player), target, proj_pos) } else { p.look };
     let (at, turn) = model.sample(p.real, p.def.has(START_AT_TIME_ZERO));
     let want = in_frame(origin, forward, at);
-    let eye = clear(&mut phys, look, want);
+    let eye = clear(&mut phys, seam_cam.as_mut(), look, want);
+    let eye = seam_cam.as_ref().map_or(eye, |s| s.near_side_eye(eye, look, Vec3::from_array(player.eye())));
     // The model's sway: its turn since its first key, about the frame's axes.
     let sway = turn * p.first_turn.inverse();
     let (axis, angle) = sway.to_axis_angle();
@@ -1584,6 +1672,16 @@ fn place(
     let base = Transform::from_translation(from).looking_at(to, Vec3::Y);
     let out = Transform { translation: from, rotation: (sway_bevy * base.rotation).normalize(), scale: Vec3::ONE };
     if out.translation.is_finite() && out.rotation.is_finite() {
+        if show.last_placed.is_none() {
+            // Eye/look/target are common-frame (near-world) coords; the victim's
+            // far-world (sim) place is target + offset while a seam is staged.
+            let (far_victim, eye_side) = seam_cam.as_ref().map_or((None, f32::NAN), |s| (Some(target + Vec3::from_array(s.off)), s.frame.local(eye.to_array())[1]));
+            info!(
+                "kill camera: placement eye ({:.0}, {:.0}, {:.0}) side {:.0} look ({:.0}, {:.0}, {:.0}) want ({:.0}, {:.0}, {:.0}) victim common ({:.0}, {:.0}, {:.0}) victim far {} seam {}",
+                eye.x, eye.y, eye.z, eye_side, look.x, look.y, look.z, want.x, want.y, want.z, target.x, target.y, target.z,
+                far_victim.map_or_else(|| "none".to_string(), |v| format!("({:.0}, {:.0}, {:.0})", v.x, v.y, v.z)), seam_cam.is_some()
+            );
+        }
         *t = out;
         show.last_placed = Some((out, want_fov_x));
     }

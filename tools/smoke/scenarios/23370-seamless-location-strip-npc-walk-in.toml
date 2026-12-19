@@ -1,0 +1,19 @@
+[[scenario]]
+name = "seamless-location-strip-npc-walk-in"
+source = "#8713 (docs/design/seamless-locations.md): a melee hostile on the Strip side runs through the Strip gate's opening into Freeside to what it fights there (combat close-in plans across the seam door, the walker walks through it, no door pursuit)"
+note = "The Strip gate's twin of seamless-location-npc-walk-in (the gate's key in the pack). seamless-location-strip-view's start (200 units in front of the Strip opening's centre on the Strip side, facing it); a mole rat (VCrTier1MoleRatMedNR 0x00167E5C, Very Aggressive, melee) is placed at the player on the Strip side of the gate at 0.5 s and stood 200 units to the player's side and 100 behind at 0.7 s, so it cannot block the player's line through the opening; the player walks in from 1 s to 7 s. The Securitron greeters inside are in sight of it through the opening and it runs at one of them: it reaches the opening before or after the player, whichever it is"
+areas = ["ai", "doors", "detection"]
+paths = ["engine/nvf-play/src/seamless/**", "crates/fnv-nav/src/follow.rs", "crates/fnv-nav/src/graph.rs", "crates/fnv-ai/src/alert.rs", "crates/fnv-game/src/awareness.rs", "engine/nvforever/src/residents.rs", "engine/nvforever/src/detection.rs", "engine/nvforever/src/npc_combat.rs", "engine/nvforever/src/combat_tactics.rs", "engine/nvforever/src/codemod_world_builder.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/portal.wesl"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_GIVE = "00119875:1", NVF_PLAY_TEST_CONSOLE = "0.5:player.placeatme 00167E5C 1;0.8:close", NVF_PLAY_TEST_SCRIPT = "0.7:moveto:placed:00167E5C:player:200:-100:0", NVF_PLAY_TEST_MOVE = "1:1:0:walk,7:0:0" }
+args = ["--play", "--world", "TheStripWorldNew", "--pos=922,8727,1030", "--heading", "46", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 16
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (strip npc walk-in)" },
+  { re = 'seamless: walked through 0x0013BB0D', label = "the player walks in (strip npc walk-in)" },
+  { re = 'ai .*: walks through the seam at 0x0013BB0D', label = "the mole rat walks through the seam (strip npc walk-in)" },
+]
+forbid = [
+  { re = 'door pursuit', label = "a door pursuit instead of a walk-through (strip npc walk-in)" },
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (strip npc walk-in)" },
+  { re = 'seamless: behind black', label = "a crossing behind black (strip npc walk-in)" },
+]

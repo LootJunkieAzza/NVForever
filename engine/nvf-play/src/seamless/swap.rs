@@ -58,12 +58,13 @@ type Swapping = (
     Option<ResMut<'static, StagedPhys>>,
     (ResMut<'static, Player>, ResMut<'static, PlayerControl>, ResMut<'static, PlayerSeat>, ResMut<'static, Location>),
     (ResMut<'static, SimState>, Option<ResMut<'static, ScriptState>>),
-    Query<'static, 'static, &'static mut Transform, With<PlayerCamera>>,
+    Query<'static, 'static, (&'static mut Transform, Option<&'static mut GlobalTransform>, Has<ChildOf>), With<PlayerCamera>>,
 );
 
 /// The play side of a crossing (module notes).
 pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, state: &mut SystemState<Swapping>) {
     let Some(swap) = world.get_resource::<Messages<PlaceSwap>>().and_then(|m| seen.read(m).last().copied()) else { return };
+    let _span = info_span!("seamless::apply_swap").entered();
     let Ok((mut events, time, mut staged, mut count, mut phys, mut staged_phys, (mut player, mut control, mut seat, mut location), (mut sim, mut script), mut cams)) = state.get_mut(world) else {
         warn!("seamless: the crossing of door 0x{:08X} was not applied: the play resources are missing", swap.door);
         return;
@@ -85,7 +86,10 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
         info!("seamless: the player was held by furniture ({:08X}); it lets go", seat.on.unwrap_or(0));
         seat.travelled();
     }
-    let feet = phys.swap_place(other, SwapArrival { feet: swap.feet, heading_deg: swap.heading_deg });
+    let feet = {
+        let _span = info_span!("seamless::swap_physics").entered();
+        phys.swap_place(other, SwapArrival { feet: swap.feet, heading_deg: swap.heading_deg, carried: swap.offset.is_some() })
+    };
     // 2. The player, and what follows the player's move.
     let heading = swap.heading_deg.to_radians();
     let cut = if swap.offset.is_some() {
@@ -99,27 +103,33 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
     player.body_eye = player.body_eye.map(|e| cut.point(e));
     player.body_view = player.body_view.map(|q| Quat::from_rotation_z(cut.yaw) * q);
     control.crosshair = control.crosshair.map(|c| carried(&cut, c));
-    for mut t in &mut cams {
+    for (mut t, gt, parented) in &mut cams {
         carry_camera(&cut, &mut t);
+        // What runs after this in the frame (streaming, the grass's reach) reads the
+        // camera's GlobalTransform, which propagation sets only at the frame's end: a
+        // root camera's is set with its Transform, so they find the camera in the place
+        // it is now in, as they find the place. The near grass was culled for the frame
+        // of a seam walk-through without it [observed: smoke frames at Freeside's east
+        // gate, 2026-12-19, #8713].
+        if let (Some(mut gt), false) = (gt, parented) {
+            *gt = GlobalTransform::from(*t);
+        }
     }
     // 3. The place.
     *location = swap.to;
     // 4. The simulation's player, then the door's activation completed.
     let from = sim.world.peek(FormId::PLAYER_REF).map(|p| (p.cell, p.pos));
     // A seam walk-through (#8713): the near door's own script runs without travel
-    // (BeenToFreeside going in, the bodyguards dismissed coming out), then the
-    // sim pose the script's XTEL put back is restored; the set below puts the
-    // player at the translated feet in the new world.
+    // (BeenToFreeside going in, the bodyguards dismissed coming out; its `Activate`
+    // moves nobody, `Game::complete_seam_crossing` enters the cell); the set below
+    // puts the player at the translated feet in the new world.
     let seam = swap.offset.is_some();
     if seam {
-        let before = sim.world.peek(FormId::PLAYER_REF).map(|p| (p.cell, p.pos, p.rot));
         if let Some(s) = script.as_deref_mut() {
+            let _span = info_span!("seamless::swap_script").entered();
             if let Err(e) = crate::script::activate_by_hand_deferred(Some(s), &mut sim, swap.door) {
                 warn!("seamless: seam door 0x{:08X}'s script: {e}", swap.door);
             }
-        }
-        if let (Some((cell, pos, rot)), Ok(p)) = (before, sim.world.get(FormId::PLAYER_REF)) {
-            (p.cell, p.pos, p.rot) = (cell, pos, rot);
         }
     }
     match sim.world.get(FormId::PLAYER_REF) {
@@ -132,6 +142,7 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
     let completed = staged.crossing.is_some_and(|c| c.completed);
     if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
         with_world(rt, &mut sim, |rt| {
+            let _span = info_span!("seamless::swap_enter").entered();
             if seam {
                 rt.game.complete_seam_crossing(FormId(swap.door), Some(FormId(swap.cell)));
             } else if !completed {
@@ -149,6 +160,15 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
     let now = time.elapsed_secs();
     let (frames, secs) = staged.crossing.map_or((0, 0.0), |c| (c.frames, now - c.began));
     info!("seamless: crossed 0x{:08X} into {:?} ({:?}, {frames} frames and {secs:.2} s from E)", swap.door, swap.to, swap.mode);
+    if seam {
+        // What the eye takes at the flip: the floor the arrival rule put the feet on
+        // against where the translation carried them (`swap.feet`). About -4.5 through
+        // the east gate, -6 through the north gate and within 1 of 0 through the Strip's:
+        // their offsets are trimmed to the floors (`seam::SEAM_FLOOR_TRIM`; untrimmed the
+        // north's was +15 in and -27 out, the Strip's +26 and -26 [observed, 2026-12-19,
+        // #8713]). The gates' smoke scenarios bound it under 10.
+        info!("seamless: crossing step {:+.1} (feet carried to z {:.1}, put down at z {:.1})", feet[2] - swap.feet[2], swap.feet[2], feet[2]);
+    }
     // 6. The place left, staged behind the door arrived at. Its XTEL lands in front of the
     // door used, in the cell `teleport_cell` gives it (a mutual link has it).
     let back = sim.refs.get(FormId(link.partner)).and_then(|q| q.teleport).and_then(|tq| Some((sim.refs.teleport_cell(&tq)?.0, (tq.pos, heading_deg(tq.rot)))));

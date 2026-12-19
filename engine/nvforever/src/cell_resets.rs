@@ -31,6 +31,7 @@ fn show_resets(
     script: Option<ResMut<ScriptState>>,
     mut ragdolls: ResMut<Ragdolls>,
     mut phys: Option<ResMut<PhysState>>,
+    mut staged_phys: Option<ResMut<nvf_play::phys::StagedPhys>>,
     mut residents: Option<ResMut<crate::residents::Residents>>,
     corpses: Query<Shown, ShownDead>,
 ) {
@@ -65,6 +66,9 @@ fn show_resets(
         ragdolls.rest.remove(id);
         if let Some(p) = phys.as_deref_mut() {
             p.world.remove_ragdoll(*id);
+        }
+        if let Some(f) = staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut()) {
+            f.world.remove_ragdoll(*id);
         }
         if residents.as_deref_mut().is_some_and(|r| r.redraw(&mut commands, *id)) {
             redrawn.insert(*id);

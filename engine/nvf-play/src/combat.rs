@@ -3127,7 +3127,7 @@ fn perk_knockdown(c: &mut Combat, mut script: Option<&mut ScriptState>, sim: &mu
 /// (`crate::coop_downed::CoopMeltdown`); the blast then goes out to the others as the
 /// host's own do (the explosion item). A guest's game gives none off itself, so there is one per kill.
 #[allow(clippy::too_many_arguments)]
-fn meltdown(mut c: ResMut<Combat>, mut hits: MessageReader<ActorHit>, mut script: Option<ResMut<ScriptState>>, mut sim: ResMut<SimState>, phys: Res<PhysState>, guests: Option<Res<crate::coop_downed::CoopMeltdown>>, mut done: Local<HashSet<u32>>) {
+fn meltdown(mut c: ResMut<Combat>, mut hits: MessageReader<ActorHit>, mut script: Option<ResMut<ScriptState>>, mut sim: ResMut<SimState>, phys: Res<PhysState>, guests: Option<Res<crate::coop_downed::CoopMeltdown>>, mut seam_shots: SeamShots, mut done: Local<HashSet<u32>>) {
     let kills: Vec<(u32, FormId, FormId)> = hits.read().filter(|h| h.died).filter_map(|h| Some((h.form_id, h.by?, h.weapon?))).collect();
     for (victim, by, weapon) in kills {
         let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
@@ -3149,7 +3149,17 @@ fn meltdown(mut c: ResMut<Combat>, mut hits: MessageReader<ActorHit>, mut script
             warn!("combat: Meltdown: the load order's DOBJ names no Meltdown Explosion");
             continue;
         };
-        let Some(at) = phys.world.actor_aim_point(victim).or_else(|| sim.world.peek(FormId(victim)).map(|r| [r.pos[0], r.pos[1], r.pos[2] + 60.0])) else { continue };
+        let seam_world = seam_far_world(seam_shots.0.as_deref());
+        let seam = seam_through(&mut seam_shots);
+        let Some(at) = phys.world.actor_aim_point(victim).or_else(|| seam.as_ref().and_then(|s| s.far.borrow().actor_aim_point(victim).map(|p| vec::sub(p, s.offset)))).or_else(|| sim.world.peek(FormId(victim)).map(|r| {
+            let p = [r.pos[0], r.pos[1], r.pos[2] + 60.0];
+            // A far victim with no volume yet: its sim position is in the far world's
+            // coordinates, brought into the common frame here.
+            match seam_world {
+                Some((world, off)) if ref_worldspace(&sim, FormId(victim)) == Some(world) => vec::sub(p, off),
+                _ => p,
+            }
+        })) else { continue };
         done.insert(victim);
         info!("combat: Meltdown: {} gives off {} ({by}'s kill with {})", FormId(victim), c.forms.explosions.get(&explosion).and_then(|x| x.edid.as_deref()).unwrap_or("?"), c.forms.weapons.get(&weapon).and_then(|w| w.edid.as_deref()).unwrap_or("?"));
         c.meltdowns.insert(explosion);
@@ -4238,7 +4248,7 @@ impl<'a> SeamThrough<'a> {
             return None;
         }
         let far = &mut far?.0.as_deref_mut()?.world;
-        Some(SeamThrough { frame: link.near, offset: vec::sub(link.far.centre(), link.near.centre()), far: std::cell::RefCell::new(far) })
+        Some(SeamThrough { frame: link.near, offset: link.offset, far: std::cell::RefCell::new(far) })
     }
 
     /// Whether `p` (near frame) is on the far world's side: behind the plane, within
@@ -4250,9 +4260,35 @@ impl<'a> SeamThrough<'a> {
 }
 
 impl<'a> PhysView<'a> {
-    /// This view with a staged seam's opening, for shots ([`SeamThrough`]).
-    pub(crate) fn with_seam(self, seam: Option<SeamThrough<'a>>) -> Self {
-        PhysView { seam, ..self }
+    /// This view with a staged seam's opening, for shots ([`SeamThrough`]) and blasts:
+    /// the far world's living actors and corpses join the near lists at their
+    /// common-frame centres (the far centre minus the seam offset, #8713), so a blast
+    /// through the opening reaches the man inside as it reaches one in this world.
+    /// Their aim points are read from the far world and brought back by the offset
+    /// ([`PhysView::aim_points`]).
+    pub(crate) fn with_seam(mut self, seam: Option<SeamThrough<'a>>) -> Self {
+        if let Some(s) = &seam {
+            let have: std::collections::HashSet<u32> = self.actors.iter().chain(&self.corpses).map(|&(id, ..)| id as u32).collect();
+            let far = s.far.borrow();
+            for id in far.actor_volumes() {
+                if id == FormId::PLAYER_REF.0 || have.contains(&id) {
+                    continue;
+                }
+                if let Some(v) = far.actor_volume(id) {
+                    self.actors.push((id as ActorId, vec::sub(v.center(), s.offset), v.radius));
+                }
+            }
+            for id in far.ragdolls() {
+                if id == FormId::PLAYER_REF.0 || have.contains(&id) || far.actor_volume(id).is_some() {
+                    continue;
+                }
+                if let Some((c, r)) = far.ragdoll_bounds(id) {
+                    self.corpses.push((id as ActorId, vec::sub(c, s.offset), r));
+                }
+            }
+        }
+        self.seam = seam;
+        self
     }
 }
 
@@ -4397,25 +4433,56 @@ impl CombatWorld for PhysView<'_> {
     }
 
     fn cover_ray(&self, from: V3, to: V3) -> Option<WorldHit> {
-        let d = vec::sub(to, from);
-        let len = vec::len(d);
-        if len < 1e-4 {
-            return None;
+        // The world only, as a blast's line of sight reads it (#8713): the part of the
+        // line on the far side of a staged seam is cast in the far world, split at the
+        // opening as shots are; a line that crosses the plane beside the opening is
+        // stopped at the plane, by the wall the opening is in.
+        let cover = |w: &mut PhysWorld, a: V3, b: V3| -> Option<WorldHit> {
+            let d = vec::sub(b, a);
+            let len = vec::len(d);
+            if len < 1e-4 {
+                return None;
+            }
+            let h = w.queries_no_hitvol().ray(a, d, len, &world_only())?;
+            Some(WorldHit {
+                point: h.point,
+                normal: h.normal,
+                distance: h.distance,
+                actor: None,
+                part: None,
+                small_transparent: matches!(h.owner, Owner::Ref { layer, .. } if layer == layers::TRANSPARENT_SMALL || layer == layers::TRANSPARENT_SMALL_ANIM),
+                material: h.material,
+                object: match h.owner {
+                    Owner::Ref { form_id, .. } => Some(form_id as u64),
+                    _ => None,
+                },
+            })
+        };
+        let far = |s: &SeamThrough, a: V3, b: V3| cover(&mut s.far.borrow_mut(), vec::add(a, s.offset), vec::add(b, s.offset)).map(|mut h| {
+            h.point = vec::sub(h.point, s.offset);
+            h
+        });
+        let Some(s) = self.seam.as_ref() else { return cover(&mut self.physics.borrow_mut(), from, to) };
+        let (sa, sb) = (s.frame.local(from)[1], s.frame.local(to)[1]);
+        let far_first = sa <= 0.0;
+        let first = if far_first { far(s, from, to) } else { cover(&mut self.physics.borrow_mut(), from, to) };
+        if (sa > 0.0) == (sb > 0.0) {
+            return first;
         }
-        let h = self.physics.borrow_mut().queries_no_hitvol().ray(from, d, len, &world_only())?;
-        Some(WorldHit {
-            point: h.point,
-            normal: h.normal,
-            distance: h.distance,
-            actor: None,
-            part: None,
-            small_transparent: matches!(h.owner, Owner::Ref { layer, .. } if layer == layers::TRANSPARENT_SMALL || layer == layers::TRANSPARENT_SMALL_ANIM),
-            material: h.material,
-            object: match h.owner {
-                Owner::Ref { form_id, .. } => Some(form_id as u64),
-                _ => None,
-            },
-        })
+        let t = sa / (sa - sb);
+        let plane = vec::add(from, vec::scale(vec::sub(to, from), t));
+        let at_t = vec::len(vec::sub(plane, from));
+        if first.as_ref().is_some_and(|h| h.distance <= at_t) {
+            return first;
+        }
+        match s.frame.crossing(from, to) {
+            // Beside the opening: the wall stands at the plane.
+            None => Some(WorldHit { point: plane, normal: [s.frame.n[0], s.frame.n[1], 0.0], distance: at_t, actor: None, part: None, small_transparent: false, material: None, object: None }),
+            Some(at) => {
+                let rest = if far_first { cover(&mut self.physics.borrow_mut(), at, to) } else { far(s, at, to) };
+                rest.map(|h| WorldHit { distance: at_t + h.distance, ..h })
+            }
+        }
     }
 
     fn actors_near(&self, point: V3, radius: f32) -> Vec<(ActorId, V3)> {
@@ -4441,14 +4508,31 @@ impl CombatWorld for PhysView<'_> {
     }
 
     fn aim_points(&self, actor: ActorId) -> Vec<V3> {
-        let physics = self.physics.borrow();
-        if self.actors.iter().any(|&(id, ..)| id == actor) {
-            physics.actor_part_centers(actor as u32)
+        let near = {
+            let physics = self.physics.borrow();
+            if self.actors.iter().any(|&(id, ..)| id == actor) {
+                physics.actor_part_centers(actor as u32)
+            } else if self.corpses.iter().any(|&(id, ..)| id == actor) {
+                physics.ragdoll_body_centers(actor as u32)
+            } else {
+                Vec::new()
+            }
+        };
+        if !near.is_empty() {
+            return near;
+        }
+        // A far-side actor's parts stand in the far world (`with_seam` listed it there):
+        // read them there and bring them into the common frame.
+        let Some(s) = self.seam.as_ref() else { return near };
+        let far = s.far.borrow();
+        let pts = if self.actors.iter().any(|&(id, ..)| id == actor) {
+            far.actor_part_centers(actor as u32)
         } else if self.corpses.iter().any(|&(id, ..)| id == actor) {
-            physics.ragdoll_body_centers(actor as u32)
+            far.ragdoll_body_centers(actor as u32)
         } else {
             Vec::new()
-        }
+        };
+        pts.into_iter().map(|p| vec::sub(p, s.offset)).collect()
     }
 
     fn water_surface(&self, point: V3) -> Option<f32> {
@@ -4559,6 +4643,33 @@ type SeamShots<'w> = (Option<Res<'w, crate::seamless::Staged>>, Option<ResMut<'w
 /// [`SeamThrough::of`] over [`SeamShots`].
 fn seam_through<'a>((staged, far): &'a mut SeamShots) -> Option<SeamThrough<'a>> {
     SeamThrough::of(staged.as_deref(), far.as_deref_mut())
+}
+
+/// The staged seam's far worldspace and its near-to-far translation, for points
+/// queued in their own world's coordinates (#8713): a far reference's blast or
+/// debris stands where those coordinates fall in this world (about 110,000 units
+/// from the gate) unless brought into the common frame by `-offset`.
+fn seam_far_world(staged: Option<&crate::seamless::Staged>) -> Option<(u32, V3)> {
+    let link = staged?.place.as_ref()?.link;
+    if link.kind != fnv_sim::refs::LinkKind::WorldGate {
+        return None;
+    }
+    Some((link.dest.world, link.offset))
+}
+
+/// The worldspace a placed reference stands in, if it stands anywhere.
+fn ref_worldspace(sim: &SimState, r: FormId) -> Option<u32> {
+    let cell = sim.refs.get(r).and_then(|p| p.cell).or_else(|| sim.world.peek(r).and_then(|s| s.cell))?;
+    sim.refs.cell_world.get(&cell).map(|w| w.0)
+}
+
+/// A point in a far reference's own coordinates, in the common frame: shifted by
+/// `-offset` when `r` stands in the seam's far worldspace, itself otherwise.
+fn common_point(sim: &SimState, r: FormId, p: V3, seam: Option<(u32, V3)>) -> V3 {
+    match seam {
+        Some((world, off)) if ref_worldspace(sim, r) == Some(world) => vec::sub(p, off),
+        _ => p,
+    }
 }
 
 /// An actor's current value as the formulas read it (within its range: S.P.E.C.I.A.L.
@@ -6228,7 +6339,7 @@ fn remote_hits(
             let r = hit.target;
             let ran = script.as_deref_mut().and_then(|s| s.rt.as_mut()).is_some_and(|rt| with_world(rt, &mut sim, |rt| rt.game.hit_object(r, info)));
             if let Some(c) = combat.as_deref_mut() {
-                damage_destructible(c, &mut sim, script.as_deref_mut(), r, hit.dealt, None);
+                damage_destructible(c, &mut sim, script.as_deref_mut(), r, hit.dealt, None, None);
             }
             // Knocked here too: the other players' copies of a loose object follow this
             // world's (a guest's physics does not write back what the host moves), so
@@ -6975,7 +7086,7 @@ fn melee(
     (parts, limbs): (Res<ActorParts>, Res<PlayerLimbs>),
     (sfx, mut sounds, mut impacts, mut loops): (Option<Res<Sfx>>, MessageWriter<PlaySound>, MessageWriter<ImpactFx>, MessageWriter<LoopSound>),
     (mut vats, mut dm, mut knocks): (Option<ResMut<crate::vats_mode::VatsMode>>, ResMut<crate::dismember::Dismemberment>, MessageWriter<Knockback>),
-    (tweaks, mut p2b_hooks): (Option<Res<crate::tweaks::TweakSettings>>, Option<ResMut<crate::codemod_p2b::Phase2bEventQueue>>),
+    (tweaks, mut p2b_hooks, mut seam_shots): (Option<Res<crate::tweaks::TweakSettings>>, Option<ResMut<crate::codemod_p2b::Phase2bEventQueue>>, SeamShots),
 ) {
     sync_condition_penalty(&mut c, script.as_deref());
     let dt = time.delta_secs();
@@ -7136,7 +7247,7 @@ fn melee(
         let hits = {
             // A blow's rays (VATS mode's straight one, the fan, the reach across the ground
             // and the look ahead for an impact) stop on the Transparent layer (#2340).
-            let world = view(&mut phys, script.as_deref(), Some(&sim)).for_melee();
+            let world = view(&mut phys, script.as_deref(), Some(&sim)).with_seam(seam_through(&mut seam_shots)).for_melee();
             let straight = vats_mark.and_then(|(target, point, close, lands)| {
                 // The hit roll missed (vats-mode.md §17.4): the blow lands on no one.
                 if !lands {
@@ -7252,7 +7363,7 @@ fn melee(
                     r,
                     d.dealt,
                 );
-                damage_destructible(c, &mut sim, script.as_deref_mut(), r, dealt, Some(Cause { actor: FormId::PLAYER_REF, weapon: id, vats: vats_mark.is_some() }));
+                damage_destructible(c, &mut sim, script.as_deref_mut(), r, dealt, Some(Cause { actor: FormId::PLAYER_REF, weapon: id, vats: vats_mark.is_some() }), seam_far_world(seam_shots.0.as_deref()));
                 stats.object_scripts += ran as u32;
                 info!(
                     "combat: blow hits {} {r} at ({:.0}, {:.0}, {:.0}){}",
@@ -7482,11 +7593,11 @@ fn ref_pos(sim: &SimState, r: FormId) -> Option<V3> {
 }
 
 /// Queue what a destruction change sets off and report the rest (step C7).
-fn queue_destruction(c: &mut Combat, sim: &SimState, r: FormId, ch: &DestructionChange, cause: Option<Cause>) {
+fn queue_destruction(c: &mut Combat, sim: &SimState, r: FormId, ch: &DestructionChange, cause: Option<Cause>, seam: Option<(u32, V3)>) {
     if ch.after == ch.before {
         return;
     }
-    let at = ref_pos(sim, r).map(|p| [p[0], p[1], p[2] + DESTRUCTION_BLAST_HEIGHT]);
+    let at = ref_pos(sim, r).map(|p| common_point(sim, r, [p[0], p[1], p[2] + DESTRUCTION_BLAST_HEIGHT], seam));
     info!(
         "combat: {r} destruction stage {} -> {}{}{}{}",
         ch.before,
@@ -7504,7 +7615,7 @@ fn queue_destruction(c: &mut Combat, sim: &SimState, r: FormId, ch: &Destruction
 
 /// Object damage to a destructible reference through the script runtime; `cause` set off
 /// the stages' explosions.
-fn damage_destructible(c: &mut Combat, sim: &mut SimState, script: Option<&mut ScriptState>, r: FormId, amount: f32, cause: Option<Cause>) {
+fn damage_destructible(c: &mut Combat, sim: &mut SimState, script: Option<&mut ScriptState>, r: FormId, amount: f32, cause: Option<Cause>, seam: Option<(u32, V3)>) {
     if let Some(p4b) = c.phase4b.as_ref() {
         let pos = sim.world.peek(r).map(|s| s.pos).or_else(|| sim.refs.get(r).map(|p| p.pos)).unwrap_or([0.0; 3]);
         p4b.apply_world_ref_damage(r.0, pos, [0.0, 0.0, 64.0], amount);
@@ -7512,7 +7623,7 @@ fn damage_destructible(c: &mut Combat, sim: &mut SimState, script: Option<&mut S
     let Some(rt) = script.and_then(|s| s.rt.as_mut()) else { return };
     let ch = with_world(rt, sim, |rt| rt.game.damage_object(r, amount as f64));
     if let Some(ch) = ch {
-        queue_destruction(c, sim, r, &ch, cause);
+        queue_destruction(c, sim, r, &ch, cause, seam);
     }
 }
 
@@ -7563,42 +7674,68 @@ fn projectile_zone_hit(sim: &mut SimState, script: Option<&mut ScriptState>, r: 
     }
 }
 
-/// Destructible references whose collision overlaps a sphere, with their distance.
-fn destructibles_near(phys: &mut PhysState, sim: &SimState, script: Option<&ScriptState>, at: V3, radius: f32) -> Vec<(FormId, f32)> {
-    let Some(rt) = script.and_then(|s| s.rt.as_ref()) else { return Vec::new() };
+/// References whose collision overlaps a sphere at `at` (common frame), with whether
+/// the overlap was found in the far world of a staged seam (#8713): the same sphere
+/// at `at + offset` there.
+fn refs_overlapping(phys: &mut PhysState, at: V3, radius: f32, seam: Option<&SeamThrough>) -> Vec<(FormId, bool)> {
     phys.world.update_queries();
     let shape = fnv_collide::Shape::Sphere { radius };
     let pose = fnv_collide::Iso { translation: at, ..fnv_collide::Iso::IDENTITY };
-    let owners = phys.world.queries().overlap(&shape, &pose, &Filter::default()).unwrap_or_default();
+    let mut out: Vec<(FormId, bool)> = phys
+        .world
+        .queries()
+        .overlap(&shape, &pose, &Filter::default())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|o| match o {
+            Owner::Ref { form_id, .. } => Some((FormId(form_id), false)),
+            _ => None,
+        })
+        .collect();
+    if let Some(s) = seam {
+        let mut far = s.far.borrow_mut();
+        far.update_queries();
+        let pose = fnv_collide::Iso { translation: vec::add(at, s.offset), ..fnv_collide::Iso::IDENTITY };
+        for o in far.queries().overlap(&shape, &pose, &Filter::default()).unwrap_or_default() {
+            if let Owner::Ref { form_id, .. } = o {
+                out.push((FormId(form_id), true));
+            }
+        }
+    }
+    out
+}
+
+/// A reference's distance from a blast at `at` (common frame): its own-world
+/// position brought into the common frame when it was found in the far world.
+fn blast_distance(sim: &SimState, r: FormId, at: V3, radius: f32, in_far: bool, seam: Option<&SeamThrough>) -> f32 {
+    ref_pos(sim, r).map_or(radius, |p| {
+        let p = if in_far { seam.map_or(p, |s| vec::sub(p, s.offset)) } else { p };
+        vec::len(vec::sub(p, at)).min(radius)
+    })
+}
+
+/// Destructible references whose collision overlaps a sphere, with their distance.
+fn destructibles_near(phys: &mut PhysState, sim: &SimState, script: Option<&ScriptState>, at: V3, radius: f32, seam: Option<&SeamThrough>) -> Vec<(FormId, f32)> {
+    let Some(rt) = script.and_then(|s| s.rt.as_ref()) else { return Vec::new() };
     let mut out: Vec<(FormId, f32)> = Vec::new();
-    for o in owners {
-        let Owner::Ref { form_id, .. } = o else { continue };
-        let r = FormId(form_id);
+    for (r, in_far) in refs_overlapping(phys, at, radius, seam) {
         if out.iter().any(|x| x.0 == r) || !rt.game.is_destructible(r) {
             continue;
         }
-        let d = ref_pos(sim, r).map_or(radius, |p| vec::len(vec::sub(p, at)).min(radius));
-        out.push((r, d));
+        out.push((r, blast_distance(sim, r, at, radius, in_far, seam)));
     }
     out
 }
 
 /// Every reference whose collision overlaps a sphere, with its distance (for
 /// ShowOff:OnExplosionHitAnyRef; [`destructibles_near`] keeps the destructible ones).
-fn refs_near(phys: &mut PhysState, sim: &SimState, at: V3, radius: f32) -> Vec<(FormId, f32)> {
-    phys.world.update_queries();
-    let shape = fnv_collide::Shape::Sphere { radius };
-    let pose = fnv_collide::Iso { translation: at, ..fnv_collide::Iso::IDENTITY };
-    let owners = phys.world.queries().overlap(&shape, &pose, &Filter::default()).unwrap_or_default();
+fn refs_near(phys: &mut PhysState, sim: &SimState, at: V3, radius: f32, seam: Option<&SeamThrough>) -> Vec<(FormId, f32)> {
     let mut out: Vec<(FormId, f32)> = Vec::new();
-    for o in owners {
-        let Owner::Ref { form_id, .. } = o else { continue };
-        let r = FormId(form_id);
+    for (r, in_far) in refs_overlapping(phys, at, radius, seam) {
         if out.iter().any(|x| x.0 == r) {
             continue;
         }
-        let d = ref_pos(sim, r).map_or(radius, |p| vec::len(vec::sub(p, at)).min(radius));
-        out.push((r, d));
+        out.push((r, blast_distance(sim, r, at, radius, in_far, seam)));
     }
     out
 }
@@ -7901,7 +8038,7 @@ fn actor_attacks(
         if r.as_ref().is_some_and(|r| r.died || r.corpse) && b.target != FormId::PLAYER_REF {
             let from = vec::sub(b.point, vec::scale(b.dir, BLOW_PROBE));
             let to = vec::add(b.point, vec::scale(b.dir, BLOW_PROBE));
-            let facing = facing_part(&view(&mut phys, script.as_deref(), Some(&sim)), b.target.0 as ActorId, from, to);
+            let facing = facing_part(&view(&mut phys, script.as_deref(), Some(&sim)).with_seam(seam_through(&mut seam_shots)), b.target.0 as ActorId, from, to);
             if let Some(check) = r.as_ref().zip(facing).and_then(|(rr, (part, point))| dismember_check(b.target, Some(part), &w, rr, Some(b.attacker), point, b.dir)) {
                 dm.checks.push(check);
             }
@@ -8230,13 +8367,13 @@ fn fly(
                     continue;
                 }
                 effects.5.write(crate::RefChanged::new(id.0));
-                c.boom.push(QueuedBlast { id: explosion, at: pos, cause: Some(Cause { actor, weapon, vats: false }), normal: None, source: None, emitter: None });
+                c.boom.push(QueuedBlast { id: explosion, at: common_point(&sim, id, pos, seam_far_world(seam_shots.0.as_deref())), cause: Some(Cause { actor, weapon, vats: false }), normal: None, source: None, emitter: None });
                 n += 1;
             }
             info!("combat: {actor} detonates placed explosives: {n}");
         }
         for (r, ch) in burning {
-            queue_destruction(c, &sim, r, &ch, None);
+            queue_destruction(c, &sim, r, &ch, None, seam_far_world(seam_shots.0.as_deref()));
         }
     }
     // Each shot is a temporary reference of its PROJ for scripts (`fnv_game::nvse_proj`):
@@ -8780,7 +8917,7 @@ fn fly(
             .and_then(|s| s.rt.as_mut())
             .and_then(|rt| crate::script::with_world(rt, &mut sim, |rt| rt.game.explosion_placed(id, source_actor, at, x.radius)));
         let hits = {
-            let world = view(&mut phys, script.as_deref(), Some(&sim));
+            let world = view(&mut phys, script.as_deref(), Some(&sim)).with_seam(seam_through(&mut seam_shots));
             blast(&world, &c.tuning, &x, at, normal)
         };
         let always = x.flags.iter().any(|f| f == "Knock Down - Always");
@@ -8845,7 +8982,7 @@ fn fly(
                     Some(w)
                 });
                 let (facing, check) = match w.as_ref() {
-                    Some(_) => blast_gore(&view(&mut phys, script.as_deref(), Some(&sim)), target, b.actor, at, x.radius, w.as_ref(), rr, info.attacker, b.push),
+                    Some(_) => blast_gore(&view(&mut phys, script.as_deref(), Some(&sim)).with_seam(seam_through(&mut seam_shots)), target, b.actor, at, x.radius, w.as_ref(), rr, info.attacker, b.push),
                     None => (None, None),
                 };
                 // A corpse caught by a blast says whether it reached the roll (#2346).
@@ -8931,8 +9068,9 @@ fn fly(
         // hypothesis: reached as destructibles are]. A destructible takes what the
         // handlers leave.
         let mut any_ref_damage: Vec<(FormId, f32)> = Vec::new();
+        let seam = seam_through(&mut seam_shots);
         if any_ref {
-            let near: Vec<(FormId, f32)> = refs_near(&mut phys, &sim, at, x.radius)
+            let near: Vec<(FormId, f32)> = refs_near(&mut phys, &sim, at, x.radius, seam.as_ref())
                 .into_iter()
                 .filter(|(r, _)| Some(*r) != emitter && Some(*r) != expl_ref && !any_ref_seen.contains(r) && sim.present(r.0))
                 .collect();
@@ -8943,13 +9081,13 @@ fn fly(
                 any_ref_damage.push((r, out));
             }
         }
-        for (r, d) in destructibles_near(&mut phys, &sim, script.as_deref(), at, x.radius)
+        for (r, d) in destructibles_near(&mut phys, &sim, script.as_deref(), at, x.radius, seam.as_ref())
             .into_iter()
             .filter(|(r, _)| Some(*r) != emitter && sim.present(r.0))
             .collect::<Vec<_>>()
         {
             let dmg = any_ref_damage.iter().find(|(k, _)| *k == r).map_or_else(|| damage::explosion_damage(&c.tuning, x.damage, x.radius, d), |&(_, v)| v);
-            damage_destructible(c, &mut sim, script.as_deref_mut(), r, dmg, cause);
+            damage_destructible(c, &mut sim, script.as_deref_mut(), r, dmg, cause, seam_far_world(seam_shots.0.as_deref()));
         }
         // The gas clouds it reaches go off (`crate::gas_traps`, #2687): a gas cloud's own
         // explosion sets off the clouds beside it this way.
@@ -9167,10 +9305,10 @@ fn fly(
                 let (ap, _) = hit_perks(script.as_deref_mut(), &mut sim, shooter, id, None);
                 let d = damage::hit(&c.rules, &c.tuning, &h, &a, &Target::default(), &ap, &NoPerks, roll);
                 let dealt = resolve_projectile_vats_weakpoint_damage(c.phase4b.as_ref(), &p.by, r, d.dealt);
-                damage_destructible(c, &mut sim, script.as_deref_mut(), r, dealt, Some(Cause::of(&p.by)));
+                damage_destructible(c, &mut sim, script.as_deref_mut(), r, dealt, Some(Cause::of(&p.by)), seam_far_world(seam_shots.0.as_deref()));
                 // A loose object is knocked away.
                 let impulse = vec::scale(p.dir, p.force * OBJECT_PUSH * phys.world.params.units_per_metre);
-                let pushed = phys.world.push_ref(obj as u32, p.point, impulse, OBJECT_PUSH_MAX_SPEED);
+                let pushed = phys.world.push_ref(obj as u32, p.point, impulse, OBJECT_PUSH_MAX_SPEED).or_else(|| seam_through(&mut seam_shots).and_then(|s| s.far.borrow_mut().push_ref(obj as u32, vec::add(p.point, s.offset), impulse, OBJECT_PUSH_MAX_SPEED)));
                 stats.object_scripts += ran as u32;
                 if ran && shooter == FormId::PLAYER_REF {
                     *stats.player_object_hits.entry(r.0).or_default() += 1;
@@ -9278,7 +9416,17 @@ fn fly(
                     stats.blood_won += u32::from(roll < chance);
 
                     let hit = ImpactFx { impact: blood, shooter, point: p.point, normal: p.normal, dir: p.dir, actor: struck, no_spray: false, no_decal, splatter: false, shot: p.by.sound };
-                    let fx = world_blood(&hit, blood, roll, chance, |from, d, reach| world_surface(&mut phys, from, d, reach));
+                    let seam = seam_through(&mut seam_shots);
+                    let fx = world_blood(&hit, blood, roll, chance, |from, d, reach| {
+                        // A far-side hit's splatter lands on the far world's surfaces (#8713).
+                        if let Some(s) = seam.as_ref().filter(|s| s.far_side(from)) {
+                            let f = vec::add(from, s.offset);
+                            if let Some(h) = s.far.borrow_mut().queries().ray(f, d, reach, &world_only()) {
+                                return Some((vec::sub(h.point, s.offset), h.normal));
+                            }
+                        }
+                        world_surface(&mut phys, from, d, reach)
+                    });
                     let by = stats.blood_by.entry(struck.unwrap_or(0)).or_default();
                     *by = (by.0 + 1, by.1 + u32::from(fx.is_some()));
                     if let Some(fx) = fx {

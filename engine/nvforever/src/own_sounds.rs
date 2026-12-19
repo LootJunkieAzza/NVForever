@@ -88,20 +88,42 @@ fn addons(
     transforms: Query<&Transform>,
     parents: Query<&ChildOf>,
     staged_root: Query<Entity, (With<crate::world::StagedRoot>, With<Children>)>,
+    slots: Option<Res<crate::place_layers::PlaceSlots>>,
+    seam_staged: Option<Res<nvf_play::seamless::Staged>>,
     mut out: MessageWriter<SoundSource>,
 ) {
     let (Some(sfx), Ok(root)) = (sfx, root.single()) else { return };
-    // [design, #5771] The staged place (under the other world root, the far side of a
-    // seamless door) is silent until it is the current place.
+    // [design, #5771] The staged place behind a seamless door is silent until it is
+    // the current place. A staged seam's far side (#8713) stands in the common
+    // frame: its emitters (a fire's crackle by the gate) are heard through the
+    // opening within reach, at their common-frame point.
     let staged_root = staged_root.single().ok();
+    let seam_on = slots.as_deref().is_some_and(|s| s.seam);
+    let seam = crate::ragdoll::seam_link(seam_staged.as_deref());
     for (e, em, v) in &emitters {
-        if v.is_some_and(|v| !v.get()) || staged_root.is_some_and(|s| crate::particles::under(e, &parents, s)) {
+        let under_staged = staged_root.is_some_and(|s| crate::particles::under(e, &parents, s));
+        if v.is_some_and(|v| !v.get()) || (under_staged && !seam_on) {
             continue;
         }
         let Some(sound) = sfx.forms.addons.get(&em.index).and_then(|a| a.sound) else { continue };
-        let at = crate::particles::game_affine(e, &transforms, &parents, root).translation;
+        let at = match (under_staged, staged_root, seam.as_ref()) {
+            (true, Some(sr), Some((link, off))) => {
+                let p = crate::particles::game_affine(e, &transforms, &parents, sr).translation.to_array();
+                let common = [p[0] - off[0], p[1] - off[1], p[2] - off[2]];
+                let l = link.near.local(common);
+                if l[0].hypot(l[1]) > fnv_sim::seam::SEAM_REACH {
+                    continue;
+                }
+                if st.addons.insert(e) {
+                    info!("own sounds: a staged-seam add-on sound is heard through the opening at ({:.0}, {:.0}, {:.0})", common[0], common[1], common[2]);
+                }
+                common
+            }
+            (true, _, _) => continue,
+            _ => crate::particles::game_affine(e, &transforms, &parents, root).translation.to_array(),
+        };
         st.addons.insert(e);
-        out.write(SoundSource { key: SoundSource::key(ADDON_KIND, e.to_bits() as u32), sound, at: at.to_array(), looping: false });
+        out.write(SoundSource { key: SoundSource::key(ADDON_KIND, e.to_bits() as u32), sound, at, looping: false });
     }
 }
 

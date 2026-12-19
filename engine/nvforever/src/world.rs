@@ -159,12 +159,23 @@ impl WorldData {
     }
 
     /// Draw worldspace `world` (FormID): index its persistent references by grid square.
+    /// A world indexed before (cached) takes its index from the cache: a seam walk-through
+    /// (#8713) draws the world it was streaming staged, whose index [`WorldData::persistent_in`]
+    /// built then, and indexing it again in the frame of the walk-through (about 6,000
+    /// reference lookups for WastelandNV, on the way out of Freeside) was most of that
+    /// frame's hitch.
     pub fn set_world(&mut self, world: u32) {
+        let _span = info_span!("world::set_world").entered();
+        let cached = self.persistent_cache.lock().ok().and_then(|c| c.get(&world).cloned());
+        let indexed = cached.unwrap_or_else(|| {
+            let built = Arc::new(self.build_persistent(world));
+            if let Ok(mut cache) = self.persistent_cache.lock() {
+                cache.insert(world, Arc::clone(&built));
+            }
+            built
+        });
         self.world = world;
-        self.persistent_by_grid = self.build_persistent(world);
-        if let Ok(mut cache) = self.persistent_cache.lock() {
-            cache.insert(world, Arc::new(self.persistent_by_grid.clone()));
-        }
+        self.persistent_by_grid = (*indexed).clone();
     }
 
     /// The persistent references of worldspace `world` by grid square (the body
@@ -571,6 +582,7 @@ pub fn stream(
     loading: Option<Res<nvf_play::loading::Loading>>,
     children: Query<&Children>,
 ) {
+    let _span = info_span!("world::stream").entered();
     // A handoff's new run loads nothing while the old run still holds its game.
     if !crate::handoff::old_run_gone() {
         return;
@@ -894,6 +906,7 @@ pub fn stream_staged(
     loading: Option<Res<nvf_play::loading::Loading>>,
     children: Query<&Children>,
 ) {
+    let _span = info_span!("world::stream_staged").entered();
     let s = &mut staged.0;
     despawn_dying_up_to(&mut commands, &mut s.dying, &children, (pace.count(DESPAWN_PER_FRAME) / 2).max(1));
     let (Some(p), Ok(root)) = (place.place.as_ref(), root.single()) else { return };
@@ -2864,7 +2877,9 @@ impl Plugin for SeamlessWorldPlugin {
             .add_systems(Update, (apply_place_swap, apply_seam_layer_swap, stage_events).chain().after(nvf_play::PlaySet::Physics).before(stream))
             // The frame `nvf_play::loading` sends the travel (PlaySet::Input), before `travel`.
             .add_systems(Update, release_on_travel.after(nvf_play::PlaySet::Input).before(travel))
-            .add_systems(Update, (stream_staged.run_if(world_not_held), staged_render).chain().after(stream).after(stage_events))
+            // The staged place's cells take their fade ranges as they load, as `fade::fade_cells`
+            // (in main.rs's chain) gives the current place's theirs.
+            .add_systems(Update, (stream_staged.run_if(world_not_held), crate::fade::fade_staged_cells, staged_render).chain().after(stream).after(stage_events))
             // Once every body of the frame is in and the roots are traded, for the next
             // frame's hit volumes (nvf-play `hitvol`).
             .add_systems(PostUpdate, staged_actors);
@@ -2902,6 +2917,7 @@ pub fn apply_place_swap(
 ) {
     let Some(swap) = swaps.read().last().copied() else { return };
     let (Ok((left, left_place)), Ok((entered, entered_place))) = (current.single(), staged_root.single()) else { return };
+    let _span = info_span!("seamless::render_swap").entered();
     streamer.swap_place(&mut staged.0);
     streamer.travels += 1;
     // Behind a held crossing's black (nvf-play `seamless::fade`, which waits for these cells)
@@ -2973,6 +2989,7 @@ pub fn apply_seam_layer_swap(
 ) {
     let Some(swap) = swaps.read().last().copied() else { return };
     let Some(off) = swap.offset else { return };
+    let _span = info_span!("seamless::layer_swap").entered();
     // The distant trees ride inside the traded LOD states: arm their holds.
     lod.trees.arm_hold();
     if let Some(s) = staged_lod.as_deref_mut().and_then(|s| s.0.as_mut()) {
@@ -5042,7 +5059,7 @@ pub(crate) mod tests {
     fn door_link(door: u32, dest: Location) -> DoorLink {
         let frame = |origin| fnv_world::doorway::DoorFrame { origin, n: [0.0, 1.0], half_width: 45.0, height: 140.0 };
         let kind = if dest.interior.is_some() { fnv_sim::refs::LinkKind::ExteriorInterior } else { fnv_sim::refs::LinkKind::InteriorExterior };
-        DoorLink { door, partner: door + 1, kind, near: frame([0.0; 3]), far: frame([4200.0, 9000.0, 0.0]), dest, cell: dest.interior.unwrap_or(0xE1), arrival: ([4200.0, 9060.0, 0.0], 15.0) }
+        DoorLink { door, partner: door + 1, kind, near: frame([0.0; 3]), far: frame([4200.0, 9000.0, 0.0]), offset: [4200.0, 9000.0, 0.0], dest, cell: dest.interior.unwrap_or(0xE1), arrival: ([4200.0, 9060.0, 0.0], 15.0) }
     }
 
     /// `WORLD` drawn, with a worldspace record of its own (the distant LOD looks it up).

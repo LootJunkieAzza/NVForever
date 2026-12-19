@@ -84,6 +84,9 @@ static LONGEST_WAIT_US: AtomicU64 = AtomicU64::new(0);
 /// Frames an actor's cached equipment is kept without being asked for (`read_ahead`)
 /// [engineering choice: waiting actors ask every frame].
 const STILL_WANTED_FRAMES: u64 = 30;
+/// Frames after a seamless crossing before the ring of actors around the new place is
+/// listed (`read_ahead`) [engineering choice: about 30 ms, past the crossing's frame].
+const RING_HOLD_FRAMES: u8 = 3;
 /// A wait longer than this is an actor that left view before it was drawn.
 const STALE_WAIT: Duration = Duration::from_secs(20);
 
@@ -560,6 +563,9 @@ pub fn read_ahead(
     mut models: ModelCtx,
     time: Res<Time>,
     pace: Res<crate::stream_pace::StreamPace>,
+    swaps: Option<Res<nvf_play::seamless::SwapCount>>,
+    mut swaps_seen: Local<u32>,
+    mut ring_hold: Local<u8>,
 ) {
     // A handoff's new run reads nothing ahead while the old run still holds its game.
     if !crate::handoff::old_run_gone() {
@@ -608,9 +614,20 @@ pub fn read_ahead(
         ahead.actors_listed += listed.len();
         info!("actor read-ahead: under the start's screen, {} actors of the {} loaded cells listed", listed.len(), if streamer.interior.is_some() { 1 } else { streamer.loaded.len() });
     }
+    // A seamless crossing (`nvf_play::seamless::SwapCount`) puts the loaded grid in another
+    // place in one frame, with the swap's other work around it: the ring is listed a few
+    // frames later, not in the crossing's own (1.9 ms at Freeside's east gate, 5.9 ms the
+    // way out into WastelandNV [observed 2026-12-19, `profile hitch`, #8713]). Nothing reads
+    // an actor ahead before it is near, so the wait costs nothing seen.
+    let crossings = swaps.as_deref().map_or(0, |s| s.0);
+    if std::mem::replace(&mut *swaps_seen, crossings) != crossings {
+        *ring_hold = RING_HOLD_FRAMES;
+    }
+    let holding = *ring_hold > 0;
+    *ring_hold = ring_hold.saturating_sub(1);
     // Outdoors, once the start's cells are in.
     let centre = streamer.centre.filter(|_| streamer.interior.is_none() && streamer.settled);
-    if centre.is_some() && centre != ahead.centre {
+    if centre.is_some() && centre != ahead.centre && !holding {
         let _span = info_span!("readahead::list_ring").entered();
         let cells = ring(centre.unwrap_or_default(), streamer.radius);
         let mut listed = HashSet::new();
@@ -647,7 +664,9 @@ pub fn read_ahead(
     ahead.anims_wanted.clear();
     // Waiting actors ask every frame; one not asked for in a few frames was drawn or left view.
     ahead.equipment.next_frame(STILL_WANTED_FRAMES);
-    ahead.centre = centre;
+    if !holding || centre.is_none() {
+        ahead.centre = centre;
+    }
     // FaceGen files read: into the cache (unless read here meanwhile).
     if !ahead.facegen.is_empty() {
         let mut cache = aw.facegen.lock().expect("facegen cache");

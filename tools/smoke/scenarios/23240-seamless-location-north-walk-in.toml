@@ -4,17 +4,20 @@ source = "#8713 (docs/design/seamless-locations.md): walking through the north g
 note = "seamless-location-north-view's start (200 units in front of the north opening's centre, facing it); a walk forward from 1 s to 6 s through the opening. Frames at 2, 3, 4 and 5 s (flatness logged)"
 areas = ["loading", "doors", "render"]
 paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-sim/src/seam.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/portal.wesl", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/doors.rs", "engine/nvf-play/src/phys/prepare.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_MOVE = "1:1:0:walk,6:0:0", NVF_PLAY_TEST_SHOTS = "2:seamless_location_north_walk_in_1.png,3:seamless_location_north_walk_in_2.png,4:seamless_location_north_walk_in_3.png,5:seamless_location_north_walk_in_4.png" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_CONSOLE = "7:sqv VFreeformFreeside;7.3:close", NVF_PLAY_TEST_MOVE = "1:1:0:walk,6:0:0", NVF_PLAY_TEST_SHOTS = "2:seamless_location_north_walk_in_1.png,3:seamless_location_north_walk_in_2.png,4:seamless_location_north_walk_in_3.png,5:seamless_location_north_walk_in_4.png" }
 args = ["--play", "--pos=-9726,111814,4355", "--heading", "215", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 9
 manual = "seamless_location_north_walk_in_*.png: the arch coming closer, then Freeside's north street around the player, no grey or black frame"
 expect = [
+  { re = 'seamless: crossing step [+-][0-9]\.[0-9] \(', label = "the feet are put down within 10 units of where the translation carried them (north walk-in)" },
   { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (north walk-in)" },
   { re = 'seamless: seam 0x00116420 <-> 0x00116424, offset', label = "the north gate's seam is built (north walk-in)" },
   { re = 'seamless: walked through 0x00116420 into Location \{ world: 1235277.* \(seam\)', label = "walked through the opening into FreesideNorthWorld (north walk-in)" },
   { re = 'sky: seam into', label = "the sky's weather kept across the seam (north walk-in)" },
+  { re = 'console:\s+BeenToFreeside = 1\b', label = "the north gate's script ran: BeenToFreeside 1 (north walk-in)" },
 ]
 forbid = [
+  { re = 'seamless: crossing step [+-][0-9]{2,}\.', label = "a floor step of 10 units or more at the flip (north walk-in)" },
   { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (north walk-in)" },
   { re = 'seamless: behind black', label = "a crossing behind black (north walk-in)" },
   { re = 'render: worldspace', after = 'test aid: ready after', label = "a render world switch (north walk-in)" },

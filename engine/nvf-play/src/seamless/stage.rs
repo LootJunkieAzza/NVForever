@@ -117,6 +117,12 @@ pub fn blocked(hit: Option<f32>, to_opening: f32) -> bool {
     hit.is_some_and(|h| h < to_opening - RAY_SLACK)
 }
 
+/// The seam among `doors` (door, the eye's distance to its opening) nearest the eye, when one
+/// is within [`SEAM_STAGE_REACH`] [design, #8713].
+fn nearest_within(doors: impl Iterator<Item = (u32, f32)>) -> Option<(u32, f32)> {
+    doors.filter(|&(_, d)| d <= SEAM_STAGE_REACH).min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
 /// What a selection does: stage the best candidate (`best`: door, distance) when nothing is
 /// staged; replace the staged door (`staged`: door, distance) with it once it has been
 /// [`NEARER`] or less for [`DWELL`] seconds (`dwell`: such a door and since when). The door to
@@ -178,15 +184,19 @@ fn opening(d: &PlayData, r: &PlacedRef, marker: [f32; 3]) -> DoorFrame {
     bounds.and_then(|b| door_frame(r.pos, r.rot, r.scale.unwrap_or(1.0), b, marker)).unwrap_or_else(|| marker_frame(r.pos, r.rot, marker))
 }
 
-/// A seam gate door's opening ([`opening`]), except that a door whose own
-/// bounds are degenerate takes its partner's base bounds at its own scale:
-/// the Strip gate's outside door 0x0013BB0D has an all-zero OBND
-/// [observed: fnvtool over FalloutNV.esm], and a marker frame there (48
-/// wide) would misplace the walk-through, the portal and the shot split
-/// that read this link. The same fallback `seamless::seam::seam_frame`
-/// applies when building the seam table, so link and table frames agree
-/// [design, #8713].
-fn seam_opening(d: &PlayData, r: &PlacedRef, partner: &PlacedRef, marker: [f32; 3]) -> DoorFrame {
+/// A seam gate door's opening: its gate model's passage
+/// (`super::seam::passage_frame`) when the gate reference stands, else
+/// [`opening`], except that a door whose own bounds are degenerate takes its
+/// partner's base bounds at its own scale: the Strip gate's outside door
+/// 0x0013BB0D has an all-zero OBND [observed: fnvtool over FalloutNV.esm], and
+/// a marker frame there (48 wide) would misplace the walk-through, the portal
+/// and the shot split that read this link. The same preference and fallback
+/// `seamless::seam::seam_frame` applies when building the seam table, so link
+/// and table frames agree [design, #8713].
+fn seam_opening(d: &PlayData, refs: &fnv_sim::RefTable, r: &PlacedRef, partner: &PlacedRef, marker: [f32; 3]) -> DoorFrame {
+    if let Some(f) = super::seam::passage_frame(refs, r.id.0) {
+        return f;
+    }
     let bounds = |base: u32| fnv_world::placed::door_record(d.lo, d.schema, base).and_then(|rec| rec.bounds);
     let scale = r.scale.unwrap_or(1.0);
     bounds(r.base.0)
@@ -240,14 +250,24 @@ pub fn stageable(sim: &SimState, d: &PlayData, here: Location, door: u32, seam: 
         // frame faces its arrivals in its own world (the partner's XTEL lands in front
         // of this door; its own XTEL is in the other world's coordinates), and the
         // arrival is the far opening's origin at ground height, not the XTEL.
-        let near = seam_opening(d, p, q, back.pos);
-        let far = seam_opening(d, q, p, there.pos);
+        let near = seam_opening(d, refs, p, q, back.pos);
+        let far = seam_opening(d, refs, q, p, there.pos);
         (near, far, (far.origin, heading_deg(q.rot)))
     } else {
         (opening(d, p, back.pos), opening(d, q, there.pos), (there.pos, heading_deg(there.rot)))
     };
-    let link = DoorLink { door, partner: l.to_door.0, kind: l.kind, near, far, dest, cell: l.to_cell.0, arrival };
+    let link = DoorLink { door, partner: l.to_door.0, kind: l.kind, near, far, offset: std::array::from_fn(|k| far.centre()[k] - near.centre()[k]), dest, cell: l.to_cell.0, arrival };
     Some(Ok(link))
+}
+
+/// `link` with a seam gate's trimmed offset from the seam table ([`DoorLink::offset`]):
+/// the one offset the flip and the staged root's parent read. A link that is no seam
+/// door keeps what [`stageable`] gave it [design, #8713].
+fn with_seam_offset(mut link: DoorLink, frames: &super::seam::SeamFrames) -> DoorLink {
+    if let Some(s) = frames.table.iter().find(|s| s.door.0 == link.door || s.partner.0 == link.door) {
+        link.offset = if s.door.0 == link.door { s.offset } else { [-s.offset[0], -s.offset[1], -s.offset[2]] };
+    }
+    link
 }
 
 /// What the staged place for `link` still waits for before it is ready (none: ready): its
@@ -413,7 +433,7 @@ pub fn stage(
     }
     // E on a door whose far side is not staged: staged at once, the black held meanwhile.
     if let Some(link) = staged.crossing_unstaged() {
-        staged.stage(link, now, "another door taken", &mut send);
+        staged.stage(with_seam_offset(link, &seam_frames), now, "another door taken", &mut send);
         st.dwell = None;
     }
     // Ready: rendered and settled for this destination, and the staged physics world streamed
@@ -434,21 +454,42 @@ pub fn stage(
     if seam_on && crossing.is_none() {
         if let (Some(player), Some(here)) = (player.as_deref(), location.as_deref().copied()) {
             let eye = player.eye();
-            let staged_seam = staged.place.as_ref().filter(|p| seam_frames.frames.contains_key(&p.link.door)).map(|p| (p.link.door, p.link.near));
-            if let Some((_, near)) = staged_seam {
-                if distance(&near, eye) > SEAM_RELEASE_REACH {
-                    staged.release("away from the seam", &mut send);
+            // A seam held shut (its gate locked, `seam::hold_locked_seams`) is an ordinary
+            // door again: not staged, and released at once when it was [design, #8713].
+            let open = |door: u32| script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.seams.of_door(FormId(door)).is_some());
+            let held = staged.place.as_ref().filter(|p| seam_frames.frames.contains_key(&p.link.door)).map(|p| (p.link.door, distance(&p.link.near, eye)));
+            if let Some((door, d)) = held {
+                let why = if d > SEAM_RELEASE_REACH {
+                    Some("away from the seam")
+                } else if !open(door) {
+                    Some("its gate is locked")
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    staged.release(why, &mut send);
                     st.dwell = None;
                 }
             }
-            let cand = seam_frames.table.iter().find_map(|s| {
+            let staged_seam = staged.place.as_ref().filter(|p| seam_frames.frames.contains_key(&p.link.door)).map(|p| (p.link.door, distance(&p.link.near, eye)));
+            // The nearest seam within reach is staged. East and North join one pair of
+            // worlds 8,713 units apart in the Mojave: the first of the table within
+            // reach was staged, the east gate's, until the eye was beyond the release
+            // reach of it, so walking from the east gate to the north one the staged far
+            // side was still the east's, at its offset, when the north gate came in
+            // reach [observed: GateParityAudit, 2026-12-19]. The staged seam stays while
+            // within reach, replaced by another a quarter nearer or more for the dwell
+            // as the doors' are [design, #8713].
+            let keep = staged_seam.filter(|&(_, d)| d <= SEAM_STAGE_REACH);
+            let best = nearest_within(seam_frames.table.iter().filter_map(|s| {
                 let door = if s.world.0 == here.world { s.door } else if s.partner_world.0 == here.world { s.partner } else { return None };
-                let f = seam_frames.frames.get(&door.0)?;
-                (distance(f, eye) <= SEAM_STAGE_REACH).then_some(door.0)
-            });
+                open(door.0).then_some(())?;
+                Some((door.0, distance(seam_frames.frames.get(&door.0)?, eye)))
+            }));
+            let cand = choose(keep, best, &mut st.dwell, now).or(keep.map(|(door, _)| door));
             if let Some(door) = cand {
                 if let Some(Ok(link)) = stageable(&sim, &d, here, door, true) {
-                    staged.stage(link, now, "a seam", &mut send);
+                    staged.stage(with_seam_offset(link, &seam_frames), now, "a seam", &mut send);
                     return;
                 }
             }
@@ -501,7 +542,7 @@ pub fn stage(
     let best = scored.iter().copied().find(|&(_, door)| built[&door].as_ref().is_some_and(|l| sees_opening(&mut phys, eye, &l.near, door)));
     let Some(door) = choose(have, best.map(|(dist, door)| (door, dist)), dwell, now) else { return };
     let Some(link) = built.get(&door).copied().flatten() else { return };
-    staged.stage(link, now, "a nearer door", &mut send);
+    staged.stage(with_seam_offset(link, &seam_frames), now, "a nearer door", &mut send);
 }
 
 #[cfg(test)]
@@ -559,6 +600,25 @@ mod tests {
         assert!(!away(STAGE_FAR + 1.0, &mut away_since, 12.0));
         assert!(!away(STAGE_FAR + 1.0, &mut away_since, 14.0));
         assert!(away(STAGE_FAR + 1.0, &mut away_since, 12.0 + RELEASE_AFTER));
+    }
+
+    /// #8713: of the seams in reach the nearest is staged, not the first of the table (the east
+    /// gate's), and the one staged is traded for another only a quarter nearer, after the dwell:
+    /// between the east and the north gates (8,713 apart) the one walked to takes over, once.
+    #[test]
+    fn the_nearest_seam_in_reach_is_staged_and_the_staged_one_is_traded_with_the_dwell() {
+        let (east, north) = (0x10u32, 0x20u32);
+        // Walking from the east gate to the north one: east 5,800 away, north 4,100.
+        assert_eq!(nearest_within([(east, 5800.0), (north, 4100.0)].into_iter()), Some((north, 4100.0)));
+        assert_eq!(nearest_within([(east, 6001.0), (north, 6500.0)].into_iter()), None, "beyond reach");
+        assert_eq!(nearest_within(std::iter::empty()), None);
+        let mut dwell = None;
+        // East staged and 5,800 away; north 4,100 (0.71 of it): the dwell starts, and the swap follows it.
+        assert_eq!(choose(Some((east, 5800.0)), Some((north, 4100.0)), &mut dwell, 1.0), None);
+        assert_eq!(choose(Some((east, 5700.0)), Some((north, 4000.0)), &mut dwell, 1.0 + DWELL), Some(north));
+        // North staged, east not a quarter nearer by the middle of the way: it stays.
+        assert_eq!(choose(Some((north, 4400.0)), Some((east, 4300.0)), &mut dwell, 9.0), None);
+        assert_eq!(dwell, None);
     }
 
     /// #5771: the far side of every link with an interior on one side is staged, whatever

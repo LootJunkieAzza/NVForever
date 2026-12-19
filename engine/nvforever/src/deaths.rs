@@ -121,6 +121,9 @@ fn show_hits_and_deaths(
     mut script: Option<ResMut<ScriptState>>,
     data: Option<Res<GameData>>,
     phys: Option<Res<PhysState>>,
+    staged_phys: Option<Res<nvf_play::phys::StagedPhys>>,
+    staged_actors: Option<Res<nvf_play::seamless::StagedActors>>,
+    staged: Option<Res<nvf_play::seamless::Staged>>,
     mut ragdolls: ResMut<Ragdolls>,
     mut actors: Query<Living, Without<Dying>>,
     world: Option<Res<WorldData>>,
@@ -173,7 +176,13 @@ fn show_hits_and_deaths(
             // falls as a ragdoll thrown with it, though no hit killed it (#2749).
             let shove = script.as_deref_mut().and_then(|s| s.rt.as_mut()).and_then(|rt| rt.game.take_shove(fnv_sim::FormId(r.0)));
             // Killed in sight on loaded ground: the ragdoll takes the pose as it is.
-            let falls = (died_now || shove.is_some()) && corpse.is_some() && phys.as_deref().is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
+            let falls = (died_now || shove.is_some()) && corpse.is_some() && {
+                let common = nvf_play::space::to_game(gt.translation());
+                match crate::ragdoll::seam_far(staged.as_deref(), staged_actors.as_deref(), r.0, common) {
+                    Some(off) => staged_phys.as_deref().and_then(|s| s.0.as_deref()).is_some_and(|f| f.ready_at(crate::ragdoll::shift3(common, off))),
+                    None => phys.as_deref().is_some_and(|p| p.ready_at(common)),
+                }
+            };
             // Killed with its mod playing deaths on its rig: held, its corpse waiting.
             if let Some(&secs) = holds.get(&r.0).filter(|_| falls && released.is_none() && shove.is_none() && !filmed && !cut.contains(&r.0)) {
                 info!("death hold: {:08X}: killed, its code mod's rig plays the death for {secs:.1} s", r.0);
@@ -198,7 +207,7 @@ fn show_hits_and_deaths(
             }
             // Laid out by a new game, with the pose its designer left it in: at rest in it.
             if let (false, Some(c), Some(w)) = (died_now, corpse.as_ref(), world.as_deref()) {
-                authored(&mut ragdolls, script.as_deref(), w, c, rig, gt);
+                authored(&mut ragdolls, script.as_deref(), w, c, rig, gt, staged_actors.as_deref().is_some_and(|a| a.0.contains(&r.0)));
             }
             let start = if died_now || (falls && shove.is_some()) { 0.0 } else { END };
             let mut ec = commands.entity(e);
@@ -260,7 +269,7 @@ fn died_this_frame(hits: &[ActorHit], form_id: u32) -> bool {
 
 /// Put the pose its reference stores (`XRGD`) where `ragdoll.rs` takes a corpse's resting
 /// pose from, for a corpse a new game laid out that has no resting pose yet.
-fn authored(ragdolls: &mut Ragdolls, script: Option<&ScriptState>, world: &WorldData, c: &crate::ragdoll::Corpse, rig: &ActorRig, gt: &GlobalTransform) {
+fn authored(ragdolls: &mut Ragdolls, script: Option<&ScriptState>, world: &WorldData, c: &crate::ragdoll::Corpse, rig: &ActorRig, gt: &GlobalTransform, far: bool) {
     let r = rig.reference;
     if ragdolls.rest.contains_key(&r) {
         return;
@@ -280,6 +289,13 @@ fn authored(ragdolls: &mut Ragdolls, script: Option<&ScriptState>, world: &World
     match crate::authored_pose::pose(&names, &rig.skel, &bones, p.pos, p.rot, scale) {
         Ok(pose) => {
             ragdolls.rest.insert(r, pose);
+            // Its pose is in its actor's placed world's coordinates: the staged (far)
+            // one's while that actor is drawn there (#8713).
+            if far {
+                ragdolls.rest_far.insert(r);
+            } else {
+                ragdolls.rest_far.remove(&r);
+            }
             ragdolls.authored += 1;
             if !crate::authored_pose::held_as_stored(&p.sig, names.first().copied().flatten()) {
                 ragdolls.settle_from_stored.insert(r);

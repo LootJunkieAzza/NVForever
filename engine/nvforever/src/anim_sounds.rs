@@ -707,7 +707,7 @@ type ActorKeysItem<'a> = (Entity, &'a BlendPlayer, &'a GlobalTransform, Option<&
 /// [design: actor_sound_sources] Consume the actors' regular clips and real idle owner. The
 /// staged place's actors (behind a seamless door, `world::in_staged_place`) are not heard,
 /// as an unloaded place's are not: their own coordinates can lie near the listener's.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn actor_keys(
     time: Res<Time>,
     mut s: ResMut<AnimSounds>,
@@ -722,7 +722,7 @@ fn actor_keys(
     staged: crate::world::StagedHold,
     script: Option<Res<ScriptState>>,
     (mut out, mut by_actors, mut path_sounds): (MessageWriter<PlaySound>, MessageWriter<ActorSound>, MessageWriter<PlaySoundPath>),
-    (mut loops, mut moved): (MessageWriter<SoundSource>, Local<HashMap<Entity, Vec3>>),
+    (mut loops, mut moved, slots, seam_staged): (MessageWriter<SoundSource>, Local<HashMap<Entity, Vec3>>, Option<Res<crate::place_layers::PlaceSlots>>, Option<Res<nvf_play::seamless::Staged>>),
     mut seen: Local<Vec<(Playing, f32)>>,
     mut p2b_hooks: Option<ResMut<nvf_play::codemod_p2b::Phase2bEventQueue>>,
 ) {
@@ -740,10 +740,19 @@ fn actor_keys(
         .as_deref()
         .is_some_and(|q| q.wants(nvf_play::codemod_p2b::Phase2bHook::Footstep));
     for (e, bp, gt, rig, lo) in &actors {
-        if crate::world::in_staged_place(&staged, e) {
-            continue;
-        }
         let feet = bevy_to_game(gt.translation());
+        if crate::world::in_staged_place(&staged, e) {
+            // A staged seam's far side stands in the common frame (#8713): its actors
+            // are heard through the opening within reach. A staged interior's are not
+            // (their coordinates can lie near the listener's).
+            let heard = slots.as_deref().is_some_and(|s| s.seam) && crate::ragdoll::seam_link(seam_staged.as_deref()).is_some_and(|(link, _)| {
+                let l = link.near.local(feet.to_array());
+                l[0].hypot(l[1]) <= fnv_sim::seam::SEAM_REACH
+            });
+            if !heard {
+                continue;
+            }
+        }
         let audible = !out_of_range(feet, listener, second.as_deref());
         if !audible && !wants_footstep_hook {
             continue;

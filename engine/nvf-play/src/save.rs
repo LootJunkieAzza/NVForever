@@ -9,8 +9,9 @@
 //!   loading screen or while a seamless door's fade moves the player (#5771). Requests:
 //!   [`SaveRequest`] (the console's `save <name>`), the QuickSave key (F5, slot
 //!   `quicksave`) and autosaves (slot `autosave`): after each travel behind a loading
-//!   screen or through a seamless door (`crate::seamless::PlaceSwap`; a fast travel has its
-//!   own switch), after a wait and after a sleep that passed at least an hour
+//!   screen or through a seamless door (`crate::seamless::PlaceSwap` without a seam
+//!   offset; a seam walk-through is continuous walking and queues none, #8713; a fast
+//!   travel has its own switch), after a wait and after a sleep that passed at least an hour
 //!   (`crate::wait::RestEnded`), and when a script calls `Autosave` [documented: GECK wiki
 //!   Autosave], each behind a switch on the settings page. A script's `SystemSave`
 //!   writes the one system slot (`systemsave`), overwritten by each later call; it waits
@@ -616,8 +617,12 @@ fn autosaves(
     }
     *was = active;
     // A seamless door is travel with no loading screen: the same switch; the save waits
-    // for the fade to clear (`not_now`) [design, #5771].
-    if seamless.read().count() > 0 && cfg.autosave_travel {
+    // for the fade to clear (`not_now`) [design, #5771]. A seam walk-through (#8713,
+    // `offset: Some`) is continuous walking, not a travel break: no autosave there,
+    // whose snapshot and thumbnail would stall the frame at the opening (measured
+    // 115 ms at Freeside's east gate, the frame itself lost), and crossing back and
+    // forth would queue one each time. Loading-screen travel above still autosaves.
+    if seamless.read().any(|s| s.offset.is_none()) && cfg.autosave_travel {
         info!("save: autosave after a seamless door");
         queue.0.push(auto());
     }

@@ -1,0 +1,21 @@
+[[scenario]]
+name = "seamless-location-strip-locked"
+source = "#8713 (docs/design/seamless-locations.md): the Strip gate is locked until the player may enter (door 0x00116425: level 255, key 0x00119875), so with Seamless locations on it stays an ordinary door: no seam is staged, the gate leaves stay shut, the door keeps its prompt, and walking at it crosses nothing"
+note = "Starts on the Strip side 200 units in front of the Strip gate's opening (seamless-location-strip-view's start), both rows on and no key in the pack. A walk forward from 2 s runs into the forcefield slab the locked gate keeps"
+areas = ["doors"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-sim/src/seam.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/portal.wesl", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/doors.rs", "engine/nvforever/src/codemod_world_builder.rs", "engine/nvf-play/src/activate.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_MOVE = "2:1:0:walk,7:0:0", NVF_PLAY_TEST_SHOTS = "1.5:seamless_location_strip_locked_1.png,5:seamless_location_strip_locked_2.png" }
+args = ["--play", "--world", "TheStripWorldNew", "--pos=922,8727,1030", "--heading", "46", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 9
+manual = "seamless_location_strip_locked_*.png: the Strip gate shut, the door's prompt on the crosshair"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (strip-locked)" },
+  { re = 'seamless: seam 0x0013BB0D <-> 0x00116425 held as a door: its gate is locked', label = "the locked pair is held as a door (strip-locked)" },
+  { re = 'target 0x0013BB0D ', label = "the door keeps its prompt: it is a target (strip-locked)" },
+]
+forbid = [
+  { re = 'seamless: seam staged ', label = "a seam staged through a locked gate (strip-locked)" },
+  { re = 'seamless: walked through ', label = "a walk through a locked gate (strip-locked)" },
+  { re = 'seamless: gate 0x001693CE open', label = "the locked gate's leaves swung open (strip-locked)" },
+  { re = 'loading screen up: ', after = "test aid: ready after", label = "a loading screen (strip-locked)" },
+]

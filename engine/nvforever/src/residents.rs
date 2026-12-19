@@ -1232,6 +1232,11 @@ struct Resident {
     /// The space its walker was in at the last frame (the space of a door it has just
     /// gone through).
     last_space: Option<Space>,
+    /// It walked through a seam this frame (#8713): its body, drawn under the root of the
+    /// world it left, is the same body in the world it entered, and goes under that
+    /// world's root as it is (not drawn again, its weapon still out), once `drawn_in` puts
+    /// it there.
+    seam_walked: bool,
     /// The heading it is drawn with while it fights, facing its target (`Core::aims`),
     /// until it is back on the walker's.
     aim_heading: Option<f32>,
@@ -2437,7 +2442,12 @@ impl Core {
     /// they were put, not inside the object that made them or each other
     /// (`nvf_play::created_spots`; playtest list 7 item 4).
     fn spread_created(&mut self, game: &mut Game, phys: &mut nvf_play::phys::PhysState) {
-        let new: Vec<FormId> = game.created_actors().into_iter().filter(|id| !self.known.contains(&id.0) && !game.is_coop_actor(*id)).collect();
+        // A dead one lies where it fell: it needs no room to stand, and after a load
+        // (every created actor is new again) moving it dragged its corpse off the spot
+        // it died on — at Freeside's east gate 64 units back across the seam's plane,
+        // out of the far world its body rested in [observed: smoke
+        // seamless-location-tmp-corpse-saveload, 2026-12-19, #8713].
+        let new: Vec<FormId> = game.created_actors().into_iter().filter(|id| !self.known.contains(&id.0) && !game.is_coop_actor(*id) && !game.is_dead(*id)).collect();
         let refs = game.world.placed;
         for (id, how) in nvf_play::created_spots::place(&mut game.world, refs, phys, &new) {
             match how {
@@ -2500,6 +2510,7 @@ impl Core {
             moved: false,
             jumped: false,
             last_space: None,
+            seam_walked: false,
             aim_heading: None,
             lock_held: None,
             posed_heading: None,
@@ -4646,6 +4657,8 @@ type Roots<'w, 's> = (
     Option<Res<'w, StagedStreamer>>,
     Option<Res<'w, StagedRender>>,
     Option<ResMut<'w, StagedArrivals>>,
+    // What a body moved under the other root marks for its layers (`place_layers::mark_retag`).
+    (Query<'w, 's, &'static Children>, Query<'w, 's, (), crate::place_layers::Layered>),
 );
 
 /// Run the package choice and the walks, log what happens, keep the visuals in step.
@@ -4660,7 +4673,7 @@ pub fn drive(
     (actor_world, mut ahead, pace, handoff): ResidentStreaming,
     mut parts: ResMut<ActorParts>,
     mut models: ModelCtx,
-    (root, staged_root, staged_streamer, staged_render, mut arrivals): Roots,
+    (root, staged_root, staged_streamer, staged_render, mut arrivals, (children, layered)): Roots,
     roots: Query<(Entity, &RefVisual, &ChildOf)>,
     mut actors: Query<(&mut Transform, Option<&mut Locomotion>), Without<OnFurniture>>,
     mut doors: ResMut<nvf_play::doors::Doors>,
@@ -4862,8 +4875,10 @@ pub fn drive(
         let Some(r) = core.list.iter_mut().find(|r| r.actor == actor) else { continue };
         let now_space = core.ai.agents.get(&actor).map(|a| a.walker.space);
         if nav.graph.seams.contains_key(&door) {
-            // A seam walk-through (#8713): no fade-out body at the door and no
-            // door sound; the body moves between roots by `drawn_in` next frame.
+            // A seam walk-through (#8713): no fade-out body at the door and no door sound;
+            // the body goes under the other root as it is when `drawn_in` puts it there
+            // (below), not drawn again.
+            r.seam_walked = true;
             info!("ai [{}] {}: walks through the seam at 0x{door:08X} into {:?}", core.clock_text, r.label, now_space);
             continue;
         }
@@ -5098,12 +5113,24 @@ pub fn drive(
             }
         }
         // [design, #5771] Its body under the other place's root (a script moved it across a
-        // door both of whose places are drawn): that body goes, drawn anew under its own.
+        // door both of whose places are drawn): that body goes, drawn anew under its own. One
+        // that walked through a seam (#8713) is the same body in the world entered: it goes
+        // under that world's root as it is, its layers marked to take the new root's slot
+        // (`place_layers::mark_retag`), so it keeps its animation state and its weapon out
+        // instead of being drawn afresh at the opening (the owner saw it put the weapon away
+        // and take it out again, as if it had used a door).
+        let walked = std::mem::take(&mut r.seam_walked);
         if let (Some((staged_e, _)), Some(body)) = (staged_place, r.root.filter(|_| r.spawned)) {
             let other = if place_root == root { staged_e } else { root };
             if roots.get(body).is_ok_and(|(_, _, p)| p.parent() == other) {
-                let who = nav::Who { reference: r.actor.0, base: r.base, creature: r.creature, scale: r.scale, strafe: false, air: false, jumped: false, at_once: r.at_once };
-                let _ = nav::show_actor(&mut commands, root, false, actor_world.as_deref(), equipment_world, &mut ahead, &mut spawn_stats, &mut parts, &mut models, &roots, &mut actors, who, (&mut r.spawned, &mut r.root), (feet, heading), false, dt);
+                if walked && visible {
+                    info!("ai [{}] {}: its body goes under the {} root as it is (it walked through the seam)", core.clock_text, r.label, if drawn_at == Some(Root::Staged) { "staged" } else { "current" });
+                    commands.entity(body).insert(ChildOf(place_root));
+                    crate::place_layers::mark_retag(&mut commands, body, &children, &layered);
+                } else {
+                    let who = nav::Who { reference: r.actor.0, base: r.base, creature: r.creature, scale: r.scale, strafe: false, air: false, jumped: false, at_once: r.at_once };
+                    let _ = nav::show_actor(&mut commands, root, false, actor_world.as_deref(), equipment_world, &mut ahead, &mut spawn_stats, &mut parts, &mut models, &roots, &mut actors, who, (&mut r.spawned, &mut r.root), (feet, heading), false, dt);
+                }
             }
         }
         let stage = (&mut r.spawned, &mut r.root);

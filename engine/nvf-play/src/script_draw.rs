@@ -217,15 +217,22 @@ type Cells<'w, 's> = Query<'w, 's, (Entity, &'static RenderCell, &'static Transf
 /// (`Game::turned`), or the console moved (`crate::RefRepose`, which still names what the
 /// tick cleared from `turned`), to the simulation's pose and scale; a body moving under
 /// physics is drawn between the last two steps instead (`crate::moved::drawn_affine`).
-fn follow(sim: Res<SimState>, phys: Res<PhysState>, script: Res<ScriptState>, mut repose: MessageReader<crate::RefRepose>, state: Res<ScriptDrawn>, cells: Cells, mut roots: Query<&mut Transform, With<ScriptDrawnRoot>>) {
+fn follow(sim: Res<SimState>, (phys, staged_phys): (Res<PhysState>, Option<Res<crate::phys::StagedPhys>>), script: Res<ScriptState>, mut repose: MessageReader<crate::RefRepose>, state: Res<ScriptDrawn>, cells: Cells, mut roots: Query<&mut Transform, With<ScriptDrawnRoot>>) {
     let turned = script.rt.iter().flat_map(|rt| rt.game.turned.iter().map(|r| r.0));
     // Clutter drawn between physics steps too (`PhysState::between`), every frame while it
-    // moves and once after.
-    let moving = phys.moved_now.iter().chain(&phys.between.redraw).copied();
-    for id in moving.chain(turned).chain(repose.read().map(|m| m.form_id)) {
+    // moves and once after; the staged (far) place's likewise (#8713).
+    let far = staged_phys.as_deref().and_then(|s| s.0.as_deref());
+    let moving: Vec<u32> = phys
+        .moved_now
+        .iter()
+        .chain(&phys.between.redraw)
+        .copied()
+        .chain(far.iter().flat_map(|f| f.moved_now.iter().chain(&f.between.redraw).copied()))
+        .collect();
+    for id in moving.into_iter().chain(turned).chain(repose.read().map(|m| m.form_id)) {
         let Some(&(root, cell_e)) = state.drawn.get(&id) else { continue };
         let (Ok((_, _, cell)), Ok(mut t), Some(p)) = (cells.get(cell_e), roots.get_mut(root), sim.refs.get(FormId(id))) else { continue };
-        *t = Transform::from_matrix(Mat4::from(Affine3A::from_translation(-cell.translation) * crate::moved::drawn_affine(&sim, &phys, id, p)));
+        *t = Transform::from_matrix(Mat4::from(Affine3A::from_translation(-cell.translation) * crate::moved::drawn_affine(&sim, &phys, far, id, p)));
     }
 }
 

@@ -42,9 +42,9 @@ use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
 use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder, NotShadowCaster, NotShadowReceiver};
 use bevy::math::Affine2;
-use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
-use bevy::pbr::{DistanceFog, ExtendedMaterial, FogFalloff, MaterialExtension};
-use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexAttributeValues};
+use bevy::pbr::{DistanceFog, ExtendedMaterial, FogFalloff, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline};
+use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use bevy::prelude::*;
@@ -261,18 +261,18 @@ const GAME_HOURS_PER_SECOND: f32 = 30.0 / 3600.0;
 /// otherwise be painted over. Within the sky, lower biases are drawn first.
 pub(crate) const SKY_SORT_BIAS: f32 = -1.0e6;
 /// The cloud shapes' size against the atmosphere dome's. The dome is opaque and writes
-/// depth, and the blended sky parts carry [`SKY_SORT_BIAS`], which Bevy also applies as the
-/// pipeline's depth bias: with reversed depth that moves a part about 14 % farther off
-/// (10^6 steps of a 2^-23 mantissa, a factor 0.88 on its depth) [hypothesis from the
-/// figures below]. `clouds.nif`'s low shape (100 to 320 units from the centre) and its
-/// horizon shapes (411 to 445) are well inside the dome (250 to 490) and passed; its first
-/// shape, `CloudDome`, is 0 to 6 % *outside* the dome (461 to 446 units at 10 degrees up,
-/// 300 to 284 at 50, 250 to 250 at the top) [observed: `fnvtool nif decode`] and was never
-/// drawn, at 0.97 and 0.9 of its size either. So the urban weathers' clouds (NVUrbanClear,
-/// NVTheStripWeather: cloud layer 0, `NV_WastelandUpperSky2.dds`) were missing, while the
-/// same texture on layer 3 (NVWastelandHazy) showed [observed 2026-11-16/17 against the
-/// original in Freeside]. At 0.75 every cloud shape is under 0.8 of the dome's distance.
-/// The sky is centred on the camera, so the size changes nothing else.
+/// depth, so a blended sky part must lie inside it to be drawn. `clouds.nif`'s low shape
+/// (100 to 320 units from the centre) and its horizon shapes (411 to 445) are well inside
+/// the dome (250 to 490); its first shape, `CloudDome`, is 0 to 6 % *outside* the dome
+/// (461 to 446 units at 10 degrees up, 300 to 284 at 50, 250 to 250 at the top)
+/// [observed: `fnvtool nif decode`] and was never drawn, so the urban weathers' clouds
+/// (NVUrbanClear, NVTheStripWeather: cloud layer 0, `NV_WastelandUpperSky2.dds`) were
+/// missing, while the same texture on layer 3 (NVWastelandHazy) showed [observed
+/// 2026-11-16/17 against the original in Freeside]. At 0.75 every cloud shape is under
+/// 0.8 of the dome's distance; that margin was taken while the parts' [`SKY_SORT_BIAS`]
+/// was also the pipeline's depth bias, which moved them about 14 % farther off (it is no
+/// longer: `SkyDisplay::specialize`). The sky is centred on the camera, so the size
+/// changes nothing else.
 const CLOUD_INSET: f32 = 0.75;
 
 /// Whether a transparent item's sort key (view distance plus depth bias, as Bevy sorts
@@ -790,6 +790,28 @@ impl MaterialExtension for SkyDisplay {
     fn fragment_shader() -> ShaderRef {
         "embedded://nvforever/sky.wesl".into()
     }
+
+    /// The sky parts' [`SKY_SORT_BIAS`] orders them (each is centred on the camera, so
+    /// its distance sorts it nowhere); `StandardMaterial` also writes it into the
+    /// pipeline as a constant depth bias, which nothing here wants (the parts stand inside
+    /// the dome by their size, [`CLOUD_INSET`]). That bias is a number of the depth's
+    /// smallest steps at the depth drawn: tiny where the sky's depth is about `near / 300
+    /// 000`, but a camera with an oblique near plane (the seam's portal camera, portal.rs;
+    /// the water mirror, reflection.rs) gives the sky depths of a tenth and more, where a
+    /// million steps push a cloud layer behind the opaque dome: no clouds, stars or moon
+    /// were drawn through Freeside's gates [observed: owner's playtest 2026-12-19, #8713].
+    /// So the pipeline gets none; the sort keeps the bias.
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(depth) = descriptor.depth_stencil.as_mut() {
+            depth.bias.constant = 0;
+        }
+        Ok(())
+    }
 }
 
 /// Daylight (`SkyLight`) applies to every part but the additive ones; `sun` is the
@@ -933,6 +955,11 @@ pub struct SkyState {
     /// The next change the sky would make is skipped (a short fast travel under the
     /// player's Improved Weather tweak, [`SkyState::keep_weather_once`]).
     keep_once: bool,
+    /// A seam walk-through (#8713) carried this weather across: while the seam joins
+    /// the two worlds no weather roll takes it away (the entered world's lists may
+    /// not hold it, the Strip gate's in particular); cleared when the seam ends
+    /// (`worldspace::script_sky`).
+    pub(crate) seam_hold: bool,
     /// The weather being faded out, while a change is in progress.
     pub prev: Option<Weather>,
     /// Progress of the fade from `prev` to `weather` (1 = done).
@@ -1193,6 +1220,13 @@ impl SkyState {
 
     /// [`SkyState::new`] with climate `clim_id`.
     pub fn with_climate(world: &WorldData, clim_id: u32, pinned: Option<&str>, start: Option<&str>, hour: f32, seed: u64) -> Result<SkyState, String> {
+        SkyState::with_climate_in(world, world.world, clim_id, pinned, start, hour, seed)
+    }
+
+    /// [`SkyState::with_climate`] for worldspace `ws` rather than the drawn one: its regions'
+    /// weather lists and its image space. A seam's far side has its sky made before the
+    /// crossing this way (`worldspace::SeamSkies`).
+    pub fn with_climate_in(world: &WorldData, ws: u32, clim_id: u32, pinned: Option<&str>, start: Option<&str>, hour: f32, seed: u64) -> Result<SkyState, String> {
         let clim = climate(world.lo, world.schema, clim_id).ok_or("climate unreadable")?;
         let most_likely = || default_weather(&clim, |g| global_value(world.lo, world.schema, g)).ok_or("climate lists no weather");
         let wid = match (pinned, start) {
@@ -1220,14 +1254,14 @@ impl SkyState {
             let regions: Vec<RegionList> = world
                 .weather_regions
                 .iter()
-                .filter(|r| r.overrides() && r.world == Some(world.world))
+                .filter(|r| r.overrides() && r.world == Some(ws))
                 .map(|r| RegionList { choices: load(&r.weathers), region: r.clone() })
                 .filter(|r| !r.choices.is_empty())
                 .collect();
             (load(&clim.weathers), regions)
         };
         let w = weather(world.lo, world.schema, wid).ok_or("weather unreadable")?;
-        let world_image_space_id = worldspace_image_space_id(world);
+        let world_image_space_id = worldspace_image_space_id_in(world, ws);
         let image_space = world_image_space_id.and_then(|id| {
             let c = image_space(world.lo, world.schema, id);
             info!("image space {id:#010x}: {c:?}");
@@ -1259,6 +1293,7 @@ impl SkyState {
             clock_running: false,
             days_passed: 0.0,
             keep_once: false,
+            seam_hold: false,
             prev: None,
             fade: 1.0,
             choices,
@@ -1366,9 +1401,11 @@ impl SkyState {
     /// and the worldspace image space stay the old sky's, so the sun, the
     /// ambient light and fog `update_sky` writes from them, and the grade,
     /// do not move on the frame after the flip; the new lists (the climate's
-    /// and the new worldspace's regions) take over for the next roll, which
-    /// `rolled_for` - set to the new lists' key, with the shown weather as
-    /// the pick - keeps from happening at the flip itself. `region` and
+    /// and the new worldspace's regions) are noted at once but take over only
+    /// when the seam ends (`seam_hold`): `rolled_for` - set to the new lists'
+    /// key, with the shown weather as the pick - keeps any roll from happening
+    /// at the flip itself, and the hold keeps the carried weather while the
+    /// seam joins the two worlds. `region` and
     /// `region_cell` are the new worldspace's sampled region (a FormID the
     /// new lists may not hold) and cell around the player.
     pub(crate) fn adopt_seam_lists(&mut self, from: &Self, region: Option<u32>, region_cell: Option<(u32, (i32, i32))>) {
@@ -1380,6 +1417,7 @@ impl SkyState {
         self.pick = self.weather.form_id;
         self.script = from.script.map(|sw| ScriptWeather { roll: self.rolls, ..sw });
         self.keep_once = from.keep_once;
+        self.seam_hold = true;
         self.hour_index = from.hour_index;
         for w in std::iter::once(&self.weather).chain(self.prev.iter()) {
             if let Some(a) = from.adapters.get(&w.form_id) {
@@ -1558,50 +1596,61 @@ impl SkyState {
             info!("weather: kept through a short fast travel (tweak)");
             return;
         }
-        let mut why = None;
-        if self.rolled_for.as_ref() != Some(&key) {
-            why = Some(match &self.rolled_for {
-                None => "at the start",
-                Some((s, _)) if *s != src && src.is_some() => "on entering the region",
-                Some((s, _)) if *s != src => "on leaving a weather region",
-                _ => "as the weathers open to it changed",
-            });
-            if let Some(p) = self.resume.take().filter(|p| key.1.contains(p)) {
-                self.pick = p;
-                self.rolled_for = Some(key.clone());
-                why = None;
-                info!("weather: {} kept from the saved game ({})", self.name_of(p), self.list().1);
+        if self.seam_hold {
+            // A seam walk-through (#8713): the shown weather is the one carried
+            // across, and no roll (region entry, volatility) takes it away while
+            // the seam joins the two worlds. The lists and hour are still noted,
+            // so nothing rolls in catch-up when the seam ends; a script's weather
+            // below still applies.
+            self.rolled_for = Some(key);
+            self.hour_index = Some(self.hour_index_now());
+            self.pick = self.weather.form_id;
+        } else {
+            let mut why = None;
+            if self.rolled_for.as_ref() != Some(&key) {
+                why = Some(match &self.rolled_for {
+                    None => "at the start",
+                    Some((s, _)) if *s != src && src.is_some() => "on entering the region",
+                    Some((s, _)) if *s != src => "on leaving a weather region",
+                    _ => "as the weathers open to it changed",
+                });
+                if let Some(p) = self.resume.take().filter(|p| key.1.contains(p)) {
+                    self.pick = p;
+                    self.rolled_for = Some(key.clone());
+                    why = None;
+                    info!("weather: {} kept from the saved game ({})", self.name_of(p), self.list().1);
+                }
             }
-        }
-        let (source, idx) = self.hour_index_now();
-        if why.is_none() && self.climate.volatility > 0 {
-            if let Some((_, prev)) = self.hour_index.filter(|&(s, p)| s == source && idx > p) {
-                for _ in prev..idx.min(prev + 24) {
-                    if roll_due(self.climate.volatility, next_unit(&mut self.rng)) {
-                        why = Some("by the climate's volatility");
-                        break;
+            let (source, idx) = self.hour_index_now();
+            if why.is_none() && self.climate.volatility > 0 {
+                if let Some((_, prev)) = self.hour_index.filter(|&(s, p)| s == source && idx > p) {
+                    for _ in prev..idx.min(prev + 24) {
+                        if roll_due(self.climate.volatility, next_unit(&mut self.rng)) {
+                            why = Some("by the climate's volatility");
+                            break;
+                        }
                     }
                 }
             }
-        }
-        self.hour_index = Some((source, idx));
-        if let Some(why) = why {
-            let u = next_unit(&mut self.rng);
-            if let Some(p) = roll(&el, u) {
-                self.pick = p;
-                self.rolls += 1;
-                let total: i32 = el.iter().map(|w| w.chance.max(0)).sum();
-                let chance = el.iter().find(|w| w.weather == p).map_or(0, |w| w.chance);
-                info!(
-                    "weather roll: {} ({chance} of {total} among {} eligible) from {} {why}, at {:02}:{:02}",
-                    self.name_of(p),
-                    el.len(),
-                    self.list().1,
-                    real_hour as u32 % 24,
-                    (real_hour.fract() * 60.0) as u32
-                );
+            self.hour_index = Some((source, idx));
+            if let Some(why) = why {
+                let u = next_unit(&mut self.rng);
+                if let Some(p) = roll(&el, u) {
+                    self.pick = p;
+                    self.rolls += 1;
+                    let total: i32 = el.iter().map(|w| w.chance.max(0)).sum();
+                    let chance = el.iter().find(|w| w.weather == p).map_or(0, |w| w.chance);
+                    info!(
+                        "weather roll: {} ({chance} of {total} among {} eligible) from {} {why}, at {:02}:{:02}",
+                        self.name_of(p),
+                        el.len(),
+                        self.list().1,
+                        real_hour as u32 % 24,
+                        (real_hour.fract() * 60.0) as u32
+                    );
+                }
+                self.rolled_for = Some(key);
             }
-            self.rolled_for = Some(key);
         }
         if let Some(sw) = self.script {
             if sw.hold || sw.roll == self.rolls {
@@ -2712,6 +2761,7 @@ pub fn weather_region(
     seam: Option<Res<SeamCrossed>>,
     mut seam_seen: Local<u64>,
 ) {
+    let _span = info_span!("sky::weather_region").entered();
     // A reused worker has restored the destination sky while the old world is
     // still drawn under the cover. Sample its region when that world switches.
     if start_sky.is_some_and(|start| start.awaiting_destination()) {
@@ -2742,13 +2792,18 @@ pub fn weather_region(
 
 /// The FormID of the worldspace's image space (WRLD INAM), or its parent's.
 pub(crate) fn worldspace_image_space_id(world: &WorldData) -> Option<u32> {
+    worldspace_image_space_id_in(world, world.world)
+}
+
+/// [`worldspace_image_space_id`] of worldspace `ws`.
+pub(crate) fn worldspace_image_space_id_in(world: &WorldData, ws: u32) -> Option<u32> {
     let inam = |id: u32| {
         let (pi, r) = fnv_world::fields::winner(world.lo, id)?;
         let f = fnv_world::fields::Fields::new(r, pi, world.schema).ok()?;
         fnv_world::fields::global(world.lo, pi, fnv_world::fields::formid_of(&f.get(b"INAM")?)?)
     };
-    let ws = world.index.worldspaces.get(&world.world)?;
-    inam(world.world).or_else(|| ws.parent.and_then(inam))
+    let space = world.index.worldspaces.get(&ws)?;
+    inam(ws).or_else(|| space.parent.and_then(inam))
 }
 
 /// Sync live session `SetWeatherTraitNumeric` fog overrides (`15..=20`) from `Game::traits`
@@ -4126,6 +4181,7 @@ pub fn update_sky(
     ),
     mut last_fair_sun: Local<([f32; 2], Option<[f32; 6]>)>,
 ) {
+    let _span = info_span!("sky::update").entered();
     let _timed = crate::codemod_probe::Timed::new(crate::codemod_probe::K::SkyNs);
     crate::codemod_probe::add(crate::codemod_probe::K::SkyPasses, 1);
     let mut cam = cam;
@@ -4651,6 +4707,7 @@ mod tests {
             clock_running: false,
             days_passed: sky_day,
             keep_once: false,
+            seam_hold: false,
             prev: None,
             fade: 1.0,
             choices: vec![choice(SAVED), choice(2)],
@@ -4732,6 +4789,7 @@ mod tests {
             clock_running: false,
             days_passed: 25.0,
             keep_once: false,
+            seam_hold: false,
             prev: None,
             fade: 1.0,
             choices: vec![Choice { weather: weather(LISTED), chance: 100, global: None }, Choice { weather: weather(GATED), chance: 100, global: Some(gate) }],
@@ -5273,14 +5331,20 @@ mod tests {
         }];
         to.place_outdoors(&outlines, 22, 150.0, 150.0);
         assert_eq!((to.weather.form_id, to.prev.as_ref().unwrap().form_id, to.fade, to.rolls), (HELD, LISTED, 0.3, rolls));
-        // Leaving the cell (outside every region) rolls from the new climate's
-        // list and ends the script's weather, as a natural roll does.
+        // While the seam joins the two worlds (#8713 hold) leaving the region does
+        // not roll the carried weather away, even into lists that do not hold it.
+        assert!(to.seam_hold, "adoption holds the carried weather");
+        to.place_outdoors(&outlines, 22, 4096.0, 150.0);
+        assert_eq!((to.weather.form_id, to.rolls), (HELD, rolls), "held while the seam joins the worlds");
+        // The seam ends: the lists noted during the hold stand, and each region change
+        // rolls from the list it enters as a natural roll does: back into the region
+        // (its own list), then out of it (the new climate's list).
+        to.seam_hold = false;
+        to.place_outdoors(&outlines, 22, 150.0, 150.0);
         to.place_outdoors(&outlines, 22, 4096.0, 150.0);
         assert!((7..=8).contains(&to.weather.form_id), "rolled from the new list: {}", to.weather.form_id);
-        assert_eq!(to.prev.as_ref().unwrap().form_id, LISTED);
-        assert_eq!(to.fade, 0.0);
         assert!(to.script.is_none());
-        assert_eq!(to.rolls, rolls + 1);
+        assert_eq!(to.rolls, rolls + 2, "one roll entering the region, one leaving it");
 
         // Classic travel: a fresh sky with no script weather keeps its own pick.
         let mut travelled = sky_started_on_held();

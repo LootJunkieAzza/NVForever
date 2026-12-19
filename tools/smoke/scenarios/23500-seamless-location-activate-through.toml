@@ -1,0 +1,23 @@
+[[scenario]]
+name = "seamless-location-activate-through"
+source = "#8713 (docs/design/seamless-locations.md): a Fat Man dropped just inside Freeside's east gate, the player then walking out past the plane, is targetable from just outside through the opening (its Take prompt); before the fix the activation pick cast only in the current world, so the far-side weapon in the staged place never targeted"
+note = "Start 66 units inside the east opening (FreesideNorthWorld, heading 130 out); turn aside (heading 30 at 1 s) and drop a Fat Man (0000432C) at 1.5 s so it rests well beside the walk-out path just inside the plane (a pistol here was too small to aim at reliably as its rest spot varies a few units between builds, and a Fat Man dropped on the path blocks the walk); face out again (heading 130 at 2 s) and walk out 3.5 s to 5.2 s, past the plane into the Mojave; look back at it from outside at 6 s (heading 314, pitch -60: it rests about 56 units ahead-left and below); E at 7 s"
+areas = ["activation", "doors"]
+paths = ["engine/nvf-play/src/activate.rs", "engine/nvf-play/src/seamless/**"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_PICK_LOG = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_GIVE = "0000432C:1", NVF_PLAY_TEST_DROP = "1.5:0000432C", NVF_PLAY_TEST_MOVE = "3.5:1:0:walk,5.2:0:0", NVF_PLAY_TEST_LOOK = "1:30:0,2:130:0,6:314:-60", NVF_PLAY_TEST_ACTIVATE = "7", NVF_PLAY_TEST_SHOTS = "6.5:seamless_location_act_1.png,7.5:seamless_location_act_2.png" }
+args = ["--play", "--world", "FreesideNorthWorld", "--pos=9314,-7154,1030", "--heading", "130", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 10
+manual = "seamless_location_act_*.png: from just outside the gate, the dropped Fat Man on the ground through the opening with its Take prompt"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "loaded (activate through)" },
+  { re = 'seamless: walked through 0x00116423 into Location \{ world: 894758.* \(seam\)', label = "walked out to the Mojave (activate through)" },
+  { re = 'target 0xFF000000 .*\(Take\) by (Collision|Bounds)', label = "the far-side dropped Fat Man is targeted through the opening (activate through)" },
+]
+order = [[
+  { re = 'seamless: walked through 0x00116423', label = "out first" },
+  { re = 'target 0xFF000000 ', label = "then the Fat Man targets from outside" },
+]]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (activate through)" },
+  { re = 'seamless: behind black', label = "behind black (activate through)" },
+]

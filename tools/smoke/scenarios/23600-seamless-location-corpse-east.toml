@@ -1,0 +1,29 @@
+[[scenario]]
+name = "seamless-location-corpse-east"
+source = "#8713 (docs/design/seamless-locations.md): a hostile killed just past the east seam's plane (its pelvis in the far world) is simulated in the far world's physics and rests on the far street, whole, seen through the opening"
+note = "seamless-location-walk-in's start (200 units in front of the east opening's centre, heading 310); a Powder Ganger (base 000D7F3C) is placed at the player, moved 10 units past the plane (moveto player -181 151 0, world-axis offsets from the walk-in crossing feet), AI off, killed at 2.2 s. His ragdoll belongs to the staged far world (FreesideNorthWorld): it must rest on that street, not fall to the Mojave ground at the same common-frame spot (before the fix a far corpse at the east gate rested 64 units under the far street [observed]). Frames at 1.8 s (alive in the opening), 2.8 s, 4.5 s and 7.5 s"
+areas = ["combat", "doors", "render"]
+paths = ["engine/nvforever/src/ragdoll.rs", "engine/nvforever/src/deaths.rs", "engine/nvf-play/src/seamless/**", "engine/nvforever/src/portal.rs", "engine/nvforever/src/place_layers.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_CONSOLE = "0.5:player.placeatme 000D7F3C 1;1.0:ff000000.moveto player -181 151 0;1.2:ff000000.SetActorsAI 0;1.4:close", NVF_PLAY_TEST_SCRIPT = "2.2:kill:0xFF000000", NVF_PLAY_TEST_SHOTS = "1.8:seamless_location_corpse_east_1.png,2.8:seamless_location_corpse_east_2.png,4.5:seamless_location_corpse_east_3.png,7.5:seamless_location_corpse_east_4.png" }
+args = ["--play", "--pos=-9569,102776,4335", "--heading", "310", "--pitch", "-13", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 10
+manual = "seamless_location_corpse_east_*.png: the man standing just inside the opening, then his corpse lying whole on the far street through the arch, not sunk below it and not cut at the plane"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (corpse-east)" },
+  { re = 'seamless: seam 0x0011641F <-> 0x00116423, offset', label = "the east gate's seam is built (corpse-east)" },
+  { re = 'test aid: the player killed 0xFF000000', label = "the man past the plane is killed (corpse-east)" },
+  { re = 'ragdoll: actor FF000000 seam corpse: simulated in the staged \(far\) world', label = "his ragdoll is simulated in the far world, not the current one (corpse-east)" },
+  { re = 'ragdoll: actor FF000000 seam corpse at rest in the far \(staged\) world at \([^)]*\), lowest bone [\d.-]+ over ground z [\d.-]+ there', label = "he comes to rest in the far world over that world's ground (corpse-east)" },
+  { re = 'ragdoll: actor FF000000 at rest at', label = "the ragdoll comes to rest (corpse-east)" },
+  { re = 'ragdoll: actor FF000000 seam corpse [\d.]+ s: in the far \(staged\) world, trunk z [\d.-]+, lowest bone [\d.-]+, ground z [\d.-]+ there, plane distance [\d.-]+, side switches \d+', min = 8, label = "its trunk against the far ground, watched for 10 s (corpse-east)" },
+]
+order = [[
+  { re = 'test aid: the player killed 0xFF000000', label = "killed past the plane" },
+  { re = 'ragdoll: actor FF000000 seam corpse', label = "simulated in the far world" },
+  { re = 'ragdoll: actor FF000000 seam corpse at rest in the far', label = "at rest on the far street" },
+]]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (corpse-east)" },
+  { re = 'ragdoll: actor FF000000 fell through', label = "the corpse fell through the ground (corpse-east)" },
+  { re = 'ragdoll: actor FF000000 seam corpse [\d.]+ s: .* side switches [2-9]', label = "the corpse changed side more than once (corpse-east)" },
+]

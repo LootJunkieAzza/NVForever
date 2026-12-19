@@ -492,8 +492,7 @@ fn sync_volumes(
             far.world.remove_actor_volume(id);
         }
         if let Some(link) = seam {
-            let (a, b) = (link.near.centre(), link.far.centre());
-            let off: [f32; 3] = std::array::from_fn(|k| b[k] - a[k]);
+            let off: [f32; 3] = link.offset;
             for &(id, (lo, hi)) in &far_bounds {
                 let shift = |p: [f32; 3]| -> [f32; 3] { std::array::from_fn(|k| p[k] + off[k]) };
                 far.world.set_actor_volume(id, volume_for(shift(lo), shift(hi), crate::combat::is_dead(script.as_deref(), id)));

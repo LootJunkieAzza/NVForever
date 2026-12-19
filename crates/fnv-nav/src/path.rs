@@ -238,6 +238,12 @@ impl std::error::Error for PathError {}
 /// How far from a point a path start or goal may be snapped onto the navmesh.
 pub const SNAP_RADIUS: f32 = 512.0;
 
+/// How far in front of a seam door's opening plane a leg to it ends, game units
+/// ([`NavGraph::door_approach`], #8713): within the follower's door radius (48) of the
+/// plane, so the walker takes over on the opening's centre line and an actor on the
+/// approach has reached its leg's end [design].
+pub const SEAM_APPROACH: f32 = 32.0;
+
 /// A path search this slow, milliseconds, is said at debug level ([`NavGraph::find_path`],
 /// #3785) [design: a frame's budget].
 const SLOW_SEARCH_MS: f64 = 16.0;
@@ -1082,7 +1088,7 @@ impl NavGraph {
                 }
                 Some(Via::Door(_, di)) => {
                     let d = self.doors[&t][di];
-                    let end = self.door_approach(t, piece.start, p.radius);
+                    let end = self.door_approach(t, &d);
                     let space = self.space_of_tri(t).unwrap_or(from_space);
                     self.add_piece(&mut leg, space, &piece, end, &portals, p);
                     let b = std::mem::take(&mut leg);
@@ -1312,11 +1318,21 @@ impl NavGraph {
         (nl, nr)
     }
 
-    /// Where a leg ending at a door triangle stops: the triangle's point nearest to the
-    /// door side, approximated by its centre (the door reference stands at the
-    /// triangle's outer edge).
-    fn door_approach(&self, t: u32, _from: [f32; 3], _radius: f32) -> [f32; 3] {
-        self.centre(t)
+    /// Where a leg ending at door `d` of triangle `t` stops: the triangle's point
+    /// nearest to the door side, approximated by its centre (the door reference stands at
+    /// the triangle's outer edge). A seam door's leg (#8713) stops on the opening's
+    /// centre line [`SEAM_APPROACH`] in front of its plane, where the walker takes over
+    /// and walks straight through (`follow::Walker`): a way planned again on the approach
+    /// then leads on to the opening. Ended at the triangle's centre, every new way of a
+    /// chase (planned again every 1.5 s at most) sent the actor back to it, 180 to 260
+    /// units from Freeside's east gate, and it went to and fro there for seconds before it
+    /// crossed [observed: owner's playtest 2026-12-19, Rotface chasing the player
+    /// through the gate].
+    fn door_approach(&self, t: u32, d: &DoorEdge) -> [f32; 3] {
+        match self.seams.get(&d.door) {
+            Some(s) => [s.origin[0] + s.n[0] * SEAM_APPROACH, s.origin[1] + s.n[1] * SEAM_APPROACH, s.origin[2]],
+            None => self.centre(t),
+        }
     }
 
     /// Drop corners of a funnelled leg wherever the straight line from a corner to a

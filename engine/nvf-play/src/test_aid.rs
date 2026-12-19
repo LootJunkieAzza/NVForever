@@ -1011,9 +1011,9 @@ fn keys_and_controls(
     // A staged seam's far world (#8713): its actors near the opening have hit volumes
     // in the staged collision world (`hitvol`), so an aim press can put one under the
     // crosshair through the opening: their points come back into this world's frame
-    // by the seam offset (far centre − near centre, as `hitvol` places them).
+    // by the trimmed seam offset (`link.offset`, as `hitvol` places them).
     let far_seam = staged.as_deref().and_then(|s| s.place.as_ref()).filter(|p| p.link.kind == fnv_sim::refs::LinkKind::WorldGate)
-        .zip(staged_phys.as_deref()).and_then(|(p, sp)| sp.0.as_deref().map(|f| (f, std::array::from_fn(|k| p.link.far.centre()[k] - p.link.near.centre()[k]))));
+        .zip(staged_phys.as_deref()).and_then(|(p, sp)| sp.0.as_deref().map(|f| (f, p.link.offset)));
     for p in presses {
         match p {
             Press::Sneak => control.sneak = !control.sneak,

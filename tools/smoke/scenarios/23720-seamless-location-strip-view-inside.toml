@@ -1,0 +1,20 @@
+[[scenario]]
+name = "seamless-location-strip-view-inside"
+source = "#8713 (docs/design/seamless-locations.md): from inside Freeside the Strip gate shows the Strip through its opening, with no loading screen (the direction players meet the gate first)"
+note = "Starts in FreesideWorld 200 units in front of the Strip gate's inside opening (door 0x00116425's frame centre), facing out, with the gate's key (0x00119875) in the pack; frames every 0.5 s from 1 s to 3.5 s"
+areas = ["doors"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-sim/src/seam.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/portal.wesl", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/doors.rs", "engine/nvforever/src/codemod_world_builder.rs", "engine/nvf-play/src/activate.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_GIVE = "00119875:1", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_SHOTS = "1:seamless_location_strip_view_inside_1.png,1.5:seamless_location_strip_view_inside_2.png,2:seamless_location_strip_view_inside_3.png,2.5:seamless_location_strip_view_inside_4.png,3:seamless_location_strip_view_inside_5.png,3.5:seamless_location_strip_view_inside_6.png" }
+args = ["--play", "--world", "FreesideWorld", "--pos=-6586,-10176,1034", "--heading", "226.0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 6
+manual = "seamless_location_strip_view_inside_*.png: the Strip's street through Freeside's gate"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (strip view inside)" },
+  { re = 'seamless: gate 0x0016AFD3 open \(seamless locations on\)', label = "the inside gate stands open (strip view inside)" },
+  { re = 'seamless: seam staged Location \{ world: 1291016', label = "TheStripWorldNew staged through the opening (strip view inside)" },
+  { re = 'portal: on \(door 0x00116425', label = "the portal camera is on for the Strip gate (strip view inside)" },
+]
+forbid = [
+  { re = 'loading screen up: ', after = "test aid: ready after", label = "a loading screen (strip view inside)" },
+  { re = 'seamless: behind black', label = "a crossing behind black (strip view inside)" },
+]

@@ -1881,6 +1881,7 @@ fn update(
     mut materials: ResMut<Assets<GlowMaterial>>,
     (mut staged_lights, staged_streamer, staged_distant, staged_root): (Option<ResMut<StagedDistantLights>>, Option<Res<crate::world::StagedStreamer>>, Option<Res<crate::distant_objects::StagedDistantObjects>>, Query<Entity, With<crate::world::StagedRoot>>),
 ) {
+    let _span = info_span!("distant_lights::update").entered();
     let wanted = graphics.as_deref().is_some_and(|g| g.distant_lights);
     let (Some(world), Some(streamer)) = (world, streamer) else {
         // No world to list for: the switch itself still turns over (and clears).

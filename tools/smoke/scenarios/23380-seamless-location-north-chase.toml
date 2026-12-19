@@ -1,0 +1,23 @@
+[[scenario]]
+name = "seamless-location-north-chase"
+source = "#8713 (docs/design/seamless-locations.md; owner 2026-12-17: walk into Freeside through the east gate, no gate, no loading screen, no black, no cut): a hostile gunman inside Freeside keeps fighting the player after the player walks out through the north gate's opening: it holds at its engage distance inside and fires through the opening (no door pursuit), detection split at the opening"
+note = "The north gate's twin of seamless-location-chase. seamless-location-freeside-walk-out-north's start; a Powder Ganger (base 000D7F3C) is placed at the player at 0.5 s and set on the player, and made a ghost at 0.65 s (the King's bodyguards and the gate guards of the north gate stand 450-700 units from the opening and shoot a hostile dead within a second); the player walks out from 1 s to 7 s, about 400 units past the opening, and the gunman (engage stop far beyond that) stays inside and shoots through the opening"
+areas = ["ai", "doors", "detection"]
+paths = ["engine/nvf-play/src/seamless/**", "crates/fnv-nav/src/follow.rs", "crates/fnv-nav/src/graph.rs", "crates/fnv-ai/src/alert.rs", "crates/fnv-game/src/awareness.rs", "engine/nvforever/src/residents.rs", "engine/nvforever/src/detection.rs", "engine/nvforever/src/npc_combat.rs", "engine/nvforever/src/combat_tactics.rs", "engine/nvforever/src/codemod_world_builder.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/portal.wesl"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_CONSOLE = "0.5:player.placeatme 000D7F3C 1;0.65:FF000000.setghost 1;0.8:close", NVF_PLAY_TEST_MOVE = "1:1:0:walk,7:0:0" }
+args = ["--play", "--world", "FreesideNorthWorld", "--pos=8313,6933,1015", "--heading", "40.7", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 16
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (north chase)" },
+  { re = 'seamless: walked through 0x00116424', label = "the player walks out (north chase)" },
+  { text = "seamless: gate 0x0016AE0A open (seamless locations on)", label = "the inside gate stands open (north chase)" },
+  { re = 'combat: hit 0x00000014 on .* for ', label = "a shot through the opening hits the player after the flip (north chase)" },
+]
+order = [[
+  { re = 'seamless: walked through 0x00116424', label = "the player walks out first" },
+  { re = 'combat: hit 0x00000014 on ', label = "then the gunman's shot through the opening hits the player" },
+]]
+forbid = [
+  { re = 'door pursuit', label = "a door pursuit instead of a walk-through (north chase)" },
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (north chase)" },
+]

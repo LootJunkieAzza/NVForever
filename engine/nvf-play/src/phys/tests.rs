@@ -1599,7 +1599,7 @@ fn a_seamless_crossing_hands_the_player_over_and_the_place_left_stays_loaded() {
 
     // Through, to the arrival a little above the ground: put down on it, standing still.
     let t = staged.terrain_z(far[0], far[1]).expect("terrain at the arrival");
-    let feet = here.swap_place(&mut staged, SwapArrival { feet: [far[0], far[1], t + 20.0], heading_deg: 90.0 });
+    let feet = here.swap_place(&mut staged, SwapArrival { feet: [far[0], far[1], t + 20.0], heading_deg: 90.0, carried: false });
     assert_eq!(here.placed_at, Some(feet), "the crossing's arrival is where the game put the player (#6805)");
     let c = here.player.as_ref().expect("the player's character");
     assert!(c.velocity == [0.0, 0.0] && feet[2] > t && feet[2] < t + 10.0, "put down by the arrival rule: {feet:?}, terrain {t}");
@@ -1615,11 +1615,64 @@ fn a_seamless_crossing_hands_the_player_over_and_the_place_left_stays_loaded() {
     }
 
     // And back.
-    let back = here.swap_place(&mut staged, SwapArrival { feet: start, heading_deg: 0.0 });
+    let back = here.swap_place(&mut staged, SwapArrival { feet: start, heading_deg: 0.0, carried: false });
     assert!(here.cells.contains_key(&PhysCell::Exterior(0, 0)) && staged.cells.contains_key(&PhysCell::Exterior(5, 5)), "going back loads nothing");
     let floor = here.terrain_z(start[0], start[1]).expect("terrain at the start");
     let c = here.player.as_ref().expect("the player's character");
     assert!(c.grounded && c.velocity == [0.0, 0.0] && back[2] > floor && back[2] < floor + 10.0, "put down on the ground by the arrival rule: {back:?}, terrain {floor}");
+}
+
+/// A walk through a seam (#8713, `SwapArrival::carried`) is a translation of the place the
+/// player is in, not a door: the player's speed goes through it, and a character off the
+/// ground is not landed by the arrival rule [owner's playtest 2026-12-19: jumping through the
+/// portal did not keep the air speed, the jump ended at the opening].
+#[test]
+fn a_seam_crossing_carries_the_players_speed_and_jump() {
+    let (d, sim) = (play_data(), sim());
+    let ctx = LoadCtx { d: &d, sim: &sim, data: None };
+    let mut here = state(true);
+    let start = centre(0, 0);
+    here.load(&ctx, PhysCell::Exterior(0, 0));
+    here.place_player(start, 200.0, 1000.0).expect("ground under the start");
+    let mut there = here.staged_like(&d, here.location());
+    there.loader = loader::Loader::manual();
+    let far = centre(5, 5);
+    there.stream_ahead(&ctx, far, CELLS_PER_FRAME);
+    there.loader.run_manual(false);
+    for _ in 0..9 {
+        there.stream_ahead(&ctx, far, CELLS_PER_FRAME);
+    }
+    let mut staged = Box::new(there);
+    let t = staged.terrain_z(far[0], far[1]).expect("terrain at the arrival");
+
+    // Off the ground, rising at 170 and running at (200, -90): at the arrival 60 units over
+    // the ground, and still there: not put down, and the jump goes on.
+    {
+        let c = here.player.as_mut().expect("the player's character");
+        c.grounded = false;
+        c.velocity = [200.0, -90.0];
+        c.vertical_speed = 170.0;
+        c.air_time = 0.4;
+    }
+    let at = [far[0], far[1], t + 60.0];
+    let feet = here.swap_place(&mut staged, SwapArrival { feet: at, heading_deg: 0.0, carried: true });
+    let c = here.player.as_ref().expect("the player's character");
+    assert_eq!(feet, at, "not put down on the ground");
+    assert!(!c.grounded, "not landed at the opening");
+    assert_eq!((c.velocity, c.vertical_speed, c.air_time), ([200.0, -90.0], 170.0, 0.4), "the jump goes on as it was");
+
+    // Back on the ground at the start's place: put down by the arrival rule, at the speed it had.
+    {
+        let c = here.player.as_mut().expect("the player's character");
+        c.grounded = true;
+        c.vertical_speed = 0.0;
+        c.velocity = [150.0, 20.0];
+    }
+    let ground = staged.terrain_z(start[0], start[1]).expect("terrain at the start");
+    let back = here.swap_place(&mut staged, SwapArrival { feet: [start[0], start[1], ground + 15.0], heading_deg: 0.0, carried: true });
+    let c = here.player.as_ref().expect("the player's character");
+    assert!(c.grounded && back[2] > ground && back[2] < ground + 10.0, "put down on the ground: {back:?}, terrain {ground}");
+    assert_eq!(c.velocity, [150.0, 20.0], "at the speed it walked");
 }
 
 /// #6805: a character at the world origin under the terrain before the game has placed

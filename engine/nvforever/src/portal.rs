@@ -117,8 +117,14 @@ const TUNNEL_ABOVE: f32 = 512.0;
 /// Behind the plane this far, still the tunnel [design].
 const TUNNEL_BEHIND: f32 = 1024.0;
 
-/// The quad stands this far (game units) past the opening's sides [design].
-const QUAD_MARGIN: f32 = 8.0;
+/// The quad stands this far (game units) past the opening's sides and top
+/// [design]: at a seam gate the opening is the gate model's passage
+/// (`nvf_play`'s passage frame, jamb to jamb and leaf top to arch underside),
+/// so the margin puts the quad's edges behind the jambs and their top behind
+/// the arch, where the near gate's own solid parts hide them; the forcefield
+/// rectangle it used before was narrower than the passage and its edges cut
+/// visibly through the gate (owner's playtest 2026-12-19).
+const QUAD_MARGIN: f32 = 24.0;
 /// The quad reaches this far below the opening's bottom [design].
 const QUAD_BELOW: f32 = 64.0;
 /// The quad lies this far to the far side of the opening plane: the gate's
@@ -442,6 +448,7 @@ fn view(
     mut mesh_key: Local<Option<(u32, u32, u32)>>,
     mut parity_logged: Local<bool>,
 ) {
+    let _span = info_span!("portal::view").entered();
     let main = main.single().ok().map(|(c, gt, p, fog, msaa, layers, ao)| {
         let persp = match p {
             Projection::Perspective(p) => Some(p.clone()),

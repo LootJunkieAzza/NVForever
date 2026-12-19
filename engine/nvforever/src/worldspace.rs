@@ -29,6 +29,7 @@
 //! in the ten New Vegas masters sets only "Use Map Data"; Tale of Two Wastelands' Megaton,
 //! Oasis, Paradise Falls and the DC roof worlds set more.
 
+use std::collections::HashMap;
 use crate::lod::{GenState, LodState};
 use crate::sky::{self, CloudLayer, MoonDisc, SkyDome, SkyState, Stars, Sun};
 use crate::water::DistantWater;
@@ -78,6 +79,21 @@ pub(crate) fn carry_climate_sky(from: &SkyState, s: &mut SkyState, global_value:
     s.carry_region_placement(from);
 }
 
+/// The skies a seam's two worlds would have, made before the crossing (#8713): a climate's
+/// weather lists, its regions' lists and the image-space adapters they link are some forty
+/// record decodes, which made the frame of the crossing longer than its neighbours by their
+/// cost, 1 ms into Freeside and 4 ms out of it [observed: seamless-location-walk-in/-out
+/// profiles, 2026-12-19, `sky::climate_swap` in the flip frame]. Once the seam is staged
+/// each side's is made, a frame apart, and the crossing takes the entered world's; the sky
+/// it replaces still decides the weather shown, the clock and the rolls (`carry_sky`).
+/// What the lists hold does not change in a session, so they stay for the crossings back.
+#[derive(Default)]
+pub struct SeamSkies(
+    /// By (worldspace, climate); `None` for one that could not be made (not tried again,
+    /// the crossing makes it as it always did).
+    HashMap<(u32, u32), Option<SkyState>>,
+);
+
 /// The climate the scripts want (ForceClimate, SetCurrentClimate; `fnv_game::nvse_jip12`)
 /// and their moon textures (SetMoonTexture): the sky is made again with them, keeping its
 /// weather when the climate changes [hypothesis: the original goes on to the new
@@ -90,13 +106,22 @@ pub fn script_sky(
     sim: Res<nvf_play::sim::SimState>,
     world: Res<WorldData>,
     mut sky: ResMut<SkyState>,
+    slots: Option<Res<crate::place_layers::PlaceSlots>>,
     sky_entities: Query<Entity, SkyEntity>,
     args: Res<Args>,
     mut failed: Local<Option<u32>>,
     seam: Option<Res<sky::SeamCrossed>>,
     mut seam_seen: Local<u64>,
+    staged: Option<Res<crate::world::StagedStreamer>>,
+    mut made: Local<SeamSkies>,
 ) {
     let Some(g) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) else { return };
+    // A seam hold (#8713) lasts while the seam joins the two worlds; once it ends
+    // (out of the seam's reach, or a travel superseded it) the entered world's
+    // weather system resumes from the lists noted during the hold.
+    if sky.seam_hold && slots.as_deref().is_none_or(|s| !s.seam) {
+        sky.seam_hold = false;
+    }
     let moons = g.moon_textures();
     let wanted = g.script_climate().map(|c| c.0);
     // A seam walk-through (#8713) changed the worldspace with no travel: the
@@ -107,17 +132,47 @@ pub fn script_sky(
     // `take` does not consume the crossing until this view shows the world
     // entered, so the climate rebuild that follows the flip frame still sees it.
     let crossed = seam.as_deref().and_then(|s| s.take(&mut seam_seen, world.world));
-    let own = || {
-        let ws = world.index.worldspaces.get(&world.world)?;
+    let climate_of = |id: u32| {
+        let ws = world.index.worldspaces.get(&id)?;
         ws.climate.or_else(|| ws.parent.and_then(|p| world.index.worldspaces.get(&p)).and_then(|p| p.climate))
     };
-    let climate = if sky.interior.is_some() { None } else { wanted.or_else(own) };
+    let climate = if sky.interior.is_some() { None } else { wanted.or_else(|| climate_of(world.world)) };
+    let seam_flip = crossed.is_some() && wanted.is_none() && sky.interior.is_none();
+    // A seam staged: each side's sky is made ahead, one a frame (`SeamSkies`), never in
+    // the frame of the crossing.
+    if crossed.is_none() && wanted.is_none() && sky.interior.is_none() {
+        let far = slots.as_deref().filter(|s| s.seam).and(staged.as_deref()).map(|s| s.0.world);
+        if let Some(far) = far {
+            if let [Some(a), Some(b)] = [far, world.world].map(|ws| climate_of(ws).map(|c| (ws, c))) {
+                if a.1 != b.1 {
+                    if let Some(&(ws, c)) = [a, b].iter().find(|k| !made.0.contains_key(*k)) {
+                        let _span = info_span!("sky::seam_sky").entered();
+                        let s = SkyState::with_climate_in(&world, ws, c, args.weather.as_deref(), None, sky.real_hour(), sky.rng);
+                        if let Err(e) = &s {
+                            warn!("sky: climate {c:08X} of {ws:08X}, made ahead of a seam: {e}");
+                        }
+                        made.0.insert((ws, c), s.ok());
+                    }
+                }
+            }
+        }
+    }
     let mut remake = false;
     if let Some(c) = climate.filter(|&c| c != sky.climate.form_id && *failed != Some(c)) {
         let weather = sky.weather.edid.clone();
-        match SkyState::with_climate(&world, c, args.weather.as_deref(), weather.as_deref(), sky.real_hour(), sky.rng) {
+        let _span = info_span!("sky::climate_swap").entered();
+        let ahead = if seam_flip { made.0.get(&(world.world, c)).cloned().flatten() } else { None };
+        let built = match ahead {
+            Some(mut s) => {
+                s.hour = sky.real_hour();
+                s.rng = sky.rng;
+                Ok(s)
+            }
+            None => SkyState::with_climate(&world, c, args.weather.as_deref(), weather.as_deref(), sky.real_hour(), sky.rng),
+        };
+        match built {
             Ok(mut s) => {
-                if crossed.is_some() && wanted.is_none() && sky.interior.is_none() {
+                if seam_flip {
                     // A seam walk-through: adopt the new climate's lists keeping the
                     // shown weather, fade and image space
                     // (`SkyState::adopt_seam_lists`), and keep the sky's entities

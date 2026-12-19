@@ -296,11 +296,16 @@ impl Source {
 }
 
 /// Live systems: a source's shared ones (`instance` `None`: an ADDN's master systems, a
-/// shot effect model's), or one placed model's own (`instance`: its emitter entity).
+/// shot effect model's), or one placed model's own (`instance`: its emitter entity), each
+/// set hanging under the `root` of the place its emitters are in. A seam's two places
+/// (#8713) are alive together, in game coordinates of their own: the systems made for one
+/// place's emitters stayed under its root across a crossing, so the entered place's fires
+/// were drawn in the other world's coordinates and slot [design].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Key {
     source: Source,
     instance: Option<Entity>,
+    root: Entity,
 }
 
 struct Particle {
@@ -351,6 +356,9 @@ struct Live {
     /// the point its blended draw is sorted by ([`sort_bounds`]). `None` for shared
     /// systems, sorted by their particles' box.
     sort_at: Option<Vec3>,
+    /// The place its set was last drawn in (`true`: a seam's staged place), for the
+    /// `drawn in the … place` log: told once for each source, root and place.
+    drawn_in: Option<bool>,
 }
 
 /// The bounds a system's mesh gives the renderer's sort. Bevy orders blended meshes by the
@@ -543,6 +551,8 @@ pub struct Particles {
     /// The main camera's right, up and backward in game space taken this frame by
     /// [`take_basis`] for [`draw`] (module notes, "When"); `None`: nothing is drawn.
     basis: Option<[Vec3; 3]>,
+    /// The (source, root, staged) combinations whose systems were told drawn (`draw`).
+    told: HashSet<(Source, Entity, bool)>,
 }
 
 impl Particles {
@@ -585,6 +595,7 @@ impl Default for Particles {
             born: 0,
             most_alive: 0,
             basis: None,
+            told: HashSet::new(),
         }
     }
 }
@@ -645,6 +656,7 @@ pub(crate) fn seed_test_system(
     let key = Key {
         source: Source::Model(path.to_string()),
         instance: Some(owner),
+        root: Entity::PLACEHOLDER,
     };
     p.systems.insert(
         key,
@@ -658,6 +670,7 @@ pub(crate) fn seed_test_system(
             owed: 0.0,
             camera_local: false,
             sort_at: None,
+            drawn_in: None,
         }]),
     );
 }
@@ -888,7 +901,7 @@ fn systems_of<'a>(
                     if let Some(idle) = idle {
                         def.bind_idle(&idle.clip);
                     }
-                    Live { def, particles: Vec::new(), geometry: ParticleGeometry::default(), mesh, entity, served: 0, owed: 0.0, camera_local, sort_at: None }
+                    Live { def, particles: Vec::new(), geometry: ParticleGeometry::default(), mesh, entity, served: 0, owed: 0.0, camera_local, sort_at: None, drawn_in: None }
                 })
                 .collect()
         });
@@ -931,13 +944,13 @@ type ModelEmitterItem = (
     Option<&'static crate::effect_shaders::PlayerEffectEmitter>,
 );
 
-/// An emitter to serve this frame: its entity, systems, time, placed reference and drive.
-/// An emitter, its systems' key, age, placed reference, the sequence driving its drawn
-/// model, and the clips' word on a held model's systems ([`ModelEmitter::driven`]).
-/// The emitter, its systems' key, its age, its placed reference, its drive, its held
-/// clips' word, the factor on its particles' size ([`ModelEmitter::size`]), optional
-/// render layer, and optional local space root (e.g. a camera overlay holder).
-type EmitSource = (Entity, Key, f32, Option<u32>, Option<Drive>, Option<HashMap<String, Option<f32>>>, (f32, bool), Option<RenderLayers>, Option<Entity>);
+/// An emitter to serve this frame: its entity, its systems' key (with the root they hang
+/// under), its age, its placed reference, the sequence driving its drawn model, the clips'
+/// word on a held model's systems ([`ModelEmitter::driven`]), the factor on its particles'
+/// size ([`ModelEmitter::size`]) with whether the holder's scale sizes the radius, its
+/// optional render layer, and whether it is drawn in a local space root (a camera overlay
+/// holder).
+type EmitSource = (Entity, Key, f32, Option<u32>, Option<Drive>, Option<HashMap<String, Option<f32>>>, (f32, bool), Option<RenderLayers>, bool);
 
 /// [`emit`]'s per-frame lists, kept across frames so their memory is reused.
 /// Each is cleared before it is filled; none carries anything between frames.
@@ -949,6 +962,10 @@ struct EmitScratch {
     places: Vec<Affine3A>,
     order: Vec<usize>,
 }
+
+/// The staged place's root and where it lies (a seam's staged place has game coordinates of
+/// its own), for [`emit`].
+type StagedRootQuery<'w, 's> = Query<'w, 's, (Entity, &'static GlobalTransform), (With<crate::world::StagedRoot>, With<Children>)>;
 
 /// Births: each add-on node in the world emits into the systems of its ADDN, each
 /// model emitter into its file's own.
@@ -968,14 +985,17 @@ fn emit(
     transforms: Query<&Transform>,
     parents: Query<&ChildOf>,
     body: Option<Res<crate::player_body::PlayerBody>>,
-    staged_root: Query<Entity, (With<crate::world::StagedRoot>, With<Children>)>,
+    (staged_root, slots): (StagedRootQuery, Option<Res<crate::place_layers::PlaceSlots>>),
     mut scratch: Local<EmitScratch>,
 ) {
     let world_root = root.single().ok();
-    // The camera in game space: emitters nearest it are served first.
-    let eye = world_root.and_then(|(_, root_t)| {
-        camera.single().ok().map(|c| Vec3A::from(root_t.compute_affine().inverse().transform_point3(c.translation)))
-    });
+    let staged_root = staged_root.single().ok();
+    // The camera in each place's game space (a seam's staged place has coordinates of its
+    // own): emitters nearest it are served first.
+    let eye_in = |place: Affine3A| camera.single().ok().map(|c| Vec3A::from(place.inverse().transform_point3(c.translation)));
+    let eye = world_root.and_then(|(_, root_t)| eye_in(root_t.compute_affine()));
+    let staged_eye = staged_root.and_then(|(_, g)| eye_in(g.affine()));
+    let staged_root = staged_root.map(|(e, _)| e);
     let dt = time.delta_secs();
     let p = &mut *p;
     for live in p.systems.values_mut().flatten().flatten() {
@@ -992,27 +1012,35 @@ fn emit(
     // a muzzle flash lives one frame [design].
     let hidden = |age: f32, v: Option<&InheritedVisibility>| age > 0.0 && v.is_some_and(|v| !v.get());
     // [design, #5771] The staged place's emitters (under the other world root, the far side
-    // of a seamless door) give birth to nothing until their place is the current one.
-    let staged_root = staged_root.single().ok();
+    // of a seamless door) give birth to nothing until their place is the current one. A
+    // seam's staged place (#8713) is an exterior drawn through the opening: its fires, smoke
+    // and steam burn there (placed models and add-on nodes), so nothing starts at the
+    // walk-through [owner's playtest 2026-12-19: the far street's burning barrels were
+    // missing until the walk-in]. Each place's systems hang under its own root and serve
+    // its emitters only (`Key::root`): the shared ones made for the current place's
+    // emitters stayed under its root after the crossing, and the entered place's fires were
+    // drawn in the other world's coordinates and slot, that is, not at all [observed: the
+    // walk-in smoke test, 2026-12-19].
+    let seam = slots.as_deref().is_some_and(|s| s.seam);
     let staged = |e: Entity| staged_root.is_some_and(|s| under(e, &parents, s));
     // [design: effect_shaders::player_addon] A player's hidden part suppresses births
     // immediately, including an emitter's first frame before visibility propagates.
     let part_seen = |part: Option<&crate::effect_shaders::PlayerEffectEmitter>| part.is_none_or(|part| body.as_deref().is_some_and(|b| b.sees_effect(part.0)));
-    if world_root.is_some() {
+    if let Some((world_e, _)) = world_root {
         for (e, mut em, v, part) in &mut emitters {
             if let Some(r) = em.placed {
                 p.placed_seen.insert(r);
             }
-            if part_seen(part) && !hidden(em.age, v) && !staged(e) {
-                sources.push((e, Key { source: Source::Addon(em.index), instance: None }, em.age, em.placed, None, None, (1.0, false), None, None));
+            let in_staged = staged(e);
+            if part_seen(part) && !hidden(em.age, v) && (!in_staged || seam) {
+                let root = staged_root.filter(|_| in_staged).unwrap_or(world_e);
+                sources.push((e, Key { source: Source::Addon(em.index), instance: None, root }, em.age, em.placed, None, None, (1.0, false), None, false));
             }
             em.age += dt;
         }
     }
     for (e, mut em, v, rig, idle_rig, playing, part) in &mut model_emitters {
-        if em.space_root.is_none() && world_root.is_none() {
-            continue;
-        }
+        let Some(own_root) = em.space_root.or_else(|| world_root.map(|(r, _)| r)) else { continue };
         // A placed model's systems are its own (particles.md §7.1).
         let instance = em.placed.map(|_| e);
         if let Some(r) = em.placed {
@@ -1049,8 +1077,10 @@ fn emit(
         }
         // A held model whose clips switch nothing on costs nothing.
         let idle = em.driven.as_ref().is_some_and(HashMap::is_empty);
-        if part_seen(part) && !hidden(em.age, v) && !idle && !(em.space_root.is_none() && staged(e)) {
-            sources.push((e, Key { source: Source::Model(em.path.clone()), instance }, em.age, em.placed, drive, em.driven.clone(), (em.size.max(0.0), em.scale_radius_with_holder), em.layer.clone(), em.space_root));
+        let in_staged = em.space_root.is_none() && staged(e);
+        if part_seen(part) && !hidden(em.age, v) && !idle && !(in_staged && !(seam && em.placed.is_some())) {
+            let root = staged_root.filter(|_| in_staged).unwrap_or(own_root);
+            sources.push((e, Key { source: Source::Model(em.path.clone()), instance, root }, em.age, em.placed, drive, em.driven.clone(), (em.size.max(0.0), em.scale_radius_with_holder), em.layer.clone(), em.space_root.is_some()));
         }
         em.age += dt;
     }
@@ -1058,22 +1088,21 @@ fn emit(
     // camera [hypothesis, particles.md §7.2], so the fires in view burn when more barrels
     // than that are loaded.
     places.clear();
-    places.extend(sources.iter().map(|(e, .., space_root)| {
-        let sr = space_root.or_else(|| world_root.map(|(r, _)| r)).expect("source root");
-        game_affine(*e, &transforms, &parents, sr)
-    }));
+    places.extend(sources.iter().map(|(e, key, ..)| game_affine(*e, &transforms, &parents, key.root)));
     order.clear();
     order.extend(0..sources.len());
-    if let Some(eye) = eye {
-        order.sort_by(|&a, &b| places[a].translation.distance_squared(eye).total_cmp(&places[b].translation.distance_squared(eye)));
-    }
+    let distance = |i: usize| {
+        let eye = if Some(sources[i].1.root) == staged_root { staged_eye } else { eye };
+        eye.map_or(0.0, |eye| places[i].translation.distance_squared(eye))
+    };
+    order.sort_by(|&a, &b| distance(a).total_cmp(&distance(b)));
     for &i in order.iter() {
-        let (_, key, age, placed, drive, driven, (size, scale_radius_with_holder), layer, space_root) = &sources[i];
+        let (_, key, age, placed, drive, driven, (size, scale_radius_with_holder), layer, camera_local) = &sources[i];
         let (age, placed) = (*age, *placed);
-        let sr = space_root.or_else(|| world_root.map(|(r, _)| r)).expect("source root");
+        let sr = key.root;
         let rig = drive.as_ref().and_then(|d| rigs.get(d.rig).ok());
         let mut rng = SplitMix(p.rng.0);
-        let Some(systems) = systems_of(p, key, sfx.as_deref(), &mut models, &mut commands, sr, key.instance.and_then(|e| idle_rigs.get(e).ok()), layer.as_ref(), space_root.is_some()) else { continue };
+        let Some(systems) = systems_of(p, key, sfx.as_deref(), &mut models, &mut commands, sr, key.instance.and_then(|e| idle_rigs.get(e).ok()), layer.as_ref(), *camera_local) else { continue };
         let node = places[i];
         if key.instance.is_some() {
             for live in systems.iter_mut() {
@@ -1348,13 +1377,17 @@ fn draw(
     mut meshes: ResMut<Assets<Mesh>>,
     mut visibility: Query<&mut Visibility>,
     views: ParticleViews,
+    staged_root: Query<Entity, With<crate::world::StagedRoot>>,
+    roots: Query<&crate::place_layers::PlaceRoot>,
     mut counts: Option<ResMut<crate::profile::ParticleCull>>,
 ) {
     // Taken: a frame whose `take_basis` did not run draws no world systems, as before;
     // camera-local overlay systems use the camera's local game-space basis directly.
     let world_basis = p.basis.take();
     let frame = views.frame();
-    for live in p.systems.values_mut().flatten().flatten() {
+    let staged = staged_root.single().ok();
+    let Particles { systems, told, .. } = &mut *p;
+    for (key, live) in systems.iter_mut().flat_map(|(k, v)| v.iter_mut().flatten().map(move |l| (k, l))) {
         let Some([right, up, back]) = (if live.camera_local { Some([Vec3::X, Vec3::Z, -Vec3::Y]) } else { world_basis }) else { continue };
         let alive = !live.particles.is_empty();
         let seen = alive && frame.may_see(particle_bounds(&live.def, &live.particles), live.entity, &views);
@@ -1377,6 +1410,22 @@ fn draw(
         if !seen {
             // Its mesh keeps its last geometry, hidden, until a camera may see it again.
             continue;
+        }
+        // A source's systems drawn in a place for the first time (the current one, or a
+        // seam's staged one under its own root) are told once, when they are on that
+        // place's layers (`place_layers::tag` gives them a frame after they appear): the
+        // log shows the fires and smoke burn in both views, on their place's layers, and in
+        // which place they are drawn after a crossing [#8713].
+        let in_staged = Some(key.root) == staged;
+        if live.drawn_in != Some(in_staged) {
+            let layers = views.placed.get(live.entity).ok().and_then(|(_, l)| l);
+            let slot = roots.get(key.root).map_or(crate::place_layers::Slot::A, |r| r.slot);
+            if crate::place_layers::on_slot(slot, layers) {
+                live.drawn_in = Some(in_staged);
+                if told.insert((key.source.clone(), key.root, in_staged)) {
+                    info!("particles: {}: drawn in the {} place (slot {slot:?}, layers {layers:?})", key.source.label(), if in_staged { "staged" } else { "current" });
+                }
+            }
         }
         let Some(mut mesh) = meshes.get_mut(&live.mesh) else { continue };
         live.geometry.rebuild(&live.def, &live.particles, right, up, back);
@@ -2048,13 +2097,13 @@ mod tests {
             world.init_resource::<Assets<Mesh>>();
             world.insert_resource(Time::<()>::default());
             let root_t = crate::world::game_to_bevy();
-            world.spawn((WorldRoot, root_t, GlobalTransform::from(root_t)));
+            let root = world.spawn((WorldRoot, root_t, GlobalTransform::from(root_t))).id();
             let main = Scene::camera(&mut world, main, true, None, Role::World);
             let mesh = world.resource_mut::<Assets<Mesh>>().add(particle_mesh());
             let system = world.spawn((Visibility::Hidden, Transform::IDENTITY, GlobalTransform::from(root_t))).id();
             let mut p = Particles::default();
-            let live = Live { def: test_def(strip), particles, geometry: ParticleGeometry::default(), mesh: mesh.clone(), entity: system, served: 0, owed: 0.0, camera_local: false, sort_at: None };
-            p.systems.insert(Key { source: Source::Model("test.nif".into()), instance: None }, Some(vec![live]));
+            let live = Live { def: test_def(strip), particles, geometry: ParticleGeometry::default(), mesh: mesh.clone(), entity: system, served: 0, owed: 0.0, camera_local: false, sort_at: None, drawn_in: None };
+            p.systems.insert(Key { source: Source::Model("test.nif".into()), instance: None, root }, Some(vec![live]));
             world.insert_resource(p);
             Scene { world, system, mesh, main, emits: false }
         }
@@ -2082,7 +2131,7 @@ mod tests {
                 d.emitter.radius = 3.0;
                 d.emitter.radius_variation = 1.0;
             }
-            p.systems.insert(Key { source: Source::Model("test.nif".into()), instance: Some(emitter) }, systems);
+            p.systems.insert(Key { source: Source::Model("test.nif".into()), instance: Some(emitter), root }, systems);
             s.emits = true;
             s
         }
@@ -2196,6 +2245,69 @@ mod tests {
         shared.frame(0.1);
         let mesh = shared.world.resource::<Assets<Mesh>>().get(&shared.mesh).unwrap();
         assert!(mesh.final_aabb.is_none(), "a shared system keeps the box of its vertices");
+    }
+
+    /// Issue #8713: a seam's two places are alive together, each in game coordinates of its
+    /// own, and an add-on node's shared systems hang under the root of the place whose
+    /// emitters they serve. The staged place's fires burn through the opening, and when the
+    /// roots trade places at the crossing each place's emitters go on feeding their own
+    /// systems: the first version kept the systems made in the place left under its root,
+    /// where the entered place's fires were drawn in the other world's coordinates and slot,
+    /// that is, not at all [observed: the walk-in smoke test, 2026-12-19].
+    #[test]
+    fn a_seams_two_places_serve_their_own_emitters_across_the_crossing() {
+        let mut s = Scene::new(Vec::new(), None, Quat::IDENTITY);
+        model_ctx_resources(&mut s.world);
+        s.world.insert_resource(crate::place_layers::PlaceSlots { seam: true, ..default() });
+        let near = s.world.query_filtered::<Entity, With<WorldRoot>>().single(&s.world).unwrap();
+        let root_t = crate::world::game_to_bevy();
+        let far = s.world.spawn((crate::world::StagedRoot, root_t, GlobalTransform::from(root_t))).id();
+        // One add-on node's fire in each place, at game positions of their own.
+        let (near_at, far_at) = (Vec3::new(0.0, 500.0, 0.0), Vec3::new(0.0, 900.0, 0.0));
+        s.world.spawn((AddonEmitter::placed(7, 0x00AA_0001), Transform::from_translation(near_at), ChildOf(near)));
+        s.world.spawn((AddonEmitter::placed(7, 0x00BB_0001), Transform::from_translation(far_at), ChildOf(far)));
+        let render = |w: &mut World, root: Entity| w.spawn((Visibility::Hidden, Transform::IDENTITY, ChildOf(root))).id();
+        let (near_system, far_system) = (render(&mut s.world, near), render(&mut s.world, far));
+        let mesh = s.world.resource_mut::<Assets<Mesh>>().add(particle_mesh());
+        let live = |entity: Entity| {
+            let mut def = test_def(None);
+            def.max = 120;
+            def.rate = 80.0;
+            def.emitter.life = 0.25;
+            def.emitter.life_variation = 0.3;
+            def.emitter.speed = 40.0;
+            def.emitter.speed_variation = 20.0;
+            def.emitter.size = Vec3::splat(10.0);
+            def.emitter.radius = 3.0;
+            Live { def, particles: Vec::new(), geometry: ParticleGeometry::default(), mesh: mesh.clone(), entity, served: 0, owed: 0.0, camera_local: false, sort_at: None, drawn_in: None }
+        };
+        let mut p = s.world.resource_mut::<Particles>();
+        p.systems.clear();
+        p.systems.insert(Key { source: Source::Addon(7), instance: None, root: near }, Some(vec![live(near_system)]));
+        p.systems.insert(Key { source: Source::Addon(7), instance: None, root: far }, Some(vec![live(far_system)]));
+        s.emits = true;
+        let check = |s: &mut Scene, what: &str| {
+            for _ in 0..8 {
+                s.frame(0.05);
+            }
+            let p = s.world.resource::<Particles>();
+            assert_eq!(p.systems.len(), 2, "{what}: one set of systems for each place, none made for the crossing");
+            let ys = |root: Entity| -> Vec<f32> {
+                let live = &p.systems[&Key { source: Source::Addon(7), instance: None, root }];
+                live.iter().flatten().flat_map(|l| l.particles.iter().map(|q| q.pos.y)).collect()
+            };
+            let (here, there) = (ys(near), ys(far));
+            assert!(!here.is_empty() && here.iter().all(|y| *y < 700.0), "{what}: the near place's fire feeds its own systems only: {here:?}");
+            assert!(!there.is_empty() && there.iter().all(|y| *y > 700.0), "{what}: the far place's fire burns in the systems under its own root: {there:?}");
+        };
+        check(&mut s, "before the crossing");
+        // The crossing: the roots trade markers, nothing else of the particles moves.
+        s.world.entity_mut(near).remove::<WorldRoot>().insert(crate::world::StagedRoot);
+        s.world.entity_mut(far).remove::<crate::world::StagedRoot>().insert(WorldRoot);
+        for p in s.world.resource_mut::<Particles>().systems.values_mut().flatten().flatten() {
+            p.particles.clear();
+        }
+        check(&mut s, "after the crossing");
     }
 
     /// The water reflection camera seeing a system keeps it drawn while the main camera
@@ -2405,8 +2517,8 @@ mod tests {
             let mesh = world.resource_mut::<Assets<Mesh>>().add(particle_mesh());
             let system = world.spawn((Mesh3d(mesh.clone()), Transform::IDENTITY, Visibility::Hidden, NotShadowCaster, NoFrustumCulling, ChildOf(root))).id();
             let mut p = Particles::default();
-            let live = Live { def: test_def(None), particles: moving_particles(), geometry: ParticleGeometry::default(), mesh: mesh.clone(), entity: system, served: 0, owed: 0.0, camera_local: false, sort_at: None };
-            p.systems.insert(Key { source: Source::Model("test.nif".into()), instance: None }, Some(vec![live]));
+            let live = Live { def: test_def(None), particles: moving_particles(), geometry: ParticleGeometry::default(), mesh: mesh.clone(), entity: system, served: 0, owed: 0.0, camera_local: false, sort_at: None, drawn_in: None };
+            p.systems.insert(Key { source: Source::Model("test.nif".into()), instance: None, root }, Some(vec![live]));
             world.insert_resource(p);
             let mut s = Sched { app, system, mesh, main, reflection };
             for _ in 0..3 {

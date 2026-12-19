@@ -158,6 +158,7 @@ mod save_repairs;
 mod save_unloaded_vars;
 mod script_events;
 mod script_stack;
+mod seam_far_side;
 mod short_hex_receivers;
 mod showoff3;
 mod set_class;

@@ -966,6 +966,7 @@ fn object_sources(
     mut ws: ResMut<WorldSounds>,
     sim: Res<SimState>,
     loc: Res<crate::Location>,
+    staged: Option<Res<crate::seamless::Staged>>,
     player: Option<Res<Player>>,
     second: Option<Res<SecondListener>>,
     sfx: Option<Res<Sfx>>,
@@ -987,8 +988,24 @@ fn object_sources(
     }
     let eye = player.eye();
     let space = crate::music::Space::of(&loc);
-    let Some(list) = ws.sources.as_ref().and_then(|s| s.get(&space)) else { return };
     let sounds = sfx.forms.sounds.len();
+    // The staged place's index is made ahead of a crossing into it: made in the frame of the
+    // crossing it took 2.3 ms (the way out of Freeside, into WastelandNV's list) [observed:
+    // profile hitch of the walk-through frame, 2026-12-19, #8713].
+    let staged_space = staged.as_deref().and_then(|s| s.place.as_ref()).map(|p| crate::music::Space::of(&p.link.dest)).filter(|s| *s != space);
+    let staged_seam = staged.as_deref().and_then(|s| s.place.as_ref()).filter(|p| p.link.kind == fnv_sim::refs::LinkKind::WorldGate).map(|p| {
+        let link = &p.link;
+        (crate::music::Space::of(&p.link.dest), link.offset)
+    }).filter(|(s, _)| *s != space);
+    if let Some(other) = staged_space {
+        if let Some(list) = ws.sources.as_ref().and_then(|s| s.get(&other)) {
+            if ws.index.get(&other).is_none_or(|x| x.sounds != sounds) {
+                let built = SourceIndex::build(list, &sim, |s| reach_of(&sfx, s), sounds);
+                ws.index.insert(other, built);
+            }
+        }
+    }
+    let Some(list) = ws.sources.as_ref().and_then(|s| s.get(&space)) else { return };
     if ws.index.get(&space).is_none_or(|x| x.sounds != sounds) {
         let built = SourceIndex::build(list, &sim, |s| reach_of(&sfx, s), sounds);
         debug!("world sounds: {} objects' own sounds in this space, {} indexed", list.len(), built.grid.len());
@@ -1019,6 +1036,22 @@ fn object_sources(
             ws.stats.object_sources_by_kind[kind] += 1;
         }
         out.write(SoundSource { key: SoundSource::key(1, id), sound, at, looping: false });
+    }
+    // The staged seam's far side (#8713): heard from its own space's index (built
+    // above, ahead of a crossing), written at common-frame points.
+    if let Some((other, off)) = staged_seam {
+        if let (Some(list2), Some(index2)) = (ws.sources.as_ref().and_then(|s| s.get(&other)), ws.index.get_mut(&other)) {
+            let eye_far = [eye[0] + off[0], eye[1] + off[1], eye[2] + off[2]];
+            let mut heard2 = Vec::new();
+            index2.heard(list2, &sim, eye_far, &mut ws.near, &mut heard2);
+            for &(i, at2) in &heard2 {
+                let (id, sound, kind, _) = list2[i as usize];
+                if ws.stats.object_sources_sent.insert(id) {
+                    ws.stats.object_sources_by_kind[kind] += 1;
+                }
+                out.write(SoundSource { key: SoundSource::key(1, id), sound, at: [at2[0] - off[0], at2[1] - off[1], at2[2] - off[2]], looping: false });
+            }
+        }
     }
 }
 

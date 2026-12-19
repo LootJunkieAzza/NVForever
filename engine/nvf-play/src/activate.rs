@@ -262,6 +262,7 @@ pub struct PickPlace<'w> {
     seamless: Option<Res<'w, crate::seamless::SeamlessSettings>>,
     staged: Option<Res<'w, crate::seamless::Staged>>,
     location: Option<Res<'w, crate::Location>>,
+    far_phys: Option<bevy::ecs::change_detection::ResMut<'w, crate::phys::StagedPhys>>,
 }
 
 impl PickPlace<'_> {
@@ -273,7 +274,18 @@ impl PickPlace<'_> {
 
     /// [`PickPlace::here`], its references' cells read from `sim`.
     pub fn get<'s>(&self, sim: &'s SimState) -> Option<InPlace<'s>> {
-        self.here().map(|here| InPlace { here, sim })
+        self.here().map(|here| InPlace { here, sim, far: self.seam_far() })
+    }
+
+    /// The staged seam's far place, its near opening and the near-to-far translation,
+    /// while a WorldGate seam is staged (#8713): picks through the opening reach it.
+    pub fn seam_far(&self) -> Option<(crate::Location, fnv_world::doorway::DoorFrame, [f32; 3])> {
+        let place = self.staged.as_deref()?.place.as_ref()?;
+        if place.link.kind != fnv_sim::refs::LinkKind::WorldGate {
+            return None;
+        }
+        let link = &place.link;
+        Some((link.dest, link.near, link.offset))
     }
 }
 
@@ -282,15 +294,29 @@ impl PickPlace<'_> {
 pub struct InPlace<'s> {
     here: crate::Location,
     sim: &'s SimState,
+    /// The staged seam's far place, its near opening and near-to-far translation
+    /// (#8713): a far reference within reach of the opening holds too.
+    far: Option<(crate::Location, fnv_world::doorway::DoorFrame, [f32; 3])>,
 }
 
 impl InPlace<'_> {
     /// Whether reference `id` stands in the current place (`pick::in_place`): by its cell in
     /// the simulation now (a reference moved or created in play), else where it was placed.
+    /// Through a staged seam (#8713) a far reference within reach of the opening counts too.
     pub fn holds(&self, id: u32) -> bool {
         let (r, sim) = (FormId(id), self.sim);
         let cell = sim.world.peek(r).map_or_else(|| sim.refs.get(r).and_then(|p| p.cell), |s| s.cell);
-        pick::in_place(&self.here, cell.map(|c| c.0), |c| sim.refs.world_of(FormId(c)).map(|w| w.0))
+        let world_of = |c: u32| sim.refs.world_of(FormId(c)).map(|w| w.0);
+        if pick::in_place(&self.here, cell.map(|c| c.0), world_of) {
+            return true;
+        }
+        let Some((far, frame, off)) = self.far else { return false };
+        if !pick::in_place(&far, cell.map(|c| c.0), world_of) {
+            return false;
+        }
+        let Some(pos) = sim.world.peek(r).map(|s| s.pos).or_else(|| sim.refs.get(r).map(|p| p.pos)) else { return false };
+        let l = frame.local([pos[0] - off[0], pos[1] - off[1], pos[2] - off[2]]);
+        l[0].hypot(l[1]) <= fnv_sim::seam::SEAM_REACH
     }
 }
 
@@ -319,7 +345,7 @@ pub(crate) fn find_target(
     talk: Option<Res<crate::coop_talk::TalkGuard>>,
     parts: Option<Res<crate::hitvol::ActorParts>>,
     combat: Option<Res<crate::combat::Combat>>,
-    place: PickPlace,
+    mut place: PickPlace,
     (mut p2b_hooks, p2c, p3b, location): (
         Option<ResMut<crate::codemod_p2b::Phase2bEventQueue>>,
         Option<Res<crate::codemod_p2c::Phase2cBridge>>,
@@ -330,8 +356,9 @@ pub(crate) fn find_target(
     let Some(player) = player else { return };
     let crosshair = control.as_deref().and_then(|c| c.crosshair);
     let (eye, dir) = crate::control::Crosshair::ray(crosshair.as_ref(), player.eye(), player.look_dir());
+    let seam_far=place.seam_far();
     let mut picker=TargetPicker {phys:phys.as_deref_mut(),sim:&mut sim,play:&play,
-        visuals:&visuals,script:script.as_deref_mut(),talkers:&mut talkers,parts:parts.as_deref(),combat:combat.as_deref(),talk:talk.as_deref(),bindings:Some(&*input.bindings),here:place.here(),p2b_hooks:p2b_hooks.as_deref_mut()};
+        visuals:&visuals,script:script.as_deref_mut(),talkers:&mut talkers,parts:parts.as_deref(),combat:combat.as_deref(),talk:talk.as_deref(),bindings:Some(&*input.bindings),here:place.here(),seam:seam_far,far_phys:place.far_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut()),p2b_hooks:p2b_hooks.as_deref_mut()};
     let (mut new, note)=picker.at(eye,dir,true);
     if let Some(touch)=touch.as_deref_mut() {
         if let Some(point)=touch.point() {
@@ -460,6 +487,9 @@ struct TargetPicker<'a,'w,'s>{
     bindings: Option<&'a crate::bindings::Bindings>,
     /// The place picks keep to ([`PickPlace::here`]).
     here:Option<crate::Location>,
+    /// The staged seam's far place, near opening and near-to-far translation (#8713).
+    seam:Option<(crate::Location, fnv_world::doorway::DoorFrame, [f32;3])>,
+    far_phys:Option<&'a mut PhysState>,
     p2b_hooks: Option<&'a mut crate::codemod_p2b::Phase2bEventQueue>,
 }
 impl TargetPicker<'_,'_,'_>{
@@ -474,6 +504,8 @@ impl TargetPicker<'_,'_,'_>{
         let combat=self.combat;
         let talk=self.talk;
         let here=self.here;
+        let seam=self.seam;
+        let far_phys=self.far_phys.as_deref_mut();
     // The same ray, far: where PlaceAtReticle puts things (`fnv_game` senses `Reticle`).
     let mut far = None;
     let mut far_ref = None;
@@ -507,7 +539,22 @@ impl TargetPicker<'_,'_,'_>{
         // layer": "the player can activate / loot objects through this layer"]. The far
         // ray above (PlaceAtReticle) keeps stopping at them.
         filter.exclude_layers.insert(layers::INVISIBLE_WALL);
-        let h = p.world.queries().ray(eye, dir, REACH, &filter)?;
+        let near = p.world.queries().ray(eye, dir, REACH, &filter);
+        // A staged seam (#8713): past the opening the ray goes on in the far world; a far
+        // hit closer than this world's answer stands, with none in this world too (the
+        // far ground seen down through the opening). This world's answer when it is the
+        // nearer, or the ray does not pass through the opening.
+        let h = match (seam, far_phys) {
+            (Some((_, frame, off)), Some(fp)) => {
+                let end = [eye[0] + dir[0] * REACH, eye[1] + dir[1] * REACH, eye[2] + dir[2] * REACH];
+                let far = frame.crossing(eye, end).filter(|at| near.is_none_or(|h| fnv_combat::vec::len(fnv_combat::vec::sub(*at, eye)) < h.distance)).and_then(|at| {
+                    let to_cross = fnv_combat::vec::len(fnv_combat::vec::sub(at, eye));
+                    fp.world.queries().ray(fnv_combat::vec::add(at, off), dir, REACH - to_cross, &filter).map(|fh| fnv_phys::world::RayHit { distance: to_cross + fh.distance, point: fnv_combat::vec::sub(fh.point, off), ..fh })
+                });
+                far.or(near)
+            }
+            _ => near,
+        }?;
         // A door, closed, hides what is behind it whatever its collision layer.
         let s: &SimState = sim;
         let closed_door = |id: u32| s.base_of(id).and_then(|b| s.forms.get(b)).is_some_and(|f| matches!(f.data, BaseData::Door(_))) && s.world.peek(FormId(id)).is_none_or(|st| !st.open);
@@ -535,7 +582,7 @@ impl TargetPicker<'_,'_,'_>{
     let (o, d) = (space::to_bevy(eye), space::to_bevy(dir));
     // [design, #5771] While a seamless door holds a second place live only the current
     // place's boxes count ([`PickPlace`]); the collision rays above meet only its world.
-    let place = here.map(|here| InPlace { here, sim: &*sim });
+    let place = here.map(|here| InPlace { here, sim: &*sim, far: seam });
     let bounds = visuals.iter().filter(|(r, _, _, v)| v.get() && place.is_none_or(|p| p.holds(r.0))).filter_map(|(r, aabb, gt, _)| {
         let t = gt.affine();
         let (c, h) = (Vec3::from(aabb.center), Vec3::from(aabb.half_extents));
@@ -659,8 +706,11 @@ impl TargetPicker<'_,'_,'_>{
                 if rt.as_deref().is_some_and(|rt| rt.game.activation_refused(FormId(id)) || rt.game.culled(FormId(id)) || rt.game.player_interaction_disabled(FormId(id))) {
                     return None;
                 }
-                // A seam gate (#8713): not a target while seams are active; the
-                // player walks through the opening, no prompt, E does nothing.
+                // A seam gate (#8713): not a target while its seam is in effect; the
+                // player walks through the opening, no prompt, E does nothing. A gate
+                // held shut while it is locked (`Seams::set_closed`, `seam::hold_locked_seams`)
+                // is no seam to `of_door`: it is an ordinary door, with its prompt and
+                // its lock message.
                 if rt.as_deref().is_some_and(|rt| rt.game.seams.active && rt.game.seams.of_door(FormId(id)).is_some()) {
                     return None;
                 }

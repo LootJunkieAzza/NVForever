@@ -1,0 +1,22 @@
+[[scenario]]
+name = "seamless-location-strip-walk-out"
+source = "#8713 (docs/design/seamless-locations.md): walking out of Freeside through the Strip gate's inside opening flips the player into TheStripWorldNew with no loading screen, no black and no cut, and the gate's first-entry script runs"
+note = "seamless-location-strip-view-inside's start, then a walk forward from 1 s to 6 s"
+areas = ["doors"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-sim/src/seam.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/portal.wesl", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/doors.rs", "engine/nvforever/src/codemod_world_builder.rs", "engine/nvf-play/src/activate.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_GIVE = "00119875:1", NVF_PLAY_TEST_MOVE = "1:1:0:walk,6:0:0", NVF_PLAY_TEST_SHOTS = "3:seamless_location_strip_walk_out_1.png,5:seamless_location_strip_walk_out_2.png" }
+args = ["--play", "--world", "FreesideWorld", "--pos=-6586,-10176,1034", "--heading", "226.0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 9
+manual = "seamless_location_strip_walk_out_*.png: the Strip through the gate, then around the player"
+expect = [
+  { re = 'seamless: crossing step [+-][0-9]\.[0-9] \(', label = "the feet are put down within 10 units of where the translation carried them (strip walk-out)" },
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (strip walk-out)" },
+  { re = 'seamless: seam 0x0013BB0D <-> 0x00116425, offset', label = "the Strip gate's seam is built (strip walk-out)" },
+  { re = 'seamless: walked through 0x00116425 into Location \{ world: 1291016.* \(seam\)', label = "walked out into TheStripWorldNew (strip walk-out)" },
+  { re = 'script: OnActivate of FalloutNV.esm\|SCPT 0x00119787 ran on Some\(0x00116425\)', label = "the gate's own script ran: its first-entry setup (strip walk-out)" },
+]
+forbid = [
+  { re = 'seamless: crossing step [+-][0-9]{2,}\.', label = "a floor step of 10 units or more at the flip (strip walk-out)" },
+  { re = 'loading screen up: ', after = "test aid: ready after", label = "a loading screen (strip walk-out)" },
+  { re = 'seamless: behind black', label = "a crossing behind black (strip walk-out)" },
+]

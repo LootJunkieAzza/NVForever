@@ -2941,6 +2941,10 @@ pub struct SwapArrival {
     pub feet: [f32; 3],
     /// Compass heading there, degrees (the view's: the caller turns `crate::player::Player`).
     pub heading_deg: f32,
+    /// A seam walk-through (#8713), a pure translation of the place the player is in: the
+    /// character goes on as it was, at its speed and, off the ground, in the jump or fall it
+    /// was in, not stopped and put down by the arrival rule.
+    pub carried: bool,
 }
 
 /// Whether the staged place's physics is ready for the player to arrive at `arrival`
@@ -3042,7 +3046,12 @@ impl PhysState {
     /// drawn lift and sink, the actors' measured sizes, the sneak setting and the running
     /// totals (the arrival place's added). Returns where the player's feet rest. Furniture
     /// holding the player is the caller's to let go (`crate::furniture::PlayerSeat::travelled`)
-    /// [design, #5771].
+    /// [design, #5771]. A carried arrival ([`SwapArrival::carried`], a seam walk-through)
+    /// keeps the character's speed: standing on the ground it is put down by the arrival
+    /// rule and goes on at the speed it had; off the ground (a jump, a fall) it is not put
+    /// down at all, and goes on in the air as it was with its speed, its air time and the
+    /// heights it keeps moved with it. The arrival rule's landing there stopped a jump at
+    /// the opening [owner's playtest 2026-12-19: no air momentum through the portal].
     pub fn swap_place(&mut self, staged: &mut PhysState, a: SwapArrival) -> [f32; 3] {
         std::mem::swap(self, staged);
         std::mem::swap(&mut self.stepper, &mut staged.stepper);
@@ -3059,16 +3068,34 @@ impl PhysState {
         self.ref_cell_or_created_rev = self.ref_cell_or_created_rev.max(staged.ref_cell_or_created_rev).wrapping_add(1);
         self.refs_built = self.refs_built.max(staged.refs_built) + 1;
         if let Some(c) = staged.player.take() {
-            self.player = Some(self.world.move_character_to(&mut staged.world, c, a.feet, [0.0; 3]));
+            let _span = info_span!("phys::swap_move").entered();
+            // Standing still at the arrival, except through a seam: the world the player is
+            // in moves under them there, and their speed goes with them (#8713).
+            let velocity = if a.carried { [c.velocity[0], c.velocity[1], c.vertical_speed] } else { [0.0; 3] };
+            self.player = Some(self.world.move_character_to(&mut staged.world, c, a.feet, velocity));
         }
         // The arrival rule starts the step clock again, as door travel does; this one stays.
         let clock = self.stepper;
-        let how = match self.arrive_player(a.feet).support {
-            Some(h) => format!("put down by the arrival rule, floor z {:.2} (shell {:.2})", h.point[2], h.shell),
-            None => "put down by the arrival rule, no floor found".to_string(),
+        let airborne = a.carried && self.player.as_ref().is_some_and(|c| !c.grounded);
+        let how = if airborne {
+            // As `move_character_to` handed it over: the arrival rule would land it.
+            self.prev_feet = a.feet;
+            "carried through off the ground, as it was".to_string()
+        } else {
+            let _span = info_span!("phys::swap_arrive").entered();
+            let speed = self.player.as_ref().map(|c| c.velocity);
+            let how = match self.arrive_player(a.feet).support {
+                Some(h) => format!("put down by the arrival rule, floor z {:.2} (shell {:.2})", h.point[2], h.shell),
+                None => "put down by the arrival rule, no floor found".to_string(),
+            };
+            if let (true, Some(c), Some(v)) = (a.carried, self.player.as_mut(), speed) {
+                c.velocity = v;
+            }
+            how
         };
         self.stepper = clock;
         self.placed_at = self.player.as_ref().map(|c| c.feet);
+        let _span = info_span!("phys::swap_clear").entered();
         for id in staged.npcs.keys().copied().collect::<Vec<_>>() {
             staged.remove_npc(id);
         }

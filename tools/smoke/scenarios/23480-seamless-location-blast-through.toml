@@ -1,0 +1,25 @@
+[[scenario]]
+name = "seamless-location-blast-through"
+source = "#8713 (docs/design/seamless-locations.md): a mini-nuke fired from outside through the east gate's opening and bursting on the Freeside ground beside a man inside (no direct hit) hurts him by blast, and its explosion is shown there through the opening; before the fix the blast's actor lists and line of sight read only the current world (the man took no damage through the opening), and the explosion's emitters hung under the current root beyond the plane, hidden by the portal quad"
+note = "seamless-location-shoot-through's facing with the Fat Man (0000432C, ammo 00020799) aimed at the Freeside street short of Rotface (heading 326, pitch -5: bursts on the ground beside him, well inside the nuke's radius, no direct hit possible); fire at 3.2 s and 4.2 s"
+areas = ["combat", "doors"]
+paths = ["engine/nvf-play/src/combat.rs", "engine/nvf-play/src/seamless/**", "engine/nvforever/src/shot_fx.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_NO_SPREAD = "1", NVF_PLAY_TEST_EQUIP = "0000432C", NVF_PLAY_TEST_GIVE = "00020799:4", NVF_PLAY_TEST_LOOK = "2.8:326:-5", NVF_PLAY_TEST_CONTROL = "2:weapon,3.2:fire,4.2:fire", NVF_PLAY_TEST_SHOTS = "3.6:seamless_location_blast_1.png,4.6:seamless_location_blast_2.png,6:seamless_location_blast_3.png" }
+args = ["--play", "--pos=-9569,102776,4335", "--heading", "310", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 9
+manual = "seamless_location_blast_*.png: the explosion on the Freeside street through the arch, the man staggering or down"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (blast through)" },
+  { re = 'seamless: seam staged Location \{ world: 1235277', label = "FreesideNorthWorld staged through the opening (blast through)" },
+  { re = 'combat: explosion FatManNukeExplosion at ', label = "the mini-nuke bursts inside (blast through)" },
+  { re = 'combat: blast \S+ on 0x0010D8E1 at \d+: [1-9][0-9]*\.[0-9] health damage', label = "the blast (no direct hit) damages the man inside (blast through)" },
+]
+order = [[
+  { re = 'combat: projectile FatMan went off', label = "the burst first" },
+  { re = 'combat: blast \S+ on 0x0010D8E1 at ', label = "then the blast hurts him" },
+]]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (blast through)" },
+  { re = 'seamless: behind black', label = "behind black (blast through)" },
+  { re = 'combat: hit 0x0010D8E1 on .* for ', label = "no direct hit: the damage is the blast's alone (blast through)" },
+]

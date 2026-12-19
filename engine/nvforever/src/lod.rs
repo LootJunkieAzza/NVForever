@@ -983,6 +983,7 @@ pub fn update_lod(
     mut staged_lod: Option<ResMut<StagedLod>>,
     staged_streamer: Option<Res<crate::world::StagedStreamer>>,
 ) {
+    let _span = info_span!("lod::update").entered();
     let (Ok(root), Ok(cam)) = (root.single(), camera.single()) else { return };
     if lod.enabled {
         lod.root = root;

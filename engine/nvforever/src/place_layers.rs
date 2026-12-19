@@ -141,6 +141,15 @@ pub fn twin(slot: Slot, layers: &RenderLayers) -> RenderLayers {
     layers.iter().map(|l| twin_layer(slot, l)).collect()
 }
 
+/// Whether `layers` (none: the default, the world's layer 0) are those of an entity of a
+/// place in `slot`: what [`tag`] leaves as it is. The particle systems' log of the place
+/// they are drawn in waits for it (particles.rs `draw`), so the line proves them on their
+/// place's layers [design, #8713].
+pub fn on_slot(slot: Slot, layers: Option<&RenderLayers>) -> bool {
+    let have = layers.cloned().unwrap_or_default();
+    twin(slot, &have) == have
+}
+
 /// On an entity under a slot-B or slot-C root whose layers [`tag`] made its place's twins.
 /// Slot-A entities get none, so with the row off nothing does [design, #5771].
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,11 +180,24 @@ pub struct SeamSky;
 /// and still be a body straddling it ([`straddle`]), game units [design, #8713].
 pub const STRADDLE_BAND: f32 = 96.0;
 
+/// [`STRADDLE_BAND`] for a corpse ([`crate::ragdoll::Corpse`]): a body lying down reaches
+/// about 180 units from its root, which stays at its feet, so with one slot its far limbs
+/// were clipped at the plane while the root stood 97-130 units from it [observed:
+/// SeamCorpse's east repro, 2026-12-19].
+pub const CORPSE_BAND: f32 = 256.0;
+
+/// How far from a ready seam's opening plane (and beyond its width, sill and lintel) a
+/// lamp may stand and still light both places ([`straddle`]): a lamp's light reaches
+/// across the plane, so the gate posts on the other side and the street in the other
+/// world are lit by it too, and its shadows are cast in both views [design, #8713].
+pub const LAMP_BAND: f32 = 512.0;
+
 /// On every drawn descendant ([`Layered`]) of an actor whose root is in the straddle
-/// band of a ready seam's opening ([`straddle`]): both seam slots, so the main view
-/// draws its part in front of the plane and the portal camera its part behind it,
-/// each view's depth and oblique clip cutting it at the plane. [`tag`] skips these;
-/// leaving the band removes it and marks [`Retag`] [design, #8713].
+/// band of a ready seam's opening ([`straddle`]), and on the lamps within
+/// [`LAMP_BAND`] of it: both seam slots, so the main view draws its part in front of
+/// the plane and the portal camera its part behind it, each view's depth and oblique
+/// clip cutting it at the plane, and a lamp lights both. [`tag`] skips these; leaving
+/// the band removes it and marks [`Retag`] [design, #8713].
 #[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SeamStraddle;
 
@@ -288,6 +310,7 @@ pub fn tag(
     if roots.iter().all(|r| r.slot == Slot::A) && marked.is_empty() {
         return;
     }
+    let _span = info_span!("place_layers::tag").entered();
     ancestry.known.clear();
     for (e, layers, placed, retag) in &fresh {
         let mut c = commands.entity(e);
@@ -398,20 +421,25 @@ fn unstraddle(commands: &mut Commands, root: Entity, children: &Query<&Children>
     }
 }
 
+/// What [`straddle`] gives both seam slots: what is drawn ([`Layered`]) with its layers.
+type DrawnLayers<'w, 's> = Query<'w, 's, (Entity, Option<&'static mut RenderLayers>), (Layered, Without<SlotAware>)>;
+
 /// A body straddling a ready seam's opening (#8713): while [`SeamView`] is `Some`, an
 /// actor rooted under a place whose root stands in the opening's width and within
-/// [`STRADDLE_BAND`] of its plane gets [`SeamStraddle`] on every drawn descendant
-/// ([`Layered`]) and both seam slots' layers on them, so the main view draws its part
-/// in front of the plane and the portal camera its part behind it, each view's depth
-/// and oblique clip cutting it at the plane. Leaving the band, the seam ending
-/// ([`SeamView`] `None`) or the actor going away removes the mark and marks [`Retag`],
-/// for [`tag`] to give its root's slot back. Runs after [`SeamViewSet`] (transforms
-/// propagated, the view written) and before [`tag`], with an `ApplyDeferred` between
-/// them, so the marks are seen there. Only actor roots ([`crate::limbs::ActorRig`], on
-/// every placed NPC's and creature's drawn root in both places, and the player's
-/// third-person body under its root) are looked at, and descendants are walked only
-/// for one entering, inside or leaving the band: with no seam ready and nothing
-/// marked, returns at once [design, #8713].
+/// [`STRADDLE_BAND`] of its plane ([`CORPSE_BAND`] for a corpse) gets [`SeamStraddle`] on
+/// every drawn descendant ([`Layered`]) and both seam slots' layers on them, so the main
+/// view draws its part in front of the plane and the portal camera its part behind it,
+/// each view's depth and oblique clip cutting it at the plane. A lamp (a point or spot
+/// light under either root, not an actor's) within [`LAMP_BAND`] of the opening gets the
+/// same, so it lights, and casts shadows in, both places. Leaving the band, the seam
+/// ending ([`SeamView`] `None`) or the actor or lamp going away removes the mark and
+/// marks [`Retag`], for [`tag`] to give its root's slot back. Runs after [`SeamViewSet`]
+/// (transforms propagated, the view written) and before [`tag`], with an `ApplyDeferred`
+/// between them, so the marks are seen there. Only actor roots
+/// ([`crate::limbs::ActorRig`], on every placed NPC's and creature's drawn root in both
+/// places, and the player's third-person body under its root) and lamps are looked at,
+/// and an actor's descendants are walked only for one entering, inside or leaving the
+/// band: with no seam ready and nothing marked, returns at once [design, #8713].
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system: its parameters
 pub fn straddle(
     mut commands: Commands,
@@ -419,9 +447,10 @@ pub fn straddle(
     slots: Res<PlaceSlots>,
     parents: Query<&ChildOf>,
     roots: Query<&PlaceRoot>,
-    actors: Query<(Entity, &GlobalTransform), With<crate::limbs::ActorRig>>,
+    actors: Query<(Entity, &GlobalTransform, Has<crate::ragdoll::Corpse>), With<crate::limbs::ActorRig>>,
+    lamps: Query<(Entity, &GlobalTransform), (Or<(With<PointLight>, With<SpotLight>)>, Without<SlotAware>)>,
     children: Query<&Children>,
-    mut drawn: Query<(Entity, Option<&mut RenderLayers>), (Layered, Without<SlotAware>)>,
+    mut drawn: DrawnLayers,
     layered: Query<(), Layered>,
     straddled: Query<(), With<SeamStraddle>>,
     mut marked: Local<EntityHashSet>,
@@ -436,10 +465,11 @@ pub fn straddle(
         }
         return;
     };
+    let _span = info_span!("place_layers::straddle").entered();
     let (here, there) = (slots.current, slots.staged.unwrap_or(sides.far));
     let opening = &sides.opening;
     seen.clear();
-    for (root, gt) in &actors {
+    for (root, gt, corpse) in &actors {
         if slot_of(root, &parents, &roots).is_none() {
             continue;
         }
@@ -449,7 +479,8 @@ pub fn straddle(
         // each side), from just below the sill to just above the lintel, and
         // within the band of the plane.
         let l = opening.local(gt.translation());
-        let in_band = l.x.abs() <= opening.half_width + 64.0 && (-64.0..=opening.height + 64.0).contains(&l.z) && l.y.abs() <= STRADDLE_BAND;
+        let band = if corpse { CORPSE_BAND } else { STRADDLE_BAND };
+        let in_band = l.x.abs() <= opening.half_width + 64.0 && (-64.0..=opening.height + 64.0).contains(&l.z) && l.y.abs() <= band;
         if !in_band {
             if marked.remove(&root) {
                 unstraddle(&mut commands, root, &children, &layered, &straddled);
@@ -459,23 +490,28 @@ pub fn straddle(
         marked.insert(root);
         let mut stack = vec![root];
         while let Some(e) = stack.pop() {
-            if let Ok((_, layers)) = drawn.get_mut(e) {
-                let have = layers.as_deref().unwrap_or_default().clone();
-                let want = twin(here, &have).union(&twin(there, &have));
-                commands.entity(e).try_insert(SeamStraddle);
-                if want != have {
-                    match layers {
-                        Some(mut l) => *l = want,
-                        None => {
-                            commands.entity(e).insert(want);
-                        }
-                    }
-                }
-            }
+            both_slots(&mut commands, &mut drawn, e, here, there);
             if let Ok(c) = children.get(e) {
                 stack.extend(c.iter());
             }
         }
+    }
+    // The lamps near the opening, but for those an actor carries (its body's, above).
+    for (lamp, gt) in &lamps {
+        if slot_of(lamp, &parents, &roots).is_none() || parents.iter_ancestors(lamp).any(|a| actors.contains(a)) {
+            continue;
+        }
+        seen.insert(lamp);
+        let l = opening.local(gt.translation());
+        let near = l.x.abs() <= opening.half_width + LAMP_BAND && (-LAMP_BAND..=opening.height + LAMP_BAND).contains(&l.z) && l.y.abs() <= LAMP_BAND;
+        if !near {
+            if marked.remove(&lamp) {
+                unstraddle(&mut commands, lamp, &children, &layered, &straddled);
+            }
+            continue;
+        }
+        marked.insert(lamp);
+        both_slots(&mut commands, &mut drawn, lamp, here, there);
     }
     // A marked root no longer drawn as an actor (despawned, or no longer under a
     // root): unmarked where it survives, dropped where it is gone.
@@ -483,6 +519,22 @@ pub fn straddle(
     for root in stale {
         marked.remove(&root);
         unstraddle(&mut commands, root, &children, &layered, &straddled);
+    }
+}
+
+/// `e`, when it is drawn ([`Layered`]): [`SeamStraddle`] and both seam slots' layers.
+fn both_slots(commands: &mut Commands, drawn: &mut DrawnLayers, e: Entity, here: Slot, there: Slot) {
+    let Ok((_, layers)) = drawn.get_mut(e) else { return };
+    let have = layers.as_deref().unwrap_or_default().clone();
+    let want = twin(here, &have).union(&twin(there, &have));
+    commands.entity(e).try_insert(SeamStraddle);
+    if want != have {
+        match layers {
+            Some(mut l) => *l = want,
+            None => {
+                commands.entity(e).insert(want);
+            }
+        }
     }
 }
 
@@ -537,6 +589,14 @@ mod tests {
         }
         assert_eq!(twin(Slot::B, &layers(&[SHADOW_LAYER])), layers(&[SHADOW_LAYER]), "the unseen body's layer is no place's");
         assert_eq!(twin(Slot::C, &RenderLayers::none()), RenderLayers::none());
+    }
+
+    #[test]
+    fn an_entity_is_on_a_slot_when_tag_would_leave_its_layers() {
+        assert!(on_slot(Slot::A, None) && on_slot(Slot::A, Some(&layers(&[0]))));
+        assert!(!on_slot(Slot::B, None), "the plain layers are not slot B's");
+        assert!(on_slot(Slot::B, Some(&layers(&[5]))));
+        assert!(!on_slot(Slot::A, Some(&layers(&[5]))), "slot B's layer is not slot A's");
     }
 
     #[test]
@@ -732,6 +792,57 @@ mod tests {
         assert!(world.get::<SeamStraddle>(there_part).is_none());
         assert_eq!(world.get::<RenderLayers>(there_part), Some(&RenderLayers::layer(5)));
         assert_eq!(world.get::<PlaceLayered>(there_part), Some(&PlaceLayered(Slot::B)));
+    }
+
+    /// #8713: a lying corpse's root can stand further from the plane than a living body's
+    /// and still have limbs across it, so its band is wider; the lamps within the lamp band
+    /// of the opening light both places (not those an actor carries, which go with its
+    /// body), and all of it goes when the seam does.
+    #[test]
+    fn a_corpse_straddles_from_further_and_lamps_near_the_opening_light_both_places() {
+        use std::sync::Arc;
+        let rig = || crate::limbs::ActorRig { reference: 1, base: 1, body: 1, skeleton: String::new(), skel: Arc::new(Default::default()), nodes: vec![], base_scale: 1.0 };
+        let mut world = World::new();
+        let mut schedule = Schedule::default();
+        schedule.add_systems((straddle, ApplyDeferred, tag).chain());
+        world.insert_resource(PlaceSlots { seam: true, current: Slot::A, staged: Some(Slot::B) });
+        world.insert_resource(SeamView(Some(seam_sides(Slot::A, Slot::B))));
+        let current = world.spawn(PlaceRoot { slot: Slot::A }).id();
+        let staged = world.spawn(PlaceRoot { slot: Slot::B }).id();
+        // In render space the plane is z = 0 and the width x; `at(z)` is z units from it.
+        let at = |z: f32| GlobalTransform::from(Transform::from_xyz(0.0, 10.0, z));
+        let living = world.spawn((rig(), at(200.0), ChildOf(current))).id();
+        let living_part = world.spawn((Mesh3d::default(), ChildOf(living))).id();
+        let corpse = world.spawn((rig(), crate::ragdoll::Corpse::default(), at(200.0), ChildOf(current))).id();
+        let corpse_part = world.spawn((Mesh3d::default(), ChildOf(corpse))).id();
+        let here_lamp = world.spawn((PointLight::default(), at(300.0), ChildOf(current))).id();
+        let there_lamp = world.spawn((SpotLight::default(), at(-300.0), ChildOf(staged))).id();
+        let distant_lamp = world.spawn((PointLight::default(), at(700.0), ChildOf(current))).id();
+        let carried_lamp = world.spawn((PointLight::default(), at(300.0), ChildOf(living_part))).id();
+        schedule.run(&mut world);
+        assert!(world.get::<SeamStraddle>(living_part).is_none(), "a living body 200 units from the plane is not in the band");
+        assert_eq!(world.get::<RenderLayers>(corpse_part), Some(&layers(&[0, 5])), "a corpse is, from 256");
+        for lamp in [here_lamp, there_lamp] {
+            assert!(world.get::<SeamStraddle>(lamp).is_some(), "{lamp:?} marked");
+            assert_eq!(world.get::<RenderLayers>(lamp), Some(&layers(&[0, 5])), "{lamp:?} lights both places");
+        }
+        for lamp in [distant_lamp, carried_lamp] {
+            assert!(world.get::<SeamStraddle>(lamp).is_none(), "{lamp:?} too far, or an actor's");
+        }
+        assert_eq!(world.get::<RenderLayers>(distant_lamp), None);
+        // The lamp that stands there steps back out of the band (a lamp swung on a hook,
+        // a light moved by a script): its place's slot comes back.
+        world.entity_mut(here_lamp).insert(at(900.0));
+        world.entity_mut(there_lamp).insert(at(-900.0));
+        schedule.run(&mut world);
+        assert!(world.get::<SeamStraddle>(here_lamp).is_none());
+        assert_eq!(world.get::<RenderLayers>(here_lamp), None, "slot A: plain layers");
+        assert_eq!(world.get::<RenderLayers>(there_lamp), Some(&RenderLayers::layer(5)), "slot B's");
+        // The seam ends: the corpse's part is unmarked too.
+        world.insert_resource(SeamView(None));
+        world.insert_resource(PlaceSlots { seam: false, current: Slot::A, staged: None });
+        schedule.run(&mut world);
+        assert!(world.get::<SeamStraddle>(corpse_part).is_none());
     }
 
     #[test]

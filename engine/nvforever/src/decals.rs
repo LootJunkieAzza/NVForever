@@ -406,12 +406,15 @@ fn place(
     root: Query<(Entity, &GlobalTransform), With<WorldRoot>>,
     (rigs, nodes): (Query<&ActorRig>, Query<&GlobalTransform>),
     (streamer, cells): (Option<Res<Streamer>>, Query<&Transform, With<CellEntity>>),
+    staged: Option<Res<nvf_play::seamless::Staged>>,
+    staged_streamer: Option<Res<crate::world::StagedStreamer>>,
     shapes: Query<DrawnShape>,
 ) {
     let (Some(sfx), Ok((world_root, root_place))) = (sfx, root.single()) else {
         landed.clear();
         return;
     };
+    let seam = crate::ragdoll::seam_link(staged.as_deref());
     let world_limit = cfg.as_deref().map_or(MAX_DECALS, |c| c.world_limit);
     let ceiling = hard_ceiling(world_limit);
     let st = &mut *st;
@@ -519,20 +522,46 @@ fn place(
             }
         };
         // Elsewhere: the drawn cell it lies in (exterior by its grid square), which takes
-        // it away when it unloads.
-        let cell = match (&bone, streamer.as_deref()) {
-            (Some(_), _) => None,
-            (None, Some(s)) => {
-                let key = if s.interior.is_some() { (i32::MIN, i32::MIN) } else { fnv_world::cell_of(point.x, point.y) };
-                match s.loaded.get(&key).and_then(|&e| Some((e, cells.get(e).ok()?.translation))) {
-                    Some(c) => Some(c),
-                    None => {
-                        st.no_cell += 1;
-                        continue;
-                    }
+        // it away when it unloads. Beyond a staged seam's opening (#8713) the cell is
+        // the far world's, under the staged root, and the point shifts by the offset.
+        let far_off = if bone.is_none() {
+            seam.as_ref().filter(|(link, _)| {
+                let l = link.near.local(point.to_array());
+                l[1] < 0.0 && l[0].abs() <= link.near.half_width + 64.0 && (-64.0..=link.near.height + 64.0).contains(&l[2])
+            }).map(|(_, off)| *off)
+        } else {
+            None
+        };
+        let draw_point = far_off.map_or(point, |off| point + Vec3::from_array(off));
+        let cell = if bone.is_some() {
+            None
+        } else if far_off.is_some() {
+            let Some(ss) = staged_streamer.as_deref() else {
+                st.no_cell += 1;
+                continue;
+            };
+            let key = if ss.0.interior.is_some() { (i32::MIN, i32::MIN) } else { fnv_world::cell_of(draw_point.x, draw_point.y) };
+            match ss.0.loaded.get(&key).and_then(|&e| Some((e, cells.get(e).ok()?.translation))) {
+                Some(c) => Some(c),
+                None => {
+                    st.no_cell += 1;
+                    continue;
                 }
             }
-            (None, None) => None,
+        } else {
+            match streamer.as_deref() {
+                Some(s) => {
+                    let key = if s.interior.is_some() { (i32::MIN, i32::MIN) } else { fnv_world::cell_of(point.x, point.y) };
+                    match s.loaded.get(&key).and_then(|&e| Some((e, cells.get(e).ok()?.translation))) {
+                        Some(c) => Some(c),
+                        None => {
+                            st.no_cell += 1;
+                            continue;
+                        }
+                    }
+                }
+                None => None,
+            }
         };
         let Some(diffuse) = set.diffuse.as_deref() else { continue };
         let a = &mut models;
@@ -584,7 +613,7 @@ fn place(
         let game_place = Transform { translation: point, rotation: Quat::from_rotation_arc(Vec3::Y, normal_dir) * Quat::from_rotation_y(spin), scale: Vec3::new(side, 1.0, side) };
         let (parent, place) = match bone {
             None => match cell {
-                Some((e, origin)) => (e, Transform { translation: point - origin, ..game_place }),
+                Some((e, origin)) => (e, Transform { translation: draw_point - origin, ..game_place }),
                 None => (world_root, game_place),
             },
             Some((e, g)) => {
@@ -624,6 +653,12 @@ fn place(
         }
         this_frame += 1;
         st.placed += 1;
+        if far_off.is_some() {
+            info!(
+                "decals: a hit leaves a decal far side through the seam at ({:.0}, {:.0}, {:.0})",
+                draw_point.x, draw_point.y, draw_point.z
+            );
+        }
         if is_actor {
             st.on_actors += 1;
         }

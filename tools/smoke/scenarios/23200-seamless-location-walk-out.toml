@@ -1,20 +1,33 @@
 [[scenario]]
 name = "seamless-location-walk-out"
 source = "#8713 (docs/design/seamless-locations.md; owner 2026-12-17: walk into Freeside through the east gate, no gate, no loading screen, no black, no cut): walking out through the inside opening flips the player back into WastelandNV with no loading screen, no black and no cut"
-note = "Starts in FreesideNorthWorld 200 units in front of the east opening's centre on the inside (door 0x00116423's frame centre), facing out, then a walk forward from 1 s to 6 s"
+note = "Starts in FreesideNorthWorld 200 units in front of the east opening's centre on the inside (door 0x00116423's frame centre), facing out, then a walk forward from 1 s to 6 s. The console sets VFreeformFreeside's HaveBodyguardNow to 1 at 0.3 s and lists the variables (sqv) at 0.6 s and at 7 s: the inside door's script (0x0016957C) sets it back to 0 when the player uses the gate"
 areas = ["loading", "doors", "render"]
-paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-sim/src/seam.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/portal.wesl", "engine/nvforever/src/place_layers.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_MOVE = "1:1:0:walk,6:0:0", NVF_PLAY_TEST_SHOTS = "3:seamless_location_walk_out_1.png,5:seamless_location_walk_out_2.png" }
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-sim/src/seam.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/portal.wesl", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/particles.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_CONSOLE = "0.3:set 0010E195.havebodyguardnow to 1;0.6:sqv VFreeformFreeside;0.9:close;7:sqv VFreeformFreeside;7.3:close", NVF_PLAY_TEST_MOVE = "1:1:0:walk,6:0:0", NVF_PLAY_TEST_SHOTS = "3:seamless_location_walk_out_1.png,5:seamless_location_walk_out_2.png" }
 args = ["--play", "--world", "FreesideNorthWorld", "--pos=9207,-7074,1020", "--heading", "130", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 9
 manual = "seamless_location_walk_out_*.png: the Mojave through the arch, then around the player"
 expect = [
+  { re = 'seamless: crossing step [+-][0-9]\.[0-9] \(', label = "the feet are put down within 10 units of where the translation carried them (east walk-out)" },
   { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (walk-out)" },
   { re = 'seamless: seam 0x0011641F <-> 0x00116423, offset', label = "the east gate's seam is built (walk-out)" },
   { re = 'seamless: walked through 0x00116423 into Location \{ world: 894758.* \(seam\)', label = "walked out into WastelandNV (walk-out)" },
   { text = "seamless: gate 0x0016AE37 open (seamless locations on)", label = "the inside gate stands open (walk-out)" },
+  { re = 'console:\s+HaveBodyguardNow = 1\b', label = "the bodyguard flag is set before the walk (walk-out)" },
+  { re = 'console:\s+HaveBodyguardNow = 0\b', label = "the inside gate's script ran: HaveBodyguardNow 0 (walk-out)" },
 ]
+order = [[
+  { re = 'particles: add-on node \d+: drawn in the staged place', label = "the Mojave side's fires burn and are drawn through the opening (walk-out)" },
+  { re = 'seamless: walked through 0x00116423', label = "the walk-through (walk-out)" },
+  { re = 'particles: add-on node \d+: drawn in the current place', label = "the same fires are drawn in the current place after it (walk-out)" },
+], [
+  { re = 'console:\s+HaveBodyguardNow = 1\b', label = "the flag set" },
+  { re = 'seamless: walked through 0x00116423', label = "then the walk-through" },
+  { re = 'console:\s+HaveBodyguardNow = 0\b', label = "then the gate's script cleared it" },
+]]
 forbid = [
+  { re = 'seamless: crossing step [+-][0-9]{2,}\.', label = "a floor step of 10 units or more at the flip (east walk-out)" },
   { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (walk-out)" },
   { re = 'seamless: behind black', label = "a crossing behind black (walk-out)" },
 ]

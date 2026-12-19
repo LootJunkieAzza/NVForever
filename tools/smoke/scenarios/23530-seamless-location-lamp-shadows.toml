@@ -1,0 +1,23 @@
+[[scenario]]
+name = "seamless-location-lamp-shadows"
+source = "#8713 (docs/design/seamless-locations.md): at night a street lamp on the Freeside side of the east gate casts its shadow through the opening; before the fix light_shadows skipped every staged-place light outright (gated on StagedRoot, not on the seam), so far lamps had no shadow maps"
+note = "Outside the east gate at 22:00 looking in (heading 310) with --light-shadows=quality: the Freeside street lamps just inside the opening are staged-seam lamps and take shadow maps in the common frame"
+areas = ["graphics", "doors"]
+paths = ["engine/nvforever/src/light_shadows.rs", "engine/nvforever/src/place_layers.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_SHOTS = "4:seamless_location_lamp_1.png,6:seamless_location_lamp_2.png" }
+args = ["--play", "--pos=-9569,102776,4335", "--heading", "310", "--pitch", "0", "--hour", "22", "--light-shadows=quality", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 9
+manual = "seamless_location_lamp_*.png: the lit Freeside street lamps through the arch at night, their light falling on the street and walls"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "loaded (lamp shadows)" },
+  { re = 'seamless: seam staged Location \{ world: 1235277', label = "FreesideNorthWorld staged through the opening (lamp shadows)" },
+  { re = 'light shadows: [1-9][0-9]* staged-seam lamp\(s\) cast through the opening', label = "staged-seam lamps take shadow maps (lamp shadows)" },
+]
+order = [[
+  { re = 'seamless: seam staged Location \{ world: 1235277', label = "staged first" },
+  { re = 'light shadows: [1-9][0-9]* staged-seam lamp', label = "then a far lamp casts" },
+]]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (lamp shadows)" },
+  { re = 'seamless: behind black', label = "behind black (lamp shadows)" },
+]

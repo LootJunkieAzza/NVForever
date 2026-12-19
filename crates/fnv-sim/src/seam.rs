@@ -25,9 +25,9 @@ pub const SEAM_REACH: f32 = 8192.0;
 /// so where a pair's doors are not exactly a half turn apart (Freeside's
 /// north and Strip gates are 0.10-0.11 rad off [observed: fnvtool over
 /// FalloutNV.esm]) the two openings' planes stay each door's own, tilted
-/// against each other by that much [design, #8713]. The walk-through
-/// hysteresis in nvf-play absorbs the tilt (see
-/// `seamless::seam::SEAM_ARM`).
+/// against each other by that much [design, #8713]. The walk-through's
+/// hysteresis and landing in nvf-play absorb the tilt (see
+/// `seamless::seam::SEAM_HYST`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Seam {
     pub door: FormId,
@@ -41,11 +41,17 @@ pub struct Seam {
 
 /// The seam table of a game. `active` is the `seamless-locations` row made
 /// effective by the engine (row on, Seamless doors on, no co-op); while
-/// inactive, every query answers as if the table were empty of effect.
+/// inactive, every query answers as if the table were empty of effect. A seam
+/// can also be held shut ([`Seams::set_closed`]): the engine does so while its
+/// gate is locked against the player, and every query then answers as if that
+/// seam were not in the table, so the gate is an ordinary door (its prompt, its
+/// lock message, its travel) until it is unlocked [design, #8713].
 #[derive(Default, Clone, Debug)]
 pub struct Seams {
     seams: Vec<Seam>,
     pub active: bool,
+    /// The `door` of each seam held shut.
+    closed: Vec<FormId>,
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -64,9 +70,30 @@ impl Seams {
         self.seams.push(s);
     }
 
-    /// The seam for `door` (either side), and whether `door` is the partner side.
+    /// Hold the seam of `door` (either side) shut, or let it open again. Whether that
+    /// changed anything: false for a door of no seam, or a seam already so. A locked
+    /// gate stays a classic door until it is unlocked, with the prompt and the lock
+    /// message of any door [design, #8713].
+    pub fn set_closed(&mut self, door: FormId, closed: bool) -> bool {
+        let Some(key) = self.seams.iter().find(|s| s.door == door || s.partner == door).map(|s| s.door) else { return false };
+        match (closed, self.closed.iter().position(|&d| d == key)) {
+            (true, None) => self.closed.push(key),
+            (false, Some(i)) => {
+                self.closed.swap_remove(i);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn is_open(&self, s: &Seam) -> bool {
+        !self.closed.contains(&s.door)
+    }
+
+    /// The seam for `door` (either side), and whether `door` is the partner side. A seam
+    /// held shut ([`Seams::set_closed`]) is not found.
     pub fn of_door(&self, door: FormId) -> Option<(&Seam, bool)> {
-        self.seams.iter().find_map(|s| {
+        self.open().find_map(|s| {
             if s.door == door {
                 Some((s, false))
             } else if s.partner == door {
@@ -86,9 +113,9 @@ impl Seams {
     /// FalloutNV.esm]) with different offsets, and the world pair cannot say
     /// which gate a crossing is at. Does not consult `active` (as the old
     /// world-pair lookup did not): callers that stage or walk a seam gate
-    /// already require the seam in effect.
+    /// already require the seam in effect. A seam held shut is not found.
     pub fn offset_via(&self, door: FormId) -> Option<(FormId, [f32; 3])> {
-        self.seams.iter().find_map(|s| {
+        self.open().find_map(|s| {
             if s.door == door {
                 Some((s.partner_world, s.offset))
             } else if s.partner == door {
@@ -114,7 +141,7 @@ impl Seams {
             return None;
         }
         let mut best: Option<(f32, [f32; 3])> = None;
-        for s in &self.seams {
+        for s in self.open() {
             let (a_door, b_door, off) = if s.world == a.0 && s.partner_world == b.0 {
                 (s.door_pos, s.partner_pos, s.offset)
             } else if s.partner_world == a.0 && s.world == b.0 {
@@ -136,9 +163,15 @@ impl Seams {
         best.map(|(_, into)| into)
     }
 
-    /// Every seam (either side), for building engine-side tables.
+    /// Every seam (either side), held shut or not, for building engine-side tables that
+    /// follow [`Seams::set_closed`] themselves.
     pub fn seams(&self) -> &[Seam] {
         &self.seams
+    }
+
+    /// The seams not held shut ([`Seams::set_closed`]).
+    pub fn open(&self) -> impl Iterator<Item = &Seam> + '_ {
+        self.seams.iter().filter(|s| self.is_open(s))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -237,5 +270,33 @@ mod tests {
         let between_w = [4500.0, 8000.0, 0.0];
         let between_pw = [4500.0 + 19082.7, 8000.0 - 110106.8, -3327.5];
         assert_eq!(s.joined((w, between_w), (pw, between_pw)), None);
+    }
+
+    /// A seam held shut (its gate locked) answers no query, as if it were not in the table,
+    /// from either of its doors, while the other seams are as before; letting it open
+    /// again restores every answer.
+    #[test]
+    fn a_seam_held_shut_answers_nothing_until_it_is_let_open() {
+        let mut s = Seams::default();
+        s.push(seam());
+        s.push(seam_north());
+        s.active = true;
+        let (w, pw) = (FormId(0xDA726), FormId(0x12D94D));
+        let (east_w, east_pw) = ([100.0, 0.0, 0.0], [19082.7 + 100.0, -110106.8, -3327.5]);
+        assert!(!s.set_closed(FormId(9), true), "a door of no seam");
+        assert!(s.set_closed(FormId(0x116423), true), "the partner side holds the pair shut");
+        assert!(!s.set_closed(FormId(0x11641F), true), "already shut");
+        for door in [0x11641F, 0x116423] {
+            assert!(s.of_door(FormId(door)).is_none() && s.offset_via(FormId(door)).is_none(), "0x{door:X}");
+        }
+        assert_eq!(s.joined((w, east_w), (pw, east_pw)), None);
+        assert_eq!(s.open().map(|x| x.door).collect::<Vec<_>>(), vec![FormId(0x116420)]);
+        assert_eq!(s.seams().len(), 2, "the table still holds both, for the engine's own tables");
+        // The other gate is as it was.
+        assert!(s.of_door(FormId(0x116424)).is_some() && s.offset_via(FormId(0x116420)).is_some());
+        assert!(s.set_closed(FormId(0x11641F), false), "unlocked");
+        assert!(!s.set_closed(FormId(0x116423), false), "already open");
+        assert_eq!(s.joined((w, east_w), (pw, east_pw)), Some([-19082.7, 110106.8, 3327.5]));
+        assert!(s.of_door(FormId(0x11641F)).is_some());
     }
 }

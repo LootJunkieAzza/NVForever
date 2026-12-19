@@ -83,13 +83,14 @@ use nvf_play::combat::{CasingFx, Combat, ExplosionFx, ExplosionLook, ImpactFx, S
 use nvf_play::phys::PhysState;
 use fnv_sim::FormId;
 use nvf_play::sfx::{PlaySound, Sfx};
+use nvf_play::seamless::{DoorLink, Staged};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::light_shadows::{ShadowSource, SourceKind};
 use crate::player_body::PlayerBody;
 use crate::weapons::{HeldWeapon, Muzzle};
-use crate::world::{WorldData, WorldRoot};
+use crate::world::{StagedRoot, WorldData, WorldRoot};
 
 
 /// A shell casing in the air or on the ground: its velocity and spin (game space) and
@@ -567,6 +568,21 @@ fn flash(
     }
 }
 
+/// The parent and local point for an effect at a common-frame game point (#8713):
+/// under the staged root at its far-world point while a seam is staged and the
+/// point lies beyond the opening's plane within the opening (the window
+/// `ragdoll::seam_far` uses for a body), else under the current root at the point.
+/// An effect under the current root beyond the plane is hidden by the portal quad.
+fn fx_parent(world_root: Entity, staged_root: Option<Entity>, seam: Option<&(DoorLink, [f32; 3])>, point: Vec3) -> (Entity, Vec3) {
+    if let (Some(root), Some((link, off))) = (staged_root, seam) {
+        let l = link.near.local(point.to_array());
+        if l[1] < 0.0 && l[0].abs() <= link.near.half_width + 64.0 && (-64.0..=link.near.height + 64.0).contains(&l[2]) {
+            return (root, point + Vec3::from_array(*off));
+        }
+    }
+    (world_root, point)
+}
+
 /// The projectiles in flight: each one's PROJ model where combat says it is drawn.
 #[allow(clippy::too_many_arguments)]
 fn draw_flying(
@@ -579,8 +595,13 @@ fn draw_flying(
     mut transforms: Query<&mut Transform>,
     fading: Query<&Fade>,
     mut materials: Query<&mut RigMaterials>,
+    staged: Option<Res<Staged>>,
+    staged_root: Query<Entity, With<StagedRoot>>,
+    parents: Query<&ChildOf>,
 ) {
     let Ok(world_root) = root.single() else { return };
+    let seam = crate::ragdoll::seam_link(staged.as_deref());
+    let far_root = staged_root.single().ok();
     let fx = &mut *fx;
     for v in &visuals.flying {
         let dir = Vec3::from_array(v.dir);
@@ -590,8 +611,9 @@ fn draw_flying(
         // streak (220 units behind the bullet) would otherwise run back through the gun
         // and the shooter in its first frame [design].
         let out = |tail: f32| if v.beam.is_some() || v.travelled >= tail { Visibility::Inherited } else { Visibility::Hidden };
+        let (parent, at) = fx_parent(world_root, far_root, seam.as_ref(), Vec3::from_array(v.pos));
         let place = |beam_end: Option<f32>| Transform {
-            translation: Vec3::from_array(v.pos),
+            translation: at,
             rotation: flight_rotation(dir),
             scale: match (v.beam, beam_end) {
                 (Some(len), Some(end)) if end > 0.0 => Vec3::new(1.0, len / end, 1.0),
@@ -600,6 +622,9 @@ fn draw_flying(
         };
         match known {
             Some(Some((e, _, tail))) => {
+                if parents.get(e).is_ok_and(|c| c.0 != parent) {
+                    commands.entity(e).insert((ChildOf(parent), crate::place_layers::Retag));
+                }
                 if let Ok(mut t) = transforms.get_mut(e) {
                     *t = place(beam_end);
                 }
@@ -636,7 +661,7 @@ fn draw_flying(
                             long_axis(pm.bounds)
                         );
                     }
-                    let (e, _) = spawn_effect(&mut commands, fx, world_root, &pm, placed, model.unwrap_or_default(), v.beam.is_some());
+                    let (e, _) = spawn_effect(&mut commands, fx, parent, &pm, placed, model.unwrap_or_default(), v.beam.is_some());
                     // Its own particle systems too (the flamer's flame strips, the laser's
                     // sparks; particles.md §6.2).
                     commands.entity(e).insert((out(tail), crate::particles::ModelEmitter::new(fnv_actor::resolve::mesh_path(model.unwrap_or_default()))));
@@ -758,6 +783,7 @@ fn casings(
 }
 
 /// Impact effects: the IPCT's model where a shot landed, for the IPCT's duration.
+#[allow(clippy::too_many_arguments)]
 fn impacts(
     mut commands: Commands,
     mut landed: MessageReader<ImpactFx>,
@@ -765,11 +791,15 @@ fn impacts(
     mut models: ModelCtx,
     mut fx: ResMut<ShotFx>,
     root: Query<Entity, With<WorldRoot>>,
+    staged: Option<Res<Staged>>,
+    staged_root: Query<Entity, With<StagedRoot>>,
 ) {
     let (Some(sfx), Ok(world_root)) = (sfx, root.single()) else {
         landed.clear();
         return;
     };
+    let seam = crate::ragdoll::seam_link(staged.as_deref());
+    let far_root = staged_root.single().ok();
     for hit in landed.read() {
         // A blood splatter on the world behind a shot actor is a decal only (`decals`).
         if hit.splatter {
@@ -788,8 +818,9 @@ fn impacts(
             Some("Projectile Reflection") => (dir - 2.0 * dir.dot(normal) * normal).normalize_or(normal),
             _ => normal,
         };
-        let place = Transform { translation: Vec3::from_array(hit.point), rotation: Quat::from_rotation_arc(Vec3::Z, along), scale: Vec3::ONE };
-        let (holder, _) = spawn_effect(&mut commands, &mut fx, world_root, &pm, place, model, false);
+        let (parent, at) = fx_parent(world_root, far_root, seam.as_ref(), Vec3::from_array(hit.point));
+        let place = Transform { translation: at, rotation: Quat::from_rotation_arc(Vec3::Z, along), scale: Vec3::ONE };
+        let (holder, _) = spawn_effect(&mut commands, &mut fx, parent, &pm, place, model, false);
         // Its own particle systems, if any (the debris of an explosion's dirt impact).
         commands.entity(holder).insert((Flash { left: i.effect_duration }, crate::particles::ModelEmitter::new(fnv_actor::resolve::mesh_path(model))));
         fx.impacts += 1;
@@ -811,6 +842,8 @@ fn explosions(
     root: Query<(Entity, &Transform), With<WorldRoot>>,
     camera: Query<&GlobalTransform, With<nvf_play::PlayerCamera>>,
     mut lights: Query<(Entity, &mut FadingLight, &mut PointLight)>,
+    staged: Option<Res<Staged>>,
+    staged_root: Query<Entity, With<StagedRoot>>,
 ) {
     let dt = time.delta_secs();
     for (e, mut f, mut l) in &mut lights {
@@ -826,6 +859,8 @@ fn explosions(
         boom.clear();
         return;
     };
+    let seam = crate::ragdoll::seam_link(staged.as_deref());
+    let far_root = staged_root.single().ok();
     // The eye in game space.
     let eye = camera.single().ok().map(|c| root_place.compute_affine().inverse().transform_point3(c.translation()));
     for b in boom.read() {
@@ -843,17 +878,18 @@ fn explosions(
             ExplosionLook::Own => {}
         }
         let world_up = b.look == ExplosionLook::WaterSurface || combat.forms.explosions.get(&b.explosion).is_some_and(|s| s.flags.iter().any(|f| f == WORLD_ORIENTATION));
-        let place = Transform::from_translation(Vec3::from_array(b.point)).with_rotation(explosion_rotation(world_up, b.normal));
+        let (parent, at) = fx_parent(world_root, far_root, seam.as_ref(), Vec3::from_array(b.point));
+        let place = Transform::from_translation(at).with_rotation(explosion_rotation(world_up, b.normal));
         if !world_up && b.normal.is_some() && b.look == ExplosionLook::Own {
             fx.explosions_aligned += 1;
         }
         let (holder, length) = match model.and_then(|m| load(&mut models, &mut fx, "explosion", m).map(|pm| (m, pm))) {
             Some((m, pm)) => {
-                let (h, length) = spawn_effect(&mut commands, &mut fx, world_root, &pm, place, m, false);
+                let (h, length) = spawn_effect(&mut commands, &mut fx, parent, &pm, place, m, false);
                 commands.entity(h).insert(crate::particles::ModelEmitter::new(fnv_actor::resolve::mesh_path(m)));
                 (h, length)
             }
-            None => (commands.spawn((place, Visibility::Inherited, ChildOf(world_root))).id(), 0.0),
+            None => (commands.spawn((place, Visibility::Inherited, ChildOf(parent))).id(), 0.0),
         };
         commands.entity(holder).insert(Flash { left: if length > 0.0 { length } else { EXPLOSION_SECS } });
         if b.look == ExplosionLook::Own {
@@ -880,8 +916,8 @@ fn explosions(
             commands.spawn((
                 PointLight { color, intensity, range: l.radius, shadow_maps_enabled: false, ..default() },
                 FadingLight { full: intensity, age: 0.0 },
-                Transform::from_translation(Vec3::from_array(b.point) + Vec3::Z * 32.0),
-                ChildOf(world_root),
+                Transform::from_translation(at + Vec3::Z * 32.0),
+                ChildOf(parent),
                 // ALC shadows (`crate::light_shadows`); its model's shapes cast none.
                 ShadowSource(SourceKind::Explosion),
             ));
@@ -896,6 +932,7 @@ const MAX_TEMP_PARTICLE_SECONDS: f64 = 86_400.0;
 struct TempParticleExpiry(f64);
 
 /// Play the script's temporary NIF using the shot effect models and emitters.
+#[allow(clippy::too_many_arguments)]
 fn temp_particles(
     mut commands: Commands,
     time: Res<Time>,
@@ -904,6 +941,8 @@ fn temp_particles(
     mut models: ModelCtx,
     mut fx: ResMut<ShotFx>,
     root: Query<Entity, With<WorldRoot>>,
+    staged: Option<Res<Staged>>,
+    staged_root: Query<Entity, With<StagedRoot>>,
 ) {
     let now = time.elapsed_secs_f64();
     for (entity, expiry) in &effects {
@@ -916,10 +955,11 @@ fn temp_particles(
         let path = &request.nif_path;
         let Some(model) = load(&mut models, &mut fx, "temporary particle", path) else { continue };
         let normal = Vec3::from_array(request.normal).normalize_or(Vec3::Z);
-        let place = Transform::from_translation(Vec3::from_array(request.position))
+        let (parent, at) = fx_parent(root, staged_root.single().ok(), crate::ragdoll::seam_link(staged.as_deref()).as_ref(), Vec3::from_array(request.position));
+        let place = Transform::from_translation(at)
             .with_rotation(Quat::from_rotation_arc(Vec3::Z, normal))
             .with_scale(Vec3::splat(request.scale));
-        let (holder, _) = spawn_effect(&mut commands, &mut fx, root, &model, place, path, false);
+        let (holder, _) = spawn_effect(&mut commands, &mut fx, parent, &model, place, path, false);
         let duration = f64::from(request.duration).clamp(0.0, MAX_TEMP_PARTICLE_SECONDS);
         commands.entity(holder).insert((TempParticleExpiry(now + duration), crate::particles::ModelEmitter::new(path.clone())));
     }

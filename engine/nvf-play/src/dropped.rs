@@ -337,8 +337,10 @@ fn sync_drawn(
     mut not_drawn: Local<BTreeSet<(FormId, u8)>>,
     mut last_sync: Local<Option<DroppedSyncKey>>,
     phys: Option<Res<crate::phys::PhysState>>,
+    staged_phys: Option<Res<crate::phys::StagedPhys>>,
 ) {
-    let redraw_empty = phys.as_deref().is_none_or(|p| p.between.redraw.is_empty());
+    let far = staged_phys.as_deref().and_then(|s| s.0.as_deref());
+    let redraw_empty = phys.as_deref().is_none_or(|p| p.between.redraw.is_empty()) && far.is_none_or(|f| f.between.redraw.is_empty());
     let mut cell_count = 0usize;
     let mut cell_sig = 0u64;
     for (e, _, t) in &cells {
@@ -367,7 +369,16 @@ fn sync_drawn(
                 let Some(r) = drawn.0.get(&id) else { continue };
                 let Some(origin) = cells.get(r.cell_entity).ok().map(|(_, _, t)| t.translation) else { continue };
                 let Ok(mut t) = transforms.get_mut(r.root) else { continue };
-                let at = p.drawn_ref_pose(id).map_or_else(|| r.at.affine(), |(pos, rot)| crate::moved::ref_affine_matrix(pos, &rot, 1.0));
+                let at = p.drawn_ref_pose(id).or_else(|| far.and_then(|f| f.drawn_ref_pose(id))).map_or_else(|| r.at.affine(), |(pos, rot)| crate::moved::ref_affine_matrix(pos, &rot, 1.0));
+                *t = Transform::from_matrix(Mat4::from(Affine3A::from_translation(-origin) * at));
+            }
+        }
+        if let Some(f) = far {
+            for &id in &f.between.redraw {
+                let Some(r) = drawn.0.get(&id) else { continue };
+                let Some(origin) = cells.get(r.cell_entity).ok().map(|(_, _, t)| t.translation) else { continue };
+                let Ok(mut t) = transforms.get_mut(r.root) else { continue };
+                let at = f.drawn_ref_pose(id).map_or_else(|| r.at.affine(), |(pos, rot)| crate::moved::ref_affine_matrix(pos, &rot, 1.0));
                 *t = Transform::from_matrix(Mat4::from(Affine3A::from_translation(-origin) * at));
             }
         }
@@ -411,8 +422,16 @@ fn sync_drawn(
     for &id in phys.as_deref().map_or(&[][..], |p| &p.between.redraw) {
         let Some(r) = drawn.0.get(&id) else { continue };
         let (Ok(mut t), Some((_, origin))) = (transforms.get_mut(r.root), loaded.get(&r.at.cell)) else { continue };
-        let at = phys.as_deref().and_then(|p| p.drawn_ref_pose(id)).map_or_else(|| r.at.affine(), |(pos, rot)| crate::moved::ref_affine_matrix(pos, &rot, 1.0));
+        let at = phys.as_deref().and_then(|p| p.drawn_ref_pose(id)).or_else(|| far.and_then(|f| f.drawn_ref_pose(id))).map_or_else(|| r.at.affine(), |(pos, rot)| crate::moved::ref_affine_matrix(pos, &rot, 1.0));
         *t = Transform::from_matrix(Mat4::from(Affine3A::from_translation(-*origin) * at));
+    }
+    if let Some(f) = far {
+        for &id in &f.between.redraw {
+            let Some(r) = drawn.0.get(&id) else { continue };
+            let (Ok(mut t), Some((_, origin))) = (transforms.get_mut(r.root), loaded.get(&r.at.cell)) else { continue };
+            let at = f.drawn_ref_pose(id).map_or_else(|| r.at.affine(), |(pos, rot)| crate::moved::ref_affine_matrix(pos, &rot, 1.0));
+            *t = Transform::from_matrix(Mat4::from(Affine3A::from_translation(-*origin) * at));
+        }
     }
     let mut pending_spawn = false;
     for id in p.spawn {
