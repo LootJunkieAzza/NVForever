@@ -744,6 +744,54 @@ fn a_force_greet_waits_for_a_clear_line_to_the_player() {
     assert_eq!(s.game.dialogue.as_ref().map(|c| c.actor), Some(FormId(R_GREET)));
 }
 
+/// A greeter held back by a wall does not wait where it stands: it goes up to the player
+/// and greets once the line is clear (`Ai::close_in_unseen`). ED-E, repaired by a body
+/// dragged onto Johnson Nash's bed, was put back 465 units off behind a wall while the
+/// repair held the player's controls, and only its greet gives them back (user report
+/// ede-repair-lock-1217).
+#[test]
+fn a_force_greet_held_by_a_wall_goes_up_to_the_player() {
+    use fnv_game::detection::Detection;
+    let f = fixture();
+    let player = [750.0, 1050.0, 0.0];
+    let mut s = sim(&f, R_GREET, player);
+    s.game.detection.measures_player = true;
+    let blocked = Detection { clear: false, ..Detection::default() };
+    s.game.detection.record(FormId(R_GREET), FormId(PLAYER), blocked, 0.0);
+    s.run(0.5);
+    let before = flat(s.agent(R_GREET).walker.feet, player);
+    s.run(2.0);
+    let after = flat(s.agent(R_GREET).walker.feet, player);
+    assert!(s.events().iter().any(|e| matches!(e, AiEvent::TalkUnseen { .. })), "{:?}", s.events());
+    assert!(s.events().iter().any(|e| matches!(e, AiEvent::Approach { .. })), "it sets off: {:?}", s.events());
+    assert!(after < before - 50.0, "closer: {before} -> {after}");
+    assert_eq!(s.talks(), 0, "not through the wall");
+    let clear = Detection { clear: true, ..Detection::default() };
+    s.game.detection.record(FormId(R_GREET), FormId(PLAYER), clear, s.game.time);
+    s.run(1.0);
+    assert_eq!(s.talks(), 1, "{:?}", s.events());
+    assert_eq!(s.game.dialogue.as_ref().map(|c| c.actor), Some(FormId(R_GREET)));
+}
+
+/// A restrained greeter held back by a wall still waits where it stands: going up to the
+/// player (`Ai::close_in_unseen`) is for an actor free to walk, as any approach is.
+#[test]
+fn a_restrained_greeter_held_by_a_wall_stays_put() {
+    use fnv_game::detection::Detection;
+    let f = fixture();
+    let mut s = sim(&f, R_GREET, [750.0, 1050.0, 0.0]);
+    s.game.run_source("GreeterRef.SetRestrained 1", Default::default()).unwrap();
+    assert!(s.game.extra.get(&FormId(R_GREET)).is_some_and(|e| e.restrained));
+    s.game.detection.measures_player = true;
+    let blocked = Detection { clear: false, ..Detection::default() };
+    s.game.detection.record(FormId(R_GREET), FormId(PLAYER), blocked, 0.0);
+    s.run(3.0);
+    assert!(s.events().iter().any(|e| matches!(e, AiEvent::TalkUnseen { .. })), "{:?}", s.events());
+    assert!(!s.events().iter().any(|e| matches!(e, AiEvent::Approach { .. })), "it does not set off: {:?}", s.events());
+    assert_eq!(s.agent(R_GREET).walker.feet, GREETER);
+    assert_eq!(s.talks(), 0);
+}
+
 /// A greeting with the Goodbye flag, started by the actor's Dialogue package, is a force
 /// greet: it opens a conversation that holds the player until the line is over, and the
 /// Goodbye flag ends it then (`Game::force_greet`; docs/spec-notes/dialogue.md §5). The

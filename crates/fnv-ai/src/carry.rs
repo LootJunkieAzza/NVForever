@@ -2692,12 +2692,14 @@ impl Ai {
                 if near && triggered {
                     self.awaiting_trigger.remove(&actor);
                     self.talk_start(game, actor, package, &talk, away);
+                    self.close_in_unseen(game, nav, actor, package, &talk, target, stays);
                 } else if near && awaits {
                     if self.awaiting_trigger.insert(actor) {
                         self.log(game, actor, AiEvent::AwaitsTrigger { package, away });
                     }
                 } else if near && on_the_spot {
                     self.talk_start(game, actor, package, &talk, away);
+                    self.close_in_unseen(game, nav, actor, package, &talk, target, stays);
                 } else if triggered && !stays && !self.no_way_pending(game, actor, talk.target) {
                     // Not while it waits to try again after a way not found (#7047).
                     self.approach(game, nav, actor, package, &talk, target, true);
@@ -2712,6 +2714,10 @@ impl Ai {
                 if near || (!travelling && !moved) {
                     // Near enough, or as near as the navmesh lets it get.
                     self.talk_start(game, actor, package, &talk, away);
+                    // Stopped short of a player it cannot see: closer, once a replan is due.
+                    if !travelling && game.time >= replan && away > self.cfg.arrive {
+                        self.close_in_unseen(game, nav, actor, package, &talk, target, stays);
+                    }
                 } else if moved && game.time >= replan {
                     self.approach(game, nav, actor, package, &talk, target, false);
                 }
@@ -3076,6 +3082,34 @@ impl Ai {
                 self.no_way_after(game, nav, actor, package, from, target, e);
             }
         }
+    }
+
+    /// `actor` waited within the activate distance but its greet of the player was held
+    /// for want of a clear line ([`Ai::talk_start`], `Game::greet_sight`): it goes up to
+    /// the player, the way's end on the player rather than three quarters of the
+    /// distance off, and greets once the line is clear (the `Approaching` phase tries
+    /// [`Ai::talk_start`] every update while it walks). The trigger location is where the
+    /// target must be "to trigger the actor to begin moving towards the target to initiate
+    /// dialogue" [documented: GECK wiki, Dialogue Package], and a greet does not go
+    /// through a wall [owner statement 2026-10-23, `Game::greet_sight`]; waiting where it
+    /// stood, the actor never greeted a player who could not step into view: ED-E,
+    /// repaired by a body dragged onto Johnson Nash's bed, was put back 465 units off
+    /// behind a wall while the repair script held the controls, and its greet's line is
+    /// what gives them back (INFO 0x001579D7 EnablePlayerControls), so both co-op players
+    /// stayed locked [observed: user report ede-repair-lock-1217; rel-0.10.0 run edr1].
+    /// Seated or restrained it stays (`stays`); with no way it waits and tries again as
+    /// any approach does ([`Ai::approach`]).
+    #[allow(clippy::too_many_arguments)]
+    fn close_in_unseen(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, package: FormId, talk: &Talk, target: Place, stays: bool) {
+        if stays || talk.target != FormId::PLAYER_REF || !self.unseen_greets.contains(&actor) || self.no_way_pending(game, actor, talk.target) {
+            return;
+        }
+        // Waiting, or at the end of an approach (`talk_step` checks the replan time).
+        if self.agents.get(&actor).is_none_or(|a| !matches!(a.talk, Some(Talking::Waiting | Talking::Approaching { .. }))) {
+            return;
+        }
+        let close = Talk { distance: 0.0, ..talk.clone() };
+        self.approach(game, nav, actor, package, &close, target, true);
     }
 
     /// `actor` is near enough to the one it is to talk to: it stops and talks. A
