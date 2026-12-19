@@ -37,11 +37,16 @@ Code: `engine/nvforever/src/deferred_present.rs`, the row in
   showing `0.0 ms`.
 - Reconfigure and shutdown safety (`[design]`, #8601): the acquired `wgpu::SurfaceTexture`
   never leaves `SharedSurface`'s mutex (never sits in a channel or across a blocking wait).
-  `create_surfaces` discards any stashed `pre_acquired` image under the lock before
-  `configure_surface`, preventing wgpu-core's `ConfigureSurfaceError::PreviousOutputExists` on
-  resize, present-mode change, HDR switch, or outdated recovery. On shutdown, `Presenter::drop`
-  sets its shutdown flag, closes both channels, joins the presenter thread, and discards any
-  stashed image before Bevy's `prepare_windows` resumes.
+  `create_surfaces` discards any stashed `pre_acquired` image directly under the lock before
+  clearing `outdated` and calling `configure_surface`, preventing wgpu-core's
+  `ConfigureSurfaceError::PreviousOutputExists` on resize, present-mode change, HDR switch,
+  or outdated recovery. Any other discard of an unpresented image (format/size mismatch or
+  live shutdown) marks `outdated = true` and suppresses further worker acquires until
+  `create_surfaces` reconfigures the swapchain, avoiding Vulkan's no-op
+  `NativeSwapchain::discard_texture` image/semaphore leak
+  (`VUID-vkAcquireNextImageKHR-semaphore-01286`). Ordering `manage` before `create_surfaces`
+  lets live disable drop `Presenter`, join the worker, mark `outdated`, and reconfigure on
+  the same frame before `prepare_windows` acquires again.
 
 ## 2. The image is not touched
 

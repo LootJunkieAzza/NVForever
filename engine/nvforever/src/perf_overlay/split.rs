@@ -18,10 +18,9 @@
 //!   on the render thread (pipelined rendering). It includes the wait for the window's
 //!   next image (`prepare_windows`, vendor/bevy_render `view/window/mod.rs`: its
 //!   `get_current_texture` can wait long while the GPU is behind), as well as any presenter
-//!   handoff wait ([`RenderSpan::add_wait`]) when deferred present or frame generation owns
-//!   the swapchain, which is shown on its own as **wait**: the sum of those wait segments in
-//!   each render frame, committed once at [`render_end`] so the per-frame mean is never
-//!   diluted. Other prepare systems run beside `prepare_windows`, so render less the wait
+//!   handoff wait ([`RenderSpan::add_wait`]) when deferred present owns the swapchain, which
+//!   is shown on its own as **wait**: the sum of those wait segments in each render frame,
+//!   committed once at [`render_end`] so the per-frame mean is never diluted. Other prepare systems run beside `prepare_windows`, so render less the wait
 //!   would understate the render thread's work; the row shows both instead, and with vsync
 //!   the wait is the display's time. GPU time is what tells a GPU-bound frame.
 //! - **GPU**: the sum of the top-level render passes' GPU times from GPU timestamp
@@ -328,7 +327,14 @@ pub fn build(app: &mut App, timestamps: bool) {
             .insert_resource(clock.clone())
             .init_resource::<RenderSpan>()
             .add_systems(Render, render_begin.before(RenderSystems::ExtractCommands))
-            .add_systems(Render, (wait_begin.before(bevy::render::view::prepare_windows), wait_end.after(bevy::render::view::prepare_windows)).in_set(RenderSystems::PrepareViews))
+            .add_systems(
+                Render,
+                (
+                    wait_begin.after(bevy::render::view::create_surfaces).before(bevy::render::view::prepare_windows),
+                    wait_end.after(bevy::render::view::prepare_windows),
+                )
+                    .in_set(RenderSystems::PrepareViews),
+            )
             .add_systems(Render, render_end.after(RenderSystems::PostCleanup));
     }
 }

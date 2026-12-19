@@ -1897,13 +1897,18 @@ the deferred presenter falls back to the 1:1 nearest-sampled blit through sRGB v
 Pre-acquired swapchain slot on `SharedSurface` (2026-12-19, #8601), in
 `src/view/window/mod.rs`, marked `NVForever (2026-12-19, #8601)`: `SurfaceShare`'s mutex
 holds a `pre_acquired: Option<WgpuSurfaceTexture>` slot beside `configuration`, exposed via
-`SurfaceGuard::{store_pre_acquired, take_pre_acquired, discard_pre_acquired}` and
-`SharedSurface::{take_pre_acquired, discard_pre_acquired}`. `create_surfaces` drops any
-stashed `pre_acquired` image under the lock before calling `render_device.configure_surface`,
-so deferred present can pre-acquire on its worker thread, copy and submit on the render
-thread (preserving strict `cmd_N -> copy_N -> cmd_{N+1}` queue order), and present on the
-worker thread without risking `ConfigureSurfaceError::PreviousOutputExists` on resize,
-present-mode change, HDR switch, or outdated recovery.
+`SurfaceGuard::{store_pre_acquired, take_pre_acquired, discard_pre_acquired, discard_acquired,
+is_outdated}` and `SharedSurface::discard_pre_acquired`. Discarding an unpresented image
+outside `create_surfaces` sets `outdated = true` so `create_surfaces` reconfigures the
+swapchain before the next acquire (on Vulkan, `wgpu-hal`'s `NativeSwapchain::discard_texture`
+is a no-op, so dropping an acquired output without reconfiguring leaks the swapchain image
+and leaves its binary acquire semaphore signaled). `create_surfaces` drops any stashed
+`pre_acquired` image directly under the lock before clearing `outdated` and calling
+`render_device.configure_surface`, so deferred present can pre-acquire on its worker thread,
+copy and submit on the render thread (preserving strict `cmd_N -> copy_N -> cmd_{N+1}` queue
+order), and present on the worker thread without risking `PreviousOutputExists` or leaked
+acquire semaphores on resize, present-mode change, HDR switch, live toggle, or outdated
+recovery.
 
 Window changes held for one frame (2026-11-13, the DLSS Frame Generation spike, #2317), in
 `src/view/window/mod.rs`, each part marked `NVForever (2026-11-13)`:

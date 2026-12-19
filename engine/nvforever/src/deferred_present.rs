@@ -30,7 +30,7 @@
 
 use bevy::prelude::*;
 use bevy::render::renderer::{render_system, RenderDevice, RenderQueue};
-use bevy::render::view::{prepare_windows, DeferredSwapchain, SharedSurface, SurfaceData};
+use bevy::render::view::{create_surfaces, DeferredSwapchain, SharedSurface, SurfaceData};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 use bevy::window::PrimaryWindow;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -165,7 +165,9 @@ impl SwapchainSlot for RealSwapchain {
 
     fn pre_acquire(&self) -> bool {
         let mut guard = self.surface.lock();
-        guard.discard_pre_acquired();
+        if guard.discard_pre_acquired() || guard.is_outdated() {
+            return false;
+        }
         match guard.acquire() {
             Some(image) => {
                 guard.store_pre_acquired(image);
@@ -185,7 +187,7 @@ impl SwapchainSlot for RealSwapchain {
             guard.store_pre_acquired(image);
             true
         } else {
-            drop(image);
+            guard.discard_acquired(image);
             false
         }
     }
@@ -198,7 +200,7 @@ impl SwapchainSlot for RealSwapchain {
     }
 
     fn discard_stashed(&self) {
-        self.surface.discard_pre_acquired();
+        let _ = self.surface.discard_pre_acquired();
     }
 }
 
@@ -335,6 +337,7 @@ fn run_worker<S: SwapchainSlot>(
 struct Presenter {
     window: Entity,
     core: PresenterCore<RealSwapchain>,
+    blit: crate::frame_gen::Blit,
 }
 
 pub fn install(app: &mut App) {
@@ -349,7 +352,7 @@ pub fn install(app: &mut App) {
         .insert_resource(Wanted { on: false, frame_gen: false, forced, logged: None })
         .init_resource::<Failed>()
         .add_systems(ExtractSchedule, extract)
-        .add_systems(Render, manage.in_set(RenderSystems::PrepareViews).before(prepare_windows))
+        .add_systems(Render, manage.in_set(RenderSystems::PrepareViews).before(create_surfaces))
         .add_systems(Render, hand_over.in_set(RenderSystems::Render).after(render_system));
 }
 
@@ -426,7 +429,7 @@ fn manage(
     let swapchain = RealSwapchain { surface: surface.shared(), queue: (**queue).clone() };
     match PresenterCore::spawn("nvf-deferred-present", swapchain) {
         Ok(core) => {
-            commands.insert_resource(Presenter { window: entity, core });
+            commands.insert_resource(Presenter { window: entity, core, blit: default() });
             commands.entity(entity).insert(DeferredSwapchain::default());
             bevy::log::info!("deferred present: on (the window's image is taken off the render thread)");
         }
@@ -447,20 +450,20 @@ fn hand_over(
     presenter: Option<ResMut<Presenter>>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    mut blit: Local<crate::frame_gen::Blit>,
     mut span: Option<ResMut<crate::perf_overlay::split::RenderSpan>>,
 ) {
     let Some(mut presenter) = presenter else { return };
+    let Presenter { window, core, blit } = &mut *presenter;
     for (entity, deferred) in &windows {
-        if entity != presenter.window {
+        if entity != *window {
             continue;
         }
         let Some((texture, _view)) = deferred.take_stand_in() else { break };
         let wgpu_device = device.wgpu_device();
-        let (outcome, waited) = presenter.core.hand_over(|image, (format, view_format)| {
+        let (outcome, waited) = core.hand_over(|image, (format, view_format)| {
             // A frame from before a resize or a format change is not shown (the window keeps
             // its last image); the next frame, prepared for the new surface, is.
-            if texture.format() != format || texture.size() != image.texture.size() {
+            if texture.format() != format || texture.format() != image.texture.format() || texture.size() != image.texture.size() {
                 return false;
             }
             let mut encoder = wgpu_device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("deferred_present_copy") });
@@ -534,6 +537,8 @@ mod tests {
     struct MockState {
         next_token: u32,
         stashed: Option<u32>,
+        outdated: bool,
+        acquire_calls: u32,
         presented: Vec<u32>,
         events: Vec<QueueEvent>,
         discarded: u32,
@@ -555,6 +560,15 @@ mod tests {
             let mock = Self(Arc::new(Mutex::new(MockState { on_stashed: Some(tx), ..Default::default() })));
             (mock, rx)
         }
+
+        /// Simulates `create_surfaces`: drops any stashed image under the lock and clears `outdated`.
+        fn reconfigure(&self) {
+            let mut state = self.0.lock().unwrap();
+            if state.stashed.take().is_some() {
+                state.discarded += 1;
+            }
+            state.outdated = false;
+        }
     }
 
     impl SwapchainSlot for MockSwapchain {
@@ -564,6 +578,14 @@ mod tests {
         fn pre_acquire(&self) -> bool {
             let (delay, ok) = {
                 let mut state = self.0.lock().unwrap();
+                if state.stashed.take().is_some() {
+                    state.discarded += 1;
+                    state.outdated = true;
+                }
+                if state.outdated {
+                    return false;
+                }
+                state.acquire_calls += 1;
                 let ok = state.acquire_results.pop_front().unwrap_or(true);
                 (state.acquire_delay, ok)
             };
@@ -575,9 +597,6 @@ mod tests {
             }
             let (token, notify) = {
                 let mut state = self.0.lock().unwrap();
-                if state.stashed.take().is_some() {
-                    state.discarded += 1;
-                }
                 state.next_token += 1;
                 let token = state.next_token;
                 state.stashed = Some(token);
@@ -604,6 +623,7 @@ mod tests {
             } else {
                 let mut state = self.0.lock().unwrap();
                 state.discarded += 1;
+                state.outdated = true;
                 false
             }
         }
@@ -620,6 +640,7 @@ mod tests {
             let mut state = self.0.lock().unwrap();
             if state.stashed.take().is_some() {
                 state.discarded += 1;
+                state.outdated = true;
             }
         }
     }
@@ -667,10 +688,10 @@ mod tests {
         assert_eq!(token1, 1);
 
         // Wait until worker pre-acquires token 2 for Frame 1, then simulate `create_surfaces`
-        // discarding it during a concurrent resize/reconfigure.
+        // discarding it and reconfiguring during a concurrent resize.
         let token2 = stashed_rx.recv_timeout(Duration::from_secs(2)).expect("token 2 stashed");
         assert_eq!(token2, 2);
-        mock.discard_stashed();
+        mock.reconfigure();
 
         // Frame 1: handoff sees the empty slot, skips cleanly without invoking copy.
         let (outcome, _) = core.hand_over(|_, ()| panic!("copy must not run after concurrent discard"));
@@ -716,9 +737,14 @@ mod tests {
         let start = Instant::now();
         drop(unprimed);
         assert!(start.elapsed() < Duration::from_secs(2));
-        assert!(unprimed_mock.0.lock().unwrap().stashed.is_none());
+        {
+            let state = unprimed_mock.0.lock().unwrap();
+            assert!(state.stashed.is_none());
+            assert!(!state.outdated, "unprimed drop acquired nothing so surface stays non-outdated");
+        }
 
-        // Dropping while a pre-acquired token is stashed must clean the slot and join promptly.
+        // Dropping while a pre-acquired token is stashed must clean the slot, mark outdated,
+        // and join promptly.
         let (mock, stashed_rx) = MockSwapchain::with_notifier();
         let mut core = PresenterCore::spawn("test-deferred-drop", mock.clone()).expect("spawn");
         let (outcome, _) = core.hand_over(|_, ()| true);
@@ -733,5 +759,45 @@ mod tests {
         let state = mock.0.lock().unwrap();
         assert!(state.stashed.is_none(), "pre-acquired slot must be empty after drop");
         assert!(state.discarded >= 1, "stashed pre-acquired token must be discarded");
+        assert!(state.outdated, "discarding a pre-acquired token must mark the surface outdated");
+    }
+
+    #[test]
+    fn discard_marks_outdated_and_suppresses_acquire_until_reconfigured() {
+        let mock = MockSwapchain::default();
+        let mut core = PresenterCore::spawn("test-deferred-outdated", mock.clone()).expect("spawn");
+
+        // Frame 0: format/size mismatch causes `with_stashed` to discard token 1 and mark outdated.
+        let (outcome, _) = core.hand_over(|_, ()| false);
+        assert_eq!(outcome, HandoverOutcome::Skipped);
+        // Frame 1 (before reconfigure): worker must suppress `acquire` while outdated.
+        let (outcome, _) = core.hand_over(|_, ()| panic!("copy must not run while outdated"));
+        assert_eq!(outcome, HandoverOutcome::Skipped);
+        {
+            let state = mock.0.lock().unwrap();
+            assert!(state.outdated);
+            assert_eq!(state.acquire_calls, 1, "no further acquire while outdated");
+            assert!(state.stashed.is_none());
+        }
+
+        // Simulate `create_surfaces` reconfiguring and clearing `outdated`.
+        mock.reconfigure();
+
+        // At most one already-queued `false` from before `reconfigure()` may skip, then
+        // acquiring and presenting resume cleanly.
+        let mut presented = false;
+        for _ in 0..2 {
+            let (outcome, _) = core.hand_over(|_, ()| true);
+            if outcome == HandoverOutcome::Presented {
+                presented = true;
+                break;
+            }
+        }
+        assert!(presented, "must resume acquiring and presenting after reconfigure");
+        drop(core);
+
+        let state = mock.0.lock().unwrap();
+        assert_eq!(state.presented, vec![2]);
+        assert!(state.stashed.is_none());
     }
 }

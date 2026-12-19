@@ -305,17 +305,11 @@ impl SharedSurface {
         }
     }
 
-    /// NVForever (2026-12-19, #8601): take any pre-acquired swapchain image under the
-    /// surface lock. Returns `None` if [`create_surfaces`] discarded it while reconfiguring.
-    pub fn take_pre_acquired(&self) -> Option<wgpu::SurfaceTexture> {
-        self.lock().take_pre_acquired()
-    }
-
     /// NVForever (2026-12-19, #8601): discard any pre-acquired swapchain image under the
-    /// surface lock (used on presenter shutdown so Bevy's `prepare_windows` never sees a
-    /// leftover surface output).
-    pub fn discard_pre_acquired(&self) {
-        self.lock().discard_pre_acquired();
+    /// surface lock. Returns `true` if an image was dropped (and marks the surface outdated so
+    /// [`create_surfaces`] reconfigures it before Bevy's `prepare_windows` acquires again).
+    pub fn discard_pre_acquired(&self) -> bool {
+        self.lock().discard_pre_acquired()
     }
 }
 
@@ -323,6 +317,12 @@ impl SurfaceGuard<'_> {
     /// The surface's format and the sRGB view of it that windows draw through.
     pub fn formats(&self) -> (TextureFormat, TextureFormat) {
         (self.state.configuration.format, self.state.configuration.format.add_srgb_suffix())
+    }
+
+    /// NVForever (2026-12-19, #8601): whether the surface is already marked outdated and
+    /// waiting for [`create_surfaces`] to reconfigure it.
+    pub fn is_outdated(&self) -> bool {
+        self.outdated.load(core::sync::atomic::Ordering::Relaxed)
     }
 
     /// NVForever (2026-12-19, #8601): stash a swapchain image under the surface lock so
@@ -338,8 +338,27 @@ impl SurfaceGuard<'_> {
     }
 
     /// NVForever (2026-12-19, #8601): drop any stashed swapchain image while holding the lock.
-    pub fn discard_pre_acquired(&mut self) {
-        drop(self.state.pre_acquired.take());
+    /// Returns `true` if an image was discarded and marks the surface outdated so
+    /// [`create_surfaces`] reconfigures it: on Vulkan (`wgpu-hal`'s
+    /// `NativeSwapchain::discard_texture` is a no-op), dropping an acquired image without
+    /// reconfiguring leaks the swapchain image index and leaves its binary acquire semaphore
+    /// signaled (`VUID-vkAcquireNextImageKHR-semaphore-01286`).
+    pub fn discard_pre_acquired(&mut self) -> bool {
+        if let Some(texture) = self.state.pre_acquired.take() {
+            drop(texture);
+            self.outdated.store(true, core::sync::atomic::Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// NVForever (2026-12-19, #8601): drop an already-taken swapchain image that will not be
+    /// presented and mark the surface outdated so [`create_surfaces`] reconfigures it (avoiding
+    /// Vulkan's no-op `discard_texture` image/semaphore leak).
+    pub fn discard_acquired(&mut self, image: wgpu::SurfaceTexture) {
+        drop(image);
+        self.outdated.store(true, core::sync::atomic::Ordering::Relaxed);
     }
 
     /// The next image; `None` when the window has none to give (occluded, a timeout, lost, or
