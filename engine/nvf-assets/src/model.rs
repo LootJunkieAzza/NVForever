@@ -2655,6 +2655,11 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         let (mut material, missing_diffuse) = shape_material_with(&props, &mut mesh, sink, crate::tangents::Tangents::Stored(&stored, crate::tangents::Shapes::Models));
         if let (true, Some(t)) = (first_person, &missing_diffuse) {
             crate::nif_spawn::note_first_person_missing(path, &shape_name, t);
+            // Held a hand's breadth from the eye and under the view's own light, a part with no
+            // texture at all shows as a flat white face; a dark neutral keeps it from standing
+            // out [design: play test; what the original shows for a missing texture is not known].
+            let (g, a) = (crate::nif_spawn::MISSING_FIRST_PERSON, bevy::color::Alpha::alpha(&material.base.base_color));
+            material.base.base_color = bevy::color::Color::srgba(g, g, g, a);
         }
         if !rejected.accept_mesh(o.block, &mesh) {
             continue;

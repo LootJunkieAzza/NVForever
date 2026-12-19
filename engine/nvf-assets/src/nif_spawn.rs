@@ -1590,12 +1590,16 @@ pub(crate) fn first_person_missing_new(model: &str) -> bool {
     true
 }
 
+/// The grey (display value) a first-person shape is drawn in when its base texture did not load
+/// [design].
+pub(crate) const MISSING_FIRST_PERSON: f32 = 0.12;
+
 /// One log line, once a model, for a first-person shape drawn without its base texture (a mod's
 /// weapon whose texture path does not resolve): what such a shape shows is the material's
 /// constant colour under the lighting, which on a glossy part can read as a flat white face.
 pub(crate) fn note_first_person_missing(model: &str, shape: &str, texture: &str) {
     if first_person_missing_new(model) {
-        warn!("first-person model {model}: shape {shape} has no base texture ({texture} did not load); it is drawn in its plain colour");
+        warn!("first-person model {model}: shape {shape} has no base texture ({texture} did not load); it is drawn a dark neutral");
     }
 }
 
