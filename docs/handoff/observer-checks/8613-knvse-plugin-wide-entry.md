@@ -8,7 +8,7 @@ no other unarmed animation mod; a person at the keyboard; screenshots or a short
 Spec: #8613; docs/spec-notes/knvse-anim-folders.md §3, §4.
 
 What NVForever does now (`crates/fnv-game/src/nvse_anim_folders.rs`, `load`,
-`folder_entry_names`, `plugin_folders`):
+`folder_entry_names`):
 
 - An entry naming a plugin and no form (`{"mod": "FalloutNV.esm", "folder": "Rock_Fists",
   "condition": "!(GetEquippedObject 5)"}`) is for "a mod's forms": it holds for an actor
@@ -17,9 +17,8 @@ What NVForever does now (`crates/fnv-game/src/nvse_anim_folders.rs`, `load`,
   every actor"; hypothesis: which of the actor's forms count]. Before #8613 it was logged
   ("an entry for FalloutNV.esm without a form") and left out.
 - A plugin's folder with `_male` or `_1stperson` directly in it
-  (`AnimGroupOverride\FalloutNV.esm\_male\…`, no form folder between) is a set for that
-  plugin's forms in the same way, before the form folders at the same priority
-  [hypothesis].
+  (`AnimGroupOverride\FalloutNV.esm\_male\…`, no form folder between) is not read
+  [design: owner decision 2026-12-19; step 5 asks what the original does with it].
 
 In the original:
 

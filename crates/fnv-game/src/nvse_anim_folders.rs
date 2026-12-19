@@ -64,8 +64,7 @@ pub struct FolderEntry {
     /// the actor (`GetCreatureType == -1`, `GetIsSex Female`)].
     pub forms: Vec<FormId>,
     /// The plugins (load-order indices, a form ID's top byte) whose forms it is for: an
-    /// entry naming a plugin and no form, or a plugin's folder holding `_male` or
-    /// `_1stperson` directly. It holds for an actor whose reference, base, race or
+    /// entry naming a plugin and no form. It holds for an actor whose reference, base, race or
     /// equipped weapon comes from one of them [documented: kNVSE README, "a mod's
     /// forms"; hypothesis: which of the actor's forms count, #8613].
     pub plugins: Vec<u32>,
@@ -696,30 +695,6 @@ pub fn form_folders(top: &[String], load_order: &[String], mut list: impl FnMut(
     out
 }
 
-/// The plugin folders of kNVSE's layout that hold `_male` or `_1stperson` directly
-/// (`AnimGroupOverride\<plugin>\_male\…`), with no form folder between: a set for "a
-/// mod's forms" [documented: kNVSE README, "a weapon, an actor, a race, a mod's forms or
-/// every actor"; hypothesis: this folder is how a set names a plugin and no form, as the
-/// form folders of [`form_folders`] name a form, #8613]. `top` and `list` as for
-/// [`form_folders`]. Gives `(folder under AnimGroupOverride, load-order index)`, in plugin
-/// order without regard to case; a plugin not loaded is left out.
-pub fn plugin_folders(top: &[String], load_order: &[String], mut list: impl FnMut(&str) -> Vec<String>) -> Vec<(String, u32)> {
-    let mut plugins: Vec<(usize, &String)> = top
-        .iter()
-        .filter(|n| {
-            let l = n.to_ascii_lowercase();
-            l.ends_with(".esm") || l.ends_with(".esp") || l.ends_with(".esl")
-        })
-        .filter_map(|n| load_order.iter().position(|p| p.eq_ignore_ascii_case(n)).map(|i| (i, n)))
-        .collect();
-    plugins.sort_by_key(|(_, n)| n.to_ascii_lowercase());
-    plugins
-        .into_iter()
-        .filter(|(_, plugin)| list(plugin).iter().any(|n| n.eq_ignore_ascii_case("_male") || n.eq_ignore_ascii_case("_1stperson")))
-        .map(|(index, plugin)| (plugin.clone(), index as u32))
-        .collect()
-}
-
 struct RawEntry {
     file: String,
     folder: String,
@@ -806,29 +781,10 @@ fn load(g: &Game) -> Vec<FolderEntry> {
     // form with no condition, before the JSON files' (theirs win at the same priority)
     // [hypothesis]. A folder a JSON entry names is left to that entry, whose condition
     // and priority then hold [design].
-    // A plugin's folder with `_male`/`_1stperson` directly in it: an entry for the
-    // plugin's forms, before the form folders' (the more special case wins at the same
-    // priority) [hypothesis, #8613].
     let named: HashSet<String> = known_folders.clone();
     let top = crate::mod_files::entries_in(&root);
     let list = |plugin: &str| crate::mod_files::entries_in(&format!("{root}\\{plugin}"));
     let mut by_plugin = Vec::new();
-    for (folder, index) in plugin_folders(&top, &g.data.load_order, list) {
-        let key = norm_folder(&folder);
-        if named.contains(&key) {
-            continue;
-        }
-        known_folders.insert(key);
-        by_plugin.push(RawEntry {
-            file: "(folder by plugin)".into(),
-            folder,
-            forms: Vec::new(),
-            plugins: vec![index],
-            condition: None,
-            poll_condition: false,
-            priority: 0,
-        });
-    }
     for (folder, form) in form_folders(&top, &g.data.load_order, list) {
         let key = norm_folder(&folder);
         if named.contains(&key) {

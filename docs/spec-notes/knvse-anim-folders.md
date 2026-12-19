@@ -103,20 +103,13 @@ A file is a list of entries, or one entry; 59 files are empty. An entry's keys:
   win at the same priority [hypothesis]. A folder a JSON entry names is that entry's
   alone, so its condition and priority hold [design]. Other names, and folders of
   plugins not loaded, are left out. Its files are read as any set's (below).
-  A plugin's folder with `_male` or `_1stperson` directly in it (any case,
-  `AnimGroupOverride\FalloutNV.esm\_male\…`) is a set for that plugin's forms, as an
-  entry with `mod` and no `form` (below), read before the form folders so theirs win at
-  the same priority [hypothesis, #8613: as the form folder names a form, the plugin folder
-  names a plugin]; the form folders and other subfolders in it stay out of its files
-  (nested sets, below).
 - **The forms an entry can name:** the actor's reference, its base, its race now
   (`Game::actor_race`: a script's change and the character creator's choice included)
   and its equipped weapon [documented: kNVSE README, "a weapon, an actor, a race";
   hypothesis: the race now, not the record's].
-- **A mod's forms (#8613):** an entry naming a plugin and no form, and a plugin's folder
-  with `_male`/`_1stperson` directly in it, hold for an actor when its reference, base,
-  race now or equipped weapon comes from that plugin (the form ID's load-order index),
-  and its condition holds [documented: kNVSE README, "replace an anim group's animation
+- **A mod's forms (#8613):** an entry naming a plugin and no form holds for an actor
+  when its reference, base, race now or equipped weapon comes from that plugin (the form
+  ID's load-order index), and its condition holds [documented: kNVSE README, "replace an anim group's animation
   for a weapon, an actor, a race, a mod's forms or every actor" (the README says no more
   of how a set names the scope; its documentation site was not reachable from the
   session, 2026-12-19); observed: NVAO Melee's `Rock_Fists.json` has the entry
@@ -203,6 +196,11 @@ A file is a list of entries, or one entry; 59 files are empty. An entry's keys:
 - "A mod's forms" (§3, #8613) is built on a hypothesis: which of an actor's forms
   count (reference, base, race, weapon) is not written anywhere reachable; observer check
   8613-knvse-plugin-wide-entry.
+- A plugin's folder with `_male` or `_1stperson` directly in it
+  (`AnimGroupOverride\FalloutNV.esm\_male\…`, no form folder between) is not read:
+  whether kNVSE takes it as a set for the plugin's forms is not written anywhere
+  reachable, and for `FalloutNV.esm` it would reach every vanilla actor with no condition
+  (owner decision 2026-12-19, #8613; observer check 8613-knvse-plugin-wide-entry, step 5).
 - Worn armour as an entry's form: no source reachable says kNVSE matches it, so it is
   not matched.
 

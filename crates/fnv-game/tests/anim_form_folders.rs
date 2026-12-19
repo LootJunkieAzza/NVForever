@@ -1,8 +1,8 @@
 //! kNVSE's AnimGroupOverride folders by plugin and form (#7670,
 //! docs/spec-notes/knvse-anim-folders.md §1): `AnimGroupOverride\<plugin>\<form ID>\`
 //! with `_male` (third person) and `_1stperson` files, no JSON file, for a weapon, the
-//! player and a race; and the sets for a plugin's forms (#8613): a JSON entry naming a
-//! plugin and no form, and `AnimGroupOverride\<plugin>\_male`. A made-up Data folder read through a synthetic plugin (no game
+//! player and a race; and the set for a plugin's forms (#8613): a JSON entry naming a
+//! plugin and no form. A made-up Data folder read through a synthetic plugin (no game
 //! data). Its own test binary: the Data roots are global to the process.
 
 mod common;
@@ -82,8 +82,6 @@ fn files() {
             "FormFolders.esm/811/_male/Locomotion/mtback.kf",
             // Named by a JSON entry, with a condition.
             "FormFolders.esm/7/_1stperson/mtfastforward.kf",
-            // The plugin's forms: its folder with `_male` directly in it (#8613).
-            "FormFolders.esm/_male/Locomotion/mtleft.kf",
             // A JSON entry for the plugin's bare-handed actors, as NVAO Melee's Rock_Fists.
             "Fists/_1stperson/h2hattackright.kf",
             // Left out.
@@ -122,14 +120,12 @@ fn folders_by_plugin_and_form_reach_both_views() {
     g.tick();
     // One entry a form folder, before the JSON file's; the plugin not loaded and the
     // name that is not hex are left out, the JSON-named folder is the JSON entry's.
-    // The plugin's folder first, then the form folders, then the JSON files' entries in
-    // name order; the entry for a plugin that is not loaded is left out.
+    // The form folders first, then the JSON files' entries in name order; the entry for a plugin that is not loaded is left out.
     let entries: Vec<(String, Vec<FormId>, Vec<u32>, bool)> =
         g.anim_folders.entries.iter().map(|e| (e.folder.replace('\\', "/"), e.forms.clone(), e.plugins.clone(), e.condition.is_some())).collect();
     assert_eq!(
         entries,
         [
-            ("FormFolders.esm".to_string(), vec![], vec![0], false),
             ("FormFolders.esm/00000014".to_string(), vec![FormId::PLAYER_REF], vec![], false),
             ("FormFolders.esm/800".to_string(), vec![FormId(WEAPON)], vec![], false),
             ("FormFolders.esm/810".to_string(), vec![FormId(RACE)], vec![], false),
@@ -138,13 +134,11 @@ fn folders_by_plugin_and_form_reach_both_views() {
             ("FormFolders.esm/7".to_string(), vec![FormId::PLAYER_BASE], vec![], true),
         ]
     );
-    // Without the gun: the plugin's folder, the player's reference folder and its race's
-    // in third person; bare-handed, the plugin's Fists entry in first person (#8613).
+    // Without the gun: the player's reference folder and its race's in third person; bare-handed, the plugin's Fists entry in first person (#8613).
     g.refresh_anim_folders();
     assert_eq!(
         slash(g.anim_overrides(FormId::PLAYER_REF, false)),
         [
-            "AnimGroupOverride/FormFolders.esm/_male/Locomotion/mtleft.kf",
             "AnimGroupOverride/FormFolders.esm/00000014/_Male/Locomotion/mtforward.kf",
             "AnimGroupOverride/FormFolders.esm/810/_male/Locomotion/mtidle.kf"
         ]
@@ -156,7 +150,7 @@ fn folders_by_plugin_and_form_reach_both_views() {
     assert_eq!(slash(g.anim_overrides(FormId::PLAYER_REF, true)), ["AnimGroupOverride/FormFolders.esm/800/_1stperson/2hrAttack3.kf"]);
     let third = slash(g.anim_overrides(FormId::PLAYER_REF, false));
     assert!(third.contains(&"AnimGroupOverride/FormFolders.esm/800/_male/2hrAttack3.kf".to_string()), "{third:?}");
-    assert_eq!(third.len(), 4, "{third:?}");
+    assert_eq!(third.len(), 3, "{third:?}");
     // The JSON-named folder follows its entry's condition.
     q(&mut g, "player.SetActorValue Strength 99");
     g.refresh_anim_folders();
@@ -186,20 +180,4 @@ fn form_folder_names_resolve_to_load_order_ids() {
             ("titans.ESP\\0100ABCD".to_string(), FormId(0x0100_ABCD)),
         ]
     );
-}
-
-/// The plugin folders that hold `_male` or `_1stperson` directly (any case) are sets for
-/// the plugin's forms (#8613): a plugin not loaded, and one with only form folders, are
-/// left out; the load-order index is the plugin's.
-#[test]
-fn plugin_folders_with_view_folders_directly_in_them() {
-    let order = ["FalloutNV.esm".to_string(), "Titans.esp".to_string(), "Melee.esp".to_string()];
-    let top = ["Melee.ESP", "FalloutNV.esm", "titans.esp", "Other.esp", "Rock_Fists", "a.json"].map(String::from);
-    let got = fnv_game::nvse_anim_folders::plugin_folders(&top, &order, |plugin| match plugin {
-        "FalloutNV.esm" => ["8ED0B", "_1stPerson"].map(String::from).to_vec(),
-        "titans.esp" => ["0100ABCD"].map(String::from).to_vec(),
-        "Melee.ESP" => ["_Male", "readme.txt"].map(String::from).to_vec(),
-        _ => panic!("{plugin} is not listed"),
-    });
-    assert_eq!(got, [("FalloutNV.esm".to_string(), 0), ("Melee.ESP".to_string(), 2)]);
 }
