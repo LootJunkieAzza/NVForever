@@ -27,6 +27,15 @@ struct PhysicalAerialUniform {
     // twilight gate's lower edge for the half of the day (sky.rs `SkyState::twilight_gate_low`,
     // #8403); w unused.
     preset: vec4<f32>,
+    // The air's description (physical_aerial.rs `PhysicalAerialUniform`, #6469). rgb: the clouds'
+    // haze colour, w: the sunbeams' g (the cloud trace's, not read here).
+    air_haze: vec4<f32>,
+    // x: Mie scattering per km, y: Mie extinction per km, z: the Cornette-Shanks g, w: the share
+    // of the direct sun the single scattering takes (physical_aerial/medium.rs `PhysicalAir`).
+    air_mie: vec4<f32>,
+    // The sunbeams below the cloud deck and their light (the cloud trace's, not read here).
+    air_beam: vec4<f32>,
+    air_sun: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> aerial: PhysicalAerialUniform;
@@ -136,22 +145,22 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
     let fog_power = max(aerial.weather_range.y, 0.01);
     let h0 = max(aerial.weather_range.z, 0.05);
     let overcast_amt = clamp(aerial.mist.x, 0.0, 1.0);
-    let rain_amt = clamp(aerial.mist.y, 0.0, 1.0);
     let mist_density = max(aerial.mist.z, 0.0);
     let mist_scale_h = max(aerial.mist.w, 0.15);
     let aerial_strength = 1.0;
 
     let cos_t = clamp(dot(ray_dir, s), -1.0, 1.0);
-    // Hazy and clear-day Mie scattering: the same two values as atmo_luts.rs `MIE_HAZY`,
-    // `MIE_CLEAR` and sky.wesl (test `shared_literals_match_the_shaders`).
-    let beta_m_s = mix(18.0e-3, 2.7e-3, clearness);
-    let beta_m_e = beta_m_s * 1.11;
+    // The air's Mie terms, written by the CPU (physical_aerial/medium.rs `PhysicalAir::from_sky`,
+    // #6469): scattering by the clearness between atmo_luts.rs `MIE_HAZY` and `MIE_CLEAR` (the
+    // same ends as sky.wesl), extinction 1.11 times it, the asymmetry g lower under overcast, and
+    // the share of the direct solar beam an overcast or storm deck leaves.
+    let beta_m_s = aerial.air_mie.x;
+    let beta_m_e = aerial.air_mie.y;
     let phase_r = (3.0 / (16.0 * SKY_PI)) * (1.0 + cos_t * cos_t);
-    let g = mix(0.68 + 0.10 * clearness, 0.35, overcast_amt);
+    let g = aerial.air_mie.z;
     let hg_d = max(1.0 + g * g - 2.0 * g * cos_t, 0.025);
     let phase_m = (3.0 / (8.0 * SKY_PI)) * ((1.0 - g * g) * (1.0 + cos_t * cos_t)) / ((2.0 + g * g) * hg_d * sqrt(hg_d));
-    // Under heavy overcast/storm decks the direct solar beam is diffused behind clouds.
-    let direct_vis = 1.0 - 0.70 * clamp(overcast_amt + 0.5 * rain_amt, 0.0, 1.0);
+    let direct_vis = aerial.air_mie.w;
     let clear_air = phys_weight * (1.0 - overcast_amt);
     // The sun-elevation gate of sky.wesl's twilight glow (zero below a sun elevation sine of
     // `aerial.preset.z`, sky.rs `SkyState::twilight_gate_low`: -0.15, about -8.6 degrees, in

@@ -6089,8 +6089,13 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   terminator (minor, and moving the band changes the dusk shading).
 - *Fog*: the game's fog (fog.rs), with the Desert haze and Aerial perspective rows over it
   as in the display-value look, and with Volumetric light its air [design: agreed with the
-  volumetric work, 2026-11-26]; outdoors its colour is the physical dome's horizon
-  (sky.rs `physical_horizon_color`), so far land fades into the sky behind it.
+  volumetric work, 2026-11-26]; outdoors its colour is the weather's Fog colour blended
+  toward the physical dome's horizon (4 degrees up, across the sun, with the twilight glow)
+  by the clearness weight (`smoothstep(0.10, 0.85, clearness)`), and held at least at the
+  weather's Fog colour once the sun is about 3 degrees down (sky.rs `physical_horizon_color`)
+  [observed in code]. It is the dome's horizon only at the full weight (a clear sky); in
+  hazy, overcast and rainy weathers it keeps part of the weather's own fog colour, so far
+  land fades toward a colour between the two, not exactly into the sky behind it.
   The physical aerial perspective (`physical_aerial.rs`, `physical_aerial_lut.wesl`) keeps
   the clear air near the camera thin (`near_clarity`, the first ~34,000 units) and, from
   30,000 to 80,000 units on, hides far land at least `AIR_FLOOR_SHARE` (0.6) of what the
@@ -6104,6 +6109,40 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   At twilight the light that floor and the air's lean toward the horizon colour add is
   dimmed (`TWILIGHT_AIR_DIM`, 0.9 at the twilight gate's peak, none by day), so far ranges
   stay dark silhouettes against the bright dusk horizon [design].
+- *The air's description* (#6469 slice 1a, [design]): every input of the aerial table and
+  the terms the archetype clouds add to the air on their own are filled once a frame in one
+  place, physical_aerial/medium.rs `PhysicalAir::from_sky`, called from
+  `update_physical_aerial` (registered only under Physical lighting), and handed to the
+  shaders at the end of the aerial uniform (`air_haze`, `air_mie`, `air_beam`, `air_sun`;
+  288 bytes). It holds the weather's fog law (near, far, power, strength), the clearness
+  and its weight, km per unit, the look-faded mist, the land's haze colour (above), the
+  preset's sky terms, the twilight gate's lower edge (#8403, carried in the uniform's
+  `preset.z`), the table's Mie terms (scattering by the clearness between
+  `MIE_HAZY` and `MIE_CLEAR`, extinction 1.11 times it, the Cornette-Shanks g
+  `mix(0.68 + 0.10 c, 0.35, overcast)`, the direct sun's share `1 - 0.7 clamp(overcast +
+  0.5 rain, 0, 1)`, all computed on the CPU since this slice) and the clouds' own air
+  (`CloudAir`). In this slice every value is the one its reader took before, so the picture
+  does not change; the land's haze colour and the clouds' differ, as they did, and a later
+  slice makes them one. Its log line, `air medium: haze land (…) clouds (…), Mie …`, is
+  written when it is first filled, then on a real change (the overcast, the rain and g by
+  more than 0.05, the other terms by more than 10 % above a floor), at most every 2 s of
+  wall time, and once more when the air has settled (its line unchanged for 2 s and
+  different from the last one written), so the log ends on the values shown.
+  The clouds' own air (cloud_archetype_march.wesl, read through `ArchAir`, which
+  medium_trace.wesl builds from the uniform):
+  - *Far haze* (LAB `farhaze`, `lab8.w`, at most 0.85): an archetype cloud hit farther than
+    160,000 units fades toward the clouds' haze colour (cloud_archetypes.rs
+    `archetype_sky_horizon`: the physical dome across the sun, leaning toward the dome
+    toward the sun at a low sun, plus the moonlit sky at night; graded by the preset), fully
+    at 460,000 (a smoothstep), weighted by its opacity. The mirror's far clouds blend into
+    the same colour (medium_trace.wesl `medium_apply_aerial`, from 100,000 to 440,000 units,
+    at most 0.45).
+  - *Sunbeams below the deck*: with enough cover and the sun up and in front, eight taps of
+    the cloud shadow field along the view ray between 8,000 units and the clouds (at most
+    190,000) give the share of lit air; the air's optical depth is the taps' density
+    (`exp(-height above the eye / 28,000)`) times the stretch times 1.15·10⁻⁶ per unit,
+    held at 0.14, its phase a Henyey-Greenstein lobe of g 0.72 held at 9, and its light the
+    clouds' sun colour times 1.15; the clouds behind are dimmed by that depth.
 - *Exposure and tone*: the world view keeps Bevy's Tony McMapface curve in place of the
   display-value clip (lights.rs `physical_tony`), the curve the volumetric clouds and the
   air are matched to [design: agreed with the volumetric work, 2026-11-26; a choice of
@@ -6315,6 +6354,11 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 | aerial perspective LUT (physical_aerial.rs `AERIAL_LUT_X/Y/Z`, `AERIAL_MAX_DISTANCE`, `AERIAL_KM_PER_UNIT`) | 32 × 16 × 32, filled each frame by one compute pass; to 360,000 units; 1/6,000 km a unit | [design, #6073] cost and look |
 | `AIR_FLOOR_SHARE`, `AIR_FLOOR_START`, `AIR_FLOOR_FULL`, `AIR_FLOOR_RISE_START`, `AIR_FLOOR_RISE_END` (physical_aerial_lut.wesl) | 0.6; 30,000, 80,000; 8,000, 20,000 units | [design, #6073] |
 | `TWILIGHT_AIR_SHARE`, `TWILIGHT_AIR_DIM` (physical_aerial_lut.wesl) | 0.8, 0.9 | [design, #6073] |
+| the air's description (physical_aerial/medium.rs `PhysicalAir`): the fog law, clearness and weight, km per unit, mist, land haze colour, preset terms, the twilight gate's lower edge | as `update_physical_aerial` wrote them before (sky.rs, the camera's `DistanceFog`, `effective_km_per_unit`, `mist_params`) | [design, #6469 slice 1a] moved, not changed: a table test packs the old body's uniform bit for bit |
+| the table's Mie terms (`PhysicalAir`: `mie_scattering_km`, `mie_extinction_km`, `g`, `direct_sun`; uniform `air_mie`) | `mix(MIE_HAZY, MIE_CLEAR, clearness)`; × 1.11 (`MIE_EXTINCTION_PER_SCATTERING`); `mix(0.68 + 0.10 clearness, 0.35, overcast)`; `1 − 0.70 · clamp(overcast + 0.5 rain, 0, 1)` | [design, #6073] the LUT shader's arithmetic, on the CPU since #6469 |
+| the clouds' haze colour (`CloudAir::haze_rgb`; uniform `air_haze.rgb`) | cloud_archetypes.rs `archetype_sky_horizon`, the value the cloud uniform's `sky_horizon` carries | [design, #6469] |
+| `BEAM_SIGMA_PER_UNIT`, `BEAM_SCALE_HEIGHT`, `BEAM_TAU_CAP`, `BEAM_PHASE_CAP` (medium.rs; uniform `air_beam`), `BEAM_G` (`air_haze.w`) | 1.15·10⁻⁶ per unit, 28,000 units, 0.14, 9; 0.72 | [design] the sunbeams below the deck, the march's former literals |
+| the beams' light (`CloudAir::beam_sun`; uniform `air_sun`) | none (`w` 0): the clouds' sun colour, times 1.15 in the march | [design] |
 | `OUTDOOR_IBL_SCALE`, `INDOOR_IBL_SCALE` (physical_ibl.rs) | 0.62, 0.45 | [design] |
 | `NIGHT_FILL_SHARE`, `SKY_FILL_PRESENCE` (physical_ibl.rs) | 0.75; 0.05 to 0.35 of the night fill's luminance | [design] the night fill as before; the hand-over a look choice, to be fitted by picture |
 | cube map sizes (physical_ibl.rs) | 16 (diffuse), 32 with 5 mips (specular), 16-step sky table | [design] cost |
