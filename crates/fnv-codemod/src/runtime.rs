@@ -903,6 +903,12 @@ impl Host {
         Ok(())
     }
 
+    pub fn set_surface_weather(&mut self, weather: crate::surface_weather::SurfaceWeather) -> Result<()> {
+        ensure!(self.mods.is_empty(), "configure surface weather before loading mods");
+        ownership::lock(&self.scope).weather = Some(weather);
+        Ok(())
+    }
+
     /// Attach the engine's 0.4 Cut 4A bridge (radio/stems, VATS/cinematics, destructibles).
     pub fn set_phase4b_host(
         &mut self,
@@ -913,6 +919,46 @@ impl Host {
             "phase 4B host must be configured before loading mods"
         );
         ownership::lock(&self.scope).set_phase4b(adapter);
+        Ok(())
+    }
+
+    /// Attach the engine's 0.4 Cut 4B Pillar 4 (`procedural-gfx`) bridge.
+    pub fn set_phase4c_procedural_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase4c_procedural::Phase4cProceduralHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 4C procedural host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase4c_procedural(adapter);
+        Ok(())
+    }
+
+    /// Attach the engine's 0.4 Cut 4B Pillar 5 (`external-bridge`) bridge.
+    pub fn set_phase4c_bridge_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase4c_bridge::Phase4cBridgeHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 4C external-bridge host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase4c_bridge(adapter);
+        Ok(())
+    }
+
+    /// Attach the engine's 0.4 Cut 4C (`world-builder-v04`, `vfx-render-v04`,
+    /// `anim-ik-v04`, `dialogue-v04`) bridge.
+    pub fn set_phase4c_world_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase4c_world::Phase4cWorldHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 4C world host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase4c_world(adapter);
         Ok(())
     }
 
@@ -998,7 +1044,7 @@ impl Host {
         source: script_host::Source<'_>,
     ) -> Result<(Prepared, ComponentInfo)> {
         let api = manifest.api_version()?;
-        let bytes = source.component();
+        let bytes = source.component(api);
         ensure!(
             bytes.len() <= MAX_COMPONENT_BYTES,
             "component exceeds {MAX_COMPONENT_BYTES} bytes"
@@ -1029,13 +1075,14 @@ impl Host {
         };
         let (component, cache_hit) = match &self.cache {
             Some(cache) => cache.compile(engine, bytes)?,
+            None if is_script_host && api == ApiVersion::V031 => (script_host::component_v031(engine)?, false),
             None if is_script_host => (script_host::component(engine)?, false),
             None => (Component::new(engine, bytes)?, false),
         };
         // Trusted bundled script hosts import the unified 0.3 world and gate 0.2/0.3
         // APIs at runtime on `codemod.api-version()` (with host defense-in-depth).
         // Untrusted Wasm components are strictly checked against their manifest API.
-        let import_api = if is_script_host { ApiVersion::V04 } else { api };
+        let import_api = if is_script_host && api != ApiVersion::V031 { ApiVersion::V04 } else { api };
         let ty = component.component_type();
         let mut imports = Vec::new();
         let mut legacy_remove = false;
@@ -1099,11 +1146,15 @@ impl Host {
                     .map(|f| f.as_deref())
                     .chain((functions.is_empty() && !type_only).then_some(None))
                 {
-                    if let Some(permission) = capabilities::import_permission(interface, function) {
-                        capabilities::validate_permission(api, permission)?;
+                    let perms = capabilities::import_any_permissions(interface, function);
+                    if !perms.is_empty() {
+                        for &permission in perms {
+                            capabilities::validate_permission(api, permission)?;
+                        }
                         ensure!(
-                            manifest.permissions.contains(permission),
-                            "interface {interface} requires permission {permission}"
+                            perms.iter().any(|p| manifest.permissions.contains(*p)),
+                            "interface {interface} requires permission {}",
+                            perms.join(" or ")
                         );
                     }
                 }
@@ -1124,7 +1175,7 @@ impl Host {
         }
         let motion_exports = ["on-motion-prepare", "on-pose-finalize"]
             .map(|name| exports.iter().any(|e| e == name));
-        if motion_exports.contains(&true) {
+        if motion_exports.contains(&true) && !is_script_host {
             ensure!(
                 api >= ApiVersion::V04,
                 "on-motion-prepare and on-pose-finalize need api = \"0.4\""
@@ -1180,7 +1231,7 @@ impl Host {
                         .map_err(|e| e.context("validate code-mod lifecycle exports"))?,
                 )
             }
-            (ApiVersion::V031, _) | (ApiVersion::V01 | ApiVersion::V02 | ApiVersion::V03, true) => {
+            (ApiVersion::V031, _) => {
                 let linker = if is_script_host { &self.script_linker_v031 } else { &self.linker_v031 };
                 let pre = linker
                     .instantiate_pre(&component)
@@ -1190,7 +1241,7 @@ impl Host {
                         .map_err(|e| e.context("validate code-mod lifecycle exports"))?,
                 )
             }
-            (ApiVersion::V04, is_script_host) => {
+            (ApiVersion::V04, false) | (_, true) => {
                 let linker = if is_script_host {
                     &self.script_linker_v04
                 } else {
@@ -1717,6 +1768,10 @@ impl Host {
             .get_func(&mut store, "on-event-v03")
             .map(|f| f.typed(&store))
             .transpose()?;
+        let on_pipboy_input = instance
+            .get_func(&mut store, "on-pipboy-input")
+            .map(|f| f.typed(&store))
+            .transpose()?;
         let on_event_v031 = instance
             .get_func(&mut store, "on-event-v031")
             .map(|f| f.typed(&store))
@@ -1830,6 +1885,7 @@ impl Host {
             on_event,
             on_event_v02,
             on_event_v03,
+            on_pipboy_input,
             on_event_v031,
             on_event_v04,
             on_interop_call,
@@ -1940,7 +1996,30 @@ impl Host {
         runtime: crate::phase3g::ReplRuntime,
         target_mod: Option<&str>,
         source: &str,
+        game: Option<&mut Game<'_>>,
+    ) -> std::result::Result<crate::phase3g::ReplResult, String> {
+        self.eval_dev_command(runtime, target_mod, source, game, crate::phase3g::REPL_FUEL_BUDGET)
+    }
+
+    /// [design] Generated layout commands compile structured tables and invoke
+    /// several world imports. Give them one normal gameplay call, still under
+    /// the developer gate, owning mod's permissions, and VM interrupt limit.
+    pub fn eval_layout(
+        &mut self,
+        owner: &str,
+        source: &str,
+        game: &mut Game<'_>,
+    ) -> std::result::Result<crate::phase3g::ReplResult, String> {
+        self.eval_dev_command(crate::phase3g::ReplRuntime::Luau, Some(owner), source, Some(game), CALL_FUEL)
+    }
+
+    fn eval_dev_command(
+        &mut self,
+        runtime: crate::phase3g::ReplRuntime,
+        target_mod: Option<&str>,
+        source: &str,
         mut game: Option<&mut Game<'_>>,
+        fuel_budget: u64,
     ) -> std::result::Result<crate::phase3g::ReplResult, String> {
         use crate::phase3g::{
             truncate_repl_output, ReplResult, REPL_FUEL_BUDGET, REPL_MAX_SOURCE_BYTES,
@@ -1989,7 +2068,6 @@ impl Host {
                 tier: Some(tier),
             };
             let tier = running.tier.as_mut().expect("running tier");
-            let fuel_budget = REPL_FUEL_BUDGET;
             let start = Instant::now();
             let result = contain_host_panic(|| {
                 tier.store.set_fuel(fuel_budget)?;
@@ -2036,7 +2114,7 @@ impl Host {
                 }
                 Err(trap) => {
                     let msg = format!(
-                        "REPL trapped (fuel budget {REPL_FUEL_BUDGET} / fault): {trap}"
+                        "REPL trapped (fuel budget {fuel_budget} / fault): {trap}"
                     );
                     running.frame.host.mods[index]
                         .telemetry
@@ -2058,7 +2136,7 @@ impl Host {
         let component = script_host::component(self.script_engine)
             .map_err(|e| format!("failed to load {} REPL host: {e:#}", runtime.label()))?;
         let pre = self
-            .script_linker_v031
+            .script_linker_v04
             .instantiate_pre(&component)
             .map_err(|e| format!("failed to link {} REPL host: {e:#}", runtime.label()))?;
         let scratch_id = format!("__devtools_repl_{}", runtime.label().to_ascii_lowercase());
@@ -2083,7 +2161,7 @@ impl Host {
             self.script_engine,
             Data {
                 id: scratch_id.clone(),
-                api: ApiVersion::V031,
+                api: ApiVersion::V04,
                 scope: ownership::TierScope::new(
                     Arc::new(Mutex::new(ScopeState::default())),
                     OwnerScope::new(
@@ -2423,6 +2501,18 @@ impl Host {
                 game.as_deref_mut(),
                 GuestCall::EventV031(v031::to_wit_event_v031(&event)),
             );
+        }
+    }
+
+    /// Capture is the subscription. Never deliver an edge to a replacement generation.
+    pub fn pipboy_input(&mut self, game: &mut Game<'_>, owner: &crate::modifiers::OwnerScope, action: &str) {
+        if !self.call_stack.is_empty() { return; }
+        if let Some(index) = self.mods.iter().position(|m| m.gameplay.as_ref().is_some_and(|tier| {
+            let data = tier.store.data();
+            tier.on_pipboy_input.is_some() && data.api >= ApiVersion::V031
+                && data.permissions.contains("events") && data.scope.owner == *owner
+        })) {
+            let _ = self.run_gameplay(index, Some(game), GuestCall::PipboyInput(action.to_owned()));
         }
     }
 
@@ -3157,6 +3247,7 @@ impl Host {
                 GuestCall::Event(_)
                     | GuestCall::EventV02(_)
                     | GuestCall::EventV03(_)
+                    | GuestCall::PipboyInput(_)
                     | GuestCall::EventV031(_)
             );
         let start = Instant::now();
@@ -3436,6 +3527,7 @@ struct Tier {
     on_event: Option<TypedFunc<(nvforever::api::events::Event,), ()>>,
     on_event_v02: Option<TypedFunc<(v02::events_v02::EventV02,), ()>>,
     on_event_v03: Option<TypedFunc<(v03::events_v03::EventV03,), ()>>,
+    on_pipboy_input: Option<TypedFunc<(String,), ()>>,
     on_event_v031: Option<TypedFunc<(v031::events_v031::ExtensionEvent,), ()>>,
     on_event_v04: Option<v04::EventV04Func>,
     on_interop_call: Option<InteropCallFunc>,
@@ -3570,6 +3662,9 @@ mod phase3c_tests;
 
 #[cfg(test)]
 mod phase3d_tests;
+
+#[cfg(test)]
+mod surface_weather_tests;
 #[cfg(test)]
 mod phase3e_tests;
 #[cfg(test)]
