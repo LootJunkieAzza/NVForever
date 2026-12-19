@@ -654,6 +654,7 @@ impl Plugin for PlayPlugin {
             .add_message::<ui_sounds::UiSound>()
             .add_systems(First, cjk_font::update)
             .init_resource::<furniture::PlayerSeat>()
+            .add_plugins(furniture::register)
             .configure_sets(Update, (PlaySet::Input, PlaySet::Physics, PlaySet::Activation, PlaySet::Scripts, PlaySet::Ui, PlaySet::Sync).chain())
             .add_plugins((sim::SimPlugin, phys::PhysPlugin, player::PlayerPlugin, activate::ActivatePlugin, menu::MenuPlugin, dropped::DroppedPlugin, moved::MovedPlugin, pause::PausePlugin, wait::WaitPlugin, flashlight::FlashlightPlugin))
             .add_plugins((script::ScriptPlugin, codemod_p2a::CodemodPhase2aPlugin, codemod_audio_live::CodemodAudioLivePlugin, hitvol::HitVolumePlugin, combat::CombatPlugin, bullet_snap::BulletSnapPlugin, sfx::SfxPlugin, music::MusicPlugin, ambient::AmbientPlugin))

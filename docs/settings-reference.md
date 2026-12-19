@@ -179,6 +179,15 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 - Off by default (maintainer decision on #4286, 2026-12-13).
 - Registered in `engine/nvf-play/src/door_handoff.rs`
 
+### `bed-lie-down`: Lie down in beds
+
+- On the page: On: using a bed lays you down on it before the Sleep menu opens. Off: the
+  Sleep menu opens at once, as in the original.
+- In full: Off by default (#7423). Off: a bed or bedroll opens the Sleep menu at once; the
+  sleep still counts as in that bed (Well Rested, the owned-bed refusal). On: the player
+  lies down as a sleeping NPC does first (`docs/spec-notes/furniture.md` §7).
+- Registered in `engine/nvf-play/src/furniture.rs`
+
 ## Gameplay › V.A.T.S.
 
 ### `vats-style`: V.A.T.S. style
