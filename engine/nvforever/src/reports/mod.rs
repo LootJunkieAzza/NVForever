@@ -248,6 +248,12 @@ pub fn decide(developer_data: bool, handoff: bool) {
     let _ = ACTIVE.set(choose(developer_data, handoff));
 }
 
+/// Whether a profiler build keeps reports off: always, except for a run that
+/// `NVF_REPORTS=1` points at a test server of its own (`NVF_REPORTS_ENDPOINT`) [design: #8602].
+fn profiler_holds_back(channel: nvf_build::Channel, test_on: bool, has_endpoint: bool) -> bool {
+    channel == nvf_build::Channel::Profiler && !(test_on && has_endpoint)
+}
+
 fn choose(developer_data: bool, handoff: bool) -> Option<Active> {
     if cfg!(target_os = "android") {
         return None;
@@ -255,6 +261,10 @@ fn choose(developer_data: bool, handoff: bool) -> Option<Active> {
     let home = EngineHome::user()?;
     let test_on = std::env::var("NVF_REPORTS").is_ok_and(|v| v.trim() == "1");
     let endpoint_env = std::env::var("NVF_REPORTS_ENDPOINT").ok().filter(|v| !v.trim().is_empty());
+    if profiler_holds_back(nvf_build::channel(), test_on, endpoint_env.is_some()) {
+        eprintln!("reports: off (a profiler build; NVF_REPORTS=1 with NVF_REPORTS_ENDPOINT for a test server)");
+        return None;
+    }
     if !test_on {
         if let Some(why) = forced_off(developer_data) {
             eprintln!("reports: off ({why})");
@@ -467,7 +477,7 @@ fn log_directives(ini: &str) -> String {
 /// The settings page's row (nvf-play's settings_layout names it).
 pub const SETTING_KEY: &str = "send-reports";
 
-/// Collects this session's summary while reports are on; adds the settings row always.
+/// Collects this session's summary while reports are on; adds the settings row outside profiler builds.
 pub struct ReportsPlugin {
     /// The plugins loaded, in order.
     pub plugins: Vec<String>,
@@ -526,30 +536,34 @@ struct Collector {
 
 impl Plugin for ReportsPlugin {
     fn build(&self, app: &mut App) {
-        nvf_play::settings::add_setting(
-            app,
-            nvf_play::settings::Setting {
-                key: SETTING_KEY,
-                group: "Reports",
-                label: "Send reports to help fix NVForever",
-                note: "After each session: build, hardware, settings, mod list, how it ran and the log; no personal details, no saves. From the next start",
-                switches: "",
-                get: |_| EngineHome::user().is_some_and(|h| Reports::load(&h).send == Some(true)),
-                set: |_, on| {
-                    if let Some(h) = EngineHome::user() {
-                        if Reports::load(&h).send != Some(on) {
-                            match store_choice(&h, on) {
-                                Ok(_) => info!("reports: turned {} in the settings (from the next start)", if on { "on" } else { "off" }),
-                                Err(e) => warn!("reports: the choice could not be stored: {e}"),
+        // A profiler build shares NVForever.ini with the stable one, so it must not offer
+        // (or write) the opt-in [design: #8602].
+        if nvf_build::channel() != nvf_build::Channel::Profiler {
+            nvf_play::settings::add_setting(
+                app,
+                nvf_play::settings::Setting {
+                    key: SETTING_KEY,
+                    group: "Reports",
+                    label: "Send reports to help fix NVForever",
+                    note: "After each session: build, hardware, settings, mod list, how it ran and the log; no personal details, no saves. From the next start",
+                    switches: "",
+                    get: |_| EngineHome::user().is_some_and(|h| Reports::load(&h).send == Some(true)),
+                    set: |_, on| {
+                        if let Some(h) = EngineHome::user() {
+                            if Reports::load(&h).send != Some(on) {
+                                match store_choice(&h, on) {
+                                    Ok(_) => info!("reports: turned {} in the settings (from the next start)", if on { "on" } else { "off" }),
+                                    Err(e) => warn!("reports: the choice could not be stored: {e}"),
+                                }
                             }
                         }
-                    }
+                    },
+                    slider: None,
                 },
-                slider: None,
-            },
-        );
-        // Read when the run starts: the choice holds from the next start, as the note says.
-        nvf_play::settings::set_applies_at_start(app, SETTING_KEY);
+            );
+            // Read when the run starts: the choice holds from the next start, as the note says.
+            nvf_play::settings::set_applies_at_start(app, SETTING_KEY);
+        }
         delete::add_row(app);
         hide_folders(&self.data, &self.mo2_folders);
         // A hand report needs no opt-in (§3.3): the form and the snapshot it sends are
@@ -1334,6 +1348,17 @@ fn cut_log(text: &str, head: usize, tail: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A profiler build keeps reports off unless a test server is named [design: #8602].
+    #[test]
+    fn a_profiler_build_holds_reports_back() {
+        use nvf_build::Channel::{Nightly, Profiler, Stable};
+        assert!(super::profiler_holds_back(Profiler, false, false));
+        assert!(super::profiler_holds_back(Profiler, true, false), "NVF_REPORTS=1 alone is not enough");
+        assert!(super::profiler_holds_back(Profiler, false, true), "an endpoint alone is not enough");
+        assert!(!super::profiler_holds_back(Profiler, true, true));
+        assert!(!super::profiler_holds_back(Stable, false, false) && !super::profiler_holds_back(Nightly, false, false));
+    }
+
     #[test]
     fn a_plugins_crc_is_the_zlib_one() {
         let p = std::env::temp_dir().join(format!("nvf-crc-test-{}.esp", std::process::id()));
