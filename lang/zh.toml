@@ -3742,3 +3742,10 @@ name = "简体中文"
 "{n} degrees" = "{n} 度"
 "{n} unit" = "{n} 单位"
 "{n} units" = "{n} 单位"
+
+# [design; engine/nvf-play/src/coop_listen.rs, lobby_settings.rs] Listen to Conversation (#5218): the prompt and the Lobby menu rows.
+"Listen to Conversation" = "聆听对话"
+"Listen to Conversations" = "旁听对话"
+"On: you can listen in to another player's conversation, and they to yours. Off: neither; others see Wait for you." = "开：你可以旁听其他玩家的对话，他们也可以旁听你的。关：都不行；其他人看到“等待”。"
+"Listeners' skills count in conversations" = "旁听者的技能在对话中生效"
+"On: a listener's higher skills and S.P.E.C.I.A.L. count in the checks of the conversation it listens to. Off: only the speaker's own count. The host's choice counts for all." = "开:旁听者更高的技能和 S.P.E.C.I.A.L. 数值会计入其旁听的对话的检定。关:只计入说话者自己的。主机的选择对所有人生效。"
