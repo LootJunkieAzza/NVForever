@@ -767,7 +767,7 @@ The numbers above stay put so links to them hold; each item here gives its own p
     follow-up line first and another line after it, e.g. the Think Tank's "Topic001"
     (`NVDLC03DialogueKleinNVDLC03DoctorOLVLTopic001`): 0x01013555 (the five-line
     technologies chain that Topic000's line 0x0101432E leads into) and 0x01013559
-    ("FINE. SO... YES."), whose choice Topic002 is the only way to the Sink's chip.
+    (Klein's agreement), whose choice Topic002 is the only way to the Sink's chip.
     Ours passes over the topic's own lines that carry on a chain inside it (a line of
     the same topic names them as its follow-up) while another line can be said; a line
     the topic shares, and a follow-up of another topic's line, is said like any other
@@ -777,10 +777,10 @@ The numbers above stay put so links to them hold; each item here gives its own p
     topics and is the follow-up of a line elsewhere). To check: in the first Think Tank
     talk, after agreeing to help, pick the technologies question and see which line
     answers (ours: the technologies chain 0x01013555, then three choices); pick choices
-    until a closing one ("Guess I better get walking, then.") and see whether Dr. O
+    until one that ends the talk and see whether Dr. O
     interrupts and the emitter is handed over
     ([8178-think-tank-emitter](observer-checks/8178-think-tank-emitter.md)); afterwards
-    whether "a place to stay" is offered. The others: Doc
+    whether the topic about lodging there is offered. The others: Doc
     Mitchell's VCG01DocMitchellTopic076 (never chosen), Mr. House's MrHouseTopic154,
     VMS46 Diane's VRRCDianeTopic003 (which delivery is offered first), the Think Tank's
     OLVLTopic006 (ours: Dala's 0x01011333, then Klein's 0x01011335), Dr. O's
