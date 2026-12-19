@@ -112,7 +112,9 @@ pub fn benchmark_args(scene: &str, look: Look, window: &[String], out: &Path) ->
 
 /// Whether something already accepts connections on `127.0.0.1:port` (100 ms to answer).
 pub fn port_busy(port: u16) -> bool {
-    TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_millis(100)).is_ok()
+    // A connect to a free port in the ephemeral range can connect the socket to itself on
+    // Linux (same source and destination port): that is no listener.
+    TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_millis(100)).is_ok_and(|s| s.local_addr().ok() != s.peer_addr().ok())
 }
 
 /// The nearest folder of `path` or above it that exists, so the disk check works before
@@ -496,10 +498,13 @@ impl Capture {
 #[cfg(unix)]
 #[allow(unsafe_code)]
 fn interrupt(child: &Child) {
-    // SAFETY: `kill` takes a process id and a signal number and touches no memory. The id is
-    // that of a child this process has not yet waited for, so it cannot be another process's.
-    unsafe {
-        libc::kill(child.id() as libc::pid_t, libc::SIGINT);
+    if let Some(pid) = libc::pid_t::try_from(child.id()).ok().filter(|&p| p > 0) {
+        // SAFETY: `kill` takes a process id and a signal number and touches no memory. `pid` is
+        // above 0 (never a process group or "every process") and is that of a child this
+        // process has not yet waited for, so it cannot be another process's.
+        unsafe {
+            libc::kill(pid, libc::SIGINT);
+        }
     }
 }
 
@@ -590,7 +595,13 @@ impl Session {
                 (benchmark_args(scene, *look, window, &staging.join(BENCH_OUT)), layers, true)
             }
             Mode::Save { src } => {
-                let staged = stage_save(src, &staging, plan.game.as_ref())?;
+                let staged = match stage_save(src, &staging, plan.game.as_ref()) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let _ = clean_staging(&plan.home, plan.game.as_ref());
+                        return Err(e);
+                    }
+                };
                 (crate::launch::Start::Load(staged).args(), plan.layers.clone(), false)
             }
         };
@@ -629,9 +640,16 @@ impl Session {
         self.cap.as_ref().map(|c| (c.elapsed(), c.secs, c.stopping()))
     }
 
-    /// A save run's capture has ended, waiting for the game to close.
+    /// A save run's capture has ended cleanly, waiting for the game to close.
     pub fn capture_finished(&self) -> bool {
-        self.cap.is_none() && self.cap_end.is_some()
+        self.cap.is_none() && self.cap_end.is_some_and(|e| e.ok())
+    }
+
+    /// A capture that ended badly (failed, or ended by force): what it said.
+    pub fn capture_failed(&self) -> Option<String> {
+        let end = self.cap_end.filter(|e| !e.ok() && self.cap.is_none())?;
+        let said = if end.killed { "tracy-capture did not stop in time and was ended".to_string() } else { exit_message(end.code) };
+        Some(if self.cap_tail.is_empty() { said } else { format!("{said} ({})", self.cap_tail.replace('\n', " | ")) })
     }
 
     /// Whether Start capture applies: a save run, game up, no capture yet.
@@ -690,10 +708,13 @@ impl Session {
         };
         let how = |what: String| {
             let tail = self.tail.iter().rev().take(2).cloned().collect::<Vec<_>>().join(" | ");
-            if tail.is_empty() { what } else { format!("{what} (game: {tail})") }
+            let code = self.game_end.and_then(|(c, _)| c);
+            let exit = self.game_end.and_then(|(_, ok)| crate::launch::exit_message(code, ok, None));
+            let game = [Some(tail).filter(|t| !t.is_empty()), exit].into_iter().flatten().collect::<Vec<_>>().join("; ");
+            if game.is_empty() { what } else { format!("{what} (game: {game})") }
         };
         if end.killed {
-            return drop_run(&home, game.as_ref(), "tracy-capture did not stop in time and was ended; the capture is incomplete and was not kept. The earlier capture is as it was.".into());
+            return drop_run(&home, game.as_ref(), how("tracy-capture did not stop in time and was ended; the capture is incomplete and was not kept. The earlier capture is as it was.".to_string()));
         }
         if !end.ok() {
             let said = exit_message(end.code);
@@ -702,14 +723,12 @@ impl Session {
         }
         if self.is_benchmark() {
             if let Err(e) = attach_benchmark(&staging_dir(&home), game.as_ref()) {
-                let code = self.game_end.and_then(|(c, _)| c);
-                let why = crate::launch::exit_message(code, self.game_end.is_some_and(|(_, ok)| ok), None).unwrap_or_default();
-                return drop_run(&home, game.as_ref(), how(format!("{e} {why}").trim().to_string()));
+                return drop_run(&home, game.as_ref(), how(e.to_string()));
             }
         }
         match promote(&home, game.as_ref(), &self.plan.info) {
             Ok(latest) => Outcome { message: format!("Capture saved to {}.", latest.display()), error: false },
-            Err(e) => drop_run(&home, game.as_ref(), e),
+            Err(e) => drop_run(&home, game.as_ref(), how(e)),
         }
     }
 
@@ -1062,6 +1081,41 @@ echo trace > "$out"; cat >/dev/null"#);
         assert!(o.error && o.message.contains("No capture file"), "{o:?}");
         assert!(latest.join(CAPTURE_FILE).is_file());
         assert!(!staging_dir(&home).exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A save run whose `tracy-capture` fails while the game is still open: no "recorded" text.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_capture_in_save_mode_is_not_called_recorded() {
+        let _turn = ports();
+        let d = temp("savefail");
+        let game_dir = d.join("game");
+        let home = d.join("home");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        let exe = script(&game_dir, "nvforever", "sleep 20");
+        script(&game_dir, "tracy-capture", "echo broke >&2; exit 3");
+        let save = d.join("a.nvfsave");
+        std::fs::write(&save, b"x").unwrap();
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let plan = Plan { exe, home: home.clone(), game: None, mode: Mode::Save { src: save }, secs: 60, layers: vec![], info: info(), port };
+        let mut s = Session::start(plan).unwrap();
+        s.start_capture().unwrap();
+        for _ in 0..400 {
+            assert!(s.poll().is_none(), "the game is still open");
+            if s.capture_failed().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(s.game_alive() && !s.capture_finished());
+        assert!(s.capture_failed().is_some_and(|m| m.contains("broke")), "{:?}", s.capture_failed());
+        s.abandon();
+        let _ = s.child.kill();
+        let _ = s.child.wait();
         let _ = std::fs::remove_dir_all(&d);
     }
 }

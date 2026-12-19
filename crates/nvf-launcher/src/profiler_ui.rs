@@ -66,7 +66,8 @@ pub struct ProfilerUi {
     secs: u32,
     session: Option<Session>,
     message: Option<(String, bool)>,
-    latest_seen: Option<bool>,
+    /// Whether `latest/` held a capture, where and when it was looked (re-looked every few seconds).
+    latest_seen: Option<(PathBuf, bool, std::time::Instant)>,
 }
 
 impl Default for ProfilerUi {
@@ -299,6 +300,8 @@ impl ProfilerUi {
         let Some(s) = &mut self.session else { return };
         if s.is_benchmark() {
             ui.label(RichText::new("The benchmark scene is running with Tracy on. The capture is kept when the game window closes by itself.").strong());
+        } else if let Some(why) = s.capture_failed() {
+            ui.label(RichText::new(format!("The capture failed: {why}. Close the game before starting another run.")).strong().color(theme::p().bad));
         } else if s.capture_finished() {
             ui.label(RichText::new("The capture is recorded. Close the game to keep it.").strong());
         } else if s.can_start_capture() {
@@ -325,7 +328,13 @@ impl ProfilerUi {
 
     fn results(&mut self, ui: &mut egui::Ui, home: &EngineHome) {
         let latest = profiler::latest_dir(&home.root);
-        let have = *self.latest_seen.get_or_insert_with(|| std::fs::metadata(latest.join(profiler::CAPTURE_FILE)).is_ok_and(|m| m.is_file() && m.len() > 0));
+        let stale = self.latest_seen.as_ref().is_none_or(|(p, _, at)| *p != latest || at.elapsed() >= std::time::Duration::from_secs(2));
+        if stale {
+            let seen = std::fs::metadata(latest.join(profiler::CAPTURE_FILE)).is_ok_and(|m| m.is_file() && m.len() > 0);
+            self.latest_seen = Some((latest.clone(), seen, std::time::Instant::now()));
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+        }
+        let have = self.latest_seen.as_ref().is_some_and(|(_, seen, _)| *seen);
         if have {
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {

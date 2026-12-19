@@ -1628,7 +1628,7 @@ impl App {
     }
 
     fn start(&mut self, ctx: &egui::Context, start: Start) {
-        if self.bench.is_some() {
+        if self.bench.is_some() || self.profiler.running() {
             return;
         }
         // Finishing an install writes the lists and plugins.txt: the game does not start between.
@@ -1687,7 +1687,7 @@ impl App {
         ui.heading(theme::heading_text("Co-op"));
         ui.label(RichText::new(COOP_ABOUT).color(theme::p().weak));
         ui.add_space(8.0);
-        let running = self.child.is_some() || self.bench.is_some();
+        let running = self.child.is_some() || self.bench.is_some() || self.profiler.running();
         ui.add_enabled_ui(self.exe.is_some() && !running, |ui| {
             if big_button(ui, "Play Co-Op", "the main menu: then host or join", true, 58.0).clicked() {
                 self.start_coop(ui.ctx());
@@ -1733,7 +1733,7 @@ impl App {
     /// the result. There is no Stop: closing the benchmark's window stops it, as stopping the
     /// driver would leave its scene process running.
     fn start_benchmark(&mut self) {
-        if self.bench.is_some() || self.child.is_some() {
+        if self.bench.is_some() || self.child.is_some() || self.profiler.running() {
             return;
         }
         if self.install_running() {
@@ -1854,7 +1854,7 @@ impl App {
         }
         let ttw = self.ttw_benchmark();
         let suites = crate::bench::suites(ttw);
-        let busy = self.child.is_some() || self.bench.is_some();
+        let busy = self.child.is_some() || self.bench.is_some() || self.profiler.running();
         ui.heading(theme::heading_text("Benchmark"));
         ui.label(RichText::new(BENCH_ABOUT).color(theme::p().weak));
         ui.add_space(8.0);
@@ -2043,7 +2043,7 @@ impl eframe::App for App {
             self.message = Some((BENCH_NO_CLOSE.into(), true));
         } else if self.profiler.running() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.message = Some(("A profiled run is going: close its game, or press Stop capture, then close the launcher.".into(), true));
+            self.message = Some(("A profiled run is going: close its game window (after stopping the capture, if one is running), then close the launcher.".into(), true));
         } else if self.jobs_busy() && !self.keep_quit_ok && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             // While the launcher's own close is held, its window already offers Close now.
@@ -2106,7 +2106,7 @@ impl eframe::App for App {
             }
             Page::Profiler => {
                 let ttw = self.ttw_benchmark();
-                let (game, exe, busy) = (self.game(), self.exe.clone(), self.child.is_some() || self.bench.is_some());
+                let (game, exe, busy) = (self.game(), self.exe.clone(), self.child.is_some() || self.bench.is_some() || self.install_running());
                 let env = profiler_ui::Env { home: self.home.as_ref(), game: game.as_ref(), exe: exe.as_deref(), ini_text: &self.ini_text, ttw, busy };
                 self.profiler.show(ui, &env);
             }
@@ -2497,7 +2497,7 @@ impl App {
                             if let Some(shot) = s.shot.clone() {
                                 let uri = format!("bytes://{}", s.path.file_name().and_then(|n| n.to_str()).unwrap_or("save"));
                                 let resp = ui.add(egui::Image::from_bytes(uri, Bytes::Shared(shot)).fit_to_exact_size(Vec2::new(bar_h * 1.7, bar_h * 0.95)).corner_radius(3).sense(Sense::click())).on_hover_text("Load this save");
-                                if resp.clicked() {
+                                if resp.clicked() && !running && self.install_job.is_none() {
                                     self.start(ctx, Start::Load(s.path));
                                 }
                             }
