@@ -475,6 +475,9 @@ impl Game<'_> {
             }
         }
         self.coop_replaying = false;
+        // The first frame's quest scripts see the replayed stages: that frame is muted too
+        // (`Game::tick`), so a reward they give is not paid into this save again (#8804).
+        self.coop_replay_hold = !lines.is_empty();
         lines
     }
 

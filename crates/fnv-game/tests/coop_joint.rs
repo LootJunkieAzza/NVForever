@@ -218,8 +218,19 @@ fn a_guest_claims_into_its_character_and_its_own_world_replays_once() {
     assert_eq!(own_world.player.reputation.get(&REP).map(|v| v[0]), Some(30.0), "the infamy is replayed");
     assert!(own_world.player.claims.reputation.is_empty());
     assert!(!own_world.coop_replaying);
+    // The first frame after the replay is muted too (#8804), then the hold ends.
+    assert!(own_world.coop_replay_hold, "the first frame keeps the replay's mute");
+    own_world.tick();
+    assert!(!own_world.coop_replay_hold && !own_world.coop_replaying, "only the first frame is held");
+    assert_eq!(own_world.player.xp, xp, "no reward came with the first frame");
     // Replayed once: a second load replays nothing, and the claims stay known.
     assert!(own_world.replay_claims().is_empty());
+    // A load with no claims holds nothing: its first frame pays what its scripts give (#8804).
+    assert!(!own_world.coop_replay_hold, "nothing was replayed, so nothing is held");
+    let mut plain = game(&f);
+    assert!(plain.replay_claims().is_empty() && !plain.coop_replay_hold);
+    plain.tick();
+    assert!(!plain.coop_replaying);
     assert!(own_world.player.claims.claimed(FormId(SIDE), 20));
     // A replay never offers stages on (it is not the host's world).
     assert!(own_world.take_joint_offers().is_empty());

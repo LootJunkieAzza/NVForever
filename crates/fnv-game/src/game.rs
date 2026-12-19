@@ -2743,6 +2743,11 @@ pub struct Game<'a> {
     /// Claimed stages are being replayed (`Game::replay_claims`): rewards to the player
     /// are muted.
     pub coop_replaying: bool,
+    /// A replay applied claimed stages: the quest scripts those stages started or changed
+    /// run their first frame in the next [`Game::tick`], which keeps the replay's mute so
+    /// a script's reward there is not paid into the character's own save again
+    /// ([`Game::replay_claims`], #8804). Not saved.
+    pub coop_replay_hold: bool,
     /// How many SayTo lines deep the replay is (`Game::coop_replay_say_to`). Not saved.
     pub coop_replay_depth: u8,
     /// Which characters were there for each stage the host set (`crate::coop_joint`).
@@ -4376,6 +4381,7 @@ impl<'a> Game<'a> {
             coop_joint_out: Vec::new(),
             coop_line: None,
             coop_replaying: false,
+            coop_replay_hold: false,
             coop_replay_depth: 0,
             coop_presence: Default::default(),
             coop_places: Default::default(),
@@ -7288,6 +7294,19 @@ impl<'a> Game<'a> {
     /// plugins' message boxes, which opened one at a time as their start-game quests
     /// ran, each after the previous one was closed, layer5-captures.md §10.1–10.2].
     pub fn tick(&mut self) {
+        // The first frame after a claims replay is still the replay's: what the replayed
+        // stages' quest scripts give the player was given live already (#8804).
+        let held = std::mem::take(&mut self.coop_replay_hold);
+        if held {
+            self.coop_replaying = true;
+        }
+        self.tick_frame();
+        if held {
+            self.coop_replaying = false;
+        }
+    }
+
+    fn tick_frame(&mut self) {
         self.frame += 1;
         // A death from a hit whose dismemberment roll did not come in its frame.
         self.run_held_deaths();
