@@ -59,6 +59,7 @@ pub mod codemod_p2b1;
 pub mod codemod_p2c;
 pub mod codemod_p2c1;
 pub mod codemod_p2d;
+mod vehicle_prompt;
 pub mod codemod_p3a;
 pub mod codemod_p3_1_assets;
 pub mod codemod_p3b;
@@ -743,6 +744,7 @@ impl Plugin for PlayPlugin {
             .add_plugins(codemod_p2c::Phase2cPlugin)
             .add_plugins(codemod_p2c1::CodemodPhase2c1Plugin)
             .add_plugins(codemod_p2d::CodemodPhase2dPlugin)
+            .add_plugins(vehicle_prompt::VehiclePromptPlugin)
             .add_plugins(codemod_p4b::CodemodPhase4bPlugin);
         test_aid::setup(app);
         stress::setup(app);
