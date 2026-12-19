@@ -1536,7 +1536,7 @@ mod tests {
         // glow), ")" 26 over and 8 under.
         let mut f = face_with_h(24.0, 26.0);
         for b in *b"LTR2" {
-            f.font.glyphs[usize::from(b)] = f.font.glyphs[usize::from(b'H')].clone();
+            f.font.glyphs[usize::from(b)] = f.font.glyphs[usize::from(b'H')];
         }
         f.font.glyphs[usize::from(b')')] = fnv_font::Glyph { uv: [0.0, 0.0, 1.0, 1.0], width: 8.0, height: 34.0, before: 0.0, after: 0.0, ascent: 26.0 };
         for scale in [1.0, 1.25, 1.5, 2.0] {
