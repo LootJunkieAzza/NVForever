@@ -15,7 +15,7 @@ default = ["desktop"]
 desktop = [
     "dep:nvf-dlss-files", "dep:uuid", "dep:eframe", "dep:egui_extras", "dep:image",
     "dep:egui_commonmark", "dep:ureq", "dep:sha2", "dep:zip", "dep:tar", "dep:flate2",
-    "dep:rfd", "dep:windows-sys", "dep:winresource", "dep:trash", "dep:bytemuck",
+    "dep:rfd", "dep:windows-sys", "dep:winresource", "dep:trash", "dep:bytemuck", "dep:libc",
 ]
 mobile = ["dep:zip", "dep:tar", "dep:flate2"]
 
@@ -83,7 +83,12 @@ rfd = { version = "0.15", default-features = false, features = ["common-controls
 # EnumDisplayDevicesW / EnumDisplaySettingsW; OpenProcess for the leftover temporary folders
 # (src/fomod.rs `process_alive`, #5395). The version winit already brings. MIT/Apache-2.0.
 # Win32_Devices_DeviceAndDriverInstallation: the display adapters for the GPU row (src/gpu.rs, #6636).
-windows-sys = { version = "0.61", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Threading"], optional = true }
+# Win32_Storage_FileSystem: GetDiskFreeSpaceExW for the profiler capture's disk check (src/profiler.rs, #8602).
+windows-sys = { version = "0.61", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Threading"], optional = true }
+
+# statvfs (free disk space) and kill (SIGINT to a stuck tracy-capture) for src/profiler.rs (#8602). Already in the tree.
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = { version = "0.1", optional = true }

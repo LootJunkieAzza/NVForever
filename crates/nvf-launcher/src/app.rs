@@ -47,6 +47,8 @@ enum Page {
     Coop,
     /// Benchmark (#5085): runs the engine's benchmark and shows the newest result.
     Benchmark,
+    /// The profiler channel's guided capture (#8602), behind `NVF_LAUNCHER_PROFILER_UI`.
+    Profiler,
 }
 
 enum NewsState {
@@ -577,6 +579,8 @@ pub struct App {
     /// The engine's `benchmark upload: …` line of each run of this session, by its folder,
     /// for the result card.
     bench_uploads: HashMap<PathBuf, String>,
+    /// The PROFILER page (#8602).
+    profiler: profiler_ui::ProfilerUi,
     /// Test aid: `NVF_LAUNCHER_SHOT=<file.png>[;page]` saves the window once the news has
     /// settled and closes (`NVF_LAUNCHER_PAGE`: home, settings, mods, game, coop, benchmark, intro,
     /// nightly-pick).
@@ -1183,6 +1187,7 @@ impl App {
             bench_said: None,
             bench_upload: false,
             bench_uploads: HashMap::new(),
+            profiler: profiler_ui::ProfilerUi::default(),
             shot: std::env::var_os("NVF_LAUNCHER_SHOT").map(|p| (PathBuf::from(p), 0)),
             shot_wait: 0,
             intro: None,
@@ -1194,6 +1199,7 @@ impl App {
             Ok("game") => Page::Game,
             Ok("coop") => Page::Coop,
             Ok("benchmark") => Page::Benchmark,
+            Ok("profiler") if Channel::this() == Channel::Profiler && profiler_ui::enabled() => Page::Profiler,
             Ok("update") => {
                 app.upd_open = true;
                 Page::Home
@@ -1521,7 +1527,8 @@ impl App {
     fn running(&mut self) -> bool {
         let game = self.game_running();
         let bench = self.poll_benchmark();
-        game || bench
+        let prof = self.profiler.poll();
+        game || bench || prof
     }
 
     fn game_running(&mut self) -> bool {
@@ -1997,6 +2004,7 @@ fn bench_scenes_line(ttw: bool) -> String {
 impl eframe::App for App {
     /// A decode cut short by closing is not a crash: the background picture's marker goes.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.profiler.cleanup_on_exit();
         if let Some(h) = &self.home {
             crate::picture_loader::clear_marker(&h.root);
         }
@@ -2033,6 +2041,9 @@ impl eframe::App for App {
             // benchmark runs.
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.message = Some((BENCH_NO_CLOSE.into(), true));
+        } else if self.profiler.running() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.message = Some(("A profiled run is going: close its game, or press Stop capture, then close the launcher.".into(), true));
         } else if self.jobs_busy() && !self.keep_quit_ok && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             // While the launcher's own close is held, its window already offers Close now.
@@ -2043,6 +2054,9 @@ impl eframe::App for App {
             } else {
                 self.message = Some(("The launcher closes when the work it is doing ends; Close now closes it sooner.".into(), false));
             }
+        }
+        if self.profiler.running() {
+            ctx.request_repaint_after(Duration::from_millis(250));
         }
         if self.bench.as_ref().is_some_and(|b| b.run.ended.is_some()) {
             ctx.request_repaint_after(Duration::from_millis(50));
@@ -2089,6 +2103,12 @@ impl eframe::App for App {
                     ui.set_width(w);
                     self.benchmark_page(ui);
                 });
+            }
+            Page::Profiler => {
+                let ttw = self.ttw_benchmark();
+                let (game, exe, busy) = (self.game(), self.exe.clone(), self.child.is_some() || self.bench.is_some());
+                let env = profiler_ui::Env { home: self.home.as_ref(), game: game.as_ref(), exe: exe.as_deref(), ini_text: &self.ini_text, ttw, busy };
+                self.profiler.show(ui, &env);
             }
         }));
         self.separator_window(ctx);
@@ -2978,7 +2998,7 @@ fn nav_button(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
 }
 
 /// A button in the site's primary style when `on` (gold, dark words, 9:1), else a plain one.
-fn gold_button(text: &str, on: bool) -> egui::Button<'static> {
+pub(crate) fn gold_button(text: &str, on: bool) -> egui::Button<'static> {
     let words = RichText::new(text.to_string()).strong();
     if on {
         egui::Button::new(words.color(theme::p().on_gold)).fill(theme::p().gold)
@@ -3078,7 +3098,7 @@ fn mod_cell(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
-fn big_button(ui: &mut egui::Ui, title: &str, sub: &str, primary: bool, height: f32) -> egui::Response {
+pub(crate) fn big_button(ui: &mut egui::Ui, title: &str, sub: &str, primary: bool, height: f32) -> egui::Response {
     let height = height.clamp(12.0, 180.0);
     let size = Vec2::new(if primary { height * 4.8 } else { height * 3.3 }, height);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
@@ -3236,7 +3256,7 @@ fn part_text(v: f32) -> String {
     }
 }
 
-fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+pub(crate) fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     Frame::new().fill(theme::p().card).corner_radius(theme::p().radius(6)).stroke(Stroke::new(1.0, theme::p().line)).inner_margin(Margin::same(16)).show(ui, add).inner
 }
 
@@ -11909,7 +11929,12 @@ fn backup_stamp() -> String {
 /// The left column's pages, in order. The CODE MODS page shows for everyone since #8194
 /// (it was behind `NVF_LAUNCHER_CODEMODS_UI` until code mods ran in the game, #5957).
 fn nav_pages() -> Vec<(Page, &'static str)> {
-    vec![
+    nav_pages_for(Channel::this(), profiler_ui::enabled())
+}
+
+/// [`nav_pages`] for a channel and the profiler UI's gate: PROFILER only on the profiler channel with the gate on.
+fn nav_pages_for(channel: Channel, profiler_ui_on: bool) -> Vec<(Page, &'static str)> {
+    let mut pages = vec![
         (Page::Home, "HOME"),
         (Page::Settings, "SETTINGS"),
         (Page::Mods, "MODS"),
@@ -11917,7 +11942,11 @@ fn nav_pages() -> Vec<(Page, &'static str)> {
         (Page::Game, "GAME FOLDER"),
         (Page::Coop, "CO-OP"),
         (Page::Benchmark, "BENCHMARK"),
-    ]
+    ];
+    if channel == Channel::Profiler && profiler_ui_on {
+        pages.push((Page::Profiler, "PROFILER"));
+    }
+    pages
 }
 
 #[cfg(test)]
@@ -11930,5 +11959,23 @@ mod codemods_gate_tests {
         assert!(nav.contains(&(Page::CodeMods, "CODE MODS")), "no environment switch hides it (#8194)");
         let at = |p: Page| nav.iter().position(|(page, _)| *page == p).unwrap();
         assert_eq!(at(Page::CodeMods), at(Page::Mods) + 1, "CODE MODS follows MODS");
+    }
+}
+
+#[cfg(test)]
+mod profiler_nav_tests {
+    use super::*;
+
+    #[test]
+    fn profiler_is_in_the_left_column_only_on_the_profiler_channel_with_the_gate_on() {
+        for channel in [Channel::Stable, Channel::Nightly, Channel::Profiler] {
+            for on in [false, true] {
+                let nav = nav_pages_for(channel, on);
+                let shown = channel == Channel::Profiler && on;
+                assert_eq!(nav.contains(&(Page::Profiler, "PROFILER")), shown, "{channel:?} {on}");
+                assert_eq!(nav.iter().filter(|(p, _)| *p == Page::Profiler).count(), usize::from(shown));
+                assert_eq!(nav.last().map(|(_, n)| *n), Some(if shown { "PROFILER" } else { "BENCHMARK" }));
+            }
+        }
     }
 }
