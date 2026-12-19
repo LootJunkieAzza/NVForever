@@ -966,8 +966,14 @@ with the stepped hour's sun is needed), the moon at and under it where the clima
 illuminance, so the share, is 0 on both sides, and the change of source cannot show (tested). The share is the same `d / (d + a)`, so
 the moon's share of the sun's strength and MoonlightNVSE.ini's factor come with the illuminance, once. The moon's
 constants are its own (`MoonTune`, `AirTune::lit_by`; [design], the contributor's pick from stills, 2026-11-25): the strength's factor
-`MOON_STRENGTH` (1) times the aid's or the slider's strength, rays 8, lift 1.6, shade 0.4, phase g 0.7, cap 3, sky 0.3, sky phase 0.15
-(`MOON_RAYS`, `MOON_LIFT`, `MOON_SHADE`, `MOON_G`, `MOON_CAP`, `MOON_SKY`, `MOON_SKYPHASE`); each `auto` is the day's. By day none of them is read (tested: the same uniform bit for bit). The clouds follow
+`MOON_STRENGTH` (0.5) times the aid's or the slider's strength times the moon's lit share (`moon_phase_factor`: the night
+sky's `lit_share`, 1 full, 0.5 half, 0.25 a crescent, 0 new, which closes the gate with "the strength is 0"), rays 8,
+lift 1.4, shade 0.4, phase g 0.7, cap 1.5, sky 0.3, sky phase 0.15
+(`MOON_RAYS`, `MOON_LIFT`, `MOON_SHADE`, `MOON_G`, `MOON_CAP`, `MOON_SKY`, `MOON_SKYPHASE`); each `auto` is the day's.
+Until LootJunkieAzza/NVForever#8725 the strength's factor was 1, lift 1.6 and cap 3, with no phase: a rising crescent
+added up to 0.85 x the fog colour, like a dusk [observed: player report, 0.10.0]. Lift and cap are now the sun's, the
+factor half the sun's, so at the same share a full moon lights the air at most half as much as the sun (tested,
+`the_moonlight_follows_its_phase_and_stays_under_the_sun`) [design]. By day none of them is read (tested: the same uniform bit for bit). The clouds follow
 their own clock, the sky's stepped hour (graphics-enhanced.md §3.23, "By moonlight"): the two are not joined.
 
 **The deck's share** D: the weather's lights still name a direct part under a closed deck (an s of
@@ -1470,8 +1476,8 @@ defaults given here. Read once at the start, usable in a played run:
 | `SAMPLES` | 1..8 | 4 | visibility samples a froxel |
 | `FILTER` | 0, 1 | 1 | the 3 x 3 filter pass |
 | `VIEW`, `OCCLUDERS` | as the aids | none, all | |
-| `MOON_STRENGTH` | 0..2 | 1 | by moonlight: the factor on the strength (the product held to 2) |
-| `MOON_RAYS`, `MOON_LIFT`, `MOON_SHADE`, `MOON_G`, `MOON_CAP`, `MOON_SKY`, `MOON_SKYPHASE` | as the day's, `auto` | 8, 1.6, 0.4, 0.7, 3, 0.3, 0.15 | by moonlight, in place of the day's (`auto`: the day's) |
+| `MOON_STRENGTH` | 0..2 | 0.5 | by moonlight: the factor on the strength (times the moon's lit share; the product held to 2) |
+| `MOON_RAYS`, `MOON_LIFT`, `MOON_SHADE`, `MOON_G`, `MOON_CAP`, `MOON_SKY`, `MOON_SKYPHASE` | as the day's, `auto` | 8, 1.4, 0.4, 0.7, 1.5, 0.3, 0.15 | by moonlight, in place of the day's (`auto`: the day's) |
 
 The defaults are the Natural look, set by stills [design, 2026-11-24]. The earlier values (G 0.6, CAP 2.5,
 RAYS 6, LIFT 1.5, SKY 0.5, the same SHADE) drew the far plain and the pylons on the horizon of a hazy morning
