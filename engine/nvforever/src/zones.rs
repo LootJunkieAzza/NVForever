@@ -18,8 +18,80 @@ pub struct ZonesPlugin;
 
 impl Plugin for ZonesPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (sync_levels, sync_actor_lists).after(nvf_play::PlaySet::Activation));
+        app.add_systems(Update, ingest_drawn_picks.before(nvf_play::PlaySet::Scripts));
+        app.add_systems(
+            Update,
+            (sync_levels, sync_actor_lists, sync_actor_picks)
+                .after(nvf_play::PlaySet::Scripts)
+                .before(crate::residents::drive),
+        );
     }
+}
+
+/// Merge leveled picks recorded during actual body spawns into `Game::pinned_actor_picks`
+/// before scripts run, discarding stale pre-load entries when `session_epoch` advances.
+fn ingest_drawn_picks_for(epoch: u64, g: &mut fnv_game::Game<'_>, aw: &ActorWorld) {
+    let prev = aw.picks_epoch.swap(epoch, std::sync::atomic::Ordering::AcqRel);
+    let drained = match aw.drawn_picks.lock() {
+        Ok(mut m) if !m.is_empty() => std::mem::take(&mut *m),
+        _ => return,
+    };
+    if prev == epoch {
+        for (seed, picks) in drained {
+            g.pin_drawn_actor_picks(seed, picks);
+        }
+    }
+}
+
+fn ingest_drawn_picks(script: Option<ResMut<ScriptState>>, actor_world: Option<Res<ActorWorld>>) {
+    let Some(mut script) = script else { return };
+    let Some(rt) = script.rt.as_mut() else { return };
+    let Some(aw) = actor_world else { return };
+    let epoch = rt.session_epoch();
+    ingest_drawn_picks_for(epoch, &mut rt.game, &aw);
+}
+
+/// Sync `Game::pinned_actor_picks` into `ActorWorld::pinned_picks` only when the session
+/// epoch or pin generation changes (zero clones or allocations on quiet frames).
+#[derive(Default)]
+struct ActorPicksSync {
+    last: Option<(u64, u64)>,
+}
+
+impl ActorPicksSync {
+    fn accept(&mut self, epoch: u64, g: &fnv_game::Game<'_>, aw: &ActorWorld) {
+        let key = (epoch, g.actor_picks_gen());
+        if self.last == Some(key) {
+            return;
+        }
+        let epoch_changed = aw.picks_epoch.swap(epoch, std::sync::atomic::Ordering::AcqRel) != epoch;
+        let extra_drawn = if epoch_changed {
+            if let Ok(mut drawn) = aw.drawn_picks.lock() {
+                drawn.clear();
+            }
+            None
+        } else {
+            aw.drawn_picks.lock().ok().and_then(|d| (!d.is_empty()).then(|| d.clone()))
+        };
+        if let Ok(mut pinned) = aw.pinned_picks.lock() {
+            *pinned = g.pinned_actor_picks().clone();
+            if let Some(drawn) = extra_drawn {
+                for (seed, picks) in drawn {
+                    let entry = pinned.entry(seed).or_default();
+                    for (list, pick) in picks {
+                        entry.entry(list).or_insert(pick);
+                    }
+                }
+            }
+        }
+        self.last = Some(key);
+    }
+}
+
+fn sync_actor_picks(script: Option<Res<ScriptState>>, actor_world: Option<Res<ActorWorld>>, mut last: Local<ActorPicksSync>) {
+    let Some(rt) = script.as_ref().and_then(|s| s.rt.as_ref()) else { return };
+    let Some(aw) = actor_world else { return };
+    last.accept(rt.session_epoch(), &rt.game, &aw);
 }
 
 /// ActorForms is the renderer's independent record view. Copy only changed list

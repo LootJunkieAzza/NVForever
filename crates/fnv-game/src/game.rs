@@ -2930,6 +2930,13 @@ pub struct Game<'a> {
     /// load), so the engine re-reads them only then ([`Game::actor_flags_generation`],
     /// #7419) [design]. Not saved.
     pub(crate) actor_flags_gen: u64,
+    /// Pinned leveled actor list picks per actor seed (in-memory only: neither saved in
+    /// `GameSnapshot` nor carried in `Session`), so already loaded or drawn actors keep
+    /// their resolved identity when a script later edits their leveled list (#8384).
+    pub(crate) pinned_actor_picks: std::collections::HashMap<FormId, crate::templates::ActorPicks>,
+    /// Bumped whenever `pinned_actor_picks` changes, so the engine resyncs its copy only
+    /// when picks change (zero work on quiet frames).
+    pub(crate) actor_picks_gen: u64,
     /// Actors whose race or sex changed since the engine last took them
     /// ([`Game::take_appearance_changes`], `crate::appearance`). Not saved.
     pub appearance_changes: Vec<crate::appearance::AppearanceChange>,
@@ -3948,6 +3955,10 @@ pub struct Session {
     /// plugin forms (excluding transient `0xFF` dynamic references) so nodes inserted in
     /// startup `Begin MenuMode 4` blocks survive save loads.
     jippp_nodes: std::collections::HashMap<FormId, Vec<crate::nvse_jippp::RuntimeNode>>,
+    /// Session-only edited actor leveled lists (`LVLN`, `LVLC`; `OtherState::lev_actors`).
+    lev_actors: std::collections::HashMap<FormId, crate::nvse_leveled::LevList>,
+    /// Session-only raw leveled-list flags (`OtherState::lev_flags`).
+    lev_flags: std::collections::HashMap<FormId, u8>,
 }
 
 /// An event handler: the event (lower case), the function or lambda, the filters by
@@ -4420,6 +4431,8 @@ impl<'a> Game<'a> {
             level_news: Vec::new(),
             resurrections: Vec::new(),
             actor_flags_gen: 0,
+            pinned_actor_picks: std::collections::HashMap::new(),
+            actor_picks_gen: 0,
             appearance_changes: Vec::new(),
             face_from_base: std::collections::BTreeMap::new(),
             start_frames: false,
@@ -6688,7 +6701,7 @@ impl<'a> Game<'a> {
             .into_iter()
             .filter(|(id, _)| (id.0 >> 24) != 0xFF)
             .collect();
-        Session { handlers, jip_handlers, main_loop, jip_registrars, jip_seq, restarted_seen: std::mem::take(&mut self.restarted_seen), handler_seq: self.handler_seq, pp, itr_kept: std::mem::take(&mut self.other.itr.kept), temp_particles: self.take_temp_particle_requests(), sr_registered, jip_kept: std::mem::take(&mut self.jip.kept), dialogue_edits: self.dialogue_edits.for_session(), save_files: std::mem::take(&mut self.save_files), kept_calls: self.take_kept_calls(), list_edits: std::mem::take(&mut self.list_edits), owner_ranks: std::mem::take(&mut self.other.owner_ranks), destruction: std::mem::take(&mut self.other.jip6.destruction), perk_edits: std::mem::take(&mut self.lu3.perk_edits), ref_radius: std::mem::take(&mut self.other.lutana.ref_radius), radiation: std::mem::take(&mut self.showoff.radiation), terminal_password_notes: std::mem::take(&mut self.terminals.password_notes), package_overrides, zone_changes: std::mem::take(&mut self.other.zone_changes), base_field_overrides, acbs_flags, power_armor, playable_overrides, drivables_encounters: std::mem::take(&mut self.other.drivables.encounters), drivables_references: std::mem::take(&mut self.other.drivables.references), drivables_specs: std::mem::take(&mut self.other.drivables.lifecycle_specs), jippp_nodes, ..session }
+        Session { handlers, jip_handlers, main_loop, jip_registrars, jip_seq, restarted_seen: std::mem::take(&mut self.restarted_seen), handler_seq: self.handler_seq, pp, itr_kept: std::mem::take(&mut self.other.itr.kept), temp_particles: self.take_temp_particle_requests(), sr_registered, jip_kept: std::mem::take(&mut self.jip.kept), dialogue_edits: self.dialogue_edits.for_session(), save_files: std::mem::take(&mut self.save_files), kept_calls: self.take_kept_calls(), list_edits: std::mem::take(&mut self.list_edits), owner_ranks: std::mem::take(&mut self.other.owner_ranks), destruction: std::mem::take(&mut self.other.jip6.destruction), perk_edits: std::mem::take(&mut self.lu3.perk_edits), ref_radius: std::mem::take(&mut self.other.lutana.ref_radius), radiation: std::mem::take(&mut self.showoff.radiation), terminal_password_notes: std::mem::take(&mut self.terminals.password_notes), package_overrides, zone_changes: std::mem::take(&mut self.other.zone_changes), base_field_overrides, acbs_flags, power_armor, playable_overrides, drivables_encounters: std::mem::take(&mut self.other.drivables.encounters), drivables_references: std::mem::take(&mut self.other.drivables.references), drivables_specs: std::mem::take(&mut self.other.drivables.lifecycle_specs), jippp_nodes, lev_actors: std::mem::take(&mut self.other.lev_actors), lev_flags: std::mem::take(&mut self.other.lev_flags), ..session }
     }
 
     /// Take over what lasts for the session ([`Game::take_session`]).
@@ -6761,6 +6774,16 @@ impl<'a> Game<'a> {
         }
         self.jippp.nodes = s.jippp_nodes;
         self.jippp.lists_replaced();
+        self.other.lev_actors = s.lev_actors;
+        self.other.lev_flags = s.lev_flags;
+        if !self.other.lev_actors.is_empty() {
+            if !self.pinned_actor_picks.is_empty() {
+                self.pinned_actor_picks.clear();
+                self.actor_picks_gen += 1;
+            }
+            self.pin_loaded_actors();
+            self.refresh_actor_inventory_sources(true);
+        }
     }
 
     /// Entry point handlers may query the same perk-derived value again.
@@ -11301,6 +11324,7 @@ impl<'a> Game<'a> {
         }
         let pos: u128 = s.rng_word_pos.parse().map_err(|_| format!("bad rng_word_pos {:?}", s.rng_word_pos))?;
         g.rng.set_word_pos(pos);
+        g.pin_loaded_actors();
         Ok(g)
     }
 

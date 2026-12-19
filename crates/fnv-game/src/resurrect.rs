@@ -181,12 +181,19 @@ impl Game<'_> {
             e.limbs_gone.clear();
             e.dismembered_limb_velocity.clear();
         }
+        let old_rolls = e.rolls;
         if regenerate {
             e.rolls += 1;
             // A new pick may bring other movement flags (#7419).
             self.actor_flags_gen += 1;
         }
         let rolls = e.rolls;
+        if regenerate {
+            self.unpin_seed(roll_seed(r, old_rolls));
+            if let Some(base) = base_of(self, r) {
+                self.pin_actor_picks_at(base, roll_seed(r, rolls), self.leveled_at(r));
+            }
+        }
         if was_culled {
             self.script_looks.critical_changed.push(r);
         }
