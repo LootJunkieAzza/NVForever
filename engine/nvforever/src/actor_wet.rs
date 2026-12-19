@@ -218,6 +218,7 @@ pub fn carry(most: f32, on: bool) -> f32 {
 
 /// [`carry`] read back: the largest amount and whether the row is on (off for all dry, where it
 /// does not matter).
+#[cfg(test)]
 pub fn carried(x: f32) -> (f32, bool) {
     if x >= DROPLETS_FROM {
         (x - DROPLETS_MARK, true)
@@ -1526,7 +1527,7 @@ mod tests {
         }
         assert_eq!(carry(f32::NAN, true), 0.0);
         assert_eq!(carry(3.0, false), 1.0, "an amount is 0..1, so it never reaches the mark");
-        assert!(DROPLETS_FROM > 1.0 && DROPLETS_FROM < DROPLETS_MARK);
+        const { assert!(DROPLETS_FROM > 1.0 && DROPLETS_FROM < DROPLETS_MARK) };
         // As track publishes it: the row's mark on a wet actor's table, nothing on a dry one.
         let mut world = World::new();
         let mut wet = ActorWet::default();
