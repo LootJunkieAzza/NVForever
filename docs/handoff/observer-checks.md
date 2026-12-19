@@ -4410,3 +4410,30 @@ capture setup, so every part of a check that needs an interior is still open.
      10 % health (`SetEquippedCurrentHealth <points> 5`): the card's DAM and DPS. Ours
      moves the card to the heading's figure if (a) shows the card falling below half
      condition [hypothesis: the issue's "done when"].
+
+## Added 2026-12-17 (self-targeted StartConversation, Jason Bright's speech)
+
+300. **What does a self-targeted `StartConversation` (`X.StartConversation X <topic>`) do
+     in the original?** (P2; `docs/spec-notes/dialogue.md` §5.1.) Ours [design/hypothesis]:
+     speaks aloud, nobody held (the speaker says the topic's lines aloud in the world and
+     goes on through its follow-ups and linked topics without holding the speaker or the
+     player). On a save at Come Fly With Me with Jason Bright at the rocket pad (or
+     `JasonBright.StartConversation JasonBright JasonBrightSpeech1` from the console with
+     the player near): does Jason speak the topic's lines aloud, do the ghouls answer, is
+     the player held, and does the same happen for `0x00104893.StartConversation
+     0x00104893 0x0010592B`? Also check what the original does if the player is far.
+
+301. **Does Jason Bright stay in RocketLabTop when the player goes below before the
+     exodus?** (P2; Come Fly With Me, `docs/spec-notes/dialogue.md` §5.1.) The data stages
+     the exodus in RocketLabTop: with VMS01.nightkinquest = 3, an actor that enters the
+     REPCONTopIntercomTrigger (REFR 0x000CD683, SCPT 0x000CE1BB) is moved to the basement
+     (Jason: `MoveTo 0x0008D47A` then `EvaluatePackage`; the ghouls: `MoveToMarkerWithFade
+     0x000CE1B1`; Chris Haversam: `MoveTo 0x000CE1C5`, disabled). Jason (GhoulJasonBright
+     0x000834C0) has "No Low Level Processing" (ACBS flag 512), the ghouls do not. Ours
+     [hypothesis]: with the player already in RocketLabBasement (through the key door
+     0x000840AC, which teleports) Jason, in the unloaded RocketLabTop, does nothing, while
+     the ghouls walk on and arrive. In the original, on a save with nightkinquest at 3 and
+     Jason still in RocketLabTop: go down through 0x000840AC first and wait at the rocket
+     pad. Does Jason ever arrive and give his speech (JasonBrightSpeech1)? If he does, how
+     (a trigger, a package that runs while his cell is unloaded, a MoveTo)? Does he
+     arrive when the player stays in RocketLabTop for the exodus (ours: yes)?
