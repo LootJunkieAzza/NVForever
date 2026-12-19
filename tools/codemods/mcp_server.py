@@ -19,7 +19,7 @@ from typing import Any
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {
     "name": "nvforever-codemods-mcp",
-    "version": "0.3.0",
+    "version": "0.6.0",
 }
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -65,10 +65,30 @@ CAPABILITIES_BY_API: dict[str, set[str]] = {
         "world.sim",
     },
     "0.3.1": {"render.shader"},
+    "0.4": {
+        "anim.pose",
+        "anim.movement",
+        "physics.rig",
+        "debug.draw",
+        "anim.assets",
+        "audio.radio",
+        "combat.vats",
+        "camera.cinematic",
+        "world.destruct",
+        "vfx.procedural",
+        "net.localhost",
+        "net.http",
+        "dialogue.scene",
+    },
+    "0.5": set(),
+    "0.6": set(),
 }
 
 API_VERSIONS = tuple(CAPABILITIES_BY_API)
-WIT_V03_APIS = ("0.3", "0.3.1")
+WIT_V03_APIS = ("0.3", "0.3.1", "0.4", "0.5", "0.6")
+WIT_V04_APIS = ("0.4", "0.5", "0.6")
+WIT_V05_APIS = ("0.5", "0.6")
+WIT_V06_APIS = ("0.6",)
 RESERVED_CAPABILITIES = set()
 KNOWN_CAPABILITIES = set().union(*CAPABILITIES_BY_API.values(), RESERVED_CAPABILITIES)
 POST_SHADER_MEMBERS = (
@@ -108,10 +128,17 @@ ALLOWED_DOC_PREFIXES = (
     "crates/nvforever-codemod/wit/",
     "crates/nvforever-codemod/wit-v02/",
     "crates/nvforever-codemod/wit-v03/",
+    "crates/nvforever-codemod/wit-v031/",
+    "crates/nvforever-codemod/wit-v04/",
+    "crates/nvforever-codemod/wit-v05/",
+    "crates/nvforever-codemod/wit-v06/",
 )
 ALLOWED_DOC_EXACT = {
     "docs/design/code-mods.md",
     "docs/design/code-mods-0.3.md",
+    "docs/design/code-mods-0.4.md",
+    "docs/design/code-mods-0.4-animation.md",
+    "examples/codemods/modular-equipment/README.md",
 }
 
 MOD_ID_RE = re.compile(r"^[a-z0-9-]{3,40}$")
@@ -172,19 +199,31 @@ def tool_list_wit_interfaces(
     args: dict[str, Any], repo_root: pathlib.Path = REPO_ROOT
 ) -> dict[str, Any]:
     version_filter = args.get("version")
-    version_map = {
-        "0.1": "schemas/codemod/wit/world.wit",
-        "0.2": "schemas/codemod/wit-v02/world.wit",
-        **{api: "schemas/codemod/wit-v03/world.wit" for api in WIT_V03_APIS},
+    version_map: dict[str, list[str]] = {
+        "0.1": ["schemas/codemod/wit/world.wit"],
+        "0.2": ["schemas/codemod/wit-v02/world.wit"],
+        "0.3": ["schemas/codemod/wit-v03/world.wit"],
+        "0.3.1": ["schemas/codemod/wit-v03/world.wit"],
+        "0.4": ["schemas/codemod/wit-v04/world.wit"],
+        "0.5": ["schemas/codemod/wit-v04/world.wit", "schemas/codemod/wit-v05/world.wit"],
+        "0.6": [
+            "schemas/codemod/wit-v04/world.wit",
+            "schemas/codemod/wit-v05/world.wit",
+            "schemas/codemod/wit-v06/world.wit",
+        ],
     }
     if version_filter is not None:
         if version_filter not in version_map:
             return {
                 "error": f"Unsupported version {version_filter!r}; expected one of {', '.join(API_VERSIONS)}."
             }
-        targets = [(version_filter, repo_root / version_map[version_filter])]
+        targets = [(version_filter, repo_root / rel) for rel in version_map[version_filter]]
     else:
-        targets = [(ver, repo_root / rel) for ver, rel in version_map.items()]
+        targets = [
+            (ver, repo_root / rel)
+            for ver, rels in version_map.items()
+            for rel in rels
+        ]
 
     results = []
     for ver, path in targets:
@@ -458,6 +497,14 @@ def tool_scaffold_codemod(args: dict[str, Any]) -> dict[str, Any]:
             f'function-prefix = "{fn_prefix}"\n'
             f'permissions = [{perms_toml}]\n'
         )
+        if api in WIT_V06_APIS:
+            sdk_features = ', features = ["v06"]'
+        elif api in WIT_V05_APIS:
+            sdk_features = ', features = ["v05"]'
+        elif api in WIT_V04_APIS:
+            sdk_features = ', features = ["v04"]'
+        else:
+            sdk_features = ""
         files["Cargo.toml"] = (
             "[package]\n"
             f'name = "{crate_name}"\n'
@@ -468,7 +515,7 @@ def tool_scaffold_codemod(args: dict[str, Any]) -> dict[str, Any]:
             'crate-type = ["cdylib"]\n'
             "\n"
             "[dependencies]\n"
-            'nvforever-codemod = { path = "sdk/nvforever-codemod" }\n'
+            f'nvforever-codemod = {{ path = "sdk/nvforever-codemod"{sdk_features} }}\n'
         )
         if api == "0.1":
             trait_import = "use nvforever_codemod::{events, export_codemod, log, CodeMod, Event};"
@@ -497,6 +544,35 @@ def tool_scaffold_codemod(args: dict[str, Any]) -> dict[str, Any]:
                 "    }\n"
                 "}\n\nexport_codemod_v02!(StarterMod);\n"
             )
+        elif api in WIT_V06_APIS:
+            trait_import = "use nvforever_codemod::{export_codemod_v04, v06::CodeModV04};"
+            impl_body = (
+                "// API 0.6 uses the v04 lifecycle with nvforever_codemod::v06::{equipment, scene} and nvforever_codemod::jobs.\n"
+                "impl CodeModV04 for StarterMod {\n"
+                "    fn init() -> Result<(), String> {\n"
+                "        Ok(())\n"
+                "    }\n"
+                "}\n\nexport_codemod_v04!(StarterMod);\n"
+            )
+        elif api in WIT_V05_APIS:
+            trait_import = "use nvforever_codemod::{export_codemod_v04, v05::CodeModV04};"
+            impl_body = (
+                "// API 0.5 uses the v04 lifecycle with nvforever_codemod::v05::scene and nvforever_codemod::jobs.\n"
+                "impl CodeModV04 for StarterMod {\n"
+                "    fn init() -> Result<(), String> {\n"
+                "        Ok(())\n"
+                "    }\n"
+                "}\n\nexport_codemod_v04!(StarterMod);\n"
+            )
+        elif api in WIT_V04_APIS:
+            trait_import = "use nvforever_codemod::{export_codemod_v04, v04::CodeModV04};"
+            impl_body = (
+                "impl CodeModV04 for StarterMod {\n"
+                "    fn init() -> Result<(), String> {\n"
+                "        Ok(())\n"
+                "    }\n"
+                "}\n\nexport_codemod_v04!(StarterMod);\n"
+            )
         else:
             trait_import = "use nvforever_codemod::{export_codemod_v03, v03::CodeModV03};"
             impl_body = (
@@ -514,7 +590,7 @@ def tool_scaffold_codemod(args: dict[str, Any]) -> dict[str, Any]:
 TOOLS_SPEC: list[dict[str, Any]] = [
     {
         "name": "list_wit_interfaces",
-        "description": "List and summarize NVForever Code Mods WIT interfaces under schemas/codemod/ (0.1, 0.2, 0.3, 0.3.1).",
+        "description": "List and summarize NVForever Code Mods WIT interfaces under schemas/codemod/ (0.1, 0.2, 0.3, 0.3.1, 0.4, 0.5, 0.6).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -540,7 +616,7 @@ TOOLS_SPEC: list[dict[str, Any]] = [
     },
     {
         "name": "validate_mod_manifest",
-        "description": "Validate a codemod.toml string via tomllib against NVForever API 0.1 through 0.3.1 schemas and game-data-guard rules.",
+        "description": "Validate a codemod.toml string via tomllib against NVForever API 0.1 through 0.6 schemas and game-data-guard rules.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -574,11 +650,22 @@ def list_resources(repo_root: pathlib.Path = REPO_ROOT) -> list[dict[str, Any]]:
     candidates = [
         ("docs/codemods/llms.txt", "NVForever Code Mods AI index (llms.txt)", "text/plain"),
         ("docs/codemods/api-0.3.md", "Code Mods API 0.3 authoring guide", "text/markdown"),
+        ("docs/codemods/api-0.4.md", "Code Mods API 0.4 authoring guide", "text/markdown"),
+        ("docs/codemods/api-0.5.md", "Code Mods API 0.5 authoring guide (scene, optics, surfaces, cooperative jobs)", "text/markdown"),
+        ("docs/codemods/api-0.6.md", "Code Mods API 0.6 authoring guide (modular weapon equipment)", "text/markdown"),
+        ("docs/codemods/surfaces-05.md", "Code Mods 0.5 surfaces, model-bound cameras, and direct optics", "text/markdown"),
+        ("docs/codemods/optic-detection.md", "Code Mods 0.5 model-space optic discovery and custom mounts", "text/markdown"),
         ("docs/codemods/README.md", "Code Mods authoring overview", "text/markdown"),
         ("docs/codemods/script-host.md", "Luau Script Host guide", "text/markdown"),
         ("docs/codemods/rust-sdk.md", "Rust SDK authoring guide", "text/markdown"),
         ("docs/design/code-mods-0.3.md", "Code Mods 0.3 architecture specification", "text/markdown"),
+        ("docs/design/code-mods-0.4.md", "Code Mods 0.4 architecture specification", "text/markdown"),
+        ("docs/design/code-mods-0.4-animation.md", "Code Mods 0.4 character motion tier specification", "text/markdown"),
         ("schemas/codemod/wit-v03/world.wit", "Code Mods 0.3 WIT contract", "text/plain"),
+        ("schemas/codemod/wit-v04/world.wit", "Code Mods 0.4 WIT contract", "text/plain"),
+        ("schemas/codemod/wit-v05/world.wit", "Code Mods 0.5 WIT contract (scene)", "text/plain"),
+        ("schemas/codemod/wit-v06/world.wit", "Code Mods 0.6 WIT contract (equipment)", "text/plain"),
+        ("examples/codemods/modular-equipment/README.md", "Modular Equipment Workbench example guide (API 0.6)", "text/markdown"),
     ]
     out = []
     for rel, desc, mime in candidates:
