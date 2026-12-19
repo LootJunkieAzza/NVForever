@@ -83,11 +83,6 @@ impl<'a> DialogueView<'a> {
         self.recs.linked_from.get(&topic).or_else(|| self.data.linked_from.get(&topic)).map(Vec::as_slice).unwrap_or_default()
     }
 
-    /// Whether some line names `info` as a follow-up (no script adds one, §2).
-    pub fn is_follow_up(&self, info: &FormId) -> bool {
-        self.data.follow_up_targets.contains(info)
-    }
-
     /// The text the player sees for a topic whose line would be `info`: the line's
     /// prompt, else the topic's name ([`GameData::choice_text`]).
     pub fn choice_text(&self, topic: FormId, info: FormId) -> Cow<'a, str> {

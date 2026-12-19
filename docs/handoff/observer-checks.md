@@ -768,14 +768,21 @@ The numbers above stay put so links to them hold; each item here gives its own p
     (`NVDLC03DialogueKleinNVDLC03DoctorOLVLTopic001`): 0x01013555 (the five-line
     technologies chain that Topic000's line 0x0101432E leads into) and 0x01013559
     ("FINE. SO... YES."), whose choice Topic002 is the only way to the Sink's chip.
-    Ours now passes over follow-up lines of a topic the player chooses while another line
-    of it can be said (greetings and SayTo not: [dialogue §3.4](../spec-notes/dialogue.md))
-    [hypothesis]. To check: in the first
-    Think Tank talk, after agreeing to help, pick the technologies question and see which
-    line answers, and whether "a place to stay" is offered next. The others: Doc
+    Ours says the first line the actor can say, follow-up or not, as for a greeting
+    ([dialogue §3.4](../spec-notes/dialogue.md)) [design, #8178]; from 2026-10-30 to
+    2026-12-19 it passed follow-up lines over while another line of the topic could be
+    said, which kept the Think Tank from ever opening its Sonic Emitter scene (the scene
+    line 0x010153F9 is shared by the closing topics and is also a follow-up). To check: in
+    the first Think Tank talk, after agreeing to help, pick the technologies question and
+    see which line answers (expected now: the technologies chain 0x01013555, then three
+    choices); pick choices until a closing one ("Guess I better get walking, then.") and
+    see whether Dr. O interrupts and the emitter is handed over
+    ([8178-think-tank-emitter](observer-checks/8178-think-tank-emitter.md)); afterwards
+    whether "a place to stay" is offered. The others: Doc
     Mitchell's VCG01DocMitchellTopic076 (never chosen), Mr. House's MrHouseTopic154,
-    VMS46 Diane's VRRCDianeTopic003, the Think Tank's OLVLTopic006 (Dala's 0x01011333 now
-    leads into Klein's 0x01011335) and Dr. O's OLVLTopic036.
+    VMS46 Diane's VRRCDianeTopic003 (which delivery is offered first), the Think Tank's
+    OLVLTopic006 (does Dala's 0x01011333 come before Klein's 0x01011335?) and Dr. O's
+    OLVLTopic036.
 
 38. **Does a block whose parameter is a form list run for any member?** (P3: Old World
     Blues' force fields.) `Begin OnHitWith NVDLC03SonicWeaponList` (SCPT 0x01016AB4,

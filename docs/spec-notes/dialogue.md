@@ -361,19 +361,36 @@ King's north bodyguard's Topic002. So a line with choices passes over its Goodby
 follow-ups and offers its choices; other follow-ups are said first, as above [design,
 issue #964; what the original does is observer check 65].
 
-When the player chooses a topic from a list, its lines that some line names as a
-follow-up are passed over while another line of the topic can be said; only when none
-can is a follow-up line taken [hypothesis, 2026-10-30; observer check 37]. Greetings and
-SayTo keep taking the first sayable line: the rule tried there too changed the Legion's,
-House's, Yes Man's and Dead Money's walkthroughs (greetings whose first line is some
-line's follow-up) [observed: `script cover`, five chains with step errors]. Why: six
-topics of the ten masters store a follow-up line first and a line that is no follow-up
-after it [observed: scratch survey of `fnvtool dialogue lines --all`]. One of them is
-the Think Tank's answer to "Topic001" in Old World Blues: its first line 0x01013555
-starts the five-line chain that Topic000's line 0x0101432E leads into, and the line
-after the chain, 0x01013559, is the only one offering Topic002, whose last line gives
-the Sink's Central Intelligence chip (the start of All My Friends Have Off Switches).
-Taking the first line would make the Sink unreachable.
+When the player chooses a topic from a list, the first line of the topic the actor can
+say is said, as for a greeting or SayTo, whether or not some line names it as its
+follow-up [design, issue #8178; the owner's rule of 2026-10-10: the first eligible line
+from the top; what the original says is observer check 37]. From 2026-10-30 to
+2026-12-19 a chosen topic passed over its follow-up lines while another of its lines
+could be said [hypothesis then, fitted to one topic]; the data does not bear that out
+[observed: `fnvtool dialogue lines --all`, `esm decode` of the DIAL records,
+FalloutNV.esm and OldWorldBlues.esm, 2026-12-19]:
+
+- 168 topics of the two masters share (INFC / INFX, §1.2) at least one line that is a
+  follow-up of a line elsewhere; in 20 of them a line that is no follow-up comes later
+  in the shared list. A shared line is placed by hand, with an index, so its being a
+  follow-up elsewhere says nothing against saying it here.
+- The Think Tank's closing topics in Old World Blues (ten topics, e.g. 0x01014328
+  and 0x01014323) share, in index order, 0x0101356E (said while NVDLC03MQ02 is below
+  10), 0x010153F9 (Say Once; also the follow-up of 0x010153DD under topic 0x010153D7)
+  and the plain line 0x01013559. 0x010153F9 opens the scene whose three choices lead to
+  the 15-line chain ending in INFO 0x0101540B, whose end script gives the player the
+  Sonic Emitter; no other line of the add-on gives one. Passing 0x010153F9 over said
+  0x01013559 every time, so the emitter was never handed over (#8178).
+- Six topics store a follow-up line of their own before a line that is none. In each
+  the first-line rule reads as written: "Topic001" (0x01013544) answers with
+  0x01013555, the technologies chain, which ends on choices that lead to the closing
+  topics above, and its last line 0x01013559 (the only one offering Topic002, the way
+  to the Sink's chip) is reached from them once the Say Once scene line is spent;
+  VMS46's `VRRCDianeTopic003` offers its first delivery before its second;
+  `MrHouseTopic154`'s two lines exclude each other by a global; the last line of the
+  Think Tank's `OLVLTopic006` is shared by its two sibling choices at index 0, and the
+  later lines of Dr. O's `OLVLTopic036` by two other topics; Doc Mitchell's Topic076 is
+  never chosen.
 
 A follow-up that repeats its leader. Of the 2,477 follow-up links of FalloutNV.esm two
 lead to a line whose response says, word for word, a response of the line before it
