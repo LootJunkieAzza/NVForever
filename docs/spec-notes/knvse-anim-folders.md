@@ -41,6 +41,19 @@ the layout mods use; details not explicitly stated by public documentation are t
 - Some override folders place `.kf` files directly inside the folder or in named
   non-view subfolders (without a `_male\` or `_1stPerson\` directory prefix).
 
+### 1.1 Folders by plugin and form (#7670)
+
+- kNVSE's own page gives a second layout, with no JSON file: a folder named after a
+  plugin, holding a folder named after a form ID in hex without the plugin's index, with
+  the form's `_male` and `_1stperson` folders in it (its example:
+  `Data\Meshes\AnimGroupOverride\FalloutNV.esm\8ED0B\_1stperson\Mod1`) [documented:
+  kNVSE Animation Plugin Nexus page (mod 71336), read through a web search's copy of the
+  page on 2026-12-14, the page itself not reachable from the session]. The kNVSE README
+  names the forms such files can be for: "a weapon, an actor, a race, a mod's forms or
+  every actor" [documented: kNVSE README on GitHub, 2026-12-14]. §1's survey records
+  only set folders with the mods' own names; whether any of its 25 mods used this layout
+  was not noted [observed].
+
 ## 2. The JSON files [observed]
 
 A file is a list of entries, or one entry; 59 files are empty. An entry's keys:
@@ -77,12 +90,34 @@ A file is a list of entries, or one entry; 59 files are empty. An entry's keys:
   virtual Data is one root), read in name order without regard to case. An entry is kept
   when its plugin is loaded and its folder has animation files; its `form` IDs become the
   plugin's load-order IDs. A file that is empty is skipped; one that is not JSON, an entry
-  without a folder, one naming a plugin but no form [hypothesis: a slip; only entries
-  with neither are for every actor], and one whose folder is missing or empty are logged
-  and skipped
-  (the broken-files rule). The start-up line `AnimGroupOverride: N entries from M files`
+  without a folder, and one whose folder is missing or empty are logged and skipped
+  (the broken-files rule). An entry naming a plugin and no form is for that plugin's
+  forms (below, #8613). The start-up line `AnimGroupOverride: N entries from M files`
   says what was read. Only loose files are read [hypothesis: mods ship them loose; none
   was seen in an archive].
+- **Folders by plugin and form (§1.1, #7670):** after the JSON files are parsed, each
+  folder directly under `AnimGroupOverride` named as a loaded plugin (`.esm`, `.esp`,
+  `.esl`, any case) is listed, and each folder in it whose name is one to eight hex
+  digits becomes an entry for that form (the plugin's load-order ID, as a JSON entry's
+  `mod`/`form`), with no condition and priority 0, read before the JSON entries so theirs
+  win at the same priority [hypothesis]. A folder a JSON entry names is that entry's
+  alone, so its condition and priority hold [design]. Other names, and folders of
+  plugins not loaded, are left out. Its files are read as any set's (below).
+- **The forms an entry can name:** the actor's reference, its base, its race now
+  (`Game::actor_race`: a script's change and the character creator's choice included)
+  and its equipped weapon [documented: kNVSE README, "a weapon, an actor, a race";
+  hypothesis: the race now, not the record's].
+- **A mod's forms (#8613):** an entry naming a plugin and no form holds for an actor
+  when its reference, base, race now or equipped weapon comes from that plugin (the form
+  ID's load-order index), and its condition holds [documented: kNVSE README, "replace an anim group's animation
+  for a weapon, an actor, a race, a mod's forms or every actor" (the README says no more
+  of how a set names the scope; its documentation site was not reachable from the
+  session, 2026-12-19); observed: NVAO Melee's `Rock_Fists.json` has the entry
+  `{"mod": "FalloutNV.esm", "folder": "Rock_Fists", "condition": "!(GetEquippedObject 5)"}`
+  for bare-handed actors, which no weapon form can name (the owner's lists, the 0.10.0 log
+  audit); hypothesis: which of the actor's forms count]. For `FalloutNV.esm` that is
+  every vanilla actor (and every actor of a vanilla race); it is not an entry for every
+  actor, which names no plugin. Observer check 8613-knvse-plugin-wide-entry.
 - **A set's files:** every `.kf` under its `_male` (third person) and `_1stPerson` (first
   person) folders at any depth, plus direct `.kf` files placed in the set's folder or in
   named non-view subfolders when no `_male`/`_1stPerson` prefix is present (applied to
@@ -158,6 +193,17 @@ A file is a list of entries, or one entry; 59 files are empty. An entry's keys:
 
 ## 4. Not built (follow-ups)
 
+- "A mod's forms" (§3, #8613) is built on a hypothesis: which of an actor's forms
+  count (reference, base, race, weapon) is not written anywhere reachable; observer check
+  8613-knvse-plugin-wide-entry.
+- A plugin's folder with `_male` or `_1stperson` directly in it
+  (`AnimGroupOverride\FalloutNV.esm\_male\…`, no form folder between) is not read:
+  whether kNVSE takes it as a set for the plugin's forms is not written anywhere
+  reachable, and for `FalloutNV.esm` it would reach every vanilla actor with no condition
+  (owner decision 2026-12-19, #8613; observer check 8613-knvse-plugin-wide-entry, step 5).
+- Worn armour as an entry's form: no source reachable says kNVSE matches it, so it is
+  not matched.
+
 - An NPC's draw, holster and level aim clips (`weapons.rs`'s stances, loaded once per
   skeleton and weapon type and shared by every actor) take no replacement yet; its
   attack, reload, block and aim-form clips do (`attack_anims.rs`, #1461: the actor's
@@ -174,7 +220,9 @@ A file is a list of entries, or one entry; 59 files are empty. An entry's keys:
 ### Candidate lookup
 
 [design] Periodic full refresh and immediate refresh share a lazy index keyed by
-reference, base and equipped weapon, with a separate global list. Candidates are
+reference, base and equipped weapon, a second keyed by the plugin (load-order index)
+those forms come from for the entries of a mod's forms (#8613), and a separate global
+list. Candidates are
 deduplicated and visited in authored order. Conditions and weighted picks keep
 their existing evaluation rules. Mutating the entry list or copying new form
 memberships invalidates the index. New and restored games build from their own

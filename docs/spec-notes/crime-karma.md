@@ -132,11 +132,27 @@ Code: `crates/fnv-game/src/crime.rs` (the rules, the script functions), the reco
   detected by the owner of an item, it will result in a karma loss"].
 - Seen by the owner (the owning NPC, or a member of the owning faction when it tracks
   crime [hypothesis: any rank]): that witness turns on the player and says **Steal**
-  [documented: Combat Tab]. Others who see it do nothing (a minor crime). The game's
-  owner first "tries to take it back"; NVForever goes straight to the fight [design: the
-  take-back is not built]. In one captured theft the owner ran procedure 47
-  (TAKE_BACK_ITEM) for 20 s before starting combat [observed:
-  npc-behaviour-compare.md §15.5].
+  [documented: Combat Tab]. Others who see it do nothing (a minor crime).
+- **The take-back** (#5551). The owner first tries to take the item back: in two
+  captured thefts it ran procedure 47 (TAKE_BACK_ITEM) for 20.0 s with IsInCombat 0 and
+  no combat target, then attacked, talking as it did [observed: npc-behaviour-compare.md
+  §15.5, §16.9]. NVForever: the theft counts at once (karma, the crime count, infamy, the
+  ITR events), and each witness that speaks for the owner starts a take-back
+  (`crime::TakeBack`, saved with the player) instead of turning on the player.
+  Meanwhile GetCurrentAIProcedure reads 47, GetCurrentAIPackage its own package
+  [hypothesis: the package was not recorded] and it is no crime enemy. After
+  `TAKE_BACK_SECONDS` (20 s of game time) [observed; hypothesis: the same for every owner
+  and item, no game setting known] it turns on the player and says Steal. It ends with no
+  fight when the player no longer holds what was stolen (dropped, put back or handed
+  over) [hypothesis: the wiki's Category:Crime has the owner attack when the take-back is
+  "unsuccessful"; what the original does was not recorded, §15.5 "Not seen"]. A second
+  theft it sees during the take-back, or a theft seen by an owner already hostile or
+  fighting, turns it at once [hypothesis: Category:Crime, "subsequent thefts"]. A witness
+  that dies, is knocked out or comes to ignore crime ends it with nothing; StopCombat
+  forgives it [design]. `iStealWarnings` (2 by default [documented: Complete List of
+  GameSettings]) is not read: what it counts was not recorded. A drink from owned water
+  (no item to take back) and an opened lock still turn the owner at once [design]. What
+  the owner does bodily during the take-back (walking up, speaking) is not built.
 
 ### 3.2 Opening an owned lock ("trespass" in the game's help)
 
@@ -223,16 +239,26 @@ The player's hit turning an actor on the player (combat-ai.md §10.1) is a major
 against it (GetMajorCrimeCount) [documented: HelpCrime]. Its friends join through
 assistance (§10.3); the faction enemy flag is **not** set for an assault [design: one
 punch would make a whole town hostile everywhere; owner to decide]. SendAssaultAlarm
-turns the named victim (or, with the player named, the first present member of the
-faction given) on the player and makes it say Assault [documented]. With a faction given
-and no member present and alive, nobody turns and no crime is counted: the calling actor
-is no member of the faction, so it is never the stand-in [documented: the wiki's "it will
-pick an NPC in the … faction"; observed 2026-11-25, observer check 241: in Techatticup
-with all 17 members killed, nobody went into combat for 10 s and the second hostage's box
-still opened]. With members alive the original turned every member within about 1,900
-units on the player (9 of 17, within 1.5 s), not one [observed, same check]. Only the form with no faction falls back to the calling actor [design,
-#2926]; a freed Techatticup hostage's `SendAssaultAlarm Player
-CaesarsLegionTechMineFaction` turned the hostage itself before.
+turns the named victim on the player and makes it say Assault [documented]. With the
+player named and a faction given, the members of the faction near the player turn
+[documented: the wiki's "it will pick an NPC in the … faction"]: with members alive the
+original turned every member within about 1,900 units on the player (9 of 17, within
+1.5 s), not one [observed 2026-11-25, observer check 241]. Ours turns every member that
+is present, alive, in a loaded cell (placed or made by PlaceAtMe), within
+`ASSAULT_ALARM_REACH` (1,900 units, inside the check's gap between 1,872 and 2,038) of
+the player and does not ignore crime; the first of them (placed ones by FormID, then
+made ones) is the crime's victim and says Assault (#7055) [observed for Techatticup;
+that a fixed reach from the player decides it everywhere: hypothesis]. Before #7055 it
+turned only the faction's first member in FormID order, wherever it stood, and left the
+rest to the combat-group alarm (combat-groups.md §1), which reaches 9,216 units, not the
+check's 1,900, and only from a fighter that starts fighting; a first member in an
+unloaded cell or ignoring crime turned nobody. With a faction given and no such member,
+nobody turns and no crime is counted: the calling actor is no member of the faction, so
+it is never the stand-in [documented: the wiki's "an NPC in the … faction"; observed,
+same check: in Techatticup with all 17 members killed, nobody went into combat for 10 s
+and the second hostage's box still opened]. Only the form with no faction falls back to
+the calling actor [design, #2926]; a freed Techatticup hostage's `SendAssaultAlarm
+Player CaesarsLegionTechMineFaction` turned the hostage itself before.
 
 Techatticup (#2926): each NCR hostage (TechMineNCRHostage2REF 0x0012319C,
 TechMineNCRHostage1REF 0x0012319B, SCPT 0x00123191) ends its "Untie him." branch with
@@ -241,7 +267,9 @@ FalloutNV.esm, script decompile and fnvtool esm decode]. With the mine's raiders
 pick works: in a headless run of the untie path, 17 members of the faction are present and
 alive and the victim is TecLegionaryRaider5REF (ACHR 0x0011F654, base 0x00123192)
 [observed: our headless walkthrough techatticup-hostages-2926, its `assault alarm:` log
-line; the reference from fnvtool esm decode]. The reporter's hostage turned because the
+line; the reference from fnvtool esm decode]. That run predates #7055; since then the
+victim is the first of the members within reach of the player, which is raider 5 only if
+it stands within 1,900 units of the player at the hostage (not yet rerun). The reporter's hostage turned because the
 mine had been cleared first, the usual order: no member was alive and the old fallback
 picked the caller [hypothesis, fits the reporter's log]. The walkthrough
 techatticup-hostages-dead-2926 kills the faction's actors first and expects nobody to

@@ -68,6 +68,12 @@
 //!   (`crate::sfx::Panned`, `SoundAt`, its gains eased over `crate::sfx::PAN_EASE`); the
 //!   Pip-Boy plays flat, at the listener. A
 //!   receiver is heard only within that maximum distance.
+//! - **Play Music off** [design: #8455]: with the player's Play Music switch off
+//!   (`crate::music::MusicSettings::play`) a song (a response with a sound form) is
+//!   played at no level by every receiver, actor, the poker table and the Pip-Boy; talk
+//!   (voice files), the stations' loops and static are as before ([`heard_part`]). The
+//!   programme runs on unheard, as the place's music does, so switching it on in the
+//!   middle of a song is heard from where the station has got to.
 //! - **No subtitles**: a station's talk lines are heard, never subtitled (owner, list 5
 //!   item 27).
 //! - The Esc pause menu and a loading screen hold the radios and the programmes, as for
@@ -173,6 +179,13 @@ pub struct RadioSound {
 const METER_SAMPLES: u32 = 2048;
 
 impl RadioSound {
+    #[cfg(test)]
+    pub(crate) fn test_tone() -> Self {
+        // Mono 8 kHz PCM WAV with two samples, opened through the real radio decoder.
+        let wav = b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x04\0\0\0\x01\0\xff\xff";
+        Self::new(Arc::from(&wav[..]), 0.0, false).unwrap().0
+    }
+
     fn new(bytes: Arc<[u8]>, start: f64, looping: bool) -> Option<(RadioSound, Arc<AtomicU32>)> {
         let d = open(&bytes)?;
         let level = Arc::new(AtomicU32::new(0));
@@ -427,6 +440,15 @@ pub fn parse_aids(v: &str) -> Result<Vec<(f32, RadioAid)>, String> {
     Ok(out)
 }
 
+/// One Zero-ESP Code Mods 0.4 station visible in Pip-Boy `DATA -> Radio`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodemodPipboyStation {
+    pub handle: fnv_codemod::owned_handles::HandleToken,
+    pub key: String,
+    pub name: String,
+    pub signal_strength: f32,
+}
+
 #[derive(Resource, Default)]
 pub struct Radio {
     /// Seconds the programmes have run (stands still while held).
@@ -447,6 +469,22 @@ pub struct Radio {
     /// Under the player's Select Unavailable Radios tweak it also holds the stations it
     /// has received before ([`Radio::received_once`]) that are out of range now.
     pub pipboy_list: Vec<u32>,
+    /// Active Zero-ESP Code Mods 0.4 stations in range (or all when `select_unavailable_radios`).
+    pub codemod_stations: Vec<CodemodPipboyStation>,
+    /// Currently tuned Zero-ESP Code Mods 0.4 station handle, if any.
+    pub tuned_codemod_station: Option<fnv_codemod::owned_handles::HandleToken>,
+    /// Collision-checked bijective map between full 64-bit Code Mod station handles and
+    /// unique Pip-Boy UI station IDs (guaranteed disjoint from all loaded vanilla FormIDs).
+    codemod_synthetic_ids: std::collections::BTreeMap<fnv_codemod::owned_handles::HandleToken, u32>,
+    synthetic_to_codemod: std::collections::BTreeMap<u32, fnv_codemod::owned_handles::HandleToken>,
+    next_codemod_synthetic: u32,
+    /// Live Bevy audio entity playing the tuned Zero-ESP station `(handle, asset, entity, levels)`.
+    codemod_playing: Option<(
+        fnv_codemod::owned_handles::HandleToken,
+        String,
+        Entity,
+        Arc<[std::sync::atomic::AtomicU32; 3]>,
+    )>,
     /// The Pip-Boy's stations (bases) it has ever received, kept with the save
     /// ([`RECEIVED_SAVE_HOOK`]) [design: docs/design/tweaks.md].
     pub received_once: BTreeSet<u32>,
@@ -481,6 +519,11 @@ pub struct Radio {
     /// The Skip Radio Song key was pressed (`crate::tweaks`): the Pip-Boy's station ends
     /// the line it is saying now [design: docs/design/tweaks.md].
     pub skip: bool,
+    /// Play Music was off at the last frame, so songs were silent ([`heard_part`]); for
+    /// the log line when it changes.
+    songs_silent: bool,
+    /// Songs (responses with a sound form) begun at no level because Play Music was off.
+    pub songs_unheard: u32,
 }
 
 impl Radio {
@@ -569,6 +612,21 @@ fn name(places: &RadioPlaces, station: u32) -> String {
 /// dB under, which is the files' own difference.]
 pub const SONG_GAIN: f32 = 1.0;
 
+/// The part of its level a station's line is heard at for the player's Play Music switch
+/// (`music_on`: `crate::music::MusicSettings::play`): a song (`song`: the response names
+/// a sound form, [`Part::song`]) is silent with the switch off; talk (a voice file) is
+/// heard either way. Only what the player hears: the programme, its lengths and what the
+/// world makes of the sound are as with the switch on, so a song goes on unheard and is
+/// joined where it has got to when the switch comes on [design: #8455, as the place's
+/// music, `crate::music`].
+pub fn heard_part(song: bool, music_on: bool) -> f32 {
+    if song && !music_on {
+        0.0
+    } else {
+        1.0
+    }
+}
+
 /// The parts of a line: per response in the order said, its files and length.
 #[allow(clippy::too_many_arguments)]
 fn parts(radio: &mut Radio, g: &fnv_game::Game, sfx: &Sfx, bank: &fnv_voice::VoiceBank, vfs: &fnv_vfs::Vfs, base: u32, info: FormId) -> Vec<Part> {
@@ -634,7 +692,12 @@ fn put_on_air(radio: &mut Radio, places: &RadioPlaces, g: &fnv_game::Game, sfx: 
 }
 
 /// Whether the placed station `station_ref` is enabled now.
+/// Synthetic Code Mods 0.4 station IDs live outside placed-reference space and never
+/// query `sim.world`.
 fn enabled(sim: &SimState, places: &RadioPlaces, station_ref: u32) -> bool {
+    if is_codemod_radio_synth_id(station_ref) {
+        return false;
+    }
     let initially = places.sites.get(&station_ref).is_some_and(|s| s.initially_disabled);
     sim.world.is_enabled(FormId(station_ref)).unwrap_or(!initially)
 }
@@ -790,7 +853,8 @@ fn play(
     (mut assets, mut panned): (ResMut<Assets<RadioSound>>, ResMut<Assets<Panned<RadioSound>>>),
     // The sinks held with the radios: not those fading out after a stop (audio_out).
     (sinks, mut placed): (Query<&AudioSink, (With<RadioEntity>, Without<Retiring>)>, Query<&mut SoundAt, With<RadioEntity>>),
-    (tweaks, second): (Option<Res<crate::tweaks::TweakSettings>>, Option<Res<SecondListener>>),
+    (tweaks, second, music): (Option<Res<crate::tweaks::TweakSettings>>, Option<Res<SecondListener>>, Option<Res<crate::music::MusicSettings>>),
+    mut pipeline: Option<ResMut<crate::audio_decide::AudioPipeline>>,
 ) {
     let second = second.as_deref();
     // The player's tweak turns the radio down in a conversation [design: docs/design/tweaks.md].
@@ -825,6 +889,17 @@ fn play(
         parent: rt.game.small.ttw_radio_fix.then(|| pw.index.worldspaces.get(&loc.world).and_then(|w| w.parent)).flatten(),
     };
     let volume = settings.volume.max(0.0) * talk;
+    // Play Music off: the stations' songs are silent, their talk is not (#8455).
+    let music_on = music.as_ref().is_none_or(|m| m.play);
+    if radio.songs_silent == music_on {
+        radio.songs_silent = !music_on;
+        let songs = radio.playing.values().filter(|p| p.song).count();
+        if music_on {
+            info!("radio: Play Music on: the stations' songs are heard again ({songs} playing now)");
+        } else {
+            info!("radio: Play Music off: the stations' songs are silent and go on unheard, their talk is heard ({songs} playing now)");
+        }
+    }
     let static_sound = radio.static_sound.get_or_insert_with(|| sfx.forms.sounds.values().find(|s| s.edid.as_deref() == Some(STATIC_SOUND)).cloned()).clone();
 
     // Receivers of this place switched on or off since the last frame.
@@ -860,8 +935,13 @@ fn play(
     // whole at `RADS_FOR_FULL_STATIC` a second, never all of it [design: docs/design/tweaks.md].
     let rad_static = if rt.game.tweaks.radiation_radio_static { (rt.game.radiation().rate / RADS_FOR_FULL_STATIC).clamp(0.0, 1.0) as f32 * MAX_RAD_STATIC } else { 0.0 };
     let pip = &mut rt.game.radio.pipboy;
+    // Defensive guard: a synthetic Code Mods 0.4 station ID is UI-only and must never
+    // remain in vanilla Pip-Boy state or reach `sim.world` / save persistence.
+    if pip.station.is_some_and(|s| is_codemod_radio_synth_id(s.0)) {
+        pip.station = None;
+    }
     if let Some(t) = pip.tune.take() {
-        if received(&sim, &places, t.0, &listener).is_some() {
+        if !is_codemod_radio_synth_id(t.0) && received(&sim, &places, t.0, &listener).is_some() {
             pip.station = Some(t);
             radio.script_tunes += 1;
         } else {
@@ -1100,7 +1180,8 @@ fn play(
     let mut sounding: HashSet<u32> = HashSet::new();
     let cover_now = std::time::Instant::now();
     for w in &mut wants {
-        let gain = w.level * volume;
+        let song = w.response.is_some_and(|(_, _, song)| song);
+        let gain = w.level * volume * heard_part(song, music_on);
         sounding.insert(w.key);
         // A radio at a place, heard at the listener (`crate::sound_cover`).
         if let (Some(at), Some(cover), true) = (w.at, cover.as_deref_mut(), settings.play) {
@@ -1137,14 +1218,51 @@ fn play(
         };
         level.store(gain.to_bits(), Ordering::Relaxed);
         let meter = sound.meter.clone();
+        let sound_id = crate::audio_decide::next_sound_id();
+        let radio_info = crate::audio_decide::SoundInfo {
+            id: sound_id,
+            form: Some(fnv_sim::FormId(w.station)),
+            path: w.path.clone(),
+            category: "radio".to_string(),
+            source: None,
+            position: w.at,
+            looping,
+            reverb_control: 100,
+            min_distance: 0.0,
+            max_distance: 1500.0,
+            distance_gain: gain,
+        };
+        let radio_params = crate::audio_decide::decide(
+            &radio_info,
+            &crate::audio_decide::DecideCtx {
+                room_preset: sfx.room_reverb.clone(),
+                room_wet_scale: sfx.room_reverb_wet_scale,
+                reverb_enabled: settings.reverb,
+                voice_reverb_enabled: false,
+                occlusion_muffle: 0.0,
+                is_voice: false,
+                is_placed: w.at.is_some(),
+                skip_reverb: true,
+                initial_decision: None,
+                category_rules: pipeline.as_deref().map(|p| &p.category_rules),
+            },
+        );
         let entity = match w.at {
             // Panned where the receiver or actor is (`crate::sfx`).
             Some(at) => {
                 let at = SoundAt::new(at, Some(&player), second);
-                let handle = panned.add(Panned::new(sound, at.pan.clone()));
-                commands.spawn((AudioPlayer::<Panned<RadioSound>>(handle), PlaybackSettings::DESPAWN, at, RadioEntity, SoundCategory::Radio)).id()
+                let ctrl = at.pan.clone();
+                let handle = panned.add(Panned {
+                    reverb: radio_params.reverb.clone(),
+                    ..Panned::new(sound, ctrl.clone())
+                });
+                let e = commands.spawn((AudioPlayer::<Panned<RadioSound>>(handle), PlaybackSettings::DESPAWN, at, RadioEntity, SoundCategory::Radio, crate::audio_decide::SoundEntityId(sound_id))).id();
+                if let Some(pipe) = pipeline.as_deref_mut() {
+                    pipe.register_started(e, radio_info, ctrl, &radio_params, false);
+                }
+                e
             }
-            None => commands.spawn((AudioPlayer::<RadioSound>(assets.add(sound)), PlaybackSettings::DESPAWN, RadioEntity, SoundCategory::Radio)).id(),
+            None => commands.spawn((AudioPlayer::<RadioSound>(assets.add(sound)), PlaybackSettings::DESPAWN, RadioEntity, SoundCategory::Radio, crate::audio_decide::SoundEntityId(sound_id))).id(),
         };
         let who = match w.key {
             PIPBOY => "the Pip-Boy".to_string(),
@@ -1170,12 +1288,15 @@ fn play(
                 radio.heard.insert(k);
             }
         }
+        if song && !music_on {
+            radio.songs_unheard += 1;
+        }
         if looping {
             radio.loops += 1;
         }
         radio.playing.insert(w.key, Playing {
             entity, level, meter, file: std::mem::take(&mut w.path), track: w.track.clone(),
-            song: w.response.is_some_and(|(_, _, song)| song), injected: false, station: w.station,
+            song, injected: false, station: w.station,
         });
     }
     // The Pip-Boy station's loudness as played, for the exit summary (#1077).
@@ -1204,7 +1325,7 @@ fn play(
     if !held {
         let active_tuning = tuned.filter(|_| !muted && table.is_none());
         let track = if settings.play && volume > 0.0 {
-            active_radio_track(&rt.game, active_tuning, &places.station_ref, &wants, &radio.playing, radio_volume)
+            active_radio_track(&rt.game, active_tuning, &places.station_ref, &wants, &radio.playing, radio_volume, music_on)
         } else {
             None
         };
@@ -1223,7 +1344,8 @@ fn play(
 
 /// Prefer the Pip-Boy's audible programme, then the table radio, then the
 /// lowest audible receiver ID. Ignore the Pip-Boy's separate static channel.
-/// A muted Radio category silences every receiver.
+/// A muted Radio category silences every receiver; Play Music off (`music_on` false)
+/// silences the songs ([`heard_part`]), so no song is the audible programme then.
 fn active_radio_track<'a>(
     game: &fnv_game::Game,
     tuned: Option<(FormId, u32)>,
@@ -1231,13 +1353,14 @@ fn active_radio_track<'a>(
     wants: &[Want],
     playing: &'a HashMap<u32, Playing>,
     radio_volume: f32,
+    music_on: bool,
 ) -> Option<(FormId, FormId, &'a str, bool)> {
     if radio_volume <= 0.0 {
         return None;
     }
     let (want, station, played) = wants.iter().filter_map(|w| {
         let played = playing.get(&w.key)?;
-        if w.level <= 0.0 || w.key == PIPBOY_STATIC || played.track != w.track {
+        if w.level * heard_part(played.song, music_on) <= 0.0 || w.key == PIPBOY_STATIC || played.track != w.track {
             return None;
         }
         let station = if w.key == PIPBOY {
@@ -1329,6 +1452,9 @@ fn report(mut exit: MessageReader<AppExit>, radio: Res<Radio>, script: Res<Scrip
             radio.silent_lines,
             radio.missing
         );
+        if radio.songs_unheard > 0 || radio.songs_silent {
+            info!("radio: Play Music {} at exit; {} songs begun unheard with it off", if radio.songs_silent { "off" } else { "on" }, radio.songs_unheard);
+        }
         info!(
             "pipboy radio summary: {pipboy} at exit, {} stations received; tuned {} times by next/previous, {} by tune requests of scripts or the test aid ({} refused), {script_calls} script calls; {} responses played; {} conversations started by scripts ({} not taken); {} actors played as radios ({npc_radios} at exit); {} loops started; {forced} ForceRadioStationUpdate calls",
             radio.pipboy_list.len(),
@@ -1353,6 +1479,204 @@ fn load_aids(mut radio: ResMut<Radio>) {
     }
 }
 
+/// Dedicated engine-local UI-only ID window for Zero-ESP Code Mods 0.4 radio stations
+/// (`0xFE7F_FE00..0xFE80_0000`, 512 slots) [design].
+///
+/// Strictly below `LAMBDA_BASE` (`0xFE80_0000`) and `FormId::FIRST_DYNAMIC` (`0xFF00_0000`,
+/// created `PlaceAtMe` / co-op stand-in references), above `CODEMOD_SCULPT_COLLIDER_FORM_END`
+/// (`0xFE7F_F000`) and the Cut 4C collider sub-windows (`0xFE7F_F000..0xFE7F_FE00`), and
+/// disjoint from plugin indices `0x00..=0xFD` and internal receiver keys (`PIPBOY`/`TABLE`).
+/// These IDs exist solely to identify code-mod station rows in the Pip-Boy UI; they never
+/// enter `sim.world`, `PipBoyRadio.station`, or save hooks.
+pub const CODEMOD_RADIO_SYNTH_START: u32 = 0xFE7F_FE00;
+/// Exclusive upper bound of the Code Mods 0.4 synthetic radio station ID window.
+pub const CODEMOD_RADIO_SYNTH_END: u32 = 0xFE80_0000;
+
+const _: () = {
+    assert!(CODEMOD_RADIO_SYNTH_START < CODEMOD_RADIO_SYNTH_END);
+    assert!(CODEMOD_RADIO_SYNTH_START >= fnv_codemod::phase3b::CODEMOD_SCULPT_COLLIDER_FORM_END);
+    assert!(CODEMOD_RADIO_SYNTH_END <= fnv_game::game::LAMBDA_BASE);
+    assert!(CODEMOD_RADIO_SYNTH_END <= FormId::FIRST_DYNAMIC.0);
+    assert!(CODEMOD_RADIO_SYNTH_END <= TABLE);
+};
+
+/// Returns `true` when `id` belongs to the engine-local Code Mods 0.4 synthetic radio
+/// station UI window (never a vanilla FormID, placed reference, or save-persisted station).
+pub const fn is_codemod_radio_synth_id(id: u32) -> bool {
+    id >= CODEMOD_RADIO_SYNTH_START && id < CODEMOD_RADIO_SYNTH_END
+}
+
+impl Radio {
+    /// Allocate or return a collision-proof Pip-Boy UI station ID in
+    /// `[CODEMOD_RADIO_SYNTH_START, CODEMOD_RADIO_SYNTH_END)` for a full 64-bit Code Mod
+    /// `HandleToken`, skipping all loaded vanilla station FormIDs and already-allocated IDs.
+    /// Returns `None` if every slot in the window is occupied.
+    pub fn allocate_codemod_station_id(
+        &mut self,
+        handle: fnv_codemod::owned_handles::HandleToken,
+        vanilla_used: impl Fn(u32) -> bool,
+    ) -> Option<u32> {
+        if let Some(&existing) = self.codemod_synthetic_ids.get(&handle) {
+            return Some(existing);
+        }
+        let span = CODEMOD_RADIO_SYNTH_END - CODEMOD_RADIO_SYNTH_START;
+        let start = if is_codemod_radio_synth_id(self.next_codemod_synthetic) {
+            self.next_codemod_synthetic
+        } else {
+            CODEMOD_RADIO_SYNTH_START
+        };
+        for step in 0..span {
+            let offset = (start - CODEMOD_RADIO_SYNTH_START + step) % span;
+            let candidate = CODEMOD_RADIO_SYNTH_START + offset;
+            if vanilla_used(candidate) || self.synthetic_to_codemod.contains_key(&candidate) {
+                continue;
+            }
+            let next_offset = (offset + 1) % span;
+            self.next_codemod_synthetic = CODEMOD_RADIO_SYNTH_START + next_offset;
+            self.codemod_synthetic_ids.insert(handle, candidate);
+            self.synthetic_to_codemod.insert(candidate, handle);
+            return Some(candidate);
+        }
+        None
+    }
+
+    /// Return the allocated collision-proof Pip-Boy station ID for a Code Mod station handle.
+    pub fn codemod_station_id(
+        &self,
+        handle: fnv_codemod::owned_handles::HandleToken,
+    ) -> Option<u32> {
+        self.codemod_synthetic_ids.get(&handle).copied()
+    }
+
+    /// Look up a currently active Code Mod 0.4 radio station by its collision-proof Pip-Boy ID.
+    pub fn find_codemod_station_by_id(
+        &self,
+        id: u32,
+    ) -> Option<fnv_codemod::owned_handles::HandleToken> {
+        let handle = *self.synthetic_to_codemod.get(&id)?;
+        self.codemod_stations
+            .iter()
+            .any(|st| st.handle == handle)
+            .then_some(handle)
+    }
+
+    /// Tune the Pip-Boy to a Zero-ESP Code Mods 0.4 radio station (or `None` to untune).
+    pub fn tune_codemod_station(
+        &mut self,
+        handle: Option<fnv_codemod::owned_handles::HandleToken>,
+    ) {
+        self.tuned_codemod_station = handle;
+    }
+}
+
+/// Live consumer connecting `Phase4bBridge` Zero-ESP radio stations into `Radio`
+/// (Pip-Boy station listing, `AnchoredDir`-confined `.ogg`/`.wav` playback, and
+/// transmitter distance/static gain attenuation).
+pub fn sync_codemod_radio_stations(
+    mut commands: Commands,
+    settings: Res<crate::sfx::SfxSettings>,
+    mut radio: ResMut<Radio>,
+    places: Option<Res<RadioPlaces>>,
+    phase4b: Option<Res<crate::codemod_p4b::Phase4bBridge>>,
+    mut layered_assets: ResMut<Assets<crate::music::LayeredMusic>>,
+    tweaks: Option<Res<crate::tweaks::TweakSettings>>,
+) {
+    let Some(bridge) = phase4b else {
+        return;
+    };
+    let allow_unavailable = tweaks
+        .as_deref()
+        .is_some_and(|t| t.game.select_unavailable_radios);
+    let active_list = bridge.active_radio_stations();
+    let live_handles: HashSet<_> = active_list.iter().map(|(h, _, _, _)| *h).collect();
+    // Prune retired station handles from the bijective ID maps.
+    let r = &mut *radio;
+    r.codemod_synthetic_ids.retain(|h, id| {
+        if live_handles.contains(h) {
+            true
+        } else {
+            r.synthetic_to_codemod.remove(id);
+            false
+        }
+    });
+    if radio
+        .tuned_codemod_station
+        .is_some_and(|h| !live_handles.contains(&h))
+    {
+        radio.tuned_codemod_station = None;
+    }
+    for &(handle, _, _, _) in &active_list {
+        let places_ref = places.as_deref();
+        if radio
+            .allocate_codemod_station_id(handle, |id| {
+                places_ref.is_some_and(|p| p.forms.stations.contains_key(&id))
+            })
+            .is_none()
+        {
+            warn!("codemod_p4b[radio]: synthetic station ID window exhausted; skipping handle {}", handle.get());
+        }
+    }
+    radio.codemod_stations = active_list
+        .into_iter()
+        .filter(|(_, _, _, sig)| allow_unavailable || *sig > 0.0)
+        .map(|(handle, key, name, signal_strength)| CodemodPipboyStation {
+            handle,
+            key,
+            name,
+            signal_strength,
+        })
+        .collect();
+
+    let desired = radio
+        .tuned_codemod_station
+        .and_then(|tok| bridge.active_radio_playback(tok).map(|pb| (tok, pb)));
+
+    let Some((tok, (owner_mod_id, asset, signal))) = desired else {
+        if let Some((_, _, entity, _)) = radio.codemod_playing.take() {
+            commands.entity(entity).despawn();
+        }
+        return;
+    };
+
+    let gain = (signal * settings.volume.max(0.0)).clamp(0.0, 2.0);
+    if let Some((cur_tok, cur_asset, entity, levels)) = &radio.codemod_playing {
+        if *cur_tok == tok && *cur_asset == asset {
+            levels[0].store(gain.to_bits(), std::sync::atomic::Ordering::Relaxed);
+            if gain > 0.0 {
+                radio.pipboy_playing = true;
+            }
+            return;
+        }
+        commands.entity(*entity).despawn();
+        radio.codemod_playing = None;
+    }
+
+    match bridge.read_package_asset(&owner_mod_id, &asset) {
+        Ok(bytes) => {
+            let arc: Arc<[u8]> = Arc::from(bytes);
+            if let Some((source, levels)) = crate::music::LayeredMusic::single(arc, false) {
+                levels[0].store(gain.to_bits(), std::sync::atomic::Ordering::Relaxed);
+                let handle = layered_assets.add(source);
+                let entity = commands
+                    .spawn((
+                        AudioPlayer::<crate::music::LayeredMusic>(handle),
+                        PlaybackSettings::DESPAWN,
+                        RadioEntity,
+                        SoundCategory::Radio,
+                    ))
+                    .id();
+                radio.codemod_playing = Some((tok, asset, entity, levels));
+                if gain > 0.0 {
+                    radio.pipboy_playing = true;
+                }
+            }
+        }
+        Err(err) => {
+            warn!("codemod_p4b[radio]: failed to load track {asset:?} for {owner_mod_id}: {err}");
+        }
+    }
+}
+
 pub struct RadioPlugin;
 
 /// Let go of the radio's files nothing plays ([`crate::file_bytes`]).
@@ -1370,7 +1694,7 @@ impl Plugin for RadioPlugin {
             .add_audio_source::<RadioSound>()
             .add_audio_source::<Panned<RadioSound>>()
             .add_systems(Startup, (init, load_aids))
-            .add_systems(Update, (pipboy_controls, play).chain().after(crate::PlaySet::Scripts))
+            .add_systems(Update, (pipboy_controls, play, sync_codemod_radio_stations).chain().after(crate::PlaySet::Scripts))
             .add_systems(Last, (release_files, report));
         crate::save::add_save_hook(app, RECEIVED_SAVE_HOOK);
     }
@@ -1381,15 +1705,36 @@ impl Plugin for RadioPlugin {
 /// dropped. A save without them leaves none.
 pub const RECEIVED_SAVE_HOOK: crate::save::SaveHook = crate::save::SaveHook {
     key: "radio_received",
-    save: |w| w.get_resource::<Radio>().filter(|r| !r.received_once.is_empty()).map(|r| serde_json::Value::from(r.received_once.iter().copied().collect::<Vec<u32>>())),
+    save: |w| {
+        let list: Vec<u32> = w
+            .get_resource::<Radio>()?
+            .received_once
+            .iter()
+            .copied()
+            .filter(|&id| !is_codemod_radio_synth_id(id))
+            .collect();
+        (!list.is_empty()).then(|| serde_json::Value::from(list))
+    },
     load: |w, v| {
         if let Some(mut r) = w.get_resource_mut::<Radio>() {
-            r.received_once = v.as_array().into_iter().flatten().filter_map(|n| n.as_u64().map(|n| n as u32)).collect();
+            r.received_once = v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|n| n.as_u64().map(|n| n as u32))
+                .filter(|&id| !is_codemod_radio_synth_id(id))
+                .collect();
         }
     },
     remap: Some(|v, r| {
         if let Some(list) = v.as_array_mut() {
-            *list = list.iter().filter_map(|n| n.as_u64().and_then(|n| r.map(n as u32))).map(serde_json::Value::from).collect();
+            *list = list
+                .iter()
+                .filter_map(|n| n.as_u64().map(|n| n as u32))
+                .filter(|&id| !is_codemod_radio_synth_id(id))
+                .filter_map(|id| r.map(id))
+                .map(serde_json::Value::from)
+                .collect();
         }
     }),
 };
@@ -1423,6 +1768,21 @@ mod tests {
         fresh.init_resource::<Radio>();
         (RECEIVED_SAVE_HOOK.load)(&mut fresh, &v);
         assert_eq!(fresh.resource::<Radio>().received_once, w.resource::<Radio>().received_once);
+    }
+
+    /// Play Music off silences a station's songs and leaves its talk; on changes
+    /// nothing (#8455).
+    #[test]
+    fn play_music_off_silences_songs_not_talk() {
+        assert_eq!(heard_part(true, true), 1.0, "a song with Play Music on");
+        assert_eq!(heard_part(false, true), 1.0, "talk with Play Music on");
+        assert_eq!(heard_part(true, false), 0.0, "a song with Play Music off");
+        assert_eq!(heard_part(false, false), 1.0, "talk with Play Music off");
+        // The level a song and a DJ line are given, as `play` multiplies them.
+        let level = |song: bool, music_on: bool| if song { SONG_GAIN } else { 1.0 } * 0.723 * heard_part(song, music_on);
+        assert_eq!(level(true, false), 0.0);
+        assert_eq!(level(false, false), 0.723);
+        assert_eq!(level(true, true), level(false, true));
     }
 
     /// A radio song plays at full level whatever its record's static attenuation (#1077).
@@ -1536,5 +1896,80 @@ mod tests {
         assert!(parse_aids("3:louder").is_err());
         assert!(parse_aids("x:next").is_err());
         assert!(parse_aids("3:tune=").is_err());
+    }
+
+    #[test]
+    fn codemod_station_ids_use_non_reference_window_and_never_hit_sim_world() {
+        let mut radio = Radio::default();
+        let tok_a = fnv_codemod::owned_handles::HandleToken::new(1).unwrap();
+        let tok_b = fnv_codemod::owned_handles::HandleToken::new(2).unwrap();
+        let id_a = radio.allocate_codemod_station_id(tok_a, |_| false).unwrap();
+        let id_b = radio.allocate_codemod_station_id(tok_b, |_| false).unwrap();
+        assert!(is_codemod_radio_synth_id(id_a));
+        assert!(is_codemod_radio_synth_id(id_b));
+        assert_ne!(id_a, id_b);
+        assert!(id_a < FormId::FIRST_DYNAMIC.0, "must never overlap created-reference range 0xFF00_0000+");
+        assert!(id_a < fnv_game::game::LAMBDA_BASE, "must stay below LAMBDA_BASE");
+
+        // Even if sim.world and RadioPlaces somehow contained an enabled placed ref at `id_a`,
+        // `enabled` and `received` refuse synthetic code-mod station IDs without querying sim.world,
+        // while an identically placed vanilla station FormID is enabled and received.
+        let vanilla_ref = 0x0010_0001u32;
+        let mut sim = SimState::over_placed([
+            crate::activate::tests::placed(id_a, id_a, 0x100),
+            crate::activate::tests::placed(vanilla_ref, vanilla_ref, 0x100),
+        ]);
+        sim.world.set_enabled(FormId(id_a), true).unwrap();
+        sim.world.set_enabled(FormId(vanilla_ref), true).unwrap();
+        let mut places = RadioPlaces::default();
+        let everywhere = Broadcast {
+            range: fnv_world::radio::BroadcastRange::Everywhere,
+            radius: 0.0,
+            static_percent: 0.0,
+            cell: 0x100,
+            world: None,
+            exterior: None,
+        };
+        places.sites.insert(
+            id_a,
+            Site { base: id_a, initially_disabled: false, broadcast: Some(everywhere.clone()) },
+        );
+        places.sites.insert(
+            vanilla_ref,
+            Site { base: vanilla_ref, initially_disabled: false, broadcast: Some(everywhere) },
+        );
+        let listener = Listener { world: 0, interior: None, position: [0.0; 3], parent: None };
+        assert!(enabled(&sim, &places, vanilla_ref));
+        assert_eq!(received(&sim, &places, vanilla_ref, &listener), Some(0.0));
+        assert!(!enabled(&sim, &places, id_a));
+        assert_eq!(received(&sim, &places, id_a, &listener), None);
+
+        // Exhausting all slots in the window returns None cleanly instead of looping.
+        let tok_full = fnv_codemod::owned_handles::HandleToken::new(999).unwrap();
+        assert_eq!(radio.allocate_codemod_station_id(tok_full, |_| true), None);
+    }
+
+    #[test]
+    fn codemod_station_ids_never_leak_into_save_hooks() {
+        let mut w = World::new();
+        w.init_resource::<Radio>();
+        let tok = fnv_codemod::owned_handles::HandleToken::new(42).unwrap();
+        let synth = w
+            .resource_mut::<Radio>()
+            .allocate_codemod_station_id(tok, |_| false)
+            .unwrap();
+        let vanilla = 0x0011_2233u32;
+        w.resource_mut::<Radio>().received_once.extend([vanilla, synth]);
+
+        let saved = (RECEIVED_SAVE_HOOK.save)(&w).expect("vanilla station saved");
+        assert_eq!(saved, serde_json::json!([vanilla]));
+
+        // A crafted save containing a synthetic ID is also stripped on load.
+        let mut fresh = World::new();
+        fresh.init_resource::<Radio>();
+        let injected = serde_json::json!([vanilla, synth]);
+        (RECEIVED_SAVE_HOOK.load)(&mut fresh, &injected);
+        assert_eq!(fresh.resource::<Radio>().received_once, BTreeSet::from([vanilla]));
+        assert!(!fresh.resource::<Radio>().received_once.contains(&synth));
     }
 }

@@ -95,10 +95,12 @@
 //!   stops. The stop is the playing's, never the cached sound's (its samples are shared
 //!   by every player of the file).
 //!
-//! Log lines: `audio output: opened <device> (<rate> Hz, <channels> ch)`, `audio output:
+//! Log lines: `audio output: opened <device> (<rate> Hz, <channels> ch, buffer <frames> frames, <ms> ms)`
+//! (`buffer the device's default` when rodio asked for none; #7598), `audio output:
 //! reopening (<why>)`, `audio output: no device (<why>); sound runs silent until one
 //! appears`, `audio output: the stream stopped N times in a row, each within 2 s of opening
-//! (last: <why>); audio is off until the default output device changes` (#5496), and at the end `audio output summary: opened N times, M reopens, X s mixed,
+//! (last: <why>); trying again in N s` (#5496, #8573: the wait doubles with each further
+//! quick failure, 5 s to 60 s, and a device change or asked-for reopen tries at once), and at the end `audio output summary: opened N times, M reopens, X s mixed,
 //! Y s since the last open`, then `audio categories: music X s, footstep X s, voice X s,
 //! effects X s, radio X s heard; volumes master N%, music N%, …` (the seconds in which a
 //! category's mixer had sound, before its volume), then `audio categories after volumes:
@@ -109,7 +111,20 @@
 //! after it, K the stereo frames it played below unity gain), then `audio output: the
 //! device got X s, peak P` (what the taps handed the output devices, measured where it
 //! leaves the game, after the mute aid: `(muted: NVF_PLAY_TEST_MUTE)` and a peak of 0 with
-//! it). The stop counts are told by `crate::sfx`'s report (`sfx hard stops: …`).
+//! it), then `audio output glitches: N underruns, M late pulls` (#7598). The stop counts
+//! are told by `crate::sfx`'s report (`sfx hard stops: …`).
+//!
+//! **Output glitches** (#7598) [design]: an underrun the stream reports and a late pull
+//! of the device's tap (a gap between two pulls longer than the device's buffer lasts,
+//! [`LateWatch`]) are counted in [`Stats`]. The first of the run is warned of at once
+//! (`audio output: the device ran short of sound (…)`), then at most one warning every
+//! [`GLITCH_LOG_EVERY`] (5 min) counts those since the last (`audio output: N underruns,
+//! M late pulls in the last X s (…in all)`), and the exit summary gives the totals; so a
+//! player report's log and warning counts show them without flooding ([`GlitchLog`]).
+//! cpal 0.17 reports underruns from ALSA and JACK only, not WASAPI [observed: cpal 0.17.3
+//! source]: on Windows only the late pulls can show them. The buffer size is rodio's
+//! (about 50 ms, `DeviceSinkBuilder::from_device`) [observed: rodio 0.22.2 source]; it is
+//! left as it is until a report shows underruns.
 //!
 //! Test aids (no effect unless set):
 //! - `NVF_PLAY_TEST_AUDIO_REOPEN=<seconds>[,...]` drops the device and opens the default
@@ -151,9 +166,16 @@ const BLOCK: usize = 512;
 const DRAIN_STEP: Duration = Duration::from_millis(10);
 /// A stream that fails this soon after it opened counts toward [`FailStreak`] (#5496).
 const QUICK_FAIL: Duration = Duration::from_secs(2);
-/// After this many quick stream failures in a row the watcher stops reopening until the
-/// default output device changes or a reopen is asked for (#5496) [design].
+/// After this many quick stream failures in a row the watcher stops reopening at once and
+/// waits [`BACKOFF_FIRST`] before the next try (#5496, #8573) [design].
 const GIVE_UP_AFTER: u32 = 5;
+/// The first wait after [`GIVE_UP_AFTER`] quick failures; each further quick failure doubles
+/// it, up to [`BACKOFF_MAX`] (#8573) [design]. A passing CPU spike that starves the stream
+/// (the player's report: POLLERR on every reopen while a cell loads) is over well within it.
+const BACKOFF_FIRST: Duration = Duration::from_secs(5);
+/// The longest wait between tries: a device that keeps failing is tried once a minute for
+/// the rest of the run, never given up for good (#8573) [design].
+const BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// How long a change of volume takes to reach its new level.
 pub const VOLUME_EASE: Duration = Duration::from_millis(20);
 /// A sample louder than this counts as sound for the categories' summary.
@@ -706,6 +728,13 @@ impl AudioOut {
         (AudioOut { mixer, categories, watcher: tx, stats: Arc::new(Stats::default()), bus, muted: false }, rx)
     }
 
+    #[cfg(test)]
+    pub(crate) fn drain_samples(&self, samples: usize) -> Vec<f32> {
+        let mut output = Vec::with_capacity(samples);
+        pull(&self.bus, &self.stats, samples, |sample| output.push(sample));
+        output
+    }
+
     /// Takes `samples` (even) from the bus at once, as the drain does without a device:
     /// the tests' stand-in for the audio thread.
     #[cfg(test)]
@@ -734,8 +763,9 @@ pub(crate) fn test_output<T: Decodable + Asset>(app: &mut App) {
 
 enum Command {
     Reopen(&'static str),
-    /// The open stream reported an error (sent from cpal's thread).
-    StreamFailed(String),
+    /// The stream of the given open (the watcher's count of opens) reported an error (sent
+    /// from cpal's thread, the first time only). An error of an older open is stale (#8573).
+    StreamFailed(u64, String),
     /// The open stream reported an error it plays on after (sent from cpal's thread, the
     /// first time only).
     StreamWarned(String),
@@ -744,8 +774,9 @@ enum Command {
 /// What the watcher does with an error from the open stream (#5496).
 #[derive(Debug, PartialEq, Eq)]
 enum StreamErrorAction {
-    /// Nothing: an underrun, which the device recovers from by itself.
-    Ignore,
+    /// Count it and keep the stream: an underrun, which the device recovers from by
+    /// itself (#7598: counted in [`Stats::underruns`], logged by [`GlitchLog`]).
+    Count,
     /// Say so once and keep the stream: the error is about the timing information only.
     /// cpal's ALSA backend reports a hardware timestamp that reads a hair before the
     /// stream's trigger timestamp ("get_htstamp ... was earlier than get_trigger_htstamp",
@@ -760,27 +791,64 @@ enum StreamErrorAction {
 fn stream_error_action(e: &rodio::cpal::StreamError) -> StreamErrorAction {
     use rodio::cpal::StreamError;
     match e {
-        StreamError::BufferUnderrun => StreamErrorAction::Ignore,
+        StreamError::BufferUnderrun => StreamErrorAction::Count,
         StreamError::BackendSpecific { err } if err.description.contains("get_trigger_htstamp") => StreamErrorAction::Warn,
         _ => StreamErrorAction::Reopen,
     }
 }
 
+/// One open stream's errors as its error callback sees them: what to tell the watcher.
+struct StreamErrors {
+    generation: u64,
+    warned: bool,
+    failed: bool,
+}
+
+impl StreamErrors {
+    fn new(generation: u64) -> StreamErrors {
+        StreamErrors { generation, warned: false, failed: false }
+    }
+
+    /// The message for the watcher about `e`, if any: a warning and a failure the first time
+    /// each, nothing for an underrun (counted by the caller). cpal's ALSA worker reports a
+    /// POLLERR and polls again without preparing the device, so the same error comes back at
+    /// once, over and over, until the stream is dropped [observed: cpal 0.17.3 source,
+    /// `poll_descriptors_and_prepare_buffer` and `output_stream_worker`]; queued behind the
+    /// reopen, the copies were counted as quick failures of the streams opened after it
+    /// [hypothesis: the four reopens within 0.4 s of #8573's report] (#8573).
+    fn tell(&mut self, e: &rodio::cpal::StreamError) -> Option<Command> {
+        match stream_error_action(e) {
+            StreamErrorAction::Count => None,
+            StreamErrorAction::Warn if self.warned => None,
+            StreamErrorAction::Warn => {
+                self.warned = true;
+                Some(Command::StreamWarned(e.to_string()))
+            }
+            StreamErrorAction::Reopen if self.failed => None,
+            StreamErrorAction::Reopen => {
+                self.failed = true;
+                Some(Command::StreamFailed(self.generation, e.to_string()))
+            }
+        }
+    }
+}
+
 /// Stream failures soon after opening, in a row: a device whose stream fails every time
-/// it opens is not reopened forever (#5496).
+/// it opens is not reopened in a tight loop (#5496), but tried again after a wait that
+/// grows, never given up for the rest of the run (#8573).
 #[derive(Default)]
 struct FailStreak {
     count: u32,
-    given_up: bool,
 }
 
 impl FailStreak {
-    /// The open stream failed `open_for` after it opened: whether to reopen. A failure
-    /// later than [`QUICK_FAIL`] starts the count over.
-    fn failed(&mut self, open_for: Duration) -> bool {
+    /// The open stream failed `open_for` after it opened: `None` to reopen at once, else how
+    /// long to wait before the next try. A failure later than [`QUICK_FAIL`] starts the count
+    /// over (and the wait with it).
+    fn failed(&mut self, open_for: Duration) -> Option<Duration> {
         self.count = if open_for < QUICK_FAIL { self.count + 1 } else { 1 };
-        self.given_up = self.count > GIVE_UP_AFTER;
-        !self.given_up
+        let over = self.count.checked_sub(GIVE_UP_AFTER + 1)?;
+        Some(BACKOFF_FIRST.saturating_mul(1u32 << over.min(16)).min(BACKOFF_MAX))
     }
 
     /// The default device changed or a reopen was asked for: try again from nothing.
@@ -809,6 +877,11 @@ struct Stats {
     /// them (bits as the peaks above), after the mute aid.
     handed: AtomicU64,
     handed_peak: AtomicU32,
+    /// Underruns the open stream reported (`StreamError::BufferUnderrun`; #7598).
+    underruns: AtomicU64,
+    /// Late pulls: the device's tap waited longer than the device's buffer lasts between
+    /// two pulls ([`LateWatch`]; #7598).
+    late: AtomicU64,
 }
 
 impl Stats {
@@ -1424,6 +1497,14 @@ impl AddAudioSource for App {
     }
 }
 
+/// [design] rodio 0.22.2 (source/repeat.rs) buffers the first pass for replay.
+/// A looping PcmDecoder wraps internally, so that pass would grow forever.
+/// A duration still cuts a finite clip out of the stream for rodio to repeat.
+fn needs_buffered_repeat(source: &dyn std::any::Any, settings: &PlaybackSettings) -> bool {
+    matches!(settings.mode, PlaybackMode::Loop)
+        && (settings.duration.is_some() || !source.downcast_ref::<crate::sfx::PcmSound>().is_some_and(crate::sfx::PcmSound::loops_in_decoder))
+}
+
 /// Starts every `AudioPlayer<T>` without a sink whose asset has loaded (as Bevy's
 /// `play_queued_audio_system`, plain sinks only).
 #[allow(clippy::type_complexity)]
@@ -1458,7 +1539,7 @@ fn play_queued<T: Decodable + Asset>(
         let control = StopControl::new(speed);
         // The whole sound, its repeat included, goes through the declick (a stop inside
         // the repeat would let the repeat start it again).
-        let looped = matches!(settings.mode, PlaybackMode::Loop);
+        let looped = needs_buffered_repeat(source, settings);
         match (settings.start_position, settings.duration, looped) {
             (Some(s), Some(d), true) => append_declicked(&sink, decoder.skip_duration(s).take_duration(d).repeat_infinite(), &control),
             (Some(s), None, true) => append_declicked(&sink, decoder.skip_duration(s).repeat_infinite(), &control),
@@ -1595,11 +1676,37 @@ struct Tap {
     muted: bool,
     buf: Vec<f32>,
     pos: usize,
+    late: LateWatch,
 }
 
 impl Tap {
-    fn new(shared: Arc<Mutex<MixBus>>, stats: Arc<Stats>, muted: bool) -> Tap {
-        Tap { shared, stats, muted, buf: Vec::with_capacity(BLOCK), pos: 0 }
+    fn new(shared: Arc<Mutex<MixBus>>, stats: Arc<Stats>, muted: bool, buffer: Option<Duration>) -> Tap {
+        Tap { shared, stats, muted, buf: Vec::with_capacity(BLOCK), pos: 0, late: LateWatch::new(buffer) }
+    }
+}
+
+/// Late pulls of the device's tap (#7598) [design]: the device asks for sound while it
+/// still holds at most one buffer of it, so a gap between two pulls longer than the
+/// buffer lasts means it ran out in between [hypothesis: holds for a stream that fills
+/// its whole buffer, as cpal's WASAPI and ALSA streams do]. Counted where the backend
+/// reports no underruns of its own: cpal 0.17 reports them on ALSA and JACK only, not
+/// on WASAPI [observed: cpal 0.17.3 source, `StreamError::BufferUnderrun` sent only from
+/// `host/alsa` and `host/jack`]. A stream whose buffer size is not known is not watched.
+struct LateWatch {
+    limit: Option<Duration>,
+    last: Option<Instant>,
+}
+
+impl LateWatch {
+    fn new(limit: Option<Duration>) -> LateWatch {
+        LateWatch { limit, last: None }
+    }
+
+    /// A pull at `now`: whether it came late (the first pull after opening never does).
+    fn pull(&mut self, now: Instant) -> bool {
+        let late = matches!((self.limit, self.last), (Some(limit), Some(last)) if now.saturating_duration_since(last) > limit);
+        self.last = Some(now);
+        late
     }
 }
 
@@ -1610,6 +1717,9 @@ impl Iterator for Tap {
         if self.pos == self.buf.len() {
             self.buf.clear();
             let muted = self.muted;
+            if self.late.pull(Instant::now()) {
+                self.stats.late.fetch_add(1, Ordering::Relaxed);
+            }
             pull(&self.shared, &self.stats, BLOCK, |s| self.buf.push(if muted { 0.0 } else { s }));
             // What the device gets, measured where it leaves the game.
             let peak = self.buf.iter().fold(0.0f32, |p, s| p.max(s.abs()));
@@ -1658,7 +1768,8 @@ fn device_name(device: &rodio::cpal::Device) -> String {
 
 /// Opens the default output device, else the first other one that opens, and taps the mixer
 /// (muted with [`MUTE_AID`]: [`Tap`]).
-fn open(shared: &Arc<Mutex<MixBus>>, tx: &Sender<Command>, stats: &Arc<Stats>, muted: bool) -> Result<MixerDeviceSink, String> {
+/// `generation` tags the stream's errors (#8573).
+fn open(shared: &Arc<Mutex<MixBus>>, tx: &Sender<Command>, stats: &Arc<Stats>, muted: bool, generation: u64) -> Result<MixerDeviceSink, String> {
     let host = rodio::cpal::default_host();
     let mut candidates: Vec<rodio::cpal::Device> = host.default_output_device().into_iter().collect();
     let default = candidates.first().and_then(|d| d.id().ok());
@@ -1669,17 +1780,15 @@ fn open(shared: &Arc<Mutex<MixBus>>, tx: &Sender<Command>, stats: &Arc<Stats>, m
     for device in candidates {
         let name = device_name(&device);
         let tx = tx.clone();
-        let mut warned = false;
+        let counts = stats.clone();
+        let mut errors = StreamErrors::new(generation);
         let opened = DeviceSinkBuilder::from_device(device).and_then(|b| {
-            b.with_error_callback(move |e: rodio::cpal::StreamError| match stream_error_action(&e) {
-                StreamErrorAction::Ignore => {}
-                StreamErrorAction::Warn if warned => {}
-                StreamErrorAction::Warn => {
-                    warned = true;
-                    let _ = tx.send(Command::StreamWarned(e.to_string()));
+            b.with_error_callback(move |e: rodio::cpal::StreamError| {
+                if stream_error_action(&e) == StreamErrorAction::Count {
+                    counts.underruns.fetch_add(1, Ordering::Relaxed);
                 }
-                StreamErrorAction::Reopen => {
-                    let _ = tx.send(Command::StreamFailed(e.to_string()));
+                if let Some(command) = errors.tell(&e) {
+                    let _ = tx.send(command);
                 }
             })
             .open_stream()
@@ -1688,8 +1797,13 @@ fn open(shared: &Arc<Mutex<MixBus>>, tx: &Sender<Command>, stats: &Arc<Stats>, m
             Ok(mut sink) => {
                 sink.log_on_drop(false);
                 let config = sink.config();
-                info!("audio output: opened {name} ({} Hz, {} ch)", config.sample_rate(), config.channel_count());
-                sink.mixer().add(Tap::new(shared.clone(), stats.clone(), muted));
+                let buffer = match config.buffer_size() {
+                    rodio::cpal::BufferSize::Fixed(frames) => Some(*frames),
+                    rodio::cpal::BufferSize::Default => None,
+                };
+                let lasts = buffer.map(|f| Duration::from_secs_f64(f as f64 / config.sample_rate().get() as f64));
+                info!("audio output: opened {name} ({} Hz, {} ch, {})", config.sample_rate(), config.channel_count(), buffer_text(buffer, lasts));
+                sink.mixer().add(Tap::new(shared.clone(), stats.clone(), muted, lasts));
                 stats.opens.fetch_add(1, Ordering::Relaxed);
                 stats.frames_at_open.store(stats.frames.load(Ordering::Relaxed), Ordering::Relaxed);
                 return Ok(sink);
@@ -1702,6 +1816,52 @@ fn open(shared: &Arc<Mutex<MixBus>>, tx: &Sender<Command>, stats: &Arc<Stats>, m
     Err(first_err.unwrap_or_else(|| "no output device".into()))
 }
 
+/// The opened line's buffer size: frames asked for and how long they last.
+fn buffer_text(frames: Option<u32>, lasts: Option<Duration>) -> String {
+    match (frames, lasts) {
+        (Some(f), Some(d)) => format!("buffer {f} frames, {:.1} ms", d.as_secs_f64() * 1000.0),
+        _ => "buffer the device's default".into(),
+    }
+}
+
+/// How often at most a line counts the glitches since the last one (#7598) [design].
+const GLITCH_LOG_EVERY: Duration = Duration::from_secs(300);
+
+/// The rate-limited log of output glitches (#7598) [design]: the first underrun or late
+/// pull of the run gets a line at once; after it, one line every [`GLITCH_LOG_EVERY`] at
+/// most, and only when there were more; the exit summary gives the totals.
+#[derive(Default)]
+struct GlitchLog {
+    /// The totals (underruns, late pulls) the last line told.
+    told: (u64, u64),
+    last_line: Option<Instant>,
+}
+
+impl GlitchLog {
+    /// The line to log at `now` for the run's totals so far, if any.
+    fn line(&mut self, underruns: u64, late: u64, now: Instant) -> Option<String> {
+        if (underruns, late) == self.told {
+            return None;
+        }
+        let line = match self.last_line {
+            None => format!(
+                "audio output: the device ran short of sound ({underruns} underruns, {late} late pulls so far); a sound may have popped. Further ones are counted every {} s and at exit",
+                GLITCH_LOG_EVERY.as_secs()
+            ),
+            Some(last) if now.saturating_duration_since(last) >= GLITCH_LOG_EVERY => format!(
+                "audio output: {} underruns, {} late pulls in the last {:.0} s ({underruns} and {late} in all)",
+                underruns - self.told.0,
+                late - self.told.1,
+                now.saturating_duration_since(last).as_secs_f64()
+            ),
+            Some(_) => return None,
+        };
+        self.told = (underruns, late);
+        self.last_line = Some(now);
+        Some(line)
+    }
+}
+
 /// The watcher thread: owns the device, reopens it on a change, drains the mixer without one.
 fn watch(shared: Arc<Mutex<MixBus>>, rx: std::sync::mpsc::Receiver<Command>, tx: Sender<Command>, stats: Arc<Stats>, muted: bool) {
     let mut device: Option<MixerDeviceSink> = None;
@@ -1712,29 +1872,36 @@ fn watch(shared: Arc<Mutex<MixBus>>, rx: std::sync::mpsc::Receiver<Command>, tx:
     let mut reason: Option<String> = Some(String::new());
     let mut opened_at = Instant::now();
     let mut streak = FailStreak::default();
+    // The opens so far (tags each stream's errors) and when the back-off's wait ends.
+    let mut generation: u64 = 0;
+    let mut retry_at: Option<Instant> = None;
+    let mut glitches = GlitchLog::default();
     loop {
         let wait = if device.is_some() { next_poll.saturating_duration_since(Instant::now()) } else { DRAIN_STEP };
         match rx.recv_timeout(wait) {
             Ok(Command::Reopen(why)) => {
                 streak.reset();
+                retry_at = None;
                 reason = Some(why.to_string());
             }
-            // A stale error from a device already dropped would be harmless: reopening is cheap.
-            Ok(Command::StreamFailed(e)) if device.is_some() => {
-                if streak.failed(opened_at.elapsed()) {
-                    reason = Some(format!("the stream stopped: {e}"));
-                } else {
+            // An error of a stream already dropped is stale: counted, it would charge the
+            // new stream with the old one's failure (#8573).
+            Ok(Command::StreamFailed(of, e)) if device.is_some() && of == generation => match streak.failed(opened_at.elapsed()) {
+                None => reason = Some(format!("the stream stopped: {e}")),
+                Some(wait) => {
                     warn!(
-                        "audio output: the stream stopped {} times in a row, each within {} s of opening (last: {e}); audio is off until the default output device changes",
+                        "audio output: the stream stopped {} times in a row, each within {} s of opening (last: {e}); trying again in {} s",
                         streak.count,
-                        QUICK_FAIL.as_secs()
+                        QUICK_FAIL.as_secs(),
+                        wait.as_secs()
                     );
                     device = None;
                     last_drain = Instant::now();
+                    retry_at = Some(Instant::now() + wait);
                 }
-            }
+            },
             Ok(Command::StreamWarned(e)) => warn!("audio output: the device reported ({e}); only timing information, the stream plays on"),
-            Ok(Command::StreamFailed(_)) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(Command::StreamFailed(..)) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
         let now = Instant::now();
@@ -1746,16 +1913,27 @@ fn watch(shared: Arc<Mutex<MixBus>>, rx: std::sync::mpsc::Receiver<Command>, tx:
         }
         if now >= next_poll {
             next_poll = now + POLL;
+            if let Some(line) = glitches.line(stats.underruns.load(Ordering::Relaxed), stats.late.load(Ordering::Relaxed), now) {
+                warn!("{line}");
+            }
             let current = default_id();
             if current != last_default {
                 last_default = current;
                 if last_default.is_some() && reason.is_none() {
                     streak.reset();
+                    retry_at = None;
                     reason = Some("the default output device changed".into());
                 }
             }
-            if device.is_none() && reason.is_none() && !streak.given_up {
-                reason = Some(String::new());
+            if device.is_none() && reason.is_none() {
+                match retry_at {
+                    Some(at) if now < at => {}
+                    Some(_) => {
+                        retry_at = None;
+                        reason = Some("trying again after the stream kept stopping".into());
+                    }
+                    None => reason = Some(String::new()),
+                }
             }
         }
         let Some(why) = reason.take() else { continue };
@@ -1766,7 +1944,8 @@ fn watch(shared: Arc<Mutex<MixBus>>, rx: std::sync::mpsc::Receiver<Command>, tx:
         // The old stream goes first: one tap pulls the mixer at a time.
         device = None;
         last_drain = Instant::now();
-        match open(&shared, &tx, &stats, muted) {
+        generation += 1;
+        match open(&shared, &tx, &stats, muted, generation) {
             Ok(d) => {
                 device = Some(d);
                 opened_at = Instant::now();
@@ -1827,11 +2006,37 @@ fn report(mut exit: MessageReader<AppExit>, out: Res<AudioOut>, volumes: Res<Sou
             f32::from_bits(s.handed_peak.load(Ordering::Relaxed)),
             if out.muted { " (muted: NVF_PLAY_TEST_MUTE)" } else { "" }
         );
+        info!(
+            "audio output glitches: {} underruns, {} late pulls",
+            s.underruns.load(Ordering::Relaxed),
+            s.late.load(Ordering::Relaxed)
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn self_looping_pcm_never_builds_a_replay_buffer() {
+        use super::{needs_buffered_repeat, Decodable, PlaybackSettings};
+        let finite = crate::sfx::PcmSound::from_samples(vec![0.25, -0.25], 1, 22050);
+        let looping = finite.with_controls(None, None, true);
+        let mut settings = PlaybackSettings::LOOP;
+        assert!(needs_buffered_repeat(&finite, &settings));
+        assert!(!needs_buffered_repeat(&looping, &settings));
+        let mut decoder = looping.decoder();
+        for _ in 0..100_000 {
+            assert_eq!(decoder.next(), Some(0.25));
+            assert_eq!(decoder.next(), Some(-0.25));
+        }
+        settings.start_position = Some(std::time::Duration::from_secs(1));
+        assert!(!needs_buffered_repeat(&looping, &settings));
+        settings.duration = Some(std::time::Duration::from_secs(2));
+        assert!(needs_buffered_repeat(&looping, &settings));
+        assert!(!needs_buffered_repeat(&finite, &PlaybackSettings::ONCE));
+    }
+
+
     #[test]
     fn a_timestamp_out_of_order_is_warned_not_reopened() {
         use super::{stream_error_action, StreamErrorAction};
@@ -1839,7 +2044,7 @@ mod tests {
         // The player's line, cpal 0.17.3's ALSA backend (#5496).
         let description = "get_htstamp `43676.678380145` was earlier than get_trigger_htstamp `43676.678544264`".to_string();
         assert_eq!(stream_error_action(&StreamError::BackendSpecific { err: BackendSpecificError { description } }), StreamErrorAction::Warn);
-        assert_eq!(stream_error_action(&StreamError::BufferUnderrun), StreamErrorAction::Ignore);
+        assert_eq!(stream_error_action(&StreamError::BufferUnderrun), StreamErrorAction::Count);
         assert_eq!(stream_error_action(&StreamError::DeviceNotAvailable), StreamErrorAction::Reopen);
         assert_eq!(stream_error_action(&StreamError::StreamInvalidated), StreamErrorAction::Reopen);
         let other = BackendSpecificError { description: "snd_pcm_writei failed".into() };
@@ -1847,24 +2052,114 @@ mod tests {
     }
 
     #[test]
-    fn quick_failures_in_a_row_stop_the_reopening() {
-        use super::{FailStreak, GIVE_UP_AFTER, QUICK_FAIL};
+    fn quick_failures_in_a_row_wait_before_the_next_try() {
+        use super::{FailStreak, BACKOFF_FIRST, BACKOFF_MAX, GIVE_UP_AFTER, QUICK_FAIL};
         use std::time::Duration;
         let quick = Duration::from_millis(5);
         let mut streak = FailStreak::default();
         for _ in 0..GIVE_UP_AFTER {
-            assert!(streak.failed(quick), "reopened");
+            assert_eq!(streak.failed(quick), None, "reopened at once");
         }
-        assert!(!streak.failed(quick), "the sixth quick failure in a row gives up");
-        assert!(streak.given_up);
+        assert_eq!(streak.failed(quick), Some(BACKOFF_FIRST), "the sixth quick failure in a row waits");
         streak.reset();
-        assert!(streak.failed(quick) && !streak.given_up, "a device change tries again");
+        assert_eq!(streak.failed(quick), None, "a device change tries again at once");
         // A stream that played a while before it failed starts the count over.
         for _ in 0..GIVE_UP_AFTER - 1 {
-            assert!(streak.failed(quick));
+            assert_eq!(streak.failed(quick), None);
         }
-        assert!(streak.failed(QUICK_FAIL + Duration::from_secs(1)));
+        assert_eq!(streak.failed(QUICK_FAIL + Duration::from_secs(1)), None);
         assert_eq!(streak.count, 1);
+        // A device that never plays is tried again for the whole run, the wait doubling up
+        // to the cap and staying there.
+        let mut streak = FailStreak::default();
+        let waits: Vec<_> = (0..1000).filter_map(|_| streak.failed(quick)).collect();
+        assert_eq!(waits.len(), 1000 - GIVE_UP_AFTER as usize, "never given up");
+        assert_eq!(&waits[..4], &[BACKOFF_FIRST, BACKOFF_FIRST * 2, BACKOFF_FIRST * 4, BACKOFF_FIRST * 8]);
+        assert!(waits.iter().all(|w| *w <= BACKOFF_MAX));
+        assert_eq!(waits.last(), Some(&BACKOFF_MAX));
+    }
+
+    /// #8573, made-up sequence shaped like the report: a CPU spike fails six streams in a
+    /// row within 2 s of opening; the watcher waits, and once the spike has passed the next
+    /// stream plays on, and a later failure is reopened at once.
+    #[test]
+    fn a_passing_spike_waits_then_plays_again() {
+        use super::{FailStreak, BACKOFF_FIRST, GIVE_UP_AFTER};
+        use std::time::Duration;
+        let mut streak = FailStreak::default();
+        let spike = [10, 80, 100, 90, 120, 50].map(Duration::from_millis);
+        let actions: Vec<_> = spike.iter().map(|t| streak.failed(*t)).collect();
+        assert!(actions[..GIVE_UP_AFTER as usize].iter().all(Option::is_none));
+        assert_eq!(actions[GIVE_UP_AFTER as usize], Some(BACKOFF_FIRST));
+        // After the wait the stream plays for minutes, then fails once: reopened at once.
+        assert_eq!(streak.failed(Duration::from_secs(300)), None);
+    }
+
+    /// #8573: one stream's flood of the same error is one message, tagged with its open.
+    #[test]
+    fn a_stream_reports_its_failure_once() {
+        use super::{Command, StreamErrors};
+        use rodio::cpal::{BackendSpecificError, StreamError};
+        let pollerr = || StreamError::BackendSpecific { err: BackendSpecificError { description: "`alsa::poll()` returned POLLERR".into() } };
+        let mut errors = StreamErrors::new(7);
+        assert!(matches!(errors.tell(&pollerr()), Some(Command::StreamFailed(7, _))));
+        for _ in 0..1000 {
+            assert!(errors.tell(&pollerr()).is_none(), "the repeats are not sent");
+        }
+        assert!(errors.tell(&StreamError::BufferUnderrun).is_none(), "an underrun is only counted");
+        let stamp = BackendSpecificError { description: "get_htstamp `1.0` was earlier than get_trigger_htstamp `1.1`".into() };
+        assert!(matches!(errors.tell(&StreamError::BackendSpecific { err: stamp.clone() }), Some(Command::StreamWarned(_))));
+        assert!(errors.tell(&StreamError::BackendSpecific { err: stamp }).is_none(), "warned once");
+    }
+
+    /// #7598: underruns and late pulls are counted, the first gets a line at once and the
+    /// rest at most one line every `GLITCH_LOG_EVERY`, only when there were more.
+    #[test]
+    fn glitches_are_logged_at_once_then_rate_limited() {
+        use super::{GlitchLog, GLITCH_LOG_EVERY};
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut log = GlitchLog::default();
+        assert_eq!(log.line(0, 0, t0), None, "no glitch, no line");
+        let first = log.line(1, 0, t0).expect("the first underrun is told at once");
+        assert!(first.contains("1 underruns, 0 late pulls so far"), "{first}");
+        // A burst of underruns within the interval: no line each.
+        for n in 2..1000 {
+            assert_eq!(log.line(n, 3, t0 + Duration::from_secs(n / 10)), None, "{n}: one line per interval at most");
+        }
+        let later = t0 + GLITCH_LOG_EVERY;
+        let line = log.line(1000, 3, later).expect("the interval's count is told");
+        assert!(line.contains("999 underruns, 3 late pulls in the last 300 s (1000 and 3 in all)"), "{line}");
+        // Nothing new: no line however long it has been.
+        assert_eq!(log.line(1000, 3, later + GLITCH_LOG_EVERY * 4), None);
+        assert!(log.line(1000, 4, later + GLITCH_LOG_EVERY * 4).is_some(), "a late pull alone is told too");
+    }
+
+    /// #7598: a pull later than the device's buffer lasts counts; the first pull after
+    /// opening and a stream of unknown buffer never do.
+    #[test]
+    fn a_pull_later_than_the_buffer_lasts_counts() {
+        use super::LateWatch;
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut w = LateWatch::new(Some(ms(46)));
+        assert!(!w.pull(t0), "the first pull");
+        assert!(!w.pull(t0 + ms(10)), "a device period");
+        assert!(!w.pull(t0 + ms(56)), "exactly the buffer");
+        assert!(w.pull(t0 + ms(103)), "47 ms: the buffer ran dry");
+        assert!(!w.pull(t0 + ms(110)));
+        let mut unknown = LateWatch::new(None);
+        assert!(!unknown.pull(t0));
+        assert!(!unknown.pull(t0 + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn the_opened_line_names_the_buffer() {
+        use super::buffer_text;
+        use std::time::Duration;
+        assert_eq!(buffer_text(Some(2048), Some(Duration::from_secs_f64(2048.0 / 44_100.0))), "buffer 2048 frames, 46.4 ms");
+        assert_eq!(buffer_text(None, None), "buffer the device's default");
     }
 
     use super::*;
@@ -2046,8 +2341,8 @@ mod tests {
         let shared = Arc::new(bus_of(&samples));
         let stats = Arc::new(Stats::default());
         // One device's tap takes a block, then it goes and another taps the same bus.
-        let first: Vec<f32> = Tap::new(shared.clone(), stats.clone(), false).take(BLOCK).collect();
-        let second: Vec<f32> = Tap::new(shared.clone(), stats.clone(), false).take(BLOCK).collect();
+        let first: Vec<f32> = Tap::new(shared.clone(), stats.clone(), false, None).take(BLOCK).collect();
+        let second: Vec<f32> = Tap::new(shared.clone(), stats.clone(), false, None).take(BLOCK).collect();
         // As one tap pulling the same mix all along: the limiter's delay and gain went on
         // from one tap to the next (its history kept), nothing lost or played twice.
         let (one, one_stats) = (bus_of(&samples), Stats::default());
@@ -2073,7 +2368,7 @@ mod tests {
         let samples = known_mix();
         let tap = |muted| {
             let stats = Arc::new(Stats::default());
-            let out: Vec<f32> = Tap::new(Arc::new(bus_of(&samples)), stats.clone(), muted).take(2 * BLOCK).collect();
+            let out: Vec<f32> = Tap::new(Arc::new(bus_of(&samples)), stats.clone(), muted, None).take(2 * BLOCK).collect();
             (out, stats)
         };
         let (heard, heard_stats) = tap(false);
