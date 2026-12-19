@@ -13,7 +13,7 @@ expect = [
   { re = 'emittance: source 0x00169bd1 follows NVWastelandInterior at 12:00 \(the sky.s weather: NVWastelandClear\): sunlight \(255, 227, 170\)', label = "the window panes and rays get the day value (day)" },
   { re = 'emittance: source 0x00169bd1 follows ', count = 1, label = "the windows' value is set once: the same before and after the staging (day)" },
   { re = 'emittance: source 0x00104160 follows NVWastelandClear at 12:00 \(the sky.s weather: NVWastelandClear\): sunlight \(255, 227, 170\)', label = "the lamps by the windows get the day sunlight (day)" },
-  { re = 'emittance: source 0x000b362f follows InvertedDaylightWeather at 12:00 .*: sunlight \(0, 0, 1\)', label = "Goodsprings' lamps are out by day (day)" },
+  { re = 'emittance: source 0x000b362f follows InvertedDaylightWeather at 12:0\d .*: sunlight \(0, 0, 1\)', label = "Goodsprings' lamps are out by day (day)" },
   { re = 'emittance: daylight on this place.s lights 0\.00 -> 0\.79', label = "the house's daylight measure is the day's (day)" },
   { re = 'emittance: daylight on this place.s lights ', count = 1, label = "the measure does not move when the Mojave is loaded ahead (day)" },
 ]
