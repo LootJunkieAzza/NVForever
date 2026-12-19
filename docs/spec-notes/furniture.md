@@ -765,7 +765,7 @@ module notes of `fnv_ai::sandbox`).
   the beds and stools have), and as if the NPC then uses it only when the block calls
   `Activate`. The same is known for doors (doors.md §5: the extender's OnActivate events
   name NPCs at doors). No capture has watched an NPC at scripted furniture: observer
-  check 302.
+  check 8294-npc-at-scripted-furniture.
 - **What went wrong** [observed: `fnvtool ai run --actor DLC02SpecialistOlinREF`, 16 game
   hours from 08:00, main of 2026-12-19; player report, issue #8294]: Specialist Olin's
   only package outside the add-on's ending is a Sandbox of radius 512 round her editor
@@ -788,7 +788,7 @@ module notes of `fnv_ai::sandbox`).
 - **Not done** [design]: the block is not run when an NPC sits, so its other doings for
   NPCs (the blackjack stools' count) do not happen, as before; and furniture a package
   names or links to, a patrol point's, and what a Find or a Use Item At looks for are
-  used as before, whatever the script. Both wait for observer check 302.
+  used as before, whatever the script. Both wait for observer check 8294-npc-at-scripted-furniture.
 - **Reporting**: the `furniture_eligibility` event and the game's `ai furniture
   eligibility:` line (§9) with reason `script-does-not-activate`, once per actor and
   piece; it needs no eligibility facts.

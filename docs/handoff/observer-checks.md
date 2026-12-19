@@ -4410,23 +4410,3 @@ capture setup, so every part of a check that needs an interior is still open.
      10 % health (`SetEquippedCurrentHealth <points> 5`): the card's DAM and DPS. Ours
      moves the card to the heading's figure if (a) shows the card falling below half
      condition [hypothesis: the issue's "done when"].
-
-## Added 2026-12-19 (NPCs at furniture whose script takes the activation, #8294)
-
-302. **Does an NPC use furniture whose OnActivate block does not call Activate for it,
-     and does the block run for the NPC at all?** (P2; #8294, furniture.md §11.) Ours
-     [design]: a sandboxing NPC, and a Sleep or Eat package's search, pass over furniture
-     whose script's OnActivate block reaches no `Activate` for that NPC, read without
-     running the block; the block is never run for an NPC, and furniture a package names
-     is used whatever its script. In the original, on any save, with a console-written
-     script or an extender handler: (a) attach to a chair near a sandboxing NPC (any
-     Goodsprings settler indoors) an OnActivate block that only counts its runs and
-     prints `GetActionRef`, and never calls `Activate`: over ten game hours, does the
-     count rise, does it name the NPC, and does `GetSitting` on the NPC ever read 3 with
-     that chair as its furniture; (b) the same with the block calling `Activate` only
-     for the NPC; (c) an NPC given a Travel package to that chair (location: near the
-     chair reference) with block (a): does it sit; (d) a player-home bed (the Novac
-     motel room's, script 0x000B5431) with an NPC sent to sleep in it: does the block
-     run for the NPC. If (a) shows the NPC sitting without the block running, the rule
-     of furniture.md §11 goes; if (c) shows it standing by the chair, named furniture
-     joins the rule; if the count rises for NPCs, the block is to be run when one sits.
