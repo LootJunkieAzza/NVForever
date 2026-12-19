@@ -1016,9 +1016,9 @@ impl PlayerState {
     /// `controls_holds` so aggregate flags and tracked holds never diverge [design].
     pub(crate) fn sync_controls_from_holds(&mut self, story_locked: &mut [bool; 7]) {
         self.controls_holds.retain(|h| h.groups.iter().any(|g| *g));
-        for i in 0..7 {
+        for (i, locked) in story_locked.iter_mut().enumerate() {
             self.controls_disabled[i] = self.controls_holds.iter().any(|h| h.groups[i]);
-            story_locked[i] = self.controls_holds.iter().any(|h| h.groups[i] && h.story);
+            *locked = self.controls_holds.iter().any(|h| h.groups[i] && h.story);
         }
         self.refresh_controls_disabled_by(None);
     }
