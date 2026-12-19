@@ -321,17 +321,22 @@ menus from their files: §8.
   (`menu::model::owned_stock`, `fnv_game::Game::allow_sell_factions`):
   - owned by one of the merchant's factions with Allow Sell (`factions_of`, AddToFaction
     included) [documented: the flag, above]; or
-  - owned by the merchant (its base or its reference) and in a cell other than the one
-    the plugin places it in, that is, moved there by a script [hypothesis: this is how
-    the original reaches Mick's chest, which no Allow Sell faction owns while he lives].
-    The cell now is the reference's saved state and the placed cell is the plugin's, so
-    this holds after a save and load.
+  - owned by the merchant (its base or its reference) and either in a cell other than
+    the one the plugin places it in, that is, moved there by a script [hypothesis: this
+    is how the original reaches Mick's chest, which no Allow Sell faction owns while he
+    lives], or given to the merchant in place by a script's SetOwnership (its live
+    `extra.owner` differs from the plugin's XOWN) [observed: Fallout 3's `HD01QuestScript`
+    gives `MD01MerchRef` and `MD01MerchThemeRef` to Moira Brown in place, and the house
+    items and themes reach her barter only through those containers (#8955); hypothesis:
+    no other route in the records]. Both the cell and the owner now are the reference's
+    saved state and their authored values are the plugin's, so this holds after a save
+    and load.
   - Rows of the same units are one row, with the stock's.
   - Buying takes the stock's units first, then these containers', then owned loose items.
   - What the player sells goes into the stock, and the caps are the stock's.
-- A container the merchant owns personally that is still where the plugin placed it is
-  not sold from: taking from it stays a theft [hypothesis: maintainer decision
-  2026-12-06 on #6193, until question 3 of observer check 6167-allow-sell-containers
+- A container the merchant owns from its authored XOWN and that is still where the
+  plugin placed it is not sold from: taking from it stays a theft [hypothesis: maintainer
+  decision 2026-12-06 on #6193, until question 3 of observer check 6167-allow-sell-containers
   answers]. Blake's five stand boxes at the Crimson Caravan Company (owned by him, XOWN
   0x000F1863) are such containers [observed: smoke run of #6193 before the narrowing,
   `barter: 0x000F1866 also sells from 5 owned container(s)`]; he no longer sells them.
