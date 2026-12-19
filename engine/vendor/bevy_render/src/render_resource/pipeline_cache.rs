@@ -1862,9 +1862,13 @@ pub fn nvf_screen_paced() -> bool {
 /// pipelines), but it keeps drawing instead of freezing for 9-13 s [observed 2026-12-04, M5 Pro].
 const NVF_SCREEN_FRAME_BUDGET: core::time::Duration = core::time::Duration::from_millis(50);
 
-/// NVForever pipeline list: the pool that builds the list's pipelines, half the compile
-/// pool's default threads (at least one), apart from it so the game's own pipelines never
-/// queue behind the list's (`nvf_manifest.rs`).
+/// [design] Match the default compile budget without copying a foreground override.
+#[cfg(any(test, all(not(target_arch = "wasm32"), not(target_os = "macos"), feature = "multi_threaded")))]
+fn nvf_list_threads(cores: usize) -> usize {
+    nvf_compile_threads(None, cores)
+}
+
+/// Dedicated workers keep speculative jobs out of the game's compile queue.
 #[cfg(all(
     not(target_arch = "wasm32"),
     not(target_os = "macos"),
@@ -1877,7 +1881,7 @@ fn nvf_list_pool() -> Option<&'static bevy_tasks::TaskPool> {
     nvf_compile_pool()?;
     Some(POOL.get_or_init(|| {
         let cores = std::thread::available_parallelism().map_or(4, usize::from);
-        let threads = (nvf_compile_threads(None, cores) / 2).max(1);
+        let threads = nvf_list_threads(cores);
         bevy_log::info!("pipeline list pool: {threads} threads");
         bevy_tasks::TaskPoolBuilder::new()
             .num_threads(threads)
@@ -1934,6 +1938,13 @@ mod task_output_tests {
         drop(PipelineTaskOutput(Some(DropProbe(&destroyed))));
         assert!(destroyed.load(Ordering::Relaxed));
         assert!(RENDER_DEVICE_API_GATE.try_write().is_ok());
+    }
+
+    #[test]
+    fn pipeline_list_workers_match_the_default_compile_budget() {
+        for (cores, expected) in [(2, 2), (4, 2), (8, 2), (12, 3), (20, 5), (32, 8), (64, 8)] {
+            assert_eq!(super::nvf_list_threads(cores), expected);
+        }
     }
 
     // NVForever compile pool.
