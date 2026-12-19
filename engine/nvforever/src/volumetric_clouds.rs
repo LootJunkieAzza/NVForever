@@ -2025,10 +2025,60 @@ pub fn start_aids() -> CloudAids {
 /// volumetric_clouds.wesl `CloudCompose`: x 1 when the view shows display values clipped (no
 /// Tony inverse); y 1 to hold (the proxy drawn, adding nothing, while its pipeline is asked for
 /// and the flat layers still show); z 1 when Physical lighting uses linear medium + bicubic far
-/// upsample; w unused.
+/// upsample; w the main view's sun mode ([`sun_lab`]; set by [`sync_sun_lab`] while the volume
+/// shows under Physical lighting with the dome's sun, else 0); the other three the dome's live sun
+/// direction, colour and disc for that mode, else 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType, Reflect)]
 pub struct CloudComposeUniform {
     pub flags: Vec4,
+    pub disc_dir: Vec4,
+    pub disc_rgb: Vec4,
+    /// xyz the dome's texture warp and halo gain, w 1 with a real climate texture.
+    pub disc_warp: Vec4,
+}
+
+/// The sun's mode under Physical lighting while the volume shows: how much of the dome's sun
+/// shows through the clouds. The blend adds the cloud's transmittance T times the dome behind
+/// it, the sun's core and its texture's bright peak included, so a cloud that hides most of the
+/// sky still let a bright sun through. [`SUN_MODE_SHIPPED`] (11) takes both out where T is
+/// under 0.45, wholly where it is under 0.10, smoothly between, keeping the texture's halo and
+/// the glare (volumetric_clouds.wesl) [design: chosen by eye from stills and time-lapses, 16
+/// December 2026]. A developer build may pick another with `NVF_CLOUD_SUN=<n>` for
+/// comparison: 0 none (the sun through the clouds as before), 1 and 2 the dome without its core
+/// or its texture, 3 shows T, 4 takes out only the core, 7 all of the core, 8 the dome without
+/// the core and the texture's peak, 9 and 10 half and three quarters of the peak with the core,
+/// 12 the peak back sooner in thin cloud.
+pub(crate) fn sun_lab() -> u8 {
+    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| sun_lab_from(crate::dev_aids::var("NVF_CLOUD_SUN").as_deref()))
+}
+
+/// The sun's mode that ships ([`sun_lab`]).
+pub(crate) const SUN_MODE_SHIPPED: u8 = 11;
+
+/// Whether the sun's mode `mode` needs the dome's sun on the proxy ([`sync_sun_lab`], added to
+/// the app only then): the modes that measure T or take the core or the peak out on the proxy.
+fn sun_mode_reads_the_dome(mode: u8) -> bool {
+    matches!(mode, 3 | 4 | 7 | 9..=12)
+}
+
+/// [`sun_lab`] for the variable's text (`None` unset, and always in a build without the
+/// developer aids): [`SUN_MODE_SHIPPED`] unless the text is one of the modes above (0 to 4,
+/// 7 to 12).
+fn sun_lab_from(text: Option<&str>) -> u8 {
+    let Some(text) = text else { return SUN_MODE_SHIPPED };
+    match text.trim().parse::<u8>().ok().filter(|n| *n <= 12 && !matches!(*n, 5 | 6)) {
+        Some(mode) => {
+            if mode != SUN_MODE_SHIPPED {
+                info!("cloud sun mode {mode} (NVF_CLOUD_SUN), not the shipped {SUN_MODE_SHIPPED}");
+            }
+            mode
+        }
+        None => {
+            warn!("NVF_CLOUD_SUN={text:?}: only 0 to 4 and 7 to 12 are understood; the shipped mode {SUN_MODE_SHIPPED} stays");
+            SUN_MODE_SHIPPED
+        }
+    }
 }
 
 /// The composition of this frame's display mode, held or not. `linear`: the buffer holds
@@ -2038,7 +2088,7 @@ pub struct CloudComposeUniform {
 pub fn compose_uniform(curve: crate::lights::ToneCurve, linear: bool, hold: bool) -> CloudComposeUniform {
     let flag = |b: bool| if b { 1.0 } else { 0.0 };
     let code = if linear { crate::lights::ToneCurve::Clipped.code() } else { curve.code() };
-    CloudComposeUniform { flags: Vec4::new(code, flag(hold), flag(linear), 0.0) }
+    CloudComposeUniform { flags: Vec4::new(code, flag(hold), flag(linear), 0.0), ..default() }
 }
 
 /// The volume's material (volumetric_clouds.wesl): the composition's uniform and the medium's
@@ -2051,6 +2101,10 @@ pub struct CloudVolumeMaterial {
     #[texture(1)]
     #[sampler(2)]
     pub far: Option<Handle<Image>>,
+    // The dome's sun texture, for the sun mode's peak (9 and up; [`sync_sun_lab`]); none otherwise.
+    // Read at level zero with the far image's linear clamp sampler.
+    #[texture(3)]
+    pub sun_texture: Option<Handle<Image>>,
 }
 
 impl Material for CloudVolumeMaterial {
@@ -2141,6 +2195,9 @@ impl Plugin for VolumetricCloudsPlugin {
                     .before(bevy::asset::AssetEventSystems)
                     .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
             );
+        if sun_mode_reads_the_dome(sun_lab()) {
+            app.add_systems(PostUpdate, sync_sun_lab.after(show_volume).before(bevy::asset::AssetEventSystems));
+        }
         // The live tuning (#3032 stage 2e): the tune file looked at before the cuts are counted.
         #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
         app.init_resource::<crate::volumetric_clouds_tune::CloudTune>()
@@ -2782,6 +2839,50 @@ pub(super) fn show_volume(
     }
     if shown.0 != drawing {
         shown.0 = drawing;
+    }
+}
+
+// The sun mode ([`sun_lab`]) and what it reads of the dome: the actual dome material
+// (including its preset) and the very same direction as sky.wesl live_sun_dir, even with
+// a paused preview. [design] Known cost: whenever the proxy is shown under Physical
+// lighting and the dome's clearness (`sun_dir.w`) is above 0, which holds at night too
+// (it stays at about 0.06 or more), this rewrites the proxy's material (`flags.w`,
+// `disc_dir`, `disc_rgb`, `disc_warp` and the sun texture's handle) on every frame the
+// smooth sun moves: the per-frame material rewrite the sky dome avoids with its smooth-sun
+// storage buffer (sky.rs `SmoothSkySun`, #897). Binding that buffer to the proxy's material
+// would remove it; not done here.
+fn sync_sun_lab(
+    shown: Res<CloudVolumeShown>,
+    dome: Query<&MeshMaterial3d<crate::sky::SkyMaterial>, With<crate::sky::SkyDome>>,
+    sky: Res<Assets<crate::sky::SkyMaterial>>,
+    buffers: Res<Assets<bevy::render::storage::ShaderBuffer>>,
+    proxy: Query<&MeshMaterial3d<CloudVolumeMaterial>, With<CloudVolumeProxy>>,
+    mut materials: ResMut<Assets<CloudVolumeMaterial>>,
+) {
+    let Ok(handle) = proxy.single() else { return };
+    let Some(material) = materials.get(&handle.0) else { return };
+    let mut next = CloudComposeUniform { flags: material.params.flags.with_w(0.0), ..default() };
+    let mut sun_texture = None;
+    if shown.0 && next.flags.z > 0.5 {
+        if let Some(m) = dome.single().ok().and_then(|h| sky.get(&h.0)) {
+            let light = m.extension.light;
+            let live = buffers.get(&m.extension.smooth_sun).and_then(|b| b.cast_slice::<[f32; 4]>()).and_then(|v| v.first());
+            if let Some(d) = live.filter(|_| light.sun_dir.w > 0.0 && light.params.w > 1.5) {
+                next.flags.w = f32::from(sun_lab());
+                next.disc_dir = if d[3] > 0.5 { Vec4::from_array(*d) } else { light.sun_dir };
+                next.disc_rgb = light.sun;
+                if sun_lab() >= 9 && light.sun.w > 0.0 && m.extension.sun_texture.is_some() {
+                    sun_texture = m.extension.sun_texture.clone();
+                    next.disc_warp = light.disc.with_w(1.0);
+                }
+            }
+        }
+    }
+    if next != material.params || sun_texture != material.sun_texture {
+        if let Some(mut m) = materials.get_mut(&handle.0) {
+            m.params = next;
+            m.sun_texture = sun_texture;
+        }
     }
 }
 
@@ -4745,7 +4846,8 @@ pub(crate) mod tests {
         let body = body.replace("constants::MATERIAL_BIND_GROUP", "2");
         let stand_ins = "struct VertexOutput {\n    @builtin(position) position: vec4<f32>,\n    @location(0) world_position: vec4<f32>,\n};\nstruct View { unjittered_clip_from_world: mat4x4<f32>, world_position: vec3<f32>, };\n@group(0) @binding(0) var<uniform> view: View;\n";
         let source = format!(
-            "{stand_ins}{}\n{}\n{body}",
+            "{stand_ins}{}\n{}\n{}\n{body}",
+            include_str!("sun_disc.wesl").replace("\r\n", "\n"),
             include_str!("medium_upsample.wesl").replace("\r\n", "\n"),
             include_str!("../../nvf-assets/src/tone_input.wesl").replace("\r\n", "\n")
         );
@@ -4756,11 +4858,12 @@ pub(crate) mod tests {
             "@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> compose: CloudCompose;",
             "@group(constants::MATERIAL_BIND_GROUP) @binding(1) var far_light: texture_2d<f32>;",
             "@group(constants::MATERIAL_BIND_GROUP) @binding(2) var far_sampler: sampler;",
+            "@group(constants::MATERIAL_BIND_GROUP) @binding(3) var sun_texture: texture_2d<f32>;",
         ] {
-            assert!(shader.contains(binding), "{binding}: the Rust layout's bindings (#[uniform(0)], #[texture(1)], #[sampler(2)])");
+            assert!(shader.contains(binding), "{binding}: the Rust layout's bindings (#[uniform(0)], #[texture(1)], #[sampler(2)], #[texture(3)])");
         }
         assert!(shader.contains("view.unjittered_clip_from_world"), "the buffer is read where the unjittered projection puts the fragment");
-        assert_eq!(CloudComposeUniform::min_size().get(), 16);
+        assert_eq!(CloudComposeUniform::min_size().get(), 64);
         use crate::lights::ToneCurve;
         assert_eq!(compose_uniform(ToneCurve::Clipped, false, false).flags.x, 1.0);
         assert_eq!(compose_uniform(ToneCurve::TonyMcMapface, false, true).flags.y, 1.0);
@@ -4776,6 +4879,79 @@ pub(crate) mod tests {
         // A texel with next to no coverage adds nothing rather than its colour unconverted (#5078).
         assert!(shader.contains("if c.a <= 1e-4 {\n        return vec4<f32>(0.0);\n    }\n"), "a bare texel: premultiplied zero");
         assert!(shader.contains("return vec4<f32>(cloud_radiance(c.rgb / c.a) * c.a, c.a);\n}"), "every other texel converted");
+    }
+
+    #[test]
+    fn sun_peak_is_bounded_by_the_texture_and_keeps_the_halo() {
+        let shared = include_str!("sun_disc.wesl");
+        let proxy = include_str!("volumetric_clouds.wesl");
+        assert!(shared.contains("max(sun_at_uv(t, s, uv, disc) - halo, vec3<f32>(0.0))"));
+        assert!(shared.contains("1.0 - smoothstep(0.85, 1.6, r)"));
+        assert!(proxy.contains("compose.disc_warp.w > 0.5 && trans < 0.45"));
+        assert_eq!(compose_uniform(crate::lights::ToneCurve::Clipped, true, false).disc_warp, Vec4::ZERO);
+        for value in [0.0_f32, 0.25, 0.75, 1.0] {
+            for halo in [0.0_f32, 0.25, 0.75, 1.0] {
+                for strength in [0.5, 0.75, 1.0] {
+                    for i in 0..=100 {
+                        let t = i as f32 / 100.0;
+                        let x = ((t - 0.10) / 0.35).clamp(0.0, 1.0);
+                        let keep = x * x * (3.0 - 2.0 * x);
+                        let result = value - (value - halo).max(0.0) * strength * (1.0 - keep);
+                        assert!((value.min(halo)..=value).contains(&result));
+                        if t >= 0.45 || value <= halo { assert_eq!(result, value); }
+                        if t <= 0.10 && strength == 1.0 { assert_eq!(result, value.min(halo)); }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sun_lab_matches_the_dome_and_preserves_clear_rays() {
+        let sky = include_str!("sky.wesl");
+        let proxy = include_str!("volumetric_clouds.wesl");
+        for s in [sky, proxy] {
+            assert!(s.contains("normalize(in.world_position.xyz - view.world_position.xyz)"));
+            assert!(s.contains("smoothstep(0.99978, 0.99993,") && s.contains(") * 18.0"));
+        }
+        assert_eq!(compose_uniform(crate::lights::ToneCurve::Clipped, true, false).flags.w, 0.0);
+        assert!(proxy.contains("core * trans * (1.0 - keep)"));
+        // The core's ramp (modes 4 and 9..12): none of the core under T 0.10, all of it from 0.45.
+        let (lo, hi) = (0.10_f32, 0.45_f32);
+        assert!(proxy.contains("var keep = smoothstep(0.10, 0.45, trans);"));
+        let mut last = 0.0;
+        for i in 0..=1000 {
+            let t = i as f32 / 1000.0;
+            let x = ((t - lo) / (hi - lo)).clamp(0.0, 1.0);
+            let keep = x * x * (3.0 - 2.0 * x);
+            let visible = t - t * (1.0 - keep);
+            assert!(visible >= last && visible <= t);
+            if t <= lo { assert_eq!(visible, 0.0); }
+            if t >= hi { assert_eq!(visible, t); }
+            last = visible;
+        }
+    }
+
+    /// The sun's mode is 11 with no variable, which is every build without the developer aids
+    /// (`dev_aids::var` gives `None` there without a look) and a developer build with none set;
+    /// a developer build may pick another mode for comparison (0 to 4, 7 to 12); anything else keeps 11.
+    #[test]
+    fn the_sun_mode_ships_as_11_with_and_without_the_developer_aids() {
+        assert_eq!(SUN_MODE_SHIPPED, 11);
+        assert_eq!(sun_lab_from(None), 11, "no variable: every build without the aids");
+        let src = include_str!("volumetric_clouds.rs");
+        assert!(src.contains(&["sun_lab_from(crate::dev_aids::var(\"NVF_CLOUD", "_SUN\").as_deref())"].concat()));
+        assert!(include_str!("dev_aids.rs").contains(&["if ON { std::env", "::var(name).ok() } else { None }"].concat()));
+        for (text, mode) in [("11", 11), (" 0 ", 0), ("4", 4), ("7", 7), ("12", 12), ("5", 11), ("6", 11), ("13", 11), ("-1", 11), ("x", 11), ("", 11)] {
+            assert_eq!(sun_lab_from(Some(text)), mode, "{text:?}");
+        }
+        // The shipped mode sends the dome's sun to the proxy and leaves the dome's own sources whole.
+        let shipped = sun_lab_from(None);
+        assert!(sun_mode_reads_the_dome(shipped), "sync_sun_lab runs");
+        assert!(src.contains(&["if sun_mode_reads_the_dome(sun_", "lab()) {"].concat()), "the plugin's gate is that function");
+        assert!(!(0..=2).chain([8]).any(sun_mode_reads_the_dome), "none, and the dome's own views, leave the proxy alone");
+        assert!(shipped >= 9, "the texture's peak is taken out too");
+        assert!(!matches!(shipped, 1 | 2 | 8), "the dome keeps its core and texture");
     }
 
     /// The volume maps its colour through the sky's own tonemapper input (one table, in

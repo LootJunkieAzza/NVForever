@@ -259,14 +259,24 @@ fn arch_value2(uv: vec2<f32>, n: vec2<f32>, salt: u32) -> f32 {
 // The overcast and storm deck's relief field at map coordinates `uv` (the deck's own lean, no
 // bulge, so it moves with the deck), about -1..1: two octaves of `arch_value2` whose lattices of 6
 // by 15 and 14 by 33 cells are laid on coordinates turned by integer matrices (so the field wraps
-// with the maps): rolls about 47,000 by 19,000 and 20,000 by 8,500 units, a few kilometres.
+// with the maps). LAB `deckscale` packs 1.5 and 2 above the relief's ordinary 0..1 range, changing
+// only the second lattice to 21 by 50 or 28 by 66 cells; the shipped field stays exact.
+fn arch_deck_relief_lab() -> vec2<f32> {
+    let packed = vc_arch.lab18.x;
+    let mode = floor(packed / 10.0);
+    let relief = select(clamp(packed, 0.0, 1.0), clamp(packed - 10.0 * mode, 0.0, 1.0), mode >= 1.0);
+    return vec2<f32>(relief, mode);
+}
+
 fn arch_deck_relief(uv: vec2<f32>) -> f32 {
     if vc_arch.lab18.x <= 0.0 && vc_arch.lab18.w <= 0.0 {
         return 0.0;
     }
     let r = vec2<f32>(uv.x + uv.y, uv.y);
     let r2 = vec2<f32>(uv.x - uv.y, uv.x + 2.0 * uv.y) + vec2<f32>(0.31, 0.17);
-    return 0.65 * arch_value2(r, vec2<f32>(6.0, 15.0), 5u) + 0.35 * arch_value2(r2, vec2<f32>(14.0, 33.0), 6u);
+    let mode = arch_deck_relief_lab().y;
+    let fine = select(vec2<f32>(14.0, 33.0), select(vec2<f32>(21.0, 50.0), vec2<f32>(28.0, 66.0), mode >= 2.0), mode >= 1.0);
+    return 0.65 * arch_value2(r, vec2<f32>(6.0, 15.0), 5u) + 0.35 * arch_value2(r2, fine, 6u);
 }
 
 // LAB deck terms at the relief `rel` (lab18; relief and lidcap 0: 0, 1, 1) [design]: x how far the
@@ -277,7 +287,7 @@ fn arch_deck_relief(uv: vec2<f32>) -> f32 {
 // thinner, lighter places between the rolls). lidcap: above cloud amount 0.85 the thinnest few
 // percent (rel under about -0.55) keep 1 - 0.4 lidcap of their cover: brighter patches, not gaps.
 fn arch_deck_terms(rel: f32) -> vec3<f32> {
-    let k = vc_arch.lab18.x * rel;
+    let k = arch_deck_relief_lab().x * rel;
     var cov_k = 1.0 + select(0.50, 0.25, k > 0.0) * k;
     if vc_arch.lab18.w > 0.0 {
         let lid = vc_arch.lab18.w * smoothstep(0.85, 0.95, vc_arch.map_xform.w) * (1.0 - smoothstep(-0.65, -0.45, rel));
@@ -580,12 +590,24 @@ fn ibl_body_terms(uv: vec2<f32>) -> IblBody {
     return e;
 }
 
-// LAB deckshade (lab18.y; 0 off): cloud_archetype_march.wesl `arch_deck_shade`, the same function
+// LAB deckshade (lab18.y; 0 off; `deckcontrast` above 1; packed `deckreach`):
+// cloud_archetype_march.wesl `arch_deck_shade`, the same function
 // (the centre tap given from the read the light already made at the same place).
 const ARCH_SHADE_REACH: f32 = 18000.0;
 
+fn arch_deck_shade_lab() -> vec2<f32> {
+    let packed = vc_arch.lab18.y;
+    let mode = floor(packed);
+    if mode >= 10.0 {
+        let reach = select(13500.0, 9000.0, mode >= 11.0);
+        return vec2<f32>(clamp(2.0 * (packed - mode), 0.0, 1.15), reach);
+    }
+    return vec2<f32>(clamp(packed, 0.0, 1.15), ARCH_SHADE_REACH);
+}
+
 fn arch_deck_shade(uv: vec2<f32>, here_a: f32) -> f32 {
-    let r = ARCH_SHADE_REACH * vc_arch.map_xform.z;
+    let lab = arch_deck_shade_lab();
+    let r = lab.y * vc_arch.map_xform.z;
     var here = here_a;
     if here < 0.0 {
         here = textureSampleLevel(vc_shadow_field, vc_repeat_sampler, uv, 0.0).a;
@@ -595,7 +617,9 @@ fn arch_deck_shade(uv: vec2<f32>, here_a: f32) -> f32 {
         + textureSampleLevel(vc_shadow_field, vc_repeat_sampler, uv + vec2<f32>(-r, -0.4 * r), 0.0).a
         + textureSampleLevel(vc_shadow_field, vc_repeat_sampler, uv + vec2<f32>(0.4 * r, -r), 0.0).a);
     let rel = (here - around) / max(around, 2.0);
-    return mix(1.0, clamp(1.0 - rel, 0.4, 1.6), clamp(vc_arch.lab18.y, 0.0, 1.0));
+    let deckshade = lab.x;
+    let slope = max(deckshade, 1.0);
+    return mix(1.0, clamp(1.0 - slope * rel, 0.4, 1.6), min(deckshade, 1.0));
 }
 
 fn ibl_trace_clouds(origin: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
