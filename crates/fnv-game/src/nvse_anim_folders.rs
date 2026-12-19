@@ -63,6 +63,12 @@ pub struct FolderEntry {
     /// actor [observed: 68 of 778 entries have no `mod`/`form`, their conditions test
     /// the actor (`GetCreatureType == -1`, `GetIsSex Female`)].
     pub forms: Vec<FormId>,
+    /// The plugins (load-order indices, a form ID's top byte) whose forms it is for: an
+    /// entry naming a plugin and no form, or a plugin's folder holding `_male` or
+    /// `_1stperson` directly. It holds for an actor whose reference, base, race or
+    /// equipped weapon comes from one of them [documented: kNVSE README, "a mod's
+    /// forms"; hypothesis: which of the actor's forms count, #8613].
+    pub plugins: Vec<u32>,
     /// The folder under [`ROOT`], as the file spells it.
     pub folder: String,
     /// A script condition, tested on the actor [observed: `this != Player`].
@@ -134,17 +140,21 @@ struct CachedActorPicks {
 struct FolderIndex {
     global: Vec<usize>,
     by_form: HashMap<FormId, Vec<usize>>,
+    by_plugin: HashMap<u32, Vec<usize>>,
 }
 
 impl FolderIndex {
     fn new(entries: &[FolderEntry]) -> Self {
         let mut index = Self::default();
         for (i, entry) in entries.iter().enumerate() {
-            if entry.forms.is_empty() {
+            if entry.forms.is_empty() && entry.plugins.is_empty() {
                 index.global.push(i);
             }
             for &form in &entry.forms {
                 index.by_form.entry(form).or_default().push(i);
+            }
+            for &plugin in &entry.plugins {
+                index.by_plugin.entry(plugin).or_default().push(i);
             }
         }
         index
@@ -154,6 +164,9 @@ impl FolderIndex {
         let mut candidates = self.global.clone();
         for form in forms {
             if let Some(matches) = self.by_form.get(form) {
+                candidates.extend_from_slice(matches);
+            }
+            if let Some(matches) = self.by_plugin.get(&plugin_of(*form)) {
                 candidates.extend_from_slice(matches);
             }
         }
@@ -243,6 +256,11 @@ impl AnimFolders {
             evaluating_condition: false,
         }
     }
+}
+
+/// The plugin a form comes from: its load-order index, the ID's top byte.
+fn plugin_of(form: FormId) -> u32 {
+    form.0 >> 24
 }
 
 /// Normalized lowercase folder key for deduplicating walked folders and identifying
@@ -678,10 +696,35 @@ pub fn form_folders(top: &[String], load_order: &[String], mut list: impl FnMut(
     out
 }
 
+/// The plugin folders of kNVSE's layout that hold `_male` or `_1stperson` directly
+/// (`AnimGroupOverride\<plugin>\_male\…`), with no form folder between: a set for "a
+/// mod's forms" [documented: kNVSE README, "a weapon, an actor, a race, a mod's forms or
+/// every actor"; hypothesis: this folder is how a set names a plugin and no form, as the
+/// form folders of [`form_folders`] name a form, #8613]. `top` and `list` as for
+/// [`form_folders`]. Gives `(folder under AnimGroupOverride, load-order index)`, in plugin
+/// order without regard to case; a plugin not loaded is left out.
+pub fn plugin_folders(top: &[String], load_order: &[String], mut list: impl FnMut(&str) -> Vec<String>) -> Vec<(String, u32)> {
+    let mut plugins: Vec<(usize, &String)> = top
+        .iter()
+        .filter(|n| {
+            let l = n.to_ascii_lowercase();
+            l.ends_with(".esm") || l.ends_with(".esp") || l.ends_with(".esl")
+        })
+        .filter_map(|n| load_order.iter().position(|p| p.eq_ignore_ascii_case(n)).map(|i| (i, n)))
+        .collect();
+    plugins.sort_by_key(|(_, n)| n.to_ascii_lowercase());
+    plugins
+        .into_iter()
+        .filter(|(_, plugin)| list(plugin).iter().any(|n| n.eq_ignore_ascii_case("_male") || n.eq_ignore_ascii_case("_1stperson")))
+        .map(|(index, plugin)| (plugin.clone(), index as u32))
+        .collect()
+}
+
 struct RawEntry {
     file: String,
     folder: String,
     forms: Vec<FormId>,
+    plugins: Vec<u32>,
     condition: Option<String>,
     poll_condition: bool,
     priority: i64,
@@ -690,10 +733,12 @@ struct RawEntry {
 /// Every entry of the JSON files directly under the folder, the files read in name order
 /// without regard to case [hypothesis: mods name files `1Another_Millenia_base.json` and
 /// `zzz_heavy_fatman.json` to come first or last]. A file that is empty, not JSON, or an
-/// entry without a folder, whose plugin is not loaded, that names a plugin but no form
-/// [hypothesis: a slip, not an entry for every actor], or whose folder is missing is
+/// entry without a folder, whose plugin is not loaded, or whose folder is missing is
 /// logged and left out (the broken-files rule) [observed: 59 empty files, 20 entries
-/// naming a folder that is not there].
+/// naming a folder that is not there]. An entry naming a plugin and no form is for that
+/// plugin's forms ([`FolderEntry::plugins`]) [observed: NVAO Melee's `Rock_Fists.json`,
+/// the bare-hands entry `{"mod": "FalloutNV.esm", "folder": "Rock_Fists", "condition":
+/// "!(GetEquippedObject 5)"}`; hypothesis: the README's "a mod's forms", #8613].
 fn load(g: &Game) -> Vec<FolderEntry> {
     let root = format!("meshes\\{ROOT}");
     let files: Vec<String> = crate::mod_files::files_in(&root).into_iter().filter(|f| f.to_ascii_lowercase().ends_with(".json")).collect();
@@ -733,6 +778,7 @@ fn load(g: &Game) -> Vec<FolderEntry> {
             };
             known_folders.insert(norm_folder(&folder));
             let ids = form_ids(it.get("form"));
+            let mut plugins = Vec::new();
             let forms = match it.get("mod").and_then(Json::as_str) {
                 Some(m) => {
                     let Some(index) = g.data.load_order.iter().position(|p| p.eq_ignore_ascii_case(m)) else {
@@ -740,9 +786,8 @@ fn load(g: &Game) -> Vec<FolderEntry> {
                         continue;
                     };
                     if ids.is_empty() {
-                        // Not every actor: a plugin was named, the form was left out.
-                        tracing::warn!("AnimGroupOverride: {file}: an entry for {m} without a form");
-                        continue;
+                        // A plugin and no form: the plugin's forms, not every actor.
+                        plugins.push(index as u32);
                     }
                     ids.iter().map(|id| FormId(((index as u32) << 24) | (id & 0x00FF_FFFF))).collect()
                 }
@@ -753,7 +798,7 @@ fn load(g: &Game) -> Vec<FolderEntry> {
             let condition = it.get("condition").and_then(Json::as_str).map(str::trim).filter(|c| !c.is_empty()).map(str::to_string);
             let poll_condition = it.get("pollCondition").and_then(Json::as_bool).unwrap_or(false) && condition.is_some();
             let priority = it.get("priority").and_then(Json::as_i64).unwrap_or(0);
-            raw_entries.push(RawEntry { file: file.clone(), folder, forms, condition, poll_condition, priority });
+            raw_entries.push(RawEntry { file: file.clone(), folder, forms, plugins, condition, poll_condition, priority });
         }
     }
 
@@ -761,17 +806,44 @@ fn load(g: &Game) -> Vec<FolderEntry> {
     // form with no condition, before the JSON files' (theirs win at the same priority)
     // [hypothesis]. A folder a JSON entry names is left to that entry, whose condition
     // and priority then hold [design].
+    // A plugin's folder with `_male`/`_1stperson` directly in it: an entry for the
+    // plugin's forms, before the form folders' (the more special case wins at the same
+    // priority) [hypothesis, #8613].
     let named: HashSet<String> = known_folders.clone();
+    let top = crate::mod_files::entries_in(&root);
+    let list = |plugin: &str| crate::mod_files::entries_in(&format!("{root}\\{plugin}"));
     let mut by_plugin = Vec::new();
-    for (folder, form) in form_folders(&crate::mod_files::entries_in(&root), &g.data.load_order, |plugin| {
-        crate::mod_files::entries_in(&format!("{root}\\{plugin}"))
-    }) {
+    for (folder, index) in plugin_folders(&top, &g.data.load_order, list) {
         let key = norm_folder(&folder);
         if named.contains(&key) {
             continue;
         }
         known_folders.insert(key);
-        by_plugin.push(RawEntry { file: "(folder by plugin and form)".into(), folder, forms: vec![form], condition: None, poll_condition: false, priority: 0 });
+        by_plugin.push(RawEntry {
+            file: "(folder by plugin)".into(),
+            folder,
+            forms: Vec::new(),
+            plugins: vec![index],
+            condition: None,
+            poll_condition: false,
+            priority: 0,
+        });
+    }
+    for (folder, form) in form_folders(&top, &g.data.load_order, list) {
+        let key = norm_folder(&folder);
+        if named.contains(&key) {
+            continue;
+        }
+        known_folders.insert(key);
+        by_plugin.push(RawEntry {
+            file: "(folder by plugin and form)".into(),
+            folder,
+            forms: vec![form],
+            plugins: Vec::new(),
+            condition: None,
+            poll_condition: false,
+            priority: 0,
+        });
     }
     let raw_entries: Vec<RawEntry> = by_plugin.into_iter().chain(raw_entries).collect();
 
@@ -782,6 +854,7 @@ fn load(g: &Game) -> Vec<FolderEntry> {
         let scan = walked.entry(norm_folder(&raw.folder)).or_insert_with(|| folder_files(&raw.folder, &known_folders)).clone();
         let entry = FolderEntry {
             forms: raw.forms,
+            plugins: raw.plugins,
             folder: raw.folder,
             condition: raw.condition,
             poll_condition: raw.poll_condition,
@@ -804,6 +877,15 @@ fn load(g: &Game) -> Vec<FolderEntry> {
         tracing::info!("AnimGroupOverride: {} entries from {} files", out.len(), files.len());
     }
     out
+}
+
+/// Whether an entry is for an actor with these forms (reference, base, race, weapon):
+/// one of its forms is among them, or one of them comes from one of its plugins; an
+/// entry with neither is for every actor.
+fn folder_entry_names(e: &FolderEntry, forms: &[FormId]) -> bool {
+    (e.forms.is_empty() && e.plugins.is_empty())
+        || e.forms.iter().any(|f| forms.contains(f))
+        || forms.iter().any(|&f| e.plugins.contains(&plugin_of(f)))
 }
 
 impl Game<'_> {
@@ -892,7 +974,7 @@ impl Game<'_> {
     }
 
     fn folder_entry_holds(&mut self, e: &FolderEntry, a: FormId, forms: &[FormId]) -> bool {
-        if !e.forms.is_empty() && !e.forms.iter().any(|f| forms.contains(f)) {
+        if !folder_entry_names(e, forms) {
             return false;
         }
         if let Some(c) = &e.condition {
