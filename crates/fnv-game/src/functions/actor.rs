@@ -1038,6 +1038,15 @@ pub fn get_is_class(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     yes(g.traits_class(r) == Some(a.form(0)?))
 }
 
+/// `GetPCIsClass class`: 1 when the player's class is `class` [documented:
+/// schemas/script/functions.json, condition 129, summary from the GECK wiki page
+/// GetPCIsClass, "Returns 1 if the player's class matches the given class form"]. The
+/// player's side of [`get_is_class`] whatever the calling reference, as GetPCIsSex and
+/// GetPCInFaction (#9047); the class as GetIsClass reads it, SetClass's included.
+pub fn get_pc_is_class(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    yes(g.traits_class(FormId::PLAYER_REF) == Some(a.form(0)?))
+}
+
 macro_rules! flag {
     ($set:ident, $get:ident, $field:ident) => {
         pub fn $set(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
@@ -1869,6 +1878,32 @@ pub fn same_faction_as_pc(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, S
     let r = ctx.subject()?;
     let mine = factions_of(g, r);
     yes(factions_of(g, FormId::PLAYER_REF).iter().any(|f| mine.contains(f)))
+}
+
+/// Whether `a` and `b` have the same race now, as GetIsRace reads each (the creator's
+/// choice, MatchRace's and ITR's changes included); two actors without a race are not
+/// the same race [hypothesis].
+fn same_race_of(g: &Game, a: FormId, b: FormId) -> bool {
+    g.actor_race(a).is_some_and(|race| g.actor_race(b) == Some(race))
+}
+
+/// `actor.SameRace other`: 1 when the calling actor and `other` share a race
+/// [documented: schemas/script/functions.json, condition 43, summary from the GECK wiki
+/// page SameRace, "Yields 1 when the calling actor and the target actor share a race"]
+/// (#9047).
+pub fn same_race(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    let r = ctx.subject()?;
+    let Some(other) = a.opt_form(0) else { return yes(false) };
+    yes(same_race_of(g, r, other))
+}
+
+/// `actor.SameRaceAsPC`: 1 when the calling actor has the player's race [documented:
+/// schemas/script/functions.json, condition 134, summary from the GECK wiki page
+/// SameRaceAsPC, "Returns 1 if the calling actor has the same race as the player"]; as
+/// [`same_race`] with the player as the other actor (#9047).
+pub fn same_race_as_pc(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let r = ctx.subject()?;
+    yes(same_race_of(g, r, FormId::PLAYER_REF))
 }
 
 /// `actor.SameSex other`: 1 when the calling actor is the same sex as `other`
