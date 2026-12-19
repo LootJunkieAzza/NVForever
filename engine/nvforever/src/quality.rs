@@ -252,7 +252,7 @@ const fn effect(enhanced: [Cap; 5]) -> Entry {
 ///
 /// A row whose cost was measured cites it beside its line; the others say "unmeasured". The
 /// costs are each row against a fresh install's value, the rest of the picture unchanged.
-pub const TABLE: [(&str, Entry); 56] = [
+pub const TABLE: [(&str, Entry); 57] = [
     // Shadows.
     ("sun-shadows", Entry::Files),
     ("shadow-filter", Entry::Files),
@@ -345,6 +345,8 @@ pub const TABLE: [(&str, Entry); 56] = [
     // Sky and room in both looks; Scene draws the scene again, unmeasured.
     // Slice 2: Sky and room at most at Low, Medium and Steam Deck.
     ("authored-reflections", Entry::AtMost(FREE)),
+    // Off in both looks; an opt-in under Physical lighting (#8734 stage 1).
+    ("legacy-env-reflections", effect(FREE)),
     // Off in both looks; an addition, so an effect. Its cost is unmeasured on the machine
     // classes the caps are weighed on.
     // Slice 2: Off at Low, Medium and Steam Deck.

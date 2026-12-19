@@ -291,6 +291,10 @@ pub struct Graphics {
     /// preset, fixed at the start, the row on with a reflection cube puts the thin surface buffer
     /// on and keeps the world view HDR) [design, #6151].
     pub screen_space_reflections: bool,
+    /// Real-time reflection cube on legacy environment-mapped shapes (`SF_Environment_Mapping` /
+    /// `SF_Window_Environment_Mapping`) under Physical lighting (off in every preset, fixed at
+    /// the start: nvf_assets `reflection_cube::set_legacy_env`) [design, #8734].
+    pub legacy_env_reflections: bool,
     /// The sun's light in the air (medium_air_demand.rs; a prototype, off in every preset)
     /// [design, #3032 stage 3].
     pub volumetric_light: bool,
@@ -311,6 +315,9 @@ pub const AUTHORED_MATERIALS_KEY: &str = "authored-materials";
 
 /// The settings key of the Reflections on authored materials row (#2981).
 pub const AUTHORED_REFLECTIONS_KEY: &str = "authored-reflections";
+
+/// The settings key of the Legacy environment reflections row (#8734 stage 1).
+pub const LEGACY_ENV_REFLECTIONS_KEY: &str = "legacy-env-reflections";
 
 /// The Reflections on authored materials row's choices (#2981 reflections; #6035, the
 /// roadmap's decision in docs/design/graphics-enhanced.md §8.9: one row with a choice,
@@ -351,7 +358,7 @@ impl Reflections {
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing,
 /// shadow-filter, full-detail, distant-object, cloud-level, reflection and bounce-look choices
 /// that are not vanilla's, in the order of [`Graphics::describe`].
-pub const KEYS: [&str; 42] = [
+pub const KEYS: [&str; 43] = [
     "ambient-occlusion",
     "fine-shadows",
     "bloom",
@@ -387,6 +394,7 @@ pub const KEYS: [&str; 42] = [
     "subsurface-scattering",
     "ssgi",
     "screen-space-reflections",
+    "legacy-env-reflections",
     "distant-lights",
     "authored-reflections-scene",
     "rt-bounce-light",
@@ -483,6 +491,8 @@ impl Graphics {
             // Off in every preset: an experiment of our own [design, #6151; the fork owner's
             // decision, 2026-12-12].
             screen_space_reflections: false,
+            // Off in every preset: opt-in under Physical lighting [design, #8734].
+            legacy_env_reflections: false,
             // Off in every preset: a prototype of our own [design, #3032 stage 3].
             volumetric_light: false,
             // Off in every preset: additions of our own that need ray tracing [design, #3009].
@@ -544,6 +554,7 @@ impl Graphics {
             "subsurface-scattering" => &mut self.subsurface_scattering,
             "ssgi" => &mut self.ssgi,
             crate::surface_buffer::reflect::KEY => &mut self.screen_space_reflections,
+            LEGACY_ENV_REFLECTIONS_KEY => &mut self.legacy_env_reflections,
             AUTHORED_MATERIALS_KEY => &mut self.authored_materials,
             "distant-lights" => &mut self.distant_lights,
             "volumetric-light" => &mut self.volumetric_light,
@@ -647,6 +658,7 @@ impl Graphics {
             (self.subsurface_scattering && self.physical_pbr, "subsurface scattering"),
             (self.ssgi, "screen-space global illumination"),
             (self.screen_space_reflections, "screen-space reflections on authored materials"),
+            (self.legacy_env_reflections && self.physical_pbr && self.authored_reflections, "legacy environment reflections"),
             (self.distant_lights, "distant lights"),
             (self.rt_bounce_light, "ray-traced bounce light"),
             (self.rt_bounce_light && self.rt_bounce_outdoors, "ray-traced bounce light outdoors"),

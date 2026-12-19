@@ -2551,9 +2551,9 @@ graphics preset leaves the switch off. Enhanced turns it on.
   the hour, weather or room light changed the reflections; the cube is then blurred for
   rough surfaces. Water, the player, decals and sun shadows are left out of it, and
   everything in it reflects as if far away. Until the first capture is ready the Sky and
-  room cube is shown; under Physical lighting Scene captures nothing and reflects as Sky and
-  room does. Scene costs frame rate and is chosen in no look. A metal's base colour is lifted
-  by its set's metal gain (12 by default) so it reflects as a metal. Only authored materials
+  room cube is shown; under Physical lighting the capture sits beside the sky's light (it
+  replaces only the reflection, not the sky's fill). Scene costs frame rate and is chosen
+  in no look. A metal's base colour is lifted by its set's metal gain (12 by default) so it reflects as a metal. Only authored materials
   reflect: the game's own materials, terrain, trees, grass and water are unchanged. Nothing
   changes without a pack, or with Authored materials off. Off: metallic stays held at 0 and
   no cube is made. Read once at the start, so a change applies at the next start. Not in the
@@ -2564,6 +2564,14 @@ graphics preset leaves the switch off. Enhanced turns it on.
   `authored-reflections` Sky and room, `authored-reflections-scene` Scene)
 - More: docs/spec-notes/pbr-materials.md ("Reflections on authored materials", "The
   captured scene"), docs/design/graphics-enhanced.md §8.9
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `legacy-env-reflections`: Legacy environment reflections
+
+- On the page: On: metal, chrome and glass shapes reflect the live sky or scene cube under Physical lighting instead of static maps. Takes effect at the next start.
+- In full: [design, #8734 stage 1] Off in every preset. When on together with Physical lighting and Reflections on authored materials (Sky and room or Scene), non-authored shapes that carry `SF_Environment_Mapping` or `SF_Window_Environment_Mapping` reflect the world camera's live cube instead of their static slot-4 `_e.dds` cubemap, preserving chromatic tint and inferred roughness from the static cubemap. Works with no `_orm` pack mounted; leaves Classic lighting unchanged.
+- Command-line switches: `--graphics-only` (`legacy-env-reflections`)
+- More: docs/spec-notes/pbr-materials.md
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `screen-space-reflections`: Screen-space reflections (experimental)
