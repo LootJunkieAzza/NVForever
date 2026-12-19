@@ -19,6 +19,11 @@ No settings row is added. If one is added later it follows
 
 ## The page layout
 
+[design] On first entry a warning sits over both panes while the sidebar stays usable.
+The dialog fits the page width and scrolls its text above the buttons. Windows suggests
+Mod Organizer 2 and Linux suggests Fallout Linux Manager (FOLM). Other systems show
+only the warning. See the [dismissal rules](../spec-notes/mod-manager.md#first-visit-to-mods).
+
 The Mods page follows Mod Organizer 2's arrangement, as the maintainer suggested on
 [#3122](https://github.com/LootJunkieAzza/NVForever/pull/3122). The layout and ideas
 come from MO2; its code does not. Only this page changes.
