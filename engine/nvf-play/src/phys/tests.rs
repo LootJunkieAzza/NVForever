@@ -281,6 +281,92 @@ fn after_a_load_an_enable_parents_children_collide_by_its_saved_state() {
     assert!(!p.has_collision(alone));
 }
 
+/// How [`nested_cell`] sets up made-up reference `i`: its enable parent and opposite
+/// flag. Two levels under [`ENABLE_PARENT`]: 0 and 1 (opposite) follow it, 2 and 5
+/// (opposite) follow 0, 3 follows 1; 4 has no parent.
+fn nested(i: u32) -> Option<(u32, bool)> {
+    match i {
+        0 => Some((ENABLE_PARENT, false)),
+        1 => Some((ENABLE_PARENT, true)),
+        2 => Some((fake_ref(0, 0, 0), false)),
+        3 => Some((fake_ref(0, 0, 1), false)),
+        5 => Some((fake_ref(0, 0, 0), true)),
+        _ => None,
+    }
+}
+
+/// [`fake_cell`] with its six references parented as [`nested`] says.
+fn nested_cell(job: &Job) -> Prepared {
+    let mut c = fake_cell(job);
+    for (i, e) in c.refs.iter_mut().take(6).enumerate() {
+        e.placement.as_mut().expect("placed").enable_parent = nested(i as u32);
+    }
+    c
+}
+
+/// The simulation's side of [`nested_cell`].
+fn nested_sim() -> SimState {
+    use fnv_sim::refs::{EnableParent, PlacedRef};
+    let child = |i: u32| {
+        let enable_parent = nested(i).map(|(p, opposite)| EnableParent { reference: FormId(p), opposite, pop_in: false });
+        PlacedRef { enable_parent, ..crate::sim::placed_ref(fake_ref(0, 0, i)) }
+    };
+    SimState::over_placed(std::iter::once(crate::sim::placed_ref(ENABLE_PARENT)).chain((0..6).map(child)))
+}
+
+/// Issue #8300: while its cell is loaded, a script's Disable or Enable of an enable
+/// parent names every reference under it, at every level, and each one's collision goes
+/// or comes by its state then: the children set opposite the other way, a child of a
+/// child with it, the references without a parent not at all (Point Lookout's Calvert
+/// Mansion, whose marker the blast's script disables with the player in front of it).
+#[test]
+fn a_script_switching_an_enable_parent_switches_its_childrens_collision_at_every_level() {
+    let d = play_data();
+    let mut sim = nested_sim();
+    let mut rt = crate::script::ScriptState::over_no_plugins().rt.unwrap();
+    rt.index_enable_children(sim.refs);
+    let mut p = PhysState { fake: Some(nested_cell), loader: loader::Loader::manual(), ..Default::default() };
+    let cell = PhysCell::Exterior(0, 0);
+    let refs: [u32; 6] = std::array::from_fn(|i| fake_ref(0, 0, i as u32));
+    let solid = |p: &PhysState| refs.map(|r| p.has_collision(r));
+    // What `crate::script` sends as `RefChanged` after the script ran, and `ref_changed` does.
+    let run = |rt: &mut crate::script::Runtime, sim: &mut SimState, p: &mut PhysState, on: u32, source: &str| {
+        let named = rt.changed_by_script(sim, d.index, FormId(on), source);
+        for r in &named {
+            p.sync_ref(&LoadCtx { d: &d, sim, data: None }, r.0);
+        }
+        named
+    };
+
+    p.load(&LoadCtx { d: &d, sim: &sim, data: None }, cell);
+    let as_placed = [true, false, true, false, true, false];
+    assert_eq!(solid(&p), as_placed, "the parent enabled, as the plugins place it");
+
+    let named = run(&mut rt, &mut sim, &mut p, ENABLE_PARENT, "Disable\n");
+    for i in [0, 1, 2, 3, 5] {
+        assert!(named.contains(&FormId(refs[i])), "reference {i} is under the parent: named");
+    }
+    assert!(named.contains(&FormId(ENABLE_PARENT)));
+    assert!(!named.contains(&FormId(refs[4])), "no parent: not named");
+    assert_eq!(solid(&p), [false, true, false, true, true, true], "the parent disabled: each one the other way, the one without a parent as it was");
+
+    // A plain Disable of a reference that has an enable parent does nothing.
+    assert!(run(&mut rt, &mut sim, &mut p, refs[1], "Disable\n").is_empty());
+    assert_eq!(solid(&p), [false, true, false, true, true, true]);
+
+    let named = run(&mut rt, &mut sim, &mut p, ENABLE_PARENT, "Enable\n");
+    for i in [0, 1, 2, 3, 5] {
+        assert!(named.contains(&FormId(refs[i])), "reference {i} is named again");
+    }
+    assert_eq!(solid(&p), as_placed, "the parent enabled again: as placed");
+
+    // A cell loaded after the switch is built by the state then.
+    run(&mut rt, &mut sim, &mut p, ENABLE_PARENT, "Disable 0\n");
+    p.unload(cell);
+    p.load(&LoadCtx { d: &d, sim: &sim, data: None }, cell);
+    assert_eq!(solid(&p), [false, true, false, true, true, true]);
+}
+
 #[test]
 fn a_destroyed_reference_collides_as_its_destruction_model_and_back() {
     let (d, sim) = (play_data(), sim());
