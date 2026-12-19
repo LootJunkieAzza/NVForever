@@ -1221,6 +1221,15 @@ type StepHooks<'w> = (
     Option<Res<'w, crate::codemod_p4a::RootMotionOverride>>,
 );
 
+/// The step's blocks, collision switch and inertia, and what VATS holds (#8919).
+type StepHolds<'w, 's> = (
+    Option<ResMut<'w, crate::blocking::ActorBlocks>>,
+    Res<'w, NoClip>,
+    ResMut<'w, crate::inertia::MovementInertia>,
+    Option<Res<'w, crate::vats_mode::VatsMode>>,
+    Local<'s, VatsWatch>,
+);
+
 type StepSettings<'w> = (
     Option<Res<'w, crate::tweaks::TweakSettings>>,
     Option<ResMut<'w, PlayerControl>>,
@@ -2005,7 +2014,7 @@ fn step(
     (limbs, pace, perk_pace, reload_pace, stat_pace, toddler, sprinting): Paces,
     (turbo, mut load, mut rate): Meters,
     (mut seat, mut landed, mut p2b_hooks, root_motion): StepHooks,
-    (mut blocks, noclip, mut inertia, vats, mut watch): (Option<ResMut<crate::blocking::ActorBlocks>>, Res<NoClip>, ResMut<crate::inertia::MovementInertia>, Option<Res<crate::vats_mode::VatsMode>>, Local<VatsWatch>),
+    (mut blocks, noclip, mut inertia, vats, mut watch): StepHolds,
     (mut falls, mut fell, mut lunge): (Option<ResMut<crate::falls::Falls>>, MessageWriter<crate::falls::Fell>, ResMut<Lunge>),
     (tweaks, mut control, hold, off_chain): StepSettings,
     mut jump_events: jump_event::JumpEvents,

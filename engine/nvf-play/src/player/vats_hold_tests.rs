@@ -55,6 +55,9 @@ fn across(a: [f32; 3], b: [f32; 3]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
+/// A style's name and the mode it plays in.
+type Style = (&'static str, fn() -> VatsMode);
+
 #[derive(Clone, Copy, Debug)]
 enum Gait {
     Run,
@@ -106,7 +109,7 @@ fn without_vats_the_inertia_glides_on_after_the_keys() {
 #[test]
 fn vats_opened_at_a_run_a_walk_or_standing_leaves_the_player_where_they_stood() {
     for gait in [Gait::Run, Gait::Walk, Gait::Stand] {
-        let styles: [(&str, fn() -> VatsMode); 3] = [
+        let styles: [Style; 3] = [
             ("classic firing", || VatsMode::for_test_classic(Phase::Firing, None)),
             ("classic marking", || VatsMode::for_test_classic(Phase::Marking, None)),
             ("dead eye firing", || VatsMode::for_test_dead_eye(Phase::Firing)),
