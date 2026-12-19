@@ -304,6 +304,7 @@ fn refuses_ambiguous_ini_cross_source_and_unmanaged_directory() {
             repo: Repo("Other/Repo".into()),
             version: "1.0.0".into(),
             pinned: false,
+            sha256: None,
         },
     )
     .unwrap();
@@ -569,6 +570,7 @@ fn zip_rejects_unsafe_paths_links_case_aliases_and_special_files() {
         "CON.txt",
         "bad. ",
         ".nvforever-source.json",
+        ".nvforever-source.sha256",
     ] {
         let home = Home::new();
         let bytes = zip(|archive| {
@@ -1021,4 +1023,67 @@ fn dropping_home_lock_releases_it_even_with_a_duplicated_handle() {
     );
     drop(reacquired);
     drop(inherited);
+}
+
+#[test]
+fn an_install_records_the_package_hash_and_refuses_other_files_under_the_same_version() {
+    /// The receipt as the launcher read it before it recorded hashes.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OldReceipt {
+        #[allow(dead_code)]
+        repo: Repo,
+        version: String,
+        #[allow(dead_code)]
+        pinned: bool,
+    }
+    let home = Home::new();
+    let repo = Repo("Community/CodeMods".into());
+    let toml = fixture_toml("1.0.0");
+    let bytes = fixture_zip(&toml);
+    let (release, sums) = fixture_release(&repo, &toml, &bytes);
+    install_bytes(
+        &home.0,
+        &repo,
+        "test-mod",
+        &release,
+        None,
+        false,
+        sums.as_bytes(),
+        &bytes,
+    )
+    .unwrap();
+    let target = home.0.root.join("codemods/test-mod");
+    let old: OldReceipt =
+        serde_json::from_slice(&fs::read(target.join(".nvforever-source.json")).unwrap()).unwrap();
+    assert_eq!(old.version, "1.0.0");
+    let one = receipt(&target).unwrap().unwrap();
+    assert_eq!(one.sha256.as_deref(), Some(release.sha256.as_str()));
+    set_pin(&home.0, "test-mod", &one, true).unwrap();
+    set_pin(
+        &home.0,
+        "test-mod",
+        &receipt(&target).unwrap().unwrap(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(receipt(&target).unwrap().unwrap(), one);
+
+    let other = zip_with_component(&toml, "mod.wasm", SimpleFileOptions::default(), |a| {
+        a.write_all(b"other bytes").unwrap()
+    });
+    let (changed, sums) = fixture_release(&repo, &toml, &other);
+    let error = install_bytes(
+        &home.0,
+        &repo,
+        "test-mod",
+        &changed,
+        Some(&one),
+        false,
+        sums.as_bytes(),
+        &other,
+    )
+    .unwrap_err();
+    assert!(error.contains("without a new version"), "{error}");
+    assert_eq!(receipt(&target).unwrap().unwrap(), one);
 }

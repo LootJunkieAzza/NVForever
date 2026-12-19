@@ -7,6 +7,9 @@ use std::path::{Component, Path, PathBuf};
 
 const REGISTRY: &str = "codemod_sources.toml";
 const RECEIPT: &str = ".nvforever-source.json";
+/// The installed package's SHA-256, in its own file: a launcher from before it refuses a
+/// receipt with a field it doesn't know.
+const RECEIPT_HASH: &str = ".nvforever-source.sha256";
 const BROWSER: &str = ".codemod-browser";
 const MANIFEST: u64 = 64 * 1024;
 /// Where the game keeps which code mods are on and the permissions accepted for each
@@ -98,10 +101,23 @@ pub(super) struct Receipt {
     pub(super) repo: Repo,
     pub(super) version: String,
     pub(super) pinned: bool,
+    /// None for an install from before the hash was recorded: nothing is compared.
+    #[serde(skip)]
+    pub(super) sha256: Option<String>,
+}
+
+impl Receipt {
+    /// Whether `release` has the installed version's number but other files.
+    pub(super) fn changed(&self, release: &Release) -> bool {
+        version::compare(&release.info.version, &self.version).is_some_and(|o| o.is_eq())
+            && self.sha256.as_ref().is_some_and(|h| *h != release.sha256)
+    }
 }
 
 pub(super) struct Local {
     pub(super) installed: BTreeMap<String, Option<Receipt>>,
+    /// The permissions each installed package's own manifest asks for.
+    pub(super) permissions: BTreeMap<String, BTreeSet<String>>,
     versions: BTreeMap<String, String>,
     enabled: BTreeSet<String>,
     plugins: BTreeSet<String>,
@@ -116,6 +132,7 @@ impl Local {
     ) -> Result<Self, String> {
         let mut local = Self {
             installed: BTreeMap::new(),
+            permissions: BTreeMap::new(),
             versions: BTreeMap::new(),
             enabled: BTreeSet::new(),
             plugins: active_plugins,
@@ -142,6 +159,7 @@ impl Local {
             if owned {
                 self.versions.remove(&id);
                 self.enabled.remove(&id);
+                self.permissions.remove(&id);
             }
             if let Some(present) = read_present(&path)
                 .ok()
@@ -151,6 +169,7 @@ impl Local {
                     self.enabled.insert(id.clone());
                 }
                 self.versions.insert(id.clone(), present.version);
+                self.permissions.insert(id.clone(), present.permissions);
             }
             if owned {
                 self.installed.insert(id, receipt(&path).unwrap_or(None));
@@ -361,6 +380,9 @@ fn install_bytes(
     if previous.is_some_and(|r| r.pinned) && !pin {
         return Err("Unpin the installed version before updating.".into());
     }
+    if previous.is_some_and(|r| r.changed(release)) {
+        return Err("The source changed this package without a new version.".into());
+    }
 
     let stage = state.join("staging");
     remove_tree(&stage).map_err(string)?;
@@ -438,6 +460,7 @@ fn install_bytes(
                 repo: repo.clone(),
                 version: manifest.info.version,
                 pinned: pin,
+                sha256: Some(release.sha256.clone()),
             },
         )?;
         // A manual package can appear while the archive is being unpacked.
@@ -606,15 +629,28 @@ fn read_manifest(folder: &Path) -> Result<Manifest, String> {
 }
 
 fn receipt(folder: &Path) -> Result<Option<Receipt>, String> {
-    read_local(&folder.join(RECEIPT), MAX_METADATA)
+    let receipt: Option<Receipt> = read_local(&folder.join(RECEIPT), MAX_METADATA)
         .map_err(string)?
         .map(|b| serde_json::from_slice(&b).map_err(string))
-        .transpose()
+        .transpose()?;
+    Ok(receipt.map(|mut receipt| {
+        // A hash that can't be read checks nothing; it never takes the mod from the browser.
+        receipt.sha256 = read_local(&folder.join(RECEIPT_HASH), 128)
+            .ok()
+            .flatten()
+            .and_then(|b| String::from_utf8(b).ok())
+            .filter(|hash| valid_hash(hash));
+        receipt
+    }))
 }
 
 fn store_receipt(folder: &Path, receipt: &Receipt) -> Result<(), String> {
     let bytes = serde_json::to_vec(receipt).map_err(string)?;
-    write_atomic(&folder.join(RECEIPT), &bytes).map_err(string)
+    write_atomic(&folder.join(RECEIPT), &bytes).map_err(string)?;
+    if let Some(hash) = &receipt.sha256 {
+        write_atomic(&folder.join(RECEIPT_HASH), hash.as_bytes()).map_err(string)?;
+    }
+    Ok(())
 }
 
 fn ini_text(home: &EngineHome) -> io::Result<String> {
@@ -1026,10 +1062,9 @@ fn unpack(bytes: &[u8], stage: &Path) -> Result<(), String> {
             None | Some(0 | 0o100000 | 0o040000)
         );
         if !safe_relative(name)
-            || name
-                .split('/')
-                .next()
-                .is_some_and(|s| s.eq_ignore_ascii_case(RECEIPT))
+            || name.split('/').next().is_some_and(|s| {
+                s.eq_ignore_ascii_case(RECEIPT) || s.eq_ignore_ascii_case(RECEIPT_HASH)
+            })
             || entry.enclosed_name().is_none()
             || entry.is_symlink()
             || !regular_type

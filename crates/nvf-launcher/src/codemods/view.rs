@@ -8,6 +8,16 @@ use eframe::egui::{self, RichText};
 use fnv_install::EngineHome;
 use std::sync::mpsc::{self, Receiver};
 
+mod store;
+use store::badge;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    #[default]
+    Browse,
+    Installed,
+}
+
 #[derive(Default)]
 pub(crate) struct Browser {
     sources: Vec<Repo>,
@@ -24,7 +34,18 @@ pub(crate) struct Browser {
     tier_filter: Option<Tier>,
     permission_filter: Option<&'static str>,
     state_filter: StatusFilter,
+    sort: SortBy,
+    /// List a third party's mods whose ID an official mod also uses.
+    show_copies: bool,
+    /// The tier and permission filters are open.
+    more_filters: bool,
+    tab: Tab,
+    /// The mod whose details replace the grid.
     selected: Option<(Repo, String)>,
+    /// The card Back returns the focus to, and whether it has asked for it.
+    back_to: Option<((Repo, String), bool)>,
+    /// Screenshot aid: the mod whose details open once a source lists it.
+    open_id: Option<String>,
     rollback: Option<String>,
     developer: developer::Options,
     developer_popup: Option<DeveloperPopup>,
@@ -39,6 +60,43 @@ struct DeveloperPopup {
     listening: bool,
     /// F8, the panel's own key, was just pressed for it.
     refused_f8: bool,
+}
+
+/// The filter row's fixed widths, so it stays one row in the smallest window.
+const SOURCE_WIDTH: f32 = 130.0;
+const STATUS_WIDTH: f32 = 140.0;
+const SORT_WIDTH: f32 = 116.0;
+
+/// A combo box exactly `width` wide, its selected text cut with an ellipsis.
+fn filter_combo(
+    ui: &mut egui::Ui,
+    id: &str,
+    width: f32,
+    selected: String,
+    menu: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
+    // As tall as the buttons beside it, or the theme's padding makes the row step down.
+    let text = ui.text_style_height(&egui::TextStyle::Button);
+    let height = (text + 2.0 * ui.spacing().button_padding.y).max(ui.spacing().interact_size.y);
+    let size = egui::vec2(width, height);
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        egui::ComboBox::from_id_salt(id)
+            .width(width)
+            .truncate()
+            .selected_text(selected)
+            .show_ui(ui, menu)
+            .response
+    })
+    .inner
+}
+
+/// The order of the cards; official mods come first in both.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum SortBy {
+    #[default]
+    Name,
+    Source,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -136,23 +194,22 @@ impl Browser {
         }
     }
 
+    /// The developer controls, in the row the caller has open.
     fn developer_row(&mut self, ui: &mut egui::Ui, home: &EngineHome) {
-        ui.horizontal(|ui| {
-            let mut on = self.developer.mode;
-            let idle = self.operation.is_none();
-            if ui
-                .add_enabled(idle, egui::Checkbox::new(&mut on, "Developer mode"))
-                .changed()
-            {
-                self.set_developer_mode(home, on);
-            }
-            if ui
-                .add_enabled(idle, egui::Button::new("Developer options…"))
-                .clicked()
-            {
-                self.open_developer_options(false);
-            }
-        });
+        let mut on = self.developer.mode;
+        let idle = self.operation.is_none();
+        if ui
+            .add_enabled(idle, egui::Checkbox::new(&mut on, "Developer mode"))
+            .changed()
+        {
+            self.set_developer_mode(home, on);
+        }
+        if ui
+            .add_enabled(idle, egui::Button::new("Developer options…"))
+            .clicked()
+        {
+            self.open_developer_options(false);
+        }
     }
 
     /// `ini` is NVForever.ini, for the game's controls.
@@ -241,7 +298,28 @@ impl Browser {
     }
 
     pub(crate) fn page(&mut self, ui: &mut egui::Ui, home: Option<&EngineHome>, ini: &str) {
-        ui.heading("Code Mods");
+        ui.horizontal(|ui| {
+            ui.heading("Code Mods");
+            ui.add_space(12.0);
+            for (tab, label) in [(Tab::Browse, "Browse"), (Tab::Installed, "Installed")] {
+                if ui.selectable_label(self.tab == tab, label).clicked() {
+                    self.tab = tab;
+                    self.selected = None;
+                    self.back_to = None;
+                    self.rollback = None;
+                }
+            }
+            // Beside the tabs, so the filters fit one row in the smallest window.
+            if self.selected.is_none() {
+                ui.add_space(12.0);
+                let width = ui.available_width().min(280.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .hint_text("Search code mods")
+                        .desired_width(width),
+                );
+            }
+        });
         let Some(home) = home else {
             ui.label("NVForever needs a home folder before it can manage code mods.");
             return;
@@ -281,7 +359,9 @@ impl Browser {
             self.reload(home, ui.ctx());
         }
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            // Whole controls move to the next row, never the words inside one.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             if ui
                 .add_enabled(self.operation.is_none(), egui::Button::new("Add Source…"))
                 .clicked()
@@ -298,23 +378,34 @@ impl Browser {
                 self.open();
                 self.reload(home, ui.ctx());
             }
+            self.developer_row(ui, home);
             if self.refresh.is_some() || self.operation.is_some() {
                 ui.spinner();
                 ui.label(if self.operation.is_some() {
-                    "Applying change…"
+                    "Applying…"
                 } else {
-                    "Checking sources…"
+                    "Checking…"
                 });
             }
         });
         if let Some((note, error)) = &self.note {
             ui.colored_label(if *error { theme::p().bad } else { theme::p().good }, note);
         }
-        self.developer_row(ui, home);
-        self.source_list(ui);
-        self.filters(ui);
-        ui.separator();
-        if let Some(action) = self.columns(ui) {
+        self.open_from_aid();
+        let action = if self.selected.is_some() {
+            ui.separator();
+            self.details(ui)
+        } else {
+            self.source_list(ui);
+            self.filters(ui);
+            // The third-party line takes the separator's place, to keep the first card row in.
+            if !self.copies_row(ui) {
+                ui.separator();
+            }
+            self.grid(ui);
+            None
+        };
+        if let Some(action) = action {
             self.run(home.clone(), ui.ctx().clone(), action);
         }
         self.source_dialog(ui.ctx(), home);
@@ -425,33 +516,36 @@ impl Browser {
         });
     }
 
+    fn filtered(&self) -> bool {
+        !self.search.trim().is_empty()
+            || self.state_filter != StatusFilter::All
+            || self.source_filter.is_some()
+            || self.tier_filter.is_some()
+            || self.permission_filter.is_some()
+    }
+
+    fn clear_filters(&mut self) {
+        self.search.clear();
+        self.state_filter = StatusFilter::All;
+        self.source_filter = None;
+        self.tier_filter = None;
+        self.permission_filter = None;
+    }
+
     fn filters(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search code mods"));
-            egui::ComboBox::from_id_salt("codemod-source")
-                .selected_text(self.source_filter.as_ref().map_or("All sources", |r| &r.0))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.source_filter, None, "All sources");
-                    for repo in &self.sources {
-                        ui.selectable_value(&mut self.source_filter, Some(repo.clone()), &repo.0);
-                    }
-                });
-            egui::ComboBox::from_id_salt("codemod-tier")
-                .selected_text(self.tier_filter.map_or("All tiers", tier_name))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.tier_filter, None, "All tiers");
-                    for tier in [Tier::Visual, Tier::Gameplay] {
-                        ui.selectable_value(&mut self.tier_filter, Some(tier), tier_name(tier));
-                    }
-                });
-            egui::ComboBox::from_id_salt("codemod-permission")
-                .selected_text(self.permission_filter.unwrap_or("All permissions"))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.permission_filter, None, "All permissions");
-                    for &(permission, words) in PERMISSIONS {
-                        ui.selectable_value(&mut self.permission_filter, Some(permission), words);
-                    }
-                });
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            let source = self.source_filter.as_ref().map(|r| r.0.clone());
+            let shown = source.clone().unwrap_or_else(|| "All sources".to_owned());
+            let response = filter_combo(ui, "codemod-source", SOURCE_WIDTH, shown, |ui| {
+                ui.selectable_value(&mut self.source_filter, None, "All sources");
+                for repo in &self.sources {
+                    ui.selectable_value(&mut self.source_filter, Some(repo.clone()), &repo.0);
+                }
+            });
+            if let Some(source) = source {
+                response.on_hover_text(source);
+            }
             let choices = [
                 (StatusFilter::All, "All statuses"),
                 (StatusFilter::Compatible, "Compatible"),
@@ -463,280 +557,101 @@ impl Browser {
                 .iter()
                 .find(|(s, _)| *s == self.state_filter)
                 .map_or("", |(_, name)| *name);
-            egui::ComboBox::from_id_salt("codemod-status")
-                .selected_text(name)
-                .show_ui(ui, |ui| {
-                    for (status, name) in choices {
-                        ui.selectable_value(&mut self.state_filter, status, name);
-                    }
-                });
+            filter_combo(ui, "codemod-status", STATUS_WIDTH, name.to_owned(), |ui| {
+                for (status, name) in choices {
+                    ui.selectable_value(&mut self.state_filter, status, name);
+                }
+            })
+            .on_hover_text(name);
+            let sorts = [
+                (SortBy::Name, "By name"),
+                (SortBy::Source, "By source"),
+            ];
+            let shown = sorts[usize::from(self.sort == SortBy::Source)].1;
+            filter_combo(ui, "codemod-sort", SORT_WIDTH, shown.to_owned(), |ui| {
+                for (sort, name) in sorts {
+                    ui.selectable_value(&mut self.sort, sort, name);
+                }
+            })
+            .on_hover_text(shown);
+            self.more_filters_button(ui);
+            if self.filtered() && ui.button("Clear filters").clicked() {
+                self.clear_filters();
+            }
         });
     }
 
-    fn visible(&self, repo: &Repo, entry: &Entry, search: &str) -> bool {
-        let released = &entry.current;
-        let local = self.local.as_ref().and_then(|l| l.installed.get(&entry.id));
-        let installed = local.is_some_and(|r| r.as_ref().is_none_or(|r| r.repo.matches(repo)));
-        let status = match self.state_filter {
-            StatusFilter::All => true,
-            StatusFilter::Compatible => released.compatible(),
-            StatusFilter::Incompatible => !released.compatible(),
-            StatusFilter::Installed => installed,
-            StatusFilter::UpdateAvailable => {
-                updateable(repo, entry, local.and_then(Option::as_ref))
-            }
+    /// The tier and permission filters, in a pop-up so they take no room from the cards.
+    fn more_filters_button(&mut self, ui: &mut egui::Ui) {
+        let set =
+            usize::from(self.tier_filter.is_some()) + usize::from(self.permission_filter.is_some());
+        let label = if set == 0 {
+            "More filters".to_owned()
+        } else {
+            format!("More filters ({set})")
         };
-        status
-            && self.source_filter.as_ref().is_none_or(|r| r.matches(repo))
-            && self.tier_filter.is_none_or(|t| t == released.tier)
-            && self
-                .permission_filter
-                .is_none_or(|p| released.info.permissions.contains(p))
-            && (search.is_empty()
-                || [&entry.id, &released.info.name, &released.info.description]
-                    .iter()
-                    .any(|s| s.to_lowercase().contains(search)))
-    }
-
-    fn columns(&mut self, ui: &mut egui::Ui) -> Option<Action> {
-        let search = self.search.trim().to_lowercase();
-        let mut select = None;
-        let mut action = None;
-        ui.columns(2, |columns| {
-            egui::ScrollArea::vertical()
-                .id_salt("codemod-results")
-                .show(&mut columns[0], |ui| {
-                    let mut shown = false;
-                    for (repo, catalog) in &self.catalogs {
-                        let Ok(catalog) = catalog else { continue };
-                        for entry in catalog
-                            .mods
-                            .iter()
-                            .filter(|e| self.visible(repo, e, &search))
-                        {
-                            shown = true;
-                            let selected = self
-                                .selected
-                                .as_ref()
-                                .is_some_and(|(r, id)| repo.matches(r) && *id == entry.id);
-                            let installed = self
-                                .local
-                                .as_ref()
-                                .and_then(|l| l.installed.get(&entry.id))
-                                .and_then(Option::as_ref);
-                            let name = &entry.current.info.name;
-                            let version = &entry.current.info.version;
-                            ui.push_id((&repo.0, &entry.id), |ui| {
-                                if ui
-                                    .selectable_label(selected, format!("{name}  {version}"))
-                                    .clicked()
-                                {
-                                    select = Some((repo.clone(), entry.id.clone()));
-                                }
-                                ui.horizontal_wrapped(|ui| {
-                                    badge(ui, repo);
-                                    if updateable(repo, entry, installed) {
-                                        ui.colored_label(theme::p().good, "Update available");
-                                    } else if let Some(receipt) =
-                                        installed.filter(|r| r.repo.matches(repo))
-                                    {
-                                        ui.colored_label(
-                                            theme::p().weak,
-                                            format!("Installed {}", receipt.version),
-                                        );
-                                    }
-                                });
-                                ui.separator();
-                            });
-                        }
-                        for id in catalog
-                            .unreadable
-                            .iter()
-                            .filter(|id| id.contains(&search) && self.state_filter == StatusFilter::All)
-                        {
-                            shown = true;
-                            ui.push_id((&repo.0, id, "unreadable"), |ui| {
-                                ui.add_enabled(false, egui::Label::new(id.as_str()));
-                                ui.colored_label(theme::p().weak, UNREADABLE);
-                                ui.separator();
-                            });
-                        }
-                    }
-                    if !shown && self.refresh.is_none() {
-                        ui.label("No code mods match these filters.");
-                    }
-                    self.orphans(ui, &search, &mut select);
-                });
-            if let Some(selection) = select.take() {
-                self.selected = Some(selection);
-                self.rollback = None;
-            }
-            egui::ScrollArea::vertical()
-                .id_salt("codemod-inspector")
-                .show(&mut columns[1], |ui| {
-                    action = self.inspect(ui);
-                });
-        });
-        action
-    }
-
-    fn orphans(&self, ui: &mut egui::Ui, search: &str, select: &mut Option<(Repo, String)>) {
-        if !matches!(
-            self.state_filter,
-            StatusFilter::All | StatusFilter::Installed
-        ) || self.permission_filter.is_some()
-            || self.tier_filter.is_some()
-        {
+        let button = ui.add(egui::Button::new(label).selected(self.more_filters));
+        if button.clicked() {
+            self.more_filters = !self.more_filters;
+        }
+        if !self.more_filters {
             return;
         }
-        let Some(local) = &self.local else { return };
-        for (id, receipt) in &local.installed {
-            let Some(receipt) = receipt else { continue };
-            let listed = self.catalogs.iter().any(|(repo, result)| {
-                receipt.repo.matches(repo)
-                    && result
-                        .as_ref()
-                        .is_ok_and(|c| c.mods.iter().any(|entry| entry.id == *id))
-            });
-            if !listed
-                && id.contains(search)
-                && self
-                    .source_filter
-                    .as_ref()
-                    .is_none_or(|r| r.matches(&receipt.repo))
-                && ui
-                    .selectable_label(
-                        self.selected
-                            .as_ref()
-                            .is_some_and(|(r, s)| receipt.repo.matches(r) && s == id),
-                        format!("{id} · Installed {}", receipt.version),
-                    )
-                    .clicked()
-            {
-                *select = Some((receipt.repo.clone(), id.clone()));
-            }
-        }
-    }
-
-    fn inspect(&mut self, ui: &mut egui::Ui) -> Option<Action> {
-        let Some((repo, id)) = self.selected.clone() else {
-            ui.label("Select a code mod to see its release and permissions.");
-            return None;
-        };
-        let local = self.local.as_ref()?;
-        let installed = local.installed.get(&id);
-        let owned = installed
-            .and_then(Option::as_ref)
-            .filter(|r| r.repo.matches(&repo));
-        let entry = self
-            .catalogs
-            .iter()
-            .find(|(source, _)| source.matches(&repo))
-            .and_then(|(_, r)| r.as_ref().ok())
-            .and_then(|c| c.mods.iter().find(|e| e.id == id));
-        let mut action = None;
-        ui.heading(entry.map_or(id.as_str(), |e| &e.current.info.name));
-        badge(ui, &repo);
-        ui.hyperlink_to(&repo.0, repo.url());
-        let can_change = self.operation.is_none();
-        if let Some(receipt) = owned {
-            ui.label(format!(
-                "Installed version {}{}",
-                receipt.version,
-                if receipt.pinned { " · Pinned" } else { "" }
-            ));
-            ui.horizontal_wrapped(|ui| {
-                let pin_label = if receipt.pinned {
-                    "Unpin"
-                } else {
-                    "Pin installed version"
-                };
-                if ui
-                    .add_enabled(can_change, egui::Button::new(pin_label))
-                    .clicked()
-                {
-                    action = Some(Action::Pin(id.clone(), receipt.clone(), !receipt.pinned));
-                }
-                if ui
-                    .add_enabled(can_change, egui::Button::new("Uninstall…"))
-                    .clicked()
-                {
-                    self.confirmation = Some(Confirm::Uninstall(id.clone(), receipt.clone()));
-                }
-            });
-        } else if installed.is_some() {
-            ui.colored_label(
-                theme::p().weak,
-                "This ID is already installed from another source or outside the browser.",
-            );
-        }
-        let Some(entry) = entry else { return action };
-        let release = &entry.current;
-        let history = |old: &&Release| {
-            owned.is_some_and(|receipt| {
-                version::compare(&old.info.version, &receipt.version).is_some_and(|o| o.is_lt())
-            })
-        };
-        self.rollback = self.rollback.take().filter(|v| {
-            entry
-                .previous_versions
-                .iter()
-                .filter(history)
-                .any(|r| r.info.version == *v)
-        });
-        if entry.previous_versions.iter().any(|old| history(&old)) {
-            egui::ComboBox::from_id_salt("codemod-rollback")
-                .selected_text(
-                    self.rollback
-                        .as_deref()
-                        .unwrap_or("Choose an earlier version…"),
-                )
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.rollback, None, "Current release");
-                    for old in entry.previous_versions.iter().filter(history) {
-                        ui.selectable_value(
-                            &mut self.rollback,
-                            Some(old.info.version.clone()),
-                            &old.info.version,
-                        );
+        let counts = self.permission_counts();
+        // The list runs to the window's bottom before it scrolls: under the button are the
+        // tier row, the line and the pop-up's margins.
+        let below = ui.ctx().content_rect().bottom() - button.rect.bottom();
+        let height = (below - 80.0).max(120.0);
+        egui::Popup::from_response(&button)
+            .open_bool(&mut self.more_filters)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.tier_filter, None, "All tiers");
+                    for tier in [Tier::Visual, Tier::Gameplay] {
+                        ui.selectable_value(&mut self.tier_filter, Some(tier), tier_name(tier));
                     }
                 });
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .id_salt("codemod-permissions")
+                    .max_height(height)
+                    .min_scrolled_height(height)
+                    .show(ui, |ui| {
+                        ui.selectable_value(&mut self.permission_filter, None, "All permissions");
+                        for (&(permission, words), count) in PERMISSIONS.iter().zip(counts) {
+                            // Only what a mod on this tab has, and the one selected.
+                            if count == 0 && self.permission_filter != Some(permission) {
+                                continue;
+                            }
+                            ui.selectable_value(
+                                &mut self.permission_filter,
+                                Some(permission),
+                                format!("{words} ({count})"),
+                            );
+                        }
+                    });
+            });
+    }
+
+    /// The tick box for third-party copies, when there are any. Whether it was drawn.
+    fn copies_row(&mut self, ui: &mut egui::Ui) -> bool {
+        let hidden = self.shown().1;
+        if hidden == 0 && !(self.show_copies && self.any_copies()) {
+            return false;
         }
-        let old = self.rollback.as_ref().and_then(|v| {
-            entry
-                .previous_versions
-                .iter()
-                .find(|r| r.info.version == *v)
-        });
-        let reviewed = old.unwrap_or(release);
-        inspect_release(ui, reviewed, local);
-        let label = if old.is_some() {
-            Some("Rollback and pin")
-        } else if installed.is_none() {
-            Some("Install")
-        } else if updateable(&repo, entry, owned) {
-            Some("Update")
-        } else {
-            None
-        };
-        if let Some(label) = label {
-            if ui
-                .add_enabled(
-                    can_change && reviewed.compatible(),
-                    egui::Button::new(label),
-                )
-                .clicked()
-            {
-                action = Some(Action::Install {
-                    repo,
-                    id,
-                    release: Box::new(reviewed.clone()),
-                    installed: owned.cloned(),
-                    pin: old.is_some(),
-                });
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.show_copies, "Show third-party copies");
+            if hidden > 0 {
+                let copies = if hidden == 1 { "copy is" } else { "copies are" };
+                ui.colored_label(
+                    theme::p().weak,
+                    format!("{hidden} third-party {copies} hidden."),
+                );
             }
-        }
-        action
+        });
+        true
     }
 
     fn source_dialog(&mut self, ctx: &egui::Context, home: &EngineHome) {
@@ -868,62 +783,6 @@ fn tier_name(tier: Tier) -> &'static str {
     match tier {
         Tier::Visual => "Visual",
         Tier::Gameplay => "Gameplay",
-    }
-}
-
-fn badge(ui: &mut egui::Ui, repo: &Repo) {
-    let (label, color) = match repo.trust() {
-        SourceTrust::OfficialVerified => ("Official / Verified".to_string(), theme::p().good),
-        SourceTrust::ThirdParty => (format!("Third-Party Source ({})", repo.0), theme::p().weak),
-    };
-    ui.label(RichText::new(label).color(color).small().strong());
-}
-
-fn inspect_release(ui: &mut egui::Ui, release: &Release, local: &Local) {
-    ui.label(format!(
-        "{} · {} · API {}",
-        release.info.version,
-        tier_name(release.tier),
-        release.info.api
-    ));
-    ui.label(&release.info.description);
-    ui.label(format!(
-        "By {} · {}",
-        release.info.authors.join(", "),
-        release.info.license
-    ));
-    if let Some(reason) = release.unsupported() {
-        ui.colored_label(theme::p().bad, reason);
-    }
-    ui.separator();
-    ui.strong("Permissions");
-    if release.info.permissions.is_empty() {
-        ui.label("No additional permissions");
-    }
-    for (permission, words) in PERMISSIONS {
-        if release.info.permissions.contains(*permission) {
-            ui.label(*words).on_hover_text(*permission);
-        }
-    }
-    for permission in release.unknown_permissions() {
-        ui.colored_label(theme::p().bad, format!("Unknown permission: {permission}"));
-    }
-    if !release.requires.is_empty() {
-        ui.strong("Required code mods");
-        for requirement in &release.requires {
-            ui.label(format!("{} ({})", requirement.id, requirement.version));
-        }
-    }
-    if !release.plugins.is_empty() {
-        ui.strong("Expected plugins");
-        ui.label(release.plugins.join(", "));
-    }
-    for warning in local.warnings(release) {
-        ui.colored_label(crate::theme::p().gold, warning);
-    }
-    if !release.changelog.is_empty() {
-        ui.strong("Changelog");
-        ui.label(&release.changelog);
     }
 }
 
