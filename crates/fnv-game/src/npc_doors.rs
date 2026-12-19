@@ -268,6 +268,12 @@ struct AdmitRead<'g, 'a> {
     unit: &'g crate::data::Compiled,
     door: FormId,
     actor: FormId,
+    /// An `Activate` counts only under a guard that names the actor (doors, §5.3); off
+    /// for the furniture read, which asks whether any `Activate` can be reached.
+    named_only: bool,
+    /// Locals of the object's own script that a statement of its OnActivate blocks sets:
+    /// not known before the block runs (the furniture read; empty for doors).
+    set_in_block: Vec<u16>,
 }
 
 impl AdmitRead<'_, '_> {
@@ -291,6 +297,7 @@ impl AdmitRead<'_, '_> {
         use fnv_script::ir::VarSlot;
         let value = match v.var {
             VarSlot::Global { global } => self.form(global).and_then(|g| self.game.world.global(g).ok()).map(f64::from),
+            VarSlot::Local { index, .. } if v.on.is_none() && self.set_in_block.contains(&index) => None,
             VarSlot::Local { index, .. } => {
                 let key = match v.on {
                     None => Some(crate::game::InstKey::Ref { reference: self.door }),
@@ -414,7 +421,7 @@ impl AdmitRead<'_, '_> {
             }
             match st {
                 Stmt::Call { call } if self.activates_for_actor(call) => {
-                    if guard.named {
+                    if guard.named || !self.named_only {
                         return (true, Some(guard));
                     }
                 }
@@ -501,7 +508,64 @@ impl Game<'_> {
             return false;
         }
         let Some(unit) = self.ref_script(door).and_then(|s| self.data.enabled_script(s)) else { return false };
-        let read = AdmitRead { game: self, unit, door, actor };
+        let read = AdmitRead { game: self, unit, door, actor, named_only: true, set_in_block: Vec::new() };
         unit.program.blocks.iter().filter(|b| b.event == event::ON_ACTIVATE).any(|b| read.walk(&b.body, read.block_param(b)).0)
+    }
+
+    /// Whether `furniture`'s own OnActivate block keeps `actor` (an NPC or creature the
+    /// AI would seat on it) off it, read from the script without running it
+    /// (docs/spec-notes/furniture.md §11, #8294): the object has a block that runs for
+    /// the actor, and no call of `Activate` for the action reference can be reached in
+    /// it for that actor. An OnActivate block runs instead of the default activation, so
+    /// furniture whose block never activates it for an actor is not used by that actor.
+    ///
+    /// Read as [`Game::door_script_admits`] reads a door: `IsActionRef`, `GetActionRef`
+    /// compared and the block's own parameter are decided for the actor; globals and
+    /// `Quest.var` are read as they stand; anything else is not known and counts for the
+    /// actor (it may sit). A local the block itself sets (`set who to GetActionRef`), an
+    /// extended statement or a loop makes the read give up: not refused. So `false`
+    /// means "not known to refuse", never a promise that the block activates.
+    pub fn furniture_script_refuses(&self, actor: FormId, furniture: FormId) -> bool {
+        use fnv_script::ir::{Stmt, VarSlot};
+        let Some(unit) = self.ref_script(furniture).and_then(|s| self.data.enabled_script(s)) else { return false };
+        let blocks: Vec<&fnv_script::ir::Block> = unit.program.blocks.iter().filter(|b| b.event == event::ON_ACTIVATE).collect();
+        if blocks.is_empty() {
+            return false;
+        }
+        // What the blocks set of the script's own locals, and whether they hold a
+        // statement this read does not follow.
+        fn scan(body: &[Stmt], set: &mut Vec<u16>) -> bool {
+            body.iter().all(|st| match st {
+                Stmt::Set { target, .. } => {
+                    if let (None, VarSlot::Local { index, .. }) = (target.on, target.var) {
+                        set.push(index);
+                    }
+                    true
+                }
+                Stmt::If { arms, otherwise } => arms.iter().all(|a| scan(&a.body, set)) && otherwise.as_deref().is_none_or(|o| scan(o, set)),
+                Stmt::Return | Stmt::Call { .. } => true,
+                _ => false,
+            })
+        }
+        let mut set_in_block = Vec::new();
+        if !blocks.iter().all(|b| scan(&b.body, &mut set_in_block)) {
+            return false;
+        }
+        let read = AdmitRead { game: self, unit, door: furniture, actor, named_only: false, set_in_block };
+        let mut runs = false;
+        for b in blocks {
+            let param = read.block_param(b);
+            match param.truth() {
+                // Not this actor's block: it cannot take its activation over.
+                Some(false) => continue,
+                Some(true) => runs = true,
+                // A parameter that is no reference: left to the block.
+                None => return false,
+            }
+            if read.walk(&b.body, param).0 {
+                return false;
+            }
+        }
+        runs
     }
 }

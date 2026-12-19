@@ -1545,6 +1545,100 @@ fn door_script_admits_reads_the_guards_of_activate() {
     }
 }
 
+/// [design, #8294] Synthetic blocks, read for two actors without running them: furniture
+/// whose OnActivate block never reaches an `Activate` for an actor keeps that actor off
+/// it; whatever the read cannot know (a function, a local the block sets, an extended
+/// statement) counts for the actor; a block that is not the actor's does not count.
+#[test]
+fn furniture_script_refuses_reads_the_guards_of_activate() {
+    let (traveller, lodger) = (FormId(R_TRAVEL), FormId(R_IN));
+    let cases: &[(&str, bool, bool)] = &[
+        // For the player only: every other actor is kept off.
+        ("begin OnActivate\nif IsActionRef player == 1\nif TestGlobal == 5\nActivate\nendif\nendif\nend\n", true, true),
+        ("begin OnActivate\nif IsActionRef player\nActivate player\nendif\nend\n", true, true),
+        // Activated for whoever comes, after something for the player alone.
+        ("begin OnActivate\nif IsActionRef player\nset TestGlobal to 1\nendif\nActivate\nend\n", false, false),
+        ("begin OnActivate\nif IsActionRef player\nset TestGlobal to 1\nelse\nActivate\nendif\nend\n", false, false),
+        // For one actor by name.
+        ("begin OnActivate\nif GetActionRef == TravellerRef\nActivate\nendif\nend\n", false, true),
+        ("begin OnActivate\nif IsActionRef TravellerRef == 0\nreturn\nendif\nActivate\nend\n", false, true),
+        // No Activate at all: the block takes the activation and gives nothing back.
+        ("begin OnActivate\nset TestGlobal to 1\nend\n", true, true),
+        // A function the read does not know: left to the block.
+        ("begin OnActivate\nif GetDead == 0\nActivate\nendif\nend\n", false, false),
+        // A local the block sets itself is not known before it runs.
+        ("short who\nbegin OnActivate\nset who to IsActionRef player\nif who == 1\nActivate\nendif\nend\n", false, false),
+        // A block for another reference does not run for these actors.
+        ("begin OnActivate player\nset TestGlobal to 1\nend\n", false, false),
+        // An Activate with the run-on-activate flag is no default activation.
+        ("begin OnActivate\nActivate TravellerRef 1\nend\n", true, true),
+        // No OnActivate block.
+        ("begin GameMode\nset TestGlobal to 1\nend\n", false, false),
+    ];
+    for &(body, t, l) in cases {
+        let source = format!("scn SeatReadScript\n{body}");
+        let f = fixture_with_locked_scripted_m1(&source);
+        let s = sim_with_locked_m1(&f, &[]);
+        assert_eq!(s.game.furniture_script_refuses(traveller, FormId(M1)), t, "traveller: {body}");
+        assert_eq!(s.game.furniture_script_refuses(lodger, FormId(M1)), l, "lodger: {body}");
+    }
+    // A reference without a script refuses no one.
+    let f = fixture();
+    let s = sim(&f, &[]);
+    assert!(!s.game.furniture_script_refuses(traveller, FormId(CHAIR_NEAR)));
+}
+
+/// [design, #8294] A sandboxing actor does not choose a seat whose script's OnActivate
+/// block activates it for the player only; the other seat is still taken, and the
+/// exclusion is told once. No furniture facts are set: the rule does not need them.
+#[test]
+fn a_sandbox_leaves_out_a_seat_whose_script_never_activates_it_for_the_actor() {
+    use fnv_game::data::Compiled;
+    use fnv_script::compile::{compile, env::LoadOrderIndex};
+    use fnv_script::unit::{Header, ScriptKind, ScriptUnit, UnitOwner};
+    let run = |scripted: bool| {
+        let mut f = fixture();
+        if scripted {
+            let plugins = vec![Plugin::parse(&plugin_bytes(), "Carry.esm".into()).unwrap()];
+            let lo = LoadOrder::new(&plugins).unwrap();
+            let names = LoadOrderIndex::build(&lo, &[]);
+            let source = "scn PlayerOnlySeatScript\nbegin OnActivate\nif IsActionRef player == 1\nActivate\nendif\nend\n";
+            let c = compile(source, &f.data.table, &names.env(0), None);
+            assert_eq!(c.errors().count(), 0, "{:?}", c.diags);
+            let decoded = fnv_script::decode(&c.bytes, &f.data.table);
+            assert_eq!(decoded.report.raw_total(), 0);
+            let script = FormId(0xF01);
+            let unit = ScriptUnit {
+                plugin: "Carry.esm".into(), owner: UnitOwner::Script { form: script.0 }, kind: ScriptKind::Object,
+                header: Header { ref_count: c.refs.len() as u32, compiled_size: c.bytes.len() as u32, variable_count: c.variables.len() as u32, flags: 0 },
+                variables: c.variables, refs: c.refs, has_scda: true, bytes: c.bytes, source: Some(source.into()),
+            };
+            let index = f.data.units.len();
+            let compiled = Compiled::new(unit, decoded.program, 0);
+            f.data.unit_by_key.insert(compiled.key(), index);
+            f.data.units.push(compiled);
+            f.data.scripts.insert(script, index);
+            let base = f.refs.refs[&FormId(CHAIR_NEAR)].base;
+            assert_ne!(base, f.refs.refs[&FormId(CHAIR_FAR)].base, "the two seats have bases of their own");
+            f.data.form_script.insert(base, script);
+        }
+        let mut s = sim(&f, &[R_HOUND]);
+        set_clock(&mut s, 16.5, 5.7);
+        let mut used = std::collections::BTreeSet::new();
+        for _ in 0..1500 {
+            s.run(1.0);
+            used.extend(s.ai.agents[&FormId(R_HOUND)].using.map(|f| f.0));
+        }
+        (used, eligibility(&s, R_HOUND))
+    };
+    let (used, told) = run(false);
+    assert!(used.contains(&CHAIR_NEAR) && told.is_empty(), "without the script the near seat is used: {used:?} {told:?}");
+    let (used, told) = run(true);
+    assert!(!used.contains(&CHAIR_NEAR), "{used:?}");
+    assert!(used.contains(&CHAIR_FAR), "the other seat is still taken: {used:?}");
+    assert_eq!(told, [(CHAIR_NEAR, "excluded", "script-does-not-activate")], "told once");
+}
+
 #[test]
 fn open_locked_in_place_doors_reach_actor_path_parameters() {
     // [design, #2716] Synthetic barrier across cell A, using a fixture reference:
