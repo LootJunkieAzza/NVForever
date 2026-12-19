@@ -858,7 +858,7 @@ impl Game<'_> {
 
     /// [`Game::apply_hit_effect`] with no hit to come: a Script effect's damage kills at once.
     pub(crate) fn start_hit_effect(&mut self, target: FormId, item: FormId, caster: Option<FormId>) -> Vec<crate::aid::Applied> {
-        if self.is_dead(target) || self.is_immune(target) {
+        if self.coop_blocks_hit(caster, target) || self.is_dead(target) || self.is_immune(target) {
             return Vec::new();
         }
         let mods = crate::aid::Mods { hit: true, ..crate::aid::Mods::default() };
@@ -1271,7 +1271,7 @@ impl Game<'_> {
     /// Do No Damage, so the scene goes on only if such a hit runs it (#2433); hypothesis:
     /// that is what the original does, observer check 134.]
     pub fn harmless_hit(&mut self, target: FormId, info: HitInfo) -> bool {
-        self.hit_object(target, info)
+        !self.coop_blocks_hit(info.attacker, target) && self.hit_object(target, info)
     }
 
     /// Tell the rules which weapon the animating side draws for `actor`

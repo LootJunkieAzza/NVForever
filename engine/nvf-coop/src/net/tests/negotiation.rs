@@ -180,6 +180,60 @@ fn incompatible_rules_and_cores_never_allocate_a_slot() {
 }
 
 #[test]
+fn friendly_fire_effects_negotiates_required_and_rejects_unpatched_or_legacy_peers() {
+    const FRIENDLY_FIRE_EFFECTS: u32 = 8119;
+    use crate::repl::{pack_effects, unpack_effects, Effect};
+    let hub = Hub::new();
+    let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+    let mut good = guest(&hub, 2);
+    let mut clock = Instant::now();
+    run(&mut [&mut host, &mut good], &mut clock, Duration::from_millis(10), |seen| welcomed(&seen[1]));
+    assert!(host.supports(addr(2), FRIENDLY_FIRE_EFFECTS));
+    assert!(good.supports(addr(1), FRIENDLY_FIRE_EFFECTS));
+    for item in pack_effects(&[Effect::HitCompanion { actor: 0, last: false }, Effect::HitCompanion { actor: 0x104C80, last: true }], crate::rel::ITEM_MAX) {
+        assert!(host.send_reliable(Some(1), item));
+    }
+    let seen = settle(&mut [&mut host, &mut good], &mut clock, Duration::from_millis(10));
+    let got: Vec<_> = seen[1]
+        .iter()
+        .filter_map(|e| match e {
+            Event::Reliable { item, .. } => unpack_effects(item),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(got, vec![Effect::HitCompanion { actor: 0, last: false }, Effect::HitCompanion { actor: 0x104C80, last: true }]);
+
+    // Peer missing 8119 (either side) or with a mismatched revision is refused with Incompatible without allocating a slot.
+    for (host_missing, rev_mismatch) in [(false, false), (true, false), (false, true)] {
+        let hub = Hub::new();
+        let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+        let mut guest = guest(&hub, 2);
+        if host_missing {
+            host.offer.without_feature(FRIENDLY_FIRE_EFFECTS);
+        } else if rev_mismatch {
+            guest.offer.bump_revision(FRIENDLY_FIRE_EFFECTS);
+        } else {
+            guest.offer.without_feature(FRIENDLY_FIRE_EFFECTS);
+        }
+        let now = Instant::now();
+        guest.tick(now);
+        host.tick(now);
+        guest.tick(now);
+        assert_eq!(guest.take_events(), [Event::Incompatible(Mismatch::Required(FRIENDLY_FIRE_EFFECTS))]);
+        assert_eq!(guest.id(), None);
+        assert!(host.peers.is_empty());
+    }
+
+    // Legacy NVCO packets are ignored without allocating a slot.
+    let mut legacy_hello = b"NVCO".to_vec();
+    legacy_hello.extend_from_slice(&[255, 1]);
+    legacy_hello.extend_from_slice(&99u64.to_le_bytes());
+    host.handle(&legacy_hello, addr(3), clock);
+    assert_eq!(host.peers.len(), 1);
+}
+
+#[test]
 fn destroyed_doors_are_required_before_the_host_sends_destroyed_references() {
     use crate::repl::{pack_changes, Change, Value};
     for old_host in [false, true] {

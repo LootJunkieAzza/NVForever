@@ -853,6 +853,15 @@ pub fn checked(mut players: Vec<CoopPlayer>) -> Result<Vec<CoopPlayer>, CoopErro
     Ok(players)
 }
 
+/// Engine-only player puppets, by seat, on guests.
+pub const PUPPET_BASE: u32 = 0xFE00_C000;
+pub const PUPPET_COUNT: u32 = 0x100;
+
+/// The local player, a host stand-in, or a guest's puppet.
+pub fn is_player_actor(id: u32, stand_in: bool) -> bool {
+    id == FormId::PLAYER_REF.0 || stand_in || (PUPPET_BASE..PUPPET_BASE + PUPPET_COUNT).contains(&id)
+}
+
 impl Game<'_> {
     /// On a guest: the host's quest view is `new` now (nvforever `coop`). The quest it
     /// showed before keeps its objectives, for that quest's page once it ended.
@@ -1092,6 +1101,36 @@ impl Game<'_> {
     /// ([`Game::coop_actors`]).
     pub fn is_coop_actor(&self, r: FormId) -> bool {
         self.coop_actors.contains_key(&r)
+    }
+
+    pub fn is_coop_player(&self, r: FormId) -> bool {
+        is_player_actor(r.0, self.is_coop_actor(r))
+    }
+
+    pub fn is_coop_companion(&self, r: FormId) -> bool {
+        if self.coop_guest {
+            return self.coop_hit_companions.contains(&r);
+        }
+        self.is_teammate(r) || self.coop_led(r) || self.extra.get(&r)
+            .filter(|e| !e.dead)
+            .and_then(|e| self.package_def(&e.current_package?))
+            .is_some_and(|d| {
+                use crate::package::PackageType;
+                matches!(d.ty, PackageType::Follow | PackageType::Accompany)
+                    && self.package_target(r, d).is_some_and(|t| t != r && self.is_coop_player(t))
+            })
+    }
+
+    /// The host uses its current roles; a guest uses the host's roster.
+    pub fn coop_blocks_hit(&self, by: Option<FormId>, target: FormId) -> bool {
+        self.coop_no_friendly_fire && self.coop_friendly_hit(by, target)
+    }
+
+    pub fn coop_friendly_hit(&self, by: Option<FormId>, target: FormId) -> bool {
+        let Some(by) = by.filter(|&by| by != target) else { return false };
+        let player = self.is_coop_player(by);
+        let on_player = self.is_coop_player(target);
+        (player && (on_player || self.is_coop_companion(target))) || (on_player && self.is_coop_companion(by))
     }
 
     /// `r`, or the player for another player's actor: whom the world's actors take it

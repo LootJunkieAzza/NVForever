@@ -163,6 +163,12 @@ pub(super) struct Repl {
     pub summon: Option<(u32, u32, [f32; 3], f32)>,
     /// The host's: the friendly-fire rule as last sent to the guests (`None`: send it).
     rules_sent: Option<bool>,
+    /// The host's: the protected companion roster as last sent, and when it was last
+    /// rebuilt (twice a second is soon enough for a companion hired or dismissed).
+    hit_companions_sent: Option<BTreeSet<FormId>>,
+    hit_companions_at: f32,
+    /// A guest's: the roster being received, until its last entry.
+    hit_companions_in: Option<BTreeSet<FormId>>,
     /// The extra games choice last sent to the guests (`games`).
     games_sent: Option<bool>,
     /// The lobby settings last sent to the guests (`games::sync_lobby_settings`).
@@ -926,6 +932,21 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             info!("replication: the rules go to the guests: friendly fire {}", if coop.friendly_fire { "on" } else { "off" });
             effects.push(Effect::Rules { friendly_fire: coop.friendly_fire });
         }
+        if !coop.friendly_fire && (r.hit_companions_sent.is_none() || now - r.hit_companions_at >= 0.5 || now < r.hit_companions_at) {
+            r.hit_companions_at = now;
+            let companions: BTreeSet<_> = g.teammates().into_iter()
+                .chain(g.coop_party.links().map(|(a, _)| a))
+                .chain(g.extra.keys().copied())
+                .filter(|&a| a.0 != 0 && !g.is_coop_player(a) && g.is_coop_companion(a))
+                .collect();
+            if r.hit_companions_sent.as_ref() != Some(&companions) {
+                effects.push(Effect::HitCompanion { actor: 0, last: companions.is_empty() });
+                effects.extend(companions.iter().map(|a| Effect::HitCompanion { actor: a.0, last: Some(a) == companions.last() }));
+                r.hit_companions_sent = Some(companions);
+            }
+        } else if coop.friendly_fire {
+            r.hit_companions_sent = None;
+        }
         if r.games_sent != Some(coop.extra_games) {
             r.games_sent = Some(coop.extra_games);
             info!("replication: the extra games go to the guests: {}", if coop.extra_games { "on" } else { "off" });
@@ -1024,6 +1045,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         match e {
             Event::RelReset { id } => {
                 r.rules_sent = None;
+                r.hit_companions_sent = None;
                 r.games_sent = None;
                 r.lobby_sent = None;
                 r.standing_sent = None;
@@ -1340,6 +1362,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
         match e {
             Event::RelReset { .. } => {
                 info!("replication: the host's stream starts again");
+                r.hit_companions_in = None;
                 r.perks_sent = None;
                 // A host started again counts its clock from zero: the lag is measured over
                 // the new run's lowest (124204 ms read after a load's handoff, 2-6 ms
@@ -1518,6 +1541,15 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                                         info!("replication: the host's rules: friendly fire {}", if friendly_fire { "on" } else { "off" });
                                     }
                                     coop.friendly_fire = friendly_fire;
+                                    if friendly_fire {
+                                        r.hit_companions_in = None;
+                                        g.coop_hit_companions.clear();
+                                    }
+                                }
+                                Effect::HitCompanion { actor, last } => {
+                                    if let Some(roster) = receive_hit_companion(&mut r.hit_companions_in, actor, last) {
+                                        g.coop_hit_companions = roster;
+                                    }
                                 }
                             }
                         }
@@ -1806,6 +1838,16 @@ fn host_loose(link: &Link, r: &mut Repl, (host_checks, guest, phys): (&mut check
         }
         Loose::Made { .. } | Loose::Refused { .. } | Loose::Granted { .. } => {}
     }
+}
+
+/// Commit a complete roster, even when it spans multiple reliable items.
+fn receive_hit_companion(roster: &mut Option<BTreeSet<FormId>>, actor: u32, last: bool) -> Option<BTreeSet<FormId>> {
+    if actor == 0 {
+        *roster = Some(BTreeSet::new());
+    } else {
+        roster.as_mut()?.insert(FormId(actor));
+    }
+    if last { roster.take() } else { None }
 }
 
 /// The host makes what a guest dropped: `count` of `base` lying at `pos`, a player's drop,
@@ -4007,6 +4049,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_guest_replaces_its_companion_roster_after_the_last_entry() {
+        let mut roster = None;
+        assert_eq!(receive_hit_companion(&mut roster, 0x1234, true), None, "a stream can restart mid-roster");
+        assert_eq!(receive_hit_companion(&mut roster, 0, false), None);
+        assert_eq!(receive_hit_companion(&mut roster, 0x1234, false), None);
+        assert_eq!(receive_hit_companion(&mut roster, 0x1235, true), Some(BTreeSet::from([FormId(0x1234), FormId(0x1235)])));
+        assert_eq!(receive_hit_companion(&mut roster, 0, true), Some(BTreeSet::new()), "all companions dismissed");
     }
 
     /// The host's destroyed references reach a guest once, and every one of them reaches

@@ -346,6 +346,9 @@ fn aim(
     let (found, foe, anatomy) = with_world(rt, &mut sim, |rt| {
         let foe = aimed.is_some_and(|a| {
             let (r, g) = (FormId(a), &mut rt.game);
+            if g.coop_blocks_hit(Some(FormId::PLAYER_REF), r) {
+                return false;
+            }
             let fighting = g.awareness.get(r).and_then(|x| x.combat_target()).is_some_and(|(t, _)| t == FormId::PLAYER_REF);
             // The player's tweak: an unseen (Invisibility, Chameleon) foe does not give
             // itself away [design: docs/design/tweaks.md].
@@ -372,6 +375,9 @@ fn aim(
         let found = chosen.into_iter().chain(order).find_map(|id| {
             let r = FormId(id);
             let g = &mut rt.game;
+            if g.coop_blocks_hit(Some(FormId::PLAYER_REF), r) {
+                return None;
+            }
             // [design, #2659] Keep the playback victim's empty bar until playback ends.
             if g.is_dead(r) && chosen != Some(id) {
                 return None;
