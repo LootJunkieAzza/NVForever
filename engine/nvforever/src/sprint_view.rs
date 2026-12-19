@@ -323,7 +323,9 @@ mod tests {
             let w = if prefix == "h2h" { FISTS } else { weight(prefix) };
             let s = w;
             let old = Quat::from_rotation_z(POSE_TURN_IN * s) * Quat::from_rotation_x(POSE_PITCH * s) * Quat::from_rotation_y(POSE_CANT * s);
-            assert!(p.rotation.angle_between(old) < 1e-5 && (p.offset - POSE_MOVE * s).length() < 1e-4, "{prefix}");
+            // (Compared by the axes: an angle from a quaternion's dot is coarse near 0.)
+            let same = [Vec3::X, Vec3::Y, Vec3::Z].iter().all(|v| (p.rotation * *v - old * *v).length() < 1e-5);
+            assert!(same && (p.offset - POSE_MOVE * s).length() < 1e-4, "{prefix}");
             assert!((p.rotation * Vec3::Y).x < 0.0, "{prefix}: turned in");
         }
     }
