@@ -1664,7 +1664,7 @@ mod tests {
             assert!(held.contains(&p), "{p:?} never held: {held:?}");
         }
         assert!(f.look_aways >= 1 && f.look_aways < f.talk_glances / 3, "{} of {}", f.look_aways, f.talk_glances);
-        assert!(widest <= LOOK_AWAY_SIDE + 1e-6 && widest >= 0.1);
+        assert!((0.1..=LOOK_AWAY_SIDE + 1e-6).contains(&widest), "{widest}");
         // The same seed, the same eyes.
         let again = run(0x0010_4C7D);
         assert_eq!((again.0.talk_glances, again.0.look_aways, again.1), (f.talk_glances, f.look_aways, held));
@@ -1720,7 +1720,8 @@ mod tests {
         let mut f = IdleFace::new(0x0010_4C7D, 0.0);
         let mut seen = Vec::new();
         let mut lid_max = 0.0f32;
-        for i in 0..(4 * 120) {
+        // To the line's last frame (119 / 30 s).
+        for i in 0..476 {
             let t = f64::from(i) / 120.0;
             let mut w: Weights = [0.0; SLOTS];
             w[..CHANNELS].copy_from_slice(&weights_at(&line, t, 1.0));
