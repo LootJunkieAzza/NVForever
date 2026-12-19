@@ -2789,8 +2789,10 @@ impl Plugin for SeamlessWorldPlugin {
             .init_resource::<nvf_play::seamless::RenderWait>()
             .add_systems(Startup, init_staged_streamer)
             // The same frame as nvf-play's swap (`seamless::swap`, at the end of
-            // PlaySet::Physics) and its staging, before this frame's streaming.
-            .add_systems(Update, (apply_place_swap, stage_events).chain().after(nvf_play::PlaySet::Physics).before(stream))
+            // PlaySet::Physics) and its staging, before this frame's streaming. Before the sky's
+            // region and light (sky.rs `weather_region`, then `update_sky`), as `travel` is: the
+            // sky of the swap's frame is the place entered's (#8339).
+            .add_systems(Update, (apply_place_swap, stage_events).chain().after(nvf_play::PlaySet::Physics).before(stream).before(crate::sky::weather_region))
             // The frame `nvf_play::loading` sends the travel (PlaySet::Input), before `travel`.
             .add_systems(Update, release_on_travel.after(nvf_play::PlaySet::Input).before(travel))
             .add_systems(Update, (stream_staged.run_if(world_not_held), staged_render).chain().after(stream).after(stage_events))

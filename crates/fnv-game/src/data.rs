@@ -1097,10 +1097,12 @@ pub struct GameData {
     /// (`Game::links_after`, dialogue.md §3.5). `ANY`, named by 431 links, has no line,
     /// so nothing follows it.
     pub linked_from: HashMap<FormId, Vec<FormId>>,
-    /// The lines some line names as a follow-up (TCFU, [`InfoDef::follow_ups`]). When a
-    /// topic is said, its lines that are not follow-ups are tried first
-    /// (`Game::select_line`, dialogue.md §3.4).
-    pub follow_up_targets: HashSet<FormId>,
+    /// The lines that carry on a chain inside their own topic: some line stored under the
+    /// same topic names them as a follow-up (TCFU, [`InfoDef::follow_ups`]). When the
+    /// player chooses that topic they are passed over while another of its lines can be
+    /// said (`Game::select_choice_line`, dialogue.md §3.4). A follow-up of lines under
+    /// other topics only is not one of them.
+    pub chain_continuations: HashSet<FormId>,
     /// Every topic (DIAL) from its winning record.
     pub topic_defs: HashMap<FormId, TopicDef>,
     /// The top-level topics of type Topic, in the order they are offered: priority,
@@ -1312,6 +1314,8 @@ pub struct GameData {
     /// wiki Activator, "Non scripted activators can serve as drinkable water sources"]
     /// (docs/spec-notes/activators.md §9).
     pub drink_waters: HashMap<FormId, FormId>,
+    /// PWAT DNAM: each placeable water's water type, drunk from it (#8372).
+    pub placed_waters: HashMap<FormId, FormId>,
     /// Activators that name a radio station (ACTI RNAM): radio receivers, whose on and
     /// off looks follow the radio rules (`crate::radio`), not their open state.
     pub radio_receivers: HashSet<FormId>,
@@ -1766,6 +1770,8 @@ struct Read {
     water_effect: Option<FormId>,
     /// An ACTI's WNAM: the water drunk from it.
     drink_water: Option<FormId>,
+    /// A PWAT's DNAM water type.
+    placed_water: Option<FormId>,
     /// An ACTI with an RNAM (a radio station): a radio receiver.
     radio_receiver: bool,
     /// DOBJ DATA: the default objects, by their place in the list (null: `None`).
@@ -2234,7 +2240,7 @@ impl GameData {
             lines_moved_by_previous: 0,
             shared_lines: HashMap::new(),
             linked_from: HashMap::new(),
-            follow_up_targets: HashSet::new(),
+            chain_continuations: HashSet::new(),
             topic_defs: HashMap::new(),
             top_level: Vec::new(),
             greeting: None,
@@ -2319,6 +2325,7 @@ impl GameData {
             need_stages: HashMap::new(),
             water_effects: HashMap::new(),
             drink_waters: HashMap::new(),
+            placed_waters: HashMap::new(),
             radio_receivers: HashSet::new(),
             default_objects: Vec::new(),
             water_damage: HashMap::new(),
@@ -2649,6 +2656,9 @@ impl GameData {
                 if let Some(water) = r.drink_water {
                     d.drink_waters.insert(id, water);
                 }
+                if let Some(water) = r.placed_water {
+                    d.placed_waters.insert(id, water);
+                }
                 if r.radio_receiver {
                     d.radio_receivers.insert(id);
                 }
@@ -2726,7 +2736,7 @@ impl GameData {
         }
         d.shared_lines = shared_lines(&d.topics, &d.topic_defs, &d.infos);
         d.linked_from = linked_from(&d.topic_defs, &d.infos);
-        d.follow_up_targets = d.infos.values().flat_map(|i| i.follow_ups.iter().copied()).collect();
+        d.chain_continuations = chain_continuations(&d.infos);
         let mut top: Vec<&TopicDef> = d.topic_defs.values().filter(|t| t.top_level() && t.topic_type == topic_type::TOPIC).collect();
         top.sort_by(|a, b| b.priority.total_cmp(&a.priority).then(a.order.cmp(&b.order)));
         d.top_level = top.into_iter().map(|t| t.form).collect();
@@ -3259,6 +3269,16 @@ impl GameData {
     }
 }
 
+/// [`GameData::chain_continuations`]: the follow-ups of each line that are stored under
+/// that line's own topic.
+fn chain_continuations(infos: &HashMap<FormId, InfoDef>) -> HashSet<FormId> {
+    infos
+        .values()
+        .filter(|i| i.topic.is_some())
+        .flat_map(|i| i.follow_ups.iter().copied().filter(move |f| infos.get(f).is_some_and(|t| t.topic == i.topic)))
+        .collect()
+}
+
 /// [`GameData::shared_lines`]: for each topic whose INFC / INFX pairs name a line, its
 /// own lines in stored order with each shared line put in among the own lines of the
 /// quest that lists it (the QSTI the pair follows) [hypothesis: the Info Index is the
@@ -3571,6 +3591,12 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
         // RNAM: the radio station a receiver plays [documented: xEdit ACTI RNAM;
         // `fnv_world::radio`].
         out.radio_receiver = subs.iter().find(|s| &s.sig == b"RNAM").and_then(|s| word(&s.data)).is_some_and(|l| l != 0);
+    }
+    // A placeable water's water type: DNAM's second u32, after the flags [documented:
+    // xEdit wbDefinitionsFNV.pas PWAT DNAM; schemas/fnv/placed.json; observed: the
+    // Goodsprings troughs' NVCleanWater1x402 names NVCleanWaterGS, issue #8372].
+    if &sig == b"PWAT" {
+        out.placed_water = subs.iter().find(|s| &s.sig == b"DNAM").and_then(|s| word(s.data.get(4..)?)).filter(|&l| l != 0).and_then(map).map(FormId);
     }
     if &sig == b"DOBJ" {
         let data = subs.iter().find(|s| &s.sig == b"DATA").map(|s| s.data.as_slice()).unwrap_or_default();

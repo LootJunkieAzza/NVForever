@@ -273,6 +273,7 @@ pub mod radiation;
 pub mod radio;
 pub mod repair;
 pub mod respawn;
+pub mod rewear;
 pub mod resurrect;
 pub mod rest;
 pub mod roulette;
