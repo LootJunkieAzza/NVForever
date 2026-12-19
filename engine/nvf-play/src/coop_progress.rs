@@ -126,6 +126,12 @@ pub struct CoopProgress {
     pub inbox: Vec<(u8, Shared)>,
     /// To send.
     pub outbox: Vec<Shared>,
+    /// Host: early quest completion rewards to send immediately on the optional kind-32 lane
+    /// (`nvf_coop::reward_early`, feature 8652); drained by nvforever's `coop::progress`.
+    pub early_outbox: Vec<nvf_coop::reward_early::RewardEarly>,
+    /// Guest: early quest completion rewards heard from the host on the optional kind-32 lane;
+    /// filled by nvforever's `coop::progress`.
+    pub early_inbox: Vec<nvf_coop::reward_early::RewardEarly>,
     pub saves: SharedSaves,
     /// A guest: the hand-out batch being taken, and whether it had Caravan cards before it.
     pub gift_batch: Option<(u32, bool)>,
@@ -611,6 +617,42 @@ fn take_inbox(
         say(&mut corner, trf("Back with {host}: caught up on what you missed", &[("host", &host)]));
         info!("co-op: {caught_up} catch-up messages from the host");
     }
+    // Optional early quest completion rewards from the host (#8652): paid on first receipt
+    // and recorded in TakenRewards so the later reliable Shared::Reward pays only the remainder.
+    let early_inbox = std::mem::take(&mut p.early_inbox);
+    if p.role == Role::Guest {
+        for r in early_inbox {
+            let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else {
+                warn!("co-op: an early quest reward came before the scripts run: {} XP, {} caps skipped", r.xp, r.caps);
+                continue;
+            };
+            let quest = FormId(r.quest);
+            let name = rt.game.data.name(quest);
+            let host = host_name.as_deref().unwrap_or("The host").to_string();
+            // Sync off still takes every reward (design §3), so the early part is paid then too.
+            if rt.game.player.quest_sync.on != Some(false) && !rt.game.coop_takes_quest((quest != fnv_game::coop_rewards::SCRIPT_XP).then_some(quest)) {
+                info!("co-op: the host's early reward for {name} ({} XP, {} caps): not taken, this player does not sync it", r.xp, r.caps);
+                continue;
+            }
+            if rt.game.coop_reward_done_here(quest) {
+                info!("co-op: the host completed {name} (early, {} XP, {} caps): this player completed it in its own game", r.xp, r.caps);
+                continue;
+            }
+            let caps_i32 = r.caps.min(i32::MAX as u32) as i32;
+            let taken = match sim.as_deref_mut() {
+                Some(sim) => crate::script::with_world(rt, sim, |rt| rt.game.take_coop_early_reward(quest, r.stage, f64::from(r.xp), caps_i32)),
+                None => Err("no simulation world".to_string()),
+            };
+            match taken {
+                Ok(None) => info!("co-op: the host's early reward for {name} (stage {}, {} XP, {} caps): already taken", r.stage, r.xp, r.caps),
+                Ok(Some(gained)) => {
+                    let shown = rt.game.data.quests.get(&quest).and_then(|d| d.name.clone()).filter(|n| !n.trim().is_empty());
+                    say(&mut corner, reward_line(&host, shown.as_deref(), gained, r.caps));
+                }
+                Err(e) => warn!("co-op: the early reward for {name} could not be given: {e}"),
+            }
+        }
+    }
     for (id, what) in inbox {
         match what {
             Shared::Reward { quest, xp, caps } if p.role == Role::Guest && id == 0 => {
@@ -634,21 +676,22 @@ fn take_inbox(
                 // Into the played world (`crate::script::with_world`): outside it the
                 // runtime holds a stand-in, whose caps no menu shows (a guest's +50 caps
                 // never reached its Pip-Boy [design: a found bug]).
+                let caps_i32 = caps.min(i32::MAX as u32) as i32;
                 let taken = match sim.as_deref_mut() {
-                    Some(sim) => crate::script::with_world(rt, sim, |rt| rt.game.take_coop_quest_reward(FormId(quest), xp as f64, caps as i32)),
+                    Some(sim) => crate::script::with_world(rt, sim, |rt| rt.game.take_coop_quest_reward_parts(FormId(quest), xp as f64, caps_i32)),
                     None => Err("no simulation world".to_string()),
                 };
                 match taken {
                     Ok(None) => info!("co-op: the host's reward for {name} ({xp} XP, {caps} caps): already taken for this completion"),
                     // Script XP no completion claimed (`fnv_game::coop_rewards::SCRIPT_XP`).
-                    Ok(Some(gained)) if FormId(quest) == fnv_game::coop_rewards::SCRIPT_XP => say(&mut corner, trf("+{xp} XP, earned with {host}", &[("xp", &gained), ("host", &host)])),
+                    Ok(Some((gained, _))) if FormId(quest) == fnv_game::coop_rewards::SCRIPT_XP => say(&mut corner, trf("+{xp} XP, earned with {host}", &[("xp", &gained), ("host", &host)])),
                     // The host by its character's name (its name in the lobby).
                     // The quest's COMPLETED line came with its own message ([`Shared::QuestEnded`]).
                     // By the quest's shown name (its FULL), never its editor ID ("VMS19" on
                     // screen [design: a found bug]); a quest with none: "a quest".
-                    Ok(Some(gained)) => {
+                    Ok(Some((gained, rem_caps))) => {
                         let shown = rt.game.data.quests.get(&FormId(quest)).and_then(|d| d.name.clone()).filter(|n| !n.trim().is_empty());
-                        say(&mut corner, reward_line(&host, shown.as_deref(), gained, caps))
+                        say(&mut corner, reward_line(&host, shown.as_deref(), gained, rem_caps.max(0) as u32))
                     }
                     Err(e) => warn!("co-op: the reward for {name} could not be given: {e}"),
                 }
@@ -1091,6 +1134,7 @@ fn rewards(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>, mut
         }
     }
     if !host {
+        p.early_outbox.clear();
         rt.game.coop_joint_away = false;
         return;
     }
@@ -1156,6 +1200,12 @@ fn rewards(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>, mut
         info!("co-op: {} {}: to the guests", rt.game.data.name(q), if failed { "failed" } else { "completed" });
         p.outbox.push(Shared::QuestEnded { quest: q.0, failed });
     }
+    // Immediate script XP (#8656): a guest with Quest Sync off still takes both quest
+    // rewards and questless SCRIPT_XP (#8636), so sending early does not mis-route for it; a guest with
+    // sync on that sits out a questline refuses that line's quests but still takes
+    // SCRIPT_XP, so keep the hold windows while any present sharing guest sits a line out.
+    let any_sat_out = p.joint_peers.iter().any(|(id, &(_, on))| on && p.joint_sat_out.get(id).copied().unwrap_or(0) != 0);
+    rt.game.coop_rewards.send_loose_now = !any_sat_out;
     for r in rt.game.coop_rewards.due(rt.game.frame) {
         if r.quest == fnv_game::coop_rewards::SCRIPT_XP {
             info!("co-op: {} XP from the host's scripts, no quest completed: to the guests", r.xp);
@@ -1163,6 +1213,14 @@ fn rewards(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>, mut
             info!("co-op: {} completed: {} XP and {} caps to the guests", rt.game.data.name(r.quest), r.xp, r.caps);
         }
         p.outbox.push(Shared::Reward { quest: r.quest.0, xp: r.xp.max(0.0) as u32, caps: r.caps.max(0) as u32 });
+    }
+    for r in rt.game.coop_rewards.early(rt.game.frame) {
+        let xp = r.xp.clamp(0.0, f64::from(u32::MAX)).trunc() as u32;
+        let caps = r.caps.max(0) as u32;
+        if xp > 0 || caps > 0 {
+            info!("co-op: {} completed (early, stage {}): {} XP and {} caps to the guests", rt.game.data.name(r.quest), r.stage, xp, caps);
+            p.early_outbox.push(nvf_coop::reward_early::RewardEarly { quest: r.quest.0, stage: r.stage, xp, caps });
+        }
     }
     // Kept for the players away, and the host warned while one dropped just now.
     if p.returns.away() > 0 {

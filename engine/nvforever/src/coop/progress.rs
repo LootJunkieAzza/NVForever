@@ -35,6 +35,8 @@ use nvf_play::script_events::{Objective, QuestNotice};
 pub(super) struct Shared {
     /// Items heard (sender, item), not yet taken.
     pub(super) heard: Vec<(u8, Vec<u8>)>,
+    /// Early quest completion rewards heard from the host on the optional kind-32 lane (#8652).
+    pub(super) early_heard: Vec<nvf_coop::reward_early::RewardEarly>,
     /// The host's checks on what guests send (module notes).
     pub(super) checks: HostChecks,
     /// The host's quest, level and story, for the guests.
@@ -179,6 +181,11 @@ fn host_quest_notices(def: Option<&fnv_game::quest::QuestDef>, old: Option<&Host
 /// passed the guard's rules).
 fn take_heard(coop: &mut Coop, p: &mut CoopProgress, now: std::time::Instant) {
     let is_host = coop.is_host();
+    if is_host {
+        coop.progress.early_heard.clear();
+    } else {
+        p.early_inbox.extend(std::mem::take(&mut coop.progress.early_heard));
+    }
     for (id, item) in std::mem::take(&mut coop.progress.heard) {
         let got = if is_host { wire::decode(&item) } else { wire::from_host(id, &item) };
         let Some(got) = got else {
@@ -231,8 +238,16 @@ fn take_heard(coop: &mut Coop, p: &mut CoopProgress, now: std::time::Instant) {
 /// What `nvf_play::coop_progress` has to send, sent.
 fn send_out(coop: &mut Coop, p: &mut CoopProgress) {
     let out = std::mem::take(&mut p.outbox);
+    let early = std::mem::take(&mut p.early_outbox);
     let Some(link) = coop.link.as_ref() else { return };
     let is_host = link.is_host();
+    if is_host {
+        for r in early {
+            let to: Vec<u8> = coop.peers.keys().copied().filter(|id| link.supports_peer(*id, nvf_coop::net::REWARD_EARLY_FEATURE)).collect();
+            let sent = link.send_reward_early(r);
+            info!("co-op: early reward for quest {:#010X} stage {} ({} XP, {} caps): sent {sent}, guests with the lane: {to:?}", r.quest, r.stage, r.xp, r.caps);
+        }
+    }
     for what in out.into_iter().map(net_of) {
         // A guest sends only its own kinds; the host's are its alone.
         if !is_host && what.host_only() {

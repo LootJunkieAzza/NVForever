@@ -127,6 +127,32 @@ otherwise it is taken back with the rest of the host's story, so the own save ne
 stage its own story has not reached. XP and caps are not hand-outs: they stay (experience is never
 lost on leaving) [design].
 
+**Early reward timing (#8652)** [design]: the host's `RewardLedger` holds a completion's
+reliable `Progress::Reward` for `AFTER` (60) frames so late-paying quest scripts are included.
+To avoid a 1.2–1.4 s delay on guests, the host also sends the XP and caps already known at
+completion immediately on the optional kind-32 extension lane (`features/reward-early.wire`,
+feature `8652` revision `1`, optional; host-only `RewardEarly { quest, stage, xp, caps }`,
+16-byte little-endian body, sent in three copies only to guests that negotiated `8652`).
+A guest pays `RewardEarly` on first receipt (deduping copies on `(quest, stage)`) and records
+it in `TakenRewards`; when the unchanged reliable `Progress::Reward` arrives after the 60-frame
+window with the full amount, the guest pays only the remainder (saturating at 0) and marks the
+completion taken. Guests without `8652` (or if all early copies are lost) receive the full
+reward on the reliable path as before.
+
+**Immediate script XP (#8656)** [design]: XP that the host's scripts give outside an open
+quest completion (loose gains outside any result script, and gains held for a paying quest's
+result script) is paid to guests at once via today's reliable quest-0 `Progress::Reward`
+(`SCRIPT_XP`, `caps: 0`), with no wire change. The host's `RewardLedger` records how much XP
+was already sent per `recent` / `held` gain so that when a later completion claims those gains
+its `early()` and `due()` amounts exclude the already-sent XP (totals stay equal: sent early +
+completion remainder = host gain) and expired unclaimed loose gains are never sent twice. Caps
+still wait for a completion (a script's caps may be a sale). With Quest Sync off a guest
+still takes quest completion rewards and quest-0 `SCRIPT_XP` (`coop-quest-sync.md` §3, with
+#8636), so sending at once does not mis-route for it; when any present sharing guest sits out
+a questline (which refuses that line's quests while still taking quest-0 `SCRIPT_XP`), the host turns
+`RewardLedger::send_loose_now` off in `coop_progress::rewards` to keep the `BEFORE` / `WAIT`
+hold windows so a sat-out quest's XP is not mis-routed as `SCRIPT_XP`.
+
 ### 4.2 Kill credit
 
 The killer keeps the kill's whole XP, as for the player's own kill in the original. Each other

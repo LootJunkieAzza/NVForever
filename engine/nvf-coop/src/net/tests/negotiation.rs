@@ -516,3 +516,90 @@ fn a_restart_is_told_only_to_a_guest_with_the_feature() {
         assert_eq!(guest.take_events().contains(&Event::HostRestarting), guest_has);
     }
 }
+
+fn reward_earlies(events: &[Event]) -> Vec<crate::reward_early::RewardEarly> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::RewardEarly(r) => Some(*r),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn mixed_builds_share_state_and_only_send_negotiated_reward_early() {
+    use crate::reward_early::RewardEarly;
+    for (host_early, guest_early, rev_mismatch) in [(true, true, false), (false, true, false), (true, false, false), (true, true, true)] {
+        let hub = Hub::new();
+        let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+        let mut guest = guest(&hub, 2);
+        if !host_early {
+            host.offer.without_reward_early();
+        }
+        if !guest_early {
+            guest.offer.without_reward_early();
+        }
+        if rev_mismatch {
+            guest.offer.bump_revision(features::REWARD_EARLY);
+        }
+        host.set_state(state(1.0));
+        guest.set_state(state(2.0));
+        let mut clock = Instant::now();
+        let has_state = |events: &[Event]| events.iter().any(|e| matches!(e, Event::State { .. }));
+        run(&mut [&mut host, &mut guest], &mut clock, Duration::from_millis(10), |seen| has_state(&seen[0]) && has_state(&seen[1]));
+        let both = host_early && guest_early && !rev_mismatch;
+        assert_eq!(host.supports(addr(2), features::REWARD_EARLY), both);
+        assert_eq!(guest.supports(addr(1), features::REWARD_EARLY), both);
+        let r = RewardEarly { quest: 0x0010_4C1D, stage: 100, xp: 250, caps: 50 };
+        let before = host.sent.borrow().clone();
+        assert!(host.send_reward_early(r));
+        assert!(!guest.send_reward_early(r), "host-only message");
+        if !both {
+            assert_eq!(*host.sent.borrow(), before, "no bytes sent when 8652 is not agreed");
+        }
+        guest.tick(clock);
+        let guest_got = reward_earlies(&guest.take_events());
+        if both {
+            assert_eq!(guest_got, vec![r]);
+        } else {
+            assert!(guest_got.is_empty());
+        }
+    }
+}
+
+#[test]
+fn mixed_lobby_sends_reward_early_only_to_agreed_guest_and_drops_unagreed_receive() {
+    use crate::reward_early::RewardEarly;
+    let hub = Hub::new();
+    let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+    let mut supported = guest(&hub, 2);
+    let mut unsupported = guest(&hub, 3);
+    unsupported.offer.without_reward_early();
+    let now = Instant::now();
+    supported.tick(now);
+    unsupported.tick(now);
+    host.tick(now);
+    supported.tick(now);
+    unsupported.tick(now);
+    assert_eq!(supported.id(), Some(1));
+    assert_eq!(unsupported.id(), Some(2));
+    assert!(host.supports(addr(2), features::REWARD_EARLY));
+    assert!(!host.supports(addr(3), features::REWARD_EARLY));
+    let r = RewardEarly { quest: 0x0010_4C1D, stage: 100, xp: 300, caps: 25 };
+    let sent_to_unsupported = host.sent.borrow().get(&addr(3)).copied();
+    assert!(host.send_reward_early(r));
+    assert_eq!(host.sent.borrow().get(&addr(3)).copied(), sent_to_unsupported, "no bytes sent to unsupported guest");
+    supported.tick(now);
+    unsupported.tick(now);
+    assert_eq!(reward_earlies(&supported.take_events()), vec![r]);
+    assert!(reward_earlies(&unsupported.take_events()).is_empty());
+    // An unsolicited 8652 packet arriving on an unagreed link is dropped silently on both sides.
+    let raw = encode(&Msg::RewardEarly(r));
+    unsupported.handle(&raw, addr(1), now);
+    assert!(reward_earlies(&unsupported.take_events()).is_empty());
+    let bad = host.bad_messages(2);
+    host.handle(&raw, addr(3), now);
+    assert_eq!(host.bad_messages(2), bad);
+    assert!(reward_earlies(&host.take_events()).is_empty());
+}
