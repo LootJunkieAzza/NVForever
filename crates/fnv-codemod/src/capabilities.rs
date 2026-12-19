@@ -101,6 +101,8 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         &[
             "forms",
             "refs",
+            "actor-query",
+            "render-ext",
             "actors",
             "inventory",
             "quests",
@@ -128,20 +130,20 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v01("visual.nif-data", "Read model metadata", &["nif-data"]),
     v01("visual.world", "Query the visible world", &["world-query"]),
     v02("weather.write", "Change weather and sky", &["weather-sky"]),
-    v02("vfx.draw", "Draw lights and effects", &["vfx-render"]),
+    v02("vfx.draw", "Draw lights and effects", &["vfx-render", "render-ext"]),
     v02("audio.play", "Play sounds and music", &["audio-3d", "audio-3d-ext"]),
     v02(
         "physics.write",
         "Change movement and physics",
-        &["physics-movement"],
+        &["physics-movement", "render-ext"],
     ),
     v02(
         "input.bind",
         "Add controls and camera changes",
-        &["input-camera", "pad-input", "input-camera-ext"],
+        &["input-camera", "pad-input", "input-camera-ext", "render-ext"],
     ),
-    v02("anim.play", "Play animations", &["animations"]),
-    v02("ui.overlay", "Draw 2D HUD overlays", &["hud-overlay"]),
+    v02("anim.play", "Play animations", &["animations", "render-ext"]),
+    v02("ui.overlay", "Draw 2D HUD overlays", &["hud-overlay", "render-ext"]),
     v02(
         "combat.write",
         "Modify combat damage and spawn projectiles",
@@ -168,7 +170,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v03(
         "render.rtt",
         "Create render-to-texture cameras and bind their images",
-        &["render-fx"],
+        &["render-fx", "render-ext"],
     ),
     v03(
         "render.material",
@@ -204,7 +206,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         token: "render.shader",
         since: ApiVersion::V031,
         label: "Run bounded fullscreen post-processing on the main camera",
-        interfaces: &["render-fx"],
+        interfaces: &["render-fx", "render-ext"],
     },
     v031(
         "assets.preload",
@@ -370,6 +372,8 @@ const V031_GATED: &[&str] = &[
     "audio-3d-ext",
     "spatial-query-ext",
     "world-sim-ext",
+    "actor-query",
+    "render-ext",
     "audio-live",
 ];
 
@@ -504,6 +508,19 @@ pub(crate) fn import_permission(interface: &str, function: Option<&str>) -> Opti
         "vehicles" => Some("vehicles.control"),
         "coop-net" => Some("net.sync"),
         "world-builder" => Some("world.build"),
+        "actor-query" => Some("game.read"),
+        "render-ext" => match function {
+            Some("player-view") => Some("game.read"),
+            Some("menu-code") => Some("events"),
+            Some("set-camera-post-shader") => Some("render.shader"),
+            Some("set-input-consumed" | "add-camera-trauma"
+                | "set-viewmodel-offset-layer" | "clear-viewmodel-offset-layer") => Some("input.bind"),
+            Some("set-time-scale-layer") => Some("physics.write"),
+            Some("attach-prop-to-bone") => Some("anim.play"),
+            Some("set-vanilla-hud-hidden" | "draw-image" | "draw-line" | "draw-circle") => Some("ui.overlay"),
+            Some("update-decal") => Some("vfx.draw"),
+            _ => Some("render.rtt"),
+        },
         "render-fx" => match function {
             Some("register-post-shader" | "update-post-shader-uniforms" | "remove-post-shader") => {
                 Some("render.shader")
