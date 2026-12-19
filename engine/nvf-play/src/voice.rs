@@ -290,6 +290,8 @@ struct Playing {
     /// activator ([`Said::through`]).
     place: FormId,
     through: bool,
+    /// The talking activator the line is said or the conversation held through ([`Said::via`]).
+    via: Option<FormId>,
     response: usize,
     entity: Option<Entity>,
     /// Real time (seconds since start) at which the sound is over (moved on by the time
@@ -324,6 +326,9 @@ pub struct Spoken<'a> {
     pub info: FormId,
     pub response: usize,
     pub path: Option<&'a str>,
+    /// The talking activator the line is said through, or the conversation held through
+    /// (an intercom; `talk_clips.rs` in nvforever plays its `Talking` sequence).
+    pub through: Option<FormId>,
     pub started_at: f64,
     /// Moves on while the sound is held.
     pub ends_at: f64,
@@ -351,6 +356,7 @@ impl VoiceState {
             info: p.info,
             response: p.response,
             path: p.path.as_deref(),
+            through: p.via,
             started_at: p.started_at - p.offset,
             ends_at: p.ends_at,
             held_secs: p.held_secs,
@@ -485,6 +491,8 @@ struct Said {
     /// one, or a conversation held through one (`fnv_game::dialogue::Conversation::through`,
     /// whose lines are placed on the actor and keep their distance).
     intercom: bool,
+    /// That talking activator (`Speech::through`, `Conversation::through`).
+    via: Option<FormId>,
     info: FormId,
     /// Index in record order.
     response: usize,
@@ -507,11 +515,11 @@ struct Said {
 fn said_now(g: &Game, sim: &SimState) -> Vec<Said> {
     let hosts: Vec<FormId> = g.speech.iter().filter(|s| s.remote).map(|s| s.speaker).collect();
     let mut out: Vec<Said> =
-        g.speech.iter().filter(|s| s.remote || !hosts.contains(&s.speaker)).map(|s| Said { speaker: s.speaker, place: s.place(), through: s.through.is_some(), intercom: s.through.is_some(), info: s.info, response: speech_response(g, sim, s), remaining: s.remaining, conversation: false, two_d: s.two_d }).collect();
+        g.speech.iter().filter(|s| s.remote || !hosts.contains(&s.speaker)).map(|s| Said { speaker: s.speaker, place: s.place(), through: s.through.is_some(), intercom: s.through.is_some(), via: s.through, info: s.info, response: speech_response(g, sim, s), remaining: s.remaining, conversation: false, two_d: s.two_d }).collect();
     if let Some((c, line)) = g.dialogue.as_ref().and_then(|c| Some((c, c.line.as_ref()?))) {
         let order = g.data.infos.get(&line.info).map(|d| d.response_order()).unwrap_or_default();
         if let Some(&r) = order.get(line.response) {
-            out.push(Said { speaker: c.actor, place: c.actor, through: false, intercom: c.through.is_some(), info: line.info, response: r, remaining: line.remaining, conversation: true, two_d: false });
+            out.push(Said { speaker: c.actor, place: c.actor, through: false, intercom: c.through.is_some(), via: c.through, info: line.info, response: r, remaining: line.remaining, conversation: true, two_d: false });
         }
     }
     out
@@ -803,7 +811,7 @@ fn play(
             info!("voice: {who} line {} response {number} plays its sound {}{}", g.data.name(s.info), g.data.name(sound), if out_of_hearing.is_some() { " [out of hearing]" } else { "" });
             st.playing.insert(
                 s.speaker,
-                Playing { info: s.info, place: s.place, through: s.through, response: k, entity: None, ends_at: now + fitted, remaining: s.remaining, path: None, started_at: now, held_secs: 0.0, conversation: s.conversation, held: false, pan, offset: 0.0 },
+                Playing { info: s.info, place: s.place, through: s.through, via: s.via, response: k, entity: None, ends_at: now + fitted, remaining: s.remaining, path: None, started_at: now, held_secs: 0.0, conversation: s.conversation, held: false, pan, offset: 0.0 },
             );
             continue;
         }
@@ -968,7 +976,7 @@ fn play(
         st.unheard += u64::from(out_of_hearing.is_some());
         st.playing.insert(
             s.speaker,
-            Playing { info: s.info, place: s.place, through: s.through, response: k, entity, ends_at: now + seconds, remaining: s.remaining, path: file, started_at: now, held_secs: 0.0, conversation: s.conversation, held: false, pan, offset },
+            Playing { info: s.info, place: s.place, through: s.through, via: s.via, response: k, entity, ends_at: now + seconds, remaining: s.remaining, path: file, started_at: now, held_secs: 0.0, conversation: s.conversation, held: false, pan, offset },
         );
     }
     // The lines cut to one cry end with it (and DeathResponse comes then).
