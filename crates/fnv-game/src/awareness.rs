@@ -2175,23 +2175,27 @@ impl Game<'_> {
 
     /// Whether `actor` fights `foe` only because a script told it to: a StartCombat on the
     /// player, who has not hit it and whom it would not attack otherwise (no grudge, its
-    /// records leave the player alone). Such a fight is the actor's own, not an attack on
+    /// records leave the player alone). Guests' stand-ins count as the player because
+    /// the players are one side. Such a fight is the actor's own, not an attack on
     /// it, so its allies do not take it up and it sends them no alarm
     /// (`crate::provocation` module notes, "Assistance") [hypothesis: Assistance answers
     /// an ally being attacked; the Silver Rush intro's customer, whose StartCombat makes
     /// him run out and whose OnHit player alone sets the Van Graffs against the player,
     /// FalloutNV.esm SCPT 0x0012424C, #2520; observer-checks.md question 180].
     pub fn unprovoked_scripted_fight(&mut self, actor: FormId, foe: FormId) -> bool {
+        let p = self.as_player(foe);
         // A dead actor's fight is over; it calls no allies either way.
-        if foe != FormId::PLAYER_REF || self.is_dead(actor) || !self.awareness.forced.contains(&(actor, foe)) || self.provocations.holds(actor, foe) {
+        if p != FormId::PLAYER_REF || self.is_dead(actor) || !self.awareness.forced.contains(&(actor, p))
+            || self.provocations.holds(actor, p) || (foe != p && self.provocations.holds(actor, foe))
+        {
             return false;
         }
-        if self.awareness.get(actor).is_some_and(|a| a.alarms.iter().any(|x| x.cause == Cause::Hurt && x.owner == foe)) {
+        if self.awareness.get(actor).is_some_and(|a| a.alarms.iter().any(|x| x.cause == Cause::Hurt && (x.owner == foe || x.owner == p))) {
             return false;
         }
-        self.awareness.forced.remove(&(actor, foe));
-        let own = self.hostile_to_now(actor, foe);
-        self.awareness.forced.insert((actor, foe));
+        self.awareness.forced.remove(&(actor, p));
+        let own = self.hostile_to_now(actor, p);
+        self.awareness.forced.insert((actor, p));
         !own
     }
 
