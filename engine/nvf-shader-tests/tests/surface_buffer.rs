@@ -87,7 +87,7 @@ fn nif_without_the_buffer(source: &str) -> String {
     cut(
         &mut out,
         &format!(
-            "// The thin surface buffer's writer (#6151; `nvf_surface_cube_weight` below).\n{WRITER} import nvf_assets::surface_buffer::{{nvf_surface_0, nvf_surface_1, nvf_surface_fog_share, MARK_VIEW_CUBE, MARK_PROBES}};\n{} && NVF_AMBIENT_OCCLUSION) import nvforever::ssao_lighting::nvf_cube_spec_ao;\n",
+            "// The thin surface buffer's writer (#6151; `nvf_surface_cube_weight` below).\n{WRITER} import nvf_assets::surface_buffer::{{nvf_surface_0, nvf_surface_1, nvf_surface_pack, nvf_surface_bounce, nvf_surface_metallic, nvf_surface_fog_share, MARK_VIEW_CUBE, MARK_PROBES}};\n{} && NVF_AMBIENT_OCCLUSION) import nvforever::ssao_lighting::nvf_cube_spec_ao;\n",
             WRITER.trim_end_matches(')')
         ),
     );
@@ -96,8 +96,8 @@ fn nif_without_the_buffer(source: &str) -> String {
     cut(&mut out, "    @if(!NVF_SURFACE_BUFFER) return FirstPersonOutput(out.color, first_person_depth::squeeze(in.position.z));\n    @if(NVF_SURFACE_BUFFER) return FirstPersonOutput(out.color, first_person_depth::squeeze(in.position.z), vec4(0.0), vec4(0.0));\n");
     out = out.replacen("    let out = nif_fragment(in, is_front);\n", "    let out = nif_fragment(in, is_front);\n    return FirstPersonOutput(out.color, first_person_depth::squeeze(in.position.z));\n", 1);
     cut_span(&mut out, "        // [design, #6151] The thin surface buffer (nvf_assets surface_buffer.wesl), where the\n", "            out.nvf_surface_1 = vec4(nvf_surface_cube_weight(");
-    cut(&mut out, "pbr_input.material.base_color.rgb, pbr_input.material.metallic, pbr_input.material.reflectance, pbr_input.material.perceptual_roughness, pbr_input.N, pbr_input.V, pbr_input.specular_occlusion), saturate(pbr_input.material.metallic));\n        }\n");
-    cut_span(&mut out, "    // [design: approximate, #6151] The surface buffer's weight: W times what the lit colour kept\n", "        out.nvf_surface_1 = nvf_surface_1(out.nvf_surface_1.rgb * (1.0 - holes_band) * nvf_surface_fog_share(nvf_fog_white, nvf_fog_black), out.nvf_surface_1.a);\n    }\n");
+    cut(&mut out, "pbr_input.material.base_color.rgb, pbr_input.material.metallic, pbr_input.material.reflectance, pbr_input.material.perceptual_roughness, pbr_input.N, pbr_input.V, pbr_input.specular_occlusion), nvf_surface_pack(0u, pbr_input.material.metallic));\n        }\n");
+    cut_span(&mut out, "    // [design: approximate, #6151] The surface buffer's weight: W times what the lit colour kept\n", "        out.nvf_surface_1 = nvf_surface_1(out.nvf_surface_1.rgb * (1.0 - holes_band) * nvf_surface_fog_share(nvf_fog_white, nvf_fog_black), nvf_surface_bounce(out.nvf_surface_1), nvf_surface_metallic(out.nvf_surface_1));\n    }\n");
     assert!(!out.contains(DEF) && !out.contains("nvf_surface") && !out.contains("6151"), "every line of the buffer found");
     out
 }

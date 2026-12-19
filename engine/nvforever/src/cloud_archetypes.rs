@@ -927,7 +927,8 @@ pub struct CloudArchetypeUniform {
     /// LAB: x vigour tower exponent (`tower`), y shape-volume vertical stretch (`yshape`),
     /// z phase mode (`phase`: 0 dual HG, 1 Draine + soft g1), w far horizon haze assist (`farhaze`).
     pub lab8: Vec4,
-    /// LAB edges ([`EdgeLab`]): x `feather`, y `vapour`, z `toe`; w unused (0).
+    /// LAB edges ([`EdgeLab`]): x `feather`, y `vapour`, z `toe`; w 1 while the flash is lit after
+    /// the history instead of in the march ([`crate::cloud_flash::lit_after_history`]), else 0.
     pub lab9: Vec4,
     /// LAB variety: xy unused (0), z `carvevar`, w `shapewarp`.
     pub lab10: Vec4,
@@ -4267,11 +4268,11 @@ fn update_cloud_archetype_uniform(
     // LAB high: the day's form (0 with the layer off); underlight in y by the storm weight
     // ([`EdgeLab::uniform_under_light`], 0 with the key at 0).
     let high_form = if high_terms.x > 0.0 { high_day_terms(lab15)[1] } else { 0.0 };
-    // w: with Advanced weather the flash is lit after the history (cloud_flash.rs), not in the
+    // lab9.w: with Advanced weather the flash is lit after the history (cloud_flash.rs), not in the
     // march; the lab's forced flash stays in the march, and so does every flash in the far
     // image's reference mode (no resolve there).
     let after_history = crate::cloud_flash::lit_after_history(lab_flash > 1e-4);
-    let lab21 = Vec4::new(high_form, day_edges.uniform_under_light(weights.w), 0.0, if after_history { 1.0 } else { 0.0 });
+    let lab21 = Vec4::new(high_form, day_edges.uniform_under_light(weights.w), 0.0, 0.0);
 
     out.active = true;
     out.archetype_array = Some(assets.archetype_array.clone());
@@ -4314,7 +4315,7 @@ fn update_cloud_archetype_uniform(
         lab6: Vec4::from_array(cloud_lab().lab6),
         lab7: Vec4::from_array(lab7),
         lab8: Vec4::from_array(lab8),
-        lab9: edges[0],
+        lab9: edges[0] + Vec4::new(0.0, 0.0, 0.0, if after_history { 1.0 } else { 0.0 }),
         lab10: edges[1],
         lab11: edges[2],
         lab12: edges[3],
@@ -5360,18 +5361,18 @@ mod tests {
         // highbreak at 0: the high layer's cells by the old function, behind its switch.
         assert_eq!(s.uniform_high_break(), 0.0);
         // The rain shafts, the horizon band and the in-cloud glow are not shipped: gone from the
-        // march, the uniform's lab21.z unused and no lab22. The six edge keys left out of the look
-        // are gone too, and the lattice's cells are a constant. lab21.w only gates the march's own
+        // march, the uniform's lab21.zw unread here and no lab22. The edge keys left out of the look
+        // are gone too, and the lattice's cells are a constant. lab9.w only gates the march's own
         // flash (cloud_flash.rs), in its three places.
         let (march, field, ibl) =
             (include_str!("cloud_archetype_march.wesl"), include_str!("cloud_shadow_field.wesl"), include_str!("cloud_ibl.wesl"));
-        for gone in ["arch_rain_shafts", "arch_horizon_light", "arch_flash_glow", "lab21.z", "lab22", "lab13", "lab9.w", "lab10.x", "lab10.y", "lab12.y", "lab12.z", "lab12.w", "edge.wisp", "edge.ero", "edge.wmix", "edge.mean_w"] {
+        for gone in ["arch_rain_shafts", "arch_horizon_light", "arch_flash_glow", "lab22", "lab13", "lab10.x", "lab10.y", "lab12.y", "lab12.z", "lab12.w", "edge.wisp", "edge.ero", "edge.wmix", "edge.mean_w"] {
             for (name, src) in [("march", march), ("field", field), ("ibl", ibl)] {
                 assert!(!src.contains(gone), "{name}: {gone}");
             }
         }
-        assert!(!field.contains("lab21.w") && !ibl.contains("lab21.w"));
-        assert_eq!(march.matches("vc_arch.lab21.w").count(), 3, "the flash's three gates");
+        assert!(!field.contains("lab9.w") && !ibl.contains("lab9.w"));
+        assert_eq!(march.matches("vc_arch.lab9.w").count(), 3, "the flash's three gates");
         // The march and the shadow field cut the same ramp (what naga cannot tell).
         for form in [
             "let carve_k = max(1.0 + vc_arch.lab10.z * mix(2.0 * regime - 1.0, edge.carve, vc_arch.lab14.y), 0.2);",

@@ -2250,7 +2250,7 @@ fn prepare_medium(
                 let flashing_now = arch_extracted
                     .as_deref()
                     // A flash added after the history (cloud_flash.rs) leaves the march's light as it was.
-                    .is_some_and(|a| a.active && a.uniform.lab21.w < 0.5 && a.uniform.flash.truncate().max_element() > 1e-4);
+                    .is_some_and(|a| a.active && a.uniform.lab9.w < 0.5 && a.uniform.flash.truncate().max_element() > 1e-4);
                 let flash_boost = if flashing_now || *prev_flash { 1.0 } else { 0.0 };
                 *prev_flash = flashing_now;
                 let fresh_floor = if flash_boost > 0.5 { (*FRESH).max(0.75) } else { *FRESH };

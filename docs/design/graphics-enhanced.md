@@ -6779,7 +6779,7 @@ encodes and decodes). Every value 0 means "no data".
 | Target | Format | Channels |
 |---|---|---|
 | `nvf_surface_0` | `Rgb10a2Unorm` | r, g: the world-space normal, octahedral (10 + 10 bits); b: the perceptual roughness (10 bits); a: the mark (2 bits) |
-| `nvf_surface_1` | `Rgba8Unorm` | r, g, b: the square root of the cube weight W, per channel; a: 0, kept |
+| `nvf_surface_1` | `Rgba8Unorm` | r, g, b: the square root of the cube weight W, per channel; a: one byte, the bounce light's kind in its top 2 bits (#8634; 0 until a writer sets it) and the metallic the shading lit with in its lower 6 (`nvf_surface_pack`, read by the rain's wet pass) |
 
 - **The normal** is the one the forward shading lit with (`pbr_input.N`, normal map, mesh
   terrain blend and macro variation included), in world space: the space the shading's

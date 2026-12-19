@@ -1327,8 +1327,8 @@ fn arch_prepare_ray_light(cos_t: f32) -> ArchRayLight {
     rl.ov_k = clamp(vc_arch.flash.w, 0.25, 2.5);
     rl.w_storm_l = w_storm_l;
     rl.storm_k = 1.0 - 0.30 * vc_arch.lab18.z * w_storm_l;
-    // lab21.w 1: the flash is lit after the history instead (cloud_flash.rs), none here.
-    rl.flash_peak = select(max(vc_arch.flash.r, max(vc_arch.flash.g, vc_arch.flash.b)), 0.0, vc_arch.lab21.w > 0.5);
+    // lab9.w 1: the flash is lit after the history instead (cloud_flash.rs), none here.
+    rl.flash_peak = select(max(vc_arch.flash.r, max(vc_arch.flash.g, vc_arch.flash.b)), 0.0, vc_arch.lab9.w > 0.5);
     return rl;
 }
 
@@ -1628,7 +1628,7 @@ fn arch_eval_cirrus(
     let ph_c = mix(min(ph_cirrus, 2.8), moon_cirrus, night_c);
     var col = vc_arch.sun_color.rgb * (0.58 * ph_c) + mix(arch_sky_horizon, arch_sky_upper, 0.45) * 0.42;
     let flash_peak = max(vc_arch.flash.r, max(vc_arch.flash.g, vc_arch.flash.b));
-    if flash_peak > 1e-4 && vc_arch.lab21.w < 0.5 {
+    if flash_peak > 1e-4 && vc_arch.lab9.w < 0.5 {
         let d_f = length(vc_arch.flash_pos.xyz - hit_pos);
         col += vc_arch.flash.rgb * (0.12 + 0.35 * exp(-d_f * max(vc_arch.flash_pos.w, 1e-6)));
     }
@@ -2110,7 +2110,7 @@ fn arch_eval_high(origin: vec3<f32>, dir: vec3<f32>, t: f32, cos_t: f32, noise_s
             + sky_behind * 0.48;
     col = max(col, sky_behind * 1.04);
     let flash_peak = max(vc_arch.flash.r, max(vc_arch.flash.g, vc_arch.flash.b));
-    if flash_peak > 1e-4 && vc_arch.lab21.w < 0.5 {
+    if flash_peak > 1e-4 && vc_arch.lab9.w < 0.5 {
         col += vc_arch.flash.rgb * 0.12;
     }
     return vec4<f32>(col * alpha, alpha);

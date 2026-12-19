@@ -15,7 +15,7 @@
 //!   cloud_flash.wesl `nvf_cloud_flash_glow`), so a flash leaves no trace in the history. It
 //!   is brightest where the view ray passes nearest the place, weighted by how much cloud the ray
 //!   met; clear sky gets none of it. The archetype march then adds no flash of its own
-//!   ([`lit_after_history`], cloud_archetype_march.wesl `lab21.w`), except in the far image's
+//!   ([`lit_after_history`], cloud_archetype_march.wesl `lab9.w`), except in the far image's
 //!   reference mode (`NVF_PLAY_DEBUG_MEDIUM=reference`), which has no resolve: there the march
 //!   keeps its flash ([`leaves_flash_to_resolve`]).
 //! - **Dome layers** (no volumetric clouds): the layers' flash glow is shaped by a lobe about the
@@ -75,7 +75,7 @@ pub const RESOLVE_WIRED: bool = true;
 /// Set when the plugin is built: no flash moves out of the march without it.
 static READY: AtomicBool = AtomicBool::new(false);
 
-/// Whether the archetype march leaves the flash to the resolve (cloud_archetypes.rs `lab21.w`):
+/// Whether the archetype march leaves the flash to the resolve (cloud_archetypes.rs `lab9.w`):
 /// with Advanced weather, the plugin and the resolve wired, in the far image's mode that runs the
 /// resolve, and not for the lab's forced flash (`lab_forced`), which stays the march's own
 /// ([`leaves_flash_to_resolve`]).
