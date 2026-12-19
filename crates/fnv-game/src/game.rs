@@ -4796,7 +4796,7 @@ impl<'a> Game<'a> {
     ///   layer5-captures.md §5.3), so the `if GetQuestRunning … SetStage … 255` of
     ///   NVDLC02MQ04's stage 10 does reach the fail stage; the same shape fails the
     ///   finished House quests at VMQHouse's 200; docs/spec-notes/scripts.md §5,
-    ///   observer check 300].
+    ///   observer check 8576-fail-stage-after-complete].
     pub fn set_stage(&mut self, q: FormId, stage: i32) -> bool {
         let data = self.data;
         let Some(def) = data.quests.get(&q) else { return false };

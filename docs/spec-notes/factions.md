@@ -328,4 +328,5 @@ credit. Earlier failure history remains recorded in PR #2888.
   10`) never faded [observed: a run of 2026-12-18, NVDLC02MQ04 stage 10 set by console
   and the player walked through the ravine's triggers]. What the original does
   between two actors whose only faction in common names no reactions is not
-  documented [hypothesis: nothing]; observer-checks.md question 301.
+  documented [hypothesis: nothing]; observer check
+  [8576-help-through-a-bare-faction](../handoff/observer-checks/8576-help-through-a-bare-faction.md).

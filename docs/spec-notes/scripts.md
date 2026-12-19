@@ -640,8 +640,8 @@ in the 5C captures (layer5-captures.md §5) unless tagged:
   Virgin, turned in, stays completed when Crush the White Legs begins; hypothesis: that
   the fail flag is the step the original leaves out]. The data [observed: `fnvtool
   script decompile`, `fnvtool esm decode`]: NVDLC02MQ04's stage 10 (and NVDLC02MQ05's,
-  NVDLC02MQ06's) runs `if GetQuestRunning <quest> / SetStage <quest> 255` for each side
-  quest; NVDLC02MS02's stage 100 has the Complete Quest flag and no StopQuest, a
+  NVDLC02MQ06's) sets stage 255 of each side quest that the game still reports as
+  running; NVDLC02MS02's stage 100 has the Complete Quest flag and no StopQuest, a
   completed quest that was not stopped reads GetQuestRunning 1 (VMS22 above), and its
   stage 255 has the Fail Quest flag, so the fail stage is reached on the turned-in
   quest. Of the 42 quests of the six masters that some script fails behind such a
@@ -651,7 +651,8 @@ in the 5C captures (layer5-captures.md §5) unless tagged:
   and its script runs (MS02's 255 stops the quest), but a quest that was completed and
   not failed when the call came is not made failed and no failure is told. What the
   original records (the Pip-Boy's status of such a quest, GetQuestCompleted being 1
-  either way) is observer check 300.
+  either way) is observer check
+  [8576-fail-stage-after-complete](../handoff/observer-checks/8576-fail-stage-after-complete.md).
 - **SetObjectiveDisplayed 1 on a hidden objective clears its completed flag;
   SetObjectiveCompleted does not display** (VMS16 objectives 5 and 10). On an objective
   already displayed it **keeps** the flag [observed: o5_00, 2026-10-31, VMS19 65 and

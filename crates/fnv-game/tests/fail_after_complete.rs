@@ -1,6 +1,6 @@
 //! A Fail Quest stage on a quest already completed (#8576): the shape of Honest Hearts'
-//! NVDLC02MQ04 stage 10, whose result script fails every side quest "still running" with
-//! `if GetQuestRunning <quest> / SetStage <quest> 255`. A side quest whose complete stage
+//! NVDLC02MQ04 stage 10, whose result script sets the fail stage (255) of every side quest
+//! the game still reports as running. A side quest whose complete stage
 //! has no StopQuest (NVDLC02MS02's 100) reads running 1 there [observed: VMS22,
 //! docs/spec-notes/layer5-captures.md §5.3], so its fail stage is set; the quest stays
 //! completed [observed: a player's account of the original; hypothesis: `Game::set_stage`].

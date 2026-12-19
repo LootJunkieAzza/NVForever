@@ -4421,36 +4421,3 @@ capture setup, so every part of a check that needs an interior is still open.
      moves the card to the heading's figure if (a) shows the card falling below half
      condition [hypothesis: the issue's "done when"].
 
-## Added 2026-12-18 (a Fail Quest stage on a completed quest, #8576)
-
-300. **Does a Fail Quest stage set on a quest already completed turn it into a failed
-     quest?** (P2; #8576, `crates/fnv-game/src/game.rs` `set_stage`, scripts.md §5.)
-     Honest Hearts: NVDLC02MQ04's stage 10 runs `if GetQuestRunning NVDLC02MS02 / SetStage
-     NVDLC02MS02 255`; MS02's complete stage 100 has no StopQuest and its stage 255 has
-     the Fail Quest flag. A player says a turned-in Bighorners of the Eastern Virgin
-     stays completed in the original [observed: their account]; ours failed it, and now
-     leaves a quest completed before the call completed [hypothesis]. On any save, with
-     a quest that allows it (VMS22 took stage 90, Complete Quest, then 100, Fail Quest,
-     and read GetQuestCompleted 1 after both, layer5-captures.md §5.3): `SetStage VMS22
-     90`, then `SetStage VMS22 100`, and after each read `GetQuestRunning`,
-     `GetQuestCompleted`, `GetStage`, and the Pip-Boy's quest list: is the quest listed
-     as completed or as failed, and does a failed notice show at the second SetStage?
-     If the add-on is at hand, the case itself: `SetStage NVDLC02MS02 100`, then
-     `SetStage NVDLC02MQ04 10`, and the same reads of NVDLC02MS02 (`GetStageDone
-     NVDLC02MS02 255` tells whether the guard let the SetStage through). The other way
-     round too: a quest failed first (VMS16's 110), then its complete stage (100): is it
-     still listed as failed? (Ours: yes.)
-
-301. **Does an actor take up the fight of another whose only faction in common with it
-     names no reactions?** (P2; #8576, `Game::kin_takes_no_side`, combat-ai.md §12.4,
-     factions.md §9.) Honest Hearts, Joshua's path (`SetStage NVDLC02MQ04 10` after
-     the add-on's start, then on foot through the Three Marys ravine to the pool): the
-     Sorrow that kills a White Leg captive by the third massacre trigger
-     (NVDLC02DeadHorse3M05, 0x0100A36D) is in NVDLC02TribalsFaction only, as are the
-     White Legs guards beyond it (with their own factions). When a guard starts
-     fighting the player in its sight: does `GetCombatTarget` of 0x0100A36D become the
-     player, and does `GetStage NVDLC02MQ06` leave 0? (Ours before #8576: yes to both;
-     now no.) The plain case, anywhere: two NPCs placed with one faction in common
-     that has no XNAM (GeneralIdleFaction), one of them also in a faction hostile to
-     the player, the other set to Helps Friends and Allies; the first attacks the
-     player in the second's sight: does the second join?
