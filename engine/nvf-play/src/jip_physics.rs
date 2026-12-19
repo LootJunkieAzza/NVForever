@@ -83,6 +83,15 @@ fn apply(script: Option<ResMut<ScriptState>>, phys: Option<ResMut<PhysState>>, m
                     knocks.write(Knockback { form_id: r.0, dir: [dir[0] * s, dir[1] * s], speed: speed.abs(), secs: SHOVE_SECS, attacker: 0, blow: 0, power: false });
                 }
             }
+            PhysRequest::ActorVelocity { r, velocity } => {
+                if !p.apply_script_velocity(r.0, velocity) {
+                    for (axis, val) in velocity.into_iter().enumerate() {
+                        if let Some(v) = val.and_then(fnv_phys::clamp_char_axis) {
+                            p.world.set_ref_velocity(r.0, axis, v);
+                        }
+                    }
+                }
+            }
         }
     }
     let watched: Vec<FormId> = g.phys_watched().collect();

@@ -3446,6 +3446,17 @@ pub(crate) fn run_scripts(
                 "t": secs(rt.started), "gt": rt.game.time}));
         }
         due.clear();
+        // Sync live physics character velocities for GetActorVelocity / GetActorVelocityAlt
+        // / GetLinearVelocity / GetObjectVelocity before console calls, queries, and scripts (#8370).
+        rt.game.jip2.phys_velocity.clear();
+        if let Some(v) = phys.player_velocity() {
+            rt.game.jip2.phys_velocity.insert(FormId::PLAYER_REF, v);
+        }
+        for &r in phys.npcs.keys() {
+            if let Some(v) = phys.npc_velocity(r) {
+                rt.game.jip2.phys_velocity.insert(FormId(r), v);
+            }
+        }
         with_ray_and_p2b(&mut phys, &play.0, location.world, &p2b_candidates, p2b_data.map(|d| &d.regions), || {
             for c in &console {
                 console_out.push(crate::console::run_call(rt, c));

@@ -127,6 +127,9 @@ pub struct Jip2State {
     /// Actors GetActorVelocity follows: last position and the velocity from it.
     pub velocity: HashMap<FormId, ([f32; 3], [f32; 3])>,
     pub velocity_time: f64,
+    /// Engine-synced physics velocities for characters (game units/s, world axes),
+    /// preferred over frame-to-frame position diffs by actor velocity getters [design].
+    pub phys_velocity: HashMap<FormId, [f32; 3]>,
     /// Monotonic frame counter advanced once per `Game::expire_aux_timers` tick for
     /// frame-counting aux timers (`flags & 4 == 0`) [design].
     pub aux_timer_frames: u64,
@@ -201,6 +204,17 @@ impl Game<'_> {
         }
         let k = keyword.to_ascii_lowercase();
         direct.is_some_and(|s| s.contains(&k)) || inherited.is_some_and(|s| s.contains(&k))
+    }
+
+    /// An actor's current world-space velocity (game units/s): the engine's synced
+    /// physics velocity (`jip2.phys_velocity`) when present, otherwise the frame-to-frame
+    /// position difference fallback (`jip2.velocity`, tracked from the first query).
+    pub fn actor_velocity(&mut self, a: FormId) -> [f32; 3] {
+        if let Some(&v) = self.jip2.phys_velocity.get(&a) {
+            return v;
+        }
+        let here = self.ref_pos_rot(a).map(|p| p.0).unwrap_or([0.0; 3]);
+        self.jip2.velocity.entry(a).or_insert((here, [0.0; 3])).1
     }
 
     /// GetActorVelocity's followed actors move on (`Game::tick`).
@@ -452,15 +466,19 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let a = subject.unwrap_or(FormId::PLAYER_REF);
             yes(g.senses.motion.get(&a).is_some_and(|m| m.in_air))
         }
-        // Units per second on the axis (none given: the speed), measured frame to frame
-        // from the first call on [hypothesis: the first call gives 0].
+        // Units per second on the axis (none given: the speed), from live physics velocity
+        // when synced, otherwise measured frame to frame from the first call on [design].
         "getactorvelocity" => {
             let a = subject.unwrap_or(FormId::PLAYER_REF);
-            let here = g.ref_pos_rot(a).map(|p| p.0).unwrap_or([0.0; 3]);
-            let v = g.jip2.velocity.entry(a).or_insert((here, [0.0; 3])).1;
+            let v = g.actor_velocity(a);
             let axis = match args.first() {
-                Some(XVal::Str(s)) => s.to_ascii_uppercase(),
-                Some(XVal::Num(n)) => match *n as i64 { 88 => "X".into(), 89 => "Y".into(), 90 => "Z".into(), _ => String::new() },
+                Some(XVal::Str(s)) => s.trim().to_ascii_uppercase(),
+                Some(XVal::Num(n)) => match *n as i64 {
+                    88 | 120 => "X".into(),
+                    89 | 121 => "Y".into(),
+                    90 | 122 => "Z".into(),
+                    _ => String::new(),
+                },
                 _ => String::new(),
             };
             XVal::Num(f64::from(match axis.as_str() {

@@ -226,10 +226,14 @@ impl Game<'_> {
         };
         let mult = self.gaps.gravity.get(&actor).copied().unwrap_or(1.0);
         let g_eff = g_base * mult;
-        let vz = match self.jip2.velocity.get(&actor) {
-            Some(&(_, v)) => f64::from(v[2]),
-            None if g_eff > 0.0 => -g_eff * f64::from(air_time),
-            None => 0.0,
+        let vz = if let Some(&v) = self.jip2.phys_velocity.get(&actor) {
+            f64::from(v[2])
+        } else if let Some(&(_, v)) = self.jip2.velocity.get(&actor) {
+            f64::from(v[2])
+        } else if g_eff > 0.0 {
+            -g_eff * f64::from(air_time)
+        } else {
+            0.0
         };
         if g_eff <= 0.0 {
             return if vz < 0.0 { height / (-vz) } else { 0.0 };
@@ -487,8 +491,8 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // optional `getLocal` arrives at `args[0]`.
         "getactorvelocityalt" => {
             let a = subject.unwrap_or(FormId::PLAYER_REF);
-            let Some((here, rot)) = g.ref_pos_rot(a) else { return Some(Ok(XVal::Num(0.0))) };
-            let v = g.jip2.velocity.entry(a).or_insert((here, [0.0; 3])).1;
+            let Some((_, rot)) = g.ref_pos_rot(a) else { return Some(Ok(XVal::Num(0.0))) };
+            let v = g.actor_velocity(a);
             let local = num(args, 0).is_some_and(|x| x != 0.0);
             let out = if local {
                 let (s, c) = (f64::from(rot[2]).sin(), f64::from(rot[2]).cos());

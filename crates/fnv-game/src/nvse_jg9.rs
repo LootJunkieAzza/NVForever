@@ -450,8 +450,7 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         // (see docs/spec-notes/ext-jg9.md §5).
         "getlinearvelocity" => {
             let a = subject.unwrap_or(FormId::PLAYER_REF);
-            let here = g.ref_pos_rot(a).map(|p| p.0).unwrap_or([0.0; 3]);
-            let v = g.jip2.velocity.entry(a).or_insert((here, [0.0; 3])).1;
+            let v = g.actor_velocity(a);
             outputs(g, 0.0, &v.map(|x| f64::from(x) / 7.0))
         }
         // actor.GetRunSpeed: its run speed [documented], units per second, as the

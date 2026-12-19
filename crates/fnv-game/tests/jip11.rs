@@ -393,3 +393,37 @@ fn get_actor_velocity_alt_honors_get_local_flag() {
     assert_eq!(q(&mut g, script_w), XVal::Str("1 100.0 20.0 5.0".into()));
     assert_eq!(q(&mut g, script_l), XVal::Str("1 -20.0 100.0 5.0".into()));
 }
+
+#[test]
+fn actor_velocity_getters_prefer_phys_velocity_over_position_diff() {
+    let f = fixture();
+    let mut g = game(&f);
+    q(&mut g, "player.SetAngle Z 90");
+    g.tick();
+    let pos = g.ref_pos_rot(FormId::PLAYER_REF).unwrap().0;
+    // Stale diff vs synced live physics velocity.
+    g.jip2.velocity.insert(FormId::PLAYER_REF, (pos, [900.0, 800.0, 700.0]));
+    g.jip2.phys_velocity.insert(FormId::PLAYER_REF, [210.0, -70.0, 35.0]);
+
+    assert!((n(&mut g, "player.GetActorVelocity X") - 210.0).abs() < 1e-4);
+    assert!((n(&mut g, "player.GetActorVelocity Y") - (-70.0)).abs() < 1e-4);
+    assert!((n(&mut g, "player.GetActorVelocity Z") - 35.0).abs() < 1e-4);
+    // Lowercase ASCII axis codes ('x'=120, 'y'=121, 'z'=122) are accepted too.
+    assert!((n(&mut g, "player.GetActorVelocity 120") - 210.0).abs() < 1e-4);
+    assert!((n(&mut g, "player.GetActorVelocity 121") - (-70.0)).abs() < 1e-4);
+    assert!((n(&mut g, "player.GetActorVelocity 122") - 35.0).abs() < 1e-4);
+    let expected_mag = (210.0_f64.powi(2) + (-70.0_f64).powi(2) + 35.0_f64.powi(2)).sqrt();
+    assert!((n(&mut g, "player.GetActorVelocity") - expected_mag).abs() < 1e-3);
+
+    let alt_w = "float vx\nfloat vy\nfloat vz\nint ok = player.GetActorVelocityAlt vx vy vz 0\nSetFunctionValue (sv_Construct \"%g %.1f %.1f %.1f\" ok vx vy vz)";
+    let alt_l = "float vx\nfloat vy\nfloat vz\nint ok = player.GetActorVelocityAlt vx vy vz 1\nSetFunctionValue (sv_Construct \"%g %.1f %.1f %.1f\" ok vx vy vz)";
+    assert_eq!(q(&mut g, alt_w), XVal::Str("1 210.0 -70.0 35.0".into()));
+    assert_eq!(q(&mut g, alt_l), XVal::Str("1 70.0 210.0 35.0".into()));
+
+    let lin = "float vx\nfloat vy\nfloat vz\nplayer.GetLinearVelocity \"*\" vx vy vz\nSetFunctionValue (sv_Construct \"%.1f %.1f %.1f\" vx vy vz)";
+    assert_eq!(q(&mut g, lin), XVal::Str("30.0 -10.0 5.0".into()));
+
+    // Clearing phys_velocity falls back to tracked position diff.
+    g.jip2.phys_velocity.remove(&FormId::PLAYER_REF);
+    assert!((n(&mut g, "player.GetActorVelocity X") - 900.0).abs() < 1e-4);
+}

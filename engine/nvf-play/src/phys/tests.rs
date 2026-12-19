@@ -1836,3 +1836,91 @@ fn standing_drawn_yields_only_actors_drawn_this_frame() {
     p.begin_standing_drawn();
     assert_eq!(p.standing_drawn().count(), 0);
 }
+
+#[test]
+fn script_velocity_merges_axes_clamps_overlays_and_ignores_non_finite() {
+    let mut sv = ScriptVelocity::default();
+    assert!(sv.is_empty());
+
+    // Merge X, Y, Z across separate calls in the same frame.
+    assert!(sv.merge([Some(210.0), None, None]));
+    assert!(sv.merge([None, Some(-140.0), None]));
+    assert!(sv.merge([None, None, Some(320.0)]));
+    assert_eq!(sv.axes, [Some(210.0), Some(-140.0), Some(320.0)]);
+    assert_eq!(sv.horizontal(), [Some(210.0), Some(-140.0)]);
+
+    // Non-finite inputs are ignored and do not overwrite valid axes.
+    assert!(!sv.merge([Some(f32::NAN), Some(f32::INFINITY), Some(f32::NEG_INFINITY)]));
+    assert_eq!(sv.axes, [Some(210.0), Some(-140.0), Some(320.0)]);
+
+    // Overlay preserves unset axes from base and overrides set axes (0-step visibility).
+    assert_eq!(sv.overlay([10.0, 20.0, 30.0]), [210.0, -140.0, 320.0]);
+    assert_eq!(sv.take_vertical(), Some(320.0));
+    assert_eq!(sv.take_vertical(), None);
+    assert_eq!(sv.overlay([10.0, 20.0, 30.0]), [210.0, -140.0, 30.0]);
+
+    // Clamping: single axis clamps to MAX_CHAR_SPEED, diagonal overlay clamps hypot.
+    assert!(sv.merge([Some(90_000.0), Some(4000.0), Some(-90_000.0)]));
+    assert_eq!(sv.axes[0], Some(fnv_phys::MAX_CHAR_SPEED));
+    assert_eq!(sv.axes[2], Some(-fnv_phys::MAX_CHAR_SPEED));
+    let overlaid = sv.overlay([0.0; 3]);
+    assert!((overlaid[0].hypot(overlaid[1]) - fnv_phys::MAX_CHAR_SPEED).abs() < 1.0, "{overlaid:?}");
+    assert_eq!(overlaid[2], -fnv_phys::MAX_CHAR_SPEED);
+
+    sv.clear();
+    assert!(sv.is_empty());
+}
+
+#[test]
+fn phys_state_apply_script_velocity_overlay_and_reset() {
+    let mut p = PhysState::default();
+    // Before characters exist, queries return None and apply returns false.
+    assert_eq!(p.player_velocity(), None);
+    assert!(!p.apply_script_velocity(FormId::PLAYER_REF.0, [Some(100.0), None, None]));
+
+    let mut ch = p.world.add_character(FormId::PLAYER_REF.0, fnv_phys::CharacterParams::default(), [0.0, 0.0, 10.0]);
+    ch.velocity = [50.0, -25.0];
+    ch.vertical_speed = 12.0;
+    p.player = Some(ch);
+
+    let npc_id = 0x7701;
+    let mut npc_ch = p.world.add_character(npc_id, fnv_phys::CharacterParams::default(), [100.0, 0.0, 10.0]);
+    npc_ch.velocity = [15.0, 20.0];
+    npc_ch.vertical_speed = -5.0;
+    let standing_height = npc_ch.params.height;
+    p.npcs.insert(
+        npc_id,
+        NpcBody {
+            prev_feet: npc_ch.feet,
+            ch: npc_ch,
+            velocity: [0.0; 2],
+            script_vel: ScriptVelocity::default(),
+            jump: false,
+            sink: 0.0,
+            lift: Default::default(),
+            standing_height,
+            sneak_crouch: false,
+        },
+    );
+
+    assert_eq!(p.player_velocity(), Some([50.0, -25.0, 12.0]));
+    assert!(p.apply_script_velocity(FormId::PLAYER_REF.0, [Some(220.0), None, None]));
+    assert!(p.apply_script_velocity(FormId::PLAYER_REF.0, [None, Some(80.0), Some(290.0)]));
+    assert_eq!(p.player_velocity(), Some([220.0, 80.0, 290.0]));
+
+    assert!(p.apply_script_velocity(npc_id, [None, Some(-90.0), None]));
+    assert_eq!(p.npc_velocity(npc_id), Some([15.0, -90.0, -5.0]));
+    assert!(!p.apply_script_velocity(0x7799, [Some(10.0), None, None]));
+
+    // place_player / arrive_player / reset clear pending player script velocity.
+    p.place_player([0.0, 0.0, 10.0], 10.0, 10.0);
+    assert!(p.player_script_vel.is_empty());
+
+    p.apply_script_velocity(FormId::PLAYER_REF.0, [Some(180.0), None, None]);
+    p.arrive_player([0.0, 0.0, 10.0]);
+    assert!(p.player_script_vel.is_empty());
+
+    p.apply_script_velocity(FormId::PLAYER_REF.0, [Some(180.0), None, None]);
+    p.reset(Space::Exterior);
+    assert!(p.player_script_vel.is_empty());
+}
