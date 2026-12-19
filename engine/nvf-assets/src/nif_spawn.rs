@@ -1753,6 +1753,20 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     let (reflectance, masked) = specular(props, normal.is_some(), unmasked);
     let physical = crate::authored::physical_pbr();
     let sss = crate::authored::sss_enabled();
+    // Legacy "PBR" support (docs/spec-notes/pbr-materials.md "Legacy materials under Physical
+    // lighting"): a lit, opaque or alpha-tested shape with the specular flag and a specular
+    // mask to read; never skin, eyes, hair or an outfit, which Physical lighting shades by
+    // their own rules. An environment map does not make a shape legacy: its reflection is not
+    // this row's, and without a mask its roughness is the glossiness's own as without the row
+    // (`physical_unauthored_roughness`). A set found for the shape overwrites these values
+    // later (`crate::authored::apply`).
+    let legacy = crate::authored::legacy_pbr()
+        && props.specular
+        && !(props.skin || props.eye || props.hair || props.unlit)
+        && props.refraction.is_none()
+        && matches!(alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_))
+        && masked
+        && classify_outfit_shape(props, diffuse.map(String::as_str), alpha_mode, false, env.is_some()) == OUTFIT_NONE;
     // Skin under subsurface scattering: the per-vertex curvature the pre-integrated
     // scattering reads (skin_curvature.rs). A kept copy (`Tangents::Keep`) is not drawn.
     if sss && props.skin && drawn_mesh {
@@ -1770,6 +1784,10 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         gloss_roughness(gloss).clamp(HAIR_ROUGHNESS.0, HAIR_ROUGHNESS.1)
     } else if physical && !props.specular && !props.hair {
         gloss_roughness(gloss).max(0.86)
+    } else if legacy {
+        // Legacy "PBR" support: the glossiness is the highlight's width as it stands, with no
+        // guess from the texture's name; the shader dulls it where the mask is dark.
+        crate::authored::legacy_roughness(gloss_roughness(gloss))
     } else if physical {
         physical_unauthored_roughness(props, diffuse.map(String::as_str), alpha_mode, env.is_some(), gloss)
     } else {

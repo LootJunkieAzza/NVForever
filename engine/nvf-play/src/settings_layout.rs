@@ -584,6 +584,7 @@ mod shared_table_tests {
         ("aerial-perspective", "Graphics"),
         ("night-sky-detail", "Graphics"),
         ("physical-pbr", "Graphics"),
+        ("legacy-pbr", "Graphics"),
         ("subsurface-scattering", "Graphics"),
         ("ssgi", "Graphics"),
         ("rt-bounce-light", "Graphics"),
