@@ -379,8 +379,8 @@ fn physical_lighting_without_reflections_keeps_the_metal_gain() {
 /// Legacy "PBR" support (`NVF_LEGACY_PBR`, nvf-assets authored.rs `legacy_pbr`; set only with
 /// `NVF_PHYSICAL_PBR`): the NIF main pass compiles and validates with it in every combination
 /// it meets: with and without the reflection gate and an environment map on the view, on a
-/// textured shape (the masks are read by its texture coordinates), on first-person gear, and on
-/// the variants that leave the legacy block out (the blend type, an outfit, skin).
+/// textured shape (the specular mask is read by its texture coordinates), on first-person gear,
+/// and on the variants that leave the highlight block out (the blend type, an outfit, skin).
 #[test]
 fn legacy_pbr_compiles_in_every_main_pass_variant() {
     let textured = ["VERTEX_UVS", "VERTEX_UVS_A", "STANDARD_MATERIAL_BASE_COLOR_TEXTURE"];

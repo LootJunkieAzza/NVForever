@@ -1196,14 +1196,14 @@ mod tests {
             assert!(source.contains(&format!("const {name}: u32 = {}u;", view as u32)), "{name}");
         }
         assert!(source.contains("let test_view = u32(clamp(clocks.w, 0.0, 3.0) + 0.5);"));
-        // Legacy "PBR" gives dry values only: its block comes first and holds no weather.
-        let legacy = material.find("@if(NVF_LEGACY_PBR) var legacy_cube = 0.0;").expect("the legacy block");
-        let legacy_end = material[legacy..].find("NVF_PBR_PARALLAX_MASK").map(|i| legacy + i).expect("its end");
-        let block = &material[legacy..legacy_end];
+        // Legacy "PBR" gives dry values only: its one line (the highlight's strength) comes first
+        // and holds no weather.
+        let legacy = material.find("@if(NVF_LEGACY_PBR) pbr_input.material.reflectance = ").expect("the legacy line");
+        let line = material[legacy..].lines().next().expect("a line");
         for word in ["nvf_gear", "nvf_actor", "nvf_weather", "rain", "wet"] {
-            assert!(!block.contains(word), "the legacy block reads {word}");
+            assert!(!line.contains(word), "the legacy line reads {word}");
         }
-        assert!(legacy_end < material.find("let gear_out = nvf_gear_apply(").unwrap());
+        assert!(legacy < material.find("let gear_out = nvf_gear_apply(").unwrap());
         let globals = include_str!("../../vendor/bevy_render/src/globals.wesl");
         assert!(globals.contains("nvf_gear: vec4<f32>,\n    nvf_gear_clock: vec4<f32>,") || globals.contains("nvf_gear: vec4<f32>,\r\n    nvf_gear_clock: vec4<f32>,"));
     }

@@ -1783,16 +1783,18 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     let physical = crate::authored::physical_pbr();
     let sss = crate::authored::sss_enabled();
     // Legacy "PBR" support (docs/spec-notes/pbr-materials.md "Legacy materials under Physical
-    // lighting"): a lit, opaque or alpha-tested shape with the specular flag that carries
-    // something to read, a specular mask or an environment map; never skin, eyes, hair or
-    // an outfit, which Physical lighting shades by their own rules. A set found for the
-    // shape overwrites these values later (`crate::authored::apply`).
+    // lighting"): a lit, opaque or alpha-tested shape with the specular flag and a specular
+    // mask to read; never skin, eyes, hair or an outfit, which Physical lighting shades by
+    // their own rules. An environment map does not make a shape legacy: its reflection is not
+    // this row's, and without a mask its roughness is the glossiness's own as without the row
+    // (`physical_unauthored_roughness`). A set found for the shape overwrites these values
+    // later (`crate::authored::apply`).
     let legacy = crate::authored::legacy_pbr()
         && props.specular
         && !(props.skin || props.eye || props.hair || props.unlit)
         && props.refraction.is_none()
         && matches!(alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_))
-        && (masked || env.is_some())
+        && masked
         && classify_outfit_shape(props, diffuse.map(String::as_str), alpha_mode, false, env.is_some()) == OUTFIT_NONE;
     // Skin under subsurface scattering: the per-vertex curvature the pre-integrated
     // scattering reads (skin_curvature.rs). A kept copy (`Tangents::Keep`) is not drawn.
@@ -1869,13 +1871,6 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         // unscaled term (`EnvAids::light_for`, #6255).
         let blended = matches!(alpha_mode, AlphaMode::Blend | AlphaMode::Premultiplied);
         (material.extension.env, material.extension.env_how) = crate::env_map::env_uniforms(&e, mode, blended, aids);
-        // Legacy "PBR" support: a slot-5 mask whose alpha is not opaque throughout carries the
-        // reflection's blur there (`env_map::SLOT5_WITH_BLUR`) [hypothesis: the packs' own
-        // published description of their reflection patch; a mask saved with a meaningless
-        // alpha would read as one too].
-        if legacy && !e.window && mode == crate::env_map::MaskMode::Slot5 && e.mask.as_deref().is_some_and(|m| !textures.alpha_is_opaque(m)) {
-            material.extension.env.y = crate::env_map::SLOT5_WITH_BLUR;
-        }
         material.extension.env_cube = Some(cube);
         material.extension.env_mask = mask;
     }

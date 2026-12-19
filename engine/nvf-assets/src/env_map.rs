@@ -445,12 +445,6 @@ pub(crate) fn env_alpha_mode(alpha_mode: AlphaMode, window: Option<bool>, aids: 
     }
 }
 
-/// `NifSurface::env` y for a [`MaskMode::Slot5`] mask whose alpha holds the reflection's blur
-/// (0 sharp, 1 blurred), set only under Legacy "PBR" support (nif_spawn.rs). Every reader of
-/// the mode takes it as Slot5 (above 0.5, below 1.5); nif_material.wesl's `NVF_LEGACY_PBR`
-/// block alone tells it apart (above 1.125).
-pub(crate) const SLOT5_WITH_BLUR: f32 = 1.25;
-
 /// The two values a reflecting shape's material hands the shaders (`NifSurface::env`,
 /// `NifSurface::env_how`):
 /// - env: x the scale × the strength switch, y the [`MaskMode`], z and w the distances

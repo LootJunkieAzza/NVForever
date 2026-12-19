@@ -1082,49 +1082,34 @@ they carry no ORM, and what they say about the surface is spread over the game's
 With the setting off Physical lighting shades such a shape as before (roughness from the
 glossiness, raised by the diffuse texture's name for dry ground, wood and stone; reflectance
 held to F0 0.023; the environment map added after lighting). With it on, a shape that is lit,
-opaque or alpha-tested, has the specular flag and is not skin, an eye, hair, an outfit or
-drawn from an authored set is shaded from four controls read apart:
+opaque or alpha-tested, has the specular flag and a specular mask (the normal map's alpha),
+and is not skin, an eye, hair, an outfit or drawn from an authored set takes its highlight
+from two controls read apart:
 
 - **Highlight strength: the normal map's alpha** [documented: docs/spec-notes/nif.md §6
   "Specular"; the texture authors' own published descriptions call it the gloss or specular
   mask]. It scales the reflectance as before (Bevy's specular texture), up to reflectance 0.7
   (F0 0.078, the top of the dielectric range) instead of 0.38. Dark texels are also dulled
-  towards roughness 0.94, as before.
+  towards roughness 0.94, as before. Like the 0.38 hold it replaces, it applies only to a
+  shape without an environment map.
 - **Highlight width: the material's glossiness** [hypothesis, nif.md §6: a Phong exponent].
   Its roughness (`nif_spawn.rs` `gloss_roughness`) held to 0.22 to 0.9 (`authored.rs`
   `legacy_roughness`), with no guess from the texture's name.
-- **Reflection amount: the environment mask** (slot 5's red, or the normal map's alpha where
-  the shape has no mask; `env_map.rs` `MaskMode`), times the shape's environment scale. It
-  raises F0 from the mask's dielectric value towards 0.5. The metallic stays 0 and the base
-  colour is untouched: no slot says which texels are metal [documented: the replacement
-  renderer's public wiki lists its metalness scale as unused, with no metal maps], so a
-  painted diffuse is never taken for a metal's reflectance.
-- **Reflection blur: a slot-5 mask's alpha** (0 sharp, 1 blurred), only where the mask file's
-  alpha is not opaque throughout (`env_map.rs` `SLOT5_WITH_BLUR`) [hypothesis: the packs'
-  published description of their reflection patch; a mask saved with a meaningless alpha
-  reads as one too]. It replaces the roughness on the texels that reflect, no sharper than
-  0.12.
 
-**One reflection, not two.** Where the view has a reflection cube and the amount is above 0,
-the shape reads that cube in the lighting call as an authored material does (its weight the
-amount, full from 0.08), and the additive environment map is reduced by the same share. In a
-view without a cube (the water mirror, the scope, the first frames) the additive map is
-drawn in full, as with the setting off. With Reflections on authored materials off the sky's
-image-based light reaches every surface by its F0, and the additive map is reduced wherever
-the view has that light.
+The metallic stays 0 and the base colour is untouched: no slot says which texels are metal
+[documented: the replacement renderer's public wiki lists its metalness scale as unused, with
+no metal maps], so a painted diffuse is never taken for a metal's reflectance.
 
-**Weather.** The values are the dry surface's. Nothing here knows the weather: with Advanced
-weather on, the first-person gear and actor wet blocks read the roughness and metallic this
-path leaves just before lighting, and a shape that reads the cube writes the thin surface
-buffer, so the world's wet pass takes its roughness from the buffer instead of guessing from
-the picture. A texel with a high reflection amount is read by the wet pass as metal-like
-(little darkening, a thin sheen) through its cube weight [design: rain_wet.wesl
-`wet_material`].
+**Reflections are not this setting's.** The environment map, its mask and its scale are read
+as with the setting off: an environment-mapped shape's additive reflection is the same with
+the setting on or off. A shape whose only map is an environment map (no specular mask) is not
+a legacy shape at all.
 
-**Not covered** [design]: window shapes and blended shapes keep their additive map; outfits
-keep their class shading; the mask's green and blue are not read (the amount is one number);
-no debug view shows the four controls yet. Every number above is a tuning value chosen
-without a picture from the game.
+**Weather.** The values are the dry surface's; nothing here derives wetness.
+
+**Not covered** [design]: window shapes and blended shapes are unchanged; outfits keep their
+class shading; no debug view shows the two controls yet. Every number above is a tuning value
+chosen without a picture from the game.
 
 Code: `authored.rs` `legacy_pbr`, `legacy_roughness`; `nif_spawn.rs` `legacy`;
 `nif_material.wesl` `NVF_LEGACY_PBR`; nvf-shader-tests `legacy_pbr_compiles_in_every_main_pass_variant`.

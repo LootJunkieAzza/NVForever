@@ -2441,7 +2441,7 @@ const PHYSICAL_PBR_ON_NO_PACK: &str = "on (no material pack: the game's own text
 
 /// The Legacy "PBR" support row's note (docs/spec-notes/pbr-materials.md "Legacy materials
 /// under Physical lighting").
-const LEGACY_PBR_NOTE: &str = "On: mods' gloss and reflection masks keep worn edges, broad highlights and reflections under Physical lighting. Needs Physical lighting and a restart. Not in the original.";
+const LEGACY_PBR_NOTE: &str = "On: mods' gloss masks keep worn edges and broad highlights under Physical lighting. Needs Physical lighting and a restart. Not in the original.";
 
 /// The run's Legacy "PBR" support state, decided before the first shader hook and material by
 /// [`sss_after_ini`]'s rule without an aid: the command line's (`--graphics-only legacy-pbr`),

@@ -1545,7 +1545,7 @@ impl MaterialExtension for NifSurface {
         // the ambient highlight and the environment map's weight take their physical forms.
         let physical_def: &[&str] = if crate::authored::physical_pbr() { &["NVF_PHYSICAL_PBR"] } else { &[] };
         // Legacy "PBR" support (authored.rs `legacy_pbr`, on only with Physical lighting): the
-        // game's own materials shaded by their specular mask, glossiness and environment mask.
+        // game's own materials' highlight shaded by their specular mask and glossiness.
         let legacy_def: &[&str] = if crate::authored::legacy_pbr() { &[crate::authored::LEGACY_PBR_DEF] } else { &[] };
         // Subsurface scattering (part 6 of #3828's split, graphics-enhanced.md §3.26): an eye
         // before skin (an eye may carry a FaceGen offset, which keys it as skin); hair's strand
@@ -2927,41 +2927,23 @@ mod tests {
         assert!(!actor_wet_applies(&first, false, true) && !prop_wet_applies(&first, false, true));
     }
 
-    /// Legacy "PBR" support's reflection amount (nif_material.wesl's legacy block), on the CPU:
-    /// `mode` the env y, `uv` whether the shape has texture coordinates, then the slot-5 mask's red
-    /// and the mask's (or the normal map's) alpha.
-    fn legacy_amount(mode: f32, uv: bool, red: f32, alpha: f32) -> f32 {
-        let mut amount = 0.0;
-        if uv {
-            if mode > 0.5 && mode < 1.5 {
-                amount = red;
-            }
-            if mode > 1.5 {
-                amount = alpha;
-            }
-        }
-        amount
-    }
-
-    /// An absent or constant input never makes a mirror: no mask and no normal-map alpha (mode
-    /// 0) or no texture coordinates give no reflection boost; a mask gives what it holds.
+    /// Legacy "PBR" support is the highlight alone: the shader keeps the specular mask's
+    /// reflectance cap (the highlight's strength; the width is nif_spawn.rs's roughness) and
+    /// has nothing of a reflection of its own, so the environment map is added as without it.
     #[test]
-    fn legacy_reflection_needs_a_map_that_is_there() {
-        assert_eq!(legacy_amount(0.0, true, 1.0, 1.0), 0.0, "no mask, no normal-map alpha: no boost");
-        assert_eq!(legacy_amount(1.0, false, 1.0, 1.0), 0.0, "no texture coordinates: nothing read");
-        assert_eq!(legacy_amount(1.0, true, 0.3, 1.0), 0.3, "the slot-5 mask's red");
-        assert_eq!(legacy_amount(1.25, true, 0.3, 0.9), 0.3, "with a blur in its alpha: still the red");
-        assert_eq!(legacy_amount(2.0, true, 0.0, 0.6), 0.6, "the normal map's alpha");
-        // The shader is this twin; mode 2 is chosen only where the normal map has an alpha
-        // (env_map.rs `mask_mode`), and mode 0 otherwise.
+    fn legacy_pbr_is_the_highlight_alone() {
         let shader = include_str!("nif_material.wesl").replace("\r\n", "\n");
-        let block = &shader[shader.find("@if(NVF_LEGACY_PBR) var legacy_cube = 0.0;").expect("the legacy block")..];
-        let block = &block[..block.find("legacy_occ = pbr_input.specular_occlusion;").expect("its end")];
-        assert!(block.contains("var legacy_amount = 0.0;") && !block.contains("var legacy_amount = 1.0;"));
-        assert!(block.contains("legacy_amount = env_mask_texel(in.instance_index, legacy_uv);"));
-        assert!(block.contains("if surface.env.y > 1.5 {\n                    legacy_amount = env_mask_alpha(in.instance_index, legacy_uv);"));
-        assert_eq!(crate::env_map::mask_mode(false, crate::env_map::NoMask::NormalAlpha, false), Some(crate::env_map::MaskMode::Full));
-        assert_eq!(crate::env_map::MaskMode::Full as u8, 0);
+        for gone in ["legacy_cube", "legacy_occ", "legacy_amount", "legacy_blur", "LEGACY_F0_REFLECT", "LEGACY_CUBE_FULL", "LEGACY_BLUR_LEAST"] {
+            assert!(!shader.contains(gone), "{gone}");
+        }
+        assert_eq!(shader.matches("@if(NVF_LEGACY_PBR) const LEGACY_REFLECTANCE_MOST: f32 = 0.7;").count(), 1);
+        assert_eq!(shader.matches("@if(!NVF_LEGACY_PBR) pbr_input.material.reflectance = min(pbr_input.material.reflectance, vec3(0.38));").count(), 1);
+        assert_eq!(
+            shader.matches("@if(NVF_LEGACY_PBR) pbr_input.material.reflectance = min(pbr_input.material.reflectance, vec3(select(0.38, LEGACY_REFLECTANCE_MOST, (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT) != 0u)));").count(),
+            1
+        );
+        // Only those two lines and the constant name the def.
+        assert_eq!(shader.lines().filter(|l| l.trim_start().starts_with("@if(") && l.contains("NVF_LEGACY_PBR)")).count(), 3);
     }
 
     /// First-person depth (module notes): the squeeze keeps the near plane at 1, puts the

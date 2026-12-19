@@ -306,7 +306,8 @@ pub const TABLE: [(&str, Entry); 59] = [
     // Max's 10, 13 and 9 (GTX 1050) [observed], within two launches' spread; no tier
     // changes it. Off in both looks, so off in the Vanilla look as every effect.
     ("physical-pbr", effect(FREE)),
-    // Off in both looks, unmeasured: two texel reads on shapes that reflect.
+    // Off in both looks, unmeasured: no texel read of its own, a different cap on the
+    // specular mask's reflectance and a held roughness.
     ("legacy-pbr", effect(FREE)),
     // Off in both looks, unmeasured.
     // Slice 2: Off at Low, Medium and Steam Deck.

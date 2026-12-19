@@ -1653,11 +1653,11 @@ pub fn set_legacy_pbr(on: bool) {
     }
 }
 
-/// Whether this run shades the game's own (not authored) lit materials by their four legacy
-/// controls under Physical lighting: the normal map's alpha as the highlight's strength, the
-/// material's glossiness as its width, the environment mask as the amount of reflection and,
-/// where a mask carries one, its alpha as the reflection's blur (nif_material.wesl
-/// `NVF_LEGACY_PBR`). Set at the start and only with [`physical_pbr`].
+/// Whether this run shades the game's own (not authored) lit materials by their two legacy
+/// highlight controls under Physical lighting: the normal map's alpha as the highlight's
+/// strength and the material's glossiness as its width (nif_material.wesl `NVF_LEGACY_PBR`,
+/// nif_spawn.rs `legacy`). Reflections are not this switch's: the environment map is drawn
+/// as without it. Set at the start and only with [`physical_pbr`].
 pub fn legacy_pbr() -> bool {
     *LEGACY_PBR.get_or_init(|| false) && physical_pbr()
 }
