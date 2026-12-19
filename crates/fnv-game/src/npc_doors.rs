@@ -206,7 +206,7 @@ enum Want {
     /// The scripted door's own `Activate` for the action reference (§5.3).
     Activate,
     /// `<door>.Unlock` or `<door>.SetOpenState 1` on this door, from another
-    /// reference's block (§5.4).
+    /// reference's block (§5.5).
     Opens(FormId),
 }
 
@@ -546,7 +546,7 @@ impl Game<'_> {
     }
 }
 
-// ------------------------------------------------------- promised by a trigger (§5.4)
+// ------------------------------------------------------- promised by a trigger (§5.5)
 
 /// Every statement call of `body`, loops and both sides of every `If` included.
 fn calls_in<'p>(body: &'p [fnv_script::ir::Stmt], out: &mut Vec<&'p fnv_script::ir::Call>) {
@@ -607,7 +607,7 @@ impl Game<'_> {
     }
 
     /// Whether a trigger's script would open `door` for `actor` by name when the actor
-    /// walks into it (docs/spec-notes/doors.md §5.4, #8291): some placed reference that
+    /// walks into it (docs/spec-notes/doors.md §5.5, #8291): some placed reference that
     /// is in the world, in the door's cell, has an OnTriggerEnter block that reaches
     /// `<door>.Unlock` or `<door>.SetOpenState 1` under conditions that are not false for
     /// `actor` and that name it (`IsActionRef <actor>`, `GetActionRef == <actor>`, `Begin

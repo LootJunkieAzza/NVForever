@@ -4213,7 +4213,7 @@ fn keys(
     if let Some((frame, was, path)) = held.as_mut() {
         *frame += 1;
         if *frame == 3 {
-            commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path.clone()));
+            commands.spawn(Screenshot::primary_window()).observe(nvf_play::window_shot::save_to_disk(path.clone()));
         }
         if *frame >= 6 {
             if let Some(h) = hidden.as_mut() {
@@ -4256,7 +4256,8 @@ fn keys(
                         h.0 = true;
                     }
                     None => {
-                        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
+                        // 8-bit sRGB from HDR output's fp16 window too (#8616).
+                        commands.spawn(Screenshot::primary_window()).observe(nvf_play::window_shot::save_to_disk(path));
                     }
                 }
             }

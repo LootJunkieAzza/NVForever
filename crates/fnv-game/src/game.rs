@@ -1474,6 +1474,45 @@ pub struct HourJump {
     pub to: f32,
 }
 
+/// The official masters: the game, its four story add-ons, Gun Runners' Arsenal and the
+/// Courier's Stash packs [observed: the Data folder of FNV 1.4.0.525 with every add-on].
+pub const OFFICIAL_MASTERS: [&str; 10] = [
+    "FalloutNV.esm",
+    "DeadMoney.esm",
+    "HonestHearts.esm",
+    "OldWorldBlues.esm",
+    "LonesomeRoad.esm",
+    "GunRunnersArsenal.esm",
+    "CaravanPack.esm",
+    "ClassicPack.esm",
+    "MercenaryPack.esm",
+    "TribalPack.esm",
+];
+
+/// The load-order indices of the official masters among `load_order` (file names, any
+/// case; a plugin's index is its place in the order, the top byte of its form IDs):
+/// [`Game::story_plugins`].
+pub fn story_plugins_of<S: AsRef<str>>(load_order: &[S]) -> Vec<u8> {
+    load_order
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| *i < 0xFF && OFFICIAL_MASTERS.iter().any(|m| p.as_ref().eq_ignore_ascii_case(m)))
+        .map(|(i, _)| i as u8)
+        .collect()
+}
+
+#[cfg(test)]
+mod story_plugin_tests {
+    use super::story_plugins_of;
+
+    #[test]
+    fn the_official_masters_are_the_story_and_mods_are_not() {
+        let order = ["FalloutNV.esm", "DeadMoney.esm", "SomeMod.esm", "caravanpack.esm", "gunrunnersarsenal.esm", "YUP.esm"];
+        assert_eq!(story_plugins_of(&order), vec![0, 1, 3, 4]);
+        assert!(story_plugins_of::<&str>(&[]).is_empty());
+    }
+}
+
 /// A message box waiting for a button (`ShowMessage` of a message with buttons).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageBox {
@@ -2644,8 +2683,14 @@ pub struct Game<'a> {
     /// would otherwise never take it out [design].
     pub guest_own_quests: BTreeSet<FormId>,
     /// The load-order indices whose quests are the host's story ([`Game::world_logic_off`]):
-    /// the official masters. A mod's quest scripts keep running on a guest (its menus,
-    /// form-list edits a guest's looks read).
+    /// the official masters ([`story_plugins_of`], set from the load order by
+    /// [`Game::new`]). A mod's quest scripts keep running on a guest (its menus,
+    /// form-list edits a guest's looks read). Before, nothing set it, so a guest ran every
+    /// story quest's script in the host's world: a guest whose own save had They Went
+    /// That-a-Way at stage 50 looted Jessup's note, its own VMQ01QuestScript set stage 100
+    /// and paid the quest's reward, and the host's completion paid it again (#8696)
+    /// [observed: the `xp:` log lines of the pair runs in that PR, a 1000 XP award twice]
+    /// [design: a found bug].
     pub story_plugins: Vec<u8>,
     /// Co-op replication, the host's: the cell each guest stands in, where the guests are
     /// away from the host ([`Game::set_coop_cells`]). The cells around each load for
@@ -2820,6 +2865,10 @@ pub struct Game<'a> {
     /// On a co-op host: what its scripts gave the player around each completed quest, for
     /// the guests (`crate::coop_rewards`). Not saved.
     pub coop_rewards: crate::coop_rewards::RewardLedger,
+    /// On a co-op guest: host quest rewards already taken this session, so a duplicate
+    /// `Shared::Reward` (such as a catch-up replay alongside a live delivery) lands once
+    /// (`crate::coop_rewards::TakenRewards`). Not saved.
+    pub coop_rewards_taken: crate::coop_rewards::TakenRewards,
     /// The dead talking actor whose lines the conversation now running says through a
     /// talking activator ([`Game::open_dialogue`]), so its death is not what ends it.
     pub(crate) dead_through: Option<FormId>,
@@ -3099,7 +3148,7 @@ pub struct Game<'a> {
     /// The door block being run for an NPC walking through it (`Game::npc_door`).
     pub npc_door_run: Option<crate::npc_doors::DoorRun>,
     /// By door (or any form): the placed references whose OnTriggerEnter blocks unlock it
-    /// or set it open, read once from the scripts (`crate::npc_doors`, doors.md §5.4).
+    /// or set it open, read once from the scripts (`crate::npc_doors`, doors.md §5.5).
     pub(crate) door_openers: std::sync::OnceLock<std::collections::HashMap<FormId, Vec<FormId>>>,
     /// Reference events the engine reported outside a script run (a container menu
     /// opened or closed: OnOpen, OnClose), run at the start of the next frame with the
@@ -4304,7 +4353,7 @@ impl<'a> Game<'a> {
             coop_deaths_taken_back: BTreeMap::new(),
             world_logic_off: false,
             guest_own_quests: BTreeSet::new(),
-            story_plugins: Vec::new(),
+            story_plugins: story_plugins_of(&data.load_order),
             coop_cells: BTreeSet::new(),
             own_cells: BTreeSet::new(),
             coop_game: false,
@@ -4356,6 +4405,7 @@ impl<'a> Game<'a> {
             guest_wrote: BTreeSet::new(),
             coop_host_name: None,
             coop_rewards: crate::coop_rewards::RewardLedger::default(),
+            coop_rewards_taken: crate::coop_rewards::TakenRewards::default(),
             dead_through: None,
             force_greeter: None,
             coop_kills: crate::coop_kills::CoopKills::default(),
@@ -6599,10 +6649,6 @@ impl<'a> Game<'a> {
             .iter()
             .filter(|m| m.flags & 8 == 0 && self.session_function(&m.func))
             .cloned()
-            .map(|mut m| {
-                m.due = 0;
-                m
-            })
             .collect();
         let (jip_registrars, jip_seq) = self.jip.take_session_registrars(&jip_handlers, &main_loop);
         let pp = self.pp_take_session();
