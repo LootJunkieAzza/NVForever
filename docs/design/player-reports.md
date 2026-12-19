@@ -640,7 +640,7 @@ GET  /v1/config       → {min_build, sampling, kill: bool, consent_version, ben
   that answer decides (#8617); the run log and the recorder are cut against their
   compressed caps before they are written to `pending`.
 - Abuse: Workers rate limiting per install ID and per IP (IP used only for the limit,
-  never stored): 20 sessions / 5 hand reports / 5 crashes per install per day. No API
+  never stored): 20 sessions / 50 hand reports / 5 crashes per install per day. No API
   keys in the client (they would be public anyway); a build header lets bad builds be
   turned away by `/v1/config`.
 - `DELETE` uses a random token the client makes with the install ID and keeps in the INI
