@@ -1349,7 +1349,19 @@ impl Game<'_> {
     /// The engine measured `target` from `detector` at `at` (game space): when the
     /// detector would attack the target, the measurement feeds its detection state.
     /// What others do is no threat; a target it no longer would attack is forgotten.
+    ///
+    /// A measurement across spaces feeds nothing [design, #8449]: the engine measures the
+    /// actors as drawn, and one just brought along with the player through a door
+    /// ([`Game::leave_foes_behind`]) is still drawn beside the foe it left for a frame.
+    /// [observed: ED-E, stepping back from a coyote while facing it, was brought to the
+    /// Hopeville silo, forgot the coyote, detected it again "65 units away" in the same
+    /// frame and stood in Combat and Lost for a target 72,460 units off, smoke
+    /// `ede-commissary-silo01`; turned away from it, as creatures stepped back before, it
+    /// did not see it in that frame.]
     pub fn observe_threat(&mut self, detector: FormId, target: FormId, det: &Detection, at: [f32; 3]) {
+        if crosses_spaces(self, detector, target) {
+            return;
+        }
         if self.waiting_to_ambush(detector) {
             // [design] Keep the measured location even for a package target that is neutral.
             // The trigger must contain this sighting and the target's current position.

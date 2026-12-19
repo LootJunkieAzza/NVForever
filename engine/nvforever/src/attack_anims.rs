@@ -1012,6 +1012,15 @@ fn start(
                 })
             };
             let Some((path, clip)) = found else {
+                // A body gun's reload has no clip where its creature's rig has none
+                // (`npc_combat`: "has no reload clip in its rig"; it reloads all the same
+                // when it takes turns with its guns, #2739): nothing is missing then.
+                // [observed, #8449: Mister Gutsy, facing its target as it stepped back,
+                // spent its flamer's 10 rounds within smoke `body-weapons-handy-gutsy`
+                // and its reload was counted as an attack without a clip.]
+                if matches!(a.kind, Move::Reload | Move::ReloadRound) && hold.is_some_and(|h| h.body) {
+                    continue;
+                }
                 *clips.stats.missing.entry(format!("{folder} {}", if creature { "creature attack".to_string() } else { weapon_prefix(a.weapon).to_string() })).or_default() += 1;
                 continue;
             };

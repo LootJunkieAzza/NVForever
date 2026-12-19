@@ -1813,10 +1813,12 @@ documentation stops the rule is ours, tagged.
   grenade's blast, §16) is the same sidestep: turned away to walk, a Ghost Seeker lost
   sight of the target it kept its distance from and came back, over and over. [observed: before, a creature turned on the spot at its turn
   rate before it set off, so a Ghost Trapper's dodge of 0.65 s to its right was spent
-  turning (`mtturnright`) and it moved nowhere.] Of the placed creatures' folders the
-  Ghost People's has the three clips (`locomotion\mtleft.kf`, `mtright.kf`,
-  `mtbackward.kf`) [observed: DeadMoney - Main.bsa]; the run's log names each creature
-  that sidesteps (`creature pace: … steps left, right and back`).
+  turning (`mtturnright`) and it moved nowhere.] The Ghost People's folder has the
+  three clips (`locomotion\mtleft.kf`, `mtright.kf`, `mtbackward.kf`) [observed:
+  DeadMoney - Main.bsa], and so have many others: radscorpions, mantises, bloatflies,
+  feral ghouls, ants, super mutants and nightkin, Mister Handy and Gutsy, protectrons,
+  ED-E [observed: the lines `creature pace: … steps left, right and back` of the smoke
+  runs of 2026-12-19]; dogs, for one, have not and turn.
 - **No dodge clip** [observed: `fnvtool bsa list`, the 65 `.kf` of
   `meshes\nvdlc01\creatures\ghosts`]: the Ghost People's folder has no clip named for
   a dodge; the hops a player sees in their fights are the idle tree's combat idles
