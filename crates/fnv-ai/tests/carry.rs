@@ -6255,6 +6255,171 @@ fn a_cornered_fighter_with_an_explosive_weapon_takes_up_its_knife() {
     assert!(ev.iter().any(|e| matches!(e, AiEvent::RangeSwap { weapon, .. } if *weapon == FormId(KNIFE))), "{ev:?}");
 }
 
+/// A grenade (animation type Grenade Throw (1 Hand) 10 [documented: xEdit], its
+/// projectile's explosion 256 units round) beside [`with_arms`]' weapons, and a weapon
+/// list holding `listed` on the hound's record (CREA LNAM).
+const GRENADE: u32 = 0xA0A;
+const HOUND_WEAPONS: u32 = 0xA0B;
+fn with_grenade(f: Fixture, listed: &[u32]) -> Fixture {
+    use fnv_sim::forms::{BaseData, WeaponTraits};
+    let mut f = with_arms(f);
+    let mut base = f.forms.bases[&FormId(KNIFE)].clone();
+    base.id = FormId(GRENADE);
+    let BaseData::Item(it) = &mut base.data else { panic!("the knife is an item") };
+    (it.thrown, it.weapon_damage) = (true, Some(1.0));
+    it.weapon_traits = Some(WeaponTraits { skill: Some(35), blast: 256.0, ..Default::default() });
+    f.forms.sigs.insert(FormId(GRENADE), *b"WEAP");
+    f.forms.bases.insert(FormId(GRENADE), base);
+    f.data.weapon_anim_types.insert(FormId(GRENADE), fnv_game::rearm::GRENADE_THROW);
+    f.data.form_lists.insert(FormId(HOUND_WEAPONS), listed.iter().map(|w| FormId(*w)).collect());
+    f.data.actors.get_mut(&FormId(N_HOUND)).unwrap().weapon_list = Some(FormId(HOUND_WEAPONS));
+    f
+}
+
+/// The hound of [`with_grenade`], outfitted holding its knife, two grenades carried.
+fn hound_with_grenades<'a>(f: &'a Fixture) -> Sim<'a> {
+    let mut s = sim(f, &[R_HOUND]);
+    s.run(1.0);
+    let me = FormId(R_HOUND);
+    for (item, n) in [(KNIFE, 1), (GRENADE, 2)] {
+        s.game.world.add_item(me, FormId(item), n).unwrap();
+    }
+    s.game.world.outfit(me).unwrap();
+    s.game.world.equip(me, FormId(KNIFE)).unwrap();
+    s
+}
+
+#[test]
+fn a_creature_holds_its_grenade_for_a_far_target_and_its_hand_weapon_for_a_near_one() {
+    // #8449 (Dead Money's Ghost Seekers: a knife spear and a Gas Tank, the tank in their
+    // weapon list): the grenade beyond `THROW_BEYOND`, the hand weapon again once the
+    // target is near, the grenades are gone or the fight is over.
+    let f = with_grenade(fixture(), &[KNIFE, GRENADE]);
+    let mut s = hound_with_grenades(&f);
+    let me = FormId(R_HOUND);
+    assert!(!s.game.rearms(me) && s.game.throws_by_range(me));
+    let held = |s: &Sim| s.game.held_weapon(FormId(R_HOUND)).map(|w| w.0);
+    let feet = s.feet(R_HOUND);
+    let (far, near) = ([feet[0], feet[1] + 900.0, 0.0], [feet[0] + 300.0, feet[1], 0.0]);
+    // 600 units off: within the slack of the floor, so the knife stays.
+    fighting(&mut s, R_HOUND, [feet[0], feet[1] + 600.0, 0.0]);
+    s.run(1.5);
+    assert_eq!(held(&s), Some(FormId(KNIFE)), "{:?}", s.events(R_HOUND));
+    fighting(&mut s, R_HOUND, far);
+    s.run(1.5);
+    assert_eq!(held(&s), Some(FormId(GRENADE)), "{:?}", s.events(R_HOUND));
+    assert!(s.events(R_HOUND).iter().any(|e| matches!(e, AiEvent::RangeSwap { weapon, .. } if *weapon == FormId(GRENADE))));
+    // The target near: the knife again, once the swap's 3 s have passed.
+    fighting(&mut s, R_HOUND, near);
+    s.run(1.0);
+    assert_eq!(held(&s), Some(FormId(GRENADE)), "not before 3 s");
+    s.run(3.0);
+    assert_eq!(held(&s), Some(FormId(KNIFE)), "{:?}", s.events(R_HOUND));
+    // Far again; its grenades thrown (the combat AI takes each from its inventory), its
+    // hands are empty and it holds the knife again, whatever the distance.
+    fighting(&mut s, R_HOUND, far);
+    s.run(4.0);
+    assert_eq!(held(&s), Some(FormId(GRENADE)));
+    s.game.world.remove_item(me, FormId(GRENADE), 2).unwrap();
+    assert_eq!(held(&s), None);
+    s.run(1.5);
+    assert_eq!(held(&s), Some(FormId(KNIFE)), "{:?}", s.events(R_HOUND));
+    s.run(4.0);
+    assert_eq!(held(&s), Some(FormId(KNIFE)), "no grenade left to take up");
+}
+
+#[test]
+fn a_creature_puts_its_grenade_away_when_its_fight_is_over() {
+    let f = with_grenade(fixture(), &[KNIFE, GRENADE]);
+    let mut s = hound_with_grenades(&f);
+    let me = FormId(R_HOUND);
+    let feet = s.feet(R_HOUND);
+    fighting(&mut s, R_HOUND, [feet[0], feet[1] + 900.0, 0.0]);
+    s.run(1.5);
+    assert_eq!(s.game.held_weapon(me).map(|w| w.0), Some(FormId(GRENADE)));
+    s.game.calm_rearm(me);
+    assert_eq!(s.game.held_weapon(me).map(|w| w.0), Some(FormId(KNIFE)));
+    assert!(s.game.rearms.thrown.is_empty());
+}
+
+#[test]
+fn only_a_creature_whose_weapon_list_holds_the_grenade_takes_it_up() {
+    // The weapon list says which weapons a creature fights with (CREA LNAM,
+    // `fnv_game::creature_weapons`); a Melee Only combat style keeps the hand weapon; a
+    // person keeps the rule of actors.md §9.3 (a hand weapon before a thrown one).
+    const MELEE_ONLY: u32 = 0xC52;
+    for (listed, melee_only, takes) in [(&[KNIFE, GRENADE][..], false, true), (&[KNIFE][..], false, false), (&[KNIFE, GRENADE][..], true, false)] {
+        let mut f = with_grenade(fixture(), listed);
+        f.data.combat_styles.insert(FormId(MELEE_ONLY), fnv_game::data::CombatStyleDef { weapon_restrictions: 1, ..Default::default() });
+        let mut s = hound_with_grenades(&f);
+        if melee_only {
+            s.game.extra.entry(FormId(R_HOUND)).or_default().combat_style = Some(FormId(MELEE_ONLY));
+        }
+        let feet = s.feet(R_HOUND);
+        fighting(&mut s, R_HOUND, [feet[0], feet[1] + 900.0, 0.0]);
+        s.run(2.5);
+        let want = if takes { GRENADE } else { KNIFE };
+        assert_eq!(s.game.held_weapon(FormId(R_HOUND)).map(|w| w.0), Some(FormId(want)), "listed {listed:?}, melee only {melee_only}: {:?}", s.events(R_HOUND));
+    }
+    // A person, and a creature holding a gun (a gunman keeps the grenades it carries).
+    let f = with_grenade(fixture(), &[KNIFE, GRENADE, PISTOL]);
+    let mut s = sim(&f, &[R_SB_NOTHING, R_HOUND]);
+    s.run(1.0);
+    for (who, hand) in [(R_SB_NOTHING, KNIFE), (R_HOUND, PISTOL)] {
+        let me = FormId(who);
+        for (item, n) in [(hand, 1), (GRENADE, 2), (ROUNDS, 5)] {
+            s.game.world.add_item(me, FormId(item), n).unwrap();
+        }
+        s.game.world.outfit(me).unwrap();
+        s.game.world.equip(me, FormId(hand)).unwrap();
+        let feet = s.feet(who);
+        fighting(&mut s, who, [feet[0], feet[1] + 900.0, 0.0]);
+    }
+    s.run(2.5);
+    assert!(!s.game.throws_by_range(FormId(R_SB_NOTHING)));
+    assert_eq!(s.game.held_weapon(FormId(R_SB_NOTHING)).map(|w| w.0), Some(FormId(KNIFE)));
+    assert_eq!(s.game.held_weapon(FormId(R_HOUND)).map(|w| w.0), Some(FormId(PISTOL)));
+}
+
+#[test]
+fn a_dodge_is_a_sidestep_for_a_creature_with_the_steps_and_a_turn_for_one_without() {
+    // #8449, combat-ai.md §17.1: a dodge lasts a second or so, and a creature that first
+    // turned on the spot to the way it dodged spent it turning. One whose movement clips
+    // step sideways and back (`Ai::set_sidesteps`, the engine reads its folder) keeps
+    // facing its target and sets off at once; a person always does; another creature
+    // turns first, as it goes to any post.
+    use fnv_game::combat_group::{Post, PostKind};
+    for steps in [true, false] {
+        let f = fixture();
+        let mut s = sim(&f, &[R_HOUND]);
+        s.run(1.0);
+        let hound = FormId(R_HOUND);
+        s.ai.set_sidesteps(hound, steps);
+        assert_eq!(s.ai.sidesteps(&s.game, hound), steps);
+        let at = s.feet(R_HOUND);
+        fighting(&mut s, R_HOUND, [at[0] + 300.0, at[1], at[2]]);
+        s.game.awareness.engage.insert(hound, (400.0, 500.0));
+        let facing = fnv_nav::follow::heading_of([300.0, 0.0]);
+        s.ai.agents.get_mut(&hound).unwrap().walker.heading = facing;
+        // A dodge to its left: 60 units north of where it stands.
+        s.game.awareness.tactics.posts.insert(hound, Post { at: [at[0], at[1] + 60.0, at[2]], kind: PostKind::Dodge, run: false });
+        s.run(0.5);
+        let w = &s.ai.agents[&hound].walker;
+        let (moved, off) = (dist(w.feet, at), fnv_nav::follow::heading_delta(facing, w.heading).abs());
+        assert!(s.events(R_HOUND).iter().any(|e| matches!(e, AiEvent::Post { post: PostKind::Dodge, .. })), "{:?}", s.events(R_HOUND));
+        if steps {
+            assert!(moved > 30.0 && w.feet[1] > at[1] + 30.0, "it stepped to its left at once: {moved}");
+            assert!(off < 1e-3, "facing its target still: {off}");
+        } else {
+            assert!(moved < 1.0, "it turns on the spot first: {moved}");
+            assert!(off > 0.5, "turning to the way it goes: {off}");
+        }
+    }
+    let f = fixture();
+    let s = sim(&f, &[R_SB_NOTHING]);
+    assert!(s.ai.sidesteps(&s.game, FormId(R_SB_NOTHING)), "a person's dodge is a sidestep");
+}
+
 #[test]
 fn a_cornered_fighter_with_only_an_explosive_weapon_fights_with_its_fists_until_clear() {
     // #2745 (the Boomers in the Nellis barracks): nothing else carried, so it puts the

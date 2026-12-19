@@ -1782,9 +1782,18 @@ documentation stops the rule is ours, tagged.
   - Fatigue percent: 1 − Fatigue / base Fatigue, 0 to 1 ("a fully fatigued actor (100%
     Fatigue Percent, which is 1.0)" [documented]; reading it off the actor value
     [hypothesis]).
-  - Walking speed: the AI's alert walking speed in game units a second (86.8 for people
-    without their own) [hypothesis: the wiki's "around 110" from GetWalkSpeed is
-    Oblivion's; with the masters' −110 base a person's modifier is about −23].
+  - Encumbered speed (since #8449): 110 times the share of its speed the actor keeps
+    (`Awarenesses::pace_of`: crippled legs, a two-handed weapon drawn), so 110 for an
+    actor nothing slows and its Encumbered Speed Modifier is about 0 with the masters'
+    base of −110 and mult of 1 (`combat_style::encumbered_speed`) [documented: "Encumbered
+    Speed is usually somewhere around 110", GECK wiki Combat Style; design: that the
+    page's 110 is the scale the styles' bases were written against. What the original
+    reads there is not known: observer check 8449-ghost-people-dodges-and-throws]. Until
+    #8449 it was the AI's walking speed in game units a second (72 to 87), which took 23
+    to 38 points off every dodge chance [observed: Ghost Trappers, Dodge % 75 and Not
+    Under Attack Mult 0.75, dodged at 27.8 %, and the Ghost Harvesters and Seekers,
+    Dodge % 25, at 0 %: a Villa fight of 75 s gave 0 and 1 dodges in 53 and 49 decisions,
+    then 9 in 59 with the trappers at 56 %].
 - **Which way** [hypothesis: the wiki names the multipliers but not how they combine]:
   weights back = Dodge Back While / Not Under Attack Mult, forward = Dodge Forward While /
   Not Attacking Mult ("attacking": its own blow on the way), sideways = 1, one roll among
@@ -1793,9 +1802,26 @@ documentation stops the rule is ours, tagged.
 - **How long and how far** [documented: the four timers, real seconds]: a random Dodge
   L/R, Forward or Back Timer; it walks that long at its walking speed [hypothesis], to a
   navmesh point that far left, right, back or forward of the line to its target, facing
-  its target as fighters do (people; creatures turn to the way they go, as for every
-  post). Forward stops at its melee stop distance (it never dodges into its target); a
-  dodge shorter than 32 units is an idle instead [design].
+  its target as fighters do. Forward stops at its melee stop distance (it never dodges
+  into its target); a dodge shorter than 32 units is an idle instead [design].
+- **A dodge is a sidestep** (#8449) [design]: a person, and a creature whose movement
+  clips have a walk to the left, to the right and backward (`creature_pace::sidesteps`),
+  keeps its heading and steps along the way of the dodge at once (`fnv_nav::Walker::sidestep`,
+  set by `fnv_ai` for `PostKind::Dodge`), drawn facing its target with the sideways or
+  backward leg clip (the fighters' lock). Another creature turns to the way it goes
+  first, as for every post. Such a creature's step back from a target too near (a
+  grenade's blast, §16) is the same sidestep: turned away to walk, a Ghost Seeker lost
+  sight of the target it kept its distance from and came back, over and over. [observed: before, a creature turned on the spot at its turn
+  rate before it set off, so a Ghost Trapper's dodge of 0.65 s to its right was spent
+  turning (`mtturnright`) and it moved nowhere.] Of the placed creatures' folders the
+  Ghost People's has the three clips (`locomotion\mtleft.kf`, `mtright.kf`,
+  `mtbackward.kf`) [observed: DeadMoney - Main.bsa]; the run's log names each creature
+  that sidesteps (`creature pace: … steps left, right and back`).
+- **No dodge clip** [observed: `fnvtool bsa list`, the 65 `.kf` of
+  `meshes\nvdlc01\creatures\ghosts`]: the Ghost People's folder has no clip named for
+  a dodge; the hops a player sees in their fights are the idle tree's combat idles
+  (`NVDLC01GhostCombatIdlesHopLeft`/`HopRight`, idles.md §14.4), played while they stand.
+  So a dodge is drawn with the walking clips, here and for every other actor.
 - **Not built**: Acrobatic Dodge % Chance (no documented meaning; 50 in one style).
 - Log: `npc combat: … dodges left|right|back|forward from … (… s, … units; … %)`; summary
   counts.
@@ -2145,6 +2171,19 @@ checked against the original (observer-checks.md item 20):
   (frag, plasma and pulse grenades, dynamite), from the actor's inventory, the lowest
   FormID of those it carries; one used up per throw (rounds of guns still come from
   nowhere, owner 2026-10-17: a grenade is the weapon itself).
+- **Creatures** (#8449): a creature throws the grenade it holds as a person does (until
+  then only people threw). One whose combat style is not Melee Only, holding a hand
+  weapon (hand to hand or melee), takes up a grenade it carries that its weapon list
+  (CREA LNAM) holds while its target is more than 550 + 64 units away, and its hand
+  weapon again once the target is within 550 − 64 units (not within 3 s of the swap),
+  the grenades are thrown or the fight is over (`fnv_game::rearm`, "Thrown at range";
+  `Game::take_up_thrown`) [design: the same floor as the throw's; the list's part
+  hypothesis, creature-weapon-list.md §3]. The Ghost Seekers' Gas Tank
+  (`NVDLC01WeapGhostGasBomb`: Grenade Throw (1 Hand), projectile `Lobber` with an
+  explosion, listed in `NVDLC01GhostWeapons`, one carried) [observed: DeadMoney.esm] is
+  the case the rule was written from; a creature holding a gun keeps it, as a gunman
+  does, and people are unchanged. When and from where the original's Seekers throw:
+  observer check 8449-ghost-people-dodges-and-throws.
 - **Who** (2026-11-01, issue #1303): only an actor whose held weapon is the grenade. A
   gunman keeps the grenades it carries [observed: observer check 20, o12_grenades and
   o13_airport on the airport runway: Powder Gangers carrying 4-10 dynamite threw none in
@@ -2191,7 +2230,8 @@ checked against the original (observer-checks.md item 20):
   when another grenade type is held. This fixes execution and inventory ownership;
   it does not retune timing toward the original or redefine mines and other throws.
 - Not built: choosing to swap from a gun to a grenade for one throw, throwing from the
-  clip's release key, grenades for creatures, mines.
+  clip's release key, mines, and weapons of animation type Thrown (1 Hand) (throwing
+  spears, tomahawks: the Ghost Harvesters carry 10 throwing spears and never throw one).
 
 ## 21. NPCs use their stimpaks (owner request 2026-10-25)
 

@@ -1090,6 +1090,14 @@ impl Ai {
         // door into another space to reach them [design, #3224].
         params.doors = false;
         let speed = self.post_speed(game, actor, post);
+        // A dodge is a step, the fighter facing its target ([`Ai::sidesteps`]); so is
+        // the step back of a creature that has the steps (a person's is drawn facing
+        // its target by the fighters' lock, its walker turned to its way as before).
+        let sidestep = match post.kind {
+            PostKind::Dodge => self.sidesteps(game, actor),
+            PostKind::BackOff => self.sidesteppers.contains(&actor),
+            _ => false,
+        };
         let a = self.agents.get_mut(&actor).expect("listed");
         let from = a.walker.feet;
         let point = nav.nearest(space, post.at, 256.0).map(|(_, p)| p);
@@ -1108,6 +1116,7 @@ impl Ai {
         });
         match (point, path) {
             (Some(p), Some(length)) => {
+                a.walker.sidestep = sidestep;
                 a.activity = Activity::Travelling;
                 a.trip_started = now;
                 a.trip_from = a.walker.travelled;
