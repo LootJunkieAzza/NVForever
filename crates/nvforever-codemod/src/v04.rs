@@ -87,9 +87,9 @@ pub mod bindings {
 
 pub use anim_events::AnimKey;
 pub use bindings::nvforever::api0_4_0::{
-    anim_assets, anim_events, camera_cinematic, combat_vats, events_v04, motion_debug,
-    motion_kernels, motion_types, movement_control, physical_rig, pose_control, radio_audio,
-    world_destruct,
+    anim_assets, anim_events, box_queries, camera_cinematic, combat_vats, events_v04,
+    first_person, greybox, motion_debug, motion_kernels, motion_types, movement_control,
+    physical_rig, pose_control, radio_audio, world_destruct,
 };
 pub use camera_cinematic::{ActorCue, CameraKeyframe, CutsceneSpec, CutsceneState, SubtitleCue};
 pub use combat_vats::{VatsPartSpec, VatsTarget};
@@ -101,6 +101,7 @@ pub use radio_audio::{
     MusicStem, MusicStemsSpec, RadioStationSpec, RadioTrack, RadioTransmitter,
 };
 pub use world_destruct::{DebrisSpec, DestructTarget, DestructibleSpec, FractureStage};
+pub use box_queries::BoxHit;
 pub use motion_debug::Rgba;
 pub use motion_kernels::{FeatureMatrix, IndexKind, RowRange};
 pub use motion_types::{
