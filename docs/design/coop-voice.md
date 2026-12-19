@@ -85,8 +85,12 @@ original has no voice chat, and nothing here is read from it.
   shares its key, and B is free in the original's layout [design]; the player rebinds it under Controls. When an existing settings file with no Push to Talk line already uses B for another control, it starts unbound, so the microphone never opens on a key used for something else [design]. **Open Mic** sends while the level is over
   the threshold (default 20% of the meter) and for 10 more frames (200 ms) after. Mic Volume
   multiplies the sound before both the meter and the gate: 50% is the device as it is, 100% twice
-  that. [design]
-- **Jitter buffer** (`jitter.rs`), one per remote player: it holds 3 frames (60 ms) before it starts
+  that; past 80% of full scale it is bent smoothly towards full scale (`talk::soft_clip`) instead
+  of clipped flat. Frames go out one frame late with their edges shaped (`talk::GateEdges`,
+  #7470): when the gate opens, the frame before it goes first, faded in over its length (so the
+  start of a word is not cut); when it closes, the frame that closed it goes last, faded out. A
+  gate that reopens at once fades its first frame in over 5 ms. [design]
+- **Jitter buffer** (`jitter.rs`), one per remote player: it holds 4 frames (80 ms) before it starts
   and plays one frame a 20 ms tick. A frame that arrives after its tick is late and dropped; a
   missing frame is rebuilt from the next frame's in-band redundancy when that is held (Opus FEC),
   else concealed by the decoder (PLC), at most 4 in a row, then the speech is over. More than 8
@@ -95,7 +99,12 @@ original has no voice chat, and nothing here is read from it.
   and wrap. [design]
 - **Playback** (`stream.rs`, `mod.rs`): a speaker who is talking, in the same place as the listener and
   within the range, gets a sound at their head: `sfx::Panned` over an endless 48 kHz stream that
-  plays what the tick decoded. So it goes through `audio_out` like any world sound: panned for the
+  plays what the tick decoded. While that sound plays, its ring is kept 40 ms full (the ticks
+  follow the audio device's clock, not the game's), and the audio thread never steps the wave
+  (#7470): it takes the ring in blocks, so the game thread filling it never puts a zero in; it
+  starts once 40 ms are queued, ramping in over 5 ms; and it ramps out over the last 5 ms it holds
+  when nothing follows, then waits for 40 ms again. The ring's 40 ms come out of the jitter
+  buffer's 80, which leaves it the slack it had before. So it goes through `audio_out` like any world sound: panned for the
   listener (`sfx::pan_gains`, the second listener of split screen too), through the room's reverb
   (`reverb::for_voice`, the listener's environment at the voice send; the sound starts again when
   the room changes), in the Voice volume category, not slowed by slow motion. Its loudness is the
