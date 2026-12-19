@@ -203,6 +203,7 @@ mod cloud_archetypes;
 mod cloud_height;
 mod physical_aerial;
 mod physical_aerial_hook;
+mod environment_light;
 mod physical_ibl;
 mod lut;
 mod tone_presets;
@@ -2649,7 +2650,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_systems(Startup, move || info!("{line}"));
     }
     // Under Physical lighting the line says which of the two has the environment map: the cube
-    // only once the reflection gate goes in (lights.rs logs it; physical_ibl.rs logs the
+    // only once the reflection gate goes in (lights.rs logs it; environment_light.rs logs the
     // sky's light when it reaches a camera).
     app.add_systems(Startup, move || {
         info!(
@@ -2664,13 +2665,14 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         )
     });
     // The row's Scene (#6035, scene_cube.rs): the world camera's cube captured from the
-    // scene, fixed at the start with the row; it needs Authored materials too, and under
-    // Physical lighting it is not added (the materials reflect the synthetic cube there, as
-    // with Sky and room). Otherwise nothing of it is added; a start that asked for it says
+    // scene, fixed at the start with the row; it needs Authored materials too, and is added
+    // in either lighting (under Physical lighting the bound capture takes the synthetic
+    // cube's specular place beside the sky's diffuse light, #6467 slice 3a,
+    // environment_light.rs). Otherwise nothing of it is added; a start that asked for it says
     // why in one line. The developer aid NVF_PLAY_DEBUG_SCENE_CUBE overrides the row.
     let scene_row = reflection_choice == graphics::Reflections::Scene;
     let scene_aid = dev_aids::var(scene_cube::ENV);
-    let scene_mode = scene_cube::run_mode(scene_row, reflections, authored, physical_pbr, scene_aid.as_deref());
+    let scene_mode = scene_cube::run_mode(scene_row, reflections, authored, scene_aid.as_deref());
     // Only with the capture installed is the bound capture's room left without a room probe
     // (the capture serves it, reflection_sky.rs `wanted_probes`); otherwise every near room keeps one.
     app.add_plugins(reflection_sky::ReflectionSkyPlugin { row: reflections, authored, scene: scene_mode.is_some() });
@@ -2680,10 +2682,23 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         || format!("the {} choice of Reflections on authored materials", reflection_choice.name()),
         |v| format!("{}={v} over the {} choice of Reflections on authored materials", scene_cube::ENV, reflection_choice.name()),
     );
-    if let Some(why) = scene_cube::off_reason(scene_row, reflections, authored, physical_pbr, scene_aid.as_deref()) {
+    if let Some(why) = scene_cube::off_reason(scene_row, reflections, authored, scene_aid.as_deref()) {
         app.add_systems(Startup, move || info!("scene cube: off ({why})"));
     }
     scene_cube::install(&mut app, scene_mode, &scene_source);
+    // The views' environment light (environment_light.rs, #6467 slice 1): the one writer of
+    // Bevy's `EnvironmentMapLight`, in every run (the reflection field's camera A included).
+    // The mount's reflecting sets are asked only under Physical lighting, where `run_switch`
+    // asked them above with both rows on: with the display-value lighting asking here would
+    // build the mount's set index before the log exists and lose its line, and every pair the
+    // table gives there needs the synthetic cube, which reflection_sky.rs makes only where the
+    // mount has a reflecting set (`decide`).
+    app.add_plugins(environment_light::EnvironmentLightPlugin(environment_light::EnvironmentLightRun {
+        lighting: if physical_pbr { environment_light::Lighting::Physical } else { environment_light::Lighting::Display },
+        rows: environment_light::Rows { reflections, authored, scene: scene_mode.is_some() },
+        reflecting_sets: !physical_pbr || reflection_run,
+        gate: nvf_assets::reflection_cube::gate_state,
+    }));
     // The developer aid NVF_PLAY_DEBUG_ENV_LIGHT_LOG=1 (env_light_log.rs, #6467): one line per
     // change of the world camera's environment sources, each source's light up, toward the
     // horizon and down in one unit; only in a build with the aids, and nothing is added without it.

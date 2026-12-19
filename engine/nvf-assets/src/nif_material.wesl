@@ -1465,8 +1465,8 @@ fn nif_fragment(
     // [design] Reflections on authored materials (#2981 reflections, slice 1; nvf_assets
     // reflection_cube.rs). NVF_PBR_REFLECT is set on every NIF main-pass pipeline while the
     // run's switch is on; ENVIRONMENT_MAP is the view's (bevy_pbr sets it once the view's
-    // EnvironmentMapLight has both its images on the GPU, which reflection_cube.rs attaches
-    // only after the cube's content is written). An authored material's metallic is the
+    // EnvironmentMapLight has both its images on the GPU, which nvforever environment_light.rs
+    // attaches only after the cube's content is written). An authored material's metallic is the
     // ORM's blue (NVF_PBR_VIEW=metallic, taken above, shows it); a view without a cube holds
     // it at 0, so the water mirror, the scope, the minigame views and the first frames before
     // the cube shade it exactly as with the switch off. A view that has ENVIRONMENT_MAP only
