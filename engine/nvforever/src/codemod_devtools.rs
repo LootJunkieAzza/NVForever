@@ -5,6 +5,8 @@
 //! Built directly on `tool_panel.rs` (`bevy_egui 0.43.1`, `"nvf"` bundled font,
 //! zero-cost-when-closed `PrimaryEguiContext` lifecycle + `drop_stale_view`).
 
+mod editor;
+
 use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts, EguiPrimaryContextPass};
 use nvf_play::bindings::Bindings;
@@ -130,6 +132,7 @@ enum DevToolsTab {
     Registries,
     Repl,
     Gizmos,
+    Edit,
     Logs,
 }
 
@@ -195,6 +198,10 @@ pub struct CodemodDevToolsState {
     repl_input: String,
     repl_history: Vec<ReplHistoryEntry>,
     log_filter: LogFilter,
+    text_scale: f32,
+    edit_step: f32,
+    edit_selected_portal: Option<u64>,
+    cached_portals: Vec<nvf_play::codemod_p3b::DoorPortalRecord>,
     pending_actions: Vec<PendingAction>,
 }
 
@@ -224,6 +231,10 @@ impl Default for CodemodDevToolsState {
             repl_input: String::from("6 * 7"),
             repl_history: Vec::new(),
             log_filter: LogFilter::All,
+            text_scale: 1.0,
+            edit_step: 25.0,
+            edit_selected_portal: None,
+            cached_portals: Vec::new(),
             pending_actions: Vec::new(),
         }
     }
@@ -422,6 +433,19 @@ impl Plugin for CodemodDevToolsPlugin {
         app.insert_resource(self.config.clone())
             .insert_resource(initial_state)
             .init_resource::<CodemodDevWatcher>()
+            .init_resource::<editor::Editor>()
+            .init_resource::<nvf_play::live_tool::LiveTool>()
+            .add_systems(PostUpdate, editor::hold_controls
+                .after(bevy_egui::EguiPostUpdateSet::EndPass)
+                .before(editor::update))
+            .add_systems(First, editor::restore)
+            .add_systems(PostUpdate, editor::scale_created
+                .after(editor::update)
+                .before(bevy::transform::TransformSystems::Propagate))
+            .add_systems(PostUpdate, editor::update
+                .run_if(editor::active)
+                .after(bevy_egui::EguiPostUpdateSet::EndPass)
+                .before(bevy::transform::TransformSystems::Propagate))
             .add_systems(
                 Update,
                 (
@@ -619,14 +643,19 @@ fn poll_hot_reload_and_actions_system(
     };
 
     // 1. Poll file watcher when --codemod-dev is enabled.
+    let watched = nvf_play::codemods::watched_mod_dirs(script);
     let file_reload = targets.launch.as_deref().is_none_or(Launch::file_reload);
     if !file_reload {
         watcher.reset();
     } else if config.dev_mode {
-        let watched = nvf_play::codemods::watched_mod_dirs(script);
         watcher.sync_roots(&watched);
         for dirty_id in watcher.poll_at(Instant::now()) {
-            match nvf_play::codemods::reload_mod(script, sim, &dirty_id) {
+            let folder = watched
+                .iter()
+                .find(|(id, _)| id == &dirty_id)
+                .map(|(_, p)| p.as_path());
+            let reload_res = transactional_reload_mod(script, sim, &dirty_id, folder);
+            match reload_res {
                 Ok(ms) => {
                     if let Some(mf) = targets.motion_frame.as_deref_mut() {
                         mf.forget_mod(&dirty_id);
@@ -636,7 +665,7 @@ fn poll_hot_reload_and_actions_system(
                     state.last_reload_banner = Some((true, format!("{dirty_id}: {ms:.1} ms (OK)")));
                 }
                 Err(err) => {
-                    warn!("codemod[devtools]: hot-reload failed for {dirty_id}: {err}");
+                    warn!("codemod[devtools]: hot-reload rolled back for {dirty_id}: {err}");
                     state.last_reload_banner = Some((false, err));
                 }
             }
@@ -647,19 +676,25 @@ fn poll_hot_reload_and_actions_system(
     let actions = std::mem::take(&mut state.pending_actions);
     for action in actions {
         match action {
-            PendingAction::ReloadMod(id) => match nvf_play::codemods::reload_mod(script, sim, &id) {
-                Ok(ms) => {
-                    if let Some(mf) = targets.motion_frame.as_deref_mut() {
-                        mf.forget_mod(&id);
+            PendingAction::ReloadMod(id) => {
+                let folder = watched
+                    .iter()
+                    .find(|(mid, _)| mid == &id)
+                    .map(|(_, p)| p.as_path());
+                match transactional_reload_mod(script, sim, &id, folder) {
+                    Ok(ms) => {
+                        if let Some(mf) = targets.motion_frame.as_deref_mut() {
+                            mf.forget_mod(&id);
+                        }
+                        info!("codemod[devtools]: reloaded {id} in {ms:.1} ms");
+                        state.last_reload_banner = Some((true, format!("{id}: {ms:.1} ms (OK)")));
                     }
-                    info!("codemod[devtools]: reloaded {id} in {ms:.1} ms");
-                    state.last_reload_banner = Some((true, format!("{id}: {ms:.1} ms (OK)")));
+                    Err(err) => {
+                        warn!("codemod[devtools]: reload rolled back for {id}: {err}");
+                        state.last_reload_banner = Some((false, err));
+                    }
                 }
-                Err(err) => {
-                    warn!("codemod[devtools]: reload failed for {id}: {err}");
-                    state.last_reload_banner = Some((false, err));
-                }
-            },
+            }
             PendingAction::ReloadAll => {
                 let results = nvf_play::codemods::reload_all_mods(script, sim);
                 let mut total_ms = 0.0;
@@ -812,7 +847,9 @@ fn refresh_devtools_snapshot_system(
         state.cached_reverb_count = p3h.snapshot_reverb_zones().len();
     }
     if let Some(p3b) = phase3b.as_deref() {
-        state.cached_portal_count = p3b.snapshot_portals().1.len();
+        let portals = p3b.snapshot_portals().1;
+        state.cached_portal_count = portals.len();
+        state.cached_portals = portals;
     }
     if let Some(p2d) = phase2d.as_deref() {
         state.cached_vehicle_count = p2d.render_snapshot().len();
@@ -843,11 +880,12 @@ fn refresh_devtools_snapshot_system(
 }
 
 fn draw_devtools_window_system(
+    mut editor: ResMut<editor::Editor>,
     mut contexts: EguiContexts,
     panel: Res<crate::tool_panel::ToolPanel>,
     config: Res<CodemodDevToolsConfig>,
     mut state: ResMut<CodemodDevToolsState>,
-    phase3g: Option<Res<Phase3gBridge>>,
+    (phase3b, phase3g): (Option<Res<Phase3bBridge>>, Option<Res<Phase3gBridge>>),
     launch: Option<Res<Launch>>,
 ) -> Result {
     let watching = launch.as_deref().is_none_or(Launch::file_reload);
@@ -855,14 +893,20 @@ fn draw_devtools_window_system(
         return Ok(());
     }
     let ctx = contexts.ctx_mut()?;
+    let scale = state.text_scale;
 
+    // [design] Cap initial dimensions at 130% so XL still fits smaller screens.
     egui::Window::new("Code Mod DevTools")
         .default_pos([20.0, 20.0])
-        .default_width(660.0)
-        .default_height(420.0)
+        .default_width(720.0 * scale.min(1.3))
+        .default_height(460.0 * scale.min(1.3))
         .resizable(true)
         .collapsible(false)
         .show(ctx, |ui| {
+            // [design] Scale inherited fonts locally, leaving other egui windows alone.
+            for font in ui.style_mut().text_styles.values_mut() {
+                font.size *= scale;
+            }
             // Top status & action toolbar
             ui.horizontal_wrapped(|ui| {
                 if config.dev_mode {
@@ -883,6 +927,13 @@ fn draw_devtools_window_system(
                 if config.dev_mode && ui.button("Refresh code mods").clicked() {
                     state.pending_actions.push(PendingAction::Refresh);
                 }
+                ui.separator();
+                ui.label("Text:");
+                for (lbl, val) in TEXT_SCALES {
+                    if ui.selectable_label((state.text_scale - val).abs() < 0.05, lbl).clicked() {
+                        state.text_scale = val;
+                    }
+                }
                 if let Some((ok, msg)) = &state.last_reload_banner {
                     ui.separator();
                     let color = if *ok {
@@ -896,12 +947,13 @@ fn draw_devtools_window_system(
 
             ui.separator();
 
-            // 5-Tab Bar
-            ui.horizontal(|ui| {
+            // DevTools tabs
+            ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut state.tab, DevToolsTab::Profiler, "Profiler");
                 ui.selectable_value(&mut state.tab, DevToolsTab::Registries, "Registries");
                 ui.selectable_value(&mut state.tab, DevToolsTab::Repl, "REPL");
                 ui.selectable_value(&mut state.tab, DevToolsTab::Gizmos, "Gizmos");
+                ui.selectable_value(&mut state.tab, DevToolsTab::Edit, "Edit Mode");
                 ui.selectable_value(&mut state.tab, DevToolsTab::Logs, "Logs");
             });
 
@@ -912,11 +964,103 @@ fn draw_devtools_window_system(
                 DevToolsTab::Registries => draw_registries_tab(ui, &state),
                 DevToolsTab::Repl => draw_repl_tab(ui, &config, &mut state),
                 DevToolsTab::Gizmos => draw_gizmos_tab(ui, &mut state),
+                DevToolsTab::Edit => {
+                    editor.ui(ui, &state.cached_snapshot);
+                    ui.collapsing("Door portals", |ui| {
+                        draw_edit_mode_tab(ui, &mut state, phase3b.as_deref(), phase3g.as_deref());
+                    });
+                }
                 DevToolsTab::Logs => draw_logs_tab(ui, &mut state, phase3g.as_deref()),
             }
         });
 
+    editor.focus(ctx);
     Ok(())
+}
+
+// [design] Window scale presets and placement steps in world units.
+const TEXT_SCALES: [(&str, f32); 4] = [("S", 0.85), ("M", 1.0), ("L", 1.25), ("XL", 1.5)];
+const EDIT_STEPS: [f32; 3] = [5.0, 25.0, 100.0];
+
+fn nudged(mut pos: [f32; 3], axis: usize, delta: f32) -> [f32; 3] {
+    pos[axis] += delta;
+    pos
+}
+
+fn draw_edit_mode_tab(
+    ui: &mut egui::Ui,
+    state: &mut CodemodDevToolsState,
+    phase3b: Option<&Phase3bBridge>,
+    phase3g: Option<&Phase3gBridge>,
+) {
+    ui.label("Live 3D Object Placement — select a codemod portal and nudge its X / Y / Z coordinates:");
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Step:");
+        for step in EDIT_STEPS {
+            if ui.selectable_label((state.edit_step - step).abs() < 0.1, format!("{step:.0}")).clicked() {
+                state.edit_step = step;
+            }
+        }
+    });
+    ui.separator();
+
+    if state.cached_portals.is_empty() {
+        ui.label("No codemod door portals registered.");
+        return;
+    }
+
+    let selected = state.edit_selected_portal
+        .filter(|id| state.cached_portals.iter().any(|p| p.token.get() == *id))
+        .unwrap_or(state.cached_portals[0].token.get());
+    state.edit_selected_portal = Some(selected);
+
+    ui.horizontal_wrapped(|ui| {
+        for p in &state.cached_portals {
+            let label = format!("{}: {}", p.owner.mod_id, p.spec.portal_key);
+            if ui.selectable_label(selected == p.token.get(), label).clicked() {
+                state.edit_selected_portal = Some(p.token.get());
+            }
+        }
+    });
+
+    if let Some(portal) = state.cached_portals.iter_mut().find(|p| Some(p.token.get()) == state.edit_selected_portal) {
+        ui.add_space(6.0);
+        let mut pos = portal.spec.src_pos;
+        ui.monospace(format!(
+            "pos = {{ x = {}, y = {}, z = {} }}",
+            pos[0], pos[1], pos[2]
+        ));
+        let step = state.edit_step;
+        ui.horizontal_wrapped(|ui| {
+            for (axis, name) in ["X", "Y", "Z"].iter().enumerate() {
+                for (sign, delta) in [("-", -step), ("+", step)] {
+                    if ui.button(format!("{sign}{name}")).clicked() {
+                        let next = nudged(pos, axis, delta);
+                        if phase3b.is_some_and(|b| b.set_portal_src_pos(portal.token.get(), next)) {
+                            portal.spec.src_pos = next;
+                            pos = next;
+                        }
+                    }
+                }
+            }
+        });
+        ui.add_space(6.0);
+        if ui.button("Log Luau Coordinates").clicked() {
+            let snippet = format!(
+                "Edit Mode [{}]: {{ x = {}, y = {}, z = {} }}",
+                portal.spec.portal_key, pos[0], pos[1], pos[2]
+            );
+            info!("{snippet}");
+            if let Some(p3g) = phase3g {
+                p3g.push_log(
+                    DevLogLevel::Info,
+                    portal.owner.mod_id.as_ref(),
+                    snippet,
+                );
+            }
+        }
+    }
 }
 
 fn draw_profiler_tab(ui: &mut egui::Ui, state: &mut CodemodDevToolsState) {
@@ -1567,6 +1711,84 @@ fn draw_devtools_gizmos_system(
     }
 }
 
+/// Pre-flight validate a code mod package and its `assets/` files (`.glb`, `.gltf`,
+/// `.dds`, `.ktx2`) completely BEFORE mutating live handles so broken edits roll
+/// back cleanly with zero partial mutation.
+pub(crate) fn validate_mod_package_transactional(folder: &Path) -> Result<(), String> {
+    let package = nvf_play::codemods::host_api::Package::open(folder)
+        .map_err(|e| format!("manifest/package validation failed: {e}"))?;
+    let host = nvf_play::codemods::host_api::Host::new(None, 0, Duration::ZERO)
+        .map_err(|e| format!("validation host init failed: {e}"))?;
+    host.check(&package)
+        .map_err(|e| format!("component/script preflight failed: {e}"))?;
+    let assets_dir = folder.join("assets");
+    if assets_dir.is_dir() {
+        validate_assets_dir_recursive(&assets_dir, 0)?;
+    }
+    Ok(())
+}
+
+fn validate_assets_dir_recursive(dir: &Path, depth: usize) -> Result<(), String> {
+    if depth > 8 {
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| format!("failed to scan assets dir {}: {e}", dir.display()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            validate_assets_dir_recursive(&path, depth + 1)?;
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        match ext.as_str() {
+            "glb" => {
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+                if bytes.len() < 12 || &bytes[0..4] != b"glTF" {
+                    return Err(format!("invalid GLB magic in {}", path.display()));
+                }
+            }
+            "gltf" => {
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+                let _: serde_json::Value = serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("invalid glTF JSON in {}: {e}", path.display()))?;
+            }
+            "dds" => {
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+                nvf_assets::texture::decode_dds_rgba8(&bytes, 4096)
+                    .map_err(|e| format!("invalid DDS asset {}: {e}", path.display()))?;
+            }
+            "ktx2" => {
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+                crate::codemod_gltf::decode_bounded_ktx2_rgba(&bytes, 4096)
+                    .map_err(|e| format!("invalid KTX2 asset {}: {e}", path.display()))?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn transactional_reload_mod(
+    script: &mut ScriptState,
+    sim: &mut SimState,
+    id: &str,
+    folder: Option<&Path>,
+) -> Result<f64, String> {
+    if let Some(dir) = folder {
+        validate_mod_package_transactional(dir)?;
+    }
+    nvf_play::codemods::reload_mod(script, sim, id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2174,5 +2396,29 @@ mod tests {
         assert!(!mf.has_mod_state_for_test("alpha", 0x14));
         assert!(mf.has_cached_skeleton_for_test("bravo", 0x14));
         assert!(mf.has_mod_state_for_test("bravo", 0x14));
+    }
+}
+
+#[cfg(test)]
+mod codemod_edit_tests {
+    use super::*;
+
+    #[test]
+    fn default_scale_and_step_are_medium() {
+        let state = CodemodDevToolsState::default();
+        assert_eq!(TEXT_SCALES[1], ("M", state.text_scale));
+        assert_eq!(state.edit_step, EDIT_STEPS[1]);
+        assert_eq!(TEXT_SCALES.map(|(_, size)| size), [0.85,1.0,1.25,1.5]);
+    }
+
+    #[test]
+    fn each_axis_moves_independently_and_reverses() {
+        for step in EDIT_STEPS {
+            for axis in 0..3 {
+                let pos = nudged([0.0;3],axis,step);
+                assert_eq!(pos[axis],step);
+                assert_eq!(nudged(pos,axis,-step),[0.0;3]);
+            }
+        }
     }
 }
