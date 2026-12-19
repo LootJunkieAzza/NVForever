@@ -949,9 +949,8 @@ pub struct Ai {
     /// current Speed Mult and armour); the others move at [`AiConfig::walk_speed`] and
     /// [`AiConfig::run_speed`].
     pub speeds: BTreeMap<FormId, ActorSpeeds>,
-    /// Creatures whose movement clips step to the left, to the right and back
-    /// ([`Ai::set_sidesteps`]): their dodges are sidesteps, as people's are
-    /// ([`Ai::sidesteps`]).
+    /// Creatures whose dodges are sidesteps ([`Ai::set_sidesteps`], [`Ai::sidesteps`]):
+    /// the Ghost People, whose movement clips step to the left, to the right and back.
     pub sidesteppers: std::collections::BTreeSet<FormId>,
     /// Actors slowed by crippled legs: the share of their speed they keep
     /// ([`Ai::set_pace`]; `fnv_game::Game::leg_speed_mult`).
@@ -1734,8 +1733,9 @@ impl Ai {
         self.speeds.get(&actor).map_or(Speeds { walk: self.cfg.walk_speed, run: self.cfg.run_speed }, |s| s.calm)
     }
 
-    /// Say whether the creature `actor`'s movement clips step sideways and back (the
-    /// engine reads its skeleton's folder).
+    /// Say whether the creature `actor`'s dodges are sidesteps: the engine says so for
+    /// the Ghost People, whose movement clips step sideways and back (nvforever
+    /// `creature_pace`, `fnv_game::ghost_people`).
     pub fn set_sidesteps(&mut self, actor: FormId, on: bool) {
         if on {
             self.sidesteppers.insert(actor);
@@ -1746,14 +1746,15 @@ impl Ai {
 
     /// Whether `actor`'s dodge (`PostKind::Dodge`, docs/design/combat-ai.md §17.1) is a
     /// sidestep: it keeps facing its target and steps left, right, back or forward
-    /// (`fnv_nav::Walker::sidestep`), instead of turning to the way it goes first. A
-    /// person, or a creature with the clips for it ([`Ai::set_sidesteps`]) [design: a
-    /// dodge lasts 0.25 to 2.75 s by the styles' timers, and a turn of 90 degrees on the
-    /// spot took 0.7 s of it, #8449]. Such a creature's step back from a target too near
-    /// (`PostKind::BackOff`) is a sidestep too: turned away to walk, it lost sight of
-    /// the target it was keeping its distance from.
-    pub fn sidesteps(&self, game: &Game, actor: FormId) -> bool {
-        self.sidesteppers.contains(&actor) || !crate::alert::creature(game, actor)
+    /// (`fnv_nav::Walker::sidestep`), instead of turning to the way it goes first. Only
+    /// a creature the engine named ([`Ai::set_sidesteps`]: the Ghost People, owner
+    /// decision 2026-12-19, #8905); everyone else goes to a dodge as to any post [design:
+    /// a dodge lasts 0.25 to 2.75 s by the styles' timers, and a turn of 90 degrees on
+    /// the spot took 0.7 s of it, #8449]. Such a creature's step back from a target too
+    /// near (`PostKind::BackOff`) is a sidestep too: turned away to walk, it lost sight
+    /// of the target it was keeping its distance from.
+    pub fn sidesteps(&self, actor: FormId) -> bool {
+        self.sidesteppers.contains(&actor)
     }
 
     /// `actor`'s alert speeds: its own, or the configured ones.

@@ -7,11 +7,11 @@
 //!   explodes (frag, plasma and pulse grenades, dynamite), from the actor's inventory, one
 //!   used up per throw: unlike guns, which load rounds from nowhere (owner 2026-10-17),
 //!   a grenade thrown is gone, so a fighter carries as many throws as grenades.
-//! - **Who**: only an actor whose held weapon is the grenade, a person or a creature
-//!   (#8449: a creature draws one where its skeleton's folder has the stance, as the
-//!   Ghost People's and the super mutants' have `1gt`; one whose weapon list holds a
-//!   grenade it carries takes it up for a far target, `fnv_game::rearm`, "Thrown at
-//!   range"). A gunman does not throw the
+//! - **Who**: only an actor whose held weapon is the grenade: a person, or one of the
+//!   Ghost People (#8449, `fnv_game::ghost_people`; no other creature, owner decision
+//!   2026-12-19). A Ghost whose weapon list holds a grenade it carries takes it up for a
+//!   far target (`fnv_game::rearm`, "Thrown at range"), drawn with its folder's `1gt`
+//!   stance. A gunman does not throw the
 //!   grenades it carries [observed: observer check 20, o13_airport 2026-11-01: Powder
 //!   Gangers carrying 4 and 5 dynamite threw none in 90 s at 426-1,595 units; one holding
 //!   its dynamite threw once at about 1,225 units, then drew a gun]. In ours a gun or a

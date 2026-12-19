@@ -2011,15 +2011,15 @@ impl Residents {
         self.core.ai.set_speeds(actor, speeds);
     }
 
-    /// Say whether the creature `actor` has the clips to step sideways and back
-    /// (`creature_pace::sidesteps`): its dodges are then sidesteps (`fnv_ai::Ai::sidesteps`).
+    /// Say whether the creature `actor`'s dodges are sidesteps (`creature_pace`: the
+    /// Ghost People, whose clips step sideways and back; `fnv_ai::Ai::sidesteps`).
     pub fn set_sidesteps(&mut self, actor: FormId, on: bool) {
         self.core.ai.set_sidesteps(actor, on);
     }
 
     /// Whether `actor` dodges with a sidestep, facing its target (`fnv_ai::Ai::sidesteps`).
-    pub fn sidesteps(&self, game: &Game, actor: FormId) -> bool {
-        self.core.ai.sidesteps(game, actor)
+    pub fn sidesteps(&self, actor: FormId) -> bool {
+        self.core.ai.sidesteps(actor)
     }
 
     /// Whether actors standing or walking inside each other are moved apart

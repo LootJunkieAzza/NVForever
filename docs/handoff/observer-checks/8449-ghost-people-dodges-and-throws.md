@@ -11,13 +11,16 @@ What NVForever does now. A Seeker holding its knife spear takes up its Gas Tank
 (`NVDLC01WeapGhostGasBomb` 0x0100119F) while its target is more than 614 units away and
 throws it 0 to 1 s after it is ready on a target it sees between 550 and 1,500 units, then
 takes up its spear again [design: the people's grenade rule, combat-ai.md §20; observed:
-the tank is a Grenade Throw (1 Hand) weapon in its inventory and its weapon list]. A Ghost
+DeadMoney.esm, `fnvtool esm decode`: the tank is a Grenade Throw (1 Hand) weapon in its
+inventory and its weapon list]. A Ghost
 in melee dodges at its style's Dodge % times the under-attack multiplier, the Encumbered
-Speed Modifier taken as 0 for an actor nothing slows [documented: "Encumbered Speed is
-usually somewhere around 110"; design: reading 110 as that actor's speed], walking a step
+Speed Modifier taken as 0 for a Ghost nothing slows [documented: "Encumbered Speed is
+usually somewhere around 110"; design: reading 110 as that Ghost's speed], walking a step
 left, right or back while it faces its target [design]; standing, it plays its hop idles
 [observed: the idle tree]. The Harvesters' throwing spears (Thrown (1 Hand)) are never
-thrown [not built].
+thrown [not built]. All of this is the Ghost People's alone (owner decision 2026-12-19):
+every other actor's dodge chance still reads its walking speed, other creatures turn to
+the way they dodge, and no other creature throws a grenade.
 
 In the original:
 

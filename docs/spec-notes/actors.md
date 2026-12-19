@@ -3138,11 +3138,13 @@ vvoid` rows are the "void" creature of spawn lists (VSpawn…50: a
   `ghost-people-armed` (harvesters and a seeker take up their spears in
   NVDLC01stealthTest and fight with them) and `ghost-trapper-armed` (a lobby trapper
   wears its bear-trap fist).
-- **Gas bombs are thrown** (#8449): a creature whose weapon list holds a grenade it
-  carries holds it for a far target and its hand weapon for a near one, and throws it
-  as people throw (docs/design/combat-ai.md §20, "Creatures"; smoke
-  `ghost-seeker-throws-gas-tank`). [observed: DeadMoney.esm] The placed Seekers
-  (`NVDLC01CrGhostSeekerWT`/`ET`) take all but their packages from
+- **Gas bombs are thrown** (#8449): one of the Ghost People (a creature on the
+  `nvdlc01\creatures\ghosts` skeleton, `fnv_game::ghost_people`; no other creature,
+  owner decision 2026-12-19) whose weapon list holds a grenade it carries holds it for a
+  far target and its hand weapon for a near one, and throws it as people throw
+  (docs/design/combat-ai.md §20, "The Ghost People"; smoke
+  `ghost-seeker-throws-gas-tank`). [observed: DeadMoney.esm, `fnvtool esm decode`] The
+  placed Seekers (`NVDLC01CrGhostSeekerWT`/`ET`) take all but their packages from
   `NVDLC01CrGhostSeeker`, whose own inventory is the knife spear list and one
   `NVDLC01WeapGhostGasBomb` "Gas Tank"; that record takes Traits and Stats from the
   leveled `NVDLC01EncGhostSeeker`, whose `NVDLC01CrGhostSeekerHealthNN` carry the

@@ -34,7 +34,8 @@
 //!   explosive weapon again. A combat style with Ignore Damaging Self fires it anyway, so
 //!   it keeps it.
 //! - **Thrown at range** ([`Game::take_up_thrown`], #8449: Dead Money's Ghost Seekers
-//!   carried a Gas Tank beside their spear and never threw it): a creature whose weapon
+//!   carried a Gas Tank beside their spear and never threw it): one of the Ghost People
+//!   (`crate::ghost_people`; no other creature, owner decision 2026-12-19) whose weapon
 //!   list (CREA LNAM, `crate::creature_weapons`) holds a grenade it carries (a weapon of
 //!   animation type Grenade Throw whose projectile explodes) holds that grenade while
 //!   its target is beyond [`THROW_BEYOND`] and its hand weapon again once the target is
@@ -516,13 +517,16 @@ impl Game<'_> {
     }
 
     /// Whether `actor` swaps between its hand weapon and a grenade by its target's
-    /// distance (module notes, "Thrown at range"): a living creature whose combat style
-    /// is not Melee Only. Which grenade is its weapon list's to say.
+    /// distance (module notes, "Thrown at range"): a living one of the Ghost People
+    /// (`crate::ghost_people`: the rule is theirs alone, owner decision 2026-12-19) whose
+    /// combat style is not Melee Only. Which grenade is its weapon list's to say.
     pub fn throws_by_range(&self, actor: FormId) -> bool {
         if actor == FormId::PLAYER_REF || self.extra.get(&actor).is_some_and(|e| e.dead) {
             return false;
         }
-        matches!(self.traits_source(actor), Some((_, d)) if &d.sig == b"CREA") && self.combat_style(actor).is_none_or(|s| s.weapon_restrictions != 1)
+        matches!(self.traits_source(actor), Some((_, d)) if &d.sig == b"CREA")
+            && self.combat_style(actor).is_none_or(|s| s.weapon_restrictions != 1)
+            && self.is_ghost_people(actor)
     }
 
     /// The best sound unit of `weapon` that `actor` carries free: its condition.
@@ -541,8 +545,9 @@ impl Game<'_> {
 
     /// Whether the creature `actor`'s weapon list (CREA LNAM) holds `weapon`: the list of
     /// the record that supplies its inventory (`Game::may_fight_with`), or of the one
-    /// that supplies its traits. [observed: the Ghost Seekers' Gas Tank is in the
-    /// inventory of `NVDLC01CrGhostSeeker`, which has no list and takes its traits from
+    /// that supplies its traits. [observed: DeadMoney.esm, `fnvtool esm decode`: the Ghost
+    /// Seekers' Gas Tank is in the inventory of `NVDLC01CrGhostSeeker`, which has no list
+    /// and takes its traits from
     /// the leveled `NVDLC01CrGhostSeekerHealthNN`, whose list `NVDLC01GhostWeapons` holds
     /// the tank; hypothesis: which template flag carries the list is not documented, so
     /// either record's counts here.]

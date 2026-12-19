@@ -205,8 +205,9 @@ pub enum Maneuver {
 /// so such an actor's modifier is about 0, observed].
 pub const USUAL_ENCUMBERED_SPEED: f32 = 110.0;
 
-/// The encumbered walking speed the Encumbered Speed Modifier reads for an actor that
-/// keeps `share` of its speed (1: nothing slows it; `Awarenesses::pace_of`: crippled
+/// The encumbered walking speed the Encumbered Speed Modifier reads for one of the Ghost
+/// People (`Game::dodge_speed`; everyone else's is its walking speed, owner decision
+/// 2026-12-19) that keeps `share` of its speed (1: nothing slows it; `Awarenesses::pace_of`: crippled
 /// legs, a two-handed weapon drawn): [`USUAL_ENCUMBERED_SPEED`] times the share [design,
 /// #8449: the speed was the actor's walking speed in game units a second, 72 to 87, so
 /// the masters' base of −110 took 23 to 38 points off every dodge chance and a style
@@ -219,7 +220,7 @@ pub fn encumbered_speed(share: f32) -> f32 {
 
 /// The maneuver decision's chance to dodge, 0 and up (§17.1): Dodge % + the fatigue
 /// modifier (`fatigue`, 0–1) + the encumbered speed modifier (`walk_speed`,
-/// [`encumbered_speed`]), times the under-attack multiplier or not [documented: GECK wiki
+/// `Game::dodge_speed`), times the under-attack multiplier or not [documented: GECK wiki
 /// Combat Style].
 pub fn dodge_chance(cs: &CombatStyleDef, fatigue: f32, walk_speed: f32, under_attack: bool) -> f32 {
     let base = cs.dodge_chance + cs.dodge_fatigue_mod.0 + cs.dodge_fatigue_mod.1 * fatigue + cs.encumbered_speed_mod.0 + cs.encumbered_speed_mod.1 * walk_speed;
