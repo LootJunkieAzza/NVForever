@@ -5334,6 +5334,15 @@ fn choose(
             }
             (Some(i), _) => {
                 show_row(&mut page, &mut view, layout, RowId::Setting(i));
+                // A greyed switch takes no flip, as a click on it would not: the flips below and
+                // `settings::flip` pass it over without a line. The aid says so, as it does for a
+                // list row's number above (#7926).
+                let key = key.clone();
+                commands.queue(move |world: &mut World| {
+                    if let Some(why) = world.get_resource::<Settings>().and_then(|s| s.disabled_status(world, i)) {
+                        info!("test aid NVF_PLAY_TEST_SETTINGS: {key} is greyed now ({why}): not changed");
+                    }
+                });
                 fx.flips.push(i);
             }
             (None, _) if settings.alias(&key).is_some() => {
