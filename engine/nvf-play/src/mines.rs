@@ -112,7 +112,6 @@ pub fn player_mine_spares(actor_is_owner: bool, actor_is_teammate: bool, actor_i
     actor_is_owner || actor_is_teammate || (friendly_fire_off && actor_is_player)
 }
 
-/// A guest's mine that could not be made: its item goes back to it.
 /// Whose curve a mine's fuse takes when `a` sets it off (#6156): the player's for the
 /// player and a co-op player's stand-in (`player`), a creature's for a creature (a placed
 /// ACRE or a created CREA/LVLC, `SimState::is_creature`), an NPC's otherwise.
@@ -126,6 +125,7 @@ pub(crate) fn setter_of(sim: &SimState, a: FormId, player: bool) -> Setter {
     }
 }
 
+/// A guest's mine that could not be made: its item goes back to it.
 fn give_back(m: &mut Mines, sim: &SimState, peer: u8, proj: FormId) {
     if let Some(item) = mine_item(sim, proj) {
         m.returned_out.push((peer, item));
