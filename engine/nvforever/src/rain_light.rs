@@ -91,6 +91,15 @@ pub const FILL_SPAN: f32 = 512.0;
 /// these bounds (units) [design: past a lamp's own housing, within a porch's depth].
 pub const RING_SHARE: f32 = 0.4;
 pub const RING_REACH: (f32, f32) = (96.0, 384.0);
+/// Whether a light lights the rain: one placed in a cell, or a flashlight (the player's or
+/// another player's). A passing light does not (a shot's muzzle flash, a projectile's or an
+/// impact's glow, an explosion's) [design: play test, a laser fired in a storm: the drops
+/// near the gun and the hit took the bolts' red for the fraction of a second each light
+/// lasts, and the wind-slanted streaks read as red sparks blown sideways off the beam].
+pub fn lights_the_rain(placed: bool, flashlight: bool) -> bool {
+    placed || flashlight
+}
+
 /// A weighed light this faint is left out (luma, scene units).
 const FAINT: f32 = 1.0e-4;
 /// Rec. 709 luma.
@@ -478,6 +487,7 @@ type LampParts = (
     Option<&'static SpotLight>,
     Option<&'static crate::lights::MovingLight>,
     Option<&'static RenderLayers>,
+    (Has<crate::lights::SessionLight>, Has<crate::flashlight::PlayerFlashlight>, Has<crate::flashlight::PeerFlashlight>),
 );
 type AnyLight = Or<(With<PointLight>, With<SpotLight>)>;
 type CamParts = (
@@ -553,8 +563,8 @@ fn choose_lights(
     let Choosing { choice, chosen } = &mut *work;
     choice.clear();
     let mut reach = 0;
-    for (entity, at, shown, point, spot, moving, layers) in &lamps {
-        if !shown.get() || !layers.unwrap_or(&world).intersects(&cam_layers) {
+    for (entity, at, shown, point, spot, moving, layers, (placed, own, peer)) in &lamps {
+        if !shown.get() || !lights_the_rain(placed, own || peer) || !layers.unwrap_or(&world).intersects(&cam_layers) {
             continue;
         }
         let (color, intensity, range, cone) = match (point, spot) {
@@ -720,6 +730,13 @@ mod tests {
         let state = n.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
         let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277_803_737);
         (((word >> 22) ^ word) as f64 / 4_294_967_296.0) as f32
+    }
+
+    /// Placed lamps and flashlights light the rain; a shot's flash or a bolt's glow does not.
+    #[test]
+    fn only_placed_lamps_and_flashlights_light_the_rain() {
+        assert!(lights_the_rain(true, false) && lights_the_rain(false, true) && lights_the_rain(true, true));
+        assert!(!lights_the_rain(false, false));
     }
 
     #[test]
