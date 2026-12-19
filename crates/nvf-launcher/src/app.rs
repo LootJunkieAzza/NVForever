@@ -159,7 +159,7 @@ const BIN: &str = if cfg!(windows) { "the Recycle Bin" } else { "the Trash" };
 /// that takes itself for an older version offers the newest release as an update, so the
 /// updater can be tried against a real release; docs/design/launcher.md). A nightly's is its
 /// build id (`20261212.1`): what its updater compares, names kept versions by and shows
-/// through [`shown_version`] (docs/design/nightly-channel.md §5, §7).
+/// through [`shown_version_for`] (docs/design/nightly-channel.md §5, §7).
 fn version() -> &'static str {
     static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     V.get_or_init(|| {
@@ -9598,8 +9598,7 @@ impl App {
             }
             if Channel::this() == Channel::Profiler && install.is_ok() && profiler_ui::enabled() {
                 let busy = !matches!(self.upd, Upd::Idle | Upd::Failed(_));
-                let b = ui.add_enabled(!busy, egui::Button::new("Choose a profiler build…"));
-                if b.on_hover_text("Any profiler build still published: download it and run it in place of this one.").clicked() {
+                if choose_profiler_button(ui, busy) {
                     self.open_pick();
                 }
             }
@@ -9786,6 +9785,24 @@ fn nightly_badge(ui: &mut egui::Ui, size: f32) {
     }).response.on_hover_text("An experimental build of the newest code, made every day and checked only by the automatic tests.");
 }
 
+/// The Version card's "Choose a profiler build…" button (profiler UI on, on the profiler
+/// channel); whether it was pressed.
+fn choose_profiler_button(ui: &mut egui::Ui, busy: bool) -> bool {
+    let b = ui.add_enabled(!busy, egui::Button::new("Choose a profiler build…"));
+    b.on_hover_text("Any profiler build still published: download it and run it in place of this one.").clicked()
+}
+
+/// `upd_new_channel` after a first-switch download or install failed: a dialog that was
+/// closed has nobody to show the failure to, so the switch is forgotten (it must not leak
+/// into the next dialog or into a regular update's "Try again").
+fn new_channel_after_failure(switch_open: bool, new_channel: Option<Channel>) -> Option<Channel> {
+    if switch_open {
+        new_channel
+    } else {
+        None
+    }
+}
+
 /// What the Version card's Build and Remove rows need to know.
 struct BuildRow {
     this: Channel,
@@ -9914,6 +9931,11 @@ impl App {
     /// The first switch to `target` (Nightly or Profiler): open its dialog and look up the
     /// newest build of it. Only here is the profiler's list asked for.
     fn open_switch(&mut self, target: Channel, ctx: &egui::Context) {
+        // A failure left by an earlier (closed) dialog is not this one's.
+        if matches!(self.upd, Upd::Failed(_) | Upd::Idle) {
+            self.upd = Upd::Idle;
+            self.upd_new_channel = None;
+        }
         self.switch_open = true;
         self.switch_target = Some(target);
         self.upd_open = false;
@@ -9959,7 +9981,7 @@ impl App {
                 ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
                 if profiler {
                     ui.label("The profiler build is the newest code with the Tracy profiler in it, made by hand or once a week. It runs slower than Stable and Nightly, and it sends no automatic reports.");
-                    ui.label("It is installed beside this one, in its own folder; Stable stays as it is, and you can switch back on this page at any time. Its saves are kept apart, in saves\\Profiler. Settings and mods are shared.");
+                    ui.label("It is installed beside this one, in its own folder; Stable stays as it is, and you can switch back on this page at any time. Its saves are kept apart, in saves/Profiler. Settings and mods are shared.");
                 } else {
                     ui.label("Nightly builds are made every day from the newest code. They are checked only by the automatic tests, not played through, so they may crash or break saves.");
                     ui.label("The nightly is installed beside this one, in its own folder; Stable stays as it is, and you can switch back on this page at any time. Its saves are kept apart from Stable's. Settings and mods are shared.");
@@ -10207,6 +10229,9 @@ impl App {
     /// Download, check and unpack the newest release in the background.
     fn start_update(&mut self, ctx: &egui::Context) {
         // The first nightly or profiler build downloads into its own cache (§6), from the nightly repository.
+        // A first switch is only ever started from its open dialog; a stale one must not
+        // redirect a regular update.
+        self.upd_new_channel = new_channel_after_failure(self.switch_open, self.upd_new_channel);
         let latest = match self.upd_new_channel {
             Some(Channel::Profiler) => self.profiler_latest.clone(),
             Some(_) => self.nightly_latest.clone(),
@@ -10287,6 +10312,18 @@ impl App {
         }
     }
 
+    /// A download or install failed: shown as `Failed`, unless it was a first switch whose
+    /// dialog is closed (cancelled), which is forgotten.
+    fn fail_update(&mut self, e: String) {
+        let kept = new_channel_after_failure(self.switch_open, self.upd_new_channel);
+        if kept.is_none() && self.upd_new_channel.is_some() {
+            self.upd_new_channel = None;
+            self.upd = Upd::Idle;
+        } else {
+            self.upd = Upd::Failed(e);
+        }
+    }
+
     fn poll_update(&mut self, ctx: &egui::Context, running: bool) {
         while let Some(m) = self.upd_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             match m {
@@ -10301,7 +10338,7 @@ impl App {
                     }
                 }
                 Msg::Ready(Ok(r)) => self.upd = Upd::Ready(r),
-                Msg::Ready(Err(e)) => self.upd = Upd::Failed(e),
+                Msg::Ready(Err(e)) => self.fail_update(e),
                 Msg::Installed(Ok(_)) if self.upd_new_channel.is_some() => {
                     let target = self.upd_new_channel.take().unwrap_or(Channel::Nightly);
                     self.upd_rx = None;
@@ -10324,7 +10361,7 @@ impl App {
                     }
                     return;
                 }
-                Msg::Installed(Err(e)) => self.upd = Upd::Failed(e),
+                Msg::Installed(Err(e)) => self.fail_update(e),
             }
         }
         // The new launcher does not start while an install writes into the mods folder.
@@ -10609,21 +10646,33 @@ fn row_after_remove(row: usize, removed: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
 
-    /// The texts of every label of one frame of `build_row` / `remove_row` and the widest right edge.
-    fn channel_rows_shown(r: &BuildRow, theme_id: &str, size: Vec2) -> (Vec<String>, f32) {
+    /// One frame of the real Game folder page's geometry at `size`: the 210 px nav panel, the
+    /// central panel's margins and `card()`'s, holding the Build row, the Remove row and
+    /// (profiler channel, UI on) the Choose button. The labels, the card's inner rect and the
+    /// widest right edge of what it holds.
+    fn channel_card_shown(r: &BuildRow, theme_id: &str, size: Vec2) -> (Vec<String>, egui::Rect, f32) {
         let ctx = egui::Context::default();
         theme::set_palette(theme::builtin(theme_id).palette);
         theme::apply(&ctx);
         let mut words = Vec::new();
+        let mut inner = egui::Rect::NOTHING;
         let mut right = 0.0f32;
         let mut run = |ctx: &egui::Context| {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), focused: true, ..Default::default() };
-            let mut out = ctx.run_ui(input, |ui| {
-                // The Game folder card: the page's width, less its margins.
-                ui.set_max_width(size.x - 2.0 * 30.0);
-                build_row(ui, r);
-                remove_row(ui, r);
-                right = right.max(ui.min_rect().right());
+            let mut out = ctx.run_ui(input, |root| {
+                egui::Panel::left("nav").exact_size(210.0).resizable(false).frame(Frame::new().inner_margin(Margin::same(12))).show(root, |_| {});
+                egui::CentralPanel::default().frame(Frame::new().inner_margin(Margin::symmetric(16, 8))).show(root, |ui| {
+                    card(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        inner = ui.max_rect();
+                        build_row(ui, r);
+                        remove_row(ui, r);
+                        if r.this == Channel::Profiler && r.profiler_ui_on {
+                            choose_profiler_button(ui, r.busy);
+                        }
+                        right = right.max(ui.min_rect().right());
+                    });
+                });
             });
             for c in &out.shapes {
                 collect_words(&c.shape, &mut words);
@@ -10633,31 +10682,41 @@ mod tests {
         };
         run(&ctx);
         run(&ctx);
-        (words.into_iter().map(|(w, _)| w).collect(), right)
+        (words.into_iter().map(|(w, _)| w).collect(), inner, right)
     }
 
     #[test]
     fn the_default_environment_shows_no_profiler_widgets() {
-        // The gate is off unless NVF_LAUNCHER_PROFILER_UI=1 (the tests do not set it).
-        assert!(!profiler_ui::enabled_from(std::env::var(profiler_ui::GATE_ENV).ok().filter(|v| v != "1").as_deref()));
+        assert!(!profiler_ui::enabled_from(None));
+        assert!(!profiler_ui::enabled_from(Some("")));
+        assert!(!profiler_ui::enabled_from(Some("0")));
+        assert!(profiler_ui::enabled_from(Some("1")));
+        // The gate is off unless NVF_LAUNCHER_PROFILER_UI=1; the real reading is what the rows get.
+        if std::env::var_os(profiler_ui::GATE_ENV).is_none() {
+            assert!(!profiler_ui::enabled());
+            for this in [Channel::Stable, Channel::Nightly, Channel::Profiler] {
+                let r = BuildRow { this, profiler_ui_on: profiler_ui::enabled(), nightly_installed: true, profiler_installed: true, can_switch: true, busy: false };
+                let (words, _, _) = channel_card_shown(&r, "classic", Vec2::new(900.0, 560.0));
+                assert!(!words.iter().any(|w| w.contains("Profiler") || w.contains("profiler")), "{this:?}: {words:?}");
+                assert!(words.iter().any(|w| w == "Stable"), "{this:?}: {words:?}");
+            }
+        }
+        // And the profiler is never handed over to with the gate off.
+        let here = std::path::Path::new("/g/NVForever");
         for this in [Channel::Stable, Channel::Nightly] {
-            let r = BuildRow { this, profiler_ui_on: false, nightly_installed: true, profiler_installed: true, can_switch: true, busy: false };
-            let (words, _) = channel_rows_shown(&r, "classic", Vec2::new(900.0, 560.0));
-            assert!(words.iter().any(|w| w.contains("Nightly")), "{words:?}");
-            assert!(!words.iter().any(|w| w.contains("Profiler")), "{this:?}: {words:?}");
-            // And the profiler is never handed over to.
-            let here = std::path::Path::new("/g/NVForever");
             assert_eq!(chan::handoff_for_ui(this, Channel::Profiler, here, profiler_ui::enabled_from(None), |_| true), None);
         }
     }
 
     #[test]
-    fn the_channel_rows_fit_at_900_by_560_in_every_theme() {
+    fn the_channel_rows_fit_the_game_folder_card_at_900_by_560_in_every_theme() {
         for t in theme::THEMES {
             for this in [Channel::Stable, Channel::Nightly, Channel::Profiler] {
                 let r = BuildRow { this, profiler_ui_on: true, nightly_installed: true, profiler_installed: true, can_switch: true, busy: false };
                 let size = Vec2::new(900.0, 560.0);
-                let (words, right) = channel_rows_shown(&r, t.id, size);
+                let (words, inner, right) = channel_card_shown(&r, t.id, size);
+                // The card is the real ~626 px, not the window's width.
+                assert!((inner.width() - 626.0).abs() <= 3.0, "{}: the card holds {} px", t.id, inner.width());
                 assert!(words.iter().any(|w| w == "Profiler"), "{}: {words:?}", t.id);
                 assert!(words.iter().any(|w| w == "Nightly (experimental)"), "{}: {words:?}", t.id);
                 if this != Channel::Profiler {
@@ -10666,9 +10725,19 @@ mod tests {
                 if this != Channel::Nightly {
                     assert!(words.iter().any(|w| w == "Remove Nightly"), "{}: {words:?}", t.id);
                 }
-                assert!(right <= size.x - 2.0 * 30.0 + 0.5, "{} {this:?}: the rows reach {right}, past the card", t.id);
+                if this == Channel::Profiler {
+                    assert!(words.iter().any(|w| w == "Choose a profiler build…"), "{}: {words:?}", t.id);
+                }
+                assert!(right <= inner.right() + 0.5, "{} {this:?}: the rows reach {right}, past the card's {}", t.id, inner.right());
             }
         }
+    }
+
+    #[test]
+    fn a_closed_switch_dialog_forgets_its_failed_download() {
+        assert_eq!(new_channel_after_failure(true, Some(Channel::Profiler)), Some(Channel::Profiler));
+        assert_eq!(new_channel_after_failure(false, Some(Channel::Profiler)), None);
+        assert_eq!(new_channel_after_failure(false, None), None);
     }
     use super::*;
 
