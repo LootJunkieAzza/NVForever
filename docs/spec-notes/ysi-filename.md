@@ -17,9 +17,24 @@ registered by any loaded plugin, and calling `ySIGetTrait "filename"` on an item
 configured with a tag and icon filename (`FalloutNV.esm` `00000F`) returns the
 configured icon filename string while passing a string tag instead of a form fails
 script compilation [observed: original FNV 1.4.0.525 with xNVSE 6.4.9 and yUI 140].
-Accordingly, `ySIGetTagTrait` is left out of NVForever, and the bounded configuration
-reader below is wired to `ySIGetTrait "filename"` while preserving the existing
-in-memory `ySIGetTrait` / `ySISetTrait` `"tag"` and `"icon"` behavior.
+
+## Quick Loot source compatibility
+
+Prior compiler notes in `crates/fnv-script/src/compile/gen/x.rs` record
+`ySIGetTagTrait` calls in JustAssortedMods.esp 4.6 (`"string"` with an array
+element as receiver or explicit argument, with no public documentation page)
+[observed: JustAssortedMods.esp 4.6, recorded in `crates/fnv-script/src/compile/gen/x.rs`].
+
+[hypothesis] The function follows the `ySIGetTrait` convention of a trait
+name followed by an optional form. An omitted form uses the receiver's base
+object. An explicit form is queried directly. No tag-string overload is known.
+`string`/`tag` read the effective tag and `filename`/`icon` read its icon,
+including session overrides.
+
+[design] NVForever registers this spelling for source calls without assigning
+a native opcode or changing plugin detection. Missing values and unsupported
+traits return the empty string, including with no configuration. Only the
+existing `ySIGetTrait` retains its loaded-book fallback icon.
 
 ## Source mapping
 
@@ -387,7 +402,7 @@ advertising `yUI`:
 - End-to-end installed mod acceptance (contextual-prompt mods gating on
   `GetPluginVersion "yUI" >= 140` and calling `ySIGetTrait "filename"` on
   non-item / `CLAS` forms, and HUD/loot-menu mods checking
-  `HUDMainMenu/ySI/_ySI` — noting that JAM also references unregistered
+  `HUDMainMenu/ySI/_ySI` — noting that JAM also references the compatibility function
   `ySIGetTagTrait`).
 
 These are source, model, and tile-tree consumer checks, not GPU rendering, multi-rule
