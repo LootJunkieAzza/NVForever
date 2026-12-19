@@ -1547,6 +1547,7 @@ dependencies = [
  "fnv-world",
  "jiff",
  "nvf-test-data",
+ "nvf_capture",
  "png",
  "proptest",
  "qrcodegen",
@@ -3173,6 +3174,14 @@ dependencies = [
 [[package]]
 name = "nvf-test-data"
 version = "0.10.0"
+
+[[package]]
+name = "nvf_capture"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "nvforever-codemod"

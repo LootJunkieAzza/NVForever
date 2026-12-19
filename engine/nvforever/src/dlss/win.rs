@@ -199,6 +199,7 @@ pub(super) fn start(app: &mut App) {
     let from = match source {
         FolderSource::EnvDir => ENV_DIR,
         FolderSource::BesideProgram => "beside the program",
+        FolderSource::OtherChannel => "the other channel's install, none beside the program",
     };
     note(Level::INFO, format!("folder {} ({from})", folder.display()));
     let missing = missing_files(&folder);

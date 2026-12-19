@@ -1195,6 +1195,8 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("coop-voice-volume", "coop-voice", "Needs Voice chat."),
     ("coop-skip-scenes", "coop", "Needs Co-op."),
     ("volume-music", "music", "Needs Play Music."),
+    // Play Music off silences the radios' songs (#8455), so their own volume has nothing to set.
+    ("tweak-radio-music", "music", "Needs Play Music."),
     ("volume-voice", "voice", "Needs Dialogue Voice."),
     ("crosshair-style", "dynamic-crosshair", "Needs Dynamic Crosshair."),
     ("crosshair-size", "dynamic-crosshair", "Needs Dynamic Crosshair."),

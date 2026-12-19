@@ -77,7 +77,7 @@
 //! its own to it when they differ, so the time of day, and what NPCs do by it, is the
 //! same in every game.
 //!
-//! **The host's world on a guest.** An NPC the host draws where the guest is, the guest
+//! **The host's world on a guest.** An NPC the host simulates where the guest is, the guest
 //! draws there too: one the host's scripts enabled is enabled in the guest's world, and
 //! one it moved is moved there ([`follow_npcs`]). An actor the host's scripts made (a
 //! dynamic reference) is made in the guest's world under the host's number, of the host's
@@ -707,8 +707,8 @@ impl Plugin for CoopPlugin {
                         (social::pump, voice::pump, matches::near, matches::mirror_extra).chain(),
                         share_doors,
                         social_mates,
-                        share_npcs,
                         areas::coop_areas,
+                        share_npcs,
                         replication::replicate,
                         follow_looks,
                         follow_npcs,
@@ -887,9 +887,9 @@ struct NpcTrack {
     blocked: Option<u8>,
 }
 
-/// The host's NPCs whose every state heard and pose drawn a guest logs
-/// (`NVF_COOP_NPC_TRACE`: hex references, comma-separated), to see how the states of one
-/// come in (the Dead Horses put about 150 units on every 0.36 s on a guest).
+/// The NPCs traced on host and guest (`NVF_COOP_NPC_TRACE`: hex references,
+/// comma-separated). The guest logs each state heard and pose drawn. The host logs
+/// sent poses and the guest logs drift up to once a second per reference.
 fn traced(r: u32) -> bool {
     static LIST: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
     LIST.get_or_init(|| std::env::var("NVF_COOP_NPC_TRACE").map(|v| v.split(',').filter_map(|s| u32::from_str_radix(s.trim(), 16).ok()).collect()).unwrap_or_default())
@@ -2151,10 +2151,11 @@ fn hold_from_peers(coop: Res<Coop>, state: Option<Res<State<PlayState>>>, doing:
 /// This player's state, for the others: where it is, what it holds and wears, what it
 /// does, and its look.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>, state: Option<Res<State<PlayState>>>, loading: Option<Res<Loading>>, main_menu: Option<Res<nvf_play::main_menu::MainMenu>>, doing: Doing, (mut was_lying, mut last): (Local<bool>, Local<Option<PlayerState>>)) {
+fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>, state: Option<Res<State<PlayState>>>, loading: Option<Res<Loading>>, main_menu: Option<Res<nvf_play::main_menu::MainMenu>>, doing: Doing, (mut was_lying, mut was_loading, mut last): (Local<bool>, Local<bool>, Local<Option<PlayerState>>)) {
     // No link (none yet, or the session ended): no state of an earlier session is kept to send.
     if coop.link.is_none() {
         *last = None;
+        *was_loading = false;
     }
     let (Some(link), Some(player), Some(loc)) = (coop.link.as_ref(), player, loc) else { return };
     // At the main menu there is no player in the world yet.
@@ -2175,6 +2176,7 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
             *last = Some(s);
         }
         if in_state || last.is_some() {
+            *was_loading = !link.is_host();
             return;
         }
     }
@@ -2265,6 +2267,12 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
     }
     link.set_state(s);
     *last = Some(s);
+    if std::mem::take(&mut *was_loading) && !link.is_host() {
+        // A short trip can end in the same cell. Ask for its NPCs again too.
+        for item in nvf_coop::repl::pack_effects(&[nvf_coop::repl::Effect::Sync { serial: 0, done: false }], 1000) {
+            let _ = link.send_reliable(None, item);
+        }
+    }
     // The link sends it again only when it changes (and now and then).
     let rt = doing.script.as_deref().and_then(|s| s.rt.as_ref());
     let look = rt.and_then(|rt| rt.game.player.look.as_ref());
@@ -3534,8 +3542,13 @@ fn share_npcs(
     // the combat AI's pose has none for it, so a guest drew its shots as punches with no
     // gun in its hands [observed: buckallobill, in game, FNV 1.4.0.525].
     let mut using: HashMap<u32, FormId> = HashMap::new();
+    // The residents the host's AI moves, drawn or not (the undrawn ones are sent below).
+    let simulated = match (residents.as_deref(), world.as_deref()) {
+        (Some(res), Some(world)) => res.simulated_poses(world, &streamer, |r, _, _| r != FormId::PLAYER_REF.0 && !is_puppet(r) && !players.contains(&r)),
+        _ => Vec::new(),
+    };
     if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
-        let refs: Vec<u32> = actors.iter().map(|(v, ..)| v.0).filter(|r| !is_puppet(*r) && !players.contains(r)).chain(undrawn.iter().map(|u| u.0)).collect();
+        let refs: Vec<u32> = actors.iter().map(|(v, ..)| v.0).filter(|r| !is_puppet(*r) && !players.contains(r)).chain(simulated.iter().map(|u| u.0)).collect();
         let others: Vec<FormId> = players.iter().map(|&p| FormId(p)).collect();
         nvf_play::script::with_world(rt, sim, |rt| {
             let g = &mut rt.game;
@@ -3634,9 +3647,11 @@ fn share_npcs(
             wear.push((r, d.worn.iter().map(|i| i.0).chain(d.weapon.map(|w| w.0)).collect()));
         }
     }
-    // The residents the host simulates in a guest's surroundings away from it and does
-    // not draw (`areas`): where its AI has them.
+    // Where the host's AI has residents without a visual pose, including in newly
+    // loaded cells before their bodies have spawned.
     {
+        let drawn: HashSet<u32> = npcs.iter().map(|n| n.reference).collect();
+        let undrawn = simulated.into_iter().filter(|u| !drawn.contains(&u.0));
         let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
         for (r, base, space, feet, heading, walking) in undrawn {
             let dead = game.is_some_and(|g| g.is_dead(FormId(r)));
@@ -3899,7 +3914,7 @@ fn follow_npcs(
     actor_world: Option<Res<ActorWorld>>,
     (mut attacks, mut hits, mut fired, combat, mut changed): (MessageWriter<PlayAttack>, MessageWriter<ActorHit>, MessageWriter<nvf_play::combat::ShotFired>, Option<Res<nvf_play::combat::Combat>>, MessageWriter<nvf_play::RefChanged>),
     main_menu: Option<Res<nvf_play::main_menu::MainMenu>>,
-    mut told: Local<usize>,
+    (mut told, mut drift_traced_at): (Local<usize>, Local<HashMap<u32, f32>>),
     (sfx, listener, mut sounds, mut sim, loc, second): (Option<Res<Sfx>>, Option<Res<Player>>, MessageWriter<PlaySound>, Option<ResMut<nvf_play::sim::SimState>>, Option<Res<Location>>, Option<Res<SecondListener>>),
     solo: Option<Res<nvf_play::save::SoloBase>>,
     mut streamed_since: Local<Option<f32>>,
@@ -3961,7 +3976,7 @@ fn follow_npcs(
         return;
     }
     let Some(g) = game else { return };
-    // Where the host's story put the NPCs it draws here, they are here too.
+    // Where the host's story put the NPCs around this guest, they are here too.
     let here = loc.as_deref().map(place_of);
     let settled = coop.host_place.filter(|(p, _)| Some(*p) == here).map(|(_, since)| since);
     // The host's disables come before its NPC samples (the Strip crowd the
@@ -3978,8 +3993,9 @@ fn follow_npcs(
             }
         }
     }
-    if let (Some(sim), Some(since)) = (sim.as_deref_mut(), settled) {
-        for r in place_like_host(&mut sim.world, g, &coop.npcs, &coop.host_disabled, since + HOST_SETTLE, now) {
+    if let Some(sim) = sim.as_deref_mut() {
+        let after = settled.map_or(f32::MIN, |since| since + HOST_SETTLE);
+        for r in place_like_host(&mut sim.world, g, &coop.npcs, &coop.host_disabled, after, now) {
             coop.hidden.remove(&r);
             coop.unheard.remove(&r.0);
         }
@@ -4118,6 +4134,15 @@ fn follow_npcs(
             let pose = t.pose(now - t.delay, top);
             if let (true, Some((feet, _, moving))) = (traced(r), pose) {
                 info!("co-op trace: {r:08X} drawn at {now:.3} for {:.3} (top {top:.0}): ({:.0}, {:.0}, {:.0}) moving {moving}", now - t.delay, feet[0], feet[1], feet[2]);
+                if drift_traced_at.get(&r).is_none_or(|at| now - at >= 1.0) {
+                    let drawn = actors.iter().find(|(_, v, ..)| v.0 == r).map(|(_, _, _, _, _, _, t)| t.translation);
+                    if let (Some(drawn), Some((at, newest))) = (drawn, t.samples.back()) {
+                        let dist = (drawn.x - newest.feet[0]).hypot(drawn.y - newest.feet[1]);
+                        let age = now - at;
+                        drift_traced_at.insert(r, now);
+                        info!("co-op trace: {r:08X} drift {:.0} units from the host's newest pose ({:.2} s old)", dist, age);
+                    }
+                }
             }
             pose.map(|(feet, heading, moving)| (r, RemotePose { feet, heading, moving, furniture, space }))
         })
