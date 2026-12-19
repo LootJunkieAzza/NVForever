@@ -95,7 +95,94 @@ pub struct CodemodVoiceRequest {
     pub duration_secs: f32,
 }
 
-/// Active subtitle + PCM jaw-motion state for a spoken `say-line` or dialogue response.
+#[derive(Component)]
+pub(crate) struct CodemodVoiceAudio(u32);
+
+fn stop_audio(commands: &mut Commands, voices: &Query<(Entity, &CodemodVoiceAudio)>, actor: u32) {
+    for (entity, voice) in voices {
+        if voice.0 == actor {
+            commands.entity(entity).try_despawn();
+        }
+    }
+}
+
+/// Single timed viseme cue parsed from an open-standard Rhubarb Lip Sync JSON (`.lip.json`).
+#[derive(Clone, Debug)]
+pub struct VisemeCue {
+    pub start: f32,
+    pub end: f32,
+    /// FNV `.lip` phoneme channel index (`0..16`), or `None` for closed rest (`X`).
+    pub channel: Option<u8>,
+    pub weight: f32,
+}
+
+// [design] Bound per-frame cue scans and share the voice timer's duration floor.
+const MAX_VISEME_CUES: usize = 8_192;
+const MIN_VOICE_DURATION: f32 = 0.25;
+
+fn lip_sidecar(path: &str) -> Option<String> {
+    let (stem, ext) = path.rsplit_once('.')?;
+    (ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("ogg")).then(|| format!("{stem}.lip.json"))
+}
+
+fn trim_cues(cues: &mut Vec<VisemeCue>, duration: f32) {
+    let effective_duration = duration.max(MIN_VOICE_DURATION);
+    cues.retain(|c| c.start < effective_duration);
+    for cue in cues {
+        cue.end = cue.end.min(effective_duration);
+    }
+}
+
+/// Parse industry-standard Rhubarb Lip Sync JSON (`{"mouthCues":[{"start":0.0,"end":0.1,"value":"D"}]}`)
+/// into Fallout: New Vegas 16-channel phoneme cues (`0=Aah, 1=BigAah, 2=BMP, 4=DST, 6=Eh, 7=FV, 9=K, 11=Oh, 12=OohQ`).
+pub fn parse_rhubarb_lip_json(bytes: &[u8]) -> Vec<VisemeCue> {
+    #[derive(serde::Deserialize)]
+    struct Cue {
+        start: f32,
+        end: f32,
+        value: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Doc {
+        #[serde(rename = "mouthCues", default)]
+        mouth_cues: Vec<Cue>,
+    }
+    // [design] Limit sidecars to one MiB and one hour of cues.
+    if bytes.len() > 1 << 20 {
+        return Vec::new();
+    }
+    let Ok(doc) = serde_json::from_slice::<Doc>(bytes) else {
+        return Vec::new();
+    };
+    doc.mouth_cues
+        .into_iter()
+        .filter(|c| c.start >= 0.0 && c.end > c.start && c.end <= 3600.0)
+        .filter_map(|c| {
+            // [design] Channel assignments and weights.
+            let (channel, weight) = match c.value.trim().to_ascii_uppercase().as_str() {
+                "A" => (Some(2), 0.92),  // BMP (closed lips)
+                "B" => (Some(9), 0.72),  // K / consonants
+                "C" => (Some(6), 0.85),  // Eh / mid-open
+                "D" => (Some(1), 0.95),  // BigAah / wide open
+                "E" => (Some(11), 0.88), // Oh / rounded
+                "F" => (Some(12), 0.90), // OohQ / pursed
+                "G" => (Some(7), 0.84),  // FV / teeth on lower lip
+                "H" => (Some(4), 0.78),  // DST / L
+                "X" => (None, 0.0),
+                _ => return None,
+            };
+            Some(VisemeCue {
+                start: c.start,
+                end: c.end,
+                channel,
+                weight,
+            })
+        })
+        .take(MAX_VISEME_CUES)
+        .collect()
+}
+
+/// Active subtitle + Rhubarb `.lip.json` / PCM amplitude lip-sync state for a spoken codemod line.
 #[derive(Clone, Debug)]
 pub struct ActiveCodemodVoice {
     pub owner_mod_id: String,
@@ -103,23 +190,85 @@ pub struct ActiveCodemodVoice {
     pub text: String,
     pub elapsed: f32,
     pub duration: f32,
-    /// Normalized 0.0..=1.0 amplitude envelope sampled at ~30 Hz for jaw lip-sync fallback.
+    /// Normalized 0.0..=1.0 amplitude envelope sampled at ~30 Hz for audio-amplitude lip-sync fallback.
     pub envelope: Vec<f32>,
+    /// Optional Rhubarb Lip Sync JSON viseme cues loaded from sibling `<audio>.lip.json`.
+    pub visemes: Vec<VisemeCue>,
 }
 
 impl ActiveCodemodVoice {
+    fn playing(&self) -> bool {
+        self.duration.is_finite()
+            && self.elapsed.is_finite()
+            && self.duration > 0.0
+            && self.elapsed >= 0.0
+            && self.elapsed < self.duration
+    }
+
     pub fn jaw_open(&self) -> f32 {
-        if self.duration <= 0.0 || self.elapsed >= self.duration {
+        if !self.playing() {
             return 0.0;
         }
         if self.envelope.is_empty() {
-            // Smooth synthetic speech cadence fallback when no PCM audio asset was provided.
             let t = self.elapsed;
             return ((t * 14.0).sin().abs() * 0.55 + (t * 7.3).cos().abs() * 0.25).clamp(0.0, 0.85);
         }
         let frac = (self.elapsed / self.duration).clamp(0.0, 0.999);
-        let idx = ((frac * self.envelope.len() as f32) as usize).min(self.envelope.len() - 1);
-        self.envelope[idx].clamp(0.0, 1.0)
+        let fidx = frac * (self.envelope.len().saturating_sub(1)) as f32;
+        let i0 = (fidx.floor() as usize).min(self.envelope.len() - 1);
+        let i1 = (i0 + 1).min(self.envelope.len() - 1);
+        let t = fidx - fidx.floor();
+        let val = self.envelope[i0] * (1.0 - t) + self.envelope[i1] * t;
+        if val.is_finite() {
+            val.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// Compute all 16 Fallout: New Vegas `.lip` phoneme weights for the current playback time.
+    /// Uses Rhubarb `.lip.json` visemes with smooth 45 ms crossfading when available, and falls
+    /// back to a natural multi-phoneme RMS audio-amplitude blend (`Aah`/`BigAah`/`Eh`/`OohQ`) otherwise.
+    pub fn phoneme_weights(&self) -> [f32; 16] {
+        let mut out = [0.0_f32; 16];
+        if !self.playing() {
+            return out;
+        }
+        if !self.visemes.is_empty() {
+            const RAMP: f32 = 0.045 / 2.0; // [design] Half of a centered 45 ms fade.
+            let t = self.elapsed;
+            for cue in &self.visemes {
+                if t < cue.start - RAMP || t > cue.end + RAMP {
+                    continue;
+                }
+                let Some(ch) = cue.channel else { continue };
+                let fade_in = if t < cue.start + RAMP {
+                    ((t - (cue.start - RAMP)) / (2.0 * RAMP)).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let fade_out = if t > cue.end - RAMP {
+                    (((cue.end + RAMP) - t) / (2.0 * RAMP)).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let w = cue.weight * fade_in.min(fade_out);
+                if (ch as usize) < 16 {
+                    out[ch as usize] = out[ch as usize].max(w);
+                }
+            }
+            return out;
+        }
+        // [design] Noise floor, phase rate and gains for the RMS fallback.
+        let amp = self.jaw_open();
+        if amp > 0.04 {
+            let phase = (self.elapsed * 5.2).sin() * 0.5 + 0.5;
+            out[0] = (amp * 0.65).clamp(0.0, 1.0); // Aah
+            out[1] = ((amp - 0.45).max(0.0) * 1.1).clamp(0.0, 0.85); // BigAah on loud vowels
+            out[6] = (amp * 0.42 * (1.0 - phase)).clamp(0.0, 0.6); // Eh
+            out[12] = (amp * 0.32 * phase).clamp(0.0, 0.5); // OohQ
+        }
+        out
     }
 }
 
@@ -257,6 +406,8 @@ struct Phase2cState {
     dialogue_roots: BTreeMap<u64, DialogueRootEntry>,
     pending_open_dialogue: Option<(String, u32, String)>,
     active_dialogue: Option<ActiveCodemodDialogue>,
+    escape_consumed: bool,
+    reset_audio: bool,
     /// Custom `[E]` activator prompts & custom-activate event queue.
     activator_prompts: BTreeMap<u64, ActivatorPromptEntry>,
     custom_activate_events: Vec<(String, u32, u32)>,
@@ -560,6 +711,7 @@ impl Phase2cBridge {
 
     fn reset_world_state(st: &mut Phase2cState, world_instance: u64) {
         st.world_instance = Some(world_instance);
+        st.reset_audio = true;
         st.spawned_refs.clear();
         st.bridge_to_world.clear();
         st.world_to_bridge.clear();
@@ -780,7 +932,30 @@ impl Phase2cBridge {
         None
     }
 
-    /// Return a clone of the active programmatic dialogue conversation, if any.
+    /// [design] Shared modal gate and camera target (live speaker, choosing).
+    pub fn dialogue_focus(&self) -> Option<(u32, bool)> {
+        let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.active_dialogue.as_ref().map(|d| {
+            let live = st.bridge_to_world.get(&d.npc).copied().unwrap_or(d.npc);
+            (live, d.line_remaining <= 0.0 && !d.choices.is_empty())
+        })
+    }
+
+    pub(crate) fn blocks_pause(&self) -> bool {
+        let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.escape_consumed || st.active_dialogue.is_some()
+    }
+
+    fn stop_voice(&self, actor: u32, commands: &mut Commands, voices: &Query<(Entity, &CodemodVoiceAudio)>) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let live = st.bridge_to_world.get(&actor).copied().unwrap_or(actor);
+        let alias = st.world_to_bridge.get(&live).copied().unwrap_or(actor);
+        st.pending_voice.retain(|r| r.actor != live && r.actor != alias);
+        st.active_voices.remove(&live);
+        st.active_voices.remove(&alias);
+        stop_audio(commands, voices, live);
+    }
+
     pub fn active_dialogue(&self) -> Option<ActiveCodemodDialogue> {
         self.state
             .lock()
@@ -836,8 +1011,17 @@ impl Phase2cBridge {
             .map(|v| v.text.clone())
     }
 
-    /// Record an active voice line (called when `say-line` or a voiced dialogue response begins),
-    /// keyed by the live `World::place` ref ID when spawned.
+    /// Resolve speech channels for live references or aliases.
+    pub fn phoneme_weights(&self, actor: u32) -> Option<[f32; 16]> {
+        let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.active_voices
+            .get(&actor)
+            .or_else(|| st.world_to_bridge.get(&actor).and_then(|b| st.active_voices.get(b)))
+            .or_else(|| st.bridge_to_world.get(&actor).and_then(|w| st.active_voices.get(w)))
+            .map(ActiveCodemodVoice::phoneme_weights)
+    }
+
+    /// Record an active voice keyed by the live `World::place` ref ID when spawned.
     pub fn push_active_voice(
         &self,
         owner_mod_id: String,
@@ -845,6 +1029,18 @@ impl Phase2cBridge {
         text: String,
         duration: f32,
         envelope: Vec<f32>,
+    ) {
+        self.push_active_voice_with_visemes(owner_mod_id, actor, text, duration, envelope, Vec::new());
+    }
+
+    pub fn push_active_voice_with_visemes(
+        &self,
+        owner_mod_id: String,
+        actor: u32,
+        text: String,
+        duration: f32,
+        envelope: Vec<f32>,
+        visemes: Vec<VisemeCue>,
     ) {
         let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let live_actor = st.bridge_to_world.get(&actor).copied().unwrap_or(actor);
@@ -865,8 +1061,9 @@ impl Phase2cBridge {
                 actor: live_actor,
                 text,
                 elapsed: 0.0,
-                duration: duration.max(0.25),
+                duration: duration.max(MIN_VOICE_DURATION),
                 envelope,
+                visemes,
             },
         );
     }
@@ -889,6 +1086,29 @@ impl Phase2cBridge {
                 .unwrap_or_else(PoisonError::into_inner)
                 .pending_voice,
         )
+    }
+
+    /// Ingest optional `dialogue-v04` voice lip-sync cues into the live voice/jaw queue.
+    pub fn ingest_dialogue_v04_voice_cues(
+        &self,
+        cues: Vec<crate::codemod_p4c_world::DialogueVoiceCue>,
+    ) {
+        if cues.is_empty() {
+            return;
+        }
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        for cue in cues {
+            push_pending_voice_bounded(
+                &mut st.pending_voice,
+                CodemodVoiceRequest {
+                    owner_mod_id: cue.owner_mod_id,
+                    actor: cue.actor,
+                    text: cue.text,
+                    audio_asset: Some(cue.voice_asset),
+                    duration_secs: cue.duration_secs,
+                },
+            );
+        }
     }
 
     /// Drain pending AI directive sets and clears for `fnv_ai::Ai`, translating BOTH `actor`
@@ -1569,6 +1789,7 @@ pub(crate) fn sync_phase2c_world(
     mut combat: Option<ResMut<crate::combat::Combat>>,
     mut pcm_assets: Option<ResMut<Assets<crate::sfx::PcmSound>>>,
     bridge2a: Option<Res<crate::codemod_p2a::Phase2aBridge>>,
+    existing_voices: Query<(Entity, &CodemodVoiceAudio)>,
 ) {
     {
         let mut st = bridge.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1577,6 +1798,11 @@ pub(crate) fn sync_phase2c_world(
             Some(previous) if previous != world_instance => Phase2cBridge::reset_world_state(&mut st, world_instance),
             None => st.world_instance = Some(world_instance),
             _ => {}
+        }
+        if std::mem::take(&mut st.reset_audio) {
+            for (entity, _) in &existing_voices {
+                commands.entity(entity).try_despawn();
+            }
         }
     }
     let dt = time.delta_secs().clamp(0.0, 0.25);
@@ -1922,10 +2148,31 @@ pub(crate) fn sync_phase2c_world(
         });
     }
 
-    // 4. Play any queued `say-line` voice clips + compute PCM amplitude envelope for `lips.rs`.
-    for req in voices {
+    // 4. Play any queued `say-line` voice clips + load optional sibling Rhubarb `.lip.json`
+    //    or compute PCM amplitude envelope fallback for `lips.rs`.
+    // [design] Deferred spawns are invisible to the query until commands flush.
+    // Keep the last line per live actor, including bridge aliases, in queue order.
+    let mut voices = voices;
+    {
+        let st = bridge.state.lock().unwrap_or_else(PoisonError::into_inner);
+        for req in &mut voices {
+            req.actor = st.bridge_to_world.get(&req.actor).copied().unwrap_or(req.actor);
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    voices.reverse();
+    voices.retain(|r| seen.insert(r.actor));
+    for req in voices.into_iter().rev() {
+        stop_audio(&mut commands, &existing_voices, req.actor);
         let mut envelope = Vec::new();
+        let mut visemes = Vec::new();
         if let (Some(ref asset_path), Some(ref b2a)) = (&req.audio_asset, &bridge2a) {
+            if let Some(sidecar) = lip_sidecar(asset_path) {
+                if let Ok(bytes) = b2a.read_mod_asset(&req.owner_mod_id, &sidecar, &[".json"], 1 << 20) {
+                    visemes = parse_rhubarb_lip_json(&bytes);
+                    trim_cues(&mut visemes, req.duration_secs);
+                }
+            }
             if let Ok(bytes) = b2a.read_mod_asset(
                 &req.owner_mod_id,
                 asset_path,
@@ -1942,6 +2189,7 @@ pub(crate) fn sync_phase2c_world(
                     if let Some(ref mut assets) = pcm_assets {
                         let handle = assets.add(pcm);
                         commands.spawn((
+                            CodemodVoiceAudio(req.actor),
                             bevy::audio::AudioPlayer(handle),
                             bevy::audio::PlaybackSettings {
                                 mode: bevy::audio::PlaybackMode::Despawn,
@@ -1953,7 +2201,14 @@ pub(crate) fn sync_phase2c_world(
                 }
             }
         }
-        bridge.push_active_voice(req.owner_mod_id, req.actor, req.text, req.duration_secs, envelope);
+        bridge.push_active_voice_with_visemes(
+            req.owner_mod_id,
+            req.actor,
+            req.text,
+            req.duration_secs,
+            envelope,
+            visemes,
+        );
     }
 }
 
@@ -2194,11 +2449,15 @@ fn apply_spec_to_base_form(base: &mut BaseForm, spec: &RuntimeFormSpec) {
 fn codemod_dialogue_input(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
+    mouse: Option<Res<ButtonInput<MouseButton>>>,
     bridge: Res<Phase2cBridge>,
     mut sim: ResMut<crate::sim::SimState>,
     mut script: ResMut<crate::script::ScriptState>,
     mut menu: ResMut<crate::dialogue_menu::DialogueMenu>,
     clicks: Query<(&crate::ui_pointer::PointerState, &crate::dialogue::ChoiceButton), Changed<crate::ui_pointer::PointerState>>,
+    existing_voices: Query<(Entity, &CodemodVoiceAudio)>,
+    hold: Option<ResMut<crate::flashlight::MenuKeyHold>>,
+    mut commands: Commands,
 ) {
     let dt = time.delta_secs().clamp(0.0, 0.25);
     // 1. Open any pending `open-dialogue(npc, node_id)` request (strictly scoped to caller mod).
@@ -2239,11 +2498,35 @@ fn codemod_dialogue_input(
         return;
     };
 
-    // 2. Advance spoken line timer if a voiced response line is playing.
+    let (exit, skip) = dialogue_actions(&keys, mouse.as_deref(), active.line_remaining);
+    if exit {
+        if keys.just_pressed(KeyCode::Escape) {
+            bridge
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .escape_consumed = true;
+        }
+        if keys.just_pressed(KeyCode::Tab) {
+            if let Some(mut hold) = hold {
+                hold.consume();
+            }
+        }
+        bridge.stop_voice(active.npc, &mut commands, &existing_voices);
+        bridge.set_active_dialogue(None);
+        menu.view = None;
+        return;
+    }
     if active.line_remaining > 0.0 {
-        active.line_remaining = (active.line_remaining - dt).max(0.0);
+        if skip {
+            bridge.stop_voice(active.npc, &mut commands, &existing_voices);
+            active.line_remaining = 0.0;
+        } else {
+            active.line_remaining = (active.line_remaining - dt).max(0.0);
+        }
         if active.line_remaining <= 0.0 {
             if active.close_after_line {
+                bridge.stop_voice(active.npc, &mut commands, &existing_voices);
                 bridge.set_active_dialogue(None);
                 menu.view = None;
                 return;
@@ -2254,12 +2537,7 @@ fn codemod_dialogue_input(
         return;
     }
 
-    // 3. Handle Escape / Tab to close, Up/Down to navigate, Enter/Space or click to pick.
-    if keys.just_pressed(KeyCode::Escape) || keys.just_pressed(KeyCode::Tab) {
-        bridge.set_active_dialogue(None);
-        menu.view = None;
-        return;
-    }
+    // 4. Up/Down/Hover to navigate, Enter/Space or click to pick.
     let count = active.choices.len();
     if count > 0 {
         if keys.just_pressed(KeyCode::ArrowUp) || keys.just_pressed(KeyCode::KeyW) {
@@ -2271,8 +2549,9 @@ fn codemod_dialogue_input(
     }
     let mut picked: Option<usize> = None;
     for (ptr, btn) in &clicks {
-        if *ptr == crate::ui_pointer::PointerState::Pressed && btn.0 < count {
+        if select_pointer(ptr, btn.0, count, &mut active.selected) {
             picked = Some(btn.0);
+            break;
         }
     }
     if picked.is_none()
@@ -2287,6 +2566,7 @@ fn codemod_dialogue_input(
     if let Some(idx) = picked {
         let choice = active.choices[idx].clone();
         if choice.goodbye {
+            bridge.stop_voice(active.npc, &mut commands, &existing_voices);
             bridge.set_active_dialogue(None);
             menu.view = None;
             return;
@@ -2315,6 +2595,7 @@ fn codemod_dialogue_input(
                 );
             }
             if resp.close && resp.duration_secs <= 0.0 {
+                bridge.stop_voice(active.npc, &mut commands, &existing_voices);
                 bridge.set_active_dialogue(None);
                 menu.view = None;
                 return;
@@ -2339,6 +2620,7 @@ fn codemod_dialogue_input(
             active.close_after_line = resp.close;
             bridge.set_active_dialogue(Some(active));
         } else {
+            bridge.stop_voice(active.npc, &mut commands, &existing_voices);
             bridge.set_active_dialogue(None);
             menu.view = None;
         }
@@ -2384,12 +2666,22 @@ fn codemod_dialogue_draw(
     });
 }
 
+// [design] Scripts dismiss dialogue before the pause system reads the same key.
+fn clear_dialogue_escape(bridge: Res<Phase2cBridge>) {
+    bridge
+        .state
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .escape_consumed = false;
+}
+
 pub struct Phase2cPlugin;
 
 impl Plugin for Phase2cPlugin {
     fn build(&self, app: &mut App) {
         crate::ScriptStep::CodeModForms.configure(app);
         app.init_resource::<Phase2cBridge>()
+            .add_systems(First, clear_dialogue_escape)
             .add_systems(
                 Update,
                 (sync_phase2c_world, codemod_dialogue_input)
@@ -3311,5 +3603,249 @@ function-prefix = "AiOwn_"
             assert_eq!(actor_value(&mut rt.game, npc, AGGRESSION).unwrap(), 1.0);
             assert_eq!(actor_value(&mut rt.game, npc, CONFIDENCE).unwrap(), 2.0);
         });
+    }
+}
+
+// [design] Closing takes precedence over skipping. A skip never picks a choice.
+fn dialogue_actions(
+    keys: &ButtonInput<KeyCode>,
+    mouse: Option<&ButtonInput<MouseButton>>,
+    remaining: f32,
+) -> (bool, bool) {
+    let exit = keys.any_just_pressed([KeyCode::Escape, KeyCode::Tab]);
+    let skip = !exit
+        && remaining > 0.0
+        && (keys.any_just_pressed([KeyCode::Space, KeyCode::Enter, KeyCode::NumpadEnter])
+            || mouse.is_some_and(|m| m.just_pressed(MouseButton::Left)));
+    (exit, skip)
+}
+
+fn select_pointer(ptr: &crate::ui_pointer::PointerState, idx: usize, count: usize, selected: &mut usize) -> bool {
+    use crate::ui_pointer::PointerState::{Hovered, Pressed};
+    if idx >= count || !matches!(ptr, Hovered | Pressed) {
+        return false;
+    }
+    *selected = idx;
+    *ptr == Pressed
+}
+
+#[cfg(test)]
+mod codemod_dialogue_tests {
+    use super::*;
+
+    #[test]
+    fn modal_cursor_controls_and_camera_share_immediate_focus() {
+        let b = Phase2cBridge::default();
+        assert_eq!(b.dialogue_focus(), None);
+        b.set_active_dialogue(Some(ActiveCodemodDialogue {
+            owner_mod_id: "demo".into(),
+            root_token: None,
+            npc: 42,
+            speaker_name: String::new(),
+            node_id: "start".into(),
+            line_text: None,
+            line_remaining: 1.0,
+            choices: vec![],
+            selected: 0,
+            close_after_line: false,
+        }));
+        assert_eq!(b.dialogue_focus(), Some((42, false)));
+        b.state.lock().unwrap().bridge_to_world.insert(42, 0xff00_0005);
+        assert_eq!(b.dialogue_focus(), Some((0xff00_0005, false)));
+        b.set_active_dialogue(None);
+        assert_eq!(b.dialogue_focus(), None);
+    }
+
+    #[test]
+    fn exit_beats_mid_sentence_skip() {
+        for key in [KeyCode::Escape, KeyCode::Tab] {
+            let mut keys = ButtonInput::default();
+            keys.press(KeyCode::Space);
+            keys.press(key);
+            assert_eq!(dialogue_actions(&keys, None, 1.0), (true, false));
+        }
+    }
+
+    #[test]
+    fn skip_only_during_speech() {
+        for key in [KeyCode::Space, KeyCode::Enter] {
+            let mut keys = ButtonInput::default();
+            keys.press(key);
+            assert_eq!(dialogue_actions(&keys, None, 1.0), (false, true));
+            assert_eq!(dialogue_actions(&keys, None, 0.0), (false, false));
+        }
+        let mut mouse = ButtonInput::default();
+        mouse.press(MouseButton::Left);
+        assert_eq!(
+            dialogue_actions(&ButtonInput::default(), Some(&mouse), 1.0),
+            (false, true)
+        );
+    }
+
+    #[test]
+    fn hover_highlights_and_press_picks() {
+        use crate::ui_pointer::PointerState::{Hovered, Pressed};
+        let mut selected = 0;
+        assert!(!select_pointer(&Hovered, 1, 2, &mut selected));
+        assert_eq!(selected, 1);
+        assert!(!select_pointer(&Pressed, 2, 2, &mut selected));
+        assert!(select_pointer(&Pressed, 0, 2, &mut selected));
+        assert_eq!(selected, 0);
+    }
+
+    #[test]
+    fn replacement_despawns_only_previous_speaker_audio() {
+        let mut app = App::new();
+        let old = app.world_mut().spawn(CodemodVoiceAudio(1)).id();
+        let other = app.world_mut().spawn(CodemodVoiceAudio(2)).id();
+        app.add_systems(
+            Update,
+            |mut commands: Commands, voices: Query<(Entity, &CodemodVoiceAudio)>| {
+                stop_audio(&mut commands, &voices, 1);
+                commands.spawn(CodemodVoiceAudio(1));
+            },
+        );
+        app.update();
+        let world = app.world_mut();
+        assert!(world.get_entity(old).is_err());
+        assert!(world.get_entity(other).is_ok());
+        assert_eq!(world.query::<&CodemodVoiceAudio>().iter(world).count(), 2);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn install_dialogue_test(app: &mut App) {
+    let b = Phase2cBridge::default();
+    b.set_active_dialogue(Some(ActiveCodemodDialogue {
+        owner_mod_id: "demo".into(),
+        root_token: None,
+        npc: 42,
+        speaker_name: String::new(),
+        node_id: "start".into(),
+        line_text: None,
+        line_remaining: 1.0,
+        choices: vec![],
+        selected: 0,
+        close_after_line: false,
+    }));
+
+    let play = crate::script_draw::tests::play_over(&[]);
+    let index = fnv_world::WorldIndex::build(play.lo, play.schema);
+    app.insert_resource(crate::script::ScriptState::over_plugins(play.lo.plugins))
+        .insert_resource(crate::sim::SimState::new(play.lo, play.schema, &index))
+        .insert_resource(b)
+        .init_resource::<crate::dialogue_menu::DialogueMenu>()
+        .add_systems(First, clear_dialogue_escape)
+        .add_systems(Update, codemod_dialogue_input.in_set(crate::PlaySet::Scripts));
+}
+
+#[cfg(test)]
+mod codemod_rhubarb_tests {
+    use super::*;
+
+    fn voice(json: &[u8]) -> ActiveCodemodVoice {
+        ActiveCodemodVoice {
+            owner_mod_id: "demo".into(),
+            actor: 1,
+            text: String::new(),
+            elapsed: 0.0,
+            duration: 1.0,
+            envelope: vec![0.0, 1.0],
+            visemes: parse_rhubarb_lip_json(json),
+        }
+    }
+
+    #[test]
+    fn invalid_sidecars_and_cues_fall_back() {
+        for input in ["", "{", "{}", r#"{"mouthCues":[]}"#] {
+            assert!(parse_rhubarb_lip_json(input.as_bytes()).is_empty());
+        }
+        for (start, end, shape) in [
+            ("NaN", "1", "A"),
+            ("-1", "1", "A"),
+            ("1", "0", "B"),
+            ("1", "1", "C"),
+            ("0", "3601", "D"),
+            ("0", "1", "Z"),
+            ("0", "1e999", "E"),
+        ] {
+            let json = format!(r#"{{"mouthCues":[{{"start":{start},"end":{end},"value":"{shape}"}}]}}"#);
+            assert!(parse_rhubarb_lip_json(json.as_bytes()).is_empty(), "{json}");
+        }
+    }
+
+    #[test]
+    fn adjacent_cues_crossfade_then_rest() {
+        let mut v = voice(
+            br#"{"mouthCues":[{"start":0,"end":0.3,"value":"D"},
+            {"start":0.3,"end":0.6,"value":"C"},{"start":0.6,"end":1,"value":"X"}]}"#,
+        );
+        assert_eq!(v.visemes.len(), 3);
+        for (time, mix) in [(0.2775, 0.0), (0.3, 0.5), (0.3225, 1.0)] {
+            v.elapsed = time;
+            let w = v.phoneme_weights();
+            assert!((w[1] - 0.95 * (1.0 - mix)).abs() < 1e-5);
+            assert!((w[6] - 0.85 * mix).abs() < 1e-5);
+        }
+        v.elapsed = 0.8;
+        assert_eq!(v.phoneme_weights(), [0.0; 16]);
+    }
+
+    #[test]
+    fn rms_interpolates_and_drives_four_channels() {
+        let mut v = voice(b"");
+        assert_eq!(v.phoneme_weights(), [0.0; 16]);
+        v.elapsed = 0.5;
+        assert_eq!(v.jaw_open(), 0.5);
+        let w = v.phoneme_weights();
+        assert!([0, 1, 6, 12].iter().all(|&i| w[i] > 0.0));
+        v.elapsed = 1.0;
+        assert_eq!(v.phoneme_weights(), [0.0; 16]);
+    }
+
+    #[test]
+    fn clamps_rounded_and_short_lines() {
+        let mut cues = parse_rhubarb_lip_json(
+            br#"{"mouthCues":[{"start":0.1,"end":0.3,"value":"D"},{"start":0.3,"end":3.42,"value":"C"}]}"#,
+        );
+        trim_cues(&mut cues, 3.4);
+        assert_eq!(cues[1].end, 3.4);
+        trim_cues(&mut cues, 0.1);
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].end, 0.25);
+    }
+
+    #[test]
+    fn only_supported_audio_has_sidecars() {
+        for path in ["v.1/clip", "clip.mp3", "clip"] {
+            assert!(lip_sidecar(path).is_none());
+        }
+        for path in ["v.1/clip.WAV", "v.1/clip.OgG"] {
+            assert_eq!(lip_sidecar(path).as_deref(), Some("v.1/clip.lip.json"));
+        }
+    }
+
+    #[test]
+    fn bounded_sidecars() {
+        let cue = r#"{"start":0,"end":1,"value":"A"}"#;
+        let mut json = format!(r#"{{"mouthCues":[{}]}}"#, vec![cue; MAX_VISEME_CUES + 1].join(",")).into_bytes();
+        assert_eq!(parse_rhubarb_lip_json(&json).len(), MAX_VISEME_CUES);
+        json.resize((1 << 20) + 1, b' ');
+        assert!(parse_rhubarb_lip_json(&json).is_empty());
+    }
+
+    #[test]
+    fn invalid_timing_and_samples_are_silent() {
+        let mut v = voice(b"");
+        for (elapsed, duration) in [(f32::NAN, 1.0), (-0.1, 1.0), (0.5, f32::NAN), (0.5, f32::INFINITY)] {
+            v.elapsed = elapsed;
+            v.duration = duration;
+            assert_eq!(v.jaw_open(), 0.0);
+            assert_eq!(v.phoneme_weights(), [0.0; 16]);
+        }
+        v.duration = 1.0;
+        v.envelope[1] = f32::NAN;
+        assert_eq!(v.jaw_open(), 0.0);
+        assert_eq!(v.phoneme_weights(), [0.0; 16]);
     }
 }
