@@ -10,7 +10,7 @@
 //! ([`ease_angle`]), and the two rows of the settings page ([`register`]). The frame's
 //! work is `crate::vats_mode`'s, which asks here.
 //!
-//! Test aids: `NVF_PLAY_TEST_VATS_STYLE` (`classic` or `dead-eye`) and
+//! Test aids: `NVF_PLAY_TEST_VATS_STYLE` (`classic`, `dead-eye` or `realtime`) and
 //! `NVF_PLAY_TEST_VATS_SLOWDOWN` (0.5 to 1) set the two rows for an unattended run, which
 //! reads no INI (`crate::settings`); every VATS scenario pins its style with the first.
 
@@ -27,10 +27,14 @@ pub enum VatsStyle {
     Classic,
     /// NVForever's own slow-time mark and fire (docs/design/vats-mode.md).
     DeadEye,
+    /// Real-time V.A.T.S.: the world runs on and the player moves; the limb nearest the
+    /// crosshair is lit with its chance, and the rounds the trigger sends auto-aim at it
+    /// on that chance (docs/design/vats-mode.md §22) [design: the fork owner 2026-12-10].
+    RealTime,
 }
 
 impl VatsStyle {
-    pub const ALL: [VatsStyle; 2] = [VatsStyle::Classic, VatsStyle::DeadEye];
+    pub const ALL: [VatsStyle; 3] = [VatsStyle::Classic, VatsStyle::DeadEye, VatsStyle::RealTime];
 
     /// The style's name on the settings page and in NVForever.ini [design: NVForever's own
     /// words. The slow-time style's is not the name of the mechanic it is modelled on,
@@ -40,6 +44,7 @@ impl VatsStyle {
         match self {
             VatsStyle::Classic => "Classic",
             VatsStyle::DeadEye => "Mark and Fire",
+            VatsStyle::RealTime => "Real Time",
         }
     }
 
@@ -50,6 +55,7 @@ impl VatsStyle {
         match n.as_str() {
             "classic" => Some(VatsStyle::Classic),
             "markandfire" | "deadeye" => Some(VatsStyle::DeadEye),
+            "realtime" | "rtvats" => Some(VatsStyle::RealTime),
             _ => None,
         }
     }
@@ -267,7 +273,7 @@ fn from_env() -> (Option<VatsStyle>, Option<f32>) {
     let style = std::env::var("NVF_PLAY_TEST_VATS_STYLE").ok().and_then(|v| {
         let s = VatsStyle::by_name(&v);
         if s.is_none() {
-            warn!("vats: NVF_PLAY_TEST_VATS_STYLE={v}: not classic or dead-eye");
+            warn!("vats: NVF_PLAY_TEST_VATS_STYLE={v}: not classic, dead-eye or realtime");
         }
         s
     });
@@ -279,6 +285,21 @@ fn from_env() -> (Option<VatsStyle>, Option<f32>) {
         s
     });
     (style, slow)
+}
+
+/// Why the player's own "V.A.T.S. style" row cannot be changed while the host's lock is on.
+const LOCKED: &str = "The lobby's V.A.T.S. style lock is on.";
+
+/// The style the V.A.T.S. key starts: the host's lock in a co-op session
+/// (`LobbySettings::vats_style_lock`), else the player's own `chosen`, which is kept as it
+/// is for single player and the next session.
+pub fn in_use(chosen: VatsStyle, lobby: Option<&crate::lobby_settings::LobbySettings>) -> VatsStyle {
+    lobby.and_then(|l| l.vats_style_lock()).unwrap_or(chosen)
+}
+
+/// The "V.A.T.S. style" row's greyed reason while the host's lock is on.
+fn locked(w: &World) -> Option<&'static str> {
+    w.get_resource::<crate::lobby_settings::LobbySettings>()?.vats_style_lock().map(|_| LOCKED)
 }
 
 fn style_pick(w: &mut World, name: &str) -> bool {
@@ -310,7 +331,7 @@ pub fn register(app: &mut App) {
             // (0000017D) and `HelpVATS2`, whose names are "V.A.T.S." and "V.A.T.S. --
             // Advanced" (`fnvtool esm inventory`); #1740, LEGAL.md]; "style" is ours.
             label: "V.A.T.S. style",
-            note: "What the V.A.T.S. key starts. Classic: the world stops and you pick body parts to hit. Mark and Fire: time runs very slowly while you mark targets.",
+            note: "What the V.A.T.S. key starts. Classic: the world stops while you pick body parts. Mark and Fire: time runs very slowly while you mark. Real Time: you move and your attacks auto-aim at the lit part.",
             switches: "",
             get: |_| false,
             set: |_, _| {},
@@ -325,6 +346,7 @@ pub fn register(app: &mut App) {
             ask_keep: false,
         },
     );
+    crate::settings::set_disabled_status(app, "vats-style", locked);
     crate::settings::add_choice_list(
         app,
         crate::settings::Setting {
@@ -392,6 +414,29 @@ mod tests {
         assert_eq!(slowdown_text(0.5), "50%");
         assert_eq!(slowdown_text(0.85), "85%");
         assert_eq!(slowdown_text(1.0), "100% (full stop)");
+    }
+
+    #[test]
+    fn the_hosts_lock_beats_the_players_own_style_only_in_a_session() {
+        use crate::lobby_settings::LobbySettings;
+        let mut l = LobbySettings::default();
+        assert!(l.set_own("vats-style-lock", "Classic"));
+        assert_eq!(in_use(VatsStyle::RealTime, Some(&l)), VatsStyle::RealTime, "no session, no lock");
+        l.set_session(true);
+        assert_eq!(in_use(VatsStyle::RealTime, Some(&l)), VatsStyle::Classic, "the host's own lock");
+        assert!(l.set_own("vats-style-lock", "Off"));
+        assert_eq!(in_use(VatsStyle::DeadEye, Some(&l)), VatsStyle::DeadEye, "Off: each player's own");
+        // A guest reads the host's word; one naming no style is not a lock.
+        l.set_host(Some(vec![("vats-style-lock".into(), "Real Time".into())]));
+        assert_eq!(in_use(VatsStyle::Classic, Some(&l)), VatsStyle::RealTime);
+        l.set_host(Some(vec![("vats-style-lock".into(), "Slow Motion".into())]));
+        assert_eq!(in_use(VatsStyle::Classic, Some(&l)), VatsStyle::Classic);
+        assert_eq!(in_use(VatsStyle::Classic, None), VatsStyle::Classic);
+        let mut world = World::new();
+        assert_eq!(locked(&world), None);
+        l.set_host(Some(vec![("vats-style-lock".into(), "Mark and Fire".into())]));
+        world.insert_resource(l);
+        assert_eq!(locked(&world), Some(LOCKED), "the player's own row is greyed");
     }
 
     #[test]

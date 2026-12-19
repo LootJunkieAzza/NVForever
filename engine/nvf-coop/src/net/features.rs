@@ -149,6 +149,15 @@ mod tests {
     }
 
     #[test]
+    fn vats_style_lock_requires_both_peers() {
+        let current = Offer::default();
+        let mut older = current.clone();
+        older.features.retain(|f| f.id != 4000007673);
+        assert_eq!(current.select(&older), Err(Mismatch::Required(4000007673)));
+        assert_eq!(older.select(&current), Err(Mismatch::Required(4000007673)));
+    }
+
+    #[test]
     fn shared_faction_standing_requires_both_peers() {
         let current = Offer::default();
         let mut older = current.clone();
