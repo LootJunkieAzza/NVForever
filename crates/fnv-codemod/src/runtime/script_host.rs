@@ -48,11 +48,22 @@ impl PackageSource {
                         "script {script:?} must be a relative {allowed} path inside the mod folder (Luau-only; JavaScript is unsupported)"
                     );
                 }
-                let scripts = package.scripts()?;
+                let mut scripts = package.scripts()?;
                 ensure!(
                     !scripts.is_empty(),
                     "script runtime requires at least one script file"
                 );
+                // [design] Use the existing byte transport without changing component imports.
+                let m = &package.manifest;
+                if matches!(m.api.as_str(), "0.3" | "0.3.1")
+                    && m.permissions.contains("weather.write")
+                    && m.permissions.contains("interop.call")
+                {
+                    scripts.insert(0, (
+                        "@nvf/surface_weather.luau".into(),
+                        include_bytes!("../../assets/surface_weather.luau").to_vec(),
+                    ));
+                }
                 Ok(Self::ScriptHost(scripts))
             }
         }
@@ -108,8 +119,12 @@ pub(super) fn component(engine: &Engine) -> Result<Component> {
     // The untrusted bytes path never uses this cell. All Hosts share one
     // script-host Engine; the bundled Luau script host has its own compiled component cell.
     static LUAU: Cell = OnceLock::new();
-    let component = LUAU
-        .get_or_init(|| Component::new(engine, bundled()))
+    compiled(engine, &LUAU, bundled())
+}
+
+fn compiled(engine: &Engine, cell: &Cell, bytes: &[u8]) -> Result<Component> {
+    let component = cell
+        .get_or_init(|| Component::new(engine, bytes))
         .as_ref()
         .cloned()
         .map_err(|e| anyhow::anyhow!("compile bundled script host: {e:#}"))?;
