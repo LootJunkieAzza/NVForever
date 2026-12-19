@@ -575,6 +575,37 @@ impl Phase3bBridge {
         s.interior_cells.get(key).cloned()
     }
 
+    /// Build a canonical persistent `PlaceKey` from the active engine `Location`
+    /// and any occupied Zero-ESP interior cell.
+    pub fn active_place_key(
+        &self,
+        location: &Location,
+        chunk_key: Option<String>,
+    ) -> fnv_codemod::phase4c_world::PlaceKey {
+        if let Some(cell_id) = location.interior {
+            if let Some(rec) = self.interior_cell_by_form(cell_id) {
+                return fnv_codemod::phase4c_world::PlaceKey {
+                    mod_id: rec.owner.mod_id.to_string(),
+                    world_key: "interior".to_owned(),
+                    cell_key: rec.spec.cell_key,
+                    chunk_key,
+                };
+            }
+            return fnv_codemod::phase4c_world::PlaceKey {
+                mod_id: "vanilla".to_owned(),
+                world_key: "interior".to_owned(),
+                cell_key: format!("{cell_id:#010x}"),
+                chunk_key,
+            };
+        }
+        fnv_codemod::phase4c_world::PlaceKey {
+            mod_id: "vanilla".to_owned(),
+            world_key: format!("{:#010x}", location.world),
+            cell_key: "exterior".to_owned(),
+            chunk_key,
+        }
+    }
+
     /// Return the explicit environment/sky policy configured on `cell_form_id` (`A4`).
     pub fn environment_of(&self, cell_form_id: u32) -> EnvironmentSpec {
         let s = self.lock();
@@ -641,6 +672,20 @@ impl Phase3bBridge {
     pub fn snapshot_portals(&self) -> (u64, Vec<DoorPortalRecord>) {
         let s = self.lock();
         (s.visual_generation, s.door_portals.values().cloned().collect())
+    }
+
+    /// Move a registered door portal's exterior/source position live (used by DevTools Edit Mode).
+    pub fn set_portal_src_pos(&self, token: u64, pos: [f32; 3]) -> bool {
+        let mut s = self.lock();
+        if !pos.iter().all(|v| v.is_finite()) { return false; }
+        if let Some(p) = s.door_portals.values_mut().find(|p| p.token.get() == token) {
+            if p.spec.src_pos == pos { return true; }
+            p.spec.src_pos = pos;
+            s.visual_generation = s.visual_generation.wrapping_add(1);
+            true
+        } else {
+            false
+        }
     }
 
     /// Snapshot all currently registered interior cells.
@@ -1593,6 +1638,22 @@ end
             },
         ]);
         assert_eq!(bridge.drain_pending_travels().len(), 1);
+
+        let (generation, before) = bridge.snapshot_portals();
+        let token = portal_tok.get();
+        assert!(!bridge.set_portal_src_pos(0, [0.0; 3]));
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(!bridge.set_portal_src_pos(token, [1.0, invalid, 2.0]));
+        }
+        assert_eq!(bridge.snapshot_portals().0, generation);
+        assert_eq!(bridge.snapshot_portals().1[0].spec.src_pos, before[0].spec.src_pos);
+        let moved = [125.0, 200.0, 0.0];
+        assert!(bridge.set_portal_src_pos(token, moved));
+        assert!(bridge.set_portal_src_pos(token, moved));
+        let (updated, portals) = bridge.snapshot_portals();
+        assert_eq!(updated, generation.wrapping_add(1));
+        assert_eq!(portals[0].spec.src_pos, moved);
+        assert!(bridge.set_portal_src_pos(token, before[0].spec.src_pos));
 
         // src_ref matches via picked_bridge_ref (Phase 2C spawned ref resolution).
         let targeted = bridge
