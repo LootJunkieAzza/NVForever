@@ -1557,6 +1557,12 @@ pub fn built_from(commit: Option<&'static str>) {
     let _ = BUILT_FROM.set(commit);
 }
 
+/// The commit [`built_from`] was told, when the executable's stamp holds one (the
+/// benchmark report's build, #5089).
+pub(crate) fn build_commit() -> Option<&'static str> {
+    BUILT_FROM.get().copied().flatten()
+}
+
 /// The first log line: `nvforever: built from commit <sha>`, which the smoke runner and a
 /// reader of the log match with the checkout (#7894).
 fn built_from_line(commit: Option<Option<&str>>) -> String {
