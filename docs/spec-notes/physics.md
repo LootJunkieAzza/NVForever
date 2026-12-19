@@ -1591,6 +1591,28 @@ references with collision against `fnvtool phys cell`'s 849 [observed: `nvforeve
 debug log: 18 references not in the world, the 8 that `fnvtool` also counts as Initially
 Disabled and 10 that the simulation disables through their enable parents].
 
+While a cell is loaded the same rule is applied again to every reference a change names
+(`RefChanged` → `PhysState::sync_ref`): a script's Enable or Disable of a reference names
+it and every reference under it as an enable parent, at every level
+(`script_events::effects`), and each one's collision is removed or added by its state
+then: a child set opposite to its parent gets collision when the parent is disabled and
+loses it when the parent is enabled, a child of a child follows with it, and an Enable or
+Disable called on a reference that has an enable parent changes nothing [documented: GECK
+wiki Enable and Disable notes]. A save put back names the references it holds state for
+and their children the same way (#7225). That the original removes and restores collision
+with the parent at once is [hypothesis] (no capture measures it); it is what its scripts
+rely on: Point Lookout's Calvert Mansion is 52 references under one marker, 27 of them
+opposite, and the blast's script disables the marker and enables a second one that holds
+the 44 ruined pieces [observed: `fnvtool world refs` and `fnvtool script decompile` on the
+TTW load order, #8300]. Checked in NVForever [observed: 2026-12-19, main 9483c5b068]: in
+the Northern Passage, the marker 0x0017B882 disabled by the console, rays that ended on its
+rock 0x00157B16 and its collision box 0x00157B18 pass through, and end on them again once
+it is enabled (smoke `enable-parent-collision-live`; over a save and a load,
+`enable-parent-collision-save` and `-load`); at the mansion, with the blast's own script
+run on a new game, after a load of a save made before it, and on a load of a save made
+after it, rays onto the standing house (0x0A00092A) pass through afterwards and the ruined
+pieces and the shelter's hatch (an opposite child) are stood on.
+
 An exterior square holds the references its cell record lists, the worldspace's persistent
 references standing in it, and the references placed in another square whose bounds reach
 into it: the base record's OBND box, scaled, turned by the reference's rotation and moved
