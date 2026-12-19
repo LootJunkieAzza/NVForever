@@ -75,6 +75,10 @@ pub enum Msg {
     Button { seq: u32, index: u8 },
     /// The host's answer to request `seq`.
     Reply { seq: u32, reply: Reply },
+    /// What a result script changed in the guest's character (#8660), sent after the reply it
+    /// came with: karma gained, perks (form, new rank) and reputation points (form, infamy, fame).
+    /// A guest game that does not know the message drops it, as it does any it cannot decode.
+    Traits { karma: f32, perks: Vec<(u32, u8)>, reps: Vec<(u32, f32, f32)> },
     /// The host's answer to an [`Msg::Activate`] or [`Msg::Button`].
     MenuReply { seq: u32, reply: MenuReply },
 }
@@ -96,6 +100,8 @@ const STATS_MAX: usize = 40;
 /// Perks and reputations a [`Msg::Stats`] carries at most: the game side's limits (tagged there).
 const PERKS_MAX: usize = fnv_game::coop_party::PERKS_MAX;
 const REPS_MAX: usize = fnv_game::coop_party::REPS_MAX;
+/// The host's report of a script's change to a guest's character (#8660).
+const T_TRAITS: u8 = 8;
 const T_REPLY: u8 = 16;
 const T_MENU_REPLY: u8 = 17;
 const MENU_SHOWN: u8 = 0;
@@ -169,6 +175,17 @@ impl Msg {
                     w.u16(*code).f32(*v);
                 }
                 w.u8(perks.len() as u8);
+                for (perk, rank) in perks {
+                    w.u32(*perk).u8(*rank);
+                }
+                w.u8(reps.len() as u8);
+                for (rep, infamy, fame) in reps {
+                    w.u32(*rep).f32(*infamy).f32(*fame);
+                }
+            }
+            Msg::Traits { karma, perks, reps } => {
+                let (perks, reps) = (&perks[..perks.len().min(PERKS_MAX)], &reps[..reps.len().min(REPS_MAX)]);
+                w.u8(T_TRAITS).f32(*karma).u8(perks.len() as u8);
                 for (perk, rank) in perks {
                     w.u32(*perk).u8(*rank);
                 }
@@ -288,6 +305,26 @@ impl Msg {
                     reps.push((r.u32()?, r.f32()?, r.f32()?));
                 }
                 Msg::Stats { stats, perks, reps }
+            }
+            T_TRAITS => {
+                let karma = r.f32()?;
+                let n = r.u8()? as usize;
+                if n > PERKS_MAX {
+                    return None;
+                }
+                let mut perks = Vec::with_capacity(n);
+                for _ in 0..n {
+                    perks.push((r.u32()?, r.u8()?));
+                }
+                let n = r.u8()? as usize;
+                if n > REPS_MAX {
+                    return None;
+                }
+                let mut reps = Vec::with_capacity(n);
+                for _ in 0..n {
+                    reps.push((r.u32()?, r.f32()?, r.f32()?));
+                }
+                Msg::Traits { karma, perks, reps }
             }
             T_OPEN => Msg::Open { seq: r.u32()?, actor: r.u32()?, topic: 0 },
             T_GREET => match (r.u32()?, r.u32()?, r.u32()?) {
@@ -536,8 +573,19 @@ fn host_talks(g: &mut fnv_game::Game, tables: &mut Tables, party: bool, held: &m
                 info!("party mode: {} picks {} ({}): {}", tables.name(from), index, g.data.name(FormId(info)), outcome(&r));
                 tables.send(u32::from(from), game::PARTY, reply(seq, r));
             }
-            Msg::Reply { .. } | Msg::MenuReply { .. } => {}
+            Msg::Reply { .. } | Msg::MenuReply { .. } | Msg::Traits { .. } => {}
         }
+    }
+    // What the scripts of this frame's talks changed in the guests' characters goes to each
+    // guest after its answers (#8660).
+    for (guest, c) in std::mem::take(&mut g.party.changed) {
+        if !tables.names.contains_key(&guest) {
+            continue;
+        }
+        let perks = c.perks.iter().map(|(p, r)| (p.0, *r)).collect();
+        let reps = c.reps.iter().map(|(r, [i, f])| (r.0, *i as f32, *f as f32)).collect();
+        info!("party mode: {}'s character: karma {:+}, {} perk changes, {} reputation changes by the host's script", tables.name(guest), c.karma, c.perks.len(), c.reps.len());
+        tables.send(u32::from(guest), game::PARTY, Msg::Traits { karma: c.karma as f32, perks, reps }.encode());
     }
 }
 
@@ -590,6 +638,15 @@ fn guest_talks(
                     info!("party mode: the host's answer to request {seq} came after this game stopped waiting for it ({}): only its item changes are taken", outcome(&reply));
                     g.party_reply_late(&reply);
                 }
+            }
+            Some(Msg::Traits { karma, perks, reps }) if on => {
+                let c = fnv_game::coop_party::TraitChange {
+                    karma: f64::from(karma),
+                    perks: perks.into_iter().map(|(p, r)| (FormId(p), r)).collect(),
+                    reps: reps.into_iter().map(|(r, i, f)| (FormId(r), [f64::from(i), f64::from(f)])).collect(),
+                };
+                info!("party mode: the host's script changed this game's character: karma {:+}, {} perks, {} reputations", c.karma, c.perks.len(), c.reps.len());
+                g.party_apply_traits(&c);
             }
             Some(Msg::MenuReply { seq, reply }) => {
                 if on && held.menu_pending == Some(seq) {
@@ -737,6 +794,22 @@ mod tests {
         let mut long = Msg::Items { seq: 1, last: true, entries: vec![(1, 1)] }.encode();
         long[6] = 101;
         assert!(Msg::decode(&long).is_none());
+    }
+
+    #[test]
+    fn a_traits_message_round_trips_and_its_counts_are_capped() {
+        let m = Msg::Traits { karma: -25.0, perks: vec![(7, 1), (8, 0)], reps: vec![(9, 0.0, 12.5)] };
+        assert_eq!(Msg::decode(&m.encode()), Some(m));
+        let big = Msg::Traits { karma: 0.0, perks: (0..200).map(|i| (i, 1)).collect(), reps: (0..200).map(|i| (i, 1.0, 1.0)).collect() };
+        assert!(big.encode().len() <= 1024, "{} bytes", big.encode().len());
+        match Msg::decode(&big.encode()) {
+            Some(Msg::Traits { perks, reps, .. }) => assert!(perks.len() == PERKS_MAX && reps.len() == REPS_MAX),
+            other => panic!("{other:?}"),
+        }
+        // A count over the caps on the wire is a malformed message.
+        let mut bad = Msg::Traits { karma: 0.0, perks: vec![], reps: vec![] }.encode();
+        bad[5] = PERKS_MAX as u8 + 1;
+        assert!(Msg::decode(&bad).is_none());
     }
 
     #[test]

@@ -35,10 +35,13 @@
 //!   actor ([`Game::party_place_of`], #8918). Everything else of the host's character (level,
 //!   equipment, health) is the host's and is not swapped: a condition on it reads the host's.
 //!   A refused opening (`NothingToSay`) is logged with the conditions that held each greeting
-//!   back (`Game::why_nothing_to_say`). **Known gap**: a result
-//!   script's change to the guest's karma, reputations or perks is made on the stand-in and
-//!   put back with the swap, so it is lost (it reaches neither character); carrying it back in
-//!   the reply is a follow-up.
+//!   back (`Game::why_nothing_to_say`). A result
+//!   script's change to the guest's karma, reputations or perks is made on the stand-in; the
+//!   swap puts the host's own back, and the change goes to the guest as a [`TraitChange`]
+//!   ([`PartyState::changed`], the engine's `Traits` message after the reply), which the guest's
+//!   game applies to its own character ([`Game::party_apply_traits`]) (#8660). A reputation a
+//!   host's own quest script grants is the host's alone: sharing it is the Shared faction
+//!   standing row's job (`crate::coop_standing`), as the guest's talk then reads the host's.
 //! - **Trade, Caravan and chips stay on the guest's own game** ([`Game::guest_lines`]): the
 //!   barter menu is the player's own screen. Choosing such a line runs it there as it always
 //!   has and the same choices come back.
@@ -255,6 +258,45 @@ pub struct Told {
     pub reps: Vec<(FormId, [f32; 2])>,
 }
 
+/// What a result script changed in a guest's character while the host ran its talk (#8660):
+/// the karma, the perks that now differ and the reputation points, to be applied to the guest's
+/// own character.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct TraitChange {
+    /// Karma gained (negative: lost).
+    pub karma: f64,
+    /// Perks whose rank differs now: (perk, new rank), 0 for a perk lost.
+    pub perks: Vec<(FormId, u8)>,
+    /// Infamy and fame points gained (negative: lost) per reputation.
+    pub reps: Vec<(FormId, [f64; 2])>,
+}
+
+impl TraitChange {
+    pub fn is_empty(&self) -> bool {
+        self.karma == 0.0 && self.perks.is_empty() && self.reps.is_empty()
+    }
+
+    /// What differs between a guest's character `before` and the perks and reputations `after`
+    /// a script ran, with `karma` the karma it gained.
+    fn between(before: &Traits, perks: &BTreeMap<FormId, u8>, reps: &BTreeMap<FormId, [f64; 2]>, karma: f64) -> TraitChange {
+        let mut c = TraitChange { karma, ..TraitChange::default() };
+        for p in before.perks.keys().chain(perks.keys()).collect::<BTreeSet<_>>() {
+            let (was, now) = (before.perks.get(p).copied().unwrap_or(0), perks.get(p).copied().unwrap_or(0));
+            if was != now {
+                c.perks.push((*p, now));
+            }
+        }
+        for r in before.reps.keys().chain(reps.keys()).collect::<BTreeSet<_>>() {
+            let (was, now) = (before.reps.get(r).copied().unwrap_or([0.0; 2]), reps.get(r).copied().unwrap_or([0.0; 2]));
+            let d = [now[0] - was[0], now[1] - was[1]];
+            if d.iter().any(|v| v.abs() > 1e-9) {
+                c.reps.push((*r, d));
+            }
+        }
+        c
+    }
+}
+
 /// Reputations a guest tells the host at most [design: the game has fewer factions than
 /// this].
 pub const REPS_MAX: usize = 24;
@@ -307,6 +349,9 @@ pub struct PartyState {
     pub undrawn: BTreeMap<FormId, (FormId, [f32; 3])>,
     /// The host: while a guest acts, its values that stand for the player's (`functions::actor`).
     pub stats: Option<BTreeMap<u16, f64>>,
+    /// The host: what scripts changed in a guest's character, for the engine to send it
+    /// (`nvf_play::coop_party`).
+    pub changed: Vec<(u8, TraitChange)>,
     /// The host: each guest's conversation.
     pub talks: BTreeMap<u8, HostTalk>,
     /// A guest: the conversation the host runs for this game.
@@ -508,6 +553,8 @@ impl Game<'_> {
         let host_inv = self.world.get(FormId::PLAYER_REF).ok().and_then(|s| s.inventory.replace(inv));
         // The guest's character reads for the player's where the host knows it.
         let traits = self.party.traits.get(&guest).cloned();
+        let host_karma = traits.as_ref().map(|_| crate::functions::actor::actor_value(self, FormId::PLAYER_REF, crate::actor_values::KARMA).unwrap_or(0.0));
+        let before = traits.clone();
         let host_perks = traits.as_ref().map(|t| std::mem::replace(&mut self.player.perks, t.perks.clone()));
         let host_reps = traits.as_ref().map(|t| (std::mem::replace(&mut self.player.reputation, t.reps.clone()), std::mem::take(&mut self.player.reputation_hidden)));
         self.party.stats = traits.map(|t| t.stats);
@@ -515,6 +562,30 @@ impl Game<'_> {
         let r = f(self);
         self.party.acting = None;
         self.party.stats = None;
+        // What the script changed in the guest's character (#8660): its karma moved the host's
+        // own (`Game::change_karma` reads the guest's and shifts the player's base), which the host
+        // gets back; the perks and reputations are the guest's, read before they are put back.
+        if let (Some(before), Some(was)) = (before, host_karma) {
+            let now = crate::functions::actor::actor_value(self, FormId::PLAYER_REF, crate::actor_values::KARMA).unwrap_or(was);
+            let karma = now - was;
+            if karma != 0.0 {
+                let _ = crate::functions::actor::shift_base(self, FormId::PLAYER_REF, crate::actor_values::KARMA, -karma);
+            }
+            let change = TraitChange::between(&before, &self.player.perks, &self.player.reputation, karma);
+            if !change.is_empty() {
+                if let Some(t) = self.party.traits.get_mut(&guest) {
+                    t.perks = self.player.perks.clone();
+                    // Reputations the guest told stay out when the host's standing is shared.
+                    if !self.coop_standing.on {
+                        t.reps = self.player.reputation.clone();
+                    }
+                    if let Some(v) = t.stats.get_mut(&crate::actor_values::KARMA) {
+                        *v = (*v + karma).clamp(-1000.0, 1000.0);
+                    }
+                }
+                self.party.changed.push((guest, change));
+            }
+        }
         if let Some(p) = host_perks {
             self.player.perks = p;
         }
@@ -1017,6 +1088,41 @@ impl Game<'_> {
         }
     }
 
+    /// A guest: the host ran a result script for this game's character and changed its karma,
+    /// perks or reputations: the same change is made here (#8660). What the host sent is held to
+    /// what the game knows: a perk or reputation this game's data does not have is left out.
+    pub fn party_apply_traits(&mut self, c: &TraitChange) {
+        if c.karma.is_finite() && c.karma != 0.0 {
+            self.change_karma(c.karma.clamp(-2000.0, 2000.0), "a result script the host ran for this game's character");
+        }
+        for &(perk, rank) in c.perks.iter().take(PERKS_MAX) {
+            let Some(max) = self.data.perks.get(&perk).map(|d| d.ranks.max(1)) else { continue };
+            let rank = rank.min(max);
+            if rank == 0 {
+                self.player.perks.remove(&perk);
+                self.player.perk_order.retain(|&p| p != perk);
+                continue;
+            }
+            for _ in 0..max {
+                if self.player.perks.get(&perk).copied().unwrap_or(0) >= rank {
+                    break;
+                }
+                crate::perks::gain_rank(self, perk);
+            }
+            tracing::info!("party mode: the host's script gave this game's character perk {} (rank {rank})", self.data.name(perk));
+        }
+        for &(r, d) in c.reps.iter().take(REPS_MAX) {
+            if !self.data.reputations.contains_key(&r) {
+                continue;
+            }
+            for (axis, v) in d.into_iter().enumerate() {
+                if v.is_finite() && v != 0.0 {
+                    crate::functions::reputation::change(self, r, axis, v.clamp(-REP_LIMIT, REP_LIMIT));
+                }
+            }
+        }
+    }
+
     /// The host answered. A guest that waited to open takes the conversation up; one in a
     /// conversation says the lines and shows the choices (module notes).
     pub fn party_reply(&mut self, reply: Reply) {
@@ -1247,3 +1353,6 @@ impl Game<'_> {
 #[cfg(test)]
 #[path = "coop_party_perk_tests.rs"]
 mod coop_party_perk_tests;
+#[cfg(test)]
+#[path = "coop_party_traits_tests.rs"]
+mod coop_party_traits_tests;
