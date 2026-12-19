@@ -1913,6 +1913,8 @@ name = "简体中文"
 # Quest, discovery, item and map marker notices (#3399)
 "Quest added" = "已添加任务"
 "Quest failed" = "任务失败"
+"Completed" = "已完成"
+"Failed" = "已失败"
 "You have discovered" = "你发现了"
 "COMPLETED: {text}" = "已完成：{text}"
 "Discovered: {name}" = "已发现：{name}"

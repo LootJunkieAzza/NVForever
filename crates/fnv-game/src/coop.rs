@@ -518,6 +518,8 @@ pub const HOST_STAGES_DONE: usize = 32;
 ///   [design: `save::KeepSolo`]. Not saved.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HostStory {
+    /// Host-evaluated markers by quest and slot.
+    pub targets: BTreeMap<(FormId, u32), crate::quest_targets::TargetCheck>,
     pub quests: BTreeMap<FormId, HostQuestState>,
     /// Script variables: (quest or placed reference, variable index) to value.
     pub vars: BTreeMap<(FormId, u16), fnv_script::vm::Value>,
@@ -925,7 +927,7 @@ impl Game<'_> {
             }
         }
         let dead = reads.dead.iter().map(|b| (*b, self.dead_count(*b))).collect();
-        HostStory { quests, vars, dead }
+        HostStory { quests, vars, dead, ..HostStory::default() }
     }
 
     /// A guest's: the host's story for a script running as `inst`, when it reads the
