@@ -84,7 +84,6 @@ use bevy::render::{
 };
 use bevy::window::PrimaryWindow;
 use fnv_save::{PluginEntry, SaveHeader, SaveKind};
-#[cfg(test)]
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{
