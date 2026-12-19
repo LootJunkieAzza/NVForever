@@ -9943,8 +9943,8 @@ mod tests {
     /// §6). A stable build's save loads at once.
     #[test]
     fn a_stable_build_asks_before_loading_a_newer_nightly_save() {
-        if nvf_build::channel() == nvf_build::Channel::Nightly {
-            return; // a nightly build loads anything without asking
+        if nvf_build::channel() != nvf_build::Channel::Stable {
+            return; // a nightly or profiler build loads anything without asking
         }
         let loads = |app: &App| {
             let m = app.world().resource::<Messages<crate::save::LoadRequest>>();
