@@ -116,7 +116,8 @@ struct CloudArchetypeUniform {
     lab20: vec4<f32>,
     // LAB: x the high layer's form centre for the day (0 cirrocumulus cells .. 0.5 mixed cells
     // dissolving downwind into fibres .. 1 cirrus fibres; 0 with the layer off); y underlight
-    // (0 off: `arch_under_light`); zw unused (0).
+    // (0 off: `arch_under_light`); z the high layer's second drift phase's fade, w its side
+    // (both 0 away from a wrap of the drift and with the layer off; #8209).
     lab21: vec4<f32>,
 }
 
@@ -1634,14 +1635,16 @@ fn arch_eval_cirrus(
 }
 
 // LAB high (lab19.y its amount, 0 off and no read; lab19.z its scale; lab19.w its wispiness;
-// lab20.xy its own drift in world units; lab21.x the day's form; lab15 the day's deal) [design]:
+// lab20.xy its own drift in world units, lab21.zw its second phase's fade and side around a wrap
+// of the drift; lab21.x the day's form; lab15 the day's deal) [design]:
 // thin high cloud well above the slab, 16,000 units over its top (under the cirrus veil's 20,000),
 // drawn by the march's own pass: one shell hit and 1 read on clear sky (+1 on the evening turn);
 // in a pure cirrocumulus patch 3 curl-map and 2 detail reads, in a pure fibre patch 5 and 2, in a
 // mixed patch where cells dissolve downwind into fibres 6 and 4; with `highwisp` strictly between
 // 0 and 1 (as shipped) the upwind patch read adds 1 in the pure patches too; on the evening turn
 // +1 per patch read (+2 in a mixed patch); no self-shadow and nothing
-// on the ground. No periodic carrier (no sin/cos/fract stripes): the macro patch envelope blends
+// on the ground; within a few minutes of the cloud clock around a wrap of its drift (#8209) the
+// layer is read twice, the second time half a drift cycle on, and the two mixed. No periodic carrier (no sin/cos/fract stripes): the macro patch envelope blends
 // `vc_curl_map` A and B feathered by mid-scale fBm (unwarped), and the interior is built from
 // layered non-harmonic noise octaves with only gentle wind-aligned shear and broad undulation:
 // - Cirrocumulus cells (`form` -> 0): two slightly fanned, offset reads of `vc_detail_volume` B and A
@@ -1664,6 +1667,10 @@ fn arch_eval_cirrus(
 // capped at ARCH_HIGH_ALPHA_MAX (0.35), lit front-on with a forward lobe, warm low-sun tint,
 // no dark base, and floored above the sky behind the ray.
 const ARCH_HIGH_ALT: f32 = 16000.0;
+// Half a cycle of the high layer's drift, world units: where its second phase stands from the
+// first: `HIGH_DRIFT_PER_SEC * HIGH_DRIFT_CYCLE / 2` (cloud_archetypes.rs `high_drift`, its
+// tests hold the two equal; #8209).
+const ARCH_HIGH_PHASE_STEP: vec2<f32> = vec2<f32>(-2016000.0, 1296000.0);
 // Non-harmonic repeats (world units at highscale 1) for cirrocumulus cells and anisotropic cirrus
 // fibres, along-strand shear and stagger amplitudes, and peak opacity cap [design].
 const ARCH_HIGH_CELL_COARSE: f32 = 28000.0;
@@ -1894,7 +1901,7 @@ fn arch_high_fibre_density(
 }
 
 // The high layer at its hit `t` along `dir`: premultiplied colour and alpha.
-fn arch_eval_high(origin: vec3<f32>, dir: vec3<f32>, t: f32, cos_t: f32, noise_sampler: sampler) -> vec4<f32> {
+fn arch_eval_high(origin: vec3<f32>, dir: vec3<f32>, t: f32, cos_t: f32, noise_sampler: sampler, drift: vec2<f32>) -> vec4<f32> {
     let amount = clamp(vc_arch.lab19.y, 0.0, 1.0);
     let scale = clamp(vc_arch.lab19.z, 0.25, 4.0);
     let wisp = clamp(vc_arch.lab19.w, 0.0, 1.0);
@@ -1903,7 +1910,7 @@ fn arch_eval_high(origin: vec3<f32>, dir: vec3<f32>, t: f32, cos_t: f32, noise_s
         return vec4<f32>(0.0);
     }
     let hit = origin + dir * t;
-    let p = hit.xz + vc_arch.lab20.xy;
+    let p = hit.xz + drift;
     // 1. Macro sheet & patch field [design]: blend the curl map's A (broad sheet) and B (clumps)
     // around 0.5 (combined spread ~0.121), cut so ~`g_share` of the sky lies above `g_cut`,
     // shifted per day by `lab15` and blended over the evening turn.
@@ -2243,7 +2250,17 @@ fn nvf_trace_archetype_clouds(
     if vc_arch.lab19.y > 0.0 && trans > 0.02 {
         let t_high = arch_high_hit(origin, dir);
         if t_high > 0.0 {
-            let high = arch_eval_high(origin, dir, t_high, cos_t, noise_sampler);
+            // The drift's second phase (lab21.z its fade, lab21.w its side; #8209): read too only
+            // within a few minutes of the cloud clock around a wrap, and alone at the wrap.
+            let phase_fade = clamp(vc_arch.lab21.z, 0.0, 1.0);
+            var high = vec4<f32>(0.0);
+            if phase_fade < 1.0 {
+                high = arch_eval_high(origin, dir, t_high, cos_t, noise_sampler, vc_arch.lab20.xy);
+            }
+            if phase_fade > 0.0 {
+                let second = vc_arch.lab20.xy + vc_arch.lab21.w * ARCH_HIGH_PHASE_STEP;
+                high = mix(high, arch_eval_high(origin, dir, t_high, cos_t, noise_sampler, second), phase_fade);
+            }
             if high.a > 1e-5 {
                 accum += trans * high.rgb;
                 let h_w = trans * high.a;
