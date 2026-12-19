@@ -78,6 +78,9 @@ pub(crate) struct Census {
     /// have no box; and those that meet it but are smaller than its smallest.
     pub outside: usize,
     pub clutter: usize,
+    /// A window's alone: solid shapes whose transform is no number, left out (where they are
+    /// cannot be told, so neither can whether they are in its box; #8341). An interior's refuses.
+    pub unplaced: usize,
 }
 
 /// A box of Bevy's world space (game units, y up), its faces in it.
@@ -145,6 +148,28 @@ impl WindowScope {
             return Judged::Small;
         }
         Judged::In
+    }
+}
+
+/// What a shape whose transform is no number does to a pass ([`unplaced`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unplaced {
+    /// A source sampled alone: passed over, as ever.
+    Skip,
+    /// A window's solid shape: left out and counted. One such shape anywhere in the loaded cells
+    /// (two cells off, out of the box) would else refuse the whole window for its retry (#8341).
+    LeftOut,
+    /// An interior's solid shape: the scene refused, as its room is all in.
+    Refuse,
+}
+
+/// [`Unplaced`] of a shape whose transform is no number, by its pass (a window's or not) and
+/// whether it is a source sampled alone.
+pub(crate) fn unplaced(window: bool, sample_only: bool) -> Unplaced {
+    match (sample_only, window) {
+        (true, _) => Unplaced::Skip,
+        (false, true) => Unplaced::LeftOut,
+        (false, false) => Unplaced::Refuse,
     }
 }
 
@@ -833,8 +858,14 @@ impl Capture<'_, '_> {
             };
             let place = at.affine();
             if !place.is_finite() {
-                if sample_only { continue; }
-                return Err(format!("reference {reference:#010x}: a transform that is no number"));
+                match unplaced(matches!(scope, Scope::Window(_)), sample_only) {
+                    Unplaced::Skip => continue,
+                    Unplaced::LeftOut => {
+                        census.unplaced += 1;
+                        continue;
+                    }
+                    Unplaced::Refuse => return Err(format!("reference {reference:#010x}: a transform that is no number")),
+                }
             }
             // A window's box and clutter, before anything of the shape is kept: its mesh's own box
             // (kept once it is gone to the GPU), else the entity's.
