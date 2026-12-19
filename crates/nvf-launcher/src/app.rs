@@ -1180,7 +1180,11 @@ impl App {
         app.page = match std::env::var("NVF_LAUNCHER_PAGE").as_deref() {
             Ok("settings") => Page::Settings,
             Ok("mods") => Page::Mods,
-            Ok("codemods") => Page::CodeMods,
+            // `codemods:installed` and `codemods:details:<id>`: that tab, or that mod.
+            Ok(p) if p == "codemods" || p.starts_with("codemods:") => {
+                app.code_mods.aid(p.strip_prefix("codemods:").unwrap_or_default());
+                Page::CodeMods
+            }
             Ok("game") => Page::Game,
             Ok("coop") => Page::Coop,
             Ok("benchmark") => Page::Benchmark,
@@ -2150,6 +2154,7 @@ fn take_links(ctx: &egui::Context) -> Vec<String> {
 impl App {
     fn test_shot(&mut self, ctx: &egui::Context) {
         let loading = self.pictures.loading();
+        let sources = self.page == Page::CodeMods && self.code_mods.loading();
         let Some((path, frames)) = &mut self.shot else { return };
         // A background picture must be drawn before the shot; one that never loads fails it.
         if loading {
@@ -2158,7 +2163,7 @@ impl App {
                 eprintln!("launcher: screenshot {}: the background picture did not load", path.display());
                 std::process::exit(3);
             }
-        } else if self.news_rx.is_none() {
+        } else if self.news_rx.is_none() && !sources {
             *frames += 1;
         }
         if *frames == 20 {

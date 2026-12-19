@@ -184,6 +184,22 @@ Graphics, the launcher on High performance [design].
   official release sends a result marked as modified, kept out of the shared figures) and
   prints one `benchmark upload: …` line a run, which the card shows under that run's result for
   the runs of this session.
+- **Code Mods** (shown to everyone, unhidden in #8655; `src/codemods/view.rs`,
+  `view/store.rs`; #8187) [design]: a store page with two tabs. **Browse** is a grid of cards,
+  3 across, or 2 while the page is narrower than 800 points (the 900×560 window): a picture area (the mod's initial until
+  catalogs carry pictures), name, authors, two lines of description, the source badge (a
+  third party's names `owner/repo`) and one status (Update available, Installed x.y.z, Needs a
+  newer NVForever, or none). An entry this build can't read is greyed and does not open.
+  **Installed** holds the installed mods, those no source lists included (not yet one copied in by hand that no source lists). A card (click, or Tab
+  and Enter) puts the mod's details in the grid's place: the main button beside the name
+  (Install, Update, or Rollback and pin), the source, description, permissions, requirements,
+  changelog, older versions, pin and uninstall; **Back** returns to the same place in the grid.
+  Search and the source, tier, permission and status filters sit above the grid. An empty grid
+  says why (sources still being read, none readable, none listed, nothing matching).
+  **Testing with made-up mods**: a launcher built with `--features dev-source` reads a source's
+  files from `$NVF_LAUNCHER_CODEMODS_DIR/<owner>/<repo>/<file>` instead of GitHub; no release
+  or CI build has the feature. For screenshots `NVF_LAUNCHER_PAGE=codemods`,
+  `codemods:installed` or `codemods:details:<id>`.
 - **Website / GitHub**: open nv-forever.com and the repository in the browser.
 - **Introduction** (#6624, `src/intro.rs`): a few short pages over the window on what
   NVForever adds and how each part is reached: the Vanilla and Enhanced looks, the settings

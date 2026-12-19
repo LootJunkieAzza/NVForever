@@ -766,7 +766,44 @@ fn redirect(repo: &Repo, from: &str, to: &str, file: &str) -> Result<String, Str
     }
 }
 
+/// Developer builds only (the `dev-source` feature, for testing the page with made-up mods):
+/// with `NVF_LAUNCHER_CODEMODS_DIR=<folder>` set, a source's files are read from
+/// `<folder>/<owner>/<repo>/<file>` instead of GitHub. Whoever sets it chooses what gets
+/// installed under a source's name, the official one included, so the feature must never be
+/// in a release or CI build.
+#[cfg(feature = "dev-source")]
+fn local_source(repo: &Repo, file: &str, cap: u64) -> Option<Result<Vec<u8>, String>> {
+    let mut path = std::path::PathBuf::from(std::env::var_os("NVF_LAUNCHER_CODEMODS_DIR")?);
+    path.extend(repo.0.split('/'));
+    path.push(file);
+    Some(
+        std::fs::File::open(path)
+            .map_err(|e| format!("Could not read {file} of {} locally: {e}", repo.0))
+            .and_then(|source| read_capped(source, file, cap)),
+    )
+}
+
+#[cfg(not(feature = "dev-source"))]
+fn local_source(_: &Repo, _: &str, _: u64) -> Option<Result<Vec<u8>, String>> {
+    None
+}
+
+fn read_capped(source: impl Read, file: &str, cap: u64) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    source
+        .take(cap + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > cap {
+        return Err(format!("{file} exceeds its download size limit."));
+    }
+    Ok(bytes)
+}
+
 fn fetch(repo: &Repo, mut url: String, file: &str, cap: u64) -> Result<Vec<u8>, String> {
+    if let Some(local) = local_source(repo, file, cap) {
+        return local;
+    }
     for _ in 0..3 {
         let mut response = AGENT.get(&url).call().map_err(|e| match e {
             ureq::Error::StatusCode(code) => {
@@ -786,17 +823,7 @@ fn fetch(repo: &Repo, mut url: String, file: &str, cap: u64) -> Result<Vec<u8>, 
         if response.status() != 200 {
             return Err(format!("Unexpected download status {}.", response.status()));
         }
-        let mut bytes = Vec::new();
-        response
-            .body_mut()
-            .as_reader()
-            .take(cap + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        if bytes.len() as u64 > cap {
-            return Err(format!("{file} exceeds its download size limit."));
-        }
-        return Ok(bytes);
+        return read_capped(response.body_mut().as_reader(), file, cap);
     }
     Err("Too many GitHub release redirects.".into())
 }
