@@ -40,7 +40,7 @@ class McpServerTests(unittest.TestCase):
     def test_list_wit_interfaces_parses_live_repo(self) -> None:
         res = mcp_server.tool_list_wit_interfaces({})
         versions = {entry["api_version"] for entry in res["wit_files"]}
-        self.assertEqual(versions, {"0.1", "0.2", "0.3", "0.3.1"})
+        self.assertEqual(versions, {"0.1", "0.2", "0.3", "0.3.1", "0.4", "0.5"})
         patch = mcp_server.tool_list_wit_interfaces({"version": "0.3.1"})["wit_files"][0]
         render_fx = next(i for i in patch["interfaces"] if i["name"] == "render-fx")
         self.assertEqual(patch["package"], "nvforever:api@0.3.0")
@@ -61,6 +61,20 @@ class McpServerTests(unittest.TestCase):
                 "world-sim",
                 "events-v03",
             }.issubset(iface_names)
+        )
+        v05_entries = mcp_server.tool_list_wit_interfaces({"version": "0.5"})["wit_files"]
+        self.assertTrue(any(e["package"] == "nvforever:api@0.5.0" for e in v05_entries))
+        v05_scene = next(
+            i
+            for e in v05_entries
+            if e["package"] == "nvforever:api@0.5.0"
+            for i in e["interfaces"]
+            if i["name"] == "scene"
+        )
+        self.assertTrue(
+            {"model", "unwatch", "node", "find", "nodes", "raycast", "define", "undefine", "bind", "unbind", "bound"}.issubset(
+                set(v05_scene["functions"])
+            )
         )
 
     def test_read_codemod_doc_allowlist_and_path_traversal_guard(self) -> None:
@@ -179,13 +193,13 @@ class McpServerTests(unittest.TestCase):
                 f'script-permissions = {json.dumps(tokens)}\n'
             )
 
-        for api in ("0.1", "0.2", "0.3", "0.3.1"):
+        for api in ("0.1", "0.2", "0.3", "0.3.1", "0.4", "0.5"):
             with self.subTest(api=api):
                 rejected = mcp_server.tool_validate_mod_manifest(
                     {"manifest_toml": manifest(api, ["render.shader"])}
                 )
-                self.assertEqual(rejected["valid"], api == "0.3.1", rejected)
-                if api != "0.3.1":
+                self.assertEqual(rejected["valid"], api in ("0.3.1", "0.4", "0.5"), rejected)
+                if api not in ("0.3.1", "0.4", "0.5"):
                     errors = "\n".join(rejected["errors"])
                     self.assertIn("render.shader", errors)
                     self.assertIn("not available", errors)
@@ -193,7 +207,7 @@ class McpServerTests(unittest.TestCase):
                     result = mcp_server.tool_validate_mod_manifest(
                         {"manifest_toml": manifest(api, [token])}
                     )
-                    self.assertEqual(result["valid"], api in ("0.3", "0.3.1"), result)
+                    self.assertEqual(result["valid"], api in ("0.3", "0.3.1", "0.4", "0.5"), result)
 
         self.assertEqual(
             mcp_server.capabilities_for_api("0.3.1"),
@@ -222,8 +236,10 @@ class McpServerTests(unittest.TestCase):
             "0.2": "use nvforever_codemod::{export_codemod_v02, v02::CodeModV02};",
             "0.3": "use nvforever_codemod::{export_codemod_v03, v03::CodeModV03};",
             "0.3.1": "use nvforever_codemod::{export_codemod_v03, v03::CodeModV03};",
+            "0.4": "use nvforever_codemod::{export_codemod_v04, v04::CodeModV04};",
+            "0.5": "use nvforever_codemod::{export_codemod_v04, v05::CodeModV04};",
         }
-        for api in ("0.1", "0.2", "0.3", "0.3.1"):
+        for api in ("0.1", "0.2", "0.3", "0.3.1", "0.4", "0.5"):
             for lang in ("luau", "rust"):
                 res = mcp_server.tool_scaffold_codemod(
                     {"id": "starter-mod", "name": "Starter Mod", "api": api, "lang": lang}
@@ -235,6 +251,10 @@ class McpServerTests(unittest.TestCase):
                 self.assertTrue(check["valid"], f"failed for {api}/{lang}: {check}")
                 if lang == "rust":
                     self.assertIn(expected_rust_imports[api], res["files"]["src/lib.rs"])
+                    if api == "0.4":
+                        self.assertIn('features = ["v04"]', res["files"]["Cargo.toml"])
+                    elif api == "0.5":
+                        self.assertIn('features = ["v05"]', res["files"]["Cargo.toml"])
 
     def test_validate_mod_manifest_rejects_js_and_undeclared_script_permissions(self) -> None:
         js_runtime = (
@@ -280,6 +300,12 @@ class McpServerTests(unittest.TestCase):
         uris = {r["uri"] for r in listed["result"]["resources"]}
         self.assertIn("nvf:///docs/codemods/llms.txt", uris)
         self.assertIn("nvf:///docs/codemods/api-0.3.md", uris)
+        self.assertIn("nvf:///docs/codemods/api-0.4.md", uris)
+        self.assertIn("nvf:///docs/codemods/api-0.5.md", uris)
+        self.assertIn("nvf:///docs/codemods/surfaces-05.md", uris)
+        self.assertIn("nvf:///docs/codemods/optic-detection.md", uris)
+        self.assertIn("nvf:///schemas/codemod/wit-v04/world.wit", uris)
+        self.assertIn("nvf:///schemas/codemod/wit-v05/world.wit", uris)
 
         read = mcp_server.handle_request(
             {
