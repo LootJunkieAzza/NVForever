@@ -204,7 +204,7 @@ XP factor on every load with `RewardXP -1000` and gives it back (#6977). Logged
   closes) [design]. When `No XP Meter in Combat` defers showing gains in combat, the
   level-up sound waits for combat to end with the meter [design]. The short `UILevelUp`
   (`ui_levelup.wav`, 0.9 s) is not played.
-- [observed: player report R-LYFN7XAV, "in original they were appearing together"; observed:
+- [observed: player report R-LYFN7XAV, "in original they were appearing togehter [sic]"; observed:
   private job hud_xp_limbs2, x9_level_up_long; design: #8579] `UILevelUpText` starts on the
   frame the LEVEL UP word comes up (7.2 s after the last gain), never while "+n XP" is
   drawn; a later gain puts the meter, the word and the sound back together. The menu

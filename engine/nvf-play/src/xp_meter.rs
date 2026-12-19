@@ -138,7 +138,7 @@ const LEVEL_UP_SECONDS: f32 = 2.0 * LEVEL_UP_FADE + LEVEL_UP_HOLD;
 /// finishes before the menu].
 pub const LEVEL_UP_DELAY: f32 = 9.35 - LEVEL_UP_START;
 /// The level-up sound, with the LEVEL UP word [observed: player report R-LYFN7XAV, #8579:
-/// "in original they were appearing together"; owner, 2026-10-24: "when the xp bar is
+/// "in original they were appearing togehter [sic]"; owner, 2026-10-24: "when the xp bar is
 /// filled it should play the ui_leveluptext.wav", from when LEVEL UP replaced the amount
 /// during the meter (experience.md §6, History); observed: SOUN `UILevelUpText` names it;
 /// the original's sound moment is not captured: observer check 8579-level-up-sound-moment].
