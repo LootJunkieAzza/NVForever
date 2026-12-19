@@ -696,7 +696,10 @@ stages were not searched.
 **Reporting.** The AI's event `furniture_eligibility` is written once per actor and piece
 when a piece was excluded, and once per actor, with reason `no-evidence`, when an answer was
 Unknown. The game logs `ai furniture eligibility: actor=<ref> furniture=<ref>
-decision=excluded|unknown reason=casual-marker-10|no-clips-for-skeleton|no-evidence`.
+decision=excluded|unknown reason=casual-marker-10|no-clips-for-skeleton|no-evidence`. A
+sandbox leaves out a reference flagged Ignored By Sandbox (XIBS, #7351) before these rules
+are asked, and says so with reason `ignored-by-sandbox`, once per actor and piece of
+furniture within its reach (#8893) [design].
 `fnvtool ai run` gives the same events, and for each actor `furniture`: its `starts` per
 piece and its `excluded_pieces` per reason over the whole run (not capped as `events` is),
 and `unknown`, null when the run has no facts. The facts are read once for a run, the models
