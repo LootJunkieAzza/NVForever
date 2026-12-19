@@ -86,6 +86,9 @@ pub const LENS_MAIN_SHARE: f32 = 0.2;
 const SCOPE_WHEEL_STEP: f32 = 1.1;
 
 impl AimZoom {
+    #[cfg(test)]
+    pub(crate) fn main_share_for_test(&self) -> f32 { self.main }
+
     /// The unzoomed vertical field of view (radians), once known.
     pub fn base(&self) -> Option<f32> {
         self.base
@@ -236,6 +239,7 @@ impl LensSway {
 }
 
 impl AimZoom {
+
     /// Zoomed all the way down the sights: `base` unzoomed, `sight` on the camera (tests).
     #[cfg(test)]
     pub(crate) fn down_the_sights(base: f32, sight: f32) -> AimZoom {
@@ -267,6 +271,7 @@ pub(crate) fn zoom(
     inertia: Option<Res<crate::inertia::MovementInertia>>,
     mut cams: Query<&mut Projection, With<PlayerCamera>>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
+    (consumed, fx): (Option<Res<crate::codemod_p2b::ControlConsumeState>>, Option<Res<crate::codemod_p3c::Phase3cBridge>>),
     scroll: Option<Res<bevy::input::mouse::AccumulatedMouseScroll>>,
 ) {
     let Ok(mut proj) = cams.single_mut() else { return };
@@ -296,7 +301,7 @@ pub(crate) fn zoom(
         z.scope_zoom = 0.0;
     } else if tweaks.as_ref().is_some_and(|t| t.scope_wheel_zoom) {
         let notches = scroll.as_ref().map_or(0.0, |s| s.delta.y);
-        if notches != 0.0 && !crate::quick_loot::holds_input() {
+        if notches != 0.0 && !consumed.is_some_and(|c| c.wheel_consumed(notches)) && !crate::quick_loot::holds_input() {
             z.scope_zoom = (if z.scope_zoom > 0.0 { z.scope_zoom } else { 1.0 } * SCOPE_WHEEL_STEP.powf(-notches)).clamp(0.5, 2.0);
         }
     }
@@ -309,6 +314,7 @@ pub(crate) fn zoom(
     // The scope a scoped gun aimed in first person puts up (docs/spec-notes/weapon-scopes.md
     // §2, #6972): the picture from the start of the aim with the zoom running behind it (a
     // 3D scope's lens at the full zoom), down as soon as the aim is let go.
+    let custom_optic = sight.filter(|_| !control.third_person_view()).is_some_and(|(w, _)| combat.as_deref().is_some_and(|c| c.player_custom_optic(w)));
     let scoped = sight.filter(|_| !control.third_person_view()).and_then(|(w, deg)| {
         let scope = combat.as_deref()?.player_scope(w, game);
         let capable = scope.as_ref().is_some_and(|(_, night_vision)| *night_vision);
@@ -319,9 +325,12 @@ pub(crate) fn zoom(
         let wanted = !tweaks.as_ref().is_some_and(|t| t.night_vision_toggle) || night_vision_wanted(tweaks.as_ref().is_some_and(|t| t.night_vision_off_first));
         Some(Scope { on: true, weapon: Some(w), model: Some(model), night_vision: capable && wanted, sight_fov: deg, lens_3d: lens.on && lens.lens })
     });
+    let mod_3d_optic = fx.is_some_and(|b| b.suppress_vanilla_scope());
     // A 3D scope zooms the main view only a little, from the start of the aim.
     if let Some(s) = &scoped {
-        z.main = if s.lens_3d { LENS_MAIN_SHARE } else { 1.0 };
+        z.main = if s.lens_3d || mod_3d_optic { LENS_MAIN_SHARE } else { 1.0 };
+    } else if custom_optic && mod_3d_optic {
+        z.main = LENS_MAIN_SHARE;
     } else if tweaks.as_ref().is_some_and(|t| t.no_sight_zoom) {
         // The player's tweak: iron sights do not zoom [design: docs/design/tweaks.md].
         z.main = 0.0;
@@ -330,7 +339,7 @@ pub(crate) fn zoom(
     }
     // The player's tweak times a scope's zoom its own way [design: docs/design/tweaks.md]:
     // a share of whichever time the zoom takes (the game's, or Weapon Handling's).
-    let scope_time = if scoped.is_some() { tweaks.as_ref().map_or(1.0, |t| t.scope_zoom_time).max(0.1) } else { 1.0 };
+    let scope_time = if scoped.is_some() || custom_optic { tweaks.as_ref().map_or(1.0, |t| t.scope_zoom_time).max(0.1) } else { 1.0 };
     let was = z.blend;
     // With smooth weapon animations the zoom runs along the settling curve over the aim's
     // times; without, straight over ZOOM_SECONDS and eased by `zoomed_fov`.
