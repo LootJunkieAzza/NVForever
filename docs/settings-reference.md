@@ -3095,7 +3095,9 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - In full: On: the far side of the load door you stand in front of (between the outdoors
   and an interior, or between two interiors) is loaded while you stand there; once it is
   in, and if you have been there before since the game started, the door takes you there
-  at once, with no fade. Otherwise the screen turns black and stays black until the far
+  at once, with no fade under Door transition's Instant (its default; its Fade choices
+  fade every door to black, the third opening the door a little as it fades). Otherwise
+  the screen turns black and stays black until the far
   side is in and drawn whole (the first time somewhere, its look is made for your graphics
   card), then the black clears; the world waits meanwhile, as behind a loading screen. A
   door a script sends you through goes the same way when its far side is loaded ahead. A
@@ -3106,6 +3108,31 @@ graphics preset leaves the switch off. Enhanced turns it on.
   does every door in a co-op session. Off: every load door shows its loading screen, as in
   the original. Not in the original (docs/design/seamless-doors.md).
 - On NVF Features, off by default (the owner, 2026-12-04, #5771; confirmed [owner 2026-12-06, #6118]).
+- Registered in `engine/nvf-play/src/seamless.rs`
+
+### `seamless-door-transition`: Door transition
+
+- On the page: Instant: a ready door cuts at once; an unready one fades to black. Fade:
+  every door fades to black and back. Fade, door opens a little: the door opens a little
+  as it fades.
+- In full: How a seamless door crossing looks, in three choices. Instant (the default):
+  as before the row — a door whose far side is loaded ahead and drawn before takes you
+  there at once in the next frame, and any other door fades to black over 0.18 s, stays
+  black until the far side is in and drawn, then clears over 0.25 s. Fade: every door
+  fades to black and back, a cut too — the black rises over 0.18 s, the swap goes out at
+  full black once the far side is ready (an unready door waits longer, as under
+  Instant), and the black stays full until the place entered is drawn whole, then clears
+  over 0.25 s. Fade, door opens a little: the door used opens a crack first, over
+  0.45 s with the screen still clear; it swings outward, toward you, about 4 degrees
+  as one piece, whatever its model; then the black rises over 0.30 s and the swap goes
+  out at 0.65 s at the earliest; the door is closed again from the swap on, and nothing
+  else about it changes (not its open state, its body or the simulation). A door
+  with no bounds simply gets the fade, with no door motion. Under Fade and Fade, door
+  opens a little the world waits from E until the black starts to clear, as behind a
+  loading screen, so nobody shoots you during the fade. Doors already in view when the
+  choice is switched to Fade, door opens a little swing from the next time their place
+  is loaded. Greyed while Seamless doors is off. Not in the original [design, #8227].
+- On NVF Features, Instant by default [design: owner 2026-12-15, #8227].
 - Registered in `engine/nvf-play/src/seamless.rs`
 
 ## NVF Features › Quick Loot

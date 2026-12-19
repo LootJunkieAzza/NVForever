@@ -13,11 +13,22 @@
 //!   long that takes. The swap goes out at full black (the player lands on the door's XTEL
 //!   with its heading, standing still, the pitch kept).
 //!
+//! The crossing's transition ([`DoorTransition`], the `seamless-door-transition` row at E
+//! [design, #8227]) says how it looks, its mode above only whether the far side was ready
+//! at E (`PlaceSwap.mode` keeps that): Instant is as above. Fade fades every crossing, a
+//! cut too, to black over [`FADE_OUT`], swaps at full black once the far side is ready
+//! (a held one waits longer, as above), and clears over [`FADE_IN`] once the place entered
+//! is drawn. FadeAjar is Fade with the door used standing ajar ([`Crossing::ajar_at`]):
+//! it opens over [`AJAR_SECS`] and only then does the black come up, over [`AJAR_FADE_SECS`]
+//! from [`AJAR_FADE_FROM`], so the door is seen opening before the screen goes dark; the swap
+//! goes out at full black. A faded crossing's black is up from E and its place must be
+//! drawn whole after the swap, a few pipelines left included.
+//!
 //! After the swap the place entered must be drawn ([`arrival`]): the render world has counted
 //! [`COUNT_LAG`] frames since the swap (its counts are the place entered's then), with no
 //! pipeline compiling and no cell around the arrival left to draw ([`RenderWait`], what a
 //! loading screen waits for). A held black stays full until then, however long, and then
-//! clears over [`FADE_IN`]. A cut whose place turns out not drawn yet ([`LATE_BLACK_FROM`]
+//! clears over [`FADE_IN`]. A cut under Instant whose place turns out not drawn yet ([`LATE_BLACK_FROM`]
 //! pipelines or more compiling, or cells to draw) puts the black up at once, full, and clears
 //! it the same way once it is; fewer pipelines are a few meshes' variants, which it ends with,
 //! as it does when drawn at once. One line
@@ -29,11 +40,12 @@
 //!   ([`FADE_Z`]); while a menu holds the game (the pause menu opened during the black) it
 //!   stays drawn under every menu ([`MENU_FADE_Z`]), so no unready picture shows behind it.
 //! - The crossing's clock is real time (`Time<Real>`), as the loading screen's: while it holds
-//!   the game ([`Crossing::holds_world`]: from E, or from a cut found not drawn, until the
-//!   black starts to clear) the game's clock stands still (`pause::freeze_picture`), the
-//!   scripts and the AI wait (`script::run_scripts`, `Game::loading`) and no fight steps
-//!   (`seamless::world_runs`), as behind a loading screen [owner 2026-12-06, #5771: hostiles
-//!   shot the player during the fade]. A cut does not hold it: its swap is the next frame.
+//!   the game ([`Crossing::holds_world`]: from E for a held or faded crossing, or from a
+//!   cut found not drawn, until the black starts to clear) the game's clock stands still
+//!   (`pause::freeze_picture`), the scripts and the AI wait (`script::run_scripts`,
+//!   `Game::loading`) and no fight steps (`seamless::world_runs`), as behind a loading
+//!   screen [owner 2026-12-06, #5771: hostiles shot the player during the fade]. An Instant
+//!   cut does not hold it: its swap is the next frame.
 //! - While a crossing lasts the player cannot move or activate, turn the view, open the
 //!   Pip-Boy or see the prompt ([`HELD`]): the groups scripts lock with DisablePlayerControls,
 //!   held through `control::ControlLocks` beside the scripts' own from after the scripts'
@@ -48,7 +60,7 @@
 //! Every rule and constant here is NVForever's own [design, #5771].
 
 use super::stage::not_ready;
-use super::{Crossing, Phase, PlaceSwap, RenderWait, Staged, StagedArrivals, StagedRender, SwapMode};
+use super::{Crossing, DoorTransition, Phase, PlaceSwap, RenderWait, Staged, StagedArrivals, StagedRender, SwapMode};
 use crate::control::ControlLocks;
 use crate::phys::StagedPhys;
 use crate::{Location, PlaySet, PlayState};
@@ -59,6 +71,15 @@ use bevy::prelude::*;
 pub const FADE_OUT: f32 = 0.18;
 /// Seconds it takes to clear in the place entered [design, #5771].
 pub const FADE_IN: f32 = 0.25;
+/// Seconds the door used takes to open its little way, from E ([`ajar_progress`]) [design,
+/// #8227; the owner, 2026-12-15: the fade came before the door could be seen to open].
+pub const AJAR_SECS: f32 = 0.45;
+/// Seconds after E the `FadeAjar` black starts to come up: none until the door has all but
+/// finished opening [design, #8227].
+pub const AJAR_FADE_FROM: f32 = 0.35;
+/// Seconds the `FadeAjar` black takes to come up, from [`AJAR_FADE_FROM`]; the swap goes
+/// out once it is full [design, #8227].
+pub const AJAR_FADE_SECS: f32 = 0.30;
 /// The black's stacking level: over every menu (the pause menu's 110, a form's 180), under
 /// the loading screen's 200 [design, #5771].
 pub const FADE_Z: i32 = 199;
@@ -102,6 +123,50 @@ pub fn black_before(t: f32) -> f32 {
 /// [`FADE_IN`].
 pub fn black_after(t: f32) -> f32 {
     (1.0 - t / FADE_IN).clamp(0.0, 1.0)
+}
+
+/// How far open the ajar door is `t` seconds after E: 0 to 1 over [`AJAR_SECS`], easing in
+/// and out (smoothstep) so the door starts and stops softly [design, #8227].
+pub fn ajar_progress(t: f32) -> f32 {
+    let x = (t / AJAR_SECS).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// The earliest a crossing's swap goes out, seconds after E, its far side ready or not:
+/// under Instant a cut at once and a held black at full black over [`FADE_OUT`]; under
+/// Fade at full black over [`FADE_OUT`] either way; under FadeAjar once the door has
+/// opened and the black is full, at [`AJAR_FADE_FROM`] + [`AJAR_FADE_SECS`] [design, #8227].
+pub fn earliest_swap(c: &Crossing) -> f32 {
+    match c.transition {
+        DoorTransition::FadeAjar => AJAR_FADE_FROM + AJAR_FADE_SECS,
+        DoorTransition::Fade => FADE_OUT,
+        DoorTransition::Cut => {
+            if c.mode == SwapMode::Cut {
+                0.0
+            } else {
+                FADE_OUT
+            }
+        }
+    }
+}
+
+/// How black a crossing's screen is `t` seconds after E, before its swap, by its
+/// transition and mode ([`earliest_swap`]): Instant is a held crossing's straight line
+/// over [`FADE_OUT`] ([`black_before`]) and nothing for a cut; Fade the same line for
+/// every crossing; FadeAjar nothing until [`AJAR_FADE_FROM`], then a straight line to
+/// full over [`AJAR_FADE_SECS`], full after [design, #8227].
+pub fn pre_swap_black(c: &Crossing, t: f32) -> f32 {
+    match c.transition {
+        DoorTransition::FadeAjar => ((t - AJAR_FADE_FROM) / AJAR_FADE_SECS).clamp(0.0, 1.0),
+        DoorTransition::Fade => black_before(t),
+        DoorTransition::Cut => {
+            if c.mode == SwapMode::Held {
+                black_before(t)
+            } else {
+                0.0
+            }
+        }
+    }
 }
 
 /// Whether the watchdog speaks `waited` seconds into a held black, having last spoken `told`
@@ -148,20 +213,23 @@ fn waits_text((pipelines, cells): (u32, u32)) -> String {
     format!("pipelines {pipelines} compiling, cells {cells} streaming")
 }
 
-/// The line logged as a crossing's place is found drawn at `now` (times in ms): a cut drawn
-/// at once (but for a few pipelines, [`LATE_BLACK_FROM`]), a cut and then the black it
-/// needed, or a held black, why it was held, until the swap and after it, with the most
-/// pipelines and cells waited for.
+/// The line logged as a crossing's place is found drawn at `now` (times in ms): under
+/// Instant a cut drawn at once (but for a few pipelines, [`LATE_BLACK_FROM`]) or a cut
+/// and then the black it needed; any faded crossing (a held one, or any one under a
+/// faded transition, why it faded, until the swap and after it) in the faded form, with
+/// the most pipelines and cells waited for [design, #5771, #8227].
 pub fn arrival_line(c: &Crossing, now: f32) -> String {
     let ms = |s: f32| (s.max(0.0) * 1000.0).round() as u32;
     let head = format!("seamless: 0x{:08X} into {:?}", c.link.door, c.link.dest);
     let swapped = c.swapped.unwrap_or(now);
     let after = if c.most == (0, 0) { "with nothing to wait for".to_string() } else { format!("for {}", waits_text(c.most)) };
-    match (c.mode, c.late) {
-        (SwapMode::Cut, None) if c.most.0 > 0 => format!("{head}: cut, drawn at once but for pipelines {} compiling ({} frames after E)", c.most.0, c.frames),
-        (SwapMode::Cut, None) => format!("{head}: cut, drawn at once ({} frames after E)", c.frames),
-        (SwapMode::Cut, Some(late)) => format!("{head}: cut, then black {} ms {after}", ms(now - late)),
-        (SwapMode::Held, _) => format!("{head}: faded ({}), black {} ms: {} ms to the swap, then {} ms {after}", c.why, ms(now - c.began), ms(swapped - c.began), ms(now - swapped)),
+    if c.transition.faded() || c.mode == SwapMode::Held {
+        return format!("{head}: faded ({}), black {} ms: {} ms to the swap, then {} ms {after}", c.why, ms(now - c.began), ms(swapped - c.began), ms(now - swapped));
+    }
+    match c.late {
+        Some(late) => format!("{head}: cut, then black {} ms {after}", ms(now - late)),
+        None if c.most.0 > 0 => format!("{head}: cut, drawn at once but for pipelines {} compiling ({} frames after E)", c.most.0, c.frames),
+        None => format!("{head}: cut, drawn at once ({} frames after E)", c.frames),
     }
 }
 
@@ -235,15 +303,16 @@ pub fn run(
                     let waits = match arrival(c.swap_frames, wait.as_deref()) {
                         Arrival::Drawn => None,
                         Arrival::Uncounted => Some("the render world's count of the place entered".to_string()),
-                        // A cut's place with a few meshes' variants left is drawn (the
-                        // constant's notes).
-                        Arrival::Waiting { pipelines, cells: 0 } if c.mode == SwapMode::Cut && c.late.is_none() && pipelines < LATE_BLACK_FROM => {
+                        // A cut's place under Instant with a few meshes' variants left is
+                        // drawn (the constant's notes); a faded crossing's is not, black
+                        // until it is whole [design, #8227].
+                        Arrival::Waiting { pipelines, cells: 0 } if c.transition == DoorTransition::Cut && c.mode == SwapMode::Cut && c.late.is_none() && pipelines < LATE_BLACK_FROM => {
                             c.most.0 = c.most.0.max(pipelines);
                             None
                         }
                         Arrival::Waiting { pipelines, cells } => {
                             c.most = (c.most.0.max(pipelines), c.most.1.max(cells));
-                            if c.late.is_none() && c.mode == SwapMode::Cut {
+                            if c.late.is_none() && c.transition == DoorTransition::Cut && c.mode == SwapMode::Cut {
                                 c.late = Some(now);
                                 info!("seamless: the cut through 0x{:08X} shows {:?} not drawn yet: black until it is ({})", l.door, l.dest, waits_text((pipelines, cells)));
                             }
@@ -268,7 +337,7 @@ pub fn run(
                 }
                 (None, _) => {
                     let ready = place.as_ref().is_some_and(|p| p.link.door == l.door && p.phase == Phase::Ready);
-                    if ready && (c.mode == SwapMode::Cut || t >= FADE_OUT) {
+                    if ready && t >= earliest_swap(c) {
                         swaps.write(PlaceSwap { from: *location, to: l.dest, door: l.door, partner: l.partner, cell: l.cell, feet: l.arrival.0, heading_deg: l.arrival.1, mode: c.mode });
                         (c.swapped, c.swap_frames) = (Some(now), wait.as_deref().map_or(0, |w| w.frames));
                         if c.black() { Frame::Black(1.0) } else { Frame::Clear }
@@ -282,7 +351,7 @@ pub fn run(
                             };
                             info!("seamless: still black for door 0x{:08X} after {t:.0} s, waiting for {}", l.door, waits.join(" and "));
                         }
-                        Frame::Black(black_before(t))
+                        Frame::Black(pre_swap_black(c, t))
                     }
                 }
             }
@@ -379,11 +448,17 @@ mod tests {
     /// E on the saloon's door, its far side staged in `phase`, the saloon drawn before in this
     /// run: the mode the crossing takes.
     fn press_e(app: &mut App, phase: Phase) -> SwapMode {
+        press_e_transition(app, phase, DoorTransition::Cut)
+    }
+
+    /// As [`press_e`], under `transition` (the row's value at E).
+    fn press_e_transition(app: &mut App, phase: Phase, transition: DoorTransition) -> SwapMode {
         let saloon = link(DOOR, SALOON);
         let now = app.world().resource::<Time<Real>>().elapsed_secs();
         let mut s = app.world_mut().resource_mut::<Staged>();
         s.place = Some(StagedPlace { link: saloon, phase, since: 0.0, away_since: None });
         s.seen.insert(SALOON);
+        s.transition = transition;
         s.cross(saloon, now)
     }
 
@@ -686,5 +761,125 @@ mod tests {
         app.update();
         assert_eq!(*app.world().resource::<ControlLocks>(), own, "the crossing over: the scripts' own locks back");
         assert!(app.world().resource::<Held>().0.is_none());
+    }
+
+    /// #8227: before the swap, Instant is a cut's nothing and a held crossing's line over
+    /// [`FADE_OUT`]; Fade is that line for either mode, swapping at [`FADE_OUT`] at the
+    /// earliest; FadeAjar is nothing until [`AJAR_FADE_FROM`], full [`AJAR_FADE_SECS`]
+    /// later, swapping then at the earliest.
+    #[test]
+    fn the_pre_swap_black_and_earliest_swap_follow_the_transition() {
+        let saloon = link(DOOR, SALOON);
+        let at = |mode, transition| {
+            let mut c = Crossing::new(saloon, mode, "test", 0.0);
+            c.transition = transition;
+            c
+        };
+        let c = at(SwapMode::Cut, DoorTransition::Cut);
+        assert_eq!((earliest_swap(&c), pre_swap_black(&c, 0.0), pre_swap_black(&c, FADE_OUT), pre_swap_black(&c, 60.0)), (0.0, 0.0, 0.0, 0.0), "Instant cut: at once, no black");
+        let c = at(SwapMode::Held, DoorTransition::Cut);
+        assert_eq!(earliest_swap(&c), FADE_OUT);
+        assert_eq!((pre_swap_black(&c, FADE_OUT * 0.5), pre_swap_black(&c, FADE_OUT)), (black_before(FADE_OUT * 0.5), 1.0), "Instant held: as before");
+        for mode in [SwapMode::Cut, SwapMode::Held] {
+            let c = at(mode, DoorTransition::Fade);
+            assert_eq!(earliest_swap(&c), FADE_OUT, "{mode:?}");
+            assert_eq!(pre_swap_black(&c, 0.0), 0.0);
+            assert!((pre_swap_black(&c, FADE_OUT * 0.5) - 0.5).abs() < 1e-5, "{mode:?}");
+            assert_eq!((pre_swap_black(&c, FADE_OUT), pre_swap_black(&c, 60.0)), (1.0, 1.0), "{mode:?}");
+            let c = at(mode, DoorTransition::FadeAjar);
+            assert_eq!(earliest_swap(&c), AJAR_FADE_FROM + AJAR_FADE_SECS, "{mode:?}");
+            assert_eq!((pre_swap_black(&c, 0.0), pre_swap_black(&c, AJAR_FADE_FROM)), (0.0, 0.0), "{mode:?}");
+            assert!((pre_swap_black(&c, AJAR_FADE_FROM + AJAR_FADE_SECS / 2.0) - 0.5).abs() < 1e-5, "{mode:?}");
+            assert!((pre_swap_black(&c, AJAR_FADE_FROM + AJAR_FADE_SECS) - 1.0).abs() < 1e-5 && pre_swap_black(&c, 60.0) == 1.0, "{mode:?}");
+        }
+        assert_eq!(ajar_progress(0.0), 0.0);
+        assert!((ajar_progress(AJAR_SECS * 0.5) - 0.5).abs() < 1e-5);
+        assert_eq!(ajar_progress(AJAR_SECS), 1.0);
+    }
+
+    /// #8227: under Fade a ready door (a cut at E) fades: the black rises over [`FADE_OUT`]
+    /// with no swap before it, the swap goes out at full black at the earliest, the black
+    /// stays full until the place entered is drawn whole (a few pipelines left do not end
+    /// it, as they end an Instant cut), then clears over [`FADE_IN`]. It holds the world
+    /// from E.
+    #[test]
+    fn fade_fades_a_ready_door_and_holds_the_world_from_e() {
+        let mut app = app(Duration::from_millis(50));
+        counts(&mut app, 100, 0, 0);
+        assert_eq!(press_e_transition(&mut app, Phase::Ready, DoorTransition::Fade), SwapMode::Cut);
+        assert!(app.world().resource::<Staged>().holds_world(), "a faded cut holds the world from E");
+        for _ in 0..3 {
+            app.update();
+            assert!(swaps(&mut app).is_empty(), "no swap before the black is full");
+            assert!(black(&mut app).is_some_and(|a| a > 0.0 && a < 1.0), "rising");
+        }
+        app.update();
+        assert_eq!(swaps(&mut app).iter().map(|w| w.mode).collect::<Vec<_>>(), [SwapMode::Cut], "the swap at full black, still a cut at E");
+        assert_eq!(black(&mut app), Some(1.0));
+        counts(&mut app, 100 + COUNT_LAG, 2, 0);
+        app.update();
+        assert_eq!(black(&mut app), Some(1.0), "a few pipelines left do not end a faded crossing");
+        assert!(crossing(&app).is_some_and(|c| c.drawn.is_none() && c.late.is_none() && c.most == (2, 0)));
+        counts(&mut app, 100 + COUNT_LAG, 0, 0);
+        app.update();
+        assert_eq!(black(&mut app), Some(1.0), "drawn: the clearing starts from full");
+        assert!(!app.world().resource::<Staged>().holds_world(), "drawn: the game goes on");
+        app.update();
+        assert!(black(&mut app).is_some_and(|a| a > 0.0 && a < 1.0), "clearing");
+        for _ in 0..6 {
+            app.update();
+        }
+        assert!(black(&mut app).is_none() && crossing(&app).is_none(), "cleared and over");
+    }
+
+    /// #8227: under FadeAjar the door used opens its little way while the black comes up
+    /// from [`AJAR_FADE_FROM`] over [`AJAR_FADE_SECS`]: no swap before, the swap at full
+    /// black then, the door closed again from the swap on, and the black full until the
+    /// place entered is drawn, clearing over [`FADE_IN`] after.
+    #[test]
+    fn fade_ajar_opens_the_door_a_little_as_the_black_comes_up() {
+        let mut app = app(Duration::from_millis(50));
+        counts(&mut app, 7, 0, 0);
+        assert_eq!(press_e_transition(&mut app, Phase::Ready, DoorTransition::FadeAjar), SwapMode::Cut);
+        assert!(app.world().resource::<Staged>().holds_world(), "from E, door opening");
+        for _ in 0..12 {
+            app.update();
+            assert!(swaps(&mut app).is_empty(), "no swap before the door has opened and the black is full");
+            let now = app.world().resource::<Time<Real>>().elapsed_secs();
+            assert!(app.world().resource::<Staged>().ajar(now).is_some_and(|a| a.door == DOOR && a.progress > 0.0 && a.progress <= 1.0), "ajar");
+        }
+        let mut sent = Vec::new();
+        for _ in 0..2 {
+            app.update();
+            sent.extend(swaps(&mut app));
+        }
+        assert_eq!(sent.iter().map(|w| w.mode).collect::<Vec<_>>(), [SwapMode::Cut], "at full black, the door open its little way, not before");
+        assert_eq!(black(&mut app), Some(1.0));
+        let now = app.world().resource::<Time<Real>>().elapsed_secs();
+        assert_eq!(app.world().resource::<Staged>().ajar(now), None, "closed again from the swap on");
+        counts(&mut app, 7 + COUNT_LAG, 0, 0);
+        app.update();
+        assert_eq!(black(&mut app), Some(1.0), "drawn: the clearing starts from full");
+        for _ in 0..8 {
+            app.update();
+        }
+        assert!(black(&mut app).is_none() && crossing(&app).is_none(), "cleared and over");
+    }
+
+    /// #8227: a faded cut logs in the faded form, why it faded (staged, ready and drawn
+    /// before), with the times to the swap and after it.
+    #[test]
+    fn a_faded_cut_logs_as_faded() {
+        let saloon = link(DOOR, SALOON);
+        for transition in [DoorTransition::Fade, DoorTransition::FadeAjar] {
+            let mut c = Crossing::new(saloon, SwapMode::Cut, "staged, ready and drawn before", 10.0);
+            c.transition = transition;
+            (c.frames, c.swapped) = (5, Some(10.2));
+            assert_eq!(
+                arrival_line(&c, 10.45),
+                format!("seamless: 0x0010636F into {SALOON:?}: faded (staged, ready and drawn before), black 450 ms: 200 ms to the swap, then 250 ms with nothing to wait for"),
+                "{transition:?}"
+            );
+        }
     }
 }
