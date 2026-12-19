@@ -123,6 +123,8 @@ pub const FAMILY: u32 = 256;
 
 /// Negotiated optional text chat lane (`engine/nvf-coop/features/coop-chat.wire`).
 pub const CHAT_FEATURE: u32 = features::CHAT;
+/// Optional support for numbers in party message boxes.
+pub const PARTY_BOX_NUMBERS_FEATURE: u32 = features::PARTY_BOX_NUMBERS;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;

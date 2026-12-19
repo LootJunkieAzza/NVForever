@@ -11,6 +11,7 @@ pub(super) const RESTART: u32 = 5908;
 pub(super) const PARTY_GUEST_MENU: u32 = 8122;
 pub(super) const ITEM_USE: u32 = 7758;
 pub(super) const CHAT: u32 = 8124;
+pub(super) const PARTY_BOX_NUMBERS: u32 = 8621;
 const LIMIT: usize = 128;
 const LOCAL: &[Feature] = include!(concat!(env!("OUT_DIR"), "/features.rs"));
 const _: () = assert!(LOCAL.len() <= LIMIT);

@@ -84,6 +84,31 @@ fn mixed_builds_share_state_and_negotiate_optional_chat() {
 }
 
 #[test]
+fn mixed_builds_negotiate_optional_party_box_numbers() {
+    for (host_numbers, guest_numbers, rev_mismatch) in [(true, true, false), (false, true, false), (true, false, false), (true, true, true)] {
+        let hub = Hub::new();
+        let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+        let mut guest = guest(&hub, 2);
+        if !host_numbers {
+            host.offer.without_feature(features::PARTY_BOX_NUMBERS);
+        }
+        if !guest_numbers {
+            guest.offer.without_feature(features::PARTY_BOX_NUMBERS);
+        }
+        if rev_mismatch {
+            guest.offer.bump_revision(features::PARTY_BOX_NUMBERS);
+        }
+        host.set_state(state(1.0));
+        guest.set_state(state(2.0));
+        let mut clock = Instant::now();
+        let has_state = |events: &[Event]| events.iter().any(|e| matches!(e, Event::State { .. }));
+        let seen = run(&mut [&mut host, &mut guest], &mut clock, Duration::from_millis(10), |seen| has_state(&seen[0]) && has_state(&seen[1]));
+        assert!(!seen.iter().flatten().any(|e| matches!(e, Event::Incompatible(_))));
+        assert_eq!(host.supports_peer(1, PARTY_BOX_NUMBERS_FEATURE), host_numbers && guest_numbers && !rev_mismatch);
+    }
+}
+
+#[test]
 fn mixed_lobby_supports_peer_distinguishes_patched_and_unpatched_guests() {
     let hub = Hub::new();
     let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
