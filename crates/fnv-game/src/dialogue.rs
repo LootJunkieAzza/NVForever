@@ -524,21 +524,53 @@ impl<'a> Game<'a> {
         self.select_among(speaker, listener, &lines, &keep, says)
     }
 
+    /// [`Game::select_line_where`] for a topic the player chooses from a list: the
+    /// topic's own lines that carry on a chain inside it (a line stored under the same
+    /// topic names them as its follow-up, [`GameData::chain_continuations`]) are passed
+    /// over while another line of the topic can be said (they count as lines the speaker
+    /// cannot say, so Random pools keep their bounds); they are said after the line that
+    /// leads to them (§3.4). Only when no other line can be said is one taken, so a chain
+    /// whose Say Once opener is spent is entered further down [design, fitted to the data:
+    /// a topic stores a conditioned opener, its unconditioned follow-ups and then the
+    /// opener for the other case; dialogue.md §3.4, observer check 37].
+    ///
+    /// Not passed over: a line the topic shares (INFC / INFX), placed there by its Info
+    /// Index, and a line that only lines of other topics name as their follow-up. Both
+    /// were until #8178, which kept Old World Blues' Think Tank from ever opening the
+    /// scene that hands over the Sonic Emitter: its closing topics share that Say Once
+    /// scene line, a follow-up of a line elsewhere, ahead of their plain line. Greetings
+    /// and SayTo take the first sayable line whatever it continues (the Legion's and Yes
+    /// Man's chains need it).
+    pub(crate) fn select_choice_line(&mut self, speaker: FormId, listener: Option<FormId>, topic: FormId, keep: impl Fn(&InfoDef) -> bool) -> Option<FormId> {
+        let data = self.data;
+        let dv = self.dialogue_view();
+        let lines = data.lines_tried(topic);
+        let continues: BTreeSet<FormId> = lines.iter().copied().filter(|i| dv.continues_chain_in(topic, i)).collect();
+        if !continues.is_empty() {
+            if let Some(i) = self.select_among_but(speaker, listener, &lines, &keep, Says::Actor, &BTreeSet::new(), &continues) {
+                return Some(i);
+            }
+        }
+        self.select_among(speaker, listener, &lines, &keep, Says::Actor)
+    }
+
     /// Steps 2 and 3 of [`Game::select_line`] over `lines` in their order.
     fn select_among(&mut self, speaker: FormId, listener: Option<FormId>, lines: &[FormId], keep: &impl Fn(&InfoDef) -> bool, says: Says) -> Option<FormId> {
-        self.select_among_but(speaker, listener, lines, keep, says, &BTreeSet::new())
+        self.select_among_but(speaker, listener, lines, keep, says, &BTreeSet::new(), &BTreeSet::new())
     }
 
     /// [`Game::select_among`], a pool picking among its lines that are not in `stale`
     /// while it has one ([`Game::say_hello_fresh`]). Which plain line or which pool is
     /// taken does not change: a stale line still counts as one the speaker can say, so a
-    /// line stored further down is not said in its place.
-    fn select_among_but(&mut self, speaker: FormId, listener: Option<FormId>, lines: &[FormId], keep: &impl Fn(&InfoDef) -> bool, says: Says, stale: &BTreeSet<FormId>) -> Option<FormId> {
+    /// line stored further down is not said in its place. The lines in `passed_over`
+    /// count as lines the speaker cannot say ([`Game::select_choice_line`]).
+    #[allow(clippy::too_many_arguments)]
+    fn select_among_but(&mut self, speaker: FormId, listener: Option<FormId>, lines: &[FormId], keep: &impl Fn(&InfoDef) -> bool, says: Says, stale: &BTreeSet<FormId>, passed_over: &BTreeSet<FormId>) -> Option<FormId> {
         let dv = self.dialogue_view();
         // Once for all the lines: a talking activator listens as its talking actor
         // ([`Game::line_verdict`], [`Game::conditions_target`]).
         let listener = listener.map(|l| self.conditions_target(l));
-        let kept = |i: &FormId| dv.info(i).is_some_and(keep);
+        let kept = |i: &FormId| !passed_over.contains(i) && dv.info(i).is_some_and(keep);
         let mut at = 0;
         while at < lines.len() {
             let end = group_end(&dv, lines, at);
@@ -1533,14 +1565,7 @@ impl<'a> Game<'a> {
             // A topic linked by Link From answers with a player line (type Topic).
             let player_line = |d: &InfoDef| link.takes_for_player(d);
             let found = match link.from {
-                // A chosen topic says its first line the actor can say, as a greeting does,
-                // whether or not another line names that line as its follow-up (TCFU): a
-                // topic's shared lines (INFC / INFX) are often follow-ups elsewhere, put by
-                // their Info Index ahead of the topic's plain fallback [observed:
-                // OldWorldBlues.esm, the Think Tank's closing topics list a Say Once scene
-                // line that is also a follow-up, then a plain line; passing it over lost
-                // the scene, issue #8178; dialogue.md §3.4, observer check 37].
-                None => self.select_line_where(actor, listener, topic, player_line),
+                None => self.select_choice_line(actor, listener, topic, player_line),
                 Some(_) => self.link_line_where(actor, listener, link, player_line, Says::Actor),
             };
             let Some(info) = found else { continue };
@@ -2213,7 +2238,7 @@ impl<'a> Game<'a> {
         let data = self.data;
         let lines = data.lines_tried(topic);
         let listener = Some(FormId::PLAYER_REF);
-        let Some(info) = self.select_among_but(actor, listener, &lines, &keep, Says::Actor, &stale) else {
+        let Some(info) = self.select_among_but(actor, listener, &lines, &keep, Says::Actor, &stale, &BTreeSet::new()) else {
             if kind != LineKind::Hello {
                 self.emit(EventKind::NoLine { speaker: actor, topic });
             }

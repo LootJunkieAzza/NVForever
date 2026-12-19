@@ -83,6 +83,13 @@ impl<'a> DialogueView<'a> {
         self.recs.linked_from.get(&topic).or_else(|| self.data.linked_from.get(&topic)).map(Vec::as_slice).unwrap_or_default()
     }
 
+    /// Whether `info` carries on a chain inside `topic`: it is stored under `topic` and a
+    /// line stored there too names it as a follow-up ([`GameData::chain_continuations`];
+    /// no script adds a follow-up or moves a line, §2).
+    pub fn continues_chain_in(&self, topic: FormId, info: &FormId) -> bool {
+        self.data.chain_continuations.contains(info) && self.info(info).is_some_and(|d| d.topic == Some(topic))
+    }
+
     /// The text the player sees for a topic whose line would be `info`: the line's
     /// prompt, else the topic's name ([`GameData::choice_text`]).
     pub fn choice_text(&self, topic: FormId, info: FormId) -> Cow<'a, str> {

@@ -19,6 +19,8 @@ use serde_json::{json, Value as Json};
 mod itr_dialogue_text;
 #[path = "dialogue/sonic_emitter_scene.rs"]
 mod sonic_emitter_scene;
+#[path = "dialogue/chosen_topic_chain.rs"]
+mod chosen_topic_chain;
 #[path = "dialogue/pilot_voice.rs"]
 mod pilot_voice;
 
@@ -1020,8 +1022,9 @@ fn the_greeting_is_the_first_line_the_actor_can_say() {
     assert!(h.events.iter().any(|e| matches!(e.kind, EventKind::NoLine { .. })));
 }
 
-/// A chosen topic says its first sayable line like a greeting does, also when another
-/// line names that line as its follow-up (dialogue.md §3.4; issue #8178).
+/// A line that only a line of another topic names as its follow-up is an opener of its
+/// own topic: the chosen topic says it, as a greeting would (dialogue.md §3.4; issue
+/// #8178). Lines that carry on a chain inside their own topic: dialogue/chosen_topic_chain.rs.
 #[test]
 fn a_topic_chosen_says_its_first_line_even_when_that_line_is_a_follow_up_elsewhere() {
     let f = fixture();
@@ -1033,8 +1036,9 @@ fn a_topic_chosen_says_its_first_line_even_when_that_line_is_a_follow_up_elsewhe
     assert_eq!(g.start_dialogue(actor(), None), Ok(FormId(A_LATER)));
     listen(&mut g);
     let info = |g: &Game, t: u32| g.dialogue_choices().iter().find(|c| c.topic.0 == t).map(|c| c.info);
-    // T_FU's first line is a follow-up of U_LEAD and is stored before a plain line: the
-    // topic offered says it.
+    // T_FU's first line is a follow-up of U_LEAD, a line of another topic, and is stored
+    // before a plain line: the topic offered says it.
+    assert!(!f.data.chain_continuations.contains(&FormId(U_TARGET)));
     assert_eq!(info(&g, T_FU), Some(FormId(U_TARGET)));
     assert_eq!(info(&g, T_FU_ONLY), Some(FormId(U_ONLY)));
     assert_eq!(pick(&mut g, T_FU), FormId(U_TARGET));

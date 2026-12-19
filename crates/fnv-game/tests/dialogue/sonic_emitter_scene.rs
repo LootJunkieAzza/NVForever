@@ -17,8 +17,9 @@
 //! What OldWorldBlues.esm adds to that shape [observed: fnvtool dialogue lines --all,
 //! 2026-12-19]: the scene's opening line is also the follow-up (TCFU) of a line under
 //! another topic. A chosen topic used to pass such a line over while its fallback could
-//! be said, so the scene never played and the emitter was never handed over; now the
-//! closing choice says it (dialogue.md §3.4). What the original does with each step is
+//! be said, so the scene never played and the emitter was never handed over; now a line
+//! the topic shares is said whatever it follows (dialogue.md §3.4, the other shapes in
+//! chosen_topic_chain.rs). What the original does with each step is
 //! observer check 8178-think-tank-emitter.
 
 use super::*;

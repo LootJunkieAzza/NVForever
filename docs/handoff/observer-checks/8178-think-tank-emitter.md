@@ -57,13 +57,15 @@ order) [observed]:
 
 1. **Yes: 0x010153F9 is a follow-up.** INFO 0x010153DD (topic 0x010153D7, a question
    about the radar fence) names it as its only follow-up. 0x0101356E is one too (of
-   0x01013570). So `Game::select_choice_line` passed 0x010153F9 over on every closing
-   topic and said 0x01013559: the scene never played. This was the break. A headless
-   run of main picked the closing topic 0x01014328 and got 0x01013559, with no emitter;
-   the same run with the rule gone gets 0x010153F9, the scene, and after the chain's
+   0x01013570, under its own topic). So `Game::select_choice_line` passed 0x010153F9
+   over on every closing topic and said 0x01013559: the scene never played. This was
+   the break. A headless run and a game run of a build from before the fix picked the
+   closing topic 0x01014328 and got 0x01013559, with no emitter; with the fix (a shared
+   line, and a follow-up of another topic's line, is no longer passed over:
+   dialogue.md §3.4) the same runs get 0x010153F9, the scene, and after the chain's
    last line one NVDLC03WeapSonicGunRevelation and 150 AmmoSmallEnergyCell
    (`crates/fnv-game/walkthrough/old-world-blues-emitter-handover.actions.json`, smoke
-   `mq-old-world-blues-emitter-handover`).
+   `mq-old-world-blues-emitter-handover` and `owb-think-tank-emitter-handover`).
 2. **Priorities and indices do not come into it.** Every line on the path belongs to
    NVDLC03DialogueKlein (0x01003256, priority 55), the only QSTI of the closing topics.
    Ten topics share the scene line: 0x01014323, 0x01014324, 0x01014326, 0x01014327,
@@ -79,7 +81,8 @@ order) [observed]:
    (0x010153E3, 0x010153E4) share 0x010153F2, whose chain ends in 0x010153F8 (Sonic
    Emitter Upgrade 10).
 - **The technologies question.** Topic 0x01013544 stores the chain 0x01013555 …
-  0x01014330 first and 0x01013559 last. With the first-line rule it answers with the
+  0x01014330 first and 0x01013559 last. Its first line is the follow-up of another
+  topic's line, so the question is answered with the
   chain, whose last line offers three topics that lead on to the closing topics; after
   the scene a closing topic says 0x01013559, which offers the way to the Sink's chip
   (the walkthrough `old-world-blues-sink.actions.json` now goes that way).
