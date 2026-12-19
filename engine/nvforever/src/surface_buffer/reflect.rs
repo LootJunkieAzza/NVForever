@@ -77,7 +77,7 @@ use crate::fly::FlyCam;
 pub(crate) const KEY: &str = "screen-space-reflections";
 pub(crate) const LABEL: &str = "Screen-space reflections (experimental)";
 pub(crate) const NOTE: &str =
-    "On: pack materials also reflect what is on the screen, blurred on duller surfaces, not only the sky and lamps. Costs frame rate and memory. Takes effect at the next start. Not in the original.";
+    "On: pack materials also reflect the screen, not only the sky and lamps. Costs frame rate and memory. Takes effect at the next start. Not in the original.";
 /// The command-line switch the row weighs against the INI at the start.
 pub(crate) const SWITCHES: &str = "--graphics-only";
 
@@ -892,8 +892,8 @@ pub(crate) const REFUSED_NOTE: &str = "{why}, so this does nothing. It can be tu
 /// The note with the memory at the view's size (the buffer and the colour pyramid), single-sample
 /// and multisampled: whole sentences, so a translation never splices a phrase into another.
 pub(crate) const MEMORY_NOTE: &str =
-    "On: pack materials also reflect what is on the screen. Uses about {mb} at {size}. Takes effect at the next start. Not in the original.";
-pub(crate) const MEMORY_NOTE_MSAA: &str = "On: pack materials also reflect what is on the screen. Uses about {mb} at {size} with {samples}x multisampling. Takes effect at the next start. Not in the original.";
+    "On: pack materials also reflect the screen. Uses about {mb} at {size}. Takes effect at the next start. Not in the original.";
+pub(crate) const MEMORY_NOTE_MSAA: &str = "On: pack materials also reflect the screen. Uses about {mb} at {size} with {samples}x multisampling. Takes effect at the next start. Not in the original.";
 
 /// The row's note now: the refusal while on and refused, else the memory once the view's size is
 /// known; `None` (its own note) before.
@@ -2699,7 +2699,7 @@ mod tests {
         let fine = RowFacts { size: Some(UVec2::new(1920, 1080)), samples: 4, supported: Some(true), temporal: false };
         assert_eq!(refused_status(fine, false), None);
         let note = note_of(fine, false).unwrap();
-        assert_eq!(note, "On: pack materials also reflect what is on the screen. Uses about 121.6 MB at 1920x1080 with 4x multisampling. Takes effect at the next start. Not in the original.");
+        assert_eq!(note, "On: pack materials also reflect the screen. Uses about 121.6 MB at 1920x1080 with 4x multisampling. Takes effect at the next start. Not in the original.");
         assert!(nvf_play::settings::note_over_budget(&note).is_none());
         assert!(nvf_play::settings::note_says_next_start(&note));
         let single = note_of(RowFacts { size: Some(UVec2::new(3840, 2160)), samples: 1, supported: Some(true), temporal: true }, true).unwrap();

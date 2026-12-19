@@ -2566,9 +2566,8 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 ### `screen-space-reflections`: Screen-space reflections (experimental)
 
-- On the page: On: pack materials also reflect what is on the screen, blurred on duller
-  surfaces, not only the sky and lamps. Costs frame rate and memory. Takes effect at the next
-  start. Not in the original.
+- On the page: On: pack materials also reflect the screen, not only the sky and lamps. Costs
+  frame rate and memory. Takes effect at the next start. Not in the original.
 - In full: [design, #6151] Once the view's size is known the game's note gives the memory the
   row takes there ("Uses about 121.6 MB at 1920x1080 with 4x multisampling"). Where an authored
   material reflects the small cube of Reflections on authored materials and its roughness is
