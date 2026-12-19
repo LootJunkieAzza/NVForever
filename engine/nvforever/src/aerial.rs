@@ -1270,6 +1270,10 @@ struct Lights {
 }
 @group(0) @binding(0) var<uniform> lights: Lights;
 @group(0) @binding(1) var<uniform> fog_uniform: Fog;
+struct Globals {
+    nvf_drift: vec4<f32>,
+}
+@group(0) @binding(2) var<uniform> globals: Globals;
 ";
         let fog = crate::fog::patched_vendored_fog();
         let start = fog.find("import package::render::{").expect("fog.wesl's imports");
@@ -1280,7 +1284,7 @@ struct Lights {
             let s = &patched[patched.find(&format!("fn {name}(")).unwrap()..];
             s[..s.find("\n}\n").unwrap() + 3].to_string()
         };
-        let ours = format!("{}\n{}", function("nvf_haze"), function("nvf_aerial")).replace("mesh_view_types::Fog", "Fog").replace("view_bindings::lights", "lights").replace("package::render::fog::", "");
+        let ours = format!("{}\n{}", function("nvf_haze"), function("nvf_aerial")).replace("mesh_view_types::Fog", "Fog").replace("view_bindings::lights", "lights").replace("view_bindings::globals", "globals").replace("package::render::fog::", "");
         let call = AERIAL_FOG_CALL.to_string();
         let source = format!(
             "{fog_struct}\n{stand_ins}\n{fog_functions}\n{ours}\nfn apply_fog_call(fog_params: Fog, input_color: vec4<f32>, view_to_world: vec3<f32>, view_world_position: vec3<f32>, distance: f32, scattering: vec3<f32>) -> vec4<f32> {{\n{call}\n}}\nfn use_uniform() -> vec4<f32> {{\n    return apply_fog_call(fog_uniform, vec4<f32>(0.5), vec3<f32>(1000.0, 10.0, 0.0), vec3<f32>(0.0), 1000.05, vec3<f32>(0.0));\n}}\n"

@@ -286,10 +286,116 @@ fn first_person_depth(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshP
     }
     if let Some(fragment) = descriptor.fragment.as_mut() {
         fragment.shader_defs.push("FIRST_PERSON_DEPTH".into());
+        if !prepass && gear_wet_enabled() {
+            fragment.shader_defs.push(GEAR_WET_DEF.into());
+        }
     }
     // The surface buffer (#6151): the entry point that squeezes depth returns its own struct,
     // which has the buffer's outputs under its def and writes zero there ("no data", nif_material
     // .wesl `FirstPersonOutput`), so the arms and weapon mask what the world wrote under them.
+}
+
+/// The main pass of a first-person shape wets the gear in hand (nvforever gear_wet.rs and
+/// gear_wet.wesl, which nif_material.wesl imports under this def): the game turns it on once,
+/// before any pipeline is made, so a program without that module never has the def [design].
+pub const GEAR_WET_DEF: &str = "NVF_GEAR_WET";
+
+static GEAR_WET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Give the first-person shapes' main pass [`GEAR_WET_DEF`] from now on.
+pub fn enable_gear_wet() {
+    GEAR_WET.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn gear_wet_enabled() -> bool {
+    GEAR_WET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The main pass of an actor's shapes wets them by the slot in their mesh tag (nvforever
+/// actor_wet.rs and actor_wet.wesl, which nif_material.wesl imports under this def): the game
+/// turns it on once, before any pipeline is made; a program without that module never has it
+/// [design]. Which pipelines take it: [`actor_wet_applies`].
+pub const ACTOR_WET_DEF: &str = "NVF_ACTOR_WET";
+
+static ACTOR_WET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Give the main pass of the shapes [`actor_wet_applies`] names [`ACTOR_WET_DEF`] from now on.
+pub fn enable_actor_wet() {
+    ACTOR_WET.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn actor_wet_enabled() -> bool {
+    ACTOR_WET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the pipeline of a shape keyed `key` (in a prepass or not) takes [`ACTOR_WET_DEF`] with
+/// the actors' wetness `enabled`: the main pass of every lit NIF shape that can be an actor's,
+/// which a material does not say (actors share materials with placed armour and props), so all
+/// but those that never are: first-person shapes (the gear's, nvforever gear_wet.rs: so nothing
+/// is wet twice), landscape layers and distant terrain, plants and foliage, refracting shapes, the
+/// Pip-Boy's screen and glare, and eyes. Their shader then reads one value of the frame's globals
+/// and, only with Advanced weather on, the shape's mesh tag: a tracked actor's lit solid shape
+/// writes the wet composite's owner mark as its alpha (nif_material.wesl `NVF_WET_ACTOR_MARK`,
+/// the same code vegetation writes; nvforever rain_wet.wesl `wet_owned`), dry or wet, so the
+/// composite never wets it a second
+/// time, and takes the actor's response while its actor is wet [design].
+pub fn actor_wet_applies(key: &NifSurfaceKey, prepass: bool, enabled: bool) -> bool {
+    enabled
+        && !prepass
+        && !key.first_person
+        && !key.terrain_layer
+        && !key.lod_terrain
+        && !key.plant_wind
+        && !key.foliage
+        && !key.refract
+        && !key.pipboy_screen
+        && !key.add_linear
+        && !key.eye
+}
+
+/// The main pass of a static prop's shapes wets them by the exposure in their mesh tag (nvforever
+/// prop_wet.rs and prop_wet.wesl, which nif_material.wesl imports under this def): the game turns
+/// it on once, before any pipeline is made; a program without that module never has it [design].
+/// Which pipelines take it: [`prop_wet_applies`]. It may share a pipeline with [`ACTOR_WET_DEF`]
+/// (placed armour and props share materials with actors); the mesh tag says whose a shape is, and
+/// the three tag encodings (gear, actor, prop) never overlap.
+pub const PROP_WET_DEF: &str = "NVF_PROP_WET";
+
+static PROP_WET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Give the main pass of the shapes [`prop_wet_applies`] names [`PROP_WET_DEF`] from now on.
+pub fn enable_prop_wet() {
+    PROP_WET.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn prop_wet_enabled() -> bool {
+    PROP_WET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the pipeline of a shape keyed `key` (in a prepass or not) takes [`PROP_WET_DEF`] with
+/// the props' wetness `enabled`: the main pass of every lit NIF shape that can be a placed
+/// object's, which the material alone does not say: all but first-person shapes (the gear's),
+/// landscape layers and distant terrain, plants and foliage, refracting shapes, the Pip-Boy's
+/// screen and glare, added light, eyes, skin and hair (the actors' alone), decals, and the far
+/// LOD blocks (`hard_edges`, set by the LOD building flag only). Their shader then reads one value
+/// of the frame's globals and, only with Advanced weather on, the shape's mesh tag; a tagged
+/// prop's lit solid shape writes the wet composite's owner mark (`NVF_WET_ACTOR_MARK`) [design].
+pub fn prop_wet_applies(key: &NifSurfaceKey, prepass: bool, enabled: bool) -> bool {
+    enabled
+        && !prepass
+        && !key.first_person
+        && !key.terrain_layer
+        && !key.lod_terrain
+        && !key.plant_wind
+        && !key.foliage
+        && !key.refract
+        && !key.pipboy_screen
+        && !key.add_linear
+        && !key.eye
+        && !key.skin
+        && !key.hair
+        && !key.decal
+        && !key.hard_edges
 }
 
 /// The share of the depth range the depth of first-person shapes is squeezed into
@@ -1068,6 +1174,10 @@ pub struct NifSurface {
     /// True for body/hand skin shapes (`nif_spawn::is_body_skin_shape`), packed into
     /// `NifSurfaceUniform.terrain.w` so body skin keeps anatomical muscle relief and grain.
     pub skin_body: bool,
+    /// A shape of a placed plant that leans in the wind (`crate::model::plant`): its mesh
+    /// carries the bend in UV_1, and every pass draws it with the plant vertex stage
+    /// ([`crate::model::plant::PLANT_WIND_SHADER`]). CPU only.
+    pub plant_wind: bool,
 }
 
 /// What a blended shape's solid core ([`NifSurface::solid_core`]) is made from: its base
@@ -1208,6 +1318,7 @@ impl Default for NifSurface {
             hair: false,
             outfit_kind: 0.0,
             skin_body: false,
+            plant_wind: false,
         }
     }
 }
@@ -1252,6 +1363,8 @@ pub struct NifSurfaceKey {
     pub hdr: bool,
     /// Not culled in the shadow maps ([`NifSurface::shadow_both_sides`]).
     pub shadow_both_sides: bool,
+    /// A plant's shape that leans in the wind ([`NifSurface::plant_wind`]).
+    pub plant_wind: bool,
 }
 
 impl From<&NifSurface> for NifSurfaceKey {
@@ -1284,6 +1397,7 @@ impl NifSurfaceKey {
             soft: surface.soft.x > 0.0,
             hdr,
             shadow_both_sides: surface.shadow_both_sides,
+            plant_wind: surface.plant_wind,
         }
     }
 }
@@ -1312,9 +1426,21 @@ impl MaterialExtension for NifSurface {
     fn specialize(
         _: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
-        _: &MeshVertexBufferLayoutRef,
+        layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        // A placed plant's shape leans in the wind (`crate::model::plant`): the same vertex
+        // stage in the main pass, the prepass and the shadow maps, so the depth the prepass
+        // holds is the very depth the main pass tests for equality. Without the shader (the
+        // viewer, tests) or the plant's own attributes the shape is drawn as any other.
+        if key.bind_group_data.plant_wind {
+            use crate::model::plant::{ATTRIBUTE_PLANT_LEAF, ATTRIBUTE_PLANT_ROOT, LEAF_LOCATION, PLANT_WIND_SHADER, ROOT_LOCATION};
+            let own = layout.0.get_layout(&[ATTRIBUTE_PLANT_LEAF.at_shader_location(LEAF_LOCATION), ATTRIBUTE_PLANT_ROOT.at_shader_location(ROOT_LOCATION)]);
+            if let (Some(shader), Ok(own), Some(buffer)) = (PLANT_WIND_SHADER.get(), own, descriptor.vertex.buffers.first_mut()) {
+                buffer.attributes.extend(own.attributes);
+                descriptor.vertex.shader = shader.clone();
+            }
+        }
         nif_prepass(descriptor, key.mesh_key);
         shadow_both_sides(descriptor, key.mesh_key, key.bind_group_data.shadow_both_sides);
         // HDR output (nvforever hdr.rs): hot light keeps the strength it emits above white.
@@ -1330,6 +1456,18 @@ impl MaterialExtension for NifSurface {
         }
         if key.bind_group_data.first_person {
             first_person_depth(descriptor, key.mesh_key);
+        }
+        // The actors' wetness (nvforever actor_wet.rs): never with the gear's, first person.
+        if actor_wet_applies(&key.bind_group_data, descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")), actor_wet_enabled()) {
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader_defs.push(ACTOR_WET_DEF.into());
+            }
+        }
+        // The static props' wetness (nvforever prop_wet.rs): never with the gear's, first person.
+        if prop_wet_applies(&key.bind_group_data, descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")), prop_wet_enabled()) {
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader_defs.push(PROP_WET_DEF.into());
+            }
         }
         if !key.bind_group_data.hard_edges {
             // A first-person shape writes its own depth in both passes (below), a
@@ -1406,6 +1544,9 @@ impl MaterialExtension for NifSurface {
         // Physical lighting (graphics-enhanced.md §3.25): the shade-light mix, the hot light,
         // the ambient highlight and the environment map's weight take their physical forms.
         let physical_def: &[&str] = if crate::authored::physical_pbr() { &["NVF_PHYSICAL_PBR"] } else { &[] };
+        // Legacy "PBR" support (authored.rs `legacy_pbr`, on only with Physical lighting): the
+        // game's own materials' highlight shaded by their specular mask and glossiness.
+        let legacy_def: &[&str] = if crate::authored::legacy_pbr() { &[crate::authored::LEGACY_PBR_DEF] } else { &[] };
         // Subsurface scattering (part 6 of #3828's split, graphics-enhanced.md §3.26): an eye
         // before skin (an eye may carry a FaceGen offset, which keys it as skin); hair's strand
         // shading only under Physical lighting too.
@@ -1446,7 +1587,7 @@ impl MaterialExtension for NifSurface {
         let view_defs = crate::authored::view().shader_defs();
         if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty() && metal_def.is_empty() && physical_def.is_empty() && sss_def.is_empty() && outfit_def.is_empty() && terrain_macro_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
             if let Some(fragment) = descriptor.fragment.as_mut() {
-                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(outfit_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
+                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(legacy_def).chain(sss_def).chain(outfit_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
             }
         }
         if skin_split_applies(crate::authored::screen_sss_enabled(), descriptor, key.mesh_key, &key.bind_group_data, view_defs.is_empty()) {
@@ -2058,6 +2199,66 @@ fn see_through_casts_no_shadow(
 mod tests {
     use super::*;
 
+    /// The actors' wetness reaches every lit main pass that can be an actor's, and never a
+    /// first-person shape (the gear's), a prepass, the landscape, plants, glass that refracts, the
+    /// Pip-Boy's screen or an eye; off is off.
+    #[test]
+    fn actor_wetness_takes_the_main_pass_of_shapes_that_can_be_an_actors() {
+        let plain = NifSurfaceKey::with_hdr(&NifSurface::default(), false);
+        assert!(actor_wet_applies(&plain, false, true));
+        assert!(!actor_wet_applies(&plain, true, true), "no prepass");
+        assert!(!actor_wet_applies(&plain, false, false), "off is off");
+        let skin = NifSurfaceKey { skin: true, outfit: true, hair: true, facegen: true, ..plain };
+        assert!(actor_wet_applies(&skin, false, true), "skin, outfits and hair are actors' surfaces");
+        for key in [
+            NifSurfaceKey { first_person: true, ..plain },
+            NifSurfaceKey { terrain_layer: true, ..plain },
+            NifSurfaceKey { lod_terrain: true, ..plain },
+            NifSurfaceKey { plant_wind: true, ..plain },
+            NifSurfaceKey { foliage: true, ..plain },
+            NifSurfaceKey { refract: true, ..plain },
+            NifSurfaceKey { pipboy_screen: true, ..plain },
+            NifSurfaceKey { add_linear: true, ..plain },
+            NifSurfaceKey { eye: true, ..plain },
+        ] {
+            assert!(!actor_wet_applies(&key, false, true), "{key:?}");
+        }
+        assert_eq!(ACTOR_WET_DEF, "NVF_ACTOR_WET");
+    }
+
+    /// The props' wetness reaches every lit main pass a placed object can have (outfit materials
+    /// too: placed armour), never a first-person shape, a prepass, the landscape, plants, glass
+    /// that refracts, the Pip-Boy's screen, added light, eyes, skin, hair, decals or far LOD
+    /// blocks; off is off.
+    #[test]
+    fn prop_wetness_takes_the_main_pass_of_placed_objects_only() {
+        let plain = NifSurfaceKey::with_hdr(&NifSurface::default(), false);
+        assert!(prop_wet_applies(&plain, false, true));
+        assert!(!prop_wet_applies(&plain, true, true), "no prepass");
+        assert!(!prop_wet_applies(&plain, false, false), "off is off");
+        assert!(prop_wet_applies(&NifSurfaceKey { outfit: true, ..plain }, false, true), "placed armour");
+        for key in [
+            NifSurfaceKey { first_person: true, ..plain },
+            NifSurfaceKey { terrain_layer: true, ..plain },
+            NifSurfaceKey { lod_terrain: true, ..plain },
+            NifSurfaceKey { plant_wind: true, ..plain },
+            NifSurfaceKey { foliage: true, ..plain },
+            NifSurfaceKey { refract: true, ..plain },
+            NifSurfaceKey { pipboy_screen: true, ..plain },
+            NifSurfaceKey { add_linear: true, ..plain },
+            NifSurfaceKey { eye: true, ..plain },
+            NifSurfaceKey { skin: true, ..plain },
+            NifSurfaceKey { hair: true, ..plain },
+            NifSurfaceKey { decal: true, ..plain },
+            NifSurfaceKey { hard_edges: true, ..plain },
+        ] {
+            assert!(!prop_wet_applies(&key, false, true), "{key:?}");
+        }
+        assert_eq!(PROP_WET_DEF, "NVF_PROP_WET");
+        assert_ne!(PROP_WET_DEF, GEAR_WET_DEF);
+        assert_ne!(PROP_WET_DEF, ACTOR_WET_DEF);
+    }
+
     #[test]
     fn nif_motion_prepass_preserves_targets_alpha_and_first_person_depth() {
         let mut descriptor = RenderPipelineDescriptor {
@@ -2319,7 +2520,7 @@ mod tests {
     #[test]
     fn only_opaque_single_sampled_world_skin_takes_the_skin_split() {
         use bevy::render::render_resource::BlendState;
-        let skin = NifSurfaceKey { decal: false, refract: false, hard_edges: false, shade_light: false, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: true, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false };
+        let skin = NifSurfaceKey { decal: false, refract: false, hard_edges: false, shade_light: false, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: true, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, plant_wind: false };
         let view = MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NVF_SKIN_ALBEDO | MeshPipelineKey::VIEW_PROJECTION_PERSPECTIVE;
         let main = main_pipeline(1, None);
         assert!(skin_split_applies(true, &main, view, &skin, true), "a face in the world view");
@@ -2651,7 +2852,7 @@ mod tests {
         // Only the switches in `NifSurfaceKey` select the pipeline; the falloff and the
         // alpha cut are uniforms.
         let mut surface = NifSurface::default();
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: false, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: false, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, plant_wind: false });
         assert_eq!(surface.alpha_cut, 0.0);
         assert_eq!(surface.emissive_rule, Vec4::ZERO);
         assert_eq!(NifSurfaceUniform::from(&surface).emissive_rule, Vec4::ZERO);
@@ -2661,23 +2862,24 @@ mod tests {
         assert_eq!(NifSurfaceUniform::from(&surface).emissive_rule, surface.emissive_rule);
         assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey::from(&NifSurface::default()));
         surface.decal = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, plant_wind: false });
         surface.hard_edges = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, plant_wind: false });
         surface.shade_light = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, plant_wind: false });
         // The refraction strength is a uniform; whether the shape refracts is the pipeline's.
         surface.refraction = 0.1;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, plant_wind: false });
         surface.refract = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: true, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: true, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, plant_wind: false });
         // A FaceGen offset selects the tinting shader and also enables the skin key bit.
         surface.facegen_offset = Some(Handle::default());
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: true, hard_edges: true, shade_light: true, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: true, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: true, hard_edges: true, shade_light: true, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: true, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, plant_wind: false });
         assert!(NifSurfaceKey::from(&NifSurface { lod_terrain: true, ..default() }).lod_terrain);
         assert!(!NifSurfaceKey::from(&NifSurface::default()).lod_terrain);
         assert!(NifSurfaceKey::from(&NifSurface { skin: true, ..default() }).skin);
         assert!(NifSurfaceKey::from(&NifSurface { foliage: true, ..default() }).foliage);
+        assert!(NifSurfaceKey::from(&NifSurface { plant_wind: true, ..default() }).plant_wind);
         assert!(NifSurfaceKey::from(&NifSurface { eye: true, ..default() }).eye);
         assert!(NifSurfaceKey::from(&NifSurface { outfit_kind: 1.0, ..default() }).outfit);
         assert_eq!(NifSurfaceUniform::min_size().get(), 176);
@@ -2709,6 +2911,39 @@ mod tests {
         let types = include_str!("../../vendor/bevy_pbr/src/render/pbr_types.wesl").replace("\r\n", "\n");
         assert!(types.contains("@if(SHADE_LIGHT)\n    nvf_shade_shadow: f32,"));
         assert!(types.contains("@if(SHADE_LIGHT)\n    pbr_input.nvf_shade_shadow = -1.0;"));
+    }
+
+    /// A first-person shape's alpha is never changed by the weather (the Pip-Boy's gauge, the
+    /// weapon): the coverage rule is not in its pipeline, and no owner mark reaches it (the actors'
+    /// and the props' defs never do).
+    #[test]
+    fn first_person_alpha_is_the_weathers_never() {
+        let shader = include_str!("nif_material.wesl").replace("\r\n", "\n");
+        assert!(shader.contains("@if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && SOFT_EDGES && !FIRST_PERSON_DEPTH) if globals.nvf_weather.x > 0.5 && edge >= NVF_WET_SOLID {"));
+        for line in shader.lines().filter(|l| l.contains("out.color.a = NVF_WET_ACTOR_MARK") || l.contains("nvf_weather.x > 0.5 && edge")) {
+            assert!(line.contains("!FIRST_PERSON_DEPTH") || line.contains("NVF_ACTOR_WET") || line.contains("NVF_PROP_WET"), "{line}");
+        }
+        let first = NifSurfaceKey::from(&NifSurface { first_person: true, ..default() });
+        assert!(!actor_wet_applies(&first, false, true) && !prop_wet_applies(&first, false, true));
+    }
+
+    /// Legacy "PBR" support is the highlight alone: the shader keeps the specular mask's
+    /// reflectance cap (the highlight's strength; the width is nif_spawn.rs's roughness) and
+    /// has nothing of a reflection of its own, so the environment map is added as without it.
+    #[test]
+    fn legacy_pbr_is_the_highlight_alone() {
+        let shader = include_str!("nif_material.wesl").replace("\r\n", "\n");
+        for gone in ["legacy_cube", "legacy_occ", "legacy_amount", "legacy_blur", "LEGACY_F0_REFLECT", "LEGACY_CUBE_FULL", "LEGACY_BLUR_LEAST"] {
+            assert!(!shader.contains(gone), "{gone}");
+        }
+        assert_eq!(shader.matches("@if(NVF_LEGACY_PBR) const LEGACY_REFLECTANCE_MOST: f32 = 0.7;").count(), 1);
+        assert_eq!(shader.matches("@if(!NVF_LEGACY_PBR) pbr_input.material.reflectance = min(pbr_input.material.reflectance, vec3(0.38));").count(), 1);
+        assert_eq!(
+            shader.matches("@if(NVF_LEGACY_PBR) pbr_input.material.reflectance = min(pbr_input.material.reflectance, vec3(select(0.38, LEGACY_REFLECTANCE_MOST, (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT) != 0u)));").count(),
+            1
+        );
+        // Only those two lines and the constant name the def.
+        assert_eq!(shader.lines().filter(|l| l.trim_start().starts_with("@if(") && l.contains("NVF_LEGACY_PBR)")).count(), 3);
     }
 
     /// First-person depth (module notes): the squeeze keeps the near plane at 1, puts the

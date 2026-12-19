@@ -20,14 +20,20 @@
 //   (`grass_canopy_normal`, grass.rs's), and the plant's foot. A record whose scales are both
 //   0 holds no plant: its vertices go outside the clip volume.
 //
-// Wind: a vertex moves along the wind by its sway weight × the wind's magnitude, in waves
-// that travel across the ground, so neighbouring plants move nearly together and distant
-// ones do not. The wave speed comes from the grass type's wave period and the magnitude
-// from the weather's wind speed (grass.md §5).
+// Wind: a vertex moves along the wind by its sway weight × the wind's magnitude × the gust
+// at its plant's foot. The gusts are the shared field's (wind_field.wesl): they cross the
+// ground with the weather's wind, the same for every grass type and for the trees. The grass
+// type's wave period sets only how fast the plant flutters about that, each on its own phase.
+// The magnitude comes from the weather's wind speed (grass.md §5). A plant bends instead of
+// stretching: however hard it blows, a vertex keeps about its distance to the foot.
 //
 // Distance: beyond the grass distance the plants sink into the ground, each vertex by its
 // own height (so the plant flattens) and a little more, over the fade range. The game
 // fades its grass out over that range; how it does so is not known (grass.md §5).
+//
+// Thinning (instanced): nearer than that, plants go by rank, dense ones first, each sinking in
+// the same way over a stretch of distance (`thinned`). grass.rs draws a chunk with fewer
+// plants only once those it leaves out are gone here.
 //
 // Edges (fragment, GRASS_COVERAGE: the view is multisampled): the texture's alpha is cut
 // at the model's alpha-test threshold, as in the depth prepass, but texels below the
@@ -52,6 +58,7 @@ import bevy_pbr::{
     render::view_transformations::position_world_to_clip,
 };
 import bevy_render::globals::Globals;
+import nvforever::wind_field::{nvf_wind_drift, nvf_wind_gust, nvf_wind_push};
 // The instanced entry has its own vertex input (`GrassVertex`): Bevy's `Vertex` declares a
 // position at location 0, which its bucket meshes do not have.
 @if(PREPASS_PIPELINE && !GRASS_INSTANCED) import bevy_pbr::prepass::io::Vertex;
@@ -76,6 +83,7 @@ import bevy_render::globals::Globals;
 @if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS && NVF_SUN_VISIBILITY) import bevy_pbr::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT;
 @if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS && NVF_SUN_VISIBILITY) import nvforever::sun_visibility::nvf_sun_visibility;
 @if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
+@if(!PREPASS_PIPELINE) import nvforever::veg_wet::{veg_wet_film, veg_wet_foliage, veg_wet_look, veg_wet_roughness, veg_wet_reflectance, veg_wet_on, VEG_WET_MARK, VEG_WET_SOLID, VEG_WET_UNOWNED, VEG_GRASS_HEIGHT, VEG_GRASS_DARKEN, VEG_GRASS_SHEEN};
 @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
 // The prepass view bind group holds the globals at binding 1 (the main pass at 11).
 @if(PREPASS_PIPELINE) @group(0) @binding(1) var<uniform> globals: Globals;
@@ -95,16 +103,28 @@ struct GrassParams {
     // x: the shape's reach across from its foot before the plant's scale (at least 4), for
     // the instanced tuft normals; yzw unused.
     shape: vec4<f32>,
+    // The stretch of wind (wind_field.rs `Segment`): the gusts' displacement and velocity.
+    drift: vec4<f32>,
+    // x: the weather's wind strength 0-1; y: the stretch's start (globals time); z: 1 with the
+    // shared field, 0 with the waves from before it (NVF_WIND_FIELD=0).
+    field: vec4<f32>,
+    previous_drift: vec4<f32>,
+    previous_field: vec4<f32>,
+    // How plants thin out with distance (grass.rs `thinning`): x: start; y: end; z: the share
+    // that stays; w: 1 on.
+    thin: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> grass: GrassParams;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var burn_map: texture_2d<f32>;
+// The vegetation's wetness map (veg_wet.rs `VegWetImage`), read with textureLoad only.
+@group(constants::MATERIAL_BIND_GROUP) @binding(104) var veg_wet_map: texture_2d<f32>;
 
 // A record of the instanced path (grass.rs `Record`). A model vertex (`grass_proto`, grass.rs
 // `proto_records`): a = (position xyz, sway weight), b = (uv, 0, 0), c = (linear colour rgb,
 // 0). A plant (`grass_plants`, grass.rs `plant_record`): a = (spot in cell space xyz, shade
 // factor), b = (the ground's unit normal xyz, scale across), c = (cos yaw, sin yaw, scale up,
-// 1 where it leans with the slope).
+// the plant's rank 0-1, plus 2 where it leans with the slope).
 @if(GRASS_INSTANCED)
 struct GrassRecord {
     a: vec4<f32>,
@@ -153,20 +173,80 @@ const SINK: f32 = 24.0;
 const WAVE_ALONG: f32 = 900.0;
 const WAVE_ACROSS: f32 = 2300.0;
 
+// How far a vertex may lean, as a share of its height [design].
+const LEAN: f32 = 0.9;
+// How much lighter a tip is in a gust and darker in a lull, at most [design]: leaning blades
+// show more of their face to the sky.
+const GUST_SHEEN: f32 = 0.10;
+
+// grass_lod.rs: the width in rank over which a plant goes; grass.rs: the reference focal length.
+const THIN_BAND: f32 = 0.1;
+const THIN_FOCAL: f32 = 2.316;
+
+// Whether the pass's camera is the player's: not in the shadow pass, whose view position is the
+// light's. There plants neither sink nor thin with distance.
+@if(PREPASS_PIPELINE && VIEW_PROJECTION_ORTHOGRAPHIC) fn from_the_player() -> bool { return false; }
+@if(!PREPASS_PIPELINE || !VIEW_PROJECTION_ORTHOGRAPHIC) fn from_the_player() -> bool { return true; }
+
+// How far a plant of rank `rank` has gone, `far` units from the viewer: 0 whole, 1 gone
+// (grass_lod.rs `keep_share` and `thin`).
+fn thinned(rank: f32, far: f32) -> f32 {
+    if grass.thin.w < 0.5 || !from_the_player() {
+        return 0.0;
+    }
+    let d = far / max(view.clip_from_view[1][1] / THIN_FOCAL, 1.0);
+    let share = 1.0 - (1.0 - grass.thin.z) * smoothstep(grass.thin.x, grass.thin.y, d);
+    return saturate((rank - share) / THIN_BAND);
+}
+
+// The gust at a plant's foot, `far` units from the viewer (0 in the shadow pass, whose camera
+// is the light's).
+fn gust_at(foot: vec3<f32>, drift: vec4<f32>, field: vec4<f32>, time: f32, far: f32) -> f32 {
+    if field.z < 0.5 {
+        return 0.5;
+    }
+    return nvf_wind_gust(foot.xz, nvf_wind_drift(drift, field.y, time), field.x, far);
+}
+
+// The least a plant's tip leans for a push of 1, as a share of its height: about a shrub's
+// (tree.wesl `LEAN_SHRUB`) [design: the game's models give their tips from 0.12 to 0.75 of the
+// wind's magnitude [observed], so the stiff ones, which stand for shrubs, hardly stirred beside
+// the rest]. Vertices of a sway weight under STIFF_FULL take less of it; those of 0 stand still.
+const LEAST_LEAN: f32 = 0.9;
+const STIFF_FULL: f32 = 0.08;
+
+// How far along the wind a vertex moves, and down with the bend. `strength` is the wind's, 0-1.
+fn sway(world: vec3<f32>, foot: vec3<f32>, uv_b: vec2<f32>, wind: vec4<f32>, motion: vec4<f32>, shared_field: bool, strength: f32, gust: f32, time: f32) -> vec2<f32> {
+    let t = time * motion.x;
+    if !shared_field {
+        let along = wind.xyz;
+        let across = vec3<f32>(-along.z, 0.0, along.x);
+        let phase = 6.2831853 * (dot(world, along) / WAVE_ALONG + dot(world, across) / WAVE_ACROSS);
+        return vec2<f32>(wind.w * uv_b.x * (0.5 + 0.35 * sin(t - phase) + 0.15 * sin(2.31 * t - 1.7 * phase)), 0.0);
+    }
+    // The plant's own flutter: a phase from where it stands, later towards the tips.
+    let phase = 6.2831853 * fract(dot(foot.xz, vec2<f32>(0.0731, 0.0517))) - uv_b.y * 0.05;
+    let flutter = (0.4 + 1.2 * gust) * (0.07 * sin(t + phase) + 0.03 * sin(2.31 * t + 1.7 * phase));
+    let least = LEAST_LEAN * uv_b.y * saturate(uv_b.x / STIFF_FULL) * nvf_wind_push(strength, gust) * (1.0 + flutter);
+    let push = max(wind.w * uv_b.x * (0.10 + 0.80 * gust + flutter), least);
+    let lever = max(uv_b.y, 4.0);
+    let most = LEAN * lever;
+    let across_by = push / sqrt(1.0 + (push / most) * (push / most));
+    let drop = (lever - sqrt(max(lever * lever - across_by * across_by, 0.0))) * saturate(uv_b.y / 4.0);
+    return vec2<f32>(across_by, drop);
+}
+
 // Evaluate the identical deformation at either frame's model, time and camera.
 // `distance_sink` is disabled in orthographic shadow prepasses where `view.world_position`
 // is the shadow cascade camera origin rather than the player camera.
 @if(VERTEX_UVS_B)
-fn deform(base: vec3<f32>, uv_b: vec2<f32>, wind: vec4<f32>, motion: vec4<f32>, time: f32, camera: vec3<f32>, burn: f32, distance_sink: bool) -> vec3<f32> {
+fn deform(base: vec3<f32>, foot: vec3<f32>, uv_b: vec2<f32>, wind: vec4<f32>, motion: vec4<f32>, shared_field: bool, strength: f32, gust: f32, time: f32, camera: vec3<f32>, burn: f32, thin: f32, distance_sink: bool) -> vec3<f32> {
     var world = base;
-    let along = wind.xyz;
-    let across = vec3<f32>(-along.z, 0.0, along.x);
-    let phase = 6.2831853 * (dot(world, along) / WAVE_ALONG + dot(world, across) / WAVE_ACROSS);
-    let t = time * motion.x;
-    let swing = 0.5 + 0.35 * sin(t - phase) + 0.15 * sin(2.31 * t - 1.7 * phase);
-    world += along * (wind.w * uv_b.x * swing);
+    let moved = sway(world, foot, uv_b, wind, motion, shared_field, strength, gust, time);
+    world += wind.xyz * moved.x;
+    world.y -= moved.y;
     let far = select(0.0, clamp((distance(camera, world) - motion.y) / motion.z, 0.0, 1.0), distance_sink);
-    let gone = max(far, saturate(burn * 2.0 - 1.0));
+    let gone = max(max(far, thin), saturate(burn * 2.0 - 1.0));
     world.y -= gone * (uv_b.y + SINK);
     return world;
 }
@@ -175,7 +255,7 @@ fn deform(base: vec3<f32>, uv_b: vec2<f32>, wind: vec4<f32>, motion: vec4<f32>, 
 // space, `position`) and what the mesh gives it: its normal (mesh space; read only where
 // the merged meshes' normal was), uv, uv_b (sway weight, height above the foot), colour, and
 // its plant's foot (Bevy world space), at which the whole plant reads the burn map, so it
-// chars and sinks as one.
+// chars and sinks as one, and its rank (0 on the merged meshes: it never thins).
 fn grass_vertex(
     instance_index: u32,
     position: vec3<f32>,
@@ -184,15 +264,20 @@ fn grass_vertex(
     uv_b: vec2<f32>,
     color: vec3<f32>,
     foot: vec3<f32>,
+    rank: f32,
 ) -> VertexOutput {
     var out: VertexOutput;
     let world_from_local = mesh_functions::get_world_from_local(instance_index);
     var world = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(position, 1.0)).xyz;
 
     let burn = burn_at(foot);
-    @if(PREPASS_PIPELINE && VIEW_PROJECTION_ORTHOGRAPHIC) let distance_sink = false;
-    @if(!PREPASS_PIPELINE || !VIEW_PROJECTION_ORTHOGRAPHIC) let distance_sink = true;
-    @if(VERTEX_UVS_B) world = deform(world, uv_b, grass.wind, grass.motion, globals.time, view.world_position.xyz, burn, distance_sink);
+    let distance_sink = from_the_player();
+    // Plants with no sway in this vertex (feet, rigid shapes) need no gust.
+    var gust = 0.5;
+    @if(VERTEX_UVS_B) if uv_b.x > 0.0 {
+        gust = gust_at(foot, grass.drift, grass.field, globals.time, select(0.0, distance(view.world_position.xyz, foot), distance_sink));
+    }
+    @if(VERTEX_UVS_B) world = deform(world, foot, uv_b, grass.wind, grass.motion, grass.field.z > 0.5, grass.field.x, gust, globals.time, view.world_position.xyz, burn, thinned(rank, distance(view.world_position.xyz, foot)), distance_sink);
     @if(VERTEX_UVS_B) out.uv_b = uv_b;
 
     out.world_position = vec4<f32>(world, 1.0);
@@ -215,9 +300,15 @@ fn grass_vertex(
             let changed = globals.frame_count == grass.change_frame.x;
             let wind = select(grass.wind, grass.previous_wind, changed);
             let motion = select(grass.motion, grass.previous_motion, changed);
+            let drift = select(grass.drift, grass.previous_drift, changed);
+            let field = select(grass.field, grass.previous_field, changed);
             let previous_time_unwrapped = globals.time - globals.delta_time;
             let previous_time = select(previous_time_unwrapped, previous_time_unwrapped + 3600.0, previous_time_unwrapped < 0.0);
-            previous_world = deform(previous_world, uv_b, wind, motion, previous_time, camera, burn, distance_sink);
+            var previous_gust = 0.5;
+            if uv_b.x > 0.0 {
+                previous_gust = gust_at(foot, drift, field, previous_time, select(0.0, distance(camera, foot), distance_sink));
+            }
+            previous_world = deform(previous_world, foot, uv_b, wind, motion, field.z > 0.5, field.x, previous_gust, previous_time, camera, burn, thinned(rank, distance(camera, foot)), distance_sink);
         }
         out.previous_world_position = vec4(previous_world, 1.0);
     }
@@ -243,7 +334,18 @@ fn grass_vertex(
             let hue_var = mix(vec3<f32>(1.06, 1.01, 0.90), vec3<f32>(0.93, 1.02, 0.96), h2);
             vc *= hue_var * luma_var;
         }
-        out.color = vec4<f32>(vc, 1.0);
+        @if(!PREPASS_PIPELINE && VERTEX_UVS_B) vc *= 1.0 + GUST_SHEEN * (2.0 * gust - 1.0) * saturate(uv_b.x) * saturate(grass.field.x * 3.0);
+        // Main pass: the plant's wetness (nvforever::veg_wet, read at its foot: one value for the
+        // whole plant however it sways) rides in the colour's alpha, which the fragment takes out
+        // and sets back to 1 before anything reads it: VEG_WET_UNOWNED where the plant does not
+        // own its pixels (Advanced weather off, the frame's globals: then no texel is read; the
+        // map off), else 0..1. The prepass keeps 1 (its alpha test).
+        var veg_alpha = 1.0;
+        @if(!PREPASS_PIPELINE) veg_alpha = VEG_WET_UNOWNED;
+        @if(!PREPASS_PIPELINE) if globals.nvf_weather.x > 0.5 && veg_wet_on(veg_wet_map) {
+            veg_alpha = veg_wet_foliage(veg_wet_film(veg_wet_map, foot, VEG_GRASS_HEIGHT));
+        }
+        out.color = vec4<f32>(vc, veg_alpha);
     }
     @if(VERTEX_OUTPUT_INSTANCE_INDEX) out.instance_index = instance_index;
     @if(VISIBILITY_RANGE_DITHER) out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(
@@ -266,7 +368,7 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     @if(VERTEX_UVS_B) uv_b = vertex.uv_b;
     var color = vec3<f32>(1.0, 1.0, 1.0);
     @if(VERTEX_COLORS) color = vertex.color.rgb;
-    return grass_vertex(vertex.instance_index, vertex.position, normal, uv, uv_b, color, foot);
+    return grass_vertex(vertex.instance_index, vertex.position, normal, uv, uv_b, color, foot, 0.0);
 }
 
 // The rotation that takes +Z onto the unit `n`, applied to `v`: glam's
@@ -313,24 +415,31 @@ fn vertex(vertex: GrassVertex) -> VertexOutput {
         out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return out;
     }
+    let at = plant.a.xyz;
+    let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
+    let foot = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(at, 1.0)).xyz;
+    let rank = plant.c.w - select(0.0, 2.0, plant.c.w >= 2.0);
+    if thinned(rank, distance(view.world_position.xyz, foot)) >= 1.0 {
+        // Thinned out: below the ground already.
+        var out: VertexOutput;
+        out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        return out;
+    }
     // Model space → cell space: scaled, turned about the vertical, leaned onto the slope,
     // moved to the plant's spot.
     let scaled = vec3<f32>(model.a.xy * scale_xy, model.a.z * scale_z);
     let yaw = plant.c.xy;
     var turned = vec3<f32>(yaw.x * scaled.x - yaw.y * scaled.y, yaw.y * scaled.x + yaw.x * scaled.y, scaled.z);
     let ground = plant.b.xyz;
-    if plant.c.w > 0.5 {
+    if plant.c.w >= 2.0 {
         turned = lean_onto(ground, turned);
     }
-    let at = plant.a.xyz;
     let position = at + turned;
     var normal = ground;
     @if(GRASS_TUFT_NORMALS) normal = grass_canopy_normal(position, at, ground, max(grass.motion.w * scale_z, 6.0), max(grass.shape.x * scale_xy, 4.0));
     let uv_b = vec2<f32>(model.a.w, max(turned.z, 0.0));
     let color = model.c.rgb * plant.a.w;
-    let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
-    let foot = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(at, 1.0)).xyz;
-    return grass_vertex(vertex.instance_index, position, normal, model.b.xy, uv_b, color, foot);
+    return grass_vertex(vertex.instance_index, position, normal, model.b.xy, uv_b, color, foot, rank);
 }
 
 @if(!PREPASS_PIPELINE) @fragment
@@ -339,7 +448,22 @@ fn fragment(
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
     @if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
-    var pbr_input = pbr_input_from_standard_material(in, is_front);
+    // The plant's wetness from the colour's alpha (grass_vertex), the alpha set back to 1; a
+    // negative alpha (VEG_WET_UNOWNED): the plant does not own its pixels. Without vertex colours
+    // it never does (the composite wets it).
+    // `veg_wetting`: the map's head on (the vertex stage read it), so the wet composite may draw;
+    // without vertex colours the stage says nothing and Advanced weather alone stands for it.
+    var veg_in = in;
+    var veg_w = 0.0;
+    var veg_own = false;
+    var veg_wetting = globals.nvf_weather.x > 0.5;
+    @if(VERTEX_COLORS) {
+        veg_own = in.color.a >= 0.0;
+        veg_wetting = veg_own;
+        veg_w = max(in.color.a, 0.0);
+        veg_in.color.a = 1.0;
+    }
+    var pbr_input = pbr_input_from_standard_material(veg_in, is_front);
     let cutoff = max(pbr_input.material.alpha_cutoff, 0.01);
     let alpha = pbr_input.material.base_color.a;
     @if(!PREPASS_PIPELINE && GRASS_COVERAGE) let coverage = saturate(alpha / cutoff);
@@ -353,6 +477,9 @@ fn fragment(
         discard;
     }
     pbr_input.material.base_color.a = 1.0;
+    // With alpha to coverage a blade owns its pixel only where it covers it whole (nvforever::veg_wet
+    // `VEG_WET_SOLID`): a partial edge is the composite's, its look not taken here.
+    @if(GRASS_COVERAGE) veg_own = veg_own && coverage >= VEG_WET_SOLID;
     // Canopy shading: the dense root darker (occlusion and colour), the tips open.
     @if(!PREPASS_PIPELINE && NVF_CANOPY) var canopy_tip = 0.5;
     @if(!PREPASS_PIPELINE && NVF_CANOPY) {
@@ -361,6 +488,13 @@ fn fragment(
         pbr_input.diffuse_occlusion *= vec3<f32>(root_ao);
         let root_grounding = mix(0.68, 1.0, smoothstep(0.0, 0.28, canopy_tip));
         pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * root_grounding, pbr_input.material.base_color.a);
+    }
+    // Wet (nvforever::veg_wet): a little darker, a wide restrained sheen fading out with distance.
+    if veg_own && veg_w > 0.0 {
+        let veg_look = veg_wet_look(veg_w, VEG_GRASS_DARKEN, VEG_GRASS_SHEEN, distance(view.world_position.xyz, in.world_position.xyz));
+        pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * veg_look.x, pbr_input.material.base_color.a);
+        pbr_input.material.perceptual_roughness = veg_wet_roughness(pbr_input.material.perceptual_roughness, veg_look.y);
+        pbr_input.material.reflectance = veg_wet_reflectance(pbr_input.material.reflectance, veg_look.y);
     }
     var out: FragmentOutput;
     // Grass weighs the ambient light and the sun differently from other surfaces
@@ -438,6 +572,10 @@ fn fragment(
     }
     out.color = vec4(lit, 1.0);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
-    out.color.a = coverage;
+    // The vegetation mark (nvforever::veg_wet `VEG_WET_MARK`) where the blade owns its pixel: the
+    // wet ground's composite leaves it to the look above. Elsewhere the coverage as before (1
+    // without alpha to coverage; from VEG_WET_SOLID whole while the map is on and the composite may
+    // draw, so no resolved mix of it reads as a mark; with the map off exactly as authored).
+    out.color.a = select(select(coverage, 1.0, veg_wetting && coverage >= VEG_WET_SOLID), VEG_WET_MARK, veg_own);
     return out;
 }

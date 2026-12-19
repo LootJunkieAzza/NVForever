@@ -252,7 +252,7 @@ const fn effect(enhanced: [Cap; 5]) -> Entry {
 ///
 /// A row whose cost was measured cites it beside its line; the others say "unmeasured". The
 /// costs are each row against a fresh install's value, the rest of the picture unchanged.
-pub const TABLE: [(&str, Entry); 56] = [
+pub const TABLE: [(&str, Entry); 59] = [
     // Shadows.
     ("sun-shadows", Entry::Files),
     ("shadow-filter", Entry::Files),
@@ -287,6 +287,10 @@ pub const TABLE: [(&str, Entry); 56] = [
     // (GTX 1050) [observed].
     // Slice 2, each: Off at Low, Medium and Steam Deck.
     ("heat-haze", effect(FREE)),
+    // On in both looks (the wind, the rain, plants by distance), unmeasured: kept.
+    ("advanced-weather", Entry::AtMost(FREE)),
+    // On in both looks (the actors' living drops, with Advanced weather), unmeasured: kept.
+    ("actor-droplets", Entry::AtMost(FREE)),
     ("desert-haze", effect(FREE)),
     // Off in both looks; +4.9 ms (GTX 1050), +2.3 ms GPU (780M) [observed].
     // Slice 2: Off at Low, Medium and Steam Deck.
@@ -302,6 +306,9 @@ pub const TABLE: [(&str, Entry); 56] = [
     // Max's 10, 13 and 9 (GTX 1050) [observed], within two launches' spread; no tier
     // changes it. Off in both looks, so off in the Vanilla look as every effect.
     ("physical-pbr", effect(FREE)),
+    // Off in both looks, unmeasured: no texel read of its own, a different cap on the
+    // specular mask's reflectance and a held roughness.
+    ("legacy-pbr", effect(FREE)),
     // Off in both looks, unmeasured.
     // Slice 2: Off at Low, Medium and Steam Deck.
     ("subsurface-scattering", effect(FREE)),

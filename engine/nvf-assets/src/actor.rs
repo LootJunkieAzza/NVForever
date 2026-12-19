@@ -193,6 +193,9 @@ pub struct PreparedPart {
     pub prn: Option<String>,
     /// The root node's own transform (NIF space).
     pub root: Affine3A,
+    /// The root node's name, where it has one: the node a script finds under the bone the
+    /// part hangs from (nvforever `player_body.rs` `part_root_nodes`).
+    pub root_name: Option<String>,
     /// The part's `ProjectileNode…` nodes (where a creature's body weapon fires from)
     /// with their transforms in the part's space, root transform included: read here so
     /// that drawing a creature does not prepare the file again as a model to find them
@@ -1061,6 +1064,7 @@ pub(crate) fn prepare_part_into(sink: &mut impl ModelSink, path: &str, nif: Nif,
     // `Prn` on the root node (actors.md §1.2).
     if let Some(r) = objects.iter().find(|o| o.parent.is_none()) {
         out.root = affine(&r.transform);
+        out.root_name = r.name.clone().filter(|n| !n.is_empty());
     }
     if let Some(root) = objects.iter().find(|o| o.parent.is_none()).and_then(|o| dec.blocks[o.block].as_ref().ok()) {
         for &e in root.refs("extra_data").unwrap_or_default() {

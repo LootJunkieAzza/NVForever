@@ -500,6 +500,9 @@ pub struct NifSurfaceBlendColour {
     pub mesh_terrain_layout: HeightLayout,
     pub skin: bool,
     pub foliage: bool,
+    /// The source's plant bend (nif_material.rs `NifSurface::plant_wind`): the copy leans
+    /// with the shape it was made from.
+    pub plant_wind: bool,
 }
 
 #[derive(Clone, Default, ShaderType)]
@@ -568,6 +571,7 @@ impl From<&NifSurfaceBlendColour> for NifSurfaceBlendKey {
             hdr: crate::nif_material::hdr_output(),
             // An actor's head is never blended into the landscape.
             shadow_both_sides: false,
+            plant_wind: s.plant_wind,
         }, s.mesh_terrain_layout)
     }
 }
@@ -717,6 +721,7 @@ impl NifSurfaceBlendColour {
             mesh_terrain_layout: height.1,
             skin: source.skin,
             foliage: source.foliage,
+            plant_wind: source.plant_wind,
         }
     }
 }

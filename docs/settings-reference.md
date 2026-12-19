@@ -2097,6 +2097,35 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
 - More: docs/design/graphics-enhanced.md §3.23 ("Cloud height")
 - Registered in `engine/nvforever/src/settings.rs` (engine/nvforever/src/cloud_height.rs)
 
+### `advanced-weather`: Advanced weather
+
+- On the page: On: one wind moves clouds, rain, trees, bushes and grass; storms hit hard, rain
+  falls from its clouds and stops at roofs, far plants are drawn simpler. Not in the original.
+- In full: On: the weather's wind carries gusts over the land, and grass, shrubs, bushes, trees
+  and placed plants all lean to the same gust while the clouds go the same way, faster in a hard
+  wind. A rainy weather with lightning blows like a storm whatever its record's wind, with driving
+  rain. Rain leans with the wind, is not drawn under roofs, strikes the ground and the water,
+  leaves the land wet for a while, and hangs as grey shafts under dense cloud in the distance. Grass, shrubs and bushes are drawn with fewer triangles the farther off
+  they are. Off: each of these as it was without it. On in both presets; not in the original.
+- Command-line switches: `--graphics-only` (`no-advanced-weather` turns it off)
+- More: docs/design/weather-wind.md
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `actor-droplets`: Droplets on characters
+
+- On the page: On: rain collects as drops on the player, people and creatures, beads up and
+  runs down them. Needs Advanced weather. Not in the original.
+- In full: On: on the player's body seen from behind, on people and on creatures, drops of rain
+  appear small, grow, sit and fade in two layers half a life apart, a few slide off steep
+  faces, and where much water stands beads run down them, as on placed objects in the rain;
+  more on metal and leather, few on cloth, none in hair. Off: they keep the wet film and one
+  still pattern of beads, as before. It applies at once. Greyed while Advanced weather is off
+  ("Needs Advanced Weather."), whose rain it is part of. On in both presets; not in the
+  original.
+- Command-line switches: `--graphics-only` (`no-actor-droplets` turns it off)
+- More: docs/design/weather-wind.md
+- Registered in `engine/nvforever/src/settings.rs` (engine/nvforever/src/actor_wet.rs)
+
 ### `light-shafts`: Sun shafts
 
 - On the page: On: sunlight streams past what stands in front of the sun, stronger the
@@ -2204,6 +2233,20 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
   `physical PBR: on (no material pack: the game's own textures)`.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.25
+
+### `legacy-pbr`: Legacy "PBR" support - Experimental
+
+- On the page: On: mods' gloss masks keep worn edges and broad highlights under Physical lighting. Needs
+  Physical lighting and a restart. Not in the original.
+- In full: For textures made for the original's shading rather than a `textures\pbr\` set.
+  A lit, opaque shape with a specular mask and without a pack's materials takes its
+  highlight from its own maps: the normal map's alpha sets how strong the highlight is, the
+  material's glossiness how wide. Reflections are unchanged by this row: an
+  environment-mapped shape reflects exactly as with the row off. Nothing is treated as
+  metal. Skin, eyes, hair, outfits, glass and blended shapes are unchanged. Greyed while
+  Physical lighting is off. Read at the start. Off by default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/spec-notes/pbr-materials.md "Legacy materials under Physical lighting"
 
 ### `subsurface-scattering`: Subsurface scattering (experimental)
 

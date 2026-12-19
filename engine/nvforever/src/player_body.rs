@@ -3190,7 +3190,8 @@ fn ensure_body(
                         View::Third => commands.spawn((Mesh3d(s.mesh.clone()), MeshMaterial3d(s.material.clone()), place, visibility)).id(),
                         View::First => {
                             let material = arms_material(&mut models.materials, &s.material);
-                            commands.spawn((Mesh3d(s.mesh.clone()), MeshMaterial3d(material), place, visibility, RenderLayers::layer(ARMS_LAYER))).id()
+                            let gear = crate::gear_wet::GearPart::Weapon(weapon.map_or(0, |w| w.0));
+                            commands.spawn((Mesh3d(s.mesh.clone()), MeshMaterial3d(material), place, visibility, RenderLayers::layer(ARMS_LAYER), gear)).id()
                         }
                     };
                     commands.entity(parent).add_child(e);
@@ -3627,6 +3628,40 @@ fn keep_light_glow(uses: &mut [(usize, PartUse)]) {
     }
 }
 
+/// Put each rigid part's shapes under a node of the part's own, named as the model's root
+/// node is, in place of straight under the bone it hangs from: a part that names its root
+/// node, hangs from a bone the skeleton has and is not placed by its shapes' ancestors
+/// (`PartUse::by_ancestor`). Skinned shapes stay where they are. The node's transform is
+/// the identity (the shapes keep the root's own transform in theirs,
+/// `nvf_assets::actor::rigid_part_frame`), so nothing is drawn elsewhere.
+///
+/// A script that lists the blocks under a bone (JIP's `GetChildBlocks`) finds the model's
+/// root node there in the original, and hides, moves or scales the whole part by it
+/// [observed: a mod's script hides its Pip-Boy by the first block under
+/// `Bip01 L ForeTwist` and later sets that block's translation and rotation to 0 and its
+/// scale to 1; hypothesis: the original keeps a worn model's root node under its `Prn`
+/// bone, which is the only reading under which that script leaves the Pip-Boy whole].
+/// Without the node the first block was one of the part's shapes: the script's reset took
+/// that shape's own offset away, and a Pip-Boy model whose first shape is its dial face
+/// was drawn with the dial 8 units up the arm and a hole where it belongs.
+fn part_root_nodes(commands: &mut Commands, skel: &nvf_assets::actor::PreparedSkeleton, uses: &[PartUse], spawned: &nvf_assets::actor::SpawnedActor) {
+    for (p, u) in uses.iter().enumerate() {
+        let bone = skel.by_name.get(u.part.attach_bone()).copied();
+        let (Some(name), Some(bone), false) = (u.part.root_name.as_deref(), bone, u.by_ancestor) else { continue };
+        let rigid: Vec<Entity> = (spawned.drawn.iter().zip(&spawned.part_of).zip(&spawned.shape_of))
+            .filter(|&((_, &part), &s)| part == p && u.part.shapes[s].skin.is_none())
+            .map(|((&e, _), _)| e)
+            .collect();
+        if rigid.is_empty() {
+            continue;
+        }
+        let node = commands.spawn((Name::new(name.to_string()), Transform::IDENTITY, Visibility::Inherited, ChildOf(spawned.nodes[bone]))).id();
+        for e in rigid {
+            commands.entity(e).insert(ChildOf(node));
+        }
+    }
+}
+
 /// Spawn one rig of appearance `a` under `parent` (its transform set each frame).
 /// `shows` (first person): per part of `a`, how it shows.
 fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &mut ActorCtx, a: &Appearance, view: View, shows: Option<&[Show]>) -> Result<Rig, String> {
@@ -3762,6 +3797,7 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
     let parent = lens.map_or(parent, |[_, inner]| inner);
     let spawned = spawn_actor(commands, parent, Transform::from_scale(Vec3::splat(a.race_height as f32)), &skel, &uses);
     commands.entity(spawned.root).insert(Name::new(format!("Player body ({view:?} person)")));
+    part_root_nodes(commands, &skel, &uses, &spawned);
     if view == View::Third {
         crate::codemod_visual::worn_model_extras(commands, &spawned, FormId::PLAYER_REF.0, &uses, |i| {
             let part = &a.parts[part_index[i]];
@@ -3805,6 +3841,8 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
         }
         for ((&e, &p), &s) in spawned.drawn.iter().zip(&spawned.part_of).zip(&spawned.shape_of) {
             let shape = &uses[p].part.shapes[s];
+            // How the rain wets it (gear_wet.rs).
+            commands.entity(e).insert(crate::gear_wet::arm_part(&a.parts[part_index[p]].model));
             if let Some(part) = shape.name.as_deref().and_then(crate::pipboy_arm::part) {
                 // The CPU copy: the pointer is followed onto the posed shape
                 // (`pipboy_arm::follow_pointer`). Keep Pip-Boy glow quads unculled so tiny
@@ -7431,6 +7469,36 @@ mod tests {
         // The radiation suit's `UpperBody:0` (0, 5) beside an `Arms:0` that sleeves the
         // right arm: nothing more for the arms.
         assert_eq!(limb_partitions(&partitions, &[5, 3]), [false; 4]);
+    }
+
+    /// A rigid part's shapes hang under a node named as the part's root node is, under the
+    /// bone the part hangs from, so a script's first block under that bone is the part and
+    /// not one of its shapes; a skinned shape of the part stays where it is.
+    #[test]
+    fn rigid_part_shapes_hang_under_the_parts_root_node() {
+        let bone = "Bip01 L ForeTwist";
+        let mut u = fixture_part(&[("PipBoyArm:1", &[0], bone), ("PipBoyArm:0", &[0], bone), ("Sleeve", &[0], bone)]);
+        let part = Arc::get_mut(&mut u.part).unwrap();
+        part.shapes[0].skin = None;
+        part.shapes[1].skin = None;
+        part.prn = Some(bone.to_string());
+        part.root_name = Some("PipBoyArm".to_string());
+        let skel = PreparedSkeleton { names: vec![None, Some(bone.to_string())], parents: vec![None, Some(0)], locals: vec![Transform::IDENTITY; 2], by_name: [(bone.to_string(), 1)].into_iter().collect(), ..Default::default() };
+        let mut world = World::new();
+        let nodes = vec![world.spawn_empty().id(), world.spawn_empty().id()];
+        let shapes: Vec<Entity> = (0..3).map(|_| world.spawn(ChildOf(nodes[1])).id()).collect();
+        let spawned = nvf_assets::actor::SpawnedActor { root: nodes[0], nodes: nodes.clone(), drawn: shapes.clone(), part_of: vec![0; 3], shape_of: vec![0, 1, 2], unbound: 0, part_nodes: Vec::new() };
+        part_root_nodes(&mut world.commands(), &skel, &[u], &spawned);
+        world.flush();
+        let node = world.get::<ChildOf>(shapes[0]).unwrap().parent();
+        assert_ne!(node, nodes[1]);
+        assert_eq!(world.get::<Name>(node).unwrap().as_str(), "PipBoyArm");
+        assert_eq!(world.get::<ChildOf>(node).unwrap().parent(), nodes[1]);
+        assert_eq!(*world.get::<Transform>(node).unwrap(), Transform::IDENTITY, "the shapes are drawn where they were");
+        assert_eq!(world.get::<ChildOf>(shapes[1]).unwrap().parent(), node);
+        assert_eq!(world.get::<ChildOf>(shapes[2]).unwrap().parent(), nodes[1], "a skinned shape stays");
+        // The bone's blocks, in order: what is left of its own, then the part.
+        assert_eq!(world.get::<Children>(nodes[1]).unwrap().iter().collect::<Vec<_>>(), [shapes[2], node]);
     }
 
     /// A part of authored shapes (no game mesh): each `(name, body parts, bone)` a shape of

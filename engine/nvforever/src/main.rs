@@ -188,6 +188,7 @@ mod game_digest;
 mod graphics;
 mod grass;
 mod grass_fire_fx;
+mod grass_lod;
 mod head_look;
 mod rigid_head_probe;
 mod idles;
@@ -279,8 +280,30 @@ mod post;
 mod quality;
 mod quality_probe;
 mod particles;
+mod plant_lod;
 mod shot_fx;
 mod ragdoll;
+mod rain_cover;
+mod rain_cover_gpu;
+mod cloud_flash;
+mod rain_ground;
+mod rain_haze;
+mod rain_impacts;
+mod rain_light;
+mod rain_optics;
+mod rain_streaks;
+mod rain_wet;
+mod gear_wet;
+mod actor_wet;
+mod prop_wet;
+mod veg_wet;
+mod dust_wet;
+mod puddle_step;
+mod rain_runoff;
+mod storm_front;
+mod air_moisture;
+mod bolt;
+mod weather_audio;
 mod swing_traps;
 mod wrecks;
 mod talk_clips;
@@ -370,6 +393,7 @@ mod effect_particles;
 mod effect_shaders;
 mod vats_highlight;
 mod tree;
+mod tree_lod;
 mod treelod;
 mod ui_project;
 mod river_flow;
@@ -378,8 +402,10 @@ mod underwater_caustics;
 mod vigor_view;
 mod walk_probe;
 mod water;
+mod water_weather;
 mod weapon_models;
 mod wind_dust;
+mod wind_field;
 mod window_icon;
 mod window_mode;
 mod keep_awake;
@@ -781,7 +807,7 @@ struct Args {
     dlss_model: Option<upscaler::DlssModel>,
     /// Instead of --graphics: exactly these improvements on, by the settings page's keys
     /// (ambient-occlusion, fine-shadows, bloom, sharpen, anisotropic, light-shafts,
-    /// water-reflections, water-effects, terrain-height-blend, terrain-anti-tiling, terrain-parallax, cloud-shadows, terrain-shadows, heat-haze, desert-haze, volumetric-clouds, volumetric-light, aerial-perspective, night-sky-detail, distant-lights, physical-pbr,
+    /// water-reflections, water-effects, terrain-height-blend, terrain-anti-tiling, terrain-parallax, cloud-shadows, terrain-shadows, heat-haze, desert-haze, volumetric-clouds, volumetric-light, aerial-perspective, night-sky-detail, distant-lights, physical-pbr, legacy-pbr,
     /// subsurface-scattering, ssgi, screen-space-reflections, rt-bounce-light, rt-bounce-light-outdoors, rt-lamp-shadows, and mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
     /// shadow-filter-hardware or shadow-filter-temporal; full-detail-7x7 or full-detail-9x9;
     /// distant-objects-8 or distant-objects-12; volumetric-clouds-performance or
@@ -789,7 +815,7 @@ struct Args {
     /// the Reflections on authored materials row's Scene, instead of its Sky and room; rt-bounce-look-softer or
     /// rt-bounce-look-pronounced instead of the bounce light's Faithful look), for comparing them one at a time.
     /// The switches on in vanilla are left on unless named off: no-glow, no-eye-adaptation,
-    /// no-neon-glow, no-water-mirror, no-authored-materials, no-authored-reflections. The bounce
+    /// no-neon-glow, no-water-mirror, no-advanced-weather, no-actor-droplets, no-authored-materials, no-authored-reflections. The bounce
     /// light's outdoor part is off unless named (rt-bounce-light-outdoors, with rt-bounce-light);
     /// no-rt-bounce-light-outdoors is still taken and changes nothing.
     #[arg(long, value_delimiter = ',', conflicts_with = "graphics")]
@@ -2594,6 +2620,13 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // which, the pack looked for only when the run asks for Physical lighting.
     let (physical_pbr, physical_words) = settings::physical_pbr_start(settings::physical_pbr_asked(graphics.physical_pbr, start_given.as_ref()), || game.has_material_pack());
     nvf_assets::authored::set_physical_pbr(physical_pbr);
+    // Legacy "PBR" support (docs/spec-notes/pbr-materials.md "Legacy materials under Physical
+    // lighting"): the run's state by the same rule; it acts only under Physical lighting.
+    let legacy_pbr = settings::legacy_pbr_after_ini(graphics.legacy_pbr, start_given.as_ref());
+    nvf_assets::authored::set_legacy_pbr(legacy_pbr);
+    if legacy_pbr {
+        app.add_systems(Startup, move || info!("legacy material support: {}", if physical_pbr { "on" } else { "off (needs Physical lighting)" }));
+    }
     let sss = settings::sss_after_ini(graphics.subsurface_scattering, start_given.as_ref());
     nvf_assets::authored::set_sss_enabled(sss);
     // The Texture size row (#3780), before any texture is loaded: read once at the start.
@@ -2814,6 +2847,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .insert_resource(pre_window)
     .add_plugins((window_icon::WindowIconPlugin, window_mode::WindowModePlugin, keep_awake::KeepAwakePlugin, hdr::HdrPlugin, photo_lights::PhotoLightsPlugin))
     .add_plugins(nvf_play::audio_out::AudioOutPlugin)
+    .add_plugins((wind_field::WindFieldPlugin, rain_cover_gpu::RainCoverGpuPlugin, rain_haze::RainHazePlugin, rain_streaks::RainStreaksPlugin, rain_light::RainLightPlugin, rain_impacts::RainImpactsPlugin, rain_wet::RainWetPlugin, cloud_flash::CloudFlashPlugin, rain_optics::RainOpticsPlugin, rain_ground::RainGroundPlugin, gear_wet::GearWetPlugin, actor_wet::ActorWetPlugin, veg_wet::VegWetPlugin))
+        .add_plugins((puddle_step::PuddleStepPlugin, rain_runoff::RainRunoffPlugin, weather_audio::WeatherAudioPlugin, air_moisture::AirMoisturePlugin, bolt::BoltPlugin))
+        .add_plugins(prop_wet::PropWetPlugin)
+    // Placed plants lean in the wind and lose triangles with distance (plant_lod.rs).
+    .add_plugins(plant_lod::PlantLodPlugin)
     .add_plugins((ArchivePlugin(game), lights::LightsPlugin, fog::FogPlugin, haze::HazePlugin, aerial::AerialPlugin, eye_adapt::EyeAdaptPlugin, emittance::EmittancePlugin, water::WaterPlugin, underwater_caustics::UnderwaterCausticsPlugin, tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, ripples::RipplesPlugin))
     .add_plugins(night_sky::NightSkyPlugin)
     .add_plugins((imagespace::ImageSpacePlugin, sky::SkyPlugin, atmo_luts::AtmoLutsPlugin, cloud_archetypes::CloudArchetypesPlugin, physical_aerial::PhysicalAerialPlugin, cloud_shadows::CloudShadowsPlugin, volumetric_clouds::VolumetricCloudsPlugin, graphics::GraphicsPlugin(graphics, msaa, frame_times), minimap_render::MinimapRenderPlugin))
@@ -3387,7 +3425,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         }
         app.add_systems(Update, settings::script_fov.before(nvf_play::PlaySet::Scripts));
         // The weather's sounds, precipitation and lightning (weather_fx.rs).
-        app.add_plugins(weather_fx::WeatherFxPlugin);
+        app.add_plugins((weather_fx::WeatherFxPlugin, rain_cover::RainCoverPlugin));
     }
     if play.is_none() {
         // The fade's length follows the drawn volume outside play too (the time-lapse, #5492).

@@ -1298,6 +1298,7 @@ below is its twin, set from the same view component in `check_views_need_special
 | 54 | aerial perspective frustum table, 32×16×32, filterable float 3D | `NvfAerialLutBindings::texture` | 22 | 32 |
 | 55 | filtering sampler for 54 | `NvfAerialLutBindings::sampler` | 22 | 32 |
 | 56 | half-resolution GTAO bent normal, unfilterable float 2D (#6128; filled under Physical lighting, a zero texture otherwise) | `NvfAmbientOcclusionBindings::bent_normal` (nvforever `ssao.rs`) | 18 | 28 |
+| 63 | the weather's rain cover grid, `Rgba32Float`, unfilterable float 2D, read with `textureLoad` (a zero texture until shared) | `NvfRainCoverView` resource (nvforever `prop_wet.rs` `share_cover`, from `rain_cover_gpu.rs` `CoverGpu`) | none: in every layout | none; declared in nvforever `prop_wet.wesl` only with `NVF_PROP_WET` outside the prepass |
 
 The layout entries are made in `src/render/mesh_view_bindings.rs` (`nvf_sun_visibility_layout_entries`
 for 39 to 42 and 45 to 46, `nvf_rtgi_layout_entries` for 47 to 49, `layout_entries` for 43, 44,
@@ -1610,6 +1611,26 @@ active orthographic cascades still pre-filter casters with the light-space spher
 envelope (`build_active_ortho_envelope`) when they support it.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
+
+[design, #8628] `src/globals.rs` and `src/globals.wesl` carry the wind: the resource `NvfWind`
+(nvforever wind_field.rs writes it, the extract step copies it) and the fields `nvf_wind`,
+`nvf_previous_wind`, `nvf_drift` and `nvf_weather` after upstream's three. Every view already
+binds the globals, so plants and rain read one wind without a binding of their own.
+
+[design] The same files carry the first-person gear's wetness: the resource `NvfGear` (nvforever
+gear_wet.rs writes it, `extract_nvf_gear` copies it) and the fields `nvf_gear` and
+`nvf_gear_clock` after the wind's, before upstream's WebGL2 padding. Only the first-person shapes'
+main pass reads them (nvf_assets nif_material.wesl under `NVF_GEAR_WET`), so a weapon drying
+changes no material.
+
+[design] The same files carry the actors' wetness: the resource `NvfActorWet` (nvforever
+actor_wet.rs writes it, `extract_nvf_actor_wet` copies it only in a frame it changed, and
+`prepare_globals_buffer` copies it into the kept uniform only then; its 272 bytes ride the globals
+write upstream already makes every frame for the time), the constant `NVF_ACTOR_PAIRS` and the
+fields `nvf_actor_info` and `nvf_actor` (an array of 16 vectors, two actor slots each) after the
+gear's, before upstream's WebGL2 padding. The main pass of NIF shapes reads them under
+`NVF_ACTOR_WET` (nvf_assets nif_material.wesl) by the slot in a shape's mesh tag, so an actor
+wetting or drying changes no material and two actors sharing a material stay apart.
 
 [documented: `Cargo.toml`, `src/settings.rs`, `src/view/window/mod.rs`]
 macOS and iPadOS default to Metal; `WGPU_BACKEND` still overrides it. Only Apple targets enable

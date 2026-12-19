@@ -1,0 +1,18 @@
+[[scenario]]
+name = "grass-by-distance"
+source = "docs/design/weather-wind.md §3 [design]: plants thin out with distance by rank and large shapes are drawn with fewer triangles where no pixel shows it; the plants in range are drawn with fewer triangles than whole"
+note = "the place is grass-instanced's. The numbers are the state at the end of the run; NVF_GRASS_LOD=0 draws every plant whole, for a comparison by eye of the two pictures"
+areas = ["renderer", "grass"]
+paths = ["engine/nvforever/src/grass.rs", "engine/nvforever/src/grass.wesl", "engine/nvforever/src/grass_lod.rs", "crates/fnv-world/src/grass.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SHOTS = "12:grass_by_distance.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 20
+expect = [
+  { re = 'grass at the end: .* by distance: (?P<n>\d+) plants and', range = [1, 100000000], label = "plants are drawn" },
+  { re = 'grass at the end: .* triangles drawn in range', count = 1, label = "the saving is reported" },
+  { re = 'grass at the end: .* plants and [\d.]+ of (?P<n>[\d.]+) million', above = 'grass at the end: .* plants and (?P<n>[\d.]+) of', label = "fewer triangles than with every plant whole" },
+]
+forbid = [
+  { re = 'grass: merged meshes', label = "the instanced path is the one with distance levels" },
+  { re = 'failed to process shader', label = "the thinning compiles in every grass variant" },
+]

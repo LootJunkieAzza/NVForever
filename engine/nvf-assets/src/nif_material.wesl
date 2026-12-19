@@ -97,11 +97,25 @@ import bevy_pbr::{
 };
 @if(!PREPASS_PIPELINE && BLEND_MULTIPLY && DISTANCE_FOG && NVF_PHYSICAL_PBR) import bevy_pbr::render::pbr_functions::apply_fog;
 // The thin surface buffer's writer (#6151; `nvf_surface_cube_weight` below).
-@if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY) import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, nvf_surface_fog_share, MARK_VIEW_CUBE, MARK_PROBES};
+@if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY) import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, nvf_surface_pack, nvf_surface_bounce, nvf_surface_metallic, nvf_surface_fog_share, MARK_VIEW_CUBE, MARK_PROBES};
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY && NVF_AMBIENT_OCCLUSION) import nvforever::ssao_lighting::nvf_cube_spec_ao;
 @if(!PREPASS_PIPELINE && DEPTH_PREPASS) import bevy_pbr::prepass::utils as prepass_utils;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_functions::get_world_from_local;
 @if(!PREPASS_PIPELINE) import nvf_assets::first_person_depth;
+// The gear in hand wet by the rain (nvforever gear_wet.rs), only in a first-person shape's main
+// pass (nif_material.rs `GEAR_WET_DEF`).
+@if(NVF_GEAR_WET && !PREPASS_PIPELINE) import bevy_pbr::render::mesh_functions::{get_tag, get_local_from_world};
+@if(NVF_GEAR_WET && !PREPASS_PIPELINE) import nvforever::gear_wet::{nvf_gear_kind, nvf_gear_amounts, nvf_gear_apply, NvfGearUv, NvfGearPlace, NvfGearLit};
+// Actors wet by the rain (nvforever actor_wet.rs), in the main pass of shapes that can be an
+// actor's (nif_material.rs `ACTOR_WET_DEF`, `actor_wet_applies`; never with the gear's def).
+@if(NVF_ACTOR_WET && !NVF_GEAR_WET && !PREPASS_PIPELINE) import bevy_pbr::render::mesh_functions::get_tag;
+@if(NVF_ACTOR_WET && !PREPASS_PIPELINE) import nvforever::actor_wet::{nvf_actor_kind, nvf_actor_pair, nvf_actor_amounts, nvf_actor_apply, NvfActorPlace, NvfActorLit};
+// Static props wet by the rain in their own material (nvforever prop_wet.rs), in the main pass of
+// shapes a placed object can have (nif_material.rs `PROP_WET_DEF`, `prop_wet_applies`; never with
+// the gear's def, often with the actors').
+@if(NVF_PROP_WET && !NVF_ACTOR_WET && !NVF_GEAR_WET && !PREPASS_PIPELINE) import bevy_pbr::render::mesh_functions::get_tag;
+@if(NVF_PROP_WET && !NVF_GEAR_WET && !PREPASS_PIPELINE) import bevy_pbr::render::mesh_functions::get_local_from_world;
+@if(NVF_PROP_WET && !PREPASS_PIPELINE) import nvforever::prop_wet::{nvf_prop_owns, nvf_prop_viewing, nvf_prop_apply, NvfPropPlace, NvfPropLit, NVF_PROP_OWN_FAR};
 @if(!PREPASS_PIPELINE) import nvf_assets::tone_input::tony_inverse_each;
 @if(!PREPASS_PIPELINE && SHADE_LIGHT) import bevy_pbr::{
     render::pbr_types::PbrInput,
@@ -156,6 +170,28 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
     let hit = rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE;
     return select(vec3(1.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), hit);
 }
+
+// [design: an NVForever adaptation] Who wets a pixel in the rain (nvforever rain_wet.wesl
+// `wet_owned`, the composite that reads the colour target's alpha after the opaque pass): a
+// tracked actor's lit solid shape wets itself (NVF_ACTOR_WET, nvforever actor_wet.wesl) and,
+// while Advanced weather is on, writes NVF_WET_ACTOR_MARK as its alpha, dry slot or wet, so the
+// composite leaves it alone: 253/255, the one code every owner writes (rain_wet.wesl
+// `OWNER_MARK`, veg_wet.wesl `VEG_WET_MARK`), so a pixel half actor and half plant stays owned.
+// With alpha to coverage (SOFT_EDGES) only a fragment covering its pixel from NVF_WET_SOLID owns
+// it (veg_wet.wesl `VEG_WET_SOLID`); a partial edge keeps its coverage and is the composite's.
+// Every other alpha-to-coverage shape's coverage from NVF_WET_SOLID is written as 1 while Advanced
+// weather is on, so no resolved mix of its edge with the ground falls in the composite's band at 2
+// or 4 samples (rain_wet.rs tests `a_coverage_edge_never_reads_as_a_mark`). The frame's globals
+// carry no flag for "the composite draws" (only Advanced weather's), so this stays on in dry
+// weather too: a stated change of at most 4 % coverage on such edges while Advanced weather is on.
+const NVF_WET_ACTOR_MARK: f32 = 0.99215686;
+const NVF_WET_SOLID: f32 = 0.96;
+
+// [design] Legacy "PBR" support (NVF_LEGACY_PBR; docs/spec-notes/pbr-materials.md "Legacy
+// materials under Physical lighting"), a tuning value: the most reflectance a specular mask
+// alone gives, F0 = 0.16 x 0.7^2 = 0.078, the top of the dielectric range, so a mask never
+// makes a metal by itself.
+@if(NVF_LEGACY_PBR) const LEGACY_REFLECTANCE_MOST: f32 = 0.7;
 
 // [design] Whether the drawing view has a cube of its own. ENVIRONMENT_MAP alone does not say
 // so: bevy_pbr also sets it for a view that sees a light-probe volume, and then leaves
@@ -998,6 +1034,13 @@ fn nif_fragment(
     @if((NVF_SKIN_SSS || NVF_OUTFIT) && VERTEX_UVS_A && !PREPASS_PIPELINE) let detail_duv_dx = dpdx(in.uv);
     @if((NVF_SKIN_SSS || NVF_OUTFIT) && VERTEX_UVS_A && !PREPASS_PIPELINE) let detail_duv_dy = dpdy(in.uv);
     @if((NVF_SKIN_SSS || NVF_OUTFIT) && VERTEX_UVS_A && !PREPASS_PIPELINE) let detail_uv_fw = length(fwidth(in.uv));
+    // NVF_GEAR_WET: a skinned part's frame (nvforever gear_wet.wesl `nvf_gear_uv_frame`), taken
+    // here in uniform control flow. Only the Pip-Boy's drops use it (`nvf_gear_apply`), so it is
+    // taken only while the globals give the Pip-Boy drops: a test of a uniform value, so the
+    // branch stays uniform control flow (WGSL's derivative rule) though the tag, read per
+    // instance, could not gate it. Dry, no derivative is taken; the zero frame left is never read.
+    @if(NVF_GEAR_WET && VERTEX_UVS_A && !PREPASS_PIPELINE) var gear_skinned_uv = NvfGearUv(vec2(0.0), vec3(0.0), vec3(0.0), vec2(0.0), vec2(0.0));
+    @if(NVF_GEAR_WET && VERTEX_UVS_A && !PREPASS_PIPELINE) if globals.nvf_gear.w > 0.0 { gear_skinned_uv = NvfGearUv(in.uv, dpdx(in.world_position.xyz), dpdy(in.world_position.xyz), dpdx(in.uv), dpdy(in.uv)); }
     @if(VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
     let surface = nif_surface(in.instance_index);
     // NifSurface::pipboy_screen: the picture's texture coordinates and their change across a
@@ -1264,7 +1307,19 @@ fn nif_fragment(
             let a_aa = r_cal * r_cal;
             let a_filtered = sqrt(clamp(a_aa * a_aa + clamp(0.25 * desert_n_var, 0.0, 0.18), 0.002, 1.0));
             pbr_input.material.perceptual_roughness = clamp(sqrt(a_filtered), r_cal, 0.98);
-            pbr_input.material.reflectance = min(pbr_input.material.reflectance, vec3(0.38));
+            @if(!NVF_LEGACY_PBR) pbr_input.material.reflectance = min(pbr_input.material.reflectance, vec3(0.38));
+            // [design] Legacy "PBR" support (NVF_LEGACY_PBR; nvf-assets authored.rs
+            // `legacy_pbr`; docs/spec-notes/pbr-materials.md "Legacy materials under Physical
+            // lighting"): two controls, read apart. The normal map's alpha is the highlight's
+            // strength (Bevy's specular texture, already in the reflectance): the mask's bright
+            // texels keep a dielectric's whole range (LEGACY_REFLECTANCE_MOST, F0 up to 0.078),
+            // so a worn edge painted into the mask still catches the light. The glossiness is
+            // its width: the roughness above is the glossiness's own (nif_spawn.rs `legacy`),
+            // dulled where the mask is dark. The metallic stays 0 and the base colour is
+            // untouched, since no map says what is metal. Reflections are not this row's: this
+            // block leaves environment-mapped shapes out, and an environment map is added
+            // further down as without the row. The values are dry: no wetness is derived here.
+            @if(NVF_LEGACY_PBR) pbr_input.material.reflectance = min(pbr_input.material.reflectance, vec3(select(0.38, LEGACY_REFLECTANCE_MOST, (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT) != 0u)));
         }
     }
     // NVF_PBR_PARALLAX_MASK (nvf-assets authored.rs `parallax_mask`, a development switch, off
@@ -1549,6 +1604,118 @@ fn nif_fragment(
     @if(BLEND_MULTIPLY) let multiply_emissive = pbr_input.material.emissive.rgb;
     @if(BLEND_MULTIPLY) pbr_input.material.emissive = vec4(vec3(0.0), e.a);
 
+    // NVF_GEAR_WET (nvforever gear_wet.rs, gear_wet.wesl): the weapon in hand, the Pip-Boy and the
+    // arms wet by the rain, in the colour, roughness and normal the lighting below takes, so every
+    // light, flash and reflection sees it once. A shape without the gear's mesh tag, an unlit or
+    // blended one, and dry gear are left exactly as they are. The first test reads only the
+    // globals (every wet amount, nvforever gear_wet.wesl `nvf_gear_amounts`): in dry weather not
+    // even the mesh tag is read. Then the tag and this kind's own amounts, then the flags.
+    @if(NVF_GEAR_WET && !PREPASS_PIPELINE) if max(max(max(globals.nvf_gear.x, globals.nvf_gear.y), max(globals.nvf_gear.z, globals.nvf_gear.w)), globals.nvf_gear_clock.z) > 0.0 {
+        let gear_kind = nvf_gear_kind(get_tag(in.instance_index));
+        let gear_amounts = nvf_gear_amounts(gear_kind, globals.nvf_gear, globals.nvf_gear_clock);
+        let gear_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+        let gear_lit_shape = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u;
+        let gear_solid = gear_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND && gear_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD && gear_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED && gear_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MULTIPLY;
+        if gear_kind != 0u && gear_lit_shape && gear_solid && max(gear_amounts.x, gear_amounts.y) > 0.0 {
+            var gear_uv = NvfGearUv(vec2(0.0), vec3(0.0), vec3(0.0), vec2(0.0), vec2(0.0));
+            @if(VERTEX_UVS_A) gear_uv = gear_skinned_uv;
+            let gear_footprint = distance(view.world_position.xyz, in.world_position.xyz) * 2.0 / max(view.clip_from_view[1][1] * view.viewport.w, 1.0e-4);
+            let gear_place = NvfGearPlace(in.world_position.xyz, pbr_input.world_normal, get_world_from_local(in.instance_index), get_local_from_world(in.instance_index), gear_uv, gear_footprint);
+            // The dry F0 (its strongest channel), legacy "PBR"'s raised one included: water on a
+            // strong reflector keeps most of that reflector's roughness (gear_wet.wesl STRONG_*).
+            let gear_refl = pbr_input.material.reflectance;
+            let gear_dielectric = 0.16 * max(max(gear_refl.x, gear_refl.y), gear_refl.z) * max(max(gear_refl.x, gear_refl.y), gear_refl.z);
+            let gear_base = pbr_input.material.base_color.rgb;
+            let gear_f0 = mix(gear_dielectric, max(max(gear_base.x, gear_base.y), gear_base.z), clamp(pbr_input.material.metallic, 0.0, 1.0));
+            let gear_in = NvfGearLit(pbr_input.material.base_color.rgb, pbr_input.material.perceptual_roughness, pbr_input.material.metallic, pbr_input.N, pbr_input.material.emissive.rgb, gear_f0, 0.0);
+            let gear_out = nvf_gear_apply(gear_kind, gear_amounts, globals.nvf_gear_clock, gear_in, gear_place);
+            pbr_input.material.base_color = vec4(gear_out.base, pbr_input.material.base_color.a);
+            pbr_input.material.perceptual_roughness = gear_out.rough;
+            pbr_input.N = gear_out.n;
+            // Standing water reflects the view's cube where there is one (reflections on): an
+            // unauthored shape's weight from the gate above is 0, which under Physical lighting
+            // gives it the sky's diffuse light along its reflection, too soft for a bead to show.
+            @if(NVF_PBR_REFLECT && ENVIRONMENT_MAP) if nvf_view_has_cube() { pbr_input.specular_occlusion = max(pbr_input.specular_occlusion, gear_out.water * reflect_share * reflect_occ); }
+        }
+    }
+    // NVF_ACTOR_WET (nvforever actor_wet.rs, actor_wet.wesl): an actor's shapes wet by the rain,
+    // each by its own actor's amounts (the slot in its mesh tag, the amounts in the frame's
+    // globals) and its kind of surface, in the colour, roughness and normal the lighting takes.
+    // The first test reads only the globals: with Advanced weather off not even the mesh tag is
+    // read. A tracked actor's lit, solid shape OWNS its pixel (`actor_owns`: the composite's mark
+    // below, NVF_WET_ACTOR_MARK), dry or wet; with alpha to coverage only where the fragment
+    // covers the pixel from NVF_WET_SOLID (a partial edge is the composite's and is not wet
+    // here). Untagged, unlit, blended shapes own nothing and are left as they are; with every
+    // actor dry the response is skipped. No derivatives (the drops are laid on the texture
+    // coordinates; with the Droplets on characters row on, the mark in nvf_actor_info.x, they
+    // live on the drops' clock in its w).
+    @if(NVF_ACTOR_WET && !PREPASS_PIPELINE) var actor_tag = 0u;
+    @if(NVF_ACTOR_WET && !PREPASS_PIPELINE) var actor_owns = false;
+    @if(NVF_ACTOR_WET && !PREPASS_PIPELINE) if globals.nvf_weather.x > 0.5 {
+        actor_tag = get_tag(in.instance_index);
+        let actor_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+        let actor_lit_shape = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u;
+        let actor_solid = actor_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND && actor_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD && actor_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED && actor_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MULTIPLY;
+        actor_owns = nvf_actor_kind(actor_tag) != 0u && actor_lit_shape && actor_solid;
+        @if(SOFT_EDGES) actor_owns = actor_owns && edge >= NVF_WET_SOLID;
+    }
+    @if(NVF_ACTOR_WET && !PREPASS_PIPELINE) if globals.nvf_actor_info.x > 0.0 {
+        let actor_kind = nvf_actor_kind(actor_tag);
+        if actor_owns {
+            let actor_amounts = nvf_actor_amounts(actor_tag, globals.nvf_actor[nvf_actor_pair(actor_tag)]);
+            if max(actor_amounts.x, actor_amounts.y) > 0.0 {
+                var actor_uv = vec3<f32>(0.0);
+                @if(VERTEX_UVS_A) actor_uv = vec3<f32>(in.uv, 1.0);
+                var actor_tangent = vec4<f32>(0.0);
+                @if(VERTEX_TANGENTS) actor_tangent = in.world_tangent;
+                let actor_footprint = distance(view.world_position.xyz, in.world_position.xyz) * 2.0 / max(view.clip_from_view[1][1] * view.viewport.w, 1.0e-4);
+                let actor_place = NvfActorPlace(pbr_input.world_normal, actor_tangent, actor_uv, actor_footprint);
+                let actor_in = NvfActorLit(pbr_input.material.base_color.rgb, pbr_input.material.perceptual_roughness, pbr_input.material.metallic, pbr_input.N, pbr_input.material.emissive.rgb);
+                let actor_out = nvf_actor_apply(actor_kind, actor_amounts, globals.nvf_actor_info, actor_in, actor_place);
+                pbr_input.material.base_color = vec4(actor_out.base, pbr_input.material.base_color.a);
+                pbr_input.material.perceptual_roughness = actor_out.rough;
+                pbr_input.N = actor_out.n;
+            }
+        }
+    }
+    // NVF_PROP_WET (nvforever prop_wet.rs, prop_wet.wesl): a placed object's shapes wet by the
+    // rain in their own material: the weather's film times the exposure in the mesh tag, by the
+    // texel's porosity (darker if porous, glossier if sealed, never rougher), and on sealed and
+    // middling shapes near the camera drops and running beads on the model's own axes, in the
+    // colour, roughness and normal the lighting takes, after the dry values are final. The first
+    // test reads only the globals: with Advanced weather off not even the mesh tag is read. A
+    // tagged prop's lit, solid shape nearer than NVF_PROP_OWN_FAR OWNS its pixel (`prop_owns`: the
+    // composite's mark below), dry or wet; with alpha to coverage only where the fragment covers
+    // the pixel from NVF_WET_SOLID. No derivatives.
+    @if(NVF_PROP_WET && !PREPASS_PIPELINE) var prop_owns = false;
+    @if(NVF_PROP_WET && !PREPASS_PIPELINE) if globals.nvf_weather.x > 0.5 {
+        let prop_tag = get_tag(in.instance_index);
+        let prop_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+        let prop_lit_shape = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u;
+        let prop_solid = prop_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND && prop_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD && prop_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED && prop_mode != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MULTIPLY;
+        let prop_dist = distance(view.world_position.xyz, in.world_position.xyz);
+        prop_owns = nvf_prop_owns(prop_tag, pbr_input.world_normal) && prop_lit_shape && prop_solid && prop_dist < NVF_PROP_OWN_FAR;
+        @if(SOFT_EDGES) prop_owns = prop_owns && edge >= NVF_WET_SOLID;
+        if prop_owns && (max(globals.nvf_actor_info.y, globals.nvf_actor_info.z) > 0.0 || nvf_prop_viewing(prop_tag)) {
+            let prop_footprint = prop_dist * 2.0 / max(view.clip_from_view[1][1] * view.viewport.w, 1.0e-4);
+            let prop_place = NvfPropPlace(in.world_position.xyz, pbr_input.world_normal, get_world_from_local(in.instance_index), get_local_from_world(in.instance_index), prop_footprint, prop_dist);
+            // The dry F0 (its strongest channel), as the gear's: water on a strong reflector keeps
+            // most of that reflector's roughness (prop_wet.wesl STRONG_*).
+            let prop_refl = pbr_input.material.reflectance;
+            let prop_dielectric = 0.16 * max(max(prop_refl.x, prop_refl.y), prop_refl.z) * max(max(prop_refl.x, prop_refl.y), prop_refl.z);
+            let prop_base = pbr_input.material.base_color.rgb;
+            let prop_f0 = mix(prop_dielectric, max(max(prop_base.x, prop_base.y), prop_base.z), clamp(pbr_input.material.metallic, 0.0, 1.0));
+            let prop_in = NvfPropLit(pbr_input.material.base_color.rgb, pbr_input.material.perceptual_roughness, pbr_input.material.metallic, pbr_input.N, pbr_input.material.emissive.rgb, prop_f0, 0.0);
+            let prop_out = nvf_prop_apply(prop_tag, globals.nvf_actor_info.yzw, globals.nvf_wind, prop_in, prop_place);
+            pbr_input.material.base_color = vec4(prop_out.base, pbr_input.material.base_color.a);
+            pbr_input.material.perceptual_roughness = prop_out.rough;
+            pbr_input.N = prop_out.n;
+            // Standing water and a sealed face's film reflect the view's cube where there is one
+            // (reflections on), as the gear's water does.
+            @if(NVF_PBR_REFLECT && ENVIRONMENT_MAP) if nvf_view_has_cube() { pbr_input.specular_occlusion = max(pbr_input.specular_occlusion, prop_out.water * reflect_share * reflect_occ); }
+        }
+    }
+
     @if(PREPASS_PIPELINE) let out = deferred_output(in, pbr_input);
     @if(!PREPASS_PIPELINE) var out: FragmentOutput;
     @if(!PREPASS_PIPELINE) if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
@@ -1574,7 +1741,7 @@ fn nif_fragment(
         // roughness and cube weight that call used; the weight's fog share at the end.
         @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY) if pbr_input.specular_occlusion > 0.0 {
             out.nvf_surface_0 = nvf_surface_0(pbr_input.N, pbr_input.material.perceptual_roughness, nvf_surface_cube_mark());
-            out.nvf_surface_1 = vec4(nvf_surface_cube_weight(pbr_input.material.base_color.rgb, pbr_input.material.metallic, pbr_input.material.reflectance, pbr_input.material.perceptual_roughness, pbr_input.N, pbr_input.V, pbr_input.specular_occlusion), 0.0);
+            out.nvf_surface_1 = vec4(nvf_surface_cube_weight(pbr_input.material.base_color.rgb, pbr_input.material.metallic, pbr_input.material.reflectance, pbr_input.material.perceptual_roughness, pbr_input.N, pbr_input.V, pbr_input.specular_occlusion), nvf_surface_pack(0u, pbr_input.material.metallic));
         }
         // Bevy's ambient specular, with the same inputs as in apply_pbr_lighting and
         // bevy_pbr::ambient::ambient_light (no lightmaps are used here). Not under Physical
@@ -1822,6 +1989,18 @@ fn nif_fragment(
     // (imagespace.wesl SCREEN_MARK).
     @if(PIPBOY_SCREEN) out.color.a = 0.25;
     @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && SOFT_EDGES) out.color.a = edge;
+    // Who wets the pixel in the rain (NVF_WET_ACTOR_MARK above): with Advanced weather on, a
+    // coverage from NVF_WET_SOLID is whole, and an actor's own pixel takes the actor's mark (not
+    // the skin split's mark, which its own pass replaces). Never on a first-person shape (the arms,
+    // the weapon, the Pip-Boy): the composite leaves those pixels alone by their depth, and their
+    // alpha (coverage under alpha to coverage) stays exactly as with the weather off.
+    @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && SOFT_EDGES && !FIRST_PERSON_DEPTH) if globals.nvf_weather.x > 0.5 && edge >= NVF_WET_SOLID {
+        out.color.a = 1.0;
+    }
+    // (The actors' and the props' defs never reach a first-person pipeline: nif_material.rs
+    // `actor_wet_applies`, `prop_wet_applies`.)
+    @if(NVF_ACTOR_WET && !PREPASS_PIPELINE && !BLEND_MULTIPLY) if actor_owns && out.color.a > -0.5 { out.color.a = NVF_WET_ACTOR_MARK; }
+    @if(NVF_PROP_WET && !PREPASS_PIPELINE && !BLEND_MULTIPLY) if prop_owns && out.color.a > -0.5 { out.color.a = NVF_WET_ACTOR_MARK; }
     // NVF_PBR_VIEW: the input taken above in place of the colour; alpha, discards, coverage
     // and depth as drawn. A premultiplied (additive) draw adds it by its alpha, a multiplied
     // one by white: effects fade out of the view.
@@ -1846,7 +2025,7 @@ fn nif_fragment(
     @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY) if out.nvf_surface_0.a > 0.0 {
         let nvf_fog_white = main_pass_post_lighting_processing(pbr_input, vec4(1.0)).rgb;
         let nvf_fog_black = main_pass_post_lighting_processing(pbr_input, vec4(0.0, 0.0, 0.0, 1.0)).rgb;
-        out.nvf_surface_1 = nvf_surface_1(out.nvf_surface_1.rgb * (1.0 - holes_band) * nvf_surface_fog_share(nvf_fog_white, nvf_fog_black));
+        out.nvf_surface_1 = nvf_surface_1(out.nvf_surface_1.rgb * (1.0 - holes_band) * nvf_surface_fog_share(nvf_fog_white, nvf_fog_black), nvf_surface_bounce(out.nvf_surface_1), nvf_surface_metallic(out.nvf_surface_1));
     }
     return out;
 }

@@ -24,7 +24,13 @@
 //   row is on (the lighting's own, nif_material.wesl `nvf_surface_cube_ao`) and the fog's share
 //   (`nvf_surface_fog_share`). The square root gives a
 //   dielectric's F0 = 0.04 about 51 steps instead of 10. Squared back, W.
-// - a: 0, kept.
+// - a: one byte shared by two readers (`nvf_surface_pack`, the only encode; `nvf_surface_bounce`
+//   and `nvf_surface_metallic`, the only decodes). Its top 2 bits are the screen-space bounce
+//   light's kind (#8634; 0 here, where nothing writes one yet). Its lower 6 bits are the
+//   metallic the forward shading lit with (0 to 1 in 64 steps), as it is: no occlusion or fog
+//   in it, unlike W (read by nvforever rain_wet.wesl and rain_impacts.wesl, which must tell
+//   metal from a dark or occluded dielectric; the reflection passes read r, g, b only). The
+//   target is written whole and never blended (bevy_pbr mesh.rs), so the byte is the material's.
 
 const MARK_NONE: u32 = 0u;
 const MARK_VIEW_CUBE: u32 = 1u;
@@ -55,9 +61,14 @@ fn nvf_surface_0(n: vec3<f32>, perceptual_roughness: f32, mark: u32) -> vec4<f32
     return vec4(nvf_surface_encode_normal(n), saturate(perceptual_roughness), f32(min(mark, 3u)) / 3.0);
 }
 
-// Target 1's value for a weight W.
-fn nvf_surface_1(w: vec3<f32>) -> vec4<f32> {
-    return vec4(sqrt(saturate(w)), 0.0);
+// Target 1's a: the bounce light's kind (0 to 3) in the top 2 bits, the metallic in the lower 6.
+fn nvf_surface_pack(kind: u32, metallic: f32) -> f32 {
+    return f32(min(kind, 3u) * 64u + u32(round(saturate(metallic) * 63.0))) / 255.0;
+}
+
+// Target 1's value for a weight W, a bounce kind and a metallic.
+fn nvf_surface_1(w: vec3<f32>, kind: u32, metallic: f32) -> vec4<f32> {
+    return vec4(sqrt(saturate(w)), nvf_surface_pack(kind, metallic));
 }
 
 // The mark of target 0's value.
@@ -68,6 +79,21 @@ fn nvf_surface_mark(t0: vec4<f32>) -> u32 {
 // W of target 1's value.
 fn nvf_surface_weight(t1: vec4<f32>) -> vec3<f32> {
     return t1.rgb * t1.rgb;
+}
+
+// The byte of target 1's a.
+fn nvf_surface_byte(t1: vec4<f32>) -> u32 {
+    return u32(round(saturate(t1.a) * 255.0));
+}
+
+// The bounce light's kind of target 1's value.
+fn nvf_surface_bounce(t1: vec4<f32>) -> u32 {
+    return nvf_surface_byte(t1) >> 6u;
+}
+
+// The metallic of target 1's value.
+fn nvf_surface_metallic(t1: vec4<f32>) -> f32 {
+    return f32(nvf_surface_byte(t1) & 63u) / 63.0;
 }
 
 // The fog's share of W (the writer, nif_material.wesl) [design: approximate]: the

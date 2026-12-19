@@ -1322,6 +1322,10 @@ pub struct MediumResolveUniform {
     /// x: the tile side (1, 2 or 3, as [`MediumTraceUniform::tiles`] z); y: the distance view's
     /// white (the source's range, [`SourceFrame::distance_scale`]); z, w unused.
     pub pattern: Vec4,
+    /// The lightning flash in the clouds and its place from the camera (cloud_flash.rs
+    /// `CloudFlash::resolve`); zeros while off.
+    pub flash: Vec4,
+    pub flash_at: Vec4,
 }
 
 /// The camera-relative clip transform a reconstruction keeps for the next frame (`world_from_view`
@@ -2130,7 +2134,7 @@ fn prepare_medium(
     mut textures: ResMut<TextureCache>,
     frame_count: Res<FrameCount>,
     arch_extracted: Option<Res<crate::cloud_archetypes::ExtractedCloudArchetype>>,
-    mut prev_flash: Local<bool>,
+    (mut prev_flash, cloud_flash): (Local<bool>, Option<Res<crate::cloud_flash::CloudFlash>>),
     views: Query<(Entity, &MainEntity, &ExtractedView, Option<&MainPassResolutionOverride>, &Msaa, Has<TemporalJitter>), With<MediumView>>,
 ) {
     let Some(trace) = frame.0.as_ref() else {
@@ -2245,10 +2249,12 @@ fn prepare_medium(
                 let delta = origin - prev.origin;
                 let flashing_now = arch_extracted
                     .as_deref()
-                    .is_some_and(|a| a.active && a.uniform.flash.truncate().max_element() > 1e-4);
+                    // A flash added after the history (cloud_flash.rs) leaves the march's light as it was.
+                    .is_some_and(|a| a.active && a.uniform.lab9.w < 0.5 && a.uniform.flash.truncate().max_element() > 1e-4);
                 let flash_boost = if flashing_now || *prev_flash { 1.0 } else { 0.0 };
                 *prev_flash = flashing_now;
                 let fresh_floor = if flash_boost > 0.5 { (*FRESH).max(0.75) } else { *FRESH };
+                let (flash, flash_at) = cloud_flash.as_deref().map_or((Vec4::ZERO, Vec4::ZERO), |f| f.resolve(origin));
                 let resolve = MediumResolveUniform {
                     world_from_clip: uniform.world_from_clip,
                     prev_clip_from_rel: prev.clip_from_rel,
@@ -2258,6 +2264,8 @@ fn prepare_medium(
                     params: Vec4::new(VIEW.code(), MOTION_FROM, MOTION_FULL, *FRESH_MOVING),
                     clamp_mode: Vec4::new(CLAMP.code(), *CLAMP_K_SET, *HISTORY_FILTER as u32 as f32, flash_boost),
                     pattern: Vec4::new(tile as f32, if trace.distance_scale.is_finite() { trace.distance_scale.max(1.0) } else { 1.0 }, 0.0, 0.0),
+                    flash,
+                    flash_at,
                 };
                 let buffer = gpu.resolve.get_or_insert_with(|| {
                     let mut b = UniformBuffer::from(resolve);
@@ -4373,6 +4381,7 @@ mod tests {
         use wgpu::naga;
         let shader = include_str!("medium_resolve.wesl").replace("\r\n", "\n");
         let mut source = String::from("struct FullscreenVertexOutput {\n    @builtin(position) position: vec4<f32>,\n    @location(0) uv: vec2<f32>,\n};\n");
+        source.push_str(include_str!("cloud_flash.wesl"));
         for line in shader.lines() {
             if line.starts_with("import ") {
                 continue;
@@ -4387,8 +4396,8 @@ mod tests {
         let start = shader.find("struct MediumResolve {").expect("struct");
         let end = start + shader[start..].find("\n}").unwrap();
         let fields: Vec<&str> = shader[start..end].lines().skip(1).map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
-        assert_eq!(fields, ["world_from_clip: mat4x4<f32>,", "prev_clip_from_rel: mat4x4<f32>,", "prev_world_from_clip: mat4x4<f32>,", "delta: vec4<f32>,", "grid: vec4<f32>,", "params: vec4<f32>,", "clamp_mode: vec4<f32>,", "pattern: vec4<f32>,"]);
-        assert_eq!(MediumResolveUniform::min_size().get(), 3 * 64 + 5 * 16);
+        assert_eq!(fields, ["world_from_clip: mat4x4<f32>,", "prev_clip_from_rel: mat4x4<f32>,", "prev_world_from_clip: mat4x4<f32>,", "delta: vec4<f32>,", "grid: vec4<f32>,", "params: vec4<f32>,", "clamp_mode: vec4<f32>,", "pattern: vec4<f32>,", "flash: vec4<f32>,", "flash_at: vec4<f32>,"]);
+        assert_eq!(MediumResolveUniform::min_size().get(), 3 * 64 + 7 * 16);
         // make_pipelines' layout order and resolve_pipeline's targets.
         for binding in [
             "@group(0) @binding(0) var<uniform> resolve: MediumResolve;",
