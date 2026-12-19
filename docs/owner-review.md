@@ -1053,6 +1053,18 @@ the bullet and note the ruling in the spec it links to.
 
 - **Co-op hosts whose skills already climbed from a guest's Skilled are not repaired (#8166).** The fix stops a Party-mode guest's traits being cast on the host's player, but a host save that already took the extra +5s keeps them; the save records them per ability (`ability_mods` under NVDLC03TraitSkilledAE, a trait the host does not hold). Chosen: no repair, since the original keeps Skilled's +5 after a plain RemovePerk and the record cannot tell the two apart. Ruled otherwise: on load, take back a held-by-no-perk ability's recorded mods for co-op hosts ([coop-quest-sync.md](design/coop-quest-sync.md), `crate::revision::take_back_trait_mods`).
 
+- **A mod that overlaps an NVForever feature: warn only, or make the player pick one (#8682).**
+  [design] With a known overlapping plugin enabled and its feature on (so far one entry: Just
+  Loot Menu in `JustAssortedMods.esp` against Quick Loot, from
+  [quick-loot.md](design/quick-loot.md) §2), the launcher's Mods page shows a line, the
+  feature's row on its Settings page carries a line under its note, and the game logs
+  `mod overlap (…)` at start. Both stay on; nothing is turned off. Proposed, not built: when
+  the launcher finds one, or the player turns the feature on with the mod enabled, ask which
+  to keep and turn the feature's row off (or leave the mod off) by their answer; the game
+  itself would never switch a mod off. Ruling for it adds that prompt in the launcher (and
+  the game's Settings page) from the same table, `nvf_settings_layout::mod_overlap`;
+  ruling against keeps the warnings.
+
 ## Not a gameplay decision: what the extender work needs from you (2026-10-25)
 
 
