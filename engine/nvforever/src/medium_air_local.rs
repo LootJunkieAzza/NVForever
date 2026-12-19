@@ -42,7 +42,7 @@ pub const LOCAL_LIGHT_MAX_DIST: f32 = 4500.0;
 /// Base dimensionless scattering strength at 100% volumetric strength (the shader divides
 /// step length `ds` by each light's volumetric radius `r_vol`, so halo brightness is
 /// physically bounded and independent of FNV's oversized ambient-fill light radii).
-pub const BASE_LOCAL_SIGMA: f32 = 0.024;
+pub const BASE_LOCAL_SIGMA: f32 = 0.032;
 
 /// Maximum volumetric halo radius (game units): caps oversized FNV ambient-fill point
 /// lights so they do not wash out the night sky while real lamps keep tight localized halos.

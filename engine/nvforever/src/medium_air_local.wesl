@@ -381,10 +381,7 @@ fn air_local(@builtin(global_invocation_id) id: vec3<u32>) {
                     let u = d2 * l.pos_inv_r2.w;
                     if u < 1.0 {
                         let w = 1.0 - u;
-                        // A wide core (0.16 of the radius squared): the air about a lamp glows evenly instead of
-                        // showing a bright ball at the light's own place, which a lamp model with the light
-                        // set below its head reads as a second lamp [design: play test].
-                        let atten = (w * w) * (0.14 / (u + 0.16));
+                        let atten = (w * w) * (0.14 / (max(u, 0.012) + 0.045));
                         let inv_d = inverseSqrt(max(d2, 1.0));
                         let l_dir_pt = to_l * inv_d;
                         var cone = 1.0;
