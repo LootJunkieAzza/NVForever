@@ -29,6 +29,9 @@ pub mod kind {
     pub const CARRY: u8 = 0x11;
     /// Both ways: a player's dropped items ([`super::Loose`]).
     pub const LOOSE: u8 = 0x12;
+    /// Both ways: shared loot, the host's one copy of every container and body
+    /// ([`crate::loot::Loot`]).
+    pub const LOOT: u8 = 0x17;
     /// Both ways: an explosion that went off in the sender's world ([`super::Blast`]).
     pub const BLAST: u8 = 0x13;
     /// Both ways: mines and traps ([`super::Trap`]).
@@ -1359,6 +1362,7 @@ mod tests {
         for (i, a) in kinds.iter().enumerate() {
             assert!(!kinds[i + 1..].contains(a), "item kind {a:#x} is used twice");
         }
+        assert!(!kinds.contains(&kind::LOOT), "shared loot needs its own item kind");
     }
 
     use super::*;
@@ -1371,6 +1375,9 @@ mod tests {
         for k in all {
             assert!(k <= crate::guard::ITEM_KIND_MAX);
         }
+        assert!(crate::guard::item_kind_known(kind::LOOT));
+        assert!((0x10..=0x2F).contains(&kind::LOOT));
+        assert!(!all.contains(&kind::LOOT));
         assert!(all.iter().enumerate().all(|(i, a)| all[i + 1..].iter().all(|b| a != b)));
         assert!(all[..2].iter().all(|k| *k <= 0x0F) && all[2..].iter().all(|k| (0x10..=0x2F).contains(k)));
     }

@@ -174,6 +174,7 @@ mod browse;
 mod connect;
 mod edition;
 mod games;
+mod loot;
 pub(crate) mod net_settings;
 mod test_service;
 mod areas;
@@ -743,6 +744,9 @@ impl Plugin for CoopPlugin {
             // Always: outside a lobby it discards this player's queued item uses, so a lobby
             // opened later does not send the single player game's ones.
             .add_systems(Update, send_uses.after(voice::pump).before(matches::near))
+            // Like send_uses, consume pickup notices outside a lobby too, so the first
+            // shared frame cannot claim an item picked up in single player.
+            .add_systems(Update, loot::tick.after(replication::replicate).before(follow_looks))
             .add_systems(Update, traps::traps.after(replication::replicate).run_if(coop_runs))
             .add_systems(Update, (replication::dismember_out.before(replication::replicate), replication::dismember_in.after(replication::replicate)).run_if(coop_runs))
             .add_systems(Update, (replication::blasts_out.before(replication::replicate), replication::blasts_in.after(replication::replicate)).run_if(coop_runs))
@@ -2720,6 +2724,7 @@ fn take_events(
                 }
                 coop.state_logged.remove(&id);
                 coop.checks.forget(id);
+                coop.repl.loot.stream_restarted(id);
                 coop.progress.checks.left(id);
                 if id == 0 {
                     coop.host = None;
