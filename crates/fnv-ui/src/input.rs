@@ -198,6 +198,24 @@ pub fn shown(ui: &Ui, t: TileId) -> bool {
 
 /// Whether a tile's own `target` is true.
 pub fn targets(ui: &Ui, t: TileId) -> bool {
+    // A <hotrect> that omits <target> is a button the file meant to be clickable
+    // (#6529, MCM's Scale buttons; the same gap as #6496's _PCButton_ path): the files
+    // that mean "not this one" say so with an explicit <target> 0 (the vanilla
+    // backgrounds do). A <clipwindow> hotrect is the exception: it is a container the
+    // rows inside are read through, not a button in its own right (dialog_menu's
+    // DM_TopicList, a mod menu's window), and making it a target would swallow the
+    // clicks of the rows inside it (#6529 review: the container case). Every other
+    // kind still needs the trait. Where an explicitly targeted tile overlaps one of
+    // these no-target hotrects, the explicit target takes the pointer ([`top_hit`]):
+    // the hotrect fills in where no explicit target lies and does not cover the rows
+    // and tabs inside it or drawn under it (#6529 review; the Stats and Map menus).
+    let tile = ui.tile(t);
+    if tile.kind == "hotrect"
+        && tile.get("target").is_none()
+        && !tile.get("clipwindow").is_some_and(Value::truthy)
+    {
+        return true;
+    }
     flag(ui, t, "target")
 }
 
@@ -248,6 +266,9 @@ struct Place {
     /// Target set to 1 will enforce it to its childs even if child Target is set 0";
     /// hypothesis: to all below it, not only its children].
     forced: bool,
+    /// A hotrect with an explicit `target` true above makes this an explicit-target
+    /// candidate too, not one of the no-`target` hotrects [`targets`] defaults.
+    explicit_forced: bool,
 }
 
 /// A tile's box, from its parent's place, as the layout places it (nvf-play
@@ -290,6 +311,7 @@ fn place(ui: &Ui, t: TileId, parent: Place, measure: &Measure<'_>) -> Place {
         clip_above: parent.clip_above,
         window: parent.window,
         forced: parent.forced,
+        explicit_forced: parent.explicit_forced,
     }
 }
 
@@ -310,6 +332,10 @@ pub struct HitCandidate {
     pub area: Area,
     pub clip: Option<Area>,
     pub depth: f64,
+    /// Its target comes from an explicit `target` trait on the tile or a target hotrect
+    /// above it, not from the no-`target` hotrect default in [`targets`]. An explicit
+    /// target takes the pointer over a default one where they overlap.
+    pub explicit_target: bool,
     /// Drawing order, the tie's break.
     pub order: usize,
 }
@@ -325,9 +351,14 @@ impl HitCandidate {
     }
 }
 
-/// The tile a list of one menu's candidates has on top at `at`.
+/// The tile a list of one menu's candidates has on top at `at`. An explicit target takes
+/// the pointer over a no-`target` hotrect, however they are drawn relative to each other
+/// (it does not cover rows or tabs inside it or under it, #6529 review); otherwise the
+/// highest `depth`, a tie going to the later order.
 pub fn top_hit(ui: &Ui, candidates: &[HitCandidate], at: (f64, f64)) -> Option<Hit> {
-    let top = candidates.iter().filter(|c| c.under_point(at) && ui.is_live(c.under)).max_by(|a, b| a.depth.total_cmp(&b.depth).then(a.order.cmp(&b.order)))?;
+    let top = candidates.iter().filter(|c| c.under_point(at) && ui.is_live(c.under)).max_by(|a, b| {
+        a.explicit_target.cmp(&b.explicit_target).then(a.depth.total_cmp(&b.depth)).then(a.order.cmp(&b.order))
+    })?;
     top.event.filter(|&t| ui.is_live(t)).map(|tile| Hit { under: top.under, tile })
 }
 
@@ -354,7 +385,7 @@ fn hit_candidates_in(ui: &Ui, menu: TileId, measure: &Measure<'_>, by_locus: boo
     if !ui.is_live(menu) || !shown(ui, menu) {
         return out;
     }
-    let root = Place { area: Area::default(), depth: 0.0, clip: None, clip_above: None, window: None, forced: false };
+    let root = Place { area: Area::default(), depth: 0.0, clip: None, clip_above: None, window: None, forced: false, explicit_forced: false };
     let mut order = 0;
     let mut stack = vec![(menu, root)];
     let mut child_depths: Vec<(TileId, f64)> = Vec::new();
@@ -367,11 +398,21 @@ fn hit_candidates_in(ui: &Ui, menu: TileId, measure: &Measure<'_>, by_locus: boo
         let here = place(ui, id, parent, measure);
         order += 1;
         let own = targets(ui, id);
+        let explicit_own = flag(ui, id, "target");
         if (own || here.forced) && hittable_kind(&tile.kind) {
-            out.push(HitCandidate { under: id, event: event_tile(ui, id), area: here.area, clip: here.clip, depth: here.depth, order });
+            out.push(HitCandidate {
+                under: id,
+                event: event_tile(ui, id),
+                area: here.area,
+                clip: here.clip,
+                depth: here.depth,
+                explicit_target: explicit_own || here.explicit_forced,
+                order,
+            });
         }
         let mut below = here;
         below.forced |= own && tile.kind == "hotrect";
+        below.explicit_forced |= explicit_own && tile.kind == "hotrect";
         below.clip_above = here.clip;
         // Under `by_locus` (StartMenu / Mods pages), mirror `nvf_play::tiles::layout`:
         // any `<clipwindow> 1` activates `below.window` so descendant `<clips> 1` tiles
@@ -720,27 +761,13 @@ impl Pointer {
         self.over = new;
     }
 
-    /// Whether a key may act on this tile: shown and a target [hypothesis: as the pointer;
-    /// a disabled button's `target` is 0 (the button_basic prefab copies `_enabled`)].
+    /// Whether a key may act on this tile: shown and a target, the rule of [`targets`] —
+    /// a `<hotrect>` that omits `<target>` is a target too (#6529, #6496; the WMM
+    /// `WMMTrigger.xml` case), so the key path needs no rule of its own [hypothesis: as the
+    /// pointer; a disabled button has `target` 0 (the button_basic prefab copies
+    /// `_enabled`)].
     fn takes_keys(ui: &Ui, t: TileId) -> bool {
         ui.is_live(t) && shown(ui, t) && targets(ui, t)
-    }
-
-    /// Whether a `_PCButton_<key>` shortcut may pulse `t`: shown and live, and either a
-    /// target (`target != 0`) or a `<hotrect>` that omits an explicit `target` trait
-    /// [observed: The Weapon Mod Menu 1.2 (Nexus mod 44515),
-    /// `menus/prefabs/WMM/WMMTrigger.xml` binds `<_PCButton_E> WMMCancel </_PCButton_E>`
-    /// and `<_PCButton_X> WMMTrigger </_PCButton_X>` to `<hotrect name="WMMTrigger">` and
-    /// `<hotrect name="WMMCancel">` which omit `<target>` entirely; hypothesis; design:
-    /// `<hotrect>` tiles exist solely as clickable hit regions, while non-`<hotrect>`
-    /// (`<image>`/`<text>`) tiles without `<target>` stay rejected pending an original-game
-    /// probe, and disabled tiles with `<target>0</target>` or hidden tiles remain ignored].
-    fn takes_pc_key(ui: &Ui, t: TileId) -> bool {
-        if !ui.is_live(t) || !shown(ui, t) {
-            return false;
-        }
-        let tile = ui.tile(t);
-        targets(ui, t) || (tile.kind == "hotrect" && tile.get("target").is_none())
     }
 
     /// `_PCButton_<key>` on the menu names the tile the key clicks [observed: the vanilla
@@ -751,7 +778,7 @@ impl Pointer {
         let Some(name) = ui.tile(menu).get(&pc_button_trait(key)).map(Value::text) else { return };
         let name = name.trim().to_string();
         match ui.resolve(menu, &crate::expr::Src::Named(name.clone())) {
-            Some(t) if t != menu && Self::takes_pc_key(ui, t) => {
+            Some(t) if t != menu && Self::takes_keys(ui, t) => {
                 let c = self.click(ui, t, shift, By::Key(key.to_string()));
                 report.clicks.push(c);
             }
@@ -913,6 +940,89 @@ mod tests {
         assert_eq!(hit(&ui, &[menu], (705.0, 305.0), &no_measure), None);
         // The image target, at alpha 255 by default; the hotrect at alpha 0 above was hit.
         assert_eq!(hit(&ui, &[menu], (705.0, 115.0), &no_measure).map(|h| h.tile), Some(id(&ui, "TestMenu/Main/Arrow")));
+    }
+
+    /// #6529: a <hotrect> that omits <target> is interactive by default (MCM's Scale
+    /// buttons), while one that says <target> 0 stays a background.
+    #[test]
+    fn a_hotrect_without_target_is_hit_and_one_with_target_zero_is_not() {
+        let src = MemSource::default().with(
+            "m.xml",
+            r#"<menu name="HotMenu">
+              <hotrect name="Implicit"> <x> 10 </x> <y> 10 </y> <width> 200 </width> <height> 50 </height> <depth> 1 </depth> </hotrect>
+              <hotrect name="Explicit"> <target> &false; </target> <x> 10 </x> <y> 80 </y> <width> 200 </width> <height> 50 </height> <depth> 1 </depth> </hotrect>
+              <hotrect name="Behind"> <target> &true; </target> <x> 0 </x> <y> 70 </y> <width> 800 </width> <height> 100 </height> <depth> 0 </depth> </hotrect>
+            </menu>"#,
+        );
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&src, "m.xml").unwrap();
+        ui.update();
+        // The omitted-target hotrect takes the pointer where it stands.
+        let h = hit(&ui, &[menu], (50.0, 30.0), &no_measure).unwrap();
+        assert_eq!(h.tile, id(&ui, "HotMenu/Implicit"));
+        // The explicit-target-0 hotrect does not: the click falls through to what is behind.
+        let h = hit(&ui, &[menu], (50.0, 100.0), &no_measure).unwrap();
+        assert_eq!(h.tile, id(&ui, "HotMenu/Behind"), "target 0 stays a background");
+        // targets() agrees with the pointer.
+        assert!(targets(&ui, id(&ui, "HotMenu/Implicit")), "omitted target on a hotrect is a target");
+        assert!(!targets(&ui, id(&ui, "HotMenu/Explicit")), "explicit target 0 is not a target");
+    }
+
+    /// #6529 (review): a no-`target` hotrect used as a container does not swallow the clicks
+    /// of its target children — `event_tile` routes a child's click to the nearest target
+    /// above it, the child itself — while the container stays a target where it stands alone.
+    #[test]
+    fn a_no_target_hotrect_container_leaves_its_target_children_alone() {
+        let src = MemSource::default().with(
+            "m.xml",
+            r#"<menu name="ContMenu">
+              <hotrect name="Box"> <x> 10 </x> <y> 10 </y> <width> 200 </width> <height> 100 </height> <depth> 1 </depth>
+                <hotrect name="Button"> <target> &true; </target> <x> 20 </x> <y> 20 </y> <width> 80 </width> <height> 40 </height> <depth> 2 </depth> </hotrect>
+                <image name="Plain"> <x> 120 </x> <y> 20 </y> <width> 40 </width> <height> 40 </height> <depth> 2 </depth> </image>
+              </hotrect>
+            </menu>"#,
+        );
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&src, "m.xml").unwrap();
+        ui.update();
+        // Over the target child: the child takes the click, not the container.
+        let h = hit(&ui, &[menu], (40.0, 40.0), &no_measure).unwrap();
+        assert_eq!(h.under, id(&ui, "ContMenu/Box/Button"));
+        assert_eq!(h.tile, id(&ui, "ContMenu/Box/Button"), "the target child is clicked as itself");
+        // Over the container but not the child or the plain image: the container is the target.
+        let h = hit(&ui, &[menu], (15.0, 90.0), &no_measure).unwrap();
+        assert_eq!(h.tile, id(&ui, "ContMenu/Box"), "the container is a target where it stands alone");
+        // The plain image is not a target: a click on it falls through to the container.
+        let h = hit(&ui, &[menu], (130.0, 30.0), &no_measure).unwrap();
+        assert_eq!(h.under, id(&ui, "ContMenu/Box/Plain"));
+        assert_eq!(h.tile, id(&ui, "ContMenu/Box"), "the non-target image routes to the container");
+    }
+
+    /// #6529 (review): an explicitly targeted tile takes the pointer over a no-`target`
+    /// hotrect drawn above/after it or containing it, while the hotrect still takes the
+    /// pointer where no explicit target lies.
+    #[test]
+    fn a_no_target_hotrect_does_not_cover_an_explicit_target_under_it() {
+        let src = MemSource::default().with(
+            "m.xml",
+            r#"<menu name="CoverMenu">
+              <hotrect name="Row"> <target>&true;</target> <x> 10 </x> <y> 10 </y> <width> 200 </width> <height> 40 </height> <depth> 0 </depth> </hotrect>
+              <hotrect name="Wrapper"> <x> 0 </x> <y> 0 </y> <width> 300 </width> <height> 100 </height> <depth> 1 </depth> </hotrect>
+              <hotrect name="Button"> <x> 250 </x> <y> 80 </y> <width> 50 </width> <height> 20 </height> <depth> 2 </depth> </hotrect>
+            </menu>"#,
+        );
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&src, "m.xml").unwrap();
+        ui.update();
+        // The explicit target row wins over the higher-depth no-target wrapper over it.
+        let h = hit(&ui, &[menu], (50.0, 30.0), &no_measure).unwrap();
+        assert_eq!(h.tile, id(&ui, "CoverMenu/Row"), "the explicit target takes the pointer over the wrapper");
+        // Outside the row, the no-target wrapper is still a target.
+        let h = hit(&ui, &[menu], (50.0, 80.0), &no_measure).unwrap();
+        assert_eq!(h.tile, id(&ui, "CoverMenu/Wrapper"), "a no-target hotrect is still a target where no explicit one lies");
+        // The explicit button wins over the no-target wrapper containing it.
+        let h = hit(&ui, &[menu], (270.0, 90.0), &no_measure).unwrap();
+        assert_eq!(h.tile, id(&ui, "CoverMenu/Button"), "the explicit child takes the pointer over the wrapper");
     }
 
     #[test]
