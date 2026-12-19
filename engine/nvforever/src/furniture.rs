@@ -375,14 +375,16 @@ impl Furnishings {
         }
         let points = furn::entry_points(&markers, placed.position, placed.rotation[2], placed.scale);
         // One user per reference, except where every marker is a seat of its own
-        // (benches, stools around a table) [design, furniture.md §5].
-        let seats = points.len() > 1 && points.iter().all(|p| matches!(p.marker_id, 14 | 15));
+        // (benches, stools around a table), or a bed's, where each sleeper needs a
+        // sleeping place of its own: a queen bed's two halves, not a twin bed's two
+        // sides (#9016) [design, furniture.md §5].
+        let ids: Vec<u8> = points.iter().map(|p| p.marker_id).collect();
         // Its own earlier use does not count (an actor drawn again).
-        let taken: Vec<(usize, u32)> = self.users.get(&furniture).into_iter().flatten().copied().filter(|(_, u)| *u != who.reference).collect();
-        if !seats && !taken.is_empty() {
+        let taken: Vec<usize> = self.users.get(&furniture).into_iter().flatten().filter(|(_, u)| *u != who.reference).map(|(i, _)| *i).collect();
+        if !furn::one_per_marker(&ids) && !taken.is_empty() {
             return Err(refused(Refusal::Busy, "in use"));
         }
-        let is_taken = |p: &EntryPoint| taken.iter().any(|(i, _)| *i == p.index);
+        let is_taken = |p: &EntryPoint| furn::place_taken(&points, &taken, p);
         let entry = furn::nearest_entry(&points, from, |p| record.marker_enabled(p.index) && !is_taken(p)).ok_or_else(|| {
             // Someone may yet leave an enabled entry point; none enabled stays so.
             if points.iter().any(|p| record.marker_enabled(p.index) && is_taken(p)) {
