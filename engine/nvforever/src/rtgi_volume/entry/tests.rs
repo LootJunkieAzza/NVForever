@@ -76,7 +76,7 @@ fn a_seamless_swap_can_warm_either_side_but_never_another_trip_or_a_refused_devi
         arrival.step(Some(p), false, true, now);
         arrival.step(Some(p), false, false, ms(now, 100));
         let key = RtgiRequest::empty(p, WARM).key();
-        let state = Now { here: Some(p), hook: HookState::Installed, admission: Admission::Granted, open: arrival.admits(Some(p)), views: true, ended: None };
+        let state = Now { here: Some(p), hook: HookState::Installed, admission: Admission::Granted, open: arrival.admits(Some(p)), views: true, bound_before: None, ended: None };
         assert_eq!(plan(Some(key), &state, None), Plan::Bind { new: true });
         let refused = Now { admission: Admission::Refused, ..state };
         assert_eq!(plan(Some(key), &refused, None), Plan::Stock(super::super::plan::Why::Refused));
@@ -267,7 +267,7 @@ fn a_volume_not_drawn_before_the_screen_comes_down_keeps_an_empty_texture_bound(
     // In play (no screen open), with the volume held: the empty texture is bound in its place, a
     // new texture of the same visit, not a first binding.
     let (solved, empty) = (Key { place: p, revision: SOLVED, solved: true }, RtgiRequest::empty(p, GAVE_UP).key());
-    let in_play = Now { here: Some(p), hook: HookState::Installed, admission: Admission::Granted, open: false, views: true, ended: None };
+    let in_play = Now { here: Some(p), hook: HookState::Installed, admission: Admission::Granted, open: false, views: true, bound_before: None, ended: None };
     assert_eq!(plan(Some(empty), &in_play, Some(solved)), Plan::Bind { new: true });
 }
 
