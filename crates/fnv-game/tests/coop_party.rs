@@ -1254,3 +1254,64 @@ fn a_party_guest_sends_a_companions_hire_line_over_the_companions_wire() {
     assert_eq!(host.coop_companion_line(HIRER, clerk(), FormId(I_HIRE)), Ok(true));
     assert_eq!(host.coop_party.leader_of(clerk()), Some(HIRER));
 }
+
+// ---- Listen to Conversation in Party mode (#5218) -------------------------------------
+
+#[test]
+fn the_hosts_listeners_lend_to_its_own_talk_and_not_to_a_guests() {
+    let f = fixture();
+    let (mut host, guest) = host_with_guest(&f, 100.0);
+    // A player listening to the host lends Speech 80 (`Game::coop_listen_boost`).
+    host.coop_listen_boost = [(SPEECH as u16, 80.0)].into_iter().collect();
+    // The guest told nothing: its talk is not offered the Speech line, the host's listener
+    // notwithstanding.
+    let r = open(&mut host, guest, &[]);
+    assert!(!choices(&r).contains(&FormId(I_SPEECH)), "the host's listener does not lend to the guest");
+    assert_eq!(host.coop_listen_boost.get(&(SPEECH as u16)), Some(&80.0), "the host's boost is put back after the guest's run");
+    // The host's own talk is offered it.
+    host.party_leave(1);
+    host.start_dialogue(clerk(), None).unwrap();
+    for _ in 0..8 {
+        if host.dialogue.as_ref().is_some_and(|c| c.line.is_some()) {
+            host.skip_response();
+        }
+    }
+    assert!(shown(&host).contains(&FormId(I_SPEECH)), "the host's listener lends to the host's own talk");
+}
+
+#[test]
+fn a_guest_asks_for_its_choices_again_when_its_listeners_change() {
+    let f = fixture();
+    let (mut host, stand_in) = host_with_guest(&f, 100.0);
+    let mut guest = talking(&f, &mut host, stand_in);
+    assert!(!shown(&guest).is_empty() && !shown(&guest).contains(&FormId(I_SPEECH)), "alone, the guest is not offered the Speech line");
+    // A listener with Speech 80 joins the guest: the guest asks the host, and tells it the
+    // boosted value.
+    guest.coop_listen_boost = [(SPEECH as u16, 80.0)].into_iter().collect();
+    assert!(guest.refresh_listen_choices(), "the host is asked");
+    assert_eq!(guest.party.out, vec![Request::Refresh]);
+    let told = guest.party_my_traits();
+    assert!(told.stats.iter().any(|&(c, v)| c == SPEECH as u16 && v == 80.0), "the listener's Speech is told: {:?}", told.stats);
+    // The host builds the same line's choices again with it: nothing is said again.
+    host.party_set_traits(1, &told);
+    let r = host.party_refresh(1, Some(stand_in), &items(&[]));
+    assert!(r.lines.is_empty(), "no line is said again: {:?}", r.lines);
+    assert!(choices(&r).contains(&FormId(I_SPEECH)), "the boosted Speech passes");
+    guest.party_reply(r);
+    assert!(shown(&guest).contains(&FormId(I_SPEECH)), "the guest shows the new list");
+    // Asked again while its answer is not yet shown, or with no choices on screen, nothing goes.
+    guest.party.out.clear();
+    guest.dialogue.as_mut().unwrap().choices.clear();
+    assert!(!guest.refresh_listen_choices());
+    assert!(guest.party.out.is_empty());
+}
+
+#[test]
+fn a_refresh_without_a_talk_or_out_of_reach_is_refused() {
+    let f = fixture();
+    let (mut host, guest) = host_with_guest(&f, 100.0);
+    assert_eq!(host.party_refresh(1, Some(guest), &items(&[])).then, Then::Refused(Refusal::NoTalk));
+    let _ = open(&mut host, guest, &[]);
+    host.world.get(guest).unwrap().pos = [100_000.0, 0.0, 0.0];
+    assert_eq!(host.party_refresh(1, Some(guest), &items(&[])).then, Then::Refused(Refusal::OutOfReach));
+}

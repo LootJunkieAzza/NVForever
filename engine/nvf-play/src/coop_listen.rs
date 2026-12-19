@@ -1111,6 +1111,22 @@ mod tests {
     }
 
     #[test]
+    fn the_lobby_rows_set_the_switch_and_the_skills_rule() {
+        let mut st = Listen::default();
+        let mut lobby = LobbySettings::default();
+        st.take_rows(&lobby);
+        assert!(st.on() && st.skills_count(), "both on by default");
+        assert!(lobby.set_own(ROW, "0") && lobby.set_own(SKILLS_ROW, "0"));
+        st.take_rows(&lobby);
+        assert!(!st.on() && !st.skills_count());
+        // A guest: the host's rule counts; its own switch stays its own.
+        lobby.set_host(Some(vec![(SKILLS_ROW.to_string(), "1".to_string())]));
+        st.take_rows(&lobby);
+        assert!(st.skills_count(), "the host's rule");
+        assert!(!st.on(), "the guest's own switch");
+    }
+
+    #[test]
     fn every_message_goes_and_comes_back_the_same() {
         let view = View {
             actor: 0x0010_4C0C,
