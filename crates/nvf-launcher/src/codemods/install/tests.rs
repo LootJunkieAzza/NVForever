@@ -320,7 +320,10 @@ fn detects_missing_inactive_or_wrong_version_requirements_and_plugins() {
     fs::write(home.0.plugins_file(), "Required.esp\n*Other.esp\n").unwrap();
     let read = || Local::read(&home.0, active_plugins(&home.0, None).unwrap(), None).unwrap();
     let warnings = read().warnings(&release);
-    assert!(warnings.iter().any(|w| w.contains("missing-mod")));
+    // The rule `>=1.0` in words (#8692).
+    assert!(warnings
+        .iter()
+        .any(|w| w == "Required code mod missing or incompatible: missing-mod (1.0 or later)"));
     assert!(warnings.iter().any(|w| w.contains("Required.esp")));
     let dependency = home.0.root.join("codemods/missing-mod");
     fs::create_dir_all(&dependency).unwrap();
