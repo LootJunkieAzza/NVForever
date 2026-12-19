@@ -42,6 +42,7 @@ mod container_anim_playing;
 mod container_sound_getters;
 mod contested_rules;
 mod crime;
+mod hostile_distance;
 mod itr_crime_events;
 mod critical_player_state;
 mod csty_session;
