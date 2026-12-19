@@ -188,6 +188,7 @@ const HAIR_WORDS: [&str; 4] = ["hair", "beard", "brow", "mustache"];
 pub const DROPLETS_MARK: f32 = 2.0;
 /// `info.x` from this on carries the mark (between an amount's most, 1, and the mark's least, 2;
 /// actor_wet.wesl `NVF_ACTOR_DROPLETS_FROM`).
+#[cfg(test)]
 pub const DROPLETS_FROM: f32 = 1.5;
 
 /// The settings page's Droplets on characters (graphics.rs `actor_droplets`): on by default.
