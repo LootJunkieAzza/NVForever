@@ -396,10 +396,11 @@ pub(crate) fn sneak_now(g: &fnv_game::Game) -> Sneak {
 pub(crate) fn sneak_why(g: &fnv_game::Game) -> (Sneak, Option<FormId>) {
     // Who fights and who searches: `Game::fights_player` and `Game::searches_for_player`
     // (alive, enabled, AI on, no fixture; a searcher would attack the player, #3139).
-    // The table is ordered by FormID: the first of each is the lowest.
-    let fighting = g.awareness.actors.keys().copied().find(|&id| g.fights_player(id));
-    let searching = g.awareness.actors.keys().copied().find(|&id| g.searches_for_player(id));
-    let detector = g.player_detectors_for_sneak().first().copied();
+    // The table is ordered by FormID: the first of each is the lowest. On a co-op guest,
+    // whose actors' AI is off, the host's word of them (`Game::player_sneak_seen`, #8176).
+    let seen = g.player_sneak_seen();
+    let (fighting, searching) = (seen.fighting, seen.searching);
+    let detector = seen.detected_by.first().copied();
     let word = Sneak::of(fighting.is_some(), searching.is_some(), detector.is_some());
     let who = match word {
         Sneak::Danger => fighting,

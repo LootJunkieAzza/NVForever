@@ -490,6 +490,64 @@ fn late_join_and_renegotiation_suppress_stale_item_uses() {
     assert_eq!(item_uses(&host.take_events()), vec![crate::item_use::ItemUse { player: 1, seq: 0, kind: use_kind::DRINK }]);
 }
 
+fn sneak_views(events: &[Event]) -> Vec<crate::sneak::SneakView> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Sneak(v) => Some(v.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The host's sneak view of a guest (#8176) reaches that guest alone, only over the
+/// negotiated lane, the newest once; a guest cannot send one.
+#[test]
+fn the_sneak_view_goes_to_its_own_guest_on_the_negotiated_lane_only() {
+    use crate::sneak::SneakView;
+    let hub = Hub::new();
+    let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+    let mut a = guest(&hub, 2);
+    let mut b = guest(&hub, 3);
+    let mut old = guest(&hub, 4);
+    old.offer.without_sneak();
+    let now = Instant::now();
+    for s in [&mut a, &mut b, &mut old] {
+        s.tick(now);
+    }
+    host.tick(now);
+    for s in [&mut a, &mut b, &mut old] {
+        s.tick(now);
+    }
+    assert_eq!((a.id(), b.id(), old.id()), (Some(1), Some(2), Some(3)));
+    assert!(host.supports(addr(2), features::SNEAK) && !host.supports(addr(4), features::SNEAK));
+    for s in [&mut a, &mut b, &mut old] {
+        s.take_events();
+    }
+    let seen = SneakView { seq: 0, fighting: 0x0010_4F0A, searching: 0, detected_by: vec![0x0010_4F0A] };
+    host.send_sneak(1, seen.clone());
+    host.send_sneak(1, SneakView { detected_by: vec![0x0010_4F0A, 0x0001_0203], ..seen.clone() });
+    let to_old = host.sent.borrow().get(&addr(4)).copied();
+    host.send_sneak(3, seen.clone());
+    assert_eq!(host.sent.borrow().get(&addr(4)).copied(), to_old, "no bytes to a guest without the lane");
+    // Not a guest's to send.
+    assert!(a.supports(addr(1), features::SNEAK));
+    a.send_sneak(0, seen.clone());
+    a.tick(now);
+    b.tick(now);
+    old.tick(now);
+    let got = sneak_views(&a.take_events());
+    assert_eq!(got.len(), 1, "the newer replaces the waiting one: {got:?}");
+    assert_eq!(got[0].detected_by, vec![0x0010_4F0A, 0x0001_0203]);
+    assert!(sneak_views(&b.take_events()).is_empty(), "another guest's view is not this one's");
+    assert!(sneak_views(&old.take_events()).is_empty());
+    // A guest's sneak packet at the host is dropped as the host's own kind.
+    let bad = host.bad_messages(1);
+    host.handle(&encode(&Msg::Sneak(seen)), addr(2), now);
+    assert!(sneak_views(&host.take_events()).is_empty());
+    assert_eq!(host.bad_messages(1), bad + 1);
+}
+
 /// A host's restart for a load goes only to a guest that agreed to it (#5908): one without
 /// the feature hears nothing, and finds the host lost as before.
 #[test]

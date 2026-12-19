@@ -2660,6 +2660,12 @@ pub struct Game<'a> {
     /// host's world (fighting one or ready to attack one), which this game's compass marks
     /// hostile as its own would be; this game runs none of the scripts that turned them.
     pub coop_hostile: BTreeSet<FormId>,
+    /// A co-op guest's: what the host's actors know of this player (who fights it, who
+    /// searches for it, who has it Detected), as the host last said it
+    /// (`crate::coop_sneak`, #8176): this game's actors' AI is off and they detect no
+    /// one, so its sneak word and sneak attacks read this ([`Game::player_sneak_seen`]).
+    /// None: nothing heard lately. Set by the co-op layer; not saved.
+    pub coop_sneak: Option<crate::coop_sneak::SneakSeen>,
     /// A co-op replication guest's: the host's actors whose verdict ([`Game::coop_hostile`]
     /// or not) the host has sent. For these the host's verdict is the guest's view
     /// ([`Game::would_attack_player_in_view`], #8264).
@@ -4349,6 +4355,7 @@ impl<'a> Game<'a> {
             party: Default::default(),
             coop_standing: Default::default(),
             coop_hostile: BTreeSet::new(),
+            coop_sneak: None,
             coop_verdicts: BTreeSet::new(),
             coop_deaths_taken_back: BTreeMap::new(),
             world_logic_off: false,

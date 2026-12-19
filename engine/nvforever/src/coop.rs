@@ -182,6 +182,7 @@ mod drink;
 pub(crate) mod checks;
 mod codemod_sync;
 mod far_combat;
+mod sneak;
 pub(crate) mod leave;
 mod places;
 mod progress;
@@ -492,6 +493,8 @@ pub(crate) struct Coop {
     parting: bool,
     /// The host's script scenes ([`scene::share_scene`]).
     scene: scene::Shared,
+    /// What the host's actors know of each guest, for its sneak word ([`sneak`], #8176).
+    sneak: sneak::Shared,
     /// The host's checks of what guests send against its world ([`checks`]): what each
     /// refused, counted, and the guests' drops and forced resends it keeps count of.
     checks: checks::HostChecks,
@@ -603,6 +606,7 @@ impl Coop {
             leaving: Default::default(),
             parting: false,
             scene: Default::default(),
+            sneak: Default::default(),
             checks: Default::default(),
             actions_in: Vec::new(),
             social_open: social::Open::default(),
@@ -711,7 +715,7 @@ impl Plugin for CoopPlugin {
                         share_npcs,
                         replication::replicate,
                         follow_looks,
-                        follow_npcs,
+                        (follow_npcs, sneak::share_sneak, sneak::follow_sneak).chain(),
                     )
                         .chain()
                         .run_if(coop_runs),
@@ -2943,6 +2947,8 @@ fn take_events(
                 coop.uses_heard.push(u);
             }
             Event::Scene(v) => coop.scene.heard = Some((v, now)),
+            // What the host's actors know of this guest (`sneak`).
+            Event::Sneak(v) => coop.sneak.heard = Some((v, now)),
             Event::Clock(c) => {
                 // Not before this game is kept as the guest's own.
                 if let Some(sim) = sim.as_deref_mut().filter(|_| solo.is_some()) {

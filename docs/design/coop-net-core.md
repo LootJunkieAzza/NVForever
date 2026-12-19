@@ -146,6 +146,23 @@ All of it is sans-IO and tested on its own:
 - Rate buckets are capped at `guard::BUCKETS_MAX`.
 - Every list on the wire has a decode bound.
 
+## The sneak lane (#8176)
+
+[design] An optional kind-32 lane, feature 8176 revision 1 (`features/coop-sneak.wire`,
+`nvf_coop::sneak`): the host's actors' knowledge of one guest's player, from the host to
+that guest alone (`Session::send_sneak`), so the guest's sneak word and sneak attacks follow
+the host's detection (docs/design/detection.md §12).
+
+- Body: `seq` (u16, wrapping), `fighting` and `searching` (u32 references, 0: none), a u8
+  count and that many u32 references, the actors with the guest in their Detected band, at
+  most `sneak::DETECTORS_MAX` (64); a body whose length does not match its count, or a
+  count past the bound, does not parse.
+- Sent every `sneak::EVERY` (250 ms), once, never resent: the newest wins. A guest takes a
+  view only when its number is newer than the last taken (`sneak::Receiver`; after 5 s of
+  silence, any), and the waiting event is replaced by a newer one.
+- Host only: the guard drops a guest's as `HostOnly` and counts it. Sent and taken only
+  where both sides selected the lane; a guest of a host without it goes by its own rule.
+
 ## Writes
 
 - Co-op writes through `fnv_install::guard_write` first, in the home (`fnv_install::EngineHome`):

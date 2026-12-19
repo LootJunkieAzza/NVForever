@@ -1701,7 +1701,7 @@ impl Game<'_> {
     /// GECK wiki SetActorsAI]; such an actor searches for nobody, [`Game::lose_unmeasured`]),
     /// and neither a fixture nor combat-disabled ([`Game::is_fixture`],
     /// [`Game::combat_disabled`]: they never fight).
-    fn takes_part_against_player(&self, actor: FormId) -> bool {
+    pub(crate) fn takes_part_against_player(&self, actor: FormId) -> bool {
         let out = self.world.is_enabled(actor).is_ok_and(|on| !on) || self.world.peek(actor).is_some_and(|r| r.deleted());
         !self.is_dead(actor) && !out && !self.ai_off(actor) && !self.is_fixture(actor) && !self.combat_disabled(actor)
     }

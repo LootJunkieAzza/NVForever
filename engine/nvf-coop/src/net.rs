@@ -15,7 +15,9 @@
 //! ([`Session::send_actors`], [`ActorPose`]). A guest's hits on NPCs go to the host
 //! ([`Session::send_hit`], [`HitView`]), which applies them in its world; what they do
 //! comes back in the states. The NPCs' hits on a guest go the other way
-//! ([`Session::send_hit_to`]). The host's game clock goes to the guests ([`ClockView`],
+//! ([`Session::send_hit_to`]). What its NPCs know of each guest's player (who fights it,
+//! who searches for it, who has it Detected: its sneak word) goes to that guest alone, on an
+//! optional lane ([`Session::send_sneak`], [`SneakView`], #8176). The host's game clock goes to the guests ([`ClockView`],
 //! [`CLOCK_EVERY`]), so do the lines its NPCs are saying ([`LineView`], every
 //! [`LINES_EVERY`] and at once when they change), what its scripts do to its player
 //! ([`SceneView`]), its world's presence and its doors' open flags, page by page
@@ -66,6 +68,7 @@ use std::time::{Duration, Instant};
 
 use crate::guard::{FormCheck, Guard, Kind, Rate, Reason, Rule, Stats, Verdict};
 use crate::item_use::{self, ItemUse, Receiver as ItemUseReceiver, Sender as ItemUseSender};
+use crate::sneak::{self, Receiver as SneakReceiver, Sender as SneakSender, SneakView};
 use crate::rel::{Frame, Reliable, ITEM_MAX, PACKET_BUDGET};
 use crate::seam::{Admission, Admit, Transport};
 use crate::voice::{self, Receiver as VoiceReceiver, Sender as VoiceSender, VoiceFrame};
@@ -120,6 +123,8 @@ pub const FAMILY: u32 = 256;
 // lobby settings, carried by [`crate::repl::Effect::Lobby`] (tag 11), not an effect of its own.
 // 201: the voice lane, an unreliable kind 32 packet ([`crate::voice`]) beside the reliable
 // stream; an older host drops it as an unknown kind.
+// Since the negotiated family, lanes are features (`features/*.wire`): the host's sneak view
+// of each guest ([`crate::sneak`], feature 8176, optional) is one.
 
 /// Negotiated optional text chat lane (`engine/nvf-coop/features/coop-chat.wire`).
 pub const CHAT_FEATURE: u32 = features::CHAT;
@@ -792,6 +797,9 @@ pub enum Msg {
     /// One animated item-use event ([`crate::item_use`]), optional kind-32 lane: a guest's
     /// to the host, and from it to the other guests that negotiated the lane.
     ItemUse(ItemUse),
+    /// What the host's NPCs know of the receiving guest's player ([`crate::sneak`]),
+    /// optional kind-32 lane: from the host to that guest only, the newest wins.
+    Sneak(SneakView),
 }
 
 impl Msg {
@@ -825,6 +833,7 @@ impl Msg {
             Msg::Voice(_) => Kind::Voice,
             Msg::CodemodUnreliable { .. } => Kind::CodemodUnreliable,
             Msg::ItemUse(_) => Kind::ItemUse,
+            Msg::Sneak(_) => Kind::Sneak,
         }
     }
 }
@@ -922,6 +931,9 @@ pub enum Event {
     /// optional lane. On the host, a guest's reaches the other guests only through
     /// [`Session::relay_item_use`].
     ItemUse(ItemUse),
+    /// What the host's NPCs know of this guest's player (guests only; [`Msg::Sneak`]), the
+    /// newest taken.
+    Sneak(SneakView),
 }
 
 impl Event {
@@ -932,13 +944,13 @@ impl Event {
             Event::Welcomed(id) | Event::Lost(id) | Event::Back(id) | Event::Left(id) => Some(*id),
             Event::Joined { id, .. } | Event::State { id, .. } | Event::Look { id, .. } | Event::Named { id, .. } | Event::Reliable { id, .. } | Event::RelReset { id } | Event::Restarted { id } | Event::CodemodUnreliable { id, .. } => Some(*id),
             Event::Incompatible(_) | Event::Refused | Event::HostLost | Event::HostRestarting | Event::HostBack | Event::HostGone | Event::Kicked { .. } => Some(0),
-            Event::Npcs(_) | Event::Hit { .. } | Event::Unlocked { .. } | Event::Clock(_) | Event::Scene(_) | Event::Lines(_) | Event::Presence { .. } | Event::Wear(_) | Event::Door { .. } | Event::Revived { .. } | Event::ReviveAsked { .. } | Event::ReviveAnswered { .. } | Event::Actors { .. } | Event::Voice(_) | Event::ItemUse(_) => None,
+            Event::Npcs(_) | Event::Hit { .. } | Event::Unlocked { .. } | Event::Clock(_) | Event::Scene(_) | Event::Lines(_) | Event::Presence { .. } | Event::Wear(_) | Event::Door { .. } | Event::Revived { .. } | Event::ReviveAsked { .. } | Event::ReviveAnswered { .. } | Event::Actors { .. } | Event::Voice(_) | Event::ItemUse(_) | Event::Sneak(_) => None,
         }
     }
 
     /// One the game needs only the newest of: a newer replaces the one still waiting.
     fn newest_only(&self) -> bool {
-        matches!(self, Event::Clock(_) | Event::Scene(_) | Event::Lines(_))
+        matches!(self, Event::Clock(_) | Event::Scene(_) | Event::Lines(_) | Event::Sneak(_))
     }
 }
 
@@ -1118,6 +1130,9 @@ pub struct Session {
     /// The optional item-use lane: local event numbers and duplicate/order check on heard ones.
     item_use_out: ItemUseSender,
     item_use_in: ItemUseReceiver,
+    /// The optional sneak lane: the host's view numbers, and a guest's order check.
+    sneak_out: SneakSender,
+    sneak_in: SneakReceiver,
 }
 
 impl Session {
@@ -1177,6 +1192,8 @@ impl Session {
             voice_in: VoiceReceiver::default(),
             item_use_out: ItemUseSender::default(),
             item_use_in: ItemUseReceiver::default(),
+            sneak_out: SneakSender::default(),
+            sneak_in: SneakReceiver::default(),
         }
     }
 
@@ -1190,6 +1207,7 @@ impl Session {
         }
         self.host_agreement = None;
         self.item_use_in.clear();
+        self.sneak_in.clear();
         self.world.hit_copies.clear();
         *candidates = vec![to];
         *host = Some(to);
@@ -1603,6 +1621,19 @@ impl Session {
         true
     }
 
+    /// What the host's NPCs know of guest `to`'s player ([`crate::sneak`]): to that guest
+    /// alone, once, numbered here, when it negotiated the lane (host only; the game sends it
+    /// every [`sneak::EVERY`]). The detectors past [`sneak::DETECTORS_MAX`] are left out.
+    pub fn send_sneak(&mut self, to: u8, mut view: SneakView) {
+        if !self.is_host() {
+            return;
+        }
+        let Some(addr) = self.peers.iter().find(|p| p.id == to).and_then(|p| p.addr) else { return };
+        view.detected_by.truncate(sneak::DETECTORS_MAX);
+        view.seq = self.sneak_out.number();
+        self.sock_send(&Msg::Sneak(view), addr);
+    }
+
     /// Guest `except`'s [`Event::ItemUse`], once taken: to every other guest that negotiated
     /// the lane ([`COPIES`] times; host only).
     pub fn relay_item_use(&self, except: u8, item: ItemUse) {
@@ -1710,6 +1741,7 @@ impl Session {
                 *host_lost = true;
                 self.host_agreement = None;
                 self.item_use_in.clear();
+                self.sneak_in.clear();
                 self.world.hit_copies.clear();
                 self.events.push(Event::HostLost);
             }
@@ -1896,6 +1928,9 @@ impl Session {
             return;
         }
         if matches!(msg, Msg::ItemUse(_)) && !self.supports(to, features::ITEM_USE) {
+            return;
+        }
+        if matches!(msg, Msg::Sneak(_)) && !self.supports(to, features::SNEAK) {
             return;
         }
         let bytes = encode(msg);
@@ -2235,7 +2270,7 @@ impl Session {
             }
             // Dropped by the guard: only the host sends these.
             Msg::Welcome { .. } | Msg::Full { .. } | Msg::Incompatible { .. } | Msg::Who | Msg::Kicked { .. } | Msg::Names { .. } | Msg::Restarting => {}
-            Msg::Npcs { .. } | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Clock(_) | Msg::Scene(_) | Msg::Actors { .. } => {}
+            Msg::Npcs { .. } | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Clock(_) | Msg::Scene(_) | Msg::Actors { .. } | Msg::Sneak(_) => {}
             // Checked by the guard (size, the sender's own id, rate); late and repeated
             // frames end here, the rest wait for [`Session::relay_voice`].
             Msg::Voice(f) => {
@@ -2338,6 +2373,7 @@ impl Session {
                 *id = None;
                 self.host_agreement = None;
                 self.item_use_in.clear();
+                self.sneak_in.clear();
                 self.world.hit_copies.clear();
                 for p in std::mem::take(&mut self.peers) {
                     self.push_event(Event::Left(p.id));
@@ -2400,6 +2436,7 @@ impl Session {
                 let Role::Guest { asked, last_hello, .. } = &mut self.role else { return };
                 self.host_agreement = None;
                 self.item_use_in.clear();
+                self.sneak_in.clear();
                 self.world.hit_copies.clear();
                 *asked = true;
                 *last_hello = None;
@@ -2573,6 +2610,12 @@ impl Session {
             Msg::ItemUse(u) => {
                 if Some(u.player) != me && self.item_use_in.take(u.player, u.seq, now) {
                     self.push_event(Event::ItemUse(u));
+                }
+            }
+            // From the host: about this guest's player; a late one is dropped.
+            Msg::Sneak(v) => {
+                if self.sneak_in.take(v.seq, now) {
+                    self.push_event(Event::Sneak(v));
                 }
             }
             // A guest's messages, for the host only; the host's restart is taken above.
@@ -2896,6 +2939,11 @@ impl Link {
     /// [`Session::send_item_use`].
     pub fn send_item_use(&self, kind: u8) -> bool {
         self.with(|s| s.send_item_use(kind))
+    }
+
+    /// [`Session::send_sneak`].
+    pub fn send_sneak(&self, to: u8, view: SneakView) {
+        self.with(|s| s.send_sneak(to, view));
     }
 
     /// [`Session::relay_item_use`].
@@ -3263,6 +3311,13 @@ pub(crate) fn encode(msg: &Msg) -> Vec<u8> {
                 b.extend_from_slice(&body);
             }
         }
+        Msg::Sneak(v) => {
+            let body = sneak::encode(v);
+            b.push(32);
+            b.extend_from_slice(&features::SNEAK.to_le_bytes());
+            b.extend_from_slice(&(body.len() as u16).to_le_bytes());
+            b.extend_from_slice(&body);
+        }
         Msg::Actors { seq, ms, poses } => {
             b.push(31);
             b.extend_from_slice(&seq.to_le_bytes());
@@ -3527,6 +3582,7 @@ pub(crate) fn decode(b: &[u8]) -> Option<Msg> {
                 (features::VOICE, body) => Msg::Voice(voice::decode(body)?),
                 (features::RESTART, []) => Msg::Restarting,
                 (features::ITEM_USE, body) => Msg::ItemUse(item_use::decode(body)?),
+                (features::SNEAK, body) => Msg::Sneak(sneak::decode(body)?),
                 _ => return None,
             };
             r.0 = &[];
@@ -3707,6 +3763,7 @@ mod tests {
             Msg::State { id: 1, seq: 4, state: PlayerState { flags: flag::LIGHT | flag::SNEAKING, light: YELLOW_SPOT, ..state(6.0) } },
             Msg::ItemUse(ItemUse { player: 2, seq: 7, kind: item_use::use_kind::DRINK }),
             Msg::ItemUse(ItemUse { player: 0, seq: u16::MAX, kind: item_use::use_kind::INJECT }),
+            Msg::Sneak(SneakView { seq: 4, fighting: 0x0010_4F0A, searching: 0x0001_0203, detected_by: vec![0x0010_4F0A, 7] }),
             Msg::Bye { id: 3 },
             Msg::Restarting,
         ] {
