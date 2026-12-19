@@ -186,6 +186,8 @@ pub(crate) fn add(app: &mut App) {
     }
     if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
         device::add(render_app, link);
+        // Added after PipelineDiskCachePlugin so its finish hook sees the installed cache.
+        app.add_plugins(device::EntryKernelStartupPlugin);
     }
 }
 

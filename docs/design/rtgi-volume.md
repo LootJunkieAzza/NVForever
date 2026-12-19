@@ -495,8 +495,10 @@ render world has admitted the device (the entry's stage one: ray queries, the ke
 lighting hook installed, the fullest view's layout; and the live updates' stores to the format), the
 driver asks for the empty texture (`RtgiRequest::window_empty`, revision 1) whenever none of the
 visit's is there, as the made window does, so that under the visit's screen its readers are made
-(plan.rs). The window's kernel (`Target::Texture`) is made on a thread of its own; a kernel that
-could not be made ends the window as a refused device does. Another visit (a door's travel, a load,
+(plan.rs). The window's kernel (`Target::Texture`) is made on a thread of its own and tested once
+there ([rtgi-entry.md, "The kernels' self-test"](rtgi-entry.md#the-kernels-self-test), #8761); a
+kernel that could not be made, or failed its self-test twice, ends the window as a refused device
+does. Another visit (a door's travel, a load,
 another worldspace, an interior) ends the window: its workers' jobs dropped (a job let go is asked
 to stop, and what it gives after that is dropped on its own thread, a scene's room under the
 device's gate, so no finished scene keeps its allowances on the shared budget), its scene, room,

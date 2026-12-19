@@ -117,6 +117,10 @@
 //! one; the temporary file such a crash leaves is removed by a later run once it is
 //! [`STALE_TEMP_SECS`] old. A driver cache whose contents did not change is not written
 //! again, and one past the cap is not even copied out again that run.
+//!
+//! **After a bounce-light kernel failed its self-test** (#8761, rtgi_volume/kernel_test.rs) the
+//! driver cache is not saved again that run and its file is removed, once no save of it is being
+//! written: the cache holds the bad binary, which a `VkPipelineCache` cannot drop alone.
 
 use crate::pipeline_gate::PipelineGate;
 use bevy::prelude::*;
@@ -159,6 +163,33 @@ static OUTSIDE: AtomicU32 = AtomicU32::new(0);
 /// moment saves the cache with it, as for a pipeline Bevy was asked for.
 pub(crate) fn outside_pipelines_made() {
     OUTSIDE.fetch_add(1, Relaxed);
+}
+
+/// A bounce-light kernel failed its self-test this run (#8761, rtgi_volume/kernel_test.rs): the
+/// driver cache holds the bad binary under that kernel's key, and a `VkPipelineCache` cannot drop
+/// one entry, so this run does not save the driver cache again and its saved file is removed
+/// ([`driver_after_self_test`]); the next start compiles that kernel anew. The composed shaders
+/// and the pipeline list are kept as before.
+static SELF_TEST_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// A kernel made through the driver cache failed its self-test ([`SELF_TEST_FAILED`]).
+pub(crate) fn kernel_failed_self_test() {
+    SELF_TEST_FAILED.store(true, Relaxed);
+}
+
+/// Whether the driver cache is to be let go and its file removed now: after a failed self-test,
+/// once no save of it is being written (a save under way would write the file again after the
+/// removal), while it is still kept.
+fn driver_after_self_test(failed: bool, writing: bool, kept: bool) -> bool {
+    failed && !writing && kept
+}
+
+fn remove_driver_file(file: &Path) {
+    match std::fs::remove_file(file) {
+        Ok(()) => info!("pipeline cache: a kernel failed its self-test (#8761): {} removed and not saved again this run; the next start compiles anew", file.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => info!("pipeline cache: a kernel failed its self-test (#8761): not saved this run, none at {}", file.display()),
+        Err(e) => warn!("pipeline cache: a kernel failed its self-test (#8761): not saved again this run; {} not removed: {e}", file.display()),
+    }
 }
 
 /// The composed shaders' file in the cache folder.
@@ -457,6 +488,11 @@ impl Plugin for PipelineDiskCachePlugin {
 /// the first loading screen came down), or the run ends normally. Its mark goes.
 fn end_warming(mut exit: MessageReader<AppExit>, mut disk: ResMut<DiskCache>) {
     let exiting = exit.read().next().is_some();
+    if exiting && driver_after_self_test(SELF_TEST_FAILED.load(Relaxed), disk.writing.load(Relaxed), disk.driver.is_some()) {
+        if let Some((_, file)) = disk.driver.take() {
+            remove_driver_file(&file);
+        }
+    }
     if disk.warming.is_none() {
         return;
     }
@@ -682,7 +718,17 @@ fn composed_save_due(changed: bool, pending_new: u32, since_composed: Option<f64
     changed && (since_composed.is_none_or(|s| s >= COMPOSED_MIN_GAP_SECS) || pending_new >= COMPOSED_NEW_BATCH)
 }
 
-fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>) {
+fn save_when_quiet(mut exit: MessageReader<AppExit>, gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>) {
+    let exiting = exit.read().next().is_some();
+    if !exiting && driver_after_self_test(SELF_TEST_FAILED.load(Relaxed), disk.writing.load(Relaxed), disk.driver.is_some()) {
+        if let Some((_, file)) = disk.driver.take() {
+            IoTaskPool::get()
+                .spawn(async move {
+                    remove_driver_file(&file);
+                })
+                .detach();
+        }
+    }
     let Some(gate) = gate else { return };
     let now = Instant::now();
     if gate.busy() > 0 {
@@ -701,7 +747,7 @@ fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>)
     // background save thread, not on the main thread or IoTaskPool.
     // Once over the cap (`save_driver`) nothing more is written this run: the contents are
     // not copied out only to be thrown away.
-    let driver = disk.driver.clone().filter(|_| disk.driver_saved.load(Relaxed) != OVER_CAP);
+    let driver = disk.driver.clone().filter(|_| !SELF_TEST_FAILED.load(Relaxed) && disk.driver_saved.load(Relaxed) != OVER_CAP);
     let since_composed = disk.last_composed_save.map(|t| now.duration_since(t).as_secs_f64());
     let composed = disk.composed.clone().filter(|(store, _)| {
         composed_save_due(store.changed(), store.pending_new(), since_composed)
@@ -723,14 +769,14 @@ fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>)
         let _writing = ClearOnDrop(writing);
         // `get_data` is a driver call: not while the device is being switched (the gate
         // bevy_render's compile tasks hold for the same reason).
-        let data = driver.and_then(|(cache, file)| {
+        let data = driver.filter(|_| !SELF_TEST_FAILED.load(Relaxed)).and_then(|(cache, file)| {
             let _gate = bevy::render::render_resource::RENDER_DEVICE_API_GATE
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             cache.get_data().map(|d| (d, file))
         });
         if let Some((data, file)) = data {
-            save_driver(&data, &file, &driver_saved, asked);
+            save_driver_checked(&data, &file, &driver_saved, asked, &SELF_TEST_FAILED);
         }
         if let Some((store, file)) = composed {
             let began = Instant::now();
@@ -774,7 +820,18 @@ const OVER_CAP: u64 = u64::MAX;
 /// Write the driver cache's contents unless they are what was written last. Past
 /// [`MAX_DRIVER_BYTES`] the file is removed instead, so the next run starts a new cache
 /// (this one holds everything it was loaded with, so it would never fit again).
+#[cfg(test)]
 fn save_driver(data: &[u8], file: &Path, saved: &AtomicU64, asked: u32) {
+    let never = AtomicBool::new(false);
+    save_driver_checked(data, file, saved, asked, &never);
+}
+
+/// Write the driver cache's contents unless they are what was written last or a kernel self-test
+/// failed (`aborted`). If `aborted` flips while `write_replacing` runs, remove the written file.
+fn save_driver_checked(data: &[u8], file: &Path, saved: &AtomicU64, asked: u32, aborted: &AtomicBool) {
+    if aborted.load(Relaxed) {
+        return;
+    }
     if data.len() > MAX_DRIVER_BYTES {
         if saved.swap(OVER_CAP, Relaxed) != OVER_CAP {
             match std::fs::remove_file(file) {
@@ -792,11 +849,23 @@ fn save_driver(data: &[u8], file: &Path, saved: &AtomicU64, asked: u32) {
     let began = Instant::now();
     match write_replacing(file, &driver_file(data, hash)) {
         Ok(()) => {
-            saved.store(hash, Relaxed);
-            info!("pipeline cache: saved {} bytes ({asked} pipelines asked) in {:.0} ms to {}", data.len(), began.elapsed().as_secs_f64() * 1000.0, file.display());
+            if finish_driver_save(file, saved, hash, aborted.load(Relaxed)) {
+                info!("pipeline cache: saved {} bytes ({asked} pipelines asked) in {:.0} ms to {}", data.len(), began.elapsed().as_secs_f64() * 1000.0, file.display());
+            }
         }
         Err(e) => warn!("pipeline cache: not saved to {}: {e}", file.display()),
     }
+}
+
+/// Record `hash` after `write_replacing` when healthy, or remove `file` when a self-test failed
+/// during the write (#8761).
+fn finish_driver_save(file: &Path, saved: &AtomicU64, hash: u64, aborted: bool) -> bool {
+    if aborted {
+        remove_driver_file(file);
+        return false;
+    }
+    saved.store(hash, Relaxed);
+    true
 }
 
 /// Write the pipeline list, with what was asked since the last loading screen came down.
@@ -1279,6 +1348,38 @@ mod tests {
         assert!(file.exists());
         save_driver(&vec![0; MAX_DRIVER_BYTES + 1], &file, &saved, 2);
         assert!(!file.exists(), "over the cap: removed, not left to be read and grow again");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn after_a_failed_self_test_the_driver_cache_goes_once_no_save_is_being_written() {
+        assert!(driver_after_self_test(true, false, true));
+        assert!(!driver_after_self_test(true, true, true), "a save under way would write it again");
+        assert!(!driver_after_self_test(true, false, false), "already let go, or never kept");
+        assert!(!driver_after_self_test(false, false, true), "a healthy run saves as before");
+    }
+
+    #[test]
+    fn a_failed_self_test_skips_saving_and_removes_a_racing_write() {
+        let dir = scratch("self-test-abort");
+        let file = dir.join("wgpu_pipeline_cache_vulkan_9_9.bin");
+        let saved = AtomicU64::new(0);
+        let aborted = AtomicBool::new(true);
+        save_driver_checked(b"made up cache", &file, &saved, 4, &aborted);
+        assert!(!file.exists(), "aborted before write: nothing written");
+        assert_eq!(saved.load(Relaxed), 0);
+
+        // Simulate a write that completed just as the self-test failure flag flipped true.
+        write_replacing(&file, b"made up cache").unwrap();
+        assert!(!finish_driver_save(&file, &saved, 0x1234, true));
+        assert!(!file.exists(), "racing write removed immediately");
+        assert_eq!(saved.load(Relaxed), 0);
+
+        // Healthy write records its hash and leaves the file in place.
+        write_replacing(&file, b"made up cache").unwrap();
+        assert!(finish_driver_save(&file, &saved, 0x5678, false));
+        assert!(file.exists());
+        assert_eq!(saved.load(Relaxed), 0x5678);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

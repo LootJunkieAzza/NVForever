@@ -660,6 +660,13 @@ impl Points {
         Points { texels: vec![[0; 3]; n], positions, slab_step: 0, atlas: [0; 3], lists: vec![[0; 2]; n], near: Vec::new() }
     }
 
+    /// One point and no triangle listed near it, laid out as a window of one place (texel 1, 1, 1 of a texture of
+    /// [3, 3, 12], slabs 3 apart; [`Points::window`]): the kernels' self-test's ([`crate::self_test`]), whose rays
+    /// are to be answered by the structure alone.
+    pub(crate) fn alone(position: V3) -> Points {
+        Points { texels: vec![[1; 3]], slab_step: 3, atlas: [3, 3, 12], ..Points::bare(vec![position]) }
+    }
+
     /// The points with triangles near them, all those triangles, and the most of a point.
     pub fn near(&self) -> [usize; 3] {
         [self.lists.iter().filter(|l| l[1] > 0).count(), self.lists.iter().map(|l| l[1] as usize).sum(), self.lists.iter().map(|l| l[1] as usize).max().unwrap_or(0)]

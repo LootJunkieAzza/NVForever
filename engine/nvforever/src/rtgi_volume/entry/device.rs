@@ -152,15 +152,40 @@ struct Device<'w> {
     pipelines: Option<Res<'w, PipelineCache>>,
 }
 
-/// Once a frame: stage one, once the lighting hook is known (a hook that failed refuses it); and
-/// what 5b's extraction ended.
-fn answer(link: Res<Link>, gpu: Device, state: Option<Res<RtgiGpu>>, mut told: Local<Option<(Place, u64)>>) {
-    let mut s = link.lock();
+/// Start compilation once the render device and the driver's cache are installed, before rendering.
+pub(super) struct EntryKernelStartupPlugin;
+
+impl Plugin for EntryKernelStartupPlugin {
+    fn build(&self, _app: &mut App) {}
+
+    fn finish(&self, app: &mut App) {
+        let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) else { return };
+        let world = render.world();
+        let Some(link) = world.get_resource::<Link>() else { return };
+        start_kernels(
+            link,
+            &mut link.lock(),
+            world.get_resource::<RenderDevice>(),
+            world.get_resource::<RenderQueue>(),
+            world.get_resource::<RenderAdapter>(),
+            world.get_resource::<PipelineCache>(),
+        );
+    }
+}
+
+fn start_kernels(
+    link: &Link,
+    s: &mut Shared,
+    device: Option<&RenderDevice>,
+    queue: Option<&RenderQueue>,
+    adapter: Option<&RenderAdapter>,
+    pipelines: Option<&PipelineCache>,
+) {
     // [observed 2026-11-26, smoke, three games loading at once] Made cold the kernels took 2.6 s,
     // and a first visit ran out of its limit waiting for them: they are made as soon as the device
     // has ray queries, before the rest of stage one (the hook) can be asked.
     if !s.kernels_asked && !s.refuse {
-        if let (Some(device), Some(adapter)) = (gpu.device.as_deref().filter(|d| nvf_rtgi_live::supported(d.wgpu_device()).is_ok()), gpu.adapter.as_deref()) {
+        if let (Some(device), Some(queue), Some(adapter)) = (device.filter(|d| nvf_rtgi_live::supported(d.wgpu_device()).is_ok()), queue, adapter) {
             s.kernels_asked = true;
             // [design, #8069] Not on an adapter the known-crash rule refuses (admit.rs
             // `driver_rule`; stage one below says the refusal): nothing of the bounce light's is
@@ -174,13 +199,20 @@ fn answer(link: Res<Link>, gpu: Device, state: Option<Res<RtgiGpu>>, mut told: L
                     }
                     s.live = Some(live);
                 }
-                let cache = gpu.pipelines.as_deref().and_then(PipelineCache::wgpu_pipeline_cache).cloned();
-                if let Err(e) = make_kernels(link.clone(), device.wgpu_device().clone(), cache) {
+                let cache = pipelines.and_then(PipelineCache::wgpu_pipeline_cache).cloned();
+                if let Err(e) = make_kernels(link.clone(), device.wgpu_device().clone(), wgpu::Queue::clone(queue), cache) {
                     s.kernels = Some(Err(e));
                 }
             }
         }
     }
+}
+
+/// Once a frame: fall back to asking for kernels when the device arrived after plugin finish,
+/// answer stage one once the lighting hook is known, and answer what 5b's extraction ended.
+fn answer(link: Res<Link>, gpu: Device, state: Option<Res<RtgiGpu>>, mut told: Local<Option<(Place, u64)>>) {
+    let mut s = link.lock();
+    start_kernels(&link, &mut s, gpu.device.as_deref(), gpu.queue.as_deref(), gpu.adapter.as_deref(), gpu.pipelines.as_deref());
     if s.capability.is_none() && hook_state() != HookState::Pending {
         if let (Some(device), Some(queue), Some(adapter), Some(layouts)) = (&gpu.device, &gpu.queue, &gpu.adapter, &gpu.layouts) {
             // The known-crash rule (#8069) after the ray queries, which the device's features answer
@@ -348,14 +380,16 @@ pub(super) fn live_writes(features: wgpu::TextureFormatFeatures, limits: &wgpu::
 /// first finds them there; then, where live updates were admitted, theirs on another thread, so
 /// that an entry never waits for it ([observed 2026-11-26] a cold build of a kernel took 1.2-2.6
 /// s; [observed 2026-11-28] 1.4-2.2 s for the two on every start, the driver's own cache not
-/// answering). Made at once, the two take about the longer one's time, not both. An error where
-/// no thread is to be had.
-fn make_kernels(link: Link, device: wgpu::Device, cache: Option<wgpu::PipelineCache>) -> Result<(), String> {
+/// answering). Made at once, the two take about the longer one's time, not both. Each is tested
+/// once on the thread that made it (rtgi_volume/kernel_test.rs, #8761): one that fails it twice is
+/// the kernels' error (the entry refused: the stock light in every interior), the live lane's the
+/// lane's (no live updates). An error where no thread is to be had.
+fn make_kernels(link: Link, device: wgpu::Device, queue: wgpu::Queue, cache: Option<wgpu::PipelineCache>) -> Result<(), String> {
     std::thread::Builder::new().name("rtgi entry kernels".into()).spawn(move || {
         let start = Instant::now();
         let made = |target: Target| {
-            let _gate = gate();
-            Kernel::cached(&device, target, cache.as_ref()).map(Arc::new)
+            let name = if target == Target::Reach { "the reach kernel" } else { "the moments kernel" };
+            super::super::kernel_test::made(&device, &queue, target, cache.as_ref(), "rtgi entry", name)
         };
         let kernels = std::thread::scope(|s| {
             let moments = std::thread::Builder::new().name("rtgi entry kernel".into()).spawn_scoped(s, || made(Target::Moments));
@@ -365,6 +399,12 @@ fn make_kernels(link: Link, device: wgpu::Device, cache: Option<wgpu::PipelineCa
                 // No second thread: made here after the first.
                 Err(_) => made(Target::Moments),
             };
+            // One refused: the other, made, is let go under the gate, as kernels are made and let go (kernel_test.rs).
+            if let Some(why) = reach.as_ref().err().or(moments.as_ref().err()).cloned() {
+                let _gate = gate();
+                drop((reach, moments));
+                return Err(why);
+            }
             Ok::<_, String>([reach?, moments?])
         });
         info!("rtgi entry: the kernels: {:.1} ms on a thread of their own ({})", start.elapsed().as_secs_f64() * 1e3, kernels.as_ref().map_or_else(String::as_str, |_| "made"));
@@ -377,10 +417,7 @@ fn make_kernels(link: Link, device: wgpu::Device, cache: Option<wgpu::PipelineCa
             let theirs = link.clone();
             let made = std::thread::Builder::new().name("rtgi live kernel".into()).spawn(move || {
                 let start = Instant::now();
-                let kernel = {
-                    let _gate = gate();
-                    Kernel::cached(&device, Target::Texture, cache.as_ref()).map(Arc::new)
-                };
+                let kernel = super::super::kernel_test::made(&device, &queue, Target::Texture, cache.as_ref(), "rtgi live", "the kernel");
                 info!("rtgi live: the kernel: {:.1} ms on a thread of its own ({})", start.elapsed().as_secs_f64() * 1e3, kernel.as_ref().map_or_else(String::as_str, |_| "made"));
                 if kernel.is_ok() {
                     crate::pipeline_disk_cache::outside_pipelines_made();
