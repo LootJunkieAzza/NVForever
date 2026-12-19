@@ -324,9 +324,10 @@ on fixture folders and a fixture zip/tar.gz (no real release is downloaded by an
   `releases/latest` answers 404); it counts when it is later than the launcher's own version
   (the workspace version, the same as the game's in a release archive).
 - **Which file.** The archive for this build's target, by the exact name the release workflow
-  packs (`.github/workflows/release.yml`): `NVForever-<tag>-x86_64-pc-windows-msvc.zip` on
-  Windows, `NVForever-<tag>-x86_64-unknown-linux-gnu.tar.gz` on Linux. Another system, or a
-  release without that file, gets the release page only.
+  packs   (`.github/workflows/release.yml`): `NVForever-<tag>-x86_64-pc-windows-msvc.zip` on
+  Windows, `NVForever-<tag>-x86_64-unknown-linux-gnu.tar.gz` on Linux, and
+  `NVForever-<tag>-aarch64-apple-darwin.tar.gz` on Apple Silicon macOS. Another system, or
+  a release without that file, gets the release page only.
 - **Integrity.** Every release carries `SHA256SUMS.txt` (the publish job's `sha256sum *`). The
   launcher reads it first, hashes the archive as it arrives and compares; no list, no line for
   the archive, or a different hash: nothing is installed (the partial file is deleted). This

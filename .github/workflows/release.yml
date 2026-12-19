@@ -1,7 +1,8 @@
 name: release
 
-# Builds every program NVForever has (fnvtool, nvforever, nvf-viewer) for Windows and
-# Linux and publishes them as a GitHub release. Runs when a version tag (v*) is pushed,
+# Builds every program NVForever has (fnvtool, nvforever, nvf-viewer) for Windows, Linux
+# and Apple Silicon macOS and publishes them as a GitHub release. Runs when a version tag
+# (v*) is pushed,
 # or by hand (Actions tab > release > Run workflow, naming the tag): a hand run builds
 # the chosen branch's head and creates the tag there if it does not exist yet.
 # No game data is packaged: the archives hold our programs, the schemas they read and

@@ -56,6 +56,11 @@ On Linux use the `.sh` launchers and pass `--data` (or set `Path=` under `[Game]
 home's `NVForever.ini`). Settings, saves, logs and crash reports go to
 `Documents\My Games\NVForever` (or `NVFOREVER_HOME`); caches to `%LOCALAPPDATA%\NVForever\cache`.
 
+The macOS archive is for Apple Silicon (arm64) and uses Metal. Run `./nvforever.sh` from
+Terminal; it asks for your game folder on first start. Settings, saves and logs go to
+`~/Library/Application Support/NVForever`. The build is not code-signed or notarized, so
+macOS may ask you to confirm its first launch in System Settings → Privacy & Security.
+
 `nvforever` finds `schemas/` beside itself, so it runs with or without its launcher.
 Run `nvf-viewer` through its launcher (or pass `--esm-schema` and `--nif-schema`): its
 built-in schema defaults point at the build machine's checkout.
