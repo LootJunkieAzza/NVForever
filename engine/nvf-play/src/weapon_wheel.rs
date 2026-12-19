@@ -385,9 +385,9 @@ fn run_aid(time: AidTime, mut aid: ResMut<WheelAid>, mut hotkeys: ResMut<Hotkeys
                     continue;
                 };
                 let kind = sim.forms.item(id).map(|i| i.kind);
-                let (mods, condition) = sim.world.inventory_mut(FormId::PLAYER_REF).ok().and_then(|inv| inv.groups().find(|g| g.0 == id).map(|g| (g.1.mods, g.1.condition))).unwrap_or((0, None));
+                let (mods, condition, equipment_id) = sim.world.inventory_mut(FormId::PLAYER_REF).ok().and_then(|inv| inv.groups().find(|g| g.0 == id).map(|g| (g.1.mods, g.1.condition, g.1.equipment_id))).unwrap_or((0, None, None));
                 let name = sim.name(id).as_deref().unwrap_or("?").to_string();
-                let slot = Slot { item: id.0, mods, condition };
+                let slot = Slot { item: id.0, mods, condition, equipment_id };
                 match hotkeys.assign(n, slot, kind) {
                     Ok(_) => info!("hotkeys: slot {} holds {name} ({id}){}", n + 1, slot.condition_note()),
                     Err(e) => warn!("test aid NVF_PLAY_TEST_HOTKEYS: {name} not assigned: {e:?}"),
@@ -629,7 +629,7 @@ fn read(
     // mouse wheel steps to the next hotkey (up) or the one before holding a carried
     // weapon not in hand [design: docs/design/tweaks.md].
     let notches = scroll.as_ref().map_or(0.0, |s| s.delta.y);
-    let wheel_steps = tweaks.as_ref().is_some_and(|t| t.wheel_cycles_hotkeys) && notches != 0.0 && !crate::quick_loot::holds_input() && !control.third_person_view() && !scope.is_some_and(|s| s.on);
+    let wheel_steps = tweaks.as_ref().is_some_and(|t| t.wheel_cycles_hotkeys) && !input.wheel_consumed(notches) && notches != 0.0 && !crate::quick_loot::holds_input() && !control.third_person_view() && !scope.is_some_and(|s| s.on);
     // Up the list: the wheel rolled up, or the D-pad's right (the tweak above).
     let up = if wheel_steps { Some(notches > 0.0) } else { pad_step };
     if let (Some(up), false, false, false, false, false) = (up, f.blocked, was_open, wheel.is_open(), hotkeys_off, reloading_blocks) {

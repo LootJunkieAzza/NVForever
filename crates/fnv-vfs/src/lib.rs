@@ -12,6 +12,8 @@
 
 #[cfg(feature = "contained-fs")]
 pub mod anchored;
+/// Archive access for tools inspecting individual source files before mounting.
+pub use fnv_bsa as bsa;
 pub mod data_setup;
 
 use fnv_bsa::{Archive, ArchiveFile, BsaError, FileRecord, FolderRecord, Header, StoredBlock};
