@@ -4087,6 +4087,7 @@ fn open(
     mut next: ResMut<NextState<PlayState>>,
     wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
     (script, mut seen, mut request): (Option<Res<crate::script::ScriptState>>, Local<u64>, ResMut<PageRequest>),
+    form: Option<Res<FormOver>>,
     (photo, live_tool, phase3f, phase3g): PauseOpenBlocks<'_>,
 ) {
     let keys = keys.snapshot();
@@ -4117,7 +4118,9 @@ fn open(
     // Esc closes the weapon wheel (`crate::weapon_wheel`), photo mode (`crate::photo_mode`),
     // a live tool (`crate::live_tool`, also in the frame it closed), or an open modal
     // `ui-menus` panel (`crate::codemod_p3f`), not the game.
-    if (wheel.is_some_and(|w| w.holds_input())
+    // A form such as the co-op join error keeps Esc through its dismissal frame.
+    if (!no_form(form)
+        || wheel.is_some_and(|w| w.holds_input())
         || photo.is_some_and(|p| p.on)
         || live_tool.is_some_and(|t| t.holds())
         || phase3f.is_some_and(|b| b.has_modal_open())
@@ -7535,10 +7538,7 @@ mod tests {
         }
     }
 
-    /// Esc over a live tool (`crate::live_tool`) is the tool's: no pause menu, also in the
-    /// frame the tool closed on it; the next Esc pauses.
-    #[test]
-    fn esc_over_a_live_tool_opens_no_pause_menu() {
+    fn pause_open_app() -> App {
         let mut app = App::new();
         app.init_resource::<ButtonInput<KeyCode>>().init_resource::<Time>().init_resource::<PlayClock>()
             .init_resource::<PauseAid>().init_resource::<Paused>().init_resource::<Page>()
@@ -7546,12 +7546,34 @@ mod tests {
             .init_resource::<PageRequest>().init_resource::<crate::live_tool::LiveTool>()
             .add_systems(PreUpdate, crate::live_tool::settle)
             .add_systems(Update, open);
-        let esc = |app: &mut App| {
-            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-            keys.release(KeyCode::Escape);
-            keys.clear();
-            keys.press(KeyCode::Escape);
-        };
+        app
+    }
+
+    fn esc(app: &mut App) {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.release(KeyCode::Escape);
+        keys.clear();
+        keys.press(KeyCode::Escape);
+    }
+
+    #[test]
+    fn esc_dismissing_a_form_does_not_pause_the_game() {
+        let mut app = pause_open_app();
+        app.insert_resource(FormOver(true));
+        esc(&mut app);
+        app.update();
+        assert!(!app.world().resource::<Paused>().0);
+        app.world_mut().resource_mut::<FormOver>().0 = false;
+        esc(&mut app);
+        app.update();
+        assert!(app.world().resource::<Paused>().0);
+    }
+
+    /// Esc over a live tool (`crate::live_tool`) is the tool's: no pause menu, also in the
+    /// frame the tool closed on it; the next Esc pauses.
+    #[test]
+    fn esc_over_a_live_tool_opens_no_pause_menu() {
+        let mut app = pause_open_app();
         app.world_mut().resource_mut::<crate::live_tool::LiveTool>().open("test");
         esc(&mut app);
         app.update();

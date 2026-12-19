@@ -904,7 +904,7 @@ fn input(
     lobby: Option<Res<crate::lobby_settings::LobbySettings>>,
     mut split: Option<ResMut<crate::split_screen::SplitScreen>>,
     (mut loadout, book, mut chat, mates): (Option<ResMut<crate::emotes::EmoteSlots>>, Option<Res<crate::emotes::EmoteBook>>, Option<ResMut<crate::coop_voice::VoiceChat>>, Option<Res<crate::coop_mates::SocialMates>>),
-    (mut wheel, mut moved, hold, mut wheel_px): (MessageReader<bevy::input::mouse::MouseWheel>, MessageReader<bevy::window::CursorMoved>, Option<Res<crate::menu::WheelHold>>, Local<f32>),
+    (mut wheel, mut moved, hold, mut wheel_px, form_over): (MessageReader<bevy::input::mouse::MouseWheel>, MessageReader<bevy::window::CursorMoved>, Option<Res<crate::menu::WheelHold>>, Local<f32>, Option<Res<crate::pause::FormOver>>),
 ) {
     let wheel_steps = wheel_steps(&mut wheel_px, wheel.read().map(|w| if w.unit == bevy::input::mouse::MouseScrollUnit::Line { w.y } else { w.y / 40.0 }).sum());
     let pointer_moved = moved.read().count() > 0;
@@ -1174,7 +1174,7 @@ fn input(
             }
         }
     }
-    if screen.mode.is_none() {
+    if screen.mode.is_none() || form_over.as_deref().is_some_and(|f| f.0) {
         return;
     }
     // The frame it opened in, the keys were the menu's.
