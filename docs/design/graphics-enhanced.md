@@ -1538,8 +1538,11 @@ removed the effect or striped the road's lip. Rocks stay subtle with it; that wa
   of texels stretches down the face. `S = smoothstep(cos 80°, cos 60°, u)`, with `u` the
   absolute cosine between the mesh face's geometric normal and up: whole up to 60 degrees
   from horizontal, 0 from 80 degrees. The geometric normal is the cross product of the
-  world position's screen derivatives, taken at the top of the fragment before any
-  discard, not the interpolated vertex normal, which smoothing tilts towards up on a lip;
+  position's screen derivatives (of the camera-relative position on world axes, the
+  same change per pixel without the absolute f32 position's steps far from the origin:
+  nif_material.wesl `camera_p`, #8261's siblings; of the absolute position in a shader with
+  the ray-traced lighting compiled in, #8437), taken at the top of the fragment before
+  any discard, not the interpolated vertex normal, which smoothing tilts towards up on a lip;
   where the derivatives are parallel (a face seen edge-on) the vertex normal stands in.
   `S` multiplies every contact shape's weight, and the weight view shows it
   (`nif_surface_blend.rs::face_up`, `steepness_fade`; `nif_surface_bindings.wesl`
