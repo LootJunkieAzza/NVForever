@@ -323,6 +323,8 @@ pub struct ScriptState {
     pub console_out: Vec<crate::console::ConsoleReply>,
     /// Test aid `NVF_PLAY_TEST_QUERIES`: the extender lab's query job (`crate::query_job`).
     pub query_job: Option<crate::query_job::QueryJob>,
+    /// Test aid `NVF_PLAY_TEST_OBSERVE`: an AI observer session job (`crate::observe_job`).
+    pub observe_job: Option<crate::observe_job::ObserveJob>,
     /// A save to restore when the runtime is made (`crate::save`, nvforever `--load`).
     pending_game: Option<PendingGame>,
     /// The runtime is not made (nor the save put back) while this is set: a load while
@@ -564,7 +566,7 @@ impl ScriptState {
         let write = (!crate::benchmark_run() && (!unattended || own_home)).then(|| fnv_install::EngineHome::default_root().map(|r| fnv_install::EngineHome::new(r).mods())).flatten();
         fnv_game::mod_files::update_roots(|r| r.write = write);
         let loader = off.is_none().then(|| Mutex::new(start_loading(d, refs)));
-        ScriptState { loader, rt: None, off, trace, aids, aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), pending_game: None, held: false, mod_log: None, separate_player_models: false }
+        ScriptState { loader, rt: None, off, trace, aids, aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), observe_job: crate::observe_job::ObserveJob::from_env(), pending_game: None, held: false, mod_log: None, separate_player_models: false }
     }
 
     /// The player answers the script's open menu: `Some(b)` picks button b (0 = first) of
@@ -1436,6 +1438,14 @@ impl Runtime {
         // (`Game::player_drinks_owned_water`, docs/spec-notes/crime-karma.md §3.8, #5911).
         if let Some(o) = self.game.player_drinks_owned_water(target) {
             info!("crime: the player drank from {} ({target}), owned by {}", self.game.data.name(target), self.game.data.name(o.owner));
+        }
+        // Open water (a placed water, or the cell water the crosshair is on, #8372) has no
+        // activation of its own: the drink is all it does (`Game::drink_open_water`).
+        if self.game.open_water(target) {
+            self.observe_inventory();
+            self.game.drink_open_water(FormId::PLAYER_REF, target);
+            self.snapshot_inventory();
+            return Ok(ByHand::Default(Activation { outcome: Outcome::Activated, unlocked_with: None, script: None }));
         }
         self.observe_inventory();
         let player = FormId::PLAYER_REF;
@@ -2485,12 +2495,13 @@ impl Plugin for ScriptPlugin {
             )
             .add_systems(Update, (take_pending_game, crate::script_hud::menu_keys, crate::tutorial_menu::keys, (crate::book_menu::keys, crate::book_menu::consume_keys).chain()).chain().in_set(crate::ScriptStep::Keys))
             .add_systems(Update, (sync_player_heading_to_sim, run_scripts, apply_script_player_heading).chain().in_set(crate::ScriptStep::Run))
-            .add_systems(Update, (start_world_aids, sync_locks, walk_player, hold_player, time_multiplier, exit_game, exit_to_main_menu_event, crate::query_job::exit_when_done).chain().in_set(crate::ScriptStep::After))
+            .add_systems(Update, (start_world_aids, sync_locks, walk_player, hold_player, time_multiplier, exit_game, exit_to_main_menu_event, crate::query_job::exit_when_done, crate::observe_job::exit_when_done).chain().in_set(crate::ScriptStep::After))
             .add_systems(
                 Last,
                 (
                     crate::aid::report,
                     crate::query_job::report,
+                    crate::observe_job::report,
                     // After Bevy's window-closed exit (`ExitSystems` writes AppExit in Last):
                     // closing the window runs `gx_` exit scripts and writes the final summary,
                     // as Quit, `qqq`, and timed exits do (#2203).
@@ -2973,6 +2984,61 @@ fn slowest_line(slowest: &[(fnv_sim::FormId, std::sync::Arc<str>, std::time::Dur
     slowest.iter().map(|(_, label, d)| format!("{label} {:.1} ms", d.as_secs_f64() * 1000.0)).collect::<Vec<_>>().join(", ")
 }
 
+/// How far a script's move of the player goes within the place they are in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NearMove {
+    /// The spot the player stands on: nothing to do.
+    Here,
+    /// A spot nearby: the player is put there, with no loading screen.
+    Step,
+    /// Anything else: a travel.
+    Far,
+}
+
+/// A script's move of the player from `from` to `to` (feet), both in the same place: on
+/// the spot within a unit across and the contact shell's few units of height (the player
+/// rests a little above the floor a marker sits on), a step within 32 units across and
+/// 64 up or down, else far [design: the bounds are ours; the original moves the player
+/// in each case, observed for 12.8 units in #8915].
+fn near_move(from: [f32; 3], to: [f32; 3]) -> NearMove {
+    let (across, up) = ((from[0] - to[0]).hypot(from[1] - to[1]), (from[2] - to[2]).abs());
+    if across < 1.0 && up < 4.0 {
+        NearMove::Here
+    } else if across < 32.0 && up < 64.0 {
+        NearMove::Step
+    } else {
+        NearMove::Far
+    }
+}
+
+#[cfg(test)]
+mod near_move_tests {
+    use super::{NearMove, near_move};
+
+    /// #8915: the three SetPos of the Silver Rush campaign, from where `coc` put the
+    /// player. The 12.8 units on Y and the 11.3 on Z are steps, not "where they stand".
+    #[test]
+    fn a_short_move_is_a_step_not_the_same_spot() {
+        let at = [2884.0, -3491.8022, 768.7];
+        assert_eq!(near_move(at, [2884.0, -3479.0, 768.7]), NearMove::Step);
+        assert_eq!(near_move(at, [2884.0, -3491.8022, 780.0]), NearMove::Step);
+        assert_eq!(near_move(at, [2884.0, -3460.5, 768.7]), NearMove::Step, "31.3 units across");
+    }
+
+    /// The marker the player already stands on (VCG00 stage 0), the contact shell above it.
+    #[test]
+    fn the_spot_stood_on_moves_nothing() {
+        assert_eq!(near_move([100.0, 200.0, 0.7], [100.0, 200.0, 0.0]), NearMove::Here);
+        assert_eq!(near_move([100.4, 200.3, 0.7], [100.0, 200.0, 0.0]), NearMove::Here);
+    }
+
+    #[test]
+    fn farther_is_a_travel() {
+        assert_eq!(near_move([0.0, 0.0, 0.0], [32.0, 0.0, 0.0]), NearMove::Far);
+        assert_eq!(near_move([0.0, 0.0, 0.0], [0.0, 0.0, 64.0]), NearMove::Far);
+    }
+}
+
 /// One frame of scripts, then their effects.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_scripts(
@@ -3336,8 +3402,10 @@ pub(crate) fn run_scripts(
     }
     let world_secs = time.world_secs();
     let mut query_job = st.query_job.take();
+    let mut observe_job = st.observe_job.take();
     let Some(rt) = st.rt.as_mut() else {
         st.query_job = query_job;
+        st.observe_job = observe_job;
         return;
     };
     // Loading-screen time does not count [observed: layer5-captures.md §8.3 e]: the
@@ -3450,6 +3518,11 @@ pub(crate) fn run_scripts(
             if let Some(job) = query_job.as_mut() {
                 job.frame(&mut rt.game, world_secs, loading);
             }
+            // Test aid NVF_PLAY_TEST_OBSERVE: one tick of the observer job a frame
+            // (`crate::observe_job`).
+            if let Some(job) = observe_job.as_mut() {
+                job.frame(&mut rt.game, world_secs, loading);
+            }
         });
         console_turned.extend(rt.game.turned.iter().copied());
         if let Some(i) = rt.activate_pick.take() {
@@ -3505,6 +3578,7 @@ pub(crate) fn run_scripts(
     st.walks.extend(walks);
     st.console_out.extend(console_out);
     st.query_job = query_job;
+    st.observe_job = observe_job;
     for m in rt.game.take_answered_boxes() {
         info!("--no-messages: answered message box {m} without opening it");
     }
@@ -3623,11 +3697,16 @@ pub(crate) fn run_scripts(
             }
             ScriptEffect::Travel(t) | ScriptEffect::DoorTravel(t, _) => {
                 // A move to where the player already stands (VCG00 stage 0's MoveTo to the
-                // new game's start) needs no loading.
-                let here = t.destination(*location) == *location
-                    && feet.is_some_and(|f| (f[0] - t.feet[0]).hypot(f[1] - t.feet[1]) < 32.0 && (f[2] - t.feet[2]).abs() < 64.0);
-                if here {
+                // new game's start) needs no loading; one to a spot a step away needs none
+                // either, but the player is put there (#8915: `player.SetPos y` by 13 units
+                // was dropped, and the player stayed outside the trigger it was moved into).
+                let near = if t.destination(*location) == *location { feet.map_or(NearMove::Far, |f| near_move(f, t.feet)) } else { NearMove::Far };
+                if near == NearMove::Here {
                     info!("script: the player is moved to where they stand ({:?}); no travel", t.feet);
+                } else if near == NearMove::Step {
+                    phys.arrive_player(t.feet);
+                    let at = phys.player.as_ref().map_or(t.feet, |c| c.feet);
+                    info!("script: the player is moved a step to {:?} (asked {:?}); no travel", at, t.feet);
                 } else {
                     // `+ 0.0` prints a level -0.0 as 0.0.
                     let pitch = t.pitch_deg.map_or_else(|| "kept".to_string(), |p| format!("{:.1}", p + 0.0));
@@ -4095,7 +4174,7 @@ impl ScriptState {
             choices_passed: None,
             activate_pick: None,
         };
-        ScriptState { loader: None, rt: Some(rt), off: None, trace: None, aids: Vec::new(), aids_started: false, gates: HashMap::new(), auto_close: None, no_messages: false, on_screen: None, walks: Vec::new(), new_game: false, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: None, pending_game: None, held: false, mod_log: None, separate_player_models: false }
+        ScriptState { loader: None, rt: Some(rt), off: None, trace: None, aids: Vec::new(), aids_started: false, gates: HashMap::new(), auto_close: None, no_messages: false, on_screen: None, walks: Vec::new(), new_game: false, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: None, observe_job: None, pending_game: None, held: false, mod_log: None, separate_player_models: false }
     }
 
     /// The player answered the open menu: it closes after this frame's scripts.

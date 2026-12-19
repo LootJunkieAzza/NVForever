@@ -1345,6 +1345,21 @@ impl Console {
 #[derive(Resource, Default)]
 struct ConsoleAid(Vec<(f32, String)>);
 
+/// The console lines an observer job asked for (`crate::observe_job`, test aid
+/// `NVF_PLAY_TEST_OBSERVE`) become lines of the console aid, due now and in the job's
+/// order, each followed by `close`: the console opens, runs the line and closes, so the
+/// world goes on under the observation.
+fn feed_observe_job(mut aid: ResMut<ConsoleAid>, script: Option<ResMut<ScriptState>>) {
+    let Some(mut script) = script else { return };
+    let Some(job) = script.bypass_change_detection().observe_job.as_mut().filter(|j| !j.console_asked.is_empty()) else { return };
+    let at = aid.0.iter().take_while(|(t, _)| *t <= 0.0).count();
+    let lines: Vec<(f32, String)> = job.console_asked.drain(..).flat_map(|l| [(0.0, l), (0.0, "close".to_string())]).collect();
+    for l in &lines {
+        info!("observe job: console line {:?}", l.1);
+    }
+    aid.0.splice(at..at, lines);
+}
+
 /// The statements of a console line: split at `;` outside `"…"`, trimmed, empty ones
 /// left out.
 pub fn statements(line: &str) -> Vec<String> {
@@ -1547,7 +1562,7 @@ impl Plugin for ConsolePlugin {
                 .after(bevy::input::InputSystems)
                 .after(crate::pad::PlatformInputSystems::Remember)
                 .before(crate::script_input::ScriptInputSet))
-            .add_systems(Update, (toggle, typing, search_ready, replies, script_lines, panel_pointer, click, draw, outline).chain().in_set(PlaySet::Ui).in_set(ConsoleSet))
+            .add_systems(Update, (feed_observe_job, toggle, typing, search_ready, replies, script_lines, panel_pointer, click, draw, outline).chain().in_set(PlaySet::Ui).in_set(ConsoleSet))
             .add_systems(OnExit(PlayState::Menu), close_on_exit);
     }
 }

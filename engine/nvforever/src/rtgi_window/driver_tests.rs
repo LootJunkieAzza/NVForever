@@ -286,3 +286,13 @@ fn the_bounce_is_as_open_as_the_look_unless_its_aid_says() {
     assert_eq!(open_of(Some("-1".into()), none(), Look::Pronounced), 0.0);
     assert_eq!(open_of(Some("wide".into()), none(), Look::Softer), 0.5, "no number: the look's");
 }
+
+/// The exterior window, solved and shown, never counts as an active bounce light volume for
+/// SSGI's narrowing (#8342): that is for rooms; outdoors SSGI keeps its strength and radius.
+#[test]
+fn the_window_does_not_narrow_ssgi() {
+    let v = cleared([0, 0, 0], &WindowShape::default());
+    let shown = RtgiRequest::window_cleared(HERE, FIRST, Arc::new(v), 0.6, 1.0).expect("its frame");
+    assert!(!crate::rtgi_volume::is_active(Some(&shown)), "a window at full share");
+    assert!(!crate::rtgi_volume::is_active(Some(&RtgiRequest::window_empty(HERE, EMPTY_REVISION))));
+}

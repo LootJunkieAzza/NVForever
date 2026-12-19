@@ -395,6 +395,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x102C, "SameSex", Impl(actor::same_sex)),
             (0x1087, "SameSexAsPC", Impl(actor::same_sex_as_pc)),
             (0x102A, "SameFaction", Impl(actor::same_faction)),
+            (0x1085, "SameFactionAsPC", Impl(actor::same_faction_as_pc)),
             (0x1193, "HasFriendDisposition", Impl(actor::has_friend_disposition)),
             (0x1080, "GetFatiguePercentage", Impl(actor::get_fatigue_percentage)),
             (0x1169, "GetTimeDead", Impl(actor::get_time_dead)),

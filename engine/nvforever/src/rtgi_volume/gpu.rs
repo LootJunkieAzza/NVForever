@@ -111,6 +111,8 @@ struct Main<'w, 's> {
     /// The worldspace drawn, for a visit of the exterior (`super::exterior_place`).
     world: Option<Res<'w, crate::world::WorldData>>,
     loading: Option<Res<'w, nvf_play::loading::Loading>>,
+    /// A New Game or seamless arrival with no screen of its own (#8339, `entry::Arrival`).
+    arrival: Option<Res<'w, super::entry::Arrival>>,
     cams: Query<'w, 's, (RenderEntity, &'static Camera), crate::fly::WorldCamera>,
 }
 
@@ -156,6 +158,9 @@ fn extract(mut commands: Commands, main: Extract<Main>, mut bound: Query<(Entity
     let here = here(main.streamer.as_deref(), main.script.as_deref(), main.world.as_deref());
     // A travel under the start's screen settles before the start does: the start's own settle closes it.
     let open = state.latch.step(loading.is_some_and(|l| l.starting() || l.travelling()), loading.is_some_and(|l| l.settling() && !(l.starting() && l.travelling())), here);
+    // A seamless swap or New Game has no ordinary screen. Admit just its matching
+    // visit, through the same hook, capability, visibility and refusal checks below.
+    let open = open || main.arrival.as_deref().is_some_and(|a| a.admits(here));
     let request = main.request.as_deref();
     if request.is_none() && state.held.is_none() && bound.is_empty() {
         return;

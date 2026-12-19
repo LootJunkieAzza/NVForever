@@ -961,7 +961,7 @@ fn prepare(
         });
         // ALC's housing rule for the movables at their poses and the slotted lamps' now.
         if let Some((_, Ok(scene))) = state.scene.as_mut().filter(|(p, _)| Some(*p) == bound_place) {
-            scene.house(&lamps.map(|l| l.map(|l| l.at)));
+            scene.house(&housing_lamps(mode_now, lamps.map(|l| l.map(|l| l.at))));
         }
         let contact_now = pass.targets.as_ref().is_some_and(|t| t.half_contact) && state.half_visible && scene_ready && (state.contact & 255) != 0;
         pass.frame = match (room.filter(|_| traced), frame_view, main, (mode_now != Mode::Off || contact_now) && !made_anew, pass.failed()) {
@@ -1239,6 +1239,13 @@ pub(super) fn drain_wait(draining: &mut Option<(Place, Arc<AtomicBool>)>, place:
     };
     *draining = None;
     state
+}
+
+/// The lamps whose housings the effects' structure skips ([`Scene::house`]): none with the lamp
+/// shadows off (`Mode::Off`, the contact rays alone), as no direct ray is traced for them then; a
+/// housing judged for them would only rebuild the top level structure (#8342).
+pub(super) fn housing_lamps(mode: Mode, at: [Option<Vec3>; K]) -> [Option<Vec3>; K] {
+    if mode == Mode::Off { [None; K] } else { at }
 }
 
 /// Extraction, slice S2: the effects' own structure of the bound room's visit, made once a visit from

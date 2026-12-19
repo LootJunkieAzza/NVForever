@@ -16,6 +16,7 @@ use crate::light_shadows::{ShadowSource, SourceKind};
 use crate::lights::{LightMotion, MovingLight};
 use crate::nif_mirror::OnActor;
 use crate::player_body::ArmsShade;
+use crate::place_layers::{PlaceSlots, Slot};
 use crate::limbs::ActorRig;
 use crate::rooms::{RoomHidden, Rooms};
 use crate::solid_cores::SolidCore;
@@ -230,6 +231,8 @@ pub(crate) struct Capture<'w, 's> {
     children: Query<'w, 's, &'static Children>,
     light: Lighting<'w, 's>,
     rooms: Option<Res<'w, Rooms>>,
+    /// The current place's layer slot (seamless doors, #5771): an interior's shapes are drawn there.
+    slots: Option<Res<'w, PlaceSlots>>,
     meshes: Res<'w, Assets<Mesh>>,
     materials: Res<'w, Assets<NifMaterial>>,
     images: Res<'w, Assets<Image>>,
@@ -801,7 +804,15 @@ impl Capture<'_, '_> {
         // Extra live arrays for translucent emission must not exhaust the ordinary capture allowance.
         let mut blend_live_bytes = 0usize;
         let mut ordinary_live = HashSet::new();
-        let world = RenderLayers::layer(0);
+        // An interior's shapes are drawn on its place's layer slot: after a seamless door (#5771)
+        // that is B or C, never A (place_layers.rs). A window is the exterior's: always slot A.
+        let slot = match scope {
+            Scope::Interior(_) => self.slots.as_deref().map_or(Slot::A, |s| s.current),
+            Scope::Window(_) => Slot::A,
+        };
+        let world = RenderLayers::layer(slot.place());
+        // A shape with no layers of its own is drawn on layer 0 alone (slot A's place layer).
+        let unlayered = RenderLayers::default();
         for (entity, mesh, mat, at, shown, layers, (skinned, room_hidden, overlay, core, fixture)) in &self.shapes {
             census.candidates += 1;
             if census.candidates > limits.candidates {
@@ -813,7 +824,7 @@ impl Capture<'_, '_> {
                 continue;
             }
             // A room-culled shape is moved to another layer by the view: it is the room's all the same.
-            if !(room_hidden || layers.is_none_or(|l| l.intersects(&world))) || !shown.get() {
+            if !(room_hidden || layers.unwrap_or(&unlayered).intersects(&world)) || !shown.get() {
                 census.unseen += 1;
                 continue;
             }

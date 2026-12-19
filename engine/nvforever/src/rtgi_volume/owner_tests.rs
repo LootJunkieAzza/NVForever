@@ -381,3 +381,14 @@ fn the_extraction_without_a_request_and_with_one() {
     app.world_mut().remove_resource::<RtgiRequest>();
     assert_eq!(frame(&mut app), nothing([7, 7, 4, 0]));
 }
+
+/// A room's solved volume showing narrows SSGI; nothing shown, or the empty texture, does not
+/// (the exterior window's never does: rtgi_window's driver tests, #8342).
+#[test]
+fn a_rooms_shown_volume_is_active() {
+    let solved = |share| RtgiRequest::solved(HERE, 2, Arc::new(made::made([0; 3])), made::FIT, share).unwrap();
+    assert!(is_active(Some(&solved(1.0))));
+    assert!(!is_active(Some(&solved(0.0))), "at share 0");
+    assert!(!is_active(Some(&RtgiRequest::empty(HERE, 1))));
+    assert!(!is_active(None));
+}
