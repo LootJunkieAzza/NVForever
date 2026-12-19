@@ -131,6 +131,7 @@ mod drivables_encounters;
 mod null_call_context;
 mod itr_frenzy;
 mod nvse_itr2;
+mod nvse_lock_terminal_repair_events;
 mod itr_current_dialogue;
 mod itr_actor_cover;
 mod nvse_stubs_batch1;

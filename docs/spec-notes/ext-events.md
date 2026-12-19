@@ -59,9 +59,9 @@ order (and the targets of the `"first"`/`"second"` filters, §3).
 | OnTrigger, OnTriggerEnter, OnTriggerLeave | trigger | action reference | |
 | SayToDone | speaker | info | |
 | OnApplyIMOD, OnRemoveIMOD | — | the imagespace modifier | |
-| OnLockBroken, OnLockpickSuccess, OnLockpickBroken | — | the object | |
-| OnTerminalHacked, OnTerminalHackFailed | — | the terminal | |
-| OnRepair | — | the repaired inventory item; then the repairer and the repair kind (0 normal, 1 vendor) | four arguments |
+| OnLockBroken, OnLockpickSuccess, OnLockpickBroken | — | the object | NVForever: the object is the handler's one argument (as OnApplyIMOD) [hypothesis]; sent by `fnv_game::lockpick`: OnLockpickSuccess from `opened` for a picked lock (not one forced open), after the unlock and the XP; OnLockBroken from `broke` once forcing broke it (no OnLockpickBroken for its pin); OnLockpickBroken from `pin_broke` after the pin is gone, not on a practice lock (#9045; observer check 9045-lock-terminal-repair-events) |
+| OnTerminalHacked, OnTerminalHackFailed | — | the terminal | NVForever: the terminal is the handler's one argument [hypothesis]; sent by `fnv_game::terminal::hacked` after the access and XP are settled; a failure under the no-lockout tweak still sends OnTerminalHackFailed [design] (#9045) |
+| OnRepair | — | the repaired inventory item; then the repairer and the repair kind (0 normal, 1 vendor) | four arguments; NVForever: three, item first [hypothesis]; the item is the inventory reference to its kind in the player's inventory (`Game::temp_ref`) [design]; sent by `fnv_game::repair::repaired` after each unit repaired, from the Pip-Boy's repair (the player, 0) and the vendor's repair services (the vendor, 1) (#9045) |
 | OnDisable, OnEnable | the reference | `0` | both fire PRE-update (`GetDisabled == 0` inside `OnDisable`, `GetDisabled == 1` inside `OnEnable`) with `(ref, 0)`; `OnEnable` runs with `GetSelfAlt == 0` (`s0=1,sR=0`) and `OnDisable` runs with `GetSelfAlt != ref` (`sOk=0`) [observed: 2026-11-24, Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9, JIP LN 57.30, ShowOffNVSE 184, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, `tools/capture/nvse/catalogs/wave6d1_on_enable_disable_pre_update.json` probes `w6d1_07_on_enable_on_disable_args` (`dis(n1=1,n2=1,sOk=0,a1Ok=1,a2z=1,inDis=0)`) and `w6d1p2_07_on_enable_tick` (`en(n1=1,n2=1,s0=1,sR=0,a1R=1,a2z=1,inDis=1)`); no DLL, PDB, or third-party source consulted]; `OnDisable` `GetSelfAlt == 0` [hypothesis: by parity with `OnEnable`] |
 
 "—" means the table gives no first argument; how many arguments those handlers take:
@@ -314,9 +314,9 @@ One row per function E1–E3 cover, then one row per built-in event, from §2–
 | OnTrigger / OnTriggerEnter / OnTriggerLeave | something is in / enters / leaves a trigger | trigger | action ref |
 | SayToDone | a SayTo line ends | speaker | info |
 | OnApplyIMOD / OnRemoveIMOD | an imagespace modifier is applied / removed | — | imagespace modifier |
-| OnLockBroken / OnLockpickSuccess / OnLockpickBroken | a lock is broken / picked / a pick breaks | — | object ref |
-| OnTerminalHacked / OnTerminalHackFailed | a terminal hack succeeds / fails | — | terminal ref |
-| OnRepair | an item is repaired | — | repaired inventory ref; 3rd the repairer, 4th 0 normal / 1 vendor |
+| OnLockBroken / OnLockpickSuccess / OnLockpickBroken | a lock is broken / picked / a pick breaks | — | object ref (NVForever: sent as the first, §2.1) |
+| OnTerminalHacked / OnTerminalHackFailed | a terminal hack succeeds / fails | — | terminal ref (NVForever: sent as the first, §2.1) |
+| OnRepair | an item is repaired | — | repaired inventory ref; 3rd the repairer, 4th 0 normal / 1 vendor (NVForever: item, repairer, kind as 1st-3rd, §2.1) |
 | OnDisable / OnEnable | a reference is disabled / enabled | — | ref |
 | LoadGame | a save is loaded (mostly loaded already; again for the missing-plugins warning; not CenterOnCell from the main menu) | save file name | — (its example also takes the name length) |
 | PostLoadGame | after a load (not a new game, not CenterOnCell from the main menu) | success flag | — |
