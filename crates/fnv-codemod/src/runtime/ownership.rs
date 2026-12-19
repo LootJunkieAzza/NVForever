@@ -32,6 +32,9 @@ use crate::phase3f::{
 };
 use crate::phase4a::{Phase4aAction, Phase4aCommand, Phase4aHost};
 use crate::phase4b::{Phase4bCommand, Phase4bHost};
+use crate::phase4c_bridge::Phase4cBridgeHost;
+use crate::phase4c_procedural::{Phase4cProceduralCommand, Phase4cProceduralHost};
+use crate::phase4c_world::{Phase4cWorldCommand, Phase4cWorldHost};
 use crate::phase3h::{
     ActiveReverbInfo, Phase3hAction, Phase3hCommand, Phase3hHost, ReverbPresetParams,
     SimAgentEvent, SimAgentSnapshot, SimAgentState, MAX_GLOBAL_REVERB_ZONES,
@@ -255,6 +258,9 @@ pub struct ScopeState {
     new_sounds_this_frame: BTreeMap<String, usize>,
     phase4a: Option<Arc<dyn Phase4aHost>>,
     phase4b: Option<Arc<dyn Phase4bHost>>,
+    phase4c_procedural: Option<Arc<dyn Phase4cProceduralHost>>,
+    phase4c_bridge: Option<Arc<dyn Phase4cBridgeHost>>,
+    phase4c_world: Option<Arc<dyn Phase4cWorldHost>>,
     committed_sim_agent_keys: BTreeMap<OwnerScope, BTreeMap<HandleToken, String>>,
     committed_reverb_layers: BTreeMap<OwnerScope, BTreeSet<String>>,
     interop: InteropRegistry,
@@ -294,6 +300,9 @@ impl ScopeState {
             new_sounds_this_frame: BTreeMap::new(),
             phase4a: None,
             phase4b: None,
+            phase4c_procedural: None,
+            phase4c_bridge: None,
+            phase4c_world: None,
             committed_sim_agent_keys: BTreeMap::new(),
             committed_reverb_layers: BTreeMap::new(),
             interop: InteropRegistry::default(),
@@ -403,6 +412,30 @@ impl ScopeState {
 
     pub(super) fn phase4b(&self) -> Option<Arc<dyn Phase4bHost>> {
         self.phase4b.clone()
+    }
+
+    pub(super) fn set_phase4c_procedural(&mut self, host: Arc<dyn Phase4cProceduralHost>) {
+        self.phase4c_procedural = Some(host);
+    }
+
+    pub(super) fn phase4c_procedural(&self) -> Option<Arc<dyn Phase4cProceduralHost>> {
+        self.phase4c_procedural.clone()
+    }
+
+    pub(super) fn set_phase4c_world(&mut self, host: Arc<dyn Phase4cWorldHost>) {
+        self.phase4c_world = Some(host);
+    }
+
+    pub(super) fn phase4c_world(&self) -> Option<Arc<dyn Phase4cWorldHost>> {
+        self.phase4c_world.clone()
+    }
+
+    pub(super) fn set_phase4c_bridge(&mut self, host: Arc<dyn Phase4cBridgeHost>) {
+        self.phase4c_bridge = Some(host);
+    }
+
+    pub(super) fn phase4c_bridge(&self) -> Option<Arc<dyn Phase4cBridgeHost>> {
+        self.phase4c_bridge.clone()
     }
 
     pub(super) fn drain_phase3h_events(&self) -> Vec<SimAgentEvent> {
@@ -1592,6 +1625,12 @@ impl ScopeState {
                             phase4a.apply_actions(&[Phase4aAction::Scope(event.clone())]);
                         }
                         forward_phase4b_release(&self.phase4b, &event);
+        forward_phase4c_release(
+            &self.phase4c_procedural,
+            &self.phase4c_bridge,
+            &self.phase4c_world,
+            &event,
+        );
                         if let Some(phase3h) = &self.phase3h {
                             phase3h.apply_actions(&[Phase3hAction::Scope(event)]);
                         }
@@ -1662,6 +1701,11 @@ impl ScopeState {
         }
         if let Some(phase4a) = &self.phase4a {
             for (owner, token) in phase4a.drain_finished_handles() {
+                released_count += self.handles.release_any(&owner, token).len();
+            }
+        }
+        if let Some(phase4c_world) = &self.phase4c_world {
+            for (owner, token) in phase4c_world.drain_finished_handles() {
                 released_count += self.handles.release_any(&owner, token).len();
             }
         }
@@ -1750,6 +1794,12 @@ impl ScopeState {
                     phase4a.apply_actions(&[Phase4aAction::Scope(event.clone())]);
                 }
                 forward_phase4b_release(&self.phase4b, &event);
+        forward_phase4c_release(
+            &self.phase4c_procedural,
+            &self.phase4c_bridge,
+            &self.phase4c_world,
+            &event,
+        );
                 if let Some(phase3h) = &self.phase3h {
                     phase3h.apply_actions(&[Phase3hAction::Scope(event)]);
                 }
@@ -2418,6 +2468,12 @@ impl ScopeState {
             phase4a.apply_actions(&[Phase4aAction::Scope(event.clone())]);
         }
         forward_phase4b_release(&self.phase4b, &event);
+        forward_phase4c_release(
+            &self.phase4c_procedural,
+            &self.phase4c_bridge,
+            &self.phase4c_world,
+            &event,
+        );
         if let Some(phase3h) = &self.phase3h {
             phase3h.apply_actions(&[Phase3hAction::Scope(event)]);
         }
@@ -2787,6 +2843,92 @@ fn forward_phase4b_release(phase4b: &Option<Arc<dyn Phase4bHost>>, event: &Scope
         let _ = host.execute(Phase4bCommand::RetireOwner {
             owner: owner.clone(),
         });
+    }
+}
+
+fn forward_phase4c_release(
+    phase4c_procedural: &Option<Arc<dyn Phase4cProceduralHost>>,
+    phase4c_bridge: &Option<Arc<dyn Phase4cBridgeHost>>,
+    phase4c_world: &Option<Arc<dyn Phase4cWorldHost>>,
+    event: &ScopeEvent,
+) {
+    let (owner, released, is_owner_retire) = match event {
+        ScopeEvent::HandlesReleased { owner, released } => (owner, released, false),
+        ScopeEvent::OwnerRetired {
+            owner, released, ..
+        } => (owner, released, true),
+        ScopeEvent::LayersCleared { .. } => return,
+    };
+    if let Some(host) = phase4c_procedural {
+        let filtered: Vec<_> = released
+            .iter()
+            .filter(|(_, res)| {
+                matches!(
+                    res.kind,
+                    HandleKind::DynamicTexture
+                        | HandleKind::ProceduralMesh
+                        | HandleKind::MeshInstance
+                        | HandleKind::HudElement
+                )
+            })
+            .cloned()
+            .collect();
+        if !filtered.is_empty() {
+            let _ = host.execute(Phase4cProceduralCommand::ReleaseHandles {
+                owner: owner.clone(),
+                released: filtered,
+            });
+        }
+        if is_owner_retire {
+            let _ = host.execute(Phase4cProceduralCommand::RetireOwner {
+                owner: owner.clone(),
+            });
+        }
+    }
+    if let Some(host) = phase4c_bridge {
+        let filtered: Vec<_> = released
+            .iter()
+            .filter(|(_, res)| res.kind == HandleKind::WebSocket)
+            .cloned()
+            .collect();
+        if !filtered.is_empty() {
+            host.release_handles(owner, &filtered);
+        }
+        if is_owner_retire {
+            host.retire_owner(owner);
+        }
+    }
+    if let Some(host) = phase4c_world {
+        let filtered: Vec<_> = released
+            .iter()
+            .filter(|(_, res)| {
+                matches!(
+                    res.kind,
+                    HandleKind::Worldspace
+                        | HandleKind::WorldCell
+                        | HandleKind::StaticChunk
+                        | HandleKind::Heightfield
+                        | HandleKind::LightingVolume
+                        | HandleKind::StaticBatch
+                        | HandleKind::ReflectionProbe
+                        | HandleKind::RigHitProxy
+                        | HandleKind::DialogueScene
+                        | HandleKind::SkinnedRig
+                )
+            })
+            .cloned()
+            .collect();
+        if !filtered.is_empty() {
+            let _ = host.execute(Phase4cWorldCommand::ReleaseHandles {
+                owner: owner.clone(),
+                handles: filtered,
+            });
+        }
+        if is_owner_retire {
+            let _ = host.execute(Phase4cWorldCommand::RetireOwner {
+                owner: owner.clone(),
+            });
+        }
     }
 }
 
