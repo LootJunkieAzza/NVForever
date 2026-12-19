@@ -40,7 +40,7 @@ class McpServerTests(unittest.TestCase):
     def test_list_wit_interfaces_parses_live_repo(self) -> None:
         res = mcp_server.tool_list_wit_interfaces({})
         versions = {entry["api_version"] for entry in res["wit_files"]}
-        self.assertEqual(versions, {"0.1", "0.2", "0.3", "0.3.1", "0.4", "0.5"})
+        self.assertEqual(versions, {"0.1", "0.2", "0.3", "0.3.1", "0.4", "0.5", "0.6"})
         patch = mcp_server.tool_list_wit_interfaces({"version": "0.3.1"})["wit_files"][0]
         render_fx = next(i for i in patch["interfaces"] if i["name"] == "render-fx")
         self.assertEqual(patch["package"], "nvforever:api@0.3.0")
@@ -76,6 +76,16 @@ class McpServerTests(unittest.TestCase):
                 set(v05_scene["functions"])
             )
         )
+        v06_entries = mcp_server.tool_list_wit_interfaces({"version": "0.6"})["wit_files"]
+        self.assertTrue(any(e["package"] == "nvforever:api@0.6.0" for e in v06_entries))
+        v06_equipment = next(
+            i
+            for e in v06_entries
+            if e["package"] == "nvforever:api@0.6.0"
+            for i in e["interfaces"]
+            if i["name"] == "equipment"
+        )
+        self.assertEqual(set(v06_equipment["functions"]), {"identity", "set", "clear"})
 
     def test_read_codemod_doc_allowlist_and_path_traversal_guard(self) -> None:
         doc = mcp_server.tool_read_codemod_doc(
@@ -193,13 +203,13 @@ class McpServerTests(unittest.TestCase):
                 f'script-permissions = {json.dumps(tokens)}\n'
             )
 
-        for api in ("0.1", "0.2", "0.3", "0.3.1", "0.4", "0.5"):
+        for api in ("0.1", "0.2", "0.3", "0.3.1", "0.4", "0.5", "0.6"):
             with self.subTest(api=api):
                 rejected = mcp_server.tool_validate_mod_manifest(
                     {"manifest_toml": manifest(api, ["render.shader"])}
                 )
-                self.assertEqual(rejected["valid"], api in ("0.3.1", "0.4", "0.5"), rejected)
-                if api not in ("0.3.1", "0.4", "0.5"):
+                self.assertEqual(rejected["valid"], api in ("0.3.1", "0.4", "0.5", "0.6"), rejected)
+                if api not in ("0.3.1", "0.4", "0.5", "0.6"):
                     errors = "\n".join(rejected["errors"])
                     self.assertIn("render.shader", errors)
                     self.assertIn("not available", errors)
@@ -207,7 +217,7 @@ class McpServerTests(unittest.TestCase):
                     result = mcp_server.tool_validate_mod_manifest(
                         {"manifest_toml": manifest(api, [token])}
                     )
-                    self.assertEqual(result["valid"], api in ("0.3", "0.3.1", "0.4", "0.5"), result)
+                    self.assertEqual(result["valid"], api in ("0.3", "0.3.1", "0.4", "0.5", "0.6"), result)
 
         self.assertEqual(
             mcp_server.capabilities_for_api("0.3.1"),
@@ -238,8 +248,9 @@ class McpServerTests(unittest.TestCase):
             "0.3.1": "use nvforever_codemod::{export_codemod_v03, v03::CodeModV03};",
             "0.4": "use nvforever_codemod::{export_codemod_v04, v04::CodeModV04};",
             "0.5": "use nvforever_codemod::{export_codemod_v04, v05::CodeModV04};",
+            "0.6": "use nvforever_codemod::{export_codemod_v04, v06::CodeModV04};",
         }
-        for api in ("0.1", "0.2", "0.3", "0.3.1", "0.4", "0.5"):
+        for api in ("0.1", "0.2", "0.3", "0.3.1", "0.4", "0.5", "0.6"):
             for lang in ("luau", "rust"):
                 res = mcp_server.tool_scaffold_codemod(
                     {"id": "starter-mod", "name": "Starter Mod", "api": api, "lang": lang}
@@ -255,6 +266,8 @@ class McpServerTests(unittest.TestCase):
                         self.assertIn('features = ["v04"]', res["files"]["Cargo.toml"])
                     elif api == "0.5":
                         self.assertIn('features = ["v05"]', res["files"]["Cargo.toml"])
+                    elif api == "0.6":
+                        self.assertIn('features = ["v06"]', res["files"]["Cargo.toml"])
 
     def test_validate_mod_manifest_rejects_js_and_undeclared_script_permissions(self) -> None:
         js_runtime = (
@@ -302,10 +315,13 @@ class McpServerTests(unittest.TestCase):
         self.assertIn("nvf:///docs/codemods/api-0.3.md", uris)
         self.assertIn("nvf:///docs/codemods/api-0.4.md", uris)
         self.assertIn("nvf:///docs/codemods/api-0.5.md", uris)
+        self.assertIn("nvf:///docs/codemods/api-0.6.md", uris)
+        self.assertIn("nvf:///examples/codemods/modular-equipment/README.md", uris)
         self.assertIn("nvf:///docs/codemods/surfaces-05.md", uris)
         self.assertIn("nvf:///docs/codemods/optic-detection.md", uris)
         self.assertIn("nvf:///schemas/codemod/wit-v04/world.wit", uris)
         self.assertIn("nvf:///schemas/codemod/wit-v05/world.wit", uris)
+        self.assertIn("nvf:///schemas/codemod/wit-v06/world.wit", uris)
 
         read = mcp_server.handle_request(
             {
@@ -317,6 +333,30 @@ class McpServerTests(unittest.TestCase):
         )
         assert read is not None
         self.assertIn("NVForever Code Mods", read["result"]["contents"][0]["text"])
+
+        equip_read = mcp_server.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "resources/read",
+                "params": {"uri": "nvf:///examples/codemods/modular-equipment/README.md"},
+            }
+        )
+        assert equip_read is not None
+        self.assertIn(
+            "Modular Equipment Workbench",
+            equip_read["result"]["contents"][0]["text"],
+        )
+
+        equip_doc = mcp_server.tool_read_codemod_doc(
+            {"path": "examples/codemods/modular-equipment/README.md", "max_chars": 200}
+        )
+        self.assertEqual(equip_doc["path"], "examples/codemods/modular-equipment/README.md")
+        self.assertIn("Modular Equipment Workbench", equip_doc["content"])
+        with self.assertRaises(ValueError):
+            mcp_server.tool_read_codemod_doc(
+                {"path": "examples/codemods/modular-equipment/codemod.toml"}
+            )
 
     def test_stdio_content_length_and_newline_framing(self) -> None:
         req1 = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}).encode("utf-8")

@@ -2,7 +2,7 @@
 
 Zero-dependency Python 3.11+ stdio Model Context Protocol (MCP) server for AI
 assistants authoring NVForever Code Mods (`0.1`, `0.2`, `0.3`, `0.3.1`, `0.4`,
-and `0.5`) [design, #6724].
+`0.5`, and `0.6`) [design, #6724].
 
 All responses are grounded directly in the live repository files
 (`schemas/codemod/wit*/world.wit`, `docs/codemods/*.md`, and
@@ -11,7 +11,7 @@ All responses are grounded directly in the live repository files
 ## Tools & resources
 
 - **`list_wit_interfaces`**: parses `schemas/codemod/wit*/world.wit` (`0.1`,
-  `0.2`, `0.3`, `0.4`, `0.5`) and returns packages, interfaces, functions, and worlds.
+  `0.2`, `0.3`, `0.4`, `0.5`, `0.6`) and returns packages, interfaces, functions, and worlds.
   The `0.3.1` selection describes the same `0.3.0` WIT ABI with shader requirements.
 - **`read_codemod_doc`**: reads allowlisted files under `docs/codemods/`,
   `docs/design/code-mods*.md`, or `schemas/codemod/` with strict path-traversal
@@ -26,10 +26,12 @@ All responses are grounded directly in the live repository files
   Luau or Rust sources) as structured JSON without writing to disk.
 - **Resources (`nvf:///...`)**: exposes `docs/codemods/llms.txt`,
   `docs/codemods/api-0.3.md`, `docs/codemods/api-0.4.md`, `docs/codemods/api-0.5.md`,
-  `docs/codemods/surfaces-05.md`, `docs/codemods/optic-detection.md`,
-  `docs/design/code-mods-0.3.md`, `docs/design/code-mods-0.4.md`,
-  `docs/design/code-mods-0.4-animation.md`, `schemas/codemod/wit-v03/world.wit`,
-  `schemas/codemod/wit-v04/world.wit`, and `schemas/codemod/wit-v05/world.wit`.
+  `docs/codemods/api-0.6.md`, `docs/codemods/surfaces-05.md`,
+  `docs/codemods/optic-detection.md`, `docs/design/code-mods-0.3.md`,
+  `docs/design/code-mods-0.4.md`, `docs/design/code-mods-0.4-animation.md`,
+  `schemas/codemod/wit-v03/world.wit`, `schemas/codemod/wit-v04/world.wit`,
+  `schemas/codemod/wit-v05/world.wit`, `schemas/codemod/wit-v06/world.wit`,
+  and `examples/codemods/modular-equipment/README.md`.
 
 ## Client configuration
 
