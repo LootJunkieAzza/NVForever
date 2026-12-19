@@ -42,6 +42,7 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use fnv_install::reports::Reports;
 use fnv_install::EngineHome;
+use fnv_util::words::{tr, trf};
 use nvf_play::interface::{amber, font_units, u};
 use nvf_play::pause::{FormOver, FormTextInput, Paused, ReportEntry};
 use nvf_play::ui_pointer::{Button as UiButton, PointerState};
@@ -214,15 +215,15 @@ impl Form {
     fn label(&self, t: Tick) -> String {
         let kb = |n: usize| size_text(n);
         match t {
-            Tick::Session if self.parts.summary.is_none() => format!("Where you are: the world snapshot (your character, quests, people nearby) ({})", kb(self.size(t))),
-            Tick::Session => format!("This session so far: its summary and the world snapshot ({})", kb(self.size(t))),
-            Tick::Log => format!("The game's log: the last {} lines and the last minute's events ({})", self.parts.log_lines, kb(self.size(t))),
+            Tick::Session if self.parts.summary.is_none() => trf("Where you are: the world snapshot (your character, quests, people nearby) ({size})", &[("size", &kb(self.size(t)))]),
+            Tick::Session => trf("This session so far: its summary and the world snapshot ({size})", &[("size", &kb(self.size(t)))]),
+            Tick::Log => trf("The game's log: the last {lines} lines and the last minute's events ({size})", &[("lines", &self.parts.log_lines), ("size", &kb(self.size(t)))]),
             Tick::Screenshot => {
                 let (w, h) = self.parts.shot_size;
-                format!("A screenshot of the game before this form opened, {w}x{h} ({})", kb(self.size(t)))
+                trf("A screenshot of the game before this form opened, {w}x{h} ({size})", &[("w", &w), ("h", &h), ("size", &kb(self.size(t)))])
             }
-            Tick::Save => "A save of the game as it is now (written for this report; it holds your character's name)".to_string(),
-            Tick::Contact => "Your GitHub name, so we can reply on an issue".to_string(),
+            Tick::Save => tr("A save of the game as it is now (written for this report; it holds your character's name)").to_string(),
+            Tick::Contact => tr("Your GitHub name, so we can reply on an issue").to_string(),
         }
     }
 }
@@ -644,7 +645,7 @@ fn close(form: &mut Form, commands: &mut Commands) {
 fn send(form: &mut Form, saves: &mut MessageWriter<nvf_play::save::SaveRequest>, now: f64) {
     form.dirty = true;
     if form.description.trim().is_empty() {
-        form.status = "Write what went wrong first.".into();
+        form.status = tr("Write what went wrong first.").into();
         return;
     }
     if let Err(why) = &form.endpoint.0 {
@@ -659,11 +660,11 @@ fn send(form: &mut Form, saves: &mut MessageWriter<nvf_play::save::SaveRequest>,
             let stamp = crate::crash::stamp(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()));
             let path = dir.join(format!("report-{stamp}-{}.{}", std::process::id(), fnv_save::EXTENSION));
             saves.write(nvf_play::save::SaveRequest { name: path.to_string_lossy().into_owned(), kind: fnv_save::SaveKind::Manual });
-            form.status = "Writing the save...".into();
+            form.status = tr("Writing the save...").into();
             form.phase = Phase::Saving(path, now);
             return;
         }
-        form.status = "The save could not be written; sending without it.".into();
+        form.status = tr("The save could not be written; sending without it.").into();
     }
     start_sending(form);
 }
@@ -730,7 +731,7 @@ fn start_sending(form: &mut Form) {
         if fields.iter().any(|(n, _)| *n == "contact") { ", contact" } else { "" },
         if names.is_empty() { String::new() } else { format!(", {}", names.join(", ")) }
     );
-    form.status = "Sending...".into();
+    form.status = tr("Sending...").into();
     form.phase = Phase::Sending;
     let out = form.result.clone();
     *out.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -742,24 +743,24 @@ fn start_sending(form: &mut Form) {
         *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer_of(answer));
     });
     if spawned.is_err() {
-        *form.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err("could not start sending".into()));
+        *form.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(tr("Could not start sending.").into()));
     }
 }
 
 /// The server's answer to a hand report: its reference, or what to tell the player (§5.1).
 fn answer_of(answer: Option<(u16, Vec<u8>)>) -> Result<String, String> {
-    let Some((status, body)) = answer else { return Err("No answer from the server (offline?). Try again later.".into()) };
+    let Some((status, body)) = answer else { return Err(tr("No answer from the server (offline?). Try again later.").into()) };
     let text = String::from_utf8_lossy(&body);
     match status {
         200..=299 => serde_json::from_slice::<serde_json::Value>(&body)
             .ok()
             .and_then(|v| v.get("ref").and_then(|r| r.as_str()).map(str::to_string))
-            .ok_or_else(|| format!("The server took it but sent no reference ({status})")),
-        413 => Err("Too large for the server: untick the save or the screenshot.".into()),
-        429 => Err("This PC has sent as many reports today as the server takes. Try again tomorrow.".into()),
-        503 => Err("Reports are switched off on the server for now.".into()),
-        403 => Err("This build can no longer send reports; update NVForever.".into()),
-        _ => Err(format!("The server refused it ({status}): {}", text.chars().take(200).collect::<String>())),
+            .ok_or_else(|| trf("The server took it but sent no reference ({status})", &[("status", &status)])),
+        413 => Err(tr("Too large for the server: untick the save or the screenshot.").into()),
+        429 => Err(tr("This PC has sent as many reports today as the server takes. Try again tomorrow.").into()),
+        503 => Err(tr("Reports are switched off on the server for now.").into()),
+        403 => Err(tr("This build can no longer send reports; update NVForever.").into()),
+        _ => Err(trf("The server refused it ({status}): {answer}", &[("status", &status), ("answer", &text.chars().take(200).collect::<String>())])),
     }
 }
 
@@ -786,13 +787,13 @@ fn progress(mut form: ResMut<Form>, mut done: MessageReader<nvf_play::save::Save
                     }
                     Ok(b) => {
                         warn!("report form: the save is {} (over {}); sent without it", size_text(b.len()), size_text(MAX_SAVE));
-                        form.status = "The save is too large to send; sending without it.".into();
+                        form.status = tr("The save is too large to send; sending without it.").into();
                     }
                     Err(e) => warn!("report form: the save could not be read: {e}"),
                 },
                 Some(Err(e)) => {
                     warn!("report form: no save for the report: {e}");
-                    form.status = format!("No save ({e}); sending without it.");
+                    form.status = trf("No save ({why}); sending without it.", &[("why", &e)]);
                 }
                 None => warn!("report form: the save did not come within {SAVE_WAIT_SECS} s; sent without it"),
             }
@@ -805,7 +806,7 @@ fn progress(mut form: ResMut<Form>, mut done: MessageReader<nvf_play::save::Save
             match r {
                 Ok(reference) => {
                     info!("report form: sent, reference {reference}");
-                    form.status = format!("Sent. Thank you! Your reference is {reference}; quote it if you open an issue.");
+                    form.status = trf("Sent. Thank you! Your reference is {reference}; quote it if you open an issue.", &[("reference", &reference)]);
                     form.phase = Phase::Sent;
                 }
                 Err(why) => {
@@ -824,13 +825,28 @@ const PANEL_WIDTH: f32 = 1000.0;
 const TEXT: f32 = 17.0;
 
 fn text_bundle(s: impl Into<String>, size: f32, color: Color) -> impl Bundle {
-    (Text::new(s), TextFont { font_size: font_units(size), ..default() }, TextColor(color))
+    (Text::new(s), form_font(size), TextColor(color))
+}
+
+/// The form's letters: Bevy's own font in English; in another language (#9028) the menus'
+/// sharp font (`nvf_play::vector_font`, Latin and Cyrillic), as Bevy's own font has only
+/// the Latin letters [our choice: English keeps the form as it was].
+fn form_font(size: f32) -> TextFont {
+    let font = TextFont { font_size: font_units(size), ..default() };
+    if fnv_util::words::language() == fnv_util::words::ENGLISH {
+        font
+    } else {
+        font.with_font(nvf_play::vector_font::FONT_HANDLE)
+    }
 }
 
 /// Draw the form again when it changed.
-fn draw(mut commands: Commands, mut form: ResMut<Form>, roots: Query<Entity, With<FormRoot>>) {
+fn draw(mut commands: Commands, mut form: ResMut<Form>, roots: Query<Entity, With<FormRoot>>, fonts: Option<ResMut<Assets<bevy::text::Font>>>) {
     if !std::mem::take(&mut form.dirty) {
         return;
+    }
+    if let Some(mut fonts) = fonts {
+        nvf_play::vector_font::ensure_font(&mut fonts);
     }
     for e in &roots {
         commands.entity(e).despawn();
@@ -852,8 +868,8 @@ fn draw(mut commands: Commands, mut form: ResMut<Form>, roots: Query<Entity, Wit
             ..default()
         };
         root.spawn((panel, nvf_play::pause::form_panel(), BorderColor::all(dim))).with_children(|p| {
-            p.spawn(text_bundle("Send a report", TEXT * 1.6, bright));
-            p.spawn(text_bundle("What went wrong? What did you do, what happened, and what did you expect?", TEXT, dim));
+            p.spawn(text_bundle(tr("Send a report"), TEXT * 1.6, bright));
+            p.spawn(text_bundle(tr("What went wrong? What did you do, what happened, and what did you expect?"), TEXT, dim));
             // The description.
             let focused = open && !f.on_contact;
             let shown = caret::window(&f.description, f.description_caret, SHOWN_BEFORE, SHOWN);
@@ -865,14 +881,14 @@ fn draw(mut commands: Commands, mut form: ResMut<Form>, roots: Query<Entity, Wit
             ))
             .with_children(|d| {
                 if f.description.is_empty() && !focused {
-                    d.spawn((text_bundle("Click here and type", TEXT, faint), Node { width: Val::Percent(100.0), ..default() }));
+                    d.spawn((text_bundle(tr("Click here and type"), TEXT, faint), Node { width: Val::Percent(100.0), ..default() }));
                 } else {
                     field_text(d, Node { width: Val::Percent(100.0), ..default() }, shown, focused, bright);
                 }
             });
             // The category.
             p.spawn(Node { flex_direction: FlexDirection::Row, column_gap: u(10.0), align_items: AlignItems::Center, ..default() }).with_children(|r| {
-                r.spawn(text_bundle("Category:", TEXT, dim));
+                r.spawn(text_bundle(tr("Category:"), TEXT, dim));
                 for (i, (_, name)) in CATEGORIES.iter().enumerate() {
                     let chosen = i == f.category;
                     r.spawn((
@@ -883,7 +899,7 @@ fn draw(mut commands: Commands, mut form: ResMut<Form>, roots: Query<Entity, Wit
                         BackgroundColor(if chosen { amber(40.0) } else { Color::NONE }),
                     ))
                     .with_children(|b| {
-                        b.spawn(text_bundle(*name, TEXT, if chosen { bright } else { dim }));
+                        b.spawn(text_bundle(tr(*name), TEXT, if chosen { bright } else { dim }));
                     });
                 }
             });
@@ -917,11 +933,15 @@ fn draw(mut commands: Commands, mut form: ResMut<Form>, roots: Query<Entity, Wit
                 });
             }
             p.spawn(text_bundle(
-                "Sending this is your consent for this report only; it does not turn reports on. The report is kept private and used only to fix bugs.",
+                tr("Sending this is your consent for this report only; it does not turn reports on. The report is kept private and used only to fix bugs."),
                 TEXT * 0.85,
                 dim,
             ));
-            let total = format!("To send: about {}{}", size_text(f.total()), if f.ticked(Tick::Save) && f.save.is_none() { " and the save" } else { "" });
+            let total = if f.ticked(Tick::Save) && f.save.is_none() {
+                trf("To send: about {size} and the save", &[("size", &size_text(f.total()))])
+            } else {
+                trf("To send: about {size}", &[("size", &size_text(f.total()))])
+            };
             p.spawn(text_bundle(total, TEXT, dim));
             if let Err(why) = &f.endpoint.0 {
                 p.spawn(text_bundle(why.clone(), TEXT, bright));
@@ -944,12 +964,12 @@ fn draw(mut commands: Commands, mut form: ResMut<Form>, roots: Query<Entity, Wit
                     });
                 };
                 match f.phase {
-                    Phase::Sent => button(FormAct::Close, "Close  Esc", true),
+                    Phase::Sent => button(FormAct::Close, &trf("Close  {key}", &[("key", &"Esc")]), true),
                     Phase::Open => {
-                        button(FormAct::Send, "Send  Ctrl+Enter", f.endpoint.0.is_ok() && !f.description.trim().is_empty());
-                        button(FormAct::Close, &format!("Cancel  {}", nvf_play::pad::hint_name(&[KeyCode::Escape], nvf_play::pad::PAUSE_AT)), true);
+                        button(FormAct::Send, &trf("Send  {key}", &[("key", &"Ctrl+Enter")]), f.endpoint.0.is_ok() && !f.description.trim().is_empty());
+                        button(FormAct::Close, &trf("Cancel  {key}", &[("key", &nvf_play::pad::hint_name(&[KeyCode::Escape], nvf_play::pad::PAUSE_AT))]), true);
                     }
-                    _ => button(FormAct::Close, "Sending...", false),
+                    _ => button(FormAct::Close, tr("Sending..."), false),
                 }
             });
         });
@@ -968,7 +988,7 @@ fn field_text(p: &mut ChildSpawnerCommands, node: Node, (before, under, after): 
         p.spawn((text_bundle(format!("{before}{under}{after}"), TEXT, color), node));
         return;
     }
-    let font = TextFont { font_size: font_units(TEXT), ..default() };
+    let font = form_font(TEXT);
     let under = if under.is_empty() || under == "\n" { format!(" {under}") } else { under };
     let mut chars = under.chars();
     let lit = chars.next().map(String::from).unwrap_or_default();
