@@ -902,10 +902,32 @@ pub fn set_hint_marked(
     glyphs: &PadGlyphs,
     mark: impl Bundle + Clone,
 ) -> f32 {
+    set_hint_marked_contrast(p, face, hint, x, base, color, glyphs, mark, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn set_hint_marked_contrast(
+    p: &mut ChildSpawnerCommands,
+    face: &crate::interface::Face,
+    hint: &str,
+    x: f32,
+    base: f32,
+    color: Color,
+    glyphs: &PadGlyphs,
+    mark: impl Bundle + Clone,
+    fallback_halo: bool,
+) -> f32 {
+    let paint = |p: &mut ChildSpawnerCommands, line: &fnv_font::Line, x: f32| {
+        if fallback_halo {
+            crate::interface::set_marked_with_fallback_halo(p, face, line, x, base, color, mark.clone());
+        } else {
+            crate::interface::set_marked(p, face, line, x, base, color, mark.clone());
+        }
+    };
     let line = |s: &str| face.font.lines(s, None).into_iter().next().unwrap_or_default();
     let (glyph, before, after) = hint_parts(hint);
     let before = line(before);
-    crate::interface::set_marked(p, face, &before, x, base, color, mark.clone());
+    paint(p, &before, x);
     let mut width = before.width;
     if let Some(g) = glyph {
         width += HINT_GLYPH_GAP;
@@ -918,13 +940,13 @@ pub fn set_hint_marked(
             None => {
                 // The picture is not loaded yet: write the name as text.
                 let name = line(g.name());
-                crate::interface::set_marked(p, face, &name, x + width, base, color, mark.clone());
+                paint(p, &name, x + width);
                 width += name.width;
             }
         }
     }
     let after = line(after);
-    crate::interface::set_marked(p, face, &after, x + width, base, color, mark.clone());
+    paint(p, &after, x + width);
     width + after.width
 }
 
