@@ -110,6 +110,7 @@ pub mod yui_ini;
 mod ysi_filename;
 mod ysi_predicates;
 pub mod source_compile;
+pub mod script_misses;
 pub mod softlock;
 pub mod split_premade;
 pub mod start_frames;
