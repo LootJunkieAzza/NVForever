@@ -103,7 +103,7 @@ use fnv_actor::player_clips::{
 use fnv_actor::weapon::AnimType;
 use fnv_actor::Appearance;
 use fnv_sim::FormId;
-use nvf_assets::actor::{dismember_mesh, rigid_local, spawn_actor, ActorCtx, ActorParts, PartShape, PartUse, Partition, PreparedSkeleton};
+use nvf_assets::actor::{attach_held_nodes, dismember_mesh, rigid_local, spawn_actor, ActorCtx, ActorParts, LiveBone, PartShape, PartUse, Partition, PreparedSkeleton};
 use nvf_assets::anim_blend::{Animator, ExtraNode, Mode, DEFAULT_FADE};
 use nvf_assets::material_anim::StoredLook;
 use nvf_assets::anim_play::Clip;
@@ -3126,6 +3126,8 @@ fn ensure_body(
                 // `##MinigunBarrel` name nodes of the weapon models; animation.md §9.8].
                 let local = |a: &Affine3A| Transform::from_matrix(Mat4::from(*a));
                 let part_nodes = spawn_weapon_nodes(&mut commands, holder, &pm.nodes);
+                // The same nodes on the rig's skeleton, for code mods' `visual-bones` (#8910).
+                let mut held = held_weapon_bones(rig.animator.nodes[node], holder, rig.weapon_root, &pm.nodes, &part_nodes);
                 let mut extra: Vec<ExtraNode> = Vec::new();
                 // Each node's place among the extra nodes, if it has a name.
                 let extra_of: Vec<Option<usize>> = pm
@@ -3201,6 +3203,7 @@ fn ensure_body(
                     }
                     if let (None, Some(name)) = (bone, &s.name) {
                         extra.push(ExtraNode { name: name.clone(), entity: e, bind: place });
+                        held.push((parent, LiveBone { name: Some(name.clone()), entity: e, parent: None, bind: place }));
                     }
                     shapes += 1;
                     rig.weapon_parts.push(WeaponPart { entity: e, tags, on_bone: bone.is_some(), never, shown: Some(shown) });
@@ -3230,10 +3233,36 @@ fn ensure_body(
                     warn!("{warning}");
                 }
                 rig.animator.set_extra(extra);
+                attach_held_nodes(&mut commands, rig.root, holder, held);
             }
             None => warn!("player weapon {path}: model not loaded"),
         }
     }
+}
+
+/// The held weapon's nodes as bones of the rig's skeleton (#8910): the holder, unnamed,
+/// under the `Weapon` bone (so a node's world place takes in the model root's own
+/// transform, #4721), then the model's nodes, parents first, named or not (an unnamed
+/// node keeps the chain whole but is not listed by name). Their entities and places are
+/// [`spawn_weapon_nodes`]'s; the named shapes the clips may move follow later.
+pub(crate) fn held_weapon_bones(weapon: Entity, holder: Entity, holder_place: Transform, nodes: &[nvf_assets::model::ModelNode], entities: &[Entity]) -> Vec<(Entity, LiveBone)> {
+    let depth = |mut i: usize| {
+        let mut d = 0;
+        while let Some(p) = nodes[i].parent.filter(|_| d <= nodes.len()) {
+            i = p;
+            d += 1;
+        }
+        d
+    };
+    let mut order: Vec<usize> = (0..nodes.len().min(entities.len())).collect();
+    order.sort_by_key(|&i| depth(i));
+    std::iter::once((weapon, LiveBone { name: None, entity: holder, parent: None, bind: holder_place }))
+        .chain(order.into_iter().map(|i| {
+            let n = &nodes[i];
+            let parent = n.parent.and_then(|p| entities.get(p).copied()).unwrap_or(holder);
+            (parent, LiveBone { name: n.name.clone(), entity: entities[i], parent: None, bind: Transform::from_matrix(Mat4::from(n.local)) })
+        }))
+        .collect()
 }
 
 /// Keep the authored transform tree under its weapon holder. The animator and
