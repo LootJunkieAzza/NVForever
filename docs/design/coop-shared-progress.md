@@ -127,6 +127,18 @@ otherwise it is taken back with the rest of the host's story, so the own save ne
 stage its own story has not reached. XP and caps are not hand-outs: they stay (experience is never
 lost on leaving) [design].
 
+**Early reward timing (#8652)** [design]: the host's `RewardLedger` holds a completion's
+reliable `Progress::Reward` for `AFTER` (60) frames so late-paying quest scripts are included.
+To avoid a 1.2–1.4 s delay on guests, the host also sends the XP and caps already known at
+completion immediately on the optional kind-32 extension lane (`features/reward-early.wire`,
+feature `8652` revision `1`, optional; host-only `RewardEarly { quest, stage, xp, caps }`,
+16-byte little-endian body, sent in three copies only to guests that negotiated `8652`).
+A guest pays `RewardEarly` on first receipt (deduping copies on `(quest, stage)`) and records
+it in `TakenRewards`; when the unchanged reliable `Progress::Reward` arrives after the 60-frame
+window with the full amount, the guest pays only the remainder (saturating at 0) and marks the
+completion taken. Guests without `8652` (or if all early copies are lost) receive the full
+reward on the reliable path as before.
+
 ### 4.2 Kill credit
 
 The killer keeps the kill's whole XP, as for the player's own kill in the original. Each other
