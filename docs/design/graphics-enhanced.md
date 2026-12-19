@@ -4844,6 +4844,50 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     done: a temporal filter, the cost of the light volume's reads, the moon, local lights, FSR's reactive
     mask and the jitter offset, a whole-frame time against a frame without the light. Smoke:
     `volumetric-light`, `-taa`, `-fsr`, `-night`, `-off`, `-row`, `-clouds`.
+  - *One fog curve on the CPU* (#6469, "One medium for the air", Display side, slice D1; type-checked
+    only, nothing run or pictured). One curve type and one weather-fog decode, with no change to any
+    result, bit for bit [design].
+    - What is one now [documented: fog.rs, medium_air.rs, heat_haze.rs, medium_air_grid.rs, aerial.rs,
+      haze.rs, night_sky.rs, shafts.rs]: the type `fog::FogCurve` (near, far, power, strength), which
+      medium_air.rs's `AirFog` names; its two steps, `fog::span_t` (the normalised distance, `GAME_FOG`'s
+      `fog_t`) and `fog::power_step` (t^power above 0, else 0), from which `fog::share`, medium_air.rs
+      `fog_share` and heat_haze.rs `fog_share` are built (night_sky.rs `haze_share` and haze.rs `weight`
+      call `fog::share`); the camera fog's decode, `FogCurve::from_distance_fog`, which medium_air_grid.rs
+      `camera_air_fog` calls; and the weather's fog (`--fog` in place of `SkyState::fog`, with
+      `SkyState::fog_power`), `fog::weather_curve`, `None` without fog, read by aerial.rs, haze.rs,
+      night_sky.rs and shafts.rs: four of the six identical copies of that decode.
+    - Every reader keeps its own guards, unified in a later slice [design]: fog.rs `share` reads a
+      power not above 0 as 1; medium_air.rs `fog_share` leaves the power as it is, gives its literal 0
+      before the strength (+0 for a negative strength, where `share` x strength would give -0) and 0 for
+      a result that is not finite; heat_haze.rs reads a power that is not finite or not above 0 as 1 and
+      a normalised distance that is not a number (inf / inf among others) as thick fog, 1; night_sky.rs
+      holds near at 0 or above and far at near + 1 or above first [documented: those files].
+      fog_parity_tests.rs compares each with a copy of its body as it was (main 16a0b0159b) by `to_bits`,
+      over a grid with NaN and ±inf in every input, powers at and below 0 and a strength axis, and the
+      weather decode on skies with no fog (with powers of 1 and other than 1), a plain weather, fades
+      (between two fogs, into and out of no fog), `--fog`, a script's SetWeatherTraitNumeric fog and a
+      code mod's fog. `the_grid_pins_every_guard` checks that each guard of the old bodies, changed,
+      gives other bits somewhere on that grid, so a parity test cannot pass over a changed guard.
+    - Both curves stay as they are [design]: the weather's (`weather_curve`: haze, aerial perspective,
+      shafts, night sky) and the camera fog's, to which sky.rs `apply_cell_fog_scaled` applies a visual
+      preset's `fog_density`: other than 1, the near (held at 0 or above) and the far times
+      1 / `fog_density`, the far kept at least 1 beyond the near; at or below 1e-4, or not a number, the
+      fog cleared by an alpha of 0 with the weather's near and far kept. The light in the air reads the
+      camera fog's [documented: sky.rs, medium_air_grid.rs].
+    - Left as they are [documented: the files named]: sky.rs's own two copies of the weather decode (the
+      fog uniform's and the fog log line's), which move in slice D2 so that this one leaves sky.rs alone;
+      heat_haze.rs `traits` and sky.rs `physical_sky_clearness`, which read the weather record's fog
+      (`Weather::fog_at`) and so miss a script's fog and a code mod's, a fix of its own (#8598);
+      distant_lights.rs, which reads `SkyState::fog` without `--fog`, and codemod_weather.rs, which reads it
+      as its base; medium_air_local.rs's near-fog weight, a curve of its own (the power held at 0.25 or
+      above, read at 2,000 units); nvf-assets reflection_room.rs's copy of `fog::share` (that crate cannot
+      depend on nvforever; reflection_sky's test holds the two within 1e-6); water.rs's opacity ramp,
+      which is the water's, not the fog's; every shader's curve (slice D3); and night_sky.rs's cache key,
+      which leaves out the script and code-mod fog (while time stands still, a change to either leaves
+      the night sky's haze as it was).
+      The source test `no_live_code_decodes_the_weather_fog_or_spans_the_curve_elsewhere`
+      (fog_parity_tests.rs) fails when, in code that is not a test, the weather decode appears outside
+      fog.rs and sky.rs, or the curve's span outside fog.rs and the readers named here.
 - **What follows the weather** (from `SkyState` and the cover every frame, through weather
   fades: no weather names, no per-weather result kept): the amount (so the threshold, the types and the
   share of sky move smoothly through a fade), the drift (the layers' ONAM speeds along the wind, as the
