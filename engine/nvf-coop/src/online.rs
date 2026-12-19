@@ -1405,6 +1405,21 @@ mod tests {
         assert!(host_refusal("0.9.2+nightly.20261210.1", p, &stable).is_some());
     }
 
+    /// A profiler build joins only the very same profiler build [design: #8602].
+    #[test]
+    fn a_profiler_joins_only_the_same_profiler() {
+        use super::host_refusal;
+        use nvf_build::Build;
+        let p = crate::net::FAMILY;
+        let profiler = Build::parse("0.9.2+profiler.20261210.1");
+        assert_eq!(host_refusal("0.9.2+profiler.20261210.1", p, &profiler), None);
+        assert!(host_refusal("0.9.2+profiler.20261211.1", p, &profiler).is_some());
+        assert!(host_refusal("0.9.2", p, &profiler).is_some());
+        assert!(host_refusal("0.9.2+nightly.20261210.1", p, &profiler).is_some());
+        assert!(host_refusal("0.9.2+profiler.20261210.1", p, &Build::parse("0.9.2")).is_some());
+        assert!(!profiler.plays_with(&Build::parse("0.9.2+nightly.20261210.1")));
+    }
+
     /// A join with no path and no relay asks the host for UPnP only when the host's port
     /// was not opened (#5002 test 6).
     #[test]
