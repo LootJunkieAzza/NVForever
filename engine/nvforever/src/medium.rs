@@ -3369,6 +3369,11 @@ mod tests {
         for views in [false, true] {
             for aerial in [false, true] {
                 let source = plain_trace_wgsl_variant(views, aerial);
+                // The air's description (#6469) is Physical lighting's alone: the variant without
+                // the aerial LUT names none of it.
+                for name in ["ArchAir", "medium_arch_air", "air_haze", "air_mie", "air_beam", ".air_sun", "air_sun:"] {
+                    assert_eq!(source.contains(name), aerial, "views {views}, aerial {aerial}: {name}");
+                }
                 let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
                 naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
                     .validate(&module)
