@@ -148,7 +148,7 @@ impl ProfilerUi {
                     ui.label(RichText::new(m).color(if *bad { theme::p().bad } else { theme::p().text }));
                 }
                 if let Some(home) = env.home {
-                    self.results(ui, home);
+                    self.results(ui, home, env.busy);
                 }
             });
             ui.min_rect()
@@ -174,7 +174,7 @@ impl ProfilerUi {
         });
         ui.add_space(4.0);
         let why = if env.busy {
-            Some("The game or a benchmark is running. Close it first.")
+            Some("The game, a benchmark, or a mod install is running. Wait for it to finish first.")
         } else if env.exe.is_none() {
             Some("The game program was not found: pick it on the Game folder page.")
         } else {
@@ -326,13 +326,17 @@ impl ProfilerUi {
         ui.label(RichText::new("The launcher stays open until the run ends.").small().color(theme::p().weak));
     }
 
-    fn results(&mut self, ui: &mut egui::Ui, home: &EngineHome) {
+    fn results(&mut self, ui: &mut egui::Ui, home: &EngineHome, busy: bool) {
         let latest = profiler::latest_dir(&home.root);
         let stale = self.latest_seen.as_ref().is_none_or(|(p, _, at)| *p != latest || at.elapsed() >= std::time::Duration::from_secs(2));
         if stale {
             let seen = std::fs::metadata(latest.join(profiler::CAPTURE_FILE)).is_ok_and(|m| m.is_file() && m.len() > 0);
             self.latest_seen = Some((latest.clone(), seen, std::time::Instant::now()));
-            ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+            // No timed repaint while the game runs or a session is live (#6520): the app repaints
+            // itself then, and the next frame after it ends refreshes this by itself.
+            if !(busy || self.session.is_some()) {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+            }
         }
         let have = self.latest_seen.as_ref().is_some_and(|(_, seen, _)| *seen);
         if have {
