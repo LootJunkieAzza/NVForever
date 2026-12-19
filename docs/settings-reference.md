@@ -1631,8 +1631,8 @@ crosshair's own rows the Cross, Dot or Cross and dot style.
 
 ### `music`: Play Music
 
-- On the page: On: the music of the place you are in plays. Off: it is silent and goes on
-  unheard.
+- On the page: On: the music of the place you are in and the radios' songs play. Off: they
+  are silent and go on unheard; radio talk is still heard.
 - Command-line switches: `--no-music`
 - Registered in `engine/nvf-play/src/music.rs`
 
