@@ -10,7 +10,7 @@
 
 use super::{draft, rows, Intent, Modal, PresetEditor, Tab, TABS};
 use crate::sky::SkyState;
-use crate::tone_presets::{PresetCurve, TonePreset, TonePresets};
+use crate::tone_presets::{PresetCurve, TonePresets};
 use crate::tool_panel::ToolPanel;
 use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts};
@@ -220,7 +220,7 @@ fn ui(ctx: &egui::Context, e: &mut PresetEditor, presets: &TonePresets, linear: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tone_presets::MOJAVE_FILMIC_NAME;
+    use crate::tone_presets::{TonePreset, MOJAVE_FILMIC_NAME};
     use nvf_play::tool_kit::headless::Headless;
     use nvf_play::tool_kit::RowKind;
 
