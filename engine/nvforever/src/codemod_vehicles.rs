@@ -53,6 +53,16 @@ pub struct CodemodVehiclesRenderState {
     next_ref_seq: u32,
 }
 
+impl CodemodVehiclesRenderState {
+    pub(crate) fn preview_target(&self, token: HandleToken, node: Option<&str>) -> Option<Entity> {
+        let vehicle = self.vehicles.get(&token)?;
+        match node {
+            Some(name) => vehicle.parts.get(name).map(|part| part.0),
+            None => Some(vehicle.root),
+        }
+    }
+}
+
 fn view_rotation(q: [f32; 4]) -> Quat {
     let raw = Quat::from_xyzw(q[0], q[1], q[2], q[3]);
     let game_q = if raw.length_squared() > 1e-8 {

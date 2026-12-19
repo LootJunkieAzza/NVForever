@@ -593,7 +593,9 @@ fn gather(
     kill_cam: Option<Res<crate::kill_cam::KillCam>>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
     arm: Option<Res<crate::armwrestle_coop::ArmSeat>>,
+    menus: Option<Res<crate::codemod_p3f::Phase3fBridge>>,
 ) {
+    let modal = menus.is_some_and(|m| m.has_modal_open());
     // [documented: GECK wiki DisablePlayerControls, the movement flag: "HUD is partially
     // disabled: Action Points, Health, Crosshair".]
     let held = locks.is_some_and(|l| l.movement);
@@ -632,6 +634,8 @@ fn gather(
         Some("the weapon wheel is open")
     } else if killcam {
         Some("a kill camera or VATS playback has the view")
+    } else if modal {
+        Some("a modal code-mod panel is open")
     } else if wrestling {
         Some("an arm-wrestling bout's own HUD is up")
     } else {
@@ -641,7 +645,7 @@ fn gather(
     let mut sneak_who: Option<String> = None;
     // [design, #2659] Only the classic enemy piece survives playback, including its
     // attack camera, but not a kill camera. All other HUD visibility rules keep using `shown`.
-    now.enemy_shown = *state.get() == PlayState::Playing && !held && !creating && !posed && !wheel_open
+    now.enemy_shown = !modal && *state.get() == PlayState::Playing && !held && !creating && !posed && !wheel_open
         && (!killcam || (!kill_playing && vats.as_ref().is_some_and(|v| v.style() == crate::vats_classic::VatsStyle::Classic && v.active())));
     if let Some(p) = &player {
         // Where the camera looks, not where the character faces (third person).
