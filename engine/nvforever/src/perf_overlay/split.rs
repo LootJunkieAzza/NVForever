@@ -17,11 +17,13 @@
 //!   set (`RenderSystems::ExtractCommands`) to after its last (`RenderSystems::PostCleanup`),
 //!   on the render thread (pipelined rendering). It includes the wait for the window's
 //!   next image (`prepare_windows`, vendor/bevy_render `view/window/mod.rs`: its
-//!   `get_current_texture` can wait long while the GPU is behind), which is shown on its
-//!   own as **wait**: the span from just before `prepare_windows` to just after it. Other
-//!   prepare systems run beside `prepare_windows`, so render less the wait would
-//!   understate the render thread's work; the row shows both instead, and with vsync the
-//!   wait is the display's time. GPU time is what tells a GPU-bound frame.
+//!   `get_current_texture` can wait long while the GPU is behind), as well as any presenter
+//!   handoff wait ([`RenderSpan::add_wait`]) when deferred present or frame generation owns
+//!   the swapchain, which is shown on its own as **wait**: the sum of those wait segments in
+//!   each render frame, committed once at [`render_end`] so the per-frame mean is never
+//!   diluted. Other prepare systems run beside `prepare_windows`, so render less the wait
+//!   would understate the render thread's work; the row shows both instead, and with vsync
+//!   the wait is the display's time. GPU time is what tells a GPU-bound frame.
 //! - **GPU**: the sum of the top-level render passes' GPU times from GPU timestamp
 //!   queries, as Bevy's render diagnostics give them (`RenderDiagnosticsPlugin`,
 //!   `readings::gpu_frame_ms`), each the mean of its measurements of the frames recorded
@@ -237,12 +239,36 @@ struct MainSpan(Option<Stamp>);
 #[derive(Resource, Default)]
 struct ExtractSpan(Option<Stamp>);
 
-/// In the render world: when its schedule began and when the wait for the window's image
-/// did.
+/// In the render world: when its schedule began, when the `prepare_windows` wait began,
+/// and the wait segments accumulated during this frame (committed once in [`render_end`]).
 #[derive(Resource, Default)]
-struct RenderSpan {
+pub(crate) struct RenderSpan {
     began: Option<Stamp>,
     wait_began: Option<Instant>,
+    wait_accum: Option<Duration>,
+}
+
+impl RenderSpan {
+    /// Add a wait segment (such as `prepare_windows` or a presenter handoff wait) to this
+    /// render frame's `wait` total. No-op while the split row is off (`began` is `None`).
+    pub(crate) fn add_wait(&mut self, took: Duration) {
+        if self.began.is_some() {
+            self.wait_accum = Some(self.wait_accum.map_or(took, |acc| acc.saturating_add(took)));
+        }
+    }
+
+    /// Commit this render frame's total `render` span and accumulated `wait` span once
+    /// each, preserving the 1:1 per-frame count in [`Clock`].
+    fn commit(&mut self, clock: &Clock) {
+        self.wait_began = None;
+        let wait = self.wait_accum.take();
+        if let Some(s) = self.began.take() {
+            clock.render.add(s.generation, s.at.elapsed());
+            if let Some(wait) = wait {
+                clock.wait.add(s.generation, wait);
+            }
+        }
+    }
 }
 
 /// Whether Bevy's render diagnostics were added when the app was built (by this row at
@@ -423,7 +449,7 @@ fn extract_end(clock: Res<SplitClock>, mut span: ResMut<ExtractSpan>) {
 }
 
 fn render_begin(clock: Res<SplitClock>, mut span: ResMut<RenderSpan>) {
-    *span = RenderSpan { began: clock.0.stamp(), wait_began: None };
+    *span = RenderSpan { began: clock.0.stamp(), wait_began: None, wait_accum: None };
 }
 
 fn wait_begin(mut span: ResMut<RenderSpan>) {
@@ -432,16 +458,14 @@ fn wait_begin(mut span: ResMut<RenderSpan>) {
     }
 }
 
-fn wait_end(clock: Res<SplitClock>, mut span: ResMut<RenderSpan>) {
-    if let (Some(s), Some(at)) = (span.began, span.wait_began.take()) {
-        clock.0.wait.add(s.generation, at.elapsed());
+fn wait_end(mut span: ResMut<RenderSpan>) {
+    if let Some(at) = span.wait_began.take() {
+        span.add_wait(at.elapsed());
     }
 }
 
 fn render_end(clock: Res<SplitClock>, mut span: ResMut<RenderSpan>) {
-    if let Some(s) = span.began.take() {
-        clock.0.render.add(s.generation, s.at.elapsed());
-    }
+    span.commit(&clock.0);
 }
 
 /// The mean of a render pass's measurements `(when, value)` whose time `keep` takes, and
@@ -799,5 +823,55 @@ mod tests {
         let added = crate::graphics::add_render_diagnostics(&mut tracy);
         tracy.insert_resource(OverlayAddedDiagnostics(added));
         assert!(!gates_recorder(&tracy));
+    }
+
+    #[test]
+    fn multiple_wait_segments_in_one_render_frame_sum_without_diluting_the_mean() {
+        let clock = Clock::default();
+        clock.set_on(true);
+
+        // Frame 1: two wait segments (prepare_windows + presenter handoff) must count as
+        // one frame with their summed duration, not two half-sized frames.
+        let mut span = RenderSpan { began: clock.stamp(), wait_began: None, wait_accum: None };
+        span.add_wait(Duration::from_micros(1_200));
+        span.add_wait(Duration::from_micros(3_800));
+        span.commit(&clock);
+        assert_eq!(clock.wait.take(), (1, 5_000));
+        let (render_frames, _) = clock.render.take();
+        assert_eq!(render_frames, 1);
+
+        // Two frames in one reading window: 5.0 ms and 6.0 ms -> mean 5.5 ms.
+        for (a, b) in [(1_200, 3_800), (2_000, 4_000)] {
+            let mut span = RenderSpan { began: clock.stamp(), wait_began: None, wait_accum: None };
+            span.add_wait(Duration::from_micros(a));
+            span.add_wait(Duration::from_micros(b));
+            span.commit(&clock);
+        }
+        let means = clock.take();
+        assert_eq!(means.wait, Some(5.5));
+        assert!(means.render.is_some());
+    }
+
+    #[test]
+    fn add_wait_is_ignored_when_split_is_off_or_generation_changed() {
+        let clock = Clock::default();
+        // Split off: `began` is `None`, so `add_wait` is a no-op.
+        let mut off_span = RenderSpan { began: clock.stamp(), wait_began: None, wait_accum: None };
+        assert!(off_span.began.is_none());
+        off_span.add_wait(Duration::from_millis(7));
+        assert!(off_span.wait_accum.is_none());
+        off_span.commit(&clock);
+        assert_eq!(clock.take(), Means::default());
+
+        // Split on, wait recorded, then hidden and shown again before commit: stale
+        // generation is rejected for both `render` and `wait`.
+        clock.set_on(true);
+        let mut stale = RenderSpan { began: clock.stamp(), wait_began: None, wait_accum: None };
+        stale.add_wait(Duration::from_millis(9));
+        assert_eq!(stale.wait_accum, Some(Duration::from_millis(9)));
+        clock.set_on(false);
+        clock.set_on(true);
+        stale.commit(&clock);
+        assert_eq!(clock.take(), Means::default());
     }
 }
