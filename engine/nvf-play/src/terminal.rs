@@ -1361,9 +1361,13 @@ fn draw(
     // picture of it on the window scales (`screen::spawn_backdrop`, #1631).
     let _canvas = crate::interface::original_units();
     let grey = grey_read();
-    // The way back from a note names the device in use: a change of it draws the page again.
+    // The way back from a note names the device in use: a change of it draws a note's page
+    // again (only a note's: no other page shows it, peer review on #8932).
     let back = back_hint(tweaks.as_ref().is_some_and(|t| t.tab_closes_terminals));
-    let key = screen.0.as_ref().map(|s| (format!("{}:{grey}:{back}", view_key(s)), crate::cjk_font::revision()));
+    let key = screen.0.as_ref().map(|s| {
+        let on_note = matches!(&s.page, Page::Menu(m) if m.note.is_some());
+        (format!("{}:{grey}:{}", view_key(s), if on_note { back.as_str() } else { "" }), crate::cjk_font::revision())
+    });
     // A closing screen keeps its picture while it fades (`fade_out`); one opened meanwhile
     // takes its place at once.
     if !fading.is_empty() {
