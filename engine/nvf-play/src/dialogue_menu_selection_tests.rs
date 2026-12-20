@@ -186,11 +186,12 @@ end)"#,
             Default::default(),
         )
         .unwrap();
-        // The list built as the conversation builds it (`Game::build_choices`).
+        // A list built as the conversation builds it (`Game::build_choices`), which runs
+        // ITR:OnDialogueMenuBuild. The fixture's topics belong to no quest, so that list
+        // offers none of them: the conversation keeps the choice it offers.
         let def = g.data.infos.get(&FormId(PLAIN.1)).unwrap().clone();
-        let built = g.build_choices(FormId(ACTOR), FormId(PLAIN.0), &def);
+        let _ = g.build_choices(FormId(ACTOR), FormId(PLAIN.0), &def);
         assert_eq!(g.itr_topic_entries(), [("Ask about the bounty.".to_string(), 77)], "the handler added its entry while the list was built");
-        g.dialogue.as_mut().unwrap().choices = built;
     }
     frame(&mut app, None);
     let own = app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.dialogue.as_ref().unwrap().choices.len();
