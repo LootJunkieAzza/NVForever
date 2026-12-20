@@ -2,7 +2,6 @@
 //! (docs/spec-notes/dismemberment.md §4). Pure rules: the caller supplies the roll.
 
 use crate::data::{BodyPart, BodyPartData, CombatForms};
-use fnv_sim::FormId;
 use serde::Serialize;
 
 /// A weapon's On Hit choice (WEAP `DNAM`) [documented: GECK wiki Weapons].

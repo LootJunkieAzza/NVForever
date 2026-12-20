@@ -78,7 +78,11 @@ What sets the stage off is the open part (§3 rule 2).
 
 1. **Which actors**: a creature (not the player) whose own record (the one its leveled list
    gave it, else its base) carries destruction data with at least one stage
-   (`Game::death_stages`, `blows_up_on_death`) [observed: the turrets' records, §2]. That
+   (`Game::death_stages`, `blows_up_on_death`) [observed: the turrets' records, §2]; a
+   creature that takes its data from a template and has no `DEST` of its own takes the first
+   one along its template chain (HELIOS One's `LvlTurretCeiling2048Robot`, whose traits come
+   from a leveled list of `CrTurretCeiling01`-`03`) [hypothesis: which template flag supplies
+   destruction data is not documented; observed: the masters test, 2026-12-20]. That
    takes the turrets and, as their data is the same, the eyebots, Festus, the penthouse
    computer, the ravens, CRVoid, the Vault 22 spore plant and `DeadEyebotEnclave`
    [hypothesis: only turrets were seen in the original; the rule follows the data, and it
