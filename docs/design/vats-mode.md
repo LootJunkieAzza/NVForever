@@ -442,7 +442,10 @@ not overlap.
   mouse, a controller's right trigger) still held when the mode ends, or when a kill
   camera after it ends, fires at once without a new press, and an automatic weapon keeps
   firing (#9034) [design: a player's report; the original's behaviour is not captured].
-  A modal, the developer tools and the weapon wheel still want a new press.
+  Only a trigger held before the mode took Use, or pressed during the playback: a Use
+  pressed while the mode chooses targets (or draws the weapon) is its mark key, and held
+  through the mode's end it fires nothing (peer review on #9076) [design]. A modal, the
+  developer tools and the weapon wheel still want a new press.
 - **Aiming down the sights** (owner 2026-10-23: "vats mode to also work whilst the
   player is aiming down sight … so that snipers scopes are still usable in vats … let
   the player aim or not whilst vats slow time is running"):
