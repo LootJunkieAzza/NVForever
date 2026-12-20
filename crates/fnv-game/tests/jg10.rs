@@ -4,6 +4,7 @@
 //! lists, the screen splatter's textures and the requests kept for the engine.
 
 mod apply_weapon_poison;
+mod weapon_poison_hits;
 
 use crate::common;
 

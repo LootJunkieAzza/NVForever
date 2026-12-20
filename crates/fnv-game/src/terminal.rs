@@ -279,16 +279,24 @@ pub fn xp(g: &Game, difficulty: Difficulty) -> f64 {
 }
 
 /// The items of terminal `base` listed now, by index: those whose conditions hold, run
-/// on the terminal reference with the player as target [hypothesis, hacking.md §6].
+/// on the terminal reference with the player as target [hypothesis, hacking.md §6]. A
+/// record's item reads the list a script changed with One111's SetConditionFormTwo…
+/// (`Game::condition_list`, keyed by the item's place in the record); an item a script
+/// added has none.
 pub fn items(g: &mut Game, reference: FormId, base: FormId) -> Vec<usize> {
     if !g.data.terminals.contains_key(&base) {
         return Vec::new();
     }
+    let slots = slots(g, base);
     let mut out = Vec::new();
     for i in 0..item_count(g, base) {
         let Some(item) = item(g, base, i) else { continue };
+        let conds = match slots.get(i).copied().flatten() {
+            Some(k) => g.condition_list(crate::nvse_one111::ListKey::Two(base, k as i32), &item.conditions),
+            None => std::borrow::Cow::Borrowed(item.conditions.as_slice()),
+        };
         let label = format!("terminal 0x{:08X} item {i}", base.0);
-        if g.conditions_pass(&item.conditions, Some(reference), Some(FormId::PLAYER_REF), &label) {
+        if g.conditions_pass(&conds, Some(reference), Some(FormId::PLAYER_REF), &label) {
             out.push(i);
         }
     }
