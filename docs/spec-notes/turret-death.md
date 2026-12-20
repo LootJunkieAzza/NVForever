@@ -42,6 +42,32 @@ Not known: whether anything is left to search, whether the explosion depends on 
   Immobile, bit 26 No Knockdowns, bit 27 Not Pushable) [documented: same]. Whether the
   turrets' records carry destruction data (`DEST`, which the schema does not list for CREA)
   was not checked [hypothesis: observer check 8149-turret-death, the data step].
+- **Destruction data on the creature (read 2026-12-19, batch o46).** The turrets' CREA
+  records carry destruction data, the same `DEST`/`DSTD` subrecords destructible objects
+  have ([destruction-stages.md](destruction-stages.md)) [observed: FalloutNV.esm, read with a
+  plain record walk and `fnvtool esm decode --formid 0007B23B` / `000A84B8`; `fnvtool esm
+  survey`: 55 CREA with `DEST`, 52 with `DSTD`]. Every turret has one stage at 0 % health,
+  flagged Disable (stage flag 2), naming an explosion and a debris with a count; the `DEST`
+  health equals the creature's DATA health:
+  - ceiling turrets (`CrTurretCeiling01`-`03`, `RobcoTurretCeiling`, `L38TurretCeiling01`,
+    `V34TurretCeiling01`): `EyebotExplosion` (0x7078A, "Eyebot Death Explosion") and 3
+    `RobotGoreBits01` (0xB8FF4);
+  - floor turrets Mark II and IV (`CrTurret01`, `CrTurret02`, `RCTurret01`, Hoover Dam's
+    `VHDNCRTurret01`-`03`): the same explosion, 3 pieces; Mark VI and up (`CrTurret03`,
+    `SVFloorTurret`, `FFEnclaveCampTurret`, `CampSearchlightTurret` and the `DLC03…` Mark
+    VI-VIII): the same explosion, 5 pieces; `NVCrTurret03Steel` (Hidden Valley):
+    `HVTurretExplosion` (0xCDA77, "Turret Explosion"), 5 pieces;
+  - three Brotherhood/Outcast/Enclave Mark IVs (`CrTurret02Steel`/`Outcast`/`Enclave`) have
+    the `DEST` header and no stage.
+  The other creatures with destruction data: eyebots (`CrEyebotEnclave`, `CrEyebotCombat`,
+  `SSHQEyebot` and the Enclave patrol eyebots: the same explosion, 3 pieces, Disable), the
+  penthouse computer (`NVCRPenthousemaincomputer`) and Festus (same), ravens and CRVoid
+  (no explosion, 3 `GoreBits01`, Disable), the Vault 22 spore plant (`BloatFlyExplosion`, 5
+  `InsectGoreBits01`, no Disable) and `DeadEyebotEnclave` (an explosion, no debris, no
+  Disable). Old World Blues' and Lonesome Road's turrets carry it too [observed: their .esm
+  files]; Dead Money, Honest Hearts and Gun Runners' Arsenal add no creature with it.
+  None of the turret creatures has a script (no `SCRI`) [observed: the same decode], so the
+  data's own way is the destruction stage, not a script.
 - **Scripts.** Whether the turrets' own scripts (an OnDeath placing an explosion, a Disable)
   do it is not read [hypothesis: the likeliest place in the data left unread; observer check
   8149-turret-death asks for `fnvtool script decompile` of them first].
@@ -101,7 +127,12 @@ fnv-game `turret_death` (which actors, the request, the removal) and `turret_dea
 
 ## 5. Open
 
-- Observer check 8149-turret-death: what the original leaves, a floor turret's explosion,
-  and whether the turrets' scripts do it (then this rule gives way to the data's).
-- Dead Money's, Old World Blues' and Lonesome Road's turrets follow the same rule
-  [hypothesis: not looked at].
+- Answered in part 2026-12-19 (observer check 8149-turret-death, capture job
+  o46d_turret_death_8149) [observed]: the explosion and the removal are the creature's own
+  destruction stage (§2), not a script; a scripted death (`DamageAV Health`, `Kill`)
+  does **not** set it off in the original: the turret stays standing, dead and enabled.
+  Rule 2's "whatever killed it" differs for script deaths. The rule should give way to the
+  data's stage (its explosion, debris count and Disable flag), set off by weapon damage
+  [hypothesis: a weapon hit was not landed in the capture; observer check 8149 steps 1-4].
+- Old World Blues' and Lonesome Road's turrets carry the same stage; Dead Money, Honest
+  Hearts and Gun Runners' Arsenal add none (§2).

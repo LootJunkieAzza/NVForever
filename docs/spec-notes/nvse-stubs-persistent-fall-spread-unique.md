@@ -35,6 +35,15 @@ Part of #2272. Core-only implementations in `crates/fnv-game` replacing four
   `IsPersistent` reads `p0`, `after0`, and `after1`. These are the live
   persistence values before the toggle, after clearing, and after setting.
   The statement does not print the setter's return value.
+- [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, 2026-12-19,
+  `GSDocMitchellHouse`, capture jobs `o46e_setpersistent_7902` and
+  `o46e2_setpersistent_reload_7902`, #7902] `let r := <crate>.SetPersistent 1` returns 0.
+  `SetPersistent 1` on a placed crate (`0x1062A9`) reads 1 afterwards, and
+  `SetPersistent 0` on Doc Mitchell (`0x104C0F`) reads 0, until the game is saved. After a
+  cold load of that save both read their authored values again (crate 0, Doc Mitchell 1).
+  So the original's change is session only and is not saved
+  (docs/handoff/observer-checks/7902-set-persistent-across-save.md). NVForever's saved
+  override (#3705, below) differs from this.
 - [hypothesis, superseded] The initial implementation treated `SetPersistent`
   as session-only across save/load.
 - [design, #3705] `SetPersistent 1` and `SetPersistent 0` are explicit save-scoped

@@ -61,9 +61,18 @@ else in the masters puts the armour back but OnStartCombat.
   When the cell loads again, an actor still touching the volume is not entered a second
   time, and one that is not there any more leaves it then, OnTriggerLeave run. A
   trigger disabled or deleted in between is left without one. The pairs are saved.
-- [hypothesis] What the original does at a trigger whose cell unloads with an actor
-  inside is not known: observer check 8724-trigger-cell-unloads. The original does enter an actor again
-  after a load (o43g, `script_trigger.rs` "Saves"), which NVForever does not copy.
+- [observed: capture jobs o46a_trigger_leave_8724, o46g_trigger_away_no_clock_8724,
+  o46h_trigger_clock_present_8724, 2026-12-19; observer check 8724-trigger-cell-unloads]
+  In the original, a sleeping Paladin left undressed in the box is dressed again, still
+  standing in the box, when its package ended while `HiddenValley01` was unloaded (o46a).
+  Unloading the cell with the package still on does not (o46g), and ending the package
+  with the player present does not dress one who had already walked out of the box on the
+  package (o46h): its Leave had run then. So the original runs OnTriggerLeave for an
+  occupant around the cell's unload and load, and the script sees the package of that
+  time; at the unload the package was still on, so the load is the likelier moment
+  [hypothesis]. With o43g (the original enters an actor again after a load), the fitting
+  rule is a Leave and then an Enter again for a kept occupant when the cell loads. The
+  rule above (no Leave for one still touching) differs; the engine fix follows #8724.
 - [observed: `fnvtool script decompile`] 75 scripts of FalloutNV.esm have an
   OnTriggerLeave block. The dormitory's is the only one that dresses an actor; others
   clear a flag kept for an NPC by name (`bHanlonOnBalcony`, `bHanlonInOffice`,

@@ -150,6 +150,11 @@ What `SetPersistent 0/1` changes, on whom, and whether the change outlives a sav
 Open: does the original keep a SetPersistent change across a save and load, for a placed
 reference and for the player? What does the call return (7902-set-persistent-across-save)?
 
+Answered 2026-12-19 [observed: o46e_setpersistent_7902, o46e2_setpersistent_reload_7902]:
+the call returns 0; the change holds for the session and a cold load of the save reads the
+authored values again (session only). The Evidence line, the code and the pinned save test
+change together in the engine fix that follows.
+
 ## interior-fog-power: the curve an interior's stored fog power gives
 
 What share of the fog colour an interior draws at a distance, for the fog power its XCLL (or
