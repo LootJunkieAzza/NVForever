@@ -15,7 +15,12 @@
 //!   bytes as above: flashes at random intervals set by the frequency, each lighting the
 //!   scene and the sky in the lightning colour for a moment
 //!   ([`crate::sky::SkyState::set_flash`]), and one of the weather's Thunder sounds
-//!   follows after a delay.
+//!   follows after a delay. How often is the weather's own; with Advanced weather every wait
+//!   drawn is stretched by 1 / [`THUNDER_RATE`] (the same draws in the same order, so the same
+//!   flashes and thunders, further apart), without it the timing is as it always was, bit for
+//!   bit. The flash lights the distant rain and the drops close by
+//!   (rain_haze.rs, rain_streaks.rs), and with Advanced weather the clouds from inside, about
+//!   a place chosen without the lightning's random numbers (cloud_flash.rs).
 //! - Test aid `NVF_PLAY_TEST_WEATHER_FX=precip=<model>;sound=<SOUN EDID>`: the weather
 //!   shown has that precipitation model and Precipitation sound as well (no weather in the
 //!   masters has either).
@@ -44,6 +49,24 @@ pub const FLASH_PEAK: f32 = 1.0;
 /// Thunder follows a flash after this many seconds, drawn evenly [hypothesis: a strike
 /// some hundreds of metres to over a kilometre away].
 pub const THUNDER_DELAY: (f32, f32) = (1.0, 4.0);
+/// How often lightning and its thunder come with Advanced weather, as a share of the rate the
+/// weather's frequency gives: every wait between flashes is divided by it, so a storm flashes
+/// and thunders 60 % as often [design: the fork owner's decision of 2026-12-18, after play
+/// tests in which the busiest storm's thunder sounded nearly constantly (a flash every 5 to
+/// 7 s, `[observed]` in the logs); it applies to every weather alike, so their order stays].
+/// A flash and its thunder stay one event: the delay after the flash is not stretched.
+/// Without Advanced weather nothing is scaled.
+pub const THUNDER_RATE: f32 = 0.6;
+
+/// The wait to the next flash as the lightning uses it: `wait` as drawn without Advanced
+/// weather (the very same bits), `wait / THUNDER_RATE` with it.
+pub fn paced_wait(wait: f32, advanced: bool) -> f32 {
+    if advanced {
+        wait / THUNDER_RATE
+    } else {
+        wait
+    }
+}
 
 /// Where a weather stands in a change.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -137,9 +160,98 @@ pub struct WeatherFx {
     pub flashes: u32,
 }
 
+impl WeatherFx {
+    /// Whether the weather's precipitation model is drawn now (outdoors, falling).
+    pub fn precipitation_falls(&self) -> bool {
+        self.precip.as_ref().is_some_and(|(_, e)| *e != Entity::PLACEHOLDER)
+    }
+
+    /// One frame of the weather's own lightning, `dt` seconds on, for `lightning` (the weather
+    /// lightning comes from and its Thunder sounds; `None` while there is none): the wait counted
+    /// down, and when it runs out a flash in the weather's colour, the next wait, then a thunder
+    /// and its delay. With a script's flash these are the only draws of the lightning's rng, in
+    /// this order; nothing else reads or draws it (cloud_flash.rs places its light from
+    /// [`Self::flashes`] alone). `advanced` (Advanced weather) stretches each wait drawn by
+    /// [`paced_wait`] and changes nothing else; a wait already counting down when it is switched
+    /// keeps its length.
+    fn step_lightning(&mut self, lightning: Option<(&Weather, &[u32])>, dt: f32, advanced: bool) -> LightningStep {
+        let mut step = LightningStep::default();
+        let Some((w, thunder)) = lightning else {
+            step.over = self.next_flash.take().is_some();
+            return step;
+        };
+        let left = match self.next_flash {
+            Some(left) => left - dt,
+            None => {
+                let wait = paced_wait(lightning_wait(w.lightning_frequency, self.rng.next_f32()), advanced);
+                step.first = Some(wait);
+                wait
+            }
+        };
+        if left <= 0.0 {
+            self.flash = Some((0.0, w.lightning_color.map(srgb_to_linear)));
+            self.flashes += 1;
+            let next = paced_wait(lightning_wait(w.lightning_frequency, self.rng.next_f32()), advanced);
+            step.next = Some(next);
+            if !thunder.is_empty() {
+                let pick = thunder[((self.rng.next_f32() * thunder.len() as f32) as usize).min(thunder.len() - 1)];
+                let delay = THUNDER_DELAY.0 + (THUNDER_DELAY.1 - THUNDER_DELAY.0) * self.rng.next_f32();
+                self.thunder.push((delay, pick));
+            }
+            self.next_flash = Some(next);
+        } else {
+            self.next_flash = Some(left);
+        }
+        step
+    }
+}
+
+/// What a frame of [`WeatherFx::step_lightning`] did, for the log.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct LightningStep {
+    /// The first wait was drawn (lightning began).
+    first: Option<f32>,
+    /// A flash began; the wait drawn to the next.
+    next: Option<f32>,
+    /// The lightning ended.
+    over: bool,
+}
+
+/// The share of the wind's speed the weather's drops are carried at [design: with
+/// `wind_field::GUST_SPEED` a usual weather's breeze slants the rain by some 20-30 degrees
+/// at the fall speeds rain models give; the drops' own cap, `particles::MAX_SLANT`, keeps a
+/// gale's rain from lying flat].
+pub const DROP_AIR_SHARE: f32 = 0.8;
+
+/// The air the weather's drops follow (game x, y; units a second): the wind's velocity
+/// (`wind_field::WindState::velocity`, Bevy x, z) times [`DROP_AIR_SHARE`] and a gentle gust
+/// factor, 0.7 to 1.3 from the gust at the camera (0-1), so calm, a rising wind and a storm
+/// look apart.
+pub fn drop_air(velocity: Vec2, gust: f32) -> Vec2 {
+    let g = if gust.is_finite() { gust.clamp(0.0, 1.0) } else { 0.5 };
+    let v = velocity * DROP_AIR_SHARE * (0.7 + 0.6 * g);
+    if v.is_finite() { Vec2::new(v.x, -v.y) } else { Vec2::ZERO }
+}
+
+/// Give the weather's precipitation the air (docs/design/weather-wind.md §4, "Close by"):
+/// only its own model's emitter, and only while the shared wind is on
+/// (`NVF_WIND_FIELD=0`: no wind, as before). Code mod quads move themselves
+/// (codemod_weather.rs) and every other emitter takes no wind.
+fn precip_air(wind: Option<Res<crate::wind_field::WindState>>, cam: Query<&Transform, With<FlyCam>>, mut drops: Query<&mut crate::particles::ModelEmitter, With<PrecipHolder>>) {
+    let air = match (wind.as_deref(), cam.single()) {
+        (Some(w), Ok(c)) if crate::wind_field::enabled() => Some(drop_air(w.velocity(), w.gust(Vec2::new(c.translation.x, c.translation.z)))),
+        _ => None,
+    };
+    for mut em in &mut drops {
+        if em.weather.is_some_and(|w| w.air != air) {
+            em.weather = Some(crate::particles::WeatherDrops { air });
+        }
+    }
+}
+
 /// The holder of the precipitation model.
 #[derive(Component)]
-struct PrecipHolder;
+pub(crate) struct PrecipHolder;
 
 pub struct WeatherFxPlugin;
 
@@ -162,7 +274,8 @@ impl Plugin for WeatherFxPlugin {
                 .before(crate::sky::update_sky)
                 .before(nvf_play::sfx::SfxSet)
                 .run_if(nvf_play::photo_mode::view_live),
-        );
+        )
+        .add_systems(Update, precip_air.after(weather_fx).after(crate::wind_field::advance_wind).before(crate::particles::emit).run_if(nvf_play::photo_mode::view_live));
     }
 }
 
@@ -186,7 +299,7 @@ fn sound_name(sfx: Option<&Sfx>, id: u32) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn weather_fx(
+pub(crate) fn weather_fx(
     mut commands: Commands,
     mut fx: ResMut<WeatherFx>,
     mut sky: ResMut<SkyState>,
@@ -292,7 +405,7 @@ fn weather_fx(
                     let holder = commands.spawn((Transform::IDENTITY, Visibility::Inherited, PrecipHolder, ChildOf(r))).id();
                     crate::shot_fx::spawn_attached(&mut commands, holder, &pm, Transform::IDENTITY, m);
                     if pm.particles {
-                        commands.entity(holder).insert(crate::particles::ModelEmitter::new(m.clone()));
+                        commands.entity(holder).insert(crate::particles::ModelEmitter::precipitation(m.clone()));
                     }
                     info!("weather fx: precipitation {m} on for {w}{}", if pm.particles { "" } else { " (no particle systems)" });
                     fx.precip = Some((m.clone(), holder));
@@ -326,37 +439,19 @@ fn weather_fx(
     }
 
     // Lightning and thunder.
-    match &lightning {
-        Some((w, thunder)) => {
-            let left = match fx.next_flash {
-                Some(left) => left - dt,
-                None => {
-                    let wait = lightning_wait(w.lightning_frequency, fx.rng.next_f32());
-                    info!("weather fx: lightning in {} (frequency {}), first flash in {wait:.1} s", name(w), w.lightning_frequency);
-                    wait
-                }
-            };
-            if left <= 0.0 {
-                let colour = w.lightning_color.map(srgb_to_linear);
-                fx.flash = Some((0.0, colour));
-                fx.flashes += 1;
-                let next = lightning_wait(w.lightning_frequency, fx.rng.next_f32());
-                info!("weather fx: lightning flash in {} (colour {:?}), next in {next:.1} s", name(w), w.lightning_color);
-                if !thunder.is_empty() {
-                    let pick = thunder[((fx.rng.next_f32() * thunder.len() as f32) as usize).min(thunder.len() - 1)];
-                    let delay = THUNDER_DELAY.0 + (THUNDER_DELAY.1 - THUNDER_DELAY.0) * fx.rng.next_f32();
-                    fx.thunder.push((delay, pick));
-                }
-                fx.next_flash = Some(next);
-            } else {
-                fx.next_flash = Some(left);
-            }
+    let advanced = crate::wind_field::advanced();
+    let step = fx.step_lightning(lightning.as_ref().map(|(w, thunder)| (*w, thunder.as_slice())), dt, advanced);
+    if let Some((w, _)) = &lightning {
+        if let Some(wait) = step.first {
+            let pace = if advanced { " (Advanced weather: every wait / THUNDER_RATE)" } else { "" };
+            info!("weather fx: lightning in {} (frequency {}), first flash in {wait:.1} s{pace}", name(w), w.lightning_frequency);
         }
-        None => {
-            if fx.next_flash.take().is_some() {
-                info!("weather fx: lightning over");
-            }
+        if let Some(next) = step.next {
+            info!("weather fx: lightning flash in {} (colour {:?}), next in {next:.1} s", name(w), w.lightning_color);
         }
+    }
+    if step.over {
+        info!("weather fx: lightning over");
     }
     let mut due = Vec::new();
     fx.thunder.retain_mut(|(left, id)| {
@@ -439,5 +534,180 @@ mod tests {
         assert!((flash_strength(0.22) - 0.6).abs() < 1e-5);
         assert_eq!(flash_strength(FLASH_SECONDS), 0.0);
         assert_eq!(flash_strength(-0.1), 0.0);
+    }
+
+    /// The lightning's timeline as the arithmetic stood before the cloud flash, written out
+    /// again here: the same draws in the same order.
+    struct Reference {
+        next: Option<f32>,
+        rng: SplitMix,
+        flashes: u32,
+        thunder: Vec<(f32, u32)>,
+    }
+
+    impl Reference {
+        /// One frame; whether a flash began.
+        fn step(&mut self, on: Option<(u8, &[u32])>, dt: f32) -> bool {
+            let Some((freq, thunder)) = on else {
+                self.next = None;
+                return false;
+            };
+            let left = match self.next {
+                Some(left) => left - dt,
+                None => lightning_wait(freq, self.rng.next_f32()),
+            };
+            if left > 0.0 {
+                self.next = Some(left);
+                return false;
+            }
+            self.flashes += 1;
+            let next = lightning_wait(freq, self.rng.next_f32());
+            if !thunder.is_empty() {
+                let pick = thunder[((self.rng.next_f32() * thunder.len() as f32) as usize).min(thunder.len() - 1)];
+                let delay = THUNDER_DELAY.0 + (THUNDER_DELAY.1 - THUNDER_DELAY.0) * self.rng.next_f32();
+                self.thunder.push((delay, pick));
+            }
+            self.next = Some(next);
+            true
+        }
+    }
+
+    /// A seeded run of storms, a dry spell and a storm with no thunder, at uneven frame times:
+    /// the flash times, their colours, the waits, the thunder picks and delays and the random
+    /// numbers' state are bit for bit the reference's every frame, with the cloud flash placing
+    /// every flash as it goes (cloud_flash.rs draws nothing from them).
+    #[test]
+    fn the_lightning_timeline_is_unchanged_by_the_cloud_flash() {
+        let seed = 0x7e47_4e3d_9b1f_0c25;
+        let mut fx = WeatherFx { loops: Vec::new(), precip: None, next_flash: None, flash: None, thunder: Vec::new(), rng: SplitMix(seed), aid: Aid::default(), flashes: 0 };
+        let mut reference = Reference { next: None, rng: SplitMix(seed), flashes: 0, thunder: Vec::new() };
+        let storm = Weather { form_id: 0x0001_2345, lightning_frequency: 230, lightning_color: [190, 200, 255], ..Weather::default() };
+        let quiet = Weather { form_id: 0x0001_6789, lightning_frequency: 120, lightning_color: [255, 240, 220], ..Weather::default() };
+        let thunder = [0x0010_0001_u32, 0x0010_0002, 0x0010_0003];
+        let mut places = Vec::new();
+        let (mut flashes, mut thunders) = (0, 0);
+        for frame in 0..40_000_u32 {
+            let dt = match frame % 97 {
+                0 => 0.5,
+                k if k % 3 == 0 => 1.0 / 30.0,
+                _ => 1.0 / 60.0,
+            };
+            let on: Option<(&Weather, &[u32])> = match frame {
+                0..15_000 => Some((&storm, thunder.as_slice())),
+                15_000..20_000 => None,
+                _ => Some((&quiet, <&[u32]>::default())),
+            };
+            // Advanced weather off: the original timing.
+            let step = fx.step_lightning(on, dt, false);
+            let fired = reference.step(on.map(|(w, t)| (w.lightning_frequency, t)), dt);
+            assert_eq!(step.next.is_some(), fired, "frame {frame}");
+            assert_eq!(fx.next_flash.map(f32::to_bits), reference.next.map(f32::to_bits), "frame {frame}");
+            assert_eq!(fx.rng, reference.rng, "frame {frame}");
+            assert_eq!(fx.flashes, reference.flashes, "frame {frame}");
+            assert_eq!(fx.thunder.len(), reference.thunder.len(), "frame {frame}");
+            for (a, b) in fx.thunder.iter().zip(&reference.thunder) {
+                assert_eq!((a.0.to_bits(), a.1), (b.0.to_bits(), b.1), "frame {frame}");
+            }
+            if let (true, Some((w, _))) = (fired, on) {
+                flashes += 1;
+                assert_eq!(fx.flash, Some((0.0, w.lightning_color.map(srgb_to_linear))));
+                // The cloud flash's place for it, as cloud_flash.rs `follow_flash` takes it.
+                places.push(crate::cloud_flash::strike_place(fx.flashes, w.form_id, Vec3::ZERO, 20_000.0));
+            }
+            thunders = thunders.max(fx.thunder.len());
+            // The flash's stroke and the thunder's countdown, as weather_fx runs them.
+            fx.flash = None;
+            fx.thunder.clear();
+            reference.thunder.clear();
+        }
+        assert!(flashes > 30 && thunders > 0, "a storm's worth: {flashes} flashes");
+        assert_eq!(places.len(), flashes);
+        assert_eq!(fx.rng, reference.rng);
+    }
+
+    /// One flash as the lightning drew it: the wait drawn after it (bits) and the thunder pushed
+    /// with it (its delay's bits and SOUN), if any.
+    type Drawn = (u32, Option<(u32, u32)>);
+
+    /// The first `n` flashes of a steady storm with three Thunder sounds at 60 frames a second,
+    /// from the plugin's seed, with Advanced weather `advanced`: the first wait's bits, every
+    /// flash's draws, the frame each flash began on and the random numbers after the last.
+    fn storm_run(advanced: bool, n: usize) -> (u32, Vec<Drawn>, Vec<u32>, SplitMix) {
+        let mut fx = WeatherFx { loops: Vec::new(), precip: None, next_flash: None, flash: None, thunder: Vec::new(), rng: SplitMix(0x7e47_4e3d_9b1f_0c25), aid: Aid::default(), flashes: 0 };
+        let storm = Weather { form_id: 0x0001_2345, lightning_frequency: 234, lightning_color: [255, 255, 255], ..Weather::default() };
+        let thunder = [0x0010_0001_u32, 0x0010_0002, 0x0010_0003];
+        let (mut first, mut drawn, mut frames) = (0_u32, Vec::new(), Vec::new());
+        let mut frame = 0_u32;
+        while drawn.len() < n {
+            let step = fx.step_lightning(Some((&storm, thunder.as_slice())), 1.0 / 60.0, advanced);
+            if let Some(w) = step.first {
+                first = w.to_bits();
+            }
+            if let Some(next) = step.next {
+                let t = fx.thunder.pop().map(|(d, id)| (d.to_bits(), id));
+                assert!(fx.thunder.is_empty(), "one thunder a flash");
+                drawn.push((next.to_bits(), t));
+                frames.push(frame);
+            }
+            frame += 1;
+            assert!(frame < 5_000_000, "the storm flashes");
+        }
+        (first, drawn, frames, fx.rng)
+    }
+
+    /// Advanced weather off: every wait, thunder pick and delay is the draw as the original
+    /// arithmetic makes it, bit for bit (the scale is not even a multiply by one).
+    #[test]
+    fn without_advanced_weather_the_waits_are_the_draws() {
+        for x in [0.0_f32, 1.0e-30, 2.0, 5.13, 40.0, f32::MAX] {
+            assert_eq!(paced_wait(x, false).to_bits(), x.to_bits());
+        }
+        let (first, drawn, _, rng) = storm_run(false, 60);
+        let mut r = SplitMix(0x7e47_4e3d_9b1f_0c25);
+        assert_eq!(first, lightning_wait(234, r.next_f32()).to_bits());
+        let thunder = [0x0010_0001_u32, 0x0010_0002, 0x0010_0003];
+        for (wait, t) in &drawn {
+            assert_eq!(*wait, lightning_wait(234, r.next_f32()).to_bits());
+            let pick = thunder[((r.next_f32() * 3.0) as usize).min(2)];
+            let delay = THUNDER_DELAY.0 + (THUNDER_DELAY.1 - THUNDER_DELAY.0) * r.next_f32();
+            assert_eq!(*t, Some((delay.to_bits(), pick)));
+        }
+        assert_eq!(rng, r);
+    }
+
+    /// Advanced weather on: the same draws in the same order, every wait (the first too) the
+    /// original one divided by THUNDER_RATE, every flash still followed by exactly its thunder
+    /// at the original delay, and over a long storm flashes come at 0.6 of the rate.
+    #[test]
+    fn advanced_weather_stretches_the_same_flashes() {
+        let n = 200;
+        let (first_off, off, frames_off, rng_off) = storm_run(false, n);
+        let (first_on, on, frames_on, rng_on) = storm_run(true, n);
+        assert_eq!(first_on, (f32::from_bits(first_off) / THUNDER_RATE).to_bits());
+        for (k, (a, b)) in off.iter().zip(&on).enumerate() {
+            assert_eq!(b.0, (f32::from_bits(a.0) / THUNDER_RATE).to_bits(), "flash {k}");
+            assert!(a.1.is_some() && b.1.is_some(), "flash {k} has its thunder");
+            assert_eq!(a.1, b.1, "flash {k}: the same thunder after the same delay");
+        }
+        assert_eq!(rng_off, rng_on, "no draw added or left out");
+        // Each wait is rounded up to a frame (1/60 s against means of some 7 s), so the ratio of
+        // the 200th flash's times is 1/0.6 within a percent.
+        let ratio = frames_on[n - 1] as f32 / frames_off[n - 1] as f32;
+        assert!((ratio * THUNDER_RATE - 1.0).abs() < 0.01, "{ratio}");
+        assert!(frames_on.windows(2).zip(frames_off.windows(2)).all(|(b, a)| b[1] - b[0] + 1 >= a[1] - a[0]));
+    }
+
+    /// The air is the wind's, turned into game axes (Bevy -z is game +y), scaled by the
+    /// share and a gust factor of 0.7-1.3; calm is still.
+    #[test]
+    fn the_drops_air_is_the_winds_in_game_axes() {
+        let north = drop_air(Vec2::new(0.0, -100.0), 0.5);
+        assert!((north - Vec2::new(0.0, 100.0 * DROP_AIR_SHARE)).length() < 1e-4, "{north}");
+        let east = Vec2::new(100.0, 0.0);
+        assert!((drop_air(east, 0.0).x - 70.0 * DROP_AIR_SHARE).abs() < 1e-3);
+        assert!((drop_air(east, 1.0).x - 130.0 * DROP_AIR_SHARE).abs() < 1e-3);
+        assert_eq!(drop_air(east, f32::NAN), drop_air(east, 0.5));
+        assert_eq!(drop_air(Vec2::ZERO, 1.0), Vec2::ZERO);
+        assert_eq!(drop_air(Vec2::new(f32::INFINITY, 0.0), 0.5), Vec2::ZERO);
     }
 }

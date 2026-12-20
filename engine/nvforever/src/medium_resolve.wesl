@@ -17,6 +17,7 @@
 // original game's.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
+import nvforever::cloud_flash::nvf_cloud_flash_glow;
 
 // medium.rs MediumResolveUniform: the same fields in the same order.
 struct MediumResolve {
@@ -40,6 +41,9 @@ struct MediumResolve {
     // x: the tile side (1, 2 or 3: NVF_PLAY_DEBUG_MEDIUM_TILE); y: the distance view's white (the
     // source's range); z, w unused.
     pattern: vec4<f32>,
+    // The lightning flash in the clouds and its place from the camera (cloud_flash.rs); 0 off.
+    flash: vec4<f32>,
+    flash_at: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> resolve: MediumResolve;
@@ -387,7 +391,8 @@ fn medium_resolve(in: FullscreenVertexOutput) -> ResolveOutput {
             out.published = debug_colour(vec3<f32>(0.0, 0.0, 0.6));
         }
     } else {
-        out.published = light;
+        // After the history is written (out.light), so a flash leaves no trace in it.
+        out.published = light + vec4<f32>(nvf_cloud_flash_glow(light, dir, resolve.flash, resolve.flash_at), 0.0);
     }
     return out;
 }

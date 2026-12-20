@@ -1,4 +1,5 @@
-//! Ripples on water: rain drops (while the weather is "Rainy") and things moving through
+//! Ripples on water: rain drops (while the weather is "Rainy"; with Advanced weather, as
+//! many as the rain on the water now, `crate::water_weather`) and things moving through
 //! the surface (the camera, or the player with `--play`), as a height field around the
 //! camera that the water shader adds to its wave normal.
 //!
@@ -415,6 +416,20 @@ fn setup_ripples(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     commands.insert_resource(Ripples::new(images.add(image)));
 }
 
+/// Rain drops a second over the grid. Without Advanced weather (`advanced_rain` `None`): the
+/// weather's "Rainy" flag alone, [`DROPS_PER_SECOND`] or none, as before. With it, the rain on
+/// open water now (`crate::water_weather::WaterWeather::rain_on_water`, 0..1: the weather's rain
+/// intensity across a fade, its local share, eased in and settling out) times that rate, so a
+/// drizzle drops fewer and a shower's end dies away [design].
+fn drop_rate(rainy: bool, advanced_rain: Option<f32>) -> f32 {
+    match advanced_rain {
+        Some(rain) if rain.is_finite() => DROPS_PER_SECOND * rain.clamp(0.0, 1.0),
+        Some(_) => 0.0,
+        None if rainy => DROPS_PER_SECOND,
+        None => 0.0,
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_ripples(
     time: Res<Time>,
@@ -428,6 +443,7 @@ fn update_ripples(
     cache: Res<WaterCache>,
     mut materials: ResMut<Assets<WaterMaterial>>,
     remaps: Option<Res<WaterRemaps>>,
+    water_weather: Option<Res<crate::water_weather::WaterWeather>>,
 ) {
     let (Ok(cam), Some(mut rp)) = (camera.single(), ripples) else { return };
     // A travel or a worldspace switch: start over before following the camera there.
@@ -457,14 +473,15 @@ fn update_ripples(
 
     rp.acc = (rp.acc + time.delta_secs()).min(STEP * 4.0);
     // From the fade's start, or under a stretched fade from its rain's share (#5492).
-    let raining = sky.interior.is_none() && sky.rain_on_water() && params.is_some();
+    let rate = drop_rate(sky.interior.is_none() && sky.rain_on_water(), water_weather.as_deref().and_then(crate::water_weather::WaterWeather::rain_on_water));
+    let raining = rate > 0.0 && params.is_some();
     let mut stepped = false;
     while rp.acc >= STEP {
         rp.acc -= STEP;
         stepped = true;
         if raining {
             let force = params.as_ref().map_or(0.0, |(_, w)| w.rain.force);
-            rp.drops += DROPS_PER_SECOND * STEP;
+            rp.drops += rate * STEP;
             while rp.drops >= 1.0 {
                 rp.drops -= 1.0;
                 let (x, y) = (rp.random() * N as f32, rp.random() * N as f32);
@@ -852,5 +869,24 @@ mod tests {
         assert!(rp.bytes.iter().all(|&b| b == 0));
         rp.step();
         assert!(!rp.upload());
+    }
+
+    /// Without Advanced weather the drops follow the "Rainy" flag as before; with it, the rain
+    /// on the water, proportionally and never past the old rate.
+    #[test]
+    fn drops_follow_the_rain_on_the_water_only_with_the_weather() {
+        assert_eq!(drop_rate(true, None), DROPS_PER_SECOND, "off: as before");
+        assert_eq!(drop_rate(false, None), 0.0);
+        assert_eq!(drop_rate(true, Some(0.0)), 0.0, "on: the rain decides, not the flag");
+        assert_eq!(drop_rate(false, Some(1.0)), DROPS_PER_SECOND);
+        assert_eq!(drop_rate(false, Some(0.25)), DROPS_PER_SECOND * 0.25);
+        assert_eq!(drop_rate(true, Some(4.0)), DROPS_PER_SECOND, "capped");
+        assert_eq!(drop_rate(true, Some(f32::NAN)), 0.0);
+        let mut last = 0.0;
+        for i in 0..=20 {
+            let r = drop_rate(false, Some(i as f32 / 20.0));
+            assert!(r >= last);
+            last = r;
+        }
     }
 }

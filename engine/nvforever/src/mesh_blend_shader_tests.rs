@@ -222,7 +222,7 @@ fn composed_production_blend_module_validates_with_key_on_and_off() {
         material
             .lines()
             .filter(|l| l.contains(needle))
-            .filter(|l| !["NVF_SKIN_SSS", "NVF_EYE", "NVF_HAIR", "NVF_OUTFIT"].iter().any(|d| l.trim_start().starts_with("@if(") && l.split(')').next().is_some_and(|gate| gate.contains(d))))
+            .filter(|l| !["NVF_SKIN_SSS", "NVF_EYE", "NVF_HAIR", "NVF_OUTFIT", "NVF_GEAR_WET"].iter().any(|d| l.trim_start().starts_with("@if(") && l.split(')').next().is_some_and(|gate| gate.contains(d))))
             .count()
     };
     assert_eq!(shared("dpdx(in.world_position.xyz)"), 1, "the world-position derivatives are taken once");

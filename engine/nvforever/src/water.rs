@@ -38,6 +38,11 @@
 //! - Ripples from rain and from things moving through the water (ripples.rs) add to
 //!   the wave normal.
 //!
+//! - With Advanced weather, outdoors: the shared wind's sea state, its gusts (cat's-paws),
+//!   wind waves, surf and whitecaps, and the rain's rings and roughness
+//!   (`crate::water_weather`, water_weather.wesl; [`WaterParams::weather`]). Off: as above,
+//!   unchanged.
+//!
 //! - Shore fade: seen from above, the whole surface (reflection included) fades in over
 //!   the type's depth falloff, from its start to its end in units of water the view ray
 //!   crosses (`fnv_world::sky::Water::edge_falloff`), so the reflecting surface meets
@@ -94,6 +99,7 @@ impl Plugin for WaterPlugin {
             .init_resource::<DistantWater>()
             .init_resource::<WaterRemaps>()
             .add_plugins(crate::underwater::UnderwaterFogPlugin)
+            .add_plugins(crate::water_weather::WaterWeatherPlugin)
             .add_systems(PostUpdate, update_shot_rings.run_if(resource_exists::<nvf_play::combat::ShotVisuals>));
         add_update_systems(app);
     }
@@ -107,6 +113,8 @@ pub(crate) fn add_update_systems(app: &mut App) {
             // After streaming and distant water so newly created materials get the
             // current sky, sun, and water-effects params on their first frame.
             update_water_sky.after(crate::sky::update_sky).after(crate::world::stream).after(distant_water),
+            // The rain on open water, eased, before the materials take it.
+            crate::water_weather::follow_water_weather.after(crate::sky::update_sky).before(update_water_sky),
             // After the LOD chose its chunks this frame (the water covers them).
             distant_water.after(crate::world::stream).after(crate::lod::update_lod),
         ),
@@ -136,6 +144,11 @@ pub struct WaterParams {
     pub seen_plane: Vec4,
     /// Direction toward the outdoor sun (Bevy axes) and daylight strength.
     pub water_sun: Vec4,
+    /// Open water in the weather (`crate::water_weather`, water_weather.wesl): x the rain on the
+    /// water 0..1 in steps, y 1 with Advanced weather outdoors (both written by
+    /// [`update_water_sky`] when they change), z 1 on a river's current (set once, when the
+    /// material is made), w unused. All 0: the surface as without the weather.
+    pub weather: Vec4,
     /// Where the reflection texture holds a point: the clip-from-world matrix the mirror
     /// camera was placed by (the main camera's, without temporal jitter), used for the
     /// lookup in place of the drawing camera's own while `reflection_plane.w` is 1
@@ -603,6 +616,9 @@ pub fn water_material(world: &WorldData, wid: u32, reflects: bool, placed: bool,
     if placed {
         params.above_fog.w = 1.0;
     }
+    // A river keeps its current; the wind is a minor term on it (water_weather.wesl
+    // `nvf_water_share`).
+    params.weather.z = crate::water_weather::river_flag(direction != FlowDirection::STILL);
     let wind_layers = params.layers;
     let current_layers = current_layers(wind_layers, direction.velocity());
     let m = water.materials.add(WaterMaterial { params, wind_layers, current_layers, noise, reflection, ripples, seen });
@@ -1116,6 +1132,7 @@ pub fn water_params(w: &Water) -> WaterParams {
         edge: w.edge_falloff().map_or(Vec4::ZERO, |(a, b)| Vec4::new(a, b, 1.0, 0.0)),
         seen_plane: Vec4::ZERO,
         water_sun: Vec4::ZERO,
+        weather: Vec4::ZERO,
         reflection_clip_from_world: Mat4::IDENTITY,
         shot_rings: [ShotRingUniform::default(); MAX_SHOT_RINGS],
     }
@@ -1185,7 +1202,9 @@ const SUN_STEP: f32 = 2.0e-3;
 
 /// Keep the reflected sky in step with the sky dome (weather colours at the current hour,
 /// graded by the active visual preset's `sky` and `sky_saturation` outdoors; the fog colour
-/// indoors) [design, #7524].
+/// indoors) [design, #7524]. Also hands the materials the rain on open water and the weather's
+/// switch (`crate::water_weather`).
+#[allow(clippy::too_many_arguments)]
 pub fn update_water_sky(
     sky: Res<SkyState>,
     graphics: Option<Res<crate::graphics::Graphics>>,
@@ -1194,7 +1213,11 @@ pub fn update_water_sky(
     cache: Res<WaterCache>,
     mut materials: ResMut<Assets<WaterMaterial>>,
     mut last_preset_sun: Local<Option<f32>>,
+    water_weather: Option<Res<crate::water_weather::WaterWeather>>,
 ) {
+    // The rain on open water and whether the weather draws on it (x, y of `WaterParams::weather`):
+    // stepped, so a shower writes the materials a few dozen times, and zeros while off.
+    let weather = water_weather.as_deref().map_or(Vec2::ZERO, crate::water_weather::WaterWeather::uniform);
     let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
     let (preset_sun, preset_sky, preset_sat) = match presets.as_deref() {
         Some(t) if sky.interior.is_none() => {
@@ -1233,9 +1256,12 @@ pub fn update_water_sky(
             };
             m.params.sky_upper != upper || m.params.sky_horizon != horizon || sun_stale
                 || m.params.layers != layers || m.params.under_fog.w != f32::from(effects)
+                || m.params.weather.xy() != weather
         });
         if stale {
             if let Some(mut m) = materials.get_mut(h) {
+                m.params.weather.x = weather.x;
+                m.params.weather.y = weather.y;
                 m.params.sky_upper = upper;
                 m.params.sky_horizon = horizon;
                 m.params.water_sun = sun;

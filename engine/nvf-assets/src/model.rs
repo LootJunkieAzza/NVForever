@@ -37,6 +37,7 @@ use std::sync::Arc;
 pub use fnv_world::alt_textures::AltTexture;
 mod attachment;
 pub mod geometry;
+pub mod plant;
 pub use attachment::ModelObject;
 
 #[derive(Debug, Clone)]
@@ -75,6 +76,16 @@ pub struct PreparedShape {
     /// The number of its block in the file, the same in every variant of the model
     /// ([`geometry`]).
     pub block: u32,
+    /// A placed plant's shape that leans in the wind ([`plant`]): its padded culling box
+    /// and its meshes with fewer triangles. `None` for every other shape.
+    pub plant: Option<Arc<plant::PlantShape>>,
+}
+
+impl PreparedShape {
+    /// Its mesh and a plant's others ([`plant::PlantShape::near`], [`plant::PlantShape::levels`]).
+    pub fn meshes(&self) -> impl Iterator<Item = &Handle<Mesh>> {
+        std::iter::once(&self.mesh).chain(self.plant.iter().flat_map(|p| p.near.iter().chain(&p.levels).map(|l| &l.0)))
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1191,7 +1202,7 @@ fn model_in_use(m: &Arc<PreparedModel>, mesh_copies: &HashMap<usize, usize>) -> 
         return true;
     }
     let rig = m.rig.iter().flat_map(|r| &r.shapes).map(|s| &s.mesh);
-    for mesh in m.shapes.iter().map(|s| &s.mesh).chain(rig) {
+    for mesh in m.shapes.iter().flat_map(|s| s.meshes()).chain(rig) {
         if let Handle::Strong(a) = mesh {
             if Arc::strong_count(a) > mesh_copies.get(&(Arc::as_ptr(a) as usize)).copied().unwrap_or(0) {
                 return true;
@@ -1354,7 +1365,7 @@ impl ModelCache {
         let mut out = HashMap::new();
         for m in self.map.values().flatten() {
             let rig = m.rig.iter().flat_map(|r| &r.shapes).map(|s| &s.mesh);
-            for h in m.shapes.iter().map(|s| &s.mesh).chain(rig) {
+            for h in m.shapes.iter().flat_map(|s| s.meshes()).chain(rig) {
                 if let Handle::Strong(a) = h {
                     *out.entry(Arc::as_ptr(a) as usize).or_insert(0) += 1;
                 }
@@ -2195,6 +2206,84 @@ struct Asked<'a> {
     bytes: Option<&'a [u8]>,
 }
 
+/// A shape of a model that may be a plant, held back until every shape is read
+/// ([`finish_plant`]): its place in [`PreparedModel::shapes`], its finished mesh and material,
+/// its transform into the model with the root, and its diffuse texture.
+struct HeldPlant {
+    index: usize,
+    block: u32,
+    mesh: Mesh,
+    material: NifMaterial,
+    to_model: Affine3A,
+    diffuse: Option<String>,
+}
+
+/// Puts the held shapes' meshes and materials into the stores, a plant's with its bend
+/// baked ([`plant`]). [design] A plant: its path names one, or every held shape's diffuse
+/// texture does, and at least one shape is cut out or blended (the leaves); a model of
+/// opaque shapes only (a bare dead tree) stands still as before. The cut-out and blended
+/// shapes flutter; blended ones keep their one mesh (their solid core copies it,
+/// `nif_spawn::solid_core`).
+fn finish_plant(sink: &mut impl ModelSink, share: &mut SharedGeometry, path: &str, out: &mut PreparedModel, held: Vec<HeldPlant>) {
+    if held.is_empty() {
+        return;
+    }
+    let opaque = |h: &HeldPlant| matches!(h.material.base.alpha_mode, AlphaMode::Opaque);
+    let named = plant::is_plant_path(path) || held.iter().all(|h| h.diffuse.as_deref().is_some_and(plant::is_plant_path));
+    let bend = if named && held.iter().any(|h| !opaque(h)) {
+        let parts: Vec<plant::Part<'_>> = held.iter().filter_map(|h| Some(plant::Part { positions: plant::positions(&h.mesh)?, to_model: h.to_model, opaque: opaque(h) })).collect();
+        plant::bend_of(&parts)
+    } else {
+        None
+    };
+    let wood: Vec<Vec3> = if bend.is_some() { held.iter().filter(|h| opaque(h)).filter_map(|h| Some((plant::positions(&h.mesh)?, h.to_model))).flat_map(|(p, t)| p.iter().map(move |v| t.transform_point3(Vec3::from_array(*v)))).collect() } else { Vec::new() };
+    let builder = plant::PLANT_LEVELS.get();
+    let mut baked = 0;
+    let mut reduced = 0;
+    for mut h in held {
+        let unblended = matches!(h.material.base.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_));
+        let flutter = !opaque(&h);
+        let to_model = h.to_model;
+        let aabb = bend.and_then(|b| plant::bake(&mut h.mesh, to_model, b, flutter, &wood));
+        // A tree's large cards are drawn split near the viewer; as they came from where that shows no
+        // more ([`plant::split_cards`]). Split once baked, so both swing about the same points on the
+        // same beats.
+        let scale = Vec3::from(to_model.matrix3.x_axis).length();
+        let split = bend.filter(|b| b.tree && flutter && unblended && aabb.is_some()).and_then(|_| plant::split_cards(&h.mesh, scale));
+        let triangles = plant::triangles(&h.mesh);
+        let mut levels = Vec::new();
+        let mut near = None;
+        if aabb.is_some() {
+            h.material.extension.plant_wind = true;
+            baked += 1;
+            if let Some(build) = builder.filter(|_| unblended && triangles >= plant::LEVEL_MIN_TRIANGLES) {
+                for (m, error) in build(&h.mesh) {
+                    let t = plant::triangles(&m);
+                    levels.push((sink.mesh(m), error, t));
+                }
+            }
+            if let Some((m, diagonal)) = split.filter(|_| builder.is_some()) {
+                // The cards as they came err by this against the split ones, the reduced ones by that
+                // at least.
+                let error = plant::SPLIT_ERROR * diagonal;
+                for l in &mut levels {
+                    l.1 = l.1.max(error);
+                }
+                let t = plant::triangles(&m);
+                near = Some((sink.mesh(m), error, t));
+            }
+            reduced += usize::from(!levels.is_empty());
+        }
+        let shape = &mut out.shapes[h.index];
+        shape.material = sink.material(h.material);
+        shape.mesh = share.mesh(&mut *sink, h.block, h.mesh, true);
+        shape.plant = aabb.map(|aabb| Arc::new(plant::PlantShape { aabb, near, levels, triangles }));
+    }
+    if let Some(b) = bend.filter(|_| baked > 0) {
+        info!("{path}: a plant, {baked} shape(s) lean in the wind ({:.0} units tall, stiffness {:.2}), {reduced} with fewer triangles by distance", b.height, b.stiffness);
+    }
+}
+
 fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, share: &mut SharedGeometry) -> Result<PreparedModel, String> {
     let Asked { keep_cpu, first_person, swaps, attachments, external, bytes: given } = asked;
     // Texture streaming (texture.rs `stream_scope`): a world model's textures may start low;
@@ -2484,6 +2573,11 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
     // shapes drawn over an earlier one they lie on (#5798).
     let mut earlier_triangles = CoplanarTriangles::default();
     let mut drawn_over: Vec<String> = Vec::new();
+    // [design] A placed plant leans in the wind (`plant`): a still, unrigged world model with
+    // the plant shader loaded. Its shapes are held back until all are read, as their bend
+    // follows the whole model's height (`finish_plant`).
+    let plant_model = plant::PLANT_WIND_SHADER.get().is_some() && rig.is_none() && !first_person && !is_lod_model(path) && !plant::is_not_plant(path);
+    let mut held: Vec<HeldPlant> = Vec::new();
     for o in objects.iter().filter(|o| !o.is_node) {
         // Walk to the root: accumulate the transform below the root's own and look
         // for hidden ancestors.
@@ -2559,6 +2653,14 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         });
         // The normal map's tangents: those the file stores (crate::tangents).
         let (mut material, missing_diffuse) = shape_material_with(&props, &mut mesh, sink, crate::tangents::Tangents::Stored(&stored, crate::tangents::Shapes::Models));
+        if let (true, Some(t)) = (first_person, &missing_diffuse) {
+            crate::nif_spawn::note_first_person_missing(path, &shape_name, t);
+            // Held a hand's breadth from the eye and under the view's own light, a part with no
+            // texture at all shows as a flat white face; a dark neutral keeps it from standing
+            // out [design: play test; what the original shows for a missing texture is not known].
+            let (g, a) = (crate::nif_spawn::MISSING_FIRST_PERSON, bevy::color::Alpha::alpha(&material.base.base_color));
+            material.base.base_color = bevy::color::Color::srgba(g, g, g, a);
+        }
         if !rejected.accept_mesh(o.block, &mesh) {
             continue;
         }
@@ -2597,6 +2699,35 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         }
         if skin.is_some() {
             out.skinned += 1;
+        }
+        // A shape of a model that may be a plant: held until every shape is read (below).
+        if plant_model && skin.is_none() && morph.is_none() && managed_morph.is_none() && !hidden {
+            let cpu = keep_cpu.then(|| Arc::new(mesh.clone()));
+            let drawn = mesh.indices().map_or(0, |i| i.len() / 3);
+            let segments = segment_triangles(shape, tris).filter(|_| drawn == tris).unwrap_or_default();
+            if attachments { shape_objects.insert(o.block, out.shapes.len()); }
+            held.push(HeldPlant { index: out.shapes.len(), block: o.block as u32, mesh, material, to_model: out.root * t, diffuse: props.textures.first().cloned() });
+            out.shapes.push(PreparedShape {
+                cpu,
+                segments,
+                mesh: Handle::default(),
+                material: Handle::default(),
+                transform: t,
+                name: o.name.clone(),
+                ancestors,
+                node: o.parent.and_then(|p| node_index.get(&p).copied()),
+                own: if o.parent.is_some() { affine(&o.transform) } else { Affine3A::IDENTITY },
+                external_emittance: props.external_emittance(),
+                look: {
+                    let (e, m) = props.emissive_parts();
+                    crate::material_anim::Look::stored(e, m, props.alpha_part())
+                },
+                missing_diffuse,
+                block: o.block as u32,
+                plant: None,
+            });
+            out.triangles += tris;
+            continue;
         }
         let material = sink.material(material);
         let cpu = keep_cpu.then(|| Arc::new(mesh.clone()));
@@ -2663,9 +2794,11 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
             },
             missing_diffuse,
             block: o.block as u32,
+            plant: None,
         });
         out.triangles += tris;
     }
+    finish_plant(&mut *sink, &mut *share, path, &mut out, held);
     if first_person {
         info!("{path}: first person, {first_worn} texture(s) in their 1stperson form ({first_textures} by the name rule, the rest named by its texture swap or the model)");
     }
@@ -2968,6 +3101,7 @@ mod tests {
             look: crate::material_anim::Look::stored([0.0; 3], 1.0, 1.0),
             missing_diffuse: None,
             block: 0,
+            plant: None,
         };
         let mut cache = ModelCache::default();
         cache.map.insert("a.nif".into(), Some(Arc::new(PreparedModel { shapes: vec![shape.clone()], ..default() })));
@@ -3005,6 +3139,7 @@ mod tests {
             look: crate::material_anim::Look::stored([0.0; 3], 1.0, 1.0),
             missing_diffuse: None,
             block,
+            plant: None,
         }
     }
 

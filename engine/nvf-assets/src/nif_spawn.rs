@@ -1574,6 +1574,35 @@ fn note_blend_drawn_opaque(texture: &str) {
     }
 }
 
+/// First-person models already told to have a shape whose base texture did not load (lower
+/// case), so each is said once a run.
+static FIRST_PERSON_MISSING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether first-person model `model`'s missing base texture `texture` is to be logged now: the
+/// first time for that model only (at most 256 models remembered, then no more lines).
+pub(crate) fn first_person_missing_new(model: &str) -> bool {
+    let Ok(mut told) = FIRST_PERSON_MISSING.lock() else { return false };
+    let m = model.to_ascii_lowercase();
+    if told.len() >= 256 || told.contains(&m) {
+        return false;
+    }
+    told.push(m);
+    true
+}
+
+/// The grey (display value) a first-person shape is drawn in when its base texture did not load
+/// [design].
+pub(crate) const MISSING_FIRST_PERSON: f32 = 0.12;
+
+/// One log line, once a model, for a first-person shape drawn without its base texture (a mod's
+/// weapon whose texture path does not resolve): what such a shape shows is the material's
+/// constant colour under the lighting, which on a glossy part can read as a flat white face.
+pub(crate) fn note_first_person_missing(model: &str, shape: &str, texture: &str) {
+    if first_person_missing_new(model) {
+        warn!("first-person model {model}: shape {shape} has no base texture ({texture} did not load); it is drawn a dark neutral");
+    }
+}
+
 /// The exit's line: how many materials that asked to be blended were made opaque because
 /// nothing could thin them ([`blend_is_opaque`]), and the first few textures.
 pub fn blend_opaque_summary() -> String {
@@ -1753,6 +1782,20 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     let (reflectance, masked) = specular(props, normal.is_some(), unmasked);
     let physical = crate::authored::physical_pbr();
     let sss = crate::authored::sss_enabled();
+    // Legacy "PBR" support (docs/spec-notes/pbr-materials.md "Legacy materials under Physical
+    // lighting"): a lit, opaque or alpha-tested shape with the specular flag and a specular
+    // mask to read; never skin, eyes, hair or an outfit, which Physical lighting shades by
+    // their own rules. An environment map does not make a shape legacy: its reflection is not
+    // this row's, and without a mask its roughness is the glossiness's own as without the row
+    // (`physical_unauthored_roughness`). A set found for the shape overwrites these values
+    // later (`crate::authored::apply`).
+    let legacy = crate::authored::legacy_pbr()
+        && props.specular
+        && !(props.skin || props.eye || props.hair || props.unlit)
+        && props.refraction.is_none()
+        && matches!(alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_))
+        && masked
+        && classify_outfit_shape(props, diffuse.map(String::as_str), alpha_mode, false, env.is_some()) == OUTFIT_NONE;
     // Skin under subsurface scattering: the per-vertex curvature the pre-integrated
     // scattering reads (skin_curvature.rs). A kept copy (`Tangents::Keep`) is not drawn.
     if sss && props.skin && drawn_mesh {
@@ -1770,6 +1813,10 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         gloss_roughness(gloss).clamp(HAIR_ROUGHNESS.0, HAIR_ROUGHNESS.1)
     } else if physical && !props.specular && !props.hair {
         gloss_roughness(gloss).max(0.86)
+    } else if legacy {
+        // Legacy "PBR" support: the glossiness is the highlight's width as it stands, with no
+        // guess from the texture's name; the shader dulls it where the mask is dark.
+        crate::authored::legacy_roughness(gloss_roughness(gloss))
     } else if physical {
         physical_unauthored_roughness(props, diffuse.map(String::as_str), alpha_mode, env.is_some(), gloss)
     } else {
@@ -2565,6 +2612,16 @@ mod tests {
         fn authored_on(&self) -> bool {
             false
         }
+    }
+
+    /// A first-person model's missing base texture is said once a model, whatever the case.
+    #[test]
+    fn a_first_person_missing_texture_is_told_once_a_model() {
+        let model = "meshes\\weapons\\1stperson\\TestOnlyCaravanShotgun.nif";
+        assert!(first_person_missing_new(model));
+        assert!(!first_person_missing_new(model));
+        assert!(!first_person_missing_new(&model.to_ascii_uppercase()), "the same model in another case");
+        assert!(first_person_missing_new("meshes\\weapons\\1stperson\\TestOnlyOther.nif"));
     }
 
     #[test]

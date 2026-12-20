@@ -9,6 +9,7 @@ use crate::CELL_SIZE;
 use fnv_esm::{LoadOrder, Schema};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::ops::Range;
 
 /// GRAS DATA "unit from water type" [documented: xEdit wbDefinitionsFNV.pas, same names].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -162,6 +163,11 @@ pub struct Plant {
     pub scale: [f32; 2],
     /// Colour multiplier, 0-1 (the colour range darkens).
     pub shade: f32,
+    /// Where the plant stands in the order in which plants give way by distance, 0-1: a
+    /// low rank stays longest. A hash of its placement alone (square, texture, type), lowered
+    /// where the plant has few neighbours of its own kind ([`place_on`]) [design:
+    /// docs/design/weather-wind.md §3].
+    pub rank: f32,
 }
 
 /// The textures of a landscape as opacity grids per quadrant, to ask how much of a
@@ -300,6 +306,94 @@ fn unit(a: i32, b: i32, c: u32, salt: u32) -> f32 {
     (hash(a, b, c, salt) >> 8) as f32 / (1u32 << 24) as f32
 }
 
+/// The purpose number of a plant's rank (0-5 are its keep roll, place, height and look).
+const RANK_SALT: u32 = 6;
+
+/// The chance a candidate plant of `g` is kept.
+fn chance_of(g: &Grass, settings: &GrassSettings) -> f32 {
+    (g.density.min(100) as f32 / 100.0 * settings.density_scale).min(1.0)
+}
+
+/// Neighbours of its own kind a plant has on average in a field without gaps: the
+/// neighbourhood a plant is judged by grows until it would hold this many [design].
+const NEIGHBOURS: f32 = 12.0;
+/// The widest neighbourhood, in lattice squares [design].
+const REACH: i32 = 10;
+/// A plant with fewer than this share of the neighbours a field without gaps would give it
+/// counts as standing apart [design].
+const ALONE: f32 = 0.4;
+
+/// Lower the rank of plants that stand apart [design: docs/design/weather-wind.md §3]. A
+/// lone bush is what the eye misses when it goes; a dense field loses no look when every
+/// other plant does.
+///
+/// Each plant counts the plants of its own kind on the lattice squares around its own
+/// (`squares[i]`, the square plant i was placed from), ring by ring outwards until the
+/// squares counted would hold [`NEIGHBOURS`] in a field without gaps. Only squares of this
+/// cell (`lattice`) count, found and expected alike, so a plant at the cell's edge is
+/// judged by the squares on its own side and not taken for alone because the next cell is
+/// not known; the neighbourhood just grows inwards. With `found` of `expected` (squares
+/// times the kind's chance), the rank is multiplied by `min(found / expected / ALONE, 1)`;
+/// in a dense field that is 1, so the ranks there stay the hash and stay uniform. Where
+/// even the widest neighbourhood expects fewer than [`NEIGHBOURS`], the factor is pulled
+/// towards 1 in that proportion (too few squares to judge by). The counts come before any
+/// rank changes, so the result does not depend on the plants' order.
+fn rank_by_isolation(plants: &mut [Plant], squares: &[(i32, i32)], lattice: (Range<i32>, Range<i32>), chance: impl Fn(usize) -> f32) {
+    let (is, js) = lattice;
+    let (w, h) = (is.len(), js.len());
+    if w == 0 || h == 0 {
+        return;
+    }
+    let mut kinds: Vec<usize> = plants.iter().map(|p| p.kind).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    let slot = |k: usize, i: i32, j: i32| {
+        if is.contains(&i) && js.contains(&j) {
+            Some((k * h + (j - js.start) as usize) * w + (i - is.start) as usize)
+        } else {
+            None
+        }
+    };
+    let mut counts = vec![0u16; kinds.len() * w * h];
+    for (p, &(i, j)) in plants.iter().zip(squares) {
+        if let Some(s) = slot(kinds.binary_search(&p.kind).unwrap_or(0), i, j) {
+            counts[s] = counts[s].saturating_add(1);
+        }
+    }
+    // The squares around one, nearest first (ties in a fixed order).
+    let mut ring: Vec<(i32, i32)> = (-REACH..=REACH).flat_map(|j| (-REACH..=REACH).map(move |i| (i, j))).filter(|&(i, j)| (i, j) != (0, 0) && i * i + j * j <= REACH * REACH).collect();
+    ring.sort_by_key(|&(i, j)| (i * i + j * j, j, i));
+    for (p, &(gi, gj)) in plants.iter_mut().zip(squares) {
+        let c = chance(p.kind);
+        if c.is_nan() || c <= 0.0 {
+            continue;
+        }
+        let k = kinds.binary_search(&p.kind).unwrap_or(0);
+        let target = NEIGHBOURS / c;
+        let (mut seen, mut found, mut last) = (0.0f32, 0.0f32, 0);
+        for &(di, dj) in &ring {
+            let d = di * di + dj * dj;
+            if d != last {
+                if seen >= target {
+                    break;
+                }
+                last = d;
+            }
+            if let Some(s) = slot(k, gi + di, gj + dj) {
+                seen += 1.0;
+                found += counts[s] as f32;
+            }
+        }
+        let expected = seen * c;
+        if expected <= 0.0 {
+            continue;
+        }
+        let alone = (found / expected / ALONE).min(1.0);
+        let known = (expected / NEIGHBOURS).min(1.0);
+        p.rank *= 1.0 - known * (1.0 - alone);
+    }
+}
+
 /// Generate the plants of one cell's landscape [hypothesis: the whole rule, grass.md §4;
 /// the game's own generator is not known].
 ///
@@ -309,7 +403,9 @@ fn unit(a: i32, b: i32, c: u32, salt: u32) -> f32 {
 /// stands at the square's centre moved by up to the type's position range each way, if
 /// the texture's share of the ground there is above the threshold and the slope and the
 /// water rule allow it. All numbers depend only on the square, the texture and the type,
-/// so a cell always grows the same grass.
+/// so a cell always grows the same grass. A plant's rank ([`Plant::rank`]) is one more such
+/// number, lowered for plants that stand apart ([`rank_by_isolation`]); no other number
+/// depends on it, so it moves no plant.
 ///
 /// `types` are the grass types of interest; `texture_types` gives, per LTEX FormID, the
 /// indices into `types` it grows (already cut to `max_types_per_texture`). `grid` is the
@@ -357,16 +453,19 @@ pub fn place_on(
     // Squares whose centre lies in this cell.
     let first = |o: f64| (o / s as f64 - 0.5).ceil() as i32;
     let last = |o: f64| ((o + CELL_SIZE as f64) / s as f64 - 0.5).ceil() as i32;
+    let lattice = (first(origin.0)..last(origin.0), first(origin.1)..last(origin.1));
     let mut out = Vec::new();
-    for gj in first(origin.1)..last(origin.1) {
-        for gi in first(origin.0)..last(origin.0) {
+    // The square each plant came from, for its rank.
+    let mut squares = Vec::new();
+    for gj in lattice.1.clone() {
+        for gi in lattice.0.clone() {
             let (cx, cy) = (((gi as f64 + 0.5) * s as f64 - origin.0) as f32, ((gj as f64 + 0.5) * s as f64 - origin.1) as f32);
             for &(texture, kind) in &pairs {
                 let g = &types[kind];
                 // Texture and type both seed the numbers: two textures growing the same
                 // type do not double it at a blend, and two types do not stand together.
                 let seed = g.form_id ^ texture.rotate_left(16);
-                let chance = (g.density.min(100) as f32 / 100.0 * settings.density_scale).min(1.0);
+                let chance = chance_of(g, settings);
                 let roll = unit(gi, gj, seed, 0);
                 if roll >= chance {
                     continue;
@@ -394,10 +493,13 @@ pub fn place_on(
                     yaw: unit(gi, gj, seed, 4) * std::f32::consts::TAU,
                     scale: [if g.uniform_scaling { up } else { 1.0 }, up],
                     shade: (1.0 - unit(gi, gj, seed, 5) * g.color_range.max(0.0)).clamp(0.0, 1.0),
+                    rank: unit(gi, gj, seed, RANK_SALT),
                 });
+                squares.push((gi, gj));
             }
         }
     }
+    rank_by_isolation(&mut out, &squares, lattice, |k| types.get(k).map_or(0.0, |g| chance_of(g, settings)));
     out
 }
 
@@ -540,6 +642,119 @@ mod tests {
         assert!(EitherAtMostAbove.allows(-500.0, 10.0, w) && !EitherAtMostAbove.allows(20.0, 10.0, w));
         assert!(EitherAtMostBelow.allows(500.0, 10.0, w) && !EitherAtMostBelow.allows(-20.0, 10.0, w));
         assert!(AboveAtLeast.allows(-900.0, 10.0, None) && !BelowAtMost.allows(-900.0, 10.0, None));
+    }
+
+    /// The numbers' seed of the test grass on texture 0x10 (`place_on`).
+    const SEED: u32 = 0x700 ^ 0x10u32.rotate_left(16);
+
+    /// The lattice square a test plant was placed from: its position range is under half a
+    /// square, so the square it stands in.
+    fn square_of(grid: (i32, i32), p: &Plant) -> (i32, i32) {
+        let s = GrassSettings::default().min_size as f64;
+        let at = |o: i32, x: f32| ((o as f64 * CELL_SIZE as f64 + x as f64) / s).floor() as i32;
+        (at(grid.0, p.position[0]), at(grid.1, p.position[1]))
+    }
+
+    /// Plants whose rank is under its hash: those taken to stand apart.
+    fn lowered(grid: (i32, i32), plants: &[Plant]) -> usize {
+        plants
+            .iter()
+            .filter(|p| {
+                let (gi, gj) = square_of(grid, p);
+                p.rank < unit(gi, gj, SEED, RANK_SALT)
+            })
+            .count()
+    }
+
+    /// The rank is a number of its own: every plant still stands, turns, grows and darkens
+    /// by the numbers it had before there was a rank.
+    #[test]
+    fn rank_moves_no_plant() {
+        let land = flat((0..4).map(|q| base(q, 0x10)).collect());
+        let g = grass(60);
+        let plants = grow(&land, g.clone(), None);
+        assert!(!plants.is_empty());
+        let s = GrassSettings::default().min_size as f64;
+        let origin = (-3.0 * CELL_SIZE as f64, 2.0 * CELL_SIZE as f64);
+        for p in &plants {
+            let (gi, gj) = square_of((-3, 2), p);
+            let (cx, cy) = (((gi as f64 + 0.5) * s - origin.0) as f32, ((gj as f64 + 0.5) * s - origin.1) as f32);
+            assert!(unit(gi, gj, SEED, 0) < 0.6);
+            assert_eq!(p.position[0], (cx + (unit(gi, gj, SEED, 1) * 2.0 - 1.0) * g.position_range).clamp(0.0, CELL_SIZE));
+            assert_eq!(p.position[1], (cy + (unit(gi, gj, SEED, 2) * 2.0 - 1.0) * g.position_range).clamp(0.0, CELL_SIZE));
+            assert_eq!(p.scale[1], (1.0 + (unit(gi, gj, SEED, 3) * 2.0 - 1.0) * g.height_range).max(0.05));
+            assert_eq!(p.yaw, unit(gi, gj, SEED, 4) * std::f32::consts::TAU);
+            assert_eq!(p.shade, (1.0 - unit(gi, gj, SEED, 5) * g.color_range).clamp(0.0, 1.0));
+            assert!(p.rank >= 0.0 && p.rank <= unit(gi, gj, SEED, RANK_SALT));
+        }
+    }
+
+    /// In a dense field the ranks are the hash, spread evenly: a threshold T keeps a T share.
+    #[test]
+    fn dense_ranks_are_uniform() {
+        let land = flat((0..4).map(|q| base(q, 0x10)).collect());
+        for density in [100, 50] {
+            let plants = grow(&land, grass(density), None);
+            let n = plants.len() as f32;
+            for t in [0.1, 0.25, 0.5, 0.75, 0.9] {
+                let share = plants.iter().filter(|p| p.rank < t).count() as f32 / n;
+                assert!((share - t).abs() < 0.05, "density {density}: {share} under {t}");
+            }
+            let low = lowered((-3, 2), &plants);
+            assert!(low as f32 <= 0.01 * n, "density {density}: {low} of {n} taken to stand apart");
+            if density == 100 {
+                assert_eq!(low, 0);
+            }
+        }
+    }
+
+    /// A plant with none of its kind around it gets the lowest rank; a dense field and the
+    /// edge of a patch keep theirs.
+    #[test]
+    fn isolated_plants_outlast_dense_ones() {
+        let plant = |kind: usize| Plant { kind, position: [0.0; 3], normal: [0.0, 0.0, 1.0], yaw: 0.0, scale: [1.0; 2], shade: 1.0, rank: 0.8 };
+        let mut plants = Vec::new();
+        let mut squares = Vec::new();
+        // Kind 0 on every square of the west half, and once alone in the east half.
+        for j in 0..40 {
+            for i in 0..20 {
+                plants.push(plant(0));
+                squares.push((i, j));
+            }
+        }
+        plants.push(plant(0));
+        squares.push((35, 20));
+        // Kind 1 once, in the middle of kind 0's field: alone among its own kind.
+        plants.push(plant(1));
+        squares.push((10, 10));
+        // In the other order the same ranks come out.
+        let (mut back, back_squares): (Vec<Plant>, Vec<(i32, i32)>) = (plants.iter().rev().copied().collect(), squares.iter().rev().copied().collect());
+        rank_by_isolation(&mut plants, &squares, (0..40, 0..40), |_| 1.0);
+        rank_by_isolation(&mut back, &back_squares, (0..40, 0..40), |_| 1.0);
+        assert!(plants.iter().rev().eq(back.iter()));
+        let n = plants.len();
+        assert_eq!(plants[n - 2].rank, 0.0);
+        assert_eq!(plants[n - 1].rank, 0.0);
+        // The field, its corners and its east edge (where half the neighbourhood is empty).
+        assert!(plants[..n - 2].iter().all(|p| p.rank == 0.8));
+    }
+
+    /// Two cells side by side: the plants along their shared edge are judged as the ones
+    /// inside, on either side, though neither cell knows the other's plants.
+    #[test]
+    fn neighbouring_cells_agree_at_their_edge() {
+        let land = flat((0..4).map(|q| base(q, 0x10)).collect());
+        let map = HashMap::from([(0x10, vec![0])]);
+        let west = place(&land, (-3, 2), None, &[grass(50)], &map, &GrassSettings::default());
+        let east = place(&land, (-2, 2), None, &[grass(50)], &map, &GrassSettings::default());
+        let strip = 320.0;
+        let (w_edge, w_in): (Vec<Plant>, Vec<Plant>) = west.iter().partition(|p| p.position[0] > CELL_SIZE - strip);
+        let (e_edge, e_in): (Vec<Plant>, Vec<Plant>) = east.iter().partition(|p| p.position[0] < strip);
+        for (grid, part) in [((-3, 2), &w_edge), ((-3, 2), &w_in), ((-2, 2), &e_edge), ((-2, 2), &e_in)] {
+            assert!(part.len() > 50, "{}", part.len());
+            let low = lowered(grid, part);
+            assert!(low as f32 <= 0.02 * part.len() as f32, "{grid:?}: {low} of {}", part.len());
+        }
     }
 
     #[test]

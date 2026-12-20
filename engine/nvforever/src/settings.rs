@@ -1809,7 +1809,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         let g = w.get_resource::<Graphics>();
         cloud_height_status(g.is_some_and(|g| g.volumetric_clouds), g.is_some_and(|g| g.physical_pbr), nvf_assets::authored::physical_pbr())
     });
-    let switches: [Switch; 28] = [
+    let switches: [Switch; 31] = [
         (
             "fine-shadows",
             "Longer sun shadows",
@@ -1942,6 +1942,25 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             |w| w.resource::<Graphics>().heat_haze,
             |w, on| w.resource_mut::<Graphics>().heat_haze = on,
         ),
+        // On in both looks: wind_field.rs, grass_lod.rs, rain_haze.rs (docs/design/weather-wind.md).
+        (
+            "advanced-weather",
+            "Advanced weather",
+            "On: one wind moves clouds, rain, trees, bushes and grass; storms hit hard, rain falls from its clouds and stops at roofs, far plants are drawn simpler. Not in the original.",
+            "--graphics-only",
+            |w| w.resource::<Graphics>().advanced_weather,
+            |w, on| w.resource_mut::<Graphics>().advanced_weather = on,
+        ),
+        // On in both looks; greyed without Advanced weather (settings_layout::NEEDS):
+        // actor_wet.rs `droplets`, actor_wet.wesl.
+        (
+            "actor-droplets",
+            "Droplets on characters",
+            "On: rain collects as drops on the player, people and creatures, beads up and runs down them. Needs Advanced weather. Not in the original.",
+            "--graphics-only",
+            |w| w.resource::<Graphics>().actor_droplets,
+            |w, on| w.resource_mut::<Graphics>().actor_droplets = on,
+        ),
         (
             "desert-haze",
             "Desert haze (experimental)",
@@ -1981,6 +2000,14 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             "--graphics-only",
             |w| w.resource::<Graphics>().physical_pbr,
             |w, on| w.resource_mut::<Graphics>().physical_pbr = on,
+        ),
+        (
+            "legacy-pbr",
+            "Legacy \"PBR\" support - Experimental",
+            LEGACY_PBR_NOTE,
+            "--graphics-only",
+            |w| w.resource::<Graphics>().legacy_pbr,
+            |w, on| w.resource_mut::<Graphics>().legacy_pbr = on,
         ),
         (
             "subsurface-scattering",
@@ -2080,7 +2107,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
     }
     // Read once at the start, before the first material or shader hook (main.rs
     // `authored_after_ini` and its siblings): a change takes effect at the next start.
-    for key in [crate::graphics::AUTHORED_MATERIALS_KEY, crate::graphics::AUTHORED_REFLECTIONS_KEY, "physical-pbr", "subsurface-scattering"] {
+    for key in [crate::graphics::AUTHORED_MATERIALS_KEY, crate::graphics::AUTHORED_REFLECTIONS_KEY, "physical-pbr", "legacy-pbr", "subsurface-scattering"] {
         nvf_play::settings::set_applies_at_start(app, key);
     }
     // Screen-space reflections (#6151): read at the start, greyed while off where the adapter
@@ -2412,6 +2439,19 @@ const PHYSICAL_PBR_ON_PACK: &str = "on (material pack under textures\\pbr\\)";
 /// [`physical_pbr_start`]'s words for an on without a material pack (our own words).
 const PHYSICAL_PBR_ON_NO_PACK: &str = "on (no material pack: the game's own textures)";
 
+/// The Legacy "PBR" support row's note (docs/spec-notes/pbr-materials.md "Legacy materials
+/// under Physical lighting").
+const LEGACY_PBR_NOTE: &str = "On: mods' gloss masks keep worn edges and broad highlights under Physical lighting. Needs Physical lighting and a restart. Not in the original.";
+
+/// The run's Legacy "PBR" support state, decided before the first shader hook and material by
+/// [`sss_after_ini`]'s rule without an aid: the command line's (`--graphics-only legacy-pbr`),
+/// then the INI's stored row. nvf_assets `authored::legacy_pbr` is off without Physical PBR.
+pub(crate) fn legacy_pbr_after_ini(command_line: bool, given: Option<&nvf_play::settings::GivenSwitches>) -> bool {
+    let Some(given) = given else { return command_line };
+    let stored = stored_at_start("legacy-pbr").and_then(|v| nvf_play::settings::parse_switch(&v));
+    nvf_play::settings::switch_after_ini(command_line, stored, given, "--graphics-only")
+}
+
 /// The Subsurface scattering row's note (graphics-enhanced.md §3.26).
 const SSS_NOTE: &str = "On: skin lets light through; eyes look wet, hair and outfits sheen. Needs Physical lighting and a restart. Not in the original.";
 
@@ -2589,7 +2629,7 @@ fn register_pipeline_waits(app: &mut App) {
         "anti-aliasing", "shadow-filter", "upscaler", "upscaler-quality", "ambient-occlusion",
         "fine-shadows", "bloom", "glow", "eye-adaptation", "neon-glow", "sharpen",
         "light-shafts", "water-reflections", "water-effects", "water-mirror", "sun-shadows", "grade",
-        "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "cloud-shadows", "terrain-shadows", "heat-haze", CLOUDS_KEY, VOLUMETRIC_LIGHT_KEY, MESH_BLEND_KEY, "distant-lights",
+        "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "cloud-shadows", "terrain-shadows", "heat-haze", "advanced-weather", CLOUDS_KEY, VOLUMETRIC_LIGHT_KEY, MESH_BLEND_KEY, "distant-lights",
         // ALC shadows' first point and spot light shadow views specialize their passes.
         "light-shadows",
     ] {
@@ -4359,12 +4399,15 @@ dlss-model=Preset K
             (TERRAIN_PARALLAX_CONTRAST_KEY, &[]),
             ("light-shafts", &["--graphics", "--graphics-only"]),
             ("heat-haze", &["--graphics-only"]),
+            ("advanced-weather", &["--graphics-only"]),
+            ("actor-droplets", &["--graphics-only"]),
             ("desert-haze", &["--graphics", "--graphics-only"]),
             ("volumetric-clouds", &["--graphics-only"]),
             (crate::cloud_height::KEY, &[]),
             ("aerial-perspective", &["--graphics", "--graphics-only"]),
             ("night-sky-detail", &["--graphics", "--graphics-only"]),
             ("physical-pbr", &["--graphics-only"]),
+            ("legacy-pbr", &["--graphics-only"]),
             ("subsurface-scattering", &["--graphics-only"]),
             ("ssgi", &["--graphics-only"]),
             (crate::surface_buffer::reflect::KEY, &["--graphics-only"]),
@@ -5676,7 +5719,7 @@ mod benchmark_tests {
             }
         }
         marked.sort_unstable();
-        assert_eq!(marked, ["authored-materials", "authored-reflections", "occlusion-culling", "physical-pbr", "rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows", "screen-space-reflections", "smooth-terrain", "subsurface-scattering", "texture-size"]);
+        assert_eq!(marked, ["authored-materials", "authored-reflections", "legacy-pbr", "occlusion-culling", "physical-pbr", "rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows", "screen-space-reflections", "smooth-terrain", "subsurface-scattering", "texture-size"]);
     }
 
     /// Only the rows a benchmark reads, and the Upscaler row's older key, reach the rows from

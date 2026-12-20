@@ -1,0 +1,17 @@
+[[scenario]]
+name = "rain-strikes-and-wets"
+source = "docs/design/weather-wind.md §4 [design]: rain strikes the open ground about the camera and leaves it wet"
+areas = ["sky", "weather", "renderer"]
+paths = ["engine/nvforever/src/rain_impacts.rs", "engine/nvforever/src/rain_impacts.wesl", "engine/nvforever/src/rain_wet.rs", "engine/nvforever/src/rain_wet.wesl", "engine/nvforever/src/rain_cover.rs", "engine/nvforever/src/rain_cover.wesl", "engine/nvforever/src/rain_cover_gpu.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SHOTS = "18:rain_strikes_and_wets.png" }
+args = ["--cell", "Goodsprings", "--play", "--hour", "12", "--weather", "NVDLC02ZVRainWeather", "--no-voice", "--no-messages", "--pos=-67450,1950,8500", "--heading", "240", "--pitch", "-22"]
+run_seconds = 28
+expect = [
+  { re = 'rain impacts: \d+ slots, storm 0\.\d\d', label = "the rain strikes the ground" },
+  { text = "rain impacts: first draw", count = 1, label = "the impacts draw" },
+  { re = 'rain wet: film 0\.[1-9]\d', label = "the ground grows wet while it rains" },
+  { text = "rain wet: first draw", count = 1, label = "the wet ground draws" },
+]
+forbid = [
+  { re = 'failed to process shader', label = "their shaders compile" },
+]

@@ -19,6 +19,10 @@ import bevy_pbr::{
 @if(NVF_SUN_VISIBILITY) import nvforever::sun_visibility::nvf_sun_visibility;
 import nvforever::caustics::nvf_caustics_filtered;
 import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;
+// Open water in the weather (water_weather.rs): the shared wind, its gusts and the rain. The rain's
+// rings and the light wind's ripples are the puddles' own (rain_optics.wesl `nvf_puddle_slope`).
+import nvforever::water_weather::{nvf_water_beaufort, nvf_water_share, nvf_water_gust, nvf_water_paw, nvf_water_paw_gain, nvf_water_footprint, nvf_water_resolve, nvf_water_sea_gain, nvf_water_chop, nvf_water_wave_layer, nvf_water_wave_amp, nvf_water_rough, nvf_water_whitecap, nvf_water_caps_uv, nvf_water_dim, nvf_water_highlight, nvf_water_surf, NVF_WATER_DETAIL, NVF_WATER_CAPS_SCALE, NVF_WATER_SURF_REACH, NVF_WATER_SURF_WIDTH, NVF_WATER_SURF_FOAM};
+import nvforever::rain_optics::nvf_puddle_slope;
 // The lamps above the surface on the bed seen through it (#4829, `lamps_through_water`).
 @if(!NVF_WATER_PHYSICAL) import bevy_pbr::render::{
     mesh_view_bindings::clustered_lights,
@@ -79,6 +83,9 @@ struct WaterParams {
     seen_plane: vec4<f32>,
     // xyz = direction toward the sun (Bevy world), w = enabled daylight strength.
     water_sun: vec4<f32>,
+    // Open water in the weather (water.rs WaterParams::weather): x the rain on the water 0..1,
+    // y 1 with Advanced weather outdoors, z 1 on a river's current, w unused.
+    weather: vec4<f32>,
     // The mirror camera's lookup (the main view's unjittered clip-from-world), used in
     // place of the drawing view's while reflection_plane.w is 1 (reflection.rs, #5071).
     reflection_clip_from_world: mat4x4<f32>,
@@ -548,17 +555,42 @@ fn shoreline_bed_fade(bed: vec3<f32>) -> f32 {
 
 // [design] A broken wash advances and retreats over the undistorted bed depth.
 // World-space phase and breakup keep sparse patches attached to the shallows.
-fn shoreline_foam(g: vec2<f32>, depth: f32, t: f32) -> f32 {
+// `surf` 0..1 (water_weather.wesl `nvf_water_surf`, 0 without Advanced weather: the expressions
+// below are then exactly the calm wash's) reaches further up the shallows, wider and foamier.
+fn shoreline_foam(g: vec2<f32>, depth: f32, t: f32, surf: f32) -> f32 {
     let phase = dot(g, vec2(0.023, -0.018));
     let wash = 0.5 + 0.5 * sin(2.1 * t + 1.4 * sin(phase));
-    let crest_depth = mix(2.5, 12.0, wash);
-    let crest = 1.0 - smoothstep(0.7, 5.6, abs(depth - crest_depth));
+    let crest_depth = mix(2.5, 12.0 + NVF_WATER_SURF_REACH * surf, wash);
+    let crest = 1.0 - smoothstep(0.7, 5.6 + NVF_WATER_SURF_WIDTH * surf, abs(depth - crest_depth));
     let flow = g + t * vec2(2.2, -1.1);
     let breakup = sin(dot(flow, vec2(0.072, 0.049)))
         + 0.55 * sin(dot(flow, vec2(-0.051, 0.083)) + 0.7 * sin(phase));
     let patches = smoothstep(0.16, 1.22, breakup);
-    return 0.24 * crest * smoothstep(0.8, 3.2, depth) * patches * mix(0.35, 1.0, wash);
+    return 0.24 * (1.0 + NVF_WATER_SURF_FOAM * surf) * crest * smoothstep(0.8, 3.2, depth) * patches * mix(0.35, 1.0, wash);
 }
+
+// The cosine between the wind's way `way` (Bevy x, z) and the way up the bed towards the shore at
+// `bed` (the bed's slope from the depth prepass, as `shoreline_bed_fade` reads it: a bed rising
+// towards the shore leans its normal away from it); 0 on a flat bed or in a calm [design].
+// Derivatives: call in uniform control flow.
+fn shore_onshore(bed: vec3<f32>, way: vec2<f32>) -> f32 {
+    let normal = cross(dpdx(bed), dpdy(bed));
+    let up_shore = -(normal * sign(normal.y)).xz;
+    let l = length(up_shore) * length(way);
+    if l <= 1.0e-6 {
+        return 0.0;
+    }
+    return clamp(dot(up_shore, way) / l, -1.0, 1.0);
+}
+
+// The whitecaps' noise at texture place `uv`: the noise texture's coarse channel (B), mip-filtered.
+// Derivatives: call in uniform control flow.
+fn caps_height(uv: vec2<f32>) -> f32 {
+    return textureSampleGrad(noise_texture, noise_sampler, uv, dpdx(uv), dpdy(uv)).b;
+}
+
+// A whitecap's own colour, whiter than the shore's wash [design, by eye].
+const WHITECAP_TINT: vec3<f32> = vec3(0.82, 0.84, 0.82);
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
@@ -599,20 +631,74 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let g = vec2(pos.x, -pos.z);
     let t = globals.time;
     let behind0 = scene_point(in.position.xy);
-    var s = layer_slope(g, water.layers[0], vec4(1.0, 0.0, 0.0, 0.0), t);
-    s += layer_slope(g, water.layers[1], vec4(0.0, 1.0, 0.0, 0.0), t);
-    s += layer_slope(g, water.layers[2], vec4(0.0, 0.0, 1.0, 0.0), t);
+    // Open water in the weather (water_weather.wesl, water.rs `WaterParams::weather`): Advanced
+    // weather outdoors, with the shared wind field drawn. Both tests are uniforms, so the
+    // derivatives below stay in uniform control flow. Off: the authored layers alone, as before.
+    let weather_on = water.weather.y > 0.5 && globals.nvf_weather.x > 0.5;
+    var layers = water.layers;
+    // The sea state (Beaufort number), the gust there 0..1, the roughness beyond the normals 0..1,
+    // the wind's and the rain's own slope (game space) and the whitecaps' cover.
+    var sea = 0.0;
+    var gust = 0.5;
+    var rough = 0.0;
+    var weather_slope = vec2(0.0);
+    var caps = 0.0;
+    if weather_on {
+        let wind = globals.nvf_wind;
+        sea = nvf_water_beaufort(wind.w);
+        let share = nvf_water_share(water.weather.z, water.above_fog.w);
+        // The plants' gust field at the plants' carried displacement (tree.wesl): a gust front
+        // crosses the lake as it crosses the grass.
+        gust = nvf_water_gust(pos.xz, globals.nvf_drift.xy, wind.w, dist);
+        let paw = nvf_water_paw(gust, sea);
+        let footprint = nvf_water_footprint(g);
+        // The gain on the authored layers, whole only where the pixel resolves the waves:
+        // beyond, the roughness below stands for it (no shimmering normals far out).
+        let resolved = nvf_water_resolve(NVF_WATER_DETAIL, footprint);
+        let gain = mix(1.0, mix(1.0, nvf_water_sea_gain(sea), share) * nvf_water_paw_gain(paw, share), resolved);
+        layers[0].w *= gain * (1.0 + nvf_water_chop(sea) * share * resolved);
+        layers[1].w *= gain;
+        layers[2].w *= gain;
+        // The wind's own waves, carried with the gusts (a river's current stays its layers').
+        weather_slope = layer_slope(g, nvf_water_wave_layer(globals.nvf_drift.xy, nvf_water_wave_amp(sea) * share * nvf_water_paw_gain(paw, share)), vec4(0.0, 1.0, 0.0, 0.0), 1.0);
+        // The rain's rings and the light wind's ripples, as on the puddles; Bevy (x, z) slope to
+        // game (x, y = -z).
+        let rain = clamp(water.weather.x, 0.0, 1.0);
+        let ripples = nvf_puddle_slope(pos.xz, footprint, rain, t, vec4(globals.nvf_drift.xy, wind.xz * wind.w));
+        weather_slope += vec2(ripples.x, -ripples.y);
+        rough = nvf_water_rough(sea, paw, rain, share);
+        // Whitecaps on open cell water only (no river, no pool).
+        if water.weather.z < 0.5 && water.above_fog.w < 0.5 {
+            let cap_resolve = nvf_water_resolve(0.25 * NVF_WATER_CAPS_SCALE, footprint);
+            caps = nvf_water_whitecap(caps_height(nvf_water_caps_uv(g, globals.nvf_drift.xy)), sea, gust, cap_resolve);
+        }
+    }
+    var s = layer_slope(g, layers[0], vec4(1.0, 0.0, 0.0, 0.0), t);
+    s += layer_slope(g, layers[1], vec4(0.0, 1.0, 0.0, 0.0), t);
+    s += layer_slope(g, layers[2], vec4(0.0, 0.0, 1.0, 0.0), t);
+    s += weather_slope;
     let shore_depth = pos.y - behind0.y;
     var shore_foam = 0.0;
     // A thin placed pool can be shallow everywhere. Cell water supplies the shoreline.
     if water.under_fog.w > 0.5 && water.above_fog.w < 0.5 {
         let bed_fade = shoreline_bed_fade(behind0.xyz);
+        // The surf: the sea state, more with the wind onto the shore (0 without the weather).
+        var surf = 0.0;
+        if weather_on {
+            surf = nvf_water_surf(sea, shore_onshore(behind0.xyz, globals.nvf_wind.xz));
+        }
         if above && behind0.w > 0.5 && shore_depth > 0.0 && shore_depth < 40.0 && dist < 2200.0 {
             let near = 1.0 - smoothstep(1200.0, 2200.0, dist);
             let wind_scale = mix(0.48, 1.0, smoothstep(0.0, 40.0, shore_depth));
             s *= mix(1.0, wind_scale, near * bed_fade);
-            shore_foam = shoreline_foam(g, shore_depth, t) * (near * bed_fade);
+            shore_foam = shoreline_foam(g, shore_depth, t, surf) * (near * bed_fade);
         }
+    }
+    // Whitecaps join the foam (seen from above), whiter by their share of it.
+    var cap_share = 0.0;
+    if above && caps > 0.0 {
+        cap_share = caps / (shore_foam + caps);
+        shore_foam = min(shore_foam + caps, 1.0);
     }
     s += ripple_slope(g);
     let shot = shot_rings(g, pos.y, t, in.instance_index);
@@ -772,6 +858,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let R = reflect(-V, N);
         let schlick = 0.02 + 0.98 * pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 5.0);
         fr = clamp(water.surface.x * mix(1.0, schlick, water.surface.y), 0.0, 1.0);
+        // A rough surface (wind, gusts, rain: water_weather.wesl) reflects less of the sky and
+        // shows more of its body, so a gust band reads darker from afar.
+        if weather_on {
+            fr = nvf_water_dim(fr, rough);
+        }
         // Sampled unconditionally (uniform control flow), used when it shows this plane.
         // The mirror image of the wavy reflected ray's point, seen from the camera; for a
         // flat surface that is this very pixel. Projected without the view's temporal
@@ -828,7 +919,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                 }
             }
             let sun = lights.directional_lights[sun_index];
-            let spec = pow(max(dot(R, sun.direction_to_light), 0.0), max(water.surface.z, 1.0));
+            // A rough surface widens the highlight and lowers its peak alike (water_weather.wesl
+            // `nvf_water_highlight`); without the weather, the type's own exponent.
+            var shine = vec2(max(water.surface.z, 1.0), 1.0);
+            if weather_on {
+                shine = nvf_water_highlight(water.surface.z, rough);
+            }
+            let spec = pow(max(dot(R, sun.direction_to_light), 0.0), shine.x) * shine.y;
             // In a world view the sun's colour holds display values (nvforever lights.rs
             // DISPLAY_HELPERS): its light is that value raised to the display gamma.
             let sun_light = select(sun.color.rgb * view.exposure, 3.14159265 * pow(max(sun.color.rgb * view.exposure / 3.14159265, vec3(0.0)), vec3(2.2)), lights.ambient_color.a < 0.0);
@@ -882,7 +979,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         result *= 1.0 + clamp(shot.z, -0.21, 0.35) * edge;
     }
     if has_foam {
-        let shore_tint = mix(body_colour, vec3(0.52, 0.56, 0.49), 0.58);
+        let shore_tint = mix(mix(body_colour, vec3(0.52, 0.56, 0.49), 0.58), WHITECAP_TINT, cap_share);
         let foam = pbr_functions::main_pass_post_lighting_processing(pbr, vec4(diffuse * shore_tint, 1.0));
         result = mix(result, foam.rgb, shore_foam);
     }

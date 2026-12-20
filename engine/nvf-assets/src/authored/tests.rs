@@ -1205,3 +1205,13 @@ fn the_metal_gain_lane_follows_the_set_on_the_material() {
     clear_for_unlit_copy(&mut unlit);
     assert_eq!(lane(&unlit), (0.0, 0.0));
 }
+
+/// Legacy "PBR" support: the glossiness's roughness is kept between the two bounds, and the
+/// run's switch is off unless set (and then only with Physical lighting).
+#[test]
+fn legacy_roughness_is_bounded_and_the_switch_is_off_by_default() {
+    assert_eq!(legacy_roughness(0.05), LEGACY_ROUGHNESS.0);
+    assert_eq!(legacy_roughness(0.5), 0.5);
+    assert_eq!(legacy_roughness(1.0), LEGACY_ROUGHNESS.1);
+    assert!(!legacy_pbr() || physical_pbr(), "never on without Physical lighting");
+}

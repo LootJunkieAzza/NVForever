@@ -205,6 +205,24 @@ pub(crate) fn compute_ground_haze_densities(
     (dust_sigma, mist_sigma, local_boost)
 }
 
+/// The ground dust's density on ground whose dust factor is `dust` (crate::dust_wet, 0..1):
+/// scaled by it; a factor not finite leaves it as it is [design: weather phase 4, package 13].
+pub(crate) fn wet_dust_sigma(dust_sigma: f32, dust: f32) -> f32 {
+    if dust.is_finite() {
+        dust_sigma * dust.clamp(0.0, 1.0)
+    } else {
+        dust_sigma
+    }
+}
+
+/// Whether the local medium (its lamps and its ground haze) runs this frame: Physical lighting,
+/// not display clip, Volumetric light wanted, its strength above 0. Shared with haze.rs, which then
+/// leaves the air's ground mist to this medium (air_moisture.rs), so it is drawn once.
+pub(crate) fn air_local_runs(wanted: Option<&AirWanted>, strength: Option<&AirStrengthSetting>) -> bool {
+    let k = strength.map_or(crate::medium_air_demand::STRENGTH_DEFAULT, |s| s.0).max(0.0);
+    nvf_assets::authored::physical_pbr() && !crate::lights::display_clip() && wanted.is_some_and(|w| w.0) && k > 0.0
+}
+
 /// [`compute_ground_haze_densities`] of the sky's weathers, blended across a stretched weather
 /// drawn fade (sky.rs `sky::Look`, `SkyState::look_lengthened`) by its fraction as the sky's colours are, and the wind
 /// speed (WTHR byte) blended the same way: the dust and the mist come and go with the fade instead
@@ -378,10 +396,11 @@ pub(crate) fn collect_air_local_lights(
     >,
     mut wind_drift: Local<HazeDrift>,
     mut out: ResMut<AirLocalLights>,
+    wet: crate::dust_wet::DustWet,
+    moisture: Option<Res<crate::air_moisture::AirMoisture>>,
 ) {
-    let active = nvf_assets::authored::physical_pbr() && !crate::lights::display_clip() && wanted.is_some_and(|w| w.0);
-    let k = strength.map_or(crate::medium_air_demand::STRENGTH_DEFAULT, |s| s.0).max(0.0);
-    if !active || k <= 0.0 {
+    let k = strength.as_deref().map_or(crate::medium_air_demand::STRENGTH_DEFAULT, |s| s.0).max(0.0);
+    if !air_local_runs(wanted.as_deref(), strength.as_deref()) {
         if out.count != 0 || out.uniform.haze_active() {
             out.count = 0;
             out.uniform = AirLocalLightsUniform::default();
@@ -441,6 +460,14 @@ pub(crate) fn collect_air_local_lights(
         // The densities follow a lengthened weather fade (#5492); the drift takes the trees' wind
         // (#7925), so the blended wind speed is not read here.
         let ((dust_sigma, mist_sigma, local_boost), _blended_wind) = blended_ground_haze(sky, k, sun_elev);
+        // Wet ground lifts no dust (crate::dust_wet, weather phase 4): laid as the open ground
+        // wets, back as it dries, after the weather's own rainy flag has let go; exactly as
+        // before with Advanced weather off.
+        let dust_sigma = wet_dust_sigma(dust_sigma, wet.air_factor());
+        // The air's own ground mist (crate::air_moisture, weather phase 4): added to this medium's
+        // mist, lit by its sun, ambient and lamps; exactly the medium's own with neutral air
+        // (always so with Advanced weather off). The fog path draws none while this runs.
+        let mist_sigma = crate::air_moisture::froxel_mist_sigma(mist_sigma, moisture.as_deref().map_or(0.0, |m| m.mist), k);
         let dt = time.as_deref().map_or(0.0, Time::delta_secs).clamp(0.0, 0.25);
         // The trees' wind (one source for trees, haze and dust, #7925).
         wind_drift.advance(haze_drift_velocity(crate::tree::wind_vector(sky)), dt);
@@ -924,6 +951,34 @@ mod tests {
         // No direction, no drift.
         assert_eq!(haze_drift_velocity(Vec4::new(f32::NAN, 0.0, 0.0, 0.5)), Vec2::ZERO);
         assert_eq!(haze_drift_velocity(Vec4::ZERO), Vec2::ZERO);
+    }
+
+    /// Wet ground lays the air's ground dust by its dust factor (crate::dust_wet) and leaves the
+    /// rest of the haze alone; a factor of 1 (dry, or Advanced weather off) changes nothing.
+    #[test]
+    fn wet_ground_lays_the_ground_dust() {
+        let (dust, _, _) = compute_ground_haze_densities(true, 1.0, 127, false, 1, 12.0);
+        assert_eq!(wet_dust_sigma(dust, 1.0), dust);
+        assert_eq!(wet_dust_sigma(dust, 0.0), 0.0);
+        assert!((wet_dust_sigma(dust, 0.25) - dust * 0.25).abs() < 1e-12);
+        assert_eq!(wet_dust_sigma(dust, f32::NAN), dust);
+        assert_eq!(wet_dust_sigma(dust, 9.0), dust);
+        let soaked = crate::rain_wet::RainWetness::FULL;
+        assert_eq!(wet_dust_sigma(dust, crate::dust_wet::air_factor_of(false, soaked)), dust, "off: as before");
+        assert!(wet_dust_sigma(dust, crate::dust_wet::air_factor_of(true, soaked)) < dust * 1e-6, "soaked: none");
+    }
+
+    /// The air's mist (crate::air_moisture) thickens this medium's mist by at most its bound and
+    /// leaves it exactly as it was in neutral air (Advanced weather off); the dust is untouched.
+    #[test]
+    fn the_airs_mist_thickens_the_medium_mist_only() {
+        use crate::air_moisture::{froxel_mist_sigma, AirMoisture, FROXEL_MIST_SIGMA};
+        let (_, mist, _) = compute_ground_haze_densities(true, 1.0, 20, true, 4, -10.0);
+        assert!(mist > 0.0);
+        assert_eq!(froxel_mist_sigma(mist, AirMoisture::NEUTRAL.mist, 1.0).to_bits(), mist.to_bits());
+        let misty = froxel_mist_sigma(mist, 1.0, 1.0);
+        assert!(misty > mist && misty <= mist + FROXEL_MIST_SIGMA * 1.0001, "{misty}");
+        assert!(froxel_mist_sigma(mist, 0.5, 1.0) < misty);
     }
 
     #[test]

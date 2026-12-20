@@ -244,7 +244,7 @@ pub fn cards(trees: &[Placed], origin: Vec3, [w, h]: [f32; 2]) -> (Mesh, Aabb) {
     (mesh, Aabb::from_min_max(lo, hi))
 }
 
-fn board(world: &WorldData, base: u32, models: &mut ModelCtx, materials: &mut Assets<BillboardMaterial>) -> Board {
+fn board(world: &WorldData, base: u32, models: &mut ModelCtx, materials: &mut Assets<BillboardMaterial>, veg_wet: &Handle<Image>) -> Board {
     let (size, tex) = tree_billboard(world.lo, world.schema, base)?;
     let a = &mut *models;
     let image = a.textures.get(&tex, true, &a.data, &mut a.images, a.formats.as_deref())?;
@@ -257,7 +257,8 @@ fn board(world: &WorldData, base: u32, models: &mut ModelCtx, materials: &mut As
             reflectance: 0.1,
             ..default()
         },
-        extension: TreeBillboards::default(),
+        // The vegetation's wetness map (veg_wet.rs): far trees take the weather-wide film.
+        extension: TreeBillboards { veg_wet: veg_wet.clone(), ..default() },
     });
     Some((mat, size))
 }
@@ -274,6 +275,7 @@ pub fn update_distant_trees(
     mut materials: ResMut<Assets<BillboardMaterial>>,
     pace: Res<crate::stream_pace::StreamPace>,
     distances: Option<Res<DrawDistances>>,
+    veg_wet: Res<crate::veg_wet::VegWetImage>,
 ) {
     let (flag, far) = (lod.settings.trees, lod.settings.far);
     let dist = reach(flag, far, distances.map_or_else(|| start_part(flag, far), |d| d.trees));
@@ -368,7 +370,7 @@ pub fn update_distant_trees(
         let step = fade::step(drawn.tree_level(g));
         let mut d = DrawnCell { entities: Vec::new(), trees: 0, step };
         for b in bases {
-            let board = trees.bases.entry(b).or_insert_with(|| board(&world, b, &mut models, &mut materials)).clone();
+            let board = trees.bases.entry(b).or_insert_with(|| board(&world, b, &mut models, &mut materials, &veg_wet.0)).clone();
             let Some((mat, size)) = board else { continue };
             let list = &by_base[&b];
             let (mesh, aabb) = cards(list, origin, size);

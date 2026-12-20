@@ -528,6 +528,7 @@ impl SourceStamp {
         hash_vec4(&mut h, e.soft);
         e.skin.hash(&mut h);
         e.foliage.hash(&mut h);
+        e.plant_wind.hash(&mut h);
         Self(h.finish())
     }
 }
