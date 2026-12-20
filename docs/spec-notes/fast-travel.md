@@ -130,7 +130,8 @@ are tried in, are NVForever's reading [hypothesis unless marked]:
    over-encumbered … they will still be not permitted to fast travel"]: the carried
    weight over the limit, outside god mode (as `crate::player::encumbered_walks`). Text
    `sNoFastTravelOverencumbered`. The perk entry "Has Fast Travel Always" (Long Haul)
-   lifts this [documented: GECK wiki perk entry points]; not built.
+   lifts this [documented: GECK wiki perk entry points]: built
+   (`nvf_play::pipboy::data::travel`, `perks::HAS_FAST_TRAVEL_ALWAYS`).
 
 Not built: the alarm refusal (`sNoFastTravelAlarm`: no alarm state is modelled), the
 health refusal (`sFastTravelNoTravelHealthDamage`: what it checks is not known),

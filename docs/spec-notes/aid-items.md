@@ -695,8 +695,9 @@ Rules (`crates/fnv-game/src/needs.rs`):
 - Only the player has needs [design].
 - The HUD's words H20, FOD and SLP show each need's stage (hud.md §13; words
   [observed: hud.md §14.2]).
-- Not done: the refusal of a wait or sleep that would kill; the messages
-  `sDehydrationIncrease` and the like (the log says the stage instead).
+- Not done: the refusal of a wait or sleep that would kill. The messages
+  `sDehydrationIncrease` and the like are shown (`fnv_game::needs`; a tweak can turn
+  them off).
 
 ## 12. Carry weight
 

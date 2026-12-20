@@ -277,7 +277,8 @@ words (§8) are NVForever's own and are shown in the chosen language (`lang/READ
 - Not built: a terminal whose script has an OnActivate block (20 terminals have a
   script) runs the block instead of opening; ShowHackingMiniGame; Lock / Unlock and
   GetLocked / GetLockLevel on terminals (they use the reference's lock data, which
-  terminals do not have); the hacking XP (`iXPRewardHackComputer*` are in the plugins);
+  terminals do not have); the hacking XP is built (`terminal::hacked`,
+  `iXPRewardHackComputer*`);
   the typing-out's sounds (the typing itself, §7); the Alternate Colors flag; saving which
   terminals were hacked.
 - An image note (NOTE DATA 2 "Image") chosen from the menu shows its picture (XNAM, under

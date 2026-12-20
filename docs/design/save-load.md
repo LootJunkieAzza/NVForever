@@ -134,7 +134,7 @@ original lacks it); **Save?**: *yes* (must be saved), *have* (already in the sna
 | Music, radio playback position | `Music`, `Radio` | global type 10 [hypothesis] | drop: start a new track |
 | Menus, messages, dialogue screen, hacking/lockpick sessions, Wait menu, physics world, drawn items | Bevy resources | none | drop (see §5 on saving inside menus) |
 | Settings, key bindings, volumes | `Settings`, `Bindings` etc. | the INI files, not the save | **not in the save**: a separate preferences file (`NVForever.ini` in the home folder) |
-| Hotkeys | not built | not found | later, when hotkeys exist |
+| Hotkeys | `nvf_play::hotkeys` | not found | saved under `hotkeys` in the engine's part of the save (`hotkeys::SAVE_HOOK`) |
 
 ## 4. Format (recommendation)
 

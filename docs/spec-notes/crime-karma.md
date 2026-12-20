@@ -542,11 +542,14 @@ GetOwnerOfCell, HasOwnership, SetIsPCAMurderer, ClearActorsFactionsPlayerEnemyFl
 
 ## 9. Not built
 
-Taking a stolen item back, running for help; pickpocketing; items' own owners in
-containers (COED); hacking an owned terminal as a crime; alarms on entering
-through a door (beyond the No Alarm excuse, §3.3); the Off Limits flag; guard packages' warnings;
-"NoCrime" topics; crimes by actors other than the player; stolen items marked in the
-inventory; the karma title; saving the trespass warnings.
+Taking a stolen item back, running for help; items' own owners in containers (COED);
+hacking an owned terminal as a crime; alarms on entering through a door (beyond the No
+Alarm excuse, §3.3); guard packages' warnings; crimes by actors other than the player;
+stolen items marked in the inventory; saving the trespass warnings.
+
+Built since this list was written (#9051): pickpocketing (`fnv_game::pickpocket`), the
+Off Limits flag (`crime::FORM_OFF_LIMITS`), the "NoCrime" topics (`crime.rs`, #974) and
+the karma title (`fnv_game::karma_titles`).
 
 ## Wave 6D-8 Live Observations (2026-11-25)
 
