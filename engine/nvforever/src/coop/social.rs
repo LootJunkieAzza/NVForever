@@ -599,7 +599,7 @@ pub(super) fn pump(mut coop: ResMut<Coop>, mut tables: ResMut<Tables>, mut heard
             // Admitted by the guard already; to the other guests, the sender stamped.
             let a = action::relay(id, a);
             // A guest's party-mode request and chat parts are the host's alone to take.
-            if let Some(item) = a.encode().filter(|_| a.game != game::PARTY && a.game != game::CHAT) {
+            if let Some(item) = a.encode().filter(|_| relays_to_guests(&a)) {
                 for &guest in coop.peers.keys().filter(|&&g| g != id && g != 0) {
                     if !link.send_reliable(Some(guest), item.clone()) {
                         warn!("co-op actions: player {}'s stream refused a relayed action (full)", guest + 1);
@@ -618,9 +618,28 @@ pub(super) fn pump(mut coop: ResMut<Coop>, mut tables: ResMut<Tables>, mut heard
     }
 }
 
+/// Whether the host passes a guest's action on to the other guests: not a party-mode request or
+/// a chat part (the host's alone), nor a guest's heard-stations list (only the host reads it).
+fn relays_to_guests(a: &Action) -> bool {
+    a.game != game::PARTY && a.game != game::CHAT && !(a.game == game::AUDIO && nvf_play::coop_audio::is_heard(&a.blob))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_host_keeps_a_guests_heard_list_from_the_other_guests() {
+        let act = |blob: Vec<u8>| Action { game: game::AUDIO, from: 1, table: 0, blob };
+        // Message::Heard: tag 2, a count, then the references (little endian).
+        let heard = vec![2, 2, 0, 0x10, 0, 0, 0, 0x20, 0, 0, 0];
+        assert!(!relays_to_guests(&act(heard)), "the Heard list stays with the host");
+        // Message::PipBoy: tag 3, the station.
+        let pipboy = vec![3, 7, 0, 0, 0];
+        assert!(relays_to_guests(&act(pipboy)), "a Pip-Boy station goes to the others");
+        assert!(!relays_to_guests(&Action { game: game::PARTY, from: 1, table: 0, blob: vec![1] }));
+        assert!(!relays_to_guests(&Action { game: game::CHAT, from: 1, table: 0, blob: vec![1] }));
+    }
 
     /// Plain units: no condition, no mods.
     const P: Units = Units { at: None, mods: 0 };

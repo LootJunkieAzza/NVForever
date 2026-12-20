@@ -740,6 +740,39 @@ fn line_skew(started: f64, now: f64, into: f64) -> Option<f64> {
     (d.abs() > crate::coop_audio::RESYNC).then_some(d)
 }
 
+/// The station this player's Pip-Boy tells the others it plays: only one it receives here
+/// (a station out of range or off is silent for this player, so it is not played from their
+/// stand-in either).
+fn shared_pipboy(station: Option<u32>, received: bool) -> Option<u32> {
+    station.filter(|_| received)
+}
+
+/// What a guest does with the line the host says a station is on.
+#[derive(Debug, PartialEq)]
+enum Take {
+    /// Its own copy of the line is this far (s) from the host's point: move it.
+    Resync(f64),
+    /// Nothing to do: its copy is at the host's point, or the line was taken and is over.
+    Keep,
+    /// A line it is not playing and has not taken: put it on the air at the host's point.
+    Put,
+}
+
+/// Decides [`Take`]: `seen` is whether this very line was taken before, `same` whether the
+/// station is playing it, `started` when its copy began, `into` how far in the host's is.
+/// A taken line still on the air is checked against the host's point every time, not only
+/// when first taken.
+fn take_line(seen: bool, same: bool, started: Option<f64>, now: f64, into: f64) -> Take {
+    if same {
+        return started.and_then(|s| line_skew(s, now, into)).map_or(Take::Keep, Take::Resync);
+    }
+    if seen {
+        Take::Keep
+    } else {
+        Take::Put
+    }
+}
+
 /// The static share at which `station_ref` is received by `l`, `None` when it is not
 /// (disabled or out of range).
 fn received(sim: &SimState, places: &RadioPlaces, host: Option<&BTreeSet<u32>>, station_ref: u32, l: &Listener) -> Option<f32> {
@@ -1107,7 +1140,7 @@ fn play(
     }
     if let Some(sh) = shared.as_deref_mut() {
         sh.heard = heard.iter().map(|h| h.1).collect();
-        sh.pipboy = pip_station.map(|(_, b)| b);
+        sh.pipboy = shared_pipboy(pip_station.map(|(_, b)| b), pip_share.is_some());
     }
     // Heard at all: on, tuned to a station received here, sound on, not at the poker table.
     let pip_heard = settings.play && settings.volume > 0.0 && table.is_none() && pip_station.is_some() && pip_share.is_some();
@@ -1150,24 +1183,29 @@ fn play(
         if !held {
             for &st in &stations {
                 let Some(line) = sh.lines.get(&st).copied() else { continue };
-                // Each line the host sends is taken once; one already over is not.
-                if radio.adopted.get(&st) == Some(&line) {
-                    continue;
-                }
+                // Each line the host sends is taken once; one already over is not. A copy
+                // of it that is still on the air keeps being held to the host's point, as a
+                // pause, a loading screen or a clock resync moves the two apart after it
+                // was first taken.
+                let seen = radio.adopted.get(&st) == Some(&line);
                 radio.adopted.insert(st, line);
                 let into = host_now - line.started;
                 let p = radio.programmes.entry(st).or_default();
                 let same = p.on_air.as_ref().is_some_and(|on| on.info.0 == line.info && on.part == usize::from(line.part));
-                if same {
-                    // The guest's own copy of the line (started before the host's clock was
-                    // known, or on its own) moves to the host's point, and what plays it
-                    // starts again there.
-                    if let Some((on, d)) = p.on_air.as_mut().and_then(|on| line_skew(on.started, now, into).map(|d| (on, d))) {
-                        info!("co-op radio: {} moved {d:+.1} s to the host's point", name(&places, st));
-                        on.started = now - into;
-                        radio.reseek.insert(st);
+                match take_line(seen, same, p.on_air.as_ref().map(|on| on.started), now, into) {
+                    Take::Resync(d) => {
+                        // The guest's own copy of the line (started before the host's clock was
+                        // known, or on its own) moves to the host's point, and what plays it
+                        // starts again there.
+                        if let Some(on) = p.on_air.as_mut() {
+                            info!("co-op radio: {} moved {d:+.1} s to the host's point", name(&places, st));
+                            on.started = now - into;
+                            radio.reseek.insert(st);
+                        }
+                        continue;
                     }
-                    continue;
+                    Take::Keep => continue,
+                    Take::Put => {}
                 }
                 put_on_air(radio, &places, &rt.game, &sfx, &bank, &data.vfs, st, FormId(line.topic), FormId(line.info), now - into);
                 let p = radio.programmes.entry(st).or_default();
@@ -1942,6 +1980,26 @@ mod tests {
         assert_eq!(line_skew(55.0, 100.0, 45.0), None, "the same point");
         assert_eq!(line_skew(55.2, 100.0, 45.0), None, "within the slack");
         assert!(line_skew(54.0, 100.0, 45.0).is_some(), "a second out");
+    }
+
+    /// A taken line that is still on the air is held to the host's point again; one taken and
+    /// over is not put back, and a new one is put on the air.
+    #[test]
+    fn a_taken_line_is_still_held_to_the_hosts_point() {
+        // Taken before, still on the air, and 5 s adrift (a pause): moves.
+        assert_eq!(take_line(true, true, Some(50.0), 100.0, 45.0), Take::Resync(5.0), "drifted after the first take");
+        assert_eq!(take_line(true, true, Some(55.0), 100.0, 45.0), Take::Keep, "at the point");
+        assert_eq!(take_line(true, false, None, 100.0, 45.0), Take::Keep, "taken and over");
+        assert_eq!(take_line(false, false, None, 100.0, 45.0), Take::Put, "a new line");
+        assert_eq!(take_line(false, true, Some(99.0), 100.0, 45.0), Take::Resync(-44.0), "its own copy of a new line");
+    }
+
+    /// A station out of range or off is not shared as this player's Pip-Boy station.
+    #[test]
+    fn a_pipboy_station_not_received_is_not_shared() {
+        assert_eq!(shared_pipboy(Some(0x1234), true), Some(0x1234));
+        assert_eq!(shared_pipboy(Some(0x1234), false), None);
+        assert_eq!(shared_pipboy(None, true), None);
     }
 
     /// A guest takes a station's availability from the host's world, not its own.

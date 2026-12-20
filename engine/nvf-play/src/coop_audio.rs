@@ -154,6 +154,19 @@ pub const HEARD_MAX: usize = 32;
 /// The most placed stations the host lists as enabled [design: the game has about forty].
 pub const STATIONS_MAX: usize = 128;
 
+/// At most `max` of `list`, for a message that the other side refuses past that: a load
+/// order with more enabled stations (a radio mod) than the wire allows keeps working with the
+/// first ones, where the whole message would be dropped as too long.
+fn capped(list: impl IntoIterator<Item = u32>, max: usize) -> Vec<u32> {
+    list.into_iter().take(max).collect()
+}
+
+/// Whether an audio action's blob is a guest's [`Message::Heard`]: only the host reads it, so
+/// the host does not pass it on to the other guests.
+pub fn is_heard(blob: &[u8]) -> bool {
+    matches!(Message::decode(blob), Some(Message::Heard(_)))
+}
+
 /// Whether the host's guard takes `blob` from a guest: a Pip-Boy station, or the stations
 /// it hears (at most [`HEARD_MAX`], no longer than the layout says). The clock and the
 /// stations' lines come from the host alone [design].
@@ -314,7 +327,7 @@ fn exchange(time: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut share
         if let Some(list) = shared.stations_out.take() {
             if sent.last_stations.as_ref() != Some(&list) || local - sent.stations >= LINE_EVERY {
                 sent.stations = local;
-                tables.send(0, game::AUDIO, Message::Stations(list.clone()).encode());
+                tables.send(0, game::AUDIO, Message::Stations(capped(list.iter().copied(), STATIONS_MAX)).encode());
                 sent.last_stations = Some(list);
             }
         }
@@ -326,7 +339,7 @@ fn exchange(time: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut share
     // change its place in the host's rate limit.
     if !shared.host && (sent.last_heard.as_ref() != Some(&shared.heard) || local - sent.heard >= HEARD_EVERY) {
         sent.heard = local;
-        tables.send(0, game::AUDIO, Message::Heard(shared.heard.iter().copied().collect()).encode());
+        tables.send(0, game::AUDIO, Message::Heard(capped(shared.heard.iter().copied(), HEARD_MAX)).encode());
         sent.last_heard = Some(shared.heard.clone());
     }
     if sent.last_pipboy != Some(shared.pipboy) || local - sent.pipboy >= HEARD_EVERY {
@@ -498,6 +511,29 @@ mod tests {
         assert!(pipboy_gain(1050.0) > 0.0 && pipboy_gain(1050.0) < 0.1);
         assert_eq!(pipboy_gain(1200.0), 0.0);
         assert!(pipboy_gain(500.0) < pipboy_gain(300.0));
+    }
+
+    /// More stations or heard stations than the wire allows are cut at the send, so the
+    /// message still decodes where the whole one would be refused.
+    #[test]
+    fn long_station_and_heard_lists_are_cut_to_what_the_wire_takes() {
+        let many: Vec<u32> = (1..=STATIONS_MAX as u32 + 40).collect();
+        let stations = Message::Stations(capped(many.iter().copied(), STATIONS_MAX));
+        assert_eq!(Message::decode(&stations.encode()), Some(stations), "the cut list decodes");
+        let heard = Message::Heard(capped(many.iter().copied(), HEARD_MAX));
+        assert!(guest_may_send(&heard.encode()), "the guard takes the cut list");
+        assert!(!guest_may_send(&Message::Heard(many.clone()).encode()), "the whole one it refuses");
+        assert_eq!(capped(many.iter().copied(), HEARD_MAX).len(), HEARD_MAX);
+        assert_eq!(capped([5, 6], HEARD_MAX), vec![5, 6], "a short list is whole");
+    }
+
+    /// Only a guest's Heard is kept from the other guests; its Pip-Boy station is not.
+    #[test]
+    fn a_heard_list_is_not_for_the_other_guests() {
+        assert!(is_heard(&Message::Heard(vec![1, 2]).encode()));
+        assert!(!is_heard(&Message::PipBoy(Some(7)).encode()));
+        assert!(!is_heard(&Message::Clock { seconds: 1.0, seed: 2 }.encode()));
+        assert!(!is_heard(&[]));
     }
 
     #[test]
