@@ -490,7 +490,7 @@ fn a_clone_placed_again_after_a_model_change_draws_each_placement_s_own_model() 
     use crate::script_draw::tests::{play_over, record, sub, top};
     use fnv_sim::world::TemporarySceneBase;
     let string = |sig: &[u8; 4], s: &str| sub(sig, [s.as_bytes(), &[0]].concat());
-    let play = play_over(&top(b"PROJ", &[record(b"PROJ", 0, 0xD20, &[string(b"MODL", "owned\\projectile.nif")]), record(b"PROJ", 0, 0xD21, &[string(b"MODL", "owned\\other.nif")])].concat()));
+    let play = play_over(&[top(b"PROJ", &[record(b"PROJ", 0, 0xD20, &[string(b"MODL", "owned\\projectile.nif")]), record(b"PROJ", 0, 0xD21, &[string(b"MODL", "owned\\other.nif")])].concat())]);
     let mut sim = crate::sim::SimState::new(play.lo, play.schema, play.index);
     let (alias, original) = (FormId(0xFF00_F100), FormId(0xD20));
     let place = |sim: &mut crate::sim::SimState, path: &str| {
