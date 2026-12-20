@@ -2339,6 +2339,32 @@ enum Ask {
     JustReleased,
 }
 
+/// The controller buttons control `c`'s binding uses; a split control still on its
+/// built-in hold ([`SPLITS`]) uses its original control's.
+pub(crate) fn pad_buttons_of(b: &Bindings, c: Control) -> (Control, Vec<GamepadButton>) {
+    let own = match b.pad_binding(c) {
+        Some(PadBinding::BuiltIn) => SPLITS.iter().find(|(s, _, _)| *s == c).and_then(|(_, _, o)| *o).unwrap_or(c),
+        _ => c,
+    };
+    let buttons = match b.pad_binding(own) {
+        Some(PadBinding::Press(PadInput::Button(x)) | PadBinding::Hold(x) | PadBinding::Double(x)) => vec![x],
+        Some(PadBinding::Combo { modifier, button }) => vec![modifier, button],
+        _ => Vec::new(),
+    };
+    (own, buttons)
+}
+
+/// Scripts closed control `c` on the controller: DisableControl of it (of its original
+/// control, for a split on its built-in hold), or DisableButton of a button its binding
+/// uses [documented: DisableControl, "with JIP they also cover a controller";
+/// DisableButton; docs/spec-notes/ext-input.md §3, §3a; #8723]. DisableKey names a
+/// keyboard scancode and is left to the keyboard [hypothesis: the pages say nothing of a
+/// controller for it; docs/handoff/observer-checks/8723-disabled-activate-on-a-controller.md].
+pub(crate) fn script_closes_pad(b: &Bindings, blocked: &crate::script_input::ScriptBlocked, c: Control) -> bool {
+    let (own, buttons) = pad_buttons_of(b, c);
+    blocked.controls.contains(&c) || blocked.controls.contains(&own) || buttons.into_iter().any(|x| blocked.pad_button(x))
+}
+
 /// Existing controller held-state rule, also used by script control events. No
 /// gameplay/script blocking is applied here (control-input-events.md).
 /// [`pad_binding_held`] for control `c`, its binding's kind worked out
@@ -2428,7 +2454,17 @@ impl ControlInput<'_, '_> {
         self.sticks.as_ref().map(|s| self.pads.filter_sticks(s))
     }
 
+    /// Scripts closed `c` on the controller ([`script_closes_pad`]), or closed the press
+    /// its button is still in ([`crate::script_input::ScriptBlocked::pad_latched`]). Only
+    /// the press: a release still reaches the controls, as a disabled key's does.
+    fn pad_script_closed(&self, c: Control) -> bool {
+        self.blocked.as_deref().is_some_and(|b| b.pad_latched.contains(&c) || script_closes_pad(&self.bindings, b, c))
+    }
+
     fn pad_is(&self, c: Control, ask: Ask) -> bool {
+        if !matches!(ask, Ask::JustReleased) && self.pad_script_closed(c) {
+            return false;
+        }
         // A hold, a double tap, a combo, or a press sharing its button: as worked out.
         if let Some(v) = self.resolver.as_ref().and_then(|r| r.get(c)) {
             return match ask {
