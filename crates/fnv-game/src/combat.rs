@@ -1606,7 +1606,7 @@ impl Game<'_> {
     }
 
     fn damage_object_inner(&mut self, r: FormId, amount: f64, self_damage: bool) -> Option<DestructionChange> {
-        let def = base_of(self, r).and_then(|b| self.destruction(b)).cloned()?;
+        let def = self.ref_destruction(r).cloned()?;
         let e = self.extra.get(&r);
         // [hypothesis, #4798] Once destroyed, a burning object advances only
         // through its stage's timed self-damage.

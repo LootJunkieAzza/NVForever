@@ -41,6 +41,13 @@ impl Game<'_> {
         [own, traits, chain].into_iter().flatten().find_map(|id| self.destruction(id)).filter(|d| !d.stages.is_empty())
     }
 
+    /// The destruction data a reference's object damage reads: its base's, else, for a
+    /// creature whose base has none (a leveled or templated one), its creature's
+    /// ([`Game::death_stages`]).
+    pub(crate) fn ref_destruction(&self, r: FormId) -> Option<&DestructionDef> {
+        crate::functions::base_of(self, r).and_then(|b| self.destruction(b)).or_else(|| self.death_stages(r))
+    }
+
     /// Whether `r` is a creature whose destruction stage goes off when a hit kills it (a
     /// turret, an eyebot; module docs). The three Mark IV turrets whose `DEST` has no stage
     /// (`CrTurret02Steel`/`Outcast`/`Enclave`) die as bodies [observed: turret-death.md §2].

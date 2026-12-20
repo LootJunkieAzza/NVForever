@@ -9,5 +9,5 @@ args = ["--cell", "Goodsprings", "--pos=-61000,4500,8500", "--play", "--hour", "
 run_seconds = 16
 order = [[
   { re = 'turret death: CrTurret01 0x[0-9A-F]{8} blows up on death \(killed by a hit', label = "the floor turret shot dead sets off its destruction stage" },
-  { re = 'turret death: \S+ 0x[0-9A-F]{8} blew up: explosion 0x0007078A, 3 pieces of debris 0x000B8FF4 \(its destruction stage\); removed', label = "its stage's explosion and debris go off and its Disable removes it" },
+  { re = 'turret death: .+ 0x[0-9A-F]{8} blew up: explosion 0x0007078A, 3 pieces of debris 0x000B8FF4 \(its destruction stage\); removed', label = "its stage's explosion and debris go off and its Disable removes it" },
 ]]

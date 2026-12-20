@@ -81,4 +81,10 @@ fn the_masters_actors_that_blow_up_are_their_destruction_stages() {
     assert!(g.blows_up_on_death(helios), "HELIOS One's ceiling turret (a templated CREA with no DEST of its own: its template's)");
     let def = g.death_stages(helios).expect("its stage");
     assert_eq!((def.stages[0].explosion, def.stages[0].debris, def.stages[0].debris_count), (Some(EYEBOT_EXPLOSION), Some(ROBOT_GORE_BITS), 3));
+    // Shot dead, its stage goes off through its template's data (its base is a leveled
+    // creature with no DEST of its own).
+    let hit = g.hit(helios, 5000.0, fnv_game::combat::HitInfo { attacker: Some(FormId::PLAYER_REF), location: 0, ..Default::default() });
+    assert!(hit.died, "HELIOS One's ceiling turret shot dead");
+    let c = g.blow_up(helios).expect("its stage goes off");
+    assert_eq!((c.explosions, c.debris, c.disabled), (vec![EYEBOT_EXPLOSION], vec![(ROBOT_GORE_BITS, 3)], true));
 }
