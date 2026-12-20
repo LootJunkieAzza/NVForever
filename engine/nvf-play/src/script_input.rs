@@ -20,28 +20,63 @@ pub(crate) struct ScriptInputSet;
 
 impl Plugin for ScriptInputPlugin {
     fn build(&self, app: &mut App) {
+        crate::ScriptStep::Handover.configure(app);
+        crate::player::MoveStep::Scripts.configure(app);
         crate::os_key_layout::capture_main_thread();
         app.init_resource::<ScriptBlocked>()
             .add_message::<MouseWheel>()
-            .configure_sets(PreUpdate, ScriptInputSet.after(bevy::input::InputSystems))
+            .configure_sets(PreUpdate, ScriptInputSet.after(bevy::input::InputSystems).after(crate::codemods::FrameBegin).before(crate::pipboy::TouchPointerSet))
             // [design, #2200] Scripts see consumed switching presses as absent too.
             .add_systems(PreUpdate, script_input.in_set(ScriptInputSet).after(crate::pad::device::automatic).after(crate::pad::update_stick_buttons))
-            .add_systems(PreUpdate, publish_virtual_controls.run_if(resource_exists::<Bindings>).after(script_input).after(crate::pad::PlatformInputSystems::Remember).before(bevy::ui::UiSystems::Focus))
+            .add_systems(PreUpdate, publish_virtual_controls.run_if(resource_exists::<Bindings>).after(script_input).before(crate::pipboy::TouchPointerSet).after(crate::pad::PlatformInputSystems::Remember).before(bevy::ui::UiSystems::Focus))
             // The player's state the scripts read (sights up, for the HUD bars' aiming
             // condition) is handed over after combat has updated it this frame and before
-            // the scripts run [design]. `tell_magazine` keeps its own place: it also
-            // applies the scripts' pending ammo writes, which must reach combat first.
-            .add_systems(Update, tell_player_state.after(crate::PlaySet::Activation).before(crate::PlaySet::Scripts))
-            .add_systems(Update, (tell_magazine, mod_file_roots))
-            .add_systems(Update, script_moves.after(crate::PlaySet::Input));
+            // the scripts run [design]; so is the magazine's count (GetPlayerCurrentAmmoRounds
+            // reads this frame's, after a shot, #7899).
+            .add_systems(Update, tell_player_state.in_set(crate::ScriptStep::Handover).after(crate::PlaySet::Activation))
+            // The mod-file roots are in place, and `tell_magazine` applies the scripts' pending
+            // ammo writes (SetPlayerCurrentAmmoRounds), which must reach combat before it
+            // steps: first in the frame, before any system of `Update` reads the script
+            // runtime or the magazine (#7899).
+            .add_systems(First, (mod_file_roots, tell_magazine).chain())
+            // The scripts' moves (SetPlayerMovementFlags, Jump, SetAutoMove, SetVelEx) go on
+            // the controls once they are read and before the player's body steps on them;
+            // after the step, the next frame's controls would overwrite them (#7899).
+            .add_systems(Update, script_moves.in_set(crate::player::MoveStep::Scripts).after(crate::PlaySet::Input).before(crate::PlaySet::Physics));
     }
 }
 
-/// The keys and mouse buttons scripts disabled (DisableKey, DisableControl).
+/// The keys and mouse buttons scripts disabled (DisableKey, DisableControl), and on a
+/// controller the controls DisableControl disabled and the buttons DisableButton did
+/// (#8723): DisableControl, with JIP, "also covers a controller" [documented:
+/// DisableControl; EnableControl; docs/spec-notes/ext-input.md §3], DisableButton takes
+/// the controller button bits [documented: DisableButton; ext-input.md §3a].
 #[derive(Resource, Default)]
 pub struct ScriptBlocked {
     pub keys: Vec<KeyCode>,
     pub mouse: Vec<MouseButton>,
+    /// The controls DisableControl disabled, closed on the controller too.
+    pub controls: Vec<Control>,
+    /// The controller buttons DisableButton disabled, as the extender's bits.
+    pub pad_buttons: u32,
+    /// Controls whose controller press began, or went on, while scripts closed them: closed
+    /// until the button is let go, the frame it comes up included [design, #8723]. As a
+    /// disabled key's press never acts once the key is enabled again, a press acted on at
+    /// its release (a press sharing a hold, `crate::pad::resolver`) does not act when the
+    /// script's block was lifted before the release.
+    pub pad_latched: Vec<Control>,
+}
+
+impl ScriptBlocked {
+    /// Whether controller button `b` is closed by DisableButton.
+    pub fn pad_button(&self, b: GamepadButton) -> bool {
+        pad_bit(b) & self.pad_buttons != 0
+    }
+}
+
+/// The extender's bit of a controller button ([`PAD_BITS`]); 0 for one it has none for.
+pub(crate) fn pad_bit(b: GamepadButton) -> u32 {
+    PAD_BITS.iter().find(|(p, _)| *p == b).map_or(0, |(_, m)| *m)
 }
 
 /// The actual non-key movement view used by IsControlPressed, without inventing
@@ -279,6 +314,20 @@ fn script_input(
     let codes = input.blocked();
     blocked.keys = codes.iter().filter(|&&c| c < MOUSE_BASE).filter_map(|&c| dik_key(c as u8)).collect();
     blocked.mouse = codes.iter().filter_map(|&c| mouse_of(c)).collect();
+    // On a controller DisableControl closes the control itself, DisableButton its buttons
+    // (`ControlInput`'s pad path reads them) [documented: ext-input.md §3, §3a; #8723].
+    blocked.controls = input.disabled_controls.iter().filter_map(|&c| GAME_CONTROLS[..GAME_INI_CONTROLS].get(usize::from(c)).map(|(c, _, _)| *c)).collect();
+    blocked.pad_buttons = rt.game.jip2.told.pad.disabled_buttons;
+    if let Some(b) = bindings.as_deref() {
+        let down = |x: GamepadButton| pads.iter().any(|g| g.pressed(x) || g.just_released(x));
+        let latched = std::mem::take(&mut blocked.pad_latched);
+        blocked.pad_latched = GAME_CONTROLS.iter().map(|(c, _, _)| *c).filter(|&c| {
+            let (_, buttons) = crate::bindings::pad_buttons_of(b, c);
+            buttons.iter().any(|&x| down(x)) && (latched.contains(&c) || crate::bindings::script_closes_pad(b, &blocked, c))
+        }).collect();
+    } else {
+        blocked.pad_latched.clear();
+    }
     for c in std::mem::take(&mut input.taps).into_iter().chain(input.script_held.iter().copied()) {
         // Down already (the player's hold, or a script's): this tap is no press of its own
         // and so has nothing to let go of next frame [design, #7548].
@@ -531,6 +580,10 @@ fn tell_player_state(
     }
     told.kill_cam = kill_cam.is_some_and(|k| k.kill_playing());
     sync_pad_state(&mut rt.game, &pads);
+    // The rounds left after this frame's shots, as `tell_magazine` told them before combat.
+    if let Some(c) = combat.as_deref() {
+        rt.game.player_magazine = c.magazine_for_save().map(|m| m.1);
+    }
 }
 
 /// Marker inserted once [`init_mod_file_roots`] has populated `fnv_game::mod_files` for
@@ -624,6 +677,9 @@ mod wheel_tests;
 #[cfg(test)]
 #[path = "script_input_tap_hold_tests.rs"]
 mod tap_hold_tests;
+#[cfg(test)]
+#[path = "script_input_pad_block_tests.rs"]
+mod pad_block_tests;
 
 #[cfg(test)]
 #[path = "script_input_mcm_page_tests.rs"]

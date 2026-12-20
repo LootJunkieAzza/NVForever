@@ -1,8 +1,8 @@
-# NVForever Code Mods 0.3 — Architecture
+# NVForever Code Mods 0.3 — Architecture & Pillar 1 (`coop-net`)
 
 ## 1. Overview & Versioning Policy
 
-Code Mods `0.3` (`api = "0.3"`) extends NVForever's sandboxed WebAssembly Component Model platform (`0.1` + `0.2`) into custom rendering, worldbuilding, and developer tooling while keeping **100% binary and behavioral backward compatibility** with `0.1` and `0.2` mods.
+Code Mods `0.3` (`api = "0.3"`) extends NVForever's sandboxed WebAssembly Component Model platform (`0.1` + `0.2`) into multiplayer synchronization, custom rendering, worldbuilding, and developer tooling while keeping **100% binary and behavioral backward compatibility** with `0.1` and `0.2` mods.
 
 - **Versioning & Stability:**
   - `schemas/codemod/wit/world.wit` (`nvforever:api@0.1.0`) is **frozen** (0 bytes changed).
@@ -10,12 +10,52 @@ Code Mods `0.3` (`api = "0.3"`) extends NVForever's sandboxed WebAssembly Compon
   - `schemas/codemod/wit-v03/world.wit` (`nvforever:api@0.3.0`) includes `nvforever:api/code-mod-host-v02@0.2.0` / `code-mod-v02@0.2.0` and adds `0.3` interfaces cleanly. Its SDK mirror `crates/nvforever-codemod/wit-v03/world.wit` stays byte-identical.
 - **Strict API Gating (Defense in Depth):**
   - Compiled `.wasm` components targeting `api = "0.1"` or `api = "0.2"` link against their dedicated linkers (`linker` / `linker_v02`) and cannot import `0.3` interfaces.
-  - The bundled Luau script host (`luau_host.wasm`) targets `code-mod-v03` and exposes `0.2` modules only when `api >= "0.2"` and `0.3` modules (`events_v03` / `world_builder` / `render_fx` / `mod_interop` / `anim_ik` / `ui_menus` / `world_sim`) for API 0.3 and 0.3.1.
+  - The bundled Luau script host (`luau_host.wasm`) targets `code-mod-v03` and exposes `0.2` modules only when `api >= "0.2"` and `0.3` modules (`coop_net` / `events_v03` / `world_builder` / `render_fx` / `mod_interop` / `anim_ik` / `ui_menus` / `world_sim`) for API 0.3 or newer.
   - Every `0.3` host function re-checks `self.api >= ApiVersion::V03`, manifest capability approval, gameplay tier, and `!in_hook && !in_shutdown`.
 
-## 2. Reserved multiplayer sync
+## 2. Pillar 1 (`3A`): Co-op & Multiplayer Mod Sync (`coop-net` over `nvf-coop`)
 
-`net.sync` and `coop-net` are reserved for #6661. The host rejects grants, requirements and callable component imports for multiplayer sync. The WIT retains reserved entries for ABI compatibility. Local `events-v03` remains available through the `events` capability.
+### Capability & Manifest Digest
+- **Permission token:** `net.sync` (requires `api = "0.3"`).
+  - Approval label: `"Sync code-mod messages and state in co-op"`.
+  - Unlocks `nvforever:api/coop-net@0.3.0` when the local engine has installed the co-op bridge.
+- **Events:** `nvforever:api/events-v03@0.3.0` is gated by the existing `events` capability (requires `api = "0.3"`).
+- **Deterministic Package Digest:** `Package::package_digest()` computes a SHA-256 over `codemod.toml` and the sorted component/script payload bytes. Peers exchange `(mod_id, version, api, sha256)` in `ManifestHandshake` on lobby join and publish `ModSyncStatus` (`matching`, `missing`, `version-mismatch`) via `get-lobby-status()`.
+
+### WIT `0.3.0` Surface (`coop-net` & `events-v03`)
+- **Lobby & Channels:**
+  - `get-lobby-status() -> lobby-status`
+  - `send-to-peer(peer-id, channel, payload, reliable) -> result<_, error>`
+  - `send-to-host(channel, payload, reliable) -> result<_, error>`
+  - `broadcast(channel, payload, reliable) -> result<_, error>`
+- **Host-Authoritative Replicated KV State:**
+  - `set-replicated-state(table-key, entry-key, value) -> result<_, error>` *(host-authoritative; returns `denied` on non-host peers)*
+  - `delete-replicated-state(table-key, entry-key) -> result<_, error>` *(host-authoritative)*
+  - `get-replicated-state(table-key, entry-key) -> option<list<u8>>`
+  - `list-replicated-keys(table-key) -> list<string>`
+- **Host-Authoritative Replicated Entities:**
+  - `register-replicated-entity(spec) -> result<owned-handle, error>` *(host-authoritative; tracked in `OwnedHandleRegistry` as `HandleKind::ReplicatedEntity`)*
+  - `update-replicated-entity(handle, pos, rot, vel, meta) -> result<_, error>`
+  - `remove-replicated-entity(handle) -> result<_, error>`
+  - `get-replicated-entity(entity-key) -> option<replicated-entity-state>` *(authoritative on host, smoothly `lerp`/`slerp`-interpolated with bounded velocity extrapolation on clients)*
+  - `list-replicated-entities() -> list<replicated-entity-state>`
+- **Events (`events-v03`):**
+  - `net-message`, `replicated-state-changed`, `replicated-entity-updated`, `peer-joined`, `peer-left`.
+  - Mod-scoped events (`net-message`, `replicated-state-changed`, `replicated-entity-updated`) are strictly routed only to the matching `mod_id`.
+
+### Security, DoS Budgets & Transport Integration (`nvf-coop`)
+- **Wire framing (`engine/nvf-coop/src/codemod_net.rs`):**
+  - Reliable items use reserved kind `CODEMOD_REL = 0x60` with bounded chunking/reassembly (`ChunkReassembler`, max 8 concurrent partial streams and 64 KiB buffered per peer) to carry messages up to `8192` bytes over `rel::ITEM_MAX` (1100 bytes).
+  - Unreliable datagrams use `Msg::CodemodUnreliable` (wire tag `45`, max `1350` bytes) with dedicated `Guard` rate limiting (`Kind::CodemodUnreliable`).
+  - When no `net.sync` mods are loaded, the bridge sends no Code Mod packets.
+    All lobbies require negotiated feature 6661 revision 1 for reliable kind 0x60 and unreliable tag 45. A missing or mismatched declaration rejects the join before gameplay.
+- **Anti-spoofing & Host Authority:**
+  - The host transport always stamps authoritative `sender_peer` from the authenticated peer ID, ignoring any guest-supplied sender field.
+  - Guests cannot mutate replicated state or entities; both guest API calls (`denied`) and forged wire packets (`StateSet`/`StateDelete`/`EntityUpdate`/`EntityRemove`/`ModRetired` from non-host peers) are rejected.
+- **Budgets & Cleanup:**
+  - Reliable payload `<= 8192` B, unreliable `<= 1200` B, keys `<= 64` printable non-whitespace ASCII bytes, replicated state `<= 256` entries/mod (`<= 4096` B/value), replicated entities `<= 128`/mod (`meta <= 2048` B).
+  - Per-mod token-bucket rate limiter (`<= 64` msgs/s, `<= 65_536` bytes/s) rejects floods cleanly without disconnecting vanilla co-op.
+  - All mutations stage in `ScopeState` (rolling back on guest trap) and cleanly retire on `OwnerRetired` / reload / disconnect (broadcasting `ModRetired` so peers remove retired state and entities).
 
 ## 3. Pillar 2 (`3B`): World Builder (`world-builder`)
 
@@ -182,6 +222,16 @@ Code Mods `0.3` (`api = "0.3"`) extends NVForever's sandboxed WebAssembly Compon
   - Reloads the modified mod (plus any `3D` dependent mods in deterministic topological load order) without restarting the game or reloading a save.
   - Snapshots persistent `ModStorage` KV entries & RNG state before retiring the old generation (`RetireReason::Reload`) and restores them directly into the new generation, ensuring zero duplicate handles, modifier layers, HUD panels, or sim agents.
   - **Fault-safe recovery:** syntax or init errors are reported cleanly in red in the DevTools panel and log ring buffer without crashing the game, and saving a valid edit automatically recovers with storage intact.
+
+### Refresh: changes made outside the game (#8186) [design]
+File edits of a loaded mod reload as above. Everything else done outside the running game (a mod switched on or off in `codemods.ini`, a package folder replaced by an update, a new or removed package) applies on one press of **Refresh code mods** in the `F8` panel's toolbar, or of the refresh key. Developer mode only; without it nothing is read or changed.
+
+- **What it does:** finds the packages again, re-reads `NVForever.ini`'s switch, `codemods.txt` and `codemods.ini`, makes the plan again and restarts the running session's mods from it, in the plan's order (`Host::restart_plan_in_game`). Every mod restarts, changed or not, so a changed file is read too: saved mod storage carries over as for a reload, while what the mods made while running (quests, markers, orders) goes. Mods are retired from the last of the load order to the first, so a dependent's `on-shutdown` runs while its dependencies are loaded. One mod's failure leaves the others running; the status line and the Logs tab name every mod that was running, or is switched on, and did not start, with the reason. A press without a loaded game is dropped. It is the only path that takes a replaced folder: reload and the file watcher still refuse it.
+- **Caches:** what the engine read from mods' `assets/` goes with each mod's retired owner; the prop-mesh cache, remembered failures included, is emptied too.
+- **Permissions:** a refresh does not ask again. A mod switched on with any approval on record runs, even when it now asks for more; a mod that is off, or was never approved, stays off. The approval on disk is not rewritten, so a later start asks as usual.
+- **Key:** none by default. `Refresh_Key=<Controls-page name>` under `[CodeMods]` of `codemods.ini`; a game control bound to the same key wins, and a value that is not a key is logged and ignored. `F8` opens the panel and cannot be it. The key does nothing while the console is open or a text field has the keyboard. The developer rows (`Developer_Mode`, `Developer_Notice_Seen`, `Refresh_Key`, `File_Reload`) hold a `_`, which no mod ID can.
+- **Launcher:** the Code Mods page's "Developer mode" box makes Play pass `--codemod-dev`; "Developer options…" sets the refresh key and "Reload when files change" (`File_Reload=0` stops the file watcher). The first tick opens those options; starting the game with `--codemod-dev` by hand skips that pop-up.
+- **Limits:** a package that arrives in `Data` or in a mod layer during the game is found at the next start (the file index is made at start-up); packages in the home's `codemods/` are found at once. A mod's menu XML is read again at the next load, as for a switch in the pause menu.
 
 ### In-Game Code Mod Inspector (`tool_panel.rs` + `codemod_devtools.rs`)
 - **Developer shortcut [design]:** DevTools registers only in developer mode. `F8` toggles the panel when no game control is bound to that key.

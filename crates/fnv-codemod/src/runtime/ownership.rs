@@ -21,6 +21,7 @@ use crate::phase2b1::{Phase2b1Action, Phase2b1Command, Phase2b1Host};
 use crate::phase2c::{Phase2cAction, Phase2cCommand, Phase2cHost};
 use crate::phase2c1::{Phase2c1Action, Phase2c1Command, Phase2c1Host};
 use crate::phase2d::{Phase2dAction, Phase2dCommand, Phase2dHost};
+use crate::phase3a::{ModRateLimiter, Phase3aAction, Phase3aCommand, Phase3aHost};
 use crate::phase3_1_world::Phase3_1AssetsHost;
 use crate::phase3b::{Phase3bAction, Phase3bCommand, Phase3bHost};
 use crate::phase3c::{Phase3cAction, Phase3cCommand, Phase3cHost};
@@ -30,6 +31,7 @@ use crate::phase3f::{
     MAX_PREVIEW_3D_PER_PANEL, MAX_WIDGETS_PER_PANEL,
 };
 use crate::phase4a::{Phase4aAction, Phase4aCommand, Phase4aHost};
+use crate::phase4b::{Phase4bCommand, Phase4bHost};
 use crate::phase3h::{
     ActiveReverbInfo, Phase3hAction, Phase3hCommand, Phase3hHost, ReverbPresetParams,
     SimAgentEvent, SimAgentSnapshot, SimAgentState, MAX_GLOBAL_REVERB_ZONES,
@@ -152,6 +154,10 @@ enum ScopeAction {
         owner: OwnerScope,
         command: Phase2dCommand,
     },
+    Phase3a {
+        owner: OwnerScope,
+        command: Phase3aCommand,
+    },
     Phase3b {
         owner: OwnerScope,
         command: Phase3bCommand,
@@ -196,6 +202,9 @@ type StagedSimUpdate = (Option<[f32; 3]>, Option<Vec<u8>>);
 struct Transaction {
     undo: Vec<Undo>,
     actions: Vec<ScopeAction>,
+    staged_state_sets: BTreeSet<(String, String)>,
+    staged_state_deletes: BTreeSet<(String, String)>,
+    staged_entities: BTreeMap<HandleToken, String>,
     staged_interior_cells: BTreeSet<String>,
     staged_door_portals: BTreeSet<String>,
     staged_navmesh_regions: BTreeMap<HandleToken, String>,
@@ -234,6 +243,7 @@ pub struct ScopeState {
     phase2c: Option<Arc<dyn Phase2cHost>>,
     phase2c1: Option<Arc<dyn Phase2c1Host>>,
     phase2d: Option<Arc<dyn Phase2dHost>>,
+    phase3a: Option<Arc<dyn Phase3aHost>>,
     phase3b: Option<Arc<dyn Phase3bHost>>,
     phase3c: Option<Arc<dyn Phase3cHost>>,
     phase3e: Option<Arc<dyn Phase3eHost>>,
@@ -244,9 +254,11 @@ pub struct ScopeState {
     audio_live_rules: AudioLiveRuleTracker,
     new_sounds_this_frame: BTreeMap<String, usize>,
     phase4a: Option<Arc<dyn Phase4aHost>>,
+    phase4b: Option<Arc<dyn Phase4bHost>>,
     committed_sim_agent_keys: BTreeMap<OwnerScope, BTreeMap<HandleToken, String>>,
     committed_reverb_layers: BTreeMap<OwnerScope, BTreeSet<String>>,
     interop: InteropRegistry,
+    rate_limiter: ModRateLimiter,
     open: BTreeMap<OwnerScope, Transaction>,
     // Only stores register owners. Absence denies stale producers and duplicate retirement.
     active: BTreeSet<OwnerScope>,
@@ -270,6 +282,7 @@ impl ScopeState {
             phase2c: None,
             phase2c1: None,
             phase2d: None,
+            phase3a: None,
             phase3b: None,
             phase3c: None,
             phase3e: None,
@@ -280,9 +293,11 @@ impl ScopeState {
             audio_live_rules: AudioLiveRuleTracker::default(),
             new_sounds_this_frame: BTreeMap::new(),
             phase4a: None,
+            phase4b: None,
             committed_sim_agent_keys: BTreeMap::new(),
             committed_reverb_layers: BTreeMap::new(),
             interop: InteropRegistry::default(),
+            rate_limiter: ModRateLimiter::default(),
             open: BTreeMap::new(),
             active: BTreeSet::new(),
         }
@@ -336,6 +351,14 @@ impl ScopeState {
         self.phase2d.clone()
     }
 
+    pub(super) fn set_phase3a(&mut self, host: Arc<dyn Phase3aHost>) {
+        self.phase3a = Some(host);
+    }
+
+    pub(super) fn phase3a(&self) -> Option<Arc<dyn Phase3aHost>> {
+        self.phase3a.clone()
+    }
+
     pub(super) fn set_phase3b(&mut self, host: Arc<dyn Phase3bHost>) {
         self.phase3b = Some(host);
     }
@@ -372,6 +395,14 @@ impl ScopeState {
 
     pub(super) fn phase4a(&self) -> Option<Arc<dyn Phase4aHost>> {
         self.phase4a.clone()
+    }
+
+    pub(super) fn set_phase4b(&mut self, host: Arc<dyn Phase4bHost>) {
+        self.phase4b = Some(host);
+    }
+
+    pub(super) fn phase4b(&self) -> Option<Arc<dyn Phase4bHost>> {
+        self.phase4b.clone()
     }
 
     pub(super) fn drain_phase3h_events(&self) -> Vec<SimAgentEvent> {
@@ -1292,6 +1323,80 @@ impl ScopeState {
         effective < crate::phase3b::MAX_TERRAIN_SCULPT_LAYERS_PER_MOD
     }
 
+    pub(super) fn check_net_rate(&mut self, mod_id: &str, bytes: usize) -> bool {
+        self.rate_limiter
+            .check_and_consume(mod_id, std::time::Instant::now(), bytes)
+    }
+
+    /// Check whether `(table_key, entry_key)` can be inserted without exceeding
+    /// `MAX_REPLICATED_ENTRIES_PER_MOD`, accounting for both committed state and
+    /// same-turn staged sets/deletes.
+    pub(super) fn can_insert_replicated_state(
+        &self,
+        owner: &OwnerScope,
+        mod_id: &str,
+        table_key: &str,
+        entry_key: &str,
+    ) -> bool {
+        let key = (table_key.to_owned(), entry_key.to_owned());
+        let committed_exists = self
+            .phase3a
+            .as_deref()
+            .is_some_and(|h| h.get_replicated_state(mod_id, table_key, entry_key).is_some());
+        let tx = self.open.get(owner);
+        let staged_set = tx.is_some_and(|t| t.staged_state_sets.contains(&key));
+        let staged_del = tx.is_some_and(|t| t.staged_state_deletes.contains(&key));
+        if staged_set || (committed_exists && !staged_del) {
+            return true;
+        }
+        let committed_count = self
+            .phase3a
+            .as_deref()
+            .map_or(0, |h| h.replicated_state_count(mod_id));
+        let added = tx.map_or(0, |t| {
+            t.staged_state_sets
+                .iter()
+                .filter(|(tk, ek)| {
+                    self.phase3a
+                        .as_deref()
+                        .is_none_or(|h| h.get_replicated_state(mod_id, tk, ek).is_none())
+                })
+                .count()
+        });
+        let removed = tx.map_or(0, |t| {
+            t.staged_state_deletes
+                .iter()
+                .filter(|(tk, ek)| {
+                    self.phase3a
+                        .as_deref()
+                        .is_some_and(|h| h.get_replicated_state(mod_id, tk, ek).is_some())
+                })
+                .count()
+        });
+        let effective = committed_count.saturating_add(added).saturating_sub(removed);
+        effective < crate::phase3a::MAX_REPLICATED_ENTRIES_PER_MOD
+    }
+
+    /// Check whether `entity_key` is already registered in committed state or
+    /// earlier in the same guest call transaction.
+    pub(super) fn has_effective_entity_key(
+        &self,
+        owner: &OwnerScope,
+        mod_id: &str,
+        entity_key: &str,
+    ) -> bool {
+        if self
+            .open
+            .get(owner)
+            .is_some_and(|t| t.staged_entities.values().any(|k| k == entity_key))
+        {
+            return true;
+        }
+        self.phase3a
+            .as_deref()
+            .is_some_and(|h| h.has_replicated_entity_key(mod_id, entity_key))
+    }
+
     pub(super) fn weather_state(&self) -> WeatherStateSnapshot {
         self.phase2a
             .as_deref()
@@ -1359,6 +1464,11 @@ impl ScopeState {
                     ScopeAction::Phase2d { owner, command } => {
                         if let Some(phase2d) = &self.phase2d {
                             phase2d.apply_actions(&[Phase2dAction::Command { owner, command }]);
+                        }
+                    }
+                    ScopeAction::Phase3a { owner, command } => {
+                        if let Some(phase3a) = &self.phase3a {
+                            phase3a.apply_actions(&[Phase3aAction::Command { owner, command }]);
                         }
                     }
                     ScopeAction::Phase3b { owner, command } => {
@@ -1463,6 +1573,9 @@ impl ScopeState {
                         if let Some(phase2d) = &self.phase2d {
                             phase2d.apply_actions(&[Phase2dAction::Scope(event.clone())]);
                         }
+                        if let Some(phase3a) = &self.phase3a {
+                            phase3a.apply_actions(&[Phase3aAction::Scope(event.clone())]);
+                        }
                         if let Some(phase3b) = &self.phase3b {
                             phase3b.apply_actions(&[Phase3bAction::Scope(event.clone())]);
                         }
@@ -1478,6 +1591,7 @@ impl ScopeState {
                         if let Some(phase4a) = &self.phase4a {
                             phase4a.apply_actions(&[Phase4aAction::Scope(event.clone())]);
                         }
+                        forward_phase4b_release(&self.phase4b, &event);
                         if let Some(phase3h) = &self.phase3h {
                             phase3h.apply_actions(&[Phase3hAction::Scope(event)]);
                         }
@@ -1518,6 +1632,11 @@ impl ScopeState {
         }
         if let Some(phase2d) = &self.phase2d {
             for (owner, token) in phase2d.drain_finished_handles() {
+                released_count += self.handles.release_any(&owner, token).len();
+            }
+        }
+        if let Some(phase3a) = &self.phase3a {
+            for (owner, token) in phase3a.drain_finished_handles() {
                 released_count += self.handles.release_any(&owner, token).len();
             }
         }
@@ -1612,6 +1731,9 @@ impl ScopeState {
                 if let Some(phase2d) = &self.phase2d {
                     phase2d.apply_actions(&[Phase2dAction::Scope(event.clone())]);
                 }
+                if let Some(phase3a) = &self.phase3a {
+                    phase3a.apply_actions(&[Phase3aAction::Scope(event.clone())]);
+                }
                 if let Some(phase3b) = &self.phase3b {
                     phase3b.apply_actions(&[Phase3bAction::Scope(event.clone())]);
                 }
@@ -1627,6 +1749,7 @@ impl ScopeState {
                 if let Some(phase4a) = &self.phase4a {
                     phase4a.apply_actions(&[Phase4aAction::Scope(event.clone())]);
                 }
+                forward_phase4b_release(&self.phase4b, &event);
                 if let Some(phase3h) = &self.phase3h {
                     phase3h.apply_actions(&[Phase3hAction::Scope(event)]);
                 }
@@ -1722,6 +1845,57 @@ impl ScopeState {
             None => {
                 if let Some(phase2d) = &self.phase2d {
                     phase2d.apply_actions(&[Phase2dAction::Command {
+                        owner: owner.clone(),
+                        command,
+                    }]);
+                }
+            }
+        }
+    }
+
+    pub(super) fn record_phase3a_command(
+        &mut self,
+        owner: &OwnerScope,
+        command: Phase3aCommand,
+    ) {
+        match self.open.get_mut(owner) {
+            Some(transaction) => {
+                match &command {
+                    Phase3aCommand::SetReplicatedState {
+                        table_key,
+                        entry_key,
+                        ..
+                    } => {
+                        let k = (table_key.clone(), entry_key.clone());
+                        transaction.staged_state_deletes.remove(&k);
+                        transaction.staged_state_sets.insert(k);
+                    }
+                    Phase3aCommand::DeleteReplicatedState {
+                        table_key,
+                        entry_key,
+                    } => {
+                        let k = (table_key.clone(), entry_key.clone());
+                        transaction.staged_state_sets.remove(&k);
+                        transaction.staged_state_deletes.insert(k);
+                    }
+                    Phase3aCommand::RegisterReplicatedEntity { token, spec } => {
+                        transaction
+                            .staged_entities
+                            .insert(*token, spec.entity_key.clone());
+                    }
+                    Phase3aCommand::RemoveReplicatedEntity { token } => {
+                        transaction.staged_entities.remove(token);
+                    }
+                    _ => {}
+                }
+                transaction.actions.push(ScopeAction::Phase3a {
+                    owner: owner.clone(),
+                    command,
+                });
+            }
+            None => {
+                if let Some(phase3a) = &self.phase3a {
+                    phase3a.apply_actions(&[Phase3aAction::Command {
                         owner: owner.clone(),
                         command,
                     }]);
@@ -2223,6 +2397,9 @@ impl ScopeState {
         if let Some(phase2d) = &self.phase2d {
             phase2d.apply_actions(&[Phase2dAction::Scope(event.clone())]);
         }
+        if let Some(phase3a) = &self.phase3a {
+            phase3a.apply_actions(&[Phase3aAction::Scope(event.clone())]);
+        }
         if let Some(phase3b) = &self.phase3b {
             phase3b.apply_actions(&[Phase3bAction::Scope(event.clone())]);
         }
@@ -2240,9 +2417,11 @@ impl ScopeState {
         if let Some(phase4a) = &self.phase4a {
             phase4a.apply_actions(&[Phase4aAction::Scope(event.clone())]);
         }
+        forward_phase4b_release(&self.phase4b, &event);
         if let Some(phase3h) = &self.phase3h {
             phase3h.apply_actions(&[Phase3hAction::Scope(event)]);
         }
+        self.rate_limiter.remove_mod(&owner.mod_id);
         if let Some(assets) = &self.phase3_1_assets {
             assets.retire_owner(owner);
         }
@@ -2471,12 +2650,14 @@ impl super::Host {
 
     /// Retire every active guest while the game is attached, then return its
     /// post-shutdown records. Each unload also purges that guest's message boxes.
+    /// Goes from the last of the load order to the first, so that a dependent's
+    /// `on-shutdown` runs while its dependencies are loaded.
     pub fn retire_all_in_game(&mut self, game: &mut Game<'_>) -> BTreeMap<String, fnv_save::CodeModSaveState> {
         let ids: Vec<_> = self.mods.iter()
             .filter(|module| module.gameplay.is_some())
             .map(|module| module.id.clone())
             .collect();
-        for id in ids {
+        for id in ids.into_iter().rev() {
             let _ = self.unload_in_game(&id, game);
         }
         self.snapshot()
@@ -2568,6 +2749,44 @@ impl super::Host {
             }
         }
         Ok(())
+    }
+}
+
+fn forward_phase4b_release(phase4b: &Option<Arc<dyn Phase4bHost>>, event: &ScopeEvent) {
+    let Some(host) = phase4b else {
+        return;
+    };
+    let (owner, released, is_owner_retire) = match event {
+        ScopeEvent::HandlesReleased { owner, released } => (owner, released, false),
+        ScopeEvent::OwnerRetired {
+            owner, released, ..
+        } => (owner, released, true),
+        ScopeEvent::LayersCleared { .. } => return,
+    };
+    let filtered: Vec<_> = released
+        .iter()
+        .filter(|(_, res)| {
+            matches!(
+                res.kind,
+                HandleKind::RadioStation
+                    | HandleKind::MusicStems
+                    | HandleKind::VatsPart
+                    | HandleKind::Cutscene
+                    | HandleKind::Destructible
+            )
+        })
+        .cloned()
+        .collect();
+    if !filtered.is_empty() {
+        let _ = host.execute(Phase4bCommand::ReleaseHandles {
+            owner: owner.clone(),
+            released: filtered,
+        });
+    }
+    if is_owner_retire {
+        let _ = host.execute(Phase4bCommand::RetireOwner {
+            owner: owner.clone(),
+        });
     }
 }
 

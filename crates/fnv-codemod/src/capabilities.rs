@@ -114,7 +114,11 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         "Change the game world",
         &["refs", "actors", "inventory", "quests", "globals", "script"],
     ),
-    v01("events", "Receive game events", &["events", "events-v02", "events-v03", "events-v031"]),
+    v01(
+        "events",
+        "Receive game events",
+        &["events", "events-v02", "events-v03", "events-v031", "events-v04"],
+    ),
     v01("script.functions", "Add script functions", &["script"]),
     v01("hooks", "Adjust game calculations", &["hooks"]),
     v01("save", "Store data in saves", &["storage"]),
@@ -153,8 +157,8 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v02("vehicles.control", "Spawn and drive vehicles", &["vehicles"]),
     v03(
         "net.sync",
-        "Reserved: Code Mod multiplayer sync is unavailable",
-        &[],
+        "Sync code-mod messages and state in co-op",
+        &["coop-net"],
     ),
     v03(
         "world.build",
@@ -237,7 +241,35 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         "Read its own animation data files",
         &["anim-assets"],
     ),
+    v04(
+        "audio.radio",
+        "Register Zero-ESP Pip-Boy radio stations, DJ hooks, and adaptive multi-stem music",
+        &["radio-audio"],
+    ),
+    v04(
+        "combat.vats",
+        "Register custom VATS weakpoints on actors, vehicles, and glTF rigs",
+        &["combat-vats"],
+    ),
+    v04(
+        "camera.cinematic",
+        "Play declarative multi-track cutscenes with guaranteed state restore",
+        &["camera-cinematic"],
+    ),
+    v04(
+        "world.destruct",
+        "Register destructible props, fracture stages, and bounded physics debris",
+        &["world-destruct"],
+    ),
 ];
+
+/// Whether a permission token belongs to the compiled-Wasm-only 0.4 motion tier.
+pub fn is_motion_tier_token(token: &str) -> bool {
+    matches!(
+        token,
+        "anim.pose" | "anim.movement" | "physics.rig" | "debug.draw" | "anim.assets"
+    )
+}
 
 /// Look up a token regardless of API version.
 pub fn capability(token: &str) -> Option<&'static CapabilityDescriptor> {
@@ -317,6 +349,7 @@ const V02_GATED: &[&str] = &[
 
 /// Gated interfaces in `nvforever:api@0.3.0`.
 const V03_GATED: &[&str] = &[
+    "coop-net",
     "world-builder",
     "render-fx",
     "mod-interop",
@@ -353,6 +386,11 @@ const V04_GATED: &[&str] = &[
     "anim-events",
     "physical-rig",
     "motion-debug",
+    "radio-audio",
+    "combat-vats",
+    "camera-cinematic",
+    "world-destruct",
+    "events-v04",
 ];
 
 /// How preflight treats one `nvforever:api/<interface>@<version>` import.
@@ -362,8 +400,6 @@ pub(crate) enum ImportRule {
     Ungated,
     /// Linkable; callable members are checked against [`import_permission`].
     Gated,
-    /// Reserved ABI types may link, but callable imports are refused.
-    TypesOnly,
 }
 
 /// Classify an import by its package line. `line` is `(major, minor, patch)` of a
@@ -394,7 +430,6 @@ pub(crate) fn import_rule(
             "nvforever:api/{interface}@0.3 requires api = \"0.3\" (manifest declares api = \"{}\")",
             api.as_str()
         ),
-        (0, 3, 0) if interface == "coop-net" => Ok(ImportRule::TypesOnly),
         (0, 3, 0) if V03_GATED.contains(&interface) => Ok(ImportRule::Gated),
         (0, 3, 0) => bail!(
             "interface {interface} is unavailable in code-mod API {}",
@@ -504,6 +539,11 @@ pub(crate) fn import_permission(interface: &str, function: Option<&str>) -> Opti
         "anim-events" => Some("anim.pose"),
         "physical-rig" => Some("physics.rig"),
         "motion-debug" => Some("debug.draw"),
+        "radio-audio" => Some("audio.radio"),
+        "combat-vats" => Some("combat.vats"),
+        "camera-cinematic" => Some("camera.cinematic"),
+        "world-destruct" => Some("world.destruct"),
+        "events-v04" => Some("events"),
         _ => None,
     }
 }
@@ -538,6 +578,7 @@ mod tests {
         assert_eq!(
             added_v03,
             [
+                "net.sync",
                 "world.build",
                 "render.rtt",
                 "render.material",
@@ -549,16 +590,38 @@ mod tests {
             ]
         );
         let v03: Vec<_> = tokens(ApiVersion::V03).collect();
-        assert_eq!(v03.len(), 31);
+        assert_eq!(v03.len(), 32);
         assert!(tokens(ApiVersion::V031).take(v03.len()).eq(v03.iter().copied()));
         for token in v03 {
             validate_permission(ApiVersion::V031, token).unwrap();
         }
-        assert_eq!(tokens(ApiVersion::V031).skip(31).collect::<Vec<_>>(), ["render.shader", "assets.preload", "audio.control"]);
-        let added_v04: Vec<_> = tokens(ApiVersion::V04).skip(34).collect();
+        assert_eq!(
+            tokens(ApiVersion::V031).skip(32).collect::<Vec<_>>(),
+            ["render.shader", "assets.preload", "audio.control"]
+        );
+        for token in ["render.shader", "assets.preload", "audio.control"] {
+            validate_permission(ApiVersion::V04, token).unwrap();
+        }
+        for interface in V031_GATED {
+            assert_eq!(
+                import_rule(ApiVersion::V04, (0, 3, 1), interface).unwrap(),
+                ImportRule::Gated
+            );
+        }
+        let added_v04: Vec<_> = tokens(ApiVersion::V04).skip(35).collect();
         assert_eq!(
             added_v04,
-            ["anim.pose", "anim.movement", "physics.rig", "debug.draw", "anim.assets"]
+            [
+                "anim.pose",
+                "anim.movement",
+                "physics.rig",
+                "debug.draw",
+                "anim.assets",
+                "audio.radio",
+                "combat.vats",
+                "camera.cinematic",
+                "world.destruct",
+            ]
         );
         let mut unique: Vec<_> = CAPABILITIES.iter().map(|c| c.token).collect();
         unique.sort_unstable();
@@ -580,8 +643,7 @@ mod tests {
         assert!(error.to_string().contains("requires api = \"0.2\""));
         let v03_err = validate_permission(ApiVersion::V02, "net.sync").unwrap_err();
         assert!(v03_err.to_string().contains("requires api = \"0.3\""));
-        assert!(validate_permission(ApiVersion::V03, "net.sync")
-            .unwrap_err().to_string().contains("reserved"));
+        validate_permission(ApiVersion::V03, "net.sync").unwrap();
         let wb_err = validate_permission(ApiVersion::V02, "world.build").unwrap_err();
         assert!(wb_err.to_string().contains("requires api = \"0.3\""));
         validate_permission(ApiVersion::V03, "world.build").unwrap();
@@ -646,10 +708,6 @@ mod tests {
         assert!(import_rule(ApiVersion::V02, (0, 2, 0), "forms").is_err());
         assert!(import_rule(ApiVersion::V02, (0, 3, 0), "mod-scope").is_err());
         assert!(import_rule(ApiVersion::V02, (0, 3, 0), "coop-net").is_err());
-        assert_eq!(
-            import_rule(ApiVersion::V03, (0, 3, 0), "coop-net").unwrap(),
-            ImportRule::TypesOnly
-        );
         for interface in V03_GATED {
             assert_eq!(
                 import_rule(ApiVersion::V03, (0, 3, 0), interface).unwrap(),
@@ -710,6 +768,27 @@ mod tests {
             fields["api"]["enum"],
             serde_json::json!(crate::manifest::API_VERSIONS)
         );
+        // The script rule's list is what a script manifest may ask for.
+        let script_rule = schema["$defs"]["release"]["allOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|rule| rule["if"]["required"][0] == "scripts")
+            .unwrap();
+        for runtime in ["luau", "script-host"] {
+            let taken: Vec<_> = crate::manifest::API_VERSIONS
+                .iter()
+                .filter(|api| {
+                    crate::Manifest::parse(&format!(
+                        "id = \"script-mod\"\nname = \"A\"\nversion = \"1.0.0\"\napi = \"{api}\"\n\
+                         runtime = \"{runtime}\"\nscripts = [\"main.lua\"]\nauthors = [\"T\"]\n\
+                         license = \"MIT\"\ndescription = \"A\"\nfunction-prefix = \"A_\"\n"
+                    ))
+                    .is_ok()
+                })
+                .collect();
+            assert_eq!(script_rule["then"]["properties"]["api"]["enum"], serde_json::json!(taken), "{runtime}");
+        }
         let newest = ApiVersion::parse(crate::manifest::API_VERSIONS.last().unwrap()).unwrap();
         let sorted = |mut list: Vec<String>| {
             list.sort();

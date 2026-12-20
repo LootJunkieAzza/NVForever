@@ -193,7 +193,23 @@ the bullet and note the ruling in the spec it links to.
   the order to survive short gaps only. Recommendation: the order ends with the finished
   searches, and survives everything shorter; then the two tests of 36771e3f5 change.
 
+- **Seamless doors: off by default, or on (#8574)?** [owner 2026-12-04, #5771; player report
+  R-ASKY3K9N, 0.10.0] The NVF Features row Seamless doors (World Interaction) is off by
+  default, so every load door shows its loading screen until a player turns it on. A player
+  on 0.10.0 took the release notes' "no loading screen through doors" to mean always and
+  reported the loading screens as a bug; the notes and README-release now name the row.
+  Choices: (a) keep it off, as now; (b) turn it on by default (every new player gets it;
+  fast travel, saves and co-op keep their loading screens either way).
+  ([seamless-doors](design/seamless-doors.md), [settings reference](settings-reference.md))
+
 ## Tier 2: movement and controls feel
+
+- **Sprint while over-encumbered with Run While Overencumbered on (#8286).** [design,
+  #3000] Sprint never starts over the carry limit, even when the Run While Overencumbered
+  tweak lets you run (paying AP). A player 2.7 lb over could run normally but found Sprint
+  dead with no clue why. A press now says so in a corner message. Ruled otherwise, the tweak
+  could let Sprint run too, both AP costs paid. Until you rule, Sprint stays off over the
+  limit ([sprint.rs](../engine/nvf-play/src/sprint.rs), "What stops it").
 
 - **The closer aiming camera and how fast the camera moves between spots (#6799).**
   [design, #6799] Gameplay › Camera's `aim-shoulder-camera` (the third-person camera
@@ -201,6 +217,17 @@ the bullet and note the ruling in the spec it links to.
   And the camera's move between its spots (behind you, over the shoulder, the aiming
   spot) now takes about 2 frames, close to a cut; about 0.4 s would glide instead, but
   lag behind a quick aim. Which do you want?
+
+- **A stair's taller riser (#5797).** [design, #5797] The neoclassical stairs (Tenpenny
+  Tower, the Museum of Technology, Hoover Dam's observation deck stairs, The Pitt) end in a
+  32-unit riser, over the 24-unit step height. Now, while you are walking up a stair (a
+  step up of at least 12 within the last 64 units walked), a riser up to 34 is climbed
+  onto a top deep enough to stand on; ledges met from level ground, thin walls and
+  railings stay as they were. NPCs and followers get the same rule. The alternative is a
+  step height of 34 everywhere, which also walks you onto knee-high counters and walls of
+  25-34 (the thin-wall limit of #2511 would change). Observer check
+  `5797-step-height-ledges` can say which the original does.
+  ([physics §6.9.6](spec-notes/physics.md))
 
 - **Harmless authored drops without Allow Falls (#2532).** [design, #2532]
   Use `fJumpFallHeightMin` (`SAFE_DROP_HEIGHT` fallback 600) as the per-link safety
@@ -346,6 +373,24 @@ the bullet and note the ruling in the spec it links to.
 
 ## Tier 3: rules where we chose to differ, or that the original has no answer for
 
+- **The level-up sound now starts with the LEVEL UP text, not at the filled XP bar
+  (#8579).** [observed: player report R-LYFN7XAV] Your rule of 2026-10-24 ("when the xp bar
+  is filled it should play the ui_leveluptext.wav") was made while LEVEL UP replaced the
+  amount during the meter; since LEVEL UP comes alone at 7.2 s it led the text by 3.2 s.
+  The menu still opens at 9.35 s. Rule otherwise and it goes back to 4.0 s, with "+n XP"
+  on screen ([experience.md](spec-notes/experience.md) §6; observer check
+  8579-level-up-sound-moment).
+- **Who follows you through a load door mid-fight, and how fast (#5580).** [observed: one
+  Fiend came in 1.7 s after the player; the rest is design] A fighter that has you
+  detected, in Combat, within `fCombatSearchCheckDoorDistance` (1,536) of the door runs to
+  it and comes through 1.7 s after you once there, at the latest 1.7 s plus its distance
+  at 300 units/s; not again for 3 s; put on the marker, or 64 units beside it when taken.
+  A Guard that continues during combat, a creature that cannot open doors, a fleeing or
+  Alert/Lost actor stays behind. Rule otherwise and the delay, the reach or who is
+  eligible changes; e.g. only melee fighters, or no follower past a short reach. Across a
+  seamless door (the NVF row) fighters still stay behind, as smoke `seamless-door-chase`
+  holds: should they follow there too?
+  ([combat-door-pursuit.md](spec-notes/combat-door-pursuit.md) §2).
 - **A save made inside a trigger does not enter the trigger again on load (#7353).**
   [design] Ours keeps who is inside each trigger with the save
   ([script_trigger.rs](../engine/nvf-play/src/script_trigger.rs) `SAVE_HOOK`). The
