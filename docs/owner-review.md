@@ -373,6 +373,13 @@ the bullet and note the ruling in the spec it links to.
 
 ## Tier 3: rules where we chose to differ, or that the original has no answer for
 
+- **The level-up sound now starts with the LEVEL UP text, not at the filled XP bar
+  (#8579).** [observed: player report R-LYFN7XAV] Your rule of 2026-10-24 ("when the xp bar
+  is filled it should play the ui_leveluptext.wav") was made while LEVEL UP replaced the
+  amount during the meter; since LEVEL UP comes alone at 7.2 s it led the text by 3.2 s.
+  The menu still opens at 9.35 s. Rule otherwise and it goes back to 4.0 s, with "+n XP"
+  on screen ([experience.md](spec-notes/experience.md) §6; observer check
+  8579-level-up-sound-moment).
 - **Who follows you through a load door mid-fight, and how fast (#5580).** [observed: one
   Fiend came in 1.7 s after the player; the rest is design] A fighter that has you
   detected, in Combat, within `fCombatSearchCheckDoorDistance` (1,536) of the door runs to
@@ -1052,6 +1059,18 @@ the bullet and note the ruling in the spec it links to.
   ([ui-tile-tree.md](design/ui-tile-tree.md) §6).
 
 - **Co-op hosts whose skills already climbed from a guest's Skilled are not repaired (#8166).** The fix stops a Party-mode guest's traits being cast on the host's player, but a host save that already took the extra +5s keeps them; the save records them per ability (`ability_mods` under NVDLC03TraitSkilledAE, a trait the host does not hold). Chosen: no repair, since the original keeps Skilled's +5 after a plain RemovePerk and the record cannot tell the two apart. Ruled otherwise: on load, take back a held-by-no-perk ability's recorded mods for co-op hosts ([coop-quest-sync.md](design/coop-quest-sync.md), `crate::revision::take_back_trait_mods`).
+
+- **A mod that overlaps an NVForever feature: warn only, or make the player pick one (#8682).**
+  [design] With a known overlapping plugin enabled and its feature on (so far one entry: Just
+  Loot Menu in `JustAssortedMods.esp` against Quick Loot, from
+  [quick-loot.md](design/quick-loot.md) §2), the launcher's Mods page shows a line, the
+  feature's row on its Settings page carries a line under its note, and the game logs
+  `mod overlap (…)` at start. Both stay on; nothing is turned off. Proposed, not built: when
+  the launcher finds one, or the player turns the feature on with the mod enabled, ask which
+  to keep and turn the feature's row off (or leave the mod off) by their answer; the game
+  itself would never switch a mod off. Ruling for it adds that prompt in the launcher (and
+  the game's Settings page) from the same table, `nvf_settings_layout::mod_overlap`;
+  ruling against keeps the warnings.
 
 ## Not a gameplay decision: what the extender work needs from you (2026-10-25)
 

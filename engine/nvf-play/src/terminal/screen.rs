@@ -454,19 +454,11 @@ fn blur(a: &mut [f32], w: usize, h: usize, sigma: f32, reach: usize) {
 /// ([`soften`]) and bent ([`display_blend`]) for the ink over the glass, and again for the
 /// dark text over a lit cell; the two share one layout.
 fn soft_faces(path: &str, data: &GameData, images: &mut Assets<Image>) -> Option<(Face, Face)> {
-    let font = Font::parse(&data.read(&crate::interface::font_file(path))?).ok()?;
-    // The `.tex` before the `.dds`, as every font is drawn (interface::font_tex).
-    let (w, h, rgba) = match crate::interface::font_tex(&font, data) {
-        Some(t) => (t.width, t.height, t.rgba),
-        None => {
-            let bytes = data.read(&font.texture_path())?;
-            let bytes = fnv_dds::normalize_dds(&bytes).ok()?;
-            let dds = fnv_dds::Dds::parse(&bytes).ok()?;
-            let (w, h) = (dds.header.width, dds.header.height);
-            let top = dds.levels.first()?.first()?;
-            (w, h, fnv_dds::to_rgba8(dds.format, top).or_else(|| fnv_dds::decode_blocks(dds.format, w, h, top))?)
-        }
-    };
+    let paged = fnv_font::Paged::parse(&data.read(&crate::interface::font_file(path))?).ok()?;
+    // The `.tex` before the `.dds`, as every font is drawn; a font of more pages stacked
+    // (interface::font_picture).
+    let (font, picture) = crate::interface::font_picture(&paged, data)?;
+    let (w, h, rgba) = (picture.width, picture.height, picture.rgba);
     let alpha: Vec<f32> = rgba.iter().skip(3).step_by(4).map(|&a| a as f32 / 255.0).collect();
     let mut bent = |ink: Color, under: Color| {
         let (ink, under) = (ink.to_srgba().green, under.to_srgba().green);
@@ -727,7 +719,9 @@ pub fn spawn_scanlines(c: &mut ChildSpawnerCommands, faces: &Faces, canvas: Rect
 /// ([`Typed`]).
 #[allow(clippy::too_many_arguments)]
 /// `picture`: an open image note's picture and its size ([`note_picture`]), when it could be read.
-pub fn spawn(commands: &mut Commands, camera: Entity, faces: &Faces, session: &Session, game: &fnv_game::Game, cursor_on: bool, read: Option<&super::ReadEntries>, typed_for: f32, picture: Option<&(Handle<Image>, Vec2)>) -> Drawn {
+/// `back`: the way back from an open note, drawn at the right of its result line
+/// ([`super::back_hint`], #8728).
+pub fn spawn(commands: &mut Commands, camera: Entity, faces: &Faces, session: &Session, game: &fnv_game::Game, cursor_on: bool, read: Option<&super::ReadEntries>, typed_for: f32, picture: Option<&(Handle<Image>, Vec2)>, back: &str) -> Drawn {
     TYPING.with(|t| t.set((typed_for, 0.0)));
     let mut rows = Drawn::default();
     let root = Node { overflow: Overflow::clip(), ..at(0.0, 0.0, CANVAS.x, CANVAS.y) };
@@ -736,7 +730,7 @@ pub fn spawn(commands: &mut Commands, camera: Entity, faces: &Faces, session: &S
         match &session.page {
             Page::Hacking(h) => hacking_page(c, &faces.text, &faces.lit, h, cursor_on),
             Page::LockedOut(lines) => lockout_page(c, &faces.text, lines),
-            Page::Menu(m) => menu_page(c, &faces.text, &faces.lit, m, game, cursor_on, &mut rows, read, picture),
+            Page::Menu(m) => menu_page(c, &faces.text, &faces.lit, m, game, cursor_on, &mut rows, read, picture, back),
         }
         spawn_scanlines(c, faces, Rect::from_corners(Vec2::ZERO, CANVAS));
     });
@@ -911,7 +905,7 @@ pub(crate) fn note_layout(font: &Font, note: FormId, text: &str, scroll: usize, 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn menu_page(c: &mut ChildSpawnerCommands, face: &Face, lit_face: &Face, m: &MenuView, game: &fnv_game::Game, cursor_on: bool, drawn: &mut Drawn, read: Option<&super::ReadEntries>, picture: Option<&(Handle<Image>, Vec2)>) {
+fn menu_page(c: &mut ChildSpawnerCommands, face: &Face, lit_face: &Face, m: &MenuView, game: &fnv_game::Game, cursor_on: bool, drawn: &mut Drawn, read: Option<&super::ReadEntries>, picture: Option<&(Handle<Image>, Vec2)>, back: &str) {
     let rows = &mut drawn.rows;
     let bright = bright();
     let data = game.data;
@@ -989,11 +983,32 @@ fn menu_page(c: &mut ChildSpawnerCommands, face: &Face, lit_face: &Face, m: &Men
     // The result line at the bottom: the prompt, the last result, the cursor.
     let top = CANVAS.y - LINE - RESULT_GAP;
     text(c, face, ">", MENU_X, top, bright);
-    let result_room = CANVAS.x - 2.0 * MENU_X - RESULT_X - CHAR - BLOCK;
+    // An open note says how to go back to the list at the line's right end (#8728) [design].
+    let back = if m.note.is_some() { fit_cjk_line(&face.font, back, BACK_HINT_MAX) } else { std::borrow::Cow::Borrowed("") };
+    let (result_room, back_x) = result_line(face.font.width(&back));
+    if !back.is_empty() {
+        text(c, face, &back, back_x, top, bright);
+    }
     let result = fit_cjk_line(&face.font, &m.result, result_room);
     let w = text(c, face, &result, MENU_X + RESULT_X, top, bright);
     let x = MENU_X + RESULT_X + if m.result.is_empty() { 0.0 } else { w + CHAR };
     c.spawn((Blink, at(x, top + BASE - 18.0, BLOCK, BLOCK), BackgroundColor(bright), OVER_LINES, if cursor_on { Visibility::Inherited } else { Visibility::Hidden }));
+}
+
+/// The widest the back hint on a note's result line is drawn (canvas units); longer words
+/// are cut to it [design].
+pub const BACK_HINT_MAX: f32 = 260.0;
+
+/// The result line's room for the result text, and where a back hint `hint_width` wide
+/// starts: flush with the list's right margin, a character and the cursor block clear of
+/// the result (no hint: the whole line, as before #8728) [design].
+pub(crate) fn result_line(hint_width: f32) -> (f32, f32) {
+    let full = CANVAS.x - 2.0 * MENU_X - RESULT_X - CHAR - BLOCK;
+    if hint_width <= 0.0 {
+        return (full, CANVAS.x - MENU_X);
+    }
+    let hint_width = hint_width.min(BACK_HINT_MAX);
+    (full - hint_width - 2.0 * CHAR, CANVAS.x - MENU_X - hint_width)
 }
 
 /// Whether a row's character `index` is drawn lit (tests).
@@ -1478,6 +1493,21 @@ mod tests {
         assert_eq!(page3.next_page(), None);
     }
 
+    /// #8728: the back hint stands at the right of the result line, clear of the result text
+    /// and its cursor, inside the list's margins; without one the result keeps the whole line.
+    #[test]
+    fn the_back_hint_leaves_the_result_its_room() {
+        let (full, _) = result_line(0.0);
+        assert_eq!(full, CANVAS.x - 2.0 * MENU_X - RESULT_X - CHAR - BLOCK);
+        for w in [80.0, 150.0, BACK_HINT_MAX, 900.0] {
+            let (room, x) = result_line(w);
+            let shown = w.min(BACK_HINT_MAX);
+            assert_eq!(x + shown, CANVAS.x - MENU_X, "{w}: flush with the right margin");
+            assert!(MENU_X + RESULT_X + room + CHAR + BLOCK + CHAR <= x, "{w}: the result and its cursor end before the hint");
+            assert!(room >= 300.0, "{w}: the result keeps a useful room ({room})");
+        }
+    }
+
     #[test]
     fn spawn_menu_page_counts_welcome_blank_lines_once_for_notes_and_rows() {
         fn sub(sig: &[u8; 4], data: &[u8]) -> Vec<u8> {
@@ -1584,7 +1614,7 @@ mod tests {
         };
         let drawn_note = {
             let mut commands = world.commands();
-            spawn(&mut commands, camera, &faces, &note_session, &game, true, None, f32::INFINITY, None)
+            spawn(&mut commands, camera, &faces, &note_session, &game, true, None, f32::INFINITY, None, "[Tab] Back")
         };
         assert_eq!(drawn_note.note, Some(NoteWindow { note: note_id, first: 0, shown: 13, total: 20 }));
 
@@ -1608,7 +1638,7 @@ mod tests {
         };
         let drawn_list = {
             let mut commands = world.commands();
-            spawn(&mut commands, camera, &faces, &list_session, &game, true, None, f32::INFINITY, None)
+            spawn(&mut commands, camera, &faces, &list_session, &game, true, None, f32::INFINITY, None, "[Tab] Back")
         };
         assert_eq!(drawn_list.rows.len(), 2);
         assert_eq!(drawn_list.rows[0].1.min.y, expected_welcome.body_y);

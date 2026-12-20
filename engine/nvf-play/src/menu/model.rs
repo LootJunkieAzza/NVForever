@@ -924,6 +924,27 @@ impl Trade {
         [self.mult(Side::Container), self.mult(Side::Player)]
     }
 
+    /// What holds a side's caps, in the order they are paid from: the merchant's stock,
+    /// then the merchant's own inventory when the stock is a merchant container. The Sink
+    /// CIU (Old World Blues) keeps its 10000 caps in its own CNTO and its merchant
+    /// container is an empty footlocker (#9033); caravan already counts both
+    /// (`caravan::caps_of`, caravan.md §3) [hypothesis: the original pays from both;
+    /// observer check 9033-merchant-own-caps].
+    fn caps_holders(&self, side: Side) -> impl Iterator<Item = FormId> {
+        let own = (side == Side::Container && self.stock != self.merchant).then_some(self.merchant);
+        std::iter::once(self.holder(side)).chain(own)
+    }
+
+    /// The caps a side holds ([`Trade::caps_holders`]); a merchant with no inventory of its
+    /// own adds none.
+    fn caps_held(&self, world: &mut World<'_>, side: Side) -> Result<i32, SimError> {
+        let mut n = world.item_count(self.holder(side), self.caps)?.max(0);
+        for h in self.caps_holders(side).skip(1) {
+            n = n.saturating_add(world.item_count(h, self.caps).unwrap_or(0).max(0));
+        }
+        Ok(n)
+    }
+
     /// What holds a side's items.
     fn holder(&self, side: Side) -> FormId {
         match side {
@@ -2042,7 +2063,7 @@ impl MenuModel {
                 add_owned_loose(world, t.merchant, &mut l);
             }
             weights[i] = l.weight;
-            t.purse[i] = world.item_count(t.holder(side), t.caps)?;
+            t.purse[i] = t.caps_held(world, side)?;
             let mult = t.mult(side);
             let prices = t.prices;
             let mut withheld = Vec::new();
@@ -2872,7 +2893,21 @@ impl MenuModel {
         }
         let paid = t.paid();
         match paid {
-            p if p > 0 => world.transfer(t.stock, PLAYER, t.caps, p as i32)?,
+            // From its stock first, then its own inventory ([`Trade::caps_holders`]).
+            p if p > 0 => {
+                let mut left = p as i32;
+                for (k, h) in t.caps_holders(Side::Container).collect::<Vec<_>>().into_iter().enumerate() {
+                    if left <= 0 {
+                        break;
+                    }
+                    let have = if k == 0 { left } else { world.item_count(h, t.caps).unwrap_or(0).clamp(0, left) };
+                    if have > 0 {
+                        left -= world.transfer(h, PLAYER, t.caps, have)?;
+                    }
+                }
+                p as i32 - left
+            }
+            // Caps the merchant is paid go to its stock, as its goods do.
             p if p < 0 => world.transfer(PLAYER, t.stock, t.caps, (-p) as i32)?,
             _ => 0,
         };

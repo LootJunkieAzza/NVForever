@@ -3138,8 +3138,53 @@ vvoid` rows are the "void" creature of spawn lists (VSpawn…50: a
   `ghost-people-armed` (harvesters and a seeker take up their spears in
   NVDLC01stealthTest and fight with them) and `ghost-trapper-armed` (a lobby trapper
   wears its bear-trap fist).
-- Not built: throwing (grenades, throwing spears, gas bombs) by NPCs and creatures,
-  and switching between a thrown and a hand weapon by range.
+- **Gas bombs are thrown** (#8449): one of the Ghost People (a creature on the
+  `nvdlc01\creatures\ghosts` skeleton, `fnv_game::ghost_people`; no other creature,
+  owner decision 2026-12-19) whose weapon list holds a grenade it carries holds it for a
+  far target and its hand weapon for a near one, and throws it as people throw
+  (docs/design/combat-ai.md §20, "The Ghost People"; smoke
+  `ghost-seeker-throws-gas-tank`). [observed: DeadMoney.esm, `fnvtool esm decode`] The
+  placed Seekers (`NVDLC01CrGhostSeekerWT`/`ET`) take all but their packages from
+  `NVDLC01CrGhostSeeker`, whose own inventory is the knife spear list and one
+  `NVDLC01WeapGhostGasBomb` "Gas Tank"; that record takes Traits and Stats from the
+  leveled `NVDLC01EncGhostSeeker`, whose `NVDLC01CrGhostSeekerHealthNN` carry the
+  ranged combat style and the weapon list `NVDLC01GhostWeapons` (6 throwing spears, 6
+  knife spears, 6 bear-trap fists, the Gas Tank). The folder's `1gt` stance has
+  `1gtattackthrow.kf` (2.5 s) and `1gtattackthrow7.kf` (1.9 s).
+- Not built: throwing spears and other Thrown (1 Hand) weapons (the Harvesters' 10
+  throwing spears stay carried), and swapping a gun for a grenade.
+
+### 10.7 Skeletons and model lists changed by script (#9134)
+
+JIP LN's SetCRESkeletonModel `creature path` sets a creature base's skeleton (MODL) and
+ToggleCreatureModel `path on [baseForm]` turns a model of its NIFZ list on or off, adding
+a path turned on that the list lacks [documented: the pages; observed for the list:
+jip-records-6.md, jip-records-8.md]. Replacer mods that ship no plugin use them from a
+script-runner file (TTW Menace of the New West: about 40 SetCRESkeletonModel lines and
+44 ToggleCreatureModel lines turning a model on, beside others turning the old one off;
+the player report of #9134) [observed].
+
+- **Drawn from the change.** The resolver (`Resolver::resolve_creature_changed`) takes
+  the Model/Animation source's changed skeleton in place of its MODL and the models
+  turned on in place of its NIFZ, joined to the (new) skeleton's folder as §10.1 says;
+  a model list changed and the skeleton not keeps the record's skeleton, and the other
+  way round. The animation folder is the skeleton's (animation.md §4), so the clips
+  follow the skeleton [design: as GetSkeletonModel already reads the change,
+  `fnv_game::nvse_nx::skeleton_model`].
+- **Whose change counts**: the Model/Animation source's (§10.1 templates), the creature
+  whose MODL and NIFZ are drawn. A change to a creature that takes its model from a
+  template changes nothing drawn [hypothesis: the creature's own fields are hidden behind
+  the template flag, as xEdit hides them].
+- **A creature already drawn keeps its body** until it is drawn again (its cell loaded
+  anew, a resurrection, a load) [design]. Script runners call these before the world is
+  loaded, which is the case the mods need; what the original does with a creature on
+  screen when the call runs is not known [hypothesis: the 3D is built from the base when
+  the reference loads, so it too keeps its body] (observer check
+  9134-creature-model-change-on-screen).
+- The engine keeps the table in `ActorWorld::creature_models`, read from
+  `fnv_game::Game::creature_model_changes` every frame (`appearance.rs`; a log line
+  `appearance: N creature bases take a skeleton or model list from a script` when it
+  changes). The changes are session state, not saved (as the game side's).
 
 ## 11. Actors not enabled at the start
 

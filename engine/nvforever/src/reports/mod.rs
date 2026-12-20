@@ -1150,6 +1150,7 @@ fn bring_up_to_date(c: &mut Collector, script: Option<&nvf_play::script::ScriptS
             *stubs.entry(name).or_default() += n;
         }
         c.summary.script_stubs = stubs.into_iter().collect();
+        c.summary.script_misses = Some(fnv_game::script_misses::ScriptMisses::of(g).to_json());
         read_quests(g, &mut c.summary);
     }
 }
