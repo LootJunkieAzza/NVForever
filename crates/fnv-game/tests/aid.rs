@@ -8,6 +8,9 @@ use crate::common;
 #[path = "aid/threshold_reeval.rs"]
 mod threshold_reeval;
 
+#[path = "aid/healing_probe.rs"]
+mod healing_probe;
+
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::functions::{actor_value, actor_value_parts, actor_value_temporary, add_actor_value_damage, set_actor_value_current, Ctx};
@@ -81,6 +84,7 @@ const LOW_HP_NPC: u32 = 0x89B;
 const HIGH_HP_NPC: u32 = 0x89C;
 const STIM_ETYP11: u32 = 0x87A;
 const FOOD_ETYP_NONE: u32 = 0x87B;
+const DIRTY_WATER: u32 = 0x87C;
 
 const P: FormId = FormId::PLAYER_REF;
 const STRENGTH: u16 = 5;
@@ -263,6 +267,8 @@ fn plugin_bytes() -> Vec<u8> {
         ),
         // Non-chem food/drink (`ETYP -1`, FoodItem flag) HoT negative control.
         alch_etyp(FOOD_ETYP_NONE, "FoodEtypNone", -1, 2, 0, 0.0, vec![effect(RESTORE_HEALTH, 5, 6, 16)]),
+        // A drink as the masters' Dirty Water's shape: Health a second and rads (#9002's probe).
+        alch(DIRTY_WATER, "TestDirtyWater", 2, 0, 0.0, vec![effect(RESTORE_HEALTH, 1, 5, 16), effect(DAMAGE_RADS, 5, 0, 54)]),
     ]
     .concat();
     let spels = [
@@ -943,6 +949,32 @@ fn a_sleep_outside_hardcore_restores_health() {
     assert_eq!(av(&mut g, HEALTH), 30.0);
     assert_eq!(g.pass_hours(1.0, true).health_restored, 70.0);
     assert_eq!(av(&mut g, HEALTH), 100.0);
+}
+
+/// #9002 (player report: Health full, torso 88, right arm 96.1, nothing crippled): limbs
+/// that are hurt but not crippled heal as crippled ones do. A Stimpak used at full Health
+/// still gives every limb its share; a wait mends nothing; a sleep outside Hardcore takes
+/// away every limb's damage, though it names no limb healed (none was crippled).
+#[test]
+fn healing_reaches_limbs_hurt_but_not_crippled() {
+    let f = fixture();
+    let mut g = game(&f);
+    let (torso, right_arm) = (PERCEPTION_CONDITION + 1, PERCEPTION_CONDITION + 3);
+    add_actor_value_damage(&mut g, P, torso, 12.0);
+    add_actor_value_damage(&mut g, P, right_arm, 3.9);
+    assert!(near(av(&mut g, HEALTH), 100.0));
+    g.ingest(P, FormId(STIM));
+    let share = 39.0 * fnv_game::aid::PARTS_LIMB_SHARE;
+    assert!(near(av(&mut g, torso), 88.0 + share), "{}", av(&mut g, torso));
+    assert!(near(av(&mut g, right_arm), 100.0), "never past the whole limb");
+    assert!(near(av(&mut g, HEALTH), 100.0));
+    add_actor_value_damage(&mut g, P, right_arm, 3.9);
+    let waited = g.pass_hours(1.0, false);
+    assert!(waited.limbs_healed.is_empty());
+    assert!(near(av(&mut g, torso), 88.0 + share) && near(av(&mut g, right_arm), 96.1));
+    let slept = g.pass_hours(1.0, true);
+    assert!(slept.limbs_healed.is_empty(), "no limb was crippled");
+    assert_eq!((av(&mut g, torso), av(&mut g, right_arm)), (100.0, 100.0));
 }
 
 /// Hardcore Tweaks: sleep heals as its option says, in Hardcore or out of it.

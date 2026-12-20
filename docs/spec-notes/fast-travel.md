@@ -123,18 +123,22 @@ are tried in, are NVForever's reading [hypothesis unless marked]:
    test (`crate::music`, `MusicCues::combat`) [hypothesis: the player's own combat state
    is not modelled apart from it]. Text `sNoFastTravelCombat`.
 5. **Enemies near**: a living hostile actor (`fnv_game::rest::hostile_to_player`)
-   within `fHostileActorExteriorDistance` / `fHostileActorInteriorDistance` — the Wait
-   menu's test and its distances (wait-menu.md §9) [hypothesis: the same settings serve
-   both]. Text `sNoFastTravelHostileActorsNear`.
+   within `fHostileActorExteriorDistance` / `fHostileActorInteriorDistance` (3000 / 2000
+   unless a plugin sets them, #8957) — the Wait menu's test and its distances
+   (wait-menu.md §9) [hypothesis: the same settings serve both]. Text `sNoFastTravelHostileActorsNear`.
 6. **Over-encumbered** [documented: GECK wiki EnableFastTravel, "if they are
    over-encumbered … they will still be not permitted to fast travel"]: the carried
    weight over the limit, outside god mode (as `crate::player::encumbered_walks`). Text
    `sNoFastTravelOverencumbered`. The perk entry "Has Fast Travel Always" (Long Haul)
-   lifts this [documented: GECK wiki perk entry points]; not built.
+   lifts this [documented: GECK wiki perk entry points]: the map lets an over-encumbered
+   player travel with it (`nvf_play::pipboy::data::travel`, "fast travel: over-encumbered,
+   but Has Fast Travel Always (Long Haul) lets the player travel").
 
-Not built: the alarm refusal (`sNoFastTravelAlarm`: no alarm state is modelled), the
-health refusal (`sFastTravelNoTravelHealthDamage`: what it checks is not known),
-Long Haul, and the scripted checks of the script extenders (GetPCCanFastTravel).
+The script extenders' GetPCCanFastTravel makes the same checks but the marker's
+(`Game::can_fast_travel`, `crates/fnv-game/src/nvse_showoff5.rs`).
+
+Not built: the alarm refusal (`sNoFastTravelAlarm`: no alarm state is modelled) and the
+health refusal (`sFastTravelNoTravelHealthDamage`: what it checks is not known).
 
 ## 3. The question box
 
