@@ -795,17 +795,6 @@ fn broadcast_range_code(v: &serde_json::Value) -> Option<u64> {
     }
 }
 
-/// A decoded boolean enum (`BoolU8`: "True" / "False", or its number).
-fn truthy(v: &serde_json::Value) -> bool {
-    match v {
-        serde_json::Value::Bool(b) => *b,
-        serde_json::Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0),
-        serde_json::Value::String(s) => s.eq_ignore_ascii_case("true") || s.parse::<f64>().is_ok_and(|x| x != 0.0),
-        serde_json::Value::Object(o) => o.get("value").or_else(|| o.get("name")).is_some_and(truthy),
-        _ => false,
-    }
-}
-
 fn vec3(v: Option<&serde_json::Value>) -> Option<[f32; 3]> {
     let v = v?;
     Some([num(v, "x")? as f32, num(v, "y")? as f32, num(v, "z")? as f32])
