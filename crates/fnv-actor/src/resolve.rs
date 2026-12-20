@@ -168,6 +168,18 @@ pub struct CreatureAppearance {
     pub model_source: FormId,
 }
 
+/// A creature base's skeleton and model list as scripts changed them for the session
+/// (SetCRESkeletonModel, ToggleCreatureModel's list with only the models turned on;
+/// actors.md §10.7). `None`: the record's own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CreatureModelChange {
+    pub skeleton: Option<String>,
+    pub models: Option<Vec<String>>,
+}
+
+/// [`CreatureModelChange`]s by creature base.
+pub type CreatureModelChanges = HashMap<FormId, CreatureModelChange>;
+
 /// Archive path of a creature's NIFZ entry: the name in the skeleton's folder
 /// [observed: docs/spec-notes/animation.md §4].
 pub fn creature_part_path(skeleton: &str, name: &str) -> String {
@@ -745,16 +757,35 @@ impl<'a> Resolver<'a> {
 
     /// [`Self::resolve_creature`] with leveled lists read at `at`.
     pub fn resolve_creature_at(&self, base: FormId, reference: FormId, at: LevelAt) -> Result<CreatureAppearance, ResolveError> {
+        self.resolve_creature_changed(base, reference, at, &CreatureModelChanges::new())
+    }
+
+    /// [`Self::resolve_creature_at`] with the skeleton and model list scripts gave
+    /// creature bases (SetCRESkeletonModel, ToggleCreatureModel; actors.md §10.7): the
+    /// change of the Model/Animation source is drawn in place of its record's.
+    pub fn resolve_creature_changed(
+        &self,
+        base: FormId,
+        reference: FormId,
+        at: LevelAt,
+        changes: &CreatureModelChanges,
+    ) -> Result<CreatureAppearance, ResolveError> {
         let mut ch = Choices { rng: rng_for(reference), at, picks: HashMap::new(), random: false };
         let crea = self.creature_base(base, &mut ch, 0)?;
         let model = self.creature_source(crea, template::MODEL_ANIMATION, &mut ch)?;
         let stats = self.creature_source(crea, template::STATS, &mut ch)?;
         let traits = self.creature_source(crea, template::TRAITS, &mut ch)?;
-        let skeleton =
-            model.skeleton.as_deref().filter(|s| !is_editor_marker(s)).map(mesh_path).ok_or(ResolveError::NoSkeleton(model.id))?;
-        let parts = model
-            .models
+        let change = changes.get(&model.id);
+        let skeleton = change
+            .and_then(|c| c.skeleton.as_deref())
+            .or(model.skeleton.as_deref())
+            .filter(|s| !is_editor_marker(s))
+            .map(mesh_path)
+            .ok_or(ResolveError::NoSkeleton(model.id))?;
+        let models = change.and_then(|c| c.models.as_deref()).unwrap_or(&model.models);
+        let parts = models
             .iter()
+            .filter(|m| !m.trim().is_empty())
             .map(|m| Part { role: "body".into(), form: model.id, model: creature_part_path(&skeleton, m), texture: None })
             .collect();
         Ok(CreatureAppearance {
@@ -1006,6 +1037,54 @@ mod tests {
         let model = r.resolve_creature(FormId(4), FormId(0x901)).unwrap();
         assert_eq!(model.kind.as_deref(), Some("Animal"), "Use Model/Animation does not bring the type");
         assert!(model.skeleton.contains("model"), "{}", model.skeleton);
+    }
+
+    /// A creature whose skeleton and model list a script changed (SetCRESkeletonModel,
+    /// ToggleCreatureModel; #9134) is drawn on the new skeleton, from the new folder,
+    /// and a creature that takes its Model/Animation from it follows the change too.
+    #[test]
+    fn script_changed_skeleton_and_models_are_drawn() {
+        let mut actors = ActorForms::default();
+        let mutant = Creature {
+            id: FormId(1),
+            edid: None,
+            template: None,
+            template_flags: 0,
+            skeleton: Some("Creatures\\SMSpinebreakerDC\\Skeleton.NIF".into()),
+            models: vec!["sm_base.nif".into(), "sm_armor.nif".into()],
+            anims: Vec::new(),
+            base_scale: None,
+            kind: None,
+        };
+        let follower = Creature { id: FormId(2), template: Some(FormId(1)), template_flags: template::MODEL_ANIMATION, models: Vec::new(), ..mutant.clone() };
+        actors.creatures.insert(mutant.id, mutant);
+        actors.creatures.insert(follower.id, follower);
+        let forms = FormStore::default();
+        let r = Resolver { actors: &actors, forms: &forms };
+        let at = LevelAt::plain(DISPLAY_LEVEL);
+        let stock = r.resolve_creature_at(FormId(1), FormId(0x900), at).unwrap();
+        assert_eq!(stock.skeleton, "meshes\\creatures\\smspinebreakerdc\\skeleton.nif");
+        let mut changes = CreatureModelChanges::new();
+        changes.insert(
+            FormId(1),
+            CreatureModelChange {
+                skeleton: Some("creatures\\smspinebreaker\\skeleton.nif".into()),
+                models: Some(vec!["sm_armor.nif".into(), "nv_sm_v2_N_base.nif".into()]),
+            },
+        );
+        for base in [1, 2] {
+            let c = r.resolve_creature_changed(FormId(base), FormId(0x900), at, &changes).unwrap();
+            assert_eq!(c.skeleton, "meshes\\creatures\\smspinebreaker\\skeleton.nif", "creature {base}");
+            let parts: Vec<&str> = c.parts.iter().map(|p| p.model.as_str()).collect();
+            assert_eq!(parts, ["meshes\\creatures\\smspinebreaker\\sm_armor.nif", "meshes\\creatures\\smspinebreaker\\nv_sm_v2_n_base.nif"], "creature {base}");
+        }
+        // Only the skeleton changed: the record's models, in the new skeleton's folder.
+        changes.insert(FormId(1), CreatureModelChange { skeleton: Some("creatures\\smspinebreaker\\skeleton.nif".into()), models: None });
+        let c = r.resolve_creature_changed(FormId(1), FormId(0x900), at, &changes).unwrap();
+        assert_eq!(c.parts[0].model, "meshes\\creatures\\smspinebreaker\\sm_base.nif");
+        // A change of another creature leaves this one as its record has it.
+        let other: CreatureModelChanges = [(FormId(7), changes[&FormId(1)].clone())].into_iter().collect();
+        assert_eq!(r.resolve_creature_changed(FormId(1), FormId(0x900), at, &other).unwrap(), stock);
     }
 
     fn armors(list: &[(u32, f32, i32, u32)]) -> BTreeMap<FormId, (f32, i32, u32)> {

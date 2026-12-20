@@ -70,8 +70,17 @@ impl Game<'_> {
     /// The references marked destroyed (`SetDestroyed 1`, a destruction stage with the
     /// Destroy flag, a save's destroyed form): the doors among them are left out of a
     /// marker's way ([`door_there`]).
+    ///
+    /// While the lazy `ExtraIndex` is up (`ExtraState::refresh_index`), only the references
+    /// it lists as destroyed and those written since it was refreshed are read, with the
+    /// same answer as the walk of every `RefExtra` that is left for when it is not
+    /// [design].
     pub fn destroyed_refs(&self) -> HashSet<FormId> {
-        self.extra.iter().filter(|(_, e)| e.destroyed).map(|(&r, _)| r).collect()
+        if !self.extra.index.initialized {
+            return self.extra.iter().filter(|(_, e)| e.destroyed).map(|(&r, _)| r).collect();
+        }
+        let dirty = self.extra.dirty_refs();
+        self.extra.index.destroyed.iter().chain(dirty).copied().filter(|r| self.extra.get(r).is_some_and(|e| e.destroyed)).collect()
     }
 
     /// The doors outdoors (in an exterior cell) that lead into the interior `cell`, in
@@ -246,6 +255,32 @@ impl<'g> DoorWays<'g> {
             }
         }
         self.any.path_to(self.graph, to, &|d| door_there(world, destroyed, d))
+    }
+}
+
+/// The ways [`DoorGraph::path`] gave from the player's place, kept while nothing they
+/// depend on changes: the doors' locks ([`World::lock_serial`]), which references are
+/// there ([`World::presence_serial`]), the destroyed references and the place the ways
+/// start from. The compass keeps its first doors by the same rule (nvf-play compass.rs
+/// `QuestDoorCache`).
+#[derive(Debug, Default)]
+pub(crate) struct DoorRoutes {
+    of: Option<(u64, u64, Place)>,
+    destroyed: HashSet<FormId>,
+    ways: std::collections::HashMap<(Place, bool), Option<Vec<FormId>>>,
+}
+
+impl DoorRoutes {
+    /// [`DoorGraph::path`] from `from` to `to`, searched for only when it is not known.
+    /// `graph` must be the same one on every call.
+    pub(crate) fn path(&mut self, graph: &DoorGraph, world: &World, destroyed: &HashSet<FormId>, from: Place, to: Place, ignores_locks: bool) -> Option<&[FormId]> {
+        let now = Some((world.lock_serial(), world.presence_serial(), from));
+        if self.of != now || self.destroyed != *destroyed {
+            self.of = now;
+            self.destroyed.clone_from(destroyed);
+            self.ways.clear();
+        }
+        self.ways.entry((to, ignores_locks)).or_insert_with(|| DoorWays::new(graph, from).path(world, destroyed, to, ignores_locks)).as_deref()
     }
 }
 

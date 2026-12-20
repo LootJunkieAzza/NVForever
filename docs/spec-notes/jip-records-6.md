@@ -71,7 +71,7 @@ reference].
 | Get/SetCreatureSoundsTemplate `creature [template]` | CSCR ("Inherits Sounds from"); left out clears it [documented] |
 | CreatureHasModel `path [baseForm]` | the model list (NIFZ) has the path turned on, any case [documented]; a model turned off is not had [observed: jip6 cr.toggle.off] |
 | GetCreatureModels `[baseForm]` | an array of the paths toggled on [documented] |
-| ToggleCreatureModel `path on [baseForm]` | turns one on or off: 1 when its state changed, 0 when it already was so; turning on a path not in the list adds it and gives 1 [observed: jip6 cr.toggle.*, jip6b cr.toggle.add, cr.toggle.offagain] |
+| ToggleCreatureModel `path on [baseForm]` | turns one on or off: 1 when its state changed, 0 when it already was so; turning on a path not in the list adds it and gives 1 [observed: jip6 cr.toggle.*, jip6b cr.toggle.add, cr.toggle.offagain]; a creature drawn after the call is drawn with the models turned on (actors.md §10.7) |
 
 Toggling a model changes the list the functions read; the engine still draws a creature
 from its whole list (follow-up: drawing only the models toggled on).
