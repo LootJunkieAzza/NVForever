@@ -558,13 +558,13 @@ pub struct ParticleCull {
 }
 
 impl ParticleCull {
-    /// A system's mesh built this frame: `quads` squares, `bytes` allocated, `secs` spent,
-    /// `unseen` of the squares outside every view.
     /// The frame's active camera count.
     pub fn views(&mut self, n: usize) {
         self.views += n as u64;
     }
 
+    /// A system's mesh built this frame: `quads` squares, `bytes` allocated, `secs` spent,
+    /// `unseen` of the squares outside every view.
     pub fn built(&mut self, kind: ParticleKind, quads: usize, bytes: usize, secs: f64, unseen: usize) {
         let k = kind as usize;
         self.quads[k] += quads as u64;

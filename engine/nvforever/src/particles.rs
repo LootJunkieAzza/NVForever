@@ -1492,14 +1492,14 @@ impl FrameViews {
         FrameViews { views, unsure, unset_layers, layer0: RenderLayers::default() }
     }
 
-    /// Whether some camera may see `bounds` (game space) of render entity `e`, placed by
-    /// its `GlobalTransform` (the world root's turn: game space to Bevy's). True when in
-    /// doubt: no bounds, no placement, no camera, a camera drawing its layers unset.
     /// The active cameras counted (the profile's view count, #7556).
     pub fn count(&self) -> usize {
         self.views.len()
     }
 
+    /// Whether some camera may see `bounds` (game space) of render entity `e`, placed by
+    /// its `GlobalTransform` (the world root's turn: game space to Bevy's). True when in
+    /// doubt: no bounds, no placement, no camera, a camera drawing its layers unset.
     pub fn may_see(&self, bounds: Option<Aabb>, e: Entity, views: &ParticleViews) -> bool {
         let Some(b) = bounds.filter(|_| !self.unsure) else { return true };
         let Ok((g, layers)) = views.placed.get(e) else { return true };
