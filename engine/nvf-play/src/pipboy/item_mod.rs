@@ -652,7 +652,6 @@ mod tests {
     use super::*;
     use fnv_combat::data::WeaponMod;
     use fnv_sim::forms::{BaseData, BaseForm, Item, ItemKind};
-    use fnv_sim::inventory::Inventory;
 
     const GUN: FormId = FormId(0x100);
     const MAGS: FormId = FormId(0x201);
