@@ -2748,15 +2748,17 @@ impl PhysState {
                 };
                 let sink = match physics {
                     Some(sink) => sink,
-                    None => self.authored_sink(feet, down, on_landscape),
-                };
-                if physics.is_none() && on_landscape {
-                    if let Some(under) = self.under_landscape_by(feet).filter(|&u| u > 1.0) {
-                        if self.under_landscape.insert(id) {
-                            info!("standing: {id:08X} stands {under:.1} units under the landscape at ({:.0}, {:.0}, {:.0}) (a navmesh height): drawn on it", feet[0], feet[1], feet[2]);
+                    None => {
+                        let (sink, under) = self.authored_sink(feet, down, on_landscape);
+                        // Logged only when the lift put them back on it.
+                        if let Some(under) = under.filter(|&u| u > 1.0) {
+                            if self.under_landscape.insert(id) {
+                                info!("standing: {id:08X} stands {under:.1} units under the landscape at ({:.0}, {:.0}, {:.0}) (a navmesh height): drawn on it", feet[0], feet[1], feet[2]);
+                            }
                         }
+                        sink
                     }
-                }
+                };
                 self.standing.insert(id, (feet, on_landscape, sink));
                 sink
             }
@@ -2780,29 +2782,23 @@ impl PhysState {
     /// character: on the drawn ground when they rest on the collision; else, when
     /// `on_landscape` (not at furniture), on a fixed surface just over feet that stand on
     /// nothing ([`PhysState::deck_over_feet`]: a road deck the navmesh runs under, #6651),
-    /// or lifted with the landscape when they stand on it; else none.
-    fn authored_sink(&mut self, feet: [f32; 3], down: f32, on_landscape: bool) -> f32 {
+    /// or lifted with the landscape when they stand on it; else none. With the sink, how
+    /// far under the stored landscape the feet were when the lift put them back on it
+    /// ([`PhysState::landscape_lift`]), for the log.
+    fn authored_sink(&mut self, feet: [f32; 3], down: f32, on_landscape: bool) -> (f32, Option<f32>) {
         match self.ground_under([feet[0], feet[1], feet[2] + 1.0], down, None, false) {
-            Some(g) if (feet[2] - g.bare - g.shell).abs() <= REST_TOLERANCE => feet[2] - g.drawn,
+            Some(g) if (feet[2] - g.bare - g.shell).abs() <= REST_TOLERANCE => (feet[2] - g.drawn, None),
             _ if on_landscape => match self.deck_over_feet(feet) {
-                Some(deck) => feet[2] - deck.drawn,
-                None => self.landscape_lift(feet).map_or(0.0, |lift| -lift),
+                Some(deck) => (feet[2] - deck.drawn, None),
+                None => match self.landscape_lift(feet) {
+                    Some(lift) => (-lift, self.under_landscape_by(feet)),
+                    None => (0.0, None),
+                },
             },
-            _ => 0.0,
+            _ => (0.0, None),
         }
     }
 
-    /// How far above `feet` a body standing on the bare landscape is drawn: the smoothed
-    /// landscape surface's height over the stored LAND triangles under them (#2149;
-    /// `Surface::lift_at`), and, for feet below the stored triangles, as far again as they
-    /// are below: feet over the ground keep their height over it, feet under it are drawn
-    /// on it [design, #8354: a navmesh triangle about 400 units across a gravel slope
-    /// outside the NCR Correctional Facility lies 27 units under the landscape at the
-    /// Brotherhood scout's marker; the walker left him on it and he was drawn crouched in
-    /// the gravel. Bare landscape is never stood in]. Only when the feet stand on the bare
-    /// landscape: outdoors, within [`TERRAIN_STAND_BAND`] of the stored triangles, and
-    /// with the landscape the first collision below them (not a static, furniture or
-    /// another placed floor). `None` otherwise, and on the stored surface.
     /// How far `feet` lie under the stored LAND triangles under them, outdoors: the part
     /// of [`PhysState::landscape_lift`] that puts feet under the landscape back on it.
     fn under_landscape_by(&self, feet: [f32; 3]) -> Option<f32> {
@@ -2816,6 +2812,17 @@ impl PhysState {
         (under > 0.0 && under <= TERRAIN_STAND_BAND).then_some(under)
     }
 
+    /// How far above `feet` a body standing on the bare landscape is drawn: the smoothed
+    /// landscape surface's height over the stored LAND triangles under them (#2149;
+    /// `Surface::lift_at`), and, for feet below the stored triangles, as far again as they
+    /// are below: feet over the ground keep their height over it, feet under it are drawn
+    /// on it [design, #8354: a navmesh triangle about 400 units across a gravel slope
+    /// outside the NCR Correctional Facility lies 27 units under the landscape at the
+    /// Brotherhood scout's marker; the walker left him on it and he was drawn crouched in
+    /// the gravel. Bare landscape is never stood in]. Only when the feet stand on the bare
+    /// landscape: outdoors, within [`TERRAIN_STAND_BAND`] of the stored triangles, and
+    /// with the landscape the first collision below them (not a static, furniture or
+    /// another placed floor). `None` otherwise, and on the stored surface.
     pub fn landscape_lift(&mut self, feet: [f32; 3]) -> Option<f32> {
         if self.space != Space::Exterior {
             return None;
