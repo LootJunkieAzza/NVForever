@@ -613,15 +613,16 @@ fn report_particles(time: Res<Time<Real>>, mut c: ResMut<ParticleCull>) {
     *c = ParticleCull { every: c.every, ..default() };
 }
 
-/// `profile particle builds: per frame: regular <q> squares (<u> unseen), <b> bytes,
-/// <t> ms, most <m>; effect …` (#7556).
+/// `profile particle builds: per frame: regular <q> squares, <b> bytes, <t> ms, most <m>;
+/// effect <q> squares (<u> unseen), …` (#7556). Only the effect builds count their squares
+/// outside every view; the regular ones do not, so their line has no unseen figure.
 fn particle_build_line(c: &ParticleCull) -> String {
     let per = |n: f64| n / f64::from(c.frames.max(1));
     let kind = |k: usize| {
+        let unseen = if k == ParticleKind::Effect as usize { format!(" ({:.1} unseen)", per(c.unseen_quads[k] as f64)) } else { String::new() };
         format!(
-            "{:.1} squares ({:.1} unseen), {:.0} bytes, {:.4} ms, most {}",
+            "{:.1} squares{unseen}, {:.0} bytes, {:.4} ms, most {}",
             per(c.quads[k] as f64),
-            per(c.unseen_quads[k] as f64),
             per(c.bytes[k] as f64),
             per(c.secs[k] * 1000.0),
             c.most_quads[k]

@@ -360,12 +360,14 @@ pub fn build(
         let started = counts.is_some().then(std::time::Instant::now);
         let g = squares(b, basis);
         if let (Some(c), Some(t)) = (counts.as_deref_mut(), started) {
+            // The build's time alone, before the profile's own count of unseen squares.
+            let secs = t.elapsed().as_secs_f64();
             // Fresh buffers each frame: 4 vertices of position, normal, uv and colour and 6
             // indices a square (#7556).
             let n = b.particles.len();
             let bytes = n * 4 * (12 + 12 + 8 + 16) + n * 6 * 4;
             let unseen = b.particles.iter().filter(|q| !frame.may_see(particle_box(b, q), b.entity, &views)).count();
-            c.built(crate::profile::ParticleKind::Effect, n, bytes, t.elapsed().as_secs_f64(), unseen);
+            c.built(crate::profile::ParticleKind::Effect, n, bytes, secs, unseen);
         }
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, g.normals);
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, g.positions);

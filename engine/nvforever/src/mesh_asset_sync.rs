@@ -87,6 +87,17 @@ impl MeshAssetIndex {
     }
 }
 
+/// The frame's modified meshes for [`mark_3d_meshes_as_changed_indexed`], each once
+/// (`modified`), and the profile's buffers (#7556): the frame's raw `Modified` ids and
+/// the set's side of the comparison. All reused frame to frame.
+#[derive(Default)]
+struct ModifiedMeshes {
+    modified: Vec<AssetId<Mesh>>,
+    raw: Vec<AssetId<Mesh>>,
+    seen: bevy::platform::collections::HashSet<AssetId<Mesh>>,
+    order: Vec<AssetId<Mesh>>,
+}
+
 #[allow(clippy::type_complexity)]
 fn mark_3d_meshes_as_changed_indexed(
     mut queries: ParamSet<(
@@ -97,7 +108,7 @@ fn mark_3d_meshes_as_changed_indexed(
     mut removed: RemovedComponents<Mesh3d>,
     mut mesh_events: MessageReader<AssetEvent<Mesh>>,
     mut index: Local<MeshAssetIndex>,
-    mut modified: Local<Vec<AssetId<Mesh>>>,
+    mut ids: Local<ModifiedMeshes>,
     mut stale: Local<Vec<Entity>>,
     mut counts: Option<ResMut<crate::profile::MeshSyncCounts>>,
 ) {
@@ -116,31 +127,46 @@ fn mark_3d_meshes_as_changed_indexed(
         }
     }
 
+    let ModifiedMeshes { modified, raw, seen, order } = &mut *ids;
     modified.clear();
-    let started = counts.is_some().then(std::time::Instant::now);
     let mut events = 0;
-    for event in mesh_events.read() {
-        if let AssetEvent::Modified { id } = event {
-            events += 1;
+    // The profile times the same de-duplication with a set beside the list (#7556): both
+    // over the same raw `Modified` ids, with reused buffers, so the two times compare.
+    let timed = if counts.is_some() {
+        raw.clear();
+        raw.extend(mesh_events.read().filter_map(|e| match e {
+            AssetEvent::Modified { id } => Some(*id),
+            _ => None,
+        }));
+        events = raw.len();
+        let t = std::time::Instant::now();
+        for id in raw.iter() {
             if !modified.contains(id) {
                 modified.push(*id);
             }
         }
-    }
-    // The profile times the same de-duplication with a set beside the list (#7556).
-    let timed = started.map(|t| {
         let list = t.elapsed().as_secs_f64();
         let t = std::time::Instant::now();
-        let mut seen = bevy::platform::collections::HashSet::with_capacity(modified.len());
-        let mut order = Vec::with_capacity(modified.len());
-        for id in modified.iter() {
+        seen.clear();
+        order.clear();
+        for id in raw.iter() {
             if seen.insert(*id) {
                 order.push(*id);
             }
         }
-        std::hint::black_box(&order);
-        (list, t.elapsed().as_secs_f64())
-    });
+        std::hint::black_box(&*order);
+        Some((list, t.elapsed().as_secs_f64()))
+    } else {
+        for event in mesh_events.read() {
+            if let AssetEvent::Modified { id } = event {
+                events += 1;
+                if !modified.contains(id) {
+                    modified.push(*id);
+                }
+            }
+        }
+        None
+    };
     if modified.is_empty() {
         if let (Some(c), Some((list, set))) = (counts.as_deref_mut(), timed) {
             c.frame(events, 0, 0, list, set);
