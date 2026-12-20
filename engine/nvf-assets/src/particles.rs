@@ -1297,7 +1297,7 @@ pub fn emitter_mesh_blocks(dec: &Decoded) -> std::collections::HashSet<usize> {
         .enumerate()
         .filter(|(_, l)| l.first().is_some_and(|t| t == "NiPSysMeshEmitter"))
         .filter_map(|(i, _)| dec.get(i as i32))
-        .flat_map(|m| m.refs("emitter_meshes").unwrap_or_default().iter().copied().collect::<Vec<_>>())
+        .flat_map(|m| m.refs("emitter_meshes").unwrap_or_default().to_vec())
         .filter_map(|r| usize::try_from(r).ok())
         .filter(|&g| !textured(g))
         .collect()
