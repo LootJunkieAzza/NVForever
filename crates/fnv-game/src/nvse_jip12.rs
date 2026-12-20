@@ -710,6 +710,14 @@ impl Game<'_> {
         self.other.jip12.recipe_menu = v;
     }
 
+    /// Whether the recipe menu lists `r` for the player: its record's conditions (or the
+    /// copy a script changed with One111's SetConditionFormOne…, `Game::condition_list`)
+    /// and AddRecipeCondition's pass, run on the player.
+    pub fn recipe_shown(&mut self, r: &crate::crafting::RecipeDef) -> bool {
+        let conds = self.condition_list(crate::nvse_one111::ListKey::One(r.form), &r.conditions);
+        self.conditions_pass(&conds, Some(FormId::PLAYER_REF), None, "recipe") && self.recipe_conditions_pass(r.form)
+    }
+
     /// Whether AddRecipeCondition's conditions of `recipe` pass for the player.
     pub fn recipe_conditions_pass(&mut self, recipe: FormId) -> bool {
         let Some(c) = self.other.jip12.recipe_conditions.get(&recipe).cloned() else { return true };
