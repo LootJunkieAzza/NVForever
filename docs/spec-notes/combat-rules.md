@@ -711,13 +711,30 @@ Examples [observed, seed 1, skill 50, 100 HP target]:
     45, the Strip crowd 45, Violet 170; hand-set Cook-Cook 215 (level 14, Base 180,
     Endurance 8), Doc Mitchell 65, Trudy 75, the Geckoman 70, Ramos 25;
     npc-behaviour-compare.md §9]. Until 2026-10-19 this was Endurance × 5 + level × 5
-    for every NPC, 10 more for most and 75 more for Cook-Cook.
-  - Creature: its DATA Health.
+    for every NPC, 10 more for most and 75 more for Cook-Cook. At runtime the
+    auto-calculated END input is unmodified; the hand-set input includes SetAV and
+    the permanent modifier [observed: [NPC natural Health](npc-natural-health.md),
+    #8400]. This is about the computed base, not when current Health refreshes.
+  - Creature: its DATA Health; for a creature whose ACBS has "PC Level Mult", its DATA
+    Health × its level (ED-E: 18, so 180 at level 10, 720 at 40) [hypothesis, #8386: the
+    45 such creatures in FalloutNV.esm hold about a tenth of the fixed-level ones of their
+    kind (the Black Mountain nightkin 18 at levels 14 to 18, the fixed nightkin 175, 250
+    and 360 at levels 6, 9 and 12; BMRoadblock1Mutant 20 at 10 to 16), and one companion
+    guide's figures for Lily (240, 528, 888 at levels 10, 22, 37) are 24 × the level each
+    time; the GECK wiki's Stats Tab - Creatures calls Health "the amount of health the
+    creature has" and names no level; the caravan brahmin (100 at levels 5 to 15, ordinary
+    brahmin 40) fit less well; observer check 8386-creature-level-health]. A Health of 0
+    stays a corpse on spawn. Until #8386 every creature had its DATA Health as it stood,
+    so ED-E had 18 at every level. Health's damage is kept apart from the maximum, so a save
+    from before has a creature at full health at the new full health.
   - Player: `fAVDHealthEnduranceOffset` + Endurance × 20 + (level − 1) × 5 + Base
     Health [hypothesis until captured].
   - The settings' names and values are observed (combat-data.md §3).
   - Level comes from ACBS, or for "PC Level Mult" the player's level × the multiplier
-    within the calculated bounds [documented: Stats Tab pages].
+    within the calculated bounds [documented: Stats Tab pages], rounded to the nearest
+    whole number [hypothesis: one companion guide's levels (ED-E or Lily 22 at player level
+    30, 37 at 50) suggest the fraction is cut off instead; observer check
+    8386-creature-level-health].
   - A template with the "Stats" flag supplies the stats.
 - **A hit** (`Game::hit`):
   - Health's damage part grows (as `DamageAV`).
@@ -1290,18 +1307,34 @@ the player puts down. Code: `fnv_combat::mine` (rules), `nvf_play::mines` (in pl
   "floor projectiles like mines do not get triggered"]: cazadors, bloatflies, eyebots and
   Mister Gutsies, ED-E among them, the flag read through a leveled list's pick or a "Use
   Model/Animation" template (`Game::flies`; `functions::sets_off_mine`, #7360).
-- **Fuse** [owner 2026-10-19: the player's Explosives skill sets how long you have, about
-  3 s nominal]: the PROJ timer × (0.35 + 0.65 × the Explosives of whoever set it off ÷
-  100), never below `fMinesDelayMin` [design, #1659]. For the frag mine (timer 3) that is
-  1.05 s at Explosives 0, 1.44 s at 20, 2.03 s at 50 and 3 s at 100.
-  - Why: the curve before, timer × Explosives ÷ 100 [hypothesis: linear], gave a starting
-    character (Explosives 10–20) 0.3–0.6 s, about two blinks of the light: less than a
-    human reaction and a step back, so a mine could not be escaped or disarmed once it
-    beeped. A third of the timer at 0 gives about a second; the skill still adds the rest,
-    up to the whole timer at 100. How the original scales it is not known.
+- **Fuse**: the curve depends on who set the mine off (#6156; `fnv_combat::mine::MineRules::fuse_by`).
+  - **An NPC**: `fMinesDelayMin` + the PROJ timer × its Explosives ÷ 100 [documented: GECK
+    wiki, Projectile, Alt. Trigger > Timer: "If Proximity is > 0, the timer will be modified
+    by the triggering actor's skill in Explosives: FMinesDelayMin + (Timer * Explosives
+    skill / 100)"]. For the frag mine (timer 3, `fMinesDelayMin` 0.2): 0.2 s at Explosives
+    0, 0.65 s at 15, 1.7 s at 50 and 3.2 s at 100.
+  - **A creature**: the same with Explosives 0, so `fMinesDelayMin` alone (0.2 s) [documented:
+    the same page, "the game considers creatures to have no skill score for this"]. This is
+    the mine timer only: elsewhere a creature's Combat Skill stands for its Explosives
+    (`fnv_game::actor_values`). A player report from the original agrees:
+    enemies walking onto a frag mine blew up "nearly instantly regardless of skill level".
+  - **The player** (and a co-op guest's stand-in) [owner 2026-10-19: the player's Explosives
+    skill sets how long you have, about 3 s nominal]: the PROJ timer × (0.35 + 0.65 × the
+    player's Explosives ÷ 100), never below `fMinesDelayMin` [design, #1659; kept for the
+    player only by #6156]. For the frag mine that is 1.05 s at Explosives 0, 1.44 s at 20,
+    2.03 s at 50 and 3 s at 100. Under the documented formula the player would have 0.2 s
+    at 0 and 3.2 s at 100; whether the original's player takes that formula too is
+    observer check 6156-mine-fuse-by-who-sets-it-off.
+  - Why the player's curve: the linear timer × Explosives ÷ 100 [hypothesis] it replaced
+    gave a starting character (Explosives 10–20) 0.3–0.6 s, about two blinks of the light:
+    less than a human reaction and a step back, so a mine could not be escaped or disarmed
+    once it beeped. A third of the timer at 0 gives about a second; the skill adds the rest,
+    up to the whole timer at 100. That reason is about the player's reaction, so it does
+    not apply to NPCs or creatures.
   - The capture `cl_d_mines_live` (simulation.md §1), where a mine went off between 0.5
-    and 1.5 s after the player stepped on it, still fits at Explosives up to 23. That
-    save's Explosives was not recorded.
+    and 1.5 s after the player stepped on it, fits the player's curve at Explosives up to
+    23, and the documented formula at Explosives 10 to 43. That save's Explosives was not
+    recorded.
   - Once started, the fuse burns even if the actor leaves [design], and the light blinks
     and the countdown ticks for all of it.
 - **Tick and light** [owner 2026-10-19: live mines show the red-orange light; it blinks

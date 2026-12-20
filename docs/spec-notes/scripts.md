@@ -178,7 +178,10 @@ the unknown opcode 0x127C) decodes with values only [observed]. The functions an
   [observed].
 - **enum, animation group**: PlayGroup 864, IsAnimPlaying 114 (codes 0 Idle, 2
   SpecialIdle, 3 Forward, 4 Backward, 5 Left, 6 Right, 7–10 Fast*, 15 TurnLeft, 17 Aim,
-  24 Equip, 25 Unequip [observed]; 227 JumpStart, 228 JumpLoop [observed: a mod's compiled
+  24 Equip, 25 Unequip [observed]; 1 DynamicIdle [hypothesis: B42 Melee Bash 0.6b
+  (Nexus Mods 68055), B42Bash.esp, B42BashAnimS, comparing the PlayGroup name in
+  plugin source with the operand decoded by fnvtool script decompile, no extender
+  DLL or source consulted]; 227 JumpStart, 228 JumpLoop [observed: a mod's compiled
   script, JustAssortedMods.esp 4.6 `JVSAnimEffectScript`, whose two IsAnimPlaying calls
   carry these codes in source order; no shipped unit names them]; 44 Attack4, 47
   Attack4IS, 50 Attack5, 62 Attack7, 201 JamB, 223 Stagger [observed: the PlayGroup calls
@@ -632,6 +635,24 @@ in the 5C captures (layer5-captures.md §5) unless tagged:
   Fail flag is applied after its script [hypothesis on the order].
 - **Complete and Fail Quest flags both set completed** (GetQuestCompleted 1) and do not
   stop the quest; only a script's StopQuest does (VMS22, VMS16 stage 110).
+- **A Fail Quest stage on a quest already completed leaves it completed** [observed: a
+  player's account of the original, #8576, Honest Hearts: Bighorners of the Eastern
+  Virgin, turned in, stays completed when Crush the White Legs begins; hypothesis: that
+  the fail flag is the step the original leaves out]. The data [observed: `fnvtool
+  script decompile`, `fnvtool esm decode`]: NVDLC02MQ04's stage 10 (and NVDLC02MQ05's,
+  NVDLC02MQ06's) sets stage 255 of each side quest that the game still reports as
+  running; NVDLC02MS02's stage 100 has the Complete Quest flag and no StopQuest, a
+  completed quest that was not stopped reads GetQuestRunning 1 (VMS22 above), and its
+  stage 255 has the Fail Quest flag, so the fail stage is reached on the turned-in
+  quest. Of the 42 quests of the six masters that some script fails behind such a
+  GetQuestRunning guard, 9 have a complete stage whose own script has no StopQuest:
+  NVDLC02MS02 and the eight House quests (VMQHouse1 to VMQHouse8, failed at 66, 110 or
+  200 when the player turns on Mr. House). `Game::set_stage`: the stage is marked done
+  and its script runs (MS02's 255 stops the quest), but a quest that was completed and
+  not failed when the call came is not made failed and no failure is told. What the
+  original records (the Pip-Boy's status of such a quest, GetQuestCompleted being 1
+  either way) is observer check
+  [8576-fail-stage-after-complete](../handoff/observer-checks/8576-fail-stage-after-complete.md).
 - **SetObjectiveDisplayed 1 on a hidden objective clears its completed flag;
   SetObjectiveCompleted does not display** (VMS16 objectives 5 and 10). On an objective
   already displayed it **keeps** the flag [observed: o5_00, 2026-10-31, VMS19 65 and

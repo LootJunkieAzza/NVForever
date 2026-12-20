@@ -193,6 +193,15 @@ the bullet and note the ruling in the spec it links to.
   the order to survive short gaps only. Recommendation: the order ends with the finished
   searches, and survives everything shorter; then the two tests of 36771e3f5 change.
 
+- **Seamless doors: off by default, or on (#8574)?** [owner 2026-12-04, #5771; player report
+  R-ASKY3K9N, 0.10.0] The NVF Features row Seamless doors (World Interaction) is off by
+  default, so every load door shows its loading screen until a player turns it on. A player
+  on 0.10.0 took the release notes' "no loading screen through doors" to mean always and
+  reported the loading screens as a bug; the notes and README-release now name the row.
+  Choices: (a) keep it off, as now; (b) turn it on by default (every new player gets it;
+  fast travel, saves and co-op keep their loading screens either way).
+  ([seamless-doors](design/seamless-doors.md), [settings reference](settings-reference.md))
+
 ## Tier 2: movement and controls feel
 
 - **Sprint while over-encumbered with Run While Overencumbered on (#8286).** [design,
@@ -364,6 +373,13 @@ the bullet and note the ruling in the spec it links to.
 
 ## Tier 3: rules where we chose to differ, or that the original has no answer for
 
+- **The level-up sound now starts with the LEVEL UP text, not at the filled XP bar
+  (#8579).** [observed: player report R-LYFN7XAV] Your rule of 2026-10-24 ("when the xp bar
+  is filled it should play the ui_leveluptext.wav") was made while LEVEL UP replaced the
+  amount during the meter; since LEVEL UP comes alone at 7.2 s it led the text by 3.2 s.
+  The menu still opens at 9.35 s. Rule otherwise and it goes back to 4.0 s, with "+n XP"
+  on screen ([experience.md](spec-notes/experience.md) §6; observer check
+  8579-level-up-sound-moment).
 - **Who follows you through a load door mid-fight, and how fast (#5580).** [observed: one
   Fiend came in 1.7 s after the player; the rest is design] A fighter that has you
   detected, in Combat, within `fCombatSearchCheckDoorDistance` (1,536) of the door runs to

@@ -48,7 +48,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 /// grid square containing its position in its cell's worldspace (the rule render
 /// streaming assigns persistent references by). `None` when its cell is unknown.
 pub fn render_cell(index: &WorldIndex, s: &RefState) -> Option<RenderCell> {
-    let c = index.cells.get(&s.cell?.0)?;
+    use fnv_codemod::phase3b::{CODEMOD_INTERIOR_CELL_FORM_BASE, CODEMOD_INTERIOR_CELL_FORM_END};
+
+    let id = s.cell?.0;
+    let Some(c) = index.cells.get(&id) else {
+        // [design] Runtime interiors have no plugin record. The loaded render
+        // and physics cells still decide whether this reference is resident.
+        return (CODEMOD_INTERIOR_CELL_FORM_BASE..CODEMOD_INTERIOR_CELL_FORM_END)
+            .contains(&id)
+            .then_some(RenderCell::Interior(id));
+    };
     Some(match c.world {
         None => RenderCell::Interior(c.form_id),
         Some(world) => {
@@ -472,6 +481,15 @@ fn sync_drawn(
             Some(rig) if rig.door.is_some() || rig.idle.as_ref().map_or(!rig.groups.is_empty(), |c| !c.only_free_motion()) => {
                 let (r, drawn_shapes, by_name) = rig.spawn_nodes(&mut commands, root, Transform::IDENTITY, &path, 0.0);
                 commands.entity(r).insert(RefVisual(id));
+                // Named sequences: the groups scripts ask for play on it as on a reference a
+                // script enabled (`crate::script_draw::ScriptDrawnRig`) [#8293: Mothership
+                // Zeta's abduction places `DLC05FXBeamMeUp` with PlaceAtMe and plays its
+                // `Forward` and `Backward`, which move its 78 rock shapes; the created
+                // reference was drawn but had no rig the groups play on, so they waited,
+                // "not drawn", and the rocks never rose].
+                if !rig.groups.is_empty() {
+                    commands.entity(r).insert(crate::script_draw::ScriptDrawnRig { reference: id, path: path.clone(), nodes: by_name.clone() });
+                }
                 for e in &drawn_shapes {
                     commands.entity(*e).insert(RefVisual(id));
                 }

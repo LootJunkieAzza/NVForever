@@ -915,7 +915,231 @@ pub struct ControlsCaller {
     pub reference: Option<FormId>,
 }
 
+/// One caller's active `DisablePlayerControls` hold across the seven control groups
+/// (`PlayerState::controls_holds`) [design].
+///
+/// `caller` is `None` only for unattributed locks migrated from legacy state where
+/// `controls_disabled_by` was `None`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ControlHold {
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub caller: Option<ControlsCaller>,
+    pub groups: [bool; 7],
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub story: bool,
+}
+
 impl PlayerState {
+    pub(crate) fn same_hold_owner(a: &ControlsCaller, b: &ControlsCaller) -> bool {
+        if a.quest.is_some() || a.reference.is_some() || b.quest.is_some() || b.reference.is_some() {
+            a.quest == b.quest && a.reference == b.reference
+        } else {
+            a.unit == b.unit
+        }
+    }
+
+    pub(crate) fn same_hold_caller(a: &Option<ControlsCaller>, b: &Option<ControlsCaller>) -> bool {
+        match (a, b) {
+            (Some(a), Some(b)) => Self::same_hold_owner(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// Migrate any pre-existing untracked `controls_disabled` / `story_locked` bits into
+    /// `controls_holds` before further tracked mutations so legacy holds are preserved and
+    /// never misattributed to a later caller [design].
+    pub(crate) fn migrate_legacy_controls(&mut self, story_locked: &[bool; 7]) {
+        let mut untracked_story = [false; 7];
+        let mut untracked_non_story = [false; 7];
+        for i in 0..7 {
+            if !self.controls_disabled[i] {
+                continue;
+            }
+            let tracked = self.controls_holds.iter().any(|h| h.groups[i]);
+            let tracked_story = self.controls_holds.iter().any(|h| h.groups[i] && h.story);
+            if story_locked[i] {
+                if !tracked_story {
+                    untracked_story[i] = true;
+                }
+            } else if !tracked {
+                untracked_non_story[i] = true;
+            }
+        }
+        let has_story = untracked_story.iter().any(|g| *g);
+        let has_non_story = untracked_non_story.iter().any(|g| *g);
+        if !has_story && !has_non_story {
+            return;
+        }
+        let legacy_caller = if self.controls_holds.is_empty() {
+            self.controls_disabled_by.clone()
+        } else {
+            None
+        };
+        if has_story {
+            self.controls_holds.push(ControlHold {
+                caller: legacy_caller.clone(),
+                groups: untracked_story,
+                story: true,
+            });
+        }
+        if has_non_story {
+            // A quest script is always a story caller (`Game::is_story_caller`), so when both
+            // story and non-story bits exist alongside a quest `legacy_caller`, keep the
+            // non-story bits unattributed rather than attributing them to that quest.
+            let non_story_caller = if has_story && legacy_caller.as_ref().is_some_and(|c| c.quest.is_some()) {
+                None
+            } else {
+                legacy_caller
+            };
+            self.controls_holds.push(ControlHold {
+                caller: non_story_caller,
+                groups: untracked_non_story,
+                story: false,
+            });
+        }
+    }
+
+    pub(crate) fn refresh_controls_disabled_by(&mut self, cleared_quest: Option<FormId>) {
+        if !self.controls_disabled.iter().any(|d| *d) {
+            self.controls_disabled_by = None;
+        } else if !self.controls_holds.is_empty() {
+            self.controls_disabled_by = self.controls_holds.iter().rev().find_map(|h| h.caller.clone());
+        } else if let Some(q) = cleared_quest {
+            if self.controls_disabled_by.as_ref().and_then(|c| c.quest) == Some(q) {
+                self.controls_disabled_by = None;
+            }
+        }
+    }
+
+    /// Recompute `controls_disabled`, `story_locked`, and `controls_disabled_by` strictly from
+    /// `controls_holds` so aggregate flags and tracked holds never diverge [design].
+    pub(crate) fn sync_controls_from_holds(&mut self, story_locked: &mut [bool; 7]) {
+        self.controls_holds.retain(|h| h.groups.iter().any(|g| *g));
+        for i in 0..7 {
+            self.controls_disabled[i] = self.controls_holds.iter().any(|h| h.groups[i]);
+            story_locked[i] = self.controls_holds.iter().any(|h| h.groups[i] && h.story);
+        }
+        self.refresh_controls_disabled_by(None);
+    }
+
+    /// Disable `which` control groups for `caller`, migrating any pre-existing untracked
+    /// `controls_disabled` / `story_locked` state first and merging into any existing hold
+    /// with the same owner and `story` flag [design].
+    pub(crate) fn disable_control_groups(
+        &mut self,
+        story_locked: &mut [bool; 7],
+        caller: ControlsCaller,
+        which: [bool; 7],
+        story: bool,
+    ) {
+        if !which.iter().any(|w| *w) {
+            return;
+        }
+        self.migrate_legacy_controls(story_locked);
+        let mut groups = which;
+        if let Some(pos) = self
+            .controls_holds
+            .iter()
+            .position(|h| h.story == story && h.caller.as_ref().is_some_and(|c| Self::same_hold_owner(c, &caller)))
+        {
+            let existing = self.controls_holds.remove(pos);
+            for (g, old) in groups.iter_mut().zip(existing.groups) {
+                *g |= old;
+            }
+        }
+        self.controls_holds.push(ControlHold { caller: Some(caller), groups, story });
+        self.sync_controls_from_holds(story_locked);
+    }
+
+    /// Clear `which` groups across `controls_disabled`, `story_locked`, and all tracked holds
+    /// (preserving `EnablePlayerControls`'s flat non-ref-counted semantics) [design].
+    pub(crate) fn enable_control_groups(&mut self, story_locked: &mut [bool; 7], which: &[bool; 7]) {
+        if !which.iter().any(|w| *w) {
+            return;
+        }
+        if self.controls_holds.is_empty() && self.controls_disabled_by.is_none() {
+            for ((d, s), w) in self.controls_disabled.iter_mut().zip(story_locked.iter_mut()).zip(which) {
+                if *w {
+                    *d = false;
+                    *s = false;
+                }
+            }
+            return;
+        }
+        self.migrate_legacy_controls(story_locked);
+        for h in &mut self.controls_holds {
+            for (g, w) in h.groups.iter_mut().zip(which) {
+                if *w {
+                    *g = false;
+                }
+            }
+        }
+        self.sync_controls_from_holds(story_locked);
+    }
+
+    /// Release only the control groups and `story_locked` flags owned by `quest`, leaving
+    /// holds owned by other quests or object scripts intact and updating `controls_disabled_by`
+    /// to any remaining owner [design].
+    pub(crate) fn release_quest_holds(&mut self, story_locked: &mut [bool; 7], quest: FormId) {
+        if self.controls_holds.is_empty() {
+            if self.controls_disabled_by.as_ref().and_then(|c| c.quest) == Some(quest) {
+                self.migrate_legacy_controls(story_locked);
+            } else {
+                return;
+            }
+        } else {
+            self.migrate_legacy_controls(story_locked);
+        }
+        let had_quest = self.controls_holds.iter().any(|h| h.caller.as_ref().and_then(|c| c.quest) == Some(quest));
+        if !had_quest {
+            return;
+        }
+        self.controls_holds.retain(|h| h.caller.as_ref().and_then(|c| c.quest) != Some(quest));
+        self.sync_controls_from_holds(story_locked);
+    }
+
+    /// Clear all `DisablePlayerControls` flags and ownership metadata (`controls_disabled`,
+    /// `controls_disabled_by`, and `controls_holds`) [design].
+    pub fn clear_all_control_locks(&mut self) {
+        self.controls_disabled = [false; 7];
+        self.controls_disabled_by = None;
+        self.controls_holds.clear();
+    }
+
+    /// Reconcile restored `controls_disabled`, `controls_disabled_by`, and `controls_holds`
+    /// after loading a snapshot and reconstruct `Game::story_locked` from tracked holds [design].
+    pub(crate) fn reconcile_restored_controls(&mut self) -> [bool; 7] {
+        let had_holds = !self.controls_holds.is_empty();
+        if had_holds {
+            for h in &mut self.controls_holds {
+                for (g, d) in h.groups.iter_mut().zip(self.controls_disabled) {
+                    *g &= d;
+                }
+            }
+            self.controls_holds.retain(|h| h.groups.iter().any(|g| *g));
+            let mut untracked = [false; 7];
+            for (i, slot) in untracked.iter_mut().enumerate() {
+                if self.controls_disabled[i] && !self.controls_holds.iter().any(|h| h.groups[i]) {
+                    *slot = true;
+                }
+            }
+            if untracked.iter().any(|g| *g) {
+                self.controls_holds.push(ControlHold {
+                    caller: None,
+                    groups: untracked,
+                    story: false,
+                });
+            }
+        }
+        let mut story_locked = [false; 7];
+        for (i, slot) in story_locked.iter_mut().enumerate() {
+            *slot = self.controls_holds.iter().any(|h| h.groups[i] && h.story);
+        }
+        self.refresh_controls_disabled_by(None);
+        story_locked
+    }
+
     /// Gives back the controls a script on `reference` took with DisablePlayerControls and
     /// nothing ended: a table's activator whose screen never opened, or closed by a way its
     /// own script does not see (a lobby called off, a decline, a lost connection). Only when
@@ -925,16 +1149,17 @@ impl PlayerState {
         if self.controls_disabled_by.as_ref().and_then(|c| c.reference) != Some(reference) {
             return false;
         }
+        self.migrate_legacy_controls(story_locked);
+        self.controls_holds.retain(|h| !(h.caller.as_ref().and_then(|c| c.reference) == Some(reference) && !h.story));
         let mut freed = false;
-        for (d, s) in self.controls_disabled.iter_mut().zip(story_locked) {
-            if *d && !*s {
-                *d = false;
+        for i in 0..7 {
+            let still_disabled = self.controls_holds.iter().any(|h| h.groups[i]);
+            if self.controls_disabled[i] && !still_disabled {
                 freed = true;
             }
+            self.controls_disabled[i] = still_disabled;
         }
-        if !self.controls_disabled.iter().any(|d| *d) {
-            self.controls_disabled_by = None;
-        }
+        self.refresh_controls_disabled_by(None);
         freed
     }
 }
@@ -965,6 +1190,60 @@ mod table_release_tests {
         assert!(p.release_controls_of(FormId(0x10), &story));
         assert_eq!(p.controls_disabled, [true, false, false, false, false, false, false]);
         assert!(p.controls_disabled_by.is_some(), "a group is still held");
+    }
+
+    #[test]
+    fn releasing_latest_object_keeps_earlier_object_hold_and_syncs_holds() {
+        let mut p = PlayerState::default();
+        let mut story = [false; 7];
+        let obj1 = ControlsCaller { unit: "obj1".into(), quest: None, reference: Some(FormId(0x11)) };
+        let obj2 = ControlsCaller { unit: "obj2".into(), quest: None, reference: Some(FormId(0x10)) };
+        let obj3 = ControlsCaller { unit: "obj3".into(), quest: None, reference: Some(FormId(0x12)) };
+
+        p.disable_control_groups(&mut story, obj1.clone(), [true, false, false, false, false, false, false], false);
+        p.disable_control_groups(&mut story, obj2, [true, true, true, false, false, false, false], false);
+        assert!(p.release_controls_of(FormId(0x10), &story));
+        assert_eq!(p.controls_disabled, [true, false, false, false, false, false, false]);
+        assert_eq!(p.controls_disabled_by.as_ref(), Some(&obj1));
+        assert_eq!(p.controls_holds.len(), 1);
+        assert_eq!(p.controls_holds[0].groups, [true, false, false, false, false, false, false]);
+
+        // Fully overlapping third caller: releasing it shifts attribution back without freeing movement.
+        p.disable_control_groups(&mut story, obj3, [true, false, false, false, false, false, false], false);
+        assert!(!p.release_controls_of(FormId(0x12), &story));
+        assert_eq!(p.controls_disabled, [true, false, false, false, false, false, false]);
+        assert_eq!(p.controls_disabled_by.as_ref(), Some(&obj1));
+        assert_eq!(p.controls_holds.len(), 1);
+
+        // Releasing the remaining first caller frees everything cleanly.
+        assert!(p.release_controls_of(FormId(0x11), &story));
+        assert_eq!(p.controls_disabled, [false; 7]);
+        assert!(p.controls_disabled_by.is_none());
+        assert!(p.controls_holds.is_empty());
+    }
+
+    #[test]
+    fn releasing_object_with_overlapping_story_hold_drops_objects_hold_and_restores_story_owner() {
+        let mut p = PlayerState::default();
+        let mut story = [false; 7];
+        let quest = ControlsCaller { unit: "quest".into(), quest: Some(FormId(0x2000)), reference: None };
+        let table = ControlsCaller { unit: "table".into(), quest: None, reference: Some(FormId(0x10)) };
+
+        p.disable_control_groups(&mut story, quest.clone(), [true, false, false, false, false, false, false], true);
+        p.disable_control_groups(&mut story, table, [true, true, true, false, false, false, false], false);
+
+        assert!(p.release_controls_of(FormId(0x10), &story));
+        assert_eq!(p.controls_disabled, [true, false, false, false, false, false, false]);
+        assert_eq!(story, [true, false, false, false, false, false, false]);
+        assert_eq!(p.controls_disabled_by.as_ref(), Some(&quest));
+        assert_eq!(p.controls_holds.len(), 1);
+
+        // Once the quest releases its hold, no stale object hold remains on movement.
+        p.release_quest_holds(&mut story, FormId(0x2000));
+        assert_eq!(p.controls_disabled, [false; 7]);
+        assert_eq!(story, [false; 7]);
+        assert!(p.controls_disabled_by.is_none());
+        assert!(p.controls_holds.is_empty());
     }
 }
 
@@ -1033,6 +1312,10 @@ pub struct PlayerState {
     /// (#3044) [design]. Cleared once EnablePlayerControls leaves no group disabled.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub controls_disabled_by: Option<ControlsCaller>,
+    /// Per-caller `DisablePlayerControls` holds in call order, so releasing one quest's
+    /// lock preserves locks and attribution held by other callers [design].
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub controls_holds: Vec<ControlHold>,
     /// SetHardcore (otherwise the configuration's).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub hardcore: Option<bool>,
@@ -1189,6 +1472,45 @@ pub struct PlayerState {
 pub struct HourJump {
     pub from: f32,
     pub to: f32,
+}
+
+/// The official masters: the game, its four story add-ons, Gun Runners' Arsenal and the
+/// Courier's Stash packs [observed: the Data folder of FNV 1.4.0.525 with every add-on].
+pub const OFFICIAL_MASTERS: [&str; 10] = [
+    "FalloutNV.esm",
+    "DeadMoney.esm",
+    "HonestHearts.esm",
+    "OldWorldBlues.esm",
+    "LonesomeRoad.esm",
+    "GunRunnersArsenal.esm",
+    "CaravanPack.esm",
+    "ClassicPack.esm",
+    "MercenaryPack.esm",
+    "TribalPack.esm",
+];
+
+/// The load-order indices of the official masters among `load_order` (file names, any
+/// case; a plugin's index is its place in the order, the top byte of its form IDs):
+/// [`Game::story_plugins`].
+pub fn story_plugins_of<S: AsRef<str>>(load_order: &[S]) -> Vec<u8> {
+    load_order
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| *i < 0xFF && OFFICIAL_MASTERS.iter().any(|m| p.as_ref().eq_ignore_ascii_case(m)))
+        .map(|(i, _)| i as u8)
+        .collect()
+}
+
+#[cfg(test)]
+mod story_plugin_tests {
+    use super::story_plugins_of;
+
+    #[test]
+    fn the_official_masters_are_the_story_and_mods_are_not() {
+        let order = ["FalloutNV.esm", "DeadMoney.esm", "SomeMod.esm", "caravanpack.esm", "gunrunnersarsenal.esm", "YUP.esm"];
+        assert_eq!(story_plugins_of(&order), vec![0, 1, 3, 4]);
+        assert!(story_plugins_of::<&str>(&[]).is_empty());
+    }
 }
 
 /// A message box waiting for a button (`ShowMessage` of a message with buttons).
@@ -1824,6 +2146,17 @@ pub struct Game<'a> {
     /// reclaimed while still in use.
     active_capture_slots: Vec<usize>,
     lambda_slots: std::collections::HashMap<u32, usize>,
+    /// Queries compiled by [`Game::run_query_cached`], by their text; `None` for one that
+    /// did not compile, so it is reported once.
+    query_cache: std::collections::HashMap<String, Option<&'a Compiled>>,
+    /// The observer's ears (`crate::observe_job`, ai-observer.md §12): the events it
+    /// listens for (lower case) with the probe run on each one's arguments at once, as
+    /// nvf_capture's native handlers do; what was heard since it last asked; and how many
+    /// were heard while a probe ran (not probed, counted as lost).
+    pub(crate) event_taps: Vec<(String, String)>,
+    pub(crate) tapped: Vec<(usize, Result<fnv_script::vm::XVal, String>)>,
+    pub(crate) tapped_lost: u32,
+    tapping: bool,
     next_lambda: u32,
     /// Extender handlers and queued calls whose function cannot run, by (where, error),
     /// reported once each ([`Game::handler_failed`], #2280).
@@ -2350,8 +2683,14 @@ pub struct Game<'a> {
     /// would otherwise never take it out [design].
     pub guest_own_quests: BTreeSet<FormId>,
     /// The load-order indices whose quests are the host's story ([`Game::world_logic_off`]):
-    /// the official masters. A mod's quest scripts keep running on a guest (its menus,
-    /// form-list edits a guest's looks read).
+    /// the official masters ([`story_plugins_of`], set from the load order by
+    /// [`Game::new`]). A mod's quest scripts keep running on a guest (its menus,
+    /// form-list edits a guest's looks read). Before, nothing set it, so a guest ran every
+    /// story quest's script in the host's world: a guest whose own save had They Went
+    /// That-a-Way at stage 50 looted Jessup's note, its own VMQ01QuestScript set stage 100
+    /// and paid the quest's reward, and the host's completion paid it again (#8696)
+    /// [observed: the `xp:` log lines of the pair runs in that PR, a 1000 XP award twice]
+    /// [design: a found bug].
     pub story_plugins: Vec<u8>,
     /// Co-op replication, the host's: the cell each guest stands in, where the guests are
     /// away from the host ([`Game::set_coop_cells`]). The cells around each load for
@@ -2408,6 +2747,8 @@ pub struct Game<'a> {
     pub coop_replay_depth: u8,
     /// Which characters were there for each stage the host set (`crate::coop_joint`).
     pub coop_presence: crate::coop_joint::SessionPresence,
+    /// Where each guest character last was in this host's world (`crate::coop_joint::SavedPlaces`).
+    pub coop_places: crate::coop_joint::SavedPlaces,
     /// The companions co-op guests lead, with each leader's own copy of the party's limit
     /// variables (`crate::coop_companions`): the host's; saved with its game.
     pub coop_party: crate::coop_companions::Roster,
@@ -2468,7 +2809,8 @@ pub struct Game<'a> {
     pub(crate) coop_services: std::sync::OnceLock<crate::coop_services::Services>,
     /// The control groups whose lock a story script set (a quest's script or stage, a
     /// dialogue result, a trigger volume's script): what a co-op host's scene holds its
-    /// guests with ([`Game::story_locks`]). Not saved.
+    /// guests with ([`Game::story_locks`]). Not saved directly; reconstructed from
+    /// [`PlayerState::controls_holds`] on snapshot restore.
     pub story_locked: [bool; 7],
     /// What scripts put on the player (EquipItem on the player, until UnequipItem), with
     /// whether locked on (NoUnequipFlag): a co-op host sends those still worn to the
@@ -2523,6 +2865,10 @@ pub struct Game<'a> {
     /// On a co-op host: what its scripts gave the player around each completed quest, for
     /// the guests (`crate::coop_rewards`). Not saved.
     pub coop_rewards: crate::coop_rewards::RewardLedger,
+    /// On a co-op guest: host quest rewards already taken this session, so a duplicate
+    /// `Shared::Reward` (such as a catch-up replay alongside a live delivery) lands once
+    /// (`crate::coop_rewards::TakenRewards`). Not saved.
+    pub coop_rewards_taken: crate::coop_rewards::TakenRewards,
     /// The dead talking actor whose lines the conversation now running says through a
     /// talking activator ([`Game::open_dialogue`]), so its death is not what ends it.
     pub(crate) dead_through: Option<FormId>,
@@ -2801,6 +3147,9 @@ pub struct Game<'a> {
     pub door_heard: std::collections::HashMap<(FormId, FormId), f64>,
     /// The door block being run for an NPC walking through it (`Game::npc_door`).
     pub npc_door_run: Option<crate::npc_doors::DoorRun>,
+    /// By door (or any form): the placed references whose OnTriggerEnter blocks unlock it
+    /// or set it open, read once from the scripts (`crate::npc_doors`, doors.md §5.5).
+    pub(crate) door_openers: std::sync::OnceLock<std::collections::HashMap<FormId, Vec<FormId>>>,
     /// Reference events the engine reported outside a script run (a container menu
     /// opened or closed: OnOpen, OnClose), run at the start of the next frame with the
     /// world in place ([`Game::queue_ref_event`]).
@@ -3206,6 +3555,10 @@ pub struct GameSnapshot {
     /// a solo save and older saves.
     #[serde(default, skip_serializing_if = "crate::coop_joint::SessionPresence::is_empty")]
     pub coop_presence: crate::coop_joint::SessionPresence,
+    /// A co-op host's record of where each guest character last was
+    /// (`crate::coop_joint::SavedPlaces`); absent in a solo save and older saves.
+    #[serde(default, skip_serializing_if = "crate::coop_joint::SavedPlaces::is_empty")]
+    pub coop_places: crate::coop_joint::SavedPlaces,
     /// The companions co-op guests lead (`crate::coop_companions::Roster`); absent in a solo
     /// save and older saves.
     #[serde(
@@ -3794,6 +4147,11 @@ impl<'a> Game<'a> {
             lambda_captures: Vec::new(),
             active_capture_slots: Vec::new(),
             lambda_slots: Default::default(),
+            query_cache: Default::default(),
+            event_taps: Vec::new(),
+            tapped: Vec::new(),
+            tapped_lost: 0,
+            tapping: false,
             next_lambda: LAMBDA_BASE,
             unusable_reported: Default::default(),
             compiled_files: Vec::new(),
@@ -3995,7 +4353,7 @@ impl<'a> Game<'a> {
             coop_deaths_taken_back: BTreeMap::new(),
             world_logic_off: false,
             guest_own_quests: BTreeSet::new(),
-            story_plugins: Vec::new(),
+            story_plugins: story_plugins_of(&data.load_order),
             coop_cells: BTreeSet::new(),
             own_cells: BTreeSet::new(),
             coop_game: false,
@@ -4020,6 +4378,7 @@ impl<'a> Game<'a> {
             coop_replaying: false,
             coop_replay_depth: 0,
             coop_presence: Default::default(),
+            coop_places: Default::default(),
             coop_party: Default::default(),
             coop_view: Default::default(),
             coop_companion_cache: std::sync::OnceLock::new(),
@@ -4046,6 +4405,7 @@ impl<'a> Game<'a> {
             guest_wrote: BTreeSet::new(),
             coop_host_name: None,
             coop_rewards: crate::coop_rewards::RewardLedger::default(),
+            coop_rewards_taken: crate::coop_rewards::TakenRewards::default(),
             dead_through: None,
             force_greeter: None,
             coop_kills: crate::coop_kills::CoopKills::default(),
@@ -4126,6 +4486,7 @@ impl<'a> Game<'a> {
             scripts_held: BTreeSet::new(),
             door_gates: Default::default(),
             door_heard: Default::default(),
+            door_openers: std::sync::OnceLock::new(),
             npc_door_run: None,
             queued_ref_events: Vec::new(),
             action_refs: Default::default(),
@@ -4348,7 +4709,7 @@ impl<'a> Game<'a> {
         if !self.start_quest(q) {
             return false;
         }
-        let script = self.data.quests.get(&q).and_then(|d| d.script).filter(|s| self.data.scripts.contains_key(s));
+        let script = self.data.quests.get(&q).and_then(|d| d.script).filter(|s| self.data.enabled_script(*s).is_some());
         if let Some(script) = script {
             let subject = Some(Value::Num(f64::from(menus::START)));
             self.run_event(InstKey::Quest { quest: q }, script, event::MENU_MODE, subject, RunCtx { quest: Some(q), ..Default::default() });
@@ -4425,7 +4786,17 @@ impl<'a> Game<'a> {
     ///   script immediately, nested in the caller [documented: wiki, "resolves any of the
     ///   attached stage items that pass their conditions"], then applies its Complete /
     ///   Fail flag [hypothesis on the order]. Completing does not stop the quest
-    ///   [observed: VMS22 ran on after its complete stage].
+    ///   [observed: VMS22 ran on after its complete stage];
+    /// - a Fail Quest stage set on a quest that was already completed (and not failed)
+    ///   when the call came does not make it failed: it stays completed, and no failure
+    ///   is told [observed: a player's account of the original, #8576: Bighorners of the
+    ///   Eastern Virgin, turned in, stays completed when Crush the White Legs begins;
+    ///   hypothesis that the fail flag is what the original leaves out: its complete
+    ///   stage 100 has no StopQuest, GetQuestRunning reads 1 on such a quest (VMS22,
+    ///   layer5-captures.md §5.3), so the `if GetQuestRunning … SetStage … 255` of
+    ///   NVDLC02MQ04's stage 10 does reach the fail stage; the same shape fails the
+    ///   finished House quests at VMQHouse's 200; docs/spec-notes/scripts.md §5,
+    ///   observer check 8576-fail-stage-after-complete].
     pub fn set_stage(&mut self, q: FormId, stage: i32) -> bool {
         let data = self.data;
         let Some(def) = data.quests.get(&q) else { return false };
@@ -4437,6 +4808,9 @@ impl<'a> Game<'a> {
             self.emit(EventKind::StageIgnored { quest: q, stage, reason: "already_done" });
             return false;
         }
+        // Completed before this call, and not by a fail: a Fail Quest flag of this stage
+        // leaves it so (above, #8576).
+        let was_completed = self.quests.get(&q).is_some_and(|s| s.completed && !s.failed);
         if !self.quest(q).completed {
             self.start_quest(q);
         }
@@ -4491,7 +4865,9 @@ impl<'a> Game<'a> {
                     self.refresh_current_objective();
                 }
             }
-            if e.flags & STAGE_FAIL != 0 {
+            if e.flags & STAGE_FAIL != 0 && was_completed {
+                tracing::info!("quest: {q} stage {stage} has the Fail Quest flag, but the quest was already completed: it stays completed");
+            } else if e.flags & STAGE_FAIL != 0 {
                 // A Fail Quest stage also reads as completed (GetQuestCompleted 1)
                 // [observed: VMS16's fail stage 110, `L5.quest.stage_order`].
                 let s = self.quest(q);
@@ -4633,7 +5009,7 @@ impl<'a> Game<'a> {
     /// The instance that `form.var` addresses: a quest's script or a reference's.
     pub fn instance_of(&self, form: FormId) -> Option<(InstKey, FormId)> {
         if let Some(q) = self.data.quests.get(&form) {
-            let s = q.script.filter(|s| self.data.scripts.contains_key(s))?;
+            let s = q.script.filter(|s| self.data.enabled_script(*s).is_some())?;
             return Some((InstKey::Quest { quest: form }, s));
         }
         Some((InstKey::Ref { reference: form }, self.ref_script(form)?))
@@ -5382,17 +5758,10 @@ impl<'a> Game<'a> {
         Ok(value.unwrap_or_else(|| "0".into()))
     }
 
-    fn run_query_with<T>(
-        &mut self,
-        src: &str,
-        ctx: RunCtx,
-        console: bool,
-        finish: impl FnOnce(&Self, fnv_script::vm::XVal) -> T,
-    ) -> Result<T, String> {
-        use fnv_script::vm::XVal;
-        let unit = if console {
-            self.compile_statements(src, "console", "CONS")?.0
-        } else {
+    /// A query's script compiled once (`Self::run_query`'s compile step), kept for the
+    /// run: a lambda it makes may outlive the call.
+    fn compile_query(&mut self, src: &str) -> Result<&'a Compiled, String> {
+        let unit = {
             let c = fnv_script::compile::compile_runtime(src, &self.data.table, &GameEnv { g: self });
             if let Some(e) = c.errors().next() {
                 let what = format!("query: {}: {}", e.kind.replace('_', " "), e.detail);
@@ -5416,6 +5785,46 @@ impl<'a> Game<'a> {
             self.note_runtime_unit(unit);
             unit
         };
+        Ok(unit)
+    }
+
+    /// [`Self::run_query`] for a script that is run again and again (the observer's
+    /// probes, `crate::observe_job`): compiled the first time its text is seen and kept,
+    /// so a sample of a hundred actors compiles nothing and leaves nothing behind. `args`
+    /// are bound to the Function block's parameters in order, as the capture plugin calls
+    /// an event probe with the event's two arguments.
+    pub fn run_query_cached(&mut self, src: &str, ctx: RunCtx, args: Vec<fnv_script::vm::XVal>) -> Result<fnv_script::vm::XVal, String> {
+        let unit = match self.query_cache.get(src) {
+            Some(u) => *u,
+            None => {
+                let u = self.compile_query(src).ok();
+                self.query_cache.insert(src.to_string(), u);
+                u
+            }
+        };
+        let unit = unit.ok_or("script did not compile")?;
+        self.run_query_unit(unit, ctx, args, |_, value| value)
+    }
+
+    fn run_query_with<T>(
+        &mut self,
+        src: &str,
+        ctx: RunCtx,
+        console: bool,
+        finish: impl FnOnce(&Self, fnv_script::vm::XVal) -> T,
+    ) -> Result<T, String> {
+        let unit = if console { self.compile_statements(src, "console", "CONS")?.0 } else { self.compile_query(src)? };
+        self.run_query_unit(unit, ctx, Vec::new(), finish)
+    }
+
+    fn run_query_unit<T>(
+        &mut self,
+        unit: &'a Compiled,
+        ctx: RunCtx,
+        args: Vec<fnv_script::vm::XVal>,
+        finish: impl FnOnce(&Self, fnv_script::vm::XVal) -> T,
+    ) -> Result<T, String> {
+        use fnv_script::vm::XVal;
         let block = unit.program.blocks.iter().find(|b| b.event == fnv_script::ir::FUNCTION_BLOCK).ok_or("the script has no Function block")?;
         let data = self.data;
         let opts = self.opts();
@@ -5423,7 +5832,17 @@ impl<'a> Game<'a> {
         self.open_run();
         let seconds = Some(self.stateless_udf_seconds());
         let mut ex = Exec::new(self, unit, Locals::Temp(BTreeMap::new()), ctx, seconds).profiled();
-        let result = Vm::new(&data.table, &mut ex, opts).run(&block.body).map_err(|e| e.to_string());
+        let result = {
+            let mut vm = Vm::new(&data.table, &mut ex, opts);
+            let mut bound = Ok(());
+            for (p, a) in block.params.iter().flatten().filter_map(|a| if let Arg::Var(v) = a { Some(v) } else { None }).zip(args) {
+                if let Err(e) = vm.bind(p, a) {
+                    bound = Err(e.to_string());
+                    break;
+                }
+            }
+            bound.and_then(|()| vm.run(&block.body).map_err(|e| e.to_string()))
+        };
         if let Locals::Temp(m) = &ex.locals {
             for (&index, v) in m {
                 match unit.var_type(index) {
@@ -6245,10 +6664,6 @@ impl<'a> Game<'a> {
             .iter()
             .filter(|m| m.flags & 8 == 0 && self.session_function(&m.func))
             .cloned()
-            .map(|mut m| {
-                m.due = 0;
-                m
-            })
             .collect();
         let (jip_registrars, jip_seq) = self.jip.take_session_registrars(&jip_handlers, &main_loop);
         let pp = self.pp_take_session();
@@ -6378,6 +6793,9 @@ impl<'a> Game<'a> {
     /// [documented: DispatchEventAlt]. Returns how many ran. Free when nothing is
     /// registered, so a firing point costs nothing in an unmodded game.
     pub fn dispatch_event(&mut self, event: &str, mut args: Vec<fnv_script::vm::XVal>, on: Option<FormId>) -> usize {
+        if !self.event_taps.is_empty() {
+            self.tap_event(event, &args);
+        }
         if self.handlers.is_empty() {
             return 0;
         }
@@ -6405,6 +6823,29 @@ impl<'a> Game<'a> {
         self.npc_door_run = door_run;
         self.event_names.pop();
         hs.len()
+    }
+
+    /// The observer hears `event` (`Game::event_taps`): each probe listening for it runs
+    /// now on the event's arguments, before any handler, so it reads the game as it is
+    /// when the event is raised [documented: ai-observer.md §12, "at once"; OnHit is heard
+    /// before the damage]. An event raised by a probe itself is counted, not probed, as
+    /// the plugin's `events_lost`.
+    fn tap_event(&mut self, event: &str, args: &[fnv_script::vm::XVal]) {
+        let lname = canonical_event_name(event);
+        for k in 0..self.event_taps.len() {
+            if self.event_taps[k].0 != lname {
+                continue;
+            }
+            if self.tapping {
+                self.tapped_lost += 1;
+                continue;
+            }
+            let probe = self.event_taps[k].1.clone();
+            self.tapping = true;
+            let heard = self.run_query_cached(&probe, RunCtx::default(), args.to_vec());
+            self.tapping = false;
+            self.tapped.push((k, heard));
+        }
     }
 
     /// Run every handler whose lower-case event name satisfies `matches` and whose filters
@@ -6547,7 +6988,7 @@ impl<'a> Game<'a> {
     /// side menus' `Begin MenuMode 1007` and `1056`, [`Game::side_menu`]).
     fn run_blocks(&mut self, key: InstKey, script: FormId, event: u16, subject: Option<Value>, ctx: RunCtx, coded_only: bool) -> bool {
         let data = self.data;
-        let Some(unit) = data.script(script) else { return false };
+        let Some(unit) = data.enabled_script(script) else { return false };
         // SetScriptDisabled and SetScriptEventDisabled (`crate::nvse_jip10`).
         if self.script_blocked(key, script, event) {
             return false;
@@ -6618,7 +7059,7 @@ impl<'a> Game<'a> {
     /// arguments.
     /// Whether an extender handler is set for `event` (lower case).
     pub fn handled(&self, event: &str) -> bool {
-        self.handlers.iter().any(|h| h.event == event)
+        self.handlers.iter().any(|h| h.event == event) || self.event_taps.iter().any(|t| t.0 == event)
     }
 
     pub(crate) fn handling_event(&self, event: &str) -> bool {
@@ -6626,7 +7067,7 @@ impl<'a> Game<'a> {
     }
 
     pub(crate) fn ext_event(&mut self, ev: u16, on: FormId, other: Option<Value>) {
-        if self.handlers.is_empty() || matches!(ev, event::GAME_MODE | event::MENU_MODE | event::ON_DEATH | event::ON_ACTIVATE) {
+        if (self.handlers.is_empty() && self.event_taps.is_empty()) || matches!(ev, event::GAME_MODE | event::MENU_MODE | event::ON_DEATH | event::ON_ACTIVATE) {
             return;
         }
         let Some(name) = self.data.table.block_name(ev).map(str::to_string) else { return };
@@ -6692,7 +7133,7 @@ impl<'a> Game<'a> {
             self.restored_onload.retain(|&x| x != r);
         }
         let Some(script) = self.ref_script(r) else { return false };
-        let has = self.data.script(script).is_some_and(|u| u.has_block(event));
+        let has = self.data.enabled_script(script).is_some_and(|u| u.has_block(event));
         if !has || self.host_runs_script_of(r, event) {
             return false;
         }
@@ -6789,7 +7230,7 @@ impl<'a> Game<'a> {
         let data = self.data;
         for &r in refs {
             let Some(script) = self.ref_script(r) else { continue };
-            let Some(unit) = data.script(script) else { continue };
+            let Some(unit) = data.enabled_script(script) else { continue };
             if !unit.has_block(event::ON_OPEN) && !unit.has_block(event::ON_CLOSE) {
                 continue;
             }
@@ -6808,7 +7249,7 @@ impl<'a> Game<'a> {
     /// actor), the effect as the block's parameter. Returns whether a block ran.
     pub fn magic_effect_hits(&mut self, target: FormId, items: &[FormId], caster: Option<FormId>) -> bool {
         // The extender's OnMagicEffectHit handlers hear it on targets without the block.
-        let has_block = self.ref_script(target).is_some_and(|s| self.data.script(s).is_some_and(|u| u.has_block(event::ON_MAGIC_EFFECT_HIT)));
+        let has_block = self.ref_script(target).is_some_and(|s| self.data.enabled_script(s).is_some_and(|u| u.has_block(event::ON_MAGIC_EFFECT_HIT)));
         if !has_block && self.handlers.is_empty() {
             return false;
         }
@@ -7090,7 +7531,7 @@ impl<'a> Game<'a> {
             .filter(|(q, _)| !story.contains(&((q.0 >> 24) as u8)) || self.guest_own_quests.contains(q))
             .filter_map(|(q, s)| {
                 let def = data.quests.get(q)?;
-                let script = def.script.filter(|s| data.scripts.contains_key(s))?;
+                let script = def.script.filter(|s| data.enabled_script(*s).is_some())?;
                 let counter = if in_menu { &mut s.since_menu_run } else { &mut s.since_run };
                 *counter += dt;
                 let delay = crate::quest::effective_delay(s.delay, Some(def));
@@ -7137,12 +7578,15 @@ impl<'a> Game<'a> {
                 continue;
             }
             let Some(script) = self.ref_script(r) else { continue };
-            if self.data.script(script).is_some_and(|u| u.has_block(ev)) && !self.host_runs_script_of(r, ev) {
+            // A guest's own doctor runs its GameMode block here though its world scripts
+            // are the host's (`Game::host_runs_script_of`): the procedure that sees to the
+            // guest. Its other blocks (OnHit, OnDeath, MenuMode) stay the host's story's.
+            let own_ref = own.contains(&r) && ev == event::GAME_MODE;
+            if self.data.enabled_script(script).is_some_and(|u| u.has_block(ev)) && (own_ref || !self.host_runs_script_of(r, ev)) {
                 let key = InstKey::Ref { reference: r };
                 if !in_menu {
                     self.mark_run(key, Some(script));
                 }
-                let own_ref = own.contains(&r);
                 self.guest_service += u32::from(own_ref);
                 self.run_event(key, script, ev, subject, RunCtx { self_ref: Some(r), ..Default::default() });
                 self.guest_service -= u32::from(own_ref);
@@ -7179,7 +7623,7 @@ impl<'a> Game<'a> {
         let subject = Some(Value::Num(code as f64));
         let data = self.data;
         let wants = |script: FormId| {
-            data.script(script).is_some_and(|u| {
+            data.enabled_script(script).is_some_and(|u| {
                 u.program.blocks.iter().any(|b| {
                     let c = match b.params.as_deref() {
                         Some([Arg::Int(c), ..]) => *c as f64,
@@ -7262,7 +7706,7 @@ impl<'a> Game<'a> {
             .filter(|(_, s)| s.running)
             .filter(|(q, _)| !story.contains(&((q.0 >> 24) as u8)) || self.guest_own_quests.contains(q))
             .filter_map(|(q, _)| Some((*q, data.quests.get(q)?.script?)))
-            .filter(|(_, s)| data.script(*s).is_some_and(|u| u.has_block(event::GAME_MODE)))
+            .filter(|(_, s)| data.enabled_script(*s).is_some_and(|u| u.has_block(event::GAME_MODE)))
             .collect();
         let now = functions::clock_now(self.time);
         let seconds = seconds.max(0.0);
@@ -7443,7 +7887,7 @@ impl<'a> Game<'a> {
     /// GameMode run already.
     pub fn trigger_frame(&mut self, trigger: FormId) {
         let Some(script) = self.ref_script(trigger) else { return };
-        let per_frame = self.data.script(script).is_some_and(|u| u.has_block(event::ON_TRIGGER) && !u.has_block(event::GAME_MODE));
+        let per_frame = self.data.enabled_script(script).is_some_and(|u| u.has_block(event::ON_TRIGGER) && !u.has_block(event::GAME_MODE));
         if per_frame && !self.paused() {
             self.mark_run(InstKey::Ref { reference: trigger }, Some(script));
         }
@@ -7460,7 +7904,7 @@ impl<'a> Game<'a> {
     /// ran out several times too fast (issue #2455).
     pub fn trigger_again(&mut self, trigger: FormId) {
         let Some(script) = self.ref_script(trigger) else { return };
-        let per_frame = self.data.script(script).is_some_and(|u| u.has_block(event::ON_TRIGGER) && !u.has_block(event::GAME_MODE));
+        let per_frame = self.data.enabled_script(script).is_some_and(|u| u.has_block(event::ON_TRIGGER) && !u.has_block(event::GAME_MODE));
         if per_frame && !self.paused() {
             self.mark_run(InstKey::Ref { reference: trigger }, Some(script));
         }
@@ -7476,7 +7920,7 @@ impl<'a> Game<'a> {
         inv.iter()
             .filter_map(|(item, _)| {
                 let script = self.data.script_of_base(item)?;
-                self.data.script(script).is_some_and(|u| u.has_block(ev)).then_some((item, script))
+                self.data.enabled_script(script).is_some_and(|u| u.has_block(ev)).then_some((item, script))
             })
             .collect()
     }
@@ -8761,7 +9205,7 @@ impl<'a> Game<'a> {
     /// Enable and were there one frame later, layer5-captures.md §8.3 d].
     pub fn note_enabled(&mut self, r: FormId) {
         // The extender's OnLoad handlers hear every reference whose 3D loads, scripted or not.
-        let has = self.ref_script(r).and_then(|s| self.data.script(s)).is_some_and(|u| u.has_block(event::ON_LOAD)) || self.handled("onload");
+        let has = self.ref_script(r).and_then(|s| self.data.enabled_script(s)).is_some_and(|u| u.has_block(event::ON_LOAD)) || self.handled("onload");
         if has && self.cell_of(r).is_some_and(|c| self.loaded_cells.contains(&c)) && !self.pending_onload.contains(&r) {
             self.pending_onload.push(r);
         }
@@ -8827,7 +9271,7 @@ impl<'a> Game<'a> {
             return false;
         }
         let Some(script) = self.ref_script(actor) else { return false };
-        if !self.data.script(script).is_some_and(|u| u.tests_away_from_player()) {
+        if !self.data.enabled_script(script).is_some_and(|u| u.tests_away_from_player()) {
             return false;
         }
         let key = InstKey::Ref { reference: actor };
@@ -8952,7 +9396,7 @@ impl<'a> Game<'a> {
             if !loaded || self.world.peek(r).is_some_and(|s| s.deleted()) || self.is_dead(r) {
                 continue;
             }
-            let has = self.ref_script(r).and_then(|s| self.data.script(s)).is_some_and(|u| u.has_block(event::ON_LOAD));
+            let has = self.ref_script(r).and_then(|s| self.data.enabled_script(s)).is_some_and(|u| u.has_block(event::ON_LOAD));
             if has && !self.restored_onload.contains(&r) {
                 self.restored_onload.push(r);
             }
@@ -9246,7 +9690,7 @@ impl<'a> Game<'a> {
         if mode == ActMode::Hand && actor == FormId::PLAYER_REF && self.party_routes_activation(target) {
             return Ok(self.party_ask_activate(target));
         }
-        let has_block = self.ref_script(target).and_then(|s| self.data.script(s)).is_some_and(|u| u.has_block(event::ON_ACTIVATE));
+        let has_block = self.ref_script(target).and_then(|s| self.data.enabled_script(s)).is_some_and(|u| u.has_block(event::ON_ACTIVATE));
         match mode {
             ActMode::Hand | ActMode::Block if has_block => {
                 // The block runs inside the activation [observed: a variable the door's
@@ -9583,12 +10027,48 @@ impl<'a> Game<'a> {
         brought
     }
 
-    /// The water an activator gives to drink (ACTI WNAM), when it names one.
+    /// The water drunk from `target`: an activator's (ACTI WNAM), a placed water's (PWAT
+    /// DNAM), or `target` itself when it is a water type (WATR), which stands for the cell
+    /// water the crosshair is on (it has no reference: GetCrosshairRefEx is "an invalid
+    /// reference if the crosshair ref is Cell Water" [documented: GECK wiki
+    /// GetCrosshairRefEx]) [design, #8372]. Water types "are used with Cells and
+    /// Activators as drinkable water sources" [documented: GECK wiki WaterType].
     pub fn drink_water(&self, target: FormId) -> Option<FormId> {
-        functions::base_of(self, target).and_then(|b| self.data.drink_waters.get(&b)).copied()
+        if let Some(b) = functions::base_of(self, target) {
+            return self.data.drink_waters.get(&b).or_else(|| self.data.placed_waters.get(&b)).copied();
+        }
+        (self.data.sig(target) == Some(*b"WATR")).then_some(target)
     }
 
-    /// `actor` drank from the activator `target`: its water's actor effect (WATR XNAM:
+    /// Whether `target` is water drunk without an activation: a placed water (PWAT) or
+    /// cell water (its water type, [`Game::drink_water`]), not an activator. Drink is
+    /// offered on it only when its water names an actor effect [design, #8372: a water
+    /// with none would offer a drink that does nothing].
+    pub fn open_water(&self, target: FormId) -> bool {
+        let activator = functions::base_of(self, target).is_some_and(|b| self.data.drink_waters.contains_key(&b));
+        !activator && self.drink_water(target).and_then(|w| self.water_effect(w)).is_some()
+    }
+
+    /// `actor` drinks from open water ([`Game::open_water`]: a placed water or cell water),
+    /// which has no activation of its own: it counts as what the actor is activating
+    /// (IsWaterObject, so the drinking idle is chosen as at a sink, #2349) and the drink
+    /// applies as from a water activator ([`Game::drink_from`]) [hypothesis: drinking
+    /// from a lake is the same act as from a sink; GECK wiki IsWaterObject names
+    /// "Placeable Water"]. Returns whether it was open water.
+    pub fn drink_open_water(&mut self, actor: FormId, target: FormId) -> bool {
+        if !self.open_water(target) {
+            return false;
+        }
+        self.note_activating(actor, target);
+        if actor == FormId::PLAYER_REF && !self.activate_idles.contains(&actor) {
+            self.activate_idles.push(actor);
+        }
+        self.drink_from(actor, target);
+        true
+    }
+
+    /// `actor` drank from the activator, placed water or cell water `target`
+    /// ([`Game::drink_water`]): its water's actor effect (WATR XNAM:
     /// the healing and the rads) applies to the drinker, as from the water itself
     /// [hypothesis: drinking applies the effect the water names; activators.md §9].
     /// Whether the activator's script ran too is the activation's business.
@@ -9627,7 +10107,7 @@ impl<'a> Game<'a> {
     /// when the caller already dispatched the extender's PRE-unequip event.
     pub(crate) fn item_block_only(&mut self, holder: FormId, item: FormId, ev: u16, subject: Option<Value>) -> bool {
         let Some(script) = self.data.script_of_base(item) else { return false };
-        if !self.data.script(script).is_some_and(|u| u.has_block(ev)) {
+        if !self.data.enabled_script(script).is_some_and(|u| u.has_block(ev)) {
             return false;
         }
         let key = InstKey::Item { holder, item };
@@ -9891,7 +10371,7 @@ impl<'a> Game<'a> {
             }
             let id = self.next_effect;
             self.next_effect += 1;
-            let script = mgef.as_ref().and_then(|m| m.script).filter(|s| data.scripts.contains_key(s));
+            let script = mgef.as_ref().and_then(|m| m.script).filter(|s| data.enabled_script(*s).is_some());
             let resisted = if mods.hit { self.resisted(target, mgef.as_ref()) } else { 0.0 };
             if resisted >= 1.0 {
                 continue;
@@ -10048,7 +10528,7 @@ impl<'a> Game<'a> {
         let Some(i) = effect_index(&self.effects, id, hint) else { return };
         let e = &self.effects[i];
         let (Some(script), target, caster) = (e.script, e.target, e.caster) else { return };
-        if !self.data.script(script).is_some_and(|u| u.has_block(ev)) {
+        if !self.data.enabled_script(script).is_some_and(|u| u.has_block(ev)) {
             return;
         }
         let before = std::mem::replace(&mut self.effect_elapsed, elapsed);
@@ -10699,6 +11179,7 @@ impl<'a> Game<'a> {
             script_worn: self.script_worn.clone(),
             coop_checked: self.coop_checked.clone(),
             coop_presence: self.coop_presence.clone(),
+            coop_places: self.coop_places.clone(),
             coop_party: self.coop_party.clone(),
             coop_checkpoint_gear: self.coop_checkpoint_gear.clone(),
             corpses_laid_out: self.corpses_laid_out.clone(),
@@ -10760,6 +11241,7 @@ impl<'a> Game<'a> {
         }
         g.stand_everyone_up();
         g.player = s.player.clone();
+        g.story_locked = g.player.reconcile_restored_controls();
         // The world does not save the level it rolls at.
         g.sync_player_level();
         g.form_lists = s.form_lists.clone();
@@ -10790,6 +11272,7 @@ impl<'a> Game<'a> {
         g.script_worn = s.script_worn.clone();
         g.coop_checked = s.coop_checked.clone();
         g.coop_presence = s.coop_presence.clone();
+        g.coop_places = s.coop_places.clone();
         g.coop_party = s.coop_party.clone();
         g.coop_party.session_ended();
         g.coop_checkpoint_gear = s.coop_checkpoint_gear.clone();
@@ -10924,7 +11407,9 @@ impl<'a> Game<'a> {
         mut layers: Vec<crate::code_mod::AvLayer>,
     ) {
         if layers.is_empty() {
-            self.codemod_av_layers.remove(&(actor, code));
+            if self.codemod_av_layers.remove(&(actor, code)).is_some() {
+                self.invalidate_aggression(actor, code);
+            }
             return;
         }
         layers.sort_by(|a, b| {
@@ -10936,6 +11421,7 @@ impl<'a> Game<'a> {
             ))
         });
         self.codemod_av_layers.insert((actor, code), layers);
+        self.invalidate_aggression(actor, code);
     }
 
     /// Fold active non-serialized Code Mods 0.2 actor-value layers onto `base_val`.
