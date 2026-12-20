@@ -141,6 +141,7 @@ mod nvse_stubs_batch1;
 mod nvse_stubs_batch3;
 mod nvsescript;
 mod one111;
+mod one111_combat_effects;
 mod observe_job;
 mod package_choice;
 mod packages;

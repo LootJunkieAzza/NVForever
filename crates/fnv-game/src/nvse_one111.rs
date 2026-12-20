@@ -809,8 +809,8 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         }
         // `effect trait value`: 0 the type (0–9, One111 adds 6–9), 1 the operation (0–2),
         // 2 the value; 1 when set [documented: SetAmmoEffectTraitNumericAlt]. Read back
-        // by GetAmmoEffectTraitNumeric; the engine's ammo effects do not read it yet
-        // (ext-one111.md §4).
+        // by GetAmmoEffectTraitNumeric, and by combat (`Game::ammo_effect_change`, #9205;
+        // ext-one111.md §4).
         "setammoeffecttraitnumericalt" => {
             let (Some(e), Some(t), Some(x)) = (form(args, 0), num(args, 1), num(args, 2)) else { return Some(Ok(zero)) };
             if g.data.sig(g.unclone(e)) != Some(*b"AMEF") {
