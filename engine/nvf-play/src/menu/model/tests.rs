@@ -795,12 +795,16 @@ fn barter_sells_from_an_unmoved_container_given_to_the_merchant_at_run_time() {
     // SetOwnership stores the owner in the reference's live state; its authored XOWN is none.
     w.get(FormId(UNOWNED_BOX_REF)).unwrap().extra.owner = Some(FormId(CAN));
     assert_eq!(owned_stock(&w, can, stock, &[]), vec![FormId(UNOWNED_BOX_REF)]);
+    // Touch the authored container too, so its live state takes the Some(s) branch with
+    // s.extra.owner == the plugin's XOWN: it must still stay out of the sale.
+    w.get(FormId(OWNED_BOX_REF)).unwrap();
     assert!(!owned_stock(&w, can, stock, &[]).contains(&FormId(OWNED_BOX_REF)), "authored ownership alone is not sold");
     // The run-time owner is saved state and still counts after a save and load.
     let saved = serde_json::to_string(&w.snapshot()).unwrap();
     let snap: fnv_sim::Snapshot = serde_json::from_str(&saved).unwrap();
     let back = World::restore(&f.forms, &f.refs, &snap).unwrap();
     assert_eq!(owned_stock(&back, can, stock, &[]), vec![FormId(UNOWNED_BOX_REF)]);
+    assert!(!owned_stock(&back, can, stock, &[]).contains(&FormId(OWNED_BOX_REF)), "authored ownership stays unsold after reload");
 }
 
 /// A moved chest still counts after a save and load: its cell now is in the saved
