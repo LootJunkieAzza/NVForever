@@ -171,7 +171,11 @@ From these, all [hypothesis] fitted to the pictures:
   leave this conversation yet." note are gone (the original shows neither; a refused
   Tab is in the log).
 
-Not built: the subtitles setting (the line is always shown), the click and focus sounds
+The subtitles setting is built: Talk subtitles off hides the response text, the voice
+still plays (`nvf_play::voice::dialogue_subtitles`, the settings row
+`dialogue-subtitles`; read in `engine/nvf-play/src/dialogue.rs`).
+
+Not built: the click and focus sounds
 (the file names none for a row), dragging the marker or clicking the arrows, the
 player's own font and colour settings.
 

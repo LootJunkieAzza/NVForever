@@ -132,6 +132,23 @@ fn new_condition() -> Condition {
 const CMPS: [Cmp; 6] = [Cmp::Eq, Cmp::Ne, Cmp::Gt, Cmp::Ge, Cmp::Lt, Cmp::Le];
 
 impl Game<'_> {
+    /// The condition list the game's own systems read for an entity: the copy a script
+    /// changed with One111's setters (Set…/Add…/Delete…/SwapConditionForm…), else
+    /// `record`, the list the record gives. The changes last for the session and apply
+    /// wherever the game tests that list [documented: SetConditionFormOneInt, "changes
+    /// the condition"; hypothesis: that the game's own tests read the changed list, as
+    /// they read the one the plugin edits in place]. Recipes, terminal items, message
+    /// buttons, topic infos and packages read through this
+    /// (docs/spec-notes/ext-one111.md).
+    pub fn condition_list<'c>(&self, key: ListKey, record: &'c [Condition]) -> std::borrow::Cow<'c, [Condition]> {
+        if !self.one111.lists.is_empty() {
+            if let Some(l) = self.one111.lists.get(&key) {
+                return std::borrow::Cow::Owned(l.clone());
+            }
+        }
+        std::borrow::Cow::Borrowed(record)
+    }
+
     /// A condition list: the script's changed copy, else the record's; `None` for an
     /// entity or index that has none ("something is wrong").
     pub fn one111_list(&self, key: ListKey) -> Option<Vec<Condition>> {
@@ -241,23 +258,26 @@ impl Game<'_> {
     }
 
     /// A weapon's additional stat at a health (0–1), as GetWeapAdditionalVectorValueScale
-    /// gives it; `None` when the vector is empty (for the engine's damage, value and spread
-    /// to apply: a follow-up, ext-one111.md §3).
+    /// gives it ([`vector_scale`]); `None` when the vector is empty.
     pub fn one111_vector_at(&self, weapon: FormId, kind: u8, health: f64) -> Option<f64> {
-        let v = self.one111.vectors.get(&(weapon, kind)).filter(|v| !v.is_empty())?;
-        let (lo, hi) = (v[0], v[v.len() - 1]);
-        if health <= lo.0 {
-            return Some(lo.1);
+        vector_scale(self.one111.vectors.get(&(weapon, kind))?, health)
+    }
+
+    /// The engine's reading of a weapon's stat vector: `weapon` as the engine names it (a
+    /// clone stands for its base), at `condition` (0–1); `None` when the script set none,
+    /// and the record's stat stands [hypothesis: the value is a multiplier in place of the
+    /// condition's own effect on the stat, ext-one111.md §3.1].
+    pub fn one111_weapon_stat(&self, weapon: FormId, kind: u8, condition: f32) -> Option<f32> {
+        if self.one111.vectors.is_empty() {
+            return None;
         }
-        if health >= hi.0 {
-            return Some(hi.1);
-        }
-        let i = v.iter().position(|p| p.0 >= health)?;
-        let (a, b) = (v[i - 1], v[i]);
-        if (b.0 - a.0).abs() < f64::EPSILON {
-            return Some(b.1);
-        }
-        Some(a.1 + (health - a.0) / (b.0 - a.0) * (b.1 - a.1))
+        self.one111_vector_at(self.unclone(weapon), kind, f64::from(condition.clamp(0.0, 1.0))).map(|v| v as f32)
+    }
+
+    /// Every weapon's vector of one type, by weapon base: for a reader that holds no
+    /// `Game` (the barter menu's prices, `nvf_play::menu`).
+    pub fn one111_vectors(&self, kind: u8) -> std::collections::BTreeMap<FormId, Vec<(f64, f64)>> {
+        self.one111.vectors.iter().filter(|((_, k), v)| *k == kind && !v.is_empty()).map(|((w, _), v)| (*w, v.clone())).collect()
     }
 
     /// The DR or DT of the armour an actor wears: each piece's record value times its
@@ -319,6 +339,36 @@ impl Game<'_> {
         let wobble = (mult * (unaimed + moving + standing + str_req + skill_req)).max(setting(self, "fMinGunSpreadValue", 0.01));
         (wobble, weapon)
     }
+}
+
+/// The vector types of SetWeapAdditionalVectorValue [documented: GetWeapAdditionalVectorValue].
+pub mod vector {
+    pub const DAMAGE: u8 = 0;
+    pub const VALUE: u8 = 1;
+    pub const MIN_SPREAD: u8 = 2;
+    pub const AFTER_ARMOUR_DAMAGE: u8 = 3;
+    pub const DT: u8 = 4;
+    pub const DR: u8 = 5;
+    pub const PROJECTILE_SPEED: u8 = 6;
+}
+
+/// A stat vector's value at a health, the pairs sorted by health: beyond the pairs the
+/// nearest one's value, between two the linear proportion, `None` for an empty vector
+/// [documented: GetWeapAdditionalVectorValueScale].
+pub fn vector_scale(v: &[(f64, f64)], health: f64) -> Option<f64> {
+    let (lo, hi) = (*v.first()?, *v.last()?);
+    if health <= lo.0 {
+        return Some(lo.1);
+    }
+    if health >= hi.0 {
+        return Some(hi.1);
+    }
+    let i = v.iter().position(|p| p.0 >= health)?;
+    let (a, b) = (v[i - 1], v[i]);
+    if (b.0 - a.0).abs() < f64::EPSILON {
+        return Some(b.1);
+    }
+    Some(a.1 + (health - a.0) / (b.0 - a.0) * (b.1 - a.1))
 }
 
 /// The condition-list function's family and its list's place among the arguments: the
@@ -887,3 +937,7 @@ mod tests {
         assert_eq!(family("getweaponscopeeffectshader"), None);
     }
 }
+
+#[cfg(test)]
+#[path = "nvse_one111_vector_tests.rs"]
+mod vector_tests;

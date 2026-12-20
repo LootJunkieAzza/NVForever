@@ -206,7 +206,7 @@ pub(super) fn join_as_test_guest(code: &str, password: &str, load_order: &str) {
     let spawned = std::thread::Builder::new().name("coop-test-guest".into()).spawn(move || {
         let me = Identity::generate();
         let token = stack::token_of(&me.public());
-        let (st, control) = match Stack::join_online(&service, code, &name, &load_order, &edition, &password, me) {
+        let (st, control) = match Stack::join_online(&service, code, &name, nvf_coop::online::GuestProfile { load_order_hash: &load_order, plugins: &[], edition: &edition }, &password, me) {
             Ok(s) => s,
             Err(e) => {
                 warn!("co-op test guest: cannot open a socket: {e}");

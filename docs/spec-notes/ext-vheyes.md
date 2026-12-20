@@ -42,7 +42,8 @@ pages' "no stored data" [decision: NVForever keeps no Stewie's Tweaks "Remember 
 Ammos" data].
 
 Follow-ups: the engine's sky does not read `moon_look` or tell the angle, and its model
-loader does not take `take_rebuild_3d`. Until the engine takes them, the three engine
+loader does not take `take_rebuild_3d` (nvf-play's combat takes `take_allow_attack`, and its
+script frame `take_clamp_requests`, #9198, every frame). The three engine
 queues of these batches (`take_rebuild_3d`, `take_clamp_requests`, `take_allow_attack`)
 hold a reference once however often it is asked for, and at most `QUEUE_LIMIT` (1,024),
 the oldest going first, so a script asking every frame cannot grow them
