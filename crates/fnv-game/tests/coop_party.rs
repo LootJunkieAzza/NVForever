@@ -10,7 +10,7 @@ use fnv_esm::raw::Subrecord;
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::coop_party::{Notice, Refusal, Reply, Request, Then, Told, GOODBYE_WAIT, MIN_GAP, WAIT};
 use fnv_game::data::{info_flag, topic_type};
-use fnv_game::game::{Game, GameConfig};
+use fnv_game::game::{menus, Game, GameConfig};
 use fnv_game::trace::EventKind;
 use fnv_game::GameData;
 use fnv_script::FunctionTable;
@@ -57,6 +57,8 @@ const SHOW_BARTER_MENU: u16 = 0x1173;
 const SET_PLAYER_TEAMMATE: u16 = 0x11C5;
 const GET_ITEM_COUNT: u16 = 47;
 const GET_ACTOR_VALUE: u16 = 14;
+const GET_STAGE: u16 = 58;
+const GET_IN_SAME_CELL: u16 = 32;
 const SPEECH: u32 = 43;
 
 fn u32b(v: u32) -> Vec<u8> {
@@ -100,6 +102,33 @@ fn speaks_well() -> Subrecord {
     sub(b"CTDA", d)
 }
 
+/// A condition on the subject (the speaker): `function param <cmp> value`, `cmp` the CTDA's
+/// type byte (0x00 equal, 0x60 greater or equal).
+fn on_speaker(cmp: u8, value: f32, function: u16, param: u32) -> Subrecord {
+    let mut d = vec![cmp, 0, 0, 0];
+    d.extend(value.to_le_bytes());
+    d.extend(function.to_le_bytes());
+    d.extend([0, 0]);
+    d.extend(param.to_le_bytes());
+    d.extend([0u8; 4]);
+    d.extend(0u32.to_le_bytes());
+    d.extend([0u8; 4]);
+    sub(b"CTDA", d)
+}
+
+/// The greeting's conditions ([`Opts`]).
+fn hello_conds(needs_key: bool, story: bool) -> Vec<Subrecord> {
+    let mut c = Vec::new();
+    if needs_key {
+        c.push(carries(KEY));
+    }
+    if story {
+        c.push(on_speaker(0x60, 10.0, GET_STAGE, QC));
+        c.push(on_speaker(0x00, 1.0, GET_IN_SAME_CELL, FormId::PLAYER_REF.0));
+    }
+    c
+}
+
 fn info(id: u32, flags: u16, text: &str, conds: Vec<Subrecord>, end: Vec<Subrecord>) -> Vec<u8> {
     let trdt = [u32b(0), u32b(50), vec![0; 4], vec![1, 0, 0, 0], u32b(0), vec![0; 4]].concat();
     let mut s = vec![sub(b"DATA", vec![0, 0, flags as u8, (flags >> 8) as u8]), sub(b"QSTI", u32b(QC))];
@@ -129,14 +158,21 @@ struct Opts {
     hello_needs_key: bool,
     /// An intercom (a talking activator) beside the clerk.
     intercom: bool,
+    /// No repair topic. A guest may use a repairer's line on its own game (`Game::guest_lines`),
+    /// so a fixture with one always has a line for the guest.
+    no_repair: bool,
     /// A top-level farewell of the clerk's own: flagged Goodbye, no script, no choices.
     farewell: bool,
     /// The clerk is a companion: a hire line whose result is `ClerkREF.SetPlayerTeammate 1`.
     companion: bool,
+    /// The greeting is a story step's (#8918, Trudy's in Ghost Town Gunfight): said once the
+    /// quest is at stage 10, to a player in the clerk's cell (`GetStage QClerk >= 10`,
+    /// `GetInSameCell PlayerRef == 1`, both on the clerk).
+    hello_story: bool,
 }
 
 fn plugin_bytes(o: Opts) -> Vec<u8> {
-    let Opts { hello_flags, trade, submenu, hello_needs_key, intercom, farewell, companion } = o;
+    let Opts { hello_flags, trade, submenu, hello_needs_key, intercom, no_repair, farewell, companion, hello_story } = o;
     let misc = |id: u32, edid: &str| record(b"MISC", 0, id, &[sub(b"EDID", z(edid)), sub(b"DATA", [1i32.to_le_bytes(), 0f32.to_le_bytes()].concat())]);
     let qust = record(
         b"QUST",
@@ -167,12 +203,12 @@ fn plugin_bytes(o: Opts) -> Vec<u8> {
     let top_level = 2u8;
     let farewell = if farewell { topic(T_FAREWELL, "TestFarewell", topic_type::TOPIC, top_level, info(I_FAREWELL, info_flag::GOODBYE, "See you", vec![], unit(0, &[], &[], &[]))) } else { Vec::new() };
     let dial = [
-        topic(GREETING, "GREETING", topic_type::TOPIC, 0, info(I_HELLO, hello_flags, "Welcome", if hello_needs_key { vec![carries(KEY)] } else { vec![] }, unit(0, &[], &[], &[]))),
+        topic(GREETING, "GREETING", topic_type::TOPIC, 0, info(I_HELLO, hello_flags, "Welcome", hello_conds(hello_needs_key, hello_story), unit(0, &[], &[], &[]))),
         topic(GOODBYE, "GOODBYE", topic_type::CONVERSATION, 0, info(I_BYE, info_flag::GOODBYE, "Bye", vec![], unit(0, &[], &[], &[]))),
         topic(T_DELIVER, "TestDeliver", topic_type::TOPIC, top_level, info(I_DELIVER, 0, "Here is the key", vec![carries(KEY)], deliver)),
         topic(T_CHAT, "TestChat", topic_type::TOPIC, top_level, info(I_CHAT, 0, "Nice weather", vec![], unit(0, &[], &[], &[]))),
         topic(T_SPEECH, "TestSpeech", topic_type::TOPIC, top_level, info(I_SPEECH, 0, "Let me persuade you", vec![speaks_well()], unit(0, &[], &[], &[]))),
-        topic(T_REPAIR, "TestRepair", topic_type::TOPIC, top_level, info(I_REPAIR, 0, "I can repair that", vec![], repair)),
+        if no_repair { Vec::new() } else { topic(T_REPAIR, "TestRepair", topic_type::TOPIC, top_level, info(I_REPAIR, 0, "I can repair that", vec![], repair)) },
         trade_topic,
         ask,
         farewell,
@@ -207,7 +243,7 @@ fn fixture() -> Fixture {
 }
 
 fn fixture_with(hello_flags: u16, trade: bool) -> Fixture {
-    fixture_opts(Opts { hello_flags, trade, ..Opts::default() })
+    fixture_opts(Opts { hello_flags, trade, no_repair: true, ..Opts::default() })
 }
 
 fn fixture_opts(o: Opts) -> Fixture {
@@ -410,6 +446,84 @@ fn nobody_else_may_be_in_a_conversation_with_the_npc() {
 }
 
 #[test]
+fn the_hosts_pip_boy_after_its_own_talk_does_not_hold_a_guests_talk() {
+    // #8167: the host talked to the NPC, left, and opened the Pip-Boy; the guest was
+    // refused as Busy ("someone else is talking") until the Pip-Boy closed.
+    let f = fixture();
+    let (mut host, guest) = host_with_guest(&f, 100.0);
+    host.start_dialogue(clerk(), None).unwrap();
+    assert!(host.end_dialogue());
+    assert!(host.dialogue.is_none(), "the host's talk is over");
+    for page in [menus::INVENTORY, menus::STATS, menus::MAP] {
+        host.open_menu(page);
+        assert!(!host.party_held(), "the Pip-Boy ({page}) holds no guest request");
+        let mark = host.events.len();
+        let r = open(&mut host, guest, &[]);
+        assert_eq!(r.lines, vec![(FormId(GREETING), FormId(I_HELLO))], "the greeting is said through under the host's Pip-Boy");
+        let at = choices(&r).iter().position(|i| *i == FormId(I_CHAT)).unwrap();
+        let r = host.party_pick(1, Some(guest), &items(&[]), at, FormId(I_CHAT));
+        assert_eq!(r.lines, vec![(FormId(T_CHAT), FormId(I_CHAT))], "a pick runs too");
+        assert!(matches!(r.then, Then::Choices { .. }));
+        assert_eq!(host.menu, Some(page), "the host's Pip-Boy is still open on the same page");
+        assert!(host.dialogue.is_none(), "the host's screen is not in a conversation");
+        assert!(
+            !host.events[mark..].iter().any(|e| matches!(e.kind, EventKind::MenuOpened { .. } | EventKind::MenuClosed { .. })),
+            "setting the Pip-Boy aside opens and closes nothing for the host"
+        );
+        assert!(host.party_leave(1));
+        host.close_menu();
+    }
+}
+
+#[test]
+fn a_host_in_another_menu_or_loading_is_busy_and_nobody_is_said_to_talk() {
+    let f = fixture();
+    let (mut host, guest) = host_with_guest(&f, 100.0);
+    // A talk is open before the host's menu opens.
+    let r = open(&mut host, guest, &[]);
+    let at = choices(&r).iter().position(|i| *i == FormId(I_CHAT)).unwrap();
+    host.open_menu(menus::SLEEP_WAIT);
+    assert!(host.party_held());
+    assert_eq!(open(&mut host, guest, &[]).then, Then::Refused(Refusal::HostBusy), "not Busy: nobody talks to the NPC");
+    assert_eq!(host.party_pick(1, Some(guest), &items(&[]), at, FormId(I_CHAT)).then, Then::Refused(Refusal::HostBusy));
+    assert!(host.party.talks.contains_key(&1), "a held pick keeps the guest's talk");
+    assert_eq!(host.menu, Some(menus::SLEEP_WAIT));
+    host.close_menu();
+    // Once it closes, the same pick runs.
+    assert!(!host.party_held());
+    let r = host.party_pick(1, Some(guest), &items(&[]), at, FormId(I_CHAT));
+    assert_eq!(r.lines, vec![(FormId(T_CHAT), FormId(I_CHAT))]);
+    // A loading screen holds as a menu does.
+    host.loading = true;
+    assert_eq!(open(&mut host, guest, &[]).then, Then::Refused(Refusal::HostBusy));
+    host.loading = false;
+    // The refusal crosses the wire by its own code.
+    assert_eq!(Refusal::from_code(Refusal::HostBusy.code()), Some(Refusal::HostBusy));
+    assert_ne!(Refusal::HostBusy.code(), Refusal::Busy.code());
+}
+
+#[test]
+fn a_guest_told_the_host_is_busy_keeps_its_talk_and_may_ask_again() {
+    let f = fixture();
+    let (mut host, stand_in) = host_with_guest(&f, 100.0);
+    let mut guest = talking(&f, &mut host, stand_in);
+    let before = shown(&guest);
+    let at = before.iter().position(|i| *i == FormId(I_CHAT)).unwrap();
+    guest.choose(at).unwrap();
+    guest.party_reply(Reply::refused(Refusal::HostBusy));
+    assert_eq!(shown(&guest), before, "the choices are back, none left out");
+    assert!(guest.party.guest.is_some(), "the talk is still open");
+    assert_eq!(guest.party.notice, Some(Notice::PickRefused(Refusal::HostBusy)));
+    // An opening the host is too busy for leaves the guest free, told why.
+    let mut guest = game(&f, true);
+    guest.party.remote = true;
+    guest.start_dialogue(clerk(), None).unwrap();
+    guest.party_reply(Reply::refused(Refusal::HostBusy));
+    assert!(guest.dialogue.is_none() && guest.party.guest.is_none());
+    assert_eq!(guest.party.refused, Some(Refusal::HostBusy));
+}
+
+#[test]
 fn the_guests_game_says_the_hosts_lines_asks_for_its_picks_and_takes_the_items() {
     let f = fixture();
     let (mut host, stand_in) = host_with_guest(&f, 100.0);
@@ -419,7 +533,7 @@ fn the_guests_game_says_the_hosts_lines_asks_for_its_picks_and_takes_the_items()
     // E on the clerk: a request goes out and nothing opens yet.
     assert_eq!(guest.start_dialogue(clerk(), None), Ok(FormId(0)));
     assert!(guest.dialogue.is_none());
-    assert_eq!(guest.party.out, vec![Request::Open { actor: clerk() }]);
+    assert_eq!(guest.party.out, vec![Request::Open { actor: clerk(), topic: None }]);
     guest.party.out.clear();
     // The host's answer opens it; the greeting is said here, and run by no script here.
     let r = open(&mut host, stand_in, &[(KEY, 1)]);
@@ -454,13 +568,13 @@ fn the_guests_game_says_the_hosts_lines_asks_for_its_picks_and_takes_the_items()
 #[test]
 fn without_party_mode_a_guest_gets_no_talk_where_only_a_way_out_is_left() {
     // A clerk with nothing for a guest: no Talk, and no conversation opens.
-    let f = fixture();
+    let f = fixture_opts(Opts { no_repair: true, ..Opts::default() });
     let mut guest = game(&f, true);
     assert!(!guest.guest_can_talk(clerk()));
     assert!(guest.start_dialogue(clerk(), None).is_err());
     assert!(guest.dialogue.is_none());
     // A farewell alone must not open a guest conversation [design, #7757].
-    let f = fixture_opts(Opts { farewell: true, ..Opts::default() });
+    let f = fixture_opts(Opts { farewell: true, no_repair: true, ..Opts::default() });
     let mut guest = game(&f, true);
     assert!(!guest.guest_can_talk(clerk()));
     assert!(guest.start_dialogue(clerk(), None).is_err());
@@ -472,7 +586,7 @@ fn without_party_mode_a_guest_gets_no_talk_where_only_a_way_out_is_left() {
 
 #[test]
 fn without_party_mode_a_vendor_keeps_talk_and_its_trade_beside_its_own_farewell() {
-    let f = fixture_opts(Opts { trade: true, farewell: true, ..Opts::default() });
+    let f = fixture_opts(Opts { trade: true, farewell: true, no_repair: true, ..Opts::default() });
     let mut guest = game(&f, true);
     assert!(guest.guest_can_talk(clerk()));
     assert!(guest.start_dialogue(clerk(), None).is_ok());
@@ -485,7 +599,7 @@ fn without_party_mode_a_vendor_keeps_talk_and_its_trade_beside_its_own_farewell(
 fn with_party_mode_on_a_guest_is_offered_the_hosts_talk_with_nothing_of_its_own() {
     // Party mode: the host's world runs the talk, quest topics included, so a clerk with
     // nothing for a default guest still talks to a party guest.
-    let f = fixture_opts(Opts { farewell: true, ..Opts::default() });
+    let f = fixture_opts(Opts { farewell: true, no_repair: true, ..Opts::default() });
     let (mut host, guest) = host_with_guest(&f, 100.0);
     let offered = choices(&open(&mut host, guest, &[]));
     assert!(offered.contains(&FormId(I_CHAT)), "{offered:?}");
@@ -493,7 +607,7 @@ fn with_party_mode_on_a_guest_is_offered_the_hosts_talk_with_nothing_of_its_own(
     let mut party_guest = game(&f, true);
     party_guest.party.remote = true;
     assert_eq!(party_guest.start_dialogue(clerk(), None), Ok(FormId(0)));
-    assert_eq!(party_guest.party.out, vec![Request::Open { actor: clerk() }]);
+    assert_eq!(party_guest.party.out, vec![Request::Open { actor: clerk(), topic: None }]);
 }
 
 #[test]
@@ -558,9 +672,74 @@ fn a_refused_opening_leaves_the_guest_free_and_says_why() {
     assert!(guest.start_dialogue(clerk(), None).is_ok());
 }
 
+/// #7518: a script's force greet of a Party mode guest (StartConversation, a story's
+/// opening talk such as Old World Blues' Think Tank) is asked of the host with its topic, and
+/// the host's world says that topic's line to the guest.
+#[test]
+fn a_party_guests_script_force_greet_is_asked_of_the_host_with_its_topic() {
+    let f = fixture();
+    let (mut host, stand_in) = host_with_guest(&f, 100.0);
+    let mut guest = game(&f, true);
+    guest.party.remote = true;
+    assert_eq!(guest.force_greet(clerk(), Some(FormId(T_CHAT))), Ok(FormId(0)));
+    assert!(guest.dialogue.is_none(), "nothing opens before the host answers");
+    assert_eq!(guest.party.out, vec![Request::Open { actor: clerk(), topic: Some(FormId(T_CHAT)) }]);
+    assert!(guest.force_greet(clerk(), Some(FormId(T_CHAT))).is_err(), "one request at a time: a script that asks again waits");
+    // The host runs the script's topic, not the greeting.
+    let r = host.party_open_topic(1, Some(stand_in), &items(&[]), clerk(), Some(FormId(T_CHAT)));
+    assert_eq!(r.lines, vec![(FormId(T_CHAT), FormId(I_CHAT))]);
+    guest.events.clear();
+    guest.party_reply(r);
+    assert!(guest.dialogue.as_ref().is_some_and(|c| c.line.as_ref().is_some_and(|l| l.info == FormId(I_CHAT))));
+    assert!(guest.events.iter().any(|e| matches!(e.kind, EventKind::DialogueStarted { actor, topic } if actor == clerk() && topic == FormId(T_CHAT))));
+    // A force greet with no topic (the greeting) goes as the player's own open does.
+    let mut guest = game(&f, true);
+    guest.party.remote = true;
+    guest.force_greet(clerk(), None).unwrap();
+    assert_eq!(guest.party.out, vec![Request::Open { actor: clerk(), topic: None }]);
+}
+
+/// #7518: the host's refusal of a script's force greet is not put on the guest's screen (the
+/// player asked for nothing; the script asks again), and the guest is free to ask again.
+#[test]
+fn a_refused_force_greet_is_not_told_on_the_guests_screen() {
+    let f = fixture();
+    let mut guest = game(&f, true);
+    guest.party.remote = true;
+    guest.force_greet(clerk(), None).unwrap();
+    guest.party_reply(Reply::refused(Refusal::Busy));
+    assert!(guest.dialogue.is_none() && guest.party.opening.is_none());
+    assert_eq!(guest.party.refused, None, "not the player's own ask");
+    // The player's own ask after it (a moment later: one request each MIN_GAP) is told as ever.
+    later(&mut guest);
+    guest.start_dialogue(clerk(), None).unwrap();
+    guest.party_reply(Reply::refused(Refusal::Busy));
+    assert_eq!(guest.party.refused, Some(Refusal::Busy));
+}
+
+/// #7518: without Party mode a guest's script force greet is refused (the host's game holds
+/// that talk), and for a while E on the actor says to wait for the host instead of nothing.
+#[test]
+fn without_party_mode_a_guests_refused_force_greet_marks_the_talk_as_the_hosts() {
+    let f = fixture();
+    let mut guest = game(&f, true);
+    assert!(!guest.host_holds_talk(clerk()));
+    let why = guest.force_greet(clerk(), None).unwrap_err();
+    assert!(why.contains("the host's game holds this talk"), "{why}");
+    assert!(guest.dialogue.is_none() && guest.party.out.is_empty(), "nothing opens, nothing is sent");
+    assert!(guest.host_holds_talk(clerk()));
+    // Forgotten a while after the script's last ask.
+    guest.time += fnv_game::coop::HOST_TALK_HOLD + 1.0;
+    assert!(!guest.host_holds_talk(clerk()));
+    // The host's own game is not a guest's: its force greet opens as ever and marks nothing.
+    let mut host = game(&f, false);
+    assert!(host.force_greet(clerk(), None).is_ok() && host.dialogue.is_some());
+    assert!(!host.host_holds_talk(clerk()));
+}
+
 #[test]
 fn with_party_mode_off_a_guest_talks_as_it_always_did() {
-    let f = fixture();
+    let f = fixture_opts(Opts { no_repair: true, ..Opts::default() });
     let mut guest = game(&f, true);
     assert!(!guest.party.remote);
     // No trade or game at this clerk: the guest has nothing to talk about, and no request goes out.
@@ -653,6 +832,45 @@ fn an_npc_a_script_walks_is_measured_where_it_is_drawn() {
 }
 
 #[test]
+fn a_drawn_npc_is_in_the_host_players_space_whatever_cell_the_world_state_keeps() {
+    let f = fixture();
+    let (mut host, guest) = host_with_guest(&f, 100.0);
+    let (space, at) = host.space_pos(clerk()).unwrap();
+    // The engine draws the host's space even when the world's state has no place for the host
+    // player and still keeps the clerk in a cell of another space (the AI walked it out of an
+    // interior and has not said so yet).
+    assert_eq!(host.space_pos(FormId::PLAYER_REF), None, "the world's state has no place for the host player");
+    host.world.get(clerk()).unwrap().cell = Some(FormId(0x0000_0201));
+    assert_ne!(host.space_pos(clerk()).map(|s| s.0), Some(space), "the world's state has it elsewhere");
+    assert_eq!(open(&mut host, guest, &[]).then, Then::Refused(Refusal::OutOfReach), "by the world's state alone it is in another space");
+    host.party.talks.clear();
+    host.party.drawn_space = Some(space);
+    host.party.drawn.insert(clerk(), at);
+    let r = open(&mut host, guest, &[]);
+    assert!(matches!(r.then, Then::Choices { .. }), "drawn beside the guest in the host's drawn space: within reach: {:?}", r.then);
+}
+
+#[test]
+fn an_undrawn_follower_is_measured_where_it_is_simulated() {
+    let f = fixture();
+    let (mut host, guest) = host_with_guest(&f, 100.0);
+    let (old, at) = host.space_pos(clerk()).unwrap();
+    let space = FormId(0x1234_5678);
+    host.party.spots.insert(1, (space, at));
+    assert_eq!(open(&mut host, guest, &[]).then, Then::Refused(Refusal::OutOfReach));
+    host.party.talks.clear();
+    host.party.undrawn.insert(clerk(), (space, [at[0] + 100.0, at[1], at[2]]));
+    let r = open(&mut host, guest, &[]);
+    assert!(matches!(r.then, Then::Choices { .. }), "simulated beside the guest: {:?}", r.then);
+    host.party.talks.clear();
+    host.party.undrawn.insert(clerk(), (space, [at[0] + 500.0, at[1], at[2]]));
+    assert_eq!(open(&mut host, guest, &[]).then, Then::Refused(Refusal::OutOfReach));
+    host.party.talks.clear();
+    host.party.undrawn.insert(clerk(), (old, at));
+    assert_eq!(open(&mut host, guest, &[]).then, Then::Refused(Refusal::OutOfReach));
+}
+
+#[test]
 fn a_guest_with_no_place_known_is_told_so_and_not_that_it_is_out_of_reach() {
     let f = fixture();
     let (mut host, _) = host_with_guest(&f, 50.0);
@@ -682,7 +900,7 @@ fn an_npc_nothing_has_moved_is_where_the_plugin_placed_it() {
 fn a_greeting_that_only_takes_leave_is_said_to_the_guest_and_ends_the_talk() {
     // The greeting has the Goodbye flag: the host's own talk would open no conversation,
     // and a guest heard "nothing to say" for it. It hears the line, and the talk is over.
-    let f = fixture_with(info_flag::GOODBYE, false);
+    let f = fixture_opts(Opts { hello_flags: info_flag::GOODBYE, no_repair: true, ..Opts::default() });
     let (mut host, guest) = host_with_guest(&f, 100.0);
     let r = open(&mut host, guest, &[]);
     assert_eq!(r.lines, vec![(FormId(GREETING), FormId(I_HELLO))]);
@@ -763,7 +981,7 @@ fn the_trade_is_not_added_inside_a_lines_own_choices_and_goodbye_stays_last() {
 fn an_npc_with_no_line_for_the_guest_still_trades_with_it() {
     // The greeting is for whoever carries the key; the guest does not, so the host's own
     // game has no greeting for it. Without Party mode the guest is offered the trade.
-    let f = fixture_opts(Opts { trade: true, hello_needs_key: true, ..Opts::default() });
+    let f = fixture_opts(Opts { trade: true, hello_needs_key: true, no_repair: true, ..Opts::default() });
     let mut default_guest = game(&f, true);
     assert!(default_guest.start_dialogue(clerk(), None).is_ok());
     let (mut host, guest) = host_with_guest(&f, 100.0);
@@ -771,8 +989,8 @@ fn an_npc_with_no_line_for_the_guest_still_trades_with_it() {
     let offered = choices(&r);
     assert!(offered.contains(&FormId(I_TRADE)) && offered.contains(&FormId(I_BYE)), "{offered:?}");
     assert!(!offered.contains(&FormId(I_CHAT)), "no quest topics without a greeting: {offered:?}");
-    // A NPC with nothing to trade still has nothing to say.
-    let f = fixture_opts(Opts { hello_needs_key: true, ..Opts::default() });
+    // An NPC with nothing to trade or repair still has nothing to say.
+    let f = fixture_opts(Opts { hello_needs_key: true, no_repair: true, ..Opts::default() });
     let (mut host, guest) = host_with_guest(&f, 100.0);
     assert_eq!(open(&mut host, guest, &[]).then, Then::Refused(Refusal::NothingToSay));
 }
@@ -796,6 +1014,83 @@ fn a_talking_activator_is_served_and_picked_through_where_the_guest_stands() {
     let r = host.party_pick(1, Some(guest), &items(&[]), at, FormId(I_CHAT));
     assert_ne!(r.then, Then::Refused(Refusal::OutOfReach), "the clerk is far, the intercom is where the guest is");
     assert!(choices(&r).contains(&FormId(I_TRADE)), "the trade is still on offer after a pick");
+}
+
+/// Ticks the host until no line is left on it (at most a minute of game time).
+fn until_quiet(g: &mut Game) {
+    for _ in 0..2000 {
+        if g.speech.is_empty() {
+            return;
+        }
+        g.tick();
+    }
+    panic!("a line never ended: {:?}", g.speech.iter().map(|s| s.info).collect::<Vec<_>>());
+}
+
+/// The host hears the NPC a guest talks to: its world says the reply's lines after the
+/// answer, one after another, said to the guest's actor and run by no script again; a new
+/// answer cuts the line of the one before; a guest that leaves lets the line end and drops
+/// the rest [observed: in game, NVForever co-op, 2026-12-11: "host cant hear
+/// NPCs when guest is talking to them"].
+#[test]
+fn the_hosts_world_says_a_guests_talk_for_the_others_to_hear() {
+    let f = fixture();
+    let (mut host, guest) = host_with_guest(&f, 100.0);
+    let r = open(&mut host, guest, &[]);
+    assert!(host.speech.is_empty(), "nothing is said during the answer's own run");
+    host.party_echo_tick();
+    let said: Vec<_> = host.speech.iter().map(|s| (s.speaker, s.target, s.info, s.end_ran, s.remote)).collect();
+    assert_eq!(said, vec![(clerk(), Some(guest), FormId(I_HELLO), true, false)], "the greeting, to the guest's actor, its script already run");
+    // Nothing more until it ends; then the queue is done.
+    host.party_echo_tick();
+    assert_eq!(host.speech.len(), 1);
+    until_quiet(&mut host);
+    host.party_echo_tick();
+    assert!(host.speech.is_empty() && host.party.echo.is_empty());
+    // A pick is said the same way.
+    let at = choices(&r).iter().position(|i| *i == FormId(I_CHAT)).unwrap();
+    let r = host.party_pick(1, Some(guest), &items(&[]), at, FormId(I_CHAT));
+    host.party_echo_tick();
+    assert_eq!(host.speech.iter().map(|s| s.info).collect::<Vec<_>>(), vec![FormId(I_CHAT)]);
+    // The next answer comes before it ends: that line is cut, the new one said.
+    let at = choices(&r).iter().position(|i| *i == FormId(I_CHAT)).unwrap();
+    host.party_pick(1, Some(guest), &items(&[]), at, FormId(I_CHAT));
+    assert!(host.speech.is_empty(), "the line of the answer before is cut");
+    host.party_echo_tick();
+    assert_eq!(host.speech.len(), 1);
+    // The guest leaves: the line ends as it would, nothing more is said.
+    assert!(host.party_leave(1));
+    until_quiet(&mut host);
+    host.party_echo_tick();
+    assert!(host.speech.is_empty() && host.party.echo.is_empty());
+}
+
+/// The guest of the talk says the NPC's lines itself, so the host world's copy of them is not
+/// heard there a second time; another NPC's lines from the host still are.
+#[test]
+fn a_guest_does_not_hear_its_own_talk_from_the_host_a_second_time() {
+    let f = fixture();
+    let (mut host, stand_in) = host_with_guest(&f, 100.0);
+    let mut guest = game(&f, true);
+    guest.party.remote = true;
+    assert_eq!(guest.start_dialogue(clerk(), None), Ok(FormId(0)));
+    let r = open(&mut host, stand_in, &[]);
+    host.party_echo_tick();
+    // The host's line as the guest has it: to this player.
+    let mut copy = host.speech[0].clone();
+    copy.target = Some(FormId::PLAYER_REF);
+    // Still waiting for the answer: the copy is not heard.
+    guest.set_remote_speech(vec![copy.clone()], |_| false);
+    assert!(guest.speech.iter().all(|s| !s.remote), "waiting to open: {:?}", guest.speech);
+    guest.party_reply(r);
+    guest.set_remote_speech(vec![copy.clone()], |_| false);
+    assert!(guest.speech.iter().all(|s| !s.remote), "in the talk: {:?}", guest.speech);
+    assert!(guest.dialogue.as_ref().is_some_and(|c| c.line.as_ref().is_some_and(|l| l.info == FormId(I_HELLO))), "its own line goes on");
+    // Said to another player, it is heard as any line of the host's world.
+    let mut other = copy;
+    other.target = Some(FormId(0xFE00_C002));
+    guest.set_remote_speech(vec![other], |_| false);
+    assert_eq!(guest.speech.iter().filter(|s| s.remote).count(), 1);
 }
 
 #[test]
@@ -991,4 +1286,43 @@ fn a_party_guest_sends_a_companions_hire_line_over_the_companions_wire() {
     // The host runs it as the companions' wire does: the guest leads the clerk.
     assert_eq!(host.coop_companion_line(HIRER, clerk(), FormId(I_HIRE)), Ok(true));
     assert_eq!(host.coop_party.leader_of(clerk()), Some(HIRER));
+}
+
+/// #8918: a story greeting the host gives a guest beside the NPC while the host stands
+/// elsewhere. Its quest condition reads the host's quest (the shared story); its condition on
+/// the player's place reads the guest, the player of that talk, so the guest is greeted
+/// though the host is in another cell. The host's own talk still reads the host's place.
+#[test]
+fn a_guest_beside_the_npc_gets_its_story_greeting_while_the_host_is_away() {
+    let f = fixture_opts(Opts { hello_story: true, ..Opts::default() });
+    let (mut host, guest) = host_with_guest(&f, 100.0);
+    host.world.get(FormId::PLAYER_REF).unwrap().cell = Some(FormId(0x201));
+    assert!(host.set_stage(FormId(QC), 10));
+    let r = open(&mut host, guest, &[]);
+    assert_eq!(r.lines.first().map(|l| l.1), Some(FormId(I_HELLO)), "greeted: {r:?}");
+    host.party_leave(1);
+    assert_eq!(host.party.acting_at, None, "the guest's place is the player's only for its request");
+    assert_eq!(host.select_line(clerk(), Some(FormId::PLAYER_REF), FormId(GREETING)), None, "the host is not in the clerk's cell: its own talk is not greeted so");
+    let why = host.why_nothing_to_say(clerk(), Some(FormId::PLAYER_REF), FormId(GREETING));
+    assert!(why.contains(&hello_id()) && why.contains("GetInSameCell") && !why.contains("GetStage"), "{why}");
+}
+
+/// #8918: the quest side of the same greeting is the host's: before its stage, a guest beside
+/// the NPC has nothing to say from it, and the refusal names the condition that held it back.
+#[test]
+fn a_story_greeting_waits_for_the_hosts_quest_and_says_which_condition_held_it() {
+    let f = fixture_opts(Opts { hello_story: true, no_repair: true, ..Opts::default() });
+    let (mut host, guest) = host_with_guest(&f, 100.0);
+    let r = open(&mut host, guest, &[]);
+    assert_eq!(r.then, Then::Refused(Refusal::NothingToSay), "{r:?}");
+    let why = host.why_nothing_to_say(clerk(), Some(FormId::PLAYER_REF), FormId(GREETING));
+    assert!(why.starts_with("1 line(s) of") && why.contains(&hello_id()) && why.contains("GetStage"), "{why}");
+    assert!(host.set_stage(FormId(QC), 10));
+    let r = open(&mut host, guest, &[]);
+    assert_eq!(r.lines.first().map(|l| l.1), Some(FormId(I_HELLO)), "at stage 10: {r:?}");
+}
+
+/// The greeting's FormID as the refusal's log line writes it.
+fn hello_id() -> String {
+    FormId(I_HELLO).to_string()
 }

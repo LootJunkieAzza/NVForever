@@ -242,7 +242,7 @@ impl Game<'_> {
         for (target, model) in &prev {
             if weapon_changed || !wanted.iter().any(|w| w.0 == *target && w.1 == *model) {
                 for &v in views {
-                    self.scene.attachment_change(FormId::PLAYER_REF, v, target, model, 2);
+                    self.scene.replay_attachment_change(FormId::PLAYER_REF, v, target, model, 2);
                     self.scene.detach_nodes_now(FormId::PLAYER_REF, v, model);
                 }
             }
@@ -251,7 +251,7 @@ impl Game<'_> {
             if weapon_changed || !prev.iter().any(|p| p.0 == *target && p.1 == *model) {
                 self.scene.want_model(model);
                 for &v in views {
-                    self.scene.attachment_change(FormId::PLAYER_REF, v, target, model, 3);
+                    self.scene.replay_attachment_change(FormId::PLAYER_REF, v, target, model, 3);
                 }
             }
             for &v in views {
@@ -563,7 +563,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         // The engine drops the reference to the floor beneath it [documented:
         // ClampToGround]: the game knows no ground, so the call waits for the engine
-        // (`Game::take_clamp_requests`; follow-up: the engine does not take it yet).
+        // (`Game::take_clamp_requests`, taken by nvf-play `script::apply_clamps`).
         "clamptoground" => {
             // A base form as the calling object stops the script [observed: jipppln
             // clamp.base, "script call failed"]: worded as the VM's NoReference, which

@@ -281,9 +281,9 @@ impl Range {
     pub fn of(rgba: &[u8]) -> Range {
         let mut r = Range { lo: [255; 3], hi: [0; 3], alpha_lo: 255, alpha_hi: 0 };
         for p in rgba.as_chunks::<4>().0 {
-            for c in 0..3 {
-                r.lo[c] = r.lo[c].min(p[c]);
-                r.hi[c] = r.hi[c].max(p[c]);
+            for (c, &v) in p[..3].iter().enumerate() {
+                r.lo[c] = r.lo[c].min(v);
+                r.hi[c] = r.hi[c].max(v);
             }
             r.alpha_lo = r.alpha_lo.min(p[3]);
             r.alpha_hi = r.alpha_hi.max(p[3]);
@@ -772,7 +772,7 @@ mod tests {
     /// The floors the built-ins get over real pictures (`NVF_PICTURE_SAMPLES=<folder>`), for the
     /// design doc; never run in CI (no pictures are committed).
     #[test]
-    #[ignore]
+    #[ignore = "needs sample pictures in NVF_PICTURE_SAMPLES (none are committed)"]
     fn floors_over_sample_pictures() {
         let Some(dir) = std::env::var_os("NVF_PICTURE_SAMPLES") else { return };
         let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
@@ -869,7 +869,7 @@ mod tests {
     /// decode_peaks_against_the_estimate -- --ignored --nocapture`; none are committed). Every
     /// peak stays within the budget; the line says how close the estimate came.
     #[test]
-    #[ignore]
+    #[ignore = "needs sample pictures in NVF_PICTURE_SAMPLES (none are committed)"]
     fn decode_peaks_against_the_estimate() {
         let Some(dir) = std::env::var_os("NVF_PICTURE_SAMPLES") else { return };
         let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();

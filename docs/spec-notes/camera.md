@@ -143,6 +143,17 @@ is not covered: the frames show no weapon.
   [design: the owner, 2026-10-20, "check its nif for the sight node"]. The crosshair is
   hidden while the sights come up [design: the owner, 2026-10-20]. The switch is on the
   settings page's Gameplay tab.
+- A kNVSE replacement of the down-the-sights clip (a pack's `2hraimis.kf`, made for the
+  original, which has no true iron sights) whose own pose is already down the sights
+  keeps its own distance of the sights
+  from the eye when that is more than the eye relief: the barrel within 1.5° of the view
+  and the sighting node within 0.6 units of the eye's line count in full, past 3° or
+  1.2 units not at all, eased between (`iron_sights::authored_share`, `kept_relief`)
+  [design: #6373; hypothesis: that the packs' clips hold the sights on the eye's line,
+  not checked with their files]. Lined up as the stock clips, the right hand came to
+  3 units ahead of the eye, and the sleeve and hand filled the lower middle of the view
+  with `Rock_SingleShotgun` and `Rock_CaravanShotgun` [observed: player reports
+  R-H5PF2BBV, R-M8GWGC6R]. The stock clips are lined up as before, whatever their pose. Observer check `6373-knvse-pack-aim-down-sights`.
 - Built in `engine/nvforever/src/iron_sights.rs`; smoke scenarios `true-iron-sights`,
   `true-iron-sights-laser`.
 
@@ -174,3 +185,16 @@ nif.xml NiCamera, its frustum fields (`schemas/nif/scene.json` NiCamera); observ
 horizontal angle of a 4:3 view, the vertical angle kept at other aspects ("Hor+", §3)
 [hypothesis: the observed 75° equals the default FOV setting, which §3 measured as 4:3
 horizontal]. It holds the angle to 15–120° [design: #6909].
+
+## 6. Explosion shake: overlapping shakes
+
+An explosion near the player shakes the view for a moment (`nvf-play` `shake`; its
+strength and length are ours [design], the original's not measured). When several shakes
+overlap, the view shakes as hard as the strongest of them is at that moment; they do not
+add up [hypothesis: #9055; observer check 9055-overlapping-explosion-shakes]. Until
+#9055 they added up, capped at twice one full shake. A script that places an explosion
+on every frame then held the view at that cap: Mothership Zeta's ship battle
+(`DLC05BridgeStarSpinSCRIPT`) places `DLC05FF01cartShake` on every frame for 60 s
+[documented: Zeta.esm, the script's source text; observed: player report R-J3Q8V88R].
+With the strongest-one rule the same explosion placed again and again holds one steady
+shake of that explosion's strength.

@@ -680,6 +680,11 @@ pub struct World<'a> {
     /// Lazy incremental cell -> materialised-refs index synced on demand [design].
     cell_index: std::sync::Mutex<ChangedCellIndex>,
     temporary_scene_bases: BTreeMap<FormId, TemporarySceneBase>,
+    /// The model each placed reference of a temporary scene base was placed with:
+    /// SetModelPath on a placed clone changes what
+    /// later placements draw, not the references already placed (#9132,
+    /// temporary-scene-bases.md) [hypothesis].
+    temporary_scene_ref_models: BTreeMap<FormId, Option<String>>,
     /// Globals set at run time (scripts, the clock); others keep their authored value.
     globals: BTreeMap<FormId, f32>,
     /// The digits of the time globals their f32 cannot hold.
@@ -843,6 +848,7 @@ impl<'a> World<'a> {
             sorted_refs: std::collections::BTreeSet::new(),
             cell_index: std::sync::Mutex::new(ChangedCellIndex::default()),
             temporary_scene_bases: BTreeMap::new(),
+            temporary_scene_ref_models: BTreeMap::new(),
             globals: BTreeMap::new(),
             fine_clock: clock::FineClock::default(),
             time_global_ids: TimeGlobalIds { hour: forms.by_edid(clock::GAME_HOUR), days_passed: forms.by_edid(clock::GAME_DAYS_PASSED) },
@@ -3101,17 +3107,33 @@ impl<'a> World<'a> {
         // Model-only scene bases and pickup-capable MISC. Other interactive types
         // need their own behavior before they can be placed as clones.
         let supported = self.forms.sig(descriptor.original).is_some_and(TemporarySceneBase::supports_kind);
-        if !supported || self.forms.sig(alias).is_some() || self.temporary_scene_bases.get(&alias).is_some_and(|old| old != &descriptor) {
+        // The original stays the alias's for the session; its model may change between
+        // placements (SetModelPath on a placed clone, #9132).
+        if !supported || self.forms.sig(alias).is_some() || self.temporary_scene_bases.get(&alias).is_some_and(|old| old.original != descriptor.original) {
             return Err(SimError::UnsupportedTemporaryBase(alias));
         }
         let reference = self.place(descriptor.original, cell, pos, rot, count)?;
         self.refs.get_mut(&reference).expect("place inserted this reference").base = alias;
+        // Each reference keeps the model it was placed with.
+        self.temporary_scene_ref_models.insert(reference, descriptor.model_override.clone());
         self.temporary_scene_bases.insert(alias, descriptor);
         Ok(reference)
     }
 
+    /// The alias's descriptor as its latest placement left it: the model the next
+    /// placement draws. [`World::temporary_scene_placement`] gives a placed reference's own.
     pub fn temporary_scene_base(&self, base: FormId) -> Option<&TemporarySceneBase> {
         self.temporary_scene_bases.get(&base)
+    }
+
+    /// The descriptor a placed reference of a temporary scene base is drawn with: its
+    /// alias's, with the model the reference was placed with (#9132). `None` for any
+    /// other reference.
+    pub fn temporary_scene_placement(&self, reference: FormId) -> Option<TemporarySceneBase> {
+        let base = self.refs.get(&reference)?.base;
+        let descriptor = self.temporary_scene_bases.get(&base)?;
+        let model_override = self.temporary_scene_ref_models.get(&reference).unwrap_or(&descriptor.model_override).clone();
+        Some(TemporarySceneBase { original: descriptor.original, model_override })
     }
 
     /// Definition used for activation and targeting. An admitted MISC alias borrows
@@ -3410,7 +3432,10 @@ impl<'a> World<'a> {
                 let s = self.get(target)?;
                 let (cell, pos, rot, owner) = (s.cell, s.pos, s.rot, s.extra.owner.or(owner).filter(|&o| o != FormId::PLAYER_REF));
                 let placed = self.place(*item, cell, pos, rot, 1)?;
-                self.get(placed)?.extra.owner = owner;
+                let left = self.get(placed)?;
+                left.extra.owner = owner;
+                // As a dropped item is: in co-op the one copy every player sees and takes.
+                left.player_drop = true;
                 Outcome::Disarmed { item: *item, placed: Some(placed) }
             }
             BaseData::Projectile { item: None, .. } => Outcome::NoDefault { sig: "PROJ".into() },

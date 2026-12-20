@@ -356,6 +356,7 @@ and `--graphics enhanced` over every row a look sets (`--benchmark-presets` is n
 | --- | --- |
 | Quality preset | It reads the rows it covers and sets none at the start; its Steam Deck first start writes the INI |
 | Adaptive quality | A benchmark measures fixed settings, which the governor would lower while it measures |
+| Texture streaming | A benchmark measures fixed settings, and streaming changes the textures loaded while it measures; it stays off there though the row is on by default (the test aid `NVF_TEXTURE_STREAMING` still turns it on where a benchmark runs the play mode) |
 | Head tracking, feet follow the ground, NPC diagonal movement, sky follows the game clock | Animation and the clock, not the picture; a benchmark's clock stands still |
 | Head tracking, feet follow the ground with `--benchmark-actors` | They cost processor time there, and keep the command line's state (`--no-head-tracking`, `--no-foot-ik`) |
 | Monitor, resolution, full screen, split layout, HDR output | The window is the benchmark's own (`--size`) |
@@ -1082,6 +1083,28 @@ one's reference and base), equal when two runs staged the same fighters;
 measuring ended. The upload does not send `battle`, `suite_version` or `scene_files` yet:
 whether the results server takes fields `nvf-benchmark/1` does not name is still to be
 confirmed, and the stock suite carries a battle, so every upload would include it.
+
+[design, #5089] `build` at the root says what built the engine that ran, so results of
+official builds stay apart from local, modified or unoptimised ones:
+
+| Field | Meaning |
+| --- | --- |
+| `provenance` | `official release`, `official nightly`, `fork build` or `local build` (`nvf_build::provenance()`) |
+| `official` | The project's own release or nightly workflow made it: `NVF_OFFICIAL_BUILD` and `NVF_BUILD_ORIGIN`, which `.github/workflows/build.yml` sets at build time. Self-reported by build-time variables, a label and never proof: no signature is checked |
+| `origin` | `NVF_BUILD_ORIGIN` (the workflow's repository), or `source` for a local build |
+| `commit` | The commit stamped into the executable at build time (`build.rs` `commit_file`, #7894); `null` when the build recorded none |
+| `profile`, `opt_level` | Cargo's `PROFILE` (`release` or `debug`, the profile the build's own inherits from) and `OPT_LEVEL` for the engine crate [documented: The Cargo Book, "Environment variables Cargo sets for build scripts"]: `release`/`3` for `--release`, `release`/`1` for `cargo quick` |
+| `debug_assertions` | Built with debug assertions |
+| `uncommitted_files` | Only with a source checkout that is still at the build's commit (`engine_revision` set): how many files under `engine/`, `crates/` and the root Cargo files `git status --porcelain` lists when the run starts. Whether the executable was built with them is not known |
+
+`benchmark.md` (which the launcher's results view shows) names the build in a line under
+its title, ending `an official unmodified build` only for an official build with
+`release`, opt-level 3, no debug assertions and no uncommitted files known, and `not an
+official unmodified build: keep these numbers apart from official results` otherwise. It
+also lists the plugins the scenes ran with (`conditions.plugins`, in load order, by file
+name; one list when every scene had the same). Neither changes `compare`, and the upload
+keeps its own `build` (`version`, `revision`, `official`) until the results server is known
+to take more.
 
 [design] Load time starts at child entry (in a shared process, at the travel into the
 scene) and ends when the streamer settles and generated terrain has no pending work. The camera stays at the first key for at least

@@ -6,13 +6,13 @@
 //! - **Level** [documented: GECK wiki Stats Tab pages]: ACBS level, or with "PC Level
 //!   Mult" the player's level × the multiplier, kept within the calculated minimum and
 //!   maximum (a maximum of 0 is none).
-//! - **Maximum health** (the base of Health, code 16; `crate::actor_values` has the
-//!   other values), from permanent Endurance:
-//!   - player: `fAVDHealthEnduranceOffset` + Endurance × `fAVDHealthEnduranceMult` +
-//!     (level − 1) × `fAVDHealthLevelMult` + its NPC_ Base Health;
+//! - **Maximum health** (the natural base of Health, code 16):
+//!   - player: `fAVDHealthEnduranceOffset` + permanent Endurance × `fAVDHealthEnduranceMult`
+//!     + (level − 1) × `fAVDHealthLevelMult` + its NPC_ Base Health;
 //!   - NPC: Base Health + (Endurance − 1) × `fAVDNPCHealthEnduranceMult`, plus (level
-//!     − 1) × `fAVDNPCHealthLevelMult` when its stats are auto-calculated ("Auto-calc
-//!     stats"); a hand-set NPC's level adds nothing;
+//!     − 1) × `fAVDNPCHealthLevelMult` on the auto-calculated path. That path uses the
+//!     Stats supplier's unmodified Endurance; hand-set NPCs use permanent Endurance
+//!     and no level term [observed: docs/spec-notes/npc-natural-health.md];
 //!   - creature: its DATA Health.
 //!
 //!   [documented: the settings' names and values are in the masters, combat-data.md §3,
@@ -57,6 +57,7 @@ use crate::game::{event, Game};
 use fnv_script::vm::Value;
 use fnv_sim::FormId;
 use serde::Serialize;
+use std::collections::BTreeSet;
 
 pub use crate::actor_values::{HEALTH, LIMB_CONDITIONS};
 
@@ -76,6 +77,10 @@ pub enum CombatRequest {
     /// carrying the script caller as `source` for explosion-ref queries and
     /// `ShowOff:OnExplosionHit` without fabricating a weapon `Cause`.
     Explode { explosion: FormId, at: [f32; 3], source: Option<FormId> },
+    /// A turret died (`by` its killer): it blows up and is removed
+    /// (docs/spec-notes/turret-death.md, `crate::turret_death`). The engine sets off the
+    /// explosion, throws the debris, then calls [`Game::remove_blown_up`].
+    BlowUp { actor: FormId, by: Option<FormId> },
 }
 
 /// A vetoed KillActor with a limb argument. The host decides whether the named
@@ -219,6 +224,13 @@ pub struct HitInfo {
     pub hit_dir: Option<[f32; 3]>,
     /// The body part's limb damage, when the hit is on a part with a condition.
     pub limb: Option<LimbHit>,
+    /// The ammunition the shot was loaded with (`AMMO`), when the hit is a shot's and
+    /// the engine knows it. No script function reads it: co-op carries it to the host,
+    /// whose world gives the hit what that ammunition does [design].
+    pub ammo: Option<FormId>,
+    /// The explosion (`EXPL`) whose blast this hit is (`explosion`), when the engine
+    /// knows it; carried to a co-op host as `ammo` is [design].
+    pub blast: Option<FormId>,
 }
 
 fn finite_vec3(v: [f32; 3]) -> Option<[f32; 3]> {
@@ -383,23 +395,38 @@ impl Game<'_> {
         }
     }
 
-    /// Maximum health before any script changed it (see the module notes).
+    /// Natural maximum Health, before overrides and Health modifiers (see the module notes).
     pub fn max_health(&self, r: FormId) -> f64 {
+        use crate::actor_values::{acbs, ENDURANCE, STRENGTH};
+
+        // A co-op guest: the host's figure for a hurt actor (its level is the host's).
+        if let Some(v) = self.coop_vitals.get(&r).filter(|v| v.full > 0.0) {
+            return f64::from(v.full);
+        }
         let level = self.actor_level(r);
         let Some((id, d)) = self.stats_source(r) else { return 100.0 };
-        // The permanent value, as before the other actor values were read
-        // [hypothesis: whether damage to Endurance lowers the maximum].
-        let end = actor::inspect_permanent_actor_value(self, r, crate::actor_values::ENDURANCE);
+        let permanent_end = || actor::inspect_permanent_actor_value(self, r, ENDURANCE);
         if r == FormId::PLAYER_REF {
             return setting(self, "fAVDHealthEnduranceOffset", 0.0)
-                + end * setting(self, "fAVDHealthEnduranceMult", 20.0)
+                + permanent_end() * setting(self, "fAVDHealthEnduranceMult", 20.0)
                 + (level - 1.0).max(0.0) * setting(self, "fAVDHealthLevelMult", 5.0)
                 + d.base_health as f64;
         }
         if &d.sig == b"CREA" {
-            return (d.base_health as f64).max(1.0);
+            // A creature whose level follows the player's (ACBS "PC Level Mult") holds its
+            // Health per level: ED-E's 18 is 180 at level 10 [hypothesis, #8386: such
+            // creatures hold about a tenth of the fixed-level ones of their kind in
+            // FalloutNV.esm (Black Mountain nightkin 18 at levels 14-18 against 175-360),
+            // and one companion guide's figures for Lily are 24 × her level; the GECK wiki
+            // says nothing of a level; docs/spec-notes/combat-rules.md §9; check
+            // docs/handoff/observer-checks/8386-creature-level-health.md]. A fixed-level
+            // creature keeps its DATA Health.
+            let per_level = if self.acbs_flag(id, d, crate::actor_values::acbs::PC_LEVEL_MULT, |d| d.pc_level_mult) { level } else { 1.0 };
+            return (d.base_health as f64 * per_level).max(1.0);
         }
-        let autocalc = self.acbs_flag(id, d, crate::actor_values::acbs::AUTOCALC, |d| d.autocalc);
+        let autocalc = self.acbs_flag(id, d, acbs::AUTOCALC, |d| d.autocalc);
+        // The ordinary base AV can include SetAV. Read the resolved Stats data instead.
+        let end = d.attributes.filter(|_| autocalc).map(|a| f64::from(a[(ENDURANCE - STRENGTH) as usize])).unwrap_or_else(permanent_end);
         let by_level = if autocalc { (level - 1.0).max(0.0) * setting(self, "fAVDNPCHealthLevelMult", 5.0) } else { 0.0 };
         (d.base_health as f64 + (end - 1.0).max(0.0) * setting(self, "fAVDNPCHealthEnduranceMult", 5.0) + by_level).max(1.0)
     }
@@ -429,14 +456,40 @@ impl Game<'_> {
     /// ([`Game::starts_dead`]) is dead from the start, without a killer, an OnDeath or a
     /// count in GetDeadCount [hypothesis: nobody killed it]. Returns how many.
     pub fn lay_out_corpses(&mut self) -> usize {
+        self.lay_out_corpses_except(&BTreeSet::new(), &BTreeSet::new())
+    }
+
+    /// The placed actors that start dead, in FormID order.
+    fn placed_corpses(&self) -> Vec<FormId> {
         let placed = self.world.placed;
-        let dead: Vec<FormId> = placed.refs.keys().copied().filter(|&r| self.starts_dead(r)).collect();
-        for &r in &dead {
+        placed.refs.keys().copied().filter(|&r| self.starts_dead(r)).collect()
+    }
+
+    /// [`Game::lay_out_corpses`] for the placed corpses a loaded save does not know
+    /// (issue #7984): neither among the corpses it records as laid out (`laid_out`, the
+    /// save's [`Game::corpses_laid_out`]) nor with run-time state of their own (`known`,
+    /// the save's `RefExtra` entries; a save from before the record keeps its new game's
+    /// corpses only there). Those are the corpses of plugins added since the game began,
+    /// which the original spawns as corpses whenever they are first built [hypothesis:
+    /// GECK wiki Category:NPC, "If Base Health is set to 0 the actor will spawn as a
+    /// corpse", read for an add-on added mid-game too; docs/spec-notes/dead-on-spawn.md
+    /// §3.1]. Every placed corpse counts as laid out afterwards, so none is laid out twice:
+    /// one that a cell reset brought back alive (`crate::respawn`) stays alive across
+    /// loads. Returns how many were laid out now.
+    pub(crate) fn lay_out_corpses_except(&mut self, laid_out: &BTreeSet<FormId>, known: &BTreeSet<FormId>) -> usize {
+        let corpses = self.placed_corpses();
+        let mut n = 0;
+        for &r in &corpses {
+            if laid_out.contains(&r) || known.contains(&r) {
+                continue;
+            }
             self.extra.entry(r).or_default().dead = true;
             // Its death item, read when its inventory is first made (`crate::death_items`).
             self.owe_death_item(r);
+            n += 1;
         }
-        dead.len()
+        self.corpses_laid_out.extend(corpses);
+        n
     }
 
     fn is_essential(&self, r: FormId) -> bool {
@@ -635,6 +688,8 @@ impl Game<'_> {
             e.furniture = None;
         }
         self.deaths.push(r);
+        // A turret blows up and is gone (`crate::turret_death`, #8149).
+        self.blow_up_if_turret(r, killer);
         // A dead actor immediately stops detecting on the same tick
         // [observed: w4g_05_isactordetected_and_setclass_invalid].
         self.detection.forget_detector(r);

@@ -1096,7 +1096,7 @@ fn slow_bodies_far_from_the_origin_move_at_the_shortest_step() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "probe: prints how far slow bodies move per step size, run by hand with --nocapture"]
 fn probe_slow_steps_far_from_the_origin() {
     for (x0, label) in [(-68000.0f32, "goodsprings"), (-150000.0, "far")] {
         for dt in [1.0 / 60.0f32, 1.0 / 240.0, 1.0 / 500.0, 1.0 / 1000.0, 1.0 / 3000.0] {
@@ -1456,7 +1456,7 @@ fn queries_skip_excluded_layers() {
 
 #[test]
 fn character_passes_through_non_solid_layers() {
-    for (layer, blocks) in [(layers::TRIGGER, false), (layers::STATIC, true), (layers::INVISIBLE_WALL, true)] {
+    for (layer, blocks) in [(layers::TRIGGER, false), (layers::STATIC, true), (layers::INVISIBLE_WALL, true), (layers::ACTOR_ZONE, true)] {
         let mut w = ground();
         // A wall across the path, west face at x = 100.
         w.add_ref(&at(1, [110.0, 0.0, 100.0]), &[on_layer(boxed([10.0, 300.0, 100.0]), layer)]);
@@ -1465,6 +1465,57 @@ fn character_passes_through_non_solid_layers() {
         walk(&mut w, &mut c, [150.0, 0.0], 90);
         let through = c.feet[0] > 200.0;
         assert_eq!(through, !blocks, "layer {layer} ({:?}): {:?}", layers::name(layer as u32), c.feet);
+    }
+}
+
+/// Where a 4-unit box dropped at (0, 0, 300) onto a slab at z 80-100 on `layer` rests,
+/// after 5 s (z of its centre).
+fn drop_on_slab(layer: u8, switch_to: Option<u8>) -> f32 {
+    let mut w = ground();
+    w.add_ref(&at(1, [0.0, 0.0, 90.0]), &[on_layer(boxed([60.0, 60.0, 10.0]), layer)]);
+    if let Some(l) = switch_to {
+        assert!(w.set_script_layer(1, 0, l));
+    }
+    w.add_ref(&at(2, [0.0, 0.0, 300.0]), &[object(boxed([4.0, 4.0, 4.0]), Motion::Dynamic)]);
+    for _ in 0..300 {
+        w.step();
+    }
+    w.ref_bodies(2)[0].translation[2]
+}
+
+#[test]
+fn actor_zones_let_loose_bodies_through() {
+    // "Actors cannot go through this, but everything else can" (#7227): a crate dropped
+    // on an Actor Zone slab falls through to the ground; on a marker's Invisible Wall or a
+    // Static slab it rests on top.
+    let through = drop_on_slab(layers::ACTOR_ZONE, None);
+    assert!(through < 20.0, "Actor Zone held the body at z {through}");
+    for layer in [layers::INVISIBLE_WALL, layers::STATIC] {
+        let z = drop_on_slab(layer, None);
+        assert!((z - 104.0).abs() < 2.0, "layer {layer}: the body rests at z {z}");
+    }
+    // A script's layer change takes the contacts with it, both ways.
+    let z = drop_on_slab(layers::STATIC, Some(layers::ACTOR_ZONE));
+    assert!(z < 20.0, "switched to Actor Zone, the body rests at z {z}");
+    let z = drop_on_slab(layers::ACTOR_ZONE, Some(layers::STATIC));
+    assert!((z - 104.0).abs() < 2.0, "switched to Static, the body rests at z {z}");
+}
+
+#[test]
+fn actor_zones_stop_characters_but_not_rays() {
+    let mut w = ground();
+    // A wall across the path, west face at x = 100, in front of a static wall at x = 300.
+    w.add_ref(&at(1, [110.0, 0.0, 100.0]), &[on_layer(boxed([10.0, 300.0, 100.0]), layers::ACTOR_ZONE)]);
+    w.add_ref(&at(2, [310.0, 0.0, 100.0]), &[on_layer(boxed([10.0, 300.0, 100.0]), layers::STATIC)]);
+    let mut c = w.add_character(1, CharacterParams::default(), [0.0, 0.0, 1.0]);
+    settle(&mut w, &mut c, 30);
+    walk(&mut w, &mut c, [150.0, 0.0], 90);
+    assert!(c.feet[0] < 100.0, "the character got through to {:?}", c.feet);
+    // Shots, blows and the other rays pass it.
+    for set in [layers::shot_ignores(), layers::melee_ignores(), layers::object_ignores()] {
+        let f = Filter { exclude_layers: set, ..Default::default() };
+        let hit = w.queries().ray([0.0, 50.0, 100.0], [1.0, 0.0, 0.0], 1_000.0, &f).unwrap();
+        assert_eq!(hit.owner.key(), Key::Ref(2));
     }
 }
 
@@ -1648,7 +1699,7 @@ fn lake() -> PhysWorld {
 fn swim(w: &mut PhysWorld, c: &mut Character, velocity: [f32; 2], vertical: f32, jump: bool, steps: usize) -> CharacterStep {
     let mut last = None;
     for i in 0..steps {
-        last = Some(w.move_character(c, CharacterInput { velocity, jump: jump && i == 0, vertical, view: None }));
+        last = Some(w.move_character(c, CharacterInput { velocity, jump: jump && i == 0, vertical, view: None, ..Default::default() }));
         w.step();
     }
     last.unwrap()
@@ -3745,4 +3796,237 @@ fn holding_changes_nothing_for_characters_that_are_not_stuck() {
         assert_eq!(free, kept, "scene {i}");
         assert_eq!(n, 0, "scene {i}");
     }
+}
+
+#[test]
+fn override_velocity_sets_air_axes_directly_without_adding_to_keys() {
+    let mut w = ground();
+    let mut c = w.add_character(1, CharacterParams::default(), [0.0, 0.0, 1.0]);
+    settle(&mut w, &mut c, 30);
+    // Run and jump into the air at a synthetic speed.
+    walk(&mut w, &mut c, [240.0, 0.0], 5);
+    w.move_character(&mut c, CharacterInput { velocity: [240.0, 0.0], jump: true, ..Default::default() });
+    w.step();
+    assert!(!c.grounded);
+
+    // Override X only while holding a conflicting movement key on X and Y:
+    // X must equal the override directly (never added to keys), while Y uses air control.
+    w.move_character(
+        &mut c,
+        CharacterInput { velocity: [240.0, 90.0], override_velocity: [Some(120.0), None], ..Default::default() },
+    );
+    w.step();
+    assert!((c.velocity[0] - 120.0).abs() < 1.0, "X should be replaced by override, got {:?}", c.velocity);
+    assert!(c.velocity[1] > 0.0 && c.velocity[1] < 90.0, "Y should follow air control, got {:?}", c.velocity);
+
+    // Override both horizontal axes directly.
+    w.move_character(
+        &mut c,
+        CharacterInput { velocity: [240.0, 240.0], override_velocity: [Some(-150.0), Some(80.0)], ..Default::default() },
+    );
+    w.step();
+    assert!((c.velocity[0] - (-150.0)).abs() < 1.0, "{:?}", c.velocity);
+    assert!((c.velocity[1] - 80.0).abs() < 1.0, "{:?}", c.velocity);
+}
+
+#[test]
+fn override_velocity_on_ground_does_not_outlast_the_frame() {
+    let mut w = ground();
+    let mut c = w.add_character(1, CharacterParams::default(), [0.0, 0.0, 1.0]);
+    c.hold_when_idle_static = true;
+    settle(&mut w, &mut c, 30);
+    assert!(c.grounded);
+    // One-step ground override wakes an idle-held character and moves it for that step only.
+    let x0 = c.feet[0];
+    let dt = w.params.dt;
+    w.move_character(&mut c, CharacterInput { velocity: [0.0, 0.0], override_velocity: [Some(360.0), Some(0.0)], ..Default::default() });
+    w.step();
+    assert!((c.feet[0] - x0 - 360.0 * dt).abs() < 1.0, "moved {} vs expected {}", c.feet[0] - x0, 360.0 * dt);
+    assert!((c.velocity[0] - 360.0).abs() < 1.0);
+
+    // Next step without override and no movement keys: stops immediately on ground.
+    let x1 = c.feet[0];
+    w.move_character(&mut c, CharacterInput::default());
+    w.step();
+    assert!((c.feet[0] - x1).abs() < 1e-2, "override must not linger on ground: moved {}", c.feet[0] - x1);
+    assert!(c.velocity[0].abs() < 1e-2, "{:?}", c.velocity);
+}
+
+#[test]
+fn override_velocity_clamps_to_max_char_speed_and_ignores_non_finite() {
+    let mut w = ground();
+    let mut c = w.add_character(1, CharacterParams::default(), [0.0, 0.0, 1.0]);
+    settle(&mut w, &mut c, 30);
+
+    // Single-axis clamping.
+    w.move_character(&mut c, CharacterInput { override_velocity: [Some(90_000.0), Some(0.0)], ..Default::default() });
+    w.step();
+    assert!((c.velocity[0] - MAX_CHAR_SPEED).abs() < 1.0, "{:?}", c.velocity);
+
+    w.move_character(&mut c, CharacterInput { override_velocity: [Some(-90_000.0), Some(0.0)], ..Default::default() });
+    w.step();
+    assert!((c.velocity[0] + MAX_CHAR_SPEED).abs() < 1.0, "{:?}", c.velocity);
+
+    // Diagonal proportional clamping so horizontal hypot stays within MAX_CHAR_SPEED.
+    w.move_character(&mut c, CharacterInput { override_velocity: [Some(4000.0), Some(4000.0)], ..Default::default() });
+    w.step();
+    let speed = c.velocity[0].hypot(c.velocity[1]);
+    assert!((speed - MAX_CHAR_SPEED).abs() < 1.0, "diagonal speed {speed} vs {MAX_CHAR_SPEED}");
+    assert!((c.velocity[0] - c.velocity[1]).abs() < 1.0, "proportional scale: {:?}", c.velocity);
+
+    // Non-finite overrides are ignored and fall back to normal input velocity.
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        w.move_character(&mut c, CharacterInput { velocity: [180.0, -40.0], override_velocity: [Some(bad), Some(bad)], ..Default::default() });
+        w.step();
+        assert!(c.feet.iter().all(|v| v.is_finite()));
+        assert!((c.velocity[0] - 180.0).abs() < 1.0 && (c.velocity[1] - (-40.0)).abs() < 1.0, "{:?}", c.velocity);
+    }
+}
+
+#[test]
+fn momentum_feedback_loop_stays_bounded_at_60hz_and_144hz() {
+    // Issue #8370: a momentum mod reads the actor's velocity and echoes it back via
+    // SetActorVelocity every rendered frame (60 fps) while the player runs and jumps.
+    // Must stay at run speed with zero runaway at both 60 Hz and 144 Hz physics.
+    let run_speed = 310.0f32;
+    for hz in [60.0f32, 144.0] {
+        for preserve_max in [false, true] {
+            let mut w = PhysWorld::new(PhysParams { dt: 1.0 / hz, ..PhysParams::default() });
+            for x in -1..=0 {
+                for y in -1..=0 {
+                    w.add_terrain((x, y), &flat(0.0));
+                }
+            }
+            let mut c = w.add_character(1, CharacterParams::default(), [0.0, 0.0, 1.0]);
+            let mut stepper = Stepper::default();
+            // Settle on ground.
+            for _ in 0..30 {
+                w.move_character(&mut c, CharacterInput::default());
+                w.step();
+            }
+            // Start running and jump.
+            let x_start = c.feet[0];
+            let mut peak_speed = 0.0f32;
+            let mut air_peak_speed = 0.0f32;
+            let mut air_frames = 0u32;
+            let mut air_dx = 0.0f32;
+            let mut air_secs = 0.0f32;
+            let mut held_vel = [run_speed, 0.0];
+            let mut stepped_secs = 0.0f32;
+            for frame in 0..60 {
+                let n = stepper.advance(&w.params, 1.0 / 60.0);
+                // Script runs once per 60 fps frame: echoes live velocity (or preserves max speed in air).
+                let ov = if frame > 0 && !c.grounded {
+                    air_frames += 1;
+                    let cur = c.velocity;
+                    if preserve_max {
+                        let cur_len = cur[0].hypot(cur[1]);
+                        let held_len = held_vel[0].hypot(held_vel[1]);
+                        if cur_len > held_len {
+                            held_vel = cur;
+                        }
+                        [Some(held_vel[0]), Some(held_vel[1])]
+                    } else {
+                        [Some(cur[0]), Some(cur[1])]
+                    }
+                } else {
+                    held_vel = [run_speed, 0.0];
+                    [None, None]
+                };
+                for sub in 0..n {
+                    let x_before = c.feet[0];
+                    let was_air = !c.grounded;
+                    w.move_character(
+                        &mut c,
+                        CharacterInput {
+                            velocity: [run_speed, 0.0],
+                            override_velocity: ov,
+                            jump: frame == 2 && sub == 0,
+                            ..Default::default()
+                        },
+                    );
+                    w.step();
+                    stepped_secs += w.params.dt;
+                    let speed = c.velocity[0].hypot(c.velocity[1]);
+                    peak_speed = peak_speed.max(speed);
+                    if !c.grounded {
+                        air_peak_speed = air_peak_speed.max(speed);
+                    }
+                    if was_air && !c.grounded {
+                        air_dx += c.feet[0] - x_before;
+                        air_secs += w.params.dt;
+                    }
+                }
+            }
+            assert!(
+                air_frames >= 10,
+                "hz={hz} preserve_max={preserve_max}: expected >= 10 airborne echo frames, got {air_frames}"
+            );
+            assert!(
+                air_peak_speed <= run_speed + 2.0,
+                "hz={hz} preserve_max={preserve_max}: airborne peak speed ran away to {air_peak_speed}"
+            );
+            assert!(
+                peak_speed <= 410.0,
+                "hz={hz} preserve_max={preserve_max}: overall peak speed ran away to {peak_speed}"
+            );
+            let air_expected = run_speed * air_secs;
+            assert!(
+                (air_dx - air_expected).abs() < 15.0,
+                "hz={hz} preserve_max={preserve_max}: airborne dx {air_dx:.1} vs expected ~{air_expected:.1}"
+            );
+            let moved = c.feet[0] - x_start;
+            let expected = run_speed * stepped_secs;
+            assert!(
+                (moved - expected).abs() < 60.0,
+                "hz={hz} preserve_max={preserve_max}: moved {moved:.1} vs expected ~{expected:.1}"
+            );
+        }
+    }
+}
+
+/// #8370: a vertical override moves a swimmer for its step only, up or down, over the
+/// stroke's own speed; without one a vertical speed set on the swimmer (SetVel's way)
+/// still gives way to the swimming rule, and out of the water it is not read. Made-up
+/// speeds.
+#[test]
+fn override_vertical_moves_a_swimmer_for_its_step_only() {
+    let mut w = lake();
+    let dt = w.params.dt;
+    let mut c = w.add_character(1, CharacterParams::default(), [0.0, 0.0, 300.0]);
+    swim(&mut w, &mut c, [0.0, 0.0], 0.0, false, 10);
+    assert!(c.swimming);
+    for vz in [90.0f32, -90.0] {
+        // Over a stroke the other way.
+        let z = c.feet[2];
+        w.move_character(&mut c, CharacterInput { vertical: -vz, override_vertical: Some(vz), ..Default::default() });
+        w.step();
+        assert!((c.feet[2] - z - vz * dt).abs() < 0.01, "{vz}: rose {}", c.feet[2] - z);
+        assert_eq!(c.vertical_speed, vz);
+        assert!(c.swimming);
+        // The next step is the swimming rule's again: at its depth it stays.
+        let z = c.feet[2];
+        swim(&mut w, &mut c, [0.0, 0.0], 0.0, false, 5);
+        assert!((c.feet[2] - z).abs() < 0.01, "{vz}: went on {}", c.feet[2] - z);
+    }
+    // Clamped; a value that is not finite leaves the stroke's speed.
+    w.move_character(&mut c, CharacterInput { override_vertical: Some(-90_000.0), ..Default::default() });
+    w.step();
+    assert_eq!(c.vertical_speed, -MAX_CHAR_SPEED);
+    w.place_character(&mut c, [0.0, 0.0, 300.0]);
+    w.move_character(&mut c, CharacterInput { vertical: -40.0, override_vertical: Some(f32::NAN), ..Default::default() });
+    w.step();
+    assert!(c.swimming);
+    assert_eq!(c.vertical_speed, -40.0);
+    // A speed set on the character alone (SetVel, SetVelEx): the swimming rule's, as before.
+    c.vertical_speed = 90.0;
+    swim(&mut w, &mut c, [0.0, 0.0], 0.0, false, 1);
+    assert_eq!(c.vertical_speed, 0.0);
+
+    // In the air the field is not read: gravity alone.
+    let mut w = ground();
+    let mut c = w.add_character(1, CharacterParams::default(), [0.0, 0.0, 300.0]);
+    w.move_character(&mut c, CharacterInput { override_vertical: Some(90.0), ..Default::default() });
+    w.step();
+    assert!(!c.swimming && c.vertical_speed < 0.0, "{}", c.vertical_speed);
 }

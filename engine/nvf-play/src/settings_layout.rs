@@ -357,7 +357,7 @@ mod shared_table_tests {
     /// #3843's localized armor DT/DR row; the casino screens' poker tables and Caravan tips
     /// rows; the physical lighting, subsurface scattering and screen-space bounce light rows; the Light campfires row;
     /// #4690's tonemapping preset row; the Pip-Boy glance row and #6621's two glance size rows; the third-person body motion
-    /// rows, owner 2026-12-07, #6536; #5771's Seamless doors row), by the group it registers with.
+    /// rows, owner 2026-12-07, #6536; #5771's Seamless doors row; #7519's talk and overheard subtitles rows), by the group it registers with.
     pub(super) const KNOWN: &[(&str, &str)] = &[
         ("detached-camera", "Gameplay"),
         // The detached camera's 360-degree movement rows (owner 2026-12-07, #6536).
@@ -394,6 +394,8 @@ mod shared_table_tests {
         ("caravan-tips", "Gameplay"),
         ("npc-weapon-mods", "Gameplay"),
         ("quantity-select-short-keys", "Gameplay"),
+        // #5091's restart question.
+        ("restart-prompt", "Gameplay"),
         ("sneak-bounding-box", "Gameplay"),
         ("light-campfires", "Gameplay"),
         ("seamless-doors", "Gameplay"),
@@ -453,8 +455,11 @@ mod shared_table_tests {
         ("difficulty-kill-xp", "Gameplay"),
         ("hardcore", "Gameplay"),
         ("lip-sync", "Gameplay"),
+        ("dialogue-subtitles", "Gameplay"),
+        ("general-subtitles", "Gameplay"),
         ("true-iron-sights", "Gameplay"),
         ("aim-down-sights", "Gameplay"),
+        ("sprint-mode", "Gameplay"),
         ("button-style", "Controller"),
         ("aim-assist", "Controller"),
         ("aim-slowdown", "Controller"),
@@ -474,6 +479,8 @@ mod shared_table_tests {
         ("pipboy-blue", "Interface"),
         ("language", "Interface"),
         ("menu-font", "Interface"),
+        ("box-background", "Interface"),
+        ("subtitle-position", "Interface"),
         ("settings-view", "Interface"),
         ("location-load-screens", "Interface"),
         ("head-tracking", "World"),
@@ -486,6 +493,8 @@ mod shared_table_tests {
         ("split-layout", "Display"),
         ("hdr-output", "Display"),
         ("monitor", "Display"),
+        // The GPU (#6636, nvforever gpu_choice.rs).
+        ("gpu", "Display"),
         ("first-person-body", "Display"),
         ("weapon-inertia", "Display"),
         ("camera-motion", "Display"),
@@ -552,6 +561,8 @@ mod shared_table_tests {
         ("anisotropic", "Graphics"),
         ("authored-materials", "Graphics"),
         ("authored-reflections", "Graphics"),
+        ("screen-space-reflections", "Graphics"),
+        ("screen-space-reflections-reach", "Graphics"),
         ("terrain-height-blend", "Graphics"),
         ("terrain-anti-tiling", "Graphics"),
         ("terrain-parallax", "Graphics"),
@@ -560,6 +571,7 @@ mod shared_table_tests {
         ("mesh-terrain-blend", "Graphics"),
         ("occlusion-culling", "Graphics"),
         ("texture-size", "Graphics"),
+        ("texture-streaming", "Graphics"),
         ("full-detail", "Graphics"),
         ("distant-objects", "Graphics"),
         ("smooth-terrain", "Graphics"),
@@ -568,6 +580,7 @@ mod shared_table_tests {
         ("heat-haze", "Graphics"),
         ("desert-haze", "Graphics"),
         ("volumetric-clouds", "Graphics"),
+        ("cloud-height", "Graphics"),
         ("aerial-perspective", "Graphics"),
         ("night-sky-detail", "Graphics"),
         ("physical-pbr", "Graphics"),
@@ -601,7 +614,9 @@ mod shared_table_tests {
         ("god-mode", "Debug"),
         ("navmesh", "Debug"),
         ("terrain-wireframe", "Debug"),
+        ("phys-step-off-chain", "Debug"),
         ("codemod-asset-budget", "Code Mods"),
+        ("codemod-legacy-gltf-import", "Code Mods"),
         ("codemod-gltf-max-texture-dim", "Code Mods"),
         ("codemod-gltf-max-file-mb", "Code Mods"),
         ("codemod-gltf-max-texture-mb", "Code Mods"),
@@ -613,6 +628,9 @@ mod shared_table_tests {
         ("codemod-shader-max-textures", "Code Mods"),
         ("codemod-shader-max-statements", "Code Mods"),
         ("codemod-shader-max-expressions", "Code Mods"),
+        ("codemod-motion-frame-ms", "Code Mods"),
+        ("codemod-motion-instances", "Code Mods"),
+        ("codemod-motion-cache-mb", "Code Mods"),
         ("send-reports", "Reports"),
         ("reports-delete", "Reports"),
         ("coop", "Gameplay"),
@@ -625,6 +643,8 @@ mod shared_table_tests {
         ("coop-voice-threshold", "Gameplay"),
         ("coop-voice-mic", "Gameplay"),
         ("coop-voice-volume", "Gameplay"),
+        // Who can skip scenes in co-op (`coop_skip.rs`).
+        ("coop-skip-scenes", "Gameplay"),
         // The co-op connection rows (nvforever `coop/net_settings.rs`).
         ("coop-connection", "Gameplay"),
         ("coop-router-port", "Gameplay"),
@@ -889,6 +909,45 @@ mod shared_table_tests {
         assert_ne!(layout_stamp(), mobile_layout_stamp());
     }
 
+    /// The smoke scenario `settings-scroll-headings` (#1953, #8048) replayed on the desktop
+    /// Gameplay tab without game data: from Difficulty, six notches of the wheel down and one up
+    /// in the page's window of 11 lines (#2377) put `[V.A.T.S.]` on the window's last line, where
+    /// `drawn_slots` leaves it and the empty line before it for the next window. A row added to
+    /// Gameplay's first categories moves the heading: this fails then, and the scenario's numbers
+    /// (and its note) are worked again from here.
+    #[test]
+    fn the_settings_scroll_headings_scenario_ends_a_window_on_vats() {
+        use crate::settings_view::{self as view, Found, RowId, SettingsScope, ViewEntry};
+        const LINES: usize = 11;
+        let list = registry(KNOWN);
+        let l = resolve_layout(&list);
+        let e = view::project(&l, &list, SettingsScope::Tab("Gameplay"), &view::Visibility::default(), &Found::default(), &view::Folding::default());
+        let at = |k: &str| list.iter().position(|s| s.key == k).map(RowId::Setting);
+        // `[V.A.T.S.]` is line 16 (1-based), the empty line before it line 15.
+        assert_eq!(e[14], ViewEntry::Gap);
+        assert!(matches!(e[15], ViewEntry::Heading(p) if p.heading == Some("V.A.T.S.")));
+        // The wheel as `crate::pause` moves the settings window: a line a notch, the choice
+        // kept in the drawn lines.
+        let wheel = |first: usize, by: i64, selected: Option<RowId>| {
+            let first = view::land(&e, (first as i64 + by).clamp(0, (e.len() - LINES) as i64) as usize, by, LINES);
+            (first, view::clamp_into_window(&e, first, selected, LINES))
+        };
+        let drawn = |first: usize| {
+            let d = view::drawn_slots(&e, first, LINES);
+            (d.start + 1, d.end, d.len())
+        };
+        let (mut first, mut selected) = (0, at("difficulty"));
+        for _ in 0..6 {
+            (first, selected) = wheel(first, 1, selected);
+        }
+        // "rows 7-17 shown"; inspect: "selected reload-slows, lines 7-17", "11 drawn".
+        assert_eq!((first + 1, selected, drawn(first)), (7, at("reload-slows"), (7, 17, 11)));
+        // A notch up: "rows 6-16 shown"; inspect: "selected reload-slows, lines 6-14", "9 drawn".
+        (first, selected) = wheel(first, -1, selected);
+        assert_eq!((first + 1, selected, drawn(first)), (6, at("reload-slows"), (6, 14, 9)));
+        assert_eq!(view::window_first(&e, first, selected, selected, LINES), first, "the next frame keeps the window");
+    }
+
     #[test]
     fn the_tabs_come_first_with_every_row_once_in_the_tables_order() {
         let list = registry(KNOWN);
@@ -906,7 +965,7 @@ mod shared_table_tests {
             keys(&list, &l, NVF_FEATURES_TAB),
             ["[Advanced Movement]", "advanced-movement", "movement-weight", "", "[Gameplay]", "movement-inertia", "weapon-handling", "advanced-recoil", "sprint", "poker-tables", "PipBoyGlance", "", "[Visual Only]", "weapon-inertia", "animation-smoothing", "camera-motion", "third-person-motion", "third-person-head-look", "third-person-diagonal", "third-person-lean", "third-person-lag", "third-person-turn-sway", "third-person-head-bob", "third-person-interior-drop", "", "[World Interaction]", "grass-fire", "light-campfires", "seamless-doors", "", "[Quick Loot]", "quick-loot", "quick-loot-scale", "quick-loot-background", "quick-loot-weight", "quick-loot-value", "quick-loot-value-per-weight"]
         );
-        assert_eq!(keys(&list, &l, "Debug"), ["overlay", "hit-markers", "god-mode", "navmesh", "terrain-wireframe"]);
+        assert_eq!(keys(&list, &l, "Debug"), ["overlay", "hit-markers", "god-mode", "navmesh", "terrain-wireframe", "phys-step-off-chain"]);
         let at = |k: &str| l.placement_of(list.iter().position(|s| s.key == k).unwrap()).unwrap().path();
         // These registry rows cover the flashlight and the optional list setting.
         let mut tweaks = vec!["[Flashlight]"];
@@ -928,8 +987,15 @@ mod shared_table_tests {
         assert_eq!(at("terrain-anti-tiling"), "Graphics > Detail and Distance", "beside terrain height blending (#2551)");
         assert_eq!(at("authored-materials"), "Graphics > Detail and Distance", "beside anisotropic filtering, the other texture row (#2981)");
         assert_eq!(at("authored-reflections"), "Graphics > Detail and Distance", "right after Authored materials (#2981 reflections)");
+        assert_eq!(at("screen-space-reflections"), "Graphics > Detail and Distance", "right after Reflections on authored materials (#6151)");
+        assert_eq!(nvf_settings_layout::needs("screen-space-reflections").iter().map(|r| r.parent).collect::<Vec<_>>(), ["authored-materials", "authored-reflections"], "it reads what the cube's reflection wrote (#6151)");
+        assert_eq!(at("screen-space-reflections-reach"), "Graphics > Detail and Distance", "right after Screen-space reflections (#6151)");
+        assert_eq!(nvf_settings_layout::needs("screen-space-reflections-reach").iter().map(|r| r.parent).collect::<Vec<_>>(), ["authored-materials", "authored-reflections", "screen-space-reflections"], "the reach greys with its row");
         assert_eq!(at("mesh-terrain-blend"), "Graphics > Detail and Distance", "beside the terrain rows (#2661)");
         assert_eq!(at("terrain-parallax"), "Graphics > Detail and Distance", "after terrain anti-tiling (#3322)");
+        assert_eq!(at("texture-streaming"), "Graphics > Detail and Distance", "beside Texture size");
+        let after = |k: &str| list[l.ordered_settings().skip_while(|&i| list[i].key != k).nth(1).unwrap()].key;
+        assert_eq!(after("texture-size"), "texture-streaming", "right after Texture size");
         assert_eq!(nvf_settings_layout::needs("terrain-parallax").iter().map(|r| r.parent).collect::<Vec<_>>(), ["authored-materials"], "it draws the authored height maps (#3322)");
         for key in ["terrain-parallax", "terrain-parallax-depth", "terrain-parallax-contrast"] {
             assert!(!needs(key).iter().any(|r| r.parent == "terrain-anti-tiling"), "{key}: not greyed under anti-tiling: the march runs over its taps (#7343; #5135 greyed it)");
@@ -959,6 +1025,7 @@ mod shared_table_tests {
         assert_eq!(at("location-load-screens"), "Display > Interface", "#3844");
         assert_eq!(at("npc-weapon-mods"), "Gameplay > Game", "#3876");
         assert_eq!(at("quantity-select-short-keys"), "Gameplay > Menus", "#3799");
+        assert_eq!(at("restart-prompt"), "Gameplay > Menus", "#5091");
         assert_eq!(at("sneak-bounding-box"), "Gameplay > Game", "#3845");
         assert_eq!(at("volumetric-light"), "Graphics > Lighting and Effects", "with the other experimental effects (#3032)");
         assert_eq!(at("volumetric-light-strength"), "Graphics > Lighting and Effects", "right after its switch");
@@ -967,6 +1034,18 @@ mod shared_table_tests {
         assert_eq!(needs("volumetric-light-strength"), vec![Rule { parent: "volumetric-light", choices: &[], why: "Needs Volumetric Light." }]);
         assert_eq!(needs("volumetric-light"), vec![]);
         assert_eq!(needs("volumetric-clouds"), vec![]);
+        // #4727 part B: Cloud height right after Volumetric clouds, greyed unless the archetype
+        // clouds are drawn (Volumetric clouds on, Physical lighting on).
+        let lighting = nvf_settings_layout::SECTIONS.iter().find(|s| s.keys.contains(&"cloud-height")).unwrap().keys;
+        assert_eq!(at("cloud-height"), "Graphics > Lighting and Effects");
+        assert_eq!(lighting.iter().position(|k| *k == "cloud-height"), lighting.iter().position(|k| *k == "volumetric-clouds").map(|i| i + 1));
+        assert_eq!(
+            needs("cloud-height"),
+            vec![
+                Rule { parent: "volumetric-clouds", choices: &[], why: "Needs Volumetric Clouds." },
+                Rule { parent: "physical-pbr", choices: &[], why: "Needs Physical Lighting." },
+            ]
+        );
         // Sun shafts have no shared rule: whether Volumetric light replaces them depends on its
         // strength (nvforever settings.rs `shafts_status`, the game's page alone).
         assert_eq!(needs("light-shafts"), vec![]);
@@ -1330,7 +1409,7 @@ mod android_profile_tests {
             keys(&list, &l, NVF_FEATURES_TAB),
             ["[Advanced Movement]", "advanced-movement", "movement-weight", "", "[Gameplay]", "movement-inertia", "weapon-handling", "advanced-recoil", "sprint", "poker-tables", "PipBoyGlance", "", "[Visual Only]", "weapon-inertia", "animation-smoothing", "camera-motion", "third-person-motion", "third-person-head-look", "third-person-diagonal", "third-person-lean", "third-person-lag", "third-person-turn-sway", "third-person-head-bob", "third-person-interior-drop", "", "[World Interaction]", "grass-fire", "light-campfires", "seamless-doors", "", "[Quick Loot]", "quick-loot", "quick-loot-scale", "quick-loot-background", "quick-loot-weight", "quick-loot-value", "quick-loot-value-per-weight"]
         );
-        assert_eq!(keys(&list, &l, "Debug"), ["overlay", "hit-markers", "god-mode", "navmesh", "terrain-wireframe"]);
+        assert_eq!(keys(&list, &l, "Debug"), ["overlay", "hit-markers", "god-mode", "navmesh", "terrain-wireframe", "phys-step-off-chain"]);
         // The Tweaks tab holds the flashlight's category alone (#3280), no #1892 tweak.
         let mut tweaks = vec!["[Flashlight]"];
         tweaks.extend(FLASHLIGHT_ROWS);

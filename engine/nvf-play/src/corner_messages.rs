@@ -18,7 +18,7 @@
 //!   then [observed: hud.md §14.3]), the area is hidden and its clock stands still
 //!   [design], so a message is not used up behind a menu ([`held`], issue #1239).
 
-use crate::interface::{amber, at, bc_supported, face, file_name, plain_font, set_text, u, Face, Picture, Pictures, Set};
+use crate::interface::{amber, at, bc_supported, file_name, plain_font, set_text, u, Face, Picture, Pictures, Set};
 use crate::message_menu::MessagePanel;
 use crate::script_events::Note;
 use bevy::image::CompressedImageFormatSupport;
@@ -48,6 +48,17 @@ const LEADING: f32 = 2.0;
 /// The text is broken at what is left of the area's width [hypothesis: the screenshot's
 /// text breaks between 228 and 336 units, §4].
 pub(crate) const WRAP: f32 = AREA_WIDTH - TEXT_X;
+
+/// The width the text is broken at: [`WRAP`], or while Sharp what is left to where the
+/// vector bracket's line ends (`crate::vector_hud::MESSAGE_LINE_END`), so the text ends
+/// under it [design: "Yes, wrap at the line"].
+pub(crate) fn wrap(sharp: bool) -> f32 {
+    if sharp {
+        crate::vector_hud::MESSAGE_LINE_END - TEXT_X
+    } else {
+        WRAP
+    }
+}
 /// The bracket is drawn fainter than the icon and the text.
 pub(crate) const BRACKET_STRENGTH: f32 = 0.65;
 
@@ -83,6 +94,12 @@ pub struct CornerMessages {
     /// Another message was put on screen out of turn ([`CornerMessages::show_now`],
     /// [`CornerMessages::withdraw`]): the next [`CornerMessages::step`] draws it.
     swapped: bool,
+    /// The messages queued since the scripts last heard of them, for ShowOff's and ITR's
+    /// corner-message handlers ([`CornerMessages::take_announced`]): every line the
+    /// corner takes, whoever pushed it (a challenge, a critical hit, a co-op line), but
+    /// not one `fnv-game` has announced itself (`Note::already_queued`: MessageEx,
+    /// ShowMessage) [design, #9041: ELMO hears every corner message].
+    announced: Vec<(String, String, f64)>,
 }
 
 impl CornerMessages {
@@ -94,8 +111,21 @@ impl CornerMessages {
         if last == Some(&note) || self.waiting.len() >= MAX_WAITING {
             return false;
         }
+        self.announce(&note);
         self.waiting.push_back(note);
         true
+    }
+
+    fn announce(&mut self, note: &Note) {
+        if !note.already_queued && self.announced.len() < MAX_WAITING {
+            self.announced.push((note.text.clone(), note.icon.clone().unwrap_or_default(), f64::from(seconds(note))));
+        }
+    }
+
+    /// The messages queued since the last call that the scripts' handlers have not heard
+    /// of: (text, icon path or "", seconds) (`fnv_game::Game::notify_corner_message`).
+    pub fn take_announced(&mut self) -> Vec<(String, String, f64)> {
+        std::mem::take(&mut self.announced)
     }
 
     /// Show `note` at once, before those waiting: the answer to the player's own key (a save
@@ -104,6 +134,7 @@ impl CornerMessages {
     /// back to the head of the line, to be shown again in full; a copy of `note` waiting is
     /// dropped.
     pub fn show_now(&mut self, note: Note) {
+        self.announce(&note);
         self.waiting.retain(|w| *w != note);
         if let Some((was, _)) = self.showing.take().filter(|(was, _)| *was != note) {
             self.waiting.push_front(was);
@@ -191,7 +222,7 @@ impl CornerMessages {
 /// The text's lines, from the area's corner.
 pub fn layout(text: &str, font: &Font) -> Vec<Set> {
     let pitch = font.size + LEADING;
-    let lines = font.lines(text.trim(), Some(WRAP));
+    let lines = font.lines(text.trim(), Some(wrap(crate::vector_font::sharp())));
     lines.into_iter().enumerate().map(|(i, line)| Set { line, x: TEXT_X, base: TEXT_BASE + pitch * i as f32 }).collect()
 }
 
@@ -205,7 +236,7 @@ struct Kit {
 
 impl Kit {
     fn load(data: Option<&GameData>, images: &mut Assets<Image>, bc: bool) -> Kit {
-        Kit { face: face(FONT, plain_font(36.0, 17.0), data, images, bc), pictures: Pictures::load(data) }
+        Kit { face: crate::interface::screen_face(FONT, plain_font(36.0, 17.0), data, images, bc), pictures: Pictures::load(data) }
     }
 
     fn picture(&mut self, path: &str, data: Option<&GameData>, images: &mut Assets<Image>, bc: bool) -> Option<Picture> {
@@ -227,7 +258,10 @@ impl Plugin for CornerMessagesPlugin {
 /// named in the corner, with the default icon (`fnv_game::Game::file_note`, issue #1163).
 /// One given behind a menu waits for it to close ([`held`]).
 fn note_notices(mut script: Option<ResMut<crate::script::ScriptState>>, mut corner: ResMut<CornerMessages>) {
-    let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
+    let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else {
+        corner.take_announced();
+        return;
+    };
     if rt.game.hud.take_corner_clear() {
         let dropped = corner.clear();
         info!("corner messages: cleared {dropped} message(s) (ClearMessageQueue)");
@@ -236,6 +270,10 @@ fn note_notices(mut script: Option<ResMut<crate::script::ScriptState>>, mut corn
         let text = rt.game.note_notice_text(note);
         info!("note notice: {text}");
         corner.push(Note::from(text));
+    }
+    // ShowOff's and ITR's corner-message handlers (#9041); they run on the game's next tick.
+    for (text, icon, seconds) in corner.take_announced() {
+        rt.game.notify_corner_message(&text, &icon, seconds);
     }
     let total = corner.total();
     if rt.game.events.is_empty() && (rt.game.hud.corner_queue != total || !rt.game.hud.corner_queue_synced) {
@@ -268,7 +306,9 @@ fn spawn_area(commands: &mut Commands, note: &Note, kit: &mut Kit, data: Option<
         let [x, y, w, h] = BRACKET;
         match bracket {
             Some(p) => {
-                a.spawn((at(x, y, w, h), picture(p, faint), Part(BRACKET_STRENGTH)));
+                // In vector while Sharp (`crate::vector_hud`) [design:
+                // "the top item notification decoration is still not vector"].
+                a.spawn((at(x, y, w, h), picture(p, faint), Part(BRACKET_STRENGTH), crate::vector_hud::Decor::new(crate::vector_hud::Decoration::MessageBracket)));
             }
             // Without the game's picture: a line across and a shorter one down.
             None => {
@@ -314,7 +354,7 @@ fn draw(
     mut pictures: Query<(&mut ImageNode, &Part)>,
     mut texts: Query<(&mut TextColor, &Part)>,
     mut fills: Query<&mut BackgroundColor, With<Fill>>,
-    mut kit: Local<Option<Kit>>,
+    mut kit: Local<crate::interface::Kept<Kit>>,
     state: Option<Res<State<crate::PlayState>>>,
     driven: Option<Res<crate::player::ViewDriven>>,
     (kill_cam, vats, photo, mut rebuild): (Option<Res<crate::kill_cam::KillCam>>, Option<Res<crate::vats_mode::VatsMode>>, Option<Res<crate::photo_mode::PhotoMode>>, crate::interface::HudRebuild),
@@ -359,7 +399,12 @@ fn draw(
     }
     // The HUD's scale changed (split screen): the message on screen is drawn again at it.
     let rebuilt = rebuild.stale();
-    let changed = corner.bypass_change_detection().step(time.delta_secs()) || rebuilt;
+    // The Menu Font row changed the letters (`crate::interface::Kept`): the message on
+    // screen is drawn again in the new ones, not logged again [design: the smoke tour of
+    // 2026-12-01, a message shown before the switch stayed in the old letters].
+    let relettered = kit.get().is_some() && kit.stale();
+    let stepped = corner.bypass_change_detection().step(time.delta_secs());
+    let changed = stepped || rebuilt || relettered;
     sync_count(&mut script, corner.total());
     let strength = corner.strength();
     if changed {
@@ -370,15 +415,17 @@ fn draw(
         }
         if let Some(note) = corner.showing() {
             let bc = bc_supported(formats.as_deref());
-            let kit = kit.get_or_insert_with(|| Kit::load(data.as_deref(), &mut images, bc));
-            info!(
-                "corner message: \"{}\" for {} s, icon {} ({} waiting){}",
-                note.text.replace('\n', " / "),
-                seconds(note),
-                note.icon.as_deref().map_or("default".into(), file_name),
-                corner.waiting(),
-                note.log_tag()
-            );
+            let kit = kit.get_or_make(|| Kit::load(data.as_deref(), &mut images, bc));
+            if stepped || rebuilt {
+                info!(
+                    "corner message: \"{}\" for {} s, icon {} ({} waiting){}",
+                    note.text.replace('\n', " / "),
+                    seconds(note),
+                    note.icon.as_deref().map_or("default".into(), file_name),
+                    corner.waiting(),
+                    note.log_tag()
+                );
+            }
             spawn_area(&mut commands, note, kit, data.as_deref(), &mut images, bc, strength);
         }
         return;
@@ -629,6 +676,38 @@ mod tests {
         assert!(app.world().resource::<CornerMessages>().showing().is_none());
         assert_eq!(app.world_mut().query_filtered::<Entity, With<AreaRoot>>().iter(app.world()).count(), 0);
         assert_eq!(run_query_num(app.world_mut(), "SetFunctionValue (GetNumQueuedCornerMessages)"), 0.0);
+    }
+
+    #[test]
+    fn every_queued_corner_line_reaches_itr_listeners_once() {
+        // #9041: ELMO hears the corner messages only through ITR:OnCornerMessage, so the
+        // lines gameplay systems push themselves (a challenge, a critical hit) go there too;
+        // one `fnv-game` announced itself (MessageEx: `already_queued`) is not sent twice.
+        let mut app = corner_test_app();
+        {
+            let mut script = app.world_mut().resource_mut::<crate::script::ScriptState>();
+            let game = &mut script.rt.as_mut().unwrap().game;
+            let handler = r#"SetEventHandler "ITR:OnCornerMessage" (Begin Function {string_var text, int type, string_var icon, string_var sound, float seconds, int meta}
+PrintC "%z|%g" text seconds
+End)"#;
+            game.run_source(handler, fnv_game::game::RunCtx::default()).unwrap();
+        }
+        {
+            let mut corner = app.world_mut().resource_mut::<CornerMessages>();
+            assert!(corner.push(note("Challenge completed: Test", Some(3.0))));
+            assert!(corner.push(Note { text: "Already announced".into(), already_queued: true, ..Note::default() }));
+            // A repeat the corner leaves out is not announced either.
+            assert!(!corner.push(Note { text: "Already announced".into(), already_queued: true, ..Note::default() }));
+        }
+        app.update();
+        let mut script = app.world_mut().resource_mut::<crate::script::ScriptState>();
+        let game = &mut script.rt.as_mut().unwrap().game;
+        game.console_out.clear();
+        game.tick();
+        assert_eq!(game.console_out, ["Challenge completed: Test|3"]);
+        game.console_out.clear();
+        game.tick();
+        assert!(game.console_out.is_empty());
     }
 
     #[test]

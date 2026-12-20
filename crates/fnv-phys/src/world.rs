@@ -479,6 +479,9 @@ pub struct PhysWorld {
     pub(crate) passes_ragdoll: HashMap<u32, u32>,
     /// Gore pieces by their id (`crate::gore`).
     pub(crate) gore: BTreeMap<u32, RigidBodyHandle>,
+    /// Code Mods 0.4 dynamic destructible debris chunks by monotonic id.
+    debris_bodies: BTreeMap<u64, RigidBodyHandle>,
+    next_debris_id: u64,
     /// Per-triangle material codes of triangle-mesh colliders; one code for a convex
     /// collider.
     pub(crate) materials: HashMap<ColliderHandle, Arc<[u32]>>,
@@ -586,6 +589,8 @@ impl PhysWorld {
             kept_cuts: HashMap::new(),
             passes_ragdoll: HashMap::new(),
             gore: BTreeMap::new(),
+            debris_bodies: BTreeMap::new(),
+            next_debris_id: 1,
             materials: HashMap::new(),
             shells: HashMap::new(),
             dirty: false,
@@ -704,6 +709,54 @@ impl PhysWorld {
         true
     }
 
+    /// Spawn a dynamic Rapier rigid body + box collider for a Code Mod 0.4 debris chunk
+    /// in game-space coordinates, returning a monotonic handle for pose readback & removal.
+    pub fn spawn_debris_box(
+        &mut self,
+        pos: [f32; 3],
+        half_extents: [f32; 3],
+        linvel: [f32; 3],
+    ) -> Option<u64> {
+        if !pos.iter().all(|v| v.is_finite())
+            || !half_extents.iter().all(|v| v.is_finite() && *v > 0.0)
+            || !linvel.iter().all(|v| v.is_finite())
+        {
+            return None;
+        }
+        let k = self.k;
+        let pose = Pose::from_translation(Vec3::new(pos[0] * k, pos[1] * k, pos[2] * k));
+        let vel = Vec3::new(linvel[0] * k, linvel[1] * k, linvel[2] * k);
+        let body = self.insert_body(RigidBodyBuilder::dynamic().pose(pose).linvel(vel));
+        let shape = SharedShape::cuboid(half_extents[0] * k, half_extents[1] * k, half_extents[2] * k);
+        let collider = ColliderBuilder::new(shape).restitution(0.3).friction(0.6);
+        self.w.insert_collider(collider, Some(body));
+        let id = self.next_debris_id;
+        self.next_debris_id = self.next_debris_id.wrapping_add(1).max(1);
+        self.debris_bodies.insert(id, body);
+        self.mark_dirty(DirtyBy::Bodies);
+        Some(id)
+    }
+
+    /// Read back a live dynamic debris body's game-space `(position, quat_xyzw)` from Rapier.
+    pub fn debris_pose(&self, id: u64) -> Option<([f32; 3], [f32; 4])> {
+        let &handle = self.debris_bodies.get(&id)?;
+        let body = self.w.bodies.get(handle)?;
+        let inv_k = 1.0 / self.k;
+        let t = body.translation();
+        let r = body.rotation();
+        Some(([t.x * inv_k, t.y * inv_k, t.z * inv_k], [r.x, r.y, r.z, r.w]))
+    }
+
+    /// Remove a dynamic debris body and its attached colliders from Rapier.
+    pub fn remove_debris_body(&mut self, id: u64) -> bool {
+        let Some(handle) = self.debris_bodies.remove(&id) else {
+            return false;
+        };
+        self.w.remove_body(handle);
+        self.mark_dirty(DirtyBy::Bodies);
+        true
+    }
+
     /// Add or replace a static triangle-mesh collider in game-space coordinates (`remove_ref(form_id)` removes it).
     pub fn add_static_trimesh(
         &mut self,
@@ -784,6 +837,9 @@ impl PhysWorld {
                     self.w.colliders[c].set_solver_groups(crate::actors::NO_CONTACTS);
                 }
             }
+            if o.motion != Motion::Dynamic {
+                self.set_actor_only_contacts(body, o.layer);
+            }
             if o.motion == Motion::Dynamic {
                 self.set_mass(body, o.material.mass);
                 self.heavy_unpushed(body);
@@ -829,6 +885,26 @@ impl PhysWorld {
             }
         }
         n
+    }
+
+    /// A fixed body on a layer that stops actors only ([`crate::layers::actor_only`], the
+    /// Actor Zone): no contact pairs, so loose bodies (clutter, debris, ragdolls, vehicles)
+    /// pass it, while the character controller, whose moves are queries that test no
+    /// groups, still stops at it [documented: GECK wiki "Collision layer", ACTOR ZONE:
+    /// "Actors cannot go through this, but everything else can", as quoted in #7227].
+    /// Any other layer gets the default groups back, so a script's layer change
+    /// (`set_script_layer`) works both ways. Fixed bodies only: a dynamic body without
+    /// contacts would fall through the floor.
+    pub(crate) fn set_actor_only_contacts(&mut self, body: RigidBodyHandle, layer: u8) {
+        let Some(b) = self.w.bodies.get(body) else { return };
+        if !b.is_fixed() {
+            return;
+        }
+        let groups = if crate::layers::actor_only().contains(layer) { crate::actors::NO_CONTACTS } else { InteractionGroups::all() };
+        for c in b.colliders().to_vec() {
+            self.w.colliders[c].set_collision_groups(groups);
+            self.w.colliders[c].set_solver_groups(groups);
+        }
     }
 
     /// A dynamic body heavier than [`crate::character::PUSH_MAX_MASS`]: no contacts
@@ -1976,6 +2052,8 @@ impl PhysWorld {
             kept_cuts: self.kept_cuts.clone(),
             passes_ragdoll: self.passes_ragdoll.clone(),
             gore: self.gore.clone(),
+            debris_bodies: self.debris_bodies.clone(),
+            next_debris_id: self.next_debris_id,
             materials: self.materials.clone(),
             shells: self.shells.clone(),
             dirty: self.dirty,

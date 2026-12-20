@@ -186,6 +186,34 @@ fn bodies_through_the_view() {
     assert!(g.collision_off(r));
 }
 
+/// The engine's physics, lent for a tick (`fnv_game::phys_ask`): the box's view.
+struct BoxPhysics;
+impl fnv_game::phys_ask::PhysAsk for BoxPhysics {
+    fn view(&self, r: FormId) -> Option<PhysView> {
+        (r == FormId(BOX_REF)).then(box_view)
+    }
+}
+
+#[test]
+fn the_first_question_is_answered_at_once_while_the_engines_physics_is_lent() {
+    // #7900: with the engine's answerer lent (as it is for every script tick), the first
+    // ask reads the real value, not 0 and the value a frame later.
+    let f = fixture();
+    let mut g = game(&f);
+    let first = fnv_game::phys_ask::with_phys(&BoxPhysics, || n(&mut g, "BoxRef.GetCollisionObjLayerType \"Box\""));
+    assert_eq!(first, 4.0);
+    assert!(g.phys_watched().any(|r| r == FormId(BOX_REF)), "and the engine tells it every frame from now on");
+    // The engine's frame view arriving early (a fast machine) or never yet (a slow one)
+    // gives the same answers.
+    let mut fast = game(&f);
+    fast.set_phys_view(FormId(BOX_REF), Some(box_view()));
+    let slow_mass = fnv_game::phys_ask::with_phys(&BoxPhysics, || n(&mut game(&f), "BoxRef.GetRigidBodyMass"));
+    assert_eq!(slow_mass, fnv_game::phys_ask::with_phys(&BoxPhysics, || n(&mut fast, "BoxRef.GetRigidBodyMass")));
+    assert_eq!(slow_mass, 12.0);
+    // A reference the engine says is not in the physics world: nothing, as before.
+    assert_eq!(fnv_game::phys_ask::with_phys(&BoxPhysics, || n(&mut g, "OtherRef.GetRigidBodyMass")), 0.0);
+}
+
 #[test]
 fn ground_materials_and_gravity() {
     let f = fixture();
@@ -301,4 +329,93 @@ fn moves_and_rotations() {
 
 fn s_of(g: &mut Game, body: &str) -> String {
     s(g, body)
+}
+
+#[test]
+fn set_actor_velocity_emits_phys_request_and_rejects_non_finite() {
+    let f = fixture();
+    let mut g = game(&f);
+    let _ = g.take_phys_requests();
+    g.console_requests.clear();
+
+    q(&mut g, "NpcRef.SetActorVelocity X 250\nNpcRef.SetActorVelocity Y -125\nplayer.SetActorVelocity Z 320");
+    assert!(g.console_requests.is_empty(), "SetActorVelocity must not go through ConsoleRequest::SetVel");
+    assert_eq!(
+        g.take_phys_requests(),
+        vec![
+            PhysRequest::ActorVelocity { r: FormId(NPC_REF), velocity: [Some(250.0), None, None] },
+            PhysRequest::ActorVelocity { r: FormId(NPC_REF), velocity: [None, Some(-125.0), None] },
+            PhysRequest::ActorVelocity { r: FormId::PLAYER_REF, velocity: [None, None, Some(320.0)] },
+        ]
+    );
+
+    // NaN, +Inf, and finite f64 overflowing f32 are all rejected.
+    q(
+        &mut g,
+        "NpcRef.SetActorVelocity X ((Pow 10 400) - (Pow 10 400))\n\
+         NpcRef.SetActorVelocity Y (Pow 10 400)\n\
+         NpcRef.SetActorVelocity Z (Pow 10 40)",
+    );
+    assert!(g.take_phys_requests().is_empty(), "non-finite or f32-overflowing speeds must be ignored");
+}
+
+#[test]
+fn get_object_velocity_prefers_phys_velocity_when_not_dynamic() {
+    let f = fixture();
+    let mut g = game(&f);
+    // Stale position-diff entry vs synced physics velocity on an actor without a dynamic body.
+    g.jip2.velocity.insert(FormId(NPC_REF), ([0.0; 3], [999.0, 0.0, 0.0]));
+    g.jip2.phys_velocity.insert(FormId(NPC_REF), [30.0, 40.0, 0.0]);
+    assert!(close(n(&mut g, "NpcRef.GetObjectVelocity X"), 30.0));
+    assert!(close(n(&mut g, "NpcRef.GetObjectVelocity Y"), 40.0));
+    assert!(close(n(&mut g, "NpcRef.GetObjectVelocity"), 50.0));
+
+    // Dynamic rigid body still takes priority over phys_velocity.
+    g.set_phys_view(FormId(BOX_REF), Some(box_view()));
+    g.jip2.phys_velocity.insert(FormId(BOX_REF), [12.0, 34.0, 56.0]);
+    assert!(close(n(&mut g, "BoxRef.GetObjectVelocity X"), 70.0));
+}
+
+#[test]
+fn airborne_velocity_echo_callback_emits_actor_velocity_requests_only_in_air() {
+    let f = fixture();
+    let mut g = game(&f);
+    q(
+        &mut g,
+        r#"SetGameMainLoopCallback ({} => (player.IsInAir) && ((player.SetActorVelocity X (player.GetActorVelocity X)) == 0) && ((player.SetActorVelocity Y (player.GetActorVelocity Y)) == 0) && ((player.AuxVarSetFlt "*_nvf_mom_air" ((player.AuxVarGetFlt "*_nvf_mom_air") + 1)) >= 0) && ((((Sqrt ((player.GetActorVelocity X) * (player.GetActorVelocity X) + (player.GetActorVelocity Y) * (player.GetActorVelocity Y))) > (player.AuxVarGetFlt "*_nvf_mom_peak")) && ((player.AuxVarSetFlt "*_nvf_mom_peak" (Sqrt ((player.GetActorVelocity X) * (player.GetActorVelocity X) + (player.GetActorVelocity Y) * (player.GetActorVelocity Y)))) >= 0)) || 1)) 1 1 1"#,
+    );
+    let _ = g.take_phys_requests();
+    g.jip2.phys_velocity.insert(FormId::PLAYER_REF, [150.0, 200.0, 120.0]);
+
+    // Grounded tick: callback short-circuits on IsInAir == 0 and emits no requests.
+    g.tick();
+    assert!(g.take_phys_requests().is_empty());
+    assert_eq!(n(&mut g, r#"player.AuxVarGetFlt "*_nvf_mom_air""#), 0.0);
+    assert_eq!(n(&mut g, r#"player.AuxVarGetFlt "*_nvf_mom_peak""#), 0.0);
+
+    // Airborne tick 1: echoes X and Y and records horizontal speed hypot(150, 200) == 250.
+    g.set_motion(FormId::PLAYER_REF, fnv_game::functions::senses::Motion { in_air: true, ..Default::default() });
+    g.tick();
+    assert_eq!(
+        g.take_phys_requests(),
+        vec![
+            PhysRequest::ActorVelocity { r: FormId::PLAYER_REF, velocity: [Some(150.0), None, None] },
+            PhysRequest::ActorVelocity { r: FormId::PLAYER_REF, velocity: [None, Some(200.0), None] },
+        ]
+    );
+    assert_eq!(n(&mut g, r#"player.AuxVarGetFlt "*_nvf_mom_air""#), 1.0);
+    assert!((n(&mut g, r#"player.AuxVarGetFlt "*_nvf_mom_peak""#) - 250.0).abs() < 1e-3);
+
+    // Airborne tick 2 with slower horizontal speed: peak stays at 250.
+    g.jip2.phys_velocity.insert(FormId::PLAYER_REF, [60.0, 80.0, -90.0]);
+    g.tick();
+    assert_eq!(
+        g.take_phys_requests(),
+        vec![
+            PhysRequest::ActorVelocity { r: FormId::PLAYER_REF, velocity: [Some(60.0), None, None] },
+            PhysRequest::ActorVelocity { r: FormId::PLAYER_REF, velocity: [None, Some(80.0), None] },
+        ]
+    );
+    assert_eq!(n(&mut g, r#"player.AuxVarGetFlt "*_nvf_mom_air""#), 2.0);
+    assert!((n(&mut g, r#"player.AuxVarGetFlt "*_nvf_mom_peak""#) - 250.0).abs() < 1e-3);
 }

@@ -290,13 +290,14 @@ fn condition_penalties_honor_stewie_tweaks_and_script_overrides() {
         }
     };
 
-    // Default penalty 1.0: share = 1 - (0.5 - 0.2) * 1.0 = 0.7 -> DR 7.0, DT 3.5.
-    assert!((inv_eff(&mut g, "GetArmorEffectiveDR") - 7.0).abs() < 1e-6);
-    assert!((inv_eff(&mut g, "GetArmorEffectiveDT") - 3.5).abs() < 1e-6);
-    assert!((n(&mut g, "player.GetActorTotalArmorDR") - 7.0).abs() < 1e-6);
-    assert!((n(&mut g, "player.GetActorTotalArmorDT") - 3.5).abs() < 1e-6);
+    // Default penalty 1.0: share = 1 - (0.5 - 0.2) * 1.0 * 0.8 = 0.76 -> DR 7.6, DT 3.8
+    // (the original's slope, #7272).
+    assert!((inv_eff(&mut g, "GetArmorEffectiveDR") - 7.6).abs() < 1e-6);
+    assert!((inv_eff(&mut g, "GetArmorEffectiveDT") - 3.8).abs() < 1e-6);
+    assert!((n(&mut g, "player.GetActorTotalArmorDR") - 7.6).abs() < 1e-6);
+    assert!((n(&mut g, "player.GetActorTotalArmorDT") - 3.8).abs() < 1e-6);
 
-    // Stewie's bCustomArmorConditionPenalty (0.0 -> no penalty, 2.0 -> doubled slope).
+    // Stewie's bCustomArmorConditionPenalty (0.0 -> no penalty, 2.0 -> doubled slope: 1 - 0.3 * 1.6 = 0.52).
     g.tweaks.armor_condition_penalty = 0.0;
     assert_eq!(n(&mut g, "SetArmorConditionPenalty"), 0.0);
     assert!((inv_eff(&mut g, "GetArmorEffectiveDR") - 10.0).abs() < 1e-6);
@@ -306,17 +307,17 @@ fn condition_penalties_honor_stewie_tweaks_and_script_overrides() {
 
     g.tweaks.armor_condition_penalty = 2.0;
     assert_eq!(n(&mut g, "SetArmorConditionPenalty"), 2.0);
-    assert!((inv_eff(&mut g, "GetArmorEffectiveDR") - 4.0).abs() < 1e-6);
-    assert!((inv_eff(&mut g, "GetArmorEffectiveDT") - 2.0).abs() < 1e-6);
-    assert!((n(&mut g, "player.GetActorTotalArmorDR") - 4.0).abs() < 1e-6);
-    assert!((n(&mut g, "player.GetActorTotalArmorDT") - 2.0).abs() < 1e-6);
+    assert!((inv_eff(&mut g, "GetArmorEffectiveDR") - 5.2).abs() < 1e-6);
+    assert!((inv_eff(&mut g, "GetArmorEffectiveDT") - 2.6).abs() < 1e-6);
+    assert!((n(&mut g, "player.GetActorTotalArmorDR") - 5.2).abs() < 1e-6);
+    assert!((n(&mut g, "player.GetActorTotalArmorDT") - 2.6).abs() < 1e-6);
 
     // Explicit script SetArmorConditionPenalty overrides the tweak default.
     assert_eq!(n(&mut g, "SetArmorConditionPenalty 0.5"), 2.0);
-    assert!((inv_eff(&mut g, "GetArmorEffectiveDR") - 8.5).abs() < 1e-6);
-    assert!((inv_eff(&mut g, "GetArmorEffectiveDT") - 4.25).abs() < 1e-6);
-    assert!((n(&mut g, "player.GetActorTotalArmorDR") - 8.5).abs() < 1e-6);
-    assert!((n(&mut g, "player.GetActorTotalArmorDT") - 4.25).abs() < 1e-6);
+    assert!((inv_eff(&mut g, "GetArmorEffectiveDR") - 8.8).abs() < 1e-6);
+    assert!((inv_eff(&mut g, "GetArmorEffectiveDT") - 4.4).abs() < 1e-6);
+    assert!((n(&mut g, "player.GetActorTotalArmorDR") - 8.8).abs() < 1e-6);
+    assert!((n(&mut g, "player.GetActorTotalArmorDT") - 4.4).abs() < 1e-6);
 
     // Extreme multiplier clamps effective DR/DT at 0.0 instead of going negative.
     q(&mut g, "SetArmorConditionPenalty 5.0");
@@ -339,6 +340,44 @@ fn condition_penalties_honor_stewie_tweaks_and_script_overrides() {
     assert_eq!(g.weapon_condition_mult(0.0), 0.0);
 }
 
+/// #7045: the player's light reads what the engine measured at the last round with no NPC
+/// measuring the player (none was, here), and the next round's value replaces it; an
+/// NPC no round measured still reads 0.
+#[test]
+fn player_light_amount_follows_each_round_without_watchers() {
+    let f = fixture();
+    let mut g = game(&f);
+    assert_eq!(n(&mut g, "player.GetActorLightAmount"), 0.0, "no round yet");
+    g.set_player_light(36.08);
+    assert!((n(&mut g, "player.GetActorLightAmount") - 36.08).abs() < 1e-9);
+    // Another place, the next round: the new value, not the old.
+    g.set_player_light(82.35);
+    assert!((n(&mut g, "player.GetActorLightAmount") - 82.35).abs() < 1e-9);
+    assert_eq!(n(&mut g, "MarkRef.GetActorLightAmount"), 0.0, "an NPC is recorded only by its pairs");
+}
+
+/// #7045 follow-up: an NPC's light is what the current round measured; at the next round
+/// that measures it in no pair (out of reach, another cell) it reads 0 again, not the last
+/// value, while the player's own light stays.
+#[test]
+fn npc_light_amount_is_forgotten_by_a_round_that_does_not_measure_it() {
+    use fnv_game::detection::{Settings, Situation};
+    let f = fixture();
+    let mut g = game(&f);
+    let seen = Situation { distance: 300.0, line_of_sight: true, in_view: true, light: 64.3, ..Default::default() };
+    g.set_player_light(82.35);
+    g.begin_detection_round();
+    g.detect(&Settings::default(), FormId::PLAYER_REF, FormId(MARK), &seen);
+    g.end_detection_round();
+    assert!((n(&mut g, "MarkRef.GetActorLightAmount") - 64.3).abs() < 1e-9, "measured this round");
+    // The next round: the player alone, MarkRef measured by no pair.
+    g.set_player_light(36.08);
+    g.begin_detection_round();
+    g.end_detection_round();
+    assert_eq!(n(&mut g, "MarkRef.GetActorLightAmount"), 0.0, "not measured this round");
+    assert!((n(&mut g, "player.GetActorLightAmount") - 36.08).abs() < 1e-9);
+}
+
 #[test]
 fn get_actor_velocity_alt_honors_get_local_flag() {
     let f = fixture();
@@ -353,4 +392,69 @@ fn get_actor_velocity_alt_honors_get_local_flag() {
     let script_l = "float vx\nfloat vy\nfloat vz\nint ok = player.GetActorVelocityAlt vx vy vz 1\nSetFunctionValue (sv_Construct \"%g %.1f %.1f %.1f\" ok vx vy vz)";
     assert_eq!(q(&mut g, script_w), XVal::Str("1 100.0 20.0 5.0".into()));
     assert_eq!(q(&mut g, script_l), XVal::Str("1 -20.0 100.0 5.0".into()));
+}
+
+#[test]
+fn actor_velocity_getters_prefer_phys_velocity_over_position_diff() {
+    let f = fixture();
+    let mut g = game(&f);
+    q(&mut g, "player.SetAngle Z 90");
+    g.tick();
+    let pos = g.ref_pos_rot(FormId::PLAYER_REF).unwrap().0;
+    // Stale diff vs synced live physics velocity.
+    g.jip2.velocity.insert(FormId::PLAYER_REF, (pos, [900.0, 800.0, 700.0]));
+    g.jip2.phys_velocity.insert(FormId::PLAYER_REF, [210.0, -70.0, 35.0]);
+
+    assert!((n(&mut g, "player.GetActorVelocity X") - 210.0).abs() < 1e-4);
+    assert!((n(&mut g, "player.GetActorVelocity Y") - (-70.0)).abs() < 1e-4);
+    assert!((n(&mut g, "player.GetActorVelocity Z") - 35.0).abs() < 1e-4);
+    // Lowercase ASCII axis codes ('x'=120, 'y'=121, 'z'=122) are accepted too.
+    assert!((n(&mut g, "player.GetActorVelocity 120") - 210.0).abs() < 1e-4);
+    assert!((n(&mut g, "player.GetActorVelocity 121") - (-70.0)).abs() < 1e-4);
+    assert!((n(&mut g, "player.GetActorVelocity 122") - 35.0).abs() < 1e-4);
+    let expected_mag = (210.0_f64.powi(2) + (-70.0_f64).powi(2) + 35.0_f64.powi(2)).sqrt();
+    assert!((n(&mut g, "player.GetActorVelocity") - expected_mag).abs() < 1e-3);
+
+    let alt_w = "float vx\nfloat vy\nfloat vz\nint ok = player.GetActorVelocityAlt vx vy vz 0\nSetFunctionValue (sv_Construct \"%g %.1f %.1f %.1f\" ok vx vy vz)";
+    let alt_l = "float vx\nfloat vy\nfloat vz\nint ok = player.GetActorVelocityAlt vx vy vz 1\nSetFunctionValue (sv_Construct \"%g %.1f %.1f %.1f\" ok vx vy vz)";
+    assert_eq!(q(&mut g, alt_w), XVal::Str("1 210.0 -70.0 35.0".into()));
+    assert_eq!(q(&mut g, alt_l), XVal::Str("1 70.0 210.0 35.0".into()));
+
+    let lin = "float vx\nfloat vy\nfloat vz\nplayer.GetLinearVelocity \"*\" vx vy vz\nSetFunctionValue (sv_Construct \"%.1f %.1f %.1f\" vx vy vz)";
+    assert_eq!(q(&mut g, lin), XVal::Str("30.0 -10.0 5.0".into()));
+
+    // Clearing phys_velocity falls back to tracked position diff.
+    g.jip2.phys_velocity.remove(&FormId::PLAYER_REF);
+    assert!((n(&mut g, "player.GetActorVelocity X") - 900.0).abs() < 1e-4);
+}
+
+/// The engine's physics, lent for a script tick: the player's character velocity only.
+struct PlayerMoving;
+impl fnv_game::phys_ask::PhysAsk for PlayerMoving {
+    fn view(&self, _r: FormId) -> Option<fnv_game::nvse_jip13::PhysView> {
+        None
+    }
+    fn velocity(&self, r: FormId) -> Option<[f32; 3]> {
+        (r == FormId::PLAYER_REF).then_some([120.0, -45.0, 60.0])
+    }
+}
+
+#[test]
+fn actor_velocity_first_question_is_answered_by_the_lent_physics_and_marks_the_actor_asked() {
+    // #8370: the engine syncs `phys_velocity` only for actors a getter asked about; the
+    // first question about one is answered by the lent physics at once. Made-up values.
+    let f = fixture();
+    let mut g = game(&f);
+    g.tick();
+    assert!(g.jip2.velocity_asked.is_empty());
+    assert!(g.jip2.phys_velocity.is_empty());
+    let x = fnv_game::phys_ask::with_phys(&PlayerMoving, || n(&mut g, "player.GetActorVelocity X"));
+    assert!((x - 120.0).abs() < 1e-4);
+    let z = fnv_game::phys_ask::with_phys(&PlayerMoving, || n(&mut g, "player.GetActorVelocity Z"));
+    assert!((z - 60.0).abs() < 1e-4);
+    assert!(g.jip2.velocity_asked.contains(&FormId::PLAYER_REF), "the engine syncs it from now on");
+    // A value the engine synced this frame wins over the lent answer.
+    g.jip2.phys_velocity.insert(FormId::PLAYER_REF, [10.0, 20.0, 30.0]);
+    let y = fnv_game::phys_ask::with_phys(&PlayerMoving, || n(&mut g, "player.GetActorVelocity Y"));
+    assert!((y - 20.0).abs() < 1e-4);
 }

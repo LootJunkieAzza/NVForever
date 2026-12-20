@@ -178,7 +178,10 @@ the unknown opcode 0x127C) decodes with values only [observed]. The functions an
   [observed].
 - **enum, animation group**: PlayGroup 864, IsAnimPlaying 114 (codes 0 Idle, 2
   SpecialIdle, 3 Forward, 4 Backward, 5 Left, 6 Right, 7–10 Fast*, 15 TurnLeft, 17 Aim,
-  24 Equip, 25 Unequip [observed]; 227 JumpStart, 228 JumpLoop [observed: a mod's compiled
+  24 Equip, 25 Unequip [observed]; 1 DynamicIdle [hypothesis: B42 Melee Bash 0.6b
+  (Nexus Mods 68055), B42Bash.esp, B42BashAnimS, comparing the PlayGroup name in
+  plugin source with the operand decoded by fnvtool script decompile, no extender
+  DLL or source consulted]; 227 JumpStart, 228 JumpLoop [observed: a mod's compiled
   script, JustAssortedMods.esp 4.6 `JVSAnimEffectScript`, whose two IsAnimPlaying calls
   carry these codes in source order; no shipped unit names them]; 44 Attack4, 47
   Attack4IS, 50 Attack5, 62 Attack7, 201 JamB, 223 Stagger [observed: the PlayGroup calls
@@ -283,7 +286,9 @@ unknown opcode and value parameters.
 `unmatched_elseif`, `unmatched_endif`, `unknown_opcode`, `raw_params`, `raw_token`,
 `raw_statement`, `misplaced_scriptname`, `begin_inside_block`, `if_open_at_begin`,
 `if_open_at_end`, `end_without_begin`, `statements_outside_blocks`, `unterminated_block`,
-`unterminated_if`. `check::check` adds `ref_count_mismatch`, `compiled_size_mismatch`,
+`unterminated_if`, `nested_too_deep` (a block opened inside `fnv_script::MAX_NESTING` = 128
+open ones: kept as one Raw statement and what it holds left out, so the tree stays shallow
+enough to walk [decision: #7909]). `check::check` adds `ref_count_mismatch`, `compiled_size_mismatch`,
 `duplicate_variable_index`, `undeclared_variable`, `variable_letter_mismatch`,
 `ref_index_out_of_range`, `scrv_undeclared_variable`; `fnvtool script decode` adds
 `remote_variable_unresolved`, `remote_variable_on_local_ref`,
@@ -506,6 +511,27 @@ function does. Tests run the VM in strict mode; the game runs it in lenient mode
   and neither arm's did, while `if GetStage <quest> == 0` ran its arm. So those lines' own
   SetStage / SetObjectiveDisplayed never run in the original either. That the in-game
   compiler makes the same bytes as the GECK for this text is a [hypothesis].
+  Mods ship more of the same, and the VM stopping there is that rule, not a decoding fault
+  [observed 2026-12-12: a 244-plugin Nuclear Sunset list logged two units at it]. Both
+  are in Nuclear Sunset's master patches (Nexus `#87798`, version d2025.9.19), as overrides
+  of other mods' scripts. The bytes were read with `fnvtool script decode --unit`: NS.esp
+  and its masters (158 plugins) in load order, each unit's key taken from `fnvtool script
+  units`.
+  - `aaDCNPCsQuestSCRIPT`, a quest script, NS.esm's override of D.C NPCs.esm's
+    `00007E28`: an `if` tests GetStage (one parameter) twice, each time given a surplus
+    number, joined by `||`. Its bytes are call, number, call, number, `||`, leaving three
+    values.
+  - `SOACommonSCRIPT`, an effect script, NS.esp's override of Securitrons On Alert.esm's
+    `000142CF`: an `if` gives IsInList (one parameter) a surplus argument after a comma,
+    leaving two values. Here the editor wrote the comma itself into the expression as a
+    token of its own (` ,`), between the call and the surplus operand [observed: the
+    decode shows one raw token after the call whose bytes start with space, comma,
+    space; not a form of the §2.3 table]. The decoder keeps it as a `raw_token` (§2.7;
+    the VM reads such an expression as 0 and the script goes on), so that unit runs from
+    its source (script-compiler.md §7), whose compile drops the comma and stops at the
+    `if` as with the first. What the original does with a ` ,` token is not observed;
+    that it is passed over, so the expression stops with two values left, is a
+    [hypothesis].
 - Comparisons give 1 or 0; `&&` and `||` test for non-zero; arithmetic is in double
   precision [hypothesis]; vanilla `/` by 0 and `%` by 0 return the left-hand dividend
   (`10 / 0 -> 10.0`, `10 % 0 -> 10.0`) and `%` truncates operands to integers
@@ -562,8 +588,15 @@ function does. Tests run the VM in strict mode; the game runs it in lenient mode
   `Raw` pieces: strict runs fail; lenient runs skip the call (value 0) and trace
   `skipped`.
 - **Step budget**: each statement and call counts; a run stops after
-  `RunOpts::max_steps` (100,000) with a `script_error`. Scripts have no loops, so only a
-  runaway chain through the host (a stage result setting stages) can reach it. Nested
+  `RunOpts::max_steps` (100,000) with a `script_error`. Classic scripts have no loops, so
+  only a runaway chain through the host (a stage result setting stages) can reach it; the
+  extender's `while` and `foreach` can. Once-per-start setup gets the Script Runner's
+  budget (5,000,000): the files of `nvse\plugins\scripts`, and a run in which
+  GetGameRestarted or GetGameLoaded answered true, from that answer to the end of the
+  run, its nested runs included. Such setup loops over every loaded form (Vanilla SWEEP's
+  startup quest over each NPC, creature and container, about 150,000 statements on a
+  244-plugin load order) and is finite [design; the original has no budget at all,
+  hypothesis]. Nested
   runs (SetStage inside a script, Activate with the block flag) are limited to 256 levels
   [documented: GECK wiki SetStage, at least 250 recursive SetStage calls work].
 
@@ -602,6 +635,29 @@ in the 5C captures (layer5-captures.md §5) unless tagged:
   Fail flag is applied after its script [hypothesis on the order].
 - **Complete and Fail Quest flags both set completed** (GetQuestCompleted 1) and do not
   stop the quest; only a script's StopQuest does (VMS22, VMS16 stage 110).
+- **A Fail Quest stage on a quest already completed leaves it completed** [observed:
+  capture job o47b_fail_after_complete_8576, 2026-12-20: VMS22 90 then 100 and
+  NVDLC02MS02 100 then NVDLC02MQ04 10 read GetQuestCompleted 1, GetQuestFailed 0; VMS16
+  110 then 100 stays failed (GetQuestFailed 1); MS02 still reads GetQuestRunning 1 after
+  its stage 255, whose script has no StopQuest; observer check
+  8576-fail-stage-after-complete. Before that: a
+  player's account of the original, #8576, Honest Hearts: Bighorners of the Eastern
+  Virgin, turned in, stays completed when Crush the White Legs begins; hypothesis: that
+  the fail flag is the step the original leaves out]. The data [observed: `fnvtool
+  script decompile`, `fnvtool esm decode`]: NVDLC02MQ04's stage 10 (and NVDLC02MQ05's,
+  NVDLC02MQ06's) sets stage 255 of each side quest that the game still reports as
+  running; NVDLC02MS02's stage 100 has the Complete Quest flag and no StopQuest, a
+  completed quest that was not stopped reads GetQuestRunning 1 (VMS22 above), and its
+  stage 255 has the Fail Quest flag, so the fail stage is reached on the turned-in
+  quest. Of the 42 quests of the six masters that some script fails behind such a
+  GetQuestRunning guard, 9 have a complete stage whose own script has no StopQuest:
+  NVDLC02MS02 and the eight House quests (VMQHouse1 to VMQHouse8, failed at 66, 110 or
+  200 when the player turns on Mr. House). `Game::set_stage`: the stage is marked done
+  and its script runs (MS02's 255 stops the quest), but a quest that was completed and
+  not failed when the call came is not made failed and no failure is told. What the
+  original records (the Pip-Boy's status of such a quest, GetQuestCompleted being 1
+  either way) is observer check
+  [8576-fail-stage-after-complete](../handoff/observer-checks/8576-fail-stage-after-complete.md).
 - **SetObjectiveDisplayed 1 on a hidden objective clears its completed flag;
   SetObjectiveCompleted does not display** (VMS16 objectives 5 and 10). On an objective
   already displayed it **keeps** the flag [observed: o5_00, 2026-10-31, VMS19 65 and
@@ -1286,7 +1342,7 @@ stays open. See [message-menu.md §4](message-menu.md#4-what-nvforever-does).
 `noTargetLookFlag` (4th parameter) is read for who turns to whom (the original turns a
 standing speaker to the target with the flag 1 as with 0 [observed 2026-11-25, observer
 check 218]; ours turns nobody with 1, a difference)
-(docs/design/dialogue-play.md §9); `forceSubtitleFlag` is not (subtitles always show). Since 2026-10-10 the
+(docs/design/dialogue-play.md §9); `forceSubtitleFlag` shows the subtitle out of hearing and with Overheard subtitles off (#7519) [hypothesis: the flag's meaning; observer check 7519-subtitle-defaults]. Since 2026-10-10 the
 choice of the line is shared with conversations (`Game::select_line`,
 docs/spec-notes/dialogue.md §4: quest priority, then stored order, Random stacks picked
 at random, Say Once a Day), and a response is timed in one place

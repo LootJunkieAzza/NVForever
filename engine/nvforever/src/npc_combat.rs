@@ -426,7 +426,8 @@ impl ReachHide {
     /// is not its own: no way there); or, at most every [`tactics::HIDE_MOVE_GAP`], it was
     /// hurt (`health` lower than last frame), or at its place (`at_spot`) its target has had
     /// a line of fire on it ([`ReachHide::seen`]) for [`tactics::HIDE_SEEN_FOR`]. The place
-    /// given up is not taken again.
+    /// given up is not taken again. Hurt or seen it looks for another at once; with no way
+    /// there, after [`tactics::COVER_RETRY`].
     pub fn leave(&mut self, health: f64, posted: Option<PostKind>, at_spot: bool, clock: f32, dt: f32) -> Option<LeaveWhy> {
         let hurt = health < self.health - 0.5;
         self.health = health;
@@ -448,7 +449,11 @@ impl ReachHide {
         if self.given_up.len() > REACH_GIVEN_UP {
             self.given_up.remove(0);
         }
-        (self.moved_at, self.seen, self.seen_for, self.search_in) = (clock, false, 0.0, 0.0);
+        // Hurt or seen, it looks for another place at once; with no way there it waits
+        // [`tactics::COVER_RETRY`] first, so a fighter whose places the AI keeps finding no
+        // way to does not search (cover edges, sight rays, a path) every frame (#8764).
+        let search_in = if why == LeaveWhy::NoWay { tactics::COVER_RETRY } else { 0.0 };
+        (self.moved_at, self.seen, self.seen_for, self.search_in) = (clock, false, 0.0, search_in);
         Some(why)
     }
 }
@@ -831,6 +836,13 @@ pub struct Fighters {
     poses: HashMap<u32, Pose>,
     /// Co-op puppets' poses (coop.rs): kept until changed, not cleared each frame.
     puppets: HashMap<u32, Pose>,
+    /// The aim of actors carrying out a weapon use (`use_weapon`, #8274), set anew each
+    /// frame by its shooter: `fight` leaves them alone and gives them no pose, and
+    /// without one `attack_anims` neither aims them nor plays their shots.
+    users: HashMap<u32, Pose>,
+    /// The blows each fighter's block took, wrapping: the host sends it with the fighter's
+    /// state (`net::NpcState::blocks`), and a guest's copy plays a block hit for each.
+    block_hits: HashMap<u32, u8>,
     /// People locked on their target this frame: they see it and are not running from
     /// it; where its feet are drawn (`residents` turns them to it and holds them on it,
     /// [`Fighters::lock_on`]); keyed by the person, with its target.
@@ -867,6 +879,26 @@ pub struct PuppetPose {
     pub weapon: Option<FormId>,
     pub sights: bool,
     pub crouched: bool,
+    /// It holds a block (a melee fighter's guard): it plays its block idle (§14.3).
+    pub blocking: bool,
+}
+
+/// The aim of an actor carrying out a weapon use ([`Fighters::set_users`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UserPose {
+    /// From its eyes to what it aims at ([`aim_pitch`]).
+    pub pitch: f32,
+    /// The weapon drawn on it.
+    pub weapon: Option<FormId>,
+    pub sights: bool,
+    /// The flat distance to its target, and, for a melee use, where their bodies touch.
+    pub distance: f32,
+    pub contact: Option<f32>,
+}
+
+/// The pitch from `eyes` to `at`, radians, negative looks down.
+pub fn aim_pitch(eyes: V3, at: V3) -> f32 {
+    (at[2] - eyes[2]).atan2((at[0] - eyes[0]).hypot(at[1] - eyes[1]))
 }
 
 impl Fighters {
@@ -874,7 +906,7 @@ impl Fighters {
     pub fn set_puppet(&mut self, actor: u32, pose: Option<PuppetPose>) {
         match pose {
             Some(p) => {
-                self.puppets.insert(actor, Pose { pitch: p.pitch, weapon: p.weapon, sights: p.sights, crouched: p.crouched, ..Pose::default() });
+                self.puppets.insert(actor, Pose { pitch: p.pitch, weapon: p.weapon, sights: p.sights, crouched: p.crouched, blocking: p.blocking, ..Pose::default() });
             }
             None => {
                 self.puppets.remove(&actor);
@@ -882,8 +914,15 @@ impl Fighters {
         }
     }
 
+    /// Who aims for a weapon use this frame (`use_weapon::shoot`), in place of last
+    /// frame's; a fighter's own pose comes first ([`Fighters::pose`]).
+    pub fn set_users(&mut self, aims: impl IntoIterator<Item = (u32, UserPose)>) {
+        self.users.clear();
+        self.users.extend(aims.into_iter().map(|(id, a)| (id, Pose { pitch: a.pitch, weapon: a.weapon, sights: a.sights, distance: a.distance, contact: a.contact, ..Pose::default() })));
+    }
+
     fn pose(&self, actor: u32) -> Option<&Pose> {
-        self.poses.get(&actor).or_else(|| self.puppets.get(&actor))
+        self.poses.get(&actor).or_else(|| self.users.get(&actor)).or_else(|| self.puppets.get(&actor))
     }
 
     /// The pitch from a fighting actor's eyes to its target's chest, while it fights.
@@ -911,6 +950,19 @@ impl Fighters {
         self.pose(actor).is_some_and(|p| p.blocking)
     }
 
+    /// How many blows a fighting actor's block has taken (wrapping): co-op sends it so the
+    /// guests' copies of the actor play their block hits.
+    pub fn block_hits(&self, actor: u32) -> u8 {
+        self.block_hits.get(&actor).copied().unwrap_or(0)
+    }
+
+    /// Drop block-hit counters for actors no longer loaded in the scene. Keeping counters while
+    /// an actor stays loaded avoids resetting `NpcState::blocks` to 0 when combat ends (which
+    /// would make a guest's `block_pulse` play a spurious block hit).
+    fn prune_block_hits(&mut self, mut is_loaded: impl FnMut(u32) -> bool) {
+        self.block_hits.retain(|&id, _| is_loaded(id));
+    }
+
     /// The flat distance from a fighting actor's feet to its target's, units.
     pub fn distance(&self, actor: u32) -> Option<f32> {
         self.poses.get(&actor).map(|p| p.distance)
@@ -921,7 +973,7 @@ impl Fighters {
     /// there already): a lunge's clip carries it no further (`attack_anims::carry`,
     /// docs/spec-notes/actors.md §8.13) [design].
     pub fn lunge_room(&self, actor: u32) -> Option<f32> {
-        self.poses.get(&actor).and_then(|p| Some((p.distance - p.contact.or(p.stop)?).max(0.0)))
+        self.poses.get(&actor).or_else(|| self.users.get(&actor)).and_then(|p| Some((p.distance - p.contact.or(p.stop)?).max(0.0)))
     }
 
     /// `actor` takes turns with its body guns or not (`body_weapons`, #2739).
@@ -1817,6 +1869,7 @@ pub(crate) fn fight(
     mut sim: ResMut<SimState>,
     player: Option<Res<Player>>,
     (blocks, mut phys): (Option<Res<ActorBlocks>>, Option<ResMut<PhysState>>),
+    motion: Option<Res<nvf_play::codemod_p4a::MotionFrame>>,
     (nav, location, mut battle, residents): Where,
     actors: Query<Fought>,
     (held, body, body_melee): (Query<&HeldWeapon>, Query<&BodyWeapon>, Query<&ActorRig, With<BodyMelee>>),
@@ -1936,8 +1989,14 @@ pub(crate) fn fight(
                 info!("npc combat: {} recoils: its blow was blocked by {}", tactics::who(g, b.attacker), tactics::who(g, b.blocker));
                 anims.write(PlayAttack { actor: b.attacker.0, weapon: weapons.get(&b.attacker.0).copied(), melee: true, sights: false, kind: Move::Recoil, power: None, swing: None });
             }
-            if f.fighters.contains_key(&b.blocker.0) {
-                f.stats.blocked += 1;
+            // A co-op guest's stand-in blocks, too (`Fighters::puppets`): it plays its block hit.
+            let stand_in = f.puppets.contains_key(&b.blocker.0);
+            if f.fighters.contains_key(&b.blocker.0) || stand_in {
+                if !stand_in {
+                    f.stats.blocked += 1;
+                    let n = f.block_hits.entry(b.blocker.0).or_insert(0);
+                    *n = n.wrapping_add(1);
+                }
                 anims.write(PlayAttack { actor: b.blocker.0, weapon: weapons.get(&b.blocker.0).copied(), melee: true, sights: false, kind: Move::BlockHit, power: None, swing: None });
             }
         }
@@ -1949,6 +2008,12 @@ pub(crate) fn fight(
             let Some(&(feet, eyes, scale)) = places.get(&id) else { continue };
             // ToggleActorsAI or SetActorsAI 0: it does not fight.
             if g.ai_off(me) {
+                continue;
+            }
+            // SetUnconscious 1 (or knocked out): it does not fight (#7048).
+            // Game::hostility treats an out_cold() actor as a non-combatant, and
+            // SetUnconscious alone does not insert the Dying component (§5.1-5.2).
+            if g.is_out_cold(me) {
                 continue;
             }
             // A weapon use being carried out fires instead (`use_weapon`), while the
@@ -2508,7 +2573,7 @@ pub(crate) fn fight(
                                 (!crate::detection::clear_sight(phys.as_deref_mut(), teyes, [spot[0], spot[1], spot[2] + chest])).then_some(spot)
                             })
                             .map(|at| (at, PostKind::Hide))
-                            .or_else(|| tactics::withdraw_point(nav, space, feet, tfeet, tactics::WITHDRAW_STEP).map(|at| (at, PostKind::Withdraw))),
+                            .or_else(|| tactics::withdraw_point(nav, space, feet, tfeet, tactics::WITHDRAW_STEP, &avoid).map(|at| (at, PostKind::Withdraw))),
                             _ => None,
                         };
                         match found {
@@ -2568,9 +2633,18 @@ pub(crate) fn fight(
                 }
                 if let Some(cv) = t.cover {
                     let from_chest = shooters.iter().find(|(k, _)| *k == cv.from).map_or(tchest, |(_, p)| *p);
-                    if !cv.edge.faces(from_chest) || (cv.edge.mid[0] - tfeet[0]).hypot(cv.edge.mid[1] - tfeet[1]) > want.1 {
+                    let hidden_from = || if cv.from == target.0 { target_name.clone() } else { tactics::who(g, FormId(cv.from)) };
+                    if let Some(end) = tactics::cover_ends(&cv, from_chest, tfeet, want.1) {
                         t.cover = None;
-                        info!("npc combat: {name} gives up its cover: {} is no longer behind it", if cv.from == target.0 { target_name.clone() } else { tactics::who(g, FormId(cv.from)) });
+                        match end {
+                            tactics::CoverEnd::NotBehind => info!("npc combat: {name} gives up its cover: {} is no longer behind it", hidden_from()),
+                            tactics::CoverEnd::AtCover => {
+                                // The one it hides from, or its target if that is nearer.
+                                let off = |p: [f32; 3]| (cv.edge.mid[0] - p[0]).hypot(cv.edge.mid[1] - p[1]);
+                                let (who, d) = if off(tfeet) < off(from_chest) { (target_name.clone(), off(tfeet)) } else { (hidden_from(), off(from_chest)) };
+                                info!("npc combat: {name} gives up its cover: {who} is at it ({d:.0} units from its edge)");
+                            }
+                        }
                     } else if range_hold == Some(RangeHold::Far) && !matches!(cv.phase, Phase::Going) {
                         // Out of reach from its cover: it leaves it to close in (§16).
                         t.cover = None;
@@ -2662,7 +2736,8 @@ pub(crate) fn fight(
                     // A creature with a melee arm strikes instead, unless its style is
                     // Ranged Only (`body_weapons`: it takes up no melee arm then).
                     let strikes = strikes_near.contains(&id) && !ranged_only;
-                    if near && !barred(t, PostKind::BackOff) && !strikes {
+                    // Only from a target it sees (`tactics::steps_back`, #8979).
+                    if tactics::steps_back(near, sees) && !barred(t, PostKind::BackOff) && !strikes {
                         // On to the step it is taking; reached, another one.
                         let at = match current.filter(|p| (p.at[0] - feet[0]).hypot(p.at[1] - feet[1]) >= tactics::AT_POST) {
                             Some(p) => p.at,
@@ -2958,6 +3033,15 @@ pub(crate) fn fight(
             // target through every phase of the attack [observed 2026-10-25, observer
             // campaign fiend_facing]. Not while it flees ([`runs_off`]).
             let running_off = runs_off(flight);
+            // One of the Ghost People dodges with a sidestep (§17.1; `Residents::sidesteps`:
+            // its folder has the steps left, right and back) and faces its target for the
+            // dodge, its legs stepping, as a person's do [design, #8449].
+            // The same for its step back from a target too near (a grenade's blast):
+            // turned away to walk, it lost sight of its target and came back.
+            let stepping = fighter.dodge.is_some() || g.awareness.tactics.posts.get(&me).is_some_and(|p| p.kind == PostKind::BackOff);
+            if !person && stepping && sees && residents.as_deref().is_some_and(|r| r.runs(id) && r.sidesteps(me)) {
+                f.locks.insert(id, (target.0, tfeet));
+            }
             // Who the AI does not run stands as it was put (and fires as it stands, above).
             if person && sees && !running_off && !reacting && residents.as_deref().is_some_and(|r| r.runs(id)) {
                 f.locks.insert(id, (target.0, tfeet));
@@ -3122,8 +3206,12 @@ pub(crate) fn fight(
             // flagged No Combat in Water while it swims ("will not perform attacks in
             // water" [documented: GECK wiki Animation Tab]).
             let in_water_hold = g.no_combat_in_water(me) && g.motion(me).swimming;
+            // Off its feet in a code mod's physical rig (`codemod_rig.rs`): no attack
+            // until it stands again (code-mods-0.4-animation.md §6.5) [design].
+            let rig_stunned = motion.as_deref().is_some_and(|m| m.stunned.contains(&id));
             let ready = sees
                 && !in_water_hold
+                && !rig_stunned
                 && facing
                 && !hold_fire
                 && staggering.is_none()
@@ -3133,7 +3221,7 @@ pub(crate) fn fight(
                 && clock >= fighter.recoil_until
                 && fighter.seen_for >= REACTION_SECONDS
                 && hold.is_none_or(|h| h.anim.stage == Stage::Drawn);
-            let pitch = (tchest[2] - eyes[2]).atan2((tchest[0] - eyes[0]).hypot(tchest[1] - eyes[1]));
+            let pitch = aim_pitch(eyes, tchest);
             // Down the sights while it fires at a far target, from the hip near.
             let sight_fov = match &arm {
                 Arm::Gun(w) => c.forms.weapons.get(w).map_or(0.0, |ws| ws.sight_fov),
@@ -3186,7 +3274,10 @@ pub(crate) fn fight(
                     // cannot fall through to a firearm cycle or its pending shots.
                     let previous = f.grenade_at.get(&id).copied();
                     let mut deadline = previous;
-                    let input = ThrowInput { target, clock, ready: ready && !fleeing && person, origin: eyes, target_at: tfeet, gravity };
+                    // People, and of the creatures the Ghost People alone (#8449; owner
+                    // decision 2026-12-19: `fnv_game::ghost_people`); a Ghost holds a
+                    // grenade where its folder has the stance (`outfits::arm_creatures`).
+                    let input = ThrowInput { target, clock, ready: ready && !fleeing && (person || g.is_ghost_people(me)), origin: eyes, target_at: tfeet, gravity };
                     let decision = npc_grenades::plan(
                         &mut deadline,
                         input,
@@ -3643,8 +3734,13 @@ pub(crate) fn fight(
                         if let (Some(s), true) = (style, clock >= fighter.maneuver_until && !fleeing) {
                             let walk = residents.as_deref().map_or(DEFAULT_WALK, |r| r.alert_speeds(me).walk) * g.awareness.pace_of(me);
                             let rolls = [(); 5].map(|_| next_unit(&mut f.maneuver_rng));
-                            let chance = fnv_game::combat_style::dodge_chance(s, fatigue, walk, under_attack);
-                            match fnv_game::combat_style::maneuver(s, fatigue, walk, under_attack, !fighter.blows.is_empty(), rolls) {
+                            // The speed its Encumbered Speed Modifier reads: for the
+                            // Ghost People the usual 110 when nothing slows them
+                            // (`Game::dodge_speed`, #8449), for everyone else its
+                            // walking speed as before (owner decision 2026-12-19).
+                            let encumbered = g.dodge_speed(me, walk);
+                            let chance = fnv_game::combat_style::dodge_chance(s, fatigue, encumbered, under_attack);
+                            match fnv_game::combat_style::maneuver(s, fatigue, encumbered, under_attack, !fighter.blows.is_empty(), rolls) {
                                 fnv_game::combat_style::Maneuver::Dodge(dir, secs) => match dodge_point(feet, tfeet, dir, walk * secs, want.0) {
                                     Some(at) => {
                                         fighter.maneuver_until = clock + secs;
@@ -3778,6 +3874,8 @@ pub(crate) fn fight(
             g.awareness.tactics.posts.remove(&FormId(id));
             g.awareness.crouching.remove(&FormId(id));
         }
+        // Drop block-hit counters once an actor is no longer loaded in the scene.
+        f.prune_block_hits(|id| rigs.contains_key(&id));
     });
     rt.game.end_faction_frame();
     // Who blocks now, for the blows dealt this frame (`nvf_play::combat`).
@@ -3968,6 +4066,35 @@ fn log_room(phys: Option<&mut PhysState>, name: &str, what: &str, feet: [f32; 3]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A co-op puppet (another player's copy, an NPC's on a guest) holds a block once its pose
+    /// says so: `attack_anims` plays its block idle from `Fighters::blocking`.
+    #[test]
+    fn a_puppet_pose_can_block() {
+        let mut f = Fighters::default();
+        assert!(!f.blocking(5));
+        f.set_puppet(5, Some(PuppetPose { blocking: true, ..PuppetPose::default() }));
+        assert!(f.blocking(5));
+        f.set_puppet(5, Some(PuppetPose::default()));
+        assert!(!f.blocking(5));
+        f.set_puppet(5, Some(PuppetPose { blocking: true, ..PuppetPose::default() }));
+        f.set_puppet(5, None);
+        assert!(!f.blocking(5));
+    }
+
+    #[test]
+    fn block_hits_are_pruned_only_when_actor_unloads() {
+        let mut f = Fighters::default();
+        f.block_hits.insert(10, 3);
+        f.block_hits.insert(20, 7);
+        // Actor 10 stays loaded (even after leaving combat); actor 20 unloaded.
+        f.prune_block_hits(|id| id == 10);
+        assert_eq!(f.block_hits(10), 3);
+        assert_eq!(f.block_hits(20), 0);
+        // Once actor 10 unloads, its counter is dropped too.
+        f.prune_block_hits(|_| false);
+        assert_eq!(f.block_hits(10), 0);
+    }
 
     /// A fleeing actor on its way is never locked on its attacker, whatever its flee spot
     /// (a Freeside thug fleeing to cover ran backwards facing his pursuer, 2026-12-10); at a
@@ -4223,7 +4350,7 @@ mod tests {
         let feet = [10.0, 20.0, 30.0];
         let ch = phys.world.add_character(id, fnv_phys::CharacterParams::default(), feet);
         let standing_height = ch.params.height;
-        phys.npcs.insert(id, NpcBody { ch, prev_feet: feet, velocity: [0.0; 2], jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false });
+        phys.npcs.insert(id, NpcBody { ch, prev_feet: feet, velocity: [0.0; 2], script_vel: Default::default(), jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false });
         assert!(CombatBodies::new(Some(&phys), None).body(id, 456).is_none());
         phys.actor_block_radii.insert(id, 10.0);
         assert!(CombatBodies::new(Some(&phys), None).body(id, 456).is_none());
@@ -4281,7 +4408,7 @@ mod tests {
             for (id, feet) in [(person, [0.0; 3]), (creature, [combined + 0.01, 0.0, 0.0])] {
                 let ch = phys.world.add_character(id, fnv_phys::CharacterParams::default(), feet);
                 let standing_height = ch.params.height;
-                phys.npcs.insert(id, NpcBody { ch, prev_feet: feet, velocity: [25.0, 0.0], jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false });
+                phys.npcs.insert(id, NpcBody { ch, prev_feet: feet, velocity: [25.0, 0.0], script_vel: Default::default(), jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false });
             }
             phys.actor_block_radii.insert(creature, width);
             let height = phys.npcs[&creature].ch.params.height;
@@ -4297,7 +4424,7 @@ mod tests {
                     let feet = [combined + 0.01, 0.0, 0.0];
                     let ch = phys.world.add_character(creature, fnv_phys::CharacterParams::default(), feet);
                     let standing_height = ch.params.height;
-                    phys.npcs.insert(creature, NpcBody { ch, prev_feet: feet, velocity: [25.0, 0.0], jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false });
+                    phys.npcs.insert(creature, NpcBody { ch, prev_feet: feet, velocity: [25.0, 0.0], script_vel: Default::default(), jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false });
                     blocks.list.clear();
                 }
                 for offset in [0.0, 15.0] {
@@ -4738,10 +4865,17 @@ mod tests {
         for i in 0..10 {
             assert_eq!(rh.leave(100.0, posted, false, 10.0 + i as f32 * 0.5, 0.5), None);
         }
-        // The AI found no way there: given up at once.
+        // The AI found no way there: given up at once, and the next search waits
+        // COVER_RETRY, not the same frame (#8764).
         let mut rh = hiding(10.0);
         assert_eq!(rh.leave(100.0, None, false, 10.0, 0.1), Some(LeaveWhy::NoWay));
         assert_eq!(rh.given_up, vec![post.at]);
+        assert_eq!(rh.search_in, tactics::COVER_RETRY);
+        // Hurt or seen, it looks for another at once.
+        let mut rh = hiding(10.0);
+        rh.search_in = tactics::COVER_RETRY;
+        assert_eq!(rh.leave(80.0, posted, true, 10.0 + tactics::HIDE_MOVE_GAP, 0.1), Some(LeaveWhy::Hurt));
+        assert_eq!(rh.search_in, 0.0);
         // Without a place, nothing to leave.
         let mut rh = ReachHide::new(100.0, 10.0);
         assert_eq!(rh.leave(10.0, None, false, 20.0, 0.1), None);

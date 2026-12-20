@@ -10,7 +10,9 @@ and API `0.1`, `0.2`, `0.3`, or `0.3.1`.
    `fnvtool codemod doctor` to see toolchain and target status.
 2. Run `fnvtool codemod doctor --install` to add `wasm32-wasip2`. This target
    builds a component directly.
-3. Run `fnvtool codemod new my-mod` and enter `my-mod`. The project contains
+3. Run `fnvtool codemod new my-mod` (or pass `--api <VERSION>` for `0.1`, `0.2`,
+   `0.3`, or `0.3.1`; omitting `--api` selects the latest supported version,
+   `0.3.1` [design]) and enter `my-mod`. The project contains
    a copy of the matching SDK. Edit the author, name, and description in
    `codemod.toml`. For the first run, keep the generated `function-prefix`
    of `Mod_my_mod_` and the registered function name `Mod_my_mod_Add`.
@@ -25,6 +27,14 @@ and API `0.1`, `0.2`, `0.3`, or `0.3.1`.
    console to try the result. `watch --once` performs one build and check.
 7. Run `fnvtool codemod package .` to write `../my-mod.zip`, or pass
    `--out <path-outside-project>`. Install the ZIP in Mod Organizer 2.
+   It makes no ZIP when a packed file is one of the game's own: every file is
+   compared by content with the official game and add-on archives, the files in
+   them, and the game's own loose music, radio songs, shaders, intro film and
+   masters. Files under 128 bytes are not compared. The game is
+   found from `--data`, then `NVFOREVER_DATA`, then `NVForever.ini`; without one
+   it reports `game files not checked`. Edited or converted copies are not
+   recognised. `codemod check --game-files` does the same over a whole folder:
+   run it before committing to a public repository.
    Run `fnvtool codemod list --home <NVForever-home>` to inspect load order
    and disabled reasons.
 

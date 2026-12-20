@@ -97,7 +97,7 @@ pub enum RepairInput {
 
 /// A row of the repair list under the pointer.
 #[derive(Component, Clone, Copy)]
-struct RepairRow(usize);
+pub(crate) struct RepairRow(pub usize);
 
 /// "Cancel E)" under the pointer.
 #[derive(Component, Clone, Copy)]
@@ -562,6 +562,7 @@ pub fn keys(
                 match next {
                     Some(n) => {
                         s.selected = s.selected.min(n.parts.len());
+                        s.first = s.first.min(n.parts.len());
                         s.offer = n;
                     }
                     None => repair.0 = None,
@@ -626,7 +627,7 @@ pub fn draw_list(p: &mut ChildSpawnerCommands, c: &mut Ctx, s: &Session, combat:
     let rows: Vec<(&str, f32, bool)> = std::iter::once((o.name.as_str(), o.condition, o.extra.equipped)).chain(o.parts.iter().map(|q| (q.name.as_str(), q.condition, q.extra.equipped))).collect();
     let x0 = MAIN.min.x + LIST.min.x + ROW_X;
     let mut y = MAIN.min.y + LIST.min.y;
-    let first = s.first;
+    let first = s.first.min(rows.len().saturating_sub(1));
     for (i, (name, cond, worn)) in rows.iter().enumerate().skip(first) {
         let lines = c.lines(2, name, Some(WRAP));
         let h = ROW_H + LINE_PITCH * lines.len().saturating_sub(1) as f32;
@@ -685,7 +686,7 @@ mod tests {
     fn store(items: &[(u32, ItemKind)]) -> FormStore {
         let mut f = FormStore::default();
         for &(id, kind) in items {
-            let it = Item { kind, value: Some(10), money: None, weight: Some(1.0), slots: None, projectile: None, health: Some(100), non_playable: false, cant_drop: false, armor_class: Default::default(), power_armor: false, armor_dr: None, armor_dt: Some(5.0), weapon_damage: None, weight_mods: [0.0; 3], drawable: false, not_for_npcs: false, thrown: false, quest_item: false, icon: None, placed_count: None, teaches: None, cant_be_taken: false, modulates_voice: false, weapon_traits: None };
+            let it = Item { kind, value: Some(10), money: None, auto_worth: None, weight: Some(1.0), slots: None, projectile: None, health: Some(100), non_playable: false, cant_drop: false, armor_class: Default::default(), power_armor: false, armor_dr: None, armor_dt: Some(5.0), weapon_damage: None, weight_mods: [0.0; 3], drawable: false, not_for_npcs: false, thrown: false, quest_item: false, icon: None, placed_count: None, teaches: None, cant_be_taken: false, modulates_voice: false, weapon_traits: None };
             f.bases.insert(FormId(id), BaseForm { id: FormId(id), sig: *b"ARMO", edid: None, name: Some(format!("Item {id}")), script: None, prompt: None, voice_filter: false, data: BaseData::Item(it) });
         }
         f

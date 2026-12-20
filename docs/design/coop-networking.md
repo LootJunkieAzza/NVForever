@@ -518,6 +518,15 @@ The follow-ups §16 listed, ported onto main's seam and Co-op screens [design]:
   (`coop/connect.rs` `set_load_order`, FNV-1a of the plugins' names in order); a guest's
   join by online code sends its own hash and the password typed, and the service and the
   checks refuse a mismatch before the host hears of it.
+- **Store editions (#8026)**: the hash leaves out a store edition's own record-less plugin at
+  the end of the load order (`coop/edition.rs` `STORE_ONLY`, first GOG's
+  `FalloutNV_lang.esp`; a file counts only when its name is listed and it holds no records),
+  so a Steam game and a GOG game with the same plugins otherwise join each other. Such a
+  file in the middle of the load order stays in the hash: it moves the plugins after it by
+  one slot, and their form IDs with them. Each side sends its edition (the wire's
+  `edition`); a different one shows both players a notice before joining (the guest at the
+  lobby's lookup, the host when the guest asks), in our own words. Any other difference is
+  refused as before.
 - **The per-guest path and ping line**: `Session::paths` gives each guest's address and the
   reliable stream's round trip (`rel.rs` measures it on items sent once, RFC 6298's
   smoothing); the host's lobby list says "(direct, 25 ms)" and the like
@@ -533,7 +542,21 @@ The follow-ups §16 listed, ported onto main's seam and Co-op screens [design]:
   and takes its online code back from the service with the secret (`Stack::go_online_again`,
   `Online::host_again`); an address code is kept as it was. The guests' sessions start again
   by themselves: the host started again answers their data with the unknown-session hint
-  (`noise.rs`). A new run that fails leaves this run hosting again. `NVF_COOP_HOST=<port>`
+  (`noise.rs`). A new run that fails leaves this run hosting again.
+  **The guests are told** (#5908, optional feature 5908, `features/host-restart.wire`):
+  before its link goes, the old run sends each guest that agreed to the feature
+  `Msg::Restarting` (an empty body on the kind 32 lane, from the host only, three copies as a
+  goodbye's; `Link::hand_over`). A guest without the feature is not told and finds the host
+  lost, as before. A guest's corner says "<host> is loading a save: waiting for their
+  game" [design: our own words]; it takes nothing more of the old run, is not told the host
+  was lost as well, and says Hello until the new run welcomes it ("Reconnected to <host>:
+  back in their game"), when it is taken beside the host again under the syncing screen,
+  wherever the save put the host (`coop/rejoin.rs`). A new run that never comes back ends
+  the lobby for the guest after `GRACE` as a host that left does, with "<host>'s lobby
+  ended: their game did not come back from loading the save" and the main menu's box. A new
+  run that cannot host the handed-over lobby again (its port taken) says so on the host's
+  lobby screen and forgets the lobby. **Not run**: a host's load with real guests on two
+  machines (this change was made without game data). `NVF_COOP_HOST=<port>`
   set by hand opens a lobby on that port at start (the smoke scenario's way in).
 - **Test aids** (`coop/test_service.rs`): `NVF_COOP_SIGNAL=local` runs the matchmaking
   service in the game (`nvf-signal-server`), and `NVF_COOP_TEST_GUEST=<name>` joins the

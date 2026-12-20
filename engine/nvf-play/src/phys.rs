@@ -37,6 +37,8 @@
 //! `NVF_PLAY_TEST_PHYS_TRACE`, `phys/trace.rs`, logs what moves after a cell loads).
 
 pub mod cells;
+pub mod deck;
+pub mod deferred;
 pub mod drawn;
 mod loader;
 pub mod prepare;
@@ -80,10 +82,15 @@ pub const CELLS_BEHIND_LOADING_SCREEN: usize = 8;
 pub struct PhysState {
     /// Increments after physics applies a player travel, including within one space.
     pub travel_serial: u64,
-    pub world: PhysWorld,
+    /// The world; its frame's last step may run on a thread of its own, and every way in
+    /// waits for it ([`deferred::DeferredWorld`], the Debug row `phys-step-off-chain`).
+    pub world: deferred::DeferredWorld,
     pub stepper: Stepper,
     /// The player's character, once placed.
     pub player: Option<Character>,
+    /// One-frame per-axis velocity override queued for the player by scripts
+    /// (`SetActorVelocity`) [design].
+    pub player_script_vel: ScriptVelocity,
     /// Where the game's own placement last put the player in this space: the start's or
     /// the save's position once its cells are in (`crate::player`'s `place_initial`), a
     /// travel's arrival ([`travel`]) or a seamless crossing's ([`PhysState::swap_place`]).
@@ -164,6 +171,10 @@ pub struct PhysState {
     /// How far below the player character's feet its body is drawn ([`drawn_sink`]),
     /// as of its last physics step.
     player_sink: f32,
+    /// The frame's steps ran with the last one off the chain ([`deferred`]):
+    /// [`PhysState::update_drawn_sinks`] is owed, and done by the next system in the chain
+    /// (`settle_created`) instead of by the player's step, which would wait for it there.
+    pub(crate) sinks_owed: bool,
     /// How far the player's body and view are drawn above where its feet and drawn
     /// ground put them, after a step or a bump ([`step_lift::StepLift`]).
     pub player_lift: step_lift::StepLift,
@@ -177,6 +188,8 @@ pub struct PhysState {
     /// landscape, and how far below them the body is drawn
     /// ([`PhysState::standing_drawn_feet`]).
     standing: HashMap<u32, ([f32; 3], bool, f32)>,
+    /// Actors drawn standing in the current place this frame ([`PhysState::standing_drawn`]).
+    standing_shown: HashSet<u32>,
     /// Named NVForever option `sneak-bounding-box` (off by default; #3845): shrink crouch
     /// collider height for the player and crouching human companions, synced live from
     /// `crate::player::SneakBoundingBox`.
@@ -186,6 +199,9 @@ pub struct PhysState {
     /// from physics and are drawn as the character was, never lifted onto the landscape
     /// again ([`PhysState::standing_drawn_feet`], #2149).
     left: HashMap<u32, ([f32; 3], f32)>,
+    /// Actors whose standing feet were found under the bare landscape and drawn on it
+    /// ([`PhysState::landscape_lift`], #8354): logged once each.
+    under_landscape: HashSet<u32>,
     pub stats: PhysStats,
     /// Feet before the last fixed step (the camera interpolates from it).
     pub(crate) prev_feet: [f32; 3],
@@ -269,9 +285,11 @@ impl PhysState {
         PhysState {
             travel_serial: 0,
             placed_at: None,
-            world,
+            world: world.into(),
+            sinks_owed: false,
             stepper: Stepper::default(),
             player: None,
+            player_script_vel: ScriptVelocity::default(),
             npcs: BTreeMap::new(),
             worldspace: 0,
             space: Space::Exterior,
@@ -300,8 +318,10 @@ impl PhysState {
             actor_heights: HashMap::new(),
             actor_block_radii: HashMap::new(),
             standing: HashMap::new(),
+            standing_shown: HashSet::new(),
             sneak_bounding_box_fix: false,
             left: HashMap::new(),
+            under_landscape: HashSet::new(),
             stats: PhysStats::default(),
             prev_feet: [0.0; 3],
             persistent_by_grid: Arc::default(),
@@ -407,6 +427,77 @@ pub struct DrawnBetween {
     pub frames: u64,
 }
 
+/// One-frame per-axis velocity override written by script calls (`SetActorVelocity`)
+/// and consumed on the next physics tick with at least one substep [design]. `SetVelEx`
+/// is not one: it pushes as the console's `SetVel` does (`crate::script_input`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ScriptVelocity {
+    pub axes: [Option<f32>; 3],
+}
+
+impl ScriptVelocity {
+    /// Merge requested axes into the pending override, clamping each finite axis to
+    /// `[-MAX_CHAR_SPEED, MAX_CHAR_SPEED]` and ignoring non-finite values. Returns `true`
+    /// when at least one finite axis was stored.
+    pub fn merge(&mut self, axes: [Option<f32>; 3]) -> bool {
+        let mut any = false;
+        for (dst, src) in self.axes.iter_mut().zip(axes) {
+            if let Some(v) = src.and_then(fnv_phys::clamp_char_axis) {
+                *dst = Some(v);
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// Pending horizontal overrides `[vx, vy]`.
+    pub fn horizontal(&self) -> [Option<f32>; 2] {
+        [self.axes[0], self.axes[1]]
+    }
+
+    /// The pending vertical override (`vz`).
+    pub fn vertical(&self) -> Option<f32> {
+        self.axes[2]
+    }
+
+    /// Drop the pending horizontal overrides, keeping the vertical one; whether there were
+    /// any.
+    pub fn drop_horizontal(&mut self) -> bool {
+        let any = self.horizontal().iter().any(Option::is_some);
+        (self.axes[0], self.axes[1]) = (None, None);
+        any
+    }
+
+    /// Overlay pending axes onto `base`, returning the velocity scripts should see even on
+    /// a 0-substep frame before physics consumes the override.
+    pub fn overlay(&self, mut base: [f32; 3]) -> [f32; 3] {
+        let mut horiz = false;
+        for (dst, src) in base[..2].iter_mut().zip(&self.axes[..2]) {
+            if let Some(v) = *src {
+                *dst = v;
+                horiz = true;
+            }
+        }
+        if horiz {
+            let [vx, vy] = fnv_phys::clamp_char_horizontal([base[0], base[1]]);
+            base[0] = vx;
+            base[1] = vy;
+        }
+        if let Some(vz) = self.axes[2] {
+            base[2] = vz;
+        }
+        base
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.axes.iter().all(Option::is_none)
+    }
+
+    pub fn clear(&mut self) {
+        self.axes = [None; 3];
+    }
+}
+
 /// An actor's character in the physics world: who moves it sets `velocity`.
 pub struct NpcBody {
     pub ch: Character,
@@ -415,6 +506,9 @@ pub struct NpcBody {
     pub prev_feet: [f32; 3],
     /// Wanted horizontal velocity (x, y), game units per second.
     pub velocity: [f32; 2],
+    /// One-frame per-axis velocity override queued by scripts (`SetActorVelocity`)
+    /// [design].
+    pub script_vel: ScriptVelocity,
     /// Jump at the next physics step (taken only standing on the ground, as the
     /// player's; cleared once stepped): an actor jumping a ledge or an obstacle
     /// (docs/spec-notes/actor-jumps.md).
@@ -1027,6 +1121,19 @@ impl PhysState {
         Some(std::array::from_fn(|i| b.prev_feet[i] + (b.ch.feet[i] - b.prev_feet[i]) * a - if i == 2 { b.sink - b.lift.at(a) } else { 0.0 }))
     }
 
+    /// Where each actor drawn standing without a character this frame is drawn
+    /// ([`PhysState::standing_drawn_feet`]'s feet less their sink, for actors marked by
+    /// [`PhysState::mark_standing_drawn`] since [`PhysState::begin_standing_drawn`]). Whoever
+    /// walks the actors (`nvforever`'s residents) keeps their places; the world's state still
+    /// has where the data placed them, so a resident that walked off and stopped is drawn here
+    /// and nowhere else.
+    pub fn standing_drawn(&self) -> impl Iterator<Item = (u32, [f32; 3])> + '_ {
+        self.standing_shown.iter().filter_map(|&id| {
+            let &(feet, _, sink) = self.standing.get(&id)?;
+            Some((id, [feet[0], feet[1], feet[2] - sink]))
+        })
+    }
+
     /// How far below its character's feet actor `id`'s body is drawn ([`drawn_sink`]; the
     /// player is `FormId::PLAYER_REF`); for an actor drawn standing without one, how far
     /// below its feet it was last drawn ([`PhysState::standing_drawn_feet`]); else 0.
@@ -1062,7 +1169,7 @@ impl PhysState {
     }
 
     fn ground_under(&mut self, at: [f32; 3], down: f32, exclude: Option<fnv_phys::Key>, no_dynamic: bool) -> Option<GroundUnder> {
-        let mut filter = Filter { exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()), no_dynamic, ..Default::default() };
+        let mut filter = Filter { exclude_layers: fnv_phys::layers::object_ignores().union(fnv_phys::layers::actor_volumes()), no_dynamic, ..Default::default() };
         filter.exclude.extend(self.npcs.values().map(|b| b.ch.key()).chain(exclude));
         let hit = self.ray(at, [0.0, 0.0, -1.0], down, filter)?;
         Some(GroundUnder { bare: hit.point[2], drawn: self.drawn_over(&hit), shell: hit.shell })
@@ -1148,6 +1255,19 @@ impl PhysState {
         self.models.triggers(path)
     }
 
+    /// [`PhysState::model_triggers`], the model read now through the shared cache when the
+    /// cell loader has not read it yet (a reader that comes second waits for the first):
+    /// empty when it cannot be read or there are no archives. What a trigger's script
+    /// sees then never depends on how fast the loader is (#7900).
+    pub fn model_triggers_now(&self, data: Option<&GameData>, path: &str) -> Arc<Vec<fnv_collide::CollisionObject>> {
+        if let Some(t) = self.models.triggers(path) {
+            return t;
+        }
+        let Some(data) = data else { return Arc::default() };
+        let _ = self.models.objects(data, path, &mut LoadTimes::default());
+        self.models.triggers(path).unwrap_or_default()
+    }
+
     pub fn has_collision(&self, form_id: u32) -> bool {
         !self.world.ref_bodies(form_id).is_empty()
     }
@@ -1185,8 +1305,35 @@ impl PhysState {
     /// What stands under `at`, from `up` above it to `down` below, ignoring the layers
     /// the character passes through and actor hit volumes.
     pub fn ground_below(&mut self, at: [f32; 3], up: f32, down: f32) -> Option<RayHit> {
-        let filter = Filter { exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()), ..Default::default() };
+        let filter = Filter { exclude_layers: fnv_phys::layers::object_ignores().union(fnv_phys::layers::actor_volumes()), ..Default::default() };
         self.ray([at[0], at[1], at[2] + up], [0.0, 0.0, -1.0], up + down, filter)
+    }
+
+    /// The height JIP's ClampToGround puts reference `id` at (`fnv_game::nvse_jippp`;
+    /// docs/spec-notes/ext-jippp.md §2): the ground straight below its origin `at`, its own
+    /// collision, character and hit volumes left out, as [`Self::ground_below`] finds it from
+    /// [`CLAMP_LIFT`] above the origin down to [`CLAMP_REACH`] below. `cell` is the
+    /// reference's cell, looked up in `index` to tell whether it is in the place this state
+    /// holds (an interior's references in that interior, an exterior's in this worldspace);
+    /// a reference with no cell, or one the index does not know, goes by the loaded cells
+    /// alone [design].
+    pub fn clamp_ground(&mut self, index: &WorldIndex, id: u32, at: [f32; 3], cell: Option<u32>) -> Result<f32, ClampMiss> {
+        let here = match (self.space, cell.and_then(|c| index.cells.get(&c))) {
+            (Space::Interior(i), _) => cell == Some(i),
+            (Space::Exterior, Some(c)) => c.world == Some(self.worldspace),
+            (Space::Exterior, None) => true,
+        };
+        if !here || !self.ready_at(at) {
+            return Err(ClampMiss::NotLoaded);
+        }
+        let filter = Filter {
+            exclude: vec![fnv_phys::Key::Ref(id), fnv_phys::Key::Character(id), fnv_phys::Key::Actor(id)],
+            exclude_layers: fnv_phys::layers::object_ignores().union(fnv_phys::layers::actor_volumes()),
+            ..Default::default()
+        };
+        self.ray([at[0], at[1], at[2] + CLAMP_LIFT], [0.0, 0.0, -1.0], CLAMP_LIFT + CLAMP_REACH, filter)
+            .map(|h| h.point[2])
+            .ok_or(ClampMiss::NoGround)
     }
 
     // --- Code Mods 0.2 Phase 2B physics-movement bridge ---
@@ -1336,7 +1483,7 @@ impl PhysState {
         exclude_ref: Option<u32>,
     ) -> Option<fnv_phys::CapsuleSweepHit> {
         let mut filter = Filter {
-            exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()),
+            exclude_layers: fnv_phys::layers::object_ignores().union(fnv_phys::layers::actor_volumes()),
             ..Default::default()
         };
         if let Some(rid) = exclude_ref {
@@ -2008,11 +2155,31 @@ impl PhysState {
             self.repose_pending.remove(&id);
             return;
         }
-        if single.is_none() && dist <= REPOSE_NOW_DISTANCE && turn <= REPOSE_NOW_ANGLE {
+        // A made body a co-op guest follows (`follow_only`: the host's thrown mine) is
+        // moved by the host's stream while this game's physics lets it settle on its own
+        // floor, so a small gap between the two is no script's move to build at once: it
+        // is built again when the host's pose has rested, not at each pose that comes in
+        // (a thrown mine's collision was built again every frame, 2,200 log lines in one
+        // run) [design].
+        let followed = single.is_some() && self.follow_only.contains(&id);
+        if (single.is_none() || followed) && dist <= REPOSE_NOW_DISTANCE && turn <= REPOSE_NOW_ANGLE {
             self.repose_pending.insert(id, now);
             return;
         }
         self.rebuild_moved(ctx, id, dist);
+    }
+
+    /// The pose reference `id`'s collision stands at: its one dynamic body's (placed or
+    /// made), else where it was built.
+    fn collision_pose(&self, id: u32) -> Option<([f32; 3], [f32; 9])> {
+        let single = match self.created.get(&id) {
+            Some(cb) => cb.local.filter(|_| cb.dynamic).map(|l| (l, 1.0)),
+            None => self.placed_dynamic.get(&id).map(|p| (p.local, p.scale)),
+        };
+        match single {
+            Some((local, scale)) => Some(dropped::ref_pose_from_body(&self.world.ref_bodies(id).first().copied()?, &local, scale)),
+            None => self.built_at.get(&id).map(|&(pos, angles)| (pos, ref_rotation(angles))),
+        }
     }
 
     /// Build again the collision of the references [`Self::repose_ref`] held back that
@@ -2024,9 +2191,9 @@ impl PhysState {
             if !self.has_collision(id) {
                 continue;
             }
-            let (Some(s), Some(&(pos, angles))) = (ctx.sim.world.peek(FormId(id)), self.built_at.get(&id)) else { continue };
+            let (Some(s), Some((pos, rot))) = (ctx.sim.world.peek(FormId(id)), self.collision_pose(id)) else { continue };
             let dist = (0..3).map(|i| (pos[i] - s.pos[i]).powi(2)).sum::<f32>().sqrt();
-            if dist > MOVED_DISTANCE || max_diff(&ref_rotation(s.rot), &ref_rotation(angles)) > 1e-3 {
+            if dist > MOVED_DISTANCE || max_diff(&ref_rotation(s.rot), &rot) > 1e-3 {
                 self.rebuild_moved(ctx, id, dist);
             }
         }
@@ -2197,7 +2364,7 @@ impl PhysState {
         // The model it is drawn with: a missing mod-combination model leaves the plain one (#6087).
         let original = ctx.sim.world.temporary_scene_base(s.base).map_or(s.base, |b| b.original);
         let mods = ctx.data.map_or(s.extra.mods, |data| dropped::drawn_mods(ctx.d, original, s.extra.mods, |p| data.vfs.exists(p)));
-        let Some(path) = dropped::created_model_path(ctx.d, &ctx.sim.world, s.base, mods) else {
+        let Some(path) = dropped::created_model_path(ctx.d, &ctx.sim.world, s.base, Some(FormId(id)), mods) else {
             *counts.entry("created_no_model").or_default() += 1;
             return false;
         };
@@ -2215,12 +2382,36 @@ impl PhysState {
                 return false;
             }
         };
+        // The drinking contest's bill and bottle (`fnv_game::drink_table`) stay where they were
+        // made: a prop, not loose items a falling body knocks over.
+        let objects = if fnv_game::drink_table::fixed_in_place(FormId(id)) && objects.iter().any(|o| o.motion == Motion::Dynamic) {
+            *self.stats.counts.entry("created_fixed_prop").or_default() += 1;
+            Arc::new(
+                objects
+                    .iter()
+                    .cloned()
+                    .map(|mut o| {
+                        if o.motion == Motion::Dynamic {
+                            o.motion = Motion::Static;
+                        }
+                        o
+                    })
+                    .collect(),
+            )
+        } else {
+            objects
+        };
         let joined = one_dynamic_body(&objects).map(|o| (objects.len(), o));
         let objects = match &joined {
             Some((_, o)) => Arc::new(vec![o.clone()]),
             None => objects,
         };
-        let pose = RefPose { form_id: id, position: s.pos, rotation: ref_rotation(s.rot), scale: 1.0 };
+        // A created reference that does not move keeps its scale (the arm-wrestling table made
+        // at 1.1, `fnv_game::armwrestle_table`); a loose one is at 1, as its pose is read back
+        // from its body at 1 (`settle_created`).
+        let still = !objects.iter().any(|o| o.motion == Motion::Dynamic);
+        let scale = if still { s.scale.unwrap_or(1.0) } else { 1.0 };
+        let pose = RefPose { form_id: id, position: s.pos, rotation: ref_rotation(s.rot), scale };
         // A panic converting or adding the bodies (`nvf_assets::guard`): no collision for
         // this reference, and nothing of it left in the world.
         let rep = match nvf_assets::guard::guarded(|| Ok(self.world.add_ref(&pose, &objects))) {
@@ -2283,7 +2474,7 @@ impl PhysState {
         let dir = [dx / len, dy / len, 0.0];
         // How far the box reaches past its middle along the way.
         let reach = ((hi[0] - lo[0]) * dir[0].abs() + (hi[1] - lo[1]) * dir[1].abs()) / 2.0;
-        let filter = Filter { exclude: vec![fnv_phys::Key::Ref(id)], no_actors: true, no_dynamic: true, exclude_layers: fnv_phys::layers::character_ignores(), ..Default::default() };
+        let filter = Filter { exclude: vec![fnv_phys::Key::Ref(id)], no_actors: true, no_dynamic: true, exclude_layers: fnv_phys::layers::object_ignores(), ..Default::default() };
         let Some(hit) = self.ray([from[0], from[1], mid[2]], dir, len + reach + DROP_WALL_CLEARANCE, filter) else { return false };
         let to = (hit.distance - hit.shell - DROP_WALL_CLEARANCE - reach).clamp(0.0, len);
         let back = len - to;
@@ -2314,7 +2505,7 @@ impl PhysState {
     fn lift_onto_support(&mut self, id: u32) {
         let Some(low) = self.world.ref_lowest_z(id) else { return };
         let Some(c) = self.world.ref_center(id) else { return };
-        let filter = Filter { exclude: vec![fnv_phys::Key::Ref(id)], no_actors: true, exclude_layers: fnv_phys::layers::character_ignores(), ..Default::default() };
+        let filter = Filter { exclude: vec![fnv_phys::Key::Ref(id)], no_actors: true, exclude_layers: fnv_phys::layers::object_ignores(), ..Default::default() };
         let Some(hit) = self.ray([c[0], c[1], c[2] + 100.0], [0.0, 0.0, -1.0], 100.0 + (c[2] - low) + LIFT_ONTO_SUPPORT_MOST + 10.0, filter) else { return };
         let rest = hit.point[2] + hit.shell;
         let reach = rest - low;
@@ -2336,7 +2527,7 @@ impl PhysState {
     /// below, past actors, ragdolls, loose bodies and the layers a character passes
     /// through. `None` when nothing is found there, or the ray starts inside something.
     pub(crate) fn pile_on_ground(&mut self, id: u32, pos: [f32; 3], rot: [f32; 3]) -> Option<([f32; 3], [f32; 3])> {
-        let filter = Filter { exclude: vec![fnv_phys::Key::Ref(id)], no_actors: true, no_dynamic: true, exclude_layers: fnv_phys::layers::character_ignores(), ..Default::default() };
+        let filter = Filter { exclude: vec![fnv_phys::Key::Ref(id)], no_actors: true, no_dynamic: true, exclude_layers: fnv_phys::layers::object_ignores(), ..Default::default() };
         let hit = self.ray([pos[0], pos[1], pos[2] + PILE_GROUND_ABOVE], [0.0, 0.0, -1.0], PILE_GROUND_ABOVE + PILE_GROUND_BELOW, filter)?;
         if hit.distance < 1e-3 {
             return None;
@@ -2539,7 +2730,7 @@ impl PhysState {
         ch.hold_when_stuck = true;
         ch.hold_when_idle_static = true;
         let standing_height = ch.params.height;
-        let mut b = NpcBody { prev_feet: ch.feet, ch, velocity: [0.0, 0.0], jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false };
+        let mut b = NpcBody { prev_feet: ch.feet, ch, velocity: [0.0, 0.0], script_vel: ScriptVelocity::default(), jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false };
         b.sink = drawn_sink(&b.ch, drawn);
         self.npcs.insert(id, b);
         true
@@ -2590,6 +2781,7 @@ impl PhysState {
         self.world.place_character(&mut b.ch, feet);
         b.prev_feet = feet;
         b.velocity = [0.0, 0.0];
+        b.script_vel.clear();
         b.jump = false;
         b.lift = Default::default();
         b.sink = drawn_sink(&b.ch, self.drawn_ground(&b.ch));
@@ -2609,7 +2801,7 @@ impl PhysState {
         let mut ch = self.world.add_character(id, params, feet);
         ch.ignore_layers = fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes());
         let standing_height = ch.params.height;
-        let b = NpcBody { prev_feet: ch.feet, ch, velocity: [0.0, 0.0], jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false };
+        let b = NpcBody { prev_feet: ch.feet, ch, velocity: [0.0, 0.0], script_vel: ScriptVelocity::default(), jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false };
         self.npcs.insert(id, b);
         true
     }
@@ -2640,9 +2832,12 @@ impl PhysState {
     /// ([`PhysState::ground_drawn`]). Feet where its character was taken away from it
     /// ([`PhysState::remove_npc`]) are drawn as the character was. Others (a placed
     /// height, the navmesh's height) are drawn at `feet`, except that with `on_landscape`
-    /// (not for an actor under the furniture's control) feet standing on the bare
+    /// (not for an actor under the furniture's control) feet standing on nothing under a
+    /// fixed surface just over them are drawn on that surface ([`PhysState::deck_over_feet`],
+    /// a road deck the navmesh runs under, #6651), and feet standing on the bare
     /// landscape follow the smoothed surface: drawn as far above it as they were above the
-    /// stored triangles ([`PhysState::landscape_lift`], #2149). Looked up again when the
+    /// stored triangles, and on it when they were below them ([`PhysState::landscape_lift`],
+    /// #2149, #8354). Looked up again when the
     /// feet or `on_landscape` change and when collision comes or goes next to them.
     pub fn standing_drawn_feet(&mut self, id: u32, feet: [f32; 3], on_landscape: bool) -> [f32; 3] {
         let sink = match self.standing.get(&id) {
@@ -2659,7 +2854,16 @@ impl PhysState {
                 };
                 let sink = match physics {
                     Some(sink) => sink,
-                    None => self.authored_sink(feet, down, on_landscape),
+                    None => {
+                        let (sink, under) = self.authored_sink(feet, down, on_landscape);
+                        // Logged only when the lift put them back on it.
+                        if let Some(under) = under.filter(|&u| u > 1.0) {
+                            if self.under_landscape.insert(id) {
+                                info!("standing: {id:08X} stands {under:.1} units under the landscape at ({:.0}, {:.0}, {:.0}) (a navmesh height): drawn on it", feet[0], feet[1], feet[2]);
+                            }
+                        }
+                        sink
+                    }
                 };
                 self.standing.insert(id, (feet, on_landscape, sink));
                 sink
@@ -2668,28 +2872,69 @@ impl PhysState {
         [feet[0], feet[1], feet[2] - sink]
     }
 
+    /// Start a new frame's set of actors drawn standing ([`PhysState::standing_drawn`]).
+    /// Keeps the cached sinks; only forgets who was drawn in the previous pass.
+    pub fn begin_standing_drawn(&mut self) {
+        self.standing_shown.clear();
+    }
+
+    /// Mark actor `id` as drawn standing in the current place this frame
+    /// ([`PhysState::standing_drawn`]).
+    pub fn mark_standing_drawn(&mut self, id: u32) {
+        self.standing_shown.insert(id);
+    }
+
     /// [`PhysState::standing_drawn_feet`]'s sink for feet that did not come from a
-    /// character: on the drawn ground when they rest on the collision, else lifted with
-    /// the landscape when `on_landscape` and they stand on it, else none.
-    fn authored_sink(&mut self, feet: [f32; 3], down: f32, on_landscape: bool) -> f32 {
+    /// character: on the drawn ground when they rest on the collision; else, when
+    /// `on_landscape` (not at furniture), on a fixed surface just over feet that stand on
+    /// nothing ([`PhysState::deck_over_feet`]: a road deck the navmesh runs under, #6651),
+    /// or lifted with the landscape when they stand on it; else none. With the sink, how
+    /// far under the stored landscape the feet were when the lift put them back on it
+    /// ([`PhysState::landscape_lift`]), for the log.
+    fn authored_sink(&mut self, feet: [f32; 3], down: f32, on_landscape: bool) -> (f32, Option<f32>) {
         match self.ground_under([feet[0], feet[1], feet[2] + 1.0], down, None, false) {
-            Some(g) if (feet[2] - g.bare - g.shell).abs() <= REST_TOLERANCE => feet[2] - g.drawn,
-            _ if on_landscape => self.landscape_lift(feet).map_or(0.0, |lift| -lift),
-            _ => 0.0,
+            Some(g) if (feet[2] - g.bare - g.shell).abs() <= REST_TOLERANCE => (feet[2] - g.drawn, None),
+            _ if on_landscape => match self.deck_over_feet(feet) {
+                Some(deck) => (feet[2] - deck.drawn, None),
+                None => match self.landscape_lift(feet) {
+                    Some(lift) => (-lift, self.under_landscape_by(feet)),
+                    None => (0.0, None),
+                },
+            },
+            _ => (0.0, None),
         }
     }
 
-    /// How far the smoothed landscape surface lies above the stored LAND triangles under
-    /// `feet` (#2149; `Surface::lift_at`), when the feet stand on the bare landscape:
-    /// outdoors, within [`TERRAIN_STAND_BAND`] of the stored triangles, and with the
-    /// landscape the first collision below them (not a static, furniture or another
-    /// placed floor). `None` otherwise, and on the stored surface.
+    /// How far `feet` lie under the stored LAND triangles under them, outdoors: the part
+    /// of [`PhysState::landscape_lift`] that puts feet under the landscape back on it.
+    fn under_landscape_by(&self, feet: [f32; 3]) -> Option<f32> {
+        if self.space != Space::Exterior {
+            return None;
+        }
+        let (gx, gy) = cell_of(feet[0], feet[1]);
+        let s = self.cells.get(&PhysCell::Exterior(gx, gy))?.surface.as_ref()?;
+        let stored = s.stored_height_at(feet[0] - gx as f32 * CELL_SIZE, feet[1] - gy as f32 * CELL_SIZE)?;
+        let under = stored - feet[2];
+        (under > 0.0 && under <= TERRAIN_STAND_BAND).then_some(under)
+    }
+
+    /// How far above `feet` a body standing on the bare landscape is drawn: the smoothed
+    /// landscape surface's height over the stored LAND triangles under them (#2149;
+    /// `Surface::lift_at`), and, for feet below the stored triangles, as far again as they
+    /// are below: feet over the ground keep their height over it, feet under it are drawn
+    /// on it [design, #8354: a navmesh triangle about 400 units across a gravel slope
+    /// outside the NCR Correctional Facility lies 27 units under the landscape at the
+    /// Brotherhood scout's marker; the walker left him on it and he was drawn crouched in
+    /// the gravel. Bare landscape is never stood in]. Only when the feet stand on the bare
+    /// landscape: outdoors, within [`TERRAIN_STAND_BAND`] of the stored triangles, and
+    /// with the landscape the first collision below them (not a static, furniture or
+    /// another placed floor). `None` otherwise, and on the stored surface.
     pub fn landscape_lift(&mut self, feet: [f32; 3]) -> Option<f32> {
         if self.space != Space::Exterior {
             return None;
         }
         let (gx, gy) = cell_of(feet[0], feet[1]);
-        let s = self.cells.get(&PhysCell::Exterior(gx, gy))?.surface.as_ref().filter(|s| s.is_smoothed())?;
+        let s = self.cells.get(&PhysCell::Exterior(gx, gy))?.surface.as_ref()?;
         let (x, y) = (feet[0] - gx as f32 * CELL_SIZE, feet[1] - gy as f32 * CELL_SIZE);
         let (stored, lift) = (s.stored_height_at(x, y)?, s.lift_at(x, y)?);
         if (feet[2] - stored).abs() > TERRAIN_STAND_BAND {
@@ -2697,17 +2942,19 @@ impl PhysState {
         }
         // From over the feet and the surface down past the surface: the landscape first.
         let top = feet[2].max(stored + lift) + 1.0;
-        let mut filter = Filter { exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()), ..Default::default() };
+        let mut filter = Filter { exclude_layers: fnv_phys::layers::object_ignores().union(fnv_phys::layers::actor_volumes()), ..Default::default() };
         filter.exclude.extend(self.npcs.values().map(|b| b.ch.key()));
         let hit = self.ray([feet[0], feet[1], top], [0.0, 0.0, -1.0], top - (stored + lift) + 2.0, filter)?;
-        matches!(hit.owner, Owner::Terrain { .. }).then_some(lift)
+        matches!(hit.owner, Owner::Terrain { .. }).then_some(lift + (stored - feet[2]).max(0.0))
     }
 
     pub fn reset(&mut self, space: Space) {
+        self.player_script_vel.clear();
         for id in self.npcs.keys().copied().collect::<Vec<_>>() {
             self.remove_npc(id);
         }
         self.standing.clear();
+        self.standing_shown.clear();
         self.left.clear();
         self.loader.clear();
         let all: Vec<PhysCell> = self.cells.keys().copied().collect();
@@ -2797,6 +3044,7 @@ impl PhysState {
             }
         }
         self.stands_placed(hit.is_some());
+        self.player_script_vel.clear();
         self.prev_feet = at;
         self.stepper = Stepper::default();
         hit
@@ -2835,9 +3083,43 @@ impl PhysState {
             }
         }
         self.stands_placed(a.support.is_some());
+        self.player_script_vel.clear();
         self.prev_feet = a.feet;
         self.stepper = Stepper::default();
         a
+    }
+
+    /// Queue a one-frame per-axis script velocity override for a character (player or
+    /// loaded physics NPC). Returns `true` if `id` has a character in this physics world
+    /// (merging any finite axes clamped to `[-MAX_CHAR_SPEED, MAX_CHAR_SPEED]`), and
+    /// `false` otherwise [design].
+    pub fn apply_script_velocity(&mut self, id: u32, axes: [Option<f32>; 3]) -> bool {
+        if id == FormId::PLAYER_REF.0 {
+            if self.player.is_some() {
+                self.player_script_vel.merge(axes);
+                return true;
+            }
+            return false;
+        }
+        if let Some(npc) = self.npcs.get_mut(&id) {
+            npc.script_vel.merge(axes);
+            return true;
+        }
+        false
+    }
+
+    /// The player character's live world-space velocity (game units/s), with any pending
+    /// script velocity override overlaid so scripts observe it even on 0-substep frames.
+    pub fn player_velocity(&self) -> Option<[f32; 3]> {
+        let c = self.player.as_ref()?;
+        Some(self.player_script_vel.overlay([c.velocity[0], c.velocity[1], c.vertical_speed]))
+    }
+
+    /// A loaded physics NPC's live world-space velocity (game units/s), with any pending
+    /// script velocity override overlaid.
+    pub fn npc_velocity(&self, id: u32) -> Option<[f32; 3]> {
+        let b = self.npcs.get(&id)?;
+        Some(b.script_vel.overlay([b.ch.velocity[0], b.ch.velocity[1], b.ch.vertical_speed]))
     }
 }
 
@@ -2966,6 +3248,7 @@ impl PhysState {
         std::mem::swap(self, staged);
         std::mem::swap(&mut self.stepper, &mut staged.stepper);
         std::mem::swap(&mut self.player_sink, &mut staged.player_sink);
+        std::mem::swap(&mut self.sinks_owed, &mut staged.sinks_owed);
         std::mem::swap(&mut self.player_lift, &mut staged.player_lift);
         std::mem::swap(&mut self.actor_heights, &mut staged.actor_heights);
         std::mem::swap(&mut self.actor_block_radii, &mut staged.actor_block_radii);
@@ -2979,6 +3262,7 @@ impl PhysState {
         if let Some(c) = staged.player.take() {
             self.player = Some(self.world.move_character_to(&mut staged.world, c, a.feet, [0.0; 3]));
         }
+        staged.player_script_vel.clear();
         // The arrival rule starts the step clock again, as door travel does; this one stays.
         let clock = self.stepper;
         let how = match self.arrive_player(a.feet).support {
@@ -2991,6 +3275,8 @@ impl PhysState {
             staged.remove_npc(id);
         }
         staged.standing.clear();
+        staged.standing_shown.clear();
+        self.standing_shown.clear();
         staged.left.clear();
         for id in staged.world.actor_volumes().collect::<Vec<_>>() {
             staged.world.remove_actor_volume(id);
@@ -3172,26 +3458,65 @@ fn travel(
     // travel; `crate::mem_status`).
     info!("travel: memory before it: {}", crate::mem_status::MemNow::read());
     phys.load_arrival(&ctx, t.feet);
+    let mut installed_shell_trimesh = false;
+    let mut shell_default_spawn: Option<[f32; 3]> = None;
     if let Some(ref bridge3b) = p3b {
         bridge3b.on_travel(to);
         if let Some(int_id) = to.interior {
             if let Some(cell) = bridge3b.interior_cell_by_form(int_id) {
-                // Ensure solid static floor slab exists before `arrive_player` snaps feet.
-                let cx = (cell.spec.bounds_min[0] + cell.spec.bounds_max[0]) * 0.5;
-                let cy = (cell.spec.bounds_min[1] + cell.spec.bounds_max[1]) * 0.5;
-                let hx = ((cell.spec.bounds_max[0] - cell.spec.bounds_min[0]) * 0.5).max(128.0);
-                let hy = ((cell.spec.bounds_max[1] - cell.spec.bounds_min[1]) * 0.5).max(128.0);
-                let floor_top = cell.spec.default_spawn.pos[2].min(t.feet[2]);
-                phys.world.add_static_box(
-                    int_id,
-                    [cx, cy, floor_top - 16.0],
-                    [hx, hy, 16.0],
-                );
+                shell_default_spawn = Some(cell.spec.default_spawn.pos);
+                if let Some(ref shell) = cell.spec.shell_asset {
+                    match bridge3b.get_prepared_shell_collision(&cell.owner.mod_id, shell) {
+                        Ok(Some(coll)) => {
+                            if !coll.indices.is_empty()
+                                && phys.world.add_static_trimesh(
+                                    crate::codemod_p3b::INTERIOR_SHELL_COLLIDER_FORM_ID,
+                                    &coll.verts,
+                                    &coll.indices,
+                                )
+                            {
+                                installed_shell_trimesh = true;
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            warn!("world-builder: shell collision prep failed on travel to {int_id:08X} ({shell}): {err}");
+                            bridge3b.fail_travel_for_cell(
+                                int_id,
+                                crate::codemod_p3b::FailureReason::InvalidAsset,
+                            );
+                        }
+                    }
+                }
+                // Only synthesize a legacy groundless floor slab when no valid shell trimesh was installed.
+                if !installed_shell_trimesh {
+                    let cx = (cell.spec.bounds_min[0] + cell.spec.bounds_max[0]) * 0.5;
+                    let cy = (cell.spec.bounds_min[1] + cell.spec.bounds_max[1]) * 0.5;
+                    let hx = ((cell.spec.bounds_max[0] - cell.spec.bounds_min[0]) * 0.5).max(128.0);
+                    let hy = ((cell.spec.bounds_max[1] - cell.spec.bounds_min[1]) * 0.5).max(128.0);
+                    let floor_top = cell.spec.default_spawn.pos[2].min(t.feet[2]);
+                    phys.world.add_static_box(
+                        int_id,
+                        [cx, cy, floor_top - 16.0],
+                        [hx, hy, 16.0],
+                    );
+                }
             }
         }
     }
-    let hit = phys.arrive_player(t.feet).support;
+    let mut arrival = phys.arrive_player(t.feet);
+    if arrival.support.is_none() && installed_shell_trimesh {
+        if let Some(fallback_pos) = shell_default_spawn {
+            if fallback_pos != t.feet {
+                arrival = phys.arrive_player(fallback_pos);
+            }
+        }
+    }
+    let hit = arrival.support;
     let feet = phys.player.as_ref().map_or(t.feet, |c| c.feet);
+    if let Some(ref bridge3b) = p3b {
+        bridge3b.confirm_travel_committed(to, feet, t.heading_deg);
+    }
     player.feet = feet;
     player.placed = Some(feet);
     phys.placed_at = Some(feet);
@@ -3226,6 +3551,25 @@ fn travel(
 /// 11,800 units through the water]. [engineering choice: 96, over any step, kerb or
 /// marker left floating above a floor, under a storey.]
 pub const NPC_SNAP_DOWN: f32 = 96.0;
+
+/// How far above a reference's origin the ClampToGround ray starts, game units
+/// ([`PhysState::clamp_ground`]): an origin resting on its floor, or a hair under it, still
+/// meets that floor and not the one below [design].
+pub const CLAMP_LIFT: f32 = 2.0;
+
+/// How far below a reference's origin ClampToGround looks for the ground, game units
+/// ([`PhysState::clamp_ground`]) [design: more than any drop in the game's worldspaces;
+/// the JIP page names no limit].
+pub const CLAMP_REACH: f32 = 100_000.0;
+
+/// Why ClampToGround left a reference where it was ([`PhysState::clamp_ground`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClampMiss {
+    /// The reference is outside the place physics holds, or its cell is not loaded.
+    NotLoaded,
+    /// No ground below it within [`CLAMP_REACH`].
+    NoGround,
+}
 
 /// Whether ground at height `ground` is too far under feet at height `feet` for a
 /// character to be made on it ([`NPC_SNAP_DOWN`]).
@@ -3354,7 +3698,18 @@ pub(crate) fn piles_pass_their_corpses(mut phys: ResMut<PhysState>, script: Opti
 
 /// The settle write-back for dropped items ([`PhysState::settle_created`]) after the
 /// frame's fixed steps (in the player's chain, after its step).
-pub(crate) fn settle_created(d: Res<PlayWorld>, mut sim: ResMut<SimState>, mut phys: ResMut<PhysState>) {
+pub(crate) fn settle_created(d: Res<PlayWorld>, mut sim: ResMut<SimState>, mut phys: ResMut<PhysState>, mut rate: Option<ResMut<crate::phys_rate::PhysRate>>) {
+    // Owed by a step whose last step ran off the chain (`deferred`): first, as it would
+    // have been done at the end of the player's step, right before this system.
+    if std::mem::take(&mut phys.sinks_owed) {
+        phys.update_drawn_sinks();
+    }
+    // That step's own time, which the player's step did not take: the physics rate's guard
+    // counts it as it counts a step in place (`crate::phys_load::Meter`), before the next
+    // frame's `crate::phys_rate` pace reads it.
+    if let (Some(secs), Some(r)) = (phys.world.take_step_secs(), rate.as_deref_mut()) {
+        r.frame_secs = Some(r.frame_secs.unwrap_or(0.0) + secs);
+    }
     phys.moved_now = if phys.placed_dynamic.is_empty() { Vec::new() } else { phys.settle_placed(&mut sim.world) };
     // What is drawn between the steps this frame (after `settle_placed`, which marks
     // clutter moved).
@@ -3525,7 +3880,7 @@ fn step_staged(
 fn move_staged_characters(p: &mut PhysState) {
     let dt = p.world.params.dt;
     p.world.update_queries_for(fnv_phys::QueryConsumer::Npc);
-    let (world, npcs) = (&mut p.world, &mut p.npcs);
+    let (world, npcs) = (&mut *p.world, &mut p.npcs);
     for b in npcs.values_mut() {
         b.prev_feet = b.ch.feet;
         let footing = step_lift::footing(&b.ch);
@@ -3657,4 +4012,36 @@ pub fn one_dynamic_body(objects: &[fnv_collide::CollisionObject]) -> Option<fnv_
         shape: Arc::new(fnv_collide::Shape::Compound { children }),
         ..first.clone()
     })
+}
+
+/// #7900: a trigger's model is read through the cell loader's cache at once when the
+/// loader has not read it, so its volumes never depend on how fast the loader is.
+#[cfg(test)]
+mod trigger_read_tests {
+    use super::*;
+
+    fn empty_data() -> (tempfile::TempDir, GameData) {
+        let dir = tempfile::tempdir().unwrap();
+        let vfs = fnv_vfs::Vfs::open(dir.path(), &[]).unwrap();
+        (dir, GameData::new(Arc::new(vfs), Arc::new(fnv_nif::Schema::default())))
+    }
+
+    #[test]
+    fn a_triggers_model_is_read_at_once_and_the_answer_does_not_depend_on_the_loader() {
+        let (_dir, data) = empty_data();
+        let path = "meshes\\traps\\nvf7900trap.nif";
+        // A slow loader: it has not read the model when the trigger is looked at.
+        let slow = PhysState::default();
+        assert!(slow.model_triggers(path).is_none(), "the loader has not read it");
+        let first = slow.model_triggers_now(Some(&data), path);
+        assert!(slow.model_triggers(path).is_some(), "read now, through the loader's cache");
+        // A fast loader: it read the model first.
+        let fast = PhysState::default();
+        let _ = fast.models.objects(&data, path, &mut LoadTimes::default());
+        let second = fast.model_triggers_now(Some(&data), path);
+        assert_eq!(first.len(), second.len(), "the same volumes either way");
+        assert_eq!(slow.model_triggers(path).map(|t| t.len()), fast.model_triggers(path).map(|t| t.len()));
+        // No archives: no volumes, at once, nothing waited for.
+        assert!(PhysState::default().model_triggers_now(None, path).is_empty());
+    }
 }

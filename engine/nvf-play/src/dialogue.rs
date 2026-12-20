@@ -44,7 +44,9 @@
 //!   pick one by its place, Up / Down (W / S, the mouse wheel) move the selection, Enter,
 //!   Space or Activate pick the selected one, a click picks the one under the cursor. A
 //!   choice the actor has answered before is dimmed (`Choice::darkened`); a skill or perk
-//!   line carries its tag, and the frame of one the player falls short of is red.
+//!   line carries its tag, and the frame of one the player falls short of is red. The
+//!   entries scripts add while the list is built (ITR's AddDialogueTopicEntry) follow the
+//!   choices; chosen, one fires ITR:OnDialogueTopicSelected with its id (#9197).
 //! - **Leaving.** Tab says goodbye: it picks the offered Goodbye choice that does nothing
 //!   but leave (`Game::choice_only_leaves`: no script, nothing offered after it), never a
 //!   companion's Wait or a workbench, which carry the Goodbye flag too (#6090); when every
@@ -328,7 +330,7 @@ fn response_text(g: &Game) -> Option<String> {
 }
 
 pub(crate) fn observe_classic(state: &mut crate::dialogue_touch::classic_state::State, game: &Game) {
-    state.observe(game, response_text);
+    state.observe(game, |g| crate::voice::talk_line(response_text(g), crate::voice::dialogue_subtitles()));
 }
 
 /// The subtitle of the response being said in the conversation: "Speaker: text".
@@ -386,6 +388,19 @@ pub(crate) fn challenge_name(data: &GameData, form: FormId) -> String {
     }
 }
 
+/// The rows the menu offers: the conversation's choices, then the entries scripts added
+/// while the list was built ([`view_named`]).
+fn rows(g: &Game, conv: &fnv_game::dialogue::Conversation) -> usize {
+    conv.choices.len() + g.itr_topic_entries().len()
+}
+
+/// The id of the script's entry (ITR's AddDialogueTopicEntry) the menu's row `i` shows;
+/// `None` for one of the conversation's own choices (#9197).
+fn chosen_entry(g: &Game, i: usize) -> Option<u32> {
+    let own = g.dialogue.as_ref().map_or(0, |c| c.choices.len());
+    i.checked_sub(own).and_then(|k| g.itr_topic_entries().get(k)).map(|&(_, id)| id)
+}
+
 /// What the menu shows, in whichever view draws it.
 pub(crate) fn view(g: &Game, sim: &SimState) -> Option<MenuView> {
     let c = g.dialogue.as_ref()?;
@@ -406,7 +421,8 @@ pub(crate) fn view_named(g: &Game, speaker: String) -> Option<MenuView> {
         return None;
     }
     if c.line.is_some() || c.choices.is_empty() {
-        return Some(MenuView { speaker, line: response_text(g), choices: Vec::new(), goodbye: false });
+        // Talk subtitles off: the line is heard, not shown (#7519, `crate::voice::talk_line`).
+        return Some(MenuView { speaker, line: crate::voice::talk_line(response_text(g), crate::voice::dialogue_subtitles()), choices: Vec::new(), goodbye: false });
     }
     let choices = c
         .choices
@@ -418,6 +434,9 @@ pub(crate) fn view_named(g: &Game, speaker: String) -> Option<MenuView> {
             let short = ch.challenge.as_ref().is_some_and(|t| matches!((t.needed, t.have), (Some(n), Some(h)) if h < n));
             ChoiceRow { label: row_label(&g.shown_choice_text(ch), &fallback, tag), darkened: ch.darkened, short }
         })
+        // Scripts' own entries (ITR's AddDialogueTopicEntry) after the list's choices, as rows
+        // like theirs: chosen, they go to `Game::itr_topic_selected` ([`chosen_entry`], #9197).
+        .chain(g.itr_topic_entries().iter().map(|(prompt, _)| ChoiceRow { label: shown_text(prompt), ..default() }))
         .collect();
     // The hint stands where Tab leaves: a Goodbye choice, or a topic list (`resolve`).
     let goodbye = c.topic_list || c.choices.iter().any(|ch| ch.goodbye);
@@ -593,9 +612,9 @@ impl DialogueScreen {
     /// with no failure line takes its own row away and leaves the list (the lines said, so
     /// [`DialogueScreen::list`]) as it was; the last row's selection stood past the end and
     /// the draw before the next input framed nothing (#7553, BUG-0192) [design].
-    fn keep_in(&mut self, conv: Option<&fnv_game::dialogue::Conversation>) {
-        if let Some(c) = conv {
-            self.selected = self.selected.min(c.choices.len().saturating_sub(1));
+    fn keep_in(&mut self, g: &Game) {
+        if let Some(c) = g.dialogue.as_ref() {
+            self.selected = self.selected.min(rows(g, c).saturating_sub(1));
         }
     }
 
@@ -791,6 +810,7 @@ pub struct DialoguePlugin;
 
 impl Plugin for DialoguePlugin {
     fn build(&self, app: &mut App) {
+        crate::ScriptStep::Dialogue.configure(app);
         let talks = match std::env::var("NVF_PLAY_TEST_TALK") {
             Ok(v) => match parse_talks(&v) {
                 Ok(t) => {
@@ -812,7 +832,7 @@ impl Plugin for DialoguePlugin {
             // After the keys of a script's menu (a key that answers a message box is not
             // also a choice), before the frame's scripts (a choice's line starts in the
             // frame it was made).
-            .add_systems(Update, input.in_set(PlaySet::Scripts).after(crate::script_hud::menu_keys).before(crate::script::run_scripts))
+            .add_systems(Update, input.in_set(crate::ScriptStep::Dialogue).after(crate::script_hud::menu_keys).before(crate::script::run_scripts))
             .add_plugins(crate::dialogue_menu::DialogueMenuPlugin)
             .add_systems(Update, (sync_state, draw).chain().in_set(PlaySet::Ui).before(crate::dialogue_menu::DrawMenu));
     }
@@ -1035,7 +1055,7 @@ pub(crate) fn input(
                 act = Some((Act::Skip, if asked.skip { "tile click" } else { "key or click" }));
             }
         } else if choosing {
-            let len = conv.choices.len();
+            let len = rows(&rt.game, &conv);
             let digits = [Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9];
             let pads = [Numpad1, Numpad2, Numpad3, Numpad4, Numpad5, Numpad6, Numpad7, Numpad8, Numpad9];
             // The free camera has the wheel and the pointer while the right button holds it
@@ -1090,7 +1110,15 @@ pub(crate) fn input(
         }
         let (op, index, error) = with_world(rt, &mut sim, |rt| {
             rt.player_action(|g| match act {
-                Act::Choose(i) => ("choose", Some(i), g.choose(i).err()),
+                // A script's entry: its event with the id; the list stays as it is
+                // [hypothesis: ext-itr.md §7; observer check 9197-itr-script-dialogue-entries].
+                Act::Choose(i) => match chosen_entry(g, i) {
+                    Some(id) => {
+                        g.itr_topic_selected(id);
+                        ("choose_entry", Some(i), None)
+                    }
+                    None => ("choose", Some(i), g.choose(i).err()),
+                },
                 Act::Skip => ("skip", None, (!g.skip_response()).then(|| "nothing to skip".to_string())),
                 Act::BreakOff => ("break_off", None, (!g.end_dialogue()).then(|| "no conversation".to_string())),
                 Act::LeaveTopicList => ("leave", None, (!g.end_dialogue()).then(|| "no conversation".to_string())),
@@ -1105,7 +1133,7 @@ pub(crate) fn input(
             (None, _) => info!("dialogue: {op} {index:?} by {by}"),
         }
         notes.push(serde_json::json!({"kind": "talk_input", "op": op, "index": index, "by": by, "error": error}));
-        sc.keep_in(rt.game.dialogue.as_ref());
+        sc.keep_in(&rt.game);
     }
     for n in notes {
         st.trace_note(n);

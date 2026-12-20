@@ -82,6 +82,12 @@ pub struct Senses {
     /// with when ([`Game::time`]) it was told ([`Game::set_camera_sights`]): what
     /// player.GetLineOfSight reads of a body, which the detection pairs leave out.
     pub camera_sees: BTreeMap<FormId, f64>,
+    /// How far the player's look input (mouse, stick) turned the view in the engine's last
+    /// frame, as the engine tells it (GetCameraMovement): the turn about Z, then about X,
+    /// in radians, with the game's signs (Z grows turning right, X grows looking down)
+    /// [hypothesis: the unit and the signs, from how B42 Recoil (Nexus #90536) uses the two values;
+    /// docs/spec-notes/ext-unlisted-rest.md]. Zero while nothing turned it (a headless run).
+    pub camera_movement: [f32; 2],
 }
 
 /// The ray under the crosshair, game space: where it starts (about the player's eye,
@@ -111,7 +117,7 @@ impl Reticle {
 
 impl Default for Senses {
     fn default() -> Senses {
-        Senses { motion: BTreeMap::new(), first_person: true, always_subtitles: BTreeSet::new(), looks: BTreeMap::new(), weapon_told: BTreeMap::new(), open_states: BTreeMap::new(), anim: BTreeMap::new(), reticle: None, crosshair_ref: None, crosshair_far: None, activation_prompt_shown: None, grabbed: None, radiation: Default::default(), rad_zones: Vec::new(), rad_serial: 0, activating: BTreeMap::new(), camera_sees: BTreeMap::new() }
+        Senses { motion: BTreeMap::new(), first_person: true, always_subtitles: BTreeSet::new(), looks: BTreeMap::new(), weapon_told: BTreeMap::new(), open_states: BTreeMap::new(), anim: BTreeMap::new(), reticle: None, crosshair_ref: None, crosshair_far: None, activation_prompt_shown: None, grabbed: None, radiation: Default::default(), rad_zones: Vec::new(), rad_serial: 0, activating: BTreeMap::new(), camera_sees: BTreeMap::new(), camera_movement: [0.0; 2] }
     }
 }
 
@@ -313,7 +319,8 @@ impl Game<'_> {
 /// [documented: GECK wiki IsWaterObject, "Returns 1 if the object currently being
 /// activated is Placeable Water. Used in vanilla game for drinking animation"]. Placeable
 /// water is taken as an activator with a Water Type (ACTI WNAM: the sinks, toilets and
-/// pumps the player drinks from, [`Game::drink_water`]) [hypothesis]; "being activated"
+/// pumps the player drinks from), a placed water (PWAT) or cell water drunk from
+/// ([`Game::drink_water`], #8372) [hypothesis]; "being activated"
 /// as activated within [`ACTIVATING_SECONDS`] [design]. Its one use is the condition of
 /// the idle `ActWaterSource` [observed: FalloutNV.esm].
 pub fn is_water_object(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {

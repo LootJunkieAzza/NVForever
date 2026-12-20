@@ -194,6 +194,45 @@ pub fn is_bed(marker_id: u8) -> bool {
     (1..=9).contains(&marker_id)
 }
 
+/// The marker ID of a standing work spot: a bar, a stove, a workbench, a terminal
+/// [observed: 30 bases, 526 placed references; the IDLE tree's `NonSitFurniture` group is
+/// under `GetFurnitureMarkerID == 22`, furniture.md §2-3].
+pub const WORK_SPOT_MARKER: u8 = 22;
+
+/// Whether a marker ID is a standing work spot's ([`WORK_SPOT_MARKER`]).
+pub fn is_work_spot(marker_id: u8) -> bool {
+    marker_id == WORK_SPOT_MARKER
+}
+
+/// How an actor gets onto furniture.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GetOn {
+    /// By playing this clip.
+    Clip(Pick),
+    /// By stepping onto the entry point: no clip, the actor's own standing pose, on at
+    /// once (a work spot with no clip at all).
+    Step,
+}
+
+/// How an actor gets onto furniture with marker `marker_id`, given the tree's getting-on
+/// pick `on` and its loop `stay` (furniture.md §7, Work spots, #5550):
+/// - the getting-on clip when the tree names one (a BarKeep's leaf, which has no
+///   `GetSitting` condition, names one for every phase) [observed: the tree];
+/// - a work spot with only a loop is got onto by the loop, as the BarKeep's one clip
+///   does both ways [design: The Pitt's `DLCPittSlaveDynamicIdle`, `GetSitting == 1`];
+/// - a work spot with neither is stepped onto [design: the original keeps its bartenders
+///   on their spots for hours, npc-behaviour-compare.md §15.8; how it gets them there is
+///   observer check 5550-work-spot-step-on];
+/// - anything else with no getting-on clip: `None`, refused.
+pub fn get_on_by(marker_id: u8, on: Option<Pick>, stay: Option<&Pick>) -> Option<GetOn> {
+    match (on, stay) {
+        (Some(p), _) => Some(GetOn::Clip(p)),
+        (None, _) if !is_work_spot(marker_id) => None,
+        (None, Some(stay)) => Some(GetOn::Clip(stay.clone())),
+        (None, None) => Some(GetOn::Step),
+    }
+}
+
 /// An actor using furniture, as the IDLE conditions see it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct User {
@@ -956,6 +995,39 @@ mod tests {
         assert_eq!(at(&stay, NO_WORLD).as_deref(), Some("plain_loop"));
     }
 
+    /// A tree shaped like the work spots' group (#5550): under `GetFurnitureMarkerID ==
+    /// 22`, `NonSitFurniture` picks by `IsCurrentFurnitureObj`; the bar's leaf has no
+    /// `GetSitting` condition, the loop-only leaf asks `GetSitting == 1`, and a third base
+    /// has no leaf. Own structure, for this test.
+    #[test]
+    fn a_work_spot_is_got_onto_by_its_clip_its_loop_or_a_step() {
+        let obj = |id: u32| Cond { param1: Some(FormId(id)), ..cond(func::IS_CURRENT_FURNITURE_OBJ, 0, 1.0) };
+        let (bar, loop_only, bench) = (FormId(0xB24DB), FormId(0x777), FormId(0x888));
+        let nodes = vec![
+            node(1, Some("barkeeping"), vec![obj(bar.0)], vec![]),
+            node(2, Some("work_loop"), vec![obj(loop_only.0), cond(func::GET_SITTING, 0, 1.0)], vec![]),
+            node(3, None, vec![cond(func::GET_FURNITURE_MARKER_ID, 0, 22.0)], vec![0, 1]),
+            node(4, None, vec![Cond { or: true, ..cond(func::GET_SITTING, 2, 0.0) }, cond(func::GET_SLEEPING, 2, 0.0)], vec![2]),
+        ];
+        let t = UseIdles { nodes, roots: vec![3] };
+        let by = |base: FormId, marker: u8| {
+            let at = |state| t.pick(&User { furniture_base: base, ..user(state, marker) });
+            get_on_by(marker, at(state::GETTING_ON), at(state::LOOP).as_ref()).map(|g| match g {
+                GetOn::Clip(p) => p.clip,
+                GetOn::Step => "step".to_string(),
+            })
+        };
+        // The bar's one leaf, both ways (the BarKeep's SpecialIdle_barkeeper03).
+        assert_eq!(by(bar, 22).as_deref(), Some("barkeeping"));
+        // Only a loop: it gets the actor on.
+        assert_eq!(by(loop_only, 22).as_deref(), Some("work_loop"));
+        // Nothing for this spot: stepped onto.
+        assert_eq!(by(bench, 22).as_deref(), Some("step"));
+        // A seat with no clip is still refused.
+        assert_eq!(by(bench, 14), None);
+        assert!(is_work_spot(WORK_SPOT_MARKER) && !is_work_spot(14) && !is_bed(WORK_SPOT_MARKER));
+    }
+
     #[test]
     fn picks_by_state_and_marker() {
         let t = tree();
@@ -1085,7 +1157,8 @@ mod tests {
         let near = |a: f32, b: f32, tol: f32| (a - b).abs() < tol;
         let same_turn = |a: f32, b: f32| {
             let d = (a - b).rem_euclid(TAU);
-            d < 0.05 || d > TAU - 0.05
+            // A NaN turn is not the same turn, as before the range form.
+            !d.is_nan() && !(0.05..=TAU - 0.05).contains(&d)
         };
         let markers = [
             Marker { offset: [-51.87, -0.50, -25.98], orientation: 1570, ref_1: 11, ref_2: 11 },

@@ -281,6 +281,92 @@ fn after_a_load_an_enable_parents_children_collide_by_its_saved_state() {
     assert!(!p.has_collision(alone));
 }
 
+/// How [`nested_cell`] sets up made-up reference `i`: its enable parent and opposite
+/// flag. Two levels under [`ENABLE_PARENT`]: 0 and 1 (opposite) follow it, 2 and 5
+/// (opposite) follow 0, 3 follows 1; 4 has no parent.
+fn nested(i: u32) -> Option<(u32, bool)> {
+    match i {
+        0 => Some((ENABLE_PARENT, false)),
+        1 => Some((ENABLE_PARENT, true)),
+        2 => Some((fake_ref(0, 0, 0), false)),
+        3 => Some((fake_ref(0, 0, 1), false)),
+        5 => Some((fake_ref(0, 0, 0), true)),
+        _ => None,
+    }
+}
+
+/// [`fake_cell`] with its six references parented as [`nested`] says.
+fn nested_cell(job: &Job) -> Prepared {
+    let mut c = fake_cell(job);
+    for (i, e) in c.refs.iter_mut().take(6).enumerate() {
+        e.placement.as_mut().expect("placed").enable_parent = nested(i as u32);
+    }
+    c
+}
+
+/// The simulation's side of [`nested_cell`].
+fn nested_sim() -> SimState {
+    use fnv_sim::refs::{EnableParent, PlacedRef};
+    let child = |i: u32| {
+        let enable_parent = nested(i).map(|(p, opposite)| EnableParent { reference: FormId(p), opposite, pop_in: false });
+        PlacedRef { enable_parent, ..crate::sim::placed_ref(fake_ref(0, 0, i)) }
+    };
+    SimState::over_placed(std::iter::once(crate::sim::placed_ref(ENABLE_PARENT)).chain((0..6).map(child)))
+}
+
+/// Issue #8300: while its cell is loaded, a script's Disable or Enable of an enable
+/// parent names every reference under it, at every level, and each one's collision goes
+/// or comes by its state then: the children set opposite the other way, a child of a
+/// child with it, the references without a parent not at all (Point Lookout's Calvert
+/// Mansion, whose marker the blast's script disables with the player in front of it).
+#[test]
+fn a_script_switching_an_enable_parent_switches_its_childrens_collision_at_every_level() {
+    let d = play_data();
+    let mut sim = nested_sim();
+    let mut rt = crate::script::ScriptState::over_no_plugins().rt.unwrap();
+    rt.index_enable_children(sim.refs);
+    let mut p = PhysState { fake: Some(nested_cell), loader: loader::Loader::manual(), ..Default::default() };
+    let cell = PhysCell::Exterior(0, 0);
+    let refs: [u32; 6] = std::array::from_fn(|i| fake_ref(0, 0, i as u32));
+    let solid = |p: &PhysState| refs.map(|r| p.has_collision(r));
+    // What `crate::script` sends as `RefChanged` after the script ran, and `ref_changed` does.
+    let run = |rt: &mut crate::script::Runtime, sim: &mut SimState, p: &mut PhysState, on: u32, source: &str| {
+        let named = rt.changed_by_script(sim, d.index, FormId(on), source);
+        for r in &named {
+            p.sync_ref(&LoadCtx { d: &d, sim, data: None }, r.0);
+        }
+        named
+    };
+
+    p.load(&LoadCtx { d: &d, sim: &sim, data: None }, cell);
+    let as_placed = [true, false, true, false, true, false];
+    assert_eq!(solid(&p), as_placed, "the parent enabled, as the plugins place it");
+
+    let named = run(&mut rt, &mut sim, &mut p, ENABLE_PARENT, "Disable\n");
+    for i in [0, 1, 2, 3, 5] {
+        assert!(named.contains(&FormId(refs[i])), "reference {i} is under the parent: named");
+    }
+    assert!(named.contains(&FormId(ENABLE_PARENT)));
+    assert!(!named.contains(&FormId(refs[4])), "no parent: not named");
+    assert_eq!(solid(&p), [false, true, false, true, true, true], "the parent disabled: each one the other way, the one without a parent as it was");
+
+    // A plain Disable of a reference that has an enable parent does nothing.
+    assert!(run(&mut rt, &mut sim, &mut p, refs[1], "Disable\n").is_empty());
+    assert_eq!(solid(&p), [false, true, false, true, true, true]);
+
+    let named = run(&mut rt, &mut sim, &mut p, ENABLE_PARENT, "Enable\n");
+    for i in [0, 1, 2, 3, 5] {
+        assert!(named.contains(&FormId(refs[i])), "reference {i} is named again");
+    }
+    assert_eq!(solid(&p), as_placed, "the parent enabled again: as placed");
+
+    // A cell loaded after the switch is built by the state then.
+    run(&mut rt, &mut sim, &mut p, ENABLE_PARENT, "Disable 0\n");
+    p.unload(cell);
+    p.load(&LoadCtx { d: &d, sim: &sim, data: None }, cell);
+    assert_eq!(solid(&p), [false, true, false, true, true, true]);
+}
+
 #[test]
 fn a_destroyed_reference_collides_as_its_destruction_model_and_back() {
     let (d, sim) = (play_data(), sim());
@@ -635,7 +721,7 @@ fn sim_with_placed(id: u32, pos: [f32; 3], rot: [f32; 3]) -> SimState {
             open_by_default: false,
             primitive: None,
             activate_parents: Vec::new(),
-            parent_activate_only: false,
+            parent_activate_only: false, ignored_by_sandbox: false,
             prompt: None,
             radiation: None,
             radius: None,
@@ -806,6 +892,45 @@ fn a_script_moved_fixed_reference_collides_at_its_new_pose() {
     assert_eq!(p.refs_built, built + 1);
 }
 
+/// JIP's ClampToGround (#9198): a fixed box raised 200 units by a script is put back on
+/// the terrain below it, past its own collision; the queue is empty afterwards and the
+/// box's collision follows it down. A request for a reference outside the loaded cells
+/// leaves it where it is, and is dropped too.
+#[test]
+fn clamp_to_ground_drops_a_raised_box_onto_the_ground_below_it() {
+    let d = play_data();
+    let id = fake_ref(0, 0, 1);
+    let placed = [300.0 + 600.0, 1500.0 + 900.0, 60.0];
+    let terrain = 0.01 * placed[0] + 0.005 * placed[1];
+    let mut sim = sim_with_placed(id, placed, [0.0, 0.0, 0.4]);
+    let mut p = state(true);
+    p.load(&LoadCtx { d: &d, sim: &sim, data: None }, PhysCell::Exterior(0, 0));
+    // Raised 200 units, its collision with it: the ray starts inside its own box.
+    let raised = [placed[0], placed[1], placed[2] + 200.0];
+    sim.world.get(FormId(id)).expect("placed").pos = raised;
+    p.repose_ref(&LoadCtx { d: &d, sim: &sim, data: None }, id, 0.0);
+    assert!((p.world.ref_bodies(id)[0].translation[2] - raised[2]).abs() < 1e-2);
+    // A box in a square that is not loaded, as another request.
+    let far = fake_ref(5, 5, 1);
+    let mut script = crate::script::ScriptState::over_plugins(&[]);
+    let rt = script.rt.as_mut().expect("runtime");
+    crate::script::with_world(rt, &mut sim, |rt| {
+        rt.game.jippp.clamp.extend([FormId(id), FormId(far)]);
+        crate::script::apply_clamps(&mut rt.game, &mut p, d.index);
+        assert!(rt.game.take_clamp_requests().is_empty(), "the queue is taken");
+        assert!(rt.game.turned.contains(&FormId(id)), "moved as SetPos moves it");
+    });
+    let now = sim.world.peek(FormId(id)).expect("placed").pos;
+    assert_eq!((now[0], now[1]), (raised[0], raised[1]));
+    assert!((now[2] - terrain).abs() < 1.0, "on the terrain at {terrain}: {now:?}");
+    // Its collision follows (the RefRepose the script frame sends for `turned`).
+    p.repose_ref(&LoadCtx { d: &d, sim: &sim, data: None }, id, 0.0);
+    assert!((p.world.ref_bodies(id)[0].translation[2] - now[2]).abs() < 1e-2);
+    // Not loaded: left alone.
+    let out = [5.0 * CELL_SIZE + 900.0, 5.0 * CELL_SIZE + 2400.0, 500.0];
+    assert_eq!(p.clamp_ground(d.index, far, out, None), Err(ClampMiss::NotLoaded));
+}
+
 /// A script that turns a fixed reference a little every frame (Rotate, 10 degrees a
 /// second at 60 frames a second) does not build its collision again every frame: only
 /// when it strays [`super::REPOSE_NOW_ANGLE`] from its build, and once when it rests.
@@ -840,6 +965,37 @@ fn a_reference_turned_every_frame_is_built_again_a_bounded_number_of_times() {
     assert!(fnv_world::transform::max_diff(&p.world.ref_bodies(id)[0].rotation, &rot) < 1e-3);
     p.flush_reposes(&LoadCtx { d: &d, sim: &sim, data: None }, rest + 1.0);
     assert_eq!(p.reposes, before + 1, "nothing more once built where it rests");
+}
+
+/// A co-op guest follows the host's thrown mine: a made body, its pose set by the host's
+/// stream a little off where this game's physics holds it, every frame. Its collision is
+/// not built again at each of them (a mine's was, 2,200 times in one run), only once the
+/// host's pose has rested.
+#[test]
+fn a_followed_made_body_is_built_again_once_it_rests_not_every_frame() {
+    let d = play_data();
+    let (mut sim, id, placed) = sim_with_crate();
+    let mut p = state(true);
+    p.load(&LoadCtx { d: &d, sim: &sim, data: None }, PhysCell::Exterior(0, 0));
+    // Hand the body over to the made references' bookkeeping.
+    let local = p.placed_dynamic.remove(&id).expect("a dynamic body").local;
+    p.created.insert(id, super::CreatedBody { local: Some(local), dynamic: true, start: placed, added_at: 0.0, settled: false, marks: 0, rested_at: None, sank: false });
+    p.follow_only.insert(id);
+    let (dt, frames) = (1.0 / 60.0, 20);
+    for f in 1..=frames {
+        sim.world.get(FormId(id)).expect("placed").pos[0] += 1.5;
+        let now = f as f64 * dt;
+        let ctx = LoadCtx { d: &d, sim: &sim, data: None };
+        p.repose_ref(&ctx, id, now);
+        p.flush_reposes(&ctx, now);
+    }
+    assert_eq!(p.reposes, 0, "no build while the host's pose moves");
+    assert!(p.repose_waiting(id));
+    // A little past the wait: the sum of the frame times is not exact.
+    let rest = frames as f64 * dt + super::REPOSE_SETTLE + 1e-6;
+    p.flush_reposes(&LoadCtx { d: &d, sim: &sim, data: None }, rest);
+    assert_eq!(p.reposes, 1, "built once where it rests");
+    assert!(!p.repose_waiting(id));
 }
 
 /// Keyframed collision switched off (a swing trap's held bodies after let-go) stays off
@@ -1142,6 +1298,7 @@ fn adding_an_actor_reads_the_drawn_ground_without_a_query_rebuild() {
 /// #3428: a placed item of several dynamic bodies (the teddy bear) becomes one dynamic
 /// body, which the grab key can hold; a fixture of several (a hanging lamp, base STAT or
 /// ACTI) is left for `hold_jointed`; an item of one body or with a fixed part is left too.
+/// #9037: so is a moveable static of exactly two.
 #[test]
 fn a_jointed_item_is_joined_and_a_jointed_fixture_is_not() {
     let part = |x: f32, motion: Motion| CollisionObject { node_transform: Iso { translation: [x, 0.0, 0.0], rotation: Iso::IDENTITY.rotation }, mass: 1.0, ..object(2.0, motion) };
@@ -1156,13 +1313,25 @@ fn a_jointed_item_is_joined_and_a_jointed_fixture_is_not() {
         prepare::join_jointed_item(Some(sig), &mut fixture, &mut tallies);
         assert_eq!(fixture.len(), 3, "{}", String::from_utf8_lossy(&sig));
     }
+    // #9037: a moveable static of two dynamic bodies (the bucket and its handle) is joined;
+    // one of three (a skeleton's limb) or with a fixed part is not.
+    let mut bucket = vec![part(0.0, Motion::Dynamic), part(5.0, Motion::Dynamic)];
+    prepare::join_jointed_item(Some(*b"MSTT"), &mut bucket, &mut tallies);
+    assert_eq!((bucket.len(), bucket[0].motion), (1, Motion::Dynamic));
+    let mut lamp = vec![part(0.0, Motion::Dynamic), part(5.0, Motion::Static)];
+    prepare::join_jointed_item(Some(*b"MSTT"), &mut lamp, &mut tallies);
+    assert_eq!(lamp.len(), 2);
+    let mut pair_stat = vec![part(0.0, Motion::Dynamic), part(5.0, Motion::Dynamic)];
+    prepare::join_jointed_item(Some(*b"STAT"), &mut pair_stat, &mut tallies);
+    assert_eq!(pair_stat.len(), 2, "only a moveable static's pair");
+    assert_eq!(tallies, vec!["jointed_item_joined", "jointed_pair_joined"]);
     let mut no_base = bear();
     prepare::join_jointed_item(None, &mut no_base, &mut tallies);
     assert_eq!(no_base.len(), 3);
     let mut with_fixed = vec![part(0.0, Motion::Dynamic), part(5.0, Motion::Static)];
     prepare::join_jointed_item(Some(*b"MISC"), &mut with_fixed, &mut tallies);
     assert_eq!(with_fixed.len(), 2);
-    assert_eq!(tallies.len(), 1);
+    assert_eq!(tallies.len(), 2);
 }
 
 #[test]
@@ -1303,6 +1472,10 @@ fn an_actor_standing_on_the_landscape_follows(make: fn(&Job) -> Prepared) {
     // A navmesh height 6 units over the stored ground: 6 over the smoothed.
     let drawn = p.standing_drawn_feet(1, [x, y, stored + 6.0], true);
     assert!((drawn[2] - (smooth + 6.0)).abs() < 1e-3, "{drawn:?}");
+    // A navmesh height 27 units under the stored ground (a coarse triangle across a
+    // slope, #8354): on the smoothed ground, not in it.
+    let drawn = p.standing_drawn_feet(1, [x, y, stored - 27.0], true);
+    assert!((drawn[2] - smooth).abs() < 1e-3, "{drawn:?}, ground {smooth}");
     // At furniture: where its feet are.
     assert_eq!(p.standing_drawn_feet(1, [x, y, stored], false), [x, y, stored]);
     // Far above the ground (on something the collision does not know): where its feet are.
@@ -1518,7 +1691,7 @@ fn swapping_equal_ref_count_cells_advances_ref_cell_rev_and_invalidates_mines_id
     p.load(&ctx, cell_a);
     let len_a = p.ref_cell.len();
     let rev_a = p.ref_cell_or_created_rev();
-    let key_a = crate::mines::mines_idle_key(&sim, &p, None);
+    let key_a = crate::mines::mines_idle_key(&sim, &p, None, 0);
     assert!(len_a > 0 && rev_a > 0);
 
     // Swap cell A for cell B with the exact same ref count: len() matches, but the revision
@@ -1527,7 +1700,7 @@ fn swapping_equal_ref_count_cells_advances_ref_cell_rev_and_invalidates_mines_id
     p.load(&ctx, cell_b);
     assert_eq!(p.ref_cell.len(), len_a);
     assert!(p.ref_cell_or_created_rev() > rev_a);
-    let key_b = crate::mines::mines_idle_key(&sim, &p, None);
+    let key_b = crate::mines::mines_idle_key(&sim, &p, None, 0);
     assert_ne!(key_a, key_b);
 }
 
@@ -1678,4 +1851,222 @@ fn a_panic_building_smoothed_terrain_falls_back_to_the_stored_grid_6655() {
     // A build that works is used as it is.
     let (surface, terrain) = prepare::terrain_guarded(cell, smoothed(), Some(&heights), |s| PreparedTerrain::from_surface(&params, (0, 0), s));
     assert!(surface.expect("a surface").side() > SIDE && terrain.is_some());
+}
+
+/// Grub n' Gulp's figures (#6651): the terrain at 4176, the road deck's top at 4231 and the
+/// navmesh under it at 4201.5 [observed: issue #6651].
+const GNG_TERRAIN: f32 = 4176.0;
+const GNG_DECK: f32 = 4231.0;
+const GNG_NAVMESH: f32 = 4201.5;
+
+/// A made-up exterior cell with no references and level terrain at [`GNG_TERRAIN`].
+fn level_cell(job: &Job) -> Prepared {
+    let heights = vec![GNG_TERRAIN; SIDE * SIDE];
+    let PhysCell::Exterior(gx, gy) = job.cell else { panic!("exterior cells only") };
+    let terrain = Some(PreparedTerrain::new(&PhysParams::default(), (gx, gy), &heights));
+    Prepared { cell: job.cell, surface: Some(fnv_world::land_surface::Surface::stored(&heights)), terrain, refs: Vec::new(), times: LoadTimes::default() }
+}
+
+/// [`level_cell`] (0, 0) loaded, with a road deck at [`GNG_DECK`] over x, y 1000..3000: a
+/// zero-thickness triangle mesh whose two triangles face up and down (as
+/// HighwayEndCap01's do, #6651).
+fn under_a_deck() -> PhysState {
+    let (d, sim) = (play_data(), sim());
+    let ctx = LoadCtx { d: &d, sim: &sim, data: None };
+    let mut p = PhysState { fake: Some(level_cell), loader: loader::Loader::manual(), ..Default::default() };
+    p.load(&ctx, PhysCell::Exterior(0, 0));
+    assert_eq!(p.terrain_z(2000.0, 2000.0), Some(GNG_TERRAIN));
+    let vertices = vec![[-1000.0, -1000.0, 0.0], [1000.0, -1000.0, 0.0], [1000.0, 1000.0, 0.0], [-1000.0, 1000.0, 0.0]];
+    // The first faces up, the second down.
+    let deck = Shape::TriMesh { vertices, triangles: vec![[0, 1, 2], [0, 2, 3]], materials: Vec::new() };
+    box_at(&mut p, 0x0900_0020, [2000.0, 2000.0, GNG_DECK], LEVEL, CollisionObject { shape: deck.into(), ..object(0.0, Motion::Static) });
+    p
+}
+
+/// An actor standing without a character at the navmesh's height under a road deck is
+/// drawn on the deck (#6651); at furniture, under a table, under a high bridge or off the
+/// deck it stays where its feet are.
+#[test]
+fn an_actor_standing_at_the_navmesh_under_a_road_deck_is_drawn_on_it() {
+    use super::deck::{DECK_FOOT_GAP, DECK_REACH};
+    let mut p = under_a_deck();
+    for (id, (x, y)) in [(1, (1500.0, 1500.0)), (2, (2500.0, 2500.0))] {
+        // Both triangles: the one facing up and the one facing down.
+        let feet = [x, y, GNG_NAVMESH];
+        let drawn = p.standing_drawn_feet(id, feet, true);
+        assert!((drawn[2] - GNG_DECK).abs() < 0.01, "drawn on the deck: {drawn:?}");
+        assert!((p.drawn_sink_of(id) - (GNG_NAVMESH - GNG_DECK)).abs() < 0.01, "raised: a negative sink");
+        // At furniture: where its feet are.
+        assert_eq!(p.standing_drawn_feet(10 + id, feet, false), feet);
+    }
+    // Off the deck: where its feet are.
+    let off = [500.0, 500.0, GNG_NAVMESH];
+    assert_eq!(p.standing_drawn_feet(3, off, true), off);
+    // Feet more than the reach under the deck: under a bridge, not in it.
+    let deep = [1500.0, 1500.0, GNG_DECK - DECK_REACH - 1.0];
+    assert!(deep[2] - GNG_TERRAIN > DECK_FOOT_GAP);
+    assert_eq!(p.standing_drawn_feet(4, deep, true), deep);
+    // A table: its top 30 over the terrain, feet 2 over the terrain under it (on the floor).
+    box_at(&mut p, 0x0900_0021, [3500.0, 3500.0, GNG_TERRAIN + 25.0], LEVEL, object(5.0, Motion::Static));
+    let under_table = [3500.0, 3500.0, GNG_TERRAIN + 2.0];
+    assert_eq!(p.standing_drawn_feet(5, under_table, true), under_table);
+    // On the deck already: drawn on it, as a character's resting feet are.
+    let on = [1500.0, 1500.0, GNG_DECK];
+    assert_eq!(p.standing_drawn_feet(6, on, true), on);
+}
+
+/// Feet inside a closed slab (a box whose top is the deck) stand on its top (#6651).
+#[test]
+fn an_actor_standing_inside_a_closed_slab_is_drawn_on_its_top() {
+    let (mut p, t) = steep();
+    // A slab 30 thick over the slope at (2000, 2000), its top 55 over the terrain there.
+    let slab = CollisionObject { shape: Shape::Box { half_extents: [200.0, 200.0, 15.0] }.into(), ..object(0.0, Motion::Static) };
+    box_at(&mut p, 0x0900_0022, [2000.0, 2000.0, t + 40.0], LEVEL, slab);
+    let feet = [2000.0, 2000.0, t + 30.0];
+    let drawn = p.standing_drawn_feet(1, feet, true);
+    assert!((drawn[2] - (t + 55.0)).abs() < 0.01, "{drawn:?} against the top {}", t + 55.0);
+}
+
+/// A ragdoll about to start straddling a road deck its lowest bone is under (a corpse
+/// killed at the navmesh's height, #6651) is lifted whole onto the deck; one under a table
+/// top, on the deck or standing on the floor under a low deck is not.
+#[test]
+fn a_ragdoll_started_straddling_a_road_deck_rises_onto_it() {
+    use super::sinking::{SANK_NOTE, START_CLEARANCE};
+    let mut p = under_a_deck();
+    // Feet at the navmesh's height, the pelvis and the head over the deck.
+    let pose = [(0, [1500.0, 1500.0, GNG_NAVMESH + 4.0]), (1, [1510.0, 1500.0, GNG_NAVMESH + 50.0]), (2, [1505.0, 1500.0, GNG_NAVMESH + 110.0])];
+    let lift = p.lift_onto_deck(&pose, 0.0).expect("straddling the deck");
+    assert_eq!(lift.index, 0);
+    let foot_under = GNG_DECK - (GNG_NAVMESH + 4.0);
+    assert!((lift.under - foot_under).abs() < 0.01, "{lift:?}");
+    assert!((lift.up - (foot_under + START_CLEARANCE)).abs() < 0.01, "{lift:?}");
+    assert!(lift.onto.starts_with("ref 09000020"), "{lift:?}");
+    // The lift from under the terrain finds nothing: the pose is over the terrain.
+    assert_eq!(p.lift_from_under(&pose, 0.0), None);
+    // A saved pose only 10 under is left as it is.
+    let saved = [(0, [1500.0, 1500.0, GNG_DECK - 10.0]), (1, [1510.0, 1500.0, GNG_DECK + 20.0])];
+    assert_eq!(p.lift_onto_deck(&saved, SANK_NOTE), None);
+    assert!(p.lift_onto_deck(&saved, 0.0).is_some());
+    // Lying on the deck: nothing to do.
+    let lying = [(0, [1500.0, 1500.0, GNG_DECK + 6.0]), (1, [1550.0, 1500.0, GNG_DECK + 8.0])];
+    assert_eq!(p.lift_onto_deck(&lying, 0.0), None);
+    // Under a table top 30 over the terrain, wholly under it: not lifted onto it.
+    box_at(&mut p, 0x0900_0021, [3500.0, 3500.0, GNG_TERRAIN + 25.0], LEVEL, object(5.0, Motion::Static));
+    let under_table = [(0, [3500.0, 3500.0, GNG_TERRAIN + 5.0]), (1, [3510.0, 3500.0, GNG_TERRAIN + 15.0])];
+    assert_eq!(p.lift_onto_deck(&under_table, 0.0), None);
+    // Standing on the floor with the head through a low shelf: its feet have footing.
+    let through_shelf = [(0, [3500.0, 3500.0, GNG_TERRAIN + 5.0]), (1, [3505.0, 3500.0, GNG_TERRAIN + 60.0])];
+    assert_eq!(p.lift_onto_deck(&through_shelf, 0.0), None);
+}
+
+/// Only actors marked drawn standing in the current frame are yielded by
+/// [`PhysState::standing_drawn`]; cached sinks for undrawn actors stay kept without
+/// showing up as drawn.
+#[test]
+fn standing_drawn_yields_only_actors_drawn_this_frame() {
+    let mut p = PhysState::default();
+    let here = [100.0, 200.0, 30.0];
+    let away = [400.0, 500.0, 60.0];
+    p.begin_standing_drawn();
+    let drawn = p.standing_drawn_feet(1, here, true);
+    p.mark_standing_drawn(1);
+    let _ = p.standing_drawn_feet(2, away, true);
+    let shown: Vec<_> = p.standing_drawn().collect();
+    assert_eq!(shown, vec![(1, drawn)]);
+    // Next frame: an actor not marked again drops out of `standing_drawn`.
+    p.begin_standing_drawn();
+    assert_eq!(p.standing_drawn().count(), 0);
+}
+
+#[test]
+fn script_velocity_merges_axes_clamps_overlays_and_ignores_non_finite() {
+    let mut sv = ScriptVelocity::default();
+    assert!(sv.is_empty());
+
+    // Merge X, Y, Z across separate calls in the same frame.
+    assert!(sv.merge([Some(210.0), None, None]));
+    assert!(sv.merge([None, Some(-140.0), None]));
+    assert!(sv.merge([None, None, Some(320.0)]));
+    assert_eq!(sv.axes, [Some(210.0), Some(-140.0), Some(320.0)]);
+    assert_eq!(sv.horizontal(), [Some(210.0), Some(-140.0)]);
+
+    // Non-finite inputs are ignored and do not overwrite valid axes.
+    assert!(!sv.merge([Some(f32::NAN), Some(f32::INFINITY), Some(f32::NEG_INFINITY)]));
+    assert_eq!(sv.axes, [Some(210.0), Some(-140.0), Some(320.0)]);
+
+    // Overlay preserves unset axes from base and overrides set axes (0-step visibility).
+    assert_eq!(sv.overlay([10.0, 20.0, 30.0]), [210.0, -140.0, 320.0]);
+    assert_eq!(sv.vertical(), Some(320.0));
+
+    // Dropping the horizontal axes (VATS holds the player) keeps the vertical one.
+    let mut held = sv;
+    assert!(held.drop_horizontal());
+    assert_eq!(held.axes, [None, None, Some(320.0)]);
+    assert!(!held.drop_horizontal(), "none left to drop");
+
+    // Clamping: single axis clamps to MAX_CHAR_SPEED, diagonal overlay clamps hypot.
+    assert!(sv.merge([Some(90_000.0), Some(4000.0), Some(-90_000.0)]));
+    assert_eq!(sv.axes[0], Some(fnv_phys::MAX_CHAR_SPEED));
+    assert_eq!(sv.axes[2], Some(-fnv_phys::MAX_CHAR_SPEED));
+    let overlaid = sv.overlay([0.0; 3]);
+    assert!((overlaid[0].hypot(overlaid[1]) - fnv_phys::MAX_CHAR_SPEED).abs() < 1.0, "{overlaid:?}");
+    assert_eq!(overlaid[2], -fnv_phys::MAX_CHAR_SPEED);
+
+    sv.clear();
+    assert!(sv.is_empty());
+}
+
+#[test]
+fn phys_state_apply_script_velocity_overlay_and_reset() {
+    let mut p = PhysState::default();
+    // Before characters exist, queries return None and apply returns false.
+    assert_eq!(p.player_velocity(), None);
+    assert!(!p.apply_script_velocity(FormId::PLAYER_REF.0, [Some(100.0), None, None]));
+
+    let mut ch = p.world.add_character(FormId::PLAYER_REF.0, fnv_phys::CharacterParams::default(), [0.0, 0.0, 10.0]);
+    ch.velocity = [50.0, -25.0];
+    ch.vertical_speed = 12.0;
+    p.player = Some(ch);
+
+    let npc_id = 0x7701;
+    let mut npc_ch = p.world.add_character(npc_id, fnv_phys::CharacterParams::default(), [100.0, 0.0, 10.0]);
+    npc_ch.velocity = [15.0, 20.0];
+    npc_ch.vertical_speed = -5.0;
+    let standing_height = npc_ch.params.height;
+    p.npcs.insert(
+        npc_id,
+        NpcBody {
+            prev_feet: npc_ch.feet,
+            ch: npc_ch,
+            velocity: [0.0; 2],
+            script_vel: ScriptVelocity::default(),
+            jump: false,
+            sink: 0.0,
+            lift: Default::default(),
+            standing_height,
+            sneak_crouch: false,
+        },
+    );
+
+    assert_eq!(p.player_velocity(), Some([50.0, -25.0, 12.0]));
+    assert!(p.apply_script_velocity(FormId::PLAYER_REF.0, [Some(220.0), None, None]));
+    assert!(p.apply_script_velocity(FormId::PLAYER_REF.0, [None, Some(80.0), Some(290.0)]));
+    assert_eq!(p.player_velocity(), Some([220.0, 80.0, 290.0]));
+
+    assert!(p.apply_script_velocity(npc_id, [None, Some(-90.0), None]));
+    assert_eq!(p.npc_velocity(npc_id), Some([15.0, -90.0, -5.0]));
+    assert!(!p.apply_script_velocity(0x7799, [Some(10.0), None, None]));
+
+    // place_player / arrive_player / reset clear pending player script velocity.
+    p.place_player([0.0, 0.0, 10.0], 10.0, 10.0);
+    assert!(p.player_script_vel.is_empty());
+
+    p.apply_script_velocity(FormId::PLAYER_REF.0, [Some(180.0), None, None]);
+    p.arrive_player([0.0, 0.0, 10.0]);
+    assert!(p.player_script_vel.is_empty());
+
+    p.apply_script_velocity(FormId::PLAYER_REF.0, [Some(180.0), None, None]);
+    p.reset(Space::Exterior);
+    assert!(p.player_script_vel.is_empty());
 }

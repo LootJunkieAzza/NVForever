@@ -9,7 +9,7 @@ use fnv_esm::decode::{decode_sub, DecodeCtx};
 use fnv_esm::schema::TypeDef;
 use fnv_esm::{LoadOrder, Record, Schema};
 use fnv_script::unit::{read_record, ReadIssues, ScriptUnit, UnitOwner, VarType};
-use fnv_script::{decode, FunctionTable, Program};
+use fnv_script::{decode_unit, FunctionTable, Program};
 use fnv_sim::extract::Issues;
 use fnv_sim::{FormId, RefTable};
 use rayon::prelude::*;
@@ -26,6 +26,11 @@ pub struct Compiled {
     pub raw: usize,
     /// [`ScriptUnit::key`], built once in [`Compiled::new`] (#1389).
     key: Arc<str>,
+    /// Whether this unit is enabled for attached quest/object/effect execution and
+    /// script-inspection queries. Defaults to `true` in [`Compiled::new`] for direct
+    /// synthetic fixtures and runtime-compiled units; [`GameData::build`] sets it from
+    /// `SCHR.flags & 1 != 0` for loaded `SCPT` records.
+    enabled: bool,
 }
 
 impl Compiled {
@@ -39,7 +44,7 @@ impl Compiled {
     /// for #1389]. Such a change would have to build a new `Compiled`.
     pub fn new(unit: ScriptUnit, program: Program, raw: usize) -> Self {
         let key: Arc<str> = Arc::from(unit.key());
-        Compiled { unit, program, raw, key }
+        Compiled { unit, program, raw, key, enabled: true }
     }
 
     /// `<plugin>|<owner label>` ([`ScriptUnit::key`]).
@@ -55,6 +60,13 @@ impl Compiled {
 
     pub fn has_block(&self, event: u16) -> bool {
         self.program.blocks.iter().any(|b| b.event == event)
+    }
+
+    /// Whether this unit is enabled for attached execution and inspection queries
+    /// (`SCHR.flags & 1 != 0` for loaded `SCPT` records; `true` for synthetic/runtime
+    /// units built directly via [`Compiled::new`]).
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
     }
 
     /// Whether the script calls `IsAnimPlaying` anywhere (#5795): Fallout 3's
@@ -1027,6 +1039,10 @@ impl DestructionStage {
 
 pub use crate::package::PackageDef;
 
+/// [`GameData::forms_of_type`]'s index: each form type code's forms, and whether the list
+/// is in the game's order yet.
+type FormsByType = HashMap<i32, (bool, Vec<FormId>)>;
+
 /// Interior-mutable runtime overlay on [`GameData`] for Code Mods 0.2 `content.define`.
 #[derive(Default)]
 struct GameDataRuntimeOverlay {
@@ -1081,10 +1097,12 @@ pub struct GameData {
     /// (`Game::links_after`, dialogue.md §3.5). `ANY`, named by 431 links, has no line,
     /// so nothing follows it.
     pub linked_from: HashMap<FormId, Vec<FormId>>,
-    /// The lines some line names as a follow-up (TCFU, [`InfoDef::follow_ups`]). When a
-    /// topic is said, its lines that are not follow-ups are tried first
-    /// (`Game::select_line`, dialogue.md §3.4).
-    pub follow_up_targets: HashSet<FormId>,
+    /// The lines that carry on a chain inside their own topic: some line stored under the
+    /// same topic names them as a follow-up (TCFU, [`InfoDef::follow_ups`]). When the
+    /// player chooses that topic they are passed over while another of its lines can be
+    /// said (`Game::select_choice_line`, dialogue.md §3.4). A follow-up of lines under
+    /// other topics only is not one of them.
+    pub chain_continuations: HashSet<FormId>,
     /// Every topic (DIAL) from its winning record.
     pub topic_defs: HashMap<FormId, TopicDef>,
     /// The top-level topics of type Topic, in the order they are offered: priority,
@@ -1139,9 +1157,11 @@ pub struct GameData {
     /// The name the player sees (FULL) of every winning record that has one.
     pub full_names: HashMap<FormId, String>,
     pub sigs: HashMap<FormId, [u8; 4]>,
-    /// Lazy cache for [`GameData::forms_of_type`], keyed by form type code, populated on
-    /// first query so repeat `GetLoadedTypeArray` calls avoid scanning all `sigs` [design].
-    forms_by_type_cache: std::sync::RwLock<HashMap<i32, Vec<FormId>>>,
+    /// Lazy index for [`GameData::forms_of_type`]: every form type code's forms, gathered
+    /// in one pass over `sigs` on the first query and each list put in order (`true`) when
+    /// first asked for, with the size of `sigs` it was built from (a fixture that edits
+    /// `sigs` gets it built again) [design].
+    forms_by_type_cache: std::sync::RwLock<Option<(usize, FormsByType)>>,
     /// Fast-path guard for Code Mods 0.2 runtime forms/patches/leveled-actor injections.
     has_runtime_overlay: std::sync::atomic::AtomicBool,
     runtime_overlay: std::sync::RwLock<GameDataRuntimeOverlay>,
@@ -1294,6 +1314,8 @@ pub struct GameData {
     /// wiki Activator, "Non scripted activators can serve as drinkable water sources"]
     /// (docs/spec-notes/activators.md §9).
     pub drink_waters: HashMap<FormId, FormId>,
+    /// PWAT DNAM: each placeable water's water type, drunk from it (#8372).
+    pub placed_waters: HashMap<FormId, FormId>,
     /// Activators that name a radio station (ACTI RNAM): radio receivers, whose on and
     /// off looks follow the radio rules (`crate::radio`), not their open state.
     pub radio_receivers: HashSet<FormId>,
@@ -1326,6 +1348,8 @@ pub struct GameData {
     camera_path_tree: OnceLock<crate::camera_paths::CameraPathTree>,
     /// [`GameData::attached_models`], found the first time it is asked.
     attached_models: OnceLock<Vec<String>>,
+    /// [`GameData::divided_faction`]'s factions, found the first time it is asked.
+    divided_factions: OnceLock<HashSet<FormId>>,
 }
 
 /// An idle animation (IDLE) as far as playing it goes: the file it names and how often
@@ -1746,6 +1770,8 @@ struct Read {
     water_effect: Option<FormId>,
     /// An ACTI's WNAM: the water drunk from it.
     drink_water: Option<FormId>,
+    /// A PWAT's DNAM water type.
+    placed_water: Option<FormId>,
     /// An ACTI with an RNAM (a radio station): a radio receiver.
     radio_receiver: bool,
     /// DOBJ DATA: the default objects, by their place in the list (null: `None`).
@@ -2214,7 +2240,7 @@ impl GameData {
             lines_moved_by_previous: 0,
             shared_lines: HashMap::new(),
             linked_from: HashMap::new(),
-            follow_up_targets: HashSet::new(),
+            chain_continuations: HashSet::new(),
             topic_defs: HashMap::new(),
             top_level: Vec::new(),
             greeting: None,
@@ -2241,7 +2267,7 @@ impl GameData {
             form_flags,
             full_names: HashMap::new(),
             sigs: HashMap::new(),
-            forms_by_type_cache: std::sync::RwLock::new(HashMap::new()),
+            forms_by_type_cache: std::sync::RwLock::new(None),
             has_runtime_overlay: std::sync::atomic::AtomicBool::new(false),
             runtime_overlay: std::sync::RwLock::new(GameDataRuntimeOverlay::default()),
             ini_texts: Vec::new(),
@@ -2299,6 +2325,7 @@ impl GameData {
             need_stages: HashMap::new(),
             water_effects: HashMap::new(),
             drink_waters: HashMap::new(),
+            placed_waters: HashMap::new(),
             radio_receivers: HashSet::new(),
             default_objects: Vec::new(),
             water_damage: HashMap::new(),
@@ -2310,6 +2337,7 @@ impl GameData {
             source_units: Vec::new(),
             nif_block_scripts: OnceLock::new(),
             story_reads: OnceLock::new(),
+            divided_factions: OnceLock::new(),
             camera_path_tree: OnceLock::new(),
             attached_models: OnceLock::new(),
         };
@@ -2322,7 +2350,7 @@ impl GameData {
         let compiled: Vec<Compiled> = all_units
             .into_par_iter()
             .map(|unit| {
-                let dec = decode(&unit.bytes, &d.table);
+                let dec = decode_unit(&unit, &d.table);
                 let raw = dec.report.raw_total();
                 Compiled::new(unit, dec.program, raw)
             })
@@ -2399,12 +2427,9 @@ impl GameData {
                 d.read_issues.merge(r.read_issues);
                 match &sig {
                     b"SCPT" => {
-                        // SCHR flag "Enabled" clear: the script does not run [documented: xEdit
-                        // SCHR flags; hypothesis: what a disabled script does, logic-fields.md
-                        // §2]. One master script has it clear (l38upgradeGunRack01SCRIPT).
-                        if let Some(&u) = unit_of.get(&UnitOwner::Script { form: id.0 }).filter(|&&u| units[u].unit.header.flags & 1 != 0) {
-                            d.scripts.insert(id, u);
-                        }
+                        // Populated after `source_compile::apply` so source-only (`comp_sz == 0`)
+                        // `Begin Function` UDFs are admitted identically in both `build` and
+                        // `build_the_long_way`.
                     }
                     b"QUST" => {
                         if let Some(mut q) = r.quest {
@@ -2631,6 +2656,9 @@ impl GameData {
                 if let Some(water) = r.drink_water {
                     d.drink_waters.insert(id, water);
                 }
+                if let Some(water) = r.placed_water {
+                    d.placed_waters.insert(id, water);
+                }
                 if r.radio_receiver {
                     d.radio_receivers.insert(id);
                 }
@@ -2663,6 +2691,22 @@ impl GameData {
         });
         d.table = table;
         d.source_units.extend(crate::source_compile::apply(&mut units, recompiled, &mut d.issues));
+        for (u, c) in units.iter_mut().enumerate() {
+            if let UnitOwner::Script { form } = c.unit.owner {
+                // SCHR flag "Enabled" clear: non-UDF scripts do not run [documented: xEdit
+                // SCHR flags; hypothesis: what a disabled script does, logic-fields.md
+                // §2]. One master script has it clear (l38upgradeGunRack01SCRIPT).
+                // Real plugins save `Begin Function` UDFs with `SCHR.flags == 0` (compiled
+                // `SCDA` or source-only `SCTX` with `comp_sz == 0`); admit them to
+                // `d.scripts` so `Call` and event handlers can invoke them, while marking
+                // `c.enabled` from `flags & 1 != 0` so `enabled_script` / `script_of_base` /
+                // `run_blocks` still require `flags & 1 != 0` for attached ticking.
+                c.enabled = c.unit.header.flags & 1 != 0;
+                if c.enabled || c.has_block(fnv_script::ir::FUNCTION_BLOCK) {
+                    d.scripts.insert(FormId(form), u);
+                }
+            }
+        }
         d.units = units;
         clock.lap("source compile results put in");
         for stages in d.need_stages.values_mut() {
@@ -2692,7 +2736,7 @@ impl GameData {
         }
         d.shared_lines = shared_lines(&d.topics, &d.topic_defs, &d.infos);
         d.linked_from = linked_from(&d.topic_defs, &d.infos);
-        d.follow_up_targets = d.infos.values().flat_map(|i| i.follow_ups.iter().copied()).collect();
+        d.chain_continuations = chain_continuations(&d.infos);
         let mut top: Vec<&TopicDef> = d.topic_defs.values().filter(|t| t.top_level() && t.topic_type == topic_type::TOPIC).collect();
         top.sort_by(|a, b| b.priority.total_cmp(&a.priority).then(a.order.cmp(&b.order)));
         d.top_level = top.into_iter().map(|t| t.form).collect();
@@ -2745,6 +2789,33 @@ impl GameData {
         self.story_reads.get_or_init(|| crate::coop::story_reads(self))
     }
 
+    /// Whether `faction` names no reactions and the records put it on actors whose other
+    /// factions are at war: two actor records that list it (their own SNAM lists; a
+    /// record that takes its factions from a template is left to the template's) have
+    /// factions one of which names the other's Enemy. Such a faction is no side of a
+    /// fight (`Game::kin_takes_no_side`) [engineering choice, #8576:
+    /// NVDLC02TribalsFaction on White Legs, Dead Horses and Sorrows; GeneralIdleFaction
+    /// on NCR troopers and Fiends: observed]. Found once, from the records; reactions
+    /// and memberships scripts change later do not count. A SNAM entry of a negative rank
+    /// is no membership, as everywhere else (`functions::actor::factions_of`, GetInFaction:
+    /// a rank below 0 is not in the faction, factions.md §1) [design, peer review on #8814].
+    pub fn divided_faction(&self, faction: FormId) -> bool {
+        self.divided_factions
+            .get_or_init(|| {
+                let names_none = |f: &FormId| self.faction_reactions.get(f).is_none_or(|v| v.is_empty());
+                let mut beside: HashMap<FormId, HashSet<FormId>> = HashMap::new();
+                for a in self.actors.values().filter(|a| !a.template_factions) {
+                    let member = || a.factions.iter().filter(|(_, rank)| *rank >= 0);
+                    for (f, _) in member().filter(|(f, _)| names_none(f)) {
+                        beside.entry(*f).or_default().extend(member().map(|x| x.0).filter(|o| o != f));
+                    }
+                }
+                let enemy = |a: &FormId, b: &FormId| self.faction_reactions.get(a).is_some_and(|v| v.iter().any(|x| x.0 == *b && x.1 == 1));
+                beside.into_iter().filter(|(_, others)| others.iter().any(|a| others.iter().any(|b| a != b && enemy(a, b)))).map(|(f, _)| f).collect()
+            })
+            .contains(&faction)
+    }
+
     /// The camera path tree (`crate::camera_paths::CameraPathTree`), built once the first
     /// time it is asked. Callers must not mutate `self.camera_paths` after the first call,
     /// or the cached tree will be stale.
@@ -2771,10 +2842,10 @@ impl GameData {
         })
     }
 
-    /// The SCPT a base form or quest runs, if it is a compiled script.
+    /// The SCPT a base form or quest runs, if it is an enabled compiled script.
     pub fn script_of_base(&self, base: FormId) -> Option<FormId> {
         let s = *self.form_script.get(&base)?;
-        self.scripts.contains_key(&s).then_some(s)
+        self.enabled_script(s).map(|_| s)
     }
 
     /// Whether a reference placed with `base`, which has no script of its own, may run
@@ -2793,6 +2864,11 @@ impl GameData {
 
     pub fn script(&self, script: FormId) -> Option<&Compiled> {
         self.scripts.get(&script).map(|&u| &self.units[u])
+    }
+
+    /// The SCPT if its `SCHR` "Enabled" flag (`flags & 1 != 0`) is set.
+    pub fn enabled_script(&self, script: FormId) -> Option<&Compiled> {
+        self.script(script).filter(|u| u.is_enabled())
     }
 
     /// The file names of the plugins that hold `form`, defining it or overriding it, in
@@ -2883,14 +2959,27 @@ impl GameData {
     /// forms without a place in a file last [observed: glta-order, GasTrapDummy 1F6 then
     /// Fists 1F4, then FalloutNV.esm's WEAP records as the file has them, the last
     /// plugin's last; hypothesis: the low forms' order].
+    ///
+    /// The first call sorts the forms into their types in one pass over `sigs`; each type
+    /// is put in order the first time it is asked for, and later calls only copy the list
+    /// out. Before, each new type walked all of `sigs` (every record of the load order)
+    /// again: GetLoadedTypeArray cost 4.5 to 7.3 ms a call on average, up to 48 ms, as
+    /// start scripts ask for one type after another [observed: 2026-12-12, the script
+    /// profiler, 244 plugins: SWEEP, S6S Perks, CharismaAffectsReputation, NS.esp
+    /// SOAMainSCRIPT, gr_BulletTimePerkDesc (`GLTA 86`, then `GLTA 98`)]. Every order key
+    /// is unique, so a list is the same whatever order its forms were gathered in.
     pub fn forms_of_type(&self, code: i32) -> Vec<FormId> {
+        let size = self.sigs.len();
         if let Ok(cache) = self.forms_by_type_cache.read() {
-            if let Some(hit) = cache.get(&code) {
-                return hit.clone();
+            if let Some((_, index)) = cache.as_ref().filter(|(n, _)| *n == size) {
+                match index.get(&code) {
+                    None => return Vec::new(),
+                    Some((true, forms)) => return forms.clone(),
+                    Some((false, _)) => {}
+                }
             }
         }
-        let mut out: Vec<FormId> = self.sigs.iter().filter(|(_, s)| loaded_type_code(s) == Some(code)).map(|(&f, _)| f).collect();
-        out.sort_by_key(|f| {
+        let order = |f: &FormId| {
             if f.0 < 0x800 {
                 (0u8, u8::MAX - (f.0 >> 8) as u8, u64::from(u32::MAX - f.0))
             } else {
@@ -2899,11 +2988,33 @@ impl GameData {
                     None => (2, 0, u64::from(f.0)),
                 }
             }
-        });
-        if let Ok(mut cache) = self.forms_by_type_cache.write() {
-            cache.insert(code, out.clone());
+        };
+        let sorted = |forms: &mut Vec<FormId>| {
+            forms.sort_by_key(&order);
+            forms.clone()
+        };
+        let Ok(mut cache) = self.forms_by_type_cache.write() else {
+            // A poisoned lock: answer without the index, as a walk of `sigs`.
+            let mut forms: Vec<FormId> = self.sigs.iter().filter(|(_, s)| loaded_type_code(s) == Some(code)).map(|(&f, _)| f).collect();
+            return sorted(&mut forms);
+        };
+        if cache.as_ref().is_none_or(|(n, _)| *n != size) {
+            let mut index = FormsByType::new();
+            for (&f, s) in &self.sigs {
+                if let Some(c) = loaded_type_code(s) {
+                    index.entry(c).or_default().1.push(f);
+                }
+            }
+            *cache = Some((size, index));
         }
-        out
+        match cache.as_mut().and_then(|(_, index)| index.get_mut(&code)) {
+            None => Vec::new(),
+            Some((true, forms)) => forms.clone(),
+            Some((done, forms)) => {
+                *done = true;
+                sorted(forms)
+            }
+        }
     }
 
     pub fn sig(&self, id: FormId) -> Option<[u8; 4]> {
@@ -2917,8 +3028,8 @@ impl GameData {
         self.sigs.get(&id).copied()
     }
 
-    /// Look up an actor base definition, checking the Code Mods 0.2 runtime overlay first.
-    pub fn runtime_actor(&self, id: FormId) -> Option<ActorDef> {
+    /// Look up a runtime-only actor definition from the Code Mods 0.2 overlay.
+    pub(crate) fn runtime_overlay_actor(&self, id: FormId) -> Option<ActorDef> {
         if self.has_runtime_overlay.load(std::sync::atomic::Ordering::Relaxed) {
             if let Ok(ov) = self.runtime_overlay.read() {
                 if let Some(a) = ov.actors.get(&id) {
@@ -2926,7 +3037,12 @@ impl GameData {
                 }
             }
         }
-        self.actors.get(&id).cloned()
+        None
+    }
+
+    /// Look up an actor base definition, checking the Code Mods 0.2 runtime overlay first.
+    pub fn runtime_actor(&self, id: FormId) -> Option<ActorDef> {
+        self.runtime_overlay_actor(id).or_else(|| self.actors.get(&id).cloned())
     }
 
     /// Upsert a runtime-defined form's signature, Editor ID, display name, and optional
@@ -3154,6 +3270,16 @@ impl GameData {
             None => self.topic_defs.get(&topic).and_then(|t| t.name.as_deref()).unwrap_or(""),
         }
     }
+}
+
+/// [`GameData::chain_continuations`]: the follow-ups of each line that are stored under
+/// that line's own topic.
+fn chain_continuations(infos: &HashMap<FormId, InfoDef>) -> HashSet<FormId> {
+    infos
+        .values()
+        .filter(|i| i.topic.is_some())
+        .flat_map(|i| i.follow_ups.iter().copied().filter(move |f| infos.get(f).is_some_and(|t| t.topic == i.topic)))
+        .collect()
 }
 
 /// [`GameData::shared_lines`]: for each topic whose INFC / INFX pairs name a line, its
@@ -3468,6 +3594,12 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
         // RNAM: the radio station a receiver plays [documented: xEdit ACTI RNAM;
         // `fnv_world::radio`].
         out.radio_receiver = subs.iter().find(|s| &s.sig == b"RNAM").and_then(|s| word(&s.data)).is_some_and(|l| l != 0);
+    }
+    // A placeable water's water type: DNAM's second u32, after the flags [documented:
+    // xEdit wbDefinitionsFNV.pas PWAT DNAM; schemas/fnv/placed.json; observed: the
+    // Goodsprings troughs' NVCleanWater1x402 names NVCleanWaterGS, issue #8372].
+    if &sig == b"PWAT" {
+        out.placed_water = subs.iter().find(|s| &s.sig == b"DNAM").and_then(|s| word(s.data.get(4..)?)).filter(|&l| l != 0).and_then(map).map(FormId);
     }
     if &sig == b"DOBJ" {
         let data = subs.iter().find(|s| &s.sig == b"DATA").map(|s| s.data.as_slice()).unwrap_or_default();
@@ -4527,6 +4659,13 @@ mod unit_key_tests {
         }
         let c = Compiled::new(unit("FalloutNV.esm", UnitOwner::QuestStage { form: 0x0010_4C1C, stage: 10, entry: 0 }), Program::default(), 0);
         assert_eq!(c.key(), "FalloutNV.esm|QUST 0x00104C1C stage 10 entry 0");
+    }
+
+    #[test]
+    fn compiled_new_defaults_enabled_to_true_for_direct_fixtures() {
+        let c = Compiled::new(unit("Fixture.esm", UnitOwner::Script { form: 0x900 }), Program::default(), 0);
+        assert_eq!(c.unit.header.flags, 0);
+        assert!(c.is_enabled());
     }
 }
 

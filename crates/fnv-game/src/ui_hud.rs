@@ -5,7 +5,7 @@ use fnv_ui::{TileId, TraitWriteSerial, Ui, Value};
 
 mod copies;
 mod timelines;
-pub use copies::{build, CompassMark, Enemy, MarkKind, Frame, Prompt};
+pub use copies::{build, build_named, CompassMark, Enemy, MarkKind, Frame, Prompt};
 pub use timelines::{Animation, AnimationFrame, XpFrame};
 
 /// What the engine's HUD currently shows; no drawing or engine types here [design].
@@ -46,6 +46,10 @@ pub struct Texts {
     /// hud_main_menu.xml, HardcoreMode; hud.md §13].
     pub needs: [String; 5],
     pub sneak: Option<String>,
+    /// The sneak word is a warning (`[CAUTION]`, `[DANGER]`): drawn in the HUD's
+    /// alternative colour, the calm words in its own [observed: hud.md §9]. Written with
+    /// [`Texts::sneak`], ignored when that is absent.
+    pub sneak_warning: bool,
     pub prompt_key: Option<String>,
     pub prompt_verb: Option<String>,
     /// Code-made tiles' changing inputs; defaults need no engine types [design].
@@ -204,6 +208,16 @@ pub fn write(ui: &mut Ui, shown: Shown, texts: &Texts) {
             }
         }
     }
+    // The sneak word's colour goes with its string: `systemcolor` 2 (`&hudalt;`) for the
+    // warnings, 1 (`&hudmain;`) for the calm words, as the original draws them [observed:
+    // hud.md §9, the colours]. That the original does it through this trait is NVForever's
+    // reading: the trait's value while a warning shows was not captured [hypothesis:
+    // docs/handoff/observer-checks/9054-sneak-word-systemcolor.md].
+    if texts.sneak.is_some() {
+        if let Some(tile) = ui.find_child_path(root, "SneakMeter/sneak_nif") {
+            ui.set_trait(tile, "systemcolor", Value::Num(if texts.sneak_warning { 2.0 } else { 1.0 }));
+        }
+    }
     if let Some(info) = find_info(ui, root) {
         for (path, value) in [
             ("justify_center_hotrect/PCShortcutLabel", texts.prompt_key.as_deref()),
@@ -295,6 +309,15 @@ pub struct CrosshairPromptPreview {
 
 pub(crate) fn find_info(ui: &Ui, root: TileId) -> Option<TileId> {
     ui.find_child_path(root, "Info").or_else(|| ui.find_child_path(root, "InfoWrap/Info"))
+}
+
+/// The prompt's name tile, the code-made `Info/justify_center_text:2` (or under
+/// `InfoWrap/Info`) that [`Frame::prompt`]'s name and height are written into
+/// [observed: hud.md §14.2, `Info/*:7` the name]. The engine measures the name at this
+/// tile's own `font` and `wrapwidth` for [`Prompt::height`] (#6229).
+pub fn prompt_name_tile(ui: &Ui) -> Option<TileId> {
+    let root = ui.find_tile("HUDMainMenu")?;
+    copies::find_under(ui, find_info(ui, root)?, "justify_center_text:2")
 }
 
 struct ItemString {

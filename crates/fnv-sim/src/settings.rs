@@ -60,6 +60,14 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
     ("fSandboxDurationMultWandering", Setting::Float(0.5)),
     ("iMinSandboxRescanSeconds", Setting::Int(3)),
     ("iMaxSandboxRescanSeconds", Setting::Int(6)),
+    // [documented: GECK Complete List of GameSettings, as cited in #5552] Sandbox energy
+    // defaults; what each means is [hypothesis] (docs/spec-notes/sandbox-game-settings.md).
+    ("fAIEnergyLevelBase", Setting::Float(0.0)),
+    ("fSandboxEnergyMult", Setting::Float(0.05)),
+    ("fSandboxEnergyMultEating", Setting::Float(-0.05)),
+    ("fSandboxEnergyMultFurniture", Setting::Float(-0.10)),
+    ("fSandboxEnergyMultIdleMarker", Setting::Float(0.05)),
+    ("fSandboxEnergyMultWandering", Setting::Float(0.20)),
     // Weapon condition jam curve slots 5..10 (slots 1..4 are in FalloutNV.esm,
     // docs/spec-notes/combat-rules.md §17; 4 fWeaponConditionJam1..4 and 0
     // fWeaponConditionJam5..10 / fWeaponConditionReloadJam1..10 GMST records
@@ -197,6 +205,15 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
     ("fCombatSearchTargetHiddenRemoveTime", Setting::Float(10.0)),
     ("fCombatSearchTargetHiddenMaxTime", Setting::Float(20.0)),
     ("fDetectionEventExpireTime", Setting::Float(10.0)),
+    // How near a hostile actor refuses Wait, Sleep and fast travel, outdoors and indoors
+    // (docs/spec-notes/wait-menu.md §9 rule 5; #8957). No master has a record for either.
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fHostileActorExteriorDistance, 3000.000000" / "fHostileActorInteriorDistance,
+    // 2000.000000"; observed: probe w6d10_45, GetNumericGameSetting in the running game
+    // at GSDocMitchellHouse, Fallout: New Vegas 1.4.0.525, 2026-11-25, `hosE=3000`,
+    // `hosI=2000` (docs/spec-notes/builtin-gmst-defaults.md, Wave 6D-10)].
+    ("fHostileActorExteriorDistance", Setting::Float(3000.0)),
+    ("fHostileActorInteriorDistance", Setting::Float(2000.0)),
 ];
 
 /// Look up a built-in engine-default GMST by Editor ID (ASCII case-insensitive).
@@ -321,6 +338,8 @@ mod tests {
         assert_eq!(builtin_default("fCharacterDefaultTurningSpeed"), Some(&Setting::Float(90.0)));
         assert_eq!(builtin_default("iAntiCheatDuration"), Some(&Setting::Int(60)));
         assert_eq!(builtin_default("fSeenDataUpdateRadius"), Some(&Setting::Float(1024.0)));
+        assert_eq!(builtin_default("fHostileActorExteriorDistance"), Some(&Setting::Float(3000.0)));
+        assert_eq!(builtin_default("fhostileactorinteriordistance"), Some(&Setting::Float(2000.0)));
         assert_eq!(builtin_default("fWeaponConditionJam5"), Some(&Setting::Float(0.0)));
         assert_eq!(builtin_default("fweaponconditionjam6"), Some(&Setting::Float(0.0)));
         assert_eq!(builtin_default("FWEAPONCONDITIONJAM7"), Some(&Setting::Float(0.0)));

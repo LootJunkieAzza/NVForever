@@ -20,7 +20,9 @@ Luau host). List additional scripts in the order they
 should load. Use forward slashes for paths within the package. A package can list 32 scripts
 with up to 128 KiB per file and 512 KiB total. IDE type declarations ship alongside the
 bundled host (`crates/fnv-codemod/assets/nvforever.d.luau`), and
-`fnvtool codemod init <id> --runtime luau` scaffolds a starter project with them.
+`fnvtool codemod init <id> --runtime luau` (or `--api <VERSION>` for `0.1`,
+`0.2`, `0.3`, or `0.3.1`, defaulting to the latest supported version `0.3.1`
+[design]) scaffolds a starter project with them.
 Declare the capability tokens your script needs in `script-permissions = [...]`
 matching `permissions = [...]`: any declared capability missing from `permissions`
 (or unapproved in `codemods.ini`) fails load before `on_init()` runs, and runtime
@@ -33,6 +35,7 @@ are unstable until a named release freezes them.
 2. For development, run NVForever with `--codemod <absolute-folder>`. For
    installation, copy the folder to `<NVForever-home>/codemods/<id>/` or run
    `fnvtool codemod package <folder>` and install the ZIP with Mod Organizer 2.
+   `package` refuses the game's own files (see [the Rust SDK guide](rust-sdk.md)).
 3. Enable the mod and approve the permissions. For the unchanged example,
    load a game and look for `codemod[hello-script]: Hello from Lua`. Run
    `HelloScript_Add 2 3` in the console to get `5`. Its call count follows
@@ -69,12 +72,14 @@ Luau runs in sandbox mode (`table`, `string`, `math`, `bit32`, `utf8`, `buffer`,
 and wall-clock/OS/I/O globals removed. Use `random.next_u32()` or `random.next_f32()` for
 the mod's deterministic random stream.
 
-Under APIs 0.3 and 0.3.1, Luau exposes `world_builder`, `render_fx`,
+Under APIs 0.3 and 0.3.1, Luau exposes `coop_net`, `world_builder`, `render_fx`,
 `mod_interop`, `anim_ik`, `ui_menus`, `world_sim`, and `events_v03` plus
 callbacks `on_event_v03(kind, data)` and `on_interop_call(caller, fn_name, payload)`.
 Launch with `--codemod-dev` for live hot-reload. Press `F8` when it is unbound in
 Controls to open DevTools and use the sandboxed
-Luau REPL; see the [API 0.3 authoring guide](api-0.3.md).
+Luau REPL. After installing, updating or switching a mod outside the game, press
+**Refresh code mods** there (or your refresh key); see the
+[API 0.3 authoring guide](api-0.3.md).
 
 ## Host bindings and permissions
 
@@ -111,6 +116,13 @@ Wasm link-time import completeness).
   permitted data and return an adjusted value. Mutations and random
   draws are forbidden during hooks.
 - Request `ui` for `ui.show_message(text)`.
+- [design] Request `ai.control` for `ai_patrols.set_aggression`. Pass the
+  `ref_id` returned by `content.spawn_world_ref` (requires `content.define`).
+  The layer follows the alias to the live actor and ends when its owner retires.
+  Check the returned result and error. A successful `pcall` alone does not
+  establish that the host accepted a command. For `actors.set_av` use a live
+  actor reference after spawning. Aggression changes do not cancel forced
+  combat or erase grudges.
 - Request `game.read` for read operations on `globals`, `quests`,
   `actors`, and `inventory`, and for `forms.resolve(plugin, local_id)`
   and `forms.by_editor_id(name)`. Request `game.write` for operations

@@ -18,12 +18,22 @@ mod fomod;
 #[cfg(feature = "desktop")]
 mod fonts;
 #[cfg(feature = "desktop")]
+mod gpu;
+#[cfg(feature = "desktop")]
+mod wine;
+#[cfg(feature = "desktop")]
 mod home_folder;
 #[cfg(feature = "desktop")]
 mod intro;
 pub mod launch;
+#[cfg(any(feature = "desktop", feature = "mobile"))]
+mod mod_archive;
+#[cfg(feature = "desktop")]
+mod mod_select;
 #[cfg(feature = "desktop")]
 mod modlist;
+#[cfg(all(test, feature = "desktop"))]
+mod mods_bench;
 #[cfg(any(feature = "mobile", test))]
 pub mod mobile;
 pub mod news;

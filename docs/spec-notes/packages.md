@@ -229,6 +229,21 @@ every PACK and IDLM subrecord of the six masters decodes with nothing left over
   starts there and does not need the actor's own link [observed: GSVictorRef has no
   linked reference and ran VGSVictorCircuitPatrol, whose location is a patrol marker
   starting a chain of 11 linked references, for 13,225 samples, §4].
+- A **Follow** package aimed at the linked reference is still chosen when the actor has
+  none, and the actor then stays where it stands [observed: issue #6030, parity census
+  `pilot_15_v2` stop `primm`: the NCR trooper `0x00156FF5` (base `PrimmTrooper02`, no
+  `XLKR`, no enable parent; nothing in FalloutNV.esm gives it a link) ran
+  `DefaultFollowLinkedClose` `0x000A471B`, the first package of its list, GetCurrentAIPackage
+  type 1, at its editor position in all four samples of two captures, past
+  `DefaultPatrolWeaponDrawn` and `DefaultSandboxEditorLocation512`]. NVForever:
+  `PackageDef::needs_linked_ref` (`crates/fnv-game/src/package.rs`) leaves Follow out of
+  the skip, and the Follow's goal is "stay here" (`crates/fnv-ai/src/goal.rs`, `follow`).
+- Travel, Guard, Sandbox and the other types located at or aimed at a missing linked
+  reference are skipped like Patrol [hypothesis: not observed either way; 74 Travel, 10
+  Guard and 8 Sandbox placed actors of FalloutNV.esm depend on it (issue #6030); the
+  observer check is an actor without `XLKR` whose first unconditional package is a Travel
+  to the linked reference, e.g. a `VStreetMP*` reference, and one with
+  `DefaultSandboxLinkedMarker512`].
 - A script package (`AddScriptPackage`) takes precedence over all other packages until
   it is done; an actor has one at a time; without Must Complete / Must Reach Location it
   is removed at the next evaluation; it is saved with the game.
@@ -289,6 +304,12 @@ location, in cell (radius ignored), near reference; the radius is editable.
     Brotch at `CG03MrBrotchTeachMarker` (heading 22°, towards the desks) faced the lab
     bench, the heading he walked in with. Whether the original turns for a radius other
     than 0 (his `CG03MrBrotchGiveGOAT` has 20) is not known; ours turns for any.
+    A **Patrol** turns the same way at a heading-marker point where it **ends** (a patrol
+    that goes once) or **waits** out an idle time (`carry::patrol_on`, `arrived`;
+    #9092) [design]: Sierra Petrovita's Nuka-Cola tour (TTW, MS05, GirderShadeSierraHouse)
+    is a chain of one-point patrols to `XMarkerHeading` references 0x0A03A557-0x0A03A55A
+    [observed: `fnvtool world refs`]; she gave each stop's talk with her back to the
+    visitor. At a point it walks on from without waiting it does not stop to turn.
     [design, #2526: `fnv_ai::goal::location_reference`, `carry::marker_heading`]
     Near reference, near linked reference, near object ID and near object type share
     the destination-reference resolver. `Goal::Near` retains the selected reference
@@ -367,12 +388,31 @@ location, in cell (radius ignored), near reference; the radius is editable.
   timer 0), with LooseCowerIdles (0x000C0A9A, looping 3rdP_Cowering.kf)
   [documented: #2715 issue comment, supplied record findings]. That he stays cowering
   throughout the original's staged fight is unmeasured [hypothesis; observer check 208].
+  **What others hold** (#5499, #5544) [design]: a sandbox's choice, a Sleep or Eat
+  package's search, the furniture a package names, a patrol point's furniture and a
+  Find or Use Item At pass over what others hold (`fnv_ai::Ai::held`,
+  `fnv_ai::furniture::Held`): an idle marker another sandboxer chose (one actor at a
+  time; #5499 added the reservation, `Ai::markers`), furniture kept for or used by
+  another actor, and furniture the game has anyone on, the player too
+  (`Game::furniture_used_by_other`). Before #5544 the sandbox, Sleep and Eat saw only
+  the AI's own reservations: an actor walked to the chair the player sat in, was
+  refused by the engine and stood beside it asking again for the whole meal. A piece
+  whose model's markers are all seats of their own (ID 14 or 15: benches, a table's
+  stools) is open while fewer actors than its enabled seats hold it
+  (`FurnitureFacts::users_at_once`), the engine's seating rule (furniture.md §5,
+  question 3); before, one actor locked the whole bench. Whether the original
+  reserves idle markers and seats this way is not captured.
 - **Patrol**: walk the chain of linked references; repeatable patrols loop (or go back
   and forth: a chain that comes back to a point loops, one that ends is walked back and
   forth, #7376 [hypothesis: which shape gives which]) and start at the nearest point; non-repeatable ones start at the first point
   and are done at the last; data on the points (Idle Markers, XMarkerHeading: idle time,
   topic, result script, facing). In New Vegas a patrolling actor never re-evaluates its
-  package list. A point that is furniture is used for its idle time; a non-repeatable
+  package list. A point that is an idle marker with an idle time is waited at facing the
+  marker's way, and the engine plays the marker's idles meanwhile, as at a sandbox's
+  marker; so does a Use Item At whose thing is an idle marker (`fnv_ai::Ai::idle_marker`,
+  the engine's `residents.rs` `stand`; #5544) [documented: GECK wiki, Idle Markers,
+  Patrol Package, as #5544 cites them; the facing is ours, as the sandbox's: design].
+  Before #5544 only a sandbox's marker played its idles. A point that is furniture is used for its idle time; a non-repeatable
   patrol that ends at furniture with no idle time uses it and stays (Pvt. Morales's
   patrol to her linked VBench01 0x000FC46F at Camp McCarran, #5912) [observed: capture
   o36d_morales_5912, 2026-12-06, `coc CampMCTermInt01` at 11:00: her package
@@ -813,8 +853,24 @@ different thing: `fnv_ai::alert`); ForceFlee]:
   has one it runs: to location 1
   when the package has one, else to a spot the flee distance plus 256 beyond the threat,
   straight away from it (turning up to 90° when the navmesh ends) [our choice: as the
-  combat flight's third try]. Arrived, or out of reach of the threat, its goal is met and
-  it stands; a threat that comes near again sends it off again. It never starts combat.
+  combat flight's third try]. Already inside location 1's radius with the threat near, it
+  runs to a spot of that area away from the threat, found the same way and pulled in to
+  the area, when that is at least 128 farther from the threat than where it stands (#7049)
+  [documented: GECK wiki Flee not Combat Package, "The actor will continue to try to
+  maintain the distance from the flee target", Radius "The area around the target location
+  that I can flee to"; our choice: the spot and the 128]; in an interior cell location the
+  area is the cell's navmesh, without a radius [design, #7049]. With no such spot, or at a
+  location without an area (a marker's radius within the arrival distance) it is there.
+  A location "near current location" is where the actor stands, whatever its radius: it
+  is there from the start and stays beside its threat [observed: §4, the Goodsprings
+  settler, 200 units from the player with 768 to keep and a radius of 2,000, did not move;
+  VTerrifyingPresencePackage is the one Flee Not Combat package of the six masters with
+  this location; `fnv_ai::goal::flee`, #8851. From #7606 to this fix NVForever's settler
+  ran, as a package without a location does].
+  There, or out of reach of the threat, its goal is met and it stands; arrived with the
+  threat still within the flee distance it looks again at once and runs on instead [design,
+  #7049: meeting the goal would end a script or Once Per Day package with the threat at
+  hand]; a threat that comes near again sends it off again. It never starts combat.
 - Nothing threatens it: it stands and its goal is met [observed: §4, Easy Pete].
 - What scripts read: while it has a threat (running, or standing at location 1 facing
   it) the original runs a flee package of its own (a run-time form, 0xFF…): IsFleeing 1,
@@ -986,7 +1042,7 @@ different thing: `fnv_ai::alert`); ForceFlee]:
     run-time package (0xFF00131F, type 10 FLEE, procedure 16 FLEE, target the player) and
     he did not move in 0.4 game hours; the player was no enemy of his. He was already
     inside his destination ("near the current location"), which is why he stood: the
-    player, no enemy, was still his threat (#7392, §3.1).
+    player, no enemy, was still his threat (#7392, §3.1; carried out so since #8851).
     EasyPeteHideInSaloonPackage (in the saloon's cell, no target) on EasyPeteRef outside,
     nothing threatening him: type 18 FLEE_NON_COMBAT, procedure 17 DONE at once, and he
     stayed (as in the three gunfight runs, until the fight came to him and he fought).
@@ -1181,7 +1237,8 @@ packages, packages in no list, placed actors whose base lists packages).
   its list (§4), and what does an actor that has run none do?
 - How Once Per Day, Must Complete and Continue If PC Near interact with the periodic
   choice (implemented as documented; not yet seen in a capture), and whether a package
-  needing a linked reference is skipped for types other than Patrol.
+  needing a linked reference is skipped for types other than Patrol: **answered for
+  Follow** (not skipped, §3, issue #6030); open for Travel, Guard and Sandbox.
 - Script packages: **answered in part.** One at a time (od_08, owner-decision-captures.md
   §4). One whose goal was met is let go at a later choice: Ringo's travel package read
   DONE for at least 600 game loops and his list package 1,500 loops after it was given,
@@ -1463,7 +1520,13 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
   these as location 1; "At package location" is Eat's location 2 in 47 [observed:
   `fnvtool ai packages` location_kinds].
 - **XIBS Ignored By Sandbox**: "Appears not to work in New Vegas" [documented: GECK wiki
-  Reference Data Flags]; left alone on purpose.
+  Reference Data Flags]. Honoured all the same since #7351: a sandbox never picks a
+  flagged reference [design: owner decision 2026-12-13]; what the original does is
+  observer check 7351-ignored-by-sandbox. In part [observed: capture job
+  o47d_ignored_by_sandbox_7351, 2026-12-20]: with the captive disabled, the Nipton camp's
+  decanus on DefaultSandboxCurrentLocation256 never went to either freed XIBS restraint
+  marker in 1.7 game hours (never nearer than 227 units, never sitting); consistent with
+  the flag working, not a proof.
 - **Header bit 25 No AI Acquire** ("AI will not attempt to pick up containers or objects
   marked with this flag" [documented: Reference Data Flags]): honoured (#962,
   `fnv_sim::refs::FLAG_NO_AI_ACQUIRE`). Re-arming (`fnv_ai::rearm`, combat-ai.md §22)
@@ -1746,7 +1809,11 @@ so no triangle was searched; both places were on the navmesh [observed: the code
   "stays: the way to the place of … needs a load door, and it cannot open doors"), not
   reported as a path failure: Rey stays in the shack while Old Lady Gibson sits outside.
 - `fnvtool ai run --out-of-sight` runs the named actors at the Low level; smoke
-  `ai-no-door-out-of-sight` (headless) and `ai-no-door-out-of-sight-game`.
+  `ai-no-door-out-of-sight` (headless) and `ai-no-door-out-of-sight-game`. Without the
+  flag the cells the run's actors stand in count as loaded at every step, so that an
+  actor flagged No Low Level Processing (Rey, Jean-Baptiste) chooses its package as
+  beside the player (§3, #7417); with the flag no cell is loaded and such an actor
+  chooses none (#8851).
 - `ai reach` is unchanged: it answers whether an actor can walk there, and its verdicts
   ("no way there", "only through a door the creature cannot open") are as before.
 

@@ -22,7 +22,7 @@ fn placed(id: u32, sig: &[u8; 4], cell: FormId, zone: Option<FormId>, modifier: 
         plugin: 0, flags: 0, in_persistent_group: false, pos: [0.0; 3], rot: [0.0; 3], scale: None, count: None, ammo: None,
         health: None, owner: None, lock: None, teleport: None,
         enable_parent: None, linked: None, patrol_idle: None, patrol_topic: None, merchant_container: None, marker_reputation: None,
-        open_by_default: false, primitive: None, activate_parents: Vec::new(), parent_activate_only: false, prompt: None, radiation: None,
+        open_by_default: false, primitive: None, activate_parents: Vec::new(), parent_activate_only: false, ignored_by_sandbox: false, prompt: None, radiation: None,
         radius: None, encounter_zone: zone, level_modifier: modifier, map_marker: None, radio: None,
     }
 }
@@ -73,6 +73,25 @@ fn read_again(sync: &mut LevelSync, w: &World<'_>, player: u16, lock: bool) -> V
     };
     rs.sort_unstable();
     rs
+}
+
+#[test]
+fn only_changes_to_actor_level_multipliers_require_a_new_pass_over_settings() {
+    let (mut forms, refs) = tables();
+    forms.settings.insert("funrelated".into(), Setting::Float(1.0));
+    let mut w = World::new(&forms, &refs, SimConfig::default());
+    let mut sync = LevelSync::default();
+    let mut copy = HashMap::new();
+    assert_eq!(step(&mut sync, &w, 4, true, &mut copy), Some("full"));
+    w.change_setting("fUnrelated", Setting::Float(2.0)).unwrap();
+    assert_eq!(step(&mut sync, &w, 4, true, &mut copy), None);
+    w.change_setting("fLeveledActorMultHard", Setting::Float(1.25)).unwrap();
+    w.enter_zone(ZONE_A, 4);
+    assert_eq!(step(&mut sync, &w, 4, true, &mut copy), Some("some"));
+    w.change_setting("fLeveledActorMultHard", Setting::Float(2.0)).unwrap();
+    assert_eq!(step(&mut sync, &w, 4, true, &mut copy), Some("full"));
+    w.change_setting("fLeveledActorMultHard", Setting::Float(2.0)).unwrap();
+    assert_eq!(step(&mut sync, &w, 4, true, &mut copy), None);
 }
 
 #[test]
