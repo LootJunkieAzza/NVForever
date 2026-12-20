@@ -8,7 +8,10 @@ The existing source compiler selects source or retained bytes in `GameData::buil
 The connection report consumes that result; it never substitutes a textual search for
 the compiled IR. Its registration labels refer only to
 `fnv_game::functions::lookup`, with `lookup_console` only in the console-number range,
-matching the actual numbered Game dispatcher. Named calls are left unchecked. There is
+matching the actual numbered Game dispatcher. Named calls get their status the same
+way, from the registries the game dispatches a name through
+(`fnv_game::connections::name_status`, #9050: the extender registry, then the game's and
+the console's functions by name or alias). There is
 no native compatibility conclusion from a response to guessed arguments, and this
 report does not issue those calls at all.
 
