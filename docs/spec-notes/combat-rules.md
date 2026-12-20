@@ -1986,10 +1986,11 @@ docs/spec-notes/particles.md.
   own sound (a bullet passing), impact decals (the IPCT's texture set), the animations
   inside impact models (they grow and fade), explosion models, casings hitting the
   ground with a sound.
-- **NPCs' shots** are not built and cannot be on their own: NPCs do not attack yet (no
-  combat packages, detection or combat styles; docs/design/combat.md §8). What a shot
-  shows and sounds like is ready to be used by them: the messages carry places, not
-  the player.
+- **NPCs' shots** are built since: nvforever's `npc_combat` sends `ActorFire`, which
+  `nvf_play::combat::actor_attacks` turns into projectiles by the same rules as the
+  player's, drawn from the weapon's muzzle where it has one
+  (`engine/nvforever/src/npc_combat.rs`, `engine/nvf-play/src/combat.rs`). The messages
+  carry places, not the player.
 
 ## 17. Item condition: wear, armour, broken weapons
 
@@ -2220,7 +2221,7 @@ Owner's request, 2026-10-11. Code: `fnv_combat::condition`, `fnv_sim::inventory`
   - Torso hits on a settler: its Field Hand Outfit lost 4.4 points per hit (0.35 of
     12.5), 100 → 95.6 → 91.3 → 86.9 → 82.6 % (the rule of 2026-10-11, before #6157;
     NPCs' armour no longer wears).
-- **Not built:** repair (the owner: later); NPCs' own shots wearing their weapons and
+- (Repair is built since: [repair](repair.md).) **Not built:** NPCs' own shots wearing their weapons and
   hits on the player's armour and weapon (NPCs do not attack yet; the code paths take
   any actor); jamming, slower fire and wider spread of a worn weapon; a worn item's
   lower value; armour worn to zero coming off; the per-class and VATS multipliers.

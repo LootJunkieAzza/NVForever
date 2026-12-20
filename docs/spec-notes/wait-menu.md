@@ -414,12 +414,16 @@ tested (FiendVioletRef) came out neutral to the player by its factions. Such act
 refuse a wait only when Very Aggressive or Frenzied: two coyotes 300 units away
 (Aggressive) did not, the Fiend (Very Aggressive) did.
 
-Not built: `sNoWaitWhileAlarmSounding` (nothing says what the alarm is), the cells' own
-flag.
+Not built: `sNoWaitWhileAlarmSounding` (nothing says what the alarm is). The cells' own
+flag is built: a cell whose record header has the "Can't wait" flag (bit 19,
+[cells-refs](cells-refs.md) §1) refuses after rule 5, with the line a script's ban gives
+[hypothesis: that line] (`fnv_game::crime::CellDef::cant_wait`, `Game::cant_wait_here`;
+`nvf_play::wait::refusal`, `Refusal::Forbidden`).
 
 ## 10. Not built
 
-- Of the refusals (§9): in combat, an alarm sounding, the cells' own flag.
+- Of the refusals (§9): an alarm sounding. (In combat was removed on purpose, §9's
+  "Removed rule"; the cells' own flag is built, §9.)
 - (Built 2026-11-01, #1177.) **Healing by plain sleep.** No source read says that a bed
   without the Well Rested script heals: no game setting of FalloutNV.esm names sleep or
   rest healing [observed: its GMST records], and the wiki export has no page on it.
@@ -438,7 +442,8 @@ flag.
   the effects' timers and the needs, a slept hour takes 100 off sleep deprivation; the
   captures of the actor values over waited and slept hours (aid-items.md §9 item 7)
   would settle them.
-- The "Times Slept" statistic: the catalogue of statistic codes has no code for it.
+- (Built since.) The "Times Slept" statistic: code 23, counted as a sleep starts
+  (`fnv_game::misc_stats::TIMES_SLEPT`, `Game::begin_rest`; [misc-stats](misc-stats.md) §3).
 - Being woken (by an attack, by a script other than through `WakeUpPC`).
 - `GetPCSleepHours` as a script function (no opcode known, §5).
 - The perk's 10% more experience (§8).
