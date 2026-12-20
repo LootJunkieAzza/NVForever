@@ -1314,6 +1314,8 @@ pub struct GameData {
     /// wiki Activator, "Non scripted activators can serve as drinkable water sources"]
     /// (docs/spec-notes/activators.md §9).
     pub drink_waters: HashMap<FormId, FormId>,
+    /// PWAT DNAM: each placeable water's water type, drunk from it (#8372).
+    pub placed_waters: HashMap<FormId, FormId>,
     /// Activators that name a radio station (ACTI RNAM): radio receivers, whose on and
     /// off looks follow the radio rules (`crate::radio`), not their open state.
     pub radio_receivers: HashSet<FormId>,
@@ -1346,6 +1348,8 @@ pub struct GameData {
     camera_path_tree: OnceLock<crate::camera_paths::CameraPathTree>,
     /// [`GameData::attached_models`], found the first time it is asked.
     attached_models: OnceLock<Vec<String>>,
+    /// [`GameData::divided_faction`]'s factions, found the first time it is asked.
+    divided_factions: OnceLock<HashSet<FormId>>,
 }
 
 /// An idle animation (IDLE) as far as playing it goes: the file it names and how often
@@ -1766,6 +1770,8 @@ struct Read {
     water_effect: Option<FormId>,
     /// An ACTI's WNAM: the water drunk from it.
     drink_water: Option<FormId>,
+    /// A PWAT's DNAM water type.
+    placed_water: Option<FormId>,
     /// An ACTI with an RNAM (a radio station): a radio receiver.
     radio_receiver: bool,
     /// DOBJ DATA: the default objects, by their place in the list (null: `None`).
@@ -2319,6 +2325,7 @@ impl GameData {
             need_stages: HashMap::new(),
             water_effects: HashMap::new(),
             drink_waters: HashMap::new(),
+            placed_waters: HashMap::new(),
             radio_receivers: HashSet::new(),
             default_objects: Vec::new(),
             water_damage: HashMap::new(),
@@ -2330,6 +2337,7 @@ impl GameData {
             source_units: Vec::new(),
             nif_block_scripts: OnceLock::new(),
             story_reads: OnceLock::new(),
+            divided_factions: OnceLock::new(),
             camera_path_tree: OnceLock::new(),
             attached_models: OnceLock::new(),
         };
@@ -2648,6 +2656,9 @@ impl GameData {
                 if let Some(water) = r.drink_water {
                     d.drink_waters.insert(id, water);
                 }
+                if let Some(water) = r.placed_water {
+                    d.placed_waters.insert(id, water);
+                }
                 if r.radio_receiver {
                     d.radio_receivers.insert(id);
                 }
@@ -2776,6 +2787,33 @@ impl GameData {
     /// first time it is asked.
     pub fn story_reads(&self) -> &crate::coop::StoryReads {
         self.story_reads.get_or_init(|| crate::coop::story_reads(self))
+    }
+
+    /// Whether `faction` names no reactions and the records put it on actors whose other
+    /// factions are at war: two actor records that list it (their own SNAM lists; a
+    /// record that takes its factions from a template is left to the template's) have
+    /// factions one of which names the other's Enemy. Such a faction is no side of a
+    /// fight (`Game::kin_takes_no_side`) [engineering choice, #8576:
+    /// NVDLC02TribalsFaction on White Legs, Dead Horses and Sorrows; GeneralIdleFaction
+    /// on NCR troopers and Fiends: observed]. Found once, from the records; reactions
+    /// and memberships scripts change later do not count. A SNAM entry of a negative rank
+    /// is no membership, as everywhere else (`functions::actor::factions_of`, GetInFaction:
+    /// a rank below 0 is not in the faction, factions.md §1) [design, peer review on #8814].
+    pub fn divided_faction(&self, faction: FormId) -> bool {
+        self.divided_factions
+            .get_or_init(|| {
+                let names_none = |f: &FormId| self.faction_reactions.get(f).is_none_or(|v| v.is_empty());
+                let mut beside: HashMap<FormId, HashSet<FormId>> = HashMap::new();
+                for a in self.actors.values().filter(|a| !a.template_factions) {
+                    let member = || a.factions.iter().filter(|(_, rank)| *rank >= 0);
+                    for (f, _) in member().filter(|(f, _)| names_none(f)) {
+                        beside.entry(*f).or_default().extend(member().map(|x| x.0).filter(|o| o != f));
+                    }
+                }
+                let enemy = |a: &FormId, b: &FormId| self.faction_reactions.get(a).is_some_and(|v| v.iter().any(|x| x.0 == *b && x.1 == 1));
+                beside.into_iter().filter(|(_, others)| others.iter().any(|a| others.iter().any(|b| a != b && enemy(a, b)))).map(|(f, _)| f).collect()
+            })
+            .contains(&faction)
     }
 
     /// The camera path tree (`crate::camera_paths::CameraPathTree`), built once the first
@@ -3556,6 +3594,12 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
         // RNAM: the radio station a receiver plays [documented: xEdit ACTI RNAM;
         // `fnv_world::radio`].
         out.radio_receiver = subs.iter().find(|s| &s.sig == b"RNAM").and_then(|s| word(&s.data)).is_some_and(|l| l != 0);
+    }
+    // A placeable water's water type: DNAM's second u32, after the flags [documented:
+    // xEdit wbDefinitionsFNV.pas PWAT DNAM; schemas/fnv/placed.json; observed: the
+    // Goodsprings troughs' NVCleanWater1x402 names NVCleanWaterGS, issue #8372].
+    if &sig == b"PWAT" {
+        out.placed_water = subs.iter().find(|s| &s.sig == b"DNAM").and_then(|s| word(s.data.get(4..)?)).filter(|&l| l != 0).and_then(map).map(FormId);
     }
     if &sig == b"DOBJ" {
         let data = subs.iter().find(|s| &s.sig == b"DATA").map(|s| s.data.as_slice()).unwrap_or_default();
