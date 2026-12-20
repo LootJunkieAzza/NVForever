@@ -93,8 +93,8 @@ drawn); the refusal sound tells the player]:
    thrown weapon (§16); not a mine. Message: "VATS mode needs a weapon to aim."
    (Until 2026-10-20 guns only: "VATS mode needs a gun.")
 3. It is not reloading or jammed. Message: "Not while reloading."
-4. It has a round loaded, or spare rounds of its ammunition to load (the first shot then
-   reloads first, §9.1; #6480). Message: "Out of ammo."
+4. It has a round loaded, or, in the Classic style only, spare rounds of its ammunition
+   to load (the first shot then reloads first, §9.1; #6480). Message: "Out of ammo."
 5. The player has the AP for one shot (§7). Message: "Not enough action points."
 
 With the weapon away, V draws it and enters as soon as it is out [design: a press that
@@ -243,9 +243,13 @@ change the AP cost [hypothesis].
 - **A mark reserves** the cost; nothing is spent while marking. A mark is refused
   (`UIVATSInsufficientAP`, logged "Not enough action points") when `reserved + cost`
   would exceed the AP left now.
-- **Ammunition**: a mark is refused (the same sound, logged "No more rounds loaded") when
-  the marks would need more rounds than the magazine holds now and the spare rounds of
-  its ammunition carried could load (`fnv_combat::vats::MarkQueue::with_spare`). A mark
+- **Ammunition**: in Mark and Fire a mark is refused (the same sound, logged "No more
+  rounds loaded") when the marks would need more rounds than the magazine holds now:
+  `marks × ammo_use ≤ magazine`, the spare rounds carried not counted and nothing
+  reloaded mid-queue [design: the owner, 2026-12-15, "i dont want this to affect mark and
+  fire"; `vats_mode::entry_queue`]. In the Classic style it is refused when the marks
+  would need more rounds than the magazine holds now and the spare rounds of its
+  ammunition carried could load (`fnv_combat::vats::MarkQueue::with_spare`). A mark
   whose first shot would find fewer rounds loaded than the weapon's Ammo Use counts on a
   reload before it, up to the magazine's size from the spare rounds; a burst takes what
   is loaded (a short one when fewer than a full burst remain, §16.1) and the mark after
@@ -335,7 +339,9 @@ On E with at least one mark (`UIVATSReady`):
      recoil** (owner: 100 % accuracy) and never jams [design];
    - the shot's AP is spent (§7.2).
    Before each shot of a gun (single or burst) the magazine is looked at
-   (`fnv_combat::vats::magazine_step`, `VatsMode::magazine_holds`) [design: #6480]:
+   (`fnv_combat::vats::magazine_step`, `VatsMode::magazine_holds`) [design: #6480]; in
+   Mark and Fire the spare rounds are passed as none, so it never reloads and a magazine
+   run dry ends the sequence:
    - fewer rounds loaded than the shot takes and spare rounds carried: the queue waits
      and asks combat for the reload (`VatsMode::take_reload`, as the player's Reload
      would, which the mode holds, §11.5) every frame until it begins; it plays at the
@@ -472,8 +478,8 @@ not overlap.
     `vats mode: sights up while marking in R s real time (G s game time, first person)`.
 - Movement, looking and the camera (Toggle POV too) keep working, slowed with
   the world (but for the aim while marking, above); sneaking ends the mode since 2026-10-25 (§11.8). Ready Item's reload and Ammo Swap are held while the mode is on [design: no
-  ammunition change mid-mode; the only reload is the queue's own when the magazine runs
-  short, §9.1, #6480].
+  ammunition change mid-mode; the only reload is a Classic queue's own when the magazine
+  runs short, §9.1, #6480].
 - Controller: the same controls on their pad bindings (`Bindings::pad`), nothing extra.
 - `DisablePlayerControls` with the fighting group off refuses entering and ends the mode
   (§3, §9.3).
@@ -515,7 +521,16 @@ marks) or if he dies. i dont want the player to get stuck in vats" [design].
   the controller's classic screen, where B is also the screen's Return, only returns; its
   release opens no Pip-Boy and its hold switches no flashlight, and the next press out
   of the mode opens the Pip-Boy as usual [design, #2311: B, a controller's back button,
-  left Dead Eye and opened the Pip-Boy on its release; Tab the same]. The
+  left Dead Eye and opened the Pip-Boy on its release; Tab the same]. On the
+  controller's classic screen its own buttons (A accepts, B returns, Y is the special
+  attack, the right trigger marks; `vats_mode::SCREEN_BUTTONS`) are the screen's alone:
+  while it is up, and after it goes until let go, no other control bound to one of
+  them acts, so B leaving the screen with Sneak bound to B keeps the player crouched;
+  only V.A.T.S. itself still reads its button (`vats_mode::ScreenButtons`, held in
+  `ControlInput`, worked out in `PreUpdate` before any control is read) [design,
+  #9251: B left the screen and stood a sneaking player up; how the original treats a
+  control bound to the screen's buttons is not known, observer check
+  `docs/handoff/observer-checks/9251-vats-b-and-sneak.md`]. The
   check runs in `read_keys`, before activation, so the same frame's E
   reaches the target. Use, Block, V, movement, looking and Toggle POV stay the mode's
   or go on as before. Log: `vats mode: off (…; Wait pressed)`, the control's name from
@@ -528,6 +543,36 @@ marks) or if he dies. i dont want the player to get stuck in vats" [design].
 - **Drawing** (V with the weapon away) gives up when the weapon is put away again or is
   not out within `DRAW_LIMIT` = 3 real seconds [design]. Log: `vats mode: entering
   cancelled (the weapon did not come out)`.
+
+### 11.9 The player stays where they stood (#8919)
+
+A player report (R-FYJWPM6N) had the player moving on their own while the attacks played,
+so that shots missed or hit scenery [observed: report R-FYJWPM6N]. The keys were already
+cleared (the classic style in `read_keys`, a kill camera in `kill_cam::hold_input`), but
+the player's step (`player::step`) still moved them with no key held: Movement Inertia's
+glide from the speed VATS was opened at (slowed with the world's clock, so it lasted
+through the attacks), a walking actor pushing a player who stands still (a standing
+player gives way, `crate::blocking`), a blow's knockback and an attack clip's travel
+(`Lunge`).
+
+- **Held** (`VatsMode::holds_player`, `player::vats_hold`): the classic style while it
+  chooses targets [documented: vats-classic.md §5, the player cannot move or dodge], and
+  either style while the attacks play [design: the hit chance was worked out from where
+  the player stood], as long as no movement key is asked for (Dead Eye's walk while
+  firing is the player's own, §11.5). Then the inertia comes to rest at once, the
+  player's block does not give way to walking actors and is not pushed, a knockback is
+  dropped (log `vats mode: a knockback on the player is dropped …`) and a ranged
+  attack's clip travel is dropped. A script's `SetActorVelocity` on the player is dropped
+  along the ground too, with one log line a stay, and keeps its vertical axis (#8370)
+  [design: as the knockback it was before it became a one-frame override]. Melee keeps
+  its teleport and its swing's carry, which are the attack's own. Falling and swimming
+  keep their own rules [hypothesis: the original lets a fall go on; observer check 8919].
+- **Log** (`player::VatsWatch`, the frame after each): `vats mode: the player at (x, y, z),
+  moving N units/s on opening (held still | free to walk)`, `vats mode: shot K: the player
+  D units from where VATS opened, moving N units/s`, and `vats mode: closing: the player
+  at (x, y, z), D units from where VATS opened, moving N units/s`.
+- What the original does with a knockback, a push or a fall during the attacks:
+  `docs/handoff/observer-checks/8919-vats-player-still.md`.
 
 ## 12. Script functions
 
@@ -627,7 +672,7 @@ nothing here is matched to it. The weapon's kind is decided on entering
 
 | Kind | Which weapons | A mark is | Rounds limit | Mark reach |
 |---|---|---|---|---|
-| Single | guns without the WEAP "Is Automatic" flag (shotguns: one shot of all their pellets) | one shot | rounds loaded and the spare rounds a reload loads (§7.2) | projectile range, else 8,192 |
+| Single | guns without the WEAP "Is Automatic" flag (shotguns: one shot of all their pellets) | one shot | rounds loaded; in Classic also the spare rounds a reload loads (§7.2) | projectile range, else 8,192 |
 | Burst | guns with "Is Automatic" | one burst (§16.1) | as Single | as Single |
 | Melee | melee and unarmed weapons, the Fists | a teleport beside the mark and one swing (§16.2) | none | `MELEE_MARK_REACH` 350 (5 m) |
 | Thrown | weapons that spend themselves (Grenade Throw, Thrown; not mines) | one throw (§16.3) | the count carried | projectile range, no farther than the throw reaches (§16.3) |

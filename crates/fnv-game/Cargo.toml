@@ -34,6 +34,9 @@ png = "0.18"
 qrcodegen = "1.8"
 # The runner's save_load op writes and reads the save container.
 fnv-save = { path = "../fnv-save" }
+# The capture plugin's job format and runner, without the plugin itself (no xNVSE, no
+# Win32): observe_job.rs runs the original's observer jobs in ours with it (#8759).
+nvf_capture = { path = "../../tools/capture/nvf_capture", default-features = false }
 
 [dev-dependencies]
 # Finds the game data for the game-data tests: a counted skip line without it, a failure
@@ -49,6 +52,11 @@ path = "tests/main.rs"
 [[test]]
 name = "anim_sound_visibility"
 path = "tests/anim_sound_visibility.rs"
+
+# Silences the panic hook while it probes every extender name (#7895).
+[[test]]
+name = "extender_registry"
+path = "tests/extender_registry.rs"
 
 # Change process-wide state (mod_files' roots, nvse_jg7's combat-music flag,
 # source_compile's mode).

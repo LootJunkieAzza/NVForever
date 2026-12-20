@@ -30,6 +30,7 @@ fn create(si: &mut StandIn, max: u8, now: Instant) -> LobbyCreated {
         name: "Courier".into(),
         listing: None,
         origin: None,
+        plugins: Vec::new(),
         edition: None,
     };
     let (status, body) = si.create(&serde_json::to_string(&req).unwrap(), now, 1_000);
@@ -102,6 +103,7 @@ fn store_editions_pass_through_the_service() {
         name: "Courier".into(),
         listing: None,
         origin: None,
+        plugins: Vec::new(),
         edition: Some("GOG<b>".into()),
     };
     let (status, body) = si.create(&serde_json::to_string(&req).unwrap(), t0, 0);
@@ -150,6 +152,7 @@ fn origins_kept_shown_and_blocked() {
         name: "Courier".into(),
         listing: None,
         origin: Some("Bad/Fork".into()),
+        plugins: Vec::new(),
         edition: None,
     };
     let (status, body) = si.create(&serde_json::to_string(&req).unwrap(), t0, 0);
@@ -164,6 +167,7 @@ fn origins_kept_shown_and_blocked() {
     // A body from before the field reads as unknown.
     let old: LobbyInfo = serde_json::from_str(r#"{"protocol":1,"build":"b","load_order_hash":"","players":1,"max_players":2,"full":false}"#).unwrap();
     assert_eq!(old.origin, "unknown");
+    assert!(old.plugins.is_empty());
 
     let mut w = Wires::default();
     let hc = si.open(&lobby.code).unwrap();
@@ -202,6 +206,7 @@ fn moderation_blocks_and_closes() {
         name: "Courier".into(),
         listing: None,
         origin: None,
+        plugins: Vec::new(),
         edition: None,
     };
     let (status, body) = si.create(&serde_json::to_string(&req).unwrap(), t0, 0);
@@ -647,6 +652,7 @@ fn browser_listings_passwords_and_reports() {
             name: name.into(),
             listing,
             origin: None,
+            plugins: Vec::new(),
             edition: None,
         };
         let (status, body) = si.create(&serde_json::to_string(&req).unwrap(), t0, 1_000);
@@ -1004,4 +1010,43 @@ fn relay_through_a_helper_across_nats() {
     assert!(confirmed, "a round trip C -> A -> host -> A -> C");
     assert!(host_heard.contains(&(A as u32, "direct".into())), "{host_heard:?}");
     assert!(host_heard.contains(&(C as u32, "relay".into())), "{host_heard:?}");
+}
+
+/// #7910: a create past `max_lobbies` gets the wire's JSON 429 `rate_limited`, and a slot
+/// frees when a lobby ends.
+#[test]
+fn lobbies_past_the_cap_are_refused() {
+    let now = Instant::now();
+    let mut si = StandIn::new(Config { max_lobbies: 2, grace: Duration::from_secs(5), ..Config::default() });
+    create(&mut si, 3, now);
+    create(&mut si, 3, now);
+    let req = serde_json::json!({"wire":1,"protocol":138,"build":"0.8.1","load_order_hash":"abc","max_players":3,"host_key":key(1),"name":"Courier"});
+    let (status, body) = si.create(&req.to_string(), now, 1_000);
+    assert_eq!(status, 429, "{body}");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["error"], "rate_limited");
+    assert_eq!(si.lobbies(), 2);
+    // Neither host came: both expire, and a create fits again.
+    si.tick(now + Duration::from_secs(6));
+    assert_eq!(si.lobbies(), 0);
+    create(&mut si, 3, now);
+}
+
+/// #7910: sockets on one lobby past `max_sockets_per_lobby` are refused before the upgrade,
+/// and one closing frees its slot.
+#[test]
+fn sockets_past_the_lobby_cap_are_refused() {
+    let now = Instant::now();
+    let mut si = StandIn::new(Config { max_sockets_per_lobby: 2, ..Config::default() });
+    let a = create(&mut si, 3, now);
+    let b = create(&mut si, 3, now);
+    let first = si.open(&a.code).unwrap();
+    si.open(&a.code).unwrap();
+    let (status, body) = si.open(&a.code).unwrap_err();
+    assert_eq!(status, 429, "{body}");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["error"], "rate_limited");
+    // Another lobby has its own room.
+    si.open(&b.code).unwrap();
+    si.close(first, now);
+    si.open(&a.code).unwrap();
+    assert_eq!(si.sockets(), 3);
 }

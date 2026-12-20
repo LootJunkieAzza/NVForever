@@ -455,7 +455,9 @@ impl Gen<'_> {
         let u = self.table.unnumbered.get(&name.to_ascii_lowercase())?;
         // `Call udf [up to 15 arguments]` [documented: Call; User Defined Function]; the
         // catalogue's rows for it come from example pages.
-        let named = u.params.iter().filter(|p| !p.name.is_empty()).count();
+        // Every parameter counts, named or not: the catalogue leaves a name out where the
+        // page shows none (SetNoGunWobble's `0/1`), and that argument was dropped (#9158).
+        let count = u.params.len();
         let params = if u.name.eq_ignore_ascii_case("call") {
             Some(16)
         // A format string takes up to 20 values [documented: String Formatting]; the
@@ -481,7 +483,7 @@ impl Gen<'_> {
             // two filters and a `"priority"::n` pair, five arguments, with compiled bytes
             // holding all five, #2275].
             let repeats: usize = u.params.iter().filter_map(|p| p.wiki_type.as_deref().and_then(up_to).or_else(|| up_to(&p.name))).map(|n| n.saturating_sub(1)).sum();
-            Some(named + repeats)
+            Some(count + repeats)
         };
         Some(XFn { func: FuncId::Name(u.name.clone()), params, opcode: None, aware: u.aware })
     }
@@ -849,6 +851,28 @@ impl Gen<'_> {
                         let r = self.ref_index(crate::unit::RefSlot::Form(fi.form), &t.text);
                         args.push(XExpr::Ref { r: RefIndex(r) });
                         continue;
+                    }
+                }
+                // The same name in quotes, given alone to a game function's form parameter,
+                // is the global too: `GetGlobalValue "GameHour"` reads the hour
+                // [hypothesis, from shipped scripts that rely on it: PSRO's ToD onADS.gek
+                // `if GetGlobalValue "GameHour" >= 6`, Lumen's LumenPoll.gek `fHour =
+                // GetGlobalValue "GameHour"`; refused before at run time as "a string where
+                // a number is expected", about 16 times a second in a Nuclear Sunset trace].
+                // Only a game function's (an opcode's) and only a global's name: a plugin
+                // function's form parameter may take text, and other strings stay strings.
+                if f.opcode.is_some() {
+                    if let Some(t) = p.peek().filter(|t| t.kind == XKind::Str).cloned() {
+                        // A comparison after it applies to the call's result (above); what
+                        // goes on with a string (`+`, `->`, a range) keeps it a string.
+                        let alone = !p.peek2().is_some_and(|n| n.kind == XKind::LBracket || (n.kind == XKind::Op && matches!(n.text.as_str(), "+" | "->" | ":" | "::")));
+                        let global = self.form(&t.text).filter(|fi| &fi.sig == b"GLOB");
+                        if let (true, Some(fi)) = (alone, global) {
+                            p.next();
+                            let r = self.ref_index(crate::unit::RefSlot::Form(fi.form), &t.text);
+                            args.push(XExpr::Ref { r: RefIndex(r) });
+                            continue;
+                        }
                     }
                 }
                 // A word or number of hex digits that names nothing, given alone to a form

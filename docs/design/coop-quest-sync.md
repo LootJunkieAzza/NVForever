@@ -95,20 +95,27 @@ a guest that wants it host only sits out `main` and the four branches.
 
 ## 3. What a sat-out line (or sync off) means
 
-For a quest whose lines are sat out, or every quest while sync is off, the guest:
+For a quest whose lines are sat out (while sync is on), or every quest while sync is off,
+the guest:
 
 - claims no stage (the host leaves it out of the offer, and the guest turns down any that
-  still comes: `StageResult` not taken), so its own save keeps its own stage;
-- takes no quest XP, caps or hand-outs the host's quest brings (`Progress::Reward`,
-  `Progress::Gift` naming that quest; with sync off, also the host's script XP and
-  hand-outs that name no quest), and no "Quest completed / failed" line;
+  still comes: `StageResult` not taken), so its own save keeps its own stage and objectives,
+  and takes no hand-outs (`Progress::Gift`, including plain hand-outs that name no quest
+  when sync is off);
+- with **sync off**, still takes the host's quest completion XP, caps, loose script XP
+  (`Progress::Reward`), and the "Quest completed" line (`Progress::QuestEnded`, completed
+  only — not "Quest failed"), each exactly once when the host gets them (`Game::coop_takes_quest_reward`);
+  for a **sat-out line** (sync on), takes none of it (no quest XP, caps, hand-outs, or
+  "Quest completed / failed" line);
 - keeps the quest in its Pip-Boy list as the host's world shows it (it plays that world);
   a quest of a sat-out line (sync on) has "Sitting out: not shared with your own save"
   under its objectives instead of the shared line.
 
-**Change from before:** answering No to the join question used to stop only the stage
-claims; the host's quest XP and caps still came. Off now means off for all quest
-progress (the toggle's meaning). Kill XP and hit credit are not quest progress and still
+**Change from before:** turning sync off keeps the guest's own save free of the host's
+stages, objectives and hand-outs while still giving the guest the host's quest completion
+XP, caps, loose script XP and "Quest completed" line, each exactly once as the host gets
+them. Sitting a line out while sync is on still skips all of it (stages, hand-outs, XP,
+caps and completed/failed lines). Kill XP and hit credit are not quest progress and still
 come.
 
 Stages already claimed before the choice stay in the ledger and replay at the next load
@@ -216,6 +223,14 @@ Off, everything above and the guest's limits are as they were.
    (`Game::party_open_topic`). The host's refusal of it (busy: the host
    or another player already talks to that NPC) is logged and not put on the guest's screen,
    since the player asked for nothing; the script asks again as it would alone [design].
+   A guest's activation of a world story object whose script shows a `MessageBox` in
+   `OnActivate` and reads `GetButtonPressed` in `GameMode` (#8122, `fnv_game::coop_party_menu`)
+   runs on the host the same way: the guest sends `Activate` (`T_ACTIVATE = 6`), receives
+   `MenuReply` (`T_MENU_REPLY = 17`), displays the relayed box (`HOST_BOX`), and sends the
+   chosen button (`Button`, `T_BUTTON = 7`), which the host passes straight to the object's
+   `GameMode` block under `party_swap`. Declared as required wire feature `8122` revision `1`
+   in `engine/nvf-coop/features/party-guest-menu.wire`, so builds that differ on it do not
+   join [design].
 2. **Items are the guest's.** For one request the host's game seats the guest's items in the
    player's place: a condition on the player's items is asked of what that guest carries, a script's
    RemoveItem and AddItem change the guest's items, and the change goes back to the guest in the
@@ -227,12 +242,38 @@ Off, everything above and the guest's limits are as they were.
    when the two walk 600 apart), nobody else (the host, another guest) is in a conversation with it
    (the `coop_talk` rule), the choice is one the guest was offered and can still be said with the
    guest's items now. A refusal says why on the guest's screen (busy, too far, nothing to say).
+   The host's Pip-Boy holds no guest: while one of its pages is open (inventory, stats, data,
+   repair, weapon mods) the host's game sets it aside for the length of the guest's request and
+   puts it back, sending no menu event, so the guest's lines are said through
+   (`Game::party_held`, `party_swap`). Any other host menu (a container, barter, wait, message
+   box) or a loading screen holds the request: the host answers `HostBusy` (refusal code 8,
+   declared as the required wire feature 8167 in `engine/nvf-coop/features/party-host-busy.wire`),
+   which the guest shows as "The host is busy. Try again in a moment." and may ask again; a pick
+   held this way keeps the guest's talk and its choices. "Someone else is talking to them." is
+   only for an NPC that is in another player's conversation. Before #8167 every host menu was
+   refused as that, so a host reading its Pip-Boy after a talk left the guest refused by an NPC
+   nobody was talking to [observed: player reports R-LXEATMBF and R-ZTLSEJES, the refusals came
+   exactly while the host's Pip-Boy was open; the host's own talk had ended and was not held].
 4. **Quest sync is not required.** The host's world advances whoever moves a quest; what a guest's
    own save keeps of it follows that guest's Quest sync choice, as today (a guest with it off talks
    to anyone and moves the host's quests, and its own save takes none of the stages).
 
-**What stays the host's** [design, a first step]: what is not an item, a stage or the character values
-a guest tells (below). Conditions on the player's level, equipment, health and factions, and result
+**Where the player is, in a guest's talk** [design, #8918]: a line's condition on the player's
+place (GetInCell, GetInSameCell, GetDistance, GetInWorldspace, IsInInterior, GetInZone, with the
+player as the reference run on or as the parameter) reads the guest's actor in the host's world
+while the host runs that guest's request (`Game::party_place_of`, `PartyState::acting_at`): the
+player of that talk is the guest, who stands beside the NPC; the host may be anywhere. In the
+original there is one player, who is always where its conversation is. A result script's own
+call (`player.GetDistance` in a script) still reads the host's player. When the host answers a
+guest `NothingToSay`, it logs why, one line: what the opening said (the NPC not there, out cold),
+else each greeting written for that NPC with the conditions that held it back
+(`Game::why_nothing_to_say`, the editor's dialogue debugger `editor why` judged as the guest's
+talk was). [observed: player report R-7NG75J5N, 0.10.0: a guest beside Trudy at objective 20 of
+Ghost Town Gunfight was answered `NothingToSay`; which of her conditions refused it is not known
+yet: the next report's log names it.]
+
+**What stays the host's** [design, a first step]: what is not an item, a stage, the character values
+a guest tells (below) or the player's place in a condition (above). Conditions on the player's level, equipment, health and factions, and result
 scripts on them, read and change the host's character. A story NPC's talk is not held for the other players to come near
 (`story_gate`), and the NPC does not turn to the guest. The result script of a line runs when the
 line is picked, not when it has been said.
@@ -257,3 +298,5 @@ Unit tests: `crates/fnv-game/tests/coop_party.rs`, `engine/nvf-play/src/coop_par
 Needs a two-player run to prove: see the pull request.
 
 Skill, S.P.E.C.I.A.L., karma, perk and fame and infamy conditions in a guest's talk read the guest, not the host: the guest tells its values (`Msg::Stats`) before each request and the host seats them for the player while it runs the guest's line (`Game::party_set_traits`, `party.stats`). The host keeps the values within the game's ranges and the perks the data knows; it cannot see the guest's save, so the guest's word stands within them. Fame and infamy (per reputation, within 0 to 100000) are told with them.
+
+The guest's perks stand for the player's only as conditions read them: while a guest's line runs (`party_swap`, and a companion leader's turn, `coop_with_leader`) the player's perk abilities and perk weights are not brought up to date (`Game::guest_acting`), so the host's own trait abilities stay on and no guest trait's ability is cast on the host's player (#8166). [documented: #6142] Old World Blues' Skilled's ability runs `player.ModActorValue` +5 on every skill in its ScriptEffectStart and never takes it back, so before this each guest open or pick that swapped left the host another +5 on every skill [observed: report R-ZTLSEJES, `perks: 0x00000014: NVDLC03TraitSkilled's ability NVDLC03TraitSkilledAE on` around a guest's `party mode: … asks to talk`]. Tests: `coop_party_perk_tests.rs`.

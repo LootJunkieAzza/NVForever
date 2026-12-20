@@ -218,7 +218,7 @@ fn start_graph(data: &GameData) -> BTreeMap<FormId, BTreeSet<FormId>> {
         }
     };
     for (q, def) in &data.quests {
-        scan(*q, def.script.and_then(|s| data.scripts.get(&s).copied()), &mut out);
+        scan(*q, def.script.and_then(|s| data.scripts.get(&s).copied()).filter(|&u| data.units[u].is_enabled()), &mut out);
         for entries in def.stages.values() {
             for e in entries {
                 scan(*q, e.unit, &mut out);
@@ -367,6 +367,18 @@ impl crate::game::Game<'_> {
         // The table is read only when a line is sat out.
         let lines = q.map(|q| if sync.sat_out.is_empty() { 0 } else { self.coop_questlines().lines_of(q) });
         sync.takes(lines)
+    }
+
+    /// Whether this character takes the host's quest completion reward (XP, caps, and the
+    /// "Quest completed" line) for `q` (`None`: loose script XP that names no quest) by its
+    /// [`QuestSync`] (design §3). Sync off still takes every quest's reward and loose script
+    /// XP; otherwise this matches [`Self::coop_takes_quest`] (a sat-out line with sync on
+    /// gets none).
+    pub fn coop_takes_quest_reward(&self, q: Option<FormId>) -> bool {
+        if self.player.quest_sync.on == Some(false) {
+            return true;
+        }
+        self.coop_takes_quest(q)
     }
 
     /// The shown names of this character's shared quests part way through, in its lines

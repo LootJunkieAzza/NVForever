@@ -767,15 +767,25 @@ The numbers above stay put so links to them hold; each item here gives its own p
     follow-up line first and another line after it, e.g. the Think Tank's "Topic001"
     (`NVDLC03DialogueKleinNVDLC03DoctorOLVLTopic001`): 0x01013555 (the five-line
     technologies chain that Topic000's line 0x0101432E leads into) and 0x01013559
-    ("FINE. SO... YES."), whose choice Topic002 is the only way to the Sink's chip.
-    Ours now passes over follow-up lines of a topic the player chooses while another line
-    of it can be said (greetings and SayTo not: [dialogue §3.4](../spec-notes/dialogue.md))
-    [hypothesis]. To check: in the first
-    Think Tank talk, after agreeing to help, pick the technologies question and see which
-    line answers, and whether "a place to stay" is offered next. The others: Doc
+    (Klein's agreement), whose choice Topic002 is the only way to the Sink's chip.
+    Ours passes over the topic's own lines that carry on a chain inside it (a line of
+    the same topic names them as its follow-up) while another line can be said; a line
+    the topic shares, and a follow-up of another topic's line, is said like any other
+    ([dialogue §3.4](../spec-notes/dialogue.md)) [design, #8178]. From 2026-10-30 to
+    2026-12-19 it passed over every follow-up line, which kept the Think Tank from ever
+    opening its Sonic Emitter scene (the scene line 0x010153F9 is shared by the closing
+    topics and is the follow-up of a line elsewhere). To check: in the first Think Tank
+    talk, after agreeing to help, pick the technologies question and see which line
+    answers (ours: the technologies chain 0x01013555, then three choices); pick choices
+    until one that ends the talk and see whether Dr. O
+    interrupts and the emitter is handed over
+    ([8178-think-tank-emitter](observer-checks/8178-think-tank-emitter.md)); afterwards
+    whether the topic about lodging there is offered. The others: Doc
     Mitchell's VCG01DocMitchellTopic076 (never chosen), Mr. House's MrHouseTopic154,
-    VMS46 Diane's VRRCDianeTopic003, the Think Tank's OLVLTopic006 (Dala's 0x01011333 now
-    leads into Klein's 0x01011335) and Dr. O's OLVLTopic036.
+    VMS46 Diane's VRRCDianeTopic003 (which delivery is offered first), the Think Tank's
+    OLVLTopic006 (ours: Dala's 0x01011333, then Klein's 0x01011335), Dr. O's
+    OLVLTopic036, and Sergeant Cooper's VMS30 Topic003 with Nelson already retaken
+    (ours: 0x0014DFE2).
 
 38. **Does a block whose parameter is a form list run for any member?** (P3: Old World
     Blues' force fields.) `Begin OnHitWith NVDLC03SonicWeaponList` (SCPT 0x01016AB4,
@@ -2094,6 +2104,11 @@ heading 75) with NVFExtProbe.esp loaded, as the jip-probes sets run.
      when the healing and the rads apply (ours: at the activation, before the animation),
      read from the health bar and the RAD meter frame by frame. Ours until then:
      [design, #2349].
+     **Partly answered 2026-12-19** (#8582): movement and mouse look are held while the
+     drink plays, in first and in third person [observed: Fallout: New Vegas 1.4.0.525
+     (Steam), Doc Mitchell's sink 00103E58, E tapped or held, then W and the mouse, at
+     `sgtm 0.25`]; built (idles.md §16.2). Still open: the length and when the healing
+     and the rads apply.
 
 ## Added 2026-11-14 (a script moving the clock, issue #2353)
 
@@ -2464,8 +2479,10 @@ already talking takes over at once, same topic or another; nothing is queued or 
      reference flags. [observed: supplied main-session run 2026-11-14 23:14,
      `ov15/smoke-2528b/*.log`] Ours at spot 3, feet near (67950,19440,4802),
      selected plain `00164C65` at yaw 236, pitches 0/-30/-60, drawing Open / Ladder.
-     [hypothesis, #2528] Ours retains ordinary non-teleport Open/Close toggling for
-     that member; whether the original offers it at all is unknown. To check:
+     [design, #2528, 2026-12-13] Ours now hands the crosshair from that plain member
+     to the teleporting one in its place (`pick::to_load_twin`, cells-refs.md §5), so
+     the landing offers the travel; whether the original offers the plain member at
+     all is unknown. To check:
      approach this face from that landing and the opposite face from the south
      (the separate lower smoke approach is near (67942.7,19320.5,4806)). Record
      actual feet/view, targeted reference (distinguish the two IDs), prompt or its
@@ -3467,7 +3484,10 @@ already talking takes over at once, same topic or another; nothing is queued or 
      [design, #2535] The widened block keeps standing creatures apart but not
      moving ones, and the change from walking to standing can let one creature
      pass briefly into the other. Both are left for the follow-up on the character
-     controller's movement path.
+     controller's movement path. [design, #2535, 2026-12-13] Since #3341 a fighting
+     creature is walked by the character controller to its walk's end, and
+     `fnv_ai::apart` keeps creatures their widths apart where no block does; the
+     chase question moved to observer check 2535-wide-creatures-moving-apart.
 
 ## Added 2026-11-21 (script effects shown by name, #3119)
 
@@ -4405,3 +4425,4 @@ capture setup, so every part of a check that needs an interior is still open.
      10 % health (`SetEquippedCurrentHealth <points> 5`): the card's DAM and DPS. Ours
      moves the card to the heading's figure if (a) shows the card falling below half
      condition [hypothesis: the issue's "done when"].
+

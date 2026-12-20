@@ -999,7 +999,7 @@ fn network_co_ops_save_fields_are_absent_solo_and_round_trip_when_set() {
     let mut g = game(&f);
     g.new_game();
     g.world.get(FormId::PLAYER_REF).unwrap();
-    let fields = ["\"character_id\"", "\"claims\"", "\"coop_presence\""];
+    let fields = ["\"character_id\"", "\"claims\"", "\"coop_presence\"", "\"coop_places\""];
     let solo = g.snapshot();
     let text = serde_json::to_string(&solo).unwrap();
     assert!(fields.iter().all(|f| !text.contains(f)), "a solo save");
@@ -1013,6 +1013,8 @@ fn network_co_ops_save_fields_are_absent_solo_and_round_trip_when_set() {
     g.player.claims.stages.entry(FormId(QUEST)).or_default().push(ClaimedStage { stage: 10, line: None });
     g.player.claims.markers.insert(FormId(0x0000_1234));
     g.coop_presence.stages.entry(FormId(QUEST)).or_default().entry(10).or_default().insert(id);
+    let place = fnv_game::coop_joint::SavedPlace { interior: true, cell: 0x0010_4C2B, feet: [10.5, -20.0, 30.0], yaw: 1.5 };
+    assert!(g.coop_places.remember(id, place));
     let s = g.snapshot();
     let text = serde_json::to_string(&s).unwrap();
     assert!(fields.iter().all(|f| text.contains(f)));
@@ -1023,6 +1025,7 @@ fn network_co_ops_save_fields_are_absent_solo_and_round_trip_when_set() {
     assert_eq!(h.player.character_id, id);
     assert_eq!(h.player.claims, g.player.claims);
     assert!(h.coop_presence.was_there(FormId(QUEST), 10, id));
+    assert_eq!(h.coop_places.get(id), Some(place), "the host's save keeps where the character was");
 }
 
 /// A co-op guest's save: its own game as it was when it joined, with the
@@ -1276,6 +1279,53 @@ fn menus_and_loading_screens_stop_game_time_for_scripts() {
     assert!(!g.quest_state(q()).stages_done.contains(&20));
     g.frames(60);
     assert!(g.quest_state(q()).stages_done.contains(&20));
+}
+
+/// #5766: a quest that counts seconds of play across its GameMode runs goes on through a
+/// wait (the Strip's street-light show was stopped part-way and left its beams on by
+/// day). Each waited hour runs the running quests' GameMode once, GetSecondsPassed being
+/// the hour's seconds of play; object scripts and the game clock stay as in any menu.
+#[test]
+fn a_waited_hour_runs_the_quests_game_mode_with_the_hours_seconds() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.new_game();
+    load_only(&mut g, CELL);
+    // The quest timer of the_quest_timer_runs_at_the_quest_delay_and_sets_the_complete_stage,
+    // counting: its script has run, and 1 s is far from over.
+    g.set_stage(q(), 10);
+    g.frames(30);
+    let quest = InstKey::Quest { quest: q() };
+    let act = InstKey::Ref { reference: FormId(ACT_REF) };
+    assert!(!g.quest_state(q()).stages_done.contains(&20));
+    assert_eq!(g.var(quest, 2), Value::Num(1.0));
+    let Value::Num(timer) = g.var(quest, 1) else { panic!("fTimer is a number") };
+    let frames = g.var(act, 3);
+    assert_ne!(frames, Value::Num(0.0), "the activator's GameMode runs in play");
+    let t0 = g.time;
+    g.menu = Some(1012);
+    // The menu is open, but no hours are passing: nothing runs.
+    g.run_quests_for_waited_hour(120.0);
+    assert_eq!(g.var(quest, 1), Value::Num(timer));
+    // An hour passes (TimeScale 30: 120 s of play).
+    g.begin_rest(false, 2);
+    g.run_quests_for_waited_hour(120.0);
+    let Value::Num(after) = g.var(quest, 1) else { panic!("fTimer is a number") };
+    assert!((after - (timer - 120.0)).abs() < 1e-6, "GetSecondsPassed was the hour's seconds: {timer} → {after}");
+    let s = g.quest_state(q());
+    assert!(s.stages_done.contains(&20), "the timer ran out during the wait");
+    assert_eq!(g.var(quest, 2), Value::Num(0.0));
+    // Only quests ran, and the game clock stood still.
+    assert_eq!(g.var(act, 3), frames);
+    assert_eq!(g.time, t0);
+    // Back in play, the next run counts one frame, not the hour again.
+    g.rest.end();
+    g.menu = None;
+    g.store(quest, Some(FormId(QUEST_SCRIPT)), 1, Value::Num(1.0), "test", true);
+    g.store(quest, Some(FormId(QUEST_SCRIPT)), 2, Value::Num(1.0), "test", true);
+    g.frames(40);
+    let Value::Num(left) = g.var(quest, 1) else { panic!("fTimer is a number") };
+    assert!(left > 0.0 && left < 1.0, "fTimer counts play time after the wait: {left}");
 }
 
 #[test]
@@ -5260,6 +5310,28 @@ fn console_functions_run_their_commands() {
     assert_eq!(num(&mut g), Ok(XVal::Num(75.0)), "the files' value again");
 }
 
+/// #9048: the console's own GetINISetting / SetINISetting use the INI store the
+/// extender's `con_` functions use: Get, Set, then Get again shows the new value.
+#[test]
+fn console_ini_setting_commands_use_the_ini_store() {
+    use fnv_game::functions::console::{lookup, ConsoleCtx};
+    let mut f = udf_fixture();
+    f.data.ini_texts = vec!["[Display]\niSize W=1280\n".into()];
+    let mut g = game(&f);
+    let ctx = ConsoleCtx::default();
+    let words = |ws: &[&str]| ws.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    let get = lookup("GetINISetting").expect("GetINISetting registered");
+    let set = lookup("SetINISetting").expect("SetINISetting registered");
+    assert_eq!(get(&mut g, &ctx, &words(&["\"iSize W:Display\""])), Ok(vec!["iSize W:Display = 1280".to_string()]));
+    assert_eq!(set(&mut g, &ctx, &words(&["\"iSize W:Display\"", "1920"])), Ok(Vec::new()));
+    assert_eq!(get(&mut g, &ctx, &words(&["\"iSize W:Display\""])), Ok(vec!["iSize W:Display = 1920".to_string()]));
+    // The same store the extender's line reads.
+    g.run_query("Begin Function { }\nSetConsoleEcho 1\ncon_GetINISetting \"iSize W:Display\"\nEnd\n", fnv_game::game::RunCtx::default()).unwrap();
+    assert_eq!(g.console_out, ["iSize W:Display = 1920"]);
+    assert_eq!(get(&mut g, &ctx, &words(&["\"fNoSuch:Display\""])), Ok(vec!["No INI setting fNoSuch:Display".to_string()]));
+    assert!(set(&mut g, &ctx, &words(&["\"iSize W:Display\""])).is_err(), "a value is needed");
+}
+
 /// #6144: a script that shows a menu and closes every menu in the same frame (the Pip-Boy
 /// 2500 mod's `ShowRepairMenu`, `EquipItem`, `con_CloseAllMenus`) leaves no menu for the
 /// engine to draw.
@@ -5921,6 +5993,27 @@ fn jip_batch_four_reads_and_sets_record_traits() {
     assert_eq!(n(&mut g, "GetTextureSetTexture TestTextures 1"), XVal::Str(String::new()), "no TX01");
     q(&mut g, "SetTextureSetTexture TestTextures 1 \"n.dds\"");
     assert_eq!(n(&mut g, "GetTextureSetTexture TestTextures 1"), XVal::Str("n.dds".into()));
+}
+
+/// A global's name in quotes given to GetGlobalValue is the global, as the bare name is
+/// [hypothesis: PSRO's ToD onADS.gek `if GetGlobalValue "GameHour" >= 6` and Lumen's
+/// LumenPoll.gek `fHour = GetGlobalValue "GameHour"` rely on it]; a comparison after it
+/// applies to the value. A string that names no global stays a string (refused).
+#[test]
+fn get_global_value_takes_a_global_name_in_quotes() {
+    use fnv_script::vm::XVal;
+    let f = jip4_fixture();
+    let mut g = game(&f);
+    let ctx = fnv_game::game::RunCtx::default;
+    let q = |g: &mut fnv_game::Game, body: &str| g.run_query(&format!("Begin Function {{ }}\n{body}\nEnd\n"), ctx());
+    q(&mut g, "let TestRefGlobal := 7").unwrap();
+    assert_eq!(q(&mut g, "SetFunctionValue (GetGlobalValue TestRefGlobal)").unwrap(), XVal::Num(7.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (GetGlobalValue \"TestRefGlobal\")").unwrap(), XVal::Num(7.0));
+    assert_eq!(q(&mut g, "float f\nlet f := GetGlobalValue \"testrefglobal\"\nSetFunctionValue f").unwrap(), XVal::Num(7.0), "any case");
+    assert_eq!(q(&mut g, "if GetGlobalValue \"TestRefGlobal\" >= 6\nSetFunctionValue 1\nelse\nSetFunctionValue 2\nendif").unwrap(), XVal::Num(1.0));
+    // Not a global: still refused (an error in a strict run, else the `let` skipped).
+    let other = q(&mut g, "float f\nlet f := -1\nlet f := GetGlobalValue \"TestClass\"\nSetFunctionValue f");
+    assert!(other.as_ref().ok().is_none_or(|v| *v == XVal::Num(-1.0)), "{other:?}");
 }
 
 #[test]

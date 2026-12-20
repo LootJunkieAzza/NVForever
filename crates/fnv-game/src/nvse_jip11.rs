@@ -226,10 +226,14 @@ impl Game<'_> {
         };
         let mult = self.gaps.gravity.get(&actor).copied().unwrap_or(1.0);
         let g_eff = g_base * mult;
-        let vz = match self.jip2.velocity.get(&actor) {
-            Some(&(_, v)) => f64::from(v[2]),
-            None if g_eff > 0.0 => -g_eff * f64::from(air_time),
-            None => 0.0,
+        let vz = if let Some(v) = self.phys_actor_velocity(actor) {
+            f64::from(v[2])
+        } else if let Some(&(_, v)) = self.jip2.velocity.get(&actor) {
+            f64::from(v[2])
+        } else if g_eff > 0.0 {
+            -g_eff * f64::from(air_time)
+        } else {
+            0.0
         };
         if g_eff <= 0.0 {
             return if vz < 0.0 { height / (-vz) } else { 0.0 };
@@ -487,8 +491,8 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // optional `getLocal` arrives at `args[0]`.
         "getactorvelocityalt" => {
             let a = subject.unwrap_or(FormId::PLAYER_REF);
-            let Some((here, rot)) = g.ref_pos_rot(a) else { return Some(Ok(XVal::Num(0.0))) };
-            let v = g.jip2.velocity.entry(a).or_insert((here, [0.0; 3])).1;
+            let Some((_, rot)) = g.ref_pos_rot(a) else { return Some(Ok(XVal::Num(0.0))) };
+            let v = g.actor_velocity(a);
             let local = num(args, 0).is_some_and(|x| x != 0.0);
             let out = if local {
                 let (s, c) = (f64::from(rot[2]).sin(), f64::from(rot[2]).cos());
@@ -638,10 +642,10 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         }
         // ---- armour ----
         // DR or DT times the share condition leaves: all of it from half condition up,
-        // below `1 − (0.5 − condition) × penalty` clamped at 0 (`Game::armor_condition_mult`:
+        // below `1 − (0.5 − condition) × penalty × 0.8` clamped at 0 (`Game::armor_condition_mult`:
         // SetArmorConditionPenalty's, else Stewie's `Tweaks::armor_condition_penalty`,
-        // default 1) [documented: SetArmorConditionPenalty's formula; design:
-        // docs/design/tweaks.md].
+        // default 1) [documented: SetArmorConditionPenalty's formula; observed: the 0.8
+        // slope, #7272; design: docs/design/tweaks.md].
         "getarmoreffectivedr" | "getarmoreffectivedt" => {
             let Some(r) = subject else { return Some(Ok(zero)) };
             let (Some(item), cond) = item_condition(g, r) else { return Some(Ok(zero)) };

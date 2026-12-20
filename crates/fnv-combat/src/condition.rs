@@ -6,7 +6,8 @@
 //!
 //! - **A weapon** loses `fDamageToWeaponValue` health points per attack (0.2 in
 //!   FalloutNV.esm [observed]), or its record's Damage to Weapon Mult instead when the
-//!   record overrides it, with the ammunition's Weapon Condition effects applied
+//!   record overrides it, or a script's SetWeaponDegradationMult for the weapon's base
+//!   before both ([`weapon_wear_with`]), with the ammunition's Weapon Condition effects applied
 //!   [documented: GECK wiki SetWeaponDegradationMult (ppNVSE), the override "overrides
 //!   the fDamageToWeaponValue when calculating the per shot degradation"; its example's
 //!   0.5 "will degrade 0.5 per shot"]. It fits the published figure the owner quoted
@@ -26,7 +27,7 @@
 //! - **A weapon that is struck** loses the hit's damage as health points [design: the
 //!   owner's rule].
 //! - **At zero** a weapon is broken (`fnv_sim::World::equip` refuses it). Armour below
-//!   half condition protects less ([`armor_mult`]) and a weapon below 75 % deals less
+//!   half condition protects less ([`armor_mult`], at the observed slope, #7272) and a weapon below 75 % deals less
 //!   (`damage::condition_mult`) [documented: GECK wiki SetArmorConditionPenalty and
 //!   SetConditionDamagePenalty].
 
@@ -40,7 +41,19 @@ use crate::tuning::{CombatTuning, Rules};
 
 /// Health points the weapon loses for one attack (see the module notes).
 pub fn weapon_wear(r: &Rules, w: &WeaponStats, ammo_effects: &[&AmmoEffect]) -> f32 {
-    let per_shot = w.damage_to_weapon_mult.unwrap_or(r.damage_to_weapon_value);
+    weapon_wear_with(r, w, ammo_effects, None)
+}
+
+/// [`weapon_wear`] with a script's multiplier for the weapon's base
+/// (SetWeaponDegradationMult, `fnv_game::Game::pp_degradation_override`): when set it
+/// takes the place of the record's Damage to Weapon Mult and of `fDamageToWeaponValue`
+/// [documented: GECK wiki SetWeaponDegradationMult, it "overrides the
+/// fDamageToWeaponValue when calculating the per shot degradation"; hypothesis: it also
+/// takes the place of the record's own override, which the page does not name], and the
+/// ammunition's Weapon Condition effects still apply to it [hypothesis: the page names
+/// none; they apply to the value it replaces].
+pub fn weapon_wear_with(r: &Rules, w: &WeaponStats, ammo_effects: &[&AmmoEffect], script_mult: Option<f32>) -> f32 {
+    let per_shot = script_mult.or(w.damage_to_weapon_mult).unwrap_or(r.damage_to_weapon_value);
     apply_effects(per_shot, ammo_effects, "Weapon Condition Mod").max(0.0)
 }
 
@@ -72,21 +85,27 @@ pub fn armor_wear_capped(r: &Rules, points: f32, health: i32) -> f32 {
 /// GECK wiki SetArmorConditionPenalty (JIP), "the 50% threshold"].
 pub const ARMOR_CONDITION_THRESHOLD: f32 = 0.5;
 /// How fast DT and DR fall below [`ARMOR_CONDITION_THRESHOLD`]: the engine's hard-coded
-/// multiplier [documented: GECK wiki SetArmorConditionPenalty, "1.0, by default"].
+/// multiplier, what `SetArmorConditionPenalty` reports [documented: GECK wiki
+/// SetArmorConditionPenalty, "1.0, by default"; observed: it read 1.0 with no argument,
+/// #7272].
 pub const ARMOR_CONDITION_PENALTY: f32 = 1.0;
+/// The original's slope below half condition, kept with the carried items' condition
+/// (`fnv_sim::inventory`) where the scripts' armour functions (`fnv_game`) read it too.
+pub use fnv_sim::inventory::ARMOR_CONDITION_SLOPE;
 
 /// The share of its DT and DR a piece of armour gives at `condition` (0..=1): all of it
-/// at or above half condition, below it `1 − (0.5 − condition) × 1.0`, half at zero
-/// [documented: GECK wiki SetArmorConditionPenalty, the formula the JIP function
-/// overrides].
+/// at or above half condition, below it `1 − (0.5 − condition) × 1.0 × 0.8`, 60 % at
+/// zero [documented: GECK wiki SetArmorConditionPenalty, the formula's shape; observed:
+/// its slope, [`ARMOR_CONDITION_SLOPE`]].
 pub fn armor_mult(condition: f32) -> f32 {
     armor_mult_with(condition, ARMOR_CONDITION_PENALTY)
 }
 
-/// [`armor_mult`] with another `penalty` in place of the hard-coded 1.0 (NVForever's
-/// Custom Armor Condition Penalty tweak, docs/design/tweaks.md), never below none.
+/// [`armor_mult`] with another `penalty` in place of the hard-coded 1.0
+/// (`SetArmorConditionPenalty`, NVForever's Custom Armor Condition Penalty tweak,
+/// docs/design/tweaks.md), never below none.
 pub fn armor_mult_with(condition: f32, penalty: f32) -> f32 {
-    (1.0 - (ARMOR_CONDITION_THRESHOLD - condition.clamp(0.0, 1.0)).max(0.0) * penalty.max(0.0)).max(0.0)
+    (1.0 - (ARMOR_CONDITION_THRESHOLD - condition.clamp(0.0, 1.0)).max(0.0) * penalty.max(0.0) * ARMOR_CONDITION_SLOPE).max(0.0)
 }
 
 /// The chance one shot jams a weapon at `condition` (the owner's playtest list 5 item 9)
