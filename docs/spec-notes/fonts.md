@@ -273,7 +273,9 @@ observer check 8612-two-texture-font asks for the real file.
   then an integer below the count [design]. A glyph with a picture and any other value
   makes the file refused (its code and value in the log); a glyph without one is put on
   the first texture. If the real file keeps the number 0 at zero, every glyph reads as on
-  the first texture and the further textures are read but unused.
+  the first texture and the further textures are read but unused. A one-texture file's
+  number 0 is not read at all: every glyph is on its one texture, whatever the number
+  holds, so a modded or tool-made file with another value there is drawn as before [design].
 - **The `_0_lod_a` names** [hypothesis]: the `0` may be the texture's place, so a second
   texture would be `<name>_1_lod_a`. NVForever does not rely on it: each texture is looked
   up by the name the file gives it.

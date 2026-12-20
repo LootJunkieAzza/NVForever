@@ -1134,7 +1134,7 @@ pub fn font_picture(paged: &fnv_font::Paged, data: &GameData) -> Option<(Font, f
     }
     let sizes: Vec<(u32, u32)> = pages.iter().map(|p| (p.width, p.height)).collect();
     let font = paged.stack(&sizes)?;
-    let picture = if pages.len() == 1 { pages.pop()? } else { fnv_font::stack_pages(&pages) };
+    let picture = if pages.len() == 1 { pages.pop()? } else { fnv_font::stack_pages(&pages)? };
     Some((font, picture))
 }
 

@@ -260,7 +260,14 @@ impl Paged {
                 // Numbers 1 to 8 are the four corners; the top left and bottom right say it all.
                 let glyph = Glyph { uv: [f(1), f(2), f(7), f(8)], width: f(9), height: f(10), before: f(11), after: f(12), ascent: f(13) };
                 let raw = u32_at(bytes, at);
-                let page = page_number(raw, count).or_else(|| (!glyph.drawn()).then_some(0)).ok_or(FontError::Page { code: code as u8, raw, pages: count })?;
+                // One texture: every glyph is on it, whatever its number 0 holds (the nine
+                // vanilla fonts write 0 there; a modded or tool-made one-texture file that
+                // writes something else is still drawn, as before #8612).
+                let page = if count == 1 {
+                    0
+                } else {
+                    page_number(raw, count).or_else(|| (!glyph.drawn()).then_some(0)).ok_or(FontError::Page { code: code as u8, raw, pages: count })?
+                };
                 page_of.push(page);
                 Ok(glyph)
             })
@@ -308,11 +315,19 @@ fn page_number(raw: u32, pages: u32) -> Option<u8> {
 
 /// Pages' pictures (width, height, four bytes a texel) stacked top to bottom in one, each at
 /// the left, the room right of a narrower page clear: the picture [`Paged::stack`] moves the
-/// glyphs onto.
-pub fn stack_pages(pages: &[Tex]) -> Tex {
+/// glyphs onto. None when the stacked picture's size overflows, or a page's `rgba` holds
+/// fewer than `width * height` texels.
+pub fn stack_pages(pages: &[Tex]) -> Option<Tex> {
     let width = pages.iter().map(|p| p.width).max().unwrap_or(0);
-    let height = pages.iter().map(|p| p.height).sum::<u32>();
-    let mut rgba = vec![0u8; width as usize * height as usize * 4];
+    let height = pages.iter().try_fold(0u32, |sum, p| sum.checked_add(p.height))?;
+    // Every page's texels there before the picture is made.
+    for p in pages {
+        if p.rgba.len() < (p.width as usize).checked_mul(p.height as usize)?.checked_mul(4)? {
+            return None;
+        }
+    }
+    let bytes = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    let mut rgba = vec![0u8; bytes];
     let mut top = 0usize;
     for p in pages {
         let row = p.width as usize * 4;
@@ -322,7 +337,7 @@ pub fn stack_pages(pages: &[Tex]) -> Tex {
         }
         top += p.height as usize;
     }
-    Tex { width, height, rgba }
+    Some(Tex { width, height, rgba })
 }
 
 fn f32_at(b: &[u8], at: usize) -> f32 {
@@ -788,6 +803,16 @@ mod tests {
         assert_eq!(p.pages, ["Test_Lod"]);
         assert!(p.page_of.iter().all(|&g| g == 0));
         assert_eq!(Some(Font::parse(&file()).unwrap()), p.stack(&[(256, 256)]));
+        // With one texture every glyph is on it, whatever its number 0 holds (the owner's
+        // hotfix-sweep note on #8935): a drawn glyph writing 3 or 0.5 there is not refused.
+        let mut b = file();
+        let at = HEADER + NAME_ROOM + usize::from(b'A') * GLYPH;
+        assert!(Font::parse(&b).unwrap().glyph(b'A').drawn());
+        for raw in [3u32.to_le_bytes(), 0.5f32.to_le_bytes()] {
+            b[at..at + 4].copy_from_slice(&raw);
+            let p = Paged::parse(&b).unwrap();
+            assert!(p.page_of.iter().all(|&g| g == 0));
+        }
     }
 
     #[test]
@@ -825,10 +850,19 @@ mod tests {
     #[test]
     fn pages_stack_top_to_bottom_at_the_left() {
         let page = |w: u32, h: u32, v: u8| Tex { width: w, height: h, rgba: vec![v; (w * h * 4) as usize] };
-        let t = stack_pages(&[page(2, 1, 9), page(1, 2, 5)]);
+        let t = stack_pages(&[page(2, 1, 9), page(1, 2, 5)]).unwrap();
         assert_eq!((t.width, t.height), (2, 3));
         let px = |x: usize, y: usize| t.rgba[(y * 2 + x) * 4];
         assert_eq!([px(0, 0), px(1, 0), px(0, 1), px(1, 1), px(0, 2), px(1, 2)], [9, 9, 5, 0, 5, 0]);
+    }
+
+    #[test]
+    fn pages_too_big_or_short_of_texels_do_not_stack() {
+        // Peer review on #8935: no overflow and no out-of-range slice on a bad caller's pages.
+        let empty = |w: u32, h: u32| Tex { width: w, height: h, rgba: Vec::new() };
+        assert_eq!(stack_pages(&[empty(1, u32::MAX), empty(1, 1)]), None, "the heights overflow");
+        assert_eq!(stack_pages(&[Tex { width: 2, height: 2, rgba: vec![0; 15] }]), None, "too few texels");
+        assert_eq!(stack_pages(&[]).map(|t| (t.width, t.height)), Some((0, 0)));
     }
 
     #[test]
