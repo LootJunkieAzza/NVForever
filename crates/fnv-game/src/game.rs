@@ -3262,6 +3262,9 @@ pub struct Game<'a> {
     stack_hop: usize,
     /// A function asked the running script to stop as `Return` does (RemoveMe).
     stop_run: bool,
+    /// xNVSE's `RuntimeScriptError` handlers are running: an error raised meanwhile is
+    /// traced but not dispatched again (`crate::xnvse_runtime_error`, #9156).
+    pub(crate) runtime_error_dispatching: bool,
     /// The (script record, opcode) pairs whose call on an empty reference was already
     /// traced: a record's script runs every frame, so the failure is traced the first
     /// time only (`Exec::call`). Not part of the saved state.
@@ -4529,6 +4532,7 @@ impl<'a> Game<'a> {
             stack_base: 0,
             stack_hop: STACK_HOP,
             stop_run: false,
+            runtime_error_dispatching: false,
             empty_ref_traced: BTreeSet::new(),
             package_scan_due: 0.0,
             choosing_package: Vec::new(),
@@ -4591,6 +4595,11 @@ impl<'a> Game<'a> {
             lines.push_back(*info);
             self.softlock_seen.lines_begun += 1;
         }
+        // xNVSE's RuntimeScriptError: every script error passes here (`crate::xnvse_runtime_error`).
+        let runtime_error = match &kind {
+            EventKind::ScriptError { error, .. } if self.runtime_error_wanted() => Some(error.clone()),
+            _ => None,
+        };
         let chatter = matches!(&kind, EventKind::LineStarted { topic, .. } if self.chatter_topic(*topic));
         if crate::softlock::story(&kind, chatter) {
             self.softlock_seen.story += 1;
@@ -4602,6 +4611,9 @@ impl<'a> Game<'a> {
         }
         if let Some((ev, keys, args)) = jg8 {
             self.jg8_fire(ev, &keys, args);
+        }
+        if let Some(error) = runtime_error {
+            self.runtime_script_error(error);
         }
     }
 

@@ -84,6 +84,16 @@ The SetEventHandler page's LoadGame example takes the name and its length as two
 parameters [documented: SetEventHandler], while the table lists only the name; the
 argument count: open.
 
+RuntimeScriptError in NVForever (`fnv_game::xnvse_runtime_error`, #9156): every script
+error the engine raises is traced as a `ScriptError` through `Game::emit`, and that is
+where the event is dispatched, with the error message and then the integer. What the
+integer means is open; NVForever passes 0 [hypothesis; observer check
+9156-runtime-script-error]. An error raised while the event's handlers run (a handler
+that fails itself) is traced but not dispatched again, so a failing handler cannot loop
+[design]. Which errors the original reports through the event (only extender errors, or
+compile and vanilla errors too) is also open [hypothesis: all of them, as NVForever has
+one kind of script error].
+
 ### 2.3 User-defined events
 
 Any name may be dispatched with DispatchEvent and listened for with SetEventHandler
