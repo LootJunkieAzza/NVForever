@@ -1063,6 +1063,15 @@ pub struct MenuModel {
     /// The player's weight in red when taking the selected row would put them over (the
     /// tweak, set by `crate::tweaks`).
     pub warn_encumbrance: bool,
+    /// Rows show their "(n)" count (`crate::menu::look::row_text`); false while a script's
+    /// ToggleItemQuantitySuffix 1 holds (the Command Extender, set every frame by
+    /// `crate::menu::sync_ext_switches`) [hypothesis: 1 means off;
+    /// docs/spec-notes/ext-small.md, #9207].
+    pub quantity_suffix: bool,
+    /// A script's ToggleContainerMenuItemTransfer 1 holds (set the same way): the container
+    /// menu moves nothing, to the container or from it [hypothesis: 1 means off; design:
+    /// the command does nothing and says nothing; #9207].
+    pub transfer_off: bool,
     /// The player's encumbrance, or why it is unknown.
     pub encumbrance: Result<Encumbrance, String>,
     /// Heading: the container's or merchant's name, or "Inventory".
@@ -1546,6 +1555,8 @@ impl MenuModel {
             free_item_price: 0.0,
             barter_kind_mults: None,
             warn_encumbrance: false,
+            quantity_suffix: true,
+            transfer_off: false,
             encumbrance: Err(String::new()),
             title,
             status: None,
@@ -2395,6 +2406,13 @@ impl MenuModel {
                 }
             }
             Command::CommitBarter(_) | Command::CommitNormalBarter(_) | Command::Amount(_) | Command::AmountStep(_) | Command::AmountOk | Command::AmountCancel => {}
+            Command::One | Command::OneSingle | Command::Stack | Command::TakeAll | Command::StoreAll
+                if self.transfer_off && matches!(self.mode, Mode::Container(_)) =>
+            {
+                // ToggleContainerMenuItemTransfer 1: nothing moves, no prompt opens, and a
+                // Take All question asked before is taken back [hypothesis; #9207].
+                self.confirming_take_all = false;
+            }
             _ => {
                 // The player's Take All Confirmation tweak: the first Take All asks, the next
                 // does it; anything else takes the question back [design: docs/design/tweaks.md].

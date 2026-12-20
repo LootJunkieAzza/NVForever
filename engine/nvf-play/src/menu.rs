@@ -210,6 +210,24 @@ pub(crate) fn sync_quantity_select_short_keys(setting: Option<Res<QuantitySelect
     }
 }
 
+/// The Command Extender's menu switches (`fnv_game::nvse_small`'s
+/// ToggleItemQuantitySuffix and ToggleContainerMenuItemTransfer) onto the open menu's
+/// model, every frame: a script may flip them while the menu is open [hypothesis: 1 means
+/// off; docs/spec-notes/ext-small.md, #9207]. Without scripts both stay at their defaults.
+pub(crate) fn sync_ext_switches(script: Option<Res<crate::script::ScriptState>>, mut active: ResMut<ActiveMenu>) {
+    let (suffix, transfer_off) = script
+        .as_deref()
+        .and_then(|s| s.rt.as_ref())
+        .map_or((true, false), |rt| (!rt.game.small.quantity_suffix_off, rt.game.small.container_transfer_off));
+    let Some(m) = active.bypass_change_detection().0.as_mut() else { return };
+    m.transfer_off = transfer_off;
+    if m.quantity_suffix != suffix {
+        m.quantity_suffix = suffix;
+        // The rows' words change: the menu is drawn again.
+        active.set_changed();
+    }
+}
+
 pub struct MenuPlugin;
 
 impl Plugin for MenuPlugin {
@@ -241,6 +259,7 @@ impl Plugin for MenuPlugin {
                     scripts_open_teammate_containers,
                     open_menus,
                     sync_quantity_select_short_keys,
+                    sync_ext_switches,
                     keep_menu_state,
                     sync_cards,
                     sync_refresh_items_list,

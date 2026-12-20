@@ -224,9 +224,11 @@ fn title_case(t: &str) -> String {
 }
 
 /// A row's text: the name, and the count when there is more than one [observed].
-/// ySI folders also show the count when they hold just one row [design].
-pub fn row_text(r: &Row) -> String {
-    if r.count > 1 || matches!(r.folder, Some(FolderRow::Open(Folder::Ysi(_)))) {
+/// ySI folders also show the count when they hold just one row [design]. With `suffix`
+/// false (`MenuModel::quantity_suffix`, the Command Extender's ToggleItemQuantitySuffix)
+/// the name alone [hypothesis: docs/spec-notes/ext-small.md, #9207].
+pub fn row_text(r: &Row, suffix: bool) -> String {
+    if suffix && (r.count > 1 || matches!(r.folder, Some(FolderRow::Open(Folder::Ysi(_))))) {
         format!("{} ({})", r.name, r.count)
     } else {
         r.name.clone()
@@ -347,7 +349,7 @@ fn row_lines(m: &MenuModel, side: Side, kit: &Kit) -> (Vec<Vec<Line>>, Vec<f32>)
     let rows = &m.list(side).rows;
     let icon_advance = if rows.iter().any(|r| r.ysi.is_some()) { YSI_ICON_ADVANCE } else { 0.0 };
     let wrap = (if matches!(m.mode, Mode::Barter(_)) { WRAP_BARTER } else { WRAP_CONTAINER }) - icon_advance;
-    let texts: Vec<Vec<Line>> = rows.iter().map(|r| kit.body.font.lines(&row_text(r), Some(wrap/kit.text_size))).collect();
+    let texts: Vec<Vec<Line>> = rows.iter().map(|r| kit.body.font.lines(&row_text(r, m.quantity_suffix), Some(wrap/kit.text_size))).collect();
     let heights = texts.iter().map(|t| (row_height(t.len())*kit.text_size).max(ROW_H)).collect();
     (texts, heights)
 }

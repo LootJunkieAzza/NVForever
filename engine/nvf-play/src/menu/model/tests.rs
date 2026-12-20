@@ -2183,3 +2183,116 @@ fn quantity_select_short_keys_setting_defaults_off_syncs_and_round_trips_ini() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #9207: the Command Extender's switches start as the menus always were: counts shown,
+/// items move.
+#[test]
+fn ext_switches_default_to_counts_shown_and_transfers_allowed() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let m = MenuModel::open_container(&mut w, FormId(BOX_REF)).unwrap();
+    assert!(m.quantity_suffix && !m.transfer_off);
+    let caps = m.list(Side::Container).rows.iter().find(|r| r.name == "Bottle Cap").unwrap();
+    assert_eq!(crate::menu::look::row_text(caps, m.quantity_suffix), "Bottle Cap (200)");
+    assert!(MenuModel::open_inventory(&mut w).unwrap().quantity_suffix);
+}
+
+/// #9207: with ToggleContainerMenuItemTransfer 1 the container menu moves nothing either
+/// way, by any command, and opens no prompt; switched back on, items move again.
+#[test]
+fn transfer_off_refuses_every_container_transfer() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let mut m = MenuModel::open_container(&mut w, FormId(BOX_REF)).unwrap();
+    m.take_all_confirm = Some(1);
+    m.apply(&mut w, Command::TakeAll);
+    assert!(m.confirming_take_all());
+    m.transfer_off = true;
+    let snapshot = |m: &MenuModel| {
+        (
+            names(m.list(Side::Container)).iter().map(|(n, c)| (n.to_string(), *c)).collect::<Vec<_>>(),
+            names(m.list(Side::Player)).iter().map(|(n, c)| (n.to_string(), *c)).collect::<Vec<_>>(),
+        )
+    };
+    let before = snapshot(&m);
+    for side in [Side::Container, Side::Player] {
+        for cmd in [Command::One, Command::OneSingle, Command::Stack, Command::TakeAll, Command::StoreAll] {
+            if let Some(r) = m.list(side).rows.first() {
+                let name = r.name.clone();
+                select(&mut m, side, &name);
+            }
+            let a = m.apply(&mut w, cmd);
+            assert!(!a.changed && !a.close && a.taken.is_empty(), "{side:?} {cmd:?}");
+            assert!(m.quantity.is_none() && !m.confirming_take_all(), "{side:?} {cmd:?}");
+        }
+        // Clicking the selected row again is a take or store too.
+        let i = m.selected[side as usize];
+        let a = m.apply(&mut w, Command::Select(side, i));
+        assert!(!a.changed, "{side:?} select");
+    }
+    assert_eq!(snapshot(&m), before);
+    assert_eq!(count(&mut w, BOX_REF, CAPS), 200);
+    // Switched back on: the same command takes.
+    m.transfer_off = false;
+    select(&mut m, Side::Container, "Bottle Cap");
+    assert!(m.apply(&mut w, Command::Stack).changed);
+    assert_eq!(count(&mut w, BOX_REF, CAPS), 0);
+}
+
+/// #9207: a "How many?" prompt opened before the switch went off moves nothing on Ok.
+#[test]
+fn transfer_off_refuses_a_prompt_opened_before() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let mut m = MenuModel::open_container(&mut w, FormId(BOX_REF)).unwrap();
+    select(&mut m, Side::Container, "Bottle Cap");
+    m.apply(&mut w, Command::One);
+    assert!(m.quantity.is_some(), "a stack of 200 asks how many");
+    m.transfer_off = true;
+    let a = m.apply(&mut w, Command::AmountOk);
+    assert!(!a.changed && m.quantity.is_none());
+    assert_eq!(count(&mut w, BOX_REF, CAPS), 200);
+}
+
+/// #9207: the switch is the container menu's alone; the inventory still drops.
+#[test]
+fn transfer_off_leaves_the_inventory_alone() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let mut m = MenuModel::open_inventory(&mut w).unwrap();
+    m.transfer_off = true;
+    let n: i32 = m.list(Side::Player).rows.iter().map(|r| r.count).sum();
+    let a = m.apply(&mut w, Command::DropStack);
+    assert!(a.changed, "{:?}", m.status);
+    assert!(m.list(Side::Player).rows.iter().map(|r| r.count).sum::<i32>() < n);
+}
+
+/// #9207: the scripts' ToggleItemQuantitySuffix and ToggleContainerMenuItemTransfer reach
+/// the open menu's model the next frame, and 0 brings the defaults back.
+#[test]
+fn script_switches_reach_the_open_menu() {
+    let f: &'static Fixture = Box::leak(Box::new(fixture()));
+    let mut world = World::new(&f.forms, &f.refs, SimConfig::default());
+    let m = MenuModel::open_container(&mut world, FormId(BOX_REF)).unwrap();
+    let mut app = App::new();
+    app.insert_resource(crate::menu::ActiveMenu(Some(m)))
+        .insert_resource(crate::script::ScriptState::over_no_plugins())
+        .add_systems(Update, crate::menu::sync_ext_switches);
+    let run = |app: &mut App, src: &str| {
+        app.world_mut().resource_mut::<crate::script::ScriptState>().rt.as_mut().unwrap().game.run_query(src, Default::default()).unwrap();
+        app.update();
+    };
+    let state = |app: &App| {
+        let m = app.world().resource::<crate::menu::ActiveMenu>().0.as_ref().unwrap();
+        (m.quantity_suffix, m.transfer_off)
+    };
+    app.update();
+    assert_eq!(state(&app), (true, false));
+    run(&mut app, "Begin Function { }\nToggleItemQuantitySuffix 1\nToggleContainerMenuItemTransfer 1\nEnd\n");
+    assert_eq!(state(&app), (false, true));
+    let m = app.world().resource::<crate::menu::ActiveMenu>().0.as_ref().unwrap();
+    let caps = m.list(Side::Container).rows.iter().find(|r| r.name == "Bottle Cap").unwrap();
+    assert_eq!(crate::menu::look::row_text(caps, m.quantity_suffix), "Bottle Cap");
+    run(&mut app, "Begin Function { }\nToggleItemQuantitySuffix 0\nToggleContainerMenuItemTransfer 0\nEnd\n");
+    assert_eq!(state(&app), (true, false));
+}

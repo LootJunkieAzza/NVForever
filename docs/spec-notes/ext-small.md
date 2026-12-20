@@ -77,6 +77,22 @@ The named and runtime-compiled calls share this behavior. The original command
 opcode, the settled return, and weather progression during interior visits are
 open in observer check `5483-climate-control-weather`.
 
+[design, #9207] The engine's menus read two of the Command Extender's switches from
+the table's row above (`MenuModel::quantity_suffix`, `MenuModel::transfer_off`, copied
+from the script state every frame by `crate::menu::sync_ext_switches` in nvf-play, so a
+script may flip them while a menu is open). [hypothesis: 1 means off, as in the row]
+With ToggleItemQuantitySuffix 1 every item list built from the menu model (the
+container, barter and inventory menus, the Pip-Boy's items, the tiled menus) shows a
+row's name without its "(n)" count, ySI folders' counts included; 0 brings the count
+back. With ToggleContainerMenuItemTransfer 1 the container menu moves nothing either
+way: take, store, the whole stack, Take All, Store All and a "How many?" prompt's Ok
+do nothing, open no prompt and say nothing, and a Take All question asked before is
+taken back [design: silent]. The barter and inventory menus and Quick Loot are not
+affected [design]. Both start at the menus' usual behaviour. What the original shows
+or says when a transfer is refused, and whether the suffix switch reaches lists
+outside the container menu, are open in observer check
+`9207-command-extender-menu-switches`.
+
 ### Project Nevada
 
 [observed] 2026-12-13, FalloutNV.exe 1.4.0.525 (040020D0), xNVSE 6.4.9,
