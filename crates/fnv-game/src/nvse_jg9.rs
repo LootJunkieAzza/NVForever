@@ -361,14 +361,19 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         "audiomarkergetcurrent" | "amkgetcur" => XVal::Ref(g.other.jg9.current_marker.map_or(0, |r| r.0)),
         // ref.AudioMarkerGetProperty (AMKGetProp) n: 0 radius, 1 layer 2 trigger %, 2
         // layer 3 trigger % [documented]; layer 2/3 triggers read back as stored fractions
-        // (0.33, 0.67) [observed: w6d3p2_38: p=2500.0,0.33,0.67,1.0]; OOB returns 0 here
-        // while original read 1.0 for property 3 [design: follow-up].
+        // (0.33, 0.67) [observed: w6d3p2_38: p=2500.0,0.33,0.67,1.0]. Property 3 on a
+        // marker read 1.0 on two markers of different radius [observed: w6d3p2_38 and
+        // w6d10_34: oob=1.0]; whether that is a constant or a field that was 1.0 on both is
+        // open, and it is answered here as a constant [hypothesis]. A reference that is no
+        // marker reads 0 [observed: w6d10_34: non=2:0.0], and so does any other property
+        // (4 and up, negative) [hypothesis: unprobed].
         "audiomarkergetproperty" | "amkgetprop" => {
             let m = subject.and_then(|r| g.marker_values(r));
             XVal::Num(match (m, int_arg(args, 0)) {
                 (Some(m), Some(0)) => f64::from(m.radius),
                 (Some(m), Some(1)) => f64::from(m.layer2),
                 (Some(m), Some(2)) => f64::from(m.layer3),
+                (Some(_), Some(3)) => 1.0,
                 _ => 0.0,
             })
         }
