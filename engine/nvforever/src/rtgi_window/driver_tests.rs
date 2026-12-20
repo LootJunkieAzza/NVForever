@@ -213,6 +213,29 @@ fn a_window_whose_request_was_taken_away_starts_again_after_a_pause() {
     assert!(d.paused.is_none() && !d.pausing(Instant::now()), "a pause over is forgotten");
 }
 
+/// In the pause after the request was taken away, the render world has no visit (it drops what
+/// is handed on) and points that come in are kept, not handed on: no request is written (#8341).
+/// After it, the visit is the render world's again, so the window's next install is taken on.
+#[test]
+fn a_paused_window_writes_nothing_and_its_visit_comes_back_after() {
+    let world = World::new();
+    let mut queue = bevy::ecs::world::CommandQueue::default();
+    let mut d = Driver::new(Link::default(), aids());
+    d.link.lock().visit = Some(HERE);
+    (d.place, d.revision, d.asked, d.published) = (Some(HERE), FIRST, FIRST, Some([0; 3]));
+    d.taken_away(&mut Commands::new(&mut queue, &world), HERE);
+    assert_eq!(d.link.lock().visit, None, "let go in the pause");
+    let mut held = bevy::ecs::world::CommandQueue::default();
+    hand_on(&mut d, HERE, PointsDone { gen: 1, low: [4, 5, 6], points: Err("made up".into()), ms: 0.0 }, &mut Commands::new(&mut held, &world));
+    assert!(held.is_empty(), "nothing written in the pause");
+    assert_eq!(d.pending.as_ref().map(|p| (p.gen, p.low)), Some((1, [4, 5, 6])), "kept for after it");
+    hand_on(&mut d, HERE, PointsDone { gen: 2, low: [7, 8, 9], points: Err("made up".into()), ms: 0.0 }, &mut Commands::new(&mut held, &world));
+    assert_eq!(d.pending.as_ref().map(|p| (p.gen, p.low)), Some((2, [7, 8, 9])), "the newest kept");
+    d.paused = None;
+    d.resume(HERE);
+    assert_eq!(d.link.lock().visit, Some(HERE), "the render world's visit again");
+}
+
 /// A visit whose window stopped (the render world's stock light, a kernel not made) stays so;
 /// the next visit starts afresh, neither stopped nor paused.
 #[test]

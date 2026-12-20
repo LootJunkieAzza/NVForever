@@ -32,6 +32,8 @@ mod mod_archive;
 mod mod_select;
 #[cfg(feature = "desktop")]
 mod modlist;
+#[cfg(all(test, feature = "desktop"))]
+mod mods_bench;
 #[cfg(any(feature = "mobile", test))]
 pub mod mobile;
 pub mod news;

@@ -56,10 +56,14 @@ else in the masters puts the armour back but OnStartCombat.
   dropped the (trigger, actor) pair when the trigger's cell unloaded, and a pair it does
   not hold cannot leave. The Paladin carries its armour, locked off, for good. Smoke
   scenario `hv-paladins-dressed`.
-- [design] The rule now: an actor inside a trigger whose cell unloads **stays inside**
-  as far as the scripts know (the player excepted, who leaves it with a Leave, #2449).
-  When the cell loads again, an actor still touching the volume is not entered a second
-  time, and one that is not there any more leaves it then, OnTriggerLeave run. A
+- [design, from the o46 observation below; #9127] The rule now: an actor inside a
+  trigger whose cell unloads **stays inside** as far as the scripts know (the player
+  excepted, who leaves it with a Leave, #2449). On the frame the cell loads again, each
+  such actor leaves it, OnTriggerLeave run with the package the actor has by then, and
+  one still touching the volume is entered again after it, OnTriggerEnter run. So a
+  Paladin whose sleep package ended while the floor was away is dressed even if it still
+  stands in the dormitory. (From #8724 until #9127 one still touching got neither, and
+  stayed undressed.) A
   trigger disabled or deleted in between is left without one. The pairs are saved.
 - [observed: capture jobs o46a_trigger_leave_8724, o46g_trigger_away_no_clock_8724,
   o46h_trigger_clock_present_8724, 2026-12-19; observer check 8724-trigger-cell-unloads]

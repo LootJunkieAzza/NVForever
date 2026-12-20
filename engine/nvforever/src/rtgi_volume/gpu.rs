@@ -84,6 +84,8 @@ pub(crate) struct RtgiGpu {
     pub(super) ended: Option<(Place, Why)>,
     /// The visit whose pipelines the log has.
     told_ready: Option<Place>,
+    /// The visit a texture was last bound for ([`Now::bound_before`]).
+    bound_before: Option<Place>,
     /// The cache size when the pipelines for that visit were last all ready.
     ready_pipeline_count: Option<usize>,
 }
@@ -171,11 +173,12 @@ fn extract(mut commands: Commands, main: Extract<Main>, mut bound: Query<(Entity
         (Some(r), Some(h)) if older(r.key(), h.key) => gpu.admission(&mut state.asked, h.atlas),
         (Some(r), _) => gpu.admission(&mut state.asked, r.atlas().0),
     };
-    let now = Now { here, hook: hook_state(), admission, open, views, ended: state.ended };
+    let now = Now { here, hook: hook_state(), admission, open, views, ended: state.ended, bound_before: state.bound_before };
     let plan = plan(request.map(RtgiRequest::key), &now, state.held.as_ref().map(|h| h.key));
     tell(state, request, plan);
     match (plan, request) {
         (Plan::Bind { new }, Some(request)) => {
+            state.bound_before = Some(request.place);
             let (device, queue) = gpu.device.as_deref().zip(gpu.queue.as_deref()).expect("a device that granted it");
             let uniform = request.uniform();
             if new {

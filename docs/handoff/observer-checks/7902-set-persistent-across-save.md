@@ -52,6 +52,6 @@ function script.
   cell reset). A load in the same process may differ if the change stays on the live form;
   step 3 settles that if a mod ever relies on it.
 
-For NVForever, this is the rule as of 2026-11-24 (428e43f27, session only), not the
-current one (#3705, saved as an explicit override). The register's `set-persistent`
-evidence and the pinned save test change with the engine fix, as a follow-up.
+For NVForever, this is the rule as of 2026-11-24 (428e43f27, session only), not the one
+of #3705 (saved as an explicit override). Since #9128 NVForever is session only again: the
+save keeps no override, and the register's `set-persistent` evidence is these captures.
