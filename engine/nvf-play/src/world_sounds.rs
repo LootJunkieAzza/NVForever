@@ -2683,7 +2683,7 @@ mod tests {
         let mut game = fnv_game::Game::new(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
         let orig = FormId(0x0000_0D60);
         for _ in 0..5000 {
-            fnv_game::nvse::call(&mut game, &Default::default(), "tempcloneform", None, &[XVal::Ref(orig.0), XVal::Num(1.0)]).unwrap();
+            fnv_game::nvse::call(&mut game, &Default::default(), "tempcloneform", None, &[XVal::Ref(orig.0), XVal::Num(1.0)]).unwrap().unwrap();
         }
         let mut sounds: HashMap<FormId, Sound> = HashMap::from([(orig, Sound { file: Some("fx\\a.wav".into()), ..Sound::default() })]);
         let (mut fx, mut items) = (HashMap::new(), HashMap::new());

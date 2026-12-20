@@ -909,7 +909,7 @@ fn start(
             }
             new_pose.block_idle = None;
             if fnv_actor::player_clips::blocks(prefix) {
-                new_pose.block_idle = clips.first(&mut ctx, id, &rig.skeleton, &skel, &folder, &block_clips(Stance::Stand, prefix)).map(|(_, c)| c);
+                new_pose.block_idle = clips.first(&mut ctx, id, &rig.skeleton, &skel, folder, &block_clips(Stance::Stand, prefix)).map(|(_, c)| c);
             }
         }
         // The reload clips of the weapon drawn on it, once per weapon (module notes).
@@ -919,18 +919,18 @@ fn start(
             let prefix = weapon_prefix(Some(w));
             let mut timing = fnv_combat::attack::ClipTiming::default();
             if let Some(r) = reload {
-                if let Some((_, c)) = clips.first(&mut ctx, id, &rig.skeleton, &skel, &folder, &reload_clips(Stance::Stand, prefix, &r)) {
+                if let Some((_, c)) = clips.first(&mut ctx, id, &rig.skeleton, &skel, folder, &reload_clips(Stance::Stand, prefix, &r)) {
                     timing.reload_len = Some(c.clip.length()).filter(|l| *l > 0.0);
                     timing.reload_hit = hit_time(&c);
                 }
-                timing.reload_open_len = clips.first(&mut ctx, id, &rig.skeleton, &skel, &folder, &reload_open_clips(Stance::Stand, prefix, &r)).map(|(_, c)| c.clip.length());
+                timing.reload_open_len = clips.first(&mut ctx, id, &rig.skeleton, &skel, folder, &reload_open_clips(Stance::Stand, prefix, &r)).map(|(_, c)| c.clip.length());
             }
             // A semi-automatic gun's standing attack clip: its length and `a:` key time
             // the next shot as the player's (`fnv_combat::attack::Timing::of`, #2739).
             let semi = combat.as_deref().and_then(|c| c.forms.weapons.get(&w)).filter(|ws| !ws.automatic);
             if let Some(ws) = semi {
                 let stem = attack_stem(ws.attack_anim.as_deref());
-                if let Some((_, c)) = clips.first(&mut ctx, id, &rig.skeleton, &skel, &folder, &attack_clips(Stance::Stand, prefix, &stem, false)) {
+                if let Some((_, c)) = clips.first(&mut ctx, id, &rig.skeleton, &skel, folder, &attack_clips(Stance::Stand, prefix, &stem, false)) {
                     (timing.attack_len, timing.next_attack) = attack_keys(c.clip.length(), c.clip.start, &c.clip.text_keys);
                     // When a thrown weapon leaves the hand (`AttackTimes::release`).
                     timing.hit_time = release_time(&c.clip.text_keys, c.clip.start).or_else(|| hit_time(&c));
@@ -1009,7 +1009,7 @@ fn start(
                         put_chained_first(&mut names, p);
                     }
                 }
-                clips.first(&mut ctx, id, &rig.skeleton, &skel, &folder, &names)
+                clips.first(&mut ctx, id, &rig.skeleton, &skel, folder, &names)
             } else {
                 let prefix = weapon_prefix(a.weapon);
                 let stance = if new_pose.crouched { Stance::Sneak } else { Stance::Stand };
@@ -1037,7 +1037,7 @@ fn start(
                     }
                 };
                 let body = hold.is_some_and(|h| h.body) && a.kind == Move::Attack;
-                clips.first(&mut ctx, id, &rig.skeleton, &skel, &folder, &names).or_else(|| {
+                clips.first(&mut ctx, id, &rig.skeleton, &skel, folder, &names).or_else(|| {
                     // A creature's body weapon without the people's clip names (Mister
                     // Handy's buzzsaw: `1hmattackright_chop.kf`, `…_stab`, `…_uppercut`):
                     // its stance's attack clips in its folder, in turn (module notes).
@@ -1049,7 +1049,7 @@ fn start(
                     let n = list.len().max(1);
                     let names: Vec<String> = (0..list.len()).map(|i| list[(*k + i) % n].clone()).collect();
                     *k = (*k + 1) % n;
-                    clips.first(&mut ctx, id, &rig.skeleton, &skel, &folder, &names)
+                    clips.first(&mut ctx, id, &rig.skeleton, &skel, folder, &names)
                 })
             };
             let Some((path, clip)) = found else {
