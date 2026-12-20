@@ -356,7 +356,8 @@ impl Plugin for WeaponWheelPlugin {
             .init_resource::<WheelStats>()
             .insert_resource(WheelAid { steps, ..default() })
             .add_systems(Update, (run_aid, read).chain().in_set(PlaySet::Input).in_set(WheelRead).before(crate::control::read_controls))
-            .add_systems(Last, report);
+            .add_systems(Last, report)
+            .add_systems(Last, hotkeys::clear_gone_items.in_set(hotkeys::ClearGone));
         crate::save::add_save_hook(app, hotkeys::SAVE_HOOK);
         draw::build(app);
     }
