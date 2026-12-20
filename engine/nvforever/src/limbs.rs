@@ -304,9 +304,12 @@ pub fn model_capsule(shapes: &[ShapeBox]) -> Option<(Vec3, Vec3, f32)> {
     Some((frame.transform_point3(c - axis), frame.transform_point3(c + axis), side * scale))
 }
 
+/// The drawn, unskinned meshes [`bone_models`] looks at.
+type BoneMeshes<'w, 's> = Query<'w, 's, (&'static Aabb, &'static GlobalTransform, &'static InheritedVisibility), (With<Mesh3d>, Without<SkinnedMesh>)>;
+
 /// The shapes of the models hung on `bones` ([`LimbRig::models`]): the drawn, unskinned
 /// meshes below them, not entering another skeleton node (`skeleton`), in world space.
-fn bone_models(bones: &[Entity], skeleton: &[Entity], children: &Query<&Children>, meshes: &Query<(&Aabb, &GlobalTransform, &InheritedVisibility), (With<Mesh3d>, Without<SkinnedMesh>)>, place: impl Fn(Entity, &GlobalTransform) -> Affine3A) -> Vec<ShapeBox> {
+fn bone_models(bones: &[Entity], skeleton: &[Entity], children: &Query<&Children>, meshes: &BoneMeshes, place: impl Fn(Entity, &GlobalTransform) -> Affine3A) -> Vec<ShapeBox> {
     let mut out = Vec::new();
     let mut stack: Vec<Entity> = bones.iter().filter_map(|&b| children.get(b).ok()).flat_map(|c| c.iter()).filter(|e| !skeleton.contains(e)).collect();
     while let Some(e) = stack.pop() {
@@ -440,7 +443,7 @@ fn publish_limbs(
     held: Query<(Entity, &HeldWeapon, &GlobalTransform, &Aabb), Without<OnBack>>,
     visual_base: Option<Res<crate::codemod_visual::BaseGlobals>>,
     children: Query<&Children>,
-    meshes: Query<(&Aabb, &GlobalTransform, &InheritedVisibility), (With<Mesh3d>, Without<SkinnedMesh>)>,
+    meshes: BoneMeshes,
 ) {
     let base = |entity| visual_base.as_deref().and_then(|poses| poses.get(entity));
     let node = |entity| base(entity).or_else(|| nodes.get(entity).ok());
@@ -583,7 +586,7 @@ mod tests {
         let hidden = mesh(&mut world, false, 70.0);
         let head = world.spawn(GlobalTransform::IDENTITY).add_children(&[holder, node, skinned, hidden]).id();
         let found = world
-            .run_system_once(move |children: Query<&Children>, meshes: Query<(&Aabb, &GlobalTransform, &InheritedVisibility), (With<Mesh3d>, Without<SkinnedMesh>)>| {
+            .run_system_once(move |children: Query<&Children>, meshes: BoneMeshes| {
                 bone_models(&[head], &[head, node], &children, &meshes, |_, g| g.affine())
             })
             .unwrap();
