@@ -68,9 +68,13 @@ impl Drop for PictureCache {
             }
             cvar.notify_all();
         }
-        for handle in self.workers.drain(..) {
-            let _ = handle.join();
-        }
+        // Detach, do not join: a worker partway through a fetch cannot be interrupted
+        // (the fetch has no cancellation), and joining would hold launcher teardown up
+        // for the rest of that fetch -- up to three redirect hops at the agent's 10 s
+        // timeout each. A detached worker sees `stopped` before it decodes or writes
+        // anything (see `process_request`), and its send fails once this cache's
+        // receiver is gone, so it exits on its own (peer review on #8769).
+        self.workers.clear();
     }
 }
 
@@ -278,7 +282,7 @@ fn worker_loop(
                 queue = guard;
             }
         };
-        let outcome = process_request(&req);
+        let outcome = process_request(&req, &shared);
         let done = PicDone {
             key: req.key,
             sha256: req.info.sha256,
@@ -291,7 +295,14 @@ fn worker_loop(
     }
 }
 
-fn process_request(req: &Request) -> PicOutcome {
+fn stopped(shared: &Arc<(Mutex<Queue>, Condvar)>) -> bool {
+    shared.0.lock().is_ok_and(|queue| queue.stopped)
+}
+
+fn process_request(req: &Request, shared: &Arc<(Mutex<Queue>, Condvar)>) -> PicOutcome {
+    if stopped(shared) {
+        return PicOutcome::Failed;
+    }
     if let Some(bytes) =
         install::read_cached_picture(&req.home, &req.info.sha256, req.info.size_bytes)
     {
@@ -306,9 +317,14 @@ fn process_request(req: &Request) -> PicOutcome {
     let Ok(bytes) = fetch_picture(&req.repo, &req.info) else {
         return PicOutcome::Failed;
     };
+    if stopped(shared) {
+        return PicOutcome::Failed;
+    }
     match theme_picture::decode_mod_picture(&bytes, req.max_side) {
         Ok(decoded) => {
-            install::write_cached_picture(&req.home, &req.info.sha256, &bytes);
+            if !stopped(shared) {
+                install::write_cached_picture(&req.home, &req.info.sha256, &bytes);
+            }
             PicOutcome::Decoded(decoded)
         }
         Err(_) => PicOutcome::Failed,
