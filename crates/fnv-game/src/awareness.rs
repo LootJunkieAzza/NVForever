@@ -781,6 +781,23 @@ pub struct Awarenesses {
 }
 
 impl Awarenesses {
+    /// The time stamps kept beside the actors' own move `seconds` into the past, as
+    /// [`Awareness::age`] moves theirs ([`Game::pass_awareness_time`], #8958): the
+    /// unreachable suppressions, the Detection lines said (their group cooldown,
+    /// [`Timers::bark_cooldown`]) and the player's last hit (`player.GetCombatTarget`'s
+    /// [`PLAYER_HIT_TARGET_SECONDS`]), so none of them outlasts the waited time.
+    pub fn age_kept(&mut self, seconds: f64) {
+        for until in self.unreachable_noticed.values_mut() {
+            *until -= seconds;
+        }
+        for s in &mut self.said {
+            s.time -= seconds;
+        }
+        if let Some((_, at)) = &mut self.player_hit_target {
+            *at -= seconds;
+        }
+    }
+
     /// The share of the running speed `actor` keeps ([`Self::pace`]).
     pub fn pace_of(&self, actor: FormId) -> f32 {
         self.pace.get(&actor).copied().unwrap_or(1.0)
@@ -1609,7 +1626,11 @@ impl Game<'_> {
     /// player while nobody's sight of it is measured (`tdetect`). The changes are told as
     /// any settle's; the Detection lines are not said in a menu ([`Game::detection_bark`]).
     pub fn pass_awareness_time(&mut self, seconds: f64) {
-        if seconds <= 0.0 || self.awareness.actors.is_empty() {
+        if seconds <= 0.0 {
+            return;
+        }
+        self.awareness.age_kept(seconds);
+        if self.awareness.actors.is_empty() {
             return;
         }
         let now = self.time;
@@ -1633,9 +1654,6 @@ impl Game<'_> {
                 }
             }
             a.age(seconds);
-        }
-        for until in self.awareness.unreachable_noticed.values_mut() {
-            *until -= seconds;
         }
         // Combat to Lost first (the search's alarms are raised now), then the search
         // given up and Lost to Normal.
@@ -2645,6 +2663,22 @@ mod tests {
 
     fn step(a: &mut Awareness, now: f64) -> Option<(State, State)> {
         a.settle(ME, now, &Timers::default(), true).map(|c| (c.from, c.to))
+    }
+
+    #[test]
+    fn a_wait_ages_the_bark_cooldowns_and_the_players_last_hit_too() {
+        let mut w = Awarenesses::default();
+        w.said.push(Said { kind: bark_kind("NormalToCombat"), speaker: ME, at: [0.0; 3], time: 100.0 });
+        w.player_hit_target = Some((FOE, 100.0));
+        w.unreachable_noticed.insert((ME, FOE), 110.0);
+        w.age_kept(120.0);
+        // At `Game::time` 100 (the clock stands in the menu), both are 2 minutes old: the
+        // 15 s cooldown and the 5 s window have run out.
+        assert_eq!(w.said[0].time, -20.0);
+        assert!(100.0 - w.said[0].time >= Timers::default().bark_cooldown);
+        assert_eq!(w.player_hit_target, Some((FOE, -20.0)));
+        assert!(w.player_hit_target.is_some_and(|(_, at)| 100.0 - at > PLAYER_HIT_TARGET_SECONDS));
+        assert_eq!(w.unreachable_noticed[&(ME, FOE)], -10.0);
     }
 
     #[test]
