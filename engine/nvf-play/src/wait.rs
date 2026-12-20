@@ -411,9 +411,11 @@ fn refusal(
 
 /// The living actors (`crate::hitvol::HitVolumes::living`) within `distance` of the
 /// player's `feet`: the ones the Wait menu and fast travel ask about (§9 rule 5;
-/// fast-travel.md rule 5), `distance` being `fnv_game::rest::hostile_distance`'s.
+/// fast-travel.md rule 5), `distance` being `fnv_game::rest::hostile_distance`'s. The
+/// distance itself is compared, not its square, so a negative setting matches no one, as
+/// in `IsHostilesNearby` and the fast-travel check (`d <= distance`).
 pub(crate) fn actors_within(actors: &[(u32, [f32; 3])], feet: [f32; 3], distance: f32) -> Vec<u32> {
-    actors.iter().filter(|(_, p)| (0..3).map(|k| (p[k] - feet[k]).powi(2)).sum::<f32>() <= distance * distance).map(|(id, _)| *id).collect()
+    actors.iter().filter(|(_, p)| (0..3).map(|k| (p[k] - feet[k]).powi(2)).sum::<f32>().sqrt() <= distance).map(|(id, _)| *id).collect()
 }
 
 /// Whether the player takes radiation damage now: rads from the world (radiation
@@ -1402,6 +1404,8 @@ mod tests {
         let living = [(1, [2500.0, 0.0, 0.0]), (2, [0.0, 3100.0, 0.0]), (3, [1500.0, 0.0, 0.0]), (4, [0.0, 0.0, 2100.0])];
         assert_eq!(actors_within(&living, [0.0; 3], 3000.0), vec![1, 3, 4]);
         assert_eq!(actors_within(&living, [0.0; 3], 2000.0), vec![3]);
+        // A negative setting matches no one, not the actors within its absolute value.
+        assert!(actors_within(&living, [0.0; 3], -3000.0).is_empty());
     }
 
     #[test]
