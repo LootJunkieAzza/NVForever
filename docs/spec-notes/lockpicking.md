@@ -245,8 +245,13 @@ pin and the left stick holds no torque (the touch controls, #2436).
 - `GetLocked` reads 2 for a lock broken by forcing [documented: GECK wiki GetLocked,
   "locked out"]; `GetIsLockBroken` reads 1 for it [documented: GECK wiki].
 - `ShowLockPickMenu` (console only, `slpm`) opens the menu on a practice lock
-  (`fnv_game::functions::console::show_lock_pick_menu`). Not built: the NVSE events
-  `OnLockpickSuccess`, `OnLockpickBroken`, `OnLockBroken` (#9045).
+  (`fnv_game::functions::console::show_lock_pick_menu`).
+- The xNVSE events fire from the lock's rules (`fnv_game::lockpick`, #9045):
+  `OnLockpickSuccess` when a lock opens (`opened`), `OnLockpickBroken` when a pin breaks
+  (`pin_broke`), `OnLockBroken` when forcing breaks the lock (`broke`), each with the
+  object [documented: NVSE Event Handling]. A lock forced open fires `OnLockpickSuccess`
+  too, and the pin that breaks with a forced lock fires no `OnLockpickBroken` of its own
+  [hypothesis]. A practice lock (`ShowLockPickMenu`) fires none of them [design].
 
 ## 6. Sounds
 

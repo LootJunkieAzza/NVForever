@@ -311,6 +311,7 @@ pub mod vats;
 pub mod voice;
 pub mod weather;
 mod itr_weapon_events;
+pub mod xnvse_outcome_events;
 pub mod zones;
 
 pub use data::GameData;

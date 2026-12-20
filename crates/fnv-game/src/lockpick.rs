@@ -536,7 +536,16 @@ pub fn opening(g: &mut Game, reference: FormId, skill: f32) -> Opening {
 }
 
 /// Take a broken pin out of the player's inventory.
-pub fn pin_broke(g: &mut Game) {
+pub fn pin_broke(g: &mut Game, lock: Option<FormId>) {
+    take_pin(g);
+    // xNVSE's OnLockpickBroken, for a lock in the world (a practice lock has none)
+    // [documented: NVSE Event Handling; ext-events.md §2.1, #9045].
+    if let Some(lock) = lock {
+        g.object_event("OnLockpickBroken", lock);
+    }
+}
+
+fn take_pin(g: &mut Game) {
     let _ = g.world.remove_item(FormId::PLAYER_REF, BOBBY_PIN, 1);
 }
 
@@ -559,6 +568,9 @@ pub fn opened(g: &mut Game, reference: FormId, level: Level, picked: bool) -> Op
         let x = xp(g, level);
         crate::experience::award(g, crate::experience::Source::PickLock, x);
     }
+    // xNVSE's OnLockpickSuccess [documented: NVSE Event Handling]; also for a lock forced
+    // open, which opened in the lock-pick menu as a picked one does [hypothesis, #9045].
+    g.object_event("OnLockpickSuccess", reference);
     owner(g, reference)
 }
 
@@ -566,12 +578,16 @@ pub fn opened(g: &mut Game, reference: FormId, level: Level, picked: bool) -> Op
 /// [documented: GECK wiki GetLocked, GetIsLockBroken]. The pin goes too.
 pub fn broke(g: &mut Game, reference: FormId) {
     // Broken/second-try state belongs to the applicable lock [hypothesis, #2538].
+    let object = reference;
     let reference = g.world.lock_source(reference);
     // Broken again on Infiltrator's try: that try is spent.
     if !g.locks.broken.insert(reference) {
         g.locks.retried.insert(reference);
     }
-    pin_broke(g);
+    take_pin(g);
+    // xNVSE's OnLockBroken [documented: NVSE Event Handling: "a lock is broken"]. The pin
+    // that breaks with the lock fires no OnLockpickBroken of its own [hypothesis, #9045].
+    g.object_event("OnLockBroken", object);
 }
 
 /// Who owns a door or container: its own owner (XOWN), else its cell's (its record's, or

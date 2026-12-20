@@ -65,7 +65,15 @@ order (and the targets of the `"first"`/`"second"` filters, §3).
 | OnDisable, OnEnable | the reference | `0` | both fire PRE-update (`GetDisabled == 0` inside `OnDisable`, `GetDisabled == 1` inside `OnEnable`) with `(ref, 0)`; `OnEnable` runs with `GetSelfAlt == 0` (`s0=1,sR=0`) and `OnDisable` runs with `GetSelfAlt != ref` (`sOk=0`) [observed: 2026-11-24, Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9, JIP LN 57.30, ShowOffNVSE 184, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, `tools/capture/nvse/catalogs/wave6d1_on_enable_disable_pre_update.json` probes `w6d1_07_on_enable_on_disable_args` (`dis(n1=1,n2=1,sOk=0,a1Ok=1,a2z=1,inDis=0)`) and `w6d1p2_07_on_enable_tick` (`en(n1=1,n2=1,s0=1,sR=0,a1R=1,a2z=1,inDis=1)`); no DLL, PDB, or third-party source consulted]; `OnDisable` `GetSelfAlt == 0` [hypothesis: by parity with `OnEnable`] |
 
 "—" means the table gives no first argument; how many arguments those handlers take:
-open.
+open. NVForever passes what is given and nothing for the "—", as for `OnApplyIMOD`: a
+lock or terminal handler takes `{ref rObject}`, an `OnRepair` handler
+`{ref rItem, ref rRepairer, int iKind}` [design, #9045]. Where they fire
+(`fnv_game::xnvse_outcome_events`): the lock events from `fnv_game::lockpick`
+(lockpicking.md §5), the terminal events from `fnv_game::terminal::hacked` (a failure
+under the no-lockout tweak fires too), `OnRepair` from the Pip-Boy's repair (kind 0, the
+player as repairer) and a vendor's repair services (kind 1, the vendor). The repaired
+item has no reference of its own; the handler gets the extender's inventory reference
+for it in the player's inventory, as the ShowOff inventory events do [design].
 
 ### 2.2 Session events (the plugin API's messages)
 

@@ -243,6 +243,10 @@ pub fn lock_level(g: &Game, reference: FormId) -> i32 {
 /// experience earned.
 pub fn hacked(g: &mut Game, reference: FormId, success: bool) -> f64 {
     // The player's tweak: a failure leaves the terminal as it was [design: docs/design/tweaks.md].
+    // xNVSE's OnTerminalHacked / OnTerminalHackFailed [documented: NVSE Event Handling;
+    // ext-events.md §2.1, #9045]. A failure still fires under the no-lockout tweak: the
+    // hack failed, the tweak only spares the lockout [design].
+    g.object_event(if success { "OnTerminalHacked" } else { "OnTerminalHackFailed" }, reference);
     if !success && g.tweaks.no_terminal_lockout {
         tracing::info!("terminal: {reference} hack failed; not locked out (tweak)");
         return 0.0;
