@@ -510,6 +510,15 @@ pub struct Place<'w> {
     control: Option<ResMut<'w, crate::control::PlayerControl>>,
 }
 
+/// What [`open`] reads besides its menu state: the run's stats, the corner lines, the bindings, the sounds and the tweaks.
+type OpenExtras<'w> = (
+    ResMut<'w, SlotsStats>,
+    Option<ResMut<'w, crate::corner_messages::CornerMessages>>,
+    Res<'w, crate::bindings::Bindings>,
+    MessageWriter<'w, PlaySound>,
+    Option<Res<'w, crate::tweaks::TweakSettings>>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn open(
     state: Res<State<PlayState>>,
@@ -520,7 +529,7 @@ fn open(
     script: Option<ResMut<ScriptState>>,
     aid: Res<SlotsAid>,
     time: AidTime,
-    (mut stats, mut corner, bindings, mut sounds, tweaks): (ResMut<SlotsStats>, Option<ResMut<crate::corner_messages::CornerMessages>>, Res<crate::bindings::Bindings>, MessageWriter<PlaySound>, Option<Res<crate::tweaks::TweakSettings>>),
+    (mut stats, mut corner, bindings, mut sounds, tweaks): OpenExtras,
     play: Option<Res<crate::PlayWorld>>,
     mut waiting: Local<Option<(rules::SlotsRequest, f32)>>,
     mut place: Place,
