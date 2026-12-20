@@ -2796,15 +2796,18 @@ impl GameData {
     /// fight (`Game::kin_takes_no_side`) [engineering choice, #8576:
     /// NVDLC02TribalsFaction on White Legs, Dead Horses and Sorrows; GeneralIdleFaction
     /// on NCR troopers and Fiends: observed]. Found once, from the records; reactions
-    /// and memberships scripts change later do not count.
+    /// and memberships scripts change later do not count. A SNAM entry of a negative rank
+    /// is no membership, as everywhere else (`functions::actor::factions_of`, GetInFaction:
+    /// a rank below 0 is not in the faction, factions.md §1) [design, peer review on #8814].
     pub fn divided_faction(&self, faction: FormId) -> bool {
         self.divided_factions
             .get_or_init(|| {
                 let names_none = |f: &FormId| self.faction_reactions.get(f).is_none_or(|v| v.is_empty());
                 let mut beside: HashMap<FormId, HashSet<FormId>> = HashMap::new();
                 for a in self.actors.values().filter(|a| !a.template_factions) {
-                    for (f, _) in a.factions.iter().filter(|(f, _)| names_none(f)) {
-                        beside.entry(*f).or_default().extend(a.factions.iter().map(|x| x.0).filter(|o| o != f));
+                    let member = || a.factions.iter().filter(|(_, rank)| *rank >= 0);
+                    for (f, _) in member().filter(|(f, _)| names_none(f)) {
+                        beside.entry(*f).or_default().extend(member().map(|x| x.0).filter(|o| o != f));
                     }
                 }
                 let enemy = |a: &FormId, b: &FormId| self.faction_reactions.get(a).is_some_and(|v| v.iter().any(|x| x.0 == *b && x.1 == 1));

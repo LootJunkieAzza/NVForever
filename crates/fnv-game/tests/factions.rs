@@ -1133,6 +1133,20 @@ fn a_shared_faction_does_not_make_enemies_kin() {
 }
 
 #[test]
+fn a_negative_record_rank_is_no_membership_of_a_divided_faction() {
+    // Peer review on #8814: an actor record listing the Idlers at a negative rank is not an
+    // idler (GetInFaction 0, `factions_of`), so with every listing negative the Idlers hold
+    // no one and are no divided faction.
+    let mut f = fixture();
+    for a in f.data.actors.values_mut() {
+        for (_, rank) in a.factions.iter_mut().filter(|(faction, _)| *faction == FormId(IDLERS)) {
+            *rank = -1;
+        }
+    }
+    assert!(!f.data.divided_faction(FormId(IDLERS)));
+}
+
+#[test]
 fn kin_by_a_faction_that_takes_no_side_do_not_take_up_each_others_fights() {
     // #8576: the bandit (a raider and an idler) fights the player, its faction's enemy.
     // The Idlers name no reactions and hold the bandit and the watchman, whose factions
