@@ -951,6 +951,32 @@ fn a_sleep_outside_hardcore_restores_health() {
     assert_eq!(av(&mut g, HEALTH), 100.0);
 }
 
+/// #9002 (player report: Health full, torso 88, right arm 96.1, nothing crippled): limbs
+/// that are hurt but not crippled heal as crippled ones do. A Stimpak used at full Health
+/// still gives every limb its share; a wait mends nothing; a sleep outside Hardcore takes
+/// away every limb's damage, though it names no limb healed (none was crippled).
+#[test]
+fn healing_reaches_limbs_hurt_but_not_crippled() {
+    let f = fixture();
+    let mut g = game(&f);
+    let (torso, right_arm) = (PERCEPTION_CONDITION + 1, PERCEPTION_CONDITION + 3);
+    add_actor_value_damage(&mut g, P, torso, 12.0);
+    add_actor_value_damage(&mut g, P, right_arm, 3.9);
+    assert!(near(av(&mut g, HEALTH), 100.0));
+    g.ingest(P, FormId(STIM));
+    let share = 39.0 * fnv_game::aid::PARTS_LIMB_SHARE;
+    assert!(near(av(&mut g, torso), 88.0 + share), "{}", av(&mut g, torso));
+    assert!(near(av(&mut g, right_arm), 100.0), "never past the whole limb");
+    assert!(near(av(&mut g, HEALTH), 100.0));
+    add_actor_value_damage(&mut g, P, right_arm, 3.9);
+    let waited = g.pass_hours(1.0, false);
+    assert!(waited.limbs_healed.is_empty());
+    assert!(near(av(&mut g, torso), 88.0 + share) && near(av(&mut g, right_arm), 96.1));
+    let slept = g.pass_hours(1.0, true);
+    assert!(slept.limbs_healed.is_empty(), "no limb was crippled");
+    assert_eq!((av(&mut g, torso), av(&mut g, right_arm)), (100.0, 100.0));
+}
+
 /// Hardcore Tweaks: sleep heals as its option says, in Hardcore or out of it.
 #[test]
 fn the_hardcore_tweaks_set_sleep_healing_apart_from_the_mode() {
