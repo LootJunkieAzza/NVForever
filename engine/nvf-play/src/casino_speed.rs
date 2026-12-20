@@ -3,6 +3,10 @@
 //! scaled; the games' outcomes and the numbers peers agree on are not. Each player's own
 //! setting drives only their own screen, so nothing of it goes over the wire.
 
+use crate::sfx::RatedSound;
+use crate::ui_sounds::{UiEvent, UiMenu, UiSound, UiSoundRated};
+use fnv_sim::FormId;
+
 /// How much faster than the original's pace the casino games run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CasinoSpeed {
@@ -48,6 +52,19 @@ impl CasinoSpeed {
         elapsed * self.factor()
     }
 
+    /// A casino game's SOUN as it plays at this speed: at the listener, its playback rate
+    /// this speed's factor (2x speed plays it twice as fast and an octave up, as a sped-up
+    /// recording does). It starts at the event's scaled time, so it also ends with the
+    /// scaled animation. At 1x the rate is 1 and it sounds as before.
+    pub fn sound(self, sound: FormId) -> RatedSound {
+        RatedSound { sound, at: None, rate: self.factor() }
+    }
+
+    /// A menu event's sound ([`UiSound`]) at this speed, as [`CasinoSpeed::sound`].
+    pub fn ui_sound(self, menu: UiMenu, event: UiEvent) -> UiSoundRated {
+        UiSoundRated { sound: UiSound { menu, event }, rate: self.factor() }
+    }
+
     /// The choice at `i` in [`CasinoSpeed::ALL`] (the last when beyond it).
     pub fn from_index(i: usize) -> CasinoSpeed {
         Self::ALL[i.min(Self::ALL.len() - 1)]
@@ -86,5 +103,17 @@ mod tests {
         assert_eq!(CasinoSpeed::parse(" 1.5X "), Some(CasinoSpeed::X1_5));
         assert_eq!(CasinoSpeed::parse("4x"), None);
         assert_eq!(CasinoSpeed::from_index(99), CasinoSpeed::X3);
+    }
+
+    #[test]
+    fn every_casino_sound_plays_at_the_speeds_rate() {
+        for s in CasinoSpeed::ALL {
+            let r = s.sound(FormId(0x1234));
+            assert_eq!((r.sound, r.at, r.rate), (FormId(0x1234), None, s.factor()), "{s:?}");
+            let u = s.ui_sound(UiMenu::Blackjack, UiEvent::CardDealt);
+            assert_eq!((u.sound, u.rate), (UiSound { menu: UiMenu::Blackjack, event: UiEvent::CardDealt }, s.factor()), "{s:?}");
+        }
+        // At the original's pace a sound plays as the record has it.
+        assert_eq!(CasinoSpeed::default().sound(FormId(1)).rate, 1.0);
     }
 }

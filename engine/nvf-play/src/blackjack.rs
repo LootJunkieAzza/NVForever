@@ -45,7 +45,7 @@ use crate::pause::{AidTime, Paused};
 use crate::script::{with_world, ScriptState};
 use crate::sim::SimState;
 use crate::flourish::{Flourish, Highlight};
-use crate::ui_sounds::{UiEvent, UiMenu, UiSound};
+use crate::ui_sounds::{UiEvent, UiMenu, UiSound, UiSoundRated};
 use crate::PlayState;
 use crate::PlaySet;
 use bevy::prelude::*;
@@ -647,10 +647,11 @@ fn open(
         table.luck_tilt = with_world(rt, &mut sim, |rt| fnv_game::casino::player_luck_tilt(&mut rt.game));
     }
     info!("blackjack: Luck tilt {:+.2} (casino-luck.md)", table.luck_tilt);
+    let casino_speed = tweaks.as_deref().map_or_else(CasinoSpeed::default, |t| t.casino_speed);
     table.stack(&std::mem::take(&mut aid.stack));
     let earnings = rt.game.player.casino_earnings.get(&r.casino).copied().unwrap_or(0);
     info!(
-        "blackjack: open at {} ({}): bets {} to {}, {} decks shuffled at {:.0}%, blackjack pays {}, dealer {} soft 17; {chips} {chip_name}s, earnings {earnings} of {max_winnings}",
+        "blackjack: open at {} ({}): bets {} to {}, {} decks shuffled at {:.0}%, blackjack pays {}, dealer {} soft 17; {chips} {chip_name}s, earnings {earnings} of {max_winnings}, casino speed {}",
         def.name,
         r.casino,
         r.min_bet,
@@ -658,7 +659,8 @@ fn open(
         def.decks,
         def.shuffle_share * 100.0,
         def.payout,
-        if def.stay_soft17 { "stays on" } else { "hits" }
+        if def.stay_soft17 { "stays on" } else { "hits" },
+        casino_speed.name()
     );
     rt.game.open_menu(MENU_BLACKJACK);
     let help = rules::first_help(&mut rt.game).map(|(title, text)| Help::new(&rt.game, title, &text, &bindings));
@@ -709,7 +711,7 @@ fn open(
         paid: None,
         table_ref,
         coop,
-        speed: tweaks.as_deref().map_or_else(CasinoSpeed::default, |t| t.casino_speed),
+        speed: casino_speed,
     });
     sounds.write(UiSound { menu: UiMenu::Blackjack, event: UiEvent::Opened });
     next.set(PlayState::Menu);
@@ -1163,6 +1165,7 @@ fn take_chips(rt: &mut crate::script::Runtime, sim: &mut SimState, s: &mut Sessi
 /// the earnings counted at once (the screen shows the result when the cards are down).
 fn schedule(s: &mut Session, events: Vec<Event>, mut t: f32, stats: &mut BlackjackStats, rt: &mut crate::script::Runtime, sim: &mut SimState) {
     let speed = s.speed;
+    let t0 = t;
     for e in events {
         match e {
             Event::Shuffled => {
@@ -1235,6 +1238,14 @@ fn schedule(s: &mut Session, events: Vec<Event>, mut t: f32, stats: &mut Blackja
         }
     }
     s.busy_until = s.busy_until.max(t + speed.scale(CARD_SECONDS - DEAL_GAP));
+    let span = t - t0;
+    info!(
+        "blackjack: round {} presented at {}: {span:.2}s from the deal to the result ({:.2}s at 1x), table busy {:.2}s",
+        s.table.rounds,
+        speed.name(),
+        span * speed.factor(),
+        s.busy_until - t0
+    );
 }
 
 fn seat_name(seat: Seat) -> &'static str {
@@ -1261,7 +1272,7 @@ fn ordinal(i: usize) -> String {
 }
 
 /// Timed sounds and lines; the end after a ban; leaving.
-fn step(time: AidTime, mut screen: ResMut<BlackjackScreen>, mut next: ResMut<NextState<PlayState>>, mut sounds: MessageWriter<UiSound>, mut flourish: MessageWriter<Flourish>) {
+fn step(time: AidTime, mut screen: ResMut<BlackjackScreen>, mut next: ResMut<NextState<PlayState>>, mut sounds: MessageWriter<UiSoundRated>, mut flourish: MessageWriter<Flourish>) {
     let Some(s) = screen.0.as_mut() else { return };
     let now = time.elapsed_secs();
     // Several due at once: one banner (they would lie over each other).
@@ -1279,7 +1290,7 @@ fn step(time: AidTime, mut screen: ResMut<BlackjackScreen>, mut next: ResMut<Nex
     }
     s.sounds.retain(|(t, e)| {
         if *t <= now {
-            sounds.write(UiSound { menu: UiMenu::Blackjack, event: *e });
+            sounds.write(s.speed.ui_sound(UiMenu::Blackjack, *e));
             false
         } else {
             true
@@ -1561,6 +1572,7 @@ mod tests {
                 .insert_resource(sim)
                 .insert_resource(script)
                 .add_message::<UiSound>()
+                .add_message::<UiSoundRated>()
                 .add_message::<Flourish>()
                 .add_message::<BlackjackInput>()
                 .add_systems(Update, (follow, apply, step).chain());
@@ -1716,6 +1728,47 @@ mod tests {
         assert_eq!((hand1, dealer1, chips1), (hand3, dealer3, chips3), "the same cards and payout at any speed");
         assert!(span3 < span1 && (span3 - span1 / 3.0).abs() < 1e-3, "the cards come down 3x as close: {span1} then {span3}");
         assert!(held3 < held1, "the buttons come back sooner: {held1} then {held3}");
+    }
+
+    #[test]
+    fn casino_speed_plays_each_sound_at_its_scaled_time_at_the_speeds_rate() {
+        // The sounds of a hand's deal and of its stay (the dealer's turn and the result), as
+        // (seconds after the press, event, rate), heard frame by frame.
+        let heard = |speed: CasinoSpeed| {
+            let mut r = Rig::new(500);
+            r.s().speed = speed;
+            r.frame(0.1);
+            r.frame(0.1);
+            r.host.stack(T, &cards("10h 7s 9c 8h 3d"));
+            r.wait(10);
+            r.press(BlackjackInput::SetBet(10));
+            r.wait(10);
+            let phase = |r: &mut Rig, input: BlackjackInput, frames: u32| {
+                let start = r.t;
+                r.app.world_mut().write_message(input);
+                let mut out: Vec<(f32, UiEvent, f32)> = Vec::new();
+                for _ in 0..frames {
+                    r.frame(0.01);
+                    let t = r.t - start;
+                    out.extend(r.app.world_mut().resource_mut::<bevy::ecs::message::Messages<UiSoundRated>>().drain().map(|m| (t, m.sound.event, m.rate)));
+                }
+                out
+            };
+            let deal = phase(&mut r, BlackjackInput::Deal, 400);
+            r.wait(10);
+            let stay = phase(&mut r, BlackjackInput::Play(Action::Stay), 800);
+            (deal, stay)
+        };
+        let ((deal1, stay1), (deal3, stay3)) = (heard(CasinoSpeed::X1), heard(CasinoSpeed::X3));
+        assert!(deal1.iter().any(|s| s.1 == UiEvent::CardDealt));
+        for (x1, x3) in [(deal1, deal3), (stay1, stay3)] {
+            assert!(!x1.is_empty());
+            assert_eq!(x1.iter().map(|s| s.1).collect::<Vec<_>>(), x3.iter().map(|s| s.1).collect::<Vec<_>>(), "the same sounds in the same order");
+            for ((t1, _, r1), (t3, _, r3)) in x1.iter().zip(&x3) {
+                assert_eq!((*r1, *r3), (1.0, 3.0), "the rate is the speed");
+                assert!((t3 - t1 / 3.0).abs() < 0.03, "{t1} at 1x, {t3} at 3x");
+            }
+        }
     }
 
     #[test]

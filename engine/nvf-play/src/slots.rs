@@ -51,7 +51,7 @@ use crate::casino_speed::CasinoSpeed;
 use crate::lockpick::Help;
 use crate::pause::{AidTime, Paused};
 use crate::script::ScriptState;
-use crate::sfx::PlaySound;
+use crate::sfx::{PlaySound, RatedSound};
 use crate::sim::SimState;
 use crate::{PlaySet, PlayState};
 use bevy::prelude::*;
@@ -618,8 +618,9 @@ fn open(
     let earnings = rt.game.player.casino_earnings.get(&asked.casino).copied().unwrap_or(0);
     rt.game.open_menu(MENU_SLOTS);
     let help = rules::first_help(&mut rt.game).map(|(title, text)| Help::new(&rt.game, title, &text, &bindings));
+    let casino_speed = tweaks.as_deref().map_or_else(CasinoSpeed::default, |t| t.casino_speed);
     info!(
-        "slots: open {} ({}): bets {} to {}, {chips} chips carried, earnings {earnings} of {max}, reel stops {:?} ({} a reel), {} symbol pictures, model {}{}",
+        "slots: open {} ({}): bets {} to {}, {chips} chips carried, earnings {earnings} of {max}, reel stops {:?} ({} a reel), {} symbol pictures, model {}{}, casino speed {}",
         def.name,
         asked.casino,
         limits.min_bet,
@@ -628,7 +629,8 @@ fn open(
         reel.len(),
         def.symbols.len(),
         def.slot_model.as_deref().unwrap_or("(none)"),
-        if help.is_some() { "; help message shown (first use)" } else { "" }
+        if help.is_some() { "; help message shown (first use)" } else { "" },
+        casino_speed.name()
     );
     sounds.write(PlaySound { sound: sounds::ACTIVATE, at: None });
     info!("slots: the machine is {}", machine.map_or_else(|| "none found".to_string(), |m| format!("{:08X}{}", m.0, if asked.machine.is_some() { "" } else { " (the nearest)" })));
@@ -663,7 +665,7 @@ fn open(
         increases: 0,
         rng,
         luck_tilt,
-        speed: tweaks.as_deref().map_or_else(CasinoSpeed::default, |t| t.casino_speed),
+        speed: casino_speed,
     });
     next.set(PlayState::Menu);
 }
@@ -755,7 +757,7 @@ fn apply(
     time: AidTime,
     mut stats: ResMut<SlotsStats>,
     mut next: ResMut<NextState<PlayState>>,
-    (mut sounds, mut spin_out): (MessageWriter<PlaySound>, MessageWriter<SlotsSpin>),
+    (mut sounds, mut spin_out, mut rated): (MessageWriter<PlaySound>, MessageWriter<SlotsSpin>, MessageWriter<RatedSound>),
 ) {
     let now = time.elapsed_secs();
     let mut play = |sound| {
@@ -827,7 +829,7 @@ fn apply(
                 stats.spins += 1;
                 let names = s.line().map(|x| rules::NAMES[x as usize]);
                 info!("slots: spin: bet {bet}, {} chips left; the reels will stop on {} {} {}", s.chips, names[0], names[1], names[2]);
-                play(sounds::PULL);
+                rated.write(s.speed.sound(sounds::PULL));
             }
         }
     }
@@ -843,7 +845,7 @@ fn step(
     mut sim: ResMut<SimState>,
     script: Option<ResMut<ScriptState>>,
     mut stats: ResMut<SlotsStats>,
-    (mut sounds, mut spin_out): (MessageWriter<PlaySound>, MessageWriter<SlotsSpin>),
+    (mut spin_out, mut rated): (MessageWriter<SlotsSpin>, MessageWriter<RatedSound>),
     mut stopped: Local<(f32, usize)>,
 ) {
     let Some(s) = screen.0.as_mut() else { return };
@@ -855,7 +857,7 @@ fn step(
         }
         while stopped.1 < REELS && s.speed.clock(now - since) >= REEL_STOPS[stopped.1] {
             let i = stopped.1;
-            info!("slots: reel {} stops {:.3}s after the pull (its stop {:.3}s, the pull sound's clunk about {:.3}s)", i + 1, now - since, REEL_STOPS[i], [2.375, 3.315, 4.255][i]);
+            info!("slots: reel {} stops {:.3}s after the pull (its stop {:.3}s, the pull sound's clunk about {:.3}s, at {})", i + 1, now - since, s.speed.scale(REEL_STOPS[i]), s.speed.scale([2.375, 3.315, 4.255][i]), s.speed.name());
             stopped.1 += 1;
         }
     }
@@ -879,7 +881,7 @@ fn step(
                 }
                 stats.wins += 1;
             }
-            sounds.write(PlaySound { sound: win_sound(multiple), at: None });
+            rated.write(s.speed.sound(win_sound(multiple)));
             s.chips = carried(&sim, s.chip);
             if net >= 0 {
                 stats.won += net as u64;
@@ -1070,6 +1072,11 @@ mod tests {
     /// A spin from the stops 0 begun at 0 on a reel of one symbol, at `speed`, the screen
     /// stepped once at `until` seconds.
     fn spun(speed: CasinoSpeed, until: f32) -> SlotsScreen {
+        spun_sounds(speed, until).0
+    }
+
+    /// As `spun`, with the sounds the step asked for.
+    fn spun_sounds(speed: CasinoSpeed, until: f32) -> (SlotsScreen, Vec<RatedSound>) {
         let mut app = App::new();
         app.init_resource::<Time>()
             .init_resource::<crate::pause::PlayClock>()
@@ -1105,11 +1112,13 @@ mod tests {
                 speed,
             })))
             .add_message::<PlaySound>()
+            .add_message::<RatedSound>()
             .add_message::<SlotsSpin>()
             .add_systems(Update, step);
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(until));
         app.update();
-        std::mem::take(app.world_mut().resource_mut::<SlotsScreen>().into_inner())
+        let sounds = app.world_mut().resource_mut::<bevy::ecs::message::Messages<RatedSound>>().drain().collect();
+        (std::mem::take(app.world_mut().resource_mut::<SlotsScreen>().into_inner()), sounds)
     }
 
     #[test]
@@ -1165,6 +1174,32 @@ mod tests {
         // 2.37, 3.31 and 4.25 s, within a frame and a half.
         for (stop, clunk) in REEL_STOPS.iter().zip([2.375, 3.315, 4.255]) {
             assert!((stop - clunk).abs() < 0.05, "{stop} vs {clunk}");
+        }
+    }
+
+    #[test]
+    fn the_result_sound_plays_when_the_scaled_reels_have_stopped_at_the_speeds_rate() {
+        for speed in CasinoSpeed::ALL {
+            let end = speed.scale(REEL_CLIP_END);
+            let (_, before) = spun_sounds(speed, end - 0.05);
+            let (screen, after) = spun_sounds(speed, end + 0.05);
+            assert!(before.is_empty(), "{speed:?}: not before the scaled end ({end} s)");
+            assert_eq!(after.len(), 1, "{speed:?}");
+            let multiple = rules::multiple(screen.0.unwrap().line());
+            assert_eq!((after[0].sound, after[0].rate), (win_sound(multiple), speed.factor()), "{speed:?}");
+        }
+    }
+
+    #[test]
+    fn the_pull_sounds_clunks_stay_on_the_scaled_reel_stops() {
+        // The pull sound starts with the spin at the speed's rate, so a clunk of the original at
+        // `c` s sounds at `c / speed`: where the reel stopping at `stop` s is at `stop / speed`.
+        for speed in CasinoSpeed::ALL {
+            for (stop, clunk) in REEL_STOPS.iter().zip([2.375_f32, 3.315, 4.255]) {
+                let (heard, seen) = (speed.scale(clunk), speed.scale(*stop));
+                assert!((heard - seen).abs() < 0.05 / speed.factor(), "{speed:?}: {heard} vs {seen}");
+            }
+            assert_eq!(speed.sound(sounds::PULL).rate, speed.factor());
         }
     }
 

@@ -37,7 +37,7 @@ use crate::casino_speed::CasinoSpeed;
 use crate::lockpick::Help;
 use crate::pause::{AidTime, Paused};
 use crate::script::ScriptState;
-use crate::sfx::PlaySound;
+use crate::sfx::{PlaySound, RatedSound};
 use crate::sim::SimState;
 use crate::{PlaySet, PlayState};
 use bevy::prelude::*;
@@ -401,14 +401,16 @@ fn open(
     let earnings = rt.game.player.casino_earnings.get(&asked.casino).copied().unwrap_or(0);
     rt.game.open_menu(MENU_ROULETTE);
     let help = rules::first_help(&mut rt.game).map(|(title, text)| Help::new(&rt.game, title, &text, &bindings));
+    let casino_speed = tweaks.as_deref().map_or_else(CasinoSpeed::default, |t| t.casino_speed);
     info!(
-        "roulette: open {} ({}): bets {} to {}, {chips} chips carried, earnings {earnings} of {max}, table {}{}",
+        "roulette: open {} ({}): bets {} to {}, {chips} chips carried, earnings {earnings} of {max}, table {}{}, casino speed {}",
         def.name,
         asked.casino,
         table.min_bet,
         table.max_bet,
         def.roulette_model.as_deref().unwrap_or("(none)"),
-        if help.is_some() { "; help message shown (first use)" } else { "" }
+        if help.is_some() { "; help message shown (first use)" } else { "" },
+        casino_speed.name()
     );
     let bet = table.clamp_bet(5);
     let luck_tilt = crate::script::with_world(rt, &mut sim, |rt| fnv_game::casino::player_luck_tilt(&mut rt.game));
@@ -438,7 +440,7 @@ fn open(
         rng: ChaCha8Rng::seed_from_u64(seed(&aid, asked.casino, now)),
         luck_tilt,
         table_ref,
-        speed: tweaks.as_deref().map_or_else(CasinoSpeed::default, |t| t.casino_speed),
+        speed: casino_speed,
     });
     next.set(PlayState::Menu);
 }
@@ -626,7 +628,7 @@ fn refusal_line(r: Refusal) -> &'static str {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply(mut input: MessageReader<RouletteInput>, mut screen: ResMut<RouletteScreen>, mut sim: ResMut<SimState>, time: AidTime, mut stats: ResMut<RouletteStats>, mut next: ResMut<NextState<PlayState>>, mut sounds: MessageWriter<PlaySound>) {
+fn apply(mut input: MessageReader<RouletteInput>, mut screen: ResMut<RouletteScreen>, mut sim: ResMut<SimState>, time: AidTime, mut stats: ResMut<RouletteStats>, mut next: ResMut<NextState<PlayState>>, (mut sounds, mut rated): (MessageWriter<PlaySound>, MessageWriter<RatedSound>)) {
     let now = time.elapsed_secs();
     let mut play = |sound| {
         sounds.write(PlaySound { sound, at: None });
@@ -705,8 +707,8 @@ fn apply(mut input: MessageReader<RouletteInput>, mut screen: ResMut<RouletteScr
                 s.status = None;
                 s.phase = Phase::Spinning { since: now, clip, pocket };
                 stats.spins += 1;
-                info!("roulette: spin (Spin_{clip}): {staked} chips on {} bets; the ball will stop in {}", s.table.bets.len(), rules::pocket_name(pocket));
-                play(sounds::SPIN);
+                info!("roulette: spin (Spin_{clip}): {staked} chips on {} bets; the ball will stop in {}; casino speed {}, the spin takes {:.2}s", s.table.bets.len(), rules::pocket_name(pocket), s.speed.name(), s.speed.scale(SPIN_SECONDS));
+                rated.write(s.speed.sound(sounds::SPIN));
             }
         }
     }
@@ -715,7 +717,7 @@ fn apply(mut input: MessageReader<RouletteInput>, mut screen: ResMut<RouletteScr
 /// The spin's end: the bets paid, the earnings counted; the result shown, then the next
 /// bets (or, banned, the menu closes).
 #[allow(clippy::too_many_arguments)]
-fn step(time: AidTime, mut screen: ResMut<RouletteScreen>, mut next: ResMut<NextState<PlayState>>, mut sim: ResMut<SimState>, script: Option<ResMut<ScriptState>>, mut stats: ResMut<RouletteStats>, mut sounds: MessageWriter<PlaySound>) {
+fn step(time: AidTime, mut screen: ResMut<RouletteScreen>, mut next: ResMut<NextState<PlayState>>, mut sim: ResMut<SimState>, script: Option<ResMut<ScriptState>>, mut stats: ResMut<RouletteStats>, mut rated: MessageWriter<RatedSound>) {
     let Some(s) = screen.0.as_mut() else { return };
     let now = time.elapsed_secs();
     match s.phase {
@@ -727,7 +729,7 @@ fn step(time: AidTime, mut screen: ResMut<RouletteScreen>, mut next: ResMut<Next
                 if let Err(e) = sim.world.add_item(FormId::PLAYER_REF, s.chip, back as i32) {
                     warn!("roulette: winnings of {back} chips not given: {e:?}");
                 }
-                sounds.write(PlaySound { sound: sounds::WIN, at: None });
+                rated.write(s.speed.sound(sounds::WIN));
             }
             s.chips = carried(&sim, s.chip);
             if net >= 0 {
@@ -751,7 +753,8 @@ fn step(time: AidTime, mut screen: ResMut<RouletteScreen>, mut next: ResMut<Next
                 n => trf("You lose {n} chips.", &[("n", &-n)]),
             };
             info!(
-                "roulette: the ball stops in {name}: {} of {} bets win, {back} chips back of {staked}, net {net}; earnings {} of {} (level {}){}",
+                "roulette: the ball stops in {name} {:.2}s after the spin: {} of {} bets win, {back} chips back of {staked}, net {net}; earnings {} of {} (level {}){}",
+                now - since,
                 paid.iter().filter(|p| p.back > 0).count(),
                 paid.len(),
                 s.earnings,
@@ -858,6 +861,11 @@ mod tests {
 
     /// A spin of the wheel on `pocket`, started at 0, at `speed`: the screen, stepped to `until`.
     fn spun(speed: CasinoSpeed, pocket: u8, until: f32) -> RouletteScreen {
+        spun_sounds(speed, pocket, until).0
+    }
+
+    /// As `spun`, with the sounds the step asked for.
+    fn spun_sounds(speed: CasinoSpeed, pocket: u8, until: f32) -> (RouletteScreen, Vec<RatedSound>) {
         let chip = FormId(0x300);
         let mut table = Table::new(1, 100);
         table.bets.push((rules::spot("S01").unwrap(), 5));
@@ -890,10 +898,12 @@ mod tests {
                 speed,
             })))
             .add_message::<PlaySound>()
+            .add_message::<RatedSound>()
             .add_systems(Update, step);
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(until));
         app.update();
-        std::mem::take(app.world_mut().resource_mut::<RouletteScreen>().into_inner())
+        let sounds = app.world_mut().resource_mut::<bevy::ecs::message::Messages<RatedSound>>().drain().collect();
+        (std::mem::take(app.world_mut().resource_mut::<RouletteScreen>().into_inner()), sounds)
     }
 
     #[test]
@@ -909,6 +919,22 @@ mod tests {
         // The same pocket pays the same whatever the speed once both are over.
         let (a, b) = (spun(CasinoSpeed::X1, 17, 10.0).0.unwrap(), spun(CasinoSpeed::X3, 17, 10.0).0.unwrap());
         assert_eq!((a.chips, a.status), (b.chips, b.status));
+    }
+
+    #[test]
+    fn the_result_sound_plays_at_the_scaled_end_of_the_spin_at_the_speeds_rate() {
+        // A pocket the 5 chips on S01 win on, found by trying them.
+        let pocket = (0..38).find(|&p| !spun_sounds(CasinoSpeed::X1, p, 10.0).1.is_empty()).expect("a pocket pays");
+        for speed in CasinoSpeed::ALL {
+            let end = speed.scale(SPIN_SECONDS);
+            let (_, before) = spun_sounds(speed, pocket, end - 0.05);
+            let (_, after) = spun_sounds(speed, pocket, end + 0.05);
+            assert!(before.is_empty(), "{speed:?}: not before the scaled end ({end} s)");
+            assert_eq!(after.len(), 1, "{speed:?}");
+            assert_eq!((after[0].sound, after[0].rate), (sounds::WIN, speed.factor()), "{speed:?}");
+        }
+        // At 3x the sound comes a third as soon as at 1x.
+        assert!((CasinoSpeed::X3.scale(SPIN_SECONDS) - SPIN_SECONDS / 3.0).abs() < 1e-5);
     }
 
     #[test]
