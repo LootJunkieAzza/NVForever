@@ -78,7 +78,7 @@ fn the_masters_actors_that_blow_up_are_their_destruction_stages() {
     assert!(g.destruction(steel).is_some_and(|d| d.stages.is_empty()), "CrTurret02Steel: a DEST with no stage");
 
     let helios = refs.by_edid("VHeliosTurret2REF").expect("HELIOS One's ceiling turret");
-    assert!(g.blows_up_on_death(helios), "HELIOS One's ceiling turret");
+    assert!(g.blows_up_on_death(helios), "HELIOS One's ceiling turret (a templated CREA with no DEST of its own: its template's)");
     let def = g.death_stages(helios).expect("its stage");
     assert_eq!((def.stages[0].explosion, def.stages[0].debris, def.stages[0].debris_count), (Some(EYEBOT_EXPLOSION), Some(ROBOT_GORE_BITS), 3));
 }

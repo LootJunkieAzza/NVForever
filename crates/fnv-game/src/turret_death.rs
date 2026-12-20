@@ -24,15 +24,21 @@ use crate::game::Game;
 use fnv_sim::FormId;
 
 impl Game<'_> {
-    /// The destruction data of `r`'s own creature record (the one its leveled list gave it,
-    /// else its base) when it has at least one stage. Never the player's, and never a
-    /// non-actor's (object damage is [`Game::damage_object`]'s).
+    /// The destruction data of `r`'s creature when it has at least one stage: its own
+    /// record's (its base, or the creature its leveled list gave it), else, for a creature
+    /// that takes its data from a template (HELIOS One's `LvlTurretCeiling2048Robot`, whose
+    /// traits come from a leveled list of `CrTurretCeiling01`-`03`), the first record along
+    /// its template chain that carries one [hypothesis: which template flag supplies
+    /// destruction data is not documented; the turrets' templates carry it]. Never the
+    /// player's, and never a non-actor's (object damage is [`Game::damage_object`]'s).
     pub fn death_stages(&self, r: FormId) -> Option<&DestructionDef> {
         if r == FormId::PLAYER_REF || self.creature_type(r).is_none() {
             return None;
         }
-        let own = self.source_following(r, |_| false).map(|(id, _)| id).or_else(|| crate::functions::base_of(self, r))?;
-        self.destruction(own).or_else(|| crate::functions::base_of(self, r).and_then(|b| self.destruction(b))).filter(|d| !d.stages.is_empty())
+        let own = self.source_following(r, |_| false).map(|(id, _)| id);
+        let traits = self.source_following(r, |d| d.template_traits).map(|(id, _)| id);
+        let chain = self.source_following(r, |_| true).map(|(id, _)| id);
+        [own, traits, chain].into_iter().flatten().find_map(|id| self.destruction(id)).filter(|d| !d.stages.is_empty())
     }
 
     /// Whether `r` is a creature whose destruction stage goes off when a hit kills it (a
