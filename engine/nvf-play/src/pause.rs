@@ -2236,9 +2236,15 @@ impl Window {
 
     /// The first row shown with the marker's middle at `y` down the track (0 its top, 1
     /// its bottom); with no room for the marker to move, `y` as a part of the list.
+    #[cfg(test)]
     fn first_at(self, rows: usize, y: f32) -> usize {
+        self.first_at_upto(rows, y, rows.saturating_sub(self.shown))
+    }
+
+    /// [`Window::first_at`] onto `0..=last`: the list's own last first row, which in columns
+    /// is [`sv::last_first`], past `rows - shown` (#8312, peer review on #8315).
+    fn first_at_upto(self, rows: usize, y: f32, last: usize) -> usize {
         let Some((_, h)) = self.marker(rows, 0) else { return 0 };
-        let last = rows - self.shown;
         let track = self.track().max(0.0);
         let travel = track - h;
         let at = if travel > 0.0 { (y * track - h / 2.0) / travel } else { y };
@@ -4239,6 +4245,21 @@ struct ControlState {
     hold_time: f32,
     double_tap: f32,
     combo_window: f32,
+}
+
+/// The first row shown with the scroll bar's track touched or dragged at `y` ([`Window::first_at`])
+/// for a list of `rows` whose last first row is `last`: in `cols` columns of `per` lines onto
+/// the nearest column's start, so a pointer held still keeps the window still (#8312, peer
+/// review on #8315; `settle_columns` rounds by the way the window moved, which swings
+/// between two column starts frame after frame while the pointer stays).
+fn track_first(w: Window, rows: usize, y: f32, last: usize, cols: usize, per: usize) -> usize {
+    let at = w.first_at_upto(rows, y, last);
+    if cols > 1 {
+        let per = per.max(1);
+        ((at + per / 2) / per * per).min(last)
+    } else {
+        at
+    }
 }
 
 /// Whether row `id` takes A and D as Left and Right (a slider, a list; a switch takes the
@@ -6538,15 +6559,16 @@ fn choose(
             by = next as i64 - first as i64;
             scrolled = true;
         }
+        let on_track = |y: f32| track_first(w, n, y, last, cols, per);
         if let Some(track_y) = touch_action.track {
-            first = w.first_at(n, track_y);
+            first = on_track(track_y);
             by = 0;
             scrolled = true;
         }
         if view.bar_dragging {
             if mouse.pressed(MouseButton::Left) {
                 if let Some(p) = meters.iter().find(|(b, _)| **b == PauseButton::ScrollTrack).and_then(|(_, at)| at.normalized) {
-                    first = w.first_at(n, p.y + 0.5);
+                    first = on_track(p.y + 0.5);
                     scrolled = true;
                 }
             } else {
@@ -7836,6 +7858,36 @@ mod tests {
         // One list: unchanged, the last full window.
         let at = Some(54);
         assert_eq!(settings_first(&e, 40, 40, at, lines, lines), 35);
+    }
+
+    /// Peer review on #8315: the scroll bar's marker held still in columns keeps the window
+    /// still. Held at the track's foot it lands on the last column's start (40 for 55 rows in
+    /// two columns of ten), not on `rows - shown` (35), which `settle_columns` rounded to 30
+    /// and 40 by turns; held part-way down it stays on one column's start.
+    #[test]
+    fn a_held_scroll_bar_in_columns_keeps_the_window_still() {
+        let (n, lines, cols, per) = (55, 20, 2, 10);
+        let w = settings_window_in(lines, cols, OPTION_ROW);
+        let last = crate::settings_view::last_first(n, lines, per);
+        assert_eq!(w.first_at_upto(n, 1.0, last), 40, "the foot of the track: the last start");
+        for y in [1.0, 0.9, 0.5, 0.31, 0.3, 0.29, 0.0] {
+            let mut seen = Vec::new();
+            for start in [0, 40] {
+                let mut scroll = start;
+                for _ in 0..4 {
+                    let first = settle_columns(track_first(w, n, y, last, cols, per), scroll, None, per, lines, n);
+                    scroll = first;
+                    seen.push(scroll);
+                }
+            }
+            assert!(seen.windows(2).all(|p| p[0] == p[1]), "held at {y}: {seen:?}");
+            assert!(seen[0].is_multiple_of(per) && seen[0] <= last, "held at {y}: {seen:?}");
+        }
+        assert_eq!(track_first(w, n, 1.0, last, cols, per), 40);
+        assert_eq!(track_first(w, n, 0.0, last, cols, per), 0);
+        // One list: as before, the last full window.
+        let one = settings_window_in(lines, 1, OPTION_ROW);
+        assert_eq!(track_first(one, n, 1.0, n - lines, 1, lines), 35);
     }
 
     /// #7958: a list that ends part-way down a column: the window scrolls on to show that last
