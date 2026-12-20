@@ -213,10 +213,14 @@ pub fn lying_spot(p: &EntryPoint) -> [f32; 2] {
 }
 
 /// Whether the bed markers `a` and `b` lead to the same sleeping place: the same marker,
-/// or lying spots closer than [`SLEEPER_WIDTH`] [design, #9016].
+/// lying spots closer than [`SLEEPER_WIDTH`], or lying spots that crossed, each carried
+/// past the other (their order from `a` to `b` the reverse of the markers'): a twin bed
+/// whose sides are nearer each other than [`BED_REACH`] leads both to its middle all the
+/// same (peer review on #9063) [design, #9016].
 pub fn one_sleeping_place(a: &EntryPoint, b: &EntryPoint) -> bool {
     let ([ax, ay], [bx, by]) = (lying_spot(a), lying_spot(b));
-    a.index == b.index || (ax - bx).hypot(ay - by) < SLEEPER_WIDTH
+    let crossed = (bx - ax) * (b.pos[0] - a.pos[0]) + (by - ay) * (b.pos[1] - a.pos[1]) < 0.0;
+    a.index == b.index || (ax - bx).hypot(ay - by) < SLEEPER_WIDTH || crossed
 }
 
 /// Whether furniture with these markers takes one user per marker rather than one in
@@ -904,6 +908,29 @@ mod tests {
         // One side alone, or none: one place.
         assert_eq!(sleeping_places(&queen[..1]), 1);
         assert_eq!(sleeping_places(&[]), 1);
+    }
+
+    /// Peer review on #9063: a narrow twin bed whose sides are nearer each other than the
+    /// clip's reach (±30 here) carries each sleeper past the middle: the spots cross, 76.8
+    /// apart, and are still one place. Two markers side by side on one edge, facing the
+    /// same way, do not cross.
+    #[test]
+    fn crossed_lying_spots_are_one_sleeping_place() {
+        let narrow = entry_points(&two_sided_bed(30.0), [10.0, -20.0, 0.0], 0.7, 1.0);
+        let [a, b] = [lying_spot(&narrow[0]), lying_spot(&narrow[1])];
+        assert!(((a[0] - b[0]).hypot(a[1] - b[1]) - 76.8).abs() < 0.5, "{a:?} {b:?}");
+        assert!(one_sleeping_place(&narrow[0], &narrow[1]));
+        assert!(one_sleeping_place(&narrow[1], &narrow[0]));
+        assert_eq!(sleeping_places(&narrow), 1);
+        assert!(place_taken(&narrow, &[1], &narrow[0]));
+        let side_by_side = entry_points(
+            &[Marker { offset: [-50.0, 0.0, 0.0], orientation: 0, ref_1: 1, ref_2: 1 }, Marker { offset: [50.0, 0.0, 0.0], orientation: 0, ref_1: 2, ref_2: 2 }],
+            [0.0; 3],
+            0.0,
+            1.0,
+        );
+        assert!(!one_sleeping_place(&side_by_side[0], &side_by_side[1]));
+        assert_eq!(sleeping_places(&side_by_side), 2);
     }
 
     #[test]

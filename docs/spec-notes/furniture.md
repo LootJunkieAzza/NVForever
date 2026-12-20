@@ -226,7 +226,8 @@ in the engine: §7.
    [design]. A bed marker's sleeping place is the spot its getting-in clip leaves the
    body, taken as 68.4 units ahead of the marker (`bedleft_enter`'s forward travel, §4);
    markers whose spots are under 40 units apart (about a body's width lying on its side,
-   an engineering number) are one place (`fnv_actor::furniture::one_sleeping_place`):
+   an engineering number), or whose spots crossed (each carried past the other: sides
+   nearer each other than the reach), are one place (`fnv_actor::furniture::one_sleeping_place`):
    a twin bed's two sides lead to its middle and take one sleeper, a queen bed with both
    sides enabled (`BedQueenBothSides`) takes two, one per half [design, #9016: in a player
    report Johnson and Ruby Nash both had `PrimmNashSleepPackage` on one
