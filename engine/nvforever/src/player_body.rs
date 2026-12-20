@@ -4209,6 +4209,12 @@ fn back_share(dirs: Option<[(Dir, f32); 2]>) -> f32 {
 /// detection reads) is the controls', which no idle touches.
 fn crouch_under_idle(a: &mut Animator, crouch: Option<&Arc<Clip>>, special: &IdleSlot<Arc<Clip>>) -> bool {
     let Some(clip) = crouch else { return false };
+    // A scene that holds the view places it itself, also while the idle before it fades
+    // out and after it: its layer is an idle's too, so the settling below would keep the
+    // crouch over it for the whole scene.
+    if special.shown().any(|(p, _)| p.holds) {
+        return false;
+    }
     let under_idle = special.shown().any(|(p, _)| !p.holds);
     // After the idle the crouch stays until the idle's own layer has faded out (it may key
     // the node, above the stance's clips) and the stance's idle is back in full (what of
@@ -7283,6 +7289,27 @@ mod tests {
                 assert!(high > 117.0, "{what}: the idle stood the view up ({high:.2}), the report's case");
             }
         }
+
+        // A scene that holds the view, started while the script's idle shows: the crouch
+        // goes once it shows, and does not stay for the scene as the idle's settling.
+        a.layers.clear();
+        for _ in 0..60 {
+            frame(&mut a, &mut idles, Some(&crouch));
+        }
+        idles.first.start_clip(IdleSource::Script, use_idle.clone(), play());
+        for _ in 0..40 {
+            frame(&mut a, &mut idles, Some(&crouch));
+        }
+        assert!(idles.first.covers() && a.layer(&crouch, TAG_CROUCH).is_some(), "the crouch kept under the script's idle");
+        let before = idles.first.cur.take();
+        idles.first.start_clip(IdleSource::Script, use_idle.clone(), play());
+        idles.first.prev = before;
+        idles.first.cur.as_mut().expect("the holding scene").holds = true;
+        for _ in 0..40 {
+            frame(&mut a, &mut idles, Some(&crouch));
+        }
+        assert!(idles.first.prev.is_none() && idles.first.playing().is_some_and(|p| p.holds), "the holding scene alone shows");
+        assert!(!crouch_under_idle(&mut a, Some(&crouch), &idles.first), "the holding scene places the view itself");
     }
 
     /// #5443: a weapon's own hand grip is played in the first-person arms rig as on the
