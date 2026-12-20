@@ -672,14 +672,16 @@ fn send(form: &mut Form, saves: &mut MessageWriter<nvf_play::save::SaveRequest>,
     start_sending(form);
 }
 
-/// The form's fields that say which nightly `build` is, as the session summary does: the
+/// The form's fields that say which nightly or profiler build `build` is, as the session summary does: the
 /// bare build id (`20261210.1`), left out when the nightly was built without one; nothing
 /// at all on a stable build.
 fn build_fields(build: &nvf_build::Build) -> Vec<(&'static str, String)> {
-    let Some(id) = &build.nightly else { return Vec::new() };
-    let mut fields = vec![("channel", "nightly".to_string())];
-    if !id.is_empty() {
-        fields.push(("build_id", id.clone()));
+    if build.channel == nvf_build::Channel::Stable {
+        return Vec::new();
+    }
+    let mut fields = vec![("channel", build.channel.as_str().to_string())];
+    if let Some(id) = build.id.as_deref().filter(|i| !i.is_empty()) {
+        fields.push(("build_id", id.to_string()));
     }
     fields
 }
@@ -1120,6 +1122,8 @@ mod tests {
         // A nightly built without an id says it is one and sends no id.
         let bare = nvf_build::Build::from_vars("0.9.2", Some("nightly"), None);
         assert_eq!(build_fields(&bare), vec![("channel", "nightly".to_string())]);
+        let profiler = nvf_build::Build::from_vars("0.9.2", Some("profiler"), Some("20261210.1"));
+        assert_eq!(build_fields(&profiler), vec![("channel", "profiler".to_string()), ("build_id", "20261210.1".to_string())]);
     }
 
     #[test]
