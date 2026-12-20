@@ -4429,11 +4429,15 @@ impl Ai {
                 // At an idle marker it faces the marker's way while its idles play
                 // (`Ai::idle_marker`), as a sandbox at one does (`Sandbox::next`) and a
                 // Use Item At at one does (`use_it`) [design, #5544].
-                // So it does at an xMarkerHeading (#9092).
-                if is_idle_marker(game, point) || is_heading_marker(game, point) {
-                    a.face_to = game.world.placed.get(point).map(|p| p.rot[2]);
+                // So it does at an xMarkerHeading, logged as an arrival's facing (#9092).
+                let heading = (is_idle_marker(game, point) || is_heading_marker(game, point)).then(|| game.world.placed.get(point).map(|p| p.rot[2])).flatten();
+                if heading.is_some() {
+                    a.face_to = heading;
                 }
                 self.log(game, actor, AiEvent::PatrolWait { patrol_point: point, seconds });
+                if let Some(heading) = heading.filter(|_| is_heading_marker(game, point)) {
+                    self.log(game, actor, AiEvent::ArrivalFacing { heading });
+                }
                 // A patrol point that is furniture is used for the idle time
                 // [observed: Gomorrah's courtesans (vGOMVarProstitutes, the template's
                 // DefaultPatrolCasual to "Near linked reference") are linked to
