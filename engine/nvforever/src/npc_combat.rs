@@ -2633,9 +2633,18 @@ pub(crate) fn fight(
                 }
                 if let Some(cv) = t.cover {
                     let from_chest = shooters.iter().find(|(k, _)| *k == cv.from).map_or(tchest, |(_, p)| *p);
-                    if !cv.edge.faces(from_chest) || (cv.edge.mid[0] - tfeet[0]).hypot(cv.edge.mid[1] - tfeet[1]) > want.1 {
+                    let hidden_from = || if cv.from == target.0 { target_name.clone() } else { tactics::who(g, FormId(cv.from)) };
+                    if let Some(end) = tactics::cover_ends(&cv, from_chest, tfeet, want.1) {
                         t.cover = None;
-                        info!("npc combat: {name} gives up its cover: {} is no longer behind it", if cv.from == target.0 { target_name.clone() } else { tactics::who(g, FormId(cv.from)) });
+                        match end {
+                            tactics::CoverEnd::NotBehind => info!("npc combat: {name} gives up its cover: {} is no longer behind it", hidden_from()),
+                            tactics::CoverEnd::AtCover => {
+                                // The one it hides from, or its target if that is nearer.
+                                let off = |p: [f32; 3]| (cv.edge.mid[0] - p[0]).hypot(cv.edge.mid[1] - p[1]);
+                                let (who, d) = if off(tfeet) < off(from_chest) { (target_name.clone(), off(tfeet)) } else { (hidden_from(), off(from_chest)) };
+                                info!("npc combat: {name} gives up its cover: {who} is at it ({d:.0} units from its edge)");
+                            }
+                        }
                     } else if range_hold == Some(RangeHold::Far) && !matches!(cv.phase, Phase::Going) {
                         // Out of reach from its cover: it leaves it to close in (§16).
                         t.cover = None;
@@ -2727,7 +2736,8 @@ pub(crate) fn fight(
                     // A creature with a melee arm strikes instead, unless its style is
                     // Ranged Only (`body_weapons`: it takes up no melee arm then).
                     let strikes = strikes_near.contains(&id) && !ranged_only;
-                    if near && !barred(t, PostKind::BackOff) && !strikes {
+                    // Only from a target it sees (`tactics::steps_back`, #8979).
+                    if tactics::steps_back(near, sees) && !barred(t, PostKind::BackOff) && !strikes {
                         // On to the step it is taking; reached, another one.
                         let at = match current.filter(|p| (p.at[0] - feet[0]).hypot(p.at[1] - feet[1]) >= tactics::AT_POST) {
                             Some(p) => p.at,
@@ -3023,6 +3033,15 @@ pub(crate) fn fight(
             // target through every phase of the attack [observed 2026-10-25, observer
             // campaign fiend_facing]. Not while it flees ([`runs_off`]).
             let running_off = runs_off(flight);
+            // One of the Ghost People dodges with a sidestep (§17.1; `Residents::sidesteps`:
+            // its folder has the steps left, right and back) and faces its target for the
+            // dodge, its legs stepping, as a person's do [design, #8449].
+            // The same for its step back from a target too near (a grenade's blast):
+            // turned away to walk, it lost sight of its target and came back.
+            let stepping = fighter.dodge.is_some() || g.awareness.tactics.posts.get(&me).is_some_and(|p| p.kind == PostKind::BackOff);
+            if !person && stepping && sees && residents.as_deref().is_some_and(|r| r.runs(id) && r.sidesteps(me)) {
+                f.locks.insert(id, (target.0, tfeet));
+            }
             // Who the AI does not run stands as it was put (and fires as it stands, above).
             if person && sees && !running_off && !reacting && residents.as_deref().is_some_and(|r| r.runs(id)) {
                 f.locks.insert(id, (target.0, tfeet));
@@ -3255,7 +3274,10 @@ pub(crate) fn fight(
                     // cannot fall through to a firearm cycle or its pending shots.
                     let previous = f.grenade_at.get(&id).copied();
                     let mut deadline = previous;
-                    let input = ThrowInput { target, clock, ready: ready && !fleeing && person, origin: eyes, target_at: tfeet, gravity };
+                    // People, and of the creatures the Ghost People alone (#8449; owner
+                    // decision 2026-12-19: `fnv_game::ghost_people`); a Ghost holds a
+                    // grenade where its folder has the stance (`outfits::arm_creatures`).
+                    let input = ThrowInput { target, clock, ready: ready && !fleeing && (person || g.is_ghost_people(me)), origin: eyes, target_at: tfeet, gravity };
                     let decision = npc_grenades::plan(
                         &mut deadline,
                         input,
@@ -3712,8 +3734,13 @@ pub(crate) fn fight(
                         if let (Some(s), true) = (style, clock >= fighter.maneuver_until && !fleeing) {
                             let walk = residents.as_deref().map_or(DEFAULT_WALK, |r| r.alert_speeds(me).walk) * g.awareness.pace_of(me);
                             let rolls = [(); 5].map(|_| next_unit(&mut f.maneuver_rng));
-                            let chance = fnv_game::combat_style::dodge_chance(s, fatigue, walk, under_attack);
-                            match fnv_game::combat_style::maneuver(s, fatigue, walk, under_attack, !fighter.blows.is_empty(), rolls) {
+                            // The speed its Encumbered Speed Modifier reads: for the
+                            // Ghost People the usual 110 when nothing slows them
+                            // (`Game::dodge_speed`, #8449), for everyone else its
+                            // walking speed as before (owner decision 2026-12-19).
+                            let encumbered = g.dodge_speed(me, walk);
+                            let chance = fnv_game::combat_style::dodge_chance(s, fatigue, encumbered, under_attack);
+                            match fnv_game::combat_style::maneuver(s, fatigue, encumbered, under_attack, !fighter.blows.is_empty(), rolls) {
                                 fnv_game::combat_style::Maneuver::Dodge(dir, secs) => match dodge_point(feet, tfeet, dir, walk * secs, want.0) {
                                     Some(at) => {
                                         fighter.maneuver_until = clock + secs;

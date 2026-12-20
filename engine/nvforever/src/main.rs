@@ -188,6 +188,7 @@ mod game_digest;
 mod graphics;
 mod grass;
 mod grass_fire_fx;
+mod ground_dust;
 mod head_look;
 mod rigid_head_probe;
 mod idles;
@@ -203,6 +204,7 @@ mod cloud_archetypes;
 mod cloud_height;
 mod physical_aerial;
 mod physical_aerial_hook;
+mod environment_light;
 mod physical_ibl;
 mod lut;
 mod tone_presets;
@@ -738,11 +740,11 @@ struct Args {
     #[arg(long)]
     latency_reduction: bool,
     /// Frame generation: `fsr` (the default with no value) for FSR 3.1's, a frame made between
-    /// each two real frames from optical flow and the motion FSR gets (frame_gen.rs; needs --fsr,
-    /// any mode, and vsync), or `dlss` for NVIDIA's DLSS Frame Generation through Streamline
-    /// (dlss/frame_gen.rs; needs DLSS's frame generation files, an upscaler and vsync off), or
-    /// `off`. Turns latency reduction on with it. Once any setting is saved, NVForever.ini's Frame
-    /// generation row wins over this flag, as for every row.
+    /// each two real frames from optical flow and the motion the upscaler gets (frame_gen.rs; needs
+    /// --upscaler fsr or dlss, any mode, and vsync), or `dlss` for NVIDIA's DLSS Frame Generation
+    /// through Streamline (dlss/frame_gen.rs; needs DLSS's frame generation files, an upscaler and
+    /// vsync off), or `off`. Turns latency reduction on with it. Once any setting is saved,
+    /// NVForever.ini's Frame generation row wins over this flag, as for every row.
     #[arg(long, num_args = 0..=1, default_missing_value = "fsr", value_parser = parse_frame_generation)]
     frame_generation: Option<frame_gen::FrameGenKind>,
     /// With --play: draw the text overlay (the developer's position, loading counts and
@@ -1561,6 +1563,12 @@ static BUILT_FROM: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLo
 /// build.rs `commit_file`), before [`run`]: the first log line says it.
 pub fn built_from(commit: Option<&'static str>) {
     let _ = BUILT_FROM.set(commit);
+}
+
+/// The commit [`built_from`] was told, when the executable's stamp holds one (the
+/// benchmark report's build, #5089).
+pub(crate) fn build_commit() -> Option<&'static str> {
+    BUILT_FROM.get().copied().flatten()
 }
 
 /// The first log line: `nvforever: built from commit <sha>`, which the smoke runner and a
@@ -2655,7 +2663,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_systems(Startup, move || info!("{line}"));
     }
     // Under Physical lighting the line says which of the two has the environment map: the cube
-    // only once the reflection gate goes in (lights.rs logs it; physical_ibl.rs logs the
+    // only once the reflection gate goes in (lights.rs logs it; environment_light.rs logs the
     // sky's light when it reaches a camera).
     app.add_systems(Startup, move || {
         info!(
@@ -2690,6 +2698,19 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_systems(Startup, move || info!("scene cube: off ({why})"));
     }
     scene_cube::install(&mut app, scene_mode, &scene_source);
+    // The views' environment light (environment_light.rs, #6467 slice 1): the one writer of
+    // Bevy's `EnvironmentMapLight`, in every run (the reflection field's camera A included).
+    // The mount's reflecting sets are asked only under Physical lighting, where `run_switch`
+    // asked them above with both rows on: with the display-value lighting asking here would
+    // build the mount's set index before the log exists and lose its line, and every pair the
+    // table gives there needs the synthetic cube, which reflection_sky.rs makes only where the
+    // mount has a reflecting set (`decide`).
+    app.add_plugins(environment_light::EnvironmentLightPlugin(environment_light::EnvironmentLightRun {
+        lighting: if physical_pbr { environment_light::Lighting::Physical } else { environment_light::Lighting::Display },
+        rows: environment_light::Rows { reflections, authored, scene: scene_mode.is_some() },
+        reflecting_sets: !physical_pbr || reflection_run,
+        gate: nvf_assets::reflection_cube::gate_state,
+    }));
     // The developer aid NVF_PLAY_DEBUG_ENV_LIGHT_LOG=1 (env_light_log.rs, #6467): one line per
     // change of the world camera's environment sources, each source's light up, toward the
     // horizon and down in one unit; only in a build with the aids, and nothing is added without it.

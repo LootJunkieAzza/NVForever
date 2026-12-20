@@ -140,6 +140,9 @@ const OVER_LIFT: i32 = 1000;
 const TAG_PIPBOY: u32 = 90;
 /// The glance checked on the third-person body (`pipboy_check.rs`).
 const TAG_CHECK: u32 = 91;
+/// The crouch kept under an idle on the first-person rig while sneaking
+/// ([`ClipKey::Crouch`], [`crouch_under_idle`]).
+const TAG_CROUCH: u32 = 92;
 /// The Pip-Boy clip fades in over its first 8 frames [observed: its `Blend: 8` key;
 /// hypothesis: frames at 30 a second, as for idles] and out over its last 8 going down
 /// [design].
@@ -684,6 +687,10 @@ enum ClipKey {
     /// The weapon type's idle (`1hmidle.kf`, `sneak1hmidle.kf`) with only its tracks on
     /// weapon parts (`##…` nodes): the Ripper's running chain (#5805).
     WeaponParts(Stance, &'static str),
+    /// The sneaking idle (`sneakmtidle.kf`) with only its `Bip01 NonAccum` track, lifted
+    /// over every other clip: the crouch kept under an idle on the first-person rig
+    /// ([`crouch_under_idle`], #8917).
+    Crouch,
 }
 
 impl ClipKey {
@@ -720,6 +727,7 @@ impl ClipKey {
                 own.into_iter().chain([format!("{p}idle.kf")]).collect()
             }
             ClipKey::PipBoyCheck => vec![crate::pipboy_check::GLANCE_CLIP.to_string()],
+            ClipKey::Crouch => idle_clips(Stance::Sneak),
             ClipKey::PipBoy(female) => {
                 let own = if female { vec!["locomotion\\female\\pipboyfemale.kf".to_string()] } else { Vec::new() };
                 own.into_iter().chain(["locomotion\\male\\pipboy.kf".to_string()]).collect()
@@ -740,8 +748,29 @@ fn other_side(d: Dir) -> Dir {
 /// `clip` with only its transform tracks on weapon parts (nodes named `##…`), nothing
 /// else; `None` when it has none.
 fn weapon_parts_clip(clip: &Clip) -> Option<Clip> {
+    tracks_only(clip, |n| n.starts_with("##"))
+}
+
+/// The node the first-person sneaking clips lower by 40 units: the crouch
+/// (docs/spec-notes/animation.md §9.5).
+const CROUCH_NODE: &str = "Bip01 NonAccum";
+
+/// The sneaking idle's crouch alone ([`ClipKey::Crouch`]): its `Bip01 NonAccum` track,
+/// lifted by [`OVER_LIFT`] so that it takes that node from an idle that keys it too.
+/// `None` when the clip does not key the node.
+fn crouch_clip(clip: &Clip) -> Option<Clip> {
+    let mut c = tracks_only(clip, |n| n.eq_ignore_ascii_case(CROUCH_NODE))?;
+    for p in &mut c.priorities {
+        *p += OVER_LIFT;
+    }
+    Some(c)
+}
+
+/// `clip` with only the transform tracks whose node `keep` names, and none of its other
+/// keys; `None` when it keeps none.
+fn tracks_only(clip: &Clip, keep: impl Fn(&str) -> bool) -> Option<Clip> {
     let mut c = clip.clone();
-    let keep: Vec<bool> = c.tracks.iter().map(|(n, _)| n.starts_with("##")).collect();
+    let keep: Vec<bool> = c.tracks.iter().map(|(n, _)| keep(n)).collect();
     if !keep.contains(&true) {
         return None;
     }
@@ -1151,6 +1180,8 @@ struct Rig {
     /// The weapon is in the hand with no draw, attack or reload clip playing, and the
     /// parts' pose then was logged ([`pose_rig`]).
     idle_logged: bool,
+    /// An idle covers the crouch this rig keeps under it ([`crouch_under_idle`]), for the log.
+    crouch_kept: bool,
     /// Down the sights: the most the spine was turned back to the sights clip's facing
     /// since the sights went up ([`keep_sights_facing`]; logged as they come down).
     sights_turned: Option<f32>,
@@ -1782,6 +1813,19 @@ impl Rig {
                 debug!("player rig: {path} moves {} weapon parts while the weapon is in hand", clip.tracks.len());
                 return Some(Arc::new(ClipInfo::new(path, Arc::new(clip), None)));
             }
+            // The crouch alone, kept by its file's path too: a RefreshAnimData clears the
+            // rig's choices (`apply_anim_overrides`), and a new copy would start a second
+            // layer that fades in over the first.
+            if matches!(key, ClipKey::Crouch) {
+                let norm = format!("{}#crouch", fnv_vfs::normalize(&path));
+                if let Some(cached) = self.clip_info_by_path.get(&norm) {
+                    return cached.clone();
+                }
+                let info = ctx.clip(&path).and_then(|full| crouch_clip(&full)).map(|c| Arc::new(ClipInfo::new(path.clone(), Arc::new(c), None)));
+                debug!("player {:?} rig: the crouch under an idle from {path}: {}", self.view, if info.is_some() { "its Bip01 NonAccum" } else { "none (no Bip01 NonAccum track)" });
+                self.clip_info_by_path.insert(norm, info.clone());
+                return info;
+            }
             let norm = fnv_vfs::normalize(&path);
             if let Some(cached) = self.clip_info_by_path.get(&norm) {
                 return cached.clone();
@@ -2276,7 +2320,7 @@ impl PlayerBody {
             clips: HashMap::new(), clip_info_by_path: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, pipboy_clip: None, head: None,
             eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None,
             script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, idle_weapon_logged: None, attached: None,
-            weapon_model: None, weapon_root: Transform::IDENTITY, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
+            weapon_model: None, weapon_root: Transform::IDENTITY, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false, crouch_kept: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
             sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown, seen: None, furniture: None, furniture_over: None,
@@ -2378,7 +2422,7 @@ impl PlayerBody {
                 eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None, script_used: None, translate: None,
                 weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, idle_weapon_logged: None, attached: None,
                 weapon_model: None, weapon_root: Transform::IDENTITY, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(),
-                idle_logged: false, sights_turned: None, muzzle: None, muzzle_entity: None,
+                idle_logged: false, crouch_kept: false, sights_turned: None, muzzle: None, muzzle_entity: None,
                 casing: None, casing_entity: None, sighting: None, sighting_entity: None, scope_eye: None, sight_relief: None, sights_line: SightsLine::default(),
                 use_lens: false, drawn: Vec::new(), spawned_forms: Vec::new(), shown: Some(false), seen: None,
                 furniture: None, furniture_over: None, since_attack: f32::INFINITY, attack_loop: None,
@@ -2635,6 +2679,7 @@ fn toggle_iron_sights(input: nvf_play::bindings::ControlInput, mut body: ResMut<
 impl Plugin for PlayerBodyPlugin {
     fn build(&self, app: &mut App) {
         crate::idles::install_inspect_cancellation(app);
+        crate::idles::install_activate_idle_hold(app);
         // Furniture (`furniture.rs`) says what the body plays before it is posed.
         app.insert_resource(PlayerBody { first_person_body: self.first_person_body, weapon_sway: self.weapon_sway, head_bob: self.head_bob, weapon_lower: self.weapon_lower, true_iron_sights: self.true_iron_sights, third_motion: ThirdMotionSettings { on: self.third_motion, ..default() }, ..default() })
             .init_resource::<crate::furniture::BodyOverride>()
@@ -3859,7 +3904,7 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
         weapon_emitter: None,
         weapon_materials: None,
         weapon_parts: Vec::new(),
-        idle_logged: false,
+        idle_logged: false, crouch_kept: false,
         sights_turned: None,
         muzzle: None,
         muzzle_entity: None,
@@ -4145,6 +4190,47 @@ fn back_share(dirs: Option<[(Dir, f32); 2]>) -> f32 {
     })
 }
 
+/// Sneaking in first person, keep the crouch under an idle on the first-person rig that
+/// does not hold the view (a script's item use, B42 Interact, Inject and Loot; an
+/// activation's drink): lay `crouch` ([`ClipKey::Crouch`], `None` when not sneaking or
+/// the rig's folder has no crouch) over the rig's clips while such an idle shows, and
+/// after it until the idle has faded out and the stance's own idle is back in full. Returns whether it is
+/// laid. Call between [`Animator::begin`] and [`Animator::end`], after the frame's other
+/// clips are asked for.
+///
+/// Once an idle covers the rig its other clips are not played, the sneaking ones with
+/// them, and the view rose the 40 units they lower `Bip01 NonAccum` by; it came down
+/// again as the idle faded out (player report R-CSSYCXFY, #8917: B42 Interact, Inject
+/// and Loot "stand up abruptly before crouching back down") [design: the crouch is the
+/// player's stance, which no idle asked to change; what the original does with a
+/// standing idle played while crouched is observer check 8917-idle-while-crouched].
+/// The crouch takes the node outright, so an idle that keys `Bip01 NonAccum` itself
+/// moves it no more while the player sneaks; a scene that holds the view ([`crate::idles::Playing::holds`])
+/// places the view itself and keeps it. Only the pose: the sneaking itself (what
+/// detection reads) is the controls', which no idle touches.
+fn crouch_under_idle(a: &mut Animator, crouch: Option<&Arc<Clip>>, special: &IdleSlot<Arc<Clip>>) -> bool {
+    let Some(clip) = crouch else { return false };
+    // A scene that holds the view places it itself, also while the idle before it fades
+    // out and after it: its layer is an idle's too, so the settling below would keep the
+    // crouch over it for the whole scene.
+    if special.shown().any(|(p, _)| p.holds) {
+        return false;
+    }
+    let under_idle = special.shown().any(|(p, _)| !p.holds);
+    // After the idle the crouch stays until the idle's own layer has faded out (it may key
+    // the node, above the stance's clips) and the stance's idle is back in full (what of
+    // the node the stance's clips do not take yet would be the bind pose's).
+    let idle_layer = a.layers.iter().any(|l| (TAG_SPECIAL..TAG_SPECIAL + 1000).contains(&l.tag));
+    let stance_short = a.layers.iter().find(|l| l.tag == TAG_IDLE && !l.is_leaving()).is_none_or(|l| l.ease < 1.0);
+    let settling = a.layer(clip, TAG_CROUCH).is_some() && (idle_layer || stance_short);
+    if !(under_idle || settling) {
+        return false;
+    }
+    // At once: under it the stance's clips put the node where the crouch does.
+    a.want(clip, TAG_CROUCH, 1.0, Mode::Loop, 0.0);
+    true
+}
+
 /// Pose `rig` for the frame, apply the weapon events, place it at its root; returns the
 /// eye (game space): the camera node in first person, between the eyes in third. With
 /// it, in first person while an idle drives the camera node, the node's rotation (game
@@ -4153,7 +4239,8 @@ fn back_share(dirs: Option<[(Dir, f32); 2]>) -> f32 {
 /// Once an idle covers the rig (it has faded in, or fades in over the idle before it)
 /// the rig's other clips are not played: a special idle takes the place of what the body
 /// would do by itself [hypothesis: the clips of the opening share track priorities with
-/// the standing idle, so both cannot play; idles.md §4].
+/// the standing idle, so both cannot play; idles.md §4]. Sneaking, the crouch stays
+/// under it ([`crouch_under_idle`]).
 fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &mut ActorCtx, (transforms, parents, script_edited): (&mut Query<&mut Transform>, &Query<&ChildOf>, &ScriptEditedQuery)) -> Option<(Vec3, Option<IdleView>)> {
     let Posed { root, look_pitch, special, sequences, sequence_dt, pipboy_dt, pipboy, glance, pipboy_seek, check, sway, sights, motion } = posed;
     let motion = motion.filter(|_| rig.view == View::Third);
@@ -4474,6 +4561,8 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         let place = if rest.is_some() && rest == rig.holstered_weapon { "at the holster clip's place" } else { "at its bind transform" };
         info!("player {:?} rig: during an idle, the holstered weapon hangs from {on} {place}", rig.view);
     }
+    // Sneaking in first person: the crouch an idle on the rig keeps ([`crouch_under_idle`]).
+    let crouch = (rig.view == View::First && f.stance == Stance::Sneak).then(|| rig.clip(ctx, ClipKey::Crouch)).flatten();
     let a = &mut rig.animator;
     a.begin();
     let is_aim = |tag: u32| (TAG_AIM..TAG_AIM + 3).contains(&tag);
@@ -4620,6 +4709,11 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
             view_driven = true;
             preserve_look &= p.gameplay_overlay;
         }
+    }
+    let kept = crouch_under_idle(a, crouch.as_ref().map(|c| &c.clip), special);
+    if kept != rig.crouch_kept {
+        rig.crouch_kept = kept;
+        info!("player {:?} rig: {}", rig.view, if kept { "sneaking under an idle: the crouch is kept" } else { "the crouch is the stance's own again" });
     }
     for sequence in sequences {
         let tag = 0x4000_0000 | sequence.request.serial;
@@ -6684,12 +6778,12 @@ fn drive_body(
         m.lower_told = m.lower.down;
         info!("weapon lowering: {}", if m.lower.down { if control.lowered { "lowered by hand" } else if ahead.friendly { "lowered for a friendly actor ahead" } else { "lowered against a surface ahead" } } else { "raised" });
     }
-    let sway = crate::weapon_lower::then(sway, crate::weapon_lower::pose(lowered, crate::weapon_lower::weight(prefix)));
+    let sway = crate::weapon_lower::then(sway, crate::weapon_lower::pose(lowered, crate::weapon_lower::weight(prefix), crate::weapon_lower::turns_in(prefix)));
     // Sprinting lowers the gun further (`sprint_view.rs`), faded where the arms are not the
     // player's.
     let sprint_pose = m.sprint.pose_share(sprint_share, idles.held.is_none() && !idles.first.covers() && pipboy.is_none(), dt);
     let sprint_weight = if prefix == UNARMED { crate::sprint_view::FISTS } else { crate::weapon_lower::weight(prefix) };
-    let sway = crate::weapon_lower::then(sway, crate::sprint_view::pose(sprint_pose, sprint_weight));
+    let sway = crate::weapon_lower::then(sway, crate::sprint_view::pose(sprint_pose, sprint_weight, crate::weapon_lower::turns_in(prefix)));
     // True iron sights: brought up at their own pace while the view zooms in, for the
     // guns whose model has a sighting node, while the player looks through the arms rig
     // by themself.
@@ -7105,6 +7199,119 @@ fn can_use_true_sights(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #8917: a script's idle on the first-person rig started while sneaking (B42
+    /// Interact, Inject and Loot) keeps the crouched eye and the sneaking from its start
+    /// to its end. Before, once the idle had faded in the rig's sneaking clips were no
+    /// longer played and the eye rose 40 units to the standing height, and came back down
+    /// as the idle faded out.
+    #[test]
+    fn a_script_idle_started_while_sneaking_keeps_the_crouched_eye_and_the_sneaking() {
+        use crate::idles::PlayerIdles;
+        use fnv_actor::idle_play::{IdleKeys, IdlePlay};
+        use fnv_game::idles::IdleSource;
+        use fnv_nif::anim::{Channel, TransformTrack};
+
+        // The first-person rig cut down to the crouch: `Bip01 NonAccum` and the camera
+        // node 118 units over it (animation.md §9.5).
+        let mut world = World::new();
+        let nodes: Vec<Entity> = (0..3).map(|_| world.spawn(Transform::IDENTITY).id()).collect();
+        let skel = Arc::new(PreparedSkeleton {
+            names: vec![Some("Scene Root".into()), Some(CROUCH_NODE.into()), Some(crate::idles::CAMERA_NODE.into())],
+            parents: vec![None, Some(0), Some(1)],
+            locals: vec![Transform::IDENTITY, Transform::IDENTITY, Transform::from_xyz(0.0, 0.0, 118.0)],
+            bind_world: vec![Affine3A::IDENTITY, Affine3A::IDENTITY, Affine3A::from_translation(Vec3::new(0.0, 0.0, 118.0))],
+            by_name: [("Scene Root".into(), 0), (CROUCH_NODE.into(), 1), (crate::idles::CAMERA_NODE.into(), 2)].into_iter().collect(),
+            ..Default::default()
+        });
+        let at = |z: f32| {
+            Arc::new(TransformTrack { translation: Channel::Static(Some([0.0, 0.0, z])), rotation: Channel::Static(None), euler: None, scale: Channel::Static(None), per_cycle: None })
+        };
+        let clip = |name: &str, stop: f32, cycle_type: i64, tracks: Vec<(String, Arc<TransformTrack>)>, priorities: Vec<i32>| Clip {
+            name: name.into(), start: 0.0, stop, frequency: 1.0, cycle_type, tracks, priorities, skipped: 0, accum_root: None,
+            text_keys: vec![], visibility: vec![], emitters: vec![], materials: vec![], free: vec![], free_visibility: vec![], lights: vec![],
+        };
+        // `sneakmtidle.kf`: the node 40 units down, at 28, with the camera node.
+        let sneak_idle = Arc::new(clip("sneakmtidle", 2.0, 0, vec![(CROUCH_NODE.into(), at(-40.0)), (crate::idles::CAMERA_NODE.into(), at(118.0))], vec![28, 20]));
+        let crouch = Arc::new(crouch_clip(&sneak_idle).expect("the sneaking idle keys the crouch"));
+        assert_eq!(crouch.tracks.len(), 1, "the crouch alone");
+        assert_eq!(crouch.priorities, vec![28 + OVER_LIFT]);
+        // A standing item-use idle that keys both nodes itself, the camera a little
+        // further forward, above the stance's priorities.
+        let use_idle = Arc::new(clip("B42Use", 2.4, 2, vec![(CROUCH_NODE.into(), at(0.0)), (crate::idles::CAMERA_NODE.into(), at(118.0))], vec![95, 95]));
+
+        let mut a = Animator::new(skel, nodes, None);
+        let mut idles = PlayerIdles::default();
+        let control = PlayerControl { sneak: true, ..Default::default() };
+        let stance = if control.sneak { Stance::Sneak } else { Stance::Stand };
+        // One frame as `pose_rig` lays it; the eye's height over the feet.
+        let frame = |a: &mut Animator, idles: &mut PlayerIdles, crouch: Option<&Arc<Clip>>| -> f32 {
+            a.begin();
+            if !idles.first.covers() {
+                a.want(&sneak_idle, TAG_IDLE, 1.0, Mode::Loop, DEFAULT_FADE);
+            }
+            for (p, w) in idles.first.shown() {
+                let newest = idles.first.cur.as_ref().is_some_and(|c| c.serial == p.serial);
+                let i = a.want(&p.clip, TAG_SPECIAL + p.serial % 1000, if newest { 1.0 } else { w }, Mode::Once, p.play.keys.blend_in);
+                (a.layers[i].rate, a.layers[i].time) = (0.0, p.play.time());
+            }
+            crouch_under_idle(a, crouch.filter(|_| stance == Stance::Sneak), &idles.first);
+            a.end();
+            a.advance(1.0 / 60.0, 1.0);
+            a.pose();
+            idles.first.advance(1.0 / 60.0);
+            a.model_space(2).translation.z
+        };
+        let play = || IdlePlay::new(IdleKeys { length: 2.4, loop_range: None, blend_in: 0.3, blend_out: 0.3 }, Some(1));
+
+        for (keep, what) in [(Some(&crouch), "with the crouch kept"), (None, "without")] {
+            a.layers.clear();
+            // Crouched, settled.
+            for _ in 0..60 {
+                frame(&mut a, &mut idles, keep);
+            }
+            assert!((frame(&mut a, &mut idles, keep) - 78.0).abs() < 0.01, "crouched before the idle");
+            // A script's idle: no movement lock, so it holds nothing.
+            idles.first.start_clip(IdleSource::Script, use_idle.clone(), play());
+            assert!(!idles.holds_camera());
+            let (mut low, mut high, mut frames) = (f32::INFINITY, f32::NEG_INFINITY, 0);
+            while !idles.first.is_empty() || frames < 240 {
+                let eye = frame(&mut a, &mut idles, keep);
+                (low, high) = (low.min(eye), high.max(eye));
+                // The sneaking is the controls': nothing of the idle changes it.
+                assert!(control.sneak && stance == Stance::Sneak, "{what}: still sneaking at frame {frames}");
+                frames += 1;
+                assert!(frames < 1000, "the idle ends");
+            }
+            if keep.is_some() {
+                assert!((low - 78.0).abs() < 0.01 && (high - 78.0).abs() < 0.01, "{what}: the eye stays crouched throughout ({low:.2}..{high:.2})");
+                assert!(!crouch_under_idle(&mut a, keep, &idles.first), "the crouch goes once the stance's idle is back in full");
+            } else {
+                assert!(high > 117.0, "{what}: the idle stood the view up ({high:.2}), the report's case");
+            }
+        }
+
+        // A scene that holds the view, started while the script's idle shows: the crouch
+        // goes once it shows, and does not stay for the scene as the idle's settling.
+        a.layers.clear();
+        for _ in 0..60 {
+            frame(&mut a, &mut idles, Some(&crouch));
+        }
+        idles.first.start_clip(IdleSource::Script, use_idle.clone(), play());
+        for _ in 0..40 {
+            frame(&mut a, &mut idles, Some(&crouch));
+        }
+        assert!(idles.first.covers() && a.layer(&crouch, TAG_CROUCH).is_some(), "the crouch kept under the script's idle");
+        let before = idles.first.cur.take();
+        idles.first.start_clip(IdleSource::Script, use_idle.clone(), play());
+        idles.first.prev = before;
+        idles.first.cur.as_mut().expect("the holding scene").holds = true;
+        for _ in 0..40 {
+            frame(&mut a, &mut idles, Some(&crouch));
+        }
+        assert!(idles.first.prev.is_none() && idles.first.playing().is_some_and(|p| p.holds), "the holding scene alone shows");
+        assert!(!crouch_under_idle(&mut a, Some(&crouch), &idles.first), "the holding scene places the view itself");
+    }
 
     /// #5443: a weapon's own hand grip is played in the first-person arms rig as on the
     /// body (the old rule kept it to the body, so the pre-order Grenade Rifle's left arm
@@ -8120,7 +8327,7 @@ mod tests {
             clips: HashMap::new(), clip_info_by_path: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, pipboy_clip: None, head: None,
             eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None,
             script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, idle_weapon_logged: None, attached: None,
-            weapon_model: None, weapon_root: Transform::IDENTITY, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
+            weapon_model: None, weapon_root: Transform::IDENTITY, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false, crouch_kept: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
             sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown: Some(false), seen: None, furniture: None, furniture_over: None,
@@ -8135,7 +8342,7 @@ mod tests {
             variants: HashMap::new(), overrides: Arc::default(), active_clip: None, pipboy_clip: None, head: None,
             eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None,
             script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, idle_weapon_logged: None, attached: None,
-            weapon_model: None, weapon_root: Transform::IDENTITY, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
+            weapon_model: None, weapon_root: Transform::IDENTITY, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false, crouch_kept: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
             sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown: Some(false), seen: None, furniture: None, furniture_over: None,
@@ -8233,7 +8440,7 @@ mod tests {
             clips: HashMap::new(), clip_info_by_path: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, pipboy_clip: None, head: None,
             eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None,
             script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, idle_weapon_logged: None, attached: None,
-            weapon_model: None, weapon_root: Transform::IDENTITY, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
+            weapon_model: None, weapon_root: Transform::IDENTITY, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false, crouch_kept: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
             sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown, seen: None, furniture: None, furniture_over: None,
@@ -9349,7 +9556,7 @@ mod tests {
             clips: HashMap::new(), clip_info_by_path: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, pipboy_clip: None, head: None,
             eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None,
             script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, idle_weapon_logged: None, attached: None,
-            weapon_model: None, weapon_root: Transform::IDENTITY, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
+            weapon_model: None, weapon_root: Transform::IDENTITY, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false, crouch_kept: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
             sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown, seen: None, furniture: None, furniture_over: None,

@@ -949,6 +949,9 @@ pub struct Ai {
     /// current Speed Mult and armour); the others move at [`AiConfig::walk_speed`] and
     /// [`AiConfig::run_speed`].
     pub speeds: BTreeMap<FormId, ActorSpeeds>,
+    /// Creatures whose dodges are sidesteps ([`Ai::set_sidesteps`], [`Ai::sidesteps`]):
+    /// the Ghost People, whose movement clips step to the left, to the right and back.
+    pub sidesteppers: std::collections::BTreeSet<FormId>,
     /// Actors slowed by crippled legs: the share of their speed they keep
     /// ([`Ai::set_pace`]; `fnv_game::Game::leg_speed_mult`).
     pub paces: BTreeMap<FormId, f32>,
@@ -1178,7 +1181,7 @@ fn usable_bearing(from: [f32; 3], to: [f32; 3]) -> bool {
 
 impl Ai {
     pub fn new(cfg: AiConfig) -> Ai {
-        Ai { cfg, agents: BTreeMap::new(), codemod_directives: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), markers: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), process_stats: Default::default(), far: Default::default(), coming: Default::default(), loaded: None, speeds: BTreeMap::new(), paces: BTreeMap::new(), nav_bodies: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, applied_minimal_use: None, presence_index: None, closing_doors: Vec::new(), locked_doors: Vec::new(), unseen_greets: Default::default(), awaiting_trigger: Default::default(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), unseated: Default::default(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), restored: BTreeMap::new(), stalled: BTreeMap::new() }
+        Ai { cfg, agents: BTreeMap::new(), codemod_directives: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), markers: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), process_stats: Default::default(), far: Default::default(), coming: Default::default(), loaded: None, speeds: BTreeMap::new(), sidesteppers: Default::default(), paces: BTreeMap::new(), nav_bodies: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, applied_minimal_use: None, presence_index: None, closing_doors: Vec::new(), locked_doors: Vec::new(), unseen_greets: Default::default(), awaiting_trigger: Default::default(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), unseated: Default::default(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), restored: BTreeMap::new(), stalled: BTreeMap::new() }
     }
 
     /// Give the AI what the assets say about furniture and skeletons ([`crate::furniture`]),
@@ -1728,6 +1731,30 @@ impl Ai {
     /// `actor`'s calm speeds: its own, or the configured ones.
     pub fn calm_speeds(&self, actor: FormId) -> Speeds {
         self.speeds.get(&actor).map_or(Speeds { walk: self.cfg.walk_speed, run: self.cfg.run_speed }, |s| s.calm)
+    }
+
+    /// Say whether the creature `actor`'s dodges are sidesteps: the engine says so for
+    /// the Ghost People, whose movement clips step sideways and back (nvforever
+    /// `creature_pace`, `fnv_game::ghost_people`).
+    pub fn set_sidesteps(&mut self, actor: FormId, on: bool) {
+        if on {
+            self.sidesteppers.insert(actor);
+        } else {
+            self.sidesteppers.remove(&actor);
+        }
+    }
+
+    /// Whether `actor`'s dodge (`PostKind::Dodge`, docs/design/combat-ai.md §17.1) is a
+    /// sidestep: it keeps facing its target and steps left, right, back or forward
+    /// (`fnv_nav::Walker::sidestep`), instead of turning to the way it goes first. Only
+    /// a creature the engine named ([`Ai::set_sidesteps`]: the Ghost People, owner
+    /// decision 2026-12-19, #8905); everyone else goes to a dodge as to any post [design:
+    /// a dodge lasts 0.25 to 2.75 s by the styles' timers, and a turn of 90 degrees on
+    /// the spot took 0.7 s of it, #8449]. Such a creature's step back from a target too
+    /// near (`PostKind::BackOff`) is a sidestep too: turned away to walk, it lost sight
+    /// of the target it was keeping its distance from.
+    pub fn sidesteps(&self, actor: FormId) -> bool {
+        self.sidesteppers.contains(&actor)
     }
 
     /// `actor`'s alert speeds: its own, or the configured ones.
@@ -4429,10 +4456,15 @@ impl Ai {
                 // At an idle marker it faces the marker's way while its idles play
                 // (`Ai::idle_marker`), as a sandbox at one does (`Sandbox::next`) and a
                 // Use Item At at one does (`use_it`) [design, #5544].
-                if is_idle_marker(game, point) {
-                    a.face_to = game.world.placed.get(point).map(|p| p.rot[2]);
+                // So it does at an xMarkerHeading, logged as an arrival's facing (#9092).
+                let heading = (is_idle_marker(game, point) || is_heading_marker(game, point)).then(|| game.world.placed.get(point).map(|p| p.rot[2])).flatten();
+                if heading.is_some() {
+                    a.face_to = heading;
                 }
                 self.log(game, actor, AiEvent::PatrolWait { patrol_point: point, seconds });
+                if let Some(heading) = heading.filter(|_| is_heading_marker(game, point)) {
+                    self.log(game, actor, AiEvent::ArrivalFacing { heading });
+                }
                 // A patrol point that is furniture is used for the idle time
                 // [observed: Gomorrah's courtesans (vGOMVarProstitutes, the template's
                 // DefaultPatrolCasual to "Near linked reference") are linked to
@@ -4532,6 +4564,18 @@ impl Ai {
                 if let Some(point) = route.points.get(at).map(|p| p.0).filter(|_| !on_point) {
                     self.use_patrol_furniture(game, actor, point);
                 }
+                // One that ends at an xMarkerHeading stands the way it faces, as a Travel
+                // to one does (`marker_heading`) [documented: level-design.md, the heading
+                // version "shows which way an actor standing there will face"]. Sierra
+                // Petrovita's Nuka-Cola tour in Girdershade (TTW, MS05) is a chain of
+                // one-point patrols to heading markers; before #9092 she gave each stop's
+                // talk with her back to the visitor.
+                if let Some(point) = route.points.get(at).map(|p| p.0).filter(|p| self.agents[&actor].using.is_none() && is_heading_marker(game, *p)) {
+                    if let Some(heading) = game.world.placed.get(point).map(|p| p.rot[2]) {
+                        self.agents.get_mut(&actor).expect("listed").face_to = Some(heading);
+                        self.log(game, actor, AiEvent::ArrivalFacing { heading });
+                    }
+                }
                 self.agents.get_mut(&actor).expect("listed").activity = Activity::There;
                 game.package_goal_met(actor);
             }
@@ -4623,6 +4667,11 @@ fn reached(game: &mut Game, actor: FormId) {
     } else {
         game.package_goal_met(actor);
     }
+}
+
+/// Whether `reference` is an xMarkerHeading ([`X_MARKER_HEADING`]).
+fn is_heading_marker(game: &Game, reference: FormId) -> bool {
+    game.world.placed.get(reference).is_some_and(|p| p.base == X_MARKER_HEADING)
 }
 
 /// Whether `reference` is an idle marker (its base an IDLM).

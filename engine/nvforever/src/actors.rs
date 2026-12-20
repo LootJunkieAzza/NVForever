@@ -100,6 +100,11 @@ pub struct ActorWorld {
     /// (`fnv_game::Game::leveled_at`, told by `zones.rs`); absent: the display level 1
     /// (docs/spec-notes/encounter-zones.md §5).
     pub levels: Mutex<HashMap<u32, fnv_sim::zones::LevelAt>>,
+    /// The skeletons and model lists scripts gave creature bases (SetCRESkeletonModel,
+    /// ToggleCreatureModel; `fnv_game::Game::creature_model_changes`, told by
+    /// `appearance.rs`): a creature drawn from then on is drawn from them (actors.md
+    /// §10.7, #9134).
+    pub creature_models: Mutex<fnv_actor::CreatureModelChanges>,
 }
 
 /// A MatchFaceGeometry call as the resolver applies it ([`ActorWorld::faces`]): the
@@ -154,6 +159,7 @@ impl ActorWorld {
             faces: Mutex::new(HashMap::new()),
             face_bases: Mutex::new(HashMap::new()),
             levels: Mutex::new(HashMap::new()),
+            creature_models: Mutex::new(HashMap::new()),
         }
     }
 
@@ -244,8 +250,18 @@ impl ActorWorld {
         face.fgga = fnv_game::appearance::blend_coefficients(&face.fgga, &source.1, f64::from(m.percent));
     }
 
+    /// The creature `reference` draws, with the skeleton and model list scripts gave its
+    /// Model/Animation source ([`Self::creature_models`]); its animation folder is the
+    /// skeleton's, so it follows too.
     pub fn resolve_creature(&self, base: u32, reference: u32) -> Result<CreatureAppearance, String> {
-        Resolver { actors: &self.actors, forms: &self.forms }.resolve_creature_at(FormId(base), self.seed(reference), self.level(reference)).map_err(|e| e.to_string())
+        let resolver = Resolver { actors: &self.actors, forms: &self.forms };
+        let (seed, level) = (self.seed(reference), self.level(reference));
+        let changes = self.creature_models.lock().ok().filter(|c| !c.is_empty());
+        match changes {
+            Some(c) => resolver.resolve_creature_changed(FormId(base), seed, level, &c),
+            None => resolver.resolve_creature_at(FormId(base), seed, level),
+        }
+        .map_err(|e| e.to_string())
     }
 }
 

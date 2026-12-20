@@ -99,6 +99,7 @@ pub mod coverage;
 pub mod connections;
 pub mod crafting;
 pub mod creature_weapons;
+pub mod ghost_people;
 pub mod crime;
 pub mod armwrestle;
 pub mod armwrestle_table;
@@ -110,6 +111,7 @@ pub mod yui_ini;
 mod ysi_filename;
 mod ysi_predicates;
 pub mod source_compile;
+pub mod script_misses;
 pub mod softlock;
 pub mod split_premade;
 pub mod start_frames;
@@ -244,6 +246,7 @@ pub mod nvse_settings;
 mod stewie_inventory_settings;
 pub mod nvse_tokens;
 pub mod nvse_handler_lists;
+mod xnvse_runtime_error;
 pub mod nvse_debug;
 mod local_time;
 pub mod text_codes;
@@ -314,7 +317,7 @@ mod itr_weapon_events;
 pub mod zones;
 
 pub use data::GameData;
-pub use game::{Game, GameConfig, InstKey};
+pub use game::{CoopVitals, Game, GameConfig, InstKey};
 
 mod texture_filter;
 #[cfg(test)]

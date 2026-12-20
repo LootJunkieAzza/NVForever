@@ -940,6 +940,8 @@ mod tests {
         assert_eq!(version_text(&stable, &nvf_build::Provenance::Local), "0.9.2 local build");
         assert_eq!(version_text(&nightly, &nvf_build::Provenance::Nightly), "0.9.2+nightly.20261210.1 official nightly");
         assert_eq!(version_text(&stable, &nvf_build::Provenance::Fork("someone/nvforever".into())), "0.9.2 fork build");
+        let profiler = nvf_build::Build::from_vars("0.9.2", Some("profiler"), Some("20261210.1"));
+        assert_eq!(version_text(&profiler, &nvf_build::Provenance::Profiler), "0.9.2+profiler.20261210.1 official profiler");
         // On by default, last; its switch alone hides it.
         assert!(Rows::default().version);
         let shown = rows(&Readings::default(), &Rows::default());

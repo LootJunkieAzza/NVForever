@@ -238,14 +238,15 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 ### `detached-camera-weapon-out`: 360 with the weapon out
 
 - On the page: Experimental. On: with your weapon out you turn to run whichever way you push
-  too, and face the camera's way to aim. Off: you face where the camera looks.
+  too, and face the camera's way to aim or fire. Off: you face where the camera looks.
 - In full: Experimental, off by default. On: standing with your weapon out you also turn to
   walk or run whichever way you push, the weapon pointing the way you go; aiming turns you
   to face where the camera looks first, and letting go turns you back to the way you go.
-  The original's clips for a drawn weapon are made for facing the aim, so this can look
-  odd, and firing without aiming does not turn you. Off: with the weapon out you face where
-  the camera looks and walk sideways and back as in the original. Greyed while Detached
-  third-person camera is off.
+  Firing turns you to face where the camera looks too, and you keep facing it for 2 seconds
+  after the last shot (each shot starts the 2 seconds again) before you turn back to the
+  way you go. The original's clips for a drawn weapon are made for facing the aim, so this
+  can look odd. Off: with the weapon out you face where the camera looks and walk sideways
+  and back as in the original. Greyed while Detached third-person camera is off.
 - Registered in `engine/nvf-play/src/control.rs`
 
 ### `detached-camera-idles`: Pause 360 during special idles
@@ -1055,10 +1056,10 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 ### `frame-generation`: Frame generation
 
 - On the page: Frames made between the real ones: smoother motion, input a little later. FSR
-  3.1 needs FSR upscaling; DLSS an RTX 40 or newer. Not in the original.
+  3.1 needs FSR 3.1 or DLSS upscaling; DLSS an RTX 40 or newer. Not in the original.
 - In full: Frames made between the real ones, so motion looks smoother; what you do reaches
-  the screen a little later. FSR 3.1: one frame between each two real frames; needs FSR 3.1
-  upscaling (any mode; not with DLSS) and vertical sync or variable refresh, and real frames
+  the screen a little later. FSR 3.1: one frame between each two real frames; needs FSR 3.1 or
+  DLSS upscaling (any mode) and vertical sync or variable refresh, and real frames
   are held to just under half the refresh rate. DLSS: NVIDIA DLSS Frame Generation, one to
   three frames for each real frame (Generated frames, below); needs an upscaler (FSR 3.1 or
   DLSS), Display sync Off or Variable refresh, an NVIDIA RTX 40 series or newer graphics

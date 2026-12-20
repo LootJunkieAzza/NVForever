@@ -323,6 +323,35 @@ itr-nvse.dll and plugin implementation source code were not consulted.
   of the same base form does not emit. Combat drop attempts choose their
   physical path once, even when falling back to another inventory removal.
 
+### ITR:OnCornerMessage (#9041)
+
+itr-nvse.dll and plugin implementation source code were not consulted; the GECK Wiki and
+Nexus pages could not be reached from the session that built this.
+
+- [observed] ELMO 1.2.0 (Enhanced Loot Messages Objectives), `ln_ELMO.txt` as read from
+  the Blue Moon test list (#9041): its only way to receive corner messages is
+  `SetEventHandler "ITR:OnCornerMessage"`, whose handler takes
+  `string text, int type, string icon, string sound, float seconds, int meta`; it moves
+  the game's own `HUDMainMenu\Messages` off screen and shows the lines in its own boxes.
+- [observed, operator report] The `itr230` capture set registers a counting handler,
+  runs `MessageEx "ITR probe"`, waits one frame and reads the count
+  (`itr230.counter.OnCornerMessage`), and `SetEventHandler "ITR:OnCornerMessage"`
+  returned 1.0 in the 2026-12-04 run. The count's value is not recorded here.
+- [design] Every corner message queued reaches the handlers once, in queue order: the
+  ones `fnv-game` queues (MessageEx, ShowMessage of a message without buttons, the
+  engine's own lines) and the ones `nvf-play`'s systems push straight into the corner (a
+  challenge, a critical hit, a note, a co-op line), the same set ShowOff's
+  `SetShowOffOnCornerMessageEventHandler` hears (ext-showoff.md). A line the corner
+  leaves out (the same as the last, or more than 64 waiting) is not sent.
+  MessageExAlt's is not sent, as for ShowOff [hypothesis].
+- [hypothesis] The arguments: the text; the type 0; the icon path as the message gives it
+  (`""` for none, not ShowOff's `"<void>"`); the sound path `""` (NVForever's corner
+  messages carry none); the seconds it shows; the meta value 0. No page on hand gives
+  what the type and the meta value mean (observer check
+  9041-itr-corner-message-arguments).
+- [hypothesis] Dispatched on the frame after the message is queued, as ShowOff's, with no
+  calling reference; a load drops the messages not yet sent (ITR's state is the session's).
+
 ## 7. The dialogue menu, speech, gestures (batch 2)
 
 | Function | NVForever |

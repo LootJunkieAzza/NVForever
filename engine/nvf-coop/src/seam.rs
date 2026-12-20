@@ -287,9 +287,9 @@ pub(crate) fn password_key(password: &str) -> u64 {
     password.bytes().fold(0x9E37_79B9_7F4A_7C15, |k, b| mix(k ^ u64::from(b)))
 }
 
-/// A guest's proof of `password`, keyed by its session `token`: what its PasswordReply carries
-/// instead of the password itself, so the wire proves the password to the lobby's host
-/// without handing it over (#7452). Never 0.
+/// PasswordReply carries this nonzero check value for the guest token (#7452).
+/// The mixer is reversible. Treat the result as sensitive and rely on the
+/// encrypted transport for confidentiality.
 pub(crate) fn password_proof(password: &str, token: u64) -> u64 {
     proof_from_key(password_key(password), token)
 }
