@@ -120,7 +120,9 @@ pub enum CoverEnd {
     /// The one it hides from is no longer beyond its edge, or its target is out of its
     /// weapon's reach from it.
     NotBehind,
-    /// The one it hides from stands at it ([`COVER_LEAVE_NEAR`]).
+    /// The one it hides from, or its target, stands at it ([`COVER_LEAVE_NEAR`]): with
+    /// more than one enemy, the target that walks up to cover taken from a distant
+    /// gunman ends it too.
     AtCover,
 }
 
@@ -129,7 +131,7 @@ pub enum CoverEnd {
 pub fn cover_ends(cv: &Cover, from_chest: [f32; 3], tfeet: [f32; 3], max_range: f32) -> Option<CoverEnd> {
     if !cv.edge.faces(from_chest) || flat(cv.edge.mid, tfeet) > max_range {
         Some(CoverEnd::NotBehind)
-    } else if flat(cv.edge.mid, from_chest) < COVER_LEAVE_NEAR {
+    } else if flat(cv.edge.mid, from_chest).min(flat(cv.edge.mid, tfeet)) < COVER_LEAVE_NEAR {
         Some(CoverEnd::AtCover)
     } else {
         None
@@ -1040,6 +1042,9 @@ mod tests {
         let back = back_off(cv.behind, tfeet, BACK_OFF_STEP);
         assert!(!crate::detection::clear_sight(Some(&mut phys), [back[0], back[1], back[2] + eye], tchest));
         assert!(!steps_back(true, false) && steps_back(true, true) && !steps_back(false, true));
+        // Cover taken from a distant gunman ends as well when its target, another, stands
+        // at it.
+        assert_eq!(cover_ends(&cv, far.chest, tfeet, 2000.0), Some(CoverEnd::AtCover));
         // Cover just taken (at least COVER_MIN_TARGET from its target) is not given up.
         const { assert!(COVER_LEAVE_NEAR < COVER_MIN_TARGET) };
     }

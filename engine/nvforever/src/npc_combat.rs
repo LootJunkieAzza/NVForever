@@ -2638,11 +2638,12 @@ pub(crate) fn fight(
                         t.cover = None;
                         match end {
                             tactics::CoverEnd::NotBehind => info!("npc combat: {name} gives up its cover: {} is no longer behind it", hidden_from()),
-                            tactics::CoverEnd::AtCover => info!(
-                                "npc combat: {name} gives up its cover: {} is at it ({:.0} units from its edge)",
-                                hidden_from(),
-                                (cv.edge.mid[0] - from_chest[0]).hypot(cv.edge.mid[1] - from_chest[1])
-                            ),
+                            tactics::CoverEnd::AtCover => {
+                                // The one it hides from, or its target if that is nearer.
+                                let off = |p: [f32; 3]| (cv.edge.mid[0] - p[0]).hypot(cv.edge.mid[1] - p[1]);
+                                let (who, d) = if off(tfeet) < off(from_chest) { (target_name.clone(), off(tfeet)) } else { (hidden_from(), off(from_chest)) };
+                                info!("npc combat: {name} gives up its cover: {who} is at it ({d:.0} units from its edge)");
+                            }
                         }
                     } else if range_hold == Some(RangeHold::Far) && !matches!(cv.phase, Phase::Going) {
                         // Out of reach from its cover: it leaves it to close in (§16).
