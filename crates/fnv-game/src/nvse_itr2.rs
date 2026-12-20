@@ -1468,7 +1468,8 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             let mut out = Vec::new();
             for id in ids {
                 let r = g.data.recipes[&id].clone();
-                if !g.conditions_pass(&r.conditions, Some(FormId::PLAYER_REF), None, "GetAvailableRecipes") {
+                let conds = g.condition_list(crate::nvse_one111::ListKey::One(id), &r.conditions);
+                if !g.conditions_pass(&conds, Some(FormId::PLAYER_REF), None, "GetAvailableRecipes") {
                     continue;
                 }
                 let skills: HashMap<u16, f64> = r.skill.iter().map(|&(av, _)| (av, crate::functions::actor_value(g, FormId::PLAYER_REF, av).unwrap_or(0.0))).collect();

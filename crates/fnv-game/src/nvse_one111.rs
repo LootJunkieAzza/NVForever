@@ -132,6 +132,23 @@ fn new_condition() -> Condition {
 const CMPS: [Cmp; 6] = [Cmp::Eq, Cmp::Ne, Cmp::Gt, Cmp::Ge, Cmp::Lt, Cmp::Le];
 
 impl Game<'_> {
+    /// The condition list the game's own systems read for an entity: the copy a script
+    /// changed with One111's setters (Set…/Add…/Delete…/SwapConditionForm…), else
+    /// `record`, the list the record gives. The changes last for the session and apply
+    /// wherever the game tests that list [documented: SetConditionFormOneInt, "changes
+    /// the condition"; hypothesis: that the game's own tests read the changed list, as
+    /// they read the one the plugin edits in place]. Recipes, terminal items, message
+    /// buttons, topic infos and packages read through this
+    /// (docs/spec-notes/ext-one111.md).
+    pub fn condition_list<'c>(&self, key: ListKey, record: &'c [Condition]) -> std::borrow::Cow<'c, [Condition]> {
+        if !self.one111.lists.is_empty() {
+            if let Some(l) = self.one111.lists.get(&key) {
+                return std::borrow::Cow::Owned(l.clone());
+            }
+        }
+        std::borrow::Cow::Borrowed(record)
+    }
+
     /// A condition list: the script's changed copy, else the record's; `None` for an
     /// entity or index that has none ("something is wrong").
     pub fn one111_list(&self, key: ListKey) -> Option<Vec<Condition>> {

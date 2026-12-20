@@ -52,10 +52,15 @@ GetConditionFormTwoCount, GetConditionFormThreeCount]:
 | DeleteConditionForm…, SwapConditionForm… | [documented]; 0 for a position without a condition |
 | EvalConditionListForm… `action target` | 1 when the list passes with `action` as the subject and `target` as the target, the game's own condition evaluation (`Game::conditions_pass`) [documented]; an empty list passes [hypothesis: as the game's own lists] |
 
-A changed list is kept whole and read instead of the record's by these functions and by
-the message box's buttons (`Game::hidden_buttons`). **Follow-up**: recipes, idles,
-packages, topic infos, effects, terminal items, quest targets and perks still read their
-records' lists in the game's own systems.
+A changed list is kept whole and read instead of the record's by these functions and, in
+the game's own systems, through `Game::condition_list` (the changed copy, else the
+record's): the message box's buttons (`Game::hidden_buttons`), the recipe menu
+(`Game::recipe_shown`) and GetAvailableRecipes, terminal menu items (`terminal::items`,
+keyed by the item's place in the record; an item a script added has no list), topic infos
+(`Game::line_verdict`, `run_info`) and packages (`Game::check_package`,
+`package_conditions_pass`) [hypothesis: that the game's own tests read a changed list, the
+plugin changing the list in place; #9201]. **Follow-up**: idles (the idle tree walk),
+effects, quest targets and perks still read their records' lists.
 
 **Catalogue fixes**: the wiki pages GetConditionFormOneFloat, SetConditionFormOneFloat and
 SetConditionFormOneForm carry the template name of the Int function (copied from a
