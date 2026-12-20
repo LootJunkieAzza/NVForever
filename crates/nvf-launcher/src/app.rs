@@ -10304,10 +10304,13 @@ impl App {
             return;
         }
         // The DLSS files the stable game may use from the nightly's folder stay (#8793).
-        if let Some(stable) = dir.parent() {
-            if let Err(e) = nvf_dlss_files::keep_before_removing_nightly(stable) {
-                self.message = Some((format!("The nightly's DLSS files could not be moved to Stable's dlss folder ({e}); nothing removed."), true));
-                return;
+        // Only removing the nightly: removing Profiler must not move or refuse on them.
+        if target == Channel::Nightly {
+            if let Some(stable) = dir.parent() {
+                if let Err(e) = nvf_dlss_files::keep_before_removing_nightly(stable) {
+                    self.message = Some((format!("The nightly's DLSS files could not be moved to Stable's dlss folder ({e}); nothing removed."), true));
+                    return;
+                }
             }
         }
         if let Err(e) = std::fs::remove_dir_all(&dir) {
