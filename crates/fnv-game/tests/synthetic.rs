@@ -5310,6 +5310,25 @@ fn console_functions_run_their_commands() {
     assert_eq!(num(&mut g), Ok(XVal::Num(75.0)), "the files' value again");
 }
 
+/// #9048: GetINISetting and SetINISetting typed at the console use the INI store the
+/// extender's `con_` functions use, with the same line; they used to refuse.
+#[test]
+fn the_consoles_ini_commands_read_and_set_the_ini_store() {
+    use fnv_game::functions::console::{lookup, ConsoleCtx};
+    let mut f = udf_fixture();
+    f.data.ini_texts = vec!["[Display]\nfDefaultFOV=75.0000\n".into()];
+    let mut g = game(&f);
+    let ctx = ConsoleCtx { on: None, active_quest: None };
+    let (get, set) = (lookup("GetINISetting").unwrap(), lookup("SetINISetting").unwrap());
+    let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(get(&mut g, &ctx, &words(&["fDefaultFOV:Display"])), Ok(vec!["fDefaultFOV:Display = 75.0000".to_string()]), "as written in the file");
+    assert_eq!(set(&mut g, &ctx, &words(&["fDefaultFOV:Display", "80"])), Ok(vec![]));
+    assert_eq!(get(&mut g, &ctx, &words(&["fDefaultFOV:Display"])), Ok(vec!["fDefaultFOV:Display = 80".to_string()]));
+    assert_eq!(get(&mut g, &ctx, &words(&["fNoSuch:Display"])), Ok(vec!["No INI setting fNoSuch:Display".to_string()]));
+    assert!(get(&mut g, &ctx, &[]).is_err(), "a name is needed");
+    assert!(set(&mut g, &ctx, &words(&["fDefaultFOV:Display"])).is_err(), "a value is needed");
+}
+
 /// #6144: a script that shows a menu and closes every menu in the same frame (the Pip-Boy
 /// 2500 mod's `ShowRepairMenu`, `EquipItem`, `con_CloseAllMenus`) leaves no menu for the
 /// engine to draw.

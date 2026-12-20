@@ -18,6 +18,30 @@ fn text(args: &[XVal], k: usize) -> Option<String> {
     }
 }
 
+/// `GetINISetting name`: `name = value` from the INI store (`crate::nvse_settings`), or
+/// "No INI setting name". Shared by the extender's `con_GetINISetting` and the console's
+/// own command (#9048).
+pub(crate) fn get_ini_setting(g: &mut Game, args: &[XVal]) -> Vec<String> {
+    let n = text(args, 0).unwrap_or_default();
+    match crate::nvse_settings::call(g, "getstringinisetting", args) {
+        Some(Ok(XVal::Str(v))) if !v.is_empty() => vec![format!("{n} = {v}")],
+        Some(Ok(XVal::Num(v))) => vec![format!("{n} = {v}")],
+        _ => vec![format!("No INI setting {n}")],
+    }
+}
+
+/// `SetINISetting name value` for this session (never written to the game's files): a
+/// number goes in as one, any other value as text. Shared as [`get_ini_setting`].
+pub(crate) fn set_ini_setting(g: &mut Game, args: &[XVal]) {
+    let numeric = matches!(args.get(1), Some(XVal::Num(_))) || text(args, 1).is_some_and(|t| t.trim().parse::<f64>().is_ok());
+    let f = if numeric { "setnumericinisetting" } else { "setstringinisetting" };
+    let vals: Vec<XVal> = match (numeric, text(args, 1)) {
+        (true, Some(t)) => vec![args[0].clone(), XVal::Num(t.trim().parse().unwrap_or(0.0))],
+        _ => args.to_vec(),
+    };
+    let _ = crate::nvse_settings::call(g, f, &vals);
+}
+
 /// The functions of this file; `None` for any other name.
 pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XVal]) -> Option<Result<XVal, String>> {
     let ctx = ConsoleCtx { on: subject, active_quest: g.ui.active_quest };
@@ -85,23 +109,9 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         // game's INI files].
         // GetINISetting prints `name = value` [design: the console's line is not
         // documented].
-        "con_getinisetting" => {
-            let n = text(args, 0).unwrap_or_default();
-            match crate::nvse_settings::call(g, "getstringinisetting", args) {
-                Some(Ok(XVal::Str(v))) if !v.is_empty() => Ok(vec![format!("{n} = {v}")]),
-                Some(Ok(XVal::Num(v))) => Ok(vec![format!("{n} = {v}")]),
-                _ => Ok(vec![format!("No INI setting {n}")]),
-            }
-        }
+        "con_getinisetting" => Ok(get_ini_setting(g, args)),
         "con_setinisetting" => {
-            // A number goes in as one; any other value as text.
-            let numeric = matches!(args.get(1), Some(XVal::Num(_))) || text(args, 1).is_some_and(|t| t.trim().parse::<f64>().is_ok());
-            let f = if numeric { "setnumericinisetting" } else { "setstringinisetting" };
-            let vals: Vec<XVal> = match (numeric, text(args, 1)) {
-                (true, Some(t)) => vec![args[0].clone(), XVal::Num(t.trim().parse().unwrap_or(0.0))],
-                _ => args.to_vec(),
-            };
-            let _ = crate::nvse_settings::call(g, f, &vals);
+            set_ini_setting(g, args);
             Ok(Vec::new())
         }
         // RefreshINI reads the files again, so the session's changes go [documented:
