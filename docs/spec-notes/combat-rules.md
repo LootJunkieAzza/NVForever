@@ -716,7 +716,10 @@ Examples [observed, seed 1, skill 50, 100 HP target]:
     the permanent modifier [observed: [NPC natural Health](npc-natural-health.md),
     #8400]. This is about the computed base, not when current Health refreshes.
   - Creature: its DATA Health; for a creature whose ACBS has "PC Level Mult", its DATA
-    Health × its level (ED-E: 18, so 180 at level 10, 720 at 40) [hypothesis, #8386: the
+    Health × its level (ED-E: 18, so 180 at level 10, 720 at 40) [observed: capture jobs
+    o47a_*_8386, 2026-12-20: ED-E, Rex and Lily at player levels 2, 14, 20, 30 and 50 read
+    exactly DATA Health × their level; fixed-level geckos and rats their DATA Health;
+    observer check 8386-creature-level-health. The earlier lead, #8386: the
     45 such creatures in FalloutNV.esm hold about a tenth of the fixed-level ones of their
     kind (the Black Mountain nightkin 18 at levels 14 to 18, the fixed nightkin 175, 250
     and 360 at levels 6, 9 and 12; BMRoadblock1Mutant 20 at 10 to 16), and one companion
@@ -732,9 +735,10 @@ Examples [observed, seed 1, skill 50, 100 HP target]:
   - The settings' names and values are observed (combat-data.md §3).
   - Level comes from ACBS, or for "PC Level Mult" the player's level × the multiplier
     within the calculated bounds [documented: Stats Tab pages], rounded to the nearest
-    whole number [hypothesis: one companion guide's levels (ED-E or Lily 22 at player level
-    30, 37 at 50) suggest the fraction is cut off instead; observer check
-    8386-creature-level-health].
+    whole number [hypothesis]. **The original cuts the fraction off** [observed: o47a_lv30,
+    o47a_lv14, o47a_lv50 (2026-12-20): 0.75 × 30, 14 and 50 gave levels 22, 10 and 37 for
+    ED-E, Rex and Lily; observer check 8386-creature-level-health]: NVForever's rounding
+    differs and is to change (every levelled actor's level, health and XP use it).
   - A template with the "Stats" flag supplies the stats.
 - **A hit** (`Game::hit`):
   - Health's damage part grows (as `DamageAV`).
