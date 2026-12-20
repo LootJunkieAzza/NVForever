@@ -510,7 +510,15 @@ root's ECS `Visibility` synchronized with `Rig::shown`.
     file's `CI_ValueText` has a `wrapwidth`, documented, its look is not captured]) across
     the three cards on the first free row: an aid item's own effects, apparel's or a
     weapon's enchantment's (EITM), written as the STATS EFF list writes them ("HP +40",
-    "AGL -1") [observed: the owner's ITEMS screenshots, all five tabs]. WG and VAL are
+    "AGL -1") [observed: the owner's ITEMS screenshots, all five tabs]. An apparel
+    enchantment's effect whose conditions fail for the player now is left out, by the
+    check that holds a worn effect inactive (and off the EFF list, #2495): the plain
+    glasses' EnchFourEyesGlasses (Perception +2 only with `HasPerk FourEyes`) show no
+    effects without the trait, the Ballcap with Glasses' EnchFourEyesHat "PER +1" without
+    it and "PER +2" with it [hypothesis, #8387: the original's card is not read yet;
+    observer check 8387-four-eyes-glasses-card]; GetItemEffectString
+    (`Game::item_effect_text`) writes the same. A weapon's enchantment shows every effect
+    [design: its conditions are met against the target it hits, not the player]. WG and VAL are
     the stack's (the Stimpak's VAL 675 is 9 × 75; WG "--" for nothing) [observed: VAL;
     hypothesis: WG].
   - Ammo effect card lines (#2502): see the formatting and shared-card rule below
@@ -1149,7 +1157,7 @@ page and its arrow stayed at 0]; `user2` 1000, the maximum;
 | `stats_rads_mid/string`, `stats_rads_max/string` | 500 and 1000 [observed: the runs' shot] | `stats::RAD_MAX` |
 | `stats_player_h20`, `_hunger`, `_sleep` `/string`; each `_mid`, `_max` | the need's figure, the same scale [observed: the runs, RAD's numbers on all three pages] | `Snapshot::needs` |
 | `stats_effects_container` rows from `stats_effects_template` | `listindex`, `stats_effect_name/string`, `stats_effect_string/string`, `user2` true but on the last row (its divider [documented: the file]), in name order | `Snapshot::effects`; the hand-built page keeps the model's order |
-| `stats_effects_container/height` | the rows' total, for the file to centre [observed: the runs, 168 at 3 rows], up to what its area holds; more are cut, not scrolled, as on the hand-built page | the rows' heights |
+| `stats_effects_container/height` | the rows' total, for the file to centre [observed: the runs, 168 at 3 rows], up to what its area holds; more are cut, not scrolled, as on the hand-built page. A file that places row 0 below the list's top (its `y` past `_y`) has that lead added and taken from the area, so a list that crops keeps row 0 [design, #8719; observer check 8719-eff-list-in-a-ui-mod] | the rows' heights |
 | `stats_no_effects/visible` | true on EFF with no rows [observed: the runs] | words the file's |
 
 The arrow's place is the file's from the root's two values [observed: the runs: the zero-to-full span

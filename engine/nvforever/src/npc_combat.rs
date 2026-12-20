@@ -426,7 +426,8 @@ impl ReachHide {
     /// is not its own: no way there); or, at most every [`tactics::HIDE_MOVE_GAP`], it was
     /// hurt (`health` lower than last frame), or at its place (`at_spot`) its target has had
     /// a line of fire on it ([`ReachHide::seen`]) for [`tactics::HIDE_SEEN_FOR`]. The place
-    /// given up is not taken again.
+    /// given up is not taken again. Hurt or seen it looks for another at once; with no way
+    /// there, after [`tactics::COVER_RETRY`].
     pub fn leave(&mut self, health: f64, posted: Option<PostKind>, at_spot: bool, clock: f32, dt: f32) -> Option<LeaveWhy> {
         let hurt = health < self.health - 0.5;
         self.health = health;
@@ -448,7 +449,11 @@ impl ReachHide {
         if self.given_up.len() > REACH_GIVEN_UP {
             self.given_up.remove(0);
         }
-        (self.moved_at, self.seen, self.seen_for, self.search_in) = (clock, false, 0.0, 0.0);
+        // Hurt or seen, it looks for another place at once; with no way there it waits
+        // [`tactics::COVER_RETRY`] first, so a fighter whose places the AI keeps finding no
+        // way to does not search (cover edges, sight rays, a path) every frame (#8764).
+        let search_in = if why == LeaveWhy::NoWay { tactics::COVER_RETRY } else { 0.0 };
+        (self.moved_at, self.seen, self.seen_for, self.search_in) = (clock, false, 0.0, search_in);
         Some(why)
     }
 }
@@ -831,6 +836,10 @@ pub struct Fighters {
     poses: HashMap<u32, Pose>,
     /// Co-op puppets' poses (coop.rs): kept until changed, not cleared each frame.
     puppets: HashMap<u32, Pose>,
+    /// The aim of actors carrying out a weapon use (`use_weapon`, #8274), set anew each
+    /// frame by its shooter: `fight` leaves them alone and gives them no pose, and
+    /// without one `attack_anims` neither aims them nor plays their shots.
+    users: HashMap<u32, Pose>,
     /// The blows each fighter's block took, wrapping: the host sends it with the fighter's
     /// state (`net::NpcState::blocks`), and a guest's copy plays a block hit for each.
     block_hits: HashMap<u32, u8>,
@@ -874,6 +883,24 @@ pub struct PuppetPose {
     pub blocking: bool,
 }
 
+/// The aim of an actor carrying out a weapon use ([`Fighters::set_users`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UserPose {
+    /// From its eyes to what it aims at ([`aim_pitch`]).
+    pub pitch: f32,
+    /// The weapon drawn on it.
+    pub weapon: Option<FormId>,
+    pub sights: bool,
+    /// The flat distance to its target, and, for a melee use, where their bodies touch.
+    pub distance: f32,
+    pub contact: Option<f32>,
+}
+
+/// The pitch from `eyes` to `at`, radians, negative looks down.
+pub fn aim_pitch(eyes: V3, at: V3) -> f32 {
+    (at[2] - eyes[2]).atan2((at[0] - eyes[0]).hypot(at[1] - eyes[1]))
+}
+
 impl Fighters {
     /// A co-op puppet aims (and may attack) as a fighter does, or (None) stands down.
     pub fn set_puppet(&mut self, actor: u32, pose: Option<PuppetPose>) {
@@ -887,8 +914,15 @@ impl Fighters {
         }
     }
 
+    /// Who aims for a weapon use this frame (`use_weapon::shoot`), in place of last
+    /// frame's; a fighter's own pose comes first ([`Fighters::pose`]).
+    pub fn set_users(&mut self, aims: impl IntoIterator<Item = (u32, UserPose)>) {
+        self.users.clear();
+        self.users.extend(aims.into_iter().map(|(id, a)| (id, Pose { pitch: a.pitch, weapon: a.weapon, sights: a.sights, distance: a.distance, contact: a.contact, ..Pose::default() })));
+    }
+
     fn pose(&self, actor: u32) -> Option<&Pose> {
-        self.poses.get(&actor).or_else(|| self.puppets.get(&actor))
+        self.poses.get(&actor).or_else(|| self.users.get(&actor)).or_else(|| self.puppets.get(&actor))
     }
 
     /// The pitch from a fighting actor's eyes to its target's chest, while it fights.
@@ -939,7 +973,7 @@ impl Fighters {
     /// there already): a lunge's clip carries it no further (`attack_anims::carry`,
     /// docs/spec-notes/actors.md §8.13) [design].
     pub fn lunge_room(&self, actor: u32) -> Option<f32> {
-        self.poses.get(&actor).and_then(|p| Some((p.distance - p.contact.or(p.stop)?).max(0.0)))
+        self.poses.get(&actor).or_else(|| self.users.get(&actor)).and_then(|p| Some((p.distance - p.contact.or(p.stop)?).max(0.0)))
     }
 
     /// `actor` takes turns with its body guns or not (`body_weapons`, #2739).
@@ -1976,6 +2010,12 @@ pub(crate) fn fight(
             if g.ai_off(me) {
                 continue;
             }
+            // SetUnconscious 1 (or knocked out): it does not fight (#7048).
+            // Game::hostility treats an out_cold() actor as a non-combatant, and
+            // SetUnconscious alone does not insert the Dying component (§5.1-5.2).
+            if g.is_out_cold(me) {
+                continue;
+            }
             // A weapon use being carried out fires instead (`use_weapon`), while the
             // shooter acts on it (`weapon_use_holds_fight`).
             let landing = g.weapon_use(me).is_some_and(|w| shooters.as_deref().is_some_and(|s| s.landing(id, w.seq)));
@@ -2533,7 +2573,7 @@ pub(crate) fn fight(
                                 (!crate::detection::clear_sight(phys.as_deref_mut(), teyes, [spot[0], spot[1], spot[2] + chest])).then_some(spot)
                             })
                             .map(|at| (at, PostKind::Hide))
-                            .or_else(|| tactics::withdraw_point(nav, space, feet, tfeet, tactics::WITHDRAW_STEP).map(|at| (at, PostKind::Withdraw))),
+                            .or_else(|| tactics::withdraw_point(nav, space, feet, tfeet, tactics::WITHDRAW_STEP, &avoid).map(|at| (at, PostKind::Withdraw))),
                             _ => None,
                         };
                         match found {
@@ -3162,7 +3202,7 @@ pub(crate) fn fight(
                 && clock >= fighter.recoil_until
                 && fighter.seen_for >= REACTION_SECONDS
                 && hold.is_none_or(|h| h.anim.stage == Stage::Drawn);
-            let pitch = (tchest[2] - eyes[2]).atan2((tchest[0] - eyes[0]).hypot(tchest[1] - eyes[1]));
+            let pitch = aim_pitch(eyes, tchest);
             // Down the sights while it fires at a far target, from the hip near.
             let sight_fov = match &arm {
                 Arm::Gun(w) => c.forms.weapons.get(w).map_or(0.0, |ws| ws.sight_fov),
@@ -4798,10 +4838,17 @@ mod tests {
         for i in 0..10 {
             assert_eq!(rh.leave(100.0, posted, false, 10.0 + i as f32 * 0.5, 0.5), None);
         }
-        // The AI found no way there: given up at once.
+        // The AI found no way there: given up at once, and the next search waits
+        // COVER_RETRY, not the same frame (#8764).
         let mut rh = hiding(10.0);
         assert_eq!(rh.leave(100.0, None, false, 10.0, 0.1), Some(LeaveWhy::NoWay));
         assert_eq!(rh.given_up, vec![post.at]);
+        assert_eq!(rh.search_in, tactics::COVER_RETRY);
+        // Hurt or seen, it looks for another at once.
+        let mut rh = hiding(10.0);
+        rh.search_in = tactics::COVER_RETRY;
+        assert_eq!(rh.leave(80.0, posted, true, 10.0 + tactics::HIDE_MOVE_GAP, 0.1), Some(LeaveWhy::Hurt));
+        assert_eq!(rh.search_in, 0.0);
         // Without a place, nothing to leave.
         let mut rh = ReachHide::new(100.0, 10.0);
         assert_eq!(rh.leave(10.0, None, false, 20.0, 0.1), None);
