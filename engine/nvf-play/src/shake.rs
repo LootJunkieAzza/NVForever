@@ -222,8 +222,9 @@ mod tests {
 
     #[test]
     fn an_explosion_every_frame_holds_a_steady_shake() {
-        // #9055: the Zeta bridge's rumble, about 730 units away, placed at 60 fps for 60 s.
-        let p = crate::rumble::explosion(730.0, 122.0).unwrap();
+        // #9055: a script places one explosion on every frame for 60 s (made-up radius and
+        // distance).
+        let p = crate::rumble::explosion(700.0, 100.0).unwrap();
         for fps in [30.0, 60.0, 144.0] {
             let (seen, most) = every_frame(p.strong, p.secs, (60.0 * fps) as usize, 1.0 / fps);
             let top = seen.iter().copied().fold(0.0, f32::max);
