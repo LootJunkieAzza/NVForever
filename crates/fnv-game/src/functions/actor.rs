@@ -1887,6 +1887,31 @@ pub fn same_sex_as_pc(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, Strin
     yes(is_female(g, r) == is_female(g, FormId::PLAYER_REF))
 }
 
+/// `actor.SameRace other`: 1 when the calling actor and `other` share a race [documented:
+/// catalogue, "Yields 1 when the calling actor and the target actor share a race"; GECK
+/// wiki SameRace]. Each actor's race now, as [`get_is_race`] reads it (the character
+/// creator's choice and AgeRace included); an actor with no race matches none (#9047).
+pub fn same_race(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    let r = ctx.subject()?;
+    let Some(other) = a.opt_form(0) else { return yes(false) };
+    yes(g.actor_race(r).is_some_and(|mine| g.actor_race(other) == Some(mine)))
+}
+
+/// `actor.SameRaceAsPC`: 1 when the calling actor has the player's race [documented:
+/// catalogue, "Returns 1 if the calling actor has the same race as the player"; GECK wiki
+/// SameRaceAsPC]; as [`same_race`] with the player as the other actor (#9047).
+pub fn same_race_as_pc(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let r = ctx.subject()?;
+    yes(g.actor_race(r).is_some_and(|mine| g.actor_race(FormId::PLAYER_REF) == Some(mine)))
+}
+
+/// `GetPCIsClass class`: 1 when the player's class is `class` [documented: catalogue,
+/// "Returns 1 if the player's class matches the given class form"; GECK wiki
+/// GetPCIsClass]; the player-only [`get_is_class`], whatever reference calls it (#9047).
+pub fn get_pc_is_class(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    yes(g.traits_class(FormId::PLAYER_REF) == Some(a.form(0)?))
+}
+
 /// The disposition HasFriendDisposition counts as a friend's: 50 [observed 2026-11-25:
 /// w6d7p3_44b_friend_disposition_sweep, fd(49=0, 50=1); w6d7_44, fd(65=1..75=1)].
 pub const FRIEND_DISPOSITION: f64 = 50.0;

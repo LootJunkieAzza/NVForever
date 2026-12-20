@@ -52,6 +52,7 @@ fn fixture() -> Fixture {
             .concat(),
         ),
         top(b"CONT", &record(b"CONT", 0, 0x850, &[sub(b"EDID", z("Box"))])),
+        top(b"CLAS", &[record(b"CLAS", 0, 0x880, &[sub(b"EDID", z("FirstClass"))]), record(b"CLAS", 0, 0x881, &[sub(b"EDID", z("SecondClass"))])].concat()),
         top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &cell))),
     ]
     .concat();
@@ -148,6 +149,47 @@ fn same_sex_as_pc_compares_with_the_player() {
     assert_eq!(n(&mut g, "MemberARef.SameSexAsPC"), 0.0);
     assert_eq!(n(&mut g, "MemberARef.SameSexAsPC"), n(&mut g, "MemberARef.SameSex PlayerRef"));
     assert_eq!(n(&mut g, "PlayerRef.SameSexAsPC"), 1.0);
+}
+
+/// #9047: SameRace compares two actors' races now, SameRaceAsPC with the player's; an
+/// actor with no race matches nobody.
+#[test]
+fn same_race_and_same_race_as_pc_compare_races() {
+    let reg = crate::functions::registry();
+    assert!(reg.iter().any(|(o, nm, _)| *o == 0x102B && *nm == "SameRace"));
+    assert!(reg.iter().any(|(o, nm, _)| *o == 0x1086 && *nm == "SameRaceAsPC"));
+    let f = fixture();
+    let mut g = game(&f);
+    // No race anywhere: nothing matches, not even an actor with itself.
+    assert_eq!(n(&mut g, "MemberARef.SameRace MemberBRef"), 0.0);
+    assert_eq!(n(&mut g, "MemberARef.SameRaceAsPC"), 0.0);
+    let (first, second) = (FormId(0x870), FormId(0x871));
+    g.player.race = Some(first);
+    g.extra.entry(MEMBER_A).or_default().race = Some(first);
+    g.extra.entry(MEMBER_B).or_default().race = Some(second);
+    assert_eq!(n(&mut g, "MemberARef.SameRace MemberBRef"), 0.0);
+    assert_eq!(n(&mut g, "MemberARef.SameRaceAsPC"), 1.0);
+    assert_eq!(n(&mut g, "MemberBRef.SameRaceAsPC"), 0.0);
+    assert_eq!(n(&mut g, "MemberARef.SameRaceAsPC"), n(&mut g, "MemberARef.SameRace PlayerRef"));
+    // A race change counts at once.
+    g.extra.entry(MEMBER_B).or_default().race = Some(first);
+    assert_eq!(n(&mut g, "MemberARef.SameRace MemberBRef"), 1.0);
+    assert_eq!(n(&mut g, "MemberBRef.SameRaceAsPC"), 1.0);
+}
+
+/// #9047: GetPCIsClass asks about the player's class whatever reference calls it.
+#[test]
+fn get_pc_is_class_reads_the_players_class() {
+    assert!(crate::functions::registry().iter().any(|(o, nm, _)| *o == 0x1081 && *nm == "GetPCIsClass"));
+    let f = fixture();
+    let mut g = game(&f);
+    assert_eq!(n(&mut g, "GetPCIsClass FirstClass"), 0.0, "no class");
+    g.forms.classes.insert(FormId::PLAYER_BASE, FormId(0x880));
+    g.forms.classes.insert(FormId(0x801), FormId(0x881));
+    assert_eq!(n(&mut g, "GetPCIsClass FirstClass"), 1.0);
+    assert_eq!(n(&mut g, "GetPCIsClass SecondClass"), 0.0);
+    assert_eq!(n(&mut g, "MemberARef.GetPCIsClass FirstClass"), 1.0, "the player's, not the caller's");
+    assert_eq!(n(&mut g, "MemberARef.GetIsClass SecondClass"), 1.0);
 }
 
 /// #8788: SameFactionAsPC is SameFaction with the player as the other actor.
