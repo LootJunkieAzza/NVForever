@@ -185,7 +185,7 @@ impl BarterTiles {
                         let painted=shown.common.lists[side as usize].rows.get(index)?;
                         let now=m.list(side).rows.get(index)?;
                         let price=now.price.map_or_else(||"--".into(),barter::price_text);
-                        if painted.text!=crate::menu::look::row_text(now)
+                        if painted.text!=crate::menu::look::row_text(now, m.quantity_suffix)
                             || shown.rows[side as usize].get(index)!=Some(&(price,now.bartered)) {return None}
                         (Target::Row(side,index),Some(side),self.view.row_tile(side, index)?.tile)
                     }

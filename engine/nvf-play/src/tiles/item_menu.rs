@@ -1011,7 +1011,7 @@ mod tests {
             source: None,
             ysi: None,
         };
-        let shown = rows_shown(&[row(1, false, false), row(2, false, true), row(3, true, false)]);
+        let shown = rows_shown(&[row(1, false, false), row(2, false, true), row(3, true, false)], true);
         assert_eq!(shown.iter().map(|r| r.equipped).collect::<Vec<_>>(), [false, true, true]);
     }
 }
