@@ -686,7 +686,8 @@ fn play(
     page: Option<Res<crate::pause::Page>>,
     sfx: Option<Res<Sfx>>,
     mut world: Option<ResMut<WorldSounds>>,
-    (real, mut gap, mut music): (Option<Res<Time<Real>>>, Option<ResMut<HoverSoundGap>>, Option<ResMut<crate::music::MusicCues>>),
+    (real, mut gap): (Option<Res<Time<Real>>>, Option<ResMut<HoverSoundGap>>),
+    mut music: Option<ResMut<crate::music::MusicCues>>,
     mut out: MessageWriter<PlaySound>,
     mut loops: MessageWriter<crate::sfx::LoopSound>,
 ) {
