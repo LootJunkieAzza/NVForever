@@ -1769,10 +1769,25 @@ pub fn weapon_checks_of(data: &GameData) -> Vec<WeaponCheck> {
     one_check_per_container(out)
 }
 
-/// One check per container: the checks that hand over to one container are the same place's
-/// ways in. [stub]
+/// One check per container. Scripts that hand over to one container are one place's ways in,
+/// and a guest has no dialogue to pick one with. The Ultra-Luxe's greeter offers two
+/// (INFO 0x001602F5 "keep holdout weapons", INFO 0x001602F6 "hand over"; scripts 0x00165689
+/// and 0x00165687, one locker) [observed: the ESM's records], and the keeping offer is there
+/// whenever the player has weapons it keeps [observed: its conditions]. A player with none has
+/// nothing to keep, so the keeping script hands over the same as the plain one. So the
+/// check that carries exception lists stands for the container, and the plain one is dropped
+/// [design]. Among equals the first stays.
 pub fn one_check_per_container(checks: Vec<WeaponCheck>) -> Vec<WeaponCheck> {
-    checks
+    let lists = |c: &WeaponCheck| c.parts.iter().filter(|(_, except)| except.is_some()).count();
+    let mut out: Vec<WeaponCheck> = Vec::new();
+    for check in checks {
+        match out.iter().position(|o| o.container == check.container) {
+            Some(i) if lists(&check) > lists(&out[i]) => out[i] = check,
+            Some(_) => {}
+            None => out.push(check),
+        }
+    }
+    out
 }
 
 /// Whether the host's player counts as checked at a weapon check's container: `recorded`,
