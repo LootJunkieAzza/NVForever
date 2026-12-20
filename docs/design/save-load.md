@@ -537,10 +537,13 @@ place are NVForever's].
   already there refuses; on a file system without hard links a check and a rename). The
   `.bak` moves next, the old name goes last: a crash at any step leaves the save whole under
   its old name or its new one, at worst under both. The same lock as `write` keeps two
-  writers apart. A case-only rename replaces the file under its own name; the old name is
-  removed only when the folder still lists it exactly, so a file system that ignores case
-  never loses the save [hypothesis: a rename onto the same file in another case keeps the
-  new case on NTFS and APFS; not checked on Windows].
+  writers apart. A case-only rename first asks whether the two names are one file (the
+  same device and inode on Unix, the same canonical path on Windows): where they are (a file
+  system that ignores case) the written file replaces it under the new name and nothing is
+  removed after, so the save is never lost whatever case the folder keeps (#9077); where
+  they are not, it is placed and the old name removed as for any other name, and a second
+  save already under the new name in another case is refused [hypothesis: a rename onto the
+  same file in another case keeps the new case on NTFS and APFS; not checked on Windows].
 
 Log `pause menu: rename <name>?`, `pause menu: renamed <old> to <new>`, `pause menu: rename
 refused: <why> (<error>)`, `pause menu: rename cancelled`. Tests: `fnv-save`'s

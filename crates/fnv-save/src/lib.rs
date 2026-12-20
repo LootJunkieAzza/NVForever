@@ -1266,9 +1266,12 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, SaveError> {
         }
         f.sync_all().map_err(io(&tmp))?;
     }
-    let placed = if only_case {
-        // The old file is the only one with this name in any case: on a file system that
-        // ignores case the new name is the old file, which the rename replaces.
+    // On a file system that ignores case (NTFS, APFS) a case-only rename's new name is the
+    // old file itself: the rename replaces it, and nothing is removed afterwards (whatever
+    // case the directory keeps, that entry is the only copy). Where case counts, the two
+    // names are two files, placed and removed as for any other name (#9077).
+    let same = only_case && same_file(path, &new_path);
+    let placed = if same {
         fs::rename(&tmp, &new_path)
     } else {
         match fs::hard_link(&tmp, &new_path) {
@@ -1286,21 +1289,33 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, SaveError> {
     if old_bak.exists() {
         if let Err(e) = fs::rename(&old_bak, &new_bak) {
             // The save stays where it was, whole: the new name goes again.
-            if !only_case {
+            if !same {
                 let _ = fs::remove_file(&new_path);
             }
             return Err(SaveError::Io(old_bak, e));
         }
     }
-    // The old name goes last. On a file system that ignores case a case-only rename has
-    // already replaced it: only a file still listed under the old name exactly is removed.
-    let old_file = path.file_name().map(|n| n.to_os_string());
-    let new_file = new_path.file_name().map(|n| n.to_os_string());
-    let old_still_listed = fs::read_dir(dir).map_err(io(dir))?.flatten().any(|e| Some(e.file_name()) == old_file && Some(e.file_name()) != new_file);
-    if old_still_listed {
+    // The old name goes last, and only when it is another file than the new one.
+    if !same {
         fs::remove_file(path).map_err(io(path))?;
     }
     Ok(new_path)
+}
+
+/// Whether `a` and `b` name one file (a hard link, or one name in another case on a file
+/// system that ignores case): the same device and inode on Unix, elsewhere the same
+/// canonical path (on Windows the name the file system holds). `false` when either is
+/// missing.
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        matches!((fs::metadata(a), fs::metadata(b)), (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+    }
 }
 
 fn check_size(path: &Path, section: &'static str, len: u64, limit: u64) -> Result<(), SaveError> {
@@ -1916,6 +1931,44 @@ mod tests {
         let new = rename(&p, "Alpha").unwrap();
         assert_eq!(files(&d), ["Alpha.nvfsave"]);
         assert_eq!(read(&new).unwrap().body, b"a");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// #9077: on a file system that ignores case the old and new names of a case-only
+    /// rename are one file, and that file is never removed, whatever case the folder keeps.
+    /// Here a hard link stands for it: both names are one file (a file system where case
+    /// counts, so the two names can be made).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_case_only_rename_never_removes_the_one_file_both_names_are() {
+        let d = dir("rename-case-one-file");
+        let p = path_of(&d, "beta").unwrap();
+        write(&p, &header(), b"", b"b", false).unwrap();
+        let upper = path_of(&d, "Beta").unwrap();
+        fs::hard_link(&p, &upper).unwrap();
+        assert!(same_file(&p, &upper) && !same_file(&p, &d.join("missing.nvfsave")));
+        let new = rename(&p, "Beta").unwrap();
+        assert_eq!(new, upper);
+        assert_eq!(read(&new).unwrap().body, b"b");
+        assert_eq!(read(&new).unwrap().header.kind, SaveKind::Manual);
+        assert!(p.exists(), "the old name, the same file, is not removed");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Where case counts, a save already under the new name in another case is another
+    /// save: a case-only rename onto it is refused and both stay whole.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_case_only_rename_onto_another_file_is_refused() {
+        let d = dir("rename-case-two-files");
+        let p = path_of(&d, "gamma").unwrap();
+        write(&p, &header(), b"", b"g", false).unwrap();
+        let other = path_of(&d, "Gamma").unwrap();
+        write(&other, &header(), b"", b"G", false).unwrap();
+        assert!(matches!(rename(&p, "Gamma"), Err(SaveError::Taken(_))));
+        assert_eq!(read(&p).unwrap().body, b"g");
+        assert_eq!(read(&other).unwrap().body, b"G");
+        assert!(!p.with_extension("nvfsave.tmp").exists());
         let _ = fs::remove_dir_all(&d);
     }
 
