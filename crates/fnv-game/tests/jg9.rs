@@ -179,6 +179,15 @@ fn markers_moves_and_told_values() {
     assert_eq!(n(&mut g, "AudioMarkerGetCurrent"), f64::from(FormId::PLAYER_REF.0));
     assert_eq!(n(&mut g, "player.AudioMarkerGetProperty 0"), 1500.0);
     assert!((n(&mut g, "player.AMKGetProp 2") - 0.67).abs() < 1e-6);
+    // Property 3 reads 1.0 on a marker [observed: w6d3p2_38, w6d10_34: oob=1.0]; property 4
+    // reads 0 [hypothesis], and so does property 3 on a reference that is no marker
+    // [observed: w6d10_34: non=2:0.0].
+    assert_eq!(n(&mut g, "player.AudioMarkerGetProperty 3"), 1.0);
+    assert_eq!(n(&mut g, "player.AudioMarkerGetProperty 4"), 0.0);
+    g.other.jg9.markers.remove(&marker);
+    assert_eq!(n(&mut g, "player.AudioMarkerGetProperty 3"), 0.0, "not a marker");
+    assert_eq!(n(&mut g, "player.AudioMarkerGetProperty 0"), 0.0, "not a marker");
+    g.other.jg9.markers.insert(marker, MarkerValues { controller: Some(FormId(ALOC)), radius: 1500.0, layer2: 0.33, layer3: 0.67 });
     // AudioMarkerSetProperty (probed on prop 0 and OOB 3; props 1/2 [hypothesis]) and
     // AudioMarkerSetController return 0 on success while applying the edit [observed: w6d3p2_38].
     assert_eq!(n(&mut g, "player.AudioMarkerSetProperty 0 900"), 0.0);
