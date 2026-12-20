@@ -40,6 +40,17 @@
 //! `load_and_save_menus.xml` `save_delete_text`, shown with a controller; design: the key,
 //! the question and its place]. Log `pause menu: delete <name>?`, `pause menu: deleted
 //! <path>`, `pause menu: delete cancelled`.
+//! **Renaming a save** (#9049; docs/design/save-load.md §6.1.2): R (Y on a controller, or a
+//! click on "Rename  R)" under Delete) puts the chosen save's name in a box on its row,
+//! with "Rename  Enter)" and "Cancel  Esc)" right of the thumbnail. Typing edits it
+//! (letters, digits, spaces, '-' and '_'; Backspace the last, Delete all of it); with a
+//! controller the D-pad's Up and Down step the last character through those, Right adds
+//! one, Left removes one, X clears. Enter (A) or a click renames it through
+//! `fnv_save::rename` and lists the saves again on it; a name refused (another save's, a
+//! rolling slot's, none) says why there and keeps the box; Esc (B) or a click on Cancel
+//! keeps the old name [design: the original has no rename; the keys, the words and the
+//! place are NVForever's]. Log `pause menu: rename <name>?`, `pause menu: renamed <old>
+//! to <new>`, `pause menu: rename refused: <why>`, `pause menu: rename cancelled`.
 //!
 //! **The settings page** (#1953; docs/design/settings-page.md) lists the rows of
 //! [`crate::settings`] and the controls of `crate::bindings` in eight standard tabs, the original's
@@ -242,7 +253,8 @@
 //! `defaults` (the settings page's Defaults), `wheel-down`, `wheel-up` (a notch of the
 //! mouse wheel on the settings page or the Controls tab),
 //! `keep` and `revert` (the keep question's answers),
-//! `quit` (the question), `delete`, `yes` and `no` (the load page's delete question),
+//! `quit` (the question), `delete`, `yes` and `no` (the load page's delete question;
+//! `rename` opens its rename prompt, where `yes` and `no` answer and `type:` types),
 //! `mods` (the Mods page, when the column has its entry: [`ModsEntry`]),
 //! `shot` (a screenshot `pause_<page>.png` in the working folder); on the settings page
 //! `heading-down`, `heading-up` (Page Down, Page Up), `tab-down`, `tab-up` (Tab, F1),
@@ -259,6 +271,7 @@
 //! `release` (the left mouse button) [design: #1953].
 
 mod codemod_settings;
+mod save_rename;
 mod touch;
 pub use touch::SettingsTouch;
 
@@ -1114,6 +1127,10 @@ enum PauseButton {
     Delete,
     /// An answer of the delete question: yes or no.
     DeleteAnswer(bool),
+    /// The load page's "Rename  R)".
+    Rename,
+    /// An answer of the rename prompt: rename (true) or cancel.
+    RenameAnswer(bool),
     /// An answer of the newer-build question before loading: load (true) or cancel.
     LoadAnswer(bool),
     /// An answer of the save page's overwrite question: yes or no.
@@ -1796,6 +1813,8 @@ pub struct PauseView {
     keep_selected: usize,
     /// The load page asks whether to delete the save at this row.
     delete_ask: Option<usize>,
+    /// The load page's rename prompt (module notes).
+    rename: Option<save_rename::RenameAsk>,
     /// The load page asks whether to load the save at this row, which a newer build or save
     /// format made, and says why (`fnv_save::SaveHeader::load_warning`; a nightly's,
     /// docs/design/nightly-channel.md §6; a newer release's or format's, #7912).
@@ -1833,7 +1852,7 @@ impl PauseView {
     /// [design, #2403] Read-only logical progress for the reports watchdog. Excludes
     /// hover, dragging and render caches; the caller hashes this without sending text.
     pub fn progress(&self) -> impl std::fmt::Debug + '_ {
-        (self.main_selected, self.confirm, self.scroll, self.scope, self.focus, self.keep_selected, self.delete_ask, self.load_ask.as_ref().map(|a| a.0), self.overwrite_ask, self.dropdown, &self.search.query)
+        (self.main_selected, self.confirm, self.scroll, self.scope, self.focus, self.keep_selected, self.delete_ask, self.rename.as_ref().map(|r| (r.row, r.text.len())), self.load_ask.as_ref().map(|a| a.0), self.overwrite_ask, self.dropdown, &self.search.query)
     }
 
     /// The settings page's window's lines: as set this frame ([`PauseView::set_lines`]), else
@@ -2062,6 +2081,8 @@ struct Drawn {
     keep: Option<(&'static str, u32, usize)>,
     /// The load page's delete question: the row it asks about.
     delete_ask: Option<usize>,
+    /// The load page's rename prompt.
+    rename: Option<save_rename::RenameAsk>,
     /// The load page's newer-build question: the row it asks about and the warning.
     load_ask: Option<(usize, String)>,
     /// The save page's overwrite question: the manual save index and whether Yes is focused.
@@ -3862,11 +3883,18 @@ fn slider_row(r: &mut ChildSpawnerCommands, look: &PauseLook, parts: &RowParts, 
 /// when not all of them fit.
 /// The newer-build question's last line, under the warning.
 const LOAD_ASK: &str = "Load it anyway?";
+/// Under the rename prompt's answers: how the name is edited [design: our own words].
+const RENAME_NOTE: &str = "Type the save's new name: letters, digits, spaces, - and _.";
+const RENAME_PAD_NOTE: &str = "D-pad Up and Down change the last letter, Right adds one, Left removes one.";
+
+/// The name in the rename prompt's box, kept as text too (tests read it).
+#[derive(Component)]
+struct RenameText;
 
 fn load_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list: &LoadList, selected: usize, glyphs: &crate::pad::PadGlyphs) {
     let f = &look.faces;
     let panel = |top: f32, height: f32| from_right(RIGHT + COLUMN, top, LOAD_WIDTH, height);
-    if fos_import::draw(root, f, &list.import, d.delete_ask.is_some() || d.load_ask.is_some(), glyphs) {
+    if fos_import::draw(root, f, &list.import, d.delete_ask.is_some() || d.rename.is_some() || d.load_ask.is_some(), glyphs) {
         return;
     }
     let frame = from_right(RIGHT + COLUMN + LOAD_WIDTH - THUMB_DRAWN.x - 10.0, DETAILS_TOP - THUMB_DRAWN.y - 10.0, THUMB_DRAWN.x, THUMB_DRAWN.y);
@@ -3897,7 +3925,7 @@ fn load_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list:
             }
         });
     // The import status uses the thumbnail's space until the player moves on.
-    } else if let Some(status) = list.import.status.as_ref().filter(|_| d.delete_ask.is_none()) {
+    } else if let Some(status) = list.import.status.as_ref().filter(|_| d.delete_ask.is_none() && d.rename.is_none()) {
         status.draw_in_thumbnail(root, &f.small, frame);
     } else if !list.saves.is_empty() {
         if let Some(img) = list.thumb.as_ref().filter(|(t, _)| *t == selected && d.thumb.is_some_and(|t| t.1)).and_then(|(_, h)| h.clone()) {
@@ -3935,8 +3963,29 @@ fn load_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list:
         let (yes, no) = (crate::pad::hint(&[KeyCode::KeyY, KeyCode::Enter], crate::pad::PAUSE_AT), crate::pad::hint(&[KeyCode::KeyN, KeyCode::Escape], crate::pad::PAUSE_AT));
         right_entry(root, &f.small, &format!("Load  {yes}"), side(top, ITEM), DELETE_WIDTH, Shade::Bright, true, PauseButton::LoadAnswer(true), glyphs);
         right_entry(root, &f.small, &format!("Cancel  {no}"), side(top + ITEM, ITEM), DELETE_WIDTH, Shade::Bright, false, PauseButton::LoadAnswer(false), glyphs);
+    } else if let Some(ask) = d.rename.as_ref().filter(|r| r.row == selected) {
+        // The rename prompt's answers, then why a name was refused or, with a controller,
+        // how the D-pad edits it (module notes).
+        let (yes, no) = (crate::pad::hint(&[KeyCode::Enter], crate::pad::PAUSE_AT), crate::pad::hint(&[KeyCode::Escape], crate::pad::PAUSE_AT));
+        right_entry(root, &f.small, &format!("Rename  {yes}"), side(top, ITEM), DELETE_WIDTH, Shade::Bright, true, PauseButton::RenameAnswer(true), glyphs);
+        right_entry(root, &f.small, &format!("Cancel  {no}"), side(top + ITEM, ITEM), DELETE_WIDTH, Shade::Bright, false, PauseButton::RenameAnswer(false), glyphs);
+        let pad = crate::pad::labels() != crate::pad::Labels::Keys;
+        let (note, shade) = match &ask.error {
+            Some(e) => (e.as_str(), Shade::Bright),
+            None if pad => (RENAME_PAD_NOTE, Shade::Dim),
+            None => (RENAME_NOTE, Shade::Dim),
+        };
+        root.spawn((DetailLine, Text::new(note.to_string()), Node { display: Display::None, ..default() }));
+        root.spawn(side(top + 2.0 * ITEM + 10.0, THUMB_DRAWN.y - 2.0 * ITEM - 10.0)).with_children(|t| {
+            for (i, line) in note_wrapped(&f.small.font, note, DELETE_WIDTH - 10.0).iter().take(6).enumerate() {
+                crate::interface::set_line(t, &f.small, line, 0.0, 20.0 + i as f32 * 25.0, color(shade));
+            }
+        });
     } else { match d.delete_ask.filter(|r| *r == selected) {
-        None => right_entry(root, &f.small, &format!("Delete  {}", crate::pad::hint(&[KeyCode::Delete], crate::pad::PAUSE_AT)), side(top, ITEM), DELETE_WIDTH, Shade::Bright, false, PauseButton::Delete, glyphs),
+        None => {
+            right_entry(root, &f.small, &format!("Delete  {}", crate::pad::hint(&[KeyCode::Delete], crate::pad::PAUSE_AT)), side(top, ITEM), DELETE_WIDTH, Shade::Bright, false, PauseButton::Delete, glyphs);
+            right_entry(root, &f.small, &format!("Rename  {}", crate::pad::hint(&[KeyCode::KeyR, KeyCode::F6], crate::pad::PAUSE_AT)), side(top + ITEM, ITEM), DELETE_WIDTH, Shade::Bright, false, PauseButton::Rename, glyphs);
+        }
         Some(_) => {
             root.spawn((DetailLine, Text::new("Delete this save?"), Node { display: Display::None, ..default() }));
             root.spawn(side(top, ITEM)).with_children(|t| {
@@ -3957,7 +4006,15 @@ fn load_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list:
         root.spawn((Button, PauseButton::LoadRow(i), boxed(node, i == selected))).with_children(|r| {
             let date = format!("{}  {}", kind_name(h.kind), crate::save::game_date(h));
             let date_left = width - f.small.font.width(&date) - 14.0;
-            let name = fit_text(|s| f.entry.font.width(s), &stem(path), date_left - 24.0);
+            // The row being renamed shows the name typed, with the mark after it.
+            let shown = match d.rename.as_ref().filter(|r| r.row == i) {
+                Some(ask) => format!("{}{CARET}", ask.text),
+                None => stem(path),
+            };
+            if d.rename.as_ref().is_some_and(|r| r.row == i) {
+                r.spawn((RenameText, Text::new(shown.clone()), Node { display: Display::None, ..default() }));
+            }
+            let name = fit_text(|s| f.entry.font.width(s), &shown, date_left - 24.0);
             sm_text(r, &f.entry, &name, 10.0, crate::start_menu::entry_base(&f.entry), color(Shade::Bright));
             sm_text(r, &f.small, &date, date_left, crate::start_menu::entry_base(&f.small), color(Shade::Dim));
         });
@@ -4136,6 +4193,7 @@ fn open(
     view.main_selected = 0;
     view.confirm = None;
     view.delete_ask = None;
+    view.rename = None;
     view.load_ask = None;
     view.overwrite_ask = None;
     view.scroll = 0;
@@ -4765,9 +4823,12 @@ fn collect_search_keys(
 ) {
     let keys = keys.snapshot();
     let events: Vec<KeyboardInput> = typed.read().filter(|e| switching.as_ref().is_none_or(|s| s.allows(e))).cloned().collect();
-    let open = paused.is_some_and(|p| p.0) && page.is_some_and(|p| matches!(*p, Page::Settings { .. })) && view.is_some_and(|v|
-        v.scope == SettingsScope::Search || v.focus == SettingsFocus::SearchText || (v.scope == codemod_settings::SCOPE && v.code_mods.editing())
-    );
+    // The settings page's search, or the load page's rename prompt (module notes).
+    let open = paused.is_some_and(|p| p.0) && page.zip(view).is_some_and(|(p, v)| match *p {
+        Page::Settings { .. } => v.scope == SettingsScope::Search || v.focus == SettingsFocus::SearchText || (v.scope == codemod_settings::SCOPE && v.code_mods.editing()),
+        Page::Load { .. } => v.rename.is_some(),
+        _ => false,
+    });
     let modifiers = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::AltLeft, KeyCode::AltRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
     out.0 = if open { search_keys(&events, modifiers) } else { Vec::new() };
     // A live tool's text field (nvforever's visual preset editor) or the character creator's
@@ -5036,6 +5097,7 @@ fn choose(
             menu.list.open(menu.cfg.dir.as_deref());
             view.scroll = 0;
             view.delete_ask = None;
+            view.rename = None;
             view.load_ask = None;
         } else if matches!(p, Page::Save { .. }) {
             menu.list.open_save(&menu.cfg);
@@ -5068,6 +5130,7 @@ fn choose(
         view.confirm = None;
         view.dropdown = None;
         view.delete_ask = None;
+        view.rename = None;
         view.load_ask = None;
         view.overwrite_ask = None;
         if !resume.pending() {
@@ -5545,7 +5608,7 @@ fn choose(
     let on_save = matches!(*page, Page::Save { .. });
     let load_selection_before = if let Page::Load { selected } = *page { Some(selected) } else { None };
     let on_load = load_selection_before.is_some();
-    let import_actions = on_load && view.delete_ask.is_none() && view.load_ask.is_none();
+    let import_actions = on_load && view.delete_ask.is_none() && view.rename.is_none() && view.load_ask.is_none();
     let in_window = |b: &PauseButton| match b {
         PauseButton::SaveRow(i) => on_save && LOAD_WINDOW.holds(save_first, *i),
         PauseButton::LoadRow(i) => on_load && menu.list.import.originals.is_none() && LOAD_WINDOW.holds(load_first, *i),
@@ -5581,7 +5644,7 @@ fn choose(
                     *focus = *yes;
                 }
             }
-            (PointerState::Hovered, PauseButton::LoadRow(i), Page::Load { selected }) if moved && view.delete_ask.is_none() && view.load_ask.is_none() => *selected = *i,
+            (PointerState::Hovered, PauseButton::LoadRow(i), Page::Load { selected }) if moved && view.delete_ask.is_none() && view.rename.is_none() && view.load_ask.is_none() => *selected = *i,
             (PointerState::Hovered, PauseButton::Column(i), Page::Main) if moved && view.confirm.is_none() && !under_main && !pause_overlay => view.main_selected = *i,
             (PointerState::Hovered, PauseButton::Confirm(i), Page::Main) if moved && view.confirm.is_some() => view.confirm = Some(*i),
             _ => {}
@@ -5709,7 +5772,7 @@ fn choose(
     }
     view.dropdown = None;
     if let Page::Load { selected } = &mut *page {
-        let import_took_input = view.delete_ask.is_none() && view.load_ask.is_none() && fos_import::choose(
+        let import_took_input = view.delete_ask.is_none() && view.rename.is_none() && view.load_ask.is_none() && fos_import::choose(
             &mut menu, &mut view, selected, clicked, &pressed, &act, &import_context, &mut commands, tab_back,
         );
         if import_took_input {
@@ -5747,6 +5810,7 @@ fn choose(
             *page = Page::Main;
             view.overwrite_ask = None;
             view.delete_ask = None;
+            view.rename = None;
             view.load_ask = None;
             view.scroll = 0;
             view.main_selected = i;
@@ -5923,6 +5987,7 @@ fn choose(
                     menu.list.open(menu.cfg.dir.as_deref());
                     view.scroll = 0;
                     view.delete_ask = None;
+                    view.rename = None;
                     view.load_ask = None;
                     *page = Page::Load { selected: 0 };
                 }
@@ -6405,6 +6470,55 @@ fn choose(
                 None => {}
             }
         }
+        Page::Load { selected } if view.rename.is_some() => {
+            // The rename prompt has the keys (module notes): the typed text from the
+            // keyboard's messages, the rest from the keys' state (a controller's buttons
+            // press keys there, `crate::pad::menu_keys`).
+            let mut ask = view.rename.take().unwrap_or_default();
+            for k in typed_in.as_ref().map_or(&[][..], |t| t.0.as_slice()) {
+                match k {
+                    SearchKey::Text(t) => ask.type_text(t),
+                    SearchKey::Backspace => ask.backspace(),
+                    SearchKey::Enter | SearchKey::Escape => {}
+                }
+            }
+            if keys.just_pressed(KeyCode::ArrowUp) || act("up") {
+                ask.step(-1);
+            } else if keys.just_pressed(KeyCode::ArrowDown) || act("down") {
+                ask.step(1);
+            } else if keys.just_pressed(KeyCode::ArrowRight) {
+                ask.add();
+            } else if keys.just_pressed(KeyCode::ArrowLeft) {
+                ask.backspace();
+            } else if keys.just_pressed(KeyCode::Delete) {
+                ask.clear();
+            }
+            let yes = keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) || clicked == Some(PauseButton::RenameAnswer(true)) || act("yes");
+            let no = keys.just_pressed(KeyCode::Escape) || clicked == Some(PauseButton::RenameAnswer(false)) || clicked == Some(PauseButton::Back) || act("no") || act("back");
+            let save = menu.list.saves.get(ask.row).map(|(p, _)| p.clone());
+            match save {
+                None => info!("pause menu: rename cancelled"),
+                Some(_) if no => {
+                    info!("pause menu: rename cancelled");
+                    sounds.write(UiSound { menu: UiMenu::Pause, event: UiEvent::Back });
+                }
+                Some(path) if yes => match fnv_save::rename(&path, ask.name()) {
+                    Ok(new) => {
+                        info!("pause menu: renamed {} to {}", stem(&path), stem(&new));
+                        sounds.write(UiSound { menu: UiMenu::Pause, event: UiEvent::Picked });
+                        menu.list.open(menu.cfg.dir.as_deref());
+                        *selected = menu.list.saves.iter().position(|(p, _)| *p == new).unwrap_or(*selected).min(menu.list.saves.len().saturating_sub(1));
+                    }
+                    Err(e) => {
+                        let why = save_rename::refusal(&e);
+                        info!("pause menu: rename refused: {why} ({e})");
+                        ask.error = Some(why);
+                        view.rename = Some(ask);
+                    }
+                },
+                Some(_) => view.rename = Some(ask),
+            }
+        }
         Page::Load { selected } if view.delete_ask.is_some() => {
             // The delete question has the keys (module notes).
             let yes = keys.any_just_pressed([KeyCode::KeyY, KeyCode::Enter, KeyCode::NumpadEnter]) || clicked == Some(PauseButton::DeleteAnswer(true)) || act("yes");
@@ -6421,6 +6535,7 @@ fn choose(
                 }
             } else if no {
                 view.delete_ask = None;
+                view.rename = None;
                 info!("pause menu: delete cancelled");
             }
         }
@@ -6449,6 +6564,11 @@ fn choose(
                 view.delete_ask = Some(*selected);
                 menu.list.import.status = None;
                 info!("pause menu: delete {}?", menu.list.saves.get(*selected).map(|(p, _)| stem(p)).unwrap_or_default());
+            } else if (keys.any_just_pressed([KeyCode::KeyR, KeyCode::F6]) || clicked == Some(PauseButton::Rename) || act("rename")) && *selected < rows {
+                let name = menu.list.saves.get(*selected).map(|(p, _)| stem(p)).unwrap_or_default();
+                info!("pause menu: rename {name}?");
+                view.rename = Some(save_rename::RenameAsk::new(*selected, &name));
+                menu.list.import.status = None;
             } else if keys.any_just_pressed([KeyCode::Escape, KeyCode::Backspace]) || tab_back || clicked == Some(PauseButton::Back) || act("back") {
                 info!("pause menu: load page left, back to the column");
                 *page = Page::Main;
@@ -6508,7 +6628,7 @@ fn choose(
             view.scroll = crate::menu::model::keep_in_view(view.scroll, selected, 1 + menu.list.saves.len(), LOAD_ROWS);
             None
         }
-        Page::Load { .. } if view.delete_ask.is_none() && view.load_ask.is_none() => Some((menu.list.saves.len(), LOAD_WINDOW)),
+        Page::Load { .. } if view.delete_ask.is_none() && view.rename.is_none() && view.load_ask.is_none() => Some((menu.list.saves.len(), LOAD_WINDOW)),
         Page::Load { selected } => {
             view.scroll = crate::menu::model::keep_in_view(view.scroll, selected, menu.list.saves.len(), LOAD_ROWS);
             None
@@ -7070,6 +7190,7 @@ fn drawn_now(world: &mut World) -> Drawn {
         dropdown: view.dropdown.filter(|_| matches!(page, Page::Settings { .. })),
         keep,
         delete_ask: view.delete_ask.filter(|_| matches!(page, Page::Load { .. })),
+        rename: view.rename.clone().filter(|_| matches!(page, Page::Load { .. })),
         load_ask: view.load_ask.clone().filter(|_| matches!(page, Page::Load { .. })),
         overwrite_ask: view.overwrite_ask.filter(|_| matches!(page, Page::Save { .. })),
         new_save_name: matches!(page, Page::Save { .. }).then(|| world.resource::<LoadList>().next_name.clone()),
@@ -7313,6 +7434,7 @@ fn close(mut commands: Commands, mut paused: ResMut<Paused>, mut page: ResMut<Pa
     view.drawn = None;
     view.confirm = None;
     view.delete_ask = None;
+    view.rename = None;
     view.load_ask = None;
     view.overwrite_ask = None;
     view.dragging = None;
@@ -7366,6 +7488,7 @@ pub fn close_pause(world: &mut World) {
     if let Some(mut view) = world.get_resource_mut::<PauseView>() {
         view.confirm = None;
         view.delete_ask = None;
+        view.rename = None;
         view.load_ask = None;
         view.overwrite_ask = None;
     }
@@ -9936,6 +10059,71 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<PauseView>().delete_ask, Some(0));
         assert!(app.world().resource::<LoadList>().import.status.is_none());
+    }
+
+    /// R puts the chosen save's name in the rename prompt; a name another save has is
+    /// refused there with why, Esc keeps the old name, and Enter on a free one renames the
+    /// file and lists the saves again on it (#9049; save-load.md §6.1.2).
+    #[test]
+    fn the_load_page_renames_a_save_and_refuses_a_name_in_use() {
+        let dir = std::env::temp_dir().join(format!("nvf-pause-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (name, body) in [("Save 1", b"one"), ("Save 2", b"two")] {
+            fnv_save::write(&fnv_save::path_of(&dir, name).unwrap(), &SaveHeader::new(SaveKind::Manual), b"", body, false).unwrap();
+        }
+        let mut app = resume_app();
+        app.insert_resource(crate::save::SaveConfig::with_dir(Some(dir.clone()))).init_resource::<SearchKeys>();
+        let typed = |app: &mut App, keys: Vec<SearchKey>| {
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+            app.world_mut().resource_mut::<SearchKeys>().0 = keys;
+            app.update();
+            app.world_mut().resource_mut::<SearchKeys>().0.clear();
+        };
+        let ask = |app: &App| app.world().resource::<PauseView>().rename.clone();
+        press_only(&mut app, KeyCode::KeyL);
+        app.update();
+        let row = app.world().resource::<LoadList>().saves.iter().position(|(p, _)| stem(p) == "Save 1").unwrap();
+        while *app.world().resource::<Page>() != (Page::Load { selected: row }) {
+            press_only(&mut app, if row == 0 { KeyCode::ArrowUp } else { KeyCode::ArrowDown });
+            app.update();
+        }
+
+        // Esc keeps the old name.
+        press_only(&mut app, KeyCode::KeyR);
+        app.update();
+        assert_eq!(ask(&app).map(|a| (a.row, a.text)), Some((row, "Save 1".to_string())));
+        press_only(&mut app, KeyCode::Escape);
+        app.update();
+        assert_eq!(ask(&app), None);
+        assert_eq!(*app.world().resource::<Page>(), Page::Load { selected: row }, "Esc leaves the prompt, not the page");
+
+        // Another save's name is refused, with why; the prompt stays.
+        press_only(&mut app, KeyCode::KeyR);
+        app.update();
+        press_only(&mut app, KeyCode::Delete);
+        app.update();
+        assert_eq!(ask(&app).unwrap().text, "", "Delete clears the name");
+        typed(&mut app, vec![SearchKey::Text("Save 2".into())]);
+        press_only(&mut app, KeyCode::Enter);
+        app.update();
+        assert_eq!(ask(&app).and_then(|a| a.error).as_deref(), Some("Another save has that name."));
+        assert!(fnv_save::path_of(&dir, "Save 1").unwrap().exists());
+
+        // A controller's D-pad edits the last character: Down steps "2" to "3".
+        press_only(&mut app, KeyCode::ArrowDown);
+        app.update();
+        assert_eq!(ask(&app).map(|a| (a.text, a.error)), Some(("Save 3".to_string(), None)));
+        typed(&mut app, vec![SearchKey::Backspace, SearchKey::Text("Kept".into())]);
+        press_only(&mut app, KeyCode::Enter);
+        app.update();
+        assert_eq!(ask(&app), None);
+        let list = app.world().resource::<LoadList>();
+        let names: Vec<String> = list.saves.iter().map(|(p, _)| stem(p)).collect();
+        let Page::Load { selected } = *app.world().resource::<Page>() else { panic!("still on the load page") };
+        assert_eq!(names[selected], "Save Kept", "the list is read again and keeps the save chosen");
+        assert!(names.contains(&"Save 2".to_string()) && !names.contains(&"Save 1".to_string()));
+        assert_eq!(fnv_save::read(&fnv_save::path_of(&dir, "Save Kept").unwrap()).unwrap().body, b"one");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A stable build asks before loading a save a newer nightly made, says why, and loads

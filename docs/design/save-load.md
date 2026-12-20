@@ -483,7 +483,7 @@ load and save menus carry a Delete hint (`load_and_save_menus.xml`, `save_delete
 shown with a controller); the key, the question and its place are NVForever's]. Smoke
 `save-delete-console`.
 
-Not built: renaming saves from the menu, in-place loading
+Not built: in-place loading
 without a new run (by design, see above), AI agent progress, corpse poses beyond their position, the sitting or
 lying pose (the player and every NPC stand up, #1573, #2797), playback positions of music and radio.
 
@@ -502,6 +502,51 @@ are drawn again). A save the original could have made is never touched [design].
   scripts, `fnvtool script decompile`]. A save with `VStoryEventVisitsLucky38` ≥ 1 and
   the variable not 1 gets both set, as Victor's lines set them. Smoke
   `lucky38-door-repair-write` / `-load`.
+
+### 6.1.2 Renaming a save (2026-12-19, #9049)
+
+On the load page "Rename  R)" (Y with a controller) sits under "Delete  Del)". R, Y or a
+click puts the chosen save's name in a box on its row; "Rename  Enter)" and "Cancel  Esc)"
+take Delete's place, with a line under them saying how the name is edited or why the last
+one was refused. The keyboard types into the box (only letters, digits, spaces, `-` and
+`_`, 64 at most: the characters a save's name may hold, `fnv_save::check_name`), Backspace
+removes the last character and Delete the whole name. A controller has no keys to type
+with: the D-pad's Up and Down step the last character through those characters, Right adds
+one, Left removes one, X clears. Enter (A) or a click renames; Esc (B) or a click on Cancel
+keeps the old name. The pause menu's code is `engine/nvf-play/src/pause.rs` and
+`pause/save_rename.rs` [design: the original has no rename; the keys, the words and the
+place are NVForever's].
+
+`fnv_save::rename` does the work [design]:
+
+- **The file is renamed**, not a shown name changed. A save's name is its file's name (the
+  header holds none), and the save page's overwrite and the slots go by the file, so a
+  second, shown name would let two saves show alike and the name on the list say one thing
+  while the file says another.
+- **A name in use is refused**: another save's in the same folder in any case (a save
+  folder moves between file systems that tell case apart and those that do not), and the
+  rolling slots' names (`check_manual_name`). The same name in another case is a rename of
+  the one file.
+- **A rolling slot's save leaves its slot**: renaming the quick, auto or system save makes
+  its header's kind manual, so the slot's next save starts afresh and never rolls the
+  renamed one over. Everything else in the header, the thumbnail and the body is kept byte
+  for byte (a manual save's file is unchanged).
+- **The `.bak` goes with it**, under the new name.
+- **As safe as a save's write**: the renamed file is written whole beside its place as
+  `.tmp`, flushed, and put under the new name only where none is (a hard link, which a name
+  already there refuses; on a file system without hard links a check and a rename). The
+  `.bak` moves next, the old name goes last: a crash at any step leaves the save whole under
+  its old name or its new one, at worst under both. The same lock as `write` keeps two
+  writers apart. A case-only rename replaces the file under its own name; the old name is
+  removed only when the folder still lists it exactly, so a file system that ignores case
+  never loses the save [hypothesis: a rename onto the same file in another case keeps the
+  new case on NTFS and APFS; not checked on Windows].
+
+Log `pause menu: rename <name>?`, `pause menu: renamed <old> to <new>`, `pause menu: rename
+refused: <why> (<error>)`, `pause menu: rename cancelled`. Tests: `fnv-save`'s
+`a_renamed_save_lists_under_its_new_name_with_its_body_and_thumbnail` and the three after
+it (temporary folders), nvf-play's `the_load_page_renames_a_save_and_refuses_a_name_in_use`.
+Not seen in a game run yet: the prompt as drawn.
 
 ### 6.2 Import original game saves
 
