@@ -1273,7 +1273,6 @@ fn rgba(s: &Struct, key: &str) -> [f32; 4] {
     s.floats(key).filter(|c| c.len() >= 4).map_or([1.0; 4], |c| [c[0], c[1], c[2], c[3]])
 }
 
-/// A mesh with the attributes a particle mesh has, for the material to be built against.
 /// The geometry blocks a `NiPSysMeshEmitter` of this file emits from (its
 /// `emitter_meshes`) that name no texture: the particles start on them, and they are not
 /// drawn [hypothesis, #8787: Honest Hearts' `effects\ambient\fxfallingrocks02.nif`
@@ -1303,6 +1302,7 @@ pub fn emitter_mesh_blocks(dec: &Decoded) -> std::collections::HashSet<usize> {
         .collect()
 }
 
+/// A mesh with the attributes a particle mesh has, for the material to be built against.
 pub fn particle_mesh() -> Mesh {
     let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
     m.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]);
