@@ -93,7 +93,10 @@ use bevy::camera::visibility::{NoFrustumCulling, RenderLayers, VisibilitySystems
 use bevy::light::CascadeShadowConfigBuilder;
 use bevy::math::Affine3A;
 use bevy::mesh::VertexAttributeValues;
+use bevy::pbr::NvfArmsShade;
 use bevy::prelude::*;
+use bevy::render::sync_world::RenderEntity;
+use bevy::render::{Extract, ExtractSchedule, RenderApp};
 use fnv_actor::first_person::{self, is_first_person_shape, shape_shows, Show};
 use fnv_actor::player_clips::{
     aim_clips, aim_variant, aim_weights, attack_clips, attack_stem, block_clips, blocks, direction_weights, equip_clips, holster_clips, idle_clips, jump_clips,
@@ -582,6 +585,26 @@ pub const ARMS_SHADE_DEPTH_BIAS: f32 = 0.28;
 fn no_arms_shade() -> bool {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *OFF.get_or_init(|| std::env::var("NVF_PLAY_TEST_NO_ARMS_SHADE").is_ok_and(|v| v == "1"))
+}
+
+/// Mirror [`ArmsShade`] onto the light's render-world entity as [`NvfArmsShade`], so
+/// `prepare_lights` flags its GPU light and the PBR shader skips it on non-`SHADE_LIGHT`
+/// world pixels (#5883).
+fn extract_arms_shade(
+    mut commands: Commands,
+    shades: Extract<Query<RenderEntity, With<ArmsShade>>>,
+    marked: Query<Entity, With<NvfArmsShade>>,
+) {
+    for e in &marked {
+        if !shades.iter().any(|s| s == e) {
+            commands.entity(e).try_remove::<NvfArmsShade>();
+        }
+    }
+    for e in &shades {
+        if !marked.contains(e) {
+            commands.entity(e).try_insert(NvfArmsShade);
+        }
+    }
 }
 
 /// Keep the [`ArmsShade`] light: there while the arms rig is drawn and the sun casts
@@ -2704,6 +2727,9 @@ impl Plugin for PlayerBodyPlugin {
             .add_systems(PostUpdate, near_shade_casters.after(bevy::light::SimulationLightSystems::CheckLightVisibility))
             .add_systems(PostUpdate, sequence_pose_aid::observe.after(bevy::transform::TransformSystems::Propagate))
             .add_systems(Last, report);
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app.add_systems(ExtractSchedule, extract_arms_shade);
+        }
     }
 }
 
