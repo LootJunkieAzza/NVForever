@@ -262,7 +262,8 @@ pub fn half_figure(m: &MenuModel, side: Side) -> Option<String> {
         }
         // A teammate's load against its Carry Weight, worded as the player's (#7358): its
         // inventory's total with its own perks (`model::listing`), the figure the companion
-        // wheel's Inventory slice shows [design]. Other containers show none.
+        // wheel's Inventory slice shows [design; what the original shows there: observer
+        // check 7358-teammate-container-weight]. Other containers show none.
         (Mode::Container(_), Side::Container, _) => {
             m.teammate_capacity.map(|cap| format!("{}  {:.0}/{cap:.0}", weight_word(), m.list(Side::Container).weight))
         }
