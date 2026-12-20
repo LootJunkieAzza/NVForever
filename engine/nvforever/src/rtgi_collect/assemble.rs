@@ -10,7 +10,7 @@ use nvf_assets::model::geometry::MeshSource;
 use nvf_assets::texture::levels::{Drawn, ImageSource, Lost};
 use nvf_rtgi::{Cancel, Cone, Cull, Directional, Failed, Floor, FloorLimits, Instance, Lamp, Level, LightState, Material, Mesh, Room, SceneInput, Seeds, Texture, V3};
 use std::collections::BTreeMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 mod translucent;
 
@@ -20,6 +20,8 @@ pub(crate) struct Observed {
     pub instances: Vec<Seen>,
     /// Emissive blended shapes. These never become ray geometry or RT-effect parts.
     pub emissive_blends: Vec<Seen>,
+    /// Dwell fractions for cycling exterior sources, indexed by captured material.
+    pub source_phases: BTreeMap<usize, Vec<(usize, f32)>>,
     pub meshes: Vec<MeshSeen>,
     /// Their textures are indices into `textures`.
     pub materials: Vec<Material>,
@@ -165,12 +167,23 @@ pub(crate) trait Files {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum SamplerBudget {
+    /// The sampler gets one eighth of the time left before the visit gives up.
+    Entry(Instant),
+    Window(Duration),
+}
+
+/// Outdoor workers have no loading-screen deadline. Allow one source-watch poll (500 ms)
+/// from sampler start. A new window proceeds without glow cards on expiry. An in-place
+/// relight keeps the installed samples until the driver's next retry.
+pub(crate) const WINDOW_SAMPLING: SamplerBudget = SamplerBudget::Window(Duration::from_millis(500));
+
 /// [design] The most of what is put together, each looked at before the work it bounds; the
 /// capture has its own (capture.rs).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limits {
-    /// Whole visit's give-up time, when the caller has one.
-    pub deadline: Option<Instant>,
+    pub sampling: Option<SamplerBudget>,
     pub instances: usize,
     pub files: usize,
     pub textures: usize,
@@ -187,7 +200,7 @@ pub(crate) struct Limits {
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { deadline: None, instances: 20_000, files: 4096, textures: 4096, lamps: 4096, rooms: 1024, triangles: 1_000_000, bytes: 64 << 20, parts: false }
+        Limits { sampling: None, instances: 20_000, files: 4096, textures: 4096, lamps: 4096, rooms: 1024, triangles: 1_000_000, bytes: 64 << 20, parts: false }
     }
 }
 
@@ -440,7 +453,9 @@ pub(crate) fn assemble(seen: Observed, floor: Vec<[V3; 3]>, files: &impl Files, 
     }
     most("textures", wanted_textures.iter().filter(|w| **w).count(), limits.textures)?;
     let mut missing = vec![false; seen.textures.len()];
-    let mut textures: BTreeMap<usize, (TextureKey, Texture)> = BTreeMap::new();
+    // Each texture with its file and usage; its order's key borrows its texels rather than
+    // copying them (#8341: a copy in the key and another in the list held three times the bytes).
+    let mut textures: BTreeMap<usize, (&str, u8, Texture)> = BTreeMap::new();
     let mut wanted: Vec<_> = seen.textures.iter().enumerate().filter(|(t, _)| wanted_textures[*t]).collect();
     if !seen.emissive_blends.is_empty() {
         wanted.sort_by_key(|(_, t)| t.path());
@@ -483,20 +498,18 @@ pub(crate) fn assemble(seen: Observed, floor: Vec<[V3; 3]>, files: &impl Files, 
             };
             tally.bytes += texture_bytes(&texture);
             most("bytes of arrays and texels", tally.bytes, limits.bytes)?;
-            let key = TextureKey::of(path, usage, &texture);
-            textures.insert(t, (key, texture));
+            textures.insert(t, (path, usage, texture));
         }
         if let Some((path, file)) = path.zip(file) {
             shared.keep(path, file.ok());
         }
     }
-    let mut keys: Vec<&TextureKey> = textures.values().map(|(k, _)| k).collect();
-    keys.sort();
-    keys.dedup();
-    let texture_number = |t: usize| keys.binary_search(&&textures[&t].0).expect("a key of its own");
-    let mut texture_list: Vec<Option<Texture>> = vec![None; keys.len()];
-    for (t, (_, texture)) in &textures {
-        texture_list[texture_number(*t)].get_or_insert_with(|| texture.clone());
+    let tex_numbers = texture_numbers(textures.iter().map(|(t, (path, usage, texture))| (*t, TextureKey::of(path, *usage, texture))));
+    let texture_number = |t: usize| tex_numbers.of[&t];
+    // Moved, not copied: the first of equal ones (they are equal to the texel) kept.
+    let mut texture_list: Vec<Option<Texture>> = (0..tex_numbers.count).map(|_| None).collect();
+    for (t, (_, _, texture)) in textures {
+        texture_list[tex_numbers.of[&t]].get_or_insert(texture);
     }
 
     // Materials, merged only when all of it is equal.
@@ -549,11 +562,24 @@ pub(crate) fn assemble(seen: Observed, floor: Vec<[V3; 3]>, files: &impl Files, 
     let seeds = Seeds::of(Floor::new(&floor, &rooms, &FloorLimits::default(), cancel).map_err(stop)?);
     let parts = if limits.parts { parts_of(&instances, &meshes, &seen.meshes, &numbers) } else { Vec::new() };
     let scene = SceneInput { meshes, instances: instances.into_iter().map(|(_, i, _)| i).collect(), materials, textures: texture_list };
-    let emission_samples = translucent::sample(&seen, files, shared, &mut tally, limits.deadline, cancel)?;
+    let emission_samples = translucent::sample(&seen, files, shared, &mut tally, limits.sampling, cancel)?;
     if let Some(line) = tally.translucent_line() {
         bevy::log::info!("{line}");
     }
     Ok(Collected { scene, emission_samples, light, lamps, floor, rooms, seeds, tally, parts })
+}
+
+/// A source-only worker has no ordinary scene pass to seed its file cache.
+pub(crate) fn sample_sources(seen: &Observed, files: &impl Files, budget: SamplerBudget, cancel: Cancel) -> Result<Vec<nvf_rtgi::EmissionSample>, Stop> {
+    let mut tally = Tally::default();
+    let emission_samples = translucent::sample(seen, files, translucent::Shared::default(), &mut tally, Some(budget), cancel)?;
+    if tally.translucent_timed_out {
+        return refused(format!("sampler budget exhausted, {} shapes omitted", tally.translucent_dropped));
+    }
+    if let Some(line) = tally.translucent_line() {
+        bevy::log::info!("{line}");
+    }
+    Ok(emission_samples)
 }
 
 /// A mesh's box in its own space: least and greatest corner.
@@ -606,21 +632,38 @@ pub(crate) fn light_of(ambient: [f32; 3], mut lamps: Vec<LampSeen>, mut directio
     (LightState { ambient: V3(ambient), directionals, lamps: lit, source: crate::rtgi_volume::light_source() }, lamps)
 }
 
-/// A texture's order: its file, usage, colour space, both wrap axes and its levels.
+/// A texture's order: its file, usage, colour space, both wrap axes and its levels, the texels
+/// borrowed from the texture (#8341).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct TextureKey {
-    path: String,
+pub(super) struct TextureKey<'a> {
+    path: &'a str,
     usage: u8,
     srgb: bool,
     wrap: [u8; 2],
-    levels: Vec<(usize, usize, Vec<[u8; 4]>)>,
+    levels: Vec<(usize, usize, &'a [[u8; 4]])>,
 }
 
-impl TextureKey {
-    fn of(path: &str, usage: u8, t: &Texture) -> TextureKey {
-        let levels = t.levels.iter().map(|l| (l.width, l.height, l.texels.clone())).collect();
-        TextureKey { path: path.into(), usage, srgb: t.srgb, wrap: t.wrap.map(|w| w as u8), levels }
+impl<'a> TextureKey<'a> {
+    pub(super) fn of(path: &'a str, usage: u8, t: &'a Texture) -> TextureKey<'a> {
+        let levels = t.levels.iter().map(|l| (l.width, l.height, l.texels.as_slice())).collect();
+        TextureKey { path, usage, srgb: t.srgb, wrap: t.wrap.map(|w| w as u8), levels }
     }
+}
+
+/// The scene's numbers of the textures seen: equal keys one number, in the keys' order.
+pub(super) struct TextureNumbers {
+    pub(super) of: BTreeMap<usize, usize>,
+    pub(super) count: usize,
+}
+
+/// [`TextureNumbers`] of the textures seen (by their number as seen) with their keys.
+pub(super) fn texture_numbers<'a>(keyed: impl Iterator<Item = (usize, TextureKey<'a>)>) -> TextureNumbers {
+    let keyed: Vec<(usize, TextureKey<'a>)> = keyed.collect();
+    let mut keys: Vec<&TextureKey<'a>> = keyed.iter().map(|(_, k)| k).collect();
+    keys.sort();
+    keys.dedup();
+    let of = keyed.iter().map(|(t, k)| (*t, keys.binary_search(&k).expect("a key of its own"))).collect();
+    TextureNumbers { of, count: keys.len() }
 }
 
 /// A material's order: its texture, its flags and all its numbers.

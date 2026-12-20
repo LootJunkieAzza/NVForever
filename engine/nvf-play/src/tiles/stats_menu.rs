@@ -1136,11 +1136,14 @@ fn geometry_from_heights(ui: &Ui, p: &Paths, list: TileId, heights: &[f64], sele
     let base_row = if base_row.is_finite() { base_row } else { tallest };
     // The EFF list is as high as its rows, for the file to centre [documented: the file; hypothesis:
     // run07's bar heights], up to what its area holds; the rest is cut, as on the hand-built page.
+    // A file that places the rows below the list's own top (a mod's heading over them, #8719) has
+    // that lead added, so a list that crops still takes in row 0 [design].
     let (visible, height) = match p.tab {
         TabPaths::Status(st) => {
             let area = num(ui, st.container, "height");
-            let most = if tallest > 0.0 && area > 0.0 { ((area / tallest).floor() as usize).max(1) } else { heights.len().max(1) };
-            (most, heights.len().min(most) as f64 * tallest)
+            let lead = effect_lead(ui, list);
+            let most = if tallest > 0.0 && area > 0.0 { (((area - lead) / tallest).floor().max(0.0) as usize).max(1) } else { heights.len().max(1) };
+            (most, heights.len().min(most) as f64 * tallest + if heights.is_empty() { 0.0 } else { lead })
         }
         _ => list_window(ui, list, base_row),
     };
@@ -1188,6 +1191,15 @@ fn geometry_from_heights(ui: &Ui, p: &Paths, list: TileId, heights: &[f64], sele
         })
         .map_or((-1.0, 0.0), |&(h, ry)| (ry - scroll_px, h));
     Ok(Geometry { rows: places, list: height, highlight: box_at, desc_bound, visible, top, shown, counts })
+}
+
+/// How far below the EFF list's top the file places its first row: that row's `y` past the `_y`
+/// this code writes (0 on the first row), none when the file places it at or above the top. The
+/// vanilla-shaped template's `y` is its `_y` alone, so none there [design, #8719: a mod's layout
+/// that puts a heading over the rows is a hypothesis from the report's log].
+fn effect_lead(ui: &Ui, list: TileId) -> f64 {
+    let first = ui.tile(list).children.iter().copied().find(|&c| ui.is_live(c) && ui.tile(c).get("listindex").is_some_and(|v| v.num() == 0.0));
+    first.map_or(0.0, |row| (num(ui, row, "y") - num(ui, row, "_y")).max(0.0))
 }
 
 fn write_geometry(ui: &mut Ui, p: &Paths, list: TileId, rows: &[MadeRow], g: &Geometry, counted: &mut Vec<(TileId, f64)>) {
@@ -1278,6 +1290,27 @@ fn row_fits(ui: &Ui, row_tile: TileId, piece: &Piece) -> Option<(f64, f64)> {
     Some((r.left + r.width / 2.0, mid_y))
 }
 
+/// Whether a row is a populated entry whose label is blank, such as a mod's perk with no FULL
+/// name (#6658): the label the model wrote on the row (its `string`, the EFF list's `user0`) is
+/// empty or only spaces, and so is what its text tile resolved to. A row whose text is blank while
+/// the model wrote words, or on which the model wrote nothing yet, is a template not yet filled
+/// in, and stays unready [design].
+fn blank_entry(ui: &Ui, p: &Paths, row: &MadeRow) -> bool {
+    let label = if matches!(p.tab, TabPaths::Status(_)) { "user0" } else { "string" };
+    let blank = |t: TileId, name: &str| ui.tile(t).get(name).is_some_and(|v| v.text().trim().is_empty());
+    blank(row.tile, label) && ui.tile(row.text).get("string").is_none_or(|v| v.text().trim().is_empty())
+}
+
+/// Where a blank entry's row takes the pointer: the middle of its own box, while it is shown,
+/// wholly on the canvas and inside what clips it (a unit's slack for rounding) [design: as
+/// [`shows_whole`] for its words].
+fn blank_row_middle(ui: &Ui, row_tile: TileId) -> Option<(f64, f64)> {
+    let b = layout::tile_box(ui, row_tile, &|_, _, _| (0.0, 0.0), true)?;
+    let r = b.rect;
+    let in_clip = b.clip.is_none_or(|c| r.left >= c.left - 1.0 && r.top >= c.top - 1.0 && r.left + r.width <= c.left + c.width + 1.0 && r.top + r.height <= c.top + c.height + 1.0);
+    (b.visible && wholly_on_canvas(&r) && in_clip).then_some((r.left + r.width / 2.0, r.top + r.height / 2.0))
+}
+
 /// The window the description is read through: what clips it, else its parent's place and
 /// height at its own width (the scroll moves the text itself, not the window).
 fn description_window(ui: &Ui, p: &Paths, desc: &Piece) -> layout::Rect {
@@ -1296,8 +1329,14 @@ pub fn usable(ui: &Ui, p: &Paths, rows: &[MadeRow], shown: std::ops::Range<usize
     let mut wanted: Vec<(StatsTile, (f64, f64))> = Vec::with_capacity(rows.len() + p.tabs.len());
     for row in rows.iter().filter(|r| shown.contains(&r.index)) {
         let i = row.index;
-        let piece = pieces.iter().filter(is_text).find(|x| x.tile == row.text).ok_or_else(|| format!("row {i} is not shown"))?;
-        let middle = row_fits(ui, row.tile, piece).ok_or_else(|| format!("row {i} does not fit"))?;
+        // A blank entry paints no words (or only spaces) by right: its row's own box stands in.
+        let blank = blank_entry(ui, p, row);
+        let middle = match pieces.iter().filter(is_text).find(|x| x.tile == row.text) {
+            Some(piece) => row_fits(ui, row.tile, piece).or_else(|| blank.then(|| blank_row_middle(ui, row.tile)).flatten()),
+            None if blank => blank_row_middle(ui, row.tile),
+            None => return Err(format!("row {i} is not shown")),
+        }
+        .ok_or_else(|| format!("row {i} does not fit"))?;
         // The EFF list's rows are only read.
         if !matches!(p.tab, TabPaths::Status(_)) {
             wanted.push((StatsTile::Row(i), middle));
@@ -1918,7 +1957,7 @@ fn append_limb_box(ui: &Ui, pieces: &mut Vec<Piece>, limb: LimbPaths) {
         layout::Rect { left: (r.left + r.width - t).max(r.left), top: r.top, width: t, height: r.height },
     ];
     for rect in edges {
-        pieces.push(Piece { tile: base.tile, look: Look::Box, rect, clip: base.clip, colour, depth, tex: None, turn: None, crop: None });
+        pieces.push(Piece { tile: base.tile, look: Look::Box, rect, clip: base.clip, colour, depth, tex: None, turn: None, crop: None, head: false });
     }
 }
 
@@ -2649,7 +2688,7 @@ mod tests {
     fn general_snap() -> Snapshot {
         Snapshot {
             general: (0..20).map(|i| Row { key: RowKey::Stat(i), name: format!("Count {i}"), value: Some(i.to_string()), ..Row::default() }).collect(),
-            standings: vec![crate::pipboy::stats::model::Standing { form: fnv_sim::FormId(0x40), name: "Town".into(), title: "A title", fame: 1.0, infamy: 0.0, icon: Some("pics\\town.dds".into()) }],
+            standings: vec![crate::pipboy::stats::model::Standing { form: fnv_sim::FormId(0x40), name: "Town".into(), title: "A title".into(), fame: 1.0, infamy: 0.0, icon: Some("pics\\town.dds".into()) }],
             karma: Some((5.0, "A word", "a_picture")),
             karma_title: Some("From the table".into()),
             karma_setting_title: Some("From a setting".into()),
@@ -3056,6 +3095,37 @@ mod tests {
         run_tab(&mut ui, &s, &mut v, STATUS_TAB, &mut t).expect("VUI+ EFF rows stay on tiles");
         assert!(t.pieces.iter().any(|p| matches!(&p.look, Look::Text { string, .. } if string == "Well Rested")));
         assert!(t.pieces.iter().any(|p| matches!(&p.look, Look::Text { string, .. } if string == "+10% XP")));
+    }
+
+    /// #8719: a UI mod's EFF list that crops its rows and places them below its own top, here by
+    /// 50 units, as for a heading over them [design: layouts built from the report's log, "row 0
+    /// is not shown", not the mod's file, which is not at hand]. Sized from the rows alone, the
+    /// list's window ended above row 0 and the page fell back to the hand-drawn one, losing the
+    /// mod's other entries; the window now takes in that lead, and the rows show. Two crops: the
+    /// list's and each row's own `clips` (row 0's crop came to nothing, so no words: the report's
+    /// "is not shown"), and the list's `clipwindow` (row 0's words lay outside it: "does not fit").
+    #[test]
+    fn eff_rows_placed_below_the_list_top_stay_on_tiles() {
+        for crop in [("<clips>&true;</clips>", "<width>180</width><clips>&true;</clips>"), ("<clipwindow>&true;</clipwindow>", "")] {
+            let modded = |x: &str| {
+                x.replace(r#"<hotrect name="TestEffect"><height>40</height>
+        <y><add src="me()" trait="_y"/></y>"#, &format!(r#"<hotrect name="TestEffect"><height>40</height>{}
+        <y><add src="me()" trait="_y"/><add>50</add></y>"#, crop.1))
+                    .replace(r#"<hotrect name="stats_effects_container"><x>0</x><y>0</y><width>180</width>"#, &format!(r#"<hotrect name="stats_effects_container"><x>0</x><y>0</y><width>180</width>{}"#, crop.0))
+            };
+            let (mut ui, mut v, mut t) = (tree_changed(modded), view(), status_tiles());
+            let mut s = status_snap();
+            s.effects = vec![crate::pipboy::stats::model::EffectLine { name: "Well Rested".into(), text: "+10% XP".into() }];
+            v.status = 2;
+            run_tab(&mut ui, &s, &mut v, STATUS_TAB, &mut t).expect("EFF rows below the list's top stay on tiles");
+            assert!(t.pieces.iter().any(|p| matches!(&p.look, Look::Text { string, .. } if string == "Well Rested")), "{crop:?}");
+            let list = status_paths(&ui).effects;
+            assert_eq!(num(&ui, list, "height"), 90.0, "one row of 40 below a lead of 50");
+            // Two rows: the area of 112 holds the lead and one of them; the second is cut, as ever.
+            s.effects.push(crate::pipboy::stats::model::EffectLine { name: "Fed".into(), text: "".into() });
+            run_tab(&mut ui, &s, &mut v, STATUS_TAB, &mut t).expect("a second row past the area is cut, not refused");
+            assert_eq!(t.written.geometry.as_ref().unwrap().visible, 1);
+        }
     }
 
     /// Modded 13-row Skills list (e.g. Vanilla UI Plus) sized to fit all 13 rows (`13 * row_h`)
@@ -3819,6 +3889,44 @@ mod tests {
         ui.set_trait(p.list(), "width", Value::Num(15.0));
         ui.update();
         assert!(run(&mut ui, &snap(), &mut v, true, &mut t).unwrap_err().contains("row 0 does not fit"));
+    }
+
+    /// The fixture's row text bound to the row's `string`, as the real file reads it.
+    fn bound_text(x: &str) -> String {
+        x.replace(r#"<text name="ListItemText"><string>Row</string></text>"#, r#"<text name="ListItemText"><string><copy src="parent()" trait="string"/></string></text>"#)
+    }
+
+    /// #6658 [design]: a populated list whose first entry has a blank name (a mod's perk with no
+    /// FULL), empty or only spaces, is ready: the row's own box takes the pointer in place of words.
+    #[test]
+    fn a_blank_first_entry_keeps_the_tile_page() {
+        for name in ["", "   "] {
+            let (mut ui, mut v, mut t) = (tree_changed(bound_text), view(), StatsTiles::default());
+            let mut s = snap();
+            s.perks[0].name = name.into();
+            s.perks[0].value = None;
+            let menu = run_tab(&mut ui, &s, &mut v, 3, &mut t).unwrap_or_else(|e| panic!("{name:?}: {e}"));
+            assert_eq!(ui.tile(t.written.rows[0].text).get("string").map(|v| v.text().to_string()).as_deref(), Some(name));
+            // The other entry still reads as written.
+            assert_eq!(text(&ui, t.written.rows[1].text, "string"), "Perk B");
+            assert_eq!(Some(menu), ui.menu(STATS_MENU));
+        }
+    }
+
+    /// #6658 [design]: blank row text while the model wrote a name is a template the tree has
+    /// not filled in: still refused, so the hand-built page stands in.
+    #[test]
+    fn an_unfilled_row_template_is_still_unready() {
+        // The template's text never reads the row: the model's names do not reach it.
+        let unbound = |x: &str| x.replace(r#"<text name="ListItemText"><string>Row</string></text>"#, r#"<text name="ListItemText"><string></string></text>"#);
+        let (mut ui, mut v, mut t) = (tree_changed(unbound), view(), StatsTiles::default());
+        assert_eq!(run_tab(&mut ui, &snap(), &mut v, 3, &mut t).unwrap_err(), "row 0 is not shown");
+        let (mut ui, mut v, mut t) = (tree_changed(unbound), view(), StatsTiles::default());
+        assert_eq!(run(&mut ui, &snap(), &mut v, true, &mut t).unwrap_err(), "row 0 is not shown");
+        // Bound, the same names make the page.
+        let (mut ui, mut v, mut t) = (tree_changed(bound_text), view(), StatsTiles::default());
+        run_tab(&mut ui, &snap(), &mut v, 3, &mut t).unwrap();
+        assert_eq!(text(&ui, t.written.rows[0].text, "string"), "Perk A (2)");
     }
 
     /// With nothing in the model changed, what a script does to the tree is seen on the next

@@ -21,7 +21,7 @@
 //! with this aid unless `NVF_PLAY_DEBUG_RTGI_LIVE=0`.
 
 use super::{place, Charge, Fit, Place, RtgiRequest};
-use crate::rtgi_collect::assemble::{assemble, Limits, Observed, Stop};
+use crate::rtgi_collect::assemble::{assemble, Limits, Observed, SamplerBudget, Stop};
 use crate::rtgi_collect::capture::{Capture, CaptureLimits};
 use crate::rtgi_collect::worker::{Polled, Worker};
 use crate::rtgi_collect::Disk;
@@ -37,6 +37,7 @@ use visit::{Admitted, Do, Frame, Phase, Stocked, Visits, Wait, GAVE_UP, SOLVED, 
 
 mod device;
 mod live;
+pub(crate) mod lost;
 pub(crate) mod visit;
 
 /// The aid's variables: on; the limit in seconds (a test aid that forces it); stage one refused.
@@ -154,7 +155,8 @@ pub(crate) fn add(app: &mut App) {
     let visits = Visits::new(limits());
     let limits = visits.limits();
     let link = Link::default();
-    let budget = Budget::default();
+    // The run's one budget, which the exterior window's driver draws on too (#3009 exterior S4).
+    let budget = super::shared_budget();
     let live = live::wanted();
     {
         let mut s = link.lock();
@@ -171,7 +173,7 @@ pub(crate) fn add(app: &mut App) {
     if again {
         info!("rtgi entry: test aid {AGAIN_AID}: the first travel's visit is travelled into again while its room is solved");
     }
-    app.insert_resource(Entry { visits, worker: Worker::default(), link: link.clone(), budget, taken: None, again: again.then_some(None), travelled: None, mode: Mode::default(), fading: None, remove: None })
+    app.insert_resource(Arrival::new(limits.give_up)).insert_resource(Entry { visits, worker: Worker::default(), link: link.clone(), budget, taken: None, again: again.then_some(None), travelled: None, mode: Mode::default(), fading: None, remove: None, shown: None })
         .add_systems(Last, (entry.before(nvf_play::loading::LoadingFinish), uncovered.after(nvf_play::loading::LoadingFinish)));
     // F8 and the debug line, a developer's: only in a build with the aids.
     if crate::dev_aids::ON {
@@ -210,6 +212,10 @@ struct Entry {
     /// its visit, whose request goes in [`uncovered`] once the screen has looked, where it is known
     /// whether the screen came down in this very frame ([`Entry::removal`]).
     remove: Option<Place>,
+    /// The admitted room's lost-room guard, from the worker's result until its volume was drawn in
+    /// steadily for [`lost::SHOWN_SECS`] ([`Entry::presented`]); dropped with the visit's stock light
+    /// or its end (#8069).
+    shown: Option<lost::UntilShown>,
 }
 
 impl Entry {
@@ -270,10 +276,52 @@ struct Solved {
     atlas: [u32; 3],
     fit: Fit,
     peak: u64,
+    /// The room noted for a device loss until its volume is drawn (lost.rs `UntilShown`, #8069);
+    /// none where the worker was stopped (its visit left, the give-up limit) as it ended.
+    shown: Option<lost::UntilShown>,
 }
 
 fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1e3
+}
+
+/// A New Game intro and a seamless swap do not raise a start or travel screen (#8339).
+/// They grant the destination a bounded opportunity to bind its warm texture, without
+/// blocking play. Script startup can give that same room its first game token after the
+/// intro, so follow that one transition. A replacement game or trip never inherits it.
+#[derive(Resource)]
+pub(super) struct Arrival {
+    visit: Option<(Place, Instant)>,
+    /// How long it stays open after the last frame that granted it: the visits' give-up limit
+    /// (its test aid's too).
+    give_up: Duration,
+}
+
+impl Default for Arrival {
+    fn default() -> Arrival {
+        Arrival::new(GIVE_UP)
+    }
+}
+
+impl Arrival {
+    fn new(give_up: Duration) -> Arrival {
+        Arrival { visit: None, give_up }
+    }
+
+    fn step(&mut self, here: Option<Place>, opening: bool, swapped: bool, now: Instant) {
+        self.visit = here.and_then(|p| {
+            if opening || swapped {
+                return Some((p, now + self.give_up));
+            }
+            let (old, until) = self.visit?;
+            let same = p.cell == old.cell && p.travels == old.travels && (old.game.is_none() || p.game == old.game);
+            (same && now < until).then_some((p, until))
+        });
+    }
+
+    pub(super) fn admits(&self, here: Option<Place>) -> bool {
+        self.visit.is_some_and(|(p, _)| Some(p) == here)
+    }
 }
 
 /// The travel messages, the live light and the visit's request, taken together (one system parameter).
@@ -284,6 +332,10 @@ type TravelAndLight<'w, 's> = (MessageReader<'w, 's, nvf_play::Travel>, MessageW
 fn entry(
     mut commands: Commands,
     mut entry: ResMut<Entry>,
+    mut arrival: ResMut<Arrival>,
+    menu: Option<Res<nvf_play::main_menu::MainMenu>>,
+    intro: Option<Res<nvf_play::intro::Intro>>,
+    staged: Option<Res<nvf_play::seamless::Staged>>,
     streamer: Option<Res<Streamer>>,
     script: Option<Res<nvf_play::script::ScriptState>>,
     mut loading: Option<ResMut<nvf_play::loading::Loading>>,
@@ -296,10 +348,17 @@ fn entry(
     if let Some(t) = travels.read().last() {
         e.travelled = Some(*t);
     }
-    let here = place(streamer.as_deref(), script.as_deref());
-    // A start's or a travel's screen up (not a cover's): what a stock light does with the request
-    // turns on it (visit.rs `Visit::stocked`).
+    // The menu hides a room whose script game has not started yet. Consuming that
+    // visit would leave it in Phase::Stock before the player chooses New Game.
     let screen = loading.as_deref().is_some_and(|l| l.starting() || l.travelling());
+    let in_menu = !screen && menu.as_deref().is_some_and(|m| m.open);
+    let here = place(streamer.as_deref(), script.as_deref()).filter(|_| !in_menu);
+    let opening = intro.as_deref().is_some_and(|i| i.holds_game() && !i.playing_script_film());
+    // Includes an immediate cut, where Staged::arrival_black() returns None.
+    let swapped = staged.as_deref().and_then(|s| s.crossing).is_some_and(|c| c.swapped.is_some() && c.drawn.is_none());
+    let destination = if screen || in_menu { None } else { here.or_else(|| super::exterior_place(streamer.as_deref(), script.as_deref(), world.as_deref())) };
+    arrival.step(destination, opening, swapped, Instant::now());
+    let arriving = arrival.admits(here);
     let before = e.visits.visit().copied();
     match e.worker.poll(here) {
         Polled::Done(Ok(report)) => e.result(report, screen, &mut commands),
@@ -311,26 +370,34 @@ fn entry(
         // Another visit, a load or the exit: dropped without a word.
         Polled::Stale | Polled::Idle | Polled::Busy => {}
     }
-    let (capability, acked, ended) = {
+    let (capability, acked, ended, run) = {
         let s = e.link.lock();
-        (s.capability.clone(), s.acked, s.ended.clone())
+        (s.capability.clone(), s.acked, s.ended.clone(), s.run)
     };
     let loaded = streamer.as_deref().is_some_and(|s| s.settled && s.loaded.contains_key(&INTERIOR));
     let now = Instant::now();
-    // The scripts and a save put back are waited for under the start's screen alone (a start or a
-    // load); a travel's screen does not wait for them.
+    // Under the intro, the scripts can stay held until the opening begins. Specialise
+    // the warm view while hidden but wait for the real game before taking its room.
     let starting = loading.as_deref().is_some_and(|l| l.starting());
+    let scripts = !(starting || arriving) || script.as_deref().is_none_or(|s| !s.loading() && !s.pending_game_waiting());
+    let prewarm = arriving && opening && !scripts && capability.as_ref().is_some_and(Result::is_ok);
+    if let Some(p) = here.filter(|p| prewarm && request.as_deref().is_none_or(|r| r.place() != *p)) {
+        commands.insert_resource(RtgiRequest::empty(p, WARM));
+    }
     let frame = Frame {
         now,
         here,
-        screen,
-        scripts: !starting || script.as_deref().is_none_or(|s| !s.loading() && !s.pending_game_waiting()),
+        screen: screen || arriving,
+        arrival: arriving && !screen,
+        scripts,
         loaded,
         device: capability.as_ref().map(|c| c.as_ref().map(|_| ()).map_err(String::as_str)),
         room: loaded && streamer.as_deref().is_some_and(|s| s.spawning.is_empty()) && !e.worker.busy(),
         acked,
         ended: ended.as_ref().map(|(p, why)| (*p, why.as_str())),
     };
+    // The visit whose warm texture was asked for in this frame with nothing of its room there before.
+    let mut fresh = None;
     for step in e.visits.frame(&frame) {
         match step {
             Do::Forget => {
@@ -338,22 +405,32 @@ fn entry(
                 if let Some(v) = before.filter(|v| !v.done() && v.armed.is_some()) {
                     info!("rtgi entry: {:08X} visit {}: left before it was done (a travel, a load or the exit); its work dropped, nothing of it bound", v.place.cell, v.place.travels);
                 }
-                commands.remove_resource::<RtgiRequest>();
-                (e.taken, e.fading, e.remove) = (None, None, None);
+                // Only the left visit's request: the exterior window's (another place) stays. The
+                // opening's room given its game token keeps its warm texture, carried over (#8339).
+                if let Some(v) = before {
+                    match carried(v.place, here, arriving) {
+                        Some(to) => carry_over(&mut commands, v.place, to),
+                        None => take_away(&mut commands, v.place),
+                    }
+                }
+                e.forgot();
             }
-            Do::Warm(place) => commands.insert_resource(RtgiRequest::empty(place, WARM)),
+            Do::Warm(place) => {
+                if request.as_deref().is_none_or(|r| !same_room(r.place(), place)) {
+                    fresh = Some(place);
+                }
+                commands.insert_resource(RtgiRequest::empty(place, WARM));
+            }
             Do::Take(place, deadline) => {
                 let streamer = streamer.as_deref().expect("a room is there");
                 let taken = match (world.as_deref(), data.as_deref(), streamer.loaded.get(&INTERIOR)) {
+                    // A room whose bounce light lost the device under this build: nothing of it taken (#7974).
+                    _ if lost::marked(place.cell) => Err(lost::why()),
                     (Some(world), Some(data), Some(root)) => e.take(place, deadline, *root, &capture, Disk::new(data, world), live.as_deref_mut()),
                     _ => Err("no game data to read the room again from".into()),
                 };
                 match taken {
-                    Err(why) => {
-                        if let Some(d) = e.visits.refused(place, Instant::now(), why) {
-                            e.conclude(&d, screen, &mut commands);
-                        }
-                    }
+                    Err(why) => e.take_refused(place, why, screen, fresh == Some(place), &mut commands),
                     // The test aid: the same travel again while this one is solved.
                     Ok(()) if place.travels > 0 && e.again == Some(None) => {
                         if let Some(t) = e.travelled {
@@ -368,6 +445,7 @@ fn entry(
             Do::Lit(_) | Do::Stock(..) | Do::Lifted(..) => e.conclude(&step, screen, &mut commands),
         }
     }
+    e.presented(run, ended.as_ref().map(|(place, _)| *place));
     e.fade(here, now, request.as_mut());
     tell(&e.visits, loading.as_deref_mut());
 }
@@ -376,11 +454,16 @@ fn entry(
 /// frame ([`Entry::removal`]); then a screen that came down in this frame before the visit was done
 /// leaves it the stock light in the same frame, before anything of a published volume is drawn
 /// uncovered; with the screen down the view keeps its bindings (visit.rs `Visit::stocked`).
-fn uncovered(mut commands: Commands, mut entry: ResMut<Entry>, mut loading: Option<ResMut<nvf_play::loading::Loading>>) {
+fn uncovered(mut commands: Commands, mut entry: ResMut<Entry>, mut loading: Option<ResMut<nvf_play::loading::Loading>>, arrival: Option<Res<Arrival>>) {
     let screen = loading.as_deref().is_some_and(|l| l.starting() || l.travelling());
     let e = &mut *entry;
     e.removal(screen, &mut commands);
     if screen {
+        return;
+    }
+    // An unscreened arrival waits for scripts, the room and the device only. As
+    // soon as the worker starts, lift immediately into the normal late fade.
+    if e.visits.visit().is_some_and(|v| matches!(v.phase, Phase::Unarmed | Phase::Armed) && arrival.as_deref().is_some_and(|a| a.admits(Some(v.place)))) {
         return;
     }
     if let Some(d) = e.visits.uncovered(Instant::now()) {
@@ -411,7 +494,8 @@ fn flip(keys: Option<Res<ButtonInput<KeyCode>>>, mut entry: ResMut<Entry>, reque
     }
     entry.mode = entry.mode.next();
     let level = entry.visits.level(Instant::now());
-    // Only the entry's own visit's request.
+    // Only the entry's own visit's request: the exterior window's (another place) keeps its share
+    // and view.
     let mine = entry.visits.visit().map(|v| v.place);
     let solved = request.filter(|r| Some(r.place) == mine).is_some_and(|mut r| shown(&mut r, entry.mode, level));
     info!("rtgi entry: F8: {}{}", entry.mode.name(), if solved { "" } else { " (no solved volume now; kept for the next)" });
@@ -482,7 +566,8 @@ fn debug_line(mut commands: Commands, entry: Res<Entry>, light: Option<Res<live:
 /// What the screen waits for of the visit.
 fn tell(visits: &Visits, loading: Option<&mut nvf_play::loading::Loading>) {
     let Some(l) = loading else { return };
-    let wait = visits.wait();
+    // The intro and a seamless swap own their own timing. They never wait for RTGI.
+    let wait = if l.starting() || l.travelling() { visits.wait() } else { Wait::Nothing };
     let (busy, drawing) = (wait == Wait::Light, wait == Wait::Draw);
     if (l.rtgi_busy, l.rtgi_drawing) != (busy, drawing) {
         (l.rtgi_busy, l.rtgi_drawing) = (busy, drawing);
@@ -533,6 +618,8 @@ impl Entry {
                 if let Some(t) = self.taken.as_mut() {
                     t.lit = Some((solved.points, solved.atlas, solved.fit.b, solved.fit.g, solved.peak));
                 }
+                // The room stays noted while its volume's first frames are drawn (#8069).
+                self.shown = solved.shown;
                 return;
             }
             Err(why) => why,
@@ -594,14 +681,26 @@ impl Entry {
                 // screen may settle while a volume is still published and not drawn).
                 match v.stocked(screen) {
                     Stocked::Removed => self.remove = Some(v.place),
-                    Stocked::Emptied => commands.insert_resource(RtgiRequest::empty(v.place, GAVE_UP)),
+                    Stocked::Emptied => empty_again(commands, v.place),
                     Stocked::Kept => {}
                 }
-                self.fading = None;
+                (self.fading, self.shown) = (None, None);
                 info!("{at}: refused, {why}; stock light for the visit; {way}; the screen held {held:.2} s for it");
             }
             Do::Lifted(_, why) => self.lifted_line(why),
             _ => {}
+        }
+    }
+
+    /// The room's take refused (`Do::Take`): the visit's stock light. In play, where its warm texture
+    /// was asked for in this very frame with nothing of the room there before (`fresh`), that request
+    /// goes too, before any view was specialised for a room refused (#8339); under the screen the
+    /// stock light's removal takes it ([`Entry::removal`]).
+    fn take_refused(&mut self, place: Place, why: String, screen: bool, fresh: bool, commands: &mut Commands) {
+        let Some(d) = self.visits.refused(place, Instant::now(), why) else { return };
+        self.conclude(&d, screen, commands);
+        if fresh && !screen {
+            take_away(commands, place);
         }
     }
 
@@ -614,15 +713,41 @@ impl Entry {
     /// light in play does (visit.rs
     /// `Visit::stocked`), and one still up takes the request away. Only for the visit it was left
     /// for, stocked; a visit left meanwhile (`Do::Forget`) took its request and the removal with it.
-    /// The commands are applied in `Last`, before the render world extracts this frame.
+    /// The commands are applied in `Last`, before the render world extracts this frame, and touch
+    /// only this visit's request ([`take_away`], [`empty_again`]).
     fn removal(&mut self, screen: bool, commands: &mut Commands) {
         let Some(place) = self.remove.take() else { return };
         let Some(v) = self.visits.visit().filter(|v| v.place == place && v.phase == Phase::Stock) else { return };
         match v.stocked(screen) {
-            Stocked::Removed => commands.remove_resource::<RtgiRequest>(),
-            Stocked::Emptied => commands.insert_resource(RtgiRequest::empty(place, GAVE_UP)),
+            Stocked::Removed => take_away(commands, place),
+            Stocked::Emptied => empty_again(commands, place),
             Stocked::Kept => {}
         }
+    }
+
+    /// The visit left (`Do::Forget`): what was kept of it goes, its lost-room guard too (#8069).
+    fn forgot(&mut self) {
+        (self.taken, self.fading, self.remove, self.shown) = (None, None, None, None);
+    }
+
+    /// [design, #8069] The admitted room's lost-room guard ([`lost::UntilShown`]) let go once the
+    /// render world drew its visit's volume steadily for [`lost::SHOWN_SECS`] (`run`), with one
+    /// line; without one once the render world ended that visit's light (`ended`), which draws it no
+    /// more. Frames that stop coming keep it held: that is the point.
+    fn presented(&mut self, run: lost::Run, ended: Option<Place>) {
+        if self.shown.as_ref().is_some_and(|s| Some(s.place()) == ended) {
+            self.shown = None;
+            return;
+        }
+        let Some(shown) = self.shown.take_if(|s| s.shown(run)) else { return };
+        let place = shown.place();
+        let (frames, secs) = run.stretch(place).map_or((0, 0.0), |(n, d)| (n, d.as_secs_f64()));
+        info!(
+            "rtgi entry: {:08X} visit {}: its volume drawn in {frames} frames in a row; the lost-room guard let go ({secs:.1} s steady, no two frames more than {} s apart)",
+            place.cell,
+            place.travels,
+            lost::STALL.as_secs()
+        );
     }
 
     /// The screen let go while the room is still being solved: one line, with the worker's way so far.
@@ -654,6 +779,54 @@ impl Entry {
         let secs = self.visits.visit().and_then(|v| v.fade).map_or(0.0, |f| now.saturating_duration_since(f).as_secs_f64());
         info!("rtgi entry: {:08X} visit {}: faded in after {secs:.2} s ({frames} frames); the bounce light at full share", place.cell, place.travels);
     }
+}
+
+/// [design] The entry's one rule for taking its request away, as the exterior window's driver's
+/// (rtgi_window/driver.rs `writes` and its `end`): the resource is shared with the window, so the
+/// command looks at it as it is applied and takes away only a request of the entry's visit `place`;
+/// another place's (the window's, an exterior's) is never removed here. Used by a visit left
+/// (`Do::Forget`) and by the stock light's removal under the screen ([`Entry::removal`]).
+fn take_away(commands: &mut Commands, place: Place) {
+    commands.queue(move |world: &mut World| {
+        if world.get_resource::<RtgiRequest>().is_some_and(|r| r.place() == place) {
+            world.remove_resource::<RtgiRequest>();
+        }
+    });
+}
+
+/// The same room: its cell and travel, whatever its game token (the opening's room is first seen
+/// without one, #8339).
+fn same_room(a: Place, b: Place) -> bool {
+    a.cell == b.cell && a.travels == b.travels
+}
+
+/// [#8339] Where a left visit's request goes on to: the place `here` when it is the opening's room,
+/// admitted as an arrival, given its first game token (the same room; no game before, one now).
+fn carried(left: Place, here: Option<Place>, arriving: bool) -> Option<Place> {
+    here.filter(|p| arriving && left.game.is_none() && p.game.is_some() && same_room(*p, left))
+}
+
+/// [design, #8339] The request of the place left, `from`, becomes the warm empty texture of `to`,
+/// the same room ([`carried`]), in the same frame: the render world replaces the texture with the
+/// views' bindings kept, where taking it away would unbind them until the next visit's warm
+/// texture. Another place's (the window's) is never replaced and none is added ([`take_away`]'s rule).
+fn carry_over(commands: &mut Commands, from: Place, to: Place) {
+    commands.queue(move |world: &mut World| {
+        if world.get_resource::<RtgiRequest>().is_some_and(|r| r.place() == from) {
+            world.insert_resource(RtgiRequest::empty(to, WARM));
+        }
+    });
+}
+
+/// [design] The stock light in play with a volume published (`Stocked::Emptied`): the empty texture
+/// [`GAVE_UP`] of the entry's visit `place` replaces this visit's request, or goes in where there is
+/// none; another place's (the window's) is never replaced here ([`take_away`]'s rule).
+fn empty_again(commands: &mut Commands, place: Place) {
+    commands.queue(move |world: &mut World| {
+        if world.get_resource::<RtgiRequest>().is_none_or(|r| r.place() == place) {
+            world.insert_resource(RtgiRequest::empty(place, GAVE_UP));
+        }
+    });
 }
 
 /// The capture's and the worker's times, for the line; a stage still at work said as unfinished.
@@ -688,7 +861,7 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
     let late = |stage: &str| if cancel() { format!("{stage}: cancelled") } else { format!("the give-up limit passed in {stage}") };
     let floor = Progress::stage(progress, "navmeshes", || disk.floor(here.cell))?;
     // The RT effects' parts (their aid's hard arm alone): records asked and boxes found only then.
-    let limits = Limits { deadline: Some(deadline), parts: crate::rt_shadows::wants_parts(), ..Limits::default() };
+    let limits = Limits { sampling: Some(SamplerBudget::Entry(deadline)), parts: crate::rt_shadows::wants_parts(), ..Limits::default() };
     let collected = Progress::stage(progress, "assembly", || assemble(observed, floor, disk, &limits, &stop)).map_err(|e| match e {
         Stop::Refused(why) => format!("the room: {why}"),
         Stop::Cancelled => late("the room"),
@@ -723,10 +896,30 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
         info!("rtgi entry: pronounced light balance, share {:.3}, least {:.3}, pull {:.3}, directional spill {direction:.3}", fit.share, fit.least, fit.pull);
         config.fit = Some(fit);
     }
+    // Look development for #7082 (a developer aid, rt_settings.rs `KNEE_AID`): the knee on the look's
+    // fit, or on the default fit nvf_rtgi_live makes without one (the same emission, offset and threads).
+    // Said once a run. Not under Physical lighting, whose fit makes no constants (nvf_rtgi
+    // `PHYSICAL_FITTED`): the config stays as it is there.
+    if let Some(knee) = crate::rt_settings::knee().filter(|_| light.source == nvf_rtgi::Source::Display) {
+        let fit = config.fit.unwrap_or_else(|| nvf_rtgi::FitConfig { emission: config.gather.emission, offset: config.offset, threads, ..Default::default() });
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| info!("rtgi entry: test aid {}: the fit's pay x {knee:.3} (share {:.3}, least {:.3}, pull {:.3}, cap {:.1})", crate::rt_settings::KNEE_AID, fit.share, fit.least, fit.pull, fit.cap));
+        config.fit = Some(nvf_rtgi::FitConfig { knee, ..fit });
+    }
     // Live updates admitted: the room is kept on success (its reservations stay taken) and handed to
     // the render world alone.
     let live = link.lock().live == Some(Ok(()));
     let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
+    // From here the room's work is on the queue: a device lost meanwhile marks the room for the next
+    // start of this build (lost.rs, #7974). Held past the worker's return, whatever its way out (the
+    // give-up limit too): handed to the queue, which lets it go once the work submitted until then is
+    // done (#8069). Declared before the waves, so handed on after they are dropped.
+    let retire = queue.clone();
+    let _on_gpu = lost::on_gpu(here.cell).until(move |guard| {
+        let _gate = device::gate();
+        // Let go with a grace (lost.rs `GRACE`): a lost device's fence may read as done (#8134 review).
+        retire.on_submitted_work_done(move || guard.done());
+    });
     let waves = WgpuWaves::new(gpu.device, gpu.queue, reach, moments, Poll::External).map_err(|r| r.to_string())?;
     let mut waves = if live { waves.keeping() } else { waves }.with_gate(device::gate);
     let (mut entered, fit) = Progress::stage(progress, "entry", || enter_and_fit(&scene, &light, &seeds, &config, &mut waves, budget, cancel)).map_err(|r| r.to_string())?;
@@ -798,7 +991,12 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
             }
         }
     }
-    Ok(Solved { request, points, atlas, fit, peak })
+    // The room stays noted past the queue's work, until its volume's first frames were drawn: the
+    // hang may come with them (#8069). Armed here, while `_on_gpu` is still held, so there is no gap;
+    // not for a worker stopped meanwhile (its visit left during the texture's making, the give-up
+    // limit), whose result is dropped as it is polled.
+    let shown = (!stop()).then(|| lost::until_shown(here));
+    Ok(Solved { request, points, atlas, fit, peak, shown })
 }
 
 #[cfg(test)]

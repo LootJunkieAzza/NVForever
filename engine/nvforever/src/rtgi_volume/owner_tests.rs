@@ -32,7 +32,7 @@ fn key(place: Place, revision: u64, solved: bool) -> Key {
 /// All there is to a request, one thing changed at a time.
 #[test]
 fn the_plan() {
-    let now = Now { here: Some(HERE), hook: HookState::Installed, admission: Admission::Granted, open: true, views: true, ended: None };
+    let now = Now { here: Some(HERE), hook: HookState::Installed, admission: Admission::Granted, open: true, views: true, ended: None, bound_before: None };
     let shut = Now { open: false, ..now };
     let (empty, solved) = (key(HERE, 1, false), key(HERE, 1, true));
     let stock = Plan::Stock;
@@ -49,6 +49,14 @@ fn the_plan() {
         }
     }
     assert_eq!(plan(Some(solved), &shut, Some(empty)), Plan::Bind { new: true }, "empty to solved");
+    // A visit bound once under its screen, its texture let go (the window's request taken away,
+    // #8341): asked for again after the screen, it is bound again, not ended as late.
+    let again = Now { bound_before: Some(HERE), ..shut };
+    assert_eq!(plan(Some(empty), &again, None), Plan::Bind { new: true }, "the same visit again");
+    assert_eq!(plan(Some(empty), &Now { views: false, ..again }, None), stock(Why::Waiting), "with a view alone");
+    for other in elsewhere {
+        assert_eq!(plan(Some(key(other, 1, false)), &Now { here: Some(other), ..again }, None), stock(Why::Late), "another visit's binding gives no right");
+    }
     assert_eq!(plan(Some(key(HERE, 2, true)), &shut, Some(solved)), Plan::Bind { new: true }, "the next revision");
     assert_eq!(plan(Some(solved), &shut, Some(key(HERE, 2, true))), Plan::Keep, "an older result is dropped");
 
@@ -331,7 +339,7 @@ fn the_extraction_without_a_request_and_with_one() {
     // An older result, however large, changes nothing: what is held is what is admitted.
     let large = |revision| {
         let volume = Arc::new(SolvedVolume { atlas: [256, 256, 65], ..made::made([0; 3]) });
-        RtgiRequest { place: here, revision, solved: Some(Solved { volume, fit: made::FIT, share: 1.0, view: 0.0, charge: None, live: false, premade: None }) }
+        RtgiRequest { place: here, revision, solved: Some(Solved { volume, fit: made::FIT, share: 1.0, view: 0.0, charge: None, live: false, sky: None, premade: None }), exterior: false }
     };
     app.insert_resource(large(1));
     assert_eq!(frame(&mut app), ([4, 5, 3, 0], moved, held));
@@ -372,4 +380,15 @@ fn the_extraction_without_a_request_and_with_one() {
     assert_eq!(frame(&mut app).2, Some(key(last, 1, false)));
     app.world_mut().remove_resource::<RtgiRequest>();
     assert_eq!(frame(&mut app), nothing([7, 7, 4, 0]));
+}
+
+/// A room's solved volume showing narrows SSGI; nothing shown, or the empty texture, does not
+/// (the exterior window's never does: rtgi_window's driver tests, #8342).
+#[test]
+fn a_rooms_shown_volume_is_active() {
+    let solved = |share| RtgiRequest::solved(HERE, 2, Arc::new(made::made([0; 3])), made::FIT, share).unwrap();
+    assert!(is_active(Some(&solved(1.0))));
+    assert!(!is_active(Some(&solved(0.0))), "at share 0");
+    assert!(!is_active(Some(&RtgiRequest::empty(HERE, 1))));
+    assert!(!is_active(None));
 }

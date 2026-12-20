@@ -39,8 +39,9 @@
 //! when it is done, for the smoke check that the variant compiled [design, #2550]. One
 //! with terrain anti-tiling (`TERRAIN_ANTI_TILING`, terrain.rs "Anti-tiling") logs
 //! `terrain anti-tiling pipeline <n> ready|failed: path=folded|separate height=on|off
-//! blend=on|off`, read from its own fragment definitions and colour
-//! targets (blend on: an alpha-blended layer draw) [design, #2551]. The distant lights'
+//! blend=on|off parallax=on|off`, read from its own fragment definitions and colour
+//! targets (blend on: an alpha-blended layer draw; parallax on: the march over the
+//! anti-tiling taps, #7343) [design, #2551]. The distant lights'
 //! glows (`distant_lights::DISTANT_LIGHTS_DEF`) log `distant lights pipeline <n> ready|failed`
 //! [design, #3013].
 //!
@@ -60,7 +61,10 @@
 //! ready (`pipeline gate: the sun shadow pipelines are ready`): how long the pop-in lasts.
 
 use bevy::prelude::*;
+use bevy::render::mesh::RenderMesh;
+use bevy::render::render_asset::PrepareNextFrameAssets;
 use bevy::render::render_resource::{CachedPipelineState, PipelineCache, PipelineDescriptor};
+use bevy::render::texture::GpuImage;
 use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::shader::{ShaderCacheError, ShaderDefVal};
 use nvf_play::loading::PIPELINE_CAP_SECS;
@@ -79,6 +83,9 @@ struct Shared {
     /// Of `busy`, those a travel's screen does not wait for (test aid, module notes): counted
     /// only under the aid.
     skipped: AtomicU32,
+    /// Extracted meshes and textures still queued in `PrepareNextFrameAssets` after
+    /// `RenderSystems::PrepareAssets` (e.g., deferred by `RenderAssetBytesPerFrame`) [design, #8433].
+    pending_uploads: AtomicU32,
 }
 
 /// The render world's answer. A clone lives in each world.
@@ -111,9 +118,35 @@ impl PipelineGate {
         self.0.frames.load(Acquire)
     }
 
+    /// Extracted meshes and textures still deferred in `PrepareNextFrameAssets` at the end
+    /// of the last completed render frame [design, #8433].
+    pub fn pending_uploads(&self) -> u32 {
+        self.0.pending_uploads.load(Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_upload_state_for_test(&self, frames: u32, pending_uploads: u32) {
+        self.0.pending_uploads.store(pending_uploads, Relaxed);
+        self.0.frames.store(frames, Release);
+    }
+
     /// Have the next render frame log the labels of those still busy.
     pub fn list_busy(&self) {
         self.0.list_next.store(true, Relaxed);
+    }
+
+    /// Tests: publish `busy` as a render frame's count would, and count that frame.
+    #[cfg(test)]
+    pub(crate) fn set_busy_for_test(&self, busy: u32) {
+        self.0.busy.store(busy, Relaxed);
+        self.0.frames.fetch_add(1, Release);
+    }
+
+    /// Tests: publish `asked` (pipelines ever asked for) as a render frame's count would.
+    #[cfg(test)]
+    pub(crate) fn set_asked_for_test(&self, asked: u32) {
+        self.0.asked.store(asked, Relaxed);
+        self.0.frames.fetch_add(1, Release);
     }
 }
 
@@ -230,7 +263,15 @@ impl RetryState {
     }
 }
 
-fn count(gate: Res<PipelineGate>, cache: Res<PipelineCache>, mut failed: Local<HashSet<usize>>, mut retries: Local<Vec<RetryState>>) {
+#[allow(clippy::too_many_arguments)]
+fn count(
+    gate: Res<PipelineGate>,
+    cache: Res<PipelineCache>,
+    pending_meshes: Option<Res<PrepareNextFrameAssets<RenderMesh>>>,
+    pending_images: Option<Res<PrepareNextFrameAssets<GpuImage>>>,
+    mut failed: Local<HashSet<usize>>,
+    mut retries: Local<Vec<RetryState>>,
+) {
     let now = Instant::now();
     let (mut busy, mut screen_busy) = (0, 0);
     for (i, p) in cache.pipelines().enumerate() {
@@ -267,9 +308,15 @@ fn count(gate: Res<PipelineGate>, cache: Res<PipelineCache>, mut failed: Local<H
             busy += list.left_to_try() as u32;
         }
     }
+    let pending_uploads = pending_meshes
+        .as_deref()
+        .map_or(0, PrepareNextFrameAssets::len)
+        .saturating_add(pending_images.as_deref().map_or(0, PrepareNextFrameAssets::len))
+        .min(u32::MAX as usize) as u32;
     gate.0.busy.store(busy, Relaxed);
     gate.0.asked.store(retries.len() as u32, Relaxed);
     gate.0.screen_busy.store(screen_busy, Relaxed);
+    gate.0.pending_uploads.store(pending_uploads, Relaxed);
     // Publish the counts before a reader accepts this as a fresh render frame [design].
     gate.0.frames.fetch_add(1, Release);
     if gate.0.list_next.swap(false, Relaxed) {
@@ -372,8 +419,10 @@ fn height_blend_variant(descriptor: &PipelineDescriptor) -> bool {
 
 /// For a terrain anti-tiling pipeline (its fragment stage has `TERRAIN_ANTI_TILING`,
 /// nvf_assets `terrain_sampling::anti_tiling_defs`), which one it is, from the same
-/// definitions: `path=folded|separate height=on|off`, and from its colour
-/// targets `blend=on|off` (on: a blended draw, a landscape layer over what lies under it).
+/// definitions: `path=folded|separate height=on|off`, from its colour
+/// targets `blend=on|off` (on: a blended draw, a landscape layer over what lies under it), and
+/// `parallax=on|off` from `TERRAIN_PARALLAX` (on: the march over the anti-tiling taps,
+/// terrain.rs `parallax_def`, #7343).
 fn anti_tiling_variant(descriptor: &PipelineDescriptor) -> Option<String> {
     let PipelineDescriptor::RenderPipelineDescriptor(d) = descriptor else { return None };
     let has = |want: &str| d.fragment.iter().flat_map(|f| f.shader_defs.iter()).any(|s| matches!(s, ShaderDefVal::Bool(name, true) if name == want));
@@ -382,10 +431,11 @@ fn anti_tiling_variant(descriptor: &PipelineDescriptor) -> Option<String> {
     }
     let blend = d.fragment.iter().flat_map(|f| f.targets.iter().flatten()).any(|t| t.blend.is_some());
     Some(format!(
-        "path={} height={} blend={}",
+        "path={} height={} blend={} parallax={}",
         if has("TERRAIN_SEPARATE") { "separate" } else { "folded" },
         if has("TERRAIN_HEIGHT_BLEND") { "on" } else { "off" },
-        if blend { "on" } else { "off" }
+        if blend { "on" } else { "off" },
+        if has("TERRAIN_PARALLAX") { "on" } else { "off" }
     ))
 }
 
@@ -498,9 +548,9 @@ mod tests {
         };
         assert_eq!(anti_tiling_variant(&main(&["VERTEX_UVS_A"])), None);
         assert_eq!(anti_tiling_variant(&main(&["TERRAIN_HEIGHT_BLEND"])), None);
-        assert_eq!(anti_tiling_variant(&main(&["VERTEX_UVS_A", "TERRAIN_ANTI_TILING"])).as_deref(), Some("path=folded height=off blend=off"));
-        assert_eq!(anti_tiling_variant(&main(&["TERRAIN_HEIGHT_BLEND", "TERRAIN_ANTI_TILING"])).as_deref(), Some("path=folded height=on blend=off"));
-        assert_eq!(anti_tiling_variant(&main(&["TERRAIN_ANTI_TILING", "TERRAIN_SEPARATE"])).as_deref(), Some("path=separate height=off blend=off"));
+        assert_eq!(anti_tiling_variant(&main(&["VERTEX_UVS_A", "TERRAIN_ANTI_TILING"])).as_deref(), Some("path=folded height=off blend=off parallax=off"));
+        assert_eq!(anti_tiling_variant(&main(&["TERRAIN_HEIGHT_BLEND", "TERRAIN_ANTI_TILING"])).as_deref(), Some("path=folded height=on blend=off parallax=off"));
+        assert_eq!(anti_tiling_variant(&main(&["TERRAIN_ANTI_TILING", "TERRAIN_SEPARATE"])).as_deref(), Some("path=separate height=off blend=off parallax=off"));
         // A blended layer draw says so (its colour target blends).
         let blended = PipelineDescriptor::RenderPipelineDescriptor(Box::new(bevy::render::render_resource::RenderPipelineDescriptor {
             label: Some("alpha_blend_mesh_pipeline".into()),
@@ -515,7 +565,11 @@ mod tests {
             }),
             ..default()
         }));
-        assert_eq!(anti_tiling_variant(&blended).as_deref(), Some("path=separate height=off blend=on"));
+        assert_eq!(anti_tiling_variant(&blended).as_deref(), Some("path=separate height=off blend=on parallax=off"));
+        // #7343: the folded march over the anti-tiling taps says so.
+        assert_eq!(anti_tiling_variant(&main(&["VERTEX_UVS_A", "TERRAIN_ANTI_TILING", "TERRAIN_PARALLAX"])).as_deref(), Some("path=folded height=off blend=off parallax=on"));
+        assert_eq!(anti_tiling_variant(&main(&["TERRAIN_HEIGHT_BLEND", "TERRAIN_ANTI_TILING", "TERRAIN_PARALLAX"])).as_deref(), Some("path=folded height=on blend=off parallax=on"));
+        assert_eq!(anti_tiling_variant(&main(&["TERRAIN_PARALLAX"])), None, "the plain march alone is not an anti-tiling variant");
         // Both on in one folded pipeline is also a height blending variant.
         assert!(height_blend_variant(&main(&["TERRAIN_HEIGHT_BLEND", "TERRAIN_ANTI_TILING"])));
         // In the vertex stage only: not one.
@@ -592,5 +646,106 @@ mod tests {
         assert!(!retry.observe(&CachedPipelineState::Queued, t0 + std::time::Duration::from_secs(20), PIPELINE_CAP_SECS));
         // Second retryable error past PIPELINE_CAP_SECS after an actual retry cycle: capped.
         assert!(retry.observe(&not_loaded, t0 + std::time::Duration::from_secs(20) + std::time::Duration::from_millis(20), PIPELINE_CAP_SECS));
+    }
+
+    #[test]
+    fn pending_uploads_publishes_render_world_deferred_upload_count() {
+        use bevy::asset::RenderAssetUsages;
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::render::mesh::morph::RenderMorphTargetAllocator;
+        use bevy::render::mesh::MeshVertexBufferLayouts;
+        use bevy::render::render_asset::{
+            prepare_assets, ExtractedAssets, RenderAssetBytesPerFrameLimiter, RenderAssets,
+        };
+        use bevy::image::ImageSamplerDescriptor;
+        use bevy::render::render_resource::{
+            DefaultImageSamplerDescriptor, Extent3d, TextureDimension, TextureFormat,
+        };
+        use bevy::render::renderer::{RenderDevice, RenderQueue};
+        use bevy::render::texture::DefaultImageSampler;
+        use std::sync::atomic::AtomicUsize;
+
+        let (raw_device, raw_queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let device = RenderDevice::from(raw_device);
+        let gate = PipelineGate::default();
+
+        let mut world = World::new();
+        world.insert_resource(PipelineCache::new(device.clone(), true));
+        world.insert_resource(device);
+        world.insert_resource(RenderQueue::new(raw_queue));
+        world.insert_resource(DefaultImageSamplerDescriptor(ImageSamplerDescriptor::default()));
+        world.init_resource::<DefaultImageSampler>();
+        world.init_resource::<MeshVertexBufferLayouts>();
+        world.init_resource::<RenderMorphTargetAllocator>();
+        world.insert_resource(gate.clone());
+        world.init_resource::<ExtractedAssets<RenderMesh>>();
+        world.init_resource::<RenderAssets<RenderMesh>>();
+        world.init_resource::<PrepareNextFrameAssets<RenderMesh>>();
+        world.init_resource::<ExtractedAssets<GpuImage>>();
+        world.init_resource::<RenderAssets<GpuImage>>();
+        world.init_resource::<PrepareNextFrameAssets<GpuImage>>();
+        // Start with an exhausted byte budget so all extracted meshes and images defer into
+        // `PrepareNextFrameAssets` during `prepare_assets`.
+        world.insert_resource(RenderAssetBytesPerFrameLimiter {
+            max_bytes: Some(1),
+            bytes_written: AtomicUsize::new(1),
+        });
+
+        let meshes = Assets::<Mesh>::default();
+        let images = Assets::<Image>::default();
+        let make_image = || {
+            Image::new_fill(
+                Extent3d { width: 2, height: 2, depth_or_array_layers: 1 },
+                TextureDimension::D2,
+                &[255, 255, 255, 255],
+                TextureFormat::Rgba8Unorm,
+                RenderAssetUsages::RENDER_WORLD,
+            )
+        };
+        {
+            let mut extracted = world.resource_mut::<ExtractedAssets<RenderMesh>>();
+            for _ in 0..2 {
+                let id = meshes.reserve_handle().id();
+                extracted.extracted.push((id, Mesh::from(Cuboid::default())));
+                extracted.added.insert(id);
+            }
+        }
+        {
+            let mut extracted = world.resource_mut::<ExtractedAssets<GpuImage>>();
+            for _ in 0..3 {
+                let id = images.reserve_handle().id();
+                extracted.extracted.push((id, make_image()));
+                extracted.added.insert(id);
+            }
+        }
+
+        // Frame 1: budget exhausted -> 2 RenderMesh + 3 GpuImage deferred -> production `count` publishes 5.
+        world.run_system_once(prepare_assets::<GpuImage>).expect("prepare_assets::<GpuImage>");
+        world.run_system_once(prepare_assets::<RenderMesh>).expect("prepare_assets::<RenderMesh>");
+        world.run_system_once(count).expect("pipeline_gate::count");
+
+        assert_eq!(world.resource::<PrepareNextFrameAssets<RenderMesh>>().len(), 2);
+        assert!(!world.resource::<PrepareNextFrameAssets<RenderMesh>>().is_empty());
+        assert_eq!(world.resource::<PrepareNextFrameAssets<GpuImage>>().len(), 3);
+        assert!(!world.resource::<PrepareNextFrameAssets<GpuImage>>().is_empty());
+        assert_eq!(gate.frames(), 1);
+        assert_eq!(gate.pending_uploads(), 5);
+
+        // Frame 2: lift byte limit so queued uploads drain -> production `count` publishes 0.
+        world.resource_mut::<ExtractedAssets<RenderMesh>>().added.clear();
+        world.resource_mut::<ExtractedAssets<GpuImage>>().added.clear();
+        {
+            let mut limiter = world.resource_mut::<RenderAssetBytesPerFrameLimiter>();
+            limiter.max_bytes = None;
+            limiter.bytes_written.store(0, Relaxed);
+        }
+        world.run_system_once(prepare_assets::<GpuImage>).expect("prepare_assets::<GpuImage>");
+        world.run_system_once(prepare_assets::<RenderMesh>).expect("prepare_assets::<RenderMesh>");
+        world.run_system_once(count).expect("pipeline_gate::count");
+
+        assert!(world.resource::<PrepareNextFrameAssets<RenderMesh>>().is_empty());
+        assert!(world.resource::<PrepareNextFrameAssets<GpuImage>>().is_empty());
+        assert_eq!(gate.frames(), 2);
+        assert_eq!(gate.pending_uploads(), 0);
     }
 }

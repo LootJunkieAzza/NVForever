@@ -10,7 +10,8 @@
 //! - Any rise of the experience shows the meter, whatever gave it (kills, locks, places
 //!   found, `RewardXP`): the model compares with what it saw last. A fall (`ResetXP`) or
 //!   a new level only resets what it saw.
-//! - When the next level is earned, the bar's "LEVEL UP" plays `UILevelUpText` and the
+//! - When the next level is earned, `UILevelUpText` plays on the frame the "LEVEL UP" word
+//!   comes up (never while "+n XP" is still drawn, #8579) and the
 //!   level-up menu opens [`LEVEL_UP_DELAY`] seconds later, once the player is also in the
 //!   world, out of every menu and hunted by nobody ([`fnv_game::experience::level_up`]);
 //!   one level at a time, the next (sound and wait again) after the menu closes.
@@ -20,13 +21,15 @@
 //!   `xp: level cap <max> (<k> story add-ons)`.
 
 use crate::hud::HudView;
-use crate::interface::{amber, at, bc_supported, face, plain_font, set_text, texture, u, Face, Set};
+use crate::interface::{amber, at, bc_supported, letters_changed, plain_font, screen_face, set_text, texture, u, Face, Set};
+use crate::reticle::Ink;
 use crate::script::{with_world, ScriptState};
 use crate::sfx::{PlaySound, Sfx};
 use crate::sim::SimState;
 use crate::tiles::vanilla::MeterRoot;
 use crate::{PlaySet, PlayState};
 use bevy::image::CompressedImageFormatSupport;
+use crate::vector_hud::{Decor, Decoration};
 use bevy::prelude::*;
 use fnv_font::Font;
 use fnv_game::experience::{self, Standing};
@@ -46,7 +49,9 @@ const POINTER_PATH: &str = "textures\\interface\\hud\\glow_xp_bar_pointer.dds";
 const POINTER_X: (f32, f32) = (55.0, 270.0);
 /// `XPLastLevel` ends at x 70 (right-justified), `XPNextLevel` starts at 315, both in the
 /// menus' default font 1; `XPAmount` ends at 315 in font 8, `XPLabel` ("XP") at 350 in
-/// font 7, `XPLevelUp` ("LEVEL UP") at 360 in font 8.
+/// font 7, `XPLevelUp` ("LEVEL UP") at 360 in font 8. The game's fonts set the texts at
+/// these places ([`set_out_original`]); the sharp one by their ink (below, [`set_out`]), at
+/// these places as the game's fonts ink them.
 const LAST_LEVEL_END: f32 = 70.0;
 const NEXT_LEVEL_X: f32 = 315.0;
 const AMOUNT_END: f32 = 315.0;
@@ -75,6 +80,27 @@ const POINTER_Y: f32 = 46.0 - 39.0;
 const LEVEL_BASE: f32 = 49.0;
 const AMOUNT_BASE: f32 = 118.0;
 const LABEL_BASE: f32 = 103.0;
+
+// Where the texts' ink stands (`crate::reticle::Ink`), so the meter looks the same in the
+// game's fonts and the sharp one, whose letters stand elsewhere in their room (Roboto
+// Condensed's "1" ends 0.18 of the em before its room's end, a few units left of the game
+// font's) [design: the meter's texts stood out of line]:
+// - the last level's ink ends, and the next level's starts, `LEVEL_GAP` from the middle of
+//   the bar's end tick, the same on both sides [design; observed: the file's places in font
+//   1, whose figures are inked from 2-3 units into their room to 0-1 before its end, put
+//   them 17.5 and 14.5 from the ticks];
+// - "XP"'s ink ends where font 7's does at the file's place, 4 past it, and the amount's
+//   `AMOUNT_GAP` before "XP"'s starts, as at the file's places in fonts 8 and 7; "LEVEL UP"'s
+//   ends where font 8's "P" does, 8 past its place [observed: the fonts' pictures in
+//   Fallout - Textures2.bsa, read 2026-11-27].
+
+/// The bar's first and last ticks' middles (above).
+const FIRST_TICK: f32 = 86.5;
+const LAST_TICK: f32 = 302.5;
+const LEVEL_GAP: f32 = 16.0;
+const LABEL_INK_END: f32 = LABEL_END + 4.0;
+const AMOUNT_GAP: f32 = 5.0;
+const LEVEL_UP_INK_END: f32 = LEVEL_UP_END + 8.0;
 /// "LEVEL UP" stands 16 above the amount's line [observed: hud_compare xp_levelup_menu at
 /// 1280 x 720, the original's LEVEL UP from y 535 pixels, this HUD's from 547 on the
 /// amount's line (xp_level_up); documented: hud_main_menu.xml puts `XPLevelUp` at y 70,
@@ -105,14 +131,17 @@ const LEVEL_UP_START: f32 = METER_SECONDS + 1.2;
 const LEVEL_UP_FADE: f32 = 0.34;
 const LEVEL_UP_HOLD: f32 = 1.3;
 const LEVEL_UP_SECONDS: f32 = 2.0 * LEVEL_UP_FADE + LEVEL_UP_HOLD;
-/// From the filled-bar level-up sound (`FADE + SLIDE = 4.0 s`) to the level-up menu,
-/// counted while the HUD is up [observed: private job hud_xp_limbs2, x9_level_up_long:
-/// original menu opened at 9.35 s after the gain; design: #3438 brings `4.0 + 5.35 =
-/// 9.35 s` in line with that observation while keeping the owner's 2026-10-24 filled-bar
-/// sound trigger and letting the 9.18 s LEVEL UP fade finish cleanly].
-pub const LEVEL_UP_DELAY: f32 = 5.35;
-/// The level-up sound, when the bar is filled [owner, 2026-10-24: "when the xp bar is
-/// filled it should play the ui_leveluptext.wav"; observed: SOUN `UILevelUpText` names it].
+/// From the level-up sound (with the LEVEL UP word, [`LEVEL_UP_START`] = 7.2 s) to the
+/// level-up menu, counted while the HUD is up [observed: private job hud_xp_limbs2,
+/// x9_level_up_long: original menu opened at 9.35 s after the gain; design: #8579 keeps
+/// `7.2 + 2.15 = 9.35 s`, as #3438 did with `4.0 + 5.35`, so the 9.18 s LEVEL UP fade
+/// finishes before the menu].
+pub const LEVEL_UP_DELAY: f32 = 9.35 - LEVEL_UP_START;
+/// The level-up sound, with the LEVEL UP word [observed: player report R-LYFN7XAV, #8579:
+/// "in original they were appearing togehter [sic]"; owner, 2026-10-24: "when the xp bar is
+/// filled it should play the ui_leveluptext.wav", from when LEVEL UP replaced the amount
+/// during the meter (experience.md §6, History); observed: SOUN `UILevelUpText` names it;
+/// the original's sound moment is not captured: observer check 8579-level-up-sound-moment].
 const LEVEL_UP_SOUND: &str = "UILevelUpText";
 
 /// What the meter shows.
@@ -233,12 +262,6 @@ impl Meter {
         self.show.as_ref().is_some_and(|s| s.level_up && s.since_gain >= LEVEL_UP_START)
     }
 
-    /// Keep the owner's sound trigger at the filled pointer, separately from the later
-    /// visual notice [owner 2026-10-24, LEVEL_UP_SOUND; design: separate phases].
-    fn level_up_filled(&self) -> bool {
-        self.show.as_ref().is_some_and(|s| s.level_up && s.since_gain >= FADE + SLIDE)
-    }
-
     /// The meter is gone (the level-up menu waits for this).
     pub fn idle(&self) -> bool {
         self.show.is_none()
@@ -350,8 +373,8 @@ fn play_sound(sfx: Option<&Sfx>, cache: &mut HashMap<&'static str, Option<FormId
     }
 }
 
-/// For an earned level: the level-up sound once the pointer fills (or at once when
-/// no bar is up, as for the second of two levels earned together), then the level-up menu
+/// For an earned level: the level-up sound on the frame the LEVEL UP word comes up (or at
+/// once when no bar is up, as for the second of two levels earned together), then the level-up menu
 /// [`LEVEL_UP_DELAY`] seconds later once the player can take it: in the world, out of
 /// every menu, nobody drawn fighting or searching for them (the owner's rule; counted over
 /// the drawn actors as `crate::after_combat` counts them, since an actor left in an
@@ -407,8 +430,10 @@ fn level_up(
             note_wait(&mut waiting, Some("the player is in a fight (the No XP Meter in Combat tweak)".to_string()));
             return;
         }
-        if !(meter.level_up_filled() || meter.idle()) {
-            note_wait(&mut waiting, Some("the XP meter is still filling".to_string()));
+        // With the LEVEL UP word, not while "+n XP" is drawn (#8579): a later gain puts
+        // the meter back and the word (and so the sound) after it.
+        if !(meter.level_up_word() || meter.idle()) {
+            note_wait(&mut waiting, Some("the XP meter has not shown LEVEL UP yet".to_string()));
         } else {
             info!("xp: level up sound; the menu follows after {LEVEL_UP_DELAY:.1} s of play once nothing holds it");
             // The player's tweak: every so many levels another sound [design: docs/design/tweaks.md].
@@ -511,9 +536,25 @@ struct FadedFill;
 struct Kit {
     bracket: Option<Handle<Image>>,
     pointer: Option<Handle<Image>>,
-    level: Face,
-    label: Face,
-    amount: Face,
+    /// The level's, the label's and the amount's faces, and where their letters are inked.
+    faces: [(Face, Ink); 3],
+}
+
+/// The level's, the label's and the amount's faces, and their ink.
+fn faces(d: Option<&GameData>, images: &mut Assets<Image>, bc: bool) -> [(Face, Ink); 3] {
+    [(LEVEL_FONT, plain_font(36.0, 15.0)), (LABEL_FONT, plain_font(36.0, 15.0)), (AMOUNT_FONT, plain_font(52.0, 22.0))].map(|(path, stand_in)| {
+        let face = screen_face(path, stand_in, d, images, bc);
+        let ink = Ink::of(&face, images);
+        (face, ink)
+    })
+}
+
+/// Which of the meter's faces a text is drawn in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum In {
+    Level = 0,
+    Label = 1,
+    Amount = 2,
 }
 
 /// Where the amount, or "LEVEL UP" in its place, ends and the line it stands on.
@@ -523,6 +564,65 @@ fn third_line(level_up: bool) -> (f32, f32) {
     } else {
         (AMOUNT_END, AMOUNT_BASE)
     }
+}
+
+/// The texts as the game's fonts set them, at the file's places (upstream's): the last level
+/// ending at [`LAST_LEVEL_END`], the next from [`NEXT_LEVEL_X`], the amount (or "LEVEL UP"
+/// alone) and "XP" ending at theirs ([`third_line`], [`LABEL_END`]); in [`set_out`]'s order.
+fn set_out_original(fonts: [&Font; 3], (last, next, third): (&str, &str, &str)) -> Vec<(In, Set)> {
+    let [level, label, amount] = fonts;
+    let line = |f: &Font, t: &str| f.lines(t, None).into_iter().next();
+    let mut out = Vec::new();
+    if let Some(l) = line(level, last).filter(|_| third != LEVEL_UP_WORD) {
+        let x = LAST_LEVEL_END - l.width;
+        out.push((In::Level, Set { line: l, x, base: LEVEL_BASE }));
+    }
+    if let Some(l) = line(level, next).filter(|_| third != LEVEL_UP_WORD) {
+        out.push((In::Level, Set { line: l, x: NEXT_LEVEL_X, base: LEVEL_BASE }));
+    }
+    if third == LEVEL_UP_WORD {
+        if let Some(l) = line(amount, third) {
+            let (end, base) = third_line(true);
+            out.push((In::Amount, Set { x: end - l.width, line: l, base }));
+        }
+    } else {
+        if let Some(l) = line(amount, third) {
+            let (end, base) = third_line(false);
+            out.push((In::Amount, Set { x: end - l.width, line: l, base }));
+        }
+        if let Some(l) = line(label, XP_WORD) {
+            let x = LABEL_END - l.width;
+            out.push((In::Label, Set { line: l, x, base: LABEL_BASE }));
+        }
+    }
+    out
+}
+
+/// The texts set out in the meter in the sharp font, each with its face (`fonts` in [`In`]'s
+/// order): the last and the next level over the bar's ends, the amount and "XP" under its
+/// right end; or "LEVEL UP" alone in the amount's face (`third`). Placed by their ink, so
+/// they stand where the game's fonts' letters do ([`set_out_original`] for those).
+fn set_out(fonts: [(&Font, &Ink); 3], (last, next, third): (&str, &str, &str)) -> Vec<(In, Set)> {
+    let line = |w: In, t: &str| fonts[w as usize].0.lines(t, None).into_iter().next();
+    let [(level_font, level_ink), (label_font, label_ink), (amount_font, amount_ink)] = fonts;
+    if third == LEVEL_UP_WORD {
+        return line(In::Amount, third).map(|l| (In::Amount, Set { x: amount_ink.ended(amount_font, &l, LEVEL_UP_INK_END), line: l, base: LEVEL_UP_BASE })).into_iter().collect();
+    }
+    let mut out = Vec::new();
+    if let Some(l) = line(In::Level, last) {
+        out.push((In::Level, Set { x: level_ink.ended(level_font, &l, FIRST_TICK - LEVEL_GAP), line: l, base: LEVEL_BASE }));
+    }
+    if let Some(l) = line(In::Level, next) {
+        out.push((In::Level, Set { x: level_ink.started(level_font, &l, LAST_TICK + LEVEL_GAP), line: l, base: LEVEL_BASE }));
+    }
+    // "XP" first: the amount ends its gap before "XP"'s ink starts.
+    let label = line(In::Label, XP_WORD).map(|l| Set { x: label_ink.ended(label_font, &l, LABEL_INK_END), line: l, base: LABEL_BASE });
+    let label_start = label.as_ref().map_or(LABEL_INK_END, |s| s.x + label_ink.span(label_font, &s.line).map_or(0.0, |i| i.0));
+    if let Some(l) = line(In::Amount, third) {
+        out.push((In::Amount, Set { x: amount_ink.ended(amount_font, &l, label_start - AMOUNT_GAP), line: l, base: AMOUNT_BASE }));
+    }
+    out.extend(label.map(|s| (In::Label, s)));
+    out
 }
 
 /// What [`draw`] reads besides the meter's pieces: the fills, the meter's roots, and the
@@ -546,6 +646,7 @@ fn draw(
     mut pictures: Query<&mut ImageNode, With<Faded>>,
     mut words: Query<&mut TextColor, With<Faded>>,
     (mut fills, roots, mut rebuild): DrawParts,
+    mut seen: Local<u32>,
 ) {
     // The HUD's lengths at the UI scale (`crate::interface::hud_units`, #1631).
     let _hud = crate::interface::hud_units();
@@ -559,6 +660,14 @@ fn draw(
         return;
     }
     let on = view.shown && meter.show.is_some();
+    if letters_changed(&mut seen) {
+        // New letters (`crate::vector_font::screen_face`): the faces made again, the words
+        // drawn again.
+        if let Some(k) = kit.as_mut() {
+            k.faces = faces(data.as_deref(), &mut images, bc_supported(formats.as_deref()));
+        }
+        *shown_texts = None;
+    }
     if kit.is_none() {
         if !on {
             return;
@@ -567,13 +676,7 @@ fn draw(
         let d = data.as_deref();
         let mut read = |path: &str| d.and_then(|d| texture(path, d, &mut images, bc)).map(|t| t.0);
         let (bracket, pointer) = (read(BRACKET_PATH), read(POINTER_PATH));
-        let loaded = Kit {
-            bracket,
-            pointer,
-            level: face(LEVEL_FONT, plain_font(36.0, 15.0), d, &mut images, bc),
-            label: face(LABEL_FONT, plain_font(36.0, 15.0), d, &mut images, bc),
-            amount: face(AMOUNT_FONT, plain_font(52.0, 22.0), d, &mut images, bc),
-        };
+        let loaded = Kit { bracket, pointer, faces: faces(d, &mut images, bc) };
         spawn(&mut commands, &loaded);
         *kit = Some(loaded);
         *shown_texts = None;
@@ -594,28 +697,14 @@ fn draw(
     if *shown_texts != now {
         if let (Ok(e), Some((last, next, third))) = (texts.single(), &now) {
             commands.entity(e).despawn_related::<Children>().with_children(|p| {
-                let line = |f: &Font, t: &str| f.lines(t, None).into_iter().next();
-                if let Some(l) = line(&kit.level.font, last).filter(|_| third != LEVEL_UP_WORD) {
-                    let x = LAST_LEVEL_END - l.width;
-                    set_text(p, &kit.level, &Set { line: l, x, base: LEVEL_BASE }, Vec2::ZERO, colour, Faded);
-                }
-                if let Some(l) = line(&kit.level.font, next).filter(|_| third != LEVEL_UP_WORD) {
-                    set_text(p, &kit.level, &Set { line: l, x: NEXT_LEVEL_X, base: LEVEL_BASE }, Vec2::ZERO, colour, Faded);
-                }
-                if third == LEVEL_UP_WORD {
-                    if let Some(l) = line(&kit.amount.font, third) {
-                        let (end, base) = third_line(true);
-                        set_text(p, &kit.amount, &Set { x: end - l.width, line: l, base }, Vec2::ZERO, colour, Faded);
-                    }
+                // The game's fonts at upstream's places; the sharp one by its ink.
+                let sets = if kit.faces[0].0.vector.is_some() {
+                    set_out(kit.faces.each_ref().map(|(f, i)| (&f.font, i)), (last, next, third))
                 } else {
-                    if let Some(l) = line(&kit.amount.font, third) {
-                        let (end, base) = third_line(false);
-                        set_text(p, &kit.amount, &Set { x: end - l.width, line: l, base }, Vec2::ZERO, colour, Faded);
-                    }
-                    if let Some(l) = line(&kit.label.font, XP_WORD) {
-                        let x = LABEL_END - l.width;
-                        set_text(p, &kit.label, &Set { line: l, x, base: LABEL_BASE }, Vec2::ZERO, colour, Faded);
-                    }
+                    set_out_original(kit.faces.each_ref().map(|(f, _)| &f.font), (last, next, third))
+                };
+                for (w, set) in sets {
+                    set_text(p, &kit.faces[w as usize].0, &set, Vec2::ZERO, colour, Faded);
                 }
             });
         }
@@ -655,7 +744,8 @@ fn spawn(commands: &mut Commands, kit: &Kit) {
     commands.spawn((MeterRoot, piece, Visibility::Hidden, Pickable::IGNORE)).with_children(|p| {
         match &kit.bracket {
             Some(image) => {
-                p.spawn((MeterVisual, at(0.0, 0.0, BRACKET.x, BRACKET.y), ImageNode { color: colour, ..ImageNode::new(image.clone()) }, Faded));
+                // In vector while Sharp (`crate::vector_hud`).
+                p.spawn((MeterVisual, at(0.0, 0.0, BRACKET.x, BRACKET.y), ImageNode { color: colour, ..ImageNode::new(image.clone()) }, Faded, Decor::new(Decoration::XpBracket)));
             }
             None => {
                 // Without the picture: the line, the ticks and the upright as plain blocks.
@@ -669,7 +759,7 @@ fn spawn(commands: &mut Commands, kit: &Kit) {
         let mut place = at(pointer_x(0.0), POINTER_Y, POINTER, POINTER);
         match &kit.pointer {
             Some(image) => {
-                p.spawn((Pointer, MeterVisual, place, ImageNode { color: colour, ..ImageNode::new(image.clone()) }, Faded));
+                p.spawn((Pointer, MeterVisual, place, ImageNode { color: colour, ..ImageNode::new(image.clone()) }, Faded, Decor::new(Decoration::XpPointer)));
             }
             None => {
                 // A small block where the triangle would be.
@@ -731,12 +821,77 @@ mod tests {
         assert_eq!(alternate_level_sound(10, (5, ""), (0, "UIB")), None);
     }
 
+    /// Fonts of 36 and 52 lines, every letter 15 and 22 wide, inked as the game's fonts 1, 7
+    /// and 8 ink theirs: from 2, 6 and 8 units into their room to 1 before, 4 and 6 past it.
+    fn inked() -> ([Font; 3], [Ink; 3]) {
+        let ink = |a: f32, b: f32| Ink::Picture(vec![Some((a, b)); 256]);
+        ([plain_font(36.0, 15.0), plain_font(36.0, 15.0), plain_font(52.0, 22.0)], [ink(2.0, 14.0), ink(6.0, 19.0), ink(8.0, 28.0)])
+    }
+
     /// T12e: "LEVEL UP" stands 16 above the amount's line (the original's 12 pixels higher
     /// at 720 lines), ending at its own x.
     #[test]
     fn level_up_stands_above_the_amounts_line() {
         assert_eq!(third_line(false), (AMOUNT_END, AMOUNT_BASE));
         assert_eq!(third_line(true), (LEVEL_UP_END, AMOUNT_BASE - 16.0));
+    }
+
+    /// The game's fonts set the texts at the file's places, as upstream: the levels off the
+    /// bar's ends, the amount and "XP" ending at theirs; "LEVEL UP" alone.
+    #[test]
+    fn the_game_fonts_set_the_texts_at_the_files_places() {
+        let (fonts, _) = inked();
+        let fonts = [&fonts[0], &fonts[1], &fonts[2]];
+        let out = set_out_original(fonts, ("9", "10", "+10"));
+        let [(In::Level, l), (In::Level, n), (In::Amount, a), (In::Label, xp)] = &out[..] else { panic!("{out:?}") };
+        assert_eq!((l.x + l.line.width, l.base), (LAST_LEVEL_END, LEVEL_BASE));
+        assert_eq!((n.x, n.base), (NEXT_LEVEL_X, LEVEL_BASE));
+        assert_eq!((a.x + a.line.width, a.base), (AMOUNT_END, AMOUNT_BASE));
+        assert_eq!((xp.x + xp.line.width, xp.base), (LABEL_END, LABEL_BASE));
+        let out = set_out_original(fonts, ("9", "10", LEVEL_UP_WORD));
+        let [(In::Amount, s)] = &out[..] else { panic!("{out:?}") };
+        assert_eq!((s.x + s.line.width, s.base), (LEVEL_UP_END, LEVEL_UP_BASE));
+    }
+
+    /// In the sharp font "LEVEL UP" stands alone over the amount's line, its ink ending at
+    /// its own place.
+    #[test]
+    fn the_sharp_level_up_ends_by_its_ink() {
+        let (fonts, inks) = inked();
+        let fonts = [(&fonts[0], &inks[0]), (&fonts[1], &inks[1]), (&fonts[2], &inks[2])];
+        let out = set_out(fonts, ("1", "2", LEVEL_UP_WORD));
+        let [(In::Amount, s)] = &out[..] else { panic!("{out:?}") };
+        assert_eq!(s.base, AMOUNT_BASE - 16.0);
+        assert_eq!(s.x + inks[2].span(fonts[2].0, &s.line).unwrap().1, LEVEL_UP_END + 8.0);
+    }
+
+    /// The levels the same way off their end ticks, by their ink; "XP" ending where font 7's
+    /// does at the file's place and the amount its gap before it, under the bar's right end.
+    #[test]
+    fn the_meters_texts_stand_by_their_ink() {
+        let (fonts, inks) = inked();
+        let fonts = [(&fonts[0], &inks[0]), (&fonts[1], &inks[1]), (&fonts[2], &inks[2])];
+        let span = |w: In, s: &Set| {
+            let (a, b) = inks[w as usize].span(fonts[w as usize].0, &s.line).unwrap();
+            (s.x + a, s.x + b)
+        };
+        for (last, next) in [("1", "2"), ("9", "10"), ("29", "30")] {
+            let out = set_out(fonts, (last, next, "+10"));
+            let [(In::Level, l), (In::Level, n), (In::Amount, a), (In::Label, xp)] = &out[..] else { panic!("{out:?}") };
+            assert_eq!((l.base, n.base, a.base, xp.base), (LEVEL_BASE, LEVEL_BASE, AMOUNT_BASE, LABEL_BASE));
+            assert_eq!(FIRST_TICK - span(In::Level, l).1, span(In::Level, n).0 - LAST_TICK);
+            assert_eq!(span(In::Level, n).0 - LAST_TICK, LEVEL_GAP);
+            assert_eq!(span(In::Label, xp).1, LABEL_END + 4.0);
+            assert_eq!(span(In::Label, xp).0 - span(In::Amount, a).1, AMOUNT_GAP);
+            // Inked as the game's fonts are, "XP" and the amount end at the file's places.
+            assert_eq!((xp.x + xp.line.width, a.x + a.line.width), (LABEL_END, 315.0));
+        }
+        // Without the game's pictures: the rooms as they are.
+        let boxes = Ink::Boxes;
+        let plain = [(fonts[0].0, &boxes), (fonts[1].0, &boxes), (fonts[2].0, &boxes)];
+        let out = set_out(plain, ("1", "2", "+10"));
+        assert_eq!(out[0].1.x + out[0].1.line.width, FIRST_TICK - LEVEL_GAP);
+        assert_eq!(out[1].1.x, LAST_TICK + LEVEL_GAP);
     }
 
     #[test]
@@ -831,7 +986,6 @@ mod tests {
         assert_eq!(m.show.as_ref().unwrap().to, 1.0);
         assert_eq!(m.texts().unwrap().2, "+60");
         assert!(!run(&mut m, 4.1));
-        assert!(m.level_up_filled());
         assert!(!m.level_up_word());
         assert_eq!(m.texts().unwrap().2, "+60");
         assert!(!run(&mut m, 2.1));
@@ -852,11 +1006,32 @@ mod tests {
     const LEVEL_UP_SOUND_ID: FormId = FormId(0x9002);
 
     fn sync_app(start_xp: f64) -> App {
+        sync_app_over(start_xp, &[])
+    }
+
+    /// An NPC base the tests can place a foe from (`World::place` needs its base form).
+    const FOE_BASE: FormId = FormId(0x800);
+
+    /// A plugin holding only [`FOE_BASE`].
+    fn foe_plugin() -> fnv_esm::Plugin {
+        use fnv_esm::raw::{write_subrecords, Subrecord};
+        let record = |sig: &[u8; 4], id: u32, subs: &[Subrecord]| {
+            let body = write_subrecords(subs);
+            [&sig[..], &(body.len() as u32).to_le_bytes(), &[0; 4], &id.to_le_bytes(), &[0; 4], &15u16.to_le_bytes(), &[0; 2], &body].concat()
+        };
+        let sub = |sig: [u8; 4], data: Vec<u8>| Subrecord { sig, data, extended: false };
+        let header = record(b"TES4", 0, &[sub(*b"HEDR", vec![0; 12])]);
+        let npc = record(b"NPC_", FOE_BASE.0, &[sub(*b"EDID", b"TestFoe\0".to_vec()), sub(*b"DATA", [100i32.to_le_bytes().as_slice(), &[5; 7]].concat())]);
+        let group = [&b"GRUP"[..], &((24 + npc.len()) as u32).to_le_bytes(), b"NPC_", &[0; 12], &npc].concat();
+        fnv_esm::Plugin::parse(&[header, group].concat(), "XpMeterFoe.esm".into()).unwrap()
+    }
+
+    fn sync_app_over(start_xp: f64, plugins: &[fnv_esm::Plugin]) -> App {
         let mut forms = fnv_combat::fx::FxForms::default();
         forms.sounds.insert(XP_SOUND_ID, fnv_combat::fx::Sound { edid: Some("UIPopUpExperienceUp".into()), ..default() });
         forms.sounds.insert(LEVEL_UP_SOUND_ID, fnv_combat::fx::Sound { edid: Some(LEVEL_UP_SOUND.into()), ..default() });
 
-        let mut script = ScriptState::over_no_plugins();
+        let mut script = ScriptState::over_plugins(plugins);
         script.rt.as_mut().unwrap().game.player.xp = start_xp;
         let sim = SimState::new(&fnv_esm::LoadOrder::new(&[]).unwrap(), &fnv_esm::Schema::default(), &fnv_world::WorldIndex::default());
 
@@ -901,79 +1076,95 @@ mod tests {
         app.world_mut().query::<&Text>().iter(app.world()).map(|t| t.0.clone()).collect()
     }
 
-    /// #3438: `UILevelUpText` (and level-up music) plays when the XP bar fills (4.0 s,
-    /// owner's 2026-10-24 rule), and the level-up menu opens `LEVEL_UP_DELAY` (5.35 s)
-    /// later at 9.35 s — matching the observed 9.35 s menu opening without interrupting
-    /// the LEVEL UP notice fade (which ends at 9.18 s).
+    /// Step `seconds` frame by frame, checking on every frame that the level-up sound never
+    /// plays while the meter's "+n" (or anything but LEVEL UP) is drawn, and that it plays
+    /// on the frame the LEVEL UP word first comes up (#8579). Returns when it played, in
+    /// seconds from the call, if it did.
+    fn run_watching_level_up_sound(app: &mut App, seconds: f32) -> Option<f32> {
+        let mut played = None;
+        let mut word_before = app.world().resource::<Meter>().level_up_word();
+        for i in 0..(seconds * 60.0).round() as usize {
+            let sounds = step_app(app, 1.0 / 60.0);
+            let meter = app.world().resource::<Meter>();
+            let (word, idle) = (meter.level_up_word(), meter.idle());
+            let texts = hud_texts(app);
+            if sounds.contains(&LEVEL_UP_SOUND_ID) {
+                assert!(played.is_none(), "the level-up sound played twice");
+                assert!(idle || word, "the level-up sound played while the meter showed {texts:?}");
+                if word {
+                    assert_eq!(texts, vec![LEVEL_UP_WORD], "the level-up sound without the LEVEL UP text");
+                }
+                assert!(app.world().resource::<crate::music::MusicCues>().level_up);
+                played = Some((i + 1) as f32 / 60.0);
+            } else if word && !word_before {
+                panic!("LEVEL UP came up at {:.2} s without its sound", (i + 1) as f32 / 60.0);
+            }
+            word_before = word;
+        }
+        played
+    }
+
+    /// #8579: `UILevelUpText` (and the level-up music) starts with the LEVEL UP word
+    /// (7.2 s), not at the filled bar (4.0 s) while "+60" is still on screen; the menu
+    /// opens `LEVEL_UP_DELAY` (2.15 s) later at the observed 9.35 s, after the LEVEL UP
+    /// fade (9.18 s).
     #[test]
-    fn level_up_sound_plays_at_bar_fill_and_menu_opens_at_observed_9_35s() {
+    fn level_up_sound_starts_with_the_level_up_word_and_menu_opens_at_observed_9_35s() {
         let mut app = sync_app(150.0);
         app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.player.xp = 210.0;
         let on_gain = step_app(&mut app, 1.0 / 60.0);
         assert_eq!(on_gain, vec![XP_SOUND_ID]);
         assert!(!app.world().resource::<crate::music::MusicCues>().level_up);
 
-        // Before the XP pointer reaches full at 4.0 s: neither sound nor LEVEL UP has fired.
-        assert!(step_many(&mut app, 3.8).is_empty(), "sound must not fire before the pointer fills");
-        assert!(!app.world().resource::<Meter>().level_up_filled());
-        assert!(!app.world().resource::<crate::music::MusicCues>().level_up);
+        // The bar has filled (4.0 s) and "+60" is still drawn: no level-up sound yet.
+        assert_eq!(run_watching_level_up_sound(&mut app, 4.5), None, "the level-up sound must wait for LEVEL UP");
         assert!(hud_texts(&mut app).contains(&"+60".into()));
+        assert!(!app.world().resource::<crate::music::MusicCues>().level_up);
 
-        // Crossing 4.0 s: UILevelUpText and music cue fire on the exact frame the bar fills.
-        let mut trigger_frame_sounds = Vec::new();
-        for _ in 0..30 {
-            let sounds = step_app(&mut app, 1.0 / 60.0);
-            let filled = app.world().resource::<Meter>().level_up_filled();
-            if !sounds.is_empty() || filled {
-                assert!(filled, "sound fired before the XP bar filled");
-                assert_eq!(sounds, vec![LEVEL_UP_SOUND_ID], "bar filled without UILevelUpText on the same frame");
-                assert!(app.world().resource::<crate::music::MusicCues>().level_up);
-                trigger_frame_sounds = sounds;
-                break;
-            }
-        }
-        assert_eq!(trigger_frame_sounds, vec![LEVEL_UP_SOUND_ID]);
-
-        // Through the LEVEL UP notice (7.2 s .. 9.18 s): no duplicate sound, LEVEL UP
-        // displays and finishes fading out without being interrupted at 9.0 s.
-        assert!(step_many(&mut app, 3.5).is_empty(), "no duplicate level-up sound");
-        assert!(app.world().resource::<Meter>().level_up_word());
-        assert_eq!(hud_texts(&mut app), vec!["LEVEL UP"]);
+        // It plays on the frame LEVEL UP comes up, 7.2 s after the gain.
+        let at = run_watching_level_up_sound(&mut app, 3.0).expect("the level-up sound with LEVEL UP");
+        assert!((4.5 + 1.0 / 60.0 + at - LEVEL_UP_START).abs() < 0.05, "the sound at {:.2} s, not with LEVEL UP at {LEVEL_UP_START} s", 4.5 + at);
         assert!(!app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.in_menu());
 
-        // At ~9.25 s after gain (5.25 s after sound): LEVEL UP has finished fading out
-        // (idle), and the menu is still waiting for 9.35 s.
-        assert!(step_many(&mut app, 1.75).is_empty());
+        // The LEVEL UP fade finishes (9.18 s) before the menu; no second sound.
+        assert!(step_many(&mut app, 9.25 - 7.5 - 1.0 / 60.0).is_empty());
         assert!(app.world().resource::<Meter>().idle());
         assert!(!app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.in_menu());
 
-        // Crossing 5.35 s after the filled-bar sound (~9.35 s after gain) opens the menu.
+        // The menu opens about 9.35 s after the gain.
         assert!(step_many(&mut app, 0.2).is_empty());
         let g = &app.world().resource::<ScriptState>().rt.as_ref().unwrap().game;
         assert!(g.in_menu());
         assert_eq!(g.player_level(), 2.0);
     }
 
+    /// #8579: gains that keep coming while the level is earned put the meter (and so the
+    /// LEVEL UP word) back each time; the sound follows the word, never the "+n" counter.
     #[test]
-    fn repeated_xp_gains_do_not_play_level_up_sound_early_or_twice() {
+    fn queued_gains_push_the_level_up_sound_back_with_the_level_up_word() {
         let mut app = sync_app(150.0);
-        app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.player.xp = 210.0;
+        let set_xp = |app: &mut App, xp: f64| app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.player.xp = xp;
+        set_xp(&mut app, 210.0);
         assert_eq!(step_app(&mut app, 1.0 / 60.0), vec![XP_SOUND_ID]);
 
-        // Before the 4.0 s filled-bar mark, award another XP gain: timer resets, no early sound.
-        assert!(step_many(&mut app, 3.0).is_empty());
-        app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.player.xp = 230.0;
+        // A second gain at 3 s (meter full), a third at 6.5 s (the meter faded, LEVEL UP
+        // not yet up): each restarts the meter and the wait for the word.
+        assert_eq!(run_watching_level_up_sound(&mut app, 3.0), None);
+        set_xp(&mut app, 230.0);
         assert_eq!(step_app(&mut app, 1.0 / 60.0), vec![XP_SOUND_ID]);
-
-        // Still no level-up sound 3.0 s after the second gain; plays once when the bar fills at 4.0 s.
-        assert!(step_many(&mut app, 3.0).is_empty());
-        let played = step_many(&mut app, 1.5);
-        assert_eq!(played, vec![LEVEL_UP_SOUND_ID]);
-
-        // Another XP gain after the sound played does not replay UILevelUpText.
-        app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.player.xp = 250.0;
+        assert_eq!(run_watching_level_up_sound(&mut app, 6.5), None);
+        set_xp(&mut app, 250.0);
         assert_eq!(step_app(&mut app, 1.0 / 60.0), vec![XP_SOUND_ID]);
-        assert!(step_many(&mut app, 4.5).is_empty());
+        assert!(hud_texts(&mut app).contains(&"+100".into()));
+
+        // The sound comes with LEVEL UP, 7.2 s after the last gain.
+        let at = run_watching_level_up_sound(&mut app, 8.0).expect("the level-up sound with LEVEL UP");
+        assert!((at + 1.0 / 60.0 - LEVEL_UP_START).abs() < 0.05, "the sound {at:.2} s after the last gain");
+
+        // A gain after the sound does not play it again.
+        set_xp(&mut app, 260.0);
+        assert_eq!(step_app(&mut app, 1.0 / 60.0), vec![XP_SOUND_ID]);
+        assert!(step_many(&mut app, 1.0).is_empty());
     }
 
     #[test]
@@ -997,18 +1188,17 @@ mod tests {
         app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.player.xp = 600.0;
         assert_eq!(step_app(&mut app, 1.0 / 60.0), vec![XP_SOUND_ID]);
 
-        // While the HUD is hidden, neither filled-bar sound nor LEVEL UP triggers.
+        // While the HUD is hidden, neither the level-up sound nor LEVEL UP comes.
         assert!(step_many(&mut app, 10.0).is_empty());
-        assert!(!app.world().resource::<Meter>().level_up_filled());
+        assert!(!app.world().resource::<Meter>().level_up_word());
 
-        // Restore HUD: sound fires when the XP bar fills at 4.0 s.
+        // Restore HUD: the sound comes with LEVEL UP, 7.2 s of shown HUD after the gain.
         app.world_mut().resource_mut::<HudView>().shown = true;
-        assert!(step_many(&mut app, 3.5).is_empty());
-        assert_eq!(step_many(&mut app, 0.7), vec![LEVEL_UP_SOUND_ID]);
-        assert!(app.world().resource::<Meter>().level_up_filled());
+        let at = run_watching_level_up_sound(&mut app, 7.5).expect("the level-up sound with LEVEL UP");
+        assert!((at - LEVEL_UP_START).abs() < 0.05, "the sound {at:.2} s after the HUD came back");
 
-        // 5.35 s later (~9.35 s after HUD returned), level 2's menu opens.
-        assert!(step_many(&mut app, 5.5).is_empty());
+        // 2.15 s later (~9.35 s after HUD returned), level 2's menu opens.
+        assert!(step_many(&mut app, 2.3).is_empty());
         {
             let mut script = app.world_mut().resource_mut::<ScriptState>();
             let g = &mut script.rt.as_mut().unwrap().game;
@@ -1022,13 +1212,15 @@ mod tests {
 
     #[test]
     fn no_xp_meter_in_combat_defers_level_up_sound_until_combat_ends() {
-        let mut app = sync_app(150.0);
+        let mut app = sync_app_over(150.0, &[foe_plugin()]);
         app.insert_resource(crate::tweaks::TweakSettings { no_xp_meter_in_combat: true, ..default() });
-        // Put a hostile actor in combat with the player so sneak_now reports Danger.
+        // Put a hostile actor in combat with the player so sneak_now reports Danger. It is
+        // placed (enabled, beside the cell-less player), so its fight reaches the player
+        // (#8268: a foe in no loaded space is not [DANGER]).
         {
             let mut script = app.world_mut().resource_mut::<ScriptState>();
             let g = &mut script.rt.as_mut().unwrap().game;
-            let foe = FormId(0x5000);
+            let foe = g.world.place(FOE_BASE, None, [0.0; 3], [0.0; 3], 1).expect("the foe is placed");
             let a = g.awareness.actors.entry(foe).or_default();
             a.state = fnv_game::awareness::State::Combat;
             a.targets.insert(FormId::PLAYER_REF, fnv_game::awareness::Target {
@@ -1046,13 +1238,12 @@ mod tests {
         assert!(step_many(&mut app, 5.0).is_empty());
         assert!(app.world().resource::<Meter>().idle());
 
-        // Once combat ends, watch shows the deferred gain and sound waits for bar fill at 4.0 s.
+        // Once combat ends, watch shows the deferred gain and the sound waits for LEVEL UP.
         app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.awareness.actors.clear();
         assert_eq!(step_app(&mut app, 1.0 / 60.0), vec![XP_SOUND_ID]);
         assert!(!app.world().resource::<Meter>().idle());
-        assert!(step_many(&mut app, 3.5).is_empty());
-        assert_eq!(step_many(&mut app, 0.7), vec![LEVEL_UP_SOUND_ID]);
-        assert!(app.world().resource::<Meter>().level_up_filled());
+        let at = run_watching_level_up_sound(&mut app, 7.5).expect("the level-up sound with LEVEL UP");
+        assert!((at + 1.0 / 60.0 - LEVEL_UP_START).abs() < 0.05);
     }
 
     #[test]

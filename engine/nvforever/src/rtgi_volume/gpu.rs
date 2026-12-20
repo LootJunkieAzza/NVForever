@@ -3,7 +3,7 @@
 
 use super::admit::{self, Asked};
 use super::plan::{older, plan, Admission, Key, Latch, Now, Pipelines, Plan, Why};
-use super::{hook_state, place, Charge, Did, Place, RtgiCounts, RtgiRequest, RtgiVolumeUniform};
+use super::{here, hook_state, Charge, Did, Place, RtgiCounts, RtgiRequest, RtgiVolumeUniform};
 use bevy::app::SubApp;
 use bevy::ecs::system::SystemParam;
 use bevy::pbr::{MeshPipelineViewLayouts, NvfRtgiVolumeBindings};
@@ -53,6 +53,12 @@ impl Held {
         self.live
     }
 
+    /// The visit and the revision of the request it was made of (the exterior window's driver,
+    /// #3009 exterior S4, writes the window's texture by them), and whether it is a solved one.
+    pub(crate) fn of(&self) -> (Place, u64, bool) {
+        (self.key.place, self.key.revision, self.key.solved)
+    }
+
     /// The texture's allowance, for whoever else holds the texture (live updates' bind group): let
     /// go when the last holder is.
     pub(super) fn charge(&self) -> Option<Charge> {
@@ -78,8 +84,22 @@ pub(crate) struct RtgiGpu {
     pub(super) ended: Option<(Place, Why)>,
     /// The visit whose pipelines the log has.
     told_ready: Option<Place>,
+    /// The visit a texture was last bound for ([`Now::bound_before`]).
+    bound_before: Option<Place>,
     /// The cache size when the pipelines for that visit were last all ready.
     ready_pipeline_count: Option<usize>,
+}
+
+impl RtgiGpu {
+    /// What is bound, for the exterior window's driver (#3009 exterior S4).
+    pub(crate) fn bound(&self) -> Option<&Held> {
+        self.held.as_ref()
+    }
+
+    /// The visit that has the stock light to its end.
+    pub(crate) fn ended_visit(&self) -> Option<Place> {
+        self.ended.map(|e| e.0)
+    }
 }
 
 /// The main world's, at the extraction.
@@ -88,7 +108,11 @@ struct Main<'w, 's> {
     request: Option<Res<'w, RtgiRequest>>,
     streamer: Option<Res<'w, crate::world::Streamer>>,
     script: Option<Res<'w, nvf_play::script::ScriptState>>,
+    /// The worldspace drawn, for a visit of the exterior (`super::exterior_place`).
+    world: Option<Res<'w, crate::world::WorldData>>,
     loading: Option<Res<'w, nvf_play::loading::Loading>>,
+    /// A New Game or seamless arrival with no screen of its own (#8339, `entry::Arrival`).
+    arrival: Option<Res<'w, super::entry::Arrival>>,
     cams: Query<'w, 's, (RenderEntity, &'static Camera), crate::fly::WorldCamera>,
 }
 
@@ -130,9 +154,13 @@ impl Device<'_> {
 fn extract(mut commands: Commands, main: Extract<Main>, mut bound: Query<(Entity, &mut NvfRtgiVolumeBindings)>, mut state: ResMut<RtgiGpu>, gpu: Device, counts: Res<RtgiCounts>) {
     let state = &mut *state;
     let loading = main.loading.as_deref();
-    let here = place(main.streamer.as_deref(), main.script.as_deref());
+    // Indoors or out: an exterior visit is a place too (the window's, #3009 exterior S3).
+    let here = here(main.streamer.as_deref(), main.script.as_deref(), main.world.as_deref());
     // A travel under the start's screen settles before the start does: the start's own settle closes it.
     let open = state.latch.step(loading.is_some_and(|l| l.starting() || l.travelling()), loading.is_some_and(|l| l.settling() && !(l.starting() && l.travelling())), here);
+    // A seamless swap or New Game has no ordinary screen. Admit just its matching
+    // visit, through the same hook, capability, visibility and refusal checks below.
+    let open = open || main.arrival.as_deref().is_some_and(|a| a.admits(here));
     let request = main.request.as_deref();
     if request.is_none() && state.held.is_none() && bound.is_empty() {
         return;
@@ -145,11 +173,12 @@ fn extract(mut commands: Commands, main: Extract<Main>, mut bound: Query<(Entity
         (Some(r), Some(h)) if older(r.key(), h.key) => gpu.admission(&mut state.asked, h.atlas),
         (Some(r), _) => gpu.admission(&mut state.asked, r.atlas().0),
     };
-    let now = Now { here, hook: hook_state(), admission, open, views, ended: state.ended };
+    let now = Now { here, hook: hook_state(), admission, open, views, ended: state.ended, bound_before: state.bound_before };
     let plan = plan(request.map(RtgiRequest::key), &now, state.held.as_ref().map(|h| h.key));
     tell(state, request, plan);
     match (plan, request) {
         (Plan::Bind { new }, Some(request)) => {
+            state.bound_before = Some(request.place);
             let (device, queue) = gpu.device.as_deref().zip(gpu.queue.as_deref()).expect("a device that granted it");
             let uniform = request.uniform();
             if new {
@@ -215,7 +244,9 @@ fn tell(state: &mut RtgiGpu, request: Option<&RtgiRequest>, plan: Plan) {
     match (plan, request) {
         (Plan::Bind { new: true }, Some(r)) => {
             let what = if r.solved.is_some() { "a solved texture" } else { "the empty texture" };
-            info!("rtgi: cell {:08X}, revision {}: {what} of {:?} bound", r.place.cell, r.revision, r.atlas().0);
+            // The exterior window's place is its worldspace.
+            let of = if r.exterior { "exterior" } else { "cell" };
+            info!("rtgi: {of} {:08X}, revision {}: {what} of {:?} bound", r.place.cell, r.revision, r.atlas().0);
         }
         (Plan::Stock(why), _) => {
             if state.held.is_some() {
@@ -253,9 +284,12 @@ fn descriptor(sides: [u32; 3], usage: TextureUsages) -> TextureDescriptor<'stati
     }
 }
 
-/// One level, one sample; its bytes uploaded once, here.
+/// One level, one sample; its bytes uploaded once, here. A volume given without bytes (the exterior
+/// window's cleared one, `RtgiRequest::window_cleared`) is uploaded nothing: wgpu zero-initialises
+/// a texture before its first use (wgpu-core 30's texture init tracking: a binding, or a copy that
+/// covers only part of it, clears what was never written), which is m = 0, the stock light.
 fn make_texture(device: &RenderDevice, queue: &RenderQueue, (sides, bytes): ([u32; 3], &[u8]), usage: TextureUsages) -> (Texture, TextureView) {
-    let texture = device.create_texture_with_data(queue, &descriptor(sides, usage), TextureDataOrder::LayerMajor, bytes);
+    let texture = if bytes.is_empty() { device.create_texture(&descriptor(sides, usage)) } else { device.create_texture_with_data(queue, &descriptor(sides, usage), TextureDataOrder::LayerMajor, bytes) };
     let view = texture.create_view(&TextureViewDescriptor::default());
     (texture, view)
 }
