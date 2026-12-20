@@ -55,8 +55,11 @@ def load(path: Path) -> dict[str, Ceiling]:
     extra = set(data) - {"launch"}
     if extra:
         raise ValueError(f"{path}: unknown tables {sorted(extra)} (only [launch.\"<name>\"])")
+    launches = data.get("launch", {})
+    if not isinstance(launches, dict):
+        raise ValueError(f"{path}: launch must be tables ([launch.\"<name>\"])")
     out: dict[str, Ceiling] = {}
-    for name, t in data.get("launch", {}).items():
+    for name, t in launches.items():
         if not isinstance(t, dict):
             raise ValueError(f"{path}: launch {name!r}: expected a table")
         bad = set(t) - set(LIMITS) - {"functions"}
