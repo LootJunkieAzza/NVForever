@@ -126,7 +126,9 @@ fn plugin_bytes() -> Vec<u8> {
     let weaps = cat(&[&weap(PISTOL, "TestPistol", "Pistol", 100, 3.0), &rifle]);
     let [e, f] = named("TestScope", "Rifle Scope");
     let imod = record(b"IMOD", 0, SCOPE, &[e, f, sub(b"DATA", cat(&[&125i32.to_le_bytes(), &0f32.to_le_bytes()]))]);
-    let enit = cat(&[&20i32.to_le_bytes(), &[0u8, 0, 0, 0], &0u32.to_le_bytes(), &0f32.to_le_bytes(), &0u32.to_le_bytes()]);
+    // Flags bit 0, No Auto-Calc: the aid is worth its stored 20 (an auto-calculated one is
+    // worth its effect count, #5461).
+    let enit = cat(&[&20i32.to_le_bytes(), &[1u8, 0, 0, 0], &0u32.to_le_bytes(), &0f32.to_le_bytes(), &0u32.to_le_bytes()]);
     let [e, f] = named("TestAid", "Aid");
     let alch = record(b"ALCH", 0, AID, &[e, f, sub(b"DATA", 0.5f32.to_le_bytes().to_vec()), sub(b"ENIT", enit)]);
     let ammo_data = cat(&[&1f32.to_le_bytes(), &[0u8, 0, 0, 0], &2i32.to_le_bytes(), &[10u8]]);
@@ -721,6 +723,44 @@ fn barter_offers_the_merchants_owned_loose_items() {
     let m = merchant(&mut w);
     let rows = names(m.list(Side::Container));
     assert!(!rows.iter().any(|(n, _)| *n == "Platinum Chip" || *n == "Paradise Lost"), "{rows:?}");
+}
+
+/// A merchant pays from its merchant container's caps, then its own: the Sink CIU's 10000
+/// caps are in its own inventory and its container is an empty footlocker (#9033). Caps it
+/// is paid go into its stock.
+#[test]
+fn barter_merchant_pays_from_its_own_caps_when_its_stock_has_none() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    // A second box stands in for the merchant (its own 200 caps); the stock is emptied.
+    let (merchant, stock) = (FormId(OWNED_BOX_REF), FormId(BOX_REF));
+    w.remove_item(stock, FormId(CAPS), 200).unwrap();
+    assert_eq!((count(&mut w, BOX_REF, CAPS), count(&mut w, OWNED_BOX_REF, CAPS)), (0, 200));
+    let mut m = MenuModel::open_barter(&mut w, merchant, stock, FormId(CAPS), 100.0, 0).unwrap();
+    assert_eq!(m.trade.as_ref().unwrap().purse[Side::Container as usize], 200, "its own caps count");
+    let before = count(&mut w, 0x14, CAPS);
+    select(&mut m, Side::Player, "Pistol");
+    m.apply(&mut w, Command::One);
+    m.apply(&mut w, Command::Accept);
+    let got = count(&mut w, 0x14, CAPS) - before;
+    assert!(got > 0, "the merchant paid: {:?}", m.status);
+    assert_eq!((count(&mut w, BOX_REF, CAPS), count(&mut w, OWNED_BOX_REF, CAPS)), (0, 200 - got), "from its own caps");
+    // The stock's caps are spent first; its own only for the rest.
+    w.add_item(stock, FormId(CAPS), 1).unwrap();
+    let mut m = MenuModel::open_barter(&mut w, merchant, stock, FormId(CAPS), 100.0, 0).unwrap();
+    assert_eq!(m.trade.as_ref().unwrap().purse[Side::Container as usize], 201 - got);
+    select(&mut m, Side::Player, "Aid");
+    m.apply(&mut w, Command::One);
+    m.apply(&mut w, Command::Accept);
+    assert_eq!(count(&mut w, BOX_REF, CAPS), 0, "the stock's cap went first: {:?}", m.status);
+    // What the player pays goes into the stock.
+    let mut m = MenuModel::open_barter(&mut w, merchant, stock, FormId(CAPS), 100.0, 0).unwrap();
+    let own = count(&mut w, OWNED_BOX_REF, CAPS);
+    select(&mut m, Side::Container, "tin can");
+    m.apply(&mut w, Command::One);
+    m.apply(&mut w, Command::Accept);
+    assert!(count(&mut w, BOX_REF, CAPS) > 0, "{:?}", m.status);
+    assert_eq!(count(&mut w, OWNED_BOX_REF, CAPS), own);
 }
 
 /// A merchant also sells the goods of the containers in its cell that a faction of it
@@ -1615,7 +1655,7 @@ fn switching_cancels_quantity_meter_drag_and_preserves_the_mouse_release() {
     use bevy::input::{gamepad::{RawGamepadButtonChangedEvent, RawGamepadEvent}, keyboard::{Key, KeyboardInput}, mouse::MouseButtonInput, ButtonState};
     use crate::{bindings::{Bindings, InputDevice}, menu::{ActiveMenu, AmountMeter, MenuInput, quantity_mouse}, ui_pointer::{PointerState, UiPointerPlugin}};
     let mut model = MenuModel::empty(Mode::Inventory, "Synthetic inventory".into());
-    model.quantity = Some(Quantity { cmd: crate::menu::model::Command::One, side: Side::Player, row: 0, item: None, max: 10, amount: 1, label: None });
+    model.quantity = Some(Quantity { cmd: crate::menu::model::Command::One, side: Side::Player, row: 0, item: None, units: None, max: 10, amount: 1, label: None });
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, bevy::input::InputPlugin, crate::pad::InputSwitchPlugin, UiPointerPlugin))
         .init_resource::<Bindings>().init_resource::<bevy::ui::UiStack>()
@@ -2180,4 +2220,117 @@ fn quantity_select_short_keys_setting_defaults_off_syncs_and_round_trips_ini() {
     assert!(!reloaded_off.world().resource::<QuantitySelectShortKeys>().0, "off restored from NVForever.ini");
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #9207: the Command Extender's switches start as the menus always were: counts shown,
+/// items move.
+#[test]
+fn ext_switches_default_to_counts_shown_and_transfers_allowed() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let m = MenuModel::open_container(&mut w, FormId(BOX_REF)).unwrap();
+    assert!(m.quantity_suffix && !m.transfer_off);
+    let caps = m.list(Side::Container).rows.iter().find(|r| r.name == "Bottle Cap").unwrap();
+    assert_eq!(crate::menu::look::row_text(caps, m.quantity_suffix), "Bottle Cap (200)");
+    assert!(MenuModel::open_inventory(&mut w).unwrap().quantity_suffix);
+}
+
+/// #9207: with ToggleContainerMenuItemTransfer 1 the container menu moves nothing either
+/// way, by any command, and opens no prompt; switched back on, items move again.
+#[test]
+fn transfer_off_refuses_every_container_transfer() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let mut m = MenuModel::open_container(&mut w, FormId(BOX_REF)).unwrap();
+    m.take_all_confirm = Some(1);
+    m.apply(&mut w, Command::TakeAll);
+    assert!(m.confirming_take_all());
+    m.transfer_off = true;
+    let snapshot = |m: &MenuModel| {
+        (
+            names(m.list(Side::Container)).iter().map(|(n, c)| (n.to_string(), *c)).collect::<Vec<_>>(),
+            names(m.list(Side::Player)).iter().map(|(n, c)| (n.to_string(), *c)).collect::<Vec<_>>(),
+        )
+    };
+    let before = snapshot(&m);
+    for side in [Side::Container, Side::Player] {
+        for cmd in [Command::One, Command::OneSingle, Command::Stack, Command::TakeAll, Command::StoreAll] {
+            if let Some(r) = m.list(side).rows.first() {
+                let name = r.name.clone();
+                select(&mut m, side, &name);
+            }
+            let a = m.apply(&mut w, cmd);
+            assert!(!a.changed && !a.close && a.taken.is_empty(), "{side:?} {cmd:?}");
+            assert!(m.quantity.is_none() && !m.confirming_take_all(), "{side:?} {cmd:?}");
+        }
+        // Clicking the selected row again is a take or store too.
+        let i = m.selected[side as usize];
+        let a = m.apply(&mut w, Command::Select(side, i));
+        assert!(!a.changed, "{side:?} select");
+    }
+    assert_eq!(snapshot(&m), before);
+    assert_eq!(count(&mut w, BOX_REF, CAPS), 200);
+    // Switched back on: the same command takes.
+    m.transfer_off = false;
+    select(&mut m, Side::Container, "Bottle Cap");
+    assert!(m.apply(&mut w, Command::Stack).changed);
+    assert_eq!(count(&mut w, BOX_REF, CAPS), 0);
+}
+
+/// #9207: a "How many?" prompt opened before the switch went off moves nothing on Ok.
+#[test]
+fn transfer_off_refuses_a_prompt_opened_before() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let mut m = MenuModel::open_container(&mut w, FormId(BOX_REF)).unwrap();
+    select(&mut m, Side::Container, "Bottle Cap");
+    m.apply(&mut w, Command::One);
+    assert!(m.quantity.is_some(), "a stack of 200 asks how many");
+    m.transfer_off = true;
+    let a = m.apply(&mut w, Command::AmountOk);
+    assert!(!a.changed && m.quantity.is_none());
+    assert_eq!(count(&mut w, BOX_REF, CAPS), 200);
+}
+
+/// #9207: the switch is the container menu's alone; the inventory still drops.
+#[test]
+fn transfer_off_leaves_the_inventory_alone() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let mut m = MenuModel::open_inventory(&mut w).unwrap();
+    m.transfer_off = true;
+    let n: i32 = m.list(Side::Player).rows.iter().map(|r| r.count).sum();
+    let a = m.apply(&mut w, Command::DropStack);
+    assert!(a.changed, "{:?}", m.status);
+    assert!(m.list(Side::Player).rows.iter().map(|r| r.count).sum::<i32>() < n);
+}
+
+/// #9207: the scripts' ToggleItemQuantitySuffix and ToggleContainerMenuItemTransfer reach
+/// the open menu's model the next frame, and 0 brings the defaults back.
+#[test]
+fn script_switches_reach_the_open_menu() {
+    let f: &'static Fixture = Box::leak(Box::new(fixture()));
+    let mut world = World::new(&f.forms, &f.refs, SimConfig::default());
+    let m = MenuModel::open_container(&mut world, FormId(BOX_REF)).unwrap();
+    let mut app = App::new();
+    app.insert_resource(crate::menu::ActiveMenu(Some(m)))
+        .insert_resource(crate::script::ScriptState::over_no_plugins())
+        .add_systems(Update, crate::menu::sync_ext_switches);
+    let run = |app: &mut App, src: &str| {
+        app.world_mut().resource_mut::<crate::script::ScriptState>().rt.as_mut().unwrap().game.run_query(src, Default::default()).unwrap();
+        app.update();
+    };
+    let state = |app: &App| {
+        let m = app.world().resource::<crate::menu::ActiveMenu>().0.as_ref().unwrap();
+        (m.quantity_suffix, m.transfer_off)
+    };
+    app.update();
+    assert_eq!(state(&app), (true, false));
+    run(&mut app, "Begin Function { }\nToggleItemQuantitySuffix 1\nToggleContainerMenuItemTransfer 1\nEnd\n");
+    assert_eq!(state(&app), (false, true));
+    let m = app.world().resource::<crate::menu::ActiveMenu>().0.as_ref().unwrap();
+    let caps = m.list(Side::Container).rows.iter().find(|r| r.name == "Bottle Cap").unwrap();
+    assert_eq!(crate::menu::look::row_text(caps, m.quantity_suffix), "Bottle Cap");
+    run(&mut app, "Begin Function { }\nToggleItemQuantitySuffix 0\nToggleContainerMenuItemTransfer 0\nEnd\n");
+    assert_eq!(state(&app), (true, false));
 }

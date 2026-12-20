@@ -329,6 +329,7 @@ fn hud_snapshot(app: &mut App, tiled: bool, stats: Option<(&str, &str, bool)>) {
         xp_level_up: String::new(),
         needs: Default::default(),
         sneak: None,
+        sneak_warning: false,
         prompt_key: None,
         prompt_verb: None,
         frame: Frame {
@@ -529,7 +530,7 @@ fn crosshair_callbacks_read_first_frame_name_verb_key_and_roll_back_on_suppressi
     assert_eq!(read_string(&mut app, "HUDMainMenu/_name"), XVal::Str("Sparkling Soda".into()));
     assert_eq!(read_string(&mut app, "HUDMainMenu/_verb"), XVal::Str("Take".into()));
     assert_eq!(read_string(&mut app, "HUDMainMenu/_btn"), XVal::Str("Take".into()));
-    assert_eq!(read_string(&mut app, "HUDMainMenu/_key"), XVal::Str("[E]".into()));
+    assert_eq!(read_string(&mut app, "HUDMainMenu/_key"), XVal::Str("E)".into()));
 
     // 2. Switching directly to Tin Cup updates the name cleanly (no stale "Sparkling Soda").
     set_ray_target(&mut app, Some(COLA), Some(MUG));

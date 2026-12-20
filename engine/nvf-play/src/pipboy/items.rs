@@ -358,6 +358,13 @@ fn ammo_card_effects(i: &mut Info, item: FormId, forms: &fnv_combat::data::Comba
     i.effects = (!lines.is_empty()).then(|| lines.join("\n"));
 }
 
+/// One111's value vector (type 1) of a weapon row at its condition: the multiplier on its
+/// Value; `None` for no vector, or a row that is not a weapon (ext-one111.md §3.1).
+pub(crate) fn vector_value_mult(r: &Row, game: Option<&fnv_game::Game<'_>>) -> Option<f32> {
+    let c = r.condition.filter(|_| r.kind == Some(fnv_sim::forms::ItemKind::Weapon))?;
+    game?.one111_weapon_stat(r.item, fnv_game::nvse_one111::vector::VALUE, c)
+}
+
 /// What the figures show of a row, from the records (the ITEMS page's, and the
 /// container and barter menus' item figures, `crate::menu::look`). An aid item's effects
 /// are those that would apply to the player now (`fnv_game::Game::aid_preview`: the
@@ -379,9 +386,12 @@ pub fn info_of(r: &Row, combat: Option<&crate::combat::Combat>, sim: &mut SimSta
         }
         None => w,
     };
+    // A weapon with One111's value vector is worth its Value times the vector at its
+    // condition (ext-one111.md §3.1) [hypothesis].
+    let value_mult = vector_value_mult(r, script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game)).unwrap_or(1.0);
     let mut i = Info {
         weight: r.weight.filter(|_| !hidden).and_then(|w| figure(unit(w) * n, true)),
-        value: r.value.filter(|_| !hidden).and_then(|v| figure(v as f32 * n, false)),
+        value: r.value.filter(|_| !hidden).and_then(|v| figure(v as f32 * value_mult * n, false)),
         condition: r.condition.filter(|_| matches!(r.kind, Some(ItemKind::Weapon | ItemKind::Armor))),
         ..Info::default()
     };
@@ -508,9 +518,26 @@ pub fn info_of(r: &Row, combat: Option<&crate::combat::Combat>, sim: &mut SimSta
         }
         // Aid items carry their effects; apparel and weapons their enchantment's.
         let ench = if r.kind == Some(ItemKind::Aid) { Some(r.item.0) } else { forms.item_ench(r.item.0) };
-        if let Some(e) = ench.map(|e| forms.ench(e)).filter(|e| !e.changes.is_empty()) {
-            let changes: Vec<super::stats::model::Change> = e.changes.iter().map(|&(code, amount, detrimental)| super::stats::model::Change { value: forms.short_name(code), amount, detrimental }).collect();
-            i.effects = Some(super::stats::model::changes_text(&changes));
+        // An apparel enchantment's effect whose conditions fail for the player now is left
+        // out, by the game's own check (`fnv_game::Game::effects_holding`), as the EFF list
+        // leaves out an inactive one (#2495): plain glasses show no Perception +2 without
+        // Four Eyes [hypothesis: the original's card hides them, #8387;
+        // docs/spec-notes/pipboy.md §5]. Without the scripts' game every effect shows.
+        if let Some((id, e)) = ench.map(|id| (id, forms.ench(id))).filter(|(_, e)| !e.changes.is_empty()) {
+            let holding = script
+                .as_mut()
+                .and_then(|s| s.rt.as_mut())
+                .filter(|_| e.apparel)
+                .map(|rt| crate::script::with_world(rt, sim, |rt| rt.game.effects_holding(FormId::PLAYER_REF, FormId(id))))
+                .unwrap_or_default();
+            let changes: Vec<super::stats::model::Change> = e
+                .changes
+                .iter()
+                .zip(&e.effects)
+                .filter(|(_, index)| holding.get(**index).copied().unwrap_or(true))
+                .map(|(&(code, amount, detrimental), _)| super::stats::model::Change { value: forms.short_name(code), amount, detrimental })
+                .collect();
+            i.effects = (!changes.is_empty()).then(|| super::stats::model::changes_text(&changes));
         }
         // The player's Show Weapon Poison Effects tweak: a poisoned weapon's poison, its hits
         // left and its effects after the weapon's own (`fnv_game::weapon_poison`) [design:
@@ -900,7 +927,7 @@ const UNEQUIP: &str = "Unequip";
 
 /// [design, #2312] The existing hint/glyph path names RB (or R1) for the panel.
 pub fn hotkey_button() -> String {
-    format!("[{}]", crate::pad::pad_label(crate::pad::PadInput::Button(GamepadButton::RightTrigger), crate::pad::labels()))
+    format!("{})", crate::pad::pad_label(crate::pad::PadInput::Button(GamepadButton::RightTrigger), crate::pad::labels()))
 }
 
 /// The drop hint's key: a right click on the keyboard and mouse (owner 2026-11-02, #1393),
@@ -909,8 +936,8 @@ pub fn hotkey_button() -> String {
 fn drop_key() -> String {
     use crate::pad::{labels, pad_label, Labels, PadInput};
     match labels() {
-        Labels::Keys => format!("[{}]", crate::bindings::mouse_name(MouseButton::Right)),
-        l => format!("[{}]", pad_label(PadInput::Button(GamepadButton::West), l)),
+        Labels::Keys => format!("{})", crate::bindings::mouse_name(MouseButton::Right)),
+        l => format!("{})", pad_label(PadInput::Button(GamepadButton::West), l)),
     }
 }
 
@@ -979,7 +1006,7 @@ pub(crate) fn wg_text(m: &MenuModel) -> String {
 fn row_heights(c: &mut Ctx, m: &MenuModel) -> Vec<f32> {
     let rows = &m.list(Side::Player).rows;
     let wrap = WRAP - if rows.iter().any(|r| r.ysi.is_some()) { YSI_ICON_ADVANCE } else { 0.0 };
-    rows.iter().map(|r| ROW_H + LINE_PITCH * c.lines(2, &row_text(r), Some(wrap)).len().saturating_sub(1) as f32).collect()
+    rows.iter().map(|r| ROW_H + LINE_PITCH * c.lines(2, &row_text(r, m.quantity_suffix), Some(wrap)).len().saturating_sub(1) as f32).collect()
 }
 
 /// The first row to draw: the list's own first row, or a later one when the rows from
@@ -1013,7 +1040,7 @@ fn list(p: &mut ChildSpawnerCommands, c: &mut Ctx, m: &MenuModel, first: usize, 
         let r = &rows[i];
         // Ammo the weapon cannot fire at half brightness (`Row::dim`, #3442).
         let bright = if r.dim { bright.with_alpha(bright.alpha() * DIM_ROW) } else { bright };
-        let lines = c.lines(2, &row_text(r), Some(wrap));
+        let lines = c.lines(2, &row_text(r, m.quantity_suffix), Some(wrap));
         let h = heights[i];
         if y + h > MAIN.min.y + LIST.max.y {
             break;
@@ -1157,12 +1184,14 @@ mod tests {
             source: None,
             ysi: None,
         };
-        assert_eq!(row_text(&r), "Stimpak (9)");
+        assert_eq!(row_text(&r, true), "Stimpak (9)");
+        assert_eq!(row_text(&r, false), "Stimpak");
         r.count = 1;
-        assert_eq!(row_text(&r), "Stimpak");
+        assert_eq!(row_text(&r, true), "Stimpak");
         r.name = "SMGs".into();
         r.folder = Some(crate::menu::model::FolderRow::Open(crate::menu::model::Folder::Ysi(4)));
-        assert_eq!(row_text(&r), "SMGs (1)");
+        assert_eq!(row_text(&r, true), "SMGs (1)");
+        assert_eq!(row_text(&r, false), "SMGs");
     }
 
     fn row(kind: Option<fnv_sim::forms::ItemKind>) -> Row {
@@ -1281,26 +1310,26 @@ mod tests {
         let keys_misc_ammo: Vec<_> = [Category::Misc, Category::Ammo].map(|tab| shown(&page_hints(tab, Some(&misc(tab)), ("Repair", false), false, false))).into();
         let keys_empty = shown(&page_hints(Category::Weapons, None, ("Repair", false), false, true));
 
-        assert_eq!(weapons, [hint("Equip [A]", false), hint("Drop [X]", false), hint("Repair [Y]", false), hint("Hotkey [RB]", false), hint("Modify [LB]", false)]);
-        assert_eq!(bare, ("Repair", true, "Modify", true, false));
-        assert_eq!(apparel, [hint("Unequip [A]", false), hint("Drop [X]", false), hint("Maintain [Y]", true), hint("Hotkey [RB]", false)]);
-        assert_eq!(aid, [hint("Use [A]", false), hint("Drop [X]", false), hint("Repair [Y]", true), hint("Hotkey [RB]", false)]);
+        assert_eq!(weapons, [hint("Equip A)", false), hint("Drop X)", false), hint("Repair Y)", false), hint("Hotkey RB)", false), hint("Mod LB)", false)]);
+        assert_eq!(bare, ("Repair", true, "Mod", true, false));
+        assert_eq!(apparel, [hint("Unequip A)", false), hint("Drop X)", false), hint("Maintain Y)", true), hint("Hotkey RB)", false)]);
+        assert_eq!(aid, [hint("Use A)", false), hint("Drop X)", false), hint("Repair Y)", true), hint("Hotkey RB)", false)]);
         assert_eq!(book, "Use");
-        assert_eq!(refused, ("Equip [A]".to_string(), true, false));
+        assert_eq!(refused, ("Equip A)".to_string(), true, false));
         for h in &misc_ammo {
-            assert_eq!(h, &[hint("Equip [A]", true), hint("Drop [X]", false), hint("Repair [Y]", true), hint("Hotkey [RB]", true)]);
+            assert_eq!(h, &[hint("Equip A)", true), hint("Drop X)", false), hint("Repair Y)", true), hint("Hotkey RB)", true)]);
         }
         assert!(quest);
         assert_eq!(empty, (5, true), "an empty Weapons tab: all five controller hints, all dim");
 
-        assert_eq!(keys_weapons, [hint("Repair [R]", false), hint("Modify [X]", false)]);
-        assert_eq!(keys_bare, [hint("Repair [R]", true), hint("Modify [X]", true)]);
-        assert_eq!(keys_apparel, [hint("Maintain [R]", true)]);
-        assert_eq!(keys_aid, [hint("Repair [R]", true)]);
+        assert_eq!(keys_weapons, [hint("Repair R)", false), hint("Mod X)", false)]);
+        assert_eq!(keys_bare, [hint("Repair R)", true), hint("Mod X)", true)]);
+        assert_eq!(keys_apparel, [hint("Maintain R)", true)]);
+        assert_eq!(keys_aid, [hint("Repair R)", true)]);
         for h in &keys_misc_ammo {
-            assert_eq!(h, &[hint("Repair [R]", true)]);
+            assert_eq!(h, &[hint("Repair R)", true)]);
         }
-        assert_eq!(keys_empty, [hint("Repair [R]", true), hint("Modify [X]", true)]);
+        assert_eq!(keys_empty, [hint("Repair R)", true), hint("Mod X)", true)]);
     }
 
     /// Five hints 46 apart from the Repair button's place end above the figures' highest
@@ -1423,7 +1452,7 @@ mod tests {
         };
         let t = info_tiles(&weapon);
         let titles: Vec<&str> = t.iter().map(|t| t.title.as_str()).collect();
-        assert_eq!(titles, ["DAM", "WEIGHT", "Value", "Strength Req.", "DPS", "Condition", "40mm Grenade (1/19)"]);
+        assert_eq!(titles, ["DAM", "WG", "VAL", "STR", "DPS", "CND", "40mm Grenade (1/19)"]);
         assert_eq!(t[4].rect.min, Vec2::new(0.0, -h));
         assert_eq!(t[1].rect.min, Vec2::new(w + 10.0, 0.0));
         assert_eq!(t[3].rect.min, Vec2::new(2.0 * (w + 10.0), -h));

@@ -132,7 +132,7 @@ pub const GOODBYE_HINT: &str = "[Tab] Goodbye";
 /// does ("[B] Goodbye", `crate::pad::menu_buttons`) [design, #1662].
 pub fn goodbye_hint() -> String {
     let at = crate::pad::at_menu(fnv_game::game::menus::DIALOGUE);
-    format!("{} Goodbye", crate::pad::hint_bracketed(&[KeyCode::Tab], at))
+    format!("{} {}", crate::pad::hint_bracketed(&[KeyCode::Tab], at), fnv_util::words::tr("Goodbye"))
 }
 /// The hint's backing (the band's shade, flush against the band's left edge) reaches this
 /// far left of the words and this far above and below their ink (the pictures of their
@@ -772,7 +772,7 @@ fn spawn_menu_on(commands: &mut Commands, view: &MenuView, l: &Layout, kit: &Kit
             crate::pad::set_hint(s, &kit.body, &goodbye_hint(), hint.x - shift(&kit.body), hint.base, bright, glyphs);
         }
         for t in &l.text {
-            set_line(s, &kit.body, &t.line, t.x - shift(&kit.body), t.base, bright);
+            crate::interface::set_marked_with_fallback_halo(s, &kit.body, &t.line, t.x - shift(&kit.body), t.base, bright, ());
         }
         if touch && view.choices.is_empty() {
             if let Some([x,y,w,h]) = l.band {

@@ -22,6 +22,9 @@ use std::sync::Arc;
 #[path = "carry/nav_presence.rs"]
 mod nav_presence;
 
+#[path = "carry/wait_sandbox.rs"]
+mod wait_sandbox;
+
 #[path = "carry/use_weapon_heading.rs"]
 mod use_weapon_heading;
 
@@ -196,6 +199,8 @@ const R_SB_OBJECTS: u32 = 0x896;
 const R_SB_OBJECTS_2: u32 = 0x897;
 // Two sandboxers near C whose only choice is an idle marker (IdleC; #5499).
 const P_SB_MARKERS: u32 = 0xF30;
+// A Guard at MarkA that continues during combat (#5580: it holds its fighter).
+const P_GUARD_HOLDS: u32 = 0xF40;
 const N_SB_MARKERS: u32 = 0xF31;
 const R_SB_MARKERS_1: u32 = 0xF32;
 const R_SB_MARKERS_2: u32 = 0xF33;
@@ -329,6 +334,7 @@ fn plugin_bytes() -> Vec<u8> {
         accompany(P_ACCOMPANY, "AccompanyTheTraveller", R_TRAVEL, 128),
         accompany(P_WITH_PLAYER, "AccompanyThePlayer", 0x14, 256),
         shoot(P_SHOOT, "ShootAtTheLoner", MARK_A, R_LONER),
+        pack(P_GUARD_HOLDS, "GuardMarkAInCombat", flags::CONTINUE_DURING_COMBAT, GUARD, (0, MARK_A, 256), None),
         // Travel near an object: the idle marker's base (location type 4, Near Object ID).
         pack(P_NEAR_OBJECT, "TravelNearAnIdleMarker", 0, TRAVEL, (4, IDLE_MARKER, 100), None),
         // A Guard staying near the reference it guards (Remain Near Reference to Guard),
@@ -1426,16 +1432,51 @@ fn open_locked_in_place_door_allows_arrival_despite_script_refusal() {
         assert_eq!(s.ai.agents[&actor].activity, Activity::There);
         assert_eq!(s.ai.agents[&actor].walker.space, B);
         assert!(dist(s.feet(R_TRAVEL), [5250.0, 5250.0, 50.0]) < 5.0);
-        assert!(s.game.refused_doors(actor).contains(&M1), "the refusal remains cached");
-        assert_eq!(s.game.world.global(FormId(0x807)).unwrap(), 1.0, "the refusal block ran once");
+        // [hypothesis, #8298] A door standing open is not activated by the actor walking
+        // through it: the block ran only for the cached case's own call above.
+        assert_eq!(s.game.refused_doors(actor).contains(&M1), cached, "a cached refusal remains; the open door is not asked");
+        assert_eq!(s.game.world.global(FormId(0x807)).unwrap(), if cached { 1.0 } else { 0.0 }, "the block does not run at the open door");
         assert!(s.game.world.peek(door).unwrap().open);
         assert!(s.game.world.lock_of(door).unwrap().locked);
     }
 }
 
-/// The fixture with `source` compiled as the script of door M1, locked at level 255
-/// with no key and placed as a door that opens in place across cell A (#8055).
-fn fixture_with_locked_scripted_m1(source: &str) -> Fixture {
+/// #8298 (Mothership Zeta's holding cells): a door that opens in place whose OnActivate
+/// block closes it when open and opens it when closed (the shape of the force-field
+/// doors' script there; this source is the test's own). An actor walking through it
+/// while it stands open does not activate it, so it stays open for the next one; an
+/// actor coming to it closed activates it, and the block opens it.
+#[test]
+fn an_open_in_place_door_is_not_activated_by_an_actor_walking_through() {
+    let source = "scn ToggleDoor\nbegin OnActivate\nset TestGlobal to TestGlobal + 1\nif GetOpenState == 1\nSetOpenState 0\nelseif GetOpenState == 3\nSetOpenState 1\nendif\nend\n";
+    for open_at_start in [true, false] {
+        let mut f = fixture_with_locked_scripted_m1(source);
+        f.refs.refs.get_mut(&FormId(M1)).unwrap().lock = None;
+        let mut s = sim(&f, &[R_TRAVEL]);
+        let actor = FormId(R_TRAVEL);
+        let door = FormId(M1);
+        s.nav.set_in_place_doors(vec![fnv_nav::InPlaceDoor {
+            door: M1, space: A, position: [200.0, 200.0, 0.0],
+            rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], scale: 1.0,
+            bounds: ([-4.0, -200.0, 0.0], [4.0, 200.0, 200.0]),
+        }], |_| None);
+        s.ai.apply_door_locks(&mut s.game, &mut s.nav);
+        if open_at_start {
+            s.game.set_ref_open(door, true).unwrap();
+        }
+        s.run(40.0);
+        let events = s.events(R_TRAVEL);
+        assert!(events.iter().any(|e| matches!(e, AiEvent::Arrived { .. })), "open_at_start={open_at_start}: {events:?}");
+        assert!(!events.iter().any(|e| matches!(e, AiEvent::DoorRefused { .. } | AiEvent::Unreachable { .. })), "open_at_start={open_at_start}: {events:?}");
+        assert_eq!(s.ai.agents[&actor].walker.space, B);
+        assert!(s.game.world.peek(door).unwrap().open, "open_at_start={open_at_start}: the door stands open behind the actor");
+        let runs = s.game.world.global(FormId(0x807)).unwrap();
+        assert_eq!(runs, if open_at_start { 0.0 } else { 1.0 }, "open_at_start={open_at_start}: the block runs only to open a closed door");
+    }
+}
+
+/// The fixture with `source` compiled as the script of base SCRIPT_DOOR_BASE.
+fn fixture_with_script_on_door_base(source: &str) -> Fixture {
     use fnv_game::data::Compiled;
     use fnv_script::compile::{compile, env::LoadOrderIndex};
     use fnv_script::unit::{Header, ScriptKind, ScriptUnit, UnitOwner};
@@ -1459,9 +1500,27 @@ fn fixture_with_locked_scripted_m1(source: &str) -> Fixture {
     f.data.units.push(compiled);
     f.data.scripts.insert(script, index);
     f.data.form_script.insert(FormId(SCRIPT_DOOR_BASE), script);
+    f
+}
+
+/// The fixture with `source` compiled as the script of door M1, locked at level 255
+/// with no key and placed as a door that opens in place across cell A (#8055).
+fn fixture_with_locked_scripted_m1(source: &str) -> Fixture {
+    let mut f = fixture_with_script_on_door_base(source);
     let placed = f.refs.refs.get_mut(&FormId(M1)).unwrap();
     placed.base = FormId(SCRIPT_DOOR_BASE);
     placed.lock = Some(fnv_sim::refs::Lock { level: 255, key: None, leveled: false });
+    f
+}
+
+/// The fixture with door M1 locked at level 255 with no key and no script, and `source`
+/// compiled as the script of M2, a scripted reference of the same cell: a trigger
+/// (#8291). The AI's simulation has no trigger volumes; a test fires the block itself.
+fn fixture_with_trigger_for_locked_m1(source: &str) -> Fixture {
+    let mut f = fixture_with_script_on_door_base(source);
+    f.refs.refs.get_mut(&FormId(M1)).unwrap().lock = Some(fnv_sim::refs::Lock { level: 255, key: None, leveled: false });
+    f.refs.refs.get_mut(&FormId(M2)).unwrap().base = FormId(SCRIPT_DOOR_BASE);
+    f.data.scripted_by_cell.entry(FormId(CELL_A)).or_default().push(FormId(M2));
     f
 }
 
@@ -1539,6 +1598,201 @@ fn door_script_admits_reads_the_guards_of_activate() {
         let s = sim_with_locked_m1(&f, &[]);
         assert_eq!(s.game.door_script_admits(traveller, FormId(M1)), t, "traveller: {body}");
         assert_eq!(s.game.door_script_admits(lodger, FormId(M1)), l, "lodger: {body}");
+    }
+}
+
+/// [design, #8294] Synthetic blocks, read for two actors without running them: furniture
+/// whose OnActivate block never reaches an `Activate` for an actor keeps that actor off
+/// it; whatever the read cannot know (a function, a local the block sets, an extended
+/// statement) counts for the actor; a block that is not the actor's does not count.
+#[test]
+fn furniture_script_refuses_reads_the_guards_of_activate() {
+    let (traveller, lodger) = (FormId(R_TRAVEL), FormId(R_IN));
+    let cases: &[(&str, bool, bool)] = &[
+        // For the player only: every other actor is kept off.
+        ("begin OnActivate\nif IsActionRef player == 1\nif TestGlobal == 5\nActivate\nendif\nendif\nend\n", true, true),
+        ("begin OnActivate\nif IsActionRef player\nActivate player\nendif\nend\n", true, true),
+        // Activated for whoever comes, after something for the player alone.
+        ("begin OnActivate\nif IsActionRef player\nset TestGlobal to 1\nendif\nActivate\nend\n", false, false),
+        ("begin OnActivate\nif IsActionRef player\nset TestGlobal to 1\nelse\nActivate\nendif\nend\n", false, false),
+        // For one actor by name.
+        ("begin OnActivate\nif GetActionRef == TravellerRef\nActivate\nendif\nend\n", false, true),
+        ("begin OnActivate\nif IsActionRef TravellerRef == 0\nreturn\nendif\nActivate\nend\n", false, true),
+        // No Activate at all: the block takes the activation and gives nothing back.
+        ("begin OnActivate\nset TestGlobal to 1\nend\n", true, true),
+        // A function the read does not know: left to the block.
+        ("begin OnActivate\nif GetDead == 0\nActivate\nendif\nend\n", false, false),
+        // A local the block sets itself is not known before it runs.
+        ("short who\nbegin OnActivate\nset who to IsActionRef player\nif who == 1\nActivate\nendif\nend\n", false, false),
+        // A block for another reference does not run for these actors.
+        ("begin OnActivate player\nset TestGlobal to 1\nend\n", false, false),
+        // An Activate with the run-on-activate flag is no default activation.
+        ("begin OnActivate\nActivate TravellerRef 1\nend\n", true, true),
+        // No OnActivate block.
+        ("begin GameMode\nset TestGlobal to 1\nend\n", false, false),
+    ];
+    for &(body, t, l) in cases {
+        let source = format!("scn SeatReadScript\n{body}");
+        let f = fixture_with_locked_scripted_m1(&source);
+        let s = sim_with_locked_m1(&f, &[]);
+        assert_eq!(s.game.furniture_script_refuses(traveller, FormId(M1)), t, "traveller: {body}");
+        assert_eq!(s.game.furniture_script_refuses(lodger, FormId(M1)), l, "lodger: {body}");
+    }
+    // A reference without a script refuses no one.
+    let f = fixture();
+    let s = sim(&f, &[]);
+    assert!(!s.game.furniture_script_refuses(traveller, FormId(CHAIR_NEAR)));
+}
+
+/// [design, #8294] A sandboxing actor does not choose a seat whose script's OnActivate
+/// block activates it for the player only; the other seat is still taken, and the
+/// exclusion is told once. No furniture facts are set: the rule does not need them.
+#[test]
+fn a_sandbox_leaves_out_a_seat_whose_script_never_activates_it_for_the_actor() {
+    use fnv_game::data::Compiled;
+    use fnv_script::compile::{compile, env::LoadOrderIndex};
+    use fnv_script::unit::{Header, ScriptKind, ScriptUnit, UnitOwner};
+    let run = |scripted: bool| {
+        let mut f = fixture();
+        if scripted {
+            let plugins = vec![Plugin::parse(&plugin_bytes(), "Carry.esm".into()).unwrap()];
+            let lo = LoadOrder::new(&plugins).unwrap();
+            let names = LoadOrderIndex::build(&lo, &[]);
+            let source = "scn PlayerOnlySeatScript\nbegin OnActivate\nif IsActionRef player == 1\nActivate\nendif\nend\n";
+            let c = compile(source, &f.data.table, &names.env(0), None);
+            assert_eq!(c.errors().count(), 0, "{:?}", c.diags);
+            let decoded = fnv_script::decode(&c.bytes, &f.data.table);
+            assert_eq!(decoded.report.raw_total(), 0);
+            let script = FormId(0xF01);
+            let unit = ScriptUnit {
+                plugin: "Carry.esm".into(), owner: UnitOwner::Script { form: script.0 }, kind: ScriptKind::Object,
+                header: Header { ref_count: c.refs.len() as u32, compiled_size: c.bytes.len() as u32, variable_count: c.variables.len() as u32, flags: 0 },
+                variables: c.variables, refs: c.refs, has_scda: true, bytes: c.bytes, source: Some(source.into()),
+            };
+            let index = f.data.units.len();
+            let compiled = Compiled::new(unit, decoded.program, 0);
+            f.data.unit_by_key.insert(compiled.key(), index);
+            f.data.units.push(compiled);
+            f.data.scripts.insert(script, index);
+            let base = f.refs.refs[&FormId(CHAIR_NEAR)].base;
+            assert_ne!(base, f.refs.refs[&FormId(CHAIR_FAR)].base, "the two seats have bases of their own");
+            f.data.form_script.insert(base, script);
+        }
+        let mut s = sim(&f, &[R_HOUND]);
+        set_clock(&mut s, 16.5, 5.7);
+        let mut used = std::collections::BTreeSet::new();
+        for _ in 0..1500 {
+            s.run(1.0);
+            used.extend(s.ai.agents[&FormId(R_HOUND)].using.map(|f| f.0));
+        }
+        (used, eligibility(&s, R_HOUND))
+    };
+    let (used, told) = run(false);
+    assert!(used.contains(&CHAIR_NEAR) && told.is_empty(), "without the script the near seat is used: {used:?} {told:?}");
+    let (used, told) = run(true);
+    assert!(!used.contains(&CHAIR_NEAR), "{used:?}");
+    assert!(used.contains(&CHAIR_FAR), "the other seat is still taken: {used:?}");
+    assert_eq!(told, [(CHAIR_NEAR, "excluded", "script-does-not-activate")], "told once");
+}
+
+/// #8291 (Point Lookout's lab, Desmond): a locked door (level 255, no key) that a
+/// trigger's OnTriggerEnter block unlocks for one actor by name is open to that actor's
+/// path planning, so it sets out; the lock stays until the block runs. Walking into the
+/// trigger (fired here by hand) opens the door and the actor arrives; the door is then
+/// no longer promised (the trigger's own `doOnce`). An actor the block does not name
+/// finds the place out of reach, as before. Synthetic data.
+#[test]
+fn a_locked_door_a_trigger_opens_for_an_actor_by_name_is_planned_through() {
+    use fnv_game::game::event;
+    use fnv_script::vm::Value;
+    let source = "scn OpensM1Trigger\nshort doOnce\nbegin OnTriggerEnter\nif IsActionRef TravellerRef == 1\nif doOnce == 0\nM1.SetOpenState 1\nM1.Unlock\nset doOnce to 1\nendif\nendif\nend\n";
+    let (door, trigger) = (FormId(M1), FormId(M2));
+    // The actor the block names.
+    let f = fixture_with_trigger_for_locked_m1(source);
+    let mut s = sim_with_locked_m1(&f, &[R_TRAVEL]);
+    let actor = FormId(R_TRAVEL);
+    assert!(s.game.trigger_opens_door_for(actor, door));
+    s.run(0.5);
+    let events = s.events(R_TRAVEL);
+    assert!(events.iter().any(|e| matches!(e, AiEvent::Trip { .. })), "{events:?}");
+    assert!(!events.iter().any(|e| matches!(e, AiEvent::Unreachable { .. })), "{events:?}");
+    assert!(s.game.world.lock_of(door).unwrap().locked, "planning alone opens nothing");
+    assert!(s.game.ref_event(trigger, event::ON_TRIGGER_ENTER, Some(Value::Ref(actor.0)), Some(actor)));
+    assert!(!s.game.world.lock_of(door).is_some_and(|l| l.locked), "the block unlocked it");
+    assert!(!s.game.trigger_opens_door_for(actor, door), "the trigger has done its once");
+    s.ai.apply_door_locks(&mut s.game, &mut s.nav);
+    s.run(60.0);
+    let events = s.events(R_TRAVEL);
+    assert!(events.iter().any(|e| matches!(e, AiEvent::Arrived { .. })), "{events:?}");
+    assert!(!events.iter().any(|e| matches!(e, AiEvent::DoorRefused { .. } | AiEvent::Unreachable { .. })), "{events:?}");
+    assert_eq!(s.ai.agents[&actor].walker.space, B);
+
+    // An actor it does not name.
+    let f = fixture_with_trigger_for_locked_m1(source);
+    let mut s = sim_with_locked_m1(&f, &[R_IN]);
+    assert!(!s.game.trigger_opens_door_for(FormId(R_IN), door));
+    s.run(60.0);
+    let events = s.events(R_IN);
+    assert!(events.iter().any(|e| matches!(e, AiEvent::Unreachable { .. })), "{events:?}");
+    assert!(!events.iter().any(|e| matches!(e, AiEvent::Trip { .. } | AiEvent::DoorRefused { .. })), "{events:?}");
+    assert!(s.game.world.lock_of(door).unwrap().locked);
+}
+
+/// #8291: an actor that comes to a door planned through on a trigger's promise and finds
+/// it still locked (it walked into no trigger) is turned back once, and the door is
+/// closed to its paths for a while: its place is then out of reach, as for any locked
+/// door, and it does not ask the door every step. The lock is kept.
+#[test]
+fn a_promised_door_no_trigger_opened_turns_the_actor_back_once() {
+    let source = "scn OpensM1Trigger\nbegin OnTriggerEnter\nif IsActionRef TravellerRef == 1\nM1.Unlock\nendif\nend\n";
+    let f = fixture_with_trigger_for_locked_m1(source);
+    let mut s = sim_with_locked_m1(&f, &[R_TRAVEL]);
+    let (actor, door) = (FormId(R_TRAVEL), FormId(M1));
+    s.run(60.0);
+    let events = s.events(R_TRAVEL);
+    assert_eq!(events.iter().filter(|e| matches!(e, AiEvent::DoorRefused { door: d } if *d == door)).count(), 1, "{events:?}");
+    assert!(events.iter().any(|e| matches!(e, AiEvent::Unreachable { .. })), "{events:?}");
+    assert!(!events.iter().any(|e| matches!(e, AiEvent::Arrived { .. } | AiEvent::Door { .. })), "{events:?}");
+    assert_eq!(s.ai.agents[&actor].walker.space, A);
+    assert!(s.game.refused_doors(actor).contains(&M1));
+    assert!(s.game.world.lock_of(door).unwrap().locked, "the lock stays");
+}
+
+/// #8291: what counts as a trigger opening a door for an actor by name, read without
+/// running it: `<door>.Unlock` or `<door>.SetOpenState 1` in an OnTriggerEnter block of a
+/// reference of the door's cell that is in the world, under a guard that names the actor
+/// and is not false for it (the reader of #8055).
+#[test]
+fn trigger_opens_door_for_reads_the_guards_of_unlock() {
+    let (traveller, lodger) = (FormId(R_TRAVEL), FormId(R_IN));
+    let cases: &[(&str, bool, bool)] = &[
+        // Point Lookout's shape: alive (not known), named, once.
+        ("short doOnce\nbegin OnTriggerEnter\nif TravellerRef.GetDead == 0\nif IsActionRef TravellerRef == 1\nif doOnce == 0\nM1.SetOpenState 1\nM1.Unlock\nset doOnce to 1\nendif\nendif\nendif\nend\n", true, false),
+        // SetOpenState 1 alone; SetOpenState 0 is no opening.
+        ("begin OnTriggerEnter\nif IsActionRef LodgerRef\nM1.SetOpenState 1\nendif\nend\n", false, true),
+        ("begin OnTriggerEnter\nif IsActionRef LodgerRef\nM1.SetOpenState 0\nendif\nend\n", false, false),
+        // The block's own parameter names the actor.
+        ("begin OnTriggerEnter TravellerRef\nM1.Unlock\nend\n", true, false),
+        // A block for the player, or for anyone: no NPC is named.
+        ("begin OnTriggerEnter player\nM1.Unlock\nend\n", false, false),
+        ("begin OnTriggerEnter\nM1.Unlock\nend\n", false, false),
+        // Another door's unlocking, or the trigger's own.
+        ("begin OnTriggerEnter\nif IsActionRef TravellerRef\nM3.Unlock\nUnlock\nendif\nend\n", false, false),
+        // A variable that is false now.
+        ("begin OnTriggerEnter\nif IsActionRef TravellerRef && TestGlobal == 1\nM1.Unlock\nendif\nend\n", false, false),
+        // Another event's block.
+        ("begin OnActivate\nif IsActionRef TravellerRef\nM1.Unlock\nendif\nend\n", false, false),
+    ];
+    for &(body, t, l) in cases {
+        let source = format!("scn OpensReadTrigger\n{body}");
+        let f = fixture_with_trigger_for_locked_m1(&source);
+        let mut s = sim_with_locked_m1(&f, &[]);
+        assert_eq!(s.game.trigger_opens_door_for(traveller, FormId(M1)), t, "traveller: {body}");
+        assert_eq!(s.game.trigger_opens_door_for(lodger, FormId(M1)), l, "lodger: {body}");
+        // A trigger that is not in the world promises nothing.
+        s.game.world.set_enabled(FormId(M2), false).unwrap();
+        assert!(!s.game.trigger_opens_door_for(traveller, FormId(M1)), "disabled: {body}");
+        assert!(!s.game.trigger_opens_door_for(lodger, FormId(M1)), "disabled: {body}");
     }
 }
 
@@ -2226,6 +2480,48 @@ fn a_patrol_walks_its_linked_references_in_order_once() {
     assert_eq!(s.ai.agents[&actor].activity, Activity::There);
     assert!(dist(s.feet(R_PATROL), [50.0, 350.0, 0.0]) < 5.0);
     assert!(s.game.extra[&actor].package_goal_met);
+}
+
+/// #9092: a patrol that does not repeat and ends at an xMarkerHeading turns to its heading
+/// there (Sierra Petrovita's tour stops in Girdershade); at the points it walks on from it
+/// does not stop to turn.
+#[test]
+fn a_patrol_ending_at_an_xmarkerheading_turns_to_its_heading() {
+    let mut f = fixture();
+    for m in [M1, M3] {
+        let r = f.refs.refs.get_mut(&FormId(m)).unwrap();
+        r.base = FormId(0x34);
+        r.rot[2] = 2.0;
+    }
+    let mut s = sim(&f, &[R_PATROL]);
+    s.run(60.0);
+    let facings: Vec<f32> = s.events(R_PATROL).iter().filter_map(|e| match e {
+        AiEvent::ArrivalFacing { heading } => Some(*heading),
+        _ => None,
+    }).collect();
+    assert_eq!(facings, vec![2.0], "once, at the last point");
+    let a = &s.ai.agents[&FormId(R_PATROL)];
+    assert_eq!(a.activity, Activity::There);
+    assert!(a.face_to == Some(2.0) || (a.walker.heading - 2.0).abs() < 1e-3, "{:?} {}", a.face_to, a.walker.heading);
+    assert!(s.game.extra[&FormId(R_PATROL)].package_goal_met);
+}
+
+/// #9092: a patrol that waits out an idle time at an xMarkerHeading faces its heading
+/// while it waits (Sierra Petrovita's tour: one package, 8 s at each heading marker).
+#[test]
+fn a_patrol_waiting_at_an_xmarkerheading_faces_its_heading() {
+    let mut f = fixture();
+    {
+        let r = f.refs.refs.get_mut(&FormId(M2)).unwrap();
+        r.base = FormId(0x34);
+        r.rot[2] = 1.5;
+        r.patrol_idle = Some(5.0);
+    }
+    let mut s = sim(&f, &[R_PATROL]);
+    s.run(60.0);
+    let events = s.events(R_PATROL);
+    let wait = events.iter().position(|e| matches!(e, AiEvent::PatrolWait { patrol_point, .. } if patrol_point.0 == M2)).expect("waits at M2");
+    assert!(matches!(events.get(wait + 1), Some(AiEvent::ArrivalFacing { heading }) if *heading == 1.5), "{events:?}");
 }
 
 /// #5912: a patrol that does not repeat and ends at furniture with no idle time sits there
@@ -5889,6 +6185,7 @@ fn with_arms(mut f: Fixture) -> Fixture {
         kind,
         value: Some(1),
         money: None,
+        auto_worth: None,
         weight: Some(1.0),
         slots: None,
         projectile,
@@ -6249,6 +6546,209 @@ fn a_cornered_fighter_with_an_explosive_weapon_takes_up_its_knife() {
     let ev = s.events(R_SB_NOTHING);
     assert_eq!(s.game.held_weapon(me).map(|w| w.0), Some(FormId(KNIFE)), "{ev:?}");
     assert!(ev.iter().any(|e| matches!(e, AiEvent::RangeSwap { weapon, .. } if *weapon == FormId(KNIFE))), "{ev:?}");
+}
+
+/// A grenade (animation type Grenade Throw (1 Hand) 10 [documented: xEdit], its
+/// projectile's explosion 256 units round) beside [`with_arms`]' weapons, and a weapon
+/// list holding `listed` on the hound's record (CREA LNAM).
+const GRENADE: u32 = 0xA0A;
+const HOUND_WEAPONS: u32 = 0xA0B;
+fn with_grenade(f: Fixture, listed: &[u32]) -> Fixture {
+    use fnv_sim::forms::{BaseData, WeaponTraits};
+    let mut f = with_arms(f);
+    let mut base = f.forms.bases[&FormId(KNIFE)].clone();
+    base.id = FormId(GRENADE);
+    let BaseData::Item(it) = &mut base.data else { panic!("the knife is an item") };
+    (it.thrown, it.weapon_damage) = (true, Some(1.0));
+    it.weapon_traits = Some(WeaponTraits { skill: Some(35), blast: 256.0, ..Default::default() });
+    f.forms.sigs.insert(FormId(GRENADE), *b"WEAP");
+    f.forms.bases.insert(FormId(GRENADE), base);
+    f.data.weapon_anim_types.insert(FormId(GRENADE), fnv_game::rearm::GRENADE_THROW);
+    f.data.form_lists.insert(FormId(HOUND_WEAPONS), listed.iter().map(|w| FormId(*w)).collect());
+    f.data.actors.get_mut(&FormId(N_HOUND)).unwrap().weapon_list = Some(FormId(HOUND_WEAPONS));
+    f
+}
+
+/// The Ghost People's skeleton (`fnv_game::ghost_people`) [observed: the creature
+/// weapons audit, docs/spec-notes/actors.md §10.6], and a dog's.
+const GHOSTS_SKELETON: &str = "NVDLC01\\Creatures\\Ghosts\\skeleton.nif";
+const DOG_SKELETON: &str = "Creatures\\Dog\\Skeleton.nif";
+
+/// The hound of [`with_grenade`] on the Ghost People's skeleton (`ghost`) or a dog's,
+/// outfitted holding its knife, two grenades carried.
+fn hound_with_grenades<'a>(f: &'a Fixture, ghost: bool) -> Sim<'a> {
+    let mut s = sim(f, &[R_HOUND]);
+    s.game.set_skeleton_model(FormId(N_HOUND), if ghost { GHOSTS_SKELETON } else { DOG_SKELETON });
+    s.run(1.0);
+    let me = FormId(R_HOUND);
+    for (item, n) in [(KNIFE, 1), (GRENADE, 2)] {
+        s.game.world.add_item(me, FormId(item), n).unwrap();
+    }
+    s.game.world.outfit(me).unwrap();
+    s.game.world.equip(me, FormId(KNIFE)).unwrap();
+    s
+}
+
+#[test]
+fn a_ghost_holds_its_grenade_for_a_far_target_and_its_hand_weapon_for_a_near_one() {
+    // #8449 (Dead Money's Ghost Seekers: a knife spear and a Gas Tank, the tank in their
+    // weapon list): the grenade beyond `THROW_BEYOND`, the hand weapon again once the
+    // target is near, the grenades are gone or the fight is over.
+    let f = with_grenade(fixture(), &[KNIFE, GRENADE]);
+    let mut s = hound_with_grenades(&f, true);
+    let me = FormId(R_HOUND);
+    assert!(!s.game.rearms(me) && s.game.throws_by_range(me));
+    let held = |s: &Sim| s.game.held_weapon(FormId(R_HOUND)).map(|w| w.0);
+    let feet = s.feet(R_HOUND);
+    let (far, near) = ([feet[0], feet[1] + 900.0, 0.0], [feet[0] + 300.0, feet[1], 0.0]);
+    // 600 units off: within the slack of the floor, so the knife stays.
+    fighting(&mut s, R_HOUND, [feet[0], feet[1] + 600.0, 0.0]);
+    s.run(1.5);
+    assert_eq!(held(&s), Some(FormId(KNIFE)), "{:?}", s.events(R_HOUND));
+    fighting(&mut s, R_HOUND, far);
+    s.run(1.5);
+    assert_eq!(held(&s), Some(FormId(GRENADE)), "{:?}", s.events(R_HOUND));
+    assert!(s.events(R_HOUND).iter().any(|e| matches!(e, AiEvent::RangeSwap { weapon, .. } if *weapon == FormId(GRENADE))));
+    // The target near: the knife again, once the swap's 3 s have passed.
+    fighting(&mut s, R_HOUND, near);
+    s.run(1.0);
+    assert_eq!(held(&s), Some(FormId(GRENADE)), "not before 3 s");
+    s.run(3.0);
+    assert_eq!(held(&s), Some(FormId(KNIFE)), "{:?}", s.events(R_HOUND));
+    // Far again; its grenades thrown (the combat AI takes each from its inventory), its
+    // hands are empty and it holds the knife again, whatever the distance.
+    fighting(&mut s, R_HOUND, far);
+    s.run(4.0);
+    assert_eq!(held(&s), Some(FormId(GRENADE)));
+    s.game.world.remove_item(me, FormId(GRENADE), 2).unwrap();
+    assert_eq!(held(&s), None);
+    s.run(1.5);
+    assert_eq!(held(&s), Some(FormId(KNIFE)), "{:?}", s.events(R_HOUND));
+    s.run(4.0);
+    assert_eq!(held(&s), Some(FormId(KNIFE)), "no grenade left to take up");
+}
+
+#[test]
+fn a_ghost_puts_its_grenade_away_when_its_fight_is_over() {
+    let f = with_grenade(fixture(), &[KNIFE, GRENADE]);
+    let mut s = hound_with_grenades(&f, true);
+    let me = FormId(R_HOUND);
+    let feet = s.feet(R_HOUND);
+    fighting(&mut s, R_HOUND, [feet[0], feet[1] + 900.0, 0.0]);
+    s.run(1.5);
+    assert_eq!(s.game.held_weapon(me).map(|w| w.0), Some(FormId(GRENADE)));
+    s.game.calm_rearm(me);
+    assert_eq!(s.game.held_weapon(me).map(|w| w.0), Some(FormId(KNIFE)));
+    assert!(s.game.rearms.thrown.is_empty());
+}
+
+#[test]
+fn only_a_ghost_whose_weapon_list_holds_the_grenade_takes_it_up() {
+    // The weapon list says which weapons a creature fights with (CREA LNAM,
+    // `fnv_game::creature_weapons`); a Melee Only combat style keeps the hand weapon; a
+    // person keeps the rule of actors.md §9.3 (a hand weapon before a thrown one).
+    const MELEE_ONLY: u32 = 0xC52;
+    for (listed, melee_only, takes) in [(&[KNIFE, GRENADE][..], false, true), (&[KNIFE][..], false, false), (&[KNIFE, GRENADE][..], true, false)] {
+        let mut f = with_grenade(fixture(), listed);
+        f.data.combat_styles.insert(FormId(MELEE_ONLY), fnv_game::data::CombatStyleDef { weapon_restrictions: 1, ..Default::default() });
+        let mut s = hound_with_grenades(&f, true);
+        if melee_only {
+            s.game.extra.entry(FormId(R_HOUND)).or_default().combat_style = Some(FormId(MELEE_ONLY));
+        }
+        let feet = s.feet(R_HOUND);
+        fighting(&mut s, R_HOUND, [feet[0], feet[1] + 900.0, 0.0]);
+        s.run(2.5);
+        let want = if takes { GRENADE } else { KNIFE };
+        assert_eq!(s.game.held_weapon(FormId(R_HOUND)).map(|w| w.0), Some(FormId(want)), "listed {listed:?}, melee only {melee_only}: {:?}", s.events(R_HOUND));
+    }
+    // A person, and a Ghost holding a gun (a gunman keeps the grenades it carries).
+    let f = with_grenade(fixture(), &[KNIFE, GRENADE, PISTOL]);
+    let mut s = sim(&f, &[R_SB_NOTHING, R_HOUND]);
+    s.game.set_skeleton_model(FormId(N_HOUND), GHOSTS_SKELETON);
+    s.run(1.0);
+    for (who, hand) in [(R_SB_NOTHING, KNIFE), (R_HOUND, PISTOL)] {
+        let me = FormId(who);
+        for (item, n) in [(hand, 1), (GRENADE, 2), (ROUNDS, 5)] {
+            s.game.world.add_item(me, FormId(item), n).unwrap();
+        }
+        s.game.world.outfit(me).unwrap();
+        s.game.world.equip(me, FormId(hand)).unwrap();
+        let feet = s.feet(who);
+        fighting(&mut s, who, [feet[0], feet[1] + 900.0, 0.0]);
+    }
+    s.run(2.5);
+    assert!(!s.game.throws_by_range(FormId(R_SB_NOTHING)));
+    assert_eq!(s.game.held_weapon(FormId(R_SB_NOTHING)).map(|w| w.0), Some(FormId(KNIFE)));
+    assert_eq!(s.game.held_weapon(FormId(R_HOUND)).map(|w| w.0), Some(FormId(PISTOL)));
+}
+
+#[test]
+fn a_dodge_is_a_sidestep_for_a_ghost_and_a_turn_for_anyone_else() {
+    // #8449, combat-ai.md §17.1: a dodge lasts a second or so, and a creature that first
+    // turned on the spot to the way it dodged spent it turning. One of the Ghost People
+    // (`Ai::set_sidesteps`: the engine names them, their folder has the steps sideways
+    // and back) keeps facing its target and sets off at once; any other creature, and a
+    // person, turns first, as it goes to any post (owner decision 2026-12-19).
+    use fnv_game::combat_group::{Post, PostKind};
+    for steps in [true, false] {
+        let f = fixture();
+        let mut s = sim(&f, &[R_HOUND]);
+        s.run(1.0);
+        let hound = FormId(R_HOUND);
+        s.ai.set_sidesteps(hound, steps);
+        assert_eq!(s.ai.sidesteps(hound), steps);
+        let at = s.feet(R_HOUND);
+        fighting(&mut s, R_HOUND, [at[0] + 300.0, at[1], at[2]]);
+        s.game.awareness.engage.insert(hound, (400.0, 500.0));
+        let facing = fnv_nav::follow::heading_of([300.0, 0.0]);
+        s.ai.agents.get_mut(&hound).unwrap().walker.heading = facing;
+        // A dodge to its left: 60 units north of where it stands.
+        s.game.awareness.tactics.posts.insert(hound, Post { at: [at[0], at[1] + 60.0, at[2]], kind: PostKind::Dodge, run: false });
+        s.run(0.5);
+        let w = &s.ai.agents[&hound].walker;
+        let (moved, off) = (dist(w.feet, at), fnv_nav::follow::heading_delta(facing, w.heading).abs());
+        assert!(s.events(R_HOUND).iter().any(|e| matches!(e, AiEvent::Post { post: PostKind::Dodge, .. })), "{:?}", s.events(R_HOUND));
+        if steps {
+            assert!(moved > 30.0 && w.feet[1] > at[1] + 30.0, "it stepped to its left at once: {moved}");
+            assert!(off < 1e-3, "facing its target still: {off}");
+        } else {
+            assert!(moved < 1.0, "it turns on the spot first: {moved}");
+            assert!(off > 0.5, "turning to the way it goes: {off}");
+        }
+    }
+    let f = fixture();
+    let s = sim(&f, &[R_SB_NOTHING]);
+    assert!(!s.ai.sidesteps(FormId(R_SB_NOTHING)), "a person's dodge is as on main");
+}
+
+#[test]
+fn a_dog_keeps_its_dodge_chance_and_does_not_take_up_a_grenade() {
+    // Owner decision 2026-12-19 (#8905): the dodge rate, the sidestep and the grenade
+    // are the Ghost People's alone. A creature on a dog's skeleton, the grenade in its
+    // weapon list and two carried, keeps its knife for a far target; its dodge chance
+    // reads its walking speed as on main (the masters' Encumbered Speed Modifier of
+    // -110 + 1 x the speed), where a Ghost's reads the usual 110.
+    let f = with_grenade(fixture(), &[KNIFE, GRENADE]);
+    let mut s = hound_with_grenades(&f, false);
+    let dog = FormId(R_HOUND);
+    assert!(!s.game.is_ghost_people(dog) && !s.game.throws_by_range(dog));
+    assert!(!s.ai.sidesteps(dog));
+    let feet = s.feet(R_HOUND);
+    fighting(&mut s, R_HOUND, [feet[0], feet[1] + 900.0, 0.0]);
+    s.run(4.0);
+    assert_eq!(s.game.held_weapon(dog).map(|w| w.0), Some(FormId(KNIFE)), "{:?}", s.events(R_HOUND));
+    assert!(!s.events(R_HOUND).iter().any(|e| matches!(e, AiEvent::RangeSwap { .. })), "{:?}", s.events(R_HOUND));
+    assert!(s.game.rearms.thrown.is_empty());
+    // The dodge chance: a style of Dodge % 75 (the dogs' and the Trappers' melee style
+    // alike), under attack, its walking speed 72.1 units a second.
+    let style = fnv_game::data::CombatStyleDef { dodge_chance: 75.0, encumbered_speed_mod: (-110.0, 1.0), dodge_mult: (1.0, 0.75), ..Default::default() };
+    let chance = |g: &fnv_game::Game, who: FormId| fnv_game::combat_style::dodge_chance(&style, 0.0, g.dodge_speed(who, 72.1), true);
+    assert_eq!(s.game.dodge_speed(dog, 72.1), 72.1, "its walking speed, as on main");
+    assert!((chance(&s.game, dog) - (75.0 - 110.0 + 72.1)).abs() < 1e-3, "{}", chance(&s.game, dog));
+    // The same creature on the Ghost People's skeleton dodges at its style's 75 %.
+    s.game.set_skeleton_model(FormId(N_HOUND), GHOSTS_SKELETON);
+    assert!(s.game.is_ghost_people(dog));
+    assert!((chance(&s.game, dog) - 75.0).abs() < 1e-3, "{}", chance(&s.game, dog));
 }
 
 #[test]
@@ -9096,4 +9596,129 @@ fn a_fighter_set_to_prevent_weapon_switch_keeps_what_it_holds() {
     assert!(s.game.held_weapon(me).is_none(), "{:?}", s.events(R_SB_NOTHING));
     s.game.world.equip(me, FormId(PISTOL)).unwrap();
     assert_eq!(s.game.held_weapon(me).map(|w| w.0), Some(FormId(PISTOL)));
+}
+
+// ---- a fighter follows the player through a load door (#5580) ----------------------
+
+/// [`Sim::run`] as the engine runs a frame: the actors the game moved (a door pursuit
+/// among them) are handed to the AI (`Ai::moved_by_scripts`, the engine's `take_moved`)
+/// before it moves everyone.
+fn run_taking_moves(s: &mut Sim, seconds: f64) {
+    for _ in 0..(seconds * 2.0) as usize {
+        s.game.tick();
+        s.ai.moved_by_scripts(&mut s.game);
+        s.ai.update(&mut s.game, &s.nav, 0.5);
+    }
+}
+
+/// Puts the player beside ScriptDoor in cell A (the door at the origin, leading to cell B
+/// at `SCRIPT_DEST`), sets `fighters` on the player, and sends the player through the
+/// door. Returns the time of the crossing.
+fn fight_then_cross(s: &mut Sim, fighters: &[u32]) -> f64 {
+    let player = FormId::PLAYER_REF;
+    {
+        let p = s.game.world.get(player).unwrap();
+        (p.cell, p.pos, p.rot) = (Some(FormId(CELL_A)), [60.0, 60.0, 0.0], [0.0; 3]);
+    }
+    for f in fighters {
+        assert!(s.game.start_combat(FormId(*f), player));
+    }
+    s.run(0.5);
+    s.game.run_source("ScriptDoor.Activate player", Default::default()).unwrap();
+    assert_eq!(s.game.cell_of(player), Some(FormId(CELL_B)), "the player went through");
+    s.game.time
+}
+
+/// The original's Fiend came into the saloon 1.7 s after the player and fought on
+/// (docs/spec-notes/combat-door-pursuit.md §1): ours runs to the door, comes through no
+/// earlier than `DOOR_PURSUIT_DELAY` after the crossing, on the destination marker beside
+/// the player, still fighting the player, and the engine takes it up as one brought along.
+#[test]
+fn a_fighter_follows_the_player_through_a_load_door_after_a_delay() {
+    use fnv_game::door_pursuit::{DOOR_PURSUIT_APART, DOOR_PURSUIT_DELAY, DOOR_PURSUIT_RUN_SPEED};
+    const START_LONER: [f32; 3] = [350.0, 50.0, 0.0];
+    let f = fixture();
+    let mut s = sim(&f, &[R_LONER]);
+    let (loner, player) = (FormId(R_LONER), FormId::PLAYER_REF);
+    let crossed = fight_then_cross(&mut s, &[R_LONER]);
+    assert_eq!(s.game.door_pursuit(loner), Some(FormId(SCRIPT_DOOR)));
+    let mut came = None;
+    for _ in 0..12 {
+        run_taking_moves(&mut s, 0.5);
+        if came.is_none() && s.game.cell_of(loner) == Some(FormId(CELL_B)) {
+            came = Some(s.game.time - crossed);
+        }
+    }
+    let came = came.expect("it followed the player into cell B");
+    // No earlier than the delay; no later than the delay and its way to the door (354
+    // units) at `DOOR_PURSUIT_RUN_SPEED`, to the next 0.5 s frame.
+    let latest = DOOR_PURSUIT_DELAY + f64::from(dist(START_LONER, [0.0; 3]) / DOOR_PURSUIT_RUN_SPEED) + 0.5;
+    assert!(came >= DOOR_PURSUIT_DELAY && came <= latest, "came through {came:.1} s after the player");
+    assert!(s.events(R_LONER).iter().any(|e| matches!(e, AiEvent::ToDoor { target, .. } if *target == player)), "it ran to the door");
+    assert!(s.game.brought_along.contains(&loner));
+    assert!(s.game.awareness.state(loner).in_combat());
+    assert!(s.game.awareness.get(loner).is_some_and(|a| a.targets.contains_key(&player)), "still fighting the player");
+    assert_eq!(s.game.door_pursuit(loner), None);
+    // Not inside the player: on the marker if free, else beside it.
+    let (at, pp) = (s.game.world.peek(loner).unwrap().pos, s.game.world.peek(player).unwrap().pos);
+    assert!(dist(at, pp) >= DOOR_PURSUIT_APART - 0.5, "{at:?} against the player at {pp:?}");
+    assert!(dist(at, SCRIPT_DEST) <= 2.0 * DOOR_PURSUIT_APART + 0.5, "{at:?} by the marker");
+}
+
+/// Two fighters come through beside each other, not one inside the other; one that the
+/// player is out of reach of (beyond `fCombatSearchCheckDoorDistance` from the door) and
+/// one not fighting stay behind.
+#[test]
+fn fighters_through_a_door_keep_apart_and_only_those_near_follow() {
+    use fnv_game::door_pursuit::DOOR_PURSUIT_APART;
+    let f = fixture();
+    let mut s = sim(&f, &[R_LONER, R_SHOOTER, R_HUNTER]);
+    // The hunter stands far from the door: 2,000 units, beyond 1,536.
+    s.game.world.get(FormId(R_HUNTER)).unwrap().pos = [2000.0, 400.0, 0.0];
+    s.game.start_combat(FormId(R_HUNTER), FormId::PLAYER_REF);
+    fight_then_cross(&mut s, &[R_LONER, R_SHOOTER]);
+    assert_eq!(s.game.door_pursuit(FormId(R_HUNTER)), None, "too far from the door");
+    assert_eq!(s.game.door_pursuit(FormId(R_TRAVEL)), None, "not fighting");
+    run_taking_moves(&mut s, 4.0);
+    let a = s.game.world.peek(FormId(R_LONER)).unwrap();
+    let b = s.game.world.peek(FormId(R_SHOOTER)).unwrap();
+    assert_eq!((a.cell, b.cell), (Some(FormId(CELL_B)), Some(FormId(CELL_B))));
+    assert!(dist(a.pos, b.pos) >= DOOR_PURSUIT_APART - 0.5, "{:?} and {:?}", a.pos, b.pos);
+    assert_eq!(s.game.cell_of(FormId(R_HUNTER)), Some(FormId(CELL_A)));
+}
+
+/// A player who comes back out before the pursuer is due calls the pursuit off: it stays
+/// in the player's space, and is not taken through again at once (no door thrashing).
+#[test]
+fn a_door_pursuit_is_called_off_when_the_player_comes_back() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_LONER]);
+    let loner = FormId(R_LONER);
+    fight_then_cross(&mut s, &[R_LONER]);
+    assert!(s.game.door_pursuit(loner).is_some());
+    {
+        let p = s.game.world.get(FormId::PLAYER_REF).unwrap();
+        (p.cell, p.pos) = (Some(FormId(CELL_A)), [60.0, 60.0, 0.0]);
+    }
+    run_taking_moves(&mut s, 4.0);
+    assert_eq!(s.game.cell_of(loner), Some(FormId(CELL_A)));
+    assert_eq!(s.game.door_pursuit(loner), None);
+    assert!(!s.game.brought_along.contains(&loner));
+}
+
+/// A fighter whose Guard package continues during combat is held to its post and does
+/// not follow (GECK wiki "Combat Package Flags"; combat-door-pursuit.md §2 item 4).
+#[test]
+fn a_fighter_held_by_its_guard_package_does_not_follow_through_a_door() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_LONER]);
+    let loner = FormId(R_LONER);
+    s.game.extra.entry(loner).or_default().script_package = Some(FormId(P_GUARD_HOLDS));
+    s.game.evaluate_package(loner);
+    assert_eq!(s.game.current_package(loner), Some(FormId(P_GUARD_HOLDS)));
+    assert!(s.game.continues_during_combat(loner));
+    fight_then_cross(&mut s, &[R_LONER]);
+    assert_eq!(s.game.door_pursuit(loner), None);
+    run_taking_moves(&mut s, 4.0);
+    assert_eq!(s.game.cell_of(loner), Some(FormId(CELL_A)));
 }

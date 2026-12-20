@@ -19,7 +19,8 @@ gigabytes and Documents is often synced (OneDrive).
 NVForever writes beside the executable only for player-requested upscaler
 downloads. **Download DLSS…** stages and installs NVIDIA's files in
 `<program>\dlss\`, or in `NVF_DLSS_DIR` if set
-([DLSS download](dlss-upscaling.md#download-2250)). The Windows launcher's
+([DLSS download](dlss-upscaling.md#download-2250)); with Stable and Nightly both installed,
+the one of the two installs that has the files serves both (#8793, [DLSS](../dlss.md#stable-and-nightly-share-one-dlss-folder)). The Windows launcher's
 **Download AMD FSR SDK…** stages and installs the verified Vulkan pair in
 `<program>\ffx\` after the player accepts AMD's license
 ([owner decision 2026-12-01, #5046](https://github.com/LootJunkieAzza/NVForever/pull/5046)).
@@ -76,6 +77,14 @@ different sizes (dual-CCD X3D Ryzens), `auto` runs the game on the largest one; 
 other machine is left as it is; `off` turns it off. `--cpu-cache-placement auto|off`
 wins over it for one run. The rules and measurements: frame-rate-audit.md §6
 (`engine/nvforever/src/cpu_placement.rs`, #1842).
+
+Another is read at start only and never written: `rt-ignore-known-crash`, off when absent, and
+read only by a run that reads the INI (a `--play` run, or a benchmark with stored settings),
+as the GPU row; a value other than a switch word is warned of and off. Set to `1`, it admits
+AMD integrated graphics on Windows to the ray-traced rows, which a known-crash rule otherwise
+refuses (#8069), at the player's own risk: the graphics device may be lost. On any other
+adapter it changes nothing. The rule and the key: docs/design/rtgi-entry.md "The device"
+(`engine/nvforever/src/rtgi_volume/admit.rs`).
 
 The player's keys are kept there too, under `[Controls]` (`nvf_play::bindings`): one line
 per control by the game's control name, the key and mouse button by name

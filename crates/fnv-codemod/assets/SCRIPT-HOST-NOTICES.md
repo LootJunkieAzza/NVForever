@@ -28,13 +28,34 @@ The Luau C++ sources were compiled for the target by the target compiler
 and archive commands in the verified build logs, against the SDK sysroot.
 
 The bundled API 0.3.1 `luau_host.wasm` was built on Linux for `wasm32-wasip2`
-with Rust 1.100.1 and WASI SDK 34.0. It contains 2,311,565 bytes (SHA-256
-`cad10977be368576866c7e39ff88cd44f8af202c542557ad10ae4e9317ce4554`). Two independent builds produced identical bytes.
-See <https://github.com/LootJunkieAzza/NVForever/actions/runs/49241295619/attempts/1> and
-<https://github.com/LootJunkieAzza/NVForever/actions/runs/49241295619/attempts/2>
-(rebuilt for the 0.3 world's `pad-input` import, #8005; the earlier bytes came from
-<https://github.com/jojokengly/NVForever/actions/runs/49022519138> and
-<https://github.com/jojokengly/NVForever/actions/runs/49022515037>).
+with Rust 1.100.1 and WASI SDK 34.0 by `tools/codemod_wasm/build.sh` at the
+`codemod-wasm` CI runner's paths, on the merge of main into #8078 (adding the 0.3
+world's `player-facing` and `visual-share` imports, #8078, to main's API 0.3.1
+host with the "this version or newer" gates of #8471; every other tracked guest
+rebuilt in the same run matched its tracked bytes). It contains 2,558,032 bytes
+(SHA-256 `1cb5e9c8932d0a5d077650952251b8583928eba1fac8a6949f4b122f8db50fc6`).
+The `main` bytes it replaces (#8471, 2,558,016 bytes, SHA-256
+`267952f86bd9cce8bf30b6aac25c47ea055b63e12972c48073e0f005228aed43`) rebuilt
+the host below for those gates. That host was built on Linux (`codemod-wasm` CI,
+Ubuntu 24.04) for `wasm32-wasip2` with Rust 1.100.1 and WASI SDK 34.0 in run
+<https://github.com/LootJunkieAzza/NVForever/actions/runs/49536126511>
+(combining the API 0.3.1 world, acoustics, and rig extensions from #7509–#7511,
+the `pad-input` import from #8005, and the `coop-net` Luau bindings from
+#7620): 2,556,895 bytes (SHA-256
+`a38ada8a3a16a4ca8be101a356cdb81c62cb019145da55d32a84413debcccd59`). The prior
+`main` baseline (`3a89aa1b509`,
+#7511, 2,510,188 bytes, SHA-256
+`c6e047c2b9484389eb00cfc949561a4c57e6793e7f070bb3bff07e69139fe2f4`) was built on
+Linux (`codemod-wasm` CI, Ubuntu 24.04) for `wasm32-wasip2` with Rust 1.100.1
+and WASI SDK 34.0 in run
+<https://github.com/LootJunkieAzza/NVForever/actions/runs/49506311024>,
+incorporating the 0.3 world's `pad-input` import (#8005, earlier Linux CI bytes
+from <https://github.com/LootJunkieAzza/NVForever/actions/runs/49241295619/attempts/1>
+and <https://github.com/LootJunkieAzza/NVForever/actions/runs/49241295619/attempts/2>)
+and the API 0.3.1 world, acoustics, and rig extensions (prior #7620 Linux CI
+runs before the 0.3.1 merge:
+<https://github.com/LootJunkieAzza/NVForever/actions/runs/49516622418> and
+<https://github.com/LootJunkieAzza/NVForever/actions/runs/49187198097>).
 The locked dependency graph is unchanged. The earlier link-map observations
 below apply to the earlier API 0.3 baseline.
 
