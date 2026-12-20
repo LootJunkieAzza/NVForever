@@ -881,7 +881,7 @@ mod tests {
         for s in bad {
             assert_eq!(check(&mut g, &mut state(s), now), refused(Reason::Bounds), "{s:?}");
         }
-        let good = PlayerState { pipboy: 2, attack_kind: attack::POWER_RIGHT, emote: EmoteState { phase: emote::ONCE, t: EMOTE_T_MAX, ..EmoteState::default() }, more: 31, ..at(0.0, 0.0) };
+        let good = PlayerState { pipboy: 2, attack_kind: attack::POWER_RIGHT, emote: EmoteState { phase: emote::ONCE, t: EMOTE_T_MAX, ..EmoteState::default() }, more: KNOWN_MORE, ..at(0.0, 0.0) };
         assert_eq!(check(&mut g, &mut state(good), now), Verdict::Accept);
     }
 

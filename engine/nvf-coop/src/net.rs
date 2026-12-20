@@ -690,6 +690,7 @@ pub mod more_flag {
     /// it, so a build without it never hears this bit. 0x80: 0x20 is left to the loading state
     /// of the map heads change (#5393) and 0x40 to the held block of the block and stagger
     /// change (#6409).
+    /// This is the last free bit of `more`; the next state flag needs a wider field.
     pub const JOINING: u8 = 0x80;
     /// The player holds a block (Block held with fists or a melee weapon out): the others
     /// draw the block idle, and the host's NPCs' blows meet the guard [design]. Uses 0x40

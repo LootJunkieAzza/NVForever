@@ -292,6 +292,21 @@ pub(crate) fn change_effect_modifier(
     });
 }
 
+/// Inside `change_effect_modifier`, after the full bonus is gone. Only repair a
+/// crossing of zero, without telling handlers of an intermediate value. Use native
+/// pools, not a guest's readback. The NPC fallback is a design choice (aid-items.md §3).
+pub(crate) fn keep_health_on_release(g: &mut Game, actor: FormId, applied: f64) {
+    use crate::actor_values::HEALTH;
+    if acting_value(g, actor, HEALTH).is_some() {
+        return;
+    }
+    let Ok(after) = underlying_current(g, actor, HEALTH) else { return };
+    let before = after + applied;
+    if before > 0.0 && after <= 0.0 {
+        set_damage_untold(g, actor, HEALTH, damage(g, actor, HEALTH) + after - before.min(1.0));
+    }
+}
+
 fn add_temporary_untold(g: &mut Game, actor: FormId, code: u16, d: f64) {
     let e = g.extra.entry(actor).or_default();
     let m = e.av_temporary.get(&code).copied().unwrap_or(0.0) + d;
@@ -366,6 +381,7 @@ fn set_base_untold(g: &mut Game, actor: FormId, code: u16, v: f64) -> Result<(),
         }
     }
     g.extra.entry(actor).or_default().actor_values.insert(code, v);
+    g.invalidate_aggression(actor, code);
     sync_carry(g, actor, code);
     Ok(())
 }
@@ -1844,6 +1860,15 @@ pub fn same_faction(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     let Some(other) = a.opt_form(0) else { return yes(false) };
     let mine = factions_of(g, r);
     yes(factions_of(g, other).iter().any(|f| mine.contains(f)))
+}
+
+/// `actor.SameFactionAsPC`: 1 when the calling actor is in a faction the player is in too
+/// [documented: GECK wiki SameFactionAsPC, "Returns 1 if the calling actor is in the same
+/// faction as the player"]; as [`same_faction`] with the player as the other actor (#8788).
+pub fn same_faction_as_pc(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let r = ctx.subject()?;
+    let mine = factions_of(g, r);
+    yes(factions_of(g, FormId::PLAYER_REF).iter().any(|f| mine.contains(f)))
 }
 
 /// `actor.SameSex other`: 1 when the calling actor is the same sex as `other`

@@ -3229,6 +3229,9 @@ fn door_switch(g: &Game, index: &crate::world::WorldData, door: u32, used: &[(u3
     let mut through: Vec<u32> = Vec::new();
     for u in g.data.scripts.values() {
         let unit = g.data.unit(*u);
+        if !unit.is_enabled() {
+            continue;
+        }
         if unit.unit.refs.iter().any(|s| matches!(s, RefSlot::Form(f) if *f == door)) {
             through.extend(unit.unit.refs.iter().filter_map(|s| match s {
                 RefSlot::Form(f) if *f != door && *f != FormId::PLAYER_REF.0 => Some(*f),
@@ -5391,8 +5394,9 @@ fn npc_trigger_sample(g: &Game, trigger: FormId, inside: bool) -> (bool, Option<
 /// Check the non-player trigger's occupancy after the runtime runs its scripts.
 fn npc_trigger_reached(leave: bool, seen_inside: &mut bool, inside: Option<bool>) -> bool {
     let Some(inside) = inside else {
-        // The runtime drops occupancy without firing NPC OnTriggerLeave when
-        // the trigger unloads or is disabled or deleted.
+        // The runtime fires no NPC OnTriggerLeave while the trigger is not loaded
+        // (the actor is kept as inside until it is, #8724), nor when it is disabled
+        // or deleted.
         *seen_inside = false;
         return false;
     };
