@@ -24,6 +24,7 @@ impl Plugin for ScriptInputPlugin {
         crate::player::MoveStep::Scripts.configure(app);
         crate::os_key_layout::capture_main_thread();
         app.init_resource::<ScriptBlocked>()
+            .init_resource::<MenuPadButtons>()
             .add_message::<MouseWheel>()
             .configure_sets(PreUpdate, ScriptInputSet.after(bevy::input::InputSystems).after(crate::codemods::FrameBegin).before(crate::pipboy::TouchPointerSet))
             // [design, #2200] Scripts see consumed switching presses as absent too.
@@ -73,6 +74,12 @@ impl ScriptBlocked {
         pad_bit(b) & self.pad_buttons != 0
     }
 }
+
+/// The controller buttons the open menu has for its own keys this frame, which the
+/// controller functions read as up (`crate::pad::menu_taken_buttons`) [hypothesis, #9216];
+/// empty while playing or on the keyboard.
+#[derive(Resource, Default, Debug)]
+pub struct MenuPadButtons(pub Vec<GamepadButton>);
 
 /// The extender's bit of a controller button ([`PAD_BITS`]); 0 for one it has none for.
 pub(crate) fn pad_bit(b: GamepadButton) -> u32 {
@@ -243,6 +250,7 @@ fn script_input(
     console: Option<Res<crate::console::Console>>,
     physical: PhysicalMessages,
     mut cursors: Local<PhysicalCursors>,
+    (play, paused, pages, mut menu_pad): (Option<Res<State<crate::PlayState>>>, Option<Res<crate::pause::Paused>>, crate::pad::MenuPages, Option<ResMut<MenuPadButtons>>),
 ) {
     // Last frame's taps end, except where the player's own press holds the input now
     // [design, #7548]: a tap of a key the player already held never joins `tapped` (below),
@@ -262,6 +270,7 @@ fn script_input(
         else if event.y < 0.0 { wheel_codes[1] = true; }
     }
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
+    let top_menu = rt.game.top_menu();
     let input = &mut rt.game.input;
     input.key_layout.get_or_insert_with(crate::os_key_layout::query);
     // Keys scripts held last frame and no longer hold (ReleaseKey, ReleaseControl) are let go.
@@ -302,12 +311,19 @@ fn script_input(
     // Before taps/holds below alter engine keys: use the published input snapshot,
     // selected device and the same controller binding reader as ControlInput.
     // DisableControl blocks gameplay, not these documented event transitions.
+    // An open menu's buttons are its keys (`crate::pad::menu_keys`), not the game controls
+    // bound to them: the Pip-Boy's LT pages it and is no Aim to the scripts, and its own
+    // buttons read as up to the controller functions [hypothesis, #9216].
+    let controller = bindings.as_deref().is_some_and(|b| b.device == crate::bindings::InputDevice::Controller);
+    let (taken, own) = crate::pad::menu_open_at(play.as_deref(), paused.as_deref(), top_menu, &pages)
+        .filter(|_| controller)
+        .map_or_else(Default::default, |at| crate::pad::menu_taken_buttons(at, pages.wasd()));
     input.event_controls = bindings.as_deref().map(|b| {
-        let controller = b.device == crate::bindings::InputDevice::Controller;
         let keys = !controller || crate::bindings::keys_with_pad();
         GAME_CONTROLS.iter().take(fnv_game::script_input::CONTROLS).enumerate().fold(0, |mask, (c, (control, _, _))| {
             let keyboard = keys && input.bindings.get(c).is_some_and(|(k, m)| [*k, *m].into_iter().flatten().any(|code| input.held.contains(&code)));
-            let pad = controller && crate::bindings::pad_control_held(b, *control, resolver.as_deref(), &pads, sticks.as_deref());
+            let menu_has = taken.iter().any(|x| crate::bindings::pad_buttons_of(b, *control).1.contains(x));
+            let pad = controller && !menu_has && crate::bindings::pad_control_held(b, *control, resolver.as_deref(), &pads, sticks.as_deref());
             mask | (u32::from(keyboard || pad) << c)
         })
     });
@@ -344,7 +360,10 @@ fn script_input(
         }
     }
     script_held.extend(input.script_held.iter().copied());
-    sync_pad_state(&mut rt.game, &pads);
+    sync_pad_state(&mut rt.game, &pads, &own);
+    if let Some(m) = menu_pad.as_deref_mut() {
+        m.0 = own;
+    }
 }
 
 /// The rounds in the player's magazine for GetPlayerCurrentAmmoRounds.
@@ -520,7 +539,9 @@ fn pad_trigger_value(pad: &crate::pad::device::ActionPad<'_>, button: GamepadBut
 /// queries, `OnButtonDown`/`OnButtonUp`, and `SetOnTriggerDownEventHandler`/
 /// `SetOnTriggerUpEventHandler` (via `Game::jip_keys` in `Game::tick` / `Game::page_tick`)
 /// see current-frame input regardless of controller enumeration order [design].
-fn sync_pad_state(game: &mut fnv_game::game::Game, pads: &crate::pad::ActionPads) {
+///
+/// The buttons an open menu has for its own (`menu_own`) read as up [hypothesis, #9216].
+fn sync_pad_state(game: &mut fnv_game::game::Game, pads: &crate::pad::ActionPads, menu_own: &[GamepadButton]) {
     let mut connected = false;
     let mut buttons = 0u32;
     let mut triggers = [0.0f32; 2];
@@ -529,12 +550,15 @@ fn sync_pad_state(game: &mut fnv_game::game::Game, pads: &crate::pad::ActionPads
     for g in pads.iter() {
         connected = true;
         for &(b, mask) in &PAD_BITS {
-            if g.pressed(b) {
+            if g.pressed(b) && !menu_own.contains(&b) {
                 buttons |= mask;
             }
         }
-        triggers[0] = triggers[0].max(pad_trigger_value(&g, GamepadButton::LeftTrigger2));
-        triggers[1] = triggers[1].max(pad_trigger_value(&g, GamepadButton::RightTrigger2));
+        for (t, b) in [GamepadButton::LeftTrigger2, GamepadButton::RightTrigger2].into_iter().enumerate() {
+            if !menu_own.contains(&b) {
+                triggers[t] = triggers[t].max(pad_trigger_value(&g, b));
+            }
+        }
         let (l, r) = (g.left_stick(), g.right_stick());
         if l.length_squared() > left_stick.length_squared() {
             left_stick = l;
@@ -563,7 +587,7 @@ fn tell_player_state(
     kill_cam: Option<Res<crate::kill_cam::KillCam>>,
     vats: Option<Res<crate::vats_mode::VatsMode>>,
     phys: Option<Res<crate::phys::PhysState>>,
-    pads: crate::pad::ActionPads,
+    (pads, menu_pad): (crate::pad::ActionPads, Option<Res<MenuPadButtons>>),
     mut script: Option<ResMut<crate::script::ScriptState>>,
 ) {
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
@@ -579,7 +603,7 @@ fn tell_player_state(
         };
     }
     told.kill_cam = kill_cam.is_some_and(|k| k.kill_playing());
-    sync_pad_state(&mut rt.game, &pads);
+    sync_pad_state(&mut rt.game, &pads, menu_pad.as_deref().map_or(&[], |m| &m.0));
     // The rounds left after this frame's shots, as `tell_magazine` told them before combat.
     if let Some(c) = combat.as_deref() {
         rt.game.player_magazine = c.magazine_for_save().map(|m| m.1);
@@ -1065,6 +1089,84 @@ mod pad_trigger_event_tests {
         page_app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.tick();
         assert_eq!((count(&page_app, "_rtDown"), count(&page_app, "_pageRt")), (1.0, 1.0));
         assert!(!page_app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.menu_open(menus::START));
+    }
+
+    /// #9216: the Pip-Boy's LT pages it; scripts see no Aim (Block, control 6) and no LT
+    /// while it is open, and both again once it is closed. The pause menu takes LT too
+    /// (no Aim), but its Mods page leaves the trigger itself to the mods' menus.
+    #[test]
+    fn pipboy_lt_paging_is_no_aim_to_scripts_and_aim_without_a_menu_is_as_before() {
+        use crate::pad::{binding::PadBinding, PadInput};
+        let mut app = setup_app(false);
+        app.insert_resource(State::new(crate::PlayState::Playing)).init_resource::<MenuPadButtons>();
+        {
+            let mut b = app.world_mut().resource_mut::<Bindings>();
+            b.device = InputDevice::Controller;
+            b.automatic_input_switching = false;
+            b.set_pad_binding(Control::Block, Some(PadBinding::Press(PadInput::Button(GamepadButton::LeftTrigger2))));
+        }
+        let aim = GAME_CONTROLS.iter().position(|(c, _, _)| *c == Control::Block).unwrap();
+        assert_eq!(aim, 6);
+        let aim_held = |app: &App| app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.input.event_controls.unwrap() & (1 << aim) != 0;
+        let pad = app.world_mut().spawn(Gamepad::default()).id();
+        let set_lt = |app: &mut App, v: f32| {
+            let mut g = app.world_mut().get_mut::<Gamepad>(pad).unwrap();
+            g.analog_mut().set(GamepadButton::LeftTrigger2, v);
+            if v > 0.5 { g.digital_mut().press(GamepadButton::LeftTrigger2) } else { g.digital_mut().release(GamepadButton::LeftTrigger2) }
+        };
+        let pipboy = |app: &mut App, open: bool| {
+            app.insert_resource(State::new(if open { crate::PlayState::Menu } else { crate::PlayState::Playing }));
+            let mut state = app.world_mut().resource_mut::<ScriptState>();
+            let game = &mut state.rt.as_mut().unwrap().game;
+            if open { game.open_menu(menus::INVENTORY) } else { game.menu = None }
+        };
+        app.update();
+
+        // No menu: LT is Aim to the scripts and fires the trigger handler, as before.
+        set_lt(&mut app, 1.0);
+        app.update();
+        assert!(aim_held(&app));
+        assert_eq!(count(&app, "_ltDown"), 1.0);
+        assert_eq!(trigger_getter(&mut app, "getlefttrigger"), 1.0);
+        set_lt(&mut app, 0.0);
+        app.update();
+        assert!(!aim_held(&app));
+
+        // The Pip-Boy open (ITEMS): LT held pages it, and is neither Aim nor a trigger.
+        pipboy(&mut app, true);
+        app.update();
+        set_lt(&mut app, 1.0);
+        for _ in 0..3 {
+            app.update();
+            assert!(!aim_held(&app), "LT paging the Pip-Boy is no Aim");
+        }
+        assert_eq!(count(&app, "_ltDown"), 1.0, "no trigger press while the Pip-Boy has LT");
+        assert_eq!(trigger_getter(&mut app, "getlefttrigger"), 0.0);
+        assert!(app.world().resource::<MenuPadButtons>().0.contains(&GamepadButton::LeftTrigger2));
+
+        // Closed with LT still down: Aim and the trigger are the player's again.
+        pipboy(&mut app, false);
+        app.update();
+        assert!(aim_held(&app));
+        assert_eq!(count(&app, "_ltDown"), 2.0);
+        assert!(app.world().resource::<MenuPadButtons>().0.is_empty());
+
+        // The pause menu takes LT for its tabs: no Aim, but the trigger still reads (Mods page).
+        set_lt(&mut app, 0.0);
+        app.update();
+        app.insert_resource(crate::pause::Paused(true));
+        set_lt(&mut app, 1.0);
+        app.update();
+        assert!(!aim_held(&app));
+        assert_eq!(count(&app, "_ltDown"), 3.0);
+
+        // On the keyboard and mouse nothing of the menu touches the pad's reads.
+        app.insert_resource(crate::pause::Paused(false));
+        pipboy(&mut app, true);
+        app.world_mut().resource_mut::<Bindings>().device = InputDevice::KeyboardMouse;
+        app.update();
+        assert!(app.world().resource::<MenuPadButtons>().0.is_empty());
+        assert_eq!(trigger_getter(&mut app, "getlefttrigger"), 1.0);
     }
 
     #[test]
