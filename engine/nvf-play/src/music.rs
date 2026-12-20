@@ -1618,7 +1618,7 @@ impl Plugin for MusicPlugin {
                 key: "music",
                 group: crate::pause::GROUP_MENUS,
                 label: "Play Music",
-                note: "On: the music of the place you are in plays. Off: it is silent and goes on unheard.",
+                note: "On: the music of the place you are in and the radios' songs play. Off: they are silent and go on unheard; radio talk is still heard.",
                 switches: "--no-music",
                 get: |w| w.resource::<MusicSettings>().play,
                 set: |w, on| w.resource_mut::<MusicSettings>().play = on,
