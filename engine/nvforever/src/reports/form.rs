@@ -515,6 +515,9 @@ fn keys((mut typed, switching): (MessageReader<KeyboardInput>, Option<Res<nvf_pl
     let events: Vec<KeyboardInput> = typed.read().filter(|k| k.state.is_pressed() && switching.as_ref().is_none_or(|s| s.allows(k))).cloned().collect();
     let ctrl = held.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let other_mods = held.any_pressed([KeyCode::AltLeft, KeyCode::AltRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
+    // AltGr types letters (`@` on a Spanish keyboard, `Ñ` on US-International); Windows
+    // reports it as the right Alt with a left Ctrl held (#9028).
+    let alt_gr = held.pressed(KeyCode::AltRight) && !held.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight]);
     for k in events {
         match (&form.phase, &k.logical_key) {
             (Phase::Open | Phase::Sent, Key::Escape) => {
@@ -555,7 +558,7 @@ fn keys((mut typed, switching): (MessageReader<KeyboardInput>, Option<Res<nvf_pl
                     form.dirty = true;
                 }
             }
-            (Phase::Open, _) if !ctrl && !other_mods => {
+            (Phase::Open, _) if alt_gr || (!ctrl && !other_mods) => {
                 let Some(t) = k.text.as_deref().filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) else { continue };
                 let (text, caret, cap) = form.field();
                 if caret::insert(text, caret, t, cap) {
@@ -828,16 +831,12 @@ fn text_bundle(s: impl Into<String>, size: f32, color: Color) -> impl Bundle {
     (Text::new(s), form_font(size), TextColor(color))
 }
 
-/// The form's letters: Bevy's own font in English; in another language (#9028) the menus'
-/// sharp font (`nvf_play::vector_font`, Latin and Cyrillic), as Bevy's own font has only
-/// the Latin letters [our choice: English keeps the form as it was].
+/// The form's letters: the menus' sharp font (`nvf_play::vector_font`; Latin with its
+/// accented letters, and Cyrillic), in every language. Bevy's own font has only the 95
+/// ASCII letters [observed: bevy_text 0.20.1 `FiraMono-subset.ttf`, its `cmap`], so a typed
+/// `ñ`, `é` or `ß` was kept but not drawn (#9028).
 fn form_font(size: f32) -> TextFont {
-    let font = TextFont { font_size: font_units(size), ..default() };
-    if fnv_util::words::language() == fnv_util::words::ENGLISH {
-        font
-    } else {
-        font.with_font(nvf_play::vector_font::FONT_HANDLE)
-    }
+    TextFont { font_size: font_units(size), ..default() }.with_font(nvf_play::vector_font::FONT_HANDLE)
 }
 
 /// Draw the form again when it changed.
@@ -899,7 +898,7 @@ fn draw(mut commands: Commands, mut form: ResMut<Form>, roots: Query<Entity, Wit
                         BackgroundColor(if chosen { amber(40.0) } else { Color::NONE }),
                     ))
                     .with_children(|b| {
-                        b.spawn(text_bundle(tr(*name), TEXT, if chosen { bright } else { dim }));
+                        b.spawn(text_bundle(tr(name), TEXT, if chosen { bright } else { dim }));
                     });
                 }
             });
@@ -1250,11 +1249,16 @@ mod tests {
 
     /// Run `keys` with these presses (Ctrl held when `ctrl`) on the form.
     fn press(form: Form, keys_down: &[(Key, Option<&str>)], ctrl: bool) -> Form {
+        press_holding(form, keys_down, if ctrl { &[KeyCode::ControlLeft] } else { &[] })
+    }
+
+    /// Run `keys` with these presses, `held` held, on the form.
+    fn press_holding(form: Form, keys_down: &[(Key, Option<&str>)], held: &[KeyCode]) -> Form {
         use bevy::input::ButtonState;
         let mut app = App::new();
         app.add_plugins(MinimalPlugins).init_resource::<ButtonInput<KeyCode>>().add_message::<KeyboardInput>().insert_resource(form).add_message::<nvf_play::save::SaveRequest>().add_systems(Update, keys);
-        if ctrl {
-            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ControlLeft);
+        for k in held {
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(*k);
         }
         for (key, text) in keys_down {
             app.world_mut().write_message(KeyboardInput { key_code: KeyCode::Unidentified(bevy::input::keyboard::NativeKeyCode::Unidentified), logical_key: key.clone(), state: ButtonState::Pressed, text: text.map(Into::into), repeat: false, window: Entity::PLACEHOLDER });
@@ -1265,6 +1269,23 @@ mod tests {
 
     fn typed(s: &str) -> (Key, Option<&str>) {
         (Key::Character(s.into()), Some(s))
+    }
+
+    #[test]
+    fn alt_gr_types_and_ctrl_alone_does_not() {
+        // AltGr is the right Alt with a left Ctrl on Windows (#9028).
+        let f = Form { phase: Phase::Open, ..default() };
+        let f = press_holding(f, &[typed("Ñ"), typed("@")], &[KeyCode::ControlLeft, KeyCode::AltRight]);
+        assert_eq!(f.description, "Ñ@");
+        let f = press_holding(f, &[typed("x")], &[KeyCode::ControlLeft]);
+        assert_eq!(f.description, "Ñ@");
+        let f = press_holding(f, &[typed("ñ")], &[]);
+        assert_eq!(f.description, "Ñ@ñ");
+    }
+
+    #[test]
+    fn the_form_draws_in_a_font_with_accented_letters() {
+        assert_eq!(form_font(TEXT).font, bevy::text::FontSource::Handle(nvf_play::vector_font::FONT_HANDLE));
     }
 
     #[test]
