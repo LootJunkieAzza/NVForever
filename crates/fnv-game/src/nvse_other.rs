@@ -666,7 +666,9 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let new = if set { form(args, 0) } else { None };
             let b = form(args, usize::from(set)).or(subject).map(|f| base(g, f)).unwrap_or(FormId(0));
             if g.world.has_placed_temporary_base(b) {
-                return Some(Err("script changes after temporary scene placement are not supported yet".into()));
+                let error = format!("{name}: script changes on {b} after temporary scene placement are not supported yet");
+                tracing::warn!("{error}");
+                return Some(Err(error));
             }
             let before = g.base_script(b);
             if before.is_some() || set {
@@ -940,8 +942,14 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             };
             let f = form(args, if biped { 2 } else { 1 }).or(subject).map(|f| base(g, f));
             if let (Some(f), false) = (f, sub.is_empty()) {
-                if sub == "MODL" && g.world.has_placed_temporary_base(f) {
-                    return Some(Err("model replacement after temporary scene placement is not supported yet".into()));
+                // A placed temporary clone takes the new model: references placed after
+                // draw it, those placed before keep theirs (#9132; temporary-scene-bases.md
+                // [hypothesis]). The original of a placed clone stays frozen, as its
+                // aliases inherit from it.
+                if sub == "MODL" && g.world.temporary_scene_base(f).is_none() && g.world.has_placed_temporary_base(f) {
+                    let error = format!("{name}: model replacement on {f}, the original of a placed temporary clone, is not supported yet");
+                    tracing::warn!("{error}");
+                    return Some(Err(error));
                 }
                 g.field_overrides.insert((f, format!("{sub}/")), XVal::Str(path));
                 if name == "setmodelpath" {
