@@ -1500,7 +1500,7 @@ fn posture(c: &PlayerControl) -> String {
     s.push_str(if c.weapon_out { ", weapon out" } else { ", weapon away" });
     if c.aiming && c.weapon_out {
         s.push_str(", aiming");
-    } else if c.trigger {
+    } else if c.trigger && c.weapon_out {
         s.push_str(", firing");
     }
     if c.auto_move {
@@ -1545,8 +1545,10 @@ pub fn detach_camera(
     }
     let c = *control;
     let dt = time.delta_secs();
-    turn.fired = fire_hold(turn.fired, c.trigger && c.weapon_out, dt);
     let applies = settings.on && c.pov == Pov::Third && c.portrait.is_none() && !c.cinematic && seat.hold.is_none() && !driven.is_some_and(|d| d.0);
+    // The hold ends with the weapon put away or the detached camera not applying: a quick
+    // redraw or a return to third person starts without it.
+    turn.fired = if applies && c.weapon_out { fire_hold(turn.fired, c.trigger, dt) } else { 0.0 };
     let want = if applies { free_mode(&settings, &c, settings.pause_for_idles && special_idle(script.as_deref()), turn.fired > 0.0) } else { FreeMode::Behind };
     // Detached while it turns to travel, and while a face turn or a pause began detached.
     let free = match want {
@@ -2383,6 +2385,40 @@ mod tests {
         }
         assert_eq!(left, 0.0);
         assert_eq!(free_mode(&out, &c, false, left > 0.0), FreeMode::Travel, "over 2 s after the last shot");
+    }
+
+    /// The fire hold ends when the weapon is put away (#8374 review): a shot, the weapon put
+    /// away and drawn again at once, and the body runs the way it goes, not to the camera.
+    #[test]
+    fn holstering_ends_the_fire_hold() {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(PlayState::Playing)
+            .init_resource::<Time>()
+            .init_resource::<crate::furniture::PlayerSeat>()
+            .init_resource::<MoveIntent>()
+            .init_resource::<FreeTurn>()
+            .init_resource::<FreeTurnStats>()
+            .insert_resource(DetachedCamera { on: true, weapon_out: true, ..default() })
+            .insert_resource(PlayerControl { pov: Pov::Third, weapon_out: true, ..default() })
+            .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 120.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None })
+            .add_systems(Update, detach_camera);
+        let frame = |app: &mut App, trigger: bool, out: bool| {
+            *app.world_mut().resource_mut::<MoveIntent>() = MoveIntent { forward: -1.0, ..default() };
+            {
+                let mut c = app.world_mut().resource_mut::<PlayerControl>();
+                (c.trigger, c.weapon_out) = (trigger, out);
+            }
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+            app.update();
+        };
+        frame(&mut app, false, true);
+        frame(&mut app, true, true);
+        assert_eq!(app.world().resource::<FreeTurn>().mode, FreeMode::Face, "the shot");
+        frame(&mut app, false, false);
+        assert_eq!(app.world().resource::<FreeTurn>().fired, 0.0, "put away");
+        frame(&mut app, false, true);
+        assert_eq!(app.world().resource::<FreeTurn>().mode, FreeMode::Travel, "drawn again: no hold left");
     }
 
     /// The detached camera with 360 with the weapon out on, through a shot (#8374): running
