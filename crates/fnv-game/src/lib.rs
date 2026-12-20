@@ -244,6 +244,7 @@ pub mod nvse_settings;
 mod stewie_inventory_settings;
 pub mod nvse_tokens;
 pub mod nvse_handler_lists;
+pub mod xnvse_sell_event;
 pub mod nvse_debug;
 mod local_time;
 pub mod text_codes;

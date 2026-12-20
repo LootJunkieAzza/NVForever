@@ -99,6 +99,8 @@ pub struct OtherState {
     pub echo: bool,
     /// SetPlayerCurrentAmmoRounds, for the engine's combat to take.
     pub set_magazine: Option<u32>,
+    /// The sold item's inventory reference while an `OnSell` handler runs (`Game::sold`).
+    pub(crate) sold_item: Option<FormId>,
     /// One-shot `EndVATScam` exit request for the engine (`Game::take_end_vats_cam_request`).
     pub end_vats_cam_requested: bool,
     /// AddPackageAt's, RemovePackageAt's and RemoveAllPackages' package lists, by actor
@@ -705,9 +707,9 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
             zero
         }
-        // [documented: GetSoldItemInvRef; observed: outside an OnSell 00000000; OnSell is
-        // not sent yet].
-        "getsolditeminvref" => XVal::Ref(0),
+        // [documented: GetSoldItemInvRef; observed: outside an OnSell 00000000]; inside an
+        // OnSell handler the sold item's inventory reference (`Game::sold`, #9154).
+        "getsolditeminvref" => XVal::Ref(g.sold_item_inv_ref().0),
         // [documented: GetPaired; observed: 0 in the base game, which has no tokens; no
         // item is a token here (nvse_tokens.rs)].
         "getpaired" => zero,
