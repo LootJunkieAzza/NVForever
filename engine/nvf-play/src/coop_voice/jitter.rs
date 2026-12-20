@@ -154,6 +154,17 @@ impl JitterBuffer {
         self.slots.pop_front().flatten()
     }
 
+    /// Whether the next [`pop`](Self::pop) would hand back a frame that has arrived, rather than
+    /// a conceal, a recover or silence.
+    pub fn frame_ready(&self) -> bool {
+        let ready = match self.state {
+            State::Idle => false,
+            State::Filling => self.held() >= TARGET,
+            State::Playing => true,
+        };
+        ready && matches!(self.slots.front(), Some(Some(_)))
+    }
+
     /// One 20 ms tick of playout.
     pub fn pop(&mut self) -> Playout {
         match self.state {
@@ -193,6 +204,24 @@ impl JitterBuffer {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn frame_ready_is_true_only_for_a_frame_that_has_arrived() {
+        let mut j = JitterBuffer::new();
+        assert!(!j.frame_ready());
+        for n in 0..TARGET as u16 {
+            assert!(!j.frame_ready(), "still filling");
+            j.push(n, pkt(n));
+        }
+        assert!(j.frame_ready());
+        assert!(matches!(j.pop(), Playout::Frame(_)));
+        j = JitterBuffer::new();
+        for n in [0u16, 2, 3, 4] {
+            j.push(n, pkt(n));
+        }
+        assert!(matches!(j.pop(), Playout::Frame(_)));
+        assert!(!j.frame_ready(), "frame 1 is missing, so the next pop recovers");
+    }
+
     use super::*;
 
     fn pkt(n: u16) -> Vec<u8> {

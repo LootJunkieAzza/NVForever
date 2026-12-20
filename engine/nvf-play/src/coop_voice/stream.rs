@@ -41,8 +41,10 @@ pub const PREROLL: usize = (RATE as usize) * 4 / 100;
 pub const ATTACK: usize = (RATE as usize) / 200;
 /// The ramp out over the last samples before the ring runs dry (samples, 5 ms) [design].
 pub const RELEASE: usize = (RATE as usize) / 200;
-/// Most samples the audio thread takes from the ring at once [design].
-pub const BLOCK: usize = 256;
+/// Most samples the audio thread takes from the ring at once (20 ms) [design]. It is a good
+/// way past [`RELEASE`], which is when the next block is fetched, so the ring is locked about
+/// every 15 ms and not every few samples.
+pub const BLOCK: usize = 960;
 
 /// The samples of one speaker and the gain they play at, shared by the game thread (which
 /// fills the ring and sets the gain) and the audio thread (which drains it).
@@ -110,6 +112,9 @@ pub struct VoiceStreamDecoder {
     /// The envelope, 0 to 1: it rises over [`ATTACK`] and never stands above what the
     /// samples in hand can ramp out over ([`RELEASE`]).
     env: f32,
+    /// Times the ring was locked, for the tests.
+    #[cfg(test)]
+    locks: u32,
 }
 
 impl VoiceStreamDecoder {
@@ -117,6 +122,10 @@ impl VoiceStreamDecoder {
     fn top_up(&mut self) {
         match self.line.ring.try_lock() {
             Ok(mut ring) => {
+                #[cfg(test)]
+                {
+                    self.locks += 1;
+                }
                 let take = BLOCK.saturating_sub(self.block.len()).min(ring.len());
                 self.block.extend(ring.drain(..take));
                 self.behind = ring.len();
@@ -196,7 +205,7 @@ impl Decodable for VoiceStream {
     type Decoder = VoiceStreamDecoder;
 
     fn decoder(&self) -> Self::Decoder {
-        VoiceStreamDecoder { line: self.0.clone(), gain: 0.0, block: VecDeque::with_capacity(BLOCK), behind: 0, fresh: false, playing: false, env: 0.0 }
+        VoiceStreamDecoder { line: self.0.clone(), gain: 0.0, block: VecDeque::with_capacity(BLOCK), behind: 0, fresh: false, playing: false, env: 0.0, #[cfg(test)] locks: 0 }
     }
 }
 
@@ -264,6 +273,23 @@ mod tests {
     fn full_gain(line: &VoiceLine, d: &mut VoiceStreamDecoder) {
         line.set_gain(1.0);
         d.gain = 1.0;
+    }
+
+    /// The ring is locked once per block, not every few samples (#7470 review).
+    #[test]
+    fn the_ring_is_locked_about_once_per_block() {
+        let line = VoiceLine::default();
+        let mut d = VoiceStream(line.clone()).decoder();
+        full_gain(&line, &mut d);
+        line.push(&tone(0, 10 * BLOCK));
+        let n = 5 * BLOCK;
+        let before = d.locks;
+        for _ in 0..n {
+            d.next();
+        }
+        let locks = d.locks - before;
+        let most = (n / (BLOCK - RELEASE) + 2) as u32;
+        assert!(locks <= most, "{locks} locks over {n} samples, at most {most}");
     }
 
     #[test]

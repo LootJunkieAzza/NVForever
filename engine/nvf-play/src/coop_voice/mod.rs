@@ -181,6 +181,35 @@ const STOP_AFTER: f32 = 1.0;
 /// Most 20 ms ticks played in one game frame, so a stall does not decode a burst [design].
 const MAX_TICKS: u32 = 5;
 
+/// What the next 20 ms playout tick may do.
+#[derive(Debug, PartialEq, Eq)]
+enum Tick {
+    /// Nothing more this frame.
+    Stop,
+    /// One tick of real time that has passed, spent from `owed`.
+    Paced,
+    /// A frame that is in hand, taken early to refill a ring that is below its preroll.
+    Free,
+}
+
+/// Decides the next playout tick (#7470). Time is owed only while the sound is not already a
+/// preroll ahead, so a hitch cannot run several ticks of a thin jitter buffer in one frame:
+/// that would burn its conceal budget at once and idle the stream. A frame that has already
+/// arrived may refill a low ring one at a time without waiting for the clock, which keeps
+/// the sound in step with the audio device, but a missing frame (conceal or recover) only
+/// ever costs time that has really passed.
+fn next_tick(owed: f32, playing: bool, queued: usize, frame_ready: bool, free_used: u32) -> Tick {
+    if playing && queued >= stream::PREROLL {
+        Tick::Stop
+    } else if owed >= 0.02 {
+        Tick::Paced
+    } else if playing && frame_ready && free_used < 1 {
+        Tick::Free
+    } else {
+        Tick::Stop
+    }
+}
+
 /// What the test aid feeds in place of the microphone: the WAV file's frames.
 struct TestMic {
     frames: Vec<Vec<f32>>,
@@ -462,20 +491,18 @@ fn hear(
         // from the audio device (#7470). Otherwise the game's clock does, and the frames are
         // decoded and let go, so the decoder stays in step.
         let mut ticks = 0;
-        if r.entity.is_some() {
+        let mut free = 0;
+        let playing = r.entity.is_some();
+        if playing && r.line.queued() >= stream::PREROLL {
             r.owed = 0.0;
         } else {
             r.owed += dt;
         }
         while ticks < MAX_TICKS {
-            if r.entity.is_some() {
-                if r.line.queued() >= stream::PREROLL {
-                    break;
-                }
-            } else if r.owed >= 0.02 {
-                r.owed -= 0.02;
-            } else {
-                break;
+            match next_tick(r.owed, playing, r.line.queued(), r.jitter.frame_ready(), free) {
+                Tick::Stop => break,
+                Tick::Paced => r.owed -= 0.02,
+                Tick::Free => free += 1,
             }
             ticks += 1;
             let frame = match r.jitter.pop() {
@@ -582,6 +609,29 @@ impl Plugin for CoopVoicePlugin {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_hitch_does_not_run_missing_frames_in_one_game_frame() {
+        // The sound is below its preroll and the jitter buffer holds nothing: a missing frame
+        // only costs time that has passed, so with none owed nothing is popped (#7470).
+        assert_eq!(next_tick(0.0, true, 0, false, 0), Tick::Stop);
+        // One tick owed, one tick taken, then it stops again.
+        assert_eq!(next_tick(0.02, true, 0, false, 0), Tick::Paced);
+        assert_eq!(next_tick(0.0, true, 0, false, 0), Tick::Stop);
+    }
+
+    #[test]
+    fn a_frame_in_hand_refills_a_low_ring_once_without_the_clock() {
+        assert_eq!(next_tick(0.0, true, 0, true, 0), Tick::Free);
+        assert_eq!(next_tick(0.0, true, 0, true, 1), Tick::Stop);
+    }
+
+    #[test]
+    fn a_full_ring_takes_nothing_and_a_silent_line_follows_the_game_clock() {
+        assert_eq!(next_tick(0.1, true, stream::PREROLL, true, 0), Tick::Stop);
+        assert_eq!(next_tick(0.0, false, 0, true, 0), Tick::Stop);
+        assert_eq!(next_tick(0.04, false, 0, true, 0), Tick::Paced);
+    }
+
     use super::*;
 
     #[test]

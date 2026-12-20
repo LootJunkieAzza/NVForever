@@ -101,10 +101,10 @@ original has no voice chat, and nothing here is read from it.
   within the range, gets a sound at their head: `sfx::Panned` over an endless 48 kHz stream that
   plays what the tick decoded. While that sound plays, its ring is kept 40 ms full (the ticks
   follow the audio device's clock, not the game's), and the audio thread never steps the wave
-  (#7470): it takes the ring in blocks, so the game thread filling it never puts a zero in; it
+  (#7470): it takes the ring in blocks of 20 ms (a lock about every 15 ms), so the game thread filling it never puts a zero in; it
   starts once 40 ms are queued, ramping in over 5 ms; and it ramps out over the last 5 ms it holds
   when nothing follows, then waits for 40 ms again. The ring's 40 ms come out of the jitter
-  buffer's 80, which leaves it the slack it had before. So it goes through `audio_out` like any world sound: panned for the
+  buffer's 80, which leaves it the slack it had before. The ticks that fill it are paced: time is owed only while the ring is below its 40 ms, a missing frame (conceal or recover) costs only time that has really passed, and a frame already in hand may refill a low ring at most once per game frame, so a hitch cannot burn the jitter buffer's conceal budget in one frame. So it goes through `audio_out` like any world sound: panned for the
   listener (`sfx::pan_gains`, the second listener of split screen too), through the room's reverb
   (`reverb::for_voice`, the listener's environment at the voice send; the sound starts again when
   the room changes), in the Voice volume category, not slowed by slow motion. Its loudness is the
