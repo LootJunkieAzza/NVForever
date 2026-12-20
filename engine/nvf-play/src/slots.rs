@@ -47,6 +47,7 @@ pub mod machines;
 pub mod screen;
 pub mod seat;
 
+use crate::casino_speed::CasinoSpeed;
 use crate::lockpick::Help;
 use crate::pause::{AidTime, Paused};
 use crate::script::ScriptState;
@@ -236,13 +237,16 @@ pub struct Session {
     /// The player's Luck tilt, read as the menu opens (`fnv_game::casino::luck_tilt`,
     /// casino-luck.md §5).
     luck_tilt: f64,
+    /// This player's Casino Speed tweak, read as the menu opened: the reels', result's and
+    /// win sequence's timing on this screen only (the line and its pay are unchanged).
+    pub speed: CasinoSpeed,
 }
 
 impl Session {
     /// Where each reel stands, in stops (a fraction while it turns), at `now`.
     pub fn positions(&self, now: f32) -> [f32; REELS] {
         match self.phase {
-            Phase::Spinning { since, from, to } => reel_positions(self.reel.len(), from, to, now - since),
+            Phase::Spinning { since, from, to } => reel_positions(self.reel.len(), from, to, self.speed.clock(now - since)),
             _ => self.stops.map(|s| s as f32),
         }
     }
@@ -516,7 +520,7 @@ fn open(
     script: Option<ResMut<ScriptState>>,
     aid: Res<SlotsAid>,
     time: AidTime,
-    (mut stats, mut corner, bindings, mut sounds): (ResMut<SlotsStats>, Option<ResMut<crate::corner_messages::CornerMessages>>, Res<crate::bindings::Bindings>, MessageWriter<PlaySound>),
+    (mut stats, mut corner, bindings, mut sounds, tweaks): (ResMut<SlotsStats>, Option<ResMut<crate::corner_messages::CornerMessages>>, Res<crate::bindings::Bindings>, MessageWriter<PlaySound>, Option<Res<crate::tweaks::TweakSettings>>),
     play: Option<Res<crate::PlayWorld>>,
     mut waiting: Local<Option<(rules::SlotsRequest, f32)>>,
     mut place: Place,
@@ -659,6 +663,7 @@ fn open(
         increases: 0,
         rng,
         luck_tilt,
+        speed: tweaks.as_deref().map_or_else(CasinoSpeed::default, |t| t.casino_speed),
     });
     next.set(PlayState::Menu);
 }
@@ -848,7 +853,7 @@ fn step(
         if stopped.0 != since {
             *stopped = (since, 0);
         }
-        while stopped.1 < REELS && now - since >= REEL_STOPS[stopped.1] {
+        while stopped.1 < REELS && s.speed.clock(now - since) >= REEL_STOPS[stopped.1] {
             let i = stopped.1;
             info!("slots: reel {} stops {:.3}s after the pull (its stop {:.3}s, the pull sound's clunk about {:.3}s)", i + 1, now - since, REEL_STOPS[i], [2.375, 3.315, 4.255][i]);
             stopped.1 += 1;
@@ -863,7 +868,7 @@ fn step(
         info!("slots: spins open again (the win's sequence is over)");
     }
     match s.phase {
-        Phase::Spinning { since, .. } if now - since >= REEL_CLIP_END => {
+        Phase::Spinning { since, .. } if s.speed.clock(now - since) >= REEL_CLIP_END => {
             let line = s.line();
             let multiple = rules::multiple(line);
             let back = s.bet * multiple;
@@ -915,17 +920,19 @@ fn step(
             s.status = Some(if s.banned { trf("{result} You have been banned from {casino}.", &[("result", &result), ("casino", &s.casino_name)]) } else { result });
             // A win: its celebration, as long as the prize is big; the result
             // stays up at least as long.
-            let party = rules::celebration(multiple);
+            let party_raw = rules::celebration(multiple);
+            let party = s.speed.scale(party_raw);
             if party > 0.0 {
                 s.celebrating = Some(now + party);
                 info!("slots seat: celebration {party:.2}s ({multiple} x)");
-                s.win_hold = Some(now + win_hold(party));
-                info!("slots: the next spin waits {:.1}s for the win's sequence", win_hold(party));
+                let hold = s.speed.scale(win_hold(party_raw));
+                s.win_hold = Some(now + hold);
+                info!("slots: the next spin waits {hold:.1}s for the win's sequence");
             }
             spin_out.write(SlotsSpin { machine: s.machine, phase: SpinPhase::Result { multiple, back, celebrate: party } });
             // The bet and Exit come back after the result's own time; a win holds only the
             // next spin ([`win_hold`]). Banned, the menu closes after the celebration.
-            let shown = if s.banned { RESULT_SECONDS.max(party + CELEBRATION_MARGIN) } else { RESULT_SECONDS };
+            let shown = s.speed.scale(if s.banned { RESULT_SECONDS.max(party_raw + CELEBRATION_MARGIN) } else { RESULT_SECONDS });
             s.phase = Phase::Paid { until: now + shown };
         }
         Phase::Paid { until } if now >= until => {
@@ -1035,6 +1042,7 @@ pub fn report_progress_fixture(step: usize) -> SlotsScreen {
         celebrating: None,
         win_hold: None,
         spins: 0,
+        speed: CasinoSpeed::default(),
     }))
 }
 
@@ -1057,6 +1065,71 @@ mod tests {
         assert!(parse_aid("1:reels:8-1-1").is_err());
         assert!(parse_aid("1:reels:1-1").is_err());
         assert!(parse_aid("1:pull").is_err());
+    }
+
+    /// A spin from the stops 0 begun at 0 on a reel of one symbol, at `speed`, the screen
+    /// stepped once at `until` seconds.
+    fn spun(speed: CasinoSpeed, until: f32) -> SlotsScreen {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<crate::pause::PlayClock>()
+            .init_resource::<SlotsStats>()
+            .init_resource::<NextState<PlayState>>()
+            .insert_resource(crate::sim::test_world::sim(vec![crate::sim::test_world::item_base(0x300)], Vec::new()))
+            .insert_resource(SlotsScreen(Some(Session {
+                casino: FormId(42),
+                machine: None,
+                stance: None,
+                celebrating: None,
+                win_hold: None,
+                spins: 1,
+                casino_name: String::new(),
+                chip: FormId(0x300),
+                symbols: vec![],
+                reel: vec![3; 14],
+                max_winnings: 0,
+                limits: Limits::new(1, 10),
+                bet: 2,
+                stops: [0; REELS],
+                phase: Phase::Spinning { since: 0.0, from: [0; REELS], to: [0; REELS] },
+                chips: 100,
+                earnings: 0,
+                status: None,
+                help: None,
+                payouts: false,
+                banned: false,
+                forced: None,
+                increases: 0,
+                rng: ChaCha8Rng::seed_from_u64(1),
+                luck_tilt: 0.0,
+                speed,
+            })))
+            .add_message::<PlaySound>()
+            .add_message::<SlotsSpin>()
+            .add_systems(Update, step);
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(until));
+        app.update();
+        std::mem::take(app.world_mut().resource_mut::<SlotsScreen>().into_inner())
+    }
+
+    #[test]
+    fn casino_speed_runs_the_reels_and_the_result_sooner_with_the_same_line() {
+        // 1.6 s in: the original's reels (4.37 s) still turn, at 3x (1.46 s) they have stopped.
+        let slow = spun(CasinoSpeed::X1, 1.6).0.unwrap();
+        let fast = spun(CasinoSpeed::X3, 1.6).0.unwrap();
+        assert!(matches!(slow.phase, Phase::Spinning { .. }));
+        let Phase::Paid { until } = fast.phase else { panic!("the fast spin is paid by 1.6 s") };
+        // The result stays a third as long as the original's 2 s, a win's sequence too.
+        assert!((until - (1.6 + CasinoSpeed::X3.scale(RESULT_SECONDS))).abs() < 1e-4, "until {until}");
+        if let Some(hold) = fast.win_hold {
+            assert!((hold - 1.6 - CasinoSpeed::X3.scale(win_hold(rules::celebration(rules::multiple(fast.line()))))).abs() < 1e-4);
+        }
+        // The line and its pay are the spin's own at any speed.
+        let done = spun(CasinoSpeed::X1, 5.0).0.unwrap();
+        assert_eq!((done.line(), done.chips, done.status), (fast.line(), fast.chips, fast.status));
+        // A reel's place at an instant is the original's at the sped-up clock.
+        let turning = spun(CasinoSpeed::X3, 0.5).0.unwrap();
+        assert_eq!(turning.positions(1.0), reel_positions(14, [0; REELS], [0; REELS], 3.0));
     }
 
     #[test]

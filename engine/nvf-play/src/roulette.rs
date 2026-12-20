@@ -33,6 +33,7 @@
 
 pub mod screen;
 
+use crate::casino_speed::CasinoSpeed;
 use crate::lockpick::Help;
 use crate::pause::{AidTime, Paused};
 use crate::script::ScriptState;
@@ -142,6 +143,9 @@ pub struct Session {
     /// camera stand where it does, the room around it the backdrop (nvforever
     /// `roulette_view.rs`).
     pub table_ref: Option<FormId>,
+    /// This player's Casino Speed tweak, read as the menu opened: the wheel's and the
+    /// result's timing on this screen only (the spin's pocket and pay are unchanged).
+    pub speed: CasinoSpeed,
 }
 
 impl Session {
@@ -342,7 +346,7 @@ fn seed(aid: &RouletteAid, casino: FormId, now: f32) -> u64 {
 }
 
 /// Roulette's stats, corner messages, key bindings and the play world.
-type RouletteExtras<'w> = (ResMut<'w, RouletteStats>, Option<ResMut<'w, crate::corner_messages::CornerMessages>>, Res<'w, crate::bindings::Bindings>, Option<Res<'w, crate::PlayWorld>>);
+type RouletteExtras<'w> = (ResMut<'w, RouletteStats>, Option<ResMut<'w, crate::corner_messages::CornerMessages>>, Res<'w, crate::bindings::Bindings>, Option<Res<'w, crate::PlayWorld>>, Option<Res<'w, crate::tweaks::TweakSettings>>);
 
 #[allow(clippy::too_many_arguments)]
 fn open(
@@ -354,7 +358,7 @@ fn open(
     script: Option<ResMut<ScriptState>>,
     aid: Res<RouletteAid>,
     time: AidTime,
-    (mut stats, mut corner, bindings, play): RouletteExtras,
+    (mut stats, mut corner, bindings, play, tweaks): RouletteExtras,
     mut waiting: Local<Option<(rules::RouletteRequest, f32)>>,
 ) {
     let Some(rt) = script.and_then(|s| s.into_inner().rt.as_mut()) else { return };
@@ -434,6 +438,7 @@ fn open(
         rng: ChaCha8Rng::seed_from_u64(seed(&aid, asked.casino, now)),
         luck_tilt,
         table_ref,
+        speed: tweaks.as_deref().map_or_else(CasinoSpeed::default, |t| t.casino_speed),
     });
     next.set(PlayState::Menu);
 }
@@ -714,7 +719,7 @@ fn step(time: AidTime, mut screen: ResMut<RouletteScreen>, mut next: ResMut<Next
     let Some(s) = screen.0.as_mut() else { return };
     let now = time.elapsed_secs();
     match s.phase {
-        Phase::Spinning { since, clip, pocket } if now - since >= SPIN_SECONDS => {
+        Phase::Spinning { since, clip, pocket } if now - since >= s.speed.scale(SPIN_SECONDS) => {
             let staked = s.table.total();
             let (paid, net) = s.table.settle(pocket);
             let back: u32 = paid.iter().map(|p| p.back).sum();
@@ -758,7 +763,7 @@ fn step(time: AidTime, mut screen: ResMut<RouletteScreen>, mut next: ResMut<Next
             let shown = format!("{} {}", rules::pocket_name(pocket), tr(rules::colour(pocket).name()));
             s.status = Some([shown, if s.banned { trf("{result} You have been banned from {casino}.", &[("result", &result), ("casino", &s.casino_name)]) } else { result }]);
             s.last = Some(pocket);
-            s.phase = Phase::Paid { until: now + RESULT_SECONDS, since, clip, pocket };
+            s.phase = Phase::Paid { until: now + s.speed.scale(RESULT_SECONDS), since, clip, pocket };
         }
         Phase::Paid { until, .. } if now >= until => {
             if s.banned {
@@ -827,6 +832,7 @@ pub fn report_progress_fixture(step: usize) -> RouletteScreen {
         rng: ChaCha8Rng::seed_from_u64(step as u64),
         luck_tilt: 0.0,
         table_ref: None,
+        speed: CasinoSpeed::default(),
     }))
 }
 
@@ -848,6 +854,61 @@ mod tests {
         assert!(parse_aid("1:at:Z9").is_err());
         assert!(parse_aid("1:pocket:38").is_err());
         assert!(parse_aid("1:deal").is_err());
+    }
+
+    /// A spin of the wheel on `pocket`, started at 0, at `speed`: the screen, stepped to `until`.
+    fn spun(speed: CasinoSpeed, pocket: u8, until: f32) -> RouletteScreen {
+        let chip = FormId(0x300);
+        let mut table = Table::new(1, 100);
+        table.bets.push((rules::spot("S01").unwrap(), 5));
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<crate::pause::PlayClock>()
+            .init_resource::<RouletteStats>()
+            .init_resource::<NextState<PlayState>>()
+            .insert_resource(crate::sim::test_world::sim(vec![crate::sim::test_world::item_base(0x300)], Vec::new()))
+            .insert_resource(RouletteScreen(Some(Session {
+                casino: FormId(42),
+                casino_name: String::new(),
+                chip,
+                model: None,
+                max_winnings: 0,
+                table,
+                bet: 5,
+                cursor: FIRST_POINT.into(),
+                phase: Phase::Spinning { since: 0.0, clip: 1, pocket },
+                chips: 100,
+                earnings: 0,
+                status: None,
+                help: None,
+                last: None,
+                banned: false,
+                forced: None,
+                rng: ChaCha8Rng::seed_from_u64(1),
+                luck_tilt: 0.0,
+                table_ref: None,
+                speed,
+            })))
+            .add_message::<PlaySound>()
+            .add_systems(Update, step);
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(until));
+        app.update();
+        std::mem::take(app.world_mut().resource_mut::<RouletteScreen>().into_inner())
+    }
+
+    #[test]
+    fn casino_speed_ends_the_spin_and_the_result_sooner_with_the_same_pocket() {
+        // 4 s in: the original's spin (9.83 s) is still turning, at 3x (3.28 s) it is over.
+        let slow = spun(CasinoSpeed::X1, 17, 4.0);
+        let fast = spun(CasinoSpeed::X3, 17, 4.0);
+        assert!(matches!(slow.0.as_ref().unwrap().phase, Phase::Spinning { .. }));
+        let Some(Session { phase: Phase::Paid { until, pocket, .. }, last, .. }) = fast.0 else { panic!("the fast spin is paid by 4 s") };
+        assert_eq!((pocket, last), (17, Some(17)), "the pocket is the spin's own");
+        // The result shows a third as long: 1 s, not 3 s.
+        assert!((until - (4.0 + CasinoSpeed::X3.scale(RESULT_SECONDS))).abs() < 1e-4, "until {until}");
+        // The same pocket pays the same whatever the speed once both are over.
+        let (a, b) = (spun(CasinoSpeed::X1, 17, 10.0).0.unwrap(), spun(CasinoSpeed::X3, 17, 10.0).0.unwrap());
+        assert_eq!((a.chips, a.status), (b.chips, b.status));
     }
 
     #[test]
