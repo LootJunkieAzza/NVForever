@@ -868,6 +868,8 @@ impl<'a> Game<'a> {
             self.emit(EventKind::NoLine { speaker: actor, topic });
             return Err(format!("{} has no line of {} to say", data.name(actor), data.name(topic)));
         };
+        // Its talk with another actor, when the AI started it, ends here (#9090).
+        self.interrupt_ai_conversation(actor);
         // Through a talking activator a Goodbye greeting opens a conversation too, which
         // the line ends (`crate::talking_activators`).
         if !forced && through.is_none() && Some(topic) == data.greeting && dv.info(&info).is_some_and(|d| d.goodbye) {
@@ -2173,9 +2175,42 @@ impl<'a> Game<'a> {
             self.emit(EventKind::NoLine { speaker, topic });
             return Err(format!("{} has no line of {} to say to {}", data.name(speaker), data.name(topic), data.name(target)));
         };
+        // A script's conversation is not the AI's, whatever these two said before.
+        self.ai_talkers.remove(&speaker);
+        self.ai_talkers.remove(&target);
         self.emit(EventKind::ActorConversationStarted { speaker, target, topic });
         self.say_line(speaker, Some(target), topic, info, LineKind::Conversation(1));
         Ok(info)
+    }
+
+    /// [`Game::start_actor_conversation`] for a conversation the AI starts (a Dialogue
+    /// package, a chat between two actors), not a script: the player's talk with either
+    /// side ends it ([`Game::open_dialogue`], #9090).
+    pub fn start_ai_conversation(&mut self, speaker: FormId, target: FormId, topic: Option<FormId>) -> Result<FormId, String> {
+        let info = self.start_actor_conversation(speaker, target, topic)?;
+        self.ai_talkers.extend([speaker, target]);
+        Ok(info)
+    }
+
+    /// The player talks to `actor`: a conversation between actors that the AI started
+    /// and `actor` is in ends here, the line being said cut without its end script
+    /// (`ended::CUT`) [hypothesis, #9090: in TTW's water standoff (FFEU03) the settlers'
+    /// talk, a Dialogue package's, went on after the player talked them into sharing and
+    /// its last line's end script started the fight the persuasion had settled; the
+    /// persuasion's `EvaluatePackage` cannot stop it, as the package's conditions do not
+    /// read the outcome]. A script's conversation (StartConversation) goes on: a quest
+    /// may wait on its lines' end scripts.
+    fn interrupt_ai_conversation(&mut self, actor: FormId) {
+        if !self.ai_talkers.contains(&actor) || !self.in_actor_conversation(actor) {
+            return;
+        }
+        let other = self.speech.iter().find(|s| s.conversation.is_some() && (s.speaker == actor || s.target == Some(actor))).map(|s| if s.speaker == actor { s.target.unwrap_or(actor) } else { s.speaker });
+        tracing::info!("dialogue: the player talks to {}: its conversation with {} ends", self.data.name(actor), other.map_or_else(String::new, |o| self.data.name(o).to_string()));
+        self.cut_line_where(|s| s.conversation.is_some() && (s.speaker == actor || s.target == Some(actor)));
+        self.ai_talkers.remove(&actor);
+        if let Some(o) = other {
+            self.ai_talkers.remove(&o);
+        }
     }
 
     /// The HELLO line `speaker` would open a conversation with `target` with now (Link
