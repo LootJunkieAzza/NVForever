@@ -292,6 +292,21 @@ pub(crate) fn change_effect_modifier(
     });
 }
 
+/// Inside `change_effect_modifier`, after the full bonus is gone. Only repair a
+/// crossing of zero, without telling handlers of an intermediate value. Use native
+/// pools, not a guest's readback. The NPC fallback is a design choice (aid-items.md §3).
+pub(crate) fn keep_health_on_release(g: &mut Game, actor: FormId, applied: f64) {
+    use crate::actor_values::HEALTH;
+    if acting_value(g, actor, HEALTH).is_some() {
+        return;
+    }
+    let Ok(after) = underlying_current(g, actor, HEALTH) else { return };
+    let before = after + applied;
+    if before > 0.0 && after <= 0.0 {
+        set_damage_untold(g, actor, HEALTH, damage(g, actor, HEALTH) + after - before.min(1.0));
+    }
+}
+
 fn add_temporary_untold(g: &mut Game, actor: FormId, code: u16, d: f64) {
     let e = g.extra.entry(actor).or_default();
     let m = e.av_temporary.get(&code).copied().unwrap_or(0.0) + d;
@@ -366,6 +381,7 @@ fn set_base_untold(g: &mut Game, actor: FormId, code: u16, v: f64) -> Result<(),
         }
     }
     g.extra.entry(actor).or_default().actor_values.insert(code, v);
+    g.invalidate_aggression(actor, code);
     sync_carry(g, actor, code);
     Ok(())
 }
@@ -1422,11 +1438,17 @@ pub fn factions_relation(g: &Game, mine: &[FormId], o: FormId) -> i64 {
 /// A flagged faction's own reaction does not count: a crime among the player's friends
 /// stays a crime.
 pub fn player_enemy_of_factions(g: &Game, mine: &[FormId], theirs: &[FormId]) -> bool {
+    player_enemy_of_factions_by(g, mine, theirs, &|x, y| reaction(g, x, y))
+}
+
+/// [`player_enemy_of_factions`] with the faction reactions read by `react` (another
+/// player's own disguises, `crate::coop_standing::reaction_wearing`).
+pub fn player_enemy_of_factions_by(g: &Game, mine: &[FormId], theirs: &[FormId], react: &dyn Fn(FormId, FormId) -> i64) -> bool {
     let enemy_of = &g.player.enemy_of;
     if enemy_of.is_empty() || !mine.iter().any(|f| enemy_of.contains(f)) {
         return false;
     }
-    let towards = |x: FormId, want: i64| theirs.iter().any(|&y| reaction(g, x, y) == want);
+    let towards = |x: FormId, want: i64| theirs.iter().any(|&y| react(x, y) == want);
     if mine.iter().any(|&x| !enemy_of.contains(&x) && towards(x, 2)) {
         return false;
     }
@@ -1444,7 +1466,13 @@ pub fn player_enemy_of_factions(g: &Game, mine: &[FormId], theirs: &[FormId]) ->
 /// [`factions_relation`] with `o`'s factions given (`theirs`): reads no kept factions, so
 /// it takes no lock (a detection round's pairs on several threads, #1799).
 pub fn factions_between(g: &Game, mine: &[FormId], o: FormId, theirs: &[FormId]) -> i64 {
-    if o == FormId::PLAYER_REF && player_enemy_of_factions(g, mine, theirs) {
+    factions_between_by(g, mine, o, theirs, &|x, y| reaction(g, x, y))
+}
+
+/// [`factions_between`] with the faction reactions read by `react` (another player's own
+/// disguises, `crate::coop_standing::reaction_wearing`).
+pub fn factions_between_by(g: &Game, mine: &[FormId], o: FormId, theirs: &[FormId], react: &dyn Fn(FormId, FormId) -> i64) -> i64 {
+    if o == FormId::PLAYER_REF && player_enemy_of_factions_by(g, mine, theirs, react) {
         return 1;
     }
     // Ally (2) outranks Friend (3) when an actor has both reactions toward the target
@@ -1453,7 +1481,7 @@ pub fn factions_between(g: &Game, mine: &[FormId], o: FormId, theirs: &[FormId])
     let mut best = 0;
     for &x in mine {
         for &y in theirs {
-            match reaction(g, x, y) {
+            match react(x, y) {
                 2 => return 2,
                 3 => best = 3,
                 1 if best == 0 => best = 1,
@@ -1841,6 +1869,15 @@ pub fn same_faction(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     let Some(other) = a.opt_form(0) else { return yes(false) };
     let mine = factions_of(g, r);
     yes(factions_of(g, other).iter().any(|f| mine.contains(f)))
+}
+
+/// `actor.SameFactionAsPC`: 1 when the calling actor is in a faction the player is in too
+/// [documented: GECK wiki SameFactionAsPC, "Returns 1 if the calling actor is in the same
+/// faction as the player"]; as [`same_faction`] with the player as the other actor (#8788).
+pub fn same_faction_as_pc(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let r = ctx.subject()?;
+    let mine = factions_of(g, r);
+    yes(factions_of(g, FormId::PLAYER_REF).iter().any(|f| mine.contains(f)))
 }
 
 /// `actor.SameSex other`: 1 when the calling actor is the same sex as `other`

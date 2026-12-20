@@ -13,9 +13,9 @@
 //!   nif_material.wesl holds metallic at 0 in a view without a cube, so such views shade as
 //!   with the row off. The world camera's cube and its content are nvforever
 //!   reflection_sky.rs; the PBR reflection field (pbr_field/reflect.rs) fills its own camera's.
-//! - The gate's state ([`gate_state`]): nvforever lights.rs patches bevy_pbr's
-//!   `pbr_functions` so the view's environment map light reaches opted-in fragments only
-//!   (nvforever `lights/reflection_gate.rs`). Until it is installed no cube is attached; if it
+//! - The gate's state ([`gate_state`]): nvforever lights.rs turns on the gate in bevy_pbr's
+//!   vendored `pbr_functions` (`NVF_LIGHTS_DISPLAY`, #6219) so the view's environment map
+//!   light reaches opted-in fragments only. Until it is installed no cube is attached; if it
 //!   fails, none ever is, since an ungated `pbr_functions` would give the cube to every lit
 //!   shader.
 //! - [`ReflectionCube`]: a component holding the cube pair (a specular cube, RGBA16F 32x32
@@ -62,9 +62,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
-/// The shader def by which a fragment takes the view's environment map light (nvforever
-/// `lights/reflection_gate.rs` writes it into `pbr_functions`; a test there checks the two
-/// agree).
+/// The shader def by which a fragment takes the view's environment map light (bevy_pbr's
+/// vendored `pbr_functions.wesl` gates on it under `NVF_LIGHTS_DISPLAY`; a test in nvforever
+/// lights.rs checks the two agree).
 pub const REFLECT_DEF: &str = "NVF_PBR_REFLECT";
 
 /// The run's state of reflections on authored materials ([`set_enabled`]).
@@ -182,7 +182,7 @@ pub fn specular_levels(colour: impl Fn(Vec3, u32) -> Vec3) -> Vec<Vec<u8>> {
                         let c = colour(world_direction(face, s, t), level);
                         for v in [c.x, c.y, c.z, 1.0] {
                             let v = if v.is_finite() { v.max(0.0) } else { 0.0 };
-                            bytes.extend_from_slice(&half::f16::from_f32(v).to_le_bytes());
+                            bytes.extend_from_slice(&half_bytes(v));
                         }
                     }
                 }
@@ -249,6 +249,17 @@ struct Fade {
     seconds: f32,
 }
 
+/// The largest finite half float (IEEE 754 binary16).
+const HALF_MAX: f32 = 65504.0;
+
+/// `v`'s RGBA16F bytes, always a finite half: a value that is not finite is written as 0 and one
+/// past the half's range is held at its largest (#8336; `half` turns it into an infinity, which
+/// the trilinear reads and the cube's blend would carry into the picture).
+fn half_bytes(v: f32) -> [u8; 2] {
+    let v = if v.is_finite() { v.clamp(-HALF_MAX, HALF_MAX) } else { 0.0 };
+    half::f16::from_f32(v).to_le_bytes()
+}
+
 /// The RGBA16F bytes of every level as floats, in order.
 fn decode_levels(levels: &[Vec<u8>]) -> Vec<f32> {
     levels.iter().flat_map(|b| b.as_chunks::<2>().0.iter().map(|h| half::f16::from_le_bytes(*h).to_f32())).collect()
@@ -262,7 +273,7 @@ fn blend_levels(from: &[f32], to: &[f32], w: f32, shape: &[Vec<u8>]) -> Vec<Vec<
         .map(|level| {
             let mut bytes = Vec::with_capacity(level.len());
             for v in values.by_ref().take(level.len() / 2) {
-                bytes.extend_from_slice(&half::f16::from_f32(v).to_le_bytes());
+                bytes.extend_from_slice(&half_bytes(v));
             }
             bytes
         })

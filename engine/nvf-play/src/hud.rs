@@ -232,7 +232,7 @@ const AMMO_LABEL_DROP: f32 = 17.0;
 const ENEMY_PIPS: usize = 31;
 /// The enemy's name: the line it stands on in its piece, centred.
 const ENEMY_NAME_BASE: f32 = 53.0;
-/// Living Anatomy's "Health … DT …" line stands on this y of the enemy's piece, a line under
+/// Living Anatomy's "HP:… DT:…" line stands on this y of the enemy's piece, a line under
 /// the name [observed: the owner's screenshot 2026-10-24 of the original, the two lines
 /// about 20 of 528 rows apart: 36 interface units].
 const ENEMY_STATS_BASE: f32 = ENEMY_NAME_BASE + 36.0;
@@ -689,8 +689,11 @@ fn gather(
             // An aid item's temporary modifier (Buffout's Health, Jet's Action Points) raises
             // the maximum with the value [hypothesis: the bar stays a share of the whole].
             let temporary = |g: &fnv_game::Game, code| fnv_game::functions::actor_value_temporary(g, FormId::PLAYER_REF, code);
-            let max = rt.game.max_health(FormId::PLAYER_REF) + temporary(&rt.game, fnv_game::actor_values::HEALTH);
-            let health = fnv_game::functions::actor_health(&mut rt.game, FormId::PLAYER_REF).unwrap_or(max);
+            // The whole is base + modifiers + temporary, as the Pip-Boy's HP and the most
+            // healing gives back: not the Health formula alone, which a SetActorValue's base
+            // or an ability's modifier leaves behind (#9002).
+            let fallback = rt.game.max_health(FormId::PLAYER_REF) + temporary(&rt.game, fnv_game::actor_values::HEALTH);
+            let (health, max) = fnv_game::functions::health_and_whole(&mut rt.game, FormId::PLAYER_REF).unwrap_or((fallback, fallback));
             let health_share = if max > 0.0 { (health / max) as f32 } else { 0.0 };
             // Log tick changes even under the console [design: smoke hud-bars-partial].
             let n = lit(health_share, PIPS);
@@ -1936,7 +1939,7 @@ fn texts(
             shown.1 = enemy;
         }
     }
-    // Living Anatomy: "Health … DT …" centred under the name, in its colour.
+    // Living Anatomy: "HP:… DT:…" centred under the name, in its colour.
     let anatomy = target.0.as_ref().and_then(|t| t.anatomy_line());
     if shown.3 != anatomy {
         if let Ok(e) = stats.single() {
@@ -2378,7 +2381,7 @@ mod tests {
         let (lefts, width) = tick_lefts(ENEMY_MARKS.1 - ENEMY_MARKS.0, TICK_BLOCK, ENEMY_PIPS);
         let ticks = from + (lefts[0] + lefts[ENEMY_PIPS - 1] + width) / 2.0;
         assert!((ticks - ENEMY_MIDDLE).abs() < 0.5, "ticks {ticks} middle {ENEMY_MIDDLE}");
-        for name in ["Fiend", "Gecko", "Cazador", "NCR Trooper", "Legion Veteran Decanus", "Health 120  DT 4.0"] {
+        for name in ["Fiend", "Gecko", "Cazador", "NCR Trooper", "Legion Veteran Decanus", "HP:120 DT:4.00"] {
             let line = font.lines(name, None).remove(0);
             let x = centred_x(&font, &line, ENEMY_MIDDLE);
             let first = &line.glyphs[0];

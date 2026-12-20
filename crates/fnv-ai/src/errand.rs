@@ -25,8 +25,8 @@
 //!   nearest actor, within the flee distance, that is its enemy: one of the two would
 //!   attack the other) it runs, to the
 //!   package's location or straight away (already inside the location's area: away
-//!   within it, #7049); with nothing threatening it its goal is met
-//!   and it stands. It never starts a fight.
+//!   within it, #7049; "near current location": it is there already and stays, #8851);
+//!   with nothing threatening it its goal is met and it stands. It never starts a fight.
 
 use crate::carry::{Activity, Ai, AiEvent};
 use crate::goal::{self, Ambush, Area, Escort, Find, Flee, Goal, UseAt, Wanted};
@@ -649,6 +649,11 @@ impl Ai {
                 return;
             }
             self.unseen_greets.remove(&actor);
+            // A co-op host's story NPC waits for every player to be near, as a Dialogue
+            // package's greet does (`crate::carry`, `Game::story_gate_npc`).
+            if object == FormId::PLAYER_REF && game.story_gate_npc(actor) {
+                return;
+            }
             match game.force_greet(actor, None) {
                 Ok(line) => {
                     let greeting = crate::carry::greets(game, actor);
@@ -831,7 +836,7 @@ impl Ai {
         let mut enemy = None;
         for c in candidates {
             let Some(at) = goal::place_of_ref(game, c) else { continue };
-            if at.space != feet.space || !a.trigger.holds(game, feet, at) {
+            if at.space != feet.space || !a.trigger.holds_actor(game, feet, c, at) {
                 continue;
             }
             let counts = match a.target {
@@ -841,7 +846,7 @@ impl Ai {
             };
             if counts && game.spring_ambush(actor, c, anchor, |game, cell, pos| {
                 let measured = Place { space: goal::space_of_cell(game.world.placed, cell), pos };
-                measured.space == feet.space && a.trigger.holds(game, feet, measured)
+                measured.space == feet.space && a.trigger.holds_actor(game, feet, c, measured)
             }) {
                 enemy = Some((c, hdist(at.pos, feet.pos)));
                 break;
@@ -920,8 +925,10 @@ impl Ai {
                 // In its package's interior cell: the area is the cell's walkable space,
                 // the same rule without a radius (#7049) [design].
                 (None, Goal::Inside { at, .. }) => area = Some((*at, f32::INFINITY)),
-                // There already, at a marker (no area to run about in): it stays (its
-                // goal met), facing the threat.
+                // There already, at a marker (no area to run about in) or "near current
+                // location" (`Goal::Here`: there wherever it stands [observed: the
+                // Goodsprings settler, `goal::flee`]): it stays (its goal met), facing
+                // the threat.
                 (None, _) => {
                     self.flee_stays(game, actor, package, from, at);
                     return;
