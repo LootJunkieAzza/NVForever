@@ -385,6 +385,9 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          # Its own key (#8817): the linker changes every package's fingerprint, not
+          # rust-cache's key, so main's cache would be restored and then be no use.
+          key: rust-lld
           workspaces: engine -> target
           # Only main saves (#8815): a pull request's cache is readable by no other pull request
           # and evicts main's from the repo's 10 GB; pull requests restore main's.
