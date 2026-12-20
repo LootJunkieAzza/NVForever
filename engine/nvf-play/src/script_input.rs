@@ -233,6 +233,10 @@ fn physical_downs(physical: &PhysicalMessages, cursors: &mut PhysicalCursors) ->
     last.into_iter().filter_map(|(c, down)| down.then_some(c)).collect()
 }
 
+/// Whether a menu is open and where (`crate::pad::menu_open_at`), and the buttons it has
+/// for its own, written for `tell_player_state`.
+type MenuNow<'w> = (Option<Res<'w, State<crate::PlayState>>>, Option<Res<'w, crate::pause::Paused>>, crate::pad::MenuPages<'w>, Option<ResMut<'w, MenuPadButtons>>);
+
 #[allow(clippy::too_many_arguments)]
 fn script_input(
     mut script: Option<ResMut<crate::script::ScriptState>>,
@@ -250,7 +254,7 @@ fn script_input(
     console: Option<Res<crate::console::Console>>,
     physical: PhysicalMessages,
     mut cursors: Local<PhysicalCursors>,
-    (play, paused, pages, mut menu_pad): (Option<Res<State<crate::PlayState>>>, Option<Res<crate::pause::Paused>>, crate::pad::MenuPages, Option<ResMut<MenuPadButtons>>),
+    (play, paused, pages, mut menu_pad): MenuNow,
 ) {
     // Last frame's taps end, except where the player's own press holds the input now
     // [design, #7548]: a tap of a key the player already held never joins `tapped` (below),
