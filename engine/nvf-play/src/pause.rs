@@ -6413,7 +6413,14 @@ fn choose(
                 let row = view.delete_ask.take().unwrap_or(*selected);
                 if let Some((path, _)) = menu.list.saves.get(row).cloned() {
                     match delete_save(&path) {
-                        Ok(()) => info!("pause menu: deleted {}", path.display()),
+                        Ok(()) => {
+                            info!("pause menu: deleted {}", path.display());
+                            // The extender's DeleteGame and DeleteGameName, once the file is gone (#9155).
+                            commands.queue(move |world: &mut World| {
+                                let n = crate::save::save_file_events(world, "DeleteGame", "DeleteGameName", &path);
+                                info!("scripts: DeleteGame, DeleteGameName ({n} handlers ran)");
+                            });
+                        }
                         Err(e) => warn!("pause menu: could not delete {}: {e}", path.display()),
                     }
                     menu.list.open(menu.cfg.dir.as_deref());
@@ -9936,6 +9943,46 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<PauseView>().delete_ask, Some(0));
         assert!(app.world().resource::<LoadList>().import.status.is_none());
+    }
+
+    /// #9155: deleting a save from the load page fires the extender's DeleteGame with the
+    /// file's full path and DeleteGameName with its name in the saves folder, each with the
+    /// name's length, once the file is gone.
+    #[test]
+    fn deleting_a_save_fires_delete_game_and_delete_game_name() {
+        use crate::script_draw::tests::{play_over, record, sub, top};
+        let play = play_over(&[top(b"NPC_", &record(b"NPC_", 0, 7, &[sub(b"EDID", b"Player\0".to_vec())]))]);
+        let dir = std::env::temp_dir().join(format!("nvf-delete-events-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Save 3.nvfsave");
+        std::fs::write(&path, b"a save to delete").unwrap();
+        let mut scripts = crate::script::ScriptState::over_plugins(play.lo.plugins);
+        let game = &mut scripts.rt.as_mut().unwrap().game;
+        for (event, key) in [("DeleteGame", "full"), ("DeleteGameName", "relative")] {
+            game.run_source(&format!("SetEventHandler \"{event}\" (begin function {{string_var sName, int iLen}}\nSetModLocalData \"del.{key}\" sName\nSetModLocalData \"del.{key}.len\" iLen\nend)"), Default::default()).unwrap();
+        }
+        let sim = crate::sim::SimState::new(play.lo, play.schema, play.index);
+        let mut app = resume_app();
+        app.insert_resource(play).insert_resource(sim).insert_resource(scripts)
+            .insert_resource(crate::save::SaveConfig::with_dir(Some(dir.clone())));
+        press_only(&mut app, KeyCode::KeyL);
+        app.update();
+        app.world_mut().resource_mut::<LoadList>().saves = vec![(path.clone(), SaveHeader::new(SaveKind::Manual))];
+        press_only(&mut app, KeyCode::Delete);
+        app.update();
+        assert_eq!(app.world().resource::<PauseView>().delete_ask, Some(0));
+        press_only(&mut app, KeyCode::KeyY);
+        app.update();
+        assert!(!path.exists(), "the save is deleted");
+        let query = |app: &mut App, key: &str| app.world_mut().resource_mut::<crate::script::ScriptState>().rt.as_mut().unwrap().game
+            .run_query(&format!("Begin Function {{ }}\nSetFunctionValue (GetModLocalData \"{key}\")\nEnd\n"), Default::default()).unwrap();
+        use fnv_script::vm::XVal;
+        let full = path.to_string_lossy().into_owned();
+        assert_eq!(query(&mut app, "del.full"), XVal::Str(full.clone()));
+        assert_eq!(query(&mut app, "del.full.len"), XVal::Num(full.chars().count() as f64));
+        assert_eq!(query(&mut app, "del.relative"), XVal::Str("Save 3.nvfsave".into()));
+        assert_eq!(query(&mut app, "del.relative.len"), XVal::Num(14.0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A stable build asks before loading a save a newer nightly made, says why, and loads

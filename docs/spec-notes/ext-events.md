@@ -84,6 +84,18 @@ The SetEventHandler page's LoadGame example takes the name and its length as two
 parameters [documented: SetEventHandler], while the table lists only the name; the
 argument count: open.
 
+**DeleteGame / DeleteGameName in NVForever** (#9155). They fire when the pause menu's
+load page deletes a save ("Delete this save?" answered Yes), once the file is gone, and
+only when the delete succeeded; DeleteGame first, then DeleteGameName, each handler
+reaching the world as SaveGame's do [design]. DeleteGame gets the save file's full path
+as the system gives it (`C:\...\Saves\Save 3.nvfsave`), DeleteGameName its path within
+the saves folder (`Save 3.nvfsave`, extension kept), and each the name's length in
+characters as the second argument [design: the docs say "full" and "relative" file name
+and "its length" without the exact forms; observer check
+`docs/handoff/observer-checks/9155-delete-game-names.md`]. The `.bak` a quick or auto slot
+keeps is removed with the save and fires nothing of its own [design]. RenameGame /
+RenameGameName follow once saves can be renamed (#9049, PR #9152).
+
 ### 2.3 User-defined events
 
 Any name may be dispatched with DispatchEvent and listened for with SetEventHandler
