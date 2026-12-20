@@ -806,6 +806,45 @@ fn a_script_moved_fixed_reference_collides_at_its_new_pose() {
     assert_eq!(p.refs_built, built + 1);
 }
 
+/// JIP's ClampToGround (#9198): a fixed box raised 200 units by a script is put back on
+/// the terrain below it, past its own collision; the queue is empty afterwards and the
+/// box's collision follows it down. A request for a reference outside the loaded cells
+/// leaves it where it is, and is dropped too.
+#[test]
+fn clamp_to_ground_drops_a_raised_box_onto_the_ground_below_it() {
+    let d = play_data();
+    let id = fake_ref(0, 0, 1);
+    let placed = [300.0 + 600.0, 1500.0 + 900.0, 60.0];
+    let terrain = 0.01 * placed[0] + 0.005 * placed[1];
+    let mut sim = sim_with_placed(id, placed, [0.0, 0.0, 0.4]);
+    let mut p = state(true);
+    p.load(&LoadCtx { d: &d, sim: &sim, data: None }, PhysCell::Exterior(0, 0));
+    // Raised 200 units, its collision with it: the ray starts inside its own box.
+    let raised = [placed[0], placed[1], placed[2] + 200.0];
+    sim.world.get(FormId(id)).expect("placed").pos = raised;
+    p.repose_ref(&LoadCtx { d: &d, sim: &sim, data: None }, id, 0.0);
+    assert!((p.world.ref_bodies(id)[0].translation[2] - raised[2]).abs() < 1e-2);
+    // A box in a square that is not loaded, as another request.
+    let far = fake_ref(5, 5, 1);
+    let mut script = crate::script::ScriptState::over_plugins(&[]);
+    let rt = script.rt.as_mut().expect("runtime");
+    crate::script::with_world(rt, &mut sim, |rt| {
+        rt.game.jippp.clamp.extend([FormId(id), FormId(far)]);
+        crate::script::apply_clamps(&mut rt.game, &mut p, d.index);
+        assert!(rt.game.take_clamp_requests().is_empty(), "the queue is taken");
+        assert!(rt.game.turned.contains(&FormId(id)), "moved as SetPos moves it");
+    });
+    let now = sim.world.peek(FormId(id)).expect("placed").pos;
+    assert_eq!((now[0], now[1]), (raised[0], raised[1]));
+    assert!((now[2] - terrain).abs() < 1.0, "on the terrain at {terrain}: {now:?}");
+    // Its collision follows (the RefRepose the script frame sends for `turned`).
+    p.repose_ref(&LoadCtx { d: &d, sim: &sim, data: None }, id, 0.0);
+    assert!((p.world.ref_bodies(id)[0].translation[2] - now[2]).abs() < 1e-2);
+    // Not loaded: left alone.
+    let out = [5.0 * CELL_SIZE + 900.0, 5.0 * CELL_SIZE + 2400.0, 500.0];
+    assert_eq!(p.clamp_ground(d.index, far, out, None), Err(ClampMiss::NotLoaded));
+}
+
 /// A script that turns a fixed reference a little every frame (Rotate, 10 degrees a
 /// second at 60 frames a second) does not build its collision again every frame: only
 /// when it strays [`super::REPOSE_NOW_ANGLE`] from its build, and once when it rests.

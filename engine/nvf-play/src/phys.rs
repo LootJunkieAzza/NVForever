@@ -1227,6 +1227,33 @@ impl PhysState {
         self.ray([at[0], at[1], at[2] + up], [0.0, 0.0, -1.0], up + down, filter)
     }
 
+    /// The height JIP's ClampToGround puts reference `id` at (`fnv_game::nvse_jippp`;
+    /// docs/spec-notes/ext-jippp.md §2): the ground straight below its origin `at`, its own
+    /// collision, character and hit volumes left out, as [`Self::ground_below`] finds it from
+    /// [`CLAMP_LIFT`] above the origin down to [`CLAMP_REACH`] below. `cell` is the
+    /// reference's cell, looked up in `index` to tell whether it is in the place this state
+    /// holds (an interior's references in that interior, an exterior's in this worldspace);
+    /// a reference with no cell, or one the index does not know, goes by the loaded cells
+    /// alone [design].
+    pub fn clamp_ground(&mut self, index: &WorldIndex, id: u32, at: [f32; 3], cell: Option<u32>) -> Result<f32, ClampMiss> {
+        let here = match (self.space, cell.and_then(|c| index.cells.get(&c))) {
+            (Space::Interior(i), _) => cell == Some(i),
+            (Space::Exterior, Some(c)) => c.world == Some(self.worldspace),
+            (Space::Exterior, None) => true,
+        };
+        if !here || !self.ready_at(at) {
+            return Err(ClampMiss::NotLoaded);
+        }
+        let filter = Filter {
+            exclude: vec![fnv_phys::Key::Ref(id), fnv_phys::Key::Character(id), fnv_phys::Key::Actor(id)],
+            exclude_layers: fnv_phys::layers::object_ignores().union(fnv_phys::layers::actor_volumes()),
+            ..Default::default()
+        };
+        self.ray([at[0], at[1], at[2] + CLAMP_LIFT], [0.0, 0.0, -1.0], CLAMP_LIFT + CLAMP_REACH, filter)
+            .map(|h| h.point[2])
+            .ok_or(ClampMiss::NoGround)
+    }
+
     // --- Code Mods 0.2 Phase 2B physics-movement bridge ---
 
     fn codemod_character_mut(&mut self, ref_id: u32) -> Option<&mut Character> {
@@ -3370,6 +3397,25 @@ fn travel(
 /// 11,800 units through the water]. [engineering choice: 96, over any step, kerb or
 /// marker left floating above a floor, under a storey.]
 pub const NPC_SNAP_DOWN: f32 = 96.0;
+
+/// How far above a reference's origin the ClampToGround ray starts, game units
+/// ([`PhysState::clamp_ground`]): an origin resting on its floor, or a hair under it, still
+/// meets that floor and not the one below [design].
+pub const CLAMP_LIFT: f32 = 2.0;
+
+/// How far below a reference's origin ClampToGround looks for the ground, game units
+/// ([`PhysState::clamp_ground`]) [design: more than any drop in the game's worldspaces;
+/// the JIP page names no limit].
+pub const CLAMP_REACH: f32 = 100_000.0;
+
+/// Why ClampToGround left a reference where it was ([`PhysState::clamp_ground`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClampMiss {
+    /// The reference is outside the place physics holds, or its cell is not loaded.
+    NotLoaded,
+    /// No ground below it within [`CLAMP_REACH`].
+    NoGround,
+}
 
 /// Whether ground at height `ground` is too far under feet at height `feet` for a
 /// character to be made on it ([`NPC_SNAP_DOWN`]).
