@@ -10201,9 +10201,11 @@ impl<'a> Game<'a> {
         let dv = self.dialogue_view();
         let def = dv.info(&info).ok_or_else(|| format!("{info} is not a dialogue line (INFO)"))?;
         let speaker = speaker.or(def.speaker);
-        let pass = self.conditions_pass(&def.conditions, speaker, Some(FormId::PLAYER_REF), &format!("INFO {info}"));
+        // A list a script changed (One111's SetConditionFormOne…, `crate::nvse_one111`).
+        let conds = self.condition_list(crate::nvse_one111::ListKey::One(info), &def.conditions);
+        let pass = self.conditions_pass(&conds, speaker, Some(FormId::PLAYER_REF), &format!("INFO {info}"));
         if !pass && !force {
-            let why = self.explain_conditions(&def.conditions, speaker, Some(FormId::PLAYER_REF));
+            let why = self.explain_conditions(&conds, speaker, Some(FormId::PLAYER_REF));
             return Err(format!("the conditions of {info} do not pass: {}", why.join("; ")));
         }
         if let Some(sp) = speaker {
@@ -10864,9 +10866,8 @@ impl<'a> Game<'a> {
         let mut hidden = Vec::new();
         for (i, c) in def.button_conditions.iter().enumerate() {
             // A list a script changed (One111's SetConditionFormTwo…, `crate::nvse_one111`).
-            let changed = self.one111.lists.get(&crate::nvse_one111::ListKey::Two(message, i as i32)).cloned();
-            let c = changed.as_ref().unwrap_or(c);
-            if !c.is_empty() && !self.conditions_pass(c, Some(FormId::PLAYER_REF), shown_by, &format!("MESG {message} button {i}")) {
+            let c = self.condition_list(crate::nvse_one111::ListKey::Two(message, i as i32), c);
+            if !c.is_empty() && !self.conditions_pass(&c, Some(FormId::PLAYER_REF), shown_by, &format!("MESG {message} button {i}")) {
                 hidden.push(i);
             }
         }
