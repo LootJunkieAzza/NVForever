@@ -734,6 +734,16 @@ display case, and a resting dropped item not woken by `SetPos` (§4.3, `pc_drop_
   the grab key holds it, and shots and blasts move it (#3428). One posed from its XRGD
   (the bear south of Goodsprings, 00172D8B, lying as its designer left it) is joined in
   that pose.
+- A placed **moveable static of exactly two dynamic bodies** and nothing else is joined
+  the same way (tallied `jointed_pair_joined`, #9037) [design]: the bucket and its handle
+  (`clutter\junk\bucket01.nif`), the flat mop (`flatmop01.nif`), the globe on its stand
+  (`globe01.nif`) and the gory spine pieces (`gorycorpseparts.nif`, `…02`). Held, TTW's
+  Jury Street bucket (0x0A0CC329, `zJuryStreetGrocer`, stacked on a pot on a milk crate)
+  stayed in the air once the pot was gone and the trap's balls could not knock it over
+  (player report). Moveable statics of three or more (skeletons, gore) stay held below
+  [observed: `fnvtool collide objects` over `Fallout - Meshes.bsa` and
+  `Fallout3 - Meshes.bsa`, matched with every placed MSTT of FalloutNV.esm and of TTW's
+  interiors whose model is only dynamic bodies, 2026-12-20].
 - Any other placed reference with **two or more dynamic bodies keeps them keyframed** at its
   placement (`hold_jointed` in `phys/prepare.rs`; tallied `jointed_held`): solid where it
   is drawn, never moving [engineering choice until constraints are modelled for placed
@@ -1590,6 +1600,28 @@ Goodsprings' 3×3 that gives 839
 references with collision against `fnvtool phys cell`'s 849 [observed: `nvforever --play`
 debug log: 18 references not in the world, the 8 that `fnvtool` also counts as Initially
 Disabled and 10 that the simulation disables through their enable parents].
+
+While a cell is loaded the same rule is applied again to every reference a change names
+(`RefChanged` → `PhysState::sync_ref`): a script's Enable or Disable of a reference names
+it and every reference under it as an enable parent, at every level
+(`script_events::effects`), and each one's collision is removed or added by its state
+then: a child set opposite to its parent gets collision when the parent is disabled and
+loses it when the parent is enabled, a child of a child follows with it, and an Enable or
+Disable called on a reference that has an enable parent changes nothing [documented: GECK
+wiki Enable and Disable notes]. A save put back names the references it holds state for
+and their children the same way (#7225). That the original removes and restores collision
+with the parent at once is [hypothesis] (no capture measures it); it is what its scripts
+rely on: Point Lookout's Calvert Mansion is 52 references under one marker, 27 of them
+opposite, and the blast's script disables the marker and enables a second one that holds
+the 44 ruined pieces [observed: `fnvtool world refs` and `fnvtool script decompile` on the
+TTW load order, #8300]. Checked in NVForever [observed: 2026-12-19, main 9483c5b068]: in
+the Northern Passage, the marker 0x0017B882 disabled by the console, rays that ended on its
+rock 0x00157B16 and its collision box 0x00157B18 pass through, and end on them again once
+it is enabled (smoke `enable-parent-collision-live`; over a save and a load,
+`enable-parent-collision-save` and `-load`); at the mansion, with the blast's own script
+run on a new game, after a load of a save made before it, and on a load of a save made
+after it, rays onto the standing house (0x0A00092A) pass through afterwards and the ruined
+pieces and the shelter's hatch (an opposite child) are stood on.
 
 An exterior square holds the references its cell record lists, the worldspace's persistent
 references standing in it, and the references placed in another square whose bounds reach
@@ -2448,7 +2480,8 @@ swimmer meets the shore and how fast it walks up a 27° bank out of water.
   (water at an interior's XCLW) is **reverted**: interiors have no water in `fnv-phys`
   until placed water is modelled (its extent from the model, its height from the
   reference: [hypothesis], one interior). Exterior cell water is unaffected (four places
-  agree). The renderer still draws interior water planes at XCLW (Layer 3, unchanged).
+  agree). The renderer drew interior water planes at XCLW until #8305 (2026-12-20); it
+  no longer does (world.md §8 "Interior XCLW is not water").
 
 **Should `phys walk` apply the stroke cycle by default?** (decision 2026-10-08) No: a
 segment swims at its `swim_velocity` unless it names a `stroke`. The game's speed follows a

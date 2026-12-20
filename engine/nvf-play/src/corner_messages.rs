@@ -94,6 +94,12 @@ pub struct CornerMessages {
     /// Another message was put on screen out of turn ([`CornerMessages::show_now`],
     /// [`CornerMessages::withdraw`]): the next [`CornerMessages::step`] draws it.
     swapped: bool,
+    /// The messages queued since the scripts last heard of them, for ShowOff's and ITR's
+    /// corner-message handlers ([`CornerMessages::take_announced`]): every line the
+    /// corner takes, whoever pushed it (a challenge, a critical hit, a co-op line), but
+    /// not one `fnv-game` has announced itself (`Note::already_queued`: MessageEx,
+    /// ShowMessage) [design, #9041: ELMO hears every corner message].
+    announced: Vec<(String, String, f64)>,
 }
 
 impl CornerMessages {
@@ -105,8 +111,21 @@ impl CornerMessages {
         if last == Some(&note) || self.waiting.len() >= MAX_WAITING {
             return false;
         }
+        self.announce(&note);
         self.waiting.push_back(note);
         true
+    }
+
+    fn announce(&mut self, note: &Note) {
+        if !note.already_queued && self.announced.len() < MAX_WAITING {
+            self.announced.push((note.text.clone(), note.icon.clone().unwrap_or_default(), f64::from(seconds(note))));
+        }
+    }
+
+    /// The messages queued since the last call that the scripts' handlers have not heard
+    /// of: (text, icon path or "", seconds) (`fnv_game::Game::notify_corner_message`).
+    pub fn take_announced(&mut self) -> Vec<(String, String, f64)> {
+        std::mem::take(&mut self.announced)
     }
 
     /// Show `note` at once, before those waiting: the answer to the player's own key (a save
@@ -115,6 +134,7 @@ impl CornerMessages {
     /// back to the head of the line, to be shown again in full; a copy of `note` waiting is
     /// dropped.
     pub fn show_now(&mut self, note: Note) {
+        self.announce(&note);
         self.waiting.retain(|w| *w != note);
         if let Some((was, _)) = self.showing.take().filter(|(was, _)| *was != note) {
             self.waiting.push_front(was);
@@ -238,7 +258,10 @@ impl Plugin for CornerMessagesPlugin {
 /// named in the corner, with the default icon (`fnv_game::Game::file_note`, issue #1163).
 /// One given behind a menu waits for it to close ([`held`]).
 fn note_notices(mut script: Option<ResMut<crate::script::ScriptState>>, mut corner: ResMut<CornerMessages>) {
-    let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
+    let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else {
+        corner.take_announced();
+        return;
+    };
     if rt.game.hud.take_corner_clear() {
         let dropped = corner.clear();
         info!("corner messages: cleared {dropped} message(s) (ClearMessageQueue)");
@@ -247,6 +270,10 @@ fn note_notices(mut script: Option<ResMut<crate::script::ScriptState>>, mut corn
         let text = rt.game.note_notice_text(note);
         info!("note notice: {text}");
         corner.push(Note::from(text));
+    }
+    // ShowOff's and ITR's corner-message handlers (#9041); they run on the game's next tick.
+    for (text, icon, seconds) in corner.take_announced() {
+        rt.game.notify_corner_message(&text, &icon, seconds);
     }
     let total = corner.total();
     if rt.game.events.is_empty() && (rt.game.hud.corner_queue != total || !rt.game.hud.corner_queue_synced) {
@@ -649,6 +676,38 @@ mod tests {
         assert!(app.world().resource::<CornerMessages>().showing().is_none());
         assert_eq!(app.world_mut().query_filtered::<Entity, With<AreaRoot>>().iter(app.world()).count(), 0);
         assert_eq!(run_query_num(app.world_mut(), "SetFunctionValue (GetNumQueuedCornerMessages)"), 0.0);
+    }
+
+    #[test]
+    fn every_queued_corner_line_reaches_itr_listeners_once() {
+        // #9041: ELMO hears the corner messages only through ITR:OnCornerMessage, so the
+        // lines gameplay systems push themselves (a challenge, a critical hit) go there too;
+        // one `fnv-game` announced itself (MessageEx: `already_queued`) is not sent twice.
+        let mut app = corner_test_app();
+        {
+            let mut script = app.world_mut().resource_mut::<crate::script::ScriptState>();
+            let game = &mut script.rt.as_mut().unwrap().game;
+            let handler = r#"SetEventHandler "ITR:OnCornerMessage" (Begin Function {string_var text, int type, string_var icon, string_var sound, float seconds, int meta}
+PrintC "%z|%g" text seconds
+End)"#;
+            game.run_source(handler, fnv_game::game::RunCtx::default()).unwrap();
+        }
+        {
+            let mut corner = app.world_mut().resource_mut::<CornerMessages>();
+            assert!(corner.push(note("Challenge completed: Test", Some(3.0))));
+            assert!(corner.push(Note { text: "Already announced".into(), already_queued: true, ..Note::default() }));
+            // A repeat the corner leaves out is not announced either.
+            assert!(!corner.push(Note { text: "Already announced".into(), already_queued: true, ..Note::default() }));
+        }
+        app.update();
+        let mut script = app.world_mut().resource_mut::<crate::script::ScriptState>();
+        let game = &mut script.rt.as_mut().unwrap().game;
+        game.console_out.clear();
+        game.tick();
+        assert_eq!(game.console_out, ["Challenge completed: Test|3"]);
+        game.console_out.clear();
+        game.tick();
+        assert!(game.console_out.is_empty());
     }
 
     #[test]

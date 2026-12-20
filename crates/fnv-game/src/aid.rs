@@ -247,8 +247,8 @@ pub struct Mods {
     pub health: f64,
     /// Applied by a hit (a weapon's, a creature's or a blast's effect,
     /// [`Game::apply_hit_effect`]): the target's resistances cut the harmful magnitudes,
-    /// and the same item's active effect is refreshed rather than lengthened
-    /// (docs/spec-notes/hit-effects.md §2, §3).
+    /// and the same item's active effect is refreshed rather than lengthened, a Script
+    /// effect left to run out (docs/spec-notes/hit-effects.md §2, §3).
     pub hit: bool,
     /// A worn enchantment: the equipped item it comes from (`crate::abilities`).
     pub worn: Option<FormId>,
@@ -629,7 +629,18 @@ impl Game<'_> {
         if applied == 0.0 {
             self.set_change(id, c);
         } else {
-            fa::change_effect_modifier(self, target, c, -applied, |g| g.set_change(id, c));
+            fa::change_effect_modifier(self, target, c, -applied, |g| {
+                g.set_change(id, c);
+                // #4345: only a timed, self-applied ingestible, not an ability, worn
+                // enchantment or suspended withdrawal (aid-items.md §3 [hypothesis]).
+                if c.code == crate::actor_values::HEALTH && applied > 0.0 && !c.permanent_pool
+                    && !g.is_dead(target) && g.knockout(target).is_none()
+                    && g.effects.iter().any(|e| e.id == id && !e.permanent && e.duration > 0.0
+                        && e.caster == Some(target) && g.data.sig(g.unclone(e.source)) == Some(*b"ALCH"))
+                {
+                    fa::keep_health_on_release(g, target, applied);
+                }
+            });
         }
     }
 

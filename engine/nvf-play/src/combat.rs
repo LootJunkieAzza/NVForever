@@ -4,8 +4,8 @@
 //! - **Weapon and ammo.** The equipped weapon (simulation) and its loaded ammo: the
 //!   first of the weapon's ammo list the player carries (`CombatForms::ammo_for`). The
 //!   magazine is part of the carried count, as rounds in the inventory; a shot removes
-//!   `ammo_use` rounds from the inventory. A weapon with no ammo of its own but a
-//!   projectile (grenades, thrown weapons) spends itself. A newly equipped weapon starts
+//!   `ammo_use` rounds from the inventory. A thrown or laid weapon with a
+//!   projectile and no ammo of its own spends itself. A newly equipped weapon starts
 //!   loaded with what is carried [design].
 //! - **The cycle** (`fnv_combat::attack::Cycle`): Use is the trigger, a Ready Item tap
 //!   reloads, Ammo Swap moves down the ammo list and reloads [design]. It runs only once
@@ -1372,6 +1372,10 @@ pub struct CombatStats {
     /// are not applied here. The player's own are kept here for the host; others (none
     /// should land, the guest's NPCs not fighting) are dropped. `None` in any other game.
     pub relay: Option<Vec<RelayedHit>>,
+    /// A co-op guest's: the actors the player's relayed hits landed on since the HUD last
+    /// looked (`crate::hud_target`: the enemy health bar counts the player's own hits, which
+    /// are not applied here, so no [`ActorHit`] says so). Capped.
+    pub relayed_on: Vec<FormId>,
     /// A co-op guest's: the melee blow about to be relayed is a power attack, which the host
     /// takes with it (set at the blow, taken by the relay).
     pub relay_power: bool,
@@ -3999,7 +4003,8 @@ fn sync_equipment(c: &mut Combat, sim: &mut SimState, anim: &mut WeaponAnim, kee
     let chain = c.forms.chain_with(id, &w, ammo);
     let melee = AttackKind::of(&w) != AttackKind::Gun;
     c.melee = melee && chain.projectile.is_none();
-    c.self_ammo = !melee && chain.ammo_choices.is_empty() && chain.projectile.is_some();
+    // An empty ammo list can also mean a held launcher with unsupported ammo (#8891).
+    c.self_ammo = !melee && chain.ammo_choices.is_empty() && chain.projectile.is_some() && c.player_weapon_is_throwable();
     c.ammo = chain.ammo;
     let carried = player_count(sim, c.ammo);
     let timing = Timing::of(&w, &anim.timing, &c.tuning);
@@ -5471,7 +5476,7 @@ pub(crate) fn fire(
                     // The player's tweak: no jams in god mode [design: docs/design/tweaks.md].
                     let no_jam = god && script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.god_mode_no_jams);
                     let jams = !no_jam && !fresh && vats_shot.is_none() && c.ammo.is_some() && c.rng.next_f32() < condition::jam_chance(&c.tuning, item_condition(&sim, FormId::PLAYER_REF, id));
-                    let points = condition::weapon_wear(&c.rules, &w, &effects);
+                    let points = weapon_wear(&c.rules, script.as_deref(), id, &w, &effects);
                     if wear_weapon(&c.forms, &mut sim, &mut stats, hud.as_deref_mut(), None, script.as_deref_mut(), FormId::PLAYER_REF, id, points, None).is_some_and(|w| w.broke) {
                         break;
                     }
@@ -5571,7 +5576,7 @@ fn apply_forced_player_jam(
 /// The target's DT and DR from the armour it wears (its carried ARMO by the wearing rule).
 /// The simulation creates an actor's inventory on first touch (`World::inventory_mut`).
 /// Each piece protects by its condition (§17).
-pub(crate) fn target_armor(c: &Combat, script: Option<&mut ScriptState>, sim: &mut SimState, target: FormId) -> (f32, f32) {
+pub fn target_armor(c: &Combat, script: Option<&mut ScriptState>, sim: &mut SimState, target: FormId) -> (f32, f32) {
     target_armor_for_zone(c, script, sim, target, None)
 }
 
@@ -5584,6 +5589,13 @@ pub(crate) fn target_armor(c: &Combat, script: Option<&mut ScriptState>, sim: &m
 /// `w4e_c02_jip_localized_dtdr_explosions_innate`, 2026-11-24]. When `localized_dt_dr` is off
 /// (default) or `zone` is `None`, sums all worn armour identically to vanilla.
 pub(crate) fn target_armor_for_zone(c: &Combat, mut script: Option<&mut ScriptState>, sim: &mut SimState, target: FormId, zone: Option<Zone>) -> (f32, f32) {
+    // A co-op guest: the host's figures for a hurt actor (what it wears there, its own DT and DR),
+    // for the whole body [design].
+    if zone.is_none() {
+        if let Some(v) = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.coop_vitals.get(&target)) {
+            return (v.dt, v.dr);
+        }
+    }
     // The player's tweak: how fast worn-down armour loses its DT and DR [design: docs/design/tweaks.md].
     let penalty = script.as_deref().and_then(|s| s.rt.as_ref()).map_or(1.0, |rt| rt.game.tweaks.armor_condition_penalty as f32);
     let localized = zone.filter(|_| c.localized_dt_dr);
@@ -5854,6 +5866,15 @@ fn wear_armor(c: &Combat, script: Option<&mut ScriptState>, sim: &mut SimState, 
     }
 }
 
+/// Health points `weapon` loses for one attack: `condition::weapon_wear`, with the
+/// multiplier a script set for its base (SetWeaponDegradationMult,
+/// `fnv_game::Game::pp_degradation_override`) in place of the record's and the setting's
+/// (combat-rules.md §17; docs/spec-notes/ext-pp.md).
+fn weapon_wear(rules: &Rules, script: Option<&ScriptState>, weapon: FormId, w: &WeaponStats, effects: &[&AmmoEffect]) -> f32 {
+    let mult = script.and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.pp_degradation_override(weapon)).map(|m| m as f32);
+    condition::weapon_wear_with(rules, w, effects, mult)
+}
+
 /// Take `points` health points from the weapon `item` that `actor` uses (§17). At zero
 /// it breaks: the player's is unequipped and stays in the inventory, where it cannot be
 /// equipped until it is repaired; another actor's falls to the ground (at `at`, when
@@ -5893,6 +5914,14 @@ pub fn wear_weapon(
     // [design: docs/design/combat-ai.md §19; what harms it is its limb, the record's
     // Embedded Weapon Actor Value].
     if forms.weapons.get(&item).is_some_and(|w| w.embedded) {
+        return None;
+    }
+    // The player's weapon in use is the one equipped (`sync_equipment`): one not equipped
+    // does not wear, and the wear never marks it equipped (`condition::wear_item` does
+    // that for an NPC's unmarked weapon in hand). Marked so beside the weapon in hand, a
+    // weapon a hotkey swap put away would come back in hand, past `World::equip` (#9038).
+    if actor == FormId::PLAYER_REF && !player_equips(sim, item) {
+        debug!("combat: the player's {} ({item}) is not equipped: it does not wear", item_name(sim, item));
         return None;
     }
     let health = forms.item_health(item);
@@ -5996,6 +6025,11 @@ fn wear_actor_weapon(
 /// Weapon Mult ([`wear_actor_weapon`]).
 pub fn npc_weapon_wears(forms: &CombatForms, weapon: FormId) -> bool {
     forms.weapons.get(&weapon).is_some_and(|w| w.damage_to_weapon_mult.is_some())
+}
+
+/// Whether the player has `item` equipped.
+fn player_equips(sim: &SimState, item: FormId) -> bool {
+    sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).is_some_and(|i| i.is_equipped(item))
 }
 
 /// A hit landed on the weapon `target` holds (§17): the hit's damage comes off the
@@ -6459,6 +6493,10 @@ fn hit_actor_inner(
     // host, whose world takes them; nothing is applied here.
     if target != FormId::PLAYER_REF {
         if let Some(out) = stats.relay.as_mut() {
+            // At most 64 pending, a bound on a list the HUD empties each look [design].
+            if mine && info.location != OBJECT_LOCATION && stats.relayed_on.len() < 64 {
+                stats.relayed_on.push(target);
+            }
             let power = std::mem::take(&mut stats.relay_power);
             if mine {
                 // The weapon poison among the hit's effects goes by name: its dose came off
@@ -7119,7 +7157,8 @@ fn melee(
         // The player's tweak: blows that land only on the dead do not wear the weapon [design: docs/design/tweaks.md].
         let only_dead = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.no_wear_on_dead && hits.iter().all(|h| rt.game.is_dead(FormId(h.0 as u32))));
         if !hits.is_empty() && !only_dead {
-            wear_weapon(&c.forms, &mut sim, &mut stats, hud.as_deref_mut(), None, script.as_deref_mut(), FormId::PLAYER_REF, id, condition::weapon_wear(&c.rules, &w, &[]), None);
+            let points = weapon_wear(&c.rules, script.as_deref(), id, &w, &[]);
+            wear_weapon(&c.forms, &mut sim, &mut stats, hud.as_deref_mut(), None, script.as_deref_mut(), FormId::PLAYER_REF, id, points, None);
         }
         // A blow that meets no actor but strikes a placed object within reach (a locked
         // safe, a door, a bottle) runs the object's OnHit and OnHitWith blocks and the
@@ -7650,7 +7689,7 @@ fn actor_attacks(
         if !scripted {
             if let Some(w) = c.forms.weapons.get(&s.weapon) {
                 let effects: Vec<&AmmoEffect> = chain.ammo_effects.iter().filter_map(|e| c.forms.ammo_effects.get(e)).collect();
-                let points = condition::weapon_wear(&c.rules, w, &effects);
+                let points = weapon_wear(&c.rules, script.as_deref(), s.weapon, w, &effects);
                 wear_actor_weapon(&c.forms, &mut sim, &mut stats, &mut broken, script.as_deref_mut(), s.shooter, s.weapon, points, seen_from);
             }
         }
@@ -7784,7 +7823,7 @@ fn actor_attacks(
         // A blow that lands wears the weapon once, as the player's (§17); the Fists and
         // a creature's own attack are no item and do not wear.
         if let (Some(weapon), true) = (b.weapon, b.creature_damage.is_none()) {
-            let points = condition::weapon_wear(&c.rules, &w, &[]);
+            let points = weapon_wear(&c.rules, script.as_deref(), weapon, &w, &[]);
             wear_actor_weapon(&c.forms, &mut sim, &mut stats, &mut broken, script.as_deref_mut(), b.attacker, weapon, points, b.point);
         }
         let items = hit_items(c, script.as_deref_mut(), &mut sim, &mut stats, b.attacker, b.weapon, b.anim);
@@ -9445,6 +9484,33 @@ fn sound_edid(sfx: Option<&Sfx>, sound: FormId) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_scripts_degradation_mult_sets_a_shots_wear() {
+        // SetWeaponDegradationMult (#9157): the wear the combat code takes off a weapon
+        // follows the script's multiplier for its base, and nothing changes unset.
+        use fnv_game::game::RunCtx;
+        use fnv_script::vm::XVal;
+        let rules = Rules::defaults();
+        let gun = FormId(0x800);
+        let other = FormId(0x801);
+        let w = WeaponStats { health: 80, clip_size: 12, ..WeaponStats::default() };
+        let record = WeaponStats { damage_to_weapon_mult: Some(0.005), ..w.clone() };
+        let mut script = ScriptState::over_no_plugins();
+        let base = rules.damage_to_weapon_value;
+        assert_eq!(weapon_wear(&rules, None, gun, &w, &[]), base);
+        assert_eq!(weapon_wear(&rules, Some(&script), gun, &w, &[]), base);
+        assert_eq!(weapon_wear(&rules, Some(&script), gun, &record, &[]), 0.005);
+        let game = &mut script.rt.as_mut().expect("runtime").game;
+        let args = [XVal::Ref(gun.0), XVal::Num(0.5)];
+        fnv_game::nvse::call(game, &RunCtx::default(), "setweapondegradationmult", None, &args).expect("known").expect("runs");
+        assert_eq!(weapon_wear(&rules, Some(&script), gun, &w, &[]), 0.5);
+        assert_eq!(weapon_wear(&rules, Some(&script), gun, &record, &[]), 0.5);
+        let hot = AmmoEffect { kind: Some("Weapon Condition Mod".into()), operation: Some("Multiply".into()), value: 2.0, ..AmmoEffect::default() };
+        assert_eq!(weapon_wear(&rules, Some(&script), gun, &w, &[&hot]), 1.0);
+        // Another weapon keeps the setting's value.
+        assert_eq!(weapon_wear(&rules, Some(&script), other, &w, &[]), base);
+    }
+
+    #[test]
     fn projectile_push_tracks_native_setting_at_impact() {
         use fnv_game::game::{GameConfig, RunCtx};
         use fnv_script::vm::XVal;
@@ -10831,16 +10897,69 @@ mod tests {
         }
     }
 
+    /// A hotkey or wheel swap followed, the next frame, by wear named for the weapon it
+    /// put away (#9038). The report's timing: the swap's equip, `combat: weapon` for the
+    /// new weapon, then the frame after.
+    mod swap_then_wear_on_the_old_weapon {
+        use super::keep_chosen_ammo::{make_sim_and_combat, KNIFE, PISTOL};
+        use super::*;
+
+        /// Pistol drawn, then slot n's knife equipped as the swap's last step
+        /// (`weapon_wheel::SwapStep::Equip`), and combat following it the next frame.
+        fn swapped() -> (SimState, Combat, WeaponAnim) {
+            let (mut sim, mut c) = make_sim_and_combat();
+            for w in [PISTOL, KNIFE] {
+                c.forms.weapons.get_mut(&w).unwrap().health = 100;
+            }
+            let mut anim = WeaponAnim::default();
+            sim.world.equip(FormId::PLAYER_REF, PISTOL).unwrap();
+            equip_sync_step(&mut c, &mut sim, &mut anim, false);
+            assert_eq!(c.weapon, Some(PISTOL));
+            let slot = Some(crate::hotkeys::Slot::new(KNIFE.0, 0));
+            assert_eq!(crate::hotkeys::use_slot(&mut sim.world, slot), crate::hotkeys::Used::Equipped);
+            equip_sync_step(&mut c, &mut sim, &mut anim, false);
+            assert_eq!(c.weapon, Some(KNIFE), "combat: weapon WeapKnife");
+            (sim, c, anim)
+        }
+
+        fn equipped_weapons(sim: &SimState) -> Vec<FormId> {
+            let inv = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).unwrap();
+            inv.equipped().into_iter().filter(|i| *i == PISTOL || *i == KNIFE).collect()
+        }
+
+        fn condition(sim: &SimState, item: FormId) -> Option<f32> {
+            sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).and_then(|i| i.condition_in_use(item))
+        }
+
+        #[test]
+        fn wear_on_the_weapon_put_away_does_not_put_it_back_in_hand() {
+            let (mut sim, mut c, mut anim) = swapped();
+            let worn = wear_weapon(&c.forms, &mut sim, &mut CombatStats::default(), None, None, None, FormId::PLAYER_REF, PISTOL, 10.0, None);
+            assert!(worn.is_none(), "the pistol is not in use: it does not wear");
+            assert_eq!(equipped_weapons(&sim), vec![KNIFE], "the pistol stays put away");
+            equip_sync_step(&mut c, &mut sim, &mut anim, false);
+            assert_eq!(c.weapon, Some(KNIFE), "the knife stays in hand the frame after");
+            assert!(player_equips(&sim, KNIFE) && !player_equips(&sim, PISTOL));
+            // The weapon in hand wears as before (not while another test has god mode on:
+            // the switch is global).
+            let worn = wear_weapon(&c.forms, &mut sim, &mut CombatStats::default(), None, None, None, FormId::PLAYER_REF, KNIFE, 10.0, None);
+            if !god_mode() {
+                assert!(worn.is_some_and(|w| w.after < w.before), "{worn:?}");
+                assert!(condition(&sim, KNIFE).is_some_and(|k| k < 1.0));
+            }
+        }
+    }
+
     /// Keep Chosen Ammo tweak (#3305): per-weapon remembered ammo across switching,
     /// unequipping, dropping/picking up, out-of-ammo fallback + return, save/load, and
     /// unchanged behavior when off.
-    mod keep_chosen_ammo {
+    pub(super) mod keep_chosen_ammo {
         use super::*;
         use fnv_combat::data::{AmmoStats, ProjectileStats};
         use fnv_sim::forms::{BaseData, BaseForm, Item, ItemKind};
 
-        const PISTOL: FormId = FormId(0x0000_9001);
-        const KNIFE: FormId = FormId(0x0000_9002);
+        pub(super) const PISTOL: FormId = FormId(0x0000_9001);
+        pub(super) const KNIFE: FormId = FormId(0x0000_9002);
         const AMMO_LIST: FormId = FormId(0x0000_9003);
         const AMMO_PLAIN: FormId = FormId(0x0000_9010);
         const AMMO_JHP: FormId = FormId(0x0000_9011);
@@ -10860,6 +10979,7 @@ mod tests {
                     kind,
                     value: Some(10),
                     money: None,
+                    auto_worth: None,
                     weight: Some(1.0),
                     slots: None,
                     projectile: None,
@@ -10886,7 +11006,7 @@ mod tests {
             }
         }
 
-        fn make_sim_and_combat() -> (SimState, Combat) {
+        pub(super) fn make_sim_and_combat() -> (SimState, Combat) {
             let mut sim = crate::sim::test_world::sim(
                 vec![
                     item(PISTOL, *b"WEAP", ItemKind::Weapon),
@@ -11011,6 +11131,25 @@ mod tests {
                 localized_dt_dr: false,
             };
             (sim, combat)
+        }
+
+        #[test]
+        fn only_thrown_or_laid_weapons_spend_themselves_without_ammo() {
+            for kind in ["Handle (2 Hand)", "Launcher (2 Hand)"].into_iter().chain(fnv_sim::forms::THROWN_ANIM_TYPES) {
+                let (mut sim, mut combat) = make_sim_and_combat();
+                let w = combat.forms.weapons.get_mut(&PISTOL).unwrap();
+                w.anim_type = Some(kind.into());
+                w.ammo = None;
+                sim.world.equip(FormId::PLAYER_REF, PISTOL).unwrap();
+                equip_sync_step(&mut combat, &mut sim, &mut WeaponAnim::default(), false);
+                let thrown = fnv_sim::forms::THROWN_ANIM_TYPES.contains(&kind);
+                assert_eq!(combat.self_ammo, thrown, "{kind}");
+                let cycle = combat.cycle.as_ref().unwrap();
+                assert_eq!(cycle.no_ammo, thrown, "{kind}");
+                if !thrown {
+                    assert_eq!(cycle.magazine, 0);
+                }
+            }
         }
 
         #[test]
@@ -11404,6 +11543,7 @@ mod tests {
                     kind: ItemKind::Armor,
                     value: Some(50),
                     money: None,
+                    auto_worth: None,
                     weight: Some(5.0),
                     slots: Some(slots),
                     projectile: None,

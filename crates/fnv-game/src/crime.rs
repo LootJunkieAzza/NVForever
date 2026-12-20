@@ -1049,6 +1049,12 @@ impl Game<'_> {
         if !murder {
             return change;
         }
+        // xNVSE's OnMurder: the murdered actor, then the murderer [documented: NVSE Event
+        // Handling; ext-events.md §2.1]. Here, where the engine judges the kill a murder,
+        // before the victim is dead and before the crime is counted [hypothesis: that
+        // moment; observer check 9153-on-murder-moment]; the victim as the calling reference, as OnDeath.
+        let victim_val = fnv_script::vm::XVal::Ref(victim.0);
+        self.dispatch_event("OnMurder", vec![victim_val, fnv_script::vm::XVal::Ref(FormId::PLAYER_REF.0)], Some(victim));
         self.player.murderer = true;
         self.count_crime(victim, Kind::Murder);
         let seen_by: Vec<FormId> = self.crime_witnesses().into_iter().filter(|&w| w != victim).collect();
@@ -1489,6 +1495,28 @@ pub fn is_actor_a_victim(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, St
     yes(g.crimes.victim == Some(r))
 }
 
+/// `IsActorEvil` (0x1139, condition 313): 1 when the caller is in one or more evil
+/// factions and in no non-evil ones [documented: GECK wiki IsActorEvil]. Works only on
+/// NPCs; creatures are never considered evil whatever their factions [documented: GECK
+/// wiki IsActorEvil, notes].
+pub fn is_actor_evil(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let r = ctx.subject()?;
+    if crate::nvse_nx::is_creature(g, r) == Some(true) {
+        return yes(false);
+    }
+    let mut evil_factions = 0;
+    let mut good_factions = 0;
+    for f in factions_of(g, r) {
+        let flags = g.data.faction_flags.get(&f).copied().unwrap_or(0);
+        if flags & faction_flags::EVIL != 0 {
+            evil_factions += 1;
+        } else {
+            good_factions += 1;
+        }
+    }
+    yes(evil_factions > 0 && good_factions == 0)
+}
+
 /// The owner a function's argument names: an actor reference stands for its base, the
 /// player for the player's base; none means the player [documented: IsCellOwner,
 /// SetOwnership].
@@ -1727,3 +1755,7 @@ mod tests {
 #[cfg(test)]
 #[path = "w6d8_kill_karma_tests.rs"]
 mod w6d8_kill_karma_tests;
+
+#[cfg(test)]
+#[path = "xnvse_murder_event_tests.rs"]
+mod xnvse_murder_event_tests;

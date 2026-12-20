@@ -890,6 +890,7 @@ impl Game<'_> {
         self.coop_host_quest = None;
         self.coop_host_ended.clear();
         self.coop_host_objectives.clear();
+        self.coop_rewards_taken.clear();
     }
 
     /// The host's: its story now, for the guests ([`HostStory`]): each quest with a state
@@ -1130,6 +1131,19 @@ impl Game<'_> {
     /// ([`Game::coop_encounters`]), with other players in the game.
     pub fn coop_encounter(&self, r: FormId) -> bool {
         !self.coop_actors.is_empty() && self.ref_script(r).is_some_and(|s| self.coop_encounters().contains(&s))
+    }
+
+    /// Whether another player's hit or kill is the player's in `event`'s block of a world
+    /// actor's own script, in the host's game with party mode on ([`PartyState::on`]):
+    /// `OnHit player` and `OnDeath player` take it, as they do on a co-op encounter
+    /// ([`Game::coop_encounter`]) [design]. Without party
+    /// mode, or in a guest's game (whose world actors' scripts the host runs,
+    /// [`Game::host_runs_script_of`]), nothing changes.
+    ///
+    /// [`PartyState::on`]: crate::coop_party::PartyState::on
+    pub fn party_hit_counts(&self, event: u16) -> bool {
+        use crate::game::event::{ON_DEATH, ON_HIT};
+        !self.coop_guest && self.party.on && !self.coop_actors.is_empty() && matches!(event, ON_HIT | ON_DEATH)
     }
 
     /// The load order's triggers that ask the player's perks (the notes before

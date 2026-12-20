@@ -406,6 +406,11 @@ pub enum AiEvent {
     /// talks ("Do Not Control Target Movement" off; the player is never walked, #7293).
     /// Logged once until it talks.
     AwaitsTrigger { package: FormId, away: f32 },
+    /// Its target left the space it was going up to it in (out through a load door)
+    /// before it got there: a Dialogue package with a trigger location does not follow,
+    /// it goes back to its wait location and waits for the trigger again
+    /// ([`Ai::talk_target_left`]).
+    TalkTargetLeft { package: FormId, target: FormId },
     /// A script's StartConversation sent it to the player (`Game::walk_up_greet`): it sets
     /// off, `away` units from the player, a way of `length` units.
     WalkUp { away: Option<f32>, length: f32 },
@@ -944,6 +949,9 @@ pub struct Ai {
     /// current Speed Mult and armour); the others move at [`AiConfig::walk_speed`] and
     /// [`AiConfig::run_speed`].
     pub speeds: BTreeMap<FormId, ActorSpeeds>,
+    /// Creatures whose dodges are sidesteps ([`Ai::set_sidesteps`], [`Ai::sidesteps`]):
+    /// the Ghost People, whose movement clips step to the left, to the right and back.
+    pub sidesteppers: std::collections::BTreeSet<FormId>,
     /// Actors slowed by crippled legs: the share of their speed they keep
     /// ([`Ai::set_pace`]; `fnv_game::Game::leg_speed_mult`).
     pub paces: BTreeMap<FormId, f32>,
@@ -1173,7 +1181,7 @@ fn usable_bearing(from: [f32; 3], to: [f32; 3]) -> bool {
 
 impl Ai {
     pub fn new(cfg: AiConfig) -> Ai {
-        Ai { cfg, agents: BTreeMap::new(), codemod_directives: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), markers: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), process_stats: Default::default(), far: Default::default(), coming: Default::default(), loaded: None, speeds: BTreeMap::new(), paces: BTreeMap::new(), nav_bodies: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, applied_minimal_use: None, presence_index: None, closing_doors: Vec::new(), locked_doors: Vec::new(), unseen_greets: Default::default(), awaiting_trigger: Default::default(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), unseated: Default::default(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), restored: BTreeMap::new(), stalled: BTreeMap::new() }
+        Ai { cfg, agents: BTreeMap::new(), codemod_directives: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), markers: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), process_stats: Default::default(), far: Default::default(), coming: Default::default(), loaded: None, speeds: BTreeMap::new(), sidesteppers: Default::default(), paces: BTreeMap::new(), nav_bodies: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, applied_minimal_use: None, presence_index: None, closing_doors: Vec::new(), locked_doors: Vec::new(), unseen_greets: Default::default(), awaiting_trigger: Default::default(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), unseated: Default::default(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), restored: BTreeMap::new(), stalled: BTreeMap::new() }
     }
 
     /// Give the AI what the assets say about furniture and skeletons ([`crate::furniture`]),
@@ -1723,6 +1731,30 @@ impl Ai {
     /// `actor`'s calm speeds: its own, or the configured ones.
     pub fn calm_speeds(&self, actor: FormId) -> Speeds {
         self.speeds.get(&actor).map_or(Speeds { walk: self.cfg.walk_speed, run: self.cfg.run_speed }, |s| s.calm)
+    }
+
+    /// Say whether the creature `actor`'s dodges are sidesteps: the engine says so for
+    /// the Ghost People, whose movement clips step sideways and back (nvforever
+    /// `creature_pace`, `fnv_game::ghost_people`).
+    pub fn set_sidesteps(&mut self, actor: FormId, on: bool) {
+        if on {
+            self.sidesteppers.insert(actor);
+        } else {
+            self.sidesteppers.remove(&actor);
+        }
+    }
+
+    /// Whether `actor`'s dodge (`PostKind::Dodge`, docs/design/combat-ai.md §17.1) is a
+    /// sidestep: it keeps facing its target and steps left, right, back or forward
+    /// (`fnv_nav::Walker::sidestep`), instead of turning to the way it goes first. Only
+    /// a creature the engine named ([`Ai::set_sidesteps`]: the Ghost People, owner
+    /// decision 2026-12-19, #8905); everyone else goes to a dodge as to any post [design:
+    /// a dodge lasts 0.25 to 2.75 s by the styles' timers, and a turn of 90 degrees on
+    /// the spot took 0.7 s of it, #8449]. Such a creature's step back from a target too
+    /// near (`PostKind::BackOff`) is a sidestep too: turned away to walk, it lost sight
+    /// of the target it was keeping its distance from.
+    pub fn sidesteps(&self, actor: FormId) -> bool {
+        self.sidesteppers.contains(&actor)
     }
 
     /// `actor`'s alert speeds: its own, or the configured ones.
@@ -2699,6 +2731,10 @@ impl Ai {
                 }
             }
             Talking::Approaching { to, replan } => {
+                if left_the_trigger_space(&talk, feet, to, target) {
+                    self.talk_target_left(game, nav, actor, package, &talk, feet);
+                    return;
+                }
                 let moved = to.space != target.space || goal::dist(to.pos, target.pos) > REPLAN_DISTANCE;
                 if near || (!travelling && !moved) {
                     // Near enough, or as near as the navmesh lets it get.
@@ -2740,6 +2776,7 @@ impl Ai {
         }
         match phase {
             Talking::Waiting if talk.trigger.holds_actor(game, feet, talk.target, target) && !self.no_way_pending(game, actor, talk.target) => self.approach(game, nav, actor, package, &talk, target, true),
+            Talking::Approaching { to, .. } if left_the_trigger_space(&talk, feet, to, target) => self.talk_target_left(game, nav, actor, package, &talk, feet),
             Talking::Approaching { to, .. } if !travelling => {
                 let moved = to.space != target.space || goal::dist(to.pos, target.pos) > REPLAN_DISTANCE;
                 if moved {
@@ -2984,6 +3021,37 @@ impl Ai {
     /// one again yet ([`Ai::follow_no_way`], #7047).
     pub(crate) fn no_way_pending(&self, game: &Game, actor: FormId, after: FormId) -> bool {
         self.agents[&actor].no_way_to.is_some_and(|(t, until, _)| t == after && game.time < until)
+    }
+
+    /// `actor`'s target left the space it was going up to it in ([`left_the_trigger_space`]):
+    /// it stops and goes back to its wait location to wait for the trigger location again,
+    /// as when the package began. The original's Sunny Smiles stood on her spot whenever
+    /// the player was out of the Prospector Saloon [observed: packages.md §2, `town_day`],
+    /// and did not come after a player who walked out before she reached them [owner
+    /// report 2026-12-15: with seamless doors she followed the player into Goodsprings].
+    fn talk_target_left(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, package: FormId, talk: &Talk, feet: Place) {
+        let a = self.agents.get_mut(&actor).expect("listed");
+        a.walker.follower = None;
+        a.activity = Activity::There;
+        self.log(game, actor, AiEvent::TalkTargetLeft { package, target: talk.target });
+        self.talk_to_wait(game, nav, actor, package, talk, feet);
+    }
+
+    /// A Dialogue package's actor at `feet` goes to its wait location, or waits there when
+    /// it is there already.
+    fn talk_to_wait(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, package: FormId, talk: &Talk, feet: Place) {
+        match self.way_to(feet, &talk.wait) {
+            Some(to) => {
+                self.agents.get_mut(&actor).expect("listed").talk = Some(Talking::ToWait);
+                self.plan(game, nav, actor, package, to, None);
+            }
+            None => {
+                let a = self.agents.get_mut(&actor).expect("listed");
+                a.talk = Some(Talking::Waiting);
+                a.activity = Activity::There;
+                self.settle(game, actor);
+            }
+        }
     }
 
     /// Plan the way to the one `actor` is to talk to; without one the package is set
@@ -3410,6 +3478,16 @@ impl Ai {
         // docs/spec-notes/doors.md §5.3].
         let admitted: Vec<u32> = self.locked_doors.iter().copied().filter(|&d| !params.owned_doors.contains(&d) && game.door_script_admits(actor, FormId(d))).collect();
         params.owned_doors.extend(admitted);
+        // Locked doors that a trigger's script would unlock or open for it by name when it
+        // walks in (`<door>.Unlock` under `IsActionRef <actor>` in an OnTriggerEnter block,
+        // `Game::trigger_opens_door_for`) are open to its planning too, so that it sets
+        // out and can reach the trigger; the lock is kept until the block runs, and at a
+        // door still locked it is turned back ([`Ai::ask_door`]) [hypothesis, #8291: in
+        // Point Lookout's lab the trigger in the first, open door (SCPT 0x..00B853)
+        // opens the locked second door for Desmond alone, whose Escort package ends
+        // behind it; out of reach, he never set out; docs/spec-notes/doors.md §5.5].
+        let promised: Vec<u32> = self.locked_doors.iter().copied().filter(|&d| !params.owned_doors.contains(&d) && game.trigger_opens_door_for(actor, FormId(d))).collect();
+        params.owned_doors.extend(promised);
         // [design, #2716 / fnv_sim::World::initial] An untouched locked door uses its
         // default-open placement; a materialized reference's live state wins below.
         // Open locked doors do not refuse nav triangles [hypothesis,
@@ -3475,12 +3553,22 @@ impl Ai {
             game.npc_door_left(actor, FormId(left));
         }
         let Some(door) = ahead else { return true };
+        // [hypothesis, #2716] An already-open in-place door is no barrier, even with
+        // a cached script refusal (navmesh.md; observer check 206).
+        // [hypothesis, #8298] And it is not activated: an actor activates a door to open
+        // it, and this one stands open. Its OnActivate block does not run and the
+        // extender hears nothing. Mothership Zeta's force-field doors
+        // (DLC05MZDoorSmFieldSCRIPT, Zeta.esm SCPT 0x006B22) have a block that closes an
+        // open door and opens a closed one: run for each actor walking through the open
+        // field, it shut the holding cell the quest had just opened (doors.md §5.4).
+        let in_place = game.world.placed.get(FormId(door)).is_some_and(|r| r.teleport.is_none());
+        if in_place && game.world.get(FormId(door)).is_ok_and(|s| s.open) {
+            return true;
+        }
         a.asked_door = Some((door, a.package));
         let answer = game.npc_door(actor, FormId(door));
-        // [hypothesis, #2716] An already-open in-place door is no barrier, even with
-        // a cached or fresh script refusal (navmesh.md; observer check 206). [design]
-        // Ask first to preserve crossing events and use live state after the script.
-        let in_place = game.world.placed.get(FormId(door)).is_some_and(|r| r.teleport.is_none());
+        // [design] The block may have opened the door itself (SetOpenState): live state
+        // after the script decides.
         let open_in_place = in_place && game.world.get(FormId(door)).is_ok_and(|s| s.open);
         // [design, #2716] SetOpenState can close a door without changing its lock
         // (`Game::set_ref_open`). A path planned while open grants no permission to
@@ -3500,6 +3588,11 @@ impl Ai {
         });
         if open_in_place || (answer != fnv_game::npc_doors::DoorAnswer::Refused && !locked_out) {
             return true;
+        }
+        // A door planned through on a trigger's promise that no trigger opened: closed to
+        // it for a while, so that it does not plan through it again at once (#8291).
+        if locked_out && answer != fnv_game::npc_doors::DoorAnswer::Refused && game.trigger_opens_door_for(actor, FormId(door)) {
+            game.npc_door_kept_shut(actor, FormId(door));
         }
         a.walker.follower = None;
         a.walker.tri = fnv_nav::graph::NONE;
@@ -3657,18 +3750,7 @@ impl Ai {
                 let (point, place) = route.points[start];
                 self.plan(game, nav, actor, package, place, Some(point));
             }
-            Goal::Talk(talk) => match self.way_to(feet, &talk.wait) {
-                Some(to) => {
-                    self.agents.get_mut(&actor).expect("listed").talk = Some(Talking::ToWait);
-                    self.plan(game, nav, actor, package, to, None);
-                }
-                None => {
-                    let a = self.agents.get_mut(&actor).expect("listed");
-                    a.talk = Some(Talking::Waiting);
-                    a.activity = Activity::There;
-                    self.settle(game, actor);
-                }
-            },
+            Goal::Talk(talk) => self.talk_to_wait(game, nav, actor, package, talk, feet),
             // `follow_step` sets off after the target when it is away.
             Goal::Follow(_) => {
                 self.agents.get_mut(&actor).expect("listed").activity = Activity::There;
@@ -4374,10 +4456,15 @@ impl Ai {
                 // At an idle marker it faces the marker's way while its idles play
                 // (`Ai::idle_marker`), as a sandbox at one does (`Sandbox::next`) and a
                 // Use Item At at one does (`use_it`) [design, #5544].
-                if is_idle_marker(game, point) {
-                    a.face_to = game.world.placed.get(point).map(|p| p.rot[2]);
+                // So it does at an xMarkerHeading, logged as an arrival's facing (#9092).
+                let heading = (is_idle_marker(game, point) || is_heading_marker(game, point)).then(|| game.world.placed.get(point).map(|p| p.rot[2])).flatten();
+                if heading.is_some() {
+                    a.face_to = heading;
                 }
                 self.log(game, actor, AiEvent::PatrolWait { patrol_point: point, seconds });
+                if let Some(heading) = heading.filter(|_| is_heading_marker(game, point)) {
+                    self.log(game, actor, AiEvent::ArrivalFacing { heading });
+                }
                 // A patrol point that is furniture is used for the idle time
                 // [observed: Gomorrah's courtesans (vGOMVarProstitutes, the template's
                 // DefaultPatrolCasual to "Near linked reference") are linked to
@@ -4477,6 +4564,18 @@ impl Ai {
                 if let Some(point) = route.points.get(at).map(|p| p.0).filter(|_| !on_point) {
                     self.use_patrol_furniture(game, actor, point);
                 }
+                // One that ends at an xMarkerHeading stands the way it faces, as a Travel
+                // to one does (`marker_heading`) [documented: level-design.md, the heading
+                // version "shows which way an actor standing there will face"]. Sierra
+                // Petrovita's Nuka-Cola tour in Girdershade (TTW, MS05) is a chain of
+                // one-point patrols to heading markers; before #9092 she gave each stop's
+                // talk with her back to the visitor.
+                if let Some(point) = route.points.get(at).map(|p| p.0).filter(|p| self.agents[&actor].using.is_none() && is_heading_marker(game, *p)) {
+                    if let Some(heading) = game.world.placed.get(point).map(|p| p.rot[2]) {
+                        self.agents.get_mut(&actor).expect("listed").face_to = Some(heading);
+                        self.log(game, actor, AiEvent::ArrivalFacing { heading });
+                    }
+                }
                 self.agents.get_mut(&actor).expect("listed").activity = Activity::There;
                 game.package_goal_met(actor);
             }
@@ -4570,6 +4669,11 @@ fn reached(game: &mut Game, actor: FormId) {
     }
 }
 
+/// Whether `reference` is an xMarkerHeading ([`X_MARKER_HEADING`]).
+fn is_heading_marker(game: &Game, reference: FormId) -> bool {
+    game.world.placed.get(reference).is_some_and(|p| p.base == X_MARKER_HEADING)
+}
+
 /// Whether `reference` is an idle marker (its base an IDLM).
 fn is_idle_marker(game: &Game, reference: FormId) -> bool {
     fnv_game::functions::base_of(game, reference).is_some_and(|b| game.data.idle_markers.contains_key(&b))
@@ -4603,6 +4707,16 @@ fn nearest_point(route: &Route, feet: Place) -> usize {
 /// (#3464) [our choice: longer than a walk out of a room; observer check 280 asks what
 /// the original does].
 pub const TRIGGER_AGAIN_SECONDS: f64 = 30.0;
+
+/// Whether an actor at `feet` going up to its Dialogue package's target, last planned for
+/// `to`, should give up because the target has left: the package has a trigger location
+/// (cases 1 and 2: the target was to be there for it to set off) and the target, which
+/// was in the actor's space, is now in another (out through a load door). Without a
+/// trigger location (case 3) the actor goes after its target through doors, as
+/// Malcolm Holmes does across the Mojave (`Ai::talk_step_far`).
+fn left_the_trigger_space(talk: &Talk, feet: Place, to: Place, target: Place) -> bool {
+    talk.trigger != goal::Trigger::None && to.space == feet.space && target.space != feet.space
+}
 
 /// Whether two references are in the same space now, as the world has their cells: one
 /// worldspace (any of its exterior cells), or one interior cell. Unknown cells count as the

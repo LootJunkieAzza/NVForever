@@ -214,6 +214,7 @@ pub struct MenuPlugin;
 
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
+        install_menu_cursor(app);
         barter_touch::install(app);
         normal_touch::install(app);
         normal_services::install(app);
@@ -253,7 +254,6 @@ impl Plugin for MenuPlugin {
                     .in_set(PlaySet::Ui)
                     .in_set(MenuSystems),
             )
-            .add_systems(OnEnter(PlayState::Menu), release_cursor)
             .add_systems(OnExit(PlayState::Menu), close_menu);
         crate::settings::add_setting(
             app,
@@ -379,6 +379,19 @@ mod merchant_clear_tests {
         assert_eq!(merchant_stock(Some(&mut script), &mut sim, merchant), merchant);
         assert_eq!(merchant_stock(None, &mut sim, merchant), stock);
     }
+
+    /// #7358: a container menu learns a Carry Weight only when it is a teammate's, so the
+    /// companion's load shows while trading with it and no other container's does.
+    #[test]
+    fn only_a_teammates_container_gets_its_carry_weight() {
+        let companion = FormId(0x301);
+        let mut sim = SimState::over_placed([crate::sim::placed_ref(companion.0)]);
+        let mut script = crate::script::ScriptState::over_no_plugins();
+        assert_eq!(teammate_capacity(Some(&mut script), &mut sim, companion), None);
+        assert_eq!(teammate_capacity(None, &mut sim, companion), None);
+        script.rt.as_mut().unwrap().game.extra.entry(companion).or_default().teammate = true;
+        assert!(teammate_capacity(Some(&mut script), &mut sim, companion).is_some());
+    }
 }
 
 #[cfg(test)]
@@ -413,6 +426,12 @@ fn barter_skill(script: Option<&mut crate::script::ScriptState>, sim: &mut SimSt
     crate::script::with_world(rt, sim, |rt| fnv_game::functions::actor_value_capped(&mut rt.game, FormId::PLAYER_REF, fnv_game::actor_values::BARTER)) as f32
 }
 
+/// `c`'s Carry Weight when it is the player's teammate, else `None` (#7067, #7358).
+fn teammate_capacity(script: Option<&mut crate::script::ScriptState>, sim: &mut SimState, c: FormId) -> Option<f32> {
+    let rt = script.and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.is_teammate(c))?;
+    Some(crate::script::with_world(rt, sim, |rt| fnv_game::functions::actor_value(&mut rt.game, c, fnv_game::actor_values::CARRY_WEIGHT).unwrap_or(0.0)) as f32)
+}
+
 /// What the No Pip-Boy In Combat tweak reads: the fight, the tweak, the corner line.
 type CombatGate<'w> = (Option<Res<'w, crate::after_combat::AfterCombat>>, Option<Res<'w, crate::tweaks::TweakSettings>>, Option<ResMut<'w, crate::corner_messages::CornerMessages>>);
 
@@ -430,7 +449,7 @@ pub(crate) fn open_menus(
     mut active: ResMut<ActiveMenu>,
     mut sim: ResMut<SimState>,
     script: Option<ResMut<crate::script::ScriptState>>,
-    (locks, crossing): (Option<Res<crate::control::ControlLocks>>, Option<Res<crate::seamless::fade::Held>>),
+    (locks, crossing, idle_hold): crate::seamless::fade::LockSources,
     stats: Option<ResMut<crate::control::LockStats>>,
     wait: Option<Res<crate::wait::WaitMenu>>,
     mut fresh: ResMut<FreshMenu>,
@@ -445,7 +464,7 @@ pub(crate) fn open_menus(
     let mut inv = inventory.read().count() > 0;
     if inv && locks.is_some_and(|l| l.pipboy) {
         // The crossing's own hold (`seamless::fade::HELD`) is not a script's lock (#5771).
-        let by = crate::seamless::fade::lock_holder(crossing.as_deref(), crate::control::group::PIPBOY);
+        let by = crate::seamless::fade::lock_holder(crossing.as_deref(), idle_hold.as_deref(), crate::control::group::PIPBOY);
         info!("menu: the inventory stays shut, {} (Pip-Boy)", by.why());
         if let (Some(mut s), crate::seamless::fade::LockHolder::Script) = (stats, by) {
             s.held[crate::control::group::PIPBOY] += 1;
@@ -541,11 +560,15 @@ pub(crate) fn open_menus(
             })
         }
         (None, Some(c)) => {
+            // A teammate's Carry Weight from the start, so its menu shows its load against it
+            // (`look::half_figure`, #7358).
+            let capacity = teammate_capacity(script.as_deref_mut(), &mut sim, FormId(c.container));
             // A co-op guest's container: the host's quest items are not listed.
             let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
             let guest = game.is_some_and(|g| g.coop_guest);
             MenuModel::open_container(&mut sim.world, FormId(c.container)).and_then(|mut m| {
                 m.respawn_warning = container_respawn_warning(&sim.world, FormId(c.container), game.map(|g| &g.mod_files));
+                m.teammate_capacity = capacity;
                 if guest {
                     m.guest = true;
                     m.refresh(&mut sim.world)?;
@@ -638,11 +661,64 @@ fn keep_menu_state(
 /// Frames the Move During the Pip-Boy's Opening tweak waits for the arm to start up.
 const RAISE_START_FRAMES: u8 = 3;
 
-fn release_cursor(mut cursor: Query<&mut CursorOptions, With<PrimaryWindow>>) {
+fn install_menu_cursor(app: &mut App) {
+    app.add_systems(OnEnter(PlayState::Menu), release_cursor);
+    #[cfg(target_os = "windows")]
+    app.add_systems(PostUpdate, center_released_cursor);
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Component)]
+struct PendingMenuCenter(Option<Vec2>);
+
+#[cfg(target_os = "windows")]
+type MenuCursorWindow<'w> = (
+    Entity, Ref<'w, PendingMenuCenter>, &'w mut Window, &'w CursorOptions,
+    Has<PrimaryWindow>, Has<bevy::winit::CursorPositionRequest>,
+);
+
+#[cfg(target_os = "windows")]
+fn center_released_cursor(
+    mut commands: Commands,
+    state: Res<State<PlayState>>,
+    pad: Option<Res<crate::pad::pointer::PadPointer>>,
+    mut windows: Query<MenuCursorWindow>,
+) {
+    for (entity, pending, mut window, cursor, primary, scripted) in &mut windows {
+        // [design] bevy_winit Last sends positions before grab changes. Allow one
+        // Last to clear the old Win32 clip before sending a position.
+        let size = window.resolution.physical_size();
+        let valid = primary && !scripted && *state.get() == PlayState::Menu
+            && window.focused && cursor.visible && cursor.grab_mode == CursorGrabMode::None
+            && !crate::pad::pointer::asleep(pad.as_deref()) && size.min_element() > 0
+            && window.physical_cursor_position() == pending.0;
+        if valid && pending.is_added() {
+            continue;
+        }
+        commands.entity(entity).remove::<PendingMenuCenter>();
+        if valid {
+            window.set_physical_cursor_position(Some(size.as_dvec2() * 0.5));
+        }
+    }
+}
+
+fn release_cursor(
+    mut cursor: Query<(Entity, &mut CursorOptions, Option<&Window>), With<PrimaryWindow>>,
+    #[cfg(target_os = "windows")] mut commands: Commands,
+    #[cfg(target_os = "windows")] pad: Option<Res<crate::pad::pointer::PadPointer>>,
+) {
     if cfg!(target_os = "android") {
         return;
     }
-    if let Ok(mut c) = cursor.single_mut() {
+    if let Ok((_entity, mut c, _window)) = cursor.single_mut() {
+        #[cfg(target_os = "windows")]
+        if !c.visible && c.grab_mode == CursorGrabMode::Confined
+            && !crate::pad::pointer::asleep(pad.as_deref())
+        {
+            if let Some(window) = _window.filter(|w| w.focused) {
+                commands.entity(_entity).insert(PendingMenuCenter(window.physical_cursor_position()));
+            }
+        }
         if !c.visible || c.grab_mode != CursorGrabMode::None {
             c.visible = true;
             c.grab_mode = CursorGrabMode::None;
@@ -1476,9 +1552,7 @@ fn apply_input(
             // A teammate's Carry Weight, before every command that moves items: what the
             // player gives it stops there, tweak or not (#7067).
             if let (true, Mode::Container(c)) = (moves_items, m.mode) {
-                let cap = script.as_mut().and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.is_teammate(c)).map(|rt| {
-                    crate::script::with_world(rt, &mut sim, |rt| fnv_game::functions::actor_value(&mut rt.game, c, fnv_game::actor_values::CARRY_WEIGHT).unwrap_or(0.0)) as f32
-                });
+                let cap = teammate_capacity(script.as_deref_mut(), &mut sim, c);
                 m.teammate_capacity = cap;
                 if matches!(cmd, Command::One | Command::Select(..)) {
                     let tweak = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.quantity_companion_cap);
@@ -2093,6 +2167,91 @@ mod wheel_hold_tests {
         assert_eq!(run_qty_key(true, KeyCode::KeyD), vec![Command::AmountStep(1)]);
         assert_eq!(run_qty_key(true, KeyCode::Enter), vec![Command::AmountOk]);
         assert_eq!(run_qty_key(true, KeyCode::Space), vec![Command::AmountOk]);
+    }
+
+    #[cfg(target_os = "windows")]
+    fn menu_release_app(width: u32, height: u32, dpi: f32) -> (App, Entity) {
+        use bevy::window::WindowResolution;
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<PlayState>();
+        install_menu_cursor(&mut app);
+        let mut window = Window {
+            resolution: WindowResolution::new(1360, 768).with_scale_factor_override(dpi),
+            focused: true,
+            ..default()
+        };
+        window.set_physical_cursor_position(Some((680.0, 384.0).into()));
+        window.resolution.set_physical_resolution(width, height);
+        let id = app.world_mut().spawn((PrimaryWindow, window, CursorOptions {
+            visible: false, grab_mode: CursorGrabMode::Confined, ..default()
+        })).id();
+        app.world_mut().resource_mut::<NextState<PlayState>>().set(PlayState::Menu);
+        (app, id)
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn release_cursor_precedes_resized_surface_warp() {
+        use crate::pipboy::{SCREEN_CROP, SCREEN_IMAGE_H, crop_point};
+        #[derive(Resource, Default)]
+        struct Backend { released: bool, warps: usize, cached: Option<Vec2> }
+        // Mirror bevy_winit Last: position writes run before grab changes.
+        fn positions(w: Single<&Window>, mut backend: ResMut<Backend>) {
+            if w.physical_cursor_position() != backend.cached {
+                backend.cached = w.physical_cursor_position();
+                assert!(backend.released, "warp attempted while the old clip was active");
+                backend.warps += 1;
+            }
+        }
+        fn options(c: Single<&CursorOptions>, mut backend: ResMut<Backend>) {
+            backend.released = c.grab_mode == CursorGrabMode::None && c.visible;
+        }
+        for (width, height) in [(3440, 1369), (1920, 1080)] {
+            for dpi in [1.0, 1.5] {
+                let (mut app, id) = menu_release_app(width, height, dpi);
+                app.insert_resource(Backend { cached: Some(Vec2::new(680.0, 384.0)), ..default() }).add_systems(Last, (positions, options).chain());
+                app.update();
+                assert!(app.world().resource::<Backend>().released);
+                assert_eq!(app.world().resource::<Backend>().warps, 0);
+                app.update();
+                assert_eq!(app.world().resource::<Backend>().warps, 1);
+                let center = Vec2::new(width as f32, height as f32) * 0.5;
+                let size = SCREEN_CROP * (height as f32 * (SCREEN_IMAGE_H / 960.0).min(0.92) / SCREEN_CROP.y);
+                let point = app.world().get::<Window>(id).unwrap().physical_cursor_position().unwrap();
+                assert_eq!(point, center);
+                assert!(crop_point(point, center, size).unwrap().abs_diff_eq(SCREEN_CROP * 0.5, 0.001));
+                assert!(app.world().get::<PendingMenuCenter>(id).is_none());
+                let moved = Vec2::new(150.0, 200.0);
+                app.world_mut().get_mut::<Window>(id).unwrap().set_cursor_position(Some(moved));
+                app.update();
+                assert_eq!(app.world().get::<Window>(id).unwrap().cursor_position(), Some(moved));
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn release_cursor_cancels_on_input_focus_loss_or_exit() {
+        use crate::pad::pointer::{Frame, PadPointer, step};
+        for case in 0..5 {
+            let (mut app, id) = menu_release_app(3440, 1369, 1.0);
+            app.update();
+            assert!(app.world().get::<PendingMenuCenter>(id).is_some());
+            match case {
+                0 => app.world_mut().get_mut::<Window>(id).unwrap().set_cursor_position(Some(Vec2::ONE)),
+                1 => app.world_mut().get_mut::<Window>(id).unwrap().focused = false,
+                2 => app.world_mut().insert_resource(step(PadPointer::default(), Frame {
+                    controller: true, pad: true, ..default()
+                })),
+                3 => app.world_mut().resource_mut::<NextState<PlayState>>().set(PlayState::Playing),
+                _ => app.world_mut().get_mut::<CursorOptions>(id).unwrap().grab_mode = CursorGrabMode::Confined,
+            }
+            let before = app.world().get::<Window>(id).unwrap().physical_cursor_position();
+            app.update();
+            assert!(app.world().get::<PendingMenuCenter>(id).is_none());
+            assert_eq!(app.world().get::<Window>(id).unwrap().physical_cursor_position(), before);
+        }
     }
 
     #[test]
