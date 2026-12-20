@@ -1779,20 +1779,36 @@ pub fn host_checked_at(recorded: bool, held: impl IntoIterator<Item = (Option<i3
     recorded || held.into_iter().any(|(code, n)| n > 0 && code == Some(WEAPON_TYPE))
 }
 
+/// What `container` holds in `world`: each stack's form type code and count.
+fn held_stacks(world: &fnv_sim::World<'_>, container: FormId) -> Vec<(Option<i32>, i32)> {
+    let forms = world.forms;
+    world
+        .peek(container)
+        .and_then(|s| s.inventory.as_ref())
+        .map(|i| i.iter().map(|(item, n)| (forms.sig(item).as_ref().and_then(crate::functions::items::form_type_code), n)).collect())
+        .unwrap_or_default()
+}
+
 impl Game<'_> {
     /// The host's: whether its player handed over its weapons at checkpoint `container` and
     /// has not got them back ([`host_checked_at`]). A hold read from the container alone (a
     /// loaded save's) is recorded, so the door out tells the guests of its give-back as after
     /// a check this run saw.
     pub fn coop_host_checked(&mut self, container: FormId) -> bool {
+        let held = held_stacks(&self.world, container);
+        self.coop_host_checked_held(container, held)
+    }
+
+    /// [`Game::coop_host_checked`] read from `world`, the played world, when this game's own
+    /// world is not in place (the engine's systems hold the played world apart from the
+    /// script runtime's game and swap it in only for a script's run).
+    pub fn coop_host_checked_in(&mut self, world: &fnv_sim::World<'_>, container: FormId) -> bool {
+        let held = held_stacks(world, container);
+        self.coop_host_checked_held(container, held)
+    }
+
+    fn coop_host_checked_held(&mut self, container: FormId, held: Vec<(Option<i32>, i32)>) -> bool {
         let recorded = self.coop_checkpoint_holds.contains(&container);
-        let forms = self.world.forms;
-        let held: Vec<(Option<i32>, i32)> = self
-            .world
-            .peek(container)
-            .and_then(|s| s.inventory.as_ref())
-            .map(|i| i.iter().map(|(item, n)| (forms.sig(item).as_ref().and_then(crate::functions::items::form_type_code), n)).collect())
-            .unwrap_or_default();
         let checked = host_checked_at(recorded, held);
         if checked && !recorded {
             self.coop_checkpoint_holds.insert(container);

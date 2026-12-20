@@ -1016,7 +1016,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             for container in containers {
                 // Taken by the party this frame (the check itself, or its greeting's window).
                 let party_took = checkpoint.iter().any(|(to, e)| *to == id && matches!(e, Effect::Checkpoint { container: c, back: false, .. } if *c == container));
-                let call = super::checkpoint::door_call(how, how == super::checkpoint::Door::HostThere && g.coop_host_checked(FormId(container)), party_took);
+                let call = super::checkpoint::door_call(how, how == super::checkpoint::Door::HostThere && g.coop_host_checked_in(&sim.world, FormId(container)), party_took);
                 info!("co-op: player {} enters {} with a weapon check ({}): {}", id + 1, FormId(cell), FormId(container), call.says());
                 if call.sends() {
                     r.effects_sent += 1;
