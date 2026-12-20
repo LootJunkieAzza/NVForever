@@ -668,14 +668,16 @@ fn send(form: &mut Form, saves: &mut MessageWriter<nvf_play::save::SaveRequest>,
     start_sending(form);
 }
 
-/// The form's fields that say which nightly `build` is, as the session summary does: the
+/// The form's fields that say which nightly or profiler build `build` is, as the session summary does: the
 /// bare build id (`20261210.1`), left out when the nightly was built without one; nothing
 /// at all on a stable build.
 fn build_fields(build: &nvf_build::Build) -> Vec<(&'static str, String)> {
-    let Some(id) = &build.nightly else { return Vec::new() };
-    let mut fields = vec![("channel", "nightly".to_string())];
-    if !id.is_empty() {
-        fields.push(("build_id", id.clone()));
+    if build.channel == nvf_build::Channel::Stable {
+        return Vec::new();
+    }
+    let mut fields = vec![("channel", build.channel.as_str().to_string())];
+    if let Some(id) = build.id.as_deref().filter(|i| !i.is_empty()) {
+        fields.push(("build_id", id.to_string()));
     }
     fields
 }
@@ -756,7 +758,7 @@ fn answer_of(answer: Option<(u16, Vec<u8>)>) -> Result<String, String> {
             .and_then(|v| v.get("ref").and_then(|r| r.as_str()).map(str::to_string))
             .ok_or_else(|| format!("The server took it but sent no reference ({status})")),
         413 => Err("Too large for the server: untick the save or the screenshot.".into()),
-        429 => Err("The server takes 5 reports a day from one PC. Try again tomorrow.".into()),
+        429 => Err("This PC has sent as many reports today as the server takes. Try again tomorrow.".into()),
         503 => Err("Reports are switched off on the server for now.".into()),
         403 => Err("This build can no longer send reports; update NVForever.".into()),
         _ => Err(format!("The server refused it ({status}): {}", text.chars().take(200).collect::<String>())),
@@ -1101,6 +1103,8 @@ mod tests {
         // A nightly built without an id says it is one and sends no id.
         let bare = nvf_build::Build::from_vars("0.9.2", Some("nightly"), None);
         assert_eq!(build_fields(&bare), vec![("channel", "nightly".to_string())]);
+        let profiler = nvf_build::Build::from_vars("0.9.2", Some("profiler"), Some("20261210.1"));
+        assert_eq!(build_fields(&profiler), vec![("channel", "profiler".to_string()), ("build_id", "20261210.1".to_string())]);
     }
 
     #[test]
@@ -1211,7 +1215,7 @@ mod tests {
     #[test]
     fn the_server_answer_becomes_a_reference_or_a_reason() {
         assert_eq!(answer_of(Some((202, br#"{"id":"x","ref":"R-K7Q2M9TB"}"#.to_vec()))), Ok("R-K7Q2M9TB".to_string()));
-        assert!(answer_of(Some((429, Vec::new()))).unwrap_err().contains("5 reports a day"));
+        assert!(answer_of(Some((429, Vec::new()))).unwrap_err().contains("as many reports today"));
         assert!(answer_of(Some((413, Vec::new()))).unwrap_err().contains("untick"));
         assert!(answer_of(None).unwrap_err().contains("No answer"));
         assert!(answer_of(Some((400, b"description required".to_vec()))).unwrap_err().contains("description required"));

@@ -304,6 +304,12 @@ location, in cell (radius ignored), near reference; the radius is editable.
     Brotch at `CG03MrBrotchTeachMarker` (heading 22°, towards the desks) faced the lab
     bench, the heading he walked in with. Whether the original turns for a radius other
     than 0 (his `CG03MrBrotchGiveGOAT` has 20) is not known; ours turns for any.
+    A **Patrol** turns the same way at a heading-marker point where it **ends** (a patrol
+    that goes once) or **waits** out an idle time (`carry::patrol_on`, `arrived`;
+    #9092) [design]: Sierra Petrovita's Nuka-Cola tour (TTW, MS05, GirderShadeSierraHouse)
+    is a chain of one-point patrols to `XMarkerHeading` references 0x0A03A557-0x0A03A55A
+    [observed: `fnvtool world refs`]; she gave each stop's talk with her back to the
+    visitor. At a point it walks on from without waiting it does not stop to turn.
     [design, #2526: `fnv_ai::goal::location_reference`, `carry::marker_heading`]
     Near reference, near linked reference, near object ID and near object type share
     the destination-reference resolver. `Goal::Near` retains the selected reference
@@ -1516,7 +1522,11 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
 - **XIBS Ignored By Sandbox**: "Appears not to work in New Vegas" [documented: GECK wiki
   Reference Data Flags]. Honoured all the same since #7351: a sandbox never picks a
   flagged reference [design: owner decision 2026-12-13]; what the original does is
-  observer check 7351-ignored-by-sandbox.
+  observer check 7351-ignored-by-sandbox. In part [observed: capture job
+  o47d_ignored_by_sandbox_7351, 2026-12-20]: with the captive disabled, the Nipton camp's
+  decanus on DefaultSandboxCurrentLocation256 never went to either freed XIBS restraint
+  marker in 1.7 game hours (never nearer than 227 units, never sitting); consistent with
+  the flag working, not a proof.
 - **Header bit 25 No AI Acquire** ("AI will not attempt to pick up containers or objects
   marked with this flag" [documented: Reference Data Flags]): honoured (#962,
   `fnv_sim::refs::FLAG_NO_AI_ACQUIRE`). Re-arming (`fnv_ai::rearm`, combat-ai.md §22)

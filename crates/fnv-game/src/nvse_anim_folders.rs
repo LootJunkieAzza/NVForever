@@ -262,6 +262,14 @@ fn plugin_of(form: FormId) -> u32 {
     form.0 >> 24
 }
 
+/// The frame of every [`REFRESH_FRAMES`] on which `actor`'s entries are evaluated: 1 for
+/// the player, the others spread by their form ID. All on one frame, the conditions of a
+/// crowd took 7 to 8 ms of it [observed: the Strip at 20:00 with 209 animation pack
+/// files, 2026-12-19; design: an actor's own refreshes stay [`REFRESH_FRAMES`] apart].
+fn refresh_slot(actor: FormId) -> u64 {
+    if actor == FormId::PLAYER_REF { 1 } else { u64::from(actor.0) % REFRESH_FRAMES }
+}
+
 /// Normalized lowercase folder key for deduplicating walked folders and identifying
 /// nested sub-sets referenced by another JSON entry.
 fn norm_folder(s: &str) -> String {
@@ -695,6 +703,22 @@ pub fn form_folders(top: &[String], load_order: &[String], mut list: impl FnMut(
     out
 }
 
+/// Whether a JSON entry's `folder` can be there: its first part is in `top`, the names
+/// (lower case) of what is directly under `AnimGroupOverride` in every read root and the
+/// host's index ([`crate::mod_files::entries_in`], the places
+/// [`crate::mod_files::files_under`] looks in). A folder that is not gives no files, so it
+/// is not looked for: looking for a missing name lists all of `AnimGroupOverride` again to
+/// match it in any case, for each entry [observed: 2026-12-19, about 250 plugins
+/// through Mod Organizer 2's virtual folder: 305 of the named folders were missing, 26 ms
+/// each, 7.9 of the 8.9 s the first `RefreshAnimData` took at every load].
+///
+/// A name Windows can match in a way the lower-cased listing does not (a letter outside
+/// ASCII, a short `NAME~1` name) is looked for as before.
+fn folder_may_exist(folder: &str, top: &HashSet<String>) -> bool {
+    let Some(first) = folder.split(['\\', '/']).find(|p| !p.is_empty()) else { return true };
+    !first.is_ascii() || first.contains('~') || top.contains(&first.to_ascii_lowercase())
+}
+
 struct RawEntry {
     file: String,
     folder: String,
@@ -803,11 +827,12 @@ fn load(g: &Game) -> Vec<FolderEntry> {
     }
     let raw_entries: Vec<RawEntry> = by_plugin.into_iter().chain(raw_entries).collect();
 
-    // Pass 2: walk each referenced folder once.
+    // Pass 2: walk each referenced folder that is there once.
+    let top: HashSet<String> = top.iter().map(|n| n.to_ascii_lowercase()).collect();
     let mut out = Vec::new();
     let mut walked: HashMap<String, FolderScan> = HashMap::new();
     for raw in raw_entries {
-        let scan = walked.entry(norm_folder(&raw.folder)).or_insert_with(|| folder_files(&raw.folder, &known_folders)).clone();
+        let scan = walked.entry(norm_folder(&raw.folder)).or_insert_with(|| if folder_may_exist(&raw.folder, &top) { folder_files(&raw.folder, &known_folders) } else { FolderScan::default() }).clone();
         let entry = FolderEntry {
             forms: raw.forms,
             plugins: raw.plugins,
@@ -898,19 +923,15 @@ impl Game<'_> {
 
     /// Read the folders once (when the Data folder is known), then every
     /// [`REFRESH_FRAMES`] evaluate all entries for the player and each actor the engine
-    /// draws. On intermediate frames, evaluate strictly `pollCondition: true` entries
-    /// (when any are loaded) while retaining cached non-polled matches from the last
-    /// [`REFRESH_FRAMES`] refresh.
+    /// draws, each actor on a frame of its own ([`refresh_slot`]). On its other frames an
+    /// actor has strictly `pollCondition: true` entries evaluated (when any are loaded)
+    /// while retaining cached non-polled matches from its last refresh.
     pub(crate) fn anim_folders_tick(&mut self) {
         self.load_anim_folders();
         if self.anim_folders.entries.is_empty() {
             return;
         }
-        if self.frame % REFRESH_FRAMES == 1 {
-            self.refresh_anim_folders();
-        } else if self.anim_folders.entries.iter().any(|e| e.poll_condition) {
-            self.refresh_polled_anim_folders();
-        }
+        self.refresh_due_anim_folders(self.frame % REFRESH_FRAMES);
     }
 
     /// Read the folders, once the Data folder is known.
@@ -1127,18 +1148,32 @@ impl Game<'_> {
         self.anim_folders.active = active;
     }
 
-    /// Re-evaluate strictly `pollCondition: true` entries for each drawn actor and the
-    /// player, leaving non-polled entries on their cached [`REFRESH_FRAMES`] results.
-    fn refresh_polled_anim_folders(&mut self) {
+    /// One frame's part of [`Game::refresh_anim_folders`]: evaluate all entries for the
+    /// drawn actors whose [`refresh_slot`] is `slot`, and strictly `pollCondition: true`
+    /// entries for the others, leaving their non-polled entries on their cached results.
+    /// Actors no longer drawn are forgotten on the player's frame.
+    fn refresh_due_anim_folders(&mut self, slot: u64) {
         let mut actors: Vec<FormId> = self.senses.anim.keys().copied().collect();
         if !actors.contains(&FormId::PLAYER_REF) {
             actors.push(FormId::PLAYER_REF);
         }
-        let entries = std::mem::take(&mut self.anim_folders.entries);
-        let cached_non_polled = std::mem::take(&mut self.anim_folders.cached_non_polled);
+        let mut entries = std::mem::take(&mut self.anim_folders.entries);
+        let mut cached_non_polled = std::mem::take(&mut self.anim_folders.cached_non_polled);
         let mut active = std::mem::take(&mut self.anim_folders.active);
+        if slot == refresh_slot(FormId::PLAYER_REF) {
+            let drawn: HashSet<FormId> = actors.iter().copied().collect();
+            self.anim_folders.picks.retain(|a, _| drawn.contains(a));
+            cached_non_polled.retain(|a, _| drawn.contains(a));
+            active.retain(|(a, _), _| drawn.contains(a));
+        }
+        let polled = entries.iter().any(|e| e.poll_condition);
+        let (authored, index) = entries.indexed();
         for a in actors {
-            self.eval_polled_folders_for(&entries, a, &cached_non_polled, &mut active);
+            if refresh_slot(a) == slot {
+                self.eval_anim_folders_for(authored, Some(index), a, &mut cached_non_polled, &mut active);
+            } else if polled {
+                self.eval_polled_folders_for(authored, a, &cached_non_polled, &mut active);
+            }
         }
         self.anim_folders.entries = entries;
         self.anim_folders.cached_non_polled = cached_non_polled;
@@ -1250,6 +1285,79 @@ mod tests {
             fresh.refresh_anim_folders_for(player);
             assert_eq!(fresh.anim_overrides(player, false), ["global"]);
         }
+    }
+
+    /// Each drawn actor's entries are evaluated once in [`REFRESH_FRAMES`] frames, on its
+    /// own frame, and give what evaluating them all at once gives; an actor no longer
+    /// drawn is forgotten.
+    #[test]
+    fn each_actor_is_refreshed_on_a_frame_of_its_own() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = fnv_esm::Schema::load_dir(root.join("fnv")).unwrap();
+        let load_order = fnv_esm::LoadOrder::new(&[]).unwrap();
+        let forms = fnv_sim::FormStore::build(&load_order, &schema);
+        let refs = fnv_sim::RefTable::build(&load_order, &schema);
+        let path = root.join("script/functions.json");
+        let catalog = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let table = fnv_script::FunctionTable::load(&path).unwrap();
+        let data = crate::data::GameData::build(&load_order, &schema, table, &catalog, &refs);
+        let mut g = Game::new(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
+        g.anim_folders.loaded = true;
+        let drawn: Vec<FormId> = (0..40).map(|i| FormId(0x0100_0800 + i)).collect();
+        for &a in &drawn {
+            g.senses.anim.insert(a, Default::default());
+        }
+        g.anim_folders.entries.push(FolderEntry { third: vec!["all".into()], ..Default::default() });
+        g.anim_folders.entries.push(FolderEntry { forms: vec![drawn[7]], first: vec!["one".into()], ..Default::default() });
+
+        let mut had = 0;
+        for frame in 1..=REFRESH_FRAMES {
+            g.frame = frame;
+            g.anim_folders_tick();
+            let have = g.anim_folders.cached_non_polled.len();
+            assert!(have - had <= 4, "frame {frame}: {} of 41 actors at once", have - had);
+            had = have;
+            for &a in drawn.iter().chain([&FormId::PLAYER_REF]) {
+                let due = (1..=frame).any(|f| f % REFRESH_FRAMES == refresh_slot(a));
+                assert_eq!(g.anim_folders.cached_non_polled.contains_key(&a), due, "{a} on frame {frame}");
+            }
+        }
+        let (spread, matches) = (g.anim_folders.active.clone(), g.anim_folders.cached_non_polled.clone());
+        g.refresh_anim_folders();
+        assert_eq!(g.anim_folders.active, spread);
+        assert_eq!(g.anim_folders.cached_non_polled, matches);
+
+        g.senses.anim.remove(&drawn[7]);
+        g.frame = REFRESH_FRAMES + 1;
+        g.anim_folders_tick();
+        assert!(!g.anim_folders.active.keys().any(|(a, _)| *a == drawn[7]));
+        assert!(!g.anim_folders.cached_non_polled.contains_key(&drawn[7]));
+        assert_eq!(g.anim_folders.cached_non_polled.len(), 40);
+    }
+
+    /// A folder left out by the listing is one the file walk finds nothing in: for every
+    /// spelling tried, either the folder is looked for or the walk gives no files.
+    #[test]
+    fn a_folder_the_listing_lacks_has_no_files() {
+        let base = std::env::temp_dir().join(format!("nvf-anim-folder-listing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("meshes").join(ROOT);
+        for dir in ["PackA\\_male", "packb\\Sub\\_1stPerson", "\u{c9}pack"] {
+            let dir = dir.split('\\').fold(root.clone(), |p, part| p.join(part));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("2hrAttack3.kf"), b"kf").unwrap();
+        }
+        // The rule under test reads what `entries_in` gives: the names directly there.
+        let top: HashSet<String> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_ascii_lowercase()).collect();
+        let there = ["PackA", "PACKA", "packa\\_male", "PackB/Sub", "PackB\\sub", "\\PackA\\", "\u{c9}pack", "\u{e9}pack", "PACKA~1"];
+        for folder in there {
+            assert!(folder_may_exist(folder, &top), "{folder} must be looked for");
+        }
+        for folder in ["Missing", "Missing\\_male", "PackAB", "Pack", "_male"] {
+            assert!(!folder_may_exist(folder, &top), "{folder} is not there");
+            assert!(!folder.split('\\').fold(root.clone(), |p, part| p.join(part)).exists());
+        }
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// The folder scan reads `chances.txt` only for directories whose listing holds one,

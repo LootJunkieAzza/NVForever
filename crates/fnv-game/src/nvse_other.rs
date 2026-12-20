@@ -13,12 +13,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 ///
 /// The targets share one search of the door graph from the player's place
 /// ([`crate::quest_targets::DoorWays`]), with the same paths as one search per target
-/// gives, and the quest's state is read in place instead of copied [observed:
+/// gives. The ways found are kept until something they depend on changes
+/// ([`crate::quest_targets::DoorRoutes`]): HUD scripts ask on every frame. The quest's state is read in place instead of copied [observed:
 /// 2026-12-12, the script profiler, 244 plugins: about 540 µs a call on average, up to
 /// 31 ms; hypothesis: the 31 ms is the first call, which builds the door graph from
 /// every placed reference once].
 pub(crate) fn objective_teleport_links(g: &mut Game, flat: bool) -> XVal {
-    use crate::quest_targets::{DoorGraph, DoorWays, Place};
+    use crate::quest_targets::{DoorGraph, Place};
     let mut paths = Vec::new();
     if let Some(quest) = g.ui.active_quest {
         let current = g.quests.get(&quest).and_then(|s| s.objectives.iter()
@@ -27,13 +28,15 @@ pub(crate) fn objective_teleport_links(g: &mut Game, flat: bool) -> XVal {
         if let (Some(current), Some(here)) = (current, here) {
             let targets = g.check_quest_targets(quest);
             let destroyed = g.destroyed_refs();
-            g.other.objective_doors.get_or_insert_with(|| DoorGraph::build(g.world.placed));
-            let graph = g.other.objective_doors.as_ref().expect("initialized above");
-            let mut ways = DoorWays::new(graph, here);
-            for target in targets.into_iter().filter(|t| t.objective == current && t.shown) {
-                let Some(there) = g.cell_of(target.target).map(|c| Place::of_cell(g.world.placed, c)) else { continue; };
-                let Some(mut path) = ways.path(&g.world, &destroyed, there, target.ignores_locks) else { continue; };
-                path.push(target.target);
+            let wanted: Vec<(FormId, Place, bool)> = targets.into_iter().filter(|t| t.objective == current && t.shown)
+                .filter_map(|t| Some((t.target, Place::of_cell(g.world.placed, g.cell_of(t.target)?), t.ignores_locks)))
+                .collect();
+            let other = &mut g.other;
+            let graph = &*other.objective_doors.get_or_insert_with(|| DoorGraph::build(g.world.placed));
+            for (target, there, ignores_locks) in wanted {
+                let Some(way) = other.objective_routes.path(graph, &g.world, &destroyed, here, there, ignores_locks) else { continue; };
+                let mut path = way.to_vec();
+                path.push(target);
                 paths.push(path);
             }
         }
@@ -64,6 +67,8 @@ pub struct OtherState {
     /// The immutable placed-door graph, built lazily; run-time lock state is read
     /// for every route. Not persisted or rebuilt on each minimap callback.
     pub objective_doors: Option<crate::quest_targets::DoorGraph>,
+    /// The ways found through it, as long as they hold. Not saved.
+    pub(crate) objective_routes: crate::quest_targets::DoorRoutes,
     /// Last objective index returned by GetCurrentObjective (0 initially, retained after
     /// completion or ClearActiveQuest until another active quest has an open objective)
     /// [observed: 2026-11-25, FNV 1.4.0.525 + JIP LN 57.30, w6d9p2_05_getcurrentobjective_details].
@@ -108,7 +113,8 @@ pub struct OtherState {
     flags: HashMap<FormId, u32>,
     /// Explicit `SetPersistent` session overrides (separate from `flags` so unrelated
     /// `SetReferenceFlag` / `SetFlagsLow` writes do not clear persistent-group refs whose
-    /// static record lacks bit `0x400`) [design].
+    /// static record lacks bit `0x400`) [design]. Not saved, like `flags`: a load reads
+    /// the authored persistence again [observed: o46e2_setpersistent_reload_7902].
     pub persistent_overrides: HashMap<FormId, bool>,
     /// SetActorBaseFlagsLow/High's 32-bit ACBS flags, by actor base form.
     pub acbs_flags: HashMap<FormId, u32>,
@@ -265,7 +271,7 @@ impl<'a> Game<'a> {
     ///   for an NPC (1288).
     fn record_flags(&self, f: FormId) -> u32 {
         let flags = self.other.flags.get(&f).copied().unwrap_or_else(|| self.base_record_flags(f));
-        // A saved or live persistence override is authoritative for this bit.
+        // A live (session) persistence override is authoritative for this bit.
         let bit = fnv_sim::refs::FLAG_PERSISTENT;
         match self.other.persistent_overrides.get(&f) {
             Some(true) => flags | bit,
@@ -666,7 +672,9 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let new = if set { form(args, 0) } else { None };
             let b = form(args, usize::from(set)).or(subject).map(|f| base(g, f)).unwrap_or(FormId(0));
             if g.world.has_placed_temporary_base(b) {
-                return Some(Err("script changes after temporary scene placement are not supported yet".into()));
+                let error = format!("{name}: script changes on {b} after temporary scene placement are not supported yet");
+                tracing::warn!("{error}");
+                return Some(Err(error));
             }
             let before = g.base_script(b);
             if before.is_some() || set {
@@ -940,8 +948,14 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             };
             let f = form(args, if biped { 2 } else { 1 }).or(subject).map(|f| base(g, f));
             if let (Some(f), false) = (f, sub.is_empty()) {
-                if sub == "MODL" && g.world.has_placed_temporary_base(f) {
-                    return Some(Err("model replacement after temporary scene placement is not supported yet".into()));
+                // A placed temporary clone takes the new model: references placed after
+                // draw it, those placed before keep theirs (#9132; temporary-scene-bases.md
+                // [hypothesis]). The original of a placed clone stays frozen, as its
+                // aliases inherit from it.
+                if sub == "MODL" && g.world.temporary_scene_base(f).is_none() && g.world.has_placed_temporary_base(f) {
+                    let error = format!("{name}: model replacement on {f}, the original of a placed temporary clone, is not supported yet");
+                    tracing::warn!("{error}");
+                    return Some(Err(error));
                 }
                 g.field_overrides.insert((f, format!("{sub}/")), XVal::Str(path));
                 if name == "setmodelpath" {

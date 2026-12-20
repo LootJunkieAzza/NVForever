@@ -255,8 +255,11 @@ original at 1920 x 1080 (`Target healthbar`, 1.125 pixels to the unit) `[observe
 
 ## 5. Where the numbers come from
 
-- **Health**: the player's current Health over its full value (`fnv_game`:
-  `actor_health`, `max_health`).
+- **Health**: the player's current Health over its whole, base + permanent modifiers +
+  temporary modifiers, as the Pip-Boy's HP reads it and where healing stops
+  (`fnv_game::functions::health_and_whole`) [design: before #9002 the whole was the
+  Health formula alone (`max_health`), which a SetActorValue's base or an ability's
+  Health modifier left behind, so the bar could stay short of full after healing].
 - **Action points**: the Action Points actor value, what is left of base and permanent
   modifier after damage. Nothing in NVForever spends action points yet (no V.A.T.S.,
   no sprinting), so the bar stays full unless a script changes the value.
@@ -361,6 +364,7 @@ follows the actor shown: systemcolor 1 (HUD main) for a non-hostile, 2 (alternat
 for a hostile. [design] The hand-built bracket, ticks, name, Living Anatomy line and
 fallback blocks follow that flag, including a hostility change without a name change.
 History: §8 previously generalised the hostile screenshot to always red [hypothesis].
+[design] On a co-op guest the same rules run on the host's word: the guest's AI is off and its hits are the host's to apply, so the host sends each hurt actor's Health now and full, its DT and DR, and whether it fights this guest's player (its combat target is the guest's stand-in) (`repl::Value::Health`, required wire feature 7759 in `engine/nvf-coop/features/enemy-health.wire`); "in combat with the player" there is the last, and the player's hits it relayed to the host count as its hits (`hud_target::note_relayed_hits`). Nothing is sent for an actor at full health.
 [design: #2696] The hand-built ticks are drawn at the meters' brightness 175 (§14.8's
 enemy meter read), in the main or the alternative colour, with the tick picture's own
 fade (its alpha rising from 34 at the top to 255 by row 17 [observed: the texture]), as
@@ -460,6 +464,10 @@ warnings in its alternative red. The words are not in `FalloutNV.esm`'s settings
 (they would be the program's defaults). NVForever shows the words the original shows
 [observed: docs/spec-notes/screen-strings-observed.md, capture o39 of 2026-12-03, under the rule of #5560; #5566]:
 `[HIDDEN]` and `[DETECTED]` in the HUD's colour, `[CAUTION]` and `[DANGER]` in red.
+With the HUD drawn from its tiles the word's tile takes the colour with its string:
+`SneakMeter/sneak_nif` `systemcolor` 2 (`&hudalt;`) for the warnings, 1 (`&hudmain;`) for
+the calm words, kept with the string after standing (#9054) [hypothesis: the trait the
+original uses is not captured; observer check 9054-sneak-word-systemcolor].
 (From #2984 until #5566 NVForever wrote its own: `[UNSEEN]`, `[SPOTTED]`, `[ALERT]`,
 `[COMBAT]`.)
 
@@ -493,6 +501,13 @@ and level-up menu at the Mojave Pit Stop (#3139, dead-on-spawn.md §4.1), counts
 [hypothesis: the original's word leaves it out too; observer check
 3139-caution-from-calm-searchers]. A fight is still a fight: an actor in Combat with
 the player gives `[DANGER]` whether or not the rule would make it hostile now.
+Its target is the one `Game::fighting_target_of` reads (the player reports' snapshot):
+ITR's ForceCombatTarget first, then its own choice [design, #9137: one rule for the word,
+the snapshot and GetPCDetectionState]. Where it stands: outdoors in the player's
+worldspace, the grid cell at its position must be loaded, not the cell it was last given,
+which can lag behind it [design, #9137: a Lobotomite fighting the player 385 units off
+kept a cell that was not loaded, and the word stayed `[DETECTED]`; observer check
+9137-danger-while-fighting].
 Logged as `hud: sneak [WORD]` on each change. (`fnv_game::detection::Band::meter`
 names the bands HIDDEN, CAUTION, DANGER for the detection log; that older mapping is not
 what the HUD shows.)
@@ -1226,8 +1241,7 @@ hidden only where the tree's tiles are filled enough to draw it. Off, nothing ch
   ground, the tile row 255 and alpha 64. Both draw the original's since T12e (the fill's
   and the ground's `brightness` 175 and 100, the ground at alpha 255).
 - [design] Differences still to compare: the crosshair does not spread (the original's
-  look, §14.4); the warning sneak words are
-  the HUD's colour; the corners show whenever the root does (the hand-built HUD also
+  look, §14.4); the corners show whenever the root does (the hand-built HUD also
   hides them under a movement lock, a portrait, a held camera and the weapon wheel).
 
 ### 14.8 T12b part A: captured rules for the tile HUD (2026-10-29)
