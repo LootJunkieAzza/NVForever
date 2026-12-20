@@ -916,7 +916,9 @@ fn load_ref(
         activate_parents: all(&d, b"XAPR")
             .filter_map(|v| Some(ActivateParent { reference: fid(v.get("reference"), "XAPR", issues)?, delay: num(v, "delay").unwrap_or(0.0) as f32 }))
             .collect(),
-        parent_activate_only: first(&d, b"XAPD").is_some_and(truthy),
+        // Bit 0 of the XAPD byte, not the whole byte: Fallout3.esm (TTW) holds 0xcc, bit 0
+        // clear (#9266; docs/spec-notes/traps.md §2).
+        parent_activate_only: first(&d, b"XAPD").and_then(code).is_some_and(|c| c & 1 != 0),
         ignored_by_sandbox: first(&d, b"XIBS").is_some(),
         prompt: first(&d, b"XATO").and_then(text).filter(|t| !t.trim().is_empty()),
         radiation: first(&d, b"XRAD").and_then(serde_json::Value::as_f64).map(|x| x as f32),
