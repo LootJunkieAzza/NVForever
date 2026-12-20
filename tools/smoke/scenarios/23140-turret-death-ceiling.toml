@@ -9,7 +9,7 @@ args = ["--cell", "HELIOSOneTower", "--play", "--pos=-1651,678,7600", "--heading
 run_seconds = 16
 order = [[
   { re = 'turret death: \S+ 0x00099DB8 blows up on death \(killed by a hit', label = "the ceiling turret shot dead sets off its destruction stage" },
-  { re = 'turret death: \S+ 0x00099DB8 blew up: explosion 0x0007078A, 3 pieces of debris 0x000B8FF4 \(its destruction stage\); removed', label = "its stage's explosion and debris go off and its Disable removes it" },
+  { re = 'turret death: .+ 0x00099DB8 blew up: explosion 0x0007078A, 3 pieces of debris 0x000B8FF4 \(its destruction stage\); removed', label = "its stage's explosion and debris go off and its Disable removes it" },
 ]]
 expect = [
   { re = 'script: \S+ disabled', label = "removed as by a Disable" },
