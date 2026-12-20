@@ -398,6 +398,7 @@ mod tests {
 
         #[derive(Resource)]
         struct Wanted(bool);
+        type Roots = Or<(With<LimbRoot>, With<WordsRoot>, With<MeterRoot>, With<BreathRoot>, With<crate::radiation::MeterRoot>)>;
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, VisibilityPlugin))
             .init_resource::<Assets<Mesh>>()
@@ -408,7 +409,7 @@ mod tests {
                 Update,
                 // [design: hud_limbs::draw, hud_needs::draw and the meters] Each drawer
                 // writes its root's visibility every frame.
-                |wanted: Res<Wanted>, mut roots: Query<&mut Visibility, Or<(With<LimbRoot>, With<WordsRoot>, With<MeterRoot>, With<BreathRoot>, With<crate::radiation::MeterRoot>)>>| {
+                |wanted: Res<Wanted>, mut roots: Query<&mut Visibility, Roots>| {
                     for mut v in &mut roots {
                         v.set_if_neq(if wanted.0 { Visibility::Inherited } else { Visibility::Hidden });
                     }
