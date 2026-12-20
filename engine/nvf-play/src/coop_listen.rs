@@ -327,6 +327,10 @@ pub struct Listen {
     votes: BTreeMap<u8, (u32, u32)>,
     /// What this game last sent its listeners, and when.
     sent: Option<(View, f32)>,
+    /// A Party-mode guest's choices are to be asked of the host again once they are on
+    /// screen: its listeners changed while a line was said, and the list it shows next
+    /// was built before (`fnv_game::Game::refresh_listen_choices`).
+    refresh_due: bool,
     /// This player listening in.
     listening: Option<Listening>,
     /// How many listened (for the exit report).
@@ -595,6 +599,7 @@ fn speak(real: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut script: 
         st.listeners.clear();
         st.votes.clear();
         st.sent = None;
+        st.refresh_due = false;
         if !g.coop_listen_boost.is_empty() {
             g.coop_listen_boost.clear();
         }
@@ -605,7 +610,15 @@ fn speak(real: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut script: 
     if boost != g.coop_listen_boost {
         info!("co-op listen: the listeners' skills now count: {:?}", boost.iter().map(|(c, v)| format!("{} {v:.0}", fnv_game::functions::AV_NAMES.get(*c as usize).copied().unwrap_or("?"))).collect::<Vec<_>>());
         g.coop_listen_boost = boost;
-        if g.refresh_listen_choices() {
+        // This game's own talk builds its next list with the boost; a guest's talk in
+        // Party mode whose choices are not on screen yet shows a list built with the values
+        // it told before, so it is asked again as soon as that list is shown.
+        st.refresh_due = true;
+    }
+    if st.refresh_due {
+        let asked = g.refresh_listen_choices();
+        st.refresh_due = !asked && g.party.guest.is_some();
+        if asked {
             // A guest's talk in Party mode: the host builds it again (`crate::coop_party`).
             let by = if g.party.guest.is_some() { "asked of the host" } else { "built" };
             info!("co-op listen: the choices offered are {by} again with the listeners' skills");
