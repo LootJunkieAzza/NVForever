@@ -151,7 +151,7 @@ fn unsupported_scene_clone_shape_does_not_silently_place_an_original() {
 }
 
 #[test]
-fn scene_clone_uses_its_preplacement_override_and_refuses_late_replacement() {
+fn scene_clone_uses_its_preplacement_override_and_takes_a_late_replacement() {
     let f = fixture();
     let mut g = game(&f);
     let placed = place(&mut g, true);
@@ -159,8 +159,29 @@ fn scene_clone_uses_its_preplacement_override_and_refuses_late_replacement() {
     let read = fnv_game::nvse::call(&mut g, &Default::default(), "getmodelpath", Some(placed), &[]).unwrap().unwrap();
     assert_eq!(read, XVal::Str("owned\\replacement.nif".into()));
     let changed = fnv_game::nvse::call(&mut g, &Default::default(), "setmodelpath", None, &[XVal::Str("owned\\late.nif".into()), XVal::Ref(base.0)]).unwrap();
-    assert!(changed.is_err(), "the preview must not claim a reload it cannot apply");
-    assert_eq!(fnv_game::nvse::call(&mut g, &Default::default(), "getmodelpath", Some(placed), &[]).unwrap().unwrap(), read);
+    assert_eq!(changed, Ok(XVal::Num(1.0)), "a placed clone takes a new model (#9132)");
+    assert_eq!(fnv_game::nvse::call(&mut g, &Default::default(), "getmodelpath", Some(placed), &[]).unwrap().unwrap(), XVal::Str("owned\\late.nif".into()));
+    // The reference already placed keeps the model it was drawn with [hypothesis].
+    assert_eq!(g.world.temporary_scene_placement(placed).unwrap().model_override.as_deref(), Some("owned\\replacement.nif"));
+}
+
+/// B42 Loot's pattern (#9132): one clone, placed again after each SetModelPathEx. The
+/// later reference draws the new model; the earlier one keeps its own [hypothesis].
+#[test]
+fn a_placed_clone_placed_again_after_set_model_path_draws_the_new_model() {
+    let f = fixture();
+    let mut g = game(&f);
+    let source = "ref ownBase\nref ownFirst\nref ownSecond\nBegin Function {}\nlet ownBase := TempCloneForm OwnedProjectileBase 1\nSetModelPathEx \"owned\\book.nif\" ownBase\nlet ownFirst := player.PlaceAtMe ownBase\nSetModelPathEx \"owned\\grenade.nif\" ownBase\nlet ownSecond := player.PlaceAtMe ownBase\nSetFunctionValue ownSecond\nEnd";
+    let XVal::Ref(second) = g.run_query(source, Default::default()).unwrap() else { panic!("expected reference") };
+    assert_ne!(second, 0, "the second placement is made: {:?}", g.events.iter().filter(|e| matches!(e.kind, fnv_game::trace::EventKind::CallFailed { .. })).collect::<Vec<_>>());
+    let second = FormId(second);
+    let base = g.world.peek(second).unwrap().base;
+    let first = g.world.created().find(|(id, s)| *id != second && s.base == base).map(|(id, _)| id).expect("the first placement");
+    assert_eq!(g.world.temporary_scene_placement(first).unwrap().model_override.as_deref(), Some("owned\\book.nif"));
+    assert_eq!(g.world.temporary_scene_placement(second).unwrap().model_override.as_deref(), Some("owned\\grenade.nif"));
+    assert_eq!(g.world.temporary_scene_placement(second).unwrap().original, FormId(0xD20));
+    assert_eq!(g.world.temporary_scene_base(base).unwrap().model_override.as_deref(), Some("owned\\grenade.nif"), "the next placement draws the latest model");
+    assert!(!g.events.iter().any(|e| matches!(e.kind, fnv_game::trace::EventKind::CallFailed { .. })));
 }
 
 #[test]

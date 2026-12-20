@@ -417,8 +417,8 @@ fn label(r: &RecipeDef) -> String {
 fn listed(rt: &mut crate::script::Runtime, category: FormId) -> Vec<std::borrow::Cow<'static, RecipeDef>> {
     let data: &'static fnv_game::data::GameData = rt.game.data;
     let mut out: Vec<std::borrow::Cow<'static, RecipeDef>> = data.recipes_in_category(category);
-    // The record's conditions and AddRecipeCondition's (`fnv_game::nvse_jip12`).
-    out.retain(|r| rt.game.conditions_pass(&r.conditions, Some(FormId::PLAYER_REF), None, "recipe") && rt.game.recipe_conditions_pass(r.form));
+    // The record's conditions (or a script's changed copy, One111) and AddRecipeCondition's.
+    out.retain(|r| rt.game.recipe_shown(r));
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.form.0.cmp(&b.form.0)));
     out
 }

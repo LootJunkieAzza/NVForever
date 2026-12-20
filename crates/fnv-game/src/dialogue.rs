@@ -460,7 +460,9 @@ impl<'a> Game<'a> {
                 return Err(Blocked::VoiceType);
             }
         }
-        let r = self.eval_conditions(&def.conditions, Some(speaker), listener, &format!("INFO {info}"));
+        // A list a script changed (One111's SetConditionFormOne…, `crate::nvse_one111`).
+        let conds = self.condition_list(crate::nvse_one111::ListKey::One(info), &def.conditions);
+        let r = self.eval_conditions(&conds, Some(speaker), listener, &format!("INFO {info}"));
         if crate::cond::combine_results(&r) {
             Ok(r)
         } else {

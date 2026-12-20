@@ -51,7 +51,7 @@ order (and the targets of the `"first"`/`"second"` filters, §3).
 | OnHitWith | target | weapon (base form) | runs before damage; as OnHit (#7373, #7374) |
 | OnLoad | the reference | the same | |
 | OnMagicEffectHit | target | base effect | |
-| OnMurder | murdered (actor) | murderer (actor) | |
+| OnMurder | murdered (actor) | murderer (actor) | NVForever: fired where the engine judges a kill of the player's a murder (a non-Evil NPC that was not fighting the player of its own accord, crime-karma.md §3.4): `Game::player_kills_karma` in `crates/fnv-game/src/crime.rs`, after the not-a-murder return, before the victim is dead and before the crime is counted, with the victim as the calling reference, as OnDeath (#9153) [hypothesis: that moment and the calling reference; observer check 9153-on-murder-moment]; never for an Evil victim, self-defence or an NPC's kill |
 | OnPackageStart, OnPackageChange, OnPackageDone | actor | package | |
 | OnReset | the reset reference | the same | |
 | OnSell | the sold item (base form) | seller (player or vendor) | never fired before xNVSE 6.2.8 (a bug) |
@@ -83,6 +83,16 @@ open.
 The SetEventHandler page's LoadGame example takes the name and its length as two
 parameters [documented: SetEventHandler], while the table lists only the name; the
 argument count: open.
+
+RuntimeScriptError in NVForever (`fnv_game::xnvse_runtime_error`, #9156): every script
+error the engine raises is traced as a `ScriptError` through `Game::emit`, and that is
+where the event is dispatched, with the error message and then the integer. What the
+integer means is open; NVForever passes 0 [hypothesis; observer check
+9156-runtime-script-error]. An error raised while the event's handlers run (a handler
+that fails itself) is traced but not dispatched again, so a failing handler cannot loop
+[design]. Which errors the original reports through the event (only extender errors, or
+compile and vanilla errors too) is also open [hypothesis: all of them, as NVForever has
+one kind of script error].
 
 ### 2.3 User-defined events
 

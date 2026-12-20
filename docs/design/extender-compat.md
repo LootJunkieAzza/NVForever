@@ -310,6 +310,13 @@ render-state switches, the game's own caches. Each one is classified:
   functions and logs the results.
 - **Real mods** are only used on the owner's machine and are never committed. A list of
   target mods (§8) is the acceptance test.
+- **What a run missed** (#7896) [design]: a call of a function that is not built yields 0
+  and the script goes on, and a unit whose source does not compile keeps its extender bytes;
+  neither stops a run. Every run's log ends with `scripts: at exit: … calls of … functions
+  not built, … units fell back …` and its JSON (`fnv_game::script_misses`); the player
+  report carries the same (`script_misses`, player-reports.md §3.1), and the smoke runner
+  holds every game launch's against its ceiling in `tools/smoke/expected/script-misses.toml`
+  (a rise fails the launch; `tools/smoke/smoke/misses.py`).
 
 ## 7. Phases
 

@@ -1835,7 +1835,7 @@ animation.md §9.9.
   §2; the green laser's and pulse gun's alpha fades are shaped as the beam's own short
   life), each material controller on its own cycle (`OwnCycle`), so the beams' looping
   scrolls keep scrolling while the beam shows; a texture offset moves the texture by its
-  value (`uv + offset`, as for placed models, activators.md §2). The game stretches the
+  value, as for placed models (nif.md §6 "Texture scroll direction", #9072). The game stretches the
   beam's model as we do, so the texture and its scroll along the beam stretch with it (a
   500-unit beam shows the same 1.9 repeats as a 2048-unit one, and scrolls 0.24 times as
   fast in units per second); whether the game rescales the UVs to keep the texture's
@@ -1992,10 +1992,11 @@ docs/spec-notes/particles.md.
   own sound (a bullet passing), impact decals (the IPCT's texture set), the animations
   inside impact models (they grow and fade), explosion models, casings hitting the
   ground with a sound.
-- **NPCs' shots** are not built and cannot be on their own: NPCs do not attack yet (no
-  combat packages, detection or combat styles; docs/design/combat.md §8). What a shot
-  shows and sounds like is ready to be used by them: the messages carry places, not
-  the player.
+- **NPCs' shots** are built since: nvforever's `npc_combat` sends `ActorFire`, which
+  `nvf_play::combat::actor_attacks` turns into projectiles by the same rules as the
+  player's, drawn from the weapon's muzzle where it has one
+  (`engine/nvforever/src/npc_combat.rs`, `engine/nvf-play/src/combat.rs`). The messages
+  carry places, not the player.
 
 ## 17. Item condition: wear, armour, broken weapons
 
@@ -2021,7 +2022,14 @@ Owner's request, 2026-10-11. Code: `fnv_combat::condition`, `fnv_sim::inventory`
   two we use are read by `Rules` like the other settings.
 - **Weapon wear.** Each attack takes `fDamageToWeaponValue` health points, or the
   record's Damage to Weapon Mult in its place when its override flag is set, with the
-  ammunition's Weapon Condition effects applied (`condition::weapon_wear`).
+  ammunition's Weapon Condition effects applied (`condition::weapon_wear`). A script's
+  SetWeaponDegradationMult for the weapon's base takes the place of both (since
+  2026-12-20, #9157; `condition::weapon_wear_with`, `Game::pp_degradation_override`)
+  [documented: the page, it "overrides the fDamageToWeaponValue"; hypothesis: that it
+  also wins over the record's override, and that the ammunition's effects still scale it;
+  docs/handoff/observer-checks/9157-weapon-degradation-mult.md]. It changes how much a
+  weapon wears, not whether an NPC's weapon wears at all, which the record still decides
+  (below) [hypothesis].
   - [documented: GECK wiki SetWeaponDegradationMult (ppNVSE): the record's value
     "overrides the fDamageToWeaponValue when calculating the per shot degradation", and
     its example's 0.5 "will degrade 0.5 per shot".] Until 2026-10-20 ours multiplied the
@@ -2226,7 +2234,7 @@ Owner's request, 2026-10-11. Code: `fnv_combat::condition`, `fnv_sim::inventory`
   - Torso hits on a settler: its Field Hand Outfit lost 4.4 points per hit (0.35 of
     12.5), 100 → 95.6 → 91.3 → 86.9 → 82.6 % (the rule of 2026-10-11, before #6157;
     NPCs' armour no longer wears).
-- **Not built:** repair (the owner: later); NPCs' own shots wearing their weapons and
+- (Repair is built since: [repair](repair.md).) **Not built:** NPCs' own shots wearing their weapons and
   hits on the player's armour and weapon (NPCs do not attack yet; the code paths take
   any actor); jamming, slower fire and wider spread of a worn weapon; a worn item's
   lower value; armour worn to zero coming off; the per-class and VATS multipliers.
@@ -2436,3 +2444,12 @@ PROBE|w6d6_43_limb_damage_formula_and_small_frame|torso(loc=0,h=16.50,l=0.37,ec=
 [design] After difficulty, immunity and conversation checks, before health and hit
 processing, `DamageInput { target: u32, attacker: option<u32>, weapon: option<u32>,
 base: f64 }` yields `DamageOutput { damage: f64 }`. Damage is nonnegative health points.
+
+### Held projectile weapons without ammunition (#8891)
+
+[design] Use the same thrown and laid animation families as
+`Combat::player_weapon_is_throwable` and `fnv_sim::forms::THROWN_ANIM_TYPES`
+when deciding whether a player's shot spends the weapon itself. An empty set
+of ammunition choices alone cannot distinguish a grenade from a held launcher
+whose special ammunition is unavailable. Keep the latter on the normal empty
+magazine path. This safeguard does not implement junk selection or loading.

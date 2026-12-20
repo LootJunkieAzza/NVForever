@@ -29,6 +29,7 @@ const HUD: &str = "HUDMainMenu";
 /// NVForever's own trait on these copies, naming the part each plays, so they are found
 /// again without paths (copies of one template share a name) [design].
 pub const ROLE: &str = "_NVFHudNotice";
+pub(super) const QUEST_CONTRAST: &str = "_NVFQuestContrast";
 
 /// A corner message on screen.
 #[derive(Clone, Debug, PartialEq)]
@@ -255,6 +256,7 @@ fn write_quest(ui: &mut Ui, q: Option<&Quest>, lines: &LineCount<'_>) {
         None => (None, &[][..], 0.0),
     };
     let alpha = 255.0 * strength.clamp(0.0, 1.0);
+    let quest_banner = matches!(q, Some(Quest::Banner { discovered: false, .. }));
     for (tile, place, font, text) in [(label, label_place(), None, banner.map(|b| b.0.to_string())), (title, title_place(), Some(TITLE_FONT), banner.map(|b| b.1.trim().to_uppercase()))] {
         let Some(t) = tile else { continue };
         num(ui, t, "x", place.0);
@@ -266,6 +268,8 @@ fn write_quest(ui: &mut Ui, q: Option<&Quest>, lines: &LineCount<'_>) {
         if let Some(s) = &text {
             string(ui, t, s);
         }
+        // Discovery banners reuse these tiles; they aren't quest notices.
+        num(ui, t, QUEST_CONTRAST, if quest_banner { 1.0 } else { 0.0 });
         // The name fades as one: a tile is one text, the hand-built HUD's letters come one
         // after another [design].
         num(ui, t, "alpha", if text.is_some() { alpha } else { 0.0 });
@@ -284,6 +288,7 @@ fn write_quest(ui: &mut Ui, q: Option<&Quest>, lines: &LineCount<'_>) {
             continue;
         };
         string(ui, t, text);
+        num(ui, t, QUEST_CONTRAST, 1.0);
         num(ui, t, "x", x);
         num(ui, t, "y", y);
         num(ui, t, "wrapwidth", LIST_WRAP);
@@ -538,7 +543,7 @@ mod tests {
         // and icon at the templates' places, the icon and text in front.
         let text = by("justify_left_text");
         assert_eq!((text.rect.left, text.rect.top), (155.0, 60.0));
-        assert_eq!(text.look, Look::Text { string: "Bomb disarmed.".into(), font: 7, wrap: Some(330.0), alignment: super::super::layout::Alignment::Left, scale: 1.0 });
+        assert_eq!(text.look, Look::Text { string: "Bomb disarmed.".into(), font: 7, wrap: Some(330.0), alignment: super::super::layout::Alignment::Left, scale: 1.0, fallback_halo: false });
         assert_eq!(by("message_bracket").rect, TileRect { left: 25.0, top: 35.0, width: 470.0, height: 192.0 });
         assert_eq!(by("message_icon").rect, TileRect { left: 25.0, top: 30.0, width: 160.0, height: 160.0 });
         let order: Vec<_> = drawn.iter().map(|p| ui.tile(p.tile).name.clone()).collect();
@@ -603,6 +608,34 @@ mod tests {
         write(&mut ui, &Notices::default(), &lines);
         let (drawn, _) = pieces(&ui, menu, &plain, Select::Whole { kept: &kept_pieces(&ui), strip: None }, false);
         assert!(!drawn.iter().any(|p| ui.path_of(p.tile).starts_with("HUDMainMenu/QuestReminder/")));
+    }
+
+    #[test]
+    fn subtitle_and_quest_halo_does_not_leak_to_discovery_or_corner_text() {
+        let mut ui = hud();
+        let mut notices = message("Corner", 1.0);
+        notices.subtitles = vec!["Spoken line".into()];
+        notices.quest = Some(Quest::Banner { label: "Journal entry".into(), name: "Find a blue spool".into(), strength: 1.0, discovered: false });
+        let sync = |ui: &mut Ui, notices: &Notices| {
+            write(ui, notices, &lines);
+            ui.update();
+            let menu = ui.menu(HUD).unwrap();
+            pieces(ui, menu, &plain, Select::Whole { kept: &kept_pieces(ui), strip: None }, false).0
+        };
+        let contrast = |piece: &super::super::draw::Piece| matches!(piece.look, Look::Text { fallback_halo: true, .. });
+        let quest = sync(&mut ui, &notices);
+        let fewer = quest.iter().filter(|p| contrast(p)).collect::<Vec<_>>();
+        assert_eq!(fewer.len(), 3);
+        assert!(fewer.iter().all(|p| ui.path_of(p.tile).starts_with("HUDMainMenu/QuestReminder/") || ui.path_of(p.tile).starts_with("HUDMainMenu/Subtitles/")));
+
+        let Some(Quest::Banner { discovered, .. }) = &mut notices.quest else { panic!("quest banner") };
+        *discovered = true; // same visible words, same tiles, different notification type
+        let discovery = sync(&mut ui, &notices);
+        assert_eq!(discovery.iter().filter(|p| contrast(p)).count(), 1);
+        for &p in fewer.iter().filter(|p| ui.path_of(p.tile).starts_with("HUDMainMenu/QuestReminder/")) {
+            let new = discovery.iter().find(|q| q.tile == p.tile).unwrap();
+            assert_eq!(super::super::draw::change(p, new), super::super::draw::Change::Spawn);
+        }
     }
 
     #[test]

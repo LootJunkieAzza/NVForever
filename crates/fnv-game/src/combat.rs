@@ -403,6 +403,10 @@ impl Game<'_> {
     pub fn max_health(&self, r: FormId) -> f64 {
         use crate::actor_values::{acbs, ENDURANCE, STRENGTH};
 
+        // A co-op guest: the host's figure for a hurt actor (its level is the host's).
+        if let Some(v) = self.coop_vitals.get(&r).filter(|v| v.full > 0.0) {
+            return f64::from(v.full);
+        }
         let level = self.actor_level(r);
         let Some((id, d)) = self.stats_source(r) else { return 100.0 };
         let permanent_end = || actor::inspect_permanent_actor_value(self, r, ENDURANCE);
