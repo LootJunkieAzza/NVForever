@@ -911,8 +911,11 @@ fn inspect_release(ui: &mut egui::Ui, release: &Release, local: &Local) {
     if !release.requires.is_empty() {
         ui.strong("Required code mods");
         for requirement in &release.requires {
-            ui.label(version::needed_mod(&requirement.id, &requirement.version))
-                .on_hover_text(&requirement.version);
+            let label = ui.label(version::needed_mod(&requirement.id, &requirement.version));
+            // The rule as written, on hover; none for a blank one (no empty tooltip).
+            if !requirement.version.trim().is_empty() {
+                label.on_hover_text(&requirement.version);
+            }
         }
     }
     if !release.plugins.is_empty() {
