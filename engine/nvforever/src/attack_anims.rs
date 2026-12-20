@@ -660,11 +660,46 @@ struct AttackClips {
     /// Each actor's kNVSE replacement files (`anim_paths::ActorAnimFiles`): its clips are
     /// taken from them where one has the clip's file name (module notes).
     files: HashMap<u32, Vec<String>>,
+    /// What `start` reads of each skeleton path every frame, worked out once (#9317).
+    skeletons: HashMap<String, Arc<SkeletonFacts>>,
     stats: Stats,
+}
+
+/// A skeleton path's folder ([`folder_of`]) and the creature checks on its path, which
+/// `start` asks of every fighting rig each frame (#9317).
+#[derive(Debug, PartialEq)]
+struct SkeletonFacts {
+    folder: String,
+    /// The path names a creature's folder (`creatures`).
+    creature: bool,
+    /// A cazador's or a mirelurk's: its blows are stings and claws, never a biter's.
+    stings: bool,
+}
+
+impl SkeletonFacts {
+    fn of(skeleton: &str) -> Self {
+        let lower = skeleton.to_ascii_lowercase();
+        SkeletonFacts { folder: folder_of(skeleton), creature: lower.contains("creatures"), stings: lower.contains("cazador") || lower.contains("mirelurk") }
+    }
+}
+
+impl AttackClips {
+    /// The facts of skeleton path `skeleton`, worked out the first time it is asked.
+    fn skeleton(&mut self, skeleton: &str) -> Arc<SkeletonFacts> {
+        if let Some(f) = self.skeletons.get(skeleton) {
+            return f.clone();
+        }
+        self.stats.skeletons += 1;
+        let f = Arc::new(SkeletonFacts::of(skeleton));
+        self.skeletons.insert(skeleton.to_string(), f.clone());
+        f
+    }
 }
 
 #[derive(Default)]
 struct Stats {
+    /// Skeleton paths whose facts were worked out ([`AttackClips::skeleton`]).
+    skeletons: usize,
     started: usize,
     shots: usize,
     blows: usize,
@@ -822,12 +857,18 @@ fn start(
             }
             continue;
         };
-        let folder = folder_of(&rig.skeleton);
+        let facts = clips.skeleton(&rig.skeleton);
+        let folder = &facts.folder;
         let skel = rig.skel.clone();
         let weapon_prefix = |w: Option<FormId>| -> &'static str {
             w.and_then(|w| world.as_deref().and_then(|wd| wd.actors.weapons.get(&w))).and_then(|w| w.anim_type.as_deref()).and_then(AnimType::from_name).map_or("h2h", AnimType::prefix)
         };
-        let mut new_pose = pose.as_ref().map(|p| (*p).clone()).unwrap_or_default();
+        // The pose is written where it is; a rig without one gets one at the end.
+        let mut fresh = None;
+        let new_pose: &mut CombatPose = match pose {
+            Some(p) => p.into_inner(),
+            None => fresh.insert(CombatPose::default()),
+        };
         new_pose.pitch = pitch;
         new_pose.fighting = fighters.pitch(id).is_some();
         new_pose.sights = fighters.sights(id);
@@ -898,7 +939,7 @@ fn start(
             times.reloads.insert(id, (w, timing));
         }
         // A creature's power attacks, once (module notes).
-        let creature_rig = hold.is_none() && rig.skeleton.to_ascii_lowercase().contains("creatures");
+        let creature_rig = hold.is_none() && facts.creature;
         if creature_rig && !times.powers.contains_key(&id) {
             let found: Vec<(Power, f32)> = Power::CREATURE
                 .into_iter()
@@ -908,7 +949,7 @@ fn start(
         }
         // A person's power attacks with the melee weapon (or fists) drawn on it, once per
         // weapon (docs/spec-notes/combat-rules.md §10.1).
-        let person_rig = !rig.skeleton.to_ascii_lowercase().contains("creatures");
+        let person_rig = !facts.creature;
         if person_rig && new_pose.fighting {
             let w = fighters.weapon(id);
             if times.people_powers.get(&id).is_none_or(|(had, _)| *had != w) {
@@ -940,7 +981,7 @@ fn start(
             }
         }
         for a in mine {
-            let creature = hold.is_none() && a.weapon.is_none() && rig.skeleton.to_ascii_lowercase().contains("creatures");
+            let creature = hold.is_none() && a.weapon.is_none() && facts.creature;
             let found = if creature {
                 // The creature's own attack clips, in turn.
                 let list = clips
@@ -1003,7 +1044,7 @@ fn start(
                     if !body {
                         return None;
                     }
-                    let list = clips.body.entry((folder.clone(), prefix.to_string())).or_insert_with(|| body_attack_names(&ctx.models.data.vfs.paths(|p| p.starts_with(&folder)), &folder, prefix)).clone();
+                    let list = clips.body.entry((folder.clone(), prefix.to_string())).or_insert_with(|| body_attack_names(&ctx.models.data.vfs.paths(|p| p.starts_with(folder.as_str())), folder, prefix)).clone();
                     let k = clips.turn.entry(id).or_insert(0);
                     let n = list.len().max(1);
                     let names: Vec<String> = (0..list.len()).map(|i| list[(*k + i) % n].clone()).collect();
@@ -1080,7 +1121,7 @@ fn start(
             // Biters only: the creatures with an `h2h` movement set (dogs and coyotes; the
             // cazador's and mirelurk king's blows are stings and claws, which the rule
             // leaves whole, as every other creature's) [design].
-            let biter = creature && lo.is_some_and(|l| l.alert.is_some()) && !rig.skeleton.to_ascii_lowercase().contains("cazador") && !rig.skeleton.to_ascii_lowercase().contains("mirelurk");
+            let biter = creature && lo.is_some_and(|l| l.alert.is_some()) && !facts.stings;
             // A lunge's clip (a forward power attack) whose root travels carries its
             // actor (module notes); a biter bites on the move instead, its walk carrying
             // it [design: the walk wins for dogs and coyotes].
@@ -1096,11 +1137,8 @@ fn start(
             new_pose.lunge_stopped = false;
             new_pose.lunge_last = 0.0;
         }
-        match pose {
-            Some(mut p) => *p = new_pose,
-            None => {
-                commands.entity(e).insert(new_pose);
-            }
+        if let Some(p) = fresh {
+            commands.entity(e).insert(p);
         }
     }
 }
@@ -1499,5 +1537,27 @@ mod tests {
     fn a_skeletons_folder() {
         assert_eq!(folder_of(r"Creatures\Dog\Skeleton.NIF"), r"meshes\creatures\dog");
         assert_eq!(folder_of(r"meshes\characters\_male\skeleton.nif"), r"meshes\characters\_male");
+    }
+
+    #[test]
+    fn a_skeletons_facts_are_worked_out_once_and_match_the_checks_they_replace() {
+        let paths = [
+            r"Creatures\Dog\Skeleton.NIF",
+            r"meshes\characters\_male\skeleton.nif",
+            r"Creatures\Cazador\Skeleton.nif",
+            r"creatures\MirelurkKing\skeleton.nif",
+            r"Characters\_Male\SkeletonBeast.nif",
+        ];
+        let mut clips = AttackClips::default();
+        for _ in 0..3 {
+            for p in paths {
+                let f = clips.skeleton(p);
+                let lower = p.to_ascii_lowercase();
+                assert_eq!(f.folder, folder_of(p), "{p}");
+                assert_eq!(f.creature, lower.contains("creatures"), "{p}");
+                assert_eq!(f.stings, lower.contains("cazador") || lower.contains("mirelurk"), "{p}");
+            }
+        }
+        assert_eq!(clips.stats.skeletons, paths.len());
     }
 }
