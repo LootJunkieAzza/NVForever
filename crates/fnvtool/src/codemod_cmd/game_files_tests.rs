@@ -507,6 +507,24 @@ fn the_games_own_loose_files_are_refused_and_a_modders_are_not() {
     assert_eq!(result["loose_files_compared"], 6);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_folder_link_that_loops_back_is_not_followed() {
+    // Peer review on #8747: a link in Music back to Music would recurse without end.
+    let tmp = tempfile::tempdir().unwrap();
+    let data = game_with_loose_files(tmp.path());
+    std::os::unix::fs::symlink(data.join("Music"), data.join("Music/Explore/loop")).unwrap();
+    // A link to a song file is still read.
+    std::os::unix::fs::symlink(
+        data.join("sound/Songs/radionv/song.MP3"),
+        data.join("Music/linked.mp3"),
+    )
+    .unwrap();
+    let loose = loose_at(&data).unwrap();
+    assert!(loose.iter().all(|(label, _)| !label.contains("/loop/")), "{loose:?}");
+    assert!(loose.iter().any(|(label, _)| label == "Music/linked.mp3"), "{loose:?}");
+}
+
 #[test]
 fn files_under_the_smallest_compared_size_pass() {
     let tmp = tempfile::tempdir().unwrap();

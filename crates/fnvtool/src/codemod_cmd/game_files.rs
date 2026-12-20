@@ -68,6 +68,8 @@ fn regular(path: PathBuf) -> Option<PathBuf> {
 
 /// The files with extension `ext` (any case) in `folder`, and in its subfolders when `deep`,
 /// added to `out` under `label`/name. What is not a regular file or a folder is passed over.
+/// A link to a folder is not followed, so a link that loops back cannot recurse for ever
+/// (peer review on #8747); a link to a file is still read.
 fn loose_in(
     folder: &Path,
     label: &str,
@@ -85,7 +87,10 @@ fn loose_in(
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         let below = format!("{label}/{name}");
-        if path.is_dir() {
+        let kind = entry
+            .file_type()
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        if kind.is_dir() {
             if deep {
                 loose_in(&path, &below, ext, deep, out)?;
             }
