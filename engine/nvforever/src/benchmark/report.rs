@@ -88,7 +88,7 @@ impl BuildInfo {
         }
         parts.push(self.commit.as_deref().map_or_else(
             || "commit not recorded".to_owned(),
-            |c| format!("commit {}", escape(&c[..c.len().min(12)])),
+            |c| format!("commit {}", escape(&c.chars().take(12).collect::<String>())),
         ));
         parts.push(format!(
             "{} profile (opt-level {}){}",
