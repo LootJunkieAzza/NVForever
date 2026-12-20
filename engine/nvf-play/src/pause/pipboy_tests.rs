@@ -51,7 +51,8 @@ fn pip_app(live: bool) -> App {
                         .or_else(pipboy::esc_pauses.and_then(pipboy::takes_keys)),
                 )
                 .after(choose),
-                pipboy::close_keys.run_if(|pip: Res<PipBoy>| pip.opening()).run_if(pipboy::takes_keys).after(open),
+                // Unordered against `open`, as in `PipBoyPlugin` (peer review on #8999).
+                pipboy::close_keys.run_if(|pip: Res<PipBoy>| pip.opening()).run_if(pipboy::takes_keys),
             ),
         )
         .add_systems(OnExit(PlayState::Menu), (crate::menu::close_menu, close.after(crate::menu::close_menu)));
@@ -193,6 +194,30 @@ fn the_pipboys_keys_are_silent_under_the_pause_menu() {
         world.insert_resource(Paused(paused));
         let seen = world.run_system_once(|keys: crate::pad::PageKeys| (keys.just_pressed(KeyCode::Tab), keys.snapshot().just_pressed(KeyCode::Tab))).unwrap();
         assert_eq!(seen, (!paused, !paused), "paused {paused}");
+    }
+}
+
+/// Peer review on #8999: the Enter that chose Continue (the pause menu closed within the
+/// frame, the key taken, `KeysTaken`) reaches no page of the Pip-Boy under it, whichever
+/// order the page's system ran in; a page that takes keys itself still reads them.
+#[test]
+fn a_taken_key_reaches_no_pipboy_page() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = World::new();
+    let mut keys = ButtonInput::<KeyCode>::default();
+    keys.press(KeyCode::Enter);
+    world.insert_resource(keys);
+    world.insert_resource(Paused(false));
+    for taken in [false, true] {
+        let mut t = KeysTaken::default();
+        if taken {
+            t.take();
+        }
+        world.insert_resource(t);
+        let seen = world.run_system_once(|keys: crate::pad::PageKeys| (keys.just_pressed(KeyCode::Enter), keys.snapshot().just_pressed(KeyCode::Enter), keys.held())).unwrap();
+        assert_eq!(seen, (!taken, !taken, taken), "taken {taken}");
+        let own = world.run_system_once(|keys: crate::pad::TakingKeys, _t: ResMut<KeysTaken>| keys.just_pressed(KeyCode::Enter)).unwrap();
+        assert!(own, "taken {taken}: the taking page's own view");
     }
 }
 
