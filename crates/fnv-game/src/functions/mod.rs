@@ -395,6 +395,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x102C, "SameSex", Impl(actor::same_sex)),
             (0x1087, "SameSexAsPC", Impl(actor::same_sex_as_pc)),
             (0x102A, "SameFaction", Impl(actor::same_faction)),
+            (0x1085, "SameFactionAsPC", Impl(actor::same_faction_as_pc)),
             (0x1193, "HasFriendDisposition", Impl(actor::has_friend_disposition)),
             (0x1080, "GetFatiguePercentage", Impl(actor::get_fatigue_percentage)),
             (0x1169, "GetTimeDead", Impl(actor::get_time_dead)),
@@ -617,6 +618,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x106C, "GetWeaponAnimType", Impl(actor::get_weapon_anim_type)),
             (0x111E, "IsSneaking", Impl(senses::is_sneaking)),
             (0x1032, "GetTalkedToPC", Impl(misc::get_talked_to_pc)),
+            (0x10AC, "GetTalkedToPCParam", Impl(misc::get_talked_to_pc_param)),
             (0x1245, "ShowLoveTesterMenuParams", Impl(misc::show_love_tester_menu)),
             (0x1173, "ShowBarterMenu", Impl(misc::show_barter_menu)),
             (0x1123, "PlayMagicShaderVisuals", Impl(misc::play_magic_shader_visuals)),
@@ -691,6 +693,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x1074, "GetMinorCrimeCount", Impl(crate::crime::get_minor_crime_count)),
             (0x11CB, "GetActorCrimePlayerEnemy", Impl(crate::crime::get_actor_crime_player_enemy)),
             (0x113A, "IsActorAVictim", Impl(crate::crime::is_actor_a_victim)),
+            (0x1139, "IsActorEvil", Impl(crate::crime::is_actor_evil)),
             (0x10B0, "IsPCAMurderer", Impl(crate::crime::is_pc_a_murderer)),
             (0x11DA, "GetIsAlignment", Impl(crate::crime::get_is_alignment)),
             (0x1118, "IsCellOwner", Impl(crate::crime::is_cell_owner)),
@@ -975,6 +978,17 @@ pub(crate) fn objects_disable(g: &mut Game, r: FormId) {
 /// An actor's current health (Health's permanent part minus its damage).
 pub fn actor_health(g: &mut Game, actor: FormId) -> Result<f64, String> {
     actor::actor_value(g, actor, crate::combat::HEALTH)
+}
+
+/// An actor's Health as its bars show it: the value now and its whole, base + permanent
+/// modifiers + temporary modifiers, the most healing can give back (aid-items.md §3:
+/// restoration stops at the permanent value). The whole is not
+/// [`Game::max_health`]'s formula alone: a SetActorValue on Health puts its own base in
+/// the formula's place, and an ability's modifier (Life Giver's) raises it (#9002).
+pub fn health_and_whole(g: &mut Game, actor: FormId) -> Result<(f64, f64), String> {
+    let health = actor_health(g, actor)?;
+    let [base, modifier, _] = actor::actor_value_parts(g, actor, crate::combat::HEALTH)?;
+    Ok((health, base + modifier + actor::temporary(g, actor, crate::combat::HEALTH)))
 }
 
 /// The base form of a reference (moved or created ones included; the player's base for

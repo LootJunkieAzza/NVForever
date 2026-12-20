@@ -1364,6 +1364,30 @@ fn destroyed_activator_refuses_activation() {
     assert_eq!(activations(&g), 2);
 }
 
+/// A co-op guest's copy of an activator the host destroyed refuses activation as the host's
+/// does, though its own scripts never destroyed it, and works again when the host's world
+/// has it whole.
+#[test]
+fn a_guest_follows_the_hosts_destroyed_activator() {
+    use fnv_game::game::ActMode;
+    let f = fixture();
+    let mut g = game(&f);
+    let acti = FormId(ACTI_REF);
+    let activations = |g: &Game| g.events.iter().filter(|e| matches!(e.kind, EventKind::Activated { reference, .. } if reference == acti)).count();
+    assert!(g.destroyed_refs().is_empty());
+    assert!(g.follow_host_destroyed(acti, true));
+    assert!(!g.follow_host_destroyed(acti, true), "told twice: nothing changes");
+    assert!(g.activation_refused(acti));
+    assert!(g.destroyed_refs().contains(&acti));
+    let v = g.activate(FormId(PLAYER), acti, ActMode::Hand).unwrap();
+    assert_eq!(v["result"], "destroyed");
+    assert_eq!(activations(&g), 0);
+    assert!(g.follow_host_destroyed(acti, false));
+    assert!(g.destroyed_refs().is_empty());
+    g.activate(FormId(PLAYER), acti, ActMode::Hand).unwrap();
+    assert_eq!(activations(&g), 1);
+}
+
 /// Image space modifiers (docs/spec-notes/image-modifiers.md §3): an animatable one
 /// ends by itself after its duration, the other stays until removed; menus hold their
 /// time; a snapshot keeps them.
@@ -2671,6 +2695,30 @@ fn kill_challenges_count_the_players_kills() {
     assert_eq!(g.misc_stat(fnv_game::misc_stats::CHALLENGES_COMPLETED), 1.0);
     g.challenge_step(FormId(CHAL_ROBOTS), 1.0);
     assert_eq!(g.player.challenges[&FormId(CHAL_ROBOTS)].progress, 2);
+}
+
+/// #8448: a "hit an enemy" challenge with an SNAM counts only hits on that form, the
+/// reference itself or its base (as a kill of a specific form does); one without counts
+/// every enemy hit. Made-up challenges on the fixture's actors.
+#[test]
+fn hit_challenges_with_a_victim_count_only_hits_on_it() {
+    use fnv_game::challenges::{kind, ChallengeDef, HIT_ANY};
+    use fnv_game::combat::HitInfo;
+    let (by_base, by_ref, any) = (FormId(0x9C0), FormId(0x9C1), FormId(0x9C2));
+    let mut f = fixture();
+    for (c, form1) in [(by_base, Some(FormId(NPC_ADULT))), (by_ref, Some(FormId(ADULT_REF))), (any, None)] {
+        let def = ChallengeDef { form: c, kind: kind::HIT_ENEMY, threshold: 100, flags: 0, interval: 0, value1: 0, value2: HIT_ANY, value3: 0, form1, form2: None, name: None, description: None };
+        f.data.challenge_defs.insert(c, def);
+    }
+    let mut g = game(&f);
+    let by_player = || HitInfo { attacker: Some(FormId::PLAYER_REF), ..HitInfo::default() };
+    let progress = |g: &Game, c: FormId| g.player.challenges.get(&c).map_or(0, |s| s.progress);
+    // Another actor (the fixture's creature): only the challenge without a victim moves.
+    assert!(g.hit(FormId(CREA_REF), 1.0, by_player()).dealt > 0.0);
+    assert_eq!((progress(&g, by_base), progress(&g, by_ref), progress(&g, any)), (0, 0, 1));
+    // The named one: by its base and by the reference itself.
+    assert!(g.hit(FormId(ADULT_REF), 1.0, by_player()).dealt > 0.0);
+    assert_eq!((progress(&g, by_base), progress(&g, by_ref), progress(&g, any)), (1, 1, 2));
 }
 
 /// The last stubs (script-stubs.md §4): GetForceHitReaction from the engine's body state,

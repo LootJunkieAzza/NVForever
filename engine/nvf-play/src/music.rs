@@ -638,6 +638,10 @@ pub struct MusicCues {
     /// A level was just earned (`crate::xp_meter`, as its level-up sound plays): the
     /// default objects' Level Up Music plays once, if its file is there (#991).
     pub level_up: bool,
+    /// The default objects' Level Up Music was heard for a level whose menu has not yet
+    /// opened: the menu's own fanfare (`MUSSuccess`, `crate::ui_sounds`) is not played
+    /// over it, one fanfare per level (#9075).
+    pub level_up_heard: bool,
     requests: Vec<FormId>,
     /// SetMusicState's requests (`fnv_game::nvse_ttw`): 0 stop, 1 pause, 2 resume.
     states: Vec<u8>,
@@ -1168,6 +1172,8 @@ fn play(
     // `DefaultSuccess`, whose `special\success.mp3` is not shipped, so with the shipped
     // data nothing plays and the level-up sound alone is heard (default-objects.md).
     if std::mem::take(&mut cues.level_up) && !music.dead {
+        // A level whose menu never opened (the player died) leaves nothing for this one.
+        cues.level_up_heard = false;
         let dobj = places.forms.default_objects.get(audio::DEFAULT_LEVEL_UP_MUSIC).copied().filter(|&m| m != 0).and_then(|m| places.forms.music.get(&m));
         match dobj.and_then(|t| Some((t, wanted_type(t)?))).filter(|(_, w)| w.files.iter().flatten().any(|f| music.playable(&data.vfs, f))) {
             Some((ty, mut w)) => {
@@ -1182,6 +1188,7 @@ fn play(
                     let t = music.start(&mut commands, &data.vfs, &mut assets, &w, now, Slot::Script);
                     music.script = Some(t);
                     music.level_ups += 1;
+                    cues.level_up_heard = true;
                 }
             }
             None => info!("music: level up: the default objects' level-up music {} has no file to play", dobj.and_then(|t| t.edid.as_deref()).unwrap_or("(none)")),
@@ -1446,6 +1453,201 @@ fn report(mut exit: MessageReader<AppExit>, music: Option<Res<Music>>) {
     }
 }
 
+#[derive(Asset, TypePath, Clone)]
+pub struct CodemodMultiStemMusic {
+    stems: Vec<(usize, Arc<[u8]>)>,
+    levels: Arc<[AtomicU32; fnv_codemod::phase4b::MAX_MUSIC_STEMS]>,
+    channels: ChannelCount,
+    rate: SampleRate,
+}
+
+impl CodemodMultiStemMusic {
+    /// Build a phase-locked multi-stem decoder from `AnchoredDir`-loaded audio buffers.
+    pub fn from_stems(
+        buffers: Vec<Arc<[u8]>>,
+    ) -> Option<(Self, Arc<[AtomicU32; fnv_codemod::phase4b::MAX_MUSIC_STEMS]>)> {
+        let first = buffers.first()?;
+        let d = open(first)?;
+        let channels = d.channels();
+        let rate = d.sample_rate();
+        let levels = Arc::new(std::array::from_fn(|_| AtomicU32::new(0)));
+        let stems = buffers
+            .into_iter()
+            .take(fnv_codemod::phase4b::MAX_MUSIC_STEMS)
+            .enumerate()
+            .collect();
+        Some((
+            Self {
+                stems,
+                levels: levels.clone(),
+                channels,
+                rate,
+            },
+            levels,
+        ))
+    }
+}
+
+pub struct CodemodMultiStemDecoder {
+    music: CodemodMultiStemMusic,
+    stems: Vec<(usize, Option<Stem>)>,
+}
+
+impl CodemodMultiStemDecoder {
+    fn open(music: &CodemodMultiStemMusic) -> Vec<(usize, Option<Stem>)> {
+        music
+            .stems
+            .iter()
+            .map(|(k, b)| {
+                (
+                    *k,
+                    open(b).filter(|d| d.channels() == music.channels && d.sample_rate() == music.rate),
+                )
+            })
+            .collect()
+    }
+}
+
+impl Iterator for CodemodMultiStemDecoder {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        let mut total = 0.0f32;
+        let mut any_sample = false;
+        for (idx, stem) in &mut self.stems {
+            if let Some(dec) = stem.as_mut() {
+                if let Some(s) = dec.next() {
+                    any_sample = true;
+                    let gain = f32::from_bits(self.music.levels[*idx].load(Ordering::Relaxed));
+                    total += s * gain;
+                }
+            }
+        }
+        if !any_sample {
+            // Phase-locked loop restart across all stems simultaneously.
+            self.stems = Self::open(&self.music);
+            for (idx, stem) in &mut self.stems {
+                if let Some(dec) = stem.as_mut() {
+                    if let Some(s) = dec.next() {
+                        any_sample = true;
+                        let gain = f32::from_bits(self.music.levels[*idx].load(Ordering::Relaxed));
+                        total += s * gain;
+                    }
+                }
+            }
+        }
+        any_sample.then_some(total)
+    }
+}
+
+impl Source for CodemodMultiStemDecoder {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> ChannelCount {
+        self.music.channels
+    }
+    fn sample_rate(&self) -> SampleRate {
+        self.music.rate
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+impl Decodable for CodemodMultiStemMusic {
+    type Decoder = CodemodMultiStemDecoder;
+
+    fn decoder(&self) -> CodemodMultiStemDecoder {
+        let stems = CodemodMultiStemDecoder::open(self);
+        CodemodMultiStemDecoder {
+            music: self.clone(),
+            stems,
+        }
+    }
+}
+
+#[derive(Resource, Default)]
+pub struct CodemodMusicStemsRuntime {
+    active: HashMap<
+        fnv_codemod::owned_handles::HandleToken,
+        (Entity, Arc<[AtomicU32; fnv_codemod::phase4b::MAX_MUSIC_STEMS]>),
+    >,
+}
+
+/// Live consumer connecting `Phase4bBridge` adaptive multi-stem music layers into Bevy audio.
+pub fn sync_codemod_music_stems(
+    mut commands: Commands,
+    settings: Res<MusicSettings>,
+    phase4b: Option<Res<crate::codemod_p4b::Phase4bBridge>>,
+    mut runtime: ResMut<CodemodMusicStemsRuntime>,
+    mut assets: ResMut<Assets<CodemodMultiStemMusic>>,
+) {
+    let Some(bridge) = phase4b else {
+        return;
+    };
+    let descriptors = bridge.active_stem_descriptors();
+    let live_tokens: std::collections::HashSet<_> =
+        descriptors.iter().map(|d| d.handle).collect();
+
+    runtime.active.retain(|tok, (entity, _)| {
+        if live_tokens.contains(tok) {
+            true
+        } else {
+            commands.entity(*entity).despawn();
+            false
+        }
+    });
+
+    let master = if settings.play { settings.volume.max(0.0) } else { 0.0 };
+    for desc in descriptors {
+        let tok = desc.handle;
+        let owner_mod_id = desc.owner_mod_id;
+        let volume = desc.volume;
+        let stems = desc.stems;
+        if let Some((_, levels)) = runtime.active.get(&tok) {
+            for (idx, (_, _, w)) in stems
+                .iter()
+                .take(fnv_codemod::phase4b::MAX_MUSIC_STEMS)
+                .enumerate()
+            {
+                levels[idx].store((w * volume * master).to_bits(), Ordering::Relaxed);
+            }
+            continue;
+        }
+        let mut buffers = Vec::with_capacity(stems.len());
+        for (_, asset, _) in &stems {
+            match bridge.read_package_asset(&owner_mod_id, asset) {
+                Ok(bytes) => buffers.push(Arc::<[u8]>::from(bytes)),
+                Err(err) => {
+                    warn!("codemod_p4b[music]: failed to load stem {asset:?} for {owner_mod_id}: {err}");
+                    buffers.clear();
+                    break;
+                }
+            }
+        }
+        if let Some((source, levels)) = CodemodMultiStemMusic::from_stems(buffers) {
+            for (idx, (_, _, w)) in stems
+                .iter()
+                .take(fnv_codemod::phase4b::MAX_MUSIC_STEMS)
+                .enumerate()
+            {
+                levels[idx].store((w * volume * master).to_bits(), Ordering::Relaxed);
+            }
+            let handle = assets.add(source);
+            let entity = commands
+                .spawn((
+                    AudioPlayer::<CodemodMultiStemMusic>(handle),
+                    PlaybackSettings::DESPAWN,
+                    MusicSound,
+                    SoundCategory::Music,
+                ))
+                .id();
+            runtime.active.insert(tok, (entity, levels));
+        }
+    }
+}
+
 pub struct MusicPlugin;
 
 /// Let go of the music's files nothing plays ([`crate::file_bytes`]).
@@ -1461,10 +1663,12 @@ impl Plugin for MusicPlugin {
         app.init_resource::<MusicSettings>()
             .init_resource::<Music>()
             .init_resource::<MusicCues>()
+            .init_resource::<CodemodMusicStemsRuntime>()
             .add_audio_source::<LayeredMusic>()
+            .add_audio_source::<CodemodMultiStemMusic>()
             .add_systems(Startup, init)
             // Its stingers are sound effects: before sfx plays them (crate::sfx::SfxSet).
-            .add_systems(Update, (cues.after(crate::PlaySet::Scripts), script_markers, play.after(crate::PlaySet::Activation), mix_tracks).chain().before(crate::sfx::SfxSet))
+            .add_systems(Update, (cues.after(crate::PlaySet::Scripts), script_markers, play.after(crate::PlaySet::Activation), mix_tracks, sync_codemod_music_stems).chain().before(crate::sfx::SfxSet))
             .add_systems(Last, (release_files, report));
         crate::settings::add_setting(
             app,
@@ -1472,7 +1676,7 @@ impl Plugin for MusicPlugin {
                 key: "music",
                 group: crate::pause::GROUP_MENUS,
                 label: "Play Music",
-                note: "On: the music of the place you are in plays. Off: it is silent and goes on unheard.",
+                note: "On: the music of the place you are in and the radios' songs play. Off: they are silent and go on unheard; radio talk is still heard.",
                 switches: "--no-music",
                 get: |w| w.resource::<MusicSettings>().play,
                 set: |w, on| w.resource_mut::<MusicSettings>().play = on,

@@ -111,6 +111,11 @@ people building the same thing:
 - **Open your pull request early, as a draft**, once you have a first commit, and mark it
   ready for review when it is done. If you stop, say so on the issue so someone else can
   pick it up.
+- **Graphics work has a board**: the
+  [graphics board](https://github.com/users/LootJunkieAzza/projects/2) shows which rendering
+  issues are free (Ready), taken (In progress) or waiting on something. Anyone can read it.
+  Take one by commenting on the issue, after checking that nobody else has: a card can lag
+  behind. Without write access, say in the comment that the card needs moving.
 
 ## Making a change
 
@@ -201,7 +206,7 @@ people building the same thing:
 Much of NVForever is written with AI coding assistants, so AI-assisted contributions are
 welcome. You are still responsible for every line. Check that the result follows the
 clean-room rules, and never give an assistant leaked or decompiled code as input.
-[CLAUDE.md](CLAUDE.md) holds the standing instructions the project's own sessions follow,
+[AGENTS.md](AGENTS.md) holds the standing instructions the project's own sessions follow,
 and it is a good brief for any assistant.
 
 ### A row of the settings page

@@ -27,7 +27,7 @@ use crate::guard::{Ctx, Kind, Rate, Reason, Rule, Subject, Verdict};
 /// The reliable item kind of an action [design: the first of the social layer's range,
 /// 0x40-0x5F; 0x41-0x57 are kept for its later parts, 0x58-0x5F for the conversation's].
 pub const ACTION: u8 = 0x40;
-/// Reliable radio actions require agreement on feature 5744.
+/// Reliable radio actions require agreement on feature 5462.
 pub const AUDIO: u8 = 13;
 
 pub(crate) fn is_audio(item: &[u8]) -> bool {

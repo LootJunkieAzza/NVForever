@@ -308,8 +308,9 @@ fn quest_targets(g: &mut Game, ctx: &ConsoleCtx) -> Vec<QuestTarget> {
 fn door_into(g: &mut Game, cell: FormId, ignores_locks: bool) -> Option<(FormId, [f32; 3])> {
     let direct = g.doors_into(cell);
     let refs = g.world.placed;
+    let destroyed = g.destroyed_refs();
     let graph = g.other.objective_doors.get_or_insert_with(|| crate::quest_targets::DoorGraph::build(refs));
-    let door = crate::quest_targets::outdoor_marker_door(&g.world, graph, &direct, cell, ignores_locks)?;
+    let door = crate::quest_targets::outdoor_marker_door(&g.world, &destroyed, graph, &direct, cell, ignores_locks)?;
     let d = g.world.placed.get(door)?;
     Some((d.cell?, d.pos))
 }
@@ -1156,7 +1157,7 @@ mod tests {
         let (console, other) = unhandled_unused(&j);
         eprintln!("unhandled console functions: {console:?}
 unhandled other vanilla functions: {other:?}");
-        // #5258, #5444, #6306, #5605 and #7376 land as independent registrations. Account for whichever are present.
+        // #5258, #5444, #6306, #5605, #7376 and #8788 land as independent registrations. Account for whichever are present.
         let implemented = [
             "GetWindSpeed",
             "GetIsPlayableRace",
@@ -1164,6 +1165,9 @@ unhandled other vanilla functions: {other:?}");
             "GetWalkSpeed",
             "ChallengeLocked",
             "IsContinuingPackagePCNear",
+            "GetTalkedToPCParam",
+            "IsActorEvil",
+            "SameFactionAsPC",
         ]
             .into_iter()
             .filter(|name| super::super::lookup_name(name).is_some())

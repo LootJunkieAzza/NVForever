@@ -2,7 +2,7 @@
 //! "the radio and the music are not in sync between host and guest").
 //!
 //! - **The host's clock.** The host sends its real-time clock and a seed for the
-//!   session every [`CLOCK_EVERY`] seconds ([`game::AUDIO`], table 0, feature 5744); a
+//!   session every [`CLOCK_EVERY`] seconds ([`game::AUDIO`], table 0, feature 5462); a
 //!   guest keeps the difference to its own ([`SharedAudio::now`]): the largest heard, as a
 //!   message that came late (a long frame, a queue) can only make it smaller [design;
 //!   observed 2026-11-07: while loading, the guest's offsets varied by 3 s].
