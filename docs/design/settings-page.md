@@ -174,7 +174,7 @@ on a slider only chooses it, as before. List rows (7 or fewer values, §0.5) tak
 value: the Frame rate limit is such a list (Off, 30 … 144), so a limit between its choices
 is not offered.
 
-The earlier tables (#1953):The earlier tables (#1953):
+The earlier tables (#1953):
 
 Seven tabs, the original's four categories first: **Gameplay, Display, Audio, Controls,
 Graphics, Tweaks, Debug** [design: #1953; the original's Settings opens Gameplay, Display,

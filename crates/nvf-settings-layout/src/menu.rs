@@ -170,8 +170,16 @@ impl Step {
 pub fn typed_number(text: &str) -> Option<f32> {
     let t = text.trim();
     let n = typed_number_in(t)?;
-    // The number must start the text (after a sign): "x2" is not 2.
-    t.trim_start_matches(['+', '-']).starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == ',').then_some(n)
+    // The number must start the text (after a sign): "x2" is not 2. A leading decimal point
+    // needs a digit right after it: ".5" is 0.5, ".foo5" is no number.
+    let rest = t.trim_start_matches(['+', '-']);
+    let mut chars = rest.chars();
+    let starts = match chars.next() {
+        Some(c) if c.is_ascii_digit() => true,
+        Some('.' | ',') => chars.next().is_some_and(|c| c.is_ascii_digit()),
+        _ => false,
+    };
+    starts.then_some(n)
 }
 
 /// The first number in `text` ("90°" 90, "-0.5 m" -0.5, "1,5x" 1.5, "Off" none): what a
@@ -344,6 +352,9 @@ mod tests {
         assert_eq!(typed_number(".25"), Some(0.25));
         assert_eq!(typed_number("12.5.3"), Some(12.5), "the first number");
         assert_eq!((typed_number("x2"), typed_number("Off"), typed_number(""), typed_number("-")), (None, None, None, None));
+        // A leading decimal point needs a digit right after it (peer review on #7793).
+        assert_eq!((typed_number(".foo5"), typed_number(",x5"), typed_number("-.a1")), (None, None, None));
+        assert_eq!((typed_number("-.5"), typed_number(",5")), (Some(-0.5), Some(0.5)));
         assert_eq!(typed_percent("35%"), Some(0.35));
         assert_eq!(typed_percent("hi"), None);
         assert_eq!(typed_number_in("Level 3"), Some(3.0));
