@@ -100,8 +100,27 @@ damage, 1 value, 2 min spread (replaces the weapon's), 3 after-armour damage, 4 
 | GetWeapAdditionalFlag | −1 [observed: one.weap.flag]; "There is not flags for now" [documented]. SetWeapAdditionalFlag has a See-also link but no page or catalogue entry |
 | GetCalculatedSpreadAlt `[type]` | the actor's spread with its equipped weapon: 1 the wobble, 2 the weapon's, 0 (default) both [documented]. The wobble by the Gun Spread Formula (New Vegas) terms `fnv_combat::spread::actor_spread` uses (unaimed, moving, standing, Strength and skill shortfalls, times 1 − fWobbleToSkillConversion × skill/100, at least fMinGunSpreadValue), from the game's settings, the motion the engine tells and the player's aiming; crippled arms and perks left out, and the full spread taken as the sum [hypothesis]. The weapon's part is its Min Spread, or vector 2 at its condition |
 
-**Follow-up (engine)**: `Game::one111_vector_at` gives a vector's value at a health; the
-engine's damage, value, spread, DT/DR and projectile speed do not read it yet.
+### 3.1 Where the engine reads the vectors (#9203)
+
+`Game::one111_weapon_stat(weapon, type, condition)` gives a weapon's vector at its condition
+(a created clone reads its base's), `None` when a script set none; with none the record's
+figures and the condition rules stand everywhere below. The vector's value is read as a
+**multiplier on the record's figure, in place of the condition's own effect on it**
+[hypothesis: the page's example pairs for damage, (0.9; 1) and (0.5; 0.2), read as a
+condition curve; observer check 9203-one111-weapon-vectors].
+
+| Type | Read by |
+|---|---|
+| 0 damage | every hit's inputs (`nvf_play::combat::one111_vectors::damage`): the player's shots and blows, the NPCs' shots and blows (not a creature's own blow, which has no weapon), VATS' damage estimate and pre-rolled outcome. The hit is dealt at whole condition and the multiplier is folded into the weapon's base damage multiplier (`split_beam_mult`), so `fnv_combat::damage::hit` is unchanged |
+| 1 value | the barter menu's prices and item figures (`menu::model::worth_with_vectors`; the trade takes the vectors when it opens, `Game::one111_vectors`), the Pip-Boy's VAL (`pipboy::items::vector_value_mult`: the Value times the vector, where without one it shows the Value), ShowOff's GetCalculatedItemValue. Attached mods add their full values as without a vector [hypothesis]. Weapons only |
+| 2 min spread | GetCalculatedSpreadAlt only (§3 above) |
+| 6 projectile speed | the player's and NPCs' shots as they leave (`one111_vectors::projectile_speed`, after a mod's Increase Projectile Speed); a value of 0 or less is not applied [design: it would stop the shot] |
+
+**Still open (engine)**: type 2 in the engine's own aim cone (`fnv_combat::spread`), and
+types 3 (after-armour damage), 4 (DT) and 5 (DR): the page names them, but not whose DT and
+DR (the target's, scaled, or the share the weapon ignores) nor where after-armour damage
+applies, so nothing reads them yet. The container menu's (not barter) item figures keep the
+condition formula, and the Pip-Boy's DAM figure does not read the damage vector.
 
 ## 4. Armour, ammunition and weapon fields
 

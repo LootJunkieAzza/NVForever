@@ -160,6 +160,9 @@ pub mod held_grenade_probe;
 mod projectile_launch;
 mod turret_death;
 mod projectile_launch_probe;
+mod one111_vectors;
+#[cfg(test)]
+mod one111_vectors_tests;
 #[cfg(test)]
 mod hasscope_override_tests;
 #[cfg(test)]
@@ -5355,6 +5358,10 @@ pub(crate) fn fire(
                 if let Some(m) = w.projectile_speed_mult {
                     shots.iter_mut().for_each(|p| p.speed_up(m));
                 }
+                // One111's projectile speed vector at the weapon's condition (ext-one111.md §3.1).
+                if let Some(m) = one111_vectors::projectile_speed(script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game), id, item_condition(&sim, FormId::PLAYER_REF, id)) {
+                    shots.iter_mut().for_each(|p| p.speed_up(m));
+                }
                 if let Some(share) = hold {
                     shots.iter_mut().for_each(|p| p.speed_up(share));
                     info!(
@@ -5648,11 +5655,13 @@ fn worn_armor(forms: &CombatForms, sim: &mut SimState, target: FormId) -> Vec<(F
 /// is next to nothing, the blast is the damage]. `None` for a weapon without stats.
 #[allow(clippy::too_many_arguments)]
 pub fn vats_hit_estimate(c: &Combat, parts: &ActorParts, mut script: Option<&mut ScriptState>, sim: &mut SimState, weapon: FormId, target: u32, part: Option<u8>, power: f32) -> Option<f32> {
-    let w = c.player_stats(weapon)?;
+    let mut w = c.player_stats(weapon)?;
     let shooter = FormId::PLAYER_REF;
+    // One111's damage vector at the weapon's condition (ext-one111.md §3.1).
+    let condition = one111_vectors::damage(script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game), weapon, item_condition(sim, shooter, weapon), &mut w);
     let a = attacker(script.as_deref_mut(), sim, &c.rules, shooter, &w, true);
     let bp = c.vats_part(parts, target, part);
-    let h = HitInput { weapon: &w, projectiles: 1, condition: item_condition(sim, shooter, weapon), ammo_effects: &[], part: bp.as_ref().map_or_else(HitPart::default, BodyPart::hit_part), power };
+    let h = HitInput { weapon: &w, projectiles: 1, condition, ammo_effects: &[], part: bp.as_ref().map_or_else(HitPart::default, BodyPart::hit_part), power };
     let t = FormId(target);
     let (ap, tp) = hit_perks(script.as_deref_mut(), sim, shooter, weapon, Some(t));
     let (hit_dt, hit_dr) = target_armor_for_zone(c, script.as_deref_mut(), sim, t, Some(Zone::of(bp.as_ref())));
@@ -5713,7 +5722,8 @@ pub fn vats_outcome_estimate(
     if !hit_part.head && script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.sneak_criticals_head_only) {
         a.sneaking = false;
     }
-    let h = HitInput { weapon: &w, projectiles: 1, condition: item_condition(sim, shooter, q.weapon), ammo_effects: &[], part: hit_part, power: q.power };
+    let condition = one111_vectors::damage(script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game), q.weapon, item_condition(sim, shooter, q.weapon), &mut w);
+    let h = HitInput { weapon: &w, projectiles: 1, condition, ammo_effects: &[], part: hit_part, power: q.power };
     let (ap, tp) = hit_perks(script.as_deref_mut(), sim, shooter, q.weapon, Some(t));
     let (hit_dt, hit_dr) = target_armor_for_zone(c, script.as_deref_mut(), sim, t, Some(Zone::of(bp.as_ref())));
     let resist = target_resist(script.as_deref_mut(), sim, t, &w);
@@ -7088,7 +7098,8 @@ fn melee(
         };
         // A blow that lands wears the weapon, once however many it strikes (§17); the
         // blow itself is dealt at the condition the weapon had.
-        let weapon_condition = item_condition(&sim, FormId::PLAYER_REF, id);
+        // One111's damage vector at that condition (ext-one111.md §3.1).
+        let weapon_condition = one111_vectors::damage(script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game), id, item_condition(&sim, FormId::PLAYER_REF, id), &mut w);
         if let Some(q) = p2b_hooks.as_deref_mut().filter(|q| q.wants(crate::codemod_p2b::Phase2bHook::ProjectileHit)) {
             for (actor, h) in hits.iter().map(|(a, h)| (Some(*a), h)).chain(struck_world.iter().map(|h| (None, h))) {
                 if h.part == Some(WEAPON_PART) {
@@ -7627,6 +7638,10 @@ fn actor_attacks(
         if let Some(m) = c.forms.weapons.get(&s.weapon).filter(|_| mods != 0).and_then(|w| w.modded(mods).projectile_speed_mult) {
             ps.iter_mut().for_each(|p| p.speed_up(m));
         }
+        // One111's projectile speed vector at the weapon's condition (ext-one111.md §3.1).
+        if let Some(m) = one111_vectors::projectile_speed(script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game), s.weapon, item_condition(&sim, s.shooter, s.weapon)) {
+            ps.iter_mut().for_each(|p| p.speed_up(m));
+        }
         // A grenade dropped live by its dying holder falls rather than flies (`death_drops`).
         if let Some(i) = c.dropped_live.iter().position(|a| *a == s.shooter) {
             c.dropped_live.swap_remove(i);
@@ -7704,7 +7719,10 @@ fn actor_attacks(
         let bp = (b.target == FormId::PLAYER_REF).then(|| player_body_part(c, &phys, player.as_deref(), b.point)).flatten();
         let located = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.npc_melee_part_damage);
         let part = bp.as_ref().filter(|_| located).map_or_else(HitPart::default, BodyPart::hit_part);
-        let h = HitInput { weapon: &w, projectiles: 1, condition: if whole || b.creature_damage.is_some() { 1.0 } else { item_condition(&sim, b.attacker, id) }, ammo_effects: &[], part, power };
+        let condition = if whole || b.creature_damage.is_some() { 1.0 } else { item_condition(&sim, b.attacker, id) };
+        // One111's damage vector at that condition (ext-one111.md §3.1); not a creature's blow.
+        let condition = if b.creature_damage.is_some() { condition } else { one111_vectors::damage(script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game), id, condition, &mut w) };
+        let h = HitInput { weapon: &w, projectiles: 1, condition, ammo_effects: &[], part, power };
         if power != 1.0 {
             info!("combat: {}'s power attack {} on {}: damage x{power:.1}", b.attacker, b.anim.unwrap_or("?"), b.target);
         }
@@ -9041,7 +9059,9 @@ fn fly(
             a.sneaking = false;
         }
         let whole = shooter != FormId::PLAYER_REF && script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.npc_weapons_whole);
-        let h = HitInput { weapon: &w, projectiles: p.projectiles, condition: if whole { 1.0 } else { item_condition(&sim, shooter, id) }, ammo_effects: &ammo_effects, part, power: 1.0 };
+        // One111's damage vector at the weapon's condition (ext-one111.md §3.1).
+        let condition = one111_vectors::damage(script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game), id, if whole { 1.0 } else { item_condition(&sim, shooter, id) }, &mut w);
+        let h = HitInput { weapon: &w, projectiles: p.projectiles, condition, ammo_effects: &ammo_effects, part, power: 1.0 };
         let roll = p.by.vats_crit_roll.unwrap_or_else(|| c.rng.next_f32());
         let Some(actor) = p.actor else {
             stats.world_hits += 1;

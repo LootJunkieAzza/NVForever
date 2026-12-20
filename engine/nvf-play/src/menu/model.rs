@@ -872,6 +872,25 @@ pub struct Trade {
     /// there by a script): listed in its column and bought from after the stock. What the player
     /// sells still goes into [`Trade::stock`].
     pub also_from: Vec<FormId>,
+    /// One111's value vectors (type 1) of the weapons, by weapon base, as the scripts had
+    /// them when the trade opened (`fnv_game::Game::one111_vectors`): a weapon's value at
+    /// its condition is its Value times the vector there, in place of the condition
+    /// formula ([`Trade::worth`], ext-one111.md §3.1) [hypothesis].
+    pub value_vectors: BTreeMap<FormId, Vec<(f64, f64)>>,
+}
+
+/// One unit's value before a trade's multiplier ([`Row::worth`]), with One111's value
+/// vector ([`Trade::value_vectors`]) in place of the condition formula for a weapon that
+/// has one; the attached mods add their values as ever.
+pub fn worth_with_vectors(vectors: &BTreeMap<FormId, Vec<(f64, f64)>>, prices: &Prices, r: &Row) -> Option<f32> {
+    let m = r
+        .condition
+        .filter(|_| r.kind == Some(ItemKind::Weapon))
+        .and_then(|c| vectors.get(&r.item).and_then(|v| fnv_game::nvse_one111::vector_scale(v, f64::from(c.clamp(0.0, 1.0)))));
+    match m {
+        Some(m) => r.value.map(|v| v as f32 * m as f32 + r.mods_value as f32),
+        None => r.worth(prices),
+    }
 }
 
 /// Whether the merchant sells an item: `None` when it does, else the name of the service
@@ -917,6 +936,11 @@ impl Trade {
             Side::Player => self.mult_set[1].unwrap_or_else(|| self.prices.selling(self.skill, self.discount)),
             Side::Container => self.mult_set[0].unwrap_or_else(|| self.prices.buying(self.skill, self.discount)),
         }
+    }
+
+    /// One unit of a row's value before the trade's multiplier: [`worth_with_vectors`].
+    pub fn worth(&self, r: &Row) -> Option<f32> {
+        worth_with_vectors(&self.value_vectors, &self.prices, r)
     }
 
     /// The multipliers in use, buying and selling (GetBarterPriceMult).
@@ -1461,6 +1485,7 @@ impl MenuModel {
             mult_set: [None; 2],
             hidden: BTreeMap::new(),
             also_from: Vec::new(),
+            value_vectors: BTreeMap::new(),
         });
         m.focus = Side::Player;
         m.refresh(world)?;
@@ -1479,6 +1504,15 @@ impl MenuModel {
     pub fn set_sells(&mut self, world: &mut World<'_>, sells: Sells) -> Result<(), SimError> {
         if let Some(t) = self.trade.as_mut() {
             t.sells = Some(sells);
+        }
+        self.refresh(world)
+    }
+
+    /// Price the weapons with One111's value vectors ([`Trade::value_vectors`]), and list
+    /// the trade again.
+    pub fn set_value_vectors(&mut self, world: &mut World<'_>, vectors: BTreeMap<FormId, Vec<(f64, f64)>>) -> Result<(), SimError> {
+        if let Some(t) = self.trade.as_mut() {
+            t.value_vectors = vectors;
         }
         self.refresh(world)
     }
@@ -2045,6 +2079,7 @@ impl MenuModel {
             t.purse[i] = world.item_count(t.holder(side), t.caps)?;
             let mult = t.mult(side);
             let prices = t.prices;
+            let vectors = &t.value_vectors;
             let mut withheld = Vec::new();
             own[i] = l
                 .rows
@@ -2083,7 +2118,7 @@ impl MenuModel {
                         k.of(side == Side::Container, r.kind, water)
                     });
                     // The player's tweak puts a price on things that are worth nothing [design: docs/design/tweaks.md].
-                    r.price = r.worth(&prices).map(|v| v * kind * mult).map(|p| if p <= 0.0 && free_price > 0.0 { free_price } else { p });
+                    r.price = worth_with_vectors(vectors, &prices, &r).map(|v| v * kind * mult).map(|p| if p <= 0.0 && free_price > 0.0 { free_price } else { p });
                     r
                 })
                 .collect();
@@ -2987,6 +3022,8 @@ impl BarterKindMults {
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod one111_value_tests;
+#[cfg(test)]
 #[path = "model/ysi_categories_tests.rs"]
 mod ysi_categories_tests;
 #[cfg(test)]
@@ -3072,6 +3109,7 @@ pub fn report_trade_progress_fixture(step: usize) -> MenuModel {
         mult_set: [None; 2],
         hidden: BTreeMap::new(),
         also_from: Vec::new(),
+        value_vectors: Default::default(),
     };
     if step >= 1 {
         t.offered[0].insert((FormId(100), None, 0), 1);

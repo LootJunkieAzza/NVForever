@@ -358,6 +358,13 @@ fn ammo_card_effects(i: &mut Info, item: FormId, forms: &fnv_combat::data::Comba
     i.effects = (!lines.is_empty()).then(|| lines.join("\n"));
 }
 
+/// One111's value vector (type 1) of a weapon row at its condition: the multiplier on its
+/// Value; `None` for no vector, or a row that is not a weapon (ext-one111.md §3.1).
+pub(crate) fn vector_value_mult(r: &Row, game: Option<&fnv_game::Game<'_>>) -> Option<f32> {
+    let c = r.condition.filter(|_| r.kind == Some(fnv_sim::forms::ItemKind::Weapon))?;
+    game?.one111_weapon_stat(r.item, fnv_game::nvse_one111::vector::VALUE, c)
+}
+
 /// What the figures show of a row, from the records (the ITEMS page's, and the
 /// container and barter menus' item figures, `crate::menu::look`). An aid item's effects
 /// are those that would apply to the player now (`fnv_game::Game::aid_preview`: the
@@ -379,9 +386,12 @@ pub fn info_of(r: &Row, combat: Option<&crate::combat::Combat>, sim: &mut SimSta
         }
         None => w,
     };
+    // A weapon with One111's value vector is worth its Value times the vector at its
+    // condition (ext-one111.md §3.1) [hypothesis].
+    let value_mult = vector_value_mult(r, script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game)).unwrap_or(1.0);
     let mut i = Info {
         weight: r.weight.filter(|_| !hidden).and_then(|w| figure(unit(w) * n, true)),
-        value: r.value.filter(|_| !hidden).and_then(|v| figure(v as f32 * n, false)),
+        value: r.value.filter(|_| !hidden).and_then(|v| figure(v as f32 * value_mult * n, false)),
         condition: r.condition.filter(|_| matches!(r.kind, Some(ItemKind::Weapon | ItemKind::Armor))),
         ..Info::default()
     };
