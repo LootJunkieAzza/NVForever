@@ -2180,10 +2180,10 @@ mod tests {
             Site { base: vanilla_ref, initially_disabled: false, broadcast: Some(everywhere) },
         );
         let listener = Listener { world: 0, interior: None, position: [0.0; 3], parent: None };
-        assert!(enabled(&sim, &places, vanilla_ref));
-        assert_eq!(received(&sim, &places, vanilla_ref, &listener), Some(0.0));
-        assert!(!enabled(&sim, &places, id_a));
-        assert_eq!(received(&sim, &places, id_a, &listener), None);
+        assert!(enabled(&sim, &places, None, vanilla_ref));
+        assert_eq!(received(&sim, &places, None, vanilla_ref, &listener), Some(0.0));
+        assert!(!enabled(&sim, &places, None, id_a));
+        assert_eq!(received(&sim, &places, None, id_a, &listener), None);
 
         // Exhausting all slots in the window returns None cleanly instead of looping.
         let tok_full = fnv_codemod::owned_handles::HandleToken::new(999).unwrap();
