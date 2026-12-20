@@ -24,7 +24,7 @@ printed paths.
 ## Answer in part, 2026-12-20 (capture job o48b_clone_model_change_9132) [observed]
 
 Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9, JIP LN 57.30, the 10 official masters, save nvftest, in GSDocMitchellHouse. `TempCloneForm` of `Barrel03static`
-(0x0001E009; its path `Clutter\Barrel03static.NIF`) gave base 0xFF001312. Then
+(0x0001E009) gave base 0xFF001312. Then
 `SetModelPath` to `Clutter\Junk\TireStack01.NIF` (model A), `player.PlaceAtMe` it,
 `SetModelPath` to `Architecture\Urban\StreetDressing\FireHydrant01.NIF` (model B),
 `PlaceAtMe` again, the two references 140 units apart.
