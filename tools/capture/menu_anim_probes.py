@@ -94,9 +94,6 @@ def _flip(prefix, value):
                 "endif\nSetFunctionValue fI")
 
 
-_KEPT_VALUE = ('let fI := rPlayer.AuxVarGetFlt "*nvfMMo"\nlet fRes := -1\nif fI > 0\n'
-               '  let fRes := GetMCMFloat 1 fI "_value"\nendif\nSetFunctionValue fRes')
-
 MCM_MENU_PROBES = (
     [
         _val("mm.loaded.mcm", f'IsModLoaded "{MCM}"'),

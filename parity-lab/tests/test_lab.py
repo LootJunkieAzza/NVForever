@@ -269,6 +269,23 @@ class EndToEndTests(unittest.TestCase):
         self.assertGreater(rep["baseline"]["row_level_off"], 0)
         self.assertIn("Row-level check off", (self.tmp / "selftest" / "runs" / "latest.md").read_text())
 
+    def test_row_level_off_counts_only_row_comparators(self):
+        from fnvlab.runner import ScenarioResult, row_level_off
+        rs = [ScenarioResult(sid, 1, "fail", 0.5, False, [], 0.1, comparator=kind)
+              for sid, kind in (("a", "keyed"), ("b", "distribution"), ("c", "sequence"), ("d", "exact"))]
+        base = {"scenarios": {"a": {"status": "fail", "score": 0.5, "failures": []},
+                              "b": {"status": "fail", "score": 0.5}, "c": {"status": "fail", "score": 0.5},
+                              "d": {"status": "fail", "score": 0.5}}}
+        self.assertEqual(row_level_off(rs, base), 1, "only `d`: a row comparator without IDs")
+
+    def test_a_new_failure_counts_when_the_run_recorded_only_some(self):
+        from fnvlab.runner import ScenarioResult, find_regressions
+        r = ScenarioResult("a", 1, "fail", 0.5, False, [], 0.1, comparator="keyed",
+                           failures=[{"id": "old"}, {"id": "new"}], total_failures=500)
+        base = {"scenarios": {"a": {"status": "fail", "score": 0.5, "failures": ["old"]}}}
+        regs = find_regressions([r], base)
+        self.assertEqual([f["id"] for f in regs[0]["new_failures"]], ["new"])
+
     def test_the_run_and_the_baseline_name_the_commit(self):
         from fnvlab import runner
         here = runner.repo_commit(LAB)

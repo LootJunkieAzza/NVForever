@@ -268,7 +268,9 @@ def find_regressions(results: list[ScenarioResult], baseline: dict | None) -> li
         worse_status = STATUS_RANK[r.status] > STATUS_RANK.get(b["status"], 2)
         worse_score = round(r.score, 6) < float(b["score"]) - REGRESSION_EPS
         known = None if r.holdout else _baseline_ids(b)
-        rows = known is not None and r.comparator in ROW_COMPARATORS and _all_recorded(r)
+        # Every recorded failure the baseline lacks is new, also when the run recorded
+        # only the first of many (the baseline holds all of the scenario's IDs).
+        rows = known is not None and r.comparator in ROW_COMPARATORS
         new = [f for f in r.failures if f["id"] not in known] if rows else []
         if worse_status or worse_score or new:
             reg = {"id": r.id, "layer": r.layer, "holdout": r.holdout,
@@ -299,12 +301,14 @@ def find_fixed(results: list[ScenarioResult], baseline: dict | None) -> list[dic
 
 
 def row_level_off(results: list[ScenarioResult], baseline: dict | None) -> int:
-    """How many visible scenarios of the run the baseline knows but holds no failure IDs
-    for: their regressions are judged by status and score alone."""
+    """How many visible row-comparator scenarios of the run the baseline knows but holds no
+    failure IDs for: their regressions are judged by status and score alone. Other
+    comparators never have IDs in a baseline (make_baseline), so they are not counted."""
     if not baseline:
         return 0
     base = baseline.get("scenarios", {})
-    return sum(1 for r in results if not r.holdout and r.id in base and _baseline_ids(base[r.id]) is None)
+    return sum(1 for r in results if not r.holdout and r.comparator in ROW_COMPARATORS
+               and r.id in base and _baseline_ids(base[r.id]) is None)
 
 
 def repo_commit(root: Path) -> dict | None:
