@@ -3110,6 +3110,7 @@ dependencies = [
  "fnv-save",
  "fnv-util",
  "image",
+ "libc",
  "nvf-build",
  "nvf-dlss-files",
  "nvf-settings-layout",

@@ -90,10 +90,20 @@ pub fn test_aids() -> bool {
 /// it only catches damage; the address is what ties the archive to this project. Plain `http`
 /// to this machine only with the test aids.
 pub fn fetchable(url: &str, tag: &str, name: &str) -> bool {
-    // A nightly's files come from the nightly repository, and only a nightly's (§2, §7).
-    let base = if tag.starts_with(news::NIGHTLY_TAG) { NIGHTLY_DOWNLOADS } else { REPO_DOWNLOADS };
+    // A nightly's or a profiler build's files come from the nightly repository, and only theirs (§2, §7).
+    let base = download_base(tag);
     let ours = url.strip_prefix(base).and_then(|r| r.strip_prefix(tag)).and_then(|r| r.strip_prefix('/')).is_some_and(|file| file == name);
     ours || (test_aids() && (url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:")))
+}
+
+/// Where release `tag`'s files may come from: the nightly repository for a `nightly-` or
+/// `profiler-` tag, this repository's releases otherwise.
+pub fn download_base(tag: &str) -> &'static str {
+    if tag.starts_with(news::NIGHTLY_TAG) || tag.starts_with(news::PROFILER_TAG) {
+        NIGHTLY_DOWNLOADS
+    } else {
+        REPO_DOWNLOADS
+    }
 }
 
 /// Where the nightly repository's releases keep their files (docs/design/nightly-channel.md §2).
@@ -183,8 +193,8 @@ pub fn stale_staging(cache: &Path, current: &str) -> Vec<PathBuf> {
     rd.flatten()
         .filter(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            // A nightly's download folder is named by its tag; its version is the build id.
-            let version = name.strip_prefix(news::NIGHTLY_TAG).unwrap_or(&name);
+            // A nightly's or profiler build's download folder is named by its tag; its version is the build id.
+            let version = name.strip_prefix(news::NIGHTLY_TAG).or_else(|| name.strip_prefix(news::PROFILER_TAG)).unwrap_or(&name);
             !news::is_newer(version, current)
         })
         .map(|e| e.path())
@@ -438,11 +448,22 @@ pub fn plan(install: &Path, payload_files: &[PathBuf], exists: impl Fn(&Path) ->
     Ok(Plan { version: new_version.to_string(), backup: previous_dir(install).join(format!("v{old_version}")), aside: aside.into_iter().collect(), copy: copy.into_iter().collect() })
 }
 
-/// The first of the archive's programs in `install` that is running, if any. Windows will
-/// not open a running program for writing (sharing violation), Linux neither (ETXTBSY).
+/// The profiler build's capture program (`tracy-capture`), which sits beside the game when the
+/// build bundles it and may be running while a capture is under way.
+pub fn capture_program() -> String {
+    if cfg!(windows) { "tracy-capture.exe".into() } else { "tracy-capture".into() }
+}
+
+/// The first of the archive's programs in `install` that is running, if any, and the profiler's
+/// `tracy-capture` when it is there. Windows will not open a running program for writing
+/// (sharing violation), Linux neither (ETXTBSY).
 pub fn busy_program(install: &Path) -> Option<String> {
     let busy_code = if cfg!(windows) { 32 } else { 26 };
-    programs().into_iter().find(|p| {
+    let mut all = programs().to_vec();
+    if install.join(capture_program()).is_file() {
+        all.push(capture_program());
+    }
+    all.into_iter().find(|p| {
         let path = install.join(p);
         path.is_file() && matches!(fs::OpenOptions::new().write(true).open(&path), Err(e) if e.raw_os_error() == Some(busy_code))
     })
@@ -758,7 +779,7 @@ pub fn prepare(latest: &Latest, cache: &Path, game: Option<&GameInstall>, send: 
     let sums_asset = checksums_asset(&latest.assets).ok_or_else(|| format!("v{} publishes no {CHECKSUMS}, so its download cannot be checked", latest.version))?;
     for (url, name) in [(&asset.browser_download_url, &asset.name), (&sums_asset.browser_download_url, &sums_asset.name)] {
         if !fetchable(url, &latest.tag, name) {
-            return Err(format!("the release names a download address outside {REPO_DOWNLOADS}{}/: {url}", latest.tag));
+            return Err(format!("the release names a download address outside {}{}/: {url}", download_base(&latest.tag), latest.tag));
         }
     }
     let sums = news::get_text(&news::agent(), &sums_asset.browser_download_url)?;
@@ -1500,6 +1521,43 @@ mod tests {
         let mut stale: Vec<_> = stale_staging(&d, "20261212.1").into_iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
         stale.sort();
         assert_eq!(stale, ["nightly-20261210.1", "nightly-20261212.1"]);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_profiler_build_comes_from_the_nightly_repository_only() {
+        let name = "NVForever-profiler-20261218.1-x86_64-pc-windows-msvc.zip";
+        let (n, k) = archive_name("profiler-20261218.1", "x86_64-pc-windows-msvc");
+        assert_eq!((n.as_str(), k), (name, ArchiveKind::Zip));
+        let ours = format!("{NIGHTLY_DOWNLOADS}profiler-20261218.1/{name}");
+        assert!(fetchable(&ours, "profiler-20261218.1", name));
+        assert!(!fetchable(&format!("{REPO_DOWNLOADS}profiler-20261218.1/{name}"), "profiler-20261218.1", name));
+        assert!(!fetchable(&ours, "profiler-20261219.1", name), "another build's file");
+        assert_eq!(download_base("profiler-20261218.1"), NIGHTLY_DOWNLOADS);
+        assert_eq!(download_base("nightly-20261218.1"), NIGHTLY_DOWNLOADS);
+        assert_eq!(download_base("v0.9.3"), REPO_DOWNLOADS);
+    }
+
+    #[test]
+    fn profiler_downloads_older_than_this_one_are_stale() {
+        let d = tmp("stale-profiler");
+        for t in ["profiler-20261210.1", "profiler-20261212.1", "profiler-20261213.1"] {
+            fs::create_dir_all(updates_dir(&d).join(t)).unwrap();
+        }
+        let mut stale: Vec<_> = stale_staging(&d, "20261212.1").into_iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        stale.sort();
+        assert_eq!(stale, ["profiler-20261210.1", "profiler-20261212.1"]);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn tracy_capture_is_checked_only_when_it_is_there() {
+        let d = tmp("busy-capture");
+        put(&d.join(&programs()[0]), "x");
+        assert_eq!(busy_program(&d), None, "no capture program, nothing busy");
+        put(&d.join(capture_program()), "x");
+        assert_eq!(busy_program(&d), None, "an idle capture program is not busy");
+        assert!(capture_program().starts_with("tracy-capture"));
         let _ = fs::remove_dir_all(&d);
     }
 
