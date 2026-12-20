@@ -15,6 +15,7 @@
 pub mod gpu;
 pub mod known_crash;
 pub mod menu;
+pub mod mod_overlap;
 
 /// Where a row is shown: its tab, the Tweaks tab's group, the category (heading) over it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -1195,6 +1196,8 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("coop-voice-volume", "coop-voice", "Needs Voice chat."),
     ("coop-skip-scenes", "coop", "Needs Co-op."),
     ("volume-music", "music", "Needs Play Music."),
+    // Play Music off silences the radios' songs (#8455), so their own volume has nothing to set.
+    ("tweak-radio-music", "music", "Needs Play Music."),
     ("volume-voice", "voice", "Needs Dialogue Voice."),
     ("crosshair-style", "dynamic-crosshair", "Needs Dynamic Crosshair."),
     ("crosshair-size", "dynamic-crosshair", "Needs Dynamic Crosshair."),

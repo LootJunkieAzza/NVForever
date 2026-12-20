@@ -35,7 +35,7 @@ pub const DEFER_LIMIT: usize = 4096;
 /// `take_clamp_requests`, `take_allow_attack`) holds: a reference asked twice before
 /// the engine takes the queue is in it once, and past the limit the oldest goes, so a
 /// script asking every frame cannot grow it while nothing takes it [decision: the
-/// engine does not take these queues yet, follow-up in ext-vheyes.md §3].
+/// engine does not take `take_rebuild_3d` yet, follow-up in ext-vheyes.md §3].
 pub const QUEUE_LIMIT: usize = 1024;
 
 /// Put `r` in an engine queue once, keeping it under [`QUEUE_LIMIT`].

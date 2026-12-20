@@ -84,7 +84,6 @@ use bevy::render::{
 };
 use bevy::window::PrimaryWindow;
 use fnv_save::{PluginEntry, SaveHeader, SaveKind};
-#[cfg(test)]
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{
@@ -1607,6 +1606,8 @@ fn apply_engine(world: &mut World) {
     if let Some(mut falls) = world.get_resource_mut::<crate::falls::Falls>() {
         falls.reset_landing_airtime();
     }
+    // Before the trigger part, which a save from before #7353 does not have (#8724).
+    crate::script_trigger::loading(world);
     let hooks = world.resource::<SaveHooks>().0.clone();
     for h in hooks {
         if let Some(v) = e.extra.get(h.key) {
@@ -1659,7 +1660,8 @@ fn extender_gaps_said(path: &std::path::Path, gaps: &[String]) {
 /// refused here when the runtime could not restore it ([`check_body`]), before anything
 /// starts from it. A save made with another load order is remapped by plugin name (design §4.1): every
 /// FormID's mod index moves to its plugin's place now; what came from plugins no longer
-/// loaded is dropped and reported. A save carrying runtime lambda definitions is refused
+/// loaded is dropped and reported. Retired scene records keep their aliases and move only
+/// their originals ([`take_retired_scenes`], #7411). A save carrying runtime lambda definitions is refused
 /// when the remap would move its lambda index (callable-identity.md). Called before the log
 /// is set up: its lines go straight to the output, as nvforever's first `load:` line.
 pub fn read_for_load(path: &std::path::Path, current: &[PluginEntry]) -> Result<(SaveHeader, SaveBody, Option<OrderChange>), String> {
@@ -1695,12 +1697,6 @@ pub fn read_for_load(path: &std::path::Path, current: &[PluginEntry]) -> Result<
     // The extender sections, read before the remap, which can drop a section's entries of a
     // missing plugin and leave it empty on purpose.
     extender_gaps_said(path, &fnv_game::game::GameSnapshot::extender_gaps_in(&split.game));
-    // Retired aliases are reserved identities, not plugin-indexed records. This
-    // first persistence format supports identical/appended load orders only;
-    // refuse before the generic walker can remap or discard their provenance.
-    if split.game.get("retired_scene_bases").is_some_and(|v| v.as_object().is_none_or(|m| !m.is_empty())) {
-        return Err(format!("{} contains retired temporary scene identities and cannot be loaded with a reordered or missing plugin list", path.display()));
-    }
     // Lambda handles and their saved `ref` tokens all have index FE. The walker keeps
     // those numbers unless the save had a plugin at FE that now sits elsewhere; then it
     // would move the tokens but not the handles, and cannot tell a lambda token from that
@@ -1728,8 +1724,11 @@ pub fn read_for_load(path: &std::path::Path, current: &[PluginEntry]) -> Result<
     fields.insert("game".into(), split.game);
     fields.insert("engine".into(), split.engine);
     let mut raw = serde_json::Value::Object(fields);
+    // Retired scene aliases are runtime identities (index FE or the local 00 range), not
+    // plugin records: the walker would drop or move them. Only their originals move (#7411).
+    let retired = take_retired_scenes(&mut raw, &remap).map_err(|e| format!("{}: {e}", path.display()))?;
     let report = fnv_save::remap_json_with(&mut raw, &remap, &fnv_game::game::SAVE_PAIR_FIELDS);
-    let mut body = checked(null_floats::from_value(&mut raw, &mut repaired).map_err(with_path)?)?;
+    let mut body: SaveBody = null_floats::from_value(&mut raw, &mut repaired).map_err(with_path)?;
     said(&repaired);
     body.codemods = code_mods;
     body.runtime_forms_v1 = runtime_forms_v1;
@@ -1737,6 +1736,12 @@ pub fn read_for_load(path: &std::path::Path, current: &[PluginEntry]) -> Result<
     body.codemod_vehicles_v1 = codemod_vehicles_v1;
     let gone = |id: fnv_sim::FormId| fnv_save::is_gone(id.0);
     let dropped_game = body.game.drop_gone(gone);
+    let retired_note = retired.map(|r| {
+        let note = format!("; retired scene identities: {} kept, {} dropped with their plugin", r.bases.len(), r.dropped);
+        body.game.put_back_retired_scenes(r.bases, r.tombstones);
+        note
+    });
+    let mut body = checked(body)?;
     let e = &mut body.engine;
     e.magazine = e.magazine.and_then(|(w, n)| remap.map(w).map(|w| (w, n)));
     e.magazine_ammo = e.magazine_ammo.and_then(|a| remap.map(a));
@@ -1746,7 +1751,7 @@ pub fn read_for_load(path: &std::path::Path, current: &[PluginEntry]) -> Result<
         c.magazine = c.magazine.and_then(|(w, n)| remap.map(w).map(|w| (w, n)));
     }
     eprintln!(
-        "load: {} was made with another load order: moved {:?}, missing now {:?}, added {:?}; {} FormIDs remapped, {} entries of missing plugins dropped ({:?}), {} fields named a missing plugin's form, {} entries holding them dropped by the game layer",
+        "load: {} was made with another load order: moved {:?}, missing now {:?}, added {:?}; {} FormIDs remapped, {} entries of missing plugins dropped ({:?}), {} fields named a missing plugin's form, {} entries holding them dropped by the game layer{}",
         path.display(),
         moved,
         missing,
@@ -1756,11 +1761,51 @@ pub fn read_for_load(path: &std::path::Path, current: &[PluginEntry]) -> Result<
         report.dropped,
         report.gone_total(),
         dropped_game,
+        retired_note.unwrap_or_default(),
     );
     if !missing.is_empty() {
         eprintln!("load: {}", missing_content_text(&missing));
     }
     Ok((f.header, body, Some(OrderChange { remap, missing })))
+}
+
+/// The retired scene records of a save body ([`fnv_game::game::RetiredSceneBase`]), taken
+/// out of its JSON before the FormID walk, each original in the current load order.
+struct RetiredScenes {
+    bases: BTreeMap<fnv_sim::FormId, fnv_game::game::RetiredSceneBase>,
+    /// Deleted reference -> retired alias, out of the snapshot's `deleted_created`.
+    tombstones: BTreeMap<fnv_sim::FormId, fnv_sim::FormId>,
+    /// Records whose original's plugin is no longer loaded, dropped with their tombstones.
+    dropped: usize,
+}
+
+/// Take `game.retired_scene_bases` and the tombstones naming its aliases out of `raw` and
+/// move each record's `original` to the current load order (#7411). A record whose original
+/// came from a plugin no longer loaded goes, with its tombstones, as everything else of
+/// that plugin goes (design §4.1). `None` when the save has no such records.
+fn take_retired_scenes(raw: &mut serde_json::Value, remap: &fnv_save::PluginRemap) -> Result<Option<RetiredScenes>, String> {
+    use fnv_sim::FormId;
+    let Some(game) = raw.get_mut("game").and_then(|g| g.as_object_mut()) else { return Ok(None) };
+    let Some(saved) = game.remove("retired_scene_bases") else { return Ok(None) };
+    let mut bases: BTreeMap<FormId, fnv_game::game::RetiredSceneBase> =
+        serde_json::from_value(saved).map_err(|e| format!("retired scene records: {e}"))?;
+    let mut tombstones = BTreeMap::new();
+    if let Some(deleted) = game.get_mut("sim").and_then(|s| s.get_mut("deleted_created")) {
+        let all: BTreeMap<FormId, FormId> = serde_json::from_value(deleted.take()).map_err(|e| format!("deleted references: {e}"))?;
+        let (named, rest): (BTreeMap<_, _>, BTreeMap<_, _>) = all.into_iter().partition(|(_, base)| bases.contains_key(base));
+        tombstones = named;
+        *deleted = serde_json::to_value(rest).map_err(|e| format!("deleted references: {e}"))?;
+    }
+    let before = bases.len();
+    bases.retain(|_, record| match remap.map(record.original.0) {
+        Some(id) => {
+            record.original = FormId(id);
+            true
+        }
+        None => false,
+    });
+    tombstones.retain(|_, alias| bases.contains_key(alias));
+    Ok(Some(RetiredScenes { dropped: before - bases.len(), bases, tombstones }))
 }
 
 /// Joint progression's replay (`fnv_game::coop_joint`, coop-shared-progress.md §3.5): when this character's
