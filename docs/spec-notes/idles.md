@@ -236,6 +236,22 @@ below 30).
   whatever happens to the package [hypothesis from §2: the stand-up is 11.1 s and
   `RemoveScriptPackage` comes about 9.4 s into it; the stand-up plainly finishes in the
   game].
+- **`RemoveScriptPackage` stops the package's endless idle** (#6148): an idle that loops
+  until replaced (Loop Forever, 255 / 255, §3) and was asked for by the script package
+  that `RemoveScriptPackage` takes off stops at once and fades out from where it is
+  [hypothesis: the original ends it with the package; observer check
+  `docs/handoff/observer-checks/6148-birth-scene-idle-fade-mask.md`, question 1]; the
+  view it turned is the player's again once it has faded (§4). Leaving its loop as above
+  would not do: Tale of Two Wastelands' birth scene (CG00, `TaleOfTwoWastelands.esm`)
+  gives the player `LooseCG00PlayerSection05` (20.03 s, Loop Forever, loop 19.37 to
+  20.00 s) at stage 80 and removes the package at stage 100, together with CG01's move
+  to the playroom and the "One Year Later" film; the rest of the clip held the view up
+  to 13 s past the film [observed: player report R-Z8HNMN3X's log; `fnvtool script
+  decompile` of the stages]. An idle that plays once or a number of times still plays to
+  its end (the stand-up above, 9.4 s into its 11.1 s). A move in the same frame changes
+  nothing: the view's hold goes to the new place (§4) and ends with the idle. The engine
+  hears of the removal through `Game::package_idle_stops` and stops the idle before the
+  same step's owner check, which would otherwise have made the loop a last pass first.
 - With these rules the opening needs no special case: Section 0's begin idle loops until
   Section 1's begin idle (the sit-up) replaces it; after the sit-up the collection plays
   Bedsit, which loops until Section 2's begin idle (the stand-up); the package is
@@ -1172,6 +1188,35 @@ own clock when Inspect is interrupted during the blend.
 
 [hypothesis] Original-game Inspect cancellation timing and blending remain
 unprobed and may differ for these three interruptions.
+
+## A first-person idle while sneaking (#8917)
+
+- **The report** [observed: player report R-CSSYCXFY, 0.10.0, a TTW install with B42
+  Interact, Inject and Loot]: those mods' idles, played by script on the first-person
+  rig while the player sneaked, stood the view up "abruptly before crouching back down".
+  The log has no sneak press inside either idle.
+- **Why** [observed: the code, `player_body.rs` `pose_rig`]: once an idle covers the rig
+  (faded in in full, `IdleSlot::covers`) the rig's own clips are no longer played. The
+  sneaking clips are among them, and they are what puts `Bip01 NonAccum` 40 units down
+  (animation.md §9.5), so the view rose to standing height at the end of the idle's
+  blend-in and came down again as it faded out. The sneaking itself was never changed: no
+  idle writes the controls' sneak, which is what detection reads.
+- **The crouch is kept** [design; observer check 8917-idle-while-crouched]: while the
+  player sneaks in first person and an idle on the first-person rig that does not hold
+  the view shows (a script's, an activation's), the sneaking idle's `Bip01 NonAccum`
+  track alone is laid over it, its priority lifted over every other clip's, so even an
+  idle that keys the node stands it no higher (`crouch_under_idle`, `ClipKey::Crouch`). It
+  stays after the idle until the idle has faded out and the stance's own idle has faded
+  back in, and goes when the player stops sneaking. A scene that holds the view (movement
+  locked, the opening's wake-up) places the view itself and is left as it was.
+- **The reload in the log**: the third-person rig's `kNVSE replacement file(s)` lines at
+  the idle's start and end are a script's `RefreshAnimData` on the player
+  (`apply_anim_overrides`, forced). It clears the rigs' clip choices, but the clips come
+  back as the same copies (`Rig::clip_info_by_path`), so the layers playing go on; it did
+  not move the view [observed: the code]. The crouch's own clip is kept by its path the
+  same way, so a refresh during the idle does not start it again.
+- **Log**: `player First rig: sneaking under an idle: the crouch is kept`, and `… the
+  crouch is the stance's own again` after it.
 
 ## 17. Other players' item use on their stand-ins (co-op)
 

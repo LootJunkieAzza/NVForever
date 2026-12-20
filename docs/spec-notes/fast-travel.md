@@ -1,9 +1,13 @@
 # Spec note: fast travel from the Pip-Boy's world map
 
-**NVForever's words** [design, #2984]: the question is "Travel to <place>?" unless a
-plugin sets `sTravelQuestion`, and the refusals are NVForever's own sentences where no
-plugin sets their settings (`pipboy::data::travel`); `sNoFastTravelScriptBlock` is
-FalloutNV.esm's. The original's question quoted below only says where it stands.
+**The words** (#2984, #7613): the question is the original's, "Do you want to travel to
+<place>?" over Yes and No [observed: screen-strings-observed.md, o40n_travel_out.041],
+unless a plugin sets `sTravelQuestion`. The refusal from a place that forbids travel is
+the original's, "You cannot fast travel from this location." [observed:
+screen-strings-observed.md, o40k_travel.050]; the original shows it as a HUD notice, where
+NVForever shows a box with OK. The other refusals are NVForever's own sentences [design]
+where no plugin sets their settings (`pipboy::data::travel`); `sNoFastTravelScriptBlock`
+is FalloutNV.esm's.
 
 Tags as in `nif.md`: `[documented]` cites a page or file, `[observed]` says what was
 looked at, `[hypothesis]` is a reading that nothing has confirmed yet. `[design]` marks
@@ -119,9 +123,9 @@ are tried in, are NVForever's reading [hypothesis unless marked]:
    test (`crate::music`, `MusicCues::combat`) [hypothesis: the player's own combat state
    is not modelled apart from it]. Text `sNoFastTravelCombat`.
 5. **Enemies near**: a living hostile actor (`fnv_game::rest::hostile_to_player`)
-   within `fHostileActorExteriorDistance` / `fHostileActorInteriorDistance` — the Wait
-   menu's test and its distances (wait-menu.md §9) [hypothesis: the same settings serve
-   both]. Text `sNoFastTravelHostileActorsNear`.
+   within `fHostileActorExteriorDistance` / `fHostileActorInteriorDistance` (3000 / 2000
+   unless a plugin sets them, #8957) — the Wait menu's test and its distances
+   (wait-menu.md §9) [hypothesis: the same settings serve both]. Text `sNoFastTravelHostileActorsNear`.
 6. **Over-encumbered** [documented: GECK wiki EnableFastTravel, "if they are
    over-encumbered … they will still be not permitted to fast travel"]: the carried
    weight over the limit, outside god mode (as `crate::player::encumbered_walks`). Text
