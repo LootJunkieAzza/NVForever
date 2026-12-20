@@ -3356,6 +3356,8 @@ impl App {
                 // while the INI holds it.
                 let rows: Vec<Row> = self.rows.iter().filter(|r| r.tab == tab && (!r.unlisted || self.stored.contains_key(&r.key))).cloned().collect();
                 let mut heading: Option<Option<String>> = None;
+                // The enabled mods' overlaps, found once for the page, not once per row.
+                let overlaps = self.mod_overlaps();
                 for r in rows {
                     // The game's rules: hidden while the row it goes with is not on its
                     // choice, greyed (with the game's reason) while a row it needs is off.
@@ -3385,7 +3387,7 @@ impl App {
                     // The ray-traced rows where the game's known-crash rule may refuse them
                     // (#8367): a line under the note, the row not greyed.
                     // A row an enabled mod overlaps (#8682): its line under the note too.
-                    let hints: Vec<String> = self.known_crash_hint(&r.key).into_iter().chain(self.mod_overlap_hints(&r.key)).collect();
+                    let hints: Vec<String> = self.known_crash_hint(&r.key).into_iter().chain(Self::mod_overlap_hints(&overlaps, &r.key)).collect();
                     let note = [r.note.clone()].into_iter().chain(hints).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
                     self.setting_row(ui, &r.key, &r.label, &note, r.kind.as_ref(), greyed.as_deref());
                 }
@@ -3999,9 +4001,9 @@ impl App {
         nvf_settings_layout::mod_overlap::find(list.entries.iter().filter(|e| e.active).map(|e| e.name.as_str()), |key| self.row_on(key))
     }
 
-    /// The lines under row `key` for the overlaps found on it ([`Self::mod_overlaps`]).
-    fn mod_overlap_hints(&self, key: &str) -> Vec<String> {
-        self.mod_overlaps().iter().filter(|f| f.rows_on.contains(&key)).map(|f| f.row_hint()).collect()
+    /// The lines under row `key` for the overlaps found on it (`overlaps`: [`Self::mod_overlaps`]).
+    fn mod_overlap_hints(overlaps: &[nvf_settings_layout::mod_overlap::Found], key: &str) -> Vec<String> {
+        overlaps.iter().filter(|f| f.rows_on.contains(&key)).map(|f| f.row_hint()).collect()
     }
 
     /// Whether switch `key` is on as the page stands: its value now, else the game's default
