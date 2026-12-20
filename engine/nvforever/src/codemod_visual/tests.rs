@@ -751,3 +751,32 @@ fn player_skeleton_reads_and_overrides_the_held_weapons_nodes() {
         Vec3::new(1., 0., 1.)
     );
 }
+
+#[test]
+fn held_weapon_bones_survive_a_parent_index_past_the_node_list() {
+    use nvf_assets::model::ModelNode;
+    let node = |parent| ModelNode {
+        name: Some("##Clip".to_owned()),
+        parent,
+        local: bevy::math::Affine3A::IDENTITY,
+        billboard: None,
+        addon: None,
+        damage_stages: None,
+    };
+    // A malformed model: the second node names a parent that is not there.
+    let model = [node(None), node(Some(7))];
+    let mut world = World::new();
+    let weapon = world.spawn_empty().id();
+    let holder = world.spawn_empty().id();
+    let entities = [world.spawn_empty().id(), world.spawn_empty().id()];
+    let held = crate::player_body::held_weapon_bones(
+        weapon,
+        holder,
+        Transform::IDENTITY,
+        &model,
+        &entities,
+    );
+    assert_eq!(held.len(), 3);
+    // The node with the missing parent hangs from the holder.
+    assert!(held.iter().any(|(parent, bone)| bone.entity == entities[1] && *parent == holder));
+}

@@ -3248,7 +3248,8 @@ fn ensure_body(
 pub(crate) fn held_weapon_bones(weapon: Entity, holder: Entity, holder_place: Transform, nodes: &[nvf_assets::model::ModelNode], entities: &[Entity]) -> Vec<(Entity, LiveBone)> {
     let depth = |mut i: usize| {
         let mut d = 0;
-        while let Some(p) = nodes[i].parent.filter(|_| d <= nodes.len()) {
+        // A parent index past the node list ends the walk (malformed model).
+        while let Some(p) = nodes.get(i).and_then(|n| n.parent).filter(|_| d <= nodes.len()) {
             i = p;
             d += 1;
         }
