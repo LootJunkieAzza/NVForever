@@ -81,10 +81,11 @@ pub enum HandleKind {
     VatsPart,
     Cutscene,
     Destructible,
+    GreyboxSolid,
 }
 
 impl HandleKind {
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 48] = [
         Self::Light,
         Self::Beam,
         Self::Rope,
@@ -132,6 +133,7 @@ impl HandleKind {
         Self::VatsPart,
         Self::Cutscene,
         Self::Destructible,
+        Self::GreyboxSolid,
     ];
 
     /// WIT spelling.
@@ -184,6 +186,7 @@ impl HandleKind {
             Self::VatsPart => "vats-part",
             Self::Cutscene => "cutscene",
             Self::Destructible => "destructible",
+            Self::GreyboxSolid => "greybox-solid",
         }
     }
 
@@ -220,7 +223,7 @@ impl HandleKind {
             Self::HudElement | Self::Terminal | Self::UiPanel => CleanupDomain::Ui,
             Self::Projectile | Self::VatsPart => CleanupDomain::Combat,
             Self::ReplicatedEntity => CleanupDomain::CoopNet,
-            Self::InteriorCell | Self::DoorPortal | Self::NavmeshRegion => {
+            Self::InteriorCell | Self::DoorPortal | Self::NavmeshRegion | Self::GreyboxSolid => {
                 CleanupDomain::WorldBuilder
             }
             Self::SimAgent => CleanupDomain::Gameplay,
@@ -825,7 +828,7 @@ mod tests {
 
     #[test]
     fn every_kind_has_a_cleanup_domain_and_round_trips_its_name() {
-        assert_eq!(HandleKind::ALL.len(), 47);
+        assert_eq!(HandleKind::ALL.len(), 48);
         for kind in HandleKind::ALL {
             assert_eq!(HandleKind::from_name(kind.name()), Some(kind));
             assert_eq!(OwnedResource::new(kind, 0).domain, kind.domain());

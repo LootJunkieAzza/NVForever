@@ -133,7 +133,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v02(
         "physics.write",
         "Change movement and physics",
-        &["physics-movement"],
+        &["physics-movement", "box-queries"],
     ),
     v02(
         "input.bind",
@@ -163,7 +163,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v03(
         "world.build",
         "Build interior cells, door portals, navmesh regions, and terrain sculpts",
-        &["world-builder", "world-builder-ext"],
+        &["world-builder", "world-builder-ext", "greybox"],
     ),
     v03(
         "render.rtt",
@@ -219,7 +219,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v04(
         "anim.pose",
         "Animate characters in place of the game",
-        &["pose-control", "motion-kernels", "anim-events"],
+        &["pose-control", "motion-kernels", "anim-events", "first-person"],
     ),
     v04(
         "anim.movement",
@@ -391,6 +391,9 @@ const V04_GATED: &[&str] = &[
     "camera-cinematic",
     "world-destruct",
     "events-v04",
+    "box-queries",
+    "greybox",
+    "first-person",
 ];
 
 /// How preflight treats one `nvforever:api/<interface>@<version>` import.
@@ -544,6 +547,11 @@ pub(crate) fn import_permission(interface: &str, function: Option<&str>) -> Opti
         "camera-cinematic" => Some("camera.cinematic"),
         "world-destruct" => Some("world.destruct"),
         "events-v04" => Some("events"),
+        // As `physics-movement`'s sweeps (Code Mods 0.4 §33).
+        "box-queries" => Some("physics.write"),
+        // Solids in the world, as the world builder's (§34).
+        "greybox" => Some("world.build"),
+        "first-person" => Some("anim.pose"),
         _ => None,
     }
 }
