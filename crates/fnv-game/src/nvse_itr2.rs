@@ -355,6 +355,13 @@ impl Game<'_> {
         out
     }
 
+    /// AddDialogueTopicEntry's entries (prompt, id) for the list now shown, in the order
+    /// scripts added them: the engine's menu shows them after the list's own choices
+    /// [documented: AddDialogueTopicEntry; hypothesis: after the choices].
+    pub fn itr_topic_entries(&self) -> &[(String, u32)] {
+        &self.other.itr2.topic_entries
+    }
+
     /// The engine tells that the player chose a custom entry: ITR:OnDialogueTopicSelected
     /// with the speaker and the entry's id [documented: AddDialogueTopicEntry].
     pub fn itr_topic_selected(&mut self, id: u32) {
@@ -819,7 +826,8 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
 
         // ---- the dialogue menu ----
         // `prompt id`: while the menu is open (or being built), id 0-16777215, at most 16
-        // [documented: AddDialogueTopicEntry]. The engine's menu shows them (follow-up).
+        // [documented: AddDialogueTopicEntry]. The engine's menu shows them after the list's
+        // own choices (`Game::itr_topic_entries`, #9197).
         "adddialoguetopicentry" => {
             let id = num(args, 1, -1.0) as i64;
             let s = &g.other.itr2;
