@@ -113,8 +113,8 @@ pub struct SmallState {
     /// not claiming NVR parity; #6754).
     pub nvr_float_settings: HashMap<(String, String), f64>,
     pub nvr_string_settings: HashMap<(String, String), String>,
-    /// SetFOVRatio's `current fov` and `strength`, for the engine's aiming field of view
-    /// (follow-up: the engine does not read it yet).
+    /// SetFOVRatio's `current fov` and `strength`, read by the engine's aiming field of
+    /// view (`Combat::sight_fov_with`; #9194).
     pub fov_ratio: Option<(f64, f64)>,
     /// Command Extender's switches, for the engine's menus and muzzle flashes
     /// (follow-up: the engine does not read them yet).
@@ -501,8 +501,8 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             zero
         }
         // `current strength`: kept for the engine's aiming field of view, "WeaponFOV +
-        // ((Current - 75) * (Ratio))" [documented: SetFOVRatio; follow-up: the engine's
-        // aiming camera does not read it yet].
+        // ((Current - 75) * (Ratio))" [documented: SetFOVRatio; the engine's aiming field
+        // of view applies it: Combat::sight_fov_with, #9194].
         "setfovratio" => {
             g.small.fov_ratio = Some((num(args, 0, 75.0), num(args, 1, 0.0).clamp(0.0, 1.0)));
             zero

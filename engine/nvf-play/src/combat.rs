@@ -2519,11 +2519,22 @@ impl Combat {
     /// [documented: GECK Wiki GetWeaponSightFOV / SetWeaponSightFOV (aliases GetSightFOV /
     /// SetSightFOV); schemas/script/functions.json; design: #6867].
     /// Unmodded weapons without a runtime override use their ESM `sight_fov` unchanged.
+    /// While a script has set `SetFOVRatio current ratio`, the aiming field of view is
+    /// "WeaponFOV + ((Current - 75) * (Ratio))" [documented: SetFOVRatio,
+    /// docs/spec-notes/ext-small.md §2; #9194]. A weapon with no sights (Sight FOV 0) keeps
+    /// none, and the result is kept at 1° or more so the camera never inverts [design].
     pub fn sight_fov_with(&self, game: Option<&fnv_game::Game<'_>>) -> Option<(FormId, f32)> {
         let w = self.weapon.filter(|_| !self.melee)?;
         let base = self.player_stats(w)?.sight_fov;
         let fov = game.and_then(|g| g.weapon_sight_fov_override(w)).unwrap_or(base);
-        (fov > 0.0).then_some((w, fov))
+        if fov <= 0.0 {
+            return None;
+        }
+        let fov = match game.and_then(|g| g.small.fov_ratio) {
+            Some((current, ratio)) => (fov + ((current - 75.0) * ratio) as f32).max(1.0),
+            None => fov,
+        };
+        Some((w, fov))
     }
 
     /// The scope model and night vision for a weapon with an eligible Sight FOV,
