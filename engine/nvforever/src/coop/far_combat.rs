@@ -38,7 +38,7 @@
 use super::*;
 use crate::npc_combat::{engage, gun_reach};
 use fnv_nav::Space;
-use nvf_play::combat::{Combat, CombatStats, RelayedHit};
+use nvf_play::combat::{Combat, CombatStats, HitMore, RelayedHit};
 
 /// How near a guest a far actor notices it, game units [design: about a
 /// cell's half, the distance a drawn actor in the open notices a player in daylight].
@@ -115,6 +115,14 @@ pub fn land_between(from: [f32; 3], to: [f32; 3], land: impl Fn(f32, f32) -> Opt
         let at = |k: usize| from[k] + (to[k] - from[k]) * t;
         land(at(0), at(1)).is_some_and(|g| g > at(2) + LINE_UP + LAND_CLEAR)
     })
+}
+
+/// What a far hit tells the guest's game about where it struck and the way it travelled:
+/// the target's feet and the unit direction from the attacker's feet to them, as a drawn
+/// fighter's hit carries them (the body push and the scripts' hit blocks read these)
+/// [design: no collision out there, so the point is the target's own place].
+pub fn far_hit_more(from: [f32; 3], to: [f32; 3]) -> HitMore {
+    HitMore { hit_pos: Some(to), hit_dir: fnv_game::combat::unit_hit_dir([to[0] - from[0], to[1] - from[1], to[2] - from[2]]), ..HitMore::default() }
 }
 
 fn space_of(place: Place) -> Space {
@@ -258,7 +266,7 @@ pub(super) fn far_fights(
             (None, None) => 1.0,
         };
         far.hits += 1;
-        stats.coop_hits.push((Some(me), RelayedHit { target, dealt, weapon: f.weapon, location: 0, critical: false, power: false, limb: None, more: Default::default() }));
+        stats.coop_hits.push((Some(me), RelayedHit { target, dealt, weapon: f.weapon, location: 0, critical: false, power: false, limb: None, more: far_hit_more(feet, tfeet) }));
     }
     // Fights that ended (its target gone, it dead or out of the area): the AI holds again.
     for r in far.fighters.keys().copied().filter(|r| !still.contains(r)).collect::<Vec<_>>() {
@@ -276,6 +284,16 @@ pub(super) fn far_fights(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_far_hit_carries_its_place_and_direction() {
+        let m = far_hit_more([0.0, 0.0, 0.0], [0.0, 300.0, 0.0]);
+        assert_eq!(m.hit_pos, Some([0.0, 300.0, 0.0]));
+        assert_eq!(m.hit_dir, Some([0.0, 1.0, 0.0]));
+        assert_eq!((m.ammo, m.blast, m.poison, m.sneak_attack), (None, None, None, false));
+        // Same place: no direction to give.
+        assert_eq!(far_hit_more([5.0, 5.0, 5.0], [5.0, 5.0, 5.0]).hit_dir, None);
+    }
 
     #[test]
     fn a_far_guns_pace_and_aim() {
