@@ -289,7 +289,8 @@ stick and does tricks with the right had no way to face the player along its pat
 `Player::heading` once, after the look input and `control::detach_camera` and before
 physics, then takes it. A mod holds the heading by calling every frame; one that stops
 (unloaded, failed, or done) can never leave the player stuck facing one way.
-`release-facing` drops the frame's hold. The heading is wrapped to 0..2pi; non-finite
+`release-facing` drops the frame's hold when the same mod set it (another mod's hold
+stays; the latest `hold-facing` of the frame wins and belongs to its mod). The heading is wrapped to 0..2pi; non-finite
 values are refused by the host and ignored by the engine. [design]
 
 **Weapon away.** `put-weapon-away` sends one command that clears

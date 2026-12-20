@@ -231,7 +231,7 @@ For a mod that moves the player itself (a board, a rail, a scripted dash) with
   camera behind the player follows. Call it every frame to hold the heading; when
   the calls stop, the look input turns the player again. Non-finite values are
   refused.
-- `release-facing()`: let go at once.
+- `release-facing()`: let go at once of this mod's own hold (another mod's stays).
 - `put-weapon-away()`: holster the player's weapon as the Holster Weapon key does
   (the holster clip plays); nothing when it is away. To keep it away, consume
   `Attack` and `ReadyItem` each frame (`input-camera.consume-control`).

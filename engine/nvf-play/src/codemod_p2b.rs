@@ -165,16 +165,41 @@ pub fn put_weapon_away(c: &mut crate::control::PlayerControl) {
 /// The player's heading a mod holds (`player-facing`, 0.3): set by the frame's
 /// `hold-facing` commands, applied once by [`apply_held_facing`] in the next frame's input
 /// stage and taken, so a mod holds it only by renewing it every frame [design].
-#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Resource, Debug, Default, Clone, PartialEq)]
 pub struct HeldFacing {
     /// Compass radians (0 north, pi/2 east), the latest command's.
     pub yaw: Option<f32>,
+    /// The mod whose `hold-facing` set [`Self::yaw`]: only its own `release-facing` lets
+    /// go, never another mod's.
+    pub owner: Option<std::sync::Arc<str>>,
+}
+
+impl HeldFacing {
+    /// A `hold-facing` (`Some` heading) or `release-facing` (`None`) from `owner`'s mod. A
+    /// hold takes the frame's heading whoever held it before (the latest command wins); a
+    /// release drops only the hold `owner`'s mod set.
+    pub fn command(&mut self, owner: &OwnerScope, yaw: Option<f32>) {
+        match yaw {
+            Some(y) if y.is_finite() => {
+                self.yaw = Some(y);
+                self.owner = Some(owner.mod_id.clone());
+            }
+            Some(_) => {}
+            None => {
+                if self.owner.as_deref() == Some(&*owner.mod_id) {
+                    self.yaw = None;
+                    self.owner = None;
+                }
+            }
+        }
+    }
 }
 
 /// Turn the player to the held heading, after the look input and the detached camera and
 /// before physics; the camera behind the player follows it. The hold is taken: no new
 /// `hold-facing` by the next frame, and the look input turns the player again.
 pub fn apply_held_facing(mut held: ResMut<HeldFacing>, mut player: ResMut<crate::player::Player>) {
+    held.owner = None;
     if let Some(yaw) = held.yaw.take().filter(|y| y.is_finite()) {
         player.heading = yaw.rem_euclid(std::f32::consts::TAU);
     }
@@ -3246,9 +3271,9 @@ fn drive_phase2b_play(
     for action in actions {
         match action {
             Phase2bAction::Command(cmd) => match cmd {
-                Phase2bCommand::HoldFacing { yaw, .. } => {
+                Phase2bCommand::HoldFacing { owner, yaw } => {
                     if let Some(f) = facing.as_deref_mut() {
-                        f.yaw = yaw.filter(|y| y.is_finite());
+                        f.command(&owner, yaw);
                     }
                 }
                 Phase2bCommand::PutWeaponAway { .. } => {
@@ -4849,5 +4874,29 @@ mod tests {
         app.world_mut().resource_mut::<HeldFacing>().yaw = Some(f32::NAN);
         app.update();
         assert_eq!(app.world().resource::<Player>().heading, 0.5);
+    }
+
+    #[test]
+    fn a_mods_release_facing_drops_only_its_own_hold() {
+        let owner = |id: &str| OwnerScope::new(fnv_codemod::modifiers::SessionEpoch(1), id, fnv_codemod::modifiers::InstanceGeneration(1), fnv_codemod::modifiers::TierKind::Gameplay);
+        let (a, b) = (owner("mod.a"), owner("mod.b"));
+        let mut held = HeldFacing::default();
+        held.command(&a, Some(1.0));
+        // Another mod's release leaves mod A's hold.
+        held.command(&b, None);
+        assert_eq!(held.yaw, Some(1.0));
+        // Its own release lets go.
+        held.command(&a, None);
+        assert_eq!(held, HeldFacing::default());
+        // The latest hold wins, and then belongs to its mod: A's release no longer drops it.
+        held.command(&a, Some(1.0));
+        held.command(&b, Some(2.0));
+        held.command(&a, None);
+        assert_eq!(held.yaw, Some(2.0));
+        // A non-finite heading changes nothing.
+        held.command(&a, Some(f32::NAN));
+        assert_eq!((held.yaw, held.owner.as_deref()), (Some(2.0), Some("mod.b")));
+        held.command(&b, None);
+        assert_eq!(held.yaw, None);
     }
 }
