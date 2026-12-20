@@ -15,7 +15,9 @@ the water, through the rubble pile right of the falls. We draw them there as a l
 flat slanted sheet over the rocks; a player took it for untextured rocks (report
 R-CBZDLGC8). The same holds for 0x0100CE49 in cell (2, 8) [hypothesis: same geometry,
 not looked at]. The model's parts are rigid; no controller hides or moves the disc (the
-squares only turn about their own z).
+squares only turn about their own z). The FormIDs here have HonestHearts.esm at load-order
+slot 01; in the original's console use its slot in that game's load order as the first
+byte (often 02 or later with the other DLC loaded), the last six digits as given.
 
 In the original:
 

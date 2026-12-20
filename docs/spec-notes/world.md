@@ -509,7 +509,10 @@ material alpha 0.5, vertex alpha 0 at the inner and outer rims, normals straight
 z −4064 to −4002) and four flat spray squares (`Plane01`–`Plane04`, `WaterSpray.dds`,
 local z −3984 to −3872) [observed: decoded with `fnvtool nif decode`]. Honest Hearts
 places it four times in Zion Canyon at scale 0.11, the worldspace's water at 5000
-[observed: `fnvtool world refs` / `world list`]:
+[observed: `fnvtool world refs` / `world list`]. The FormIDs below are given with mod index
+01, as a load order of FalloutNV.esm then HonestHearts.esm numbers them. The first byte is
+the file's slot in the load order in use (02 with Dead Money loaded before it, for
+instance); the last six digits stay the same:
 
 | Reference | Cell | Rotation (x, y, z) | Disc z | Squares z |
 |---|---|---|---|---|
