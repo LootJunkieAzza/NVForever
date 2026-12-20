@@ -4429,7 +4429,8 @@ impl Ai {
                 // At an idle marker it faces the marker's way while its idles play
                 // (`Ai::idle_marker`), as a sandbox at one does (`Sandbox::next`) and a
                 // Use Item At at one does (`use_it`) [design, #5544].
-                if is_idle_marker(game, point) {
+                // So it does at an xMarkerHeading (#9092).
+                if is_idle_marker(game, point) || is_heading_marker(game, point) {
                     a.face_to = game.world.placed.get(point).map(|p| p.rot[2]);
                 }
                 self.log(game, actor, AiEvent::PatrolWait { patrol_point: point, seconds });
@@ -4532,6 +4533,18 @@ impl Ai {
                 if let Some(point) = route.points.get(at).map(|p| p.0).filter(|_| !on_point) {
                     self.use_patrol_furniture(game, actor, point);
                 }
+                // One that ends at an xMarkerHeading stands the way it faces, as a Travel
+                // to one does (`marker_heading`) [documented: level-design.md, the heading
+                // version "shows which way an actor standing there will face"]. Sierra
+                // Petrovita's Nuka-Cola tour in Girdershade (TTW, MS05) is a chain of
+                // one-point patrols to heading markers; before #9092 she gave each stop's
+                // talk with her back to the visitor.
+                if let Some(point) = route.points.get(at).map(|p| p.0).filter(|p| self.agents[&actor].using.is_none() && is_heading_marker(game, *p)) {
+                    if let Some(heading) = game.world.placed.get(point).map(|p| p.rot[2]) {
+                        self.agents.get_mut(&actor).expect("listed").face_to = Some(heading);
+                        self.log(game, actor, AiEvent::ArrivalFacing { heading });
+                    }
+                }
                 self.agents.get_mut(&actor).expect("listed").activity = Activity::There;
                 game.package_goal_met(actor);
             }
@@ -4623,6 +4636,11 @@ fn reached(game: &mut Game, actor: FormId) {
     } else {
         game.package_goal_met(actor);
     }
+}
+
+/// Whether `reference` is an xMarkerHeading ([`X_MARKER_HEADING`]).
+fn is_heading_marker(game: &Game, reference: FormId) -> bool {
+    game.world.placed.get(reference).is_some_and(|p| p.base == X_MARKER_HEADING)
 }
 
 /// Whether `reference` is an idle marker (its base an IDLM).
