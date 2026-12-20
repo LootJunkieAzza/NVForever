@@ -8,19 +8,19 @@ unattended for steps 1-3 (console and JIP LN reads), a person or video for step 
 Spec: #8456, docs/spec-notes/victor-bodyguard.md §4-§5.
 
 The quest script (SCPT 0x00154150) moves Victor (GSVictorRef 0x001073E8) to the player
-when `player.IsInCombat == 1` and `player.GetHealthPercentage <= 0.50` within 27,840 units
-of `VES01VictorsRescueRangeCenter`; after the fight (`player.IsInCombat == 0`) it gives him
-`VES01VictorGSTalkToPCPackage` [observed: the script]. A player's report (#8456) had him
+when the player is in combat and badly hurt within its range of
+`VES01VictorsRescueRangeCenter`; after the fight, once the player is out of combat, it gives
+him `VES01VictorGSTalkToPCPackage` [observed: the script; spec note §2]. A player's report (#8456) had him
 dead in the radscorpion ground east of Goodsprings with that package.
 
 NVForever now [observed: smoke `victor-bodyguard-summon` and a run of it without its
 attacker, 2026-12-19]: with the player standing at (-51713, 7626, 8036) in WastelandNV
-cell -13,1, a radscorpion notices the player from about 3,000 units (0x00157B46 from
-3,458 units after 15 s; 0x0015981C from 2,726 units within a second in other runs) and
+cell -13,1, a radscorpion notices the player from about 3,000 units (0x00157B46 after
+15 s; 0x0015981C within a second in other runs) and
 goes to Alert, and `player.IsInCombat` reads 1 from then on, with no blow struck
 [documented: GECK wiki IsInCombat, 1 while enemies search for the player; hypothesis: that
-the original's radscorpions notice as far and as soon]. So a player at half health is sent
-Victor at once. Victor runs in, fights what attacks the player, and when his path package
+the original's radscorpions notice as far and as soon]. So a player hurt past the script's threshold
+is sent Victor at once. Victor runs in, fights what attacks the player, and when his path package
 ends walks off towards Goodsprings (`VCG00VictorIdle`) while other radscorpions still come
 at the player [hypothesis: the original may keep him in the fight].
 
