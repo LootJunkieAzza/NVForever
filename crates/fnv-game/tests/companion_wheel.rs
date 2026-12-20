@@ -419,6 +419,35 @@ fn a_following_teammate_sneaks_with_the_player_and_says_so() {
     assert!(!g.sneaks(c));
 }
 
+/// [design] In co-op a companion imitates the sneak of its own leader, not the host's
+/// (#9094): a guest's companion sneaks with the guest's stand-in, and the host sneaking
+/// leaves it standing.
+#[test]
+fn a_companion_a_guest_leads_sneaks_with_that_guest() {
+    let f = fixture();
+    let mut g = game(&f);
+    let c = companion();
+    let host_mate = FormId(OTHER_REF);
+    let guest = FormId(0x777);
+    for m in [c, host_mate] {
+        g.extra.entry(m).or_default().teammate = true;
+        g.extra.entry(m).or_default().current_package = Some(FormId(FOLLOW));
+    }
+    g.coop_game = true;
+    g.coop_party.stand_ins.insert(7, guest);
+    g.coop_party.claim(c, 7).unwrap();
+    let sneak = Motion { sneaking: true, ..Motion::default() };
+    // The host sneaks, the guest stands: the guest's companion stands, the host's sneaks.
+    g.senses.motion.insert(FormId::PLAYER_REF, sneak);
+    assert!(!g.sneaks(c), "a guest's companion does not sneak with the host");
+    assert!(g.sneaks(host_mate), "the host's own companion still sneaks with the host");
+    // The guest sneaks, the host stands: the other way round.
+    g.senses.motion.remove(&FormId::PLAYER_REF);
+    g.senses.motion.insert(guest, sneak);
+    assert!(g.sneaks(c), "a guest's companion sneaks with its guest");
+    assert!(!g.sneaks(host_mate));
+}
+
 /// Fallout 3's Wait, StopWaiting and IsWaiting (`functions::fo3`): only the actor's
 /// current Follow package can be waited in.
 #[test]

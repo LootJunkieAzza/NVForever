@@ -652,9 +652,14 @@ Stimpak {}", now.max(0.0).ceil(), full, carried.map_or(0, |(_, n)| n)));
         self.senses.motion.get(&FormId::PLAYER_REF).is_some_and(|m| m.sneaking)
     }
 
-    /// A teammate following the player sneaks while the player sneaks (module notes).
+    /// A teammate following the player sneaks while the player sneaks (module notes). In
+    /// co-op "the player" is the companion's own leader: the guest's stand-in for a
+    /// companion a guest leads ([`Game::follow_target`]), the host's player otherwise
+    /// [design].
     pub fn sneaks_with_player(&self, actor: FormId) -> bool {
-        self.is_teammate(actor) && self.player_sneaks() && self.package_follows_player(actor)
+        self.is_teammate(actor)
+            && self.package_follows_player(actor)
+            && self.senses.motion.get(&self.follow_target(actor)).is_some_and(|m| m.sneaking)
     }
 
     /// Each frame: the teammates that start sneaking with the player say
