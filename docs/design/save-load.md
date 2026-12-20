@@ -483,7 +483,21 @@ load and save menus carry a Delete hint (`load_and_save_menus.xml`, `save_delete
 shown with a controller); the key, the question and its place are NVForever's]. Smoke
 `save-delete-console`.
 
-Not built: renaming saves from the menu, in-place loading
+Renaming a save (#9049): "Rename  F2)" under Delete (Y with a controller, which the pause
+menu reads as F6) opens a prompt in the same place, "New name:" and the save's name with a
+cursor after it, and "Rename  Enter)" and "Cancel  Esc)" under it. What is typed goes in
+as the settings search's text does (`KeyboardInput`, the keyboard held for it); only the
+characters a save's name may hold (letters, digits, spaces, `-` and `_`, 64 at most) are
+taken. Enter renames; a name another save has (in any case), a rolling slot's name or an
+empty one is refused, with the reason where "New name:" was, and the prompt stays. Esc
+cancels. `fnv_save::rename` moves the file: a save's name is its file's name, so the file
+is renamed in the saves folder and the `.bak` beside it moves with it; nothing in the file
+is rewritten, the header (which holds no name), thumbnail and body stay byte for byte
+[design]. A controller opens, confirms and cancels the prompt but cannot type: there is no
+on-screen keyboard on the desktop yet. Log `pause menu: rename <name>?`, `pause menu:
+renamed <old> to <new>`, `pause menu: could not rename …`, `pause menu: rename cancelled`.
+
+Not built: in-place loading
 without a new run (by design, see above), AI agent progress, corpse poses beyond their position, the sitting or
 lying pose (the player and every NPC stand up, #1573, #2797), playback positions of music and radio.
 

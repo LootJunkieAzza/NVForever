@@ -65,6 +65,8 @@ pub enum SaveError {
     BadName(String),
     #[error("bad save name {0:?}: that is a rolling slot's name")]
     SlotName(String),
+    #[error("bad save name {0:?}: another save has it")]
+    NameTaken(String),
 }
 
 /// How a save was made.
@@ -1212,6 +1214,57 @@ pub fn write(path: &Path, header: &SaveHeader, shot: &[u8], body: &[u8], keep_ba
     fs::rename(&tmp, path).map_err(io)
 }
 
+/// Rename a save (#9049; docs/design/save-load.md §6.1). A save's name is its file's
+/// name ([`path_of`]; the header holds none), so the file moves to `new_name` in the same
+/// folder, and the `.bak` a rolling slot keeps beside it moves with it [design]. Nothing
+/// in the file is rewritten: header, thumbnail and body stay as they are, byte for byte.
+/// `new_name` is a name the player gives ([`check_manual_name`]); one another save in the
+/// folder has, in any case (Windows's and macOS's file names ignore case), is refused, so
+/// no save is replaced. A rename that only changes the case of the name is allowed. Each
+/// move is a file system rename, done or not done (as [`write`]'s last step), under
+/// [`write`]'s lock; the `.bak` moves first and moves back if the save cannot. Returns the
+/// save's new path.
+pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, SaveError> {
+    let new_name = check_manual_name(new_name)?;
+    if path.extension().is_none_or(|x| x != EXTENSION) {
+        return Err(SaveError::NotASave(path.to_path_buf()));
+    }
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let to = path_of(dir, new_name)?;
+    if to == path {
+        return Ok(to);
+    }
+    fnv_install::guard_write(path, None)?;
+    fnv_install::guard_write(&to, None)?;
+    let io = |p: &Path| { let p = p.to_path_buf(); move |e| SaveError::Io(p, e) };
+    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    if !path.is_file() {
+        return Err(SaveError::Io(path.to_path_buf(), std::io::Error::from(std::io::ErrorKind::NotFound)));
+    }
+    let taken = fs::read_dir(dir).map_err(io(dir))?.flatten().map(|e| e.path()).any(|p| {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_ascii_lowercase();
+        let ours = p.file_name() == path.file_name() || p.file_name() == path.with_extension(format!("{EXTENSION}.bak")).file_name();
+        let wanted = [format!("{new_name}.{EXTENSION}"), format!("{new_name}.{EXTENSION}.bak")].iter().any(|w| w.eq_ignore_ascii_case(&name));
+        wanted && !ours
+    });
+    if taken {
+        return Err(SaveError::NameTaken(new_name.to_string()));
+    }
+    let bak = path.with_extension(format!("{EXTENSION}.bak"));
+    let to_bak = to.with_extension(format!("{EXTENSION}.bak"));
+    let moved_bak = bak.is_file();
+    if moved_bak {
+        fs::rename(&bak, &to_bak).map_err(io(&bak))?;
+    }
+    if let Err(e) = fs::rename(path, &to) {
+        if moved_bak {
+            let _ = fs::rename(&to_bak, &bak);
+        }
+        return Err(SaveError::Io(path.to_path_buf(), e));
+    }
+    Ok(to)
+}
+
 fn check_size(path: &Path, section: &'static str, len: u64, limit: u64) -> Result<(), SaveError> {
     if len > limit {
         return Err(SaveError::TooLarge(path.to_path_buf(), section, limit));
@@ -1616,6 +1669,52 @@ mod tests {
         let d = std::env::temp_dir().join(format!("fnv-save-test-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn a_renamed_save_keeps_its_bytes_and_its_backup() {
+        let d = dir("rename");
+        let p = path_of(&d, "Quick").unwrap();
+        write(&p, &header(), b"png", b"{\"body\":1}", false).unwrap();
+        // A second write keeps the first as the slot's .bak.
+        write(&p, &header(), b"png2", b"{\"body\":2}", true).unwrap();
+        let before = fs::read(&p).unwrap();
+        let bak_before = fs::read(p.with_extension(format!("{EXTENSION}.bak"))).unwrap();
+
+        let to = rename(&p, "Before the Strip").unwrap();
+        assert_eq!(to, path_of(&d, "Before the Strip").unwrap());
+        assert!(!p.exists() && !p.with_extension(format!("{EXTENSION}.bak")).exists(), "nothing is left under the old name");
+        assert_eq!(fs::read(&to).unwrap(), before, "the file is the same, byte for byte");
+        assert_eq!(fs::read(to.with_extension(format!("{EXTENSION}.bak"))).unwrap(), bak_before, "the .bak follows");
+        let listed = list(&d);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].0, to);
+        assert_eq!(read(&to).unwrap().body, b"{\"body\":2}");
+
+        // Only the case changes: allowed.
+        let lower = rename(&to, "before the strip").unwrap();
+        assert_eq!(fs::read(&lower).unwrap(), before);
+        assert_eq!(list(&d).len(), 1);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_rename_never_replaces_another_save() {
+        let d = dir("rename-clash");
+        let a = path_of(&d, "Alpha").unwrap();
+        let b = path_of(&d, "Bravo").unwrap();
+        write(&a, &header(), b"a", b"{\"a\":1}", false).unwrap();
+        write(&b, &header(), b"b", b"{\"b\":1}", false).unwrap();
+        assert!(matches!(rename(&a, "Bravo"), Err(SaveError::NameTaken(_))));
+        assert!(matches!(rename(&a, "BRAVO"), Err(SaveError::NameTaken(_))), "names differ in more than case");
+        assert!(matches!(rename(&a, "Quicksave"), Err(SaveError::SlotName(_))));
+        assert!(matches!(rename(&a, "nul"), Err(SaveError::BadName(_))));
+        // A name only a stray .bak holds is taken too: the rename would put the save beside it.
+        fs::write(path_of(&d, "Charlie").unwrap().with_extension(format!("{EXTENSION}.bak")), b"old").unwrap();
+        assert!(matches!(rename(&a, "Charlie"), Err(SaveError::NameTaken(_))));
+        assert_eq!(read(&a).unwrap().body, b"{\"a\":1}");
+        assert_eq!(read(&b).unwrap().body, b"{\"b\":1}");
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
