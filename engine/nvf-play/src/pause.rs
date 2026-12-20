@@ -4297,20 +4297,22 @@ fn takes_letters(settings: &Settings, id: RowId) -> bool {
 }
 
 /// Whether row `id` takes a typed value (issue #6632): a registered slider not greyed, or
-/// a Controls tab sensitivity.
-fn takes_typed_value(view: &PauseView, settings: &Settings, id: RowId) -> bool {
+/// a Controls tab sensitivity (Aim Sensitivity not while Pixel Velocity Match greys it,
+/// `aim_pixel_velocity`, as [`act_on_row`] and the meter's drag leave it).
+fn takes_typed_value(view: &PauseView, settings: &Settings, id: RowId, aim_pixel_velocity: bool) -> bool {
     match id {
         RowId::Setting(i) => settings.list().get(i).is_some_and(|s| s.slider.is_some()) && !view_disabled(view, i),
-        RowId::Control(c) => matches!(c, ControlRow::Sensitivity(_) | ControlRow::Vertical(_) | ControlRow::AimSensitivity(_)),
+        RowId::Control(ControlRow::AimSensitivity(_)) => !aim_pixel_velocity,
+        RowId::Control(c) => matches!(c, ControlRow::Sensitivity(_) | ControlRow::Vertical(_)),
         _ => false,
     }
 }
 
 /// Put the keys in row `id`'s number (issue #6632, [`TypedValue`]) when it takes a typed
 /// value; whether it does.
-fn open_typed_value(view: &mut PauseView, settings: &Settings, id: RowId, sounds: &mut MessageWriter<crate::ui_sounds::UiSound>) -> bool {
+fn open_typed_value(view: &mut PauseView, settings: &Settings, id: RowId, aim_pixel_velocity: bool, sounds: &mut MessageWriter<crate::ui_sounds::UiSound>) -> bool {
     use crate::ui_sounds::{UiEvent, UiMenu, UiSound};
-    if !takes_typed_value(view, settings, id) {
+    if !takes_typed_value(view, settings, id, aim_pixel_velocity) {
         return false;
     }
     info!("pause menu: typing a value for {}", id.name(settings.list()));
@@ -4376,9 +4378,10 @@ fn typed_sensitivity(text: &str) -> Option<f32> {
 }
 
 /// Take the value typed into a row (issue #6632): a registered slider's through
-/// `crate::settings::set_slider` (greyed: nothing), a sensitivity's through its own setter;
+/// `crate::settings::set_slider` (greyed: nothing), a sensitivity's through its own setter
+/// (Aim Sensitivity greyed by Pixel Velocity Match, `aim_pixel_velocity`: nothing);
 /// a text the row cannot read changes nothing and the log says so.
-fn take_typed_value((row, text): (RowId, String), settings: &Settings, commands: &mut Commands, sounds: &mut MessageWriter<crate::ui_sounds::UiSound>) {
+fn take_typed_value((row, text): (RowId, String), settings: &Settings, aim_pixel_velocity: bool, commands: &mut Commands, sounds: &mut MessageWriter<crate::ui_sounds::UiSound>) {
     use crate::ui_sounds::{UiEvent, UiMenu, UiSound};
     let refused = |key: &str| info!("pause menu: typed value \"{text}\" not taken by {key}: not a value it shows");
     match row {
@@ -4395,6 +4398,9 @@ fn take_typed_value((row, text): (RowId, String), settings: &Settings, commands:
                 }
                 None => refused(s.key),
             }
+        }
+        RowId::Control(ControlRow::AimSensitivity(_)) if aim_pixel_velocity => {
+            info!("pause menu: typed value \"{text}\" not taken: Aim Sensitivity is greyed (Pixel Velocity Match)");
         }
         RowId::Control(c @ (ControlRow::Sensitivity(_) | ControlRow::Vertical(_) | ControlRow::AimSensitivity(_))) => {
             let Some(m) = typed_sensitivity(&text) else { return refused(&c.name()) };
@@ -6198,7 +6204,7 @@ fn choose(
                 let enter = pressed.any([KeyCode::Enter, KeyCode::NumpadEnter]) || act("pick");
                 let escape = pressed.just(KeyCode::Escape) || act("back");
                 if let Some(take) = typed_value_input(&mut view, typed, enter, escape, clicked.is_some()) {
-                    take_typed_value(take, &settings, &mut commands, &mut sounds);
+                    take_typed_value(take, &settings, controls.aim_pixel_velocity, &mut commands, &mut sounds);
                 }
                 // A click that took the value goes on to what it was on; keys do not.
                 if clicked.is_none() || view.typed.is_some() {
@@ -6329,7 +6335,7 @@ fn choose(
                 Some(PauseButton::SliderValue(id)) => {
                     sel = Some(id);
                     view.focus = SettingsFocus::Rows;
-                    open_typed_value(&mut view, &settings, id, &mut sounds);
+                    open_typed_value(&mut view, &settings, id, controls.aim_pixel_velocity, &mut sounds);
                 }
                 Some(PauseButton::Rail(item)) => rail_take = Some(item),
                 Some(PauseButton::SearchField) => {
@@ -6398,7 +6404,7 @@ fn choose(
                             // On a slider with the keyboard, Enter puts the keys in its number
                             // (issue #6632); a controller types nothing, so A only chooses it.
                             match sel {
-                                Some(id) if !controller && open_typed_value(&mut view, &settings, id, &mut sounds) => {}
+                                Some(id) if !controller && open_typed_value(&mut view, &settings, id, controls.aim_pixel_velocity, &mut sounds) => {}
                                 _ => row_act = sel.map(|id| (id, RowAction::Activate)),
                             }
                         } else if pressed.just(KeyCode::ArrowLeft) || (letters && pressed.just(KeyCode::KeyA)) {
@@ -7505,6 +7511,7 @@ fn close(mut commands: Commands, mut paused: ResMut<Paused>, mut page: ResMut<Pa
     view.rail_hover = None;
     view.report_hover = false;
     view.dropdown = None;
+    view.typed = None;
     view.search = SearchState::default();
     view.found = Found::default();
     view.changed_logged = None;
@@ -8816,6 +8823,41 @@ mod tests {
         assert_eq!(typed_sensitivity("-40"), Some(crate::bindings::SENSITIVITY_LEAST));
         assert_eq!(typed_sensitivity("5000"), Some(crate::bindings::SENSITIVITY_MOST));
         assert_eq!(typed_sensitivity("fast"), None);
+    }
+
+    /// Peer review on #7793: Aim Sensitivity greyed by Pixel Velocity Match takes no typed
+    /// value (as its step and its meter's drag take none); the other sensitivities do.
+    #[test]
+    fn a_greyed_aim_sensitivity_takes_no_typed_value() {
+        use crate::bindings::InputDevice::KeyboardMouse;
+        let (view, settings) = (PauseView::default(), Settings::default());
+        let aim = RowId::Control(ControlRow::AimSensitivity(KeyboardMouse));
+        assert!(takes_typed_value(&view, &settings, aim, false));
+        assert!(!takes_typed_value(&view, &settings, aim, true), "greyed");
+        assert!(takes_typed_value(&view, &settings, RowId::Control(ControlRow::Sensitivity(KeyboardMouse)), true));
+        assert!(takes_typed_value(&view, &settings, RowId::Control(ControlRow::Vertical(KeyboardMouse)), true));
+        // A value typed before the grey came on is not taken either.
+        let mut app = App::new();
+        app.add_message::<crate::ui_sounds::UiSound>().init_resource::<Settings>();
+        let aim_before = crate::bindings::Bindings::default().aim_sensitivity();
+        app.insert_resource(crate::bindings::Bindings::default());
+        use bevy::ecs::system::RunSystemOnce;
+        app.world_mut()
+            .run_system_once(move |settings: Res<Settings>, mut commands: Commands, mut sounds: MessageWriter<crate::ui_sounds::UiSound>| {
+                take_typed_value((aim, "150".to_string()), &settings, true, &mut commands, &mut sounds);
+            })
+            .unwrap();
+        assert_eq!(app.world().resource::<crate::bindings::Bindings>().aim_sensitivity(), aim_before);
+    }
+
+    /// Peer review on #7793: closing the pause menu leaves no number being typed.
+    #[test]
+    fn closing_the_pause_menu_drops_a_typed_value() {
+        let mut app = resume_app();
+        app.world_mut().resource_mut::<PauseView>().typed = Some(TypedValue { row: RowId::Setting(0), text: "5".to_string() });
+        use bevy::ecs::system::RunSystemOnce;
+        app.world_mut().run_system_once(close).unwrap();
+        assert!(app.world().resource::<PauseView>().typed.is_none());
     }
 
     /// Issue #6632: the number shows what is typed with the mark after it, and takes a click.
