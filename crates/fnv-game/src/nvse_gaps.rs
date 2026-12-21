@@ -2123,7 +2123,16 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 .map_or(0.0, f64::from),
         ),
         // [observed: gaps3, 1]
-        "getglobaltimemultiplier" => XVal::Num(g.ui.time_multiplier.unwrap_or(1.0)),
+        // In the frame SetGlobalTimeMultiplier set the speed, the speed before the frame's
+        // first call: a hit that two actors take in one frame runs "store the speed, slow
+        // down, restore it later" twice, and the second run stored the first's slow speed as
+        // the one to come back to; the world stayed at 10 % (NS "Melee - Hitstop Effects",
+        // the owner's log of 2026-12-13) [hypothesis: the speed a script reads is the one
+        // the frame began with; observed: gaps3, 1 outside a set].
+        "getglobaltimemultiplier" => {
+            let now = if g.ui.time_multiplier_frame == Some(g.frame) { g.ui.time_multiplier_before } else { g.ui.time_multiplier };
+            XVal::Num(now.unwrap_or(1.0))
+        }
         // Activation-range object water, through the same effective ACTI/WNAM
         // accessor as GetActivatorWaterType. This does not detect open surfaces.
         "getcrosshairwater" => {
