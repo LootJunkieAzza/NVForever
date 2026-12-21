@@ -438,6 +438,14 @@ not overlap.
 - In Marking and Firing the mode takes Use (left mouse: mark), Block (right mouse:
   unmark) and Activate (E: accept) for itself: `PlayerControl::trigger` is cleared and
   activation is held (`activate.rs`) [design].
+- The trigger is held back, not let go (`PlayerControl::suspend_trigger`): a Use (left
+  mouse, a controller's right trigger) still held when the mode ends, or when a kill
+  camera after it ends, fires at once without a new press, and an automatic weapon keeps
+  firing (#9034) [design: a player's report; the original's behaviour is not captured].
+  Only a trigger held before the mode took Use, or pressed during the playback: a Use
+  pressed while the mode chooses targets (or draws the weapon) is its mark key, and held
+  through the mode's end it fires nothing (peer review on #9076) [design]. A modal, the
+  developer tools and the weapon wheel still want a new press.
 - **Aiming down the sights** (owner 2026-10-23: "vats mode to also work whilst the
   player is aiming down sight … so that snipers scopes are still usable in vats … let
   the player aim or not whilst vats slow time is running"):
@@ -521,7 +529,16 @@ marks) or if he dies. i dont want the player to get stuck in vats" [design].
   the controller's classic screen, where B is also the screen's Return, only returns; its
   release opens no Pip-Boy and its hold switches no flashlight, and the next press out
   of the mode opens the Pip-Boy as usual [design, #2311: B, a controller's back button,
-  left Dead Eye and opened the Pip-Boy on its release; Tab the same]. The
+  left Dead Eye and opened the Pip-Boy on its release; Tab the same]. On the
+  controller's classic screen its own buttons (A accepts, B returns, Y is the special
+  attack, the right trigger marks; `vats_mode::SCREEN_BUTTONS`) are the screen's alone:
+  while it is up, and after it goes until let go, no other control bound to one of
+  them acts, so B leaving the screen with Sneak bound to B keeps the player crouched;
+  only V.A.T.S. itself still reads its button (`vats_mode::ScreenButtons`, held in
+  `ControlInput`, worked out in `PreUpdate` before any control is read) [design,
+  #9251: B left the screen and stood a sneaking player up; how the original treats a
+  control bound to the screen's buttons is not known, observer check
+  `docs/handoff/observer-checks/9251-vats-b-and-sneak.md`]. The
   check runs in `read_keys`, before activation, so the same frame's E
   reaches the target. Use, Block, V, movement, looking and Toggle POV stay the mode's
   or go on as before. Log: `vats mode: off (…; Wait pressed)`, the control's name from
@@ -534,6 +551,36 @@ marks) or if he dies. i dont want the player to get stuck in vats" [design].
 - **Drawing** (V with the weapon away) gives up when the weapon is put away again or is
   not out within `DRAW_LIMIT` = 3 real seconds [design]. Log: `vats mode: entering
   cancelled (the weapon did not come out)`.
+
+### 11.9 The player stays where they stood (#8919)
+
+A player report (R-FYJWPM6N) had the player moving on their own while the attacks played,
+so that shots missed or hit scenery [observed: report R-FYJWPM6N]. The keys were already
+cleared (the classic style in `read_keys`, a kill camera in `kill_cam::hold_input`), but
+the player's step (`player::step`) still moved them with no key held: Movement Inertia's
+glide from the speed VATS was opened at (slowed with the world's clock, so it lasted
+through the attacks), a walking actor pushing a player who stands still (a standing
+player gives way, `crate::blocking`), a blow's knockback and an attack clip's travel
+(`Lunge`).
+
+- **Held** (`VatsMode::holds_player`, `player::vats_hold`): the classic style while it
+  chooses targets [documented: vats-classic.md §5, the player cannot move or dodge], and
+  either style while the attacks play [design: the hit chance was worked out from where
+  the player stood], as long as no movement key is asked for (Dead Eye's walk while
+  firing is the player's own, §11.5). Then the inertia comes to rest at once, the
+  player's block does not give way to walking actors and is not pushed, a knockback is
+  dropped (log `vats mode: a knockback on the player is dropped …`) and a ranged
+  attack's clip travel is dropped. A script's `SetActorVelocity` on the player is dropped
+  along the ground too, with one log line a stay, and keeps its vertical axis (#8370)
+  [design: as the knockback it was before it became a one-frame override]. Melee keeps
+  its teleport and its swing's carry, which are the attack's own. Falling and swimming
+  keep their own rules [hypothesis: the original lets a fall go on; observer check 8919].
+- **Log** (`player::VatsWatch`, the frame after each): `vats mode: the player at (x, y, z),
+  moving N units/s on opening (held still | free to walk)`, `vats mode: shot K: the player
+  D units from where VATS opened, moving N units/s`, and `vats mode: closing: the player
+  at (x, y, z), D units from where VATS opened, moving N units/s`.
+- What the original does with a knockback, a push or a fall during the attacks:
+  `docs/handoff/observer-checks/8919-vats-player-still.md`.
 
 ## 12. Script functions
 
@@ -840,6 +887,13 @@ cone   = the VATS actor spread (below) and the weapon's Min Spread, in degrees, 
   melee share.
 - The distance is from the eye to the mark's point now. The chance is worked out again
   every frame while marking and firing, so it changes as the actor and the player move.
+- **The cone with the weapon away** (#9286): the gun's VATS cone is worked out every frame
+  a gun is in hand, drawn or still holstered, with no attack cycle yet, so a mode entered
+  before the weapon is out marks at the chance its shots roll once it is. Before, the cone
+  was set only on a frame with the weapon out, and marking without one showed the chance
+  with no cone (the 95 % cap) while the shots rolled at about 20 % [observed: report
+  R-ALX5682N]. The VATS actor spread does not depend on drawing the weapon (it leaves the
+  stance out, above), so the cone is the same either way [design].
 - **perks**: the player's Calculate To Hit Chance entries with the tabs Weapon and
   Target (the conditions of each tab as for the other entry points,
   perk-entry-points.md §3), read when the mark is made, with GetVATSValue answering for

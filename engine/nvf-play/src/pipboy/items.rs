@@ -358,6 +358,13 @@ fn ammo_card_effects(i: &mut Info, item: FormId, forms: &fnv_combat::data::Comba
     i.effects = (!lines.is_empty()).then(|| lines.join("\n"));
 }
 
+/// One111's value vector (type 1) of a weapon row at its condition: the multiplier on its
+/// Value; `None` for no vector, or a row that is not a weapon (ext-one111.md §3.1).
+pub(crate) fn vector_value_mult(r: &Row, game: Option<&fnv_game::Game<'_>>) -> Option<f32> {
+    let c = r.condition.filter(|_| r.kind == Some(fnv_sim::forms::ItemKind::Weapon))?;
+    game?.one111_weapon_stat(r.item, fnv_game::nvse_one111::vector::VALUE, c)
+}
+
 /// What the figures show of a row, from the records (the ITEMS page's, and the
 /// container and barter menus' item figures, `crate::menu::look`). An aid item's effects
 /// are those that would apply to the player now (`fnv_game::Game::aid_preview`: the
@@ -379,9 +386,12 @@ pub fn info_of(r: &Row, combat: Option<&crate::combat::Combat>, sim: &mut SimSta
         }
         None => w,
     };
+    // A weapon with One111's value vector is worth its Value times the vector at its
+    // condition (ext-one111.md §3.1) [hypothesis].
+    let value_mult = vector_value_mult(r, script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game)).unwrap_or(1.0);
     let mut i = Info {
         weight: r.weight.filter(|_| !hidden).and_then(|w| figure(unit(w) * n, true)),
-        value: r.value.filter(|_| !hidden).and_then(|v| figure(v as f32 * n, false)),
+        value: r.value.filter(|_| !hidden).and_then(|v| figure(v as f32 * value_mult * n, false)),
         condition: r.condition.filter(|_| matches!(r.kind, Some(ItemKind::Weapon | ItemKind::Armor))),
         ..Info::default()
     };
@@ -487,7 +497,7 @@ pub fn info_of(r: &Row, combat: Option<&crate::combat::Combat>, sim: &mut SimSta
             .filter(|_| r.kind == Some(ItemKind::Aid))
             .map(|rt| crate::script::with_world(rt, sim, |rt| (rt.game.aid_preview(FormId::PLAYER_REF, r.item), rt.game.aid_preview_names(FormId::PLAYER_REF, r.item))));
         if let Some((lines, named)) = preview {
-            let changes: Vec<super::stats::model::Change> = lines.into_iter().filter(|(_, amount)| amount.abs() >= 0.5).map(|(code, amount)| super::stats::model::Change { value: forms.short_name(code), amount: amount.abs(), detrimental: amount < 0.0 }).collect();
+            let changes: Vec<super::stats::model::Change> = lines.into_iter().filter(|(_, amount)| amount.abs() >= 0.5).map(|(code, amount)| super::stats::model::Change { value: if code == fnv_game::item_text::ALL_LIMBS { fnv_game::item_text::ALL_LIMBS_LABEL.into() } else { forms.short_name(code) }, amount: amount.abs(), detrimental: amount < 0.0 }).collect();
             // Script effects shown by name (Psycho's "Damage +25%", Cateye's "Low-Light
             // Vision") after the values (#3119).
             let text = super::stats::read::with_names(super::stats::model::changes_text(&changes), named.iter().map(|m| forms.text(m.0).name.clone()));
@@ -996,7 +1006,7 @@ pub(crate) fn wg_text(m: &MenuModel) -> String {
 fn row_heights(c: &mut Ctx, m: &MenuModel) -> Vec<f32> {
     let rows = &m.list(Side::Player).rows;
     let wrap = WRAP - if rows.iter().any(|r| r.ysi.is_some()) { YSI_ICON_ADVANCE } else { 0.0 };
-    rows.iter().map(|r| ROW_H + LINE_PITCH * c.lines(2, &row_text(r), Some(wrap)).len().saturating_sub(1) as f32).collect()
+    rows.iter().map(|r| ROW_H + LINE_PITCH * c.lines(2, &row_text(r, m.quantity_suffix), Some(wrap)).len().saturating_sub(1) as f32).collect()
 }
 
 /// The first row to draw: the list's own first row, or a later one when the rows from
@@ -1030,7 +1040,7 @@ fn list(p: &mut ChildSpawnerCommands, c: &mut Ctx, m: &MenuModel, first: usize, 
         let r = &rows[i];
         // Ammo the weapon cannot fire at half brightness (`Row::dim`, #3442).
         let bright = if r.dim { bright.with_alpha(bright.alpha() * DIM_ROW) } else { bright };
-        let lines = c.lines(2, &row_text(r), Some(wrap));
+        let lines = c.lines(2, &row_text(r, m.quantity_suffix), Some(wrap));
         let h = heights[i];
         if y + h > MAIN.min.y + LIST.max.y {
             break;
@@ -1175,12 +1185,14 @@ mod tests {
             ysi: None,
             equipment_id: None,
         };
-        assert_eq!(row_text(&r), "Stimpak (9)");
+        assert_eq!(row_text(&r, true), "Stimpak (9)");
+        assert_eq!(row_text(&r, false), "Stimpak");
         r.count = 1;
-        assert_eq!(row_text(&r), "Stimpak");
+        assert_eq!(row_text(&r, true), "Stimpak");
         r.name = "SMGs".into();
         r.folder = Some(crate::menu::model::FolderRow::Open(crate::menu::model::Folder::Ysi(4)));
-        assert_eq!(row_text(&r), "SMGs (1)");
+        assert_eq!(row_text(&r, true), "SMGs (1)");
+        assert_eq!(row_text(&r, false), "SMGs");
     }
 
     fn row(kind: Option<fnv_sim::forms::ItemKind>) -> Row {
