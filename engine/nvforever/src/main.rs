@@ -4443,11 +4443,9 @@ pub(crate) fn sky_follows_game(
         sky.keep_weather_once();
     }
     // The weather lists' gating globals as the scripts set them (VStoryEventHooverDamBattleStarted).
-    for id in sky.gate_globals() {
-        if let Ok(v) = sim.world.global(fnv_sim::FormId(id)) {
-            sky.set_live_global(id, v);
-        }
-    }
+    // Handed together so a frame that sets dozens rolls the weather once (from forever-sunset 16c9b9d46).
+    let gates: Vec<(u32, f32)> = sky.gate_globals().into_iter().filter_map(|id| sim.world.global(fnv_sim::FormId(id)).ok().map(|v| (id, v))).collect();
+    sky.set_live_globals(gates);
     // The game's TimeScale, which a stretched fade's 90 real seconds are turned into game hours
     // by (sky.rs `fade_length_hours`, #5492).
     let scale = sim.world.time_scale().map(|t| t as f32).filter(|t| t.is_finite());
