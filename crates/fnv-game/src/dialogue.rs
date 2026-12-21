@@ -1482,7 +1482,7 @@ impl<'a> Game<'a> {
     /// else (start a game of Caravan, hire a follower, tell a companion to wait), not to say
     /// goodbye [hypothesis, owner playtest 2026-10-12: Johnson Nash's list, whose only
     /// Goodbye line is CaravanOffer's (end script), should end with a Goodbye; #8956: Fallout
-    /// 3's Sydney, whose "Wait here a minute." gives its order in its begin script, follows
+    /// 3's MS15TLSydneyWaitHere (0x0001D524), a wait order given in its begin script: she follows
     /// again only through her GOODBYE lines' scripts, which Tab says and runs
     /// ([`Game::choice_only_leaves`])].
     pub fn build_choices(&mut self, actor: FormId, topic: FormId, def: &InfoDef) -> Vec<Choice> {

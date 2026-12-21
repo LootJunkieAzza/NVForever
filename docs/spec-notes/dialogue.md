@@ -923,8 +923,8 @@ All of it is in `GameSnapshot`.
   Conversation Tab]. A listed Goodbye line whose begin or end script has a
   statement in it does not count as the list's goodbye: it ends the conversation to do
   something (start Caravan, hire a follower, tell a companion to wait) [hypothesis, owner
-  playtest 2026-10-12 for end scripts; #8956 for begin scripts: Fallout 3's Sydney's "Wait
-  here a minute." (DIAL MS15TLSydneyWaitHere 0x0001D524) gives its order in its begin script
+  playtest 2026-10-12 for end scripts; #8956 for begin scripts: Fallout 3's topic DIAL
+  MS15TLSydneyWaitHere (0x0001D524), the companion's wait order, gives its order in its begin script
   with an empty end script, and only her GOODBYE lines (0x00029D78-7B and others) set
   MS15.SydneyFollow back to 1 [observed: Fallout3.esm, as #8956 reports it]]. Her GOODBYE
   line is then offered beside it, and Tab picks GOODBYE (below), so she follows again
