@@ -87,7 +87,9 @@ replaced by a fixed `IM_AmmoSwap` image (`interface\icons\typeicons\hot_keys_ico
   back in its slot, unless the slot holds something else by then or the item was put in
   another slot [the owner 2026-12-21, as base game behaviour; the observer check asks]. One
   unit of several going keeps the slot, and so does another unit of the same item (a
-  modded gun hotkeyed, a plain one still carried: the plain one is used). Checked once a
+  modded gun hotkeyed, a plain one still carried: the plain one is used). A slot of one
+  Code Mods equipment copy (#8867) is the exception: it empties when that copy goes, even
+  with other copies carried, and comes back with that copy [design]. Checked once a
   frame, after the frame's other systems (`hotkeys::ClearGone` in `Last`): a count that
   reaches 0 and comes back within one frame (a script's RemoveItem then AddItem, a stack
   moved to new extra data) keeps the slot [design: a slot is not lost to a move that is
