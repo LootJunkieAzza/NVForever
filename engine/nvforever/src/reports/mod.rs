@@ -242,10 +242,11 @@ fn forced_off(developer_data: bool) -> Option<&'static str> {
 }
 
 /// Settle this run's choice (module notes); logs it with `eprintln!` (before the log
-/// plugin). `developer_data`: `--data` / `NVFOREVER_DATA` was given.
-pub fn decide(developer_data: bool, handoff: bool) {
+/// plugin). `developer_data`: `--data` / `NVFOREVER_DATA` was given; `data`: the game's
+/// `Data` folder (the popup's language, [`popup_language`]).
+pub fn decide(developer_data: bool, handoff: bool, data: &Path) {
     let _ = DEVELOPER_DATA.set(developer_data);
-    let _ = ACTIVE.set(choose(developer_data, handoff));
+    let _ = ACTIVE.set(choose(developer_data, handoff, data));
 }
 
 /// Whether a profiler build keeps reports off: always, except for a run that
@@ -254,7 +255,7 @@ fn profiler_holds_back(channel: nvf_build::Channel, test_on: bool, has_endpoint:
     channel == nvf_build::Channel::Profiler && !(test_on && has_endpoint)
 }
 
-fn choose(developer_data: bool, handoff: bool) -> Option<Active> {
+fn choose(developer_data: bool, handoff: bool, data: &Path) -> Option<Active> {
     if cfg!(target_os = "android") {
         return None;
     }
@@ -286,7 +287,7 @@ fn choose(developer_data: bool, handoff: bool) -> Option<Active> {
         eprintln!("reports: off (not asked in a run a load was handed over to)");
         return None;
     } else if r.send.is_none() || r.consent_version.unwrap_or(0) < CONSENT_VERSION {
-        let yes = ask();
+        let yes = ask(popup_language(&home, data).as_deref());
         r = match store_choice(&home, yes) {
             Ok(r) => r,
             Err(e) => {
@@ -353,7 +354,7 @@ pub(crate) fn hand_destination(endpoint_env: Option<&str>, forced_off: Option<&s
         return Ok(trimmed(e));
     }
     if let Some(why) = forced_off {
-        return Err(format!("This run does not send reports ({why}; NVF_REPORTS_ENDPOINT for a test server)"));
+        return Err(fnv_util::words::trf("This run does not send reports ({why}; NVF_REPORTS_ENDPOINT for a test server)", &[("why", &why)]));
     }
     if let Some(e) = ini_endpoint.filter(|v| !v.trim().is_empty()) {
         return Ok(trimmed(e));
@@ -361,7 +362,7 @@ pub(crate) fn hand_destination(endpoint_env: Option<&str>, forced_off: Option<&s
     if official || production {
         return Ok(upload::DEFAULT_ENDPOINT.to_string());
     }
-    Err("This build does not send reports: only official releases send to the project's server".to_string())
+    Err(fnv_util::words::tr("This build does not send reports: only official releases send to the project's server").to_string())
 }
 
 /// Made by the release workflow (`.github/workflows/release.yml` sets it at build time).
@@ -374,29 +375,71 @@ fn production_allowed() -> bool {
 }
 
 const ASK_TITLE: &str = "Help fix NVForever?";
-/// The popup's words (player-reports.md §2.1; our own words).
-const ASK_TEXT: &str = "NVForever can send a report after each session: the build, your PC's hardware and settings, \
-    your mod list, how the game ran, the game's log and any problems it noticed. No personal details and no saves.\n\n\
-    The reports are kept private and used only to find and fix bugs. You can change this at any time in \
-    Settings > Gameplay > Bug Reports.\n\nWhat is sent: https://github.com/LootJunkieAzza/NVForever/blob/main/docs/design/player-reports.md";
+const ASK_URL: &str = "https://github.com/LootJunkieAzza/NVForever/blob/main/docs/design/player-reports.md";
 
-/// The popup; true: Send reports. Closing it or Esc is Not now.
+/// The popup's words (player-reports.md §2.1; our own words), in the chosen language (#9028).
+fn ask_text() -> String {
+    use fnv_util::words::{tr, trf};
+    format!(
+        "{}\n\n{}\n\n{}",
+        tr("NVForever can send a report after each session: the build, your PC's hardware and settings, your mod list, how the game ran, the game's log and any problems it noticed. No personal details and no saves."),
+        tr("The reports are kept private and used only to find and fix bugs. You can change this at any time in Settings > Gameplay > Bug Reports."),
+        trf("What is sent: {url}", &[("url", &ASK_URL)]),
+    )
+}
+
+/// The language the popup is shown in (#9028): it comes before the start applies any, so
+/// `language=` of NVForever.ini's `[Settings]` (the settings page's row), else the language
+/// Steam installed the game in (`fnv_util::words::for_steam_language`, as
+/// `setup::follow_text_language` would choose it). `None`: English.
+fn popup_language(home: &EngineHome, data: &Path) -> Option<String> {
+    let ini = std::fs::read_to_string(home.config_file()).unwrap_or_default();
+    ini_language(&ini).or_else(|| {
+        let name = fnv_install::steam::manifest_language(data.parent()?)?;
+        fnv_util::words::for_steam_language(&name)?.1.map(str::to_string)
+    })
+}
+
+/// `language=` in an INI's `[Settings]`, if set.
+fn ini_language(ini: &str) -> Option<String> {
+    let mut section = String::new();
+    for line in ini.lines().map(str::trim) {
+        if let Some(s) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = s.trim().to_string();
+        } else if let Some((k, v)) = line.split_once('=').filter(|_| !line.starts_with(';') && !line.starts_with('#')) {
+            if section.eq_ignore_ascii_case("Settings") && k.trim().eq_ignore_ascii_case("language") && !v.trim().is_empty() {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+/// The popup in `language` (an id; `None` or one not read: as chosen so far); true: Send
+/// reports. Closing it or Esc is Not now. The start's choice of language is left as it was.
 #[cfg(windows)]
-fn ask() -> bool {
+fn ask(language: Option<&str>) -> bool {
+    use fnv_util::words::{self, tr};
     use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+    let before = words::language();
+    if let Some(id) = language {
+        words::set_language(id);
+    }
+    let send = tr("Send reports");
     let r = MessageDialog::new()
-        .set_title(ASK_TITLE)
+        .set_title(tr(ASK_TITLE))
         .set_level(MessageLevel::Info)
-        .set_description(ASK_TEXT)
-        .set_buttons(MessageButtons::OkCancelCustom("Send reports".into(), "Not now".into()))
+        .set_description(ask_text())
+        .set_buttons(MessageButtons::OkCancelCustom(send.into(), tr("Not now").into()))
         .show();
-    matches!(r, MessageDialogResult::Ok) || matches!(&r, MessageDialogResult::Custom(s) if s == "Send reports")
+    words::set_language(before);
+    matches!(r, MessageDialogResult::Ok) || matches!(&r, MessageDialogResult::Custom(s) if s == send)
 }
 
 /// No dialogs off Windows yet: not asked, so off (§1.1: any run where the popup could not be shown).
 #[cfg(not(windows))]
-fn ask() -> bool {
-    let _ = (ASK_TITLE, ASK_TEXT);
+fn ask(language: Option<&str>) -> bool {
+    let _ = (ASK_TITLE, ask_text(), language);
     false
 }
 
@@ -1358,6 +1401,15 @@ mod tests {
         assert!(super::profiler_holds_back(Profiler, false, true), "an endpoint alone is not enough");
         assert!(!super::profiler_holds_back(Profiler, true, true));
         assert!(!super::profiler_holds_back(Stable, false, false) && !super::profiler_holds_back(Nightly, false, false));
+    }
+
+    #[test]
+    fn the_popup_reads_the_settings_pages_language() {
+        assert_eq!(super::ini_language("[Game]\nlanguage=fr\n[Settings]\ngrass=0\nLanguage = de \n"), Some("de".to_string()));
+        assert_eq!(super::ini_language("[Settings]\n; language=ru\nlanguage=\n"), None);
+        assert_eq!(super::ini_language(""), None);
+        // In English the popup's words are as written.
+        assert!(super::ask_text().ends_with(&format!("What is sent: {}", super::ASK_URL)));
     }
 
     #[test]

@@ -548,6 +548,106 @@ fn official_source_uses_canonical_case_and_matches_case_insensitively() {
     assert!(!other.verified());
 }
 
+/// The words for a version rule (#8692), each checked against what the rule allows: as
+/// fnv-codemod reads it (`semver::VersionReq`) and as this launcher's own matcher does.
+#[test]
+fn version_rules_in_plain_words() {
+    const SAMPLES: &[&str] = &[
+        "0.0.1", "0.0.3", "0.0.4", "0.1.0", "0.1.9", "0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.9",
+        "0.3.0", "0.9.0", "1.0.0", "1.1.0", "1.2.0", "1.2.3", "1.2.9", "1.3.0", "1.9.9", "2.0.0",
+        "3.1.4",
+    ];
+    // (rule, words, the samples it allows)
+    let cases: &[(&str, Option<&str>, &[&str])] = &[
+        // ^0.2 and 0.2: one 0.n line.
+        ("^0.2", Some("any 0.2 release"), &["0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.9"]),
+        ("0.2", Some("any 0.2 release"), &["0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.9"]),
+        ("^0.2.0", Some("any 0.2 release"), &["0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.9"]),
+        // ^0.2.3 and 0.2.3: a release and the later ones in its line.
+        ("^0.2.3", Some("0.2.3 or a later 0.2 release"), &["0.2.3", "0.2.9"]),
+        ("0.2.3", Some("0.2.3 or a later 0.2 release"), &["0.2.3", "0.2.9"]),
+        // ^0.0.3: one release.
+        ("^0.0.3", Some("exactly 0.0.3"), &["0.0.3"]),
+        ("0.0.3", Some("exactly 0.0.3"), &["0.0.3"]),
+        ("^0.0", Some("any 0.0 release"), &["0.0.1", "0.0.3", "0.0.4"]),
+        // ^0 and 0: every 0.x release.
+        ("^0", Some("any 0.x release"), &[
+            "0.0.1", "0.0.3", "0.0.4", "0.1.0", "0.1.9", "0.2.0", "0.2.1", "0.2.2", "0.2.3",
+            "0.2.9", "0.3.0", "0.9.0",
+        ]),
+        ("0", Some("any 0.x release"), &[
+            "0.0.1", "0.0.3", "0.0.4", "0.1.0", "0.1.9", "0.2.0", "0.2.1", "0.2.2", "0.2.3",
+            "0.2.9", "0.3.0", "0.9.0",
+        ]),
+        // >=: a release and everything after it.
+        (">=0.2", Some("0.2 or later"), &[
+            "0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.9", "0.3.0", "0.9.0", "1.0.0", "1.1.0",
+            "1.2.0", "1.2.3", "1.2.9", "1.3.0", "1.9.9", "2.0.0", "3.1.4",
+        ]),
+        (">=1.2.3", Some("1.2.3 or later"), &["1.2.3", "1.2.9", "1.3.0", "1.9.9", "2.0.0", "3.1.4"]),
+        (">=1", Some("1.0 or later"), &[
+            "1.0.0", "1.1.0", "1.2.0", "1.2.3", "1.2.9", "1.3.0", "1.9.9", "2.0.0", "3.1.4",
+        ]),
+        // =: one release, or one line when the rule stops short of the third number.
+        ("=0.2.1", Some("exactly 0.2.1"), &["0.2.1"]),
+        ("=0.2", Some("any 0.2 release"), &["0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.9"]),
+        // Tilde: the line of the first two numbers.
+        ("~0.2", Some("any 0.2 release"), &["0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.9"]),
+        ("~0.2.1", Some("0.2.1 or a later 0.2 release"), &["0.2.1", "0.2.2", "0.2.3", "0.2.9"]),
+        ("~1.2.3", Some("1.2.3 or a later 1.2 release"), &["1.2.3", "1.2.9"]),
+        ("~1", Some("any 1.x release"), &[
+            "1.0.0", "1.1.0", "1.2.0", "1.2.3", "1.2.9", "1.3.0", "1.9.9",
+        ]),
+        // Wildcards: a line, or anything (no version shown).
+        ("0.2.*", Some("any 0.2 release"), &["0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.9"]),
+        ("1.x", Some("any 1.x release"), &[
+            "1.0.0", "1.1.0", "1.2.0", "1.2.3", "1.2.9", "1.3.0", "1.9.9",
+        ]),
+        ("*", None, SAMPLES),
+        // Versions above 0 (the exception, §11): words for the whole major the rule allows.
+        ("^1.2", Some("1.2 or a later 1.x release"), &[
+            "1.2.0", "1.2.3", "1.2.9", "1.3.0", "1.9.9",
+        ]),
+        ("^1.2.3", Some("1.2.3 or a later 1.x release"), &["1.2.3", "1.2.9", "1.3.0", "1.9.9"]),
+        ("^1", Some("any 1.x release"), &[
+            "1.0.0", "1.1.0", "1.2.0", "1.2.3", "1.2.9", "1.3.0", "1.9.9",
+        ]),
+        ("^1.0.0", Some("any 1.x release"), &[
+            "1.0.0", "1.1.0", "1.2.0", "1.2.3", "1.2.9", "1.3.0", "1.9.9",
+        ]),
+        // No plain form: the rule as written.
+        (">=0.2.1, <0.3", Some(">=0.2.1, <0.3"), &["0.2.1", "0.2.2", "0.2.3", "0.2.9"]),
+        ("<0.3", Some("<0.3"), &[
+            "0.0.1", "0.0.3", "0.0.4", "0.1.0", "0.1.9", "0.2.0", "0.2.1", "0.2.2", "0.2.3",
+            "0.2.9",
+        ]),
+        (">0.2.1", Some(">0.2.1"), &[
+            "0.2.2", "0.2.3", "0.2.9", "0.3.0", "0.9.0", "1.0.0", "1.1.0", "1.2.0", "1.2.3",
+            "1.2.9", "1.3.0", "1.9.9", "2.0.0", "3.1.4",
+        ]),
+        ("^0.2.3-beta.1", Some("^0.2.3-beta.1"), &["0.2.3", "0.2.9"]),
+    ];
+    for (rule, words, allowed) in cases {
+        assert_eq!(version::in_words(rule).as_deref(), *words, "{rule}");
+        let ours = version::Requirement::parse(rule).unwrap();
+        let semver = semver::VersionReq::parse(rule).unwrap();
+        for sample in SAMPLES {
+            let expected = allowed.contains(sample);
+            let parsed = version::Version::parse(sample).unwrap();
+            assert_eq!(ours.matches(parsed), expected, "{rule} on {sample}");
+            let parsed = semver::Version::parse(sample).unwrap();
+            assert_eq!(semver.matches(&parsed), expected, "{rule} on {sample} (semver)");
+        }
+    }
+    // No rule shows no version; a rule this launcher cannot read is shown as written.
+    assert_eq!(version::in_words(""), None);
+    assert_eq!(version::in_words("  "), None);
+    assert_eq!(version::in_words("1.0 || 2.0").as_deref(), Some("1.0 || 2.0"));
+    assert_eq!(version::needed_mod("base-mod", "^0.2"), "base-mod (any 0.2 release)");
+    assert_eq!(version::needed_mod("base-mod", ">=1.0"), "base-mod (1.0 or later)");
+    assert_eq!(version::needed_mod("base-mod", "*"), "base-mod");
+}
+
 /// Without the `dev-source` feature the variable does nothing: every release and CI build.
 #[cfg(not(feature = "dev-source"))]
 #[test]
