@@ -279,7 +279,7 @@ pub struct DoorWatch {
     fight: f64,
     quiet: f64,
     /// The conversations and the last stage when the clocks started.
-    scene: Option<(u64, Option<(FormId, i32)>)>,
+    scene: Option<(u32, Option<(FormId, i32)>)>,
 }
 
 impl DoorWatch {
