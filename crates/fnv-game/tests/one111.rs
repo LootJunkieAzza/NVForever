@@ -25,6 +25,7 @@ const AMEF_DAMAGE: u32 = 0x870;
 const AMEF_DT: u32 = 0x871;
 const AMMO: u32 = 0x880;
 const ARMO: u32 = 0x890;
+const TERM: u32 = 0x8A0;
 
 /// GetGlobalValue's condition index [documented: the catalogue, opcode 0x104A].
 const GET_GLOBAL_VALUE: u16 = 0x4A;
@@ -59,6 +60,8 @@ fn fixture() -> Fixture {
     let mesg = record(b"MESG", 0, MESG, &[sub(b"EDID", z("Choice")), sub(b"DESC", z("Pick")), sub(b"ITXT", z("A")), ctda(0, 5.0, GET_GLOBAL_VALUE, GLOB), sub(b"ITXT", z("B"))]);
     let rcpe = record(b"RCPE", 0, RCPE, &[sub(b"EDID", z("Recipe")), ctda(3, 3.0, GET_GLOBAL_VALUE, GLOB), ctda(4, 9.0, GET_GLOBAL_VALUE, GLOB)]);
     let qust = record(b"QUST", 0, QUST, &[sub(b"EDID", z("Quest")), sub(b"DATA", vec![0; 8]), ctda(0, 1.0, GET_GLOBAL_VALUE, GLOB)]);
+    // Item 0 shows while Gate == 5; item 1 has no conditions.
+    let term = record(b"TERM", 0, TERM, &[sub(b"EDID", z("DeskTerminal")), sub(b"ITXT", z("Open")), ctda(0, 5.0, GET_GLOBAL_VALUE, GLOB), sub(b"ITXT", z("Close"))]);
     let weap = record(b"WEAP", 0, WEAP, &[sub(b"EDID", z("Gun")), sub(b"DATA", vec![0; 15])]);
     let efsh = record(b"EFSH", 0, EFSH, &[sub(b"EDID", z("Glow"))]);
     let ammo = record(b"AMMO", 0, AMMO, &[sub(b"EDID", z("Rounds")), sub(b"RCIL", u32s(&[AMEF_DAMAGE])), sub(b"RCIL", u32s(&[AMEF_DT]))]);
@@ -75,6 +78,7 @@ fn fixture() -> Fixture {
         top(b"AMEF", &[amef(AMEF_DAMAGE, 0, 1, 1.75), amef(AMEF_DT, 2, 2, 10.0)].concat()),
         top(b"AMMO", &ammo),
         top(b"ARMO", &armo),
+        top(b"TERM", &term),
         top(b"NPC_", &record(b"NPC_", 0, 0x7, &[sub(b"EDID", z("Player"))])),
     ]
     .concat();
@@ -326,4 +330,43 @@ fn a_changed_button_list_hides_the_button() {
     assert!(g.hidden_buttons(FormId(MESG), None).is_empty());
     assert_eq!(val(&mut g, "SetConditionFormTwoFloat Choice 0 0 0 6"), x(1.0));
     assert_eq!(g.hidden_buttons(FormId(MESG), None), vec![0]);
+}
+
+#[test]
+fn a_changed_recipe_list_hides_or_shows_the_recipe() {
+    let f = fixture();
+    let mut g = game(&f);
+    let r = &f.data.recipes[&FormId(RCPE)];
+    // Unchanged: the record's list (Gate >= 3 and < 9, Gate 5) passes.
+    assert!(g.recipe_shown(r));
+    // Gate >= 6 fails: the recipe menu leaves it out.
+    assert_eq!(val(&mut g, "SetConditionFormOneFloat Recipe 0 0 6"), x(1.0));
+    assert!(!g.recipe_shown(r));
+    // Gate >= 4 passes again: listed.
+    assert_eq!(val(&mut g, "SetConditionFormOneFloat Recipe 0 0 4"), x(1.0));
+    assert!(g.recipe_shown(r));
+    // Both conditions deleted: an empty list passes.
+    assert_eq!(val(&mut g, "SetConditionFormOneFloat Recipe 1 0 2"), x(1.0));
+    assert!(!g.recipe_shown(r));
+    assert_eq!(val(&mut g, "DeleteConditionFormOne Recipe 1"), x(1.0));
+    assert_eq!(val(&mut g, "DeleteConditionFormOne Recipe 0"), x(1.0));
+    assert!(g.recipe_shown(r));
+}
+
+#[test]
+fn a_changed_terminal_item_list_hides_or_shows_the_item() {
+    let f = fixture();
+    let mut g = game(&f);
+    let (reference, base) = (FormId::PLAYER_REF, FormId(TERM));
+    // Unchanged: item 0's Gate == 5 passes, item 1 has none.
+    assert_eq!(fnv_game::terminal::items(&mut g, reference, base), vec![0, 1]);
+    // Gate == 6 fails: item 0 is not listed.
+    assert_eq!(val(&mut g, "SetConditionFormTwoFloat DeskTerminal 0 0 0 6"), x(1.0));
+    assert_eq!(fnv_game::terminal::items(&mut g, reference, base), vec![1]);
+    // A condition added to item 1 (GetVampire == 1, the player no vampire) hides it too.
+    assert_eq!(val(&mut g, "AddConditionFormTwo DeskTerminal 1"), x(1.0));
+    assert_eq!(fnv_game::terminal::items(&mut g, reference, base), Vec::<usize>::new());
+    // != makes item 0 pass again.
+    assert_eq!(val(&mut g, "SetConditionFormTwoInt DeskTerminal 0 0 4 1"), x(1.0));
+    assert_eq!(fnv_game::terminal::items(&mut g, reference, base), vec![0]);
 }

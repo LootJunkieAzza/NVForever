@@ -1724,13 +1724,14 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
                 let dv = g.dialogue_view();
                 let def = dv.info(&i).ok_or_else(|| format!("{name} is not a dialogue line"))?;
                 let sp = s.or(def.speaker);
-                let pass = g.conditions_pass(&def.conditions, sp, Some(FormId::PLAYER_REF), &format!("INFO {i}"));
+                let conds = g.condition_list(crate::nvse_one111::ListKey::One(i), &def.conditions);
+                let pass = g.conditions_pass(&conds, sp, Some(FormId::PLAYER_REF), &format!("INFO {i}"));
                 if pass {
                     g.run_info(i, s, true)?;
                     said = json!(i.to_string());
                     break;
                 }
-                why.push(format!("{i}: {}", g.explain_conditions(&def.conditions, sp, Some(FormId::PLAYER_REF)).join("; ")));
+                why.push(format!("{i}: {}", g.explain_conditions(&conds, sp, Some(FormId::PLAYER_REF)).join("; ")));
             }
             if said.is_null() {
                 return Err(format!("no line's conditions pass ({})", why.join(" | ")));
