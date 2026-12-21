@@ -158,6 +158,7 @@ use crate::{space, PlaySet, PlayState, PlayWorld};
 pub(crate) mod hit_effects;
 pub mod held_grenade_probe;
 mod projectile_launch;
+mod session_effects;
 mod turret_death;
 mod projectile_launch_probe;
 mod one111_vectors;
@@ -167,6 +168,8 @@ mod one111_vectors_tests;
 mod hasscope_override_tests;
 #[cfg(test)]
 mod projectile_launch_tests;
+#[cfg(test)]
+mod session_effects_tests;
 #[cfg(test)]
 mod critical_damage_hit_tests;
 #[cfg(test)]
@@ -1832,7 +1835,8 @@ pub struct Combat {
     special_swing: Option<SpecialMove>,
     /// The cone (half-angle, degrees) VATS mode's hit chance reads for the gun in hand
     /// (docs/design/vats-mode.md §17.2): the spread with the sights up, no bloom, before
-    /// `fVATSSpreadMult`; kept from the last frame a gun was ready, `None` without one.
+    /// `fVATSSpreadMult`; set every frame a gun is in hand, out or still away (#9286),
+    /// `None` without one.
     pub vats_cone: Option<f32>,
     /// VATS mode's explosives in flight and gone off ([`VatsBlast`]).
     pub vats_blast: VatsBlast,
@@ -2358,6 +2362,13 @@ impl Combat {
     pub fn player_stats(&self, id: FormId) -> Option<WeaponStats> {
         let w = self.forms.weapons.get(&id)?;
         Some(if self.equipped.flatten() == Some(id) && self.mods != 0 { w.modded(self.mods) } else { w.clone() })
+    }
+
+    /// [`Self::player_stats`] with the mod slots a script changed (One111's and JIP LN's
+    /// weapon mod setters, #9205; `session_effects`).
+    pub(crate) fn player_stats_session(&self, id: FormId, game: Option<&fnv_game::Game<'_>>) -> Option<WeaponStats> {
+        let mods = if self.equipped.flatten() == Some(id) { self.mods } else { 0 };
+        session_effects::modded(&self.forms, id, mods, game)
     }
 
     /// Effective `(speed, gravity)` in game units for a non-hitscan, gravity-affected
@@ -3828,6 +3839,25 @@ pub fn init_combat(mut commands: Commands, d: Res<PlayWorld>) {
     commands.insert_resource(combat);
 }
 
+/// VATS mode's cone for the player's gun `id`, degrees (vats-mode.md §17.2): its own
+/// actor spread from the player's stance (skill, Strength, crippled limbs, the spread
+/// perks), the Calculate Gun Spread perks, no bloom, the ammo's Spread Mod. `fire` sets it
+/// whether the weapon is out or not, so the chance shown while marking is the one rolled.
+#[allow(clippy::too_many_arguments)]
+fn player_vats_cone(c: &mut Combat, mut script: Option<&mut ScriptState>, sim: &mut SimState, control: &PlayerControl, phys: &PhysState, limbs: &PlayerLimbs, id: FormId, w: &WeaponStats) -> f32 {
+    if c.no_spread {
+        return 0.0;
+    }
+    let shooter = attacker(script.as_deref_mut(), sim, &c.rules, FormId::PLAYER_REF, w, false);
+    let sp = spread_perks(&mut c.spread_perks_logged, script.as_deref_mut(), sim, id);
+    let stance = player_stance(control, phys, limbs, shooter.skill, shooter.strength, sp);
+    let chain = c.forms.chain_with(id, w, c.ammo);
+    let effects: Vec<&AmmoEffect> = chain.ammo_effects.iter().filter_map(|e| c.forms.ammo_effects.get(e)).collect();
+    let vats_spread = spread::vats_actor_spread(&c.rules, &c.tuning, w, &stance);
+    let (vats_spread, _) = player_weapon_perk(script, sim, fnv_game::perks::CALCULATE_GUN_SPREAD, id, vats_spread);
+    spread::cone_deg(vats_spread.max(0.0), 0.0, w, &effects)
+}
+
 /// The player's spread perks for the weapon `id`: Modify Weapon Strength Req (points off
 /// the requirement, from 0: Weapon Handling 2) and Modify Aiming Move Speed (the moving
 /// penalty's divisor, from 1: Run 'n Gun × 2) [documented: GECK wiki Gun Spread Formula
@@ -4964,11 +4994,15 @@ pub(crate) fn fire(
         c.vats_cone = None;
         return;
     }
-    let Some(w) = c.weapon.and_then(|id| c.player_stats(id)) else {
+    let Some((id, w)) = c.weapon.and_then(|id| c.player_stats_session(id, script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game)).map(|w| (id, w))) else {
         c.vats_cone = None;
         return;
     };
-    let (Some(id), Some(cycle)) = (c.weapon, c.cycle.as_mut()) else { return };
+    // VATS mode's cone is set before the weapon's readiness: entering the mode with the
+    // weapon still away (or with no cycle yet), its marks show the chance the shots roll
+    // once it is out, not one with no cone (#9286).
+    c.vats_cone = Some(player_vats_cone(c, script.as_deref_mut(), &mut sim, &control, &phys, &limbs, id, &w));
+    let Some(cycle) = c.cycle.as_mut() else { return };
     let god = god_mode();
     // Before the weapon's readiness: a holstered gun, the HUD and VATS mode see the same count.
     cycle.magazine = magazine_in_hand(cycle.magazine, player_count(&sim, c.ammo), cycle.no_ammo, cycle.regen.is_some(), god);
@@ -5156,7 +5190,8 @@ pub(crate) fn fire(
     let chain = c.forms.chain_with(id, &w, c.ammo);
     // The cone a shot would leave in now, for the crosshair (bloom included).
     {
-        let effects: Vec<&AmmoEffect> = chain.ammo_effects.iter().filter_map(|e| c.forms.ammo_effects.get(e)).collect();
+        let owned = session_effects::ammo_effects(&c.forms, &chain.ammo_effects, script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game));
+        let effects: Vec<&AmmoEffect> = owned.iter().collect();
         let shooter = attacker(script.as_deref_mut(), &mut sim, &c.rules, FormId::PLAYER_REF, &w, false);
         let sp = spread_perks(&mut c.spread_perks_logged, script.as_deref_mut(), &mut sim, id);
         let stance = player_stance(&control, &phys, &limbs, shooter.skill, shooter.strength, sp);
@@ -5172,10 +5207,6 @@ pub(crate) fn fire(
             );
         }
         c.player_spread = Some(if c.no_spread { 0.0 } else { actor_spread.max(0.0) });
-        // VATS mode's hit chance: its own actor spread, no bloom (vats-mode.md §17.2).
-        let vats_spread = spread::vats_actor_spread(&c.rules, &c.tuning, &w, &stance);
-        let (vats_spread, _) = player_weapon_perk(script.as_deref_mut(), &mut sim, fnv_game::perks::CALCULATE_GUN_SPREAD, id, vats_spread);
-        c.vats_cone = Some(if c.no_spread { 0.0 } else { spread::cone_deg(vats_spread.max(0.0), 0.0, &w, &effects) });
     }
     let weapon_fx = sfx.as_deref().and_then(|s| s.forms.weapons.get(&id));
     if eject_now && anim.ejects_on_key {
@@ -5286,7 +5317,8 @@ pub(crate) fn fire(
                     c.silenced_logged = shoot.silenced.then_some((id, sound));
                     shot_sound(&mut sounds, &mut scaled, sound, None, true);
                 }
-                let effects: Vec<&AmmoEffect> = chain.ammo_effects.iter().filter_map(|e| c.forms.ammo_effects.get(e)).collect();
+                let owned = session_effects::ammo_effects(&c.forms, &chain.ammo_effects, script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game));
+                let effects: Vec<&AmmoEffect> = owned.iter().collect();
                 let shooter = attacker(script.as_deref_mut(), &mut sim, &c.rules, FormId::PLAYER_REF, &w, false);
                 let sp = spread_perks(&mut c.spread_perks_logged, script.as_deref_mut(), &mut sim, id);
                 let stance = player_stance(&control, &phys, &limbs, shooter.skill, shooter.strength, sp);
@@ -6953,8 +6985,8 @@ fn melee(
         melee_loop_sound(&mut c.melee_loop, None, &mut loops);
         return;
     }
-    let mut w = c.player_stats(id).expect("weapon present");
     let game_ref = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+    let mut w = c.player_stats_session(id, game_ref).expect("weapon present");
     script_weapon_critical_damage(game_ref, id, &mut w);
     script_weapon_on_hit(game_ref, id, &mut w);
     // The clip the body timed for the swing playing; a new swing runs on the weapon's
@@ -7718,7 +7750,8 @@ fn actor_attacks(
         // FireWeapon does not, it is the reference's, not a carried gun's [design].
         if !scripted {
             if let Some(w) = c.forms.weapons.get(&s.weapon) {
-                let effects: Vec<&AmmoEffect> = chain.ammo_effects.iter().filter_map(|e| c.forms.ammo_effects.get(e)).collect();
+                let owned = session_effects::ammo_effects(&c.forms, &chain.ammo_effects, script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game));
+                let effects: Vec<&AmmoEffect> = owned.iter().collect();
                 let points = weapon_wear(&c.rules, script.as_deref(), s.weapon, w, &effects);
                 wear_actor_weapon(&c.forms, &mut sim, &mut stats, &mut broken, script.as_deref_mut(), s.shooter, s.weapon, points, seen_from);
             }
@@ -7734,8 +7767,8 @@ fn actor_attacks(
         // weapon-mod stats (`WeaponStats::modded`) even when `npc-weapon-mods` is off;
         // unmodded NPC weapons (`mods == 0`) stay identical to base weapon stats.
         let mods = if b.creature_damage.is_none() { sim.world.peek(b.attacker).and_then(|st| st.inventory.as_ref()).map_or(0, |i| i.mods_in_use(id)) } else { 0 };
-        let Some(mut w) = c.forms.weapons.get(&id).map(|w| if mods != 0 { w.modded(mods) } else { w.clone() }) else { continue };
         let game_ref = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+        let Some(mut w) = session_effects::modded(&c.forms, id, mods, game_ref) else { continue };
         script_weapon_critical_damage(game_ref, id, &mut w);
         script_weapon_on_hit(game_ref, id, &mut w);
         // A creature's blow: its DATA Damage, and a critical adds it again (2× before
@@ -8996,14 +9029,15 @@ fn fly(
         // [design] NPCs carrying an already-modded weapon (e.g. player-modded) apply its
         // weapon-mod stats (`WeaponStats::modded`) even when `npc-weapon-mods` is off;
         // unmodded NPC weapons (`mods == 0`) stay identical to base weapon stats.
+        // The mod slots and ammunition effects as scripts changed them (#9205).
+        let game_ref = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
         let w = if p.by.actor == FormId::PLAYER_REF {
-            c.player_stats(id)
+            c.player_stats_session(id, game_ref)
         } else {
             let mods = sim.world.peek(p.by.actor).and_then(|st| st.inventory.as_ref()).map_or(0, |i| i.mods_in_use(id));
-            c.forms.weapons.get(&id).map(|w| if mods != 0 { w.modded(mods) } else { w.clone() })
+            session_effects::modded(&c.forms, id, mods, game_ref)
         };
         let Some(mut w) = w else { continue };
-        let game_ref = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
         script_weapon_critical_damage(game_ref, id, &mut w);
         script_weapon_on_hit(game_ref, id, &mut w);
         if let Some(s) = &shot {
@@ -9014,6 +9048,7 @@ fn fly(
         // takes it, else its first ([`CombatForms::chain`]).
         let shot_ammo = chain.as_ref().and_then(|ch| ch.ammo);
         let effect_ids = chain.map(|ch| ch.ammo_effects).unwrap_or_default();
+        let session_ammo_effects = session_effects::ammo_effects(&c.forms, &effect_ids, game_ref);
         let shooter = p.by.actor;
         c.marks.push(Mark::at(p.point, 0.3, MarkKind::Impact));
         // A shot that lands on the ground (not on an actor) with a weapon whose object
@@ -9089,7 +9124,7 @@ fn fly(
             }
             continue;
         }
-        let ammo_effects: Vec<&AmmoEffect> = effect_ids.iter().filter_map(|e| c.forms.ammo_effects.get(e)).collect();
+        let ammo_effects: Vec<&AmmoEffect> = session_ammo_effects.iter().collect();
         let mut a = attacker(script.as_deref_mut(), &mut sim, &c.rules, shooter, &w, p.by.vats);
         // The player's tweak: sneak criticals with melee only [design: docs/design/tweaks.md].
         let melee_only = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.sneak_criticals_melee_only);

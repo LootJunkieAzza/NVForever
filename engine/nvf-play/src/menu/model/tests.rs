@@ -795,8 +795,16 @@ fn barter_sells_from_allow_sell_and_moved_containers() {
     }
     select(&mut m, Side::Player, "Pistol");
     m.apply(&mut w, Command::One);
-    m.apply(&mut w, Command::Accept);
+    let a = m.apply(&mut w, Command::Accept);
     assert!(m.status.as_deref().is_some_and(|s| s.starts_with("Traded")), "{:?}", m.status);
+    // One line each way for xNVSE's OnSell: the seller, and where the goods went (#9154).
+    assert_eq!(
+        a.sold,
+        [
+            Sale { item: FormId(PISTOL), seller: PLAYER, buyer: stock, count: 1 },
+            Sale { item: FormId(CAN), seller: can, buyer: PLAYER, count: 3 },
+        ]
+    );
     assert_eq!((count(&mut w, 0x14, CAN), count(&mut w, BOX_REF, CAN), count(&mut w, MOVED_BOX_REF, CAN)), (3, 0, 1));
     assert_eq!((count(&mut w, BOX_REF, PISTOL), count(&mut w, MOVED_BOX_REF, PISTOL)), (1, 0));
     assert_eq!(count(&mut w, OWNED_BOX_REF, CAN), 2, "its unmoved box: untouched");
