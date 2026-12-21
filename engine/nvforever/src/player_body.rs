@@ -10552,7 +10552,7 @@ mod tests {
             clips: HashMap::new(), clip_info_by_path: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, pipboy_clip: None, head: None,
             eye_local: Vec3::ZERO, looking: Some(1), camera: None, script_turn: None, posed_root: None,
             script_used: None, translate: Some(2), weapon_node: Some(7), weapon_parent: Some(6), holstered_weapon: None, furniture_logged: None, idle_weapon_logged: None, attached: None,
-            weapon_model: Some(Entity::from_bits(55)), weapon_root: Transform::IDENTITY, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
+            weapon_model: Some(Entity::from_bits(55)), weapon_root: Transform::IDENTITY, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false, crouch_kept: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
             sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown: None, seen: None, furniture: None, furniture_over: None,
@@ -10565,7 +10565,7 @@ mod tests {
             stance: Stance::Stand, dirs: None, mirror_left: false, fast: false, female: false, limping: false, toddler: false,
             prefix: "2ha", grip: None, drawn: Some("2ha"),
             hands: WeaponHands { in_hand: true, phase: WeaponPhase::Drawn, time: 0.0 },
-            airborne: 0.0, landing: false, turn_rate: 0.0, pitch: 0.0, upright: false, aiming: false, speed: 0.0,
+            airborne: 0.0, landing: false, turn_rate: 0.0, pitch: 0.0, upright: false, aiming: false, speed: 0.0, sprint_share: 0.0,
             attack: None, reload: None, jam: None, jam_now: false, attack_now: false, reload_now: false, reload_round_now: false,
             reload_rate: 1.0, attack_rate: 1.0, equip_rate: 1.0, spin_now: false, wind_now: false, throw_held: false, attack_held: false,
         };
