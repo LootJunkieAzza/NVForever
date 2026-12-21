@@ -3077,6 +3077,13 @@ already talking takes over at once, same topic or another; nothing is queued or 
      no old version exists? [hypothesis, #2714] NVForever provisionally keeps
      the record's model and its own EGM; a young-head model on an old head
      could explain the reported gap. Resolve this before changing hair selection.
+     [hypothesis, actors.md section 4.4: a one-off look at the model files, tool
+     not kept] Roy's head and hair follow Bip01 Head alike on the chair, and
+     `hairbase.nif` fits `headhuman.nif` while `hairbaseold.nif` fits `headold.nif`,
+     so the young hair on his old head sinks into the scalp in places. Smoke
+     `roy-hair-seated` frames him (and Arcade Gannon as a seated control) for a side by
+     side with the original's capture. In the original, look for scalp showing through
+     the buzz cut at the back and sides.
 
 ## Added 2026-11-15 (Mick secret door, #2716)
 

@@ -3,6 +3,7 @@
 //! interpreter to all of it. Behaviour notes with evidence: docs/spec-notes/scripts.md
 //! §4–7.
 
+use crate::aid::AidExpiryMode;
 use crate::cond::{self, Condition, Operand, RunOn};
 use crate::data::{Compiled, GameData, UnitId};
 use crate::functions::{self, Args, Ctx, Kind};
@@ -189,6 +190,11 @@ pub struct GameConfig {
     /// victim's OnDeath waits ([`Game::run_held_deaths`], #7230).
     #[serde(default)]
     pub resolve_scripted_dismemberment: bool,
+    /// Native MCM host: mount the virtual 19-child `StartMenu/MCM` tree, answer
+    /// `The Mod Configuration Menu.esp` detection/FormList/Version queries natively,
+    /// and suppress external MCM quest polling [design].
+    #[serde(default)]
+    pub native_mcm: bool,
 }
 
 fn yes() -> bool {
@@ -197,7 +203,7 @@ fn yes() -> bool {
 
 impl Default for GameConfig {
     fn default() -> Self {
-        GameConfig { frame_seconds: 1.0 / 60.0, strict: false, trace_locals: false, seed: 0, max_steps: 100_000, modal_message_boxes: true, package_interval: None, goodbye_at_once: false, answer_ok_boxes: false, fast_silent_voice: false, resolve_scripted_dismemberment: false }
+        GameConfig { frame_seconds: 1.0 / 60.0, strict: false, trace_locals: false, seed: 0, max_steps: 100_000, modal_message_boxes: true, package_interval: None, goodbye_at_once: false, answer_ok_boxes: false, fast_silent_voice: false, resolve_scripted_dismemberment: false, native_mcm: false }
     }
 }
 
@@ -751,6 +757,16 @@ pub struct FormChanges {
     pub lod_apocalypse: bool,
 }
 
+/// Runtime-only bookkeeping for #4345; never saved or replicated.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AidEffectState {
+    #[default]
+    Unproven,
+    Ingested(u32),
+    /// The modifier is already released; the original traversal owns teardown.
+    TeardownReserved,
+}
+
 /// A magic effect active on an actor (docs/spec-notes/scripts.md §7.6).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActiveEffect {
@@ -789,6 +805,41 @@ pub struct ActiveEffect {
     /// value change and no script running (aid-items.md §13).
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub inactive: bool,
+    #[serde(skip)]
+    pub aid_state: AidEffectState,
+}
+
+impl ActiveEffect {
+    /// Proof that this effect was created by this ingestion (its first marked ID).
+    pub(crate) fn ingestion_group(&self) -> Option<u32> {
+        match self.aid_state {
+            AidEffectState::Ingested(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn teardown_reserved(&self) -> bool {
+        self.aid_state == AidEffectState::TeardownReserved
+    }
+
+    pub(crate) fn expires_after(&self, dt: f64) -> bool {
+        !self.permanent && self.elapsed + dt + 1e-9 >= self.duration
+    }
+
+    fn without_aid_runtime_state(&self) -> Self {
+        // A callback can checkpoint after the pool commit but before the ID's
+        // timer slot. It must restore as due, not as a future zero-held effect.
+        let elapsed = if self.teardown_reserved() {
+            self.elapsed.max(self.duration)
+        } else {
+            self.elapsed
+        };
+        Self {
+            aid_state: AidEffectState::Unproven,
+            elapsed,
+            ..self.clone()
+        }
+    }
 }
 
 struct ItrEffectEvent {
@@ -2245,6 +2296,8 @@ pub struct Game<'a> {
     pub(crate) nx: crate::nvse_nx::NxVars,
     /// TempCloneForm's clones and their originals (`crate::nvse_data`).
     pub(crate) clones: std::collections::HashMap<FormId, FormId>,
+    /// Changes whenever `clones` does, never the same in two games ([`Game::clones_revision`]).
+    pub(crate) clones_revision: u64,
     /// Effective CSTY edits and copy-time raw clone values; session only.
     pub(crate) combat_style_edits: crate::combat_style_session::CombatStyleEdits,
     pub(crate) clone_seq: u32,
@@ -2657,6 +2710,9 @@ pub struct Game<'a> {
     /// quests, so this player talks only to trade, to play and to change chips at a casino's
     /// cashier ([`Game::guest_lines`]) and no script starts a conversation with it.
     pub coop_guest: bool,
+    pub coop_no_friendly_fire: bool,
+    /// The host's roster, for hit presentation on a guest.
+    pub coop_hit_companions: std::collections::BTreeSet<FormId>,
     /// Guest requests awaiting the next network tick. Only the host creates the item.
     pub coop_disarms: BTreeSet<FormId>,
     /// The host's "Extra co-op games" row is on for this game (`nvf_play::extra_games`),
@@ -4216,6 +4272,7 @@ impl<'a> Game<'a> {
             menu_picks: BTreeMap::new(),
             nx: Default::default(),
             clones: std::collections::HashMap::new(),
+            clones_revision: crate::nvse_data::next_revision(),
             clone_seq: 0,
             retired_scene_bases: BTreeMap::new(),
             corpses_laid_out: BTreeSet::new(),
@@ -4370,6 +4427,8 @@ impl<'a> Game<'a> {
             coop_trigger_spent: BTreeSet::new(),
             coop_trigger_run: None,
             coop_guest: false,
+            coop_no_friendly_fire: false,
+            coop_hit_companions: Default::default(),
             coop_disarms: BTreeSet::new(),
             extra_games: false,
             arm_opponent: std::sync::OnceLock::new(),
@@ -4783,7 +4842,7 @@ impl<'a> Game<'a> {
             // timer (L38TimerQuest, 15 s at the quest delay of 5 s) then took a run more
             // than its time (#4851).
             if let Some(inst) = self.instances.get_mut(&InstKey::Quest { quest: q }) {
-                let now = functions::clock_now(self.time);
+                let now = self.time;
                 if let Some(last) = inst.run_last.replace(now) {
                     tracing::info!("quest: {q} started again; its script's GetSecondsPassed counts from the start at {now:.2} s, not from its last run at {last:.2} s");
                 }
@@ -6224,6 +6283,11 @@ impl<'a> Game<'a> {
         if self.udf.len() >= MAX_UDF_DEPTH {
             return Err(format!("more than {MAX_UDF_DEPTH} nested user-defined function calls"));
         }
+        // SetScriptDisabled holds a function script too: NS QuickSelect switches BATH's
+        // hotkey functions off with it (from forever-sunset ed8545d08).
+        if !self.lambda_slots.contains_key(&id) && self.other.jip10.disabled_scripts.contains(&FormId(id)) {
+            return Ok(XVal::Num(0.0));
+        }
         let data = self.data;
         let opts = self.opts();
         let self_ref = match on {
@@ -7520,7 +7584,7 @@ impl<'a> Game<'a> {
         // A script's Look whose target left the loaded area ends (#7056).
         self.end_looks_out_of_loaded_area();
         if !in_menu {
-            self.update_effects(dt);
+            self.update_effects(dt, Some(AidExpiryMode::Ordinary));
             self.tick_man_on_fire(dt);
             self.tick_concussions();
             self.tick_radiation(dt);
@@ -7582,6 +7646,9 @@ impl<'a> Game<'a> {
         for (q, script) in due {
             if held(self) {
                 break;
+            }
+            if crate::mcm_shim::should_suppress_quest(self, q) {
+                continue;
             }
             // A quest stopped by an earlier script this frame does not run.
             let Some(s) = self.quests.get_mut(&q).filter(|s| s.running) else { continue };
@@ -7683,7 +7750,7 @@ impl<'a> Game<'a> {
         let quests: Vec<(FormId, FormId)> = self
             .quests
             .iter()
-            .filter(|(_, s)| s.running)
+            .filter(|(q, s)| s.running && !crate::mcm_shim::should_suppress_quest(self, **q))
             .filter_map(|(q, _)| Some((*q, data.quests.get(q)?.script?)))
             .filter(|(_, s)| wants(*s))
             .collect();
@@ -7747,7 +7814,7 @@ impl<'a> Game<'a> {
             .filter_map(|(q, _)| Some((*q, data.quests.get(q)?.script?)))
             .filter(|(_, s)| data.enabled_script(*s).is_some_and(|u| u.has_block(event::GAME_MODE)))
             .collect();
-        let now = functions::clock_now(self.time);
+        let now = self.time;
         let seconds = seconds.max(0.0);
         for (q, script) in due {
             let Some(s) = self.quests.get_mut(&q).filter(|s| s.running) else { continue };
@@ -7769,7 +7836,7 @@ impl<'a> Game<'a> {
     /// layer5-captures.md §10.7); the drops of the delay captures are the quest delay,
     /// §5.4; the rule layer5.md §3.4 planned].
     pub fn mark_run(&mut self, key: InstKey, script: Option<FormId>) {
-        let now = functions::clock_now(self.time);
+        let now = self.time;
         let inst = self.instance(key, script);
         inst.run_prev = inst.run_last;
         inst.run_last = Some(now);
@@ -7778,7 +7845,7 @@ impl<'a> Game<'a> {
     /// As [`Game::mark_run`], for a run under a page ([`Game::page_tick`]), on
     /// [`Game::page_time`].
     fn mark_page_run(&mut self, key: InstKey, script: Option<FormId>) {
-        let now = functions::clock_now(self.page_time);
+        let now = self.page_time;
         let inst = self.instance(key, script);
         inst.page_prev = inst.page_last;
         inst.page_last = Some(now);
@@ -9460,10 +9527,54 @@ impl<'a> Game<'a> {
         out
     }
 
-    /// Make `cells` the loaded set; scripted references now in newly loaded cells get
-    /// OnLoad, disabled ones included [hypothesis: OnLoad runs when the cell a reference
-    /// is in now is loaded; observed for a disabled one, below; a moved one was not seen
-    /// in the original].
+    /// Whether `r` is an actor reference (`ACHR`/`ACRE`) that is disabled — by its own flag
+    /// or through an enable parent ([`World::is_enabled`] walks both). Disabled actors do not
+    /// run their `OnLoad` when their cell loads (#6018) [documented: GECK wiki `OnLoad`,
+    /// "OnLoad blocks won't run on most disabled objects, because their 3D data isn't
+    /// loaded"]; their `OnLoad` runs when they are enabled (`Game::note_enabled`). A disabled
+    /// non-actor (an activator such as VMS15's rising plane, layer5-captures.md §8.3 d) still
+    /// runs it here, as the capture observed.
+    fn is_disabled_actor(&self, r: FormId) -> bool {
+        let base = self
+            .world
+            .peek(r)
+            .map(|s| s.base)
+            .or_else(|| self.world.placed.get(r).map(|p| p.base))
+            .unwrap_or(r);
+        let is_actor = self
+            .data
+            .sig(base)
+            .is_some_and(|s| matches!(&s, b"NPC_" | b"CREA" | b"LVLN" | b"LVLC"));
+        is_actor && !self.world.is_enabled(r).unwrap_or(true)
+    }
+
+    /// `r` and every reference below it through enable parents, with whether each is
+    /// effectively enabled now, in a stable order. Captured before toggling `r` so that
+    /// descendants whose effective state turns enabled get their queued OnLoad (#6018).
+    pub(crate) fn enable_descendants(&self, r: FormId) -> Vec<(FormId, bool)> {
+        let mut seen = BTreeSet::from([r]);
+        let mut stack = self.world.enable_children(r);
+        let mut out = Vec::new();
+        while let Some(c) = stack.pop() {
+            if !seen.insert(c) {
+                continue;
+            }
+            out.push((c, self.world.is_enabled(c).unwrap_or(false)));
+            stack.extend(self.world.enable_children(c));
+        }
+        out
+    }
+
+    /// Queue the missed OnLoad of each descendant that was disabled in `before` and is
+    /// enabled now (through an enable parent's toggle, #6018).
+    pub(crate) fn note_newly_enabled(&mut self, before: &[(FormId, bool)]) {
+        for &(r, was) in before {
+            if !was && self.world.is_enabled(r).unwrap_or(false) {
+                self.note_enabled(r);
+            }
+        }
+    }
+
     /// End the `Disable 1` hold of `r` (`functions::refs::disable`): it is disabled now,
     /// with the extender's OnDisable, and left for the engine to take
     /// (`ScriptLooks::disabled_after_fade`).
@@ -9490,6 +9601,10 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// Make `cells` the loaded set; scripted references now in newly loaded cells get
+    /// OnLoad, disabled actors except (#6018) [hypothesis: OnLoad runs when the cell a
+    /// reference is in now is loaded; observed for a disabled non-actor, below; a moved one
+    /// was not seen in the original].
     pub fn set_loaded(&mut self, cells: BTreeSet<FormId>) {
         let new: Vec<FormId> = cells.difference(&self.loaded_cells).copied().collect();
         let left: Vec<FormId> = self.loaded_cells.difference(&cells).copied().collect();
@@ -9535,12 +9650,15 @@ impl<'a> Game<'a> {
         // Actors of the new cells choose their package at the next tick, and dress now.
         self.package_scan_due = 0.0;
         self.outfit_loaded_actors();
-        // Disabled references run OnLoad here too [observed: VMS15's rising plane,
-        // disabled, read `bLoaded` 0 before its cell loaded and 1 on the line after its
-        // Enable; only its OnLoad sets it, so that OnLoad had run at the cell load,
-        // layer5-captures.md §8.3 d]. Their Enable queues OnLoad again
-        // (`Game::note_enabled`). References disabled through an enable parent are
-        // treated the same [hypothesis: the plane was disabled by its own flag].
+        // Disabled references run OnLoad here too, with one exception: a disabled *actor*
+        // does not (#6018) [documented: GECK wiki `OnLoad`, "OnLoad blocks won't run on most
+        // disabled objects, because their 3D data isn't loaded"]. The capture that put every
+        // disabled reference here was VMS15's rising plane — a disabled `ACTI`, not an actor
+        // (layer5-captures.md §8.3 d: it read `bLoaded` 0 before its cell loaded and 1 on the
+        // line after its Enable) — so the activator keeps running OnLoad at the cell load, and
+        // only `ACHR`/`ACRE` references are skipped. An enabled actor's Enable queues OnLoad
+        // again (`Game::note_enabled`); a reference disabled through an enable parent counts as
+        // disabled too (`World::is_enabled` walks the parents).
         let all = self.handled("onload");
         // A replication guest runs no world reference's OnLoad (`Game::world_logic_off`).
         let attached = self.code_mod_events.is_some().then(|| new.clone());
@@ -9565,11 +9683,21 @@ impl<'a> Game<'a> {
             .collect();
         for (refs, others) in chosen {
             for r in refs {
+                // A disabled actor runs no OnLoad here (#6018); Enable queues one
+                // (`Game::note_enabled`). Other references, disabled or not, run it.
+                if self.is_disabled_actor(r) {
+                    continue;
+                }
                 if self.world.peek(r).is_none_or(|s| !s.deleted()) {
                     self.ref_event(r, event::ON_LOAD, None, None);
                 }
             }
             for r in others {
+                // A disabled actor's 3D is not loaded, so its extender OnLoad handlers
+                // wait for Enable too (#6018).
+                if self.is_disabled_actor(r) {
+                    continue;
+                }
                 if self.world.peek(r).is_none_or(|s| !s.deleted()) {
                     self.ext_event(event::ON_LOAD, r, None);
                 }
@@ -9754,6 +9882,17 @@ impl<'a> Game<'a> {
     fn activation_begins(&mut self, actor: FormId, target: FormId) -> bool {
         self.activation_heard(actor, target);
         self.activation_goes_on(actor, target) && self.pre_activation_allows(actor, target) && self.activation_goes_on(actor, target)
+    }
+
+    /// A Quick Loot take from `target` (a container, a body or an ash pile) is the player's
+    /// activation of it without the menu [design, #9036]: the events the full menu's E sends
+    /// first ([`Game::activation_begins`]: the extender's OnActivate, then
+    /// `ShowOff:OnPreActivate`) are sent for each take, so a mod that plays a loot animation
+    /// on them (B42 Loot, [hypothesis] which of the two it uses) hears it. Whether the take
+    /// goes on: `false` when a pre-activation handler vetoed it, as it would have kept the
+    /// menu shut. The menu's own events (MenuMode 1008, OnMenuOpen) are not sent.
+    pub fn quick_loot_activation(&mut self, target: FormId) -> bool {
+        self.activation_begins(FormId::PLAYER_REF, target)
     }
 
     /// Shared dispatch for ShowOff cancellable pre-events (`ShowOff:OnPreActivate`,
@@ -10017,7 +10156,7 @@ impl<'a> Game<'a> {
                 if enter_cell {
                     self.player_entered(cell);
                 }
-                self.bring_through_door(Some(target), from);
+                self.bring_through_door(target, from, false);
             }
             Outcome::Teleported { cell, pos, .. } => self.note_relocated(actor, cell, pos),
             // A placed mine disarmed by the player gives its XP (`crate::experience`), the
@@ -10049,26 +10188,26 @@ impl<'a> Game<'a> {
     /// (docs/design/seamless-doors.md) [design, #5771]: what its activation left out
     /// ([`Game::default_activation_by_hand_with`], `defer_door`) happens now that the
     /// engine has moved the player: the door's arrival ([`Game::arrived_through`], its own
-    /// XTEL's No Alarm), the cell entered ([`Game::player_entered`]) and the teammates and
+    /// XTEL's No Alarm), the cell entered ([`Game::player_entered`]), the teammates and
     /// followers who come along from `from` ([`Game::bring_teammates`]: the player's cell and
-    /// position before the crossing), as through a door behind a loading screen. Returns how
-    /// many came along.
+    /// position before the crossing), and the fighters pursuing the player near `door`
+    /// ([`Game::note_door_pursuers`], #5580), as through a door behind a loading screen.
+    /// Returns how many teammates/followers came along.
     pub fn complete_door_crossing(&mut self, door: FormId, cell: Option<FormId>, from: Option<(Option<FormId>, [f32; 3])>) -> usize {
         self.arrived_through(door, cell);
         self.player_entered(cell);
-        // No fighter follows across a seamless door yet: the place left stays staged
-        // behind it, and its fighters stay there (smoke `seamless-door-chase`;
-        // docs/spec-notes/combat-door-pursuit.md §3) [design, #5580].
-        self.bring_through_door(None, from)
+        self.bring_through_door(door, from, true)
     }
 
     /// [`Game::bring_teammates`] after the player went through a door, logged: how many
-    /// came. Through the load door `door` (behind a loading screen), the fighters pursuing
-    /// the player near it are noted to follow after a delay ([`Game::note_door_pursuers`],
-    /// #5580).
-    fn bring_through_door(&mut self, door: Option<FormId>, from: Option<(Option<FormId>, [f32; 3])>) -> usize {
+    /// came. Through the load door `door` (classic loading screen or seamless crossing), the
+    /// fighters pursuing the player near it are noted to follow after a delay
+    /// ([`Game::note_door_pursuers`] / [`Game::note_seamless_door_pursuers`], #5580).
+    fn bring_through_door(&mut self, door: FormId, from: Option<(Option<FormId>, [f32; 3])>, seamless: bool) -> usize {
         let brought = self.bring_teammates(from).len();
-        if let Some(door) = door {
+        if seamless {
+            self.note_seamless_door_pursuers(door, from);
+        } else {
             self.note_door_pursuers(door, from);
         }
         if brought > 0 {
@@ -10359,6 +10498,28 @@ impl<'a> Game<'a> {
     /// `mods.rads` (perks; `crate::aid::Mods`). Returns the effects started and extended,
     /// with their value changes as applied.
     pub fn apply_magic_item_with(&mut self, target: FormId, source: FormId, caster: Option<FormId>, permanent: bool, mods: &crate::aid::Mods) -> Vec<crate::aid::Applied> {
+        self.apply_magic_item_inner(target, source, caster, permanent, mods, false)
+    }
+
+    pub(crate) fn apply_ingested_magic_item(
+        &mut self,
+        actor: FormId,
+        item: FormId,
+        mods: &crate::aid::Mods,
+    ) -> Vec<crate::aid::Applied> {
+        let prove_ingestion = actor != FormId::PLAYER_REF && self.data.sig(item) == Some(*b"ALCH");
+        self.apply_magic_item_inner(actor, item, Some(actor), false, mods, prove_ingestion)
+    }
+
+    fn apply_magic_item_inner(
+        &mut self,
+        target: FormId,
+        source: FormId,
+        caster: Option<FormId>,
+        permanent: bool,
+        mods: &crate::aid::Mods,
+        prove_ingestion: bool,
+    ) -> Vec<crate::aid::Applied> {
         let data = self.data;
         // With AddNewEffect's entries after the record's (`crate::nvse_jip14`).
         let items = {
@@ -10373,6 +10534,7 @@ impl<'a> Game<'a> {
             return Vec::new();
         }
         let ingestible = self.data.sig(self.unclone(source)) == Some(*b"ALCH");
+        let mut ingestion_group = None;
         let mut started: Vec<crate::aid::Applied> = Vec::new();
         // The effects that took, kept here: one of duration 0 has finished by the hit check
         // and is a hit all the same [observed: gaps2, a used stimpak raises OnMagicEffectHit
@@ -10400,11 +10562,18 @@ impl<'a> Game<'a> {
             }
             let seconds = mods.seconds(mgef.as_ref(), e);
             if !permanent && e.duration > 0 {
-                let active = self
-                    .effects
-                    .iter_mut()
-                    .find(|x| !x.permanent && x.target == target && x.source == source && x.index == index);
+                let active = self.effects.iter_mut().find(|x| {
+                    !x.permanent
+                        && !x.teardown_reserved()
+                        && x.target == target
+                        && x.source == source
+                        && x.index == index
+                });
                 if let Some(x) = active {
+                    // A merge cannot prove how the held contribution was created.
+                    if !prove_ingestion {
+                        x.aid_state = AidEffectState::Unproven;
+                    }
                     let before = x.duration;
                     if mods.hit {
                         // A hit's effect starts its time again, but a Script effect keeps
@@ -10444,7 +10613,37 @@ impl<'a> Game<'a> {
                     c.amount *= 1.0 - resisted;
                     c
                 });
-            let usage = if e.effect == crate::aid::USAGE_MONITOR { e.magnitude as f64 } else { 0.0 };
+            let usage = if e.effect == crate::aid::USAGE_MONITOR {
+                e.magnitude as f64
+            } else {
+                0.0
+            };
+            let proof = if prove_ingestion
+                && pass
+                && e.conditions.is_empty()
+                && e.duration > 0
+                && mgef.as_ref().is_some_and(|m| {
+                    let eligible = match m.archetype {
+                        crate::data::ARCHETYPE_VALUE_MODIFIER => change.is_some_and(|c| {
+                            c.kind == crate::aid::ChangeKind::Modifier
+                                && matches!(
+                                    c.code,
+                                    crate::actor_values::HEALTH | crate::actor_values::ENDURANCE
+                                )
+                        }),
+                        crate::data::ARCHETYPE_SCRIPT => script.is_some(),
+                        _ => false,
+                    };
+                    eligible
+                        && data
+                            .magic_effects
+                            .get(&e.effect)
+                            .is_some_and(|authored| authored.flags == m.flags)
+                }) {
+                AidEffectState::Ingested(*ingestion_group.get_or_insert(id))
+            } else {
+                AidEffectState::Unproven
+            };
             self.effects.push(ActiveEffect {
                 id,
                 target,
@@ -10461,6 +10660,7 @@ impl<'a> Game<'a> {
                 usage,
                 worn: mods.worn,
                 inactive: !pass,
+                aid_state: proof,
             });
             self.emit(EventKind::EffectStarted { id, target, source, effect: e.effect });
             if !pass {
@@ -10602,6 +10802,15 @@ impl<'a> Game<'a> {
     /// End an effect: its ScriptEffectFinish block runs (when `run_finish`), then it and
     /// its script instance are dropped.
     pub fn finish_effect(&mut self, id: u32, run_finish: bool) {
+        self.finish_effect_inner(id, run_finish, false);
+    }
+
+    /// Only RemoveNthTempEffect opts a single, explicitly selected ID into END repair.
+    pub(crate) fn finish_selected_temp_effect(&mut self, id: u32) {
+        self.finish_effect_inner(id, true, true);
+    }
+
+    fn finish_effect_inner(&mut self, id: u32, run_finish: bool, selected_temp: bool) {
         if !self.effects.iter().any(|x| x.id == id) {
             return;
         }
@@ -10610,7 +10819,7 @@ impl<'a> Game<'a> {
         if run_finish && !inactive {
             self.effect_event(id, event::SCRIPT_EFFECT_FINISH, 0.0);
         }
-        self.end_change(id);
+        self.end_change_with_selection(id, selected_temp);
         if let Some(i) = self.effects.iter().position(|x| x.id == id) {
             let e = self.effects.remove(i);
             self.instances.remove(&InstKey::Effect { id });
@@ -10658,13 +10867,21 @@ impl<'a> Game<'a> {
     /// 17:00 to 20:00 heals nothing with Solar Powered; from 3:00 to 9:00 it heals for all
     /// six hours. A wait steps hour by hour.
     pub fn advance_effects(&mut self, seconds: f64) {
+        self.advance_effects_with_aid_expiry(seconds, None);
+    }
+
+    pub(crate) fn advance_effects_with_aid_expiry(
+        &mut self,
+        seconds: f64,
+        aid_expiry: Option<AidExpiryMode>,
+    ) {
         if seconds > 0.0 {
             self.condition_check_due = self.time;
-            self.update_effects(seconds);
+            self.update_effects(seconds, aid_expiry);
         }
     }
 
-    fn update_effects(&mut self, dt: f64) {
+    fn update_effects(&mut self, dt: f64, aid_expiry: Option<AidExpiryMode>) {
         self.refresh_suspended(dt);
         self.recheck_conditions();
         // An inactive effect's time runs all the same, and it goes when its duration has
@@ -10673,7 +10890,12 @@ impl<'a> Game<'a> {
         // take hold whenever Hardcore is turned on (#1438) [hypothesis: the original
         // counts a lasting effect's duration whether or not its conditions pass;
         // aid-items.md §6].
-        let idle: Vec<u32> = self.effects.iter().filter(|e| e.inactive && !e.permanent).map(|e| e.id).collect();
+        let idle: Vec<u32> = self
+            .effects
+            .iter()
+            .filter(|e| e.inactive && !e.permanent && !e.teardown_reserved())
+            .map(|e| e.id)
+            .collect();
         for id in idle {
             let Some(e) = self.effects.iter_mut().find(|x| x.id == id) else { continue };
             e.elapsed += dt;
@@ -10681,22 +10903,73 @@ impl<'a> Game<'a> {
                 self.finish_effect(id, true);
             }
         }
-        let ids: Vec<u32> = self.effects.iter().filter(|e| !e.inactive).map(|e| e.id).collect();
-        // Each effect is looked up once (#1389): the ids are in list order, so the next one
-        // is searched from where the last one was; its position then goes to the value
-        // change and the script, which check it by id, as a callback (a dispel, a cast)
-        // may have moved it.
+        let mut aid_expiries = BTreeMap::new();
+        // A nested clock advance cannot take a reserved ID from the traversal
+        // that already owns teardown. Explicit removals are not filtered.
+        let ids: Vec<u32> = self
+            .effects
+            .iter()
+            .filter(|e| !e.inactive && !e.teardown_reserved())
+            .map(|e| {
+                if aid_expiry.is_some()
+                    && e.ingestion_group().is_some()
+                    && e.expires_after(dt)
+                    && e.change.is_some_and(|c| {
+                        c.code == crate::actor_values::ENDURANCE && c.applied > 0.0
+                    })
+                {
+                    aid_expiries.entry(e.target).or_default();
+                }
+                e.id
+            })
+            .collect();
+        if let Some(mode) = aid_expiry.filter(|_| !aid_expiries.is_empty()) {
+            self.collect_aid_expiries(mode, dt, &mut aid_expiries);
+        }
+        // The legacy traversal looks up each effect once (#1389): ids are in list order,
+        // so the next one is searched from where the last one was; its position then goes
+        // to the value change and the script, which check it by id, as a callback (a dispel,
+        // a cast) may have moved it.
         let mut cursor = 0;
-        for id in ids {
+        let mut expiry_callbacks = false;
+        for (pos, &id) in ids.iter().enumerate() {
             let Some(i) = effect_from(&self.effects, id, cursor) else { continue };
             cursor = i;
             let e = &mut self.effects[i];
-            let before = e.elapsed;
+            let (before, duration) = (e.elapsed, e.duration);
+            let done = e.teardown_reserved() || e.expires_after(dt);
+            if !expiry_callbacks && !aid_expiries.is_empty() {
+                expiry_callbacks = e.script.is_some()
+                    || e.change
+                        .is_some_and(|c| c.kind == crate::aid::ChangeKind::PerSecond);
+            }
             e.elapsed += dt;
-            let done = !e.permanent && e.elapsed + 1e-9 >= e.duration;
             self.tick_change_at(id, Some(i), before);
             self.effect_event_at(id, Some(i), event::SCRIPT_EFFECT_UPDATE, dt);
             if done {
+                if let Some(mode) = aid_expiry.filter(|_| !aid_expiries.is_empty()) {
+                    self.settle_aid_expiries(
+                        &mut aid_expiries,
+                        mode,
+                        id,
+                        i,
+                        (before, duration, dt),
+                        expiry_callbacks.then_some((ids.as_slice(), pos)),
+                    );
+                    if !expiry_callbacks && !aid_expiries.is_empty() {
+                        // Finish can also dispatch native AV/frenzy, chem image-space,
+                        // and ITR removal handlers even if the effect has no script.
+                        let e = &self.effects[i];
+                        expiry_callbacks = self.handled("itr:oneffectremoved")
+                            || (e.target == FormId::PLAYER_REF
+                                && (!self.gaps.av_handlers.is_empty()
+                                    || self.handled("onapplyimod")))
+                            || (e
+                                .change
+                                .is_some_and(|c| c.code == crate::actor_values::BRAIN_CONDITION)
+                                && self.handled("itr:onfrenzy"));
+                    }
+                }
                 self.finish_effect(id, true);
             }
         }
@@ -10707,14 +10980,18 @@ impl<'a> Game<'a> {
     /// [documented: GECK wiki Dispel]; the others run ScriptEffectFinish [hypothesis].
     pub fn dispel(&mut self, target: FormId, running: Option<InstKey>, pick: impl Fn(&ActiveEffect) -> bool) -> usize {
         let ids: Vec<u32> = self.effects.iter().filter(|e| e.target == target && pick(e)).map(|e| e.id).collect();
-        for &id in &ids {
+        self.finish_dispel_selection(&ids, running);
+        ids.len()
+    }
+
+    pub(crate) fn finish_dispel_selection(&mut self, ids: &[u32], running: Option<InstKey>) {
+        for &id in ids {
             let own = running == Some(InstKey::Effect { id });
             if own {
                 self.request_return();
             }
             self.finish_effect(id, !own);
         }
-        ids.len()
     }
 
     // ---- image space modifiers ---------------------------------------------------
@@ -11193,7 +11470,11 @@ impl<'a> Game<'a> {
             template_onloads_run: true,
             rng_word_pos: self.rng.get_word_pos().to_string(),
             forms,
-            effects: self.effects.clone(),
+            effects: self
+                .effects
+                .iter()
+                .map(ActiveEffect::without_aid_runtime_state)
+                .collect(),
             next_effect: self.next_effect,
             image_modifiers: self.image_modifiers.clone(),
             locks: self.locks.clone(),
@@ -11345,7 +11626,11 @@ impl<'a> Game<'a> {
         g.forms = s.forms.clone();
         g.names_changed();
         g.refresh_actor_inventory_sources(true);
-        g.effects = s.effects.clone();
+        g.effects = s
+            .effects
+            .iter()
+            .map(ActiveEffect::without_aid_runtime_state)
+            .collect();
         g.next_effect = s.next_effect.max(1);
         g.image_modifiers = s.image_modifiers.clone();
         g.locks = s.locks.clone();
@@ -12488,6 +12773,11 @@ impl Host for Exec<'_, '_> {
         if crate::nvse_jg_nif::is_camera_overlay_ref(f) {
             return Some(*b"REFR");
         }
+        // Synthetic Native MCM forms (`0xFE000AE6` FLST, `0xFE000B0D` GLOB) when
+        // `GameConfig::native_mcm` is active and `The Mod Configuration Menu.esp` is absent.
+        if let Some(s) = crate::mcm_shim::synthetic_form_sig(self.game, f) {
+            return Some(s);
+        }
         // A reference made at run time (a dropped item, PlaceAtMe) is a reference too, an
         // actor's by its base [observed: rgb-ui, OnDrop's dropped stimpak is a reference
         // in the game].
@@ -12670,6 +12960,9 @@ impl Host for Exec<'_, '_> {
     }
 
     fn mod_index(&mut self, name: &str) -> Option<u32> {
+        if crate::mcm_shim::is_mcm_plugin_name(name) {
+            return crate::mcm_shim::effective_mcm_mod_index(self.game);
+        }
         self.game.data.load_order.iter().position(|p| p.eq_ignore_ascii_case(name)).map(|i| i as u32)
     }
 
@@ -12703,6 +12996,7 @@ mod effect_lookup_tests {
             usage: 0.0,
             worn: None,
             inactive: false,
+            aid_state: Default::default(),
         }
     }
 
