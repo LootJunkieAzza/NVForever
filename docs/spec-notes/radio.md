@@ -236,6 +236,13 @@ conditions are run on.
   current position, heard by the station's template, while it is enabled and in the
   player's cell or worldspace. The filter on lines the actor is not the speaker of
   [documented: SetNPCRadio] is not built.
+- A dead actor made a radio is silent (#8292) [hypothesis: the original not checked].
+  The Enclave eyebots (`CrEyebotEnclave`, Fallout3.esm/TTW) broadcast through an
+  ability whose effect script `EnclaveBroadcastEffectSCRIPT` runs `SetNPCRadio 1
+  RadioEnclaveREF` on ScriptEffectStart when `GetDead == 0`, and `SetNPCRadio 0` only
+  on ScriptEffectFinish [observed: fnvtool]. A death does not end an ability here, so
+  the station would play on from the corpse; the engine skips dead actors instead, and
+  keeps the actor's station, so one brought back plays again.
 - One programme per station, shared by its receivers; it starts when one of its
   receivers is first heard and runs on from then, heard or not [design]. A receiver that
   starts while a line is under way joins at the point reached (the file is sought to it)
@@ -251,6 +258,19 @@ conditions are run on.
   (full within the minimum, falling as minimum ÷ distance, faded out at the maximum).
   The template's own static attenuation is not applied. Receivers and actors are panned
   as the sound effects are (`crate::sfx::Panned`, audio.md §14.5) [design].
+- Play Music off [design: #8455, a player's report; the owner may reverse it]: with the
+  settings page's Play Music switch off (`music`, `--no-music`; `nvf-play`
+  `music::MusicSettings::play`) a song (a line whose response names a sound form, §3) is
+  played at no level by every receiver, actor, the poker table and the Pip-Boy; talk (a
+  voice file: DJ lines, news), the stations' loops and static are heard as before
+  (`radio::heard_part`). Only the level changes: the programme, the lines' lengths and
+  end scripts and the cover the sound gives are as with the switch on, so a song goes on
+  unheard, as the place's music does (audio.md), and switching it on in the middle of a
+  song is heard from where the station has got to. The switch acts at once, in the
+  middle of a song too. Log: `radio: Play Music off: the stations' songs are silent …`
+  when it changes, a song begun under it `… (response N, gain 0.000)`, and at the end
+  `radio: Play Music off at exit; N songs begun unheard with it off`. Not covered: a
+  Code Mod's own station (its stream is not known to be a song).
 - Pause: the Esc menu and loading screens hold sounds and programmes, as for placed
   loops (audio.md §7).
 - No subtitles: a station's talk lines are heard and never subtitled (owner, list 5
@@ -319,7 +339,8 @@ No texts are printed.
   is turned down to silence and fades back in, where it has got to, when it stops;
   static alone leaves the music alone, battle music still plays over the radio, and
   world receivers do not turn the music down [hypothesis: observer check 266; design:
-  the 8 s hold; audio.md §13.2 item 9].
+  the 8 s hold; audio.md §13.2 item 9]. With Play Music off the Pip-Boy's songs are
+  silent (§6), so they do not count as heard here; the music is silent then anyway.
 - **Controls** [design; there is no Pip-Boy screen yet]: `]` tunes to the next station
   received (off → first → … → last → off), `[` to the previous; not while a script has
   turned the Pip-Boy off (DisablePlayerControls). Turned on without a station it takes
