@@ -1257,9 +1257,12 @@ pub const SET_VEL_SECS: f32 = 0.5;
 pub fn set_vel(id: u32, axis: char, speed: f32, phys: Option<&mut crate::phys::PhysState>, knocks: Option<&mut Messages<crate::combat::Knockback>>) -> String {
     let who = FormId(id);
     let Some(p) = phys else { return "SetVel: no physics in this run".into() };
+    let Some(speed) = fnv_phys::clamp_char_axis(speed) else {
+        return "SetVel: speed must be finite".into();
+    };
     let i = match axis {
-        'X' => 0,
-        'Y' => 1,
+        'X' | 'x' => 0,
+        'Y' | 'y' => 1,
         _ => 2,
     };
     let ch = if id == FormId::PLAYER_REF.0 { p.player.as_mut() } else { p.npcs.get_mut(&id).map(|n| &mut n.ch) };
@@ -1344,6 +1347,21 @@ impl Console {
 /// `NVF_PLAY_TEST_CONSOLE`: (seconds, line), soonest first.
 #[derive(Resource, Default)]
 struct ConsoleAid(Vec<(f32, String)>);
+
+/// The console lines an observer job asked for (`crate::observe_job`, test aid
+/// `NVF_PLAY_TEST_OBSERVE`) become lines of the console aid, due now and in the job's
+/// order, each followed by `close`: the console opens, runs the line and closes, so the
+/// world goes on under the observation.
+fn feed_observe_job(mut aid: ResMut<ConsoleAid>, script: Option<ResMut<ScriptState>>) {
+    let Some(mut script) = script else { return };
+    let Some(job) = script.bypass_change_detection().observe_job.as_mut().filter(|j| !j.console_asked.is_empty()) else { return };
+    let at = aid.0.iter().take_while(|(t, _)| *t <= 0.0).count();
+    let lines: Vec<(f32, String)> = job.console_asked.drain(..).flat_map(|l| [(0.0, l), (0.0, "close".to_string())]).collect();
+    for l in &lines {
+        info!("observe job: console line {:?}", l.1);
+    }
+    aid.0.splice(at..at, lines);
+}
 
 /// The statements of a console line: split at `;` outside `"…"`, trimmed, empty ones
 /// left out.
@@ -1547,7 +1565,7 @@ impl Plugin for ConsolePlugin {
                 .after(bevy::input::InputSystems)
                 .after(crate::pad::PlatformInputSystems::Remember)
                 .before(crate::script_input::ScriptInputSet))
-            .add_systems(Update, (toggle, typing, search_ready, replies, script_lines, panel_pointer, click, draw, outline).chain().in_set(PlaySet::Ui).in_set(ConsoleSet))
+            .add_systems(Update, (feed_observe_job, toggle, typing, search_ready, replies, script_lines, panel_pointer, click, draw, outline).chain().in_set(PlaySet::Ui).in_set(ConsoleSet))
             .add_systems(OnExit(PlayState::Menu), close_on_exit);
     }
 }
@@ -3577,6 +3595,40 @@ mod tests {
     #[test]
     fn set_vel_without_physics_says_so() {
         assert_eq!(set_vel(0x14, 'Z', 300.0, None, None), "SetVel: no physics in this run");
+    }
+
+    #[test]
+    fn set_vel_rejects_non_finite_and_clamps_finite_knockback() {
+        let mut phys = PhysState::default();
+        let mut ch = phys.world.add_character(0x14, fnv_phys::CharacterParams::default(), [0.0; 3]);
+        ch.grounded = true;
+        phys.player = Some(ch);
+        let mut knocks = Messages::<crate::combat::Knockback>::default();
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let reply = set_vel(0x14, 'X', bad, Some(&mut phys), Some(&mut knocks));
+            assert_eq!(reply, "SetVel: speed must be finite");
+            let reply_z = set_vel(0x14, 'Z', bad, Some(&mut phys), Some(&mut knocks));
+            assert_eq!(reply_z, "SetVel: speed must be finite");
+        }
+        assert!(knocks.drain().next().is_none(), "non-finite SetVel must emit no knockback");
+        assert_eq!(phys.player.as_ref().unwrap().vertical_speed, 0.0);
+        assert!(phys.player.as_ref().unwrap().grounded);
+
+        // Huge finite X push is clamped to MAX_CHAR_SPEED and retains SET_VEL_SECS knockback.
+        let reply_x = set_vel(0x14, 'X', 90_000.0, Some(&mut phys), Some(&mut knocks));
+        assert!(reply_x.contains("5000 units/s"), "{reply_x}");
+        let pushed: Vec<_> = knocks.drain().collect();
+        assert_eq!(pushed.len(), 1);
+        assert_eq!(pushed[0].dir, [1.0, 0.0]);
+        assert_eq!(pushed[0].speed, fnv_phys::MAX_CHAR_SPEED);
+        assert_eq!(pushed[0].secs, SET_VEL_SECS);
+
+        // Huge finite Z is clamped to MAX_CHAR_SPEED and lifts off ground.
+        let reply_z = set_vel(0x14, 'Z', 90_000.0, Some(&mut phys), Some(&mut knocks));
+        assert!(reply_z.contains("5000 units/s"), "{reply_z}");
+        assert_eq!(phys.player.as_ref().unwrap().vertical_speed, fnv_phys::MAX_CHAR_SPEED);
+        assert!(!phys.player.as_ref().unwrap().grounded);
     }
 
     #[test]
