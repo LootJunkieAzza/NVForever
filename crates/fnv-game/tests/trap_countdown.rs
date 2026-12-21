@@ -1,6 +1,6 @@
-//! #9145: a proximity trap's `timer` counted from 1 down by GetSecondsPassed ends. The
+//! #9145: a proximity trap's countdown, counted from 1 down by GetSecondsPassed ends. The
 //! trap scripts (TrapBabyCarriageSCRIPT, TrapCorpseSCRIPT, TrapMailboxSCRIPT) test only
-//! `timer > 0` and `timer < 0`, so a countdown that lands on exactly 0 stalls for ever.
+//! whether the countdown is above or below 0, so a countdown that lands on exactly 0 stalls for ever.
 //! In the original the mailbox bomb went off in 4 of 4 tries [observed: capture jobs
 //! o48c_mailbox_trap_try1_9145 … try4, observer check 9145].
 
@@ -18,16 +18,16 @@ const SCRIPT: u32 = 0x802;
 const BEEPED: FormId = FormId(0x803);
 
 /// The traps' countdown, with the beep as a global set to the frame it came in.
-const SOURCE: &str = "scn TrapCountdownScript
-short trapTriggered
-float timer
+const SOURCE: &str = "scn CountdownTestScript
+short armed
+float fuse
 Begin GameMode
-  if trapTriggered == 0
-    set timer to 1
-    set trapTriggered to 1
-  elseif timer > 0
-    set timer to timer - GetSecondsPassed
-  elseif timer < 0
+  if armed == 0
+    set fuse to 1
+    set armed to 1
+  elseif fuse > 0
+    set fuse to fuse - GetSecondsPassed
+  elseif fuse < 0
     if Beeped == 0
       set Beeped to 1
     endif
@@ -72,7 +72,7 @@ fn plugin(table: &FunctionTable) -> Vec<u8> {
 }
 
 /// Runs the countdown every frame at `fps` steady frames per second and returns the
-/// frame (counted from the one that set the timer) whose run saw it below 0.
+/// frame (counted from the one that set the fuse) whose run saw it below 0.
 fn frames_to_beep(fps: f64) -> Option<u32> {
     let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
     let schema = Schema::load_dir(schemas.join("fnv")).unwrap();
@@ -98,9 +98,9 @@ fn frames_to_beep(fps: f64) -> Option<u32> {
 fn a_one_second_countdown_ends_under_steady_frames() {
     for fps in [30.0, 60.0, 75.0, 120.0, 144.0, 165.0] {
         let frame = frames_to_beep(fps).unwrap_or_else(|| panic!("at {fps} fps the countdown from 1 stalled (landed on 0?)"));
-        // About a second after the timer was set: the frame that took it below 0, or the
+        // About a second after the fuse was set: the frame that took it below 0, or the
         // one after it (the run that saw it below 0).
         let seconds = f64::from(frame) / fps;
-        assert!((1.0..=1.0 + 2.5 / fps).contains(&seconds), "at {fps} fps the beep came {seconds} s after the timer was set");
+        assert!((1.0..=1.0 + 2.5 / fps).contains(&seconds), "at {fps} fps the beep came {seconds} s after the fuse was set");
     }
 }

@@ -20,8 +20,8 @@ They are TrapBabyCarriageSCRIPT (0x00029279), TrapCorpseSCRIPT (0x0004693B) and
 TrapMailboxSCRIPT (0x000AFC1A), and their TTW and YUP copies. The baby carriages of the
 Capital Wasteland run them (#9145).
 
-Ours: GetSecondsPassed comes in steps of 1/64 s (`fnv_game::functions::CLOCK_TICK`, from
-§5.4's captures). 1.0 is 64 steps, so the countdown usually lands on exactly 0.0, which
+Ours, before #9325: GetSecondsPassed came in steps of 1/64 s (a clock tick read from
+§5.4's captures; #9325 removed the rounding, so it is now the unrounded game time). 1.0 is 64 steps, so the countdown usually lands on exactly 0.0, which
 is neither `> 0` nor `< 0`, and the trap stays armed for ever. It moves on only when the
 last frame happens to be a 2-step one from 1/64 [observed 2026-12-20: of two traced runs at
 carriage 0x0A07670D, one beeped 1.0 s after the trigger and one never did, with
