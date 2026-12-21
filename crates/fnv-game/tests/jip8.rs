@@ -1023,11 +1023,12 @@ fn inventory_drop_and_script_hotkeys() {
 
 #[test]
 fn script_requests_and_map_strings() {
-    use fnv_game::functions::console::ConsoleRequest;
+    use fnv_game::nvse_jip13::PhysRequest;
     let f = fixture();
     let mut g = game(&f);
     q(&mut g, "PlayerREF.SetActorVelocity Z 300");
-    assert_eq!(g.console_requests, [ConsoleRequest::SetVel { on: FormId::PLAYER_REF, axis: 'Z', speed: 300.0 }]);
+    assert!(g.console_requests.is_empty());
+    assert_eq!(g.take_phys_requests(), [PhysRequest::ActorVelocity { r: FormId::PLAYER_REF, velocity: [None, None, Some(300.0)] }]);
     q(&mut g, "Con_ToggleMenus");
     assert!(g.ui.camera.menus_hidden);
     q(&mut g, "Con_ToggleMenus");
