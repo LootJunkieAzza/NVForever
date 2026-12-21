@@ -567,16 +567,20 @@ handlers, engine consumers, tests and spec notes:
 - **43** `stub`
 - **22** `intentional`
 
-All **3,628** spellings in `crates/fnv-game/data/extender_registry.tsv` are now
+After #8563, `ysigettagtrait` joins the reviewed spellings. The test
+`ysi_get_tag_trait_resolves_quick_loot_forms_and_receivers` in
+`ysi_filename_source.rs` covers the empty-string fallback for missing icons.
+
+All **3,629** spellings in `crates/fnv-game/data/extender_registry.tsv` are now
 classified with zero `unreviewed` rows remaining:
 
 | Status | Registry spellings |
 | --- | ---: |
-| `implemented` | 1,932 |
+| `implemented` | 1,933 |
 | `partial` | 1,023 |
 | `review` | 383 |
 | `stub` | 190 |
 | `intentional` | 98 |
 | `source-text` | 2 |
 | `unreviewed` | 0 |
-| **Total** | **3,628** |
+| **Total** | **3,629** |

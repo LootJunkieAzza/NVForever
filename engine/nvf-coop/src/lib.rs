@@ -24,6 +24,7 @@ pub mod codemod_net;
 pub mod guard;
 pub mod item_use;
 pub mod join_error;
+pub mod loot;
 pub mod net;
 pub mod noise;
 pub mod online;

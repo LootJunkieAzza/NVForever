@@ -180,7 +180,7 @@ has a direct handler, but a source script evaluates it as text.
 | Status | Meaning for a mod author |
 | --- | --- |
 | `unreviewed` | A handler exists. Its behavior has yet to be assessed. |
-| `implemented` | A review and a behavior test support the stated behavior for NVForever's target version. |
+| `implemented` | Review of the handler and relevant spec notes supports the stated behavior for NVForever’s target version. This status alone does not imply test coverage. |
 | `partial` | Part of the command works. The note identifies the missing argument, effect or persistence. |
 | `stub` | The requested feature has a placeholder result or no effect. |
 | `intentional` | NVForever deliberately limits the operation, for example by disabling network requests. |
@@ -202,7 +202,7 @@ to ASCII case. It returns `None` for a name outside the registry.
 of the behavior a script can rely on or the limitation it encounters. Use a single
 dash for the note only with `unreviewed`. Check aliases when their shared handler
 changes. For `implemented`, verify the behavior against the relevant spec note and
-add or identify a test that exercises it. A successful discovery probe alone cannot
+name a behavior test where one exists. Record any known gaps in the note. A successful discovery probe alone cannot
 establish that a command works. See the [modlist review](../handoff/extender-registry-review.md)
 for the selection method and behavior tests for frequently used commands.
 

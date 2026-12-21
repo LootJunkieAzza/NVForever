@@ -631,12 +631,31 @@ fn secs(since: Instant) -> f64 {
 /// The container or inventory menu opened (menu.rs): it is the runtime's open menu
 /// (`Game::open_menu`), MenuMode 1008 / 1002 from the next frame.
 pub fn engine_menu_opened(script: Option<&mut ScriptState>, mode: Mode) {
+    engine_menu_opened_in_world(script, None, mode);
+}
+
+/// Like [`engine_menu_opened`], running `OnMenuOpen` handlers against the live simulation
+/// world when `sim` is provided so equipment queries and session overrides (`GetEquipped`,
+/// `EquipItem`, `SetEquipmentSlotsMask`) read and persist on the real world [design].
+/// On a fresh Pip-Boy open (`Mode::Inventory` while no Pip-Boy menu is open yet), publishes
+/// `GetPipBoyMode == 2` (raising) before dispatching `OnMenuOpen 1002` so Pip-Boy animation
+/// and Power Armor holo-panel handlers guarding on `GetPipBoyMode == 3` execute cleanly.
+pub fn engine_menu_opened_in_world(script: Option<&mut ScriptState>, sim: Option<&mut crate::sim::SimState>, mode: Mode) {
     if let Some(rt) = script.and_then(|s| s.rt.as_mut()) {
         let code = menu_code(mode);
-        rt.game.open_menu(code);
-        // The container's OnOpen, next frame with the world in place (`Game::queue_ref_event`).
-        if let Mode::Container(c) = mode {
-            rt.game.queue_ref_event(c, event::ON_OPEN, Some(FormId::PLAYER_REF));
+        let run = |rt: &mut Runtime| {
+            if matches!(mode, Mode::Inventory) && !rt.game.menu_open(fnv_game::game::menus::PIPBOY) {
+                rt.game.ui.pipboy_mode = Some(2);
+            }
+            rt.game.open_menu(code);
+            // The container's OnOpen, next frame with the world in place (`Game::queue_ref_event`).
+            if let Mode::Container(c) = mode {
+                rt.game.queue_ref_event(c, event::ON_OPEN, Some(FormId::PLAYER_REF));
+            }
+        };
+        match sim {
+            Some(sim) => with_world(rt, sim, run),
+            None => run(rt),
         }
     }
 }
@@ -646,10 +665,28 @@ pub fn engine_menu_opened(script: Option<&mut ScriptState>, mode: Mode) {
 /// meanwhile then opens), or forgotten when it waits under the tutorial menu
 /// (`Game::engine_menu_closed`).
 pub fn engine_menu_closed(script: Option<&mut ScriptState>, mode: Mode) {
+    engine_menu_closed_in_world(script, None, mode);
+}
+
+/// Like [`engine_menu_closed`], running `OnMenuClose` handlers against the live simulation
+/// world when `sim` is provided and publishing `GetPipBoyMode == 4` (lowering) when closing
+/// an open Pip-Boy menu so dismissal handlers (e.g. `GetPipBoyMode <= 3` guards) observe
+/// the lowering phase rather than `0` [design].
+pub fn engine_menu_closed_in_world(script: Option<&mut ScriptState>, sim: Option<&mut crate::sim::SimState>, mode: Mode) {
     if let Some(rt) = script.and_then(|s| s.rt.as_mut()) {
-        rt.game.engine_menu_closed(menu_code(mode));
-        if let Mode::Container(c) = mode {
-            rt.game.queue_ref_event(c, event::ON_CLOSE, Some(FormId::PLAYER_REF));
+        let code = menu_code(mode);
+        let run = |rt: &mut Runtime| {
+            if matches!(mode, Mode::Inventory) && rt.game.menu_open(fnv_game::game::menus::PIPBOY) {
+                rt.game.ui.pipboy_mode = Some(4);
+            }
+            rt.game.engine_menu_closed(code);
+            if let Mode::Container(c) = mode {
+                rt.game.queue_ref_event(c, event::ON_CLOSE, Some(FormId::PLAYER_REF));
+            }
+        };
+        match sim {
+            Some(sim) => with_world(rt, sim, run),
+            None => run(rt),
         }
     }
 }
@@ -879,7 +916,8 @@ fn with_ray_and_p2b<R>(
             }),
             // The terrain's own hit, past anything standing on it.
             fnv_game::ray::CastKind::Terrain | fnv_game::ray::CastKind::LandTexture => {
-                w.queries().ray_all(a, d, len, &fnv_phys::world::Filter::default()).into_iter().find(|h| matches!(h.owner, fnv_phys::world::Owner::Terrain { .. }))
+                let terrain = fnv_phys::world::Filter { no_actors: true, no_dynamic: true, ..Default::default() };
+                w.queries_no_hitvol().ray_all(a, d, len, &terrain).into_iter().find(|h| matches!(h.owner, fnv_phys::world::Owner::Terrain { .. }))
             }
         };
         if kind == fnv_game::ray::CastKind::LandTexture {
@@ -2906,6 +2944,21 @@ pub(crate) fn run_restored_hooks_for_test(rt: &mut Runtime, path: PathBuf) {
     run_start_hooks(rt);
 }
 
+/// Whether a new game's opening quest (VCG00, or the INI's `sCharGenQuest`:
+/// [`Runtime::start_opening`]) starts as the game's scripts begin. Never in a co-op guest's
+/// game (`guest`: `Game::coop_guest`), nor while the host is welcoming it (`joining`:
+/// `crate::save::KeepSolo`): a guest plays the host's world with a character of its own,
+/// so its new game is never begun [design]. Split screen's player 2 starts on its main menu
+/// over a held new game and joins the host's lobby there; its scripts run under that menu
+/// while the host plays (`crate::coop_hold::CoopHold::world_runs`), and Tale of Two
+/// Wastelands' start quest (`sCharGenQuest`, copied in with the host's `NVForever.ini`)
+/// then moved player 2 to its own start and opened its message boxes over the character
+/// picker, which was never reached [observed: TaleOfTwoWastelands.esm through the TTW
+/// MO2 instance, player 2's log, 2026-12-21].
+fn opening_starts(guest: bool, joining: bool) -> bool {
+    !(guest || joining)
+}
+
 fn run_pending_script_runner_files(rt: &mut Runtime, allow_files: bool) {
     if !(rt.new_game_files || rt.load_files) {
         return;
@@ -3535,7 +3588,11 @@ pub(crate) fn run_scripts(
             // game using CenterOnCell from the main menu"].
             let n = with_ray_and_p2b(&mut phys, &play.0, location.world, &p2b_candidates, p2b_data.map(|d| &d.regions), || rt.game.dispatch_event("NewGame", Vec::new(), None));
             info!("scripts: NewGame ({n} handlers ran)");
-            rt.start_opening();
+            if opening_starts(rt.game.coop_guest, joining.is_some()) {
+                rt.start_opening();
+            } else {
+                info!("new game: the opening quest is not started: a co-op guest's world is the host's");
+            }
             if let Some(clock) = new_game_clock.as_deref() {
                 clock.apply(&mut rt.game);
             }
@@ -4245,6 +4302,9 @@ mod opening_clock_fixture;
 
 #[cfg(all(feature = "test-fixtures", feature = "test-support"))]
 mod codemod_save_fixture;
+
+#[cfg(all(test, feature = "test-fixtures", feature = "test-support"))]
+mod guest_opening_tests;
 
 #[cfg(feature = "test-fixtures")]
 #[doc(hidden)]
