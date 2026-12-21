@@ -155,6 +155,7 @@ pub(crate) enum AreaDirection {
     Left,
     Right,
     Front,
+    Back,
 }
 
 pub(crate) fn area_direction(name: &str) -> Option<AreaDirection> {
@@ -164,6 +165,8 @@ pub(crate) fn area_direction(name: &str) -> Option<AreaDirection> {
         Some(AreaDirection::Right)
     } else if name.eq_ignore_ascii_case("GetVATSFrontAreaFree") {
         Some(AreaDirection::Front)
+    } else if name.eq_ignore_ascii_case("GetVATSBackAreaFree") {
+        Some(AreaDirection::Back)
     } else {
         None
     }
@@ -217,6 +220,7 @@ pub(crate) fn script_area(g: &Game, subject: Option<FormId>, direction: AreaDire
         AreaDirection::Left => (-cos, sin),
         AreaDirection::Right => (cos, -sin),
         AreaDirection::Front => (sin, cos),
+        AreaDirection::Back => (-sin, -cos),
     };
     let from = [pos[0], pos[1], pos[2] + crate::ray::ACTOR_RAY_EYE_HEIGHT];
     let to = [from[0] + dx * AREA_REACH, from[1] + dy * AREA_REACH, from[2]];

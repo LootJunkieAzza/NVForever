@@ -81,3 +81,8 @@ remain separate requirements.
 compares the actor's GetVATSFrontAreaFree result with its minimum clearance.
 [design] Cast from the same origin and with the same reach as the lateral
 queries, along the actor's horizontal facing direction.
+
+[observed: Nuclear Sunset A, NCDodge_TriggerDodge.gek] The dodge controller
+compares the actor's GetVATSBackAreaFree result with its minimum clearance.
+[design] Cast from the same origin and with the same reach as the lateral
+queries, opposite the actor's horizontal facing direction.
