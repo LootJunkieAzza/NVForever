@@ -2026,6 +2026,19 @@ fn move_player_with_tracking(
     world.move_character(character, input)
 }
 
+/// A menu or a conversation is open: the player stands, so no glide is left from the speed
+/// it opened at, once the picture goes on under it (`--menu-pause living`: `elapsed` > 0).
+/// Kept, the speed never eased off (only a played step moves its springs), and
+/// `MovementInertia::clip_intent` had the body run and step on the spot until the menu
+/// closed (#9451). With the clock held the body does not move either, and the player goes
+/// on at the speed it had.
+fn stand_in_menu(inertia: &mut crate::inertia::MovementInertia, elapsed: f32) {
+    if elapsed > 0.0 && inertia.velocity() != [0.0; 2] {
+        info!("movement inertia: a menu or a conversation is open: the player stands");
+        inertia.reset();
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn step(
     mut stroke_time: Local<f32>,
@@ -2068,7 +2081,11 @@ fn step(
         // fire on the first frame after the menu closes (#8370) [design].
         phys.player_script_vel.clear();
         clear_npc_script_vel(&mut phys.npcs);
+        stand_in_menu(&mut inertia, time.delta_secs());
         return;
+    }
+    if *state.get() != PlayState::Playing {
+        stand_in_menu(&mut inertia, time.delta_secs());
     }
     // Measuring: the frame's time, always, for the physics rate's guard (`PhysRate`); with
     // `--log-frame-times` each step's time and the counts too, into `PhysLoad`.
@@ -2250,15 +2267,6 @@ fn step(
     let c = p.player.as_mut().expect("placed");
     inertia.check_game_placed(player.placed);
     inertia.check_placed(c.feet);
-    // A menu or a conversation over a world that goes on (`--menu-pause living`): the player
-    // stands, so no glide is left from the speed it opened at. Kept, the speed never eased
-    // off (only a played step moves its springs), and `MovementInertia::clip_intent` had
-    // the body run and step on the spot until the menu closed (#9451). With the clock held
-    // nothing steps, and the player goes on at the speed it had.
-    if !playing && n > 0 && inertia.velocity() != [0.0; 2] {
-        info!("movement inertia: a menu or a conversation is open: the player stands");
-        inertia.reset();
-    }
     // VATS holds the player where they stand (#8919, `VatsMode::holds_player`).
     let held = vats_hold(vats.as_deref(), &intent);
     watch.see(vats.as_deref(), c.feet, c.velocity, held.on);
