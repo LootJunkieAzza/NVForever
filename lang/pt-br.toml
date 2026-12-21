@@ -3774,3 +3774,11 @@ name = "Português (Brasil)"
 "Join Request Declined" = "Solicitação de entrada recusada"
 "Co-op Connection Failed" = "Falha na conexão co-op"
 "Mod {index}" = "Mod {index}"
+
+# Code Mod editor
+"Angle snap" = "Ajuste angular"
+"Drop to surface" = "Baixar até a superfície"
+"Follow ground" = "Seguir o terreno"
+"Lock position" = "Travar posição"
+"No solid surface below selection" = "Nenhuma superfície sólida sob a seleção"
+"Select an object first" = "Selecione um objeto primeiro"

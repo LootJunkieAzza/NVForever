@@ -3846,3 +3846,11 @@ name = "Français"
 "Join Request Declined" = "Demande de connexion refusée"
 "Co-op Connection Failed" = "Échec de la connexion coopérative"
 "Mod {index}" = "Mod {index}"
+
+# Code Mod editor
+"Angle snap" = "Pas angulaire"
+"Drop to surface" = "Poser sur la surface"
+"Follow ground" = "Suivre le terrain"
+"Lock position" = "Verrouiller la position"
+"No solid surface below selection" = "Aucune surface solide sous la sélection"
+"Select an object first" = "Sélectionnez d’abord un objet"
