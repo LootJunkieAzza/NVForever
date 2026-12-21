@@ -260,6 +260,7 @@ mod combat_tactics;
 mod console_toggles;
 #[cfg(windows)]
 mod launch_console;
+mod left_out;
 mod npc_combat;
 mod destroyed;
 mod npc_grenades;
@@ -1997,6 +1998,17 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     };
     pre_window.plugins = t0.elapsed().as_secs_f64();
     args.plugins = opened.plugins.iter().map(|p| p.name.clone()).collect();
+    // The plugins left out, told to the player over the main menu (left_out.rs, #9500).
+    let left_out_notice = left_out::notice(
+        left_out::Run {
+            unattended: nvf_play::test_aid::Unattended::from_env().0,
+            automatic: benchmark.is_some() || !args.pilot.is_empty() || args.pilot_follow || args.pilot_batch.is_some() || args.screenshot.is_some() || args.timelapse.is_some(),
+            player_two: std::env::var_os(split::P2_ENV).is_some(),
+        },
+        std::mem::take(&mut opened.left_out),
+        left_out::record(),
+        crash::run_log_path().map(|p| crash::redact(&p.display().to_string()).into_owned()),
+    );
     if let Some(exit) = benchmark.as_ref().and_then(|job| job.skip_if_missing_ttw(&args.plugins)) {
         return exit;
     }
@@ -3171,6 +3183,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     }
     if let Some(p) = pending {
         app.insert_resource(p);
+    }
+    if let Some(notice) = left_out_notice {
+        app.insert_resource(notice);
     }
     if args.menu {
         app.insert_resource(nvf_play::main_menu::MainMenuStart);
