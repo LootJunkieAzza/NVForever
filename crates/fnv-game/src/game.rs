@@ -4110,7 +4110,7 @@ fn registered_function<'v>(name: &str, args: &'v [fnv_script::vm::XVal]) -> Opti
         "onattachitemmod" | "ondetachitemmod" => args.get(1).filter(|_| !matches!(args[0], XVal::Ref(_))),
         // `set|remove function …`.
         _ if name.starts_with("set") && name.ends_with("handler") => {
-            args.get(1).filter(|_| args[0].num().map_or(true, |set| set != 0.0))
+            args.get(1).filter(|_| args[0].num().ok().is_none_or(|set| set != 0.0))
         }
         _ => None,
     }
