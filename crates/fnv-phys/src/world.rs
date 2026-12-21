@@ -1131,6 +1131,24 @@ impl PhysWorld {
         n
     }
 
+    /// Slow reference `form_id`'s awake dynamic wind bodies' spin by at most
+    /// `rate` × `dt` radians a second, so a body held against something stops turning in
+    /// place once its gust is over (`tumble.rs`, from forever-sunset 3d9a82337).
+    pub fn slow_spin(&mut self, form_id: u32, rate: f32, dt: f32) -> usize {
+        let Some(bodies) = self.wind.get(&form_id) else { return 0 };
+        let mut n = 0;
+        for &b in bodies {
+            let Some(body) = self.w.bodies.get_mut(b).filter(|x| x.is_dynamic() && !x.is_sleeping()) else { continue };
+            let w = body.angvel();
+            let l = w.length();
+            if l > 0.0 {
+                body.set_angvel(w * ((l - (rate * dt).max(0.0)).max(0.0) / l), false);
+                n += 1;
+            }
+        }
+        n
+    }
+
     /// Wake reference `form_id`'s dynamic bodies, added asleep ([`PreparedRef::asleep`]):
     /// they fall, or settle, from where they are. For a reference a script enables
     /// (nvf-play `PhysState::sync_ref`, #5331). Returns how many bodies were woken.
