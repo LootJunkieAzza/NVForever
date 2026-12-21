@@ -480,7 +480,6 @@ pub struct Host {
     linker: Linker<Data>,
     linker_v02: Linker<Data>,
     linker_v03: Linker<Data>,
-    script_linker_v031: Linker<Data>,
     script_linker_v04: Linker<Data>,
     linker_v031: Linker<Data>,
     linker_v04: Linker<Data>,
@@ -654,7 +653,6 @@ impl Host {
         let linker_v02 = v02_linker(engine)?;
         let linker_v03 = v03_linker(engine)?;
         let script_engine = script_host_engine()?;
-        let script_linker_v031 = v031_linker(script_engine)?;
         let script_linker_v04 = v04_linker(script_engine)?;
         let linker_v031 = v031_linker(engine)?;
         let linker_v04 = v04_linker(engine)?;
@@ -672,7 +670,6 @@ impl Host {
             linker,
             linker_v02,
             linker_v03,
-            script_linker_v031,
             script_linker_v04,
             linker_v031,
             linker_v04,
@@ -1044,7 +1041,7 @@ impl Host {
         source: script_host::Source<'_>,
     ) -> Result<(Prepared, ComponentInfo)> {
         let api = manifest.api_version()?;
-        let bytes = source.component(api);
+        let bytes = source.component();
         ensure!(
             bytes.len() <= MAX_COMPONENT_BYTES,
             "component exceeds {MAX_COMPONENT_BYTES} bytes"
@@ -1075,14 +1072,13 @@ impl Host {
         };
         let (component, cache_hit) = match &self.cache {
             Some(cache) => cache.compile(engine, bytes)?,
-            None if is_script_host && api == ApiVersion::V031 => (script_host::component_v031(engine)?, false),
             None if is_script_host => (script_host::component(engine)?, false),
             None => (Component::new(engine, bytes)?, false),
         };
         // Trusted bundled script hosts import the unified 0.3 world and gate 0.2/0.3
         // APIs at runtime on `codemod.api-version()` (with host defense-in-depth).
         // Untrusted Wasm components are strictly checked against their manifest API.
-        let import_api = if is_script_host && api != ApiVersion::V031 { ApiVersion::V04 } else { api };
+        let import_api = if is_script_host { ApiVersion::V04 } else { api };
         let ty = component.component_type();
         let mut imports = Vec::new();
         let mut legacy_remove = false;
@@ -1231,9 +1227,9 @@ impl Host {
                         .map_err(|e| e.context("validate code-mod lifecycle exports"))?,
                 )
             }
-            (ApiVersion::V031, _) => {
-                let linker = if is_script_host { &self.script_linker_v031 } else { &self.linker_v031 };
-                let pre = linker
+            (ApiVersion::V031, false) => {
+                let pre = self
+                    .linker_v031
                     .instantiate_pre(&component)
                     .map_err(|e| e.context("link component imports"))?;
                 Prepared::V031(
