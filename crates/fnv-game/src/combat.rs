@@ -75,8 +75,11 @@ pub enum CombatRequest {
     Dismember { actor: FormId, location: i32, by: Option<FormId>, explode: Option<bool> },
     /// Set off an explosion placed by a script (PlaceAtMe of an EXPL) where it was placed,
     /// carrying the script caller as `source` for explosion-ref queries and
-    /// `ShowOff:OnExplosionHit` without fabricating a weapon `Cause`.
-    Explode { explosion: FormId, at: [f32; 3], source: Option<FormId> },
+    /// `ShowOff:OnExplosionHit` without fabricating a weapon `Cause`. `placed` is the
+    /// reference PlaceAtMe returned: the engine makes it the blast's own
+    /// ([`Game::placed_explosion_goes_off`]), or removes it when the blast is dropped
+    /// ([`Game::remove_placed_explosion`]).
+    Explode { explosion: FormId, at: [f32; 3], source: Option<FormId>, placed: FormId },
     /// A turret died (`by` its killer): it blows up and is removed
     /// (docs/spec-notes/turret-death.md, `crate::turret_death`). The engine sets off the
     /// explosion, throws the debris, then calls [`Game::remove_blown_up`].
