@@ -27,7 +27,17 @@ that must not be conflated:
 The Luau C++ sources were compiled for the target by the target compiler
 and archive commands in the verified build logs, against the SDK sysroot.
 
-The bundled API 0.4 `luau_host.wasm` (synced in commit `9fa5f24230d`) was
+The bundled API 0.4 `luau_host.wasm` was built on Linux (`codemod-wasm` CI,
+Ubuntu 24.04.5 LTS, runner image `ubuntu24` `20261129.29.1`) for
+`wasm32-wasip2` with Rust 1.100.1 (`20ddd0171`) and WASI SDK 34.0 (`wasi-libc`
+`2e6fb9d8ee0c`, LLVM/Clang `23.1.0-wasi-sdk` `895aa2c896ad`) from the unchanged
+locked dependency graph (`--locked`, `incremental=0`, remapped repository
+`/nvf-src` and registry `/cargo-registry`), from `codemod-wasm` CI run
+<https://github.com/LootJunkieAzza/NVForever/actions/runs/50769357292>. It
+contains 2,748,340 bytes (SHA-256
+`092e9f95bd67cec1ec8946addad84ea08a2f098c8563c203b61ed87d3ee55323`).
+
+The prior API 0.4 `luau_host.wasm` baseline (synced in commit `9fa5f24230d`) was
 built on Linux (`codemod-wasm` CI, Ubuntu 24.04) for `wasm32-wasip2` with
 Rust 1.100.1 and WASI SDK 34.0 from the unchanged locked dependency graph
 (`--locked`, `incremental=0`, remapped repository `/nvf-src` and registry

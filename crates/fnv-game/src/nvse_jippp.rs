@@ -515,7 +515,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                     }
                     e.magnitude = new;
                 }
-                if !e.permanent {
+                if !e.permanent && !e.teardown_reserved() {
                     if let Some(d) = dur {
                         e.duration = d.max(0.0);
                     }
@@ -563,7 +563,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         // The engine drops the reference to the floor beneath it [documented:
         // ClampToGround]: the game knows no ground, so the call waits for the engine
-        // (`Game::take_clamp_requests`; follow-up: the engine does not take it yet).
+        // (`Game::take_clamp_requests`, taken by nvf-play `script::apply_clamps`).
         "clamptoground" => {
             // A base form as the calling object stops the script [observed: jipppln
             // clamp.base, "script call failed"]: worded as the VM's NoReference, which
