@@ -846,7 +846,7 @@ fn pistol_in_hand(combat: Option<&crate::combat::Combat>) -> bool {
 
 /// The duel's countdown holds the player still; the trade panel too (its keys are the
 /// panel's).
-fn hold(social: Res<Social>, mut intent: ResMut<MoveIntent>, mut control: ResMut<crate::control::PlayerControl>) {
+pub(crate) fn hold(social: Res<Social>, mut intent: ResMut<MoveIntent>, mut control: ResMut<crate::control::PlayerControl>) {
     if !social.frozen() && !social.trade.as_ref().is_some_and(|t| t.closing.is_none()) {
         return;
     }

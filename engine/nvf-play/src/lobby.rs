@@ -3287,7 +3287,8 @@ mod tests {
             }
         }
         // Social (host): Emotes, the two games options, the two listening rows, the chat length
-        // and Back, two and two (Back alone on the last row); Emotes' note under them while it is chosen, the slot
+        // and Back, in even rows (as many across as the longest words leave room for, `place`;
+        // Back alone on the last row); Emotes' note under them while it is chosen, the slot
         // kept empty while a tab is.
         host.lobby_tab = LobbyTab::Social;
         let list = acts(&host, &host_state);
@@ -3295,11 +3296,11 @@ mod tests {
         let p = pieces(&host, &host_state);
         let grid: Vec<Slot> = slots_of(&p).into_iter().zip(&p).filter(|(_, x)| matches!(x, Piece::Button(..))).map(|(s, _)| s).collect();
         assert_eq!(grid.len(), 7);
-        for pair in [0, 2, 4] {
-            assert_eq!(grid[pair].y, grid[pair + 1].y, "rows of two");
+        let across = grid.iter().filter(|s| s.y == grid[0].y).count();
+        for (k, s) in grid.iter().enumerate() {
+            assert_eq!(s.y, grid[k - k % across].y, "rows of {across}: {grid:?}");
         }
-        assert!(grid[2].y > grid[0].y && grid[4].y > grid[2].y);
-        assert!(grid[6].y > grid[4].y, "Back on a row of its own");
+        assert!(grid[6].y > grid[5].y, "Back on a row of its own: {grid:?}");
         assert!(matches!(p.last(), Some(Piece::Note(t, _)) if t.starts_with("Emotes:")), "{p:?}");
         assert!(!p.iter().any(|x| matches!(x, Piece::Line(t, _) if t.starts_with("Emotes:"))), "no note above the grid");
         host.selected = 0;

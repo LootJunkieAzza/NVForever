@@ -460,10 +460,11 @@ pub struct CoopListenPlugin;
 
 impl Plugin for CoopListenPlugin {
     fn build(&self, app: &mut App) {
+        crate::player::MoveStep::SocialHold.configure(app);
         app.init_resource::<Listen>()
             .init_resource::<ListenCamera>()
             .add_systems(Update, input.in_set(PlaySet::Input).after(crate::weapon_wheel::WheelRead).after(crate::flashlight::menu_key).before(crate::control::read_controls))
-            .add_systems(Update, hold.after(crate::control::enforce_locks).after(PlaySet::Input).before(PlaySet::Physics))
+            .add_systems(Update, hold.in_set(crate::player::MoveStep::SocialHold).after(crate::coop_social::hold).after(crate::control::enforce_locks))
             .add_systems(Update, (speak, listen).chain().in_set(PlaySet::Ui).after(crate::coop_talk::share))
             .add_systems(Update, show.in_set(PlaySet::Ui).after(crate::dialogue::draw).before(crate::dialogue_menu::DrawMenu))
             .add_systems(Update, place_camera.in_set(PlaySet::Physics).after(crate::control::place_camera).after(crate::free_cam::fly))
@@ -825,7 +826,8 @@ fn input(
     tables.send(u32::from(l.speaker), game::LISTEN, Msg::Vote { choice: l.vote }.encode());
 }
 
-/// The listener stands still (its keys are the view's).
+/// The listener stands still (its keys are the view's): with the co-op conversation's hold
+/// ([`crate::player::MoveStep::SocialHold`]), after it.
 fn hold(st: Res<Listen>, mut intent: ResMut<MoveIntent>, mut control: ResMut<crate::control::PlayerControl>) {
     if !st.listening() {
         return;
