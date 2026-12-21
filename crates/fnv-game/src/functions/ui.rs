@@ -38,6 +38,11 @@ pub struct UiRequests {
     /// SetGlobalTimeMultiplier's keepSoundUnchanged: sounds keep their speed; otherwise
     /// they play at the multiplier too.
     pub time_keeps_sound: bool,
+    /// The frame SetGlobalTimeMultiplier last set the speed in, and the speed before its
+    /// first call in that frame: GetGlobalTimeMultiplier answers the latter to a script
+    /// run later in that frame (`misc::set_global_time_multiplier`).
+    pub time_multiplier_frame: Option<u64>,
+    pub time_multiplier_before: Option<f64>,
     /// Autosave calls the engine has not taken yet.
     pub autosaves: u32,
     /// SystemSave and ForceSave calls the engine has not taken yet.
