@@ -1802,7 +1802,10 @@ impl SkyState {
             }
         }
         let (source, idx) = self.hour_index_now();
-        if why.is_none() && self.climate.volatility > 0 {
+        // Not indoors: there is no sky to change, and a new game's clock jump (Tale of Two
+        // Wastelands' start sets 06:00) rolled the climate's list before any script had
+        // gated it (from forever-sunset 5a582008b).
+        if why.is_none() && self.climate.volatility > 0 && self.interior.is_none() {
             if let Some((_, prev)) = self.hour_index.filter(|&(s, p)| s == source && idx > p) {
                 for _ in prev..idx.min(prev + 24) {
                     if roll_due(self.climate.volatility, next_unit(&mut self.rng)) {
