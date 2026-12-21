@@ -339,6 +339,7 @@ struct HudTiles<'w> {
     panel: Option<Res<'w, crate::message_menu::MessagePanel>>,
     loading: Option<Res<'w, crate::loading::Loading>>,
     bars: Option<Res<'w, crate::hud::HudView>>,
+    real_time: Option<Res<'w, Time<Real>>>,
     compass: Option<Res<'w, crate::compass::CompassView>>,
     glance: Option<Res<'w, crate::pipboy::glance::Glance>>,
     menus_hidden: Option<Res<'w, crate::free_cam::MenusHidden>>,
@@ -471,7 +472,20 @@ impl HudTiles<'_> {
             condition_shift,
             ammo_label,
             condition: shown.condition,
+            armor: self.armor_corner(weapon.condition.is_some()),
         }
+    }
+
+    /// The Armor Condition tweak's row as the hand-built HUD's `armor_row` shows it: shown
+    /// (or not), red, and how far under the weapon's row (none in the weapon's place with
+    /// no weapon under In the Weapon's Place) (from forever-sunset 638c9e71f).
+    fn armor_corner(&self, weapon_condition: bool) -> Option<vanilla::ArmorCorner> {
+        let t = self.tweaks.as_deref()?;
+        let condition = self.bars.as_ref()?.armor?;
+        let flash_on = self.real_time.as_ref().is_some_and(|t| t.elapsed_secs().fract() < 0.5);
+        let (shown, red) = crate::hud::armor_look(condition, t.armor_visible_below, t.armor_red_below, t.armor_flash_below, flash_on);
+        let drop = if !weapon_condition && t.armor_in_weapon_place { 0.0 } else { fnv_game::ui_hud::ARMOR_DROP };
+        Some(vanilla::ArmorCorner { shown, red, drop })
     }
 
     /// What the tile-drawn messages, quest notices and subtitles show (`notices::write`):
@@ -534,6 +548,7 @@ impl HudTiles<'_> {
             health: self.bars.as_ref().map_or(1.0, |v| f64::from(v.health)),
             action_points: self.bars.as_ref().map_or(1.0, |v| f64::from(v.action_points)),
             condition: weapon.condition.map(f64::from),
+            armor: self.bars.as_ref().and_then(|v| v.armor).map(f64::from),
             ammo: crate::hud::ammo_text(self.vats.as_ref().map_or(weapon.ammo, |v| v.displayed_ammo(weapon.ammo))),
             radiation: fnv_game::functions::actor_value(game, fnv_sim::FormId::PLAYER_REF, fnv_game::aid::RAD_LEVEL).unwrap_or(0.0),
             prompt: prompt.as_ref().map(|p| fnv_game::ui_hud::Prompt {

@@ -1090,3 +1090,29 @@ fn script_moved_info_and_reticle_positions_persist_until_screen_or_scale_changes
     }
     assert_eq!(built.get_float("HUDMainMenu/Info/x"), Some(-5000.0));
 }
+
+/// With Stewie's `bArmorConditionLabel` on, the armor row's copies are built after the
+/// weapon's so they take `meter:0`, `MeterBackground:0` and `justify_right_text:0`, while
+/// the weapon's condition becomes `meter:1` and "CND" `justify_right_text:1`, and every
+/// write finds its tile by role (from forever-sunset 638c9e71f).
+#[test]
+fn armor_condition_row_takes_index_zero_and_keeps_roles_distinct() {
+    let files = copy_files(&[]);
+    let mut ui = Ui::new();
+    ui.load_menu(&files, "menus/hud.xml").unwrap();
+    ui_hud::build_named_with(&mut ui, &|_, ours| ours.to_string(), true);
+    let mut t = texts();
+    t.frame.condition = Some(0.5);
+    t.frame.armor = Some(0.25);
+    t.frame.ammo = "12/24".into();
+    t.frame.action_points = 1.0;
+    ui_hud::write(&mut ui, all_shown(), &t);
+    assert_eq!(ui.get_float("HUDMainMenu/ActionPoints/meter:0/y"), Some(83.0 + ui_hud::ARMOR_DROP));
+    assert_eq!(ui.get_float("HUDMainMenu/ActionPoints/meter:0/width"), Some((59.0 * 0.25_f64).round()));
+    assert_eq!(ui.get_float("HUDMainMenu/ActionPoints/meter:1/y"), Some(83.0));
+    assert_eq!(ui.get_float("HUDMainMenu/ActionPoints/meter:1/width"), Some((59.0 * 0.5_f64).round()));
+    assert_eq!(ui.get_string("HUDMainMenu/ActionPoints/justify_right_text:0/string").as_deref(), Some("ARM"));
+    assert_eq!(ui.get_string("HUDMainMenu/ActionPoints/justify_right_text:1/string").as_deref(), Some("CND"));
+    assert_eq!(ui.get_string("HUDMainMenu/ActionPoints/justify_right_text:2/string").as_deref(), Some("12/24"));
+    assert_eq!(ui.get_string("HUDMainMenu/ActionPoints/justify_right_text:3/string").as_deref(), Some("AP"));
+}
