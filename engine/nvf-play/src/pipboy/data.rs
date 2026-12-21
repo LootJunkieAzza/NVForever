@@ -852,7 +852,6 @@ pub(crate) struct Prepared {
 /// The game the page reads.
 #[derive(SystemParam)]
 pub struct Game<'w> {
-    mates: Option<Res<'w, crate::coop_mates::SocialMates>>,
     chat: Option<Res<'w, crate::coop_chat::Chat>>,
     line: Option<ResMut<'w, crate::coop_chat::ChatLine>>,
     tables: Option<Res<'w, crate::coop_tables::Tables>>,
