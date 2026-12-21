@@ -119,12 +119,8 @@ pub(super) fn component(engine: &Engine) -> Result<Component> {
     // The untrusted bytes path never uses this cell. All Hosts share one
     // script-host Engine; the bundled Luau script host has its own compiled component cell.
     static LUAU: Cell = OnceLock::new();
-    compiled(engine, &LUAU, bundled())
-}
-
-fn compiled(engine: &Engine, cell: &Cell, bytes: &[u8]) -> Result<Component> {
-    let component = cell
-        .get_or_init(|| Component::new(engine, bytes))
+    let component = LUAU
+        .get_or_init(|| Component::new(engine, bundled()))
         .as_ref()
         .cloned()
         .map_err(|e| anyhow::anyhow!("compile bundled script host: {e:#}"))?;
