@@ -106,27 +106,6 @@ pub fn calls_unknown(p: &Program, table: &FunctionTable) -> bool {
     stmts(&p.top, table) || p.blocks.iter().any(|b| stmts(&b.body, table))
 }
 
-/// Whether the program holds a piece read from the script extender's own byte forms
-/// (fnv_script::decode::xnvse): an extended statement, a Function block or an extended
-/// expression token. A plugin's bytes hold these only through that reading, so a unit
-/// with source keeps running from its source as before the reading existed; the reading
-/// is for units without source and those whose source does not compile.
-pub fn uses_extended(p: &Program) -> bool {
-    fn expr(e: &Expr) -> bool {
-        e.0.iter().any(|t| matches!(t, Token::X { .. }))
-    }
-    fn stmts(s: &[Stmt]) -> bool {
-        s.iter().any(|s| match s {
-            Stmt::Let { .. } | Stmt::Eval { .. } | Stmt::While { .. } | Stmt::ForEach { .. } | Stmt::Break | Stmt::Continue => true,
-            Stmt::Set { expr: e, .. } => expr(e),
-            Stmt::If { arms, otherwise } => arms.iter().any(|a| expr(&a.cond) || stmts(&a.body)) || otherwise.as_ref().is_some_and(|o| stmts(o)),
-            Stmt::Unmatched { cond, .. } => cond.as_ref().is_some_and(expr),
-            _ => false,
-        })
-    }
-    p.blocks.iter().any(|b| b.event == fnv_script::ir::FUNCTION_BLOCK || stmts(&b.body)) || stmts(&p.top)
-}
-
 /// Log, once at load, every unit that still runs with pieces its bytes could not explain
 /// (after the source compile): its key and the first reason. Those pieces are skipped
 /// when they run (and reported then too); this says up front which units and why.
@@ -279,7 +258,7 @@ pub(crate) fn compile_picked(lo: &LoadOrder<'_>, schema: &Schema, table: &Functi
                     && (m == Mode::Always
                         || calls_unknown(&c.program, table)
                         || c.raw > 0
-                        || uses_extended(&c.program)
+                        || c.nvse > 0
                         || declares_extender_vars(src)))
         })
         .collect();

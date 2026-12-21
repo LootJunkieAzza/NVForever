@@ -326,13 +326,9 @@ pub fn build_named_with(ui: &mut Ui, word: &dyn Fn(&str, &'static str) -> String
     }
     // Only captured code overrides; all other traits come from loaded templates
     // [design]. Coordinates, strings and widths [observed: hud.md §14–§14.4].
-    for (path, x, y) in [
-        ("HitPoints/meter", 20.0, 41.0),
-    ] {
-        if let Some(tile) = find(ui, path) {
-            num(ui, tile, "x", x);
-            num(ui, tile, "y", y);
-        }
+    if let Some(tile) = find(ui, "HitPoints/meter") {
+        num(ui, tile, "x", 20.0);
+        num(ui, tile, "y", 41.0);
     }
     for (role_name, x, y) in [
         (roles::CONDITION, 90.0, 83.0),
