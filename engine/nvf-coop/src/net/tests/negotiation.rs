@@ -543,6 +543,63 @@ fn unknown_extensions_are_skipped_but_bad_lengths_count() {
 }
 
 #[test]
+fn quest_log_gaps_negotiates_required_and_rejects_unpatched_or_legacy_peers() {
+    const QUEST_LOG_GAPS: u32 = 8120;
+    use crate::progress::{self, Item};
+    use crate::story::StoryEntry;
+    let hub = Hub::new();
+    let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+    let mut good = guest(&hub, 2);
+    let mut clock = Instant::now();
+    run(&mut [&mut host, &mut good], &mut clock, Duration::from_millis(10), |seen| welcomed(&seen[1]));
+    assert!(host.supports(addr(2), QUEST_LOG_GAPS));
+    assert!(good.supports(addr(1), QUEST_LOG_GAPS));
+    let target = StoryEntry::Target { quest: 0x0015_D980, slot: 0, objective: 10, target: 0x0015_D981, ignores_locks: true, at: Some((0x3C, [1.0, 2.0, 3.0])) };
+    assert!(host.send_reliable(Some(1), progress::encode_story(std::slice::from_ref(&target))));
+    let seen = settle(&mut [&mut host, &mut good], &mut clock, Duration::from_millis(10));
+    let got: Vec<_> = seen[1]
+        .iter()
+        .filter_map(|e| match e {
+            Event::Reliable { item, .. } => match progress::decode(item)? {
+                Item::Story(entries) => Some(entries),
+                _ => None,
+            },
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(got, vec![target]);
+
+    // Peer missing 8120 (either side) or with a mismatched revision is refused with Incompatible without allocating a slot.
+    for (host_missing, rev_mismatch) in [(false, false), (true, false), (false, true)] {
+        let hub = Hub::new();
+        let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+        let mut guest = guest(&hub, 2);
+        if host_missing {
+            host.offer.without_feature(QUEST_LOG_GAPS);
+        } else if rev_mismatch {
+            guest.offer.bump_revision(QUEST_LOG_GAPS);
+        } else {
+            guest.offer.without_feature(QUEST_LOG_GAPS);
+        }
+        let now = Instant::now();
+        guest.tick(now);
+        host.tick(now);
+        guest.tick(now);
+        assert_eq!(guest.take_events(), [Event::Incompatible(Mismatch::Required(QUEST_LOG_GAPS))]);
+        assert_eq!(guest.id(), None);
+        assert!(host.peers.is_empty());
+    }
+
+    // Legacy NVCO packets are ignored without allocating a slot.
+    let mut legacy_hello = b"NVCO".to_vec();
+    legacy_hello.extend_from_slice(&[254, 1]);
+    legacy_hello.extend_from_slice(&99u64.to_le_bytes());
+    host.handle(&legacy_hello, addr(3), clock);
+    assert_eq!(host.peers.len(), 1);
+}
+
+#[test]
 fn a_selection_outside_the_offer_never_opens_gameplay() {
     let hub = Hub::new();
     let mut guest = guest(&hub, 2);
