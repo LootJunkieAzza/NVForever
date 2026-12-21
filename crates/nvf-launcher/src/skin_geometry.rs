@@ -1022,6 +1022,10 @@ pub fn nine_slice(
     let mut dl_px = tl * px_per_texel;
     let mut dr_px = tr * px_per_texel;
     let sum_x = dl_px + dr_px;
+    // Reject before scaling: an infinite extent times `w_px / inf` would make an intermediate NaN.
+    if !(dl_px.is_finite() && dr_px.is_finite() && sum_x.is_finite()) {
+        return Vec::new();
+    }
     if sum_x > w_px && sum_x > 0.0 {
         let s = w_px / sum_x;
         dl_px *= s;
@@ -1030,9 +1034,7 @@ pub fn nine_slice(
 
     let mut dt_px = tt * px_per_texel;
     let mut db_px = tb * px_per_texel;
-    if !(dl_px.is_finite() && dr_px.is_finite() && dt_px.is_finite() && db_px.is_finite())
-        || !(sum_x.is_finite() && (dt_px + db_px).is_finite())
-    {
+    if !(dt_px.is_finite() && db_px.is_finite() && (dt_px + db_px).is_finite()) {
         return Vec::new();
     }
     let sum_y = dt_px + db_px;

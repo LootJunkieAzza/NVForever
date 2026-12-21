@@ -28,7 +28,8 @@ always one click.
 ## Non-goals
 
 - Changing the built-in themes. A custom theme is a copy; the built-ins are never edited.
-- Fonts; animated pictures; the Android launcher (stays Classic); the game's in-game UI colour.
+- The Android launcher (stays Classic); the game's in-game UI colour. Fonts and animated pictures are not
+  part of phases 1-4; they are planned as Phase 5 and Phase 6 (sections after Phase 4 below), not built.
 - Sharing themes (zip import or export, a gallery). Copying a theme folder by hand may be documented
   later, after this is merged.
 - Steam Deck Game Mode (no file manager or drag-and-drop there; Desktop Mode works).
@@ -336,7 +337,7 @@ before, and a skin without `metrics` leaves every widget's rect unchanged.
 - **Texture and disk budgets:** Phase 2's background picture stays outside the skin budget. Skin parts
   share a `64 MiB` GPU texture budget per theme (`width * height * 4`, ceiling `133/100` with mipmaps;
   per-part side caps: `3840 px` bars/strips, `1024 px` frames/buttons, `256 px`
-  icons/marker/ornament/decoration, clamped to GPU `max_texture_side`) and a `200 MB` on-disk cap across
+  icons/marker/ornament/decoration, clamped to GPU `max_texture_side`) and a `200 MiB` on-disk cap across
   referenced picture files (each file counted once). Admission runs in deterministic table order before
   decoding so the same part always loses when a budget is exceeded.
 - **Readability layers:** drawn bottom to top as picture, content decoration, hover light (textured
@@ -354,11 +355,33 @@ before, and a skin without `metrics` leaves every widget's rect unchanged.
   `theme_picture.rs`. Steps 2–5 (drawing wrappers, plates, `Skin=0` toggle/crash switch, editor section,
   and screenshots) wait for Phase 3 (`#7210` / `#7134`) to merge first so they build on Phase 3's button
   wrappers and keyed picture coordinator without conflicts.
-- **Planned selectable skins:** The Phase 4 skin parts and looks are designed around three mockups by
-  **Certified Unlucky** (from Discord): *Riveted Metal*, *Atomic Radio*, and *Desert Dusk*. If possible
-  (pending maintainer approval on `#6949` and clean-room, project-licensed / CC0 assets with no game
-  art), the goal is to make these three selectable skins once Phase 4 is complete, crediting Certified
-  Unlucky via `skin.author`. No picture assets are committed in Step 1.
+- **Built-in skins from the mockups:** The Phase 4 skin parts and looks are designed around three mockups
+  by **Certified Unlucky** (from Discord): *Riveted Metal*, *Atomic Radio*, and *Desert Dusk*. The artist
+  agreed on Discord (2026-12-09) to the styles being added and credited in the selection menu. The goal
+  is to ship these three as built-in skins, matching the mockups as closely as the schema allows, once
+  Phase 4 is wired. The art lives in its own folder (`skins/<name>/`) with a `CREDITS` file beside it
+  (artist, "used with the artist's permission, 2026-12-09", and any font's licence); the project's
+  GPL licence does not cover the art, and the `CREDITS` file says so. `skin.author` shows
+  "Certified Unlucky" in the selection menu. The art arrives in its own pull request after Phase 4 is
+  wired; the artist exports the slices from a spec sheet generated from this schema (each part's size,
+  insets and states). No game art is used (the mockup that used game assets was left out). No picture
+  assets are committed in Step 1.
+
+### Phase 5: custom fonts (planned, not built)
+
+All items are `[design]` (#6949). A skin may name a font file (`skin.font`) in the theme folder. It
+replaces only the existing heading (`TITLE`) family: the title, page headings and sidebar labels; body
+text, the editor and the Mods page stay on the system font. The file is a TTF or OTF, at most 2 MiB,
+counted in the 200 MiB disk cap, checked when the theme is saved. A file that cannot be parsed, or a
+glyph it lacks, falls back to the system font, glyph by glyph, and is logged, never a crash. It adds no
+new dependency (egui already loads fonts). A font bundled with a built-in skin must be open-licensed
+(OFL or similar) and sit beside its licence text, and the credit names its author; a player's own skin
+carries the font's licence as the player's affair.
+
+### Phase 6: animation (planned, not built)
+
+Animated parts (lamps, tube glow) come after Phase 5, as their own design. Skins up to Phase 5 are static.
+The cost to weigh then is repaint load on weak hardware.
 
 ### Tests
 
