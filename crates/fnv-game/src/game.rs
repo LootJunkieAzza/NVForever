@@ -9953,6 +9953,9 @@ impl<'a> Game<'a> {
         let dead_actor = (self.extra.get(&target).is_some_and(|e| e.dead) || pushed)
             && base.and_then(|b| self.data.sig(b)).is_some_and(|s| matches!(&s, b"NPC_" | b"CREA" | b"LVLN" | b"LVLC"));
         let pile_of = self.ash_pile_source(target).filter(|_| self.present(target));
+        // Who put the target down (a mine's placer, `extra.owner`, kept in saves with the
+        // reference's state), read before the activation deletes a disarmed mine.
+        let placer = self.world.peek(target).and_then(|r| r.extra.owner);
         let act = if let Some(body) = pile_of {
             tracing::info!("activate: the pile {target} opens the inventory of {body}");
             fnv_sim::world::Activation { outcome: Outcome::OpenedContainer { container: body }, unlocked_with: None, script: None }
@@ -10017,9 +10020,17 @@ impl<'a> Game<'a> {
                 self.bring_through_door(Some(target), from);
             }
             Outcome::Teleported { cell, pos, .. } => self.note_relocated(actor, cell, pos),
-            // A placed mine disarmed by the player gives its XP (`crate::experience`).
+            // A placed mine disarmed by the player gives its XP (`crate::experience`), the
+            // Mines Disarmed stat and its challenges' progress; one the player put down
+            // gives none of them, so mines cannot be farmed [hypothesis, #9239: the
+            // original's rule for the player's own mine is not documented,
+            // docs/handoff/observer-checks/9239-own-mine-disarm-xp.md].
             Outcome::Disarmed { .. } if actor == FormId::PLAYER_REF => {
-                self.credit_disarm();
+                if placer == Some(FormId::PLAYER_REF) {
+                    tracing::info!("mines: {target} was the player's own: no disarm XP or Mines Disarmed");
+                } else {
+                    self.credit_disarm();
+                }
                 // The player's tweak picks the disarmed mine up [design: docs/design/tweaks.md].
                 if let (true, Outcome::Disarmed { placed: Some(p), .. }) = (self.tweaks.pick_up_disarmed, &act.outcome) {
                     let p = *p;
@@ -10201,9 +10212,11 @@ impl<'a> Game<'a> {
         let dv = self.dialogue_view();
         let def = dv.info(&info).ok_or_else(|| format!("{info} is not a dialogue line (INFO)"))?;
         let speaker = speaker.or(def.speaker);
-        let pass = self.conditions_pass(&def.conditions, speaker, Some(FormId::PLAYER_REF), &format!("INFO {info}"));
+        // A list a script changed (One111's SetConditionFormOne…, `crate::nvse_one111`).
+        let conds = self.condition_list(crate::nvse_one111::ListKey::One(info), &def.conditions);
+        let pass = self.conditions_pass(&conds, speaker, Some(FormId::PLAYER_REF), &format!("INFO {info}"));
         if !pass && !force {
-            let why = self.explain_conditions(&def.conditions, speaker, Some(FormId::PLAYER_REF));
+            let why = self.explain_conditions(&conds, speaker, Some(FormId::PLAYER_REF));
             return Err(format!("the conditions of {info} do not pass: {}", why.join("; ")));
         }
         if let Some(sp) = speaker {
@@ -10864,9 +10877,8 @@ impl<'a> Game<'a> {
         let mut hidden = Vec::new();
         for (i, c) in def.button_conditions.iter().enumerate() {
             // A list a script changed (One111's SetConditionFormTwo…, `crate::nvse_one111`).
-            let changed = self.one111.lists.get(&crate::nvse_one111::ListKey::Two(message, i as i32)).cloned();
-            let c = changed.as_ref().unwrap_or(c);
-            if !c.is_empty() && !self.conditions_pass(c, Some(FormId::PLAYER_REF), shown_by, &format!("MESG {message} button {i}")) {
+            let c = self.condition_list(crate::nvse_one111::ListKey::Two(message, i as i32), c);
+            if !c.is_empty() && !self.conditions_pass(&c, Some(FormId::PLAYER_REF), shown_by, &format!("MESG {message} button {i}")) {
                 hidden.push(i);
             }
         }
