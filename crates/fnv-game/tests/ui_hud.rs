@@ -92,7 +92,7 @@ fn texts() -> Texts {
         xp_label: "XP".into(),
         xp_level_up: "LEVEL UP".into(),
         needs: ["H20", "FOD", "SLP", "RAD", "LMB"].map(String::from),
-        sneak: None,
+        sneak: None, sneak_warning: false,
         prompt_key: None,
         prompt_verb: None,
         frame: Default::default(),
@@ -353,6 +353,25 @@ fn standing_and_losing_the_prompt_keep_the_last_strings() {
 }
 
 #[test]
+fn the_warning_sneak_words_take_the_alternative_system_colour() {
+    // [observed: hud.md §9] `[CAUTION]` and `[DANGER]` in the HUD's alternative red, the
+    // calm words in its own colour; the colour goes with the string (#9054).
+    let mut ui = fixture();
+    let path = "HUDMainMenu/SneakMeter/sneak_nif/systemcolor";
+    for (word, warning, colour) in [("[HIDDEN]", false, 1.0), ("[CAUTION]", true, 2.0), ("[DANGER]", true, 2.0), ("[DETECTED]", false, 1.0)] {
+        let current = Texts { sneak: Some(word.into()), sneak_warning: warning, ..texts() };
+        ui_hud::write(&mut ui, all_shown(), &current);
+        ui.update();
+        assert_eq!(ui.get_float(path), Some(colour), "{word}");
+    }
+    // Standing keeps the last word and its colour, as it keeps the string.
+    ui_hud::write(&mut ui, all_shown(), &Texts { sneak: Some("[DANGER]".into()), sneak_warning: true, ..texts() });
+    ui_hud::write(&mut ui, Shown { root: true, ..Shown::default() }, &texts());
+    ui.update();
+    assert_eq!(ui.get_float(path), Some(2.0));
+}
+
+#[test]
 fn no_radiation_writes_plus_zero_and_needs_accept_plugin_words() {
     let mut ui = fixture();
     let current = Texts { radiation_value: "+9".into(), ..texts() };
@@ -478,6 +497,26 @@ fn assert_copy_paths(ui: &Ui) {
             ui.find_tile(&format!("HUDMainMenu/HitPoints/*:0/*:0/*:{i}"))
         );
     }
+}
+
+/// The crosshair copy has an alpha to read when its template leaves it out (a mod
+/// crosshair copies it to its own tiles every frame; absent it read -999 and no
+/// crosshair showed); a template's own alpha stays.
+#[test]
+fn the_crosshair_copy_has_an_alpha_to_read() {
+    let ui = copy_tree(&[]);
+    assert_eq!(ui.get_float("HUDMainMenu/ReticleCenter/reticle_center/alpha"), Some(255.0));
+    let files = MemSource::default().with(
+        "menus/hud.xml",
+        r#"<menu name="HUDMainMenu"><class>&hudmainmenu;</class>
+        <template name="template_reticle_center"><image name="reticle_center"><alpha>40</alpha><width>64</width><height>64</height></image></template>
+        <rect name="ReticleCenter"/></menu>"#,
+    );
+    let mut ui = Ui::new();
+    ui.load_menu(&files, "menus/hud.xml").unwrap();
+    ui_hud::build(&mut ui);
+    ui.update();
+    assert_eq!(ui.get_float("HUDMainMenu/ReticleCenter/reticle_center/alpha"), Some(40.0));
 }
 
 #[test]

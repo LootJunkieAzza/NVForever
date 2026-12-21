@@ -79,7 +79,8 @@ use crate::ui_pointer::PointerState;
 use bevy::ui::{RelativeCursorPosition,UiGlobalTransform};
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use fnv_sim::FormId;
-use model::{Command, MenuModel, Mode, Side};
+pub(crate) use model::Mode;
+use model::{Command, MenuModel, Side};
 use nvf_assets::GameData;
 
 /// The open menu, if any: `Some` while in `PlayState::Menu`, and while a barter menu is
@@ -209,14 +210,33 @@ pub(crate) fn sync_quantity_select_short_keys(setting: Option<Res<QuantitySelect
     }
 }
 
+/// The Command Extender's menu switches (`fnv_game::nvse_small`'s
+/// ToggleItemQuantitySuffix and ToggleContainerMenuItemTransfer) onto the open menu's
+/// model, every frame: a script may flip them while the menu is open [hypothesis: 1 means
+/// off; docs/spec-notes/ext-small.md, #9207]. Without scripts both stay at their defaults.
+pub(crate) fn sync_ext_switches(script: Option<Res<crate::script::ScriptState>>, mut active: ResMut<ActiveMenu>) {
+    let (suffix, transfer_off) = script
+        .as_deref()
+        .and_then(|s| s.rt.as_ref())
+        .map_or((true, false), |rt| (!rt.game.small.quantity_suffix_off, rt.game.small.container_transfer_off));
+    let Some(m) = active.bypass_change_detection().0.as_mut() else { return };
+    m.transfer_off = transfer_off;
+    if m.quantity_suffix != suffix {
+        m.quantity_suffix = suffix;
+        // The rows' words change: the menu is drawn again.
+        active.set_changed();
+    }
+}
+
 pub struct MenuPlugin;
 
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
+        install_menu_cursor(app);
         barter_touch::install(app);
         normal_touch::install(app);
         normal_services::install(app);
-        app.configure_sets(Update, WheelHoldSet.before(MenuSystems)).add_systems(Update, wheel_hold.in_set(WheelHoldSet));
+        app.configure_sets(Update, WheelHoldSet.after(PlaySet::Physics).before(MenuSystems)).add_systems(Update, wheel_hold.in_set(WheelHoldSet));
         app.init_resource::<ActiveMenu>()
             .init_resource::<QuantitySelectShortKeys>()
             .insert_resource(DevKeys::from_env())
@@ -239,6 +259,7 @@ impl Plugin for MenuPlugin {
                     scripts_open_teammate_containers,
                     open_menus,
                     sync_quantity_select_short_keys,
+                    sync_ext_switches,
                     keep_menu_state,
                     sync_cards,
                     sync_refresh_items_list,
@@ -252,7 +273,6 @@ impl Plugin for MenuPlugin {
                     .in_set(PlaySet::Ui)
                     .in_set(MenuSystems),
             )
-            .add_systems(OnEnter(PlayState::Menu), release_cursor)
             .add_systems(OnExit(PlayState::Menu), close_menu);
         crate::settings::add_setting(
             app,
@@ -303,7 +323,8 @@ fn f9_opens_nearest_container(
     let pos = space::to_game(cam.translation());
     match model::nearest_container(&sim.world, sim.refs, here.interior.map(FormId), FormId(here.world), pos) {
         Some((id, dist)) => {
-            let name = sim.base_of(id.0).and_then(|b| sim.name(b)).unwrap_or("?");
+            let name = sim.base_of(id.0).and_then(|b| sim.name(b));
+            let name = name.as_deref().unwrap_or("?");
             info!("F10: nearest container {id} ({name}) at {dist:.0} units");
             out.write(OpenContainer { container: id.0 });
         }
@@ -337,8 +358,13 @@ pub fn no_menu(active: Res<ActiveMenu>) -> bool {
     active.0.is_none()
 }
 
-/// The barter menus scripts asked for (ShowBarterMenu), as [`OpenBarter`].
-fn scripts_open_barter(script: Option<ResMut<crate::script::ScriptState>>, mut out: MessageWriter<OpenBarter>) {
+/// The barter menus scripts asked for (ShowBarterMenu), as [`OpenBarter`]. While a
+/// terminal is up the requests wait: the terminal closes for them
+/// (`crate::terminal::leave_for_barter`, #7737) and they open over the world after.
+fn scripts_open_barter(script: Option<ResMut<crate::script::ScriptState>>, terminal: Option<Res<crate::terminal::TerminalScreen>>, mut out: MessageWriter<OpenBarter>) {
+    if terminal.is_some_and(|t| t.0.is_some()) {
+        return;
+    }
     let Some(rt) = script.and_then(|s| s.into_inner().rt.as_mut()) else { return };
     for r in std::mem::take(&mut rt.game.barter_requests) {
         info!("menu: a script opens the barter menu with {} (discount {})", r.merchant, r.discount);
@@ -371,6 +397,19 @@ mod merchant_clear_tests {
         script.rt.as_mut().unwrap().game.extra.entry(merchant).or_default().merchant_container_cleared = true;
         assert_eq!(merchant_stock(Some(&mut script), &mut sim, merchant), merchant);
         assert_eq!(merchant_stock(None, &mut sim, merchant), stock);
+    }
+
+    /// #7358: a container menu learns a Carry Weight only when it is a teammate's, so the
+    /// companion's load shows while trading with it and no other container's does.
+    #[test]
+    fn only_a_teammates_container_gets_its_carry_weight() {
+        let companion = FormId(0x301);
+        let mut sim = SimState::over_placed([crate::sim::placed_ref(companion.0)]);
+        let mut script = crate::script::ScriptState::over_no_plugins();
+        assert_eq!(teammate_capacity(Some(&mut script), &mut sim, companion), None);
+        assert_eq!(teammate_capacity(None, &mut sim, companion), None);
+        script.rt.as_mut().unwrap().game.extra.entry(companion).or_default().teammate = true;
+        assert!(teammate_capacity(Some(&mut script), &mut sim, companion).is_some());
     }
 }
 
@@ -406,6 +445,12 @@ fn barter_skill(script: Option<&mut crate::script::ScriptState>, sim: &mut SimSt
     crate::script::with_world(rt, sim, |rt| fnv_game::functions::actor_value_capped(&mut rt.game, FormId::PLAYER_REF, fnv_game::actor_values::BARTER)) as f32
 }
 
+/// `c`'s Carry Weight when it is the player's teammate, else `None` (#7067, #7358).
+fn teammate_capacity(script: Option<&mut crate::script::ScriptState>, sim: &mut SimState, c: FormId) -> Option<f32> {
+    let rt = script.and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.is_teammate(c))?;
+    Some(crate::script::with_world(rt, sim, |rt| fnv_game::functions::actor_value(&mut rt.game, c, fnv_game::actor_values::CARRY_WEIGHT).unwrap_or(0.0)) as f32)
+}
+
 /// What the No Pip-Boy In Combat tweak reads: the fight, the tweak, the corner line.
 type CombatGate<'w> = (Option<Res<'w, crate::after_combat::AfterCombat>>, Option<Res<'w, crate::tweaks::TweakSettings>>, Option<ResMut<'w, crate::corner_messages::CornerMessages>>);
 
@@ -423,7 +468,7 @@ pub(crate) fn open_menus(
     mut active: ResMut<ActiveMenu>,
     mut sim: ResMut<SimState>,
     script: Option<ResMut<crate::script::ScriptState>>,
-    (locks, crossing): (Option<Res<crate::control::ControlLocks>>, Option<Res<crate::seamless::fade::Held>>),
+    (locks, crossing, idle_hold): crate::seamless::fade::LockSources,
     stats: Option<ResMut<crate::control::LockStats>>,
     wait: Option<Res<crate::wait::WaitMenu>>,
     mut fresh: ResMut<FreshMenu>,
@@ -438,7 +483,7 @@ pub(crate) fn open_menus(
     let mut inv = inventory.read().count() > 0;
     if inv && locks.is_some_and(|l| l.pipboy) {
         // The crossing's own hold (`seamless::fade::HELD`) is not a script's lock (#5771).
-        let by = crate::seamless::fade::lock_holder(crossing.as_deref(), crate::control::group::PIPBOY);
+        let by = crate::seamless::fade::lock_holder(crossing.as_deref(), idle_hold.as_deref(), crate::control::group::PIPBOY);
         info!("menu: the inventory stays shut, {} (Pip-Boy)", by.why());
         if let (Some(mut s), crate::seamless::fade::LockHolder::Script) = (stats, by) {
             s.held[crate::control::group::PIPBOY] += 1;
@@ -468,7 +513,7 @@ pub(crate) fn open_menus(
         info!("menu request ignored: a menu is already open");
         if let Some(b) = barter {
             // Not left open for the scripts either.
-            crate::script::engine_menu_closed(script.as_deref_mut(), Mode::Barter(FormId(b.merchant)));
+            crate::script::engine_menu_closed_in_world(script.as_deref_mut(), Some(&mut sim), Mode::Barter(FormId(b.merchant)));
         }
         return;
     }
@@ -487,6 +532,8 @@ pub(crate) fn open_menus(
             info!("menu: barter with {merchant}: stock in {stock}, Barter skill {skill}");
             let sells = vendor_sells(script.as_deref_mut(), &mut sim, merchant);
             let barter_hidden = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| rt.game.barter_hidden_for(merchant)).unwrap_or_default();
+            // One111's value vectors (ext-one111.md §3.1): the weapons' value at their condition.
+            let value_vectors = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| rt.game.one111_vectors(fnv_game::nvse_one111::vector::VALUE)).unwrap_or_default();
             // Containers in its cell its Allow Sell factions own, or it owns and a script moved
             // there (#6167); not its own still where they were placed.
             let factions = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| rt.game.allow_sell_factions(merchant)).unwrap_or_default();
@@ -494,6 +541,10 @@ pub(crate) fn open_menus(
             MenuModel::open_barter(&mut sim.world, merchant, stock, model::CAPS, skill, b.discount).and_then(|mut m| {
                 if !barter_hidden.is_empty() {
                     m.set_barter_hidden(&mut sim.world, barter_hidden)?;
+                }
+                if !value_vectors.is_empty() {
+                    info!("barter: {} weapon(s) priced by One111 value vectors", value_vectors.len());
+                    m.set_value_vectors(&mut sim.world, value_vectors)?;
                 }
                 if !also_from.is_empty() {
                     let list: Vec<String> = also_from.iter().map(|c| c.to_string()).collect();
@@ -503,13 +554,13 @@ pub(crate) fn open_menus(
                 if let Some(s) = sells {
                     m.set_sells(&mut sim.world, s)?;
                     let held = m.trade.as_ref().map_or(&[][..], |t| &t.withheld[..]);
-                    let list: Vec<String> = held.iter().map(|(i, c)| format!("{} ({c})", model::display_name(sim.world.forms, *i))).collect();
+                    let list: Vec<String> = held.iter().map(|(i, c)| format!("{} ({c})", model::display_name(&sim.world, *i))).collect();
                     info!("barter: {merchant} holds back {} item(s) outside its services: {}", held.len(), if list.is_empty() { "none".into() } else { list.join(", ") });
                 }
                 // Its own items lying loose in its cell, offered too (`model::owned_loose`, #3350).
                 let loose = model::owned_loose(&sim.world, merchant);
                 if !loose.is_empty() {
-                    let names: Vec<String> = loose.iter().filter_map(|r| sim.world.peek(*r).map(|s| s.base).or_else(|| sim.refs.get(*r).map(|p| p.base))).map(|i| model::display_name(sim.world.forms, i)).collect();
+                    let names: Vec<String> = loose.iter().filter_map(|r| sim.world.peek(*r).map(|s| s.base).or_else(|| sim.refs.get(*r).map(|p| p.base))).map(|i| model::display_name(&sim.world, i)).collect();
                     info!("barter: {merchant} also offers {} owned loose item(s) lying in its cell: {}", loose.len(), names.join(", "));
                 }
                 Ok(m)
@@ -534,11 +585,15 @@ pub(crate) fn open_menus(
             })
         }
         (None, Some(c)) => {
+            // A teammate's Carry Weight from the start, so its menu shows its load against it
+            // (`look::half_figure`, #7358).
+            let capacity = teammate_capacity(script.as_deref_mut(), &mut sim, FormId(c.container));
             // A co-op guest's container: the host's quest items are not listed.
             let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
             let guest = game.is_some_and(|g| g.coop_guest);
             MenuModel::open_container(&mut sim.world, FormId(c.container)).and_then(|mut m| {
                 m.respawn_warning = container_respawn_warning(&sim.world, FormId(c.container), game.map(|g| &g.mod_files));
+                m.teammate_capacity = capacity;
                 if guest {
                     m.guest = true;
                     m.refresh(&mut sim.world)?;
@@ -569,7 +624,7 @@ pub(crate) fn open_menus(
             // ShowBarterMenu already dispatched its open callback, which can open
             // a tutorial over Barter before this request reaches the engine.
             if !barter.is_some_and(|request| request.opened_in_game) {
-                crate::script::engine_menu_opened(script, m.mode);
+                crate::script::engine_menu_opened_in_world(script, Some(&mut sim), m.mode);
             }
             // The player's tweak: the world (and the player) runs on while the Pip-Boy comes
             // up; `keep_menu_state` stops it once the arm is up [design: docs/design/tweaks.md].
@@ -589,7 +644,7 @@ pub(crate) fn open_menus(
         Err(e) => {
             warn!("menu: cannot open: {e}");
             if let Some(b) = barter {
-                crate::script::engine_menu_closed(script, Mode::Barter(FormId(b.merchant)));
+                crate::script::engine_menu_closed_in_world(script, Some(&mut sim), Mode::Barter(FormId(b.merchant)));
             }
         }
     }
@@ -631,11 +686,64 @@ fn keep_menu_state(
 /// Frames the Move During the Pip-Boy's Opening tweak waits for the arm to start up.
 const RAISE_START_FRAMES: u8 = 3;
 
-fn release_cursor(mut cursor: Query<&mut CursorOptions, With<PrimaryWindow>>) {
+fn install_menu_cursor(app: &mut App) {
+    app.add_systems(OnEnter(PlayState::Menu), release_cursor);
+    #[cfg(target_os = "windows")]
+    app.add_systems(PostUpdate, center_released_cursor);
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Component)]
+struct PendingMenuCenter(Option<Vec2>);
+
+#[cfg(target_os = "windows")]
+type MenuCursorWindow<'w> = (
+    Entity, Ref<'w, PendingMenuCenter>, &'w mut Window, &'w CursorOptions,
+    Has<PrimaryWindow>, Has<bevy::winit::CursorPositionRequest>,
+);
+
+#[cfg(target_os = "windows")]
+fn center_released_cursor(
+    mut commands: Commands,
+    state: Res<State<PlayState>>,
+    pad: Option<Res<crate::pad::pointer::PadPointer>>,
+    mut windows: Query<MenuCursorWindow>,
+) {
+    for (entity, pending, mut window, cursor, primary, scripted) in &mut windows {
+        // [design] bevy_winit Last sends positions before grab changes. Allow one
+        // Last to clear the old Win32 clip before sending a position.
+        let size = window.resolution.physical_size();
+        let valid = primary && !scripted && *state.get() == PlayState::Menu
+            && window.focused && cursor.visible && cursor.grab_mode == CursorGrabMode::None
+            && !crate::pad::pointer::asleep(pad.as_deref()) && size.min_element() > 0
+            && window.physical_cursor_position() == pending.0;
+        if valid && pending.is_added() {
+            continue;
+        }
+        commands.entity(entity).remove::<PendingMenuCenter>();
+        if valid {
+            window.set_physical_cursor_position(Some(size.as_dvec2() * 0.5));
+        }
+    }
+}
+
+fn release_cursor(
+    mut cursor: Query<(Entity, &mut CursorOptions, Option<&Window>), With<PrimaryWindow>>,
+    #[cfg(target_os = "windows")] mut commands: Commands,
+    #[cfg(target_os = "windows")] pad: Option<Res<crate::pad::pointer::PadPointer>>,
+) {
     if cfg!(target_os = "android") {
         return;
     }
-    if let Ok(mut c) = cursor.single_mut() {
+    if let Ok((_entity, mut c, _window)) = cursor.single_mut() {
+        #[cfg(target_os = "windows")]
+        if !c.visible && c.grab_mode == CursorGrabMode::Confined
+            && !crate::pad::pointer::asleep(pad.as_deref())
+        {
+            if let Some(window) = _window.filter(|w| w.focused) {
+                commands.entity(_entity).insert(PendingMenuCenter(window.physical_cursor_position()));
+            }
+        }
         if !c.visible || c.grab_mode != CursorGrabMode::None {
             c.visible = true;
             c.grab_mode = CursorGrabMode::None;
@@ -674,12 +782,13 @@ fn close_menu(
 ) {
     if let Some(m) = active.0.take() {
         let mut script = script.map(|s| s.into_inner());
+        let mut sim = sim.map(|s| s.into_inner());
         // A companion whose outfit was taken or who was given armour puts on the best he
         // carries (#6092).
-        if let (Mode::Container(c), true, Some(rt), Some(mut sim)) = (m.mode, m.moved_items, script.as_mut().and_then(|s| s.rt.as_mut()), sim) {
-            crate::script::with_world(rt, &mut sim, |rt| fnv_game::functions::review_after_trade(&mut rt.game, c));
+        if let (Mode::Container(c), true, Some(rt), Some(sim)) = (m.mode, m.moved_items, script.as_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
+            crate::script::with_world(rt, sim, |rt| fnv_game::functions::review_after_trade(&mut rt.game, c));
         }
-        crate::script::engine_menu_closed(script, m.mode);
+        crate::script::engine_menu_closed_in_world(script, sim, m.mode);
     }
     for e in &roots {
         commands.entity(e).despawn();
@@ -1383,6 +1492,13 @@ fn publish_jip_menus(mut active: ResMut<ActiveMenu>, script: Option<ResMut<crate
     apply_jip_barter_overrides(&mut active, rt, &mut sim);
 }
 
+/// Whether this command drops items and the loaded rounds of the weapon in hand go with it:
+/// a drop (or the "How many?" prompt's Ok for one) with another player in the game (`coop`).
+fn drop_takes_rounds(cmd: Command, asked: Option<Command>, coop: bool) -> bool {
+    let drop = |c: Command| matches!(c, Command::Drop | Command::DropSingle | Command::DropStack);
+    coop && (drop(cmd) || (cmd == Command::AmountOk && asked.is_some_and(drop)))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_input(
     mut input: MessageReader<MenuInput>,
@@ -1397,7 +1513,7 @@ fn apply_input(
     (mut taken, mut stolen): (MessageWriter<crate::crime::ItemsTaken>, MessageWriter<crate::pickpocket::Pickpocketed>),
     mut held: ResMut<PromptKeys>,
     after: Option<Res<crate::after_combat::AfterCombat>>,
-    combat: Option<Res<crate::combat::Combat>>,
+    (combat, coop): (Option<Res<crate::combat::Combat>>, Option<Res<crate::lobby::LobbyState>>),
     (mut mobile_barter, mut normal_barter): (barter_touch::Commits, normal_touch::Commits),
     mut physical_meter:Query<&mut PhysicalMeterPaint>,
     tutorial: Option<Res<crate::tutorial_menu::TutorialView>>,
@@ -1462,9 +1578,7 @@ fn apply_input(
             // A teammate's Carry Weight, before every command that moves items: what the
             // player gives it stops there, tweak or not (#7067).
             if let (true, Mode::Container(c)) = (moves_items, m.mode) {
-                let cap = script.as_mut().and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.is_teammate(c)).map(|rt| {
-                    crate::script::with_world(rt, &mut sim, |rt| fnv_game::functions::actor_value(&mut rt.game, c, fnv_game::actor_values::CARRY_WEIGHT).unwrap_or(0.0)) as f32
-                });
+                let cap = teammate_capacity(script.as_deref_mut(), &mut sim, c);
                 m.teammate_capacity = cap;
                 if matches!(cmd, Command::One | Command::Select(..)) {
                     let tweak = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.quantity_companion_cap);
@@ -1538,7 +1652,18 @@ fn apply_input(
                     game.itr_before_weapon_stack_drop(FormId::PLAYER_REF, item, count, pick);
                 }
             });
+            // With another player in the game, a drop of the weapon in hand records its loaded
+            // rounds on the dropped unit (they are in the combat cycle, not on the inventory's
+            // unit), so the pickup is the same weapon with the same load. The rounds are
+            // already among the carried ammo and the receiver's load is capped by its own
+            // ammo: they do not move. Alone (the switch on or not) it is as it was: the
+            // dropped weapon reloads from the carried rounds.
+            let dropping = drop_takes_rounds(cmd, quantity_before.map(|q| q.cmd), coop.as_deref().is_some_and(|c| c.players.len() > 1));
+            let stashed = combat.as_deref().filter(|_| dropping).and_then(|c| c.stash_loaded(&mut sim.world));
             let a = m.apply(&mut sim.world, cmd);
+            if let Some((w, prev)) = stashed {
+                crate::combat::unstash_magazine(&mut sim.world, w, prev);
+            }
             let refreshed_rows = a.changed
                 || m.folder != folder_before
                 || matches!(
@@ -1605,6 +1730,12 @@ fn apply_input(
                     rt.game.count_stat(fnv_game::misc_stats::BARTER_AMOUNT_TRADED, f64::from(a.traded));
                 }
             }
+            // xNVSE's OnSell, once per line that changed hands (`fnv_game::xnvse_sell_event`).
+            if !a.sold.is_empty() {
+                if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
+                    crate::script::with_world(rt, &mut sim, |rt| rt.game.sold(&a.sold));
+                }
+            }
             // Picking a pocket: the pickpocket rules judge it (`crate::pickpocket`). A live
             // explosive placed is armed now, and the pocket listed again, before the next
             // command reads its rows (#1640).
@@ -1656,7 +1787,7 @@ fn apply_input(
                     next.set(PlayState::Playing);
                 } else if let Some(m) = active.0.take() {
                     // Over a conversation: it goes on (the drawing goes with the model).
-                    crate::script::engine_menu_closed(script.as_deref_mut(), m.mode);
+                    crate::script::engine_menu_closed_in_world(script.as_deref_mut(), Some(&mut sim), m.mode);
                 }
                 return;
             }
@@ -1737,11 +1868,11 @@ fn draw(
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
     glyphs: Res<crate::pad::PadGlyphs>,
-    mut kit: Local<Option<look::Kit>>,
+    mut kit: Local<crate::interface::Kept<look::Kit>>,
     (combat, play, mut script): DrawSources,
     mut forms: Local<Option<crate::pipboy::stats::read::Forms>>,
     (tiles, mut was_tiled, tile_menu, barter_tiles, inventory_tiles): DrawTiles,
-    (readability,mut last_text_size):(Option<Res<crate::menu_readability::MenuReadability>>,Local<f32>),
+    (readability,mut last_text_size,mut last_view):(Option<Res<crate::menu_readability::MenuReadability>>,Local<f32>,Local<crate::vector_menu::DrawnFor>),
     (mut physical_meter,environment,mut repaint_input):(PhysicalMeterNodes,PhysicalMeterEnvironment,MessageReader<MenuInput>),
 ) {
     // Drain even on unchanged/absent-menu early returns; queued input is not proof
@@ -1785,11 +1916,14 @@ fn draw(
     let text_size=if active.0.as_ref().is_some_and(|m|matches!(m.mode,Mode::Barter(_))) {
         readability::size(readability.as_deref(),crate::menu_readability::MenuKind::Barter)
     } else {1.0};
-    if !active.is_changed() && !roots.is_empty() && (tiled, item_tiled) == *was_tiled && *last_text_size==text_size && !changed_presentation {
+    // The view and the letters too (`crate::vector_menu::DrawnFor`).
+    let view = crate::vector_menu::drawn_for();
+    if !active.is_changed() && !roots.is_empty() && (tiled, item_tiled) == *was_tiled && *last_text_size==text_size && *last_view==view && !changed_presentation {
         return;
     }
     *was_tiled = (tiled, item_tiled);
     *last_text_size=text_size;
+    *last_view=view;
     if let Some(e)=retained {commands.entity(e).remove::<ChildOf>();}
     for e in &roots {
         commands.entity(e).despawn();
@@ -1800,7 +1934,7 @@ fn draw(
         return;
     }
     let bc = crate::interface::bc_supported(formats.as_deref());
-    let kit = kit.get_or_insert_with(|| look::Kit::load(data.as_deref(), &mut images, bc));
+    let kit = kit.get_or_make(|| look::Kit::load(data.as_deref(), &mut images, bc));
     kit.set_text_size(text_size);
     // The lists' scroll positions follow the rows drawn (`MenuModel::pointer_pick`).
     if m.mode != Mode::Inventory && !item_tiled {
@@ -1847,7 +1981,7 @@ fn draw(
             let words = look::quantity_words(script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game));
             // The player's tweaks: the price in a barter, the weight in a container [design: docs/design/tweaks.md].
             let t = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| (rt.game.tweaks.quantity_shows_price, rt.game.tweaks.quantity_shows_weight));
-            let row = m.list(q.side).rows.get(q.row);
+            let row = m.quantity_row(q);
             let (price, weight) = match (m.mode, t) {
                 (Mode::Barter(_), Some((true, _))) => (row.and_then(|r| r.price), None),
                 (Mode::Container(_), Some((_, true))) => (None, row.and_then(|r| r.weight)),
@@ -1869,6 +2003,25 @@ fn draw(
             });
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod drop_rounds_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_co_op_drop_takes_the_loaded_rounds() {
+        for cmd in [Command::Drop, Command::DropSingle, Command::DropStack] {
+            assert!(drop_takes_rounds(cmd, None, true), "{cmd:?} in co-op");
+            assert!(!drop_takes_rounds(cmd, None, false), "{cmd:?} in single player is as it was");
+        }
+        // The "How many?" prompt's Ok for a drop (6 or more alike open it), in co-op only.
+        assert!(drop_takes_rounds(Command::AmountOk, Some(Command::Drop), true));
+        assert!(!drop_takes_rounds(Command::AmountOk, Some(Command::Drop), false), "single player");
+        assert!(!drop_takes_rounds(Command::AmountOk, Some(Command::One), true), "a take is no drop");
+        assert!(!drop_takes_rounds(Command::AmountOk, None, true));
+        assert!(!drop_takes_rounds(Command::Accept, None, true));
     }
 }
 
@@ -1986,6 +2139,21 @@ mod wheel_hold_tests {
         assert_eq!(run_barter_key(true, KeyCode::KeyD), vec![Command::Focus(Side::Container)]);
         assert_eq!(run_barter_key(true, KeyCode::Enter), vec![Command::One]);
         assert_eq!(run_barter_key(true, KeyCode::Space), vec![Command::Accept]);
+        // W/S still move the selection.
+        assert_eq!(run_barter_key(true, KeyCode::KeyW), vec![Command::Up]);
+        assert_eq!(run_barter_key(true, KeyCode::KeyS), vec![Command::Down]);
+        // The controller's X presses the key that accepts, on or off (#6522: on, it pressed
+        // A, which moved the focus left), and the Accept hint names that key.
+        let barter = crate::pad::at_menu(crate::script::MENU_BARTER);
+        for wasd in [false, true] {
+            let x = crate::pad::menu_key_at_with(GamepadButton::West, barter, wasd).unwrap();
+            assert_eq!(run_barter_key(wasd, x), vec![Command::Accept], "wasd {wasd}");
+            let shown = crate::pad::accept_keys(wasd)[0];
+            assert_eq!(run_barter_key(wasd, shown), vec![Command::Accept], "wasd {wasd}");
+            assert_eq!(crate::pad::hint_as(crate::pad::accept_keys(wasd), barter, crate::pad::Labels::Xbox), "X)");
+        }
+        assert_eq!(crate::pad::accept_hint("A)", barter, false), "A)");
+        assert_eq!(crate::pad::accept_hint("A)", barter, true), "Space)");
 
         let run_qty_key = |wasd: bool, key: KeyCode| -> Vec<Command> {
             let mut app = App::new();
@@ -1994,6 +2162,8 @@ mod wheel_hold_tests {
                 cmd: Command::One,
                 side: Side::Player,
                 row: 0,
+                item: None,
+                units: None,
                 max: 5,
                 amount: 2,
                 label: None,
@@ -2029,6 +2199,91 @@ mod wheel_hold_tests {
         assert_eq!(run_qty_key(true, KeyCode::KeyD), vec![Command::AmountStep(1)]);
         assert_eq!(run_qty_key(true, KeyCode::Enter), vec![Command::AmountOk]);
         assert_eq!(run_qty_key(true, KeyCode::Space), vec![Command::AmountOk]);
+    }
+
+    #[cfg(target_os = "windows")]
+    fn menu_release_app(width: u32, height: u32, dpi: f32) -> (App, Entity) {
+        use bevy::window::WindowResolution;
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<PlayState>();
+        install_menu_cursor(&mut app);
+        let mut window = Window {
+            resolution: WindowResolution::new(1360, 768).with_scale_factor_override(dpi),
+            focused: true,
+            ..default()
+        };
+        window.set_physical_cursor_position(Some((680.0, 384.0).into()));
+        window.resolution.set_physical_resolution(width, height);
+        let id = app.world_mut().spawn((PrimaryWindow, window, CursorOptions {
+            visible: false, grab_mode: CursorGrabMode::Confined, ..default()
+        })).id();
+        app.world_mut().resource_mut::<NextState<PlayState>>().set(PlayState::Menu);
+        (app, id)
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn release_cursor_precedes_resized_surface_warp() {
+        use crate::pipboy::{SCREEN_CROP, SCREEN_IMAGE_H, crop_point};
+        #[derive(Resource, Default)]
+        struct Backend { released: bool, warps: usize, cached: Option<Vec2> }
+        // Mirror bevy_winit Last: position writes run before grab changes.
+        fn positions(w: Single<&Window>, mut backend: ResMut<Backend>) {
+            if w.physical_cursor_position() != backend.cached {
+                backend.cached = w.physical_cursor_position();
+                assert!(backend.released, "warp attempted while the old clip was active");
+                backend.warps += 1;
+            }
+        }
+        fn options(c: Single<&CursorOptions>, mut backend: ResMut<Backend>) {
+            backend.released = c.grab_mode == CursorGrabMode::None && c.visible;
+        }
+        for (width, height) in [(3440, 1369), (1920, 1080)] {
+            for dpi in [1.0, 1.5] {
+                let (mut app, id) = menu_release_app(width, height, dpi);
+                app.insert_resource(Backend { cached: Some(Vec2::new(680.0, 384.0)), ..default() }).add_systems(Last, (positions, options).chain());
+                app.update();
+                assert!(app.world().resource::<Backend>().released);
+                assert_eq!(app.world().resource::<Backend>().warps, 0);
+                app.update();
+                assert_eq!(app.world().resource::<Backend>().warps, 1);
+                let center = Vec2::new(width as f32, height as f32) * 0.5;
+                let size = SCREEN_CROP * (height as f32 * (SCREEN_IMAGE_H / 960.0).min(0.92) / SCREEN_CROP.y);
+                let point = app.world().get::<Window>(id).unwrap().physical_cursor_position().unwrap();
+                assert_eq!(point, center);
+                assert!(crop_point(point, center, size).unwrap().abs_diff_eq(SCREEN_CROP * 0.5, 0.001));
+                assert!(app.world().get::<PendingMenuCenter>(id).is_none());
+                let moved = Vec2::new(150.0, 200.0);
+                app.world_mut().get_mut::<Window>(id).unwrap().set_cursor_position(Some(moved));
+                app.update();
+                assert_eq!(app.world().get::<Window>(id).unwrap().cursor_position(), Some(moved));
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn release_cursor_cancels_on_input_focus_loss_or_exit() {
+        use crate::pad::pointer::{Frame, PadPointer, step};
+        for case in 0..5 {
+            let (mut app, id) = menu_release_app(3440, 1369, 1.0);
+            app.update();
+            assert!(app.world().get::<PendingMenuCenter>(id).is_some());
+            match case {
+                0 => app.world_mut().get_mut::<Window>(id).unwrap().set_cursor_position(Some(Vec2::ONE)),
+                1 => app.world_mut().get_mut::<Window>(id).unwrap().focused = false,
+                2 => app.world_mut().insert_resource(step(PadPointer::default(), Frame {
+                    controller: true, pad: true, ..default()
+                })),
+                3 => app.world_mut().resource_mut::<NextState<PlayState>>().set(PlayState::Playing),
+                _ => app.world_mut().get_mut::<CursorOptions>(id).unwrap().grab_mode = CursorGrabMode::Confined,
+            }
+            let before = app.world().get::<Window>(id).unwrap().physical_cursor_position();
+            app.update();
+            assert!(app.world().get::<PendingMenuCenter>(id).is_none());
+            assert_eq!(app.world().get::<Window>(id).unwrap().physical_cursor_position(), before);
+        }
     }
 
     #[test]

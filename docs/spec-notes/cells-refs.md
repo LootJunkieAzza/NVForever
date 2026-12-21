@@ -173,6 +173,19 @@ Open/Close rather than Travel, its FULL supplies Ladder, and absent XATO leaves
 the action unchanged. Default activation toggles that reference's open state.
 [hypothesis, #2528] The opposite body-side placement explains why the plain member
 wins from the landing; exact surface ordering cannot be proved from OBND alone.
+
+**A plain door yields to a load door in its place.** [design, #2528:
+`activate/pick.rs::{to_load_twin,load_twin}`, `TWIN_REACH`] When the crosshair picks
+a door with no XTEL and a door with an XTEL stands in the same cell within 8 units of
+its origin (the nearest such), the load door is the target instead, so the landing
+offers the teleporting ladder `00164C64` and E takes the player along it. A double
+door's leaves stand a leaf's width apart, so they are untouched; the load door must be
+activatable now (present, not refused or disabled), else the plain door stays. The
+plain door is not removed and a script can still activate it by reference.
+[hypothesis] The original offers the teleporting member from the landing (the
+player's report on #2528: the original's ladder takes the player down); observer
+check 171 asks which member and prompt it shows from each side. Smoke scenario
+`helipad-ladder-landing-crosshair` repeats the 2026-11-14 sweep's look 7.
 Whether the original offers this plain door or suppresses it is still unknown.
 
 **No documented animation-based exclusion.** [documented: offline GECK wiki,
@@ -222,7 +235,7 @@ picked through that floor by the bounds fallback. It can still win through the
 down through the floor cannot select the buried door. The transformed OBND above
 does not prove that the actual top ladder geometry is wholly buried.
 
-**Sweep and activation checks.** [design: `tools/smoke/scenarios.toml`,
+**Sweep and activation checks.** [design: `tools/smoke/scenarios/`,
 `engine/nvf-play/src/test_aid/activation_sweep.rs`, `reticle.rs::draw`]
 `helipad-ladder-top-crosshair` uses three configured standing spots and three
 headings per spot (the configured heading, plus/minus 30 degrees), at pitch
@@ -252,7 +265,7 @@ the supplied run settled spot 3 below the deck, as recorded above.
 activation target. [documented: offline GECK wiki GetCrosshairRef,
 https://geckwiki.com/index.php?title=GetCrosshairRef, snapshot 2026-10-28]
 The documented query includes non-activatable references and ignores objects
-without collision. [design: `tools/smoke/scenarios.toml`] The unchanged
+without collision. [design: `tools/smoke/scenarios/`] The unchanged
 `helipad-ladder-top-direct`, `helipad-ladder-bottom-crosshair` and
 `helipad-ladder-bottom-direct` scenarios retain their separate E/direct paths;
 their console XATO diagnostic is an override, not necessarily the drawn prompt.
@@ -292,9 +305,23 @@ read/refusal evidence [design: evidence boundary, #2538].
 [design, #2538: `World::lock_source`, `World::lock_of` in `crates/fnv-sim/src/world.rs`]
 A DOOR reference with XTEL and no own lock uses the direct partner's lock, including
 its runtime state, level and key. All readers use that lookup: activation (hand or
-script), HUD prompt, script queries, picking, package doors, quest routes and NPC
-navigation. Read-only lookup does not materialise either reference. No extra lock
-is saved: the partner remains the source. Existing snapshots keep their format.
+script), HUD prompt, script queries, picking, package doors and quest routes. Read-only
+lookup does not materialise either reference. No extra lock is saved: the partner
+remains the source. Existing snapshots keep their format.
+
+[hypothesis, #9013] NPC navigation is the exception: path planning, the check at the
+door and the "closed by door" log line read each side's own lock only
+(`World::own_lock`), so an actor walks out through a load door with no lock of its own
+though its partner is locked. Coming in through the locked side stays closed to it, as
+before (key, ownership and the configured overrides). Evidence [observed: Fallout3.esm
+records, read for #9013]: `MechanistRef` is placed in Forge03, whose only way out,
+`ElevatorForge03to01REF` (0x0003D811), has no XLOC; its partner `ElevatorForge01to03REF`
+(0x0003D3DF) is locked, level 75, and is unlocked only by a player trigger in Forge01,
+the MS02 raid stage and a later package. MS02's battle at the start of the game expects
+him to walk out to Canterbury Commons. The partner rule made his battle package
+unreachable, the next package disabled him and the battle repeated a line forever.
+Whether the original lets actors past that way, or TTW gives the Forge03 side a lock
+of its own, is observer check 9013.
 
 [hypothesis, #2538: not tested in capture run15b_a] A key, pick or script `Unlock`
 through either side unlocks that one source lock. `Lock` on the lockless side creates
@@ -316,7 +343,8 @@ so NPC navigation refreshes its door keys; no partner lock is copied locally.
 [design: synthetic tests, #2538] `load_door_lock` tests in fnv-sim, fnv-game,
 fnv-ai and nvf-play cover refusal without movement, key/pick/script unlock, source
 identity, script key replacement without changing access or level, own-lock
-precedence, save restoration, prompts and navigation. Smoke
+precedence, save restoration, prompts and navigation (fnv-ai's
+`a_load_door_with_no_lock_of_its_own_lets_actors_out_past_its_partners_lock`, #9013). Smoke
 `repconn-load-door-lock` exercises the reported tunnel door; it was written without
 running the game.
 

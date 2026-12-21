@@ -1,8 +1,8 @@
 //! The small extender plugins (#1020), CacheUI's last eight (#1013), Anh's last two on
 //! the game (#1015) and NX_GetQVEVFL (#1017): BookMenu, ButcherPete, ClimateControl,
 //! Command Extender, HotReload, Overcharge, PostalOut, TTW, Stewie's Tweaks, hNVSE and
-//! yUI [documented: each page in the wiki export; docs/spec-notes/ext-small.md]. None of
-//! these plugins is installed in the probe game, so nothing here is observed. What the
+//! yUI [documented: each page in the wiki export; docs/spec-notes/ext-small.md]. Project
+//! Nevada observations come from wave_pn_nvse_probes.json (2026-12-13). What the
 //! game does not model (a plugin's own configuration, the GECK, hot reload, a file
 //! written beside the game) returns the page's "nothing" value [decision, tagged at each
 //! arm]. Changes last for the session.
@@ -113,11 +113,11 @@ pub struct SmallState {
     /// not claiming NVR parity; #6754).
     pub nvr_float_settings: HashMap<(String, String), f64>,
     pub nvr_string_settings: HashMap<(String, String), String>,
-    /// SetFOVRatio's `current fov` and `strength`, for the engine's aiming field of view
-    /// (follow-up: the engine does not read it yet).
+    /// SetFOVRatio's `current fov` and `strength`, read by the engine's aiming field of
+    /// view (`Combat::sight_fov_with`; #9194).
     pub fov_ratio: Option<(f64, f64)>,
-    /// Command Extender's switches, for the engine's menus and muzzle flashes
-    /// (follow-up: the engine does not read them yet).
+    /// Command Extender's switches, for the engine's menus and muzzle flashes. The
+    /// menus read the first two (nvf-play `crate::menu::sync_ext_switches`, #9207).
     pub container_transfer_off: bool,
     pub quantity_suffix_off: bool,
     pub muzzle_lights_off: bool,
@@ -184,11 +184,15 @@ impl Game<'_> {
         for f in calls {
             self.small_run(&f);
         }
-        // SetTileScript: each frame while the trait is not zero [documented].
-        let scripts = self.small.tile_scripts.clone();
-        for (path, f) in scripts {
-            if self.ui_tree.get_float(&path).is_some_and(|v| v != 0.0) {
-                self.small_run(&f);
+        // SetTileScript: each frame while the trait is not zero [documented]. With no
+        // scripts there is nothing to read, so the copy taken to keep the two borrows
+        // apart is skipped.
+        if !self.small.tile_scripts.is_empty() {
+            let scripts = self.small.tile_scripts.clone();
+            for (path, f) in scripts {
+                if self.ui_tree.get_float(&path).is_some_and(|v| v != 0.0) {
+                    self.small_run(&f);
+                }
             }
         }
         self.typewriter_tick();
@@ -240,6 +244,23 @@ impl Game<'_> {
         for (k, field) in ["nw_cell_x", "nw_cell_y", "se_cell_x", "se_cell_y"].iter().enumerate() {
             match crate::nvse::record_value(self, w, "MNAM", field) {
                 Some(XVal::Num(x)) => out[k] = x as i32,
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+
+    /// The map cells SetWorldspaceMapBounds set on a worldspace (north-west X and Y,
+    /// south-east X and Y), or `None` while the record's own MNAM stands: the Pip-Boy's
+    /// map reads the record once and applies this on top (#9195) [design].
+    pub fn world_map_bounds_override(&self, w: FormId) -> Option<[i32; 4]> {
+        if self.field_overrides.is_empty() {
+            return None;
+        }
+        let mut out = [0; 4];
+        for (k, field) in ["nw_cell_x", "nw_cell_y", "se_cell_x", "se_cell_y"].iter().enumerate() {
+            match self.field_overrides.get(&(w, format!("MNAM/{field}"))) {
+                Some(XVal::Num(x)) => out[k] = *x as i32,
                 _ => return None,
             }
         }
@@ -497,8 +518,8 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             zero
         }
         // `current strength`: kept for the engine's aiming field of view, "WeaponFOV +
-        // ((Current - 75) * (Ratio))" [documented: SetFOVRatio; follow-up: the engine's
-        // aiming camera does not read it yet].
+        // ((Current - 75) * (Ratio))" [documented: SetFOVRatio; the engine's aiming field
+        // of view applies it: Combat::sight_fov_with, #9194].
         "setfovratio" => {
             g.small.fov_ratio = Some((num(args, 0, 75.0), num(args, 1, 0.0).clamp(0.0, 1.0)));
             zero
@@ -844,8 +865,8 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             list(g, out)
         }
         // `world nwX nwY seX seY`: the worldspace's map cells (WRLD MNAM), read by every
-        // reader of the record [documented: SetWorldspaceMapBounds; follow-up: the
-        // engine's Pip-Boy map reads its bounds once].
+        // reader of the record [documented: SetWorldspaceMapBounds]; the Pip-Boy's map
+        // takes them through `world_map_bounds_override` (#9195).
         "setworldspacemapbounds" => {
             if let Some(w) = form(args, 0).filter(|&w| g.data.sigs.get(&w).is_some_and(|s| s == b"WRLD")) {
                 for (k, field) in ["nw_cell_x", "nw_cell_y", "se_cell_x", "se_cell_y"].iter().enumerate() {
@@ -876,7 +897,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // - Metadata trait names (`"template"`, `"systemcolor"`, `"category"`, `"name"`,
         //   `"tab"`, `"count"`) return `""` on `ySIGetTrait` and `0` (rejected no-op) on
         //   `ySISetTrait` (`w4e_02_ysi_metadata_traits`).
-        "ysigettrait" | "ysisettrait" => {
+        "ysigettagtrait" | "ysigettrait" | "ysisettrait" => {
             const UNMATCHED_ICON: &str = "interface\\icons\\Misc_Unknown.dds";
             let set = name == "ysisettrait";
             let trait_name = text(args, 0).to_ascii_lowercase();
@@ -950,7 +971,8 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                     // loaded-JSON Misc_Unknown.dds / absent-JSON "" fallback.
                     "icon" | "filename" => {
                         let fallback = |g: &mut Game<'_>| {
-                            if crate::ysi_filename::has_loaded_book(g) {
+                            // [design] Quick Loot needs an empty result on a miss.
+                            if name != "ysigettagtrait" && crate::ysi_filename::has_loaded_book(g) {
                                 UNMATCHED_ICON.to_string()
                             } else {
                                 String::new()
@@ -1013,6 +1035,43 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             g.small.smooth_ironsights_values.insert(idx, val);
             yes(true)
         }
+        // ---- Project Nevada (`pn_nvse`) clean-room shims ----
+        // [observed] wpn_02 through wpn_05, docs/spec-notes/ext-small.md.
+        // Pass forms explicitly. Base-object dot calls failed in the live console.
+        "pn_getprojectileexplosion" => {
+            let proj = resolve_base_of_sig(g, form(args, 0), b"PROJ");
+            XVal::Ref(proj.and_then(|p| g.projectile_traits(p)).and_then(|t| t.explosion).map_or(0, |e| e.0))
+        }
+        "pn_getexplosiondamage" => {
+            let expl = resolve_base_of_sig(g, form(args, 0), b"EXPL");
+            XVal::Num(expl.and_then(|e| g.explosion_traits(e)).map_or(0.0, |t| f64::from(t.damage)))
+        }
+        "pn_getexplosionforce" => {
+            let expl = resolve_base_of_sig(g, form(args, 0), b"EXPL");
+            XVal::Num(expl.and_then(|e| g.explosion_traits(e)).map_or(0.0, |t| f64::from(t.force)))
+        }
+        "pn_setexplosionforce" => {
+            let expl = resolve_base_of_sig(g, form(args, 1), b"EXPL");
+            let val = args.first().and_then(|v| v.num().ok()).map(|x| x as f32).filter(|x| x.is_finite());
+            if let (Some(e), Some(x)) = (expl, val) {
+                g.field_overrides.insert((e, "DATA/force".into()), XVal::Num(f64::from(x)));
+            }
+            zero
+        }
+        "pn_listclear" => {
+            // [design] Guard non-FLST inputs. Caps crashed the original game in an earlier isolated run.
+            if let Some(l) = resolve_base_of_sig(g, form(args, 0), b"FLST") {
+                g.edited_list(l).clear();
+            }
+            zero
+        }
+        "pn_setconditiondamagepenalty" => {
+            if let Some(m) = args.first().and_then(|v| v.num().ok()).filter(|m| (0.0..=1.0).contains(m)) {
+                // [design] Apply the PN slope to gameplay while preserving JIP readback.
+                g.other.jip11.pn_condition_penalty = Some(m as f32);
+            }
+            zero
+        }
         // ---- New Vegas Reloaded settings shims ----
         // `NVRGetSetting`, `NVRSetSetting`, and `NVRSetSettingS` names and their
         // `section key [value]` arguments are [observed: read from `SCTX` (script
@@ -1068,6 +1127,17 @@ fn smooth_ironsights_index(args: &[XVal]) -> Option<i32> {
         return None;
     }
     Some(x as i32)
+}
+
+/// Resolve a form or placed/spawned reference to a base form (or `TempCloneForm` clone)
+/// whose record signature matches `sig`.
+fn resolve_base_of_sig(g: &Game, raw: Option<FormId>, sig: &[u8; 4]) -> Option<FormId> {
+    let f = raw?;
+    if g.data.sig(g.unclone(f)) == Some(*sig) {
+        return Some(f);
+    }
+    let base = crate::functions::base_of(g, f)?;
+    (g.data.sig(g.unclone(base)) == Some(*sig)).then_some(base)
 }
 
 /// A form in a decoded field: a number or a "0x…" string.

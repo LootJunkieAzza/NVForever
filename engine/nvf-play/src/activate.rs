@@ -58,7 +58,7 @@ impl Plugin for ActivatePlugin {
             .init_resource::<HudMessage>()
             .init_resource::<ActivateNext>()
             .insert_resource(AutoActivate::from_env())
-            .add_systems(Update, (shift_talks, find_target, crate::quick_loot::follow, activate).chain().in_set(PlaySet::Activation).run_if(in_state(PlayState::Playing)))
+            .add_systems(Update, (shift_talks, find_target, crate::quick_loot::follow, activate).chain().in_set(PlaySet::Activation).before(crate::combat::CombatSteps).run_if(in_state(PlayState::Playing)))
             .add_systems(Update, sync_visuals.in_set(PlaySet::Sync));
     }
 }
@@ -145,6 +145,14 @@ pub fn describe(sim: &SimState, index: &fnv_world::WorldIndex, form_id: u32) -> 
     let name = sim.name(base.id)?.to_string();
     let state = sim.world.peek(id);
     let placed = sim.refs.get(id);
+    // The drinking contest's prop (`fnv_game::drink_table`, an Extra co-op game): the bottle
+    // starts the contest ("Drink"), the bill under it is not offered. Made only with the
+    // games on; a bar's piece with them off is disabled and never gets here.
+    match fnv_game::drink_table::piece_of(id).map(|(_, p)| p) {
+        Some(fnv_game::drink_table::Piece::Bottle) => return Some((name, Action::Drink)),
+        Some(_) => return None,
+        None => {}
+    }
     // A primitive (XPRM) is a trigger volume or marker, not an object to use, whatever
     // name its activator has (docs/spec-notes/level-design.md §4.1).
     if placed.is_some_and(|p| p.primitive.is_some()) {
@@ -295,7 +303,7 @@ impl InPlace<'_> {
 /// What the last target log line said: the target, its action, two flags and a talker.
 type TargetLogged = (u32, Action, bool, bool, Option<u32>);
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn find_target(
     player: Option<Res<Player>>,
     mut phys: Option<ResMut<PhysState>>,
@@ -312,13 +320,19 @@ pub(crate) fn find_target(
     parts: Option<Res<crate::hitvol::ActorParts>>,
     combat: Option<Res<crate::combat::Combat>>,
     place: PickPlace,
+    (mut p2b_hooks, p2c, p3b, location): (
+        Option<ResMut<crate::codemod_p2b::Phase2bEventQueue>>,
+        Option<Res<crate::codemod_p2c::Phase2cBridge>>,
+        Option<Res<crate::codemod_p3b::Phase3bBridge>>,
+        Option<Res<crate::Location>>,
+    ),
 ) {
     let Some(player) = player else { return };
     let crosshair = control.as_deref().and_then(|c| c.crosshair);
     let (eye, dir) = crate::control::Crosshair::ray(crosshair.as_ref(), player.eye(), player.look_dir());
     let mut picker=TargetPicker {phys:phys.as_deref_mut(),sim:&mut sim,play:&play,
-        visuals:&visuals,script:script.as_deref_mut(),talkers:&mut talkers,parts:parts.as_deref(),combat:combat.as_deref(),talk:talk.as_deref(),bindings:Some(&*input.bindings),here:place.here()};
-    let (new, note)=picker.at(eye,dir,true);
+        visuals:&visuals,script:script.as_deref_mut(),talkers:&mut talkers,parts:parts.as_deref(),combat:combat.as_deref(),talk:talk.as_deref(),bindings:Some(&*input.bindings),here:place.here(),p2b_hooks:p2b_hooks.as_deref_mut()};
+    let (mut new, note)=picker.at(eye,dir,true);
     if let Some(touch)=touch.as_deref_mut() {
         if let Some(point)=touch.point() {
             if admission.allows(point.id) && input.virtual_action_allowed(crate::bindings::Control::Activate) {
@@ -336,6 +350,76 @@ pub(crate) fn find_target(
                 });
                 touch.publish(selected,time.as_ref().map_or(0.,|t|t.delta_secs()));
             } else {touch.cancel();}
+        }
+    }
+    let _ = picker;
+    if let (Some(ref mut t), Some(ref bridge2c)) = (&mut new, &p2c) {
+        let base_id = sim.base_of(t.form_id).map(|f| f.0);
+        if let Some(prompt) = bridge2c.activator_prompt(t.form_id, base_id) {
+            t.name = prompt.prompt_text;
+            t.action = Action::Custom(prompt.verb);
+        }
+    }
+    // Code Mods 0.3 Pillar 2 (`world-builder`): `[E]` Zero-ESP door portals.
+    if let Some(ref bridge3b) = p3b {
+        let cur_interior = location.as_deref().and_then(|l| l.interior);
+        let picked_ref = new.as_ref().map(|t| t.form_id);
+        let picked_bridge_ref = picked_ref
+            .and_then(|id| p2c.as_deref().map(|b| b.resolve_bridge_ref(id)))
+            .filter(|&b| Some(b) != picked_ref);
+        if let Some(portal) = bridge3b.find_targeted_portal(
+            cur_interior,
+            eye,
+            dir,
+            player.feet,
+            picked_ref,
+            picked_bridge_ref,
+        ) {
+            new = Some(Targeted {
+                form_id: portal.form_id,
+                name: portal.prompt_text,
+                action: Action::Custom("Open".into()),
+                distance: portal.distance,
+                source: Source::Bounds,
+                crime: false,
+                empty: false,
+                through: None,
+            });
+        }
+        // Native targets and portals always win. Check sight from the player, not a shoulder camera.
+        if new.is_none() {
+            if let (Some(loc), Some(p)) = (place.location.as_deref(), phys.as_deref_mut()) {
+                let origin = player.eye();
+                if let Some((form_id, name, verb, distance)) =
+                    bridge3b.pick_interaction(*loc, eye, dir, REACH, |at| {
+                        let delta = Vec3::from_array(at) - Vec3::from_array(origin);
+                        let mut filter = p
+                            .player
+                            .as_ref()
+                            .map_or_else(Filter::default, |c| Filter::excluding(c.key()));
+                        filter.exclude_layers.insert(layers::TRIGGER);
+                        delta.length() <= REACH
+                            && p.ray(
+                                origin,
+                                delta.normalize_or_zero().to_array(),
+                                (delta.length() - 0.1).max(0.),
+                                filter,
+                            )
+                            .is_none()
+                    })
+                {
+                    new = Some(Targeted {
+                        form_id,
+                        name,
+                        action: Action::Custom(verb),
+                        distance,
+                        source: Source::Bounds,
+                        crime: false,
+                        empty: false,
+                        through: None,
+                    });
+                }
+            }
         }
     }
     // Logged when what this pick finds changes (the reference, its action, owned, empty,
@@ -376,6 +460,7 @@ struct TargetPicker<'a,'w,'s>{
     bindings: Option<&'a crate::bindings::Bindings>,
     /// The place picks keep to ([`PickPlace::here`]).
     here:Option<crate::Location>,
+    p2b_hooks: Option<&'a mut crate::codemod_p2b::Phase2bEventQueue>,
 }
 impl TargetPicker<'_,'_,'_>{
     fn at(&mut self,eye:[f32;3],dir:[f32;3],publish_crosshair:bool)->(Option<Targeted>, Option<String>){
@@ -398,6 +483,16 @@ impl TargetPicker<'_,'_,'_>{
     let mut behind = None;
     // An actor behind bars or a fence the ray stops on (`see_through::actor_behind`).
     let mut through = None;
+    // The first water surface the view meets in reach (#8372): a placed water's reference,
+    // else the cell water's type (cell water has no reference).
+    let water = phys.as_deref().and_then(|p| {
+        let (distance, receiver) = p.world.water_on_ray(eye, dir, REACH)?;
+        let id = match receiver {
+            0 => crate::radiation::cell_water_type(p, play.index, eye[0] + dir[0] * distance, eye[1] + dir[1] * distance)?,
+            r => r,
+        };
+        Some((id, distance))
+    });
     let hit = phys.and_then(|p| {
         let mut filter = p.player.as_ref().map_or_else(Filter::default, |c| Filter::excluding(c.key()));
         // Trigger volumes do not block the view [hypothesis].
@@ -517,6 +612,9 @@ impl TargetPicker<'_,'_,'_>{
         });
         publish = Some((now, preview));
         rt.game.senses.crosshair_far = far_ref.map(FormId);
+        if let Some(q) = self.p2b_hooks.as_deref_mut() {
+            q.record_crosshair_change(now);
+        }
     }
     // Beds an actor lies on among the candidates, and who (`pick::to_occupant`, #3231):
     // the bed markers are IDs 1 to 9 (`fnv_game::functions::furniture`). Looked up only
@@ -552,6 +650,9 @@ impl TargetPicker<'_,'_,'_>{
             .collect(),
         _ => HashMap::new(),
     };
+    // The placed doors, read through the run's tables (`pick::to_load_twin`, #2528).
+    let (refs, forms) = (sim.refs, sim.forms);
+    let is_door = move |id: u32| refs.get(FormId(id)).and_then(|p| forms.get(p.base)).is_some_and(|f| matches!(f.data, BaseData::Door(_)));
     let mut described: HashMap<u32, Option<(String, Action)>> = HashMap::new();
     // A dead actor is searched rather than talked to (combat C5); a living one is talked
     // to only when it may be ([`actor_action`]). Actors are named by their template's
@@ -658,6 +759,18 @@ impl TargetPicker<'_,'_,'_>{
             .reduce(f32::min)
     };
     let picked = pick::to_occupant(picked, |id| sleepers.get(&id).and_then(|&a| Some((a, body_distance(a)?))), REACH, |id| describe_once(id).is_some());
+    // A door leading nowhere yields to a load door standing in its place: the Hoover Dam
+    // helipad's ladder pair (`pick::to_load_twin`, #2528).
+    let plain = |id: u32| is_door(id) && refs.get(FormId(id)).is_some_and(|p| p.teleport.is_none());
+    let twin = |id: u32| {
+        let p = refs.get(FormId(id))?;
+        let doors = refs.by_cell.get(&p.cell?)?.iter().filter_map(|&d| {
+            let q = refs.get(d)?;
+            Some((d.0, Vec3::from_array(q.pos), q.teleport.is_some() && is_door(d.0)))
+        });
+        pick::load_twin(id, Vec3::from_array(p.pos), doors)
+    };
+    let picked = pick::to_load_twin(picked, plain, twin, |id| describe_once(id).is_some());
     // Nothing offered and the ray stopped on bars: talk to whoever stands behind them
     // (#3233). Only Talk passes; GetCrosshairRef (above) stays the first collision hit.
     let (picked, through) = see_through::talk_through(picked, through, REACH, |id| matches!(describe_once(id), Some((_, Action::Talk))));
@@ -668,6 +781,17 @@ impl TargetPicker<'_,'_,'_>{
         let empty = holds_nothing(game, sim, form_id, &action);
         Targeted { form_id, name, action, distance, source, crime, empty, through }
     });
+    // Open water met before anything solid, and nearer than the target picked, is drunk
+    // from (#8372): what floats above the surface or stands in front of it keeps the
+    // crosshair [hypothesis: the original's crosshair can be on cell water, GECK wiki
+    // GetCrosshairRefEx; that something sunk under the surface yields to the water is
+    // ours]. GetCrosshairRef stays the collision hit above.
+    let chosen = match (water, script.as_deref_mut().and_then(|s| s.rt.as_mut())) {
+        (Some((id, distance)), Some(rt)) if raw_hit.is_none_or(|h| distance < h.distance) && chosen.as_ref().is_none_or(|c| distance < c.distance) => {
+            water_target(rt, sim, id, distance).or(chosen)
+        }
+        _ => chosen,
+    };
     if publish_crosshair {
         if let Some(rt) = script.and_then(|s| s.rt.as_mut()) {
             // [design, #6869] Track whether the HUD actually shows a prompt for the
@@ -682,6 +806,38 @@ impl TargetPicker<'_,'_,'_>{
     }
     (chosen, note)
     }
+}
+
+/// The crosshair's target on open water `id` (a placed water's reference, or a water type
+/// for cell water), `distance` along the view: Drink, when it is water with an actor
+/// effect the player may use ([`fnv_game::Game::open_water`]).
+///
+/// Its name is our own word, "Water" [design]: a placeable water has no name of its own
+/// (PWAT has no FULL [documented: xEdit PWAT]) and a water type's FULL is left unshown, as
+/// several are leftover test names ("TestGrantWater") [observed: FalloutNV.esm,
+/// Fallout3.esm, issue #8372]. What the original's name line says is observer check
+/// 8372-open-water-drink.
+fn water_target(rt: &mut crate::script::Runtime, sim: &mut SimState, id: u32, distance: f32) -> Option<Targeted> {
+    let target = FormId(id);
+    if !rt.game.open_water(target) || rt.game.player_interaction_disabled(target) {
+        return None;
+    }
+    // The player's tweak: the prompt says the H2O a drink takes off [design: docs/design/tweaks.md].
+    let h2o = rt.game.tweaks.water_shows_h2o.then(|| {
+        let spell = rt.game.drink_water(target).and_then(|w| rt.game.water_effect(w))?;
+        crate::script::with_world(rt, sim, |rt| rt.game.aid_preview(FormId::PLAYER_REF, spell)).into_iter().find(|(c, _)| *c == fnv_game::aid::DEHYDRATION).map(|(_, a)| a)
+    });
+    let crime = owned_by_other(Some(&rt.game), sim, id, &Action::Drink);
+    Some(Targeted {
+        form_id: id,
+        name: water_label(tr("Water"), h2o.flatten()),
+        action: Action::Drink,
+        distance,
+        source: Source::Water,
+        crime,
+        empty: false,
+        through: None,
+    })
 }
 
 /// How far past a surface the ray behind it starts, game units.
@@ -719,9 +875,9 @@ fn actor_action(rt: Option<&mut crate::script::Runtime>, sim: &mut SimState, id:
 
 /// Whether `id`, shown by name only ([`Action::Name`]), is so because this co-op guest has
 /// nothing to trade, play or change with them ([`actor_action_in`]): a living person
-/// (not a creature, not another player) in a guest's game. Its E then says so.
+/// (not a creature, not another player) in a guest's game without Party mode. The default action is silent after any OnActivate script.
 fn guest_cannot_talk(g: Option<&fnv_game::Game>, sim: &SimState, id: u32) -> bool {
-    g.is_some_and(|g| g.coop_guest && !g.is_coop_actor(FormId(id)) && !g.is_dead(FormId(id))) && sim.is_actor(id) && !sim.is_creature(id)
+    g.is_some_and(|g| g.coop_guest && !g.party.remote && !g.is_coop_actor(FormId(id)) && !g.is_dead(FormId(id))) && sim.is_actor(id) && !sim.is_creature(id)
 }
 
 /// The player's Talk While Sneaking tweak: Shift held while sneaking talks instead of
@@ -751,12 +907,13 @@ fn actor_action_in(g: &mut fnv_game::Game, creature: bool, id: u32, talkers: &mu
         return Action::Search;
     }
     let fighting_player = g.awareness.get(r).is_some_and(|a| a.state.in_combat() && a.targets.contains_key(&FormId::PLAYER_REF));
-    // On a co-op guest, the host's word too (`Game::coop_hostile`, as the compass reads
-    // it): the host's quest stages turn people hostile (VMS16 stage 70's SetEnemy) in its
-    // world, which the guest's own factions don't know [observed: buckallobill, in game,
-    // NVForever co-op: the Powder Gangers fighting in Goodsprings offered Talk on the
-    // guest]. Empty outside co-op.
-    if fighting_player || g.coop_hostile.contains(&r) || g.would_attack(r, FormId::PLAYER_REF) {
+    // On a co-op guest, the host's verdict (`Game::would_attack_player_in_view`, as the
+    // compass reads it): the host's quest stages turn people hostile (VMS16 stage 70's
+    // SetEnemy) in its world, which the guest's own factions don't know [observed:
+    // buckallobill, in game, NVForever co-op: the Powder Gangers fighting in Goodsprings
+    // offered Talk on the guest], and its scripts make factions neutral the guest's table
+    // keeps hostile (Hidden Valley's Brotherhood, #8264).
+    if fighting_player || g.would_attack_player_in_view(r) {
         return Action::Hostile;
     }
     // In a conversation with another player (co-op): no second one, "Wait for <them>"
@@ -776,6 +933,11 @@ fn actor_action_in(g: &mut fnv_game::Game, creature: bool, id: u32, talkers: &mu
                 t
             }
         };
+        // Its own scripts asked it to talk and the talk is the host's (`Game::host_holds_talk`):
+        // E says to wait for the host, not nothing (#7518).
+        if !talks && g.host_holds_talk(r) {
+            return Action::HostOnly { host: tr("the host").into() };
+        }
         return if talks { Action::Talk } else { Action::Name };
     }
     // Sneaking, the player picks pockets instead (`crate::pickpocket`); one that caught
@@ -969,7 +1131,8 @@ impl HoldKinds {
 
     /// Whether E must be held on `t`: a container or a body to search, furniture, water.
     pub fn needs(&self, sim: &SimState, t: &Targeted) -> bool {
-        let base = sim.base_of(t.form_id).and_then(|b| sim.forms.get(b)).map(|b| &b.data);
+        let form = sim.base_of(t.form_id).and_then(|b| sim.forms.get(b));
+        let base = form.as_deref().map(|b| &b.data);
         match &t.action {
             Action::Search => self.containers,
             Action::Open => self.containers && matches!(base, Some(BaseData::Container(_))),
@@ -1026,7 +1189,7 @@ fn log_refused_activation(target: &Targeted, script: Option<&mut crate::script::
 /// The seamless doors' state, the place the player is in, the staged place's physics world,
 /// the crossing's clock, real time, and its hold on the controls (`crate::seamless`; absent
 /// in tests that build without them).
-type SeamlessDoor<'w> = (Option<ResMut<'w, crate::seamless::Staged>>, Option<Res<'w, crate::Location>>, Option<Res<'w, crate::phys::StagedPhys>>, Option<Res<'w, Time<Real>>>, Option<Res<'w, crate::seamless::fade::Held>>);
+type SeamlessDoor<'w> = (Option<ResMut<'w, crate::seamless::Staged>>, Option<Res<'w, crate::Location>>, Option<Res<'w, crate::phys::StagedPhys>>, Option<Res<'w, Time<Real>>>, Option<Res<'w, crate::seamless::fade::Held>>, Option<Res<'w, crate::control::IdleHold>>);
 
 /// Activate (E) activates the target; the outcome's effects go out as messages.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1051,7 +1214,7 @@ pub(crate) fn activate(
     script: Option<ResMut<crate::script::ScriptState>>,
     locks: Option<Res<crate::control::ControlLocks>>,
     stats: Option<ResMut<crate::control::LockStats>>,
-    (mut mines, mut disarm_rolls, mut hold, mut used, (match_tables, match_extra), mut sips, (mut staged, location, staged_phys, real, crossing_hold)): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, (Option<Res<crate::coop_tables::Tables>>, Option<Res<crate::extra_games::ExtraGames>>), Local<SipPace>, SeamlessDoor),
+    (mut mines, mut disarm_rolls, mut hold, mut used, (match_tables, match_extra, p2c, p3b, player), mut bottles, mut sips, (mut staged, location, staged_phys, real, crossing_hold, idle_hold)): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, (Option<Res<crate::coop_tables::Tables>>, Option<Res<crate::extra_games::ExtraGames>>, Option<Res<crate::codemod_p2c::Phase2cBridge>>, Option<Res<crate::codemod_p3b::Phase3bBridge>>, Option<Res<Player>>), Option<MessageWriter<crate::drink_world::BottleUsed>>, Local<SipPace>, SeamlessDoor),
 ) {
     // A reference queued by a lock just opened, or by the perks' choice list answered
     // with the default action: activated as if E were pressed on it.
@@ -1160,7 +1323,7 @@ pub(crate) fn activate(
     // [documented: GECK wiki DisablePlayerControls, MovementFlag]. The crossing's hold may
     // outlast it by a frame; that is the crossing's, not a script's (#5771).
     if locks.is_some_and(|l| l.movement) {
-        let by = crate::seamless::fade::lock_holder(crossing_hold.as_deref(), crate::control::group::MOVEMENT);
+        let by = crate::seamless::fade::lock_holder(crossing_hold.as_deref(), idle_hold.as_deref(), crate::control::group::MOVEMENT);
         info!("activate: ignored, {} (movement)", by.why());
         if let (Some(mut s), crate::seamless::fade::LockHolder::Script) = (stats, by) {
             s.held[crate::control::group::MOVEMENT] += 1;
@@ -1193,8 +1356,80 @@ pub(crate) fn activate(
     if t.action == Action::Player {
         return;
     }
+    // Code Mods 0.3 Pillar 2 (`world-builder`): `[E]` Zero-ESP door portal transition.
+    if let Some(ref bridge3b) = p3b {
+        if (fnv_codemod::phase3b::CODEMOD_DOOR_PORTAL_FORM_BASE
+            ..fnv_codemod::phase3b::CODEMOD_DOOR_PORTAL_FORM_END)
+            .contains(&t.form_id)
+        {
+            let loc = location.as_deref().copied().unwrap_or(crate::Location {
+                world: 0x000D_A726,
+                interior: None,
+            });
+            if let Some(p) = player.as_deref() {
+                if bridge3b.activate_interaction(t.form_id, loc, p.eye(), REACH) {
+                    return;
+                }
+            }
+            let (feet, heading_deg) = player
+                .as_deref()
+                .map(|p| (p.feet, p.heading.to_degrees()))
+                .unwrap_or(([0.0; 3], 0.0));
+            if let Some(dest_travel) =
+                bridge3b.activate_portal(t.form_id, loc, feet, heading_deg)
+            {
+                travel.write(TravelRequest(dest_travel));
+            }
+            return;
+        }
+    }
+    // Code Mods 0.2 Phase 2C: custom `[E]` activator prompts & programmatic dialogue roots.
+    if let Some(ref bridge2c) = p2c {
+        let base_id = sim.base_of(t.form_id).map(|f| f.0);
+        let guest_ref_id = bridge2c.resolve_bridge_ref(t.form_id);
+        if let Some(prompt) = bridge2c.activator_prompt(t.form_id, base_id) {
+            if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
+                crate::codemods::dispatch_custom_activate(
+                    rt,
+                    &mut sim,
+                    prompt.owner.mod_id.to_string(),
+                    guest_ref_id,
+                    FormId::PLAYER_REF.0,
+                );
+            }
+            return;
+        }
+        if let Some(root) = bridge2c.find_dialogue_root(t.form_id, base_id, None) {
+            if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
+                let speaker_name = sim
+                    .base_of(t.form_id)
+                    .and_then(|b| sim.name(b))
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| t.name.clone());
+                let evaluated = crate::script::with_world(rt, &mut sim, |rt| {
+                    root.choices
+                        .iter()
+                        .map(|c| crate::codemod_p2c::evaluate_dialogue_choice(c, &mut rt.game))
+                        .collect::<Vec<_>>()
+                });
+                bridge2c.set_active_dialogue(Some(crate::codemod_p2c::ActiveCodemodDialogue {
+                    owner_mod_id: root.owner.mod_id.to_string(),
+                    root_token: Some(root.token.get()),
+                    npc: guest_ref_id,
+                    speaker_name,
+                    node_id: root.node_id,
+                    line_text: Some(root.greeting),
+                    line_remaining: 0.0,
+                    choices: evaluated,
+                    selected: 0,
+                    close_after_line: false,
+                }));
+            }
+            return;
+        }
+    }
     if let Action::HostOnly { host } = &t.action {
-        info!("activate 0x{:08X} {}: in another player's conversation: wait for {host}", t.form_id, t.name);
+        info!("activate 0x{:08X} {}: in another player's conversation, or its talk is the host's: wait for {host}", t.form_id, t.name);
         hud.show(trf("Wait for {host}", &[("host", host)]));
         return;
     }
@@ -1241,11 +1476,9 @@ pub(crate) fn activate(
                 return;
             }
         }
-        // A co-op guest's E on a person who has nothing for it (no trade, game or chips,
-        // `fnv_game::Game::guest_can_talk`) says why, rather than nothing (#6942).
+        // [design, #7757] Keep scripted activation even when the guest has no conversation.
         if t.action == Action::Name && guest_cannot_talk(script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &rt.game), &sim, t.form_id) {
-            info!("activate 0x{:08X} {}: a co-op guest has nothing to trade or play with them; the host talks to them", t.form_id, t.name);
-            hud.show(trf("{name} has nothing to trade or play with you; the host talks to them", &[("name", &t.name)]));
+            info!("activate 0x{:08X} {}: a co-op guest has nothing to trade or use with them: nothing to do", t.form_id, t.name);
             return;
         }
         info!("activate 0x{:08X} {}: nothing to do ({})", t.form_id, t.name, if t.action == Action::Hostile { "hostile" } else { "name only" });
@@ -1277,6 +1510,15 @@ pub(crate) fn activate(
     if crate::coop_tables::native_on(match_tables.as_deref(), match_extra.as_deref()) && crate::minigames::claims(&sim, t.form_id) {
         sounds.write(crate::world_sounds::Activated { reference: t.form_id });
         info!("activate 0x{:08X} {}: a co-op match table, played natively", t.form_id, t.name);
+        return;
+    }
+    // A drinking contest's bottle: the contest's stake page (`crate::drink_world`), never taken
+    // or drunk from.
+    if fnv_game::drink_table::bar_of_bottle(FormId(t.form_id)).is_some() {
+        info!("activate 0x{:08X} {}: a drinking contest's bottle", t.form_id, t.name);
+        if let Some(b) = bottles.as_mut() {
+            b.write(crate::drink_world::BottleUsed { bottle: t.form_id });
+        }
         return;
     }
     // The player's tweak: a Stimpak gets a knocked-out companion up [design: docs/design/tweaks.md].
@@ -1454,7 +1696,7 @@ pub(crate) fn activate(
         lockpicks.write(crate::lockpick::OpenLockpick { reference: t.form_id });
         return;
     }
-    let name_of = |id: FormId| sim.name(id).map_or_else(|| id.to_string(), str::to_string);
+    let name_of = |id: FormId| sim.name(id).map_or_else(|| id.to_string(), std::borrow::Cow::into_owned);
     let mut effects = outcome::effects(&a, t.form_id, &t.name, play.index, name_of);
     if t.action == Action::Drink {
         outcome::drank(&mut effects);
@@ -1615,5 +1857,125 @@ pub fn sync_visuals(
     }
     if restored_unloaded > 0 {
         info!("references restored from save: {restored_unloaded} not drawn (0 render entities updated)");
+    }
+}
+
+#[cfg(test)]
+mod guest_talk_tests {
+    use super::*;
+    use crate::script::ScriptState;
+    use fnv_esm::raw::{write_subrecords, Subrecord};
+    use fnv_sim::{SimConfig, World};
+
+    const GUEST_CELL: u32 = 0x200;
+    const GUEST_NPC_BASE: u32 = 0x171;
+    const GUEST_NPC_REF: u32 = 0x30C;
+    const GUEST_CREA_BASE: u32 = 0x172;
+    const GUEST_CREA_REF: u32 = 0x30D;
+
+    fn sub(sig: &[u8; 4], data: impl Into<Vec<u8>>) -> Subrecord {
+        Subrecord { sig: *sig, data: data.into(), extended: false }
+    }
+
+    fn record(sig: &[u8; 4], id: u32, flags: u32, subs: &[Subrecord]) -> Vec<u8> {
+        let body = write_subrecords(subs);
+        [&sig[..], &(body.len() as u32).to_le_bytes(), &flags.to_le_bytes(), &id.to_le_bytes(), &[0; 4], &15u16.to_le_bytes(), &[0; 2], &body].concat()
+    }
+
+    fn grup(label: [u8; 4], gtype: i32, body: &[u8]) -> Vec<u8> {
+        [&b"GRUP"[..], &((24 + body.len()) as u32).to_le_bytes(), &label, &gtype.to_le_bytes(), &[0; 8], body].concat()
+    }
+
+    #[test]
+    fn guest_cannot_talk_respects_party_mode_and_actor_kind() {
+        let hedr = [1.34f32.to_le_bytes(), 0u32.to_le_bytes(), 0x2000u32.to_le_bytes()].concat();
+        let mut bytes = record(b"TES4", 0, 1, &[sub(b"HEDR", hedr)]);
+        bytes.extend(grup(*b"NPC_", 0, &record(b"NPC_", GUEST_NPC_BASE, 0, &[sub(b"EDID", *b"TestGuestNpc\0"), sub(b"FULL", *b"Townsperson\0"), sub(b"ACBS", [0u8; 24])])));
+        bytes.extend(grup(*b"CREA", 0, &record(b"CREA", GUEST_CREA_BASE, 0, &[sub(b"EDID", *b"TestGuestCrea\0"), sub(b"FULL", *b"Critter\0"), sub(b"ACBS", [0u8; 24])])));
+        let cell_rec = record(b"CELL", GUEST_CELL, 0, &[sub(b"EDID", *b"GuestNpcCell\0"), sub(b"DATA", [1u8])]);
+        let achr = record(b"ACHR", GUEST_NPC_REF, 0x0400, &[sub(b"NAME", GUEST_NPC_BASE.to_le_bytes()), sub(b"DATA", [0u8; 24])]);
+        let acre = record(b"ACRE", GUEST_CREA_REF, 0x0400, &[sub(b"NAME", GUEST_CREA_BASE.to_le_bytes()), sub(b"DATA", [0u8; 24])]);
+        let cell_children = grup(GUEST_CELL.to_le_bytes(), 6, &grup(GUEST_CELL.to_le_bytes(), 8, &[achr, acre].concat()));
+        bytes.extend(grup(*b"CELL", 0, &grup(0u32.to_le_bytes(), 2, &grup(0u32.to_le_bytes(), 3, &[cell_rec, cell_children].concat()))));
+
+        let mut script = ScriptState::over_plugins(&[fnv_esm::Plugin::parse(&bytes, "GuestGuardTest.esm".into()).unwrap()]);
+        let g = &mut script.rt.as_mut().unwrap().game;
+        let sim = SimState { forms: g.world.forms, refs: g.world.placed, world: World::new(g.world.forms, g.world.placed, SimConfig::default()) };
+
+        g.coop_guest = true;
+        g.party.remote = false;
+        assert!(guest_cannot_talk(Some(g), &sim, GUEST_NPC_REF), "non-party guest on living NPC");
+        assert!(!guest_cannot_talk(Some(g), &sim, GUEST_CREA_REF), "creatures are excluded");
+
+        g.party.remote = true;
+        assert!(!guest_cannot_talk(Some(g), &sim, GUEST_NPC_REF), "party mode guest can talk");
+
+        g.party.remote = false;
+        g.coop_guest = false;
+        assert!(!guest_cannot_talk(Some(g), &sim, GUEST_NPC_REF), "host or single-player is excluded");
+
+        g.coop_guest = true;
+        g.extra.entry(FormId(GUEST_NPC_REF)).or_default().dead = true;
+        assert!(!guest_cannot_talk(Some(g), &sim, GUEST_NPC_REF), "dead NPCs are excluded");
+    }
+
+    #[test]
+    fn terminal_action_after_auto_unlock_stays_access_when_note_is_later_acquired() {
+        let hedr = [1.34f32.to_le_bytes(), 0u32.to_le_bytes(), 0x2000u32.to_le_bytes()].concat();
+        let note_id = 0x180u32;
+        let term_id = 0x181u32;
+        let cell_id = 0x210u32;
+        let auto_ref = 0x320u32;
+        let sibling_ref = 0x321u32;
+        let refused_ref = 0x322u32;
+
+        let mut bytes = record(b"TES4", 0, 1, &[sub(b"HEDR", hedr)]);
+        bytes.extend(grup(*b"NOTE", 0, &record(b"NOTE", note_id, 0, &[sub(b"EDID", *b"TermNote\0")])));
+        bytes.extend(grup(
+            *b"TERM",
+            0,
+            &record(
+                b"TERM",
+                term_id,
+                0,
+                &[
+                    sub(b"EDID", *b"TestTerm\0"),
+                    sub(b"DNAM", [1u8, 0, 0, 0]),
+                    sub(b"PNAM", note_id.to_le_bytes()),
+                ],
+            ),
+        ));
+        let cell_rec = record(b"CELL", cell_id, 0, &[sub(b"EDID", *b"TermCell\0"), sub(b"DATA", [1u8])]);
+        let make_ref = |id: u32| record(b"REFR", id, 0x0400, &[sub(b"NAME", term_id.to_le_bytes()), sub(b"DATA", [0u8; 24])]);
+        let cell_children = grup(
+            cell_id.to_le_bytes(),
+            6,
+            &grup(cell_id.to_le_bytes(), 8, &[make_ref(auto_ref), make_ref(sibling_ref), make_ref(refused_ref)].concat()),
+        );
+        bytes.extend(grup(*b"CELL", 0, &grup(0u32.to_le_bytes(), 2, &grup(0u32.to_le_bytes(), 3, &[cell_rec, cell_children].concat()))));
+
+        let mut script = ScriptState::over_plugins(&[fnv_esm::Plugin::parse(&bytes, "TermAutoUnlockTest.esm".into()).unwrap()]);
+        let rt = script.rt.as_mut().unwrap();
+        let mut sim = SimState {
+            forms: rt.game.world.forms,
+            refs: rt.game.world.placed,
+            world: World::new(rt.game.world.forms, rt.game.world.placed, SimConfig::default()),
+        };
+        rt.game.tweaks.auto_unlock_terminals = true;
+        rt.game.tweaks.terminal_password_prompt = true;
+
+        assert_eq!(
+            crate::script::with_world(rt, &mut sim, |rt| fnv_game::terminal::opening(&mut rt.game, FormId(refused_ref), FormId(term_id), 0.0)),
+            Some(fnv_game::terminal::Opening::Refused(fnv_game::hacking::Refusal::Science { needed: 25.0 }))
+        );
+        assert_eq!(
+            crate::script::with_world(rt, &mut sim, |rt| fnv_game::terminal::opening(&mut rt.game, FormId(auto_ref), FormId(term_id), 25.0)),
+            Some(fnv_game::terminal::Opening::Menu)
+        );
+
+        rt.game.file_note(FormId(note_id));
+        assert_eq!(terminal_action(Some(rt), &mut sim, auto_ref), Action::Access);
+        assert_eq!(terminal_action(Some(rt), &mut sim, sibling_ref), Action::UsePassword);
+        assert_eq!(terminal_action(Some(rt), &mut sim, refused_ref), Action::UsePassword);
     }
 }

@@ -26,6 +26,13 @@
 //!   first frames, before its save is in, and the run handing over names it there as it
 //!   starts it: [`name_in_p1_file`]). It joins the lobby `p1.txt` names (`join=127.0.0.1:<port>#<secret>`,
 //!   [`p2_join`]) under the name [`P2_NAME`], as any guest does.
+//! - **Linux**: each window is placed on its half, which X11 allows and Wayland does not,
+//!   so split screen's games (`--split`, `--split-p2`, a load's restart of player 1's) take
+//!   an X11 window, XWayland under a Wayland desktop ([`window_system_at_start`]). Add
+//!   Player 2 in a game already on a Wayland window, or a desktop with no X11 at all, does
+//!   not start it and says why ([`split_refused`]). Whether a game is still running is read
+//!   from `/proc` ([`process_alive`]). Owning, stacking, the focus hand-back and the black
+//!   backdrop are Windows' only so far: on Linux the halves are two placed borderless windows.
 //! - **Characters**: player 2 plays one of four premades (`fnv_game::split_premade`) or a
 //!   copy of player 1's current character. Player 1's game writes those five saves into
 //!   player 2's home ([`premade_saves`], fresh each session, under the reserved names
@@ -41,12 +48,15 @@
 //!   assigned to a window when split screen starts]. Player 1's game reads every controller
 //!   and gives them out on split screen's first frame, however it started (Add Player 2,
 //!   the main menu's entry, `--split`, a load's restart; [`assign_pads`]): the keyboard and
-//!   mouse are player 1's; so is the controller player 1 last used ([`LastPad`]), or, for a
-//!   player 1 who plays on a controller (the Input Device setting) and used none yet, the
-//!   first connected; player 2 gets the next connected one. A load's new run gives player 2
+//!   mouse are player 1's. A player 1 who plays on a controller (the Input Device setting)
+//!   keeps the one it last used ([`LastPad`]) or takes the first connected, and player 2
+//!   gets the next. A player 1 on the keyboard and mouse leaves player 2 the first pick: the
+//!   only controller is player 2's even if player 1 used it before (#6107). Only real
+//!   controllers are dealt: one gilrs found no mapping for is not, unless it sent input
+//!   ([`Dealt::dealable`], #6303). A load's new run gives player 2
 //!   the controller it had (`p2pad` in `p1.txt`). One plugged in later while player 2 has
-//!   none is player 2's ([`plugged_in_goes_to`]); the first other one that presses A
-//!   (South) while player 2 has none is too, a fallback. The assignment is logged and shown
+//!   none is player 2's ([`plugged_in_goes_to`]); the first one that presses A
+//!   (South) while player 2 has none is too, a fallback ([`pressed_goes_to`]). The assignment is logged and shown
 //!   in player 1's corner messages. Player 1's game never acts on player 2's controller (its
 //!   `Gamepad` is taken off, so nothing in this game reads it) and relays its buttons and
 //!   sticks to player 2's game every frame (127.0.0.1 UDP, [`PadState`]). Player 2's game
@@ -455,30 +465,100 @@ struct PadRoute {
 
 /// The controller this game's player last used (a button pressed, or a stick or trigger
 /// pushed well past its dead zone), before and during split screen: player 1's at split
-/// screen's start ([`assign_pads`]).
+/// screen's start ([`assign_pads`]). Also every controller that was used so far: one with no
+/// mapping counts as a controller once it was ([`Dealt::dealable`]).
 #[derive(Resource, Default)]
-struct LastPad(Option<Entity>);
+struct LastPad {
+    last: Option<Entity>,
+    used: Vec<Entity>,
+}
 
 /// A controller's name, vendor and product.
 type PadKind = (String, Option<u16>, Option<u16>);
 
+/// A connected controller as split screen deals it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Dealt {
+    pad: Entity,
+    /// Its buttons and sticks have a known layout (gilrs found a mapping, or its driver gives
+    /// one): `gilrs::connected_without_mapping` is false.
+    mapped: bool,
+    /// It sent input in this game (a button pressed, a stick pushed: [`LastPad`]).
+    used: bool,
+}
+
+impl Dealt {
+    /// Whether split screen gives it out unasked: a controller with no mapping that never
+    /// sent input is likely no controller at all (a keyboard's or mouse's extra HID
+    /// interface that calls itself one [hypothesis: #6303's vendor 0x3434 device]), so it is
+    /// never dealt ahead of, or instead of, a real one; pressing A on it still claims it.
+    fn dealable(self) -> bool {
+        self.mapped || self.used
+    }
+}
+
 /// Who gets which controller when split screen starts (module notes, Controllers): the
-/// keyboard and mouse are always player 1's. Player 1 keeps the controller it last used
-/// (`last`); a player 1 who plays on a controller (`pad_player`: the Input Device setting)
-/// and used none yet takes the first one. Player 2 takes the next one connected. `connected`
-/// is in the order the controllers were connected; `kept` is player 2's from before a
-/// load's restart ([`kept_p2_pad`]), which stays player 2's. Returns (player 1's, player 2's).
-fn assign_pads(connected: &[Entity], last: Option<Entity>, pad_player: bool, kept: Option<Entity>) -> (Option<Entity>, Option<Entity>) {
-    let kept = kept.filter(|k| connected.contains(k));
-    let p1 = last.filter(|l| connected.contains(l) && Some(*l) != kept).or_else(|| if pad_player { connected.iter().copied().find(|e| Some(*e) != kept) } else { None });
-    let p2 = kept.or_else(|| connected.iter().copied().find(|e| Some(*e) != p1));
+/// keyboard and mouse are always player 1's, and only dealable controllers
+/// ([`Dealt::dealable`]) are given out. A player 1 who plays on a controller (`pad_player`:
+/// the Input Device setting) keeps the one it last used (`last`), or takes the first. A
+/// player 1 on the keyboard and mouse needs none: player 2 is dealt first, any controller
+/// but the one player 1 last used, or that one if it is the only one (#6107); player 1
+/// keeps it only when there is another for player 2. `connected` is in the order the
+/// controllers were connected; `kept` is player 2's from before a load's restart
+/// ([`kept_p2_pad`]), which stays player 2's. Returns (player 1's, player 2's).
+fn assign_pads(connected: &[Dealt], last: Option<Entity>, pad_player: bool, kept: Option<Entity>) -> (Option<Entity>, Option<Entity>) {
+    let kept = kept.filter(|k| connected.iter().any(|d| d.pad == *k));
+    let dealable: Vec<Entity> = connected.iter().filter(|d| d.dealable()).map(|d| d.pad).collect();
+    let last = last.filter(|l| dealable.contains(l) && Some(*l) != kept);
+    if pad_player {
+        let p1 = last.or_else(|| dealable.iter().copied().find(|e| Some(*e) != kept));
+        let p2 = kept.or_else(|| dealable.iter().copied().find(|e| Some(*e) != p1));
+        return (p1, p2);
+    }
+    let p2 = kept.or_else(|| dealable.iter().copied().find(|e| Some(*e) != last)).or(last);
+    let p1 = last.filter(|l| Some(*l) != p2);
     (p1, p2)
+}
+
+/// Who takes a press of `pressed` (a button past half way) on a controller that is not
+/// player 2's while split screen is on: player 2 when it presses A (South) while player 2 has
+/// none, unless it is the controller of a player 1 who plays on one (a keyboard and mouse
+/// player 1 hands its controller over this way, #6107); player 1 when it has none and plays
+/// on a controller, or player 2 has one already; otherwise no one (it stays this game's,
+/// unassigned, so player 2 can still claim it).
+fn pressed_goes_to(south: bool, is_p1s: bool, p1_has: bool, p2_has: bool, pad_player: bool) -> PluggedIn {
+    if south && !p2_has && !(is_p1s && pad_player) {
+        PluggedIn::PlayerTwo
+    } else if !p1_has && (pad_player || p2_has) {
+        PluggedIn::PlayerOne
+    } else {
+        PluggedIn::NoOne
+    }
+}
+
+/// How the dealing line names a controller: its name, entity, vendor and product, and
+/// whether it has a mapping (a phantom device shows in a log, #6303).
+fn pad_line(kind: &PadKind, d: &Dealt) -> String {
+    let hex = |v: Option<u16>| v.map_or_else(|| "?".to_string(), |v| format!("{v:04x}"));
+    let mapping = match (d.mapped, d.used) {
+        (true, _) => "mapped",
+        (false, true) => "no mapping, used",
+        (false, false) => "no mapping, not given out",
+    };
+    format!("{} ({}, vendor {} product {}, {mapping})", kind.0, d.pad, hex(kind.1), hex(kind.2))
+}
+
+/// Whether gilrs connected a controller of this kind with no mapping (the vendored gilrs
+/// notes them, `engine/vendor/README.md`).
+fn without_mapping(kind: &PadKind) -> bool {
+    gilrs::connected_without_mapping(&kind.0, kind.1, kind.2)
 }
 
 /// Who takes a controller plugged in while split screen is on: player 1 when it plays on
 /// a controller (`pad_player`) and has none, else player 2 when it has none; otherwise no
 /// one (it stays this game's, as an unassigned one does, and pressing A on it gives it to
-/// player 2 once player 2 has none).
+/// player 2 once player 2 has none). A controller with no mapping goes to no one
+/// ([`Dealt::dealable`]; `mapped` false).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PluggedIn {
     PlayerOne,
@@ -486,8 +566,10 @@ enum PluggedIn {
     NoOne,
 }
 
-fn plugged_in_goes_to(p1_has: bool, p2_has: bool, pad_player: bool) -> PluggedIn {
-    if pad_player && !p1_has {
+fn plugged_in_goes_to(p1_has: bool, p2_has: bool, pad_player: bool, mapped: bool) -> PluggedIn {
+    if !mapped {
+        PluggedIn::NoOne
+    } else if pad_player && !p1_has {
         PluggedIn::PlayerOne
     } else if !p2_has {
         PluggedIn::PlayerTwo
@@ -649,6 +731,77 @@ pub(crate) fn is_p1() -> bool {
 /// The variable [`is_p1`] reads.
 const P1_ENV: &str = "NVF_SPLIT_P1";
 
+/// The window system a game runs on, where it matters (Linux): split screen places each
+/// game's window on its half, which X11 allows and Wayland does not [documented: Wayland's
+/// xdg-shell has no request for a window's position on the screen; X11 windows are moved
+/// with ConfigureWindow].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowSystem {
+    /// Not Linux, or neither is there (winit then builds no window).
+    Other = 0,
+    X11 = 1,
+    Wayland = 2,
+}
+
+/// This run's [`WindowSystem`], decided before its window is made ([`window_system_at_start`]).
+static WINDOW_SYSTEM: AtomicU8 = AtomicU8::new(WindowSystem::Other as u8);
+
+fn window_system() -> WindowSystem {
+    match WINDOW_SYSTEM.load(Ordering::Relaxed) {
+        1 => WindowSystem::X11,
+        2 => WindowSystem::Wayland,
+        _ => WindowSystem::Other,
+    }
+}
+
+/// The window system a Linux game takes, from whether Wayland (`WAYLAND_DISPLAY` or
+/// `WAYLAND_SOCKET`) and X11 (`DISPLAY`) are there, read as winit reads them (set and not
+/// empty; vendor/winit `platform_impl/linux` `EventLoop::new`): winit takes Wayland first.
+/// A split screen game (`split`) takes X11 where it is there, which under a Wayland desktop
+/// is XWayland, so its window can be placed on its half [design: split screen keeps two
+/// placed windows; on Linux they are X11 windows].
+fn window_system_for(split: bool, wayland: bool, x11: bool) -> WindowSystem {
+    match (wayland, x11) {
+        (_, true) if split => WindowSystem::X11,
+        (true, _) => WindowSystem::Wayland,
+        (false, true) => WindowSystem::X11,
+        (false, false) => WindowSystem::Other,
+    }
+}
+
+/// Decides this game's window system before Bevy's window plugin builds its event loop
+/// (main.rs, before Bevy's plugins are added): on Linux a split screen game (`split`:
+/// `--split`, `--split-p2`, or [`is_p1`] kept by a load's restart) asks for X11 where
+/// Wayland would be taken (`bevy::winit::window_system`). The line for the log once it is
+/// up, when X11 was asked for. Other systems: nothing.
+pub fn window_system_at_start(split: bool) -> Option<String> {
+    let set = |name: &str| cfg!(target_os = "linux") && std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    let wayland = set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET");
+    let picked = window_system_for(split, wayland, set("DISPLAY"));
+    WINDOW_SYSTEM.store(picked as u8, Ordering::Relaxed);
+    (picked == WindowSystem::X11 && wayland).then(|| {
+        bevy::winit::window_system::set_x11(true);
+        "split: this game's window is an X11 one (XWayland): under Wayland split screen cannot place its windows".to_string()
+    })
+}
+
+/// Why split screen cannot start in this run, if it cannot: on Linux, a game whose window
+/// is a Wayland one (`run`) cannot place it on its half. Where X11 is there too (`x11`, XWayland), a
+/// run started with split screen on gets an X11 window ([`window_system_at_start`]): the
+/// main menu's Split Screen entry starts one (its load restarts the game with `--split`).
+fn split_refused(run: WindowSystem, x11: bool) -> Option<&'static str> {
+    match run {
+        WindowSystem::Wayland if x11 => Some(WAYLAND_RUN),
+        WindowSystem::Wayland => Some(NO_X11),
+        _ => None,
+    }
+}
+
+/// Shown when Add Player 2 is asked in a Linux game on a Wayland window [design].
+const WAYLAND_RUN: &str = "Split screen needs an X11 window here: start it from the main menu's Split Screen entry.";
+/// Shown when a Linux desktop has Wayland and no XWayland [design].
+const NO_X11: &str = "Split screen needs X11 or XWayland, which this desktop doesn't have.";
+
 /// A lobby for this PC only as `p1.txt` names it: `127.0.0.1:<port>#<secret in hex>`.
 pub(crate) fn join_text(port: u16, secret: u64) -> String {
     format!("127.0.0.1:{port}#{secret:x}")
@@ -715,6 +868,7 @@ fn split_asks(
     layout: Res<SplitLayout>,
     mut to_menu: MessageReader<nvf_play::pause::MainMenuRequest>,
     (mut lobby, mut switch, coop): (MessageWriter<nvf_play::lobby::LobbyRequest>, ResMut<nvf_play::lobby::CoopSwitch>, Option<Res<crate::coop::Coop>>),
+    mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
 ) {
     // Quit to Main Menu ends split screen: player 2's game closes and the main menu's run
     // starts without `--split` [design: quitting to the main menu ends split screen; before, the main menu came back in player 1's half with player 2's
@@ -736,8 +890,16 @@ fn split_asks(
     if split.available == elsewhere {
         split.available = !elsewhere;
     }
+    let refused = split_refused(window_system(), std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()));
     match split.ask.take() {
         Some(true) if elsewhere => warn!("split: this game is in a network lobby (a guest, or its host): no split screen here"),
+        Some(true) if p1.is_none() && refused.is_some() => {
+            let why = refused.unwrap_or_default();
+            warn!("split: not started: this game's window is a Wayland one, which cannot be placed on its half ({why})");
+            if let Some(c) = corner.as_mut() {
+                c.push(fnv_util::words::tr(why).to_string().into());
+            }
+        }
         Some(true) if p1.is_none() => {
             // Co-op is off by default: starting split screen from the command line turns
             // it on for this run (not kept).
@@ -917,7 +1079,10 @@ fn note_last_pad(mut last: ResMut<LastPad>, mut raw: MessageReader<RawGamepadEve
             _ => None,
         };
         if let Some(g) = used.filter(|g| Some(*g) != p2) {
-            last.0 = Some(g);
+            last.last = Some(g);
+            if !last.used.contains(&g) {
+                last.used.push(g);
+            }
         }
     }
 }
@@ -958,9 +1123,10 @@ fn p1_route_pads(
         connected.sort_by_key(|(e, _)| e.index_u32());
         let kinds: Vec<PadKind> = connected.iter().map(|(_, k)| k.clone()).collect();
         let entities: Vec<Entity> = connected.iter().map(|(e, _)| *e).collect();
+        let dealt: Vec<Dealt> = connected.iter().map(|(e, k)| Dealt { pad: *e, mapped: !without_mapping(k), used: last.used.contains(e) }).collect();
         // A load's new run: player 2's game is still running, with the controller it had.
         let kept = kept_from_file(&p1.dir).and_then(|(place, kind)| kept_p2_pad(&kinds, place, &kind)).map(|i| entities[i]);
-        let (mine, theirs) = assign_pads(&entities, last.0, pad_player, kept);
+        let (mine, theirs) = assign_pads(&dealt, last.last, pad_player, kept);
         let kind_of = |e: Entity| entities.iter().position(|x| *x == e).map(|i| kinds[i].clone()).unwrap_or_default();
         r.p1 = mine;
         if let Some(e) = theirs {
@@ -971,11 +1137,13 @@ fn p1_route_pads(
         }
         let p1_part = mine.map_or_else(|| "the keyboard and mouse".to_string(), |e| format!("the keyboard and mouse and {} ({e})", kind_of(e).0));
         let p2_part = theirs.map_or_else(|| "no controller yet (plug one in, or press A on one)".to_string(), |e| format!("{} ({e}){}", kind_of(e).0, if kept.is_some() { ", as before the load" } else { "" }));
+        let devices = dealt.iter().zip(&kinds).map(|(d, k)| pad_line(k, d)).collect::<Vec<_>>().join("; ");
         info!(
-            "split: controllers assigned ({} connected, player 1 last used {:?}, plays on {}): player 1 has {p1_part}; player 2 has {p2_part}",
+            "split: controllers assigned ({} connected, player 1 last used {:?}, plays on {}): player 1 has {p1_part}; player 2 has {p2_part}; connected: {}",
             entities.len(),
-            last.0,
-            if pad_player { "a controller" } else { "the keyboard and mouse" }
+            last.last,
+            if pad_player { "a controller" } else { "the keyboard and mouse" },
+            if devices.is_empty() { "none" } else { &devices }
         );
         let p1_says = mine.map_or_else(|| "keyboard and mouse".to_string(), |e| format!("keyboard, mouse and {}", kind_of(e).0));
         let p2_says = theirs.map_or_else(|| "press A on a controller".to_string(), |e| kind_of(e).0);
@@ -993,7 +1161,8 @@ fn p1_route_pads(
                         r.state.connected = true;
                         say(format!("Player 2's controller is back ({name})"), fill(tr("Player 2's controller is back ({name})"), &[("name", name)]));
                     } else if r.p1 != Some(c.gamepad) && r.p2 != Some(c.gamepad) {
-                        match plugged_in_goes_to(r.p1.is_some(), r.p2.is_some(), pad_player) {
+                        let mapped = !without_mapping(&(name.clone(), *vendor_id, *product_id));
+                        match plugged_in_goes_to(r.p1.is_some(), r.p2.is_some(), pad_player, mapped) {
                             PluggedIn::PlayerTwo => {
                                 r.state = PadState { name: name.clone(), vendor: *vendor_id, product: *product_id, connected: true, ..default() };
                                 r.p2 = Some(c.gamepad);
@@ -1004,7 +1173,11 @@ fn p1_route_pads(
                                 r.p1 = Some(c.gamepad);
                                 info!("split: player 1's controller is {name} ({}): plugged in", c.gamepad);
                             }
-                            PluggedIn::NoOne => {}
+                            PluggedIn::NoOne => {
+                                if !mapped {
+                                    info!("split: {name} ({}) plugged in with no mapping: not given out (press A on it to make it player 2's)", c.gamepad);
+                                }
+                            }
                         }
                     }
                 }
@@ -1032,16 +1205,26 @@ fn p1_route_pads(
                     }
                 } else if *value > 0.5 {
                     // The fallback for a controller that came without being given: one that
-                    // presses A while player 2 has none, and isn't player 1's, is player 2's.
-                    if r.p2.is_none() && !r.state.connected && *button == GamepadButton::South && r.p1 != Some(*gamepad) {
-                        let (name, vendor, product) = pads.get(*gamepad).map_or_else(|_| PadKind::default(), |(_, g, n)| pad_kind(g, n));
-                        say(format!("Player 2's controller is {name} ({gamepad}): A pressed"), fill(tr("Player 2's controller is {name}: A pressed"), &[("name", &name)]));
-                        r.state = PadState { name, vendor, product, connected: true, ..default() };
-                        r.p2 = Some(*gamepad);
-                        r.p2_place = None;
-                    } else if r.p1.is_none() {
-                        r.p1 = Some(*gamepad);
-                        info!("split: player 1's controller is {gamepad}: player 1 used it");
+                    // presses A while player 2 has none is player 2's, a keyboard and mouse
+                    // player 1's own too ([`pressed_goes_to`]).
+                    let p2_has = r.p2.is_some() || r.state.connected;
+                    match pressed_goes_to(*button == GamepadButton::South, r.p1 == Some(*gamepad), r.p1.is_some(), p2_has, pad_player) {
+                        PluggedIn::PlayerTwo => {
+                            let (name, vendor, product) = pads.get(*gamepad).map_or_else(|_| PadKind::default(), |(_, g, n)| pad_kind(g, n));
+                            say(format!("Player 2's controller is {name} ({gamepad}): A pressed"), fill(tr("Player 2's controller is {name}: A pressed"), &[("name", &name)]));
+                            if r.p1 == Some(*gamepad) {
+                                r.p1 = None;
+                                info!("split: player 1 plays on the keyboard and mouse: its controller is player 2's now");
+                            }
+                            r.state = PadState { name, vendor, product, connected: true, ..default() };
+                            r.p2 = Some(*gamepad);
+                            r.p2_place = None;
+                        }
+                        PluggedIn::PlayerOne => {
+                            r.p1 = Some(*gamepad);
+                            info!("split: player 1's controller is {gamepad}: player 1 used it");
+                        }
+                        PluggedIn::NoOne => {}
                     }
                 }
             }
@@ -1291,9 +1474,12 @@ fn p1_session(
                     match start_p2(&p1.dir, p2_half, game.as_ref()) {
                         Ok(child) => p1.p2_child = Some(child),
                         Err(e) => {
-                            warn!("split: player 2's game not started: {e}");
+                            warn!("split: player 2's game not started: {}", e.why);
                             if let Some(c) = corner.as_mut() {
-                                c.push(fnv_util::words::tr(P2_STOPPED).to_string().into());
+                                let home = p1.dir.parent().unwrap_or(&p1.dir);
+                                let text = p2_not_started_text(e.kind, &crate::crash::redact(&home.display().to_string()));
+                                // Long enough to read the folder and what to allow.
+                                c.push(nvf_play::script_events::Note { text, seconds: Some(P2_REFUSED_SECONDS), ..Default::default() });
                             }
                             split.ask = Some(false);
                             return;
@@ -1452,11 +1638,11 @@ struct PremadeData {
 /// ([`p2_join`]), in its own home on player 2's half. Its saves are the four premades
 /// ([`premade_saves`]), and it starts on its main menu, black, with the Load Game page up
 /// ([`p2_picker`]), so player 2 picks one there.
-fn start_p2(dir: &Path, (at, size): (IVec2, UVec2), game: Option<&PremadeData>) -> Result<std::process::Child, String> {
+fn start_p2(dir: &Path, (at, size): (IVec2, UVec2), game: Option<&PremadeData>) -> Result<std::process::Child, NotStarted> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let home = dir.join("p2-home");
-    std::fs::create_dir_all(home.join("saves")).map_err(|e| e.to_string())?;
-    let mine = fnv_install::EngineHome::user().ok_or("no home folder")?;
+    std::fs::create_dir_all(home.join("saves")).map_err(|e| NotStarted::io(&home.join("saves"), e))?;
+    let mine = fnv_install::EngineHome::user().ok_or_else(|| NotStarted::from("no home folder".to_string()))?;
     let theirs = fnv_install::EngineHome::new(&home);
     // Player 2 plays with player 1's settings (the game's folder among them) and load order.
     let _ = std::fs::copy(mine.config_file(), theirs.config_file());
@@ -1471,8 +1657,8 @@ fn start_p2(dir: &Path, (at, size): (IVec2, UVec2), game: Option<&PremadeData>) 
     let console_path = dir.join(P2_CONSOLE);
     // Appended to, so [`trim_console`] can cut it down while player 2's game writes it.
     let _ = std::fs::write(&console_path, b"");
-    let console = std::fs::OpenOptions::new().create(true).append(true).open(&console_path).map_err(|e| format!("{}: {e}", console_path.display()))?;
-    let console2 = console.try_clone().map_err(|e| e.to_string())?;
+    let console = std::fs::OpenOptions::new().create(true).append(true).open(&console_path).map_err(|e| NotStarted::io(&console_path, e))?;
+    let console2 = console.try_clone().map_err(|e| NotStarted::io(&console_path, e))?;
     info!("split: player 2's command line: {} {}", exe.display(), args.join(" "));
     let mut cmd = std::process::Command::new(exe);
     cmd.stdin(std::process::Stdio::null()).stdout(console).stderr(console2);
@@ -1492,7 +1678,7 @@ fn start_p2(dir: &Path, (at, size): (IVec2, UVec2), game: Option<&PremadeData>) 
         .env_remove(SECRET_ENV)
         .env_remove(test_pads::ENV)
         .spawn()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| NotStarted { kind: Some(e.kind()), why: e.to_string() })?;
     info!("split: player 2's game started (pid {}) to pick from {made}", child.id());
     write_file(&dir.join("p2.txt"), &format!("pid={}\n{}", child.id(), started_line(child.id())));
     Ok(child)
@@ -1525,6 +1711,62 @@ fn trim_console(path: &Path, max: u64, keep: u64) -> bool {
 /// What player 1 is told when player 2's game could not start or stopped (its corner
 /// messages; the reason is in the log).
 const P2_STOPPED: &str = "Player 2's game stopped. Split screen ended; the log says why.";
+
+/// What player 1 is told when player 2's game could not start because a file it needs in
+/// NVForever's home could not be written (#9225: a player's `p2-console.txt` open was
+/// refused, "Access is denied. (os error 5)", while the same home was read). `{folder}` is
+/// the home, with the player's own folder as `%USERPROFILE%` ([`crate::crash::redact`]).
+/// What may refuse it is a [hypothesis] from that report: Windows Security's Controlled
+/// Folder Access, the folder's permissions, or a OneDrive-kept Documents folder.
+const P2_WRITE_REFUSED: &str = "Player 2's game could not start: Windows refused writing to {folder}. Allow NVForever in Windows Security's Controlled folder access, or check the folder's permissions or OneDrive, then try again.";
+
+/// The seconds [`P2_WRITE_REFUSED`] and [`P2_STOPPED`] stay when player 2's game did not
+/// start [design: long enough to read a folder and what to allow].
+const P2_REFUSED_SECONDS: f32 = 8.0;
+
+/// Why player 2's game did not start ([`start_p2`]): what the log says, and the kind of
+/// the file error behind it when there was one, which chooses the corner message
+/// ([`p2_not_started_text`]).
+#[derive(Debug)]
+struct NotStarted {
+    why: String,
+    kind: Option<std::io::ErrorKind>,
+}
+
+impl NotStarted {
+    /// A file error on `path`.
+    fn io(path: &Path, e: std::io::Error) -> NotStarted {
+        NotStarted { kind: Some(e.kind()), why: format!("{}: {e}", path.display()) }
+    }
+}
+
+impl From<String> for NotStarted {
+    fn from(why: String) -> NotStarted {
+        NotStarted { why, kind: None }
+    }
+}
+
+/// A save that could not be written keeps its file error's kind.
+impl From<fnv_save::SaveError> for NotStarted {
+    fn from(e: fnv_save::SaveError) -> NotStarted {
+        let kind = match &e {
+            fnv_save::SaveError::Io(_, io) => Some(io.kind()),
+            _ => None,
+        };
+        NotStarted { why: e.to_string(), kind }
+    }
+}
+
+/// Player 1's corner message when player 2's game did not start: a refused write
+/// (`PermissionDenied`, and `ReadOnlyFilesystem`) says which folder and what to allow
+/// ([`P2_WRITE_REFUSED`]); anything else is [`P2_STOPPED`], its reason in the log.
+fn p2_not_started_text(kind: Option<std::io::ErrorKind>, folder: &str) -> String {
+    use std::io::ErrorKind;
+    match kind {
+        Some(ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem) => fnv_util::words::tr(P2_WRITE_REFUSED).replace("{folder}", folder),
+        _ => fnv_util::words::tr(P2_STOPPED).to_string(),
+    }
+}
 
 /// Player 2's command line, from this game's as acted on (`line`: main.rs `command_line`,
 /// with the mode a start without one gets, `--play --menu`): without this game's load,
@@ -1643,13 +1885,13 @@ struct Generated {
 /// Writes `saves` into `dir` (each over its own last session's file) and nothing else:
 /// player 2's own saves in `dir` stay where they are. Errors if a stem is not a name a
 /// save may be written under, or does not carry [`GENERATED_PREFIX`].
-fn write_generated(dir: &Path, saves: &[Generated]) -> Result<(), String> {
+fn write_generated(dir: &Path, saves: &[Generated]) -> Result<(), NotStarted> {
     for g in saves {
         if !g.stem.starts_with(GENERATED_PREFIX) {
-            return Err(format!("{}: not a reserved name", g.stem));
+            return Err(format!("{}: not a reserved name", g.stem).into());
         }
-        let to = fnv_save::path_of(dir, &g.stem).map_err(|e| e.to_string())?;
-        fnv_save::write(&to, &g.header, &g.shot, &g.body, false).map_err(|e| e.to_string())?;
+        let to = fnv_save::path_of(dir, &g.stem)?;
+        fnv_save::write(&to, &g.header, &g.shot, &g.body, false)?;
     }
     Ok(())
 }
@@ -1664,10 +1906,10 @@ fn write_generated(dir: &Path, saves: &[Generated]) -> Result<(), String> {
 /// Player 2's own saves in that folder (those its game made, including any made from these)
 /// are not touched: they show on the Load Game page beside the generated ones. Returns what
 /// was made, for the log.
-fn premade_saves(host_saves: &Path, p2_home: &Path, game: Option<&PremadeData>) -> Result<String, String> {
+fn premade_saves(host_saves: &Path, p2_home: &Path, game: Option<&PremadeData>) -> Result<String, NotStarted> {
     use fnv_game::split_premade::{premade_snapshot, resolve, PREMADES};
     let saves = p2_home.join("saves");
-    let Some(game) = game else { return Err("the game's data is not loaded yet".into()) };
+    let Some(game) = game else { return Err("the game's data is not loaded yet".to_string().into()) };
     // The base of them all: this game's newest save, read once.
     let b = read_base(host_saves, &game.plugins)?;
     let mut made = Vec::new();
@@ -2299,9 +2541,39 @@ fn process_started(pid: u32) -> Option<u64> {
     }
 }
 
-#[cfg(not(windows))]
+/// When process `pid` began (Linux: clock ticks after boot, `/proc/<pid>/stat`); `None` for
+/// one that is gone or has ended (a zombie).
+#[cfg(target_os = "linux")]
+fn process_started(pid: u32) -> Option<u64> {
+    proc_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?).filter(|s| s.running).map(|s| s.started)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn process_started(_pid: u32) -> Option<u64> {
     None
+}
+
+/// What split screen reads of a Linux process's `/proc/<pid>/stat` line.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ProcStat {
+    /// Not ended: a zombie (`Z`, ended but not yet waited for, as player 2's game is to
+    /// player 1's until it is reaped) or dead (`X`) process is not running.
+    running: bool,
+    /// Field 22, `starttime`: when it began, in clock ticks after boot.
+    started: u64,
+}
+
+/// A `/proc/<pid>/stat` line read [documented: proc(5), /proc/pid/stat: field 3 `state`,
+/// field 22 `starttime`]. Field 2 is the program's name in parentheses, which may itself
+/// hold spaces and parentheses, so the fields after it are counted from its last `)`.
+#[cfg(any(target_os = "linux", test))]
+fn proc_stat(text: &str) -> Option<ProcStat> {
+    let mut rest = text[text.rfind(')')? + 1..].split_ascii_whitespace();
+    let state = rest.next()?;
+    // Fields 4 to 21, then 22.
+    let started = rest.nth(18)?.parse().ok()?;
+    Some(ProcStat { running: !matches!(state, "Z" | "X" | "x"), started })
 }
 
 /// Whether process `pid` is running.
@@ -2322,7 +2594,15 @@ fn process_alive(pid: u32) -> bool {
     }
 }
 
-#[cfg(not(windows))]
+/// Whether process `pid` is running (Linux: its `/proc` entry is there and it has not
+/// ended). Before, this was always true on Linux, so a player 2 whose player 1 had gone
+/// never quit ([`P1_GONE`]) and player 1 never saw player 2's game gone ([`P2_GONE`]).
+#[cfg(target_os = "linux")]
+fn process_alive(pid: u32) -> bool {
+    process_started(pid).is_some()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn process_alive(_pid: u32) -> bool {
     true
 }
@@ -2411,7 +2691,7 @@ pub(crate) mod test_pads {
         let t = &mut *t;
         if t.pads.len() < t.count {
             for n in 0..t.count {
-                let e = commands.spawn_empty().id();
+                let e = commands.spawn(nvf_play::AidPad).id();
                 let c = GamepadConnectionEvent::new(e, GamepadConnection::Connected { name: format!("Test controller {}", n + 1), vendor_id: Some(VENDOR), product_id: Some(n as u16) });
                 connections.write(c);
                 t.pads.push(e);
@@ -2464,6 +2744,27 @@ pub(crate) mod test_pads {
 
 #[cfg(test)]
 mod tests {
+    /// Player 2's game not started for a refused write (#9225): the corner message names
+    /// the folder and what to allow; for any other reason it is the plain one, the reason
+    /// in the log.
+    #[test]
+    fn a_refused_write_names_the_folder_and_what_to_allow() {
+        use std::io::ErrorKind;
+        let folder = r"%USERPROFILE%\Documents\My Games\NVForever";
+        for kind in [ErrorKind::PermissionDenied, ErrorKind::ReadOnlyFilesystem] {
+            let text = p2_not_started_text(Some(kind), folder);
+            assert!(text.contains(folder) && text.contains("Controlled folder access") && !text.contains("{folder}"), "{kind:?}: {text}");
+        }
+        for kind in [None, Some(ErrorKind::NotFound), Some(ErrorKind::Other), Some(ErrorKind::StorageFull)] {
+            assert_eq!(p2_not_started_text(kind, folder), P2_STOPPED, "{kind:?}");
+        }
+        // The kind is kept from a file error, and from a save's.
+        let denied = || std::io::Error::from(ErrorKind::PermissionDenied);
+        assert_eq!(NotStarted::io(Path::new("p2-console.txt"), denied()).kind, Some(ErrorKind::PermissionDenied));
+        assert_eq!(NotStarted::from(fnv_save::SaveError::Io("a.fos".into(), denied())).kind, Some(ErrorKind::PermissionDenied));
+        assert_eq!(NotStarted::from("no save yet".to_string()).kind, None);
+    }
+
     /// A single player's frames never run the backdrop's system; split screen's do, and
     /// the frame after it ends runs it once more (the backdrop comes down), then never.
     #[test]
@@ -2492,36 +2793,94 @@ mod tests {
         (0..n).map(|i| Entity::from_raw_u32(10 + i).unwrap()).collect()
     }
 
+    /// Synthetic controllers as split screen deals them: mapped, not used yet.
+    fn dealt(c: &[Entity]) -> Vec<Dealt> {
+        c.iter().map(|&pad| Dealt { pad, mapped: true, used: false }).collect()
+    }
+
     #[test]
     fn controllers_are_assigned_when_split_screen_starts() {
         let c = pads(3);
+        let d = dealt(&c);
         // Keyboard and mouse player 1, no controller used: the first controller is player 2's.
-        assert_eq!(assign_pads(&c, None, false, None), (None, Some(c[0])));
+        assert_eq!(assign_pads(&d, None, false, None), (None, Some(c[0])));
         // Player 1 last used the second one: it keeps it; player 2 takes the next connected.
-        assert_eq!(assign_pads(&c, Some(c[1]), false, None), (Some(c[1]), Some(c[0])));
-        assert_eq!(assign_pads(&c, Some(c[0]), false, None), (Some(c[0]), Some(c[1])));
+        assert_eq!(assign_pads(&d, Some(c[1]), false, None), (Some(c[1]), Some(c[0])));
+        assert_eq!(assign_pads(&d, Some(c[0]), false, None), (Some(c[0]), Some(c[1])));
         // Only controllers (player 1 plays on one): the first is player 1's, the second player 2's.
-        assert_eq!(assign_pads(&c[..2], None, true, None), (Some(c[0]), Some(c[1])));
-        // One controller, player 1's own: player 2 has none yet.
-        assert_eq!(assign_pads(&c[..1], Some(c[0]), false, None), (Some(c[0]), None));
-        assert_eq!(assign_pads(&c[..1], None, true, None), (Some(c[0]), None));
+        assert_eq!(assign_pads(&d[..2], None, true, None), (Some(c[0]), Some(c[1])));
+        assert_eq!(assign_pads(&d[..2], Some(c[1]), true, None), (Some(c[1]), Some(c[0])));
+        // One controller and a player 1 on a controller: player 1's; player 2 has none yet.
+        assert_eq!(assign_pads(&d[..1], None, true, None), (Some(c[0]), None));
+        assert_eq!(assign_pads(&d[..1], Some(c[0]), true, None), (Some(c[0]), None));
         // None connected.
         assert_eq!(assign_pads(&[], None, true, None), (None, None));
+        assert_eq!(assign_pads(&[], None, false, None), (None, None));
         // A controller last used but unplugged since is no one's.
-        assert_eq!(assign_pads(&c[1..], Some(c[0]), false, None), (None, Some(c[1])));
+        assert_eq!(assign_pads(&d[1..], Some(c[0]), false, None), (None, Some(c[1])));
         // A load's new run: player 2 keeps the one it had, even if player 1 used it last.
-        assert_eq!(assign_pads(&c, Some(c[2]), true, Some(c[2])), (Some(c[0]), Some(c[2])));
-        assert_eq!(assign_pads(&c, Some(c[0]), false, Some(c[1])), (Some(c[0]), Some(c[1])));
+        assert_eq!(assign_pads(&d, Some(c[2]), true, Some(c[2])), (Some(c[0]), Some(c[2])));
+        assert_eq!(assign_pads(&d, Some(c[0]), false, Some(c[1])), (Some(c[0]), Some(c[1])));
+    }
+
+    /// #6107: keyboard and mouse plus one controller. Player 1 on the keyboard and mouse
+    /// gives the only controller to player 2, whatever it used before split screen started.
+    #[test]
+    fn keyboard_and_mouse_player_1_leaves_the_only_controller_to_player_2() {
+        let c = pads(1);
+        let d = dealt(&c);
+        assert_eq!(assign_pads(&d, Some(c[0]), false, None), (None, Some(c[0])), "used by player 1 before");
+        assert_eq!(assign_pads(&d, None, false, None), (None, Some(c[0])), "never used");
+        // Pressing A on it hands it over to a player 2 with none, from a keyboard and mouse
+        // player 1 holding it; a player 1 who plays on it keeps it.
+        assert_eq!(pressed_goes_to(true, true, true, false, false), PluggedIn::PlayerTwo);
+        assert_eq!(pressed_goes_to(true, true, true, false, true), PluggedIn::NoOne);
+        // Another button: a keyboard and mouse player 1 does not take it while player 2 has none.
+        assert_eq!(pressed_goes_to(false, false, false, false, false), PluggedIn::NoOne);
+        assert_eq!(pressed_goes_to(true, false, false, false, false), PluggedIn::PlayerTwo);
+        // Player 2 has one: the next one used is player 1's, if it has none.
+        assert_eq!(pressed_goes_to(true, false, false, true, false), PluggedIn::PlayerOne);
+        assert_eq!(pressed_goes_to(false, false, false, false, true), PluggedIn::PlayerOne);
+        assert_eq!(pressed_goes_to(false, false, true, true, false), PluggedIn::NoOne);
+    }
+
+    /// #6303: a device with no mapping that never sent input (a phantom HID "controller") is
+    /// not dealt; a real pad connected after it is player 2's.
+    #[test]
+    fn a_controller_with_no_mapping_is_not_dealt_unasked() {
+        let c = pads(3);
+        let phantom = Dealt { pad: c[0], mapped: false, used: false };
+        let xbox = Dealt { pad: c[1], mapped: true, used: false };
+        // The report's setup: the phantom first, then an Xbox pad; player 1 on the keyboard.
+        assert_eq!(assign_pads(&[phantom, xbox], None, false, None), (None, Some(c[1])));
+        // Only the phantom: no one gets it (pressing A on it would still claim it).
+        assert_eq!(assign_pads(&[phantom], None, false, None), (None, None));
+        assert_eq!(assign_pads(&[phantom], None, true, None), (None, None));
+        // A controller player: the real pad is player 1's, the phantom is not player 2's.
+        assert_eq!(assign_pads(&[phantom, xbox], None, true, None), (Some(c[1]), None));
+        // One with no mapping that was used is a controller after all.
+        let used = Dealt { used: true, ..phantom };
+        assert_eq!(assign_pads(&[used, xbox], None, false, None), (None, Some(c[0])));
+        assert_eq!(assign_pads(&[used, xbox], Some(c[0]), true, None), (Some(c[0]), Some(c[1])));
+        // Player 2's from before a load's restart stays player 2's.
+        assert_eq!(assign_pads(&[phantom, xbox], None, false, Some(c[0])), (None, Some(c[0])));
+        // Plugged in later: no one's, while a mapped one is player 2's.
+        assert_eq!(plugged_in_goes_to(false, false, false, false), PluggedIn::NoOne);
+        assert_eq!(plugged_in_goes_to(false, false, false, true), PluggedIn::PlayerTwo);
+        // The log names each device's vendor, product and mapping.
+        let kind = ("HID-compliant game controller".to_string(), Some(0x3434), Some(0xd030));
+        assert_eq!(pad_line(&kind, &phantom), format!("HID-compliant game controller ({}, vendor 3434 product d030, no mapping, not given out)", c[0]));
+        assert!(pad_line(&("Xbox".into(), None, None), &xbox).ends_with("vendor ? product ?, mapped)"));
     }
 
     #[test]
     fn a_controller_plugged_in_later_goes_to_player_2_while_it_has_none() {
-        assert_eq!(plugged_in_goes_to(false, false, false), PluggedIn::PlayerTwo);
-        assert_eq!(plugged_in_goes_to(true, false, true), PluggedIn::PlayerTwo);
-        assert_eq!(plugged_in_goes_to(false, true, false), PluggedIn::NoOne);
+        assert_eq!(plugged_in_goes_to(false, false, false, true), PluggedIn::PlayerTwo);
+        assert_eq!(plugged_in_goes_to(true, false, true, true), PluggedIn::PlayerTwo);
+        assert_eq!(plugged_in_goes_to(false, true, false, true), PluggedIn::NoOne);
         // A controller player with none yet takes it first (the "only controllers" rule).
-        assert_eq!(plugged_in_goes_to(false, false, true), PluggedIn::PlayerOne);
-        assert_eq!(plugged_in_goes_to(true, true, true), PluggedIn::NoOne);
+        assert_eq!(plugged_in_goes_to(false, false, true, true), PluggedIn::PlayerOne);
+        assert_eq!(plugged_in_goes_to(true, true, true, true), PluggedIn::NoOne);
     }
 
     #[test]
@@ -2630,12 +2989,80 @@ mod tests {
         assert_eq!(live_pid(&format!("pid={me}\n{}", started_line(me))), Some(me));
         assert_eq!(live_pid("pid=nope\n"), None);
         assert_eq!(live_pid("hwnd=1\n"), None);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             let began = process_started(me).expect("start time");
             assert_eq!(live_pid(&format!("pid={me}\nstarted={}\n", began + 10_000_000)), None, "a reused number");
             assert_eq!(live_pid(&format!("pid={me}\nstarted={began}\n")), Some(me));
         }
+    }
+
+    /// A Linux `/proc/<pid>/stat` line: the state and start time are counted from the
+    /// name's last `)`, so a name with spaces and parentheses reads right; an ended
+    /// (zombie or dead) process is not running; a cut or garbled line reads as nothing.
+    #[test]
+    fn a_linux_process_line_gives_its_state_and_start() {
+        let line = |name: &str, state: &str| format!("4242 ({name}) {state} 1 4242 4242 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 9 0 123456 1000000 300 18446744073709551615 1 1 0 0 0 0 0 4096 0 0 0 17 3 0 0 0 0 0\n");
+        assert_eq!(proc_stat(&line("nvforever", "S")), Some(ProcStat { running: true, started: 123456 }));
+        assert_eq!(proc_stat(&line("nv forever) (x", "R")), Some(ProcStat { running: true, started: 123456 }), "a name with spaces and parentheses");
+        assert_eq!(proc_stat(&line("nvforever", "Z")), Some(ProcStat { running: false, started: 123456 }), "ended, not yet waited for");
+        assert_eq!(proc_stat(&line("nvforever", "X")).map(|s| s.running), Some(false));
+        assert_eq!(proc_stat("4242 (nvforever) S 1 2 3"), None, "cut short");
+        assert_eq!(proc_stat("no name here"), None);
+        assert_eq!(proc_stat(&line("nvforever", "S").replace("123456", "soon")), None);
+    }
+
+    /// On Linux a split screen game takes X11 wherever it is there (XWayland under a
+    /// Wayland desktop), so its window can be placed; any other game keeps winit's own
+    /// pick (Wayland first). Without X11 a split screen game is on Wayland too.
+    #[test]
+    fn a_split_screen_game_takes_x11_where_there_is_one() {
+        use WindowSystem::*;
+        for (split, wayland, x11, want) in [
+            (true, true, true, X11),
+            (true, false, true, X11),
+            (true, true, false, Wayland),
+            (true, false, false, Other),
+            (false, true, true, Wayland),
+            (false, false, true, X11),
+            (false, true, false, Wayland),
+            (false, false, false, Other),
+        ] {
+            assert_eq!(window_system_for(split, wayland, x11), want, "split {split}, Wayland {wayland}, X11 {x11}");
+        }
+    }
+
+    /// Split screen does not start on a Wayland window: where XWayland is there the player
+    /// is sent to the main menu's entry (whose restart gets an X11 window), else told there
+    /// is no X11. Any other window starts it.
+    #[test]
+    fn split_screen_is_refused_only_on_a_wayland_window() {
+        assert_eq!(split_refused(WindowSystem::Wayland, true), Some(WAYLAND_RUN));
+        assert_eq!(split_refused(WindowSystem::Wayland, false), Some(NO_X11));
+        for x11 in [true, false] {
+            assert_eq!(split_refused(WindowSystem::X11, x11), None);
+            assert_eq!(split_refused(WindowSystem::Other, x11), None);
+        }
+    }
+
+    /// Linux: a process that has ended is not running, even before its parent has waited
+    /// for it (a zombie, as player 2's game is to player 1's until reaped), and its number
+    /// then names nothing; this game's own process is running and has a start time.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_ended_linux_process_is_not_running() {
+        let me = std::process::id();
+        assert!(process_alive(me) && process_started(me).is_some());
+        let mut child = std::process::Command::new("true").spawn().expect("a child that ends at once");
+        let pid = child.id();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while process_alive(pid) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!process_alive(pid), "ended, not yet waited for");
+        assert_eq!(live_pid(&format!("pid={pid}\n")), None);
+        child.wait().expect("reaped");
+        assert!(!process_alive(pid), "reaped");
     }
 
     /// Player 2's console never grows without bound: past the limit it keeps its last lines.

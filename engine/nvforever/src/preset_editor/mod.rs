@@ -7,16 +7,18 @@
 //!   [`TonePresets::draft`], which every lookup returns in the active preset's place, so
 //!   each consumer (grading, bloom, post) shows them as it shows a preset. Revert drops the
 //!   draft and the look is the saved one again, to the bit. Picking a preset drops it too;
-//!   the editor's list waits while there are unsaved edits.
+//!   the editor's presets row waits while there are unsaved edits.
 //! - **Save** writes the active preset's own file in place (`draft::save`); built-in
 //!   presets, a file with keys this build does not read and a file changed on disk since it
-//!   was read are refused (Duplicate keeps them). **Duplicate** writes a new file in the
+//!   was read are refused (Duplicate keeps them). Save is on whenever there are edits: on a
+//!   built-in preset it opens a notice that says why and offers Duplicate (#7667). **Duplicate** writes a new file in the
 //!   Tonemapping folder under a new name and makes it active through the Graphics row, so
 //!   the pick is kept as the row keeps it.
-//! - **The panel** (`panel`, egui on the tool panel, `crate::tool_panel`) only asks:
-//!   it pushes [`Intent`]s, which [`apply_intents`] carries out at the next frame's
-//!   `Update`, so every consumer sees a change in the same frame. Its tabs come from one
-//!   table ([`Tab`], [`rows`], `draft::field_mut` by the files' key paths).
+//! - **The panel** (`panel`, drawn with `nvf_play::tool_kit` on the tool panel,
+//!   `crate::tool_panel`) only asks: it pushes [`Intent`]s, which [`apply_intents`]
+//!   carries out at the next frame's `Update`, so every consumer sees a change in the same
+//!   frame. Its tabs come from one table ([`Tab`], [`rows`], `draft::field_mut` by the
+//!   files' key paths).
 //! - **Opening** (the Visual Preset Editor binding, unbound until the player binds it): only
 //!   in the world with no menu, console, loading screen, camera of its own, photo mode or
 //!   fight [our choice: not in combat]; a refused open is dropped, never kept. While open,
@@ -36,6 +38,7 @@ mod aid;
 mod draft;
 mod panel;
 
+use crate::sky::SkyState;
 use crate::tone_presets::{PresetCurve, TonePreset, TonePresets};
 use crate::tool_panel::ToolPanel;
 use bevy::ecs::system::SystemParam;
@@ -131,6 +134,9 @@ pub enum Modal {
     Name,
     /// Closing with unsaved edits: Save, Discard or Back.
     CloseAsk,
+    /// Save pressed on a built-in preset (#7667): it cannot be overwritten; Duplicate or
+    /// Cancel.
+    BuiltIn,
 }
 
 /// What the panel (or the test aid) asks of the editor.
@@ -155,6 +161,11 @@ pub enum Intent {
     Discard,
     /// Leave a dialog.
     Back,
+    /// Temporarily preview another outdoor time of day (`log` logs every change from the
+    /// test aid; interactive slider drags log once on activation) [design, #7524].
+    PreviewHour { hour: f32, log: bool },
+    /// Restore the saved game clock from an active time-of-day preview [design, #7524].
+    ResetPreviewHour,
 }
 
 /// The editor's state.
@@ -184,6 +195,7 @@ impl Plugin for PresetEditorPlugin {
                     .chain()
                     .before(crate::tool_panel::attach)
                     .before(crate::imagespace::update_grade)
+                    .before(crate::sky_follows_game)
                     .before(crate::sky::update_sky),
             )
             .add_systems(First, note_typing)
@@ -293,14 +305,21 @@ fn open_editor(editor: &mut PresetEditor, live: &mut LiveTool, panel: &mut ToolP
     panel.open = true;
 }
 
+fn clear_preview(sky: Option<&mut SkyState>) {
+    if let Some(saved) = sky.and_then(SkyState::clear_preview_hour) {
+        info!("visual preset editor: preview hour restored ({saved:.2})");
+    }
+}
+
 /// Every close: the screen let go (held to the end of this frame), the panel off, any
-/// dialog and pending ask dropped. The draft stays as it is.
-fn close_editor(editor: &mut PresetEditor, live: &mut LiveTool, panel: &mut ToolPanel) {
+/// dialog, pending ask and temporary time-of-day preview dropped. The draft stays as it is.
+fn close_editor(editor: &mut PresetEditor, live: &mut LiveTool, panel: &mut ToolPanel, sky: Option<&mut SkyState>) {
     editor.open = false;
     editor.modal = Modal::None;
     editor.intents.clear();
     live.close();
     panel.open = false;
+    clear_preview(sky);
 }
 
 /// Opens and closes the editor: its binding, Esc, the panel's Close and the test aid's
@@ -311,11 +330,15 @@ fn toggle(
     screen: Screen,
     egui_input: Option<Res<EguiWantsInput>>,
     mut presets: Option<ResMut<TonePresets>>,
+    mut sky: Option<ResMut<SkyState>>,
     mut editor: ResMut<PresetEditor>,
     mut live: ResMut<LiveTool>,
     mut panel: ResMut<ToolPanel>,
     mut notes: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
 ) {
+    if (!editor.open || sky.as_deref().is_some_and(|s| s.interior.is_some())) && sky.as_deref().is_some_and(SkyState::is_previewing_hour) {
+        clear_preview(sky.as_deref_mut());
+    }
     let pressed = input.just_pressed(Control::VisualPresetEditor);
     let esc = editor.open && input.key_just_pressed(KeyCode::Escape);
     let (mut asked_open, mut asked_close) = (false, false);
@@ -356,7 +379,7 @@ fn toggle(
         }
         let kept = if presets.as_deref().is_some_and(|p| p.draft.is_some()) { "; the draft is kept" } else { "" };
         info!("visual preset editor: closed ({why} took the screen){kept}");
-        close_editor(&mut editor, &mut live, &mut panel);
+        close_editor(&mut editor, &mut live, &mut panel, sky.as_deref_mut());
         return;
     }
     if esc && editor.modal != Modal::None {
@@ -373,7 +396,7 @@ fn toggle(
     if let Some(p) = presets.as_mut() {
         drop_clean_draft(p);
     }
-    close_editor(&mut editor, &mut live, &mut panel);
+    close_editor(&mut editor, &mut live, &mut panel, sky.as_deref_mut());
     info!("visual preset editor: closed");
 }
 
@@ -393,6 +416,9 @@ fn apply_intents(world: &mut World) {
         return;
     }
     for intent in intents {
+        if !world.resource::<PresetEditor>().open {
+            break;
+        }
         apply(world, intent);
     }
 }
@@ -421,8 +447,10 @@ fn pick(world: &mut World, name: &str) {
 fn close_in(world: &mut World) {
     world.resource_scope(|world, mut editor: Mut<PresetEditor>| {
         world.resource_scope(|world, mut live: Mut<LiveTool>| {
-            let mut panel = world.resource_mut::<ToolPanel>();
-            close_editor(&mut editor, &mut live, &mut panel);
+            world.resource_scope(|world, mut panel: Mut<ToolPanel>| {
+                let mut sky = world.get_resource_mut::<SkyState>();
+                close_editor(&mut editor, &mut live, &mut panel, sky.as_deref_mut());
+            });
         });
     });
     if let Some(mut p) = world.get_resource_mut::<TonePresets>() {
@@ -505,10 +533,16 @@ fn apply(world: &mut World, intent: Intent) {
                         close_in(world);
                     }
                 }
+                Err(draft::Refused::BuiltIn) => {
+                    // Save stays pressable on a built-in preset, so the refusal says why and
+                    // offers Duplicate in a dialog rather than a greyed button (#7667).
+                    info!("visual preset editor: save refused ({}); offering Duplicate", draft::Refused::BuiltIn.why());
+                    let mut e = world.resource_mut::<PresetEditor>();
+                    (e.modal, e.status) = (Modal::BuiltIn, None);
+                }
                 Err(r) => {
                     info!("visual preset editor: save refused ({})", r.why());
                     let line = match r {
-                        draft::Refused::BuiltIn => tr("Built-in looks cannot be overwritten: use Duplicate.").into(),
                         draft::Refused::UnknownKeys(_) => tr("This file has settings this build does not read: use Duplicate.").into(),
                         draft::Refused::Changed => tr("The file changed on disk: revert, or use Duplicate.").into(),
                         other => trf("Could not save: {why}", &[("why", &other.why())]),
@@ -561,6 +595,28 @@ fn apply(world: &mut World, intent: Intent) {
                     };
                     status(world, Some(line));
                 }
+            }
+        }
+        Intent::PreviewHour { hour, log } => {
+            let Some(mut sky) = world.get_resource_mut::<SkyState>() else { return };
+            if sky.interior.is_some() {
+                if log {
+                    info!("visual preset editor: preview hour ignored (indoors)");
+                }
+                return;
+            }
+            let was_active = sky.is_previewing_hour();
+            if sky.set_preview_hour(hour) {
+                let shown = sky.hour;
+                let saved = sky.preview_saved_hour().unwrap_or(shown);
+                if log || !was_active {
+                    info!("visual preset editor: preview hour {shown:.2} (saved {saved:.2})");
+                }
+            }
+        }
+        Intent::ResetPreviewHour => {
+            if let Some(mut sky) = world.get_resource_mut::<SkyState>() {
+                clear_preview(Some(&mut sky));
             }
         }
     }
@@ -672,7 +728,7 @@ mod tests {
         ask(&mut app, Intent::Close);
         ask(&mut app, Intent::SaveAndClose);
         assert!(open(&app), "a built-in preset is not saved, so it stays open");
-        assert!(app.world().resource::<PresetEditor>().status.is_some());
+        assert_eq!(app.world().resource::<PresetEditor>().modal, Modal::BuiltIn, "and the notice says why");
         ask(&mut app, Intent::Discard);
         assert!(!open(&app));
         assert_eq!(app.world().resource::<TonePresets>().active_preset_ref(), &base);
@@ -780,6 +836,34 @@ mod tests {
     }
 
     #[test]
+    fn save_on_a_built_in_preset_offers_duplicate() {
+        // #7667: Save on a built-in preset writes nothing and opens the notice; its
+        // Duplicate goes on to the name dialog, which keeps the edits as a new preset.
+        let dir = std::env::temp_dir().join(format!("nvf-preset-editor-mod-builtin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = app();
+        app.world_mut().resource_mut::<PresetEditor>().dir = Some(dir.clone());
+        press(&mut app, KeyCode::F10);
+        edit_exposure(&mut app, 0.7);
+        ask(&mut app, Intent::Save);
+        let e = app.world().resource::<PresetEditor>();
+        assert_eq!(e.modal, Modal::BuiltIn);
+        assert!(e.status.is_none(), "the notice says it, not the status line");
+        assert!(app.world().resource::<TonePresets>().draft.is_some(), "the edits are kept");
+        ask(&mut app, Intent::Back);
+        assert_eq!(app.world().resource::<PresetEditor>().modal, Modal::None, "Cancel leaves the draft as it was");
+        assert!(app.world().resource::<TonePresets>().draft.is_some());
+        ask(&mut app, Intent::Save);
+        ask(&mut app, Intent::AskName);
+        assert_eq!(app.world().resource::<PresetEditor>().modal, Modal::Name);
+        ask(&mut app, Intent::Duplicate("Kept Look".into()));
+        let s = app.world().resource::<TonePresets>();
+        assert_eq!(s.active, "Kept Look");
+        assert!(s.draft.is_none() && s.active_preset_ref().exposure == 0.7);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn only_some_refusals_say_so_on_screen() {
         use bevy::ecs::system::SystemState;
         let mut world = World::new();
@@ -808,5 +892,71 @@ mod tests {
         assert_eq!(n, 6 + 12 + 3 + 4);
         assert_eq!(rows(Tab::Grading).iter().filter(|r| r.heading.is_some()).count(), 3);
         assert_eq!(TABS.map(Tab::key), ["tone", "grading", "bloom", "post"]);
+    }
+
+    #[test]
+    fn preview_hour_scrubs_outdoors_and_always_restores_on_close_or_interrupt() {
+        let mut app = app();
+        let mut sky = SkyState::default();
+        sky.hour = 12.5;
+        sky.clock_running = true;
+        sky.days_passed = 4.0;
+        app.insert_resource(sky);
+
+        // Open editor and scrub preview hour to sunset, then night.
+        press(&mut app, KeyCode::F10);
+        ask(&mut app, Intent::PreviewHour { hour: 18.5, log: true });
+        {
+            let sky = app.world().resource::<SkyState>();
+            assert!(sky.is_previewing_hour());
+            assert_eq!(sky.hour, 18.5);
+            assert_eq!(sky.preview_saved_hour(), Some(12.5));
+            assert!(!sky.clock_running);
+        }
+        ask(&mut app, Intent::PreviewHour { hour: 23.0, log: false });
+        assert_eq!(app.world().resource::<SkyState>().hour, 23.0);
+
+        // Explicit reset restores clock while keeping the editor open.
+        ask(&mut app, Intent::ResetPreviewHour);
+        assert!(open(&app));
+        assert!(!app.world().resource::<SkyState>().is_previewing_hour());
+        assert_eq!(app.world().resource::<SkyState>().hour, 12.5);
+        assert!(app.world().resource::<SkyState>().clock_running);
+
+        // Plain close (Esc) restores clock.
+        ask(&mut app, Intent::PreviewHour { hour: 19.25, log: false });
+        assert_eq!(app.world().resource::<SkyState>().hour, 19.25);
+        press(&mut app, KeyCode::Escape);
+        assert!(!open(&app));
+        assert!(!app.world().resource::<SkyState>().is_previewing_hour());
+        assert_eq!(app.world().resource::<SkyState>().hour, 12.5);
+
+        // Forced close (dialogue taking the screen) restores clock even while draft is kept.
+        press(&mut app, KeyCode::F10);
+        edit_exposure(&mut app, 0.5);
+        ask(&mut app, Intent::PreviewHour { hour: 6.25, log: false });
+        app.insert_resource(State::new(PlayState::Dialogue));
+        app.update();
+        assert!(!open(&app));
+        assert!(!app.world().resource::<SkyState>().is_previewing_hour());
+        assert_eq!(app.world().resource::<SkyState>().hour, 12.5);
+        assert!(app.world().resource::<TonePresets>().is_dirty(), "draft is kept while clock restores");
+
+        // Discard-and-close restores both draft and clock.
+        app.insert_resource(State::new(PlayState::Playing));
+        press(&mut app, KeyCode::F10);
+        ask(&mut app, Intent::PreviewHour { hour: 21.0, log: false });
+        ask(&mut app, Intent::Discard);
+        assert!(!open(&app));
+        assert!(!app.world().resource::<SkyState>().is_previewing_hour());
+        assert_eq!(app.world().resource::<SkyState>().hour, 12.5);
+        assert!(!app.world().resource::<TonePresets>().is_dirty());
+
+        // Indoors ignores preview hour requests and leaves hour untouched.
+        press(&mut app, KeyCode::F10);
+        app.world_mut().resource_mut::<SkyState>().set_interior(Some(fnv_world::lighting::CellLighting::default()));
+        ask(&mut app, Intent::PreviewHour { hour: 18.0, log: true });
+        assert!(!app.world().resource::<SkyState>().is_previewing_hour());
+        assert_eq!(app.world().resource::<SkyState>().hour, 12.5);
     }
 }

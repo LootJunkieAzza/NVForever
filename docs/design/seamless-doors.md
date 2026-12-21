@@ -152,6 +152,13 @@ teleport leads to a third door: REPCONMainDoor 0x00087A6B and 0x000CAEB5. [obser
 
 ## 5. Activation
 
+Set `NVF_DOOR_PREWARM=0` before launch to keep the original door pipeline behaviour
+[design, #8317]. This leaves the Seamless doors setting alone. The game makes this
+choice once when building the schedules. Restart after changing it.
+On macOS, iOS and iPadOS (`apple_metal`), the game keeps the original path even with
+`NVF_DOOR_PREWARM=1` because Metal can block the render thread while creating pipelines.
+Other platforms enable the optimization by default in play mode.
+
 E on a load door, with the row on and no co-op session, goes one of three ways [design,
 #5771]:
 
@@ -163,7 +170,7 @@ E on a load door, with the row on and no co-op session, goes one of three ways [
   temporal history (TAA, upscalers, motion) is cut (`SwapCount`). The player stands at the
   door's XTEL with its heading, the pitch kept; the game then completes the arrival
   (`Game::complete_door_crossing`: the door's arrival, the cell entered, teammates and
-  followers brought along).
+  followers brought along, and pursuing fighters noted to follow after a delay, #5580).
 - **Held**: the door loads ahead (§3) but its far side is not ready (nothing staged,
   another door staged, or still loading), or it is a place never drawn in this run. Its
   teleport is deferred too; its far side is staged at once, replacing anything else staged.
@@ -186,9 +193,15 @@ conversation or greeting starts and nobody fights (`seamless::world_runs`, nvfor
 hold, the staging) is real time, as the loading screen's, so it goes on. [owner
 2026-12-06, #5771: hostiles shot the player during the fade]
 
+While an unseen interior is staged, `door_prewarm.rs` requests the material, depth and
+shadow pipelines its meshes will need [design, #8317]. It uses the player's view with
+the indoor layout and gives late uploads up to eight attempts once the place is ready.
+It draws nothing and leaves `seen` and the wait below alone. With prewarming disabled
+the game installs no request system.
+
 After the swap the place entered must be drawn before it is seen [design, #5771; the owner,
 2026-12-05: "sometimes when loading inside a building or walking out, everything is still
-grey"]. A place never drawn in this run has its meshes' pipelines made as it first shows,
+grey"]. A place never drawn in this run can still need pipelines as it first shows,
 and until then the view keeps the clear colour [observed 2026-12-05: 47 pipelines asked as
 the Prospector Saloon first showed after a cut, the view a flat grey for over a second; 86
 out of the General Store, the ground missing for 2.5 s]. Drawn means what a loading screen
@@ -329,5 +342,5 @@ All [design, #5771].
 - The smoke scenarios `seamless-door-*` and `seamless-gate-*` check it in game, from the
   log and from frames of the black and the cuts. They bound a held black by the rule (the
   swap no sooner than `FADE_OUT`) and by what it logs it waited for, not by wall time,
-  which other games running beside them stretch (`tools/smoke/scenarios.toml`). [design,
+  which other games running beside them stretch (`tools/smoke/scenarios/`). [design,
   #5771]

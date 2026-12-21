@@ -10,21 +10,33 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// xNVSE's outer list contains one path array per current objective target; each
 /// path ends with the target (GECK wiki GetCurrentQuestObjectiveTeleportLinks).
 /// SUP's Alt interface instead returns the first visible marker of each path.
+///
+/// The targets share one search of the door graph from the player's place
+/// ([`crate::quest_targets::DoorWays`]), with the same paths as one search per target
+/// gives. The ways found are kept until something they depend on changes
+/// ([`crate::quest_targets::DoorRoutes`]): HUD scripts ask on every frame. The quest's state is read in place instead of copied [observed:
+/// 2026-12-12, the script profiler, 244 plugins: about 540 µs a call on average, up to
+/// 31 ms; hypothesis: the 31 ms is the first call, which builds the door graph from
+/// every placed reference once].
 pub(crate) fn objective_teleport_links(g: &mut Game, flat: bool) -> XVal {
     use crate::quest_targets::{DoorGraph, Place};
     let mut paths = Vec::new();
     if let Some(quest) = g.ui.active_quest {
-        let current = g.quest_state(quest).objectives.iter()
-            .find(|(_, o)| o.displayed && !o.completed).map(|(&i, _)| i);
+        let current = g.quests.get(&quest).and_then(|s| s.objectives.iter()
+            .find(|(_, o)| o.displayed && !o.completed).map(|(&i, _)| i));
         let here = g.cell_of(FormId::PLAYER_REF).map(|c| Place::of_cell(g.world.placed, c));
         if let (Some(current), Some(here)) = (current, here) {
             let targets = g.check_quest_targets(quest);
-            g.other.objective_doors.get_or_insert_with(|| DoorGraph::build(g.world.placed));
-            let graph = g.other.objective_doors.as_ref().expect("initialized above");
-            for target in targets.into_iter().filter(|t| t.objective == current && t.shown) {
-                let Some(there) = g.cell_of(target.target).map(|c| Place::of_cell(g.world.placed, c)) else { continue; };
-                let Some(mut path) = graph.path(&g.world, here, there, target.ignores_locks) else { continue; };
-                path.push(target.target);
+            let destroyed = g.destroyed_refs();
+            let wanted: Vec<(FormId, Place, bool)> = targets.into_iter().filter(|t| t.objective == current && t.shown)
+                .filter_map(|t| Some((t.target, Place::of_cell(g.world.placed, g.cell_of(t.target)?), t.ignores_locks)))
+                .collect();
+            let other = &mut g.other;
+            let graph = &*other.objective_doors.get_or_insert_with(|| DoorGraph::build(g.world.placed));
+            for (target, there, ignores_locks) in wanted {
+                let Some(way) = other.objective_routes.path(graph, &g.world, &destroyed, here, there, ignores_locks) else { continue; };
+                let mut path = way.to_vec();
+                path.push(target);
                 paths.push(path);
             }
         }
@@ -50,9 +62,13 @@ pub struct OtherState {
     pub ccc: crate::nvse_jip_ccc::CccState,
     /// Bounded SetMaxAniso request; last call wins until the renderer consumes it. Not saved.
     pub(crate) texture_filter_level: Option<u16>,
+    /// Reload/jam transitions captured at `Game::set_anim_state` for Code Mods 0.2 Phase 2B. Not saved.
+    pub(crate) codemod_reload_events: Vec<(FormId, FormId, bool)>,
     /// The immutable placed-door graph, built lazily; run-time lock state is read
     /// for every route. Not persisted or rebuilt on each minimap callback.
     pub objective_doors: Option<crate::quest_targets::DoorGraph>,
+    /// The ways found through it, as long as they hold. Not saved.
+    pub(crate) objective_routes: crate::quest_targets::DoorRoutes,
     /// Last objective index returned by GetCurrentObjective (0 initially, retained after
     /// completion or ClearActiveQuest until another active quest has an open objective)
     /// [observed: 2026-11-25, FNV 1.4.0.525 + JIP LN 57.30, w6d9p2_05_getcurrentobjective_details].
@@ -88,6 +104,8 @@ pub struct OtherState {
     pub echo: bool,
     /// SetPlayerCurrentAmmoRounds, for the engine's combat to take.
     pub set_magazine: Option<u32>,
+    /// The sold item's inventory reference while an `OnSell` handler runs (`Game::sold`).
+    pub(crate) sold_item: Option<FormId>,
     /// One-shot `EndVATScam` exit request for the engine (`Game::take_end_vats_cam_request`).
     pub end_vats_cam_requested: bool,
     /// AddPackageAt's, RemovePackageAt's and RemoveAllPackages' package lists, by actor
@@ -97,7 +115,8 @@ pub struct OtherState {
     flags: HashMap<FormId, u32>,
     /// Explicit `SetPersistent` session overrides (separate from `flags` so unrelated
     /// `SetReferenceFlag` / `SetFlagsLow` writes do not clear persistent-group refs whose
-    /// static record lacks bit `0x400`) [design].
+    /// static record lacks bit `0x400`) [design]. Not saved, like `flags`: a load reads
+    /// the authored persistence again [observed: o46e2_setpersistent_reload_7902].
     pub persistent_overrides: HashMap<FormId, bool>,
     /// SetActorBaseFlagsLow/High's 32-bit ACBS flags, by actor base form.
     pub acbs_flags: HashMap<FormId, u32>,
@@ -254,7 +273,7 @@ impl<'a> Game<'a> {
     ///   for an NPC (1288).
     fn record_flags(&self, f: FormId) -> u32 {
         let flags = self.other.flags.get(&f).copied().unwrap_or_else(|| self.base_record_flags(f));
-        // A saved or live persistence override is authoritative for this bit.
+        // A live (session) persistence override is authoritative for this bit.
         let bit = fnv_sim::refs::FLAG_PERSISTENT;
         match self.other.persistent_overrides.get(&f) {
             Some(true) => flags | bit,
@@ -306,7 +325,7 @@ impl<'a> Game<'a> {
     /// A base form's script, RemoveScript's and SetScript's changes first.
     pub fn base_script(&self, base: FormId) -> Option<FormId> {
         match self.other.scripts.get(&base) {
-            Some(s) => *s,
+            Some(s) => (*s).filter(|&id| self.data.enabled_script(id).is_some()),
             None => self.data.script_of_base(base),
         }
     }
@@ -472,16 +491,23 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
             zero
         }
-        // [documented: AddSpellNS] AddSpell without its message, with a void return.
+        // [documented: AddSpellNS] AddSpell without its message. The catalogue lists a
+        // void return, but it reads as AddSpell does: 1 when newly added, 0 when the actor
+        // had it or the form is no SPEL [observed: #4615,
+        // `w6d12_01_addspell_addspellns_removespell_returns_and_pools`, `ns(1,0,is=1,r=1)`;
+        // docs/spec-notes/aid-items.md].
         "addspellns" => {
             let (Some(a), Some(s)) = (subject, form(args, 0)) else { return Some(Ok(zero)) };
             if g.data.sig(g.unclone(s)) != Some(*b"SPEL") {
                 return Some(Ok(zero));
             }
-            if let Err(e) = crate::functions::console::call_words(g, Some(a), "AddSpell", &[format!("{:08X}", s.0)], "AddSpellNS") {
-                return Some(Err(e));
+            match crate::functions::console::call_words(g, Some(a), "AddSpell", &[format!("{:08X}", s.0)], "AddSpellNS") {
+                Ok(called) => match called.value {
+                    fnv_script::vm::Value::Num(x) => XVal::Num(x),
+                    _ => zero,
+                },
+                Err(e) => return Some(Err(e)),
             }
-            zero
         }
         // [documented: EndVATScam] exits VATS mode and queues a one-shot camera/mode exit
         // request for the engine (`Game::end_vats_cam`, `Game::take_end_vats_cam_request`).
@@ -593,7 +619,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let at = usize::from(name == "getnthexplicitref");
             let s = form(args, at).map(|f| if g.data.sig(f) == Some(*b"SCPT") { f } else { g.data.script_of_base(base(g, f)).unwrap_or(f) }).or(g.other.script);
             let refs: Vec<u32> = s
-                .and_then(|s| g.data.script(s))
+                .and_then(|s| g.data.enabled_script(s))
                 .map(|c| c.unit.refs.iter().map(|r| if let fnv_script::unit::RefSlot::Form(f) = r { *f } else { 0 }).collect())
                 .unwrap_or_default();
             if at == 0 {
@@ -635,7 +661,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let s = if g.data.sig(f) == Some(*b"SCPT") { Some(f) } else { g.data.script_of_base(base(g, f)) };
             let event = args.get(2).map(|_| num(args, 2, -1.0));
             let found = op >= 0.0
-                && s.and_then(|s| g.data.script(s)).is_some_and(|c| {
+                && s.and_then(|s| g.data.enabled_script(s)).is_some_and(|c| {
                     c.program.blocks.iter().filter(|b| event.is_none_or(|e| f64::from(b.event) == e)).any(|b| serde_json::to_value(b).is_ok_and(|v| calls_opcode(&v, op as u64)))
                 });
             yes(found)
@@ -648,7 +674,9 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let new = if set { form(args, 0) } else { None };
             let b = form(args, usize::from(set)).or(subject).map(|f| base(g, f)).unwrap_or(FormId(0));
             if g.world.has_placed_temporary_base(b) {
-                return Some(Err("script changes after temporary scene placement are not supported yet".into()));
+                let error = format!("{name}: script changes on {b} after temporary scene placement are not supported yet");
+                tracing::warn!("{error}");
+                return Some(Err(error));
             }
             let before = g.base_script(b);
             if before.is_some() || set {
@@ -687,9 +715,9 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
             zero
         }
-        // [documented: GetSoldItemInvRef; observed: outside an OnSell 00000000; OnSell is
-        // not sent yet].
-        "getsolditeminvref" => XVal::Ref(0),
+        // [documented: GetSoldItemInvRef; observed: outside an OnSell 00000000]; inside an
+        // OnSell handler the sold item's inventory reference (`Game::sold`, #9154).
+        "getsolditeminvref" => XVal::Ref(g.sold_item_inv_ref().0),
         // [documented: GetPaired; observed: 0 in the base game, which has no tokens; no
         // item is a token here (nvse_tokens.rs)].
         "getpaired" => zero,
@@ -922,8 +950,14 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             };
             let f = form(args, if biped { 2 } else { 1 }).or(subject).map(|f| base(g, f));
             if let (Some(f), false) = (f, sub.is_empty()) {
-                if sub == "MODL" && g.world.has_placed_temporary_base(f) {
-                    return Some(Err("model replacement after temporary scene placement is not supported yet".into()));
+                // A placed temporary clone takes the new model: references placed after
+                // draw it, those placed before keep theirs (#9132; temporary-scene-bases.md
+                // [hypothesis]). The original of a placed clone stays frozen, as its
+                // aliases inherit from it.
+                if sub == "MODL" && g.world.temporary_scene_base(f).is_none() && g.world.has_placed_temporary_base(f) {
+                    let error = format!("{name}: model replacement on {f}, the original of a placed temporary clone, is not supported yet");
+                    tracing::warn!("{error}");
+                    return Some(Err(error));
                 }
                 g.field_overrides.insert((f, format!("{sub}/")), XVal::Str(path));
                 if name == "setmodelpath" {

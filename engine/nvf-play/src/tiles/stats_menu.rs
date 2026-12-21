@@ -720,16 +720,6 @@ pub struct StatusHint {
     pub shown: bool,
 }
 
-/// The figure beside a meter: none below half a unit [design], as the original's rads read empty
-/// at 0 [observed: run07].
-fn meter_figure(v: f64) -> String {
-    if v >= 0.5 {
-        crate::pipboy::stats::model::whole(v)
-    } else {
-        String::new()
-    }
-}
-
 impl StatusShown {
     fn of(snap: &Snapshot, at: At, words: &PageWords) -> StatusShown {
         use crate::pipboy::stats::model::whole;
@@ -751,8 +741,8 @@ impl StatusShown {
             resist: snap.rad_resist.map_or("--".to_string(), |r| format!("{}%", whole(r))),
             meter: snap.rads,
             need_meters: snap.needs,
-            rads: meter_figure(snap.rads),
-            needs: snap.needs.map(meter_figure),
+            rads: stats::model::meter_figure(snap.rads),
+            needs: snap.needs.map(stats::model::meter_figure),
             hardcore: snap.hardcore,
             no_effects: at.status == 2 && snap.effects.is_empty(),
             switch_limbs: snap.switch_limbs.clone(),
@@ -963,11 +953,11 @@ fn write_status(ui: &mut Ui, menu: TileId, st: &StatusPaths, s: &StatusShown, su
         ui.write_changed(h.button, "target", flag(line.lit));
     }
     ui.write_changed(st.resist, "string", Value::Str(s.resist.clone()));
-    ui.write_changed(st.rads, "string", Value::Str(s.rads.clone()));
+    write_figure(ui, st.rads, &s.rads);
     ui.write_changed(st.rads_mid, "string", Value::Str(whole(stats::RAD_MAX / 2.0)));
     ui.write_changed(st.rads_max, "string", Value::Str(whole(stats::RAD_MAX)));
     for (tiles, figure) in st.needs.iter().zip(&s.needs) {
-        ui.write_changed(tiles[0], "string", Value::Str(figure.clone()));
+        write_figure(ui, tiles[0], figure);
         ui.write_changed(tiles[1], "string", Value::Str(whole(stats::RAD_MAX / 2.0)));
         ui.write_changed(tiles[2], "string", Value::Str(whole(stats::RAD_MAX)));
     }
@@ -983,6 +973,22 @@ fn write_status(ui: &mut Ui, menu: TileId, st: &StatusPaths, s: &StatusShown, su
             ui.write_changed(words, "string", Value::Str(" ".to_string()));
         }
     }
+}
+
+/// A meter's figure, the code's own words. The file binds each figure's `string` to the root's
+/// trait its arrow reads (`stats_player_rads` to `StatsMenu/user1`, `stats_player_h20`,
+/// `_hunger` and `_sleep` to `user11`..`user13`) [observed: `stats_menu.xml`, #9273], and those
+/// hold the live fraction for the arrow's place, so the copy printed it with its decimals on every
+/// tick. The binding is taken off the first time and the figure written in its place: the arrows
+/// keep the fraction, the figure is the whole number ([`stats::model::meter_figure`]). Taken off
+/// before the first write, so that the code's last word and the trait never part.
+fn write_figure(ui: &mut Ui, tile: TileId, figure: &str) {
+    let t = ui.tile(tile);
+    if t.trait_index("string").is_some_and(|k| t.traits[k].expr.is_some()) {
+        ui.remove_trait(tile, "string");
+        ui.set_trait(tile, "string", Value::Str(figure.to_string()));
+    }
+    ui.write_changed(tile, "string", Value::Str(figure.to_string()));
 }
 
 /// What the screen menu changed of the file, to give back on the device.
@@ -1136,11 +1142,14 @@ fn geometry_from_heights(ui: &Ui, p: &Paths, list: TileId, heights: &[f64], sele
     let base_row = if base_row.is_finite() { base_row } else { tallest };
     // The EFF list is as high as its rows, for the file to centre [documented: the file; hypothesis:
     // run07's bar heights], up to what its area holds; the rest is cut, as on the hand-built page.
+    // A file that places the rows below the list's own top (a mod's heading over them, #8719) has
+    // that lead added, so a list that crops still takes in row 0 [design].
     let (visible, height) = match p.tab {
         TabPaths::Status(st) => {
             let area = num(ui, st.container, "height");
-            let most = if tallest > 0.0 && area > 0.0 { ((area / tallest).floor() as usize).max(1) } else { heights.len().max(1) };
-            (most, heights.len().min(most) as f64 * tallest)
+            let lead = effect_lead(ui, list);
+            let most = if tallest > 0.0 && area > 0.0 { (((area - lead) / tallest).floor().max(0.0) as usize).max(1) } else { heights.len().max(1) };
+            (most, heights.len().min(most) as f64 * tallest + if heights.is_empty() { 0.0 } else { lead })
         }
         _ => list_window(ui, list, base_row),
     };
@@ -1188,6 +1197,15 @@ fn geometry_from_heights(ui: &Ui, p: &Paths, list: TileId, heights: &[f64], sele
         })
         .map_or((-1.0, 0.0), |&(h, ry)| (ry - scroll_px, h));
     Ok(Geometry { rows: places, list: height, highlight: box_at, desc_bound, visible, top, shown, counts })
+}
+
+/// How far below the EFF list's top the file places its first row: that row's `y` past the `_y`
+/// this code writes (0 on the first row), none when the file places it at or above the top. The
+/// vanilla-shaped template's `y` is its `_y` alone, so none there [design, #8719: a mod's layout
+/// that puts a heading over the rows is a hypothesis from the report's log].
+fn effect_lead(ui: &Ui, list: TileId) -> f64 {
+    let first = ui.tile(list).children.iter().copied().find(|&c| ui.is_live(c) && ui.tile(c).get("listindex").is_some_and(|v| v.num() == 0.0));
+    first.map_or(0.0, |row| (num(ui, row, "y") - num(ui, row, "_y")).max(0.0))
 }
 
 fn write_geometry(ui: &mut Ui, p: &Paths, list: TileId, rows: &[MadeRow], g: &Geometry, counted: &mut Vec<(TileId, f64)>) {
@@ -1278,6 +1296,27 @@ fn row_fits(ui: &Ui, row_tile: TileId, piece: &Piece) -> Option<(f64, f64)> {
     Some((r.left + r.width / 2.0, mid_y))
 }
 
+/// Whether a row is a populated entry whose label is blank, such as a mod's perk with no FULL
+/// name (#6658): the label the model wrote on the row (its `string`, the EFF list's `user0`) is
+/// empty or only spaces, and so is what its text tile resolved to. A row whose text is blank while
+/// the model wrote words, or on which the model wrote nothing yet, is a template not yet filled
+/// in, and stays unready [design].
+fn blank_entry(ui: &Ui, p: &Paths, row: &MadeRow) -> bool {
+    let label = if matches!(p.tab, TabPaths::Status(_)) { "user0" } else { "string" };
+    let blank = |t: TileId, name: &str| ui.tile(t).get(name).is_some_and(|v| v.text().trim().is_empty());
+    blank(row.tile, label) && ui.tile(row.text).get("string").is_none_or(|v| v.text().trim().is_empty())
+}
+
+/// Where a blank entry's row takes the pointer: the middle of its own box, while it is shown,
+/// wholly on the canvas and inside what clips it (a unit's slack for rounding) [design: as
+/// [`shows_whole`] for its words].
+fn blank_row_middle(ui: &Ui, row_tile: TileId) -> Option<(f64, f64)> {
+    let b = layout::tile_box(ui, row_tile, &|_, _, _| (0.0, 0.0), true)?;
+    let r = b.rect;
+    let in_clip = b.clip.is_none_or(|c| r.left >= c.left - 1.0 && r.top >= c.top - 1.0 && r.left + r.width <= c.left + c.width + 1.0 && r.top + r.height <= c.top + c.height + 1.0);
+    (b.visible && wholly_on_canvas(&r) && in_clip).then_some((r.left + r.width / 2.0, r.top + r.height / 2.0))
+}
+
 /// The window the description is read through: what clips it, else its parent's place and
 /// height at its own width (the scroll moves the text itself, not the window).
 fn description_window(ui: &Ui, p: &Paths, desc: &Piece) -> layout::Rect {
@@ -1296,8 +1335,14 @@ pub fn usable(ui: &Ui, p: &Paths, rows: &[MadeRow], shown: std::ops::Range<usize
     let mut wanted: Vec<(StatsTile, (f64, f64))> = Vec::with_capacity(rows.len() + p.tabs.len());
     for row in rows.iter().filter(|r| shown.contains(&r.index)) {
         let i = row.index;
-        let piece = pieces.iter().filter(is_text).find(|x| x.tile == row.text).ok_or_else(|| format!("row {i} is not shown"))?;
-        let middle = row_fits(ui, row.tile, piece).ok_or_else(|| format!("row {i} does not fit"))?;
+        // A blank entry paints no words (or only spaces) by right: its row's own box stands in.
+        let blank = blank_entry(ui, p, row);
+        let middle = match pieces.iter().filter(is_text).find(|x| x.tile == row.text) {
+            Some(piece) => row_fits(ui, row.tile, piece).or_else(|| blank.then(|| blank_row_middle(ui, row.tile)).flatten()),
+            None if blank => blank_row_middle(ui, row.tile),
+            None => return Err(format!("row {i} is not shown")),
+        }
+        .ok_or_else(|| format!("row {i} does not fit"))?;
         // The EFF list's rows are only read.
         if !matches!(p.tab, TabPaths::Status(_)) {
             wanted.push((StatsTile::Row(i), middle));
@@ -1918,7 +1963,7 @@ fn append_limb_box(ui: &Ui, pieces: &mut Vec<Piece>, limb: LimbPaths) {
         layout::Rect { left: (r.left + r.width - t).max(r.left), top: r.top, width: t, height: r.height },
     ];
     for rect in edges {
-        pieces.push(Piece { tile: base.tile, look: Look::Box, rect, clip: base.clip, colour, depth, tex: None, turn: None, crop: None });
+        pieces.push(Piece { tile: base.tile, look: Look::Box, rect, clip: base.clip, colour, depth, tex: None, turn: None, crop: None, head: false });
     }
 }
 
@@ -2537,9 +2582,11 @@ mod tests {
         for (i, name) in LIMB_TILES.iter().enumerate() {
             x += &format!(r#"<image name="stats_player_{name}"><x>{}</x><y>130</y><image name="stats_player_{name}_pct"><width>18</width><height>18</height><rect name="stats_player_{name}_pct_meter"/></image><text name="stats_player_{name}_crippled"><y>20</y><string>W</string></text></image>"#, i * 20);
         }
-        x += r#"<hotrect name="stats_healing_mode"><visible>0</visible><text name="button_text"/></hotrect><image name="stats_player_face"/><text name="stats_player_name"/><text name="stats_rad_resist_level"/><text name="stats_player_rads"/><text name="stats_rads_mid"/><text name="stats_rads_max"/>"#;
-        for names in NEEDS {
-            for name in names {
+        x += r#"<hotrect name="stats_healing_mode"><visible>0</visible><text name="button_text"/></hotrect><image name="stats_player_face"/><text name="stats_player_name"/><text name="stats_rad_resist_level"/><text name="stats_player_rads"><string><copy src="StatsMenu" trait="user1"/></string></text><text name="stats_rads_mid"/><text name="stats_rads_max"/>"#;
+        // Each figure copies its arrow's root trait, as the file does (#9273).
+        for (need, names) in NEEDS.iter().enumerate() {
+            x += &format!(r#"<text name="{}"><string><copy src="StatsMenu" trait="user1{}"/></string></text>"#, names[0], need + 1);
+            for name in &names[1..] {
                 x += &format!(r#"<text name="{name}"/>"#);
             }
         }
@@ -2649,7 +2696,7 @@ mod tests {
     fn general_snap() -> Snapshot {
         Snapshot {
             general: (0..20).map(|i| Row { key: RowKey::Stat(i), name: format!("Count {i}"), value: Some(i.to_string()), ..Row::default() }).collect(),
-            standings: vec![crate::pipboy::stats::model::Standing { form: fnv_sim::FormId(0x40), name: "Town".into(), title: "A title", fame: 1.0, infamy: 0.0, icon: Some("pics\\town.dds".into()) }],
+            standings: vec![crate::pipboy::stats::model::Standing { form: fnv_sim::FormId(0x40), name: "Town".into(), title: "A title".into(), fame: 1.0, infamy: 0.0, icon: Some("pics\\town.dds".into()) }],
             karma: Some((5.0, "A word", "a_picture")),
             karma_title: Some("From the table".into()),
             karma_setting_title: Some("From a setting".into()),
@@ -3056,6 +3103,37 @@ mod tests {
         run_tab(&mut ui, &s, &mut v, STATUS_TAB, &mut t).expect("VUI+ EFF rows stay on tiles");
         assert!(t.pieces.iter().any(|p| matches!(&p.look, Look::Text { string, .. } if string == "Well Rested")));
         assert!(t.pieces.iter().any(|p| matches!(&p.look, Look::Text { string, .. } if string == "+10% XP")));
+    }
+
+    /// #8719: a UI mod's EFF list that crops its rows and places them below its own top, here by
+    /// 50 units, as for a heading over them [design: layouts built from the report's log, "row 0
+    /// is not shown", not the mod's file, which is not at hand]. Sized from the rows alone, the
+    /// list's window ended above row 0 and the page fell back to the hand-drawn one, losing the
+    /// mod's other entries; the window now takes in that lead, and the rows show. Two crops: the
+    /// list's and each row's own `clips` (row 0's crop came to nothing, so no words: the report's
+    /// "is not shown"), and the list's `clipwindow` (row 0's words lay outside it: "does not fit").
+    #[test]
+    fn eff_rows_placed_below_the_list_top_stay_on_tiles() {
+        for crop in [("<clips>&true;</clips>", "<width>180</width><clips>&true;</clips>"), ("<clipwindow>&true;</clipwindow>", "")] {
+            let modded = |x: &str| {
+                x.replace(r#"<hotrect name="TestEffect"><height>40</height>
+        <y><add src="me()" trait="_y"/></y>"#, &format!(r#"<hotrect name="TestEffect"><height>40</height>{}
+        <y><add src="me()" trait="_y"/><add>50</add></y>"#, crop.1))
+                    .replace(r#"<hotrect name="stats_effects_container"><x>0</x><y>0</y><width>180</width>"#, &format!(r#"<hotrect name="stats_effects_container"><x>0</x><y>0</y><width>180</width>{}"#, crop.0))
+            };
+            let (mut ui, mut v, mut t) = (tree_changed(modded), view(), status_tiles());
+            let mut s = status_snap();
+            s.effects = vec![crate::pipboy::stats::model::EffectLine { name: "Well Rested".into(), text: "+10% XP".into() }];
+            v.status = 2;
+            run_tab(&mut ui, &s, &mut v, STATUS_TAB, &mut t).expect("EFF rows below the list's top stay on tiles");
+            assert!(t.pieces.iter().any(|p| matches!(&p.look, Look::Text { string, .. } if string == "Well Rested")), "{crop:?}");
+            let list = status_paths(&ui).effects;
+            assert_eq!(num(&ui, list, "height"), 90.0, "one row of 40 below a lead of 50");
+            // Two rows: the area of 112 holds the lead and one of them; the second is cut, as ever.
+            s.effects.push(crate::pipboy::stats::model::EffectLine { name: "Fed".into(), text: "".into() });
+            run_tab(&mut ui, &s, &mut v, STATUS_TAB, &mut t).expect("a second row past the area is cut, not refused");
+            assert_eq!(t.written.geometry.as_ref().unwrap().visible, 1);
+        }
     }
 
     /// Modded 13-row Skills list (e.g. Vanilla UI Plus) sized to fit all 13 rows (`13 * row_h`)
@@ -3478,6 +3556,32 @@ mod tests {
         assert_eq!(num(&ui, st.subs[3], "visible"), 0.0);
     }
 
+    /// The figures read whole numbers while the arrows' traits hold the live fraction, the file's
+    /// `<copy>` of those traits notwithstanding, and stay whole on a tick that leaves the whole
+    /// number as it was (#9273).
+    #[test]
+    fn meter_figures_stay_whole_while_the_values_tick() {
+        let (mut ui, mut v, mut t) = (tree(), view(), status_tiles());
+        let mut s = status_snap();
+        s.hardcore = true;
+        let figures = |ui: &Ui, st: &StatusPaths| [st.rads, st.needs[0][0], st.needs[1][0], st.needs[2][0]].map(|f| text(ui, f, "string"));
+        for (rads, needs, want) in [
+            (12.34, [99.5, 0.49, 250.6], ["12", "100", "", "251"]),
+            (12.41, [99.61, 0.2, 250.71], ["12", "100", "", "251"]),
+            (12.5, [100.4, 0.5, 251.49], ["13", "100", "1", "251"]),
+            (0.3, [1.49, 999.99, 0.0], ["", "1", "1000", ""]),
+        ] {
+            s.rads = rads;
+            s.needs = needs;
+            let menu = run_tab(&mut ui, &s, &mut v, STATUS_TAB, &mut t).unwrap();
+            ui.update();
+            let st = status_paths(&ui);
+            assert_eq!(figures(&ui, &st), want.map(str::to_string), "at {rads} and {needs:?}");
+            // The arrows keep the fraction.
+            assert_eq!([num(&ui, menu, "user1"), num(&ui, menu, "user11"), num(&ui, menu, "user12"), num(&ui, menu, "user13")], [rads, needs[0], needs[1], needs[2]]);
+        }
+    }
+
     #[test]
     fn status_tiles_take_the_pointer() {
         let (mut ui, mut v, mut t) = (tree(), view(), status_tiles());
@@ -3819,6 +3923,44 @@ mod tests {
         ui.set_trait(p.list(), "width", Value::Num(15.0));
         ui.update();
         assert!(run(&mut ui, &snap(), &mut v, true, &mut t).unwrap_err().contains("row 0 does not fit"));
+    }
+
+    /// The fixture's row text bound to the row's `string`, as the real file reads it.
+    fn bound_text(x: &str) -> String {
+        x.replace(r#"<text name="ListItemText"><string>Row</string></text>"#, r#"<text name="ListItemText"><string><copy src="parent()" trait="string"/></string></text>"#)
+    }
+
+    /// #6658 [design]: a populated list whose first entry has a blank name (a mod's perk with no
+    /// FULL), empty or only spaces, is ready: the row's own box takes the pointer in place of words.
+    #[test]
+    fn a_blank_first_entry_keeps_the_tile_page() {
+        for name in ["", "   "] {
+            let (mut ui, mut v, mut t) = (tree_changed(bound_text), view(), StatsTiles::default());
+            let mut s = snap();
+            s.perks[0].name = name.into();
+            s.perks[0].value = None;
+            let menu = run_tab(&mut ui, &s, &mut v, 3, &mut t).unwrap_or_else(|e| panic!("{name:?}: {e}"));
+            assert_eq!(ui.tile(t.written.rows[0].text).get("string").map(|v| v.text().to_string()).as_deref(), Some(name));
+            // The other entry still reads as written.
+            assert_eq!(text(&ui, t.written.rows[1].text, "string"), "Perk B");
+            assert_eq!(Some(menu), ui.menu(STATS_MENU));
+        }
+    }
+
+    /// #6658 [design]: blank row text while the model wrote a name is a template the tree has
+    /// not filled in: still refused, so the hand-built page stands in.
+    #[test]
+    fn an_unfilled_row_template_is_still_unready() {
+        // The template's text never reads the row: the model's names do not reach it.
+        let unbound = |x: &str| x.replace(r#"<text name="ListItemText"><string>Row</string></text>"#, r#"<text name="ListItemText"><string></string></text>"#);
+        let (mut ui, mut v, mut t) = (tree_changed(unbound), view(), StatsTiles::default());
+        assert_eq!(run_tab(&mut ui, &snap(), &mut v, 3, &mut t).unwrap_err(), "row 0 is not shown");
+        let (mut ui, mut v, mut t) = (tree_changed(unbound), view(), StatsTiles::default());
+        assert_eq!(run(&mut ui, &snap(), &mut v, true, &mut t).unwrap_err(), "row 0 is not shown");
+        // Bound, the same names make the page.
+        let (mut ui, mut v, mut t) = (tree_changed(bound_text), view(), StatsTiles::default());
+        run_tab(&mut ui, &snap(), &mut v, 3, &mut t).unwrap();
+        assert_eq!(text(&ui, t.written.rows[0].text, "string"), "Perk A (2)");
     }
 
     /// With nothing in the model changed, what a script does to the tree is seen on the next

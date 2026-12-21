@@ -15,9 +15,9 @@
 //! `crate::gas_traps`, #2687). Each phantom
 //! is the box of its shape's bounds in the model, scaled, turned and moved by the
 //! reference [hypothesis: the box shapes under a transform shape are what Havok tests;
-//! docs/spec-notes/traps.md §1]. The model is the one the physics cell loader read
-//! ([`crate::phys::PhysState::model_triggers`]); until it has, the reference is asked
-//! again on the next frame. The volumes follow the reference: when a script moves, turns
+//! docs/spec-notes/traps.md §1]. The model is read through the physics cell loader's
+//! cache ([`crate::phys::PhysState::model_triggers_now`]), at once when the loader has not
+//! read it yet, so the volumes never depend on how fast the loader is (#7900). The volumes follow the reference: when a script moves, turns
 //! or rescales it (MoveTo, SetPos, SetAngle, SetScale), they are built again at its new
 //! pose [design, #1091].
 //!
@@ -51,6 +51,34 @@
 //!   NellisArtilleryScript counts the actors in its field in and out, and a player who
 //!   fast-travelled out of the field stayed counted, so the barrage never stopped after
 //!   the Boomers took the player in; [`leave_reported`]].
+//! - **Away** ([`Triggers::away`], #8724, #9127): those actors are kept as inside while
+//!   the trigger's cell is out of reach. When it loads again, each of them leaves it on
+//!   that frame with its OnTriggerLeave, run with the package it has by then, and one
+//!   still touching the volume is entered again after it, with its OnTriggerEnter
+//!   ([`returning`]) [observed: o46a, 2026-12-19, a Paladin undressed in the dormitory
+//!   below was dressed again while still standing in its box, once its sleep package
+//!   had ended while the cell was away; o43g, the original enters an actor again after a
+//!   load; hypothesis: that the Leave comes at the load rather than the unload, when the
+//!   package was still on; observer check 8724-trigger-cell-unloads]. Until #9127 one
+//!   still touching got neither, and such a Paladin stayed undressed.
+//!   Before #8724, the pair was forgotten at the unload and the Leave never ran: Hidden
+//!   Valley's HVPaladinLockersScript (trigger 0x000E297E, the Paladins' dormitory) takes
+//!   a sleeping Paladin's power armour off in OnTriggerEnter and puts it back on in
+//!   OnTriggerLeave once it is no longer on a sleep package, so a Paladin that woke
+//!   while the player was on another floor walked the bunker in its underwear for good
+//!   [observed: `fnvtool script decompile`, `fnvtool esm decode`; docs/spec-notes/
+//!   trigger-occupancy.md]. A trigger disabled or deleted meanwhile is left without one.
+//! - **Saves** ([`SAVE_HOOK`], #7353): who is inside which trigger (and who is away,
+//!   above) is kept with the save
+//!   and put back on load, so an actor saved inside a trigger is not entered into it a
+//!   second time on the first frame after the load; one no longer touching it then
+//!   leaves it with a Leave [design, not the original's: there a player saved inside
+//!   NellisArtilleryActivatorREF before VMS15 read ActorCount 1 before the save and 2
+//!   after the load, and still 2 after `SetPos` out past y 124200 (o43g, 2026-12-13,
+//!   observed; docs/owner-review.md); NellisArtilleryScript counts
+//!   the actors in its field in and out, and a player saved inside it before VMS15 was
+//!   counted twice by the load's Enter, so one Leave left the barrage aimed at the player
+//!   for good].
 
 use crate::script::Runtime;
 use crate::script_events::{trigger_changes, Capsule, TriggerKind, TriggerShape};
@@ -69,14 +97,11 @@ pub struct Triggers {
     /// aid (nvforever game_digest.rs).
     pub entered: u64,
     /// The volumes of each candidate, once read (empty: no usable primitive or model
-    /// trigger), with the pose they were built at: a reference a script moves, turns
-    /// or rescales gets them built again at its new pose (#1091).
-    shapes: HashMap<FormId, (Pose, Vec<TriggerShape>)>,
-    /// Candidates whose model had not been read yet.
-    waiting: HashMap<FormId, Lookup>,
-    /// When each candidate first waited for its model (game time): its script's
-    /// GameMode waits too, for at most [`HOLD_SECS`] (`Game::scripts_held`).
-    waiting_since: HashMap<FormId, f64>,
+    /// trigger), with the pose they were built at and the script's primitive they were
+    /// built from (`Game::script_primitive`): a reference a script moves, turns or
+    /// rescales gets them built again at its new pose (#1091), one whose primitive a
+    /// script adds or resizes (AddPrimitive, SetPrimitiveBound) with its new bounds (#7547).
+    shapes: HashMap<FormId, (Pose, ScriptPrim, Vec<TriggerShape>)>,
     /// Scripts with a trigger block, by SCPT.
     has_blocks: HashMap<FormId, bool>,
     /// Scripts with an OnHit / OnHitWith block, by SCPT (#3662).
@@ -85,6 +110,14 @@ pub struct Triggers {
     actors_by_cell: HashMap<FormId, Vec<FormId>>,
     /// (trigger, actor) pairs touching after the last frame.
     pub inside: BTreeSet<(FormId, FormId)>,
+    /// (trigger, actor) pairs that were inside when the trigger's cell unloaded, the
+    /// player's left out: still inside as far as the scripts know, judged again when the
+    /// cell loads (module notes, "Away").
+    pub away: BTreeSet<(FormId, FormId)>,
+    /// A save from before the away pairs were kept was loaded: once the first frame's
+    /// triggers have run, actors a lost Leave left undressed are dressed
+    /// (`fnv_game::Game::rewear_script_stripped`, #8724).
+    pub rewear_pending: bool,
     /// Of the candidates' volumes, those from Gas Trap-layer phantoms: the gas clouds
     /// shots, blasts and guns fired inside set off (`crate::gas_traps`, #2687). Built
     /// and dropped with [`Triggers::shapes`].
@@ -105,6 +138,9 @@ pub struct Triggers {
     /// Number of `XPRM` decodes performed for `projectile_zones` (test aid).
     #[cfg(test)]
     projectile_zone_decodes: u64,
+    /// OnTriggerLeave runs so far (test aid, the counterpart of [`Triggers::entered`]).
+    #[cfg(test)]
+    left: u64,
 }
 
 /// Cached Projectile Zone (`XTRI 23`) lookup state for a scripted non-actor reference (#3662).
@@ -164,6 +200,7 @@ impl Triggers {
                 bevy::log::info!("script: triggers run again: no longer a co-op guest");
             }
             self.inside.clear();
+            self.away.clear();
         }
         guest
     }
@@ -171,12 +208,12 @@ impl Triggers {
     /// Every trigger volume built so far, at the pose it was built at (the collision
     /// view draws them, `crate::collision_view`).
     pub fn volumes(&self) -> impl Iterator<Item = &TriggerShape> {
-        self.shapes.values().flat_map(|(_, v)| v.iter()).chain(self.projectile_zones.values().filter_map(ProjectileZoneEntry::shape))
+        self.shapes.values().flat_map(|(_, _, v)| v.iter()).chain(self.projectile_zones.values().filter_map(ProjectileZoneEntry::shape))
     }
 
     /// A trigger reference's volumes, once built.
     pub fn shapes_of(&self, r: FormId) -> Option<&[TriggerShape]> {
-        self.shapes.get(&r).map(|(_, v)| v.as_slice())
+        self.shapes.get(&r).map(|(_, _, v)| v.as_slice())
     }
 
     /// The gas clouds' volumes built so far, by reference (`crate::gas_traps`); a
@@ -199,11 +236,6 @@ impl Triggers {
     }
 }
 
-/// How long a trigger's script waits for its model's volumes before its GameMode runs
-/// without them (a model the cell loader never reads would otherwise hold it for good)
-/// [engineering choice; the loader reads a cell's models within a few frames].
-const HOLD_SECS: f64 = 2.0;
-
 const TRIGGER_BLOCKS: [u16; 3] = [event::ON_TRIGGER_ENTER, event::ON_TRIGGER, event::ON_TRIGGER_LEAVE];
 const HIT_BLOCKS: [u16; 2] = [event::ON_HIT, event::ON_HIT_WITH];
 
@@ -214,6 +246,9 @@ fn is_actor(sig: &[u8; 4]) -> bool {
 /// A reference's pose as its trigger volumes take it: position, rotation (the reference's
 /// angles) and scale.
 type Pose = ([f32; 3], [f32; 3], f32);
+/// A reference's primitive as the scripts left it (`Game::script_primitive`): whether a
+/// sphere, and its half extents; `None` when no script gave or changed one.
+type ScriptPrim = Option<(bool, [f32; 3])>;
 
 /// `r`'s pose now: its state's position and rotation (else its placement's) and its
 /// scale as GetScale reads it (SetScale's, else the placement's).
@@ -307,7 +342,38 @@ fn actors(rt: &mut Runtime, phys: &PhysState, player: Capsule) -> Vec<(FormId, C
         let k = (fnv_game::functions::scale_of(g, r) as f32).max(0.0);
         out.push((r, Capsule { feet, radius: npc.radius * k, height: npc.height * k }));
     }
+    out.extend(coop_players(rt));
     out
+}
+
+/// The other players' actors of a co-op host's world with their capsules: present, living
+/// and in the loaded cells. They set off only the perk triggers admitted by
+/// [`for_this_actor`].
+fn coop_players(rt: &Runtime) -> Vec<(FormId, Capsule)> {
+    let g = &rt.game;
+    let npc = CharacterParams::default();
+    g.coop_actors
+        .keys()
+        .copied()
+        .filter(|&r| {
+            g.present(r)
+                && !g.extra.get(&r).is_some_and(|e| e.dead)
+                && g.cell_of(r).is_some_and(|c| g.loaded_cells.contains(&c))
+        })
+        .filter_map(|r| {
+            let feet = g.world.peek(r)?.pos;
+            Some((r, Capsule { feet, radius: npc.radius, height: npc.height }))
+        })
+        .collect()
+}
+
+/// Whether actor `a` setting off trigger `t` is a thing that happens: every actor but
+/// another player's does; another player's actor sets off only triggers that ask the
+/// player's perks (`fnv_game::Game::coop_perk_trigger`) and none else, so random
+/// encounters, traps, and story triggers keep their existing behavior and do not fire
+/// twice or for the wrong player.
+fn for_this_actor(g: &fnv_game::Game, t: FormId, a: FormId) -> bool {
+    !g.is_coop_actor(a) || g.coop_perk_trigger(t)
 }
 
 /// Decode a reference's Projectile Zone primitive (`XPRM` with `XTRI == PROJECTILE_ZONE`
@@ -373,8 +439,10 @@ pub fn crossed_projectile_zones(vols: &[(FormId, TriggerShape)], from: [f32; 3],
 
 /// Test the actors against the triggers of the loaded cells and run the blocks. `player`
 /// is the player's capsule; `None` when the player has no position yet: the volumes are
-/// looked up (and their scripts held while they wait) but nobody enters or leaves.
-pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Option<Capsule>, joining: bool) {
+/// looked up but nobody enters or leaves. `assets`: the archives a model not read yet
+/// is read from (none: such a model has no volumes).
+pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, assets: Option<&nvf_assets::GameData>, player: Option<Capsule>, joining: bool) {
+    rt.game.player.live_capsule = player.map(|c| [c.radius, c.height]);
     let guest = rt.triggers.held_for_guest(rt.game.coop_guest, joining);
     let data = rt.game.data;
     let mut candidates: Vec<FormId> = Vec::new();
@@ -403,61 +471,58 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Opti
             continue;
         }
         let Some(pose) = pose_of(rt, r) else { continue };
+        let prim = rt.game.script_primitive(r);
         // Moved, turned or rescaled since its volumes were built: build them again.
-        if rt.triggers.shapes.get(&r).is_some_and(|(at, _)| *at != pose) {
+        if rt.triggers.shapes.get(&r).is_some_and(|(at, _, _)| *at != pose) {
             rt.triggers.shapes.remove(&r);
             rt.triggers.gas.remove(&r);
             bevy::log::info!("script: trigger {} moved: its volumes follow", rt.game.data.name(r));
         }
-        if rt.triggers.waiting.get(&r).is_some_and(|l| matches!(l, Lookup::Model(.., at) if *at != pose)) {
-            rt.triggers.waiting.remove(&r);
+        // A script added or resized its primitive (AddPrimitive, SetPrimitiveBound) while
+        // it stood still: the new volume from this frame on [documented: SetPrimitiveBound
+        // changes the bound, AddPrimitive gives a trigger volume (docs/spec-notes/
+        // jip-last-14.md §2); design: the next update after the call, #7547].
+        if rt.triggers.shapes.get(&r).is_some_and(|(_, was, _)| *was != prim) {
+            rt.triggers.shapes.remove(&r);
+            rt.triggers.gas.remove(&r);
+            bevy::log::info!("script: trigger {} changed its primitive: its volume follows", rt.game.data.name(r));
         }
         if guest && !rt.triggers.from_model.contains(&r) && rt.triggers.shapes.contains_key(&r) {
             continue;
         }
         if !rt.triggers.shapes.contains_key(&r) {
-            let l = match rt.triggers.waiting.remove(&r) {
-                Some(l) => l,
-                None => lookup(play, rt, r, pose),
-            };
-            match l {
+            match lookup(play, rt, r, pose) {
                 Lookup::Shapes(s) => {
                     rt.triggers.from_model.remove(&r);
-                    rt.triggers.shapes.insert(r, (pose, s));
+                    rt.triggers.shapes.insert(r, (pose, prim, s));
                     if guest {
                         continue;
                     }
                 }
-                Lookup::Model(path, pos, rot, scale, at) => match phys.model_triggers(&path) {
-                    Some(objects) => {
-                        let s = model_shapes(&objects, pos, rot, scale);
-                        if !s.is_empty() {
-                            bevy::log::info!("script: trigger {} has {} trigger volume(s) in its model", rt.game.data.name(r), s.len());
-                        }
-                        rt.triggers.from_model.insert(r);
-                        let gas: Vec<_> = objects.iter().filter(|o| o.layer == fnv_phys::layers::GAS_TRAP).cloned().collect();
-                        let gas = model_shapes(&gas, pos, rot, scale);
-                        if !gas.is_empty() {
-                            bevy::log::info!("script: {} has {} gas volume(s) in its model", rt.game.data.name(r), gas.len());
-                            rt.triggers.gas.insert(r, gas);
-                        }
-                        rt.triggers.shapes.insert(r, (at, s));
+                // The model's trigger volumes, read now when the cell loader has not read
+                // the model yet: a trigger's volumes are known the first frame it is
+                // looked at, before its script's GameMode runs, however slow the loader
+                // (#2571, #7900). It used to wait for the loader, its script held for up
+                // to two seconds, and then ran with no volumes: an actor standing in it
+                // got no OnTriggerEnter.
+                Lookup::Model(path, pos, rot, scale, at) => {
+                    let objects = phys.model_triggers_now(assets, &path);
+                    let s = model_shapes(&objects, pos, rot, scale);
+                    if !s.is_empty() {
+                        bevy::log::info!("script: trigger {} has {} trigger volume(s) in its model", rt.game.data.name(r), s.len());
                     }
-                    // The model is not read yet: ask again on the next frame.
-                    None => {
-                        rt.triggers.waiting.insert(r, Lookup::Model(path, pos, rot, scale, at));
-                        let now = rt.game.time;
-                        rt.triggers.waiting_since.entry(r).or_insert_with(|| {
-                            bevy::log::info!("script: trigger {} waits for its model: its script waits too", rt.game.data.name(r));
-                            now
-                        });
-                        continue;
+                    rt.triggers.from_model.insert(r);
+                    let gas: Vec<_> = objects.iter().filter(|o| o.layer == fnv_phys::layers::GAS_TRAP).cloned().collect();
+                    let gas = model_shapes(&gas, pos, rot, scale);
+                    if !gas.is_empty() {
+                        bevy::log::info!("script: {} has {} gas volume(s) in its model", rt.game.data.name(r), gas.len());
+                        rt.triggers.gas.insert(r, gas);
                     }
-                },
+                    rt.triggers.shapes.insert(r, (at, prim, s));
+                }
             }
-            rt.triggers.waiting_since.remove(&r);
         }
-        shapes.extend(rt.triggers.shapes[&r].1.iter().map(|s| (r, *s)));
+        shapes.extend(rt.triggers.shapes[&r].2.iter().map(|s| (r, *s)));
     }
     rt.triggers.prune_unloaded_projectile_zones(&rt.game);
     for r in hit_candidates {
@@ -492,11 +557,6 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Opti
             }
         }
     }
-    // The triggers still waiting for their volumes hold their scripts' GameMode, so an
-    // actor standing in one at the start enters it first (`Game::scripts_held`, #2571).
-    let time = rt.game.time;
-    rt.triggers.waiting_since.retain(|r, _| rt.triggers.waiting.contains_key(r));
-    rt.game.scripts_held = held(&rt.triggers.waiting_since, time);
     let Some(player) = player else { return };
     let mut now = BTreeSet::new();
     if !shapes.is_empty() {
@@ -504,15 +564,37 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Opti
         let who = if guest { vec![(FormId::PLAYER_REF, player)] } else { actors(rt, phys, player) };
         for (a, cap) in who {
             for (t, s) in &shapes {
-                if s.touches(&cap) {
+                if s.touches(&cap) && for_this_actor(&rt.game, *t, a) {
                     now.insert((*t, a));
                 }
             }
         }
     }
-    let ch = trigger_changes(&rt.triggers.inside, &now);
+    // The pairs kept while their trigger's cell was out of reach: those whose cell is
+    // loaded again come back now (below: a Leave, then an Enter for one still touching);
+    // the rest still count as inside, so their trigger's cell staying away keeps them.
+    let back = returning(&mut rt.triggers.away, |t| trigger_cell_loaded(&rt.game, t));
+    let before: BTreeSet<(FormId, FormId)> = rt.triggers.inside.union(&rt.triggers.away).copied().collect();
+    let ch = trigger_changes(&before, &now);
     let g = &mut rt.game;
     let who = |g: &fnv_game::Game, a: FormId| if a == FormId::PLAYER_REF { "player".to_string() } else { g.data.name(a) };
+    // Each one back gets its OnTriggerLeave first, run with the package it has now, then
+    // OnTriggerEnter with the others entering (in `ch.entered`: it was not in `before`)
+    // if it still touches the volume [observed: o46a, a Paladin of Hidden Valley dressed
+    // again still standing in the dormitory's box once its sleep package ended while the
+    // cell was away; o43g, the original enters again after a load; module notes, "Away"].
+    // A trigger disabled or deleted meanwhile is left without one.
+    for &(t, a) in &back {
+        if !g.present(t) {
+            continue;
+        }
+        #[cfg(test)]
+        {
+            rt.triggers.left += 1;
+        }
+        bevy::log::info!("script: {} left trigger {}: its cell is loaded again", who(g, a), g.data.name(t));
+        g.ref_event(t, event::ON_TRIGGER_LEAVE, Some(Value::Ref(a.0)), Some(a));
+    }
     rt.triggers.entered += ch.entered.len() as u64;
     for &(t, a) in &ch.entered {
         bevy::log::info!("script: {} entered trigger {}", who(g, a), g.data.name(t));
@@ -533,20 +615,141 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Opti
         }
         g.ref_event(t, event::ON_TRIGGER, Some(Value::Ref(a.0)), Some(a));
     }
+    let mut away = BTreeSet::new();
     for &(t, a) in &ch.left {
-        let loaded = g.cell_of(t).is_some_and(|c| g.loaded_cells.contains(&c));
-        if leave_reported(a, g.present(t), loaded) {
+        let loaded = trigger_cell_loaded(g, t);
+        let present = g.present(t);
+        if leave_reported(a, present, loaded) {
+            #[cfg(test)]
+            {
+                rt.triggers.left += 1;
+            }
             bevy::log::info!("script: {} left trigger {}", who(g, a), g.data.name(t));
             g.ref_event(t, event::ON_TRIGGER_LEAVE, Some(Value::Ref(a.0)), Some(a));
+        } else if kept_away(a, present, loaded) {
+            if !rt.triggers.away.contains(&(t, a)) {
+                bevy::log::info!("script: {} kept inside trigger {} while its cell is not loaded", who(g, a), g.data.name(t));
+            }
+            away.insert((t, a));
         }
     }
     rt.triggers.inside = now;
+    rt.triggers.away = away;
+    if std::mem::take(&mut rt.triggers.rewear_pending) {
+        let inside: BTreeSet<FormId> = rt.triggers.inside.iter().chain(&rt.triggers.away).map(|&(_, a)| a).collect();
+        for (actor, item) in rt.game.rewear_script_stripped(&inside) {
+            bevy::log::info!(
+                "script: {} wears {} again: a save from before triggers kept who was inside left it taken off (#8724)",
+                rt.game.data.name(actor),
+                rt.game.data.name(item)
+            );
+        }
+    }
 }
 
-/// The triggers whose scripts wait for their volumes at game time `now`: those that
-/// began waiting less than [`HOLD_SECS`] ago.
-fn held(since: &HashMap<FormId, f64>, now: f64) -> BTreeSet<FormId> {
-    since.iter().filter(|(_, &t)| now - t < HOLD_SECS).map(|(r, _)| *r).collect()
+/// The (trigger, actor) pairs inside, kept with the save (module notes, #7353).
+pub const SAVE_HOOK: crate::save::SaveHook = crate::save::SaveHook {
+    key: "triggers_inside",
+    save: |w| {
+        let rt = w.get_resource::<crate::script::ScriptState>()?.rt.as_ref()?;
+        Some(occupancy_to_save(&rt.triggers.inside, &rt.triggers.away))
+    },
+    load: |w, v| {
+        let (inside, away) = occupancy_from_save(v);
+        if let Some(rt) = w.get_resource_mut::<crate::script::ScriptState>().and_then(|s| s.into_inner().rt.as_mut()) {
+            // The away pairs came with #8724: a save without them may hold an actor whose
+            // Leave was lost ([`loading`] asked for the repair; a save with them needs none).
+            rt.triggers.rewear_pending = away.is_none();
+            rt.triggers.inside = inside;
+            rt.triggers.away = away.unwrap_or_default();
+            bevy::log::info!(
+                "script: {} actor(s) inside triggers put back from the save, {} more in triggers of cells not loaded",
+                rt.triggers.inside.len(),
+                rt.triggers.away.len()
+            );
+        }
+    },
+    // Trigger and actor references by FormID: moved to the current load order, a pair
+    // with either one's plugin gone dropped.
+    remap: Some(|v, r| {
+        let pairs = |a: &mut Vec<serde_json::Value>| {
+            *a = a
+                .iter()
+                .filter_map(|p| {
+                    let p = p.as_array()?;
+                    let t = r.map(p.first()?.as_u64()? as u32)?;
+                    let x = r.map(p.get(1)?.as_u64()? as u32)?;
+                    Some(serde_json::json!([t, x]))
+                })
+                .collect();
+        };
+        match v {
+            serde_json::Value::Array(a) => pairs(a),
+            serde_json::Value::Object(o) => {
+                for k in ["inside", "away"] {
+                    if let Some(a) = o.get_mut(k).and_then(|a| a.as_array_mut()) {
+                        pairs(a);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }),
+};
+
+/// A save is about to be put back (before its [`SAVE_HOOK`] part, if it has one): nobody
+/// is inside or away yet, and a save with no part at all (older than #7353) is repaired
+/// as one without the away pairs is ([`Triggers::rewear_pending`]).
+pub fn loading(w: &mut bevy::prelude::World) {
+    if let Some(rt) = w.get_resource_mut::<crate::script::ScriptState>().and_then(|s| s.into_inner().rt.as_mut()) {
+        rt.triggers.inside.clear();
+        rt.triggers.away.clear();
+        rt.triggers.rewear_pending = true;
+    }
+}
+
+/// The save's part: `{"inside": [[trigger, actor], …], "away": […]}`. Before #8724 it
+/// was the inside pairs alone, as an array, which [`occupancy_from_save`] still reads.
+fn occupancy_to_save(inside: &BTreeSet<(FormId, FormId)>, away: &BTreeSet<(FormId, FormId)>) -> serde_json::Value {
+    serde_json::json!({ "inside": inside_to_save(inside), "away": inside_to_save(away) })
+}
+
+/// The inside pairs of a save's part and its away pairs; `None` for the away pairs of a
+/// save made before they were kept (the part is an array).
+#[allow(clippy::type_complexity)]
+fn occupancy_from_save(v: &serde_json::Value) -> (BTreeSet<(FormId, FormId)>, Option<BTreeSet<(FormId, FormId)>>) {
+    let pairs = |v: Option<&serde_json::Value>| -> Option<BTreeSet<(FormId, FormId)>> {
+        let p: Vec<[u32; 2]> = serde_json::from_value(v?.clone()).ok()?;
+        Some(inside_from_save(&p))
+    };
+    match v {
+        serde_json::Value::Object(o) => (pairs(o.get("inside")).unwrap_or_default(), Some(pairs(o.get("away")).unwrap_or_default())),
+        _ => (pairs(Some(v)).unwrap_or_default(), None),
+    }
+}
+
+fn inside_to_save(inside: &BTreeSet<(FormId, FormId)>) -> Vec<[u32; 2]> {
+    inside.iter().map(|&(t, a)| [t.0, a.0]).collect()
+}
+
+fn inside_from_save(pairs: &[[u32; 2]]) -> BTreeSet<(FormId, FormId)> {
+    pairs.iter().map(|&[t, a]| (FormId(t), FormId(a))).collect()
+}
+
+/// Whether trigger `t`'s cell is one of the loaded cells.
+fn trigger_cell_loaded(g: &fnv_game::Game, t: FormId) -> bool {
+    g.cell_of(t).is_some_and(|c| g.loaded_cells.contains(&c))
+}
+
+/// Takes out of `away` the pairs whose trigger's cell `loaded` says is back, and returns
+/// them: each is left with an OnTriggerLeave and, if still touching, entered again on
+/// this frame (module notes, "Away"); the pairs still away stay kept.
+fn returning(away: &mut BTreeSet<(FormId, FormId)>, loaded: impl Fn(FormId) -> bool) -> Vec<(FormId, FormId)> {
+    let back: Vec<_> = away.iter().copied().filter(|&(t, _)| loaded(t)).collect();
+    for p in &back {
+        away.remove(p);
+    }
+    back
 }
 
 /// Whether `actor` leaving trigger `t` runs its OnTriggerLeave (module notes): not when
@@ -554,6 +757,13 @@ fn held(since: &HashMap<FormId, f64>, now: f64) -> BTreeSet<FormId> {
 /// longer loaded, only for the player, who is the one that went away (#2449).
 fn leave_reported(actor: FormId, present: bool, loaded: bool) -> bool {
     present && (loaded || actor == FormId::PLAYER_REF)
+}
+
+/// Whether `actor`, no longer touching trigger `t`, is kept as inside it
+/// ([`Triggers::away`]): the trigger is still there but its cell is not loaded, and the
+/// actor is not the player (who left it with a Leave, [`leave_reported`]).
+fn kept_away(actor: FormId, present: bool, loaded: bool) -> bool {
+    present && !loaded && actor != FormId::PLAYER_REF
 }
 
 #[cfg(test)]
@@ -578,21 +788,26 @@ mod tests {
         assert!(t.inside.is_empty(), "entered afresh after");
     }
 
+    /// #7353: who was inside is put back from a save, so the first frame after a load
+    /// enters no one already inside and lets out one that moved off.
+    #[test]
+    fn occupancy_put_back_from_a_save_enters_no_one_twice() {
+        let (field, player, npc) = (FormId(0x0015_A378), FormId::PLAYER_REF, FormId(0x0010_0001));
+        let saved = BTreeSet::from([(field, player), (field, npc)]);
+        let back = inside_from_save(&inside_to_save(&saved));
+        assert_eq!(back, saved);
+        let now = BTreeSet::from([(field, player)]);
+        let ch = trigger_changes(&back, &now);
+        assert!(ch.entered.is_empty(), "no second Enter: {:?}", ch.entered);
+        assert_eq!(ch.left, vec![(field, npc)]);
+        // Without the save's pairs, the load entered the player again (the bug).
+        assert_eq!(trigger_changes(&BTreeSet::new(), &now).entered, vec![(field, player)]);
+    }
+
     /// #2449: the player fast-travelling out of the Boomers' artillery field (its cell
     /// unloads) leaves the trigger with an OnTriggerLeave, so the script counts the
     /// player out; an NPC left behind in an unloaded cell is still inside; a disabled
     /// trigger reports no leave.
-    /// #2571: a trigger whose model is not read holds its script's GameMode, for at
-    /// most HOLD_SECS of game time.
-    #[test]
-    fn a_trigger_waiting_for_its_model_holds_its_script_for_a_while() {
-        let (a, b) = (FormId(0x000B_AF39), FormId(0x0010_0000));
-        let since = HashMap::from([(a, 10.0), (b, 11.5)]);
-        assert_eq!(held(&since, 10.0), BTreeSet::from([a, b]));
-        assert_eq!(held(&since, 12.5), BTreeSet::from([b]), "a waited 2.5 s: its script runs");
-        assert!(held(&since, 14.0).is_empty());
-    }
-
     #[test]
     fn the_player_leaves_a_trigger_whose_cell_unloads() {
         let npc = FormId(0x0010_0000);
@@ -602,6 +817,71 @@ mod tests {
         assert!(!leave_reported(npc, true, false), "an NPC in an unloaded cell stays inside");
         assert!(!leave_reported(FormId::PLAYER_REF, false, true), "a disabled trigger reports none");
         assert!(!leave_reported(FormId::PLAYER_REF, false, false));
+    }
+
+    /// #8724, #9127: an NPC inside a trigger whose cell unloads is kept as inside; when
+    /// the cell is loaded again every kept one leaves it (its OnTriggerLeave, run with
+    /// the package it has by then) and one still touching is entered again after it
+    /// (o46a, o43g). The player is not kept (it left with a Leave), nor anyone in a
+    /// trigger that was disabled.
+    #[test]
+    fn an_npc_in_a_trigger_whose_cell_unloads_leaves_and_reenters_when_the_cell_is_back() {
+        let (dorm, gone, stays) = (FormId(0x000E_297E), FormId(0x000E_2975), FormId(0x000E_2979));
+        let (elsewhere, far) = (FormId(0x0001_0000), FormId(0x0001_0001));
+        assert!(kept_away(gone, true, false));
+        assert!(!kept_away(gone, true, true), "its cell loaded: it left, with a Leave");
+        assert!(!kept_away(gone, false, false), "a disabled trigger keeps no one");
+        assert!(!kept_away(FormId::PLAYER_REF, true, false), "the player left it with a Leave");
+        for (present, loaded) in [(true, true), (true, false), (false, true), (false, false)] {
+            assert!(!(leave_reported(gone, present, loaded) && kept_away(gone, present, loaded)), "never both");
+        }
+        // The cell unloads with both inside: nobody touches anything, both are kept.
+        let inside = BTreeSet::from([(dorm, gone), (dorm, stays)]);
+        let ch = trigger_changes(&inside, &BTreeSet::new());
+        let mut away: BTreeSet<_> = ch.left.iter().copied().filter(|&(_, a)| kept_away(a, true, false)).collect();
+        assert_eq!(away, inside);
+        // Another trigger's cell stays away: its pair is kept as it is.
+        away.insert((elsewhere, far));
+        // The dormitory's cell is back; one walked out meanwhile, the other still stands in it.
+        let back = returning(&mut away, |t| t == dorm);
+        assert_eq!(back, vec![(dorm, gone), (dorm, stays)], "both are back: both leave, with their Leave");
+        assert_eq!(away, BTreeSet::from([(elsewhere, far)]), "the pair of the cell still away is kept");
+        let now = BTreeSet::from([(dorm, stays)]);
+        let ch = trigger_changes(&away, &now);
+        assert_eq!(ch.entered, vec![(dorm, stays)], "the one still touching is entered again after its Leave");
+        assert_eq!(ch.left, vec![(elsewhere, far)], "the one still away is judged as before");
+        assert!(kept_away(far, true, false), "and stays kept");
+        // Until #9127: the pairs counted as inside, so the one still there got neither.
+        let ch = trigger_changes(&inside, &now);
+        assert!(ch.entered.is_empty());
+        assert_eq!(ch.left, vec![(dorm, gone)]);
+    }
+
+    /// The save's part holds both sets; the part of a save from before #8724 (the inside
+    /// pairs as an array) still reads, with no away pairs: the sign to repair it.
+    #[test]
+    fn the_saves_part_keeps_the_away_pairs_and_reads_the_old_form() {
+        let (dorm, a, b) = (FormId(0x000E_297E), FormId(0x000E_2975), FormId(0x000E_2979));
+        let inside = BTreeSet::from([(dorm, a)]);
+        let away = BTreeSet::from([(dorm, b)]);
+        let v = occupancy_to_save(&inside, &away);
+        assert_eq!(occupancy_from_save(&v), (inside.clone(), Some(away)));
+        let old = serde_json::json!(inside_to_save(&inside));
+        assert_eq!(occupancy_from_save(&old), (inside, None));
+        assert_eq!(occupancy_from_save(&serde_json::json!({})), (BTreeSet::new(), Some(BTreeSet::new())));
+        // Moved to another load order: both sets' FormIDs go through the remap.
+        // Moved to another load order (a plugin now loads first): both sets' FormIDs go
+        // through the remap, in the new form and the old.
+        let entry = |name: &str| fnv_save::PluginEntry { name: name.into(), size: 0 };
+        let order = fnv_save::PluginRemap::new(&[entry("Game.esm")], &[entry("First.esm"), entry("Game.esm")]);
+        let up = |f: FormId| FormId(f.0 | 0x0100_0000);
+        let remap = SAVE_HOOK.remap.unwrap();
+        let mut v = occupancy_to_save(&BTreeSet::from([(dorm, a)]), &BTreeSet::from([(dorm, b)]));
+        remap(&mut v, &order);
+        assert_eq!(occupancy_from_save(&v), (BTreeSet::from([(up(dorm), up(a))]), Some(BTreeSet::from([(up(dorm), up(b))]))));
+        let mut old = serde_json::json!([[dorm.0, a.0]]);
+        remap(&mut old, &order);
+        assert_eq!(occupancy_from_save(&old), (BTreeSet::from([(up(dorm), up(a))]), None));
     }
 
     mod projectile_zone_cache_tests {
@@ -623,6 +903,12 @@ mod tests {
         const PLAIN_REFR: FormId = FormId(0xA32);
         const NPC_REF: FormId = FormId(0xA33);
         const CREA_REF: FormId = FormId(0xA34);
+        const SCPT_TRIG: FormId = FormId(0xA12);
+        const ACTI_TRIG_BASE: FormId = FormId(0xA23);
+        /// A plain scripted trigger (OnTriggerEnter, an `XPRM` box of half extents 50,
+        /// no `XTRI`) far from the other references, for #7547.
+        const TRIG_REF: FormId = FormId(0xA35);
+        const TRIG_AT: [f32; 3] = [1000.0, -1000.0, 0.0];
 
         fn sub(sig: &[u8; 4], data: Vec<u8>) -> Subrecord {
             Subrecord { sig: *sig, data, extended: false }
@@ -689,14 +975,24 @@ mod tests {
                 &[sub(b"EDID", z("ScriptedNpc")), sub(b"SCRI", SCPT_HIT.0.to_le_bytes().to_vec()), sub(b"DATA", [100i32.to_le_bytes().to_vec(), vec![5; 7]].concat())],
             );
             let crea = record(b"CREA", 0, CREA_BASE.0, &[sub(b"EDID", z("ScriptedCrea")), sub(b"SCRI", SCPT_HIT_WITH.0.to_le_bytes().to_vec())]);
-            let acti = record(b"ACTI", 0, ACTI_BASE.0, &[sub(b"EDID", z("ScriptedActi")), sub(b"SCRI", SCPT_HIT.0.to_le_bytes().to_vec())]);
-            let scpts = [scpt_event(SCPT_HIT, "HitScript", event::ON_HIT), scpt_event(SCPT_HIT_WITH, "HitWithScript", event::ON_HIT_WITH)].concat();
+            let acti = [
+                record(b"ACTI", 0, ACTI_BASE.0, &[sub(b"EDID", z("ScriptedActi")), sub(b"SCRI", SCPT_HIT.0.to_le_bytes().to_vec())]),
+                record(b"ACTI", 0, ACTI_TRIG_BASE.0, &[sub(b"EDID", z("TriggerActi")), sub(b"SCRI", SCPT_TRIG.0.to_le_bytes().to_vec())]),
+            ]
+            .concat();
+            let scpts = [
+                scpt_event(SCPT_HIT, "HitScript", event::ON_HIT),
+                scpt_event(SCPT_HIT_WITH, "HitWithScript", event::ON_HIT_WITH),
+                scpt_event(SCPT_TRIG, "TriggerScript", event::ON_TRIGGER_ENTER),
+            ]
+            .concat();
             let cell_a_refs = [
                 placed_rec(b"REFR", ZONE_REF, "ZoneRef", ACTI_BASE, [0.0, 200.0, 64.0], Some([50.0, 50.0, 50.0]), Some(23)),
                 placed_rec(b"REFR", OTHER_LAYER_REF, "OtherLayerRef", ACTI_BASE, [100.0, 200.0, 64.0], Some([50.0, 50.0, 50.0]), Some(22)),
                 placed_rec(b"REFR", PLAIN_REFR, "PlainRefr", ACTI_BASE, [200.0, 200.0, 64.0], None, None),
                 placed_rec(b"ACHR", NPC_REF, "NpcRef", NPC_BASE, [300.0, 200.0, 64.0], None, None),
                 placed_rec(b"ACRE", CREA_REF, "CreaRef", CREA_BASE, [400.0, 200.0, 64.0], None, None),
+                placed_rec(b"REFR", TRIG_REF, "TriggerRef", ACTI_TRIG_BASE, TRIG_AT, Some([50.0, 50.0, 50.0]), None),
             ]
             .concat();
             let cells_inner = [cell_entry(CELL_A, "CacheCellA", &cell_a_refs), cell_entry(CELL_B, "CacheCellB", &[])].concat();
@@ -754,7 +1050,7 @@ mod tests {
             assert!(cell_scripted.contains(&OTHER_LAYER_REF));
             assert!(cell_scripted.contains(&PLAIN_REFR));
 
-            with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, false));
+            with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, None, false));
             assert_eq!(rt.triggers.projectile_zone_decodes, 3, "only the 3 non-actor REFRs decode XPRM once; ACHR/ACRE are skipped");
             assert!(!rt.triggers.projectile_zones.contains_key(&NPC_REF), "ACHR is skipped");
             assert!(!rt.triggers.projectile_zones.contains_key(&CREA_REF), "ACRE is skipped");
@@ -769,9 +1065,41 @@ mod tests {
                     s.pos = [base_x + dx, 200.0 + dx, 64.0];
                     s.rot = [0.0, 0.0, step as f32 * 0.25];
                 }
-                with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, false));
+                with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, None, false));
             }
             assert_eq!(rt.triggers.projectile_zone_decodes, 3, "pose changes on actors and non-layer-23 REFRs must not re-decode XPRM");
+        }
+
+        /// A co-op guest's stand-in counts for a trigger only while living: a downed one
+        /// (`extra.dead`) lying inside a perk trigger does not set it off on the host, as
+        /// `actors` skips any dead actor.
+        #[test]
+        fn a_downed_coop_stand_in_does_not_set_off_triggers() {
+            let (mut state, mut sim, _play, _phys) = build_harness();
+            let rt = state.rt.as_mut().unwrap();
+            with_world(rt, &mut sim, |rt| {
+                rt.game.coop_actors.insert(NPC_REF, "Guest".into());
+                let ids = |rt: &Runtime| coop_players(rt).into_iter().map(|(r, _)| r).collect::<Vec<_>>();
+                assert_eq!(ids(rt), vec![NPC_REF], "a living stand-in in a loaded cell counts");
+                rt.game.extra.entry(NPC_REF).or_default().dead = true;
+                assert!(ids(rt).is_empty(), "a downed stand-in does not");
+                rt.game.extra.entry(NPC_REF).or_default().dead = false;
+                assert_eq!(ids(rt), vec![NPC_REF], "up again: counts again");
+            });
+        }
+
+        /// `for_this_actor` admits a co-op guest's stand-in only for perk triggers, not
+        /// non-perk triggers, while still admitting the host player and regular NPCs.
+        #[test]
+        fn a_coop_stand_in_is_admitted_only_for_perk_triggers() {
+            let (mut state, mut sim, _play, _phys) = build_harness();
+            let rt = state.rt.as_mut().unwrap();
+            with_world(rt, &mut sim, |rt| {
+                rt.game.coop_actors.insert(NPC_REF, "Guest".into());
+                assert!(!for_this_actor(&rt.game, PLAIN_REFR, NPC_REF), "a guest stand-in is not admitted to non-perk triggers");
+                assert!(for_this_actor(&rt.game, PLAIN_REFR, FormId::PLAYER_REF), "the host player is still admitted");
+                assert!(for_this_actor(&rt.game, PLAIN_REFR, CREA_REF), "non-coop actors are still admitted");
+            });
         }
 
         /// #3662 / PR #4101: moving a layer-23 Projectile Zone updates its world-space
@@ -780,7 +1108,7 @@ mod tests {
         fn moving_layer23_projectile_zone_updates_pose_without_redecoding() {
             let (mut state, mut sim, play, phys) = build_harness();
             let rt = state.rt.as_mut().unwrap();
-            with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, false));
+            with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, None, false));
             assert_eq!(rt.triggers.projectile_zone_decodes, 3);
 
             let vols = with_world(rt, &mut sim, |rt| projectile_zones(rt));
@@ -789,7 +1117,7 @@ mod tests {
 
             // Move the layer-23 zone to X = 600 and run update again.
             sim.world.get(ZONE_REF).unwrap().pos = [600.0, 200.0, 64.0];
-            with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, false));
+            with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, None, false));
             assert_eq!(rt.triggers.projectile_zone_decodes, 3, "moving a cached layer-23 zone updates pose in place without re-decoding XPRM");
 
             let vols = with_world(rt, &mut sim, |rt| projectile_zones(rt));
@@ -803,7 +1131,7 @@ mod tests {
         fn unloading_cell_prunes_projectile_zones_cache() {
             let (mut state, mut sim, play, phys) = build_harness();
             let rt = state.rt.as_mut().unwrap();
-            with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, false));
+            with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, None, false));
             assert_eq!(rt.triggers.projectile_zones.len(), 3, "Zone + 2 NotZone entries cached for loaded CELL_A");
 
             // Unload CELL_A by moving the player into CELL_B; pruning removes all CELL_A entries.
@@ -818,16 +1146,155 @@ mod tests {
             with_world(rt, &mut sim, |rt| {
                 rt.game.world.get(FormId::PLAYER_REF).unwrap().cell = Some(CELL_A);
                 rt.game.player_entered(Some(CELL_A));
-                update(rt, &play, &phys, None, false);
+                update(rt, &play, &phys, None, None, false);
             });
             assert_eq!(rt.triggers.projectile_zones.len(), 3, "re-entering CELL_A re-populates cache");
 
             with_world(rt, &mut sim, |rt| {
                 rt.game.world.get(FormId::PLAYER_REF).unwrap().cell = Some(CELL_B);
                 rt.game.player_entered(Some(CELL_B));
-                update(rt, &play, &phys, None, false);
+                update(rt, &play, &phys, None, None, false);
             });
             assert!(rt.triggers.projectile_zones.is_empty(), "update() prunes unloaded cell entries");
+        }
+
+        /// The player standing still, its feet 120 units east of the trigger's centre:
+        /// outside its 50-unit box, inside once the box reaches 200 on X.
+        fn still_player() -> Capsule {
+            Capsule { feet: [TRIG_AT[0] + 120.0, TRIG_AT[1], TRIG_AT[2]], radius: 20.0, height: 128.0 }
+        }
+
+        /// One update with the player still: the frame's (entered, left) counts.
+        fn frame(rt: &mut Runtime, sim: &mut SimState, play: &PlayWorld, phys: &PhysState) -> (u64, u64) {
+            let (e, l) = (rt.triggers.entered, rt.triggers.left);
+            with_world(rt, sim, |rt| update(rt, play, phys, None, Some(still_player()), false));
+            (rt.triggers.entered - e, rt.triggers.left - l)
+        }
+
+        /// The trigger's script calls `name` (`SetPrimitiveBound X 200`, …) through the
+        /// script engine, as a script on it would: the value it returns.
+        fn on_trigger(rt: &mut Runtime, sim: &mut SimState, call: &str) -> f64 {
+            let ctx = fnv_game::game::RunCtx { self_ref: Some(TRIG_REF), ..Default::default() };
+            let v = with_world(rt, sim, |rt| rt.game.run_query(&format!("Begin Function {{ }}\nSetFunctionValue ({call})\nEnd\n"), ctx)).unwrap_or_else(|e| panic!("{call}: {e}"));
+            match v {
+                fnv_script::vm::XVal::Num(x) => x,
+                v => panic!("{call}: {v:?}"),
+            }
+        }
+
+        fn half_x(rt: &Runtime) -> f32 {
+            match rt.triggers.shapes_of(TRIG_REF).expect("the trigger's volumes are built") {
+                [TriggerShape { kind: TriggerKind::Box { half_extents }, .. }] => half_extents[0],
+                v => panic!("one box expected: {v:?}"),
+            }
+        }
+
+        /// #7547: SetPrimitiveBound on a trigger that does not move, with a player who does
+        /// not move either, changes the volume the next update tests (the spec note:
+        /// "the setter changes a trigger's volume from the next frame",
+        /// docs/spec-notes/jip-last-14.md §2): one enter after it grows over the player,
+        /// one leave after it shrinks back, none on the frames between.
+        #[test]
+        fn set_primitive_bound_on_a_still_trigger_enters_and_leaves_without_movement() {
+            let (mut state, mut sim, play, phys) = build_harness();
+            let rt = state.rt.as_mut().unwrap();
+            // Warm the cache: the player stands outside the record's box, frame after frame.
+            for _ in 0..3 {
+                assert_eq!(frame(rt, &mut sim, &play, &phys), (0, 0), "outside the 50-unit box");
+            }
+            assert_eq!(rt.game.player.live_capsule, Some([20.0, 128.0]));
+            assert!(!rt.triggers.inside.contains(&(TRIG_REF, FormId::PLAYER_REF)));
+            assert_eq!(half_x(rt), 50.0, "the cached volume is the record's");
+            assert_eq!(on_trigger(rt, &mut sim, "GetPrimitiveBound X"), 50.0, "the getter reads the record's bound");
+
+            // Grow X over the player; nobody moves.
+            assert_eq!(on_trigger(rt, &mut sim, "SetPrimitiveBound X 200"), 200.0);
+            assert_eq!(on_trigger(rt, &mut sim, "GetPrimitiveBound X"), 200.0, "the getter reads the new bound at once");
+            assert_eq!(frame(rt, &mut sim, &play, &phys), (1, 0), "the next update enters the grown volume");
+            assert!(rt.triggers.inside.contains(&(TRIG_REF, FormId::PLAYER_REF)));
+            assert_eq!(half_x(rt), 200.0, "the cached volume follows the bound");
+            // The cached volume is the one a fresh lookup builds.
+            let fresh = with_world(rt, &mut sim, |rt| {
+                let pose = pose_of(rt, TRIG_REF).unwrap();
+                match lookup(&play, rt, TRIG_REF, pose) {
+                    Lookup::Shapes(s) => s,
+                    Lookup::Model(..) => panic!("a primitive, not a model"),
+                }
+            });
+            assert_eq!(rt.triggers.shapes_of(TRIG_REF).unwrap(), fresh.as_slice(), "cache = fresh lookup");
+            for _ in 0..3 {
+                assert_eq!(frame(rt, &mut sim, &play, &phys), (0, 0), "no repeated enter on unchanged frames");
+            }
+
+            // Shrink it back; nobody moves.
+            assert_eq!(on_trigger(rt, &mut sim, "SetPrimitiveBound X 50"), 50.0);
+            assert_eq!(on_trigger(rt, &mut sim, "GetPrimitiveBound X"), 50.0);
+            assert_eq!(frame(rt, &mut sim, &play, &phys), (0, 1), "the next update leaves the shrunk volume");
+            assert!(!rt.triggers.inside.contains(&(TRIG_REF, FormId::PLAYER_REF)));
+            assert_eq!(half_x(rt), 50.0);
+            for _ in 0..3 {
+                assert_eq!(frame(rt, &mut sim, &play, &phys), (0, 0), "no repeated leave on unchanged frames");
+            }
+        }
+
+        /// #9127 (o46): an NPC inside the trigger is kept when the trigger's cell unloads
+        /// (no Leave, no Enter); when the cell is back it leaves with its Leave, and is
+        /// entered again on the same frame when it still stands in the volume, or not
+        /// when it was moved out while the cell was away.
+        #[test]
+        fn a_kept_npc_leaves_and_enters_again_when_the_triggers_cell_is_back() {
+            let (mut state, mut sim, play, phys) = build_harness();
+            let rt = state.rt.as_mut().unwrap();
+            let go = |rt: &mut Runtime, sim: &mut SimState, cell: FormId| {
+                with_world(rt, sim, |rt| {
+                    rt.game.world.get(FormId::PLAYER_REF).unwrap().cell = Some(cell);
+                    rt.game.player_entered(Some(cell));
+                });
+            };
+            sim.world.get(NPC_REF).unwrap().pos = TRIG_AT;
+            assert_eq!(frame(rt, &mut sim, &play, &phys), (1, 0), "the NPC enters");
+            assert!(rt.triggers.inside.contains(&(TRIG_REF, NPC_REF)));
+            assert_eq!(frame(rt, &mut sim, &play, &phys), (0, 0));
+
+            // The player goes to the other cell: the NPC is kept, no Leave.
+            go(rt, &mut sim, CELL_B);
+            assert_eq!(frame(rt, &mut sim, &play, &phys), (0, 0), "kept as inside, no Leave");
+            assert!(rt.triggers.away.contains(&(TRIG_REF, NPC_REF)));
+            assert_eq!(frame(rt, &mut sim, &play, &phys), (0, 0), "and kept while the cell is away");
+
+            // Back, the NPC still in the box: a Leave, then an Enter, both on this frame.
+            go(rt, &mut sim, CELL_A);
+            assert_eq!(frame(rt, &mut sim, &play, &phys), (1, 1), "left and entered again");
+            assert!(rt.triggers.away.is_empty());
+            assert!(rt.triggers.inside.contains(&(TRIG_REF, NPC_REF)));
+            assert_eq!(frame(rt, &mut sim, &play, &phys), (0, 0), "once");
+
+            // Away again; the NPC is moved out meanwhile: back, a Leave and no Enter.
+            go(rt, &mut sim, CELL_B);
+            assert_eq!(frame(rt, &mut sim, &play, &phys), (0, 0));
+            sim.world.get(NPC_REF).unwrap().pos = [300.0, 200.0, 64.0];
+            go(rt, &mut sim, CELL_A);
+            assert_eq!(frame(rt, &mut sim, &play, &phys), (0, 1), "left, not entered");
+            assert!(rt.triggers.away.is_empty() && !rt.triggers.inside.contains(&(TRIG_REF, NPC_REF)));
+            assert_eq!(frame(rt, &mut sim, &play, &phys), (0, 0));
+        }
+
+        /// #7547 control: the same enter and leave when the box keeps its bounds and the
+        /// trigger moves over the still player and back (#1091's path).
+        #[test]
+        fn moving_a_still_sized_trigger_over_the_player_enters_and_leaves() {
+            let (mut state, mut sim, play, phys) = build_harness();
+            let rt = state.rt.as_mut().unwrap();
+            for _ in 0..3 {
+                assert_eq!(frame(rt, &mut sim, &play, &phys), (0, 0));
+            }
+            sim.world.get(TRIG_REF).unwrap().pos = [TRIG_AT[0] + 120.0, TRIG_AT[1], TRIG_AT[2]];
+            assert_eq!(frame(rt, &mut sim, &play, &phys), (1, 0), "moved over the player: one enter");
+            assert_eq!(frame(rt, &mut sim, &play, &phys), (0, 0));
+            sim.world.get(TRIG_REF).unwrap().pos = TRIG_AT;
+            assert_eq!(frame(rt, &mut sim, &play, &phys), (0, 1), "moved back: one leave");
+            assert_eq!(frame(rt, &mut sim, &play, &phys), (0, 0));
+            assert_eq!(half_x(rt), 50.0, "the bounds never changed");
         }
     }
 }

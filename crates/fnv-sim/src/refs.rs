@@ -205,6 +205,12 @@ pub struct PlacedRef {
     /// traps.md §2] (not written to JSON).
     #[serde(skip)]
     pub parent_activate_only: bool,
+    /// XIBS "Ignored By Sandbox": sandboxing actors do not use this reference
+    /// [documented: xEdit wbDefinitionsFNV.pas REFR; GECK wiki Reference, which adds that
+    /// it "appears not to work" in New Vegas; design: honoured here, #7351, observer
+    /// check 7351-ignored-by-sandbox] (not written to JSON).
+    #[serde(skip)]
+    pub ignored_by_sandbox: bool,
     /// XATO Activation Prompt: the text under the crosshair in place of the action
     /// (docs/spec-notes/cells-refs.md §3) (not written to JSON).
     #[serde(skip)]
@@ -267,6 +273,16 @@ impl PlacedHot {
 
 const _: () = assert!(std::mem::size_of::<PlacedHot>() == 12);
 
+/// The placed references by record type ([`PlacedRefs::of_sig`],
+/// [`PlacedRefs::persistent_of_sig`]), each list in FormID order.
+#[derive(Default)]
+struct SigIndex {
+    all: HashMap<[u8; 4], Vec<FormId>>,
+    /// Only those whose record makes them persistent: the Persistent flag
+    /// ([`FLAG_PERSISTENT`]) or a place in a persistent-children group.
+    persistent: HashMap<[u8; 4], Vec<FormId>>,
+}
+
 /// Ordered placement storage. The map-style accessors also support fixture edits.
 #[derive(Default)]
 pub struct PlacedRefs {
@@ -274,6 +290,11 @@ pub struct PlacedRefs {
     entries: Vec<PlacedRef>,
     index: FormMap<u32>,
     hot: std::sync::OnceLock<Vec<PlacedHot>>,
+    /// [design] Built on first use and dropped by every edit, like `hot`.
+    by_sig: std::sync::OnceLock<SigIndex>,
+    /// Enable-parent -> children (XESP), in FormID order; built on first use and
+    /// dropped by every edit, like `hot`.
+    by_parent: std::sync::OnceLock<HashMap<FormId, Vec<FormId>>>,
 }
 
 impl Clone for PlacedRefs {
@@ -283,6 +304,8 @@ impl Clone for PlacedRefs {
             entries: self.entries.clone(),
             index: self.index.clone(),
             hot: std::sync::OnceLock::new(),
+            by_sig: std::sync::OnceLock::new(),
+            by_parent: std::sync::OnceLock::new(),
         }
     }
 }
@@ -322,7 +345,55 @@ impl PlacedRefs {
     pub fn get_mut(&mut self, id: &FormId) -> Option<&mut PlacedRef> {
         let slot = *self.index.get(id)? as usize;
         self.hot.take();
+        self.by_sig.take();
+        self.by_parent.take();
         Some(&mut self.entries[slot])
+    }
+
+    /// The placed references of record type `sig` (REFR, ACHR, ACRE …), in FormID order:
+    /// the same as a walk of [`PlacedRefs::iter`] keeping that type, without the walk.
+    /// Scripts ask for these every few frames, and a walk touches every placed reference
+    /// of the load order [observed: 2026-12-12, the script profiler, 244 plugins:
+    /// GetActorsByProcessingLevel and GetLoadedTypeArray walking every placed reference].
+    pub fn of_sig(&self, sig: &[u8; 4]) -> &[FormId] {
+        self.sig_index().all.get(sig).map_or(&[], Vec::as_slice)
+    }
+
+    /// The placed references of record type `sig` whose record makes them persistent
+    /// (the Persistent flag or a persistent-children group), in FormID order. Run-time
+    /// changes (SetPersistent) are not in it: the caller applies those.
+    pub fn persistent_of_sig(&self, sig: &[u8; 4]) -> &[FormId] {
+        self.sig_index().persistent.get(sig).map_or(&[], Vec::as_slice)
+    }
+
+    /// Placed references whose record's enable parent (XESP) is `parent`, in FormID
+    /// order. Run-time SetEnableParent edits and created references are the caller's.
+    pub fn enable_children(&self, parent: FormId) -> &[FormId] {
+        self.by_parent
+            .get_or_init(|| {
+                let mut map: HashMap<FormId, Vec<FormId>> = HashMap::new();
+                for (&id, p) in self.keys.iter().zip(&self.entries) {
+                    if let Some(e) = p.enable_parent {
+                        map.entry(e.reference).or_default().push(id);
+                    }
+                }
+                map
+            })
+            .get(&parent)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    fn sig_index(&self) -> &SigIndex {
+        self.by_sig.get_or_init(|| {
+            let mut ix = SigIndex::default();
+            for (&id, p) in self.iter() {
+                ix.all.entry(p.sig).or_default().push(id);
+                if p.flags & FLAG_PERSISTENT != 0 || p.in_persistent_group {
+                    ix.persistent.entry(p.sig).or_default().push(id);
+                }
+            }
+            ix
+        })
     }
 
     fn reindex_from(&mut self, start: usize) {
@@ -336,6 +407,8 @@ impl PlacedRefs {
             return Some(std::mem::replace(entry, value));
         }
         self.hot.take();
+        self.by_sig.take();
+        self.by_parent.take();
         let slot = if self.keys.last().is_none_or(|&last| last < id) {
             self.keys.len()
         } else {
@@ -350,6 +423,8 @@ impl PlacedRefs {
     pub fn remove(&mut self, id: &FormId) -> Option<PlacedRef> {
         let slot = self.index.remove(id)? as usize;
         self.hot.take();
+        self.by_sig.take();
+        self.by_parent.take();
         self.keys.remove(slot);
         let value = self.entries.remove(slot);
         self.reindex_from(slot);
@@ -744,17 +819,6 @@ fn broadcast_range_code(v: &serde_json::Value) -> Option<u64> {
     }
 }
 
-/// A decoded boolean enum (`BoolU8`: "True" / "False", or its number).
-fn truthy(v: &serde_json::Value) -> bool {
-    match v {
-        serde_json::Value::Bool(b) => *b,
-        serde_json::Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0),
-        serde_json::Value::String(s) => s.eq_ignore_ascii_case("true") || s.parse::<f64>().is_ok_and(|x| x != 0.0),
-        serde_json::Value::Object(o) => o.get("value").or_else(|| o.get("name")).is_some_and(truthy),
-        _ => false,
-    }
-}
-
 fn vec3(v: Option<&serde_json::Value>) -> Option<[f32; 3]> {
     let v = v?;
     Some([num(v, "x")? as f32, num(v, "y")? as f32, num(v, "z")? as f32])
@@ -865,7 +929,10 @@ fn load_ref(
         activate_parents: all(&d, b"XAPR")
             .filter_map(|v| Some(ActivateParent { reference: fid(v.get("reference"), "XAPR", issues)?, delay: num(v, "delay").unwrap_or(0.0) as f32 }))
             .collect(),
-        parent_activate_only: first(&d, b"XAPD").is_some_and(truthy),
+        // Bit 0 of the XAPD byte, not the whole byte: Fallout3.esm (TTW) holds 0xcc, bit 0
+        // clear (#9266; docs/spec-notes/traps.md §2).
+        parent_activate_only: first(&d, b"XAPD").and_then(code).is_some_and(|c| c & 1 != 0),
+        ignored_by_sandbox: first(&d, b"XIBS").is_some(),
         prompt: first(&d, b"XATO").and_then(text).filter(|t| !t.trim().is_empty()),
         radiation: first(&d, b"XRAD").and_then(serde_json::Value::as_f64).map(|x| x as f32),
         radius: first(&d, b"XRDS").and_then(serde_json::Value::as_f64).map(|x| x as f32),
@@ -936,7 +1003,7 @@ mod tests {
             open_by_default: false,
             primitive: None,
             activate_parents: Vec::new(),
-            parent_activate_only: false,
+            parent_activate_only: false, ignored_by_sandbox: false,
             prompt: None,
             radiation: None,
             radius: None,
@@ -975,7 +1042,7 @@ mod tests {
             health: None, owner: None, lock: None,
             teleport: to.map(|d| Teleport { door: FormId(d), pos: [10.0, 10.0, 0.0], rot: [0.0; 3], no_alarm: false }),
             enable_parent: None, linked: None, patrol_idle: None, patrol_topic: None, merchant_container: None, marker_reputation: None,
-            open_by_default: false, primitive: None, activate_parents: Vec::new(), parent_activate_only: false, prompt: None, radiation: None,
+            open_by_default: false, primitive: None, activate_parents: Vec::new(), parent_activate_only: false, ignored_by_sandbox: false, prompt: None, radiation: None,
             radius: None, encounter_zone: None, level_modifier: None, map_marker: None, radio: None,
         }
     }

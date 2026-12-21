@@ -387,6 +387,18 @@ struct ParticleGeometry {
     points: Vec<Vec3>,
 }
 
+impl ParticleGeometry {
+    /// The bytes its buffers hold room for (the profile's allocation count, #7556).
+    fn capacity_bytes(&self) -> usize {
+        self.positions.capacity() * 12 + self.normals.capacity() * 12 + self.uvs.capacity() * 8 + self.colors.capacity() * 16 + self.indices.capacity() * 4 + self.points.capacity() * 12
+    }
+
+    /// The squares (or ribbon segments) built: four vertices each.
+    fn squares(&self) -> usize {
+        self.positions.len() / 4
+    }
+}
+
 /// Shrink `v` to twice its length when it uses under a quarter of its capacity.
 fn trim<T>(v: &mut Vec<T>) {
     if v.len() < v.capacity() / 4 {
@@ -872,7 +884,7 @@ fn systems_of<'a>(
                 .map(|def| {
                     let mesh = models.meshes.add(particle_mesh());
                     let entity = commands
-                        .spawn((Mesh3d(mesh.clone()), MeshMaterial3d(def.material.clone()), Transform::IDENTITY, Visibility::Hidden, NotShadowCaster, NoFrustumCulling, ChildOf(root)))
+                        .spawn((Mesh3d(mesh.clone()), MeshMaterial3d(def.material.clone()), Transform::IDENTITY, Visibility::Hidden, NotShadowCaster, NoFrustumCulling, crate::fsr::FsrReactive, ChildOf(root)))
                         .id();
                     if let Some(layer) = layer {
                         commands.entity(entity).insert(layer.clone());
@@ -939,6 +951,17 @@ type ModelEmitterItem = (
 /// render layer, and optional local space root (e.g. a camera overlay holder).
 type EmitSource = (Entity, Key, f32, Option<u32>, Option<Drive>, Option<HashMap<String, Option<f32>>>, (f32, bool), Option<RenderLayers>, Option<Entity>);
 
+/// [`emit`]'s per-frame lists, kept across frames so their memory is reused.
+/// Each is cleared before it is filled; none carries anything between frames.
+#[derive(Default)]
+struct EmitScratch {
+    sources: Vec<EmitSource>,
+    present: HashSet<Entity>,
+    hidden_now: HashSet<Entity>,
+    places: Vec<Affine3A>,
+    order: Vec<usize>,
+}
+
 /// Births: each add-on node in the world emits into the systems of its ADDN, each
 /// model emitter into its file's own.
 #[allow(clippy::too_many_arguments)]
@@ -958,6 +981,7 @@ fn emit(
     parents: Query<&ChildOf>,
     body: Option<Res<crate::player_body::PlayerBody>>,
     staged_root: Query<Entity, (With<crate::world::StagedRoot>, With<Children>)>,
+    mut scratch: Local<EmitScratch>,
 ) {
     let world_root = root.single().ok();
     // The camera in game space: emitters nearest it are served first.
@@ -969,11 +993,12 @@ fn emit(
     for live in p.systems.values_mut().flatten().flatten() {
         live.served = 0;
     }
-    let mut sources: Vec<EmitSource> = Vec::new();
+    let EmitScratch { sources, present, hidden_now, places, order } = &mut *scratch;
+    sources.clear();
     // Placed model instances whose emitter still exists (hidden or not), and those of
     // them hidden this frame.
-    let mut present: HashSet<Entity> = HashSet::new();
-    let mut hidden_now: HashSet<Entity> = HashSet::new();
+    present.clear();
+    hidden_now.clear();
     // A hidden emitter (a disabled placed fire, `world::spawn_emitters`) keeps its time
     // but makes nothing. Not in its first frame, before its visibility was worked out:
     // a muzzle flash lives one frame [design].
@@ -1044,15 +1069,17 @@ fn emit(
     // A master system serves at most `max_emitters` emitters a frame: the ones nearest the
     // camera [hypothesis, particles.md §7.2], so the fires in view burn when more barrels
     // than that are loaded.
-    let places: Vec<Affine3A> = sources.iter().map(|(e, .., space_root)| {
+    places.clear();
+    places.extend(sources.iter().map(|(e, .., space_root)| {
         let sr = space_root.or_else(|| world_root.map(|(r, _)| r)).expect("source root");
         game_affine(*e, &transforms, &parents, sr)
-    }).collect();
-    let mut order: Vec<usize> = (0..sources.len()).collect();
+    }));
+    order.clear();
+    order.extend(0..sources.len());
     if let Some(eye) = eye {
         order.sort_by(|&a, &b| places[a].translation.distance_squared(eye).total_cmp(&places[b].translation.distance_squared(eye)));
     }
-    for i in order {
+    for &i in order.iter() {
         let (_, key, age, placed, drive, driven, (size, scale_radius_with_holder), layer, space_root) = &sources[i];
         let (age, placed) = (*age, *placed);
         let sr = space_root.or_else(|| world_root.map(|(r, _)| r)).expect("source root");
@@ -1339,6 +1366,9 @@ fn draw(
     // camera-local overlay systems use the camera's local game-space basis directly.
     let world_basis = p.basis.take();
     let frame = views.frame();
+    if let Some(c) = counts.as_deref_mut() {
+        c.views(frame.count());
+    }
     for live in p.systems.values_mut().flatten().flatten() {
         let Some([right, up, back]) = (if live.camera_local { Some([Vec3::X, Vec3::Z, -Vec3::Y]) } else { world_basis }) else { continue };
         let alive = !live.particles.is_empty();
@@ -1364,7 +1394,13 @@ fn draw(
             continue;
         }
         let Some(mut mesh) = meshes.get_mut(&live.mesh) else { continue };
+        let before = counts.is_some().then(|| (std::time::Instant::now(), live.geometry.capacity_bytes()));
         live.geometry.rebuild(&live.def, &live.particles, right, up, back);
+        if let (Some(c), Some((t, cap))) = (counts.as_deref_mut(), before) {
+            // Reused buffers: only their growth allocates (#7556).
+            let grew = live.geometry.capacity_bytes().saturating_sub(cap);
+            c.built(crate::profile::ParticleKind::Regular, live.geometry.squares(), grew, t.elapsed().as_secs_f64(), 0);
+        }
         let matched = live.geometry.swap_into_mesh(&mut mesh);
         mesh.final_aabb = sort_bounds(live.sort_at);
         debug_assert!(matched, "particles: {}: mesh layout differs from particle_mesh's; geometry inserted", live.def.name);
@@ -1454,6 +1490,11 @@ impl FrameViews {
         let (unset_views, views): (Vec<_>, Vec<_>) = views.into_iter().partition(|(f, _)| unset(f));
         let unset_layers = unset_views.iter().fold(RenderLayers::none(), |all, (_, l)| all.union(l));
         FrameViews { views, unsure, unset_layers, layer0: RenderLayers::default() }
+    }
+
+    /// The active cameras counted (the profile's view count, #7556).
+    pub fn count(&self) -> usize {
+        self.views.len()
     }
 
     /// Whether some camera may see `bounds` (game space) of render entity `e`, placed by

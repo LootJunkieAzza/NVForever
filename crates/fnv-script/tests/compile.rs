@@ -6,6 +6,8 @@
 mod inline_surplus_operands;
 #[path = "compile/extender_params.rs"]
 mod extender_params;
+#[path = "compile/quoted_lines.rs"]
+mod quoted_lines;
 
 use fnv_script::compile::{compile, Compiled, Env, FormInfo, Seed, PLAYER};
 use fnv_script::unit::RefSlot;
@@ -72,6 +74,31 @@ fn build(src: &str) -> (Compiled, Program) {
 
 fn body(p: &Program) -> &[Stmt] {
     &p.blocks[0].body
+}
+
+#[test]
+fn utf8_script_string_keeps_its_byte_length() {
+    // Do not change the process-wide page for other tests running in parallel.
+    if std::env::var_os("NVF_SCRIPT_TEST_UTF8").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "utf8_script_string_keeps_its_byte_length"])
+            .env("NVF_SCRIPT_TEST_UTF8", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    fnv_util::text::set_code_page(fnv_util::text::CodePage::Utf8);
+    let label = "한글 Test 漢字";
+    let (compiled, program) = build(&format!(
+        "begin GameMode\nplayer.PlayIdle \"{label}\"\nplayer.Disable\nend"
+    ));
+    let [Stmt::Call { call }, Stmt::Call { .. }] = body(&program) else {
+        panic!("expected two calls");
+    };
+    assert_eq!(call.args, [Arg::String(label.into())]);
+    let encoded = [(label.len() as u16).to_le_bytes().as_slice(), label.as_bytes()].concat();
+    assert!(compiled.bytes.windows(encoded.len()).any(|bytes| bytes == encoded));
 }
 
 fn ops(e: &Expr) -> Vec<String> {
@@ -1276,6 +1303,29 @@ end",
 }
 
 #[test]
+fn itr_nvse_reports_installed_at_its_observed_version() {
+    // #9040: Trooper Uncut asks for ITR NVSE 2.1.5 or newer; ITR's functions and events
+    // are built, so it is reported as the original names it [observed, operator report:
+    // itr230, `itr-nvse` 20300].
+    let h = run(
+        "float i_itr
+float i_up
+float v_itr
+float new_enough
+begin GameMode
+let i_itr := IsPluginInstalled \"itr-nvse\"
+let i_up := IsPluginInstalled \"ITR-NVSE\"
+let v_itr := GetPluginVersion \"itr-nvse\"
+let new_enough := GetPluginVersion \"itr-nvse\" >= 20105
+end",
+    );
+    assert_eq!(h.0[&1], Value::Num(1.0));
+    assert_eq!(h.0[&2], Value::Num(1.0));
+    assert_eq!(h.0[&3], Value::Num(20300.0));
+    assert_eq!(h.0[&4], Value::Num(1.0));
+}
+
+#[test]
 fn fatan_follows_the_games_approximation() {
     // [observed: jip-probes rules1 and rules2 (#1025), eight and ten decimals].
     let h = run(
@@ -1848,6 +1898,12 @@ fn a_mods_source_survives_an_enum_name_the_table_lacks() {
     // The code nothing has, not group 0 (Idle).
     assert!(c.bytes.windows(8).any(|w| w[..2] == 0x1128u16.to_le_bytes() && w[6..8] == u16::MAX.to_le_bytes()), "{:02X?}", c.bytes);
     assert_eq!(compile(src, &table(), &World, None).errors().map(|d| d.kind).collect::<Vec<_>>(), ["unknown_enum_name"]);
+
+    // A known group in mod source must retain its operand (scripts.md section 2.4).
+    let (play, _) = mod_source("begin GameMode\nplayer.PlayGroup DynamicIdle 1\nend");
+    assert_eq!(play.errors().count(), 0, "{:?}", play.diags);
+    assert!(warnings(&play, "unknown_enum_name").is_empty());
+    assert!(play.bytes.windows(8).any(|w| w[..2] == 0x1013u16.to_le_bytes() && w[6..8] == 1u16.to_le_bytes()));
 }
 
 /// How many arguments the call named `name` got, anywhere in the unit's first block.
@@ -3133,10 +3189,10 @@ end
 }
 
 #[test]
-fn pipboy_anim_group_names_compile_with_xedit_codes() {
-    // [documented: xEdit wbDefinitionsCommon.pas wbAttackAnimationEnum]
+fn idle_and_pipboy_anim_group_names_compile_with_expected_codes() {
+    // DynamicIdle: see scripts.md section 2.4. PipBoy groups [documented: xEdit wbDefinitionsCommon.pas wbAttackAnimationEnum].
     let t = table();
-    for (group, code) in [("PipBoy", 167u16), ("PipBoyChild", 178u16)] {
+    for (group, code) in [("DynamicIdle", 1u16), ("Idle", 0), ("SpecialIdle", 2), ("PipBoy", 167u16), ("PipBoyChild", 178u16)] {
         let play = compile(&format!("begin GameMode\nPlayGroup {group} 1\nend"), &t, &World, None);
         assert_eq!(play.errors().count(), 0, "{group}: {:?}", play.diags);
         assert!(warnings(&play, "unknown_enum_name").is_empty(), "{group}: {:?}", play.diags);

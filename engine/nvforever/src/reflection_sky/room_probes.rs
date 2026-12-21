@@ -21,26 +21,32 @@
 //!   (the camera's own cube has the same content), from outside the nearest point of the
 //!   box, so a room's content does not jump when the eye crosses into it.
 //! - **How**: each is a Bevy light probe (`LightProbe`, a reflection probe: its transform
-//!   scales the unit cube to the box) with a [`ReflectionCube`] of its own; nvf_assets
-//!   `attach_lights` puts its `EnvironmentMapLight` on once its first fill is on the GPU. A
+//!   scales the unit cube to the box) with a [`ReflectionCube`] of its own;
+//!   environment_light.rs puts its `EnvironmentMapLight` on once its first fill is on the GPU. A
 //!   fragment inside a probe's box reads that probe's cube, any other the camera's
 //!   (bevy_pbr `environment_map_light`); Bevy takes the 8 probes nearest the camera
 //!   (`MAX_VIEW_LIGHT_PROBES`). Only authored materials read either: the reflection gate
-//!   (lights/reflection_gate.rs) still applies, and a view without a cube of its own keeps
+//!   (lights.rs, pbr_functions.wesl `NVF_LIGHTS_DISPLAY`) still applies, and a view without a cube of its own keeps
 //!   its authored metals at metallic 0 (nif_material.wesl `nvf_view_has_cube`).
 //! - **When**: checked with the camera's cube ([`CHECK_INTERVAL`]), each refilled on the
 //!   worker as the camera's is (a [`FillQueue`] of its own) when its inputs moved past a step
 //!   ([`Inputs::change`]); a refill fades in ([`fades`]).
 //! - **Not under Physical lighting**: there the camera's cube is paired with the sky's
-//!   diffuse cube (physical_ibl.rs), and a probe's black diffuse cube would take that
+//!   diffuse cube (environment_light.rs), and a probe's black diffuse cube would take that
 //!   diffuse light from authored surfaces in its box. One cube, as before, there.
+//! - **Under Scene** (the scene cube installed, scene_cube.rs): while a capture is bound, the
+//!   room marker it is anchored to gets no probe (reflection_sky.rs `wanted_probes`), so the
+//!   world camera's cube, that capture, serves it; the other near rooms keep theirs, the
+//!   eye's own too until its capture is the one shown.
 //! - **Logged**: `reflection sky: room probes in <cell>: <n> rooms (<ids>)` when the set
-//!   changes, each probe's first fill and its first with lamps (`reflection sky: room probe <id> in <cell>: …`, with
+//!   changes (under Scene with `; the room <id> of the shown capture has none, the captured scene serves it`), each probe's first fill and its first with lamps (`reflection sky: room probe <id> in <cell>: …`, with
 //!   the lamps it took and those in reach it left out past the [`MAX_LAMPS`] nearest), and in
 //!   the summary the probe fills and the most probes at once.
 
 use super::*;
+use bevy::camera::visibility::RenderLayers;
 use bevy::light::LightProbe;
+use crate::place_layers::{Slot, SlotAware};
 
 /// The most room probes at once: Bevy's reflection probes per view (bevy_pbr light_probe
 /// `MAX_VIEW_LIGHT_PROBES`) [documented: engine/vendor/bevy_pbr/src/light_probe/mod.rs].
@@ -62,7 +68,7 @@ pub struct RoomProbe {
 }
 
 impl RoomProbe {
-    fn new(room: u32) -> RoomProbe {
+    pub(crate) fn new(room: u32) -> RoomProbe {
         RoomProbe { room, last: None, in_reach: 0, queue: FillQueue::default(), logged: None }
     }
 }
@@ -100,18 +106,29 @@ pub fn probe_transform(room: &RoomBox) -> Transform {
 /// Also the count of lamps in reach of the box (taken or left out).
 pub fn probe_inputs(light: &InteriorLight, id: u32, room: RoomBox, eye: Vec3, lamps: &[(u64, Lamp)]) -> (Inputs, usize) {
     let at = clamp_into(&room, eye);
+    let t0 = crate::lamp_probe::on().then(std::time::Instant::now);
     let reach = lamps.iter().filter(|(_, l)| l.colour.max_element() > COLOUR_STEP && l.radius > 0.0 && l.position.distance(at) <= LAMP_DISTANCE && l.reaches(&room)).count();
+    let t1 = t0.map(|t| (t, std::time::Instant::now()));
     let inputs = Inputs::Indoors {
         cell: light.cell,
         ambient: light.ambient,
         fog: light.fog,
         room: room_inputs(at, BoxSource::Marker(id), room, lamps, light.sun, light.sun_dir, light.fog_range),
     };
+    if let Some((t0, t1)) = t1 {
+        use crate::lamp_probe::{add, K};
+        add(K::ProbePasses, 1);
+        add(K::ProbeLamps, lamps.len() as u64);
+        add(K::ProbeReachNs, (t1 - t0).as_nanos() as u64);
+        add(K::ProbeInputsNs, t1.elapsed().as_nanos() as u64);
+    }
     (inputs, reach)
 }
 
 /// Make, refill and drop the probes for this check (module notes): `wanted` are the rooms'
 /// (reference, box), nearest first; none outdoors, under Physical lighting or without rooms.
+/// `served`: the room of the bound capture, left to the captured scene (reflection_sky.rs
+/// `wanted_probes`), named in the set's log line.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn update(
     state: &mut ReflectionSky,
@@ -119,9 +136,11 @@ pub(super) fn update(
     probes: &mut Query<(Entity, &mut RoomProbe)>,
     light: Option<&InteriorLight>,
     wanted: &[(u32, RoomBox)],
+    served: Option<u32>,
     eye: Vec3,
     lamps: &[(u64, Lamp)],
     profile: &DomeProfile,
+    slot: Slot,
 ) {
     let mut have: Vec<u32> = Vec::new();
     for (entity, mut probe) in probes.iter_mut() {
@@ -135,11 +154,16 @@ pub(super) fn update(
         let reason = match &probe.last {
             Some(last) => match inputs.change(last) {
                 Some(r) => Some(r),
-                None => continue,
+                None => {
+                    // The reach just counted is thrown away (#7558).
+                    crate::lamp_probe::add(crate::lamp_probe::K::ProbeDiscarded, 1);
+                    continue;
+                }
             },
             None => None,
         };
         probe.in_reach = reach;
+        crate::lamp_probe::add(crate::lamp_probe::K::ProbeRefills, 1);
         ask(state, &mut probe, entity, inputs, reason, profile);
     }
     let cell = light.and_then(|l| l.cell);
@@ -148,7 +172,13 @@ pub(super) fn update(
             continue;
         }
         let Some(light) = light else { continue };
-        let entity = commands.spawn((LightProbe::default(), probe_transform(room), Visibility::default())).id();
+        // On the current seamless doors place's slot (place_layers.rs): `SlotAware` lets
+        // `follow` remap it on crossings, and starting on `slot.place()` for B/C matches
+        // `follow` on the spawn frame itself.
+        let entity = commands.spawn((LightProbe::default(), probe_transform(room), Visibility::default(), SlotAware)).id();
+        if slot != Slot::A {
+            commands.entity(entity).insert(RenderLayers::layer(slot.place()));
+        }
         let mut probe = RoomProbe::new(*id);
         let (inputs, reach) = probe_inputs(light, *id, *room, eye, lamps);
         probe.in_reach = reach;
@@ -157,12 +187,13 @@ pub(super) fn update(
     }
     let ids: Vec<u32> = wanted.iter().map(|(id, _)| *id).collect();
     state.probes_most = state.probes_most.max(ids.len());
-    if state.probe_set_logged.as_ref() != Some(&(cell, ids.clone())) {
-        if !ids.is_empty() {
+    if state.probe_set_logged.as_ref() != Some(&(cell, ids.clone(), served)) {
+        if !ids.is_empty() || served.is_some() {
             let names: Vec<String> = ids.iter().map(|id| format!("{id:08X}")).collect();
-            info!("reflection sky: room probes in {}: {} rooms ({})", cell.map_or("?".to_string(), |c| format!("{c:08X}")), ids.len(), names.join(", "));
+            let scene = served.map_or(String::new(), |id| format!("; the room {id:08X} of the shown capture has none, the captured scene serves it"));
+            info!("reflection sky: room probes in {}: {} rooms ({}){scene}", cell.map_or("?".to_string(), |c| format!("{c:08X}")), ids.len(), names.join(", "));
         }
-        state.probe_set_logged = Some((cell, ids));
+        state.probe_set_logged = Some((cell, ids, served));
     }
 }
 

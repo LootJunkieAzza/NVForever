@@ -255,8 +255,11 @@ original at 1920 x 1080 (`Target healthbar`, 1.125 pixels to the unit) `[observe
 
 ## 5. Where the numbers come from
 
-- **Health**: the player's current Health over its full value (`fnv_game`:
-  `actor_health`, `max_health`).
+- **Health**: the player's current Health over its whole, base + permanent modifiers +
+  temporary modifiers, as the Pip-Boy's HP reads it and where healing stops
+  (`fnv_game::functions::health_and_whole`) [design: before #9002 the whole was the
+  Health formula alone (`max_health`), which a SetActorValue's base or an ability's
+  Health modifier left behind, so the bar could stay short of full after healing].
 - **Action points**: the Action Points actor value, what is left of base and permanent
   modifier after damage. Nothing in NVForever spends action points yet (no V.A.T.S.,
   no sprinting), so the bar stays full unless a script changes the value.
@@ -294,7 +297,7 @@ the compass the eight directions' letters in Bevy's font.
 
 - Smoke scenarios `hud-sneak-target` (the sneak word and a bighorner's health on the
   enemy bar) and `hud-dialogue` (Trudy's lines while Sunny talks to the player are logged
-  `(not drawn: in dialogue)`), `tools/smoke/scenarios.toml`.
+  `(not drawn: in dialogue)`), `tools/smoke/scenarios/`.
 
 ## 7. Not built, and open
 
@@ -309,10 +312,12 @@ the compass the eight directions' letters in Bevy's font.
   up within 0.34 s, held about 1.3 s. [hypothesis] `xp_meter.rs` fits the notice at
   7.2 s, with a 1.2 s gap and symmetric 0.34 s fades (experience.md §6). History:
   0.25 s fade, 3 s hold, immediate eased 0.6 s slide and LEVEL UP replacing +n XP.
-  [owner 2026-10-24; observed: private job hud_xp_limbs2, x9_level_up_long; design: #3438]
-  The filled-bar sound stays at 4.0 s and `LEVEL_UP_DELAY` is 5.35 s so the menu opens at
-  the observed 9.35 s after the `LEVEL UP` fade (9.18 s); the original's sound moment is
-  still uncaptured.
+  [observed: player report R-LYFN7XAV; observed: private job hud_xp_limbs2,
+  x9_level_up_long; design: #8579] The level-up sound starts with the LEVEL UP word
+  (7.2 s) and `LEVEL_UP_DELAY` is 2.15 s so the menu opens at the observed 9.35 s after
+  the `LEVEL UP` fade (9.18 s); the original's sound moment is still uncaptured (observer
+  check 8579-level-up-sound-moment). History: at the filled bar, 4.0 s [owner 2026-10-24;
+  #3438].
 - The radiation meter is built: radiation.md §6 (`radiation.rs`); its place is a guess.
 - The breath meter is built: drowning.md §3 (`hud_breath.rs`); from its `nif` tile with
   `[UI] TileMenus=HUDMainMenu` (§14.12).
@@ -359,6 +364,7 @@ follows the actor shown: systemcolor 1 (HUD main) for a non-hostile, 2 (alternat
 for a hostile. [design] The hand-built bracket, ticks, name, Living Anatomy line and
 fallback blocks follow that flag, including a hostility change without a name change.
 History: §8 previously generalised the hostile screenshot to always red [hypothesis].
+[design] On a co-op guest the same rules run on the host's word: the guest's AI is off and its hits are the host's to apply, so the host sends each hurt actor's Health now and full, its DT and DR, and whether it fights this guest's player (its combat target is the guest's stand-in) (`repl::Value::Health`, required wire feature 7759 in `engine/nvf-coop/features/enemy-health.wire`); "in combat with the player" there is the last, and the player's hits it relayed to the host count as its hits (`hud_target::note_relayed_hits`). Nothing is sent for an actor at full health.
 [design: #2696] The hand-built ticks are drawn at the meters' brightness 175 (§14.8's
 enemy meter read), in the main or the alternative colour, with the tick picture's own
 fade (its alpha rising from 34 at the top to 255 by row 17 [observed: the texture]), as
@@ -458,6 +464,10 @@ warnings in its alternative red. The words are not in `FalloutNV.esm`'s settings
 (they would be the program's defaults). NVForever shows the words the original shows
 [observed: docs/spec-notes/screen-strings-observed.md, capture o39 of 2026-12-03, under the rule of #5560; #5566]:
 `[HIDDEN]` and `[DETECTED]` in the HUD's colour, `[CAUTION]` and `[DANGER]` in red.
+With the HUD drawn from its tiles the word's tile takes the colour with its string:
+`SneakMeter/sneak_nif` `systemcolor` 2 (`&hudalt;`) for the warnings, 1 (`&hudmain;`) for
+the calm words, kept with the string after standing (#9054) [hypothesis: the trait the
+original uses is not captured; observer check 9054-sneak-word-systemcolor].
 (From #2984 until #5566 NVForever wrote its own: `[UNSEEN]`, `[SPOTTED]`, `[ALERT]`,
 `[COMBAT]`.)
 
@@ -477,21 +487,53 @@ same rule, observer-checks.md P3 16]. Other actors, hostile or not, still count
 [hypothesis: a neutral seeing the player is what theft and pickpocketing care about;
 not checked in the original, observer-checks.md P3 16]. An actor with the player that
 is in Combat with the player still gives `[DANGER]` [design].
+Who counts for `[DANGER]` and `[CAUTION]` (`Game::fights_player`,
+`Game::searches_for_player`; the level-up gate, `fnv_game::experience::hunters`, by the
+same rule) [design, #3139]: only an actor alive, present (enabled, not deleted), with its
+AI running (not SetActorsAI 0, not `tai`: such an actor detects nothing and searches for
+nobody [documented: GECK wiki SetActorsAI]) and neither a fixture nor combat-disabled
+(`Game::is_fixture`, `Game::combat_disabled`). A searcher must also be one that would
+attack the player at its last settle (`Game::would_attack`, kept in
+`Awarenesses::calm_to_player`): Alert and Lost are the states of an actor that noticed or
+lost "an actor it would attack" [documented: GECK wiki Category:Detection], so an
+Unaggressive creature's search carried over in a save, which held a player's `[CAUTION]`
+and level-up menu at the Mojave Pit Stop (#3139, dead-on-spawn.md §4.1), counts no more
+[hypothesis: the original's word leaves it out too; observer check
+3139-caution-from-calm-searchers]. A fight is still a fight: an actor in Combat with
+the player gives `[DANGER]` whether or not the rule would make it hostile now.
+Its target is the one `Game::fighting_target_of` reads (the player reports' snapshot):
+ITR's ForceCombatTarget first, then its own choice [design, #9137: one rule for the word,
+the snapshot and GetPCDetectionState]. Where it stands: outdoors in the player's
+worldspace, the grid cell at its position must be loaded, not the cell it was last given,
+which can lag behind it [design, #9137: a Lobotomite fighting the player 385 units off
+kept a cell that was not loaded, and the word stayed `[DETECTED]`; observer check
+9137-danger-while-fighting].
+Indoors, an actor with no cell counts only when its own placement is the player's
+interior and it stands within `CELLESS_FIGHT_REACH` of the player: its position is then
+in that cell's frame [hypothesis, #9285: a persistent, initially disabled super mutant of
+the player's cell, enabled by a script, fought the player "in no cell" and the word stayed
+`[HIDDEN]` (player report R-F2K2KYA3); why it had no game-side cell is not known; observer
+check 9285-danger-from-script-enabled-foes]. A cell-less actor of another cell, or one
+far off, does not count (#8268 kept).
 Logged as `hud: sneak [WORD]` on each change. (`fnv_game::detection::Band::meter`
 names the bands HIDDEN, CAUTION, DANGER for the detection log; that older mapping is not
 what the HUD shows.)
 
 ## 10. In dialogue
 
-[owner, playtest list 5, item 74] While the player is in a conversation every HUD
-element goes: the corner pieces, the enemy bar and the sneak word (`PlayState::Dialogue`
-is not `Playing`), the crosshair (`reticle.rs`), and the messages at the top left — the
-corner messages and the quest messages (`corner_messages.rs`, `quest_messages.rs`)
-wait, their time held, and come back when the conversation ends [hypothesis: whether the
+[owner, playtest list 5, item 74] While the player is in a conversation the HUD elements
+go: the corner pieces, the enemy bar and the sneak word (`PlayState::Dialogue` is not
+`Playing`), and the crosshair (`reticle.rs`). At the top left, quest lines
+(`quest_messages.rs`) stay visible during plain dialogue (`PlayState::Dialogue` without a
+blocking message box or menu) [observed: quest-messages.md §4, the "Quest added"
+screenshot], advancing on `Time<Real>` [design] (nothing observed yet establishes whether
+the original's banner clock runs during dialogue), while corner messages
+(`corner_messages.rs`) and XP lines (`xp_meter.rs`) still wait, their time held, and
+come back when the conversation ends [hypothesis, observer check 5556; whether the
 original holds them or shows them over the dialogue screen is not checked; a player
-reports the original shows them (#5556), observer check 5556-messages-in-dialogue]. Other
-actors' lines (Joe Cobb's to Trudy while the player talks to her) and the radio's are
-not drawn as subtitles; they stay in the log's `subtitle:` lines with
+reports the original shows them (#5556), observer check 5556-messages-in-dialogue].
+Other actors' lines (Joe Cobb's to Trudy while the player talks to her) and the radio's
+are not drawn as subtitles; they stay in the log's `subtitle:` lines with
 `(not drawn: in dialogue)` after them. The conversation's own line is the dialogue
 menu's (`dialogue_menu.rs`).
 
@@ -1031,6 +1073,27 @@ with the pistol drawn and three quick shots. Names from `hudtemplates.xml` and
   original's crosshair does not spread** with the 9mm pistol [observed]. NVForever's
   spreading crosshair is the owner's design, on by default, with the original's look
   when "Dynamic crosshair" is off (reticle.md §6).
+- **The crosshair copy's `alpha`** is not in the template (vanilla's
+  `template_reticle_center` and the HUD mods' copies of it leave it out) and was not
+  among the traits read in the captures above. Three mods' scripts use
+  `HUDMainMenu\ReticleCenter\reticle_center\alpha` [documented: each script's source text
+  in its plugin, read with a plugin reader, not quoted]:
+  - Just Assorted Mods (JAM), Nexus `#66666`, version 4.6, `JustAssortedMods.esp`, script
+    `JDCMainLoopEventHandler`: its crosshair reads the number every frame, copies it to its
+    own tiles' alpha and sets the copy's `visible` 0.
+  - Quick Select (the Nuclear Sunset merge, version d2026.1.24, no Nexus page of its own),
+    `NS QuickSelect.esp`, scripts `QuickSelectShowMenu` and `QuickSelectCloseMenu`: opening
+    its menu stores the number and sets it 0, and closing it puts the number back.
+  - Nuclear Sunset Hardercore (part of the Nuclear Sunset list, version d2026.1.24),
+    `NS Hardercore.esp`, script `JWHMainLoopEventHandler`: its weapon wheel puts a stored
+    number back when it closes.
+
+  So the original must give a usable number there, or JAM's crosshair would never show and
+  the other two would put an unusable number back [hypothesis: 255 while the
+  crosshair shows; whether the original fades it, with the HUD opacity or otherwise, is
+  not captured]. NVForever gives the copy an `alpha` of 255 when it is built and the
+  template has none [design]; before that the read gave -999 and, with such a mod, no
+  crosshair was drawn at all.
 
 
 ### 14.5 The compass's scale and centre (2026-10-29)
@@ -1110,6 +1173,16 @@ every mark's `x` and `visible` under `compass_window/*:k/*:m`.]
   prompt heights in one run is untested. [design] Hold until another prompt or rebuild.
   One explicit name line uses 42, more use 80 [hypothesis]; automatic wrapping and
   further lines await font layout [design].
+- [design, #6229] With the game's font read, the tile HUD writes the name's height as
+  the name tile (`Info/*:7`) draws it: measured at the tile's own `font` (7 when it sets
+  none) and `wrapwidth`, the font's tallest glyph and a line pitch for each line after
+  the first (42 and 80 for one and two lines of font 7, menu-xml.md §3.1.2 [observed]).
+  A long name the tile wraps ("Sunset Sarsaparilla Crate") is so two lines high, and
+  what stands under it by that height (`[EMPTY]`, a mod's weight row, the subtitles)
+  is clear of its second line; the rule above stays the fallback without the tile or
+  the font (`tiles::draw::FontKit::prompt_name_height`). [hypothesis: that the original
+  wraps the name at the tile's `wrapwidth` and writes that height; observer check
+  6229-long-prompt-name-height]
 - [design] `engine/nvf-play/src/tiles.rs` supplies the latest `HudView` shares and
   `CompassView` marks, current weapon/ammo, accumulated radiation actor value and
   existing activation prompt. Drawing systems are unchanged; snapshots gathered
@@ -1175,8 +1248,7 @@ hidden only where the tree's tiles are filled enough to draw it. Off, nothing ch
   ground, the tile row 255 and alpha 64. Both draw the original's since T12e (the fill's
   and the ground's `brightness` 175 and 100, the ground at alpha 255).
 - [design] Differences still to compare: the crosshair does not spread (the original's
-  look, §14.4); the warning sneak words are
-  the HUD's colour; the corners show whenever the root does (the hand-built HUD also
+  look, §14.4); the corners show whenever the root does (the hand-built HUD also
   hides them under a movement lock, a portrait, a held camera and the weapon wheel).
 
 ### 14.8 T12b part A: captured rules for the tile HUD (2026-10-29)
@@ -1262,10 +1334,10 @@ and `t12b-fixes.md`, part A] Game 1.4.0.525, xNVSE 6.4.9, JIP 57.3, save `hudtes
   +5 example]; further gains update the endpoint. LEVEL UP alone appears around
   7.2 s, rises within 0.34 s, holds about 1.3 s, falls by 9.35 s. [design] Tile-only
   `ui_hud::Animation` clocks pause without the HUD and reset on tree rebuild or XP/
-  level reset. They do not schedule sounds/menus: `xp_meter` keeps `UILevelUpText` at the
-  filled bar (4.0 s, owner 2026-10-24) and opens the menu `LEVEL_UP_DELAY` (5.35 s) later
+  level reset. They do not schedule sounds/menus: `xp_meter` plays `UILevelUpText` with
+  the LEVEL UP word (7.2 s, #8579) and opens the menu `LEVEL_UP_DELAY` (2.15 s) later
   at 9.35 s, matching the observed menu opening after the `LEVEL UP` fade finishes at
-  9.18 s [documented: nvf-play/src/xp_meter.rs, LEVEL_UP_DELAY; #3438].
+  9.18 s [documented: nvf-play/src/xp_meter.rs, LEVEL_UP_DELAY; #3438, #8579].
 - [observed: private job hud_xp_limbs l1-l3] Limb pictures at zoom 75:
 
   | Picture | x,y | width,height |
@@ -1477,6 +1549,13 @@ width, height, alpha, visible, depth); hud_jip for the strings, §14.2]
   HUD's `BRACKET_STRENGTH`, corner-messages.md §4); with no message all three alpha 0 and
   the last text held [observed: alpha 0 with a text]. The icon's `filename` is the
   record's Menu Icon, else the default Vault Boy's [documented: GECK wiki, Message].
+  It is written when a message comes on, not every frame (#9217): a script that sets
+  `*:2`'s `filename` while a message shows (a corner-message handler's SetUIString, the
+  way an icon mod would change the picture) keeps its picture until the next message;
+  the same words again after a gap with no message count as a new one [hypothesis: the
+  original writes the copy when it shows a message; not read; observer check
+  9217-corner-message-icon-tile]. The hand-built HUD (the switch off) does not read the
+  tile and draws the record's icon.
   The text wraps at 330 (`wrapwidth`) [hypothesis: the hand-built HUD's break,
   corner-messages.md §4; the copy's own `wrapwidth` was not read].
 - **Quest notices** [design]: made at the first notice (none were there before one),
@@ -1645,6 +1724,27 @@ width, height, alpha, visible, depth); hud_jip for the strings, §14.2]
   the crosshair reference (OnCrosshairOff/On). Before, the handler read the last frame's
   flag: a look from nothing to a door read 0 and DIP's prompt never showed. Test:
   `activate::tests::crosshair_prompt_tests::on_crosshair_on_handlers_read_the_new_targets_prompt_flag`.
+
+### 14.13 The meter-wrapper `NO_ORIGIN` gate (#7015)
+
+- **Stock shape** [documented: installed `Fallout - Misc.bsa`, sha256
+  `61A2FDCFF07EDA5A19CEEA6BB9CF661B250D36A231818E33D3D23BE94F9299C2`,
+  `menus/prefabs/hudtemplates.xml` extracted with `fnvtool`]: the stock
+  `template_meter` root is an `<image>`; both compass group rect templates
+  (`compass_icon_group`, `compass_npc_icon_group`) explicitly set
+  `<locus>1</locus>` with authored `y` 5. NVForever's runtime copies set
+  `y` 30 for the icon groups and 10 for the NPC group [observed: §14.4].
+  The installed Vanilla UI Plus meter template instead wraps
+  `<image name="meter">` in a `<rect name="meter">` that omits `<locus>`,
+  whose child copies the wrapper's parent `x`/`y` (zero DLL/source consulted).
+- **[design, #7014] Narrow NVForever policy:** only a `template_meter`
+  subtree whose rect wrapper omits `<locus>` and whose child copies the
+  wrapper's parent `x` and `y` receives `NO_ORIGIN`, so HUD additive layout
+  does not double-apply the wrapper. Explicit-locus rects keep their
+  authored behaviour, and every other copied rect — compass groups
+  included — is untouched. The HUD mod-overlay rule in `menu-xml.md`
+  §3.1.2 is unchanged. No claim is made about the original's omitted-locus
+  semantics; a native A/B fixture would be needed for that.
 
 ## 15. The grenade indicator (2026-11-13, #1891)
 

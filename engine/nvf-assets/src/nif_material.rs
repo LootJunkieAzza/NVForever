@@ -26,7 +26,15 @@
 //!
 //! Soft intersections: an unlit effect shape that adds or blends (light beams, glows,
 //! smoke and dust sheets, particles; [`soft_intersections`]) fades out over
-//! [`SOFT_DISTANCE`] towards the opaque surface behind it (the view's depth prepass), so
+//! [`SOFT_DISTANCE`], or a quarter of its own largest side (in the shape's own units)
+//! when that is less ([`soft_distance`]), towards the opaque surface behind it (the
+//! view's depth prepass). Only a billboard glow card (`nif_spawn::billboard_glow_card`:
+//! under a billboard node, emitted light over white and up to twice white; the shapes
+//! #8385 lets fade) has that side times the reference's scale ([`placed_soft_distance`]),
+//! and only for a plain uniform reference scale with no clip scaling it; every other soft
+//! shape keeps its distance at every reference scale [design: a fade that follows the
+//! placed size for all shapes changed the look of scaled light rays, left for a change of
+//! its own]. So
 //! a beam's panels end softly where they pass into a road or a wall instead of along a
 //! hard line, the way they blend in the game's frames [engineering choice: the game's
 //! own rule is not known; docs/spec-notes/nif.md §6 "Soft intersections"]. Where the
@@ -194,6 +202,9 @@ const COVERAGE_SHADER: Handle<Shader> = uuid_handle!("5a1f8e3c-0d72-4b96-8c4e-e1
 const FIRST_PERSON_DEPTH_SHADER: Handle<Shader> = uuid_handle!("9e4a7c12-58d3-4f6b-a0e1-2c7b5d8f3a64");
 /// tone_input.wesl: the tonemapper's input, shared with nvforever's sky and clouds.
 const TONE_INPUT_SHADER: Handle<Shader> = uuid_handle!("3c8f1e5a-7b2d-4a96-9e04-d61b8a2f5c37");
+/// surface_buffer.wesl: the thin surface buffer's encoding (#6151), written here and read by
+/// nvforever's surface buffer passes.
+const SURFACE_BUFFER_SHADER: Handle<Shader> = uuid_handle!("476baed9-be27-40f6-8b96-74f27c0dccf2");
 
 /// Make a depth-only prepass pipeline of a crossfading mesh dither as the main pass does
 /// (module docs). Call from `MaterialExtension::specialize` of materials whose meshes
@@ -284,6 +295,9 @@ fn first_person_depth(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshP
     if let Some(fragment) = descriptor.fragment.as_mut() {
         fragment.shader_defs.push("FIRST_PERSON_DEPTH".into());
     }
+    // The surface buffer (#6151): the entry point that squeezes depth returns its own struct,
+    // which has the buffer's outputs under its def and writes zero there ("no data", nif_material
+    // .wesl `FirstPersonOutput`), so the arms and weapon mask what the world wrote under them.
 }
 
 /// The share of the depth range the depth of first-person shapes is squeezed into
@@ -620,14 +634,184 @@ pub fn reads_rtgi_volume(surface: &NifSurfaceKey, mesh_key: MeshPipelineKey) -> 
         && !(surface.refract || surface.first_person || surface.pipboy_screen || surface.add_linear || surface.depth_write || surface.terrain_layer)
 }
 
-/// Give a pipeline [`RTGI_VOLUME_DEF`] where [`reads_rtgi_volume`]; never in a prepass or a
-/// shadow pass.
+/// Give a pipeline [`RTGI_VOLUME_DEF`] where [`reads_rtgi_volume`] or [`reads_rtgi_ground`];
+/// never in a prepass or a shadow pass.
 fn rtgi_volume_opt_in(descriptor: &mut RenderPipelineDescriptor, surface: &NifSurfaceKey, mesh_key: MeshPipelineKey) {
-    if !reads_rtgi_volume(surface, mesh_key) || descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
+    if !(reads_rtgi_volume(surface, mesh_key) || reads_rtgi_ground(surface, mesh_key)) || descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
         return;
     }
     if let Some(fragment) = descriptor.fragment.as_mut() {
         fragment.shader_defs.push(RTGI_VOLUME_DEF.into());
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The ground and the exterior window's volume (nvforever rtgi_volume.rs, #3009 exterior S3,
+// docs/design/rtgi-volume.md "The exterior window") [design].
+
+/// Whether the main-pass pipeline of a landscape NIF material (a quadrant's base where its
+/// layers are not folded in, and the layers drawn blended over it) reads the probe volume of a
+/// view that has one: so the ground beside a porch is treated as the porch is. Opaque, alpha
+/// to coverage, or blended (straight alpha, as the layers are drawn); not premultiplied (an
+/// added shape is drawn so too) or multiplied, and none of [`reads_rtgi_volume`]'s other exclusions. Only the exterior has a
+/// landscape [documented: docs/spec-notes/physics.md, "Interiors have no terrain"], so only the
+/// exterior window's volume is ever bound where one is drawn: a room's fit never reaches it.
+/// Kept apart from [`reads_rtgi_volume`], whose rule (and its tests) stand.
+pub fn reads_rtgi_ground(surface: &NifSurfaceKey, mesh_key: MeshPipelineKey) -> bool {
+    let blend = mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS);
+    mesh_key.contains(MeshPipelineKey::NVF_RTGI_VOLUME)
+        && surface.terrain_layer
+        && [MeshPipelineKey::BLEND_OPAQUE, MeshPipelineKey::BLEND_ALPHA_TO_COVERAGE, MeshPipelineKey::BLEND_ALPHA].contains(&blend)
+        && !(surface.refract || surface.first_person || surface.pipboy_screen || surface.add_linear || surface.depth_write)
+}
+
+/// Give the folded landscape's pipeline (nvforever terrain.rs `TerrainLayers`, opaque, lit
+/// through the same `apply_pbr_lighting`) [`RTGI_VOLUME_DEF`] in a view with the bindings: its
+/// main pass only, never a prepass, a shadow pass or the mesh terrain blend's bake (`bake`).
+/// Its reads are moved off the surface along the shading normal (terrain.wesl keeps no face:
+/// the light takes the shading normal where it has none).
+pub fn rtgi_ground_opt_in(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, bake: bool) {
+    let blend = mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS);
+    if bake || !mesh_key.contains(MeshPipelineKey::NVF_RTGI_VOLUME) || blend != MeshPipelineKey::BLEND_OPAQUE || descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
+        return;
+    }
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        fragment.shader_defs.push(RTGI_VOLUME_DEF.into());
+    }
+}
+
+/// The shader def of the RT effects' pipeline-cache spike (nvforever `rt_shadows`, slice S1a of
+/// the RT lamp shadows, docs/design/rt-shadows.md): nif_material.wesl then enables ray queries,
+/// declares the view's top level structure (group 0, binding 58) and draws, instead of the
+/// surface, the colour of a ray's answer against a one-triangle structure: [`RT_SPIKE_HIT`]
+/// where the ray is aimed at the triangle, [`RT_SPIKE_MISS`] where away from it, by 64-pixel
+/// squares of the screen. Behind the developer aid alone; every RT def begins with bevy_render's
+/// `RAY_QUERY_DEF_PREFIX`, so the pipeline list holds such recipes back where rays are off.
+pub const RT_SPIKE_DEF: &str = "NVF_RT_SPIKE";
+/// The spike's colours, before the frame's post-processing (pure green, pure magenta).
+pub const RT_SPIKE_HIT: [f32; 3] = [0.0, 1.0, 0.0];
+pub const RT_SPIKE_MISS: [f32; 3] = [1.0, 0.0, 1.0];
+
+/// The run's RT spike switch ([`set_rt_spike`]).
+static RT_SPIKE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Fix the run's RT spike switch before the first NIF pipeline is specialized (nvforever
+/// `rt_shadows`, from its aid's `spike` arm on a device with ray queries). Once a run.
+pub fn set_rt_spike(on: bool) {
+    let _ = RT_SPIKE.set(on);
+}
+
+/// Whether NIF main-pass pipelines of views with the RT effects' bindings get [`RT_SPIKE_DEF`].
+pub fn rt_spike() -> bool {
+    *RT_SPIKE.get_or_init(|| false)
+}
+
+/// The shader def of the RT lamp shadows (nvforever `rt_shadows`, slice S1b, its aid's `hard`
+/// arm): bevy_pbr's lamp loop, under its hook's def `NVF_LIGHTS_RT_SHADOWS` (pbr_functions.wesl), takes the
+/// visibility of the view's slotted lamps from the view's RT pass (bindings 59-61).
+pub const RT_SHADOWS_DEF: &str = "NVF_RT_SHADOWS";
+const RT_BOUNCE_CONTACT_DEF: &str = "NVF_RT_BOUNCE_CONTACT";
+const RT_HALF_CONTACT_DEF: &str = "NVF_RT_HALF_CONTACT";
+const RT_CONTACT_AO_DEF: &str = "NVF_RT_CONTACT_AO";
+const RT_CONTACT_DARKER_DEF: &str = "NVF_RT_CONTACT_DARKER";
+
+/// Screen-space and half-resolution contact occlusion on the indoor probe bounce.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ContactAo {
+    Replace,
+    Darker,
+    Stack,
+}
+
+impl ContactAo {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Replace => "replace",
+            Self::Darker => "darker",
+            Self::Stack => "stack",
+        }
+    }
+}
+
+static RT_BOUNCE_CONTACT: std::sync::OnceLock<(bool, bool, ContactAo)> = std::sync::OnceLock::new();
+
+/// Enable the pronounced-look contact rays in eligible world pipelines for this run.
+pub fn set_rt_bounce_contact(on: bool, half: bool, ao: ContactAo) {
+    let _ = RT_BOUNCE_CONTACT.set((on, half, ao));
+}
+
+/// The run's RT lamp shadows switch ([`set_rt_shadows`]).
+static RT_SHADOWS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Fix the run's RT lamp shadows switch before the first NIF pipeline is specialized (nvforever
+/// `rt_shadows`, its aid's `hard` arm). Once a run.
+pub fn set_rt_shadows(on: bool) {
+    let _ = RT_SHADOWS.set(on);
+}
+
+/// Whether NIF main-pass pipelines of views with the RT effects' bindings get [`RT_SHADOWS_DEF`].
+pub fn rt_shadows() -> bool {
+    *RT_SHADOWS.get_or_init(|| false)
+}
+
+/// Whether the main-pass pipeline of a NIF surface may trace in a view with the RT effects'
+/// bindings ([`MeshPipelineKey::NVF_RT_EFFECTS`]): the surfaces that read the bounce volume
+/// ([`reads_rtgi_volume`]'s rule without its bit: opaque or alpha-tested world shapes, not
+/// blended, added, refracting, first-person, Pip-Boy or landscape ones).
+pub fn traces_rt_effects(surface: &NifSurfaceKey, mesh_key: MeshPipelineKey) -> bool {
+    let blend = mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS);
+    mesh_key.contains(MeshPipelineKey::NVF_RT_EFFECTS)
+        && (blend == MeshPipelineKey::BLEND_OPAQUE || blend == MeshPipelineKey::BLEND_ALPHA_TO_COVERAGE)
+        && !(surface.refract || surface.first_person || surface.pipboy_screen || surface.add_linear || surface.depth_write || surface.terrain_layer)
+}
+
+/// The RT defs a NIF pipeline gets where [`traces_rt_effects`], in the main pass only (never a
+/// prepass or a shadow pass, whose views have no such bindings and whose layouts are not the
+/// mesh view's): [`RT_SPIKE_DEF`] where `spike`, else [`RT_SHADOWS_DEF`] where `shadows`.
+pub fn rt_defs(surface: &NifSurfaceKey, mesh_key: MeshPipelineKey, prepass: bool, spike: bool, shadows: bool) -> &'static [&'static str] {
+    if prepass || !traces_rt_effects(surface, mesh_key) {
+        &[]
+    } else if spike {
+        &[RT_SPIKE_DEF]
+    } else if shadows {
+        &[RT_SHADOWS_DEF]
+    } else {
+        &[]
+    }
+}
+
+/// Give a pipeline its RT defs ([`rt_defs`]); none while the spike and the shadows are off
+/// ([`rt_spike`], [`rt_shadows`]).
+fn rt_effects_opt_in(descriptor: &mut RenderPipelineDescriptor, surface: &NifSurfaceKey, mesh_key: MeshPipelineKey) {
+    let prepass = descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE"));
+    let defs = rt_defs(surface, mesh_key, prepass, rt_spike(), rt_shadows());
+    if let (false, Some(fragment)) = (defs.is_empty(), descriptor.fragment.as_mut()) {
+        fragment.shader_defs.extend(defs.iter().map(|d| ShaderDefVal::from(*d)));
+        // Not under Physical lighting: the contact terms live in the display hook's light
+        // (nvforever rtgi_volume.wesl `nvf_rtgi_light`), which the physical light loop does not call.
+        if defs.contains(&RT_SHADOWS_DEF) && reads_rtgi_volume(surface, mesh_key) && !crate::authored::physical_pbr() {
+            if let Some((true, half, ao)) = RT_BOUNCE_CONTACT.get().copied() {
+                fragment.shader_defs.push(RT_BOUNCE_CONTACT_DEF.into());
+                if half {
+                    fragment.shader_defs.push(RT_HALF_CONTACT_DEF.into());
+                    if ao != ContactAo::Stack && fragment.shader_defs.contains(&AMBIENT_OCCLUSION_DEF.into()) {
+                        fragment.shader_defs.push(RT_CONTACT_AO_DEF.into());
+                        if ao == ContactAo::Darker {
+                            fragment.shader_defs.push(RT_CONTACT_DARKER_DEF.into());
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Take the RT defs ([`rt_defs`]) from a pipeline again (the mesh terrain blend's, as
+/// [`rtgi_volume_opt_out`]).
+pub(crate) fn rt_effects_opt_out(descriptor: &mut RenderPipelineDescriptor) {
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        let defs = [RT_SPIKE_DEF, RT_SHADOWS_DEF, RT_BOUNCE_CONTACT_DEF, RT_HALF_CONTACT_DEF, RT_CONTACT_AO_DEF, RT_CONTACT_DARKER_DEF].map(ShaderDefVal::from);
+        fragment.shader_defs.retain(|d| !defs.contains(d));
     }
 }
 
@@ -712,8 +896,8 @@ pub(crate) fn rtgi_volume_opt_out(descriptor: &mut RenderPipelineDescriptor) {
 /// shared binding arrays use the same limit.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[data(50, NifSurfaceUniform, binding_array(101))]
-#[cfg_attr(any(target_os = "macos", target_os = "ios"), bindless(index_table(range(50..57), binding(100))))]
-#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), bindless(limit(512), index_table(range(50..57), binding(100))))]
+#[cfg_attr(apple_metal, bindless(index_table(range(50..57), binding(100))))]
+#[cfg_attr(not(apple_metal), bindless(limit(512), index_table(range(50..57), binding(100))))]
 #[bind_group_data(NifSurfaceKey)]
 pub struct NifSurface {
     /// Start angle, stop angle (cosines), start opacity, stop opacity; constant opacity 1
@@ -801,7 +985,12 @@ pub struct NifSurface {
     pub holes_edge: Vec4,
     /// Soft intersections (module notes, "Soft intersections"): x the distance in game
     /// units over which the shape fades out towards the opaque surface behind it, 0 for
-    /// none; y, z, w unused.
+    /// none; y the shape's largest side in its own units ([`soft_distance`]'s extent),
+    /// stored only for a billboard glow card whose scale no clip animates
+    /// (`nif_spawn::billboard_glow_card`), 0 for every other shape; z the scale its model
+    /// gives the shape, from the model's root, stored by the model loader where y is (0
+    /// otherwise). With y and z the shader scales the fade by the reference's scale
+    /// ([`placed_soft_distance`]); without them x is used as it is. w unused.
     pub soft: Vec4,
     /// The holes texture; `None` with no holes.
     #[texture(51)]
@@ -969,17 +1158,98 @@ pub fn soft_distance(extent: f32) -> f32 {
     (extent * SOFT_SIZE_SHARE).clamp(1.0, SOFT_DISTANCE)
 }
 
+/// How far the scale a shape is drawn at may be from the scale its model gives it and
+/// still count as the same: within it the stored distance is used as it is, so a world
+/// reference placed at scale 1 keeps its fade distance exactly, whatever the rounding of
+/// its transforms on the way to the shader.
+pub const SOFT_SCALE_SAME: f32 = 1e-3;
+
+/// How far a drawn shape's shortest axis may fall short of its longest and the drawn
+/// scale still count as uniform: a shape stretched along one axis (a beam, scaled to its
+/// length by nvforever shot_fx.rs) keeps its model-size fade distance [design, #8385].
+pub const SOFT_SCALE_UNIFORM: f32 = 0.01;
+
+/// The fade distance of a soft shape drawn with the upper 3x3 `m` of its world transform
+/// (the reference's scale times what its model gives it): [`soft_distance`] of its own
+/// largest side (`soft.y`, in the shape's own units) times the largest axis over the
+/// model's own scale of the shape (`soft.z`), that is its own side times the reference's
+/// scale. Node scales inside the model stay out (a 64-unit card under a node of scale 0.5,
+/// placed at scale 1, fades over 16, not 8). A card placed at 0.2 fades over a fifth of
+/// the distance it has at scale 1 (#8385: the model's own size gave a lantern's halo a
+/// fade longer than the halo is tall as placed).
+///
+/// Only a billboard glow card stores a side (`nif_spawn::billboard_glow_card`: a shape
+/// under a billboard node, whether or not the path that draws it turns the node), and the
+/// model loader stores `soft.z` only beside it; every other soft shape keeps `soft.x` at
+/// every scale [design: following the placed size for all shapes changed the look of
+/// scaled light rays, left for a change of its own]. A card keeps `soft.x` too, the
+/// model-size distance dimmer effect cards (up to white) already have, when the shader
+/// cannot take its drawn scale for a reference's [design]:
+/// - no side is stored when the model's own clips or free-running controllers scale the
+///   shape, a node above it or the root (any scale channel on the root, a pose equal to
+///   the stored scale included: the pose replaces the reference's transform), or when the
+///   shape is skinned (its joints move it; model.rs `clip_scales_node`,
+///   `Props::scale_animated`, `Props::skinned`);
+/// - drawn with axes that differ by more than [`SOFT_SCALE_UNIFORM`] (stretched: a beam),
+///   or with a volume (|det m|) short of the longest axis cubed by more than three times
+///   that (sheared: a turned card under a node stretched along one axis can have three
+///   equal axes);
+/// - drawn within [`SOFT_SCALE_SAME`] of its model's scale (a world reference at scale 1).
+///
+/// A mirrored uniform scale (a negative determinant) counts as uniform: the volume test
+/// takes its size.
+///
+/// What the check does not see acts like a reference's scale, so the fade follows the
+/// drawn size, held to 1..[`SOFT_DISTANCE`]: a scale applied from outside the model's own
+/// clips, to the whole drawn model or to a node of it. That is an animation from a separate file played on the
+/// model, a script's node scale (nvforever nif_mirror.rs), the root node's own transform
+/// where a path draws `model.root * s.transform` with a depth prepass (object LOD,
+/// lod.rs; the debris and gore pieces, dismember.rs), and attachment and holder paths
+/// that place the model under a scaled node or bone (anim_objects.rs, a creature's parts
+/// on a bone in actors.rs, codemod_anim.rs, nif_attachments.rs, the grass-fire holder
+/// that grows its flames in grass_fire_fx.rs). No placed fade there: weapons
+/// (weapons.rs) and other actor parts, whose materials (actor.rs) never mark a billboard;
+/// the dialogue Pip-Boy (dialogue_pipboy.rs) clears `soft`; the terminal, roulette and
+/// scope overlay cameras have no depth prepass, so only the near fade runs there (the
+/// scope's lens camera has one, but draws the world's references).
+///
+/// The shader's `placed_soft_distance` (nif_material.wesl) is this rule, computed in the
+/// same order (the axes, the volume, the uniform test, the model scale's floor, the clamp,
+/// then the choice), so the two agree at every scale, 0 included.
+pub fn placed_soft_distance(soft: Vec4, m: Mat3) -> f32 {
+    let axes = Vec3::new(m.x_axis.length(), m.y_axis.length(), m.z_axis.length());
+    let scale = axes.x.max(axes.y.max(axes.z));
+    let volume = m.determinant().abs();
+    let uniform = axes.x.min(axes.y.min(axes.z)) >= scale * (1.0 - SOFT_SCALE_UNIFORM) && volume >= scale * scale * scale * (1.0 - 3.0 * SOFT_SCALE_UNIFORM);
+    let ratio = scale / soft.z.max(1e-6);
+    let placed = (soft.y * ratio * SOFT_SIZE_SHARE).clamp(1.0, SOFT_DISTANCE);
+    if soft.x > 0.0 && soft.y > 0.0 && soft.z > 0.0 && uniform && (ratio - 1.0).abs() > SOFT_SCALE_SAME {
+        placed
+    } else {
+        soft.x
+    }
+}
+
+/// The largest scale of a transform's axes: the shader's measure of a drawn shape's scale
+/// (`placed_soft_distance` in nif_material.wesl), and so the model's own scale of a shape
+/// that [`NifSurface::soft`]'s z stores.
+pub fn largest_axis_scale(t: &bevy::math::Affine3A) -> f32 {
+    t.matrix3.x_axis.length().max(t.matrix3.y_axis.length()).max(t.matrix3.z_axis.length())
+}
+
 /// Whether a shape of this alpha mode fades out where it meets the surface behind it
 /// (module notes, "Soft intersections"): unlit, added or blended (not multiplied: those
 /// darken what they lie on), and not refracting. Shapes with the decal flags are
 /// included: a decal laid on a surface lies along it and is not faded, while Dead Money's
 /// lantern glow (three crossed discs through the glass, decal flags set) must fade where
 /// it comes out of a pane, or the pane shows a hard seam (nif.md §6 "Soft intersections
-/// of small shapes"). Not burning shapes either (emissive colour × multiplier over 1 in
-/// its brightest channel: neon tubes and glowing signs mounted on a building): Gomorrah's
-/// porch tube (`OverHangGlow`, × 15) is tilted 45° a few units off the fascia and faded
-/// almost to nothing, where the original burns it bright with a halo (owner's frames
-/// 2026-10-25, nif.md §6 "Soft intersections").
+/// of small shapes"). Not burning shapes either (`nif_spawn::burns`: emissive colour ×
+/// multiplier over 1 in its brightest channel: neon tubes and glowing signs mounted on a
+/// building): Gomorrah's porch tube (`OverHangGlow`, × 15) is tilted 45° a few units off
+/// the fascia and faded almost to nothing, where the original burns it bright with a halo
+/// (owner's frames 2026-10-25, nif.md §6 "Soft intersections"). A billboard glow card (a
+/// card under a billboard node, over white and up to twice white,
+/// `nif_spawn::billboard_glow_card`) is not burning and fades (#8385).
 pub fn soft_intersections(alpha_mode: AlphaMode, unlit: bool, refracts: bool, burning: bool) -> bool {
     unlit && !refracts && !burning && matches!(alpha_mode, AlphaMode::Add | AlphaMode::Blend | AlphaMode::Premultiplied)
 }
@@ -1177,6 +1447,7 @@ impl MaterialExtension for NifSurface {
                 fragment.shader_defs.push("ADD_LINEAR".into());
             }
         }
+        add_display_aid_def(descriptor, key.mesh_key, add_display_aid());
         if key.bind_group_data.pipboy_screen && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 fragment.shader_defs.push("PIPBOY_SCREEN".into());
@@ -1195,6 +1466,7 @@ impl MaterialExtension for NifSurface {
         // draws out of the depth prepass.
         apply_ambient_occlusion_policy(descriptor, &key.bind_group_data, key.mesh_key);
         rtgi_volume_opt_in(descriptor, &key.bind_group_data, key.mesh_key);
+        rt_effects_opt_in(descriptor, &key.bind_group_data, key.mesh_key);
         if key.bind_group_data.refract {
             refraction_pipeline(descriptor);
         } else if key.bind_group_data.depth_write && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
@@ -1215,8 +1487,8 @@ impl MaterialExtension for NifSurface {
         // tests an alpha-tested height-mapped shape's cut at the unshifted coordinates, as the
         // depth-only passes do, which need no def for it.
         // Reflections (crate::reflection_cube; the run's Reflections on authored materials,
-        // fixed at the start): the opt-in to the view's environment map light, main pass only (nvforever
-        // lights/reflection_gate.rs compiles bevy_pbr's environment blocks under it), and the
+        // fixed at the start): the opt-in to the view's environment map light, main pass only (bevy_pbr's
+        // pbr_functions.wesl compiles its environment blocks under it with NVF_LIGHTS_DISPLAY), and the
         // view-dependent metallic in nif_material.wesl.
         let reflect = crate::reflection_cube::enabled();
         let metallic_def: &[&str] = if crate::authored::metallic_debug() && !reflect { &["NVF_PBR_METALLIC"] } else { &[] };
@@ -1532,12 +1804,95 @@ fn respecialize_on_hdr_switch(mut seen: Local<bool>, mut materials: ResMut<Asset
 /// [`TransmissionAnchor`] keeps in every view), adds in display values and returns the
 /// difference in linear light. The sum is held to [`ADD_DISPLAY_MAX`] (or the frame's
 /// own value, if brighter).
+///
+/// Values that are no numbers (NaN, ±infinity) add nothing [design, #6248]: a channel of the
+/// frame behind that is not finite gets nothing, and a colour channel or an alpha that is
+/// not finite counts as 0. Unguarded, an infinite frame value gave `inf - inf` (NaN) and a
+/// NaN one a result that depends on how the GPU's `max` treats NaN; a NaN pixel in the HDR
+/// frame then spreads through the bloom's downsampled levels as screen-aligned blocks.
+/// Finite inputs give exactly what they gave before.
 pub fn add_display(colour: Vec3, alpha: f32, behind: Vec3) -> Vec3 {
-    let behind = behind.max(Vec3::ZERO);
+    let finite = behind.is_finite_mask();
+    let colour = Vec3::select(colour.is_finite_mask(), colour, Vec3::ZERO);
+    let alpha = if alpha.is_finite() { alpha } else { 0.0 };
+    let behind = Vec3::select(finite, behind, Vec3::ZERO).max(Vec3::ZERO);
     let shown = behind.powf(1.0 / MULTIPLY_GAMMA);
     let added = colour.max(Vec3::ZERO).powf(1.0 / MULTIPLY_GAMMA) * alpha.clamp(0.0, 1.0);
     let sum = (shown + added).min(shown.max(Vec3::splat(ADD_DISPLAY_MAX)));
-    (sum.powf(MULTIPLY_GAMMA) - behind).max(Vec3::ZERO)
+    Vec3::select(finite, (sum.powf(MULTIPLY_GAMMA) - behind).max(Vec3::ZERO), Vec3::ZERO)
+}
+
+/// The developer aid that checks what additive shapes read of the frame behind them (#6248;
+/// nvforever reads it through its `dev_aids::var`, so only in a build with the aids).
+///
+/// The display-value sum ([`add_display`]) is right only where the frame it reads (Bevy's
+/// copy of the opaque frame, [`TransmissionAnchor`]) is the frame the shape is drawn over:
+/// read from a copy that differs, a white beam adds per channel what that copy's values call
+/// for, and over a copy brighter in red than the picture it draws as a red cone. `copy`
+/// draws, where an additive shape would add, the copy itself in place of the frame: a copy
+/// that matches leaves the shape invisible, and one that does not shows what it holds there.
+/// `linear` adds every additive shape's colour in linear light without reading the copy (as
+/// [`NifSurface::add_linear`] does for one shape), so a picture that comes right with it puts
+/// the fault in the copy and not in the shape's own colour, alpha or soft fade.
+pub const ADD_DISPLAY_ENV: &str = "NVF_ADD_DISPLAY";
+
+/// What [`ADD_DISPLAY_ENV`] asks of additive shapes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AddDisplayAid {
+    /// The display-value sum over the copy ([`add_display`]): the game's look.
+    #[default]
+    Off,
+    /// The colour added in linear light, the copy not read (`ADD_LINEAR`).
+    Linear,
+    /// The copy drawn in place of the frame (`NVF_ADD_SHOW_COPY`).
+    Copy,
+}
+
+impl AddDisplayAid {
+    /// The aid of the variable's text (`linear` or `copy`, any case; anything else: off).
+    pub fn parse(value: Option<&str>) -> Self {
+        match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("linear") => Self::Linear,
+            Some("copy") => Self::Copy,
+            _ => Self::Off,
+        }
+    }
+
+    /// The main-pass shader def it gives a premultiplied pipeline (the additive shapes'
+    /// and the window panes'; the shader tells them apart by the material's flags).
+    pub fn def(self) -> Option<&'static str> {
+        match self {
+            Self::Off => None,
+            Self::Linear => Some("ADD_LINEAR"),
+            Self::Copy => Some("NVF_ADD_SHOW_COPY"),
+        }
+    }
+}
+
+static ADD_DISPLAY_AID: std::sync::OnceLock<AddDisplayAid> = std::sync::OnceLock::new();
+
+/// Fix the run's [`ADD_DISPLAY_ENV`] aid before the first NIF pipeline is specialized. Once
+/// a run.
+pub fn set_add_display_aid(aid: AddDisplayAid) {
+    let _ = ADD_DISPLAY_AID.set(aid);
+}
+
+/// The run's [`ADD_DISPLAY_ENV`] aid ([`set_add_display_aid`]; off where nothing set it).
+pub fn add_display_aid() -> AddDisplayAid {
+    *ADD_DISPLAY_AID.get_or_init(AddDisplayAid::default)
+}
+
+/// Give a main-pass premultiplied pipeline the def of the run's [`AddDisplayAid`].
+fn add_display_aid_def(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, aid: AddDisplayAid) {
+    let Some(def) = aid.def() else { return };
+    if mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS) != MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA
+        || descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE"))
+    {
+        return;
+    }
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        push_shader_def_once(&mut fragment.shader_defs, &ShaderDefVal::from(def));
+    }
 }
 
 /// The light an additive shape adds once fogged, from its colour through the view's fog
@@ -1588,6 +1943,7 @@ impl Plugin for NifMaterialPlugin {
         load_internal_asset!(app, COVERAGE_SHADER, "coverage.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/coverage.wesl"));
         load_internal_asset!(app, FIRST_PERSON_DEPTH_SHADER, "first_person_depth.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/first_person_depth.wesl"));
         load_internal_asset!(app, TONE_INPUT_SHADER, "tone_input.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/tone_input.wesl"));
+        load_internal_asset!(app, SURFACE_BUFFER_SHADER, "surface_buffer.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/surface_buffer.wesl"));
         // Landscape anti-tiling (terrain_sampling.rs), imported by nvforever's terrain.wesl
         // and by this crate's nif_material.wesl only with TERRAIN_ANTI_TILING.
         load_internal_asset!(app, crate::terrain_sampling::SAMPLING_SHADER, "terrain_sampling.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_sampling.wesl"));
@@ -1837,9 +2193,9 @@ mod tests {
     fn ordinary_surface_gpu_interface_matches_main() {
         use bevy::render::render_resource::BindlessResourceType as R;
         let slab_limit = NifMaterial::bindless_slot_count().unwrap().resolve();
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(apple_metal)]
         assert_eq!(slab_limit, StandardMaterial::bindless_slot_count().unwrap().resolve());
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(not(apple_metal))]
         assert_eq!(slab_limit, 512);
         assert_eq!(NifSurfaceUniform::min_size().get(), 176);
         assert_eq!(NifSurfaceUniform::from(&NifSurface::default()).size().get(), 176);
@@ -1895,6 +2251,48 @@ mod tests {
     const UPSTREAM_DEPTH: (Option<bool>, Option<CompareFunction>) = (Some(true), Some(CompareFunction::GreaterEqual));
     const EQUAL_DEPTH: (Option<bool>, Option<CompareFunction>) = (Some(false), Some(CompareFunction::Equal));
 
+    /// #3009 RT look: the RT effects' defs go to the fragment of a main-pass pipeline of a view
+    /// with their bindings, on the surfaces that trace, the spike's before the shadows'; the
+    /// blend's opt-out takes them away again.
+    #[test]
+    fn the_rt_spike_def_is_the_main_pass_fragments_alone_and_only_with_the_spike() {
+        let key = NifSurfaceKey::with_hdr(&NifSurface::default(), false);
+        let bound = MeshPipelineKey::NVF_RT_EFFECTS;
+        let opaque = bound | MeshPipelineKey::BLEND_OPAQUE;
+        assert_eq!(rt_defs(&key, opaque, false, true, false), &[RT_SPIKE_DEF]);
+        assert!(rt_defs(&key, opaque, false, false, false).is_empty(), "the spike off: no def, the shader text as before");
+        assert!(rt_defs(&key, opaque, true, true, false).is_empty(), "never a prepass or a shadow pass");
+        assert!(rt_defs(&key, MeshPipelineKey::BLEND_OPAQUE, false, true, false).is_empty(), "a view without the bindings");
+        assert!(rt_defs(&key, MeshPipelineKey::NVF_RTGI_VOLUME, false, true, false).is_empty(), "the bounce volume's bit is not the RT bit");
+        assert!(rt_defs(&key, bound | MeshPipelineKey::BLEND_ALPHA, false, true, false).is_empty(), "a blended shape");
+        assert_eq!(rt_defs(&key, bound | MeshPipelineKey::BLEND_ALPHA_TO_COVERAGE, false, true, false), &[RT_SPIKE_DEF], "an alpha-tested one");
+        for odd in [
+            NifSurfaceKey { refract: true, ..key },
+            NifSurfaceKey { first_person: true, ..key },
+            NifSurfaceKey { pipboy_screen: true, ..key },
+            NifSurfaceKey { terrain_layer: true, ..key },
+            NifSurfaceKey { depth_write: true, ..key },
+        ] {
+            assert!(rt_defs(&odd, opaque, false, true, false).is_empty(), "{odd:?}");
+        }
+        // Every RT def is held back by the pipeline list where rays are off.
+        assert!(RT_SPIKE_DEF.starts_with(bevy::render::render_resource::RAY_QUERY_DEF_PREFIX));
+        assert!(RT_SHADOWS_DEF.starts_with(bevy::render::render_resource::RAY_QUERY_DEF_PREFIX));
+        // The shadows' def: the same surfaces and passes; the spike wins where both are asked.
+        assert_eq!(rt_defs(&key, opaque, false, false, true), &[RT_SHADOWS_DEF]);
+        assert_eq!(rt_defs(&key, opaque, false, true, true), &[RT_SPIKE_DEF]);
+        assert!(rt_defs(&key, opaque, true, false, true).is_empty(), "never a prepass or a shadow pass");
+        assert!(rt_defs(&key, MeshPipelineKey::BLEND_OPAQUE, false, false, true).is_empty(), "a view without the bindings");
+        assert!(rt_defs(&NifSurfaceKey { first_person: true, ..key }, opaque, false, false, true).is_empty());
+        // The opt-out takes it away again.
+        let mut d = main_pipeline(1, None);
+        let main = d.clone();
+        d.fragment.as_mut().unwrap().shader_defs.push(RT_SPIKE_DEF.into());
+        d.fragment.as_mut().unwrap().shader_defs.push(RT_SHADOWS_DEF.into());
+        rt_effects_opt_out(&mut d);
+        assert_eq!(d, main);
+    }
+
     /// #3009: the bounce light's def goes to the fragment of a main-pass pipeline that reads the
     /// volume, once, and to nothing else; the blend's opt-out leaves the descriptor as it was.
     #[test]
@@ -1920,6 +2318,45 @@ mod tests {
         assert_eq!(opted(&prepass, &key, bound), prepass);
         prepass.fragment = main.fragment.clone();
         assert_eq!(opted(&prepass, &key, bound), prepass);
+    }
+
+    /// #3009 exterior S3: the landscape's NIF materials read in a view with the bindings, opaque,
+    /// alpha-tested or blended as the layers are, never added or multiplied; the folded landscape's
+    /// main pass alone takes the def, not its prepass or the blend's bake.
+    #[test]
+    fn the_ground_reads_the_exterior_window() {
+        let key = NifSurfaceKey::with_hdr(&NifSurface::default(), false);
+        let ground = NifSurfaceKey { terrain_layer: true, ..key };
+        let bound = MeshPipelineKey::NVF_RTGI_VOLUME;
+        for blend in [MeshPipelineKey::BLEND_OPAQUE, MeshPipelineKey::BLEND_ALPHA_TO_COVERAGE, MeshPipelineKey::BLEND_ALPHA] {
+            assert!(reads_rtgi_ground(&ground, bound | blend), "{blend:?}");
+            assert!(!reads_rtgi_ground(&ground, blend), "{blend:?}: a view without the bindings");
+            assert!(!reads_rtgi_ground(&key, bound | blend), "{blend:?}: not the landscape");
+            assert!(!reads_rtgi_volume(&ground, bound | blend), "{blend:?}: the rule of the other surfaces stands");
+        }
+        for blend in [MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA, MeshPipelineKey::BLEND_MULTIPLY] {
+            assert!(!reads_rtgi_ground(&ground, bound | blend), "{blend:?}");
+        }
+        for odd in [NifSurfaceKey { refract: true, ..ground }, NifSurfaceKey { first_person: true, ..ground }, NifSurfaceKey { add_linear: true, ..ground }, NifSurfaceKey { depth_write: true, ..ground }] {
+            assert!(!reads_rtgi_ground(&odd, bound), "{odd:?}");
+        }
+        let main = main_pipeline(1, None);
+        let mut d = main.clone();
+        rtgi_volume_opt_in(&mut d, &ground, bound | MeshPipelineKey::BLEND_ALPHA);
+        assert_eq!(d.fragment.as_ref().unwrap().shader_defs, vec![ShaderDefVal::from(RTGI_VOLUME_DEF)], "a blended layer");
+        let folded = |d: &RenderPipelineDescriptor, key, bake| {
+            let mut d = d.clone();
+            rtgi_ground_opt_in(&mut d, key, bake);
+            d
+        };
+        assert_eq!(folded(&main, bound, false).fragment.unwrap().shader_defs, vec![ShaderDefVal::from(RTGI_VOLUME_DEF)]);
+        assert_eq!(folded(&main, MeshPipelineKey::NONE, false), main, "a view without the bindings");
+        assert_eq!(folded(&main, bound, true), main, "the mesh terrain blend's bake");
+        assert_eq!(folded(&main, bound | MeshPipelineKey::BLEND_ALPHA, false), main, "the folded landscape is opaque");
+        let mut prepass = prepass_pipeline(1);
+        assert_eq!(folded(&prepass, bound, false), prepass);
+        prepass.fragment = main.fragment.clone();
+        assert_eq!(folded(&prepass, bound, false), prepass);
     }
 
     /// #6502: the blended def goes to the fragment of a main-pass pipeline whose blend bits
@@ -2506,6 +2943,129 @@ mod tests {
     }
 
     #[test]
+    fn a_card_placed_at_a_fifth_fades_over_a_fifth() {
+        // A glow card 64 units across in its model, the model's own scale of it 1.
+        let soft = Vec4::new(soft_distance(64.0), 64.0, 1.0, 0.0);
+        assert_eq!(soft.x, 16.0);
+        // Placed at scale 1: the stored distance, exactly.
+        assert_eq!(placed_soft_distance(soft, Mat3::from_diagonal(Vec3::splat(1.0))), soft.x);
+        // Rounding on the way to the shader changes nothing.
+        assert_eq!(placed_soft_distance(soft, Mat3::from_diagonal(Vec3::splat(1.0 + SOFT_SCALE_SAME / 2.0))), soft.x);
+        // Placed at 0.2 the card is 12.8 units across and fades over a quarter of that.
+        assert!((placed_soft_distance(soft, Mat3::from_diagonal(Vec3::splat(0.2))) - 3.2).abs() < 1e-4);
+        // Placed at 2 it is 128 across.
+        assert!((placed_soft_distance(soft, Mat3::from_diagonal(Vec3::splat(2.0))) - 32.0).abs() < 1e-4);
+        // The same card scaled by its model (0.5) and placed at scale 1 keeps the stored
+        // distance; placed at 0.2 it is drawn at a fifth of its model's size.
+        let in_model = Vec4::new(soft_distance(64.0), 64.0, 0.5, 0.0);
+        assert_eq!(placed_soft_distance(in_model, Mat3::from_diagonal(Vec3::splat(0.5))), in_model.x);
+        assert!((placed_soft_distance(in_model, Mat3::from_diagonal(Vec3::splat(0.1))) - 3.2).abs() < 1e-4);
+        // The limits hold as drawn: a large sheet placed small is not held at the most,
+        // a tiny one placed large is not held at the least.
+        let sheet = Vec4::new(soft_distance(1_000.0), 1_000.0, 1.0, 0.0);
+        assert_eq!(sheet.x, SOFT_DISTANCE);
+        assert!((placed_soft_distance(sheet, Mat3::from_diagonal(Vec3::splat(0.5))) - 125.0).abs() < 1e-3);
+        assert_eq!(placed_soft_distance(sheet, Mat3::from_diagonal(Vec3::splat(2.0))), SOFT_DISTANCE);
+        let speck = Vec4::new(soft_distance(2.0), 2.0, 1.0, 0.0);
+        assert_eq!(placed_soft_distance(speck, Mat3::from_diagonal(Vec3::splat(0.5))), 1.0);
+        assert!((placed_soft_distance(speck, Mat3::from_diagonal(Vec3::splat(10.0))) - 5.0).abs() < 1e-4);
+        // Drawn at scale 0 (a node animated to nothing): the shader's clamp gives the
+        // least distance, 1 unit, and so does the mirror (not the most, as a side of 0
+        // would give through `soft_distance`).
+        assert_eq!(placed_soft_distance(soft, Mat3::from_diagonal(Vec3::splat(0.0))), 1.0);
+        assert_eq!(placed_soft_distance(sheet, Mat3::from_diagonal(Vec3::splat(0.0))), 1.0);
+    }
+
+    #[test]
+    fn a_stretched_card_keeps_its_model_size_distance() {
+        let soft = Vec4::new(soft_distance(64.0), 64.0, 1.0, 0.0);
+        // Stretched along one axis (a beam drawn to its length): the stored distance.
+        assert_eq!(placed_soft_distance(soft, Mat3::from_diagonal(Vec3::new(0.5, 40.0, 0.5))), soft.x);
+        assert_eq!(placed_soft_distance(soft, Mat3::from_diagonal(Vec3::new(0.2, 0.2, 0.3))), soft.x);
+        // Axes within SOFT_SCALE_UNIFORM of each other (rounding of a uniform scale) still
+        // count as uniform.
+        let nearly = Vec3::new(0.2, 0.2 * (1.0 - SOFT_SCALE_UNIFORM / 2.0), 0.2);
+        assert!((placed_soft_distance(soft, Mat3::from_diagonal(nearly)) - 3.2).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_sheared_card_keeps_its_model_size_distance() {
+        let soft = Vec4::new(soft_distance(64.0), 64.0, 1.0, 0.0);
+        // A card turned so that each of its axes leans equally on y, under a node stretched
+        // (1, 10, 1): the stretch times the turn, whose three columns are all sqrt(34) long.
+        let turn = Mat3::from_cols(
+            Vec3::new(1.0, -1.0, 0.0) / 2.0f32.sqrt(),
+            Vec3::new(1.0, 1.0, 1.0) / 3.0f32.sqrt(),
+            Vec3::new(1.0, 1.0, -2.0) / 6.0f32.sqrt(),
+        )
+        .transpose();
+        let sheared = Mat3::from_diagonal(Vec3::new(1.0, 10.0, 1.0)) * turn;
+        let axes = [sheared.x_axis.length(), sheared.y_axis.length(), sheared.z_axis.length()];
+        for a in axes {
+            assert!((a - 34.0f32.sqrt()).abs() < 1e-4, "{axes:?}");
+        }
+        // The axis test alone takes it for uniform; the volume (10, not 34^1.5) does not.
+        assert!((sheared.determinant().abs() - 10.0).abs() < 1e-3);
+        assert_eq!(placed_soft_distance(soft, sheared), soft.x);
+        // A mirrored uniform scale counts as uniform: placed at a fifth, a fifth.
+        let mirrored = Mat3::from_diagonal(Vec3::new(-0.2, 0.2, 0.2));
+        assert!(mirrored.determinant() < 0.0);
+        assert!((placed_soft_distance(soft, mirrored) - 3.2).abs() < 1e-4);
+        // And a turned uniform scale.
+        let turned = Mat3::from_quat(Quat::from_rotation_z(1.0)) * 0.2;
+        assert!((placed_soft_distance(soft, turned) - 3.2).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_soft_shape_without_its_size_or_model_scale_keeps_its_distance() {
+        // Every soft shape but a billboard glow card, particles and shapes built outside a
+        // model (actor parts, the viewer) store no side, or no model scale.
+        assert_eq!(placed_soft_distance(Vec4::new(30.0, 0.0, 0.0, 0.0), Mat3::from_diagonal(Vec3::splat(0.2))), 30.0);
+        assert_eq!(placed_soft_distance(Vec4::new(16.0, 64.0, 0.0, 0.0), Mat3::from_diagonal(Vec3::splat(0.2))), 16.0);
+        // A shape that faded before #8385, with its model scale stored but no side.
+        for scale in [0.2, 0.4, 3.0] {
+            assert_eq!(placed_soft_distance(Vec4::new(16.0, 0.0, 1.0, 0.0), Mat3::from_diagonal(Vec3::splat(scale))), 16.0);
+        }
+        // Not soft: stays 0.
+        assert_eq!(placed_soft_distance(Vec4::ZERO, Mat3::from_diagonal(Vec3::splat(0.2))), 0.0);
+    }
+
+    #[test]
+    fn largest_axis_scale_reads_a_placed_scale() {
+        use bevy::math::Affine3A;
+        let t = Affine3A::from_scale_rotation_translation(Vec3::splat(0.2), Quat::from_rotation_z(1.0), Vec3::new(10.0, 64.0, 0.0));
+        assert!((largest_axis_scale(&t) - 0.2).abs() < 1e-6);
+        assert_eq!(largest_axis_scale(&Affine3A::IDENTITY), 1.0);
+    }
+
+    #[test]
+    fn the_shader_places_the_soft_distance_by_the_same_numbers() {
+        let wesl = include_str!("nif_material.wesl");
+        for line in [
+            format!("const SOFT_DISTANCE: f32 = {SOFT_DISTANCE:?};"),
+            format!("const SOFT_SIZE_SHARE: f32 = {SOFT_SIZE_SHARE:?};"),
+            format!("const SOFT_SCALE_SAME: f32 = {SOFT_SCALE_SAME:?};"),
+            format!("const SOFT_SCALE_UNIFORM: f32 = {SOFT_SCALE_UNIFORM:?};"),
+        ] {
+            assert!(wesl.contains(&line), "nif_material.wesl lacks `{line}`");
+        }
+        // The formula, line by line (trimmed, so CRLF and LF checkouts read alike).
+        let lines: Vec<&str> = wesl.lines().map(str::trim).collect();
+        for line in [
+            "let axes = vec3(length(m[0].xyz), length(m[1].xyz), length(m[2].xyz));",
+            "let scale = max(axes.x, max(axes.y, axes.z));",
+            "let volume = abs(determinant(mat3x3(m[0].xyz, m[1].xyz, m[2].xyz)));",
+            "let uniform = min(axes.x, min(axes.y, axes.z)) >= scale * (1.0 - SOFT_SCALE_UNIFORM) && volume >= scale * scale * scale * (1.0 - 3.0 * SOFT_SCALE_UNIFORM);",
+            "let ratio = scale / max(soft.z, 1e-6);",
+            "let placed = clamp(soft.y * ratio * SOFT_SIZE_SHARE, 1.0, SOFT_DISTANCE);",
+            "return select(soft.x, placed, soft.x > 0.0 && soft.y > 0.0 && soft.z > 0.0 && uniform && abs(ratio - 1.0) > SOFT_SCALE_SAME);",
+            "@if(!PREPASS_PIPELINE && NVF_SOFT_FADE) let distance = placed_soft_distance(soft, ii);",
+        ] {
+            assert!(lines.contains(&line), "nif_material.wesl lacks the line `{line}`");
+        }
+    }
+
+    #[test]
     fn soft_intersections_for_unlit_added_and_blended_shapes_only() {
         // Beams and glows (added), smoke and particles (blended), premultiplied.
         for mode in [AlphaMode::Add, AlphaMode::Blend, AlphaMode::Premultiplied] {
@@ -2599,6 +3159,95 @@ mod tests {
         assert_eq!(add_display(flash, 1.0, grey(9.0)), Vec3::ZERO);
         // No alpha adds nothing.
         assert!(close(add_display(Vec3::ONE, 0.0, grey(0.2)), Vec3::ZERO));
+    }
+
+    #[test]
+    fn additive_values_that_are_no_numbers_add_nothing() {
+        // #6248: the frame copy behind an additive shape, or its colour or alpha, holding NaN
+        // or infinity. Each such channel adds nothing; the finite channels are as before.
+        let white = Vec3::ONE;
+        let wall = Vec3::new(0.3, 0.2, 0.08);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let behind = Vec3::new(bad, 0.2, 0.08);
+            let added = add_display(white, 0.25, behind);
+            assert!(added.is_finite(), "{bad}: {added}");
+            assert_eq!(added.x, 0.0, "{bad}: a channel the copy does not hold gets nothing");
+            assert_eq!(added.yz(), add_display(white, 0.25, wall).yz(), "{bad}: the others as before");
+            // As a colour or alpha of 0 adds: nothing, to the rounding of the 2.2 power's round trip.
+            assert!(add_display(Vec3::new(1.0, bad, 1.0), 0.25, wall).y.abs() < 1e-6, "{bad}: a colour channel counts as 0");
+            assert!(add_display(white, bad, wall).abs().max_element() < 1e-6, "{bad}: an alpha counts as 0");
+        }
+        // Finite inputs: the same numbers as the rule without the guard.
+        let unguarded = |colour: Vec3, alpha: f32, behind: Vec3| {
+            let behind = behind.max(Vec3::ZERO);
+            let shown = behind.powf(1.0 / MULTIPLY_GAMMA);
+            let added = colour.max(Vec3::ZERO).powf(1.0 / MULTIPLY_GAMMA) * alpha.clamp(0.0, 1.0);
+            let sum = (shown + added).min(shown.max(Vec3::splat(ADD_DISPLAY_MAX)));
+            (sum.powf(MULTIPLY_GAMMA) - behind).max(Vec3::ZERO)
+        };
+        for (colour, alpha, behind) in [(white, 0.25, wall), (white, 0.1, Vec3::ZERO), (Vec3::new(0.2, 0.5, 0.9), 1.0, Vec3::splat(9.0)), (Vec3::splat(-1.0), 2.0, Vec3::splat(-0.5))] {
+            assert_eq!(add_display(colour, alpha, behind), unguarded(colour, alpha, behind));
+        }
+    }
+
+    #[test]
+    fn the_shader_guards_additive_values_as_the_cpu_does() {
+        let shader = include_str!("nif_material.wesl").replace("\r\n", "\n");
+        assert!(shader.contains("return (bitcast<vec3<u32>>(v) & vec3(0x7f800000u)) != vec3(0x7f800000u);"));
+        let body = &shader[shader.find("fn add_display(").expect("add_display")..];
+        let body = &body[..body.find("\n}\n").expect("its end")];
+        for line in [
+            "let finite = finite3(behind);",
+            "let b = max(select(vec3(0.0), behind, finite), vec3(0.0));",
+            "let c = select(vec3(0.0), colour, finite3(colour));",
+            "let alpha = select(0.0, a, finite3(vec3(a)).x);",
+            "return select(vec3(0.0), max(pow(sum, vec3(2.2)) - b, vec3(0.0)), finite);",
+        ] {
+            assert!(body.contains(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_add_display_aid_reads_its_words() {
+        assert_eq!(AddDisplayAid::parse(None), AddDisplayAid::Off);
+        assert_eq!(AddDisplayAid::parse(Some("")), AddDisplayAid::Off);
+        assert_eq!(AddDisplayAid::parse(Some("0")), AddDisplayAid::Off);
+        assert_eq!(AddDisplayAid::parse(Some(" Copy ")), AddDisplayAid::Copy);
+        assert_eq!(AddDisplayAid::parse(Some("LINEAR")), AddDisplayAid::Linear);
+        assert_eq!(AddDisplayAid::Off.def(), None);
+        assert_eq!(AddDisplayAid::Linear.def(), Some("ADD_LINEAR"));
+        assert_eq!(AddDisplayAid::Copy.def(), Some("NVF_ADD_SHOW_COPY"));
+        // Off where nothing set it (the viewer, the tests).
+        assert_eq!(add_display_aid(), AddDisplayAid::Off);
+        let shader = include_str!("nif_material.wesl");
+        assert!(shader.contains("@if(!ADD_LINEAR && !NVF_ADD_SHOW_COPY) out.color = vec4(add_display(fogged, add_a, behind), 0.0);"));
+        assert!(shader.contains("@if(!ADD_LINEAR && NVF_ADD_SHOW_COPY) out.color = vec4(behind, 1.0);"));
+    }
+
+    #[test]
+    fn the_add_display_aid_goes_to_premultiplied_main_passes_only() {
+        let fragment_defs = |d: &RenderPipelineDescriptor| d.fragment.as_ref().map(|f| f.shader_defs.clone()).unwrap_or_default();
+        for aid in [AddDisplayAid::Linear, AddDisplayAid::Copy] {
+            let def = ShaderDefVal::from(aid.def().unwrap());
+            let mut added = main_pipeline(1, None);
+            add_display_aid_def(&mut added, MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA, aid);
+            assert_eq!(fragment_defs(&added), vec![def.clone()], "{aid:?}: premultiplied main pass");
+            // Once, also where the shape's own `add_linear` gave the def already.
+            add_display_aid_def(&mut added, MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA, aid);
+            assert_eq!(fragment_defs(&added).len(), 1, "{aid:?}: once");
+            for blend in [MeshPipelineKey::BLEND_OPAQUE, MeshPipelineKey::BLEND_ALPHA, MeshPipelineKey::BLEND_MULTIPLY, MeshPipelineKey::BLEND_ALPHA_TO_COVERAGE] {
+                let mut other = main_pipeline(1, None);
+                add_display_aid_def(&mut other, blend, aid);
+                assert!(fragment_defs(&other).is_empty(), "{aid:?}: {blend:?}");
+            }
+            let mut prepass = main_pipeline(1, None);
+            prepass.vertex.shader_defs.push("PREPASS_PIPELINE".into());
+            add_display_aid_def(&mut prepass, MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA, aid);
+            assert!(fragment_defs(&prepass).is_empty(), "{aid:?}: prepass");
+        }
+        let mut off = main_pipeline(1, None);
+        add_display_aid_def(&mut off, MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA, AddDisplayAid::Off);
+        assert!(fragment_defs(&off).is_empty(), "off");
     }
 
     #[test]

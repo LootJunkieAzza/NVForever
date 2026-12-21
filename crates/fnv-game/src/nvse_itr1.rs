@@ -159,6 +159,10 @@ pub struct ItrState {
     pub(crate) tile_tex_gen: u64,
     /// SetWeaponEmissiveColor's red, green, blue and multiplier while it holds.
     pub emissive: Option<[f64; 4]>,
+    /// The corner messages queued since the last frame for `ITR:OnCornerMessage`'s
+    /// handlers: (text, icon path, seconds); filled only while one listens
+    /// (`Game::notify_corner_message`, `Game::corner_handlers_run`).
+    pub corner_pending: Vec<(String, String, f64)>,
 }
 
 impl Game<'_> {
@@ -318,6 +322,22 @@ impl Game<'_> {
     pub fn fall_damage_mult(&self, actor: FormId) -> f64 {
         let k = &self.other.itr.kept;
         k.fall_actors.get(&actor).copied().or(k.fall_global).unwrap_or(1.0)
+    }
+
+    /// Whether SetNoWeaponSearch switched off `actor`'s search for items in combat: it
+    /// fetches no weapon or ammunition (`fnv_ai::rearm`) and uses no stimpak
+    /// (`npc_stimpaks`) [documented: SetNoWeaponSearch, as #7379 reads the page;
+    /// docs/spec-notes/ext-itr.md §2].
+    pub fn no_weapon_search(&self, actor: FormId) -> bool {
+        self.other.itr.kept.no_weapon_search.contains(&actor)
+    }
+
+    /// Whether SetPreventWeaponSwitch stopped the combat AI's own weapon choices for
+    /// `actor`: no swap by combat style, by distance or into an empty hand, no body-weapon
+    /// switch; EquipItem still works [documented: SetPreventWeaponSwitch, as #7379 reads
+    /// the page; docs/spec-notes/ext-itr.md §2].
+    pub fn prevent_weapon_switch(&self, actor: FormId) -> bool {
+        self.other.itr.kept.prevent_weapon_switch.contains(&actor)
     }
 
     /// Whether any ITR handlers are listening for a landing.
@@ -557,8 +577,8 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             one
         }
         // [documented: SetNoWeaponSearch; GetNoWeaponSearch; SetPreventWeaponSwitch;
-        // GetPreventWeaponSwitch]: kept across loads, read by the combat AI when it has
-        // those choices (ext-itr.md §2, follow-up).
+        // GetPreventWeaponSwitch]: kept across loads, read by the combat AI
+        // (`Game::no_weapon_search`, `Game::prevent_weapon_switch`; ext-itr.md §2).
         "setnoweaponsearch" | "setpreventweaponswitch" => {
             let Some(a) = actor else { return Some(Ok(zero)) };
             let k = &mut g.other.itr.kept;

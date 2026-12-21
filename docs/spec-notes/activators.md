@@ -100,8 +100,9 @@ groups FalloutNV.esm's scripts play on which objects.
 - **Material tracks are played** [design, from §2]: a clip's SELF_ILLUM, emittance
   multiplier and base-texture TT_TRANSLATE_U/V tracks pose the shape's material: drawn
   emissive = colour × multiplier (× glow map), a track replacing the member it drives
-  [hypothesis, as nif.md §6]; a texture offset moves the texture by its value (`uv +
-  offset`) [hypothesis: the direction is not documented]. Each reference whose clip
+  [hypothesis, as nif.md §6]; a texture offset moves the texture by its value, U and V
+  as nif.md §6 "Texture scroll direction" says (#9072) [hypothesis: the direction is not
+  documented]. Each reference whose clip
   drives a material gets its own copy of it. A clip that drives only materials now
   counts as animating its model, so models with such an **Idle** (or SpecialIdle when
   there is no Idle) play it from load like transform idles (nif.md §6), whatever their
@@ -236,6 +237,19 @@ script), and whether that base's model has a sequence named like the group.
 - `IsAnimPlaying [AnimGroup]` is 1 while the calling object plays an animation; with a
   group, only an animation of that group's "sequence type"; the page's example is an
   activator, `myActivator.isAnimPlaying forward` [documented: GECK wiki IsAnimPlaying].
+  On an actor, an idle (IDLE record) it plays counts as the SpecialIdle group: the idle
+  clips' sequences are named `SpecialIdle_…` [observed: `fnvtool nif anim` lists
+  `DLCAnchJumpDown.kf` in TTW's `Fallout - Meshes.bsa` with one sequence,
+  `SpecialIdle_DLCAnchJumpDown`; animation.md §1]. Operation Anchorage's Montgomery
+  script waits for `IsAnimPlaying SpecialIdle` to read 1 then 0 after his vent
+  `PlayIdle` (#7636). On Easy Pete in his rocking chair the original read 1 before any
+  `PlayIdle` and through a wave idle [observed: o43b, 2026-12-13]; the chair's sit loop
+  may count as SpecialIdle too [hypothesis]. `Disable` then `MoveTo player 200 0 0`
+  moved him (GetDistance 200) and left him disabled (GetDisabled 1 at once and after
+  1 s and 2 s, not drawn), and `PlayIdle` right after the MoveTo did not show him either
+  (IsAnimPlaying SpecialIdle 0 while disabled) [observed: o43b]. So MoveTo does not
+  enable an actor, as ours; what shows Montgomery in the vent is not known
+  [hypothesis].
 - `LoopGroup <group> [flags]` loops a group a number of times on an actor, with the same
   flags [documented: GECK wiki LoopGroup]; no opcode is known for it and no shipped
   script calls it [observed: script-functions-catalogue.md has no opcode for it].
@@ -583,6 +597,48 @@ controller type, with the models, bases and references whose sequences have one:
   every 1 s (`nvf_play::activate::SipPace`). A drink shows no "nothing happens" line
   [hypothesis: the pace and the hold; observer check 5896-drinking-pace].
 - Not built: a drinking sound (no record names one), NPCs drinking.
+
+### 9.1 Drinking from open water: placed water and cell water (#8372)
+
+- Water types "define drinking effects and are used with Cells and Activators as
+  drinkable water sources" [documented: GECK wiki WaterType]; the crosshair can be on
+  cell water (GetCrosshairRefEx gives "an invalid reference if the crosshair ref is Cell
+  Water") [documented: GECK wiki GetCrosshairRefEx]; IsWaterObject is 1 when what is
+  activated "is Placeable Water. Used in vanilla game for drinking animation"
+  [documented: GECK wiki IsWaterObject].
+- The waters players could not drink from all name an actor effect [observed, issue
+  #8372 with fnvtool]: Zion Canyon's cell water (the worldspace's NVDLC02Water,
+  WaterHeal1Purified), Megaton's bomb pool (MegatonPlaza's XCWT MegatonBombWater,
+  WaterHeal5Terrible), the Goodsprings troughs (placed NVCleanWater1x402, its PWAT DNAM
+  naming NVCleanWaterGS, WaterHeal1Purified; the troughs themselves are statics).
+- A placeable water's water type is PWAT DNAM's second u32, after the flags
+  [documented: xEdit PWAT DNAM] (`GameData::placed_waters`).
+- As built: the view ray is met against the water surfaces within activation reach
+  (`fnv_phys::PhysWorld::water_on_ray`): a placed volume's top, the cell's surface, by
+  the precedence the swimming check uses (a placed volume over the cell water hides it).
+  The water is drunk from when its surface comes before the first solid hit and before
+  the target the crosshair would otherwise pick, so what floats above the surface or
+  stands in front of it keeps the crosshair [hypothesis: an item sunk under the surface
+  yields to the water]. The water is the placed reference's (its PWAT's water type),
+  else the cell's XCWT, else the worldspace's NAM2 [documented: GECK wiki
+  GetCellWaterForm]. Cell water has no reference: the target is its water type
+  (`Game::drink_water` takes a WATR as itself) [design]. Drink is offered only when the
+  water names an actor effect [design: one with none would offer a drink that does
+  nothing]. GetCrosshairRef stays the collision hit.
+- The drink (`Game::drink_open_water`) is the activator drink without an activation:
+  the water's effect with the Adjust Drinking Radiation perks, IsWaterObject and so the
+  drinking idle, the sip pace and an owned placed water's crime as above [hypothesis:
+  drinking from a lake is the same act as from a sink]. No OnActivate runs (a PWAT has
+  no script).
+- An eye under the surface meets none of it: the player swimming with the head under
+  water is offered no drink; wading, or swimming with the eye above the surface, is
+  [hypothesis].
+- The prompt's name line is our own word, "Water" [design]: a PWAT has no FULL
+  [documented: xEdit PWAT], and a water type's FULL is not shown because several are
+  leftover test names ("TestGrantWater", MegatonBombWater's among them) [observed].
+- Open: the original's name line for such water, and whether it offers a drink while
+  wading or swimming: observer check
+  [8372-open-water-drink](../handoff/observer-checks/8372-open-water-drink.md).
 
 
 

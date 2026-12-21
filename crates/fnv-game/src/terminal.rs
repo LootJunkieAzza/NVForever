@@ -173,6 +173,7 @@ pub fn opening(g: &mut Game, reference: FormId, base: FormId, sci: f32) -> Optio
     // The player's tweak: Science well over the lock skips the game [design: docs/design/tweaks.md].
     if g.tweaks.auto_unlock_terminals && hacking::Difficulty::lock_level(difficulty, &s).is_some_and(|needed| sci >= needed + g.tweaks.auto_unlock_margin) {
         tracing::info!("terminal: {reference} opened without the hacking game (Science {sci}, tweak)");
+        g.terminals.opened.insert(reference);
         return Some(Opening::Menu);
     }
     let asked = if g.tweaks.hack_terminals_without_skill { sci.max(100.0) } else { sci };
@@ -240,7 +241,21 @@ pub fn lock_level(g: &Game, reference: FormId) -> i32 {
 
 /// The hacking game ended; a hacked terminal gives the player its XP ([`xp`]). The
 /// experience earned.
+///
+/// xNVSE's `OnTerminalHacked` or `OnTerminalHackFailed` runs last, with the terminal's
+/// reference [documented: NVSE Event Handling, "a terminal hack succeeds / fails", the
+/// terminal; hypothesis: after the access and the XP are settled, the terminal as the
+/// handler's one argument (as OnApplyIMOD)]. Under the no-lockout tweak a failure still
+/// runs `OnTerminalHackFailed`: the hack failed, the tweak only spares the lockout
+/// [design, #9045].
 pub fn hacked(g: &mut Game, reference: FormId, success: bool) -> f64 {
+    let x = settle_hack(g, reference, success);
+    let event = if success { "OnTerminalHacked" } else { "OnTerminalHackFailed" };
+    g.dispatch_event(event, vec![fnv_script::vm::XVal::Ref(reference.0)], None);
+    x
+}
+
+fn settle_hack(g: &mut Game, reference: FormId, success: bool) -> f64 {
     // The player's tweak: a failure leaves the terminal as it was [design: docs/design/tweaks.md].
     if !success && g.tweaks.no_terminal_lockout {
         tracing::info!("terminal: {reference} hack failed; not locked out (tweak)");
@@ -278,16 +293,24 @@ pub fn xp(g: &Game, difficulty: Difficulty) -> f64 {
 }
 
 /// The items of terminal `base` listed now, by index: those whose conditions hold, run
-/// on the terminal reference with the player as target [hypothesis, hacking.md §6].
+/// on the terminal reference with the player as target [hypothesis, hacking.md §6]. A
+/// record's item reads the list a script changed with One111's SetConditionFormTwo…
+/// (`Game::condition_list`, keyed by the item's place in the record); an item a script
+/// added has none.
 pub fn items(g: &mut Game, reference: FormId, base: FormId) -> Vec<usize> {
     if !g.data.terminals.contains_key(&base) {
         return Vec::new();
     }
+    let slots = slots(g, base);
     let mut out = Vec::new();
     for i in 0..item_count(g, base) {
         let Some(item) = item(g, base, i) else { continue };
+        let conds = match slots.get(i).copied().flatten() {
+            Some(k) => g.condition_list(crate::nvse_one111::ListKey::Two(base, k as i32), &item.conditions),
+            None => std::borrow::Cow::Borrowed(item.conditions.as_slice()),
+        };
         let label = format!("terminal 0x{:08X} item {i}", base.0);
-        if g.conditions_pass(&item.conditions, Some(reference), Some(FormId::PLAYER_REF), &label) {
+        if g.conditions_pass(&conds, Some(reference), Some(FormId::PLAYER_REF), &label) {
             out.push(i);
         }
     }

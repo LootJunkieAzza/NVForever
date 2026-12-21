@@ -248,7 +248,9 @@ fn follow_light(
     state.active = true;
     let base_row = strength_row.map_or(crate::medium_air_demand::STRENGTH_DEFAULT, |s| s.0);
     let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
-    let preset_shafts = presets.as_deref().map_or(1.0, |t| t.effective_values(in_studio).atmosphere.shafts);
+    let interior = sky.is_none() || crate::sky::indoors(streamer.as_deref(), sky.as_deref());
+    let sun_elev = sky.as_deref().map_or(0.0, |s| s.sun_elevation());
+    let preset_shafts = presets.as_deref().map_or(1.0, |t| t.effective_atmosphere(in_studio, interior, sun_elev).shafts);
     let row = if preset_shafts == 1.0 { base_row } else { (base_row * preset_shafts).clamp(0.0, 2.0) };
     let now = time.elapsed_secs_f64();
     #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
@@ -258,7 +260,10 @@ fn follow_light(
     // The sun, the moon or nothing, by the elevation that aimed the light (the module doc), and the
     // constants the light is drawn with under it.
     let source = sky.as_ref().map_or(AirSource::None, |sky| medium_air::air_source(sky.sun_elevation_at(sky.sun_light_hour()), sky.climate.has_moon()));
-    let tune = tune.lit_by(source);
+    // By the moon the light follows its phase: the lit share the night sky draws the moon with
+    // (night_sky.rs `lit_share`; medium_air.rs `moon_phase_factor`, #8725).
+    let moon_lit = sky.as_deref().map_or(1.0, |sky| crate::night_sky::lit_share(sky.moon_phase()));
+    let tune = tune.lit_by(source, moon_lit);
     let aspect = match projection {
         Projection::Perspective(p) => p.aspect_ratio,
         _ => 16.0 / 9.0,
@@ -271,7 +276,7 @@ fn follow_light(
     let sun = suns.iter().next();
     let s = light_share(sun.and(sky.as_deref()).map(|sky| &sky.display_lights));
     let input = AirGateInput {
-        interior: sky.is_none() || crate::sky::indoors(streamer.as_deref(), sky.as_deref()),
+        interior,
         submerged: submerged.is_some_and(|s| s.0),
         sun: sun.is_some(),
         fog: cam.fog,
@@ -493,9 +498,20 @@ mod tests {
         for _ in 0..3 {
             let moonlit = step(&mut app);
             assert!(moonlit.draws && app.world().resource::<AirOpen>().0 && app.world().resource::<AirDraws>().0);
-            assert_eq!((moonlit.tune, moonlit.share), (AirTune { moon: medium_air::MoonTune::START, ..by_day.tune }.lit_by(AirSource::Moon), by_day.share));
+            assert_eq!((moonlit.tune, moonlit.share), (AirTune { moon: medium_air::MoonTune::START, ..by_day.tune }.lit_by(AirSource::Moon, 1.0), by_day.share));
             assert_eq!(cores::cores(&mut app).len(), 1, "the cores stay");
         }
+        // The moon's phase (a phase length of 3 days: day 0 full, day 9 a crescent, day 12 new): the strength
+        // follows the lit share, the share is the light's own; a new moon closes the gate (#8725).
+        let full = step(&mut app).tune.strength;
+        app.world_mut().resource_mut::<crate::sky::SkyState>().days_passed = 9.0;
+        let crescent = step(&mut app);
+        assert!(crescent.draws && crescent.share == by_day.share, "{crescent:?}");
+        assert!((crescent.tune.strength - 0.25 * full).abs() < 1e-6, "{} against {full}", crescent.tune.strength);
+        app.world_mut().resource_mut::<crate::sky::SkyState>().days_passed = 12.0;
+        assert!(!step(&mut app).draws && !app.world().resource::<AirOpen>().0, "a new moon lights nothing");
+        app.world_mut().resource_mut::<crate::sky::SkyState>().days_passed = 0.0;
+        assert!(step(&mut app).draws);
         // The ini's factor: not applied to the share here, but in the illuminance (sky.rs `sun_illuminance`).
         app.world_mut().resource_mut::<crate::sky::SkyState>().moonlight = Some(crate::sky::MoonlightConfig { phase_brightness: true, phase_mults: [0.5; 5] });
         assert_eq!(step(&mut app).share, by_day.share);

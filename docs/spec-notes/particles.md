@@ -203,6 +203,17 @@ names [hypothesis] unless tagged otherwise.
   declination and planar angle as a box emitter's +z is; 1 any way at random; 2 along
   `emission_axis` in the mesh's frame. All in the mesh's place in the file times the
   model's place in the world.
+- Drawn or not [observed: `fnvtool nif decode` of every mesh-emitter model in the base
+  and DLC archives; the original not checked]: most emitter meshes carry the hidden flag.
+  Of those that do not, some name a texture and are made to be seen (the projector's
+  beam `ProjectorLightFX01`, the waterfalls' sheets in `nv_waterfall.nif` and
+  `nvdlc03waterfall.nif`, Mothership Zeta's `BurningEdges`); the rest name none: a
+  bare material, or a shader with an empty texture name (`fxfallingrocks01/02.nif`'s
+  `eFallingDebris`, the Lonesome Road nuke's emitters, Point Lookout's crash dust,
+  Mothership Zeta's ring fireballs, the Helios laser's shock wave). [hypothesis, #8787]
+  An emitter mesh that names no texture is a placeholder and is not drawn; one with a
+  texture is drawn. Particles start on both. Drawn, the falling rocks' mesh showed as
+  plain white triangles by a Zion cliff (player report).
 - No meshes [design]: `explosionfiresmall01.nif` (the ADDN FireSmall01) and two DLC
   proton explosions list none. These emit from the system's parent node, which in
   these files and the box emitters' is named `<system>-Emitter` (`Flame-Emitter`)
@@ -349,6 +360,22 @@ names [hypothesis] unless tagged otherwise.
   `simulate`). Log: the model's line ends `; <n> driven by the sequences [<names>]`, and
   `particles: <ref> <path> emits as its <sequence> says: <k> of <n> systems` when a
   sequence begins. Smoke `repconn-rocket-launch`.
+- **Sequences that drive only particles** [2026-12-14, #7223]: Point Lookout's
+  `dlc04fxceilingcrashdebris.nif` and `dlc04fxdoordustblast01.nif` have one sequence,
+  `Forward` (4.92 s and 9.90 s, clamped), whose tracks are all particle controllers
+  (`NiPSysEmitterCtlr` and the emitter speed, radius, life span and gravity ones) and move
+  no node [observed: #7223, from the Fallout 3 GOTY `PointLookout.esm` meshes]; a script
+  plays it (`DLC04MansionWingBlockFX01SCRIPT`, `PlayGroup Forward 0`). Such a model had no
+  rig (the groups were the sequences that move, show, light or morph something), so
+  `PlayGroup` found nothing to play and its emitters ran the sequence once on their own
+  age, from the cell's load [observed: the player's log in #7223]. Now [design]: a named
+  sequence with a `NiPSys…` track on one of the file's particle systems, and nothing else
+  that counts, is a group of the rig when at least one such sequence is not Idle,
+  SpecialIdle, Open or Close (`nvf_assets::model::particle_only_groups`); its Idle (else
+  SpecialIdle) of that kind is then the rig's idle and plays from load. A model whose only
+  particle-only sequence is its Idle stays unrigged, emitting from load as before. Log:
+  `<path>: sequence(s) [<names>] drive only its particle systems: rigged so scripts play
+  them`.
 - A mesh emitter's meshes, and the bombs under a moved node, move by the node's keys on the same sequence time (§6.8, `Mover`, 2026-10-25). Not built: gravity strength keys
   come from the first sequence only.
 

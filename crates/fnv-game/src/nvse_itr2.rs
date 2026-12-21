@@ -138,18 +138,9 @@ const MAX_ENTRIES: usize = 16;
 const MAX_RULES: usize = 32;
 /// Gesture's actors at once [documented: "Up to 32 actors"].
 const MAX_GESTURES: usize = 32;
-/// The most asks kept in each engine queue (ForceReload, FakeImpact, Ragdoll); the
-/// oldest goes first [decision: no consumer takes them yet, so a script calling every
-/// frame must not grow them for the whole session].
-const MAX_QUEUED: usize = 64;
-
-/// `x` at the back of an engine queue of at most [`MAX_QUEUED`].
-fn queue<T>(q: &mut Vec<T>, x: T) {
-    if q.len() >= MAX_QUEUED {
-        q.remove(0);
-    }
-    q.push(x);
-}
+// The engine queues (ForceReload, FakeImpact, Ragdoll, temporary particles) are kept to
+// the newest `crate::bounded_queue::MAX_QUEUED` asks [decision: no consumer takes them yet].
+use crate::bounded_queue::push_bounded as queue;
 /// The cover functions' largest radius [documented: "no greater than 8192"] and
 /// GetCoverPointsInRadius's most points [documented: "limited to 128 points"].
 const MAX_COVER_RADIUS: f64 = 8192.0;
@@ -353,6 +344,13 @@ impl Game<'_> {
         self.dispatch_event("ITR:OnDialogueMenuBuild", vec![XVal::Ref(actor.0)], None);
         self.other.itr2.building = false;
         out
+    }
+
+    /// AddDialogueTopicEntry's entries (prompt, id) for the list now shown, in the order
+    /// scripts added them: the engine's menu shows them after the list's own choices
+    /// [documented: AddDialogueTopicEntry; hypothesis: after the choices].
+    pub fn itr_topic_entries(&self) -> &[(String, u32)] {
+        &self.other.itr2.topic_entries
     }
 
     /// The engine tells that the player chose a custom entry: ITR:OnDialogueTopicSelected
@@ -819,7 +817,8 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
 
         // ---- the dialogue menu ----
         // `prompt id`: while the menu is open (or being built), id 0-16777215, at most 16
-        // [documented: AddDialogueTopicEntry]. The engine's menu shows them (follow-up).
+        // [documented: AddDialogueTopicEntry]. The engine's menu shows them after the list's
+        // own choices (`Game::itr_topic_entries`, #9197).
         "adddialoguetopicentry" => {
             let id = num(args, 1, -1.0) as i64;
             let s = &g.other.itr2;
@@ -999,8 +998,11 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
                     one
                 }
                 Some(t) if g.itr_is_actor(t) && !g.is_dead(t) && t != a => {
+                    // An `ITR:OnPreStartCombat` veto leaves no forced target behind [design].
+                    if g.start_combat_outcome(a, t) == crate::awareness::CombatStart::Vetoed {
+                        return Some(Ok(zero));
+                    }
                     g.other.itr2.forced_targets.insert(a, t);
-                    g.start_combat(a, t);
                     one
                 }
                 Some(_) => zero,
@@ -1465,7 +1467,8 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             let mut out = Vec::new();
             for id in ids {
                 let r = g.data.recipes[&id].clone();
-                if !g.conditions_pass(&r.conditions, Some(FormId::PLAYER_REF), None, "GetAvailableRecipes") {
+                let conds = g.condition_list(crate::nvse_one111::ListKey::One(id), &r.conditions);
+                if !g.conditions_pass(&conds, Some(FormId::PLAYER_REF), None, "GetAvailableRecipes") {
                     continue;
                 }
                 let skills: HashMap<u16, f64> = r.skill.iter().map(|&(av, _)| (av, crate::functions::actor_value(g, FormId::PLAYER_REF, av).unwrap_or(0.0))).collect();

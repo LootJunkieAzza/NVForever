@@ -294,11 +294,15 @@ fn world_and_deprecated() {
 fn cell_events_follow_the_player() {
     let f = fixture();
     let mut g = game(&f);
-    q(&mut g, "SetEventHandler \"OnCellEnter\" (Begin Function {ref rCell}\nPlayerREF.AuxVarSetRef \"*enter\" rCell\nEnd)\nSetEventHandler \"OnCellExit\" (Begin Function {ref rCell}\nPlayerREF.AuxVarSetRef \"*exit\" rCell\nEnd)");
-    // The first frame in a cell sends nothing.
+    q(&mut g, "SetEventHandler \"OnCellEnter\" (Begin Function {ref rCell}\nPlayerREF.AuxVarSetRef \"*enter\" rCell\nPlayerREF.AuxVarSetFlt \"*entered\" ((PlayerREF.AuxVarGetFlt \"*entered\") + 1)\nEnd)\nSetEventHandler \"OnCellExit\" (Begin Function {ref rCell}\nPlayerREF.AuxVarSetRef \"*exit\" rCell\nEnd)");
+    // The first frame in a cell enters it, with no cell left (#8969) [hypothesis].
     g.world.get(FormId::PLAYER_REF).unwrap().cell = Some(FormId(ROOM));
     g.tick();
-    assert_eq!(n(&mut g, "PlayerREF.AuxVarGetRef \"*enter\""), 0.0);
+    assert_eq!(n(&mut g, "PlayerREF.AuxVarGetRef \"*enter\""), f64::from(ROOM));
+    assert_eq!(n(&mut g, "PlayerREF.AuxVarGetRef \"*exit\""), 0.0);
+    // Staying in it sends nothing again.
+    g.tick();
+    assert_eq!(n(&mut g, "PlayerREF.AuxVarGetFlt \"*entered\""), 1.0);
     g.world.get(FormId::PLAYER_REF).unwrap().cell = Some(FormId(HALL));
     g.tick();
     assert_eq!(n(&mut g, "PlayerREF.AuxVarGetRef \"*enter\""), f64::from(HALL));
@@ -384,7 +388,8 @@ fn perk_level_and_flag_overrides_reach_consumers_and_session() {
     q(&mut g, "SetPerkFlag TestPerk 2 0");
     assert_eq!(n(&mut g, "let aR := PlayerREF.GetAllPerks 0 0\nSetFunctionValue (Ar_Size aR)"), 1.0);
 
-    // 5. Trait flag (SetPerkFlag 0) reaches IsTrait, TraitSheet, PerkSheet, and revision::keeps_perk.
+    // 5. Trait flag (SetPerkFlag 0) reaches IsTrait, TraitSheet, PerkSheet, and revision::keeps_perk (which keeps traits
+    // too, #6551).
     let rev_ctx = fnv_game::functions::Ctx {
         unit: fnv_game::revision::REVISION_UNIT.into(),
         opcode: 0x11C5,
@@ -398,7 +403,7 @@ fn perk_level_and_flag_overrides_reach_consumers_and_session() {
     assert!(fnv_game::revision::keeps_perk(&g, &rev_ctx, FormId::PLAYER_REF, FormId(PERK)), "non-trait perk is kept by revision");
     q(&mut g, "SetPerkFlag TestPerk 0 1");
     assert_eq!(n(&mut g, "IsTrait TestPerk"), 1.0);
-    assert!(!fnv_game::revision::keeps_perk(&g, &rev_ctx, FormId::PLAYER_REF, FormId(PERK)), "trait perk is not kept by revision");
+    assert!(fnv_game::revision::keeps_perk(&g, &rev_ctx, FormId::PLAYER_REF, FormId(PERK)), "trait perk is kept by revision too (#6551)");
     assert!(fnv_game::chargen::TraitSheet::of_player(&g).traits.contains(&FormId(PERK)));
     g.player.perks.remove(&FormId(PERK));
     assert!(!fnv_game::levelup::PerkSheet::of_player(&mut g, 6).perks.contains(&FormId(PERK)));

@@ -41,6 +41,8 @@ pub struct Jip11State {
     pub stage_effects: BTreeMap<FormId, Option<FormId>>,
     /// SetConditionDamagePenalty's multiplier.
     pub condition_penalty: Option<f32>,
+    /// [design] Active Project Nevada gameplay override, independent of JIP readback.
+    pub pn_condition_penalty: Option<f32>,
 }
 
 fn num(args: &[XVal], k: usize) -> Option<f64> {
@@ -118,8 +120,13 @@ pub(crate) fn mod_effect(g: &Game, w: FormId, slot: u8) -> Option<String> {
 mod w6d12_getactiveeffects_tests;
 
 impl Game<'_> {
-    /// SetConditionDamagePenalty's multiplier, else the hard-coded 0.67 [documented].
+    /// [design] The most recent accepted setter controls gameplay.
     pub fn condition_damage_penalty(&self) -> f32 {
+        self.other.jip11.pn_condition_penalty.unwrap_or_else(|| self.jip_condition_damage_penalty())
+    }
+
+    /// JIP readback stays independent of PN writes [observed: wpn_05].
+    pub(crate) fn jip_condition_damage_penalty(&self) -> f32 {
         self.other.jip11.condition_penalty.unwrap_or(fnv_sim::inventory::CONDITION_DAMAGE_PENALTY)
     }
 
@@ -157,6 +164,14 @@ impl Game<'_> {
     pub fn sync_player_breath(&mut self, left: f32, under: bool) -> Option<f32> {
         self.other.jip11.player_breath = Some((left, under));
         self.other.jip11.set_breath.take()
+    }
+
+    /// The light level at the player (0-100) at this detection round, for
+    /// player.GetActorLightAmount. The engine measures it every round, NPCs about or not:
+    /// [`Game::detect`] records it only where an NPC measures the player, which left it 0
+    /// alone, or what the last cell's watchers saw (#7045).
+    pub fn set_player_light(&mut self, light: f64) {
+        self.other.jip11.light.insert(FormId::PLAYER_REF, light);
     }
 
     /// ResetFallTime's actors since the last call.
@@ -211,10 +226,14 @@ impl Game<'_> {
         };
         let mult = self.gaps.gravity.get(&actor).copied().unwrap_or(1.0);
         let g_eff = g_base * mult;
-        let vz = match self.jip2.velocity.get(&actor) {
-            Some(&(_, v)) => f64::from(v[2]),
-            None if g_eff > 0.0 => -g_eff * f64::from(air_time),
-            None => 0.0,
+        let vz = if let Some(v) = self.phys_actor_velocity(actor) {
+            f64::from(v[2])
+        } else if let Some(&(_, v)) = self.jip2.velocity.get(&actor) {
+            f64::from(v[2])
+        } else if g_eff > 0.0 {
+            -g_eff * f64::from(air_time)
+        } else {
+            0.0
         };
         if g_eff <= 0.0 {
             return if vz < 0.0 { height / (-vz) } else { 0.0 };
@@ -406,7 +425,9 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             reff(b.filter(|&b| matches!(g.data.sig(b).as_ref(), Some(b"LVLN" | b"LVLC"))))
         }
         // The light at the actor as the last detection round measured it, 0-100
-        // [documented: the range]; 0 for an actor not measured (see docs/spec-notes/jip-actors-11.md §2).
+        // [documented: the range], the player's every round (`Game::set_player_light`); 0
+        // for an actor the last round did not measure (`Game::begin_detection_round`; see
+        // docs/spec-notes/jip-actors-11.md §2).
         "getactorlightamount" => XVal::Num(subject.and_then(|r| g.other.jip11.light.get(&r).copied()).unwrap_or(0.0)),
         // The movement flags [documented: the bit table]. Jumping, flying, falling and
         // sliding are not known game-side: 0 [decision: spec note §6].
@@ -470,8 +491,8 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // optional `getLocal` arrives at `args[0]`.
         "getactorvelocityalt" => {
             let a = subject.unwrap_or(FormId::PLAYER_REF);
-            let Some((here, rot)) = g.ref_pos_rot(a) else { return Some(Ok(XVal::Num(0.0))) };
-            let v = g.jip2.velocity.entry(a).or_insert((here, [0.0; 3])).1;
+            let Some((_, rot)) = g.ref_pos_rot(a) else { return Some(Ok(XVal::Num(0.0))) };
+            let v = g.actor_velocity(a);
             let local = num(args, 0).is_some_and(|x| x != 0.0);
             let out = if local {
                 let (s, c) = (f64::from(rot[2]).sin(), f64::from(rot[2]).cos());
@@ -565,10 +586,27 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         }
         // `index` into GetTempEffects' list: that effect is dispelled [documented].
         "removenthtempeffect" => {
-            let (Some(r), Some(i)) = (subject, num(args, 0)) else { return Some(Ok(zero)) };
-            let temp: Vec<u32> = g.effects.iter().filter(|e| e.target == r && !e.permanent && !e.inactive && e.duration > 0.0 && e.effect != crate::aid::USAGE_MONITOR).map(|e| e.id).collect();
-            let Some(&id) = usize::try_from(i as i64).ok().and_then(|i| temp.get(i)) else { return Some(Ok(zero)) };
-            yes(g.dispel(r, None, |e| e.id == id) > 0)
+            let (Some(r), Some(i)) = (subject, num(args, 0)) else {
+                return Some(Ok(zero));
+            };
+            let Ok(i) = usize::try_from(i as i64) else {
+                return Some(Ok(zero));
+            };
+            let id = g
+                .effects
+                .iter()
+                .filter(|e| {
+                    e.target == r
+                        && !e.permanent
+                        && !e.inactive
+                        && e.duration > 0.0
+                        && e.effect != crate::aid::USAGE_MONITOR
+                })
+                .nth(i)
+                .map(|e| e.id);
+            let Some(id) = id else { return Some(Ok(zero)) };
+            g.finish_selected_temp_effect(id);
+            yes(true)
         }
         // ---- equipped items ----
         // The first of the list's items the actor has equipped [documented].
@@ -621,10 +659,10 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         }
         // ---- armour ----
         // DR or DT times the share condition leaves: all of it from half condition up,
-        // below `1 − (0.5 − condition) × penalty` clamped at 0 (`Game::armor_condition_mult`:
+        // below `1 − (0.5 − condition) × penalty × 0.8` clamped at 0 (`Game::armor_condition_mult`:
         // SetArmorConditionPenalty's, else Stewie's `Tweaks::armor_condition_penalty`,
-        // default 1) [documented: SetArmorConditionPenalty's formula; design:
-        // docs/design/tweaks.md].
+        // default 1) [documented: SetArmorConditionPenalty's formula; observed: the 0.8
+        // slope, #7272; design: docs/design/tweaks.md].
         "getarmoreffectivedr" | "getarmoreffectivedt" => {
             let Some(r) = subject else { return Some(Ok(zero)) };
             let (Some(item), cond) = item_condition(g, r) else { return Some(Ok(zero)) };
@@ -699,6 +737,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // the engine's damage reads it (`Game::condition_damage_penalty`).
         "setconditiondamagepenalty" => {
             if let Some(m) = num(args, 0) {
+                g.other.jip11.pn_condition_penalty = None;
                 g.other.jip11.condition_penalty = Some(m.max(0.0) as f32);
             }
             zero

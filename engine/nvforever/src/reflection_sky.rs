@@ -12,7 +12,7 @@
 //!   no reader), and the reflection gate installed in
 //!   `pbr_functions` (nvforever lights.rs). Then one cube is made for the world camera and no
 //!   other; slice 1's rule stays: Bevy's `EnvironmentMapLight` goes on only once the first
-//!   fill is on the GPU (`reflection_cube::attach_lights`). Otherwise no cube is allocated.
+//!   fill is on the GPU (environment_light.rs, its one writer). Otherwise no cube is allocated.
 //! - **What** ([`SkyContent`]), per world direction d and level, with e the sine of d's
 //!   elevation (Bevy's +Y is up):
 //!   - outdoors, above the horizon: the sky dome's colour at e, the weather's horizon,
@@ -47,7 +47,9 @@
 //!   rooms nearest the eye also gets a light probe with a cube of its own box and lamps, seen
 //!   from the eye moved into that box, so a room seen through a portal reflects its own room
 //!   rather than the one the eye stands in. The camera's cube serves what lies in no probe's
-//!   box. Not under Physical lighting.
+//!   box. Not under Physical lighting. With the scene cube installed (the row's Scene,
+//!   scene_cube.rs) the room marker the bound capture is anchored to gets none, so the
+//!   camera's cube, that capture, serves it ([`wanted_probes`], [`ShownCaptureRoom`]).
 //! - **Outdoors near lamps** ([`Content::SkyAndGround`]): stage 1's content plus what the
 //!   placed lamps whose sphere reaches the ground near the eye add to level ground under it,
 //!   and their lobes (nvf_assets `reflection_room::GroundLamps`).
@@ -63,7 +65,7 @@
 //!     lights.rs:70) and the inverse of the Tony McMapface table otherwise (`NVF_TONEMAP=tony`);
 //!   - lit ground ([`ground_texel`]): the fork's display-value sum writes a diffuse surface as
 //!     the linear colour of min(diffuse's display value x (ambient + direct), 1)
-//!     (lights/display_shader.rs `DISPLAY_EDITS`, then x exposure / exposure), with no
+//!     (the display-value sum in pbr_functions.wesl, then x exposure / exposure), with no
 //!     inverse tone map;
 //!   - indoors ([`texel`]): no sky is drawn, so the ambient-matched identity stays: a
 //!     display value v (with the ambient's share) is v x max(v, 1e-6)^1.2, so a direction
@@ -113,17 +115,16 @@
 //!   with a fill already running [design]. Each request names the camera and the cube it
 //!   was asked for (none: a cube is made on applying it); a fill whose camera or cube was
 //!   replaced meanwhile is discarded, and the replacement's change of target asks its own
-//!   fill. A light inherited from an older cube is removed as soon as the camera or cube
-//!   changes, not when the new fill lands: any light of a cube a fill went into, while the
-//!   camera holds another cube or none. The hemisphere means (a pass over the room's
+//!   fill. A camera whose cube is another or none shows no older cube's light meanwhile
+//!   (environment_light.rs: its synthetic pair waits for the new cube's first fill on the
+//!   GPU). The hemisphere means (a pass over the room's
 //!   level-0 texels) are taken only for fills asked while the camera's cube was not the
 //!   last one filled (its first, whose log line quotes them, any asked behind it, and the
 //!   first after a camera or cube comes back from an earlier replacement). Until the first fill of a
-//!   camera is done the camera has no cube and no `EnvironmentMapLight`, as before the first
+//!   camera is done the camera has no cube and so no `EnvironmentMapLight`, as before the first
 //!   upload in stage 1; on entering an interior the outdoor cube stays until the room's
 //!   first fill is done.
 
-use bevy::light::EnvironmentMapLight;
 use bevy::prelude::*;
 use bevy::tasks::{futures::check_ready, AsyncComputeTaskPool, Task, TaskPool};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -247,7 +248,7 @@ pub fn sky_texel(scaled: Vec3, clip: bool) -> Vec3 {
 
 /// Lit ground's units (module notes): what the fork's display-value sum writes for a diffuse
 /// surface of linear colour `albedo` under the display-value light `light` (ambient +
-/// direct, lights/display_shader.rs `DISPLAY_EDITS`): the linear colour of min(albedo's
+/// direct, the display-value sum in pbr_functions.wesl): the linear colour of min(albedo's
 /// display value x light, 1) per channel, no inverse tone map (the surface itself is
 /// tone-mapped like the mirror).
 pub fn ground_texel(albedo: Vec3, light: Vec3) -> Vec3 {
@@ -577,6 +578,63 @@ impl Inputs {
     }
 }
 
+/// The light a fill was made under, apart from where the eye is (scene_cube.rs compares it
+/// between its captures, #6035): outdoors the dome's three colours (display values), the
+/// ambient and the directional light; indoors the cell's ambient, fog colour and directional
+/// light. Lamps are left out: which lamps are in reach changes as the eye moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LightKey {
+    pub colours: [Vec3; 5],
+    /// Toward the directional light (unit), and whether it is above a step at all.
+    pub dir: Vec3,
+    pub lit: bool,
+}
+
+impl LightKey {
+    pub fn of(inputs: &Inputs) -> LightKey {
+        let dome = |v: Vec3| v.map(crate::lights::linear_to_display);
+        match inputs {
+            Inputs::Outdoors { horizon, lower, upper, ambient, sun, sun_dir, .. } => {
+                LightKey { colours: [dome(*horizon), dome(*lower), dome(*upper), *ambient, *sun], dir: *sun_dir, lit: sun.max_element() > COLOUR_STEP }
+            }
+            Inputs::Indoors { ambient, fog, room, .. } => {
+                let (sun, dir) = room.as_ref().map_or((Vec3::ZERO, Vec3::Y), |r| (r.sun, r.sun_dir));
+                LightKey { colours: [*ambient, *fog, sun, Vec3::ZERO, Vec3::ZERO], dir, lit: sun.max_element() > COLOUR_STEP }
+            }
+        }
+    }
+
+    /// The largest change of a colour channel (display value) and of the light's direction
+    /// (degrees, 0 while neither light is above a step) from `last`.
+    pub fn change(&self, last: &LightKey) -> (f32, f32) {
+        let colour = self.colours.iter().zip(&last.colours).map(|(a, b)| (*a - *b).abs().max_element()).fold(0.0, f32::max);
+        let angle = if self.lit || last.lit { self.dir.normalize_or_zero().dot(last.dir.normalize_or_zero()).clamp(-1.0, 1.0).acos().to_degrees() } else { 0.0 };
+        (colour, angle)
+    }
+}
+
+/// What the synthetic cube shows now, for scene_cube.rs (#6035): its fill count, indoors or
+/// not, the interior cell, the room's box and its source (indoors with a room), and the
+/// light it was made under.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShownFill {
+    pub fills: u64,
+    pub indoors: bool,
+    pub cell: Option<u32>,
+    pub room: Option<(BoxSource, RoomBox)>,
+    pub light: LightKey,
+}
+
+impl ShownFill {
+    pub fn of(inputs: &Inputs, fills: u64) -> ShownFill {
+        let (cell, room) = match inputs {
+            Inputs::Indoors { cell, room, .. } => (*cell, room.as_ref().map(|r| (r.source, r.room))),
+            Inputs::Outdoors { .. } => (None, None),
+        };
+        ShownFill { fills, indoors: inputs.indoors(), cell, room, light: LightKey::of(inputs) }
+    }
+}
+
 /// The cube's content for one set of inputs (module notes, "What"): each hemisphere's
 /// colour by sine of elevation as converted texels, their means, and the lobe.
 #[derive(Clone, Debug)]
@@ -866,20 +924,6 @@ fn spawn_fill(request: &FillRequest, hold: Option<Arc<AtomicBool>>) -> Task<Fill
     })
 }
 
-/// Remove a light the camera holds from any cube a fill went into ([`ReflectionSky`]'s
-/// `filled_cubes`) when the camera now holds another cube or none (`current`), so no camera
-/// shows an older cube's reflection while its own fill runs, and `attach_lights` (which
-/// skips a camera that has a light) installs the new cube's light once it is uploaded.
-/// Other maps stay.
-fn drop_inherited_light(state: &ReflectionSky, commands: &mut Commands, entity: Entity, environment: Option<&EnvironmentMapLight>, current: Option<AssetId<Image>>) {
-    if environment.is_some_and(|light| {
-        let id = light.specular_map.id();
-        Some(id) != current && state.filled_cubes.contains(&id)
-    }) {
-        commands.entity(entity).remove::<EnvironmentMapLight>();
-    }
-}
-
 /// Stage 1's light on level ground outdoors: the ambient (x share) plus the directional
 /// light times the sine of its elevation.
 fn outdoor_ground_light(ambient: Vec3, sun: Vec3, sun_dir: Vec3) -> Vec3 {
@@ -949,7 +993,7 @@ pub fn box_from_rays(eye: Vec3, hits: [Option<f32>; 6]) -> Option<RoomBox> {
 /// left out by `no_actors`; the player's own capsule is left out by `PhysState::ray`).
 pub fn ray_box(phys: &mut nvf_play::phys::PhysState, eye: Vec3) -> Option<RoomBox> {
     let at = crate::world::bevy_to_game(eye);
-    let filter = fnv_phys::Filter { no_actors: true, no_dynamic: true, exclude_layers: fnv_phys::layers::character_ignores(), ..Default::default() };
+    let filter = fnv_phys::Filter { no_actors: true, no_dynamic: true, exclude_layers: fnv_phys::layers::object_ignores(), ..Default::default() };
     let hits = ROOM_RAY_DIRECTIONS.map(|d| phys.ray(at.to_array(), d, ROOM_RAY_REACH, filter.clone()).map(|h| h.distance));
     box_from_rays(at, hits)
 }
@@ -1036,8 +1080,8 @@ pub enum Decision {
 /// def changes nothing in a view without a cube. Under Physical lighting the state also
 /// decides what the world view's environment map holds (graphics-enhanced.md §3.25): on, the
 /// sky's image-based diffuse light with the reflection cube's specular paired onto it
-/// ([`decide`] then makes the cube; physical_ibl.rs `select_specular_map`) and the pairing
-/// after the physical light loop (lights.rs, lights/reflection_gate.rs `PHYSICAL_PAIR_EDITS`:
+/// ([`decide`] then makes the cube; environment_light.rs) and the pairing
+/// after the physical light loop (lights.rs, pbr_functions.wesl `NVF_LIGHTS_PAIRING`:
 /// authored materials alone read the cube); off, the sky's image-based light, diffuse and
 /// specular, on every surface. So there it is on only where the mount has an authored set,
 /// the one case in which [`decide`] makes a cube: without one, the run lights as with the row
@@ -1086,8 +1130,7 @@ pub struct ReflectionSky {
     /// The inputs of the newest fill asked (running, waiting or applied): later inputs are
     /// compared with these, so a fill in flight is not asked again.
     last: Option<Inputs>,
-    /// The camera and cube the last applied fill went into (an inherited light of an older
-    /// cube is removed against it).
+    /// The camera and cube the last applied fill went into.
     target: Option<(Entity, AssetId<Image>)>,
     /// The camera and the cube it held (none: a cube is made when the fill is applied) when
     /// the newest fill was asked: each camera and cube needs a fill even if its lighting
@@ -1117,22 +1160,31 @@ pub struct ReflectionSky {
     slowest_apply_ms: f32,
     /// Finished fills discarded because their camera or cube was replaced meanwhile.
     discarded: u64,
-    /// Every specular cube a fill went into (one per camera or cube replacement): a light of
-    /// one of them on a camera holding another cube is stale ([`drop_inherited_light`]).
-    filled_cubes: std::collections::HashSet<AssetId<Image>>,
     /// The tests' seam: while set, fills started on the worker wait (never set in the game).
     hold: Option<Arc<AtomicBool>>,
     /// The last interior whose room fill was logged, and whether that fill had lamps.
     logged_room_fill: Option<(Option<u32>, bool)>,
     /// The last interior whose fill with stage 1's content was logged.
     logged_plain_cell: Option<Option<u32>>,
+    /// The last fill applied, as scene_cube.rs reads it.
+    shown: Option<ShownFill>,
     /// The room probes' fills applied (room_probes.rs).
     probe_fills: u64,
     /// The most room probes at once.
     probes_most: usize,
-    /// The interior and the rooms of the probe set last logged.
-    probe_set_logged: Option<(Option<u32>, Vec<u32>)>,
+    /// The interior, the rooms of the probe set and the room left to the captured scene, last
+    /// logged.
+    probe_set_logged: Option<(Option<u32>, Vec<u32>, Option<u32>)>,
+    /// The scene cube is installed (main.rs, scene_cube.rs `run_mode`): the room of the bound
+    /// capture gets no room probe ([`wanted_probes`]).
+    pub(crate) scene: bool,
 }
+
+/// The room marker the capture bound on the world camera is anchored to, none while no capture
+/// is bound or it is anchored otherwise: written by scene_cube.rs (`publish`, PostUpdate),
+/// so [`produce`] reads the previous frame's ([`wanted_probes`]).
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShownCaptureRoom(pub Option<u32>);
 
 impl ReflectionSky {
     pub fn new(row: bool, authored: bool) -> ReflectionSky {
@@ -1146,6 +1198,16 @@ impl ReflectionSky {
         }
         self.logged_room_fill = Some((cell, has_lamps));
         true
+    }
+
+    /// The last fill applied to the world camera's cube (scene_cube.rs, #6035).
+    pub fn shown(&self) -> Option<&ShownFill> {
+        self.shown.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_shown_for_test(&mut self, fill: ShownFill) {
+        self.shown = Some(fill);
     }
 
     /// The summary line (without its prefix).
@@ -1236,7 +1298,7 @@ fn interior_light(sky: &SkyState, sun: Option<(&DirectionalLight, &Transform)>, 
     let physical_gain = nvf_assets::authored::physical_pbr().then(|| sky.physical_directional_gain());
     let (sun, sun_dir) = directional(sun, physical_gain);
     let shown = |v: [u8; 3]| Vec3::from_array(v.map(|b| b as f32 / 255.0));
-    let fog_range = (!no_interior_fog).then_some([l.fog_near.max(0.0), l.fog_far, l.fog_power]);
+    let fog_range = (!no_interior_fog).then_some([l.fog_near.max(0.0), l.fog_far, crate::fog::interior_power(l.fog_power)]);
     Some(InteriorLight { cell, ambient: shown(l.ambient), fog: shown(l.fog_color), sun, sun_dir, fog_range })
 }
 
@@ -1264,7 +1326,7 @@ fn gather(sky: &SkyState, sun: Option<(&DirectionalLight, &Transform)>, mut s: S
             let near = s.lamps.iter().any(|(_, l)| l.position.distance(s.eye) - l.radius <= OUTDOOR_LAMP_REACH);
             let ground = near.then(|| {
                 let at = crate::world::bevy_to_game(s.eye);
-                let filter = fnv_phys::Filter { no_actors: true, no_dynamic: true, exclude_layers: fnv_phys::layers::character_ignores(), ..Default::default() };
+                let filter = fnv_phys::Filter { no_actors: true, no_dynamic: true, exclude_layers: fnv_phys::layers::object_ignores(), ..Default::default() };
                 let below = s.phys.as_deref_mut().and_then(|p| p.ray(at.to_array(), [0.0, 0.0, -1.0], GROUND_RAY_REACH, filter)).map(|h| h.distance);
                 ground_inputs(s.eye, s.eye.y - below.unwrap_or(EYE_HEIGHT), &s.lamps)
             });
@@ -1310,19 +1372,80 @@ fn log_interior(state: &mut ReflectionSky, cell: Option<u32>, room: Option<&Room
 }
 
 /// The placed lights (lights.rs `SessionLight`, cell-owned) as the room reads them.
+#[allow(clippy::type_complexity)]
 type PlacedLights<'w, 's> = Query<
     'w,
     's,
-    (Entity, &'static GlobalTransform, Option<&'static PointLight>, Option<&'static SpotLight>, Option<&'static crate::lights::MovingLight>, Option<&'static InheritedVisibility>),
+    (
+        Entity,
+        &'static GlobalTransform,
+        Option<&'static PointLight>,
+        Option<&'static SpotLight>,
+        Option<&'static crate::lights::MovingLight>,
+        Option<&'static InheritedVisibility>,
+        Option<&'static crate::place_layers::PlaceLayered>,
+        Has<crate::place_layers::Retag>,
+    ),
     With<crate::lights::SessionLight>,
 >;
+
+/// The current place's lights and active seamless-doors slot (`place_layers.rs`): keeps
+/// staged-place lamps out of the reflection cube and room probes, and tells new room probes
+/// which slot to spawn on.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct PlaceLights<'w, 's> {
+    lights: PlacedLights<'w, 's>,
+    slots: Option<Res<'w, crate::place_layers::PlaceSlots>>,
+    parents: Query<'w, 's, &'static ChildOf>,
+    roots: Query<'w, 's, &'static crate::place_layers::PlaceRoot>,
+}
+
+impl PlaceLights<'_, '_> {
+    fn current_slot(&self) -> crate::place_layers::Slot {
+        self.slots.as_deref().map_or(crate::place_layers::Slot::A, |s| s.current)
+    }
+
+    fn lamps(&self) -> Vec<(u64, Lamp)> {
+        self.lights
+            .iter()
+            .filter(|(e, .., vis, placed, retag)| {
+                vis.is_none_or(|v| v.get())
+                    && self.slots.as_deref().is_none_or(|s| crate::place_layers::in_current_by_root(*e, *placed, *retag, s, &self.parents, &self.roots))
+            })
+            .filter_map(|(e, gt, point, spot, moving, ..)| {
+                lamp_of(gt.translation(), gt.forward().into(), point, spot, moving.map(|m| m.full)).map(|l| (e.to_bits(), l))
+            })
+            .collect()
+    }
+}
 
 type ReflectionCamera<'w, 's> = Query<
     'w,
     's,
-    (Entity, &'static GlobalTransform, Option<&'static mut ReflectionCube>, Option<&'static EnvironmentMapLight>),
+    (Entity, &'static GlobalTransform, Option<&'static mut ReflectionCube>),
     With<FlyCam>,
 >;
+
+/// The room probes wanted now (room_probes.rs): the rooms' (reference, box in Bevy space),
+/// nearest first, from the eye (Bevy space). With `scene` (the scene cube is installed,
+/// scene_cube.rs) the room marker the bound capture is anchored to (`shown`,
+/// [`ShownCaptureRoom`]), if a room of these markers, is left out and returned second: the
+/// world camera's cube, that capture, serves it. Every other near room keeps its probe, the
+/// eye's own too, so a room the eye has just stepped into shows its own synthetic room until
+/// its capture is the one shown, never the previous room's capture [design]. No capture
+/// bound, or one anchored by the rays, the eye or outdoors: nothing is left out, main's list
+/// (with none bound the eye's room's probe holds what the camera's synthetic cube holds). Up to
+/// [`room_probes::MAX_ROOM_PROBES`] - 1 with one left out.
+pub fn wanted_probes(rooms: &crate::rooms::Rooms, eye: Vec3, scene: bool, shown: Option<u32>) -> (Vec<(u32, RoomBox)>, Option<u32>) {
+    let served = shown.filter(|id| scene && rooms.rooms.iter().any(|r| r.id == *id));
+    let wanted = room_probes::probe_rooms(&rooms.rooms, crate::world::bevy_to_game(eye))
+        .into_iter()
+        .map(|i| &rooms.rooms[i])
+        .filter(|r| Some(r.id) != served)
+        .map(|r| (r.id, box_from_game(r.center, r.rot, r.half)))
+        .collect();
+    (wanted, served)
+}
 
 /// Make the world camera's cube when [`decide`] allows, then rewrite it when its inputs
 /// moved (module notes).
@@ -1340,9 +1463,10 @@ pub fn produce(
     time: Res<Time<Real>>,
     rooms: Option<Res<crate::rooms::Rooms>>,
     mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
-    lights: PlacedLights,
+    lights: PlaceLights,
     tweaks: Option<Res<nvf_play::tweaks::TweakSettings>>,
     mut probes: Query<(Entity, &mut room_probes::RoomProbe)>,
+    shown_room: Option<Res<ShownCaptureRoom>>,
 ) {
     if matches!(state.phase, Phase::Off(_)) {
         return;
@@ -1361,7 +1485,7 @@ pub fn produce(
             Decision::Allocate => {}
         }
     }
-    let Ok((entity, transform, cube, environment)) = camera else { return };
+    let Ok((entity, transform, cube)) = camera else { return };
     let mut current = cube.as_ref().map(|cube| cube.specular.id());
     // A finished fill goes into the cube it was asked for; inputs asked while it ran start on
     // the worker. A fill for another camera or a replaced cube is discarded: the change of
@@ -1369,24 +1493,21 @@ pub fn produce(
     let hold = state.hold.clone();
     match state.queue.poll(check_ready, |r| spawn_fill(r, hold.clone())) {
         Polled::Done(request, filled) if request.target == (entity, current) => {
-            current = Some(apply_fill(&mut state, &mut commands, &mut images, entity, cube, environment, request, filled));
+            current = Some(apply_fill(&mut state, &mut commands, &mut images, entity, cube, request, filled));
         }
         Polled::Done(..) => state.discarded += 1,
         Polled::Idle | Polled::Running => {}
     }
     let target = (entity, current);
     let target_changed = state.asked != Some(target);
-    if target_changed {
-        // A new camera or cube shows no older cube's light while its own fill runs.
-        drop_inherited_light(&state, &mut commands, entity, environment, current);
-    }
     let eye = transform.translation();
     let cell = streamer.as_ref().and_then(|s| s.interior);
     // A new camera or cube, a change of room, or a change to the outdoor dome skips the wait.
     let key = (sky.interior.is_some(), cell, marker_box(rooms.as_deref(), cell, eye).map(|(id, _)| id));
     let profile_revision = profile.as_ref().map(|p| p.last_changed().get());
     let profile_changed = !key.0 && profile_revision != state.profile_revision;
-    let prompt = target_changed || state.key != Some(key) || profile_changed;
+    // So does another room of the bound capture (the room probes, [`wanted_probes`]).
+    let prompt = target_changed || state.key != Some(key) || profile_changed || shown_room.as_ref().is_some_and(|r| r.is_changed());
     let now = time.elapsed_secs_f64();
     if state.phase == Phase::On && !prompt && state.last_check.is_some_and(|t| now - t < CHECK_INTERVAL) {
         return;
@@ -1396,23 +1517,18 @@ pub fn produce(
     let started = Instant::now();
     state.last_check = Some(now);
     state.key = Some(key);
-    let lamps: Vec<(u64, Lamp)> = lights
-        .iter()
-        .filter(|(.., vis)| vis.is_none_or(|v| v.get()))
-        .filter_map(|(e, gt, point, spot, moving, _)| lamp_of(gt.translation(), gt.forward().into(), point, spot, moving.map(|m| m.full)).map(|l| (e.to_bits(), l)))
-        .collect();
+    let lamps = lights.lamps();
     let no_interior_fog = tweaks.as_ref().is_some_and(|t| t.no_interior_fog);
     // The rooms' probes (room_probes.rs): their own boxes and lamps, whichever room the eye
-    // is in.
+    // is in; under Scene not the bound capture's room.
     let light = interior_light(&sky, sun.single().ok(), cell, no_interior_fog);
-    let wanted: Vec<(u32, RoomBox)> = match (&light, rooms.as_deref()) {
-        (Some(_), Some(r)) if r.cell.is_some() && r.cell == cell && !nvf_assets::authored::physical_pbr() => {
-            room_probes::probe_rooms(&r.rooms, crate::world::bevy_to_game(eye)).into_iter().map(|i| (r.rooms[i].id, box_from_game(r.rooms[i].center, r.rooms[i].rot, r.rooms[i].half))).collect()
-        }
-        _ => Vec::new(),
+    let shown = shown_room.and_then(|r| r.0);
+    let (wanted, served) = match (&light, rooms.as_deref()) {
+        (Some(_), Some(r)) if r.cell.is_some() && r.cell == cell && !nvf_assets::authored::physical_pbr() => wanted_probes(r, eye, state.scene, shown),
+        _ => (Vec::new(), None),
     };
     let fallback = DomeProfile::fallback();
-    room_probes::update(&mut state, &mut commands, &mut probes, light.as_ref(), &wanted, eye, &lamps, profile.as_deref().unwrap_or(&fallback));
+    room_probes::update(&mut state, &mut commands, &mut probes, light.as_ref(), &wanted, served, eye, &lamps, profile.as_deref().unwrap_or(&fallback), lights.current_slot());
     let surroundings = Surroundings { eye, cell, rooms: rooms.as_deref(), phys: phys.as_deref_mut(), lamps, no_interior_fog };
     let inputs = gather(&sky, sun.single().ok(), surroundings);
     let reason = state.last.as_ref()
@@ -1436,17 +1552,15 @@ pub fn produce(
     state.slowest_gather_ms = state.slowest_gather_ms.max(started.elapsed().as_secs_f32() * 1000.0);
 }
 
-/// Move a finished fill into the camera's cube (a new cube when it has none), drop a light
-/// inherited from an older cube, count it and log it; the cube's specular image is returned.
+/// Move a finished fill into the camera's cube (a new cube when it has none), count it and
+/// log it; the cube's specular image is returned.
 /// Only bytes move here: the texels were made on the worker (module notes, "Where").
-#[allow(clippy::too_many_arguments)]
 fn apply_fill(
     state: &mut ReflectionSky,
     commands: &mut Commands,
     images: &mut Assets<Image>,
     entity: Entity,
     cube: Option<Mut<ReflectionCube>>,
-    environment: Option<&EnvironmentMapLight>,
     request: FillRequest,
     filled: Filled,
 ) -> AssetId<Image> {
@@ -1475,13 +1589,10 @@ fn apply_fill(
         }
         specular
     };
-    state.filled_cubes.insert(specular);
-    // A camera can retain or inherit the light from an older cube (produce removes it when
-    // the target changes; again here for a light added since). Preserve unrelated maps.
-    drop_inherited_light(state, commands, entity, environment, Some(specular));
     let apply_ms = started.elapsed().as_secs_f32() * 1000.0;
     state.slowest_apply_ms = state.slowest_apply_ms.max(apply_ms);
     let FillRequest { inputs, reason, gather_ms, .. } = request;
+    state.shown = Some(ShownFill::of(&inputs, state.fills_outdoors + state.fills_indoors + 1));
     if let Some(i) = Refill::ALL.iter().position(|&r| Some(r) == reason) {
         state.refills[i] += 1;
     }
@@ -1534,16 +1645,20 @@ pub fn report(mut exit: MessageReader<AppExit>, state: Res<ReflectionSky>) {
 }
 
 /// The producer and its summary; `row` and `authored` are the run's two rows, fixed at the
-/// start (main.rs).
+/// start (main.rs); `scene`: the scene cube is installed ([`wanted_probes`]).
 pub struct ReflectionSkyPlugin {
     pub row: bool,
     pub authored: bool,
+    pub scene: bool,
 }
 
 impl Plugin for ReflectionSkyPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(ReflectionSky::new(self.row, self.authored))
-            .add_systems(Update, (produce.after(crate::sky::update_sky), room_probes::apply.after(produce)))
+        app.insert_resource(ReflectionSky { scene: self.scene, ..ReflectionSky::new(self.row, self.authored) })
+            .init_resource::<ShownCaptureRoom>()
+            // After seamless doors' staging (world.rs), so a place it re-slots this frame is
+            // read with its root's new slot (`PlaceLights::lamps`, #8334).
+            .add_systems(Update, (produce.after(crate::sky::update_sky).after(crate::world::stage_events), room_probes::apply.after(produce)))
             .add_systems(Last, report);
     }
 }

@@ -11,6 +11,29 @@ process reads) and [launcher-profile.md](launcher-profile.md) (a named
 profile). `--mo2` is a different, read-only path
 ([mod-organizer-profile.md](mod-organizer-profile.md)).
 
+## First visit to Mods
+
+[design] The first visit in each launcher process warns that the manager is unfinished,
+even before a game folder is picked. The sidebar, the introduction after it closes and
+`NVF_LAUNCHER_PAGE=mods` use the same entry point. Only `--mo2`, launcher screenshots
+(`NVF_LAUNCHER_SHOT`) and mobile builds are exempt. An open dialog finishes first.
+The warning then precedes new dialogs and blocks only Mods. The missing-master check
+on Play is unchanged.
+
+[design] “Continue for now” starts focused and lasts across page and profile changes
+until the process exits. It writes nothing. Escape does nothing here. “Skip…” asks
+twice, first “Skip for good” and then “Yes, skip it”. Each question focuses Cancel.
+Cancel, Escape or closing a question returns to the warning. Only a successful final
+save dismisses it. A failed save leaves the error on the second question for retry.
+
+[design] In the home `NVForever.ini`, the launcher compares its own channel's
+`[Launcher]` key (`ModsWarningSkippedStable` or `ModsWarningSkippedNightly`) with
+`version()`. Only an exact match suppresses the warning. Missing, zero, malformed or
+older values show it again. Changing channels preserves the other channel's choice.
+Official nightlies get a new `NVF_BUILD_ID` from the workflow. Without a build id,
+`version()` uses `CARGO_PKG_VERSION`, so local builds can keep the skip until the
+release version changes.
+
 ## Where a mod lives
 
 [design] Each mod is one folder under the launcher home's `mods` directory.
@@ -50,11 +73,26 @@ keeps three text files in the home:
   Tags column and its Tags window read it; that window writes it, and so does a
   rename, which carries the mod's tags to its new name [design] (code:
   `fnv_install::mod_tags`, `App::write_mod_tags`).
+- A rename (Rename mod…, refused while the game runs) also carries the mod's
+  `mod-meta/<name>/` folder (its note, install source and installer choices)
+  to the new name; a folder already there under the new name, left by a mod
+  removed earlier, goes into `recycle` first. If that move fails, the mod
+  folder gets its old name back. The new name is then written into every list
+  kept on disk that names the old one: the home's `mod-order.txt` and
+  `mod-locks.txt`, and each launcher profile's `modlist.txt` and `locks.txt`,
+  read and written back in their own forms (order, on/off, locks and
+  separators kept). An MO2 instance's profiles and the dated backups are not
+  changed. A list that cannot be written is named in the page's message
+  [design] (code: `modlist::rename_in_list`, `modlist::move_mod_meta`,
+  `App::rename_in_saved_lists`).
 - `tools.txt`: the Tools tab's outside programs, one a line:
   `name<TAB>path<TAB>arguments<TAB>folder`. A path inside the game folder is
   stored relative to it, forward slashes and all; arguments are split where
   whitespace is outside double quotes [design] (code: `crate::tools`,
   `App::run_tool`).
+- `mod-plugins.txt`: each listed mod's plugins, `mod<TAB>plugin` a line, so a mod
+  whose folder is gone keeps its plugins' places [design] (code:
+  `modlist::read_mod_plugins`, `App::refresh_plugin_notes`).
 - `tools-ack.txt`: the programs whose first Run showed the notice that they may
   change files in the game's `Data` folder and then started, one stored path (as
   in `tools.txt`) a line, sorted. A program not listed, or one whose path

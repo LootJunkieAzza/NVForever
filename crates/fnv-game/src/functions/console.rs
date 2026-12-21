@@ -140,8 +140,8 @@ pub fn registry() -> &'static [(&'static str, ConsoleImpl)] {
         ("PickRefByID", pick_ref_by_id),
         ("SetGameSetting", set_game_setting),
         ("SetStringSetting", set_string_setting),
-        ("GetINISetting", no_ini),
-        ("SetINISetting", no_ini),
+        ("GetINISetting", get_ini_setting),
+        ("SetINISetting", set_ini_setting),
         ("QuitGame", quit_game),
         ("CloseAllMenus", close_all_menus),
         ("SaveGame", save_game),
@@ -308,8 +308,9 @@ fn quest_targets(g: &mut Game, ctx: &ConsoleCtx) -> Vec<QuestTarget> {
 fn door_into(g: &mut Game, cell: FormId, ignores_locks: bool) -> Option<(FormId, [f32; 3])> {
     let direct = g.doors_into(cell);
     let refs = g.world.placed;
+    let destroyed = g.destroyed_refs();
     let graph = g.other.objective_doors.get_or_insert_with(|| crate::quest_targets::DoorGraph::build(refs));
-    let door = crate::quest_targets::outdoor_marker_door(&g.world, graph, &direct, cell, ignores_locks)?;
+    let door = crate::quest_targets::outdoor_marker_door(&g.world, &destroyed, graph, &direct, cell, ignores_locks)?;
     let d = g.world.placed.get(door)?;
     Some((d.cell?, d.pos))
 }
@@ -515,9 +516,10 @@ fn setting_text(s: &Setting) -> String {
 
 /// `SetGameSetting <setting> <value>` (`setgs`): change a game setting for this run. The
 /// value's kind follows the setting's (its Editor ID's first letter). Readers of the game
-/// layer (`World::setting_f32`, `GetGameSetting`) see it; the change is not saved, and
-/// values the engine read at start (from the records) do not change [hypothesis: the
-/// original keeps it until it quits, not in the save].
+/// layer (`World::setting_f32`, `GetGameSetting`) see it, and so do the settings the game
+/// keeps between rounds (detection, awareness timers, combat groups, provocations) on
+/// their next read (`World::settings_generation`, #7365); the change is not saved
+/// [hypothesis: the original keeps it until it quits, not in the save].
 pub fn set_game_setting(g: &mut Game, _ctx: &ConsoleCtx, a: &[String]) -> Result<Vec<String>, String> {
     let (Some(name), Some(v)) = (a.first(), a.get(1)) else { return Err("setgs <setting> <value>".into()) };
     let old = g.world.setting_value(name).cloned().ok_or_else(|| format!("No game setting {name}"))?;
@@ -540,10 +542,28 @@ pub fn set_string_setting(g: &mut Game, ctx: &ConsoleCtx, a: &[String]) -> Resul
     }
 }
 
-/// `GetINISetting` / `SetINISetting`: the engine keeps no INI settings store (the values
-/// it takes from the original's INIs are written into the code where they are used).
-pub fn no_ini(_g: &mut Game, _ctx: &ConsoleCtx, _a: &[String]) -> Result<Vec<String>, String> {
-    Err("INI settings are not built: the engine keeps no store of the original's INI values".into())
+/// A console line's words as the extender's arguments: each a string, its quotes gone.
+fn ini_args(a: &[String]) -> Vec<fnv_script::vm::XVal> {
+    a.iter().map(|w| fnv_script::vm::XVal::Str(w.trim_matches('"').to_string())).collect()
+}
+
+/// `GetINISetting "<setting:section>"`: the INI store the extender's `con_GetINISetting`
+/// reads (`nvse_console::ini_get`), the same line.
+pub fn get_ini_setting(g: &mut Game, _ctx: &ConsoleCtx, a: &[String]) -> Result<Vec<String>, String> {
+    if a.is_empty() {
+        return Err("GetINISetting \"<setting:section>\"".into());
+    }
+    Ok(crate::nvse_console::ini_get(g, &ini_args(a)))
+}
+
+/// `SetINISetting "<setting:section>" <value>`: the store `con_SetINISetting` changes
+/// (`nvse_console::ini_set`); nothing printed, as the extender's.
+pub fn set_ini_setting(g: &mut Game, _ctx: &ConsoleCtx, a: &[String]) -> Result<Vec<String>, String> {
+    if a.len() < 2 {
+        return Err("SetINISetting \"<setting:section>\" <value>".into());
+    }
+    crate::nvse_console::ini_set(g, &ini_args(a));
+    Ok(Vec::new())
 }
 
 // ---- the game ----------------------------------------------------------------------------
@@ -597,6 +617,8 @@ pub fn delete_reference(g: &mut Game, ctx: &ConsoleCtx, _a: &[String]) -> Result
     let what = label(g, r);
     g.extra.entry(r).or_default().marked_for_delete = true;
     g.world.set_deleted(r, true).map_err(|e| e.to_string())?;
+    // What scripts had it do ends with it, as on MarkForDelete (#7043).
+    super::refs::drop_orders(g, r);
     Ok(vec![format!("{what} deleted")])
 }
 
@@ -1153,13 +1175,20 @@ mod tests {
         let (console, other) = unhandled_unused(&j);
         eprintln!("unhandled console functions: {console:?}
 unhandled other vanilla functions: {other:?}");
-        // #5258, #5444, #6306, and #5605 land as independent registrations. Account for whichever are present.
+        // #5258, #5444, #6306, #5605, #7376, #8788 and #9047 land as independent registrations. Account for whichever are present.
         let implemented = [
             "GetWindSpeed",
             "GetIsPlayableRace",
             "GetArmorRatingUpperBody",
             "GetWalkSpeed",
             "ChallengeLocked",
+            "IsContinuingPackagePCNear",
+            "GetTalkedToPCParam",
+            "IsActorEvil",
+            "SameFactionAsPC",
+            "SameRace",
+            "SameRaceAsPC",
+            "GetPCIsClass",
         ]
             .into_iter()
             .filter(|name| super::super::lookup_name(name).is_some())

@@ -193,6 +193,25 @@ root's ECS `Visibility` synchronized with `Rig::shown`.
   left of a 1280 × 960 image. So the screen shows the canvas to about 964 across and 731
   down. NVForever draws the menus into such an image (interface lengths are its pixels)
   and puts it on the screen as it is.
+- **Stock screen bounds** [observed: read-only extraction of the first-person
+  `pipboyarm.nif` and `pipboyarmfemale.nif` from a staged `Fallout - Meshes.bsa`,
+  decoded with `fnvtool nif decode`]. Taking the minimum and maximum of each axis
+  over the 56 screen UVs in each model gave the same corners for both arms,
+  approximately (−0.010453255, 0.001969397) and (0.75292575, 0.7624793).
+- **Wider screen layout** [observed: [2026-12-11 original-game comparison in
+  #7026](https://github.com/LootJunkieAzza/NVForever/pull/7026#issuecomment-7642534976)].
+  Fallout New Vegas 1.4.0.525 with `FalloutNV.esm` alone, xNVSE 6.4.9 and JIP LN
+  57.30 for menu automation. The run started in Doc Mitchell's house and captured
+  Items and Stats in Goodsprings at noon, at 1280 × 720. The as-installed Vanilla
+  Style Pip-Boy 3000 v1.0 male arm retained stock bounds. With its 56 screen UV
+  pairs normalized to [0, 1] on each axis in a synthetic control, the original
+  menu left more unused glass on the right and bottom.
+- **Screen mapping and selection** [design] NVForever uses a zero origin and 0.8
+  extent for every screen mesh and selects one eligible visible screen for
+  the menu material, mouse, touch, map projection and aim aid. Input uses the
+  selected screen's posed geometry and the inverse of the canvas mapping.
+  Clearing the claim allows the flat display even on a stock rig with all
+  screens hidden. The aid uses double precision for UV triangle arithmetic.
 - **Colour** [observed: private job pipboy_special_device_base]: a filled bar in the
   original at noon in Goodsprings, level view, is about (177, 133, 47), dimmer than the
   playtest shots below, about (206, 163, 57) indoors and (201, 161, 54) at dusk. Whether the
@@ -477,8 +496,11 @@ root's ECS `Visibility` synchronized with `Rig::shown`.
   - The selected item (the row under the pointer is selected) at the right
     [documented: places, `inventory_menu.xml`, `item_stats_display.xml`]: its picture
     (ICON) in `IM_ItemIcon` (450, 10, 380 square); its figures in `IM_ItemInfoRect`
-    (385, 340, 446 × 150), cards a third of it wide and high, 10 apart: DAM (WEAP base
-    damage) or DT (ARMO DNAM) at the left, WG and VAL; a weapon's STR (its Strength
+    (385, 340, 446 × 150), cards a third of it wide and high, 10 apart: DAM (the damage
+    a shot does: WEAP base damage at the item's condition and the player's skill, as
+    combat counts it, combat-rules.md §17; observed: the 9mm Pistol's 9, 9, 8, 5 at 100,
+    75, 50, 10 %, #7273) or DT (ARMO DNAM at the item's condition, the share the heading
+    adds up; observed: 10, 8, 6 at 50, 24.8, 0.4 %, #7256, #7272) at the left, WG and VAL; a weapon's STR (its Strength
     requirement) over VAL; the second row CND (a bar 62 in, 15 down, 20 high, 72 short
     of the card) and beside it, two cards and 10 wide, the ammunition ("20ga (2/30)":
     the AMMO short name, then what a clip holds of what is carried over what is
@@ -488,7 +510,15 @@ root's ECS `Visibility` synchronized with `Rig::shown`.
     file's `CI_ValueText` has a `wrapwidth`, documented, its look is not captured]) across
     the three cards on the first free row: an aid item's own effects, apparel's or a
     weapon's enchantment's (EITM), written as the STATS EFF list writes them ("HP +40",
-    "AGL -1") [observed: the owner's ITEMS screenshots, all five tabs]. WG and VAL are
+    "AGL -1") [observed: the owner's ITEMS screenshots, all five tabs]. An apparel
+    enchantment's effect whose conditions fail for the player now is left out, by the
+    check that holds a worn effect inactive (and off the EFF list, #2495): the plain
+    glasses' EnchFourEyesGlasses (Perception +2 only with `HasPerk FourEyes`) show no
+    effects without the trait, the Ballcap with Glasses' EnchFourEyesHat "PER +1" without
+    it and "PER +2" with it [hypothesis, #8387: the original's card is not read yet;
+    observer check 8387-four-eyes-glasses-card]; GetItemEffectString
+    (`Game::item_effect_text`) writes the same. A weapon's enchantment shows every effect
+    [design: its conditions are met against the target it hits, not the player]. WG and VAL are
     the stack's (the Stimpak's VAL 675 is 9 × 75; WG "--" for nothing) [observed: VAL;
     hypothesis: WG].
   - Ammo effect card lines (#2502): see the formatting and shared-card rule below
@@ -498,7 +528,9 @@ root's ECS `Visibility` synchronized with `Rig::shown`.
       hypothesis: formula]: the damage a shot does at the item's condition
       (combat-rules.md §17) times its shots a second (an automatic weapon's fire rate,
       else its attack shots a second, else one), rounded [hypothesis: the GECK wiki's
-      Weapons page names damage and fire rate as the DPS calculator's inputs]. Shown in
+      Weapons page names damage and fire rate as the DPS calculator's inputs]. Since
+      #7273 the card's DPS is (DAM + the critical's share a shot) times its shots a
+      second, as `GetCalculatedWeaponDPS` counts it (combat-rules.md §17). Shown in
       the container and barter figures only: the original's ITEMS page has no DPS card
       (2026-10-24, below) [observed: the owner's ITEMS screenshots].
     - **The weapon's skill badge** (2026-10-24; replaces the ammunition's picture and
@@ -636,8 +668,9 @@ is the top left 85 × 92 of `head.dds`) [observed].
   Without the scripts' game the figures are "--".
 - **Status** (`stats_status_container`, 50, 110, 855 × 482):
   - CND, RAD, EFF down the left, 84 wide, 51 high (font 2 and 20), boxed when pointed
-    at, boxed and filled when chosen [documented]. The hardcore buttons (H2O, FOD, SLP)
-    under them are not built.
+    at, boxed and filled when chosen [documented]. This hand-built page does not draw the
+    hardcore buttons (H2O, FOD, SLP) under them; the page drawn from its file (on by
+    default) shows them in Hardcore (§5.1.3, `engine/nvf-play/src/tiles/stats_menu.rs`).
   - Hints at the top right, right-aligned at 900, a slot 51 high each: "(9) Stimpak S)",
     the limb-switch hint, "(3) Doctor's Bag E)"; on RAD "RadAway
     A)", "Rad-X X)" [documented: places, `_PCButton_*`; observed: the words; hypothesis:
@@ -653,7 +686,9 @@ is the top left 85 × 92 of `head.dds`) [observed].
     on the bar, word or picture uses a Stimpak on that limb outside Hardcore, or a Doctor's
     Bag on that limb in Hardcore); E or the Doctor's Bag hint uses one on every limb outside
     Hardcore, and in Hardcore on the limb hovered or chosen (or every limb when none is
-    aimed). An item is not used when it would not heal: a Stimpak on the body at full health,
+    aimed). An item is not used when it would not heal: a Stimpak on the body at full health
+    (even with a limb hurt, which the body's Stimpak would mend by a share: whether the
+    original refuses it then is observer check 9002-cnd-stimpak-at-full-health, #9002),
     on a limb that is whole, a Stimpak on a limb in Hardcore mode (it mends no limb there
     [observed: FalloutNV.esm help text, "In Hardcore Mode, a Doctor's Bag or an actual
     doctor is required"]), a Doctor's Bag on a limb that is whole, or on the body with no
@@ -674,7 +709,9 @@ is the top left 85 × 92 of `head.dds`) [observed].
     `stats/mod.rs::use_hints`; #1899] On RAD, keyboard A and controller A/Cross both
     belong to RadAway while its hint is shown: use one carried item through the inventory's
     `ItemUsed` path and stay on Status > RAD. With none carried the hint is dim and
-    the press uses nothing and still stays on RAD. Rad-X remains unimplemented.
+    the press uses nothing and still stays on RAD. Rad-X is not used from RAD: its hint
+    stays dim and X does nothing [design]; whether the original uses it there is observer
+    check 7748-rad-x-from-the-stats-rad-page [hypothesis].
     A press that opened the page or changed its tab or frame is spent: the view's
     keys do not act on that frame, so A stepping from S.P.E.C.I.A.L. back to a Status
     left on RAD uses no RadAway [design: `stats/mod.rs::prepare`]. A box over the
@@ -784,7 +821,7 @@ is the top left 85 × 92 of `head.dds`) [observed].
   `perk=<FormID>` / `fame=<FormID>=<n>` to give the player something to show; each step and each selection is logged ("pipboy stats:
   Skills: Science 15 selected"), and a summary when a tab is drawn ("pipboy stats: LVL 1,
   HP 200/200, AP 80/80, XP 0/200; 7 S.P.E.C.I.A.L., 13 skills, …").
-  [design: `tools/smoke/scenarios.toml`, `engine/nvf-play/src/test_aid.rs`]
+  [design: `tools/smoke/scenarios/`, `engine/nvf-play/src/test_aid.rs`]
   `pipboy-stats-rad-radaway` presses real keyboard A on RAD with RadAway carried,
   requires its use and forbids a General-tab log. `pipboy-stats-cnd-limb-pad`
   uses `NVF_PLAY_TEST_KEYS=24:pad-X,25:pad-X`: a synthetic controller's West button
@@ -1106,6 +1143,13 @@ deprivation, which the arrows of H2O, FOD and SLP read (`stats_h20_arrow`, `stat
 `menus\main\stats_menu.xml`, 2026-12-07, #6524; before, a need was written to `user1` on its own
 page and its arrow stayed at 0]; `user2` 1000, the maximum;
 `user3`, `user4`, `user9`, `user10`, `_meter_height` stay the file's.
+The file binds the figures `stats_player_rads/string` and `stats_player_h20`, `_hunger`, `_sleep`
+`/string` with a `<copy>` of `StatsMenu/user1` and `user11`..`user13` [observed: the file,
+#9273]. Those traits hold the value as it is, fraction and all, for the arrow's place; the code takes
+the copy off each figure and writes the figure itself, a whole number, half away from zero, none
+below 0.5 (`model::meter_figure`, the hand-built page's RAD figure too) [design: the copy printed
+every tick's decimals, #9273; hypothesis: how the original rounds, and whether its value traits
+hold whole numbers, observer check 9273-meter-figure-rounding].
 
 | Tile and trait | Code writes | From [design] |
 |---|---|---|
@@ -1117,13 +1161,13 @@ page and its arrow stayed at 0]; `user2` 1000, the maximum;
 | `stats_player_name/string` | "<name> - <`sStatsLVLAbbrev`> <level>": the hand-built page's "Level" is off the original's screen, so the setting's word | `Snapshot` |
 | hint `button_text/string` | a count in parentheses when some are carried, the item's name from its record | `model::hint_text`, `Hints` |
 | hint `_PCButtonText` | the key: `sPCMenuHintS`, `E`, `A`, `X`, with a controller the button's | `pad::game_hint` |
-| hint `target` | `Hints::lit` [owner 2026-10-27]: the file's alpha follows it, and a dim hint lets the pointer through, so behind the switch it cannot be clicked to be told why not; `brightness` is no signal [observed: the runs] | the hand-built rule of when; the original lights RadAway and Rad-X too, which are not used from here |
+| hint `target` | `Hints::lit` [owner 2026-10-27]: the file's alpha follows it, and a dim hint lets the pointer through, so behind the switch it cannot be clicked to be told why not; `brightness` is no signal [observed: the runs] | the hand-built rule of when; the original lights RadAway and Rad-X too; Rad-X is not used from here, whether the original uses it is observer check 7748-rad-x-from-the-stats-rad-page [hypothesis] |
 | hint `visible` | CND's two on CND, RAD's two on RAD, none else [observed: the runs] | `StatusShown` |
 | `stats_rad_resist_level/string`, `stats_player_rads/string` | "<n>%"; the rads, empty at 0 [observed: the runs] | `Snapshot` |
 | `stats_rads_mid/string`, `stats_rads_max/string` | 500 and 1000 [observed: the runs' shot] | `stats::RAD_MAX` |
 | `stats_player_h20`, `_hunger`, `_sleep` `/string`; each `_mid`, `_max` | the need's figure, the same scale [observed: the runs, RAD's numbers on all three pages] | `Snapshot::needs` |
 | `stats_effects_container` rows from `stats_effects_template` | `listindex`, `stats_effect_name/string`, `stats_effect_string/string`, `user2` true but on the last row (its divider [documented: the file]), in name order | `Snapshot::effects`; the hand-built page keeps the model's order |
-| `stats_effects_container/height` | the rows' total, for the file to centre [observed: the runs, 168 at 3 rows], up to what its area holds; more are cut, not scrolled, as on the hand-built page | the rows' heights |
+| `stats_effects_container/height` | the rows' total, for the file to centre [observed: the runs, 168 at 3 rows], up to what its area holds; more are cut, not scrolled, as on the hand-built page. A file that places row 0 below the list's top (its `y` past `_y`) has that lead added and taken from the area, so a list that crops keeps row 0 [design, #8719; observer check 8719-eff-list-in-a-ui-mod] | the rows' heights |
 | `stats_no_effects/visible` | true on EFF with no rows [observed: the runs] | words the file's |
 
 The arrow's place is the file's from the root's two values [observed: the runs: the zero-to-full span
@@ -1350,6 +1394,15 @@ fonts) and the owner's five DATA screenshots (§1), compared at 1280 × 720 with
   ("Travel Enter)", "Set Active Enter)", "Tune In Enter)", "Place Marker X)"), Misc "Notes
   R)" while the challenges showed, and the hints were whole boxes right-aligned 10 short
   of 855.
+  - **Show Location** (#9044): opens the World Map centred on the selected quest's first
+    objective target shown and not done (the selected row, not the active quest), with
+    that quest's markers drawn beside the active quest's until the Pip-Boy goes down, and
+    the highlight box on the target; a target indoors is shown at the door outdoors into
+    its interior, as the active quest's marker is; a quest with no target on this map
+    family leaves the map as it was (`pipboy data: Show Location: quest … has no target
+    on this world map`) [hypothesis: the owner's play of the original; which objective is
+    "current" with several, and whether the quest also becomes the one marked, are
+    observer check 9044-show-location]. Before 2026-12-19 it only turned to the World Map.
   - **Dim** [design]: what does nothing now: Travel with no Travel target (below), Next
     Challenge (not built; X logs `pipboy data: NextChallenge is not built`), the
     make-active hint on a quest done or with none selected. Place Marker was dim until
@@ -1952,6 +2005,21 @@ takes as the picture the rows' texture coordinates are of [design: the file has 
 | The player's arrow | `MM_LocalMapCursor`: `_x`/`_y`, `rotateangle` the negated heading and picture angle (`-data::arrow_turn`), `visible` 1 (the file's 0) | Turned about its middle by the file's axis traits. |
 | The highlight box | as on the World Map, its name a door's place name or a marker's | No reputation line. |
 
+**Stock headline/tab overlap verdict** [documented: installed `Fallout - Misc.bsa`,
+sha256 `61a2fdcff07eda5a19ceea6bb9cf661b250d36a231818e33d3d23be94f9299c2`,
+`map_menu.xml` extracted with `fnvtool`; re-verified 2026-12-09]: the tiles are
+`MM_MainRect` (y 50, height 650), `MM_HeadlineRect` (height 50, no own vertical
+offset, spanning 50–100), `MM_LocalMap_ClipWindow` (y 50 relative to the main
+rect, height 500, spanning 100–600) and `MM_Tabline` (y 650). The headline
+shares only a boundary with the map and the tabs start 50 units below it:
+**no overlap at either edge**. [design, #7019] On the Local Map only,
+`order_local_map` draws the visible headline subtree over the map when it
+crosses the window’s top edge, and the visible tab subtree when it crosses
+the bottom edge. The final piece indices determine draw order. Terrain,
+markers and the player arrow retain their relative order and existing clips,
+so they can remain visible through gaps in the bars. Unrelated pieces keep
+their slots. The stock layout and World Map keep their existing order.
+
 **The World Map's input** [design]: the tiles take the tabs and the hints (T8, as on the other
 tabs); the map's drag, the wheel's zoom, the controller's sticks, the highlight box and picking
 (the nearest marker within reach, a click a press and release with little movement), Enter and the
@@ -2246,7 +2314,7 @@ and the disabled-warm path keep their opening-frame sound. A cancelled hidden op
 has no access sound.
 The treatment's visible log is independent of when its layers were prepared.
 
-[design: `tools/smoke/scenarios.toml`, `engine/nvforever/src/pipboy_ready.rs`]
+[design: `tools/smoke/scenarios/`, `engine/nvforever/src/pipboy_ready.rs`]
 Run `pipboy-first-open` and `pipboy-first-open-no-warm`, then the unchanged
 `pipboy-screen-menu` and `pipboy-screen-menu-unworn`. `NVF_PLAY_TEST_PIPBOY_DRAW=1`
 installs the logging system only for the aid. Its first visible render report is
@@ -2265,7 +2333,7 @@ actual queued main entries and prepass cache, excluding the world's. IDs are loc
 each run. Both scenarios enable shader definitions and the submission report.
 
 [design: `engine/nvforever/src/pipboy_ready.rs`, `engine/nvf-play/src/pipboy.rs`,
-`ui_sounds.rs`, `tools/smoke/scenarios.toml`]
+`ui_sounds.rs`, `tools/smoke/scenarios/`]
 `pipboy-first-open` asserts that the first report after pose restoration has every
 shape prepared, bound and uploaded (shapes still out of view aren't queued yet), that a
 later report has at least 15 queued and all of those ready, and forbids the first-raise

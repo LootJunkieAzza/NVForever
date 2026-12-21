@@ -55,7 +55,10 @@
 //!   itself an ally or friend of that actor. It holds a grudge as an assaulted actor does
 //!   and is alarmed at the attacker's position. Actors sharing a faction, or placed from
 //!   the same base form, count as allies [engineering choice, as `would_attack` never
-//!   lets them fight each other]. Only a fight the ally did not start alone is taken
+//!   lets them fight each other], except kin only by factions that are no side of a
+//!   fight, where just one of the two has a faction that names reactions
+//!   (`Game::help_reaction`, `GameData::divided_faction`, #8576:
+//!   they take no side for each other). Only a fight the ally did not start alone is taken
 //!   up: not one a script gave it (StartCombat) against a player who has not hit it and
 //!   whom it would leave alone otherwise (`Game::unprovoked_scripted_fight`; no alarm
 //!   either, `crate::combat_group`) [hypothesis: Assistance answers an ally being
@@ -267,6 +270,9 @@ pub struct Provocations {
     pub attacked: std::collections::BTreeSet<FormId>,
     pub notes: Vec<Note>,
     pub settings: Option<Settings>,
+    /// The [`fnv_sim::World::settings_generation`] `settings` were read at: a game
+    /// setting changed since (SetNumericGameSetting, `setgs`) reads them again (#7365).
+    pub settings_generation: u64,
     /// Aggro radius warnings each actor gave the player inside its radius, and when it
     /// gave the last (`crate::aggro`).
     pub aggro_warnings: std::collections::BTreeMap<FormId, (u32, f64)>,
@@ -321,7 +327,12 @@ pub fn helps(assistance: i64, relation: i64) -> bool {
 }
 
 impl Game<'_> {
-    fn provocation_settings(&mut self) -> Settings {
+    pub(crate) fn provocation_settings(&mut self) -> Settings {
+        let generation = self.world.settings_generation();
+        if self.provocations.settings_generation != generation {
+            self.provocations.settings_generation = generation;
+            self.provocations.settings = None;
+        }
         match self.provocations.settings {
             Some(s) => s,
             None => {
@@ -342,10 +353,10 @@ impl Game<'_> {
         // Another co-op player's actor stands where the player does (`Game::as_player`).
         let (actor, other) = (self.as_player(actor), self.as_player(other));
         let frenzied = self.is_frenzied(actor) || self.is_frenzied(other);
-        if !frenzied && other == FormId::PLAYER_REF && self.extra.get(&actor).is_some_and(|e| e.teammate) {
+        if !frenzied && other == FormId::PLAYER_REF && self.has_teammate_flag(actor) {
             return ALLY;
         }
-        if !frenzied && actor == FormId::PLAYER_REF && self.extra.get(&other).is_some_and(|e| e.teammate) {
+        if !frenzied && actor == FormId::PLAYER_REF && self.has_teammate_flag(other) {
             return ALLY;
         }
         // Two teammates are allies too: each stands "as if in the player faction"
@@ -362,6 +373,19 @@ impl Game<'_> {
             return ALLY;
         }
         NEUTRAL
+    }
+
+    /// How `helper` stands to `victim` for taking up its fights (Assistance, and the
+    /// alarms of `crate::combat_group`): [`Game::reaction_to`], except that kin only by
+    /// factions that are no side of a fight, where just one of the two has a faction
+    /// that names reactions, are Neutral here (`Game::kin_takes_no_side`)
+    /// [engineering choice, #8576].
+    pub fn help_reaction(&self, helper: FormId, victim: FormId) -> i64 {
+        let relation = self.reaction_to(helper, victim);
+        if relation == ALLY && self.kin_takes_no_side(self.as_player(helper), self.as_player(victim)) && faction_relation(self, helper, victim) == NEUTRAL && !(self.is_teammate(helper) && self.is_teammate(victim)) {
+            return NEUTRAL;
+        }
+        relation
     }
 
     /// Whether `helper` stays out of `victim`'s fight (a Cowardly helper, module notes);
@@ -405,14 +429,18 @@ impl Game<'_> {
         let state = self.awareness.state(actor);
         let in_combat = state.in_combat();
         let relation = self.reaction_to(actor, by);
+        // A friend or ally a script told to ignore friendly hits ignores them before an Evil
+        // faction's area alert is weighed: SetIgnoreFriendlyHits 1 is the script's word for
+        // this actor, the alert (#1538) a rule for the faction's members at large [design,
+        // #7368].
+        if matches!(relation, ALLY | FRIEND) && self.extra.get(&actor).is_some_and(|e| e.ignore_friendly_hits) {
+            self.provocations.notes.push(Note::Ignored { actor, by, why: "it ignores friendly hits" });
+            return false;
+        }
         let area = self.evil_area_alert(actor);
         let hits = match relation {
             _ if area => 1,
             ALLY | FRIEND => {
-                if self.extra.get(&actor).is_some_and(|e| e.ignore_friendly_hits) {
-                    self.provocations.notes.push(Note::Ignored { actor, by, why: "it ignores friendly hits" });
-                    return false;
-                }
                 let allowed = hits_allowed(&s, relation, in_combat).unwrap_or(0.0);
                 match self.count_friendly_hit(actor, by, relation, allowed, in_combat) {
                     Some(hits) => hits,
@@ -669,7 +697,7 @@ impl Game<'_> {
                         a
                     }
                 };
-                if !helps(assistance, self.reaction_to(helper, victim)) {
+                if !helps(assistance, self.help_reaction(helper, victim)) {
                     continue;
                 }
                 if self.stays_out(helper, victim) {

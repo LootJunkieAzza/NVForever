@@ -127,6 +127,13 @@ pub struct Jip2State {
     /// Actors GetActorVelocity follows: last position and the velocity from it.
     pub velocity: HashMap<FormId, ([f32; 3], [f32; 3])>,
     pub velocity_time: f64,
+    /// Engine-synced physics velocities for characters (game units/s, world axes),
+    /// preferred over frame-to-frame position diffs by actor velocity getters [design].
+    /// The engine fills it each frame for the actors in `velocity_asked` only.
+    pub phys_velocity: HashMap<FormId, [f32; 3]>,
+    /// The actors a velocity getter has asked about (`Game::actor_velocity`): the ones the
+    /// engine syncs into `phys_velocity`, so a frame no script asks costs nothing [design].
+    pub velocity_asked: HashSet<FormId>,
     /// Monotonic frame counter advanced once per `Game::expire_aux_timers` tick for
     /// frame-counting aux timers (`flags & 4 == 0`) [design].
     pub aux_timer_frames: u64,
@@ -176,6 +183,8 @@ impl Game<'_> {
     /// 2026-11-24, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, probes
     /// `w4c_a02_set_in_chargen_menus`, `w4c_a02_chargen_all_menus`, `w4c_a02b_set_in_chargen_xp`
     /// (`wave4c_extenders.json`), and `w4d_01_tagskills_chargen` (`wave4d_extenders.json`)].
+    /// Contested rule, docs/handoff/contested-rules.md (#7902): change it only with newer evidence there.
+    /// contested-rule: is-in-chargen [observed: w4c_a02_set_in_chargen_menus, w4c_a02_chargen_all_menus, w4c_a02b_set_in_chargen_xp, w4d_01_tagskills_chargen] [hypothesis: the new game's own character creation]
     pub fn is_in_chargen(&self) -> bool {
         use crate::game::menus;
         self.menu_open(menus::TAG_SKILLS)
@@ -199,6 +208,27 @@ impl Game<'_> {
         }
         let k = keyword.to_ascii_lowercase();
         direct.is_some_and(|s| s.contains(&k)) || inherited.is_some_and(|s| s.contains(&k))
+    }
+
+    /// An actor's current world-space velocity (game units/s): the physics velocity
+    /// ([`Game::phys_actor_velocity`]) when there is one, otherwise the frame-to-frame
+    /// position difference fallback (`jip2.velocity`, tracked from the first query).
+    /// Marks `a` as asked about, so the engine syncs its velocity from then on.
+    pub fn actor_velocity(&mut self, a: FormId) -> [f32; 3] {
+        self.jip2.velocity_asked.insert(a);
+        if let Some(v) = self.phys_actor_velocity(a) {
+            return v;
+        }
+        let here = self.ref_pos_rot(a).map(|p| p.0).unwrap_or([0.0; 3]);
+        self.jip2.velocity.entry(a).or_insert((here, [0.0; 3])).1
+    }
+
+    /// An actor's physics velocity (game units/s, world axes): the one the engine synced
+    /// this frame (`jip2.phys_velocity`), else the lent physics answerer's
+    /// (`crate::phys_ask`, the first question about an actor in a script tick); `None`
+    /// headless or for an actor with no character.
+    pub fn phys_actor_velocity(&self, a: FormId) -> Option<[f32; 3]> {
+        self.jip2.phys_velocity.get(&a).copied().or_else(|| crate::phys_ask::velocity(a).flatten())
     }
 
     /// GetActorVelocity's followed actors move on (`Game::tick`).
@@ -450,15 +480,27 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let a = subject.unwrap_or(FormId::PLAYER_REF);
             yes(g.senses.motion.get(&a).is_some_and(|m| m.in_air))
         }
-        // Units per second on the axis (none given: the speed), measured frame to frame
-        // from the first call on [hypothesis: the first call gives 0].
+        // Units per second on the axis (none given: the speed), from live physics velocity
+        // when synced, otherwise measured frame to frame from the first call on [design].
+        // The physics velocity is the character's own, not how far its feet moved over the
+        // frame: the horizontal velocity its last step asked for, unless what the world let
+        // through was shorter than 95 % of it, then that (`fnv_phys::character`); its
+        // vertical speed; a pending SetActorVelocity override laid over both. So it can
+        // differ from how the feet moved: when a wall turned the step but let 95 % of its
+        // speed or more through (the direction, and so a single axis, can then differ more
+        // than the speed), on a frame with no physics step, or with an override not yet
+        // stepped.
         "getactorvelocity" => {
             let a = subject.unwrap_or(FormId::PLAYER_REF);
-            let here = g.ref_pos_rot(a).map(|p| p.0).unwrap_or([0.0; 3]);
-            let v = g.jip2.velocity.entry(a).or_insert((here, [0.0; 3])).1;
+            let v = g.actor_velocity(a);
             let axis = match args.first() {
-                Some(XVal::Str(s)) => s.to_ascii_uppercase(),
-                Some(XVal::Num(n)) => match *n as i64 { 88 => "X".into(), 89 => "Y".into(), 90 => "Z".into(), _ => String::new() },
+                Some(XVal::Str(s)) => s.trim().to_ascii_uppercase(),
+                Some(XVal::Num(n)) => match *n as i64 {
+                    88 | 120 => "X".into(),
+                    89 | 121 => "Y".into(),
+                    90 | 122 => "Z".into(),
+                    _ => String::new(),
+                },
                 _ => String::new(),
             };
             XVal::Num(f64::from(match axis.as_str() {
@@ -628,7 +670,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // `name [form]`: the base's name [observed: on the base and on its references].
         "lnsetname" => {
             let Some(f) = form(args, 1).or(subject).map(|f| base(g, f)) else { return Some(Ok(zero)) };
-            g.name_overrides.insert(f, text(args, 0));
+            g.set_name_override(f, text(args, 0));
             zero
         }
         "getkiller" => XVal::Ref(subject.and_then(|a| g.extra.get(&a)).and_then(|e| e.killer).map_or(0, |k| k.0)),

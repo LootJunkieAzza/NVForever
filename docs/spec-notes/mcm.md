@@ -4,9 +4,26 @@ The Mod Configuration Menu (MCM) is a mod: its own menu files (`menus\prefabs\MC
 included into `StartMenu`) and its own scripts (`The Mod Configuration Menu.esp`) draw
 the window and run it. A mod that wants a page talks to MCM only through traits of the
 `StartMenu/MCM` tile tree, with the extender's UI functions, as MCM's author describes in
-his guide for mod authors. NVForever does not reimplement MCM: it runs MCM's files and
-scripts (menu-xml.md §10) and has to give them, and the mods' scripts, what the original
-engine and extender give. This note lists what the guide asks of a menu, item by item, and
+his guide for mod authors. By default, NVForever still runs MCM's files and scripts
+(menu-xml.md §10) and gives them, and the mods' scripts, what the original engine and
+extender give. Following the maintainer decision on #8811 (2026-12-20), an opt-in **Native
+MCM** (`GameConfig::native_mcm`, off by default, #8809) is planned; when the real MCM is
+installed:
+
+- With Native MCM **off** (default): completely unchanged — MCM's own XML
+  (`menus\prefabs\MCM\*.xml`), `The Mod Configuration Menu.esp` quests, and MCM Extender
+  runner scripts run and draw the real MCM window as before.
+- With Native MCM **on**: when `StartMenu` opens (`ui_loading`),
+  `fnv_ui::mcm_virtual::ensure_virtual_mcm` unloads any external `StartMenu/MCM` subtree
+  included from `MCM.xml` (including duplicate `MCM` siblings) and replaces it with a
+  single hidden (`<visible>0</visible>`) virtual 19-child `StartMenu/MCM` tree, while
+  holding back `The Mod Configuration Menu.esp` quests and external MCM Extender runner
+  scripts (preserving the real plugin's FormIDs for existing saves). Two windows never draw
+  at once: the external MCM window is unloaded and the hidden virtual tile tree is not
+  drawn; it acts strictly as a headless trait-handshake surface for legacy mod scripts
+  while a later PR in the #8809 series wires the native Bevy Mods UI.
+
+This note lists what the guide asks of a menu, item by item, and
 says where NVForever stands on each.
 
 Sources: [documented: MCM Guide v6 (Pelinor, 2012-05-10), the owner's copy, kept
@@ -182,3 +199,74 @@ at 6 s, the pointer aid (`NVF_PLAY_TEST_POINTER`, interface units) on MCM's line
   the row reads `_value 0` with its box cleared. The setting is kept in the mod's INI
   (SetModINI): the next run started from 0 and the click set 1. Smoke scenario
   `pause-mods-page-set-value` repeats this on the owner's plain MCM install.
+
+## 6. The blank Mods page's regression suite (issue #7901)
+
+The Mods page went blank nine times for nine reasons (#2298, #2944, #3283/#4722, #3916 twice,
+#5446, #5900, #6455, #6798). `engine/nvf-play/src/pause/mods_page_regressions.rs` has one
+test per reason, each asserting what the page shows (MCM's window open, the listed mods' rows,
+a mod's options on their rows, the pause column drawn). It needs no game data: the stand-in
+load order (an `MCM` quest, an MCM mod in Just Assorted Mods' way, an MCM Extender-style JSON
+loop) and the menu files (the original's start menu shape, MCM's window injected by a UIO
+list, a Vanilla UI Plus-style `_Has360Controller`) are written for the tests in the shapes
+this note describes [design]. The table at the top of that file maps each test to its report
+and the pull request that fixed it.
+
+## 7. Opt-in Native MCM mode [design]
+
+Following the maintainer decision on #8811 (2026-12-20), NVForever plans an opt-in **Native
+MCM** (#8809). NVForever's default behavior remains running MCM's own files and scripts
+through `StartMenu` (`tiles::mods`) unchanged.
+
+PR 1/4 (#8811) introduces `GameConfig::native_mcm` (`false` by default) in
+`crates/fnv-game`, exercised by unit and integration tests. It does **not** add any
+`engine/` switch or Bevy UI: the user-facing `[UI] NativeMCM` / `NVF_PLAY_NATIVE_MCM`
+opt-in switch and native Bevy Mods UI are added in a later PR of the #8809 series (PR 4/4)
+[design].
+
+When Native MCM is **off** (the default), unmodded vanilla sessions and modded sessions
+with external MCM files are unchanged: `GetModIndex`, `IsModLoaded`, `BuildRef`, global
+reads, `StartMenu` loading, Script Runner execution, and `tiles::mods` behave identically
+to baseline `main`.
+
+### 7.1 Clean-room provenance and epistemic status of Native MCM contracts
+
+No extender or MCM DLL code or proprietary source was consulted. Each contract element
+used by opt-in Native MCM is classified separately:
+
+- **Existing cited evidence in this note (§1, §2.1–§2.5):**
+  - Plugin filename `The Mod Configuration Menu.esp`, `MCMMods` `FLST` local ID `0x0AE6`
+    (`2790`), `BuildRef` / `ListAddForm` registration, and `MenuMode 1013` polling (§1,
+    §2.2).
+  - `StartMenu/MCM` trait handshake (`_Menu`, `_ActiveMod`, `_ActiveMenu`,
+    `_ActiveSubMenu`, `_ActiveOption`, `_Reset`, `_NewValue`, `_Default`, `_DefaultScale`,
+    `_ShowScale`, `_ShowList`, `_Value`, `_Value1`–`_Value3`, `Min`/`Max`/`Increment`/
+    `Decimal`, `MCM_Options/_columns`, `MCM_Options/_optionID`, `MCM_Info/string`,
+    `MCM_ModList/Mod1..23`, `MCM_ModList/SubMenu1..10`) and 1-based positional paths
+    `*:1` (`MCM_Options`), `*:2` (`MCM_Scale`), `*:3` (`MCM_List`), `*:4` (`MCM_Trigger`),
+    `*:5` (`MCM_ModList`), `*:8` (the title panel), `*:9` (`MCM_Info`) (§1, §2.1–§2.5).
+  - External MCM Extender Script Runner entrypoint `gr_mcmextender.txt` and `$token`
+    translation lookup under `MCM\Translations\<mod>.ini` (§2.5).
+- **`[hypothesis]` items (pending a committed original-game probe or cited public spec):**
+  - `MCMVersion` `GLOB` local ID `0x0B0D` (`2829`), returned version `1.5`, and
+    `StartMenu/MCM/_MCM` value `1.5` (observer check 8809-mcm-version-global-and-trait).
+  - Exact internal tile spelling `MCM_ModTitle` (and child names `ModTitle1`/`ModTitle2`)
+    for documented positional slot `*:8`, positional child slots beyond those named in §1
+    (`*:6` `MCM_BG`, `*:7` `MCM_Bracket`, `*:10`–`*:19` `MCM_Back`..`MCM_Version`), and
+    slot capacities `Option1..36` / `Item1..20`
+    (observer check 8809-mcm-tile-tree-slots-and-capacities).
+  - Secondary MCM Extender runner filenames `gx_mcmextender.txt` and `ln_mcmextender.txt`
+    (observer check 8809-mcm-extender-secondary-runners).
+- **`[design]` items (NVForever's own opt-in engineering choices):**
+  - Virtual 19-child `StartMenu/MCM` tree mounted only when `GameConfig::native_mcm` is
+    explicitly enabled (`fnv_ui::mcm_virtual::ensure_virtual_mcm`).
+  - Synthetic mod index `0xFE` (`254`) when `The Mod Configuration Menu.esp` is absent
+    **and** load-order index `254` is unoccupied; if a 255-plugin load order already
+    occupies index `254`, synthetic activation is refused so real plugin FormIDs are never
+    aliased (`fnv_game::mcm_shim::synthetic_shim_active`).
+  - When `GameConfig::native_mcm` is explicitly enabled and the real plugin or external
+    runner files are present, unloading any external `StartMenu/MCM` subtree (and any
+    duplicate `MCM` siblings) in favor of the single hidden virtual tree while suppressing
+    `The Mod Configuration Menu.esp` quests and the external MCM Extender runner files so
+    two windows never draw at once and external polling scripts do not race the native
+    driver (preserving the real plugin's FormIDs for existing saves).

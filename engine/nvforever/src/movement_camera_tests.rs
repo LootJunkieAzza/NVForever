@@ -156,9 +156,9 @@ impl Fixture {
             assert!(camera.tracks.iter().any(|(name, _)| name == "Camera1st"));
             assert!(ctx.clip("meshes/OwnedThird.kf").is_some());
             Body {
-                worn: Vec::new(), biped_models: Default::default(), look: None, change: Default::default(), female: false, scale: 1.0,
-                third: build_rig(&mut commands, parent, &world, &mut ctx, &a, View::Third, None).unwrap(),
-                first: Some(build_rig(&mut commands, parent, &world, &mut ctx, &a, View::First, None).unwrap()),
+                worn: Vec::new(), biped_models: Default::default(), look: None, change: Default::default(), first_person_body: false, female: false, scale: 1.0,
+                third: build_rig(&mut commands, parent, &world, &mut ctx, &a, View::Third, None, false).unwrap(),
+                first: Some(build_rig(&mut commands, parent, &world, &mut ctx, &a, View::First, None, false).unwrap()),
                 first_addons: Vec::new(),
             }
         }).unwrap();
@@ -282,6 +282,44 @@ fn movement_camera_ecs_preserves_then_releases_a_cinematic_fade() {
     for _ in 0..6 { f.frame(0.05); }
     assert!(f.app.world().resource::<PlayerIdles>().first.is_empty());
     assert!(!f.held());
+}
+
+/// #6148 (TTW's birth scene, CG00 stage 100): `player.RemoveScriptPackage` takes off the
+/// package whose Loop Forever idle turns the view, and in the same frame CG01 moves the
+/// player to another cell. The actual `idles::drive` and body step stop the idle and give
+/// the view back within its fade-out, at the new place, instead of holding it there.
+#[test]
+fn a_removed_script_package_lets_go_of_the_view_also_with_a_move_in_the_same_frame() {
+    const WHEELOUT: FormId = FormId(0xB01);
+    let mut f = Fixture::new();
+    f.lock_movement(true);
+    fn game(f: &mut Fixture) -> &mut fnv_game::Game<'static> {
+        f.app.world_mut().resource_mut::<crate::residents::Residents>().into_inner().own_game().unwrap()
+    }
+    {
+        let g = game(&mut f);
+        let e = g.extra.entry(FormId::PLAYER_REF).or_default();
+        (e.script_package, e.current_package) = (Some(WHEELOUT), Some(WHEELOUT));
+        g.ask_idle(FormId::PLAYER_REF, FormId(CINEMATIC), fnv_game::idles::IdleSource::PackageBegin);
+    }
+    f.frame(0.0);
+    for _ in 0..4 { f.frame(0.05); }
+    assert!(f.held(), "the package's Loop Forever idle holds the view");
+    // One frame: RemoveScriptPackage (as `functions::actor::remove_script_package` leaves
+    // the game) and a MoveTo far away.
+    {
+        let g = game(&mut f);
+        let e = g.extra.get_mut(&FormId::PLAYER_REF).unwrap();
+        (e.script_package, e.current_package) = (None, None);
+        g.package_idle_stops.push((FormId::PLAYER_REF, WHEELOUT));
+    }
+    f.app.world_mut().resource_mut::<Player>().placed = Some([3000.0, 3000.0, 0.0]);
+    f.frame(0.05);
+    assert!(game(&mut f).package_idle_stops.is_empty(), "the engine took the stop");
+    assert!(f.app.world().resource::<PlayerIdles>().first.playing().is_none(), "the idle is stopped at once");
+    for _ in 0..6 { f.frame(0.05); }
+    assert!(!f.held(), "the view is the player's again");
+    assert!(f.app.world().resource::<PlayerIdles>().first.is_empty());
 }
 
 #[test]

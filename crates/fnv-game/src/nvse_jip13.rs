@@ -6,9 +6,9 @@
 //! docs/spec-notes/jip-physics-13.md].
 //!
 //! The engine's physics answers through a view of the references the scripts asked about
-//! ([`Game::phys_watched`], [`Game::set_phys_view`]): a reference's first ask finds
-//! nothing and the view follows from the next frame [hypothesis: as the node functions'
-//! scene mirror, `crate::nif_blocks`]. What scripts change goes to the engine as requests
+//! ([`Game::phys_watched`], [`Game::set_phys_view`]); a reference's first ask is answered
+//! at once by the engine's lent answerer (`crate::phys_ask`, #7900), and without one it
+//! finds nothing and the view follows from the next frame. What scripts change goes to the engine as requests
 //! ([`Game::take_phys_requests`]).
 
 use crate::game::{Game, RunCtx};
@@ -78,6 +78,9 @@ pub enum PhysRequest {
     /// An actor is shoved along `dir` (unit, game x y) at `speed` game units a second
     /// without falling.
     Shove { r: FormId, dir: [f32; 2], speed: f32 },
+    /// One-frame per-axis velocity override on an actor, game units a second, world axes
+    /// (`SetActorVelocity`) [documented: GECK wiki SetActorVelocity].
+    ActorVelocity { r: FormId, velocity: [Option<f32>; 3] },
 }
 
 /// SynchronizePosition's follow: the reference kept at the target's node.
@@ -261,7 +264,13 @@ impl Game<'_> {
     }
 
     fn view(&mut self, r: FormId) -> Option<&PhysView> {
-        self.other.jip13.watched.insert(r);
+        // The first question about `r`: the engine's answerer, when one is lent, tells its
+        // physics now, so the answer does not wait for the next frame (#7900).
+        if self.other.jip13.watched.insert(r) && !self.other.jip13.views.contains_key(&r) {
+            if let Some(Some(v)) = crate::phys_ask::view(r) {
+                self.other.jip13.views.insert(r, v);
+            }
+        }
         self.other.jip13.views.get(&r)
     }
 
@@ -397,17 +406,23 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             let Some(r) = subject else { return Some(Ok(zero)) };
             let v = match g.moving_body(r, "*") {
                 Some((_, b)) => b.linvel,
-                None => g.jip2.velocity.get(&r).map_or([0.0; 3], |(_, v)| *v),
+                None => g.actor_velocity(r),
             };
             match axis(args, 0) {
                 Some(a) => XVal::Num(f64::from(v[a])),
                 None => XVal::Num(f64::from((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt())),
             }
         }
-        // For a frame [documented]: the console's SetVel path (`nvf_play::console`).
+        // For a frame [documented]: per-axis velocity override (`nvf_play::jip_physics`).
         "setactorvelocity" => {
             let (Some(r), Some(a), Some(v)) = (subject, axis(args, 0), num(args, 1)) else { return Some(Ok(zero)) };
-            g.console_requests.push(crate::functions::console::ConsoleRequest::SetVel { on: r, axis: ['X', 'Y', 'Z'][a], speed: v as f32 });
+            let v = v as f32;
+            if !v.is_finite() {
+                return Some(Ok(zero));
+            }
+            let mut velocity = [None; 3];
+            velocity[a] = Some(v);
+            g.other.jip13.requests.push(PhysRequest::ActorVelocity { r, velocity });
             zero
         }
         // 0 for an actor [documented]; a moving body's mass up to 100, and 0 for static

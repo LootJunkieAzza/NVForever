@@ -9,6 +9,58 @@ seam below.
 Tags as the charter asks. Everything here is `[design]`: co-op is NVForever's own, and the
 original game has nothing to compare it with.
 
+## Landing independent wire changes (#7432)
+
+Everything in this section is [design]. No feature reserves a place in the merge
+queue. A UI-only change needs no wire declaration. Keep actual dependencies
+(for example, a new action that calls another PR's game logic) explicit.
+
+* **Legacy branches only.** While shipping NVCO, keep exact matching. Assign
+  the next unused byte at landing, after choosing the order. Rebase onto current
+  main, reconcile IDs, field order, sizes, guard rules and tests, then rerun the
+  affected co-op checks. Draft numbers are provisional. Never reuse a distributed
+  layout's identity, including test builds. Do not wrap on exhaustion.
+* **Cutover.** The negotiated family uses five ASCII bytes NVFCO followed by
+  the kind. It cannot alias any NVCO plus byte, even an unpublished branch.
+  The directory uses family 256, outside the legacy byte range. Leave both
+  constants alone for feature PRs. Legacy and negotiated games cannot join each
+  other. The directory can explain that mismatch, direct legacy packets drop.
+  Nightly identity policy, load order and lobby admission still apply.
+* **New feature.** Add one file under engine/nvf-coop/features with suffix
+  .wire containing the dedicated issue number (nonzero u32), revision
+  (nonzero u16, initially 1), and optional or required, separated by spaces.
+  Voice retains ID 32. Never recycle IDs. Build discovery sorts declarations,
+  rejects duplicate IDs and caps the offer at 128 entries. Change only the
+  feature's revision when its own contract breaks. Check both merge orders
+  against siblings touching the same codecs.
+* **Optional.** Only for independent, safely omitted data. For example,
+  item animation could use its own lane with no animation as the default.
+  Do not append bytes to a fixed state record. Use kind 32, feature ID u32,
+  payload length u16 and exactly that many bytes (at most 1024). Give the
+  feature its own bounded codec and guard. Check agreement on send, relay
+  and receive. Unknown or unselected lanes have no effect. Voice revision 1
+  carries the existing voice body and defaults to silence.
+* **Required.** Use for any change that must agree across the lobby, including
+  authoritative item transfers or incompatible reliable records. Both builds
+  must declare the same required ID and revision. This permits independent PRs
+  to land in either order but deliberately refuses mixed gameplay semantics.
+  Check for overlapping tags and layouts even with a declaration. Reserve a
+  new core bit for incompatible changes to the common baseline itself.
+
+### Join contract
+
+Integers are little-endian. Hello appends a binding offer after the player
+name. Welcome appends the selection after the proof. Both use a nonzero u32
+core mask, u8 count, then strictly increasing (u32 ID, u16 revision, u8 mode)
+entries. Mode 0 is optional and 1 required. The current core is bit zero.
+A host pins one core for the lobby, including reconnects and late joins.
+After admission it checks that the guest offered that core and the same required
+set. It selects the intersection of exact optional revisions per peer. A guest
+consents to any valid subset by sending Hello and validates the selection
+before accepting gameplay. A lost Welcome is retried via Hello. A mismatch
+uses kind 41, refusal proof and u32 reason (zero for core, otherwise feature
+ID), without allocating a slot. Full and banned remain separate outcomes.
+
 ## What it does
 
 - A host opens a lobby and up to five guests join it (`net::MAX_GUESTS`).
@@ -99,3 +151,26 @@ All of it is sans-IO and tested on its own:
 - Co-op writes through `fnv_install::guard_write` first, in the home (`fnv_install::EngineHome`):
   the switch is kept by the settings page with the other rows, and a later part writes the
   lobby's code for the host to copy.
+
+## Optional join diagnostics (`#7719` optional feature `8016`) [design]
+
+- `engine/nvf-coop/features/join_diag.wire` (`8016 1 optional`) carries optional pre-join
+  version and active plugin load-order diagnostics over kind 32 extension datagrams (`<= 1024` bytes)
+  without bumping `FAMILY` (`256`) or breaking compatibility with older peers that omit feature `8016`.
+- **When both peers negotiate feature `8016`:** after `Msg::Welcome`, the host streams paged
+  `DiagPacket::ProfilePage` packets holding its `nvf_build::describe()` version string,
+  lossless FNV-1a 64-bit `load_order_hash`, truncation flag, and ordered plugin list (`<= 512`
+  aggregate plugin ceiling with strict per-page header consistency); the guest validates build
+  compatibility (`Build::plays_with`) and case-insensitive load order (authoritative lossless
+  hash when wire display names exceed 128 bytes or counts are capped, plus duplicate-aware
+  `diff_load_order`) before accepting `Event::Welcomed`, sending `Msg::Bye` and emitting
+  `Event::JoinRejected(JoinError)` on mismatch. Alongside `Msg::Incompatible`, a host whose
+  peer offered feature `8016` may also send an admission-proved `DiagPacket::HostBuild` packet so
+  protocol or required-feature refusals display the host's build version.
+- **Online fallback:** `nvf-signal`'s `CreateLobby` and `LobbyInfo` carry an optional
+  `#[serde(default)] plugins: Vec<String>` list alongside `load_order_hash`; when a matchmaking
+  server or host omits `plugins`, the guest falls back to comparing `load_order_hash`.
+- **Modal popup (`engine/nvforever/src/coop/error_dialog.rs`):** failed joins keep
+  `Joining::Failed(summary)` and `#6312`'s in-world notification intact while opening a
+  dismissible Bevy UI dialog (`FormOver` / `FORM_Z`) showing missing/extra/out-of-order plugins
+  (capped at `DIFF_CAP = 8` per section), exact host/guest builds, and actionable connection hints.

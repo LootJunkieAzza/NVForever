@@ -1,6 +1,8 @@
-//! Session-only policy; no engine/settings dependencies, shared with the CPU replay tests.
+//! Session-only policy; no engine/settings dependencies, shared with the CPU replay tests
+//! and with the desktop's adaptive quality governor (quality_governor.rs), which feeds it
+//! frame-time readings instead of thermal ones.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Level {
+pub(crate) enum Level {
     #[default]
     Manual,
     Warm,
@@ -8,7 +10,7 @@ pub(super) enum Level {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Sample {
+pub(crate) struct Sample {
     pub active: bool,
     pub status: i32,
     pub headroom_milli: i32,
@@ -61,7 +63,7 @@ impl Sample {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct Policy {
+pub(crate) struct Policy {
     pub level: Level,
     warm_since: Option<u64>,
     cool_since: Option<u64>,
@@ -132,7 +134,7 @@ impl Policy {
         }
     }
     /// Rank 0=native AA, 1=67%, 2=59%, 3=50%, 4=33%. Never increases workload.
-    pub fn fsr_rank(&self, requested: u8) -> u8 {
+    pub fn upscale_rank(&self, requested: u8) -> u8 {
         requested.max(match self.level {
             Level::Manual => 0,
             Level::Warm => 2,
@@ -189,8 +191,13 @@ mod tests {
         assert_eq!(p.level, Level::Manual);
         p.update(11000, true, reading(0, 850));
         assert_eq!(p.cap(60), 45);
+        assert_eq!(p.upscale_rank(1), 2);
+        assert_eq!(p.upscale_rank(3), 3);
+        assert_eq!(p.upscale_rank(4), 4);
         p.update(11001, true, reading(0, 1000));
         assert_eq!(p.cap(60), 30);
+        assert_eq!(p.upscale_rank(2), 3);
+        assert_eq!(p.upscale_rank(4), 4);
     }
     #[test]
     fn recovery_needs_continuous_cooling_and_one_step_per_minute() {
@@ -221,11 +228,11 @@ mod tests {
         p.update(0, true, reading(3, -1));
         assert_eq!(p.cap(20), 20);
         assert_eq!(p.cap(120), 30);
-        assert_eq!(p.fsr_rank(4), 4);
-        assert_eq!(p.fsr_rank(1), 3);
+        assert_eq!(p.upscale_rank(4), 4);
+        assert_eq!(p.upscale_rank(1), 3);
         p.update(1, false, reading(3, -1));
         assert_eq!(p.cap(120), 120);
-        assert_eq!(p.fsr_rank(1), 1);
+        assert_eq!(p.upscale_rank(1), 1);
     }
     #[test]
     fn sample_parser_rejects_unbounded_unknown_and_non_numeric_input() {

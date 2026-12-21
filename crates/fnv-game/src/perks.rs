@@ -194,9 +194,19 @@ impl Op {
 }
 
 /// The EPFD of Add Range To Value (low, high) and of the actor value functions (the
-/// actor value's code as an integer, the factor) [hypothesis: two 4-byte fields].
+/// actor value's code as an integer or integral float, the factor) [hypothesis: two 4-byte fields].
 fn two_fields(raw: &[u8]) -> Option<([u8; 4], [u8; 4])> {
     Some((<[u8; 4]>::try_from(raw.get(0..4)?).ok()?, <[u8; 4]>::try_from(raw.get(4..8)?).ok()?))
+}
+
+// Preserve integer selectors and accept integral floats from modded perks (#8899).
+// Narrowing float bits directly to u16 can turn the selector into Aggression.
+fn actor_value_code(bytes: [u8; 4]) -> Option<u16> {
+    if let Ok(code) = u16::try_from(u32::from_le_bytes(bytes)) {
+        return Some(code);
+    }
+    let code = f32::from_le_bytes(bytes);
+    (code.fract() == 0.0 && (0.0..=f32::from(u16::MAX)).contains(&code)).then_some(code as u16)
 }
 
 /// One entry's function as an [`Op`]: `av` reads the owner's actor value, `roll` gives a
@@ -219,7 +229,7 @@ pub fn resolve(ep: &crate::data::EntryPointDef, av: &mut dyn FnMut(u16) -> f64, 
         NEGATIVE_ABSOLUTE_VALUE => Op::NegAbs,
         ADD_ACTOR_VALUE_MULT | SET_TO_ACTOR_VALUE_MULT | MULTIPLY_ACTOR_VALUE_MULT | MULTIPLY_1_PLUS_ACTOR_VALUE_MULT => {
             let (code, k) = two_fields(&ep.raw)?;
-            let x = av(u32::from_le_bytes(code) as u16) * f32::from_le_bytes(k) as f64;
+            let x = av(actor_value_code(code)?) * f32::from_le_bytes(k) as f64;
             match ep.function {
                 ADD_ACTOR_VALUE_MULT => Op::Add(x),
                 SET_TO_ACTOR_VALUE_MULT => Op::Set(x),
@@ -353,6 +363,14 @@ impl Game<'_> {
         out
     }
 
+    /// Whether a co-op guest's character stands for the player's now: Party mode's
+    /// guest talk (`crate::coop_party`) or a companion leader's turn
+    /// (`crate::coop_companions`). The player's perks are then the guest's, so nothing
+    /// that follows them may change the host's player (#8166).
+    pub fn guest_acting(&self) -> bool {
+        self.party.acting.is_some() || self.coop_party.acting_stats().is_some()
+    }
+
     /// Whether `actor`'s perk abilities need bringing up to date: the player always; an
     /// actor that is a teammate now, or that still has an ability of a teammate perk (a
     /// teammate that left the team). An ability of a teammate perk the player lost
@@ -388,7 +406,15 @@ impl Game<'_> {
 
     /// [`Self::sync_perk_abilities`] for any actor: a teammate's abilities follow the
     /// teammate perks ([`Self::held_perks`]) and end when it leaves the team.
+    ///
+    /// While a co-op guest acts for the player (Party mode's `PartyState::acting`, a
+    /// companion leader's `coop_with_leader`) the player's perks are the guest's: the
+    /// player's abilities stay as they are then, so a guest's trait is never cast on the
+    /// host's player (#8166: Skilled's script adds +5 to every skill each time it starts).
     pub fn sync_perk_abilities_of(&mut self, actor: FormId) {
+        if actor == FormId::PLAYER_REF && self.guest_acting() {
+            return;
+        }
         let wanted = self.perk_abilities_of(actor);
         let data = self.data;
         let have_slice = self.extra.get(&actor).map(|x| x.spells.as_slice()).unwrap_or(&[]);
@@ -462,6 +488,10 @@ impl Game<'_> {
     /// `crate::functions::actor::sync_carry`). Logged `perks: the player's item weights: …`
     /// when they change.
     pub fn sync_perk_weights(&mut self) {
+        // A guest's perks stand for the player's: the host's weights stay (#8166).
+        if self.guest_acting() {
+            return;
+        }
         use fnv_sim::inventory::WeightRules;
         let p = FormId::PLAYER_REF;
         let light = self.player_has_entry(MODIFY_LIGHT_ITEMS).then(|| {

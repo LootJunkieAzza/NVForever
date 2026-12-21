@@ -599,6 +599,8 @@ impl Game<'_> {
         for r in gone {
             self.other.jip12.purge.remove(&r);
             let _ = self.world.set_deleted(r, true);
+            // What scripts had it do ends with it, as on MarkForDelete (#7043).
+            crate::functions::refs::drop_orders(self, r);
         }
     }
 
@@ -706,6 +708,14 @@ impl Game<'_> {
     /// The recipe menu's category and highlighted recipe (`None`: closed).
     pub fn set_recipe_menu(&mut self, v: Option<(Option<FormId>, Option<FormId>)>) {
         self.other.jip12.recipe_menu = v;
+    }
+
+    /// Whether the recipe menu lists `r` for the player: its record's conditions (or the
+    /// copy a script changed with One111's SetConditionFormOne…, `Game::condition_list`)
+    /// and AddRecipeCondition's pass, run on the player.
+    pub fn recipe_shown(&mut self, r: &crate::crafting::RecipeDef) -> bool {
+        let conds = self.condition_list(crate::nvse_one111::ListKey::One(r.form), &r.conditions);
+        self.conditions_pass(&conds, Some(FormId::PLAYER_REF), None, "recipe") && self.recipe_conditions_pass(r.form)
     }
 
     /// Whether AddRecipeCondition's conditions of `recipe` pass for the player.

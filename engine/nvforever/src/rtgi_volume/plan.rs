@@ -30,6 +30,11 @@ pub(super) struct Now {
     pub(super) admission: Admission,
     /// A view may get the bindings now ([`Latch`]).
     pub(super) open: bool,
+    /// The visit a texture was last bound for under its screen, its pipelines waited for then: one
+    /// of the same visit asked for again later (the exterior window's request taken away and asked
+    /// for again after its pause, #8341) is bound at any time, as the first binding's keys are the
+    /// same [hypothesis: the pipelines made under the screen stay in the cache for the visit].
+    pub(super) bound_before: Option<Place>,
     /// A world camera's view is drawn in this frame.
     pub(super) views: bool,
     /// The visit that has the stock light to its end.
@@ -74,8 +79,9 @@ pub(super) fn older(want: Key, held: Key) -> bool {
     want.place == held.place && want.revision < held.revision
 }
 
-/// The first binding of a visit only while its screen is up and has not settled; another texture of
-/// the same visit at any time, as it changes no key.
+/// A first binding requires an open loading screen latch or a matching New Game or
+/// seamless arrival (`gpu::extract`), or the visit's last binding let go; another texture of the
+/// same visit at any time, as it changes no key.
 pub(super) fn plan(request: Option<Key>, now: &Now, held: Option<Key>) -> Plan {
     let Some(want) = request else { return Plan::Stock(Why::Nothing) };
     if now.here != Some(want.place) {
@@ -98,20 +104,25 @@ pub(super) fn plan(request: Option<Key>, now: &Now, held: Option<Key>) -> Plan {
         Some(h) if older(want, h) => Plan::Keep,
         Some(h) => Plan::Bind { new: h != want },
         None if !now.views => Plan::Stock(Why::Waiting),
-        None if now.open => Plan::Bind { new: true },
+        None if now.open || now.bound_before == Some(want.place) => Plan::Bind { new: true },
         None => Plan::Stock(Why::Late),
     }
 }
 
 /// Whether a view may get the bindings: while a start's or a travel's screen is up, until it first
-/// settles (as `pipeline_prewarm`'s `released`), so that their pipelines are waited for.
+/// settles (as `pipeline_prewarm`'s `released`), so that their pipelines are waited for. Another
+/// destination under the same screen (a travel that replaces one that was settling) opens it again.
 #[derive(Debug, Default)]
 pub(super) struct Latch {
     released: bool,
+    at: Option<Place>,
 }
 
 impl Latch {
-    pub(super) fn step(&mut self, screen: bool, settling: bool) -> bool {
+    pub(super) fn step(&mut self, screen: bool, settling: bool, here: Option<Place>) -> bool {
+        if std::mem::replace(&mut self.at, here) != here {
+            self.released = false;
+        }
         self.released = screen && (self.released || settling);
         screen && !self.released
     }

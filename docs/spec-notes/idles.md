@@ -236,6 +236,22 @@ below 30).
   whatever happens to the package [hypothesis from §2: the stand-up is 11.1 s and
   `RemoveScriptPackage` comes about 9.4 s into it; the stand-up plainly finishes in the
   game].
+- **`RemoveScriptPackage` stops the package's endless idle** (#6148): an idle that loops
+  until replaced (Loop Forever, 255 / 255, §3) and was asked for by the script package
+  that `RemoveScriptPackage` takes off stops at once and fades out from where it is
+  [hypothesis: the original ends it with the package; observer check
+  `docs/handoff/observer-checks/6148-birth-scene-idle-fade-mask.md`, question 1]; the
+  view it turned is the player's again once it has faded (§4). Leaving its loop as above
+  would not do: Tale of Two Wastelands' birth scene (CG00, `TaleOfTwoWastelands.esm`)
+  gives the player `LooseCG00PlayerSection05` (20.03 s, Loop Forever, loop 19.37 to
+  20.00 s) at stage 80 and removes the package at stage 100, together with CG01's move
+  to the playroom and the "One Year Later" film; the rest of the clip held the view up
+  to 13 s past the film [observed: player report R-Z8HNMN3X's log; `fnvtool script
+  decompile` of the stages]. An idle that plays once or a number of times still plays to
+  its end (the stand-up above, 9.4 s into its 11.1 s). A move in the same frame changes
+  nothing: the view's hold goes to the new place (§4) and ends with the idle. The engine
+  hears of the removal through `Game::package_idle_stops` and stops the idle before the
+  same step's owner check, which would otherwise have made the loop a last pass first.
 - With these rules the opening needs no special case: Section 0's begin idle loops until
   Section 1's begin idle (the sit-up) replaces it; after the sit-up the collection plays
   Bedsit, which loops until Section 2's begin idle (the stand-up); the package is
@@ -322,7 +338,10 @@ words, with where ours stands:
 - **No Attacking**: no attacking while the idle plays. Built 2026-10-25 for fighters
   (`IdleDef::no_attacking`, DATA flags bit 0; `npc_combat.rs`): while an idle with the
   flag plays, the fighter starts no shot or blow, and the idle is not cut short by one
-  (§14.2). 67 IDLEs set it [observed: the ten masters]: the people's `MTHit*` hit
+  (§14.2). Built 2026-12-12 for the player too (#7378; `Game::idle_blocks_attack`,
+  `nvf_play::combat::player_idle_holds_attacks`): while the player plays such an idle the
+  trigger counts as released, so no shot, blow or throw starts until it ends, as during a
+  flinch [design: how]. 67 IDLEs set it [observed: the ten masters]: the people's `MTHit*` hit
   reactions (played by `deaths.rs` as staggers, which hold attacks already), the
   first-person `1stPHit*` ones, and creatures' combat idles: the gecko's hiss (not its
   hops), the giant rat's growl and alarm cry, the cazador's dodges, wing hits and high
@@ -335,8 +354,14 @@ words, with where ours stands:
   one to play.
 - **Must Return a File**: when the idle picked has no file, the flag decides: set, it
   is skipped as if its conditions had failed and its next sibling is tried; not set,
-  nothing is played. Ours (`fnv_actor::furniture::UseIdles`, the only tree walk built)
-  always goes on to the next sibling, as if the flag were set on every idle.
+  nothing is played. The flag is checked while DATA byte 0 bit 0x80 is clear [documented:
+  xEdit wbIdleAnam; animation.md §1.1: 98 of 1,742 records set the bit]. Built
+  2026-12-12 (#7378): `IdleDef::no_file_stops` / `Idle::must_return_file`, and every
+  tree walk (`fnv_game::idles` `first_leaf` and `talk_leaf`, the roots included;
+  `fnv_actor::furniture::UseIdles`) stops with nothing when an empty pick's flag is not
+  set. A leaf the caller keeps out by its own filter (the fidget kinds, the standing
+  look's Idle section, the switched-off pose) is not a failed condition: the node above
+  it is then not the pick, and the walk goes on to its next sibling [design].
 - **When the idle manager is asked**: `PickIdle`; getting up after a knock-down or
   unconsciousness; yielding in combat; constantly while sleeping or eating; by the
   speaker and by the listener each time a new line of a conversation is said; and at
@@ -563,7 +588,7 @@ record order; `GetRandomPercent` in percent):
   1,000 times; with a varmint rifle about 15% of checks give a fidget, split between
   the three rifle idles, with a service rifle about 5% the scan, with a 9mm pistol
   none, for an NPC and the player alike [observed]); smoke tests `weapon-fidgets-tree`
-  and `weapon-fidgets` (tools/smoke/scenarios.toml).
+  and `weapon-fidgets` (tools/smoke/scenarios/).
 - In a game where nothing has happened, Sunny Smiles is in the dialogue procedure
   (`GetCurrentAIProcedure` 4, she is to greet the player) and the walk enters
   `DialogueIdles` for her: no fidget [observed with `fnvtool actor fidgets`].
@@ -648,7 +673,7 @@ nails) and never smoked, a Goodsprings settler (neither) none.
 - Checks: unit tests (`crates/fnv-game/tests/idles_holstered.rs`, written fixtures;
   the engine's `idles::tests`), `fnvtool actor fidgets --weapon-away` (headless), smoke
   tests `holstered-fidgets-tree`, `holstered-fidgets` and `holstered-fidgets-playback`
-  (tools/smoke/scenarios.toml); the run summary names each NPC looked at and the
+  (tools/smoke/scenarios/); the run summary names each NPC looked at and the
   fidgets it began (`holstered fidgets: …`), counted once the clip has started.
 - Test aid `NVF_PLAY_TEST_HOLSTERED_ROLL=N` (0 to 99): every `GetRandomPercent` in the
   weapon-away walks reads N (`Game::fixed_random_percent`, set around those walks only),
@@ -794,7 +819,10 @@ menu (`MenuMode 1009 == 1`). Below it, in order (conditions abridged):
 - **Furniture** [from the data]: a seated actor goes into `FurnitureIdles` first, so it
   gets the chair's talk and listen clips, laid over its sitting clip as the speaker
   idles already are (§7). An actor whose furniture branch gives a leaf outside the
-  dialogue groups gets no gesture.
+  dialogue groups gets no gesture. A fidget on furniture would hold them off as
+  "another idle" (it loops): it fades out when its actor is drawn into the conversation,
+  and one still waiting for its clip is dropped (furniture.md §8.3) [design, #7413;
+  whether the original cuts it at once or lets it play out is not known].
 - **Lip sync and head tracking** [design]: lip sync moves the face's vertices, not
   bones, so it plays on top of whatever the head does. Head tracking (dialogue-play.md
   §8.1) turns the head bone after the frame's animation and aims only the clip's slow
@@ -810,7 +838,7 @@ menu (`MenuMode 1009 == 1`). Below it, in order (conditions abridged):
 - Checks: `fnvtool actor gestures` (headless: the actor put in a conversation with the
   player, the tree asked many times while it talks and while it listens; `--line` sets
   the mood from a line); smoke tests `talk-gestures-menu`, `talk-gestures-npcs` and
-  `talk-gestures-tree` (tools/smoke/scenarios.toml).
+  `talk-gestures-tree` (tools/smoke/scenarios/).
 - Seen in NVForever, 2026-10-16 [observed in ours, from the logs]: Chet (GSChetRef) in
   the dialogue screen got a talk clip at each of his greeting's three responses and
   another when one ended mid-response (`TalkToPlayerLHCasualG090`,
@@ -1010,6 +1038,20 @@ sessions; the frame rate was lower, the clock normal):
 - Coyote at 300-560 of 1024: it took up the warning's Guard package within 0.6 s, then
   lost sight of the player and stood without warning or fighting for 28 s.
 
+### 14.4 The Ghost People's hops (#8449) [observed: DeadMoney.esm, `fnvtool esm decode`; DeadMoney - Main.bsa]
+
+- `NVDLC01GhostCombatIdles` 0x0100FE57 wants what the gecko's node wants (`IsMoving != 1`
+  AND (`GetIsAlerted == 1` OR `GetCurrentAIProcedure == 13` OR `== 16`)). Its children:
+  `…HopLeft` 0x0100FE59 (`idleanims\combatidle_hopleft.kf`, `GetCurrentAIProcedure != 16`,
+  GetRandomPercent < 50, "No attacking") and `…HopRight` 0x0100FE58
+  (`combatidle_hopright.kf`, "No attacking"); each clip lasts 1.27 s.
+- They play under §14.2's rule with no change: a Ghost standing in a fight hops every
+  check or so and holds its attacks meanwhile (`npc combat: … holds its attacks while its
+  idle … plays (No attacking)`). They are the only "jumping" clips the folder has; it has
+  no dodge clip, so the combat style's dodges are drawn with the walking clips
+  (docs/design/combat-ai.md §17.1). How often the original's Ghosts hop, and whether a
+  hop moves them, is observer check 8449-ghost-people-dodges-and-throws.
+
 ## 15. Idles that hold their actor in place (issue #1072, 2026-10-31)
 
 **The case** [observed in the data, `fnvtool esm decode`, FalloutNV.esm]: Oliver Swanick
@@ -1122,10 +1164,48 @@ the original plays one. The tree holds it under a root of its own that nothing a
 - **Playing**: asked as `IdleSource::Activate` and played like any idle asked for:
   `1stPersonActWater` in first person on the first-person rig, `3rdPersonActWater` in
   third person on the body.
-- **Nothing held** [design, #2349; observer check 131]: unlike a scripted idle that
-  drives the camera node (§4), an activation's idle does not hold the player
-  (`PlayerIdles::held` stays empty): mouse look, movement and the HUD stay; the camera
-  node moves the view from where the player looks.
+- **Controls held while drinking** (#8582, #8933): while the drink plays, in first and in
+  third person, the player can do nothing until the drink ends: no walking or turning the
+  view [observed: 2026-12-19, Fallout: New Vegas 1.4.0.525 (Steam), Doc Mitchell's sink
+  00103E58 after `coc GSDocMitchellHouse` from the main menu, `sgtm 0.25`; E tapped then W
+  held, and E held then W, in third person; the mouse moved during the drink; the same in
+  first person: the character stood and drank and nothing moved or turned until the drink
+  was over], and no firing, aiming, drawing or holstering, Pip-Boy, view switch with F
+  (both directions), or crouch/stand with Ctrl; the weapon is never holstered or unequipped
+  (drawn stays drawn), and the view and stance stay as they were [observed: 2026-12-19,
+  Fallout: New Vegas 1.4.0.525 (Steam), owner, first and third person, crouched and
+  standing, several weapon types].
+  - Movement (which also holds activation), looking and the Pip-Boy (`menu.rs`, `wait.rs`)
+    are held beside the scripts' own locks while an `IdleSource::Activate` idle plays and
+    has not begun to end (`idles.rs` `ACTIVATE_IDLE_HELD`, `hold_activate_idle`), put on
+    after the scripts' frame and taken off before the next, as a seamless door's crossing
+    holds them; what the drink added is recorded in `control::IdleHold::added`, so refusals
+    name the drink (`seamless::fade::LockHolder::Drink`, logged as `… ignored, the player
+    is drinking (movement)` / `… stays shut, the player is drinking (Pip-Boy)`) and
+    `control::LockStats::held` does not count what the drink added [design, #8933].
+  - Weapon, view and stance are NOT locked through `ControlLocks::fighting`, `pov` or
+    `sneaking`, because `ControlLocks::apply` holsters the weapon, forces first person and
+    stands the player up. Instead `hold_activate_idle` captures `weapon_out`, `lowered`,
+    `pov` and `sneak` when the drink begins (`control::FrozenState` in `IdleHold::frozen`),
+    and `control::enforce_locks` holds those values (`PlayerControl.weapon_out`, `.lowered`,
+    `.pov`, `.sneak` and `MoveIntent.sneak`) while striking fire, aim, reload, pending
+    double-tap reload, ammo-swap, ready-hold, holster and view-switch requests (`trigger`,
+    `aiming`, `aim_latched`, `reload`, `reload_wait`, `ammo_swap`, `ready_held`,
+    `holstered_by_input`, `orbit.held`/`zooming`), logging once per edge as `controls:
+    <weapon|view|sneaking> turned down, the player is drinking` [design, #8933]. A script's
+    own fighting/POV/sneaking lock still wins.
+  - VATS, the hotkeys and weapon wheel (cancelling any pending weapon swap), Last Weapon
+    and Drop Weapon are turned down too [hypothesis: the owner's test covered firing,
+    aiming, drawing, holstering, Pip-Boy, view and crouch; these are the same weapon
+    actions], and the drink's hold nests inside a seamless crossing's (`fade::CrossingLocks`),
+    so the crossing's snapshot holds the drink's bits, `release_ended` keeps them while the
+    drink goes on, and `lock_holder` still names the crossing first for overlapping groups
+    [design].
+  - The log says `idle: the player's drink holds controls until it ends (Activate)` and
+    `idle: the player's drink lets go of controls`. Unlike a scripted idle that drives the
+    camera node (§4), it does not hold the position (`PlayerIdles::held` stays empty): the
+    camera node moves the view from where the player looked when it began, and the HUD
+    stays.
 - **The effect** [design, #2349; observer check 131]: the water's actor effect still
   applies at the activation (activators.md §9), not at the idle's start or end.
 - **Log**: `activate idle: the player activating 0x…: 1stPersonActWater by
@@ -1134,8 +1214,8 @@ the original plays one. The tree holds it under a root of its own that nothing a
 
 ### 16.3 Open
 
-- Observer check 131: the idle's length in the original, whether movement and looking
-  are held while it plays, and when the healing and the rads apply.
+- Observer check 131: the idle's length in the original and when the healing and the rads
+  apply (whether movement and looking are held: answered 2026-12-19, held, above).
 - NPCs drinking (no package makes them drink from placeable water here).
 
 ## First-person gameplay overlays (#5469)
@@ -1160,3 +1240,65 @@ own clock when Inspect is interrupted during the blend.
 
 [hypothesis] Original-game Inspect cancellation timing and blending remain
 unprobed and may differ for these three interruptions.
+
+## A first-person idle while sneaking (#8917)
+
+- **The report** [observed: player report R-CSSYCXFY, 0.10.0, a TTW install with B42
+  Interact, Inject and Loot]: those mods' idles, played by script on the first-person
+  rig while the player sneaked, stood the view up "abruptly before crouching back down".
+  The log has no sneak press inside either idle.
+- **Why** [observed: the code, `player_body.rs` `pose_rig`]: once an idle covers the rig
+  (faded in in full, `IdleSlot::covers`) the rig's own clips are no longer played. The
+  sneaking clips are among them, and they are what puts `Bip01 NonAccum` 40 units down
+  (animation.md §9.5), so the view rose to standing height at the end of the idle's
+  blend-in and came down again as it faded out. The sneaking itself was never changed: no
+  idle writes the controls' sneak, which is what detection reads.
+- **The crouch is kept** [design; observer check 8917-idle-while-crouched]: while the
+  player sneaks in first person and an idle on the first-person rig that does not hold
+  the view shows (a script's, an activation's), the sneaking idle's `Bip01 NonAccum`
+  track alone is laid over it, its priority lifted over every other clip's, so even an
+  idle that keys the node stands it no higher (`crouch_under_idle`, `ClipKey::Crouch`). It
+  stays after the idle until the idle has faded out and the stance's own idle has faded
+  back in, and goes when the player stops sneaking. A scene that holds the view (movement
+  locked, the opening's wake-up) places the view itself and is left as it was.
+- **The reload in the log**: the third-person rig's `kNVSE replacement file(s)` lines at
+  the idle's start and end are a script's `RefreshAnimData` on the player
+  (`apply_anim_overrides`, forced). It clears the rigs' clip choices, but the clips come
+  back as the same copies (`Rig::clip_info_by_path`), so the layers playing go on; it did
+  not move the view [observed: the code]. The crouch's own clip is kept by its path the
+  same way, so a refresh during the idle does not start it again.
+- **Log**: `player First rig: sneaking under an idle: the crouch is kept`, and `… the
+  crouch is the stance's own again` after it.
+
+## 17. Other players' item use on their stand-ins (co-op)
+
+The original has no other players, so what a stand-in shows when its player uses an item
+is ours [design]; the clips are the data's.
+
+- **Which kind** [observed: `fnvtool esm decode --schema schemas/fnv` on FalloutNV.esm,
+  ALCH records (e.g. `--edid Stimpak`, FormID 0x00015169): the `ENIT` field `sound_consume`
+  names a SOUN record in 186 of the 189 ALCH records]: `NPCHumanDrinking…` (Soda, NukaCola,
+  BottleGulp, GlassGulp: the drinks), `NPCHumanEating…` (FoodChewy, FoodCrunchy, the
+  Mentats), `NPCHumanUsing…` (Stimpak, Jet, Psycho, Morphine, RadX, Radaway), and
+  `NPCHumanUsingComic` (magazines). Grouping [design]: food means eating, a drink
+  means drinking, chems and stimpaks mean injecting; so drinking drinks, eating eats, the
+  other `NPCHumanUsing…` inject, a comic and an item with no consume sound show nothing.
+- **Which clip** [observed: `fnvtool esm decode --schema schemas/fnv --formid 5C394` and
+  `--formid 9070F` on FalloutNV.esm: IDLE records, EDID as named below, the clip in `MODL`]: `SodaDrinkingStanding`
+  0x0005C394 plays `DrinkingStandingA.kf`; `3rdPSpecialIdleStimpak` 0x0009070F plays
+  `3rdP_SpecialIdle_Stempak.kf` (the NPCs' stimpak idle, `npc_stimpaks.rs`). No IDLE
+  record names a standing eating clip; `Characters\_Male\IdleAnims\EatIdle.kf` is in the
+  meshes archive, so it is the eating [hypothesis: the clip's name; nothing in the data
+  plays it].
+- **Layering** [design]: upper body only, over the stand-in's own locomotion, as its raised
+  Pip-Boy arm is (`pipboy_check::upper_clip`).
+- **Wire** [design]: optional negotiated kind-32 lane (`engine/nvf-coop/features/item-use.wire`:
+  `7758 1 optional`, `nvf_coop::item_use::ItemUse`: `player: u8`, wrapping `seq: u16`,
+  `kind: u8` where 1 = eat, 2 = drink, 3 = inject; 4-byte bounded payload), with no core
+  `PlayerState` wire changes. Omitted on links that did not negotiate feature `7758` rev `1`
+  (default: no animation; inventory effects stay local). Duplicate UDP copies and older
+  sequence numbers are ignored, per-peer sequence runs reset on leave/reconnect, and events
+  for peers without a state, in another place, down or lost are dropped rather than replayed.
+- **Mods** [hypothesis: not done here]: an item whose consume sound is named otherwise gets
+  no use animation on the stand-in, and nothing breaks. Reading the kind from the item's own
+  equipment type, and the clip from the IDLE record at run time, would cover such items.

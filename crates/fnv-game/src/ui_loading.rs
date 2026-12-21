@@ -50,7 +50,7 @@ fn headless_hud(game: &mut Game<'_>) {
         xp_label: text("XPMeter/XPLabel"),
         xp_level_up: text("XPMeter/XPLevelUp"),
         needs,
-        sneak: None,
+        sneak: None, sneak_warning: false,
         prompt_key: None,
         prompt_verb: None,
         frame: Default::default(),
@@ -220,6 +220,9 @@ fn sync_open(game: &mut Game<'_>, open: BTreeSet<u16>, retire_closed: bool) -> L
                 }
                 if crate::ui_search_bar::menu_search_enabled(game) {
                     crate::ui_search_bar::publish_for_menu(&mut game.ui_tree, files, root, Some(code));
+                }
+                if code == menus::START && game.cfg.native_mcm {
+                    fnv_ui::mcm_virtual::ensure_virtual_mcm(&mut game.ui_tree);
                 }
                 let mut count = 0;
                 let mut stack = vec![root];
@@ -395,7 +398,11 @@ pub fn load(game: &mut Game<'_>, files: Box<dyn Source + Send + Sync>, paths: im
         match ui.load_menu(files.as_ref(), path) {
             Ok(root) => {
                 if *name == "HUDMainMenu" {
-                    crate::ui_hud::build(&mut ui);
+                    // The HUD's words from the load order's settings, else ours (#5956).
+                    crate::ui_hud::build_named(&mut ui, &|setting, ours| match game.world.setting_value(setting) {
+                        Some(Setting::Str(v)) if !v.trim().is_empty() => v.trim().to_string(),
+                        _ => fnv_util::words::tr(ours).to_string(),
+                    });
                 }
                 if ysi_present {
                     let code = class_code(&ui, root);

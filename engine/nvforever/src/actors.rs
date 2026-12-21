@@ -100,6 +100,11 @@ pub struct ActorWorld {
     /// (`fnv_game::Game::leveled_at`, told by `zones.rs`); absent: the display level 1
     /// (docs/spec-notes/encounter-zones.md §5).
     pub levels: Mutex<HashMap<u32, fnv_sim::zones::LevelAt>>,
+    /// The skeletons and model lists scripts gave creature bases (SetCRESkeletonModel,
+    /// ToggleCreatureModel; `fnv_game::Game::creature_model_changes`, told by
+    /// `appearance.rs`): a creature drawn from then on is drawn from them (actors.md
+    /// §10.7, #9134).
+    pub creature_models: Mutex<fnv_actor::CreatureModelChanges>,
 }
 
 /// A MatchFaceGeometry call as the resolver applies it ([`ActorWorld::faces`]): the
@@ -154,6 +159,7 @@ impl ActorWorld {
             faces: Mutex::new(HashMap::new()),
             face_bases: Mutex::new(HashMap::new()),
             levels: Mutex::new(HashMap::new()),
+            creature_models: Mutex::new(HashMap::new()),
         }
     }
 
@@ -244,8 +250,18 @@ impl ActorWorld {
         face.fgga = fnv_game::appearance::blend_coefficients(&face.fgga, &source.1, f64::from(m.percent));
     }
 
+    /// The creature `reference` draws, with the skeleton and model list scripts gave its
+    /// Model/Animation source ([`Self::creature_models`]); its animation folder is the
+    /// skeleton's, so it follows too.
     pub fn resolve_creature(&self, base: u32, reference: u32) -> Result<CreatureAppearance, String> {
-        Resolver { actors: &self.actors, forms: &self.forms }.resolve_creature_at(FormId(base), self.seed(reference), self.level(reference)).map_err(|e| e.to_string())
+        let resolver = Resolver { actors: &self.actors, forms: &self.forms };
+        let (seed, level) = (self.seed(reference), self.level(reference));
+        let changes = self.creature_models.lock().ok().filter(|c| !c.is_empty());
+        match changes {
+            Some(c) => resolver.resolve_creature_changed(FormId(base), seed, level, &c),
+            None => resolver.resolve_creature_at(FormId(base), seed, level),
+        }
+        .map_err(|e| e.to_string())
     }
 }
 
@@ -645,10 +661,12 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
         }
         // The hair model holds a `NoHat` and a `Hat` shape (actors.md §2.4).
         let mut hidden_shapes = if p.role == "hair" { vec![if a.hat { "NoHat" } else { "Hat" }.to_string()] } else { Vec::new() };
-        // The Pip-Boy light's glow shows only with the light on, which is not built, and
-        // outfits hold a left sleeve for wearing a Pip-Boy and one for not (actors.md §1.2).
+        // The Pip-Boy light's glow shows only with the light on, which only the player has
+        // (the player's third-person rig draws it then: player_body.rs `keep_light_glow`,
+        // flashlight.rs), and outfits hold a left sleeve for wearing a Pip-Boy and one for
+        // not (actors.md §1.2).
         hidden_shapes.extend(part.shapes.iter().filter_map(|s| s.name.clone().filter(|n| fnv_actor::mesh::hidden_for_pipboy(n, pipboy))));
-        uses.push((pi, PartUse { meshes, part, materials, layers, hidden_shapes, by_ancestor: false, no_shadow: is_internal_head_part(&p.role) }));
+        uses.push((pi, PartUse { meshes, part, materials, layers, hidden_shapes, hidden_indices: Vec::new(), allow_partial_skin: false, by_ancestor: false, no_shadow: is_internal_head_part(&p.role) }));
     }
     uses
 }
@@ -865,7 +883,7 @@ pub fn spawn_creature_body(
         }
         let materials = part.shapes.iter().map(|s| s.material.clone()).collect();
         let meshes = vec![None; part.shapes.len()];
-        uses.push(PartUse { meshes, part, materials, layers: Vec::new(), hidden_shapes: Vec::new(), by_ancestor: true, no_shadow: false });
+        uses.push(PartUse { meshes, part, materials, layers: Vec::new(), hidden_shapes: Vec::new(), hidden_indices: Vec::new(), allow_partial_skin: false, by_ancestor: true, no_shadow: false });
     }
     // The creature's base scale (BNAM) on top of the reference's [hypothesis, §10.1].
     drop(parts_span);

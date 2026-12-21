@@ -127,6 +127,8 @@ shipped; a hudtest save at Doc Mitchell's house. Numbers are read off the frames
   y 100 is 75 at 720 and 107 at 1024, x 210 is 210 at both, and the lines' centre is 635-636
   at both, the box's. Lines 28 px apart at 720 and 40 at 1024, font 6's pitch of 38 units
   (fonts.md §3.1). The colour is amber in both.
+- [design] Loading screen tips reflow when the runtime font fallback revises glyph
+  advances. The text box and its dark band use the new layout together.
 - **Font 6 or 7.** LSCT says font 6; the tip tiles of `loading_menu.xml` say font 7
   [documented: the file]. NVForever takes LSCT's. Three lines of the frames set in each
   font's advances: font 6 within 0.3 % of the frames' widths, font 7 11 % narrower (computed).
@@ -185,6 +187,15 @@ Not built, though the original has them:
   after a screen, not during it.
 - When the original shows a loading screen at all (it does for doors, fast travel and
   loading a save [observed by playing]; the shortest wait is not known).
+- A script's move of the player within the interior they are in (`player.MoveTo` to a
+  marker of the same cell, however far): NVForever puts the player there, facing the
+  marker, with no loading screen and no autosave, when the cell is loaded
+  (`nvf_play::script` `script_move`, #9289) [hypothesis: the Dunwich Building's vision of
+  the past under Tale of Two Wastelands moves the player twice a few thousand units within
+  one cell, one second apart, under an image-space flash, which suggests no screen;
+  observer check 9289-same-cell-moveto]. A move to another cell or worldspace, and a far
+  move outdoors, stays a travel behind the loading screen [design]. Moves of a step or
+  less have their own rule (#8915).
 
 ## 5. Behind the main menu
 

@@ -551,6 +551,9 @@ pub struct TweakSettings {
     pub hold_breath: bool,
     /// `[Hold Breath] bActivateHoldsBreath`: holding Activate also holds breath.
     pub breath_activate: bool,
+    /// The breath is held down a gun's sights too, without a scope (#6527, not in the
+    /// original): the aim's sway down the sights is steadied to `breath_sway`.
+    pub breath_sights: bool,
     pub breath_sway: f32,
     pub breath_ap: f32,
     /// `bAdjustableScopeZoom`: the wheel zooms a scope in and out.
@@ -567,6 +570,9 @@ pub struct TweakSettings {
     /// `bDoubleTapReloadToChangeAmmoType`: a second Ready Item tap swaps the ammo; a single
     /// tap reloads after a short wait for it.
     pub double_tap_ammo: bool,
+    /// Key 2 is a hotkey slot like the others instead of Ammo Swap (#6527, not in the
+    /// original; `crate::hotkeys::Hotkeys::is_ammo_swap`).
+    pub hotkey_two: bool,
     /// `bImprovedWeather` (`fFastTravelWeatherChangeDistanceThreshold`): a fast travel
     /// shorter than this many units keeps the weather.
     pub improved_weather: bool,
@@ -1053,6 +1059,7 @@ impl Default for TweakSettings {
             over_jump_ap: 10.0,
             hold_breath: false,
             breath_activate: false,
+            breath_sights: false,
             breath_sway: 0.2,
             breath_ap: 5.0,
             scope_wheel_zoom: false,
@@ -1060,6 +1067,7 @@ impl Default for TweakSettings {
             dpad_cycles_hotkeys: false,
             keys_with_pad: false,
             double_tap_ammo: false,
+            hotkey_two: false,
             improved_weather: false,
             vats_stop_following_dead: false,
             night_vision_toggle: false,
@@ -1267,6 +1275,7 @@ pub struct TweaksPlugin;
 
 impl Plugin for TweaksPlugin {
     fn build(&self, app: &mut App) {
+        crate::player::MoveStep::Costs.configure(app);
         crate::save::add_save_hook(app, ITEM_PLACES_SAVE_HOOK);
         crate::save::add_save_hook(app, HIDE_HUD_SAVE_HOOK);
         app.init_resource::<TweakSettings>()
@@ -1284,7 +1293,7 @@ impl Plugin for TweaksPlugin {
             // On Android, Switch Device by Pressing is admitted by pad::device::automatic,
             // through the same consumed edge/cancellation/save path as the selector.
             .add_systems(PreUpdate, trigger_dead_zones.before(bevy::input::InputSystems))
-            .add_systems(Update, ap_costs.after(crate::PlaySet::Input).after(crate::player::encumbered_walks).before(crate::PlaySet::Physics));
+            .add_systems(Update, ap_costs.in_set(crate::player::MoveStep::Costs).after(crate::player::encumbered_walks));
         sound_list!(app, "discovered-sound", "Location Discovered Sound", "The sound a newly discovered place plays: the game's own, or another of its interface sounds. (Stewie's Tweaks bCustomLocationDiscoveredSound)", discovered_sound);
         // Named off-by-default NVForever option (#3876, Gameplay > Game, docs/spec-notes/npc-weapon-mods.md;
         // follows JIP LN NVSE Plugin 57.30 jip_nvse.ini [GamePatches] bNPCWeaponMods, never reads jip_nvse.ini).
@@ -1405,7 +1414,7 @@ impl Plugin for TweaksPlugin {
                 "tweak-special-points",
                 GROUP,
                 "S.P.E.C.I.A.L. Points",
-                "The total the S.P.E.C.I.A.L. menu lets the player share out (when no script set one); 40 changes nothing. (Stewie's Tweaks bCustomSpecialPoints)",
+                "The points the S.P.E.C.I.A.L. menu gives to share out, unless a script set another total; 40 changes nothing. (Stewie's Tweaks bCustomSpecialPoints)",
                 Slider::choice(
                     SPECIALS,
                     |w| choice_part(special_index(w.get_resource::<TweakSettings>().map_or(fnv_game::chargen::SPECIAL_POINTS, |t| t.game.special_points)), SPECIALS),
@@ -1995,7 +2004,7 @@ impl Plugin for TweaksPlugin {
                 "tweak-armor-condition-penalty",
                 GROUP,
                 "Armour Condition Penalty",
-                "How fast armour under half condition loses DT and DR (x1.0: to half, the original; x2.0: to none). (Stewie's Tweaks bCustomArmorConditionPenalty)",
+                "How fast armour under half condition loses DT and DR (x1.0: to 60 %, the original; x2.0: to a fifth). (Stewie's Tweaks bCustomArmorConditionPenalty)",
                 Slider {
                     get: |w| part(w.get_resource::<TweakSettings>().map_or(1.0, |t| t.game.armor_condition_penalty)),
                     set: |w, v| {
@@ -2330,6 +2339,7 @@ impl Plugin for TweaksPlugin {
         switch!(app, "cap-skills-spare-tagged", "Skill Cap Spares Tagged Skills", "Tagged skills are not capped by Skills Capped by S.P.E.C.I.A.L. (Stewie's Tweaks bCapSkillsBySPECIAL)", game.cap_skills_spare_tagged);
         switch!(app, "hold-breath", "Hold Breath Through a Scope", "Holding Shift while looking through a scope steadies it, costing Action Points while held; with none left the breath goes. (Stewie's Tweaks bScopeHoldBreath)", hold_breath);
         switch!(app, "breath-activate", "Held Breath: Activate Key", "Holding Activate also holds breath through a scope. (Stewie's Tweaks bActivateHoldsBreath)", breath_activate);
+        switch!(app, "breath-sights", "Held breath: down the sights", "Holding the breath also steadies the aim down a gun's sights without a scope, at the same cost and to the same Held Breath Sway. Not in the original.", breath_sights);
         part!(app, "breath-sway", "Held Breath Sway", "How much a scope still sways while the breath is held, as a part of its usual sway. (Stewie's Tweaks bScopeHoldBreath)", breath_sway);
         amount!(app, "breath-ap", "Held Breath AP", "Action Points holding the breath costs each second (Hold Breath Through a Scope). (Stewie's Tweaks bScopeHoldBreath)", 20.0, f32, breath_ap);
         switch!(app, "scope-wheel-zoom", "Wheel Zooms Scopes", "The mouse wheel zooms a scope in (up) and out, half to double the usual, reset each time. (Stewie's Tweaks bAdjustableScopeZoom)", scope_wheel_zoom);
@@ -2337,6 +2347,7 @@ impl Plugin for TweaksPlugin {
         switch!(app, "dpad-cycles-hotkeys", "D-Pad Changes Weapon", "D-pad right takes out the next hotkeyed weapon, left the one before, not Ammo Swap and hotkey 4. (Stewie's Tweaks bWeaponCycleUpDownHotkeys)", dpad_cycles_hotkeys);
         switch!(app, "keys-with-pad", "Keyboard and Mouse With a Controller", "With a controller, keyboard and mouse still work outside menus. (Stewie's Tweaks bAllowKeyboardAndMouseWithControllerConnected)", keys_with_pad);
         switch!(app, "double-tap-ammo", "Double-Tap Reload Changes Ammo", "Tapping Reload twice quickly swaps the ammo type; one tap reloads after a third of a second. (Stewie's Tweaks bDoubleTapReloadToChangeAmmoType)", double_tap_ammo);
+        switch!(app, "hotkey-two", "Hotkey 2", "Key 2 is a hotkey slot like the others instead of Ammo Swap; change the ammo with Double-Tap Reload or in the Pip-Boy. Not in the original.", hotkey_two);
         switch!(app, "improved-weather", "Improved Weather", "A short fast travel keeps the weather instead of rolling a new one for the trip. (Stewie's Tweaks bImprovedWeather)", improved_weather);
         switch!(app, "vats-stop-following-dead", "V.A.T.S. Stops Following the Dead", "A kill camera stops turning after its target once it is dead, holding where it last saw it alive. (Stewie's Tweaks bVATSStopFollowingDeadTargets)", vats_stop_following_dead);
         switch!(app, "night-vision-toggle", "Night Vision Toggle", "With a night-vision scope up, the light's key (holding Tab, or its own key) toggles its night vision. (Stewie's Tweaks bAddNightVisionToggle)", night_vision_toggle);
@@ -2446,7 +2457,15 @@ fn trigger_dead_zones(tweaks: Res<TweakSettings>, mut pads: Query<&mut bevy::inp
 /// The Last Weapon key: the weapon the player held before the one now is equipped
 /// again (put away, as a hotkey's new weapon is) [design: docs/design/tweaks.md]. The weapons are followed
 /// each frame: `(now, before)`.
-fn last_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::PlayState>>, mut sim: ResMut<crate::sim::SimState>, mut control: ResMut<crate::control::PlayerControl>, mut seen: Local<(Option<fnv_sim::FormId>, Option<fnv_sim::FormId>)>, mut script: Option<ResMut<crate::script::ScriptState>>) {
+fn last_weapon(
+    input: crate::bindings::ControlInput,
+    state: Res<State<crate::PlayState>>,
+    idle_hold: Option<Res<crate::control::IdleHold>>,
+    mut sim: ResMut<crate::sim::SimState>,
+    mut control: ResMut<crate::control::PlayerControl>,
+    mut seen: Local<(Option<fnv_sim::FormId>, Option<fnv_sim::FormId>)>,
+    mut script: Option<ResMut<crate::script::ScriptState>>,
+) {
     use fnv_sim::FormId;
     let forms = sim.forms;
     let equipped = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map(|i| i.equipped()).unwrap_or_default();
@@ -2457,7 +2476,8 @@ fn last_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::Pla
         }
         seen.0 = now;
     }
-    if *state.get() != crate::PlayState::Playing || !input.just_pressed(crate::bindings::Control::LastWeapon) {
+    // Drinking freezes weapon state, so Last Weapon does nothing while a drink holds the player [design, #8933].
+    if *state.get() != crate::PlayState::Playing || crate::control::drink_frozen(idle_hold.as_deref()) || !input.just_pressed(crate::bindings::Control::LastWeapon) {
         return;
     }
     let Some(before) = seen.1.filter(|&w| sim.world.item_count(FormId::PLAYER_REF, w).is_ok_and(|n| n > 0)) else {
@@ -2497,9 +2517,17 @@ fn radio_volume_keys(input: crate::bindings::ControlInput, volumes: Option<Res<c
 /// The Drop Weapon key: the equipped weapon falls in front of the player as the
 /// Pip-Boy's Drop puts it (a new reference turned as the player faces, `RefChanged`)
 /// [design: docs/design/tweaks.md]. Not one that can't be dropped (a quest's).
-fn drop_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::PlayState>>, mut sim: ResMut<crate::sim::SimState>, mut changed: MessageWriter<crate::RefChanged>, mut script: Option<ResMut<crate::script::ScriptState>>) {
+fn drop_weapon(
+    input: crate::bindings::ControlInput,
+    state: Res<State<crate::PlayState>>,
+    idle_hold: Option<Res<crate::control::IdleHold>>,
+    mut sim: ResMut<crate::sim::SimState>,
+    mut changed: MessageWriter<crate::RefChanged>,
+    mut script: Option<ResMut<crate::script::ScriptState>>,
+) {
     use fnv_sim::FormId;
-    if *state.get() != crate::PlayState::Playing || !input.just_pressed(crate::bindings::Control::DropWeapon) {
+    // Drinking freezes weapon state, so Drop Weapon does nothing while a drink holds the player [design, #8933].
+    if *state.get() != crate::PlayState::Playing || crate::control::drink_frozen(idle_hold.as_deref()) || !input.just_pressed(crate::bindings::Control::DropWeapon) {
         return;
     }
     let forms = sim.forms;
@@ -2847,31 +2875,83 @@ fn clear_near_marker(
 
 /// The player holds their breath through a scope (the Scope Hold Breath tweak): the
 /// scope's sway (nvforever `scope_view`) is multiplied by [`TweakSettings::breath_sway`]
-/// [design: docs/design/tweaks.md].
+/// [design: docs/design/tweaks.md]. With [`TweakSettings::breath_sights`] it is held down
+/// a gun's sights without a scope too ([`sights_steady`]).
 pub static BREATH_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether the player is asking to hold breath through a scope: `hold_breath` enabled,
-/// scope raised, and either Shift held or Activate held with `breath_activate` enabled
-/// [design; Stewie's Tweaks 9.65 public changelog / `nvse_stewie_tweaks.ini` `bActivateHoldsBreath`].
-fn hold_breath_asked(hold_breath: bool, scope_on: bool, shift_held: bool, breath_activate: bool, activate_held: bool) -> bool {
-    hold_breath && scope_on && (shift_held || (breath_activate && activate_held))
+/// The share of its sway the aim down a gun's sights keeps now, no scope up (#6527), as
+/// `f32` bits: [`TweakSettings::breath_sway`] while the breath is held there, 1 otherwise
+/// ([`sights_steady`]).
+static SIGHTS_STEADY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
+/// Where the breath may be held: through a scope (the tweak's own), or down a gun's iron
+/// sights, no scope up, with [`TweakSettings::breath_sights`] on (#6527, not in the
+/// original) [design].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BreathAim {
+    None,
+    Scope,
+    Sights,
 }
 
-/// Shift (or Activate when `breath_activate` is on) held with a scope up holds the breath,
-/// paying [`TweakSettings::breath_ap`] Action Points a second; with none left it is let
-/// go. In god mode nothing is paid.
+/// What the player aims through: a scope wins over the sights it hides.
+fn breath_aim(scope_on: bool, sights_on: bool, breath_sights: bool) -> BreathAim {
+    if scope_on {
+        BreathAim::Scope
+    } else if sights_on && breath_sights {
+        BreathAim::Sights
+    } else {
+        BreathAim::None
+    }
+}
+
+/// Whether the player is asking to hold breath: `hold_breath` enabled, a scope raised (or
+/// the sights, [`breath_aim`]), and either Shift held or Activate held with
+/// `breath_activate` enabled
+/// [design; Stewie's Tweaks 9.65 public changelog / `nvse_stewie_tweaks.ini` `bActivateHoldsBreath`].
+fn hold_breath_asked(hold_breath: bool, aim: BreathAim, shift_held: bool, breath_activate: bool, activate_held: bool) -> bool {
+    hold_breath && aim != BreathAim::None && (shift_held || (breath_activate && activate_held))
+}
+
+/// The share of its sway an aim keeps: [`TweakSettings::breath_sway`] while the breath is
+/// held, all of it otherwise (the scope's sway, nvforever `scope_view`; down the sights a
+/// crippled arm's, `crate::combat`, and the gun's drift, nvforever `view_sway`) [design].
+pub fn steadied(held: bool, breath_sway: f32) -> f32 {
+    if held {
+        breath_sway.clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
+/// The share of its sway the aim down a gun's sights keeps now, no scope up (#6527): the
+/// held breath's ([`steadied`]), else all of it. The aim's sway down the sights is a
+/// crippled arm's (`crate::combat`) and the gun's own drift (nvforever `view_sway`).
+pub fn sights_steady() -> f32 {
+    f32::from_bits(SIGHTS_STEADY.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Shift (or Activate when `breath_activate` is on) held with a scope up (or down a gun's
+/// sights, [`TweakSettings::breath_sights`]) holds the breath, paying
+/// [`TweakSettings::breath_ap`] Action Points a second; with none left it is let go. In
+/// god mode nothing is paid.
+#[allow(clippy::too_many_arguments)]
 fn hold_breath(
     (time, state): (Res<Time>, Res<State<crate::PlayState>>),
     tweaks: Res<TweakSettings>,
     keys: Res<ButtonInput<KeyCode>>,
     control: crate::bindings::ControlInput,
     scope: Option<Res<crate::aim_zoom::Scope>>,
+    zoom: Option<Res<crate::aim_zoom::AimZoom>>,
     mut script: Option<ResMut<ScriptState>>,
     sim: Option<ResMut<crate::sim::SimState>>,
 ) {
+    // Down the sights: the view zooming to a gun's Sight FOV (`AimZoom::aimed`: Block held,
+    // the gun ready, not held down by a reload), no scope up.
+    let aim = breath_aim(scope.is_some_and(|s| s.on), zoom.is_some_and(|z| z.aimed), tweaks.breath_sights);
     let asked = hold_breath_asked(
         tweaks.hold_breath,
-        scope.is_some_and(|s| s.on),
+        aim,
         keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]),
         tweaks.breath_activate,
         control.pressed(crate::bindings::Control::Activate),
@@ -2894,8 +2974,10 @@ fn hold_breath(
             });
         }
     }
+    let sights = held && aim == BreathAim::Sights;
+    SIGHTS_STEADY.store(steadied(sights, tweaks.breath_sway).to_bits(), std::sync::atomic::Ordering::Relaxed);
     if BREATH_HELD.swap(held, std::sync::atomic::Ordering::Relaxed) != held {
-        info!("tweaks: breath {}", if held { "held through the scope" } else { "let go" });
+        info!("tweaks: breath {}", if !held { "let go" } else if sights { "held down the sights" } else { "held through the scope" });
     }
 }
 
@@ -3101,7 +3183,7 @@ pub fn healing_barred(rt: &mut crate::script::Runtime, sim: &mut crate::sim::Sim
         return false;
     }
     let gains = crate::script::with_world(rt, sim, |rt| rt.game.aid_preview(fnv_sim::FormId::PLAYER_REF, item));
-    gains.iter().any(|&(av, amount)| amount > 0.0 && (av == fnv_game::actor_values::HEALTH || fnv_game::actor_values::LIMB_CONDITIONS.contains(&av)))
+    gains.iter().any(|&(av, amount)| amount > 0.0 && (av == fnv_game::actor_values::HEALTH || av == fnv_game::item_text::ALL_LIMBS || fnv_game::actor_values::LIMB_CONDITIONS.contains(&av)))
 }
 
 /// Apply recognized modular Stewie Tweaks overrides (`Data\NVSE\Plugins\Tweaks\INIs\*.ini`)
@@ -3330,9 +3412,14 @@ pub(crate) fn sync(
     console: Option<ResMut<crate::console::Console>>,
     mut active: Option<ResMut<crate::menu::ActiveMenu>>,
     bindings: Option<ResMut<crate::bindings::Bindings>>,
-    hotkeys: Option<Res<crate::hotkeys::Hotkeys>>,
+    mut hotkeys: Option<ResMut<crate::hotkeys::Hotkeys>>,
     (combat, sim, repeat, shake): (Option<Res<crate::combat::Combat>>, Option<Res<crate::sim::SimState>>, Option<ResMut<crate::key_repeat::Acceleration>>, Option<ResMut<crate::shake::ShakeScale>>),
 ) {
+    // The Hotkey 2 tweak: slot 2 a hotkey like the others instead of Ammo Swap (#6527).
+    if let Some(h) = hotkeys.as_mut().filter(|h| h.1 != tweaks.hotkey_two) {
+        h.1 = tweaks.hotkey_two;
+        info!("tweaks: key 2 is {}", if h.1 { "a hotkey slot (Hotkey 2)" } else { "Ammo Swap" });
+    }
     if let Some(mut s) = shake {
         let want = if tweaks.scale_explosion_shake { tweaks.explosion_shake } else { 1.0 };
         if s.0 != want {
@@ -3558,12 +3645,40 @@ mod tests {
 
     #[test]
     fn hold_breath_activate_key_requires_parent_scope_and_option() {
-        assert!(!hold_breath_asked(false, true, true, true, true));
-        assert!(!hold_breath_asked(true, false, true, true, true));
-        assert!(hold_breath_asked(true, true, true, false, false));
-        assert!(!hold_breath_asked(true, true, false, false, true));
-        assert!(hold_breath_asked(true, true, false, true, true));
-        assert!(!hold_breath_asked(true, true, false, true, false));
+        let scope = BreathAim::Scope;
+        assert!(!hold_breath_asked(false, scope, true, true, true));
+        assert!(!hold_breath_asked(true, BreathAim::None, true, true, true));
+        assert!(hold_breath_asked(true, scope, true, false, false));
+        assert!(!hold_breath_asked(true, scope, false, false, true));
+        assert!(hold_breath_asked(true, scope, false, true, true));
+        assert!(!hold_breath_asked(true, scope, false, true, false));
+    }
+
+    /// #6527: down a non-scoped gun's sights the breath is held only with the option on,
+    /// with the same keys and the same parent switch as through a scope; a scope wins.
+    #[test]
+    fn hold_breath_down_the_sights_needs_its_option_and_the_same_keys() {
+        assert_eq!(breath_aim(false, true, false), BreathAim::None, "off by default: the sights hold no breath");
+        assert_eq!(breath_aim(false, true, true), BreathAim::Sights);
+        assert_eq!(breath_aim(true, true, true), BreathAim::Scope);
+        assert_eq!(breath_aim(true, false, false), BreathAim::Scope, "the scope's own rule is unchanged");
+        assert_eq!(breath_aim(false, false, true), BreathAim::None, "not aiming");
+        let sights = breath_aim(false, true, true);
+        assert!(hold_breath_asked(true, sights, true, false, false), "Shift down the sights");
+        assert!(hold_breath_asked(true, sights, false, true, true), "Activate down the sights with its option");
+        assert!(!hold_breath_asked(true, sights, false, false, true), "Activate without its option");
+        assert!(!hold_breath_asked(false, sights, true, true, true), "Hold Breath itself off");
+        assert!(!TweakSettings::default().breath_sights, "off by default");
+    }
+
+    /// #6527: the steadied share is the scope's Held Breath Sway, for the sights too.
+    #[test]
+    fn a_held_breath_steadies_the_sway_to_its_share() {
+        let t = TweakSettings::default();
+        assert_eq!(steadied(false, t.breath_sway), 1.0);
+        assert!((steadied(true, t.breath_sway) - 0.2).abs() < 1e-6);
+        assert_eq!(steadied(true, 1.5), 1.0, "never more sway than none held");
+        assert_eq!(steadied(true, -1.0), 0.0);
     }
 
     #[test]
@@ -4045,5 +4160,133 @@ mod tests {
         let idx = app.world().resource::<crate::settings::Settings>().index("tweak-discovered-sound").unwrap();
         assert!(crate::settings::pick(app.world_mut(), idx, "UILockpickingCylinderSqueakA"));
         assert_eq!(app.world().resource::<TweakSettings>().discovered_sound, "UILockpickingCylinderSqueakA");
+    }
+
+    /// Build a playing app with two carried weapons (`W1` equipped, `W2` carried) and
+    /// bindings for `LastWeapon` (X) and `DropWeapon` (G).
+    fn drink_tweak_app() -> (App, fnv_sim::FormId, fnv_sim::FormId) {
+        use crate::bindings::{Binding, Bindings, Control};
+        use crate::control::PlayerControl;
+        use crate::sim::test_world;
+        use fnv_sim::FormId;
+
+        const W1: FormId = FormId(0x701);
+        const W2: FormId = FormId(0x702);
+        let mk_weap = |id: u32| {
+            let mut b = test_world::item_base(id);
+            b.sig = *b"WEAP";
+            if let fnv_sim::forms::BaseData::Item(item) = &mut b.data {
+                item.kind = fnv_sim::forms::ItemKind::Weapon;
+                item.health = Some(100);
+            }
+            b
+        };
+        let mut sim = test_world::sim(vec![mk_weap(W1.0), mk_weap(W2.0)], vec![]);
+        sim.world.add_item(FormId::PLAYER_REF, W1, 1).unwrap();
+        sim.world.add_item(FormId::PLAYER_REF, W2, 1).unwrap();
+        sim.world.equip(FormId::PLAYER_REF, W1).unwrap();
+
+        let mut bindings = Bindings::default();
+        bindings.set(Control::LastWeapon, Binding { key: Some(KeyCode::KeyX), mouse: None });
+        bindings.set(Control::DropWeapon, Binding { key: Some(KeyCode::KeyG), mouse: None });
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin, bevy::state::app::StatesPlugin))
+            .insert_state(crate::PlayState::Playing)
+            .insert_resource(bindings)
+            .insert_resource(PlayerControl { weapon_out: true, ..default() })
+            .insert_resource(sim)
+            .add_message::<crate::RefChanged>();
+        (app, W1, W2)
+    }
+
+    /// Last Weapon does nothing while drinking and swaps back to the prior weapon once the
+    /// drink is removed [design, #8933].
+    #[test]
+    fn last_weapon_does_nothing_while_drinking_and_works_after() {
+        use crate::bindings::{Control, InputDevice};
+        use crate::control::{FrozenState, IdleHold, PlayerControl, Pov};
+        use crate::pad::device::tests::control_button;
+        use fnv_sim::FormId;
+
+        let (mut app, w1, w2) = drink_tweak_app();
+        app.add_systems(Update, last_weapon);
+
+        // Frame 1: record w1, then switch to w2 so Last Weapon has a previous weapon to go back to.
+        app.update();
+        app.world_mut().resource_mut::<crate::sim::SimState>().world.equip(FormId::PLAYER_REF, w2).unwrap();
+        app.update();
+
+        // While drinking, pressing Last Weapon does nothing.
+        app.insert_resource(IdleHold {
+            added: None,
+            frozen: Some(FrozenState { weapon_out: true, lowered: false, pov: Pov::First, sneak: false, intent_sneak: false }),
+        });
+        control_button(&mut app, Entity::PLACEHOLDER, InputDevice::KeyboardMouse, Control::LastWeapon, true);
+        app.update();
+        {
+            let sim = app.world().resource::<crate::sim::SimState>();
+            let equipped = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).unwrap().equipped();
+            assert!(equipped.contains(&w2), "w2 stays equipped while drinking");
+            assert!(!equipped.contains(&w1), "Last Weapon must not swap while drinking");
+        }
+        assert!(app.world().resource::<PlayerControl>().weapon_out, "weapon_out unchanged while drinking");
+
+        // Release the key and remove the drink; a fresh press now swaps back to w1.
+        control_button(&mut app, Entity::PLACEHOLDER, InputDevice::KeyboardMouse, Control::LastWeapon, false);
+        app.update();
+        *app.world_mut().resource_mut::<IdleHold>() = IdleHold::default();
+        control_button(&mut app, Entity::PLACEHOLDER, InputDevice::KeyboardMouse, Control::LastWeapon, true);
+        app.update();
+        {
+            let sim = app.world().resource::<crate::sim::SimState>();
+            let equipped = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).unwrap().equipped();
+            assert!(equipped.contains(&w1), "Last Weapon swaps back to w1 after drink ends");
+            assert!(!equipped.contains(&w2), "w2 unequipped after Last Weapon swaps back");
+        }
+        assert!(!app.world().resource::<PlayerControl>().weapon_out, "Last Weapon puts the newly equipped weapon away");
+    }
+
+    /// Drop Weapon does nothing while drinking and drops the equipped weapon once the drink
+    /// is removed [design, #8933].
+    #[test]
+    fn drop_weapon_does_nothing_while_drinking_and_works_after() {
+        use crate::bindings::{Control, InputDevice};
+        use crate::control::{FrozenState, IdleHold, Pov};
+        use crate::pad::device::tests::control_button;
+        use fnv_sim::FormId;
+
+        let (mut app, w1, _w2) = drink_tweak_app();
+        app.add_systems(Update, drop_weapon);
+        app.update();
+
+        // While drinking, pressing Drop Weapon does nothing.
+        app.insert_resource(IdleHold {
+            added: None,
+            frozen: Some(FrozenState { weapon_out: true, lowered: false, pov: Pov::First, sneak: false, intent_sneak: false }),
+        });
+        control_button(&mut app, Entity::PLACEHOLDER, InputDevice::KeyboardMouse, Control::DropWeapon, true);
+        app.update();
+        {
+            let mut sim = app.world_mut().resource_mut::<crate::sim::SimState>();
+            let worn = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).unwrap().equipped().contains(&w1);
+            assert!(worn, "w1 stays equipped while drinking");
+            assert_eq!(sim.world.item_count(FormId::PLAYER_REF, w1).unwrap(), 1, "Drop Weapon must not drop while drinking");
+        }
+        assert!(app.world().resource::<Messages<crate::RefChanged>>().is_empty(), "no dropped ref while drinking");
+
+        // Release the key and remove the drink; a fresh press now drops w1.
+        control_button(&mut app, Entity::PLACEHOLDER, InputDevice::KeyboardMouse, Control::DropWeapon, false);
+        app.update();
+        *app.world_mut().resource_mut::<IdleHold>() = IdleHold::default();
+        control_button(&mut app, Entity::PLACEHOLDER, InputDevice::KeyboardMouse, Control::DropWeapon, true);
+        app.update();
+        {
+            let mut sim = app.world_mut().resource_mut::<crate::sim::SimState>();
+            let worn = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).unwrap().equipped().contains(&w1);
+            assert!(!worn, "w1 no longer equipped after Drop Weapon");
+            assert_eq!(sim.world.item_count(FormId::PLAYER_REF, w1).unwrap(), 0, "w1 removed from inventory when dropped");
+        }
+        assert!(!app.world().resource::<Messages<crate::RefChanged>>().is_empty(), "dropped weapon emits RefChanged");
     }
 }

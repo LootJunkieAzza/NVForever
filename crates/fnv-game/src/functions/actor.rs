@@ -123,8 +123,9 @@ pub fn inspect_actor_value(g: &Game, actor: FormId, code: u16) -> Result<f64, St
     if actor == FormId::PLAYER_REF && code == crate::actor_values::XP {
         return Ok(g.player.xp);
     }
-    Ok(inspect_actor_value_base(g, actor, code)? + modifier(g, actor, code)
-        + temporary(g, actor, code) + damage_signed(code, damage(g, actor, code)))
+    let raw = inspect_actor_value_base(g, actor, code)? + modifier(g, actor, code)
+        + temporary(g, actor, code) + damage_signed(code, damage(g, actor, code));
+    Ok(g.fold_codemod_av_layers(actor, code, raw))
 }
 
 /// The permanent value of an actor value (GetPermanentActorValue): base plus permanent
@@ -267,9 +268,10 @@ pub(crate) fn sync_carry(g: &mut Game, actor: FormId, code: u16) {
     g.world.set_carry_bonus(actor, capacity - formula as f64);
 }
 
-/// The temporary modifier of an actor value (active effects).
+/// The temporary modifier of an actor value (active effects + non-serialized codemod effects).
 pub fn temporary(g: &Game, actor: FormId, code: u16) -> f64 {
     g.extra.get(&actor).and_then(|e| e.av_temporary.get(&code)).copied().unwrap_or(0.0)
+        + g.codemod_av_temporary.get(&(actor, code)).copied().unwrap_or(0.0)
 }
 
 /// Change an effect's modifier and commit its bookkeeping before notifying scripts.
@@ -288,6 +290,88 @@ pub(crate) fn change_effect_modifier(
         }
         commit(g);
     });
+}
+
+/// Read native END before an eligible one-slot release. Positive HP is required
+/// before the write, not after it (aid-endurance-release.md).
+pub(crate) fn endurance_before_aid_release(g: &Game, actor: FormId) -> Option<f64> {
+    use crate::actor_values::{ENDURANCE, HEALTH};
+    let stats = g.stats_def(actor)?;
+    if g.coop_guest
+        || g.world_logic_off
+        || g.as_player(actor) == FormId::PLAYER_REF
+        || &stats.sig != b"NPC_"
+        || stats.base_health <= 0
+        || stats.attributes.is_none()
+        || !g.present(actor)
+        || g.is_dead(actor)
+        || g.is_out_cold(actor)
+        || g.is_teammate(actor)
+        || essential(g, actor)
+        || g.is_ghost(actor)
+        || g.actor_race(actor)
+            .is_some_and(|race| g.data.child_races.contains(&race))
+        || damage(g, actor, ENDURANCE) != 0.0
+        || damage(g, actor, HEALTH) <= 0.0
+        || [HEALTH, ENDURANCE].into_iter().any(|code| {
+            let key = (actor, code);
+            g.codemod_av_temporary.contains_key(&key) || g.codemod_av_layers.contains_key(&key)
+        })
+    {
+        return None;
+    }
+    let hp = inspect_actor_value(g, actor, HEALTH).ok()?;
+    let end = inspect_actor_value(g, actor, ENDURANCE).ok()?;
+    (hp.is_finite() && hp > 0.0 && end.fract() == 0.0).then_some(end)
+}
+
+/// The repair comparison pool uses natural Health, without the base override
+/// (aid-endurance-release.md [hypothesis]).
+pub(crate) fn aid_release_health_pool(g: &Game, actor: FormId) -> Option<f64> {
+    use crate::actor_values::HEALTH;
+    let permanent = modifier(g, actor, HEALTH);
+    let held = g
+        .extra
+        .get(&actor)
+        .and_then(|e| e.av_temporary.get(&HEALTH))
+        .copied()
+        .unwrap_or(0.0);
+    if permanent < 0.0 || held < 0.0 || permanent.fract() != 0.0 || held.fract() != 0.0 {
+        return None;
+    }
+    let pool = g.max_health(actor) + permanent + held;
+    (pool.is_finite() && pool >= 1.0).then_some(pool)
+}
+
+/// Repair damage without a new healing notification, only after END actually fell.
+pub(crate) fn repair_health_after_endurance_release(g: &mut Game, actor: FormId, before: f64) {
+    use crate::actor_values::{ENDURANCE, HEALTH};
+    if !inspect_actor_value(g, actor, ENDURANCE).is_ok_and(|end| end.fract() == 0.0 && end < before)
+    {
+        return;
+    }
+    let Some(pool) = aid_release_health_pool(g, actor) else {
+        return;
+    };
+    let d = damage(g, actor, HEALTH);
+    if d.is_finite() && d > pool {
+        set_damage_untold(g, actor, HEALTH, pool - 1.0);
+    }
+}
+
+/// Inside `change_effect_modifier`, after the full bonus is gone. Only repair a
+/// crossing of zero, without telling handlers of an intermediate value. Use native
+/// pools, not a guest's readback. The NPC fallback is a design choice (aid-items.md §3).
+pub(crate) fn keep_health_on_release(g: &mut Game, actor: FormId, applied: f64) {
+    use crate::actor_values::HEALTH;
+    if acting_value(g, actor, HEALTH).is_some() {
+        return;
+    }
+    let Ok(after) = underlying_current(g, actor, HEALTH) else { return };
+    let before = after + applied;
+    if before > 0.0 && after <= 0.0 {
+        set_damage_untold(g, actor, HEALTH, damage(g, actor, HEALTH) + after - before.min(1.0));
+    }
 }
 
 fn add_temporary_untold(g: &mut Game, actor: FormId, code: u16, d: f64) {
@@ -311,13 +395,35 @@ pub fn restore(g: &mut Game, actor: FormId, code: u16, amount: f64) {
 /// The player's XP is the experience the game keeps [observed: data3, GetActorValue XP
 /// reads RewardXPExact's 5 at once].
 pub fn actor_value(g: &mut Game, actor: FormId, code: u16) -> Result<f64, String> {
+    current_value(g, actor, code, true)
+}
+
+/// Vanilla writes and their watchers use the native pools even while a guest changes the readback.
+fn underlying_current(g: &mut Game, actor: FormId, code: u16) -> Result<f64, String> {
+    current_value(g, actor, code, false)
+}
+
+fn current_value(g: &mut Game, actor: FormId, code: u16, include_codemods: bool) -> Result<f64, String> {
     if let Some(v) = acting_value(g, actor, code) {
         return Ok(v);
+    }
+    // A co-op guest: the host's word on a hurt actor's Health (`Game::coop_vitals`).
+    if code == crate::combat::HEALTH {
+        if let Some(v) = g.coop_vitals.get(&actor) {
+            return Ok(f64::from(v.health));
+        }
     }
     if actor == FormId::PLAYER_REF && code == crate::actor_values::XP {
         return Ok(g.player.xp);
     }
-    Ok(permanent(g, actor, code)? + temporary(g, actor, code) + damage_signed(code, damage(g, actor, code)))
+    let permanent = permanent(g, actor, code)?;
+    let temp = if include_codemods {
+        temporary(g, actor, code)
+    } else {
+        g.extra.get(&actor).and_then(|e| e.av_temporary.get(&code)).copied().unwrap_or(0.0)
+    };
+    let raw = permanent + temp + damage_signed(code, damage(g, actor, code));
+    Ok(if include_codemods { g.fold_codemod_av_layers(actor, code, raw) } else { raw })
 }
 
 /// The current value within the range the game calculates with (S.P.E.C.I.A.L. 1–10,
@@ -348,6 +454,7 @@ fn set_base_untold(g: &mut Game, actor: FormId, code: u16, v: f64) -> Result<(),
         }
     }
     g.extra.entry(actor).or_default().actor_values.insert(code, v);
+    g.invalidate_aggression(actor, code);
     sync_carry(g, actor, code);
     Ok(())
 }
@@ -461,10 +568,10 @@ pub fn set_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
 /// 11), -1 (11, 11, 10)].
 fn watched(g: &mut Game, ctx: &Ctx, a: &Args, f: fn(&mut Game, &Ctx, &Args) -> Result<Value, String>) -> Result<Value, String> {
     let target = ctx.subject().ok().zip(a.code(0).ok()).filter(|_| g.jg8_listening(crate::nvse_jg8::Ev::NpcActorValue));
-    let before = target.and_then(|(r, c)| actor_value(g, r, c).ok());
+    let before = target.and_then(|(r, c)| underlying_current(g, r, c).ok());
     let out = f(g, ctx, a)?;
     if let (Some((r, c)), Some(old)) = (target, before) {
-        if let Ok(new) = actor_value(g, r, c) {
+        if let Ok(new) = underlying_current(g, r, c) {
             if new != old {
                 g.jg8_actor_value(r, c, old, new);
             }
@@ -497,7 +604,7 @@ pub fn restore_actor_value_watched(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<
 pub fn force_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let code = a.code(0)?;
-    let diff = a.num(1)? - actor_value(g, r, code)?;
+    let diff = a.num(1)? - underlying_current(g, r, code)?;
     // God mode: not lowering the player's Health or a limb ([`god_keeps_whole`]).
     if diff < 0.0 && god_keeps_whole(g, r, code) {
         return none();
@@ -782,13 +889,13 @@ impl Game<'_> {
 }
 
 /// `actor.ResurrectActor [anim]`: the actor comes back "from the dead or unconscious
-/// state" [documented: GECK wiki ResurrectActor], generated again from its record
-/// (`crate::resurrect`, docs/spec-notes/resurrect.md). `anim` 1 has it stand up, 0 (or
-/// none) just standing [documented: the wiki's parameter notes].
+/// state" [documented: GECK wiki ResurrectActor]. `anim` 0 (or none) generates a dead
+/// actor again from its record, what scripts gave it gone; 1 has it stand up as it was
+/// [observed: #7395's captures] (`crate::resurrect`, docs/spec-notes/resurrect.md).
 pub fn resurrect_actor(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let animate = a.int(0).is_ok_and(|v| v != 0);
-    g.resurrect(r, animate);
+    g.resurrect_actor(r, animate);
     none()
 }
 
@@ -1004,6 +1111,15 @@ pub fn get_is_class(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     yes(g.traits_class(r) == Some(a.form(0)?))
 }
 
+/// `GetPCIsClass class`: 1 when the player's class is `class` [documented:
+/// schemas/script/functions.json, condition 129, summary from the GECK wiki page
+/// GetPCIsClass, "Returns 1 if the player's class matches the given class form"]. The
+/// player's side of [`get_is_class`] whatever the calling reference, as GetPCIsSex and
+/// GetPCInFaction (#9047); the class as GetIsClass reads it, SetClass's included.
+pub fn get_pc_is_class(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    yes(g.traits_class(FormId::PLAYER_REF) == Some(a.form(0)?))
+}
+
 macro_rules! flag {
     ($set:ident, $get:ident, $field:ident) => {
         pub fn $set(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
@@ -1078,7 +1194,7 @@ pub fn set_player_teammate(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, S
 
 pub fn get_player_teammate(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
-    yes(r != FormId::PLAYER_REF && g.extra.get(&r).is_some_and(|e| e.teammate))
+    yes(g.has_teammate_flag(r))
 }
 
 /// 1 for an actor whose race has the Child flag (RACE DATA) [documented: catalogue
@@ -1093,8 +1209,8 @@ pub fn is_child(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
 pub fn get_is_creature_type(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let t = a.code(0)? as i64;
-    // The type sits in CREA DATA with the stats [hypothesis: it follows the "Stats" flag].
-    yes(g.stats_def(r).and_then(|d| d.creature_type) == Some(t))
+    // The Traits source's type (`Game::creature_type`, #7380).
+    yes(g.creature_type(r) == Some(t))
 }
 
 /// Whether `r` is spared death: knocked out at zero health instead of killed (combat,
@@ -1134,14 +1250,29 @@ fn teammates_unprotected(g: &Game) -> bool {
 /// (SetActorRefEssential) or its base's (ACBS, changed by SetEssential). The reference
 /// flag cannot clear the base's [documented: catalogue notes of SetActorRefEssential].
 /// A teammate in Hardcore reads 0 (the SetPlayerTeammate note, [`essential`]).
+///
+/// SetEssential writes the named base's own ACBS Essential bit [observed:
+/// docs/spec-notes/save-files.md, NPC_ change flag bit 1], so its write is read where
+/// that bit is: on the Base Data source, the template a `Use Base Data` chain ends at
+/// (#7072). A child whose Base Data comes from a template reads the template's write,
+/// and a write on the child itself (or on a middle link of the chain) is hidden by the
+/// template as its own ACBS bit is [hypothesis: ext-last-core.md §10]. A reference
+/// placed with a leveled list or a temporary clone keeps reading its placed base's
+/// write as before [design]; leveled spawns are left to their own check
+/// (docs/spec-notes/unconscious.md §2 rule 2, the spawned trooper).
 pub fn essential_flagged(g: &Game, r: FormId) -> bool {
     if teammates_unprotected(g) && g.is_teammate(r) {
         return false;
     }
     let base = base_of(g, r);
-    let base_flag = base
+    let source = g.base_data_source(r);
+    let set_on = match (base, source) {
+        (Some(b), Some((id, _))) if g.data.actors.contains_key(&b) => Some(id),
+        _ => base,
+    };
+    let base_flag = set_on
         .and_then(|b| g.forms.essential.get(&b).copied())
-        .unwrap_or_else(|| g.base_data_source(r).is_some_and(|(id, d)| g.acbs_flag(id, d, crate::actor_values::acbs::ESSENTIAL, |d| d.essential)));
+        .unwrap_or_else(|| source.is_some_and(|(id, d)| g.acbs_flag(id, d, crate::actor_values::acbs::ESSENTIAL, |d| d.essential)));
     base_flag || g.extra.get(&r).and_then(|e| e.essential).unwrap_or(false)
 }
 
@@ -1184,6 +1315,7 @@ pub fn set_actor_full_name(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, S
     let m = a.form(0)?;
     let b = base_of(g, r).unwrap_or(r);
     g.forms.saved_names.remove(&b);
+    g.names_changed();
     g.forms.names.insert(b, m);
     none()
 }
@@ -1379,11 +1511,17 @@ pub fn factions_relation(g: &Game, mine: &[FormId], o: FormId) -> i64 {
 /// A flagged faction's own reaction does not count: a crime among the player's friends
 /// stays a crime.
 pub fn player_enemy_of_factions(g: &Game, mine: &[FormId], theirs: &[FormId]) -> bool {
+    player_enemy_of_factions_by(g, mine, theirs, &|x, y| reaction(g, x, y))
+}
+
+/// [`player_enemy_of_factions`] with the faction reactions read by `react` (another
+/// player's own disguises, `crate::coop_standing::reaction_wearing`).
+pub fn player_enemy_of_factions_by(g: &Game, mine: &[FormId], theirs: &[FormId], react: &dyn Fn(FormId, FormId) -> i64) -> bool {
     let enemy_of = &g.player.enemy_of;
     if enemy_of.is_empty() || !mine.iter().any(|f| enemy_of.contains(f)) {
         return false;
     }
-    let towards = |x: FormId, want: i64| theirs.iter().any(|&y| reaction(g, x, y) == want);
+    let towards = |x: FormId, want: i64| theirs.iter().any(|&y| react(x, y) == want);
     if mine.iter().any(|&x| !enemy_of.contains(&x) && towards(x, 2)) {
         return false;
     }
@@ -1401,7 +1539,13 @@ pub fn player_enemy_of_factions(g: &Game, mine: &[FormId], theirs: &[FormId]) ->
 /// [`factions_relation`] with `o`'s factions given (`theirs`): reads no kept factions, so
 /// it takes no lock (a detection round's pairs on several threads, #1799).
 pub fn factions_between(g: &Game, mine: &[FormId], o: FormId, theirs: &[FormId]) -> i64 {
-    if o == FormId::PLAYER_REF && player_enemy_of_factions(g, mine, theirs) {
+    factions_between_by(g, mine, o, theirs, &|x, y| reaction(g, x, y))
+}
+
+/// [`factions_between`] with the faction reactions read by `react` (another player's own
+/// disguises, `crate::coop_standing::reaction_wearing`).
+pub fn factions_between_by(g: &Game, mine: &[FormId], o: FormId, theirs: &[FormId], react: &dyn Fn(FormId, FormId) -> i64) -> i64 {
+    if o == FormId::PLAYER_REF && player_enemy_of_factions_by(g, mine, theirs, react) {
         return 1;
     }
     // Ally (2) outranks Friend (3) when an actor has both reactions toward the target
@@ -1410,7 +1554,7 @@ pub fn factions_between(g: &Game, mine: &[FormId], o: FormId, theirs: &[FormId])
     let mut best = 0;
     for &x in mine {
         for &y in theirs {
-            match reaction(g, x, y) {
+            match react(x, y) {
                 2 => return 2,
                 3 => best = 3,
                 1 if best == 0 => best = 1,
@@ -1620,8 +1764,11 @@ pub fn set_level(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 
 /// How many actors are the player's teammates now [documented: catalogue summary].
 pub fn get_player_teammate_count(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<Value, String> {
-    let n = g.extra.iter().filter(|(_, e)| e.teammate && !e.dead).count();
-    Ok(Value::Num(n as f64))
+    let native = g.extra.values().filter(|e| e.teammate && !e.dead).count();
+    let mod_only = g.companions.mod_companions.keys().filter(|&&actor| {
+        !g.extra.get(&actor).is_some_and(|e| e.teammate || e.dead)
+    }).count();
+    Ok(Value::Num((native + mod_only) as f64))
 }
 
 /// `ResetHealth`: the actor's health is restored and its crippled limbs cured: the
@@ -1654,16 +1801,28 @@ pub fn add_script_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
     // (delaycounter 1 until MenuMode 1009), so a second talk after Stay Here never
     // opened one and the floor box never came back, issue #2424]. A call while it
     // still runs changes nothing, so a script adding it every frame does not restart it.
-    if e.current_package == Some(p) && e.package_goal_met {
+    let restart = e.current_package == Some(p) && e.package_goal_met;
+    if restart {
         e.package_goal_met = false;
         e.package_reached = false;
         e.ai_reset = true;
+        // Begun afresh here: `set_package` does not restart a finished errand a second time.
+        e.package_invalidated = false;
     }
     e.script_package = Some(p);
     if g.hold_for_talk(r, Some(p)) {
-        // The speaker of a co-op conversation takes it up once the conversation closes.
+        // The speaker of a co-op conversation takes it up once the conversation closes,
+        // begun afresh then (#7046).
+        if restart {
+            g.restart_package_or_hold(r, p);
+        }
     } else if g.runs_packages() {
         g.set_package(r, Some(p));
+        // `set_package` keeps the package it already runs as it is: begun afresh, it
+        // also gets its duration, start doors and begin script again (#7046).
+        if restart {
+            g.restart_package(r, p);
+        }
     } else {
         g.extra.entry(r).or_default().current_package = Some(p);
     }
@@ -1785,6 +1944,41 @@ pub fn same_faction(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     yes(factions_of(g, other).iter().any(|f| mine.contains(f)))
 }
 
+/// `actor.SameFactionAsPC`: 1 when the calling actor is in a faction the player is in too
+/// [documented: GECK wiki SameFactionAsPC, "Returns 1 if the calling actor is in the same
+/// faction as the player"]; as [`same_faction`] with the player as the other actor (#8788).
+pub fn same_faction_as_pc(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let r = ctx.subject()?;
+    let mine = factions_of(g, r);
+    yes(factions_of(g, FormId::PLAYER_REF).iter().any(|f| mine.contains(f)))
+}
+
+/// Whether `a` and `b` have the same race now, as GetIsRace reads each (the creator's
+/// choice, MatchRace's and ITR's changes included); two actors without a race are not
+/// the same race [hypothesis].
+fn same_race_of(g: &Game, a: FormId, b: FormId) -> bool {
+    g.actor_race(a).is_some_and(|race| g.actor_race(b) == Some(race))
+}
+
+/// `actor.SameRace other`: 1 when the calling actor and `other` share a race
+/// [documented: schemas/script/functions.json, condition 43, summary from the GECK wiki
+/// page SameRace, "Yields 1 when the calling actor and the target actor share a race"]
+/// (#9047).
+pub fn same_race(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    let r = ctx.subject()?;
+    let Some(other) = a.opt_form(0) else { return yes(false) };
+    yes(same_race_of(g, r, other))
+}
+
+/// `actor.SameRaceAsPC`: 1 when the calling actor has the player's race [documented:
+/// schemas/script/functions.json, condition 134, summary from the GECK wiki page
+/// SameRaceAsPC, "Returns 1 if the calling actor has the same race as the player"]; as
+/// [`same_race`] with the player as the other actor (#9047).
+pub fn same_race_as_pc(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let r = ctx.subject()?;
+    yes(same_race_of(g, r, FormId::PLAYER_REF))
+}
+
 /// `actor.SameSex other`: 1 when the calling actor is the same sex as `other`
 /// [documented: GECK wiki SameSex]; each actor's sex now, SexChange's included.
 pub fn same_sex(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
@@ -1825,14 +2019,23 @@ pub fn get_is_object_type(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
     yes(g.world.forms.sig(form).and_then(|s| fnv_script::vm::form_type_code(&s)) == Some(code))
 }
 
-/// IsFacingUp (bipeds) and IsLeftUp (quadrupeds), the idle manager's checks of a knocked
-/// down actor's side [documented: GECK wiki]: 1 for a standing actor [observed, function
-/// probes `fp1_queries` 2026-10-17: both read 1 on Ringo standing in the gas station];
-/// for a knocked-out one the side the engine saw its body come to rest on, 1 until then
-/// (docs/spec-notes/unconscious.md §2.8) [hypothesis: IsLeftUp reads the same side].
-pub fn knocked_side_up(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+/// IsFacingUp, the bipeds' idle manager check of a knocked down actor's side
+/// [documented: GECK wiki IsFacingUp]: 1 for a standing actor [observed, function probes
+/// `fp1_queries` 2026-10-17: it read 1 on Ringo standing in the gas station]; for a
+/// knocked-out one whether the engine saw its front come to rest facing up, 1 until then
+/// (docs/spec-notes/unconscious.md §2.8).
+pub fn is_facing_up(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     yes(g.knockout(r).and_then(|k| k.facing_up).unwrap_or(true))
+}
+
+/// IsLeftUp, the quadrupeds' check: 1 when the knocked down actor lies with its left side
+/// facing up [documented: GECK wiki IsLeftUp, "Bipeds should use IsFacingUp instead"],
+/// a different side from IsFacingUp's front (#7380). 1 for a standing actor [observed,
+/// `fp1_queries`, as IsFacingUp] and until the engine saw the body come to rest.
+pub fn is_left_up(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let r = ctx.subject()?;
+    yes(g.knockout(r).and_then(|k| k.left_up).unwrap_or(true))
 }
 
 /// `GetOwnerLastTarget`: "the most recent target of whoever owns the calling reference"

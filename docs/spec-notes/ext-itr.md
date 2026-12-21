@@ -33,7 +33,7 @@ handlers (`ItrKept` in `Game::take_session`).
 |---|---|
 | GetFallDamageMult `[actor]`, SetFallDamageMult `mult [actor]`, ClearFallDamageMult `[actor]` | the actor's override, else the global multiplier, 1 when unset; below 0 kept at 0; an actor's 1 clears its override; ClearFallDamageMult with no actor at all clears every override and the global one [documented; observed: itr probes, 2 global, 0.5 the player, -3 read back 0, all 1 after the clear]. The engine's falls (`nvf-play` `falls.rs`) multiply the damage by it. Kept across a load [documented] |
 | DisableCrouching `disable`, ForceCrouch `crouch` | `Game::sneaks` (read by IsSneaking and the engine's NPC stance) answers ForceCrouch's word, else DisableCrouching's "no", before every other rule [documented: "regardless of what the combat AI, follower behaviour, or movement packages request"; ForceCrouch "bypasses DisableCrouching"]; a new DisableCrouching call drops a forced stance [hypothesis]. 0 on a non-actor [documented] |
-| Set/GetNoWeaponSearch, Set/GetPreventWeaponSwitch `flag` | the switch, kept across a load [documented; observed: each setter returns 1 and the getter reads it back]. NVForever's combat AI has no mid-combat item search or weapon re-choice to switch off yet: follow-up for the combat AI to read `ItrKept` |
+| Set/GetNoWeaponSearch, Set/GetPreventWeaponSwitch `flag` | the switch, kept across a load [documented; observed: each setter returns 1 and the getter reads it back]. The combat AI reads them (#7379): NoWeaponSearch: no weapon or ammunition fetched (`fnv_ai::rearm`; a fetch under way is dropped) and no stimpak used (`npc_stimpaks`) [documented: SetNoWeaponSearch, as #7379 reads the page: the combat item search covers weapons and aid]. PreventWeaponSwitch: no swap of its own, by combat style (`style_weapon`), by distance or into an empty hand (`rearm`), nor a creature's body-weapon switch (`body_weapons.rs`: the drawn arm stays, a spent gun reloads; its first arm is still chosen) [documented: SetPreventWeaponSwitch, as #7379 reads it]; EquipItem and the outfitting still equip [documented]. The companion wheel's orders go through the style rule, so they are held too [hypothesis] |
 | Set/GetOnContactWatch `flag` | the switch [documented; observed]; see Contact events below |
 | SetAlertNS `toggle [seconds]`, GetAlertNS | alert for the seconds (at most 86400) or until cleared; 0 clears it and its timer; a timer that runs out while the actor fights holds until combat ends [documented]. GetIsAlerted reads it (`Game::is_alerted`). GetAlertNS: seconds left, -1 with no timer, 0 untracked [documented; observed: 10, -1, GetIsAlerted 1, 0 after clearing] |
 | GetHairColorAlt `[channel] [npc]`, SetHairColorAlt `r g b [npc]` | the NPC base's HCLR: channel 1-3 red, green, blue, else red + green·256 + blue·65536 (GetHairColor's packing) [documented; the packing observed for GetHairColor]; the setter keeps each channel's low 8 bits [documented; observed: red 300 reads 44, Doc Mitchell's packed 12040127]; 0 for no NPC. The NPC given as an argument raised a script error in the game for both a base and a reference [observed]; the calling reference works. NVForever still reads the argument [decision: a superset that harms nothing] |
@@ -323,12 +323,41 @@ itr-nvse.dll and plugin implementation source code were not consulted.
   of the same base form does not emit. Combat drop attempts choose their
   physical path once, even when falling back to another inventory removal.
 
+### ITR:OnCornerMessage (#9041)
+
+itr-nvse.dll and plugin implementation source code were not consulted; the GECK Wiki and
+Nexus pages could not be reached from the session that built this.
+
+- [observed] ELMO 1.2.0 (Enhanced Loot Messages Objectives), `ln_ELMO.txt` as read from
+  the Blue Moon test list (#9041): its only way to receive corner messages is
+  `SetEventHandler "ITR:OnCornerMessage"`, whose handler takes
+  `string text, int type, string icon, string sound, float seconds, int meta`; it moves
+  the game's own `HUDMainMenu\Messages` off screen and shows the lines in its own boxes.
+- [observed, operator report] The `itr230` capture set registers a counting handler,
+  runs `MessageEx "ITR probe"`, waits one frame and reads the count
+  (`itr230.counter.OnCornerMessage`), and `SetEventHandler "ITR:OnCornerMessage"`
+  returned 1.0 in the 2026-12-04 run. The count's value is not recorded here.
+- [design] Every corner message queued reaches the handlers once, in queue order: the
+  ones `fnv-game` queues (MessageEx, ShowMessage of a message without buttons, the
+  engine's own lines) and the ones `nvf-play`'s systems push straight into the corner (a
+  challenge, a critical hit, a note, a co-op line), the same set ShowOff's
+  `SetShowOffOnCornerMessageEventHandler` hears (ext-showoff.md). A line the corner
+  leaves out (the same as the last, or more than 64 waiting) is not sent.
+  MessageExAlt's is not sent, as for ShowOff [hypothesis].
+- [hypothesis] The arguments: the text; the type 0; the icon path as the message gives it
+  (`""` for none, not ShowOff's `"<void>"`); the sound path `""` (NVForever's corner
+  messages carry none); the seconds it shows; the meta value 0. No page on hand gives
+  what the type and the meta value mean (observer check
+  9041-itr-corner-message-arguments).
+- [hypothesis] Dispatched on the frame after the message is queued, as ShowOff's, with no
+  calling reference; a load drops the messages not yet sent (ITR's state is the session's).
+
 ## 7. The dialogue menu, speech, gestures (batch 2)
 
 | Function | NVForever |
 |---|---|
 | SetDialogueTopicHidden `topicOrInfo flag`, SetDialogueTopicOrder `topicOrInfo order`, ClearDialogueTopicOverrides | rules on the next list built (`Game::build_choices` → `Game::itr_menu`): hidden topics and lines dropped; ordered entries first by their order, the rest after, ties as they were; at most 32 of each; Clear returns how many it removed [documented; observed: 4, then 0]. Any form is taken, not only topics and lines [observed: a reference returns 1 and is counted] A rule on an info wins over one on its topic [hypothesis] |
-| AddDialogueTopicEntry `prompt id`, SetDialogueTopicEntryAlpha `index alpha` | each list build drops the last list's entries and alphas and fires ITR:OnDialogueMenuBuild (the speaker [hypothesis: no event page]), where scripts add them: ids 0-16777215, 16 entries, only while the menu is open or being built [documented; observed: 0 with the menu closed]. The engine's menu draws them and calls `Game::itr_topic_selected(id)` when one is chosen (ITR:OnDialogueTopicSelected with the speaker and id): follow-up |
+| AddDialogueTopicEntry `prompt id`, SetDialogueTopicEntryAlpha `index alpha` | each list build drops the last list's entries and alphas and fires ITR:OnDialogueMenuBuild (the speaker [hypothesis: no event page]), where scripts add them: ids 0-16777215, 16 entries, only while the menu is open or being built [documented; observed: 0 with the menu closed]. The engine's menu shows them as rows after the list's own choices, in the order added (`Game::itr_topic_entries`), and calls `Game::itr_topic_selected(id)` when one is chosen: ITR:OnDialogueTopicSelected with the speaker and id [documented]; the list stays as it was, the row selected, until a handler acts [hypothesis: where the rows stand and what follows the choice; observer check 9197-itr-script-dialogue-entries, #9197] |
 | GetDisplayedDialogueInfos | the lines of the entries shown; no array (0) with the menu closed [documented; observed] |
 | ForceSay `topic [target]` | the topic's first line (`GameData::topics`' order), whatever its conditions, said as Say or SayTo; 0 for an actor not present [documented] |
 | IsSaying `topicOrInfo` | the line the actor says (Say, SayTo, or its line in the conversation with the player) is of the topic or is the line [documented] |
@@ -409,6 +438,31 @@ itr-nvse.dll and plugin implementation source code were not consulted.
 - [design] DamageActorValue, effect damage, and anonymous unlocated hazards
   such as falls and drowning stay silent. A nested hit during the callback
   applies ordinary damage without dispatching this event again.
+
+### ITR:OnPreStartCombat (#5775)
+
+itr-nvse.dll and plugin implementation source code were not consulted.
+
+- [documented] The Nexus #96922 changelog adds `ITR:OnPreStartCombat` in v2.2.0
+  with the other cancellable `ITR:OnPre*` events: `SetFunctionValue 0` vetoes the
+  action; a nonzero value or no handler lets it proceed.
+  [Nexus changelog](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+- [hypothesis] No public parameter page was found. The arguments are (actor, target),
+  the actor also the calling reference, as issue #5775 states; the event filters
+  match them in that order.
+- [hypothesis] A zero return is sticky, as the OnPreFastTravel page documents for its
+  own veto: a later handler cannot allow the start again.
+- [design] `Game::begin_combat` asks before it records the order, so every entry that
+  goes through it is covered: the script's StartCombat (after its faction and space
+  checks), ForceCombatTarget (a veto returns 0 and forces no target), AI packages'
+  attack orders, ambushes and the engine's `Game::start_combat` callers. An actor that
+  cannot fight is refused first and asks no one.
+- [design] Not asked while the actor already fights that target (an AI package
+  repeats its attack order every tick), nor for a start a handler itself causes,
+  which goes ahead unasked. With no handler the check allocates nothing.
+- [design] Combat that grows out of detection (an actor that sees a hostile settles
+  into Combat on its own, `Game::settle_awareness`) is not asked yet: vetoing it
+  needs the awareness state held back each round. Follow-up.
 
 ### ITR health loss and death
 

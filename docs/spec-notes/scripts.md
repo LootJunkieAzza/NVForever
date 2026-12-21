@@ -178,7 +178,10 @@ the unknown opcode 0x127C) decodes with values only [observed]. The functions an
   [observed].
 - **enum, animation group**: PlayGroup 864, IsAnimPlaying 114 (codes 0 Idle, 2
   SpecialIdle, 3 Forward, 4 Backward, 5 Left, 6 Right, 7–10 Fast*, 15 TurnLeft, 17 Aim,
-  24 Equip, 25 Unequip [observed]; 227 JumpStart, 228 JumpLoop [observed: a mod's compiled
+  24 Equip, 25 Unequip [observed]; 1 DynamicIdle [hypothesis: B42 Melee Bash 0.6b
+  (Nexus Mods 68055), B42Bash.esp, B42BashAnimS, comparing the PlayGroup name in
+  plugin source with the operand decoded by fnvtool script decompile, no extender
+  DLL or source consulted]; 227 JumpStart, 228 JumpLoop [observed: a mod's compiled
   script, JustAssortedMods.esp 4.6 `JVSAnimEffectScript`, whose two IsAnimPlaying calls
   carry these codes in source order; no shipped unit names them]; 44 Attack4, 47
   Attack4IS, 50 Attack5, 62 Attack7, 201 JamB, 223 Stagger [observed: the PlayGroup calls
@@ -283,7 +286,9 @@ unknown opcode and value parameters.
 `unmatched_elseif`, `unmatched_endif`, `unknown_opcode`, `raw_params`, `raw_token`,
 `raw_statement`, `misplaced_scriptname`, `begin_inside_block`, `if_open_at_begin`,
 `if_open_at_end`, `end_without_begin`, `statements_outside_blocks`, `unterminated_block`,
-`unterminated_if`. `check::check` adds `ref_count_mismatch`, `compiled_size_mismatch`,
+`unterminated_if`, `nested_too_deep` (a block opened inside `fnv_script::MAX_NESTING` = 128
+open ones: kept as one Raw statement and what it holds left out, so the tree stays shallow
+enough to walk [decision: #7909]). `check::check` adds `ref_count_mismatch`, `compiled_size_mismatch`,
 `duplicate_variable_index`, `undeclared_variable`, `variable_letter_mismatch`,
 `ref_index_out_of_range`, `scrv_undeclared_variable`; `fnvtool script decode` adds
 `remote_variable_unresolved`, `remote_variable_on_local_ref`,
@@ -506,6 +511,27 @@ function does. Tests run the VM in strict mode; the game runs it in lenient mode
   and neither arm's did, while `if GetStage <quest> == 0` ran its arm. So those lines' own
   SetStage / SetObjectiveDisplayed never run in the original either. That the in-game
   compiler makes the same bytes as the GECK for this text is a [hypothesis].
+  Mods ship more of the same, and the VM stopping there is that rule, not a decoding fault
+  [observed 2026-12-12: a 244-plugin Nuclear Sunset list logged two units at it]. Both
+  are in Nuclear Sunset's master patches (Nexus `#87798`, version d2025.9.19), as overrides
+  of other mods' scripts. The bytes were read with `fnvtool script decode --unit`: NS.esp
+  and its masters (158 plugins) in load order, each unit's key taken from `fnvtool script
+  units`.
+  - `aaDCNPCsQuestSCRIPT`, a quest script, NS.esm's override of D.C NPCs.esm's
+    `00007E28`: an `if` tests GetStage (one parameter) twice, each time given a surplus
+    number, joined by `||`. Its bytes are call, number, call, number, `||`, leaving three
+    values.
+  - `SOACommonSCRIPT`, an effect script, NS.esp's override of Securitrons On Alert.esm's
+    `000142CF`: an `if` gives IsInList (one parameter) a surplus argument after a comma,
+    leaving two values. Here the editor wrote the comma itself into the expression as a
+    token of its own (` ,`), between the call and the surplus operand [observed: the
+    decode shows one raw token after the call whose bytes start with space, comma,
+    space; not a form of the §2.3 table]. The decoder keeps it as a `raw_token` (§2.7;
+    the VM reads such an expression as 0 and the script goes on), so that unit runs from
+    its source (script-compiler.md §7), whose compile drops the comma and stops at the
+    `if` as with the first. What the original does with a ` ,` token is not observed;
+    that it is passed over, so the expression stops with two values left, is a
+    [hypothesis].
 - Comparisons give 1 or 0; `&&` and `||` test for non-zero; arithmetic is in double
   precision [hypothesis]; vanilla `/` by 0 and `%` by 0 return the left-hand dividend
   (`10 / 0 -> 10.0`, `10 % 0 -> 10.0`) and `%` truncates operands to integers
@@ -562,8 +588,15 @@ function does. Tests run the VM in strict mode; the game runs it in lenient mode
   `Raw` pieces: strict runs fail; lenient runs skip the call (value 0) and trace
   `skipped`.
 - **Step budget**: each statement and call counts; a run stops after
-  `RunOpts::max_steps` (100,000) with a `script_error`. Scripts have no loops, so only a
-  runaway chain through the host (a stage result setting stages) can reach it. Nested
+  `RunOpts::max_steps` (100,000) with a `script_error`. Classic scripts have no loops, so
+  only a runaway chain through the host (a stage result setting stages) can reach it; the
+  extender's `while` and `foreach` can. Once-per-start setup gets the Script Runner's
+  budget (5,000,000): the files of `nvse\plugins\scripts`, and a run in which
+  GetGameRestarted or GetGameLoaded answered true, from that answer to the end of the
+  run, its nested runs included. Such setup loops over every loaded form (Vanilla SWEEP's
+  startup quest over each NPC, creature and container, about 150,000 statements on a
+  244-plugin load order) and is finite [design; the original has no budget at all,
+  hypothesis]. Nested
   runs (SetStage inside a script, Activate with the block flag) are limited to 256 levels
   [documented: GECK wiki SetStage, at least 250 recursive SetStage calls work].
 
@@ -602,6 +635,32 @@ in the 5C captures (layer5-captures.md §5) unless tagged:
   Fail flag is applied after its script [hypothesis on the order].
 - **Complete and Fail Quest flags both set completed** (GetQuestCompleted 1) and do not
   stop the quest; only a script's StopQuest does (VMS22, VMS16 stage 110).
+- **A Fail Quest stage on a quest already completed leaves it completed** [observed:
+  capture job o47b_fail_after_complete_8576, 2026-12-20: VMS22 90 then 100 and
+  NVDLC02MS02 100 then NVDLC02MQ04 10 read GetQuestCompleted 1, GetQuestFailed 0; VMS16
+  110 then 100 stays failed (GetQuestFailed 1); MS02 still reads GetQuestRunning 1 after
+  its stage 255, whose script has no StopQuest; observer check
+  8576-fail-stage-after-complete. Before that: a
+  player's account of the original, #8576, Honest Hearts: Bighorners of the Eastern
+  Virgin, turned in, stays completed when Crush the White Legs begins; hypothesis: that
+  the fail flag is the step the original leaves out]. The data [observed: `fnvtool
+  script decompile`, `fnvtool esm decode`]: NVDLC02MQ04's stage 10 (and NVDLC02MQ05's,
+  NVDLC02MQ06's) sets stage 255 of each side quest that the game still reports as
+  running; NVDLC02MS02's stage 100 has the Complete Quest flag and no StopQuest, a
+  completed quest that was not stopped reads GetQuestRunning 1 (VMS22 above), and its
+  stage 255 has the Fail Quest flag, so the fail stage is reached on the turned-in
+  quest. Of the 42 quests of the six masters that some script fails behind such a
+  GetQuestRunning guard, 9 have a complete stage whose own script has no StopQuest:
+  NVDLC02MS02 and the eight House quests (VMQHouse1 to VMQHouse8, failed at 66, 110 or
+  200 when the player turns on Mr. House). `Game::set_stage`: the stage is marked done
+  and its script runs, but a quest that was completed and not failed when the call came
+  is not made failed and no failure is told. `set_stage` itself never stops a quest:
+  MS02's stage 255 script (0x0100A3B9: it clears `bLostCalfFollowPlayer` and re-evaluates
+  a package) has no StopQuest, so the quest goes on running, as the original's did
+  [observed: o47b_fail_after_complete_8576, GetQuestRunning 1 after stage 255; #9255
+  corrected this note, which said ours stopped it, and the test, whose fixture gave that
+  stage a StopQuest]. The Pip-Boy's status of such a quest was not seen: observer check
+  [8576-fail-stage-after-complete](../handoff/observer-checks/8576-fail-stage-after-complete.md).
 - **SetObjectiveDisplayed 1 on a hidden objective clears its completed flag;
   SetObjectiveCompleted does not display** (VMS16 objectives 5 and 10). On an objective
   already displayed it **keeps** the flag [observed: o5_00, 2026-10-31, VMS19 65 and
@@ -676,8 +735,9 @@ in the 5C captures (layer5-captures.md §5) unless tagged:
   supply drop; observer check 66].
 - **GetSecondsPassed** returns the game time between the start of the instance's
   previous per-frame run (GameMode, ScriptEffectUpdate) and the start of this one, read
-  from a clock with 1/64 s resolution [observed: every drop is a multiple of 0.015625 s;
-  hypothesis that the clock, not the frame, is quantised], 0 on the first run, and the
+  unrounded: the 1/64 s clock steps read from layer5-captures.md §5.4 made a countdown
+  from 1 land on exactly 0 and stall, where the original's mailbox bomb went off in 4 of
+  4 tries [observed: o48c, observer check 9145, #9145], 0 on the first run, and the
   same value for every call in one run [documented: GECK wiki GetSecondsPassed]. It does
   **not** depend on when the script last called it [observed: VCG01's countdowns,
   restarted by a stage after a pause in which the script had not called it (the
@@ -771,7 +831,7 @@ the original (test `snapshots_round_trip`).
 | GameMode | every frame: the OnLoad blocks due (below), then running quests whose delay has passed (FormID order), then scripted references in loaded cells, disabled ones included (FormID order), then the scripted items the player carries (FormID order), then active magic effects (§7.6), then dialogue lines (§7.7). A menu opened by one of these scripts holds the ones after it until it closes (§7.7) | quest scripts before object scripts [observed for one pair: BeatrixFX's GameMode moved GameHour on and two Goodsprings windows (WastelandWindowScript, copying GetCurrentTime every frame) saw the new hour in the same frame, `L5.quest.script_order`, layer5-captures.md §9.3 c]; every other part of the order [hypothesis]; delays [observed]; carried items [observed: JarPistolPowder, `L5.quest.onadd_gamemode`; other holders not modelled, hypothesis: the wiki's Scripting for Beginners page says an item's script runs while its holder is loaded, owner export 2026-10-09]; disabled references [documented: GECK wiki Object scripts, owner export 2026-10-09] |
 | MenuMode | instead of GameMode while a menu is open (`Game::menu`, a message box included); a block's menu code must match; quests run it on their delay, counted in menu time only | VCG01's `MenuMode 1036` set stage 40 while the race menu was open [observed: layer5-captures.md §10.3]; the delay counter [hypothesis] |
 | OnActivate | an activation by hand runs the block *instead of* the default action, inside the activation; the default runs only if the block calls `Activate`; a scripted `Activate` (flag 0) runs the default and never the block; with flag 1 the block runs instead, or the default when the target has no block; the block runs on dead actors too; a block parameter (`OnActivate player`) must match the activator | [observed: `L5.quest.ref_activation`, `.dead_activation`, layer5-captures.md §8.3 d, f; documented: GECK wiki Activate] |
-| OnLoad | scripted references in a cell when it becomes loaded (the player's cell, plus the 5×5 grid outdoors), at once, disabled ones included; a reference enabled in a loaded cell at the start of the next frame, not inside Enable (again, for one that ran it disabled at the cell load) | cell load [hypothesis]; disabled ones at the cell load [observed: VMS15's rising plane had run its OnLoad while disabled, read on the line after its Enable, layer5-captures.md §8.3 d; that it was the cell load and not Enable is the narrowest reading, hypothesis]; after Enable [observed: jukebox and broken radio, layer5-captures.md §8.3 d] |
+| OnLoad | scripted references in a cell when it becomes loaded (the player's cell, plus the 5×5 grid outdoors), at once; a disabled actor (`ACHR`/`ACRE`, by its own flag or an enable parent) runs none until it is enabled (directly or through its enable parent), while a disabled non-actor still runs at the cell load; a reference enabled in a loaded cell at the start of the next frame, not inside Enable (again, for one that ran it disabled at the cell load) | cell load [hypothesis]; disabled non-actors at the cell load [observed: VMS15's rising plane, a disabled ACTI, had run its OnLoad while disabled, read on the line after its Enable, layer5-captures.md §8.3 d; that it was the cell load and not Enable is the narrowest reading, hypothesis]; disabled actors do not, and run it on Enable (#6018) [documented: GECK wiki OnLoad, "OnLoad blocks won't run on most disabled objects, because their 3D data isn't loaded"; observed: Cottonwood Cove's initially-disabled veterans disabled the early guards when their OnLoad ran at the cell load]; after Enable [observed: jukebox and broken radio, layer5-captures.md §8.3 d] |
 | OnAdd / OnEquip / OnUnequip | AddItem (each item of a form list), pick-up, EquipItem / UnequipItem, on the item's script, inside the call; the item's GameMode follows by the next frame | [documented: AddItem's OnAdd; per call, not per item, hypothesis; observed: OnAdd then GameMode by the next frame, `L5.quest.onadd_gamemode`] |
 | OnDeath | KillActor | [hypothesis: at once] |
 | SayToDone | when a line said by SayTo or Say ends, after its end result script (§7.7); also the runner input `say_to_done` | after Say too [documented: GECK tutorials, level-design.md §11.2 D1]; the order [hypothesis] |
@@ -830,8 +890,11 @@ Disabled references run their per-frame blocks [documented: GECK wiki Object scr
 owner export 2026-10-09; observed for GameMode: capture job `od_09a_disabled_ref_script`,
 2026-10-18, the skull's timer fell at its enabled rate while disabled,
 owner-decision-captures.md; round 3 had them stopped, a hypothesis]; deleted ones do not.
-OnLoad at a cell load runs for disabled references too (§7.2 OnLoad row; it was "needs
-the reference enabled" until 2026-10-24, a hypothesis the rising plane refuted).
+OnLoad at a cell load runs for disabled non-actor references too (§7.2 OnLoad row; it was
+"needs the reference enabled" until 2026-10-24, a hypothesis the rising plane refuted).
+A disabled actor does not run it at the cell load (#6018) [documented: GECK wiki OnLoad,
+"OnLoad blocks won't run on most disabled objects, because their 3D data isn't loaded"];
+its OnLoad runs when it is enabled (`Game::note_enabled`).
 Return ends the script for the run, later blocks of the same event included (§4.2).
 
 ### 7.3 Functions
@@ -896,7 +959,13 @@ test checks the name against `functions.json`). Dispatch is by opcode only.
 - **Added with dialogue (3, 2026-10-10, docs/spec-notes/dialogue.md §6)**:
   StartConversation (with the player as target: the conversation starts at once),
   GetTalkedToPC, GetDialogueEmotion. All three were stubs before; they are still named
-  in the stub list below as it stood after round 4.
+  in the stub list below as it stood after round 4. A StartConversation whose speaker
+  must first walk up to the player (the walk-up it still owes, `Game::walk_up_greets`)
+  is dropped for good when the speaker is disabled, dies or is deleted before it gets
+  there: an Enable soon after does not bring it back, and the conversation starts only
+  if a script calls StartConversation again (`functions::refs::drop_orders`, with the
+  script's weapon use and Look) [design, #7043; what the original does with an owed
+  walk-up across a Disable and Enable is not observed].
 - **Furniture (2026-10-10)**: GetSitting, GetSleeping, GetFurnitureMarkerID,
   IsCurrentFurnitureRef and IsCurrentFurnitureObj answer from the use set on the actor
   (`Game::set_furniture_use`, docs/spec-notes/furniture.md §2–3); 0 for an actor on no
@@ -1147,6 +1216,29 @@ archetypes are Layer 6. In the intro walk-through the concussion spell (PlayerCo
 CastImmediateOnSelf) now starts its Concussion effect; its second effect's condition
 (PerceptionCondition ≤ 0) fails, so it does not start.
 
+[observed: `quest_self_cast_timing.steps.json`, Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9, JIP LN 57.30;
+two runs on 2026-12-11 from a staged vanilla test save in Doc Mitchell's house
+with only FalloutNV.esm and the authored observer fixture active] In quest
+`GameMode`, the effect did not start on the line after the cast. It read
+marker 2 and had started by the next quest tick. The second block's readout
+stayed at its -1 sentinel. In two follow-up runs with the same staged save,
+the second block recorded zero starts and wrote marker 5. The effect started
+once and read marker 5, which the next quest tick also read. The follow-up uses
+the same capture job with [`quest_game_mode_boundary.gek`](../../tools/capture/jobs/v11/quest_game_mode_boundary.gek).
+In quest `MenuMode` with a message box open, the start count stayed at 0
+through 120 capture loops. After dismissal and return to gameplay the count
+was 1 and the effect read the marker 4 written after the cast.
+The capture job is
+[`quest_self_cast_timing.steps.json`](../../tools/capture/jobs/v11/quest_self_cast_timing.steps.json).
+See the [fixture build and replay instructions](../../tools/capture/jobs/v11/quest_self_cast_observer.md)
+and the [recorded results](https://github.com/jojokengly/NVForever/tree/432bda03eaf0c6fd5b683e8e87eda45eff7b0b88).
+
+[design, #5470] NVForever applies direct quest `GameMode` player self-casts
+after the quest finishes its `GameMode` pass. For direct quest `MenuMode` player self-casts made under a
+message box, queue the casts in call order and apply them on the first gameplay
+frame that can accept them. The queue belongs to the running game. Other
+call sites apply the cast during the call.
+
 **Objects.** PlaceAtMe creates references with fnv-sim's `World::place` at the caller's
 cell and position with its angles [documented: catalogue notes; the distance and
 direction arguments do nothing, documented bug]: an inventory item as one reference
@@ -1188,7 +1280,8 @@ example]; 24 armor, 25 books, 29 ingredients, 30 lights, 31 misc, 41 ammo, 46 ke
 community; the masters pass 24, 26, 31, 40, 41, 47 together, observed].
 
 **Actors and factions.** IsChild reads the race's Child flag; GetIsCreatureType the
-CREA DATA type [documented]. Essential = the base flag (ACBS, or SetEssential) or the
+CREA DATA type [documented], of the actor's "Use Traits" source (`Game::creature_type`,
+which GetCreatureType, the kill challenges and re-arming read too; #7380). Essential = the base flag (ACBS, or SetEssential) or the
 reference flag (SetActorRefEssential), which cannot clear the base's [documented].
 KillActor records its killer for IsKiller. Faction reactions are FACT XNAM with
 SetEnemy/SetAlly overrides (flag 0 enemy / ally, 1 neutral / friend) [documented].
@@ -1256,7 +1349,7 @@ stays open. See [message-menu.md §4](message-menu.md#4-what-nvforever-does).
 `noTargetLookFlag` (4th parameter) is read for who turns to whom (the original turns a
 standing speaker to the target with the flag 1 as with 0 [observed 2026-11-25, observer
 check 218]; ours turns nobody with 1, a difference)
-(docs/design/dialogue-play.md §9); `forceSubtitleFlag` is not (subtitles always show). Since 2026-10-10 the
+(docs/design/dialogue-play.md §9); `forceSubtitleFlag` shows the subtitle out of hearing and with Overheard subtitles off (#7519) [hypothesis: the flag's meaning; observer check 7519-subtitle-defaults]. Since 2026-10-10 the
 choice of the line is shared with conversations (`Game::select_line`,
 docs/spec-notes/dialogue.md §4: quest priority, then stored order, Random stacks picked
 at random, Say Once a Day), and a response is timed in one place
@@ -1482,8 +1575,8 @@ once per unit), `unhandled`, `call_failed`, `script_error`, `skipped`,
 `undeclared_variable`, and from round 4 `menu_opened`, `menu_closed`, `line_started`,
 `line_ended`, `no_line`, and from the dialogue work `dialogue_started`, `response_said`,
 `choices_offered`, `choice_made`, `topic_added`, `dialogue_ended`, and `assault_alarm`
-for SendAssaultAlarm with a faction: its victim and the members alive, absent and dead,
-#2926); `final` (frames,
+for SendAssaultAlarm with a faction: its victim, how many members turned (`turned`,
+#7055) and the members alive, absent and dead, #2926); `final` (frames,
 the running conversation `dialogue`, every touched quest with stages, objectives and
 named variables, the player state, reported references, unhandled and stubbed call
 counts).

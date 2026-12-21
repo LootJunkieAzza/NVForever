@@ -83,6 +83,19 @@ pub fn hint_text(name: &str, count: i32) -> String {
 
 pub use fnv_game::item_text::{avif_form, changes_text, whole, Change};
 
+/// The figure beside a Status meter (RAD, and H2O, FOD and SLP in Hardcore), on the tile page
+/// and the hand-built one alike: the value as a whole number, half away from zero ([`whole`];
+/// [hypothesis: how the original rounds it is not captured, observer check
+/// 9273-meter-figure-rounding]), and none below half a unit [design], as the original's rads read
+/// empty at 0 [observed: run07].
+pub fn meter_figure(v: f64) -> String {
+    if v >= 0.5 {
+        whole(v)
+    } else {
+        String::new()
+    }
+}
+
 // The karma's alignment, the titles and their columns live with the rules
 // (`fnv_game::karma_titles`), which GetPlayerKarmaTitle reads too.
 pub use fnv_game::karma_titles::{karma_alignment, karma_column, karma_title, karma_title_setting, karma_title_with_ttw, TtwKarmaTitles};
@@ -159,7 +172,7 @@ pub struct EffectLine {
 pub struct Standing {
     pub form: FormId,
     pub name: String,
-    pub title: &'static str,
+    pub title: String,
     pub fame: f64,
     pub infamy: f64,
     pub icon: Option<String>,
@@ -279,6 +292,15 @@ mod tests {
         assert_eq!(avif_form(77), None);
     }
 
+    /// A meter's figure is the whole number, half away from zero, and none below half a unit
+    /// (#9273).
+    #[test]
+    fn meter_figures_are_whole() {
+        for (v, want) in [(0.0, ""), (0.49, ""), (0.5, "1"), (1.49, "1"), (12.34, "12"), (12.5, "13"), (99.99, "100"), (250.6, "251"), (1000.0, "1000")] {
+            assert_eq!(meter_figure(v), want, "{v}");
+        }
+    }
+
     #[test]
     fn levels_need_more_experience_each_time() {
         assert_eq!(xp_for_level(2.0, 200.0, 150.0), 200.0);
@@ -364,7 +386,7 @@ mod tests {
 
     #[test]
     fn every_list_knows_its_rows_by_what_they_stand_for() {
-        let s = Snapshot { standings: vec![Standing { form: FormId(9), name: "A".into(), title: "T", fame: 1.0, infamy: 0.0, icon: None }], ..Snapshot::default() };
+        let s = Snapshot { standings: vec![Standing { form: FormId(9), name: "A".into(), title: "T".into(), fame: 1.0, infamy: 0.0, icon: None }], ..Snapshot::default() };
         assert_eq!(s.rows(4, true)[0].key, RowKey::Rep(FormId(9)));
         assert_eq!(Row::default().key, RowKey::None);
     }

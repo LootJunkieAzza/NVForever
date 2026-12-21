@@ -736,9 +736,10 @@ fn manifest_and_prepare_validate_script_permissions_tokens_and_runtime() {
     );
 
     for (api, bad_token, expected) in [
-        ("0.1", "net.http", "unknown permission"),
+        ("0.1", "net.bogus", "unknown permission"),
+        ("0.1", "net.http", "requires api = \"0.4\""),
         ("0.1", "vfx.draw", "requires api = \"0.2\""),
-        ("0.2", "weather.write", "reserved and not yet available"),
+        ("0.1", "weather.write", "requires api = \"0.2\""),
     ] {
         let toml = HELLO
             .replace("api = \"0.1\"", &format!("api = \"{api}\""))
@@ -767,7 +768,7 @@ fn manifest_and_prepare_validate_script_permissions_tokens_and_runtime() {
     invalid_pkg
         .manifest
         .script_permissions
-        .insert("net.http".into());
+        .insert("net.bogus".into());
     let err = host().check(&invalid_pkg).unwrap_err();
     assert!(format!("{err:#}").contains("unknown permission"), "{err:#}");
 
@@ -780,4 +781,278 @@ fn manifest_and_prepare_validate_script_permissions_tokens_and_runtime() {
             .contains("script-permissions require runtime = \"script-host\" or \"luau\""),
         "{err:#}"
     );
+}
+
+#[test]
+fn script_host_v02_declared_needs_and_undeclared_calls_enforce_active_capabilities() {
+    for token in ["weather.write", "combat.write", "vehicles.control"] {
+        let root = tempfile::tempdir().unwrap();
+        let mod_dir = root.path().join("codemods/v02-decl");
+        fs::create_dir_all(&mod_dir).unwrap();
+        let manifest = format!(
+            "id = \"v02-decl\"\nname = \"V02 Decl\"\nversion = \"0.1.0\"\napi = \"0.2\"\n             runtime = \"luau\"\nscripts = [\"main.luau\"]\nauthors = [\"Test\"]\n             license = \"MIT\"\ndescription = \"d\"\npermissions = [\"events\"]\n             script-permissions = [\"{token}\"]\nfunction-prefix = \"V2D_\"\n"
+        );
+        let script = r#"
+error("top-level must not run")
+function on_init()
+    error("init must not run")
+end
+"#;
+        fs::write(mod_dir.join("codemod.toml"), &manifest).unwrap();
+        fs::write(mod_dir.join("main.luau"), script).unwrap();
+        let pkg = Package::open(&mod_dir).unwrap();
+
+        let check_err = format!("{:#}", host().check(&pkg).unwrap_err());
+        assert!(
+            check_err.contains(&format!("script declaration requires permission {token}")),
+            "{token}: {check_err}"
+        );
+        assert!(!check_err.contains("must not run"), "{token}: {check_err}");
+
+        let world = WorldFixture::combat();
+        let mut game = world.game();
+        let mut h = host();
+        let load_err = format!(
+            "{:#}",
+            h.load_package_in_game(&pkg, root.path(), None, &mut game)
+                .unwrap_err()
+        );
+        assert!(
+            load_err.contains(&format!("script declaration requires permission {token}")),
+            "{token}: {load_err}"
+        );
+        assert!(!load_err.contains("must not run"), "{token}: {load_err}");
+        assert!(!h.gameplay_active("v02-decl"));
+
+        let settings = Settings {
+            mods: BTreeMap::from([("v02-decl".into(), true)]),
+            ..Settings::default()
+        };
+        let options = DiscoveryOptions::default();
+        let found = discover(root.path(), None, &options).unwrap();
+        let plan = resolve(&found, &settings, &options, &[], &[]);
+        let failed = h.load_plan_in_game(&found, &plan, None, &mut game);
+        assert!(
+            failed["v02-decl"].contains(&format!("script declaration requires permission {token}")),
+            "{token}: {failed:?}"
+        );
+    }
+
+    // Granting active `weather.write` admits check and real Phase 2A execution,
+    // while omitting both declaration and grant passes check and denies dynamically at runtime.
+    let dir = tempfile::tempdir().unwrap();
+    let granted_toml = r#"id = "v02-weather"
+name = "V02 Weather"
+version = "0.1.0"
+api = "0.2"
+runtime = "luau"
+scripts = ["main.luau"]
+authors = ["Test"]
+license = "MIT"
+description = "d"
+permissions = ["weather.write"]
+script-permissions = ["weather.write"]
+function-prefix = "V2W_"
+"#;
+    let weather_lua = r#"
+function on_init()
+    local ok, err = weather.set_layer(
+        { name = "storm", priority = 1, weight = 1.0, mode = "override" },
+        { fog_density = 0.5 }
+    )
+    assert(ok, err and err.message)
+    local st, st_err = weather.get_state()
+    assert(st ~= nil and st_err == nil)
+end
+"#;
+    fs::write(dir.path().join("codemod.toml"), granted_toml).unwrap();
+    fs::write(dir.path().join("main.luau"), weather_lua).unwrap();
+    let granted_pkg = Package::open(dir.path()).unwrap();
+    let p2a = Arc::new(crate::phase2a::RecordingPhase2aHost::default());
+    let world = WorldFixture::combat();
+    let mut game = world.game();
+    let mut h = host();
+    h.set_phase2a_host(Arc::clone(&p2a) as Arc<dyn crate::phase2a::Phase2aHost>)
+        .unwrap();
+    h.check(&granted_pkg).unwrap();
+    h.load_package_in_game(&granted_pkg, dir.path(), None, &mut game)
+        .unwrap();
+    assert!(h.gameplay_active("v02-weather"));
+    assert!(
+        p2a.take_commands()
+            .iter()
+            .any(|c| matches!(c, crate::phase2a::Phase2aCommand::SetWeatherLayer { .. })),
+        "expected SetWeatherLayer command when weather.write is granted"
+    );
+
+    let dyn_dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dyn_dir.path().join("codemod.toml"),
+        r#"id = "v02-weather-dyn"
+name = "V02 Weather Dyn"
+version = "0.1.0"
+api = "0.2"
+runtime = "luau"
+scripts = ["main.luau"]
+authors = ["Test"]
+license = "MIT"
+description = "d"
+permissions = []
+function-prefix = "V2Wd_"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dyn_dir.path().join("main.luau"),
+        r#"
+function on_init()
+    local st, err = weather.get_state()
+    assert(st == nil and err ~= nil and err.code == "denied", "expected runtime denial")
+end
+"#,
+    )
+    .unwrap();
+    let dyn_pkg = Package::open(dyn_dir.path()).unwrap();
+    h.check(&dyn_pkg).unwrap();
+    h.load_package_in_game(&dyn_pkg, dyn_dir.path(), None, &mut game)
+        .unwrap();
+    assert!(h.gameplay_active("v02-weather-dyn"));
+}
+#[test]
+fn luau_v031_script_call_reaches_get_pos() {
+    // #8471: `api = "0.3.1"` is newer than 0.2, so the `script.call` binding
+    // (gated on "0.2 or newer") must be present and able to reach the gameplay
+    // catalogue. Before the fix the gate was an exact `== "0.2"` list, so a 0.3.1
+    // mod lost `script.call`; this test fails if that regresses.
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("codemod.toml"),
+        r#"id = "v031-getpos"
+name = "V031 GetPos"
+version = "0.1.0"
+api = "0.3.1"
+runtime = "luau"
+scripts = ["main.luau"]
+authors = ["Test"]
+license = "MIT"
+description = "script.call reaches GetPos on 0.3.1"
+permissions = ["game.write", "save"]
+function-prefix = "V31Gp_"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("main.luau"),
+        r#"
+function on_init()
+    assert(type(script) == "table" and type(script.call) == "function",
+        "script.call must be bound on 0.3.1")
+    local x, err = script.call("GetPos", 0x14, { "X" })
+    assert(x ~= nil and err == nil, "GetPos X failed: " .. tostring(err and err.message))
+    assert(type(x) == "number", "GetPos X must return a number, got " .. type(x))
+    storage.set("pos-x", tostring(x))
+end
+"#,
+    )
+    .unwrap();
+    let pkg = Package::open(dir.path()).unwrap();
+    let world = WorldFixture::new();
+    let mut game = world.game();
+    let mut h = host();
+    h.load_package_in_game(&pkg, dir.path(), None, &mut game)
+        .unwrap();
+    assert!(h.gameplay_active("v031-getpos"));
+    // The player sits at the origin in the fixture, so GetPos X is 0.
+    assert_eq!(h.snapshot()["v031-getpos"].storage["pos-x"], b"0");
+}
+
+#[test]
+fn luau_v04_inherits_v02_content_api() {
+    // #8471: `api = "0.4"` is newer than 0.2, so the 0.2 `content` API (installed
+    // on "0.2 or newer") must be present and usable. Before the fix the gate was
+    // an exact `== "0.2"` list, so a 0.4 mod lost `content`; this test fails if
+    // that regresses.
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("codemod.toml"),
+        r#"id = "v04-content"
+name = "V04 Content"
+version = "0.1.0"
+api = "0.4"
+runtime = "luau"
+scripts = ["main.luau"]
+authors = ["Test"]
+license = "MIT"
+description = "0.4 inherits the 0.2 content API"
+permissions = ["content.define", "save"]
+function-prefix = "V4Ct_"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("main.luau"),
+        r#"
+function on_init()
+    assert(type(content) == "table", "content must be bound on 0.4")
+    local res, err = content.define_misc({ key = "v04_misc", name = "V04 Misc" })
+    assert(res ~= nil and err == nil,
+        "define_misc failed: " .. tostring(err and err.message))
+    storage.set("defined", "1")
+end
+"#,
+    )
+    .unwrap();
+    let pkg = Package::open(dir.path()).unwrap();
+    let world = WorldFixture::new();
+    let mut game = world.game();
+    let mut h = host();
+    h.load_package_in_game(&pkg, dir.path(), None, &mut game)
+        .unwrap();
+    assert!(h.gameplay_active("v04-content"));
+    assert_eq!(h.snapshot()["v04-content"].storage["defined"], b"1");
+}
+
+
+#[test]
+fn luau_v04_inherits_v031_bindings() {
+    // #8471: `api = "0.4"` is newer than 0.3.1, so the 0.3.1 bindings (installed on
+    // "0.3.1 or newer") must be present. `audio.play_voice_with_lip` is added only by
+    // the 0.3.1 install, so a 0.4 mod losing it is the exact-match bug this fixes.
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("codemod.toml"),
+        r#"id = "v04-v031"
+name = "V04 V031"
+version = "0.1.0"
+api = "0.4"
+runtime = "luau"
+scripts = ["main.luau"]
+authors = ["Test"]
+license = "MIT"
+description = "0.4 inherits the 0.3.1 bindings"
+permissions = ["save"]
+function-prefix = "V4V31_"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("main.luau"),
+        r#"
+function on_init()
+    assert(type(audio) == "table", "audio must be bound on 0.4")
+    assert(type(audio.play_voice_with_lip) == "function",
+        "play_voice_with_lip (0.3.1) must be bound on 0.4")
+    storage.set("v031", "1")
+end
+"#,
+    )
+    .unwrap();
+    let pkg = Package::open(dir.path()).unwrap();
+    let world = WorldFixture::new();
+    let mut game = world.game();
+    let mut h = host();
+    h.load_package_in_game(&pkg, dir.path(), None, &mut game)
+        .unwrap();
+    assert!(h.gameplay_active("v04-v031"));
+    assert_eq!(h.snapshot()["v04-v031"].storage["v031"], b"1");
 }

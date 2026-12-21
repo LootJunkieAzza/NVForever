@@ -199,6 +199,7 @@ pub(super) fn start(app: &mut App) {
     let from = match source {
         FolderSource::EnvDir => ENV_DIR,
         FolderSource::BesideProgram => "beside the program",
+        FolderSource::OtherChannel => "the other channel's install, none beside the program",
     };
     note(Level::INFO, format!("folder {} ({from})", folder.display()));
     let missing = missing_files(&folder);
@@ -434,14 +435,16 @@ fn device_check(api: &Api, full: &Snapshot, narrowed: Option<&Snapshot>, frame_g
     // The same candidates `judge` checked, for the pin (preflight.rs `pin`); Bevy reads
     // `WGPU_ADAPTER_NAME` the same way (vendor/bevy_render/src/renderer/mod.rs:273-275).
     let picks = preflight::candidates(&snapshot.devices);
-    let user_name = std::env::var("WGPU_ADAPTER_NAME").ok();
+    // A GPU the player chose on the GPU row (gpu_choice.rs, #6636) stands as the variable does.
+    let user_name = std::env::var("WGPU_ADAPTER_NAME").ok().or_else(|| crate::gpu_choice::chosen().map(|g| g.name.clone()));
     let pin = match preflight::pin(&snapshot.devices, &picks, user_name.as_deref()) {
         Pin::Set(pin) => {
             note(Level::INFO, format!("adapter pin: the renderer is asked for {} (Bevy's adapter name), the one checked NVIDIA GPU", pin.name));
             Some(pin)
         }
         Pin::UserChose => {
-            note(Level::INFO, "adapter pin: none, WGPU_ADAPTER_NAME is set; every GPU Vulkan exposes passed the device check");
+            let by = if std::env::var_os("WGPU_ADAPTER_NAME").is_some() { "WGPU_ADAPTER_NAME is set" } else { "the GPU row chose one" };
+            note(Level::INFO, format!("adapter pin: none, {by}; every GPU Vulkan exposes passed the device check"));
             None
         }
         Pin::Declined(why) => {
@@ -458,14 +461,19 @@ fn device_check(api: &Api, full: &Snapshot, narrowed: Option<&Snapshot>, frame_g
 /// shows an NVIDIA GPU beside another maker's (#2921): a desktop CPU's integrated graphics,
 /// short of DLSS's extensions, otherwise keeps DLSS off on every such machine. The variable is
 /// set only for this probe; `keep_nvidia_only` sets it for the run when the device check needs
-/// it. `None` when the player set a filter or `WGPU_ADAPTER_NAME` (their choice stands), the
-/// GPUs are one maker's, or the second snapshot cannot stand in for the first.
+/// it. `None` when the player set a filter or `WGPU_ADAPTER_NAME`, or chose another maker's GPU
+/// on the GPU row (their choice stands), the GPUs are one maker's, or the second snapshot cannot stand in for the first.
 fn narrowed_probe(full: &Snapshot) -> Option<Snapshot> {
     if !preflight::mixed_vendors(&full.devices) {
         return None;
     }
     if let Some(set) = [preflight::DRIVERS_SELECT, preflight::DRIVERS_DISABLE, "WGPU_ADAPTER_NAME"].into_iter().find(|v| std::env::var_os(v).is_some_and(|x| !x.is_empty())) {
         note(Level::INFO, format!("NVIDIA's driver alone: not tried, {set} is set"));
+        return None;
+    }
+    // A GPU of another maker chosen on the GPU row (#6636) would be hidden by the filter.
+    if let Some(g) = crate::gpu_choice::chosen().filter(|g| g.vendor != 0 && g.vendor != preflight::NVIDIA_VENDOR) {
+        note(Level::INFO, format!("NVIDIA's driver alone: not tried, the GPU row chose {}", g.describe()));
         return None;
     }
     // The loader reads the variable when an instance is made [documented: Vulkan-Loader
@@ -1376,6 +1384,39 @@ mod tests {
         unsafe { sl_log(LOG_TYPE_ERROR, std::ptr::null()) };
         let pending = super::super::PENDING.lock().unwrap();
         assert!(pending.iter().any(|(l, t)| *l == Level::WARN && t == "DLSS: sl: [sl] test line"));
+    }
+
+    /// #8610: a Streamline line that repeats (ignoring its time stamps and numbers) is said
+    /// once and counted, so a per-frame warning stops flooding the log; the first occurrence
+    /// is pushed (the crash and report logs keep it), the repeats are not.
+    #[test]
+    fn repeated_streamline_lines_are_folded_to_the_first() {
+        let first = "[16-36-15][sl][warn][tid:1][0s:0ms:0us]commonInterface.cpp:1[slEvaluateFeatureInternal] Exceeded VRAM budget, various performance issues including stuttering can be expected";
+        let second = "[16-36-19][sl][warn][tid:1][0s:4ms:12us]commonInterface.cpp:1[slEvaluateFeatureInternal] Exceeded VRAM budget, various performance issues including stuttering can be expected";
+        let different = "[16-36-19][sl][warn][tid:1][0s:4ms:12us]dlfgPresent.cpp:2[dlfgPresent] Out of order frame - will skip the present.";
+        assert_eq!(super::super::sl_key(first), super::super::sl_key(second), "only the time stamps differ");
+        assert_ne!(super::super::sl_key(first), super::super::sl_key(different));
+        super::super::SL_SAID.lock().unwrap().clear();
+        let pending_before = super::super::PENDING.lock().unwrap().len();
+        // SAFETY: NUL-terminated messages, as Streamline passes.
+        unsafe { sl_log(LOG_TYPE_WARN, first.as_ptr().cast()) };
+        unsafe { sl_log(LOG_TYPE_WARN, second.as_ptr().cast()) };
+        unsafe { sl_log(LOG_TYPE_WARN, different.as_ptr().cast()) };
+        unsafe { sl_log(LOG_TYPE_WARN, different.as_ptr().cast()) };
+        let pending = super::super::PENDING.lock().unwrap();
+        let sl: Vec<&String> = pending.iter().skip(pending_before).map(|(_, t)| t).filter(|t| t.starts_with("DLSS: sl: ")).collect();
+        assert_eq!(sl.len(), 2, "the repeats are not pushed: {sl:?}");
+        assert!(sl[0].contains("Exceeded VRAM budget") && sl[1].contains("Out of order frame"), "{sl:?}");
+        drop(pending);
+        let said = super::super::SL_SAID.lock().unwrap();
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said.iter().any(|(_, count)| *count == 2), "the repeat is counted: {said:?}");
+        drop(said);
+        super::super::report_sl();
+        // `report_sl` takes the folds; a second call says nothing.
+        assert!(super::super::SL_SAID.lock().unwrap().is_empty());
+        super::super::report_sl();
+        super::super::SL_SAID.lock().unwrap().clear();
     }
 
     #[test]
