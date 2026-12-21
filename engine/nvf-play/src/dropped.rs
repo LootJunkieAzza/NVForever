@@ -343,6 +343,7 @@ fn next_sync_key(pending_spawn: bool, key: DroppedSyncKey) -> Option<DroppedSync
 
 #[allow(clippy::too_many_arguments)]
 fn sync_drawn(
+    content: Option<Res<crate::codemod_p2c::Phase2cBridge>>,
     mut commands: Commands,
     d: Res<PlayWorld>,
     sim: Res<SimState>,
@@ -466,6 +467,10 @@ fn sync_drawn(
             continue;
         }
         let Some(path) = created_model_path(&d, &sim.world, base, Some(FormId(id)), mods) else {
+            // Phase 2C owns the visual of a runtime model or cloned base.
+            if content.as_deref().is_some_and(|bridge| bridge.owns_visual(id)) {
+                continue;
+            }
             warn_once!("dropped reference 0x{id:08X}: base {base} has no model to draw");
             pending_spawn = true;
             continue;
