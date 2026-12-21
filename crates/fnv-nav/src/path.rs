@@ -242,6 +242,11 @@ pub const SNAP_RADIUS: f32 = 512.0;
 /// #3785) [design: a frame's budget].
 const SLOW_SEARCH_MS: f64 = 16.0;
 
+/// How much the A* distance estimate is trusted beyond the exact lower bound (weighted A*:
+/// a path found is at most this many times longer than the shortest, mostly the same;
+/// from forever-sunset 70a438ad2).
+const HEURISTIC_WEIGHT: f32 = 1.5;
+
 /// A* expands this many triangles before the first, cheap backwards search: a goal on a
 /// small island is decided long before the search spends its 10,000 expansions.
 const REVERSE_PRE_AFTER: usize = 512;
@@ -946,7 +951,7 @@ impl NavGraph {
     /// the triangles and how each was entered, and how many were expanded.
     #[allow(clippy::too_many_arguments)]
     fn search(&self, start: u32, s_at: [f32; 3], goal: u32, g_at: [f32; 3], goal_space: Space, p: &PathParams, doors: bool, door_endpoints: &[u32]) -> Result<(Vec<(u32, Via)>, usize), PathError> {
-        let min_factor = p.preferred_cost.min(1.0).min(p.water_cost).max(0.01);
+        let min_factor = p.preferred_cost.min(1.0).min(p.water_cost).max(0.01) * HEURISTIC_WEIGHT;
         let h = |t: u32, at: [f32; 3]| {
             if self.space_of_tri(t) == Some(goal_space) {
                 dist(at, g_at) * min_factor
