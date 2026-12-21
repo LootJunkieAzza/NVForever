@@ -315,6 +315,57 @@ pub(super) fn to_wit_event_v03(event: &EventV03) -> events_v03::EventV03 {
 }
 
 impl Data {
+    fn layout_call(&self, op: &str, payload: &[u8]) -> Result<Vec<u8>, types::Error> {
+        if op == "world" && payload.is_empty() {
+            self.v03_stage("live-layout", "game.read", false)?;
+            self.permit("interop.call")?;
+            let mut state = self.scope.state();
+            if !state.interop_mut().check_call_rate(&self.id, op.len()) {
+                return Err(failed("layout rate limit exceeded"));
+            }
+            return Ok(state.phase2c().and_then(|host| host.layout_world())
+                .map_or_else(String::new, |id| id.to_string()).into_bytes());
+        }
+        if op == "cell" {
+            self.v03_stage("live-layout", "world.build", false)?;
+            self.permit("interop.call")?;
+            if payload.len() > 128 {
+                return Err(invalid_arg("invalid layout cell key"));
+            }
+            let key = std::str::from_utf8(payload).map_err(|_| invalid_arg("invalid cell key"))?;
+            let mut state = self.scope.state();
+            if !state.interop_mut().check_call_rate(&self.id, payload.len() + op.len()) {
+                return Err(failed("layout rate limit exceeded"));
+            }
+            let cell = state.phase3b().and_then(|host| host.layout_cell(&self.id, key))
+                .ok_or_else(|| failed("layout cell unavailable"))?;
+            return Ok(cell.to_string().into_bytes());
+        }
+        self.v03_stage("live-layout", "game.write", true)?;
+        self.permit("interop.call")?;
+        if op != "pose" || payload.len() > 512 {
+            return Err(invalid_arg("invalid layout operation"));
+        }
+        let host = self.scope.state().phase2c().ok_or_else(|| failed("layout host unavailable"))?;
+        let (reference, spec) = host.decode_layout_pose(payload).ok_or_else(|| invalid_arg("invalid layout pose"))?;
+        if reference == 0 || reference == 0x14 || reference >> 24 == 0xff
+            || !(0.05..=50.).contains(&spec.scale)
+            || spec.position.iter().any(|v| v.abs() > 10_000_000.)
+        {
+            return Err(invalid_arg("invalid layout target or scale"));
+        }
+        crate::phase2c::validate_spawn_ref_spec(&spec).map_err(invalid_arg)?;
+        let mut scope = self.scope.state();
+        if !scope.interop_mut().check_call_rate(&self.id, payload.len() + op.len()) {
+            return Err(failed("layout rate limit exceeded"));
+        }
+        let owner = &self.scope.owner;
+        scope.record_phase2c_command(owner, crate::phase2c::Phase2cCommand::LayoutPose {
+            owner: owner.clone(), reference, spec,
+        });
+        Ok(b"ok".to_vec())
+    }
+
     // [design] A colon cannot occur in a valid mod ID. This is a local host
     // request, with no nested guest execution or fuel transfer.
     fn surface_call(&self, op: &str, payload: &[u8]) -> Result<Vec<u8>, types::Error> {
@@ -1207,7 +1258,11 @@ impl render_fx::Host for Data {
             height: spec.height,
             update_hz: spec.update_hz,
         };
-        let validated = phase3c::validate_render_camera_spec(&domain).map_err(invalid_arg)?;
+        let validated = phase3c::validate_render_camera_spec_for_api(
+            &domain,
+            self.api >= crate::ApiVersion::V05,
+        )
+        .map_err(invalid_arg)?;
         let owner = self.scope.owner.clone();
         let mut state = self.scope.state();
         state.drain_finished_phase2a_handles();
@@ -1272,12 +1327,12 @@ impl render_fx::Host for Data {
         let pos = from_wit_vec3(pos);
         crate::phase2a::validate_vec3(pos, "pos").map_err(invalid_arg)?;
         let rot = phase3c::validate_quat("rot", from_wit_quat(rot)).map_err(invalid_arg)?;
+        let min_fov = phase3c::min_rtt_fov_deg(self.api >= crate::ApiVersion::V05);
         if !fov_deg.is_finite()
-            || !(phase3c::MIN_RTT_FOV_DEG..=phase3c::MAX_RTT_FOV_DEG).contains(&fov_deg)
+            || !(min_fov..=phase3c::MAX_RTT_FOV_DEG).contains(&fov_deg)
         {
             return Err(invalid_arg(format!(
-                "fov-deg must be in {}..={}",
-                phase3c::MIN_RTT_FOV_DEG,
+                "fov-deg must be in {min_fov}..={}",
                 phase3c::MAX_RTT_FOV_DEG
             )));
         }
@@ -1608,6 +1663,9 @@ impl mod_interop::Host for Data {
         fn_name: String,
         payload: Vec<u8>,
     ) -> Result<Vec<u8>, types::Error> {
+        if target_mod_id == ":live-layout" {
+            return self.layout_call(&fn_name, &payload);
+        }
         if target_mod_id == ":surface-weather" {
             return self.surface_call(&fn_name, &payload);
         }
@@ -1688,6 +1746,9 @@ pub(super) async fn call_mod_with_fuel(
     fn_name: String,
     payload: Vec<u8>,
 ) -> Result<Vec<u8>, types::Error> {
+    if target_mod_id == ":live-layout" {
+        return store.data().layout_call(&fn_name, &payload);
+    }
     if target_mod_id == ":surface-weather" {
         return store.data().surface_call(&fn_name, &payload);
     }

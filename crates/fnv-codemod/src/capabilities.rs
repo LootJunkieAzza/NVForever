@@ -490,6 +490,9 @@ pub(crate) fn import_rule(
             "interface {interface} is unavailable in code-mod API {}",
             api.as_str()
         ),
+        (0, 6, 0) if api >= ApiVersion::V06 && interface == "equipment" => Ok(ImportRule::Gated),
+        (0, 5, 0) if api >= ApiVersion::V05 && interface == "scene" => Ok(ImportRule::Gated),
+        (0, 5, 0) if api >= ApiVersion::V05 && interface == "jobs" => Ok(ImportRule::Ungated),
         (major, minor, patch) => bail!(
             "nvforever:api/{interface}@{major}.{minor}.{patch} is incompatible with code-mod API {}",
             api.as_str()
@@ -511,7 +514,8 @@ pub(crate) fn import_any_permissions(
     function: Option<&str>,
 ) -> &'static [&'static str] {
     match interface {
-        "forms" => &["game.read"],
+        "equipment" => &["game.read","game.write","anim.play"],
+        "scene" | "forms" => &["game.read"],
         "refs" | "actors" | "inventory" | "quests" | "globals" => match function {
             Some(
                 "move-to" | "set-position" | "enable" | "disable" | "place-at" | "set-av"
@@ -886,6 +890,11 @@ mod tests {
             import_rule(ApiVersion::V02, (0, 1, 0), "storage").unwrap(),
             ImportRule::Gated
         );
+        assert_eq!(
+            import_rule(ApiVersion::V05, (0, 5, 0), "jobs").unwrap(),
+            ImportRule::Ungated
+        );
+        assert!(import_rule(ApiVersion::V04, (0, 5, 0), "jobs").is_err());
     }
 
     /// The launcher, the source template and the schema take their lists from here through
