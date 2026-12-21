@@ -238,6 +238,9 @@ pub mod nvse_hud;
 pub mod nvse_showoff;
 pub mod nvse_plugins;
 pub mod ray;
+pub mod mcm_driver;
+
+pub mod mcm_shim;
 pub mod mod_files;
 pub mod nvse_traits;
 pub mod nvse_anim;
