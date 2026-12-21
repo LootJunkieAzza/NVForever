@@ -668,8 +668,9 @@ is the top left 85 × 92 of `head.dds`) [observed].
   Without the scripts' game the figures are "--".
 - **Status** (`stats_status_container`, 50, 110, 855 × 482):
   - CND, RAD, EFF down the left, 84 wide, 51 high (font 2 and 20), boxed when pointed
-    at, boxed and filled when chosen [documented]. The hardcore buttons (H2O, FOD, SLP)
-    under them are not built.
+    at, boxed and filled when chosen [documented]. This hand-built page does not draw the
+    hardcore buttons (H2O, FOD, SLP) under them; the page drawn from its file (on by
+    default) shows them in Hardcore (§5.1.3, `engine/nvf-play/src/tiles/stats_menu.rs`).
   - Hints at the top right, right-aligned at 900, a slot 51 high each: "(9) Stimpak S)",
     the limb-switch hint, "(3) Doctor's Bag E)"; on RAD "RadAway
     A)", "Rad-X X)" [documented: places, `_PCButton_*`; observed: the words; hypothesis:
@@ -685,7 +686,9 @@ is the top left 85 × 92 of `head.dds`) [observed].
     on the bar, word or picture uses a Stimpak on that limb outside Hardcore, or a Doctor's
     Bag on that limb in Hardcore); E or the Doctor's Bag hint uses one on every limb outside
     Hardcore, and in Hardcore on the limb hovered or chosen (or every limb when none is
-    aimed). An item is not used when it would not heal: a Stimpak on the body at full health,
+    aimed). An item is not used when it would not heal: a Stimpak on the body at full health
+    (even with a limb hurt, which the body's Stimpak would mend by a share: whether the
+    original refuses it then is observer check 9002-cnd-stimpak-at-full-health, #9002),
     on a limb that is whole, a Stimpak on a limb in Hardcore mode (it mends no limb there
     [observed: FalloutNV.esm help text, "In Hardcore Mode, a Doctor's Bag or an actual
     doctor is required"]), a Doctor's Bag on a limb that is whole, or on the body with no
@@ -1396,6 +1399,15 @@ with `page=data` and `tab=5` in a negotiated session.
   ("Travel Enter)", "Set Active Enter)", "Tune In Enter)", "Place Marker X)"), Misc "Notes
   R)" while the challenges showed, and the hints were whole boxes right-aligned 10 short
   of 855.
+  - **Show Location** (#9044): opens the World Map centred on the selected quest's first
+    objective target shown and not done (the selected row, not the active quest), with
+    that quest's markers drawn beside the active quest's until the Pip-Boy goes down, and
+    the highlight box on the target; a target indoors is shown at the door outdoors into
+    its interior, as the active quest's marker is; a quest with no target on this map
+    family leaves the map as it was (`pipboy data: Show Location: quest … has no target
+    on this world map`) [hypothesis: the owner's play of the original; which objective is
+    "current" with several, and whether the quest also becomes the one marked, are
+    observer check 9044-show-location]. Before 2026-12-19 it only turned to the World Map.
   - **Dim** [design]: what does nothing now: Travel with no Travel target (below), Next
     Challenge (not built; X logs `pipboy data: NextChallenge is not built`), the
     make-active hint on a quest done or with none selected. Place Marker was dim until

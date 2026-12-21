@@ -227,8 +227,10 @@ actor meshes`]:
   forearm, plus a diamond (`Plane09:0`, `PimpBoyDiamond.dds`) on the case [observed:
   `fnvtool nif decode`]. So the sleeve shows the same way under either.
   The third-person body drawn in first person (`--first-person-body`, off by default)
-  still hides only the shapes the arms rig draws by name, so with such an outfit it keeps
-  its own arm partitions while its arms are hidden [open].
+  splits arm partitions (`ByPartition`, #2457) and arm-weighted triangles (`ByWeights`,
+  #3227) out of mixed upper-body shapes into companion `arm: true` draws so the body's
+  own arms move to `SHADOW_LAYER` while the first-person arms rig is up without hiding
+  the torso [design, #3227].
   A model with `Arms…` shapes can still keep a sleeve in a shape named for something
   else. Leather Armor, Reinforced (`leatherarmor\m\mark2leather.nif`) [observed:
   `fnvtool nif decode`, each partition's heaviest bones and extent]: `Arms01:0` holds a
@@ -254,6 +256,24 @@ actor meshes`]:
   armour (`centbattlearmor.nif` `upperbody:1`), and both sleeves of the four NCR civilian
   shirts (`NCR_Shirt:0`, whose `Arms01:0` is only a collar) and of Dead Money's hologram
   outfit [observed 2026-12-10].
+- Outfits with neither `Arms…` shapes nor arm partitions (#3227). When an upper-body
+  model has no `Arms…` shape and no non-cap arm dismemberment partitions (for example a
+  mod outfit built as a single unnamed skinned shape without dismemberment partitions),
+  NVForever falls back to bone-weight selection (`fnv_actor::first_person::is_arm_bone`,
+  `partition_arm_triangles`): triangles of non-cap, non-sleeve skinned shapes whose
+  combined vertex weight on arm/hand bones (`Bip01 L/R UpperArm`, `UpArmTwistBone`,
+  `Forearm`, `ForeTwist*`, `Hand*`, `Thumb*`, `Finger*`; observed with
+  `fnvtool nif decode --schema schemas/nif` on `Fallout - Meshes.bsa`, following child links in
+  `meshes\characters\_male\skeleton.nif` and `meshes\characters\_1stperson\skeleton.nif`)
+  is positive and at least half their total weight are drawn on the first-person arms rig
+  (with weights on third-person-only bones such as `Bip01 L/RPauldron` or
+  `Bip01 R ForeTwistDriver` zeroed and re-normalised) and split into companion `arm: true`
+  draws on the third-person body [design, #3227]. Each upper-body model logs how its
+  first-person arms were found (`by name`, `by partition`, `by weights`, or `none`).
+  [design, #5354] The upright first-person body stands four skeleton units behind
+  the view. Starting at 0.96 radians below level, it eases up to twelve units farther
+  back at straight down to move the open collar out of view. This moves the visible
+  body rig along the floor while keeping the view, weapon rig and simulation position fixed.
 - Hair-shader shapes (BSShaderFlags bit 18) carry a mask in their vertex colours, not a
   colour: red 0.04–0.39 with green and blue at 1 in `hairbase.nif` and
   `beardmustachecurly.nif` [observed]; multiplied in, hair turns cyan. They are not
@@ -3138,8 +3158,53 @@ vvoid` rows are the "void" creature of spawn lists (VSpawn…50: a
   `ghost-people-armed` (harvesters and a seeker take up their spears in
   NVDLC01stealthTest and fight with them) and `ghost-trapper-armed` (a lobby trapper
   wears its bear-trap fist).
-- Not built: throwing (grenades, throwing spears, gas bombs) by NPCs and creatures,
-  and switching between a thrown and a hand weapon by range.
+- **Gas bombs are thrown** (#8449): one of the Ghost People (a creature on the
+  `nvdlc01\creatures\ghosts` skeleton, `fnv_game::ghost_people`; no other creature,
+  owner decision 2026-12-19) whose weapon list holds a grenade it carries holds it for a
+  far target and its hand weapon for a near one, and throws it as people throw
+  (docs/design/combat-ai.md §20, "The Ghost People"; smoke
+  `ghost-seeker-throws-gas-tank`). [observed: DeadMoney.esm, `fnvtool esm decode`] The
+  placed Seekers (`NVDLC01CrGhostSeekerWT`/`ET`) take all but their packages from
+  `NVDLC01CrGhostSeeker`, whose own inventory is the knife spear list and one
+  `NVDLC01WeapGhostGasBomb` "Gas Tank"; that record takes Traits and Stats from the
+  leveled `NVDLC01EncGhostSeeker`, whose `NVDLC01CrGhostSeekerHealthNN` carry the
+  ranged combat style and the weapon list `NVDLC01GhostWeapons` (6 throwing spears, 6
+  knife spears, 6 bear-trap fists, the Gas Tank). The folder's `1gt` stance has
+  `1gtattackthrow.kf` (2.5 s) and `1gtattackthrow7.kf` (1.9 s).
+- Not built: throwing spears and other Thrown (1 Hand) weapons (the Harvesters' 10
+  throwing spears stay carried), and swapping a gun for a grenade.
+
+### 10.7 Skeletons and model lists changed by script (#9134)
+
+JIP LN's SetCRESkeletonModel `creature path` sets a creature base's skeleton (MODL) and
+ToggleCreatureModel `path on [baseForm]` turns a model of its NIFZ list on or off, adding
+a path turned on that the list lacks [documented: the pages; observed for the list:
+jip-records-6.md, jip-records-8.md]. Replacer mods that ship no plugin use them from a
+script-runner file (TTW Menace of the New West: about 40 SetCRESkeletonModel lines and
+44 ToggleCreatureModel lines turning a model on, beside others turning the old one off;
+the player report of #9134) [observed].
+
+- **Drawn from the change.** The resolver (`Resolver::resolve_creature_changed`) takes
+  the Model/Animation source's changed skeleton in place of its MODL and the models
+  turned on in place of its NIFZ, joined to the (new) skeleton's folder as §10.1 says;
+  a model list changed and the skeleton not keeps the record's skeleton, and the other
+  way round. The animation folder is the skeleton's (animation.md §4), so the clips
+  follow the skeleton [design: as GetSkeletonModel already reads the change,
+  `fnv_game::nvse_nx::skeleton_model`].
+- **Whose change counts**: the Model/Animation source's (§10.1 templates), the creature
+  whose MODL and NIFZ are drawn. A change to a creature that takes its model from a
+  template changes nothing drawn [hypothesis: the creature's own fields are hidden behind
+  the template flag, as xEdit hides them].
+- **A creature already drawn keeps its body** until it is drawn again (its cell loaded
+  anew, a resurrection, a load) [design]. Script runners call these before the world is
+  loaded, which is the case the mods need; what the original does with a creature on
+  screen when the call runs is not known [hypothesis: the 3D is built from the base when
+  the reference loads, so it too keeps its body] (observer check
+  9134-creature-model-change-on-screen).
+- The engine keeps the table in `ActorWorld::creature_models`, read from
+  `fnv_game::Game::creature_model_changes` every frame (`appearance.rs`; a log line
+  `appearance: N creature bases take a skeleton or model list from a script` when it
+  changes). The changes are session state, not saved (as the game side's).
 
 ## 11. Actors not enabled at the start
 
