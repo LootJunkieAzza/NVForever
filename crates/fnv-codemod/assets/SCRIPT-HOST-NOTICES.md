@@ -33,10 +33,12 @@ Ubuntu 24.04.5 LTS, runner image `ubuntu24` `20261129.29.1`) for
 `2e6fb9d8ee0c`, LLVM/Clang `23.1.0-wasi-sdk` `895aa2c896ad`) from the unchanged
 locked dependency graph (`--locked`, `incremental=0`, remapped repository
 `/nvf-src` and registry `/cargo-registry`), from `codemod-wasm` CI run
-<https://github.com/LootJunkieAzza/NVForever/actions/runs/50392280048>
-(artifact `codemod-wasm-proposed-baseline`). It contains 2,897,535 bytes
+<https://github.com/LootJunkieAzza/NVForever/actions/runs/50883745491>
+(artifact `codemod-wasm-proposed-baseline`). It contains 2,897,551 bytes
 (SHA-256
-`f8836e8df11955774e1de14f9f5826698c74fe236a4092bd9b7a5ca19a94ed06`).
+`b1a87467c8ff7812bcfb054a33bfc3f6cc35241f3f15b93764ca08f362b7fa38`).
+It supersedes the bytes of run 50392280048 (2,897,535 bytes,
+SHA-256 `f8836e8df11955774e1de14f9f5826698c74fe236a4092bd9b7a5ca19a94ed06`), which no longer matched the merged sources.
 
 The prior API 0.4 `luau_host.wasm` (synced in commit `9fa5f24230d`) was
 built on Linux (`codemod-wasm` CI, Ubuntu 24.04) for `wasm32-wasip2` with
