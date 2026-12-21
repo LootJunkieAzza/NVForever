@@ -489,7 +489,8 @@ not checked in the original, observer-checks.md P3 16]. An actor with the player
 is in Combat with the player still gives `[DANGER]` [design].
 Who counts for `[DANGER]` and `[CAUTION]` (`Game::fights_player`,
 `Game::searches_for_player`; the level-up gate, `fnv_game::experience::hunters`, by the
-same rule) [design, #3139]: only an actor alive, present (enabled, not deleted), with its
+same rule and one more: hostiles near in a companion's fight or called to the fight,
+`Game::in_players_fight`, #9444) [design, #3139]: only an actor alive, present (enabled, not deleted), with its
 AI running (not SetActorsAI 0, not `tai`: such an actor detects nothing and searches for
 nobody [documented: GECK wiki SetActorsAI]) and neither a fixture nor combat-disabled
 (`Game::is_fixture`, `Game::combat_disabled`). A searcher must also be one that would
