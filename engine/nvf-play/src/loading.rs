@@ -155,6 +155,9 @@ struct StartHold {
 /// The loading screen's state.
 #[derive(Resource, Default)]
 pub struct Loading {
+    /// The start's screen waits for nothing but a loaded save's load scripts
+    /// ([`MODS_LOAD`]): `crate::script::run_scripts` runs them under it (from forever-sunset f2728cbee).
+    pub mods_turn: bool,
     /// The player's tweak: no tip text or band (`crate::tweaks`).
     pub hide_tips: bool,
     /// The player's Click to Exit Load Screens tweak: a finished screen stays up, saying
@@ -823,6 +826,8 @@ fn missing(loading: &Loading, phys: Option<&PhysState>, scripts: Option<&crate::
     }
     if start && scripts.is_some_and(|s| s.loading() || s.pending_game_waiting()) {
         out.push("the scripts");
+    } else if start && scripts.is_some_and(|s| s.load_moments_pending()) {
+        out.push(MODS_LOAD);
     }
     if loading.pipelines_busy {
         out.push(PIPELINES);
@@ -847,6 +852,9 @@ pub const BOUNCE_LIGHT: &str = "the bounce light";
 
 /// What [`missing`] names for pipelines.
 const PIPELINES: &str = "pipelines";
+/// What [`missing`] names for a loaded save's LoadGame handlers and Script Runner load
+/// files, run under the start's screen once all else is in ([`Loading::mods_turn`]).
+const MODS_LOAD: &str = "the mods' load scripts";
 /// What [`missing`] names for the start's residents still to draw under its screen.
 const ACTORS_TO_PLACE: &str = "actors to place";
 
@@ -1029,6 +1037,7 @@ fn finish(
         loading.phases.note(&noted, now - origin, real.delta_secs_f64());
     }
     let wait = wait.unwrap_or_default();
+    loading.mods_turn = starting && !sent && loading.trip.is_none() && wait.as_slice() == [MODS_LOAD];
     let clouds = loading.clouds_busy;
     // A seamless door's travel behind black logs as itself, not as a loading screen.
     let black = loading.trip.is_some_and(|t| t.black);
