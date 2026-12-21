@@ -274,7 +274,7 @@ impl Game<'_> {
         let key = path.replace('/', "\\").to_ascii_lowercase();
         let seq_key = (actor, first, key.clone());
         if let Some(sequence) = self.anim_paths.sequences.get(&seq_key) {
-            if let Some(sc) = self.anim_paths.sequence_clocks.get(&seq_key) {
+            let t = if let Some(sc) = self.anim_paths.sequence_clocks.get(&seq_key) {
                 if !sc.initialized {
                     return f64::from(-f32::MAX);
                 }
@@ -284,6 +284,13 @@ impl Game<'_> {
                 sc.current_time + dg * freq
             } else {
                 self.script_sequence_clock(actor, first) + sequence.clock_offset
+            };
+            // A clamped (play-once) clip holds its last frame, and its time stays at the
+            // clip's end: Realtime Pip-Boy Map waits for `GetAnimCurrentTime == 2` to lower
+            // the Pip-Boy (from forever-sunset f24e824cf).
+            match self.knvse.sequences.get(&key) {
+                Some(info) if info.cycle == 2 && t.is_finite() && info.frequency > 0.0 && info.end > info.begin => t.min((info.end - info.begin) / info.frequency),
+                _ => t,
             }
         } else if let Some(pose) = self.knvse.pipboy_sequence.as_ref()
             .filter(|pose| actor == FormId::PLAYER_REF && first && pose.path == key)
