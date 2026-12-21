@@ -308,3 +308,70 @@ conversation, asking before joining) start from their old `[Settings]` line, onc
   own game follows it, and it is back to its own row when the session ends. Each added game gates on
   `nvf_play::extra_games::enabled` or `on`: with it off, its wheel entry, table props and prompts do not
   appear, and the host refuses a guest's message for it. The original's games are never gated.
+
+## Shared loot [design]
+
+The host's **Shared loot** row on the Lobby menu's Gameplay tab (`shared-loot`, a row of
+`nvf_play::lobby_settings`; off by default). It rides the host's lobby rows to the guests
+(`Effect::Lobby`), so a guest sees it greyed ("Set by the host.") and follows it until the session
+ends. Issue #7762 (superseding #6567).
+
+- **Off** (the default): each player loots their own copy of the world, as before. Nothing below
+  runs, and the host ignores a guest's shared-loot messages.
+- **On**: loot is no longer per player, for three kinds of thing, and what one player takes is gone
+  for everyone while what one player puts in is there for everyone:
+  1. **Items lying in the world** (placed items, a player's drops as before): a guest's pickup is
+     asked of the host (`Loose::Took`, as for a player's drop). The host checks it (an item of the
+     world, in the guest's space, within `TAKE_REACH`), deletes the reference, and its `deleted` flag
+     goes to every player (`world_values`, `apply`) so it is gone on every screen, also for a player
+     who arrives later or looks again (the host's area sweeps and the guests' digests send it). A
+     pickup the host refuses, or that someone else made first, is given back (`Loose::Refused`).
+     The host's own pickup reaches the guests the same way.
+  2. **Items on bodies** (NPC and creature corpses): the host's body is the one copy
+     (`nvf_coop::loot`, item kind 0x17, `nvforever`'s `coop::loot`).
+  3. **Items in containers**: the same, the host's container is the one copy.
+- **Opening a container or a body.** A guest's game opens its menu on its own copy at once and tells
+  the host (`Loot::Open`); the host checks it (a loaded container that is not locked, or an actor that
+  is dead, in the guest's space within `LOOT_REACH`) and answers with what it holds now (`Loot::Stock`),
+  and the guest's copy takes that up. If the host refuses the open (e.g. lock race, living actor, out
+  of reach), it answers with `Loot::Refused` so the guest keeps its own local copy intact and
+  read-only rather than wiping it. A body the guest's own game never gave a death item to
+  (#6222) therefore shows the host's contents when accepted: the host's copy is the truth, whatever
+  the guest's copy held. Closing an accepted open is `Loot::Close`.
+- **A take or a put** is a request the host validates (the form is an item, the count is there, the
+  guest is within reach) and applies to its one copy, answering the asker with what it applied
+  (`Loot::Result`) and every other guest looking at the same container with the change (`Loot::Delta`),
+  so an open menu follows. Guest puts are bounded by the host to `PUT_MAX` (1,000) total items per
+  `Loot::Request`; any excess of a legitimate larger stack is returned to the guest's pockets via
+  `Loot::Result` (`Fix::Player`), so nothing is silently lost. What the host's own player or a script
+  takes goes to the guests looking at it too.
+- **Two players taking the last item**: the host decides in the order the requests reach it. The
+  loser's take is applied for nothing and its own game gives the item back, so nothing is doubled or
+  lost. A take for more than is there is applied for what is there.
+- **Late joiners and reconnects.** A container's contents are never kept by a guest across a session:
+  it asks again each time it opens one, so it always sees the host's copy. A guest whose stream starts
+  again is forgotten by the host and opens again. Deleted items of the world come with the host's
+  area updates and the digest.
+- **Switching it on or off during a session**: while Shared loot is on, the host's `deleted` flag is
+  authoritative in both directions for placed world items (`deleted: true` removes items taken on the
+  host; `deleted: false` restores the world copy after a refused guest pickup and keeps digests
+  convergent). **Known limitation:** turning Shared loot on mid-session (or joining a shared-loot
+  session with a save that already took world items the host still holds) restores those items on that
+  guest's screen to match the host's world, so they can be taken again; turn Shared loot on before
+  starting a shared run if strict one-time world loot is desired. Switching it off ends everyone's
+  view of a container; each player keeps the copy they have.
+- **Limits.** Shared-loot container moves carry only the base form and count. A worn or
+  modded weapon put into a shared container loses its condition and mods in the host's
+  copy. Another player taking it gets the plain weapon at full condition. #7781 (feature
+  7761), now on main, carries `ItemData` on `Loose` for player drops and pickups.
+  Carrying `ItemData` on shared-loot container moves is a follow-up.
+  What the original's
+  scripts see of a guest's take (an item-removed script, a theft's crime) is the guest's own game's, as
+  before; the host's world applies the move as a plain add and remove, so a script on the container is
+  not run on the host for a guest's take. A guest's put is checked for item form, wire count
+  (`COUNT_MAX`), host per-request put cap (`PUT_MAX`, 1,000 total items per request, with any excess
+  returned to the guest's pockets), and rate limit (burst 20 at 10/s); because the guest's own pockets
+  remain local to its game, a forged guest could still inject up to `PUT_MAX` items per request within
+  that rate limit.
+- **Wire.** One new reliable item, kind 0x17 (`nvf_coop::loot::Loot`); the setting itself needs no
+  wire change. Negotiated games require feature 7762 revision 2 (see coop-net-core.md).
