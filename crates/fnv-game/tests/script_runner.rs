@@ -593,3 +593,19 @@ fn script_runner_infinite_loop_still_terminates_at_safety_cap() {
 
     std::fs::remove_dir_all(&base).ok();
 }
+
+#[test]
+fn skip_list_matches_registered_basenames_without_case() {
+    let _guard = files();
+    let f = fixture();
+    let mut g = game(&f);
+    Game::set_script_runner_skip(vec!["GR_LATE.TXT".into()]);
+    let runs = g.run_script_runner(Moment::Restart);
+    Game::set_script_runner_skip(Vec::new());
+    assert!(runs.iter().any(|r| r.path == "GR_a.txt"));
+    assert!(!runs.iter().any(|r| r.path == "optional\\gr_late.txt"));
+    assert_eq!(value(&mut g, "SRLate"), 0.0);
+    let mut restored = game(&f);
+    restored.run_script_runner(Moment::Restart);
+    assert_eq!(value(&mut restored, "SRLate"), 12.0);
+}
