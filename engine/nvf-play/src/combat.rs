@@ -4252,6 +4252,8 @@ struct PhysView<'a> {
     /// The ghosts (SetGhost 1) other than the player: rays pass their hit volumes
     /// ([`ghosts`]).
     ghosts: Vec<ActorId>,
+    /// Actors this attack passes under the host's friendly fire rule.
+    protected: Vec<ActorId>,
     /// The layers [`CombatWorld::ray`] passes: a shot's (`layers::shot_ignores`), or a
     /// melee swing's (`layers::melee_ignores`, [`PhysView::for_melee`]).
     passes: layers::LayerSet,
@@ -4264,6 +4266,14 @@ struct PhysView<'a> {
 }
 
 impl PhysView<'_> {
+    fn protect(&mut self, script: Option<&ScriptState>, by: FormId) {
+        self.protected.clear();
+        let Some(game) = script.and_then(|s| s.rt.as_ref()).map(|rt| &rt.game).filter(|g| g.coop_no_friendly_fire) else { return };
+        self.protected.extend(self.actors.iter().chain(&self.corpses).filter_map(|&(id, ..)| {
+            game.coop_friendly_hit(Some(by), FormId(actor_ref(id))).then_some(id)
+        }));
+    }
+
     /// The same view for a melee swing's rays: they stop on the Transparent layer, which
     /// only projectiles pass (`layers::melee_ignores`; #2340).
     fn for_melee(self) -> Self {
@@ -4293,7 +4303,7 @@ impl CombatWorld for PhysView<'_> {
         // Another actor's shot can hit the player's character until the player is
         // ignored (for instance, already struck by a passing Flame projectile); the
         // player's own shots and the rest (blasts, picks) pass it, as before.
-        let can_hit_player = !excludes_player(ignore);
+        let can_hit_player = !excludes_player(ignore) && !self.protected.contains(&PLAYER);
         if !can_hit_player {
             f.exclude.extend(self.player);
         }
@@ -4312,6 +4322,7 @@ impl CombatWorld for PhysView<'_> {
         // wall, dust and no damage, and one past a flying or low creature's capsule
         // missed its body (the owner's playtest list 5 items 16 and 25) [design].
         f.exclude.extend(self.npcs.iter().copied());
+        f.exclude.extend(self.protected.iter().filter(|&&a| a != PLAYER).map(|&a| Key::Actor(a as u32)));
         let mut physics = self.physics.borrow_mut();
         // A ghost's hit volume is passed; counted when it would have been struck.
         if !self.ghosts.is_empty() {
@@ -4379,7 +4390,7 @@ impl CombatWorld for PhysView<'_> {
     fn actors_near(&self, point: V3, radius: f32) -> Vec<(ActorId, V3)> {
         // A blast passes a ghost too: it "cannot be harmed by a weapon or spell/magic
         // effect in any way" [documented: GECK wiki SetGhost notes] (no knock-down either).
-        let near = |&&(id, c, r): &&(ActorId, V3, f32)| vec::len(vec::sub(c, point)) <= radius + r && !self.ghosts.contains(&id);
+        let near = |&&(id, c, r): &&(ActorId, V3, f32)| vec::len(vec::sub(c, point)) <= radius + r && !self.ghosts.contains(&id) && !self.protected.contains(&id);
         self.actors.iter().filter(near).map(|&(id, c, _)| (id, c)).collect()
     }
 
@@ -4389,7 +4400,7 @@ impl CombatWorld for PhysView<'_> {
             // Match blocking's BBX source, preserving the ordinary ground margin
             // and the candidate search's existing hit-volume allowance [design, #2535].
             let margin = crate::blocking::walking_radius(SWING_BODY_MARGIN, self.actor_block_radii.get(&(id as u32)).copied());
-            (vec::len(vec::sub(c, point)) <= radius + margin + r && !self.ghosts.contains(&id)).then_some((id, c, margin))
+            (vec::len(vec::sub(c, point)) <= radius + margin + r && !self.ghosts.contains(&id) && !self.protected.contains(&id)).then_some((id, c, margin))
         }).collect()
     }
 
@@ -4475,7 +4486,7 @@ fn sure_gravity_actor(
         return None;
     }
     let aid = if target == FormId::PLAYER_REF { PLAYER } else { target.0 as ActorId };
-    if world.ghosts.contains(&aid) {
+    if world.ghosts.contains(&aid) || world.protected.contains(&aid) {
         return None;
     }
     world.actors.iter().find(|(a, ..)| *a == aid).map(|&(a, center, _)| (a, center))
@@ -4507,7 +4518,11 @@ fn view<'p>(phys: &'p mut PhysState, script: Option<&ScriptState>, sim: Option<&
     let player = phys.player.as_ref().map(|c| c.key());
     let npcs = phys.npcs.values().map(|b| b.ch.key()).collect();
     let held = phys.world.held_key();
-    PhysView { physics: std::cell::RefCell::new(&mut phys.world), player, npcs, actors, actor_block_radii: &phys.actor_block_radii, corpses, ghosts, passes: layers::shot_ignores(), only: std::cell::Cell::new(None), held }
+    PhysView { physics: std::cell::RefCell::new(&mut phys.world), player, npcs, actors, actor_block_radii: &phys.actor_block_radii, corpses, ghosts, protected: Vec::new(), passes: layers::shot_ignores(), only: std::cell::Cell::new(None), held }
+}
+
+fn coop_blocks_hit(script: Option<&ScriptState>, by: Option<FormId>, target: FormId) -> bool {
+    script.and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.coop_blocks_hit(by, target))
 }
 
 /// An actor's current value as the formulas read it (within its range: S.P.E.C.I.A.L.
@@ -5368,7 +5383,8 @@ pub(crate) fn fire(
                     let aim = fnv_combat::vats::lob_dir(eye, point, speed, g).unwrap_or_else(|| fnv_combat::vats::lob_far(eye, point));
                     shot::Leaving { origin: eye, aim, aim_point: point, aim_distance: vec::len(vec::sub(point, eye)), seen: Seen::ON_PATH, covered: false }
                 } else {
-                    let world = view(&mut phys, script.as_deref(), Some(&sim));
+                    let mut world = view(&mut phys, script.as_deref(), Some(&sim));
+                    world.protect(script.as_deref(), FormId::PLAYER_REF);
                     let aim = match control.crosshair.as_ref() {
                         // VATS mode: from the eye straight at the mark (100 % accuracy).
                         _ if vats_shot.is_some() => {
@@ -5715,6 +5731,9 @@ fn worn_armor(forms: &CombatForms, sim: &mut SimState, target: FormId) -> Vec<(F
 pub fn vats_hit_estimate(c: &Combat, parts: &ActorParts, mut script: Option<&mut ScriptState>, sim: &mut SimState, weapon: FormId, target: u32, part: Option<u8>, power: f32) -> Option<f32> {
     let mut w = c.player_stats(weapon)?;
     let shooter = FormId::PLAYER_REF;
+    if coop_blocks_hit(script.as_deref(), Some(shooter), FormId(target)) {
+        return Some(0.0);
+    }
     // One111's damage vector at the weapon's condition (ext-one111.md §3.1).
     let condition = one111_vectors::damage(script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game), weapon, item_condition(sim, shooter, weapon), &mut w);
     let a = attacker(script.as_deref_mut(), sim, &c.rules, shooter, &w, true);
@@ -6882,25 +6901,23 @@ fn apply_codemod_projectile_impacts(
         let mut hit_targets = Vec::new();
         if let Some(direct) = impact.direct_target {
             let target = FormId(direct);
-            let info = HitInfo {
-                attacker: shooter,
-                projectile: None,
-                ..HitInfo::default()
-            };
-            let _ = apply_hit(
-                script.as_deref_mut(),
-                &mut sim,
-                target,
-                impact.damage,
-                info,
-                &mut stats,
-                &mut feedback,
-                hud.as_deref_mut(),
-                &mut messages,
-                &[],
-                false,
-                None,
-            );
+            if !coop_blocks_hit(script.as_deref(), shooter, target) {
+                let info = HitInfo { attacker: shooter, ..HitInfo::default() };
+                let _ = apply_hit(
+                    script.as_deref_mut(),
+                    &mut sim,
+                    target,
+                    impact.damage,
+                    info,
+                    &mut stats,
+                    &mut feedback,
+                    hud.as_deref_mut(),
+                    &mut messages,
+                    &[],
+                    false,
+                    None,
+                );
+            }
             hit_targets.push(target);
         }
         if impact.impact_radius > 0.0 {
@@ -6914,7 +6931,7 @@ fn apply_codemod_projectile_impacts(
             );
             for hit in candidates {
                 let target = hit.form_id;
-                if hit_targets.contains(&target) || shooter == Some(target) {
+                if hit_targets.contains(&target) || shooter == Some(target) || coop_blocks_hit(script.as_deref(), shooter, target) {
                     continue;
                 }
                 let dist = hit.distance;
@@ -7128,7 +7145,8 @@ fn melee(
         let hits = {
             // A blow's rays (VATS mode's straight one, the fan, the reach across the ground
             // and the look ahead for an impact) stop on the Transparent layer (#2340).
-            let world = view(&mut phys, script.as_deref(), Some(&sim)).for_melee();
+            let mut world = view(&mut phys, script.as_deref(), Some(&sim)).for_melee();
+            world.protect(script.as_deref(), FormId::PLAYER_REF);
             let straight = vats_mark.and_then(|(target, point, close, lands)| {
                 // The hit roll missed (vats-mode.md §17.4): the blow lands on no one.
                 if !lands {
@@ -7660,7 +7678,8 @@ fn actor_attacks(
         let range = projectile.map_or(0.0, |p| p.range);
         let reach = if range > 0.0 { range } else { AIM_REACH };
         let leaving = {
-            let world = view(&mut phys, script.as_deref(), Some(&sim));
+            let mut world = view(&mut phys, script.as_deref(), Some(&sim));
+            world.protect(script.as_deref(), s.shooter);
             shot::leaving(&world, s.origin, s.aim, s.muzzle, reach, Some(own), false)
         };
         let seen_from = leaving.seen.at(leaving.origin, 0.0);
@@ -7759,6 +7778,9 @@ fn actor_attacks(
     }
     grenade_probe.receiver_done(time.elapsed_secs());
     for b in blows.read() {
+        if coop_blocks_hit(script.as_deref(), Some(b.attacker), b.target) {
+            continue;
+        }
         // The weapon: its own, else the Fists; a creature's own attack damage in the Fists'
         // place [design: the Fists' other figures stand in for a creature's], its critical
         // damage too, and its blow always whole (no Fists' condition).
@@ -8051,12 +8073,14 @@ fn fly_remote(
     }
     let mut landed: Vec<(FormId, Vec<crate::remote_shot::Landed>)> = Vec::new();
     {
-        let world = view(&mut phys, script.as_deref(), Some(&sim));
+        let mut world = view(&mut phys, script.as_deref(), Some(&sim));
         for f in &mut c.remote.flying {
+            world.protect(script.as_deref(), f.shooter);
             let l = f.step(&world, dt);
             landed.push((f.weapon, l));
         }
         for (mut f, lead) in started {
+            world.protect(script.as_deref(), f.shooter);
             // Run up to the present, with this frame's step, so it is drawn where it is.
             let mut l = crate::remote_shot::advance(&mut f, &world, lead);
             l.extend(f.step(&world, dt));
@@ -8317,7 +8341,7 @@ fn fly(
     // reference, its owner), for ShowOff:OnPreProjectileExplode below.
     let mut pre_explode: Vec<(usize, FormId, FormId)> = Vec::new();
     {
-        let world = view(&mut phys, script.as_deref(), Some(&sim));
+        let mut world = view(&mut phys, script.as_deref(), Some(&sim));
         let hold = c.tracer_hold;
         let suppress_tracer = kill_cam.as_deref().is_some_and(crate::kill_cam::KillCam::no_tracer) && hold.is_none();
         for f in &mut c.flying {
@@ -8354,6 +8378,7 @@ fn fly(
             let line = move |to: V3, life: f32| Mark { follow, ..Mark::tracer(seen_before, to, life) };
             let touched_before = f.p.first_contact.is_some();
             let first = f.p.age == 0.0;
+            world.protect(script.as_deref(), owner);
             world.only.set(f.by.sure.map(|t| if t == FormId::PLAYER_REF { PLAYER } else { t.0 as ActorId }));
             let events = f.p.step(&world, dt);
             world.only.set(None);
@@ -8793,6 +8818,10 @@ fn fly(
         let mut any_ref_seen: Vec<FormId> = Vec::new();
         for b in hits {
             let target = if b.actor == PLAYER { FormId::PLAYER_REF } else { FormId(b.actor as u32) };
+            if coop_blocks_hit(script.as_deref(), source_actor, target) {
+                any_ref_seen.push(target);
+                continue;
+            }
             // The player's tweak: the player's own blast spares the player (and optionally non-hostiles) [design: docs/design/tweaks.md].
             if player_blast && script.as_deref_mut().and_then(|s| s.rt.as_mut()).is_some_and(|rt| crate::script::with_world(rt, &mut sim, |rt| rt.game.own_explosion_spares(target))) {
                 continue;
@@ -8977,8 +9006,9 @@ fn fly(
             if x.placed_object.is_some() { " (placed object not built yet)" } else { "" }
         );
         // The radiation it leaves (docs/spec-notes/radiation.md §2.1).
-        if x.radiation_level > 0.0 {
-            let zone = script.as_deref_mut().and_then(|s| s.rt.as_mut()).and_then(|rt| with_world(rt, &mut sim, |rt| rt.game.add_radiation_zone(id, at, x.radiation_level, x.radiation_radius, x.radius, x.radiation_dissipation_time)));
+        if let Some(mut zone) = fnv_game::radiation::zone_of(id, at, x.radiation_level, x.radiation_radius, x.radius, x.radiation_dissipation_time) {
+            zone.source = source_actor;
+            let zone = script.as_deref_mut().and_then(|s| s.rt.as_mut()).and_then(|rt| with_world(rt, &mut sim, |rt| rt.game.place_radiation_zone(zone)));
             if let Some(z) = zone {
                 info!(
                     "radiation: explosion {} leaves a radiation zone (#{}): {:.1} rads/s within {:.0} units, fading over {:.0} s",
@@ -9020,9 +9050,21 @@ fn fly(
             (None, Some(o)) => FormId(o as u32),
             (None, None) => FormId(0),
         };
+        if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).filter(|rt| p.actor.is_some() && rt.game.coop_no_friendly_fire) {
+            let by = p.rref.and_then(|r| rt.game.gaps.projs.shots.get(&r)).map_or(p.by.actor, |s| s.source);
+            if rt.game.coop_friendly_hit(Some(by), struck) {
+                if let Some(r) = p.rref {
+                    let _ = with_world(rt, &mut sim, |rt| rt.game.projectile_gone(r));
+                }
+                continue;
+            }
+        }
         let shot = p.rref.and_then(|r| script.as_deref_mut().and_then(|s| s.rt.as_mut()).and_then(|rt| with_world(rt, &mut sim, |rt| rt.game.projectile_impact(r, struck, p.material))));
         if let Some(s) = &shot {
             p.by.actor = s.source;
+        }
+        if p.actor.is_some() && coop_blocks_hit(script.as_deref(), Some(p.by.actor), struck) {
+            continue;
         }
         let id = p.by.weapon;
         // Modded weapons hit with their mods' figures (weapon-mods.md §2).
@@ -10375,6 +10417,54 @@ mod tests {
         assert!(h.point[0] > -10.0, "struck at the body, not the character's side: {:?}", h.point);
         // Below the body, through the character's legs: nothing.
         assert!(world.ray([-300.0, 0.0, 10.0], [300.0, 0.0, 10.0], &[PLAYER]).is_none());
+    }
+
+    #[test]
+    fn a_players_shot_passes_a_protected_companion_and_hits_the_actor_behind() {
+        let mut phys = npc_world();
+        phys.world.set_actor_volume(0x1235, fnv_phys::HitVolume { feet: [70.0, 0.0, 30.0], radius: 8.0, height: 30.0, dead: false });
+        let mut script = ScriptState::over_no_plugins();
+        let game = &mut script.rt.as_mut().unwrap().game;
+        game.coop_guest = true;
+        game.coop_hit_companions.insert(FormId(0x1234));
+        let mut world = view(&mut phys, None, None);
+        let ray = |w: &PhysView<'_>| w.ray([-100.0, 0.0, 45.0], [100.0, 0.0, 45.0], &[PLAYER]).and_then(|h| h.actor);
+        world.protect(Some(&script), FormId::PLAYER_REF);
+        assert_eq!(ray(&world), Some(0x1234), "friendly fire on");
+        script.rt.as_mut().unwrap().game.coop_no_friendly_fire = true;
+        world.protect(Some(&script), FormId::PLAYER_REF);
+        assert_eq!(ray(&world), Some(0x1235));
+        assert!(!world.actors_near([0.0, 0.0, 45.0], 10.0).iter().any(|(id, _)| *id == 0x1234), "a proximity fuse also passes it");
+    }
+
+    #[test]
+    fn the_host_and_guest_protect_player_bodies_and_companions() {
+        let mut script = ScriptState::over_no_plugins();
+        let game = &mut script.rt.as_mut().unwrap().game;
+        let (player, stand_in, puppet) = (FormId::PLAYER_REF, FormId(0xFF00_1234), FormId(crate::coop_downed::PUPPET_BASE));
+        let (companion, npc) = (FormId(0x1234), FormId(0x1235));
+        game.coop_actors.insert(stand_in, "Guest".into());
+        game.extra.entry(companion).or_default().teammate = true;
+        let blocked = [(player, stand_in), (stand_in, player), (stand_in, companion), (player, companion), (companion, stand_in), (companion, player)];
+        for (by, target) in blocked {
+            assert!(!game.coop_blocks_hit(Some(by), target), "solo or friendly fire on");
+        }
+        game.coop_no_friendly_fire = true;
+        for (by, target) in blocked {
+            assert!(game.coop_blocks_hit(Some(by), target));
+        }
+        for (by, target) in [(player, player), (npc, player), (player, npc), (npc, companion)] {
+            assert!(!game.coop_blocks_hit(Some(by), target));
+        }
+        assert!(!game.coop_blocks_hit(None, player));
+        game.coop_guest = true;
+        game.coop_actors.clear();
+        assert!(!game.coop_blocks_hit(Some(player), companion), "a guest's own teammate flag is not authoritative");
+        game.coop_hit_companions.insert(companion);
+        assert!(game.coop_blocks_hit(Some(player), companion));
+        assert!(game.coop_blocks_hit(Some(player), puppet));
+        assert!(game.coop_blocks_hit(Some(puppet), player));
+        assert!(game.coop_blocks_hit(Some(companion), player));
     }
 
     #[test]
@@ -12066,6 +12156,30 @@ mod tests {
                 .iter()
                 .filter(|e| matches!(e.kind, EventKind::LineStarted { speaker, info, .. } if speaker == FormId::PLAYER_REF && info == ATTACK_INFO))
                 .count()
+        }
+
+        #[test]
+        fn a_protected_teammate_takes_no_melee_hit_or_impact() {
+            let mut app = make_app(false, false);
+            {
+                let mut script = app.world_mut().resource_mut::<ScriptState>();
+                let game = &mut script.rt.as_mut().unwrap().game;
+                game.coop_no_friendly_fire = true;
+                game.extra.entry(TARGET_REF).or_default().teammate = true;
+            }
+            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+            let (hits, sounds, impacts) = step(&mut app, 0.05);
+            assert!(hits.is_empty() && impacts.is_empty());
+            assert!(!sounds.iter().any(|s| s.sound == HIT_SOUND));
+            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+            for _ in 0..20 {
+                let (hits, sounds, impacts) = step(&mut app, 0.05);
+                assert!(hits.is_empty() && impacts.is_empty());
+                assert!(!sounds.iter().any(|s| s.sound == HIT_SOUND));
+            }
+            let stats = app.world().resource::<CombatStats>();
+            assert_eq!(stats.swings, 1);
+            assert_eq!(stats.melee_hits, 0);
         }
 
         #[test]
