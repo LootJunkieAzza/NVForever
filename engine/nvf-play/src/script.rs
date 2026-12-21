@@ -803,6 +803,34 @@ fn apply_pushes(g: &mut Game, phys: &mut PhysState) {
     }
 }
 
+/// JIP's ClampToGround requests (`fnv_game::Game::take_clamp_requests`; the JIP page:
+/// the reference is put on the ground below it [documented]), all taken each frame after
+/// the scripts ran: each reference's origin goes down (or up, from a hair under its floor)
+/// to the ground straight below it ([`PhysState::clamp_ground`]; [hypothesis: the
+/// origin, not the bottom of its model, goes to the ground, as a placed object's origin
+/// sits at its base]), moved as SetPos moves it, so its collision and drawn model follow
+/// (`Game::turned`, an actor's `teleported`, the player's `Moved`). A reference outside
+/// the loaded physics, or with no ground below it, stays where it is and its request is
+/// dropped, not kept for a later frame [design: the call's moment is when the script asked;
+/// a request kept until its cell loads could drop the reference long after]. Requests
+/// on a reference the simulation does not know are dropped the same way.
+pub(crate) fn apply_clamps(g: &mut Game, phys: &mut PhysState, index: &fnv_world::WorldIndex) {
+    for r in g.take_clamp_requests() {
+        let Some((pos, cell)) = g.world.peek(r).map(|s| (s.pos, s.cell)) else { continue };
+        match phys.clamp_ground(index, r.0, pos, cell.map(|c| c.0)) {
+            Ok(z) => {
+                debug!("script: ClampToGround {r}: from {:.1} to {z:.1}", pos[2]);
+                if (z - pos[2]).abs() > f32::EPSILON {
+                    if let Err(e) = g.set_ref_position_by_script(r, [pos[0], pos[1], z]) {
+                        debug!("script: ClampToGround {r}: {e}");
+                    }
+                }
+            }
+            Err(miss) => debug!("script: ClampToGround {r} left where it is: {miss:?}"),
+        }
+    }
+}
+
 /// The landscape texture (LTEX) showing most at game-space `p` in exterior cell (`x`,
 /// `y`) of `world`: the BTXT and ATXT layers' coverage there; `None` where the default
 /// texture shows more than any one of them (as footsteps choose their sound, nvforever
@@ -3614,6 +3642,12 @@ pub(crate) fn run_scripts(
                 "t": secs(rt.started), "gt": rt.game.time}));
         }
         due.clear();
+        // Sync live physics character velocities for GetActorVelocity / GetActorVelocityAlt
+        // / GetLinearVelocity / GetObjectVelocity before console calls, queries, and scripts
+        // (#8370): only for the actors a getter has asked about, so a quiet frame costs
+        // nothing; the first question about another is answered by the lent physics
+        // (`fnv_game::phys_ask::velocity`).
+        crate::jip_physics::sync_asked_velocities(&mut rt.game.jip2, &phys);
         with_ray_and_p2b(&mut phys, &play.0, location.world, &p2b_candidates, p2b_data.map(|d| &d.regions), || {
             for c in &console {
                 console_out.push(crate::console::run_call(rt, c));
@@ -3670,6 +3704,7 @@ pub(crate) fn run_scripts(
             }
         });
         apply_pushes(&mut rt.game, &mut phys);
+        apply_clamps(&mut rt.game, &mut phys, play.index);
         rt.ticked = true;
         crate::aid::after_tick(rt, aid_from);
         // A script's `Activate player` on an actor: the player talks to it.
