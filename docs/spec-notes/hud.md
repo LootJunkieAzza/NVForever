@@ -508,6 +508,13 @@ worldspace, the grid cell at its position must be loaded, not the cell it was la
 which can lag behind it [design, #9137: a Lobotomite fighting the player 385 units off
 kept a cell that was not loaded, and the word stayed `[DETECTED]`; observer check
 9137-danger-while-fighting].
+Indoors, an actor with no cell counts only when its own placement is the player's
+interior and it stands within `CELLESS_FIGHT_REACH` of the player: its position is then
+in that cell's frame [hypothesis, #9285: a persistent, initially disabled super mutant of
+the player's cell, enabled by a script, fought the player "in no cell" and the word stayed
+`[HIDDEN]` (player report R-F2K2KYA3); why it had no game-side cell is not known; observer
+check 9285-danger-from-script-enabled-foes]. A cell-less actor of another cell, or one
+far off, does not count (#8268 kept).
 Logged as `hud: sneak [WORD]` on each change. (`fnv_game::detection::Band::meter`
 names the bands HIDDEN, CAUTION, DANGER for the detection log; that older mapping is not
 what the HUD shows.)
@@ -1542,6 +1549,13 @@ width, height, alpha, visible, depth); hud_jip for the strings, §14.2]
   HUD's `BRACKET_STRENGTH`, corner-messages.md §4); with no message all three alpha 0 and
   the last text held [observed: alpha 0 with a text]. The icon's `filename` is the
   record's Menu Icon, else the default Vault Boy's [documented: GECK wiki, Message].
+  It is written when a message comes on, not every frame (#9217): a script that sets
+  `*:2`'s `filename` while a message shows (a corner-message handler's SetUIString, the
+  way an icon mod would change the picture) keeps its picture until the next message;
+  the same words again after a gap with no message count as a new one [hypothesis: the
+  original writes the copy when it shows a message; not read; observer check
+  9217-corner-message-icon-tile]. The hand-built HUD (the switch off) does not read the
+  tile and draws the record's icon.
   The text wraps at 330 (`wrapwidth`) [hypothesis: the hand-built HUD's break,
   corner-messages.md §4; the copy's own `wrapwidth` was not read].
 - **Quest notices** [design]: made at the first notice (none were there before one),

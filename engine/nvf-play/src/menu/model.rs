@@ -66,6 +66,7 @@ use super::barter::{self, Prices};
 use fnv_sim::forms::{BaseData, FormStore, Item, ItemKind};
 use fnv_sim::refs::PlacedRef;
 use fnv_sim::world::{Encumbrance, SimError};
+use fnv_game::xnvse_sell_event::Sale;
 use fnv_sim::{FormId, Pick, RefTable, World};
 use std::collections::BTreeMap;
 
@@ -1190,6 +1191,9 @@ pub struct Applied {
     /// World references the player bought from the merchant ([`buy_owned_loose`]): gone
     /// from the world as [`Applied::picked`], but paid for, never theft (#5913).
     pub bought: Vec<FormId>,
+    /// The lines of an accepted trade, both ways, for xNVSE's `OnSell`
+    /// (`fnv_game::Game::sold`, #9154).
+    pub sold: Vec<fnv_game::xnvse_sell_event::Sale>,
 }
 
 /// Take a corpse's dropped weapon from its loot menu: the player picks the reference up,
@@ -2929,6 +2933,7 @@ impl MenuModel {
         }
         for (u, &n) in &t.offered[player] {
             world.transfer_at(PLAYER, t.stock, u.0, n, units_pick(u))?;
+            out.sold.push(Sale { item: u.0, seller: PLAYER, buyer: t.stock, count: n });
         }
         for (u, &n) in &t.offered[merchant] {
             // From its stock first, then from its other containers (`owned_stock`), then
@@ -2943,6 +2948,7 @@ impl MenuModel {
             if moved < n && u.1.is_none() && u.2 == 0 {
                 buy_owned_loose(world, t.merchant, u.0, n - moved, &mut out.bought)?;
             }
+            out.sold.push(Sale { item: u.0, seller: t.merchant, buyer: PLAYER, count: n });
         }
         let paid = t.paid();
         match paid {
