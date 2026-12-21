@@ -660,7 +660,9 @@ impl KeysTaken {
 fn route_app_input(
     bridge: Option<Res<crate::codemod_p3c::Phase3cBridge>>,
     pip: Res<PipBoy>,
-    keys: crate::pad::PageKeys,
+    // `TakingKeys`, not `PageKeys`: this system writes `KeysTaken`, which `PageKeys` reads
+    // (#8999); both in one system is a Bevy access conflict that panics at start-up.
+    keys: crate::pad::TakingKeys,
     scroll: Option<Res<bevy::input::mouse::AccumulatedMouseScroll>>,
     mut taken: ResMut<KeysTaken>,
     mut script: ResMut<crate::script::ScriptState>,
@@ -1765,6 +1767,16 @@ mod tests {
 
     fn warming(covered: bool, device: bool) -> Warming {
         Warming { since: std::time::Instant::now(), frames: 0, asked_at: 0, covered, device, saved_frame: Frame::Device, saved_page: None, drawn: false }
+    }
+
+    /// #8999 on main's Code Mods app input: `route_app_input` writes `KeysTaken` and reads the
+    /// keys; with `PageKeys` (which reads `KeysTaken`) the system's parameters conflicted and
+    /// every game start panicked (Bevy B0002). Initialising the system must not panic.
+    #[test]
+    fn app_input_routing_has_no_conflicting_parameters() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let _ = world.run_system_once(route_app_input);
     }
 
     #[test]
