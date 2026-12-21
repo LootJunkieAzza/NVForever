@@ -515,6 +515,9 @@ the player's cell, enabled by a script, fought the player "in no cell" and the w
 `[HIDDEN]` (player report R-F2K2KYA3); why it had no game-side cell is not known; observer
 check 9285-danger-from-script-enabled-foes]. A cell-less actor of another cell, or one
 far off, does not count (#8268 kept).
+The whole rule is `Game::player_sneak_state`, which GetPCDetectionState reads too (#9519:
+Modern Minimap's red for caution showed under `[HIDDEN]`, from a neutral that only noticed
+the player; jip-traits-4.md §10).
 Logged as `hud: sneak [WORD]` on each change. (`fnv_game::detection::Band::meter`
 names the bands HIDDEN, CAUTION, DANGER for the detection log; that older mapping is not
 what the HUD shows.)

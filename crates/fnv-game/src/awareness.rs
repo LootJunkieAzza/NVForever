@@ -1778,7 +1778,7 @@ impl Game<'_> {
     /// the player ([`Game::with_player`], #1159), and an actor that would attack the
     /// player at its last settle ([`Awarenesses::calm_to_player`]). The sneak word's
     /// `[CAUTION]` [hypothesis: the word means someone hostile searches for the player,
-    /// `nvf_play::hud::Sneak::of`]. Alert and Lost are the states of an actor that has
+    /// [`Game::player_sneak_state`]]. Alert and Lost are the states of an actor that has
     /// noticed or lost "an actor it would attack" [documented: GECK wiki
     /// Category:Detection]: one searching for a player it would no longer attack (an
     /// Unaggressive creature's search carried over in a save, #3139) is not hunting it.
