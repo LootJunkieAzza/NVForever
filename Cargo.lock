@@ -3115,6 +3115,7 @@ dependencies = [
  "nvf-dlss-files",
  "nvf-settings-layout",
  "rfd",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
