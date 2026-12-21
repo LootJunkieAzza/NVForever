@@ -38,6 +38,9 @@ pub struct UiRequests {
     /// SetGlobalTimeMultiplier's keepSoundUnchanged: sounds keep their speed; otherwise
     /// they play at the multiplier too.
     pub time_keeps_sound: bool,
+    /// The unit whose SetGlobalTimeMultiplier set it last (for the log, so a slow-motion
+    /// that never ends names the script that asked, from forever-sunset 7b8d4d0a8).
+    pub time_multiplier_by: String,
     /// The frame SetGlobalTimeMultiplier last set the speed in, and the speed before its
     /// first call in that frame: GetGlobalTimeMultiplier answers the latter to a script
     /// run later in that frame (`misc::set_global_time_multiplier`).

@@ -2688,7 +2688,7 @@ fn time_multiplier(
     let asked = rt.game.ui.time_multiplier.unwrap_or(1.0) as f32;
     let before = told.replace(asked).unwrap_or(1.0);
     if before != asked {
-        info!("time multiplier: {before} -> {asked} (SetGlobalTimeMultiplier)");
+        info!("time multiplier: {before} -> {asked} (SetGlobalTimeMultiplier by {})", rt.game.ui.time_multiplier_by);
     }
     // Turbo slows the world but for the player (docs/spec-notes/magic-archetypes.md §2).
     let turbo = rt.game.turbo_time_scale() as f32;
