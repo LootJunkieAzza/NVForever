@@ -882,14 +882,17 @@ pub struct Input<'w, 's> {
     go: MessageWriter<'w, FastTravelConfirmed>,
     pads: crate::pad::ActionPads<'w, 's>,
     bindings: Option<Res<'w, Bindings>>,
-    paused: Option<Res<'w, crate::pause::Paused>>,
 }
 
 impl Input<'_, '_> {
     /// The page's mouse buttons: none while the pause menu is open over the Pip-Boy (#8986),
-    /// so its clicks do not reach the map or the lists under it (peer review on #8999).
+    /// so its clicks do not reach the map or the lists under it, nor in the frame a key was
+    /// taken (`crate::pipboy::KeysTaken`): a click on the pause menu's Continue closes it
+    /// within the frame and takes the frame's input, and this page's system is not ordered
+    /// against the pause menu's, so it may run after with `Paused` already false (peer
+    /// review on #8999). [`crate::pad::PageKeys::held`] is both.
     fn mouse_held(&self) -> bool {
-        self.paused.as_ref().is_some_and(|p| p.0)
+        self.keys.held()
     }
     fn mouse_pressed(&self, b: MouseButton) -> bool {
         !self.mouse_held() && self.buttons.pressed(b)
@@ -6287,6 +6290,39 @@ mod tests {
             b.press(MouseButton::Left);
         } else {
             b.release(MouseButton::Left);
+        }
+    }
+
+    /// Peer review on #8999: a click on the pause menu's Continue over the Pip-Boy closes the
+    /// pause menu within the frame and takes the frame's input (`KeysTaken`); the DATA page's
+    /// system, not ordered against it, may then run with `Paused` already false. The press is
+    /// not the map's, so its release in the next frame asks nothing; nor while paused. The
+    /// same press and release untaken asks Place Marker (the test is not vacuous).
+    #[test]
+    fn a_click_that_closed_the_pause_menu_does_not_reach_the_map() {
+        use crate::pipboy::KeysTaken;
+        for tiles in [false, true] {
+            for under in ["taken", "paused", "neither"] {
+                let window = layout_window(tiles);
+                let at = window.min + MAP_MID + Vec2::new(50.0, 0.0);
+                let mut w = map_world(tiles, window, at, Vec::new());
+                page_frame(&mut w, tiles);
+                let mut taken = KeysTaken::default();
+                if under == "taken" {
+                    taken.take();
+                }
+                w.insert_resource(taken);
+                w.insert_resource(crate::pause::Paused(under == "paused"));
+                mouse(&mut w, true);
+                page_frame(&mut w, tiles);
+                // The next frame: the take cleared (`clear_keys_taken`), the menu gone.
+                w.insert_resource(KeysTaken::default());
+                w.insert_resource(crate::pause::Paused(false));
+                mouse(&mut w, false);
+                page_frame(&mut w, tiles);
+                let asks = w.resource::<DataState>().popup.is_some();
+                assert_eq!(asks, under == "neither", "tiles {tiles}, {under}");
+            }
         }
     }
 
