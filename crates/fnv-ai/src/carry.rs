@@ -130,7 +130,7 @@ fn why_unreachable(game: &Game, nav: &NavGraph, from: Place, to: Place, params: 
             let named: Vec<String> = doors
                 .iter()
                 .map(|&d| {
-                    let what = match game.world.lock_of(FormId(d)).filter(|l| l.locked) {
+                    let what = match game.world.own_lock(FormId(d)).filter(|l| l.locked) {
                         Some(l) if l.key.is_some() => format!("locked, level {}, a key it lacks", l.level),
                         Some(l) => format!("locked, level {}", l.level),
                         None if params.refused_doors.contains(&d) => "its script refused it".to_string(),
@@ -1245,6 +1245,38 @@ impl Ai {
         held
     }
 
+    /// Furniture another actor's current package names as its place, with that actor:
+    /// the package's location is that reference, or the actor's linked reference, and it is
+    /// furniture (`goal::package_furniture` gives it to the actor once it arrives). Sandbox
+    /// and Wander packages choose for themselves and name nothing here. Only actors present
+    /// (enabled, not deleted), alive and free to walk there (not [`Ai::root`]ed: no package
+    /// moves a rooted actor, so its seat is free to others, #2011's meal) count. A sandbox passes over such a seat as over one
+    /// held (#8373: Colin Moriarty's bar sandbox took Billy Creel's stool,
+    /// MegMoriartysBillysChairRef, which Billy's Eat package names, and Billy, arriving,
+    /// stood inside him) [design; whether the original's sandbox avoids it is not known].
+    /// Not part of [`Ai::held`]: two packages naming one seat would each see the other
+    /// holding it, and neither would sit.
+    pub fn spoken_for(&self, game: &Game, actor: FormId) -> Vec<(FormId, FormId)> {
+        use fnv_game::package::LocationKind;
+        self.agents
+            .iter()
+            .filter(|(u, a)| **u != actor && !a.rooted && game.present(**u) && !game.is_dead(**u))
+            .filter_map(|(u, a)| {
+                let def = a.package.and_then(|p| game.package_def(&p))?;
+                if matches!(def.ty, PackageType::Sandbox | PackageType::Wander) {
+                    return None;
+                }
+                let r = match def.location?.kind {
+                    LocationKind::NearReference(Some(r)) => r,
+                    LocationKind::NearLinked => game.linked_ref(*u)?,
+                    _ => return None,
+                };
+                let base = game.world.placed.get(r)?.base;
+                game.data.furniture.contains_key(&base).then_some((r, *u))
+            })
+            .collect()
+    }
+
     /// The idle marker `actor` stands at with nothing else to do, whose idles may play
     /// (the engine's `idles.rs`): the one its sandbox chose; the patrol point it waits
     /// out its idle time at, when that point is an idle marker; what its Use Item At
@@ -1387,7 +1419,7 @@ impl Ai {
                     let mut states = Vec::with_capacity(relevant.len());
                     for id in relevant {
                         let there = game.world.is_enabled(FormId(id)).is_err() || game.present(FormId(id));
-                        let lock = game.world.lock_of(FormId(id)).filter(|l| l.locked);
+                        let lock = game.world.own_lock(FormId(id)).filter(|l| l.locked);
                         if lock.is_some() && !there {
                             if !self.withheld_locks.contains(&id) {
                                 self.withheld_locks.push(id);
@@ -1428,8 +1460,10 @@ impl Ai {
                 }
             }
         }
-        // [design, #2538] Include cold load doors: their applicable lock can live on
-        // the other side, even when this side has never been materialised.
+        // Every door the graph knows, cold load doors included [design, #2538]. Each
+        // side reads its own lock only (`World::own_lock`): an actor leaves through a
+        // load door with no lock of its own though its partner is locked, which the
+        // player's activation does not [hypothesis, #9013].
         let doors: Vec<u32> = if locks_moved {
             nav.door_refs()
         } else {
@@ -1444,7 +1478,7 @@ impl Ai {
             .map(|id| {
                 // A door the world does not know (no placed reference) is taken as there.
                 let there = game.world.is_enabled(FormId(id)).is_err() || game.present(FormId(id));
-                let lock = game.world.lock_of(FormId(id)).filter(|l| l.locked);
+                let lock = game.world.own_lock(FormId(id)).filter(|l| l.locked);
                 if lock.is_some() && !there {
                     withheld.push(id);
                 }
@@ -3647,7 +3681,7 @@ impl Ai {
         // A block that let it through by name opens the lock for it (`path_params`,
         // `Game::door_script_admits`, #8055).
         let admitted = answer == fnv_game::npc_doors::DoorAnswer::Let && game.door_script_admits(actor, FormId(door));
-        let locked_out = in_place && !open_in_place && !admitted && game.world.lock_of(FormId(door)).is_some_and(|lock| {
+        let locked_out = in_place && !open_in_place && !admitted && game.world.own_lock(FormId(door)).is_some_and(|lock| {
             lock.locked
                 && !p.open_locked
                 && !p.owned_doors.contains(&door)
@@ -3706,8 +3740,11 @@ impl Ai {
         }
         let at = Place { space: a.walker.space, pos: a.walker.feet };
         // Furniture and idle markers held by others are passed over alike, and what the
-        // player is on (#5544).
-        let held = self.held(game, actor);
+        // player is on (#5544), and a seat another actor's package names (#8373).
+        let mut held = self.held(game, actor);
+        for (seat, user) in self.spoken_for(game, actor) {
+            held.add(seat, user);
+        }
         let a = self.agents.get_mut(&actor).expect("listed");
         let sb = a.sandbox.as_mut().expect("checked");
         let choice = if waiting {

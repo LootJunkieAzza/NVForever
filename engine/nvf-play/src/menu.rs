@@ -1730,6 +1730,12 @@ fn apply_input(
                     rt.game.count_stat(fnv_game::misc_stats::BARTER_AMOUNT_TRADED, f64::from(a.traded));
                 }
             }
+            // xNVSE's OnSell, once per line that changed hands (`fnv_game::xnvse_sell_event`).
+            if !a.sold.is_empty() {
+                if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
+                    crate::script::with_world(rt, &mut sim, |rt| rt.game.sold(&a.sold));
+                }
+            }
             // Picking a pocket: the pickpocket rules judge it (`crate::pickpocket`). A live
             // explosive placed is armed now, and the pocket listed again, before the next
             // command reads its rows (#1640).

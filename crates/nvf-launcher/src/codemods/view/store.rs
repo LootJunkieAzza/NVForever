@@ -804,7 +804,7 @@ impl Browser {
             if !package.required.is_empty() {
                 ui.strong("Required code mods");
                 for requirement in &package.required {
-                    ui.label(format!("{} ({})", requirement.id, requirement.version));
+                    required_mod(ui, &requirement.id, &requirement.version);
                 }
             }
         }
@@ -1004,6 +1004,15 @@ pub(super) fn permission_list(
     }
 }
 
+/// A required code mod and its version rule in words (#8692); the rule as written on hover,
+/// none for a blank one (no empty tooltip).
+fn required_mod(ui: &mut egui::Ui, id: &str, rule: &str) {
+    let label = ui.label(version::needed_mod(id, rule));
+    if !rule.trim().is_empty() {
+        label.on_hover_text(rule);
+    }
+}
+
 fn inspect_release(ui: &mut egui::Ui, release: &Release, local: &Local, added: &BTreeSet<String>) {
     ui.label(format!(
         "{} · {} · API {}",
@@ -1029,7 +1038,7 @@ fn inspect_release(ui: &mut egui::Ui, release: &Release, local: &Local, added: &
     if !release.requires.is_empty() {
         ui.strong("Required code mods");
         for requirement in &release.requires {
-            ui.label(format!("{} ({})", requirement.id, requirement.version));
+            required_mod(ui, &requirement.id, &requirement.version);
         }
     }
     if !release.plugins.is_empty() {

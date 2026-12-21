@@ -29,6 +29,9 @@ const HUD: &str = "HUDMainMenu";
 /// NVForever's own trait on these copies, naming the part each plays, so they are found
 /// again without paths (copies of one template share a name) [design].
 pub const ROLE: &str = "_NVFHudNotice";
+/// NVForever's own trait on the message icon copy: the message (text and icon) whose icon
+/// it was last given, so the icon is written once a message [design].
+const SHOWN: &str = "_NVFHudMessageShown";
 pub(super) const QUEST_CONTRAST: &str = "_NVFQuestContrast";
 
 /// A corner message on screen.
@@ -213,8 +216,16 @@ fn write_message(ui: &mut Ui, m: Option<&Message>) {
     let bracket = one(ui, "Messages", "template_message_bracket", "bracket");
     let strength = m.map_or(0.0, |m| m.strength.clamp(0.0, 1.0));
     if let Some(t) = icon {
-        if let Some(m) = m {
-            ui.set_trait(t, "filename", Value::Str(m.icon.clone()));
+        // The icon is written when a message comes on, not every frame: a script that sets
+        // the shown message's icon (a corner-message handler's SetUIString on `*:2`'s
+        // `filename`) keeps its picture until the next message (#9217) [hypothesis: the
+        // original writes the copy when it shows a message; not read].
+        let key = m.map_or(String::new(), |m| format!("{}\u{1}{}", m.text, m.icon));
+        if ui.tile(t).get(SHOWN).is_none_or(|v| v.text() != key) {
+            if let Some(m) = m {
+                ui.set_trait(t, "filename", Value::Str(m.icon.clone()));
+            }
+            ui.set_trait(t, SHOWN, Value::Str(key));
         }
         num(ui, t, "alpha", 255.0 * strength);
     }
@@ -529,6 +540,32 @@ mod tests {
         // The copies are the code's, not a mod's.
         let menu = ui.menu(HUD).unwrap();
         assert!(ui.mod_added_tiles(menu).is_empty());
+    }
+
+    /// #9217: a script that sets the shown message's icon (a corner-message handler's
+    /// SetUIString on `*:2`'s `filename`) keeps it while that message shows; the next
+    /// message gets its own icon again.
+    #[test]
+    fn a_scripts_icon_for_the_shown_message_is_kept_until_the_next_message() {
+        let mut ui = hud();
+        let icon = |ui: &Ui| ui.get_string("HUDMainMenu/Messages/*:2/filename");
+        write(&mut ui, &message("Critical hit on Radroach's torso", 0.2), &lines);
+        assert_eq!(icon(&ui).as_deref(), Some("interface\\icons\\message icons\\glow_message_vaultboy_neutral.dds"));
+        let tile = ui.find_tile("HUDMainMenu/Messages/*:2").unwrap();
+        ui.set_trait(tile, "filename", Value::Str("interface\\icons\\mod\\crit.dds".into()));
+        // The frames after: the same message fades in and out, the script's icon drawn.
+        for strength in [0.6, 1.0, 1.0, 0.4] {
+            write(&mut ui, &message("Critical hit on Radroach's torso", strength), &lines);
+            assert_eq!(icon(&ui).as_deref(), Some("interface\\icons\\mod\\crit.dds"));
+            assert_eq!(f(&ui, "Messages/*:2/alpha"), 255.0 * strength);
+        }
+        // The next message, and the same words again after a gap: the message's own icon.
+        write(&mut ui, &message("Challenge completed", 1.0), &lines);
+        assert_eq!(icon(&ui).as_deref(), Some("interface\\icons\\message icons\\glow_message_vaultboy_neutral.dds"));
+        ui.set_trait(tile, "filename", Value::Str("interface\\icons\\mod\\crit.dds".into()));
+        write(&mut ui, &Notices::default(), &lines);
+        write(&mut ui, &message("Challenge completed", 1.0), &lines);
+        assert_eq!(icon(&ui).as_deref(), Some("interface\\icons\\message icons\\glow_message_vaultboy_neutral.dds"));
     }
 
     #[test]
