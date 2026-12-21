@@ -86,7 +86,16 @@
 //! shows a meter as the "How many?" prompt's (`crate::menu::look`: a ground at a quarter
 //! of the colour, tick marks 8 apart as far as the value, an arrow at each end) and the
 //! value as a percentage; Left/Right or the arrows move it a step, a press or drag on the
-//! meter sets the value under the pointer, and it is kept in the INI too. Defaults puts
+//! meter sets the value under the pointer, and it is kept in the INI too. **A value can be
+//! typed** (issue #6632) [design]: with the keyboard, Enter (or Space) on a slider's row, or
+//! a click on its number, puts the keys in the number ([`TypedValue`]; the Controls tab's
+//! sensitivities too); what is typed shows there with the mark after it, Backspace takes
+//! a character off, Enter or a click takes it and Esc leaves the row as it was. The value is
+//! what the row shows (a percentage, "75" or "75%"; a row's own numbers, degrees or "Off" by
+//! name), held to the slider's range and steps (`crate::settings::typed_slider`); a text it
+//! cannot read changes nothing. While it is open the keys are its own, as the search's.
+//! A controller types nothing: A on a slider only chooses it, as before. Log `pause menu:
+//! typing a value for <key>`, `pause menu: typed value "<text>" for <key>: <value>`. Defaults puts
 //! back every row as the command line left it before the INI was read
 //! (`crate::settings::StartStates`; without it, as the page was first shown in this run);
 //! on the Controls tab, the controls' keys (or buttons) and the tab's controller rows; on
@@ -255,7 +264,8 @@
 //! window's messages: `type:<text>` (each character's key pressed with its text, so the
 //! keys' state has them too), `backspace`, `ctrl-f`; `point:<target>` (the pointer onto the
 //! middle of what is drawn: `search` or `search-field` (the search's box), `changed`, `defaults`, `back`,
-//! `heading-up`, `heading-down`, `tab:<name>`, `row:<key>`, `choice:<n>`), `press` and
+//! `heading-up`, `heading-down`, `tab:<name>`, `row:<key>`, `value:<key>` (a slider's
+//! number), `choice:<n>`), `press` and
 //! `release` (the left mouse button) [design: #1953].
 
 mod codemod_settings;
@@ -1096,6 +1106,8 @@ enum PauseButton {
     SliderStep(RowId, i32),
     /// A slider's meter (its row): a press or drag sets the value under the pointer.
     Meter(RowId),
+    /// A slider's number (its row): a click puts the keys in it to type a value (issue #6632).
+    SliderValue(RowId),
     /// The scroll bar's arrow: the rows it moves the list (-1 or 1).
     ScrollStep(i32),
     /// The scroll bar's track: a press or drag puts the marker under the pointer.
@@ -1814,6 +1826,8 @@ pub struct PauseView {
     /// Which categories are open and the Tweaks tab's group (kept in `[UI]`,
     /// [`SettingsTabStore`]).
     folding: Folding,
+    /// A slider's value being typed (issue #6632; [`TypedValue`]); `None`: none is.
+    typed: Option<TypedValue>,
     /// The Settings View row's choice (#7674): its index in
     /// `settings_layout::SETTINGS_VIEW_CHOICES` (0, the default: Simple).
     view_mode: usize,
@@ -1828,6 +1842,21 @@ pub struct PauseView {
     /// The first line shown as last settled on a column's start (#7674).
     settled: usize,
 }
+
+/// A slider's value being typed into its row (issue #6632) [design]: Enter on a slider's row
+/// with the keyboard, or a click on its number, puts the keys in its number; what is typed
+/// replaces it, Backspace takes the last character off, Enter (or a click anywhere) takes
+/// the value, held to the slider's range and steps (`crate::settings::typed_slider`, the
+/// Controls tab's sensitivities by [`typed_sensitivity`]), Esc leaves it as it was. While it
+/// is open the keys are its own, as the search's are.
+#[derive(Clone, Debug, PartialEq)]
+struct TypedValue {
+    row: RowId,
+    text: String,
+}
+
+/// The most characters a typed value takes: enough for any number a slider shows.
+const TYPED_MOST: usize = 12;
 
 impl PauseView {
     /// [design, #2403] Read-only logical progress for the reports watchdog. Excludes
@@ -1958,6 +1987,8 @@ enum PointAt {
     Button(PauseButton),
     Tab(String),
     Row(String),
+    /// A slider's number, by its row's name (issue #6632).
+    Value(String),
     Choice(usize),
 }
 
@@ -2075,6 +2106,8 @@ struct Drawn {
     language: u32,
     /// On the settings page (every tab): the search's text and whether the keys are in it.
     search: Option<(String, bool)>,
+    /// A slider's value being typed: its row and the text so far (issue #6632).
+    typed: Option<(RowId, String)>,
     /// On the search and the Changed list: the rows listed as another row, by that row,
     /// their names as the page shows them (`crate::settings_view::stands_for`).
     stand_ins: Vec<(RowId, Vec<String>)>,
@@ -2087,6 +2120,12 @@ struct Drawn {
 }
 
 impl Drawn {
+    /// What row `id`'s number shows while a value is typed into it: the text so far and
+    /// the mark after it (issue #6632); `None`: no value is typed there.
+    fn typed_text(&self, id: RowId) -> Option<String> {
+        self.typed.as_ref().filter(|(row, _)| *row == id).map(|(_, text)| format!("{text}{CARET}"))
+    }
+
     fn scale(&self) -> f32 {
         if self.settings_scale == 0 { 1.0 } else { f32::from_bits(self.settings_scale) }
     }
@@ -3078,7 +3117,7 @@ fn row_line(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list: 
                     r.spawn((SwitchState(id), Text::new(tr(reason)), Node { display: Display::None, ..default() }));
                 }
                 if let Some(slider) = &s.slider {
-                    let value = slider.text(v);
+                    let value = d.typed_text(id).unwrap_or_else(|| slider.text(v));
                     let parts = parts(ValueKind::Slider(width(tr_str(&value))));
                     row_label(r, f, label, &parts, label_shade);
                     slider_row(r, look, &parts, id, v, &value, value_shade, disabled.is_none(), d.touch);
@@ -3114,6 +3153,7 @@ fn row_line(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list: 
                         ControlRow::AimSensitivity(_) => d.aim,
                         _ => d.sensitivity,
                     };
+                    let value = d.typed_text(id).unwrap_or(value);
                     let value_shade = if greyed.is_some() { Shade::Dim } else { Shade::Bright };
                     if let Some(reason) = greyed {
                         r.spawn((SwitchState(id), Text::new(tr(reason)), Node { display: Display::None, ..default() }));
@@ -3849,6 +3889,10 @@ fn slider_row(r: &mut ChildSpawnerCommands, look: &PauseLook, parts: &RowParts, 
     // A greyed slider's state as the aids read it is its reason (`row_line`).
     if live {
         r.spawn((SwitchState(i), Text::new(value), Node { display: Display::None, ..default() }));
+        // Its number takes a click: the keys go in it to type a value (issue #6632).
+        if !mobile {
+            r.spawn((Button, PauseButton::SliderValue(i), at(parts.text.0, 0.0, parts.text_room(), OPTION_ROW)));
+        }
     }
     // A value with words ("Off" on the frame rate limit) in the language shown.
     let font = &look.faces.entry.font;
@@ -4088,6 +4132,7 @@ fn open(
     mut next: ResMut<NextState<PlayState>>,
     wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
     (script, mut seen, mut request): (Option<Res<crate::script::ScriptState>>, Local<u64>, ResMut<PageRequest>),
+    form: Option<Res<FormOver>>,
     (phase2c, photo, live_tool, phase3f, phase3g): PauseOpenBlocks<'_>,
 ) {
     let keys = keys.snapshot();
@@ -4118,7 +4163,9 @@ fn open(
     // Esc closes the weapon wheel (`crate::weapon_wheel`), photo mode (`crate::photo_mode`),
     // a live tool (`crate::live_tool`, also in the frame it closed), or an open modal
     // `ui-menus` panel (`crate::codemod_p3f`), not the game.
-    if (wheel.is_some_and(|w| w.holds_input())
+    // A form such as the co-op join error keeps Esc through its dismissal frame.
+    if (!no_form(form)
+        || wheel.is_some_and(|w| w.holds_input())
         || photo.is_some_and(|p| p.on)
         || live_tool.is_some_and(|t| t.holds())
         || phase2c.is_some_and(|b| b.blocks_pause())
@@ -4251,6 +4298,126 @@ fn takes_letters(settings: &Settings, id: RowId) -> bool {
         RowId::Control(c) => matches!(c, ControlRow::Sensitivity(_) | ControlRow::Vertical(_) | ControlRow::AimSensitivity(_) | ControlRow::HoldTime | ControlRow::DoubleTap | ControlRow::ComboWindow),
         RowId::Group => true,
         RowId::Heading(_) | RowId::Package(_) => false,
+    }
+}
+
+/// Whether row `id` takes a typed value (issue #6632): a registered slider not greyed, or
+/// a Controls tab sensitivity (Aim Sensitivity not while Pixel Velocity Match greys it,
+/// `aim_pixel_velocity`, as [`act_on_row`] and the meter's drag leave it).
+fn takes_typed_value(view: &PauseView, settings: &Settings, id: RowId, aim_pixel_velocity: bool) -> bool {
+    match id {
+        RowId::Setting(i) => settings.list().get(i).is_some_and(|s| s.slider.is_some()) && !view_disabled(view, i),
+        RowId::Control(ControlRow::AimSensitivity(_)) => !aim_pixel_velocity,
+        RowId::Control(c) => matches!(c, ControlRow::Sensitivity(_) | ControlRow::Vertical(_)),
+        _ => false,
+    }
+}
+
+/// Put the keys in row `id`'s number (issue #6632, [`TypedValue`]) when it takes a typed
+/// value; whether it does.
+fn open_typed_value(view: &mut PauseView, settings: &Settings, id: RowId, aim_pixel_velocity: bool, sounds: &mut MessageWriter<crate::ui_sounds::UiSound>) -> bool {
+    use crate::ui_sounds::{UiEvent, UiMenu, UiSound};
+    if !takes_typed_value(view, settings, id, aim_pixel_velocity) {
+        return false;
+    }
+    info!("pause menu: typing a value for {}", id.name(settings.list()));
+    view.typed = Some(TypedValue { row: id, text: String::new() });
+    sounds.write(UiSound { menu: UiMenu::Settings, event: UiEvent::Focus });
+    true
+}
+
+/// What a typed value does with the frame's keys (issue #6632): the text typed goes in (at
+/// most [`TYPED_MOST`] characters), Backspace takes one off, Enter or a click takes it
+/// (the row and the text, when anything was typed), Esc leaves the row as it was. Keys
+/// after the one that closed it are dropped. `enter` and `escape` are the keys that come
+/// without text (a controller's, the aids'), taken after the typing.
+fn typed_value_input(view: &mut PauseView, typed: &[SearchKey], enter: bool, escape: bool, clicked: bool) -> Option<(RowId, String)> {
+    let mut entry = view.typed.take()?;
+    let mut close: Option<bool> = None;
+    for k in typed {
+        match k {
+            SearchKey::Text(t) => {
+                for ch in t.chars().filter(|c| !c.is_control()) {
+                    if entry.text.chars().count() < TYPED_MOST {
+                        entry.text.push(ch);
+                    }
+                }
+            }
+            SearchKey::Backspace => {
+                entry.text.pop();
+            }
+            SearchKey::Enter => {
+                close = Some(true);
+                break;
+            }
+            SearchKey::Escape => {
+                close = Some(false);
+                break;
+            }
+        }
+    }
+    let close = close.or(if escape { Some(false) } else if enter || clicked { Some(true) } else { None });
+    match close {
+        None => {
+            view.typed = Some(entry);
+            None
+        }
+        Some(false) => {
+            info!("pause menu: typed value left");
+            None
+        }
+        Some(true) if entry.text.trim().is_empty() => {
+            info!("pause menu: typed value left (nothing typed)");
+            None
+        }
+        Some(true) => Some((entry.row, entry.text)),
+    }
+}
+
+/// The sensitivity (a multiple of the game's) that `text`, typed into a Controls tab
+/// sensitivity row as a percentage ("150" or "150%"), names: on the sliders' steps and in
+/// their range (`crate::bindings::step_sensitivity`, issue #6632). `None`: no number.
+fn typed_sensitivity(text: &str) -> Option<f32> {
+    let m = nvf_settings_layout::menu::typed_percent(text)?;
+    Some(crate::bindings::step_sensitivity(m.max(0.0), 0))
+}
+
+/// Take the value typed into a row (issue #6632): a registered slider's through
+/// `crate::settings::set_slider` (greyed: nothing), a sensitivity's through its own setter
+/// (Aim Sensitivity greyed by Pixel Velocity Match, `aim_pixel_velocity`: nothing);
+/// a text the row cannot read changes nothing and the log says so.
+fn take_typed_value((row, text): (RowId, String), settings: &Settings, aim_pixel_velocity: bool, commands: &mut Commands, sounds: &mut MessageWriter<crate::ui_sounds::UiSound>) {
+    use crate::ui_sounds::{UiEvent, UiMenu, UiSound};
+    let refused = |key: &str| info!("pause menu: typed value \"{text}\" not taken by {key}: not a value it shows");
+    match row {
+        RowId::Setting(i) => {
+            let Some(s) = settings.list().get(i).copied() else { return };
+            let Some(slider) = s.slider else { return };
+            match crate::settings::typed_slider(&slider, &text, on_page) {
+                Some(v) => {
+                    info!("pause menu: typed value \"{text}\" for {}: {}", s.key, slider.text(v));
+                    sounds.write(UiSound { menu: UiMenu::Settings, event: UiEvent::Flipped });
+                    commands.queue(move |world: &mut World| {
+                        crate::settings::set_slider(world, i, v);
+                    });
+                }
+                None => refused(s.key),
+            }
+        }
+        RowId::Control(ControlRow::AimSensitivity(_)) if aim_pixel_velocity => {
+            info!("pause menu: typed value \"{text}\" not taken: Aim Sensitivity is greyed (Pixel Velocity Match)");
+        }
+        RowId::Control(c @ (ControlRow::Sensitivity(_) | ControlRow::Vertical(_) | ControlRow::AimSensitivity(_))) => {
+            let Some(m) = typed_sensitivity(&text) else { return refused(&c.name()) };
+            info!("pause menu: typed value \"{text}\" for {}: {}", c.name(), crate::bindings::sensitivity_text(m));
+            sounds.write(UiSound { menu: UiMenu::Settings, event: UiEvent::Flipped });
+            commands.queue(move |world: &mut World| match c {
+                ControlRow::Vertical(_) => crate::bindings::set_vertical(world, m),
+                ControlRow::AimSensitivity(_) => crate::bindings::set_aim_sensitivity(world, m),
+                _ => crate::bindings::set_sensitivity(world, m),
+            });
+        }
+        _ => {}
     }
 }
 
@@ -4768,7 +4935,7 @@ fn collect_search_keys(
     let keys = keys.snapshot();
     let events: Vec<KeyboardInput> = typed.read().filter(|e| switching.as_ref().is_none_or(|s| s.allows(e))).cloned().collect();
     let open = paused.is_some_and(|p| p.0) && page.is_some_and(|p| matches!(*p, Page::Settings { .. })) && view.is_some_and(|v|
-        v.scope == SettingsScope::Search || v.focus == SettingsFocus::SearchText || (v.scope == codemod_settings::SCOPE && v.code_mods.editing())
+        v.scope == SettingsScope::Search || v.focus == SettingsFocus::SearchText || v.typed.is_some() || (v.scope == codemod_settings::SCOPE && v.code_mods.editing())
     );
     let modifiers = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::AltLeft, KeyCode::AltRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
     out.0 = if open { search_keys(&events, modifiers) } else { Vec::new() };
@@ -4828,6 +4995,7 @@ fn points_at(at: &PointAt, b: PauseButton, list: &[Setting]) -> bool {
         (PointAt::Button(x), b) => *x == b,
         (PointAt::Tab(name), PauseButton::Rail(RailItem::Tab(t))) => t.eq_ignore_ascii_case(name),
         (PointAt::Row(key), PauseButton::Row(id)) => id.name(list) == *key,
+        (PointAt::Value(key), PauseButton::SliderValue(id)) => id.name(list) == *key,
         (PointAt::Choice(k), PauseButton::Choice(_, c)) => c == *k,
         _ => false,
     }
@@ -4835,7 +5003,8 @@ fn points_at(at: &PointAt, b: PauseButton, list: &[Setting]) -> bool {
 
 /// `point:<target>`: `search`, `search-field`, `changed`, `defaults`, `back`,
 /// `heading-up`, `heading-down`, `report` ("Report a bug"), `tab:<name>`, `row:<key>` (a Controls row by its name,
-/// `bind:Jump`), `choice:<n>` (the open dropdown's, from 0).
+/// `bind:Jump`), `value:<key>` (a slider's number, issue #6632), `choice:<n>` (the open
+/// dropdown's, from 0).
 fn parse_point(t: &str) -> Option<PointAt> {
     let t = t.trim();
     Some(match t {
@@ -4851,6 +5020,8 @@ fn parse_point(t: &str) -> Option<PointAt> {
                 PointAt::Tab(n.trim().to_string())
             } else if let Some(k) = t.strip_prefix("row:") {
                 PointAt::Row(k.trim().to_string())
+            } else if let Some(k) = t.strip_prefix("value:") {
+                PointAt::Value(k.trim().to_string())
             } else {
                 PointAt::Choice(t.strip_prefix("choice:")?.trim().parse().ok()?)
             }
@@ -5336,6 +5507,15 @@ fn choose(
             }
             (Some(i), _) => {
                 show_row(&mut page, &mut view, layout, RowId::Setting(i));
+                // A greyed switch takes no flip, as a click on it would not: the flips below and
+                // `settings::flip` pass it over without a line. The aid says so, as it does for a
+                // list row's number above (#7926).
+                let key = key.clone();
+                commands.queue(move |world: &mut World| {
+                    if let Some(why) = world.get_resource::<Settings>().and_then(|s| s.disabled_status(world, i)) {
+                        info!("test aid NVF_PLAY_TEST_SETTINGS: {key} is greyed now ({why}): not changed");
+                    }
+                });
                 fx.flips.push(i);
             }
             (None, _) if settings.alias(&key).is_some() => {
@@ -5553,7 +5733,7 @@ fn choose(
         PauseButton::LoadRow(i) => on_load && menu.list.import.originals.is_none() && LOAD_WINDOW.holds(load_first, *i),
         PauseButton::ImportRow(i) => on_load && menu.list.import.contains_row(*i),
         PauseButton::OpenImport | PauseButton::BrowseImport => import_actions,
-        PauseButton::Row(id) | PauseButton::Meter(id) | PauseButton::SliderStep(id, _) => on_settings && sv::slot_of(&rows, *id).is_some_and(|k| drawn.contains(&k)),
+        PauseButton::Row(id) | PauseButton::Meter(id) | PauseButton::SliderValue(id) | PauseButton::SliderStep(id, _) => on_settings && sv::slot_of(&rows, *id).is_some_and(|k| drawn.contains(&k)),
         _ => true,
     };
     for (interaction, b) in &buttons {
@@ -6036,6 +6216,18 @@ fn choose(
             // text Down or Enter to its results; every other key in its text is its own.
             let typed = typed_in.as_ref().map_or(&[][..], |k| k.0.as_slice());
             let mut handled = false;
+            // A slider's value being typed has every key first (issue #6632).
+            if view.typed.is_some() {
+                let enter = pressed.any([KeyCode::Enter, KeyCode::NumpadEnter]) || act("pick");
+                let escape = pressed.just(KeyCode::Escape) || act("back");
+                if let Some(take) = typed_value_input(&mut view, typed, enter, escape, clicked.is_some()) {
+                    take_typed_value(take, &settings, controls.aim_pixel_velocity, &mut commands, &mut sounds);
+                }
+                // A click that took the value goes on to what it was on; keys do not.
+                if clicked.is_none() || view.typed.is_some() {
+                    return;
+                }
+            }
             if view.scope == codemod_settings::SCOPE && view.code_mods.modal_open() {
                 view.code_mods.modal_input(&pressed, clicked, typed, &mut commands);
                 return;
@@ -6156,6 +6348,12 @@ fn choose(
                     view.focus = SettingsFocus::Rows;
                     row_act = Some((id, RowAction::Step(step)));
                 }
+                // A click on a slider's number puts the keys in it (issue #6632).
+                Some(PauseButton::SliderValue(id)) => {
+                    sel = Some(id);
+                    view.focus = SettingsFocus::Rows;
+                    open_typed_value(&mut view, &settings, id, controls.aim_pixel_velocity, &mut sounds);
+                }
                 Some(PauseButton::Rail(item)) => rail_take = Some(item),
                 Some(PauseButton::SearchField) => {
                     focus_search(&mut view);
@@ -6220,7 +6418,12 @@ fn choose(
                         } else if pressed.just(KeyCode::PageDown) {
                             heading = Some(1);
                         } else if pressed.any(take_keys.iter().copied()) || act("pick") {
-                            row_act = sel.map(|id| (id, RowAction::Activate));
+                            // On a slider with the keyboard, Enter puts the keys in its number
+                            // (issue #6632); a controller types nothing, so A only chooses it.
+                            match sel {
+                                Some(id) if !controller && open_typed_value(&mut view, &settings, id, controls.aim_pixel_velocity, &mut sounds) => {}
+                                _ => row_act = sel.map(|id| (id, RowAction::Activate)),
+                            }
                         } else if pressed.just(KeyCode::ArrowLeft) || (letters && pressed.just(KeyCode::KeyA)) {
                             row_act = sel.map(|id| (id, RowAction::Step(-1)));
                         } else if pressed.just(KeyCode::ArrowRight) || (letters && pressed.just(KeyCode::KeyD)) {
@@ -7078,6 +7281,7 @@ fn drawn_now(world: &mut World) -> Drawn {
         view_w,
         language: fnv_util::words::generation(),
         search: matches!(page, Page::Settings { .. }).then(|| (view.search.query.clone(), view.focus == SettingsFocus::SearchText)),
+        typed: view.typed.as_ref().filter(|_| matches!(page, Page::Settings { .. })).map(|t| (t.row, t.text.clone())),
         stand_ins,
         report: report_shown.then_some(view.report_hover),
         headings,
@@ -7324,6 +7528,7 @@ fn close(mut commands: Commands, mut paused: ResMut<Paused>, mut page: ResMut<Pa
     view.rail_hover = None;
     view.report_hover = false;
     view.dropdown = None;
+    view.typed = None;
     view.search = SearchState::default();
     view.found = Found::default();
     view.changed_logged = None;
@@ -7575,10 +7780,7 @@ mod tests {
         assert!(app.world().resource::<Paused>().0);
     }
 
-    /// Esc over a live tool (`crate::live_tool`) is the tool's: no pause menu, also in the
-    /// frame the tool closed on it; the next Esc pauses.
-    #[test]
-    fn esc_over_a_live_tool_opens_no_pause_menu() {
+    fn pause_open_app() -> App {
         let mut app = App::new();
         app.init_resource::<ButtonInput<KeyCode>>().init_resource::<Time>().init_resource::<PlayClock>()
             .init_resource::<PauseAid>().init_resource::<Paused>().init_resource::<Page>()
@@ -7586,12 +7788,34 @@ mod tests {
             .init_resource::<PageRequest>().init_resource::<crate::live_tool::LiveTool>()
             .add_systems(PreUpdate, crate::live_tool::settle)
             .add_systems(Update, open);
-        let esc = |app: &mut App| {
-            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-            keys.release(KeyCode::Escape);
-            keys.clear();
-            keys.press(KeyCode::Escape);
-        };
+        app
+    }
+
+    fn esc(app: &mut App) {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.release(KeyCode::Escape);
+        keys.clear();
+        keys.press(KeyCode::Escape);
+    }
+
+    #[test]
+    fn esc_dismissing_a_form_does_not_pause_the_game() {
+        let mut app = pause_open_app();
+        app.insert_resource(FormOver(true));
+        esc(&mut app);
+        app.update();
+        assert!(!app.world().resource::<Paused>().0);
+        app.world_mut().resource_mut::<FormOver>().0 = false;
+        esc(&mut app);
+        app.update();
+        assert!(app.world().resource::<Paused>().0);
+    }
+
+    /// Esc over a live tool (`crate::live_tool`) is the tool's: no pause menu, also in the
+    /// frame the tool closed on it; the next Esc pauses.
+    #[test]
+    fn esc_over_a_live_tool_opens_no_pause_menu() {
+        let mut app = pause_open_app();
         app.world_mut().resource_mut::<crate::live_tool::LiveTool>().open("test");
         esc(&mut app);
         app.update();
@@ -8553,6 +8777,181 @@ mod tests {
         app.world_mut().resource_mut::<PauseAid>().actions = vec![(0.0, "pick".into())];
         app.update();
         assert_eq!(*app.world().resource::<Page>(), Page::Main);
+    }
+
+    #[derive(Resource, Default)]
+    struct Fov(f32);
+
+    /// An App running the pause menu's `choose` on the settings page's search (every row
+    /// listed, the keys on the rows) over two sliders: a percentage from 10% in steps of 5%
+    /// (Reach, row 0) and degrees from 60 to 120 every 5 (Fov, row 1); row `selected` chosen.
+    fn typed_app(selected: usize) -> App {
+        let mut app = App::new();
+        app.insert_resource(Reach(0.5)).init_resource::<Fov>().init_resource::<Lamp>().init_resource::<Time>().init_resource::<PlayClock>().init_resource::<PauseAid>();
+        app.init_resource::<ButtonInput<KeyCode>>().init_resource::<ButtonInput<MouseButton>>();
+        app.insert_resource(NextState::<PlayState>::default()).init_resource::<PageRequest>().init_resource::<Listening>().init_resource::<SettingsLayout>().init_resource::<crate::graphics_resume::GraphicsResume>();
+        app.init_resource::<LoadList>().init_resource::<Assets<Image>>().init_resource::<crate::save::SaveConfig>().init_resource::<PauseStatus>().init_resource::<SearchKeys>();
+        app.add_message::<AppExit>().add_message::<crate::ui_sounds::UiSound>().add_message::<crate::save::SaveRequest>().add_message::<crate::save::LoadRequest>().add_message::<MainMenuRequest>();
+        let reach = crate::settings::Slider { get: |w| w.resource::<Reach>().0, set: |w, v| w.resource_mut::<Reach>().0 = v, min: 0.1, step: 0.05, shown: None };
+        add_setting(&mut app, Setting::slider("volume-master", "Audio", "Master volume", "", reach));
+        let fov = crate::settings::Slider { get: |w| w.resource::<Fov>().0, set: |w, v| w.resource_mut::<Fov>().0 = v, min: 0.0, step: 1.0 / 12.0, shown: Some(|v| format!("{:.0}°", 60.0 + v * 60.0)) };
+        add_setting(&mut app, Setting::slider("field-of-view", "Gameplay", "Field of view", "", fov));
+        app.insert_resource(Paused(true)).insert_resource(Page::Settings { selected: Some(RowId::Setting(selected)) });
+        let mut view = PauseView { scope: SettingsScope::Search, focus: SettingsFocus::Rows, ..default() };
+        view.search = SearchState { query: String::new(), from: Some((SettingsScope::Tab("Audio"), None, 0)), ..default() };
+        app.insert_resource(view);
+        app.add_systems(Update, choose);
+        app
+    }
+
+    /// One frame of `typed_app` with these typed keys and this key pressed (if any).
+    fn typed_frame(app: &mut App, typed: Vec<SearchKey>, key: Option<KeyCode>) {
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        if let Some(k) = key {
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(k);
+        }
+        app.world_mut().resource_mut::<SearchKeys>().0 = typed;
+        app.update();
+    }
+
+    fn typing(app: &App) -> Option<(RowId, String)> {
+        app.world().resource::<PauseView>().typed.as_ref().map(|t| (t.row, t.text.clone()))
+    }
+
+    /// Issue #6632: Enter on a slider's row puts the keys in its number; what is typed is
+    /// taken by Enter, held to the slider's range and steps; Esc leaves it as it was.
+    #[test]
+    fn a_value_typed_into_a_slider_is_taken_by_enter_and_left_by_esc() {
+        let t = |s: &str| SearchKey::Text(s.to_string());
+        let mut app = typed_app(0);
+        typed_frame(&mut app, vec![], Some(KeyCode::Enter));
+        assert_eq!(typing(&app), Some((RowId::Setting(0), String::new())), "Enter on the slider: the keys in its number");
+        // Typed, a character taken off, more typed: the row's keys are its own meanwhile
+        // (Left, Up and Backspace do nothing else; the page stays).
+        typed_frame(&mut app, vec![t("7"), t("2")], Some(KeyCode::ArrowLeft));
+        typed_frame(&mut app, vec![SearchKey::Backspace, t("5")], Some(KeyCode::ArrowUp));
+        assert_eq!(typing(&app), Some((RowId::Setting(0), "75".to_string())));
+        assert_eq!(app.world().resource::<Reach>().0, 0.5, "nothing taken yet, no step");
+        assert_eq!(*app.world().resource::<Page>(), Page::Settings { selected: Some(RowId::Setting(0)) });
+        typed_frame(&mut app, vec![SearchKey::Enter], Some(KeyCode::Enter));
+        assert_eq!(typing(&app), None);
+        assert_eq!(app.world().resource::<Reach>().0, 0.75, "taken");
+        // Off its steps: the nearest; past its ends: the end.
+        for (text, want) in [("72", 0.7), ("3%", 0.1), ("900", 1.0)] {
+            typed_frame(&mut app, vec![], Some(KeyCode::Enter));
+            typed_frame(&mut app, vec![t(text), SearchKey::Enter], None);
+            assert_eq!(app.world().resource::<Reach>().0, want, "{text}");
+        }
+        // Esc: left as it was, the page still up (Esc goes no further).
+        typed_frame(&mut app, vec![], Some(KeyCode::Enter));
+        typed_frame(&mut app, vec![t("20")], None);
+        typed_frame(&mut app, vec![], Some(KeyCode::Escape));
+        assert_eq!(typing(&app), None);
+        assert_eq!(app.world().resource::<Reach>().0, 1.0);
+        assert!(matches!(*app.world().resource::<Page>(), Page::Settings { .. }), "Esc closed the number, not the page");
+        // Nothing it can read, or nothing typed: no change.
+        for typed in [vec![t("loud"), SearchKey::Enter], vec![SearchKey::Enter]] {
+            typed_frame(&mut app, vec![], Some(KeyCode::Enter));
+            typed_frame(&mut app, typed, None);
+            assert_eq!((typing(&app), app.world().resource::<Reach>().0), (None, 1.0));
+        }
+        // A controller's A (Enter, no text) takes the value too.
+        typed_frame(&mut app, vec![], Some(KeyCode::Enter));
+        typed_frame(&mut app, vec![t("40")], Some(KeyCode::Enter));
+        assert_eq!((typing(&app), app.world().resource::<Reach>().0), (None, 0.4));
+    }
+
+    /// Issue #6632: a slider showing numbers of its own takes the number it shows.
+    #[test]
+    fn a_slider_of_degrees_takes_the_degrees_typed() {
+        let t = |s: &str| SearchKey::Text(s.to_string());
+        let mut app = typed_app(1);
+        typed_frame(&mut app, vec![], Some(KeyCode::Enter));
+        typed_frame(&mut app, vec![t("91"), SearchKey::Enter], None);
+        let fov = app.world().resource::<Fov>().0;
+        assert_eq!(format!("{:.0}°", 60.0 + fov * 60.0), "90°", "the nearest step to 91 degrees");
+    }
+
+    /// Issue #6632: with a controller, A on a slider only chooses it (it types nothing); a
+    /// click on the number opens it whatever the device.
+    #[test]
+    fn a_controller_does_not_open_the_number_and_a_click_on_it_does() {
+        let mut app = typed_app(0);
+        let mut b = crate::bindings::Bindings::default();
+        b.device = crate::bindings::InputDevice::Controller;
+        app.insert_resource(b);
+        typed_frame(&mut app, vec![], Some(KeyCode::Enter));
+        assert_eq!(typing(&app), None);
+        assert_eq!(app.world().resource::<Reach>().0, 0.5);
+        // The click: its button pressed, as the pointer does.
+        app.world_mut().spawn((Button, PauseButton::SliderValue(RowId::Setting(0)), PointerState::Pressed));
+        typed_frame(&mut app, vec![], None);
+        assert_eq!(typing(&app), Some((RowId::Setting(0), String::new())));
+    }
+
+    #[test]
+    fn a_typed_sensitivity_is_on_the_steps_and_in_the_range() {
+        assert_eq!(typed_sensitivity("150"), Some(1.5));
+        assert_eq!(typed_sensitivity("117%"), Some(1.2), "the nearest step");
+        assert_eq!(typed_sensitivity("1"), Some(crate::bindings::SENSITIVITY_LEAST));
+        assert_eq!(typed_sensitivity("-40"), Some(crate::bindings::SENSITIVITY_LEAST));
+        assert_eq!(typed_sensitivity("5000"), Some(crate::bindings::SENSITIVITY_MOST));
+        assert_eq!(typed_sensitivity("fast"), None);
+    }
+
+    /// Peer review on #7793: Aim Sensitivity greyed by Pixel Velocity Match takes no typed
+    /// value (as its step and its meter's drag take none); the other sensitivities do.
+    #[test]
+    fn a_greyed_aim_sensitivity_takes_no_typed_value() {
+        use crate::bindings::InputDevice::KeyboardMouse;
+        let (view, settings) = (PauseView::default(), Settings::default());
+        let aim = RowId::Control(ControlRow::AimSensitivity(KeyboardMouse));
+        assert!(takes_typed_value(&view, &settings, aim, false));
+        assert!(!takes_typed_value(&view, &settings, aim, true), "greyed");
+        assert!(takes_typed_value(&view, &settings, RowId::Control(ControlRow::Sensitivity(KeyboardMouse)), true));
+        assert!(takes_typed_value(&view, &settings, RowId::Control(ControlRow::Vertical(KeyboardMouse)), true));
+        // A value typed before the grey came on is not taken either.
+        let mut app = App::new();
+        app.add_message::<crate::ui_sounds::UiSound>().init_resource::<Settings>();
+        let aim_before = crate::bindings::Bindings::default().aim_sensitivity();
+        app.insert_resource(crate::bindings::Bindings::default());
+        use bevy::ecs::system::RunSystemOnce;
+        app.world_mut()
+            .run_system_once(move |settings: Res<Settings>, mut commands: Commands, mut sounds: MessageWriter<crate::ui_sounds::UiSound>| {
+                take_typed_value((aim, "150".to_string()), &settings, true, &mut commands, &mut sounds);
+            })
+            .unwrap();
+        assert_eq!(app.world().resource::<crate::bindings::Bindings>().aim_sensitivity(), aim_before);
+    }
+
+    /// Peer review on #7793: closing the pause menu leaves no number being typed.
+    #[test]
+    fn closing_the_pause_menu_drops_a_typed_value() {
+        let mut app = resume_app();
+        app.world_mut().resource_mut::<PauseView>().typed = Some(TypedValue { row: RowId::Setting(0), text: "5".to_string() });
+        use bevy::ecs::system::RunSystemOnce;
+        app.world_mut().run_system_once(close).unwrap();
+        assert!(app.world().resource::<PauseView>().typed.is_none());
+    }
+
+    /// Issue #6632: the number shows what is typed with the mark after it, and takes a click.
+    #[test]
+    fn the_number_shows_the_typed_text_and_takes_a_click() {
+        let mut app = App::new();
+        app.insert_resource(Reach(0.5)).init_resource::<Paused>().insert_resource(Page::Settings { selected: Some(RowId::Setting(0)) });
+        let slider = crate::settings::Slider { get: |w| w.resource::<Reach>().0, set: |w, v| w.resource_mut::<Reach>().0 = v, min: 0.1, step: 0.05, shown: None };
+        add_setting(&mut app, Setting::slider("reach", "Test", "Reach", "How far.", slider));
+        app.init_resource::<PauseView>().init_resource::<LoadList>().init_resource::<PauseStatus>().init_resource::<crate::pad::PadGlyphs>().insert_resource(PauseLook::plain());
+        app.world_mut().resource_mut::<Paused>().0 = true;
+        app.add_systems(Update, draw);
+        app.update();
+        let world = app.world_mut();
+        assert!(world.query::<&PauseButton>().iter(world).any(|b| *b == PauseButton::SliderValue(RowId::Setting(0))));
+        world.resource_mut::<PauseView>().typed = Some(TypedValue { row: RowId::Setting(0), text: "8".into() });
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(world.query::<(&SwitchState, &Text)>().single(world).unwrap().1.0, format!("8{CARET}"));
+        assert!(points_at(&parse_point("value:reach").unwrap(), PauseButton::SliderValue(RowId::Setting(0)), world.resource::<Settings>().list()));
     }
 
     #[test]
@@ -9983,8 +10382,8 @@ mod tests {
     /// §6). A stable build's save loads at once.
     #[test]
     fn a_stable_build_asks_before_loading_a_newer_nightly_save() {
-        if nvf_build::channel() == nvf_build::Channel::Nightly {
-            return; // a nightly build loads anything without asking
+        if nvf_build::channel() != nvf_build::Channel::Stable {
+            return; // a nightly or profiler build loads anything without asking
         }
         let loads = |app: &App| {
             let m = app.world().resource::<Messages<crate::save::LoadRequest>>();
