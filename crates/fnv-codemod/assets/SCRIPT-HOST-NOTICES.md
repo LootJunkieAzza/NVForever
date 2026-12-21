@@ -31,9 +31,11 @@ The bundled API 0.6 `luau_host.wasm` was built on Linux (`codemod-wasm` CI,
 Ubuntu 24.04) for `wasm32-wasip2` with Rust 1.100.1 and WASI SDK 34.0 from
 the locked release build (`--locked`, `incremental=0`, remapped repository
 `/nvf-src` and registry `/cargo-registry`), proposed by `codemod-wasm` in run
-<https://github.com/LootJunkieAzza/NVForever/actions/runs/50421472654>
-(artifact `codemod-wasm-proposed-baseline`). It contains 2,909,338 bytes
-(SHA-256 `6ae89402463d5f664fd56a7b957cf2970a592a8e44d659ebeb751a8a2b09e0ef`).
+<https://github.com/LootJunkieAzza/NVForever/actions/runs/50899411675>
+(artifact `codemod-wasm-proposed-baseline`). It contains 2,909,354 bytes
+(SHA-256 `651c19c7acc92634a2dce154427fd750a819ca98b3b6d5477975ca9f47076afc`).
+It supersedes the bytes of run 50421472654 (2,909,338 bytes,
+SHA-256 `6ae89402463d5f664fd56a7b957cf2970a592a8e44d659ebeb751a8a2b09e0ef`), which no longer matched the merged sources.
 
 The prior API 0.4 `luau_host.wasm` (synced in commit `9fa5f24230d`) was
 built on Linux (`codemod-wasm` CI, Ubuntu 24.04) for `wasm32-wasip2` with
