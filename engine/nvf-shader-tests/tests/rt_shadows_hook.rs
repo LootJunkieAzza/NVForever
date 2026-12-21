@@ -74,6 +74,23 @@ fn the_nif_main_pass_with_the_def_reads_the_slots_visibility_and_distances() {
 }
 
 #[test]
+fn wet_ground_is_available_outside_faithful_bounce() {
+    let mut compiler = Compiler::with_rt_shadows_hook();
+    for shader in [NIF, "nvforever/terrain.wesl"] {
+        for (defs, wet) in [
+            (&[][..], false),
+            (&["NVF_SURFACE_WEATHER"][..], true),
+            (&["NVF_RTGI_VOLUME"][..], false),
+            (&["NVF_RTGI_VOLUME", "NVF_SURFACE_WEATHER"][..], true),
+        ] {
+            let compiled = compiler.compile(shader, defs);
+            assert_eq!(compiled.wgsl.contains("surface_weather"), wet, "{shader} {defs:?}");
+            assert_eq!(compiled.wgsl.contains("wet_ground"), wet, "{shader} {defs:?}");
+        }
+    }
+}
+
+#[test]
 fn contact_reads_the_room_only_in_the_opt_in_bounce_variant() {
     let mut compiler = Compiler::with_rt_shadows_hook();
     let faithful = compiler.compile(NIF, &["NVF_RT_SHADOWS", "NVF_RTGI_VOLUME"]);
@@ -226,14 +243,19 @@ fn faithful_keeps_its_composed_text() {
     // `pbr_fragment.wesl` (`parallax_camera_relative_position`, the derivatives no longer taken of `in.world_position`),
     // and for #8340, whose finite upper bound on `face2` in `rtgi_volume.wesl` `nvf_rtgi_side` guards against overflowed derivative cross products,
     // and for #8437, where a shader with the ray-traced lighting compiled in (every set here has NVF_RTGI_VOLUME) no longer calls #8261's rebuild:
-    // its Jacobian takes the derivatives of `in.world_position` again;
+    // its Jacobian takes the derivatives of `in.world_position` again,
+    // and for #8385, whose `soft_fade` in `nif_material.wesl` takes the surface's `soft` vector and the instance: these sets have no
+    // NVF_SOFT_FADE, so `placed_soft_distance` itself is stripped from the hashed text; what moves the hashes is `soft_fade`'s new
+    // signature, its call and the four constants SOFT_DISTANCE, SOFT_SIZE_SHARE, SOFT_SCALE_SAME, SOFT_SCALE_UNIFORM where the composer keeps unused
+    // constants (the soft-fade variant is compiled
+    // by `blended_discard.rs`),
     // and for #8734 stage 1, whose `NifSurface::env_cube_tint` field in `nif_surface_bindings.wesl` and `var premultiplied` in `nif_material.wesl` update the composed WGSL text), with the four sets of definitions
     // below. Sorting removes cache traversal order. Every mismatch is said at once, with the
     // value the base gives, so a moved base is pinned again in one run.
     let mut wrong = Vec::new();
     for (ao, shadows, baseline) in [
-        (false, false, 0xd76c_34a4_00e1_a39eu64), (true, false, 0xd519_0ae0_97b9_ef1a),
-        (false, true, 0x8608_79d3_1d74_9560), (true, true, 0x6c3d_5fe5_706a_dd8c),
+        (false, false, 0x9c6e_9ec6_d6bb_11e4u64), (true, false, 0x09fe_ed55_f496_5324),
+        (false, true, 0x0601_6ff0_f438_945c), (true, true, 0xffc7_bfb9_46f8_49d0),
     ] {
         let mut defs = vec!["NVF_RTGI_VOLUME"];
         if ao { defs.push("NVF_AMBIENT_OCCLUSION"); }

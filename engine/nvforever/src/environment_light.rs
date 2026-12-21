@@ -21,8 +21,8 @@
 //!   - with the display-value lighting the world camera holds the synthetic cube (black
 //!     diffuse, the cube's specular) where reflections are on ([`Key::on`]), the scene capture
 //!     in its place where the scene cube is installed, and nothing otherwise; a room probe
-//!     holds its own cube; the water mirror, a scope's lens and the capture camera hold none;
-//!   - under Physical lighting the world camera, the water mirror and a scope's lens hold the
+//!     holds its own cube; the water mirror, a scope's lens, mod RTT cameras and the capture camera hold none;
+//!   - under Physical lighting the world camera, the water mirror, mod RTT cameras and a scope's lens hold the
 //!     sky's diffuse and specular cubes (physical_ibl.rs); with reflections on the world
 //!     camera's synthetic specular is paired beside the sky's diffuse once some fill of it is
 //!     on the GPU (#5367, #6124, #6954); where the scene cube is installed the bound capture
@@ -106,6 +106,7 @@ use nvf_assets::reflection_cube::{GateState, ReflectionCube};
 use std::collections::HashMap;
 
 use crate::fly::FlyCam;
+use crate::codemod_render_fx::CodemodRttCamera;
 use crate::reflection::ReflectionCamera;
 use crate::reflection_sky::room_probes::RoomProbe;
 use crate::scene_cube::SceneCubeCamera;
@@ -128,6 +129,8 @@ pub(crate) enum ViewKind {
     World,
     /// A 3D scope's lens camera (scope_view.rs `LensCamera`).
     Scope,
+    /// A Code Mod render-to-texture camera.
+    ModRtt,
     /// The water mirror's camera (reflection.rs `ReflectionCamera`).
     WaterMirror,
     /// The scene cube's capture camera (scene_cube.rs `SceneCubeCamera`).
@@ -214,13 +217,13 @@ pub(crate) fn table(key: Key) -> &'static [Pair] {
         (Display, World) if key.rows.scene => &[(Black, Specular::Captured), (Black, Specular::Analytic)],
         (Display, World) => &[(Black, Specular::Analytic)],
         (Display, RoomProbe) if on => &[(Black, Specular::Analytic)],
-        (Display, RoomProbe | Scope | WaterMirror | SceneCapture) => &[],
+        (Display, RoomProbe | Scope | ModRtt | WaterMirror | SceneCapture) => &[],
         // The last pair holds only before the sky's first rebuild, which the first frame makes;
         // no black pair with the capture is added: a capture is shown only beside the sky's
         // diffuse (slice 3a).
         (Physical, World) if on && key.rows.scene => &[(Sky, Specular::Captured), (Sky, Specular::Analytic), (Sky, Specular::Sky), (Black, Specular::Analytic)],
         (Physical, World) if on => &[(Sky, Specular::Analytic), (Sky, Specular::Sky), (Black, Specular::Analytic)],
-        (Physical, World | Scope | WaterMirror) => &[(Sky, Specular::Sky)],
+        (Physical, World | Scope | ModRtt | WaterMirror) => &[(Sky, Specular::Sky)],
         // The capture camera exists only where the scene cube is installed (scene_cube.rs
         // `run_mode`), so its row asks nothing of the rows (slice 3a).
         (Physical, SceneCapture) => &[(Sky, Specular::Sky)],
@@ -295,12 +298,13 @@ pub(crate) fn ibl_intensity_needs_write(current: f32, target: f32, exact: bool) 
 }
 
 impl ViewKind {
-    const ALL: [ViewKind; 6] = [ViewKind::World, ViewKind::Scope, ViewKind::WaterMirror, ViewKind::SceneCapture, ViewKind::RoomProbe, ViewKind::OwnCube];
+    const ALL: [ViewKind; 7] = [ViewKind::World, ViewKind::Scope, ViewKind::ModRtt, ViewKind::WaterMirror, ViewKind::SceneCapture, ViewKind::RoomProbe, ViewKind::OwnCube];
 
     fn name(self) -> &'static str {
         match self {
             ViewKind::World => "world camera",
             ViewKind::Scope => "scope",
+            ViewKind::ModRtt => "mod RTT",
             ViewKind::WaterMirror => "water mirror",
             ViewKind::SceneCapture => "scene capture",
             ViewKind::RoomProbe => "room probe",
@@ -310,10 +314,10 @@ impl ViewKind {
 }
 
 /// What a view is, from its parts: the world camera first, then the water mirror, a scope's
-/// lens, the capture camera, a room probe, and last any other entity with a cube of its own.
+/// lens, the capture camera, a room probe, a mod RTT camera, and last any other entity with a cube of its own.
 /// None: not a view the table knows (a minigame's, menu's or minimap's camera; never given a
 /// light).
-pub(crate) fn classify(world: bool, water: bool, lens: bool, capture: bool, probe: bool, cube: bool) -> Option<ViewKind> {
+pub(crate) fn classify(world: bool, water: bool, lens: bool, capture: bool, probe: bool, cube: bool, rtt: bool) -> Option<ViewKind> {
     if world {
         Some(ViewKind::World)
     } else if water {
@@ -324,6 +328,8 @@ pub(crate) fn classify(world: bool, water: bool, lens: bool, capture: bool, prob
         Some(ViewKind::SceneCapture)
     } else if probe {
         Some(ViewKind::RoomProbe)
+    } else if rtt {
+        Some(ViewKind::ModRtt)
     } else if cube {
         Some(ViewKind::OwnCube)
     } else {
@@ -446,7 +452,7 @@ pub(crate) enum EnvironmentLightSystems {
 /// (sky, analytic, captured, none), and what of the sources was seen.
 #[derive(Default)]
 struct Counts {
-    by_view: [u64; 6],
+    by_view: [u64; 7],
     by_specular: [u64; 4],
     sky_rebuilds: u64,
     last_rebuilds: u64,
@@ -524,10 +530,11 @@ type Views<'w, 's> = Query<
         Has<LensCamera>,
         Has<SceneCubeCamera>,
         Has<RoomProbe>,
+        Has<CodemodRttCamera>,
         Option<&'static ReflectionCube>,
         Option<Mut<'static, EnvironmentMapLight>>,
     ),
-    Or<(With<FlyCam>, With<ReflectionCamera>, With<LensCamera>, With<SceneCubeCamera>, With<RoomProbe>, With<ReflectionCube>)>,
+    Or<(With<FlyCam>, With<ReflectionCamera>, With<LensCamera>, With<SceneCubeCamera>, With<RoomProbe>, With<CodemodRttCamera>, With<ReflectionCube>)>,
 >;
 
 /// Give each view the first available pair of its row ([`table`], [`choose`]) at its
@@ -553,9 +560,9 @@ pub(crate) fn write_lights(
     }
     live.clear();
     let mut any_cube = false;
-    for (entity, camera3d, world, water, lens, capture, probe, cube, light) in &mut views {
+    for (entity, camera3d, world, water, lens, capture, probe, rtt, cube, light) in &mut views {
         any_cube |= cube.is_some();
-        let Some(view) = classify(world, water, lens, capture, probe, cube.is_some()) else { continue };
+        let Some(view) = classify(world, water, lens, capture, probe, cube.is_some(), rtt) else { continue };
         live.push(entity);
         let cube_id = cube.map(|c| c.specular.id());
         // The latch goes with the cube it was set for.

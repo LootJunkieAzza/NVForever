@@ -5506,7 +5506,7 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     | `softshade` | 0 | kept as a lab key; shipped 0: no visible difference in from-below sweeps [observed: stills of 13 Dec 2026, softshade 0 against 0.45]. At 1 the medium-scale sun-ward light tap (1,400 units) reads the clouds at a footprint as wide as its distance instead of a point, so the light inside a cloud turns from lit to shaded over about that distance (cloud_archetype_march.wesl `arch_light_tap_dist`; by the fair and broken share, so a full overcast or storm deck keeps the point tap) |
     | `overhaze` | 0 | kept as a lab key, not shipped: overhead clouds take the weather's distance fog of only the stretch of their ray in `deckfog`'s low layer (below), faded in from a ray's rise of 0.22 (sine, about 12.7 degrees) to full from 0.55 (about 33.4 degrees), so high fair clouds keep their contrast; rays at or under 0.22 are as without it. It takes the larger of its relief and `deckfog`'s, never both: a deck whose own relief (`deckfog` times the deck's share of the sky) is at least the overhaze's is unchanged, a partial deck's sky above 0.22 takes the overhaze's where that is the larger (medium_trace.wesl `medium_apply_aerial`) |
     | `highbreak` | 1 | makes the high layer's cell patches airy, which seen from below were overlapping round discs of one size on a continuous pale haze. At a patch's margin the erosion takes 0.6 of the coarser cells (tufts of mixed sizes that join) over a wider window (0.06..0.94, so a tuft thins out instead of ending at a rim) and the squaring drops toward 0.15. In its interior the fine term moves 0.8 of the way to the overlap of the two fine cell layers (`min`: smaller irregular flakes where both are high, a disc of one layer alone fades), the fill threshold's lower edge rises by 0.08 (sky between the flakes) and the haze under them keeps 0.45 of its density. All of it scales with how well the cells are resolved, so cells too far to resolve (the horizon) are as without it; no extra read (cloud_archetype_march.wesl `arch_high_cell_density_soft`) |
-    | `high`, `highscale`, `highwisp` | 1, 1, 0.5 | a thin high layer well above the slab, drawn by the march's own pass: cirrocumulus cells, cirrus fibres or both (the cells round dapples kept at constant 1.10 and 1.05 stretch along the wind under a 600 by 150-unit warp at every form so mixed days never divide large drifted coordinates by a spatially varying stretch [design]; the fibres under a purely along-strand 1,500-unit shear and 1,200-unit per-strand stagger applied after fanning with zero across-strand warp, their three scales 3.75, 5.5 and 4.25 times as long along the wind as across — half the original 7.5, 11 and 8.5, after 5.0, 7.3 and 5.7 still read slightly stretched — and their single-octave 12-cell Worley fine scales un-squared and gated by incommensurate broad scales so no regular comb shows [design]; a day between the two blending them; a day's own form is spread evenly over 0..1, so about one shown day in seven has a form of 0.85 or more, and patches reach the fibre end on other days too by the sky's variation), its amount from the weather's upper cloud layer and cloud amount times the day's cover, its form from the day; capped at 0.35 opacity, no ground shadow; the shipped cirrus veil fades out as it comes in. It drifts on its own (`high_drift`), from half of a 2^23-unit wrap; it reads its noise along turned axes, so no wrap length is whole in all its periods and the pattern moves at a wrap: the first comes after about 60,000 seconds of the cloud clock (some 17 hours of play at real time, sooner after long waits), a known limit |
+    | `high`, `highscale`, `highwisp` | 1, 1, 0.5 | a thin high layer well above the slab, drawn by the march's own pass: cirrocumulus cells, cirrus fibres or both (the cells round dapples kept at constant 1.10 and 1.05 stretch along the wind under a 600 by 150-unit warp at every form so mixed days never divide large drifted coordinates by a spatially varying stretch [design]; the fibres under a purely along-strand 1,500-unit shear and 1,200-unit per-strand stagger applied after fanning with zero across-strand warp, their three scales 3.75, 5.5 and 4.25 times as long along the wind as across — half the original 7.5, 11 and 8.5, after 5.0, 7.3 and 5.7 still read slightly stretched — and their single-octave 12-cell Worley fine scales un-squared and gated by incommensurate broad scales so no regular comb shows [design]; a day between the two blending them; a day's own form is spread evenly over 0..1, so about one shown day in seven has a form of 0.85 or more, and patches reach the fibre end on other days too by the sky's variation), its amount from the weather's upper cloud layer and cloud amount times the day's cover, its form from the day; capped at 0.35 opacity, no ground shadow; the shipped cirrus veil fades out as it comes in. It drifts on its own (`high_drift`) through a 57,600-second cycle of the cloud clock about the middle of a 2^23-unit span; it reads its noise along turned axes, so no length is whole in all its periods and a jump of the drift would move the pattern. So around each wrap of the cycle the march reads the layer a second time, half a cycle on, and cross-fades to it over 300 seconds of the cloud clock either side, the second phase alone at the wrap (#8209; read twice in 600 of each 57,600 seconds) |
 
     The lattice's cells are a constant (13). Known limits: the skies for a given save and
     day differ from those before the update (the per-cloud values, the day's deal and the layout all
@@ -6088,8 +6088,13 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   terminator (minor, and moving the band changes the dusk shading).
 - *Fog*: the game's fog (fog.rs), with the Desert haze and Aerial perspective rows over it
   as in the display-value look, and with Volumetric light its air [design: agreed with the
-  volumetric work, 2026-11-26]; outdoors its colour is the physical dome's horizon
-  (sky.rs `physical_horizon_color`), so far land fades into the sky behind it.
+  volumetric work, 2026-11-26]; outdoors its colour is the weather's Fog colour blended
+  toward the physical dome's horizon (4 degrees up, across the sun, with the twilight glow)
+  by the clearness weight (`smoothstep(0.10, 0.85, clearness)`), and held at least at the
+  weather's Fog colour once the sun is about 3 degrees down (sky.rs `physical_horizon_color`)
+  [observed in code]. It is the dome's horizon only at the full weight (a clear sky); in
+  hazy, overcast and rainy weathers it keeps part of the weather's own fog colour, so far
+  land fades toward a colour between the two, not exactly into the sky behind it.
   The physical aerial perspective (`physical_aerial.rs`, `physical_aerial_lut.wesl`) keeps
   the clear air near the camera thin (`near_clarity`, the first ~34,000 units) and, from
   30,000 to 80,000 units on, hides far land at least `AIR_FLOOR_SHARE` (0.6) of what the
@@ -6103,6 +6108,84 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   At twilight the light that floor and the air's lean toward the horizon colour add is
   dimmed (`TWILIGHT_AIR_DIM`, 0.9 at the twilight gate's peak, none by day), so far ranges
   stay dark silhouettes against the bright dusk horizon [design].
+  *Low air along a rising ray* (#6469, [design]): the floor's low-air weight used to be
+  taken at the end of the sightline alone (`low_air` by the end's rise above the eye), so a
+  ray whose end climbed out of the low air lost its whole floor, however much low air it
+  had crossed first [documented: the shader's arithmetic before this change]; in pictures,
+  a low cloud above a far ridge kept its contrast against the sky while the ridge below it
+  was hazed [observed: in a trial build, see below]. Now, for a ray that rises, the table
+  gathers the floor slice by slice: across
+  each of its 32 distance slices only the increase of the weather's level (the fog curve
+  times its alpha, `AIR_FLOOR_SHARE` and the 30,000 to 80,000 unit ramp) is weighted by the
+  low air at that slice's middle and added to what the ray gathered before; the sum is held
+  at the level and times the clear-air weight as before (`physical_aerial_lut.wesl`
+  `gather_low_air`). What the ray crossed low down is kept as it climbs, so it never
+  hides less than the old floor by the end's height, and never more than the level. The
+  rise falloff (8,000 to 20,000 units), the distance ramp and the clear-air weight are
+  unchanged; the floor stays a lower bound on the air's obscuration, and horizon light is
+  added only for the extra extinction needed to reach it, as before. Level and falling rays
+  take the old line unchanged (their every slice is in the low air already). The layer's
+  depth is the existing one (the rise constants used as they are) [design: chosen by
+  picture over the layer 1.75 and 3 times as deep; in the trial the deeper layers took
+  almost nothing more from the small low bank and took contrast mostly out of the larger,
+  higher cloud bank]. Its scope is the one outdoor
+  Physical table, in every worldspace, read alike by the land (`physical_aerial.wesl`) and
+  the clouds (`medium_trace.wesl` `medium_apply_aerial`, whose coverage weighting is
+  unchanged); only the Mojave was looked at. The light the floor adds is the land's haze
+  colour (`weather_fog`, above), so higher clouds that used to get no floor now fade toward
+  the land's colour; that was looked at only at noon, not at dusk or by night. In a trial
+  build on one noon view, the display-luma spread (90th minus 10th percentile, 0-255) in
+  fixed rectangles went from 27.6 to 20.8 on a small cloud bank above the ridge and from
+  95.3 to 87.9 on the large bank, with the distant ridge and the foreground unchanged
+  [observed: a trial build of the same arithmetic on another tree, with the cloud height at
+  2.5 times the default and developer lab settings for the cloud light; not a measurement
+  of this code]. The shipped cloud height is the default (1 times), where lower clouds sit
+  on flatter rays that the old floor already covered in part, so the effect there is
+  likely smaller [hypothesis]: the approved look has not been seen at the shipped cloud
+  height. Known limits: the water's mirror has
+  its own distance fade and does not read this table, so reflected clouds keep the old
+  contrast; wind-blown dust, when it comes, must not count this baseline haze twice
+  [hypothesis]. Developer-aid builds turn it off with `NVF_PLAY_DEBUG_LOW_AIR=0` (the old
+  floor, bit for bit, for before/after stills on one executable; logged once; `1` is the
+  default, and any other value is warned about once and leaves it on); a build without the
+  aids always has it on.
+- *The air's description* (#6469 slice 1a, [design]): every input of the aerial table and
+  the terms the archetype clouds add to the air on their own are filled once a frame in one
+  place, physical_aerial/medium.rs `PhysicalAir::from_sky`, called from
+  `update_physical_aerial` (registered only under Physical lighting), and handed to the
+  shaders at the end of the aerial uniform (`air_haze`, `air_mie`, `air_beam`, `air_sun`,
+  `air_floor`; 304 bytes). It holds the weather's fog law (near, far, power, strength), the clearness
+  and its weight, km per unit, the look-faded mist, the land's haze colour (above), the
+  preset's sky terms, the twilight gate's lower edge (#8403, carried in the uniform's
+  `preset.z`), the table's Mie terms (scattering by the clearness between
+  `MIE_HAZY` and `MIE_CLEAR`, extinction 1.11 times it, the Cornette-Shanks g
+  `mix(0.68 + 0.10 c, 0.35, overcast)`, the direct sun's share `1 - 0.7 clamp(overcast +
+  0.5 rain, 0, 1)`, all computed on the CPU since this slice), the clouds' own air
+  (`CloudAir`) and whether the far air floor gathers the low air along a rising ray
+  (`low_air_along_ray`, uniform `air_floor.x` 1; above, under the far air floor), the one
+  term that changes the table's picture: on unless a developer aid sets
+  `NVF_PLAY_DEBUG_LOW_AIR=0`, which writes 0 there and leaves every other field bitwise as
+  it was. Apart from it every value is the one its reader took before; the land's haze
+  colour and the clouds' differ, as they did, and a later slice makes them one. Its log line, `air medium: haze land (…) clouds (…), Mie …`, is
+  written when it is first filled, then on a real change (the overcast, the rain and g by
+  more than 0.05, the other terms by more than 10 % above a floor), at most every 2 s of
+  wall time, and once more when the air has settled (its line unchanged for 2 s and
+  different from the last one written), so the log ends on the values shown.
+  The clouds' own air (cloud_archetype_march.wesl, read through `ArchAir`, which
+  medium_trace.wesl builds from the uniform):
+  - *Far haze* (LAB `farhaze`, `lab8.w`, at most 0.85): an archetype cloud hit farther than
+    160,000 units fades toward the clouds' haze colour (cloud_archetypes.rs
+    `archetype_sky_horizon`: the physical dome across the sun, leaning toward the dome
+    toward the sun at a low sun, plus the moonlit sky at night; graded by the preset), fully
+    at 460,000 (a smoothstep), weighted by its opacity. The mirror's far clouds blend into
+    the same colour (medium_trace.wesl `medium_apply_aerial`, from 100,000 to 440,000 units,
+    at most 0.45).
+  - *Sunbeams below the deck*: with enough cover and the sun up and in front, eight taps of
+    the cloud shadow field along the view ray between 8,000 units and the clouds (at most
+    190,000) give the share of lit air; the air's optical depth is the taps' density
+    (`exp(-height above the eye / 28,000)`) times the stretch times 1.15·10⁻⁶ per unit,
+    held at 0.14, its phase a Henyey-Greenstein lobe of g 0.72 held at 9, and its light the
+    clouds' sun colour times 1.15; the clouds behind are dimmed by that depth.
 - *Exposure and tone*: the world view keeps Bevy's Tony McMapface curve in place of the
   display-value clip (lights.rs `physical_tony`), the curve the volumetric clouds and the
   air are matched to [design: agreed with the volumetric work, 2026-11-26; a choice of
@@ -6314,6 +6397,11 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 | aerial perspective LUT (physical_aerial.rs `AERIAL_LUT_X/Y/Z`, `AERIAL_MAX_DISTANCE`, `AERIAL_KM_PER_UNIT`) | 32 × 16 × 32, filled each frame by one compute pass; to 360,000 units; 1/6,000 km a unit | [design, #6073] cost and look |
 | `AIR_FLOOR_SHARE`, `AIR_FLOOR_START`, `AIR_FLOOR_FULL`, `AIR_FLOOR_RISE_START`, `AIR_FLOOR_RISE_END` (physical_aerial_lut.wesl) | 0.6; 30,000, 80,000; 8,000, 20,000 units | [design, #6073] |
 | `TWILIGHT_AIR_SHARE`, `TWILIGHT_AIR_DIM` (physical_aerial_lut.wesl) | 0.8, 0.9 | [design, #6073] |
+| the air's description (physical_aerial/medium.rs `PhysicalAir`): the fog law, clearness and weight, km per unit, mist, land haze colour, preset terms, the twilight gate's lower edge | as `update_physical_aerial` wrote them before (sky.rs, the camera's `DistanceFog`, `effective_km_per_unit`, `mist_params`) | [design, #6469 slice 1a] moved, not changed: a table test packs the old body's uniform bit for bit |
+| the table's Mie terms (`PhysicalAir`: `mie_scattering_km`, `mie_extinction_km`, `g`, `direct_sun`; uniform `air_mie`) | `mix(MIE_HAZY, MIE_CLEAR, clearness)`; × 1.11 (`MIE_EXTINCTION_PER_SCATTERING`); `mix(0.68 + 0.10 clearness, 0.35, overcast)`; `1 − 0.70 · clamp(overcast + 0.5 rain, 0, 1)` | [design, #6073] the LUT shader's arithmetic, on the CPU since #6469 |
+| the clouds' haze colour (`CloudAir::haze_rgb`; uniform `air_haze.rgb`) | cloud_archetypes.rs `archetype_sky_horizon`, the value the cloud uniform's `sky_horizon` carries | [design, #6469] |
+| `BEAM_SIGMA_PER_UNIT`, `BEAM_SCALE_HEIGHT`, `BEAM_TAU_CAP`, `BEAM_PHASE_CAP` (medium.rs; uniform `air_beam`), `BEAM_G` (`air_haze.w`) | 1.15·10⁻⁶ per unit, 28,000 units, 0.14, 9; 0.72 | [design] the sunbeams below the deck, the march's former literals |
+| the beams' light (`CloudAir::beam_sun`; uniform `air_sun`) | none (`w` 0): the clouds' sun colour, times 1.15 in the march | [design] |
 | `OUTDOOR_IBL_SCALE`, `INDOOR_IBL_SCALE` (physical_ibl.rs) | 0.62, 0.45 | [design] |
 | `NIGHT_FILL_SHARE`, `SKY_FILL_PRESENCE` (physical_ibl.rs) | 0.75; 0.05 to 0.35 of the night fill's luminance | [design] the night fill as before; the hand-over a look choice, to be fitted by picture |
 | cube map sizes (physical_ibl.rs) | 16 (diffuse), 32 with 5 mips (specular), 16-step sky table | [design] cost |
@@ -6728,6 +6816,9 @@ reflection pass on authored materials (slice S3, "The reader" below), behind the
 reflections (experimental); a developer view reads it too. The plan and its milestone 0 (method
 (a), extra targets on the opaque pass) are on #6151. Slice S1 is the plumbing; slice S2 the
 reflection pass's targets, their encoding and their writers; slice S3 the reader and its row.
+#6151's milestone 2 (#8634) widens the buffer to the whole world for the screen-space bounce
+light (§3.27): its slice a gives every opaque material a writer and target 1's alpha the bounce
+light's kind, with no change to the picture and none to when the buffer is on (below).
 
 **The plumbing** (`surface_buffer.rs`; vendored `bevy_core_pipeline` and `bevy_pbr`,
 engine/vendor/README.md):
@@ -6778,7 +6869,7 @@ encodes and decodes). Every value 0 means "no data".
 | Target | Format | Channels |
 |---|---|---|
 | `nvf_surface_0` | `Rgb10a2Unorm` | r, g: the world-space normal, octahedral (10 + 10 bits); b: the perceptual roughness (10 bits); a: the mark (2 bits) |
-| `nvf_surface_1` | `Rgba8Unorm` | r, g, b: the square root of the cube weight W, per channel; a: 0, kept |
+| `nvf_surface_1` | `Rgba8Unorm` | r, g, b: the square root of the cube weight W, per channel; a: the bounce light's kind (2 bits, #8634) |
 
 - **The normal** is the one the forward shading lit with (`pbr_input.N`, normal map, mesh
   terrain blend and macro variation included), in world space: the space the shading's
@@ -6787,7 +6878,8 @@ encodes and decodes). Every value 0 means "no data".
   (Cigolle et al. 2014, JCGT 3(2)), each axis from [-1, 1] to [0, 1].
 - **The roughness** is the perceptual roughness the shading used, after every change the NIF
   fragment makes (outfit, desert specular anti-aliasing, mesh terrain blend, macro variation).
-- **The mark**, 2 bits (k / 3): 0 no data (the normal and roughness mean nothing); 1 the view's
+- **The mark**, 2 bits (k / 3): 0 no cube (the normal and roughness hold where target 1's kind
+  is above 0); 1 the view's
   reflection cube alone; 2 Bevy's light-probe array with room probes in the view (nvforever
   `reflection_sky/room_probes.rs`): the view's cube, or a room probe whose box holds
   the fragment, blended over it; 3 kept for a later writer (Physical lighting's pairing gives
@@ -6817,17 +6909,63 @@ encodes and decodes). Every value 0 means "no data".
   removed, darkening occluded corners below the picture without the cube (a dark strip along a
   workbench's back rail, under the temporal anti-aliasing, gone with the row off). Stored as its
   square root: a dielectric's F0 of 0.04 gets about 51 steps of 8 bits instead of 10.
-- **Writers**: only the NIF main pass of an opaque or alpha-tested shape writes data, and only
-  where the reflection gate lets it read the view's cube (the run's reflections on, the view with
-  a cube of its own, the fragment's weight above 0: an authored material, the rule of §3.25).
-  Skin, eyes and hair (whose sky reflection is the subsurface hook's own, or whose
-  F0 the hair hook changes) and clearcoat or anisotropic layers are left out. The landscape
-  base (`terrain.wesl`) writes zero: it has no authored roughness in this version (a constant,
-  nvf-assets `LAND_PERCEPTUAL_ROUGHNESS` 0.95, varied to 0.82-0.99 by the macro variation; no
-  pack gives the landscape an ORM), and it reads no cube. Grass, trees and Bevy's own material
-  write zero. A shader that returns `FragmentOutput` and writes nothing writes zero (a WGSL
-  `var` is zero-initialised; nvf-shader-tests `surface_buffer` checks what Naga writes on SPIR-V,
-  HLSL and MSL).
+- **The kind** (#8634 slice a; target 1's alpha, 2 bits, k / 3, exact in 8 bits) [design]: the
+  bounce light's own validity value, independent of the mark. 0 no data; 1 foliage (grass, leaf
+  cards and tree billboards: thin, lit through and moving with the wind, which a reader may
+  treat apart); 2 kept for a later writer; 3 solid (every other opaque or alpha-tested lit
+  surface, skin, eyes and hair included). Shrubs and other plants drawn as NIF objects are
+  solid in this slice; kind 2 is spare, and a later slice may move them. Encoded by `nvf_surface_1(w, kind)` and read by
+  `nvf_surface_bounce` (nvf-assets surface_buffer.wesl; CPU mirror and its test: nvforever
+  surface_buffer.rs `Kind`, `the_bounce_kind_matches_the_shader`). Nothing reads it yet: the
+  bounce light's reader is #8634's slice b.
+- **Writers** (S2 and #8634 slice a) [design]: two, in this order in one
+  fragment.
+  - **The general writer** (slice a): every opaque or alpha-tested material drawn in the main
+    opaque pass writes, in its lit branch right after its lighting call, the normal it was lit
+    with (`pbr_input.N`) and the perceptual roughness it was lit with, mark 0, W 0 and its kind:
+    the NIF main pass (objects, actors, solid decals, the distant LOD and the mesh terrain blend;
+    solid),
+    the landscape (`terrain.wesl`, after the layers fold, the Physical macro variation and its
+    specular anti-aliasing; solid), grass (`grass.wesl`: the ground's normal, or under Physical
+    lighting the tuft's, `grass_canopy_normal` under `GRASS_TUFT_NORMALS`, grass.rs; foliage), leaf cards and tree billboards (`tree.wesl`, whose fragment
+    serves those alone; foliage), the code mods' glTF material (`codemod_pbr.wesl`; solid) and
+    Bevy's own material (vendored bevy_pbr `pbr.wesl`, one edit, engine/vendor/README.md: tree
+    trunks, whose `BarkWind` sets no fragment shader of its own, and the code mods' stock
+    content; solid). Each is one small block under the def, marked `[design, #8634] NVForever
+    surface buffer, the general writer`, so that one switch could go round all of them should
+    their cost with the reflections on (where nothing reads what they add) call for one
+    [design]. The landscape has no authored roughness in this version (a constant, nvf-assets
+    `LAND_PERCEPTUAL_ROUGHNESS` 0.95, varied to 0.82-0.99 by the macro variation; no pack gives
+    it an ORM); it is written as it was lit.
+  - **The reflection writer** (S2): the NIF main pass alone, where the reflection gate lets it
+    read the view's cube (the run's reflections on, the view with a cube of its own, the
+    fragment's weight above 0: an authored material, the rule of §3.25). Skin, eyes and hair
+    (whose sky reflection is the subsurface hook's own, or whose F0 the hair hook changes) and
+    clearcoat or anisotropic layers are left out of it (they keep the general writer's data,
+    mark 0). It comes after the general writer and overwrites the normal, roughness, mark and
+    W, and passes the kind through. So with the reflections on, what their pass reads is as
+    before slice a, bit for bit: they read target 0 only where the mark is set and target 1's
+    colour channels only there (surface_reflections.wesl, the trace, the sample mask and the
+    filter; target 1's alpha nowhere), the mark is set by this writer alone, and which fragment
+    a sample keeps is the depth test's, which slice a does not touch; the fog step at the
+    writer's end acts only where the mark is set. That the general writer comes first and the
+    reflection writer passes the kind: nvf-shader-tests `surface_buffer`.
+- **No data** (kind 0, every channel 0) stays where nothing lit and opaque was drawn
+  [design]: the sky (its dome draws in the opaque pass and writes zero; behind it the targets
+  keep their clear value); unlit shapes (signs, glow cards, the unlit
+  branch of the NIF, code mods' and Bevy's materials: a picture, not a lit surface a reader
+  could take light from); the first-person shapes (below); every blended, additive,
+  multiplied or transmissive draw (water, refraction, glass, blended decals, clouds, the sky's
+  blended layers, distant
+  lights), whose pipelines never carry the key bit; the depth prepass and shadow passes, which
+  never have the def; the landscape's surface bake (its own camera). A shader that returns
+  `FragmentOutput` and writes nothing writes zero (a WGSL `var` is zero-initialised;
+  nvf-shader-tests `surface_buffer` checks what Naga writes on SPIR-V, HLSL and MSL).
+- **When it is on is unchanged by slice a** [design, #8634's comment of 17 December 2026]: the
+  reflections running or a developer aid, as above. Switching it on for the bounce light moves
+  to slice b, the first that reads the data: milestone 0 measured the targets at 25 to 31 % of
+  the main opaque pass on a Radeon 780M at 4x multisampling (#6151), which no player should pay
+  before something uses them.
 - **First-person shapes** (the arms and weapon) return their own struct, which has the buffer's
   members under the def and writes them 0: "no data" under the arms and weapon, which so mask the
   world's values there and keep a reflection pass from reflecting "through" the gun. (S1 kept
@@ -6847,24 +6985,38 @@ encodes and decodes). Every value 0 means "no data".
 - **Off is main**: with the row off (every preset), or no cube to reflect, and no aid, one start
   line, `surface buffer: off: no reader`, and nothing else: no system, component, key bit, def,
   target or texture; every world material composes to the text it had before the buffer
-  (nvf-shader-tests `no_def_composes_as_main`, the NIF writer's lines taken out too). On, one line
+  (nvf-shader-tests `no_def_composes_as_main`, the NIF writers' lines and every material's general
+  writer taken out too). On, one line
   says on and which case (`on (single-sample; targets Rgb10a2Unorm, Rgba8Unorm; ...` or
   `on (MSAA 4x with resolve; ...`, with the memory and its readers) or off and why (`off: its
   formats cannot take 8x multisampling on this adapter`, `off: the view is not HDR`, `off: the
   view is not perspective`), again when that or the sample count changes.
 - **The developer view** (`surface_buffer/view.rs`), `NVF_PLAY_DEBUG_SURFACE_BUFFER_VIEW`, which
-  puts the buffer on too: `normal`, `roughness`, `mark` or `weight` draws that channel over the
-  whole screen after the post-processing (a pixel without data dark purple), `stats` draws
-  nothing. Either way a compute pass after the resolve counts, every frame, the pixels the main
-  pass drew, those with data and those of them with a roughness under 0.3, 0.45, 0.6 and 0.75,
-  and those the screen-space reflections trace at the current reach, and every 3 s one line says
-  it: `surface buffer stats: 12.3% of 921600 pixels with data; roughness under 0.3: 4.0%, under
-  0.45: 7.9%, under 0.6: 9.0%, under 0.75: 11.5%; traced at reach 0.60: 9.0%` (`; the
-  screen-space reflections do not run` in place of the last where they do not). That count is
-  what the reader's tuning starts from.
+  puts the buffer on too: `normal`, `roughness`, `mark`, `weight` or `bounce` draws that channel
+  over the whole screen after the post-processing, `stats` draws nothing. `normal` and
+  `roughness` are drawn wherever a kind or a mark is set, `mark` and `weight` where a mark is set,
+  `bounce` (#8634) where a kind is set (white solid, green foliage, orange the kind kept for
+  later); any other pixel is dark purple [design]. Either way a
+  compute pass after the resolve counts, every frame, the pixels the main pass drew, those with
+  data (a mark set) and those of them with a roughness under 0.3, 0.45, 0.6 and 0.75, those the
+  screen-space reflections trace at the current reach, and (#8634, the count binds target 1 too)
+  those with bounce data and the foliage among them; every 3 s one line says it:
+  `surface buffer stats: 12.3% of 921600 pixels with data; roughness under 0.3: 4.0%, under
+  0.45: 7.9%, under 0.6: 9.0%, under 0.75: 11.5%; traced at reach 0.60: 9.0%; with bounce data:
+  70.0% (foliage 9.0%)` (`; the screen-space reflections do not run` in place of the reach's part
+  where they do not). That count is what the reader's tuning starts from, and the bounce share
+  is the coverage slice b's reader will start from (values made up here).
 - **Cost**: the targets sit inside the `main_opaque_pass_3d` span; the resolve has its span
   `nvf_surface_resolve`. Not measured yet. Smoke: `surface-buffer-off`,
-  `surface-buffer-on-single-sample`, `surface-buffer-on-msaa`, `surface-buffer-view-msaa`.
+  `surface-buffer-on-single-sample`, `surface-buffer-on-msaa`, `surface-buffer-view-msaa`,
+  `surface-buffer-view-bounce` (#8634: the bounce data's share at Goodsprings at noon, at or above
+  a floor of 55 %; [observed: 2026-12-17, RTX 5070 Ti, 1280x720 at 4x] 85.0 %, foliage 7.5 %).
+  The general writers' cost with the reflections on (where nothing reads what they add)
+  [observed: 2026-12-17, RTX 5070 Ti, 1920x1080, Goodsprings, main against the branch, three
+  alternated runs each, medians of 33 samples]: `main_opaque_pass_3d` 1.12 ms against 1.11 ms at
+  4x multisampling and 0.92 ms against 0.87 ms with none, the whole frame's GPU time 2.44 against
+  2.45 ms and 2.06 against 1.93 ms: no difference outside the runs' own spread. Not measured on
+  an integrated GPU yet.
 
 **The reader: screen-space reflections** (slice S3; `surface_buffer/reflect.rs`,
 `surface_reflections.wesl`, `surface_reflections_downsample.wesl`,

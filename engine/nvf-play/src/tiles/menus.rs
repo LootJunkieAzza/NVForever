@@ -1544,6 +1544,62 @@ mod tests {
         }
     }
 
+    /// #6838: a mod's ConditionMeter whose height is copied from its ConditionLabel run keeps
+    /// a line's height when that run's string is empty (an empty text is one space wide and
+    /// one line high, `draw::measure_written` [observed]), and runs too wide for the backing
+    /// shrink by one factor so the last glyph ends inside it ([design], `layout::text_scale`).
+    /// The layout is our own, written for this test.
+    #[test]
+    fn condition_meter_sized_from_an_empty_run_keeps_its_height_and_wide_runs_fit_the_backing() {
+        let source = MemSource::default().with(
+            "menu.xml",
+            r#"
+            <menu name="InventoryMenu">
+                <rect name="ConditionInfo">
+                    <rect name="ConditionMeter"><width>120</width>
+                      <height><copy src="sibling(ConditionLabel)" trait="height"/></height></rect>
+                    <text name="ConditionLabel"><string></string><zoom>80</zoom></text>
+                    <text name="ConditionLabelDiv"><string>/</string><zoom>80</zoom>
+                      <x><copy src="sibling(ConditionLabel)" trait="width"/></x></text>
+                    <text name="ConditionLabelMax"><string></string><zoom>80</zoom>
+                      <x><copy src="sibling(ConditionLabelDiv)" trait="x"/><add src="sibling(ConditionLabelDiv)" trait="width"/></x></text>
+                </rect>
+            </menu>"#,
+        );
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&source, "menu.xml").unwrap();
+        let mut measured = SizesWritten::new();
+        // One space 14 wide, other glyphs 10, every line 31 high.
+        let size = |_: f64, s: &str, _: Option<f64>| (if s.is_empty() { 14.0 } else { s.len() as f64 * 10.0 }, 31.0);
+        let float = |ui: &Ui, path: &str| ui.get_float(&format!("InventoryMenu/ConditionInfo/{path}")).unwrap();
+        ui.update();
+        write_text_sizes(&mut ui, menu, &mut measured, &size);
+        ui.update();
+        // Empty run: a line high at its zoom, so the meter backs the whole line.
+        assert!((float(&ui, "ConditionLabel/height") - 31.0 * 0.8).abs() < 1e-9);
+        assert!((float(&ui, "ConditionMeter/height") - 31.0 * 0.8).abs() < 1e-9, "the meter does not collapse");
+        assert!(float(&ui, "ConditionLabel/width") > 0.0);
+
+        // Runs 60 + 10 + 60 = 130 at zoom 100 against 120 - 8 = 112 of backing.
+        for run in ["ConditionLabel", "ConditionLabelDiv", "ConditionLabelMax"] {
+            ui.set_float(&format!("InventoryMenu/ConditionInfo/{run}/zoom"), 100.0);
+        }
+        ui.set_string("InventoryMenu/ConditionInfo/ConditionLabel/string", "100000");
+        ui.set_string("InventoryMenu/ConditionInfo/ConditionLabelMax/string", "100000");
+        ui.update();
+        write_text_sizes(&mut ui, menu, &mut measured, &size);
+        ui.update();
+        let factor = 112.0 / 130.0;
+        let (pieces, _) = pieces(&ui, menu, &size, Select::Whole { kept: &[], strip: None }, true);
+        let by_name = |name: &str| pieces.iter().find(|p| ui.tile(p.tile).name == name).unwrap();
+        for run in ["ConditionLabel", "ConditionLabelDiv", "ConditionLabelMax"] {
+            assert!(matches!(by_name(run).look, Look::Text { scale, .. } if (f64::from(scale) - factor).abs() < 1e-6), "{run} shrinks by the group's one factor");
+        }
+        let last = by_name("ConditionLabelMax").rect;
+        assert!(last.left + last.width <= 112.0 + 1e-9, "the last glyph ends inside the backing");
+        assert!((float(&ui, "ConditionMeter/height") - 31.0 * factor).abs() < 1e-9);
+    }
+
     #[test]
     fn stock_zoom_text_is_not_scaled_in_written_sizes_or_pieces() {
         let source = MemSource::default().with(
