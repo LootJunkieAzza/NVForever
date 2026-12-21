@@ -5064,7 +5064,7 @@ mod tests {
     #[test]
     fn explosion_zones_that_still_give_rads_are_ways_to_avoid() {
         use fnv_game::radiation::RadZone;
-        let zone = |space: u32, x: f32, age: f64| RadZone { serial: 1, explosion: FormId(0x10), space: FormId(space), pos: [x, 0.0, 0.0], level: 10.0, radius: 616.0, duration: 12.0, age };
+        let zone = |space: u32, x: f32, age: f64| RadZone { serial: 1, explosion: FormId(0x10), source: None, space: FormId(space), pos: [x, 0.0, 0.0], level: 10.0, radius: 616.0, duration: 12.0, age };
         // A Fat Man's zone across the way in this world; a faded one, one in another
         // space and one past the search are left out.
         let zones = [zone(0x3C, 500.0, 2.0), zone(0x3C, 500.0, 12.5), zone(0x99, 500.0, 2.0), zone(0x3C, RADIATION_SEARCH + 1000.0, 2.0)];
