@@ -2322,7 +2322,7 @@ pub(super) fn blasts_in(
         };
         let id = FormId(b.explosion);
         debug!("replication: an explosion {id} went off at {:?} in another game: shown and heard here", b.pos);
-        booms.write(nvf_play::combat::ExplosionFx { explosion: id, point: b.pos, cause: None, normal: None, look, gore: false, shared: false, own: false, remote: true });
+        booms.write(nvf_play::combat::ExplosionFx { explosion: id, point: b.pos, cause: None, normal: None, look, gore: false, shared: false, own: false, remote: true, dir: None, origin: None, far: false });
         if let Some(e) = sfx.as_deref().and_then(|s| s.forms.explosions.get(&id)) {
             for sound in e.sound_1.into_iter().chain(e.sound_2) {
                 sounds.write(nvf_play::sfx::PlaySound { sound, at: Some(b.pos) });

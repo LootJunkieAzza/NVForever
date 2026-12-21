@@ -93,19 +93,52 @@ fn space_form(space: Space) -> FormId {
 }
 
 /// `pos` (in `from`'s frame) brought into `to`'s frame across a seam gate (#8713):
-/// the translation [`fnv_sim::seam::Seams::joined`] gives the pair. Identity in one
-/// space; `pos` unchanged when the spaces are not seam-joined within reach. `near`
-/// is a position in `to`'s frame, for the reach test.
+/// the translation [`fnv_sim::seam::Seams::joined`] gives the pair, or failing that
+/// the pair's seam nearest `near` when `near` alone is within reach of its door
+/// (a planning conversion needs only the anchor side near a door). Identity in one
+/// space; `pos` unchanged when no seam of the pair is within reach. `near` is a
+/// position in `to`'s frame, for the reach test.
 pub(crate) fn into_space(game: &Game, to: Space, near: [f32; 3], from: Space, pos: [f32; 3]) -> [f32; 3] {
     into_seam_space(&game.seams, space_form(to), near, space_form(from), pos)
 }
 
 /// [`into_space`] over a bare seam table (its tests).
 fn into_seam_space(seams: &fnv_sim::seam::Seams, to: FormId, near: [f32; 3], from: FormId, pos: [f32; 3]) -> [f32; 3] {
-    match seams.joined((to, near), (from, pos)) {
+    let into = seams.joined((to, near), (from, pos)).or_else(|| seam_into_offset(seams, to, near, from));
+    match into {
         Some(into) => [pos[0] + into[0], pos[1] + into[1], pos[2] + into[2]],
         None => pos,
     }
+}
+
+/// The offset bringing a `from`-frame position into `to`'s frame across the seam
+/// of the pair nearest `near` (a position in `to`'s frame), when `near` is within
+/// [`fnv_sim::seam::SEAM_REACH`] of that seam's `to`-side door opening: a stored
+/// spot far past its own door (a stale detection measure, past where a view-only
+/// actor is still measured) still converts while the anchor side stands near a
+/// door. `None` in one space, while the table is inactive, or beyond reach of
+/// every seam of the pair.
+fn seam_into_offset(seams: &fnv_sim::seam::Seams, to: FormId, near: [f32; 3], from: FormId) -> Option<[f32; 3]> {
+    if to == from || !seams.active {
+        return None;
+    }
+    let reach2 = fnv_sim::seam::SEAM_REACH * fnv_sim::seam::SEAM_REACH;
+    let mut best: Option<(f32, [f32; 3])> = None;
+    for s in seams.open() {
+        let (door_pos, into) = if s.world == to && s.partner_world == from {
+            (s.door_pos, [-s.offset[0], -s.offset[1], -s.offset[2]])
+        } else if s.partner_world == to && s.world == from {
+            (s.partner_pos, s.offset)
+        } else {
+            continue;
+        };
+        let d = [near[0] - door_pos[0], near[1] - door_pos[1], near[2] - door_pos[2]];
+        let dist2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        if best.as_ref().is_none_or(|(b, _)| dist2 < *b) {
+            best = Some((dist2, into));
+        }
+    }
+    best.filter(|(dist2, _)| *dist2 <= reach2).map(|(_, into)| into)
 }
 
 /// The space whose frame drawn positions (detection's measured targets, combat
@@ -118,14 +151,40 @@ pub(crate) fn current_space(game: &Game) -> Option<Space> {
 /// space (#8713): `(its space, feet and at in it)`. The way to it is planned there
 /// across the seam door, as a Follow package plans to the player's place; planning
 /// to the goal translated into this space only reaches the opening's near side and
-/// the chase stalls at the gate. `None` in the same space or unjoined, where the
-/// ordinary same-space planning stands.
+/// the chase stalls at the gate. When the pair does not join through the target's
+/// place (it stands past its own door's reach), `feet` and `at` are translated by
+/// the negated actor-side offset instead, the actor standing near its door.
+/// `None` in the same space, or when the actor stands beyond reach of every seam
+/// door of the pair, where the ordinary same-space planning stands.
 fn chase_frame(game: &Game, space: Space, feet: [f32; 3], target: FormId, at: [f32; 3]) -> Option<(Space, [f32; 3], [f32; 3])> {
     let p = goal::place_of_ref(game, target)?;
-    if p.space == space || game.seams.joined((space_form(space), feet), (space_form(p.space), p.pos)).is_none() {
+    if p.space == space {
         return None;
     }
-    Some((p.space, into_space(game, p.space, p.pos, space, feet), into_space(game, p.space, p.pos, space, at)))
+    // The actor-side offset, to add to a `p.space`-frame position to express it
+    // in `space`'s frame: the gate (`None` beyond every door's reach, where the
+    // ordinary same-space planning stands) and the fallback below.
+    let off = seam_into_offset(&game.seams, space_form(space), feet, space_form(p.space))?;
+    // The joined conversion (or the target-place-anchored one [`into_space`]
+    // falls back to) when it succeeds, as before.
+    let into = game.seams
+        .joined((space_form(p.space), p.pos), (space_form(space), feet))
+        .or_else(|| seam_into_offset(&game.seams, space_form(p.space), p.pos, space_form(space)));
+    match into {
+        Some(into) => Some((
+            p.space,
+            [feet[0] + into[0], feet[1] + into[1], feet[2] + into[2]],
+            [at[0] + into[0], at[1] + into[1], at[2] + into[2]],
+        )),
+        // Both fail (the target stands past its door's reach): the points are in
+        // `space`'s frame, so they come into `p.space`'s by subtracting the
+        // actor-side offset, never returned raw under `p.space`.
+        None => Some((
+            p.space,
+            [feet[0] - off[0], feet[1] - off[1], feet[2] - off[2]],
+            [at[0] - off[0], at[1] - off[1], at[2] - off[2]],
+        )),
+    }
 }
 
 /// A creature in combat turns to face its target this many times faster than the
@@ -630,10 +689,7 @@ impl Ai {
             // player 215 away, 19 times in 7 s, without a blow (smoke
             // `melee-chases-backing-player`)].
             let at = match goal::place_of_ref(game, target) {
-                Some(p) if sees => match game.seams.joined((space_form(space), a.walker.feet), (space_form(p.space), p.pos)) {
-                    Some(into) => [p.pos[0] + into[0], p.pos[1] + into[1], p.pos[2] + into[2]],
-                    None => at,
-                },
+                Some(p) if sees => into_space(game, space, a.walker.feet, p.space, p.pos),
                 // Unseen: the last measured spot, drawn in the current world's frame,
                 // brought into this space across a seam (#8713). Raw, a target in the
                 // other worldspace read ~111735 units away and the chase held.
@@ -778,8 +834,15 @@ impl Ai {
             a.activity = Activity::There;
             return true;
         }
-        let centre_for = |feet: [f32; 3]| search_centre(&alarm, feet);
         let feet = a.walker.feet;
+        // The alarm's spot is drawn in the current world's frame (#8713); bring it
+        // into this space once, so every use below (centre, facing, search points)
+        // plans in this space. Identity in the current space.
+        let alarm_at = match current_space(game) {
+            Some(cur) => into_space(game, space, feet, cur, alarm.at),
+            None => alarm.at,
+        };
+        let centre_for = |feet: [f32; 3]| search_centre(&Alarm { at: alarm_at, ..alarm }, feet);
         match a.search {
             // [design, #2010, #3031] Keep waiting for a Lost party on the alarm owner
             // just finished instead of restarting `search_at`. In `State::Alert`, an
@@ -799,15 +862,15 @@ impl Ai {
                 }
             }
             Some(Search::Looking { owner, until, centre, alarm: was, points, walked, .. }) if owner == alarm.owner => {
-                self.face(game, actor, Place { space, pos: alarm.at }, dt);
+                self.face(game, actor, Place { space, pos: alarm_at }, dt);
                 if now >= until {
-                    let moved = goal::dist(was, alarm.at) > RECENTRE;
+                    let moved = goal::dist(was, alarm_at) > RECENTRE;
                     if moved && walked {
                         // The alarm moved (the hostile was noticed elsewhere): search there.
                         // Reset `walked` so if the moved spot is unreachable, this search
                         // still counts points and abandons instead of looping (#3031).
                         let c = centre_for(feet);
-                        self.search_at(game, nav, actor, c, c, alarm.at, 0, false, alarm.owner);
+                        self.search_at(game, nav, actor, c, c, alarm_at, 0, false, alarm.owner);
                     } else {
                         // On round its share; each complete search counts. For an
                         // unreachable search (`!walked`), keep advancing `points` even if
@@ -832,7 +895,7 @@ impl Ai {
                         }
                         if moved {
                             let c = centre_for(feet);
-                            self.search_at(game, nav, actor, c, c, alarm.at, points, walked, alarm.owner);
+                            self.search_at(game, nav, actor, c, c, alarm_at, points, walked, alarm.owner);
                         } else {
                             let (index, party) = game.search_party(actor, alarm.owner);
                             let indoors = matches!(space, Space::Interior(_));
@@ -850,7 +913,7 @@ impl Ai {
             }
             _ => {
                 let c = centre_for(feet);
-                self.search_at(game, nav, actor, c, c, alarm.at, 0, false, alarm.owner);
+                self.search_at(game, nav, actor, c, c, alarm_at, 0, false, alarm.owner);
             }
         }
         true
@@ -1360,7 +1423,8 @@ mod seam_space_tests {
     /// #8713: a position in the other worldspace comes into this one's frame by the
     /// seam offset (a mole rat at Wasteland (-9500, 102700) reads 74 units from a
     /// player just inside at Freeside (9450, -7250), not ~111735 across the pair);
-    /// in one space it is identity, beyond reach or inactive it is unchanged.
+    /// in one space it is identity, beyond reach or inactive it is unchanged;
+    /// an anchor near its door alone converts a spot far past its own door.
     #[test]
     fn into_seam_space_translates_across_the_seam_only() {
         let (w, f) = (FormId(0x000DA726), FormId(0x0012D94D));
@@ -1374,9 +1438,94 @@ mod seam_space_tests {
         assert!((in_rat[0] - rat[0]).hypot(in_rat[1] - rat[1]) < 400.0, "the player reads near the rat in its frame: {in_rat:?}");
         assert_eq!(into_seam_space(&seams, f, player, f, player), player, "one space is identity");
         assert_eq!(into_seam_space(&seams, w, rat, w, rat), rat);
+        // Anchor beyond SEAM_REACH of every door of the pair (the Wasteland door
+        // at [-9722, 102905, 4352] and the Freeside door at [9360.7, -7201.8,
+        // 1024.5] alike): unchanged, whichever side anchors.
         let far = [0.0, 0.0, 0.0];
         assert_eq!(into_seam_space(&seams, w, far, f, player), player, "beyond reach: unchanged");
+        assert_eq!(into_seam_space(&seams, f, far, w, rat), rat, "beyond reach the other way: unchanged");
+        // Anchor near its door, pos far past its own door (a stale detection
+        // measure): converts by the anchor side alone.
+        let deep = [29360.7, -7201.8, 1024.5];
+        assert_eq!(into_seam_space(&seams, w, rat, f, deep), [deep[0] - off[0], deep[1] - off[1], deep[2] - off[2]], "anchor-side reach converts a stale spot");
         seams.active = false;
         assert_eq!(into_seam_space(&seams, w, rat, f, player), player, "inactive seam: unchanged");
+    }
+
+    /// The chase frame when the actor's feet stand near its door but the target's
+    /// place is past its own door's reach: neither the joined conversion nor the
+    /// target-anchored one applies, so `feet` and `at` come into the target's
+    /// frame by the negated actor-side offset, not raw. Same space: `None`
+    /// (identity, the caller's ordinary planning).
+    #[test]
+    fn chase_frame_translates_by_the_actor_side_offset_when_the_target_is_past_its_door() {
+        use fnv_esm::{LoadOrder, Schema};
+        use fnv_game::{game::GameConfig, GameData};
+        use fnv_script::FunctionTable;
+        use fnv_sim::{FormStore, RefTable, World};
+        use std::path::Path;
+
+        let (w, partner) = (FormId(0x000DA726), FormId(0x0012D94D));
+        let target_ref = FormId(0x900);
+        let off = [19082.7, -110106.8, -3327.5];
+        let target_pos = [29360.7, -7201.8, 1024.5]; // 20,000 past the partner door
+        let mut refs = RefTable::default();
+        refs.refs.insert(target_ref, fnv_sim::refs::PlacedRef {
+            id: target_ref,
+            sig: *b"REFR",
+            edid: None,
+            base: FormId(0x901),
+            cell: Some(partner),
+            stored_in: Some(partner),
+            plugin: 0,
+            flags: 0,
+            in_persistent_group: false,
+            pos: target_pos,
+            rot: [0.0; 3],
+            scale: None,
+            count: None,
+            ammo: None,
+            health: None,
+            owner: None,
+            lock: None,
+            teleport: None,
+            enable_parent: None,
+            linked: None,
+            patrol_idle: None,
+            patrol_topic: None,
+            merchant_container: None,
+            marker_reputation: None,
+            open_by_default: false,
+            primitive: None,
+            activate_parents: vec![],
+            parent_activate_only: false,
+            ignored_by_sandbox: false,
+            prompt: None,
+            radiation: None,
+            radius: None,
+            encounter_zone: None,
+            level_modifier: None,
+            map_marker: None,
+            radio: None,
+        });
+        refs.by_cell.entry(partner).or_default().push(target_ref);
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let functions = root.join("schemas/script/functions.json");
+        let schema = Schema::load_dir(root.join("schemas/fnv")).unwrap();
+        let order = LoadOrder::new(&[]).unwrap();
+        let data = GameData::build(&order, &schema, FunctionTable::load(&functions).unwrap(),
+            &serde_json::from_slice(&std::fs::read(&functions).unwrap()).unwrap(), &refs);
+        let forms = FormStore::default();
+        let mut game = Game::new(&data, World::new(&forms, &refs, Default::default()), GameConfig::default());
+        game.seams.active = true;
+        game.seams.push(fnv_sim::seam::Seam { door: FormId(0x0011641F), partner: FormId(0x00116423), world: w, partner_world: partner, offset: off, door_pos: [-9722.0, 102905.0, 4352.0], partner_pos: [9360.7, -7201.8, 1024.5] });
+        let feet = [-9500.0, 102700.0, 4335.0]; // near the world-side door
+        let at = [-9400.0, 102700.0, 4335.0];
+        assert_eq!(
+            chase_frame(&game, Space::World(w.0), feet, target_ref, at),
+            Some((Space::Interior(partner.0), [feet[0] + off[0], feet[1] + off[1], feet[2] + off[2]], [at[0] + off[0], at[1] + off[1], at[2] + off[2]])),
+            "actor-side fallback translates both points into the target's frame",
+        );
+        assert_eq!(chase_frame(&game, Space::Interior(partner.0), target_pos, target_ref, target_pos), None, "same space is identity");
     }
 }

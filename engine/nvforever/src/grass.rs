@@ -776,10 +776,12 @@ fn in_reach(eye: Vec3, centre: Vec3, radius: f32, reach: f32, joined: Option<Vec
 /// Hide the grass meshes that lie wholly beyond the grass distance (the shader has
 /// lowered all their plants into the ground), or all of them while grass is switched
 /// off, and count the plants.
+#[allow(clippy::too_many_arguments)]
 fn cull(
     config: Res<GrassConfig>,
     mut cache: ResMut<GrassCache>,
     staged: Option<Res<nvf_play::seamless::Staged>>,
+    staged_view: Option<Res<crate::world::StagedView>>,
     script: Option<Res<nvf_play::script::ScriptState>>,
     seam_view: Option<Res<crate::place_layers::SeamView>>,
     camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
@@ -797,9 +799,13 @@ fn cull(
         let rt = script.as_deref()?.rt.as_ref()?;
         rt.game.seams.offset_via(fnv_sim::FormId(door)).map(|(_, off)| Vec3::from_array(off))
     });
+    // The view-only second seam copy's offset (#8713 MultiSeam), measured the same
+    // way from its link: its chunks are a world away in the primary offset's frame,
+    // so a chunk is shown when it is in reach in either far frame (or its own).
+    let view_joined = staged_view.as_deref().and_then(|v| v.link).map(|link| Vec3::from_array(link.offset));
     let (mut plants, mut near) = (0, 0);
     for (c, mut v) in &mut chunks {
-        let show = config.enabled && in_reach(eye, c.centre, c.radius, reach, joined);
+        let show = config.enabled && (in_reach(eye, c.centre, c.radius, reach, joined) || in_reach(eye, c.centre, c.radius, reach, view_joined));
         plants += c.plants as usize;
         near += if show { c.plants as usize } else { 0 };
         v.set_if_neq(if show { Visibility::Inherited } else { Visibility::Hidden });

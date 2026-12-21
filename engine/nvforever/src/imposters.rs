@@ -20,6 +20,15 @@
 //! hold while the third-person camera re-seats in the new world, instead of
 //! despawning to nothing and respawning (the pop the walk-in log showed:
 //! `0 drawn ... for regions []`, then `9 drawn (9 added, 0 removed)`).
+//!
+//! At a seam (#8713) the imposters standing within [`OPENING_REACH`] of the opening
+//! are not drawn in either place while the seam is staged: a couple of thousand units
+//! from the gate their cutout textures (the Freeside sign's bulb rows, the Strip wall
+//! stonework) break into screen-door dots and floating shards through the opening and
+//! around it, where a step either side of the plane, in the direct view, they read
+//! solid [observed: owner playtest 2026-12-19, `IMG18` north dome, `IMG9/10` east
+//! shards; isolation runs here]. Farther imposters (the Strip skyline through the
+//! opening) are unaffected, as are both sets with no seam staged.
 
 use crate::emittance::EmittanceState;
 use crate::world::{bevy_to_game, ref_affine, spawn_model, StagedRoot, StreamStats, Streamer, WorldData, WorldRoot};
@@ -32,6 +41,20 @@ use std::collections::{BTreeSet, HashMap};
 /// Frames a seam hold keeps its drawn set while the camera re-seats after a flip
 /// (~0.5 s at 60 fps; the re-seat takes a few frames [observed]) [design, #8713].
 const HOLD_FRAMES: u32 = 30;
+
+/// How near a staged seam's opening (its centre, in the imposter set's own world) an
+/// imposter's ref may stand and still be suppressed while the seam is staged
+/// ([`update_one`]): one cell. The Freeside sign imposter stands ~1,963 units NW of
+/// the north opening and the Strip wall imposters ~800-2,400 units from the east one
+/// [observed: refs dump 2026-12-19] [design, #8713].
+pub const OPENING_REACH: f32 = 4096.0;
+
+/// Whether `pos` lies within [`OPENING_REACH`] of `opening` (both in one world's
+/// game space).
+pub(crate) fn near_opening(pos: [f32; 3], opening: [f32; 3]) -> bool {
+    let d = [pos[0] - opening[0], pos[1] - opening[1], pos[2] - opening[2]];
+    d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < OPENING_REACH * OPENING_REACH
+}
 
 /// The regions of worldspace `ws` holding (`x`, `y`): none indoors. Pure, so the
 /// current and staged places key their sets the same way.
@@ -74,7 +97,6 @@ impl Imposters {
         self.chosen = None;
         self.hold = None;
     }
-
     /// Trade places with the staged set at a seam walk-through (#8713): the entities
     /// stay under their roots (the roots trade markers in `apply_place_swap`), each
     /// set keeps its choice and arms a short hold, the offsets become zero and its
@@ -127,14 +149,43 @@ pub fn update(
     camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
     mut models: ModelCtx,
     mut emittance: ResMut<EmittanceState>,
+    slots: Res<crate::place_layers::PlaceSlots>,
+    staged_place: Option<Res<nvf_play::seamless::Staged>>,
+    script: Option<Res<nvf_play::script::ScriptState>>,
     mut staged: Option<ResMut<StagedImposters>>,
     mut staged_streamer: Option<ResMut<crate::world::StagedStreamer>>,
     staged_root: Query<Entity, With<StagedRoot>>,
+    mut seam_seen: Local<(bool, u32)>,
 ) {
     let _span = info_span!("imposters::update").entered();
     let (Ok(root), Ok(cam)) = (root.single(), camera.single()) else { return };
     let g = bevy_to_game(cam.translation());
     let off = state.offset;
+    // The staged seam's opening centre in the current world's frame and the offset
+    // into the staged world (`None` with no seam staged): through the staged link's
+    // own door, as `grass::cull` takes its joined offset. Imposters within
+    // [`OPENING_REACH`] of it are suppressed in both sets while the seam lasts.
+    let opening = slots.seam.then(|| {
+        let link = staged_place.as_deref()?.place.as_ref()?.link;
+        let rt = script.as_deref()?.rt.as_ref()?;
+        let (_, joined) = rt.game.seams.offset_via(fnv_sim::FormId(link.door))?;
+        Some((link.near.origin, joined))
+    }).flatten();
+    // TEMP EASTSHARDS PROBE (remove): no suppression, as in the owner's build.
+    let opening = if std::env::var_os("NVF_EASTSHARDS_SHOW_TWINS").is_some() { None } else { opening };
+    // A seam starting or ending, or handing over to another door (the seam bool
+    // stays set but the primary door changes), re-judges both sets (their `chosen`
+    // key does not carry the suppression), so the near-opening imposters go, and come back.
+    let primary_door = if slots.seam {
+        staged_place.as_deref().and_then(|s| s.place.as_ref()).map(|p| p.link.door).unwrap_or(0)
+    } else {
+        0
+    };
+    let seam_key = (slots.seam, primary_door);
+    let toggled = std::mem::replace(&mut *seam_seen, seam_key) != seam_key;
+    if toggled {
+        state.chosen = None;
+    }
     {
         let s = &mut *streamer;
         let interior = s.interior.is_some();
@@ -151,6 +202,7 @@ pub fn update(
             &mut models,
             &mut emittance,
             false,
+            opening.map(|(near, _)| near),
         );
     }
     // The staged seam's far world (#8713): its regions at the camera plus the seam
@@ -161,6 +213,9 @@ pub fn update(
     let (foff, ws) = (far.offset, staged_streamer.0.world);
     let ss = &mut staged_streamer.0;
     let finterior = ss.interior.is_some();
+    if toggled {
+        far.chosen = None;
+    }
     update_one(
         &mut commands,
         &world,
@@ -174,6 +229,7 @@ pub fn update(
         &mut models,
         &mut emittance,
         true,
+        opening.map(|(near, joined)| [near[0] + joined[0], near[1] + joined[1], near[2] + joined[2]]),
     );
 }
 
@@ -191,6 +247,7 @@ fn update_one(
     models: &mut ModelCtx,
     emittance: &mut EmittanceState,
     staged: bool,
+    opening: Option<[f32; 3]>,
 ) {
     let regions = regions_at(&world.imposters.regions, ws, at[0], at[1], interior);
     let key = (ws, regions);
@@ -205,12 +262,19 @@ fn update_one(
     // Only flagged references (the GECK draws a listed one only with the flag
     // [documented: GECK wiki "Reference"]), enabled at the start; a script's Enable or
     // Disable later is `RefVisual` sync's (nvf-play).
-    let want: Vec<(u32, fnv_world::Placement)> = listed
+    let placed: Vec<(u32, fnv_world::Placement)> = listed
         .iter()
         .filter_map(|&r| Some((r, world.index.placement(world.lo, world.schema, r)?)))
         .filter(|(_, p)| p.imposter && world.enabled(p, 0))
         .collect();
-    let gone: Vec<u32> = state.drawn.keys().filter(|r| !listed.contains(r)).copied().collect();
+    // At a staged seam: the imposters standing at the opening are left out (module
+    // notes), and one drawn before the seam staged goes with them.
+    let suppressed: std::collections::HashSet<u32> = match opening {
+        Some(o) => placed.iter().filter(|(_, p)| near_opening(p.position, o)).map(|(r, _)| *r).collect(),
+        None => Default::default(),
+    };
+    let want: Vec<(u32, fnv_world::Placement)> = placed.into_iter().filter(|(r, _)| !suppressed.contains(r)).collect();
+    let gone: Vec<u32> = state.drawn.keys().filter(|r| !listed.contains(r) || suppressed.contains(r)).copied().collect();
     for r in &gone {
         if let Some(e) = state.drawn.remove(r) {
             commands.entity(e).despawn();
@@ -245,6 +309,11 @@ fn update_one(
             gone.len(),
             names.join(", ")
         );
+    }
+    if !suppressed.is_empty() {
+        let mut ids: Vec<u32> = suppressed.iter().copied().collect();
+        ids.sort_unstable();
+        info!("imposters: {} suppressed at the seam opening ({})", ids.len(), ids.iter().map(|r| format!("{r:08X}")).collect::<Vec<_>>().join(", "));
     }
     state.chosen = Some(key);
 }
@@ -309,5 +378,16 @@ mod tests {
         s.hold = Some((9, vec![1], HOLD_FRAMES));
         assert!(!s.held(&(9, vec![])));
         assert!(s.hold.is_none());
+    }
+
+    #[test]
+    fn the_sign_imposter_is_within_reach_of_the_north_opening_and_the_strip_skyline_is_not() {
+        // Freeside north opening centre and the sign imposter NW of it, game units
+        // [observed: refs dump 2026-12-19].
+        let opening = [8485.0, 7049.0, 1022.0];
+        assert!(near_opening([7078.9, 8530.1, 1004.8], opening), "the sign, ~1,963 units NW");
+        assert!(near_opening(opening, opening));
+        assert!(!near_opening([opening[0], opening[1] + OPENING_REACH, opening[2]] , opening), "exactly one cell away is out");
+        assert!(!near_opening([-20000.0, 90000.0, 4400.0], opening), "a far skyline imposter stays");
     }
 }

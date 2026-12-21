@@ -115,6 +115,18 @@ pub(crate) const LEVEL: i32 = LEVELS[0];
 /// Cells in a level-4 square (bit `y * LEVEL + x` of the masks below).
 const CELLS: usize = (LEVEL * LEVEL) as usize;
 
+/// Split-distance hysteresis (game units, one cell): a chunk previously chosen finer
+/// splits while nearer than its split threshold plus this, one previously coarse only
+/// nearer than the threshold minus it, so a chunk keeps its level inside the band
+/// instead of flip-flopping as the camera walks along the threshold (#8713).
+const SPLIT_HYSTERESIS: f32 = 4096.0;
+/// Object-block grace past `far` (game units, one level-4 square): a square's block is
+/// kept drawn until farther than `far + BLOCK_GRACE` (`update_one`).
+const BLOCK_GRACE: f32 = 16_384.0;
+/// Cells the camera's cell must move from the chosen centre before the current place
+/// re-runs its chunk/square selection; a pinned centre never moves (see `update_one`).
+const RESELECT_CELLS: i32 = 2;
+
 type Grid = (i32, i32);
 /// A terrain chunk: level, then its south-west cell.
 pub type Chunk = (i32, i32, i32);
@@ -183,7 +195,12 @@ pub fn squares_within(d: f32) -> i32 {
 
 /// The terrain chunks to draw for a camera at `p` (module docs): leaves of a quadtree
 /// over the coarsest level, none of them overlapping, nearest level 4.
-pub fn select_chunks(p: Vec2, s: &LodSettings, origin: Grid) -> Vec<Chunk> {
+/// `prev` the previously chosen chunks, for hysteresis: a chunk chosen finer before
+/// splits while nearer than its threshold plus [`SPLIT_HYSTERESIS`]; one chosen
+/// coarse (at it, or under a coarse ancestor) only nearer than the threshold minus
+/// it, so it keeps its level inside the band. An empty `prev` is the plain split
+/// threshold.
+pub fn select_chunks(p: Vec2, s: &LodSettings, origin: Grid, prev: &HashSet<Chunk>) -> Vec<Chunk> {
     let top = LEVELS[LEVELS.len() - 1];
     let mut out = Vec::new();
     let reach = s.terrain_reach();
@@ -194,25 +211,70 @@ pub fn select_chunks(p: Vec2, s: &LodSettings, origin: Grid) -> Vec<Chunk> {
     let (cx, cy) = cell_of(p.x, p.y);
     for x in (align(cx - r, origin.0, top)..=cx + r).step_by(top as usize) {
         for y in (align(cy - r, origin.1, top)..=cy + r).step_by(top as usize) {
-            visit(p, s, reach, (top, x, y), &mut out);
+            visit(p, s, reach, (top, x, y), origin, prev, &mut out);
         }
     }
     out
 }
 
-fn visit(p: Vec2, s: &LodSettings, reach: f32, (l, x, y): Chunk, out: &mut Vec<Chunk>) {
+/// How the previous choice held a chunk: finer inside it, coarse at it or over it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrevLevel {
+    Coarser,
+    Finer,
+    None,
+}
+
+fn prev_level(prev: &HashSet<Chunk>, (l, x, y): Chunk, o: Grid) -> PrevLevel {
+    let top = LEVELS[LEVELS.len() - 1];
+    let mut anc = l;
+    loop {
+        if prev.contains(&(anc, align(x, o.0, anc), align(y, o.1, anc))) {
+            return PrevLevel::Coarser;
+        }
+        if anc >= top {
+            break;
+        }
+        anc *= 2;
+    }
+    let mut finer = l / 2;
+    while finer >= LEVEL {
+        for gx in (x..x + l).step_by(finer as usize) {
+            for gy in (y..y + l).step_by(finer as usize) {
+                if prev.contains(&(finer, gx, gy)) {
+                    return PrevLevel::Finer;
+                }
+            }
+        }
+        finer /= 2;
+    }
+    PrevLevel::None
+}
+
+fn visit(p: Vec2, s: &LodSettings, reach: f32, (l, x, y): Chunk, origin: Grid, prev: &HashSet<Chunk>, out: &mut Vec<Chunk>) {
     let d = square_distance(p, (x, y), l);
     if d >= reach {
         return;
     }
-    if l > LEVEL && d < s.near.max(s.split * l as f32 * CELL_SIZE) {
-        let h = l / 2;
-        for (dx, dy) in [(0, 0), (h, 0), (0, h), (h, h)] {
-            visit(p, s, reach, (h, x + dx, y + dy), out);
+    if l > LEVEL {
+        let thr = s.near.max(s.split * l as f32 * CELL_SIZE);
+        // Hysteresis (#8713): inside a one-cell band around the threshold a chunk
+        // keeps the level it had before, instead of flip-flopping on every
+        // selection while the camera walks along the threshold.
+        let thr = match prev_level(prev, (l, x, y), origin) {
+            PrevLevel::Finer => thr + SPLIT_HYSTERESIS,
+            PrevLevel::Coarser => thr - SPLIT_HYSTERESIS,
+            PrevLevel::None => thr,
+        };
+        if d < thr {
+            let h = l / 2;
+            for (dx, dy) in [(0, 0), (h, 0), (0, h), (h, h)] {
+                visit(p, s, reach, (h, x + dx, y + dy), origin, prev, out);
+            }
+            return;
         }
-    } else {
-        out.push((l, x, y));
     }
+    out.push((l, x, y));
 }
 
 /// The level-4 squares (south-west cells, on the grid from `origin`) whose object blocks
@@ -328,8 +390,14 @@ pub struct LodState {
     pub offset: [f32; 3],
     /// The south-west cell of the world's LOD grid ([`grid_origin`]).
     origin: Grid,
-    /// The camera's cell the drawn chunks were chosen for.
+    /// The cell the drawn chunks were chosen for: the current place's camera cell
+    /// (lagging the roaming camera by under [`RESELECT_CELLS`]), or the pinned
+    /// `centre_override` cell for a staged/view seam copy.
     centre: Option<Grid>,
+    /// Pinned selection centre (#8713): when set (a staged/view seam copy's streamer
+    /// arrival cell), `update_one` chooses chunks and squares for this cell once and
+    /// never re-centres on the roaming camera (the per-frame cell masks still update).
+    pub centre_override: Option<Grid>,
     /// Terrain chunks and object-block squares chosen for `centre`.
     chosen: Vec<Chunk>,
     squares: Vec<Grid>,
@@ -466,6 +534,12 @@ impl LodState {
     /// the cells under them, so it ends where the terrain does.
     pub fn chosen_chunks(&self) -> &[Chunk] {
         &self.chosen
+    }
+
+    /// The cell the drawn chunks were chosen for (the `centre` field; at a seam
+    /// walk-through the place left is pinned at it as the staged copy, world.rs).
+    pub fn chosen_centre(&self) -> Option<Grid> {
+        self.centre
     }
 
     /// Changes whenever [`LodState::chosen_chunks`] is replaced.
@@ -630,6 +704,7 @@ impl LodState {
             offset: [0.0; 3],
             origin: (0, 0),
             centre: None,
+            centre_override: None,
             chosen: Vec::new(),
             squares: Vec::new(),
             choice: 0,
@@ -982,6 +1057,8 @@ pub fn update_lod(
     slots: Res<PlaceSlots>,
     mut staged_lod: Option<ResMut<StagedLod>>,
     staged_streamer: Option<Res<crate::world::StagedStreamer>>,
+    mut view_lod: Option<ResMut<crate::world::ViewLod>>,
+    view_streamer: Option<Res<crate::world::ViewStreamer>>,
 ) {
     let _span = info_span!("lod::update").entered();
     let (Ok(root), Ok(cam)) = (root.single(), camera.single()) else { return };
@@ -1003,6 +1080,20 @@ pub fn update_lod(
                 let levels: HashMap<Grid, f32> = full.iter().map(|&c| (c, 1.0)).collect();
                 let sroot = state.root;
                 update_one(&mut commands, state, sroot, cam.translation(), &full, &cells, &levels, &mut models, &pace, None);
+            }
+        }
+    }
+    // The view-only second seam copy (#8713 MultiSeam): the other gate in reach,
+    // its LOD around its opening like the staged one's, camera in its frame via
+    // its state's offset (set when the view copy stages).
+    if slots.view.is_some() {
+        if let (Some(view_lod), Some(v_streamer)) = (view_lod.as_deref_mut(), view_streamer.as_deref()) {
+            if let Some(state) = view_lod.0.as_mut().filter(|s| s.enabled) {
+                let cells: Vec<(Grid, bool)> = v_streamer.0.loaded.keys().map(|&c| (c, true)).collect();
+                let full: HashSet<Grid> = cells.iter().map(|c| c.0).collect();
+                let levels: HashMap<Grid, f32> = full.iter().map(|&c| (c, 1.0)).collect();
+                let vroot = state.root;
+                update_one(&mut commands, state, vroot, cam.translation(), &full, &cells, &levels, &mut models, &pace, None);
             }
         }
     }
@@ -1033,27 +1124,48 @@ fn update_one(
     g.x += lod.offset[0];
     g.y += lod.offset[1];
     g.z += lod.offset[2];
-    let c = cell_of(g.x, g.y);
+    let c = lod.centre_override.unwrap_or_else(|| cell_of(g.x, g.y));
     // Square indices on the world's LOD grid (`origin`).
     let o = lod.origin;
     let centre_chunk = ((c.0 - o.0).div_euclid(LEVEL), (c.1 - o.1).div_euclid(LEVEL));
     poll_generated(lod, models);
     let gen_radius = lod.gen.as_ref().map_or(-1, |g| g.radius);
     let near_gen = move |&(x, y): &Grid| ((x - o.0).div_euclid(LEVEL) - centre_chunk.0).abs().max(((y - o.1).div_euclid(LEVEL) - centre_chunk.1).abs()) <= gen_radius;
-    if lod.centre != Some(c) {
+    // Reselect when there is no choice yet, or the camera's cell has moved at least
+    // RESELECT_CELLS from the chosen centre: re-running the selection on every cell
+    // crossing re-centred the staged/view seam copies on the roaming mirrored camera
+    // at walking speed, flip-flopping chunks at the split thresholds and despawning
+    // and respawning object blocks at `far` (#8713). A pinned centre never moves, so
+    // a staged/view copy's selection is computed once, at staging; the per-frame mask
+    // and streamer-load updates below still run against it.
+    let reselect = match lod.centre {
+        None => true,
+        Some(prev) => prev != c && (lod.centre_override.is_some() || (c.0 - prev.0).abs().max((c.1 - prev.1).abs()) >= RESELECT_CELLS),
+    };
+    if reselect {
         lod.centre = Some(c);
-        let p = g.truncate();
+        // A pinned centre selects at its own cell, not at the roaming camera's.
+        let p = lod.centre_override.map_or(g.truncate(), |c| Vec2::new((c.0 as f32 + 0.5) * CELL_SIZE, (c.1 as f32 + 0.5) * CELL_SIZE));
         let s = lod.settings;
-        lod.chosen = select_chunks(p, &s, o);
+        let prev_chosen: HashSet<Chunk> = lod.chosen.iter().copied().collect();
+        lod.chosen = select_chunks(p, &s, o, &prev_chosen);
         lod.choice += 1;
         lod.squares = block_squares(p, &s, o);
+        // Object-block grace (#8713), mirroring the terrain's outgoing chunks: a
+        // square's block is kept drawn until the square is beyond `far + BLOCK_GRACE`
+        // (one square past `far`), instead of despawning the moment it leaves
+        // `squares`. Squares kept only by the grace keep their split pieces and
+        // put-off runs; they are not re-spawned or re-masked while kept (`squares`
+        // drives the loops below), only retained against a walk back in.
+        let mut wide = s;
+        wide.far += BLOCK_GRACE;
+        let retained: HashSet<Grid> = block_squares(p, &wide, o).into_iter().collect();
         let finest: Vec<Grid> = lod.chosen.iter().filter(|ch| ch.0 == LEVEL).map(|ch| (ch.1, ch.2)).filter(near_gen).collect();
         schedule_generated(lod, centre_chunk, &finest);
         let chosen: HashSet<Chunk> = lod.chosen.iter().copied().collect();
-        let squares: HashSet<Grid> = lod.squares.iter().copied().collect();
         lod.meshes.retain(|ch, _| chosen.contains(ch));
-        lod.pieces.retain(|sq, _| squares.contains(sq));
-        lod.put_off_runs.retain(|sq, _| squares.contains(sq));
+        lod.pieces.retain(|sq, _| retained.contains(sq));
+        lod.put_off_runs.retain(|sq, _| retained.contains(sq));
         let gone: Vec<Chunk> = lod.terrain.keys().filter(|ch| !chosen.contains(ch)).copied().collect();
         for ch in gone {
             if let Some(t) = lod.terrain.remove(&ch) {
@@ -1067,7 +1179,7 @@ fn update_one(
                 lod.terrain.insert(ch, t);
             }
         }
-        let gone: Vec<Grid> = lod.block_entities.keys().filter(|sq| !squares.contains(sq)).copied().collect();
+        let gone: Vec<Grid> = lod.block_entities.keys().filter(|sq| !retained.contains(sq)).copied().collect();
         for sq in gone {
             if let Some(b) = lod.block_entities.remove(&sq) {
                 despawn_all(commands, b.entities.into_iter().chain(b.pieces.into_iter().map(|(_, e)| e)));
@@ -1722,7 +1834,7 @@ mod tests {
         let reach = s.terrain_reach();
         assert_eq!(reach, 250_000.0);
         for p in [Vec2::new(-69_500.0, 2_500.0), Vec2::new(0.0, 0.0), Vec2::new(55_500.0, 37_536.0), Vec2::new(-1.0, -1.0)] {
-            let chosen = select_chunks(p, &s, (0, 0));
+            let chosen = select_chunks(p, &s, (0, 0), &HashSet::new());
             let mut cells: HashMap<Grid, Chunk> = HashMap::new();
             for &ch in &chosen {
                 let (l, x, y) = ch;
@@ -1757,15 +1869,38 @@ mod tests {
             // Terrain is drawn past the object blocks' `far`.
             assert!(chosen.iter().any(|&(l, x, y)| square_distance(p, (x, y), l) >= s.far), "nothing beyond far at {p}");
             // Level 32 beyond its split distance when the reach goes far enough past it.
-            assert!(select_chunks(p, &LodSettings { far: 400_000.0, ..s }, (0, 0)).iter().any(|c| c.0 == 32));
+            assert!(select_chunks(p, &LodSettings { far: 400_000.0, ..s }, (0, 0), &HashSet::new()).iter().any(|c| c.0 == 32));
         }
         // Coarser chunks stay outside their split distance.
         let p = Vec2::new(0.0, 0.0);
-        for (l, x, y) in select_chunks(p, &s, (0, 0)) {
+        for (l, x, y) in select_chunks(p, &s, (0, 0), &HashSet::new()) {
             let d = square_distance(p, (x, y), l);
             assert!(l == 4 || d >= s.near.max(s.split * l as f32 * CELL_SIZE), "({l}, {x}, {y}) at {d}");
         }
-        assert!(select_chunks(p, &LodSettings { far: 0.0, terrain_far: 0.0, ..s }, (0, 0)).is_empty());
+        assert!(select_chunks(p, &LodSettings { far: 0.0, terrain_far: 0.0, ..s }, (0, 0), &HashSet::new()).is_empty());
+    }
+
+    /// #8713: split hysteresis keeps a chunk's level inside the one-cell band around
+    /// its split threshold, approached from either side: previously coarse at
+    /// `thr - 2048` stays coarse, previously finer at `thr + 2048` stays finer;
+    /// without history the plain threshold splits and coarsens at those points.
+    #[test]
+    fn split_hysteresis_keeps_level_in_band() {
+        let s = LodSettings::default();
+        // Level 16's threshold: max(near 50,000, 1.5 × 16 × 4096) = 98,304.
+        let thr = s.near.max(s.split * 16.0 * CELL_SIZE);
+        assert_eq!(thr, 98_304.0);
+        // West of chunk (16, 0, 0), on its south edge row: the distance to it is `d`.
+        let at = |d: f32| Vec2::new(-d, 0.0);
+        let coarse_prev: HashSet<Chunk> = [(16, 0, 0)].into_iter().collect();
+        let chosen = select_chunks(at(thr - 2048.0), &s, (0, 0), &coarse_prev);
+        assert!(chosen.contains(&(16, 0, 0)), "previously coarse at thr-2048 stays coarse: {chosen:?}");
+        let finer_prev: HashSet<Chunk> = [(8, 0, 0), (8, 8, 0), (8, 0, 8), (8, 8, 8)].into_iter().collect();
+        let chosen = select_chunks(at(thr + 2048.0), &s, (0, 0), &finer_prev);
+        assert!(!chosen.contains(&(16, 0, 0)), "previously finer at thr+2048 stays finer: {chosen:?}");
+        assert!(chosen.contains(&(8, 0, 0)), "the finer quarters stay: {chosen:?}");
+        assert!(!select_chunks(at(thr - 2048.0), &s, (0, 0), &HashSet::new()).contains(&(16, 0, 0)));
+        assert!(select_chunks(at(thr + 2048.0), &s, (0, 0), &HashSet::new()).contains(&(16, 0, 0)));
     }
 
     /// From the hill above Goodsprings where the original was captured (#3055), on
@@ -1778,13 +1913,13 @@ mod tests {
     fn level_32_from_the_goodsprings_hill() {
         let s = LodSettings::default();
         let p = Vec2::new(-65_347.0, 5_770.0);
-        let chosen = select_chunks(p, &s, (-64, -64));
+        let chosen = select_chunks(p, &s, (-64, -64), &HashSet::new());
         assert!(chosen.contains(&(32, -96, 0)), "{chosen:?}");
         assert!(chosen.contains(&(32, 32, 32)), "{chosen:?}");
         let d = square_distance(p, (32, 32), 32);
         assert!((d - 232_983.0).abs() < 10.0, "{d}");
         // With the old single reach (the terrain stopping at `far`) neither is drawn.
-        let old = select_chunks(p, &LodSettings { terrain_far: 0.0, ..s }, (-64, -64));
+        let old = select_chunks(p, &LodSettings { terrain_far: 0.0, ..s }, (-64, -64), &HashSet::new());
         assert!(!old.iter().any(|c| c.0 == 32));
         assert!(old.iter().all(|&(l, x, y)| square_distance(p, (x, y), l) < s.far));
     }
@@ -1801,10 +1936,10 @@ mod tests {
         // default reach, inside a `far` of 300,000.
         let p = Vec2::new(0.0, 0.0);
         assert_eq!(square_distance(p, (64, 0), 32), 262_144.0);
-        assert!(!select_chunks(p, &s, (0, 0)).iter().any(|&(_, x, y)| x >= 64 || y >= 64));
-        assert!(select_chunks(p, &LodSettings { far: 300_000.0, ..s }, (0, 0)).contains(&(32, 64, 0)));
+        assert!(!select_chunks(p, &s, (0, 0), &HashSet::new()).iter().any(|&(_, x, y)| x >= 64 || y >= 64));
+        assert!(select_chunks(p, &LodSettings { far: 300_000.0, ..s }, (0, 0), &HashSet::new()).contains(&(32, 64, 0)));
         // Object blocks gone (`far` 0), the terrain stays.
-        assert!(!select_chunks(p, &LodSettings { far: 0.0, ..s }, (0, 0)).is_empty());
+        assert!(!select_chunks(p, &LodSettings { far: 0.0, ..s }, (0, 0), &HashSet::new()).is_empty());
         assert!(block_squares(p, &LodSettings { far: 0.0, ..s }, (0, 0)).is_empty());
     }
 
@@ -1842,7 +1977,7 @@ mod tests {
         assert_eq!(settings_origin(&b[..13]), None);
         let s = LodSettings::default();
         let o = (-10, -8);
-        let chosen = select_chunks(Vec2::new(-6500.0, -10500.0), &s, o);
+        let chosen = select_chunks(Vec2::new(-6500.0, -10500.0), &s, o, &HashSet::new());
         assert!(!chosen.is_empty());
         for &(l, x, y) in &chosen {
             assert_eq!(((x - o.0).rem_euclid(l), (y - o.1).rem_euclid(l)), (0, 0), "({l}, {x}, {y}) off the grid");

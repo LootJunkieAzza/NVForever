@@ -1,0 +1,21 @@
+[[scenario]]
+name = "seamless-location-seam-imposters-north"
+source = "#8713 (docs/design/seamless-locations.md): standing on the north seam looking NW, the Freeside sign's full-size lights mesh (ref 0x001654A0, 1,321 units NW of the opening) broke into screen-door dots over the skyline (owner playtest 2026-12-19, IMG18); while a seam is staged, lights twins of imposters within one cell of the opening are hidden (place_layers.rs seam_twin_hide, imposters.rs OPENING_REACH)"
+note = "Static pose on the north opening's centre (outside door 0x00116420's frame centre, Wasteland side), heading 305 pitch 12: the sign's direction. Frames at 3, 5 and 8 s"
+areas = ["doors", "render"]
+paths = ["engine/nvforever/src/imposters.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/world.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_SHOTS = "3:seamless_location_seam_imposters_north_1.png,5:seamless_location_seam_imposters_north_2.png,8:seamless_location_seam_imposters_north_3.png" }
+args = ["--play", "--pos=-9841,111650,4350", "--heading", "305", "--pitch", "12", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 11
+manual = "seamless_location_seam_imposters_north_*.png: looking NW from the north seam, solid sky and skyline above the gate buildings, no dotted sign slab (compare IMG18) and no floating shards"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "loaded (seam imposters north)" },
+  { re = 'seamless: seam staged Location \{ world: 1235277', label = "FreesideNorthWorld staged through the north opening (seam imposters north)" },
+  { re = 'portal: on \(door 0x00116420', label = "the portal camera draws through the north opening (seam imposters north)" },
+  { re = 'place_layers: ref 001654A0 hidden at the seam opening', label = "the sign's lights twin is hidden while the seam is staged (seam imposters north)" },
+  "Screenshot saved to seamless_location_seam_imposters_north_3.png",
+]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (seam imposters north)" },
+  { re = 'seamless: behind black', label = "behind black (seam imposters north)" },
+]

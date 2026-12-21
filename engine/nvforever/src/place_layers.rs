@@ -67,6 +67,10 @@ pub struct PlaceSlots {
     /// A seam (#8713): both places are exteriors, the staged one seen through the
     /// current one's opening by the portal camera (portal.rs, [`SeamView`]).
     pub seam: bool,
+    /// The view-only second seam copy's slot (#8713 MultiSeam): the other gate in
+    /// reach, drawn through its own opening by its own portal camera, at its own
+    /// offset. Lights and the sky take its union too; cameras stay on the near slot.
+    pub view: Option<Slot>,
 }
 
 /// A ready seam as the main view sees it (#8713, docs/design/seamless-locations.md §5):
@@ -169,10 +173,14 @@ pub struct SlotAware;
 
 /// On the sky outside both world roots (the dome, the cloud layers, the stars and the
 /// moon; sky.rs `setup_sky`): what every exterior view must see whichever slot it draws.
-/// [`seam_sky`] keeps them on slot A outside a seam (their plain layers, or the flat
-/// clouds' layer 20 while the volumetric clouds draw in their place, which `twin`
-/// keeps) and on the union of both seam slots inside one, so the main view and the
-/// portal camera both draw them [design, #8713].
+/// [`seam_sky`] keeps them on the current place's slot outside a seam (their plain layers
+/// with the row off, or the flat clouds' layer 20 while the volumetric clouds draw in
+/// their place, which `twin` keeps) and on the union of both seam slots inside one, so
+/// the main view and the portal camera both draw them [design, #8713]. The current
+/// place's slot, not A: after a seam walk-through the entered place is current on slot
+/// B, and a seam released deep in it (the player walks away from the gate) must not
+/// drop the sky to layer 0 while the camera has moved to B [observed: owner log
+/// 2026-12-19, `seam released` in Freeside with `current (slot B)`, sky gone].
 #[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SeamSky;
 
@@ -359,7 +367,15 @@ pub fn follow(mut commands: Commands, slots: Res<PlaceSlots>, seam_view: Option<
         let have = layers.as_deref().unwrap_or_default();
         let want = match (slots.seam, slots.staged) {
             (true, Some(_)) if camera => twin(seam.map_or(slots.current, |s| s.near), have),
-            (true, Some(staged)) => twin(slots.current, have).union(&twin(staged, have)),
+            (true, Some(staged)) => {
+                // Lights keep every live place: current, staged, and the view-only
+                // second seam copy when one is staged (#8713 MultiSeam).
+                let mut want = twin(slots.current, have).union(&twin(staged, have));
+                if let Some(view) = slots.view {
+                    want = want.union(&twin(view, have));
+                }
+                want
+            }
             _ => twin(slots.current, have),
         };
         if want == *have {
@@ -375,20 +391,29 @@ pub fn follow(mut commands: Commands, slots: Res<PlaceSlots>, seam_view: Option<
 }
 
 /// Keep the [`SeamSky`] family on the layers every exterior view draws: in a seam the
-/// union of both slots ([`twin`] of each), outside one slot A's. Written only when that
-/// changes, so with no seam and no layers of its own (the plain layer 0) nothing is
-/// written, as before the row. The flat cloud layers compose with the volumetric
-/// clouds' move (`volumetric_clouds.rs` `hide_flat_layers`): while the volume draws
-/// they sit on layer 20 alone, and `twin` keeps every other layer, so the union of
-/// layer 20 is layer 20 and neither system writes again that frame [design, #8713].
+/// union of both slots ([`twin`] of each), outside one the current place's slot
+/// ([`twin`] of it; slot A with the row off, slot B for a place entered through a seam
+/// whose seam has since been released). Written only when that changes, so with no
+/// seam and no layers of its own (the plain layer 0) nothing is written, as before the
+/// row. The flat cloud layers compose with the volumetric clouds' move
+/// (`volumetric_clouds.rs` `hide_flat_layers`): while the volume draws they sit on
+/// layer 20 alone, and `twin` keeps every other layer, so the union of layer 20 is
+/// layer 20 and neither system writes again that frame [design, #8713].
 pub fn seam_sky(mut commands: Commands, slots: Res<PlaceSlots>, mut sky: Query<(Entity, Option<&mut RenderLayers>), With<SeamSky>>) {
     for (e, layers) in &mut sky {
         let have = layers.as_deref().unwrap_or_default();
         // A seam (#8713): both places are on screen, so the sky is drawn by both a
-        // near-slot camera and the portal camera; outside one it stays on slot A.
+        // near-slot camera and the portal camera; outside one it stays on the current
+        // place's slot (follow() puts the cameras there too).
         let want = match (slots.seam, slots.staged) {
-            (true, Some(staged)) => twin(slots.current, have).union(&twin(staged, have)),
-            _ => twin(Slot::A, have),
+            (true, Some(staged)) => {
+                let mut want = twin(slots.current, have).union(&twin(staged, have));
+                if let Some(view) = slots.view {
+                    want = want.union(&twin(view, have));
+                }
+                want
+            }
+            _ => twin(slots.current, have),
         };
         if want == *have {
             continue;
@@ -538,6 +563,175 @@ fn both_slots(commands: &mut Commands, drawn: &mut DrawnLayers, e: Entity, here:
     }
 }
 
+
+/// How near a placed ref may stand to an imposter ref and count as its full-size twin
+/// ([`seam_twin_hide`]): the twins stand at the same spot (the sign's within 40 units)
+/// [observed: refs dump 2026-12-19].
+const TWIN_TOLERANCE: f32 = 128.0;
+
+/// The meshes [`seam_twin_hide`] judges: a placed ref's mesh and visibility.
+type TwinMeshes<'w, 's> = Query<'w, 's, (Entity, &'static nvf_play::RefVisual, Option<&'static MeshMaterial3d<nvf_assets::NifMaterial>>, &'static mut Visibility), With<Mesh3d>>;
+
+/// Hide, while a seam is staged, the problem meshes of the full-size twins of the
+/// imposters standing at its opening: the placed refs co-located with an imposter
+/// ref within [`crate::imposters::OPENING_REACH`] of the opening (the Freeside sign
+/// NW of the north gate, 1,321 units out [observed: probe 2026-12-19, refs
+/// 0x001654A0 lights and 0x001693FD board at heading 285, elevation 40-77]) break
+/// into screen-door dots at the glancing angles the gate affords, flickering as the
+/// view turns (owner playtest IMG18): the lights family's cutout bulbs and its
+/// board's painted bulb texture alike. A lights twin loses all its meshes; another
+/// twin (the Strip wall stonework) loses only its non-opaque-material meshes, so
+/// solid faces stay. Restored when the seam ends; when another gate's seam stages,
+/// only refs near neither opening are restored — decisions near either opening are
+/// kept, so neither gate pops at the hand-over (`seam_twin_hide` below).
+/// Only the ref's own meshes are hidden; cells streaming in later are judged when
+/// their meshes first appear (the decision per ref is kept in a local map for the
+/// seam's life).
+#[allow(clippy::too_many_arguments)]
+fn seam_twin_hide(
+    mut commands: Commands,
+    slots: Res<PlaceSlots>,
+    staged_place: Option<Res<nvf_play::seamless::Staged>>,
+    script: Option<Res<nvf_play::script::ScriptState>>,
+    world_data: Option<Res<crate::world::WorldData>>,
+    staged_streamer: Option<Res<crate::world::StagedStreamer>>,
+    mut meshes: TwinMeshes,
+    materials: Res<Assets<nvf_assets::NifMaterial>>,
+    mut key_seen: Local<Option<(u32, u32, u32)>>,
+    mut imp_positions: Local<Vec<([f32; 3], bool)>>,
+    mut centres: Local<Option<([f32; 3], [f32; 3])>>,
+    mut decisions: Local<std::collections::HashMap<u32, u8>>,
+    mut logged: Local<std::collections::HashSet<u32>>,
+    mut hidden: Local<Vec<(Entity, u32, [f32; 3])>>,
+) {
+    // TEMP EASTSHARDS PROBE (remove): show twins again to repro owner IMG8/9/10.
+    if std::env::var_os("NVF_EASTSHARDS_SHOW_TWINS").is_some() {
+        return;
+    }
+    let opening = slots.seam.then(|| {
+        let link = staged_place.as_deref()?.place.as_ref()?.link;
+        let rt = script.as_deref()?.rt.as_ref()?;
+        let (_, joined) = rt.game.seams.offset_via(fnv_sim::FormId(link.door))?;
+        let cur_ws = world_data.as_deref()?.world;
+        let st_ws = staged_streamer.as_deref().map(|s| s.0.world)?;
+        Some((link.door, link.near.origin, joined, cur_ws, st_ws))
+    }).flatten();
+    let key = opening.map(|(door, _, _, c, s)| (door, c, s));
+    if *key_seen != key {
+        // Restore selectively (module docs): refs near either the old opening pair
+        // (in `centres`) or the new pair (from `opening`: `link.near.origin` here,
+        // plus the seam offset in the staged world — the same frames as below) keep
+        // their hidden meshes and twin decisions; refs near neither are restored and
+        // re-judged. No new opening (the seam ended) restores everything, as before.
+        let new_centres = opening.map(|(_, near, joined, _, _)| (near, [near[0] + joined[0], near[1] + joined[1], near[2] + joined[2]]));
+        match (*centres, new_centres) {
+            (Some(old), Some(new)) => {
+                let near_either = |pos: [f32; 3]| {
+                    crate::imposters::near_opening(pos, old.0) || crate::imposters::near_opening(pos, old.1) || crate::imposters::near_opening(pos, new.0)
+                        || crate::imposters::near_opening(pos, new.1)
+                };
+                let mut kept: Vec<(Entity, u32, [f32; 3])> = Vec::new();
+                for &(e, r, pos) in hidden.iter() {
+                    if near_either(pos) {
+                        kept.push((e, r, pos));
+                    } else {
+                        commands.entity(e).try_insert(Visibility::Inherited);
+                    }
+                }
+                *hidden = kept;
+                match world_data.as_deref() {
+                    Some(wd) => {
+                        let near_ref = |r: &u32| wd.index.placement(wd.lo, wd.schema, *r).is_some_and(|p| near_either(p.position));
+                        decisions.retain(|r, v| *v != 0 && near_ref(r));
+                        logged.retain(|r| near_ref(r));
+                    }
+                    None => {
+                        decisions.clear();
+                        logged.clear();
+                    }
+                }
+            }
+            _ => {
+                for &(e, _, _) in hidden.iter() {
+                    commands.entity(e).try_insert(Visibility::Inherited);
+                }
+                hidden.clear();
+                decisions.clear();
+                logged.clear();
+            }
+        }
+        *key_seen = key;
+        imp_positions.clear();
+        *centres = new_centres;
+        if let (Some((_, _, _, cur_ws, st_ws)), Some(wd), Some((cur_c, st_c))) = (opening, world_data.as_deref(), *centres) {
+            for (ws, centre) in [(cur_ws, cur_c), (st_ws, st_c)] {
+                for region in wd.imposters.regions.iter().filter(|r| r.world == Some(ws)) {
+                    for &r in &region.refs {
+                        if let Some(p) = wd.index.placement(wd.lo, wd.schema, r) {
+                            if p.imposter && crate::imposters::near_opening(p.position, centre) {
+                                // A lights family's imposter (the sign's): its full
+                                // twins go whole (below), stone twins only where cut out.
+                                let lights = p.base.and_then(|b| fnv_world::placed::base_object(wd.lo, wd.schema, b))
+                                    .and_then(|b| b.model).is_some_and(|m| m.to_lowercase().contains("lights"));
+                                imp_positions.push((p.position, lights));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let (Some((cur_c, st_c)), Some(wd)) = (*centres, world_data) else { return };
+    if imp_positions.is_empty() {
+        return;
+    }
+    for (e, rv, mat, mut vis) in &mut meshes {
+        // 0: not a twin, 1: a twin (its cutout meshes go), 2: a lights twin (all go).
+        let verdict = match decisions.get(&rv.0) {
+            Some(&v) => v,
+            None => {
+                let found = wd.index.placement(wd.lo, wd.schema, rv.0).filter(|p| {
+                    !p.imposter && !matches!(&p.sig, b"ACHR" | b"ACRE")
+                });
+                let verdict = match found {
+                    Some(p) if crate::imposters::near_opening(p.position, cur_c) || crate::imposters::near_opening(p.position, st_c) => {
+                        // A twin in the other world stands near the other centre, and
+                        // an imposter position of either world is in game coords of
+                        // its own world: co-location only counts in the same frame,
+                        // which the two centres' frames keep apart (positions a
+                        // world away never fall within the tolerance).
+                        let near_any = |q: &[f32; 3]| {
+                            let d = [p.position[0] - q[0], p.position[1] - q[1], p.position[2] - q[2]];
+                            d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < TWIN_TOLERANCE * TWIN_TOLERANCE
+                        };
+                        if imp_positions.iter().filter(|(_, lights)| *lights).any(|(q, _)| near_any(q)) {
+                            2
+                        } else if imp_positions.iter().any(|(q, _)| near_any(q)) {
+                            1
+                        } else {
+                            0
+                        }
+                    }
+                    _ => 0,
+                };
+                decisions.insert(rv.0, verdict);
+                verdict
+            }
+        };
+        // A lights twin goes whole; another twin loses only its cutout meshes.
+        let cutout = mat.and_then(|m| materials.get(&m.0)).is_some_and(|m| m.base.alpha_mode != bevy::prelude::AlphaMode::Opaque);
+        if (verdict == 2 || (verdict == 1 && cutout)) && *vis != Visibility::Hidden {
+            *vis = Visibility::Hidden;
+            if let Some(p) = wd.index.placement(wd.lo, wd.schema, rv.0) {
+                hidden.push((e, rv.0, p.position));
+            }
+            if logged.insert(rv.0) {
+                info!("place_layers: ref {:08X} hidden at the seam opening", rv.0);
+            }
+        }
+    }
+}
+
 /// [`straddle`], [`tag`], [`follow`] and [`seam_sky`], before Bevy's visibility checks
 /// read the layers. [`straddle`] runs after [`SeamViewSet`] and before [`tag`] (an
 /// `ApplyDeferred` between them, so its [`SeamStraddle`] marks and [`Retag`]s are seen
@@ -549,7 +743,7 @@ impl Plugin for PlaceLayersPlugin {
         app.init_resource::<PlaceSlots>()
             .init_resource::<SeamView>()
             .configure_sets(PostUpdate, SeamViewSet.after(TransformSystems::Propagate).before(follow).before(VisibilitySystems::UpdateFrusta))
-            .add_systems(PostUpdate, (straddle.after(SeamViewSet), ApplyDeferred, tag, (follow.after(SeamViewSet), seam_sky)).chain().before(VisibilitySystems::CheckVisibility));
+            .add_systems(PostUpdate, (straddle.after(SeamViewSet), ApplyDeferred, tag, seam_twin_hide, (follow.after(SeamViewSet), seam_sky)).chain().before(VisibilitySystems::CheckVisibility));
     }
 }
 
@@ -677,7 +871,7 @@ mod tests {
         assert_eq!(world.get::<RenderLayers>(flashlight), None);
         // The current place in slot B; the mirror's flat clouds were taken off by
         // reflection/clouds.rs.
-        world.insert_resource(PlaceSlots { seam: false, current: Slot::B, staged: Some(Slot::A) });
+        world.insert_resource(PlaceSlots { seam: false, view: None, current: Slot::B, staged: Some(Slot::A) });
         let mirror = world.spawn((layers(&[0, ARMS_LAYER, BODY_LAYER, MIRROR_CLOUD_LAYER]), SlotAware)).id();
         schedule.run(&mut world);
         assert_eq!(world.get::<RenderLayers>(camera), Some(&twin(Slot::B, &main)));
@@ -690,7 +884,7 @@ mod tests {
         assert_eq!(world.get::<RenderLayers>(camera), Some(&studio));
         // The studio closes after a crossing into slot A: the layers it put back follow the
         // current slot.
-        world.insert_resource(PlaceSlots { seam: false, current: Slot::A, staged: None });
+        world.insert_resource(PlaceSlots { seam: false, view: None, current: Slot::A, staged: None });
         world.entity_mut(camera).insert(twin(Slot::B, &main));
         schedule.run(&mut world);
         assert_eq!(world.get::<RenderLayers>(camera), Some(&main));
@@ -707,7 +901,7 @@ mod tests {
         let sun = world.spawn((layers(&[0, SHADOW_LAYER, BODY_LAYER]), SlotAware)).id();
         // A seam, ready, the main camera on the far side of the opening from the
         // current place (slot A current, slot B staged, near B).
-        world.insert_resource(PlaceSlots { seam: true, current: Slot::A, staged: Some(Slot::B) });
+        world.insert_resource(PlaceSlots { seam: true, view: None, current: Slot::A, staged: Some(Slot::B) });
         world.insert_resource(SeamView(Some(seam_sides(Slot::B, Slot::A))));
         schedule.run(&mut world);
         assert_eq!(world.get::<RenderLayers>(camera), Some(&twin(Slot::B, &main)), "a camera draws the near world only");
@@ -718,7 +912,7 @@ mod tests {
         assert_eq!(world.get::<RenderLayers>(camera), Some(&main));
         assert_eq!(world.get::<RenderLayers>(sun), Some(&layers(&[0, 5, SHADOW_LAYER, BODY_LAYER])), "the lights still see both places");
         // The seam ends: both back on the current place's slot.
-        world.insert_resource(PlaceSlots { seam: false, current: Slot::A, staged: None });
+        world.insert_resource(PlaceSlots { seam: false, view: None, current: Slot::A, staged: None });
         schedule.run(&mut world);
         assert_eq!(world.get::<RenderLayers>(camera), Some(&main));
         assert_eq!(world.get::<RenderLayers>(sun), Some(&layers(&[0, SHADOW_LAYER, BODY_LAYER])));
@@ -738,16 +932,26 @@ mod tests {
         assert_eq!(world.get::<RenderLayers>(flat), Some(&RenderLayers::layer(crate::volumetric_clouds::FLAT_CLOUD_LAYER)));
         // A seam: both slots, except a flat layer the volume has taken, which
         // stays on layer 20 alone.
-        world.insert_resource(PlaceSlots { seam: true, current: Slot::A, staged: Some(Slot::B) });
+        world.insert_resource(PlaceSlots { seam: true, view: None, current: Slot::A, staged: Some(Slot::B) });
         world.insert_resource(SeamView(Some(seam_sides(Slot::A, Slot::B))));
         schedule.run(&mut world);
         assert_eq!(world.get::<RenderLayers>(dome), Some(&layers(&[0, 5])));
         assert_eq!(world.get::<RenderLayers>(flat), Some(&RenderLayers::layer(crate::volumetric_clouds::FLAT_CLOUD_LAYER)), "twin keeps layer 20: the volume's move stands");
-        // The seam ends: back on slot A alone.
-        world.insert_resource(PlaceSlots { seam: false, current: Slot::A, staged: None });
+        // A view-only second seam copy (MultiSeam): the sky takes its slot too.
+        world.insert_resource(PlaceSlots { seam: true, view: Some(Slot::C), current: Slot::A, staged: Some(Slot::B) });
+        schedule.run(&mut world);
+        assert_eq!(world.get::<RenderLayers>(dome), Some(&layers(&[0, 5, 27])), "the sky on all three places' slots in a two-seam view");
+        // The seam ends: back on the current place's slot alone.
+        world.insert_resource(PlaceSlots { seam: false, view: None, current: Slot::A, staged: None });
         schedule.run(&mut world);
         assert_eq!(world.get::<RenderLayers>(dome), Some(&RenderLayers::layer(0)));
         assert_eq!(world.get::<RenderLayers>(flat), Some(&RenderLayers::layer(crate::volumetric_clouds::FLAT_CLOUD_LAYER)));
+        // A seam entered and released deep in the far world: the place left is current
+        // on slot B, and the sky follows it there, not back to slot A (the cameras are
+        // on B by then; on A the dome vanished, IMG11/12 [observed: owner 2026-12-19]).
+        world.insert_resource(PlaceSlots { seam: false, view: None, current: Slot::B, staged: None });
+        schedule.run(&mut world);
+        assert_eq!(world.get::<RenderLayers>(dome), Some(&layers(&[5])), "the sky on the current place's slot B after the seam");
     }
 
     #[test]
@@ -757,7 +961,7 @@ mod tests {
         let mut world = World::new();
         let mut schedule = Schedule::default();
         schedule.add_systems((straddle, ApplyDeferred, tag).chain());
-        world.insert_resource(PlaceSlots { seam: true, current: Slot::A, staged: Some(Slot::B) });
+        world.insert_resource(PlaceSlots { seam: true, view: None, current: Slot::A, staged: Some(Slot::B) });
         world.insert_resource(SeamView(Some(seam_sides(Slot::A, Slot::B))));
         let current = world.spawn(PlaceRoot { slot: Slot::A }).id();
         let staged = world.spawn(PlaceRoot { slot: Slot::B }).id();
@@ -805,7 +1009,7 @@ mod tests {
         let mut world = World::new();
         let mut schedule = Schedule::default();
         schedule.add_systems((straddle, ApplyDeferred, tag).chain());
-        world.insert_resource(PlaceSlots { seam: true, current: Slot::A, staged: Some(Slot::B) });
+        world.insert_resource(PlaceSlots { seam: true, view: None, current: Slot::A, staged: Some(Slot::B) });
         world.insert_resource(SeamView(Some(seam_sides(Slot::A, Slot::B))));
         let current = world.spawn(PlaceRoot { slot: Slot::A }).id();
         let staged = world.spawn(PlaceRoot { slot: Slot::B }).id();
@@ -840,7 +1044,7 @@ mod tests {
         assert_eq!(world.get::<RenderLayers>(there_lamp), Some(&RenderLayers::layer(5)), "slot B's");
         // The seam ends: the corpse's part is unmarked too.
         world.insert_resource(SeamView(None));
-        world.insert_resource(PlaceSlots { seam: false, current: Slot::A, staged: None });
+        world.insert_resource(PlaceSlots { seam: false, view: None, current: Slot::A, staged: None });
         schedule.run(&mut world);
         assert!(world.get::<SeamStraddle>(corpse_part).is_none());
     }
@@ -855,8 +1059,8 @@ mod tests {
         let there = world.spawn(ChildOf(staged)).id();
         let mut state: SystemState<(Query<&ChildOf>, Query<&PlaceRoot>)> = SystemState::new(&mut world);
         let (parents, roots) = state.get(&world).expect("plain queries");
-        let in_a = PlaceSlots { seam: false, current: Slot::A, staged: Some(Slot::B) };
-        let in_b = PlaceSlots { seam: false, current: Slot::B, staged: Some(Slot::A) };
+        let in_a = PlaceSlots { seam: false, view: None, current: Slot::A, staged: Some(Slot::B) };
+        let in_b = PlaceSlots { seam: false, view: None, current: Slot::B, staged: Some(Slot::A) };
         let b = PlaceLayered(Slot::B);
         // Not tagged yet while the current place holds A: its root says.
         assert!(in_current(here, None, &in_a, &parents, &roots));

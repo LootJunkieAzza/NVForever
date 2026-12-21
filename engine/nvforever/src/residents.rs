@@ -60,7 +60,7 @@ use crate::actors::ActorWorld;
 use crate::furniture::{GetUp, LeaveNow, OnFurniture, SitOn, SitRefused};
 use crate::locomotion::Locomotion;
 use crate::nav::{self, Lead, NavState};
-use crate::world::{CellKey, StagedRoot, StagedStreamer, Streamer, WorldData, WorldRoot};
+use crate::world::{CellKey, StagedRoot, StagedStreamer, Streamer, ViewRoot, ViewStreamer, WorldData, WorldRoot};
 use bevy::prelude::*;
 use fnv_actor::furniture_retry as retry;
 use fnv_ai::{Activity, Ai, AiConfig, AiEvent, Doing, Mover};
@@ -1834,7 +1834,7 @@ impl Residents {
                 let a = self.core.ai.agents.get(&r.actor)?;
                 let w = &a.walker;
                 // Co-op keeps classic doors: nothing is staged (#5771).
-                (drawn_in(world, streamer, None, w.space, w.feet).is_none() && streamer.coop_areas.iter().any(|c| c.holds(w.space, w.feet))).then(|| {
+                (drawn_in(world, streamer, None, None, w.space, w.feet).is_none() && streamer.coop_areas.iter().any(|c| c.holds(w.space, w.feet))).then(|| {
                     // Not under the land (`actor_feet::on_the_land`).
                     let land = match w.space {
                         Space::World(ws) => crate::actor_feet::land_height_in(world, ws, w.feet[0], w.feet[1]),
@@ -2556,13 +2556,13 @@ impl Core {
     /// With `all`: hand over the actors of the cells that have loaded since last time, the
     /// staged place's (`staged`, the far side of a seamless door drawn ahead, #5771) with the
     /// current place's.
-    fn take_cells(&mut self, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, refs: &RefTable) {
+    fn take_cells(&mut self, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, view: Option<&Streamer>, refs: &RefTable) {
         let mut now: HashSet<CellKey> = HashSet::new();
         // Exterior cells of another worldspace than the one drawn go by their own
         // worldspace's grid ([`Self::take_far_cells`]): a seam's staged place (#8713), and
         // below the co-op guests' areas.
         let mut far = Vec::new();
-        for s in std::iter::once(streamer).chain(staged) {
+        for s in std::iter::once(streamer).chain(staged).chain(view) {
             match s.interior {
                 Some(c) => {
                     now.insert(CellKey::Interior(c));
@@ -2797,11 +2797,12 @@ impl Core {
     /// settled: put at their package's place, as the original's low process would have
     /// had them there long before, unless a walk of theirs starts in sight; that one is
     /// walked (`fnv_ai::Ai::arrive`) [design, #5452].
-    fn place_bound(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, mut phys: Option<&mut PhysState>) {
+    #[allow(clippy::too_many_arguments)]
+    fn place_bound(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, view: Option<&Streamer>, mut phys: Option<&mut PhysState>) {
         if self.bound_pending.is_empty() || !streamer.settled {
             return;
         }
-        self.join(game, Some((world, streamer, staged)));
+        self.join(game, Some((world, streamer, staged, view)));
         let mut wait = Vec::new();
         for id in std::mem::take(&mut self.bound_pending) {
             let Some(r) = self.list.iter_mut().find(|r| r.actor == id && !r.failed) else { continue };
@@ -2809,7 +2810,7 @@ impl Core {
                 wait.push(id);
                 continue;
             }
-            let out_of_sight = |p: fnv_nav::Place| drawn_in(world, streamer, staged, p.space, p.pos).is_none();
+            let out_of_sight = |p: fnv_nav::Place| drawn_in(world, streamer, staged, view, p.space, p.pos).is_none();
             let Some(arr) = self.ai.arrive(game, &nav.graph, id, &out_of_sight) else { continue };
             r.present = game.present(id);
             if let Some(p) = phys.as_deref_mut() {
@@ -2846,7 +2847,7 @@ impl Core {
     /// update now and then: no conversations, hellos, searches or sandboxes far away
     /// (owner's playtest 2026-10-11: Fiends talked near Camp McCarran, heard from
     /// Crimson Caravan).
-    fn process_levels(&mut self, game: &Game, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>) {
+    fn process_levels(&mut self, game: &Game, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, view: Option<&Streamer>) {
         // A far walk stops where it comes into the loaded area (`fnv_ai::process`).
         // Compare against `self.ai.loaded()` in place before allocating a new `LoadedArea`
         // (avoids per-frame `HashSet` allocation + hashing on steady frames) [design].
@@ -2876,7 +2877,7 @@ impl Core {
             let Some(a) = self.ai.agents.get(&r.actor) else { continue };
             classified += 1;
             let (space, feet) = (a.walker.space, a.walker.feet);
-            let high = simulated(world, streamer, staged, space, feet);
+            let high = simulated(world, streamer, staged, view, space, feet);
             r.been_loaded |= high;
             if high {
                 self.loaded_at.insert(r.actor, self.clock_hours);
@@ -2908,7 +2909,7 @@ impl Core {
                     f.path.legs.iter().skip(f.leg).any(|l| {
                         l.points.iter().any(|p| {
                             points += 1;
-                            simulated(world, streamer, staged, l.space, *p)
+                            simulated(world, streamer, staged, view, l.space, *p)
                         })
                     })
                 });
@@ -2947,7 +2948,7 @@ impl Core {
     }
 
     /// The residents not handed to the AI yet are.
-    fn join(&mut self, game: &Game, view: Option<(&WorldData, &Streamer, Option<&Streamer>)>) {
+    fn join(&mut self, game: &Game, view: Option<(&WorldData, &Streamer, Option<&Streamer>, Option<&Streamer>)>) {
         for r in self.list.iter_mut().filter(|r| !r.joined) {
             r.joined = true;
             if let Err(e) = self.ai.add(game, r.actor) {
@@ -2959,9 +2960,9 @@ impl Core {
                 root_in_ai(&mut self.ai, game, r);
             }
             if r.handover {
-                if let (Some((world, streamer, staged)), Some(agent)) = (view, self.ai.agents.get(&r.actor)) {
+                if let (Some((world, streamer, staged, view_s)), Some(agent)) = (view, self.ai.agents.get(&r.actor)) {
                     let (space, feet) = (agent.walker.space, agent.walker.feet);
-                    let level = level_for(simulated(world, streamer, staged, space, feet), false, streamer.buffer.holds(space, feet));
+                    let level = level_for(simulated(world, streamer, staged, view_s, space, feet), false, streamer.buffer.holds(space, feet));
                     self.ai.set_handover_level(game, r.actor, level);
                 }
             }
@@ -3006,11 +3007,12 @@ impl Core {
     /// looked at once; the others are not touched (the low process keeps them). A
     /// resident a script moved this frame (MoveTo) stays where it was put. The trip ends
     /// [`TRIP_SETTLE_FRAMES`] after that and the screen let the game go.
-    fn arrive(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, phys: Option<&mut PhysState>) {
+    #[allow(clippy::too_many_arguments)]
+    fn arrive(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, view: Option<&Streamer>, phys: Option<&mut PhysState>) {
         if self.trip.is_none() {
             return;
         }
-        self.join(game, Some((world, streamer, staged)));
+        self.join(game, Some((world, streamer, staged, view)));
         // Once the cells around the player are all in (the screen stays up for them):
         // before, a walk's end could be in a cell not loaded yet and the walk left to be
         // made in sight (Boone stopped in the gift shop, the dinosaur's cell not in).
@@ -3019,7 +3021,7 @@ impl Core {
         }
         let mut trip = self.trip.take().expect("checked");
         let doors = trip.doors.take().unwrap_or_else(|| interiors_behind_doors(world, streamer, game.world.placed));
-        let near = |p: fnv_nav::Place| drawn_in(world, streamer, staged, p.space, p.pos).is_some() || streamer.buffer.holds(p.space, p.pos) || matches!(p.space, Space::Interior(c) if doors.contains(&c));
+        let near = |p: fnv_nav::Place| drawn_in(world, streamer, staged, view, p.space, p.pos).is_some() || streamer.buffer.holds(p.space, p.pos) || matches!(p.space, Space::Interior(c) if doors.contains(&c));
         let put = trip.put;
         self.put_arrivals(&mut trip, game, nav, world, (&near, &|_| true), phys, None, "on arrival");
         self.arrivals[0] += trip.put[0] - put[0];
@@ -3067,7 +3069,7 @@ impl Core {
         let Some(mut trip) = self.staged_arrival.take_ready(&render, staged.settled) else { return };
         let t0 = std::time::Instant::now();
         self.clock_text = clock_text(game);
-        self.join(game, Some((world, streamer, Some(staged))));
+        self.join(game, Some((world, streamer, Some(staged), None)));
         let doors = trip.doors.take().unwrap_or_else(|| interiors_behind_doors(world, staged, game.world.placed));
         // In sight: the place the player is in.
         let here = |p: fnv_nav::Place| in_cells(world, streamer, p.space, p.pos);
@@ -3199,11 +3201,12 @@ impl Core {
     /// (`fnv_ai::Ai::hour_jumped`). Residents in view are not moved: they walk to their
     /// new packages in sight [design, #2353]. Runs while a menu holds the game too (the
     /// console's `set GameHour to`).
-    fn after_hour_jump(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, mut phys: Option<&mut PhysState>) {
+    #[allow(clippy::too_many_arguments)]
+    fn after_hour_jump(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, view: Option<&Streamer>, mut phys: Option<&mut PhysState>) {
         let Some(jump) = game.take_hour_jump() else { return };
-        self.join(game, Some((world, streamer, staged)));
+        self.join(game, Some((world, streamer, staged, view)));
         let doors = interiors_behind_doors(world, streamer, game.world.placed);
-        let unseen = |p: fnv_nav::Place| drawn_in(world, streamer, staged, p.space, p.pos).is_none() && (streamer.buffer.holds(p.space, p.pos) || matches!(p.space, Space::Interior(c) if doors.contains(&c)));
+        let unseen = |p: fnv_nav::Place| drawn_in(world, streamer, staged, view, p.space, p.pos).is_none() && (streamer.buffer.holds(p.space, p.pos) || matches!(p.space, Space::Interior(c) if doors.contains(&c)));
         let arrivals = self.ai.hour_jumped(game, &nav.graph, &unseen);
         self.clock_text = clock_text(game);
         info!(
@@ -3258,15 +3261,16 @@ impl Core {
         world: &WorldData,
         streamer: &Streamer,
         staged: Option<&Streamer>,
+        view: Option<&Streamer>,
         staged_render: StagedRender,
         mut phys: Option<&mut PhysState>,
     ) {
         {
             let _span = info_span!("ai::arrive").entered();
-            self.after_hour_jump(game, nav, world, streamer, staged, phys.as_deref_mut());
-            self.arrive(game, nav, world, streamer, staged, phys.as_deref_mut());
+            self.after_hour_jump(game, nav, world, streamer, staged, view, phys.as_deref_mut());
+            self.arrive(game, nav, world, streamer, staged, view, phys.as_deref_mut());
             self.arrive_staged(game, nav, world, streamer, staged, staged_render, phys.as_deref_mut());
-            self.place_bound(game, nav, world, streamer, staged, phys);
+            self.place_bound(game, nav, world, streamer, staged, view, phys);
         }
         let _span = info_span!("ai::switch_navmeshes").entered();
         self.switch_navmeshes(game, nav);
@@ -3657,7 +3661,7 @@ impl Core {
         }
         {
             let _span = info_span!("ai::join").entered();
-            self.join(game, Some((world, streamer, None)));
+            self.join(game, Some((world, streamer, None, None)));
         }
         if own {
             // The game being played advances its own calendar (`nvf_play::sim`) and
@@ -4548,29 +4552,35 @@ fn describe(data: &GameData, world: &WorldData, e: &AiEvent) -> String {
     }
 }
 
-/// Under whose root a resident's body hangs: the current place's, or the staged place's
-/// (the far side of a seamless door, drawn ahead under `world::StagedRoot`; #5771).
+/// Under whose root a resident's body hangs: the current place's, the staged place's
+/// (the far side of a seamless door, drawn ahead under `world::StagedRoot`; #5771), or
+/// the view-only seam copy's (the other gate in reach, under `world::ViewRoot`; #8713
+/// MultiSeam). One body per actor: [`drawn_in`] picks current, then staged, then view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Root {
     Current,
     Staged,
+    View,
 }
 
 /// Whether a place is drawn here or in a co-op guest's surroundings the host simulates
 /// (`Streamer::coop_areas`, empty outside co-op): its residents are in the high process.
-/// So are the staged place's (`staged`): on the navmesh, with no physics character, as the
-/// co-op areas' are [design, #5771].
-fn simulated(world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, space: Space, feet: [f32; 3]) -> bool {
-    drawn_in(world, streamer, staged, space, feet).is_some() || streamer.coop_areas.iter().any(|a| a.holds(space, feet))
+/// So are the staged place's (`staged`) and the view-only copy's (`view`): on the
+/// navmesh, with no physics character, as the co-op areas' are [design, #5771, #8713].
+fn simulated(world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, view: Option<&Streamer>, space: Space, feet: [f32; 3]) -> bool {
+    drawn_in(world, streamer, staged, view, space, feet).is_some() || streamer.coop_areas.iter().any(|a| a.holds(space, feet))
 }
 
 /// Whether a place is in the cells drawn now, and under which root: the current place's
-/// cells, else the staged place's (`staged`: `None`, or empty, while nothing is staged).
-fn drawn_in(world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, space: Space, feet: [f32; 3]) -> Option<Root> {
+/// cells, else the staged place's (`staged`: `None`, or empty, while nothing is staged),
+/// else the view-only copy's (`view`, likewise).
+fn drawn_in(world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, view: Option<&Streamer>, space: Space, feet: [f32; 3]) -> Option<Root> {
     if in_cells(world, streamer, space, feet) {
         Some(Root::Current)
     } else if staged.is_some_and(|s| in_cells(world, s, space, feet)) {
         Some(Root::Staged)
+    } else if view.is_some_and(|s| in_cells(world, s, space, feet)) {
+        Some(Root::View)
     } else {
         None
     }
@@ -4657,6 +4667,8 @@ type Roots<'w, 's> = (
     Option<Res<'w, StagedStreamer>>,
     Option<Res<'w, StagedRender>>,
     Option<ResMut<'w, StagedArrivals>>,
+    Query<'w, 's, Entity, With<ViewRoot>>,
+    Option<Res<'w, ViewStreamer>>,
     // What a body moved under the other root marks for its layers (`place_layers::mark_retag`).
     (Query<'w, 's, &'static Children>, Query<'w, 's, (), crate::place_layers::Layered>),
 );
@@ -4673,7 +4685,7 @@ pub fn drive(
     (actor_world, mut ahead, pace, handoff): ResidentStreaming,
     mut parts: ResMut<ActorParts>,
     mut models: ModelCtx,
-    (root, staged_root, staged_streamer, staged_render, mut arrivals, (children, layered)): Roots,
+    (root, staged_root, staged_streamer, staged_render, mut arrivals, view_root_q, view_streamer, (children, layered)): Roots,
     roots: Query<(Entity, &RefVisual, &ChildOf)>,
     mut actors: Query<(&mut Transform, Option<&mut Locomotion>), Without<OnFurniture>>,
     mut doors: ResMut<nvf_play::doors::Doors>,
@@ -4694,6 +4706,11 @@ pub fn drive(
     // and streamer. Its residents are drawn under its root.
     let staged_place = staged_root.single().ok().zip(staged_streamer.as_deref().map(|s| &s.0).filter(|s| s.interior.is_some() || !s.loaded.is_empty()));
     let staged = staged_place.map(|(_, s)| s);
+    // The view-only seam copy (#8713 MultiSeam), while one is drawn: its root and
+    // streamer. Its residents are drawn under its root, one body per actor, and no
+    // nearer root takes them while their feet stand in its cells.
+    let view_place = view_root_q.single().ok().zip(view_streamer.as_deref().map(|s| &s.0).filter(|s| s.interior.is_some() || !s.loaded.is_empty()));
+    let view = view_place.map(|(_, s)| s);
     let staged_render = staged_render.as_deref().copied().unwrap_or_default();
     // The frame's time, at most a whole frame of the virtual clock (as physics,
     // `nvf_play::phys::play_params`). It was capped at 0.1 s: below 10 frames a second the
@@ -4792,7 +4809,7 @@ pub fn drive(
         (Some(game), _, _) => {
             if all {
                 let _span = info_span!("ai::take_cells").entered();
-                res.core.take_cells(&world, &streamer, staged, game.world.placed);
+                res.core.take_cells(&world, &streamer, staged, view, game.world.placed);
             }
             res.core.check_rooted(game, &world, &models.data, actor_world.as_deref());
             res.core.take_moved(game, all, &nav.graph, None);
@@ -4800,8 +4817,8 @@ pub fn drive(
                 res.core.take_other_placements(game);
                 res.core.take_created(game);
             }
-            res.core.process_levels(game, &world, &streamer, staged);
-            res.core.process_arrivals(game, &mut nav, &world, &streamer, staged, staged_render, None);
+            res.core.process_levels(game, &world, &streamer, staged, view);
+            res.core.process_arrivals(game, &mut nav, &world, &streamer, staged, view, staged_render, None);
             let _span = info_span!("ai::think").entered();
             res.core.think(game, true, false, &nav, &world, &streamer, &mut doors, None, None, dt, now, 0, picture);
             // Without `--play` there is no start's screen.
@@ -4818,7 +4835,7 @@ pub fn drive(
             };
             if all {
                 let _span = info_span!("ai::take_cells").entered();
-                res.core.take_cells(&world, &streamer, staged, sim.refs);
+                res.core.take_cells(&world, &streamer, staged, view, sim.refs);
             }
             let remote = res.remote.as_ref();
             let core = &mut res.core;
@@ -4841,9 +4858,9 @@ pub fn drive(
                     core.take_created(&rt.game);
                 }
                 let span = info_span!("ai::process_levels").entered();
-                core.process_levels(&rt.game, world_ref, streamer_ref, staged);
+                core.process_levels(&rt.game, world_ref, streamer_ref, staged, view);
                 drop(span);
-                core.process_arrivals(&mut rt.game, &mut nav, world_ref, streamer_ref, staged, staged_render, phys.as_deref_mut());
+                core.process_arrivals(&mut rt.game, &mut nav, world_ref, streamer_ref, staged, view, staged_render, phys.as_deref_mut());
                 let span = info_span!("ai::think").entered();
                 let restored = rt.restored_from_save;
                 // A co-op guest: the host thinks for every actor (`Residents::remote`, None
@@ -4886,7 +4903,7 @@ pub fn drive(
         for (space, d) in [(r.last_space, door), (now_space, to_door)] {
             if let (Some(space), Some(p)) = (space, at(d)) {
                 // Where the listener is: the current place's doors, not the staged place's.
-                if drawn_in(&world, &streamer, None, space, p).is_some() {
+                if drawn_in(&world, &streamer, None, None, space, p).is_some() {
                     door_sounds.write(nvf_play::world_sounds::DoorPassed { door: d, at: p });
                 }
             }
@@ -4976,11 +4993,13 @@ pub fn drive(
         }
         let Some(agent) = core.ai.agents.get(&r.actor) else { continue };
         let w = &agent.walker;
-        // Drawn in the current place, or in the staged one under its own root (#5771).
-        let drawn_at = if r.present { drawn_in(&world, &streamer, staged, w.space, w.feet) } else { None };
+        // Drawn in the current place, in the staged one under its own root (#5771), or
+        // in the view-only seam copy under its root (#8713 MultiSeam).
+        let drawn_at = if r.present { drawn_in(&world, &streamer, staged, view, w.space, w.feet) } else { None };
         let visible = drawn_at.is_some();
-        let place_root = match (drawn_at, staged_place) {
-            (Some(Root::Staged), Some((e, _))) => e,
+        let place_root = match drawn_at {
+            Some(Root::Staged) => staged_place.map_or(root, |(e, _)| e),
+            Some(Root::View) => view_place.map_or(root, |(e, _)| e),
             _ => root,
         };
         if visible && !r.spawned && !r.at_once {
@@ -5120,11 +5139,20 @@ pub fn drive(
         // instead of being drawn afresh at the opening (the owner saw it put the weapon away
         // and take it out again, as if it had used a door).
         let walked = std::mem::take(&mut r.seam_walked);
-        if let (Some((staged_e, _)), Some(body)) = (staged_place, r.root.filter(|_| r.spawned)) {
-            let other = if place_root == root { staged_e } else { root };
-            if roots.get(body).is_ok_and(|(_, _, p)| p.parent() == other) {
+        if let Some(body) = r.root.filter(|_| r.spawned) {
+            let parent = roots.get(body).ok().map(|(_, _, p)| p.parent());
+            // Any of the three roots, the view-only copy's included (#8713 MultiSeam):
+            // at the hand-over the roots trade markers, so a body under the view root
+            // already hangs under the staged root and this block leaves it be.
+            let roots_e = [Some(root), staged_place.map(|(e, _)| e), view_place.map(|(e, _)| e)];
+            if parent.is_some_and(|p| p != place_root && roots_e.contains(&Some(p))) {
                 if walked && visible {
-                    info!("ai [{}] {}: its body goes under the {} root as it is (it walked through the seam)", core.clock_text, r.label, if drawn_at == Some(Root::Staged) { "staged" } else { "current" });
+                    let label = match drawn_at {
+                        Some(Root::Staged) => "staged",
+                        Some(Root::View) => "view",
+                        _ => "current",
+                    };
+                    info!("ai [{}] {}: its body goes under the {} root as it is (it walked through the seam)", core.clock_text, r.label, label);
                     commands.entity(body).insert(ChildOf(place_root));
                     crate::place_layers::mark_retag(&mut commands, body, &children, &layered);
                 } else {
@@ -5181,7 +5209,7 @@ pub fn drive(
         for b in bodies {
             let r = &mut core.list[b.index];
             // Nothing is staged under the start's screen: the current place's cells only.
-            let visible = b.present && drawn_in(&world, &streamer, None, b.space, b.feet).is_some();
+            let visible = b.present && drawn_in(&world, &streamer, None, None, b.space, b.feet).is_some();
             if visible && !r.spawned {
                 want.push(b);
             } else if !visible && r.spawned {
@@ -6441,13 +6469,13 @@ pub(crate) mod tests {
         // Off, the row's default: nothing behind the door is handed over.
         let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: Some(12.0), days_passed: Some(1.0), rate: 0.0 }, 100.0, true).unwrap();
         assert!(!residents.core.child_world_handoff);
-        residents.core.take_cells(&world, &streamer, None, &refs);
+        residents.core.take_cells(&world, &streamer, None, None, &refs);
         assert!(!residents.core.known.contains(&birch.0), "child-world-door-handoff off: Oasis's persistent actor is not handed over");
         assert!(!residents.core.known.contains(&temp_actor.0));
 
         // Enabling the row must work without leaving and re-entering the cell.
         residents.core.set_child_world_handoff(true);
-        residents.core.take_cells(&world, &streamer, None, &refs);
+        residents.core.take_cells(&world, &streamer, None, None, &refs);
         assert!(residents.core.known.contains(&birch.0), "persistent actor in Oasis handed over");
         assert!(!residents.core.known.contains(&temp_actor.0), "non-persistent actor not pulled from persistent cell");
     }
@@ -6526,7 +6554,7 @@ pub(crate) mod tests {
 
         let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: Some(12.0), days_passed: Some(1.0), rate: 0.0 }, 100.0, true).unwrap();
         residents.core.child_world_handoff = true;
-        residents.core.take_cells(&world, &streamer, None, &refs);
+        residents.core.take_cells(&world, &streamer, None, None, &refs);
 
         assert!(!residents.core.known.contains(&distant_wastelander.0), "exit door to root worldspace must not dump distant wasteland persistent actors");
         assert!(!streamer.buffer.holds(Space::World(w_main), [100.0, 100.0, 0.0]), "exit door to root worldspace must not pin root worldspace buffered");
@@ -6583,7 +6611,7 @@ pub(crate) mod tests {
         };
         let core = &mut residents.core;
         g.loaded_cells.insert(target);
-        core.take_cells(&world, &streamer, None, refs);
+        core.take_cells(&world, &streamer, None, None, refs);
         core.take_other_placements(&mut g);
         assert!(!core.known.contains(&actor.0));
 
@@ -6594,18 +6622,18 @@ pub(crate) mod tests {
         };
         g.call_function(&ctx, &[ArgValue::Value(Value::Ref(package.0))]);
         assert_eq!(g.select_package(actor), Some(package));
-        core.take_cells(&world, &streamer, None, refs);
+        core.take_cells(&world, &streamer, None, None, refs);
         core.take_other_placements(&mut g);
-        core.join(&g, Some((&world, &streamer, None)));
+        core.join(&g, Some((&world, &streamer, None, None)));
         assert!(!core.known.contains(&actor.0));
         assert!(!core.ai.agents.contains_key(&actor));
 
         streamer.interior = Some(source.0);
         g.loaded_cells.clear();
         g.loaded_cells.insert(source);
-        core.take_cells(&world, &streamer, None, refs);
+        core.take_cells(&world, &streamer, None, None, refs);
         core.take_other_placements(&mut g);
-        core.join(&g, Some((&world, &streamer, None)));
+        core.join(&g, Some((&world, &streamer, None, None)));
         assert!(core.ai.agents.contains_key(&actor));
         assert!(!core.list.iter().find(|r| r.actor == actor).unwrap().handover);
     }
@@ -6803,16 +6831,16 @@ pub(crate) mod tests {
         let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: Some(12.0), days_passed: Some(1.0), rate: 0.0 }, 100.0, true).unwrap();
         residents.core.child_world_handoff = true;
         g.loaded_cells.insert(FormId(c_waste_grid));
-        residents.core.take_cells(&world, &streamer, None, refs);
+        residents.core.take_cells(&world, &streamer, None, None, refs);
         residents.core.take_other_placements(&mut g);
         assert_eq!(g.select_package(forty), Some(pkg_forty));
         assert!(!residents.core.known.contains(&forty.0), "a grid match alone is insufficient");
         assert!(residents.core.known.contains(&sammy.0), "child-worldspace Sammy handed over");
 
         // Without an active loading-screen Trip, nobody is teleported.
-        residents.core.join(&g, Some((&world, &streamer, None)));
+        residents.core.join(&g, Some((&world, &streamer, None, None)));
         residents.core.switch_navmeshes(&mut g, &mut nav);
-        residents.core.arrive(&mut g, &nav, &world, &streamer, None, None);
+        residents.core.arrive(&mut g, &nav, &world, &streamer, None, None, None);
         assert_eq!(residents.core.ai.agents[&sammy].walker.space, Space::World(w_pfalls));
 
         // The load-door arrival must use the old graph even if a script turns off the
@@ -6820,7 +6848,7 @@ pub(crate) mod tests {
         residents.core.begin_trip();
         g.nav_switches.navmeshes.insert(FormId(m_waste.form_id), false);
         assert!(nav.graph.nearest(Space::World(w_waste), waste_gate_pos, 512.0).is_some());
-        residents.core.process_arrivals(&mut g, &mut nav, &world, &streamer, None, default(), None);
+        residents.core.process_arrivals(&mut g, &mut nav, &world, &streamer, None, None, default(), None);
         assert!(nav.graph.nearest(Space::World(w_waste), waste_gate_pos, 512.0).is_none());
 
         assert!(!residents.core.ai.agents.contains_key(&forty));

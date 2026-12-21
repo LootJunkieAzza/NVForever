@@ -1,0 +1,21 @@
+[[scenario]]
+name = "seamless-location-both-gates-north-view"
+source = "#8713 (MultiSeam): from Freeside's main street 11,000 units south-west of the north gate the east seam is nearest and staged; the north gate stands open in view and must show the Mojave through it from a view-only copy at the north seam's own offset, not Freeside's terrain beyond the wall"
+note = "Start on the north gate's street axis (1033,-1581) heading 40.7 to its opening centre (8183,6781); the east opening (9506,-7370) is nearer (10,261) than the north (11,000), so east is staged and north is view-only"
+areas = ["doors", "render"]
+paths = ["engine/nvf-play/src/seamless/**", "engine/nvforever/src/world.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/residents.rs", "engine/nvf-play/src/hitvol.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_GOTO = "4:3633:1461:1030", NVF_PLAY_TEST_LOOK = "4.2:40.7:0", NVF_PLAY_TEST_SHOTS = "4.4:seamless_location_both_gates_north_close_view.png,6.5:seamless_location_both_gates_north_close_promoted.png" }
+args = ["--play", "--world", "FreesideNorthWorld", "--pos=1033,-1581,1030", "--heading", "40.7", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 10
+manual = "seamless_location_both_gates_north_close_view.png at 4.4 s (east still staged, north view-only): the north gate's arch 7,000 ahead with the Mojave through it; _promoted.png at 6.5 s after the dwell hand-over: the same arch, the same Mojave, no change"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "aids ready (both gates, north view)" },
+  { re = 'seamless: seam staged Location \{ world: 894758.* through door 0x00116423', label = "the east seam staged (nearest)" },
+  { re = 'seamless: seam view staged Location \{ world: 894758.* through door 0x00116424 \(view-only\)', label = "the north seam drawn view-only at its own offset" },
+  { re = 'portal: on \(door 0x00116424', label = "the view portal draws the Mojave through the north opening" },
+  { re = 'seamless: seam hand-over: door 0x00116424 now staged', label = "at the close pose the north seam is promoted (dwell)" },
+]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (both gates north view)" },
+  { re = 'seamless: behind black', label = "a crossing behind black (both gates north view)" },
+]

@@ -1949,7 +1949,7 @@ pub(crate) fn fight(
             continue;
         }
         let feet = bevy_to_game(g.translation()).to_array();
-        let seam_near = seam_frame.is_some_and(|f| seam_near(&f, feet));
+        let seam_near = seam_frame.is_some_and(|f| seam_near(&f, feet)) && !crate::world::in_view_place(&staged, e);
         if crate::world::in_staged_place(&staged, e) && !seam_near {
             continue;
         }
@@ -2039,10 +2039,35 @@ pub(crate) fn fight(
         }
         // No use is taken over until the fight says so again this frame.
         g.weapon_uses_untaken();
-        for (_, rig, global, _, hold, _, _, flinch, idle, loco) in &actors {
+        for (_, rig, global, vis, hold, dying, corpse, flinch, idle, loco) in &actors {
             let id = rig.reference;
             let me = FormId(id);
-            let Some(&(feet, eyes, scale)) = places.get(&id) else { continue };
+            let Some(&(feet, eyes, scale)) = places.get(&id) else {
+                // Not drawn this frame: a seam redraw hands the actor over and it is
+                // untold for a few ms (#8713), so it never reaches the fighter keep
+                // below and its fight and engage distance would be dropped for good
+                // (the chase after it then holds instead of closing in, `fnv_ai::alert`).
+                // Keep them across the gap, as for a briefly absent target, while the
+                // actor itself stands in the sim, alive and AI on, with its target
+                // still tracked; a dead, dying, despawned or AI-off actor, or one
+                // whose target is gone, falls through to the cleanup as before.
+                if !vis.get() && !dying && !corpse && !g.ai_off(me) && !g.is_out_cold(me)
+                    && g.present(me) && !g.extra.get(&me).is_some_and(|e| e.dead)
+                {
+                    if let Some(aw) = g.awareness.get(me).filter(|a| matches!(a.state, State::Combat | State::Lost)) {
+                        if let Some(x) = f.fighters.get_mut(&id) {
+                            let tracked = aw.targets.contains_key(&x.target);
+                            let alive_present = g.present(x.target) && !g.extra.get(&x.target).is_some_and(|e| e.dead);
+                            if keep_fighter_while_target_absent(x, aw.state, tracked, alive_present, clock) {
+                                g.awareness.aiming.remove(&me);
+                                g.awareness.crouching.remove(&me);
+                                still.push(id);
+                            }
+                        }
+                    }
+                }
+                continue;
+            };
             // ToggleActorsAI or SetActorsAI 0: it does not fight.
             if g.ai_off(me) {
                 continue;

@@ -1,0 +1,22 @@
+[[scenario]]
+name = "seamless-location-both-gates-overlap"
+source = "#8713 (MultiSeam): both seam copies are WastelandNV around openings ~5,600 units apart, so their 5x5 cell sets overlap (grid rows the two outside openings share); a gecko standing in an overlap cell beyond the north gate is drawn once, by the staged (north) copy — the primary wins — and the rule is logged"
+note = "A gecko is made and moved 4,000 units out from the outside north door (0x00116420) into a cell both copies stream; the player stands inside the north gate (6558,4881) heading 40.7 out through it (north staged, east view-only)"
+areas = ["doors", "render"]
+paths = ["engine/nvf-play/src/seamless/**", "engine/nvforever/src/world.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/residents.rs", "engine/nvf-play/src/hitvol.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_SCRIPT = "2:call:player:PlaceAtMe:NVCrGecko:1,2.3:moveto:0xFF000000:0x00116420:0:4000:0", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_SHOTS = "4.5:seamless_location_both_gates_overlap.png" }
+args = ["--play", "--world", "FreesideNorthWorld", "--pos=6558,4881,1030", "--heading", "40.7", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 9
+manual = "seamless_location_both_gates_overlap.png: through the north gate's arch the Mojave road beyond, the gecko standing on it in the overlap cell, drawn once by the staged copy"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "aids ready (both gates overlap)" },
+  { re = '0xFF000000: created by a script \(PlaceAtMe\)', label = "precondition: the gecko is 0xFF000000" },
+  { re = 'seamless: seam staged Location \{ world: 894758.* through door 0x00116424', label = "the north seam staged" },
+  { re = 'seamless: seam view staged Location \{ world: 894758.* through door 0x00116423 \(view-only\)', label = "the east seam drawn view-only" },
+  { re = 'seamless: view copy: [0-9]+ actor\(s\) overlap the staged copy.*primary wins|one body per actor', label = "the overlap rule logged: the staged copy draws overlap actors" },
+  { re = 'portal: on \(door 0x00116424', label = "the staged portal draws through the north opening" },
+]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (both gates overlap)" },
+  { re = 'seamless: behind black', label = "a crossing behind black (both gates overlap)" },
+]

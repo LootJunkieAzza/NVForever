@@ -279,18 +279,39 @@ pub struct WorldRoot;
 #[derive(Component)]
 pub struct StagedRoot;
 
+/// [design, #8713 MultiSeam] The third world root: the view-only second seam copy (the
+/// other gate in reach, drawn through its own opening at its own offset) hangs under
+/// it, on slot C. At the hand-over it trades places with [`StagedRoot`] wholesale
+/// ([`stage_events`]' promotion): the copy that was view-only becomes the staged place
+/// with no restreaming and no pop, its bodies keeping their root entity.
+#[derive(Component)]
+pub struct ViewRoot;
+
 /// [design, #5771] What tells the staged place's entities from the current place's: the
 /// staged root while it holds anything, and the links up to it ([`in_staged_place`]).
-pub(crate) type StagedHold<'w, 's> = (Query<'w, 's, Entity, (With<StagedRoot>, With<Children>)>, Query<'w, 's, &'static ChildOf>);
+/// The view-only seam copy's root ([`ViewRoot`], #8713 MultiSeam) counts as a staged
+/// place too: its bodies stand at a seam offset of their own, which the measuring
+/// systems (detection, fights, hearing, weapons) must not take for this place's
+/// coordinates ([`in_view_place`] tells the two apart where a staged seam's far side
+/// is measured through its opening).
+pub(crate) type StagedHold<'w, 's> = (Query<'w, 's, (Entity, Has<ViewRoot>), (Or<(With<StagedRoot>, With<ViewRoot>)>, With<Children>)>, Query<'w, 's, &'static ChildOf>);
 
-/// [design, #5771] Whether `e` hangs under the staged root: the far side of a seamless door,
-/// drawn ahead, where the player is not. Unloaded, as without seamless doors, its actors
-/// would be measured, fought and heard by nobody here and its lights would light nobody
-/// here; drawn ahead, they stand at their own place's coordinates, which another place's
-/// can share (the Bison Steve hotel's two floors), so what measures who is here leaves
-/// them out (`detection.rs`, `npc_combat.rs`, `use_weapon.rs`, `anim_sounds.rs`).
-pub(crate) fn in_staged_place((root, parents): &StagedHold, e: Entity) -> bool {
-    root.single().is_ok_and(|s| crate::particles::under(e, parents, s))
+/// [design, #5771] Whether `e` hangs under the staged root or the view-only seam copy's:
+/// the far side of a seamless door or seam, drawn ahead, where the player is not.
+/// Unloaded, as without seamless doors, its actors would be measured, fought and heard
+/// by nobody here and its lights would light nobody here; drawn ahead, they stand at
+/// their own place's coordinates, which another place's can share (the Bison Steve
+/// hotel's two floors), so what measures who is here leaves them out (`detection.rs`,
+/// `npc_combat.rs`, `use_weapon.rs`, `anim_sounds.rs`).
+pub(crate) fn in_staged_place((roots, parents): &StagedHold, e: Entity) -> bool {
+    roots.iter().any(|(r, _)| crate::particles::under(e, parents, r))
+}
+
+/// [design, #8713 MultiSeam] Whether `e` hangs under the view-only seam copy's root:
+/// drawn through a gate nobody stands at, never measured, fought or heard, even where
+/// the staged seam's far side is (`in_staged_place` holds for both).
+pub(crate) fn in_view_place((roots, parents): &StagedHold, e: Entity) -> bool {
+    roots.iter().any(|(r, view)| view && crate::particles::under(e, parents, r))
 }
 
 /// The key of an interior's one cell in [`Streamer::loaded`].
@@ -373,6 +394,31 @@ pub struct Streamer {
 /// with the current [`Streamer`]'s ([`Streamer::swap_place`]).
 #[derive(Resource)]
 pub struct StagedStreamer(pub Streamer);
+
+/// [design, #8713 MultiSeam] The view-only seam copy's streamer: the far world around
+/// the other gate's opening, drawn under [`ViewRoot`] at that seam's offset
+/// ([`stream_view`]). Traded whole with [`StagedStreamer`] at the hand-over.
+#[derive(Resource)]
+pub struct ViewStreamer(pub Streamer);
+
+/// [design, #8713 MultiSeam] The view-only seam now drawn: its link (the other gate in
+/// reach, from nvf-play's `SeamViewLink`) and the `managed` set the view streamer
+/// started with, kept so [`stream_view`]'s duplicate-actor filter can rebuild
+/// `managed` without losing what another system manages. `primary` is the staged
+/// seam's link as this side last saw it: when nvf-play stages the seam drawn here
+/// view-only, the door it replaces is this one, whose copy goes on as the view.
+#[derive(Resource, Default, Debug, Clone)]
+pub struct StagedView {
+    pub link: Option<nvf_play::seamless::DoorLink>,
+    pub base_managed: std::collections::HashSet<u32>,
+    pub primary: Option<nvf_play::seamless::DoorLink>,
+}
+
+/// [design, #8713 MultiSeam] The view-only copy's far-world LOD state, built when the
+/// view seam stages and dropped with it; `None` otherwise (mirrors
+/// `crate::lod::StagedLod`).
+#[derive(Resource, Default)]
+pub struct ViewLod(pub Option<crate::lod::LodState>);
 
 /// `base` drawn with the model `path` (a DMDL replacement model) instead of its own.
 pub fn base_object_with_model(base: BaseObject, path: &str) -> BaseObject {
@@ -464,6 +510,10 @@ impl Streamer {
         swap(&mut self.ahead, &mut other.ahead);
         self.ahead.waiting.clear();
         other.ahead.waiting.clear();
+        // Pinned gate cells belong to the current place only; [`pin_seam_gates`] re-pins
+        // the entered world's gates next frame.
+        self.ahead.pinned.clear();
+        other.ahead.pinned.clear();
         swap(&mut self.interior, &mut other.interior);
         swap(&mut self.world, &mut other.world);
         swap(&mut self.buffer, &mut other.buffer);
@@ -557,6 +607,8 @@ pub fn setup_root(mut commands: Commands) {
     commands.spawn((Name::new("World"), WorldRoot, PlaceRoot { slot: Slot::A }, game_to_bevy(), Visibility::default(), ChildOf(parent)));
     let parent = commands.spawn((Name::new("Staged world parent"), Transform::IDENTITY, Visibility::default())).id();
     commands.spawn((Name::new("Staged world"), StagedRoot, PlaceRoot { slot: Slot::A }, game_to_bevy(), Visibility::default(), ChildOf(parent)));
+    let parent = commands.spawn((Name::new("View world parent"), Transform::IDENTITY, Visibility::default())).id();
+    commands.spawn((Name::new("View world"), ViewRoot, PlaceRoot { slot: Slot::A }, game_to_bevy(), Visibility::default(), ChildOf(parent)));
 }
 
 /// [`stream`]'s actor resources and the frame's pace, as one parameter (a system takes at
@@ -694,14 +746,18 @@ fn stream_cells(
     actors: &mut Option<ActorDraw<'_, '_>>,
 ) {
     let CellFrame { start: frame_start, deadline, budgeted, behind_screen, pool_start, pool_travel } = frame;
+    // Pinned cells (a standing seam gate's, [`ReadAhead::pinned`]) are wanted wherever
+    // the camera is: taken out for this call so the streamer can be borrowed freely.
+    let pinned = std::mem::take(&mut streamer.ahead.pinned);
     streamer.centre = Some(centre);
-    let want: HashSet<(i32, i32)> =
+    let mut want: HashSet<(i32, i32)> =
         (-r..=r).flat_map(|dx| (-r..=r).map(move |dy| (centre.0 + dx, centre.1 + dy))).collect();
+    want.extend(pinned.iter().copied());
     let steps = |c: &(i32, i32)| (c.0 - centre.0).abs().max((c.1 - centre.1).abs());
 
     // Unload with one cell of hysteresis, fading out first (fade.rs). A cell still being
     // spawned is dropped at once: it has not been shown.
-    let far: Vec<(i32, i32)> = streamer.loaded.keys().filter(|c| steps(c) > r + 1).copied().collect();
+    let far: Vec<(i32, i32)> = streamer.loaded.keys().filter(|c| steps(c) > r + 1 && !pinned.contains(c)).copied().collect();
     let fading = streamer.fade_secs > 0.0;
     for c in far {
         if fading {
@@ -710,7 +766,7 @@ fn stream_cells(
             retire(commands, &mut streamer.dying, e);
         }
     }
-    let gone: Vec<(i32, i32)> = streamer.spawning.keys().filter(|c| steps(c) > r + 1).copied().collect();
+    let gone: Vec<(i32, i32)> = streamer.spawning.keys().filter(|c| steps(c) > r + 1 && !pinned.contains(c)).copied().collect();
     for c in gone {
         if let Some(sp) = streamer.spawning.remove(&c) {
             retire(commands, &mut streamer.dying, sp.entity);
@@ -849,7 +905,10 @@ fn stream_cells(
             finish_cell(commands, streamer, c, sp, fading);
         }
     }
-    if !streamer.settled && want.iter().all(|c| streamer.loaded.contains_key(c)) {
+    // Settled by the ring around the camera: a pinned gate cell across the world is
+    // wanted and drawn, but its loading does not hold the place unsettled (a loading
+    // screen does not wait for a gate 14,000 units away).
+    if !streamer.settled && want.iter().filter(|c| steps(c) <= r).all(|c| streamer.loaded.contains_key(c)) {
         streamer.settled = true;
         streamer.arrival = None;
         if let Some(line) = streamer.ahead.start.settled_line() {
@@ -859,6 +918,7 @@ fn stream_cells(
             info!("{line}");
         }
     }
+    streamer.ahead.pinned = pinned;
 }
 
 /// [design, #5771] The staged place's cells outdoors: those within this many steps of the
@@ -929,6 +989,112 @@ pub fn stream_staged(
     }
     pace.spent(frame_start.elapsed());
     crate::profile::actor_spawns(s.stats.actors.equipment_spawns - before.0, s.stats.actors.record_spawns - before.1);
+}
+
+/// What [`stream_view`] keeps between frames (its overlap filter's last grids and log).
+#[derive(Default)]
+pub(crate) struct StreamViewLocals {
+    prim_seen: Option<std::collections::HashSet<(i32, i32)>>,
+    overlap_logged: Option<u32>,
+}
+
+/// [design, #8713 MultiSeam] Draw the view-only seam copy under [`ViewRoot`]: the far
+/// world around its opening at [`SEAM_STAGED_RADIUS`], exactly as [`stream_staged`]
+/// draws the staged seam's, so at the hand-over the promoted copy is already the
+/// picture the primary portal will show. Budgeted the same way, only while the current
+/// place is settled and spawning nothing, no loading screen up and a seam staged (the
+/// view copy exists only beside one). What a drop retired is despawned in slices
+/// meanwhile, link or no link. In cell-spawn mode (`manage_actors` off) an actor already
+/// spawned by the primary copy's cells is not spawned again here: one body per actor
+/// [design, #8713]; with residents managing actors the cells spawn none either way and
+/// residents draw the view copy's actors under [`ViewRoot`].
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn stream_view(
+    mut commands: Commands,
+    world: Res<WorldData>,
+    (streamer, staged_s, mut view_s, view_link): (Res<Streamer>, Res<StagedStreamer>, ResMut<ViewStreamer>, Res<StagedView>),
+    (slots, root): (Res<PlaceSlots>, Query<(Entity, &PlaceRoot), With<ViewRoot>>),
+    mut models: ModelCtx,
+    mut terrain: TerrainMaterials,
+    mut water: WaterCtx,
+    mut trees: crate::tree::TreeCtx,
+    mut grass: crate::grass::GrassCtx,
+    (mut emittance, time): (ResMut<crate::emittance::EmittanceState>, Res<Time<Real>>),
+    (actor_world, sim, mut ahead, pace): StreamActors,
+    mut actor_parts: ResMut<ActorParts>,
+    loading: Option<Res<nvf_play::loading::Loading>>,
+    (children, rigs): (Query<&Children>, Query<(Entity, &crate::limbs::ActorRig, &ChildOf)>),
+    mut locals: Local<StreamViewLocals>,
+) {
+    let _span = info_span!("world::stream_view").entered();
+    let s = &mut view_s.0;
+    despawn_dying_up_to(&mut commands, &mut s.dying, &children, (pace.count(DESPAWN_PER_FRAME) / 2).max(1));
+    let Ok((root, root_place)) = root.single() else { return };
+    let Some(link) = view_link.link else {
+        locals.prim_seen = None;
+        if s.dying.is_empty() && root_place.slot != Slot::A {
+            commands.entity(root).insert(PlaceRoot { slot: Slot::A });
+        }
+        return;
+    };
+    if !slots.seam || slots.view.is_none() || !streamer.settled || !streamer.spawning.is_empty() || loading.is_some_and(|l| l.active()) {
+        return;
+    }
+    {
+        // One body per actor, and the staged copy draws it: both copies are the same
+        // far worldspace around openings ~5,600 units apart, so their 5×5 cell sets
+        // overlap; an actor in an overlap cell is in exactly one of `StagedActors` /
+        // `ViewActors` — the staged copy's (the primary wins) [design, #8713 MultiSeam].
+        // With residents, `drawn_in` picks staged before view. In cell-spawn mode the
+        // overlap refs are managed here ([`spawn_ref`] skips them; a body this copy
+        // already spawned for one, the cells streaming at different rates, is taken
+        // away), refreshed when the staged copy's loaded grids change.
+        let grids: std::collections::HashSet<(i32, i32)> = staged_s.0.loaded.keys().copied().collect();
+        if locals.prim_seen.as_ref() != Some(&grids) {
+            let view_grids: std::collections::HashSet<(i32, i32)> = s.loaded.keys().copied().chain(s.spawning.keys().copied()).collect();
+            let mut overlap: std::collections::HashSet<u32> = std::collections::HashSet::new();
+            let pers = world.persistent_in(staged_s.0.world);
+            for g in grids.intersection(&view_grids) {
+                for &r in pers.get(g).into_iter().flatten() {
+                    if world.index.placement(world.lo, world.schema, r).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE")) {
+                        overlap.insert(r);
+                    }
+                }
+            }
+            if !overlap.is_empty() {
+                if !s.manage_actors {
+                    let mut managed = view_link.base_managed.clone();
+                    managed.extend(overlap.iter().copied());
+                    s.managed = managed;
+                    let view_cells: std::collections::HashSet<Entity> = s.loaded.values().copied().chain(s.spawning.values().map(|sp| sp.entity)).collect();
+                    for (e, rig, parent) in &rigs {
+                        if overlap.contains(&rig.reference) && view_cells.contains(&parent.parent()) {
+                            commands.entity(e).despawn();
+                            info!("seamless: actor 0x{:08X} stands in both seam copies' cells: drawn by the staged copy only (primary wins)", rig.reference);
+                        }
+                    }
+                }
+                if locals.overlap_logged != Some(link.door) {
+                    locals.overlap_logged = Some(link.door);
+                    info!("seamless: view copy: {} actor(s) overlap the staged copy's cells; the staged copy draws them (one body per actor)", overlap.len());
+                }
+            }
+            locals.prim_seen = Some(grids);
+        }
+    }
+    let frame_start = std::time::Instant::now();
+    let deadline = frame_start + pace.time(SPAWN_BUDGET) / 2;
+    let before = (s.stats.actors.equipment_spawns, s.stats.actors.record_spawns);
+    let was_settled = s.settled;
+    let mut actors = actor_world.as_deref().map(|w| (w, &mut *actor_parts, sim.as_deref().map(|s| &s.world), &mut *ahead));
+    let [x, y, _] = link.arrival.0;
+    let frame = CellFrame { start: frame_start, deadline, budgeted: true, behind_screen: false, pool_start: false, pool_travel: false };
+    stream_cells(&mut commands, &world, s, root, (cell_of(x, y), SEAM_STAGED_RADIUS), frame, &time.as_generic(), &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors);
+    pace.spent(frame_start.elapsed());
+    crate::profile::actor_spawns(s.stats.actors.equipment_spawns - before.0, s.stats.actors.record_spawns - before.1);
+    if s.settled && !was_settled {
+        info!("seamless: seam view {:?} drawn through door 0x{:08X}: {} cells in {:.0} ms of the main thread over {} frames", link.dest, link.door, s.stats.cells_loaded, s.stats.load_ms, s.stats.spawn_frames);
+    }
 }
 
 /// [design, #5771] [`stream_staged`] for interior `id`: its references' models read ahead
@@ -1318,6 +1484,12 @@ pub struct ReadAhead {
     listed: HashMap<(i32, i32), CellAhead>,
     /// When each cell wanted for drawing was first found not ready (seconds).
     waiting: HashMap<(i32, i32), f64>,
+    /// Cells always wanted, beyond the ring around the camera: the cells of the
+    /// standing seam gates in this worldspace (owner 2026-12-19: a gate seen from
+    /// across Freeside must already stand drawn — and so open, its rig registering
+    /// and resting open — not arrive closed in the distant view when its cell
+    /// streams in). Set by [`pin_seam_gates`]; empty with the row off or indoors.
+    pub pinned: Vec<(i32, i32)>,
     /// The start's cells read ahead on the read pool ([`start_pool_prep`]).
     start: StartPrep,
     /// The last travel's cells, waiting for the read pool behind its screen
@@ -1604,14 +1776,15 @@ fn read_ahead_cells_with(
     ahead.switch_world(world_id);
     let steps = |c: &(i32, i32)| (c.0 - centre.0).abs().max((c.1 - centre.1).abs());
     // A listing dropped before it began never runs (its task's drop gives it up on the read
-    // pool, `nvf_assets::read_pool::spawn_at`).
-    ahead.listing.retain(|c, _| steps(c) <= ring + 1);
+    // pool, `nvf_assets::read_pool::spawn_at`). Pinned cells (a seam gate's, across the
+    // world) stay listed however far the ring is from them.
+    ahead.listing.retain(|c, _| steps(c) <= ring + 1 || ahead.pinned.contains(c));
     // [design] #3082: what a cell left behind was read ahead for (its landscape, the
     // smoothed surface and every quadrant's meshes, all CPU data, no asset handles) is
     // freed on a worker thread. A crossing leaves a row of the outer ring's cells, mostly
     // never loaded; freeing them here took 9-16 ms of the frame [observed 2026-11-19,
     // `profile hitch` spans, stress tour Goodsprings-Primm at --step 2048].
-    let far: Vec<(i32, i32)> = ahead.listed.keys().filter(|c| steps(c) > ring + 1).copied().collect();
+    let far: Vec<(i32, i32)> = ahead.listed.keys().filter(|c| steps(c) > ring + 1 && !ahead.pinned.contains(c)).copied().collect();
     let left: Vec<CellAhead> = far.iter().filter_map(|c| ahead.listed.remove(c)).collect();
     if !left.is_empty() {
         // [design] The models the cells left behind asked for and that are still waiting
@@ -1623,14 +1796,20 @@ fn read_ahead_cells_with(
         }
         nvf_assets::read_pool::read_pool().spawn(async move { drop(left) }).detach();
     }
-    ahead.waiting.retain(|c, _| steps(c) <= ring);
+    ahead.waiting.retain(|c, _| steps(c) <= ring || ahead.pinned.contains(c));
     // Made for the first cell begun here, shared by the rest (`warm_cell_textures`).
     let mut warmer: Option<nvf_assets::TextureWarmer> = None;
     // [design] The model overrides copied once for the listings begun here, and only when
     // one begins: most frames begin none, and copying the map each frame was wasted.
     let mut shared_overrides: Option<Option<std::sync::Arc<HashMap<u32, String>>>> = None;
     if start {
-        for c in read_ahead_order(centre, inner, ring) {
+        let mut cells = read_ahead_order(centre, inner, ring);
+        // Pinned cells beyond the ring (a seam gate's cell across the world) are listed
+        // with the ring's, at their own (far) priority: a gate's cell is few, and the cell
+        // itself stays wanted however far the camera is.
+        let extra: Vec<(i32, i32)> = ahead.pinned.iter().filter(|c| !cells.contains(c)).copied().collect();
+        cells.extend(extra);
+        for c in cells {
             if skip(&c) || ahead.listing.contains_key(&c) || ahead.listed.contains_key(&c) || late() {
                 continue;
             }
@@ -2878,17 +3057,65 @@ impl Plugin for SeamlessWorldPlugin {
             // The frame `nvf_play::loading` sends the travel (PlaySet::Input), before `travel`.
             .add_systems(Update, release_on_travel.after(nvf_play::PlaySet::Input).before(travel))
             // The staged place's cells take their fade ranges as they load, as `fade::fade_cells`
-            // (in main.rs's chain) gives the current place's theirs.
-            .add_systems(Update, (stream_staged.run_if(world_not_held), crate::fade::fade_staged_cells, staged_render).chain().after(stream).after(stage_events))
+            // (in main.rs's chain) gives the current place's theirs. The view-only seam
+            // copy streams beside it (#8713 MultiSeam).
+            .add_systems(Update, (stream_staged.run_if(world_not_held), stream_view.run_if(world_not_held), crate::fade::fade_staged_cells, crate::fade::fade_view_cells, staged_render).chain().after(stream).after(stage_events))
+            .add_systems(Update, pin_seam_gates.before(stream))
             // Once every body of the frame is in and the roots are traded, for the next
             // frame's hit volumes (nvf-play `hitvol`).
-            .add_systems(PostUpdate, staged_actors);
+            .add_systems(PostUpdate, (staged_actors, view_actors));
     }
 }
 
 /// The staged streamer, empty, with the current one's settings.
 fn init_staged_streamer(mut commands: Commands, streamer: Res<Streamer>) {
     commands.insert_resource(StagedStreamer(streamer.staged_copy()));
+    // The view-only seam copy's streamer and state (#8713 MultiSeam), empty likewise.
+    commands.insert_resource(ViewStreamer(streamer.staged_copy()));
+    commands.insert_resource(StagedView::default());
+    commands.insert_resource(ViewLod::default());
+}
+
+/// Pin the standing seam gates' cells in the current streamer (owner 2026-12-19: a
+/// gate seen from across Freeside stands closed-as-stored until its cell streams in,
+/// because only a drawn rig registers in `Doors` and rests open). While the
+/// `seamless-locations` seam is in effect outdoors, the cells of this worldspace's
+/// seam gates are always wanted ([`ReadAhead::pinned`]): their rigs spawn and rest
+/// open at any distance, and the distant view cuts them out. A gate's cell is taken
+/// from its placed reference's position and from its opening's frame centre (the two
+/// are a model's width apart and can straddle a cell boundary; the persistent map
+/// alone did not hold these gates (their rigs never registered from across the city).
+/// Indoors, with the row off, or in a worldspace no gate stands in, nothing is pinned.
+fn pin_seam_gates(world: Res<WorldData>, script: Option<Res<nvf_play::script::ScriptState>>, sim: Option<Res<nvf_play::sim::SimState>>, frames: Option<Res<nvf_play::seamless::seam::SeamFrames>>, mut streamer: ResMut<Streamer>) {
+    let active = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.seams.active);
+    let mut cells: Vec<(i32, i32)> = Vec::new();
+    let mut pin = |c: (i32, i32)| {
+        if !cells.contains(&c) {
+            cells.push(c);
+        }
+    };
+    if active && streamer.interior.is_none() {
+        let persistent = world.persistent_in(streamer.world);
+        for gate in nvf_play::seamless::seam::SEAM_GATES {
+            if let Some((cell, _)) = persistent.iter().find(|(_, refs)| refs.contains(&gate.gate)) {
+                pin(*cell);
+            }
+            // The gate stands in its door's worldspace (`gate.door` is that side's door).
+            let Some(seam) = frames.as_deref().and_then(|f| f.table.iter().find(|s| s.door.0 == gate.door)) else { continue };
+            if seam.world.0 != streamer.world {
+                continue;
+            }
+            if let Some(r) = sim.as_deref().and_then(|s| s.refs.get(fnv_sim::FormId(gate.gate))) {
+                pin(cell_of(r.pos[0], r.pos[1]));
+            }
+            if let Some(f) = frames.as_deref().and_then(|f| f.frames.get(&gate.door)) {
+                pin(cell_of(f.origin[0], f.origin[1]));
+            }
+        }
+    }
+    if streamer.ahead.pinned != cells {
+        streamer.ahead.pinned = cells;
+    }
 }
 
 /// [design, #5771] A seamless crossing (`nvf_play::seamless::PlaceSwap`) on the render
@@ -2898,7 +3125,7 @@ fn init_staged_streamer(mut commands: Commands, streamer: Res<Streamer>) {
 /// [`StagedRoot`] (each keeping its place's entities and slot) and [`PlaceSlots`] follows
 /// them, and the sky's interior lighting and grade and the distant LOD follow the new
 /// current place as [`travel`] sets them. Nothing is despawned, nothing loads.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn apply_place_swap(
     mut commands: Commands,
     mut swaps: MessageReader<PlaceSwap>,
@@ -2913,7 +3140,8 @@ pub fn apply_place_swap(
     parents: Query<&ChildOf>,
     mut slots: ResMut<PlaceSlots>,
     current: Query<(Entity, &PlaceRoot), With<WorldRoot>>,
-    staged_root: Query<(Entity, &PlaceRoot), With<StagedRoot>>,
+    (staged_root, view_roots): (Query<(Entity, &PlaceRoot), With<StagedRoot>>, Query<Entity, With<ViewRoot>>),
+    (mut view_streamer, mut staged_view, mut view_lod): (Option<ResMut<ViewStreamer>>, Option<ResMut<StagedView>>, Option<ResMut<ViewLod>>),
 ) {
     let Some(swap) = swaps.read().last().copied() else { return };
     let (Ok((left, left_place)), Ok((entered, entered_place))) = (current.single(), staged_root.single()) else { return };
@@ -2928,7 +3156,7 @@ pub fn apply_place_swap(
     }
     commands.entity(left).remove::<WorldRoot>().insert(StagedRoot);
     commands.entity(entered).remove::<StagedRoot>().insert(WorldRoot);
-    *slots = PlaceSlots { current: entered_place.slot, staged: Some(left_place.slot), seam: slots.seam };
+    *slots = PlaceSlots { current: entered_place.slot, staged: Some(left_place.slot), seam: slots.seam, view: slots.view };
     if let Some(off) = swap.offset {
         // A seam walk-through (#8713): the image does not move. The new current
         // root's parent back to identity, the new staged root's parent to the
@@ -2950,9 +3178,22 @@ pub fn apply_place_swap(
             if let Some(far) = staged_lod.0.take() {
                 let mut cur = std::mem::replace(&mut *lod, far);
                 lod.offset = [0.0; 3];
+                // The place entered is the current place now: its LOD roams again.
+                lod.centre_override = None;
                 cur.offset = [-off[0], -off[1], -off[2]];
+                // The place left is the staged copy now: pin its LOD at the centre it
+                // was last chosen for in its own frame (the gate just crossed, #8713).
+                cur.centre_override = cur.chosen_centre();
                 staged_lod.0 = Some(cur);
             }
+        }
+        // The view-only copy was drawn in the world just crossed into, at the other
+        // gate's offset there: it goes now (retired, despawned in slices by
+        // `stream_view`); the reconcile in `stage_events` restages the other gate of
+        // the world entered, if one is in reach [design, #8713 MultiSeam].
+        if let (Some(vstream), Some(vs), Ok(vroot)) = (view_streamer.as_deref_mut(), staged_view.as_deref_mut(), view_roots.single()) {
+            let vparent = parents.get(vroot).ok().map(|c| c.parent());
+            drop_view(&mut commands, &mut vstream.0, &streamer, vs, view_lod.as_deref_mut(), &mut slots, vroot, vparent);
         }
     }
     let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
@@ -3054,6 +3295,198 @@ fn drop_staged_layers(
     }
 }
 
+/// [design, #8713 MultiSeam] Drop the view-only seam copy: its cells retired (hidden
+/// now, despawned in slices by [`stream_view`]), its LOD dropped, the view root back
+/// to slot A under an identity parent, [`PlaceSlots::view`] empty.
+#[allow(clippy::too_many_arguments)]
+fn drop_view(
+    commands: &mut Commands,
+    view_streamer: &mut Streamer,
+    config: &Streamer,
+    staged_view: &mut StagedView,
+    view_lod: Option<&mut ViewLod>,
+    slots: &mut PlaceSlots,
+    view_root: Entity,
+    view_parent: Option<Entity>,
+) {
+    release_staged(commands, view_streamer, config);
+    if let Some(vl) = view_lod {
+        if let Some(s) = vl.0.as_mut() {
+            s.set_enabled(commands, false);
+        }
+        vl.0 = None;
+    }
+    staged_view.link = None;
+    staged_view.base_managed.clear();
+    slots.view = None;
+    commands.entity(view_root).insert(PlaceRoot { slot: Slot::A });
+    if let Some(p) = view_parent {
+        commands.entity(p).insert(Transform::IDENTITY);
+    }
+}
+
+/// [design, #8713 MultiSeam] Start drawing `link`'s far side view-only under the view
+/// root at its own offset, with its own far LOD (mirrors the seam branch of
+/// [`stage_events`]). The caller dropped any previous view copy first.
+#[allow(clippy::too_many_arguments)]
+fn start_view(
+    commands: &mut Commands,
+    world: &WorldData,
+    view_streamer: &mut Streamer,
+    staged_view: &mut StagedView,
+    view_lod: Option<&mut ViewLod>,
+    lod: Option<&crate::lod::LodState>,
+    game_data: Option<&nvf_assets::GameData>,
+    slots: &mut PlaceSlots,
+    view_root: Entity,
+    view_parent: Option<Entity>,
+    link: nvf_play::seamless::DoorLink,
+) {
+    staged_view.base_managed = view_streamer.managed.clone();
+    view_streamer.world = link.dest.world;
+    view_streamer.interior = None;
+    if let Some(p) = view_parent {
+        commands.entity(p).insert(seam_parent_transform(link.offset));
+    }
+    commands.entity(view_root).insert(PlaceRoot { slot: Slot::C });
+    slots.view = Some(Slot::C);
+    staged_view.link = Some(link);
+    if let (Some(vl), Some(lod)) = (view_lod, lod) {
+        let mut far = crate::lod::LodState::new_for(world, link.dest.world, lod.settings, lod.enabled, None, view_root);
+        far.offset = link.offset;
+        // Pin the far LOD at the arrival cell: chosen once at staging, never
+        // re-centred on the roaming camera (#8713).
+        far.centre_override = Some(cell_of(link.arrival.0[0], link.arrival.0[1]));
+        if let Some(gd) = game_data {
+            far = far.with_origin(crate::lod::named_grid_origin(gd, &crate::lod::lod_world_name(world.index, link.dest.world)));
+        }
+        vl.0 = Some(far);
+    }
+    info!("seamless: seam view staged {:?} through door 0x{:08X} (view-only)", link.dest, link.door);
+}
+
+/// [design, #8713 MultiSeam] The hand-over: the seam that was view-only is now the
+/// staged one (nvf-play traded it when it became a quarter nearer). The two copies
+/// trade wholesale — streamers, root markers and slots, LOD states — so both gates'
+/// pictures stay exactly as drawn: the promoted copy's portal quad gives way to the
+/// primary's once nvf-play reports it ready, and the place left goes on as the view
+/// copy if its gate is still the wanted view (`want`), else its cells go. Bodies under
+/// either root keep their entity (the roots trade markers, not places); the roots'
+/// children are retagged to their new slots. The staged distant layers are rebuilt for
+/// the new seam, as a restaging builds them. Returns whether the trade happened (the
+/// caller then skips the [`StageEvent::Release`] of the door traded away: its copy
+/// lives on here, in one role or the other).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn promote_view(
+    commands: &mut Commands,
+    config: &Streamer,
+    staged: &mut StagedStreamer,
+    view_streamer: &mut ViewStreamer,
+    staged_view: &mut StagedView,
+    mut staged_lod: Option<&mut crate::lod::StagedLod>,
+    mut view_lod: Option<&mut ViewLod>,
+    (mut s_imposters, mut s_distant, mut s_lights): (Option<&mut crate::imposters::StagedImposters>, Option<&mut crate::distant_objects::StagedDistantObjects>, Option<&mut crate::distant_lights::StagedDistantLights>),
+    slots: &mut PlaceSlots,
+    render: &mut StagedRender,
+    staged_root: Entity,
+    view_root: Entity,
+    view_parent: Option<Entity>,
+    seam_parent: Option<Entity>,
+    (children, layered): (&Query<&Children>, &Query<(), Layered>),
+    old: nvf_play::seamless::DoorLink,
+    new: nvf_play::seamless::DoorLink,
+    want: Option<nvf_play::seamless::DoorLink>,
+) -> bool {
+    if staged_view.link.map(|l| (l.door, l.dest)) != Some((new.door, new.dest)) {
+        return false;
+    }
+    std::mem::swap(&mut staged.0, &mut view_streamer.0);
+    // The roots trade markers and slots; their parents are set to each copy's
+    // offset in the match below (the east bodies, now view-only, under the
+    // staged_root entity; the new bodies, now staged, under view_root),
+    // whatever the parents carried before.
+    commands.entity(staged_root).remove::<StagedRoot>().insert((ViewRoot, PlaceRoot { slot: Slot::C }));
+    commands.entity(view_root).remove::<ViewRoot>().insert((StagedRoot, PlaceRoot { slot: Slot::A }));
+    place_layers::retag(commands, view_root, Slot::C, Slot::A, children, layered, |_| false);
+    place_layers::retag(commands, staged_root, Slot::A, Slot::C, children, layered, |_| false);
+    // The LOD states trade with their chunks (each state's root follows its chunks'
+    // root entity, now traded).
+    if let (Some(a), Some(b)) = (staged_lod.as_mut(), view_lod.as_mut()) {
+        std::mem::swap(&mut a.0, &mut b.0);
+        if let Some(s) = a.0.as_mut() {
+            s.root = view_root;
+        }
+        if let Some(s) = b.0.as_mut() {
+            s.root = staged_root;
+        }
+    }
+    // The far world's distant layers for the new seam, rebuilt as a restaging does
+    // ([`drop_staged_layers`] inlined: these are reborrows, taken again below).
+    if let Some(r) = s_imposters.as_mut() {
+        if let Some(s) = r.0.as_mut() {
+            s.clear(commands);
+        }
+        r.0 = None;
+    }
+    if let Some(r) = s_distant.as_mut() {
+        if let Some(s) = r.0.as_mut() {
+            s.clear_all(commands);
+        }
+        r.0 = None;
+    }
+    if let Some(r) = s_lights.as_mut() {
+        if let Some(s) = r.0.as_mut() {
+            s.despawn_entity(commands);
+        }
+        r.0 = None;
+    }
+    if let Some(r) = s_imposters {
+        r.0 = Some(crate::imposters::Imposters::staged_for(new.offset));
+    }
+    if let Some(r) = s_distant {
+        r.0 = Some(crate::distant_objects::DistantState::for_world(new.dest.world, staged.0.travels));
+    }
+    if let Some(r) = s_lights {
+        r.0 = Some(crate::distant_lights::DistantLights::for_world(new.dest.world, staged.0.travels, new.offset));
+    }
+    *render = StagedRender { dest: Some(new.dest), settled: staged.0.settled, declined: None };
+    slots.staged = Some(Slot::A);
+    slots.seam = true;
+    match want.filter(|w| w.door == old.door && w.dest == old.dest) {
+        Some(w) => {
+            // The place left goes on view-only, its cells and LOD already drawn.
+            staged_view.base_managed = view_streamer.0.managed.clone();
+            staged_view.link = Some(w);
+            slots.view = Some(Slot::C);
+            if let Some(p) = seam_parent {
+                commands.entity(p).insert(seam_parent_transform(w.offset));
+            }
+            if let Some(p) = view_parent {
+                commands.entity(p).insert(seam_parent_transform(new.offset));
+            }
+            info!("seamless: seam hand-over: door 0x{:08X} now staged (was view-only), door 0x{:08X} now view-only", new.door, old.door);
+        }
+        None => {
+            release_staged(commands, &mut view_streamer.0, config);
+            if let Some(vl) = view_lod {
+                if let Some(s) = vl.0.as_mut() {
+                    s.set_enabled(commands, false);
+                }
+                vl.0 = None;
+            }
+            staged_view.link = None;
+            staged_view.base_managed.clear();
+            slots.view = None;
+            commands.entity(staged_root).insert(PlaceRoot { slot: Slot::A });
+            if let Some(p) = view_parent {
+                commands.entity(p).insert(seam_parent_transform(new.offset));
+            }
+            info!("seamless: seam hand-over: door 0x{:08X} now staged (was view-only)", new.door);
+        }
+    }
+    true
+}
+
 /// [design, #5771] Follow the staged place's life on the render side
 /// (`nvf_play::seamless::StageEvent`, after this frame's swap):
 /// - `Stage`: what was staged goes ([`release_staged`]); the staged root takes the slot of
@@ -3072,25 +3505,69 @@ fn drop_staged_layers(
 pub fn stage_events(
     mut commands: Commands,
     mut events: MessageReader<StageEvent>,
-    world: Res<WorldData>,
-    streamer: Res<Streamer>,
+    (world, streamer): (Res<WorldData>, Res<Streamer>),
     mut staged: ResMut<StagedStreamer>,
-    mut render: ResMut<StagedRender>,
-    mut slots: ResMut<PlaceSlots>,
-    script: Option<Res<nvf_play::script::ScriptState>>,
+    (mut render, mut slots): (ResMut<StagedRender>, ResMut<PlaceSlots>),
+    (script, game_data): (Option<Res<nvf_play::script::ScriptState>>, Option<Res<nvf_assets::GameData>>),
     lod: Option<Res<crate::lod::LodState>>,
     mut staged_lod: Option<ResMut<crate::lod::StagedLod>>,
-    game_data: Option<Res<nvf_assets::GameData>>,
     current: Query<Entity, With<WorldRoot>>,
-    staged_root: Query<Entity, With<StagedRoot>>,
+    (staged_root, view_roots): (Query<Entity, With<StagedRoot>>, Query<Entity, With<ViewRoot>>),
     parents: Query<&ChildOf>,
     (children, layered): (Query<&Children>, Query<(), Layered>),
     (mut s_imposters, mut s_distant, mut s_lights): (Option<ResMut<crate::imposters::StagedImposters>>, Option<ResMut<crate::distant_objects::StagedDistantObjects>>, Option<ResMut<crate::distant_lights::StagedDistantLights>>),
+    (mut view_streamer, mut staged_view, mut view_lod): (Option<ResMut<ViewStreamer>>, Option<ResMut<StagedView>>, Option<ResMut<ViewLod>>),
+    (placed, view_link): (Option<Res<nvf_play::seamless::Staged>>, Option<Res<nvf_play::seamless::stage::SeamViewLink>>),
 ) {
     let (Ok(current), Ok(staged_root)) = (current.single(), staged_root.single()) else { return };
     let seam_parent = parents.get(staged_root).ok().map(|c| c.parent());
+    let view_root_e = view_roots.single().ok();
+    let view_parent = view_root_e.and_then(|e| parents.get(e).ok().map(|c| c.parent()));
+    // The hand-over (#8713 MultiSeam), before this frame's messages: if the staged
+    // seam is now the one drawn view-only, the two copies trade wholesale, so neither
+    // gate's picture changes. The `Release` of the door traded away and the `Stage` of
+    // the door taken, read below, are then stale and skipped: the place is staged and
+    // settled already, and unsettling it would hide its portal for the frames it
+    // takes to settle again (the picture would pop at the hand-over).
+    let mut promoted = false;
+    let mut promoted_to: Option<nvf_play::seamless::DoorLink> = None;
+    if let (Some(vs), _, Some(place)) = (staged_view.as_deref(), view_streamer.as_deref(), placed.as_deref()) {
+        if let (Some(vlink), Some(plink), Some(was)) = (vs.link, place.place.map(|p| p.link), vs.primary) {
+            if slots.seam && vlink.door == plink.door && vlink.dest == plink.dest && was.door != plink.door {
+                // The door traded away is the staged seam this side saw last (`was`);
+                // its copy goes on as the view when stage.rs still wants that seam so.
+                let want = view_link.as_deref().and_then(|v| v.0).filter(|w| w.door == was.door && w.dest == was.dest);
+                if let (Some(vs), Some(vstream), Some(vroot)) = (staged_view.as_deref_mut(), view_streamer.as_deref_mut(), view_root_e) {
+                    promoted = promote_view(
+                        &mut commands,
+                        &streamer,
+                        &mut staged,
+                        vstream,
+                        vs,
+                        staged_lod.as_deref_mut(),
+                        view_lod.as_deref_mut(),
+                        (s_imposters.as_deref_mut(), s_distant.as_deref_mut(), s_lights.as_deref_mut()),
+                        &mut slots,
+                        &mut render,
+                        staged_root,
+                        vroot,
+                        view_parent,
+                        seam_parent,
+                        (&children, &layered),
+                        was,
+                        plink,
+                        want,
+                    );
+                    if promoted {
+                        promoted_to = Some(plink);
+                    }
+                }
+            }
+        }
+    }
     for ev in events.read() {
         match *ev {
+            StageEvent::Stage(link) if promoted_to.is_some_and(|p| p.door == link.door && p.dest == link.dest) => continue,
             StageEvent::Stage(link) if render.dest == Some(link.dest) => {
                 if link.dest.interior.is_none() {
                     staged.0.settled = false;
@@ -3128,6 +3605,9 @@ pub fn stage_events(
                     if let (Some(staged_lod), Some(lod)) = (staged_lod.as_deref_mut(), lod.as_deref()) {
                         let mut far = crate::lod::LodState::new_for(&world, link.dest.world, lod.settings, lod.enabled, None, staged_root);
                         far.offset = off;
+                        // Pin the far LOD at the arrival cell: chosen once at staging,
+                        // never re-centred on the roaming camera (#8713).
+                        far.centre_override = Some(cell_of(link.arrival.0[0], link.arrival.0[1]));
                         if let Some(gd) = game_data.as_deref() {
                             far = far.with_origin(crate::lod::named_grid_origin(gd, &crate::lod::lod_world_name(world.index, link.dest.world)));
                         }
@@ -3157,6 +3637,12 @@ pub fn stage_events(
             }
             StageEvent::Restaged(link) => *render = StagedRender { dest: Some(link.dest), settled: staged.0.settled, declined: None },
             StageEvent::Release { dest } => {
+                // The hand-over above traded the copies: this release is the door
+                // traded away, whose place lives on (staged or view-only). Skip it.
+                if promoted {
+                    promoted = false;
+                    continue;
+                }
                 let was_seam = slots.seam;
                 release_staged(&mut commands, &mut staged.0, &streamer);
                 drop_staged_layers(&mut commands, s_imposters.as_deref_mut(), s_distant.as_deref_mut(), s_lights.as_deref_mut());
@@ -3172,6 +3658,35 @@ pub fn stage_events(
                 }
             }
         }
+    }
+    // Reconcile the view-only copy with the seam stage.rs wants now (#8713 MultiSeam):
+    // beside a staged seam only, at its own offset, never the staged seam itself. A
+    // copy already drawing the wanted seam stays as it is.
+    if let (Some(vstream), Some(vs), Some(vroot)) = (view_streamer.as_deref_mut(), staged_view.as_deref_mut(), view_root_e) {
+        let primary_seam = slots.seam
+            && slots.staged.is_some()
+            && placed.as_deref().and_then(|p| p.place.as_ref()).is_some_and(|p| {
+                script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.seams.of_door(fnv_sim::FormId(p.link.door)).is_some())
+            });
+        let want = if primary_seam {
+            view_link.as_deref().and_then(|v| v.0).filter(|l| {
+                let primary_door = placed.as_deref().and_then(|p| p.place.as_ref()).map(|p| p.link.door);
+                l.door != primary_door.unwrap_or(0) && l.dest.world != world.world && l.dest.interior.is_none()
+            })
+        } else {
+            None
+        };
+        let cur = vs.link;
+        let keep = matches!((cur, want), (Some(c), Some(w)) if c.door == w.door && c.dest == w.dest);
+        if !keep {
+            if cur.is_some() {
+                drop_view(&mut commands, &mut vstream.0, &streamer, vs, view_lod.as_deref_mut(), &mut slots, vroot, view_parent);
+            }
+            if let Some(w) = want {
+                start_view(&mut commands, &world, &mut vstream.0, vs, view_lod.as_deref_mut(), lod.as_deref(), game_data.as_deref(), &mut slots, vroot, view_parent, w);
+            }
+        }
+        vs.primary = placed.as_deref().and_then(|p| p.place.as_ref()).map(|p| p.link);
     }
 }
 
@@ -3190,6 +3705,8 @@ pub fn release_on_travel(
     parents: Query<&ChildOf>,
     mut staged_lod: Option<ResMut<crate::lod::StagedLod>>,
     (mut s_imposters, mut s_distant, mut s_lights): (Option<ResMut<crate::imposters::StagedImposters>>, Option<ResMut<crate::distant_objects::StagedDistantObjects>>, Option<ResMut<crate::distant_lights::StagedDistantLights>>),
+    (mut view_streamer, mut staged_view, mut view_lod): (Option<ResMut<ViewStreamer>>, Option<ResMut<StagedView>>, Option<ResMut<ViewLod>>),
+    view_roots: Query<Entity, With<ViewRoot>>,
 ) {
     if travels.read().count() == 0 {
         return;
@@ -3207,6 +3724,14 @@ pub fn release_on_travel(
         staged_lod.0 = None;
     }
     despawn_all_dying(&mut commands, &mut staged.0.dying);
+    // The view-only copy goes with the staged place (#8713 MultiSeam).
+    if let (Some(vstream), Some(vs), Ok(vroot)) = (view_streamer.as_deref_mut(), staged_view.as_deref_mut(), view_roots.single()) {
+        if vs.link.is_some() {
+            let vparent = parents.get(vroot).ok().map(|c| c.parent());
+            drop_view(&mut commands, &mut vstream.0, &streamer, vs, view_lod.as_deref_mut(), &mut slots, vroot, vparent);
+            despawn_all_dying(&mut commands, &mut vstream.0.dying);
+        }
+    }
     if let Ok(root) = staged_root.single() {
     let seam_parent = parents.get(root).ok().map(|c| c.parent());
         unstage(&mut commands, root, seam_parent, &mut slots, &mut render);
@@ -3263,6 +3788,29 @@ pub fn staged_actors(
         let s = &staged.0;
         let staged_cell = |e: Entity| s.loaded.values().any(|&c| c == e) || s.spawning.values().any(|sp| sp.entity == e);
         now.extend(rigs.iter().filter(|(_, p)| p.parent() == root || staged_cell(p.parent())).map(|(r, _)| r.reference));
+    }
+    if out.0 != *now {
+        std::mem::swap(&mut out.0, &mut *now);
+    }
+}
+
+/// [design, #8713 MultiSeam] The actors whose bodies are drawn under the view-only
+/// seam copy's root or its cells (`nvf_play::seamless::stage::ViewActors`, which
+/// nvf-play keeps out of both physics worlds' hit volumes and blocks: a view-only
+/// body is seen, never fought). Mirrors [`staged_actors`]; at the hand-over the sets
+/// trade by themselves, the bodies staying under their roots.
+pub fn view_actors(
+    rigs: Query<(&crate::limbs::ActorRig, &ChildOf)>,
+    view_root: Query<(Entity, Has<Children>), With<ViewRoot>>,
+    view: Res<ViewStreamer>,
+    mut out: ResMut<nvf_play::seamless::stage::ViewActors>,
+    mut now: Local<HashSet<u32>>,
+) {
+    now.clear();
+    if let Ok((root, true)) = view_root.single() {
+        let s = &view.0;
+        let view_cell = |e: Entity| s.loaded.values().any(|&c| c == e) || s.spawning.values().any(|sp| sp.entity == e);
+        now.extend(rigs.iter().filter(|(_, p)| p.parent() == root || view_cell(p.parent())).map(|(r, _)| r.reference));
     }
     if out.0 != *now {
         std::mem::swap(&mut out.0, &mut *now);
@@ -4104,6 +4652,7 @@ pub fn draw_waiting_actors(
     mut commands: Commands,
     mut streamer: ResMut<Streamer>,
     staged: Option<ResMut<StagedStreamer>>,
+    view: Option<ResMut<ViewStreamer>>,
     actor_world: Option<Res<crate::actors::ActorWorld>>,
     mut ahead: ResMut<crate::readahead::ReadAhead>,
     sim: Option<Res<nvf_play::sim::SimState>>,
@@ -4111,12 +4660,13 @@ pub fn draw_waiting_actors(
     mut models: ModelCtx,
 ) {
     let mut staged = staged.filter(|s| !s.0.waiting.is_empty());
-    if streamer.waiting.is_empty() && staged.is_none() {
+    let mut view = view.filter(|v| !v.0.waiting.is_empty());
+    if streamer.waiting.is_empty() && staged.is_none() && view.is_none() {
         return;
     }
     let Some(aw) = actor_world.as_deref() else { return };
     let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
-    for (is_primary, s) in std::iter::once((true, &mut *streamer)).chain(staged.as_deref_mut().map(|s| (false, &mut s.0))) {
+    for (is_primary, s) in std::iter::once((true, &mut *streamer)).chain(staged.as_deref_mut().map(|s| (false, &mut s.0))).chain(view.as_deref_mut().map(|v| (false, &mut v.0))) {
         let before = (s.stats.actors.equipment_spawns, s.stats.actors.record_spawns);
         let deadline = if is_primary && s.interior.is_some() {
             let Some(deadline) = s.ahead.interior_deadline.take() else { continue };
@@ -5083,7 +5633,7 @@ pub(crate) mod tests {
             .insert_resource(here)
             .insert_resource(StagedStreamer(there))
             .init_resource::<StagedRender>()
-            .insert_resource(PlaceSlots { seam: false, current, staged });
+            .insert_resource(PlaceSlots { seam: false, view: None, current, staged });
         let world = app.world_mut();
         let roots = (world.spawn((WorldRoot, PlaceRoot { slot: current })).id(), world.spawn((StagedRoot, PlaceRoot { slot: staged.unwrap_or(Slot::A) })).id());
         (app, roots.0, roots.1)
@@ -5125,7 +5675,7 @@ pub(crate) mod tests {
         app.world_mut().write_message(StageEvent::Stage(door_link(0x10, SALOON)));
         app.update();
         assert_eq!((slot(&app, current), slot(&app, root)), (Slot::B, Slot::C));
-        assert_eq!(*app.world().resource::<PlaceSlots>(), PlaceSlots { seam: false, current: Slot::B, staged: Some(Slot::C) });
+        assert_eq!(*app.world().resource::<PlaceSlots>(), PlaceSlots { seam: false, view: None, current: Slot::B, staged: Some(Slot::C) });
         let s = &app.world().resource::<StagedStreamer>().0;
         assert_eq!(s.interior, SALOON.interior);
         assert!(s.loaded.is_empty() && s.dying == [street], "the street goes");
@@ -5143,7 +5693,7 @@ pub(crate) mod tests {
         app.world_mut().write_message(StageEvent::Stage(door_link(0x10, OUTSIDE)));
         app.update();
         assert_eq!((slot(&app, current), slot(&app, root)), (Slot::B, Slot::A));
-        assert_eq!(*app.world().resource::<PlaceSlots>(), PlaceSlots { seam: false, current: Slot::B, staged: Some(Slot::A) });
+        assert_eq!(*app.world().resource::<PlaceSlots>(), PlaceSlots { seam: false, view: None, current: Slot::B, staged: Some(Slot::A) });
         assert!(app.world().get::<place_layers::Retag>(shape).is_some(), "the interior's meshes take B's layers");
         assert_eq!(app.world().resource::<StagedStreamer>().0.interior, None);
         assert_eq!(report(&app), (Some(OUTSIDE), false, None));
@@ -5160,7 +5710,7 @@ pub(crate) mod tests {
         app.world_mut().write_message(StageEvent::Stage(door_link(0x10, strip)));
         app.update();
         assert_eq!(report(&app), (None, false, Some(strip)));
-        assert_eq!((slot(&app, root), *app.world().resource::<PlaceSlots>()), (Slot::A, PlaceSlots { seam: false, current: Slot::B, staged: None }));
+        assert_eq!((slot(&app, root), *app.world().resource::<PlaceSlots>()), (Slot::A, PlaceSlots { seam: false, view: None, current: Slot::B, staged: None }));
         let s = &app.world().resource::<StagedStreamer>().0;
         assert!(s.loaded.is_empty() && s.interior.is_none() && s.dying == [back_room], "what was staged goes");
     }
@@ -5201,7 +5751,7 @@ pub(crate) mod tests {
         assert!(s.loaded.is_empty() && s.interior.is_none() && !s.settled && s.dying == [back_room]);
         assert_eq!(app.world().get::<Visibility>(back_room), Some(&Visibility::Hidden));
         assert_eq!((slot(&app, current), slot(&app, root)), (Slot::B, Slot::A));
-        assert_eq!(*app.world().resource::<PlaceSlots>(), PlaceSlots { seam: false, current: Slot::B, staged: None });
+        assert_eq!(*app.world().resource::<PlaceSlots>(), PlaceSlots { seam: false, view: None, current: Slot::B, staged: None });
         assert_eq!(report(&app), (None, false, None));
     }
 
@@ -5238,7 +5788,7 @@ pub(crate) mod tests {
         assert!(w.get::<WorldRoot>(street_root).is_some() && w.get::<StagedRoot>(street_root).is_none(), "the street is the current place");
         assert!(w.get::<StagedRoot>(shack).is_some() && w.get::<WorldRoot>(shack).is_none(), "the shack is the staged place");
         assert_eq!((slot(&app, street_root), slot(&app, shack)), (Slot::A, Slot::B), "each keeps its slot");
-        assert_eq!(*w.resource::<PlaceSlots>(), PlaceSlots { seam: false, current: Slot::A, staged: Some(Slot::B) });
+        assert_eq!(*w.resource::<PlaceSlots>(), PlaceSlots { seam: false, view: None, current: Slot::A, staged: Some(Slot::B) });
         let (here, there) = (w.resource::<Streamer>(), &w.resource::<StagedStreamer>().0);
         assert_eq!((here.interior, here.loaded.get(&(1, 2)), here.loaded.len()), (None, Some(&street), 1));
         assert_eq!((there.interior, there.loaded.get(&INTERIOR_KEY), there.loaded.len()), (Some(SHACK), Some(&room), 1));
@@ -5251,7 +5801,7 @@ pub(crate) mod tests {
         app.update();
         let w = app.world();
         assert!(w.get::<WorldRoot>(shack).is_some() && w.get::<StagedRoot>(street_root).is_some());
-        assert_eq!(*w.resource::<PlaceSlots>(), PlaceSlots { seam: false, current: Slot::B, staged: Some(Slot::A) });
+        assert_eq!(*w.resource::<PlaceSlots>(), PlaceSlots { seam: false, view: None, current: Slot::B, staged: Some(Slot::A) });
         assert_eq!((w.resource::<Streamer>().interior, w.resource::<StagedStreamer>().0.loaded.get(&(1, 2))), (Some(SHACK), Some(&street)));
         assert_eq!(w.resource::<Streamer>().travels, 4);
         assert!(!w.resource::<crate::lod::LodState>().enabled, "indoors: the distant LOD off");

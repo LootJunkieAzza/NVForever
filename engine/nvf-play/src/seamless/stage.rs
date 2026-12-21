@@ -81,15 +81,50 @@ const REACH: f32 = STAGE_NEAR + 256.0;
 const MARKER_HALF_WIDTH: f32 = 48.0;
 const MARKER_HEIGHT: f32 = 192.0;
 /// A seam door's far side is staged while the eye is within this of its opening centre
-/// (game units) [design, #8713].
-pub const SEAM_STAGE_REACH: f32 = 6000.0;
-/// A staged seam is released once the eye is beyond this of its opening (game units)
-/// [design, #8713].
-pub const SEAM_RELEASE_REACH: f32 = 8000.0;
+/// (game units) [design, #8713]. The reach is a gate's sightline across Freeside, not a
+/// door's doorstep: the east and north gates stand about 14,000 units apart inside
+/// Freeside [observed: their opening centres in FalloutNV.esm] and a gate is
+/// down its street, so a seam is already staged — the far street drawn through its
+/// opening — from anywhere the gate can be seen, and the nearest of the pair is the
+/// staged one. Staging the far 5×5 cells takes about 0.5 s once (the staged-ready log),
+/// and the cells then stay loaded at the far opening [observed: owner playtest
+/// 2026-12-19, `staged .* ready in ~450-500 ms` per seam].
+pub const SEAM_STAGE_REACH: f32 = 20_000.0;
+/// A staged seam is released once the eye is beyond this of its opening (game units):
+/// past any sightline to the gate, with hysteresis over [`SEAM_STAGE_REACH`] so walking
+/// a street's length does not stage and release in turn [design, #8713].
+pub const SEAM_RELEASE_REACH: f32 = 26_000.0;
+
+/// The other seam in reach, drawn view-only (#8713 MultiSeam): while one seam is the
+/// staged place (the nearest, the one interaction uses), the next seam of the current
+/// world within [`SEAM_STAGE_REACH`] (the one being viewed a quarter-nearer away, kept
+/// to [`SEAM_RELEASE_REACH`] once picked) is NVForever's to draw through its opening at
+/// its own offset, so every open gate the player can see shows its far world. Written
+/// by [`stage`] each frame it runs; `None` while seams are off, a crossing is under way
+/// or no other seam is in reach. View-only: no physics staging, no walk-through, no
+/// volumes ([`ViewActors`] keeps its actors out of them) [design, #8713].
+#[derive(Resource, Default, Debug, Clone, Copy)]
+pub struct SeamViewLink(pub Option<DoorLink>);
+
+/// The placed actors drawn under the view-only seam copy's root (written by nvforever,
+/// read by `crate::hitvol`): kept out of the current physics world's hit volumes and
+/// blocks, theirs in the staged place's world included, as staged actors are
+/// ([`StagedActors`]) — a view-only body is seen, never fought [design, #8713].
+#[derive(Resource, Default, Debug, Clone)]
+pub struct ViewActors(pub std::collections::HashSet<u32>);
 
 pub(super) fn build(app: &mut App) {
-    app.add_systems(Update, travel_releases.in_set(PlaySet::Physics).before(crate::phys::PhysSystems))
+    app.init_resource::<SeamViewLink>()
+        .init_resource::<ViewActors>()
+        .add_systems(Update, travel_releases.in_set(PlaySet::Physics).before(crate::phys::PhysSystems))
         .add_systems(Update, (stage, declined).chain().in_set(PlaySet::Physics).after(crate::control::place_camera).before(super::fade::run));
+}
+
+/// The view-only seam among `cands` (door, distance): the nearest that is not the
+/// staged seam's door (`primary`). Reach and hysteresis are the caller's (it knows the
+/// previously picked door) [design, #8713].
+fn view_pick(primary: Option<u32>, cands: impl Iterator<Item = (u32, f32)>) -> Option<u32> {
+    cands.filter(|&(door, _)| Some(door) != primary).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(door, _)| door)
 }
 
 /// The eye's distance to the opening's centre, when the door is a candidate for it: in front
@@ -309,6 +344,9 @@ pub struct Selector {
     built: HashMap<u32, Option<DoorLink>>,
     /// A door nearer than the staged one, and since when ([`choose`]).
     dwell: Option<(u32, f32)>,
+    /// The seam door whose not-staged reason was last logged (0: none), so a seam left
+    /// unstaged at a vantage is logged once, not every frame.
+    seam_note: u32,
     /// Either door of the staged pair changed (`RefChanged`): looked at once no crossing is
     /// under way.
     recheck: bool,
@@ -382,7 +420,7 @@ pub fn stage(
     (settings, state, loading, d): (Res<SeamlessSettings>, Res<State<PlayState>>, Option<Res<Loading>>, Res<PlayWorld>),
     (player, location, sim, mut phys): (Option<Res<Player>>, Option<Res<Location>>, Res<SimState>, ResMut<PhysState>),
     (staged_phys, render, arrivals, mut script, lobby): (Option<Res<StagedPhys>>, Res<StagedRender>, Option<Res<StagedArrivals>>, Option<ResMut<ScriptState>>, Option<Res<LobbyState>>),
-    (seam_rows, seam_frames): (Res<super::seam::SeamSettings>, Res<super::seam::SeamFrames>),
+    (seam_rows, seam_frames, mut seam_view_link): (Res<super::seam::SeamSettings>, Res<super::seam::SeamFrames>, ResMut<SeamViewLink>),
     mut changed: MessageReader<RefChanged>,
     (mut staged, mut events): (ResMut<Staged>, MessageWriter<StageEvent>),
     mut st: Local<Selector>,
@@ -401,6 +439,11 @@ pub fn stage(
     let seam_on = seam_rows.on && on;
     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
         rt.game.seams.active = seam_on;
+    }
+    // No view-only seam while seams are off or a crossing holds the screen: its copy
+    // goes at once (nvforever drops it; a crossing's swap makes it another world's).
+    if !seam_on || staged.crossing.is_some() {
+        seam_view_link.0 = None;
     }
     let pair = staged.place.as_ref().map(|s| (s.link.door, s.link.partner));
     match pair {
@@ -490,7 +533,66 @@ pub fn stage(
             if let Some(door) = cand {
                 if let Some(Ok(link)) = stageable(&sim, &d, here, door, true) {
                     staged.stage(with_seam_offset(link, &seam_frames), now, "a seam", &mut send);
-                    return;
+                }
+            }
+            // The other seam in reach (#8713 MultiSeam): drawn view-only through its
+            // opening at its own offset, so the gate the player can see but is not
+            // nearest does not stand open on the current world's terrain beyond the
+            // wall [owner 2026-12-19]. The previously picked view seam is kept to the
+            // release reach, as the staged seam is.
+            {
+                let primary = staged.place.as_ref().map(|p| p.link.door);
+                let prev = seam_view_link.0.map(|l| l.door);
+                let pick = view_pick(
+                    primary,
+                    seam_frames.table.iter().filter_map(|s| {
+                        let door = if s.world.0 == here.world { s.door } else if s.partner_world.0 == here.world { s.partner } else { return None };
+                        open(door.0).then_some(())?;
+                        let dist = distance(seam_frames.frames.get(&door.0)?, eye);
+                        (dist <= SEAM_STAGE_REACH || (prev == Some(door.0) && dist <= SEAM_RELEASE_REACH)).then_some((door.0, dist))
+                    }),
+                );
+                seam_view_link.0 = pick
+                    .and_then(|door| stageable(&sim, &d, here, door, true))
+                    .and_then(Result::ok)
+                    .map(|link| with_seam_offset(link, &seam_frames));
+            }
+            // A staged seam is this block's to release (above, at [`SEAM_RELEASE_REACH`]):
+            // the door selection below would drop it at [`STAGE_FAR`] for [`RELEASE_AFTER`]
+            // seconds — the release the owner saw deep in Freeside, where the seam was
+            // dropped at 6,000 (past staging reach) and the sky with it [observed: owner
+            // log 2026-12-19 19:06:27, "the player went away from the door" past the east
+            // gate]. While a seam is staged nothing else is staged instead.
+            if staged.place.as_ref().is_some_and(|p| seam_frames.frames.contains_key(&p.link.door)) {
+                st.seam_note = 0;
+                return;
+            }
+            // Nothing staged: say once why the nearest seam of this world is not (the
+            // distance, or its gate locked): no ray is cast for a seam — staging is
+            // distance-only, so an oblique view of a gate stages as a head-on one does.
+            // Only once the table is copied into the game: before that a seam reads as
+            // locked when it is merely unbuilt.
+            if staged.place.is_none() && staged.seen.contains(&here) {
+                let mut near: Option<(u32, f32, bool, bool)> = None;
+                for s in &seam_frames.table {
+                    let door = if s.world.0 == here.world { s.door } else if s.partner_world.0 == here.world { s.partner } else { continue };
+                    let Some(f) = seam_frames.frames.get(&door.0) else { continue };
+                    let d = distance(f, eye);
+                    if near.is_none_or(|(_, best_d, _, _)| d < best_d) {
+                        let svc = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game.seams);
+                        let built = svc.is_some_and(|svc| svc.seams().iter().any(|s| s.door == door || s.partner == door));
+                        near = Some((door.0, d, built, open(door.0)));
+                    }
+                }
+                if let Some((door, d, _built, is_open)) = near.filter(|(_, _, built, _)| *built) {
+                    if st.seam_note != door {
+                        st.seam_note = door;
+                        if is_open {
+                            info!("seamless: seam 0x{door:08X} not staged: the eye is {d:.0} units from its opening (staged within {SEAM_STAGE_REACH:.0})");
+                        } else {
+                            info!("seamless: seam 0x{door:08X} not staged: its gate is locked (a door until unlocked)");
+                        }
+                    }
                 }
             }
         }
@@ -602,6 +704,18 @@ mod tests {
         assert!(away(STAGE_FAR + 1.0, &mut away_since, 12.0 + RELEASE_AFTER));
     }
 
+    /// #8713 MultiSeam: the view-only seam is the nearest in-reach seam that is not the
+    /// staged one; the staged seam itself is never its own view copy.
+    #[test]
+    fn the_view_seam_is_the_other_seam() {
+        let (east, north) = (0x10u32, 0x20u32);
+        assert_eq!(view_pick(Some(east), [(east, 100.0), (north, 9000.0)].into_iter()), Some(north));
+        assert_eq!(view_pick(Some(north), [(east, 9000.0), (north, 100.0)].into_iter()), Some(east));
+        assert_eq!(view_pick(None, [(east, 9000.0), (north, 100.0)].into_iter()), Some(north), "nearest either way");
+        assert_eq!(view_pick(Some(east), [(east, 100.0)].into_iter()), None, "no other seam");
+        assert_eq!(view_pick(Some(east), std::iter::empty()), None);
+    }
+
     /// #8713: of the seams in reach the nearest is staged, not the first of the table (the east
     /// gate's), and the one staged is traded for another only a quarter nearer, after the dwell:
     /// between the east and the north gates (8,713 apart) the one walked to takes over, once.
@@ -610,7 +724,8 @@ mod tests {
         let (east, north) = (0x10u32, 0x20u32);
         // Walking from the east gate to the north one: east 5,800 away, north 4,100.
         assert_eq!(nearest_within([(east, 5800.0), (north, 4100.0)].into_iter()), Some((north, 4100.0)));
-        assert_eq!(nearest_within([(east, 6001.0), (north, 6500.0)].into_iter()), None, "beyond reach");
+        assert_eq!(nearest_within([(east, SEAM_STAGE_REACH - 1.0), (north, SEAM_STAGE_REACH + 1.0)].into_iter()), Some((east, SEAM_STAGE_REACH - 1.0)));
+        assert_eq!(nearest_within([(east, SEAM_STAGE_REACH + 1.0), (north, SEAM_STAGE_REACH + 500.0)].into_iter()), None, "beyond reach");
         assert_eq!(nearest_within(std::iter::empty()), None);
         let mut dwell = None;
         // East staged and 5,800 away; north 4,100 (0.71 of it): the dwell starts, and the swap follows it.

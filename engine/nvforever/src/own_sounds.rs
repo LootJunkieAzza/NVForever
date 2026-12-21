@@ -88,6 +88,7 @@ fn addons(
     transforms: Query<&Transform>,
     parents: Query<&ChildOf>,
     staged_root: Query<Entity, (With<crate::world::StagedRoot>, With<Children>)>,
+    view_root: Query<Entity, (With<crate::world::ViewRoot>, With<Children>)>,
     slots: Option<Res<crate::place_layers::PlaceSlots>>,
     seam_staged: Option<Res<nvf_play::seamless::Staged>>,
     mut out: MessageWriter<SoundSource>,
@@ -98,10 +99,16 @@ fn addons(
     // frame: its emitters (a fire's crackle by the gate) are heard through the
     // opening within reach, at their common-frame point.
     let staged_root = staged_root.single().ok();
+    // The view-only seam copy (#8713 MultiSeam): its emitters' sounds are not heard
+    // either, at no coordinates at all rather than at this world's.
+    let view_root = view_root.single().ok();
     let seam_on = slots.as_deref().is_some_and(|s| s.seam);
     let seam = crate::ragdoll::seam_link(seam_staged.as_deref());
     for (e, em, v) in &emitters {
         let under_staged = staged_root.is_some_and(|s| crate::particles::under(e, &parents, s));
+        if view_root.is_some_and(|s| crate::particles::under(e, &parents, s)) {
+            continue;
+        }
         if v.is_some_and(|v| !v.get()) || (under_staged && !seam_on) {
             continue;
         }

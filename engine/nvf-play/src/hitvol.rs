@@ -450,6 +450,7 @@ fn sync_volumes(
     mut blocks: ResMut<ActorBlocks>,
     lead: Option<Res<CoopHitPoses>>,
     staged: Option<Res<crate::seamless::StagedActors>>,
+    view_actors: Option<Res<crate::seamless::stage::ViewActors>>,
     (mut staged_phys, place): (Option<ResMut<crate::phys::StagedPhys>>, Option<Res<crate::seamless::Staged>>),
 ) {
     // No way out of here when nothing is found: no bounds is what clears the volumes,
@@ -467,9 +468,9 @@ fn sync_volumes(
     // [design, #5771] A body drawn in the staged place (the far side of a seamless door) is
     // in another place than this physics world's: no volume and no block here.
     // [design, #8713] Through a staged seam's opening the far world is in a shot's reach
-    // (`combat::SeamThrough`): its actors near the opening (within `SEAM_FAR_SIDE`) have
+    // (`combat::SeamThrough`): its actors near the opening (within `fnv_sim::seam::SEAM_REACH`) have
     // whole-body volumes in the staged place's own collision world, at their drawn place
-    // less the seam offset. Without a seam staged that world holds none.
+    // plus the seam offset. Without a seam staged that world holds none.
     let seam = place.as_deref().and_then(|s| s.place.as_ref()).map(|p| p.link).filter(|l| l.kind == fnv_sim::refs::LinkKind::WorldGate);
     let mut far_bounds: Vec<(u32, BoxBounds)> = Vec::new();
     if let Some(staged) = staged.as_deref().filter(|s| !s.0.is_empty()) {
@@ -479,14 +480,33 @@ fn sync_volumes(
                 .filter(|(id, _)| staged.0.contains(*id))
                 .filter(|(_, (lo, hi))| {
                     let l = link.near.local(std::array::from_fn(|k| (lo[k] + hi[k]) * 0.5));
-                    l[0].hypot(l[1]) <= crate::combat::SEAM_FAR_SIDE
+                    l[0].hypot(l[1]) <= fnv_sim::seam::SEAM_REACH
                 })
                 .map(|(&id, &b)| (id, b))
                 .collect();
         }
         bounds.retain(|id, _| !staged.0.contains(id));
     }
+    // [design, #8713 MultiSeam] A body drawn under the view-only seam copy is seen
+    // through its gate but never fought: no whole-body volume or block in either
+    // physics world (the far world's volumes are the staged seam's actors' above).
+    if let Some(view) = view_actors.as_deref().filter(|s| !s.0.is_empty()) {
+        bounds.retain(|id, _| !view.0.contains(id));
+        // An id in both sets for a frame (the hand-over, an overlap cell): the staged
+        // copy draws it (primary wins), so its far volume stands — retained out, it
+        // would be visible but unhittable anywhere (the IMG20 symptom).
+        far_bounds.retain(|(id, _)| !view.0.contains(id) || staged.as_deref().is_some_and(|s| s.0.contains(id)));
+    }
     if let Some(far) = staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut()) {
+        // A corpse with a ragdoll in the far world is hit on its ragdoll bodies
+        // there, as in the current world (the retain above): no whole-body volume
+        // from its mesh bounds, which stay inflated over the lying body (its
+        // skinned shapes hang under the root: a lying far corpse's bounds measured
+        // 53 units tall over a trunk 10 units over its lowest bone [observed:
+        // smoke northghost-hitvol-compare, 2026-12-19]), so shots at chest height
+        // struck that standing-shaped volume and read no damage on a dead man
+        // (owner IMG20, #8713).
+        far_bounds.retain(|(id, _)| !(far.world.has_ragdoll(*id) && !far.world.has_living_ragdoll(*id)));
         let stale: Vec<u32> = far.world.actor_volumes().filter(|id| !far_bounds.iter().any(|(f, _)| f == id)).collect();
         for id in stale {
             far.world.remove_actor_volume(id);

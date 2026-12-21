@@ -1477,6 +1477,7 @@ mod wet_tests {
 mod distant_tests {
     use super::*;
     use crate::lod::{select_chunks, LodSettings};
+    use std::collections::HashSet;
 
     /// A swapped loaded cell is a change though the count stays; the order does not matter;
     /// the same set again is no change.
@@ -1557,15 +1558,15 @@ mod distant_tests {
             v.sort_unstable();
             v
         };
-        let hill = select_chunks(Vec2::new(-65_347.0, 5_770.0), &s, (-64, -64));
+        let hill = select_chunks(Vec2::new(-65_347.0, 5_770.0), &s, (-64, -64), &HashSet::new());
         assert_eq!(sorted(cells_under(&hill, &candidates)), vec![(-16, 1), (60, 40), (63, 63)]);
         let p = Vec2::ZERO;
-        let centre = select_chunks(p, &s, (0, 0));
+        let centre = select_chunks(p, &s, (0, 0), &HashSet::new());
         assert!(centre.contains(&(16, 48, 32)), "{centre:?}");
         assert!(!centre.iter().any(|&(l, x, y)| (x..x + l).contains(&63) && (y..y + l).contains(&63)), "{centre:?}");
         assert_eq!(sorted(cells_under(&centre, &candidates)), vec![(-16, 1), (60, 40)]);
         // Nothing chosen (both distances 0, or the LOD off): no water cell at all.
-        let none = select_chunks(p, &LodSettings { far: 0.0, terrain_far: 0.0, ..s }, (0, 0));
+        let none = select_chunks(p, &LodSettings { far: 0.0, terrain_far: 0.0, ..s }, (0, 0), &HashSet::new());
         assert!(none.is_empty());
         assert!(cells_under(&none, &candidates).is_empty());
     }

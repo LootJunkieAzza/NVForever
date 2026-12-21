@@ -963,9 +963,10 @@ struct EmitScratch {
     order: Vec<usize>,
 }
 
-/// The staged place's root and where it lies (a seam's staged place has game coordinates of
-/// its own), for [`emit`].
-type StagedRootQuery<'w, 's> = Query<'w, 's, (Entity, &'static GlobalTransform), (With<crate::world::StagedRoot>, With<Children>)>;
+/// The staged place's root and the view-only seam copy's (#8713 MultiSeam), and where each
+/// lies (a seam's far side has game coordinates of its own, at the offset of its seam),
+/// for [`emit`]. Each place's systems hang under its own root.
+type StagedRootQuery<'w, 's> = Query<'w, 's, (Entity, &'static GlobalTransform), (Or<(With<crate::world::StagedRoot>, With<crate::world::ViewRoot>)>, With<Children>)>;
 
 /// Births: each add-on node in the world emits into the systems of its ADDN, each
 /// model emitter into its file's own.
@@ -989,13 +990,16 @@ fn emit(
     mut scratch: Local<EmitScratch>,
 ) {
     let world_root = root.single().ok();
-    let staged_root = staged_root.single().ok();
     // The camera in each place's game space (a seam's staged place has coordinates of its
     // own): emitters nearest it are served first.
     let eye_in = |place: Affine3A| camera.single().ok().map(|c| Vec3A::from(place.inverse().transform_point3(c.translation)));
     let eye = world_root.and_then(|(_, root_t)| eye_in(root_t.compute_affine()));
-    let staged_eye = staged_root.and_then(|(_, g)| eye_in(g.affine()));
-    let staged_root = staged_root.map(|(e, _)| e);
+    // The staged roots (the staged place's and the view-only seam copy's: two at most)
+    // with the camera in their game spaces.
+    let mut staged_roots: [Option<(Entity, Option<Vec3A>)>; 2] = [None; 2];
+    for (slot, (e, g)) in staged_root.iter().take(2).enumerate() {
+        staged_roots[slot] = Some((e, eye_in(g.affine())));
+    }
     let dt = time.delta_secs();
     let p = &mut *p;
     for live in p.systems.values_mut().flatten().flatten() {
@@ -1022,7 +1026,7 @@ fn emit(
     // drawn in the other world's coordinates and slot, that is, not at all [observed: the
     // walk-in smoke test, 2026-12-19].
     let seam = slots.as_deref().is_some_and(|s| s.seam);
-    let staged = |e: Entity| staged_root.is_some_and(|s| under(e, &parents, s));
+    let staged = |e: Entity| staged_roots.iter().flatten().map(|(r, _)| *r).find(|r| under(e, &parents, *r));
     // [design: effect_shaders::player_addon] A player's hidden part suppresses births
     // immediately, including an emitter's first frame before visibility propagates.
     let part_seen = |part: Option<&crate::effect_shaders::PlayerEffectEmitter>| part.is_none_or(|part| body.as_deref().is_some_and(|b| b.sees_effect(part.0)));
@@ -1032,8 +1036,8 @@ fn emit(
                 p.placed_seen.insert(r);
             }
             let in_staged = staged(e);
-            if part_seen(part) && !hidden(em.age, v) && (!in_staged || seam) {
-                let root = staged_root.filter(|_| in_staged).unwrap_or(world_e);
+            if part_seen(part) && !hidden(em.age, v) && (in_staged.is_none() || seam) {
+                let root = in_staged.unwrap_or(world_e);
                 sources.push((e, Key { source: Source::Addon(em.index), instance: None, root }, em.age, em.placed, None, None, (1.0, false), None, false));
             }
             em.age += dt;
@@ -1077,9 +1081,13 @@ fn emit(
         }
         // A held model whose clips switch nothing on costs nothing.
         let idle = em.driven.as_ref().is_some_and(HashMap::is_empty);
-        let in_staged = em.space_root.is_none() && staged(e);
-        if part_seen(part) && !hidden(em.age, v) && !idle && !(in_staged && !(seam && em.placed.is_some())) {
-            let root = staged_root.filter(|_| in_staged).unwrap_or(own_root);
+        let in_staged = if em.space_root.is_none() { staged(e) } else { None };
+        // At a staged seam every emitter under the staged root emits, placed or
+        // not: a far impact's or explosion's burst is a shot-effect model emitter
+        // (`ModelEmitter::new`) on a holder the far root carries, and gating it
+        // on `placed` left its dust and sparks unborn behind the portal quad (#8713).
+        if part_seen(part) && !hidden(em.age, v) && !idle && !(in_staged.is_some() && !seam) {
+            let root = in_staged.unwrap_or(own_root);
             sources.push((e, Key { source: Source::Model(em.path.clone()), instance, root }, em.age, em.placed, drive, em.driven.clone(), (em.size.max(0.0), em.scale_radius_with_holder), em.layer.clone(), em.space_root.is_some()));
         }
         em.age += dt;
@@ -1092,7 +1100,7 @@ fn emit(
     order.clear();
     order.extend(0..sources.len());
     let distance = |i: usize| {
-        let eye = if Some(sources[i].1.root) == staged_root { staged_eye } else { eye };
+        let eye = staged_roots.iter().flatten().find(|(r, _)| *r == sources[i].1.root).map_or(eye, |(_, staged_eye)| *staged_eye);
         eye.map_or(0.0, |eye| places[i].translation.distance_squared(eye))
     };
     order.sort_by(|&a, &b| distance(a).total_cmp(&distance(b)));
@@ -1369,6 +1377,9 @@ fn take_basis(
     };
 }
 
+/// The staged and view-only seam roots' entities, for [`draw`].
+type StagedRootEntities<'w, 's> = Query<'w, 's, Entity, Or<(With<crate::world::StagedRoot>, With<crate::world::ViewRoot>)>>;
+
 /// One mesh per system: a square facing the camera for each particle, built only for a
 /// system some camera may see this frame (module notes, "Built only where a camera may
 /// see it"); the others' render entities are hidden.
@@ -1377,7 +1388,7 @@ fn draw(
     mut meshes: ResMut<Assets<Mesh>>,
     mut visibility: Query<&mut Visibility>,
     views: ParticleViews,
-    staged_root: Query<Entity, With<crate::world::StagedRoot>>,
+    staged_root: StagedRootEntities,
     roots: Query<&crate::place_layers::PlaceRoot>,
     mut counts: Option<ResMut<crate::profile::ParticleCull>>,
 ) {
@@ -1385,7 +1396,6 @@ fn draw(
     // camera-local overlay systems use the camera's local game-space basis directly.
     let world_basis = p.basis.take();
     let frame = views.frame();
-    let staged = staged_root.single().ok();
     let Particles { systems, told, .. } = &mut *p;
     for (key, live) in systems.iter_mut().flat_map(|(k, v)| v.iter_mut().flatten().map(move |l| (k, l))) {
         let Some([right, up, back]) = (if live.camera_local { Some([Vec3::X, Vec3::Z, -Vec3::Y]) } else { world_basis }) else { continue };
@@ -1416,7 +1426,7 @@ fn draw(
         // place's layers (`place_layers::tag` gives them a frame after they appear): the
         // log shows the fires and smoke burn in both views, on their place's layers, and in
         // which place they are drawn after a crossing [#8713].
-        let in_staged = Some(key.root) == staged;
+        let in_staged = staged_root.contains(key.root);
         if live.drawn_in != Some(in_staged) {
             let layers = views.placed.get(live.entity).ok().and_then(|(_, l)| l);
             let slot = roots.get(key.root).map_or(crate::place_layers::Slot::A, |r| r.slot);

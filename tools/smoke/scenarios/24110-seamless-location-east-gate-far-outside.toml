@@ -1,0 +1,20 @@
+[[scenario]]
+name = "seamless-location-east-gate-far-outside"
+source = "#8713 (GateReachSky; owner 2026-12-19: gates are already open with the setting on, from any distance they can be seen): in the Mojave 8,000 units from Freeside's east gate on its outward axis, beyond the old 6,000 staging reach, FreesideNorthWorld is already staged through the opening and the outside gate stands open"
+note = "Start WastelandNV (-3594,97761,4350) on the east gate's outward axis, 8,000 units from its opening centre, heading 310 (back to the gate); frames at 3 and 5 s. Beyond the old 6,000 staging reach: no staging, no portal and a closed-looking distant gate before this change"
+areas = ["doors", "render"]
+paths = ["engine/nvf-play/src/seamless/**", "engine/nvforever/src/world.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/worldspace.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/portal.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_SHOTS = "3:seamless_location_east_gate_far_1.png,5:seamless_location_east_gate_far_2.png" }
+args = ["--play", "--pos=-3594,97761,4350", "--heading", "310", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 9
+manual = "seamless_location_east_gate_far_*.png: the east gate in the wall across the desert, leaves open, Freeside's street through the arch"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "aids ready (east gate far outside)" },
+  { text = "seamless: gate 0x00169450 open (seamless locations on)", label = "the outside east gate stands open from far off (east gate far outside)" },
+  { re = 'seamless: seam staged Location \{ world: 1235277.* through door 0x0011641F', label = "FreesideNorthWorld staged through the east opening from far off (east gate far outside)" },
+  { re = 'portal: on \(door 0x0011641F', label = "the portal camera draws Freeside through the opening (east gate far outside)" },
+]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (east gate far outside)" },
+  { re = 'seamless: behind black', label = "a crossing behind black (east gate far outside)" },
+]

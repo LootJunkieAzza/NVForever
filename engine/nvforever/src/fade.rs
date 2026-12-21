@@ -132,6 +132,15 @@ pub fn fade_staged_cells(mut commands: Commands, mut staged: ResMut<StagedStream
     step_fades(&mut commands, &mut staged.0, &children, &meshes);
 }
 
+/// [`fade_cells`] for the view-only second seam copy's cells (#8713 MultiSeam, after
+/// `world::stream_view`): as [`fade_staged_cells`] for the staged place's.
+pub fn fade_view_cells(mut commands: Commands, mut view: ResMut<crate::world::ViewStreamer>, children: Query<&Children>, meshes: Query<(), Fading>) {
+    if view.0.fades.is_empty() {
+        return;
+    }
+    step_fades(&mut commands, &mut view.0, &children, &meshes);
+}
+
 fn step_fades(commands: &mut Commands, streamer: &mut Streamer, children: &Query<&Children>, meshes: &Query<(), Fading>) {
     let Streamer { fades, loaded, .. } = streamer;
     fades.retain(|c, f| {

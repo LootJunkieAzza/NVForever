@@ -1883,7 +1883,7 @@ mod tests {
             .init_resource::<SceneCubeOrder>()
             .init_resource::<Assets<Image>>()
             .init_resource::<Time<Real>>()
-            .insert_resource(crate::place_layers::PlaceSlots { seam: false, current: initial_slot, staged: None })
+            .insert_resource(crate::place_layers::PlaceSlots { seam: false, view: None, current: initial_slot, staged: None })
             .add_systems(Update, drive);
         let fly = spawn_fly_cam(app.world_mut());
         (app, fly)
@@ -1962,7 +1962,7 @@ mod tests {
         let mut follow_schedule = Schedule::default();
         follow_schedule.add_systems(follow);
         for slot in [Slot::A, Slot::B, Slot::C, Slot::A] {
-            app.world_mut().insert_resource(PlaceSlots { seam: false, current: slot, staged: None });
+            app.world_mut().insert_resource(PlaceSlots { seam: false, view: None, current: slot, staged: None });
             follow_schedule.run(app.world_mut());
             assert_eq!(
                 app.world().get::<RenderLayers>(cam),

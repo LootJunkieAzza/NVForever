@@ -573,14 +573,32 @@ fn flash(
 /// point lies beyond the opening's plane within the opening (the window
 /// `ragdoll::seam_far` uses for a body), else under the current root at the point.
 /// An effect under the current root beyond the plane is hidden by the portal quad.
-fn fx_parent(world_root: Entity, staged_root: Option<Entity>, seam: Option<&(DoorLink, [f32; 3])>, point: Vec3) -> (Entity, Vec3) {
+fn fx_parent(world_root: Entity, staged_root: Option<Entity>, seam: Option<&(DoorLink, [f32; 3])>, point: Vec3, dir: Option<Vec3>) -> (Entity, Vec3) {
     if let (Some(root), Some((link, off))) = (staged_root, seam) {
-        let l = link.near.local(point.to_array());
-        if l[1] < 0.0 && l[0].abs() <= link.near.half_width + 64.0 && (-64.0..=link.near.height + 64.0).contains(&l[2]) {
+        if seam_far_point(&link.near, point, dir) {
             return (root, point + Vec3::from_array(*off));
         }
     }
     (world_root, point)
+}
+
+/// Whether a common-frame point lies in the far world of a staged seam (#8713): behind
+/// the opening's plane within the opening's band, or reached by a line along `dir`
+/// (a shot's flight) that crosses the plane inside the opening's rectangle — a far
+/// wall or ground struck deep or wide past the plane through the opening, outside the
+/// band the point itself sits in [observed: impact dust flattened on the portal quad,
+/// owner 2026-12-19 IMG19].
+pub(crate) fn seam_far_point(frame: &fnv_world::doorway::DoorFrame, point: Vec3, dir: Option<Vec3>) -> bool {
+    let l = frame.local(point.to_array());
+    if l[1] >= 0.0 {
+        return false;
+    }
+    if l[0].abs() <= frame.half_width + 64.0 && (-64.0..=frame.height + 64.0).contains(&l[2]) {
+        return true;
+    }
+    let Some(d) = dir.map(|d| d.normalize_or_zero()).filter(|d| *d != Vec3::ZERO) else { return false };
+    let back = (point - d * 100_000.0).to_array();
+    frame.crossing(back, point.to_array()).is_some()
 }
 
 /// The projectiles in flight: each one's PROJ model where combat says it is drawn.
@@ -611,7 +629,7 @@ fn draw_flying(
         // streak (220 units behind the bullet) would otherwise run back through the gun
         // and the shooter in its first frame [design].
         let out = |tail: f32| if v.beam.is_some() || v.travelled >= tail { Visibility::Inherited } else { Visibility::Hidden };
-        let (parent, at) = fx_parent(world_root, far_root, seam.as_ref(), Vec3::from_array(v.pos));
+        let (parent, at) = fx_parent(world_root, far_root, seam.as_ref(), Vec3::from_array(v.pos), Some(dir));
         let place = |beam_end: Option<f32>| Transform {
             translation: at,
             rotation: flight_rotation(dir),
@@ -818,7 +836,10 @@ fn impacts(
             Some("Projectile Reflection") => (dir - 2.0 * dir.dot(normal) * normal).normalize_or(normal),
             _ => normal,
         };
-        let (parent, at) = fx_parent(world_root, far_root, seam.as_ref(), Vec3::from_array(hit.point));
+        let (parent, at) = fx_parent(world_root, far_root, seam.as_ref(), Vec3::from_array(hit.point), Some(Vec3::from_array(hit.dir)));
+        if far_root.is_some_and(|r| r == parent) {
+            info!("shot fx: impact far side through the seam at ({:.0}, {:.0}, {:.0}) far coords ({:.0}, {:.0}, {:.0})", hit.point[0], hit.point[1], hit.point[2], at.x, at.y, at.z);
+        }
         let place = Transform { translation: at, rotation: Quat::from_rotation_arc(Vec3::Z, along), scale: Vec3::ONE };
         let (holder, _) = spawn_effect(&mut commands, &mut fx, parent, &pm, place, model, false);
         // Its own particle systems, if any (the debris of an explosion's dirt impact).
@@ -878,7 +899,18 @@ fn explosions(
             ExplosionLook::Own => {}
         }
         let world_up = b.look == ExplosionLook::WaterSurface || combat.forms.explosions.get(&b.explosion).is_some_and(|s| s.flags.iter().any(|f| f == WORLD_ORIENTATION));
-        let (parent, at) = fx_parent(world_root, far_root, seam.as_ref(), Vec3::from_array(b.point));
+        let at_point = Vec3::from_array(b.point);
+        let (parent, at) = fx_parent(world_root, far_root, seam.as_ref(), at_point, b.dir.map(Vec3::from_array));
+        // A blast the producer knows is far-side (#8713): its shell crossed the
+        // opening or it belongs to a far reference, deep or wide past the plane
+        // where the band and the flight line alone would miss it (a lobbed or
+        // bounced shell). Parent it with the far world, or the portal quad hides it.
+        let (parent, at) = if parent == world_root && (b.far || seam.as_ref().is_some_and(|(link, _)| link.near.local(b.point)[1] < 0.0 && b.origin.is_some_and(|o| link.near.crossing(o, b.point).is_some()))) {
+            match (far_root, seam.as_ref()) { (Some(root), Some((_, off))) => (root, at_point + Vec3::from_array(*off)), _ => (parent, at) }
+        } else { (parent, at) };
+        if far_root.is_some_and(|r| r == parent) {
+            info!("shot fx: explosion far side through the seam at ({:.0}, {:.0}, {:.0}) far coords ({:.0}, {:.0}, {:.0})", b.point[0], b.point[1], b.point[2], at.x, at.y, at.z);
+        }
         let place = Transform::from_translation(at).with_rotation(explosion_rotation(world_up, b.normal));
         if !world_up && b.normal.is_some() && b.look == ExplosionLook::Own {
             fx.explosions_aligned += 1;
@@ -955,7 +987,7 @@ fn temp_particles(
         let path = &request.nif_path;
         let Some(model) = load(&mut models, &mut fx, "temporary particle", path) else { continue };
         let normal = Vec3::from_array(request.normal).normalize_or(Vec3::Z);
-        let (parent, at) = fx_parent(root, staged_root.single().ok(), crate::ragdoll::seam_link(staged.as_deref()).as_ref(), Vec3::from_array(request.position));
+        let (parent, at) = fx_parent(root, staged_root.single().ok(), crate::ragdoll::seam_link(staged.as_deref()).as_ref(), Vec3::from_array(request.position), None);
         let place = Transform::from_translation(at)
             .with_rotation(Quat::from_rotation_arc(Vec3::Z, normal))
             .with_scale(Vec3::splat(request.scale));
@@ -1022,6 +1054,26 @@ mod temp_particle_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_far_point_is_behind_the_plane_in_band_or_reached_through_the_opening() {
+        // Front normal +y (the near side is y > 0); opening 480 wide, 320 tall from z=100.
+        let frame = fnv_world::doorway::DoorFrame { origin: [0.0, 0.0, 100.0], n: [0.0, 1.0], half_width: 240.0, height: 320.0 };
+        // Near side: never far.
+        assert!(!seam_far_point(&frame, Vec3::new(0.0, 400.0, 150.0), Some(Vec3::new(0.0, -1.0, 0.0))));
+        // Behind the plane inside the band, with or without a flight direction.
+        let band = Vec3::new(100.0, -300.0, 150.0);
+        assert!(seam_far_point(&frame, band, None));
+        assert!(seam_far_point(&frame, band, Some(Vec3::new(0.0, -1.0, 0.0))));
+        // Behind the plane wide of the band, but the shot line crosses the plane
+        // inside the opening: far (the east gate's angled ground hits, IMG19).
+        let wide = Vec3::new(-600.0, -600.0, 110.0);
+        let dir = (wide - Vec3::new(0.0, 1000.0, 150.0)).normalize();
+        assert!(seam_far_point(&frame, wide, Some(dir)));
+        assert!(!seam_far_point(&frame, wide, None));
+        // Behind the plane wide, and the line crosses the plane beside the opening: near.
+        assert!(!seam_far_point(&frame, Vec3::new(-900.0, -300.0, 110.0), Some(Vec3::new(0.0, -1.0, 0.0))));
+    }
 
     #[test]
     fn a_muzzle_flash_light_comes_up_and_goes_down_without_a_jump() {

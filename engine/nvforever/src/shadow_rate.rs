@@ -396,10 +396,15 @@ impl SharedShadowTargets {
 /// (`sky::sun_casters_over_slice`) and eye (`player_body::near_shade_casters`), so a
 /// secondary camera would draw other casters into the shared layers than the main camera
 /// expects. Runs after both cuts.
+/// Portal cameras are the exception: they draw the far slot through the gate while the
+/// donor holds the near-slot casters, so a portal target unions its own already-sliced
+/// casters with the donor's per cascade (deduped by entity) instead of being replaced by
+/// them; replacing would leave far buildings casting nothing through the gate.
 pub(crate) fn share_mirror_casters(
     share: Res<MirrorShadowShare>,
     extra_shares: Option<Res<SharedShadowTargets>>,
     mut lights: Query<&mut bevy::camera::visibility::CascadesVisibleEntities, With<DirectionalLight>>,
+    portal_cameras: Query<(), With<crate::portal::PortalCamera>>,
 ) {
     let extra = extra_shares.as_deref().filter(|s| !s.is_empty());
     if share.0.is_none() && extra.is_none() {
@@ -410,9 +415,23 @@ pub(crate) fn share_mirror_casters(
             let Some(main) = extra.donor else { continue };
             let Some(lists) = visible.entities.get(&main).cloned() else { continue };
             for target in extra.targets_iter() {
-                if visible.entities.contains_key(&target) {
-                    visible.entities.insert(target, lists.clone());
+                if !visible.entities.contains_key(&target) {
+                    continue;
                 }
+                if portal_cameras.get(target).is_err() {
+                    visible.entities.insert(target, lists.clone());
+                    continue;
+                }
+                let Some(own) = visible.entities.get(&target).cloned() else { continue };
+                let mut merged = lists.clone();
+                for (merged_cascade, own_cascade) in merged.iter_mut().zip(own.iter()) {
+                    for &entity in &own_cascade.entities {
+                        if !merged_cascade.entities.contains(&entity) {
+                            merged_cascade.entities.push(entity);
+                        }
+                    }
+                }
+                visible.entities.insert(target, merged);
             }
         } else if let Some((main, mirror)) = share.0 {
             if !visible.entities.contains_key(&mirror) {
@@ -948,6 +967,34 @@ mod tests {
         world.insert_resource(MirrorShadowShare(Some((main, mirror))));
         schedule.run(&mut world);
         assert_eq!((lists(&world, mirror), lists(&world, main), lists(&world, other)), (vec![a], vec![a], vec![b]));
+    }
+
+    /// A portal target unions its own far-slot casters with the donor's near-slot ones
+    /// (donor first, deduped by entity) instead of being replaced by them; a non-portal
+    /// sharing target still takes the donor list unchanged.
+    #[test]
+    fn a_portal_target_unions_its_far_slot_casters_with_the_donors() {
+        use bevy::camera::visibility::{CascadesVisibleEntities, VisibleMeshEntities};
+        let mut world = World::new();
+        let main = world.spawn_empty().id();
+        let portal = world.spawn(crate::portal::PortalCamera(0)).id();
+        let extra = world.spawn_empty().id();
+        let (a, b, far0, far1) = (world.spawn_empty().id(), world.spawn_empty().id(), world.spawn_empty().id(), world.spawn_empty().id());
+        let list = |lists: &[&[Entity]]| lists.iter().map(|e| VisibleMeshEntities { entities: e.to_vec() }).collect::<Vec<_>>();
+        let mut visible = CascadesVisibleEntities::default();
+        visible.entities.insert(main, list(&[&[a, b], &[a]]));
+        visible.entities.insert(portal, list(&[&[b, far0], &[far1]]));
+        visible.entities.insert(extra, list(&[&[b], &[b]]));
+        let light = world.spawn((DirectionalLight::default(), visible)).id();
+        world.insert_resource(MirrorShadowShare(None));
+        world.insert_resource(SharedShadowTargets { donor: Some(main), targets: [Some(portal), Some(extra), None, None] });
+        let mut schedule = Schedule::default();
+        schedule.add_systems(share_mirror_casters);
+        schedule.run(&mut world);
+        let lists = |world: &World, view: Entity| world.get::<CascadesVisibleEntities>(light).unwrap().entities[&view].iter().map(|c| c.entities.clone()).collect::<Vec<Vec<Entity>>>();
+        assert_eq!(lists(&world, portal), vec![vec![a, b, far0], vec![a, far1]], "portal keeps its far-slot casters, donor's first, deduped by entity");
+        assert_eq!(lists(&world, extra), vec![vec![a, b], vec![a]], "non-portal target takes the donor list unchanged");
+        assert_eq!(lists(&world, main), vec![vec![a, b], vec![a]]);
     }
 
     /// Compatible extra cameras share the main camera's sun cascades. A light visible

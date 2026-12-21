@@ -92,9 +92,14 @@ struct Burst {
 }
 
 /// The far world's offset for a common-frame point past a staged seam's opening
-/// (#8713), or `None` in the current place.
-fn far_off_at(seam: Option<&(nvf_play::seamless::DoorLink, [f32; 3])>, p: Vec3) -> Option<[f32; 3]> {
+/// (#8713), or `None` in the current place. A covered mesh drawn under the staged
+/// root (`under_far`) is far by construction, wherever past the plane it stands;
+/// else the opening's band decides.
+fn far_off_at(seam: Option<&(nvf_play::seamless::DoorLink, [f32; 3])>, p: Vec3, under_far: bool) -> Option<[f32; 3]> {
     let (link, off) = seam?;
+    if under_far {
+        return Some(*off);
+    }
     let l = link.near.local(p.to_array());
     (l[1] < 0.0 && l[0].abs() <= link.near.half_width + 64.0 && (-64.0..=link.near.height + 64.0).contains(&l[2])).then_some(*off)
 }
@@ -166,14 +171,12 @@ pub fn draw(
     mut models: ModelCtx,
     root: Query<(Entity, &GlobalTransform), With<WorldRoot>>,
     skins: Query<&SkinnedMesh>,
-    globals: Query<&GlobalTransform>,
-    bounds: Query<&Aabb>,
-    shown: Query<&InheritedVisibility>,
-    layers: Query<&bevy::camera::visibility::RenderLayers>,
+    globals: Query<(&GlobalTransform, Option<&InheritedVisibility>, Option<&bevy::camera::visibility::RenderLayers>, Option<&Aabb>)>,
     camera: Query<&Transform, crate::particles::WorldCamera>,
     photo: Option<Res<nvf_play::photo_mode::PhotoMode>>,
     staged: Option<Res<nvf_play::seamless::Staged>>,
     staged_root: Query<Entity, With<crate::world::StagedRoot>>,
+    parents: Query<&ChildOf>,
 ) {
     st.basis = None;
     let Ok((root, root_at)) = root.single() else { return };
@@ -222,10 +225,12 @@ pub fn draw(
             ..default()
         }));
         let mesh = models.meshes.add(particle_mesh());
-        let at = a.covered.keys().next().and_then(|e| globals.get(*e).ok()).map(|g| to_game.transform_point3(g.translation()));
+        let covered = a.covered.keys().next().copied();
+        let at = covered.and_then(|e| globals.get(e).ok()).map(|g| to_game.transform_point3(g.0.translation()));
+        let under_far = covered.is_some_and(|e| far_root.is_some_and(|r| crate::particles::under(e, &parents, r)));
         // Past a staged seam's opening the play hangs under the staged root, its
         // squares shifted by the offset (#8713); else under the current root.
-        let (off, parent) = at.and_then(|p| far_off_at(seam.as_ref(), p)).zip(far_root).unwrap_or(([0.0; 3], root));
+        let (off, parent) = at.and_then(|p| far_off_at(seam.as_ref(), p, under_far)).zip(far_root).unwrap_or(([0.0; 3], root));
         let entity = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material), Transform::IDENTITY, Visibility::Hidden, NotShadowCaster, NoFrustumCulling, crate::fsr::FsrReactive, ChildOf(parent))).id();
         st.plays += 1;
         let who = if a.on == FormId::PLAYER_REF.0 { "the player".to_string() } else { script.as_deref().and_then(|s| s.rt.as_ref()).map_or_else(|| format!("{:08X}", a.on), |rt| rt.game.data.name(FormId(a.on)).to_string()) };
@@ -249,8 +254,10 @@ pub fn draw(
         let Some(a) = shaders.active.get(key) else { continue };
         // The covered actor may have crossed a staged seam since the play began:
         // hang the play under the side it stands on now (#8713).
-        if let Some(p) = a.covered.keys().next().and_then(|e| globals.get(*e).ok()).map(|g| to_game.transform_point3(g.translation())) {
-            let want = far_off_at(seam.as_ref(), p).zip(far_root);
+        if let Some(covered) = a.covered.keys().next().copied().and_then(|e| globals.get(e).ok().map(|g| (e, to_game.transform_point3(g.0.translation())))) {
+            let (e, p) = covered;
+            let under_far = far_root.is_some_and(|r| crate::particles::under(e, &parents, r));
+            let want = far_off_at(seam.as_ref(), p, under_far).zip(far_root);
             if want.map(|(o, _)| o) != (b.off != [0.0; 3]).then_some(b.off) {
                 let (off, parent) = want.unwrap_or(([0.0; 3], root));
                 commands.entity(b.entity).insert((ChildOf(parent), crate::place_layers::Retag));
@@ -273,13 +280,13 @@ pub fn draw(
         for &e in a.covered.keys() {
             // [design: player_body::show_rigs] Hidden meshes still give off none;
             // the player's shadow-only meshes also have no births in the camera.
-            if shown.get(e).is_ok_and(|v| !v.get()) || (a.on == FormId::PLAYER_REF.0 && !crate::effect_shaders::player_mesh_seen(layers.get(e).ok())) {
+            if globals.get(e).ok().and_then(|t| t.1).is_some_and(|v| !v.get()) || (a.on == FormId::PLAYER_REF.0 && !crate::effect_shaders::player_mesh_seen(globals.get(e).ok().and_then(|t| t.2))) {
                 continue;
             }
             match skins.get(e) {
                 Ok(s) => bones.extend(s.joints.iter().copied()),
                 Err(_) => {
-                    if let Ok(bx) = bounds.get(e) {
+                    if let Some(bx) = globals.get(e).ok().and_then(|t| t.3) {
                         boxes.push((e, *bx));
                     }
                 }
@@ -301,12 +308,12 @@ pub fn draw(
             let normal = random_dir(rng);
             let at = if pick < bones.len() {
                 let Ok(g) = globals.get(bones[pick]) else { continue };
-                to_game.transform_point3(g.translation()) + normal * SURFACE_OFFSET
+                to_game.transform_point3(g.0.translation()) + normal * SURFACE_OFFSET
             } else {
                 let (e, bx) = &boxes[pick - bones.len()];
                 let Ok(g) = globals.get(*e) else { continue };
                 let local = Vec3::from(bx.center) + Vec3::from(bx.half_extents) * Vec3::new(spread(rng), spread(rng), spread(rng));
-                to_game.transform_point3(g.transform_point(local))
+                to_game.transform_point3(g.0.transform_point(local))
             };
             let speed = d.speed_normal + d.speed_normal_range * spread(rng);
             b.particles.push(Particle {

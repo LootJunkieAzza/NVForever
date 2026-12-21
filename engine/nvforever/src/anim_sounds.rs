@@ -745,7 +745,7 @@ fn actor_keys(
             // A staged seam's far side stands in the common frame (#8713): its actors
             // are heard through the opening within reach. A staged interior's are not
             // (their coordinates can lie near the listener's).
-            let heard = slots.as_deref().is_some_and(|s| s.seam) && crate::ragdoll::seam_link(seam_staged.as_deref()).is_some_and(|(link, _)| {
+            let heard = slots.as_deref().is_some_and(|s| s.seam) && !crate::world::in_view_place(&staged, e) && crate::ragdoll::seam_link(seam_staged.as_deref()).is_some_and(|(link, _)| {
                 let l = link.near.local(feet.to_array());
                 l[0].hypot(l[1]) <= fnv_sim::seam::SEAM_REACH
             });

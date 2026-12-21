@@ -506,6 +506,9 @@ impl TargetPicker<'_,'_,'_>{
         let here=self.here;
         let seam=self.seam;
         let far_phys=self.far_phys.as_deref_mut();
+    // Far corpses with a ragdoll there (#8713), for the bounds exclusion below;
+    // taken before the collision closure moves `far_phys`.
+    let far_corpses: std::collections::HashSet<u32> = far_phys.as_ref().map_or_default(|fp| fp.world.ragdolls().filter(|&id| !fp.world.has_living_ragdoll(id)).collect());
     // The same ray, far: where PlaceAtReticle puts things (`fnv_game` senses `Reticle`).
     let mut far = None;
     let mut far_ref = None;
@@ -584,6 +587,14 @@ impl TargetPicker<'_,'_,'_>{
     // place's boxes count ([`PickPlace`]); the collision rays above meet only its world.
     let place = here.map(|here| InPlace { here, sim: &*sim, far: seam });
     let bounds = visuals.iter().filter(|(r, _, _, v)| v.get() && place.is_none_or(|p| p.holds(r.0))).filter_map(|(r, aabb, gt, _)| {
+        // A far corpse with a ragdoll there (`far_corpses`, #8713) is targeted by
+        // the far collision ray on its ragdoll bodies, as in the current world:
+        // its render bounds (skinned shapes under the root) stay standing-shaped
+        // over the lying body and would put the Search prompt and its brackets
+        // on empty air at chest height (owner IMG20).
+        if far_corpses.contains(&r.0) {
+            return None;
+        }
         let t = gt.affine();
         let (c, h) = (Vec3::from(aabb.center), Vec3::from(aabb.half_extents));
         let (sc, sr) = pick::bounding_sphere(&t, c, h);

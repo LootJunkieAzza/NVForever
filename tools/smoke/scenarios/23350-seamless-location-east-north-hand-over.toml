@@ -15,7 +15,7 @@ order = [
   [
     { re = 'seamless: seam staged Location \{ world: 1235277.* through door 0x0011641F', label = "the east gate's far side staged first" },
     { re = 'seamless: released Location \{ world: 1235277, interior: None \}: a seam', label = "released for the nearer seam" },
-    { re = 'seamless: seam staged Location \{ world: 1235277.* through door 0x00116420', label = "the north gate's far side staged anew, at its own offset" },
+    { re = 'seamless: seam hand-over: door 0x00116420 now staged \(was view-only\)', label = "the north gate's far side promoted to staged at its own offset (hand-over)" },
   ],
 ]
 forbid = [

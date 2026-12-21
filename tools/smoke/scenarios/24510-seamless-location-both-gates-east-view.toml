@@ -1,0 +1,20 @@
+[[scenario]]
+name = "seamless-location-both-gates-east-view"
+source = "#8713 (MultiSeam): on the east gate's inward axis 11,000 units inside Freeside the north seam is nearest and staged; looking back south-east the east gate stands open in view and must show the Mojave through it from a view-only copy at the east seam's own offset"
+note = "Start (1080,-297) heading 130 back along the east gate's axis to its opening centre (9506,-7370); the north opening (8183,6781) is nearer (10,042) than the east (11,000), so north is staged and east is view-only"
+areas = ["doors", "render"]
+paths = ["engine/nvf-play/src/seamless/**", "engine/nvforever/src/world.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/residents.rs", "engine/nvf-play/src/hitvol.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_SHOTS = "4.5:seamless_location_both_gates_east_view.png" }
+args = ["--play", "--world", "FreesideNorthWorld", "--pos=1080,-297,1040", "--heading", "130", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 9
+manual = "seamless_location_both_gates_east_view.png: down the east street the east gate ahead at its end, the Mojave visible through its opening (view-only copy, north staged)"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "aids ready (both gates, east view)" },
+  { re = 'seamless: seam staged Location \{ world: 894758.* through door 0x00116424', label = "the north seam staged (nearest)" },
+  { re = 'seamless: seam view staged Location \{ world: 894758.* through door 0x00116423 \(view-only\)', label = "the east seam drawn view-only at its own offset" },
+  { re = 'portal: on \(door 0x00116423', label = "the view portal draws the Mojave through the east opening" },
+]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (both gates east view)" },
+  { re = 'seamless: behind black', label = "a crossing behind black (both gates east view)" },
+]

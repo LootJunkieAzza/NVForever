@@ -1,0 +1,28 @@
+[[scenario]]
+name = "seamless-location-north-corpse-volume"
+source = "#8713 (docs/design/seamless-locations.md): a corpse in the staged far world is hit on its ragdoll bodies, not on a whole-body volume from its mesh bounds: shots from outside through the north opening, aimed at the living bodyguard behind two far corpses lying in the line, reach him (before the fix they struck the corpses' standing-shaped whole volumes for 0 damage — the owner's IMG20: a dead Kingsman who looked standing and untouchable, Search prompt over him)"
+note = "23430's start (-9607,111727, heading 248). The Gambler and Orris inside are script-killed at 2.5 s and lie in the line to VFSKingBodyguardNorth (0013EF08) behind them; the player fires the 9mm pistol (no spread) in four aimnpc bursts at the bodyguard 3.2-16.3 s: the shots must reach him and kill him. Then the player walks in through North (18-24 s), looks back at his corpse inside (LOOK 245), walks out again (26-32 s, LOOK 68 forward) and fires at the corpse from outside through the opening (LOOK 234): the hit lands on a ragdoll part, not a standing whole volume"
+areas = ["combat", "doors", "render"]
+paths = ["engine/nvf-play/src/hitvol.rs", "engine/nvf-play/src/combat.rs", "engine/nvf-play/src/activate.rs", "engine/nvforever/src/ragdoll.rs", "engine/nvforever/src/deaths.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_NO_SPREAD = "1", NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_GIVE = "0008ED03:50", NVF_PLAY_TEST_SCRIPT = "2.5:kill:0x00115C60,2.5:kill:0x001194E5", NVF_PLAY_TEST_LOOK = "30.5:245:-12,32:68:0,38.5:250:-6", NVF_PLAY_TEST_CONTROL = "2:weapon,3.0:aimnpc=0.92:0013EF08,3.2:fire,3.55:fire,3.9:fire,4.25:fire,6.0:aimnpc=0.92:0013EF08,6.2:fire,6.55:fire,6.9:fire,7.25:fire,9.0:aimnpc=0.92:0013EF08,9.2:fire,9.55:fire,9.9:fire,10.25:fire,12.0:aimnpc=0.92:0013EF08,12.2:fire,12.55:fire,12.9:fire,13.25:fire,15.0:aimnpc=0.92:0013EF08,15.2:fire,15.55:fire,15.9:fire,16.25:fire,18.0:aimnpc=0.92:0013EF08,18.2:fire,18.55:fire,18.9:fire,19.25:fire,21.0:aimnpc=0.92:0013EF08,21.2:fire,21.55:fire,21.9:fire,22.25:fire,39:fire,39.4:fire,39.8:fire", NVF_PLAY_TEST_MOVE = "24:1:0:walk,30:0:0,32:1:0:walk,38:0:0", NVF_PLAY_TEST_SHOTS = "23.5:seamless_location_north_corpse_volume_1.png,31:seamless_location_north_corpse_volume_2.png,40.2:seamless_location_north_corpse_volume_3.png" }
+args = ["--play", "--pos=-9607,111727,4358", "--heading", "248", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 42
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (north corpse volume)" },
+  { re = 'seamless: seam staged Location \{ world: 1235277.* through door 0x00116420', label = "FreesideNorthWorld staged through the north opening (north corpse volume)" },
+  { re = 'combat: hit 0x0013EF08 on .* for [1-9]', label = "shots aimed past the far corpses damage the living bodyguard (north corpse volume)" },
+  { re = 'combat: .*0x0013EF08 killed', label = "the bodyguard is shot dead through the opening (north corpse volume)" },
+  { re = 'seamless: walked through 0x00116420 into Location \{ world: 1235277.* \(seam\)', label = "the player walks in over the corpses (north corpse volume)" },
+  { re = 'seamless: walked through 0x00116424 into Location \{ world: 894758.* \(seam\)', label = "the player walks back out (north corpse volume)" },
+]
+order = [[
+  { re = 'combat: .*0x0013EF08 killed', label = "shot dead from outside" },
+  { re = 'seamless: walked through 0x00116420', label = "then in through North" },
+  { re = 'seamless: walked through 0x00116424', label = "then back out" },
+  { re = 'combat: hit 0x0013EF08 on .* for 0\.0|combat: hit 0x00115C60 on .* for 0\.0|combat: hit 0x001194E5 on .* for 0\.0', label = "then a shot from outside lands on a lying far ragdoll part (north corpse volume)" },
+]]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (north corpse volume)" },
+  { re = 'combat: hit 0x001194E5 on the body for', label = "a shot struck the Gambler's standing whole volume instead of passing to the living man (north corpse volume)" },
+  { re = 'combat: hit 0x00115C60 on the body for', label = "a shot struck Orris's standing whole volume instead of passing to the living man (north corpse volume)" },
+]

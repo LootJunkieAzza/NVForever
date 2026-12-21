@@ -757,6 +757,21 @@ pub struct ExplosionFx {
     /// severable explosion, nvforever `dismember`), not a weapon's or a mine's: it shakes
     /// the view only with the Gore Shake setting on (`crate::shake`).
     pub gore: bool,
+    /// The projectile's flight direction at the blast (game space, unit), when a
+    /// projectile set it off: a line back along it from `point` crossing a staged
+    /// seam's opening puts the blast in the far world (`nvforever::shot_fx`).
+    pub dir: Option<V3>,
+    /// Where the projectile left (game space, common frame), when known: the
+    /// segment from here to `point` crossing the seam's opening does the same,
+    /// also for a lobbed or bounced shell whose last flight direction points
+    /// elsewhere (#8713).
+    pub origin: Option<V3>,
+    /// The producer knows this blast is on the far side of a staged seam: its
+    /// projectile crossed the opening into the far world, or it belongs to a
+    /// reference standing there. The renderer parents it under the staged root
+    /// at its far coordinates even deep or wide past the plane, outside the
+    /// opening's band (#8713).
+    pub far: bool,
 }
 
 /// How an explosion is drawn (`nvforever::shot_fx`).
@@ -2220,9 +2235,9 @@ impl Combat {
     pub fn shoot_down(&mut self, id: u64, by: (FormId, FormId)) -> Option<bool> {
         let f = self.flying.iter_mut().find(|f| f.id == id && f.p.alive)?;
         f.p.alive = false;
-        let (explosion, at) = (f.p.explosion, f.p.pos);
+        let (explosion, at, dir, origin) = (f.p.explosion, f.p.pos, f.dir, f.origin);
         if let Some(x) = explosion {
-            self.boom.push(QueuedBlast { id: x, at, cause: Some(Cause { actor: by.0, weapon: by.1, vats: true }), normal: None, source: None, emitter: None });
+            self.boom.push(QueuedBlast { id: x, at, cause: Some(Cause { actor: by.0, weapon: by.1, vats: true }), normal: None, source: None, emitter: None, dir: Some(dir), origin: Some(origin), far: false });
         }
         Some(explosion.is_some())
     }
@@ -2246,7 +2261,7 @@ impl Combat {
     /// A blast with no projectile (a Meltdown, a reverse pickpocket's): its explosion at
     /// `at`, the hits of `by` (an actor and that weapon), when someone. Shared as any blast.
     pub(crate) fn mine_explodes(&mut self, explosion: FormId, at: V3, by: Option<(FormId, FormId)>) {
-        self.boom.push(QueuedBlast { id: explosion, at, cause: by.map(|(actor, weapon)| Cause { actor, weapon, vats: false }), normal: None, source: None, emitter: None });
+        self.boom.push(QueuedBlast { id: explosion, at, cause: by.map(|(actor, weapon)| Cause { actor, weapon, vats: false }), normal: None, source: None, emitter: None, dir: None, origin: None, far: false });
     }
 
     /// A placed mine goes off (`crate::mines`): as [`Self::mine_explodes`], and marked a
@@ -2268,6 +2283,12 @@ struct QueuedBlast {
     /// The destructible reference whose stage change emitted this explosion, excluded
     /// from its own blast damage [hypothesis, #4798].
     emitter: Option<FormId>,
+    /// The projectile's last flight direction and where it left (common frame),
+    /// when a projectile set this off; `far`: the producer knows the blast is on
+    /// the far side of a staged seam (see [`ExplosionFx::far`]).
+    dir: Option<V3>,
+    origin: Option<V3>,
+    far: bool,
 }
 
 /// A thrown weapon whose projectile ended (`crate::thrown`): the weapon it was, its PROJ,
@@ -4227,7 +4248,8 @@ struct PhysView<'a> {
 /// How far behind a staged seam's opening (horizontally, from its origin) a point counts
 /// as in the far world [design, #8713]: the near world's ground there is the far place's
 /// walled-off footprint, where nothing of the near world stands.
-pub const SEAM_FAR_SIDE: f32 = 2000.0;
+/// Invariant: joined actors within `SEAM_REACH` have far hit volumes.
+pub const SEAM_FAR_SIDE: f32 = fnv_sim::seam::SEAM_REACH;
 
 /// A staged seam's opening for combat rays (#8713): the near opening (the current
 /// world's frame), the translation into the far world's own coordinates, and the far
@@ -4670,6 +4692,40 @@ fn common_point(sim: &SimState, r: FormId, p: V3, seam: Option<(u32, V3)>) -> V3
         Some((world, off)) if ref_worldspace(sim, r) == Some(world) => vec::sub(p, off),
         _ => p,
     }
+}
+
+/// Whether `r` stands in the staged seam's far worldspace (#8713).
+fn ref_in_seam_far(sim: &SimState, r: FormId, seam: Option<(u32, V3)>) -> bool {
+    seam.is_some_and(|(world, _)| ref_worldspace(sim, r) == Some(world))
+}
+
+/// Whether a blast at `at` (common frame) is on the far side of the staged seam
+/// (#8713): behind the opening's plane and either inside the opening's band, or
+/// reached from `origin` (where the projectile left) by a segment crossing the
+/// plane inside the opening, or by a line back along its flight `dir` doing the
+/// same — a shell through the arch that bursts deep or wide past it, outside
+/// the band the point itself sits in. The renderer parents such a blast under
+/// the staged root at its far coordinates; under the current root the portal
+/// quad would hide it.
+fn seam_blast_far(staged: Option<&crate::seamless::Staged>, at: V3, dir: Option<V3>, origin: Option<V3>) -> bool {
+    let Some(link) = staged.and_then(|s| s.place.as_ref()).map(|p| p.link) else { return false };
+    if link.kind != fnv_sim::refs::LinkKind::WorldGate {
+        return false;
+    }
+    let frame = link.near;
+    let l = frame.local(at);
+    if l[1] >= 0.0 {
+        return false;
+    }
+    if l[0].abs() <= frame.half_width + 64.0 && (-64.0..=frame.height + 64.0).contains(&l[2]) {
+        return true;
+    }
+    if origin.is_some_and(|o| frame.crossing(o, at).is_some()) {
+        return true;
+    }
+    let Some(d) = dir.filter(|d| vec::len(*d) > 1e-4) else { return false };
+    let dn = vec::scale(d, 1.0 / vec::len(d));
+    frame.crossing(vec::sub(at, vec::scale(dn, 100_000.0)), at).is_some()
 }
 
 /// An actor's current value as the formulas read it (within its range: S.P.E.C.I.A.L.
@@ -7607,7 +7663,7 @@ fn queue_destruction(c: &mut Combat, sim: &SimState, r: FormId, ch: &Destruction
         if ch.explosions.is_empty() { String::new() } else { format!(", {} explosion(s)", ch.explosions.len()) }
     );
     if let Some(at) = at {
-        c.boom.extend(ch.explosions.iter().map(|&id| QueuedBlast { id, at, cause, normal: None, source: None, emitter: Some(r) }));
+        c.boom.extend(ch.explosions.iter().map(|&id| QueuedBlast { id, at, cause, normal: None, source: None, emitter: Some(r), dir: None, origin: None, far: ref_in_seam_far(sim, r, seam) }));
         // Its stages' debris, thrown by the engine (nvforever `dismember.rs`).
         c.debris.extend(ch.debris.iter().map(|&(d, n)| ObjectDebris { reference: r, at, debris: d, count: n, outlives: false }));
     }
@@ -8319,7 +8375,7 @@ fn fly(
                     continue;
                 }
                 CombatRequest::Explode { explosion, at, source } => {
-                    c.boom.push(QueuedBlast { id: explosion, at, cause: None, normal: None, source, emitter: None });
+                    c.boom.push(QueuedBlast { id: explosion, at, cause: None, normal: None, source, emitter: None, dir: None, origin: None, far: false });
                     continue;
                 }
                 // A dead turret blows up and is gone (#8149).
@@ -8348,7 +8404,7 @@ fn fly(
                             continue;
                         }
                     }
-                    c.boom.push(QueuedBlast { id: explosion, at: point, cause: Some(Cause::of(&f.by)), normal, source: None, emitter: None });
+                    c.boom.push(QueuedBlast { id: explosion, at: point, cause: Some(Cause::of(&f.by)), normal, source: None, emitter: None, dir: Some(f.dir), origin: Some(f.origin), far: false });
                     n += 1;
                 }
             }
@@ -8367,7 +8423,7 @@ fn fly(
                     continue;
                 }
                 effects.5.write(crate::RefChanged::new(id.0));
-                c.boom.push(QueuedBlast { id: explosion, at: common_point(&sim, id, pos, seam_far_world(seam_shots.0.as_deref())), cause: Some(Cause { actor, weapon, vats: false }), normal: None, source: None, emitter: None });
+                c.boom.push(QueuedBlast { id: explosion, at: common_point(&sim, id, pos, seam_far_world(seam_shots.0.as_deref())), cause: Some(Cause { actor, weapon, vats: false }), normal: None, source: None, emitter: None, dir: None, origin: None, far: ref_in_seam_far(&sim, id, seam_far_world(seam_shots.0.as_deref())) });
                 n += 1;
             }
             info!("combat: {actor} detonates placed explosives: {n}");
@@ -8655,7 +8711,7 @@ fn fly(
                         if let Some(r) = shot_ref {
                             pre_explode.push((c.boom.len(), r, f.by.actor));
                         }
-                        c.boom.push(QueuedBlast { id: explosion, at: point, cause: Some(Cause::of(&f.by)), normal, source: None, emitter: None });
+                        c.boom.push(QueuedBlast { id: explosion, at: point, cause: Some(Cause::of(&f.by)), normal, source: None, emitter: None, dir: Some(f.dir), origin: Some(f.origin), far: false });
                     }
                     ProjEvent::Explode { .. } => {}
                     ProjEvent::Settled { point, .. } => c.settled.push(SettledMine { proj: f.proj, point, dir: f.dir, actor: f.by.actor }),
@@ -8835,7 +8891,7 @@ fn fly(
     // Explosions, with those they set off, a bounded number per frame.
     let mut n = 0;
     while let Some(blast_req) = c.boom.pop() {
-        let QueuedBlast { id, at, cause, normal, source, emitter } = blast_req;
+        let QueuedBlast { id, at, cause, normal, source, emitter, dir, origin, far } = blast_req;
         n += 1;
         if n > MAX_EXPLOSIONS_PER_FRAME {
             warn!("combat: more than {MAX_EXPLOSIONS_PER_FRAME} explosions in one frame; {} left for the next", c.boom.len() + 1);
@@ -8868,7 +8924,11 @@ fn fly(
         // mine's: it goes off in the host's world alone [design].
         let shared = blast_is_shared(emitter.is_some());
         let own = cause.is_some_and(|c| c.actor == FormId::PLAYER_REF);
-        effects.2.write(ExplosionFx { explosion: id, point: at, cause: cause.map(|c| c.actor), normal: ground.as_ref().map(|g| g.normal), look, gore: false, shared, own, remote: false });
+        // On the far side of a staged seam when the producer queued it there (a
+        // far reference's blast) or its flight crossed the opening (#8713): the
+        // renderer draws it under the staged root, not behind the portal quad.
+        let far = far || seam_blast_far(seam_shots.0.as_deref(), at, dir, origin);
+        effects.2.write(ExplosionFx { explosion: id, point: at, cause: cause.map(|c| c.actor), normal: ground.as_ref().map(|g| g.normal), look, gore: false, shared, own, remote: false, dir, origin, far });
         if let Some((surface, receiver)) = water {
             let point = [at[0], at[1], surface];
             let blast = SurfaceBlast { radius: x.radius, depth: surface - at[2], reach };
@@ -8876,7 +8936,7 @@ fn fly(
             stats.water_blasts += 1;
             info!("combat: explosion {} throws up water at ({:.0}, {:.0}, {:.0}), {:.0} units from the surface", x.edid.as_deref().unwrap_or("?"), point[0], point[1], point[2], (at[2] - surface).abs());
             // No one's: it is not heard as a second blast (detection hears the blast's).
-            effects.2.write(ExplosionFx { explosion: WATER_EXPLOSION, point, cause: None, normal: None, look: ExplosionLook::WaterSurface, gore: false, shared, own, remote: false });
+            effects.2.write(ExplosionFx { explosion: WATER_EXPLOSION, point, cause: None, normal: None, look: ExplosionLook::WaterSurface, gore: false, shared, own, remote: false, dir, origin, far });
             if let Some(splash) = sfx.as_deref().and_then(|s| s.forms.explosions.get(&WATER_EXPLOSION)) {
                 for sound in splash.sound_1.into_iter().chain(splash.sound_2) {
                     effects.0.write(PlaySound { sound, at: Some(point) });
@@ -9418,14 +9478,32 @@ fn fly(
                     let hit = ImpactFx { impact: blood, shooter, point: p.point, normal: p.normal, dir: p.dir, actor: struck, no_spray: false, no_decal, splatter: false, shot: p.by.sound };
                     let seam = seam_through(&mut seam_shots);
                     let fx = world_blood(&hit, blood, roll, chance, |from, d, reach| {
-                        // A far-side hit's splatter lands on the far world's surfaces (#8713).
-                        if let Some(s) = seam.as_ref().filter(|s| s.far_side(from)) {
+                        // The splatter surface is read in the world the surface is in
+                        // (#8713): a ray crossing the staged seam's opening goes on in
+                        // the far world past the plane (its point brought back to the
+                        // common frame), never on the near world's gate plug beyond
+                        // the plane, which a far-framed splatter would draw on the
+                        // portal itself (owner IMG21); a far-side hit's splatter
+                        // likewise stays in the far world up to the plane.
+                        let Some(s) = seam.as_ref() else { return world_surface(&mut phys, from, d, reach) };
+                        let to = vec::add(from, vec::scale(d, reach));
+                        let far_first = s.far_side(from);
+                        let first = if far_first {
                             let f = vec::add(from, s.offset);
-                            if let Some(h) = s.far.borrow_mut().queries().ray(f, d, reach, &world_only()) {
-                                return Some((vec::sub(h.point, s.offset), h.normal));
-                            }
+                            s.far.borrow_mut().queries().ray(f, d, reach, &world_only()).map(|h| (vec::sub(h.point, s.offset), h.normal, vec::len(vec::sub(h.point, f))))
+                        } else {
+                            world_surface(&mut phys, from, d, reach).map(|(p, n)| (p, n, vec::len(vec::sub(p, from))))
+                        };
+                        let Some(at) = s.frame.crossing(from, to) else { return first.map(|(p, n, _)| (p, n)) };
+                        let at_t = vec::len(vec::sub(at, from));
+                        if first.as_ref().is_some_and(|(_, _, dist)| *dist <= at_t + 1e-3) {
+                            return first.map(|(p, n, _)| (p, n));
                         }
-                        world_surface(&mut phys, from, d, reach)
+                        if far_first {
+                            world_surface(&mut phys, at, d, reach - at_t)
+                        } else {
+                            s.far.borrow_mut().queries().ray(vec::add(at, s.offset), d, reach - at_t, &world_only()).map(|h| (vec::sub(h.point, s.offset), h.normal))
+                        }
                     });
                     let by = stats.blood_by.entry(struck.unwrap_or(0)).or_default();
                     *by = (by.0 + 1, by.1 + u32::from(fx.is_some()));

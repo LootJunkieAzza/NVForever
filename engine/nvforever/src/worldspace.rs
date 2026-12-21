@@ -121,6 +121,11 @@ pub fn script_sky(
     // weather system resumes from the lists noted during the hold.
     if sky.seam_hold && slots.as_deref().is_none_or(|s| !s.seam) {
         sky.seam_hold = false;
+        // The entered world's weather system resumes from the lists noted during the
+        // hold (`rolled_for` was kept current, so nothing rolls in catch-up here): the
+        // shown weather, its fade and the image space carry on unchanged, so the sky
+        // and light at the release are the ones the seam carried in [design, #8713].
+        info!("sky: seam hold ends in {:08X}: weather {} and image space kept", world.world, sky.weather.edid.as_deref().unwrap_or("?"));
     }
     let moons = g.moon_textures();
     let wanted = g.script_climate().map(|c| c.0);

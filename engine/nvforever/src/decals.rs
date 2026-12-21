@@ -525,10 +525,7 @@ fn place(
         // it away when it unloads. Beyond a staged seam's opening (#8713) the cell is
         // the far world's, under the staged root, and the point shifts by the offset.
         let far_off = if bone.is_none() {
-            seam.as_ref().filter(|(link, _)| {
-                let l = link.near.local(point.to_array());
-                l[1] < 0.0 && l[0].abs() <= link.near.half_width + 64.0 && (-64.0..=link.near.height + 64.0).contains(&l[2])
-            }).map(|(_, off)| *off)
+            seam.as_ref().filter(|(link, _)| crate::shot_fx::seam_far_point(&link.near, point, Some(Vec3::from_array(hit.dir)))).map(|(_, off)| *off)
         } else {
             None
         };
@@ -625,6 +622,7 @@ fn place(
         let entity = commands
             .spawn((ForwardDecal, MeshMaterial3d(material.clone()), place, Visibility::default(), RenderLayers::layer(DECAL_LAYER), Decal { age: 0.0, fading: is_actor, material }, ChildOf(parent)))
             .id();
+
         if hit.splatter && st.splatters_placed == 0 {
             info!(
                 "decals: {} splatters blood ({}) on the world behind a shot actor at ({:.0}, {:.0}, {:.0}), facing ({:.2}, {:.2}, {:.2}): side {side:.0}, front fade {WORLD_FRONT_FADE:.0}",
@@ -737,7 +735,7 @@ fn fade(
         }
     }
     st.faded += gone.len() as u32;
-    let alive: HashSet<Entity> = decals.iter().map(|(e, _)| e).collect();
+    let alive: HashSet<Entity> = decals.iter().map(|(e, ..)| e).collect();
     let before = st.live.len();
     st.live.retain(|l| alive.contains(&l.entity));
     st.unloaded += (before - st.live.len()) as u32;

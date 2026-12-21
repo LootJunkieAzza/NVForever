@@ -1,0 +1,22 @@
+[[scenario]]
+name = "seamless-location-north-gate-look"
+source = "#8713 (docs/design/seamless-locations.md; owner 2026-12-19 playtest: the north gate must look like the east gate and the owner's earlier screenshots — one continuous gate from outside and inside, already open, never closed leaves at a distance): the north gate's near and far rigs both draw, keyed to the passage, so the opening is one gateway with Freeside's north street seamlessly behind it"
+note = "Poses chained in one launch (GateLook permanent): approach 350 units in front of the north passage centre (-9838,111632) heading 215; GOTO at-gate oblique (170 in front, 260 along the wall) heading 272; GOTO close frontal 170 in front heading 215; walk forward through the opening from 6 s; LOOK back (heading 40) after the walk-through at 12.5 s. Shots at each pose"
+areas = ["loading", "doors", "render"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-sim/src/seam.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/portal.rs", "engine/nvforever/src/portal.wesl", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/doors.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_GOTO = "3:-9527:111622:4355,5:-9740:111771:4355", NVF_PLAY_TEST_LOOK = "3.2:272:0,5.2:215:0,12.5:40:0", NVF_PLAY_TEST_MOVE = "6:1:0:walk,11:0:0", NVF_PLAY_TEST_SHOTS = "1.5:north_gate_look_1_approach.png,4:north_gate_look_2_oblique.png,5.8:north_gate_look_3_close.png,8:north_gate_look_4_through.png,13.5:north_gate_look_5_lookback.png" }
+args = ["--play", "--pos=-9637,111919,4355", "--heading", "215", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 16
+manual = "north_gate_look_*.png: one continuous north gate at every pose, like the east gate — approach and close show the chain-link leaves framing the passage with Freeside's north street through it, already open, no bare passage edge, no second gate and no grey; through shows the leaves beside the player; lookback from inside shows the gate's solid backs framing the Mojave road out, same light"
+expect = [
+  { re = 'test aid: ready after', label = "ready (north gate look)" },
+  { re = 'seamless: seam 0x00116420 <-> 0x00116424, offset', label = "north seam built (gate look)" },
+  { re = 'seamless: seam staged .*through door 0x00116420', label = "FreesideNorthWorld staged at the north gate (gate look)" },
+  { text = "seamless: gate 0x00169401 open (seamless locations on)", label = "north gate stands open (gate look)" },
+  { re = 'portal: on \(door 0x00116420', label = "portal draws Freeside through the north opening (gate look)" },
+  { re = 'seamless: walked through 0x00116420 .*\(seam\)', label = "walked through into Freeside (gate look)" },
+]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (north gate look)" },
+  { re = 'seamless: behind black', label = "a crossing behind black (north gate look)" },
+]

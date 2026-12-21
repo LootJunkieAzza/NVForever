@@ -1166,7 +1166,7 @@ fn measure(
     }
     for (e, (rig, g, vis, dying, corpse, name), puppet) in &actors {
         let staged_here = crate::world::in_staged_place(&staged, e);
-        let seam_near = staged_here && seam_frame.is_some_and(|f| {
+        let seam_near = staged_here && !crate::world::in_view_place(&staged, e) && seam_frame.is_some_and(|f| {
             let local = f.local(bevy_to_game(g.translation()).to_array());
             (local[0].powi(2) + local[1].powi(2)).sqrt() <= fnv_sim::seam::SEAM_REACH
         });

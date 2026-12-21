@@ -113,40 +113,13 @@ pub fn pose(doors: Res<Doors>, mut rigs: Query<&mut DoorRig>, mut transforms: Qu
         rig.shown = Some(want);
     }
 }
+// Seam gates (#8713): a staged seam's far gate rig is NOT hidden. Its leaves
+// are the faces seen through the opening (chain-link from outside, solid
+// backs from inside); hiding the rig bare-edged the passage [observed:
+// exe-b4 vs a50e83e frames, both Freeside gates, 2026-12-19]. Keyed to the
+// passage, far and near hinges coincide, so both leaf pairs read as one
+// gateway's two faces.
 
-/// A staged seam's far gate (the whole rig: frame and leaves) (#8713): both
-/// worlds' chain-link gates stand open in the one coincident opening, each
-/// swung outward on its own side, so looking along the wall two leaf pairs
-/// showed at once (one chain-link face, one solid-backed) — two gates in one
-/// opening [observed: smoke frames `strad_*_e/_f`, 2026-12-19]. While a seam
-/// is staged the far world's gate is hidden whole (its frame coincides with
-/// the near world's, which frames the opening in the portal view too), so the
-/// opening reads as one gate from every standpoint. At a walk-through the
-/// slots trade and the gates hand over (both held at the same open rest pose
-/// by `seamless::seam::gates`, so the hand-over changes no pose). Hiding the
-/// rig root, not the leaf nodes: the fade ring re-shows leaf meshes to
-/// Inherited (`full_detail`), which a hidden ancestor still covers.
-/// Outside a seam nothing is hidden, as before: each world's gate is drawn in
-/// its own place only.
-pub fn gate_leaves(
-    mut commands: Commands,
-    slots: Res<crate::place_layers::PlaceSlots>,
-    parents: Query<&ChildOf>,
-    roots: Query<&crate::place_layers::PlaceRoot>,
-    rigs: Query<(Entity, &DoorRig)>,
-    visibility: Query<&Visibility>,
-) {
-    for (root, rig) in &rigs {
-        if !nvf_play::seamless::seam::is_seam_gate(rig.form_id) {
-            continue;
-        }
-        let Some(slot) = crate::place_layers::slot_of(root, &parents, &roots) else { continue };
-        let want = if slots.seam && slots.staged == Some(slot) { Visibility::Hidden } else { Visibility::Visible };
-        if visibility.get(root).ok() != Some(&want) {
-            commands.entity(root).insert(want);
-        }
-    }
-}
 
 /// `animated` mirrored against the stored local `rest`
 /// (`fnv_collide::anim::mirrored_local`, the mirror physics uses): only

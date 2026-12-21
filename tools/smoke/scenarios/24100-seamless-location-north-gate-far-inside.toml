@@ -1,0 +1,20 @@
+[[scenario]]
+name = "seamless-location-north-gate-far-inside"
+source = "#8713 (GateReachSky; owner 2026-12-19 IMG13: from inside Freeside the north gate stood closed until the player came close): standing on Freeside's main street 7,000 units from the north gate — beyond the old 6,000 staging reach — the north seam is already staged, the inside gate stands open, and the sky is the full sky, not the flat grey of an un-staged seam"
+note = "Start FreesideNorthWorld (3633,1461) on the north gate's inward axis, heading 40.7 (back along the axis to the gate's opening centre ~(8183,6781)); frames at 3 and 5 s"
+areas = ["doors", "render"]
+paths = ["engine/nvf-play/src/seamless/**", "engine/nvforever/src/world.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/worldspace.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/portal.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_SHOTS = "3:seamless_location_north_gate_far_1.png,5:seamless_location_north_gate_far_2.png" }
+args = ["--play", "--world", "FreesideNorthWorld", "--pos=3633,1461,1030", "--heading", "40.7", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 9
+manual = "seamless_location_north_gate_far_*.png: down the main street, the north gate's arch in the wall ahead with its chain-link leaves open and the Mojave through it, full sky with clouds above"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "aids ready (north gate far inside)" },
+  { text = "seamless: gate 0x0016AE0A open (seamless locations on)", label = "the inside north gate stands open from 7,000 away (north gate far inside)" },
+  { re = 'seamless: seam staged Location \{ world: 894758.* through door 0x00116424', label = "the north seam is staged from 7,000 away (north gate far inside)" },
+  { re = 'portal: on \(door 0x00116424', label = "the portal camera draws the Mojave through the north opening (north gate far inside)" },
+]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (north gate far inside)" },
+  { re = 'seamless: behind black', label = "a crossing behind black (north gate far inside)" },
+]

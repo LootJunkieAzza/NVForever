@@ -1,0 +1,24 @@
+[[scenario]]
+name = "seamless-location-impact-through"
+source = "#8713 (docs/design/seamless-locations.md), owner playtest 2026-12-19 IMG19/IMG21: impact dust and blood must land on the far surface seen through the portal, never flattened on the opening's plane. A far ground hit wide of the opening's band (local lateral 437 past the plane at the east gate) fell back to the current root under the old band-only test and painted on the portal quad; the far test now also accepts a shot line crossing the plane inside the opening. A near-side victim's blood splatter surface is plane-split in combat (world_blood), so it cannot land on the near gate geometry and be far-framed onto the portal."
+note = "Outside the east gate, heading 305 pitch -10: shots at 3.2/3.8 s strike the far street ground past the plane, the second wide of the band (lateral 437). Impact model and decal go under the staged root at far coords."
+areas = ["combat", "doors"]
+paths = ["engine/nvforever/src/shot_fx.rs", "engine/nvforever/src/decals.rs", "engine/nvforever/src/effect_particles.rs", "engine/nvforever/src/dismember.rs", "engine/nvf-play/src/combat.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors,seamless-locations", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_NO_SPREAD = "1", NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_GIVE = "0008ED03:50", NVF_PLAY_TEST_LOOK = "2.8:305:-10", NVF_PLAY_TEST_CONTROL = "2:weapon,3.2:fire,3.8:fire", NVF_PLAY_TEST_SHOTS = "3.35:seamless_location_impact_through_1.png,4.0:seamless_location_impact_through_2.png,5.0:seamless_location_impact_through_3.png" }
+args = ["--play", "--pos=-9569,102776,4335", "--heading", "310", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 8
+manual = "seamless_location_impact_through_*.png: dust and the dark mark sit on the far street through the arch, nothing painted flat on the opening"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "loaded (impact through)" },
+  { re = 'seamless: seam staged Location \{ world: 1235277', label = "FreesideNorthWorld staged (impact through)" },
+  { re = 'shot fx: impact far side through the seam at', label = "the impact model goes under the staged root at far coords (impact through)" },
+  { re = 'decals: a hit leaves a decal far side through the seam at', label = "its decal lands on the far street (impact through)" },
+]
+order = [[
+  { re = 'seamless: seam staged Location \{ world: 1235277', label = "staged first" },
+  { re = 'shot fx: impact far side through the seam at', label = "then the far impact" },
+]]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen (impact through)" },
+  { re = 'seamless: behind black', label = "behind black (impact through)" },
+]
