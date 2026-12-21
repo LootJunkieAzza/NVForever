@@ -9,6 +9,7 @@ impl Host {
         if !self.call_stack.is_empty() {
             return;
         }
+        self.refresh_equipment(game);
         self.purge_faulted_boxes(Some(game));
         self.begin_frame(super::super::GameTime {
             frame: game.frame,
@@ -27,6 +28,7 @@ impl Host {
         self.drain_interop_topic_events(Some(game));
         if let Some(dt) = dt {
             self.deliver_event(game, Event::Tick(dt));
+            self.step_host_jobs(dt);
             self.drain_events(game, &mut remaining);
             self.drain_phase2b_events(Some(game));
             self.drain_interop_topic_events(Some(game));

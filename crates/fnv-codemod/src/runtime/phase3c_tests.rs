@@ -15,6 +15,7 @@ use tempfile::tempdir;
 
 #[derive(Default)]
 struct RecordingPhase3cHost {
+    scene: crate::phase5::Scene,
     actions: Mutex<Vec<Phase3cAction>>,
     shaders: Mutex<BTreeMap<(String, String), HandleToken>>,
     cameras: Mutex<BTreeMap<(String, String), HandleToken>>,
@@ -43,6 +44,7 @@ impl RecordingPhase3cHost {
 }
 
 impl Phase3cHost for RecordingPhase3cHost {
+    fn scene(&self) -> Option<&crate::phase5::Scene> { Some(&self.scene) }
     fn player_view(&self) -> Option<crate::phase3c::PlayerView> {
         Some(crate::phase3c::PlayerView {
             aim_blend: 0.5,
@@ -61,6 +63,7 @@ impl Phase3cHost for RecordingPhase3cHost {
             if let Phase3cAction::Command { owner, command } = action {
                 let m = owner.mod_id.to_string();
                 match command {
+                    Phase3cCommand::Scene(c) => self.scene.apply(owner,c),
                     Phase3cCommand::RegisterPostShader { token, spec } => {
                         self.shaders
                             .lock()
@@ -244,6 +247,7 @@ fn run_p3c_parity(kind: GuestKind) -> Vec<String> {
     for action in p3c.snapshot() {
         if let Phase3cAction::Command { command, .. } = action {
             let tag = match command {
+                Phase3cCommand::Scene(command) => panic!("unexpected scene action: {command:?}"),
                 Phase3cCommand::RegisterPostShader { spec, .. } => {
                     format!(
                         "reg_shader:{}:p{}:n{}",
@@ -270,6 +274,7 @@ fn run_p3c_parity(kind: GuestKind) -> Vec<String> {
                 Phase3cCommand::BindRenderCameraToHud { rect, .. } => {
                     format!("bind_hud:{:?}", rect.label)
                 }
+                Phase3cCommand::CameraVision { .. } => "camera_vision".into(),
                 Phase3cCommand::CameraShader { .. } => "camera_shader".into(),
                 Phase3cCommand::CapturePipboy(_) => "capture_pipboy".into(),
                 Phase3cCommand::HudHidden { .. } => "hud_hidden".into(),
@@ -748,7 +753,13 @@ function on_init()
     local weapon, err = actors.get_equipped_weapon(20)
     assert(weapon == nil and err == nil)
     local cam = assert(render_fx.create_render_camera({camera_key="demo",pos=pos,rot={x=0,y=0,z=0,w=1},fov_deg=70,width=128,height=128,update_hz=10}))
-    local pass = assert(render_fx.register_post_shader({shader_key="color",wgsl_source="fn mod_post(uv:vec2f,scene:vec4f,u:ModPostUniforms)->vec4f { return scene; }"}))
+    local pass = assert(render_fx.register_post_shader({shader_key="color",wgsl_source="fn mod_post(uv:vec2f,scene:vec4f,u:ModPostUniforms)->vec4f { return vec4f(mod_heat(uv)); }"}))
+    assert(not render_fx.set_camera_vision(pass, true, 1))
+    assert(not render_fx.set_camera_vision(cam, true, 0/0))
+    assert(not render_fx.set_camera_vision(cam, false, math.huge))
+    assert(render_fx.set_camera_vision(cam, true, 20))
+    assert(render_fx.set_camera_vision(cam, false, -20))
+    assert(render_fx.set_camera_vision(cam, false))
     assert(not render_fx.set_camera_post_shader(pass, cam))
     assert(render_fx.set_camera_post_shader(cam, pass))
     assert(render_fx.bind_render_camera_to_mesh(cam, "pipboy-screen"))
@@ -786,6 +797,11 @@ end
     let owner = host.scope_owner("display-test", crate::modifiers::TierKind::Gameplay).unwrap();
     host.pipboy_input(&mut game, &owner, "accept");
     let actions = fx.snapshot();
+    let settings: Vec<_> = actions.iter().filter_map(|a| match a {
+        Phase3cAction::Command { command: Phase3cCommand::CameraVision { heat, exposure_ev, .. }, .. } => Some((*heat, *exposure_ev)),
+        _ => None,
+    }).collect();
+    assert_eq!(settings, [(true, 8.0), (false, -8.0), (false, 0.0)]);
     assert!(actions.iter().any(|a| matches!(a, Phase3cAction::Command { command: Phase3cCommand::CameraShader { .. }, .. })));
     assert!(actions.iter().any(|a| matches!(a, Phase3cAction::Command { command: Phase3cCommand::HudHidden { element: "crosshair", hidden: true }, .. })));
     assert_eq!(hud.commands().iter().filter(|c| matches!(c, Phase2b1Command::DrawStroke { .. })).count(), 2);
@@ -861,4 +877,121 @@ end"#));
     Host::new(None, 7, Duration::ZERO).unwrap()
         .load_package_in_game(&pkg, tmp.path(), None, &mut game).unwrap();
     assert!(game.pipboy_requests.is_empty());
+}
+
+#[test]
+fn v05_luau_model_binding_and_cooperative_jobs_obey_manifest_and_owner() {
+    use crate::phase5::{Model,Node};
+    let tmp=tempdir().unwrap();
+    let pkg=write_p3c_package(tmp.path(),"scene-test","0.5",
+        r#""game.read", "anim.play", "render.rtt", "events""#, GuestKind::Luau, Some(r#"
+function on_init()
+    assert(type(scene.model) == "function" and nvf.scene == scene)
+    assert(scene.model(20)==nil)
+end
+function on_config_changed(key)
+    local m = assert(scene.model(20))
+    assert(m.scoped and m.optic ~= nil and m.mods==2)
+    local cam = assert(render_fx.create_render_camera({camera_key="scene",pos={x=0,y=0,z=0},rot={x=0,y=0,z=0,w=1},fov_deg=2,width=1024,height=1024,update_hz=60}))
+    assert(scene.bind("optic",cam,m.id,m.optic))
+    assert(not scene.bind("surface",cam,m.id,m.optic))
+    assert(not scene.nodes(m.id,0,65))
+    local nodes=assert(scene.nodes(m.id,0,1))
+    assert(nodes[1].name=="Glass" and nodes[1].id==m.optic)
+    assert(scene.find(m.id,"glass").id==m.optic)
+    assert(scene.node(m.id,m.optic).world.pos.x==0)
+    assert(scene.node(m.id,m.optic)["local"].pos.x==0)
+    assert(scene.define("weapons/test.nif",{name="test",pos={x=0,y=0,z=0},forward={x=1,y=0,z=0},up={x=0,y=1,z=0},radius=1}))
+    local j=assert(jobs.spawn(function(ctx) return "done" end))
+    jobs.step(0.01)
+    assert(jobs.status(j).status=="completed")
+    local first, again
+    local running = assert(jobs.spawn(function()
+        first = jobs.cancel_all()
+        again = jobs.cancel_all()
+        return "done"
+    end))
+    jobs.step(0.01)
+    assert(first == 1 and again == 0)
+    assert(jobs.status(running).status == "cancelled")
+end
+"#));
+    let fx=RecordingPhase3cHost::new();
+    let fixture=WorldFixture::new();
+    let mut game=fixture.game();
+    let mut host=Host::new(None,1,Duration::ZERO).unwrap();
+    host.set_phase3c_host(fx.clone()).unwrap();
+    host.load_package_in_game(&pkg,tmp.path(),None,&mut game).unwrap();
+    assert!(fx.scene.requests().contains(&20), "watch failed: {:?}", fx.snapshot());
+    fx.scene.publish(vec![Model{root:u64::MAX-1,reference:20,scoped:true,mods:2,optic:Some(u64::MAX-3),
+        nodes:vec![Node{entity:u64::MAX-3,name:"Glass".into(),..Default::default()}],..Default::default()}]);
+    host.config_changed_in_game("scene-test","refresh",&mut game).unwrap();
+    assert_eq!(fx.scene.bindings().len(),1);
+    assert!(fx.scene.definition("weapons/test.nif","test").is_some());
+}
+
+#[test]
+fn v06_luau_equipment_checks_instance_permissions_and_cleanup() {
+    use fnv_sim::FormId;
+    let tmp = tempdir().unwrap();
+    let fx = RecordingPhase3cHost::new();
+    let fixture = WorldFixture::equipped_weapon();
+    let mut game = fixture.game();
+    let gun = FormId(0x104);
+    let inv = game.world.inventory_mut(FormId::PLAYER_REF).unwrap();
+    inv.add(gun, 2);
+    assert!(inv.set_equipped(gun));
+    let mut host = Host::new(None, 1, Duration::ZERO).unwrap();
+    host.set_phase3c_host(fx.clone()).unwrap();
+    let pkg = write_p3c_package(tmp.path(), "parts-test", "0.6",
+        r#""game.read", "game.write", "anim.play""#, GuestKind::Luau, Some(r#"
+function on_init()
+    assert(type(nvf.radio_audio.register_radio_station) == "function")
+    assert(type(scene.model) == "function" and nvf.scene == scene)
+    assert(type(jobs.spawn) == "function")
+    assert(equipment == nvf.equipment)
+    assert(not equipment.identity(1))
+    local key = assert(equipment.identity(0x104))
+    assert(#key == 32 and equipment.identity(0x104) == key)
+    local spec = { weapon=0x104, instance=key, mods=2, recoil=0.8, damage=1.1 }
+    assert(not equipment.set(spec))
+    spec.mods = 0
+    spec.instance = string.rep("0", 32)
+    assert(not equipment.set(spec))
+    spec.instance = key
+    spec.grip={pos={x=10,y=-2,z=0},forward={x=1,y=0,z=0},up={x=0,y=1,z=0}}
+    assert(equipment.set(spec))
+end
+function on_config_changed(key)
+    if key == "restore" then on_init() else assert(equipment.clear()) end
+end
+"#));
+    host.load_package_in_game(&pkg, tmp.path(), None, &mut game).unwrap();
+    let parts = fx.scene.loadout(gun.0, 0).unwrap();
+    assert_eq!(parts.grip.unwrap().pos, [10., -2., 0.]);
+    assert_eq!(parts.damage, 1.1);
+    assert_eq!(parts.recoil, 0.8);
+    host.game_loaded(&mut game);
+    assert!(fx.scene.loadout(gun.0,0).is_none(), "load must discard old effects before callbacks");
+    host.config_changed_in_game("parts-test", "restore", &mut game).unwrap();
+    assert_eq!(fx.scene.loadout(gun.0, 0), Some(parts));
+    assert!(parts.optic.is_none());
+    host.config_changed_in_game("parts-test", "clear", &mut game).unwrap();
+    assert!(fx.scene.loadout(gun.0, 0).is_none());
+}
+
+#[test]
+fn v06_equipment_cannot_run_from_legacy_or_underprivileged_scripts() {
+    for (api, script) in [
+        ("0.5", "function on_init() assert(equipment==nil and nvf.equipment==nil) end"),
+        ("0.6", "function on_init() local ok,err=equipment.clear() assert(not ok and err.message) end"),
+    ] {
+        let tmp = tempdir().unwrap();
+        let pkg = write_p3c_package(tmp.path(), "parts-guard", api, r#""game.read""#, GuestKind::Luau, Some(script));
+        let fixture = WorldFixture::new();
+        let mut game = fixture.game();
+        let mut host = Host::new(None, 1, Duration::ZERO).unwrap();
+        host.set_phase3c_host(RecordingPhase3cHost::new()).unwrap();
+        host.load_package_in_game(&pkg, tmp.path(), None, &mut game).unwrap();
+    }
 }
