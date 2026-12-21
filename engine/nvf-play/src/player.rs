@@ -2250,6 +2250,15 @@ fn step(
     let c = p.player.as_mut().expect("placed");
     inertia.check_game_placed(player.placed);
     inertia.check_placed(c.feet);
+    // A menu or a conversation over a world that goes on (`--menu-pause living`): the player
+    // stands, so no glide is left from the speed it opened at. Kept, the speed never eased
+    // off (only a played step moves its springs), and `MovementInertia::clip_intent` had
+    // the body run and step on the spot until the menu closed (#9451). With the clock held
+    // nothing steps, and the player goes on at the speed it had.
+    if !playing && n > 0 && inertia.velocity() != [0.0; 2] {
+        info!("movement inertia: a menu or a conversation is open: the player stands");
+        inertia.reset();
+    }
     // VATS holds the player where they stand (#8919, `VatsMode::holds_player`).
     let held = vats_hold(vats.as_deref(), &intent);
     watch.see(vats.as_deref(), c.feet, c.velocity, held.on);
@@ -3582,6 +3591,34 @@ mod tests {
         assert!(p.player_script_vel.is_empty(), "the player's override is dropped");
         assert_eq!(p.npcs[&npc_id].script_vel, crate::phys::ScriptVelocity { axes: [None, Some(-60.0), None] }, "the actor's is kept");
         assert_eq!(p.player.as_ref().unwrap().vertical_speed, 0.0, "nothing applied to the player");
+    }
+
+    /// #9451: running with Movement Inertia on, a menu or a conversation over a world that
+    /// goes on leaves no glide for the clips to play; with the clock held the speed is kept.
+    #[test]
+    fn a_menu_over_a_living_world_leaves_no_glide() {
+        for (state, clock_runs) in [(PlayState::Menu, true), (PlayState::Dialogue, true), (PlayState::Menu, false)] {
+            let (mut phys, _) = phys_with_script_overrides();
+            phys.space = crate::phys::cells::Space::Interior(7);
+            phys.cells.insert(crate::phys::cells::PhysCell::Interior(7), crate::phys::LoadedCell::default());
+            let dt = phys.world.params.dt;
+            let feet = phys.player.as_ref().unwrap().feet;
+            let mut app = step_app(state, phys);
+            {
+                let mut m = app.world_mut().resource_mut::<crate::inertia::MovementInertia>();
+                (m.advanced, m.on) = (true, true);
+                m.follow([0.0, 344.0]);
+                m.end_frame(feet, true);
+                assert_eq!(m.clip_intent(0.0, 0.0, false, 0.0).0, 1.0, "no key held: the clips glide on");
+            }
+            if clock_runs {
+                app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(dt * 1.5));
+            }
+            app.update();
+            let m = app.world().resource::<crate::inertia::MovementInertia>();
+            let clips = m.clip_intent(0.0, 0.0, false, 0.0);
+            assert_eq!((clips.0, clips.1), (if clock_runs { 0.0 } else { 1.0 }, 0.0), "{state:?}, clock runs: {clock_runs}");
+        }
     }
 
     /// #2201: at the default Vertical Sensitivity (1) the mouse and the right stick turn the
