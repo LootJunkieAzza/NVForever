@@ -119,10 +119,14 @@ impl Game<'_> {
     /// engine-originated corner notification (such as `AddItem`/`RemoveItem` inventory
     /// banners from `nvf-play`) without incrementing `hud.corner_queue` (which the
     /// engine syncs from `CornerMessages::total()`). No-op when no handlers are
-    /// registered [design].
+    /// registered [design]. `ITR:OnCornerMessage`'s handlers get the same messages
+    /// (#9041; `nvse_showoff4::corner_handlers_run`).
     pub fn notify_corner_message(&mut self, text: &str, icon: &str, seconds: f64) {
         if !self.showoff.corner_handlers.is_empty() {
             self.showoff.corner_pending.push((text.to_string(), icon.to_string(), seconds));
+        }
+        if self.handled("itr:oncornermessage") {
+            self.other.itr.corner_pending.push((text.to_string(), icon.to_string(), seconds));
         }
     }
 
@@ -431,6 +435,28 @@ mod tests {
         let cleared = eval(&mut g, "ClearMessageQueue\nSetFunctionValue (GetNumQueuedCornerMessages)");
         assert_eq!(cleared, 0.0);
         assert!(g.hud.take_corner_clear());
+    }
+
+    #[test]
+    fn itr_on_corner_message_gets_each_queued_message_next_frame() {
+        let f = fixture();
+        let mut g = game(&f);
+        // No listener: nothing is kept (an unmodded game pays nothing).
+        g.notify_corner_message("before", "", 2.0);
+        assert!(g.other.itr.corner_pending.is_empty());
+
+        // ELMO 1.2.0's handler shape (#9041).
+        let handler = r#"SetEventHandler "ITR:OnCornerMessage" (Begin Function {string_var text, int type, string_var icon, string_var sound, float seconds, int meta}
+PrintC "%z|%g|%z|%z|%g|%g" text type icon sound seconds meta
+End)"#;
+        g.run_source(handler, RunCtx::default()).unwrap();
+        eval(&mut g, "MessageEx \"Picked up a stimpak\"\nSetFunctionValue 0");
+        g.notify_corner_message("Critical hit on Radroach's torso", "interface\\icons\\pain.dds", 3.5);
+        assert!(g.console_out.is_empty(), "handlers run on the next frame, not inside the queueing call");
+        g.hud_tick();
+        assert_eq!(g.console_out, ["Picked up a stimpak|0|||2|0", "Critical hit on Radroach's torso|0|interface\\icons\\pain.dds||3.5|0"]);
+        g.hud_tick();
+        assert_eq!(g.console_out.len(), 2, "each message is sent once");
     }
 
     #[test]

@@ -12,10 +12,16 @@ the crosshair. The game does not stop for it.
 
 | Key (the player's binding) | What it does |
 |---|---|
-| Activate (E) | takes the selected stack (a pocket: steals it, rolling its chance) |
+| Activate (E) | takes the selected stack (a pocket: steals it, rolling its chance); on an empty list, opens the full menu as Wait does (#9163) |
 | Ready Item (R) | takes everything; not from a pocket, where each item is its own roll |
 | Wait (T) | opens the full container or pickpocket menu, as Activate would without Quick Loot |
 | mouse wheel | moves the selection (up moves it up) |
+
+Activate on an empty list opens the full container or pickpocket menu, as it does without
+Quick Loot [design, #9163]: an empty, owned dresser in TTW's Andale took no key at all
+before, and to a player it looked like one that could not be opened (player report
+R-8W95B72J). The menu shows it holds nothing and lets the player put items in. Ready Item on
+an empty list still does nothing.
 
 While the list shows, those keys do nothing else: no reload or holster, no Wait menu, no
 camera zoom, scope zoom or hotkey step, no grab (`quick_loot::holds_input`, read by
@@ -51,7 +57,9 @@ when `HUDMainMenu/JLM/_JLMVisible > 0`, or when `Control::Rest`'s binding is scr
 (`DisableKey`) while `HUDMainMenu/JLM/_JLMExists > 0` ([hypothesis]: `JLMCrosshairEventHandler`
 calls `DisableKey` one frame before `JLMMainLoopEventHandler` sets `_JLMVisible = 1`, so this
 closes the first-frame window while keeping NVForever's list active when JLM is absent or
-disabled in MCM).
+disabled in MCM). With `JustAssortedMods.esp` enabled and Quick Loot on, the launcher's Mods page,
+the row's note on its Settings page and the game's log (`mod overlap (jlm-quick-loot)`) say
+so and how to keep one (`nvf_settings_layout::mod_overlap`, #8682); a warning only.
 The list stays on a reference only while it stays what it was: a pocket whose owner stands up,
 dies or turns hostile, a knocked-out body that wakes, or a change of theft makes the list anew
 (or none). The frame a list appears it takes no keys (the systems that read Ready Item and the
@@ -109,5 +117,11 @@ or what overlaps; the unit tests run it for every combination of columns in both
 
 - A controller has no wheel: its D-pad still steps the hotkeys; the selection moves with the
   mouse only.
-- MenuMode 1008 scripts (GetMenuTargetRef) and a container's open animation and sounds do not
-  run for the list; T's full menu runs them.
+- MenuMode 1008 scripts (GetMenuTargetRef), the menu's open and close events and a
+  container's open animation and sounds do not run for the list; T's full menu runs them.
+  Each take from a container or a body (E or R) is the player's activation of it without
+  the menu: the extender's OnActivate and ShowOff:OnPreActivate run first, as for E's full
+  menu, and a veto from the latter stops that take (`Game::quick_loot_activation`) [design,
+  #9036: so that loot-animation mods such as B42 Loot hear a take; which event B42 Loot uses
+  is [hypothesis], observer check 9036-b42-loot-container-hook]. A pocket's take sends none,
+  as E's pickpocket menu sends none.

@@ -11,6 +11,16 @@
 //! [`dialogue`] is the screen for its conversations (docs/design/dialogue-play.md);
 //! [`dialogue_look`] turns the player's view to the actor they talk to.
 
+/// A line to stderr that never panics. `std::eprintln!` panics when the write fails, and a
+/// game's stderr can be a pipe whose reader has gone (the launcher's after a load handoff,
+/// #8657); the line is then lost, not the game. Shadows `std::eprintln!` in this crate.
+macro_rules! eprintln {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($t)*);
+    }};
+}
+
 pub mod after_combat;
 pub mod armwrestle;
 pub mod armwrestle_coop;
@@ -117,6 +127,7 @@ pub mod drowning;
 pub mod falls;
 pub mod file_bytes;
 pub mod key_repeat;
+pub mod observe_job;
 pub mod query_job;
 pub mod swing_traps;
 pub mod flashlight;
@@ -265,6 +276,7 @@ pub mod vats_classic;
 pub mod vats_mode;
 pub mod kill_cam;
 pub mod weapon_wheel;
+pub mod window_shot;
 pub mod coop_voice;
 pub mod voice;
 pub mod voice_filter;
@@ -644,7 +656,9 @@ impl Plugin for PlayPlugin {
             .add_message::<world_sounds::ImpactPicked>()
             .add_message::<ui_sounds::UiSound>()
             .add_systems(First, cjk_font::update)
+            .add_systems(PostUpdate, interface::fallback_halo_follows_ink.before(bevy::ui::UiSystems::Layout))
             .init_resource::<furniture::PlayerSeat>()
+            .add_plugins(furniture::register)
             .configure_sets(Update, (PlaySet::Input, PlaySet::Physics, PlaySet::Activation, PlaySet::Scripts, PlaySet::Ui, PlaySet::Sync).chain())
             .add_plugins((sim::SimPlugin, phys::PhysPlugin, player::PlayerPlugin, activate::ActivatePlugin, menu::MenuPlugin, dropped::DroppedPlugin, moved::MovedPlugin, pause::PausePlugin, wait::WaitPlugin, flashlight::FlashlightPlugin))
             .add_plugins((script::ScriptPlugin, codemod_p2a::CodemodPhase2aPlugin, codemod_audio_live::CodemodAudioLivePlugin, hitvol::HitVolumePlugin, combat::CombatPlugin, bullet_snap::BulletSnapPlugin, sfx::SfxPlugin, music::MusicPlugin, ambient::AmbientPlugin))
