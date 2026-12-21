@@ -224,9 +224,11 @@ fn title_case(t: &str) -> String {
 }
 
 /// A row's text: the name, and the count when there is more than one [observed].
-/// ySI folders also show the count when they hold just one row [design].
-pub fn row_text(r: &Row) -> String {
-    if r.count > 1 || matches!(r.folder, Some(FolderRow::Open(Folder::Ysi(_)))) {
+/// ySI folders also show the count when they hold just one row [design]. With `suffix`
+/// false (`MenuModel::quantity_suffix`, the Command Extender's ToggleItemQuantitySuffix)
+/// the name alone [hypothesis: docs/spec-notes/ext-small.md, #9207].
+pub fn row_text(r: &Row, suffix: bool) -> String {
+    if suffix && (r.count > 1 || matches!(r.folder, Some(FolderRow::Open(Folder::Ysi(_))))) {
         format!("{} ({})", r.name, r.count)
     } else {
         r.name.clone()
@@ -259,6 +261,13 @@ pub fn half_figure(m: &MenuModel, side: Side) -> Option<String> {
         (Mode::Barter(_), _, Some(t)) => Some(format!("{}  {}", caps_word(), t.purse[side as usize])),
         (Mode::Container(_), Side::Player, _) => {
             m.encumbrance.as_ref().ok().map(|e| format!("{}  {:.0}/{:.0}", weight_word(), e.weight, e.capacity))
+        }
+        // A teammate's load against its Carry Weight, worded as the player's (#7358): its
+        // inventory's total with its own perks (`model::listing`), the figure the companion
+        // wheel's Inventory slice shows [design; what the original shows there: observer
+        // check 7358-teammate-container-weight]. Other containers show none.
+        (Mode::Container(_), Side::Container, _) => {
+            m.teammate_capacity.map(|cap| format!("{}  {:.0}/{cap:.0}", weight_word(), m.list(Side::Container).weight))
         }
         _ => None,
     }
@@ -347,7 +356,7 @@ fn row_lines(m: &MenuModel, side: Side, kit: &Kit) -> (Vec<Vec<Line>>, Vec<f32>)
     let rows = &m.list(side).rows;
     let icon_advance = if rows.iter().any(|r| r.ysi.is_some()) { YSI_ICON_ADVANCE } else { 0.0 };
     let wrap = (if matches!(m.mode, Mode::Barter(_)) { WRAP_BARTER } else { WRAP_CONTAINER }) - icon_advance;
-    let texts: Vec<Vec<Line>> = rows.iter().map(|r| kit.body.font.lines(&row_text(r), Some(wrap/kit.text_size))).collect();
+    let texts: Vec<Vec<Line>> = rows.iter().map(|r| kit.body.font.lines(&row_text(r, m.quantity_suffix), Some(wrap/kit.text_size))).collect();
     let heights = texts.iter().map(|t| (row_height(t.len())*kit.text_size).max(ROW_H)).collect();
     (texts, heights)
 }
@@ -1014,8 +1023,9 @@ pub fn sharp_card_words(font: &Font, title: &str, w: f32, value: &str, scale: f3
 /// [owner's playtest list 7 item 25]. The hand-built drawing and the tiles
 /// (`crate::tiles::item_card`) both read these.
 pub fn item_figures(m: &MenuModel, r: &Row, info: Option<&Info>) -> Info {
-    let prices = m.trade.as_ref().map(|t| t.prices).unwrap_or_default();
-    let value = r.worth(&prices).map(|v| v.round() as i64);
+    // A trade's weapon with One111's value vector is worth the vector at its condition
+    // (`Trade::worth`, ext-one111.md §3.1).
+    let value = m.trade.as_ref().map_or_else(|| r.worth(&Default::default()), |t| t.worth(r)).map(|v| v.round() as i64);
     let condition = r.condition.filter(|_| matches!(r.kind, Some(ItemKind::Weapon | ItemKind::Armor)));
     let mut i = info.cloned().unwrap_or_else(|| Info { condition, ..Info::default() });
     i.weight = r.weight.filter(|w| *w > 0.0).map(|w| format!("{w:.2}"));
@@ -1524,6 +1534,21 @@ mod tests {
             assert_eq!(pick_hint(mode, Side::Player, Labels::Keys), None);
         }
         assert_eq!(pick_hint(Mode::Inventory, Side::Player, Labels::Xbox), None);
+    }
+
+    /// #7358: a teammate's half shows its load against its Carry Weight, worded as the
+    /// player's figure; any other container's half shows none.
+    #[test]
+    fn a_teammates_half_shows_its_load_and_capacity() {
+        use fnv_sim::FormId;
+        let mut m = MenuModel::test_empty(Mode::Container(FormId(0x1732D1)));
+        m.lists[Side::Container as usize].weight = 95.25;
+        assert_eq!(half_figure(&m, Side::Container), None);
+        m.teammate_capacity = Some(200.0);
+        assert_eq!(half_figure(&m, Side::Container), Some(format!("{}  95/200", weight_word())));
+        let mut b = MenuModel::test_empty(Mode::Barter(FormId(0x1732D1)));
+        b.teammate_capacity = Some(200.0);
+        assert!(half_figure(&b, Side::Container).is_none_or(|f| !f.starts_with(weight_word())));
     }
 
     /// Issue #8948: with a controller "LT)" stands under the player's list at the left end of
