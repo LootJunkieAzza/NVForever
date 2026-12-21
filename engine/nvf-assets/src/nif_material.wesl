@@ -79,6 +79,7 @@ import bevy_pbr::{
 };
 @if(VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(PREPASS_COVERAGE) import nvf_assets::coverage::{edge_share, sample_mask};
+@if(NVF_SURFACE_WEATHER && !PREPASS_PIPELINE) import nvf_assets::terrain_pbr::wet_ground;
 @if(TERRAIN_ANTI_TILING) import nvf_assets::terrain_pbr::{terrain_footprint, terrain_pbr_standard};
 @if(NVF_TERRAIN_MACRO && !PREPASS_PIPELINE) import nvf_assets::terrain_macro::terrain_macro_apply;
 
@@ -96,8 +97,10 @@ import bevy_pbr::{
     render::view_transformations::{position_ndc_to_world, depth_ndc_to_view_z},
 };
 @if(!PREPASS_PIPELINE && BLEND_MULTIPLY && DISTANCE_FOG && NVF_PHYSICAL_PBR) import bevy_pbr::render::pbr_functions::apply_fog;
+// NVForever surface buffer, the general writer's encoding (#8634).
+@if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH) import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, MARK_NONE, KIND_SOLID};
 // The thin surface buffer's writer (#6151; `nvf_surface_cube_weight` below).
-@if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY) import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, nvf_surface_fog_share, MARK_VIEW_CUBE, MARK_PROBES};
+@if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY) import nvf_assets::surface_buffer::{nvf_surface_bounce, nvf_surface_fog_share, MARK_VIEW_CUBE, MARK_PROBES};
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY && NVF_AMBIENT_OCCLUSION) import nvforever::ssao_lighting::nvf_cube_spec_ao;
 @if(!PREPASS_PIPELINE && DEPTH_PREPASS) import bevy_pbr::prepass::utils as prepass_utils;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_functions::get_world_from_local;
@@ -553,8 +556,33 @@ fn blend_colour_scale(a: f32) -> f32 {
 // some 40 to 60 units out, keeps all of itself].
 const NEAR_FADE_GONE: f32 = 8.0;
 const NEAR_FADE_FULL: f32 = 32.0;
+// nif_material.rs SOFT_DISTANCE, SOFT_SIZE_SHARE, SOFT_SCALE_SAME, SOFT_SCALE_UNIFORM.
+const SOFT_DISTANCE: f32 = 160.0;
+const SOFT_SIZE_SHARE: f32 = 0.25;
+const SOFT_SCALE_SAME: f32 = 0.001;
+const SOFT_SCALE_UNIFORM: f32 = 0.01;
 
-@if(!PREPASS_PIPELINE) fn soft_fade(frag_coord: vec4<f32>, world_pos: vec3<f32>, distance: f32) -> f32 {
+// The fade distance of the soft shape drawn as instance `ii` (nif_material.rs
+// `placed_soft_distance`, #8385): `soft.x` at the size its model gives it; with its largest
+// side (`soft.y`) and its model's own scale of it (`soft.z`) known, a quarter of that side
+// times the drawn scale over the model's scale, held to 1..SOFT_DISTANCE. Within
+// SOFT_SCALE_SAME of the model's scale (a reference placed at scale 1), or drawn with
+// axes that differ by more than SOFT_SCALE_UNIFORM (a stretched beam) or a volume short of
+// the longest axis cubed (a sheared one), `soft.x` as it is.
+@if(!PREPASS_PIPELINE && NVF_SOFT_FADE) fn placed_soft_distance(soft: vec4<f32>, ii: u32) -> f32 {
+    let m = get_world_from_local(ii);
+    let axes = vec3(length(m[0].xyz), length(m[1].xyz), length(m[2].xyz));
+    let scale = max(axes.x, max(axes.y, axes.z));
+    let volume = abs(determinant(mat3x3(m[0].xyz, m[1].xyz, m[2].xyz)));
+    let uniform = min(axes.x, min(axes.y, axes.z)) >= scale * (1.0 - SOFT_SCALE_UNIFORM) && volume >= scale * scale * scale * (1.0 - 3.0 * SOFT_SCALE_UNIFORM);
+    let ratio = scale / max(soft.z, 1e-6);
+    let placed = clamp(soft.y * ratio * SOFT_SIZE_SHARE, 1.0, SOFT_DISTANCE);
+    return select(soft.x, placed, soft.x > 0.0 && soft.y > 0.0 && soft.z > 0.0 && uniform && abs(ratio - 1.0) > SOFT_SCALE_SAME);
+}
+
+@if(!PREPASS_PIPELINE) fn soft_fade(frag_coord: vec4<f32>, world_pos: vec3<f32>, soft: vec4<f32>, ii: u32) -> f32 {
+    // The distance as drawn (`placed_soft_distance`).
+    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE) let distance = placed_soft_distance(soft, ii);
     // A first-person shape's depth as it was before it was squeezed, so the fade is
     // measured against where it is (nif_material.rs "First-person depth").
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let depth = first_person_depth::unsqueeze(prepass_utils::prepass_depth(frag_coord, 0u));
@@ -1371,7 +1399,7 @@ fn nif_fragment(
     // shapes; abs() also covers single-sided ones seen edge-on.
     let cos_angle = abs(dot(normalize(pbr_input.world_normal), pbr_input.V));
     @if(PREPASS_PIPELINE) let falloff = falloff_opacity(cos_angle, surface.falloff);
-    @if(!PREPASS_PIPELINE) let falloff = falloff_opacity(cos_angle, surface.falloff) * soft_fade(in.position, pbr_input.world_position.xyz, surface.soft.x);
+    @if(!PREPASS_PIPELINE) let falloff = falloff_opacity(cos_angle, surface.falloff) * soft_fade(in.position, pbr_input.world_position.xyz, surface.soft, in.instance_index);
     // The alpha before the falloff, as the depth prepass tests it (nif_prepass.wesl leaves
     // the view-angle falloff out): the PREPASS_COVERAGE drop below must agree with the
     // samples the prepass wrote.
@@ -1465,8 +1493,8 @@ fn nif_fragment(
     // [design] Reflections on authored materials (#2981 reflections, slice 1; nvf_assets
     // reflection_cube.rs). NVF_PBR_REFLECT is set on every NIF main-pass pipeline while the
     // run's switch is on; ENVIRONMENT_MAP is the view's (bevy_pbr sets it once the view's
-    // EnvironmentMapLight has both its images on the GPU, which reflection_cube.rs attaches
-    // only after the cube's content is written). An authored material's metallic is the
+    // EnvironmentMapLight has both its images on the GPU, which nvforever environment_light.rs
+    // attaches only after the cube's content is written). An authored material's metallic is the
     // ORM's blue (NVF_PBR_VIEW=metallic, taken above, shows it); a view without a cube holds
     // it at 0, so the water mirror, the scope, the minigame views and the first frames before
     // the cube shade it exactly as with the switch off. A view that has ENVIRONMENT_MAP only
@@ -1568,13 +1596,29 @@ fn nif_fragment(
             pbr_input.material.perceptual_roughness = tm.roughness;
         }
         @if(!PREPASS_PIPELINE && SHADE_LIGHT) pbr_input = apply_shade_light(pbr_input);
+        // [design] Puddles share the landscape coordinates and the live view cube.
+        @if(NVF_SURFACE_WEATHER && !FIRST_PERSON_DEPTH && !SKINNED && !NVF_SKIN_SSS && !NVF_OUTFIT && !NVF_EYE && !NVF_HAIR && (!NVF_BLENDED || TERRAIN_LAYER) && !PIPBOY_SCREEN && !PREPASS_PIPELINE) if globals.surface_weather != 0u {
+            var sky_weight = pbr_input.specular_occlusion;
+            @if(NVF_PBR_REFLECT && ENVIRONMENT_MAP) if nvf_view_has_cube() { sky_weight = reflect_occ; }
+            pbr_input = wet_ground(pbr_input, sky_weight);
+        }
         out.color = apply_pbr_lighting(pbr_input);
+        // [design, #8634] NVForever surface buffer, the general writer (nvf_assets
+        // surface_buffer.wesl): the normal and perceptual roughness the call above lit with, mark
+        // 0, W 0; solid (skin, eyes and hair too). Unlit shapes: no data; never the first-person
+        // shapes (their own struct writes 0). The reflection writer below overwrites the normal,
+        // roughness, mark and W where it reads the cube, and keeps the kind.
+        @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH) {
+            out.nvf_surface_0 = nvf_surface_0(pbr_input.N, pbr_input.material.perceptual_roughness, MARK_NONE);
+            out.nvf_surface_1 = nvf_surface_1(vec3(0.0), KIND_SOLID);
+        }
         // [design, #6151] The thin surface buffer (nvf_assets surface_buffer.wesl), where the
         // reflection gate let the call above read the cube (its weight above 0): the normal,
-        // roughness and cube weight that call used; the weight's fog share at the end.
+        // roughness and cube weight that call used; the weight's fog share at the end. Target
+        // 1's alpha, the bounce light's kind (#8634), is passed through as it was.
         @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY) if pbr_input.specular_occlusion > 0.0 {
             out.nvf_surface_0 = nvf_surface_0(pbr_input.N, pbr_input.material.perceptual_roughness, nvf_surface_cube_mark());
-            out.nvf_surface_1 = vec4(nvf_surface_cube_weight(pbr_input.material.base_color.rgb, pbr_input.material.metallic, pbr_input.material.reflectance, pbr_input.material.perceptual_roughness, pbr_input.N, pbr_input.V, pbr_input.specular_occlusion), 0.0);
+            out.nvf_surface_1 = vec4(nvf_surface_cube_weight(pbr_input.material.base_color.rgb, pbr_input.material.metallic, pbr_input.material.reflectance, pbr_input.material.perceptual_roughness, pbr_input.N, pbr_input.V, pbr_input.specular_occlusion), out.nvf_surface_1.a);
         }
         // Bevy's ambient specular, with the same inputs as in apply_pbr_lighting and
         // bevy_pbr::ambient::ambient_light (no lightmaps are used here). Not under Physical
@@ -1846,7 +1890,7 @@ fn nif_fragment(
     @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY) if out.nvf_surface_0.a > 0.0 {
         let nvf_fog_white = main_pass_post_lighting_processing(pbr_input, vec4(1.0)).rgb;
         let nvf_fog_black = main_pass_post_lighting_processing(pbr_input, vec4(0.0, 0.0, 0.0, 1.0)).rgb;
-        out.nvf_surface_1 = nvf_surface_1(out.nvf_surface_1.rgb * (1.0 - holes_band) * nvf_surface_fog_share(nvf_fog_white, nvf_fog_black));
+        out.nvf_surface_1 = nvf_surface_1(out.nvf_surface_1.rgb * (1.0 - holes_band) * nvf_surface_fog_share(nvf_fog_white, nvf_fog_black), nvf_surface_bounce(out.nvf_surface_1));
     }
     return out;
 }
