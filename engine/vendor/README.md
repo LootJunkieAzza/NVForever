@@ -36,6 +36,14 @@ PC's keyboard and mouse are player 1's, whichever window has the focus, while in
 app writes as messages itself (test aids) still arrives. Off by default; nothing else
 changes.
 
+Third change (split screen on Linux), `src/window_system.rs` and two lines in `src/lib.rs`
+(`WinitPlugin::build`): `window_system::set_x11(true)` makes the event loop X11's (winit's
+`EventLoopBuilderExtX11::with_x11`), XWayland under a Wayland desktop, though
+`WAYLAND_DISPLAY` is set. Split screen's games ask for it on Linux where X11 is there
+(nvforever `split.rs`, `window_system_at_start`): each window goes on its half of the
+screen, and under Wayland a program cannot place its own windows. Off by default; other
+systems ignore it.
+
 Source: crates.io `bevy_winit` 0.20.1, archive SHA-256
 `397c685e6ab6d4d87b89fb4ce11993c223d0e3c7b34c415cb4b9f69f213d85b6`.
 
@@ -235,8 +243,8 @@ textures missing or of another size or format) it draws no opaque or alpha-mask 
 frame and says so once, rather than run pipelines that name the targets in a pass without
 them. The main target's resolve (NVForever's one resolve, `bevy_render`) is not touched. A Bevy skybox (one target)
 is left out while they are attached, said once; NVForever draws none. Without the component
-the pass is upstream's. nvforever `surface_buffer.rs` inserts it, only behind its developer
-aid. Why vendored: the pass's attachments are fixed inside this node and have no extension
+the pass is upstream's. nvforever `surface_buffer.rs` inserts it while the screen-space
+reflections run or a developer aid asks (`asked_at_start`). Why vendored: the pass's attachments are fixed inside this node and have no extension
 point.
 
 Source: crates.io `bevy_core_pipeline` 0.20.1, archive SHA-256
@@ -966,12 +974,19 @@ budget:
   refracting and blended shapes, the sky, clouds, distant lights), whose pass has no such
   targets.
 - `src/wireframe.rs`: wireframe pipelines (drawn in a pass of their own) never take the bit.
+- `src/render/pbr.wesl` (#8634, slice a): the general writer of Bevy's own material, the one
+  block after `apply_pbr_lighting` in the lit branch under the def (and not in the prepass), with
+  its import of nvf-assets' `surface_buffer.wesl` (imported under the def as `pbr_functions.wesl`
+  imports nvforever's hooks): the shading normal and perceptual roughness, mark 0, weight 0 and
+  the bounce light's kind, solid. It gives the tree trunks (nvforever `tree.rs` `BarkWind` sets no
+  fragment shader of its own) and the code mods' stock content their data; without the def the
+  file composes as upstream's.
 
 Prepass and shadow pipelines have keys of their own and never see the bit. Tests: nvforever
 `surface_buffer.rs` (the key, the targets, the phase rule, the list against `FragmentOutput`)
 and nvf-shader-tests `surface_buffer.rs` (without the def every world material composes to the
 text it had before; with it each validates with outputs at locations 1 and 2; the NIF writer is
-compiled only where the reflection gate lets the fragment read the view's cube).
+compiled only where the reflection gate lets the fragment read the view's cube, and every opaque material's general writer stores both targets).
 Two more for the ALCS row (the ALC shadows' rewrite, 2026-11-24;
 docs/design/graphics-enhanced.md §3.17 "Rewrite of 2026-11-24"):
 
@@ -1619,6 +1634,15 @@ active orthographic cascades still pre-filter casters with the light-space spher
 envelope (`build_active_ortho_envelope`) when they support it.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
+
+[design] Preserve the fourth global uniform word across Bevy upgrades.
+In `src/globals.rs`, `extract_time` copies the optional `SurfaceWeather` resource
+into the render world each frame. `GlobalsUniform::surface_weather` carries
+wetness and rainfall as two packed UNORM16 values. Keep the matching
+`surface_weather: u32` in `src/globals.wesl`. Missing weather defaults to
+`0u` for dry views. Faithful RTGI omits the shader field and retains the
+original WebGL2 padding. Ordinary views and non-Faithful RTGI looks set
+`NVF_SURFACE_WEATHER` on the material fragment pipeline.
 
 [documented: `Cargo.toml`, `src/settings.rs`, `src/view/window/mod.rs`]
 macOS and iPadOS default to Metal; `WGPU_BACKEND` still overrides it. Only Apple targets enable

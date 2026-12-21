@@ -70,8 +70,7 @@ pub enum ExtCmd {
     },
     /// Static call coverage over the game's compiled units (fnv.ext.connections/1).
     /// Does not run scripts or placeholder probes. Named calls are checked against the
-    /// extender, game and console registries; a registered handler does not prove its
-    /// effect or native/mod compatibility.
+    /// extender, game and console registries; a registered handler does not prove its effect or native/mod compatibility.
     Connections {
         #[command(flatten)]
         lo: LoadOrderArgs,
@@ -256,7 +255,7 @@ pub fn run(cmd: ExtCmd) -> anyhow::Result<Value> {
             let data = fnv_game::GameData::build(&order, &schema, table, &fjson, &refs);
             let report = fnv_game::connections::check(&data, &only).map_err(anyhow::Error::msg)?;
             Ok(json!({"schema": "fnv.ext.connections/1", "plugins": report, "executed": false,
-                "scope": "Compiled calls and static registrations only; registration is not effect/native/mod acceptance."}))
+                "scope": "Compiled calls and static registrations only; calls by name are checked against the same registries. Registration is not effect/native/mod acceptance."}))
         }
         ExtCmd::ModLog { log, previous, detail, summary } => {
             let read = |p: &Path| -> anyhow::Result<crate::mod_log_digest::Digest> {
@@ -1131,7 +1130,7 @@ End
         let schema = Schema::load_dir(root().join("schemas/fnv")).unwrap();
         let table = FunctionTable::load(&fp).unwrap();
         let fjson: Value = serde_json::from_str(&std::fs::read_to_string(&fp).unwrap()).unwrap();
-        let source = "scn OwnedConnections\nstring_var ownedSourceSelection\nBegin GameMode\nif 0\nNvfDiagnosticOwnedMissing\nSv_Length \"owned\"\nendif\nEnd\n";
+        let source = "scn OwnedConnections\nstring_var ownedSourceSelection\nBegin GameMode\nif 0\nNvfDiagnosticOwnedMissing\nSv_Length \"owned\"\nDisableAllActors\nActorHasEffect\nendif\nEnd\n";
         let header = record(b"TES4", 1, 0, &[sub(b"HEDR", [1.34f32.to_le_bytes(), 0i32.to_le_bytes(), 0x800u32.to_le_bytes()].concat())]);
         let bytes = [header, group(*b"SCPT", &script(0x800, &[0x1D, 0, 0, 0], &[], Some(source)))].concat();
         let plugins = vec![Plugin::parse(&bytes, "OwnedDiagnostic.esm".into()).unwrap()];
@@ -1150,8 +1149,10 @@ End
         assert_eq!(absent.status, fnv_game::connections::Status::Unknown);
         assert_eq!((absent.units, absent.calls), (1, 1));
         let named = functions.iter().find(|f| f.name.eq_ignore_ascii_case("Sv_Length")).unwrap();
-        assert_eq!(named.status, fnv_game::connections::Status::Registered);
-        assert_eq!(named.reason.as_deref(), Some(fnv_game::connections::SCRIPT_VM));
+        assert_eq!(named.status, fnv_game::connections::Status::Vm);
+        let status = |n: &str| functions.iter().find(|f| f.name.eq_ignore_ascii_case(n)).map(|f| (f.status, f.reason.clone()));
+        assert_eq!(status("DisableAllActors"), Some((fnv_game::connections::Status::Unhandled, None)));
+        assert_eq!(status("ActorHasEffect"), Some((fnv_game::connections::Status::Registered, Some("extender: nvse_lutana".into()))));
         assert!(fnv_game::connections::check(&data, &std::collections::BTreeSet::from(["other.esp".into()])).unwrap().is_empty());
     }
 

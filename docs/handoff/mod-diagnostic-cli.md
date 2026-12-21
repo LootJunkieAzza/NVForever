@@ -16,11 +16,11 @@ create a Game, run startup scripts, or invoke placeholder arguments. Numbered ca
 report `registered`, `no_op`, `stub` or `unhandled` from the actual opcode registry;
 only console-assigned numbers also use the console name registry, matching Game dispatch.
 Named calls report `unknown` when source compilation identified an unknown name;
-otherwise they get their status as the game dispatches them (#9050,
-`fnv_game::connections::name_status`): the extender registry first (`registered`, the
-reason naming the dispatcher, `nvse::call` or "the script VM"), then the game's and the
-console's functions by name or alias (`registered`, `no_op` or `stub`); a name the
-catalogue knows that nothing handles is `unhandled`, any other `unknown`.
+otherwise they are checked against the extender registry (`registered` with the owning
+dispatcher as the reason, or `vm` for a name the script VM or compiler answers itself),
+then the game's and console's registries by name or alias (`registered`, `no_op`, `stub`).
+A catalogue name none of them handles is `unhandled`, a name the catalogue does not know
+`unknown` (#9050).
 A registered function can still reject real arguments or lack an engine consumer.
 
 Units that kept their bytes after a source-compile error are counted separately and

@@ -65,8 +65,6 @@ pub enum SaveError {
     BadName(String),
     #[error("bad save name {0:?}: that is a rolling slot's name")]
     SlotName(String),
-    #[error("bad save name {0:?}: another save has it")]
-    NameTaken(String),
 }
 
 /// How a save was made.
@@ -161,7 +159,7 @@ impl SaveHeader {
             format: HEADER_FORMAT.into(),
             kind,
             nvforever_version: env!("CARGO_PKG_VERSION").into(),
-            build: nvf_build::nightly_describe().map(str::to_string),
+            build: nvf_build::channel_describe().map(str::to_string),
             saved_unix: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
             play_seconds: 0.0,
             game_year: 0,
@@ -185,18 +183,18 @@ impl SaveHeader {
     pub fn made_by(&self) -> nvf_build::Build {
         match self.build.as_deref() {
             Some(b) => nvf_build::Build::parse(b),
-            None => nvf_build::Build { version: self.nvforever_version.trim().to_string(), nightly: None },
+            None => nvf_build::Build::stable(self.nvforever_version.trim()),
         }
     }
 
-    /// What the Load menu says before build `this` loads the save, when a nightly newer
-    /// than `this` made it (docs/design/nightly-channel.md §6): a stable build loading a
-    /// nightly's save of its own release or later, which may hold data it cannot read yet.
-    /// None for a nightly build (it loads anything), a stable build's save, or a nightly
-    /// made before `this` release.
+    /// What the Load menu says before build `this` loads the save, when a nightly or
+    /// profiler build newer than `this` made it (docs/design/nightly-channel.md §6): a stable
+    /// build loading such a save of its own release or later, which may hold data it cannot
+    /// read yet. None for a nightly or profiler build (it loads anything) [design: #8602], a
+    /// stable build's save, or a save made before `this` release.
     pub fn nightly_warning(&self, this: &nvf_build::Build) -> Option<String> {
         let made = self.made_by();
-        if this.channel() == nvf_build::Channel::Nightly || made.channel() == nvf_build::Channel::Stable {
+        if matches!(this.channel(), nvf_build::Channel::Nightly | nvf_build::Channel::Profiler) || made.channel() == nvf_build::Channel::Stable {
             return None;
         }
         (version_order(&made.version, &this.version) != std::cmp::Ordering::Less).then(|| format!("Made by {}; it may not load in {}.", made.display(), this.display()))
@@ -741,7 +739,7 @@ fn de_magnitude<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error>
 
 fn de_remaining_secs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
     let v = f32::deserialize(d)?;
-    if !v.is_finite() || v < 0.0 || v > 86_400.0 * 7.0 {
+    if !v.is_finite() || !(0.0..=86_400.0 * 7.0).contains(&v) {
         return Err(serde::de::Error::custom(format!("invalid saved effect remaining_secs {v}")));
     }
     Ok(v)
@@ -749,7 +747,7 @@ fn de_remaining_secs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::E
 
 fn de_tick_accum<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
     let v = f32::deserialize(d)?;
-    if !v.is_finite() || v < 0.0 || v > 86_400.0 {
+    if !v.is_finite() || !(0.0..=86_400.0).contains(&v) {
         return Err(serde::de::Error::custom(format!("invalid saved effect tick_accum {v}")));
     }
     Ok(v)
@@ -1214,57 +1212,6 @@ pub fn write(path: &Path, header: &SaveHeader, shot: &[u8], body: &[u8], keep_ba
     fs::rename(&tmp, path).map_err(io)
 }
 
-/// Rename a save (#9049; docs/design/save-load.md §6.1). A save's name is its file's
-/// name ([`path_of`]; the header holds none), so the file moves to `new_name` in the same
-/// folder, and the `.bak` a rolling slot keeps beside it moves with it [design]. Nothing
-/// in the file is rewritten: header, thumbnail and body stay as they are, byte for byte.
-/// `new_name` is a name the player gives ([`check_manual_name`]); one another save in the
-/// folder has, in any case (Windows's and macOS's file names ignore case), is refused, so
-/// no save is replaced. A rename that only changes the case of the name is allowed. Each
-/// move is a file system rename, done or not done (as [`write`]'s last step), under
-/// [`write`]'s lock; the `.bak` moves first and moves back if the save cannot. Returns the
-/// save's new path.
-pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, SaveError> {
-    let new_name = check_manual_name(new_name)?;
-    if path.extension().is_none_or(|x| x != EXTENSION) {
-        return Err(SaveError::NotASave(path.to_path_buf()));
-    }
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let to = path_of(dir, new_name)?;
-    if to == path {
-        return Ok(to);
-    }
-    fnv_install::guard_write(path, None)?;
-    fnv_install::guard_write(&to, None)?;
-    let io = |p: &Path| { let p = p.to_path_buf(); move |e| SaveError::Io(p, e) };
-    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    if !path.is_file() {
-        return Err(SaveError::Io(path.to_path_buf(), std::io::Error::from(std::io::ErrorKind::NotFound)));
-    }
-    let taken = fs::read_dir(dir).map_err(io(dir))?.flatten().map(|e| e.path()).any(|p| {
-        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_ascii_lowercase();
-        let ours = p.file_name() == path.file_name() || p.file_name() == path.with_extension(format!("{EXTENSION}.bak")).file_name();
-        let wanted = [format!("{new_name}.{EXTENSION}"), format!("{new_name}.{EXTENSION}.bak")].iter().any(|w| w.eq_ignore_ascii_case(&name));
-        wanted && !ours
-    });
-    if taken {
-        return Err(SaveError::NameTaken(new_name.to_string()));
-    }
-    let bak = path.with_extension(format!("{EXTENSION}.bak"));
-    let to_bak = to.with_extension(format!("{EXTENSION}.bak"));
-    let moved_bak = bak.is_file();
-    if moved_bak {
-        fs::rename(&bak, &to_bak).map_err(io(&bak))?;
-    }
-    if let Err(e) = fs::rename(path, &to) {
-        if moved_bak {
-            let _ = fs::rename(&to_bak, &bak);
-        }
-        return Err(SaveError::Io(path.to_path_buf(), e));
-    }
-    Ok(to)
-}
-
 fn check_size(path: &Path, section: &'static str, len: u64, limit: u64) -> Result<(), SaveError> {
     if len > limit {
         return Err(SaveError::TooLarge(path.to_path_buf(), section, limit));
@@ -1672,52 +1619,6 @@ mod tests {
     }
 
     #[test]
-    fn a_renamed_save_keeps_its_bytes_and_its_backup() {
-        let d = dir("rename");
-        let p = path_of(&d, "Quick").unwrap();
-        write(&p, &header(), b"png", b"{\"body\":1}", false).unwrap();
-        // A second write keeps the first as the slot's .bak.
-        write(&p, &header(), b"png2", b"{\"body\":2}", true).unwrap();
-        let before = fs::read(&p).unwrap();
-        let bak_before = fs::read(p.with_extension(format!("{EXTENSION}.bak"))).unwrap();
-
-        let to = rename(&p, "Before the Strip").unwrap();
-        assert_eq!(to, path_of(&d, "Before the Strip").unwrap());
-        assert!(!p.exists() && !p.with_extension(format!("{EXTENSION}.bak")).exists(), "nothing is left under the old name");
-        assert_eq!(fs::read(&to).unwrap(), before, "the file is the same, byte for byte");
-        assert_eq!(fs::read(to.with_extension(format!("{EXTENSION}.bak"))).unwrap(), bak_before, "the .bak follows");
-        let listed = list(&d);
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].0, to);
-        assert_eq!(read(&to).unwrap().body, b"{\"body\":2}");
-
-        // Only the case changes: allowed.
-        let lower = rename(&to, "before the strip").unwrap();
-        assert_eq!(fs::read(&lower).unwrap(), before);
-        assert_eq!(list(&d).len(), 1);
-        let _ = fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn a_rename_never_replaces_another_save() {
-        let d = dir("rename-clash");
-        let a = path_of(&d, "Alpha").unwrap();
-        let b = path_of(&d, "Bravo").unwrap();
-        write(&a, &header(), b"a", b"{\"a\":1}", false).unwrap();
-        write(&b, &header(), b"b", b"{\"b\":1}", false).unwrap();
-        assert!(matches!(rename(&a, "Bravo"), Err(SaveError::NameTaken(_))));
-        assert!(matches!(rename(&a, "BRAVO"), Err(SaveError::NameTaken(_))), "names differ in more than case");
-        assert!(matches!(rename(&a, "Quicksave"), Err(SaveError::SlotName(_))));
-        assert!(matches!(rename(&a, "nul"), Err(SaveError::BadName(_))));
-        // A name only a stray .bak holds is taken too: the rename would put the save beside it.
-        fs::write(path_of(&d, "Charlie").unwrap().with_extension(format!("{EXTENSION}.bak")), b"old").unwrap();
-        assert!(matches!(rename(&a, "Charlie"), Err(SaveError::NameTaken(_))));
-        assert_eq!(read(&a).unwrap().body, b"{\"a\":1}");
-        assert_eq!(read(&b).unwrap().body, b"{\"b\":1}");
-        let _ = fs::remove_dir_all(&d);
-    }
-
-    #[test]
     fn a_save_reads_back_as_written() {
         let d = dir("roundtrip");
         let p = path_of(&d, "My save 1").unwrap();
@@ -1919,9 +1820,9 @@ mod tests {
     #[test]
     fn a_stable_build_warns_before_loading_a_newer_nightly_save() {
         use nvf_build::Build;
-        let stable = |v: &str| Build { version: v.into(), nightly: None };
-        let nightly = |v: &str, id: &str| Build { version: v.into(), nightly: Some(id.into()) };
-        let saved_by = |b: &Build| SaveHeader { nvforever_version: b.version.clone(), build: (b.nightly.is_some()).then(|| b.describe()), ..header() };
+        let stable = |v: &str| Build::stable(v);
+        let nightly = |v: &str, id: &str| Build { version: v.into(), channel: nvf_build::Channel::Nightly, id: Some(id.into()).filter(|i: &String| !i.is_empty()) };
+        let saved_by = |b: &Build| SaveHeader { nvforever_version: b.version.clone(), build: (b.channel != nvf_build::Channel::Stable).then(|| b.describe()), ..header() };
 
         let n = saved_by(&nightly("0.9.2", "20261210.1"));
         assert_eq!(n.nightly_warning(&stable("0.9.2")).as_deref(), Some("Made by Nightly 10 Dec 2026 (after 0.9.2); it may not load in 0.9.2."));
@@ -1941,14 +1842,34 @@ mod tests {
         assert_eq!(old.nightly_warning(&stable("0.9.2")), None);
     }
 
+    /// A profiler build stamps its saves, and warns exactly as a nightly does [design: #8602].
+    #[test]
+    fn profiler_saves_are_stamped_and_warned_about_by_stable_only() {
+        use nvf_build::{Build, Channel};
+        let profiler = Build { version: "0.9.2".into(), channel: Channel::Profiler, id: Some("20261210.1".into()) };
+        let nightly = Build { version: "0.9.2".into(), channel: Channel::Nightly, id: Some("20261210.1".into()) };
+        let stable = Build::stable("0.9.2");
+        let p = SaveHeader { nvforever_version: "0.9.2".into(), build: Some(profiler.describe()), ..header() };
+        assert_eq!(p.build.as_deref(), Some("0.9.2+profiler.20261210.1"));
+        assert_eq!(p.made_by(), profiler);
+        assert_eq!(p.nightly_warning(&stable).as_deref(), Some("Made by Profiler 10 Dec 2026 (after 0.9.2); it may not load in 0.9.2."));
+        assert_eq!(p.nightly_warning(&nightly).as_deref(), None, "a nightly loads anything");
+        assert_eq!(p.nightly_warning(&profiler), None);
+        let n = SaveHeader { build: Some(nightly.describe()), ..header() };
+        assert_eq!(n.nightly_warning(&profiler), None, "a profiler build loads a nightly's save");
+        assert_eq!(SaveHeader { build: None, ..header() }.nightly_warning(&profiler), None, "and a stable one");
+        // This build stamps by its channel: none on stable.
+        assert_eq!(SaveHeader::new(SaveKind::Manual).build.as_deref(), nvf_build::channel_describe());
+    }
+
     /// A save a newer build or a newer header format made asks before loading in any
     /// channel; one of this release or an older one does not (#7912).
     #[test]
     fn a_newer_build_or_format_asks_before_loading() {
         use nvf_build::Build;
-        let stable = |v: &str| Build { version: v.into(), nightly: None };
-        let nightly = |v: &str, id: &str| Build { version: v.into(), nightly: Some(id.into()) };
-        let saved_by = |b: &Build| SaveHeader { nvforever_version: b.version.clone(), build: (b.nightly.is_some()).then(|| b.describe()), ..header() };
+        let stable = |v: &str| Build::stable(v);
+        let nightly = |v: &str, id: &str| Build { version: v.into(), channel: nvf_build::Channel::Nightly, id: Some(id.into()).filter(|i: &String| !i.is_empty()) };
+        let saved_by = |b: &Build| SaveHeader { nvforever_version: b.version.clone(), build: (b.channel != nvf_build::Channel::Stable).then(|| b.describe()), ..header() };
 
         // A newer stable release, in a stable build and in a nightly of an older release.
         let newer = saved_by(&stable("0.9.3"));

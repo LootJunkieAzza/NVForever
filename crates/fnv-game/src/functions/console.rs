@@ -542,19 +542,27 @@ pub fn set_string_setting(g: &mut Game, ctx: &ConsoleCtx, a: &[String]) -> Resul
     }
 }
 
-/// `GetINISetting name` typed at the console: the same store and line as the extender's
-/// `con_GetINISetting` (`crate::nvse_console::get_ini_setting`; #9048). Before, it refused:
-/// the store did not exist yet.
-pub fn get_ini_setting(g: &mut Game, _ctx: &ConsoleCtx, a: &[String]) -> Result<Vec<String>, String> {
-    let Some(name) = a.first() else { return Err("GetINISetting needs a setting name, e.g. iSize W:Display".into()) };
-    Ok(crate::nvse_console::get_ini_setting(g, &[fnv_script::vm::XVal::Str(name.clone())]))
+/// A console line's words as the extender's arguments: each a string, its quotes gone.
+fn ini_args(a: &[String]) -> Vec<fnv_script::vm::XVal> {
+    a.iter().map(|w| fnv_script::vm::XVal::Str(w.trim_matches('"').to_string())).collect()
 }
 
-/// `SetINISetting name value` typed at the console: as the extender's `con_SetINISetting`
-/// (`crate::nvse_console::set_ini_setting`; #9048), for this session only.
+/// `GetINISetting "<setting:section>"`: the INI store the extender's `con_GetINISetting`
+/// reads (`nvse_console::ini_get`), the same line.
+pub fn get_ini_setting(g: &mut Game, _ctx: &ConsoleCtx, a: &[String]) -> Result<Vec<String>, String> {
+    if a.is_empty() {
+        return Err("GetINISetting \"<setting:section>\"".into());
+    }
+    Ok(crate::nvse_console::ini_get(g, &ini_args(a)))
+}
+
+/// `SetINISetting "<setting:section>" <value>`: the store `con_SetINISetting` changes
+/// (`nvse_console::ini_set`); nothing printed, as the extender's.
 pub fn set_ini_setting(g: &mut Game, _ctx: &ConsoleCtx, a: &[String]) -> Result<Vec<String>, String> {
-    let [name, value, ..] = a else { return Err("SetINISetting needs a setting name and a value".into()) };
-    crate::nvse_console::set_ini_setting(g, &[fnv_script::vm::XVal::Str(name.clone()), fnv_script::vm::XVal::Str(value.clone())]);
+    if a.len() < 2 {
+        return Err("SetINISetting \"<setting:section>\" <value>".into());
+    }
+    crate::nvse_console::ini_set(g, &ini_args(a));
     Ok(Vec::new())
 }
 

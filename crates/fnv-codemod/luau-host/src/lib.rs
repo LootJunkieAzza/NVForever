@@ -79,6 +79,8 @@ mod bindings {
             "nvforever:api/world-sim@0.3.0": nvforever_codemod::v03::world_sim,
             "nvforever:api/events-v03@0.3.0": nvforever_codemod::v03::events_v03,
             "nvforever:api/pad-input@0.3.0": nvforever_codemod::v03::pad_input,
+            "nvforever:api/player-facing@0.3.0": nvforever_codemod::v03::player_facing,
+            "nvforever:api/visual-share@0.3.0": nvforever_codemod::v03::visual_share,
             "nvforever:api/input-camera-ext@0.3.1": nvforever_codemod::v031::input_camera_ext,
             "nvforever:api/assets@0.3.1": nvforever_codemod::v031::assets,
             "nvforever:api/world-builder-ext@0.3.1": nvforever_codemod::v031::world_builder_ext,
@@ -87,6 +89,8 @@ mod bindings {
             "nvforever:api/audio-3d-ext@0.3.1": nvforever_codemod::v031::audio_3d_ext,
             "nvforever:api/spatial-query-ext@0.3.1": nvforever_codemod::v031::spatial_query_ext,
             "nvforever:api/world-sim-ext@0.3.1": nvforever_codemod::v031::world_sim_ext,
+            "nvforever:api/actor-query@0.3.1": nvforever_codemod::v031::actor_query,
+            "nvforever:api/render-ext@0.3.1": nvforever_codemod::v031::render_ext,
             "nvforever:api/audio-live@0.3.1": nvforever_codemod::v031::audio_live,
         },
     });
@@ -255,6 +259,21 @@ impl Guest for GuestHost {
                     |lua| api_v03::event_v03_args(lua, event),
                     |_, _| Ok(()),
                 )
+            }));
+        }
+    }
+
+    fn on_pipboy_input(action: String) {
+        if is_v031() {
+            log_error(with_host(|host| {
+                host.callback("on_event", |lua| {
+                    let data = lua.create_table()?;
+                    data.set("action", action)?;
+                    Ok(mlua::MultiValue::from_vec(vec![
+                        mlua::Value::String(lua.create_string("pipboy-input")?),
+                        mlua::Value::Table(data),
+                    ]))
+                }, |_, _| Ok(()))
             }));
         }
     }

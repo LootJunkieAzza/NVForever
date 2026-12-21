@@ -895,7 +895,7 @@ fn step(
             rules::Event::PinBroke { left } => {
                 stats.pins_broken += 1;
                 if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
-                    let lock = (!s.practice).then_some(s.reference);
+                    let lock = (!s.practice).then_some(reference);
                     with_world(rt, &mut sim, |rt| rules::pin_broke(&mut rt.game, lock));
                 }
                 info!("lockpick: the bobby pin broke, {left} left");

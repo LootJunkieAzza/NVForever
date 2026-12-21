@@ -541,9 +541,8 @@ pub fn keys(
                                 dispatch_repair_commit_click(&mut rt.game, o.item, part.item);
                             });
                         }
-                        // xNVSE's OnRepair, a repair of the player's own (#9045).
                         crate::script::with_world(rt, &mut sim, |rt| {
-                            rt.game.repaired(FormId::PLAYER_REF, o.item, FormId::PLAYER_REF, fnv_game::xnvse_outcome_events::RepairKind::Normal);
+                            fnv_game::repair::repaired(&mut rt.game, o.item, FormId::PLAYER_REF, fnv_game::repair::RepairKind::Normal);
                         });
                     }
                     info!("pipboy repair: {} {}% with {} {}% -> {}% (Repair {:.0})", o.name, fnv_combat::condition::percent(o.condition), part.name, fnv_combat::condition::percent(part.condition), fnv_combat::condition::percent(to), s.skill);

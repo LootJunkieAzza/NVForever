@@ -2,9 +2,9 @@
 //!
 //! Adapted from h9x000's GPL-3.0-or-later connection walk, commit
 //! e41bee41eec6c01e80be4ee420e93412d04fce33 (Claude Fable 5.2 coauthor).
-//! This version never invokes a callee. A call by opcode and a call by name get their
-//! status from the same registries the game dispatches through; registration proves no
-//! argument validity, effects or mod support.
+//! This version never invokes a callee. A call by name is checked against the same
+//! registries as one by number (the extender registry, the game's and the console's
+//! functions); registration proves no argument validity, effects or mod support.
 
 use crate::GameData;
 use fnv_script::{FunctionTable, Program};
@@ -20,10 +20,11 @@ pub enum Status {
     Registered,
     NoOp,
     Stub,
-    /// The catalogue knows the function; nothing here handles it.
     Unhandled,
-    /// Neither the catalogue nor a registry knows the name.
     Unknown,
+    /// A name the script VM or compiler answers itself (the extender registry's owner
+    /// `script`): no dispatcher or function registry is involved.
+    Vm,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -94,33 +95,33 @@ pub fn opcode_status(table: &FunctionTable, opcode: u16) -> (Status, Option<&'st
     }
 }
 
-/// What the reason names for a function the script VM answers itself (the
-/// [`crate::nvse::OWNER_SCRIPT`] rows of the extender registry).
-pub const SCRIPT_VM: &str = "the script VM";
-
-/// A call by name, as the game dispatches it (#9050): the extender registry (each name's
-/// owner: a dispatcher, `nvse::call`'s own arms or the script VM), then the game's and
-/// the console's functions by name or alias (`functions::lookup_alias`). A name the
-/// catalogue knows that none of them handles is [`Status::Unhandled`]; any other is
-/// [`Status::Unknown`]. The reason
-/// says what handles a registered name, or why a no-op or stub is one.
+/// The status of a call by `name` (any case), as [`opcode_status`] gives one by number:
+/// the extender registry ([`crate::nvse::extender_registry`]) first, as `Game::ext_call`
+/// dispatches by name, then the game's and the console's registries by catalogue name or
+/// alias ([`crate::functions::lookup_alias`]). A catalogue name neither answers is
+/// `Unhandled`; a name the catalogue does not know is `Unknown`. The reason names what
+/// handles a registered name.
 pub fn name_status(table: &FunctionTable, name: &str) -> (Status, Option<String>) {
-    use crate::functions::{lookup_alias, Kind};
+    use crate::functions::{lookup, lookup_alias, lookup_console, Kind};
     let lower = name.to_ascii_lowercase();
-    if let Some((_, owner)) = crate::nvse::extender_registry().iter().find(|(n, _)| *n == lower) {
-        let by = match *owner {
-            crate::nvse::OWNER_SCRIPT => SCRIPT_VM.to_string(),
-            crate::nvse::OWNER_CALL => "handled by nvse::call".to_string(),
-            module => format!("handled by {module}"),
+    if let Some(&(_, owner)) = crate::nvse::extender_registry().iter().find(|(n, _)| *n == lower) {
+        return if owner == crate::nvse::OWNER_SCRIPT {
+            (Status::Vm, None)
+        } else {
+            (Status::Registered, Some(format!("extender: {owner}")))
         };
-        return (Status::Registered, Some(by));
     }
-    match lookup_alias(table, name) {
-        Some(Kind::Impl(_)) => (Status::Registered, None),
-        Some(Kind::NoOp(why)) => (Status::NoOp, Some(why.to_string())),
-        Some(Kind::Stub(why)) => (Status::Stub, Some(why.to_string())),
-        Some(Kind::CodeMod { .. }) | None if table.by_name(name).is_some() => (Status::Unhandled, None),
-        Some(Kind::CodeMod { .. }) | None => (Status::Unknown, None),
+    // An alias resolves as `lookup_alias` does: to its opcode's game entry, else to the
+    // catalogue name's console entry.
+    let alias_console = || table.by_name(&lower).filter(|op| lookup(*op).is_none()).and_then(|op| table.get(op)).is_some_and(|f| lookup_console(&f.name).is_some());
+    let by = if lookup_console(&lower).is_some() || alias_console() { "console" } else { "game" };
+    match lookup_alias(table, &lower) {
+        Some(Kind::Impl(_)) => (Status::Registered, Some(by.to_string())),
+        Some(Kind::NoOp(why)) => (Status::NoOp, Some((*why).to_string())),
+        Some(Kind::Stub(why)) => (Status::Stub, Some((*why).to_string())),
+        Some(Kind::CodeMod { .. }) => (Status::Unhandled, None),
+        None if table.by_name(&lower).is_some() || table.unnumbered.contains_key(&lower) => (Status::Unhandled, None),
+        None => (Status::Unknown, None),
     }
 }
 
@@ -223,22 +224,25 @@ mod tests {
     }
 
     #[test]
-    fn a_call_by_name_gets_its_status_from_the_registries() {
-        let table = FunctionTable::from_json(include_str!("../../../schemas/script/functions.json"), fnv_script::table::ENCODINGS_JSON).unwrap();
-        let status = |name: &str| name_status(&table, name);
-        // An extender function: its dispatcher, as the extender registry lists it.
-        assert_eq!(status("AddAmmoEffect"), (Status::Registered, Some("handled by nvse_jip7".into())));
-        // One the script VM answers itself.
-        assert_eq!(status("Sv_Length"), (Status::Registered, Some(SCRIPT_VM.into())));
-        // A game function by name, and the console's own (a built one and a stub).
-        assert_eq!(status("GetSecondsPassed"), (Status::Registered, None));
-        assert_eq!(status("ToggleCollision"), (Status::Registered, None));
-        assert_eq!(status("ToggleWireframe").0, Status::Stub);
-        assert!(status("ToggleWireframe").1.is_some_and(|why| why.contains("wireframe")));
-        // In the catalogue, handled by nothing.
-        assert!(table.by_name("ClearScreenBlood").is_some());
-        assert_eq!(status("ClearScreenBlood"), (Status::Unhandled, None));
-        // Known to nothing at all.
-        assert_eq!(status("NvfNoSuchFunction"), (Status::Unknown, None));
+    fn named_calls_are_checked_against_the_registries() {
+        let table = FunctionTable::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/script/functions.json"))).unwrap();
+        // An extender name a dispatcher answers, in any case.
+        assert_eq!(name_status(&table, "ActorHasEffect"), (Status::Registered, Some("extender: nvse_lutana".into())));
+        // A name the script VM answers itself.
+        assert_eq!(name_status(&table, "Sv_Length"), (Status::Vm, None));
+        // A console-only name, and its alias.
+        assert!(crate::functions::lookup_console("ToggleCollision").is_some());
+        assert_eq!(name_status(&table, "ToggleCollision"), (Status::Registered, Some("console".into())));
+        assert_eq!(name_status(&table, "TCL"), (Status::Registered, Some("console".into())));
+        // A stubbed console name keeps its reason.
+        assert!(matches!(name_status(&table, "ToggleWireframe"), (Status::Stub, Some(_))));
+        // A catalogue name no registry handles.
+        assert!(table.unnumbered.contains_key("disableallactors"));
+        assert_eq!(name_status(&table, "DisableAllActors"), (Status::Unhandled, None));
+        // A numbered catalogue name no registry handles.
+        assert!(table.by_name("CenterOnCell").is_some());
+        assert_eq!(name_status(&table, "CenterOnCell"), (Status::Unhandled, None));
+        // A name the catalogue does not know.
+        assert_eq!(name_status(&table, "NvfDiagnosticNoSuchFunction"), (Status::Unknown, None));
     }
 }

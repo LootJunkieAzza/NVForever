@@ -18,10 +18,11 @@ fn text(args: &[XVal], k: usize) -> Option<String> {
     }
 }
 
-/// `GetINISetting name`: `name = value` from the INI store (`crate::nvse_settings`), or
-/// "No INI setting name". Shared by the extender's `con_GetINISetting` and the console's
-/// own command (#9048).
-pub(crate) fn get_ini_setting(g: &mut Game, args: &[XVal]) -> Vec<String> {
+/// `GetINISetting <setting:section>` as the console and `con_GetINISetting` run it: the
+/// value from the peer's INI store (`nvse_settings`, `GameData::ini_texts` and the
+/// session's changes), printed `name = value` [design: the console's line is not
+/// documented]; `No INI setting <name>` when there is none.
+pub(crate) fn ini_get(g: &mut Game, args: &[XVal]) -> Vec<String> {
     let n = text(args, 0).unwrap_or_default();
     match crate::nvse_settings::call(g, "getstringinisetting", args) {
         Some(Ok(XVal::Str(v))) if !v.is_empty() => vec![format!("{n} = {v}")],
@@ -30,9 +31,11 @@ pub(crate) fn get_ini_setting(g: &mut Game, args: &[XVal]) -> Vec<String> {
     }
 }
 
-/// `SetINISetting name value` for this session (never written to the game's files): a
-/// number goes in as one, any other value as text. Shared as [`get_ini_setting`].
-pub(crate) fn set_ini_setting(g: &mut Game, args: &[XVal]) {
+/// `SetINISetting <setting:section> <value>` as the console and `con_SetINISetting` run
+/// it: a number goes into the store as one, any other value as text. The game's INI files
+/// are never written [decision: NVForever never writes the game's INI files]; RefreshINI
+/// reads them again.
+pub(crate) fn ini_set(g: &mut Game, args: &[XVal]) {
     let numeric = matches!(args.get(1), Some(XVal::Num(_))) || text(args, 1).is_some_and(|t| t.trim().parse::<f64>().is_ok());
     let f = if numeric { "setnumericinisetting" } else { "setstringinisetting" };
     let vals: Vec<XVal> = match (numeric, text(args, 1)) {
@@ -109,9 +112,11 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         // game's INI files].
         // GetINISetting prints `name = value` [design: the console's line is not
         // documented].
-        "con_getinisetting" => Ok(get_ini_setting(g, args)),
+        // INI settings: the peer's store (`nvse_settings`), shared with the console's own
+        // GetINISetting / SetINISetting (`ini_get`, `ini_set`).
+        "con_getinisetting" => Ok(ini_get(g, args)),
         "con_setinisetting" => {
-            set_ini_setting(g, args);
+            ini_set(g, args);
             Ok(Vec::new())
         }
         // RefreshINI reads the files again, so the session's changes go [documented:

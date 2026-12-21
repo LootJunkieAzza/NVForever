@@ -418,8 +418,7 @@ fn repair_one(rt: &mut crate::script::Runtime, vendor: FormId, r: &RowView) -> R
         let to = if rt.game.tweaks.repair_caps_to_container { rt.game.merchant_container(vendor).unwrap_or(vendor) } else { vendor };
         let _ = rt.game.world.add_item(to, CAPS, cost as i32);
     }
-    // xNVSE's OnRepair, a vendor's repair (#9045).
-    rt.game.repaired(FormId::PLAYER_REF, r.item, vendor, fnv_game::xnvse_outcome_events::RepairKind::Vendor);
+    fnv_game::repair::repaired(&mut rt.game, r.item, vendor, fnv_game::repair::RepairKind::Vendor);
     Ok((to, cost))
 }
 

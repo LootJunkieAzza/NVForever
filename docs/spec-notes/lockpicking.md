@@ -244,14 +244,14 @@ pin and the left stick holds no torque (the touch controls, #2436).
   GetMenuTargetRef, "The door/container being picked"].
 - `GetLocked` reads 2 for a lock broken by forcing [documented: GECK wiki GetLocked,
   "locked out"]; `GetIsLockBroken` reads 1 for it [documented: GECK wiki].
-- `ShowLockPickMenu` (console only, `slpm`) opens the menu on a practice lock
-  (`fnv_game::functions::console::show_lock_pick_menu`).
-- The xNVSE events fire from the lock's rules (`fnv_game::lockpick`, #9045):
-  `OnLockpickSuccess` when a lock opens (`opened`), `OnLockpickBroken` when a pin breaks
-  (`pin_broke`), `OnLockBroken` when forcing breaks the lock (`broke`), each with the
-  object [documented: NVSE Event Handling]. A lock forced open fires `OnLockpickSuccess`
-  too, and the pin that breaks with a forced lock fires no `OnLockpickBroken` of its own
-  [hypothesis]. A practice lock (`ShowLockPickMenu`) fires none of them [design].
+- `ShowLockPickMenu` (console only, `slpm`) opens the menu on a practice lock: nothing in
+  the world is opened or broken (`fnv_game::functions::console::show_lock_pick_menu`,
+  `nvf_play::lockpick`).
+- The NVSE events `OnLockpickSuccess`, `OnLockpickBroken` and `OnLockBroken` are sent by
+  `fnv_game::lockpick` (`opened` for a picked lock, `pin_broke` with the lock's reference,
+  `broke`), with the object as the handler's argument [documented: NVSE Event Handling;
+  hypothesis: the argument's place, the moment, nothing for a lock forced open or a
+  practice lock; ext-events.md §2.1, observer check 9045-lock-terminal-repair-events].
 
 ## 6. Sounds
 
