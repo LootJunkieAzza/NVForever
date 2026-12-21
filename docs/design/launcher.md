@@ -100,6 +100,10 @@ Graphics, the launcher on High performance [design].
   landed yet says so. The new game's start is in the Game folder page's NVForever.ini card
   (#4313). Opening the page runs
   `fnv_install::plugins::sync`, as the game's start does, so new plugins get their lines.
+  [design] The unfinished-manager warning remembers the skipped build in the home
+  `NVForever.ini` under `[Launcher]`, separately in `ModsWarningSkippedStable` and
+  `ModsWarningSkippedNightly`. To undo a skip, remove that key or set it to `0`
+  before restarting the launcher. There is no settings row.
 - **Game folder**: `[Game] Path` with the required-files check, the program to start
   (`[Launcher] Exe` unless it is inside the game folder, where it can only be the original
   game's program, which the page then says; else `nvforever(.exe)` beside the launcher, else
