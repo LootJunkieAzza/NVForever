@@ -350,6 +350,9 @@ fn av(g: &mut Game, code: u16) -> f64 {
     actor_value(g, P, code).unwrap()
 }
 
+#[path = "aid/health_endurance.rs"]
+mod health_endurance;
+
 fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-6
 }
@@ -951,6 +954,32 @@ fn a_sleep_outside_hardcore_restores_health() {
     assert_eq!(av(&mut g, HEALTH), 100.0);
 }
 
+/// #9002 (player report: Health full, torso 88, right arm 96.1, nothing crippled): limbs
+/// that are hurt but not crippled heal as crippled ones do. A Stimpak used at full Health
+/// still gives every limb its share; a wait mends nothing; a sleep outside Hardcore takes
+/// away every limb's damage, though it names no limb healed (none was crippled).
+#[test]
+fn healing_reaches_limbs_hurt_but_not_crippled() {
+    let f = fixture();
+    let mut g = game(&f);
+    let (torso, right_arm) = (PERCEPTION_CONDITION + 1, PERCEPTION_CONDITION + 3);
+    add_actor_value_damage(&mut g, P, torso, 12.0);
+    add_actor_value_damage(&mut g, P, right_arm, 3.9);
+    assert!(near(av(&mut g, HEALTH), 100.0));
+    g.ingest(P, FormId(STIM));
+    let share = 39.0 * fnv_game::aid::PARTS_LIMB_SHARE;
+    assert!(near(av(&mut g, torso), 88.0 + share), "{}", av(&mut g, torso));
+    assert!(near(av(&mut g, right_arm), 100.0), "never past the whole limb");
+    assert!(near(av(&mut g, HEALTH), 100.0));
+    add_actor_value_damage(&mut g, P, right_arm, 3.9);
+    let waited = g.pass_hours(1.0, false);
+    assert!(waited.limbs_healed.is_empty());
+    assert!(near(av(&mut g, torso), 88.0 + share) && near(av(&mut g, right_arm), 96.1));
+    let slept = g.pass_hours(1.0, true);
+    assert!(slept.limbs_healed.is_empty(), "no limb was crippled");
+    assert_eq!((av(&mut g, torso), av(&mut g, right_arm)), (100.0, 100.0));
+}
+
 /// Hardcore Tweaks: sleep heals as its option says, in Hardcore or out of it.
 #[test]
 fn the_hardcore_tweaks_set_sleep_healing_apart_from_the_mode() {
@@ -1086,6 +1115,31 @@ fn god_mode_keeps_damaging_effects_off_the_player() {
     g.toggles.god_mode = false;
     g.ingest(P, FormId(NUKA));
     assert!(near(av(&mut g, RAD_LEVEL), 10.0));
+}
+
+/// #9272 (player report: a Hardcore Doctor's Bag's card read "Head +54"): a Limb
+/// Condition effect, which names no actor value and restores every limb, gets a line of
+/// its own on the card, not the first limb's (Perception Condition, whose AVIF short name
+/// is "Head"); its amount is the potency's, as the use gives every limb.
+#[test]
+fn a_limb_condition_effect_reads_as_every_limb_on_the_card() {
+    use fnv_game::item_text::{ALL_LIMBS, ALL_LIMBS_LABEL};
+    let f = fixture();
+    let mut g = game(&f);
+    // Medicine 15: potency 1.3, floor(36 * 1.3) = 46.
+    assert_eq!(g.aid_preview(P, FormId(DRBAG)), vec![(ALL_LIMBS, 46.0)]);
+    assert_eq!(g.item_effect_text(P, FormId(DRBAG)), format!("{ALL_LIMBS_LABEL} +46"));
+    // Hydra: 10 a second for 6 seconds, no Medicine flag.
+    assert_eq!(g.aid_preview(P, FormId(HYDRA)), vec![(ALL_LIMBS, 60.0)]);
+    assert_eq!(g.item_effect_text(P, FormId(HYDRA)), format!("{ALL_LIMBS_LABEL} +60"));
+    // The use restores every limb by what the card said.
+    for limb in fnv_game::actor_values::LIMB_CONDITIONS {
+        add_actor_value_damage(&mut g, P, limb, 100.0);
+    }
+    g.ingest(P, FormId(DRBAG));
+    for limb in fnv_game::actor_values::LIMB_CONDITIONS {
+        assert!(near(av(&mut g, limb), 46.0), "limb {limb}");
+    }
 }
 
 /// The card writes a value that grows the way it moves (#6599, player report R-8E5EREHW):

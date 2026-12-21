@@ -1038,6 +1038,20 @@ sessions; the frame rate was lower, the clock normal):
 - Coyote at 300-560 of 1024: it took up the warning's Guard package within 0.6 s, then
   lost sight of the player and stood without warning or fighting for 28 s.
 
+### 14.4 The Ghost People's hops (#8449) [observed: DeadMoney.esm, `fnvtool esm decode`; DeadMoney - Main.bsa]
+
+- `NVDLC01GhostCombatIdles` 0x0100FE57 wants what the gecko's node wants (`IsMoving != 1`
+  AND (`GetIsAlerted == 1` OR `GetCurrentAIProcedure == 13` OR `== 16`)). Its children:
+  `…HopLeft` 0x0100FE59 (`idleanims\combatidle_hopleft.kf`, `GetCurrentAIProcedure != 16`,
+  GetRandomPercent < 50, "No attacking") and `…HopRight` 0x0100FE58
+  (`combatidle_hopright.kf`, "No attacking"); each clip lasts 1.27 s.
+- They play under §14.2's rule with no change: a Ghost standing in a fight hops every
+  check or so and holds its attacks meanwhile (`npc combat: … holds its attacks while its
+  idle … plays (No attacking)`). They are the only "jumping" clips the folder has; it has
+  no dodge clip, so the combat style's dodges are drawn with the walking clips
+  (docs/design/combat-ai.md §17.1). How often the original's Ghosts hop, and whether a
+  hop moves them, is observer check 8449-ghost-people-dodges-and-throws.
+
 ## 15. Idles that hold their actor in place (issue #1072, 2026-10-31)
 
 **The case** [observed in the data, `fnvtool esm decode`, FalloutNV.esm]: Oliver Swanick
@@ -1150,10 +1164,48 @@ the original plays one. The tree holds it under a root of its own that nothing a
 - **Playing**: asked as `IdleSource::Activate` and played like any idle asked for:
   `1stPersonActWater` in first person on the first-person rig, `3rdPersonActWater` in
   third person on the body.
-- **Nothing held** [design, #2349; observer check 131]: unlike a scripted idle that
-  drives the camera node (§4), an activation's idle does not hold the player
-  (`PlayerIdles::held` stays empty): mouse look, movement and the HUD stay; the camera
-  node moves the view from where the player looks.
+- **Controls held while drinking** (#8582, #8933): while the drink plays, in first and in
+  third person, the player can do nothing until the drink ends: no walking or turning the
+  view [observed: 2026-12-19, Fallout: New Vegas 1.4.0.525 (Steam), Doc Mitchell's sink
+  00103E58 after `coc GSDocMitchellHouse` from the main menu, `sgtm 0.25`; E tapped then W
+  held, and E held then W, in third person; the mouse moved during the drink; the same in
+  first person: the character stood and drank and nothing moved or turned until the drink
+  was over], and no firing, aiming, drawing or holstering, Pip-Boy, view switch with F
+  (both directions), or crouch/stand with Ctrl; the weapon is never holstered or unequipped
+  (drawn stays drawn), and the view and stance stay as they were [observed: 2026-12-19,
+  Fallout: New Vegas 1.4.0.525 (Steam), owner, first and third person, crouched and
+  standing, several weapon types].
+  - Movement (which also holds activation), looking and the Pip-Boy (`menu.rs`, `wait.rs`)
+    are held beside the scripts' own locks while an `IdleSource::Activate` idle plays and
+    has not begun to end (`idles.rs` `ACTIVATE_IDLE_HELD`, `hold_activate_idle`), put on
+    after the scripts' frame and taken off before the next, as a seamless door's crossing
+    holds them; what the drink added is recorded in `control::IdleHold::added`, so refusals
+    name the drink (`seamless::fade::LockHolder::Drink`, logged as `… ignored, the player
+    is drinking (movement)` / `… stays shut, the player is drinking (Pip-Boy)`) and
+    `control::LockStats::held` does not count what the drink added [design, #8933].
+  - Weapon, view and stance are NOT locked through `ControlLocks::fighting`, `pov` or
+    `sneaking`, because `ControlLocks::apply` holsters the weapon, forces first person and
+    stands the player up. Instead `hold_activate_idle` captures `weapon_out`, `lowered`,
+    `pov` and `sneak` when the drink begins (`control::FrozenState` in `IdleHold::frozen`),
+    and `control::enforce_locks` holds those values (`PlayerControl.weapon_out`, `.lowered`,
+    `.pov`, `.sneak` and `MoveIntent.sneak`) while striking fire, aim, reload, pending
+    double-tap reload, ammo-swap, ready-hold, holster and view-switch requests (`trigger`,
+    `aiming`, `aim_latched`, `reload`, `reload_wait`, `ammo_swap`, `ready_held`,
+    `holstered_by_input`, `orbit.held`/`zooming`), logging once per edge as `controls:
+    <weapon|view|sneaking> turned down, the player is drinking` [design, #8933]. A script's
+    own fighting/POV/sneaking lock still wins.
+  - VATS, the hotkeys and weapon wheel (cancelling any pending weapon swap), Last Weapon
+    and Drop Weapon are turned down too [hypothesis: the owner's test covered firing,
+    aiming, drawing, holstering, Pip-Boy, view and crouch; these are the same weapon
+    actions], and the drink's hold nests inside a seamless crossing's (`fade::CrossingLocks`),
+    so the crossing's snapshot holds the drink's bits, `release_ended` keeps them while the
+    drink goes on, and `lock_holder` still names the crossing first for overlapping groups
+    [design].
+  - The log says `idle: the player's drink holds controls until it ends (Activate)` and
+    `idle: the player's drink lets go of controls`. Unlike a scripted idle that drives the
+    camera node (§4), it does not hold the position (`PlayerIdles::held` stays empty): the
+    camera node moves the view from where the player looked when it began, and the HUD
+    stays.
 - **The effect** [design, #2349; observer check 131]: the water's actor effect still
   applies at the activation (activators.md §9), not at the idle's start or end.
 - **Log**: `activate idle: the player activating 0x…: 1stPersonActWater by
@@ -1162,8 +1214,8 @@ the original plays one. The tree holds it under a root of its own that nothing a
 
 ### 16.3 Open
 
-- Observer check 131: the idle's length in the original, whether movement and looking
-  are held while it plays, and when the healing and the rads apply.
+- Observer check 131: the idle's length in the original and when the healing and the rads
+  apply (whether movement and looking are held: answered 2026-12-19, held, above).
 - NPCs drinking (no package makes them drink from placeable water here).
 
 ## First-person gameplay overlays (#5469)
