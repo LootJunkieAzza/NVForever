@@ -5040,7 +5040,7 @@ fn fo3_speech_challenge_intermediate_chance_rolls_probabilistically() {
 #[test]
 fn a_line_that_links_from_its_own_topic_does_not_answer_itself() {
     const T_OWN: u32 = 0x983;
-    let line = |id: u32, flags: u16| L { id, quest: QREP, ty: CONV, next: 1, flags, responses: one("Own"), link_from: vec![T_OWN], ..L::default() };
+    let line = |id: u32, flags: u16| L { id, quest: QREP, ty: CONV, next: 1, flags, responses: vec![(1, "Own", 0)], link_from: vec![T_OWN], ..L::default() };
     let extra = topic(T_OWN, "OwnTopic", "Own", topic_type::CONVERSATION, 0, 50.0, vec![line(0xF83, info_flag::SAY_ONCE), line(0xF84, 0)]);
     let f = fixture_bytes(&[plugin_bytes(), top(b"DIAL", &extra)].concat());
     let r = |id: u32| ArgValue::Value(Value::Ref(id));
