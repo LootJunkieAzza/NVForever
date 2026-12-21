@@ -171,8 +171,8 @@ class GeneratorTests(unittest.TestCase):
             encoding="utf-8",
         )
         (folder / "lib").mkdir()
-        (folder / "main.luau").write_text("print('main')\n", encoding="utf-8")
-        (folder / "lib/util.lua").write_text("return {}\n", encoding="utf-8")
+        (folder / "main.luau").write_bytes(b"print('main')\n")
+        (folder / "lib/util.lua").write_bytes(b"return {}\n")
         result = self.generate("scripted")
         entry = self.index(result)["mods"][0]
         self.assertEqual(entry["runtime"], "luau")
@@ -240,6 +240,10 @@ class GeneratorTests(unittest.TestCase):
                 with manifest.open("a", encoding="utf-8") as stream:
                     stream.write('permissions = ["anim.pose"]\n')
                 self.refused("Motion-tier permissions require Wasm")
+                manifest.write_text(text.replace('api = "0.2"', 'api = "0.5"'), encoding="utf-8")
+                self.assertEqual(self.index(self.generate(runtime + "-05"))["mods"][0]["api"], "0.5")
+                manifest.write_text(text.replace('api = "0.2"', 'api = "0.6"'), encoding="utf-8")
+                self.assertEqual(self.index(self.generate(runtime + "-06"))["mods"][0]["api"], "0.6")
                 manifest.write_text(text.replace('api = "0.2"', 'api = "0.3.1"'), encoding="utf-8")
                 self.assertEqual(self.index(self.generate(runtime))["mods"][0]["api"], "0.3.1")
 
@@ -423,7 +427,7 @@ class GeneratorTests(unittest.TestCase):
         (folder / "assets" / "model.glb").write_bytes(b"model")
         (audio / "hum.wav").write_bytes(b"audio")
         for name in (".DS_Store", ".hidden", "Thumbs.db", "desktop.ini",
-                     "work.blend", "scene.blend1", "paint.psd", "model.bak", "MODEL.BAK"):
+                     "work.blend", "scene.blend1", "paint.psd", "model.bak", "MODEL2.BAK"):
             (folder / "assets" / name).write_bytes(b"left out")
         hidden = folder / "assets" / ".cache"
         hidden.mkdir()
@@ -440,12 +444,12 @@ class GeneratorTests(unittest.TestCase):
             self.assertEqual(archive.read("assets/model.glb"), b"model")
             for name in ("assets/.DS_Store", "assets/.hidden", "assets/Thumbs.db",
                          "assets/desktop.ini", "assets/work.blend", "assets/scene.blend1",
-                         "assets/paint.psd", "assets/model.bak", "assets/MODEL.BAK",
+                         "assets/paint.psd", "assets/model.bak", "assets/MODEL2.BAK",
                          "assets/.cache", "assets/.cache/inner.glb"):
                 self.assertNotIn(name, names)
             for name in ("assets/.DS_Store", "assets/.hidden", "assets/Thumbs.db",
                          "assets/desktop.ini", "assets/work.blend", "assets/scene.blend1",
-                         "assets/paint.psd", "assets/model.bak", "assets/MODEL.BAK",
+                         "assets/paint.psd", "assets/model.bak", "assets/MODEL2.BAK",
                          "assets/.cache"):
                 self.assertIn(name, printed.getvalue())
 
