@@ -361,6 +361,63 @@ and waiting list and of three counters, the clock read once, and each watched dr
 no scan of the pipelines but where the cache may have changed; nothing once it is let go or the
 request is gone.
 
+## The kernels' self-test
+
+[observed 16-18 Dec 2026, RTX 5070 Ti, Vulkan, NVIDIA 621.40, #8761] About 1 in 65 cold compiles of the
+exterior window's ray-query kernel gave a binary whose acceleration-structure queries meet nothing, with
+no error: the window then found almost no point inside geometry for the whole launch, and the saved
+pipeline cache kept the binary for every later start from that home. The entry's two kernels have a
+second, smaller binary in a few saved caches too (under 2 % of those studied); whether it harms an
+interior is not known [hypothesis: it is the same fault].
+
+So each ray-query kernel the bounce light makes is tested once, right after it is made, on the thread
+that made it [design] (`nvf-rtgi-live` `self_test`, `nvforever` `rtgi_volume/kernel_test.rs`): the
+entry's reach and moments kernels, the live lane's and the exterior window's. Each is a pipeline object
+of its own and is tested; the live lane's has the window's source and target and may be answered by the
+window's compile through the cache [observed, #8761], so a bad window binary may be the lane's too. The
+test is one dispatch of the kernel's own pipeline on a fixed room built by the path real rooms take
+(`Room`, its structures built in the same submission, `Live`): a closed box of twelve one-sided
+triangles, fronts out, around one point with 64 rays. The point lists no triangle near it, as the
+kernel's own test of a point's list does not use the structure and still works in a bad binary. A
+healthy kernel meets the walls with every ray, from behind (the CPU's answer, `nvf_rtgi::classified`,
+held in a unit test); a bad one meets nothing. Moments and reach pass with more than half the rays met
+(more hits than rays is wrong), the texture kernel (in the window's mode) with the point said inside.
+The kernel's thread polls for its own readback, even before the first render cleanup starts the game poller.
+[design] Start the entry pair during plugin finish, after the driver cache is installed. Render cleanup
+uses the same once-only guard if the device arrived later. The entry's arming and 1.5 s hold are unchanged.
+Before dispatch a copy fills the output with all-one words, which no valid result contains. This distinguishes
+unwritten output from a genuine zero-hit readback. The log separates compile time from test time.
+
+- Passed: one line, `<rtgi entry|rtgi window|rtgi live>: <kernel>'s self-test passed (…)` (smoke
+  `rt-bounce-kernel-self-test`).
+- Wrong answer: repeat on the same pipeline with a fresh room and buffers. A pass here identifies a
+  transient failure and keeps the cache. Otherwise discard the pipeline and rebuild through no pipeline cache with wgpu's
+  zeroing of workgroup memory off, which changes the SPIR-V the driver is given, so neither the
+  renderer's cache nor the driver's own disk cache can answer it with the same binary [documented:
+  vendored wgpu-hal `vulkan/device.rs` `compile_stage`]; then tested again. Failed again: refused for
+  the launch through the path of a kernel not made, with a line: the entry's kernels refuse the entry
+  (the stock light in every interior), the window's the window (the stock light outdoors), the live
+  lane's its live updates.
+- After a wrong answer that the recheck did not clear, the run stops saving the driver cache and removes its file (once no save of
+  it is being written; pipeline_disk_cache.rs), as one entry cannot be taken out of a `VkPipelineCache`:
+  the next start compiles anew. The composed shaders and the pipeline list are kept. A run that ends
+  while such a save is written, or before the removal (a background task) runs, leaves the file: the
+  next start's kernel then fails its self-test again, is compiled again and the file is removed then,
+  so it heals itself at the cost of one more compile and test [design].
+- If the initial test cannot run (a device error, no readback within 10 s), log a warning and use the
+  original kernel as before. After a wrong answer, a replacement must pass or the lane is refused.
+
+Run `rtgi-live-check --self-test-stress 200` to pair repeated tests of one Moments pipeline with
+independent room builds and Reach dispatches on the same queue. This isolates runtime overlap.
+It does not reproduce cold pipeline compilation.
+
+The kernels' lines (`rtgi entry: the kernels: N ms …`, `rtgi window: the kernel: N ms …`, `rtgi live:
+the kernel: N ms …`) now count the test with the compile. [hypothesis] Its cost: twelve triangles'
+tables and structures (a few kilobytes), one workgroup and a readback of at most 64 bytes a kernel, a
+frame or two of waiting on the kernel's thread; not measured. The kernels are still made at once, not
+one after another (the trigger is not known; one after another would make the window's kernel about 2 s
+later on a cold start).
+
 ## What the player sees
 
 Lit in time: the room as it will stay, from the first frame after the screen. Late: the stock light

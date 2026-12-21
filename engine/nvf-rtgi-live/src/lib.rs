@@ -25,6 +25,7 @@
 //! caller's order, and [`Config::window`] makes `solve_texture` write each point's sky moments (m S0, m S_up) into
 //! the alphas of slabs 2 and 3 and judge its validity itself ([`inside_of`]).
 //! The pipelines never go through Bevy's cache: they are in no list of pipelines that a later start makes ahead.
+//! Each kernel the renderer makes is tested once with one dispatch on a fixed room ([`self_test`], #8761).
 //! `examples/rtgi-live-check` holds the kernel against the CPU on scenes made in code.
 
 #![forbid(unsafe_code)]
@@ -33,6 +34,7 @@ mod accel;
 mod budget;
 mod entry;
 mod live;
+mod selftest;
 mod tables;
 
 pub use accel::{allowance, fits, live_writes, measure_with, room_charge, scoped, sized, sizes, supported, Asked, BuildSizes, Charge, Measure, Sizer, INSTANCE_BYTES, ROUND, TOP_BYTES, TRIANGLE_BYTES};
@@ -40,4 +42,5 @@ pub use budget::{default_ceiling, set_default_ceiling, Budget, Reservation, Usag
 pub use entry::{enter, enter_and_fit, Cause, CpuWaves, Entered, EntryConfig, EntryRoom, Kept, Rate, Refusal, Timings, Waves, WgpuWaves};
 pub use live::{Poll, Until};
 pub use live::{answers_of, inside_of, meetings_of, probes_of, reach_of, read_back, skipped_of, Answer, Config, Kernel, Live, Meeting, Relight, Room, RoomView, Target, WindowEmission, MOST_RAYS_A_DISPATCH, WGSL};
+pub use selftest::{self_test, SelfTest};
 pub use tables::{PackedLight, Points, Tables, MATERIAL_WORDS};

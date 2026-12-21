@@ -1,0 +1,30 @@
+[[scenario]]
+name = "rt-bounce-kernel-self-test"
+source = "[design, #8761] docs/design/rtgi-entry.md \"The kernels' self-test\", engine/nvforever/src/rtgi_volume/kernel_test.rs: with the Ray-traced bounce light and Bounce light outdoors rows on (as rt-bounce-light-row), each ray-query kernel made at the start (the entry's reach and moments kernels, the live lane's, the exterior window's) is tested once with one dispatch on a fixed closed room and says so; none fails it, none is made again, and the driver cache is kept"
+note = "needs a GPU with ray queries. No developer aid: it runs on a build with or without --features dev-aids. Under Physical lighting the window is not made (rtgi_window.rs `wanted_of`) and its line would be missing: the smoke's runs are under the default lighting. The kernels are made in the first seconds of the start, before the interior is reached."
+areas = ["renderer", "graphics"]
+paths = [
+  "engine/nvforever/src/rtgi_volume/kernel_test.rs", "engine/nvforever/src/rtgi_volume/entry/device.rs", "engine/nvforever/src/rtgi_window/render.rs",
+  "engine/nvforever/src/pipeline_disk_cache.rs", "engine/nvf-rtgi-live/src/**",
+]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--size", "1280x720", "--no-voice", "--no-messages", "--graphics-only", "rt-bounce-light,rt-bounce-light-outdoors"]
+run_seconds = 20
+expect = [
+  { re = "rtgi entry: the reach kernel's self-test passed \\(\\d+ of \\d+ rays met the test room", count = 1, label = "the entry's reach kernel passes its self-test (rt-bounce-kernel-self-test)" },
+  { re = "rtgi entry: the moments kernel's self-test passed \\(\\d+ of \\d+ rays met the test room", count = 1, label = "the entry's moments kernel passes its self-test (rt-bounce-kernel-self-test)" },
+  { text = "rtgi live: the kernel's self-test passed (the test point inside the closed room)", count = 1, label = "the live lane's kernel passes its self-test (rt-bounce-kernel-self-test)" },
+  { text = "rtgi window: the kernel's self-test passed (the test point inside the closed room)", count = 1, label = "the window's kernel passes its self-test (rt-bounce-kernel-self-test)" },
+  { re = 'rtgi entry: the kernels: [0-9.]+ ms on a thread of their own \(made\)', label = "the entry's kernels are made (rt-bounce-kernel-self-test)" },
+  { re = 'rtgi window: the kernel: [0-9.]+ ms on a thread of its own \(made\)', label = "the window's kernel is made (rt-bounce-kernel-self-test)" },
+]
+forbid = [
+  { text = "self-test failed", label = "a kernel failed its self-test on a healthy start (rt-bounce-kernel-self-test)" },
+  { text = "self-test could not run", label = "a kernel's self-test could not run (rt-bounce-kernel-self-test)" },
+  { text = "on its second compile", label = "a kernel made again (rt-bounce-kernel-self-test)" },
+  { text = "a kernel failed its self-test (#8761)", label = "the driver cache dropped (rt-bounce-kernel-self-test)" },
+  { re = 'rtgi entry: the device: refused', label = "the entry refused on a device with ray queries (rt-bounce-kernel-self-test)" },
+  { text = "a panic in the worker", label = "a panic on the entry's thread (rt-bounce-kernel-self-test)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error (rt-bounce-kernel-self-test)" },
+  { text = "GPU validation error", label = "a validation error (rt-bounce-kernel-self-test)" },
+]

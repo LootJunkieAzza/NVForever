@@ -90,6 +90,23 @@ impl Kernel {
     /// 2026-11-28: 1.2-2.6 s a start], is then answered from it on a later start whatever the driver's own disk cache
     /// does. The same pipeline either way; `None` is [`Kernel::new`].
     pub fn cached(device: &wgpu::Device, target: Target, cache: Option<&wgpu::PipelineCache>) -> Result<Kernel, String> {
+        Kernel::made(device, target, cache, true)
+    }
+
+    /// The kernel compiled again for one that failed its self-test ([`crate::self_test`], #8761): through no pipeline
+    /// cache, and with wgpu's zeroing of workgroup memory off, which changes the SPIR-V the driver is given
+    /// [documented: engine/vendor/wgpu-hal `vulkan/device.rs` `compile_stage`, the stage's
+    /// `zero_initialize_workgroup_memory` false sets naga's `ZeroInitializeWorkgroupMemoryMode::None`; the device's
+    /// default is `Native` or `Polyfill`, `vulkan/adapter.rs`], so neither the renderer's cache nor the driver's own
+    /// disk cache can answer it with the binary the first compile gave. The same answers: every workgroup-memory
+    /// word the kernel reads (`parts`) is written by its own invocation before the `workgroupBarrier` that comes
+    /// before any read of it (kernel.wgsl `solve`, `solve_texture`, `reach`, a lane a slot of `GROUP`, the
+    /// workgroup's size); no other entry point uses workgroup memory.
+    pub fn recompiled(device: &wgpu::Device, target: Target) -> Result<Kernel, String> {
+        Kernel::made(device, target, None, false)
+    }
+
+    fn made(device: &wgpu::Device, target: Target, cache: Option<&wgpu::PipelineCache>, zeroed: bool) -> Result<Kernel, String> {
         supported(device)?;
         let buffer = |ty, size| wgpu::BindingType::Buffer { ty, has_dynamic_offset: size > 0, min_binding_size: wgpu::BufferSize::new(size) };
         let storage = |read_only| buffer(wgpu::BufferBindingType::Storage { read_only }, 0);
@@ -105,11 +122,12 @@ impl Kernel {
         }
         let entries: Vec<_> = bindings.into_iter().map(|(binding, ty)| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty, count: None }).collect();
         let entry = target.entry();
+        let compilation_options = wgpu::PipelineCompilationOptions { zero_initialize_workgroup_memory: zeroed, ..Default::default() };
         scoped(device, "the kernel", || {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rtgi_live"), source: wgpu::ShaderSource::Wgsl(WGSL.into()) });
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rtgi_live"), entries: &entries });
             let whole = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("rtgi_live"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(entry), layout: Some(&whole), module: &module, entry_point: Some(entry), compilation_options: Default::default(), cache });
+            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(entry), layout: Some(&whole), module: &module, entry_point: Some(entry), compilation_options, cache });
             Kernel { target, layout, pipeline }
         })
     }
