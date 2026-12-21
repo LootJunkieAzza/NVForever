@@ -120,6 +120,16 @@ fn run(g: &mut Game<'_>, body: &str) {
     g.run_query(&format!("Begin Function {{}}\n{body}\nEnd\n"), RunCtx::default()).unwrap();
 }
 
+#[test]
+fn setting_time_records_the_calling_unit() {
+    let f = fixture();
+    let mut g = new_game(&f);
+    g.ui.time_multiplier_by = "previous unit".into();
+    run(&mut g, "SetGlobalTimeMultiplier 0.5");
+    assert!(!g.ui.time_multiplier_by.is_empty());
+    assert_ne!(g.ui.time_multiplier_by, "previous unit");
+}
+
 fn glob(g: &Game<'_>, id: u32) -> f32 {
     g.world.global(FormId(id)).unwrap()
 }

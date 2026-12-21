@@ -3750,6 +3750,12 @@ name = "简体中文"
 "{n} degrees" = "{n} 度"
 "{n} unit" = "{n} 单位"
 "{n} units" = "{n} 单位"
+# Code mods: a mod vehicle's [E] prompt
+"Drive" = "驾驶"
+"Passenger Seat" = "副驾驶座"
+"Back Seat" = "后座"
+"Open Trunk" = "打开后备箱"
+"{name} Trunk" = "{name}后备箱"
 
 # The bug report form and the reports popup (#9028).
 "Where you are: the world snapshot (your character, quests, people nearby) ({size})" = "你所在的位置：世界快照（你的角色、任务、附近的人）（{size}）"

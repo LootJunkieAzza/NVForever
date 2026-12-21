@@ -3702,6 +3702,12 @@ name = "한국어"
 "{n} degrees" = "{n}도"
 "{n} unit" = "{n}단위"
 "{n} units" = "{n}단위"
+# Code mods: a mod vehicle's [E] prompt
+"Drive" = "운전"
+"Passenger Seat" = "조수석"
+"Back Seat" = "뒷좌석"
+"Open Trunk" = "트렁크 열기"
+"{name} Trunk" = "{name} 트렁크"
 
 # The bug report form and the reports popup (#9028).
 "Where you are: the world snapshot (your character, quests, people nearby) ({size})" = "현재 위치: 월드 스냅샷 (캐릭터, 퀘스트, 근처의 사람들) ({size})"

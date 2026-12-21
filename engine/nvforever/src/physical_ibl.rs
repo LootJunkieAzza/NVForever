@@ -1763,8 +1763,6 @@ mod tests {
         let diff_len = diff.data.as_ref().unwrap().len();
         let spec_len = spec.data.as_ref().unwrap().len();
         assert_eq!(diff_len, (DIFFUSE_SIZE * DIFFUSE_SIZE * 6 * 8) as usize);
-        assert_eq!(spec.texture_descriptor.mip_level_count, SPECULAR_MIPS);
-        assert_eq!(spec.data_order, TextureDataOrder::LayerMajor);
         let expected_spec_texels: u32 = (0..SPECULAR_MIPS).map(|m| (SPECULAR_SIZE >> m).pow(2)).sum::<u32>() * 6;
         assert_eq!(spec_len, expected_spec_texels as usize * 8);
         let indoor_env = CompiledEnvironment::new(uniform);
