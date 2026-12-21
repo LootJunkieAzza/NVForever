@@ -490,6 +490,7 @@ fn the_item_card_leaves_out_an_effect_whose_condition_fails() {
     let mut sim = SimState::new(lo, schema, &fnv_world::WorldIndex::default());
     let mut script = ScriptState::over_plugins(plugins);
     let row = |item: u32| crate::menu::model::Row {
+        equipment_id: None,
         item: FormId(item),
         at: None,
         name: "Thing".into(),
