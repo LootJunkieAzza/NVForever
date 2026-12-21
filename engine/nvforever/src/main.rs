@@ -82,6 +82,10 @@ mod codemod_visual;
 mod codemod_weather;
 mod codemod_world_builder;
 mod codemod_render_fx;
+mod codemod_scene;
+mod surface_sim;
+mod surface_weather;
+mod weather_curtains;
 mod view_hold;
 mod nif_attachments;
 mod extra_camera;
@@ -1698,7 +1702,11 @@ fn register_codemod_asset_consumers(app: &mut App) {
             )
                 .chain()
                 .after(codemod_devtools::CodemodHotReloadEvictSet),
-            codemod_content::drive_codemod_content.after(codemod_devtools::CodemodHotReloadEvictSet),
+            (
+                codemod_content::drive_codemod_content,
+                codemod_content::attach_nifs.run_if(resource_exists::<GameData>),
+                codemod_content::show_current_cell,
+            ).chain().after(codemod_devtools::CodemodHotReloadEvictSet).after(nvf_play::PlaySet::Sync),
             codemod_vehicles::drive_vehicles.after(codemod_devtools::CodemodHotReloadEvictSet),
         )
             .after(nvf_play::PlaySet::Scripts)
@@ -4024,7 +4032,12 @@ fn install_code_mods(
             .unwrap_or_default();
         launch.set_phase3c_bridge(bridge3c.clone());
         app.insert_resource(bridge3c);
-        app.add_plugins(codemod_render_fx::CodemodRenderFxPlugin);
+        let surface = nvf_play::codemods::SurfaceWeatherBridge::default();
+        launch.set_surface_weather_bridge(surface.clone());
+        app.insert_resource(surface);
+        nvf_play::save::add_save_hook(app, surface_weather::SAVE_HOOK);
+        app.add_plugins(weather_curtains::WeatherCurtainsPlugin);
+        app.add_plugins((codemod_render_fx::CodemodRenderFxPlugin, codemod_scene::ScenePlugin));
         let bridge3e = app
             .world()
             .get_resource::<nvf_play::codemod_p3e::Phase3eBridge>()

@@ -1257,6 +1257,7 @@ impl<'a> World<'a> {
                 equipped: false,
                 mods: 0,
                 live: false,
+                equipment_id: None,
                 magazine: None,
             },
             actor_values: BTreeMap::new(),

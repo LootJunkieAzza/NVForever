@@ -867,7 +867,7 @@ mod tests {
             ysi_icons: false,
         };
         model.lists[side as usize].rows = (1..=64).map(|id| RowShown {
-            key: RowKey { units: (FormId(id), None, 0), reference: None, nth: 0 },
+            key: RowKey { units: (FormId(id), None, 0, None), reference: None, nth: 0 },
             name: format!("Item{id}"),
             text: format!("Item {id}"),
             equipped: false,
@@ -1010,6 +1010,7 @@ mod tests {
             live: false,
             source: None,
             ysi: None,
+            equipment_id: None,
         };
         let shown = rows_shown(&[row(1, false, false), row(2, false, true), row(3, true, false)], true);
         assert_eq!(shown.iter().map(|r| r.equipped).collect::<Vec<_>>(), [false, true, true]);
