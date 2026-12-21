@@ -5,7 +5,7 @@ use fnv_ui::{TileId, TraitWriteSerial, Ui, Value};
 
 mod copies;
 mod timelines;
-pub use copies::{build, build_named, CompassMark, Enemy, MarkKind, Frame, Prompt};
+pub use copies::{build, build_named, build_named_with, role, roles, CompassMark, Enemy, MarkKind, Frame, Prompt, ARMOR_DROP, ROLE};
 pub use timelines::{Animation, AnimationFrame, XpFrame};
 
 /// What the engine's HUD currently shows; no drawing or engine types here [design].
