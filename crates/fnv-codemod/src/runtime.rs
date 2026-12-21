@@ -271,6 +271,9 @@ impl ResourceLimiter for Limits {
     }
 }
 
+/// The bytes a mod's gameplay tier hands its visual tier (`visual-share`).
+type VisualShare = Arc<Mutex<Option<Vec<u8>>>>;
+
 struct Data {
     id: String,
     time: GameTime,
@@ -281,6 +284,9 @@ struct Data {
     wasi: wasi::State,
     visual_log: Option<SharedLog>,
     visual_state: Option<visual::State>,
+    /// What the gameplay tier last handed the visual tier (`visual-share`), shared
+    /// by both instances of one mod.
+    visual_share: VisualShare,
     /// The 0.4 motion instance: no game access, epoch-budgeted.
     motion: bool,
     bridge: Bridge,
@@ -528,6 +534,8 @@ pub struct Host {
     audio_epoch_gate: Option<Arc<AtomicBool>>,
     ticker: Option<TickerLease<'static>>,
     visual_host: Option<Arc<dyn VisualHost>>,
+    /// Each mod's `visual-share` bytes, by id.
+    visual_shares: BTreeMap<String, VisualShare>,
     scope: ownership::SharedScope,
     session: SessionEpoch,
     generations: BTreeMap<String, InstanceGeneration>,
@@ -718,6 +726,7 @@ impl Host {
             audio_epoch_gate: None,
             ticker: None,
             visual_host: None,
+            visual_shares: BTreeMap::new(),
             scope: Arc::default(),
             session: SessionEpoch::FIRST,
             generations: BTreeMap::new(),
@@ -1265,8 +1274,8 @@ impl Host {
                 )
             }
             (ApiVersion::V031, false) => {
-                let linker = &self.linker_v031;
-                let pre = linker
+                let pre = self
+                    .linker_v031
                     .instantiate_pre(&component)
                     .map_err(|e| e.context("link component imports"))?;
                 Prepared::V031(
@@ -1728,6 +1737,11 @@ impl Host {
         );
         let bridge = Bridge::default();
         let saved = if side { None } else { self.saved.get(id) };
+        let visual_share = Arc::clone(self.visual_shares.entry(id.clone()).or_default());
+        if !side {
+            // A new gameplay instance starts with nothing handed over.
+            *visual_share.lock().unwrap() = None;
+        }
         let storage = match saved {
             Some(saved) => {
                 *rng.lock().unwrap() = persistence::restore_rng(&saved.rng)?;
@@ -1750,6 +1764,7 @@ impl Host {
                 visual_log,
                 visual_state: visual
                     .then(|| visual::State::new(self.visual_host.clone(), id.clone())),
+                visual_share,
                 motion: tier == TierKind::Motion,
                 kernels: Default::default(),
                 keys: None,
@@ -2455,6 +2470,7 @@ impl Host {
                 wasi,
                 visual_log: None,
                 visual_state: None,
+                visual_share: VisualShare::default(),
                 motion: false,
                 kernels: Default::default(),
                 keys: None,
