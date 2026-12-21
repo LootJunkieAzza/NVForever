@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Luau API 0.4 bindings (Cut 4A + Cut 4B + Cut 4C non-motion interfaces),
-//! installed strictly when `codemod.api-version() == "0.4"`.
+//! installed for API 0.4 and newer.
 
 use crate::api_v02::{multi_err, multi_ok_unit};
 use mlua::{Error, Lua, LuaString, MultiValue, Result, Table, Value};
