@@ -2296,6 +2296,8 @@ pub struct Game<'a> {
     pub(crate) nx: crate::nvse_nx::NxVars,
     /// TempCloneForm's clones and their originals (`crate::nvse_data`).
     pub(crate) clones: std::collections::HashMap<FormId, FormId>,
+    /// Changes whenever `clones` does, never the same in two games ([`Game::clones_revision`]).
+    pub(crate) clones_revision: u64,
     /// Effective CSTY edits and copy-time raw clone values; session only.
     pub(crate) combat_style_edits: crate::combat_style_session::CombatStyleEdits,
     pub(crate) clone_seq: u32,
@@ -4267,6 +4269,7 @@ impl<'a> Game<'a> {
             menu_picks: BTreeMap::new(),
             nx: Default::default(),
             clones: std::collections::HashMap::new(),
+            clones_revision: crate::nvse_data::next_revision(),
             clone_seq: 0,
             retired_scene_bases: BTreeMap::new(),
             corpses_laid_out: BTreeSet::new(),
@@ -4834,7 +4837,7 @@ impl<'a> Game<'a> {
             // timer (L38TimerQuest, 15 s at the quest delay of 5 s) then took a run more
             // than its time (#4851).
             if let Some(inst) = self.instances.get_mut(&InstKey::Quest { quest: q }) {
-                let now = functions::clock_now(self.time);
+                let now = self.time;
                 if let Some(last) = inst.run_last.replace(now) {
                     tracing::info!("quest: {q} started again; its script's GetSecondsPassed counts from the start at {now:.2} s, not from its last run at {last:.2} s");
                 }
@@ -7801,7 +7804,7 @@ impl<'a> Game<'a> {
             .filter_map(|(q, _)| Some((*q, data.quests.get(q)?.script?)))
             .filter(|(_, s)| data.enabled_script(*s).is_some_and(|u| u.has_block(event::GAME_MODE)))
             .collect();
-        let now = functions::clock_now(self.time);
+        let now = self.time;
         let seconds = seconds.max(0.0);
         for (q, script) in due {
             let Some(s) = self.quests.get_mut(&q).filter(|s| s.running) else { continue };
@@ -7823,7 +7826,7 @@ impl<'a> Game<'a> {
     /// layer5-captures.md §10.7); the drops of the delay captures are the quest delay,
     /// §5.4; the rule layer5.md §3.4 planned].
     pub fn mark_run(&mut self, key: InstKey, script: Option<FormId>) {
-        let now = functions::clock_now(self.time);
+        let now = self.time;
         let inst = self.instance(key, script);
         inst.run_prev = inst.run_last;
         inst.run_last = Some(now);
@@ -7832,7 +7835,7 @@ impl<'a> Game<'a> {
     /// As [`Game::mark_run`], for a run under a page ([`Game::page_tick`]), on
     /// [`Game::page_time`].
     fn mark_page_run(&mut self, key: InstKey, script: Option<FormId>) {
-        let now = functions::clock_now(self.page_time);
+        let now = self.page_time;
         let inst = self.instance(key, script);
         inst.page_prev = inst.page_last;
         inst.page_last = Some(now);

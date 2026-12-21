@@ -91,3 +91,8 @@ windows-sys = { version = "0.61", features = ["Win32_Devices_DeviceAndDriverInst
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = { version = "0.1", optional = true }
+
+[dev-dependencies]
+# The tests of the version words (#8692) check them against the rule as fnv-codemod reads it,
+# the same crate and version as there. MIT/Apache-2.0.
+semver = "1"

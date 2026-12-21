@@ -1381,7 +1381,7 @@ fn the_details_of_a_hand_copied_mod_have_its_permissions_and_button() {
         "Copied in by hand",
         "Keeps data in your saves (changes your game or saves)",
         "Required code mods",
-        "dep-mod (^1)",
+        "dep-mod (any 1.x release)",
         "Turn on",
     ] {
         assert!(shows(&words, text), "{text} in {words:?}");

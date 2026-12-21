@@ -3601,6 +3601,40 @@ fn an_idle_marker_turns_the_actor_its_way() {
     assert!(at_marker);
 }
 
+/// #8373: a chair another actor's package names (R_TO_CHAIR's, to CHAIR_C) is spoken for:
+/// a sandboxer passes over it, before that actor has got there as after, so the two never
+/// stand or sit in one spot (Colin Moriarty's sandbox took Billy Creel's stool). The
+/// sandboxer still uses its idle marker, and the chair once that actor is rooted.
+#[test]
+fn a_sandboxer_leaves_a_chair_another_actors_package_names() {
+    // Billy was still on his way when Moriarty's sandbox chose the stool: R_TO_CHAIR is put
+    // back at the far corner of the room every second, so it is always on its way; the
+    // sandboxer starts beside the chair.
+    let mut f = fixture();
+    f.refs.refs.get_mut(&FormId(R_SB_OBJECTS)).expect("the sandboxer").pos = [10650.0, 10450.0, 0.0];
+    let mut s = sim(&f, &[R_SB_OBJECTS, R_TO_CHAIR]);
+    let held_back = |s: &mut Sim| s.ai.agents.get_mut(&FormId(R_TO_CHAIR)).expect("listed").walker.feet = [10050.0, 10950.0, 0.0];
+    for _ in 0..600 {
+        held_back(&mut s);
+        s.run(1.0);
+        assert_ne!(s.ai.agents[&FormId(R_SB_OBJECTS)].using, Some(FormId(CHAIR_C)), "the sandboxer took the spoken-for chair");
+    }
+    let did = doings(&s, R_SB_OBJECTS);
+    assert!(!did.iter().any(|d| matches!(d, Doing::Sitting(c) if c.0 == CHAIR_C)), "{did:?}");
+    assert!(did.iter().any(|d| matches!(d, Doing::AtIdleMarker(m) if m.0 == IDLE_C)), "{did:?}");
+    assert_eq!(s.ai.spoken_for(&s.game, FormId(R_SB_OBJECTS)), vec![(FormId(CHAIR_C), FormId(R_TO_CHAIR))]);
+    assert!(s.ai.spoken_for(&s.game, FormId(R_TO_CHAIR)).is_empty(), "its own package does not hold it from itself");
+    // Rooted, its package moves it nowhere: the chair is the sandbox's again.
+    s.ai.root(&s.game, FormId(R_TO_CHAIR));
+    assert!(s.ai.spoken_for(&s.game, FormId(R_SB_OBJECTS)).is_empty());
+    let mut sat = false;
+    for _ in 0..600 {
+        s.run(1.0);
+        sat |= s.ai.agents[&FormId(R_SB_OBJECTS)].using == Some(FormId(CHAIR_C));
+    }
+    assert!(sat, "{:?}", doings(&s, R_SB_OBJECTS));
+}
+
 #[test]
 fn two_sandboxers_do_not_share_a_chair() {
     let f = fixture();
@@ -8851,9 +8885,12 @@ fn continue_during_combat_guard_pursues_only_inside_its_radius() {
 }
 
 
-/// [design, #2538] A cold load door inherits the authored lock across its XTEL.
+/// [hypothesis, #9013] A load door with no lock of its own lets an actor out though its
+/// partner is locked (the Mechanist leaving Forge03, whose elevator's Forge01 side is
+/// locked): each side of the graph holds its own lock only. The other way stays closed
+/// until the lock is opened, through either side (#2538: an unlock changes the source).
 #[test]
-fn load_door_lock_reaches_both_nav_directions_and_resyncs() {
+fn a_load_door_with_no_lock_of_its_own_lets_actors_out_past_its_partners_lock() {
     use fnv_sim::refs::{Lock, Teleport};
     let mut f = fixture();
     let mut a = f.refs.get(FormId(DOOR_A)).unwrap().clone();
@@ -8868,19 +8905,17 @@ fn load_door_lock_reaches_both_nav_directions_and_resyncs() {
     f.refs.refs.insert(b.id, b);
     let mut s = sim(&f, &[R_TRAVEL]);
     assert!(s.game.world.peek(FormId(DOOR_A)).is_none());
-    assert!(s.ai.apply_door_locks(&mut s.game, &mut s.nav).is_some());
-    for d in [DOOR_A, DOOR_B] {
-        assert_eq!(s.nav.door_locks[&d], DoorLock { level: 255, key: None });
-    }
-    s.run(30.0);
-    assert_eq!(s.feet(R_TRAVEL), START);
+    assert!(s.game.world.lock_of(FormId(DOOR_A)).is_some_and(|l| l.locked), "the player's activation still reads the partner's lock");
+    s.ai.apply_door_locks(&mut s.game, &mut s.nav);
+    assert!(!s.nav.door_locks.contains_key(&DOOR_A), "no lock of its own on this side");
+    assert_eq!(s.nav.door_locks[&DOOR_B], DoorLock { level: 255, key: None });
+    s.run(40.0);
+    assert_eq!(s.ai.agents[&FormId(R_TRAVEL)].walker.space, B, "it walked out through the side with no lock");
     s.game.world.unlock(FormId(DOOR_A)).unwrap();
     assert!(s.ai.apply_door_locks(&mut s.game, &mut s.nav).is_some());
     for d in [DOOR_A, DOOR_B] {
-        assert!(!s.nav.door_locks.contains_key(&d));
+        assert!(!s.nav.door_locks.contains_key(&d), "unlocked through the side with none");
     }
-    s.run(40.0);
-    assert_eq!(s.ai.agents[&FormId(R_TRAVEL)].walker.space, B);
 }
 
 #[test]
