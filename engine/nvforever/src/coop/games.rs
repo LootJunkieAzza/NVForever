@@ -29,7 +29,7 @@ pub(super) fn sync_extra_games(mut coop: ResMut<Coop>, games: Option<ResMut<Extr
 /// sends its own values to the guests (`Coop::lobby_rows`) and its friendly-fire row is the
 /// session's rule; a guest's store shows what the host sent, read-only, until the session
 /// ends; join approval follows the host's own row (`nvf_coop::prefs`).
-pub(super) fn sync_lobby_settings(mut coop: ResMut<Coop>, lobby: Option<ResMut<LobbySettings>>) {
+pub(super) fn sync_lobby_settings(mut coop: ResMut<Coop>, lobby: Option<ResMut<LobbySettings>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
     let Some(mut lobby) = lobby else { return };
     let (host, guest) = (coop.is_host(), coop.is_guest());
     // The difficulty lock counts only in a session; single player is never locked.
@@ -49,6 +49,12 @@ pub(super) fn sync_lobby_settings(mut coop: ResMut<Coop>, lobby: Option<ResMut<L
         let fire = lobby.own_on("friendly-fire");
         if coop.friendly_fire != fire {
             coop.friendly_fire = fire;
+        }
+    }
+    if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+        rt.game.coop_no_friendly_fire = (host || guest) && !coop.friendly_fire;
+        if !guest {
+            rt.game.coop_hit_companions.clear();
         }
     }
     // Shared faction standing is the host's world's rule (`stand_ins`, `replication`).
