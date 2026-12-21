@@ -184,6 +184,7 @@ fn file_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
+impl<'a> Game<'a> {
     /// The Script Runner files the player chose not to run ([`SKIP`]), for every game of
     /// this process.
     pub fn set_script_runner_skip(names: Vec<String>) {
@@ -192,7 +193,6 @@ fn file_name(path: &str) -> &str {
         }
     }
 
-impl<'a> Game<'a> {
     /// Run the Script Runner files of `m`: first the folder's matching `ln_` files, then
     /// its other matching files, case-insensitive by name within each group. Then run
     /// the registered ones in the order
