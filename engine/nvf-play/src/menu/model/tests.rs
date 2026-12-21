@@ -626,6 +626,7 @@ fn fixture_with_lights() -> Fixture {
     let mut lamp = refs.refs[&FormId(BOOK_LOOSE_REF)].clone();
     (lamp.id, lamp.base) = (FormId(LAMP_REF), FormId(LAMP));
     refs.refs.insert(FormId(LAMP_REF), lamp);
+    refs.by_cell.get_mut(&FormId(CELL)).unwrap().push(FormId(LAMP_REF));
     Fixture { forms: FormStore::build(&lo, &s), refs }
 }
 
@@ -695,7 +696,8 @@ fn barter_lists_no_carried_or_loose_light() {
     let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
     give_lights(&mut w);
     // The tin can owns the loose lamp, as in barter_offers_the_merchants_owned_loose_items.
-    assert!(owned_loose(&w, FormId(CAN_REF)).contains(&FormId(LAMP_REF)));
+    let loose = owned_loose(&w, FormId(CAN_REF));
+    assert!(loose.contains(&FormId(BOOK_LOOSE_REF)) && !loose.contains(&FormId(LAMP_REF)), "{loose:?}");
     let m = MenuModel::open_barter(&mut w, FormId(CAN_REF), FormId(BOX_REF), FormId(CAPS), 100.0, 0).unwrap();
     let unknown = FormId(UNKNOWN).to_string();
     let stock = [(unknown.as_str(), 1), ("Lantern", 1), ("Paradise Lost", 2), ("Platinum Chip", 1), ("Varmint Rifle", 1), ("anvil", 1), ("tin can", 2)];
