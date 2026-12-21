@@ -11,6 +11,34 @@ use serde::Serialize;
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
+/// A fast integer hasher for the searches' per-triangle maps (a long search touches tens of
+/// thousands of triangles, each several times; the keys are our own indices)
+/// (from forever-sunset b530ca8c2).
+#[derive(Default)]
+struct TriHasher(u64);
+
+impl std::hash::Hasher for TriHasher {
+    #[inline(always)]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+
+    #[inline(always)]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0 ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    #[inline(always)]
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+}
+
+type TriMap<V> = HashMap<u32, V, std::hash::BuildHasherDefault<TriHasher>>;
+type TriSet = HashSet<u32, std::hash::BuildHasherDefault<TriHasher>>;
+
 /// Path searches ([`NavGraph::find_path`]) since [`probe::enable`], for attributing
 /// their cost (diagnostics only: never read by the searches; a reader takes differences
 /// between two reads). Nothing is counted until it is enabled.
@@ -244,6 +272,11 @@ const SLOW_SEARCH_MS: f64 = 16.0;
 
 /// A* expands this many triangles before the first, cheap backwards search: a goal on a
 /// small island is decided long before the search spends its 10,000 expansions.
+/// How much the A* distance estimate is trusted beyond the exact lower bound (weighted A*:
+/// a path found is at most this many times longer than the shortest, mostly the same;
+/// from forever-sunset 70a438ad2).
+const HEURISTIC_WEIGHT: f32 = 1.5;
+
 const REVERSE_PRE_AFTER: usize = 512;
 /// The most triangles that first backwards search visits; small islands are smaller.
 const REVERSE_PRE_CAP: usize = 64;
@@ -880,7 +913,7 @@ impl NavGraph {
     /// before. A few thousand triangles here stand in for A*'s 400,000 when the goal sits on
     /// an island (#2870).
     pub(crate) fn cannot_reach_from_behind(&self, start: u32, goal: u32, p: &PathParams, doors: bool, door_endpoints: &[u32], cap: usize) -> bool {
-        let mut seen: HashSet<u32> = HashSet::with_capacity(cap.min(4_096));
+        let mut seen = TriSet::with_capacity_and_hasher(cap.min(4_096), Default::default());
         let mut queue: Vec<u32> = Vec::with_capacity(cap.min(4_096));
         seen.insert(goal);
         queue.push(goal);
@@ -893,7 +926,7 @@ impl NavGraph {
             }
             // Already-seen triangles are skipped before any edge work: most neighbours of
             // a triangle are seen, and `back_step` is the expensive part.
-            let push = |u: u32, seen: &mut HashSet<u32>, queue: &mut Vec<u32>| {
+            let push = |u: u32, seen: &mut TriSet, queue: &mut Vec<u32>| {
                 if !seen.contains(&u) && seen.len() < cap && seen.insert(u) {
                     queue.push(u);
                 }
@@ -946,7 +979,7 @@ impl NavGraph {
     /// the triangles and how each was entered, and how many were expanded.
     #[allow(clippy::too_many_arguments)]
     fn search(&self, start: u32, s_at: [f32; 3], goal: u32, g_at: [f32; 3], goal_space: Space, p: &PathParams, doors: bool, door_endpoints: &[u32]) -> Result<(Vec<(u32, Via)>, usize), PathError> {
-        let min_factor = p.preferred_cost.min(1.0).min(p.water_cost).max(0.01);
+        let min_factor = p.preferred_cost.min(1.0).min(p.water_cost).max(0.01) * HEURISTIC_WEIGHT;
         let h = |t: u32, at: [f32; 3]| {
             if self.space_of_tri(t) == Some(goal_space) {
                 dist(at, g_at) * min_factor
@@ -954,7 +987,7 @@ impl NavGraph {
                 0.0
             }
         };
-        let mut nodes: HashMap<u32, Node> = HashMap::new();
+        let mut nodes: TriMap<Node> = TriMap::default();
         let mut open = BinaryHeap::new();
         nodes.insert(start, Node { g: 0.0, via: Via::Start, at: s_at, closed: false });
         open.push(Open(h(start, s_at), start));
@@ -989,7 +1022,7 @@ impl NavGraph {
                 }
             }
             let factor = self.cost_factor(t, p);
-            let mut relax = |n: u32, via: Via, at: [f32; 3], step: f32, nodes: &mut HashMap<u32, Node>| {
+            let mut relax = |n: u32, via: Via, at: [f32; 3], step: f32, nodes: &mut TriMap<Node>| {
                 let g = node.g + step;
                 let better = nodes.get(&n).is_none_or(|o| !o.closed && g < o.g);
                 if better {
