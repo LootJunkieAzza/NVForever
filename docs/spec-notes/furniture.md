@@ -392,7 +392,9 @@ Code: `engine/nvforever/src/furniture.rs` (actors and the player), `nvf_play::fu
 - **A bed with Lie down in beds off** (the default) [a contributor's request 2026-12-11,
   #7423; off by default: maintainer decision 2026-12-13, on #7427]: furniture whose base sets
   marker-flag bit 31 ("sleep", §1) opens the Sleep menu at once for a sleep in that bed
-  (`OpenWait::bed`) and the player stays standing. A bed in use is still refused.
+  (`OpenWait::bed`) and the player stays standing. A bed in use is still refused, a
+  two-sided bed with someone in one sleeping place too, though its other place is free
+  (only Lie down in beds lets the player lie there) [design, #9016].
 - **The player on a bed** (Lie down in beds on) [owner request 2026-10-10; engineering
   choices, the original's player never lies down]. Activating a bed is a use like any other: the entry point is
   the nearest enabled marker (IDs 1–6), the clips are the ones the IDLE tree names under
