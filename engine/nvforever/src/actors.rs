@@ -889,9 +889,12 @@ pub fn spawn_creature_body(
     // skinned body is drawn from that file (#9511: Vault 87's FEVSubject, CREA
     // 0x0004C67D, MODL `failedfevsubject.nif`, one skinned shape beside the bones and no
     // NIFZ) [observed: fnvtool nif decode; hypothesis: the original draws a skeleton's own
-    // skinned shapes].
+    // skinned shapes]. A file with no skinned shape is not a body: the other creatures
+    // with a model of their own and no NIFZ name the editor's `marker_creature.nif`
+    // (LvlTurretCeiling1024Securitron 0x0013A2AD, Zeta's DLC05TESTLvlAlienGun) [observed:
+    // a survey of the ten game masters, TTW and YUPTTW].
     if c.parts.is_empty() {
-        if let Some(part) = ctx.part(&c.skeleton).filter(|p| !p.shapes.is_empty()) {
+        if let Some(part) = ctx.part(&c.skeleton).filter(|p| p.shapes.iter().any(|s| s.skin.is_some())) {
             if first_creature_report(base, &c.skeleton) {
                 info!("creature parts: {} ({base:08X}): no body-part models; {} shape(s) drawn from its skeleton {}", c.edid.as_deref().unwrap_or(""), part.shapes.len(), c.skeleton);
             }
