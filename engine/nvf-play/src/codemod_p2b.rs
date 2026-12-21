@@ -150,6 +150,61 @@ impl AxisSnapshot {
     }
 }
 
+/// `put-weapon-away`: the weapon holstered as the Holster Weapon key does it (the
+/// holster clip plays), the aim and a held trigger or Ready Item dropped.
+pub fn put_weapon_away(c: &mut crate::control::PlayerControl) {
+    if c.weapon_out {
+        c.weapon_out = false;
+        c.lowered = false;
+        c.ready_held = None;
+        c.trigger = false;
+        c.drop_aim();
+    }
+}
+
+/// The player's heading a mod holds (`player-facing`, 0.3): set by the frame's
+/// `hold-facing` commands, applied once by [`apply_held_facing`] in the next frame's input
+/// stage and taken, so a mod holds it only by renewing it every frame [design].
+#[derive(Resource, Debug, Default, Clone, PartialEq)]
+pub struct HeldFacing {
+    /// Compass radians (0 north, pi/2 east), the latest command's.
+    pub yaw: Option<f32>,
+    /// The mod whose `hold-facing` set [`Self::yaw`]: only its own `release-facing` lets
+    /// go, never another mod's.
+    pub owner: Option<std::sync::Arc<str>>,
+}
+
+impl HeldFacing {
+    /// A `hold-facing` (`Some` heading) or `release-facing` (`None`) from `owner`'s mod. A
+    /// hold takes the frame's heading whoever held it before (the latest command wins); a
+    /// release drops only the hold `owner`'s mod set.
+    pub fn command(&mut self, owner: &OwnerScope, yaw: Option<f32>) {
+        match yaw {
+            Some(y) if y.is_finite() => {
+                self.yaw = Some(y);
+                self.owner = Some(owner.mod_id.clone());
+            }
+            Some(_) => {}
+            None => {
+                if self.owner.as_deref() == Some(&*owner.mod_id) {
+                    self.yaw = None;
+                    self.owner = None;
+                }
+            }
+        }
+    }
+}
+
+/// Turn the player to the held heading, after the look input and the detached camera and
+/// before physics; the camera behind the player follows it. The hold is taken: no new
+/// `hold-facing` by the next frame, and the look input turns the player again.
+pub fn apply_held_facing(mut held: ResMut<HeldFacing>, mut player: ResMut<crate::player::Player>) {
+    held.owner = None;
+    if let Some(yaw) = held.yaw.take().filter(|y| y.is_finite()) {
+        player.heading = yaw.rem_euclid(std::f32::consts::TAU);
+    }
+}
+
 /// Owner-scoped dynamic action registry sitting beside vanilla [`crate::bindings::Bindings`].
 #[derive(Resource, Debug, Default)]
 pub struct DynamicInputRegistry {
@@ -2018,6 +2073,14 @@ impl Plugin for CodemodPhase2bPlugin {
     fn build(&self, app: &mut App) {
         crate::ScriptStep::CodeModHooks.configure(app);
         app.insert_resource(DynamicInputRegistry::new())
+            .init_resource::<HeldFacing>()
+            .add_systems(
+                Update,
+                apply_held_facing
+                    .after(crate::control::detach_camera)
+                    .before(PlaySet::Physics)
+                    .run_if(resource_exists::<crate::player::Player>),
+            )
             .init_resource::<ControlConsumeState>()
             .init_resource::<CameraLayerState>()
             .init_resource::<TimeScaleLayerState>()
@@ -3201,11 +3264,23 @@ fn drive_phase2b_play(
     sim: Option<Res<SimState>>,
     mut script: Option<ResMut<crate::script::ScriptState>>,
     bindings: Option<Res<Bindings>>,
+    mut facing: Option<ResMut<HeldFacing>>,
+    mut control: Option<ResMut<crate::control::PlayerControl>>,
 ) {
     let actions = bridge.drain_play();
     for action in actions {
         match action {
             Phase2bAction::Command(cmd) => match cmd {
+                Phase2bCommand::HoldFacing { owner, yaw } => {
+                    if let Some(f) = facing.as_deref_mut() {
+                        f.command(&owner, yaw);
+                    }
+                }
+                Phase2bCommand::PutWeaponAway { .. } => {
+                    if let Some(c) = control.as_deref_mut() {
+                        put_weapon_away(c);
+                    }
+                }
                 Phase2bCommand::SetVelocity {
                     target, velocity, ..
                 } => {
@@ -4767,5 +4842,61 @@ mod tests {
         reg.set_pad_snapshot(true, pad.clone());
         bridge.publish_input_snapshot(reg.snapshot_action_states(), reg.axes(), reg.pad().clone());
         assert_eq!(bridge.pad_snapshot(), pad, "the host reads what the frame published");
+    }
+
+    #[test]
+    fn putting_the_weapon_away_holsters_and_drops_the_aim_once_out() {
+        let mut c = crate::control::PlayerControl { weapon_out: true, aiming: true, trigger: true, ready_held: Some(0.2), ..Default::default() };
+        put_weapon_away(&mut c);
+        assert!(!c.weapon_out && !c.aiming && !c.trigger && c.ready_held.is_none());
+        // Away already: nothing changes (no held aim or trigger dropped).
+        let mut c = crate::control::PlayerControl { aiming: true, ..Default::default() };
+        put_weapon_away(&mut c);
+        assert!(c.aiming);
+    }
+
+    #[test]
+    fn a_held_facing_turns_the_player_once_and_lapses_unless_renewed() {
+        let mut app = App::new();
+        app.insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 100.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None })
+            .init_resource::<HeldFacing>()
+            .add_systems(Update, apply_held_facing);
+        app.world_mut().resource_mut::<HeldFacing>().yaw = Some(1.25 + std::f32::consts::TAU);
+        app.update();
+        let heading = app.world().resource::<Player>().heading;
+        assert!((heading - 1.25).abs() < 1e-5, "{heading}");
+        assert_eq!(app.world().resource::<HeldFacing>().yaw, None, "taken: a mod renews it every frame");
+        // Not renewed: the look input owns the heading again.
+        app.world_mut().resource_mut::<Player>().heading = 0.5;
+        app.update();
+        assert_eq!(app.world().resource::<Player>().heading, 0.5);
+        // A non-finite heading never reaches the player.
+        app.world_mut().resource_mut::<HeldFacing>().yaw = Some(f32::NAN);
+        app.update();
+        assert_eq!(app.world().resource::<Player>().heading, 0.5);
+    }
+
+    #[test]
+    fn a_mods_release_facing_drops_only_its_own_hold() {
+        let owner = |id: &str| OwnerScope::new(fnv_codemod::modifiers::SessionEpoch(1), id, fnv_codemod::modifiers::InstanceGeneration(1), fnv_codemod::modifiers::TierKind::Gameplay);
+        let (a, b) = (owner("mod.a"), owner("mod.b"));
+        let mut held = HeldFacing::default();
+        held.command(&a, Some(1.0));
+        // Another mod's release leaves mod A's hold.
+        held.command(&b, None);
+        assert_eq!(held.yaw, Some(1.0));
+        // Its own release lets go.
+        held.command(&a, None);
+        assert_eq!(held, HeldFacing::default());
+        // The latest hold wins, and then belongs to its mod: A's release no longer drops it.
+        held.command(&a, Some(1.0));
+        held.command(&b, Some(2.0));
+        held.command(&a, None);
+        assert_eq!(held.yaw, Some(2.0));
+        // A non-finite heading changes nothing.
+        held.command(&a, Some(f32::NAN));
+        assert_eq!((held.yaw, held.owner.as_deref()), (Some(2.0), Some("mod.b")));
+        held.command(&b, None);
+        assert_eq!(held.yaw, None);
     }
 }
