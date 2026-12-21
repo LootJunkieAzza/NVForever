@@ -249,6 +249,16 @@ struct Sender {
     announced: bool,
 }
 
+/// Whether the Push to Talk control is down this frame, on the device in use: its key, or its
+/// controller binding as worked out (a press, a hold past the Hold time, a combo;
+/// `crate::pad::resolver`). Split screen's second player runs this in its own game, which
+/// reads that player's own controller (relayed to it) and its own bindings.
+/// ([`ControlInput::held`] is something else: a screen or the kill camera holding the control
+/// back from the player, which is false for a player pressing the button.)
+fn push_to_talk_down(input: &ControlInput) -> bool {
+    input.pressed(Control::VoicePushToTalk)
+}
+
 /// Microphone to [`VoiceOut`].
 #[allow(clippy::too_many_arguments)]
 fn send(
@@ -338,7 +348,7 @@ fn send(
             frames.extend(c.frames.try_iter().take(10));
         }
     }
-    let held = test.is_some() || input.held(Control::VoicePushToTalk);
+    let held = test.is_some() || push_to_talk_down(&input);
     let gain = chat.mic_gain();
     for frame in frames {
         let mut pcm: Vec<i16> = Vec::with_capacity(frame.len());
@@ -622,6 +632,70 @@ mod tests {
             last = r.units();
             assert!(!r.name().is_empty());
         }
+    }
+
+    #[derive(Resource, Default)]
+    struct Talking(bool);
+
+    fn read(input: ControlInput, mut talking: ResMut<Talking>) {
+        talking.0 = push_to_talk_down(&input);
+    }
+
+    /// A game with the bindings `b` and one controller, as the voice's sender reads them.
+    fn talk_game(b: crate::bindings::Bindings) -> (App, Entity) {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<Time<Real>>()
+            .insert_resource(b)
+            .init_resource::<crate::pad::StickButtons>()
+            .init_resource::<Talking>()
+            .add_systems(Update, read);
+        let pad = app.world_mut().spawn(Gamepad::default()).id();
+        app.update();
+        (app, pad)
+    }
+
+    fn talking(app: &App) -> bool {
+        app.world().resource::<Talking>().0
+    }
+
+    /// Push to Talk on a controller: the bound button held opens the microphone, and it closes
+    /// when the button is let go (the sender used to ask [`ControlInput::held`], the game's
+    /// hold on a control, so no button ever opened it).
+    #[test]
+    fn push_to_talk_is_down_while_its_controller_button_is_held() {
+        use crate::bindings::{Bindings, InputDevice};
+        use crate::pad::{binding::PadBinding, PadInput};
+        let mut b = Bindings::game_defaults();
+        b.device = InputDevice::Controller;
+        b.set_pad_binding(Control::VoicePushToTalk, Some(PadBinding::Press(PadInput::Button(GamepadButton::RightThumb))));
+        let (mut app, pad) = talk_game(b);
+        assert!(!talking(&app), "nothing held");
+        app.world_mut().get_mut::<Gamepad>(pad).unwrap().digital_mut().press(GamepadButton::RightThumb);
+        app.update();
+        assert!(talking(&app), "the bound button is down");
+        app.world_mut().get_mut::<Gamepad>(pad).unwrap().digital_mut().clear();
+        app.update();
+        assert!(talking(&app), "still held on the next frame");
+        app.world_mut().get_mut::<Gamepad>(pad).unwrap().digital_mut().release(GamepadButton::RightThumb);
+        app.update();
+        assert!(!talking(&app), "let go");
+    }
+
+    /// The same on the keyboard (B at first), and a controller's other buttons do not open it.
+    #[test]
+    fn push_to_talk_is_down_while_its_key_is_held() {
+        use crate::bindings::Bindings;
+        let (mut app, pad) = talk_game(Bindings::game_defaults());
+        assert!(!talking(&app));
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyB);
+        app.update();
+        assert!(talking(&app), "B held");
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::KeyB);
+        app.world_mut().get_mut::<Gamepad>(pad).unwrap().digital_mut().press(GamepadButton::South);
+        app.update();
+        assert!(!talking(&app), "B let go; a controller button does nothing on the keyboard's device");
     }
 
     #[test]
