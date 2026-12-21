@@ -7,8 +7,10 @@ use nvf_play::codemod_p2a::fnv_codemod;
 use nvf_play::codemod_p2a::fnv_codemod::owned_handles::HandleToken;
 use nvf_play::codemod_p2b::{BodyVisibility, CameraLayerSpec, CameraLayerState};
 
+use bevy::ecs::system::SystemParam;
+
 use crate::codemod_ui_menus::{
-    CodemodUiMenusState, PREVIEW_FOCUS_SWAY_DEG, preview_projection_params,
+    CodemodUiMenusState, OrbitView, PREVIEW_FOCUS_SWAY_DEG, preview_projection_params,
 };
 use crate::codemod_vehicles::CodemodVehiclesRenderState;
 
@@ -88,12 +90,9 @@ pub fn live_sway_yaw(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn live_camera_target(
     framing: &PreviewFraming,
-    yaw_deg: f32,
-    pitch_deg: f32,
-    zoom: f32,
+    view: OrbitView,
     frame: VehicleFrame,
     focus_node_local: Option<Vec3>,
     eye_node_local: Option<Vec3>,
@@ -118,11 +117,11 @@ pub fn live_camera_target(
             };
         }
     }
-    let yaw = yaw_deg.to_radians();
-    let pitch = pitch_deg.clamp(-85.0, 85.0).to_radians();
+    let yaw = view.yaw_deg.to_radians();
+    let pitch = view.pitch_deg.clamp(-85.0, 85.0).to_radians();
     let dist_local = match framing.distance {
         Some(d) => (d * per_m).max(0.02 * per_m),
-        None => (2.6 / zoom.clamp(0.2, 10.0)).max(0.3) * bounds_local.1.max(1e-3),
+        None => (2.6 / view.zoom.clamp(0.2, 10.0)).max(0.3) * bounds_local.1.max(1e-3),
     };
     let dir = Vec3::new(
         pitch.cos() * yaw.sin(),
@@ -270,19 +269,25 @@ fn local_bounds(
     Some(((min + max) * 0.5, ((max - min).length() * 0.5).max(1e-3)))
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The scene queries the live camera reads a vehicle's nodes and bounds through.
+#[derive(SystemParam)]
+pub struct VehicleNodes<'w, 's> {
+    children: Query<'w, 's, &'static Children>,
+    names: Query<'w, 's, &'static Name>,
+    globals: Query<'w, 's, &'static GlobalTransform>,
+    aabbs: Query<'w, 's, (&'static GlobalTransform, &'static Aabb)>,
+}
+
 pub fn live_vehicle_camera_system(
     time: Option<Res<Time<Real>>>,
     menus: Option<Res<CodemodUiMenusState>>,
     vehicles2d: Option<Res<CodemodVehiclesRenderState>>,
     mut cam_state: ResMut<LiveVehicleCamera>,
     mut layers: Option<ResMut<CameraLayerState>>,
-    children: Query<&Children>,
-    names: Query<&Name>,
-    globals: Query<&GlobalTransform>,
-    aabbs: Query<(&GlobalTransform, &Aabb)>,
+    nodes: VehicleNodes,
     mut cams: Query<(&mut Transform, &Projection), With<PlayerCamera>>,
 ) {
+    let VehicleNodes { children, names, globals, aabbs } = nodes;
     let shot = menus
         .as_deref()
         .and_then(CodemodUiMenusState::live_vehicle_preview);
@@ -365,9 +370,7 @@ pub fn live_vehicle_camera_system(
             );
             let target = live_camera_target(
                 &shot.framing,
-                yaw,
-                shot.pitch_deg,
-                shot.zoom,
+                OrbitView { yaw_deg: yaw, pitch_deg: shot.pitch_deg, zoom: shot.zoom },
                 frame,
                 focus_local,
                 eye_local,
@@ -484,7 +487,14 @@ mod tests {
             ..Default::default()
         };
         let centre = Vec3::new(0.1, 0.8, 0.0);
-        let t = live_camera_target(&framing, 32.0, 12.0, 0.92, f, None, None, (centre, 2.5));
+        let t = live_camera_target(
+            &framing,
+            OrbitView { yaw_deg: 32.0, pitch_deg: 12.0, zoom: 0.92 },
+            f,
+            None,
+            None,
+            (centre, 2.5),
+        );
         let focus = f.to_world(centre);
         assert!(close(t.focus, focus, 1e-3));
         let want = (2.6 / 0.92) * 2.5 * 70.0;

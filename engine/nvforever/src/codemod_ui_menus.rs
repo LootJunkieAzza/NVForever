@@ -620,6 +620,14 @@ pub fn resolve_preview_framing(
     (focus, eye)
 }
 
+/// A preview camera's orbit: turn and tilt (degrees) and zoom, as the widget gives them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OrbitView {
+    pub yaw_deg: f32,
+    pub pitch_deg: f32,
+    pub zoom: f32,
+}
+
 /// Camera for a framed preview. With no focus point, no first-person eye and no explicit
 /// distance this is bit-for-bit `preview_camera_transform`.
 ///
@@ -627,17 +635,15 @@ pub fn resolve_preview_framing(
 ///   (or the stage origin when there is no focus); no turntable.
 /// * Focused/close-up: orbit `focus_stage` (or the stage origin when only `distance` is set) at
 ///   `framing.distance * scale` normalized units, else the zoom-derived distance.
-#[allow(clippy::too_many_arguments)]
 pub fn preview_camera_transform_framed(
     stage_origin: Vec3,
-    yaw_deg: f32,
-    pitch_deg: f32,
-    zoom: f32,
+    view: OrbitView,
     framing: &PreviewFraming,
     focus_stage: Option<Vec3>,
     eye_stage: Option<Vec3>,
     scale: f32,
 ) -> Transform {
+    let OrbitView { yaw_deg, pitch_deg, zoom } = view;
     if let Some(eye) = eye_stage {
         let target = focus_stage.unwrap_or(stage_origin);
         if (target - eye).length_squared() < 1e-8 {
@@ -958,9 +964,7 @@ fn spawn_preview_stage(
         resolve_preview_framing(&framing, &node_positions, stage_origin, norm_center, norm_scale);
     let cam_tf = preview_camera_transform_framed(
         stage_origin,
-        spec.yaw_deg,
-        spec.pitch_deg,
-        spec.zoom,
+        OrbitView { yaw_deg: spec.yaw_deg, pitch_deg: spec.pitch_deg, zoom: spec.zoom },
         &framing,
         focus_stage,
         eye_stage,
@@ -3225,9 +3229,7 @@ fn tick_preview_3d_system(
             if let Ok(mut tf) = transforms.get_mut(preview.camera_entity) {
                 *tf = preview_camera_transform_framed(
                     preview.stage_origin,
-                    yaw,
-                    preview.pitch_deg,
-                    preview.zoom,
+                    OrbitView { yaw_deg: yaw, pitch_deg: preview.pitch_deg, zoom: preview.zoom },
                     &preview.framing,
                     preview.focus_stage,
                     preview.eye_stage,
@@ -3362,7 +3364,7 @@ mod tests {
         let origin = Vec3::new(0.0, 0.0, -50_000.0);
         let f = PreviewFraming::default();
         let old = preview_camera_transform(origin, 35.0, 15.0, 1.2);
-        let new = preview_camera_transform_framed(origin, 35.0, 15.0, 1.2, &f, None, None, 0.4);
+        let new = preview_camera_transform_framed(origin, OrbitView { yaw_deg: 35.0, pitch_deg: 15.0, zoom: 1.2 }, &f, None, None, 0.4);
         assert_eq!(old, new);
         assert_eq!(preview_effective_yaw(35.0, &f, 18.0, 1.0), 35.0);
         let (fov, near) = preview_projection_params(&f);
@@ -3386,7 +3388,7 @@ mod tests {
         let focus = focus.expect("trunk resolved");
         let expect = origin + (Vec3::new(0.0, 0.6, 2.0) - center) * scale;
         assert!((focus - expect).length() < 1e-5);
-        let tf = preview_camera_transform_framed(origin, 180.0, 0.0, 1.0, &f, Some(focus), None, scale);
+        let tf = preview_camera_transform_framed(origin, OrbitView { yaw_deg: 180.0, pitch_deg: 0.0, zoom: 1.0 }, &f, Some(focus), None, scale);
         // Orbits the focus (not the bounds centre) at distance * scale, behind (yaw 180 => -Z side).
         assert!(((tf.translation - focus).length() - 1.0).abs() < 1e-4);
         assert!(tf.translation.z < focus.z);
@@ -3401,7 +3403,7 @@ mod tests {
         let (focus, eye) = resolve_preview_framing(&f, &framing_nodes(), origin, Vec3::ZERO, 1.0);
         assert!(focus.is_none() && eye.is_none());
         let old = preview_camera_transform(origin, 10.0, 5.0, 1.0);
-        assert_eq!(preview_camera_transform_framed(origin, 10.0, 5.0, 1.0, &f, focus, eye, 1.0), old);
+        assert_eq!(preview_camera_transform_framed(origin, OrbitView { yaw_deg: 10.0, pitch_deg: 5.0, zoom: 1.0 }, &f, focus, eye, 1.0), old);
     }
 
     #[test]
@@ -3420,7 +3422,7 @@ mod tests {
         let (focus, eye) = (focus.unwrap(), eye.unwrap());
         let expect_eye = origin + (Vec3::new(0.4, 0.95, 0.2) - center) * scale;
         assert!((eye - expect_eye).length() < 1e-5);
-        let tf = preview_camera_transform_framed(origin, 77.0, 30.0, 3.0, &f, Some(focus), Some(eye), scale);
+        let tf = preview_camera_transform_framed(origin, OrbitView { yaw_deg: 77.0, pitch_deg: 30.0, zoom: 3.0 }, &f, Some(focus), Some(eye), scale);
         assert_eq!(tf.translation, eye);
         let fwd = tf.forward().as_vec3();
         assert!((fwd - (focus - eye).normalize()).length() < 1e-4);
