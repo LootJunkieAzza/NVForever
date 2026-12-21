@@ -219,6 +219,24 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
 - **Winding**: triangles (and unrolled strips, alternate triangles reversed) are
   counter-clockwise seen from the side their vertex normals point to: 44,932 of 44,960
   triangles in 40 random meshes [observed].
+- **Texture scroll direction** (`TT_TRANSLATE_U/V` of an `NiTextureTransformController`,
+  #9072) [hypothesis]. nif.xml names the parts of the texture transform and the order
+  of the Max method (`Center * Scale * Rotation * Translate * Back`, transform method 1)
+  but not whether the transform moves the picture or the lookup, nor in which frame
+  [documented: nif.xml TransformMethod, TransformMember]. NVForever's rule: the offset
+  moves the picture by its value in 3ds Max's UV frame, whose V runs up while the
+  file's V runs down (UVs are drawn as stored, "Up axis" below). In the file's UVs the
+  lookup is `(u − offset_u, v + offset_v)`: a U key that falls carries the picture
+  toward lower U, a V key that rises carries it toward lower V. Evidence, both from
+  how scrolls look: the Old World Blues waterfall `nvdlc03\effects\nvdlc03waterfall.nif`
+  (Idle: `FXWaterFallMesh01:0` U 0 → −11 and `FXWaterFallMesh02:1` U 0 → −5 over
+  6.67 s, transform method 1, stored transform identity) was drawn running up toward its
+  source with the lookup `u + offset` [observed: player report R-7NDXUS6G, 0.10.0]; the
+  ground smoke (V 0 → 1, foot at V 0.84–1.0, "Controllers outside sequences" below)
+  rises with `v + offset`. A single sign for both axes fits one of the two, not both.
+  Scale and rotation keep their earlier sense (`material_anim.rs` module notes). Built:
+  `nvf_assets::material_anim::Look::uv_transform`. Open: observer check
+  9072-texture-scroll-direction.
 - **Up axis**: Z is up [observed: rendered with Z mapped to up, bottles, weapons, creatures
   and bodies stand upright and label text reads correctly, so UVs need no flip].
 - **Texture paths** in meshes [observed, `fnvtool nif textures`, 137,908 references in
@@ -1284,8 +1302,8 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   the base texture or drives a `NiMaterialProperty`'s alpha becomes a material track
   with its own cycle (`model::free_material_tracks`, `anim_play::OwnCycle`); a model
   with no Idle sequence gets a clip of its own for them, which loops over the longest
-  cycle while each track keeps its own time. The texture moves by `uv + value`, as for
-  the sequences' offset tracks (activators.md §2); with the ground smoke's UVs (V about
+  cycle while each track keeps its own time. The texture moves as for the sequences'
+  offset tracks ("Texture scroll direction" below); with the ground smoke's UVs (V about
   0.84–1.0 at the foot) the pattern rises. Effect models (explosions, impacts,
   muzzle flashes) play all of these, active or not: explosion-effects.md §2. Placed
   objects play moving transform controllers (effects-animation-audit.md §3) and
@@ -1729,6 +1747,38 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
     the third face). The lookup direction is the game-space reflection (x, y, z) taken as
     (x, z, y) [hypothesis: unverified against the original; on a blurry 32-texel cube it
     only places the streaks].
+  - The normal of a window's reflection (#8729). Vault 22's Oxygen Recycling (`Vault22b`)
+    has a window onto the plant room: reference 0x000EB4CF, base `VRmWallWindowR01` at
+    (1440, 960, 8048) turned a quarter, so its pane lies at x 1312, y 877 to 1043, facing
+    east [observed: `fnvtool world refs`]. Its model
+    `dungeons\vaultruined\room\vrmwallwindowr01.nif` has the pane as the shape `window`:
+    20 vertices, a 165 × 76 sheet, every normal +Y, vertex alpha 0.3; NiAlphaProperty
+    0x10ED (blend, no test); NiMaterialProperty glossiness 80, black specular and emissive;
+    BSShaderPPLightingProperty flags 0x82200080 (Environment_Mapping, Window_Environment_Mapping,
+    Remappable_Textures, ZBuffer_Test), `environment_map_scale` 1.0; textures 0
+    `textures\dungeons\vaultruined\VGlassR01.dds`, 1 `VGlassR01_n.dds`, 4
+    `textures\effects\ShinyDull_e.dds`, no slot-5 mask [observed: `fnvtool nif decode`].
+    Both 2D textures are 512 × 256 DXT5 with 10 mip levels. The diffuse is brown grime
+    (mean RGB ≈ (78, 70, 47), alpha mean 81 of 255). Unlike McCarran's flat `VGlass01_n.dds`,
+    the normal map is bumpy: the normal's tilt from the surface's is over 7.7 degrees on half
+    the texels, over 18.2 on a tenth and over 31.6 on a hundredth [observed: the textures].
+    Read at the normal-mapped normal (#2669's lookup), the full-strength, unscaled reflection
+    of the 32-texel cube swung with each bump, and the pane drew as pale, hard-edged
+    blotches over the plant room. They were strongest where the pane is seen at a slant
+    [observed: player report R-VTCKUKA4 (AMD, RADV on Linux), and the same picture on an
+    NVIDIA card in NVForever's frame at the reporter's spot, smoke `glass-vault22-oxygen`].
+    With the reflection off (`NVF_PLAY_DEBUG_ENV_STRENGTH=0`) the pane was clean. Scaled
+    by the scene light (`NVF_PLAY_DEBUG_ENV_LIGHT_WINDOW=scene`) the blotches only dimmed.
+    Read at the interpolated normal (`NVF_PLAY_DEBUG_ENV_NORMAL_WINDOW=vertex`), the pane
+    showed a smooth sheen over its grime [observed: the same frames]. So window shapes now
+    read the cube at the interpolated normal by default, as the other shapes have since
+    #4392 [hypothesis: #4392 saw the original's camper body reflect in broad areas that do
+    not follow its normal map's dents; no window was captured; observer check
+    `docs/handoff/observer-checks/8729-grimy-glass-reflection.md`]. Flat-mapped panes such
+    as McCarran's look the same either way. The screen-space reflections and the
+    reflections on authored materials were not involved. Those settings act only on
+    authored (pack) materials (`settings_layout::NEEDS`), and the install the frames were
+    taken with has no material pack (`textures\pbr\`) [observed].
   - Shapes with Environment_Mapping alone (metal, most bottles: 1,663 PP files carry bit
     7 in all) were left as they were by #2462 [design: its scope]; since #2841 they reflect
     too (next bullet), and the distance fade described there applies to window shapes as
@@ -1866,7 +1916,9 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
     normal, and the cube is looked up by the game-space direction (x, y, z) as it is, not as
     (x, z, y) [hypothesis: the pair comes closest of the variants tried, judged by eye, at one
     model; the strength was not compared, as the sun and sky differ there].
-  - Window shapes keep the lookup of #2669 [design: not captured again].
+  - Window shapes keep the cube orientation of #2669 [design: not captured again]; since
+    #8729 they too read it at the interpolated normal ("The normal of a window's
+    reflection" under "Window glass and environment maps").
 
   What the renderers draw (nvf_assets `env_map.rs`, `nif_spawn::shape_env`): a lit shape
   with Environment_Mapping, a slot-4 file that loads as a cube map and a scale above 0
