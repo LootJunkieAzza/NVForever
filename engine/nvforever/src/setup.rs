@@ -45,25 +45,28 @@ fn validate(dir: &Path, home: &EngineHome) -> Result<GameInstall, String> {
     Ok(game)
 }
 
-/// What the player is told at start when a folder of NVForever's home could not be written
-/// and the game goes on (#9225: a player's writes into `Documents\My Games\NVForever` were
+/// The player's message for a file error in the home folder `folder`: a refused write
+/// (`PermissionDenied`, and `ReadOnlyFilesystem`) says which folder and what to allow; None
+/// for any other error, whose reason is only in the log. When the start `stops` (the folder
+/// could not even be made) the message says so; otherwise the game goes on and the message
+/// says what is not kept (#9225: a player's writes into `Documents\My Games\NVForever` were
 /// refused, "Access is denied. (os error 5)", while the same home was read). `{folder}` is
 /// that folder, with the player's own folder as `%USERPROFILE%` ([`crate::crash::redact`]).
-/// What may refuse it is a [hypothesis] from that report: Windows Security's Controlled
-/// Folder Access, the folder's permissions, or a OneDrive-kept Documents folder.
-const HOME_WRITE_REFUSED: &str = "Windows refused NVForever writing to {folder}. Until it can, saves, settings and logs are not kept and split screen cannot start. Allow NVForever in Windows Security's Controlled folder access, or check the folder's permissions or OneDrive, then start NVForever again.";
-
-/// The same when the home could not even be made, and the game does not start.
-const HOME_CREATE_REFUSED: &str = "NVForever could not start: Windows refused making its folder {folder}. Allow NVForever in Windows Security's Controlled folder access, or check the folder's permissions or OneDrive, then start NVForever again.";
-
-/// The player's message for a file error in the home folder `folder`: a refused write
-/// (`PermissionDenied`, and `ReadOnlyFilesystem`) says which folder and what to allow
-/// ([`HOME_WRITE_REFUSED`], or [`HOME_CREATE_REFUSED`] when the start `stops`); None for any
-/// other error, whose reason is only in the log.
+/// What may refuse it is a [hypothesis] from that report: the folder's permissions, and on
+/// Windows its Security's Controlled folder access or a OneDrive-kept Documents folder. The
+/// words name no system as the refuser, since `make_home` runs on every platform. The texts
+/// are literals in `tr` so `crates/fnv-util/tests/lang_files.rs` holds every language file to them.
 fn home_refused_text(kind: std::io::ErrorKind, folder: &str, stops: bool) -> Option<String> {
+    use fnv_util::words::tr;
     use std::io::ErrorKind;
-    matches!(kind, ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem)
-        .then(|| fnv_util::words::tr(if stops { HOME_CREATE_REFUSED } else { HOME_WRITE_REFUSED }).replace("{folder}", folder))
+    matches!(kind, ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem).then(|| {
+        if stops {
+            tr("NVForever could not start: it was not allowed to make its folder {folder}. Check the folder's permissions (on Windows also Controlled folder access in Windows Security, and OneDrive), then start NVForever again.")
+        } else {
+            tr("NVForever is not allowed to write to {folder}. Until it can, saves, settings and logs are not kept and split screen cannot start. Check the folder's permissions (on Windows also Controlled folder access in Windows Security, and OneDrive), then start NVForever again.")
+        }
+        .replace("{folder}", folder)
+    })
 }
 
 /// The first of `dirs` a file cannot be written in, with the error: a small file is made
