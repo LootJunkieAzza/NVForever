@@ -207,6 +207,8 @@ pub struct Launch {
     audio_live: Option<crate::codemod_audio_live::AudioLiveBridge>,
     phase4a: Option<crate::codemod_p4a::Phase4aBridge>,
     phase4b: Option<crate::codemod_p4b::Phase4bBridge>,
+    phase4c_procedural: Option<crate::codemod_p4c_procedural::Phase4cProceduralBridge>,
+    phase4c_bridge: Option<crate::codemod_p4c_bridge::Phase4cBridge>,
     /// Set by developer mode's first refresh: a mod switched on keeps running whatever
     /// permissions it asks for now, without a new approval (#8186).
     keep_approvals: bool,
@@ -214,6 +216,9 @@ pub struct Launch {
     /// The `Refresh_Key` value already warned about.
     bad_refresh_key: Option<String>,
     file_reload: bool,
+    /// Where compiled code is cached between starts and the folder of its key
+    /// (`fnv_codemod::CacheTrust::persistent`, #6194); `None` compiles every start.
+    compile_cache: Option<(PathBuf, PathBuf)>,
 }
 
 /// What one developer-mode refresh did (#8186).
@@ -385,10 +390,13 @@ impl Launch {
             audio_live: None,
             phase4a: None,
             phase4b: None,
+            phase4c_procedural: None,
+            phase4c_bridge: None,
             keep_approvals: false,
             refresh_key: None,
             bad_refresh_key: None,
             file_reload: true,
+            compile_cache: None,
         };
         launch.read_developer_keys();
         launch.resolve();
@@ -541,6 +549,7 @@ impl Launch {
         if let Some(bridge) = self.phase4b.clone() {
             self.set_phase4b_bridge(bridge);
         }
+        self.sync_phase4c_bridge_policies();
         Ok(())
     }
 
@@ -665,6 +674,20 @@ impl Launch {
         self.phase3h.as_ref()
     }
 
+    /// Keep compiled code in `<cache>/codemods/` between starts, its key in `key_dir`
+    /// (which must lie outside `cache`; docs/design/code-mods.md §6.1, #6194).
+    pub fn set_compile_cache(&mut self, cache: PathBuf, key_dir: PathBuf) {
+        self.compile_cache = Some((cache, key_dir));
+    }
+
+    /// The compile cache's trust for a new host, or `None` (logged) when it cannot be used.
+    fn compile_cache_trust(&self) -> Option<fnv_codemod::CacheTrust<'_>> {
+        let (cache, key_dir) = self.compile_cache.as_ref()?;
+        fnv_codemod::CacheTrust::persistent(cache, key_dir)
+            .inspect_err(|e| warn!("codemod[host]: compiled-code cache unavailable: {e:#}"))
+            .ok()
+    }
+
     pub fn set_audio_live_bridge(&mut self, bridge: crate::codemod_audio_live::AudioLiveBridge) {
         self.audio_live = Some(bridge);
     }
@@ -695,6 +718,100 @@ impl Launch {
 
     pub fn phase4b_bridge(&self) -> Option<&crate::codemod_p4b::Phase4bBridge> {
         self.phase4b.as_ref()
+    }
+
+    pub fn set_phase4c_procedural_bridge(
+        &mut self,
+        bridge: crate::codemod_p4c_procedural::Phase4cProceduralBridge,
+    ) {
+        self.phase4c_procedural = Some(bridge);
+    }
+
+    pub fn phase4c_procedural_bridge(
+        &self,
+    ) -> Option<&crate::codemod_p4c_procedural::Phase4cProceduralBridge> {
+        self.phase4c_procedural.as_ref()
+    }
+
+    pub fn set_phase4c_bridge(&mut self, bridge: crate::codemod_p4c_bridge::Phase4cBridge) {
+        self.phase4c_bridge = Some(bridge);
+        self.sync_phase4c_bridge_policies();
+    }
+
+    pub fn phase4c_bridge(&self) -> Option<&crate::codemod_p4c_bridge::Phase4cBridge> {
+        self.phase4c_bridge.as_ref()
+    }
+
+    /// Synchronize every discovered mod's persisted opt-in network approval into `Phase4cBridge`.
+    pub fn sync_phase4c_bridge_policies(&self) {
+        let Some(bridge) = &self.phase4c_bridge else {
+            return;
+        };
+        for (id, package) in &self.discovery.packages {
+            if !package.manifest.has_network_permissions() {
+                continue;
+            }
+            let approved = self.network_approved(id);
+            bridge.set_mod_policy(id, &package.manifest.network.allow_hosts, approved);
+        }
+    }
+
+    /// Canonical approval signature for a mod's `[network].allow_hosts`.
+    /// Changing `allow_hosts` in a mod update changes this signature and automatically
+    /// invalidates any prior approval.
+    pub(crate) fn network_approval_signature(&self, id: &str) -> Option<String> {
+        let package = self.discovery.packages.get(id)?;
+        if !package.manifest.has_network_permissions() {
+            return None;
+        }
+        let sig = package.manifest.network_hosts_signature();
+        Some(if sig.is_empty() {
+            "__none__".to_owned()
+        } else {
+            sig
+        })
+    }
+
+    pub(crate) fn network_hosts_display(&self, id: &str) -> Option<String> {
+        let package = self.discovery.packages.get(id)?;
+        if !package.manifest.has_network_permissions() {
+            return None;
+        }
+        let sig = package.manifest.network_hosts_signature();
+        Some(if sig.is_empty() {
+            "(none declared in [network].allow_hosts)".to_owned()
+        } else {
+            sig.replace(',', ", ")
+        })
+    }
+
+    /// Strictly OFF by default (`false`). Returns `true` ONLY if the player explicitly
+    /// approved this mod's exact current `[network].allow_hosts` set in `codemods.ini`.
+    pub fn network_approved(&self, id: &str) -> bool {
+        let Some(sig) = self.network_approval_signature(id) else {
+            return false;
+        };
+        self.ini.network_approved(id, &sig)
+    }
+
+    pub fn set_network_approved(
+        &mut self,
+        id: &str,
+        approved_sig: Option<&str>,
+    ) -> std::io::Result<()> {
+        let home = self
+            .home
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("no code-mod settings home"))?;
+        let expected = self
+            .network_approval_signature(id)
+            .ok_or_else(|| std::io::Error::other("code mod does not request network permissions"))?;
+        if approved_sig.is_some_and(|sig| sig != expected) {
+            return Err(std::io::Error::other("code-mod network allow_hosts changed"));
+        }
+        self.ini = preferences::Ini::set_network_approved(home, id, approved_sig)?;
+        self.sync_phase4c_bridge_policies();
+        Ok(())
     }
 
     pub(crate) fn phase2d_bridge(&self) -> Option<&crate::codemod_p2d::Phase2dBridge> {
@@ -1007,7 +1124,8 @@ impl Session {
             if !launch.plan.order.is_empty()
                 || launch.phase3g.as_ref().is_some_and(|b| b.is_dev_mode())
             {
-                match Host::new(None, game.world.config().seed, Duration::ZERO) {
+                let cache = launch.compile_cache_trust();
+                match Host::new(cache, game.world.config().seed, Duration::ZERO) {
                     Ok(mut host) => {
                         if let Some(adapter) = &launch.visual {
                             host.set_visual_host(Arc::clone(adapter))
@@ -1079,6 +1197,15 @@ impl Session {
                         }
                         if let Some(bridge) = &launch.phase4b {
                             host.set_phase4b_host(Arc::new(bridge.clone()))
+                                .expect("fresh code-mod host has no guests");
+                        }
+                        if let Some(bridge) = &launch.phase4c_procedural {
+                            host.set_phase4c_procedural_host(Arc::new(bridge.clone()))
+                                .expect("fresh code-mod host has no guests");
+                        }
+                        if let Some(bridge) = &launch.phase4c_bridge {
+                            launch.sync_phase4c_bridge_policies();
+                            host.set_phase4c_bridge_host(Arc::new(bridge.clone()))
                                 .expect("fresh code-mod host has no guests");
                         }
                         host.begin_frame(game_time(game, &game.world));

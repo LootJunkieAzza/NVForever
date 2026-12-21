@@ -395,6 +395,18 @@ struct ParticleGeometry {
     points: Vec<Vec3>,
 }
 
+impl ParticleGeometry {
+    /// The bytes its buffers hold room for (the profile's allocation count, #7556).
+    fn capacity_bytes(&self) -> usize {
+        self.positions.capacity() * 12 + self.normals.capacity() * 12 + self.uvs.capacity() * 8 + self.colors.capacity() * 16 + self.indices.capacity() * 4 + self.points.capacity() * 12
+    }
+
+    /// The squares (or ribbon segments) built: four vertices each.
+    fn squares(&self) -> usize {
+        self.positions.len() / 4
+    }
+}
+
 /// Shrink `v` to twice its length when it uses under a quarter of its capacity.
 fn trim<T>(v: &mut Vec<T>) {
     if v.len() < v.capacity() / 4 {
@@ -1396,6 +1408,9 @@ fn draw(
     // camera-local overlay systems use the camera's local game-space basis directly.
     let world_basis = p.basis.take();
     let frame = views.frame();
+    if let Some(c) = counts.as_deref_mut() {
+        c.views(frame.count());
+    }
     let Particles { systems, told, .. } = &mut *p;
     for (key, live) in systems.iter_mut().flat_map(|(k, v)| v.iter_mut().flatten().map(move |l| (k, l))) {
         let Some([right, up, back]) = (if live.camera_local { Some([Vec3::X, Vec3::Z, -Vec3::Y]) } else { world_basis }) else { continue };
@@ -1438,7 +1453,13 @@ fn draw(
             }
         }
         let Some(mut mesh) = meshes.get_mut(&live.mesh) else { continue };
+        let before = counts.is_some().then(|| (std::time::Instant::now(), live.geometry.capacity_bytes()));
         live.geometry.rebuild(&live.def, &live.particles, right, up, back);
+        if let (Some(c), Some((t, cap))) = (counts.as_deref_mut(), before) {
+            // Reused buffers: only their growth allocates (#7556).
+            let grew = live.geometry.capacity_bytes().saturating_sub(cap);
+            c.built(crate::profile::ParticleKind::Regular, live.geometry.squares(), grew, t.elapsed().as_secs_f64(), 0);
+        }
         let matched = live.geometry.swap_into_mesh(&mut mesh);
         mesh.final_aabb = sort_bounds(live.sort_at);
         debug_assert!(matched, "particles: {}: mesh layout differs from particle_mesh's; geometry inserted", live.def.name);
@@ -1528,6 +1549,11 @@ impl FrameViews {
         let (unset_views, views): (Vec<_>, Vec<_>) = views.into_iter().partition(|(f, _)| unset(f));
         let unset_layers = unset_views.iter().fold(RenderLayers::none(), |all, (_, l)| all.union(l));
         FrameViews { views, unsure, unset_layers, layer0: RenderLayers::default() }
+    }
+
+    /// The active cameras counted (the profile's view count, #7556).
+    pub fn count(&self) -> usize {
+        self.views.len()
     }
 
     /// Whether some camera may see `bounds` (game space) of render entity `e`, placed by

@@ -113,6 +113,38 @@ impl Game<'_> {
     }
 }
 
+/// A creature base's skeleton and model list as scripts changed them (see
+/// [`Game::creature_model_changes`]); `None`: the record's own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CreatureModelChange {
+    /// SetCRESkeletonModel's path, as given (relative to `meshes\`).
+    pub skeleton: Option<String>,
+    /// ToggleCreatureModel's list: the models turned on, in list order.
+    pub models: Option<Vec<String>>,
+}
+
+impl Game<'_> {
+    /// Every creature base whose skeleton (SetCRESkeletonModel, the MODL override) or
+    /// model list (ToggleCreatureModel) a script changed this session, for the renderer:
+    /// a creature drawn after the change is drawn from it (docs/spec-notes/actors.md
+    /// §10.7, #9134).
+    pub fn creature_model_changes(&self) -> std::collections::BTreeMap<FormId, CreatureModelChange> {
+        let mut out: std::collections::BTreeMap<FormId, CreatureModelChange> = std::collections::BTreeMap::new();
+        for ((f, key), v) in self.field_overrides.weapon_model_keys() {
+            if let (b"MODL/", XVal::Str(p)) = (key.as_bytes(), v) {
+                if self.data.sig(*f) == Some(*b"CREA") {
+                    out.entry(*f).or_default().skeleton = Some(p.clone());
+                }
+            }
+        }
+        for (f, list) in &self.other.jip6.creature_models {
+            let on = list.iter().filter(|(_, on)| *on).map(|(m, _)| m.clone()).collect();
+            out.entry(*f).or_default().models = Some(on);
+        }
+        out
+    }
+}
+
 /// A destruction stage's numeric trait 0-4 [documented: GetNthDestructionStageTrait, 0
 /// health percentage, 1 self damage per second, 2 model damage stage, 3 flags, 4 debris
 /// count].

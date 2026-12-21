@@ -518,6 +518,16 @@ impl TargetPicker<'_,'_,'_>{
     let mut behind = None;
     // An actor behind bars or a fence the ray stops on (`see_through::actor_behind`).
     let mut through = None;
+    // The first water surface the view meets in reach (#8372): a placed water's reference,
+    // else the cell water's type (cell water has no reference).
+    let water = phys.as_deref().and_then(|p| {
+        let (distance, receiver) = p.world.water_on_ray(eye, dir, REACH)?;
+        let id = match receiver {
+            0 => crate::radiation::cell_water_type(p, play.index, eye[0] + dir[0] * distance, eye[1] + dir[1] * distance)?,
+            r => r,
+        };
+        Some((id, distance))
+    });
     let hit = phys.and_then(|p| {
         let mut filter = p.player.as_ref().map_or_else(Filter::default, |c| Filter::excluding(c.key()));
         // Trigger volumes do not block the view [hypothesis].
@@ -837,6 +847,17 @@ impl TargetPicker<'_,'_,'_>{
         let empty = holds_nothing(game, sim, form_id, &action);
         Targeted { form_id, name, action, distance, source, crime, empty, through }
     });
+    // Open water met before anything solid, and nearer than the target picked, is drunk
+    // from (#8372): what floats above the surface or stands in front of it keeps the
+    // crosshair [hypothesis: the original's crosshair can be on cell water, GECK wiki
+    // GetCrosshairRefEx; that something sunk under the surface yields to the water is
+    // ours]. GetCrosshairRef stays the collision hit above.
+    let chosen = match (water, script.as_deref_mut().and_then(|s| s.rt.as_mut())) {
+        (Some((id, distance)), Some(rt)) if raw_hit.is_none_or(|h| distance < h.distance) && chosen.as_ref().is_none_or(|c| distance < c.distance) => {
+            water_target(rt, sim, id, distance).or(chosen)
+        }
+        _ => chosen,
+    };
     if publish_crosshair {
         if let Some(rt) = script.and_then(|s| s.rt.as_mut()) {
             // [design, #6869] Track whether the HUD actually shows a prompt for the
@@ -851,6 +872,38 @@ impl TargetPicker<'_,'_,'_>{
     }
     (chosen, note)
     }
+}
+
+/// The crosshair's target on open water `id` (a placed water's reference, or a water type
+/// for cell water), `distance` along the view: Drink, when it is water with an actor
+/// effect the player may use ([`fnv_game::Game::open_water`]).
+///
+/// Its name is our own word, "Water" [design]: a placeable water has no name of its own
+/// (PWAT has no FULL [documented: xEdit PWAT]) and a water type's FULL is left unshown, as
+/// several are leftover test names ("TestGrantWater") [observed: FalloutNV.esm,
+/// Fallout3.esm, issue #8372]. What the original's name line says is observer check
+/// 8372-open-water-drink.
+fn water_target(rt: &mut crate::script::Runtime, sim: &mut SimState, id: u32, distance: f32) -> Option<Targeted> {
+    let target = FormId(id);
+    if !rt.game.open_water(target) || rt.game.player_interaction_disabled(target) {
+        return None;
+    }
+    // The player's tweak: the prompt says the H2O a drink takes off [design: docs/design/tweaks.md].
+    let h2o = rt.game.tweaks.water_shows_h2o.then(|| {
+        let spell = rt.game.drink_water(target).and_then(|w| rt.game.water_effect(w))?;
+        crate::script::with_world(rt, sim, |rt| rt.game.aid_preview(FormId::PLAYER_REF, spell)).into_iter().find(|(c, _)| *c == fnv_game::aid::DEHYDRATION).map(|(_, a)| a)
+    });
+    let crime = owned_by_other(Some(&rt.game), sim, id, &Action::Drink);
+    Some(Targeted {
+        form_id: id,
+        name: water_label(tr("Water"), h2o.flatten()),
+        action: Action::Drink,
+        distance,
+        source: Source::Water,
+        crime,
+        empty: false,
+        through: None,
+    })
 }
 
 /// How far past a surface the ray behind it starts, game units.
@@ -1202,7 +1255,7 @@ fn log_refused_activation(target: &Targeted, script: Option<&mut crate::script::
 /// The seamless doors' state, the place the player is in, the staged place's physics world,
 /// the crossing's clock, real time, and its hold on the controls (`crate::seamless`; absent
 /// in tests that build without them).
-type SeamlessDoor<'w> = (Option<ResMut<'w, crate::seamless::Staged>>, Option<Res<'w, crate::Location>>, Option<Res<'w, crate::phys::StagedPhys>>, Option<Res<'w, Time<Real>>>, Option<Res<'w, crate::seamless::fade::Held>>);
+type SeamlessDoor<'w> = (Option<ResMut<'w, crate::seamless::Staged>>, Option<Res<'w, crate::Location>>, Option<Res<'w, crate::phys::StagedPhys>>, Option<Res<'w, Time<Real>>>, Option<Res<'w, crate::seamless::fade::Held>>, Option<Res<'w, crate::control::IdleHold>>);
 
 /// Activate (E) activates the target; the outcome's effects go out as messages.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1227,7 +1280,7 @@ pub(crate) fn activate(
     script: Option<ResMut<crate::script::ScriptState>>,
     locks: Option<Res<crate::control::ControlLocks>>,
     stats: Option<ResMut<crate::control::LockStats>>,
-    (mut mines, mut disarm_rolls, mut hold, mut used, (match_tables, match_extra, p2c, p3b, player), mut bottles, mut sips, (mut staged, location, staged_phys, real, crossing_hold)): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, (Option<Res<crate::coop_tables::Tables>>, Option<Res<crate::extra_games::ExtraGames>>, Option<Res<crate::codemod_p2c::Phase2cBridge>>, Option<Res<crate::codemod_p3b::Phase3bBridge>>, Option<Res<Player>>), Option<MessageWriter<crate::drink_world::BottleUsed>>, Local<SipPace>, SeamlessDoor),
+    (mut mines, mut disarm_rolls, mut hold, mut used, (match_tables, match_extra, p2c, p3b, player), mut bottles, mut sips, (mut staged, location, staged_phys, real, crossing_hold, idle_hold)): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, (Option<Res<crate::coop_tables::Tables>>, Option<Res<crate::extra_games::ExtraGames>>, Option<Res<crate::codemod_p2c::Phase2cBridge>>, Option<Res<crate::codemod_p3b::Phase3bBridge>>, Option<Res<Player>>), Option<MessageWriter<crate::drink_world::BottleUsed>>, Local<SipPace>, SeamlessDoor),
 ) {
     // A reference queued by a lock just opened, or by the perks' choice list answered
     // with the default action: activated as if E were pressed on it.
@@ -1336,7 +1389,7 @@ pub(crate) fn activate(
     // [documented: GECK wiki DisablePlayerControls, MovementFlag]. The crossing's hold may
     // outlast it by a frame; that is the crossing's, not a script's (#5771).
     if locks.is_some_and(|l| l.movement) {
-        let by = crate::seamless::fade::lock_holder(crossing_hold.as_deref(), crate::control::group::MOVEMENT);
+        let by = crate::seamless::fade::lock_holder(crossing_hold.as_deref(), idle_hold.as_deref(), crate::control::group::MOVEMENT);
         info!("activate: ignored, {} (movement)", by.why());
         if let (Some(mut s), crate::seamless::fade::LockHolder::Script) = (stats, by) {
             s.held[crate::control::group::MOVEMENT] += 1;

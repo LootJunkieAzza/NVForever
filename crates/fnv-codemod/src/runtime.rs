@@ -257,6 +257,9 @@ impl ResourceLimiter for Limits {
     }
 }
 
+/// The bytes a mod's gameplay tier hands its visual tier (`visual-share`).
+type VisualShare = Arc<Mutex<Option<Vec<u8>>>>;
+
 struct Data {
     id: String,
     time: GameTime,
@@ -267,6 +270,9 @@ struct Data {
     wasi: wasi::State,
     visual_log: Option<SharedLog>,
     visual_state: Option<visual::State>,
+    /// What the gameplay tier last handed the visual tier (`visual-share`), shared
+    /// by both instances of one mod.
+    visual_share: VisualShare,
     /// The 0.4 motion instance: no game access, epoch-budgeted.
     motion: bool,
     bridge: Bridge,
@@ -510,6 +516,8 @@ pub struct Host {
     audio_epoch_gate: Option<Arc<AtomicBool>>,
     ticker: Option<TickerLease<'static>>,
     visual_host: Option<Arc<dyn VisualHost>>,
+    /// Each mod's `visual-share` bytes, by id.
+    visual_shares: BTreeMap<String, VisualShare>,
     scope: ownership::SharedScope,
     session: SessionEpoch,
     generations: BTreeMap<String, InstanceGeneration>,
@@ -697,6 +705,7 @@ impl Host {
             audio_epoch_gate: None,
             ticker: None,
             visual_host: None,
+            visual_shares: BTreeMap::new(),
             scope: Arc::default(),
             session: SessionEpoch::FIRST,
             generations: BTreeMap::new(),
@@ -916,6 +925,32 @@ impl Host {
         Ok(())
     }
 
+    /// Attach the engine's 0.4 Cut 4B Pillar 4 (`procedural-gfx`) bridge.
+    pub fn set_phase4c_procedural_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase4c_procedural::Phase4cProceduralHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 4C procedural host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase4c_procedural(adapter);
+        Ok(())
+    }
+
+    /// Attach the engine's 0.4 Cut 4B Pillar 5 (`external-bridge`) bridge.
+    pub fn set_phase4c_bridge_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase4c_bridge::Phase4cBridgeHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 4C external-bridge host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase4c_bridge(adapter);
+        Ok(())
+    }
+
     pub fn set_phase3h_host(
         &mut self,
         adapter: Arc<dyn crate::phase3h::Phase3hHost>,
@@ -1099,11 +1134,15 @@ impl Host {
                     .map(|f| f.as_deref())
                     .chain((functions.is_empty() && !type_only).then_some(None))
                 {
-                    if let Some(permission) = capabilities::import_permission(interface, function) {
-                        capabilities::validate_permission(api, permission)?;
+                    let perms = capabilities::import_any_permissions(interface, function);
+                    if !perms.is_empty() {
+                        for &permission in perms {
+                            capabilities::validate_permission(api, permission)?;
+                        }
                         ensure!(
-                            manifest.permissions.contains(permission),
-                            "interface {interface} requires permission {permission}"
+                            perms.iter().any(|p| manifest.permissions.contains(*p)),
+                            "interface {interface} requires permission {}",
+                            perms.join(" or ")
                         );
                     }
                 }
@@ -1638,6 +1677,11 @@ impl Host {
         );
         let bridge = Bridge::default();
         let saved = if side { None } else { self.saved.get(id) };
+        let visual_share = Arc::clone(self.visual_shares.entry(id.clone()).or_default());
+        if !side {
+            // A new gameplay instance starts with nothing handed over.
+            *visual_share.lock().unwrap() = None;
+        }
         let storage = match saved {
             Some(saved) => {
                 *rng.lock().unwrap() = persistence::restore_rng(&saved.rng)?;
@@ -1660,6 +1704,7 @@ impl Host {
                 visual_log,
                 visual_state: visual
                     .then(|| visual::State::new(self.visual_host.clone(), id.clone())),
+                visual_share,
                 motion: tier == TierKind::Motion,
                 kernels: Default::default(),
                 keys: None,
@@ -2097,6 +2142,7 @@ impl Host {
                 wasi,
                 visual_log: None,
                 visual_state: None,
+                visual_share: VisualShare::default(),
                 motion: false,
                 kernels: Default::default(),
                 keys: None,

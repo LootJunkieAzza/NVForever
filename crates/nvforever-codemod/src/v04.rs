@@ -72,6 +72,8 @@ pub mod bindings {
             "nvforever:api/world-sim@0.3.0": crate::v03::world_sim,
             "nvforever:api/events-v03@0.3.0": crate::v03::events_v03,
             "nvforever:api/pad-input@0.3.0": crate::v03::pad_input,
+            "nvforever:api/player-facing@0.3.0": crate::v03::player_facing,
+            "nvforever:api/visual-share@0.3.0": crate::v03::visual_share,
             "nvforever:api/input-camera-ext@0.3.1": crate::v031::input_camera_ext,
             "nvforever:api/assets@0.3.1": crate::v031::assets,
             "nvforever:api/world-builder-ext@0.3.1": crate::v031::world_builder_ext,
@@ -87,15 +89,21 @@ pub mod bindings {
 
 pub use anim_events::AnimKey;
 pub use bindings::nvforever::api0_4_0::{
-    anim_assets, anim_events, camera_cinematic, combat_vats, events_v04, motion_debug,
-    motion_kernels, motion_types, movement_control, physical_rig, pose_control, radio_audio,
-    world_destruct,
+    anim_assets, anim_events, camera_cinematic, combat_vats, events_v04, external_bridge,
+    motion_debug, motion_kernels, motion_types, movement_control, physical_rig, pose_control,
+    procedural_gfx, radio_audio, world_destruct,
 };
 pub use camera_cinematic::{ActorCue, CameraKeyframe, CutsceneSpec, CutsceneState, SubtitleCue};
 pub use combat_vats::{VatsPartSpec, VatsTarget};
 pub use events_v04::{
-    CutsceneFinishedEvent, EventV04, EventV04Kind, PropFractureEvent, RadioQuestNewsEvent,
-    RadioTrackEvent, VatsPartHitEvent,
+    CutsceneFinishedEvent, EventV04, EventV04Kind, NetHttpResponseEvent, NetWsClosedEvent,
+    NetWsMessageEvent, NetWsPayload, PropFractureEvent, RadioQuestNewsEvent, RadioTrackEvent,
+    VatsPartHitEvent,
+};
+pub use external_bridge::{HttpHeader, HttpMethod, HttpRequestSpec, WsMessage};
+pub use procedural_gfx::{
+    BlitOp, CanvasOp, CircleOp, LineOp, ProceduralMeshSpec, RectOp, Rgba8, TextOp,
+    TextureBindTarget, Vec2,
 };
 pub use radio_audio::{
     MusicStem, MusicStemsSpec, RadioStationSpec, RadioTrack, RadioTransmitter,

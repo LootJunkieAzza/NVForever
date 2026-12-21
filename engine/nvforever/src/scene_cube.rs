@@ -15,15 +15,16 @@
 //!   lighting.
 //! - **Where it acts** [design]: only once the world camera (`FlyCam`) shows its synthetic
 //!   cube (nvf_assets `reflection_cube.rs`): its `ReflectionCube` filled and on the GPU and
-//!   its `EnvironmentMapLight` that cube's. That is the case only with Reflections on
-//!   authored materials and Authored materials on, a mount with an `_orm` set and the
-//!   reflection gate installed (reflection_sky.rs `decide`). Under Physical lighting it is
-//!   not added at all ([`run_mode`]), and Scene reflects as Sky and room does: there the
+//!   its `EnvironmentMapLight` that cube's (environment_light.rs, the light's one writer, which
+//!   also binds the capture this module publishes, [`publish`]). That is the case only with
+//!   Reflections on authored materials and Authored materials on, a mount with an `_orm` set
+//!   and the reflection gate installed (reflection_sky.rs `decide`). Under Physical lighting it
+//!   is not added at all ([`run_mode`]), and Scene reflects as Sky and room does: there the
 //!   world camera's environment map is the sky's diffuse image-based light paired with the
-//!   synthetic cube's specular (#5367, #6124: physical_ibl.rs `select_specular_map`,
-//!   nvf_assets reflection_cube.rs `attach_one`), which would replace a bound capture's
-//!   specular; pairing the capture with the sky's light is a later step. Until a full capture is filtered the synthetic cube
-//!   stays bound, so a view never draws with an empty cube.
+//!   synthetic cube's specular (#5367, #6124: environment_light.rs), which would replace a
+//!   bound capture's specular; pairing the capture with the sky's light is a later step. Until
+//!   a full capture is filtered the synthetic cube stays bound, so a view never draws with an
+//!   empty cube.
 //! - **Capture** [design]: one extra `Camera3d` ([`SceneCubeCamera`], order
 //!   [`CAPTURE_ORDER`], before the water mirror and the main camera) draws one face per frame
 //!   into a 2D [`SIDE`] x [`SIDE`] `Rgba16Float` image (HDR, no tone mapping, no dither, no
@@ -124,7 +125,7 @@
 //!   cube's (texel = what the main view writes before tone mapping).
 //! - **Room probes** [design]: while the capture is bound, the room marker it is anchored to
 //!   ([`Shown::room`], the old capture's until a fade completes) is published
-//!   ([`publish_room`]); that room alone gets no room probe (reflection_sky.rs
+//!   ([`publish`]); that room alone gets no room probe (reflection_sky.rs
 //!   `wanted_probes`), so the capture is seen there and every other room keeps its own.
 //! - **Log** (grep `scene cube:`): one info line at the start and one when the capture
 //!   starts (mechanism and face size); one debug line per finished refresh; an info line for
@@ -162,6 +163,7 @@ use nvf_assets::reflection_cube::{self, ReflectionCube};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
+use crate::environment_light::{CapturedLight, EnvironmentLightSystems};
 use crate::fly::FlyCam;
 use crate::reflection_sky::{BoxSource, LightKey};
 use nvf_assets::reflection_room::RoomBox;
@@ -1000,32 +1002,27 @@ fn drive(
         camera.is_active = false;
         stop_filtering(&mut state, &mut commands);
         state.phase = Phase::Off("the blend pipeline failed");
-        if let (Some((fly_entity, ..)), Some((cube, _))) = (fly, synthetic) {
-            if state.bound.is_some() {
-                commands.entity(fly_entity).insert(cube.light());
-                state.fallbacks += 1;
-            }
+        // environment_light.rs shows the synthetic cube again once nothing is bound.
+        if fly.is_some() && synthetic.is_some() && state.bound.is_some() {
+            state.fallbacks += 1;
         }
         state.bound = None;
         info!("scene cube: falls back to the synthetic cube (the blend pipeline failed)");
         return;
     }
-    let Some((fly_entity, gt, _, env, fly_projection, fly_fog)) = fly else {
+    let Some((fly_entity, gt, _, _, fly_projection, fly_fog)) = fly else {
         camera.is_active = false;
         abort_in_flight(&mut state, &mut commands);
         return;
     };
-    let Some((cube, attached)) = synthetic else {
+    let Some((_, attached)) = synthetic else {
         // The world camera lost its synthetic cube (replaced, or a new camera): drop ours too
-        // until the synthetic one is back.
+        // until the synthetic one is back (environment_light.rs then gives the camera no light).
         camera.is_active = false;
         abort_in_flight(&mut state, &mut commands);
         if state.bound.is_some() {
             state.bound = None;
             state.fallbacks += 1;
-            if env.is_some() {
-                commands.entity(fly_entity).remove::<EnvironmentMapLight>();
-            }
             info!("scene cube: falls back to the synthetic cube (the world camera's synthetic cube is gone or not yet filled)");
         }
         return;
@@ -1055,8 +1052,9 @@ fn drive(
         state.pending_seen = 0;
         state.asked_at = None;
         state.asked_new = 0;
+        // environment_light.rs shows the synthetic cube again once nothing is bound, written
+        // or not.
         if !first && state.bound.is_some() {
-            commands.entity(fly_entity).insert(cube.light());
             state.bound = None;
             state.fallbacks += 1;
             info!("scene cube: falls back to the synthetic cube (the room changed) until the new room's capture is filtered");
@@ -1142,7 +1140,7 @@ fn drive(
             camera.is_active = false;
             // A finished capture not yet on this world camera (a new camera entity): bind it.
             if state.has_result && state.bound != Some(fly_entity) && attached {
-                bind(&mut commands, &mut state, fly_entity, cube);
+                bind(&mut state, fly_entity);
             }
         }
         Stage::Capturing { mut scheduled, mut last } => {
@@ -1244,7 +1242,7 @@ fn drive(
                     state.anchor
                 );
                 if attached || state.bound == Some(fly_entity) {
-                    bind(&mut commands, &mut state, fly_entity, cube);
+                    bind(&mut state, fly_entity);
                 }
             } else {
                 write_blend(&mut order.0, &state, &filters, now);
@@ -1276,15 +1274,10 @@ fn write_blend(order: &mut Order, state: &SceneCube, filters: &Query<Option<&Env
     }
 }
 
-/// Put the shown cube on the world camera: the cube the fades write, the synthetic pair's
-/// black diffuse cube, the synthetic cube's intensity (module notes).
-fn bind(commands: &mut Commands, state: &mut SceneCube, fly: Entity, cube: &ReflectionCube) {
-    commands.entity(fly).insert(EnvironmentMapLight {
-        diffuse_map: cube.diffuse.clone(),
-        specular_map: state.shown_cube.clone(),
-        intensity: reflection_cube::light_unit(),
-        ..default()
-    });
+/// Bind the shown cube on the world camera: [`publish`] hands it to environment_light.rs, which
+/// puts it there with the synthetic pair's black diffuse cube and the synthetic cube's
+/// intensity (module notes).
+fn bind(state: &mut SceneCube, fly: Entity) {
     if state.bound != Some(fly) {
         info!("scene cube: bound on the world camera {fly} (refresh {}), in place of the synthetic cube", state.refresh);
     }
@@ -1293,10 +1286,15 @@ fn bind(commands: &mut Commands, state: &mut SceneCube, fly: Entity, cube: &Refl
 
 /// After [`drive`]: the room marker of the capture bound on the world camera
 /// ([`Shown::room`]), none while the synthetic cube is bound, for the room probes
-/// (reflection_sky.rs `ShownCaptureRoom`, read by its `produce` in the next frame's Update).
-fn publish_room(state: Res<SceneCube>, room: Option<ResMut<crate::reflection_sky::ShownCaptureRoom>>) {
+/// (reflection_sky.rs `ShownCaptureRoom`, read by its `produce` in the next frame's Update);
+/// and the bound capture itself for environment_light.rs, which writes the camera's light
+/// later in the same PostUpdate (`CapturedLight`).
+fn publish(state: Res<SceneCube>, room: Option<ResMut<crate::reflection_sky::ShownCaptureRoom>>, captured: Option<ResMut<CapturedLight>>) {
     if let Some(mut room) = room {
         room.set_if_neq(crate::reflection_sky::ShownCaptureRoom(state.bound.and(state.shown.room())));
+    }
+    if let Some(mut captured) = captured {
+        captured.set_if_neq(CapturedLight { bound: state.bound.map(|e| (e, state.shown_cube.clone())), refresh: state.refreshes.iter().sum() });
     }
 }
 
@@ -1471,7 +1469,7 @@ impl Plugin for SceneCubePlugin {
                     .before(VisibilitySystems::UpdateFrusta)
                     .before(SimulationLightSystems::UpdateDirectionalLightCascades),
             )
-            .add_systems(PostUpdate, publish_room.after(drive))
+            .add_systems(PostUpdate, publish.after(drive).in_set(EnvironmentLightSystems::Publish))
             .add_systems(Last, report);
     }
 
@@ -1775,15 +1773,25 @@ mod tests {
         let mut state = SceneCube::new(Mode::Moved, Arc::new(Shared::default()));
         state.shown.start(0.0, 1, false, Anchor::Room(BoxSource::Marker(7)));
         state.shown.finish(0.0, 1).expect("shown");
-        app.insert_resource(state).init_resource::<ShownCaptureRoom>().add_systems(Update, publish_room);
+        let shown_cube = Assets::<Image>::default().add(Image::default());
+        state.shown_cube = shown_cube.clone();
+        // Three captures started, two finished: the finished ones are published, as the scene
+        // cube's summary counts them.
+        state.refresh = 3;
+        state.refreshes[0] = 2;
+        app.insert_resource(state).init_resource::<ShownCaptureRoom>().init_resource::<CapturedLight>().add_systems(Update, publish);
         app.update();
         assert_eq!(*app.world().resource::<ShownCaptureRoom>(), ShownCaptureRoom(None), "not bound: the synthetic cube, nobody left out");
+        assert_eq!(app.world().resource::<CapturedLight>().bound, None);
         app.world_mut().resource_mut::<SceneCube>().bound = Some(Entity::PLACEHOLDER);
         app.update();
         assert_eq!(*app.world().resource::<ShownCaptureRoom>(), ShownCaptureRoom(Some(7)));
+        assert_eq!(app.world().resource::<CapturedLight>().bound, Some((Entity::PLACEHOLDER, shown_cube)), "the bound capture, for environment_light.rs");
+        assert_eq!(app.world().resource::<CapturedLight>().refresh, 2, "the finished refreshes, not the started ones");
         app.world_mut().resource_mut::<SceneCube>().bound = None;
         app.update();
         assert_eq!(*app.world().resource::<ShownCaptureRoom>(), ShownCaptureRoom(None), "a fall-back to the synthetic cube");
+        assert_eq!(app.world().resource::<CapturedLight>().bound, None, "a fall-back: environment_light.rs shows the synthetic cube");
     }
 
     #[test]
@@ -1856,22 +1864,27 @@ mod tests {
         assert_eq!(copied_mask(3 << 8 | 0b101, 4), 0);
     }
 
-    /// Spawn a world camera holding a ready synthetic reflection cube.
+    /// Spawn a world camera holding a ready synthetic reflection cube and its light, written at
+    /// once by environment_light.rs (the light's one writer; [`drive_app`] adds it).
     fn spawn_fly_cam(world: &mut World) -> Entity {
+        use bevy::ecs::system::RunSystemOnce;
         let mut cube = ReflectionCube::new(&mut world.resource_mut::<Assets<Image>>());
         cube.set_levels(Vec::new());
         reflection_cube::test_support::mark_uploaded(&cube);
-        let light = cube.light();
-        world
+        let fly = world
             .spawn((
                 FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 },
                 Camera3d::default(),
                 GlobalTransform::IDENTITY,
                 Projection::Perspective(PerspectiveProjection::default()),
                 cube,
-                light,
             ))
-            .id()
+            .id();
+        world.run_system_once(crate::environment_light::write_lights).expect("the environment light writer runs");
+        let light = world.get::<EnvironmentMapLight>(fly).expect("the synthetic cube's light on the world camera");
+        let cube = world.get::<ReflectionCube>(fly).expect("the synthetic cube");
+        assert_eq!(light.specular_map.id(), cube.specular.id(), "the synthetic cube's light");
+        fly
     }
 
     /// A minimal app running [`drive`] with a world camera holding a ready synthetic cube.
@@ -1885,6 +1898,15 @@ mod tests {
             .init_resource::<Time<Real>>()
             .insert_resource(crate::place_layers::PlaceSlots { seam: false, view: None, current: initial_slot, staged: None })
             .add_systems(Update, drive);
+        // The world camera's light, written as in the game (main.rs): the display-value
+        // lighting, both rows and the scene cube on, the reflection gate installed.
+        use crate::environment_light::{EnvironmentLightPlugin, EnvironmentLightRun, Lighting, Rows};
+        app.add_plugins(EnvironmentLightPlugin(EnvironmentLightRun {
+            lighting: Lighting::Display,
+            rows: Rows { reflections: true, authored: true, scene: true },
+            reflecting_sets: true,
+            gate: || reflection_cube::GateState::Installed,
+        }));
         let fly = spawn_fly_cam(app.world_mut());
         (app, fly)
     }

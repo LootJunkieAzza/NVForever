@@ -13,7 +13,8 @@
 //!   E while sneaking, which picks it past an OnActivate block (#6530).
 //! - **Keys** (the player's bindings): Activate (E) takes the selected stack, Ready Item (R)
 //!   takes everything (not from a pocket: each item is its own roll), Wait (T) opens the
-//!   full container or pickpocket menu as Activate would without Quick Loot, and the mouse
+//!   full container or pickpocket menu as Activate would without Quick Loot (so does
+//!   Activate on an empty list [design, #9163]: [`press`]), and the mouse
 //!   wheel moves the selection [design, #2933: fifth look, R and T swapped]. With a
 //!   controller, Hotkey 1 and Hotkey 3 (the D-pad's up and down) move it [design, #5904:
 //!   the wheel has no button there]. While the list shows, those keys do nothing else:
@@ -795,6 +796,19 @@ fn open(t: &crate::activate::Targeted, kind: Kind, sim: &mut SimState, rt: &mut 
     }
 }
 
+/// A take from a container or a body is the player's activation of it, without the menu:
+/// the extender's OnActivate and ShowOff:OnPreActivate run as for E's full menu, so a mod that
+/// plays a loot animation on them (B42 Loot) hears each take [design, #9036;
+/// `fnv_game::Game::quick_loot_activation`]. `false`: a pre-activation handler vetoed it.
+/// A pocket's take sends none, as E's pickpocket menu sends none (`activate::activate` opens
+/// it before any script runs).
+fn take_allowed(kind: Kind, target: u32, sim: &mut SimState, rt: Option<&mut crate::script::Runtime>) -> bool {
+    match rt {
+        Some(rt) if kind != Kind::Pocket => crate::script::with_world(rt, sim, |rt| rt.game.quick_loot_activation(FormId(target))),
+        _ => true,
+    }
+}
+
 type Overlays<'w> = (
     Option<Res<'w, crate::weapon_wheel::WeaponWheel>>,
     Option<Res<'w, crate::vats_mode::VatsMode>>,
@@ -826,6 +840,30 @@ pub(crate) fn mod_quick_loot_active(ui: &fnv_ui::Ui, rest_blocked: bool) -> bool
         return true;
     }
     rest_blocked && ui.get_float("HUDMainMenu/JLM/_JLMExists").is_some_and(|v| v > 0.0)
+}
+
+/// What a key pressed while the list shows does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Press {
+    /// A take through the list (`Command::Stack` or `Command::TakeAll`).
+    Take(Command),
+    /// The full container or pickpocket menu, activated as Activate would ([`FULL`]).
+    Full,
+}
+
+/// What the keys pressed this frame do with the list on a `kind` holding nothing (`empty`)
+/// or something. Activate takes the selected stack; on an empty list it opens the full
+/// menu instead, as Activate does without Quick Loot, so an empty dresser does not look
+/// like one that cannot be opened [design, #9163]. Ready Item takes everything (not from
+/// a pocket, and nothing on an empty list); Wait opens the full menu [design, #2933].
+fn press(activate: bool, ready_item: bool, rest: bool, kind: Kind, empty: bool) -> Option<Press> {
+    if activate {
+        Some(if empty { Press::Full } else { Press::Take(Command::Stack) })
+    } else if ready_item && kind != Kind::Pocket {
+        (!empty).then_some(Press::Take(Command::TakeAll))
+    } else {
+        rest.then_some(Press::Full)
+    }
 }
 
 /// Follows the target, reads the keys: in `PlaySet::Activation`, after the target is found
@@ -913,19 +951,25 @@ pub(crate) fn follow(
         s.model.apply(&mut sim.world, Command::Scroll(steps));
         info!("quick loot: the controller moves the selection {} to row {}", if steps < 0 { "up" } else { "down" }, s.selected() + 1);
     }
-    let cmd = if input.just_pressed(Control::Activate) {
-        Some(Command::Stack)
-    } else if input.just_pressed(Control::ReadyItem) && s.kind != Kind::Pocket {
-        Some(Command::TakeAll)
-    } else {
-        if input.just_pressed(Control::Rest) {
-            info!("quick loot: the full menu on 0x{:08X} \"{}\"", s.target, s.title);
+    let pressed = press(
+        input.just_pressed(Control::Activate),
+        input.just_pressed(Control::ReadyItem),
+        input.just_pressed(Control::Rest),
+        s.kind,
+        s.rows().is_empty(),
+    );
+    let cmd = match pressed {
+        None => return,
+        Some(Press::Full) => {
+            let why = if input.just_pressed(Control::Activate) { " (Activate on an empty list)" } else { "" };
+            info!("quick loot: the full menu on 0x{:08X} \"{}\"{why}", s.target, s.title);
             FULL.store(true, Ordering::Relaxed);
+            return;
         }
-        None
+        Some(Press::Take(cmd)) => cmd,
     };
-    let Some(cmd) = cmd else { return };
-    if s.rows().is_empty() {
+    if !take_allowed(s.kind, s.target, &mut sim, script.as_mut().and_then(|st| st.rt.as_mut())) {
+        info!("quick loot: {cmd:?} on 0x{:08X} \"{}\": the activation was prevented", s.target, s.title);
         return;
     }
     s.model.focus = Side::Container;
@@ -1266,6 +1310,29 @@ mod tests {
         assert!(!combined.has_write(corner) && !combined.has_read(corner), "Quick Loot's take path touches the corner messages");
     }
 
+    /// #9163: Activate on an empty list opens the full menu (as without Quick Loot);
+    /// on a list with rows it takes the selected stack as before.
+    #[test]
+    fn activate_on_an_empty_list_opens_the_full_menu() {
+        for kind in [Kind::Container, Kind::Body, Kind::Pocket] {
+            assert_eq!(press(true, false, false, kind, true), Some(Press::Full), "{kind:?}");
+            assert_eq!(press(true, false, false, kind, false), Some(Press::Take(Command::Stack)), "{kind:?}");
+            // Activate wins over the other keys pressed in the same frame.
+            assert_eq!(press(true, true, true, kind, false), Some(Press::Take(Command::Stack)), "{kind:?}");
+            assert_eq!(press(true, true, true, kind, true), Some(Press::Full), "{kind:?}");
+            // Wait opens the full menu, empty or not.
+            assert_eq!(press(false, false, true, kind, true), Some(Press::Full), "{kind:?}");
+            assert_eq!(press(false, false, true, kind, false), Some(Press::Full), "{kind:?}");
+            assert_eq!(press(false, false, false, kind, true), None, "{kind:?}");
+        }
+        // Ready Item takes everything, but nothing from an empty list and never from a pocket.
+        assert_eq!(press(false, true, false, Kind::Container, false), Some(Press::Take(Command::TakeAll)));
+        assert_eq!(press(false, true, false, Kind::Body, false), Some(Press::Take(Command::TakeAll)));
+        assert_eq!(press(false, true, false, Kind::Container, true), None);
+        assert_eq!(press(false, true, false, Kind::Pocket, false), None);
+        assert_eq!(press(false, true, true, Kind::Pocket, false), Some(Press::Full));
+    }
+
     #[test]
     fn the_dpad_up_and_down_move_the_selection() {
         assert_eq!(scroll_of(Control::Hotkey1), Some(-1));
@@ -1472,6 +1539,42 @@ End");
         });
         assert_eq!(lid, None, "the menu plays the lid the script waits for");
         assert_eq!(plain, Some(Kind::Container));
+    }
+
+    /// #9036: a take through the list is the player's activation of the container, so a
+    /// loot-animation mod's handlers (B42 Loot) hear it: the extender's OnActivate with the
+    /// container and the player, then ShowOff:OnPreActivate, whose veto stops the take. A
+    /// pocket's take sends neither, as E's pickpocket menu does not.
+    #[test]
+    fn a_take_sends_the_players_activation_events() {
+        use crate::script::ScriptState;
+        use crate::script_draw::tests::{play_over, record, sub, top};
+        use fnv_script::vm::XVal;
+        let text = |sig: &[u8; 4], s: &str| sub(sig, [s.as_bytes(), &[0]].concat());
+        let play = play_over(&[
+            top(b"NPC_", &[record(b"NPC_", 0, 7, &[text(b"EDID", "Player")]), record(b"NPC_", 0, 0x811, &[text(b"EDID", "QuickLootMark")])].concat()),
+            top(b"CONT", &record(b"CONT", 0, 0x810, &[text(b"EDID", "QuickLootLootTrunk")])),
+        ]);
+        let mut scripts = ScriptState::over_plugins(play.lo.plugins);
+        let mut sim = SimState::new(play.lo, play.schema, play.index);
+        let rt = scripts.rt.as_mut().unwrap();
+        let query = |rt: &mut crate::script::Runtime, sim: &mut SimState, body: &str| crate::script::with_world(rt, sim, |rt| rt.game.run_query(&format!("ref r\nBegin Function {{}}\n{body}\nEnd"), default()).unwrap());
+        let XVal::Ref(trunk) = query(rt, &mut sim, "let r := player.PlaceAtMe QuickLootLootTrunk\nSetFunctionValue r") else { panic!("trunk") };
+        let XVal::Ref(mark) = query(rt, &mut sim, "let r := player.PlaceAtMe QuickLootMark\nSetFunctionValue r") else { panic!("mark") };
+        // The handlers a loot-animation mod would register (its idle stood in by a record).
+        query(rt, &mut sim, "SetEventHandler \"OnActivate\" (Begin Function {ref object, ref actor}\nSetModLocalData \"loot.object\" object\nSetModLocalData \"loot.actor\" actor\nSetModLocalData \"loot.heard\" ((GetModLocalData \"loot.heard\") + 1)\nEnd)\nSetEventHandlerAlt \"ShowOff:OnPreActivate\" (Begin Function {ref actor, int allowed}\nSetModLocalData \"loot.pre\" ThisAlt\nif ThisAlt == (GetModLocalData \"loot.veto\")\nSetFunctionValue 0\nendif\nEnd)");
+        let read = |rt: &mut crate::script::Runtime, sim: &mut SimState, key: &str| query(rt, sim, &format!("SetFunctionValue (GetModLocalData \"{key}\")"));
+        assert!(take_allowed(Kind::Container, trunk, &mut sim, Some(&mut *rt)));
+        assert_eq!(read(rt, &mut sim, "loot.object"), XVal::Ref(trunk));
+        assert_eq!(read(rt, &mut sim, "loot.actor"), XVal::Ref(FormId::PLAYER_REF.0));
+        assert_eq!(read(rt, &mut sim, "loot.pre"), XVal::Ref(trunk));
+        // A pocket's take sends nothing.
+        assert!(take_allowed(Kind::Pocket, mark, &mut sim, Some(&mut *rt)));
+        assert_eq!(read(rt, &mut sim, "loot.heard"), XVal::Num(1.0));
+        // A veto stops the take; the activation was still heard.
+        query(rt, &mut sim, "SetModLocalData \"loot.veto\" (GetModLocalData \"loot.pre\")");
+        assert!(!take_allowed(Kind::Body, trunk, &mut sim, Some(&mut *rt)));
+        assert_eq!(read(rt, &mut sim, "loot.heard"), XVal::Num(2.0));
     }
 
     #[test]
