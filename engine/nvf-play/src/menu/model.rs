@@ -1263,10 +1263,12 @@ pub fn owned_loose(world: &World<'_>, merchant: FormId) -> Vec<FormId> {
 ///   by VFSMick, placed in the holding cell `NVDLC05VendorChestsCell`) to his shop
 ///   [observed: fnvtool on the owner's GunRunnersArsenal.esm, 2026-12-06] — or given to
 ///   the merchant at run time by a script's SetOwnership (`extra.owner` differs from the
-///   plugin's XOWN), as Fallout 3's `HD01QuestScript` gives Moira Brown the two Megaton
-///   house containers in place (#8955) [observed: Fallout3.esm records in #8955]. The
-///   cell and owner now are the reference's saved state, so this holds after a save and
-///   load.
+///   plugin's XOWN), as Fallout 3's `HD01QuestScript` gives `MD01MerchRef` (REFR
+///   0x0007C2D7) and `MD01MerchThemeRef` (REFR 0x0007C2D8) to `MoiraBrown` (NPC_
+///   0x0002D3C0) in place (#8955) [observed: Fallout3.esm records read for #8955,
+///   2026-12-20: `HD01QuestScript` (SCPT 0x0007C2D6) sets both containers' ownership to
+///   `MoiraBrown`]. The cell and owner now are the reference's saved state, so this
+///   holds after a save and load.
 ///
 /// A container the merchant owns from its authored XOWN and that is still in its
 /// authored cell (Blake's stand boxes) is not sold from: taking from it stays a theft

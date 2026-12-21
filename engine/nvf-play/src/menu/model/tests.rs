@@ -544,6 +544,9 @@ fn nearest_container_in_an_interior() {
     let near = nearest_container(&w, &f.refs, Some(FormId(CELL)), FormId(0), [3.0, 4.0, 0.0]);
     assert_eq!(near, Some((FormId(BOX_REF), 5.0)));
     w.set_enabled(FormId(BOX_REF), false).unwrap();
+    // The unowned box added by #8955 sits at the origin too; disable it so the remaining
+    // test stays about #6167's owned containers.
+    w.set_enabled(FormId(UNOWNED_BOX_REF), false).unwrap();
     // The cell's other boxes (#6167's owned containers) are far off, but nearest_container
     // has no reach: they go too, leaving the cell without one.
     assert_eq!(nearest_container(&w, &f.refs, Some(FormId(CELL)), FormId(0), [0.0; 3]).map(|n| n.0), Some(FormId(OWNED_BOX_REF)));
@@ -829,9 +832,9 @@ fn barter_does_not_sell_from_an_unmoved_personally_owned_container() {
 }
 
 /// An unmoved container that a script's SetOwnership gives to the merchant in place is
-/// sold from, as Fallout 3's `HD01QuestScript` gives Moira Brown the two Megaton house
-/// containers (#8955); one whose authored XOWN names the merchant (Blake's stand boxes)
-/// still is not.
+/// sold from, as Fallout 3's `HD01QuestScript` gives `MoiraBrown` (NPC_ 0x0002D3C0) the
+/// two Megaton house containers (#8955); one whose authored XOWN names the merchant
+/// (Blake's stand boxes) still is not.
 #[test]
 fn barter_sells_from_an_unmoved_container_given_to_the_merchant_at_run_time() {
     let f = fixture();
