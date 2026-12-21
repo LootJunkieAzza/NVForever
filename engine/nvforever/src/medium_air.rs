@@ -1295,9 +1295,31 @@ pub fn debug_walk(value: Option<&str>) -> AirWalkAid {
     }
 }
 
-/// What the strength is multiplied by in moonlight ([`MoonTune::strength`]) [design: the starting value, to be
-/// set with pictures].
-pub const MOON_STRENGTH: f32 = 1.0;
+/// What the strength is multiplied by in moonlight ([`MoonTune::strength`]) [design,
+/// LootJunkieAzza/NVForever#8725: half the sun's factor, which is 1 (`AirTune::lit_by` leaves the
+/// day's strength as it is), so a full moon lights the air at most half as much as the sun at the
+/// same share. Before it 1, which with cap 3 and lift 1.6 let a rising crescent add up to 0.85 x
+/// the fog colour, like a dusk].
+pub const MOON_STRENGTH: f32 = 0.5;
+
+/// The moonlight's phase cap ([`MoonTune::cap`]) [design, #8725: the sun's, `AirTune::default`'s
+/// final cap 1.5; before it 3, twice the sun's, which made the glow round a low moon wider and
+/// brighter than a setting sun's].
+pub const MOON_PHASE_CAP: f32 = 1.5;
+
+/// The moonlight's lift ([`MoonTune::lift`]) [design, #8725: the sun's, `AirTune::default`'s
+/// `LIFT` 1.4; before it 1.6].
+pub const MOON_LIFT: f32 = 1.4;
+
+/// The factor the moon's phase puts on the moonlight's strength ([`AirTune::lit_by`]): the moon's
+/// lit share `lit` (night_sky.rs `lit_share`, the night sky's own: 1 full, 0.75 three quarters,
+/// 0.5 half, 0.25 a crescent, 0 new) held to 0..=1; NaN gives 0 [design, #8725: linear in the lit
+/// share as the night sky draws it; before it the light in the air took no phase at all, so a
+/// crescent lit the air as a full moon did]. A new moon gives 0: the gate then closes with "the
+/// strength is 0".
+pub fn moon_phase_factor(lit: f32) -> f32 {
+    if lit.is_nan() { 0.0 } else { lit.clamp(0.0, 1.0) }
+}
 
 /// The light's constants in moonlight where they are not the day's ([`AirTune::lit_by`]): each `None` is the
 /// day's value, a tune file's included (`MOON_RAYS` and so on) [design].
@@ -1323,10 +1345,10 @@ impl MoonTune {
     pub const START: MoonTune = MoonTune {
         strength: MOON_STRENGTH,
         rays: Some(8.0),
-        lift: Some(1.6),
+        lift: Some(MOON_LIFT),
         shade: Some(0.4),
         g: Some(0.7),
-        cap: Some(3.0),
+        cap: Some(MOON_PHASE_CAP),
         sky_weight: Some(0.3),
         sky_phase: Some(0.15),
     };
@@ -1460,9 +1482,11 @@ impl AirTune {
     }
 
     /// The constants the light is drawn with under `source`: these by the sun; by the moon its values in their
-    /// place (its strength a factor on this one's, held to the strength's range). The result's own moon values
-    /// are the day's: used up by night, out of the way of the log by day.
-    pub fn lit_by(self, source: AirSource) -> AirTune {
+    /// place (its strength a factor on this one's, times the phase's [`moon_phase_factor`] of `moon_lit`, the
+    /// moon's lit share, held to the strength's range; `moon_lit` is not read by the sun or without a source).
+    /// The result's own moon values are the day's: used up by night, out of the way of the log by day; the
+    /// phase's factor is applied each time, so it is called once per frame on the followed tune.
+    pub fn lit_by(self, source: AirSource, moon_lit: f32) -> AirTune {
         let day = AirTune { moon: MoonTune::DAY, ..self };
         if source != AirSource::Moon {
             return day;
@@ -1476,7 +1500,7 @@ impl AirTune {
             rays: m.rays.unwrap_or(day.rays),
             lift: m.lift.unwrap_or(day.lift),
             shade: m.shade.unwrap_or(day.shade),
-            ..day.with_strength(day.strength * m.strength)
+            ..day.with_strength(day.strength * m.strength * moon_phase_factor(moon_lit))
         }
     }
 
@@ -3231,7 +3255,7 @@ mod tests {
         let day = AirTune::parse("G=0.4\nRAYS=2", &start);
         // With nothing set the moonlight is drawn with the day's.
         for source in [AirSource::Sun, AirSource::Moon, AirSource::None] {
-            assert_eq!(day.lit_by(source), day);
+            assert_eq!(day.lit_by(source, 1.0), day);
         }
         let text = "MOON_STRENGTH=0.5\nMOON_RAYS=6\nmoon_lift=2\nMOON_SHADE=0.7\nMOON_G=0.8\nMOON_CAP=8\nMOON_SKY=1\nMOON_SKYPHASE=1";
         let t = AirTune::parse(text, &day);
@@ -3239,17 +3263,17 @@ mod tests {
         let grid = grid_at(48_000.0);
         let packed = |t: &AirTune| pack(&grid, CLEAR, &t.phase().normed(), t, 0.4);
         for source in [AirSource::Sun, AirSource::None] {
-            assert_eq!(t.lit_by(source), day);
-            assert_eq!(packed(&t.lit_by(source)), packed(&day));
+            assert_eq!(t.lit_by(source, 1.0), day);
+            assert_eq!(packed(&t.lit_by(source, 1.0)), packed(&day));
         }
-        let m = t.lit_by(AirSource::Moon);
+        let m = t.lit_by(AirSource::Moon, 1.0);
         assert_eq!((m.strength, m.rays, m.lift, m.shade, m.g, m.cap, m.sky_weight, m.sky_phase), (0.5, 6.0, 2.0, 0.7, 0.8, 8.0, 1.0, 1.0));
         assert_eq!((m.floor, m.samples, m.share, m.reference, m.depth, m.grid, m.view), (day.floor, day.samples, day.share, day.reference, day.depth, day.grid, day.view));
-        assert_eq!(m.lit_by(AirSource::Moon), m, "used once");
+        assert_eq!(m.lit_by(AirSource::Moon, 1.0), m, "used once");
         // The slider and the moon's factor multiply, held to 2.
-        assert_eq!(AirTune { strength: 1.5, ..t }.lit_by(AirSource::Moon).strength, 0.75);
-        assert_eq!(AirTune::parse("MOON_STRENGTH=2", &day.with_strength(2.0)).lit_by(AirSource::Moon).strength, 2.0);
-        assert_eq!(AirTune::parse("MOON_STRENGTH=0", &day).lit_by(AirSource::Moon).strength, 0.0);
+        assert_eq!(AirTune { strength: 1.5, ..t }.lit_by(AirSource::Moon, 1.0).strength, 0.75);
+        assert_eq!(AirTune::parse("MOON_STRENGTH=2", &day.with_strength(2.0)).lit_by(AirSource::Moon, 1.0).strength, 2.0);
+        assert_eq!(AirTune::parse("MOON_STRENGTH=0", &day).lit_by(AirSource::Moon, 1.0).strength, 0.0);
         // Ranges, `auto`, unreadable values, the change's words.
         let held = AirTune::parse("MOON_STRENGTH=9\nMOON_RAYS=99\nMOON_LIFT=0\nMOON_SHADE=-1\nMOON_G=-1\nMOON_CAP=99\nMOON_SKY=7\nMOON_SKYPHASE=7", &day).moon;
         assert_eq!(held, MoonTune { strength: 2.0, rays: Some(8.0), lift: Some(1.0), shade: Some(0.0), g: Some(0.0), cap: Some(8.0), sky_weight: Some(1.0), sky_phase: Some(1.0) });
@@ -3262,6 +3286,43 @@ mod tests {
         assert!(line.contains(" units, lit by the moon, phase g 0.8, cap 8, moonlit share 0.37, strength 0.5, "), "{line}");
     }
 
+    /// By the moon the light follows its phase and stays well under the sun's (#8725): with the start values, at the
+    /// same share and fog (the share being the one input the weather and the light's height give), a crescent's
+    /// bounds are under a half moon's, a half moon's under a full one's, a new moon's 0 (the gate closed), and a full
+    /// moon's at most half the sun's. The report's case (a crescent, moonlit share 0.24, near pixels +0.849 x the fog
+    /// colour) is a small part of what it was. Made-up inputs.
+    #[test]
+    fn the_moonlight_follows_its_phase_and_stays_under_the_sun() {
+        let start = AirTune::start(1.0, AirView::None, AirOccluders::All, None);
+        assert_eq!(start.moon, MoonTune::START);
+        let grid = grid_at(48_000.0);
+        let bounds = |t: &AirTune, s: f32| on_bounds(&grid, &t.phase().normed(), s, t, CLEAR, 1.0);
+        let moon = |lit: f32| start.lit_by(AirSource::Moon, lit);
+        let sun = start.lit_by(AirSource::Sun, 0.25);
+        assert_eq!(sun, start.lit_by(AirSource::Sun, 1.0), "the sun takes no moon phase");
+        for s in [0.05, 0.24, 0.6, 1.0] {
+            let [new, crescent, half, gibbous, full] = [0.0, 0.25, 0.5, 0.75, 1.0].map(|lit| bounds(&moon(lit), s));
+            let by_sun = bounds(&sun, s);
+            for (name, of) in [("near", (|b: &ViewBounds| b.near) as fn(&ViewBounds) -> f32), ("far", |b: &ViewBounds| b.far)] {
+                let [n, c, h, g, f, d] = [new, crescent, half, gibbous, full, by_sun].map(|b| of(&b));
+                assert!(d > 0.0 && n == 0.0 && c > 0.0, "{name} at {s}: {n} {c} {d}");
+                assert!(c < h && h < g && g < f, "{name} at {s}: crescent {c}, half {h}, three quarters {g}, full {f}");
+                assert!(f <= 0.5 * d + 1e-6, "{name} at {s}: a full moon {f} against the sun's {d}");
+            }
+        }
+        // A new moon: strength 0, so the gate closes (not drawn) whatever the share.
+        let input = AirGateInput { interior: false, submerged: false, sun: true, fog: CLEAR, display_blend: true, source: AirSource::Moon, strength: moon(0.0).strength, share: 0.5 };
+        assert_eq!(gate(&input), Err(AirOff::NoStrength));
+        assert_eq!(gate(&AirGateInput { strength: moon(0.25).strength, ..input }), Ok(AirSource::Moon));
+        // The report's crescent at moonrise: a tenth of what the old values gave at most (they took no phase, so
+        // a crescent was lit as a full moon).
+        let old = AirTune { moon: MoonTune { strength: 1.0, lift: Some(1.6), cap: Some(3.0), ..MoonTune::START }, ..start }.lit_by(AirSource::Moon, 1.0);
+        let (was, now) = (bounds(&old, 0.24).near, bounds(&moon(0.25), 0.24).near);
+        assert!(now < 0.1 * was, "{now} against {was}");
+        // The factor: the lit share held to 0..=1, NaN none.
+        assert_eq!([-1.0, 0.0, 0.25, 0.5, 1.0, 2.0, f32::NAN].map(moon_phase_factor), [0.0, 0.0, 0.25, 0.5, 1.0, 1.0, 0.0]);
+    }
+
     /// A halo round the moon can be had in the sky and on far land: with the moon's phase on the sky
     /// (MOON_SKYPHASE, MOON_SKY, MOON_G, MOON_CAP) an open ray at the moon gains about as much again as the
     /// sky's own light there, and near nothing well away from it; with the day's values (SKYPHASE 0) an open ray's
@@ -3269,7 +3330,7 @@ mod tests {
     #[test]
     fn a_halo_round_the_moon_is_in_the_keys_reach() {
         let day = AirTune { moon: MoonTune::DAY, ..AirTune::start(1.0, AirView::None, AirOccluders::All, None) };
-        let moon = AirTune::parse("MOON_G=0.8\nMOON_CAP=8\nMOON_SKY=1\nMOON_SKYPHASE=1", &day).lit_by(AirSource::Moon);
+        let moon = AirTune::parse("MOON_G=0.8\nMOON_CAP=8\nMOON_SKY=1\nMOON_SKYPHASE=1", &day).lit_by(AirSource::Moon, 1.0);
         // A clear night's order of share and fog at the grid's end, an open ray.
         let sky = |t: &AirTune, degrees: f32, blend: f32| {
             let p = phase_floor(t.phase().normed().phase(degrees.to_radians().cos()), t.floor);
@@ -3287,7 +3348,7 @@ mod tests {
             assert!(sky(&moon, 45.0, blend) < 0.2 * at_moon, "{}", sky(&moon, 45.0, blend));
         }
         for d in [0.0, 20.0, 90.0] {
-            assert_eq!(sky(&day.lit_by(AirSource::Moon), d, 1.0), 0.0);
+            assert_eq!(sky(&day.lit_by(AirSource::Moon, 1.0), d, 1.0), 0.0);
         }
     }
 

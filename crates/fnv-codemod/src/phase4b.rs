@@ -788,7 +788,7 @@ pub fn validate_fracture_impulse(
 ) -> Result<(), String> {
     finite_vec3(impact_point, "impact_point")?;
     finite_vec3(impulse, "impulse")?;
-    if !damage.is_finite() || damage < 0.0 || damage > 1_000_000.0 {
+    if !damage.is_finite() || !(0.0..=1_000_000.0).contains(&damage) {
         return Err("damage must be in 0..=1_000_000".into());
     }
     Ok(())

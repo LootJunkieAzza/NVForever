@@ -752,7 +752,7 @@ pub enum Look {
     /// At the font's own size, whatever the tile's `zoom` ([`layout::Text::zoom`]), times
     /// `scale`: 1.0 unless the engine marked the tile for zoom scaling
     /// (`layout::text_scale`, marked mod tiles only).
-    Text { string: String, font: u8, wrap: Option<f64>, alignment: Alignment, scale: f32 },
+    Text { string: String, font: u8, wrap: Option<f64>, alignment: Alignment, scale: f32, fallback_halo: bool },
     /// A `nif` tile's model, playing its `animation` (`super::model`), with the whole menu
     /// drawn only. Where it stands in its sequence is read by `super::model::animate`, so
     /// the piece stays the same as it plays.
@@ -898,7 +898,7 @@ pub fn text_lines(font: &Font, number: u8, string: &str, wrap: Option<f64>, alig
 /// ([`text_base`]); none for a piece that is not a text.
 pub fn piece_lines(piece: &Piece, font: &Font) -> Vec<(fnv_font::Line, f32, f32)> {
     match &piece.look {
-        Look::Text { string, font: number, wrap, alignment, scale } => {
+        Look::Text { string, font: number, wrap, alignment, scale, .. } => {
             if !scale.is_finite() || *scale <= 0.0 {
                 return Vec::new();
             }
@@ -1030,6 +1030,8 @@ pub(super) fn base_colour(ui: &Ui, id: TileId, own: [f32; 3]) -> [f32; 3] {
 
 #[cfg(test)]
 mod systemcolor_inheritance_tests;
+#[cfg(test)]
+mod sneak_word_colour_tests;
 
 /// How an image fills its box, by its `tile` and `zoom` ([`Fit`]).
 pub fn fit(tile: &fnv_ui::Tile) -> Fit {
@@ -1095,7 +1097,7 @@ fn piece_from_item(ui: &Ui, item: &layout::DrawItem, whole: bool, strip: bool, r
             Look::Picture { name: image.filename.trim().to_string(), source, fit }
         }
         Kind::Text(text) if !text.string.is_empty() => {
-            Look::Text { string: text.string.clone(), font: resolve_font(text.font), wrap: text.wrapwidth.filter(|w| *w > 0.0), alignment: text.alignment, scale: layout::text_scale(ui, item.tile, measure) as f32 }
+            Look::Text { string: text.string.clone(), font: resolve_font(text.font), wrap: text.wrapwidth.filter(|w| *w > 0.0), alignment: text.alignment, scale: layout::text_scale(ui, item.tile, measure) as f32, fallback_halo: whole && fallback_halo_tile(ui, item.tile) }
         }
         // A model with the whole menu drawn (T12 leftovers, `super::model`); the mods'
         // nif tiles with the switch off are not drawn, as in T5 [design].
@@ -1607,9 +1609,32 @@ pub fn piece_crop(piece: &Piece) -> (f64, f64) {
     piece.crop.unwrap_or((0.0, 0.0))
 }
 
+/// Only the built-in speech line and code-written HUD notices get extra contrast.
+fn fallback_halo_tile(ui: &Ui, id: TileId) -> bool {
+    let tile = ui.tile(id);
+    let Some(parent) = tile.parent.map(|p| ui.tile(p)) else { return false };
+    if !matches!(tile.origin, fnv_ui::Origin::Code) {
+        // The one speaking-line tile, not the companion name or response choices.
+        return super::dialog_menu::LINE.rsplit('/').next()
+            .is_some_and(|line| tile.name.eq_ignore_ascii_case(line))
+            && ui.path_of(id).eq_ignore_ascii_case(super::dialog_menu::LINE);
+    }
+    let Some(menu) = parent.parent.map(|m| ui.tile(m)) else { return false };
+    if !menu.name.eq_ignore_ascii_case(HUD_MENU) {
+        return false;
+    }
+    if parent.name.eq_ignore_ascii_case("Subtitles") {
+        return tile.get(super::notices::ROLE).is_some_and(|v| v.text() == "text");
+    }
+    parent.name.eq_ignore_ascii_case("QuestReminder")
+        && tile.get(super::notices::QUEST_CONTRAST).is_some_and(Value::truthy)
+}
+
 /// What setting a piece out reads besides the piece.
 struct Ctx<'a> {
     fonts: &'a TileFonts,
+    /// Whether this target is the window rather than a menu texture.
+    screen: bool,
     /// The texts in [`TileFonts::sharp`] ([`Target::sharp`]).
     sharp: bool,
     /// The PlayStation button pictures, drawn in a hint's place [design, #1829].
@@ -1747,7 +1772,7 @@ fn spawn_unturned(p: &mut ChildSpawnerCommands, piece: &Piece, ctx: &Ctx<'_>, pi
             })
         }
         Look::Model { .. } => Some(model::spawn(p, node, piece.tile, model?, colour)),
-        Look::Text { string, font, wrap, alignment, scale } => {
+        Look::Text { string, font, wrap, alignment, scale, fallback_halo } => {
             let factor = ctx.text_scale * scale;
             if !factor.is_finite() || factor < 0.01 {
                 return None;
@@ -1768,10 +1793,14 @@ fn spawn_unturned(p: &mut ChildSpawnerCommands, piece: &Piece, ctx: &Ctx<'_>, pi
                             Alignment::Center => (width as f32 - w) / 2.0,
                             Alignment::Right => width as f32 - w,
                         };
-                        crate::pad::set_hint_marked(t, face, string, x, text_base_for(*font, &face.font), colour, ctx.glyphs, Ink::Drawn);
+                        crate::pad::set_hint_marked_contrast(t, face, string, x, text_base_for(*font, &face.font), colour, ctx.glyphs, Ink::Drawn, ctx.screen && *fallback_halo);
                     } else {
                         for (line, x, base) in text_lines(&face.font, *font, string, wrap, *alignment, width) {
-                            set_marked(t, face, &line, x, base, colour, Ink::Drawn);
+                            if ctx.screen && *fallback_halo {
+                                interface::set_marked_with_fallback_halo(t, face, &line, x, base, colour, Ink::Drawn);
+                            } else {
+                                set_marked(t, face, &line, x, base, colour, Ink::Drawn);
+                            }
                         }
                     }
                 })
@@ -2888,7 +2917,7 @@ pub(crate) fn paint(commands: &mut Commands, drawn: &mut Drawn, mut pieces: Vec<
         if target.sharp {
             kit.ensure_sharp();
         }
-        let ctx = Ctx { fonts: &kit.fonts, sharp: target.sharp, glyphs, scale, heading, text_scale: target.text_scale };
+        let ctx = Ctx { fonts: &kit.fonts, screen: target.canvas.is_none(), sharp: target.sharp, glyphs, scale, heading, text_scale: target.text_scale };
         for (i, picture, baked, strip, model) in made {
             let piece = &pieces[i];
             let key = keys[i];
@@ -3262,7 +3291,7 @@ mod tests {
         let hud = interface::hud_rgb().map(|c| f32::from(c) / 255.0);
         assert_eq!(drawn[1].look, Look::Picture { name: "solid.dds".into(), source: Source::Shared, fit: Fit::Stretch });
         assert_eq!(drawn[1].colour[..3], hud);
-        assert_eq!(drawn[2].look, Look::Text { string: "abc".into(), font: 1, wrap: None, alignment: Alignment::Right, scale: 1.0 });
+        assert_eq!(drawn[2].look, Look::Text { string: "abc".into(), font: 1, wrap: None, alignment: Alignment::Right, scale: 1.0, fallback_halo: false });
         assert_eq!(drawn[2].rect, TileRect { left: 75.0, top: 56.0, width: 30.0, height: 20.0 });
         // A parent `<rect>`'s `alpha` is not passed to its children in `HUDMainMenu`
         // (menu-xml.md §3.1.1), so `Words` keeps its own full alpha while `Mod` uses 128/255.
@@ -3339,7 +3368,7 @@ mod tests {
         assert_eq!(names, ["Back", "Clip", "Zero", "Front"]);
         assert_eq!(drawn[3].clip, Some(TileRect { left: 0.0, top: 0.0, width: 40.0, height: 40.0 }));
         assert_eq!(drawn[1].clip, None);
-        assert_eq!(drawn[2].look, Look::Text { string: "x".into(), font: 1, wrap: None, alignment: Alignment::Left, scale: 1.0 });
+        assert_eq!(drawn[2].look, Look::Text { string: "x".into(), font: 1, wrap: None, alignment: Alignment::Left, scale: 1.0, fallback_halo: false });
     }
 
     #[test]
@@ -3350,7 +3379,7 @@ mod tests {
         for bad_scale in [0.0, -1.0, f32::NAN, f32::INFINITY] {
             let piece = Piece {
                 tile,
-                look: Look::Text { string: "abc".into(), font: 1, wrap: None, alignment: Alignment::Left, scale: bad_scale },
+                look: Look::Text { string: "abc".into(), font: 1, wrap: None, alignment: Alignment::Left, scale: bad_scale, fallback_halo: false },
                 rect: TileRect { left: 0.0, top: 0.0, width: 100.0, height: 20.0 },
                 clip: None,
                 colour: [1.0; 4],
