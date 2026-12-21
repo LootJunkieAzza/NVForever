@@ -230,20 +230,34 @@ pub enum GoneChange {
 /// the item is in another slot. Nothing when the player has no inventory (no game yet).
 pub fn clear_gone(hotkeys: &mut Hotkeys, gone: &mut GoneHotkeys, world: &mut World<'_>) -> Vec<GoneChange> {
     let Ok(inv) = world.inventory_mut(PLAYER) else { return Vec::new() };
+    let inv = &*inv;
+    // A slot of a Code Mods equipment copy (`Slot::equipment_id`) is held only while that
+    // copy is carried, as [`carried`] never uses another copy for it; any other slot while
+    // any unit of its item is [design, #8867].
+    let held = |s: Slot| -> i32 {
+        match s.equipment_id {
+            Some(key) => inv
+                .groups()
+                .filter(|g| g.0 == FormId(s.item) && !g.1.live && g.1.equipment_id == Some(key))
+                .map(|g| g.2)
+                .sum(),
+            None => inv.count(FormId(s.item)),
+        }
+    };
     let mut changes = Vec::new();
     for i in 0..SLOTS {
         match (hotkeys.0[i], gone.0[i]) {
-            (Some(s), _) if inv.count(FormId(s.item)) <= 0 => {
+            (Some(s), _) if held(s) <= 0 => {
                 hotkeys.0[i] = None;
                 gone.0[i] = Some(s);
                 changes.push(GoneChange::Emptied(i, s));
             }
             (Some(_), Some(_)) => gone.0[i] = None,
             (None, Some(s)) => {
-                let elsewhere = hotkeys.0.iter().flatten().any(|h| h.item == s.item && h.mods == s.mods);
+                let elsewhere = hotkeys.0.iter().flatten().any(|h| h.same_unit(s));
                 if elsewhere || hotkeys.is_ammo_swap(i) {
                     gone.0[i] = None;
-                } else if inv.count(FormId(s.item)) > 0 {
+                } else if held(s) > 0 {
                     hotkeys.0[i] = Some(s);
                     gone.0[i] = None;
                     changes.push(GoneChange::Restored(i, s));
@@ -589,6 +603,48 @@ mod tests {
         assert_eq!(h.assign(6, slot(0x101), Some(ItemKind::Aid)), Ok(None));
         assert_eq!(clear_gone(&mut h, &mut g, w), vec![]);
         assert_eq!((h.0[2], g.0[2]), (None, None));
+    }
+
+    /// #8867 with #9283: a slot of one Code Mods equipment copy empties when that copy goes,
+    /// even while another copy of the gun is carried, and comes back with that copy; a
+    /// second copy's slot does not count as "elsewhere" for it.
+    #[test]
+    fn an_equipment_copys_slot_goes_and_comes_back_with_that_copy() {
+        use crate::sim::test_world;
+        use fnv_sim::forms::BaseData;
+        use fnv_sim::inventory::Extra;
+
+        let gun = FormId(0x101);
+        let mut base = test_world::item_base(gun.0);
+        let BaseData::Item(item) = &mut base.data else { unreachable!() };
+        item.kind = ItemKind::Weapon;
+        let mut sim = test_world::sim(vec![base], Vec::new());
+        let w = &mut sim.world;
+        let (key_a, key_b) = ([0x11; 16], [0x22; 16]);
+        let copy = |key| Extra { equipment_id: Some(key), ..Extra::default() };
+        w.add_item_extra(PLAYER, gun, 1, copy(key_a)).unwrap();
+        w.add_item_extra(PLAYER, gun, 1, copy(key_b)).unwrap();
+        w.add_item(PLAYER, gun, 1).unwrap();
+        let slot_a = Slot { equipment_id: Some(key_a), ..Slot::new(gun.0, 0) };
+        let slot_b = Slot { equipment_id: Some(key_b), ..Slot::new(gun.0, 0) };
+        let mut h = Hotkeys::default();
+        h.0[0] = Some(slot_a);
+        h.0[1] = Some(slot_b);
+        let mut g = GoneHotkeys::default();
+        assert!(clear_gone(&mut h, &mut g, w).is_empty());
+
+        // Copy A sold: its slot empties though copy B and a plain gun are still carried.
+        let sold = w.inventory_mut(PLAYER).unwrap().take_at(gun, 1, Pick::row_unit(None, 0, Some(key_a)));
+        assert_eq!(sold.len(), 1, "copy A taken");
+        assert_eq!(clear_gone(&mut h, &mut g, w), vec![GoneChange::Emptied(0, slot_a)]);
+        assert_eq!((h.0[0], h.0[1]), (None, Some(slot_b)));
+        // Slot 2 holds copy B, which is not copy A: slot 1 still remembers A.
+        assert!(clear_gone(&mut h, &mut g, w).is_empty());
+        assert_eq!(g.0[0], Some(slot_a));
+        // Copy A bought back: back in slot 1.
+        w.add_item_extra(PLAYER, gun, 1, copy(key_a)).unwrap();
+        assert_eq!(clear_gone(&mut h, &mut g, w), vec![GoneChange::Restored(0, slot_a)]);
+        assert_eq!((h.0[0], h.0[1], g.0[0]), (Some(slot_a), Some(slot_b), None));
     }
 
     /// #9283, the owner 2026-12-21: a script that takes all the player's things and gives
