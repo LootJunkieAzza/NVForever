@@ -17,6 +17,8 @@ from a cited document or from compiling our own test scripts with xNVSE,
 [extender-compat.md](../design/extender-compat.md) §4.1). Version numbers are the
 xNVSE release a page says a feature arrived in.
 
+[observed: Nuclear Sunset A] WordleHack.esm and wGames.esm close continued timestamp sums on a separate line.
+
 ## 1. Where extender expressions are allowed
 
 The extender has its own expression compiler beside the GECK's [documented: Inline
