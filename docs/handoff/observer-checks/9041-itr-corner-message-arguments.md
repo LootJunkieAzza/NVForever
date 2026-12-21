@@ -19,3 +19,29 @@ and the frame number, then:
    six values (in particular what `type` and `meta` hold, whether an empty icon or sound
    is `""` or something else, and whether a sound is ever passed).
 3. Whether a duplicate `MessageEx "probe"` run twice in a row is sent twice.
+
+## Answer in part, 2026-12-20 (capture job o48a_itr_corner_and_version_9040_9041) [observed]
+
+Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9, JIP LN 57.30, the 10 official masters, the owner's ITR NVSE DLL (it registers `itr-nvse` 20203, check 9040), save nvftest.
+A handler `SetEventHandler "ITR:OnCornerMessage" (Begin Function {} …)` that counts its
+calls, then each call below from the console, with the count read in the same frame, 1, 2
+and 62 frames later:
+
+| Call | Count after it | When |
+|---|---|---|
+| `MessageEx "probe"` | +1 | already in the same frame |
+| `MessageExAlt 5 "alt probe"` | +1 | same frame |
+| `MessageEx "dup probe"` | +1 | same frame |
+| the same again | +1 | same frame |
+| `player.AddItem f 7` | +1 | same frame |
+| `SetStage VMS22 90` (Quest completed) | +1 | same frame |
+
+- ITR sends OnCornerMessage **in the frame the message is queued**, before the call returns
+  to the script, not on the next frame as NVForever does.
+- **MessageExAlt's message is sent too**: NVForever's "MessageExAlt's messages are not
+  sent" differs.
+- A duplicate `MessageEx` run twice in a row is sent twice. AddItem's notice and the quest's
+  "completed" notice are sent.
+- Not read: the six argument values. Handlers that stored them did not compile in the
+  capture's script compiler (a typed parameter list with locals or JIP AuxVar writes of
+  them); a person at the console with `PrintToConsole` in the handler reads them.
