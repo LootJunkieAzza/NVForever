@@ -872,6 +872,25 @@ pub struct Trade {
     /// there by a script): listed in its column and bought from after the stock. What the player
     /// sells still goes into [`Trade::stock`].
     pub also_from: Vec<FormId>,
+    /// One111's value vectors (type 1) of the weapons, by weapon base, as the scripts had
+    /// them when the trade opened (`fnv_game::Game::one111_vectors`): a weapon's value at
+    /// its condition is its Value times the vector there, in place of the condition
+    /// formula ([`Trade::worth`], ext-one111.md §3.1) [hypothesis].
+    pub value_vectors: BTreeMap<FormId, Vec<(f64, f64)>>,
+}
+
+/// One unit's value before a trade's multiplier ([`Row::worth`]), with One111's value
+/// vector ([`Trade::value_vectors`]) in place of the condition formula for a weapon that
+/// has one; the attached mods add their values as ever.
+pub fn worth_with_vectors(vectors: &BTreeMap<FormId, Vec<(f64, f64)>>, prices: &Prices, r: &Row) -> Option<f32> {
+    let m = r
+        .condition
+        .filter(|_| r.kind == Some(ItemKind::Weapon))
+        .and_then(|c| vectors.get(&r.item).and_then(|v| fnv_game::nvse_one111::vector_scale(v, f64::from(c.clamp(0.0, 1.0)))));
+    match m {
+        Some(m) => r.value.map(|v| v as f32 * m as f32 + r.mods_value as f32),
+        None => r.worth(prices),
+    }
 }
 
 /// Whether the merchant sells an item: `None` when it does, else the name of the service
@@ -917,6 +936,11 @@ impl Trade {
             Side::Player => self.mult_set[1].unwrap_or_else(|| self.prices.selling(self.skill, self.discount)),
             Side::Container => self.mult_set[0].unwrap_or_else(|| self.prices.buying(self.skill, self.discount)),
         }
+    }
+
+    /// One unit of a row's value before the trade's multiplier: [`worth_with_vectors`].
+    pub fn worth(&self, r: &Row) -> Option<f32> {
+        worth_with_vectors(&self.value_vectors, &self.prices, r)
     }
 
     /// The multipliers in use, buying and selling (GetBarterPriceMult).
@@ -1084,6 +1108,15 @@ pub struct MenuModel {
     /// The player's weight in red when taking the selected row would put them over (the
     /// tweak, set by `crate::tweaks`).
     pub warn_encumbrance: bool,
+    /// Rows show their "(n)" count (`crate::menu::look::row_text`); false while a script's
+    /// ToggleItemQuantitySuffix 1 holds (the Command Extender, set every frame by
+    /// `crate::menu::sync_ext_switches`) [hypothesis: 1 means off;
+    /// docs/spec-notes/ext-small.md, #9207].
+    pub quantity_suffix: bool,
+    /// A script's ToggleContainerMenuItemTransfer 1 holds (set the same way): the container
+    /// menu moves nothing, to the container or from it [hypothesis: 1 means off; design:
+    /// the command does nothing and says nothing; #9207].
+    pub transfer_off: bool,
     /// The player's encumbrance, or why it is unknown.
     pub encumbrance: Result<Encumbrance, String>,
     /// Heading: the container's or merchant's name, or "Inventory".
@@ -1482,6 +1515,7 @@ impl MenuModel {
             mult_set: [None; 2],
             hidden: BTreeMap::new(),
             also_from: Vec::new(),
+            value_vectors: BTreeMap::new(),
         });
         m.focus = Side::Player;
         m.refresh(world)?;
@@ -1500,6 +1534,15 @@ impl MenuModel {
     pub fn set_sells(&mut self, world: &mut World<'_>, sells: Sells) -> Result<(), SimError> {
         if let Some(t) = self.trade.as_mut() {
             t.sells = Some(sells);
+        }
+        self.refresh(world)
+    }
+
+    /// Price the weapons with One111's value vectors ([`Trade::value_vectors`]), and list
+    /// the trade again.
+    pub fn set_value_vectors(&mut self, world: &mut World<'_>, vectors: BTreeMap<FormId, Vec<(f64, f64)>>) -> Result<(), SimError> {
+        if let Some(t) = self.trade.as_mut() {
+            t.value_vectors = vectors;
         }
         self.refresh(world)
     }
@@ -1567,6 +1610,8 @@ impl MenuModel {
             free_item_price: 0.0,
             barter_kind_mults: None,
             warn_encumbrance: false,
+            quantity_suffix: true,
+            transfer_off: false,
             encumbrance: Err(String::new()),
             title,
             status: None,
@@ -2066,6 +2111,7 @@ impl MenuModel {
             t.purse[i] = t.caps_held(world, side)?;
             let mult = t.mult(side);
             let prices = t.prices;
+            let vectors = &t.value_vectors;
             let mut withheld = Vec::new();
             own[i] = l
                 .rows
@@ -2104,7 +2150,7 @@ impl MenuModel {
                         k.of(side == Side::Container, r.kind, water)
                     });
                     // The player's tweak puts a price on things that are worth nothing [design: docs/design/tweaks.md].
-                    r.price = r.worth(&prices).map(|v| v * kind * mult).map(|p| if p <= 0.0 && free_price > 0.0 { free_price } else { p });
+                    r.price = worth_with_vectors(vectors, &prices, &r).map(|v| v * kind * mult).map(|p| if p <= 0.0 && free_price > 0.0 { free_price } else { p });
                     r
                 })
                 .collect();
@@ -2416,6 +2462,13 @@ impl MenuModel {
                 }
             }
             Command::CommitBarter(_) | Command::CommitNormalBarter(_) | Command::Amount(_) | Command::AmountStep(_) | Command::AmountOk | Command::AmountCancel => {}
+            Command::One | Command::OneSingle | Command::Stack | Command::TakeAll | Command::StoreAll
+                if self.transfer_off && matches!(self.mode, Mode::Container(_)) =>
+            {
+                // ToggleContainerMenuItemTransfer 1: nothing moves, no prompt opens, and a
+                // Take All question asked before is taken back [hypothesis; #9207].
+                self.confirming_take_all = false;
+            }
             _ => {
                 // The player's Take All Confirmation tweak: the first Take All asks, the next
                 // does it; anything else takes the question back [design: docs/design/tweaks.md].
@@ -3022,6 +3075,8 @@ impl BarterKindMults {
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod one111_value_tests;
+#[cfg(test)]
 #[path = "model/ysi_categories_tests.rs"]
 mod ysi_categories_tests;
 #[cfg(test)]
@@ -3107,6 +3162,7 @@ pub fn report_trade_progress_fixture(step: usize) -> MenuModel {
         mult_set: [None; 2],
         hidden: BTreeMap::new(),
         also_from: Vec::new(),
+        value_vectors: Default::default(),
     };
     if step >= 1 {
         t.offered[0].insert((FormId(100), None, 0), 1);

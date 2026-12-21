@@ -1340,6 +1340,9 @@ pub(crate) fn vats_hold(vats: Option<&crate::vats_mode::VatsMode>, intent: &Move
 pub(crate) struct VatsWatch {
     from: Option<[f32; 3]>,
     shots: u32,
+    /// A script's `SetActorVelocity` dropped by the hold was logged since VATS opened: one
+    /// line a stay, not one a frame from a script that asks every frame.
+    script_dropped: bool,
 }
 
 impl VatsWatch {
@@ -1352,6 +1355,7 @@ impl VatsWatch {
             (None, true) => {
                 self.from = Some(feet);
                 self.shots = 0;
+                self.script_dropped = false;
                 let how = if held { "held still" } else { "free to walk" };
                 info!("vats mode: the player at ({:.0}, {:.0}, {:.0}), moving {speed:.0} units/s on opening ({how})", feet[0], feet[1], feet[2]);
             }
@@ -2059,6 +2063,11 @@ fn step(
         // nothing drawn between steps shifts when a menu opens or closes. (Zeroed, it drew
         // every actor, corpse and moved clutter at its pose before the last step under a
         // menu, and a frame later back where it was.)
+        // A one-frame script velocity override (`SetActorVelocity`) queued for the
+        // player or an actor is for a frame that does not step: dropped, so it does not
+        // fire on the first frame after the menu closes (#8370) [design].
+        phys.player_script_vel.clear();
+        clear_npc_script_vel(&mut phys.npcs);
         return;
     }
     // Measuring: the frame's time, always, for the physics rate's guard (`PhysRate`); with
@@ -2070,6 +2079,7 @@ fn step(
         // for by a test aid (the keys are read in `read_input`) asks to get up. A
         // knockback is dropped: not kept to push the player when it gets up.
         lunge.knock = None;
+        phys.player_script_vel.clear();
         if intent.forward != 0.0 || intent.right != 0.0 || intent.jump {
             seat.leave = true;
             intent.jump = false;
@@ -2077,12 +2087,18 @@ fn step(
         let p = &mut *phys;
         let n = p.stepper.advance(&p.world.params, time.delta_secs());
         let body = p.player.as_ref().map(|c| (at, c.params.radius, c.params.height));
+        if n > 0 {
+            apply_npc_script_z(&mut p.npcs);
+        }
         for _ in 0..n {
             let _tick = info_span!("phys::tick").entered();
             let began = meter.now();
             let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, body, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell, &mut jump_events);
             p.world.step();
             meter.tick(began, p.npcs.len(), listed);
+        }
+        if n > 0 {
+            clear_npc_script_vel(&mut p.npcs);
         }
         if let Some(c) = p.player.as_mut() {
             p.world.place_character(c, at);
@@ -2102,6 +2118,7 @@ fn step(
     }
     if noclip.0 && phys.player.is_some() {
         lunge.knock = None;
+        phys.player_script_vel.clear();
         // ToggleCollision: moved where the player asks, through everything; the cells
         // ahead load as the camera reaches them.
         let p = &mut *phys;
@@ -2112,6 +2129,9 @@ fn step(
         let c = p.player.as_mut().expect("placed");
         if let Some(f) = falls.as_deref_mut() {
             f.forget(c.id);
+        }
+        if n > 0 {
+            apply_npc_script_z(&mut p.npcs);
         }
         for _ in 0..n {
             let _tick = info_span!("phys::tick").entered();
@@ -2125,6 +2145,9 @@ fn step(
             let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, None, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell, &mut jump_events);
             p.world.step();
             meter.tick(began, p.npcs.len(), listed);
+        }
+        if n > 0 {
+            clear_npc_script_vel(&mut p.npcs);
         }
         if v != [0.0; 3] {
             player.placed = None;
@@ -2141,6 +2164,7 @@ fn step(
     // movement takes over on the next frame without it.
     if let (Some(d), true) = (root_motion.as_deref().and_then(|r| r.player_pass), phys.player.is_some()) {
         lunge.knock = None;
+        phys.player_script_vel.clear();
         intent.jump = false;
         player.placed = None;
         let p = &mut *phys;
@@ -2153,6 +2177,9 @@ fn step(
         // mod's path is kept.
         let steps = n.max(1);
         let part = [d[0] / steps as f32, d[1] / steps as f32, d[2] / steps as f32];
+        if n > 0 {
+            apply_npc_script_z(&mut p.npcs);
+        }
         for _ in 0..steps {
             let _tick = info_span!("phys::tick").entered();
             let began = meter.now();
@@ -2167,6 +2194,9 @@ fn step(
                 meter.tick(began, p.npcs.len(), listed);
             }
         }
+        if n > 0 {
+            clear_npc_script_vel(&mut p.npcs);
+        }
         p.player_lift.reset();
         inertia.reset();
         let feet = c.feet;
@@ -2175,8 +2205,12 @@ fn step(
     }
     // A frame with no player character or waiting for a cell is not a played frame for
     // `PhysLoad`: the meter is dropped without recording it.
+    // Nothing steps on these frames either: a pending `SetActorVelocity` override is
+    // dropped, not fired when the cell arrives, as in a menu (#8370) [design].
     let Some(feet) = phys.player.as_ref().map(|c| c.feet) else {
         meter.skip();
+        phys.player_script_vel.clear();
+        clear_npc_script_vel(&mut phys.npcs);
         return;
     };
     if !phys.ready_at(feet) {
@@ -2184,6 +2218,8 @@ fn step(
         // not reach the stepper; its remainder, and the drawn blend, stay as they were.
         meter.skip();
         status.waiting_frames += 1;
+        phys.player_script_vel.clear();
+        clear_npc_script_vel(&mut phys.npcs);
         return;
     }
     match fall_rule(feet, phys.terrain_z(feet[0], feet[1]), phys.placed_at) {
@@ -2200,16 +2236,17 @@ fn step(
             phys.place_player(at, 60.0, 1000.0);
         }
     }
-    if intent.forward != 0.0 || intent.right != 0.0 || intent.jump {
+    if intent.forward != 0.0 || intent.right != 0.0 || intent.jump || !phys.player_script_vel.is_empty() {
         // Moving by themselves: the player is no longer where the game put them.
         player.placed = None;
     }
     let p = &mut *phys;
     let dt = p.world.params.dt;
     let n = p.stepper.advance(&p.world.params, time.delta_secs());
+    let playing = *state.get() == PlayState::Playing;
     // A menu has no stance to ask for: the player's body keeps the height it had; the
     // others' bodies still follow theirs.
-    sync_sneak_heights(p, &mut intent, control.as_deref_mut(), *state.get() == PlayState::Playing);
+    sync_sneak_heights(p, &mut intent, control.as_deref_mut(), playing);
     let c = p.player.as_mut().expect("placed");
     inertia.check_game_placed(player.placed);
     inertia.check_placed(c.feet);
@@ -2228,6 +2265,30 @@ fn step(
         if !held.carry {
             lunge.owed = [0.0; 2];
         }
+        // Nor does a script's `SetActorVelocity` along the ground (#8370): the knockback
+        // it used to be was dropped here too. Its vertical axis stays, as a SetVel's up or
+        // down does: the hold is of the ground movement only [design].
+        if p.player_script_vel.drop_horizontal() && !watch.script_dropped {
+            watch.script_dropped = true;
+            info!("vats mode: a SetActorVelocity along the ground on the player is dropped: VATS holds the player still");
+        }
+    }
+    // One-frame script velocity overrides (`SetActorVelocity`): apply vertical
+    // once before the substeps (gravity takes it from there) and pass horizontal overrides
+    // into each substep so they replace rather than add to movement keys; the vertical one
+    // too, read only while swimming, where no gravity acts and each substep would set the
+    // stroke's speed over it; leave untouched on 0-substep frames (#8370).
+    let player_vel = if playing && n > 0 { p.player_script_vel } else { crate::phys::ScriptVelocity::default() };
+    if n > 0 {
+        if playing {
+            if let Some(vz) = player_vel.vertical() {
+                c.vertical_speed = vz;
+                if vz > 0.0 {
+                    c.grounded = false;
+                }
+            }
+        }
+        apply_npc_script_z(&mut p.npcs);
     }
     // The clip's travel owed, spread over this frame's steps (none: kept for the next).
     let carry = if n > 0 { lunge.owed.map(|o| o / (n as f32 * dt)) } else { [0.0; 2] };
@@ -2340,8 +2401,16 @@ fn step(
         let blocks_span = info_span!("phys::blocks").entered();
         let mut listed = None;
         let mut go = [vx, vy];
+        let mut player_ov = player_vel.horizontal();
         // A code mod's root motion (Code Mods 0.4) replaces the velocity the walking system asked for.
-        let mut walking: Vec<[f32; 2]> = p.npcs.iter().map(|(id, b)| root_motion.as_deref().and_then(|r| r.npcs.get(id).copied()).filter(|_| b.ch.grounded).unwrap_or(b.velocity)).collect();
+        let mut walking: Vec<([f32; 2], [Option<f32>; 2])> = p
+            .npcs
+            .iter()
+            .map(|(id, b)| {
+                let base = root_motion.as_deref().and_then(|r| r.npcs.get(id).copied()).filter(|_| b.ch.grounded).unwrap_or(b.velocity);
+                (base, b.script_vel.horizontal())
+            })
+            .collect();
         let mut pushed = [0.0f32; 2];
         c.passes_characters = blocks.is_some();
         for n in p.npcs.values_mut() {
@@ -2350,8 +2419,12 @@ fn step(
         if let Some(b) = blocks.as_deref_mut() {
             use crate::blocking::{clip, Block, Push, PLAYER};
             b.player_held = (b.player_held - dt).max(0.0);
+            let mut block_go = [player_ov[0].unwrap_or(go[0]), player_ov[1].unwrap_or(go[1])];
+            if player_ov.iter().any(Option::is_some) {
+                block_go = fnv_phys::clamp_char_horizontal(block_go);
+            }
             // Held by VATS, the player does not give way: the actors walk round them.
-            let standing = !held.on && go == [0.0, 0.0] && c.grounded && !c.swimming && b.player_held <= dt * 0.5;
+            let standing = !held.on && block_go == [0.0, 0.0] && c.grounded && !c.swimming && b.player_held <= dt * 0.5;
             let placed = b.list.len();
             let mut all = std::mem::take(&mut b.list);
             all.extend(p.npcs.values().map(|n| Block::character(n.ch.id, n.ch.feet, crate::blocking::walking_radius(n.ch.params.radius, p.actor_block_radii.get(&n.ch.id).copied()), n.ch.params.height, false)));
@@ -2361,15 +2434,25 @@ fn step(
             // the player, which their pushes move in this step.
             let mut pushes: Vec<Push> = Vec::new();
             let mut stopped = false;
-            for (v, n) in walking.iter_mut().zip(p.npcs.values()) {
-                let asked = *v;
+            for ((v, ov), n) in walking.iter_mut().zip(p.npcs.values()) {
+                let mut asked = [ov[0].unwrap_or(v[0]), ov[1].unwrap_or(v[1])];
+                if ov.iter().any(Option::is_some) {
+                    asked = fnv_phys::clamp_char_horizontal(asked);
+                }
                 let radius = crate::blocking::walking_radius(n.ch.params.radius, p.actor_block_radii.get(&n.ch.id).copied());
-                *v = if b.carried.contains(&n.ch.id) {
+                let clipped = if b.carried.contains(&n.ch.id) {
                     crate::blocking::clip_pushing_nobody(n.ch.id, asked, n.ch.feet, radius, n.ch.params.height, dt, &mut all)
                 } else {
                     clip(n.ch.id, asked, n.ch.feet, radius, n.ch.params.height, dt, &mut all, &mut pushes)
                 };
-                stopped |= *v != asked;
+                stopped |= clipped != asked;
+                for a in 0..2 {
+                    if ov[a].is_some() {
+                        ov[a] = Some(clipped[a]);
+                    } else {
+                        v[a] = clipped[a];
+                    }
+                }
             }
             b.steps_actor_blocked += u64::from(stopped);
             for push in pushes.iter().filter(|p| p.actor == PLAYER && !held.on) {
@@ -2379,11 +2462,18 @@ fn step(
             b.steps_pushing[1] += u64::from(!pushes.is_empty());
             b.steps_pushing[2] += u64::from(pushed != [0.0, 0.0]);
             b.pushes.extend(pushes);
-            go = [go[0] + pushed[0] / dt, go[1] + pushed[1] / dt];
-            let (asked, before) = (go, b.pushes.len());
-            go = clip(PLAYER, go, c.feet, c.params.radius, c.params.height, dt, &mut all, &mut b.pushes);
-            b.steps_blocked += u64::from(go != asked);
+            block_go = [block_go[0] + pushed[0] / dt, block_go[1] + pushed[1] / dt];
+            let (asked, before) = (block_go, b.pushes.len());
+            let clipped = clip(PLAYER, block_go, c.feet, c.params.radius, c.params.height, dt, &mut all, &mut b.pushes);
+            b.steps_blocked += u64::from(clipped != asked);
             b.steps_pushing[0] += u64::from(b.pushes.len() > before);
+            for a in 0..2 {
+                if player_ov[a].is_some() {
+                    player_ov[a] = Some(clipped[a]);
+                } else {
+                    go[a] = clipped[a];
+                }
+            }
             // The placed actors' blocks, moved by what pushed them, are kept.
             all.truncate(placed);
             b.list = all;
@@ -2404,7 +2494,7 @@ fn step(
         }
         let s = move_player_with_tracking(
             &mut p.world, c,
-            CharacterInput { velocity: go, jump: intent.jump && i == 0, vertical: vz, view },
+            CharacterInput { velocity: go, override_velocity: player_ov, override_vertical: player_vel.vertical(), jump: intent.jump && i == 0, vertical: vz, view },
             p2b_hooks.as_deref(),
         );
         jump_events.record(FormId::PLAYER_REF, &s);
@@ -2423,9 +2513,9 @@ fn step(
                 inertia.land(speed);
             }
         }
-        if !inertia.ground() || !c.grounded || c.swimming || d.auto_walk > 0.0 {
-            // Off the ground, in the water or switched off: the spring takes what the
-            // character did, so the ground picks up from there.
+        if !inertia.ground() || !c.grounded || c.swimming || d.auto_walk > 0.0 || !player_vel.is_empty() {
+            // Off the ground, in the water, switched off, or script-overridden: the spring
+            // takes what the character did, so the ground picks up from there.
             inertia.follow(c.velocity);
         }
         // The drawn body and view climb steps and bumps smoothly (`phys::step_lift`).
@@ -2472,6 +2562,14 @@ fn step(
     let _after = info_span!("phys::after").entered();
     if n > 0 {
         intent.jump = false;
+        clear_npc_script_vel(&mut p.npcs);
+    }
+    // The player's override, as the actors': gone after a stepped frame, and not kept
+    // through a frame the player does not move in (its own menu while the world goes on
+    // in a co-op game), so a `SetActorVelocity` from MenuMode never fires when the menu
+    // closes (#8370) [design].
+    if n > 0 || !playing {
+        p.player_script_vel.clear();
     }
     if let Some(from) = lunge.from.filter(|_| !lunge.carrying) {
         lunge.from = None;
@@ -2498,6 +2596,25 @@ fn step(
     }
 }
 
+/// Set the actors' pending vertical overrides, once before a frame's substeps; they stay
+/// pending until [`clear_npc_script_vel`] for [`move_npcs`], which passes them to swimmers.
+fn apply_npc_script_z(npcs: &mut std::collections::BTreeMap<u32, crate::phys::NpcBody>) {
+    for b in npcs.values_mut() {
+        if let Some(vz) = b.script_vel.vertical() {
+            b.ch.vertical_speed = vz;
+            if vz > 0.0 {
+                b.ch.grounded = false;
+            }
+        }
+    }
+}
+
+fn clear_npc_script_vel(npcs: &mut std::collections::BTreeMap<u32, crate::phys::NpcBody>) {
+    for b in npcs.values_mut() {
+        b.script_vel.clear();
+    }
+}
+
 /// The actors another system walks, by the velocity it gave each: their moves planned at
 /// once on the compute pool (`PhysWorld::plan_move`, which only reads the world), then put
 /// into the world in turn, as each would have been alone.
@@ -2505,7 +2622,7 @@ fn step(
 fn move_npcs(
     world: &mut fnv_phys::PhysWorld,
     npcs: &mut std::collections::BTreeMap<u32, crate::phys::NpcBody>,
-    walking: Vec<[f32; 2]>,
+    walking: Vec<([f32; 2], [Option<f32>; 2])>,
     mut falls: Option<&mut crate::falls::Falls>,
     fell: &mut MessageWriter<crate::falls::Fell>,
     mut p2b_hooks: Option<&mut crate::codemod_p2b::Phase2bEventQueue>,
@@ -2515,21 +2632,40 @@ fn move_npcs(
     let plan_span = info_span!("phys::npc_plan").entered();
     world.update_queries_for(fnv_phys::QueryConsumer::Npc);
     let reader = &*world;
-    let mut moving: Vec<(u32, &mut crate::phys::NpcBody, [f32; 2])> = npcs.iter_mut().zip(walking).map(|((&id, b), v)| (id, b, v)).collect();
-    let plan = |b: &mut crate::phys::NpcBody, v: [f32; 2]| {
-        b.prev_feet = b.ch.feet;
-        let was_footing = crate::phys::step_lift::footing(&b.ch);
-        let (s, push) = reader.plan_move(&mut b.ch, CharacterInput { velocity: v, jump: std::mem::take(&mut b.jump), ..Default::default() });
+    struct MovingNpc<'a> {
+        id: u32,
+        body: &'a mut crate::phys::NpcBody,
+        velocity: [f32; 2],
+        override_velocity: [Option<f32>; 2],
+    }
+    let mut moving: Vec<MovingNpc<'_>> = npcs
+        .iter_mut()
+        .zip(walking)
+        .map(|((&id, body), (velocity, override_velocity))| MovingNpc { id, body, velocity, override_velocity })
+        .collect();
+    let plan = |m: &mut MovingNpc<'_>| {
+        m.body.prev_feet = m.body.ch.feet;
+        let was_footing = crate::phys::step_lift::footing(&m.body.ch);
+        let (s, push) = reader.plan_move(
+            &mut m.body.ch,
+            CharacterInput {
+                velocity: m.velocity,
+                override_velocity: m.override_velocity,
+                override_vertical: m.body.script_vel.vertical(),
+                jump: std::mem::take(&mut m.body.jump),
+                ..Default::default()
+            },
+        );
         (was_footing, s, push)
     };
     let plans: Vec<_> = if moving.len() < PARALLEL_MOVES {
-        moving.iter_mut().map(|(_, b, v)| plan(b, *v)).collect()
+        moving.iter_mut().map(&plan).collect()
     } else {
-        moving.par_chunk_map_mut(ComputeTaskPool::get(), MOVE_CHUNK, |_, chunk| chunk.iter_mut().map(|(_, b, v)| plan(b, *v)).collect::<Vec<_>>()).into_iter().flatten().collect()
+        moving.par_chunk_map_mut(ComputeTaskPool::get(), MOVE_CHUNK, |_, chunk| chunk.iter_mut().map(&plan).collect::<Vec<_>>()).into_iter().flatten().collect()
     };
     drop(plan_span);
     let _apply = info_span!("phys::npc_apply").entered();
-    for ((id, b, _), (was_footing, s, push)) in moving.into_iter().zip(plans) {
+    for (MovingNpc { id, body: b, .. }, (was_footing, s, push)) in moving.into_iter().zip(plans) {
         world.apply_move(&b.ch, push);
         jump_events.record(FormId(id), &s);
         record_p2b_step(p2b_hooks.as_deref_mut(), FormId(id), dt, &b.ch, &s);
@@ -2563,7 +2699,7 @@ fn step_npcs_alone(
     use crate::blocking::{clip, Block, Push, PLAYER};
     let dt = world.params.dt;
     let mut listed = None;
-    let mut walking: Vec<[f32; 2]> = npcs.values().map(|b| b.velocity).collect();
+    let mut walking: Vec<([f32; 2], [Option<f32>; 2])> = npcs.values().map(|b| (b.velocity, b.script_vel.horizontal())).collect();
     for n in npcs.values_mut() {
         n.ch.passes_characters = blocks.is_some();
     }
@@ -2577,15 +2713,25 @@ fn step_npcs_alone(
         listed = Some(all.len());
         let mut pushes: Vec<Push> = Vec::new();
         let mut stopped = false;
-        for (v, n) in walking.iter_mut().zip(npcs.values()) {
-            let asked = *v;
+        for ((v, ov), n) in walking.iter_mut().zip(npcs.values()) {
+            let mut asked = [ov[0].unwrap_or(v[0]), ov[1].unwrap_or(v[1])];
+            if ov.iter().any(Option::is_some) {
+                asked = fnv_phys::clamp_char_horizontal(asked);
+            }
             let radius = crate::blocking::walking_radius(n.ch.params.radius, actor_block_radii.get(&n.ch.id).copied());
-            *v = if b.carried.contains(&n.ch.id) {
+            let clipped = if b.carried.contains(&n.ch.id) {
                 crate::blocking::clip_pushing_nobody(n.ch.id, asked, n.ch.feet, radius, n.ch.params.height, dt, &mut all)
             } else {
                 clip(n.ch.id, asked, n.ch.feet, radius, n.ch.params.height, dt, &mut all, &mut pushes)
             };
-            stopped |= *v != asked;
+            stopped |= clipped != asked;
+            for a in 0..2 {
+                if ov[a].is_some() {
+                    ov[a] = Some(clipped[a]);
+                } else {
+                    v[a] = clipped[a];
+                }
+            }
         }
         b.steps_actor_blocked += u64::from(stopped);
         pushes.retain(|p| p.actor != PLAYER);
@@ -2843,7 +2989,7 @@ mod tests {
                 ch.hold_when_idle_static = i % 2 == 0;
                 phys.npcs.insert(id, crate::phys::NpcBody {
                     prev_feet: ch.feet, standing_height: ch.params.height, ch,
-                    velocity: [0.0; 2], jump: false, sink: 0.0, lift: Default::default(), sneak_crouch: false,
+                    velocity: [0.0; 2], script_vel: Default::default(), jump: false, sink: 0.0, lift: Default::default(), sneak_crouch: false,
                 });
             }
             phys.world.step();
@@ -2875,7 +3021,7 @@ mod tests {
                 for (i, body) in npcs.values_mut().enumerate() {
                     body.jump = *frame == 75 && i.is_multiple_of(2);
                 }
-                move_npcs(world, npcs, (0..n).map(|i| velocity(i, *frame)).collect(), Some(&mut falls), &mut fell, None, dt, &mut jump_events);
+                move_npcs(world, npcs, (0..n).map(|i| (velocity(i, *frame), [None; 2])).collect(), Some(&mut falls), &mut fell, None, dt, &mut jump_events);
                 world.step();
                 *frame += 1;
             });
@@ -3269,6 +3415,173 @@ mod tests {
             assert_eq!(p.draw_alpha(), before, "{state:?}");
             assert!((before - 0.4).abs() < 1e-5);
         }
+    }
+
+    /// #8370: a `SetActorVelocity` override queued while a menu is open (the player's and
+    /// an actor's) is dropped on that frame, not carried to the first frame after the menu
+    /// closes. Made-up values.
+    #[test]
+    fn script_velocity_overrides_from_a_menu_do_not_carry_over() {
+        for state in [PlayState::Menu, PlayState::Dialogue, PlayState::Loading] {
+            let mut app = App::new();
+            let player = Player { heading: 0.0, pitch: 0.0, eye_height: 120.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None };
+            let mut phys = PhysState::default();
+            let ch = phys.world.add_character(FormId::PLAYER_REF.0, fnv_phys::CharacterParams::default(), [0.0, 0.0, 10.0]);
+            phys.player = Some(ch);
+            let npc_id = 0x7701;
+            let npc_ch = phys.world.add_character(npc_id, fnv_phys::CharacterParams::default(), [100.0, 0.0, 10.0]);
+            let standing_height = npc_ch.params.height;
+            phys.npcs.insert(
+                npc_id,
+                crate::phys::NpcBody {
+                    prev_feet: npc_ch.feet,
+                    ch: npc_ch,
+                    velocity: [0.0; 2],
+                    script_vel: crate::phys::ScriptVelocity::default(),
+                    jump: false,
+                    sink: 0.0,
+                    lift: Default::default(),
+                    standing_height,
+                    sneak_crouch: false,
+                },
+            );
+            assert!(phys.apply_script_velocity(FormId::PLAYER_REF.0, [Some(240.0), None, Some(130.0)]));
+            assert!(phys.apply_script_velocity(npc_id, [None, Some(-60.0), None]));
+            app.insert_resource(State::new(state))
+                .insert_resource(crate::script_draw::tests::play_over(&[]))
+                .insert_resource(SPEEDS)
+                .insert_resource(player)
+                .insert_resource(phys)
+                .init_resource::<Time>()
+                .init_resource::<MoveIntent>()
+                .init_resource::<Status>()
+                .init_resource::<crate::furniture::PlayerSeat>()
+                .init_resource::<NoClip>()
+                .init_resource::<Lunge>()
+                .init_resource::<crate::inertia::MovementInertia>()
+                .add_message::<crate::rumble::Landed>()
+                .add_message::<crate::falls::Fell>()
+                .add_message::<jump_event::JumpStarted>()
+                .add_systems(Update, step);
+            app.update();
+            let p = app.world().resource::<PhysState>();
+            assert!(p.player_script_vel.is_empty(), "{state:?}: the player's override is dropped");
+            assert!(p.npcs[&npc_id].script_vel.is_empty(), "{state:?}: the actor's override is dropped");
+            assert_eq!(p.player.as_ref().unwrap().vertical_speed, 0.0, "{state:?}: nothing applied");
+        }
+    }
+
+    /// A physics world with the player and one actor, each with a pending
+    /// `SetActorVelocity` override (made-up values); the actor's id.
+    fn phys_with_script_overrides() -> (PhysState, u32) {
+        let mut phys = PhysState::default();
+        let ch = phys.world.add_character(FormId::PLAYER_REF.0, fnv_phys::CharacterParams::default(), [0.0, 0.0, 10.0]);
+        phys.player = Some(ch);
+        let npc_id = 0x7701;
+        let npc_ch = phys.world.add_character(npc_id, fnv_phys::CharacterParams::default(), [100.0, 0.0, 10.0]);
+        let standing_height = npc_ch.params.height;
+        phys.npcs.insert(
+            npc_id,
+            crate::phys::NpcBody {
+                prev_feet: npc_ch.feet,
+                ch: npc_ch,
+                velocity: [0.0; 2],
+                script_vel: crate::phys::ScriptVelocity::default(),
+                jump: false,
+                sink: 0.0,
+                lift: Default::default(),
+                standing_height,
+                sneak_crouch: false,
+            },
+        );
+        assert!(phys.apply_script_velocity(FormId::PLAYER_REF.0, [Some(240.0), None, Some(130.0)]));
+        assert!(phys.apply_script_velocity(npc_id, [None, Some(-60.0), None]));
+        (phys, npc_id)
+    }
+
+    /// The step system alone in `state`, over `phys` (no frame time: nothing steps).
+    fn step_app(state: PlayState, phys: PhysState) -> App {
+        let mut app = App::new();
+        let player = Player { heading: 0.0, pitch: 0.0, eye_height: 120.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None };
+        app.insert_resource(State::new(state))
+            .insert_resource(crate::script_draw::tests::play_over(&[]))
+            .insert_resource(SPEEDS)
+            .insert_resource(player)
+            .insert_resource(phys)
+            .init_resource::<Time>()
+            .init_resource::<MoveIntent>()
+            .init_resource::<Status>()
+            .init_resource::<crate::furniture::PlayerSeat>()
+            .init_resource::<NoClip>()
+            .init_resource::<Lunge>()
+            .init_resource::<crate::inertia::MovementInertia>()
+            .add_message::<crate::rumble::Landed>()
+            .add_message::<crate::falls::Fell>()
+            .add_message::<jump_event::JumpStarted>()
+            .add_systems(Update, step);
+        app
+    }
+
+    /// #8370: while the player waits for the cell underfoot nothing steps, so a pending
+    /// override (the player's and an actor's) is dropped, not fired when the cell arrives.
+    #[test]
+    fn script_velocity_overrides_while_waiting_for_a_cell_do_not_carry_over() {
+        let (phys, npc_id) = phys_with_script_overrides();
+        // No cell loaded: the player's cell is not ready.
+        let mut app = step_app(PlayState::Playing, phys);
+        app.update();
+        assert_eq!(app.world().resource::<Status>().waiting_frames, 1, "the frame waited for its cell");
+        let p = app.world().resource::<PhysState>();
+        assert!(p.player_script_vel.is_empty());
+        assert!(p.npcs[&npc_id].script_vel.is_empty());
+        assert_eq!(p.player.as_ref().unwrap().vertical_speed, 0.0, "nothing applied");
+    }
+
+    /// #8370: a vertical override reaches a swimmer, the player and an actor, for the one
+    /// stepped frame; the swimming rule would set its own speed over the character's.
+    #[test]
+    fn a_vertical_script_velocity_moves_swimmers_for_one_frame() {
+        let (mut phys, npc_id) = phys_with_script_overrides();
+        phys.space = crate::phys::cells::Space::Interior(7);
+        phys.cells.insert(crate::phys::cells::PhysCell::Interior(7), crate::phys::LoadedCell::default());
+        phys.world.set_water(fnv_phys::WaterArea::Interior, Some(500.0));
+        phys.player.as_mut().unwrap().swimming = true;
+        phys.npcs.get_mut(&npc_id).unwrap().ch.swimming = true;
+        assert!(phys.apply_script_velocity(npc_id, [None, None, Some(-70.0)]));
+        let dt = phys.world.params.dt;
+        let mut app = step_app(PlayState::Playing, phys);
+        let mut tick = || {
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(dt));
+            app.update();
+            let p = app.world().resource::<PhysState>();
+            let (c, n) = (p.player.as_ref().unwrap(), &p.npcs[&npc_id].ch);
+            assert!(c.swimming && n.swimming);
+            [(c.feet[2], c.vertical_speed), (n.feet[2], n.vertical_speed)]
+        };
+        let [player, npc] = tick();
+        assert_eq!((player.1, npc.1), (130.0, -70.0));
+        assert!((player.0 - 10.0 - 130.0 * dt).abs() < 0.01 && (npc.0 - 10.0 + 70.0 * dt).abs() < 0.01, "{player:?} {npc:?}");
+        // The next frame has no override: both stay at their depth.
+        let [player2, npc2] = tick();
+        assert_eq!((player2.1, npc2.1), (0.0, 0.0));
+        assert!((player2.0 - player.0).abs() < 0.01 && (npc2.0 - npc.0).abs() < 0.01, "{player2:?} {npc2:?}");
+    }
+
+    /// #8370: in its own menu while another co-op player keeps the world going, the player
+    /// stands, so its override is dropped; the actors' are kept for their next step.
+    #[test]
+    fn a_coop_menu_drops_the_players_override_and_keeps_the_actors() {
+        let (mut phys, npc_id) = phys_with_script_overrides();
+        phys.space = crate::phys::cells::Space::Interior(7);
+        phys.cells.insert(crate::phys::cells::PhysCell::Interior(7), crate::phys::LoadedCell::default());
+        let mut app = step_app(PlayState::Menu, phys);
+        app.insert_resource(crate::coop_hold::CoopHold::of(&[false], true));
+        app.update();
+        assert_eq!(app.world().resource::<Status>().waiting_frames, 0, "the cell was ready: the frame went on");
+        let p = app.world().resource::<PhysState>();
+        assert!(p.player_script_vel.is_empty(), "the player's override is dropped");
+        assert_eq!(p.npcs[&npc_id].script_vel, crate::phys::ScriptVelocity { axes: [None, Some(-60.0), None] }, "the actor's is kept");
+        assert_eq!(p.player.as_ref().unwrap().vertical_speed, 0.0, "nothing applied to the player");
     }
 
     /// #2201: at the default Vertical Sensitivity (1) the mouse and the right stick turn the
@@ -3695,6 +4008,7 @@ mod tests {
                 prev_feet: companion_ch.feet,
                 ch: companion_ch,
                 velocity: [0.0; 2],
+                script_vel: Default::default(),
                 jump: false,
                 sink: 0.0,
                 lift: Default::default(),

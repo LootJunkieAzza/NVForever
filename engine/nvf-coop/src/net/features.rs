@@ -29,6 +29,7 @@ pub fn feature_name(id: u32) -> Option<&'static str> {
         7518 => Some("Party Force Greet"),
         7747 => Some("Revive Prompt"),
         ITEM_USE => Some("Item Use Animations"),
+        7759 => Some("Enemy Health"),
         7760 => Some("Map Travel"),
         7761 => Some("Item Transfers"),
         7763 => Some("Blocking Sync"),

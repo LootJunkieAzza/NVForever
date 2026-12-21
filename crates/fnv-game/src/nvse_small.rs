@@ -113,11 +113,11 @@ pub struct SmallState {
     /// not claiming NVR parity; #6754).
     pub nvr_float_settings: HashMap<(String, String), f64>,
     pub nvr_string_settings: HashMap<(String, String), String>,
-    /// SetFOVRatio's `current fov` and `strength`, for the engine's aiming field of view
-    /// (follow-up: the engine does not read it yet).
+    /// SetFOVRatio's `current fov` and `strength`, read by the engine's aiming field of
+    /// view (`Combat::sight_fov_with`; #9194).
     pub fov_ratio: Option<(f64, f64)>,
-    /// Command Extender's switches, for the engine's menus and muzzle flashes
-    /// (follow-up: the engine does not read them yet).
+    /// Command Extender's switches, for the engine's menus and muzzle flashes. The
+    /// menus read the first two (nvf-play `crate::menu::sync_ext_switches`, #9207).
     pub container_transfer_off: bool,
     pub quantity_suffix_off: bool,
     pub muzzle_lights_off: bool,
@@ -244,6 +244,23 @@ impl Game<'_> {
         for (k, field) in ["nw_cell_x", "nw_cell_y", "se_cell_x", "se_cell_y"].iter().enumerate() {
             match crate::nvse::record_value(self, w, "MNAM", field) {
                 Some(XVal::Num(x)) => out[k] = x as i32,
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+
+    /// The map cells SetWorldspaceMapBounds set on a worldspace (north-west X and Y,
+    /// south-east X and Y), or `None` while the record's own MNAM stands: the Pip-Boy's
+    /// map reads the record once and applies this on top (#9195) [design].
+    pub fn world_map_bounds_override(&self, w: FormId) -> Option<[i32; 4]> {
+        if self.field_overrides.is_empty() {
+            return None;
+        }
+        let mut out = [0; 4];
+        for (k, field) in ["nw_cell_x", "nw_cell_y", "se_cell_x", "se_cell_y"].iter().enumerate() {
+            match self.field_overrides.get(&(w, format!("MNAM/{field}"))) {
+                Some(XVal::Num(x)) => out[k] = *x as i32,
                 _ => return None,
             }
         }
@@ -501,8 +518,8 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             zero
         }
         // `current strength`: kept for the engine's aiming field of view, "WeaponFOV +
-        // ((Current - 75) * (Ratio))" [documented: SetFOVRatio; follow-up: the engine's
-        // aiming camera does not read it yet].
+        // ((Current - 75) * (Ratio))" [documented: SetFOVRatio; the engine's aiming field
+        // of view applies it: Combat::sight_fov_with, #9194].
         "setfovratio" => {
             g.small.fov_ratio = Some((num(args, 0, 75.0), num(args, 1, 0.0).clamp(0.0, 1.0)));
             zero
@@ -848,8 +865,8 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             list(g, out)
         }
         // `world nwX nwY seX seY`: the worldspace's map cells (WRLD MNAM), read by every
-        // reader of the record [documented: SetWorldspaceMapBounds; follow-up: the
-        // engine's Pip-Boy map reads its bounds once].
+        // reader of the record [documented: SetWorldspaceMapBounds]; the Pip-Boy's map
+        // takes them through `world_map_bounds_override` (#9195).
         "setworldspacemapbounds" => {
             if let Some(w) = form(args, 0).filter(|&w| g.data.sigs.get(&w).is_some_and(|s| s == b"WRLD")) {
                 for (k, field) in ["nw_cell_x", "nw_cell_y", "se_cell_x", "se_cell_y"].iter().enumerate() {
