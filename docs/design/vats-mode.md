@@ -521,7 +521,16 @@ marks) or if he dies. i dont want the player to get stuck in vats" [design].
   the controller's classic screen, where B is also the screen's Return, only returns; its
   release opens no Pip-Boy and its hold switches no flashlight, and the next press out
   of the mode opens the Pip-Boy as usual [design, #2311: B, a controller's back button,
-  left Dead Eye and opened the Pip-Boy on its release; Tab the same]. The
+  left Dead Eye and opened the Pip-Boy on its release; Tab the same]. On the
+  controller's classic screen its own buttons (A accepts, B returns, Y is the special
+  attack, the right trigger marks; `vats_mode::SCREEN_BUTTONS`) are the screen's alone:
+  while it is up, and after it goes until let go, no other control bound to one of
+  them acts, so B leaving the screen with Sneak bound to B keeps the player crouched;
+  only V.A.T.S. itself still reads its button (`vats_mode::ScreenButtons`, held in
+  `ControlInput`, worked out in `PreUpdate` before any control is read) [design,
+  #9251: B left the screen and stood a sneaking player up; how the original treats a
+  control bound to the screen's buttons is not known, observer check
+  `docs/handoff/observer-checks/9251-vats-b-and-sneak.md`]. The
   check runs in `read_keys`, before activation, so the same frame's E
   reaches the target. Use, Block, V, movement, looking and Toggle POV stay the mode's
   or go on as before. Log: `vats mode: off (…; Wait pressed)`, the control's name from
@@ -553,9 +562,11 @@ player gives way, `crate::blocking`), a blow's knockback and an attack clip's tr
   firing is the player's own, §11.5). Then the inertia comes to rest at once, the
   player's block does not give way to walking actors and is not pushed, a knockback is
   dropped (log `vats mode: a knockback on the player is dropped …`) and a ranged
-  attack's clip travel is dropped. Melee keeps its teleport and its swing's carry, which
-  are the attack's own. Falling and swimming keep their own rules [hypothesis: the
-  original lets a fall go on; observer check 8919].
+  attack's clip travel is dropped. A script's `SetActorVelocity` on the player is dropped
+  along the ground too, with one log line a stay, and keeps its vertical axis (#8370)
+  [design: as the knockback it was before it became a one-frame override]. Melee keeps
+  its teleport and its swing's carry, which are the attack's own. Falling and swimming
+  keep their own rules [hypothesis: the original lets a fall go on; observer check 8919].
 - **Log** (`player::VatsWatch`, the frame after each): `vats mode: the player at (x, y, z),
   moving N units/s on opening (held still | free to walk)`, `vats mode: shot K: the player
   D units from where VATS opened, moving N units/s`, and `vats mode: closing: the player
