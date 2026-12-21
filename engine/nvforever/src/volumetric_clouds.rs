@@ -2867,7 +2867,13 @@ fn sync_sun_lab(
         if let Some(m) = dome.single().ok().and_then(|h| sky.get(&h.0)) {
             let light = m.extension.light;
             let live = buffers.get(&m.extension.smooth_sun).and_then(|b| b.cast_slice::<[f32; 4]>()).and_then(|v| v.first());
-            if let Some(d) = live.filter(|_| light.sun_dir.w > 0.0 && light.params.w > 1.5) {
+            // Only while the sun gives light: at night (no sun colour) the softened disc draws
+            // nothing, and leaving it out keeps `next` the same from frame to frame, so the
+            // material is not rewritten every frame the smooth sun moves [design: jojokengly's
+            // review of #8453; binding the smooth-sun buffer to the proxy would remove the
+            // daytime rewrite too].
+            let sun_lit = light.sun.truncate().max_element() > 0.0;
+            if let Some(d) = live.filter(|_| light.sun_dir.w > 0.0 && sun_lit && light.params.w > 1.5) {
                 next.flags.w = f32::from(sun_lab());
                 next.disc_dir = if d[3] > 0.5 { Vec4::from_array(*d) } else { light.sun_dir };
                 next.disc_rgb = light.sun;
