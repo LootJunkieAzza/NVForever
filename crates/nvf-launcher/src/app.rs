@@ -14,6 +14,7 @@ use crate::theme;
 use crate::tools::{self, Tool};
 use crate::update::{self, Msg, Phase};
 
+mod mods_warning;
 mod pictures;
 mod themes;
 use nvf_settings_layout::menu;
@@ -339,6 +340,7 @@ pub struct App {
     conflicts_selected_only: bool,
     /// The share of the page's width the mod list takes (`[Launcher] ModsSplit`).
     mods_split: f32,
+    warning: mods_warning::Warning,
     /// Ctrl+F asked for the mod search box this frame.
     find_focus: bool,
     /// The Log tab's text, read from `mods.log` when the tab opens or Reload is pressed.
@@ -1048,6 +1050,7 @@ impl App {
             mod_jump: false,
             conflicts_selected_only: false,
             mods_split: MODS_SPLIT_DEFAULT,
+            warning: Default::default(),
             find_focus: false,
             mod_log: None,
             overwrite_list: None,
@@ -1218,6 +1221,8 @@ impl App {
         };
         // The INI first: the mod list's sync needs its game folder.
         app.reload_ini();
+        let mo2 = mods_warning::mo2_start(fnv_install::mo2::usvfs_loaded(), std::env::args_os().skip(1));
+        app.warning = mods_warning::Warning::new(&app.ini_text, Channel::this(), version(), mo2, app.shot.is_some());
         app.theme_test_open();
         // Before anything reads the mods folder: finish what an install cut off by a crash left.
         app.recover_installs();
@@ -1385,8 +1390,13 @@ impl App {
     }
 
     fn set_launcher_key(&mut self, key: &str, value: &str) {
+        let _ = self.try_set_launcher_key(key, value);
+    }
+
+    fn try_set_launcher_key(&mut self, key: &str, value: &str) -> Result<(), String> {
         let r = self.write_ini(|t| ini_set(&t, LAUNCHER, key, value));
-        self.after_write(r, None);
+        self.after_write(r.clone(), None);
+        r
     }
 
     fn after_write(&mut self, r: Result<(), String>, done: Option<&str>) {
@@ -2044,22 +2054,51 @@ impl eframe::App for App {
         self.bottom_bar(ui, ctx, running);
         self.nav(ui);
         self.test_shot(ctx);
-        self.update_window(ctx, running);
-        self.switch_window(ctx);
-        self.remove_nightly_window(ctx);
-        self.pick_window(ctx);
-        self.reports_window(ctx, running);
-        self.dlss_licence_window(ctx);
-        #[cfg(windows)]
-        self.ffx_licence_window(ctx);
-        self.installer_window(ctx);
-        self.keep_quit_window(ctx);
-        self.theme_editor_window(ctx);
-        self.theme_popup_window(ctx);
+        // A drop can be the first visit to Mods. Resolve it before scheduling dialogs.
         self.take_dropped(ctx);
+        let pending = self.page == Page::Mods && self.warning.pending();
+        let warning_first = pending && self.warning.ready(self.open_dialogs());
+        if !pending || self.warning.waiting_for(mods_warning::Dialog::Update) {
+            self.update_window(ctx, running);
+        }
+        if !pending || self.warning.waiting_for(mods_warning::Dialog::Switch) {
+            self.switch_window(ctx);
+        }
+        if !pending || self.warning.waiting_for(mods_warning::Dialog::RemoveNightly) {
+            self.remove_nightly_window(ctx);
+        }
+        if !pending || self.warning.waiting_for(mods_warning::Dialog::Pick) {
+            self.pick_window(ctx);
+        }
+        self.reports_window(ctx, running);
+        if !pending || self.warning.waiting_for(mods_warning::Dialog::Dlss) {
+            self.dlss_licence_window(ctx);
+        }
+        #[cfg(windows)]
+        if !pending || self.warning.waiting_for(mods_warning::Dialog::Ffx) {
+            self.ffx_licence_window(ctx);
+        }
+        if !pending || self.warning.waiting_for(mods_warning::Dialog::Installer) {
+            self.installer_window(ctx);
+        }
+        self.keep_quit_window(ctx);
+        if !pending || self.warning.waiting_for(mods_warning::Dialog::Editor) {
+            self.theme_editor_window(ctx);
+        }
+        if !pending || self.warning.waiting_for(mods_warning::Dialog::Popup) {
+            self.theme_popup_window(ctx);
+        }
         egui::CentralPanel::default().frame(Frame::new().fill(theme::clear(theme::p().bg)).inner_margin(Margin::symmetric(16, 8))).show(ui, |ui| theme::backed(ui, theme::p().bg, |ui| match self.page {
             Page::Home => self.home_page(ui),
             Page::Settings => self.settings_page(ui),
+            Page::Mods if self.warning.pending() => {
+                let rect = ui.available_rect_before_wrap();
+                ui.add_enabled_ui(false, |ui| self.mods_page(ui));
+                ui.painter().rect_filled(rect, 0.0, egui::Color32::from_black_alpha(115));
+                if warning_first {
+                    self.show_warning(ui.ctx(), rect);
+                }
+            }
             Page::Mods => self.mods_page(ui),
             Page::CodeMods => {
                 self.code_mods.page(ui, self.home.as_ref(), &self.ini_text);
@@ -2086,14 +2125,28 @@ impl eframe::App for App {
                 });
             }
         }));
-        self.separator_window(ctx);
-        self.quick_window(ctx);
-        self.manual_window(ctx);
-        self.backup_cut_window(ctx);
+        if !pending || self.warning.waiting_for(mods_warning::Dialog::Separator) {
+            self.separator_window(ctx);
+        }
+        if !pending || self.warning.waiting_for(mods_warning::Dialog::Quick) {
+            self.quick_window(ctx);
+        }
+        if !pending || self.warning.waiting_for(mods_warning::Dialog::Manual) {
+            self.manual_window(ctx);
+        }
+        if !pending || self.warning.waiting_for(mods_warning::Dialog::Backup) {
+            self.backup_cut_window(ctx);
+        }
         self.master_ask_window(ctx);
-        self.tool_edit_window(ctx);
-        self.path_box_window(ctx);
-        self.intro_window(ctx);
+        if !pending || self.warning.waiting_for(mods_warning::Dialog::Tool) {
+            self.tool_edit_window(ctx);
+        }
+        if !pending || self.warning.waiting_for(mods_warning::Dialog::Path) {
+            self.path_box_window(ctx);
+        }
+        if !pending || self.warning.waiting_for(mods_warning::Dialog::Intro) {
+            self.intro_window(ctx);
+        }
         // Last, after everything that can draw a link (a post's Markdown is in the central
         // panel): egui's own link opening would skip the https rule.
         for url in take_links(ctx) {
@@ -4235,6 +4288,7 @@ impl App {
     }
 
     fn enter_mods(&mut self) {
+        self.warning.enter(self.open_dialogs());
         self.load_mods();
         let gone = self.refresh_profile_list();
         self.refresh_owned_profiles();
@@ -4548,7 +4602,7 @@ impl App {
     fn mods_page_body(&mut self, ui: &mut egui::Ui) {
         // From the last folder scan and the rows as they are now: no file is read here.
         self.origins = plugin_origins(&self.mod_rows, &self.row_plugins, &self.loose_plugins);
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+        if ui.is_enabled() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
             self.find_focus = true;
         }
         self.mods_toolbar(ui);
@@ -6570,6 +6624,10 @@ impl App {
         if self.page != Page::Mods {
             self.page = Page::Mods;
             self.enter_mods();
+        }
+        if self.warning.pending() {
+            self.message = Some(("Dismiss the warning on Mods, then drop the files again.".into(), false));
+            return;
         }
         let mut sources = Vec::new();
         for i in 0..n {
