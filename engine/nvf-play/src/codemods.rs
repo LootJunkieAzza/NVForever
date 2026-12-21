@@ -2,6 +2,9 @@
 
 use bevy::prelude::*;
 pub use fnv_codemod as host_api;
+pub use fnv_codemod::surface_weather::{SurfaceWeatherLayer, SurfaceWeatherSample, WaterImpulse};
+mod surface_weather;
+pub use surface_weather::SurfaceWeatherBridge;
 use fnv_codemod::{Discovery, DiscoveryOptions, GameTime, Host, PinnedPackage, Plan, Settings};
 use fnv_game::{functions::codemod::ParamKind, game::RunCtx, Game};
 use fnv_install::EngineHome;
@@ -206,7 +209,10 @@ pub struct Launch {
     phase3h: Option<crate::codemod_p3h::Phase3hBridge>,
     audio_live: Option<crate::codemod_audio_live::AudioLiveBridge>,
     phase4a: Option<crate::codemod_p4a::Phase4aBridge>,
+    surface_weather: Option<SurfaceWeatherBridge>,
     phase4b: Option<crate::codemod_p4b::Phase4bBridge>,
+    phase4c_procedural: Option<crate::codemod_p4c_procedural::Phase4cProceduralBridge>,
+    phase4c_bridge: Option<crate::codemod_p4c_bridge::Phase4cBridge>,
     /// Set by developer mode's first refresh: a mod switched on keeps running whatever
     /// permissions it asks for now, without a new approval (#8186).
     keep_approvals: bool,
@@ -387,7 +393,10 @@ impl Launch {
             phase3h: None,
             audio_live: None,
             phase4a: None,
+            surface_weather: None,
             phase4b: None,
+            phase4c_procedural: None,
+            phase4c_bridge: None,
             keep_approvals: false,
             refresh_key: None,
             bad_refresh_key: None,
@@ -397,6 +406,11 @@ impl Launch {
         launch.read_developer_keys();
         launch.resolve();
         Some(launch)
+    }
+
+    /// Only prewarm offscreen world pipelines for a selected RTT guest.
+    pub fn uses_render_cameras(&self) -> bool {
+        self.plan.order.iter().any(|id| self.discovery.packages[id].manifest.permissions.contains("render.rtt"))
     }
 
     /// Load order and frame budget when the plan includes a visual guest.
@@ -545,6 +559,7 @@ impl Launch {
         if let Some(bridge) = self.phase4b.clone() {
             self.set_phase4b_bridge(bridge);
         }
+        self.sync_phase4c_bridge_policies();
         Ok(())
     }
 
@@ -704,6 +719,10 @@ impl Launch {
         self.phase4a.as_ref()
     }
 
+    pub fn set_surface_weather_bridge(&mut self, bridge: SurfaceWeatherBridge) {
+        self.surface_weather = Some(bridge);
+    }
+
     pub fn set_phase4b_bridge(&mut self, bridge: crate::codemod_p4b::Phase4bBridge) {
         for (id, package) in &self.discovery.packages {
             bridge.register_package_root(id.clone(), package.folder().to_path_buf());
@@ -713,6 +732,100 @@ impl Launch {
 
     pub fn phase4b_bridge(&self) -> Option<&crate::codemod_p4b::Phase4bBridge> {
         self.phase4b.as_ref()
+    }
+
+    pub fn set_phase4c_procedural_bridge(
+        &mut self,
+        bridge: crate::codemod_p4c_procedural::Phase4cProceduralBridge,
+    ) {
+        self.phase4c_procedural = Some(bridge);
+    }
+
+    pub fn phase4c_procedural_bridge(
+        &self,
+    ) -> Option<&crate::codemod_p4c_procedural::Phase4cProceduralBridge> {
+        self.phase4c_procedural.as_ref()
+    }
+
+    pub fn set_phase4c_bridge(&mut self, bridge: crate::codemod_p4c_bridge::Phase4cBridge) {
+        self.phase4c_bridge = Some(bridge);
+        self.sync_phase4c_bridge_policies();
+    }
+
+    pub fn phase4c_bridge(&self) -> Option<&crate::codemod_p4c_bridge::Phase4cBridge> {
+        self.phase4c_bridge.as_ref()
+    }
+
+    /// Synchronize every discovered mod's persisted opt-in network approval into `Phase4cBridge`.
+    pub fn sync_phase4c_bridge_policies(&self) {
+        let Some(bridge) = &self.phase4c_bridge else {
+            return;
+        };
+        for (id, package) in &self.discovery.packages {
+            if !package.manifest.has_network_permissions() {
+                continue;
+            }
+            let approved = self.network_approved(id);
+            bridge.set_mod_policy(id, &package.manifest.network.allow_hosts, approved);
+        }
+    }
+
+    /// Canonical approval signature for a mod's `[network].allow_hosts`.
+    /// Changing `allow_hosts` in a mod update changes this signature and automatically
+    /// invalidates any prior approval.
+    pub(crate) fn network_approval_signature(&self, id: &str) -> Option<String> {
+        let package = self.discovery.packages.get(id)?;
+        if !package.manifest.has_network_permissions() {
+            return None;
+        }
+        let sig = package.manifest.network_hosts_signature();
+        Some(if sig.is_empty() {
+            "__none__".to_owned()
+        } else {
+            sig
+        })
+    }
+
+    pub(crate) fn network_hosts_display(&self, id: &str) -> Option<String> {
+        let package = self.discovery.packages.get(id)?;
+        if !package.manifest.has_network_permissions() {
+            return None;
+        }
+        let sig = package.manifest.network_hosts_signature();
+        Some(if sig.is_empty() {
+            "(none declared in [network].allow_hosts)".to_owned()
+        } else {
+            sig.replace(',', ", ")
+        })
+    }
+
+    /// Strictly OFF by default (`false`). Returns `true` ONLY if the player explicitly
+    /// approved this mod's exact current `[network].allow_hosts` set in `codemods.ini`.
+    pub fn network_approved(&self, id: &str) -> bool {
+        let Some(sig) = self.network_approval_signature(id) else {
+            return false;
+        };
+        self.ini.network_approved(id, &sig)
+    }
+
+    pub fn set_network_approved(
+        &mut self,
+        id: &str,
+        approved_sig: Option<&str>,
+    ) -> std::io::Result<()> {
+        let home = self
+            .home
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("no code-mod settings home"))?;
+        let expected = self
+            .network_approval_signature(id)
+            .ok_or_else(|| std::io::Error::other("code mod does not request network permissions"))?;
+        if approved_sig.is_some_and(|sig| sig != expected) {
+            return Err(std::io::Error::other("code-mod network allow_hosts changed"));
+        }
+        self.ini = preferences::Ini::set_network_approved(home, id, approved_sig)?;
+        self.sync_phase4c_bridge_policies();
+        Ok(())
     }
 
     pub(crate) fn phase2d_bridge(&self) -> Option<&crate::codemod_p2d::Phase2dBridge> {
@@ -987,6 +1100,7 @@ pub(crate) struct Session {
     load_order: Vec<String>,
     dependents: BTreeMap<String, Vec<String>>,
     phase3g: Option<crate::codemod_p3g::Phase3gBridge>,
+    pub(crate) live_pipboy_page: Option<u16>,
     engine_frame: Option<u32>,
 }
 
@@ -1018,6 +1132,7 @@ impl Session {
             load_order: Vec::new(),
             dependents: BTreeMap::new(),
             phase3g: launch.and_then(|l| l.phase3g.clone()),
+            live_pipboy_page: None,
             engine_frame: None,
         });
         if let Some(launch) = launch {
@@ -1096,8 +1211,21 @@ impl Session {
                             host.set_phase4a_host(Arc::new(bridge.clone()))
                                 .expect("fresh code-mod host has no guests");
                         }
+                        if let Some(bridge) = &launch.surface_weather {
+                            host.set_surface_weather(bridge.0.clone())
+                                .expect("fresh code-mod host has no guests");
+                        }
                         if let Some(bridge) = &launch.phase4b {
                             host.set_phase4b_host(Arc::new(bridge.clone()))
+                                .expect("fresh code-mod host has no guests");
+                        }
+                        if let Some(bridge) = &launch.phase4c_procedural {
+                            host.set_phase4c_procedural_host(Arc::new(bridge.clone()))
+                                .expect("fresh code-mod host has no guests");
+                        }
+                        if let Some(bridge) = &launch.phase4c_bridge {
+                            launch.sync_phase4c_bridge_policies();
+                            host.set_phase4c_bridge_host(Arc::new(bridge.clone()))
                                 .expect("fresh code-mod host has no guests");
                         }
                         host.begin_frame(game_time(game, &game.world));

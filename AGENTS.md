@@ -257,6 +257,42 @@ shows Title Case); notes within 200 characters. **NVF Features** holds only what
 named: for a bigger gameplay change, *recommend* that tab to the owner and never move a row
 there without their word. The layout, notes and slider checks fail when a row breaks this.
 
+## Code Mods hooks on major engine changes
+
+When adding a new engine subsystem or making a major change to an existing one (rendering,
+lighting/post-processing, weather, cameras, audio, animation/locomotion, physics, AI,
+HUD/menus, or DevTools/world editing), check whether Code Mods should be able to read,
+react to, or override it. High-value hooks include live world/cell and placement editing,
+shader/material/weather/post-FX parameters, camera and first-person mounts, actor,
+animation and AI overrides, UI/HUD overlays, and audio.
+
+- **Expose clean opt-in seams, not internal hacks.** Prefer bounded, owner-scoped state
+  queries, lifecycle events, and transactional overrides (with rollback on guest error and
+  clean teardown on mod unload or save restore) over exposing raw Bevy/ECS internals. Keep
+  bridges beside the subsystem (`engine/nvf-play/src/codemods/`,
+  `engine/nvforever/src/codemod_*.rs`), reset stateful hooks on save load,
+  `Moment::Restart` and exterior worldspace changes, and register a save hook only when
+  persistence is explicitly desired.
+- **Keep vanilla unchanged and zero-cost when unused.** Every new hook must default to off:
+  when no loaded mod requests the capability or activates the override, vanilla gameplay,
+  rendering, GPU buffer uploads, and frame time stay unchanged.
+- **Follow API versioning and capability rules.** Never change a frozen API line (today
+  only `0.1`), and keep changes to the released unstable lines (`0.2`–`0.3.1`) additive
+  where you can; put new domains or breaking shapes in the current development line
+  (`0.4`: `schemas/codemod/`, `crates/nvforever-codemod`, `crates/fnv-codemod`,
+  `crates/fnv-codemod/assets/nvforever.d.luau`, and `docs/codemods/`). Gate write/override
+  hooks behind least-privilege manifest permissions and clamp untrusted guest inputs.
+- **Sync tests, docs, and Wasm artifacts.** Update `docs/codemods/`, `nvforever.d.luau`,
+  and host tests; if WIT or the bundled Luau host changes, rebuild `luau_host.wasm` and
+  run `python -m unittest discover -s tools/codemod_wasm` and
+  `python -m unittest discover -s tools/codemods/tests`.
+- **Keep PRs focused.** Small bug fixes and internal refactors do not need new Code Mod
+  surface. If a major engine PR is already large, either leave a clean resource/bridge seam
+  in `nvf-play`/`nvforever` and open a linked follow-up issue for the Code Mods hook, or
+  split the Code Mods exposure into a stacked PR. A missing hook is never a reason to hold
+  a bug fix. Ask the owner in `docs/owner-review.md` before adding a new permission class
+  or capability domain.
+
 ## Commits
 
 End commit messages with the session's attribution lines and sign them off

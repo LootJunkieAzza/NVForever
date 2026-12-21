@@ -51,13 +51,13 @@ Not known: whether anything is left to search, whether the explosion depends on 
   flagged Disable (stage flag 2), naming an explosion and a debris with a count; the `DEST`
   health equals the creature's DATA health:
   - ceiling turrets (`CrTurretCeiling01`-`03`, `RobcoTurretCeiling`, `L38TurretCeiling01`,
-    `V34TurretCeiling01`): `EyebotExplosion` (0x7078A, "Eyebot Death Explosion") and 3
+    `V34TurretCeiling01`): `EyebotExplosion` (0x7078A) and 3
     `RobotGoreBits01` (0xB8FF4);
   - floor turrets Mark II and IV (`CrTurret01`, `CrTurret02`, `RCTurret01`, Hoover Dam's
     `VHDNCRTurret01`-`03`): the same explosion, 3 pieces; Mark VI and up (`CrTurret03`,
     `SVFloorTurret`, `FFEnclaveCampTurret`, `CampSearchlightTurret` and the `DLC03…` Mark
     VI-VIII): the same explosion, 5 pieces; `NVCrTurret03Steel` (Hidden Valley):
-    `HVTurretExplosion` (0xCDA77, "Turret Explosion"), 5 pieces;
+    `HVTurretExplosion` (0xCDA77), 5 pieces;
   - three Brotherhood/Outcast/Enclave Mark IVs (`CrTurret02Steel`/`Outcast`/`Enclave`) have
     the `DEST` header and no stage.
   The other creatures with destruction data: eyebots (`CrEyebotEnclave`, `CrEyebotCombat`,
