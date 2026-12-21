@@ -5217,6 +5217,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn indoor_hours_do_not_consume_weather_rolls() {
+        let (mut sky, regions) = region_test_sky();
+        sky.place_outdoors(&regions, 11, 150.0, 150.0);
+        sky.climate.volatility = 255;
+        sky.set_interior(Some(Default::default()));
+        let (source, hour) = sky.hour_index_now();
+        sky.hour_index = Some((source, hour - 6));
+        let rng = sky.rng;
+        sky.follow_climate(true);
+        assert_eq!(sky.rng, rng);
+        assert_eq!(sky.hour_index, Some((source, hour)));
+
+        sky.set_interior(None);
+        sky.hour_index = Some((source, hour - 1));
+        sky.follow_climate(true);
+        assert_ne!(sky.rng, rng);
+    }
+
     // Synthetic region and weather fixtures [design, #2531; no game data].
     fn region_test_sky() -> (SkyState, Vec<RegionWeather>) {
         let mut sky = sky_started_on_held();
