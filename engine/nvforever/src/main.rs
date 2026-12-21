@@ -1984,7 +1984,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let mut opened = if stock_benchmark {
         world::open_plugins(&args.plugins, |n| fnv_install::plugins::plugin_path_in(args.data(), &[], n))
     } else if mo2.is_some() {
-        world::open_plugins(&args.plugins, |n| fnv_install::plugins::plugin_path_in(args.data(), &mods, n))
+        let found = fnv_install::plugins::PluginRoots::new(args.data(), &mods);
+        world::open_plugins(&args.plugins, |n| found.path(n))
     } else {
         let layered = fnv_install::plugins::layered_plugin_files(&launcher_layers, mods_dir.is_dir().then_some(mods_dir.as_path()));
         let link_into = mods_dir.is_dir().then_some(mods_dir.as_path());

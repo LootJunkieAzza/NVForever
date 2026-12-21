@@ -555,6 +555,42 @@ pub fn plugin_path_in(data: &Path, roots: &[PathBuf], name: &str) -> PathBuf {
     roots.iter().find_map(|r| child_ci(r, name)).or_else(|| child_ci(data, name)).unwrap_or_else(|| data.join(name))
 }
 
+/// The top entries of an MO2 profile's mod roots, read once instead of once per plugin
+/// (from forever-sunset e31025169).
+pub struct PluginRoots {
+    data: PathBuf,
+    roots: Vec<PathBuf>,
+    /// Lowercase name to the entry of the highest root that has it, and that root.
+    first: std::collections::HashMap<String, (PathBuf, PathBuf)>,
+}
+
+impl PluginRoots {
+    /// `roots` highest precedence first.
+    pub fn new(data: &Path, roots: &[PathBuf]) -> Self {
+        let mut first = std::collections::HashMap::new();
+        for root in roots {
+            let Ok(entries) = std::fs::read_dir(root) else { continue };
+            for e in entries.flatten() {
+                first.entry(e.file_name().to_string_lossy().to_ascii_lowercase()).or_insert_with(|| (e.path(), root.clone()));
+            }
+        }
+        Self { data: data.to_path_buf(), roots: roots.to_vec(), first }
+    }
+
+    /// The file to open for `name`, as [`plugin_path_in`] finds it.
+    pub fn path(&self, name: &str) -> PathBuf {
+        // A name with a folder in it is not an entry of a root: asked the long way.
+        if name.contains(['/', '\\']) {
+            return plugin_path_in(&self.data, &self.roots, name);
+        }
+        match self.first.get(&name.to_ascii_lowercase()) {
+            // The exact name when that root has it (two cases of a name can share a folder).
+            Some((found, root)) => Some(root.join(name)).filter(|p| p.exists()).unwrap_or_else(|| found.clone()),
+            None => child_ci(&self.data, name).unwrap_or_else(|| self.data.join(name)),
+        }
+    }
+}
+
 /// The plugin files of the enabled mod layers, by lowercase name, for a start through the
 /// launcher. `layers` come lowest priority first, as `--mod-layer` gives them. A name is
 /// taken from the **highest** layer that has it. Inside one layer, a plugin is found as the
@@ -1052,7 +1088,29 @@ mod layered_plugin_tests {
 
 #[cfg(test)]
 mod mo2_plugin_tests {
-    use super::plugin_path_in;
+    use super::{plugin_path_in, PluginRoots};
+
+    #[test]
+    fn listing_the_roots_once_finds_what_asking_name_by_name_finds() {
+        let t = std::env::temp_dir().join(format!("nvf-plugin-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let (high, low, data) = (t.join("mods/High"), t.join("mods/Low"), t.join("Data"));
+        for d in [&high, &low, &data] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(high.join("Both.esp"), "x").unwrap();
+        std::fs::write(low.join("Both.esp"), "x").unwrap();
+        std::fs::write(low.join("Low.esm"), "x").unwrap();
+        std::fs::write(data.join("Game.esm"), "x").unwrap();
+        let roots = vec![t.join("mods/Missing"), high.clone(), low.clone()];
+        let found = PluginRoots::new(&data, &roots);
+        for name in ["Both.esp", "both.ESP", "Low.esm", "game.esm", "Absent.esp"] {
+            let (a, b) = (found.path(name), plugin_path_in(&data, &roots, name));
+            assert_eq!(a.to_string_lossy().to_ascii_lowercase(), b.to_string_lossy().to_ascii_lowercase(), "{name}");
+        }
+        assert!(found.path("Both.esp").starts_with(&high));
+        let _ = std::fs::remove_dir_all(&t);
+    }
 
     #[test]
     fn mo2_roots_are_read_at_their_top_only() {
