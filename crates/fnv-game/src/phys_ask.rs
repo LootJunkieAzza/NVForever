@@ -16,6 +16,13 @@ pub trait PhysAsk {
     /// `r`'s physics now, as the engine tells it each frame (`Game::set_phys_view`);
     /// `None` when it is not in the physics world.
     fn view(&self, r: FormId) -> Option<PhysView>;
+
+    /// `r`'s character velocity now (game units per second, world axes, a pending
+    /// `SetActorVelocity` override laid over it); `None` when `r` has no character in the
+    /// physics world (#8370).
+    fn velocity(&self, _r: FormId) -> Option<[f32; 3]> {
+        None
+    }
 }
 
 thread_local! {
@@ -62,6 +69,16 @@ pub fn view(r: FormId) -> Option<Option<PhysView>> {
         // SAFETY: set by `with_phys`, whose borrow is live while the pointer is set.
         let a = unsafe { &*p };
         a.view(r)
+    })
+}
+
+/// The lent answerer's character velocity of `r`: `None` without an answerer,
+/// `Some(None)` when `r` has no character.
+pub fn velocity(r: FormId) -> Option<Option<[f32; 3]>> {
+    PHYS.with(|c| c.get()).map(|p| {
+        // SAFETY: as in `view`.
+        let a = unsafe { &*p };
+        a.velocity(r)
     })
 }
 
