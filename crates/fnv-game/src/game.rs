@@ -6284,6 +6284,11 @@ impl<'a> Game<'a> {
         if self.udf.len() >= MAX_UDF_DEPTH {
             return Err(format!("more than {MAX_UDF_DEPTH} nested user-defined function calls"));
         }
+        // SetScriptDisabled holds a function script too: NS QuickSelect switches BATH's
+        // hotkey functions off with it (from forever-sunset ed8545d08).
+        if !self.lambda_slots.contains_key(&id) && self.other.jip10.disabled_scripts.contains(&FormId(id)) {
+            return Ok(XVal::Num(0.0));
+        }
         let data = self.data;
         let opts = self.opts();
         let self_ref = match on {
