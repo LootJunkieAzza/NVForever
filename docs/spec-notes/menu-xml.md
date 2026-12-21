@@ -856,13 +856,14 @@ Shiftclicked, Ref, Input, Hotrect, Wheelmoved pages and "Tutorial: Understanding
   and does not swallow the clicks of the rows inside it [design: the vanilla and mod menus
   wrap their rows in `<clipwindow>` hotrects without `target` — dialog_menu's `DM_TopicList`
   (dialogue-menu.md, by fnvtool), a mod menu's window — and making those targets would take
-  the pointer away from the rows; #6529 review]. An explicitly targeted tile also takes the
-  pointer over a no-`target` hotrect wherever the two overlap, even when the hotrect is drawn
-  over it or contains it: a no-`target` hotrect fills in where no explicit target lies and
-  does not cover the rows and tabs inside it or under it [design: #6529 review; the Stats and
-  Map menu layouts wrap rows in no-`target` hotrects (`stats_genrep_container`,
-  `MM_WorldMap_ParentImage`) that must not take the pointer from the target rows and tabs
-  (`fnv_ui::input::top_hit` ranks an explicit target first)]. One behaviour this changes: on
+  the pointer away from the rows; #6529 review]. An explicitly targeted tile takes the
+  pointer over a no-`target` hotrect only where that hotrect contains it (a wrapper
+  around rows or tabs: the Stats and Map menu layouts wrap rows in no-`target` hotrects
+  (`stats_genrep_container`, `MM_WorldMap_ParentImage`) that must not take the pointer from
+  the target rows and tabs) [design: #6529 review; `fnv_ui::input::top_hit`]. A no-`target`
+  hotrect drawn over an explicit target (MCM's Scale buttons at depth 17 over the rows
+  beneath) does not contain it, so the depth decides and the button takes the pointer
+  [#6529 peer review]. A no-`target` hotrect fills in where no explicit target lies. One behaviour this changes: on
   main a `_PCButton_<key>` could pulse any `<hotrect>` without `target`; now a `<clipwindow>`
   hotrect without `target` cannot be pulsed. No known menu binds a key to a window, so this
   only matters if one does. A target hotrect's children stay targets of it however the

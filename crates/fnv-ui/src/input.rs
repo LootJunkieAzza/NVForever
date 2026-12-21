@@ -205,10 +205,10 @@ pub fn targets(ui: &Ui, t: TileId) -> bool {
     // rows inside are read through, not a button in its own right (dialog_menu's
     // DM_TopicList, a mod menu's window), and making it a target would swallow the
     // clicks of the rows inside it (#6529 review: the container case). Every other
-    // kind still needs the trait. Where an explicitly targeted tile overlaps one of
-    // these no-target hotrects, the explicit target takes the pointer ([`top_hit`]):
-    // the hotrect fills in where no explicit target lies and does not cover the rows
-    // and tabs inside it or drawn under it (#6529 review; the Stats and Map menus).
+    // kind still needs the trait. A no-target hotrect wrapper that contains an explicit
+    // target hands it the pointer ([`top_hit`]): the Stats and Map menus wrap rows
+    // in such hotrects (#6529 review). A no-target hotrect drawn over an explicit target
+    // keeps the pointer by its depth (MCM's Scale buttons, #6529 peer review).
     let tile = ui.tile(t);
     if tile.kind == "hotrect"
         && tile.get("target").is_none()
@@ -334,7 +334,8 @@ pub struct HitCandidate {
     pub depth: f64,
     /// Its target comes from an explicit `target` trait on the tile or a target hotrect
     /// above it, not from the no-`target` hotrect default in [`targets`]. An explicit
-    /// target takes the pointer over a default one where they overlap.
+    /// target takes the pointer over a no-`target` hotrect that contains it (a
+    /// wrapper, [`HitCandidate::contains`], #6529).
     pub explicit_target: bool,
     /// Drawing order, the tie's break.
     pub order: usize,
@@ -346,20 +347,36 @@ impl HitCandidate {
         self.clip.map_or(self.area, |c| c.intersect(self.area))
     }
 
+    /// Whether this candidate's reachable area holds the other's centre: a no-`target`
+    /// hotrect wrapper around an explicit target (#6529 review).
+    fn contains(&self, other: &HitCandidate) -> bool {
+        let outer = self.region();
+        let inner = other.region();
+        outer.contains((inner.left + inner.width / 2.0, inner.top + inner.height / 2.0))
+    }
+
     fn under_point(&self, at: (f64, f64)) -> bool {
         self.area.contains(at) && self.clip.is_none_or(|c| c.contains(at))
     }
 }
 
-/// The tile a list of one menu's candidates has on top at `at`. An explicit target takes
-/// the pointer over a no-`target` hotrect, however they are drawn relative to each other
-/// (it does not cover rows or tabs inside it or under it, #6529 review); otherwise the
-/// highest `depth`, a tie going to the later order.
+/// The tile a list of one menu's candidates has on top at `at`. The highest `depth` wins, a
+/// tie going to the later order; an explicit target takes the pointer over a no-`target`
+/// hotrect only where that hotrect contains it (a wrapper around rows or tabs, #6529
+/// review). A no-`target` hotrect drawn over an explicit target does not contain it, so the
+/// depth decides: MCM's Scale buttons (depth 17) take the pointer over the rows beneath
+/// them (#6529 peer review).
 pub fn top_hit(ui: &Ui, candidates: &[HitCandidate], at: (f64, f64)) -> Option<Hit> {
-    let top = candidates.iter().filter(|c| c.under_point(at) && ui.is_live(c.under)).max_by(|a, b| {
-        a.explicit_target.cmp(&b.explicit_target).then(a.depth.total_cmp(&b.depth)).then(a.order.cmp(&b.order))
-    })?;
-    top.event.filter(|&t| ui.is_live(t)).map(|tile| Hit { under: top.under, tile })
+    let live: Vec<&HitCandidate> = candidates.iter().filter(|c| c.under_point(at) && ui.is_live(c.under)).collect();
+    let top = live.iter().copied().max_by(|a, b| a.depth.total_cmp(&b.depth).then(a.order.cmp(&b.order)))?;
+    // A no-`target` hotrect wrapper that contains an explicit target hands the pointer
+    // to the best explicit target inside it; a hotrect over the target does not.
+    let chosen = if top.explicit_target {
+        top
+    } else {
+        live.iter().copied().filter(|c| c.explicit_target && top.contains(c)).max_by(|a, b| a.depth.total_cmp(&b.depth).then(a.order.cmp(&b.order))).unwrap_or(top)
+    };
+    chosen.event.filter(|&t| ui.is_live(t)).map(|tile| Hit { under: chosen.under, tile })
 }
 
 /// Every tile of `menu` the pointer can hit as the tree stands now: live, shown, a target and
@@ -1023,6 +1040,29 @@ mod tests {
         // The explicit button wins over the no-target wrapper containing it.
         let h = hit(&ui, &[menu], (270.0, 90.0), &no_measure).unwrap();
         assert_eq!(h.tile, id(&ui, "CoverMenu/Button"), "the explicit child takes the pointer over the wrapper");
+    }
+
+    /// #6529 (review): explicit-first applies only where the no-`target` hotrect contains the
+    /// explicit target. A no-`target` hotrect drawn over an explicit target (MCM's Scale
+    /// buttons at depth 17 over the rows beneath) does not contain it, so depth decides and
+    /// the button takes the pointer.
+    #[test]
+    fn a_higher_depth_no_target_hotrect_over_an_explicit_target_takes_the_pointer() {
+        let src = MemSource::default().with(
+            "m.xml",
+            r#"<menu name="ButtonMenu">
+              <hotrect name="Row"> <target>&true;</target> <x> 0 </x> <y> 0 </y> <width> 300 </width> <height> 40 </height> <depth> 0 </depth> </hotrect>
+              <hotrect name="Button"> <x> 10 </x> <y> 5 </y> <width> 50 </width> <height> 20 </height> <depth> 2 </depth> </hotrect>
+            </menu>"#,
+        );
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&src, "m.xml").unwrap();
+        ui.update();
+        let h = hit(&ui, &[menu], (30.0, 20.0), &no_measure).unwrap();
+        assert_eq!(h.tile, id(&ui, "ButtonMenu/Button"), "the higher-depth no-target button takes the pointer over the explicit row");
+        // Outside the button the row still takes the pointer.
+        let h = hit(&ui, &[menu], (200.0, 20.0), &no_measure).unwrap();
+        assert_eq!(h.tile, id(&ui, "ButtonMenu/Row"), "the row takes the pointer where the button is not");
     }
 
     #[test]
