@@ -635,7 +635,12 @@ in the 5C captures (layer5-captures.md §5) unless tagged:
   Fail flag is applied after its script [hypothesis on the order].
 - **Complete and Fail Quest flags both set completed** (GetQuestCompleted 1) and do not
   stop the quest; only a script's StopQuest does (VMS22, VMS16 stage 110).
-- **A Fail Quest stage on a quest already completed leaves it completed** [observed: a
+- **A Fail Quest stage on a quest already completed leaves it completed** [observed:
+  capture job o47b_fail_after_complete_8576, 2026-12-20: VMS22 90 then 100 and
+  NVDLC02MS02 100 then NVDLC02MQ04 10 read GetQuestCompleted 1, GetQuestFailed 0; VMS16
+  110 then 100 stays failed (GetQuestFailed 1); MS02 still reads GetQuestRunning 1 after
+  its stage 255, whose script has no StopQuest; observer check
+  8576-fail-stage-after-complete. Before that: a
   player's account of the original, #8576, Honest Hearts: Bighorners of the Eastern
   Virgin, turned in, stays completed when Crush the White Legs begins; hypothesis: that
   the fail flag is the step the original leaves out]. The data [observed: `fnvtool
