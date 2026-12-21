@@ -195,6 +195,16 @@ impl CharacterParams {
 pub struct CharacterInput {
     /// Desired horizontal velocity (x, y), units/s.
     pub velocity: [f32; 2],
+    /// Per-axis horizontal velocity override (x, y), units/s (`None` uses normal movement
+    /// rules). Replaces the computed horizontal velocity on that axis for this step rather
+    /// than adding to movement keys (e.g. script `SetActorVelocity`) [design].
+    pub override_velocity: [Option<f32>; 2],
+    /// Vertical velocity override while swimming, units/s (positive up): replaces
+    /// [`swim_vertical`]'s speed for this step, which otherwise replaces any speed set on
+    /// the character before it. Not read out of the water, where the caller sets
+    /// [`Character::vertical_speed`] once and gravity takes it from there. What the game
+    /// does with a script's `SetActorVelocity` on a swimmer is not known [design].
+    pub override_vertical: Option<f32>,
     pub jump: bool,
     /// Desired vertical velocity while swimming, units/s (positive up), e.g. the forward
     /// speed times the sine of the view pitch: the game swims along the view [observed,
@@ -1224,7 +1234,10 @@ impl PhysWorld {
                 c.vertical_speed = (2.0 * g * (c.params.jump_height * c.params.swim_jump_mult).max(0.0)).sqrt();
                 jump_started = c.vertical_speed > 0.0;
             } else if !explicit_motion && pending_imp.is_none() {
-                c.vertical_speed = swim_vertical(&c.params, c.feet[2], s, input.vertical, dt);
+                c.vertical_speed = input
+                    .override_vertical
+                    .and_then(crate::movement_mod::clamp_char_axis)
+                    .unwrap_or_else(|| swim_vertical(&c.params, c.feet[2], s, input.vertical, dt));
             }
         }
         let jumping = !c.swimming && input.jump && c.grounded && !launched_up;
@@ -1400,6 +1413,16 @@ impl PhysWorld {
                 air::air_step(c.velocity, key, c.air_full, dt)
             }
         };
+        let mut overridden = false;
+        for (dst, src) in horizontal.iter_mut().zip(input.override_velocity) {
+            if let Some(v) = src.and_then(crate::movement_mod::clamp_char_axis) {
+                *dst = v;
+                overridden = true;
+            }
+        }
+        if overridden {
+            horizontal = crate::movement_mod::clamp_char_horizontal(horizontal);
+        }
         if impulse_xy != [0.0, 0.0] {
             let summed = [
                 (f64::from(horizontal[0]) + f64::from(impulse_xy[0])) as f32,
@@ -1991,7 +2014,13 @@ impl PhysWorld {
             swimming: c.swimming,
             touched,
         };
-        let stuck_npc = c.hold_when_stuck && sweeps >= CONTROLLER_SWEEPS && c.feet == start_feet && c.grounded && !c.swimming && !jumping;
+        let stuck_npc = c.hold_when_stuck
+            && input.override_velocity == [None, None]
+            && sweeps >= CONTROLLER_SWEEPS
+            && c.feet == start_feet
+            && c.grounded
+            && !c.swimming
+            && !jumping;
         // `settle` computes `moved.translation.z -= d * k` in Rapier units and converts back via
         // `/ k`, which can jitter `c.feet[2]` by ~1e-6 on a stationary flat floor; allow a tiny
         // sub-millimetre tolerance when checking whether the step stood still [design].
@@ -2000,6 +2029,7 @@ impl PhysWorld {
             && (c.feet[2] - start_feet[2]).abs() <= 1e-3;
         let stuck_same_input = !stuck_npc
             && c.hold_when_stuck_same_input
+            && input.override_velocity == [None, None]
             && (sweeps >= CONTROLLER_SWEEPS || wedged_from.is_some())
             && stood_still
             && c.grounded
@@ -2009,6 +2039,7 @@ impl PhysWorld {
             && !stuck_same_input
             && c.hold_when_idle_static
             && input.velocity == [0.0, 0.0]
+            && input.override_velocity == [None, None]
             && c.velocity == [0.0, 0.0]
             && !jumping
             && c.grounded
@@ -2084,6 +2115,7 @@ impl PhysWorld {
             || !same_dir
             || !support_alive
             || input.jump
+            || input.override_velocity.iter().any(Option::is_some)
             || c.swimming
             || !c.grounded
             || c.feet != held.feet
