@@ -202,6 +202,7 @@ type StagedSimUpdate = (Option<[f32; 3]>, Option<Vec<u8>>);
 /// restores the registries and drops the events.
 #[derive(Default)]
 struct Transaction {
+    weather: crate::surface_weather::Pending,
     undo: Vec<Undo>,
     actions: Vec<ScopeAction>,
     staged_state_sets: BTreeSet<(String, String)>,
@@ -236,6 +237,7 @@ struct Transaction {
 
 /// Registries and adapter shared by every store of one host.
 pub struct ScopeState {
+    pub(super) weather: Option<crate::surface_weather::SurfaceWeather>,
     layers: LayeredModifierRegistry<ScopeTarget, f64>,
     handles: OwnedHandleRegistry,
     adapter: Box<dyn ScopeAdapter>,
@@ -297,6 +299,7 @@ impl ScopeState {
             audio_live_rules: AudioLiveRuleTracker::default(),
             new_sounds_this_frame: BTreeMap::new(),
             phase4a: None,
+            weather: None,
             phase4b: None,
             phase4c_procedural: None,
             phase4c_bridge: None,
@@ -1060,6 +1063,10 @@ impl ScopeState {
         self.interop.drain_pending_topics()
     }
 
+    pub(super) fn player_view(&self) -> Option<crate::phase3c::PlayerView> {
+        self.phase3c.as_deref()?.player_view()
+    }
+
     pub(super) fn shader_budget(&self) -> crate::phase3c::ShaderBudget {
         self.phase3c.as_deref().map(|host| host.shader_budget()).unwrap_or_default()
     }
@@ -1453,9 +1460,23 @@ impl ScopeState {
         }
     }
 
+    pub(super) fn surface_request(
+        &mut self,
+        owner: &OwnerScope,
+        op: &str,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>, &'static str> {
+        let weather = self.weather.as_ref().ok_or("surface weather unavailable")?;
+        let tx = self.open.get_mut(owner).ok_or("no active guest transaction")?;
+        weather.request(owner, &mut tx.weather, op, bytes)
+    }
+
     /// Publish `owner`'s staged changes to the adapters in exact chronological order.
     pub(super) fn commit(&mut self, owner: &OwnerScope) {
         if let Some(transaction) = self.open.remove(owner) {
+            if let Some(weather) = &self.weather {
+                weather.commit(owner, transaction.weather);
+            }
             for action in transaction.actions {
                 match action {
                     ScopeAction::Phase2a(command) => {
@@ -2011,6 +2032,12 @@ impl ScopeState {
                     Phase3cCommand::UpdatePostShaderUniforms { .. }
                     | Phase3cCommand::UpdateRenderCamera { .. }
                     | Phase3cCommand::BindRenderCameraToHud { .. }
+                    | Phase3cCommand::CameraShader { .. }
+                    | Phase3cCommand::CapturePipboy(_)
+                    | Phase3cCommand::HudHidden { .. }
+                    | Phase3cCommand::PipboyCamera(_)
+                    | Phase3cCommand::ViewmodelOffset { .. }
+                    | Phase3cCommand::SuppressVanillaScope(_)
                     | Phase3cCommand::BindRenderCameraToMesh { .. } => {}
                 }
                 transaction.actions.push(ScopeAction::Phase3c {
@@ -2383,6 +2410,9 @@ impl ScopeState {
             return false;
         }
         self.rollback(owner);
+        if let Some(weather) = &self.weather {
+            weather.retire(owner);
+        }
         let mut targets: Vec<_> = self
             .layers
             .remove_owner(owner)
