@@ -152,6 +152,15 @@ pub struct SrState<'a> {
     pub(crate) call_times: HashMap<String, (u32, u128)>,
 }
 
+/// File names (no folder, any case) the player chose not to run: NVForever's own
+/// `script-runner-skip.txt` beside its settings, one name per line. Held for the
+/// process, not per game, so a loaded save keeps it (from forever-sunset c9d232c85).
+static SKIP: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+fn skipped(path: &str) -> bool {
+    SKIP.read().is_ok_and(|s| s.iter().any(|n| file_name(path).eq_ignore_ascii_case(n)))
+}
+
 impl SrState<'_> {
     /// Whether files are running now (`Game::ext_call` keeps time only then).
     pub(crate) fn is_running(&self) -> bool {
@@ -174,6 +183,14 @@ const REALTIME_PIP_BOY_MAP: &str = "ln_RealtimePipBoyMap.txt";
 fn file_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
+
+    /// The Script Runner files the player chose not to run ([`SKIP`]), for every game of
+    /// this process.
+    pub fn set_script_runner_skip(names: Vec<String>) {
+        if let Ok(mut s) = SKIP.write() {
+            *s = names;
+        }
+    }
 
 impl<'a> Game<'a> {
     /// Run the Script Runner files of `m`: first the folder's matching `ln_` files, then
@@ -215,6 +232,10 @@ impl<'a> Game<'a> {
                 continue;
             }
             if crate::mcm_shim::should_suppress_scriptrunner_file(self.cfg.native_mcm, &file.path) {
+                continue;
+            }
+            if skipped(&file.path) {
+                tracing::info!("script runner: {} not run (script-runner-skip.txt)", file.path);
                 continue;
             }
             if let Some(why) = self.sr_withheld(&file.path) {

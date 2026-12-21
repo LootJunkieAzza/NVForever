@@ -1036,6 +1036,16 @@ pub(crate) fn with_script_world<R>(rt: &mut Runtime, sim: &mut SimState, reach: 
     with_world(rt, sim, |rt| with_ray_and_p2b(phys, &place.play, place.worldspace, &candidates, regions, || f(rt)))
 }
 
+/// The Script Runner files the player does not want run: `script-runner-skip.txt` beside
+/// NVForever's settings file, one file name per line, `;` or `#` starting a comment line.
+/// Missing: none (from forever-sunset c9d232c85).
+fn script_runner_skip() -> Vec<String> {
+    let Some(path) = fnv_install::EngineHome::user().map(|h| h.config_file().with_file_name("script-runner-skip.txt")) else { return Vec::new() };
+    std::fs::read_to_string(path)
+        .map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(';') && !l.starts_with('#')).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
 /// The placed actors whose carried items are another actor base's (template flag
 /// "Inventory", or a leveled pick), each pick made as the game makes it: at the level the
 /// reference reads leveled lists at in `sim`'s world, with its pick seed (a saved
@@ -1061,6 +1071,11 @@ impl Runtime {
         // same interval when they start).
         let cfg = GameConfig { frame_seconds: 1.0 / 60.0, package_interval: packages.then_some(PACKAGE_INTERVAL), resolve_scripted_dismemberment: true, ..GameConfig::default() };
         let mut game = Game::new(data, World::new(sim.forms, sim.refs, sim.world.config()), cfg);
+        let skip = script_runner_skip();
+        if !skip.is_empty() {
+            info!("script runner: the player's skip list: {}", skip.join(", "));
+            Game::set_script_runner_skip(skip);
+        }
         if let Some(tweaks) = tweaks {
             game.bind_stewie_stat_settings(tweaks);
         }
