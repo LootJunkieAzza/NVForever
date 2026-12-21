@@ -3153,6 +3153,9 @@ pub struct Game<'a> {
     /// said has finished ([`Game::break_off_after_line`]: the player walked away); taken
     /// when the line ends or the conversation does. Not saved.
     pub(crate) break_after_line: Option<&'static str>,
+    /// The actor that last answered the player's own talk with its Goodbye greeting, and
+    /// the package it was in then ([`Game::greeted_in`]). Not saved.
+    pub(crate) greeted_in: Option<(FormId, Option<FormId>)>,
     /// Co-op, the host's setting "Players can kill NPCs in conversation" (on by default).
     pub coop_talk_kill: bool,
     /// The hello and idle chatter lines said of late, with when (`Game::time`): no actor
@@ -4561,6 +4564,7 @@ impl<'a> Game<'a> {
             conversation_restarts: BTreeMap::new(),
             last_line_said: None,
             break_after_line: None,
+            greeted_in: None,
             coop_talk_kill: true,
             idle_said: BTreeMap::new(),
             said: SaidLines::default(),
@@ -9154,6 +9158,12 @@ impl<'a> Game<'a> {
     pub fn greets_player(&self, actor: FormId) -> bool {
         self.awareness.state(actor) != crate::awareness::State::Combat
             && self.speech.iter().any(|s| s.speaker == actor && s.greeting && s.target == Some(FormId::PLAYER_REF))
+    }
+
+    /// Whether `actor` is saying the Goodbye greeting the player's own talk drew from it
+    /// while it was in `package`: a line begun in an earlier package does not count.
+    pub fn greeted_in(&self, actor: FormId, package: FormId) -> bool {
+        self.greeted_in == Some((actor, Some(package))) && self.greets_player(actor)
     }
 
     /// One frame of dialogue (game time only, like script time [hypothesis: a line does
