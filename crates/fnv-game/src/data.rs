@@ -2708,6 +2708,7 @@ impl GameData {
             }
         }
         d.units = units;
+        crate::source_compile::log_unread(&d.units, &d.table);
         clock.lap("source compile results put in");
         for stages in d.need_stages.values_mut() {
             stages.sort_by_key(|s| (s.threshold, s.stage));
