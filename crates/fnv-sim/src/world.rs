@@ -1145,6 +1145,16 @@ impl<'a> World<'a> {
         placed.and_then(|p| p.teleport).map(|t| t.door).filter(|&d| self.own_lock_of(d).is_some()).unwrap_or(id)
     }
 
+    /// The lock `id` holds itself, from runtime state or its placed XLOC, with no
+    /// partner's lock read across a load door's link ([`World::lock_source`]). The AI's
+    /// path planning reads this one: an actor walks out through a load door with no lock
+    /// of its own though its partner on the other side is locked [hypothesis, #9013:
+    /// Fallout3.esm has the Mechanist walk out of Forge03 at the start, by an elevator
+    /// whose Forge01 side is locked, level 75; observer check 9013].
+    pub fn own_lock(&self, id: FormId) -> Option<LockState> {
+        self.own_lock_of(id)
+    }
+
     fn own_lock_of(&self, id: FormId) -> Option<LockState> {
         match self.peek(id) {
             Some(s) => s.lock,
@@ -2590,6 +2600,21 @@ impl<'a> World<'a> {
             opposite: row.flags & PlacedHot::OPPOSITE != 0,
             pop_in: row.flags & PlacedHot::POP_IN != 0,
         })
+    }
+
+    /// Direct enable-parent children of `parent` (record XESP or a session
+    /// SetEnableParent edit), in FormID order.
+    pub fn enable_children(&self, parent: FormId) -> Vec<FormId> {
+        let mut out: Vec<FormId> = self.placed.refs.enable_children(parent).to_vec();
+        for (&id, edit) in &self.enable_parent_edits {
+            if edit.is_some_and(|e| e.reference == parent) {
+                out.push(id);
+            }
+        }
+        out.retain(|&id| self.enable_parent(id).is_some_and(|e| e.reference == parent));
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// SetEnableParent: `parent` (none: no parent) in place of the record's, not
