@@ -31,8 +31,11 @@
 //!   go to every player as they always do. What the guest says of its character (S.P.E.C.I.A.L.,
 //!   skills, karma, perks, reputations: [`Traits`], [`Game::party_set_traits`]) stands for the
 //!   player's the same way, within the game's ranges: a skill check reads the guest's, not the
-//!   host's. Everything else of the host's character (level, equipment, health) is the host's
-//!   and is not swapped: a condition on it reads the host's. **Known gap**: a result
+//!   host's. A condition on where the player is (its cell, its distance) reads the guest's
+//!   actor ([`Game::party_place_of`], #8918). Everything else of the host's character (level,
+//!   equipment, health) is the host's and is not swapped: a condition on it reads the host's.
+//!   A refused opening (`NothingToSay`) is logged with the conditions that held each greeting
+//!   back (`Game::why_nothing_to_say`). **Known gap**: a result
 //!   script's change to the guest's karma, reputations or perks is made on the stand-in and
 //!   put back with the swap, so it is lost (it reaches neither character); carrying it back in
 //!   the reply is a follow-up.
@@ -276,10 +279,15 @@ pub struct PartyState {
     pub remote: bool,
     /// The host: party mode is on (its own lobby row). Set by the engine
     /// (`nvf_play::coop_party`); an NPC's own greet of the host then waits for every player
-    /// ([`Game::story_gate_npc`]).
+    /// ([`Game::story_gate_npc`]), and another player's hit or kill is the player's in a
+    /// world actor's own `OnHit player` and `OnDeath player` blocks ([`Game::party_hit_counts`]).
     pub on: bool,
     /// The host: a guest's items stand for the player's while this is set.
     pub acting: Option<u8>,
+    /// The host: the acting guest's actor in this world, while a request of its runs
+    /// ([`Game::party_open`], [`Game::party_pick`]): a condition on where the player is
+    /// reads that actor's place ([`Game::party_place_of`]).
+    pub acting_at: Option<FormId>,
     /// The host: what each guest said of its character (skills, S.P.E.C.I.A.L., karma, perks).
     pub traits: BTreeMap<u8, Traits>,
     /// The host: where each guest is by its own word (space, feet), from the pose the host heard
@@ -489,7 +497,8 @@ impl Game<'_> {
         let hook = self.ui_dialogue_hook.take();
         // The host's Pip-Boy is the host's screen, not the guest's: it is set aside for the
         // run, so the guest's lines are said through ([`Game::skip_response`] stops under
-        // any menu) (#8167). No menu event is sent: nothing opens or closes for the host.
+        // any menu) (#8167). No menu event is sent while it is aside: it is back after, or
+        // closed for the host when the run left another menu open (#9274).
         let host_menu = self.menu.take_if(|m| crate::game::menus::is_pipboy(*m));
         let mark = self.events.len();
         let mut inv = fnv_sim::inventory::Inventory::default();
@@ -539,12 +548,32 @@ impl Game<'_> {
         });
         let conv = std::mem::replace(&mut self.dialogue, host_talk);
         self.ui_dialogue_hook = hook;
-        // A menu the run opened stays (it replaces the Pip-Boy as any second menu does);
-        // otherwise the host's Pip-Boy is back as it was.
-        if self.menu.is_none() {
-            self.menu = host_menu;
-        }
+        self.party_restore_host_menu(host_menu);
         (r, conv, delta(items, &after))
+    }
+
+    /// The host's Pip-Boy put aside by [`Game::party_swap`] (`host_menu`) after the guest's
+    /// run. Nothing opened: it is back as it was. A message box, tutorial or book the run
+    /// opened: it waits under that menu, as it does when one opens over the Pip-Boy outside
+    /// Party mode ([`Game::pipboy_under_message`]). Any other menu (a guest's campfire
+    /// opening the recipe menu, #8569) replaces it as a second menu does, and the Pip-Boy is
+    /// closed for the host with its close event, so the engine lowers the arm and the run's
+    /// menu takes input; it is never dropped silently while the arm stays up (#9274)
+    /// [design: closing is the simpler of closing it and holding the run's menu until the
+    /// host leaves the Pip-Boy, and the host can always leave the run's menu as any other].
+    fn party_restore_host_menu(&mut self, host_menu: Option<u16>) {
+        use crate::game::menus;
+        let Some(host) = host_menu else { return };
+        match self.menu {
+            None => self.menu = Some(host),
+            // The run opened a Pip-Boy page itself: the Pip-Boy is still up, as the open menu.
+            Some(m) if menus::is_pipboy(m) => {}
+            Some(menus::MESSAGE | menus::TUTORIAL | menus::BOOK) if self.menu_under.is_none() => self.menu_under = Some(host),
+            Some(_) => {
+                self.emit(EventKind::MenuClosed { menu: host });
+                self.jip_menu_event("menuclose", host);
+            }
+        }
     }
 
     /// Say the running conversation's lines to their end (a request's whole run): each
@@ -735,6 +764,8 @@ impl Game<'_> {
         self.party.talks.remove(&guest);
         self.party_echo_stop(guest);
         let mut lines = Vec::new();
+        let mut why = None;
+        self.party.acting_at = at;
         let (started, conv, items_after) = self.party_swap(guest, items, None, |g| {
             // A script's scene is not held by the story gate, nor is a guest's talk: the
             // guest is where the NPC is.
@@ -762,15 +793,56 @@ impl Game<'_> {
                 // have without Party mode (`Game::guest_opening`).
                 g.party_services_talk(speaker, through);
             }
+            // Refused: what held each line back, judged as the guest's talk was (its items,
+            // its character, its place) (#8918).
+            if let (Err(e), None) = (&r, &g.dialogue) {
+                why = Some(g.party_why_refused(actor, topic, e));
+            }
             r
         });
+        self.party.acting_at = None;
         match started {
             r if conv.is_some() || (r.is_ok() && !lines.is_empty()) => {
                 let then = self.party_then(guest, conv, speaker);
                 self.party_echo(guest, speaker, at, &lines);
                 Reply { lines, then, items: items_after }
             }
-            _ => Reply::refused(Refusal::NothingToSay),
+            r => {
+                let why = why.unwrap_or_else(|| format!("{r:?}, no line said"));
+                tracing::info!("party mode: {} has nothing to say to guest {guest}: {why}", self.data.name(speaker));
+                Reply::refused(Refusal::NothingToSay)
+            }
+        }
+    }
+
+    /// Why the host's `actor` opened no conversation of `topic` (none: the greeting) for the
+    /// acting guest, `refused` being what the opening said: the line the dialogue debugger
+    /// gives (`Game::why_nothing_to_say`) when the actor had no line, else `refused` alone
+    /// (not there, unconscious …). Run inside [`Game::party_swap`].
+    fn party_why_refused(&mut self, actor: FormId, topic: Option<FormId>, refused: &str) -> String {
+        let (speaker, through) = self.talker(actor);
+        let Some(topic) = topic.or(self.data.greeting) else { return refused.to_string() };
+        if !refused.contains("has no line") {
+            return refused.to_string();
+        }
+        // As the opening chose: IsActorTalkingThroughActivator holds while the lines are judged.
+        let outer = std::mem::replace(&mut self.talking_through, through.map(|t| (speaker, t)));
+        let why = self.why_nothing_to_say(speaker, Some(FormId::PLAYER_REF), topic);
+        self.talking_through = outer;
+        why
+    }
+
+    /// The reference whose place a condition on `r`'s place reads (GetInCell, GetDistance,
+    /// GetInSameCell …): while a guest's request runs on the host, a condition on the
+    /// player's place reads that guest's actor ([`PartyState::acting_at`]), the player of
+    /// that talk; anything else, and a script's own call, reads `r` [design: the guest stands
+    /// for the player as its items and character do (module notes); the original has one
+    /// player, who is always where its conversation is; #8918]. A guest actor the world has
+    /// no place for leaves the player's.
+    pub(crate) fn party_place_of(&self, in_condition: bool, r: FormId) -> FormId {
+        match self.party.acting_at {
+            Some(a) if in_condition && r == FormId::PLAYER_REF && self.party.acting.is_some() && self.cell_of(a).is_some() => a,
+            _ => r,
         }
     }
 
@@ -805,6 +877,7 @@ impl Game<'_> {
         let before = talk.conv.lines;
         self.party_echo_stop(guest);
         let mut lines = Vec::new();
+        self.party.acting_at = at;
         let (picked, conv, items_after) = self.party_swap(guest, items, Some(talk.conv), |g| {
             // Still sayable for what the guest carries now (a key item may have gone).
             if !g.can_say(actor, Some(FormId::PLAYER_REF), info) {
@@ -819,6 +892,7 @@ impl Game<'_> {
                 Err(_) => Err(Refusal::NotAvailable),
             }
         });
+        self.party.acting_at = None;
         match picked {
             Ok(()) => {
                 let then = self.party_then(guest, conv, talk.speaker);
@@ -1195,3 +1269,7 @@ impl Game<'_> {
 #[cfg(test)]
 #[path = "coop_party_perk_tests.rs"]
 mod coop_party_perk_tests;
+
+#[cfg(test)]
+#[path = "coop_party_menu_swap_tests.rs"]
+mod coop_party_menu_swap_tests;
