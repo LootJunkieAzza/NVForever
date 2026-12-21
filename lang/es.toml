@@ -3760,6 +3760,12 @@ name = "Español"
 "{n} degrees" = "{n} grados"
 "{n} unit" = "{n} unidad"
 "{n} units" = "{n} unidades"
+# Code mods: a mod vehicle's [E] prompt
+"Drive" = "Conducir"
+"Passenger Seat" = "Asiento del copiloto"
+"Back Seat" = "Asiento trasero"
+"Open Trunk" = "Abrir maletero"
+"{name} Trunk" = "Maletero de {name}"
 
 # The bug report form and the reports popup (#9028).
 "Where you are: the world snapshot (your character, quests, people nearby) ({size})" = "Dónde estás: la instantánea del mundo (tu personaje, misiones, gente cercana) ({size})"
