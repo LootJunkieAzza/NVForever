@@ -731,6 +731,29 @@ mod tests {
     }
 
     #[test]
+    fn a_restarted_guest_leaves_another_guests_deals_open() {
+        use nvf_coop::net::Event;
+        let open = Open::default();
+        let nonce = 1 << 12 | 1;
+        let other = 2 << 12 | 1;
+        open.invited(nonce, 1, 2);
+        open.invited(other, 2, 3);
+        assert!(open.deal_once(nonce, 1, 1));
+        assert!(open.deal_once(other, 2, 1));
+
+        // A new run of guest 1 (the same key, another run: `Event::Restarted`).
+        if let Some(id) = crate::coop::guest_started_over(&Event::Restarted { id: 1 }, true) {
+            crate::coop::forget_player(&open, id);
+        }
+        assert!(!open.between(nonce, 1, 2));
+        assert!(open.between(other, 2, 3));
+        assert!(!open.deal_once(other, 2, 1));
+        open.invited(nonce, 1, 2);
+        assert!(open.deal_once(nonce, 1, 1));
+        assert!(!open.deal_once(nonce, 1, 1));
+    }
+
+    #[test]
     fn the_hosts_deal_memory_forgets_the_oldest_first() {
         let open = Open::default();
         for deal in 1..=(DEALS_KEPT as u32 + 10) {

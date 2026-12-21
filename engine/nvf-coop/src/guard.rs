@@ -72,6 +72,7 @@ pub enum Kind {
     Kicked,
     /// The host's game starts again for a load (`Msg::Restarting`): from the host only.
     Restarting,
+    GuestRun,
     State,
     Ping,
     Bye,
@@ -148,7 +149,7 @@ pub fn default_rate(kind: Kind) -> Option<Rate> {
         Kind::Rel => r(300.0, 1.5 * REL_PACKETS as f32 * TICKS),
         Kind::Hello => r(10.0, 5.0),
         Kind::Look => r(10.0, 5.0),
-        Kind::Bye | Kind::Welcome | Kind::Full | Kind::Who | Kind::Kicked | Kind::Restarting | Kind::Names => r(10.0, 10.0),
+        Kind::Bye | Kind::Welcome | Kind::Full | Kind::Who | Kind::Kicked | Kind::Restarting | Kind::GuestRun | Kind::Names => r(10.0, 10.0),
         Kind::Item(repl_kind::CARRY) => r(60.0, 30.0),
         Kind::Item(repl_kind::LOOSE) => r(20.0, 10.0),
         Kind::Item(repl_kind::DIGEST) => r(16.0, 4.0),
@@ -502,6 +503,8 @@ impl Guard {
         }
         match msg {
             Msg::Welcome { .. } | Msg::Full { .. } | Msg::Incompatible { .. } | Msg::Who | Msg::Kicked { .. } | Msg::Restarting | Msg::Names { .. } => Err(Reason::HostOnly),
+            Msg::GuestRunRequest { .. } => Err(Reason::HostOnly),
+            Msg::GuestRun { run_id, .. } => bounded(*run_id != 0),
             Msg::JoinDiag(crate::net::DiagPacket::ProfileReq { .. }) => Ok(None),
             Msg::JoinDiag(_) => Err(Reason::HostOnly),
             Msg::Npcs { .. } | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Clock(_) | Msg::Scene(_) | Msg::Actors { .. } => Err(Reason::HostOnly),

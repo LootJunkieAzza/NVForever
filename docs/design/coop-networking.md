@@ -483,6 +483,14 @@ networking was ported onto that seam [design]:
   `SharedSecret` for real games) lets in only the token of the key the sender's session
   proved (`Admission::admits_from`). Ban is by key (`Admission::ban`, `Session::kick`,
   `Msg::Kicked` kind 40). Protocol version 140 (main's 139 + 1).
+- [design] A network guest keeps its token and slot across games and address changes.
+  Each guest Session picks a random nonzero u64 run id once. If both sides select
+  `guest-run`, the host asks for it after every Welcome with the stream's u16 epoch.
+  The guest echoes the epoch followed by the run id. The host repeats the request
+  until answered and leaves early reliable items unacknowledged. A different known
+  run emits `Restarted` before any new deals arrive, clearing that guest's trades,
+  duels, deals and invite clock. A repeated run only resets the stream. Without the
+  lane, only a new token at the same address signals a restart.
 - The game side is on main's Co-op screens (`engine/nvforever/src/coop/connect.rs`,
   `engine/nvf-play/src/lobby.rs`: Let In / Turn Away, Kick, Ban) and the settings rows of
   the branch (Gameplay › Co-op, `coop/net_settings.rs`).

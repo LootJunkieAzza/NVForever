@@ -4,6 +4,39 @@ fn guest(hub: &Hub, n: u8) -> Session {
     Session::join_on(Box::new(hub.endpoint(addr(n))), Box::new(secret()), &[addr(1)], 0, "Guest", u64::from(n))
 }
 
+#[test]
+fn mixed_builds_keep_the_slot_and_the_token_only_restart_rule() {
+    for old_host in [true, false] {
+        let hub = Hub::new();
+        let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+        let mut clock = Instant::now();
+        if old_host {
+            host.offer.without_feature(features::GUEST_RUN);
+        }
+        for _ in 0..2 {
+            let mut g = guest(&hub, 2);
+            if !old_host {
+                g.offer.without_feature(features::GUEST_RUN);
+            }
+            assert!(g.send_reliable(None, vec![9, 9]));
+            let seen = settle(&mut [&mut host, &mut g], &mut clock, Duration::from_millis(10));
+            assert!(welcomed(&seen[1]));
+            assert!(seen[0].contains(&Event::RelReset { id: 1 }));
+            assert!(!seen[0].iter().any(|e| matches!(e, Event::Restarted { .. })));
+            assert!(!host.supports_peer(1, features::GUEST_RUN));
+            assert!(!g.supports_peer(0, features::GUEST_RUN));
+            assert_eq!(g.id(), Some(1));
+            let reply = Msg::GuestRun { epoch: host.peers[0].epoch, run_id: 1 };
+            host.handle(&encode(&reply), addr(2), clock);
+            assert!(host.send_reliable(None, vec![8]));
+            let seen = settle(&mut [&mut host, &mut g], &mut clock, Duration::from_millis(10));
+            assert!(seen[0].contains(&Event::Reliable { id: 1, item: vec![9, 9] }));
+            assert!(!seen[0].iter().any(|e| matches!(e, Event::Restarted { .. })));
+            assert_eq!(host.peers[0].run_id, None);
+        }
+    }
+}
+
 fn voice(events: &[Event]) -> bool {
     events.iter().any(|e| matches!(e, Event::Voice(_)))
 }

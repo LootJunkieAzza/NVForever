@@ -1355,6 +1355,8 @@ impl Coop {
 /// game started again (a crash or restart within the grace keeps its slot, with a new
 /// token: `Event::Restarted`) numbers its invitations and deals from the start again. A
 /// known token's Hello (the host was silent a while) is not that: its session goes on.
+/// A network guest keeps its token across games. A different run id on the same
+/// token also tells the host its counters started over.
 fn guest_started_over(e: &Event, is_host: bool) -> Option<u8> {
     match *e {
         Event::Joined { id, .. } | Event::Left(id) | Event::Restarted { id } if is_host && id != 0 => Some(id),

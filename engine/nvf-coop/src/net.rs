@@ -742,6 +742,11 @@ pub enum Msg {
     /// lost) and takes nothing more from the old run; only the new run's Welcome (or a
     /// goodbye) ends the wait (#5908).
     Restarting,
+    /// The host asks after each Welcome. The reply belongs to that stream alone.
+    GuestRunRequest { epoch: u16 },
+    /// A guest's answer: the run its game picked once at start, for the host's stream
+    /// `epoch`. A known token with another run is a game started again (#9432).
+    GuestRun { epoch: u16, run_id: u64 },
     /// Every player's name, from the host (the host is id 0): a guest learns the host's
     /// and the other guests' names from it.
     Names { names: Vec<(u8, String)> },
@@ -813,6 +818,7 @@ impl Msg {
             Msg::Ping => Kind::Ping,
             Msg::Bye { .. } => Kind::Bye,
             Msg::Restarting => Kind::Restarting,
+            Msg::GuestRunRequest { .. } | Msg::GuestRun { .. } => Kind::GuestRun,
             Msg::Names { .. } => Kind::Names,
             Msg::Look { .. } => Kind::Look,
             Msg::Rel { .. } => Kind::Rel,
@@ -881,6 +887,8 @@ pub enum Event {
     /// Guest `id`'s game started again (the host's: a Hello with a new token at the guest's
     /// address, within the grace): its counters start over. A known token coming back
     /// (the host was silent a while) is not this: nothing of its was lost.
+    /// A network guest keeps its token across games. A different run id in answer
+    /// to the host's request also tells the host the game started again.
     Restarted { id: u8 },
     /// Some of the host's NPCs, as it draws them (guests only).
     Npcs(Vec<NpcState>),
@@ -968,6 +976,14 @@ struct Peer {
     /// The host's record of a guest: its address and token. Unused for a guest's peers.
     addr: Option<SocketAddr>,
     token: u64,
+    /// Last run heard for this token, and when to ask again on the new stream. While
+    /// `run_due` is set the guest's reliable stream is held, so no trade or duel reaches
+    /// the game before a new run has had its old ones forgotten. It has no time limit on
+    /// purpose: giving up would let a new run's deals through as the old run's replays,
+    /// and an honest guest always answers (the ask is sent again each `rel::RESEND`)
+    /// [design].
+    run_id: Option<u64>,
+    run_due: Option<Instant>,
     last_heard: Instant,
     last_seq: Option<u32>,
     lost: bool,
@@ -989,7 +1005,7 @@ struct Peer {
 
 impl Peer {
     fn new(id: u8, now: Instant) -> Self {
-        Self { agreed: None, id, addr: None, token: 0, last_heard: now, last_seq: None, lost: false, look: None, name: String::new(), rel: Reliable::new(), epoch: 0, hits: VecDeque::new(), copies: Copies::default(), block_hits: 0 }
+        Self { agreed: None, id, addr: None, token: 0, run_id: None, run_due: None, last_heard: now, last_seq: None, lost: false, look: None, name: String::new(), rel: Reliable::new(), epoch: 0, hits: VecDeque::new(), copies: Copies::default(), block_hits: 0 }
     }
 
     /// Keep `look`; whether it is new.
@@ -1010,6 +1026,7 @@ enum Role {
         candidates: Vec<SocketAddr>,
         host: Option<SocketAddr>,
         token: u64,
+        run_id: u64,
         lobby: u32,
         name: String,
         id: Option<u8>,
@@ -1159,6 +1176,7 @@ impl Session {
             candidates: candidates.to_vec(),
             host: None,
             token,
+            run_id: new_token(),
             lobby,
             name: crate::guard::clean_name(name),
             id: None,
@@ -1828,6 +1846,10 @@ impl Session {
             let mut out = Vec::new();
             for p in self.peers.iter_mut() {
                 if let Some(addr) = p.addr.filter(|_| !p.lost) {
+                    if p.run_due.is_some_and(|due| now >= due) {
+                        out.push((Msg::GuestRunRequest { epoch: p.epoch }, addr));
+                        p.run_due = Some(now + crate::rel::RESEND);
+                    }
                     for frame in p.rel.frames(now, REL_PACKETS) {
                         out.push((Msg::Rel { epoch: p.epoch, frame }, addr));
                     }
@@ -1957,6 +1979,9 @@ impl Session {
             return;
         }
         if matches!(msg, Msg::Voice(_)) && !self.supports(to, features::VOICE) {
+            return;
+        }
+        if matches!(msg, Msg::GuestRunRequest { .. } | Msg::GuestRun { .. }) && !self.supports(to, features::GUEST_RUN) {
             return;
         }
         if matches!(msg, Msg::Restarting) && !self.supports(to, features::RESTART) {
@@ -2125,6 +2150,10 @@ impl Session {
                 if let Some(p) = slot.map(|i| &mut self.peers[i]) {
                     p.agreed = Some(agreed.clone());
                     let restarted = p.token != token;
+                    p.run_due = agreed.has(features::GUEST_RUN).then_some(now);
+                    if restarted || p.run_due.is_none() {
+                        p.run_id = None;
+                    }
                     p.token = token;
                     p.addr = Some(from);
                     p.last_heard = now;
@@ -2171,7 +2200,8 @@ impl Session {
                 let epoch = ((token as u16) ^ (new_token() as u16)) | 1;
                 let send_diag = agreed.has(features::JOIN_DIAG);
                 self.guard.drop_guest(id);
-                self.peers.push(Peer { agreed: Some(agreed.clone()), addr: Some(from), token, name: name.clone(), epoch, ..Peer::new(id, now) });
+                let run_due = agreed.has(features::GUEST_RUN).then_some(now);
+                self.peers.push(Peer { agreed: Some(agreed.clone()), addr: Some(from), token, run_due, name: name.clone(), epoch, ..Peer::new(id, now) });
                 self.last_names = None;
                 self.sock_send(&Msg::Welcome { id, proof: self.admission.answer(token, Some(id)), agreed }, from);
                 if send_diag {
@@ -2253,6 +2283,19 @@ impl Session {
                     self.drop_peer(id);
                 }
             }
+            Msg::GuestRun { epoch, run_id } => {
+                let Some(p) = self.peers.iter_mut().find(|p| Some(p.id) == peer) else { return };
+                // One answer per Hello. A late answer from an older stream cannot
+                // change the run back. If the game is behind, ask again later.
+                if epoch != p.epoch || p.run_due.is_none() || self.events.len() >= EVENTS_MAX {
+                    return;
+                }
+                p.run_due = None;
+                let id = p.id;
+                if p.run_id.replace(run_id).is_some_and(|old| old != run_id) {
+                    self.push_event(Event::Restarted { id });
+                }
+            }
             Msg::Rel { epoch, frame } => {
                 // Not taken while the game is not taking its events: unacknowledged, the
                 // guest sends it again.
@@ -2260,8 +2303,9 @@ impl Session {
                     return;
                 }
                 let Some(p) = self.peers.iter_mut().find(|p| Some(p.id) == peer) else { return };
-                // A frame of an older stream.
-                if epoch != p.epoch {
+                // Leave early items unacknowledged until the run is known: a
+                // trade may reuse the previous game's very first deal number.
+                if epoch != p.epoch || p.run_due.is_some() {
                     return;
                 }
                 p.last_heard = now;
@@ -2345,7 +2389,7 @@ impl Session {
                 }
             }
             // Dropped by the guard: only the host sends these.
-            Msg::Welcome { .. } | Msg::Full { .. } | Msg::Incompatible { .. } | Msg::Who | Msg::Kicked { .. } | Msg::Names { .. } | Msg::Restarting => {}
+            Msg::Welcome { .. } | Msg::Full { .. } | Msg::Incompatible { .. } | Msg::Who | Msg::Kicked { .. } | Msg::Names { .. } | Msg::Restarting | Msg::GuestRunRequest { .. } => {}
             Msg::Npcs { .. } | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Clock(_) | Msg::Scene(_) | Msg::Actors { .. } => {}
             // Checked by the guard (size, the sender's own id, rate); late and repeated
             // frames end here, the rest wait for [`Session::relay_voice`].
@@ -2575,6 +2619,12 @@ impl Session {
                 self.push_event(Event::HostGone);
             }
             _ if self.pending_welcome.is_some() => {}
+            Msg::GuestRunRequest { epoch } => {
+                if let Role::Guest { run_id, .. } = self.role {
+                    self.sock_send(&Msg::GuestRun { epoch, run_id }, from);
+                }
+            }
+            Msg::GuestRun { .. } => {}
             Msg::State { id: peer, seq, state } => {
                 if Some(peer) == me || peer as usize > MAX_GUESTS {
                     return;
@@ -3366,6 +3416,18 @@ pub(crate) fn encode(msg: &Msg) -> Vec<u8> {
             b.extend_from_slice(&features::RESTART.to_le_bytes());
             b.extend_from_slice(&0u16.to_le_bytes());
         }
+        Msg::GuestRunRequest { epoch } | Msg::GuestRun { epoch, .. } => {
+            b.push(32);
+            b.extend_from_slice(&features::GUEST_RUN.to_le_bytes());
+            if let Msg::GuestRun { run_id, .. } = msg {
+                b.extend_from_slice(&10u16.to_le_bytes());
+                b.extend_from_slice(&epoch.to_le_bytes());
+                b.extend_from_slice(&run_id.to_le_bytes());
+            } else {
+                b.extend_from_slice(&2u16.to_le_bytes());
+                b.extend_from_slice(&epoch.to_le_bytes());
+            }
+        }
         Msg::Rel { epoch, frame } => {
             b.push(30);
             b.extend_from_slice(&epoch.to_le_bytes());
@@ -3803,6 +3865,15 @@ pub(crate) fn decode(b: &[u8]) -> Option<Msg> {
                 (features::VOICE, body) => Msg::Voice(voice::decode(body)?),
                 (features::JOIN_DIAG, body) => Msg::JoinDiag(join_diag::decode(body)?),
                 (features::RESTART, []) => Msg::Restarting,
+                (features::GUEST_RUN, body) => {
+                    let mut r = Reader(body);
+                    let epoch = r.u16()?;
+                    match r.0.len() {
+                        0 => Msg::GuestRunRequest { epoch },
+                        8 => Msg::GuestRun { epoch, run_id: r.u64()? },
+                        _ => return None,
+                    }
+                }
                 (features::ITEM_USE, body) => Msg::ItemUse(item_use::decode(body)?),
                 _ => return None,
             };
@@ -3994,6 +4065,8 @@ mod tests {
             Msg::ItemUse(ItemUse { player: 0, seq: u16::MAX, kind: item_use::use_kind::INJECT }),
             Msg::Bye { id: 3 },
             Msg::Restarting,
+            Msg::GuestRunRequest { epoch: 0 },
+            Msg::GuestRun { epoch: u16::MAX, run_id: u64::MAX },
         ] {
             assert_eq!(decode(&encode(&msg)), Some(msg));
         }
@@ -4436,15 +4509,18 @@ mod tests {
     }
 
     /// A known token's Hello (the host was silent a while) starts the stream again but is
-    /// not a game started again; a new token at the guest's address is.
+    /// not a game started again. Without the guest-run lane only a new token tells of a
+    /// restart; with it, a reconnect keeps its run (the router-move test).
     #[test]
-    fn only_a_new_token_is_a_restarted_game() {
+    fn only_a_new_token_is_a_restarted_game_without_the_run_id() {
         let (hub, mut host, a, mut clock) = host_with_raw_guest();
         let raw = hub.endpoint(addr(2));
         host.take_events();
         let Role::Guest { token, .. } = &a.role else { panic!("a guest") };
         let token = *token;
-        let hello = |token| encode(&Msg::Hello { token, lobby: 0, proof: a.admission.hello(), name: "A".into(), offer: Default::default() });
+        let mut offer = Offer::default();
+        offer.without_feature(features::GUEST_RUN);
+        let hello = |token| encode(&Msg::Hello { token, lobby: 0, proof: a.admission.hello(), name: "A".into(), offer: offer.clone() });
         raw.send_to(&hello(token), addr(1)).unwrap();
         clock += Duration::from_millis(10);
         host.tick(clock);
@@ -4456,6 +4532,67 @@ mod tests {
         host.tick(clock);
         let seen = host.take_events();
         assert!(seen.contains(&Event::Restarted { id: 1 }), "a game started again: {seen:?}");
+    }
+
+    #[test]
+    fn a_router_move_keeps_the_run_but_a_new_game_starts_over_at_either_address() {
+        let (hub, mut host, mut guest, mut clock) = host_with_raw_guest();
+        let first = host.peers[0].run_id.expect("heard the first run");
+        let step = Duration::from_millis(10);
+        guest.transport = Box::new(hub.endpoint(addr(3)));
+        guest.handle(&encode(&Msg::Who), addr(1), clock);
+        let seen = settle(&mut [&mut host, &mut guest], &mut clock, step);
+        assert!(seen[0].contains(&Event::RelReset { id: 1 }));
+        assert!(!seen[0].iter().any(|e| matches!(e, Event::Restarted { .. })));
+        assert_eq!(host.peers[0].addr, Some(addr(3)));
+        assert_eq!(host.peers[0].run_id, Some(first));
+        assert!(host.peers[0].run_due.is_none());
+
+        for address in [addr(3), addr(4)] {
+            let mut next = Session::join_on(Box::new(hub.endpoint(address)), Box::new(secret()), &[addr(1)], 0, "A", 1);
+            let seen = settle(&mut [&mut host, &mut next], &mut clock, step);
+            assert!(seen[0].contains(&Event::RelReset { id: 1 }));
+            assert_eq!(seen[0].iter().filter(|e| **e == Event::Restarted { id: 1 }).count(), 1);
+            assert!(!seen[0].iter().any(|e| matches!(e, Event::Joined { .. })));
+            assert_eq!(next.id(), Some(1));
+            assert_eq!(host.peers.len(), 1);
+            assert_eq!(host.peers[0].addr, Some(address));
+        }
+    }
+
+    #[test]
+    fn a_lost_run_reply_keeps_the_first_reliable_item_waiting() {
+        let (hub, mut host, _guest, mut clock) = host_with_raw_guest();
+        let old = &host.peers[0];
+        let late = encode(&Msg::GuestRun { epoch: old.epoch, run_id: old.run_id.unwrap() });
+        let mut next = Session::join_on(Box::new(hub.endpoint(addr(2))), Box::new(secret()), &[addr(1)], 0, "A", 1);
+        assert!(next.send_reliable(None, vec![9, 9]));
+        next.tick(clock);
+        host.tick(clock);
+        // Give the guest its stream number so its queued item can go too.
+        assert!(host.send_reliable(None, vec![8]));
+        host.tick(clock);
+        next.tick(clock);
+        let mut buf = [0; 1500];
+        let (len, from) = host.transport.recv_from(&mut buf).unwrap().unwrap();
+        assert!(matches!(decode(&buf[..len]), Some(Msg::GuestRun { .. })));
+        host.handle(&late, from, clock);
+        let zero = Msg::GuestRun { epoch: host.peers[0].epoch, run_id: 0 };
+        host.handle(&encode(&zero), from, clock);
+        host.tick(clock);
+        assert!(host.peers[0].run_due.is_some());
+        assert!(!host.take_events().iter().any(|e| matches!(e, Event::Restarted { .. } | Event::Reliable { .. })));
+
+        clock += crate::rel::RESEND;
+        host.tick(clock);
+        next.tick(clock);
+        host.tick(clock);
+        host.handle(&buf[..len], from, clock);
+        let seen = host.take_events();
+        let restarted = seen.iter().position(|e| *e == Event::Restarted { id: 1 }).unwrap();
+        let item = seen.iter().position(|e| matches!(e, Event::Reliable { id: 1, item } if item.as_slice() == [9, 9])).unwrap();
+        assert!(restarted < item);
+        assert_eq!(seen.iter().filter(|e| matches!(e, Event::Restarted { .. })).count(), 1);
     }
 
     /// Ten steps of every session, with what each heard.
