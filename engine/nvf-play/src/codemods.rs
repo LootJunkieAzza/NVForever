@@ -2,6 +2,9 @@
 
 use bevy::prelude::*;
 pub use fnv_codemod as host_api;
+pub use fnv_codemod::surface_weather::{SurfaceWeatherLayer, SurfaceWeatherSample, WaterImpulse};
+mod surface_weather;
+pub use surface_weather::SurfaceWeatherBridge;
 use fnv_codemod::{Discovery, DiscoveryOptions, GameTime, Host, PinnedPackage, Plan, Settings};
 use fnv_game::{functions::codemod::ParamKind, game::RunCtx, Game};
 use fnv_install::EngineHome;
@@ -206,6 +209,7 @@ pub struct Launch {
     phase3h: Option<crate::codemod_p3h::Phase3hBridge>,
     audio_live: Option<crate::codemod_audio_live::AudioLiveBridge>,
     phase4a: Option<crate::codemod_p4a::Phase4aBridge>,
+    surface_weather: Option<SurfaceWeatherBridge>,
     phase4b: Option<crate::codemod_p4b::Phase4bBridge>,
     phase4c_procedural: Option<crate::codemod_p4c_procedural::Phase4cProceduralBridge>,
     phase4c_bridge: Option<crate::codemod_p4c_bridge::Phase4cBridge>,
@@ -390,6 +394,7 @@ impl Launch {
             phase3h: None,
             audio_live: None,
             phase4a: None,
+            surface_weather: None,
             phase4b: None,
             phase4c_procedural: None,
             phase4c_bridge: None,
@@ -403,6 +408,11 @@ impl Launch {
         launch.read_developer_keys();
         launch.resolve();
         Some(launch)
+    }
+
+    /// Only prewarm offscreen world pipelines for a selected RTT guest.
+    pub fn uses_render_cameras(&self) -> bool {
+        self.plan.order.iter().any(|id| self.discovery.packages[id].manifest.permissions.contains("render.rtt"))
     }
 
     /// Load order and frame budget when the plan includes a visual guest.
@@ -709,6 +719,10 @@ impl Launch {
 
     pub fn phase4a_bridge(&self) -> Option<&crate::codemod_p4a::Phase4aBridge> {
         self.phase4a.as_ref()
+    }
+
+    pub fn set_surface_weather_bridge(&mut self, bridge: SurfaceWeatherBridge) {
+        self.surface_weather = Some(bridge);
     }
 
     pub fn set_phase4b_bridge(&mut self, bridge: crate::codemod_p4b::Phase4bBridge) {
@@ -1146,6 +1160,7 @@ pub(crate) struct Session {
     dependents: BTreeMap<String, Vec<String>>,
     phase3g: Option<crate::codemod_p3g::Phase3gBridge>,
     phase4c_world: Option<crate::codemod_p4c_world::Phase4cWorldBridge>,
+    pub(crate) live_pipboy_page: Option<u16>,
     engine_frame: Option<u32>,
 }
 
@@ -1182,6 +1197,7 @@ impl Session {
             dependents: BTreeMap::new(),
             phase3g: launch.and_then(|l| l.phase3g.clone()),
             phase4c_world: launch.and_then(|l| l.phase4c_world.clone()),
+            live_pipboy_page: None,
             engine_frame: None,
         });
         if let Some(launch) = launch {
@@ -1258,6 +1274,10 @@ impl Session {
                         if let Some(bridge) = &launch.phase4a {
                             host.set_motion_workers(bridge.motion_workers());
                             host.set_phase4a_host(Arc::new(bridge.clone()))
+                                .expect("fresh code-mod host has no guests");
+                        }
+                        if let Some(bridge) = &launch.surface_weather {
+                            host.set_surface_weather(bridge.0.clone())
                                 .expect("fresh code-mod host has no guests");
                         }
                         if let Some(bridge) = &launch.phase4b {
@@ -1688,6 +1708,8 @@ fn save_warnings<'a>(
 ) -> Vec<String> {
     versions
         .iter()
+        // [design] The engine restores this record itself, outside the mod loader.
+        .filter(|(id, _)| id != WORLD_V04_PLACE_RECORD_MOD)
         .filter_map(|(id, version)| match loaded(id) {
             None => Some(format!(
                 "codemod[{id}]: save used {version}, but the mod is missing or inactive"

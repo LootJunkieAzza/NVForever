@@ -1340,6 +1340,11 @@ pub(crate) fn activate(
         seat.leave |= seat.hold.is_some() && !crate::tweaks::SEAT_KEEPS_ON_ACTIVATE.load(std::sync::atomic::Ordering::Relaxed);
         return;
     };
+    // A code mod's own prompt (a mod vehicle's seat or trunk): no reference to activate,
+    // the mod takes the key itself.
+    if t.source == Source::Mod {
+        return;
+    }
     // E pressed on something the player can hold: a tap activates it when E comes up,
     // a hold picks it up (`crate::grab`, docs/spec-notes/grab.md §2).
     // With a controller and Grab (Hold) on a binding of its own (`crate::bindings::SPLITS`),
