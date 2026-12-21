@@ -767,15 +767,25 @@ The numbers above stay put so links to them hold; each item here gives its own p
     follow-up line first and another line after it, e.g. the Think Tank's "Topic001"
     (`NVDLC03DialogueKleinNVDLC03DoctorOLVLTopic001`): 0x01013555 (the five-line
     technologies chain that Topic000's line 0x0101432E leads into) and 0x01013559
-    ("FINE. SO... YES."), whose choice Topic002 is the only way to the Sink's chip.
-    Ours now passes over follow-up lines of a topic the player chooses while another line
-    of it can be said (greetings and SayTo not: [dialogue §3.4](../spec-notes/dialogue.md))
-    [hypothesis]. To check: in the first
-    Think Tank talk, after agreeing to help, pick the technologies question and see which
-    line answers, and whether "a place to stay" is offered next. The others: Doc
+    (Klein's agreement), whose choice Topic002 is the only way to the Sink's chip.
+    Ours passes over the topic's own lines that carry on a chain inside it (a line of
+    the same topic names them as its follow-up) while another line can be said; a line
+    the topic shares, and a follow-up of another topic's line, is said like any other
+    ([dialogue §3.4](../spec-notes/dialogue.md)) [design, #8178]. From 2026-10-30 to
+    2026-12-19 it passed over every follow-up line, which kept the Think Tank from ever
+    opening its Sonic Emitter scene (the scene line 0x010153F9 is shared by the closing
+    topics and is the follow-up of a line elsewhere). To check: in the first Think Tank
+    talk, after agreeing to help, pick the technologies question and see which line
+    answers (ours: the technologies chain 0x01013555, then three choices); pick choices
+    until one that ends the talk and see whether Dr. O
+    interrupts and the emitter is handed over
+    ([8178-think-tank-emitter](observer-checks/8178-think-tank-emitter.md)); afterwards
+    whether the topic about lodging there is offered. The others: Doc
     Mitchell's VCG01DocMitchellTopic076 (never chosen), Mr. House's MrHouseTopic154,
-    VMS46 Diane's VRRCDianeTopic003, the Think Tank's OLVLTopic006 (Dala's 0x01011333 now
-    leads into Klein's 0x01011335) and Dr. O's OLVLTopic036.
+    VMS46 Diane's VRRCDianeTopic003 (which delivery is offered first), the Think Tank's
+    OLVLTopic006 (ours: Dala's 0x01011333, then Klein's 0x01011335), Dr. O's
+    OLVLTopic036, and Sergeant Cooper's VMS30 Topic003 with Nelson already retaken
+    (ours: 0x0014DFE2).
 
 38. **Does a block whose parameter is a form list run for any member?** (P3: Old World
     Blues' force fields.) `Begin OnHitWith NVDLC03SonicWeaponList` (SCPT 0x01016AB4,
@@ -2094,6 +2104,11 @@ heading 75) with NVFExtProbe.esp loaded, as the jip-probes sets run.
      when the healing and the rads apply (ours: at the activation, before the animation),
      read from the health bar and the RAD meter frame by frame. Ours until then:
      [design, #2349].
+     **Partly answered 2026-12-19** (#8582): movement and mouse look are held while the
+     drink plays, in first and in third person [observed: Fallout: New Vegas 1.4.0.525
+     (Steam), Doc Mitchell's sink 00103E58, E tapped or held, then W and the mouse, at
+     `sgtm 0.25`]; built (idles.md §16.2). Still open: the length and when the healing
+     and the rads apply.
 
 ## Added 2026-11-14 (a script moving the clock, issue #2353)
 
@@ -3062,6 +3077,13 @@ already talking takes over at once, same topic or another; nothing is queued or 
      no old version exists? [hypothesis, #2714] NVForever provisionally keeps
      the record's model and its own EGM; a young-head model on an old head
      could explain the reported gap. Resolve this before changing hair selection.
+     [hypothesis, actors.md section 4.4: a one-off look at the model files, tool
+     not kept] Roy's head and hair follow Bip01 Head alike on the chair, and
+     `hairbase.nif` fits `headhuman.nif` while `hairbaseold.nif` fits `headold.nif`,
+     so the young hair on his old head sinks into the scalp in places. Smoke
+     `roy-hair-seated` frames him (and Arcade Gannon as a seated control) for a side by
+     side with the original's capture. In the original, look for scalp showing through
+     the buzz cut at the back and sides.
 
 ## Added 2026-11-15 (Mick secret door, #2716)
 
@@ -4410,3 +4432,4 @@ capture setup, so every part of a check that needs an interior is still open.
      10 % health (`SetEquippedCurrentHealth <points> 5`): the card's DAM and DPS. Ours
      moves the card to the heading's figure if (a) shows the card falling below half
      condition [hypothesis: the issue's "done when"].
+
