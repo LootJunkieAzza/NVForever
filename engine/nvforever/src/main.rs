@@ -3979,12 +3979,7 @@ fn install_code_mods(
         launch.set_phase3f_bridge(bridge3f.clone());
         app.insert_resource(bridge3f);
         app.add_plugins(codemod_ui_menus::CodemodUiMenusPlugin);
-        app.init_resource::<codemod_ui_live_camera::LiveVehicleCamera>().add_systems(
-            Update,
-            codemod_ui_live_camera::live_vehicle_camera_system
-                .in_set(nvf_play::PlaySet::Physics)
-                .after(nvf_play::control::place_camera),
-        );
+        codemod_ui_live_camera::install(app);
         let bridge3g = app
             .world()
             .get_resource::<nvf_play::codemod_p3g::Phase3gBridge>()

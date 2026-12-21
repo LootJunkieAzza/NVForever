@@ -159,6 +159,43 @@ fn panel_layout(title: &str) -> (PanelLayoutKind, &str) {
     }
 }
 
+/// Whether a direction press browses the layout's list instead of moving focus or adjusting
+/// the focused widget, so every widget stays reachable without Tab (a controller has none).
+/// Carousel: Left/Right browse unless a slider or grid is focused (they take Left/Right).
+/// Split work screen: Up/Down browse while the list (or nothing) is focused; at the list's
+/// first or last item they move focus out of it instead of wrapping round.
+fn layout_browses(
+    layout: PanelLayoutKind,
+    focused: Option<&UiWidgetKind>,
+    left: bool,
+    right: bool,
+    up: bool,
+    down: bool,
+) -> bool {
+    match layout {
+        PanelLayoutKind::Carousel => {
+            (left || right)
+                && !matches!(focused, Some(UiWidgetKind::Slider(_) | UiWidgetKind::InventoryGrid(_)))
+        }
+        PanelLayoutKind::SplitWork if up || down => match focused {
+            None => true,
+            Some(UiWidgetKind::ScrollList(sl)) => {
+                let at = sl
+                    .selected_id
+                    .as_deref()
+                    .and_then(|id| sl.items.iter().position(|it| it.id == id));
+                match at {
+                    Some(i) if down => i + 1 < sl.items.len(),
+                    Some(i) => i > 0,
+                    None => !sl.items.is_empty(),
+                }
+            }
+            Some(_) => false,
+        },
+        _ => false,
+    }
+}
+
 struct LivePanel {
     spec: UiPanelSpec,
     visible: bool,
@@ -340,9 +377,11 @@ impl CodemodUiMenusState {
         self.panels.values().any(|p| p.spec.modal && p.visible)
     }
 
+    /// The live vehicle shot of a visible modal panel. Only a modal panel may borrow
+    /// the game camera (and hold the player still): with a non-modal one the player plays on.
     pub fn live_vehicle_preview(&self) -> Option<LiveVehiclePreview> {
         for ((owner, token), panel) in self.panels.iter().rev() {
-            if !panel.visible {
+            if !panel.visible || !panel.spec.modal {
                 continue;
             }
             for (wid, w) in &panel.widgets {
@@ -2835,7 +2874,16 @@ fn ui_menus_keyboard_gamepad_system(
     let up = keys.just_pressed(KeyCode::ArrowUp) || pad_up;
     let down = keys.just_pressed(KeyCode::ArrowDown) || pad_down;
     let mut list_step = false;
-    if (carousel && (left || right)) || (split && (up || down)) {
+    let browse = {
+        let panel = &state.panels[&panel_key];
+        let focused = state
+            .focused
+            .as_ref()
+            .filter(|f| f.owner == panel_key.0 && f.token == panel_key.1)
+            .and_then(|f| panel.widgets.get(&f.widget_id));
+        layout_browses(layout, focused.map(|w| &w.kind), left, right, up, down)
+    };
+    if browse {
         let panel = &state.panels[&panel_key];
         // A mod can supply navigation buttons instead of a list.
         if carousel {
@@ -2850,10 +2898,17 @@ fn ui_menus_keyboard_gamepad_system(
                 }
             }
         }
-        if let Some(widget_id) = panel.ordered_widget_ids().into_iter().find(|id| {
+        // The focused list, else the panel's first visible one.
+        let focused_list = state
+            .focused
+            .as_ref()
+            .filter(|f| f.owner == panel_key.0 && f.token == panel_key.1)
+            .map(|f| f.widget_id.clone())
+            .filter(|id| panel.widgets.get(id).is_some_and(|w| matches!(&w.kind, UiWidgetKind::ScrollList(_))));
+        if let Some(widget_id) = focused_list.or_else(|| panel.ordered_widget_ids().into_iter().find(|id| {
             let w = &panel.widgets[id];
             panel.is_widget_visible_in_tab(w) && matches!(&w.kind, UiWidgetKind::ScrollList(_))
-        }) {
+        })) {
             state.focused = Some(FocusTarget {
                 owner: panel_key.0.clone(),
                 token: panel_key.1,
@@ -3800,5 +3855,166 @@ mod tests {
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
         assert!(bridge.drain_pending_events().is_empty());
         assert!(app.world().resource::<CodemodUiMenusState>().focused.is_none());
+    }
+
+    fn list_widget(order: i32) -> UiWidgetSpec {
+        use fnv_codemod::phase3f::{UiListItem, UiScrollListSpec};
+        let item = |id: &str| UiListItem { id: id.into(), label: id.into(), sublabel: None, badge: None };
+        UiWidgetSpec {
+            widget_id: "list".into(),
+            kind: UiWidgetKind::ScrollList(UiScrollListSpec {
+                items: vec![item("a"), item("b"), item("c")],
+                selected_id: Some("a".into()),
+                max_height_px: 200.0,
+            }),
+            parent_tab: None,
+            order,
+            grid_span: 1,
+        }
+    }
+
+    fn slider_widget(id: &str, order: i32) -> UiWidgetSpec {
+        UiWidgetSpec {
+            widget_id: id.into(),
+            kind: UiWidgetKind::Slider(UiSliderSpec { label: id.into(), min: 0.0, max: 100.0, step: 10.0, value: 50.0 }),
+            parent_tab: None,
+            order,
+            grid_span: 1,
+        }
+    }
+
+    /// A modal panel titled `title` with `widgets`, driven by the arrow keys only (no Tab,
+    /// as on a controller: the D-pad reads the same as the arrows here).
+    fn arrows_app(title: &str, widgets: Vec<UiWidgetSpec>) -> (App, OwnerScope, HandleToken) {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.init_resource::<Assets<Mesh>>();
+        app.init_resource::<Assets<StandardMaterial>>();
+        app.init_resource::<Assets<Image>>();
+        app.init_resource::<ButtonInput<KeyCode>>();
+        app.init_resource::<ButtonInput<MouseButton>>();
+        app.add_message::<KeyboardInput>();
+        app.add_message::<MouseMotion>();
+        app.add_message::<MouseWheel>();
+        let bridge = Phase3fBridge::new();
+        app.insert_resource(bridge.clone());
+        app.add_plugins(CodemodUiMenusPlugin);
+        let own = owner("garage");
+        let tok = HandleToken::new(7).unwrap();
+        let mut spec = sample_panel_spec(true);
+        spec.title = title.into();
+        let mut actions = vec![Phase3fAction::Command { owner: own.clone(), command: Phase3fCommand::CreatePanel { token: tok, spec } }];
+        actions.extend(widgets.into_iter().map(|widget| Phase3fAction::Command {
+            owner: own.clone(),
+            command: Phase3fCommand::UpsertWidget { token: tok, widget },
+        }));
+        bridge.apply_actions(&actions);
+        app.update();
+        (app, own, tok)
+    }
+
+    fn press(app: &mut App, key: KeyCode) {
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(key);
+        app.update();
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+    }
+
+    fn focused_id(app: &App) -> Option<String> {
+        app.world().resource::<CodemodUiMenusState>().focused.as_ref().map(|f| f.widget_id.clone())
+    }
+
+    fn widget_kind(app: &App, own: &OwnerScope, tok: HandleToken, id: &str) -> UiWidgetKind {
+        app.world().resource::<CodemodUiMenusState>().panels[&(own.clone(), tok)].widgets[id].kind.clone()
+    }
+
+    fn selected(app: &App, own: &OwnerScope, tok: HandleToken) -> Option<String> {
+        match widget_kind(app, own, tok, "list") {
+            UiWidgetKind::ScrollList(sl) => sl.selected_id,
+            _ => None,
+        }
+    }
+
+    fn slider_value(app: &App, own: &OwnerScope, tok: HandleToken, id: &str) -> f32 {
+        match widget_kind(app, own, tok, id) {
+            UiWidgetKind::Slider(s) => s.value,
+            _ => f32::NAN,
+        }
+    }
+
+    /// jojokengly's review of #8895: on the split work screen Up/Down always stepped the
+    /// list, so without Tab (a controller) the widgets after it could never be focused.
+    #[test]
+    fn split_work_arrows_leave_the_list_at_its_end_and_reach_every_widget() {
+        let (mut app, own, tok) = arrows_app(
+            "layout:split_work|Workshop",
+            vec![list_widget(1), slider_widget("qty", 2), slider_widget("tint", 3)],
+        );
+        press(&mut app, KeyCode::ArrowDown);
+        assert_eq!((focused_id(&app).as_deref(), selected(&app, &own, tok).as_deref()), (Some("list"), Some("b")));
+        press(&mut app, KeyCode::ArrowDown);
+        assert_eq!(selected(&app, &own, tok).as_deref(), Some("c"));
+        // At the last item Down moves on instead of wrapping round to "a".
+        press(&mut app, KeyCode::ArrowDown);
+        assert_eq!((focused_id(&app).as_deref(), selected(&app, &own, tok).as_deref()), (Some("qty"), Some("c")));
+        press(&mut app, KeyCode::ArrowDown);
+        assert_eq!(focused_id(&app).as_deref(), Some("tint"));
+        press(&mut app, KeyCode::ArrowRight);
+        assert_eq!(slider_value(&app, &own, tok, "tint"), 60.0);
+        // Back up: focus returns to the list without stepping it, then Up steps it.
+        press(&mut app, KeyCode::ArrowUp);
+        press(&mut app, KeyCode::ArrowUp);
+        assert_eq!((focused_id(&app).as_deref(), selected(&app, &own, tok).as_deref()), (Some("list"), Some("c")));
+        press(&mut app, KeyCode::ArrowUp);
+        assert_eq!(selected(&app, &own, tok).as_deref(), Some("b"));
+    }
+
+    /// jojokengly's review of #8895: in the carousel Left/Right always browsed the list,
+    /// taking focus back from a slider, so the slider could not be adjusted.
+    #[test]
+    fn carousel_left_right_adjust_a_focused_slider_instead_of_browsing() {
+        let (mut app, own, tok) =
+            arrows_app("layout:carousel|Garage", vec![list_widget(1), slider_widget("paint", 2)]);
+        press(&mut app, KeyCode::ArrowRight);
+        assert_eq!((focused_id(&app).as_deref(), selected(&app, &own, tok).as_deref()), (Some("list"), Some("b")));
+        press(&mut app, KeyCode::ArrowDown);
+        assert_eq!(focused_id(&app).as_deref(), Some("paint"));
+        press(&mut app, KeyCode::ArrowRight);
+        assert_eq!(focused_id(&app).as_deref(), Some("paint"));
+        assert_eq!(slider_value(&app, &own, tok, "paint"), 60.0);
+        assert_eq!(selected(&app, &own, tok).as_deref(), Some("b"), "the list was not browsed");
+        press(&mut app, KeyCode::ArrowLeft);
+        assert_eq!(slider_value(&app, &own, tok, "paint"), 50.0);
+    }
+
+    /// jojokengly's review of #8895: a non-modal panel leaves the player playing, so its
+    /// live vehicle preview must not borrow the game camera (and lock movement).
+    #[test]
+    fn only_a_modal_panel_takes_the_live_vehicle_camera() {
+        let mut state = CodemodUiMenusState::default();
+        let mut panel = LivePanel::new(sample_panel_spec(false));
+        panel.widgets.insert(
+            "view".into(),
+            UiWidgetSpec {
+                widget_id: "view".into(),
+                kind: UiWidgetKind::Preview3d(fnv_codemod::phase3f::UiPreview3dSpec {
+                    asset_path: "assets/a.glb?vehicle=7".into(),
+                    width_px: 256,
+                    height_px: 256,
+                    yaw_deg: 30.0,
+                    pitch_deg: 10.0,
+                    zoom: 1.0,
+                    auto_spin_deg_per_sec: 0.0,
+                    bg_color: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
+                }),
+                parent_tab: None,
+                order: 1,
+                grid_span: 1,
+            },
+        );
+        let key = (owner("garage"), HandleToken::new(3).unwrap());
+        state.panels.insert(key.clone(), panel);
+        assert!(state.live_vehicle_preview().is_none());
+        state.panels.get_mut(&key).unwrap().spec.modal = true;
+        assert_eq!(state.live_vehicle_preview().map(|p| p.framing.vehicle), Some(Some(7)));
     }
 }

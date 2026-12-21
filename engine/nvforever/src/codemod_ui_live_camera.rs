@@ -31,7 +31,7 @@ impl VehicleFrame {
         let s = scale.x.abs();
         Self {
             translation,
-            rotation: rotation.normalize(),
+            rotation: unit_or_identity(rotation),
             scale: if s.is_finite() && s > 1e-4 { s } else { 1.0 },
         }
     }
@@ -55,6 +55,17 @@ pub struct LiveCameraTarget {
     pub focus: Vec3,
     pub fov: f32,
     pub first_person: bool,
+}
+
+/// `q` normalized; a zero-length or non-finite one (a degenerate, zero-scale transform)
+/// counts as no rotation, so it never reaches the camera as NaN.
+fn unit_or_identity(q: Quat) -> Quat {
+    let len_sq = q.length_squared();
+    if len_sq.is_finite() && len_sq > 1e-8 {
+        q.normalize()
+    } else {
+        Quat::IDENTITY
+    }
 }
 
 fn look_from(eye: Vec3, target: Vec3, fallback_forward: Vec3) -> Transform {
@@ -138,7 +149,10 @@ pub fn ease_progress(t: f32) -> f32 {
 pub fn blend_pose(from: Transform, to: Transform, e: f32) -> Transform {
     Transform {
         translation: from.translation.lerp(to.translation, e),
-        rotation: from.rotation.slerp(to.rotation, e).normalize(),
+        rotation: match from.rotation.slerp(to.rotation, e) {
+            q if q.is_finite() && q.length_squared() > 1e-8 => q.normalize(),
+            _ => unit_or_identity(to.rotation),
+        },
         scale: to.scale,
     }
 }
@@ -146,6 +160,32 @@ pub fn blend_pose(from: Transform, to: Transform, e: f32) -> Transform {
 pub fn screen_offset_yaw(vfov: f32, aspect: f32, ndc_x: f32) -> f32 {
     let half_h = (aspect.max(0.1) * (vfov * 0.5).tan()).max(0.0);
     (ndc_x * half_h).atan()
+}
+
+/// `tf` (at the eye, looking at `focus`) turned so `focus` shows `turn` radians right of
+/// the screen's middle ([`screen_offset_yaw`]) at the middle's height, with the horizon
+/// kept level: the camera stays upright (world Y up), so a pitched shot does not roll.
+/// Turning about the camera's own Y would roll it whenever it looks up or down; turning
+/// about world Y alone would drift the subject off the requested place when pitched.
+pub fn offset_toward_screen_x(tf: Transform, focus: Vec3, turn: f32) -> Transform {
+    let d = (focus - tf.translation).normalize_or_zero();
+    let flat = Vec3::new(d.x, 0.0, d.z);
+    if !turn.is_finite() || turn.abs() <= 1e-5 || flat.length_squared() < 1e-8 {
+        return tf;
+    }
+    let (s, c) = turn.sin_cos();
+    // The view's pitch puts the subject's height on the middle row: d.y = cos(turn) * sin(pitch).
+    let sin_p = (d.y / c).clamp(-0.999, 0.999);
+    let cos_p = (1.0 - sin_p * sin_p).sqrt();
+    // Seen from above, the subject lies `alpha` from the view's heading toward its right.
+    let alpha = s.atan2(c * cos_p);
+    let heading = Quat::from_rotation_y(alpha) * flat.normalize();
+    let forward = heading * cos_p + Vec3::Y * sin_p;
+    Transform {
+        translation: tf.translation,
+        rotation: Transform::IDENTITY.looking_to(forward, Vec3::Y).rotation,
+        scale: tf.scale,
+    }
 }
 
 #[derive(Resource, Default)]
@@ -333,11 +373,8 @@ pub fn live_vehicle_camera_system(
                 eye_local,
                 bounds,
             );
-            let mut tf = target.transform;
             let turn = screen_offset_yaw(target.fov, aspect, shot.screen_x_ndc);
-            if turn.abs() > 1e-5 {
-                tf.rotation = (tf.rotation * Quat::from_rotation_y(turn)).normalize();
-            }
+            let tf = offset_toward_screen_x(target.transform, target.focus, turn);
             desired = Some((shot.key, tf, target.fov));
         }
     }
@@ -383,6 +420,34 @@ pub fn live_vehicle_camera_system(
             }
         }
     }
+}
+
+/// Drops the shot and its camera layer (movement lock, hidden body) when the game leaves
+/// Playing: the live camera is a menu's view of the world and runs only while playing,
+/// so a pause menu, a dialogue or a loading screen gets the normal camera back.
+pub fn reset_live_vehicle_camera(
+    mut cam_state: ResMut<LiveVehicleCamera>,
+    mut layers: Option<ResMut<CameraLayerState>>,
+) {
+    if cam_state.layer_set {
+        if let Some(l) = layers.as_deref_mut() {
+            l.clear_layer(LAYER_OWNER, LAYER_NAME);
+        }
+    }
+    *cam_state = LiveVehicleCamera::default();
+}
+
+/// The live vehicle camera: after the normal camera is placed, while playing only.
+pub fn install(app: &mut App) {
+    app.init_resource::<LiveVehicleCamera>()
+        .add_systems(
+            Update,
+            live_vehicle_camera_system
+                .in_set(nvf_play::PlaySet::Physics)
+                .after(nvf_play::control::place_camera)
+                .run_if(in_state(nvf_play::PlayState::Playing)),
+        )
+        .add_systems(OnExit(nvf_play::PlayState::Playing), reset_live_vehicle_camera);
 }
 
 #[cfg(test)]
@@ -437,11 +502,75 @@ mod tests {
         let aspect = 16.0 / 9.0;
         let turn = screen_offset_yaw(vfov, aspect, 0.45);
         assert!(turn > 0.0);
-        let cam =
-            Transform::from_translation(Vec3::new(0.0, 0.0, 10.0)).looking_at(Vec3::ZERO, Vec3::Y);
-        let rotated = Quat::from_rotation_y(turn) * cam.rotation;
-        let local = rotated.inverse() * (Vec3::ZERO - cam.translation);
-        let ndc_x = (local.x / -local.z) / (aspect * (vfov * 0.5).tan());
-        assert!((ndc_x - 0.45).abs() < 1e-4, "{ndc_x}");
+        // Level and pitched shots (jojokengly's review of #8895: the code turned about the
+        // camera's own Y, the test about world Y; the two agreed only at 0 pitch).
+        for eye in [Vec3::new(0.0, 0.0, 10.0), Vec3::new(0.0, 6.0, 8.0), Vec3::new(3.0, -4.0, 9.0)] {
+            let cam = Transform::from_translation(eye).looking_at(Vec3::ZERO, Vec3::Y);
+            let turned = offset_toward_screen_x(cam, Vec3::ZERO, turn);
+            let local = turned.rotation.inverse() * (Vec3::ZERO - turned.translation);
+            let ndc_x = (local.x / -local.z) / (aspect * (vfov * 0.5).tan());
+            assert!((ndc_x - 0.45).abs() < 1e-4, "{eye}: {ndc_x}");
+            assert!(local.y.abs() / -local.z < 1e-4, "{eye}: the subject stays on the middle row");
+            let right = turned.rotation * Vec3::X;
+            assert!(right.y.abs() < 1e-4, "{eye}: the horizon stays level (right {right})");
+        }
+    }
+
+    /// The old turn about the camera's own Y rolled a pitched shot; the new one keeps it level.
+    #[test]
+    fn camera_local_turn_rolls_a_pitched_shot() {
+        let cam = Transform::from_translation(Vec3::new(0.0, 6.0, 8.0)).looking_at(Vec3::ZERO, Vec3::Y);
+        let old = cam.rotation * Quat::from_rotation_y(0.4);
+        assert!((old * Vec3::X).y.abs() > 0.1);
+        let new = offset_toward_screen_x(cam, Vec3::ZERO, 0.4).rotation;
+        assert!((new * Vec3::X).y.abs() < 1e-4);
+    }
+
+    #[test]
+    fn degenerate_transforms_give_no_nan() {
+        let zero = GlobalTransform::from(Transform::from_scale(Vec3::ZERO));
+        let f = VehicleFrame::from_global(&zero);
+        assert!(f.rotation.is_finite() && f.rotation.is_normalized());
+        let bad = Transform { rotation: Quat::from_xyzw(f32::NAN, 0.0, 0.0, 1.0), ..default() };
+        let to = Transform::from_xyz(1.0, 2.0, 3.0);
+        let b = blend_pose(bad, to, 0.5);
+        assert!(b.rotation.is_finite() && b.rotation.is_normalized(), "{:?}", b.rotation);
+    }
+
+    /// Outside Playing the live camera neither runs nor keeps its layer: leaving Playing
+    /// drops the movement lock and the hidden body, and nothing puts them back.
+    #[test]
+    fn leaving_playing_drops_the_live_camera_layer() {
+        use bevy::state::app::StatesPlugin;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin))
+            .init_state::<nvf_play::PlayState>()
+            .init_resource::<CameraLayerState>();
+        install(&mut app);
+        app.world_mut().spawn((
+            PlayerCamera,
+            Transform::default(),
+            Projection::Perspective(PerspectiveProjection::default()),
+        ));
+        app.update();
+        // A shot easing out (its panel just closed) holds the layer.
+        {
+            let mut cam = app.world_mut().resource_mut::<LiveVehicleCamera>();
+            cam.key = Some("shot".into());
+            cam.last_out = Some((Transform::from_xyz(5.0, 1.0, 0.0), 1.0));
+            cam.from = cam.last_out;
+        }
+        app.update();
+        assert!(!app.world().resource::<CameraLayerState>().is_empty(), "the shot set its layer");
+        app.world_mut()
+            .resource_mut::<NextState<nvf_play::PlayState>>()
+            .set(nvf_play::PlayState::Menu);
+        app.update();
+        app.update();
+        let layers = app.world().resource::<CameraLayerState>();
+        assert!(layers.is_empty(), "the live camera's layer is gone outside Playing");
+        assert!(!layers.locks_player_movement());
+        let cam = app.world().resource::<LiveVehicleCamera>();
+        assert!(!cam.has_shot() && cam.last_out.is_none());
     }
 }
