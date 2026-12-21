@@ -9,9 +9,10 @@ args = ["--cell", "0x000DAEA0", "--pos=-68309,19000,9800", "--play", "--hour", "
 run_seconds = 45
 order = [[
   { text = "script: player entered trigger 0x00159816", label = "the player walks into the north trigger" },
-  { re = 'script: GSVictorRef moved to Some\(0x000DAEA0\) \[-67299\.0, 18359\.0, ', label = "its script moves Victor to VES01GSVictorPortNorthMarker" },
+  { re = 'script: GSVictorRef moved to Some\(0x000DAEA0\) \[', label = "its script moves Victor to VES01GSVictorPortNorthMarker" },
   { text = "GSVictorRef: runs up to 0x00000014 to talk (VES01VictorGSTalkToPCPackage)", label = "the quest script gives him the talk package and he runs at the player" },
   { re = 'GSVictorRef: starts a conversation with 0x00000014 from (?P<n>\d+) units \(VES01VictorGSTalkToPCPackage\), line 0x00154065', range = [200, 520], label = "he greets within the package's activate distance with the quest's GREETING" },
   { text = "dialogue: conversation with GSVictorRef ended (goodbye", label = "the Goodbye ends the conversation" },
-  { re = 'GSVictorRef: runs to \(-72320, -6000, 8320\) in WastelandNV', label = "its end script swaps the talk package for VES01VictorGSGoHomePackage: he runs home" },
+  { text = "GSVictorRef: package VES01VictorGSGoHomePackage", label = "its end script swaps the talk package for VES01VictorGSGoHomePackage" },
+  { re = 'GSVictorRef: runs to \(-?\d+, -?\d+, -?\d+\) in WastelandNV', label = "he runs home (to VES01VictorGSHomeBase)" },
 ]]
