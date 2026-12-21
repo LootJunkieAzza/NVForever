@@ -83,14 +83,16 @@ mod wit_v031 {
             "nvforever:api/world-sim@0.3.0": crate::runtime::v03::world_sim,
             "nvforever:api/events-v03@0.3.0": crate::runtime::v03::events_v03,
             "nvforever:api/pad-input@0.3.0": crate::runtime::v03::pad_input,
+            "nvforever:api/player-facing@0.3.0": crate::runtime::v03::player_facing,
+            "nvforever:api/visual-share@0.3.0": crate::runtime::v03::visual_share,
         },
     });
 }
 
 pub(crate) use wit_v031::{CodeModHostV031, CodeModHostV031Pre};
 pub use wit_v031::nvforever::api0_3_1::{
-    anim_ik_ext, assets, audio_3d_ext, audio_live, events_v031, input_camera_ext, render_ext, actor_query,
-    spatial_query_ext, world_builder_ext, world_sim_ext,
+    actor_query, anim_ik_ext, assets, audio_3d_ext, audio_live, events_v031, input_camera_ext,
+    render_ext, spatial_query_ext, world_builder_ext, world_sim_ext,
 };
 
 fn invalid_arg(message: impl Into<String>) -> types::Error {

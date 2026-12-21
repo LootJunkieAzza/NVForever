@@ -1133,6 +1133,57 @@ fn a_shared_faction_does_not_make_enemies_kin() {
 }
 
 #[test]
+fn a_negative_record_rank_is_no_membership_of_a_divided_faction() {
+    // Peer review on #8814: an actor record listing the Idlers at a negative rank is not an
+    // idler (GetInFaction 0, `factions_of`), so with every listing negative the Idlers hold
+    // no one and are no divided faction.
+    let mut f = fixture();
+    for a in f.data.actors.values_mut() {
+        for (_, rank) in a.factions.iter_mut().filter(|(faction, _)| *faction == FormId(IDLERS)) {
+            *rank = -1;
+        }
+    }
+    assert!(!f.data.divided_faction(FormId(IDLERS)));
+}
+
+#[test]
+fn kin_by_a_faction_that_takes_no_side_do_not_take_up_each_others_fights() {
+    // #8576: the bandit (a raider and an idler) fights the player, its faction's enemy.
+    // The Idlers name no reactions and hold the bandit and the watchman, whose factions
+    // are at war: no side of a fight. The loafer is an idler only, so its records take
+    // no side. It is the bandit's kin (they never fight each other), but it neither
+    // joins the bandit's fight on seeing it nor hears its alarm, though it Helps Friends
+    // and Allies. (Honest Hearts: a Sorrow in NVDLC02TribalsFaction alone and a White
+    // Leg.) The Rats name no reactions either, but hold no enemies: a side as before.
+    const SET_AV: u16 = 0x100F;
+    use fnv_game::awareness::Change;
+    use fnv_game::provocation::{ALLY, NEUTRAL};
+    let f = fixture();
+    let mut g = game(&f);
+    let (bandit, loafer, own, helper, player) = (FormId(BANDIT_REF), FormId(LOAFER_REF), FormId(OWN_REF), FormId(HELPER_REF), FormId::PLAYER_REF);
+    only_near(&mut g, &[BANDIT_REF, LOAFER_REF]);
+    call(&mut g, SET_AV, LOAFER_REF, &[ArgValue::Enum(av::ASSISTANCE), ArgValue::Value(Value::Num(2.0))]);
+    assert!(f.data.divided_faction(FormId(IDLERS)) && !f.data.divided_faction(FormId(RATS)) && !f.data.divided_faction(FormId(RAIDERS)));
+    assert!(g.kin(loafer, bandit) && g.kin_takes_no_side(loafer, bandit) && g.kin_takes_no_side(bandit, loafer));
+    assert!(!g.would_attack(loafer, bandit) && !g.would_attack(bandit, loafer), "still never each other's foe");
+    assert_eq!((g.reaction_to(loafer, bandit), g.help_reaction(loafer, bandit), g.help_reaction(bandit, loafer)), (ALLY, NEUTRAL, NEUTRAL));
+    // Kin by a faction that names reactions, or of one base, stand together as before.
+    assert!(g.kin(helper, own) && !g.kin_takes_no_side(helper, own));
+    assert_eq!(g.help_reaction(helper, own), ALLY);
+    assert!(g.would_attack(bandit, player) && !g.would_attack(loafer, player));
+    fighting(&mut g, BANDIT_REF, PLAYER);
+    let now = g.time;
+    g.detection.pairs.insert((loafer, bandit), (Detection { value: 5.0, band: Band::Detected, ..Default::default() }, now));
+    g.detection.pairs.insert((loafer, player), (Detection { value: 5.0, band: Band::Detected, ..Default::default() }, now));
+    assert_eq!(g.call_allies(), 0, "sees the fight and stays out");
+    g.awareness.changes.push(Change { actor: bandit, from: State::Normal, to: State::Combat, time: now, about: Some(player), cause: None, at: Some([500.0, 0.0, 0.0]), value: Some(5.0) });
+    let near: std::collections::BTreeMap<FormId, [f32; 3]> = [(bandit, [0.0, 0.0, 0.0]), (loafer, [1000.0, 0.0, 0.0]), (player, [500.0, 0.0, 0.0])].into_iter().collect();
+    assert_eq!(g.raise_alarms(&near), 0, "hears no alarm");
+    assert!(!g.would_attack(loafer, player) && !g.provocations.holds(loafer, player));
+    assert!(g.awareness.get(loafer).is_none_or(|a| a.alarms.is_empty()));
+}
+
+#[test]
 fn a_teammate_reacts_as_if_in_the_player_faction() {
     // docs/design/followers.md §3 [documented: GECK wiki SetPlayerTeammate]. The loafer
     // (an idler, kin to the bandit) is made the player's teammate: the bandit, a raider
@@ -2511,6 +2562,29 @@ fn the_pickpocket_tweak_leaves_the_caught_player_detected() {
         g.pickpocket_caught(FormId(WATCHMAN_REF));
         assert_eq!(g.player_detected_for_sneak(), on, "tweak {on}");
     }
+}
+
+/// #6397: `IsActorEvil` (0x1139, condition 313) — 1 when the caller is in one or more
+/// evil factions and in no non-evil ones; creatures are never evil whatever their
+/// factions [documented: GECK wiki IsActorEvil].
+#[test]
+fn is_actor_evil_counts_evil_factions_and_never_counts_creatures() {
+    use fnv_game::crime::faction_flags::EVIL;
+    let mut f = fixture();
+    f.data.faction_flags.insert(FormId(RATS), EVIL);
+    let mut g = game(&f);
+    // An NPC in one evil faction and nothing else (OWN: its own SNAM, no template flag).
+    assert_eq!(call(&mut g, 0x1139, OWN_REF, &[]), 1.0, "evil-only NPC");
+    // Another NPC in the same evil faction, alone: still evil.
+    assert_eq!(call(&mut g, 0x1139, HELPER_REF, &[]), 1.0, "evil-only NPC");
+    // An NPC in an evil faction and a non-evil one: not evil (BANDIT: RAIDERS + IDLERS,
+    // plus RATS added at runtime).
+    let mut g2 = game(&f);
+    g2.extra.entry(FormId(BANDIT_REF)).or_default().factions.insert(FormId(RATS), 0);
+    assert_eq!(call(&mut g2, 0x1139, BANDIT_REF, &[]), 0.0, "mixed NPC");
+    // A creature in an evil faction: never evil.
+    assert_eq!(call(&mut g, 0x1139, COWARD_REF, &[]), 0.0, "creature in an evil faction");
+    assert_eq!(call(&mut g, 0x1139, LURKER_REF, &[]), 0.0, "creature in an evil faction");
 }
 
 #[test]

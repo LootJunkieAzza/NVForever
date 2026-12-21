@@ -292,6 +292,9 @@ pub struct PlacedRefs {
     hot: std::sync::OnceLock<Vec<PlacedHot>>,
     /// [design] Built on first use and dropped by every edit, like `hot`.
     by_sig: std::sync::OnceLock<SigIndex>,
+    /// Enable-parent -> children (XESP), in FormID order; built on first use and
+    /// dropped by every edit, like `hot`.
+    by_parent: std::sync::OnceLock<HashMap<FormId, Vec<FormId>>>,
 }
 
 impl Clone for PlacedRefs {
@@ -302,6 +305,7 @@ impl Clone for PlacedRefs {
             index: self.index.clone(),
             hot: std::sync::OnceLock::new(),
             by_sig: std::sync::OnceLock::new(),
+            by_parent: std::sync::OnceLock::new(),
         }
     }
 }
@@ -342,6 +346,7 @@ impl PlacedRefs {
         let slot = *self.index.get(id)? as usize;
         self.hot.take();
         self.by_sig.take();
+        self.by_parent.take();
         Some(&mut self.entries[slot])
     }
 
@@ -359,6 +364,23 @@ impl PlacedRefs {
     /// changes (SetPersistent) are not in it: the caller applies those.
     pub fn persistent_of_sig(&self, sig: &[u8; 4]) -> &[FormId] {
         self.sig_index().persistent.get(sig).map_or(&[], Vec::as_slice)
+    }
+
+    /// Placed references whose record's enable parent (XESP) is `parent`, in FormID
+    /// order. Run-time SetEnableParent edits and created references are the caller's.
+    pub fn enable_children(&self, parent: FormId) -> &[FormId] {
+        self.by_parent
+            .get_or_init(|| {
+                let mut map: HashMap<FormId, Vec<FormId>> = HashMap::new();
+                for (&id, p) in self.keys.iter().zip(&self.entries) {
+                    if let Some(e) = p.enable_parent {
+                        map.entry(e.reference).or_default().push(id);
+                    }
+                }
+                map
+            })
+            .get(&parent)
+            .map_or(&[], Vec::as_slice)
     }
 
     fn sig_index(&self) -> &SigIndex {
@@ -386,6 +408,7 @@ impl PlacedRefs {
         }
         self.hot.take();
         self.by_sig.take();
+        self.by_parent.take();
         let slot = if self.keys.last().is_none_or(|&last| last < id) {
             self.keys.len()
         } else {
@@ -401,6 +424,7 @@ impl PlacedRefs {
         let slot = self.index.remove(id)? as usize;
         self.hot.take();
         self.by_sig.take();
+        self.by_parent.take();
         self.keys.remove(slot);
         let value = self.entries.remove(slot);
         self.reindex_from(slot);

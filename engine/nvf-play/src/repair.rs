@@ -386,6 +386,7 @@ fn repair_one(rt: &mut crate::script::Runtime, vendor: FormId, r: &RowView) -> R
         let to = if rt.game.tweaks.repair_caps_to_container { rt.game.merchant_container(vendor).unwrap_or(vendor) } else { vendor };
         let _ = rt.game.world.add_item(to, CAPS, cost as i32);
     }
+    fnv_game::repair::repaired(&mut rt.game, r.item, vendor, fnv_game::repair::RepairKind::Vendor);
     Ok((to, cost))
 }
 

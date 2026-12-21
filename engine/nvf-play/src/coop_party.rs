@@ -426,13 +426,24 @@ fn talks(
         return;
     };
     if tables.host {
-        // Where each actor with a physics character is drawn, for the reach checks: only while
-        // a guest's request waits. Keyed by reference, so an actor's parts (which carry its
-        // `RefVisual` with their own local transforms) never stand in for it; an actor with no
-        // character falls back to its place in the world's state.
+        // Where each actor is drawn in the host's current place (`phys.location()`), for the
+        // reach checks: only while a guest's request waits. Keyed by reference, so an actor's
+        // parts (which carry its `RefVisual` with their own local transforms) never stand in
+        // for it. An actor drawn standing this frame without a character counts where it is
+        // drawn standing: the residents walk the actors and the world's state keeps where the
+        // data placed them, so a guest walking up to an NPC that had walked off and stopped
+        // (Johnson Nash in Primm after his greeting) was judged by the placement, 470 units
+        // away, and refused [observed: rt4, 0.10.0]. `drawn_space` carries that place's space
+        // because between script turns `rt.game.world` holds an empty stand-in with no player
+        // place. Only an actor with neither falls back to its place in the world's state.
         g.party.drawn.clear();
+        g.party.drawn_space = None;
         if let Some(phys) = phys.as_deref().filter(|_| tables.actions_in.iter().any(|a| a.2 == game::PARTY)) {
-            g.party.drawn = phys.npcs.keys().filter_map(|&id| phys.npc_drawn_feet(id).map(|f| (FormId(id), f))).collect();
+            let loc = phys.location();
+            let space = loc.interior.unwrap_or(loc.world);
+            g.party.drawn_space = (space != 0).then_some(FormId(space));
+            g.party.drawn = phys.standing_drawn().map(|(id, f)| (FormId(id), f)).collect();
+            g.party.drawn.extend(phys.npcs.keys().filter_map(|&id| phys.npc_drawn_feet(id).map(|f| (FormId(id), f))));
         }
         host_talks(g, tables, party_on(lobby.as_deref()), &mut held);
     } else {
@@ -444,7 +455,10 @@ fn talks(
 }
 
 fn host_talks(g: &mut fnv_game::Game, tables: &mut Tables, party: bool, held: &mut Held) {
-    g.party.on = party;
+    if g.party.on != party {
+        info!("party mode: {} for this host: another player's hit or kill is the player's in a world actor's OnHit and OnDeath blocks", if party { "on" } else { "off" });
+        g.party.on = party;
+    }
     g.party.spots = tables.spots.iter().map(|(&id, &(space, feet))| (id, (FormId(space), feet))).collect();
     // A guest that left takes its talk with it; turning party mode off clears all open host boxes.
     g.party.talks.retain(|id, _| tables.names.contains_key(id));
@@ -804,6 +818,7 @@ mod tests {
         // 1. Missing item snapshot for seq 1: host answers Busy (retryable), not NotAvailable.
         tables.actions_in.push((1, 0, game::PARTY, Msg::Pick { seq: 1, index: 0, info: 42 }.encode()));
         host_talks(&mut g, &mut tables, true, &mut held);
+        assert!(g.party.on);
         assert_eq!(tables.actions_out.len(), 1);
         let (table, kind, blob) = tables.actions_out.remove(0);
         assert_eq!((table, kind), (1, game::PARTY));
@@ -824,6 +839,9 @@ mod tests {
         assert_eq!(tables.actions_out.len(), 1);
         let (_, _, blob) = tables.actions_out.remove(0);
         assert_eq!(Msg::decode(&blob), Some(Msg::Reply { seq: 3, reply: Reply::refused(Refusal::Busy) }));
+
+        host_talks(&mut g, &mut tables, false, &mut held);
+        assert!(!g.party.on);
     }
 
     #[test]

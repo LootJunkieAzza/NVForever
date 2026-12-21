@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -286,6 +287,23 @@ class GeneratorTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(generate_index.safe_script_path(path))
 
+    def test_refuses_the_launchers_own_file_names_in_a_package(self):
+        folder = self.root / "mods" / "script-mod"
+        folder.mkdir(parents=True)
+        for name in (".nvforever-source.json", ".NVForever-Source.SHA256"):
+            with self.subTest(name=name):
+                (folder / "codemod.toml").write_text(
+                    'id = "script-mod"\nname = "Script Mod"\nversion = "1.0.0"\napi = "0.2"\n'
+                    f'runtime = "luau"\nscripts = ["{name}/main.luau"]\n'
+                    'function-prefix = "Test_"\ndescription = "A script fixture"\n'
+                    'authors = ["Author"]\nlicense = "MIT"\npermissions = ["config"]\n',
+                    encoding="utf-8",
+                )
+                (folder / name).mkdir(exist_ok=True)
+                (folder / name / "main.luau").write_text("return\n", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "Unsafe archive path"):
+                    self.generate("own-name")
+
     def test_each_release_is_one_kind(self):
         folder = self.mod()
         manifest = folder / "codemod.toml"
@@ -373,6 +391,18 @@ class GeneratorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Wasm component exceeds 33554432 bytes"):
             self.generate("oversized")
         self.assertFalse((self.root / "oversized").exists())
+
+    def test_release_asks_for_the_game_file_check_and_stops_on_a_refusal(self):
+        self.mod()
+        refusal = subprocess.CalledProcessError(1, "fnvtool")
+        with mock.patch.object(generate_index.subprocess, "run", side_effect=refusal) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                generate(self.root, self.root / "refused", REPO, "v1.0.0", STAMP, fnvtool="fnvtool")
+        command = run.call_args.args[0]
+        self.assertEqual(command[:3], ["fnvtool", "codemod", "check"])
+        self.assertIn("--game-files", command)
+        self.assertTrue(run.call_args.kwargs["check"])
+        self.assertFalse((self.root / "refused").exists())
 
     def test_bounds_and_version_requirements(self):
         folder = self.mod()

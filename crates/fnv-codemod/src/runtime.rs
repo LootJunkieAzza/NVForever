@@ -257,6 +257,9 @@ impl ResourceLimiter for Limits {
     }
 }
 
+/// The bytes a mod's gameplay tier hands its visual tier (`visual-share`).
+type VisualShare = Arc<Mutex<Option<Vec<u8>>>>;
+
 struct Data {
     id: String,
     time: GameTime,
@@ -267,6 +270,9 @@ struct Data {
     wasi: wasi::State,
     visual_log: Option<SharedLog>,
     visual_state: Option<visual::State>,
+    /// What the gameplay tier last handed the visual tier (`visual-share`), shared
+    /// by both instances of one mod.
+    visual_share: VisualShare,
     /// The 0.4 motion instance: no game access, epoch-budgeted.
     motion: bool,
     bridge: Bridge,
@@ -439,8 +445,6 @@ fn finish_interop_linker(mut linker: Linker<Data>) -> Result<Linker<Data>> {
 fn v04_linker(engine: &Engine) -> Result<Linker<Data>> {
     let mut linker = Linker::new(engine);
     v04::CodeModHostV04::add_to_linker::<_, HasSelf<_>>(&mut linker, |data| data)?;
-    v031::actor_query::add_to_linker::<_, HasSelf<_>>(&mut linker, |data| data)?;
-    v031::render_ext::add_to_linker::<_, HasSelf<_>>(&mut linker, |data| data)?;
     finish_interop_linker(linker)
 }
 
@@ -512,6 +516,8 @@ pub struct Host {
     audio_epoch_gate: Option<Arc<AtomicBool>>,
     ticker: Option<TickerLease<'static>>,
     visual_host: Option<Arc<dyn VisualHost>>,
+    /// Each mod's `visual-share` bytes, by id.
+    visual_shares: BTreeMap<String, VisualShare>,
     scope: ownership::SharedScope,
     session: SessionEpoch,
     generations: BTreeMap<String, InstanceGeneration>,
@@ -699,6 +705,7 @@ impl Host {
             audio_epoch_gate: None,
             ticker: None,
             visual_host: None,
+            visual_shares: BTreeMap::new(),
             scope: Arc::default(),
             session: SessionEpoch::FIRST,
             generations: BTreeMap::new(),
@@ -918,6 +925,32 @@ impl Host {
         Ok(())
     }
 
+    /// Attach the engine's 0.4 Cut 4B Pillar 4 (`procedural-gfx`) bridge.
+    pub fn set_phase4c_procedural_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase4c_procedural::Phase4cProceduralHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 4C procedural host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase4c_procedural(adapter);
+        Ok(())
+    }
+
+    /// Attach the engine's 0.4 Cut 4B Pillar 5 (`external-bridge`) bridge.
+    pub fn set_phase4c_bridge_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase4c_bridge::Phase4cBridgeHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 4C external-bridge host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase4c_bridge(adapter);
+        Ok(())
+    }
+
     pub fn set_phase3h_host(
         &mut self,
         adapter: Arc<dyn crate::phase3h::Phase3hHost>,
@@ -1101,11 +1134,15 @@ impl Host {
                     .map(|f| f.as_deref())
                     .chain((functions.is_empty() && !type_only).then_some(None))
                 {
-                    if let Some(permission) = capabilities::import_permission(interface, function) {
-                        capabilities::validate_permission(api, permission)?;
+                    let perms = capabilities::import_any_permissions(interface, function);
+                    if !perms.is_empty() {
+                        for &permission in perms {
+                            capabilities::validate_permission(api, permission)?;
+                        }
                         ensure!(
-                            manifest.permissions.contains(permission),
-                            "interface {interface} requires permission {permission}"
+                            perms.iter().any(|p| manifest.permissions.contains(*p)),
+                            "interface {interface} requires permission {}",
+                            perms.join(" or ")
                         );
                     }
                 }
@@ -1640,6 +1677,11 @@ impl Host {
         );
         let bridge = Bridge::default();
         let saved = if side { None } else { self.saved.get(id) };
+        let visual_share = Arc::clone(self.visual_shares.entry(id.clone()).or_default());
+        if !side {
+            // A new gameplay instance starts with nothing handed over.
+            *visual_share.lock().unwrap() = None;
+        }
         let storage = match saved {
             Some(saved) => {
                 *rng.lock().unwrap() = persistence::restore_rng(&saved.rng)?;
@@ -1662,6 +1704,7 @@ impl Host {
                 visual_log,
                 visual_state: visual
                     .then(|| visual::State::new(self.visual_host.clone(), id.clone())),
+                visual_share,
                 motion: tier == TierKind::Motion,
                 kernels: Default::default(),
                 keys: None,
@@ -2104,6 +2147,7 @@ impl Host {
                 wasi,
                 visual_log: None,
                 visual_state: None,
+                visual_share: VisualShare::default(),
                 motion: false,
                 kernels: Default::default(),
                 keys: None,
@@ -2235,7 +2279,37 @@ impl Host {
         let added: Vec<_> = plan.order.iter().filter(|id| !self.gameplay_active(id)).cloned().collect();
         let selected = Plan { order: added.clone(), disabled: BTreeMap::new(), warnings: Vec::new() };
         let failed = self.load_plan_in_game(discovery, &selected, vfs, game);
-        for id in added.iter().filter(|id| !failed.contains_key(*id)) {
+        self.deliver_late_game_loaded(&added, &failed, game);
+        Some(failed)
+    }
+
+    /// Stop every guest and load `plan` from `discovery` again, in the plan's own order
+    /// (developer mode's refresh, #8186): changes of order, replaced packages and new ones
+    /// apply. Saved storage and each mod's instance generation carry on. Returns the mods
+    /// that failed to load; the others run.
+    pub fn restart_plan_in_game(
+        &mut self,
+        discovery: &Discovery,
+        plan: &Plan,
+        vfs: Option<&Vfs>,
+        game: &mut Game<'_>,
+    ) -> BTreeMap<String, String> {
+        self.saved = self.retire_all_in_game(game);
+        self.mods.clear();
+        self.registry = Registry::default();
+        let failed = self.load_plan_in_game(discovery, plan, vfs, game);
+        self.deliver_late_game_loaded(&plan.order, &failed, game);
+        failed
+    }
+
+    /// The game-loaded notification for mods that started during a running game.
+    fn deliver_late_game_loaded(
+        &mut self,
+        ids: &[String],
+        failed: &BTreeMap<String, String>,
+        game: &mut Game<'_>,
+    ) {
+        for id in ids.iter().filter(|id| !failed.contains_key(*id)) {
             if self.mods.iter().find(|m| m.id == *id).and_then(|m| m.gameplay.as_ref())
                 .is_some_and(|tier| GuestCall::GameLoaded.is_exported(tier))
             {
@@ -2243,7 +2317,6 @@ impl Host {
             }
             self.deliver_game_loaded_to(game, id);
         }
-        Some(failed)
     }
 
     /// Deliver the restored game's lifecycle notification in load order.

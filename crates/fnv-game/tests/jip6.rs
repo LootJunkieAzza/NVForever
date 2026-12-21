@@ -249,6 +249,27 @@ fn creature_data_and_models() {
     assert_eq!(n(&mut g, "CreatureHasModel \"eyessetvicious.nif\" TestCreature"), 0.0);
 }
 
+/// The skeleton and model list scripts gave a creature reach the renderer
+/// (`Game::creature_model_changes`, #9134): the drawn body follows them.
+#[test]
+fn script_creature_models_reach_the_renderer() {
+    let f = fixture();
+    let mut g = game(&f);
+    assert!(g.creature_model_changes().is_empty(), "nothing changed yet");
+    q(&mut g, "SetCRESkeletonModel TestCreature \"creatures\\smspinebreaker\\skeleton.nif\"");
+    q(&mut g, "ToggleCreatureModel \"nv_sm_v2_N_base.nif\" 1 TestCreature");
+    q(&mut g, "ToggleCreatureModel \"dogbody.nif\" 0 TestCreature");
+    let changes = g.creature_model_changes();
+    let c = &changes[&FormId(CREA)];
+    assert_eq!(c.skeleton.as_deref(), Some("creatures\\smspinebreaker\\skeleton.nif"));
+    assert_eq!(c.models.as_deref(), Some(&["eyessetvicious.nif".to_string(), "nv_sm_v2_N_base.nif".to_string()][..]));
+    assert_eq!(changes.len(), 1);
+    // A skeleton on something that is not a creature is not taken (SetCRESkeletonModel
+    // wants a CREA).
+    q(&mut g, "SetCRESkeletonModel TestBox \"x\\skeleton.nif\"");
+    assert_eq!(g.creature_model_changes().len(), 1);
+}
+
 #[test]
 fn message_flags_time_and_disabling() {
     let f = fixture();

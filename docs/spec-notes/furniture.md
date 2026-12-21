@@ -243,7 +243,8 @@ in the engine: §7.
     not lie down [hypothesis from how the game is played]. Here the player lies down on
     a bed as a sleeping actor does [owner request 2026-10-10; not the original's]: the
     same markers, clips and frames as an actor on that bed, by the rules of a seat (§7).
-    Once lying, the Sleep menu opens (wait-menu.md §8).
+    Once lying, the Sleep menu opens (wait-menu.md §8). Only with Lie down in beds
+    (`bed-lie-down`) on; it is off by default (#7423, §7).
 
 A capture can answer 1, 3 and 4: an NPC sent to `Chair01F`, `Chair01L` and a bench from
 different sides with the observer logging GetSitting and GetFurnitureMarkerID per frame.
@@ -377,8 +378,12 @@ Code: `engine/nvforever/src/furniture.rs` (actors and the player), `nvf_play::fu
   entry point. In first person the view is the body's eye and the body is not drawn
   (with `--first-person-body` it is, and the view is held to a neck's reach:
   docs/design/player-body.md §1.5).
-- **The player on a bed** [owner request 2026-10-10; engineering choices, the original's
-  player never lies down]. Activating a bed is a use like any other: the entry point is
+- **A bed with Lie down in beds off** (the default) [a contributor's request 2026-12-11,
+  #7423; off by default: maintainer decision 2026-12-13, on #7427]: furniture whose base sets
+  marker-flag bit 31 ("sleep", §1) opens the Sleep menu at once for a sleep in that bed
+  (`OpenWait::bed`) and the player stays standing. A bed in use is still refused.
+- **The player on a bed** (Lie down in beds on) [owner request 2026-10-10; engineering
+  choices, the original's player never lies down]. Activating a bed is a use like any other: the entry point is
   the nearest enabled marker (IDs 1–6), the clips are the ones the IDLE tree names under
   `GetSleeping` (on `NVbedtwin01` from marker ID 1: `SpecialIdle_BedLeft_Enter`, 3.0 s,
   then the loop `DynamicIdle_Sleep`, then a getting-off clip of 3.1 s [observed in
@@ -740,3 +745,60 @@ module notes of `fnv_ai::sandbox`).
   a capture of it would decide.
 - The rule reads the live owner each time a bed is chosen. A bed in use when its owner
   changes is not left [design].
+
+## 11. Furniture whose script takes the activation (issue #8294)
+
+- **The data** [observed: the FURN records of the Tale of Two Wastelands load order read
+  with their `SCRI`, and `fnvtool script decompile`, 2026-12-19]: of 369 FURN bases 26
+  carry a script and 25 of those scripts have an OnActivate block. What the blocks do
+  with an activation:
+  - 19 call `Activate` for whoever comes, after or beside something for the player
+    alone: the player-home beds' shared script (12 bases: a variable set for the player,
+    then `Activate`), the two blackjack stools (a count, then `Activate`), a couch and
+    two beds whose `Else` is `Activate`, The Pitt's entrance handle marker and one
+    mattress (`Activate` unless a quest is at one stage);
+  - 2 let one actor on, held in a local the block sets from `GetActionRef` first
+    (Broken Steel's two vertibird chairs: the player, and one placed reference);
+  - 3 call `Activate` under `IsActionRef player` only: `MQ04TranquillityPodPLAYER`,
+    `DLC02SimChair` (Operation Anchorage's simulation pod; marker flags 0x40000001, a
+    seat) and `DLC04ShovelingMarker`;
+  - 1 has no `Activate` at all (`NVRouletteDealerMarker02`, placed nowhere).
+- **Reading** [documented: GECK wiki, Activate: "The OnActivate block of the object will
+  be run instead of the default activation"; hypothesis for furniture]: the scripts are
+  written as if the block runs for an NPC that goes to use the furniture, with the NPC as
+  the action reference (why else `Activate` in the branch that is not the player's, as
+  the beds and stools have), and as if the NPC then uses it only when the block calls
+  `Activate`. The same is known for doors (doors.md §5: the extender's OnActivate events
+  name NPCs at doors). No capture has watched an NPC at scripted furniture: observer
+  check 8294-npc-at-scripted-furniture.
+- **What went wrong** [observed: `fnvtool ai run --actor DLC02SpecialistOlinREF`, 16 game
+  hours from 08:00, main of 2026-12-19; player report, issue #8294]: Specialist Olin's
+  only package outside the add-on's ending is a Sandbox of radius 512 round her editor
+  location, 145 units from the pod (`DLC02SimChairREF`). NVForever's sandbox took the pod
+  as a seat like any other (2 of her 10 furniture uses in that run). A player led to the
+  simulator room by Defender Sibley then finds her in the pod; the quest waits at stage
+  40 for her greeting (its end script gives the suit and sets stage 45), and Sibley has
+  only his generic lines left.
+- **The rule** [design: the narrowest that follows the reading]: furniture is left out of
+  a sandbox's seats, meal seats and beds and of a Sleep or Eat package's search for an
+  actor when its own script's OnActivate block, read without running it, runs for that
+  actor and reaches no `Activate` for the action reference
+  (`fnv_game::Game::furniture_script_refuses`). The read is the door read of doors.md
+  §5.3 with the other question asked: `IsActionRef`, `GetActionRef` compared with
+  `==`/`!=` and `Begin OnActivate <reference>` are decided for the actor; globals and
+  `Quest.var` are read as they stand; any other function is not known and counts for the
+  actor. A local the block sets, an extended statement or a loop ends the read: not
+  refused. So of the 25 scripts above only the last four keep an NPC off, and the two
+  vertibird chairs are as before.
+- **Not done** [design]: the block is not run when an NPC sits, so its other doings for
+  NPCs (the blackjack stools' count) do not happen, as before; and furniture a package
+  names or links to, a patrol point's, and what a Find or a Use Item At looks for are
+  used as before, whatever the script. Both wait for observer check 8294-npc-at-scripted-furniture.
+- **Reporting**: the `furniture_eligibility` event and the game's `ai furniture
+  eligibility:` line (§9) with reason `script-does-not-activate`, once per actor and
+  piece; it needs no eligibility facts.
+- Code: `crates/fnv-game/src/npc_doors.rs` (`furniture_script_refuses`),
+  `crates/fnv-ai/src/furniture.rs` (`Eligibility::excluded_casual`). Tests (synthetic
+  scripts): `crates/fnv-ai/tests/carry.rs`
+  `furniture_script_refuses_reads_the_guards_of_activate`,
+  `a_sandbox_leaves_out_a_seat_whose_script_never_activates_it_for_the_actor`.
