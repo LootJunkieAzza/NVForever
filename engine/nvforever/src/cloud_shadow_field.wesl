@@ -49,6 +49,7 @@ struct CloudArchetypeUniform {
     lab19: vec4<f32>,
     lab20: vec4<f32>,
     lab21: vec4<f32>,
+    lab22: vec4<f32>,
 }
 
 const SHADOW_SIZE: u32 = 256u;

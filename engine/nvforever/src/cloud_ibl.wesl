@@ -57,6 +57,7 @@ struct CloudArchetypeUniform {
     lab19: vec4<f32>,
     lab20: vec4<f32>,
     lab21: vec4<f32>,
+    lab22: vec4<f32>,
 }
 
 // Pass 1 bindings (@group(0): IBL compose inputs/outputs, @group(1): CloudArchetypeGpu).
