@@ -355,6 +355,12 @@ impl ScriptState {
         self.pending_game.is_some()
     }
 
+    /// A restored save's LoadGame and PostLoadGame events or its Script Runner load
+    /// files are still to run (under the start's screen, `crate::loading`, from forever-sunset f2728cbee).
+    pub fn load_moments_pending(&self) -> bool {
+        self.rt.as_ref().is_some_and(|rt| rt.loaded_pending.is_some() || rt.load_files)
+    }
+
     /// Start the usual load path again with a fresh runtime and the already decoded plugins.
     pub(crate) fn queue_pilot_reload(&mut self, pending: PendingGame) -> Result<(), String> {
         let data = self.rt.as_ref().ok_or("the script runtime is unavailable")?.game.data;
@@ -3445,6 +3451,16 @@ pub(crate) fn run_scripts(
         if covered || door_holds {
             if let Some(rt) = st.rt.as_mut() {
                 rt.game.loading = true;
+                // A loaded save's LoadGame and PostLoadGame handlers and its Script Runner
+                // load files run under the start's screen once all else is in
+                // (`crate::loading`, `Loading::mods_turn`), so they do not freeze the first
+                // frames after the screen comes down (from forever-sunset f2728cbee).
+                if screen.active() && screen.mods_turn && !paused.0 && !door_holds {
+                    with_world(rt, &mut sim, |rt| {
+                        run_start_hooks(rt);
+                        run_pending_script_runner_files(rt, true);
+                    });
+                }
             }
         } else if tiles.main_menu_open() {
             if let Some(rt) = st.rt.as_mut() {
