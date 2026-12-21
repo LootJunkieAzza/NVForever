@@ -4246,8 +4246,10 @@ pub struct GameEnv<'g, 'a> {
 
 impl fnv_script::compile::Env for GameEnv<'_, '_> {
     fn form(&self, editor_id: &str) -> Option<fnv_script::compile::FormInfo> {
-        let id = *self.g.data.edids.get(&editor_id.to_ascii_lowercase())?;
-        self.info(id.0)
+        match self.g.data.edids.get(&editor_id.to_ascii_lowercase()) {
+            Some(id) => self.info(id.0),
+            None => fnv_script::compile::env::built_in(editor_id),
+        }
     }
     fn info(&self, form: u32) -> Option<fnv_script::compile::FormInfo> {
         let sig = *self.g.data.sigs.get(&FormId(form))?;

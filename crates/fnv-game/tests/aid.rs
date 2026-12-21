@@ -1891,3 +1891,11 @@ fn chemist_doubles_hardcore_stimpak_etyp11_duration_without_changing_non_hardcor
     g.frames(12 * 60 + 1);
     assert!(near(av(&mut g, HEALTH) - before_food, 30.0));
 }
+
+#[test]
+fn usage_monitor_is_a_script_form_without_a_plugin_record() {
+    let f = fixture();
+    let mut g = game(&f);
+    let source = "Begin Function {}\nSetFunctionValue ((GetNthEffectBase Buff 1) == UMON)\nEnd";
+    assert_eq!(g.run_query(source, Default::default()).unwrap(), fnv_script::vm::XVal::Num(1.0));
+}

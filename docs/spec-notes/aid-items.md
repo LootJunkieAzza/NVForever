@@ -902,3 +902,8 @@ actors and actors away from their authored placements. A touched reference
 replaces its previous bucket membership. Current presence and package checks
 still decide eligibility, and actors with active or dispelled effects still get
 the cleanup pass when they leave loaded cells.
+
+[observed: Nuclear Sunset A] Healing Systems.esp compares GetNthEffectBase with
+UMON and includes 0x0000014F in its reference table. PipBoyUITweaks also uses
+UMON in its loose MouseDefaultMenu function. [design] Resolve this name as
+the usage monitor magic effect when no loaded editor ID takes precedence.
