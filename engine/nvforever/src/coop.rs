@@ -2642,7 +2642,9 @@ fn take_events(
                 refusal = Some(err);
             }
             // (A guest's restart: `guest_started_over` forgot its sessions above.)
-            Event::Restarted { .. } => {}
+            Event::Restarted { id } => {
+                info!("co-op: {}'s game started again: its duels, trades and deals start over", label(id, &coop.peers.get(&id).map(|p| p.name.clone()).unwrap_or_default()));
+            }
             Event::Joined { id, name } => {
                 let p = coop.peers.entry(id).or_default();
                 if !name.is_empty() && p.character.is_none() {
