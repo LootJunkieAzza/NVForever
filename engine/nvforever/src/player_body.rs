@@ -7113,8 +7113,7 @@ fn drive_body(
         lens_aim,
         state.true_iron_sights,
         body.first.as_ref(),
-    ) || (!third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none()
-        && mod_lens && scoped && alignment != crate::iron_sights::Alignment::None);
+    );
     // With movement inertia the gun's way up to the eye takes the aim clips' cross-over time
     // (`Frame::aim_fade`).
     let aimed = zoom.as_deref().is_some_and(|z| z.aimed);
