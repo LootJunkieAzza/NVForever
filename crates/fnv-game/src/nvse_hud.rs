@@ -128,6 +128,15 @@ impl Game<'_> {
         if self.handled("itr:oncornermessage") {
             self.other.itr.corner_pending.push((text.to_string(), icon.to_string(), seconds));
         }
+        self.note_corner_shown(text, icon, seconds);
+    }
+
+    /// Queue ShowOff's `ShowOff:OnShowCornerMessage` event for a corner message, run on
+    /// the next frame (`corner_handlers_run`). No-op when nothing listens for it.
+    pub(crate) fn note_corner_shown(&mut self, text: &str, icon: &str, seconds: f64) {
+        if self.handled(crate::nvse_showoff::ON_SHOW_CORNER_MESSAGE) {
+            self.showoff.corner_shown.push((text.to_string(), icon.to_string(), seconds));
+        }
     }
 
     /// Increment the corner-message queue count (and arm the headless fallback timer when

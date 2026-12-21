@@ -24,6 +24,7 @@ pub const ON_COMPLETE_OBJECTIVE: &str = "showoff:oncompleteobjective";
 pub const ON_DISPLAY_OBJECTIVE: &str = "showoff:ondisplayobjective";
 pub const ON_WEAPON_UNHOLSTER: &str = "showoff:onweaponunholster";
 pub const ON_FIRE_WEAPON: &str = "showoff:onfireweapon";
+pub const ON_SHOW_CORNER_MESSAGE: &str = "showoff:onshowcornermessage";
 
 /// Safety cap on unconsumed `ForceWeaponJamAnim` requests in headless runs where no engine
 /// drains `ShowOffState::force_jam_requests` [design].
@@ -77,6 +78,8 @@ pub struct ShowOffState {
     /// since the last frame for them: (text, icon path, seconds) (`nvse_showoff4`).
     pub corner_handlers: Vec<XVal>,
     pub corner_pending: Vec<(String, String, f64)>,
+    /// The corner messages of the `ShowOff:OnShowCornerMessage` event due next frame.
+    pub corner_shown: Vec<(String, String, f64)>,
     /// SetItemHotkeyIconPath's paths, by item base.
     pub hotkey_icons: std::collections::HashMap<FormId, String>,
     /// FreezeAmmoRegen: no regenerating weapon gains rounds (`fnv_combat::attack::Cycle`).

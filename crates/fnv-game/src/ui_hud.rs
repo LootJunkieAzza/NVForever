@@ -127,7 +127,11 @@ pub fn write(ui: &mut Ui, shown: Shown, texts: &Texts) {
                 // one-shot mod overrides such as `SetUIFloatMultiple "HUDMainMenu/Info"
                 // "x" -5000` or centered-mode crosshair hiding persist across frames
                 // [design: matches `HardcoreMode` `write_changed` below].
-                if matches!(name, "Info" | "ReticleCenter") {
+                // `Messages` too: a mod that shows the messages itself moves it off the
+                // screen once, at the game's load [observed: Smooth Notifications writes
+                // its `y` -2000 in its script's last lines, the owner's modlist files,
+                // 2026-12-13]; written each frame the original's came back over the mod's.
+                if matches!(name, "Info" | "ReticleCenter" | "Messages") {
                     ui.write_changed(tile, "x", Value::Num(x));
                     ui.write_changed(tile, "y", Value::Num(y + down(anchor)));
                 } else {
