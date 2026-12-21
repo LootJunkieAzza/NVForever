@@ -23,7 +23,7 @@ use crate::music::MusicCues;
 use crate::phys::PhysState;
 use crate::script::ScriptState;
 use crate::sim::SimState;
-use crate::wait::{HourPassed, HOSTILE_DISTANCE};
+use crate::wait::HourPassed;
 use crate::{Location, PlayState, PlayWorld, Travel};
 use bevy::prelude::*;
 use fnv_sim::settings::Setting;
@@ -159,9 +159,12 @@ pub fn refusal(c: &Checks) -> Option<Refusal> {
     Refusal::ALL.into_iter().find(|&r| applies(r))
 }
 
-/// The bottles the Fast Travel Costs a Nuka-Cola tweak takes, by editor ID [observed:
-/// FalloutNV.esm] [design: docs/design/tweaks.md].
-const TRAVEL_BOTTLES: [&str; 3] = ["NukaColaQuantum", "NukaColaQuartz", "NukaColaVictory"];
+/// The bottles the Fast Travel Costs a Nuka-Cola tweak takes, by editor ID: Nuka-Cola
+/// Quantum (`ALCH 000284F9`), Quartz (`000E2F6D`) and Victory (`000E2F6C`) [observed:
+/// FalloutNV.esm, read from its ALCH records' EDID by the scan of every official master
+/// reported in #9264; no DLC master adds another]
+/// [design: docs/design/tweaks.md].
+const TRAVEL_BOTTLES: [&str; 3] = ["MS05NukaColaQtm", "NVNukaColaQuartz", "NVNukaColaVictory"];
 
 /// One of [`TRAVEL_BOTTLES`] the player carries.
 fn travel_bottle(sim: &mut SimState) -> Option<FormId> {
@@ -265,13 +268,6 @@ fn setting_str(sim: &SimState, name: &str) -> Option<String> {
     }
 }
 
-fn setting_f32(sim: &SimState, name: &str) -> Option<f32> {
-    match sim.forms.settings.get(&name.to_ascii_lowercase()) {
-        Some(Setting::Float(v)) => Some(*v),
-        _ => None,
-    }
-}
-
 /// Whether the player may travel to `m` by the scripts' and the markers' word: found,
 /// flagged Can Travel To, or made a target by ShowMap or ShowAllMapMarkers.
 fn travel_target(st: &DataState, script: Option<&ScriptState>, m: &read::Marker) -> bool {
@@ -339,11 +335,11 @@ pub fn answer(
             outdoors.map(|w| read::world_flags(world.lo, world.schema, w).into()),
         ),
     };
-    let distance = setting_f32(&sim, ["fHostileActorExteriorDistance", "fHostileActorInteriorDistance"][usize::from(indoors)]).unwrap_or(HOSTILE_DISTANCE[usize::from(indoors)]);
+    let distance = fnv_game::rest::hostile_distance(&sim.world, indoors);
     let script_block = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.player.fast_travel.travel_disabled);
     let mut hostile = None;
     if let (Some(rt), Some(feet)) = (script.as_mut().and_then(|s| s.rt.as_mut()), feet) {
-        let near: Vec<u32> = actors.living.iter().filter(|(_, p)| (0..3).map(|k| (p[k] - feet[k]).powi(2)).sum::<f32>() <= distance * distance).map(|(id, _)| *id).collect();
+        let near = crate::wait::actors_within(&actors.living, feet, distance);
         hostile = crate::script::with_world(rt, &mut sim, |rt| {
             near.iter().copied().find(|&a| fnv_game::rest::hostile_to_player(&mut rt.game, FormId(a))).map(|a| rt.game.data.name(FormId(a)))
         });
@@ -816,5 +812,34 @@ end)"#,
         assert_eq!(p.take(p.selected), None);
         let r = Popup::refused("No.".into());
         assert_eq!((r.buttons.len(), r.take(0)), (1, None));
+    }
+
+    /// A game whose one item, `BOTTLE`, has `edid` for its editor ID.
+    fn bottle_game(edid: &str) -> SimState {
+        let mut forms = fnv_sim::FormStore::default();
+        let base_sim = crate::sim::test_world::sim(vec![crate::sim::test_world::item_base(BOTTLE)], Vec::new());
+        forms.bases.clone_from(&base_sim.forms.bases);
+        forms.edids.insert(edid.to_ascii_lowercase(), FormId(BOTTLE));
+        let forms: &'static fnv_sim::FormStore = Box::leak(Box::new(forms));
+        let refs: &'static fnv_sim::RefTable = Box::leak(Box::default());
+        SimState { forms, refs, world: fnv_sim::World::new(forms, refs, Default::default()) }
+    }
+
+    const BOTTLE: u32 = 0xB07;
+
+    /// #9264: each of the three bottles, under the editor ID FalloutNV.esm gives it, is one
+    /// the tweak finds on the player; the IDs once used here (`NukaColaQuantum`, ...) name no
+    /// record and found nothing.
+    #[test]
+    fn each_travel_bottle_is_found_by_its_esm_editor_id() {
+        for edid in ["MS05NukaColaQtm", "NVNukaColaQuartz", "NVNukaColaVictory"] {
+            let mut sim = bottle_game(edid);
+            assert_eq!(travel_bottle(&mut sim), None, "{edid}: none carried");
+            sim.world.add_item(FormId::PLAYER_REF, FormId(BOTTLE), 1).unwrap();
+            assert_eq!(travel_bottle(&mut sim), Some(FormId(BOTTLE)), "{edid}");
+        }
+        let mut sim = bottle_game("NukaColaQuantum");
+        sim.world.add_item(FormId::PLAYER_REF, FormId(BOTTLE), 1).unwrap();
+        assert_eq!(travel_bottle(&mut sim), None, "an editor ID no record has");
     }
 }
