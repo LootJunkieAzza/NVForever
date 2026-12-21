@@ -1016,9 +1016,9 @@ impl PlayerState {
     /// `controls_holds` so aggregate flags and tracked holds never diverge [design].
     pub(crate) fn sync_controls_from_holds(&mut self, story_locked: &mut [bool; 7]) {
         self.controls_holds.retain(|h| h.groups.iter().any(|g| *g));
-        for i in 0..7 {
+        for (i, locked) in story_locked.iter_mut().enumerate() {
             self.controls_disabled[i] = self.controls_holds.iter().any(|h| h.groups[i]);
-            story_locked[i] = self.controls_holds.iter().any(|h| h.groups[i] && h.story);
+            *locked = self.controls_holds.iter().any(|h| h.groups[i] && h.story);
         }
         self.refresh_controls_disabled_by(None);
     }
@@ -1972,6 +1972,8 @@ pub(crate) struct ExtraIndex {
     pub(crate) teammates: BTreeSet<FormId>,
     pub(crate) marked_for_delete: BTreeSet<FormId>,
     pub(crate) burning: BTreeSet<FormId>,
+    /// `RefExtra::destroyed`, for [`Game::destroyed_refs`]: the compass asks every frame.
+    pub(crate) destroyed: BTreeSet<FormId>,
     /// The references whose `RefExtra::current_package` is set, by that package, so
     /// `Game::followers_of` (GetFollowers) visits only the actors on a Follow or Accompany
     /// package instead of every `RefExtra` [observed: 2026-12-12, the script profiler on
@@ -2083,6 +2085,7 @@ impl ExtraIndex {
         set(&mut self.teammates, r, r != FormId::PLAYER_REF && e.is_some_and(|e| e.teammate));
         set(&mut self.marked_for_delete, r, e.is_some_and(|e| e.marked_for_delete));
         set(&mut self.burning, r, e.is_some_and(|e| e.burning.is_some()));
+        set(&mut self.destroyed, r, e.is_some_and(|e| e.destroyed));
         let package = e.and_then(|e| e.current_package);
         let filed = self.package_of.get(&r).copied();
         if filed != package {
@@ -2101,6 +2104,18 @@ impl ExtraIndex {
             }
         }
     }
+}
+
+/// What the host told a co-op guest of one actor's health (`Game::coop_vitals`): its
+/// current and full Health, the DT and DR of the armour it wears, and whether it fights
+/// this guest's player.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CoopVitals {
+    pub health: f32,
+    pub full: f32,
+    pub dt: f32,
+    pub dr: f32,
+    pub fighting: bool,
 }
 
 /// The scripted references the data places in a set of cells
@@ -2664,6 +2679,11 @@ pub struct Game<'a> {
     /// or not) the host has sent. For these the host's verdict is the guest's view
     /// ([`Game::would_attack_player_in_view`], #8264).
     pub coop_verdicts: BTreeSet<FormId>,
+    /// A co-op replication guest's: the host's word on its hurt actors' health (`CoopVitals`),
+    /// which every reader of an actor's Health here takes in place of this game's own: the
+    /// host owns the actors' health, and this game runs no fight. Never saved; empty outside
+    /// co-op (and for a host).
+    pub coop_vitals: BTreeMap<FormId, CoopVitals>,
     /// A co-op guest's: deaths of each base this game counts (`PlayerState::dead_count`)
     /// that the host's world doesn't have, taken back by [`Game::coop_revive`] while in
     /// the host's world, so GetDeadCount reads as there. Never saved: the count itself is
@@ -3199,6 +3219,9 @@ pub struct Game<'a> {
     pub unhandled: BTreeMap<u16, u64>,
     /// Calls per opcode that reached a Layer 6 stub.
     pub stubbed: BTreeMap<u16, u64>,
+    /// Calls the script VM skipped as not built yet, by the name the error gives
+    /// ([`fnv_script::vm::VmError::not_built_name`]; `crate::script_misses`, #7896).
+    pub not_built: BTreeMap<String, u64>,
     /// Which unit's calls of an unimplemented function were traced (the unit by its key,
     /// shared with the unit: an `Arc<str>` orders as its text does, and checking a call
     /// against the set copies no text, where a `String` key was one copy per call of such
@@ -3262,6 +3285,9 @@ pub struct Game<'a> {
     stack_hop: usize,
     /// A function asked the running script to stop as `Return` does (RemoveMe).
     stop_run: bool,
+    /// xNVSE's `RuntimeScriptError` handlers are running: an error raised meanwhile is
+    /// traced but not dispatched again (`crate::xnvse_runtime_error`, #9156).
+    pub(crate) runtime_error_dispatching: bool,
     /// The (script record, opcode) pairs whose call on an empty reference was already
     /// traced: a record's script runs every frame, so the failure is traced the first
     /// time only (`Exec::call`). Not part of the saved state.
@@ -3350,8 +3376,12 @@ pub struct GameSnapshot {
     /// a save made before the field, which cannot tell them apart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extender_saved: Option<Vec<String>>,
-    /// Explicit SetPersistent overrides, including clears of authored persistence.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    /// The persistence overrides (SetPersistent and the other writers of the persistent
+    /// bit) that saves from #3705 until #9128 carry. Read so that such a save still loads,
+    /// and never applied or written: the original keeps no SetPersistent change across a
+    /// save and cold load [observed: o46e_setpersistent_7902,
+    /// o46e2_setpersistent_reload_7902] (nvse-stubs-persistent-fall-spread-unique.md §1).
+    #[serde(default, skip_serializing)]
     pub persistent_overrides: BTreeMap<FormId, bool>,
     pub sim: Snapshot,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -3672,9 +3702,6 @@ impl GameSnapshot {
         let dropped: BTreeSet<FormId> = self.sim.refs.iter().filter(|(_, r)| gone(r.base) || r.cell.is_some_and(&gone)).map(|(&id, _)| id).collect();
         self.sim.refs.retain(|id, _| !dropped.contains(id));
         n += dropped.len();
-        let before = self.persistent_overrides.len();
-        self.persistent_overrides.retain(|id, _| !gone(*id) && !dropped.contains(id));
-        n += before - self.persistent_overrides.len();
         let before = self.planted.len();
         self.planted.retain(|p| !gone(p.victim) && !dropped.contains(&p.victim) && !gone(p.item) && !p.blast.enchantment.is_some_and(&gone));
         n += before - self.planted.len();
@@ -4350,6 +4377,7 @@ impl<'a> Game<'a> {
             coop_standing: Default::default(),
             coop_hostile: BTreeSet::new(),
             coop_verdicts: BTreeSet::new(),
+            coop_vitals: BTreeMap::new(),
             coop_deaths_taken_back: BTreeMap::new(),
             world_logic_off: false,
             guest_own_quests: BTreeSet::new(),
@@ -4502,6 +4530,7 @@ impl<'a> Game<'a> {
             events: Vec::new(),
             unhandled: BTreeMap::new(),
             stubbed: BTreeMap::new(),
+            not_built: BTreeMap::new(),
             coverage: None,
             unhandled_seen: BTreeSet::new(),
             arg_unread_seen: BTreeSet::new(),
@@ -4529,6 +4558,7 @@ impl<'a> Game<'a> {
             stack_base: 0,
             stack_hop: STACK_HOP,
             stop_run: false,
+            runtime_error_dispatching: false,
             empty_ref_traced: BTreeSet::new(),
             package_scan_due: 0.0,
             choosing_package: Vec::new(),
@@ -4591,6 +4621,11 @@ impl<'a> Game<'a> {
             lines.push_back(*info);
             self.softlock_seen.lines_begun += 1;
         }
+        // xNVSE's RuntimeScriptError: every script error passes here (`crate::xnvse_runtime_error`).
+        let runtime_error = match &kind {
+            EventKind::ScriptError { error, .. } if self.runtime_error_wanted() => Some(error.clone()),
+            _ => None,
+        };
         let chatter = matches!(&kind, EventKind::LineStarted { topic, .. } if self.chatter_topic(*topic));
         if crate::softlock::story(&kind, chatter) {
             self.softlock_seen.story += 1;
@@ -4602,6 +4637,9 @@ impl<'a> Game<'a> {
         }
         if let Some((ev, keys, args)) = jg8 {
             self.jg8_fire(ev, &keys, args);
+        }
+        if let Some(error) = runtime_error {
+            self.runtime_script_error(error);
         }
     }
 
@@ -7110,7 +7148,8 @@ impl<'a> Game<'a> {
         let trigger_event = matches!(event, crate::game::event::ON_TRIGGER_ENTER | crate::game::event::ON_TRIGGER);
         let perk_trigger = trigger_event && self.coop_perk_trigger(r);
         let mut acting = None;
-        if self.coop_encounter(r) || perk_trigger {
+        // In Party mode a guest's hit or kill counts as the player's on any world actor.
+        if self.coop_encounter(r) || perk_trigger || self.party_hit_counts(event) {
             if let Some(Value::Ref(a)) = subject {
                 if self.is_coop_actor(FormId(a)) {
                     if perk_trigger {
@@ -9914,6 +9953,9 @@ impl<'a> Game<'a> {
         let dead_actor = (self.extra.get(&target).is_some_and(|e| e.dead) || pushed)
             && base.and_then(|b| self.data.sig(b)).is_some_and(|s| matches!(&s, b"NPC_" | b"CREA" | b"LVLN" | b"LVLC"));
         let pile_of = self.ash_pile_source(target).filter(|_| self.present(target));
+        // Who put the target down (a mine's placer, `extra.owner`, kept in saves with the
+        // reference's state), read before the activation deletes a disarmed mine.
+        let placer = self.world.peek(target).and_then(|r| r.extra.owner);
         let act = if let Some(body) = pile_of {
             tracing::info!("activate: the pile {target} opens the inventory of {body}");
             fnv_sim::world::Activation { outcome: Outcome::OpenedContainer { container: body }, unlocked_with: None, script: None }
@@ -9978,9 +10020,17 @@ impl<'a> Game<'a> {
                 self.bring_through_door(Some(target), from);
             }
             Outcome::Teleported { cell, pos, .. } => self.note_relocated(actor, cell, pos),
-            // A placed mine disarmed by the player gives its XP (`crate::experience`).
+            // A placed mine disarmed by the player gives its XP (`crate::experience`), the
+            // Mines Disarmed stat and its challenges' progress; one the player put down
+            // gives none of them, so mines cannot be farmed [hypothesis, #9239: the
+            // original's rule for the player's own mine is not documented,
+            // docs/handoff/observer-checks/9239-own-mine-disarm-xp.md].
             Outcome::Disarmed { .. } if actor == FormId::PLAYER_REF => {
-                self.credit_disarm();
+                if placer == Some(FormId::PLAYER_REF) {
+                    tracing::info!("mines: {target} was the player's own: no disarm XP or Mines Disarmed");
+                } else {
+                    self.credit_disarm();
+                }
                 // The player's tweak picks the disarmed mine up [design: docs/design/tweaks.md].
                 if let (true, Outcome::Disarmed { placed: Some(p), .. }) = (self.tweaks.pick_up_disarmed, &act.outcome) {
                     let p = *p;
@@ -10162,9 +10212,11 @@ impl<'a> Game<'a> {
         let dv = self.dialogue_view();
         let def = dv.info(&info).ok_or_else(|| format!("{info} is not a dialogue line (INFO)"))?;
         let speaker = speaker.or(def.speaker);
-        let pass = self.conditions_pass(&def.conditions, speaker, Some(FormId::PLAYER_REF), &format!("INFO {info}"));
+        // A list a script changed (One111's SetConditionFormOne…, `crate::nvse_one111`).
+        let conds = self.condition_list(crate::nvse_one111::ListKey::One(info), &def.conditions);
+        let pass = self.conditions_pass(&conds, speaker, Some(FormId::PLAYER_REF), &format!("INFO {info}"));
         if !pass && !force {
-            let why = self.explain_conditions(&def.conditions, speaker, Some(FormId::PLAYER_REF));
+            let why = self.explain_conditions(&conds, speaker, Some(FormId::PLAYER_REF));
             return Err(format!("the conditions of {info} do not pass: {}", why.join("; ")));
         }
         if let Some(sp) = speaker {
@@ -10353,9 +10405,15 @@ impl<'a> Game<'a> {
                     .iter_mut()
                     .find(|x| !x.permanent && x.target == target && x.source == source && x.index == index);
                 if let Some(x) = active {
+                    let before = x.duration;
                     if mods.hit {
-                        // A hit's effect starts its time again (hit-effects.md §2).
-                        x.duration = x.duration.max(x.elapsed + seconds);
+                        // A hit's effect starts its time again, but a Script effect keeps
+                        // its own: its Finish (the Repellent Stick's head explosion) comes
+                        // its duration after the hit that started it, however often the
+                        // target is hit again (#9071; hit-effects.md §2).
+                        if x.script.is_none() {
+                            x.duration = x.duration.max(x.elapsed + seconds);
+                        }
                     } else {
                         x.duration += seconds;
                     }
@@ -10364,7 +10422,9 @@ impl<'a> Game<'a> {
                         x.usage += e.magnitude as f64;
                     }
                     let (id, duration, change) = (x.id, x.duration, x.change);
-                    self.emit(EventKind::EffectExtended { id, target, source, duration });
+                    if duration != before {
+                        self.emit(EventKind::EffectExtended { id, target, source, duration });
+                    }
                     started.push(crate::aid::Applied { id, effect: e.effect, change, duration, extended: true, inactive: false });
                     continue;
                 }
@@ -10817,9 +10877,8 @@ impl<'a> Game<'a> {
         let mut hidden = Vec::new();
         for (i, c) in def.button_conditions.iter().enumerate() {
             // A list a script changed (One111's SetConditionFormTwo…, `crate::nvse_one111`).
-            let changed = self.one111.lists.get(&crate::nvse_one111::ListKey::Two(message, i as i32)).cloned();
-            let c = changed.as_ref().unwrap_or(c);
-            if !c.is_empty() && !self.conditions_pass(c, Some(FormId::PLAYER_REF), shown_by, &format!("MESG {message} button {i}")) {
+            let c = self.condition_list(crate::nvse_one111::ListKey::Two(message, i as i32), c);
+            if !c.is_empty() && !self.conditions_pass(&c, Some(FormId::PLAYER_REF), shown_by, &format!("MESG {message} button {i}")) {
                 hidden.push(i);
             }
         }
@@ -11099,12 +11158,8 @@ impl<'a> Game<'a> {
             // used again, so they could never be read.
             nx: crate::nvse_nx::NxVars(self.nx.0.iter().filter(|(id, _)| !sim.deleted_created.contains_key(id) && !self.world.is_transient_reference(**id)).map(|(k, v)| (*k, v.clone())).collect()),
             extender_saved: None,
-            // Inventory handles are live-only. Save authored refs, the player, and
-            // created refs that the simulation snapshot will restore.
-            persistent_overrides: self.other.persistent_overrides.iter()
-                .filter(|&(&id, _)| id == FormId::PLAYER_REF
-                    || self.world.placed.get(id).is_some() || sim.refs.contains_key(&id))
-                .map(|(&id, &on)| (id, on)).collect(),
+            // Persistence changes are session only [observed: o46e2_setpersistent_reload_7902].
+            persistent_overrides: BTreeMap::new(),
             sim,
             quests: self.quests.clone(),
             instances: self.instances.iter()
@@ -11218,7 +11273,8 @@ impl<'a> Game<'a> {
             g.lambdas.push(LambdaDef { handle, unit, key: l.unit.clone(), lambda: std::sync::Arc::new(l.lambda.clone()), inst: l.inst, capture_slot: None });
         }
         g.nx = s.nx.clone();
-        g.other.persistent_overrides = s.persistent_overrides.iter().map(|(&id, &on)| (id, on)).collect();
+        // An older save's `persistent_overrides` is not applied: a load reads the authored
+        // persistence again, as the original's does [observed: o46e2_setpersistent_reload_7902].
         g.quests = s.quests.clone();
         g.instances = s.instances.iter().cloned().collect();
         // A start-game-enabled quest the save has no entry for came with a plugin added
@@ -12164,6 +12220,14 @@ impl Host for Exec<'_, '_> {
     }
 
     fn skipped(&mut self, what: &VmError) {
+        if let Some(name) = what.not_built_name() {
+            match self.game.not_built.get_mut(name) {
+                Some(n) => *n += 1,
+                None => {
+                    self.game.not_built.insert(name.to_string(), 1);
+                }
+            }
+        }
         let unit = self.unit.key();
         self.game.emit(EventKind::Skipped { unit, what: what.to_string() });
     }
