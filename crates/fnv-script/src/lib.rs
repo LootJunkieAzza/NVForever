@@ -21,6 +21,7 @@ pub mod decompile;
 pub mod float_json;
 pub mod ir;
 pub mod keys;
+pub mod lineup;
 pub mod resolve;
 pub mod table;
 pub mod unit;
@@ -38,7 +39,6 @@ pub mod vm;
 /// 128 levels [observed: #7909, a chain of 127 `XExpr::Unary` reads back, one of 128 does
 /// not], so a deeper one never decoded anyway.
 pub const MAX_NESTING: usize = 128;
-
 pub use decode::{decode, decode_unit, Decoded, Issue, Report};
 pub use ir::{Arg, Arm, Block, Call, Expr, Marker, Op, Program, RefIndex, Stmt, Token, VarLetter, VarRef, VarSlot};
 pub use table::{FunctionTable, ParamEnc};

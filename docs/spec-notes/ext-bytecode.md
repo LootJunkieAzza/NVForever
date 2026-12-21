@@ -230,3 +230,39 @@ When a shipped `Begin Function` unit fails source compilation (for example on a
 two-line `SetUIString` literal rejected under `script-compiler.md` §1, #8236), its
 retained `SCDA` bytecode decodes and executes its `SetUIFloat`/`SetUIString` calls
 with the compiled string bytes (including embedded line breaks) intact.
+
+## 9. NVForever's reading of these forms (crates/fnv-script/src/decode/xnvse.rs)
+
+[design] The decoder turns the forms above into NVForever's own extended statements
+(`Let`, `Eval`, `While`, `ForEach`, `Break`, `Continue`, a Function block) and
+`XExpr` trees, the same trees NVForever's compiler makes of the same source. It reads
+only what §1-§5 record:
+
+- the statements of §1 (0x154D/0x154E as statements that do nothing);
+- an argument block as a count byte, then per argument a u16 length counting itself and
+  a postfix expression [hypothesis: `01` is that count, §1];
+- the tokens `V` `B` `R` `S` `X` `F` and the operator bytes of §3; a `V` token's second
+  field is read only as 0 [observed]; its type byte 4 marks a `ref`;
+- a call token's parameters as an argument block, a classic block, or a classic block
+  whose parameters can be `FF FF` + u16 length (counting itself [hypothesis]) + an
+  expression (§5); each reading must use the bytes exactly, and functions of the
+  base game's table try the classic forms first;
+- `Begin Function` (event 0x000D) parameters as `01`, count, per parameter u16 index and
+  type byte, `00` [hypothesis: the reading of §4's two observed shapes], made a
+  Function block;
+- a lambda's embedded script, its variables the enclosing script's [hypothesis].
+
+Anything else (an unrecorded operator or token byte, a length that does not fit, a
+`let` without an assignment) keeps the piece raw with an `nvse_unread` issue naming the
+byte and offset. A unit whose bytes use these forms and that has source still runs from
+its source (fnv-game `source_compile::uses_extended`); the reading serves units without
+source and those whose source does not compile. At load the engine logs every unit
+that still holds unread pieces, with the first reason (`log_unread`).
+
+`fnvtool ext lineup` checks the reading on a load order's own plugins: for every unit
+with bytes and source that uses these forms, the bytes' tree against the source's
+compiled tree (crates/fnv-script/src/lineup.rs; a number's spelling, a variable's `ref`
+mark, a lambda's number and a function named by opcode or name are left out of the
+comparison). Its counts of unread operator bytes and of differences are how §8's open
+items get recorded [observed: lineup, with the plugin set and date] without reading
+any extender source.
