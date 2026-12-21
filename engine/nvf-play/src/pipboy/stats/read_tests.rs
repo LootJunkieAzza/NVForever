@@ -548,8 +548,10 @@ fn a_withdrawal_lists_no_hidden_variable_or_zero_change() {
         mgef_of(ADDICTION_MARK, "AddictionEFFECT", "Addiction", 0, 0, VARIABLE10 as i32),
     ]
     .concat();
-    let effects = vec![lasting(REDUCE_AGL, 1, 0, AGILITY as i32, vec![]), lasting(REDUCE_CHR, 1, 0, CHARISMA as i32, vec![]), lasting(ADDICTION_MARK, 0, 0, VARIABLE10 as i32, vec![])];
-    let spels = spel(WITHDRAWAL, "WithdrawalJet", "Jet Withdrawal", 4, effects);
+    // Cast as an actor effect lasting a while, as `spells_game`'s (how the game puts an
+    // addiction on the player is not what is tested here).
+    let effects = vec![lasting(REDUCE_AGL, 1, 600, AGILITY as i32, vec![]), lasting(REDUCE_CHR, 1, 600, CHARISMA as i32, vec![]), lasting(ADDICTION_MARK, 0, 600, VARIABLE10 as i32, vec![])];
+    let spels = spel(WITHDRAWAL, "WithdrawalJet", "Jet Withdrawal", 0, effects);
     let player = record(b"NPC_", 0x7, &[sub(b"EDID", z("Player")), sub(b"DATA", [100i32.to_le_bytes().to_vec(), vec![5; 7]].concat())]);
     // The two values' AVIF records with their short names (ANAM), as FalloutNV.esm's.
     let avif = |code: u16, edid: &str, full: &str, anam: &str| record(b"AVIF", model::avif_form(code).unwrap(), &[sub(b"EDID", z(edid)), sub(b"FULL", z(full)), sub(b"ANAM", z(anam))]);
