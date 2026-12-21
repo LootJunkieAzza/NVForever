@@ -206,6 +206,7 @@ mod native_mcm;
 mod ui_mcm;
 mod ui_more;
 mod ui_ysi;
+mod uncallable_handlers;
 mod ysi_expression_text_shift;
 mod unconscious;
 mod unlisted;

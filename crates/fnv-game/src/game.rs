@@ -2193,6 +2193,9 @@ pub struct Game<'a> {
     pub(crate) code_mod_events: Option<crate::code_mod::State>,
     pub(crate) codemod_companion_deaths: BTreeSet<FormId>,
     pub(crate) code_mod_runtime: Option<std::sync::Arc<dyn functions::codemod::Runtime>>,
+    /// Code mods are installed, so a runtime can be attached during this game even when
+    /// none is now ([`Game::expect_code_mods`]).
+    pub(crate) code_mods_may_attach: bool,
     /// Non-serialized Code Mods 0.2 Phase 2C.1 status-effect temporary AV deltas
     /// folded additively into `temporary()` / `actor_value()` / `aggression_of()`
     /// without polluting serialized `RefExtra::av_temporary`.
@@ -4074,6 +4077,44 @@ pub const MAX_UDF_DEPTH: usize = 30;
 /// The ends of [`Game::run_function`]'s errors for a function that cannot run at all.
 const NOT_A_FUNCTION: &str = " is not a function script";
 const NO_FUNCTION_BLOCK: &str = " has no Function block";
+const NO_COMPILED_UNIT: &str = " has no compiled unit";
+const UNRESOLVED_NAME: &str = " is an unresolved name";
+const NEEDS_A_FUNCTION: &str = "Call needs a function script or a lambda";
+
+/// Why a handler's callable cannot run ([`Game::callable_fault`]), as its error says it.
+pub(crate) enum CallableFault {
+    /// Nothing in this game can make it callable: the registration is refused.
+    Never(String),
+    /// Not callable now, but it can become so: the registration is kept.
+    NotYet(String),
+}
+
+/// Whether an error says that the function cannot run at all, so that repeating it on
+/// every event tells nothing new.
+fn is_unusable(error: &str) -> bool {
+    [NOT_A_FUNCTION, NO_FUNCTION_BLOCK, NO_COMPILED_UNIT, UNRESOLVED_NAME].iter().any(|tail| error.ends_with(tail))
+        || error == NEEDS_A_FUNCTION
+        || error.starts_with(functions::codemod::UNKNOWN_FUNCTION)
+}
+
+/// The function an extender's handler setter is given, by its lower-case name; `None` when
+/// `name` is no such setter or the call removes a handler. JIP's own `SetOn…EventHandler`
+/// and SetEventHandler do not come this way (`Game::event_call`).
+fn registered_function<'v>(name: &str, args: &'v [fnv_script::vm::XVal]) -> Option<&'v fnv_script::vm::XVal> {
+    use fnv_script::vm::XVal;
+    match name {
+        "setsuponinterpolatefinishevent" => args.first(),
+        // `priority function …`.
+        "setoninstancedeconstruct" | "setoninstancereconstruct" => args.get(1),
+        // `priority function …`, or `function 0` to remove.
+        "onattachitemmod" | "ondetachitemmod" => args.get(1).filter(|_| !matches!(args[0], XVal::Ref(_))),
+        // `set|remove function …`.
+        _ if name.starts_with("set") && name.ends_with("handler") => {
+            args.get(1).filter(|_| args[0].num().map_or(true, |set| set != 0.0))
+        }
+        _ => None,
+    }
+}
 
 /// Internal callable regions. Loaded records can also occupy these numbers: allocation
 /// skips them and dispatch uses actual ownership (callable-identity.md).
@@ -4230,6 +4271,7 @@ impl<'a> Game<'a> {
             code_mod_events: None,
             codemod_companion_deaths: BTreeSet::new(),
             code_mod_runtime: None,
+            code_mods_may_attach: false,
             codemod_av_temporary: BTreeMap::new(),
             codemod_av_layers: BTreeMap::new(),
             ext: Default::default(),
@@ -6073,7 +6115,7 @@ impl<'a> Game<'a> {
     /// main-loop callback (Mod.esp|SCPT 0x01001234)", "JohnnyGuitar Dying handler (...)":
     /// the handler and the function it runs, [`Game::handler_unit`], #6809 ...) failed
     /// with `error`. One
-    /// whose function cannot run at all (no function script, no Function block) is
+    /// whose function cannot run at all (`is_unusable`) is
     /// reported once per handler kind and error, not on every frame it fires (#2280: up
     /// to 47,000 times a session in the player reports); other errors every time.
     pub(crate) fn handler_failed(&mut self, unit: String, error: String) {
@@ -6086,8 +6128,7 @@ impl<'a> Game<'a> {
     }
 
     pub(crate) fn handler_failed_with_registrar(&mut self, unit: String, error: String, context: impl FnOnce() -> Option<String>, registrar: Option<&crate::jip_provenance::Registrar>) {
-        let unusable = error.ends_with(NOT_A_FUNCTION) || error.ends_with(NO_FUNCTION_BLOCK);
-        if unusable && !self.unusable_reported.insert((unit.clone(), error.clone())) {
+        if is_unusable(&error) && !self.unusable_reported.insert((unit.clone(), error.clone())) {
             return;
         }
         if let Some(context) = context() {
@@ -6134,6 +6175,64 @@ impl<'a> Game<'a> {
     /// Exact record/owned-handle identity, shared by dispatch and arity admission.
     fn callable_script(&self, id: u32) -> Option<&'a Compiled> {
         self.data.script(FormId(id)).or_else(|| self.compiled_slots.get(&id).and_then(|&i| self.compiled_files.get(i).copied()))
+    }
+
+    /// Why `f` could not run as an event handler now, `None` when it could (#9501). The
+    /// loaded records never change during a game, so one that is no function script stays
+    /// so; a name can still be answered by a code mod switched on later
+    /// (`Game::code_mods_may_attach`), and a runtime handle not given out yet may be.
+    pub(crate) fn callable_fault(&self, f: &fnv_script::vm::XVal) -> Option<CallableFault> {
+        use fnv_script::vm::XVal;
+        use CallableFault::{Never, NotYet};
+        let id = match f {
+            XVal::Ref(id) => *id,
+            XVal::Num(x) => *x as u32,
+            XVal::Array(id) => return Some(Never(format!("cannot register an array: {id}{NOT_A_FUNCTION}"))),
+            XVal::Str(name) => {
+                if self.code_mod_runtime.as_ref().is_some_and(|runtime| runtime.knows(self, name)) {
+                    return None;
+                }
+                let shown = name.chars().take(64).flat_map(char::escape_debug).collect::<String>();
+                return Some(if self.code_mod_runtime.is_some() || self.code_mods_may_attach {
+                    NotYet(format!("cannot run until a code mod has this function: {shown}{UNRESOLVED_NAME}"))
+                } else {
+                    Never(format!("cannot register text: {shown}{UNRESOLVED_NAME}"))
+                });
+            }
+        };
+        if self.lambda_slots.contains_key(&id) {
+            return None;
+        }
+        let shown = self.data.name(FormId(id));
+        if let Some(unit) = self.callable_script(id) {
+            return (!unit.has_block(fnv_script::ir::FUNCTION_BLOCK)).then(|| Never(format!("cannot register: {shown}{NO_FUNCTION_BLOCK}")));
+        }
+        Some(match self.data.sig(FormId(id)) {
+            Some(sig) if sig == *b"SCPT" => Never(format!("cannot register: {shown}{NO_COMPILED_UNIT}")),
+            Some(sig) => Never(format!("cannot register a record of type {}: {shown}{NOT_A_FUNCTION}", String::from_utf8_lossy(&sig))),
+            None if id == 0 => Never(format!("cannot register a null function: {shown}{NOT_A_FUNCTION}")),
+            // The regions CompileScript's functions and lambdas take their handles from.
+            None if (COMPILED_BASE..TEMP_REF_BASE).contains(&id) || (LAMBDA_BASE..FormId::FIRST_DYNAMIC.0).contains(&id) => return None,
+            None => Never(format!("cannot register a form that is not loaded: {shown}{NOT_A_FUNCTION}")),
+        })
+    }
+
+    /// Whether to register a handler that runs `f`. One that can never run is refused, one
+    /// that cannot run yet is kept; either is reported once, when it is registered, with
+    /// the cause, the function and the script that registers it (#9501), instead of on
+    /// every event. `kind` is the handler as its errors name it ("JIP hit handler").
+    pub(crate) fn admit_handler(&mut self, kind: &str, f: &fnv_script::vm::XVal, registrar: Option<&crate::jip_provenance::Registrar>) -> bool {
+        let (keep, error) = match self.callable_fault(f) {
+            None => return true,
+            Some(CallableFault::Never(error)) => (false, error),
+            Some(CallableFault::NotYet(error)) => (true, error),
+        };
+        let unit = match registrar {
+            Some(r) => format!("{kind} registered by {}", r.label()),
+            None => kind.to_string(),
+        };
+        self.handler_failed_with_registrar(unit, error, || None, None);
+        keep
     }
 
     /// Resolve a main-loop token using the dispatcher's numeric conversion [design].
@@ -6286,7 +6385,7 @@ impl<'a> Game<'a> {
         let id = match f {
             XVal::Ref(id) => *id,
             XVal::Num(x) => *x as u32,
-            _ => return Err("Call needs a function script or a lambda".into()),
+            _ => return Err(NEEDS_A_FUNCTION.into()),
         };
         if self.udf.len() >= MAX_UDF_DEPTH {
             return Err(format!("more than {MAX_UDF_DEPTH} nested user-defined function calls"));
@@ -6513,6 +6612,9 @@ impl<'a> Game<'a> {
                         }
                         _ => return Ok(XVal::Num(0.0)),
                     }
+                }
+                if !self.admit_handler(&format!("event handler for {event}"), &h.func, registrar.as_deref()) {
+                    return Ok(XVal::Num(0.0));
                 }
                 // Deduplicate identical (event, func, priority, filters) registrations
                 // for both SetEventHandler and SetEventHandlerAlt [observed: 2026-11-24,
@@ -12131,6 +12233,14 @@ impl<'g, 'a> Exec<'g, 'a> {
         self
     }
 
+    /// This unit as the script that registers a handler (jip-registration-provenance.md).
+    fn registrar(&mut self) -> crate::jip_provenance::Registrar {
+        let plugin = self.calling_plugin();
+        let compiled = self.game.compiled_slots.iter().find_map(|(&id, &index)| std::ptr::eq(self.game.compiled_files[index], self.unit).then_some(id));
+        let origin = compiled.and_then(|id| self.game.compiled_origins.get(id));
+        crate::jip_provenance::Registrar::capture(self.unit, self.ctx, plugin, compiled, origin)
+    }
+
     /// Times an engine function call while the guard lives, when the profiler is on.
     fn profile_command(&self, name: &str) -> Option<crate::script_profile::CommandGuard> {
         self.game.script_profile.as_ref().map(|p| crate::script_profile::CommandGuard::enter(p, name))
@@ -12796,13 +12906,11 @@ impl Host for Exec<'_, '_> {
         let sender = self.unit.unit.plugin.clone();
         let registrar = if matches!(
             &c,
-            fnv_script::vm::EventCall::JipSet { add: true, .. }
+            fnv_script::vm::EventCall::Set { .. }
+                | fnv_script::vm::EventCall::JipSet { add: true, .. }
                 | fnv_script::vm::EventCall::MainLoop { add: true, .. }
         ) {
-            let plugin = self.calling_plugin();
-            let compiled = self.game.compiled_slots.iter().find_map(|(&id, &index)| std::ptr::eq(self.game.compiled_files[index], self.unit).then_some(id));
-            let origin = compiled.and_then(|id| self.game.compiled_origins.get(id));
-            Some(std::sync::Arc::new(crate::jip_provenance::Registrar::capture(self.unit, self.ctx, plugin, compiled, origin)))
+            Some(std::sync::Arc::new(self.registrar()))
         } else { None };
         self.game.event_call_with_registrar(c, &sender, registrar)
     }
@@ -12986,6 +13094,12 @@ impl Host for Exec<'_, '_> {
         store_unit_plugin(&mut self.game.other.plugin, &self.unit.unit.plugin);
         self.game.other.runtime_caller = is_runtime_caller(&self.unit.unit.plugin, Some(&self.unit.unit.owner));
         self.game.other.script = self.current_script().map(FormId);
+        if let Some(f) = registered_function(name, args).filter(|f| self.game.callable_fault(f).is_some()) {
+            let registrar = self.registrar();
+            if !self.game.admit_handler(name, f, Some(&registrar)) {
+                return Some(Ok(fnv_script::vm::XVal::Num(0.0)));
+            }
+        }
         let timed = self.game.sr.is_running().then(std::time::Instant::now);
         let out = crate::nvse::call(self.game, &ctx, name, on, args);
         if let Some(t) = timed {
