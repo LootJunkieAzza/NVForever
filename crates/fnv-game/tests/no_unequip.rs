@@ -231,3 +231,16 @@ fn a_lock_goes_when_the_item_leaves_the_actor() {
     assert_eq!(world.equip_lock(p, RIFLE), None, "not carried: the lock is gone on load");
     assert_eq!(world.equip_lock(p, PISTOL), Some(fnv_sim::world::EquipLock::NoUnequip), "worn: the lock stays");
 }
+
+#[test]
+fn replacing_a_dropped_weapon_does_not_restore_its_lock() {
+    let f = fixture();
+    let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig { strict: true, ..Default::default() });
+    let player = FormId::PLAYER_REF;
+    eval(&mut g, "player.AddItem TestPistol 1\nplayer.EquipItem TestPistol 1");
+    g.world.equip(player, PISTOL).unwrap();
+    assert_eq!(g.world.unequip(player, PISTOL), Err(SimError::EquipLocked { item: PISTOL, on: true }));
+    assert_eq!(g.world.remove_item(player, PISTOL, 1).unwrap(), 1);
+    eval(&mut g, "player.AddItem TestPistol 1\nplayer.EquipItem TestPistol 0");
+    assert!(g.world.unequip(player, PISTOL).unwrap());
+}
