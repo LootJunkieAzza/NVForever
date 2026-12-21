@@ -30,12 +30,17 @@ and archive commands in the verified build logs, against the SDK sysroot.
 The bundled Linux CI host is the unified API 0.4 `luau_host.wasm` (serving
 API versions 0.1, 0.2, 0.3, 0.3.1 and 0.4), built on Linux (`codemod-wasm` CI,
 Ubuntu 24.04.5 LTS, runner image `ubuntu24` `20261129.29.1`, Rust 1.100.1
-`20ddd0171`, WASI SDK 34.0, `--locked`, `incremental=0`, remapped `/nvf-src`
-and `/cargo-registry`) in run
+`20ddd0171`, WASI SDK 34.0, `wasi-libc` `2e6fb9d8ee0c`, LLVM/Clang
+`23.1.0-wasi-sdk` `895aa2c896ad`, `--locked`, `incremental=0`, remapped
+`/nvf-src` and `/cargo-registry`) in run
+<https://github.com/LootJunkieAzza/NVForever/actions/runs/50822322015>
+(2,803,095 bytes, SHA-256
+`71f989f51379a9235a430764d4cf19987eb61d3636962c59d225dbd9c5b931ea`,
+superseding run
 <https://github.com/LootJunkieAzza/NVForever/actions/runs/50262685289>
-(2,803,079 bytes, SHA-256
-`38a70dc58fdf679a41e9d8e2988554e70a6e18d9de60b55c117a24db94b9e977`,
-superseding the `9fa5f24230d` bytes of 2,748,324 bytes, SHA-256
+of 2,803,079 bytes, SHA-256
+`38a70dc58fdf679a41e9d8e2988554e70a6e18d9de60b55c117a24db94b9e977`, and
+the `9fa5f24230d` bytes of 2,748,324 bytes, SHA-256
 `cc01b88845aa978bede199319957e0393f0b66d0e84ac9cef63b9d75ec7b75f1`).
 The linked-content audit below is historical.
 
