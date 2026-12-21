@@ -3688,6 +3688,12 @@ name = "Português (Brasil)"
 "Reconnected to {host}: back in their game" = "Reconectado a {host}: de volta ao jogo dele"
 "{host}'s lobby ended: their game did not come back from loading the save" = "O lobby de {host} terminou: o jogo dele não voltou após carregar o jogo salvo"
 "The lobby could not be opened again after loading the save ({why}): create a new one to play together" = "Não foi possível reabrir o lobby após carregar o jogo salvo ({why}): crie um novo para jogar juntos"
+# Code mods: a mod vehicle's [E] prompt
+"Drive" = "Dirigir"
+"Passenger Seat" = "Banco do passageiro"
+"Back Seat" = "Banco traseiro"
+"Open Trunk" = "Abrir porta-malas"
+"{name} Trunk" = "Porta-malas de {name}"
 
 # The bug report form and the reports popup (#9028).
 "Where you are: the world snapshot (your character, quests, people nearby) ({size})" = "Onde você está: o retrato do mundo (seu personagem, missões, pessoas por perto) ({size})"
