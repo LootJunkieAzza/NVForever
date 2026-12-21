@@ -3354,6 +3354,25 @@ fn the_players_talk_ends_an_ai_conversation_but_not_a_scripts() {
     assert!(h.in_actor_conversation(a), "a script's conversation goes on");
 }
 
+/// #9090: an AI conversation that ends on its own leaves no talker behind in
+/// `Game::ai_talkers`, so the set does not grow with every chat that ran to its end.
+#[test]
+fn an_ai_conversation_that_ends_on_its_own_leaves_no_talkers() {
+    let f = fixture();
+    let (a, b) = (actor(), FormId(NPC2_REF));
+    let mut g = game(&f);
+    assert_eq!(g.start_ai_conversation(a, b, Some(FormId(T_ARGUE))), Ok(FormId(K_OPEN)));
+    assert!(g.ai_talkers.contains(&a) && g.ai_talkers.contains(&b));
+    for _ in 0..4_000 {
+        g.tick();
+        if !g.in_actor_conversation(a) {
+            break;
+        }
+    }
+    assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::ActorConversationEnded { .. })), "{:?}", g.speech);
+    assert!(g.ai_talkers.is_empty(), "{:?}", g.ai_talkers);
+}
+
 #[test]
 fn actors_talk_to_each_other_only_with_conversation_lines() {
     let f = fixture();

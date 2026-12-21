@@ -2213,6 +2213,16 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// The conversation between `speaker` and `target` is over (`reason`, after `lines`
+    /// lines): said, and neither side is an AI conversation's talker any more
+    /// ([`Game::ai_talkers`]), so a later talk the player has with either one cuts nothing
+    /// and the set does not grow with every chat that ended on its own (#9090).
+    pub(crate) fn actor_conversation_ended(&mut self, speaker: FormId, target: FormId, reason: &'static str, lines: u32) {
+        self.ai_talkers.remove(&speaker);
+        self.ai_talkers.remove(&target);
+        self.emit(EventKind::ActorConversationEnded { speaker, target, reason, lines });
+    }
+
     /// The HELLO line `speaker` would open a conversation with `target` with now (Link
     /// From blank), without saying it: whether there is anything to go up to `target`
     /// for (`fnv_ai::social`). The line said when they meet is chosen again then.
@@ -2350,7 +2360,7 @@ impl<'a> Game<'a> {
         let data = self.data;
         let dv = self.dialogue_view();
         let (speaker, Some(listener)) = (said.speaker, said.target) else { return };
-        let end = |g: &mut Self, reason: &'static str| g.emit(EventKind::ActorConversationEnded { speaker, target: listener, reason, lines });
+        let end = |g: &mut Self, reason: &'static str| g.actor_conversation_ended(speaker, listener, reason, lines);
         let Some(def) = dv.info(&said.info) else { return end(self, ended::NO_LINKS) };
         // A Goodbye line ends the conversation [documented: Conversation Tab], unless it
         // links on (Link To, follow-ups): then the conversation goes on [hypothesis from

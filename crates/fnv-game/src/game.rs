@@ -8897,7 +8897,7 @@ impl<'a> Game<'a> {
                 let s = self.speech.remove(k);
                 self.emit(EventKind::LineEnded { speaker, info: s.info, cut: true });
                 if let (Some(lines), Some(target)) = (s.conversation, s.target) {
-                    self.emit(EventKind::ActorConversationEnded { speaker, target, reason: crate::dialogue::ended::CUT, lines });
+                    self.actor_conversation_ended(speaker, target, crate::dialogue::ended::CUT, lines);
                 }
             }
         }
@@ -8991,7 +8991,7 @@ impl<'a> Game<'a> {
                 }
             }
             if let (Some(lines), Some(target)) = (s.conversation, s.target) {
-                self.emit(EventKind::ActorConversationEnded { speaker, target, reason: crate::dialogue::ended::CUT, lines });
+                self.actor_conversation_ended(speaker, target, crate::dialogue::ended::CUT, lines);
             }
         }
     }
