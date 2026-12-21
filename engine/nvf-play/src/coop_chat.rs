@@ -912,7 +912,10 @@ fn draw_line(
 mod tests {
 
     fn social_pip() -> crate::pipboy::PipBoy {
-        let mut p = crate::pipboy::PipBoy { phase: crate::pipboy::Phase::Up, page: crate::pipboy::Page::Data, social: true, ..Default::default() };
+        let mut p = crate::pipboy::PipBoy::default();
+        p.phase = crate::pipboy::Phase::Up;
+        p.page = crate::pipboy::Page::Data;
+        p.social = true;
         p.tabs[crate::pipboy::Page::Data.index()] = crate::pipboy::Page::SOCIAL_TAB;
         p
     }
