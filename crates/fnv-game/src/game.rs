@@ -2953,6 +2953,14 @@ pub struct Game<'a> {
     /// Forms added to form lists at run time.
     pub form_lists: BTreeMap<FormId, Vec<FormId>>,
     pub loaded_cells: BTreeSet<FormId>,
+    /// References the engine draws as imposters (nvforever `imposters.rs`: listed by an
+    /// imposter region the camera stands in, drawn at any distance). Their per-frame blocks
+    /// run as those of references in loaded cells do ([`Game::active_refs`]) [hypothesis:
+    /// the original runs an object script while its reference's 3D is loaded, and an
+    /// imposter's is; Lucky 38 Exterior Remastered swaps its day and night tower imposters
+    /// by their own GameMode blocks, and without them both stood at one spot and
+    /// z-fought]. Set by the engine whenever the drawn set changes; not saved.
+    pub imposter_refs: BTreeSet<FormId>,
     pub(crate) placed_effect_actors: Option<crate::abilities::PlacedEffectActors<'a>>,
     /// Scripted references a script moved (they may have left their authored cell).
     pub moved: BTreeSet<FormId>,
@@ -4490,6 +4498,7 @@ impl<'a> Game<'a> {
             coop_kills: crate::coop_kills::CoopKills::default(),
             form_lists: BTreeMap::new(),
             loaded_cells: BTreeSet::new(),
+            imposter_refs: BTreeSet::new(),
             placed_effect_actors: None,
             moved: BTreeSet::new(),
             placed_scripted: PlacedScripted::default(),
@@ -9413,8 +9422,17 @@ impl<'a> Game<'a> {
             .copied()
             .filter(|&r| self.cell_of(r).is_some_and(|c| cells.contains(&c)) && self.world.peek(r).is_none_or(|s| !s.deleted()))
             .collect();
-        // Two runs in FormID order (the placed ones, the moved ones): a stable sort merges
-        // them, and a reference in both is kept once.
+        // Imposters the engine draws run their per-frame blocks too (from forever-sunset ed71ccb3d).
+        if !self.imposter_refs.is_empty() {
+            let far = self
+                .imposter_refs
+                .iter()
+                .copied()
+                .filter(|&r| self.ref_script(r).is_some() && self.world.peek(r).is_none_or(|s| !s.deleted()));
+            out.extend(far);
+        }
+        // Two runs in FormID order (the placed ones, the moved ones) plus any drawn imposters:
+        // a stable sort merges them, and a reference in more than one is kept once.
         out.sort();
         out.dedup();
         out
