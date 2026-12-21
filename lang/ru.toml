@@ -3761,6 +3761,12 @@ name = "Русский"
 "{n} degrees" = "{n} градусов"
 "{n} unit" = "{n} единица"
 "{n} units" = "{n} единиц"
+# Code mods: a mod vehicle's [E] prompt
+"Drive" = "Вести"
+"Passenger Seat" = "Пассажирское сиденье"
+"Back Seat" = "Заднее сиденье"
+"Open Trunk" = "Открыть багажник"
+"{name} Trunk" = "Багажник: {name}"
 
 # The bug report form and the reports popup (#9028).
 "Where you are: the world snapshot (your character, quests, people nearby) ({size})" = "Где вы: снимок мира (ваш персонаж, задания, люди рядом) ({size})"

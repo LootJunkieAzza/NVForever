@@ -19,6 +19,14 @@ use rand_core::SeedableRng;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+/// Result of attempting to take the book currently displayed in BookMenu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TakeOpenBook {
+    Taken,
+    Refused,
+    Vetoed,
+}
+
 /// The last hit an actor took (`crate::combat`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LastHit {
@@ -2296,6 +2304,8 @@ pub struct Game<'a> {
     pub(crate) nx: crate::nvse_nx::NxVars,
     /// TempCloneForm's clones and their originals (`crate::nvse_data`).
     pub(crate) clones: std::collections::HashMap<FormId, FormId>,
+    /// Changes whenever `clones` does, never the same in two games ([`Game::clones_revision`]).
+    pub(crate) clones_revision: u64,
     /// Effective CSTY edits and copy-time raw clone values; session only.
     pub(crate) combat_style_edits: crate::combat_style_session::CombatStyleEdits,
     pub(crate) clone_seq: u32,
@@ -2708,6 +2718,9 @@ pub struct Game<'a> {
     /// quests, so this player talks only to trade, to play and to change chips at a casino's
     /// cashier ([`Game::guest_lines`]) and no script starts a conversation with it.
     pub coop_guest: bool,
+    pub coop_no_friendly_fire: bool,
+    /// The host's roster, for hit presentation on a guest.
+    pub coop_hit_companions: std::collections::BTreeSet<FormId>,
     /// Guest requests awaiting the next network tick. Only the host creates the item.
     pub coop_disarms: BTreeSet<FormId>,
     /// The host's "Extra co-op games" row is on for this game (`nvf_play::extra_games`),
@@ -4267,6 +4280,7 @@ impl<'a> Game<'a> {
             menu_picks: BTreeMap::new(),
             nx: Default::default(),
             clones: std::collections::HashMap::new(),
+            clones_revision: crate::nvse_data::next_revision(),
             clone_seq: 0,
             retired_scene_bases: BTreeMap::new(),
             corpses_laid_out: BTreeSet::new(),
@@ -4421,6 +4435,8 @@ impl<'a> Game<'a> {
             coop_trigger_spent: BTreeSet::new(),
             coop_trigger_run: None,
             coop_guest: false,
+            coop_no_friendly_fire: false,
+            coop_hit_companions: Default::default(),
             coop_disarms: BTreeSet::new(),
             extra_games: false,
             arm_opponent: std::sync::OnceLock::new(),
@@ -4834,7 +4850,7 @@ impl<'a> Game<'a> {
             // timer (L38TimerQuest, 15 s at the quest delay of 5 s) then took a run more
             // than its time (#4851).
             if let Some(inst) = self.instances.get_mut(&InstKey::Quest { quest: q }) {
-                let now = functions::clock_now(self.time);
+                let now = self.time;
                 if let Some(last) = inst.run_last.replace(now) {
                     tracing::info!("quest: {q} started again; its script's GetSecondsPassed counts from the start at {now:.2} s, not from its last run at {last:.2} s");
                 }
@@ -6274,6 +6290,11 @@ impl<'a> Game<'a> {
         };
         if self.udf.len() >= MAX_UDF_DEPTH {
             return Err(format!("more than {MAX_UDF_DEPTH} nested user-defined function calls"));
+        }
+        // SetScriptDisabled holds a function script too: NS QuickSelect switches BATH's
+        // hotkey functions off with it (from forever-sunset ed8545d08).
+        if !self.lambda_slots.contains_key(&id) && self.other.jip10.disabled_scripts.contains(&FormId(id)) {
+            return Ok(XVal::Num(0.0));
         }
         let data = self.data;
         let opts = self.opts();
@@ -7801,7 +7822,7 @@ impl<'a> Game<'a> {
             .filter_map(|(q, _)| Some((*q, data.quests.get(q)?.script?)))
             .filter(|(_, s)| data.enabled_script(*s).is_some_and(|u| u.has_block(event::GAME_MODE)))
             .collect();
-        let now = functions::clock_now(self.time);
+        let now = self.time;
         let seconds = seconds.max(0.0);
         for (q, script) in due {
             let Some(s) = self.quests.get_mut(&q).filter(|s| s.running) else { continue };
@@ -7823,7 +7844,7 @@ impl<'a> Game<'a> {
     /// layer5-captures.md §10.7); the drops of the delay captures are the quest delay,
     /// §5.4; the rule layer5.md §3.4 planned].
     pub fn mark_run(&mut self, key: InstKey, script: Option<FormId>) {
-        let now = functions::clock_now(self.time);
+        let now = self.time;
         let inst = self.instance(key, script);
         inst.run_prev = inst.run_last;
         inst.run_last = Some(now);
@@ -7832,7 +7853,7 @@ impl<'a> Game<'a> {
     /// As [`Game::mark_run`], for a run under a page ([`Game::page_tick`]), on
     /// [`Game::page_time`].
     fn mark_page_run(&mut self, key: InstKey, script: Option<FormId>) {
-        let now = functions::clock_now(self.page_time);
+        let now = self.page_time;
         let inst = self.instance(key, script);
         inst.page_prev = inst.page_last;
         inst.page_last = Some(now);
@@ -8474,18 +8495,26 @@ impl<'a> Game<'a> {
     /// Take the placed world book currently shown in `BookMenu` into the player's inventory
     /// (without re-triggering its `OnActivate` block) and close `BookMenu`.
     pub fn take_open_book(&mut self) -> Result<bool, String> {
+        Ok(matches!(self.take_open_book_result()?, TakeOpenBook::Taken))
+    }
+
+    /// Distinguish an ITR veto from an ordinary refusal for the engine's menu handling.
+    pub fn take_open_book_result(&mut self) -> Result<TakeOpenBook, String> {
         if self.menu != Some(menus::BOOK) {
-            return Ok(false);
+            return Ok(TakeOpenBook::Refused);
         }
         let Some(reference) = self.open_book.as_ref().filter(|b| b.can_take).and_then(|b| b.reference) else {
-            return Ok(false);
+            return Ok(TakeOpenBook::Refused);
         };
-        let picked = self.run_default_activation(FormId::PLAYER_REF, reference, true, false, false)?;
-        let taken = matches!(picked.activation.outcome, Outcome::PickedUp { .. });
-        if taken {
+        let Some(picked) = self.run_default_activation(FormId::PLAYER_REF, reference, true, false, false)? else {
+            return Ok(TakeOpenBook::Vetoed);
+        };
+        if matches!(picked.activation.outcome, Outcome::PickedUp { .. }) {
             self.close_menu();
+            Ok(TakeOpenBook::Taken)
+        } else {
+            Ok(TakeOpenBook::Refused)
         }
-        Ok(taken)
     }
 
     /// The engine closed one of its menus (the Pip-Boy, a container…): it is no longer
@@ -9895,7 +9924,21 @@ impl<'a> Game<'a> {
         initial_allowed: bool,
         build_args: impl FnMut(bool) -> Vec<fnv_script::vm::XVal>,
     ) -> bool {
-        self.dispatch_pre_value(event, on, action_ref, initial_allowed, build_args, |allowed, value| allowed && value != 0.0)
+        self.dispatch_pre_event_with_status(event, on, action_ref, initial_allowed, build_args).0
+    }
+
+    /// Return whether the action was allowed and whether a matching callback ran.
+    fn dispatch_pre_event_with_status(
+        &mut self,
+        event: &str,
+        on: Option<FormId>,
+        action_ref: Option<FormId>,
+        initial_allowed: bool,
+        build_args: impl FnMut(bool) -> Vec<fnv_script::vm::XVal>,
+    ) -> (bool, bool) {
+        self.dispatch_numeric_pre_event_with_status(event, on, action_ref, initial_allowed, build_args, |allowed, value| {
+            allowed && value != 0.0
+        })
     }
 
     /// Fold explicit numeric handler returns while retaining the normal event filters
@@ -9905,13 +9948,25 @@ impl<'a> Game<'a> {
         event: &str,
         on: Option<FormId>,
         action_ref: Option<FormId>,
+        value: T,
+        build_args: impl FnMut(T) -> Vec<fnv_script::vm::XVal>,
+        apply: impl FnMut(T, f64) -> T,
+    ) -> T {
+        self.dispatch_numeric_pre_event_with_status(event, on, action_ref, value, build_args, apply).0
+    }
+
+    fn dispatch_numeric_pre_event_with_status<T: Copy>(
+        &mut self,
+        event: &str,
+        on: Option<FormId>,
+        action_ref: Option<FormId>,
         mut value: T,
         mut build_args: impl FnMut(T) -> Vec<fnv_script::vm::XVal>,
         mut apply: impl FnMut(T, f64) -> T,
-    ) -> T {
+    ) -> (T, bool) {
         use fnv_script::vm::XVal;
         let mut handlers: Vec<_> = self.handlers.iter().filter(|h| h.event.eq_ignore_ascii_case(event)).cloned().collect();
-        if handlers.is_empty() { return value; }
+        if handlers.is_empty() { return (value, false); }
         handlers.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.seq.cmp(&b.seq)));
         // A callback may unregister an array-filtered later callback. Keep the
         // dispatch snapshot's filters alive while its current allowed flag changes.
@@ -9920,12 +9975,14 @@ impl<'a> Game<'a> {
         }
         self.event_names.push(event.into());
         let door_run = self.npc_door_run.take();
+        let mut ran = false;
         for handler in &handlers {
             // Skip any later handler unregistered mid-dispatch by an earlier handler
             // [observed: `w6d1_13_pre_scripted_lambda_and_unregister`, `lateRan=0`].
             if !self.handlers.iter().any(|live| live.seq == handler.seq) { continue; }
             let args = build_args(value);
             if !self.handler_matches(handler, &args, on) { continue; }
+            ran = true;
             let ctx = RunCtx { self_ref: on, action_ref, ..RunCtx::default() };
             match self.run_function(&handler.func, on.map(|r| Value::Ref(r.0)), args, None, ctx) {
                 Ok(XVal::Num(result)) if self.udf_value_set => value = apply(value, result),
@@ -9938,7 +9995,7 @@ impl<'a> Game<'a> {
         for handler in &handlers {
             for (_, filter) in &handler.filters { self.ext.release(filter); }
         }
-        value
+        (value, ran)
     }
 
     /// Adjust combat-hit health damage using explicit numeric callback returns.
@@ -10028,7 +10085,7 @@ impl<'a> Game<'a> {
         if self.request_guest_disarm(target) {
             return Ok(None);
         }
-        self.run_default_activation(player, target, true, false, defer_door).map(Some)
+        self.run_default_activation(player, target, true, false, defer_door)
     }
 
     /// The default action of an activation (Layer 4), with its Layer 5 consequences:
@@ -10042,7 +10099,9 @@ impl<'a> Game<'a> {
         if by_hand && actor == FormId::PLAYER_REF && self.request_guest_disarm(target) {
             return Ok(serde_json::json!({"result": "pending"}));
         }
-        let done = self.run_default_activation(actor, target, by_hand, true, false)?;
+        let Some(done) = self.run_default_activation(actor, target, by_hand, true, false)? else {
+            return Ok(serde_json::json!({"result": "prevented"}));
+        };
         serde_json::to_value(&done.activation).map_err(|e| e.to_string())
     }
 
@@ -10066,11 +10125,41 @@ impl<'a> Game<'a> {
         crate::experience::award(self, crate::experience::Source::DisarmMine, x);
     }
 
+    /// `None` allows the pickup without a callback. `Some(true)` allows it after
+    /// a callback ran. `Some(false)` vetoes it or refuses a reentrant pickup.
+    /// Inventory stacks have no world reference.
+    pub fn pre_pickup(&mut self, actor: FormId, base_item: FormId, item_ref: Option<FormId>) -> Option<bool> {
+        use fnv_script::vm::XVal;
+        const EVENT: &str = "ITR:OnPrePickUp";
+        if self.handling_event(EVENT) {
+            return Some(false);
+        }
+        if !self.handled("itr:onprepickup") {
+            return None;
+        }
+        let (allowed, ran) = self.dispatch_pre_event_with_status(EVENT, Some(actor), None, true, |_| {
+            vec![XVal::Ref(base_item.0), XVal::Ref(item_ref.map_or(0, |r| r.0))]
+        });
+        ran.then_some(allowed)
+    }
+
+    fn activate_world(&mut self, actor: FormId, target: FormId, by_hand: bool, defer_door: bool) -> Result<Option<fnv_sim::world::Activation>, fnv_sim::world::SimError> {
+        if let Some(base) = functions::base_of(self, target).filter(|&base| {
+            if by_hand { self.world.can_take_item_by_hand(base) } else { self.world.forms.item(base).is_some() }
+        }) {
+            if self.pre_pickup(actor, base, Some(target)) == Some(false) {
+                return Ok(None);
+            }
+        }
+        let opts = fnv_sim::world::ActivateOpts { scripted: !by_hand, defer_teleport: defer_door };
+        self.world.activate_with(actor, target, opts).map(Some)
+    }
+
     /// [`Game::default_activation`]; `enter_cell`: a player sent through a door enters the
     /// new cell now, else the caller sees to [`Game::player_entered`]. `defer_door`: a load
     /// door moves nobody and nothing of the arrival happens; the engine's seamless crossing
     /// completes it ([`Game::complete_door_crossing`]) [design, #5771].
-    fn run_default_activation(&mut self, actor: FormId, target: FormId, by_hand: bool, enter_cell: bool, defer_door: bool) -> Result<HandActivation, String> {
+    fn run_default_activation(&mut self, actor: FormId, target: FormId, by_hand: bool, enter_cell: bool, defer_door: bool) -> Result<Option<HandActivation>, String> {
         let base = functions::base_of(self, target);
         // Where the player was, for whoever follows them through a door
         // (`Game::bring_teammates`).
@@ -10089,8 +10178,8 @@ impl<'a> Game<'a> {
             let script = base.and_then(|b| self.world.forms.get(b)).and_then(|b| b.script);
             fnv_sim::world::Activation { outcome: Outcome::OpenedContainer { container: target }, unlocked_with: None, script }
         } else {
-            let opts = fnv_sim::world::ActivateOpts { scripted: !by_hand, defer_teleport: defer_door };
-            self.world.activate_with(actor, target, opts).map_err(|e| e.to_string())?
+            let Some(activation) = self.activate_world(actor, target, by_hand, defer_door).map_err(|e| e.to_string())? else { return Ok(None) };
+            activation
         };
         let v = serde_json::to_value(&act).map_err(|e| e.to_string())?;
         // The player's tweak: a key's opening earns a share of the picking's experience
@@ -10160,15 +10249,16 @@ impl<'a> Game<'a> {
                 // The player's tweak picks the disarmed mine up [design: docs/design/tweaks.md].
                 if let (true, Outcome::Disarmed { placed: Some(p), .. }) = (self.tweaks.pick_up_disarmed, &act.outcome) {
                     let p = *p;
-                    match self.world.activate(actor, p) {
-                        Ok(_) => tracing::info!("mines: disarmed {p} picked up (tweak)"),
+                    match self.activate_world(actor, p, true, false) {
+                        Ok(Some(_)) => tracing::info!("mines: disarmed {p} picked up (tweak)"),
+                        Ok(None) => {},
                         Err(e) => tracing::info!("mines: disarmed {p} not picked up: {e}"),
                     }
                 }
             }
             _ => {}
         }
-        Ok(HandActivation { activation: act, activated_event, item_added_event })
+        Ok(Some(HandActivation { activation: act, activated_event, item_added_event }))
     }
 
     /// The player crossed the load door `door` into `cell` with no travel, a seamless door
