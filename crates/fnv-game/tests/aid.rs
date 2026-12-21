@@ -350,6 +350,9 @@ fn av(g: &mut Game, code: u16) -> f64 {
     actor_value(g, P, code).unwrap()
 }
 
+#[path = "aid/health_endurance.rs"]
+mod health_endurance;
+
 fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-6
 }
@@ -1112,6 +1115,31 @@ fn god_mode_keeps_damaging_effects_off_the_player() {
     g.toggles.god_mode = false;
     g.ingest(P, FormId(NUKA));
     assert!(near(av(&mut g, RAD_LEVEL), 10.0));
+}
+
+/// #9272 (player report: a Hardcore Doctor's Bag's card read "Head +54"): a Limb
+/// Condition effect, which names no actor value and restores every limb, gets a line of
+/// its own on the card, not the first limb's (Perception Condition, whose AVIF short name
+/// is "Head"); its amount is the potency's, as the use gives every limb.
+#[test]
+fn a_limb_condition_effect_reads_as_every_limb_on_the_card() {
+    use fnv_game::item_text::{ALL_LIMBS, ALL_LIMBS_LABEL};
+    let f = fixture();
+    let mut g = game(&f);
+    // Medicine 15: potency 1.3, floor(36 * 1.3) = 46.
+    assert_eq!(g.aid_preview(P, FormId(DRBAG)), vec![(ALL_LIMBS, 46.0)]);
+    assert_eq!(g.item_effect_text(P, FormId(DRBAG)), format!("{ALL_LIMBS_LABEL} +46"));
+    // Hydra: 10 a second for 6 seconds, no Medicine flag.
+    assert_eq!(g.aid_preview(P, FormId(HYDRA)), vec![(ALL_LIMBS, 60.0)]);
+    assert_eq!(g.item_effect_text(P, FormId(HYDRA)), format!("{ALL_LIMBS_LABEL} +60"));
+    // The use restores every limb by what the card said.
+    for limb in fnv_game::actor_values::LIMB_CONDITIONS {
+        add_actor_value_damage(&mut g, P, limb, 100.0);
+    }
+    g.ingest(P, FormId(DRBAG));
+    for limb in fnv_game::actor_values::LIMB_CONDITIONS {
+        assert!(near(av(&mut g, limb), 46.0), "limb {limb}");
+    }
 }
 
 /// The card writes a value that grows the way it moves (#6599, player report R-8E5EREHW):
