@@ -1710,6 +1710,22 @@ impl SkyState {
         }
     }
 
+    /// A frame's gating globals together: the lists are looked at once when any changed.
+    /// Mods that gate weather by region zero dozens of globals and set their own back in
+    /// one go; rolling on each change ran dozens of weather rolls in one frame
+    /// (from forever-sunset 16c9b9d46).
+    pub fn set_live_globals(&mut self, values: impl IntoIterator<Item = (u32, f32)>) {
+        let mut changed = false;
+        for (id, v) in values {
+            if self.live_globals.insert(id, v) != Some(v) {
+                changed = true;
+            }
+        }
+        if changed {
+            self.follow_climate(!self.clock_seen);
+        }
+    }
+
     /// The list followed now: the region's or the climate's, and its name.
     fn list(&self) -> (&[Choice], String) {
         match self.source {
