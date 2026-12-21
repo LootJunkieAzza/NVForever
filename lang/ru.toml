@@ -3847,3 +3847,11 @@ name = "Русский"
 "Join Request Declined" = "Запрос на подключение отклонён"
 "Co-op Connection Failed" = "Ошибка подключения к кооперативу"
 "Mod {index}" = "Мод {index}"
+
+# Code Mod editor
+"Angle snap" = "Привязка угла"
+"Drop to surface" = "Опустить на поверхность"
+"Follow ground" = "Следовать рельефу"
+"Lock position" = "Зафиксировать положение"
+"No solid surface below selection" = "Под выделением нет твёрдой поверхности"
+"Select an object first" = "Сначала выберите объект"
