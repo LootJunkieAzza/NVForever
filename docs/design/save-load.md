@@ -134,7 +134,7 @@ original lacks it); **Save?**: *yes* (must be saved), *have* (already in the sna
 | Music, radio playback position | `Music`, `Radio` | global type 10 [hypothesis] | drop: start a new track |
 | Menus, messages, dialogue screen, hacking/lockpick sessions, Wait menu, physics world, drawn items | Bevy resources | none | drop (see §5 on saving inside menus) |
 | Settings, key bindings, volumes | `Settings`, `Bindings` etc. | the INI files, not the save | **not in the save**: a separate preferences file (`NVForever.ini` in the home folder) |
-| Hotkeys | not built | not found | later, when hotkeys exist |
+| Hotkeys | `Hotkeys` (engine/nvf-play/src/hotkeys.rs) | not found | **yes**: saved under `hotkeys` in the engine's part of the save (`hotkeys::SAVE_HOOK`) |
 
 ## 4. Format (recommendation)
 
@@ -301,6 +301,14 @@ and Lonesome Road dropped, 36 more by the game layer; the base game's changes ba
    `docs/spec-notes/save-files.md` §6.6), and `skipped` (unsupported created `0xFF` kinds,
    unpersisted item hotkeys `0x4A`, perks/active effects, unmapped `.fos` changed-form/global
    layouts, and unknown or unpersisted `.nvse` chunks).
+
+   The load order is the plugin arguments after the Data folder. A mod manager's plain
+   `plugins.txt` (one name per line, no `*`) can be passed directly on Linux —
+   `fnvtool save convert save.fos --out save.nvfsave ~/Games/<Manager>/profiles/<profile>/plugins.txt`
+   — and is read as the load order: blank lines and `#`/`;` comments are skipped, a
+   leading `*` is accepted, names are taken relative to the Data folder. An argument
+   that is neither a plugin (`.esm`/`.esp`/`.esl`) nor a `.txt` list is refused by
+   name rather than read as a plugin (#8446).
 8. **Thumbnail**: 512×288 from the main camera; built (§6), shown on the pause menu's load
    page.
 

@@ -195,7 +195,8 @@ to the player.
   MP through a gate in these runs; whether ours would route him through depends on the
   same variable (open in observer-checks.md item 21).
 - The extender's OnActivate event (first the door, second the actor) is dispatched as the
-  actor is asked, before the block runs, at every door: without a script or block,
+  actor is asked, before the block runs, at every door it is asked at (not one that opens
+  in place and stands open, §5.4): without a script or block,
   destroyed, refusing it, or with a block for the player only (#2123). The event "Runs
   BEFORE the OnActivate block occurs. Runs even if activation will be prevented"
   [documented: GECK wiki NVSE Event Handling, OnActivate row]; HVLevel1To2Door and
@@ -282,6 +283,101 @@ to the player.
   data): `crates/fnv-ai/tests/carry.rs`
   `a_locked_door_whose_script_admits_an_actor_by_name_lets_only_that_actor_through`,
   `door_script_admits_reads_the_guards_of_activate`.
+
+### 5.4 A door standing open is not activated (#8298)
+
+- The case [documented: Zeta.esm (Tale of Two Wastelands' copy) SCPT 0x006B22
+  `DLC05MZDoorSmFieldSCRIPT` on DOOR `DLC05MZDoorSmFieldDown` 0x006D9A and
+  `DLC05MZDoorSmFieldSide` 0x006B21, `fnvtool esm decode`; issue #8298]: the force-field
+  doors of Mothership Zeta open in place and their OnActivate block never calls
+  `Activate`. It reads `GetOpenState` and calls `SetOpenState`: an open field is closed,
+  a closed one opened. In the holding cells (CELL `DLC05HoldingCells` 0x00096F) the
+  player's cell has such a door (`DLC05PlayCellDoorREF` 0x006DEC), an activate child
+  (XAPR) of the release mechanism `DLC05PlayerHoldingCellActivatorREF` 0x003310. The
+  quest script (SCPT 0x00096D; TaleOfTwoWastelands.esm's override of it has the same
+  steps) activates the mechanism once guard
+  `DLC05MZ1AlienGuardRef1` 0x0040A3 is within 50 units of its linked marker and has said
+  its line; the mechanism's default activation sets off the field door, whose block opens
+  it; the two guards, made aggressive by the same script step, come in.
+- What went wrong [observed: NVForever run of 2026-12-18 on that data, log lines `door
+  0x0F006DEC opening`, `npc doors: DLC05SomahREF at door 0x0F006DEC
+  (DLC05MZDoorSmFieldDown): Refused`, `door 0x0F006DEC closing`]: §5.2 ran the block for
+  every actor that came up to the door, open or not. The first actor through the open
+  field closed it behind the quest's back: one guard was inside, the other was refused
+  and stood at the field, and the cell stayed shut (`GetOpenState` 3): the quest opens
+  it only that once.
+- The rule [hypothesis: an actor activates a door on its way in order to open it, so one
+  that stands open is walked through without an activation; no capture of the original
+  shows an activation event at an open door or the lack of one]: a door that opens in
+  place and stands open (the reference's open flag, set as soon as it starts to open) is
+  not asked. Its OnActivate block does not run for the actor, the extender's OnActivate
+  event is not dispatched, and no answer is kept. A closed one is asked as in §5.2; a
+  block that opens it itself with `SetOpenState` lets the actor through (the state is read
+  again after the block; navmesh.md "Open in-place doors"). Load doors are asked as before.
+- Open: whether the original fires the extender's OnActivate event for an actor walking
+  through an open door.
+- Code: `fnv_ai` `ask_door` (`crates/fnv-ai/src/carry.rs`). Test (synthetic data, the
+  test's own script): `crates/fnv-ai/tests/carry.rs`
+  `an_open_in_place_door_is_not_activated_by_an_actor_walking_through`.
+
+### 5.5 Locked doors a trigger opens for an actor by name (#8291)
+
+- The case [documented: Tale of Two Wastelands' PointLookout.esm, cell `DLC04Lab01`,
+  read with `fnvtool esm decode`, `world refs` and `script decompile`; the FormIDs are
+  those of a load order with PointLookout.esm at index 0x0A]. The corridor to the Brain
+  has two doors of base `UtlDoor01` on one line (y -1344):
+  - `DLC04MQ05BrainDoor` (REFR 0x0A00B854) at x 2106: no lock, Open by Default.
+  - `DLC04MQ05BrainDoor02` (REFR 0x0A00CC89) at x 1344: lock level 255, no key, no
+    script, no enable parent.
+
+  A box trigger stands in each doorway (half extents 72 x 7 x 96, turned to lie across
+  the corridor): `DLC04MQ05DoorTrigger01REF` (REFR 0x0A00B851, SCPT 0x0A00B853) in the
+  first, REFR 0x0A008328 (base `DLC04MQ05DoorTrigger02`, SCPT 0x0A00832A) in the second.
+  - Trigger 1's `Begin OnTriggerEnter` block (no parameter): while Desmond is alive it
+    sets a quest variable and, only when the action reference is Desmond and its own
+    once-flag is 0, has him speak, sets door 0x0A00CC89 open and unlocks it. With Desmond
+    alive the player's entering opens nothing; with Desmond dead the player's does.
+    TaleOfTwoWastelands.esm overrides the script with the same statements.
+  - Trigger 2's block, for Desmond alone: closes and locks the first door behind him
+    and sets `DLC04MQ05a` stage 75 (or the like for `DLC04MQ05b`).
+  - No stage of `DLC04MQ05a` or `DLC04MQ05b` touches door 0x0A00CC89; stages 200 and 201
+    unlock the first door again.
+  - Desmond's package at that point, `DLC04MQ05aDesmondRunToBrainST50` (PACK
+    0x0A008327): Escort, the player as target, escort distance 400, place "near
+    reference" 0x0A006BEC (a heading marker at x 1203, behind the second door), radius
+    0; flags Always Run, Weapon Drawn, Defensive Combat, Skip Fallout Behavior, no lock or
+    unlock flag; conditions: his Variable04 is 30 and `DLC04MQ05a` is at stage 50.
+
+  So the data has Desmond walk towards a place behind a door that only his own walk
+  opens: the trigger that unlocks it lies 760 units before it on his way.
+- What went wrong [observed: owner's run of 2026-12-14, issue #8291]: path planning took
+  the lock as shut, the package's place was out of reach, and Desmond never set out; the
+  player walked through trigger 1 five times, which opens nothing while Desmond lives.
+- The rule [hypothesis: the scene is written for the actor to set out towards the locked
+  door; what the original's path planning makes of a locked door in general is not
+  known]: a locked door is open to an actor's path planning when a scripted reference
+  of the door's cell that is in the world has an OnTriggerEnter block that reaches
+  `<door>.Unlock` or `<door>.SetOpenState <not 0>` under conditions that are not false
+  for the actor and that name it, read without running it as §5.3 reads a door's own
+  block (`IsActionRef`, `GetActionRef` compared, the block's parameter; variables as
+  they stand, so a trigger whose once-flag is set promises nothing; other functions not
+  known).
+- The lock is not touched by the planning. The block opens the door when the actor walks
+  into the trigger (script triggers fire for every actor, level-design.md §11.2). An
+  actor that comes to the door and finds it still locked (the trigger was not on its way,
+  or the block's conditions failed when it ran) is turned back, and the door is closed to
+  its paths for 120 game seconds as after a script's refusal (§5.2): its package is then
+  out of reach as before [design].
+- Not looked at [design: the narrowest rule that lets the scene start]: where the
+  trigger stands (it need not lie on the way); triggers of other cells; blocks that open
+  the door for anyone without naming the actor; quest stages and other scripts that
+  unlock a door.
+- Code: `fnv_game::Game::trigger_opens_door_for`, `npc_door_kept_shut`
+  (`crates/fnv-game/src/npc_doors.rs`), `fnv_ai` `path_params` and `ask_door`
+  (`crates/fnv-ai/src/carry.rs`). Tests (synthetic data): `crates/fnv-ai/tests/carry.rs`
+  `a_locked_door_a_trigger_opens_for_an_actor_by_name_is_planned_through`,
+  `a_promised_door_no_trigger_opened_turns_the_actor_back_once`,
+  `trigger_opens_door_for_reads_the_guards_of_unlock`.
 
 ## 6. A scripted load door and a player a script disabled (#2617)
 
