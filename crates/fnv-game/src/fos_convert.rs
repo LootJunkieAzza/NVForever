@@ -2889,6 +2889,7 @@ fn apply_container_inventory(
                             equipped: false,
                             mods: entry.weapon_mods,
                             live: false,
+                            equipment_id: None,
                             magazine: None,
                         };
                         if g.world.add_item_extra(holder, id, stack_n, extra).is_ok() {
@@ -3041,6 +3042,7 @@ fn apply_player_inventory(
                             equipped: false,
                             mods: entry.weapon_mods,
                             live: false,
+                            equipment_id: None,
                             magazine: saved_mag,
                         };
                         if g.world.add_item_extra(FormId::PLAYER_REF, id, stack_n, extra).is_ok() {
@@ -3322,6 +3324,7 @@ fn apply_actor_inventory(
                             equipped: false,
                             mods: entry.weapon_mods,
                             live: false,
+                            equipment_id: None,
                             magazine: None,
                         };
                         if g.world.add_item_extra(holder, id, stack_n, extra).is_ok() {

@@ -305,7 +305,7 @@ impl Data {
         Ok(())
     }
 
-    fn v031_stage(
+    pub(super) fn v031_stage(
         &self,
         interface: &str,
         permission: &str,
@@ -383,6 +383,24 @@ impl render_ext::Host for Data {
         self.permit("events")?;
         let owner = self.scope.owner.clone();
         self.scope.state().record_phase3c_command(&owner, Phase3cCommand::CapturePipboy(captured));
+        Ok(())
+    }
+
+    fn set_camera_vision(&mut self, camera: v03::render_fx::OwnedHandle, heat: bool, exposure_ev: Option<f32>) -> Result<(), types::Error> {
+        self.v031_stage("render-ext", "render.rtt", true)?;
+        if heat { self.permit("render.shader")?; }
+        if camera.kind != v03::render_fx::RenderFxHandleKind::RenderCamera {
+            return Err(invalid_arg("expected render camera"));
+        }
+        let camera = HandleToken::new(camera.token).ok_or_else(|| invalid_arg("invalid camera"))?;
+        let exposure_ev = exposure_ev.unwrap_or_default();
+        if !exposure_ev.is_finite() { return Err(invalid_arg("expected finite exposure")); }
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.handles().get(&owner, camera, HandleKind::RenderCamera).map_err(|e| scope_error(ScopeError::Handle(e)))?;
+        state.record_phase3c_command(&owner, Phase3cCommand::CameraVision {
+            camera, heat, exposure_ev: exposure_ev.clamp(-8.0, 8.0),
+        });
         Ok(())
     }
 

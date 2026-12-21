@@ -1,19 +1,23 @@
 # Author an NVForever code mod
 
+Read the [0.6 modular equipment guide](api-0.6.md) for per-weapon loadouts, grip targets and custom optics.
+
 Choose the [Script Host](script-host.md) to write Luau/Lua with
 a text editor and the shipped tools. Use the [Rust SDK](rust-sdk.md) to build a
-WebAssembly component with typed access to API `0.1`, `0.2`, `0.3`, or `0.3.1`,
-including the visual tier. API `0.1` is frozen; APIs `0.2`, `0.3` and `0.3.1` are
-unstable until a named release freezes them and may change between releases.
+WebAssembly component with typed access to API `0.1`, `0.2`, `0.3`, `0.3.1`, `0.4`, `0.5`, or `0.6`,
+including the visual and character motion tiers. API `0.1` is frozen; APIs `0.2`, `0.3`,
+`0.3.1`, `0.4`, `0.5`, and `0.6` are unstable until a named release freezes them and may change between releases.
 See [Surface weather](surface-weather.md) for the opt-in Luau extension for
 rain, puddles, snow, dust, moving fronts and local samples.
 See the [API 0.3 authoring guide](api-0.3.md) for
 the eight `0.3` pillars (co-op sync, world builder, render FX, mod interop,
 skinned rigs/IK, interactive UI menus, opt-in Code Mod DevTools, and off-screen world
 simulation).
+See the [API 0.4 authoring guide](api-0.4.md) for radio/music, custom VATS, cutscenes, destructibles, procedural graphics, opt-in external bridge, streaming worlds, and the Wasm-only motion tier.
+See the [API 0.5 authoring guide](api-0.5.md) (plus [surfaces-05](surfaces-05.md) and [optic-detection](optic-detection.md)) for live `scene` inspection/bindings, direct `ScopeLens`/`LensMount` 3D scopes (`1..=120°` FOV, `<= 2048` px RTT), and bounded cooperative `jobs`.
 
 Each code mod has a `codemod.toml` with a unique ID, API version (`"0.1"`,
-`"0.2"`, `"0.3"`, or `"0.3.1"`), permissions, and function prefix. A package contains either
+`"0.2"`, `"0.3"`, `"0.3.1"`, `"0.4"`, or `"0.5"`), permissions, and function prefix. A package contains either
 a `.wasm` component or the Luau sources listed in the manifest (with
 `script-permissions` declaring its needed capability tokens for load/check
 admission against `permissions`, plus per-call enforcement at runtime). Install
