@@ -803,6 +803,34 @@ fn apply_pushes(g: &mut Game, phys: &mut PhysState) {
     }
 }
 
+/// JIP's ClampToGround requests (`fnv_game::Game::take_clamp_requests`; the JIP page:
+/// the reference is put on the ground below it [documented]), all taken each frame after
+/// the scripts ran: each reference's origin goes down (or up, from a hair under its floor)
+/// to the ground straight below it ([`PhysState::clamp_ground`]; [hypothesis: the
+/// origin, not the bottom of its model, goes to the ground, as a placed object's origin
+/// sits at its base]), moved as SetPos moves it, so its collision and drawn model follow
+/// (`Game::turned`, an actor's `teleported`, the player's `Moved`). A reference outside
+/// the loaded physics, or with no ground below it, stays where it is and its request is
+/// dropped, not kept for a later frame [design: the call's moment is when the script asked;
+/// a request kept until its cell loads could drop the reference long after]. Requests
+/// on a reference the simulation does not know are dropped the same way.
+pub(crate) fn apply_clamps(g: &mut Game, phys: &mut PhysState, index: &fnv_world::WorldIndex) {
+    for r in g.take_clamp_requests() {
+        let Some((pos, cell)) = g.world.peek(r).map(|s| (s.pos, s.cell)) else { continue };
+        match phys.clamp_ground(index, r.0, pos, cell.map(|c| c.0)) {
+            Ok(z) => {
+                debug!("script: ClampToGround {r}: from {:.1} to {z:.1}", pos[2]);
+                if (z - pos[2]).abs() > f32::EPSILON {
+                    if let Err(e) = g.set_ref_position_by_script(r, [pos[0], pos[1], z]) {
+                        debug!("script: ClampToGround {r}: {e}");
+                    }
+                }
+            }
+            Err(miss) => debug!("script: ClampToGround {r} left where it is: {miss:?}"),
+        }
+    }
+}
+
 /// The landscape texture (LTEX) showing most at game-space `p` in exterior cell (`x`,
 /// `y`) of `world`: the BTXT and ATXT layers' coverage there; `None` where the default
 /// texture shows more than any one of them (as footsteps choose their sound, nvforever
@@ -1053,6 +1081,27 @@ impl Runtime {
     #[cfg(test)]
     pub(crate) fn index_enable_children(&mut self, refs: &RefTable) {
         self.children = enable_children_index(refs);
+    }
+
+    /// Run `source` as a script whose calling reference is `on` and return the references
+    /// the frame would then name in `RefChanged` ([`script_events::effects`] over the
+    /// events of the run, with this runtime's enable children): what the drawing and the
+    /// collision are told of a script's Enable or Disable.
+    #[cfg(test)]
+    pub(crate) fn changed_by_script(&mut self, sim: &mut SimState, index: &WorldIndex, on: FormId, source: &str) -> Vec<FormId> {
+        let events = with_world(self, sim, |rt| {
+            let from = rt.game.events.len();
+            rt.game.run_source(source, fnv_game::game::RunCtx { self_ref: Some(on), ..Default::default() }).expect("the script runs");
+            rt.game.events.split_off(from)
+        });
+        let ctx = PlayCtx { sim, data: self.game.data, index, children: &self.children, quests: &self.game.quests, game: &self.game };
+        script_events::effects(&events, &BTreeSet::new(), &ctx)
+            .into_iter()
+            .filter_map(|e| match e {
+                ScriptEffect::RefChanged(id) => Some(FormId(id)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Put a save's game state in place of the new game's (`crate::save`): the
@@ -3509,6 +3558,12 @@ pub(crate) fn run_scripts(
                 "t": secs(rt.started), "gt": rt.game.time}));
         }
         due.clear();
+        // Sync live physics character velocities for GetActorVelocity / GetActorVelocityAlt
+        // / GetLinearVelocity / GetObjectVelocity before console calls, queries, and scripts
+        // (#8370): only for the actors a getter has asked about, so a quiet frame costs
+        // nothing; the first question about another is answered by the lent physics
+        // (`fnv_game::phys_ask::velocity`).
+        crate::jip_physics::sync_asked_velocities(&mut rt.game.jip2, &phys);
         with_ray_and_p2b(&mut phys, &play.0, location.world, &p2b_candidates, p2b_data.map(|d| &d.regions), || {
             for c in &console {
                 console_out.push(crate::console::run_call(rt, c));
@@ -3565,6 +3620,7 @@ pub(crate) fn run_scripts(
             }
         });
         apply_pushes(&mut rt.game, &mut phys);
+        apply_clamps(&mut rt.game, &mut phys, play.index);
         rt.ticked = true;
         crate::aid::after_tick(rt, aid_from);
         // A script's `Activate player` on an actor: the player talks to it.
@@ -4085,6 +4141,9 @@ fn write_final(mut exit: MessageReader<AppExit>, mut script: ResMut<ScriptState>
         g.unhandled.values().sum::<u64>(),
         g.stubbed.values().sum::<u64>()
     );
+    // What the scripts asked for and did not get, every run (#7896): the smoke runner
+    // compares it with tools/smoke/expected/script-misses.toml.
+    info!("{}", fnv_game::script_misses::ScriptMisses::of(g).line());
     if let Some(log) = st.trace.as_mut() {
         let v = serde_json::json!({"kind": "final", "frame": g.frame, "game_seconds": g.time, "frames": s.frames,
             "tick_ms": {"mean": mean, "worst": s.worst_ms}, "events": s.events,

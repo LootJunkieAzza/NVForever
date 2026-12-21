@@ -399,6 +399,10 @@ impl Game<'_> {
     pub fn max_health(&self, r: FormId) -> f64 {
         use crate::actor_values::{acbs, ENDURANCE, STRENGTH};
 
+        // A co-op guest: the host's figure for a hurt actor (its level is the host's).
+        if let Some(v) = self.coop_vitals.get(&r).filter(|v| v.full > 0.0) {
+            return f64::from(v.full);
+        }
         let level = self.actor_level(r);
         let Some((id, d)) = self.stats_source(r) else { return 100.0 };
         let permanent_end = || actor::inspect_permanent_actor_value(self, r, ENDURANCE);
@@ -409,7 +413,16 @@ impl Game<'_> {
                 + d.base_health as f64;
         }
         if &d.sig == b"CREA" {
-            return (d.base_health as f64).max(1.0);
+            // A creature whose level follows the player's (ACBS "PC Level Mult") holds its
+            // Health per level: ED-E's 18 is 180 at level 10 [hypothesis, #8386: such
+            // creatures hold about a tenth of the fixed-level ones of their kind in
+            // FalloutNV.esm (Black Mountain nightkin 18 at levels 14-18 against 175-360),
+            // and one companion guide's figures for Lily are 24 × her level; the GECK wiki
+            // says nothing of a level; docs/spec-notes/combat-rules.md §9; check
+            // docs/handoff/observer-checks/8386-creature-level-health.md]. A fixed-level
+            // creature keeps its DATA Health.
+            let per_level = if self.acbs_flag(id, d, crate::actor_values::acbs::PC_LEVEL_MULT, |d| d.pc_level_mult) { level } else { 1.0 };
+            return (d.base_health as f64 * per_level).max(1.0);
         }
         let autocalc = self.acbs_flag(id, d, acbs::AUTOCALC, |d| d.autocalc);
         // The ordinary base AV can include SetAV. Read the resolved Stats data instead.
