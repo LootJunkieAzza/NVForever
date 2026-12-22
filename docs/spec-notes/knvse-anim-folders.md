@@ -94,7 +94,11 @@ A file is a list of entries, or one entry; 59 files are empty. An entry's keys:
   (the broken-files rule). An entry naming a plugin and no form is for that plugin's
   forms (below, #8613). The start-up line `AnimGroupOverride: N entries from M files`
   says what was read. Only loose files are read [hypothesis: mods ship them loose; none
-  was seen in an archive].
+  was seen in an archive]. The read runs on a thread of its own from when the scripts are
+  ready and the Data folder's roots are set, under the loading screen
+  (`Game::prefetch_anim_folders`); the first use takes it, or reads the folders itself
+  when the roots changed since [design: read at the first use, the first play frame's
+  RefreshAnimData, it took 0.61-0.74 s of that frame with a 250-plugin list, #9440].
 - **Folders by plugin and form (§1.1, #7670):** after the JSON files are parsed, each
   folder directly under `AnimGroupOverride` named as a loaded plugin (`.esm`, `.esp`,
   `.esl`, any case) is listed, and each folder in it whose name is one to eight hex

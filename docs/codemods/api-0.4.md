@@ -54,6 +54,33 @@ motion tier design and budgets.
 All API `0.1`–`0.3.1` tokens (including `net.sync` and consent-gated
 `render.shader`) remain available under `api = "0.4"`.
 
+### Luau package
+
+Use a matching engine and `fnvtool` build with Luau API 0.4 support. A build
+that requires a compiled component for 0.4 cannot load this example.
+
+[design] Save this as `codemod.toml` beside `main.luau`. The example requests
+radio and event access. Keep `script-permissions` in sync with the capabilities
+your scripts use and include each one in `permissions`. Leave out `component`
+for a Luau package. See [script host permissions](script-host.md#host-bindings-and-permissions).
+
+```toml
+id = "example-v04-luau"
+name = "Example 0.4 Luau Radio"
+version = "0.1.0"
+api = "0.4"
+runtime = "luau"
+scripts = ["main.luau"]
+authors = ["Example Author"]
+license = "MIT"
+description = "A Luau radio station with event callbacks"
+function-prefix = "ExampleRadio_"
+permissions = ["events", "audio.radio"]
+script-permissions = ["events", "audio.radio"]
+```
+
+### Wasm component
+
 ```toml
 id = "example-v04-radio"
 name = "Example 0.4 Radio"
@@ -71,17 +98,17 @@ permissions = ["events", "audio.radio"]
 
 | WIT interface (`0.4.0`) | Luau global (`runtime = "luau"`) | Rust SDK (`nvforever_codemod::v04`) |
 | --- | --- | --- |
-| `radio-audio` | `radio_audio` | `v04::radio_audio` |
-| `combat-vats` | `combat_vats` | `v04::combat_vats` |
-| `camera-cinematic` | `camera_cinematic` | `v04::camera_cinematic` |
-| `world-destruct` | `world_destruct` | `v04::world_destruct` |
-| `procedural-gfx` | `procedural_gfx` | `v04::procedural_gfx` |
-| `external-bridge` | `external_bridge` | `v04::external_bridge` |
-| `world-builder-v04` | `world_builder_v04` | `v04::world_builder_v04` |
-| `vfx-render-v04` | `vfx_render_v04` | `v04::vfx_render_v04` |
-| `anim-ik-v04` | `anim_ik_v04` | `v04::anim_ik_v04` |
-| `dialogue-v04` | `dialogue_v04` | `v04::dialogue_v04` |
-| `events-v04` | `events_v04` | `v04::events_v04` |
+| `radio-audio` | `nvf.radio_audio` | `v04::radio_audio` |
+| `combat-vats` | `nvf.combat_vats` | `v04::combat_vats` |
+| `camera-cinematic` | `nvf.camera_cinematic` | `v04::camera_cinematic` |
+| `world-destruct` | `nvf.world_destruct` | `v04::world_destruct` |
+| `procedural-gfx` | `nvf.procedural_gfx` | `v04::procedural_gfx` |
+| `external-bridge` | `nvf.external_bridge` | `v04::external_bridge` |
+| `world-builder-v04` | `nvf.world_builder_v04` | `v04::world_builder_v04` |
+| `vfx-render-v04` | `nvf.vfx_render_v04` | `v04::vfx_render_v04` |
+| `anim-ik-v04` | `nvf.anim_ik_v04` | `v04::anim_ik_v04` |
+| `dialogue-v04` | `nvf.dialogue_v04` | `v04::dialogue_v04` |
+| `events-v04` | `nvf.events_v04` | `v04::events_v04` |
 
 API `0.4` adds the `on_event_v04(event)` Luau callback (`CodeModV04::on_event_v04`
 in Rust). Motion-tier interfaces (`pose-control`, `movement-control`,

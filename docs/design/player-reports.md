@@ -205,6 +205,12 @@ collection is still attempted when writing the text fails.
   `engine/nvforever/src/foreign_modules.rs`). A report from a game with an upscaler or
   overlay mod in its folder is told apart at once.
 
+  When those frames are only a graphics driver's and Windows' own modules (NVIDIA's
+  `nvoglv64.dll`, `KERNEL32.DLL`, `ntdll.dll`), the line says it crashed in the graphics
+  driver and gives the driver advice instead, as a driver's worker thread runs no NVForever
+  code by design; it points at the `foreign modules` line only when that line was written
+  in the run (#9503, `crash.rs` `GPU_DRIVER_MODULES`).
+
   Linux [documented: `engine/nvforever/src/native_crash_unix.rs`, #2167]: there is no
   minidump; a `sigaction` handler for `SIGSEGV`, `SIGBUS`, `SIGABRT`, `SIGFPE` and
   `SIGILL`, on a `sigaltstack` of its own (so a stack overflow is covered too), writes the
@@ -294,7 +300,9 @@ tells them apart is the process's exit code, which only another process can read
   panic's crash report says `thread: the graphics driver`, `message: graphics device lost:
   <reason>`, `at: reported by wgpu`, with the panic that followed and its backtrace under
   `backtrace:`. The session's `end` is `panic` as before; the message, and so the
-  signature, is the loss's whatever panic followed. With no panic the handler Bevy asks
+  signature, is the loss's whatever panic followed. While Blend meshes into ground is on, on
+  a card of its known-crash rule (#8607, `mesh_blend_rule.rs`), the message ends with words
+  that say so, so those losses have a signature of their own. With no panic the handler Bevy asks
   writes the same report. The player gets a message saying the graphics driver stopped
   responding and what to try (not in unattended runs), as for GPU memory running out.
 - The run then ends within a few seconds (#4926, `engine/nvforever/src/lost_exit.rs`).

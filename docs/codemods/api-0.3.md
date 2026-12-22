@@ -111,6 +111,13 @@ either case. Network event subscriptions and delivery also require `events`.
 - **Door portals:** `register-door-portal` (`<= 64`/mod) adds interactive
   `[E]` portals emitting `events-v03::portal-traversed`; `teleport-to-interior`
   and `exit-interior` support scripted transitions.
+- **Shell and door scale [design]:** Export `define_interior_cell`'s
+  `shell_asset` and `register_door_portal`'s `visual_asset` at **70 game units
+  per metre**. The shell uses `Transform::IDENTITY`. The portal applies only
+  translation to `src_pos`. Both keep unit scale. For metre-sized source
+  geometry, apply the factor of 70 in Blender before exporting. Only a
+  separate `vfx.spawn_mesh_instance` can supply `transform.scale = 70.0`
+  instead. See [Blender scale settings](blender-glb-workflow.md#scale--axis-conventions).
 - **Runtime navmesh baking:** `bake-navmesh-region` / `clear-navmesh-region`
   (`<= 16`/mod, `<= 4096` tris/region) combines explicit `navmesh-quad`
   surfaces with walkable `.glb` triangles.
@@ -248,6 +255,17 @@ decided this frame (a pose's inputs, say), as bytes the mod encodes itself.
 - `init` runs on both instances: call gameplay APIs there only when they succeed
   (the visual instance's calls return `wrong-stage`).
 
+## Dialogue actions and exits
+
+> **Warning [design]:** In `dialogue-audio`, `choice.goodbye = true` closes
+> the conversation immediately and skips `on_dialogue_choice`. Reserve it
+> for exits that have no side effects.
+
+For an action such as accepting a quest, set `goodbye = false` on the choice.
+Perform the action in `on_dialogue_choice` and return `{ close = true }`.
+If the response includes a timed line, the dialogue closes after the line.
+See [the choice handler](../../engine/nvf-play/src/codemod_p2c.rs#L2312-L2364).
+
 ## Live session & input ergonomics
 
 - **In-game live enable/disable (`sync_live_session`):** toggling a code mod on
@@ -297,6 +315,12 @@ decided this frame (a pose's inputs, say), as bytes the mod encodes itself.
   take priority. Subscribe to `interactable-activated` with `events` to receive handle,
   key, player and position. Remove with `unregister_interactable(handle)`. Up to
   128 registrations per owner.
+  [design] For a zero-ESP interior, use `world = 0, interior = 0` and the key
+  `"@cell/bunker/switch"` for a prompt named `switch` in your cell with
+  `cell_key = "bunker"`. The last slash separates the prompt name. The full
+  key is returned in the event. The engine matches only the registering owner's
+  live cell, even when you register before the cell definition is committed.
+  Ordinary interior FormIDs and exterior registrations are unchanged.
 - **Motion** (`anim.rig`): `anim_ik.move_rig_to(rig, destination, speed, ground)`
   takes game units per second; pass false for direct motion or true for ground
   checks (18 up, 32 down). `motion_status(ticket)` returns moving, arrived,
