@@ -26,6 +26,21 @@ pub fn metrics(ui: &Ui) -> Option<ResolvedMetrics> {
     Some(w.metrics.resolve_for_window(ui.ctx().content_rect().size(), w.art("warning_plate").is_some()))
 }
 
+/// How far a page stays from the window's panels: the style's margin, and as much more at the right
+/// and at the bottom as its frame is thicker there.
+pub fn content_margin(ui: &Ui) -> egui::Margin {
+    let Some(m) = metrics(ui).map(|m| m.content_margin) else { return egui::Margin::symmetric(16, 8) };
+    let more = |a: u32, b: u32| a.saturating_sub(b) as i8;
+    let w = worn(ui);
+    let (x, y) = w.as_ref().and_then(|w| w.art("content_frame")).map_or((0, 0), |art| {
+        let i = art.insets;
+        let side = |v: u32| points(art, v) as u32;
+        (more(side(i.right), side(i.left)), more(side(i.bottom), side(i.top)))
+    });
+    let m = m as i8;
+    egui::Margin { left: m, top: m, right: m.saturating_add(x), bottom: m.saturating_add(y) }
+}
+
 /// How far a heading's ornament stays from its words.
 const ORNAMENT_GAP: f32 = 12.0;
 /// The least width of an ornament.
@@ -251,9 +266,11 @@ pub fn section(ui: &mut Ui, text: &str) -> egui::Response {
     r
 }
 
-/// Whether the style in use has a picture for the page button `key`.
-pub fn has_icon(ui: &Ui, key: &str) -> bool {
-    worn(ui).is_some_and(|w| w.icon(key).is_some())
+/// How much of a page button the picture of `key` takes at its right, if the style in use has one.
+pub fn icon_room(ui: &Ui, key: &str) -> Option<f32> {
+    let w = worn(ui)?;
+    let art = w.icon(key)?;
+    Some(points(art, art.size[0]) + ICON_EDGE)
 }
 
 /// Draws the picture of the page button `key` at the right of the button `tab`.
@@ -298,6 +315,7 @@ mod tests {
     use crate::theme::THEMES;
     use crate::theme_picture::Range;
     use eframe::egui::{pos2, vec2, Shape};
+    use std::cell::Cell;
     use std::rc::Rc;
 
     fn grey(lo: u8, hi: u8) -> Range {
@@ -658,7 +676,8 @@ mod tests {
         let (worn, ctx) = page_style();
         let tab = Rect::from_min_max(pos2(12.0, 5.0), pos2(198.0, 47.0));
         let draw = |key: &'static str| meshes(&frame(&ctx, Some(worn.clone()), |ui| {
-            assert_eq!(has_icon(ui, key), key == "mods");
+            // 26 wide, and as far from the button's end as it stands.
+            assert_eq!(icon_room(ui, key), (key == "mods").then_some(26.0 + ICON_EDGE));
             icon(ui, key, tab);
         }));
         let [one] = draw("mods")[..] else { panic!("one icon") };
@@ -768,6 +787,18 @@ mod tests {
             ("page_button", 2, false, [plain, plain]),
             ("page_button", 2, true, [(p.selected, p.gold), (p.selected, p.text)]),
         ]
+    }
+
+    #[test]
+    fn the_page_stays_as_far_from_each_side_of_its_frame() {
+        let json = r#"{"format":1,"author":"A","content_frame":{"file":"c.png","insets":[20,26,34,28]},"metrics":{"content_margin":24}}"#;
+        let (s, ctx) = skins::load(skins::styles(&[("s", json, &[("c.png", skins::framed(100, 100, 20, 20))])]), "s");
+        let got = Cell::new(egui::Margin::ZERO);
+        // The picture's frame is thicker at the right and at the bottom.
+        frame(&ctx, s.worn(), |ui| got.set(content_margin(ui)));
+        assert_eq!(got.get(), egui::Margin { left: 24, top: 24, right: 38, bottom: 26 });
+        frame(&ctx, None, |ui| got.set(content_margin(ui)));
+        assert_eq!(got.get(), egui::Margin::symmetric(16, 8));
     }
 
     #[test]

@@ -2159,7 +2159,7 @@ impl eframe::App for App {
         if !pending || self.warning.waiting_for(mods_warning::Dialog::Popup) {
             self.theme_popup_window(ctx);
         }
-        let margin = skin_paint::metrics(ui).map_or(Margin::symmetric(16, 8), |m| Margin::same(m.content_margin as i8));
+        let margin = skin_paint::content_margin(ui);
         egui::CentralPanel::default().frame(Frame::new().fill(theme::clear(theme::p().bg)).inner_margin(margin)).show(ui, |ui| theme::backed(ui, theme::p().bg, |ui| { skin_paint::dress(ui, "content_frame"); match self.page {
             Page::Home => self.home_page(ui),
             Page::Settings => self.settings_page(ui),
@@ -2549,6 +2549,10 @@ impl App {
             skin_paint::dress(ui, "bottom_bar");
             let bar = ui.clip_rect();
             // The top edge resizes the bar. There is no drawn grip; the buttons fill the rest.
+            let gap = ui.spacing().item_spacing.y;
+            if style_h.is_some() {
+                ui.spacing_mut().item_spacing.y = 0.0;
+            }
             let (grip, grip_resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::drag());
             if grip_resp.hovered() || grip_resp.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
@@ -2563,6 +2567,7 @@ impl App {
             } else if grip_resp.drag_stopped() {
                 self.set_launcher_key("BottomBar", &format!("{:.0}", self.bar_h));
             }
+            ui.spacing_mut().item_spacing.y = gap;
             let bar_h = ui.available_height().clamp(36.0, 148.0);
             let status = self.message.clone();
             skin_paint::row(ui, style_h.is_some(), |ui| {
@@ -2604,7 +2609,7 @@ impl App {
                         // A style's higher bar would push the buttons out of a narrow window.
                         let bar_h = if style_h.is_some() {
                             let shot = self.newest.as_ref().is_some_and(|s| s.shot.is_some());
-                            let widths = [(true, 4.8), (coop, 3.3), (menu, 3.3), (shot, 1.7)];
+                            let widths = [(true, play_ratio(ui)), (coop, 3.3), (menu, 3.3), (shot, 1.7)];
                             let (n, ratio) = widths.iter().filter(|w| w.0).fold((0.0, 0.0), |(n, r), w| (n + 1.0, r + w.1));
                             skin_paint::button_height(bar_h, ui.available_width() - n * ui.spacing().item_spacing.x, ratio)
                         } else {
@@ -3142,9 +3147,16 @@ fn nav_button(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
     let plate = if on { theme::p().selected } else { theme::p().button };
     let own = if on { theme::p().gold } else { theme::p().text };
     let (_, ink) = theme::label_on(ui, theme::Kind::Tab, on, [(plate, own), (plate, theme::p().text)]);
-    let text = RichText::new(theme::heading_text(name)).font(crate::fonts::title(15.0)).color(ink);
-    // Beside a style's picture the words stand at the left.
-    let icon = nav_icon(name).filter(|key| skin_paint::has_icon(ui, key));
+    let words = theme::heading_text(name);
+    let mut font = crate::fonts::title(15.0);
+    // Beside a style's picture the words stand at the left, and keep clear of it.
+    let icon = nav_icon(name).and_then(|key| Some((key, skin_paint::icon_room(ui, key)?)));
+    if let Some((_, room)) = icon {
+        let pad = ui.spacing().button_padding;
+        let pad = crate::button_look::look_for(ui, theme::Kind::Tab).and_then(|l| crate::button_look::room(&l, pad, false)).map_or(pad.x, |r| r.0.x);
+        font = fit_button_line(ui.painter(), &words, font, ink, ui.available_width() - pad - room - 8.0).1;
+    }
+    let text = RichText::new(words).font(font).color(ink);
     let b = if icon.is_some() { theme::button(theme::Kind::Tab, (text, egui::Atom::grow())) } else { theme::button(theme::Kind::Tab, text) }
         .on(on)
         .ink(ink)
@@ -3152,15 +3164,31 @@ fn nav_button(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
         .fill(plate)
         .stroke(Stroke::new(1.0, if on { theme::p().gold_dim } else { theme::p().line }));
     let r = ui.add(b);
-    if let Some(key) = icon {
+    if let Some((key, _)) = icon {
         skin_paint::icon(ui, key, r.rect);
     }
-    // A picture of its own for the open page shows it; the edge and mark would lie on it.
-    let pictured = crate::button_look::look_for(ui, theme::Kind::Tab).is_some_and(|l| l.selected.is_some());
-    if on && !pictured {
+    if on && !shows_open(ui) {
         theme::glow(ui.painter(), r.rect);
         let bar = egui::Rect::from_min_size(r.rect.left_top() + Vec2::new(0.0, 8.0), Vec2::new(3.0, r.rect.height() - 16.0));
         ui.painter().rect_filled(bar, CornerRadius::same(1), theme::p().gold);
+    }
+    r
+}
+
+/// Whether the tabs have a picture of their own for the one that is open: it shows that, and the
+/// launcher's edge and mark would lie on it.
+fn shows_open(ui: &egui::Ui) -> bool {
+    crate::button_look::look_for(ui, theme::Kind::Tab).is_some_and(|l| l.selected.is_some())
+}
+
+/// A tab of the Settings page.
+fn settings_tab(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
+    let p = theme::p();
+    let (plate, ink) = if on { theme::label_on(ui, theme::Kind::Tab, true, [(p.gold, p.on_gold), (p.selected, p.text)]) } else { (Color32::TRANSPARENT, p.text) };
+    let b = theme::button(theme::Kind::Tab, RichText::new(name).strong().color(ink)).on(on).ink(ink).fill(plate).stroke(Stroke::NONE);
+    let r = ui.add(b);
+    if on && !shows_open(ui) {
+        theme::glow(ui.painter(), r.rect);
     }
     r
 }
@@ -3266,12 +3294,20 @@ fn mod_cell(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
+/// How wide the primary big button is, in heights: without the triangle its lines need less.
+fn play_ratio(ui: &egui::Ui) -> f32 {
+    match crate::button_look::look_for(ui, theme::Kind::Play).and_then(|l| l.normal.slice) {
+        Some(_) => 4.0,
+        None => 4.8,
+    }
+}
+
 // Paints itself rather than building an `egui::Button`, so clippy can't see it: it draws through
 // `theme::paint_look` with `theme::Kind::Play` (primary) / `Kind::Regular`, so a theme's button
 // pictures reach it too (#7134).
 fn big_button(ui: &mut egui::Ui, title: &str, sub: &str, primary: bool, height: f32) -> egui::Response {
     let height = height.clamp(12.0, 180.0);
-    let size = Vec2::new(if primary { height * 4.8 } else { height * 3.3 }, height);
+    let size = Vec2::new(height * if primary { play_ratio(ui) } else { 3.3 }, height);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
     let fill = match (primary, resp.hovered() && enabled) {
@@ -3288,6 +3324,18 @@ fn big_button(ui: &mut egui::Ui, title: &str, sub: &str, primary: bool, height: 
     let p = ui.painter();
     if !pictured {
         p.rect(rect, CornerRadius::same(theme::p().radius(4)), fill, Stroke::new(1.0, if primary { theme::p().gold } else { theme::p().line }), egui::StrokeKind::Inside);
+    }
+    // In a style's plate: both lines in the middle, on what its frame leaves.
+    if let Some(slice) = crate::button_look::look_for(ui, kind).and_then(|l| l.normal.slice) {
+        let room = slice.label(rect);
+        let (title_px, sub_px) = ((height * 0.33).clamp(10.0, 30.0), (height * 0.23).clamp(8.0, 18.0));
+        let (title_h, sub_h) = (title_px * 1.2, sub_px * 1.2);
+        let top = rect.center().y - (title_h + sub_h) / 2.0;
+        for (text, font, y) in [(title, crate::fonts::title(title_px), top + title_h / 2.0), (sub, egui::FontId::proportional(sub_px), top + title_h + sub_h / 2.0)] {
+            let (text, font) = fit_button_line(p, text, font, ink, room.width());
+            p.text(egui::pos2(rect.center().x, y), egui::Align2::CENTER_CENTER, text, font, ink);
+        }
+        return resp;
     }
     let pad_x = (height * 0.14).clamp(6.0, 18.0);
     let icon = (height * 0.15).clamp(5.0, 13.0);
@@ -3551,12 +3599,7 @@ impl App {
         );
         ui.horizontal_wrapped(|ui| {
             for (i, t) in self.tab_labels.clone().iter().enumerate() {
-                let on = self.tab == i;
-                let b = theme::button(theme::Kind::Tab, RichText::new(t).strong().color(if on { theme::p().on_gold } else { theme::p().text })).on(on).ink(if on { theme::p().on_gold } else { theme::p().text }).fill(if on { theme::p().gold } else { Color32::TRANSPARENT }).stroke(Stroke::NONE);
-                let r = ui.add(b);
-                if on {
-                    theme::glow(ui.painter(), r.rect);
-                }
+                let r = settings_tab(ui, t, self.tab == i);
                 if r.clicked() {
                     self.tab = i;
                 }
@@ -11276,6 +11319,79 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The shapes of one frame of `add` in a panel whose buttons wear a cut picture of 200 x 60 in the
+    /// colours `range`, framed by 10; `selected` in one of those colours of its own.
+    fn dressed(range: crate::theme_picture::Range, add: impl Fn(&mut egui::Ui) -> egui::Response) -> (egui::Rect, Vec<egui::Shape>) {
+        use crate::button_look::{self as look, Look, Pic, Slice};
+        use crate::skin_geometry::{EdgeMode, Insets};
+        let slice = Slice { size: [200, 60], insets: Insets::new(10, 10, 10, 10), text: Insets::new(12, 8, 12, 8), density: 1, edge: EdgeMode::Stretch };
+        let pic = |id| Pic { id: egui::TextureId::Managed(id), range, slice: Some(slice) };
+        look::set([Some(Look { normal: pic(7), hover: None, pressed: None, selected: Some(pic(8)), disabled: None }); 3]);
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 200.0))), ..Default::default() };
+        let mut at = egui::Rect::NOTHING;
+        let mut out = egui::Context::default().run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| at = add(ui).rect);
+        });
+        look::set([None; 3]);
+        out.textures_delta.clear();
+        let mut shapes = Vec::new();
+        for s in out.shapes {
+            match s.shape {
+                egui::Shape::Vec(v) => shapes.extend(v),
+                s => shapes.push(s),
+            }
+        }
+        (at, shapes)
+    }
+
+    fn lines(shapes: &[egui::Shape]) -> Vec<(egui::Rect, f32, Color32)> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Text(t) => {
+                    let format = &t.galley.job.sections[0].format;
+                    Some((t.visual_bounding_rect(), format.font_id.size, if format.color == Color32::PLACEHOLDER { t.fallback_color } else { format.color }))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_big_button_in_a_cut_picture_has_its_lines_in_the_middle() {
+        theme::set_palette(theme::builtin("mojave").palette);
+        let gold = crate::theme_picture::Range { lo: [200, 160, 80], hi: [240, 200, 120], alpha_lo: 255, alpha_hi: 255 };
+        for height in [48.0, 58.0] {
+            let (rect, shapes) = dressed(gold, |ui| big_button(ui, "Play", "new game", true, height));
+            assert!(!shapes.iter().any(|s| matches!(s, egui::Shape::Path(_))), "no triangle");
+            let [title, sub] = lines(&shapes)[..] else { panic!("two lines") };
+            for line in [title, sub] {
+                assert!((line.0.center().x - rect.center().x).abs() <= 1.5, "{line:?} in {rect:?}");
+                assert!(rect.shrink2(Vec2::new(12.0, 8.0)).expand(0.1).contains_rect(line.0), "{line:?} in {rect:?}");
+            }
+            assert!(title.0.max.y <= sub.0.min.y, "{title:?} {sub:?}");
+            assert!(title.1 > sub.1 && sub.1 >= 11.0, "{} and {}", title.1, sub.1);
+            let above = title.0.min.y - rect.min.y;
+            let below = rect.max.y - sub.0.max.y;
+            assert!((above - below).abs() <= 4.0, "{above} above, {below} below");
+        }
+        // A long line shrinks to stay on the plate.
+        let (rect, shapes) = dressed(gold, |ui| big_button(ui, "Continue", "A save with a long name in the Mojave Outpost · level 12", true, 48.0));
+        assert!(lines(&shapes).iter().all(|l| rect.shrink2(Vec2::new(12.0, 0.0)).expand(0.5).contains_rect(l.0)));
+    }
+
+    #[test]
+    fn an_open_settings_tab_reads_on_its_picture() {
+        let p = theme::builtin("mojave").palette;
+        theme::set_palette(p);
+        let dark = crate::theme_picture::Range { lo: [40, 30, 15], hi: [70, 55, 30], alpha_lo: 255, alpha_hi: 255 };
+        let (rect, shapes) = dressed(dark, |ui| settings_tab(ui, "Gameplay", true));
+        assert_eq!(lines(&shapes)[0].2, p.text);
+        assert!(shapes.iter().any(|s| matches!(s, egui::Shape::Mesh(m) if m.texture_id == egui::TextureId::Managed(8))));
+        // No patch in the theme's gold, and no glow round it: the picture shows that it is open.
+        assert!(!shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if rect.expand(8.0).contains_rect(r.rect) && (r.fill.a() > 0 || !r.stroke.is_empty()))), "{shapes:?}");
     }
 
     #[test]

@@ -27,7 +27,7 @@ pub struct Slice {
 impl Slice {
     /// Where the label stands on a button drawn in `rect`; on one too small for that, all of it but
     /// [`LABEL_EDGE`] at each side.
-    fn label(&self, rect: Rect) -> Rect {
+    pub fn label(&self, rect: Rect) -> Rect {
         let points = |pixels: u32| pixels as f32 / if self.density == 2 { 2.0 } else { 1.0 };
         let (left, right) = (points(self.text.left), points(self.text.right));
         let (top, bottom) = (points(self.text.top), points(self.text.bottom));
