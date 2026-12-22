@@ -568,6 +568,8 @@ pub struct ChatLine {
     pub limit: usize,
     /// The Chat control's key as bound (for the Pip-Boy Social tab's hint).
     pub key: Option<KeyCode>,
+    /// The Chat control's mouse binding, used for the Social hint if no key is assigned.
+    pub mouse: Option<MouseButton>,
     /// The Pip-Boy Social tab's Chat hint was clicked: the line opens there.
     pub ask_open: bool,
     /// The line is open on the Pip-Boy's Social tab, drawn in its pane (not at the screen's foot).
@@ -659,9 +661,10 @@ fn type_line(
     let events: Vec<_> = typed.read().filter(|k| k.state.is_pressed()).cloned().collect();
     let in_session = crate::coop_tables::Tables::in_session(tables.as_deref()) && tables.as_deref().is_some_and(|t| t.chat);
     let playing = state.as_deref().is_some_and(|s| *s.get() == crate::PlayState::Playing);
-    let key = bindings.as_deref().and_then(|b| b.get(crate::bindings::Control::Chat).key);
-    if line.key != key {
-        line.key = key;
+    let binding = bindings.as_deref().map(|b| b.get(crate::bindings::Control::Chat)).unwrap_or_default();
+    if (line.key, line.mouse) != (binding.key, binding.mouse) {
+        line.key = binding.key;
+        line.mouse = binding.mouse;
     }
     // The Pip-Boy up on its DATA page's Social tab (`crate::pipboy::Page::SOCIAL_TAB`).
     let (paused, script, tiles, taken) = covers;
@@ -1426,6 +1429,27 @@ mod tests {
         let line = app.world().resource::<ChatLine>();
         assert!(!line.open);
         assert_eq!(line.sent, ["hi"]);
+    }
+
+    /// The typing system itself, with the Social tab up: the Chat key opens the line in the
+    /// pane, and does nothing (and stays the cover's) under the pause menu or a message box.
+    #[test]
+    fn the_chat_key_on_the_social_tab_is_left_to_what_covers_it() {
+        let press = |paused: bool, boxed: bool| {
+            let mut app = line_app(true, true);
+            let mut taken = crate::pipboy::KeysTaken::default();
+            if boxed {
+                taken.hold_for_message();
+            }
+            app.insert_resource(State::new(crate::PlayState::Menu)).insert_resource(social_pip()).insert_resource(crate::pause::Paused(paused)).insert_resource(taken);
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyY);
+            app.update();
+            let line = app.world().resource::<ChatLine>();
+            (line.open && line.in_pipboy, app.world().resource::<ButtonInput<KeyCode>>().just_pressed(KeyCode::KeyY))
+        };
+        assert_eq!(press(false, false), (true, false), "the line opens and takes the key");
+        assert_eq!(press(true, false), (false, true), "the pause menu keeps its key");
+        assert_eq!(press(false, true), (false, true), "the message box keeps its key");
     }
 
     #[test]
