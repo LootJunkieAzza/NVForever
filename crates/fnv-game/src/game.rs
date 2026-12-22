@@ -2729,6 +2729,8 @@ pub struct Game<'a> {
     /// quests, so this player talks only to trade, to play and to change chips at a casino's
     /// cashier ([`Game::guest_lines`]) and no script starts a conversation with it.
     pub coop_guest: bool,
+    /// This guest's host did not agree to casino weapon checks. Local dialogue must skip them too.
+    pub coop_skip_weapon_checks: bool,
     pub coop_no_friendly_fire: bool,
     /// The host's roster, for hit presentation on a guest.
     pub coop_hit_companions: std::collections::BTreeSet<FormId>,
@@ -4559,6 +4561,7 @@ impl<'a> Game<'a> {
             coop_trigger_spent: BTreeSet::new(),
             coop_trigger_run: None,
             coop_guest: false,
+            coop_skip_weapon_checks: false,
             coop_no_friendly_fire: false,
             coop_hit_companions: Default::default(),
             coop_disarms: BTreeSet::new(),

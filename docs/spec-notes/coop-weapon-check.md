@@ -11,7 +11,7 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
   gate has been made].
 - A whole-gear strip (`player.RemoveAllItems <container>`: the Hidden Valley bunker's, as the
   escort's box or the capture line takes the player's gear, and Dead Money's bunker trap) is no
-  weapon check. Its party is only the guests in the host's place that share quest progress with
+  weapon check. Its party is only the agreeing guests in the host's place that share quest progress with
   the host, counted where the host's player stood before the frame, since the bunker's box takes
   the gear and moves the player to the floor below in one script run [observed: the load
   order's script records; design, owner 2026-12-11: with shared progression a guest is stripped
@@ -80,7 +80,23 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
   effects enabled, into a container the scripts name as the target of such a call. Those are the
   containers that give a guest its own back when opened. A solo game can return a retained guest hold when its player opens the
   strip container [design].
-- The wire part (the door verdict, `Effect::DoorCheck` tag 15, and the state bit `more_flag::JOINING`)
-  is the required negotiated feature 5189 (the issue #5467 fixes) revision 2 (`engine/nvf-coop/features/casino-weapon-check.wire`),
-  so a game without it cannot join a lobby that has it, and the net version is not touched
-  (see coop-net-core.md) [design].
+- A guest behind a loading screen is in no place for these checks. A weapon hand-over
+  arriving after the guest went outdoors takes nothing. A restarted guest is checked anew
+  [design].
+- Weapon checks are optional per host–guest link (feature 5189 revision 1,
+  `engine/nvf-coop/features/casino-weapon-check.wire`, [negotiation](../design/coop-net-core.md)).
+  Only an agreeing guest joins the party, receives hand-overs and returns (`Effect::Checkpoint`,
+  tag 6) or door verdicts (`Effect::DoorCheck`, tag 15), and sends `more_flag::JOINING`.
+  The host never relays that bit. Both ends ignore unselected checks [design].
+- A missing or different optional revision permits play together. The host skips that guest.
+  This build also skips the guest's own scripted weapon hand-over on such a link. A reconnect
+  waits for the answer before releasing earlier weapon holds, even indoors [design].
+- Both whole-gear strips use the same tag 6. Without agreement the host sends neither
+  strip nor return, including on a rejoin or stream reset. An older guest keeps its gear
+  as far as the host is concerned. Its own scripts still follow that build's rules [design].
+- On an older host this guest keeps its gear unless a local strip runs. Without a Dead
+  Money hold the guest declines the checkpoint's collar. Dead Money's trap keeps a
+  personal hold for the scripted return and allows the collar while stripped. Hidden
+  Valley's hold comes back at the footlocker. Losing agreement releases neither strip
+  nor collar. If the local exit is unavailable, leaving and loading solo use the quest
+  safeguards above [design].

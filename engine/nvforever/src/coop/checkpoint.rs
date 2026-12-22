@@ -1,4 +1,4 @@
-//! Co-op: a casino's weapon check for every player, a party answering together
+//! Co-op: a casino's weapon check for guests that agreed to feature 5189
 //! [design, 2026-11-30].
 //!
 //! The check is the casino's own: the greeter's conversation on the host's world runs the
@@ -16,9 +16,9 @@
 //! container holds its own (the check was made and has not given back, or a loaded save has its
 //! weapons there: `fnv_game::Game::coop_host_checked`),
 //! a guest that comes in later hands over at the door on the host's verdict ([`door_call`]),
-//! so nobody is in armed beside a disarmed host. With the host's player in and not checked
+//! unless its link lacks weapon checks. With the host's player in and not checked
 //! (not asked yet, or it has its own back), a guest that comes in keeps its own until the
-//! host answers: that check takes everyone in the place.
+//! host answers. Only guests on links with checks join the party.
 //!
 //! **Back.** As in the original, the casino keeps a player's weapons until that player walks
 //! out of its door: each player gets its own back at its own door out, when its game's place
@@ -39,9 +39,9 @@
 //! [`settle`], [`adopt`]).
 //!
 //! **Weapon checks and strips.** A typed hand-over (`RemoveAllTypedItems` with a weapon type
-//! code) makes a party of every guest in the host's place. A whole-gear strip
+//! code) makes a party of every agreeing guest in the host's place. A whole-gear strip
 //! (`RemoveAllItems`: the Hidden Valley bunker's, Dead Money's) is the host's story, so its
-//! party is only the guests there that share quest progress with the host ([`answers`]),
+//! party is only the agreeing guests there that share quest progress with the host ([`answers`]),
 //! counted where the host's player stood before the frame ([`party_place`]); each gets its
 //! own back with the host's: when the strip's container gives the host's back, or, for the
 //! Hidden Valley footlocker the player loots, when the host's player opens it
@@ -148,8 +148,7 @@ impl Parties {
         out
     }
 
-    /// Drop the members that are not in the game any more (`known`: the ids of every player
-    /// the host has), and the parties nobody is in and whose greeting is over.
+    /// Drop members no longer eligible for checks and empty parties whose greeting is over.
     pub fn prune(&mut self, now: f32, known: &[u8]) {
         for p in &mut self.0 {
             p.members.retain(|id| known.contains(id));
@@ -205,6 +204,11 @@ impl PendingChecks {
     /// The player in slot `id` left or started its game again: nothing waits for it.
     pub fn forget(&mut self, id: u8) {
         self.0.remove(&id);
+    }
+
+    /// A retry belongs to the agreement under which it was queued.
+    pub fn prune(&mut self, known: &[u8]) {
+        self.0.retain(|id, _| known.contains(id));
     }
 
     /// Send what waits through `send` (false: refused), for each guest up to the first refused.
@@ -280,23 +284,28 @@ pub(super) fn adopt(held: &mut BTreeMap<u32, Held>, checked: &[u32]) {
 
 /// Whether the host's give-back returns what a guest's game holds in that container (`held`,
 /// None: no weapon hold of this game's, as Dead Money's strip) at once: not while this game is
-/// in the place with it ([`Held::Indoors`]), where the casino keeps a player's weapons until
+/// in the place with it ([`Held::Indoors`], or `indoors` now with a hold [`settle`] has not
+/// looked at yet: the hand-over and the give-back heard in one frame), where the casino keeps a player's weapons until
 /// that player walks out itself ([`back_due`] returns them then); a hand-over that came
-/// outdoors, or with this very frame, has no door out to wait for.
-pub(super) fn host_back_returns(held: Option<Held>) -> bool {
-    held != Some(Held::Indoors)
+/// outdoors has no door out to wait for.
+pub(super) fn host_back_returns(held: Option<Held>, indoors: bool) -> bool {
+    match held {
+        None => true,
+        Some(Held::Indoors) => false,
+        Some(Held::Fresh | Held::Outdoors) => !indoors,
+    }
 }
 
 /// What comes back to this player this frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Back {
-    /// Not a guest any more (it left co-op, or the link is gone): everything, nothing stays held.
+    /// Weapon checks ended. Return every weapon hold, leaving whole-gear strips alone.
     All,
     /// A guest: the containers whose door out this is.
     Doors(Vec<u32>),
 }
 
-/// What a frame returns of the held containers: everything once this player is no guest (`guest`);
+/// What a frame returns of the held containers: all weapons when checks end;
 /// for a guest, those in line with what its game holds (`checked`, [`adopt`]) whose door out
 /// this is ([`settle`]; `indoors`: its game is in an interior).
 pub(super) fn back_due(held: &mut BTreeMap<u32, Held>, guest: bool, checked: &[u32], indoors: bool) -> Back {
@@ -306,6 +315,11 @@ pub(super) fn back_due(held: &mut BTreeMap<u32, Held>, guest: bool, checked: &[u
     }
     adopt(held, checked);
     Back::Doors(settle(held, indoors))
+}
+
+/// Both strip reconciliation and live parties use the same per-link roster.
+pub(super) fn agreeing_guests(peers: &BTreeMap<u8, Peer>, agreed: impl Fn(u8) -> bool) -> Vec<u8> {
+    peers.keys().copied().filter(|&id| agreed(id)).collect()
 }
 
 /// Where the host counts a guest for its checks: the place it was last heard in, and none while
@@ -468,6 +482,19 @@ pub(super) fn skip_host_part(held: bool, from_host: bool) -> bool {
     held && !from_host
 }
 
+/// Whether a frame of [`guest_checkout`] has nothing to look at: no weapon hold in the game,
+/// nothing kept of the holds (`held_typed`), and, for a game that is no guest, no verdict of
+/// the host's kept (`host_held`, which such a game drops). A player that is no guest (a host,
+/// or a solo game) with nothing held does nothing and says nothing, frame after frame.
+pub(super) fn nothing_held(guest: bool, weapon_holds: usize, held_typed: usize, host_held: usize) -> bool {
+    weapon_holds == 0 && held_typed == 0 && (guest || host_held == 0)
+}
+
+/// Wait for a reconnect to answer before deciding whether the old holds still apply.
+fn keep_checks(guest: bool, agreed: Option<bool>) -> bool {
+    guest && agreed != Some(false)
+}
+
 /// What a game that is not a guest this frame gets back of what the checkpoints hold of its.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NotGuestBack {
@@ -558,14 +585,22 @@ pub(super) fn guest_checkout(
         }
         return;
     }
+    let agreed = coop.link.as_ref().and_then(|link| link.guest_weapon_checks());
+    let keep = keep_checks(true, agreed);
+    rt.game.coop_skip_weapon_checks = agreed != Some(true);
     // Only weapon holds: whole-gear strip containers give their own back.
     let checked: Vec<u32> = rt.game.coop_weapon_holds().into_iter().map(|c| c.0).collect();
-    if checked.is_empty() && coop.repl.held_typed.is_empty() {
+    if nothing_held(keep, checked.len(), coop.repl.held_typed.len(), coop.repl.host_held.len()) {
         return;
     }
-    match back_due(&mut coop.repl.held_typed, true, &checked, loc.interior.is_some()) {
-        // A game that is no guest was answered above ([`not_guest_back`]).
-        Back::All => check_out_on_leave(&mut coop, rt, &mut sim, false),
+    match back_due(&mut coop.repl.held_typed, keep, &checked, loc.interior.is_some()) {
+        Back::All => {
+            coop.repl.host_held.clear();
+            // Losing agreement ends weapon checks only. A strip still has its own way out.
+            for container in checked {
+                nvf_play::script::with_world(rt, &mut sim, |rt| rt.game.coop_check_out(FormId(container)));
+            }
+        }
         // Outdoors again after being in with a hand-over: the door out.
         Back::Doors(out) => {
             for container in out {
@@ -613,7 +648,11 @@ pub(super) fn strips_in_step(mut coop: ResMut<Coop>, mut script: Option<ResMut<S
     if !coop.is_host() || loading.is_some() {
         return;
     }
-    let new: Vec<u8> = coop.peers.iter().filter_map(|(&id, p)| placed_guest(id, p)).map(|(id, _)| id).filter(|id| !coop.repl.strips_told.contains(id)).collect();
+    let Some(link) = coop.link.as_ref() else { return };
+    let new: Vec<u8> = agreeing_guests(&coop.peers, |id| link.supports_peer(id, nvf_coop::net::WEAPON_CHECK_FEATURE))
+        .into_iter()
+        .filter(|id| !coop.repl.strips_told.contains(id) && placed_guest(*id, &coop.peers[id]).is_some())
+        .collect();
     if new.is_empty() {
         return;
     }
@@ -650,7 +689,7 @@ pub(super) fn guest_door(
     if coop.repl.door_verdicts.is_empty() {
         return;
     }
-    if !coop.is_guest() {
+    if coop.link.as_ref().and_then(|link| link.guest_weapon_checks()) != Some(true) {
         coop.repl.door_verdicts.clear();
         return;
     }
@@ -673,11 +712,17 @@ pub(super) fn guest_door(
                 let n = nvf_play::script::with_world(rt, &mut sim, |rt| rt.game.coop_weapon_check_in(check));
                 info!("co-op: this player enters a place with a weapon check ({c}), on the host's verdict: {n} item(s) handed over, kept for it");
                 coop.repl.held_typed.insert(container, Held::Indoors);
-                if let Some(m) = corner.as_mut() {
-                    m.push(fnv_util::words::tr("Your weapons are held until you leave.").into());
-                }
+                hand_over_notice(corner.as_deref_mut(), n);
             }
         }
+    }
+}
+
+/// Tell this player in the corner that `taken` of its weapons were handed over, by the door's
+/// check or with the host's party; nothing when none were.
+pub(super) fn hand_over_notice(corner: Option<&mut nvf_play::corner_messages::CornerMessages>, taken: i32) {
+    if let Some(m) = corner.filter(|_| taken > 0) {
+        m.push(fnv_util::words::tr("Your weapons are held until you leave.").into());
     }
 }
 
@@ -767,6 +812,28 @@ mod tests {
     }
 
     #[test]
+    fn strip_parties_and_retries_follow_each_guests_agreement() {
+        let peers = BTreeMap::from([(1, Peer::default()), (2, Peer::default()), (3, Peer::default())]);
+        let known = agreeing_guests(&peers, |id| id != 2);
+        assert_eq!(known, [1, 3]);
+        let placed: Vec<_> = known.iter().map(|&id| (id, CASINO)).collect();
+        let mut parties = Parties::default();
+        let mut pending = PendingChecks::default();
+        let sent = parties.check(0.0, CASINO, BOX, -1, 0, (&placed, &[1, 2]));
+        assert_eq!(ids(&sent), [1], "sharing alone is insufficient");
+        for (id, effect) in sent {
+            pending.push(id, effect);
+        }
+        pending.flush(|_, _| false);
+        parties.told_of_return(BOX, 3);
+        let remaining = agreeing_guests(&peers, |id| id == 3);
+        pending.prune(&remaining);
+        parties.prune(1.0, &remaining);
+        pending.flush(|_, _| panic!("a stale strip was retried"));
+        assert_eq!(ids(&parties.give_back(BOX)), [3]);
+    }
+
+    #[test]
     fn a_stream_reset_during_a_strip_returns_each_guests_gear_once() {
         let mut p = Parties::default();
         p.check(0.0, CASINO, BOX, -1, 0, (&[(1, CASINO)], &[1]));
@@ -798,6 +865,21 @@ mod tests {
     #[test]
     fn only_a_real_leave_from_a_hosts_game_gives_everything_back() {
         assert_eq!(not_guest_back(false, false, true), NotGuestBack::All);
+    }
+
+    #[test]
+    fn a_player_that_is_no_guest_with_nothing_held_has_nothing_to_do_each_frame() {
+        // A host or solo game: no weapon hold, nothing kept: quiet (no log line per frame).
+        assert!(nothing_held(false, 0, 0, 0));
+        // Dead Money's strip alone is no weapon hold (the caller counts weapon holds only).
+        assert!(nothing_held(false, 0, 0, 0));
+        // A verdict of the host's still kept by a game that is no guest: dropped once.
+        assert!(!nothing_held(false, 0, 0, 1));
+        assert!(!nothing_held(false, 0, 1, 0));
+        assert!(!nothing_held(false, 1, 0, 0));
+        // A guest keeps its own bookkeeping across frames: its host verdicts alone are no work.
+        assert!(nothing_held(true, 0, 0, 3));
+        assert!(!nothing_held(true, 1, 0, 0));
     }
 
     #[test]
@@ -879,7 +961,7 @@ mod tests {
         // give-back names no member, and one that did reach it would not arm it inside.
         assert_eq!(door_verdict(Some(cell), cell, false), Verdict::HandOver);
         assert!(p.give_back(BOX).is_empty(), "no member: no give-back message");
-        assert!(!host_back_returns(Some(Held::Indoors)));
+        assert!(!host_back_returns(Some(Held::Indoors), true));
         let mut held = BTreeMap::from([(BOX, Held::Indoors)]);
         assert_eq!(back_due(&mut held, true, &[BOX], false), Back::Doors(vec![BOX]));
     }
@@ -996,7 +1078,7 @@ mod tests {
         assert_eq!(back_due(&mut held, true, &[BOX], true), Back::Doors(vec![]));
         assert_eq!(held[&BOX], Held::Indoors);
         // The host walks out: its give-back reaches this game, still inside.
-        assert!(!host_back_returns(held.get(&BOX).copied()), "the casino keeps them until this player leaves");
+        assert!(!host_back_returns(held.get(&BOX).copied(), true), "the casino keeps them until this player leaves");
         assert_eq!(back_due(&mut held, true, &[BOX], true), Back::Doors(vec![]), "still inside: still held");
         assert_eq!(held[&BOX], Held::Indoors);
         // This player walks out: back, once.
@@ -1010,24 +1092,35 @@ mod tests {
         // The host's give-back comes while this game still travels out (its place still the
         // casino): not returned by it, then by the door out.
         let mut held = BTreeMap::from([(BOX, Held::Indoors)]);
-        assert!(!host_back_returns(held.get(&BOX).copied()));
+        assert!(!host_back_returns(held.get(&BOX).copied(), true));
         assert_eq!(back_due(&mut held, true, &[BOX], false), Back::Doors(vec![BOX]));
         assert_eq!(back_due(&mut held, true, &[], false), Back::Doors(vec![]), "not twice");
         // The other order: out first (the door out returned them), the give-back after it finds
         // no hold of this game's and returns what the game still holds there: nothing.
         let mut held = BTreeMap::from([(BOX, Held::Indoors)]);
         assert_eq!(back_due(&mut held, true, &[BOX], false), Back::Doors(vec![BOX]));
-        assert!(host_back_returns(held.get(&BOX).copied()));
+        assert!(host_back_returns(held.get(&BOX).copied(), false));
         assert!(held.is_empty());
     }
 
     #[test]
     fn a_hand_over_that_came_outdoors_comes_back_with_the_hosts_give_back() {
         let mut held = BTreeMap::from([(BOX, Held::Fresh)]);
-        assert!(host_back_returns(held.get(&BOX).copied()), "check and give-back in one frame");
+        assert!(host_back_returns(held.get(&BOX).copied(), false), "check and give-back in one frame, outdoors");
+        assert!(!host_back_returns(held.get(&BOX).copied(), true), "the same inside: its own door out gives them back");
         assert_eq!(back_due(&mut held, true, &[BOX], false), Back::Doors(vec![]));
-        assert!(host_back_returns(held.get(&BOX).copied()), "never in: no door out to pass");
-        assert!(host_back_returns(None), "no weapon hold of this game's (Dead Money's strip): its story's give-back");
+        assert!(host_back_returns(held.get(&BOX).copied(), false), "never in: no door out to pass");
+        assert!(host_back_returns(None, true), "no weapon hold of this game's (Dead Money's strip): its story's give-back");
+    }
+
+    #[test]
+    fn reconnecting_to_a_host_without_checks_returns_weapons_even_indoors() {
+        let mut held = BTreeMap::from([(BOX, Held::Indoors)]);
+        for agreed in [Some(true), None] {
+            assert_eq!(back_due(&mut held, keep_checks(true, agreed), &[BOX], true), Back::Doors(vec![]));
+        }
+        assert_eq!(back_due(&mut held, keep_checks(true, Some(false)), &[BOX], true), Back::All);
+        assert!(held.is_empty());
     }
 
     #[test]
@@ -1147,7 +1240,7 @@ mod tests {
         // Disarmed at the door on the host's verdict; the host came in after it, was checked and left.
         let mut held = BTreeMap::from([(BOX, Held::Indoors)]);
         assert!(skip_host_part(true, false), "the host's check does not take again");
-        assert!(!host_back_returns(held.get(&BOX).copied()), "the host's give-back does not arm it inside");
+        assert!(!host_back_returns(held.get(&BOX).copied(), true), "the host's give-back does not arm it inside");
         assert_eq!(back_due(&mut held, true, &[BOX], true), Back::Doors(vec![]));
         assert_eq!(back_due(&mut held, true, &[BOX], false), Back::Doors(vec![BOX]), "its own door out");
         assert!(held.is_empty());

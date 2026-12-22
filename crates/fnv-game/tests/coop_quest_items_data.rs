@@ -735,6 +735,78 @@ fn another_addon_strip_returns_without_releasing_dead_moneys_gear() {
 }
 
 #[test]
+fn a_guest_on_an_old_host_can_recover_both_local_strips_without_a_host_return() {
+    use fnv_game::functions::{lookup_name, Args, Ctx, Kind};
+    use fnv_script::vm::{ArgValue, Value};
+
+    let Some(dir) = data_dir() else { return };
+    let l = load(&dir);
+    let pistol = FormId(0x000E_3778);
+    let collar = FormId(0x0100_6E8F);
+    let footlocker = l.data.by_edid("HVStripContainer").unwrap();
+    let ctx = Ctx { unit: "test".into(), opcode: 0x10AD, on: Some(FormId::PLAYER_REF), self_ref: None, action_ref: None, quest: None, inst: None, in_condition: false };
+    let Some(Kind::Impl(remove)) = lookup_name("RemoveAllItems") else { panic!("missing RemoveAllItems") };
+    for container in [DM_CHECKPOINT, footlocker] {
+        let mut guest = game(&l);
+        guest.coop_guest = true;
+        guest.coop_skip_weapon_checks = true;
+        guest.world.add_item(FormId::PLAYER_REF, pistol, 1).unwrap();
+        assert_eq!(guest.coop_checkpoint_of(collar), CheckpointGear::Out);
+        remove(&mut guest, &ctx, &Args(&[ArgValue::Value(Value::Ref(container.0))])).unwrap();
+        assert_eq!(held(&mut guest, pistol), 0);
+        assert!(guest.coop_weapon_holds().is_empty());
+        if container == DM_CHECKPOINT {
+            assert_eq!(guest.coop_checkpoint_of(collar), CheckpointGear::In(container));
+            let back = Ctx { on: Some(container), ..ctx.clone() };
+            remove(&mut guest, &back, &Args(&[ArgValue::Value(Value::Ref(FormId::PLAYER_REF.0))])).unwrap();
+        } else {
+            // Opening the footlocker uses this personal checkout even without a host verdict.
+            assert_eq!(guest.coop_check_out(container), 1);
+        }
+        assert_eq!(guest.coop_check_out(container), 0);
+        assert_eq!(held(&mut guest, pistol), 1);
+        assert_eq!(guest.coop_checkpoint_of(collar), CheckpointGear::Out);
+    }
+}
+
+#[test]
+fn losing_weapon_checks_returns_only_the_casino_hold_and_leaves_the_collar_until_leave() {
+    let Some(dir) = data_dir() else { return };
+    let l = load(&dir);
+    let mut guest = game(&l);
+    guest.coop_guest = true;
+    let pistol = FormId(0x000E_3778);
+    let collar = FormId(0x0100_6E8F);
+    let locker = FormId(0x0012_7D84);
+    let footlocker = l.data.by_edid("HVStripContainer").unwrap();
+    for (container, code, count) in [(locker, 40, 1), (footlocker, -1, 2), (DM_CHECKPOINT, -1, 3)] {
+        guest.world.add_item(FormId::PLAYER_REF, pistol, count).unwrap();
+        assert_eq!(guest.coop_check_in(container, code, None), count);
+    }
+    let mut host = game(&l);
+    host.coop_rewards.on = true;
+    host.set_stage(FormId(0x0100_0FBF), 5);
+    guest.follow_story_gear(&host.story_gear());
+    let mut last = None;
+    for gift in &host.coop_rewards.gifts {
+        guest.take_coop_gift(gift, &mut last).unwrap();
+    }
+    guest.coop_skip_weapon_checks = true;
+    assert_eq!(guest.coop_weapon_holds(), [locker]);
+    for container in guest.coop_weapon_holds() {
+        guest.coop_check_out(container);
+    }
+    assert_eq!(held(&mut guest, pistol), 1);
+    assert_eq!(held(&mut guest, collar), 1);
+    assert!(guest.coop_checkpoint_gear.contains_key(&DM_CHECKPOINT));
+    assert!(guest.coop_checked.contains_key(&footlocker));
+    assert_eq!(guest.coop_check_out_on_leave(), (5, false));
+    assert_eq!(held(&mut guest, pistol), 6);
+    assert_eq!(held(&mut guest, collar), 0);
+    assert!(guest.coop_checked.is_empty());
+}
+
+#[test]
 fn dead_moneys_local_trap_and_host_strip_use_one_guest_hold() {
     use fnv_game::functions::{lookup_name, Args, Ctx, Kind};
     use fnv_script::vm::{ArgValue, Value};
