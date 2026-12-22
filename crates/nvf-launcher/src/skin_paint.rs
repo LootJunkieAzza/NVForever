@@ -880,6 +880,54 @@ mod tests {
         assert_eq!((w.metrics.top_bar_height, w.metrics.bottom_bar_height), (Some(88.0), Some(72.0)));
     }
 
+    /// Where a corner of a picture meets the piece that repeats beside it, the next line of pixels has
+    /// to go on from the last one, or a step shows there. A bar repeats one way only.
+    #[test]
+    fn riveted_repeats_go_on_from_their_corners() {
+        let style = skin::STYLES.iter().find(|s| s.id == "riveted").unwrap();
+        let w = riveted();
+        let mut steps = Vec::new();
+        for (key, sideways, down) in [("top_bar", true, false), ("side_bar", false, true), ("bottom_bar", true, false), ("content_frame", true, true)] {
+            let art = w.art(key).unwrap();
+            let bytes = style.pictures.iter().find(|(n, _)| *n == format!("{key}.webp")).unwrap().1;
+            let pic = crate::theme_picture::decode(bytes, 3840).unwrap();
+            // The colour as it shows on black: the glass inside the frame is clear.
+            let at = |x: u32, y: u32| {
+                let i = ((y * pic.width + x) * 4) as usize;
+                [0, 1, 2].map(|c| f32::from(pic.rgba[i + c]) * f32::from(pic.rgba[i + 3]) / 255.0)
+            };
+            let (wide, high, i, t) = (pic.width, pic.height, art.insets, art.text);
+            // Over the frame's own thickness, where the picture says it.
+            let (l, r) = (i.left.min(t.left), i.right.min(t.right));
+            let (o, u) = (i.top.min(t.top), i.bottom.min(t.bottom));
+            let mut check = |side: &str, step: f32| {
+                if step > 4.0 {
+                    steps.push(format!("{key}, {side}: {step:.1}"));
+                }
+            };
+            for (end, x) in [("left", i.left), ("right", wide - i.right)].into_iter().filter(|_| sideways) {
+                for (edge, rows) in [("top", 0..o), ("bottom", high - u..high)] {
+                    check(&format!("{edge} edge, {end} end"), mean(rows.map(|y| apart(at(x - 1, y), at(x, y)))));
+                }
+            }
+            for (end, y) in [("upper", i.top), ("lower", high - i.bottom)].into_iter().filter(|_| down) {
+                for (edge, columns) in [("left", 0..l), ("right", wide - r..wide)] {
+                    check(&format!("{edge} edge, {end} end"), mean(columns.map(|x| apart(at(x, y - 1), at(x, y)))));
+                }
+            }
+        }
+        assert!(steps.is_empty(), "steps beside the corners: {steps:#?}");
+    }
+
+    fn mean(v: impl Iterator<Item = f32>) -> f32 {
+        let (n, sum) = v.fold((0.0, 0.0), |(n, s), x| (n + 1.0, s + x));
+        sum / n
+    }
+
+    fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
+        a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum::<f32>() / 3.0
+    }
+
     #[test]
     fn riveted_reads_in_every_theme() {
         use crate::button_look::{backing as plate_of, State, HOVER_LIGHT, PRESSED_GREY, TEXT_RATIO};

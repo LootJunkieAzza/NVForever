@@ -6,7 +6,7 @@
   "side_bar": {"file": "side_bar.webp", "insets": [16, 63, 16, 64], "edge": "repeat"},
   "bottom_bar": {"file": "bottom_bar.webp", "insets": [57, 20, 58, 20], "edge": "repeat", "text": [16, 12, 16, 8]},
   "message_frame": {"file": "message_frame.webp", "insets": [24, 20, 40, 20], "text": [16, 12, 34, 12]},
-  "content_frame": {"file": "content_frame.webp", "insets": [20, 26, 34, 28], "edge": "tile"},
+  "content_frame": {"file": "content_frame.webp", "insets": [66, 70, 78, 72], "edge": "tile", "text": [20, 26, 34, 28]},
   "card_frame": {"file": "card_frame.webp", "insets": [15, 15, 15, 15]},
   "text_box_frame": {"file": "text_box_frame.webp", "insets": [10, 10, 10, 10]},
   "heading_ornament": {"file": "heading_ornament.webp", "insets": [100, 0, 48, 0]},
