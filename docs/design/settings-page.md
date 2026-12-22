@@ -159,6 +159,21 @@ question at the left, the answers (bold) at the right. The load page's band reac
 the saves' right side as past their left, with the same dark column; the sliders' meters and
 the scroll bar have the glow too (fourth build).
 
+**Typing a slider's value** [design: #6632]: with the keyboard, Enter (or Space) on a
+slider's row, or a click on its number, puts the keys in the number; the Controls tab's
+Mouse, Vertical and Aim Sensitivity rows too. What is typed shows in the value cell with
+the search's mark after it; Backspace takes a character off, Enter or a click anywhere
+takes it, Esc leaves the row as it was (and goes no further). The value is what the row
+shows, held to its range and steps: a percentage row takes "75" or "75%"; a row with words
+of its own (degrees, "Off") takes a step's words by name or the number nearest one its steps
+show ("91" on 60°–120° every 5° is 90°); past an end, the end. A text the row cannot read
+changes nothing (`settings::typed_slider`; the parse is `nvf_settings_layout::menu::Step::parse`,
+shared with the launcher, whose egui sliders take a typed value the same way). While the
+number has the keys, they are its own, as the search's are. A controller types nothing: A
+on a slider only chooses it, as before. List rows (7 or fewer values, §0.5) take no typed
+value: the Frame rate limit is such a list (Off, 30 … 144), so a limit between its choices
+is not offered.
+
 The earlier tables (#1953):
 
 Seven tabs, the original's four categories first: **Gameplay, Display, Audio, Controls,
@@ -167,7 +182,7 @@ Audio and Controls, observed in the original's pause menu, 2026-11-09].
 
 | Tab | Heading | Rows (keys), in order |
 |---|---|---|
-| Gameplay | Game | `difficulty`, `hardcore`, `kill-camera`, `vats-style`, `vats-slowdown`, `reload-slows`, `UsePipBoy`, `npc-weapon-mods` (#3876), `sneak-bounding-box` (#3845) |
+| Gameplay | Game | `difficulty`, `hardcore`, `kill-camera`, `vats-style`, `vats-slowdown`, `reload-slows`, `UsePipBoy`, `npc-weapon-mods` (#3876), `sneak-bounding-box` (#3845), `bed-lie-down` (#7423) |
 | Gameplay | Saving | `autosave-travel`, `autosave-fast-travel`, `autosave-wait`, `autosave-sleep`, `autosave-scripts` |
 | Gameplay | Combat | `localized-dt-dr` (#3843) |
 | Gameplay | Menus | `quantity-select-short-keys` (#3799), `restart-prompt` (#5091) |
@@ -221,8 +236,8 @@ after `resolution`: a list, so before the switch `borderless`), #3783's `occlusi
 (Detail and Distance, after `mesh-terrain-blend`; read at the next start), #3776's
 `decal-limit` (Graphics › Detail and Distance, after `smooth-terrain`), #3780's
 `texture-size` (Detail and Distance, before `anisotropic`; read at the next start),
-`texture-streaming` (right after `texture-size`; a switch, read at the next start; not a
-benchmark's), #3843's
+`texture-streaming` (right after `texture-size`; a switch, read at the next start, on by
+default since #8266; not a benchmark's), #3843's
 `localized-dt-dr` (Gameplay › Combat), `physical-pbr` (Lighting and Effects, after
 `night-sky-detail`; read at the next start), `subsurface-scattering` (after
 `physical-pbr`; read at the next start), `ssgi` (after `subsurface-scattering`), #3009's ray-traced rows
@@ -296,8 +311,7 @@ keyboard/controller navigation and row identity use the existing page implementa
 | Lockpicking | Touch scheme and scale |
 | Interface size | Existing menu/UI scale and canonical health/AP/compass sizes |
 
-Preset, FPS, resolution and opt-in thermal response stay in **Display > Mobile
-performance**. The preset changes the frame limit and render resolution, not Graphics.
+Android groups Preset, FPS, resolution and opt-in thermal response under **Mobile > Mobile performance**. [design] Battery sets 30 FPS at 33% with SGSR 2 Ultra Performance. Balanced sets 30 FPS at 50% with SGSR 2 Performance. Quality sets 60 FPS at native resolution (100%).
 
 The four Android-specific controller rows are in **Controls > Controller**. The four
 shared controller rows keep their **Controls > Input** and **Controls > Aim Assist**
@@ -678,7 +692,7 @@ pause menu: inspect: window 12 lines, 12 drawn
 pause menu: settings window of 12 lines
 pause menu: settings list 1101 wide from 90 in a view 1707 wide, band 60-1257
 settings: 103 notes checked, 0 over the budget (200 characters)
-settings: 103 notes checked, 0 over the budget (200 characters, two lines)
+settings: 103 notes checked, 0 over the budget (200 characters, two lines; language en)
 settings: 103 rows laid out, 0 cut to fit (a list 1036 units wide in a 16:9 view)
 pause menu: the keys in the search box
 pause menu: search open

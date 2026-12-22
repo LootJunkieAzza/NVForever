@@ -1471,7 +1471,7 @@ pub(crate) const QUALITY_KEY: &str = "upscaler-quality";
 pub(crate) const LEGACY_KEY: &str = "fsr-upscaling";
 
 /// The two rows' notes.
-pub(crate) const UPSCALER_NOTE: &str = "SGSR 2, FSR 3.1 and NVIDIA DLSS rebuild the world at display resolution; Bilinear only stretches it, for weak GPUs. DLSS needs an RTX card and the dlss folder.";
+pub(crate) const UPSCALER_NOTE: &str = "SGSR 2, FSR 3.1 and DLSS rebuild the world at display resolution; Bilinear only stretches it, for weak GPUs. DLSS needs an RTX card.";
 pub(crate) const QUALITY_NOTE: &str = "The share of the screen the world is drawn at; the upscaler rebuilds the rest. Native AA: full size. Quality to Ultra Performance: ever faster.";
 
 /// The two rows' command-line switches: each row names all three, so a test run that gives
@@ -1599,7 +1599,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             key: "anti-aliasing",
             group: GROUP_GRAPHICS,
             label: "Anti-aliasing",
-            note: "How edges are smoothed: multisampling 2x, 4x or 8x (dearer per step; 2x and 8x only where the device supports them) or FXAA, SMAA or TAA afterwards. Shown with Upscaler Off or Bilinear (FXAA/SMAA).",
+            note: "Multisampling 2x, 4x or 8x (dearer each step; 2x, 8x where supported) or FXAA, SMAA or TAA after. Shown with Upscaler Off or Bilinear (FXAA, SMAA).",
             switches: "--msaa, --graphics-only",
             get: |_| false,
             set: |_, _| {},
@@ -2056,6 +2056,10 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
     ];
     for (key, label, note, switches, get, set) in switches {
         add_setting(app, Setting { key, group: GROUP_GRAPHICS, label, note, switches, get, set, slider: None });
+        if key == MESH_BLEND_KEY {
+            // #8607: greyed with the reason where the known-crash rule refuses it.
+            crate::mesh_blend_rule::grey_row(app);
+        }
         if key == crate::graphics::AUTHORED_MATERIALS_KEY {
             // #2981 reflections, right after Authored materials: a list of Off, Sky and room
             // and Scene (#6035, graphics-enhanced.md §8.9: one row, since one cube fits a
@@ -3125,14 +3129,14 @@ pub(crate) fn upscaler_after_ini(command_line: UpscalerChoice, ini: Option<&Upsc
 
 /// The Frame generation row's key and note (#2317).
 pub(crate) const FRAME_GENERATION_KEY: &str = "frame-generation";
-pub(crate) const FRAME_GENERATION_NOTE: &str = "Frames made between the real ones: smoother motion, input a little later. FSR 3.1 needs FSR upscaling; DLSS an RTX 40 or newer. Not in the original.";
+pub(crate) const FRAME_GENERATION_NOTE: &str = "Frames made between the real ones: smoother motion, input a little later. FSR 3.1 needs FSR 3.1 or DLSS upscaling; DLSS an RTX 40 or newer. Not in the original.";
 
 /// The Frame generation row's command-line switch: a test run that gives it keeps the row at
 /// the command line's choice over the INI.
 pub(crate) const FRAME_GENERATION_SWITCHES: &str = "--frame-generation";
 
 /// The Sharp Pip-Boy screen row's note (`upscaler/pipboy_native.rs`, #6619).
-pub(crate) const PIPBOY_NATIVE_RES_NOTE: &str = "On: while the Pip-Boy is up, the world is drawn at display resolution so the screen's text stays sharp. Costs frame rate in the Pip-Boy only. Not in the original.";
+pub(crate) const PIPBOY_NATIVE_RES_NOTE: &str = "On: with the Pip-Boy up, the world draws at display resolution so its text stays sharp; costs frame rate there only. Not in the original.";
 
 /// The Deferred present row (`deferred_present.rs`), off by default [design: the owner,
 /// 2026-12-06: an experimental row, so the frame of input delay is the player's choice]: a
@@ -3444,7 +3448,7 @@ mod fsr_settings_tests {
         assert!(!crate::ffx_api::enabled());
         assert_eq!(((list.chosen)(app.world()), (list.save)(app.world())), ("Built-in".to_string(), "Built-in".to_string()));
         // As the page gives it (with the library named) and as the INI keeps it.
-        assert!((list.pick)(app.world_mut(), "Game folder (amd_fidelityfx_vk.dll)"));
+        assert!((list.pick)(app.world_mut(), "Game folder (SDK 1)"));
         assert!(crate::ffx_api::enabled());
         assert_eq!((list.save)(app.world()), "Game folder");
         assert!((list.load)(app.world_mut(), "built-in") && !crate::ffx_api::enabled());

@@ -56,6 +56,7 @@ smoke command refuses to run.
   are set (NVIDIA's files: NVF_DLSS_DIR); `"!VAR"` skips it when that one is set.
   NVF_SMOKE_NVIDIA=1 says the machine runs NVIDIA's driver: checks of a known failure in
   that driver require it (a pass elsewhere would wrongly say the mark can go).
+  NVF_SMOKE_HDR=1 says the game's screen has HDR on, for checks that need an HDR surface.
 - `exit_known_failing` with `known_exit = <code>`: that exit code is a known bug (KNOWN,
   same syntax as `known_failing`); any other wrong code still fails (#5282).
 - `xpass_note = "…"`: printed beside each "now passes, drop its known_failing" line, for a
@@ -73,6 +74,11 @@ smoke command refuses to run.
   window's foreground is logged beside the run log (`<launch>.front.txt`).
 - `expect_file = "expected/<file>.toml"`: a path from tools/smoke/ (totals that many
   branches change, in a file of their own; tools/smoke/smoke/scenarios.py).
+- Script misses (#7896): every game launch's log ends with the calls of functions not built
+  and the units that fell back after a compile error; the runner prints them under the
+  launch and fails its first scenario on a rise above the launch's ceiling in
+  `expected/script-misses.toml` (tools/smoke/smoke/misses.py). A launch with no ceiling
+  there is not judged: write its numbers in from a run of the game, never by guess.
 - Expectation syntax: tools/smoke/smoke/expect.py. "run finished" and exit code 0 are
   always expected of a game run.
 - Test-aid times: the runner sets NVF_PLAY_AIDS_FROM_SCRIPTS=1 for every `--play`

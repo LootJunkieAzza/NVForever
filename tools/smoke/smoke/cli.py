@@ -69,7 +69,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import choose, front, integrity, migrate, slots
+from . import choose, front, integrity, migrate, misses, slots
 from .expect import ScenarioError
 from .plan import Launch, plan, split_args, window_size
 from .runner import (Env, Locks, Verdict, default_lock_paths, exe_freshness, judge, missing_data_files,
@@ -409,13 +409,41 @@ def run_checks(checks, env: Env, say) -> bool:
     return ok
 
 
+def misses_base(a) -> Path:
+    """The folder `misses.FILE` starts from: the scenario folder's parent (tools/smoke/), or
+    a single scenario file's folder, as `expect_file` paths do."""
+    return getattr(a, "scenarios", SCENARIOS).parent
+
+
+def ceilings(a) -> dict:
+    """The script-misses ceilings (#7896), read once per command."""
+    if not hasattr(a, "_ceilings"):
+        a._ceilings = misses.load(misses_base(a) / misses.FILE)
+    return a._ceilings
+
+
+def judge_misses(name: str, kind: str, lines: list[str], first: Verdict | None, a) -> list[str]:
+    """A game launch's script misses against its ceiling: a rise fails `first` (the launch's
+    first scenario's verdict, before it is reported); returns the lines to print after."""
+    if kind != GAME or first is None or first.status == "SKIP":
+        return []
+    rises, said = misses.judge(name, lines, ceilings(a))
+    if rises:
+        first.failures = rises + first.failures
+        first.status = "FAIL"
+    return said
+
+
 def judge_launch(x: Launch, env: Env, code, err, secs, a, say, verdicts: list[Verdict]) -> None:
     log = env.out / f"{x.name}.log"
     lines = read_lines(log) if log.exists() else []
-    for s in x.scenarios:
-        v = judge(s, lines, code, err)
+    judged = [judge(s, lines, code, err) for s in x.scenarios]
+    said = judge_misses(x.name, x.kind, lines, judged[0] if judged else None, a)
+    for v in judged:
         verdicts.append(v)
         report(v, x, secs, log, say, getattr(a, "context", 3))
+    for ln in said:
+        say(f"      {ln}")
 
 
 def cmd_run(a, suite: Suite, say) -> int:
@@ -593,6 +621,7 @@ def cmd_check(a, suite: Suite, say) -> int:
     chosen, _ = selection(a, suite, say)
     env = Env(a.repo, out_dir(a), None, None, None, say)
     verdicts: list[Verdict] = []
+    misses_seen: set[str] = set()
     for s in chosen:
         names = [s.name] + ([s.launch] if s.launch else [])
         logs = [env.out / f"{n}.log" for n in names if (env.out / f"{n}.log").exists()]
@@ -612,8 +641,13 @@ def cmd_check(a, suite: Suite, say) -> int:
             pass
         lines = read_lines(log)
         v = judge(s, lines, meta.get("exit", 0), meta.get("error", ""))
+        # The launch's misses are judged once, on the first of its scenarios checked here.
+        said = judge_misses(log.stem, s.kind, lines, v, a) if log.stem not in misses_seen else []
+        misses_seen.add(log.stem)
         verdicts.append(v)
         report(v, x, meta.get("seconds"), log, say, getattr(a, "context", 3))
+        for ln in said:
+            say(f"      {ln}")
     return finish(verdicts, env, None, True, say)
 
 
@@ -662,6 +696,8 @@ def main(argv=None) -> int:
         return 2
     try:
         suite = load(a.scenarios)
+        if a.cmd in ("run", "check", "verify"):
+            ceilings(a)  # a broken ceilings file stops here, as a broken scenario does
         damage = (integrity.folder_problems(a.scenarios) if folder else
                   integrity.problems(a.scenarios.read_text(encoding="utf-8"), a.scenarios.parent))
     except (ValueError, OSError) as e:  # ScenarioError, tomllib.TOMLDecodeError

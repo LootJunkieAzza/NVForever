@@ -169,9 +169,14 @@ root's ECS `Visibility` synchronized with `Rig::shown`.
     playtest 2026-11-05), and the sign is not resolved. The mouse wheel at the top of
     the list moved neither. Following the row means the pointer on a row turns it too [design].
   - Absolute `bind × rotation` on the shape's own transform, after the arm is posed; a rebuilt
-    rig's shapes take a bind of their own. Only rigid shapes of the size of the game's own
-    male and female arm turn: a replacement model can share the names with other pivots,
-    axes or skinning, so others are left still, said once ("pipboy: needle left still: …").
+    rig's shapes take a bind of their own. Rigid shapes of the size of the game's own male and
+    female arm turn, and so does a replacement model's rigid shape made about the same pivot
+    and axis, judged from its vertices whatever its size (#9502) [design]: the needle's
+    pointer from the origin along +X, flat across Z, or its hub round about Z; the tab knob's flat base
+    centred on the shaft; the wheel round about X. A shape that is skinned, off its pivot or on
+    another axis is left still, said once with the model's file and the archive or mod folder
+    it is from ("pipboy: needle left still: …"). That the original turns a replacement's
+    controls is [hypothesis] (observer check 9502-replacer-pipboy-controls).
     Only the arms rig: the third-person model's controls stay still and NPCs' arms are not
     touched [design]. Off the arm a control finishes travelling to the last reading, then
     holds [hypothesis]; the first reading is taken at once. Logged "pipboy: needle settled at …",
@@ -668,8 +673,9 @@ is the top left 85 × 92 of `head.dds`) [observed].
   Without the scripts' game the figures are "--".
 - **Status** (`stats_status_container`, 50, 110, 855 × 482):
   - CND, RAD, EFF down the left, 84 wide, 51 high (font 2 and 20), boxed when pointed
-    at, boxed and filled when chosen [documented]. The hardcore buttons (H2O, FOD, SLP)
-    under them are not built.
+    at, boxed and filled when chosen [documented]. This hand-built page does not draw the
+    hardcore buttons (H2O, FOD, SLP) under them; the page drawn from its file (on by
+    default) shows them in Hardcore (§5.1.3, `engine/nvf-play/src/tiles/stats_menu.rs`).
   - Hints at the top right, right-aligned at 900, a slot 51 high each: "(9) Stimpak S)",
     the limb-switch hint, "(3) Doctor's Bag E)"; on RAD "RadAway
     A)", "Rad-X X)" [documented: places, `_PCButton_*`; observed: the words; hypothesis:
@@ -685,7 +691,9 @@ is the top left 85 × 92 of `head.dds`) [observed].
     on the bar, word or picture uses a Stimpak on that limb outside Hardcore, or a Doctor's
     Bag on that limb in Hardcore); E or the Doctor's Bag hint uses one on every limb outside
     Hardcore, and in Hardcore on the limb hovered or chosen (or every limb when none is
-    aimed). An item is not used when it would not heal: a Stimpak on the body at full health,
+    aimed). An item is not used when it would not heal: a Stimpak on the body at full health
+    (even with a limb hurt, which the body's Stimpak would mend by a share: whether the
+    original refuses it then is observer check 9002-cnd-stimpak-at-full-health, #9002),
     on a limb that is whole, a Stimpak on a limb in Hardcore mode (it mends no limb there
     [observed: FalloutNV.esm help text, "In Hardcore Mode, a Doctor's Bag or an actual
     doctor is required"]), a Doctor's Bag on a limb that is whole, or on the body with no
@@ -1140,6 +1148,13 @@ deprivation, which the arrows of H2O, FOD and SLP read (`stats_h20_arrow`, `stat
 `menus\main\stats_menu.xml`, 2026-12-07, #6524; before, a need was written to `user1` on its own
 page and its arrow stayed at 0]; `user2` 1000, the maximum;
 `user3`, `user4`, `user9`, `user10`, `_meter_height` stay the file's.
+The file binds the figures `stats_player_rads/string` and `stats_player_h20`, `_hunger`, `_sleep`
+`/string` with a `<copy>` of `StatsMenu/user1` and `user11`..`user13` [observed: the file,
+#9273]. Those traits hold the value as it is, fraction and all, for the arrow's place; the code takes
+the copy off each figure and writes the figure itself, a whole number, half away from zero, none
+below 0.5 (`model::meter_figure`, the hand-built page's RAD figure too) [design: the copy printed
+every tick's decimals, #9273; hypothesis: how the original rounds, and whether its value traits
+hold whole numbers, observer check 9273-meter-figure-rounding].
 
 | Tile and trait | Code writes | From [design] |
 |---|---|---|
@@ -1157,7 +1172,7 @@ page and its arrow stayed at 0]; `user2` 1000, the maximum;
 | `stats_rads_mid/string`, `stats_rads_max/string` | 500 and 1000 [observed: the runs' shot] | `stats::RAD_MAX` |
 | `stats_player_h20`, `_hunger`, `_sleep` `/string`; each `_mid`, `_max` | the need's figure, the same scale [observed: the runs, RAD's numbers on all three pages] | `Snapshot::needs` |
 | `stats_effects_container` rows from `stats_effects_template` | `listindex`, `stats_effect_name/string`, `stats_effect_string/string`, `user2` true but on the last row (its divider [documented: the file]), in name order | `Snapshot::effects`; the hand-built page keeps the model's order |
-| `stats_effects_container/height` | the rows' total, for the file to centre [observed: the runs, 168 at 3 rows], up to what its area holds; more are cut, not scrolled, as on the hand-built page | the rows' heights |
+| `stats_effects_container/height` | the rows' total, for the file to centre [observed: the runs, 168 at 3 rows], up to what its area holds; more are cut, not scrolled, as on the hand-built page. A file that places row 0 below the list's top (its `y` past `_y`) has that lead added and taken from the area, so a list that crops keeps row 0 [design, #8719; observer check 8719-eff-list-in-a-ui-mod] | the rows' heights |
 | `stats_no_effects/visible` | true on EFF with no rows [observed: the runs] | words the file's |
 
 The arrow's place is the file's from the root's two values [observed: the runs: the zero-to-full span
@@ -1384,6 +1399,15 @@ fonts) and the owner's five DATA screenshots (§1), compared at 1280 × 720 with
   ("Travel Enter)", "Set Active Enter)", "Tune In Enter)", "Place Marker X)"), Misc "Notes
   R)" while the challenges showed, and the hints were whole boxes right-aligned 10 short
   of 855.
+  - **Show Location** (#9044): opens the World Map centred on the selected quest's first
+    objective target shown and not done (the selected row, not the active quest), with
+    that quest's markers drawn beside the active quest's until the Pip-Boy goes down, and
+    the highlight box on the target; a target indoors is shown at the door outdoors into
+    its interior, as the active quest's marker is; a quest with no target on this map
+    family leaves the map as it was (`pipboy data: Show Location: quest … has no target
+    on this world map`) [hypothesis: the owner's play of the original; which objective is
+    "current" with several, and whether the quest also becomes the one marked, are
+    observer check 9044-show-location]. Before 2026-12-19 it only turned to the World Map.
   - **Dim** [design]: what does nothing now: Travel with no Travel target (below), Next
     Challenge (not built; X logs `pipboy data: NextChallenge is not built`), the
     make-active hint on a quest done or with none selected. Place Marker was dim until
@@ -2017,8 +2041,8 @@ The page stays drawn from its tiles under it (no frame of the hand-built page). 
 after it is answered until the left button is let go, it owns the frame's tile input
 (`MapTiles::popup_owns`, set by the tile input before it acts): the page's tiles take neither the
 pointer nor the file's key bindings, so no click goes through it and no key acts twice. The
-shell's keys are not held (`pipboy::takes_keys`): Tab and Esc close the Pip-Boy, the box going
-with it, as on the hand-built page. Its own
+shell's keys are not held (`pipboy::takes_keys`): Tab closes the Pip-Boy, the box going
+with it, as on the hand-built page, and Esc opens the pause menu over both (#8986, §6). Its own
 keys and clicks are the model's (`popup_input`, which returns before anything else on the page
 moves). A menu over the page is not used for it (`MapTiles::over_data` stops the model's input
 altogether).
@@ -2143,7 +2167,18 @@ original's code writes there]; ours move by DATA's continuous pane.
 
 ## 6. Keys and pointer [hypothesis unless marked]
 
-- Tab opens and closes; Esc closes. F1, F2, F3 show STATS, ITEMS, DATA; A/D and
+- Tab opens and closes. Esc (a controller's Start) opens the pause menu over the Pip-Boy,
+  full or live, which stays open under it, its page, tab and selected row as they were;
+  Continue (or Esc on the pause menu's main page) goes back to it, live again if it was
+  live [design: owner request, #8986; what the original does is not checked, observer
+  check `docs/handoff/observer-checks/8986-pipboy-esc-pause.md`]. In the repair list and
+  the mod menu Esc still goes back a step, and "How many?" and a box over the Pip-Boy keep
+  it. A controller's B, which presses Esc in every menu, still puts the Pip-Boy away: B is
+  the controller's back button, Start its pause [design]. While the pause menu is open the
+  game is paused whatever the menu-pause setting says, and the Pip-Boy's keys and pointer
+  take nothing (`crate::pad::PageKeys` reads none). Save, Load and Settings work from it;
+  a load or the main menu closes the Pip-Boy, as a load closes any menu
+  (`nvf_play::pause::OverPipBoy`). F1, F2, F3 show STATS, ITEMS, DATA; A/D and
   Left/Right the tabs [design]. On the controller LT/RT step the pages (round again)
   and the D-pad's left/right the tabs [design: owner 2026-11-02; controller.md §3]. ITEMS: Up/Down (W/S), Page Up/Down, the wheel, Enter or
   Space to equip, unequip or use [design]. A right click on a row drops one (a stack asks
@@ -2282,8 +2317,8 @@ warm-up. It releases only after its own main/prepass pipelines and material bind
 are ready, or releases at a three-second wall-clock cap with a warning that readiness
 is incomplete. The cap allows cold preparation while bounding failure from a shader,
 upload or lost rig; scheduling and pose restoration can add a frame. A released raise
-does not hold again during that opening. Tab/Escape dispatch Close through the normal
-key handler during the hold; cancellation skips the lowering clip. Later opens reuse
+does not hold again during that opening. Tab (and a controller's B, #8986) dispatch Close
+through the normal key handler during the hold; cancellation skips the lowering clip. Later opens reuse
 the prepared rig; a new rig/material resets readiness.
 A missing rig keeps the existing flat-image fallback.
 A screen-menu warm-up draws only its page/image camera; it neither borrows the arm nor
@@ -2322,7 +2357,7 @@ cap warning. If the cap ever releases, a partial rig can show; that's the chosen
 trade-off over a locked player.
 Its shots should show a textured arm/device without blue, a world-filled hole or blur
 on the arm; during a hold the world stays unobstructed. The disabled twin remains a
-negative control. Unit checks cover Tab/Escape dispatch during a hold, bounded failure
+negative control. Unit checks cover Tab/B dispatch during a hold, bounded failure
 release, remembered page reporting, pose cleanup, and access-sound deferral/cancellation.
 Cold New Game, save load, screen menu, no device, interruption combinations and 16:9/4:3
 still need runtime checks after this review revision.

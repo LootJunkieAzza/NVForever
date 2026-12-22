@@ -143,9 +143,10 @@ The summary's fields:
 | `loads` | count and p50/p95 of load times (new game, save load, door, fast travel) | loading regressions |
 | `warnings` | counts of warning/error log lines grouped by their message with numbers stripped (top 50 groups, each with one example line, redacted) | the most common problems without the whole log |
 | `script_stubs` | names of unimplemented script functions/commands called, with counts | what mods and quests still need |
+| `script_misses` | what the scripts asked for and did not get (#7896, `fnv_game::script_misses`, schema `nvf.script-misses/1`): `not_built_calls` and `not_built_functions` with `not_built` (calls by function name, the 100 most called: the dispatcher's unhandled functions and the extender calls the script VM skipped as "not built yet"), `fell_back_units` with `fell_back` (the first 50 unit keys whose source did not compile, which kept their extender bytes); absent before the scripts run. The same object ends the log's `scripts: at exit:` line | a release that raises them is visible (#6809: `script_loop` rose with no known cause) |
 
 | `events` | the flight recorder's anomaly events of the session (§4.4), up to 500, each with time, cell, position and its context snapshot | soft bugs that never crash: stuck actors, falls through the world, stalled quests |
-| `log` | the whole run log, redacted, zstd-compressed, as a separate part (cap 2 MiB compressed; over that, the first 500 and last 5,000 lines) | the owner wants as much as helps (2026-11-10); the log is the richest source we have |
+| `log` | the whole run log, redacted, zstd-compressed, as a separate part (cap 2 MiB compressed; when its gzip is over that, the first 500 and last 5,000 lines, each cut to 4 KiB, then fewer last lines until the gzip fits, #8617) | the owner wants as much as helps (2026-11-10); the log is the richest source we have |
 
 Not in it: save names, character name, screenshots, typed console text (console
 *commands* are recorded by name and arguments' form IDs, not free text).
@@ -203,6 +204,12 @@ collection is still attempted when writing the text fails.
   dxgi.dll (stands in for Windows' own), OptiScaler\libxess.dll, …`;
   `engine/nvforever/src/foreign_modules.rs`). A report from a game with an upscaler or
   overlay mod in its folder is told apart at once.
+
+  When those frames are only a graphics driver's and Windows' own modules (NVIDIA's
+  `nvoglv64.dll`, `KERNEL32.DLL`, `ntdll.dll`), the line says it crashed in the graphics
+  driver and gives the driver advice instead, as a driver's worker thread runs no NVForever
+  code by design; it points at the `foreign modules` line only when that line was written
+  in the run (#9503, `crash.rs` `GPU_DRIVER_MODULES`).
 
   Linux [documented: `engine/nvforever/src/native_crash_unix.rs`, #2167]: there is no
   minidump; a `sigaction` handler for `SIGSEGV`, `SIGBUS`, `SIGABRT`, `SIGFPE` and
@@ -293,7 +300,9 @@ tells them apart is the process's exit code, which only another process can read
   panic's crash report says `thread: the graphics driver`, `message: graphics device lost:
   <reason>`, `at: reported by wgpu`, with the panic that followed and its backtrace under
   `backtrace:`. The session's `end` is `panic` as before; the message, and so the
-  signature, is the loss's whatever panic followed. With no panic the handler Bevy asks
+  signature, is the loss's whatever panic followed. While Blend meshes into ground is on, on
+  a card of its known-crash rule (#8607, `mesh_blend_rule.rs`), the message ends with words
+  that say so, so those losses have a signature of their own. With no panic the handler Bevy asks
   writes the same report. The player gets a message saying the graphics driver stopped
   responding and what to try (not in unattended runs), as for GPU memory running out.
 - The run then ends within a few seconds (#4926, `engine/nvforever/src/lost_exit.rs`).
@@ -636,8 +645,11 @@ GET  /v1/config       → {min_build, sampling, kill: bool, consent_version, ben
 - Validation: JSON schema check, size caps per part (summary 64 KiB, log 2 MiB, dump
   4 MiB, screenshot 2 MiB, save 20 MiB, whole request 25 MiB), content types, gzip only.
   Anything else → 400 and the client deletes the pending file (no retry loop).
+  A `413` (a part over its cap) is sent once more at once with the summary alone, and
+  that answer decides (#8617); the run log and the recorder are cut against their
+  compressed caps before they are written to `pending`.
 - Abuse: Workers rate limiting per install ID and per IP (IP used only for the limit,
-  never stored): 20 sessions / 5 hand reports / 5 crashes per install per day. No API
+  never stored): 20 sessions / 50 hand reports / 5 crashes per install per day by default (the dashboard's Settings change them). No API
   keys in the client (they would be public anyway); a build header lets bad builds be
   turned away by `/v1/config`.
 - `DELETE` uses a random token the client makes with the install ID and keeps in the INI

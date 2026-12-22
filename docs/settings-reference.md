@@ -45,7 +45,7 @@ Pip-Boy's hotkey panel and the weapon wheel take an item in slot 2; the ammo is 
 with Double-Tap Reload Changes Ammo or in the Pip-Boy); the flashlight's
 own rows, on that tab too, are listed here (Tweaks › Flashlight).
 
-Android-specific rows and HUD compatibility are documented in [the Android settings supplement](settings-reference-android.md); they are not part of the desktop launcher's built-in table.
+The [Android settings supplement](settings-reference-android.md) covers the mobile performance presets, Android-specific rows and HUD compatibility.
 
 ## Gameplay › Game
 
@@ -168,7 +168,8 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 
 ### `child-world-door-handoff`: Actors behind world doors
 
-- On the page: Let persistent actors beyond a load door into a child worldspace start their routines before you enter. This door trigger is unconfirmed in the original game.
+- On the page: Persistent actors behind a load door into a child worldspace start their
+  routines before you enter. Not confirmed in the original game.
 - In full: [design] A loaded exterior or interior cell with a load door into a
   child worldspace lets the AI take its persistent actors early. Offscreen actors
   start in Low, with their first updates spread over 18 seconds. The destination
@@ -177,6 +178,15 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
   already admitted keep their normal AI lifecycle. See `docs/design/actor-behaviour.md` §5.9.
 - Off by default (maintainer decision on #4286, 2026-12-13).
 - Registered in `engine/nvf-play/src/door_handoff.rs`
+
+### `bed-lie-down`: Lie down in beds
+
+- On the page: On: using a bed lays you down on it before the Sleep menu opens. Off: the
+  Sleep menu opens at once, as in the original.
+- In full: Off by default (#7423). Off: a bed or bedroll opens the Sleep menu at once; the
+  sleep still counts as in that bed (Well Rested, the owned-bed refusal). On: the player
+  lies down as a sleeping NPC does first (`docs/spec-notes/furniture.md` §7).
+- Registered in `engine/nvf-play/src/furniture.rs`
 
 ## Gameplay › V.A.T.S.
 
@@ -237,14 +247,15 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 ### `detached-camera-weapon-out`: 360 with the weapon out
 
 - On the page: Experimental. On: with your weapon out you turn to run whichever way you push
-  too, and face the camera's way to aim. Off: you face where the camera looks.
+  too, and face the camera's way to aim or fire. Off: you face where the camera looks.
 - In full: Experimental, off by default. On: standing with your weapon out you also turn to
   walk or run whichever way you push, the weapon pointing the way you go; aiming turns you
   to face where the camera looks first, and letting go turns you back to the way you go.
-  The original's clips for a drawn weapon are made for facing the aim, so this can look
-  odd, and firing without aiming does not turn you. Off: with the weapon out you face where
-  the camera looks and walk sideways and back as in the original. Greyed while Detached
-  third-person camera is off.
+  Firing turns you to face where the camera looks too, and you keep facing it for 2 seconds
+  after the last shot (each shot starts the 2 seconds again) before you turn back to the
+  way you go. The original's clips for a drawn weapon are made for facing the aim, so this
+  can look odd. Off: with the weapon out you face where the camera looks and walk sideways
+  and back as in the original. Greyed while Detached third-person camera is off.
 - Registered in `engine/nvf-play/src/control.rs`
 
 ### `detached-camera-idles`: Pause 360 during special idles
@@ -496,9 +507,8 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 
 ### `dialogue-free-camera`: Free camera in conversations
 
-- On the page: On: in the close-up, hold the right mouse button and move the mouse (or use
-  the right stick) to circle the speaker; the wheel, held so, zooms out. Off: the close-up
-  stays put.
+- On the page: On: hold the right mouse button and move the mouse (or the right stick) to
+  circle the speaker; the wheel then zooms out. Off: the view stays put.
 - In full: On: while "Close In on the Speaker" holds the view in a conversation, the mouse
   moved with the right button held (or the right stick) circles the camera round the
   speaker, and the wheel with the right button held (or Page Up / Page Down, a
@@ -828,7 +838,11 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 - In full: Shown only with two or more graphics cards to choose between (#6636). Auto leaves
   the pick to the renderer, as before the row. A chosen card is kept by its vendor and device
   ID and name (`gpu=10de:2786:NVIDIA GeForce RTX 4070`); when it is gone at a start, the game
-  logs it and starts on Auto, keeping the choice. `WGPU_ADAPTER_NAME`, when set, wins.
+  logs it and starts on Auto, keeping the choice; on Windows the line asks for High
+  performance for nvforever.exe in Windows' graphics setting or the NVIDIA Control Panel
+  (#9135). `nvforever.exe` asks a laptop's switchable-graphics driver for the discrete GPU
+  itself (`NvOptimusEnablement`, `AmdPowerXpressRequestHighPerformance`, #9135), so on such a
+  laptop the dedicated card is listed. `WGPU_ADAPTER_NAME`, when set, wins.
 - Registered in `engine/nvforever/src/gpu_choice.rs`
 
 ### `resolution`: Resolution
@@ -910,9 +924,8 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 
 ### `adaptive-quality`: Adaptive quality
 
-- On the page: While the frame rate stays under target, lowers sun shadows, cloud quality and
-  upscaling mode, then raises them when there is room. Aggressive lowers further. Saved
-  choices stay.
+- On the page: Under the target frame rate, lowers sun shadows, clouds and upscaling,
+  raising them when there is room. Aggressive lowers more. Saved choices stay.
 - In full: [design] A list: Off (the default), Balanced,
   Aggressive. On, a governor watches the mean frame time over 2 s of play (less what the
   frame limiter waited) against a target: the frame cap, else the display's refresh rate
@@ -940,8 +953,8 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 
 ### `upscaler`: Upscaler
 
-- On the page: SGSR 2, FSR 3.1 and NVIDIA DLSS rebuild the world at display resolution;
-  Bilinear only stretches it, for weak GPUs. DLSS needs an RTX card and the dlss folder.
+- On the page: SGSR 2, FSR 3.1 and DLSS rebuild the world at display resolution; Bilinear
+  only stretches it, for weak GPUs. DLSS needs an RTX card.
 - In full: Reconstruct the world at display resolution with SGSR 2, FSR 3.1 or NVIDIA DLSS.
   Off is the default. Upscaling replaces MSAA, FXAA, SMAA and TAA. Menus draw at display
   resolution. SGSR 2 uses built-in WGSL compute shaders. FSR and DLSS require Vulkan.
@@ -1005,9 +1018,8 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 
 ### `anti-aliasing`: Anti-aliasing
 
-- On the page: How edges are smoothed: multisampling 2x, 4x or 8x (dearer per step; 2x and
-  8x only where the device supports them) or FXAA, SMAA or TAA afterwards. Shown with
-  Upscaler Off or Bilinear (FXAA/SMAA).
+- On the page: Multisampling 2x, 4x or 8x (dearer each step; 2x, 8x where supported) or
+  FXAA, SMAA or TAA after. Shown with Upscaler Off or Bilinear (FXAA, SMAA).
 - In full: How edges are smoothed: multisampling Off, 2x, 4x or 8x (--msaa; the cut-out
   edges of plants too; 2x and 8x only where the device's adapter lists that sample count
   for the view's colour and depth formats — WebGPU guarantees only 1 and 4 — and a saved
@@ -1037,8 +1049,8 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 
 ### `pipboy-native-res`: Sharp Pip-Boy screen
 
-- On the page: On: while the Pip-Boy is up, the world is drawn at display resolution so the
-  screen's text stays sharp. Costs frame rate in the Pip-Boy only. Not in the original.
+- On the page: On: with the Pip-Boy up, the world draws at display resolution so its text
+  stays sharp; costs frame rate there only. Not in the original.
 - In full: While the full Pip-Boy is raised or up on the arm, the world is drawn at display
   resolution instead of the upscaler's lower one: SGSR 2, FSR 3.1, MetalFX and DLSS run at
   their Native AA mode (DLAA for DLSS), and the macOS render scale stands aside. The menus'
@@ -1057,10 +1069,10 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 ### `frame-generation`: Frame generation
 
 - On the page: Frames made between the real ones: smoother motion, input a little later. FSR
-  3.1 needs FSR upscaling; DLSS an RTX 40 or newer. Not in the original.
+  3.1 needs FSR 3.1 or DLSS upscaling; DLSS an RTX 40 or newer. Not in the original.
 - In full: Frames made between the real ones, so motion looks smoother; what you do reaches
-  the screen a little later. FSR 3.1: one frame between each two real frames; needs FSR 3.1
-  upscaling (any mode; not with DLSS) and vertical sync or variable refresh, and real frames
+  the screen a little later. FSR 3.1: one frame between each two real frames; needs FSR 3.1 or
+  DLSS upscaling (any mode) and vertical sync or variable refresh, and real frames
   are held to just under half the refresh rate. DLSS: NVIDIA DLSS Frame Generation, one to
   three frames for each real frame (Generated frames, below); needs an upscaler (FSR 3.1 or
   DLSS), Display sync Off or Variable refresh, an NVIDIA RTX 40 series or newer graphics
@@ -1631,8 +1643,8 @@ crosshair's own rows the Cross, Dot or Cross and dot style.
 
 ### `music`: Play Music
 
-- On the page: On: the music of the place you are in plays. Off: it is silent and goes on
-  unheard.
+- On the page: On: the music of the place you are in and the radios' songs play. Off: they
+  are silent and go on unheard; radio talk is still heard.
 - Command-line switches: `--no-music`
 - Registered in `engine/nvf-play/src/music.rs`
 
@@ -2239,7 +2251,8 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
   Pip-Boy light, lights the room again in play. Outdoors, with Bounce light outdoors on, a
   grid around the camera measures how much of the sky each spot sees and takes the sky's light
   away where it is hidden (alleys, porches, under roofs); not under Physical lighting yet.
-  Needs a GPU and driver with ray queries; on one without them, or short of a limit, the run
+  Needs a GPU and driver with ray queries (on one without them the four rows say so from the
+  first start, #8342); short of a limit, the run
   keeps the stock light and the row says the reason for the rest of the run (nothing is saved
   of it): while on it can still be turned off, and once off it is greyed, so it cannot be
   turned on again on that GPU (the same for the other three rows). On AMD integrated graphics
@@ -2268,8 +2281,9 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
   preset, and turning Ray-traced bounce light on leaves it off until it is turned on here
   (owner decision 2026-12-11 on #4992); off, the bounce light acts indoors only. Greyed while
   Ray-traced bounce light is off, while Physical lighting is on (its light loop keeps the sky's own light
-  outdoors, so the grid is not run there), and with the reason when the device refused it in
-  this run (while off: an On row can still be turned off). Read at the start.
+  outdoors, so the grid is not run there), and with the reason when the device refused it, or
+  refused Ray-traced bounce light, in this run (while off: an On row can still be turned off);
+  on a device with no ray queries, from the first start. Read at the start.
 - Command-line switches: `--graphics-only` (`rt-bounce-light-outdoors` turns it on, with
   `rt-bounce-light`; the older `no-rt-bounce-light-outdoors` is still taken and changes nothing)
 - More: docs/design/rtgi-volume.md "The exterior window"
@@ -2306,7 +2320,8 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
   ALCS draws no maps for those lamps. Actors cast none of these shadows yet. Needs
   Ray-traced bounce light (it traces the room the bounce light keeps); greyed while that is
   off, while Physical lighting is on (it does not act there yet), and with the reason when
-  the device refused it in this run (while off: an On row can still be turned off). Read at
+  the device refused it, or refused Ray-traced bounce light, in this run (while off: an On row
+  can still be turned off); on a device with no ray queries, from the first start. Read at
   the start. Off by default and in every preset.
 - Command-line switches: `--graphics-only` (`rt-lamp-shadows`)
 - More: docs/design/rt-shadows.md
@@ -2430,7 +2445,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
   not distant forms. Costs GPU time. Not in the original.
 - In full: [design, #2701] A list: Off, 7 x 7, 9 x 9; Off by default and in the vanilla
   preset, 7 x 7 in the enhanced preset (maintainer decision 2026-11-21, #3048).
-  Outdoors, the full models of statics, static collections, moveable statics and trees,
+  Outdoors, the full models of statics, static collections, moveable statics, doors and trees,
   and of every other reference flagged visible when distant, are drawn in the cells 3
   (7 x 7) or 4 (9 x 9) grid steps from yours, with their landscape at full resolution,
   where the distant LOD blocks stood. Draw-only: the game still loads the 5 x 5 cells it
@@ -2488,10 +2503,16 @@ graphics preset leaves the switch off. Enhanced turns it on.
   video memory use. Textures may be seen sharpening. Takes effect at the next start.
 - In full: [design] On: a texture a world model asks for first loads two mip levels
   blurrier than Texture size allows (keeping at least 3 levels), and is reloaded sharper,
-  within about a second, once its object is seen big on screen; while video memory is tight
+  within about a second, once its object is seen big on screen; behind a loading screen (a
+  start, a door, a fast travel, a save load) the textures in view are reloaded before it
+  comes down, the screen waiting up to 3 s for them (#9020); while video memory is tight
   a texture not seen for 10 seconds steps back one level at a time. Landscape, interface,
-  cube map, first-person and Pip-Boy textures load as before. Off by default; no quality
-  preset sets it and a benchmark does not read it. Read once at the start, so a change
+  cube map, first-person and Pip-Boy textures load as before. On by default (the owner,
+  2026-12-15, #8266; off by default from #7502 until then): a start with no saved row
+  streams, and Defaults puts it back on. A saved `0` stays, even one written by an older
+  build while off was the default (the page saves every row when any changes). No quality
+  preset sets it; a benchmark does not read it and stays off (the test aid still works
+  there). Read once at the start, so a change
   applies at the next start. Kept in the INI as `1` or `0`. The test aid
   `NVF_TEXTURE_STREAMING` (`1` on, `0` off) overrides the saved row for a run; it stays
   off while `NVF_PLAY_TEST_TEXTURE_SWAP` is set. On a GPU that draws the world's materials
@@ -2547,9 +2568,9 @@ graphics preset leaves the switch off. Enhanced turns it on.
   the hour, weather or room light changed the reflections; the cube is then blurred for
   rough surfaces. Water, the player, decals and sun shadows are left out of it, and
   everything in it reflects as if far away. Until the first capture is ready the Sky and
-  room cube is shown; under Physical lighting Scene captures nothing and reflects as Sky and
-  room does. Scene costs frame rate and is chosen in no look. A metal's base colour is lifted
-  by its set's metal gain (12 by default) so it reflects as a metal. Only authored materials
+  room cube is shown; under Physical lighting the capture sits beside the sky's light (it
+  replaces only the reflection, not the sky's fill). Scene costs frame rate and is chosen
+  in no look. A metal's base colour is lifted by its set's metal gain (12 by default) so it reflects as a metal. Only authored materials
   reflect: the game's own materials, terrain, trees, grass and water are unchanged. Nothing
   changes without a pack, or with Authored materials off. Off: metallic stays held at 0 and
   no cube is made. Read once at the start, so a change applies at the next start. Not in the
@@ -2564,9 +2585,8 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 ### `screen-space-reflections`: Screen-space reflections (experimental)
 
-- On the page: On: pack materials also reflect what is on the screen, blurred on duller
-  surfaces, not only the sky and lamps. Costs frame rate and memory. Takes effect at the next
-  start. Not in the original.
+- On the page: On: pack materials also reflect the screen, not only the sky and lamps. Costs
+  frame rate and memory. Takes effect at the next start. Not in the original.
 - In full: [design, #6151] Once the view's size is known the game's note gives the memory the
   row takes there ("Uses about 121.6 MB at 1920x1080 with 4x multisampling"). Where an authored
   material reflects the small cube of Reflections on authored materials and its roughness is
@@ -2705,7 +2725,12 @@ graphics preset leaves the switch off. Enhanced turns it on.
   landscape's colour and shading over the lowest 8 units above the ground (fading out on
   faces steeper than 60 degrees, none on near-vertical ones), from a cache of the landscape
   around the camera. Off by default and in both presets; switches at once, no restart.
-  The test aid `NVF_PLAY_TEST_MESH_BLEND` overrides it.
+  The test aid `NVF_PLAY_TEST_MESH_BLEND` overrides it. On RDNA3 and RDNA4 cards (RX 7000 and
+  9000 series, Radeon 740M to 780M) under Windows with AMD's driver 26.10.44 to 26.12.1 (LLPC)
+  the game keeps it off for a known crash (#8607), whatever turns the row on, and the row says
+  `Off on this graphics driver (known crash)`; its note names `rt-ignore-known-crash=1`, the
+  `[Settings]` key of the ray-traced rows, which admits the adapter anyway from the next start at
+  the player's own risk. The launcher shows a line under the row where the rule may apply.
 - Command-line switches: `--graphics-only` (`--graphics-only mesh-terrain-blend`)
 - More: docs/design/graphics-enhanced.md §3.14
 - Registered in `engine/nvforever/src/settings.rs`
@@ -3091,7 +3116,9 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - In full: On: the far side of the load door you stand in front of (between the outdoors
   and an interior, or between two interiors) is loaded while you stand there; once it is
   in, and if you have been there before since the game started, the door takes you there
-  at once, with no fade. Otherwise the screen turns black and stays black until the far
+  at once, with no fade under Door transition's Instant (its default; its Fade choices
+  fade every door to black, the third opening the door a little as it fades). Otherwise
+  the screen turns black and stays black until the far
   side is in and drawn whole (the first time somewhere, its look is made for your graphics
   card), then the black clears; the world waits meanwhile, as behind a loading screen. A
   door a script sends you through goes the same way when its far side is loaded ahead. A
@@ -3102,6 +3129,33 @@ graphics preset leaves the switch off. Enhanced turns it on.
   does every door in a co-op session. Off: every load door shows its loading screen, as in
   the original. Not in the original (docs/design/seamless-doors.md).
 - On NVF Features, off by default (the owner, 2026-12-04, #5771; confirmed [owner 2026-12-06, #6118]).
+- Registered in `engine/nvf-play/src/seamless.rs`
+
+### `seamless-door-transition`: Door transition
+
+- On the page: Instant: a ready door cuts at once; an unready one fades to black. Fade:
+  every door fades to black and back. Fade, door opens a little: the door opens a little
+  as it fades.
+- In full: How a seamless door crossing looks, in three choices. Instant (the default):
+  as before the row — a door whose far side is loaded ahead and drawn before takes you
+  there at once in the next frame, and any other door fades to black over 0.18 s, stays
+  black until the far side is in and drawn, then clears over 0.25 s. Fade: every door
+  fades to black and back, a cut too, and the fade lasts only as long as the loading
+  needs: the screen is fully black 0.10 s after the far side is ready at the latest (a
+  door loaded ahead: 0.10 s after you activate it), stays black until the place entered
+  is drawn whole, then clears over the time that took, 0.10 s to 0.25 s. Fade, door
+  opens a little: the door used opens a crack first, over 0.45 s with the screen still
+  clear; it swings outward, toward you, about 4 degrees as one piece, whatever its
+  model; the black starts at 0.35 s and is full 0.10 s after the far side is ready at
+  the latest (a door loaded ahead: at 0.45 s, as the door is open its little way), and
+  the swap goes out then at the earliest; the door is closed again from the swap on, and
+  nothing else about it changes (not its open state, its body or the simulation). A door
+  with no bounds simply gets the fade, with no door motion. Under Fade and Fade, door
+  opens a little the world waits from E until the black starts to clear, as behind a
+  loading screen, so nobody shoots you during the fade. Doors already in view when the
+  choice is switched to Fade, door opens a little swing from the next time their place
+  is loaded. Greyed while Seamless doors is off. Not in the original [design, #8227].
+- On NVF Features, Instant by default [design: owner 2026-12-15, #8227].
 - Registered in `engine/nvf-play/src/seamless.rs`
 
 ## NVF Features › Quick Loot
@@ -3429,3 +3483,23 @@ asks for consent to the permission list. Load a game or start a new game to appl
 selection. Config rows for enabled packages come from their `config.toml`. Values are
 saved to `codemods.ini` and delivered to running mods when changed. Only the asset, shader and motion budget
 rows belong to the game-wide settings registry.
+
+[design, #8110] An enabled API 0.4 code mod that requests `net.localhost` or `net.http`
+(`external-bridge`, [code-mods-0.4.md](design/code-mods-0.4.md)) also shows a per-mod
+**Network access** row, **Off** by default even after the mod is enabled. Its detail
+lists the exact `host:port` entries declared in `[network].allow_hosts` inside
+`codemod.toml`. Turning **Network access** on opens a confirmation prompt showing that
+host list and writes a canonical signature of `allow_hosts` to `[CodeModNetworkApproved]`
+in `codemods.ini`; if a mod update changes `allow_hosts`, the saved approval lapses
+automatically and returns to **Off** until re-confirmed. Only cleartext `http://` and
+`ws://` are supported (no automatic redirects). `net.localhost` permits loopback only
+(`127.0.0.0/8`, `::1`, IPv4-mapped `::ffff:127.0.0.0/104`, and loopback UDP telemetry).
+`net.http` permits public hosts only and blocks every non-public IP range after DNS
+resolution: IPv4 `0.0.0.0/8`, `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`,
+`192.168.0.0/16`, `169.254.0.0/16`, `100.64.0.0/10`, `192.0.0.0/24` (RFC 6890),
+`198.18.0.0/15` (RFC 2544), `224.0.0.0/4`, `240.0.0.0/4` (RFC 1112), and
+`255.255.255.255`; and IPv6 `::1`, `::`, `ff00::/8`, `fc00::/7`, `fe80::/10`,
+`fec0::/10`, `2001:db8::/32`, IPv4-mapped `::ffff:0:0/96` and IPv4-compatible `::/96`
+when the embedded IPv4 is non-public, IPv4-translated `::ffff:0:0:0/96`, 6to4
+`2002::/16`, NAT64 well-known `64:ff9b::/96` and local-use `64:ff9b:1::/48`, and Teredo
+`2001::/32`.

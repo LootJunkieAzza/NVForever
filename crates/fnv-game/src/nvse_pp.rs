@@ -216,6 +216,7 @@ impl Game<'_> {
         self.pp.inst_seq += 1;
         let edid = format!("Inst{}", self.pp.inst_seq);
         self.clones.insert(id, parent);
+        self.clones_revision = crate::nvse_data::next_revision();
         self.other.edids.insert(id, edid.clone());
         self.pp.instances.insert(id, Instance { parent, key, edid });
         Some(id)
@@ -226,6 +227,7 @@ impl Game<'_> {
     pub(crate) fn pp_restore_instances(&mut self, saved: &[(FormId, Instance)]) {
         for (id, i) in saved {
             self.clones.insert(*id, i.parent);
+            self.clones_revision = crate::nvse_data::next_revision();
             self.other.edids.insert(*id, i.edid.clone());
             self.pp.instances.insert(*id, i.clone());
             self.clone_seq = self.clone_seq.max(id.0.saturating_sub(crate::nvse_data::CLONE_BASE));
@@ -263,6 +265,7 @@ impl Game<'_> {
             if self.pp_instance_event(true, id, &key) {
                 self.pp.instances.remove(&id);
                 self.clones.remove(&id);
+                self.clones_revision = crate::nvse_data::next_revision();
                 self.other.edids.remove(&id);
             }
         }
@@ -277,7 +280,7 @@ impl Game<'_> {
         for h in hs {
             match self.run_function(&h.func, None, vec![XVal::Ref(id.0)], None, RunCtx::default()) {
                 Ok(v) => skip |= self.udf_value_set && v.truthy(),
-                Err(error) => self.emit(EventKind::ScriptError { unit: "instance handler".into(), error }),
+                Err(error) => self.handler_failed("instance handler".into(), error),
             }
         }
         skip
@@ -296,7 +299,7 @@ impl Game<'_> {
         hs.sort_by_key(|a| std::cmp::Reverse(a.priority));
         for h in hs {
             if let Err(error) = self.run_function(&h.func, None, vec![XVal::Ref(item_mod.0), XVal::Ref(object.0)], None, RunCtx::default()) {
-                self.emit(EventKind::ScriptError { unit: "item mod handler".into(), error });
+                self.handler_failed("item mod handler".into(), error);
             }
         }
     }
@@ -364,6 +367,15 @@ impl Game<'_> {
             out.extend(m.values().cloned());
         }
         out
+    }
+
+    /// The multiplier a script set for `weapon`'s base with SetWeaponDegradationMult, if
+    /// any: what `fnv_combat::condition::weapon_wear_with` puts in place of the record's
+    /// and the setting's when the weapon wears [documented: SetWeaponDegradationMult, it
+    /// "overrides the fDamageToWeaponValue when calculating the per shot degradation"]. A
+    /// temporary clone answers for its parent, as the setter stores it.
+    pub fn pp_degradation_override(&self, weapon: FormId) -> Option<f64> {
+        self.pp.degradation.get(&self.unclone(weapon)).copied()
     }
 
     /// The degradation multiplier of a weapon: SetWeaponDegradationMult's, else the
@@ -826,8 +838,8 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         "getcurrentsightingnode" => XVal::Str(g.pp_sighting_node()),
         // `multiplier [weapon]` on a weapon reference, or `weapon multiplier` as the
         // example passes them [documented: SetWeaponDegradationMult]: the weapon's base.
-        // GetWeaponDegradationMult (catalogued under the setter's name) reads it.
-        // Follow-up: the engine's weapon wear does not read it yet (ext-pp.md §5).
+        // GetWeaponDegradationMult (catalogued under the setter's name) reads it, and so
+        // does the weapon's wear (`pp_degradation_override`, nvf-play's combat).
         "setweapondegradationmult" | "getweapondegradationmult" => {
             let w = args.iter().find_map(|a| if let XVal::Ref(r) = a { (*r != 0).then_some(FormId(*r)) } else { None }).or(subject).map(|f| g.unclone(g.pp_base(f)));
             let m = args.iter().find_map(|a| if let XVal::Num(x) = a { Some(*x) } else { None });

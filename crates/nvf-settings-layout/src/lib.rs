@@ -15,6 +15,7 @@
 pub mod gpu;
 pub mod known_crash;
 pub mod menu;
+pub mod mod_overlap;
 
 /// Where a row is shown: its tab, the Tweaks tab's group, the category (heading) over it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -137,7 +138,7 @@ pub const MOBILE_SECTIONS: &[Section] = &[
 /// The rows the NVF Features tab may hold: only what the owner named there [design: owner
 /// 2026-11-15]. Adding a key needs the owner's word; a bigger gameplay change is offered to
 /// the owner for this tab, never moved here unasked (docs/design/settings-page.md).
-pub const NVF_FEATURES_KEYS: [&str; 28] = [
+pub const NVF_FEATURES_KEYS: [&str; 29] = [
     "advanced-movement",
     "movement-weight",
     "movement-inertia",
@@ -163,6 +164,8 @@ pub const NVF_FEATURES_KEYS: [&str; 28] = [
     "light-campfires",
     // Seamless doors (#5771) [owner 2026-12-04; confirmed on its tab, owner 2026-12-06, #6118].
     "seamless-doors",
+    // The seamless door transition under it (#8227) [owner 2026-12-15].
+    "seamless-door-transition",
     // The Quick Loot menu and its columns [design, #2933].
     "quick-loot",
     "quick-loot-scale",
@@ -180,10 +183,10 @@ pub const NVF_FEATURES_KEYS: [&str; 28] = [
 /// Hotkeys, Cheats, Misc.
 pub const SECTIONS: &[Section] = &[
     // #2688's sound cover with the game's own rules (a bigger gameplay change: NVF Features is the
-    // owner's call, recommended to them, not moved there).
+    // owner's call, recommended to them, not moved there). Lie down in beds: #7423.
     // The Pip-Boy glance's two size rows right after Use Pip-Boy, the glance's own switch being the NVF
     // Features tab's (#6621).
-    section("Gameplay", Some("Game"), &["difficulty", "difficulty-player-damage", "difficulty-npc-damage", "difficulty-kill-xp", "hardcore", "reload-slows", "UsePipBoy", "pipboy-glance-size-first-person", "pipboy-glance-size-third-person", "sound-cover", "npc-weapon-mods", "sneak-bounding-box", "child-world-door-handoff"]),
+    section("Gameplay", Some("Game"), &["difficulty", "difficulty-player-damage", "difficulty-npc-damage", "difficulty-kill-xp", "hardcore", "reload-slows", "UsePipBoy", "pipboy-glance-size-first-person", "pipboy-glance-size-third-person", "sound-cover", "npc-weapon-mods", "sneak-bounding-box", "child-world-door-handoff", "bed-lie-down"]),
     // "V.A.T.S." as the data spells it (MESG `HelpVATS`).
     section("Gameplay", Some("V.A.T.S."), &["vats-style", "vats-slowdown", "kill-camera"]),
     // The detached camera's 360-degree movement rows right after its switch: the list, the
@@ -385,7 +388,7 @@ pub const SECTIONS: &[Section] = &[
     // Third-person body motion after Camera Motion: its main switch, the list, the switch,
     // then the sliders [owner 2026-12-07, #6536].
     section(NVF_FEATURES_TAB, Some("Visual Only"), &["weapon-inertia", "animation-smoothing", "camera-motion", "third-person-motion", "third-person-head-look", "third-person-diagonal", "third-person-lean", "third-person-lag", "third-person-turn-sway", "third-person-head-bob", "third-person-interior-drop"]),
-    section(NVF_FEATURES_TAB, Some("World Interaction"), &["grass-fire", "light-campfires", "seamless-doors"]),
+    section(NVF_FEATURES_TAB, Some("World Interaction"), &["grass-fire", "light-campfires", "seamless-doors", "seamless-door-transition"]),
     // The Quick Loot menu (docs/design/quick-loot.md) [design, #2933].
     section(NVF_FEATURES_TAB, Some("Quick Loot"), &["quick-loot", "quick-loot-scale", "quick-loot-background", "quick-loot-weight", "quick-loot-value", "quick-loot-value-per-weight"]),
     // The Tweaks tab (#1892), placed ahead of it: Stewie's Tweaks' groups, each in its
@@ -1195,6 +1198,8 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("coop-voice-volume", "coop-voice", "Needs Voice chat."),
     ("coop-skip-scenes", "coop", "Needs Co-op."),
     ("volume-music", "music", "Needs Play Music."),
+    // Play Music off silences the radios' songs (#8455), so their own volume has nothing to set.
+    ("tweak-radio-music", "music", "Needs Play Music."),
     ("volume-voice", "voice", "Needs Dialogue Voice."),
     ("crosshair-style", "dynamic-crosshair", "Needs Dynamic Crosshair."),
     ("crosshair-size", "dynamic-crosshair", "Needs Dynamic Crosshair."),
@@ -1221,6 +1226,8 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("quick-loot-weight", "quick-loot", "Needs Quick Loot."),
     ("quick-loot-value", "quick-loot", "Needs Quick Loot."),
     ("quick-loot-value-per-weight", "quick-loot", "Needs Quick Loot."),
+    // The door transition applies only with Seamless doors on (#8227).
+    ("seamless-door-transition", "seamless-doors", "Needs Seamless doors."),
     ("aim-slowdown", "aim-assist", "Needs Aim Assist."),
     // Sprint's Hold or Toggle (#6634): the Global Toggle first, then Sprint's own switch.
     ("sprint-mode", "advanced-movement", "Needs Global Toggle."),
